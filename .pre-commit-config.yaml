@@ -1,0 +1,45 @@
+# Local git hooks for vifi/contracts-v2, managed by pre-commit (https://pre-commit.com).
+#
+# Runs entirely on the uv-managed Python toolchain — no npm / yarn / pnpm,
+# no package.json, no node_modules.
+#
+# One-time setup per clone:
+#     make install
+#   (wires the git hooks; equivalently `uv tool install pre-commit && pre-commit install`)
+#
+# What fires:
+#   commit-msg  -> Conventional Commit message enforcement (type + allowed scope)
+#   pre-commit  -> `forge fmt --check` on staged Solidity files
+#
+minimum_pre_commit_version: "3.5.0"
+
+# Lets `pre-commit install` (and `make hooks`) wire BOTH hook types without
+# needing explicit `-t commit-msg -t pre-commit` flags.
+default_install_hook_types: [pre-commit, commit-msg]
+
+repos:
+  # Conventional Commit message enforcement.
+  #   Allowed types: the conventional defaults (feat, fix, build, chore, ci,
+  #   docs, perf, refactor, revert, style, test).
+  #   Allowed scopes: the ViFi module list below. A scope is OPTIONAL, but when
+  #   present it MUST be one of these (so `chore: bump deps` repo-wide still
+  #   works). To make a scope mandatory, add `--force-scope` to args.
+  - repo: https://github.com/compilerla/conventional-pre-commit
+    rev: v4.4.0
+    hooks:
+      - id: conventional-pre-commit
+        stages: [commit-msg]
+        args:
+          - --scopes
+          - vault,singleton,vfe,amm,curve,pfp,ayc,oracle,swap,unwind,termination,governance
+
+  # Solidity formatting gate on staged .sol files. `language: system` means it
+  # shells out to the `forge` already on PATH (Foundry), not a managed env.
+  - repo: local
+    hooks:
+      - id: forge-fmt
+        name: forge fmt --check
+        entry: forge fmt --check
+        language: system
+        files: \.sol$
+        pass_filenames: true
