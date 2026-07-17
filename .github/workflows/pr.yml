@@ -1,0 +1,105 @@
+# Light gate on every pull request: build, format, light-fuzz tests with the
+# gas/size snapshots enforced, and a hard 90% coverage floor.
+#
+# The heavy fuzz/invariant profile runs on merge instead — see merge.yml.
+name: pr
+
+on:
+  pull_request:
+
+# A new push to the same PR cancels the previous run.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  # Pinned, never `stable`: gas snapshots are meaningless if the toolchain
+  # drifts underneath them. Bump deliberately, in its own PR.
+  FOUNDRY_VERSION: v1.5.1
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - uses: foundry-rs/foundry-toolchain@v1
+        with:
+          version: ${{ env.FOUNDRY_VERSION }}
+
+      - name: forge build --sizes
+        run: forge build --sizes
+
+  format:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: foundry-rs/foundry-toolchain@v1
+        with:
+          version: ${{ env.FOUNDRY_VERSION }}
+
+      # Fails on any drift, which guarantees `forge fmt` was run. The same check
+      # runs locally as a pre-commit hook.
+      - name: forge fmt --check
+        run: forge fmt --check
+
+  test:
+    runs-on: ubuntu-latest
+    env:
+      FOUNDRY_PROFILE: pr
+      # Enforces the committed snapshots/*.json — any gas or bytecode-size drift
+      # fails here, so a regression is a review artifact rather than a
+      # production surprise. This is also the 24 KB deployability gate.
+      FORGE_SNAPSHOT_CHECK: true
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - uses: foundry-rs/foundry-toolchain@v1
+        with:
+          version: ${{ env.FOUNDRY_VERSION }}
+
+      # --isolate runs each top-level call as its own transaction: required for
+      # the gas accounting behind the snapshots to be accurate.
+      - name: forge test --isolate
+        run: forge test --isolate -vvv
+        env:
+          RPC_BASE: ${{ secrets.RPC_BASE }}
+          RPC_BASE_SEPOLIA: ${{ secrets.RPC_BASE_SEPOLIA }}
+
+  coverage:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - uses: foundry-rs/foundry-toolchain@v1
+        with:
+          version: ${{ env.FOUNDRY_VERSION }}
+
+      - name: forge coverage
+        run: forge coverage --report lcov --report summary
+        env:
+          RPC_BASE: ${{ secrets.RPC_BASE }}
+          RPC_BASE_SEPOLIA: ${{ secrets.RPC_BASE_SEPOLIA }}
+
+      - name: Filter test/ and script/ out of the report
+        run: |
+          sudo apt-get update && sudo apt-get install -y lcov
+          lcov --remove lcov.info 'test/*' 'script/*' \
+            --output-file lcov.filtered.info \
+            --rc branch_coverage=1 --ignore-errors unused
+
+      # Hard gate, not advisory: below 90% the PR fails.
+      - name: Enforce 90% minimum coverage
+        uses: zgosalvez/github-actions-report-lcov@v4
+        with:
+          coverage-files: lcov.filtered.info
+          minimum-coverage: 90
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          update-comment: true

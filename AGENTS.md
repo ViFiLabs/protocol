@@ -1,0 +1,288 @@
+# AGENTS.md - ViFi
+
+> Working guide for this repository, for humans and AI agents alike: how we build here. It currently covers code style, testing, deployment, and tooling; Resources, Technical Docs, and Specs are stubbed at the end and filled in as the project grows.
+
+---
+
+## Code Style
+
+> The conventions every contract, script, and config file in this repo follows. Follow them so the whole codebase reads in one consistent voice. This is the source of truth for code style: when in doubt, match what is written here.
+
+> **Scope.** Two buckets:
+> - **Always apply** - naming, banners, NatSpec, element ordering, Solidity idioms, the separate `Errors.sol` / `DataTypes.sol` files, and all testing / script / config / Makefile / foundry.toml / CI conventions. This is the look and feel; it is non-negotiable.
+> - **Apply only where the architecture calls for it** - the `src/` folder taxonomy, the architecture mechanics (section 14), and symbolic domain-math names (only when the protocol has a whitepaper model with named quantities). This is the skeleton; it follows whatever the contracts actually need.
+
+### 0. Baseline
+
+- **Language / compiler**: Foundry + Solidity. First-party protocol code pins the exact version `pragma solidity 0.8.30;`. Vendored, mock, and glue interface files may float (`^0.8.20` / `^0.8.30`).
+  - **The v4 stack constrains what a `0.8.30` file may import.** v4-core's `PoolManager.sol` pins `0.8.26` *exactly*, and no single compiler satisfies both pins - so a `0.8.30` file can import v4's interfaces, types, and libraries (`^0.8.24` / `^0.8.0`) but **never the concrete `PoolManager`**. This is not a limitation in practice: first-party code depends on `IPoolManager`, not the implementation. A test or script harness that must deploy a real `PoolManager` floats `^0.8.26` instead; Foundry compiles both versions in one run. `solc` is therefore never pinned in `foundry.toml` (section 10) - the per-file pragma selects the compiler.
+- **License**: every file begins with `// SPDX-License-Identifier: MIT` on line 1.
+- **Dependencies**: OpenZeppelin utilities plus the Uniswap v4 stack the spec builds on. Do NOT import Solmate directly (it is transitive via v4-core), do NOT add Solady or a new math library, and implement protocol math in-house.
+- **Upgradeability**: default posture is immutable, constructor-configured contracts. Use OZ `Initializable` / UUPS only for a contract actually deployed behind a proxy.
+- **Imports**: always named imports, `import {Symbol} from "path";`. First-party imports use absolute remapped paths (`import {Errors} from "src/utils/Errors.sol";`), not relative `../`. Dependency aliases: `@openzeppelin/`, `@openzeppelin-upgradeable/`, `@forge-std/`.
+
+---
+
+### 1. Directory taxonomy under `src/`
+
+Organize contracts into "context" folders. Root holds top-level deployable contracts; everything else is categorized:
+
+| Folder | Holds |
+|--------|-------|
+| `src/` (root) | Top-level deployable / core contracts (vaults, escrow, tokens), each paired with its own `<Contract>Storage.sol` base (section 2). |
+| `src/interfaces/` | `I`-prefixed external interfaces. Nest third-party interfaces in a subfolder (e.g. `src/interfaces/stableswap/`). |
+| `src/tokens/` | Token implementations. |
+| `src/utils/` | Shared libraries and helpers (`Errors.sol`, `DataTypes.sol`, oracle / math / util libraries). |
+| `src/mocks/` | Testnet-only stand-ins. Self-label them as non-mainnet in a header comment. |
+
+---
+
+### 2. File-separation pattern (types and errors live in their own files)
+
+- **`src/utils/Errors.sol`** - `library Errors`: every custom error for the whole protocol, grouped by contract scope with blank-line separators. No logic.
+- **`src/utils/DataTypes.sol`** - `library DataTypes`: shared enums and structs (per-entity state, param bundles, swap params). May import interface types for typed fields.
+- Concrete contracts `import {Errors}` and `import {DataTypes}` and use them directly.
+- **`src/<Contract>Storage.sol`** - `abstract contract <Contract>Storage`: the state of ONE contract, which that contract inherits (`contract ViFiCore is ViFiCoreStorage, IViFiCore`). Splitting it out keeps the deployable reading as logic only. Storage bases are **per-contract**, never a single shared base that several contracts inherit. Declarations sit under a `Storage Variables` banner (section 4) and are **append-only**: new variables go at the end, existing ones are never reordered or removed. Where a contract's design calls for a namespaced-storage (ERC-7201) struct, that struct lives here too, following the spec's layout.
+- **The constructor lives in the storage base whenever it assigns an `immutable`.** Solidity requires an immutable to be assigned in the constructor of the contract that DECLARES it, so a derived constructor cannot write one. The input validation moves there with it - that is also what keeps FRE-PI ordering (section 6) honest, since a `require` left in the derived constructor's body would run AFTER the base had already assigned.
+- **Local scratch structs stay next to their consumer** (stack-depth workaround), named with suffixes: `...Locals`, `...Context`, `...Totals`, `...Params`, `...Quote`, `...Snapshot`, `...State`.
+
+---
+
+### 3. Naming conventions
+
+| Identifier class | Rule | Example |
+|------------------|------|---------|
+| Mutable storage | camelCase unless the domain-math exception below applies; no prefix is required | `governance`, `entryFeeBps` |
+| Immutable | `i_` + camelCase | `i_minter`, `i_parent` |
+| Constant | `ALL_CAPS_SNAKE` (any visibility) | `MAX_BPS`, `PARAM_CHANGE_DELAY` |
+| Constructor / `initialize` params | leading `_` + camelCase | `initialize(address _usdv, address _owner)` |
+| Setter param mirroring/shadowing a storage or inherited name | leading `_` | `_alpha`, `_owner` (avoids shadowing `Ownable.owner`) |
+| Ordinary function params & locals | bare camelCase | `pool`, `collector`, `currencyId` |
+| Internal/private mutators & access guards | leading `_` | `_onlyGovernance`, `_mint`, `_updateHoldings` |
+| Internal pure/view math getters | bare camelCase (documented exception) | `getOR`, `lambda`, `sqrt`, `getLpValuation` |
+| Events | PascalCase, `indexed` on lookup keys (up to 3) | `event Expansion(bytes32 indexed currencyId, ...)` |
+| Custom errors | `Scope__PascalCaseName`, centralized in `Errors.sol` | `VFE__TransferFailed()`, `VFE__SwapBalanceMismatch(uint256 reported, uint256 received)` |
+| Shared structs / enums | PascalCase, in `DataTypes.sol` | `enum HoldingKind`, `struct CurrencyCoreDetails` |
+| Interfaces | `I` prefix; small ones may be declared inline above the consumer | `IOracle`, inline `interface IUSDV is IERC20` |
+| Mappings | prefer named-key syntax for complex maps | `mapping(bytes32 currencyId => address pool) public ...;` |
+| Domain math quantities | camelCase mapping of the whitepaper symbol: base letter lowercased, subscript kept as a capital | `X_R -> xR`, `S_U -> sU`, `O_R -> oR`, `Y_F -> yF`; Greek spelled out (`gamma`, `lambda`, `tau`, `theta`, `rho`); superscripts fold in (`A^ss -> aSS`, `f^ss -> fSS`) |
+
+**The one soft rule**: a leading `_` on a parameter is required for constructor/`initialize` params and for any param that would shadow or directly mirror a storage/inherited name; every other param stays bare camelCase.
+
+**Number formatting**: underscore digit grouping (`10_000`, `1_000_000e6`); time via unit suffixes (`7 days`, `10 minutes`); annotate scaled literals and state with decimal/unit comments (`// 18d`, `// (6 decimals)`).
+
+**Decimals & rounding**: annotate scale/units in comments and follow the spec's decimal domains; where a conversion rounds, round **favor-the-protocol** (the residue stays protocol-side).
+
+---
+
+### 4. Section banners (house visual style)
+
+Separate every logical section with a decorative 3-line Unicode "cosmic" banner, 4-space indented, title centered:
+
+```
+/*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
+/*                  Initializer ( for VFE )                  */
+/*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
+```
+
+- The sparkle top/bottom lines are hand-tuned, not byte-identical everywhere. Keep the three-line shape and the centered title.
+- Common section titles: `State variables`, `Structs Definitions`, `Event Definitions`, `Initializer ( for X )`, `External functions`, `User facing Getter functions`, `Modifiers Definition`, `Constant Variables`, `Storage Variables`, plus domain-specific sections (e.g. `Valuation Functions`, `Holdings Accounting`).
+- **Contract-name figlet banner**: each top-level deployable contract opens (right after imports/pragma) with a large multi-line ASCII-art banner of its name inside a `/* ... */` block. Interface and library/util files do NOT get a figlet banner.
+- Secondary dividers are allowed situationally: `/*====...====*/` boxed rules, `// ==== Section ==== //`, `// --- label ---`, and inline `// === STEP N: ... ===` markers inside long functions.
+
+> Tooling note: `forge fmt` does not touch comment contents, so the Unicode banners are safe and never reformatted.
+
+---
+
+### 5. NatSpec
+
+- **NatSpec lives in the interface, not the implementation.** Each contract has an `ISomething.sol` interface that carries the full per-function NatSpec. The implementation stays terse: a short `///` note only where behavior is non-obvious, plus inline `//` comments.
+- **No `@author`, `@title`, `@inheritdoc`, or `@custom:` tags** - with one required exception: `@custom:storage-location erc7201:...` on an ERC-7201 storage struct (the standard mandates it).
+- **Interface function NatSpec**: `/** ... */` blocks with a leading ` * ` per line and column-aligned tags. Tag order: `@notice` then `@dev` (optional) then `@param` (in signature order) then `@return`.
+- **Document all external/public functions densely on the interface.** `@dev` carries design rationale and math derivations (`E_U = S_U + Q_U`). For any function whose arguments or returns carry risk, the interface must state: **units/scale** (`[ray]`, `18d`, `bps`); the **sign convention** of signed quantities (e.g. `BalanceDelta` owed-to vs owed-by the caller); **manipulation surfaces** (inputs/returns that are attacker-influenced, oracle-derived, spot-price-based, or flash-loanable); and **explicit warnings on returns unsafe to act on directly** (e.g. a quote that must never be used as a settlement price). If a value can be gamed, say so at the ABI, not buried in the impl.
+
+---
+
+### 6. Contract-level patterns & ordering
+
+- **Element ordering within a contract**: order by **protocol lifecycle, not by visibility**. Canonical top-to-bottom skeleton: `using` directives -> inline interfaces (if any) -> structs -> events -> constants -> storage -> modifiers -> constructor / `initialize` -> external/public **state-changing** functions in **protocol-lifecycle order** (the order a caller drives the system, e.g. `initialize` -> `deposit`/`mint` -> `swap` -> `settle`/`withdraw`) -> internal helpers (grouped by domain) -> **view / getter functions last** -> `fallback()` / `receive()` last of all. When a contract spans several domains, keep domain grouping inside the external block, but the spine is lifecycle order - not mutating-vs-view interleaving, and views are collected at the bottom rather than trailing each domain group.
+- **Initialization**: the core (and any other immutable contract) is **constructor-configured** - no proxy, no initializer. Use OZ `Initializable` + `initialize(...)` + `constructor() { _disableInitializers(); }` ONLY for a contract actually deployed behind a proxy. A `bool isInitialized` guard is acceptable for a non-upgradeable one-shot setup.
+- **Access control**: use a role-gated base with named role modifiers, or OZ `AccessControlEnumerable` / `Ownable`, as the design calls for; permissionless/keeper entry points carry no gate. Custom modifiers delegate to an internal `_check()` (`modifier onlyX() { _onlyX(); _; }`) to shrink bytecode.
+- **Errors over strings**: prefer `require(cond, Errors.X())` (0.8.26+ form) and `if (!cond) revert Errors.X();`. Reserve string-message reverts for mocks / low-level spots. Namespace mock revert strings (`"MockX: reason"`).
+- **Reentrancy: strictly follow FRE-PI ordering (this replaces plain CEI).** In every state-changing function, order the body as:
+  1. **F**unction - entry / signature (and any modifier gate).
+  2. **R**equirements - all input validation and precondition checks up front (`require` / custom-error reverts).
+  3. **E**ffects - all state mutations, completed BEFORE any external call.
+  4. **I**nteractions - external calls (token transfers, callbacks) only after effects are settled.
+  5. **P**rotocol-**I**nvariants - assert the protocol's invariants still hold at the end (e.g. `if (!_solvent()) revert Errors.X__SolvencyInvariantViolated();`).
+  Add OZ `ReentrancyGuardUpgradeable` (`nonReentrant`) on core state-changing external entrypoints as defense-in-depth, but FRE-PI ordering is the primary guarantee, not the guard.
+  - **Flash-accounting refinement of the P step.** In a lock design (the core), the invariant assertion moves to *lock close* (via a touched-currency set), not the primitive's end - mid-lock state is intentionally inconsistent. Direct (non-lock) calls still assert at function end.
+- **Loops**: write the plain, readable form `for (uint256 i = 0; i < len; i++) { ... }`. Do NOT hand-roll the `unchecked { ++i }` micro-optimization; rely on a high `optimizer_runs` (section 10) to lower the loop instead. Readability of the hot path beats an increment trick the optimizer already performs.
+- **`slither-disable-next-line` always carries a reason after a comma**: `//slither-disable-next-line uninitialized-state , set in constructor`. Add a rationale to every intentional disable.
+
+---
+
+### 7. Script / deployment conventions (`script/`)
+
+Layout - three subfolders, load-bearing `.s.sol` vs `.sol` distinction:
+
+| Folder | Purpose | Suffix |
+|--------|---------|--------|
+| `script/` (root) | Runnable deploy scripts with `run()` | `Deploy<Thing>.s.sol` |
+| `script/helpers/` | Reusable wrappers imported by scripts (never run directly) | `<Thing>.sol` (no `.s`) |
+| `script/interactions/` | On-chain interaction scripts | `<Thing>Interactions.s.sol` |
+| `script/config/` | TOML human config + JSON machine registries | `config.toml`, `*.json` |
+
+**Unified wrapper patterns** (three idioms):
+1. Stateless `library` of pure/view chain helpers (takes `VmSafe vm_` explicitly). Single source of truth for chain-name mapping, RPC env-key derivation, timing, parsing. Consumed by every script.
+2. Factory-function `library` that encapsulates a whole construction behind one overloaded function (a defaults arm + a full arm).
+3. Constructor-executed deployer `contract`: does its work in the constructor, stashes results, exposes a getter; invoked inline as `(new XDeployer(...)).getX()`.
+
+**Chain handling**:
+- Addresses are resolved from TOML config keyed by canonical chain NAME (`chainNameForChainId()` -> `".deployments.<CHAIN_NAME>."`), never hardcoded per deploy.
+- `block.chainid` switches are used ONLY for immutable infra that genuinely differs per chain (factory addresses, verifier, mock-vs-real gating).
+- Prefer a resolution-order fallback for infra: hardcoded official mapping -> local JSON registry -> fresh deploy + configure.
+- Avoid in-script forking as the default: only `createSelectFork` when NOT anvil / NOT test / NOT script context (Foundry treats in-script forking as multi-chain execution, which breaks linked libraries).
+
+**Foundry idioms**:
+- `run()` may return rich structs for test assertions.
+- `setUp()` only on the main deploy script (reads config, resolves governance, optional fork, prints code sizes); simpler scripts do setup inline in `run()`.
+- Broadcast with an explicit sender: `vm.startBroadcast(<sender>)` / `vm.stopBroadcast()` - never a raw private key.
+- **Env vars are for secrets/RPC/mode only** (`vm.envString` for `RPC_<CHAIN>`, `PASSWORD`, `VFE_SCRIPT_MODE`). All addresses and numeric params come from TOML, not `vm.envAddress`/`vm.envUint`.
+- Add test-hook setters (`setConfigToml`, `setCurrenciesToml`, `setCurveFactoryRegistryPath`) plus context guards (`isTestContext(vm)`, `isScriptContext(vm)`, `isBroadcastContext(vm)`) so scripts are unit-testable without files and skip forking in tests. File-writes gate on `isBroadcastContext` specifically (section 8).
+
+**Post-deploy verification (hard convention)**:
+- Every deploy script MUST end with a block of `require` assertions that verify the deployed system against its intended config: for each contract assert wiring (owner / admin / roles), immutable and init values (rates, caps, bounds, decimals), and cross-references between contracts. Deploy scripts double as deployment self-tests, so a misconfigured deploy reverts instead of shipping.
+- Use short bare-label reasons for these asserts (`require(vault.asset() == asset, "asset")`), distinct from the `Scope__Error` production convention.
+
+**Logging / output**:
+- Use `console` from `@forge-std/console.sol` (not `console2`).
+- Print each deployed address with a labeled `console.log`. Optionally emit a generated frontend-config blob (TypeScript `export const X_CONTRACT_ADDRESS`).
+- Custom deterministic stringifiers `toAsciiString(address)` / `toHexString(bytes32)` for JSON/TS output (checksum-free, lowercase).
+
+**Deployment audit trail (`broadcast/`)**:
+- **Commit the `broadcast/` artifacts.** Foundry writes `broadcast/<Script>.s.sol/<chainId>/run-latest.json` on every broadcast; keep these in git. They are an immutable, per-chain record of exactly what was deployed, with what calldata, in what tx order - a deployment audit trail that complements (does not replace) the human-editable JSON registries in `script/config/`. Keep both: the config registry is the queryable source of truth, `broadcast/` is the receipt.
+
+---
+
+### 8. Config conventions (`script/config/`)
+
+- **TOML for human-edited config; JSON for machine-written registries.**
+- `config.toml` sections: `[owner].address`, `[usdc].<CHAIN_NAME>`, `[treasury_adapter.<CHAIN_ID>].address`, `[deployments.<CHAIN_NAME>].*`. Parsers tolerate multiple key shapes (`.<id>`, `._<id>`, `.<name>`) for backward compat.
+- Large integers are stored as quoted decimal strings (TOML int limits); parse with a `parseTomlUint` -> `parseDecimalUint(parseTomlString(...))` fallback.
+- **Scripts never round-trip TOML.** `vm.writeToml` rebuilds the document from its parsed values and silently strips **every comment in the file**, so `config.toml` is hand-edited and **read-only to scripts**. Machine-written output goes to the JSON registry beside it, which has no comments to lose - that is the whole reason the TOML/JSON split exists. Where a script genuinely must extend the TOML (e.g. appending a `[[currencies]]` block), read the file and `vm.writeFile` the original text plus the addition; never reach for a cheatcode that reserializes the document.
+- **Gate every registry write on BROADCAST, not on "not a test"** (`Chains.isBroadcastContext(vm)`). A `--simulate` run is still a script context, so a "skip in test context" guard lets a dry run record an address from a transaction that was never mined.
+- Per-chain JSON registry filename schema: `deployments.<thing>.chain_<chainId>.json`, body `{ "<thing>": "0x..." }`. Real-chain registries are committed; anvil (31337) ones are ignored.
+
+---
+
+### 9. Makefile
+
+- Terse recipe-per-op, env-driven; recipes prefixed `@`, grouped by concern with blank-line separators. Robust bash in multi-line recipes: `set -euo pipefail`, `trap cleanup EXIT`.
+- Chain ids, tool paths, and script knobs are `?=` variables at the top, so every one of them is override-able from the environment (`BASE_SEPOLIA_CHAIN_ID ?= 84532`, `VFE_PROPOSER_ACCOUNT ?= vifi`).
+- **Target naming**: `<verb>-<subject>-<chain>[-test][-simulate]`. Simulate/broadcast pairs differ only by `--broadcast`. Mode threaded via env prefix on the recipe (`@VFE_SCRIPT_MODE=PROPOSE $(FORGE) script ...`).
+- Standard `forge script` flags: `--account vifi --password $(PASSWORD) --disable-block-gas-limit --slow --delay 100 --rpc-url ... --broadcast --chain-id ...`. Keystore account auth, not raw keys.
+
+---
+
+### 10. foundry.toml / format
+
+> The committed `foundry.toml` is the source of truth for the build itself. What follows is the reasoning behind it, which must survive any edit to it.
+
+- **Never pin `solc` globally** - the per-file pragma selects the compiler. See the v4 import constraint in section 0 for why.
+- **`optimizer_runs` stays high.** Core contracts are deployed once and interacted with forever, so runtime gas dominates deploy cost - spend the optimizer budget here instead of hand-optimizing loops per section 6. If a contract nears the size limit, reach for `Extsload` (section 14) before lowering runs.
+- **`evm_version = "cancun"`** - the core relies on EIP-1153 transient storage for flash accounting.
+- **`allow_internal_expect_revert = true`** so revert-shape fuzz tests (section 13) can `vm.expectRevert` on reverts thrown from internal library calls.
+- **`bytecode_hash = "none"`** only when deploying via CREATE2 at a mined salt (deterministic initcode across machines); otherwise leave the default.
+- **Profiles escalate depth, never the seed.** `default` -> `pr` -> `ci` raise fuzz `runs` and invariant `depth` only; the **`seed` is fixed and shared**, mirrored in `.env` as `FOUNDRY_FUZZ_SEED` - keep the two in sync, so runs stay reproducible and only depth changes. Select with `FOUNDRY_PROFILE=` (light on PR, heavy on merge); `debug` drops `via_ir` for fast local iteration.
+- **Pin dependencies.** Commit `foundry.lock` to freeze submodule revisions; reuse a dependency's transitive submodules via remappings rather than re-installing duplicates (solmate is reused from v4-core - never install or import it directly).
+- **Remappings live in `foundry.toml`, not `remappings.txt`.**
+- **Formatter is `forge fmt` (no `scopelint`).** It is a formatter, not a naming linter, so mutable-storage camelCase, `i_`, domain-math, and `ALL_CAPS` pass untouched. `wrap_comments` stays **off** so the banners (section 4) survive byte-for-byte. CI enforces `forge fmt --check`.
+
+---
+
+### 11. CI/CD
+
+> `pr.yml` (light gate, on `pull_request`) and `merge.yml` (heavy fuzz/invariant profile, on push to the default branch) are committed. What follows is what must stay true of them.
+
+- **Coverage is a hard gate, not advisory.** Every PR holds `forge coverage` at or above **90%**, with `test/*` and `script/*` filtered out of the lcov report. Below the floor, the PR fails.
+- **`forge fmt --check` MUST run and fail the build on any drift** (guarantees `forge fmt` was run).
+- **Gas / bytecode snapshots as a merge gate.** Use Foundry's built-in `vm.snapshotGasLastCall("label")` on every user-facing entrypoint and `vm.snapshotValue("<contract> bytecode size", address(x).code.length)` on each deployable, and commit the resulting `snapshots/*.json`. With `FORGE_SNAPSHOT_CHECK=true`, any gas or size drift fails CI, so a regression is a review artifact rather than a production surprise. The bytecode-size snapshot doubles as a **hard 24 KB (24_576-byte) deployability gate** - a contract that grows past the EVM limit fails here, not at deploy time. If a contract is near the limit, prefer `Extsload`/`Exttload`-style external storage reads (section 14) over adding view getters.
+- **Tests run `--isolate`**: each top-level call becomes its own transaction, which is what makes the gas accounting behind those snapshots accurate.
+- **The Foundry toolchain is pinned to an exact version, never `stable` / floating** - gas snapshots are meaningless if the toolchain drifts underneath them. Bump it deliberately, in its own PR, and re-record the snapshots in the same change. If Vyper deps are ever added, pin the Vyper version and compile it before tests.
+- Fork tests get RPC-URL secrets injected; in-progress runs are cancelled via `concurrency`.
+
+---
+
+### 12. Gotchas that keep the codebase clean
+
+- **Spelling**: identifiers, errors, and comments use correct English (`Privileges`, `separating`, `Violated`). A misspelled identifier becomes permanent once other code and tests depend on it, so get it right the first time.
+- **ALL_CAPS is for `constant` / `immutable`**: give a mutable storage variable an ALL_CAPS name only when there is a concrete reason it cannot be `constant` (for example a set-once value kept in storage to minimize deployment bytecode). When you do, add a `slither-disable` comment explaining why.
+- **Define shared constants once**: chain ids and other cross-file constants live in a single helper/library and are imported everywhere - never duplicate them across a script and its helper.
+- **Deprecate by annotation, not deletion.** When a public constant, action/command code, function selector, or enum value becomes unsafe or superseded, keep it in place and mark it: `/// @notice DEPRECATED: <reason> - use <replacement> instead.` Deleting a value silently shifts every value after it (enum ordinals, action IDs, packed selectors) and breaks integrators and any stored calldata. Keep the slot, warn on it.
+
+---
+
+### 13. Testing
+
+> Where anything below conflicts with the official Foundry testing documentation, **the Foundry docs win.** These are conventions layered on top of standard Foundry testing, not a replacement for it.
+
+**Structure**
+- **`test/` mirrors `src/` 1:1.** Every library, value type, and contract gets its own `*.t.sol` at the mirrored path (`src/utils/Oracle.sol` -> `test/utils/Oracle.t.sol`). Do not dump unrelated units into one mega-test.
+- Because Foundry cannot call `internal` library functions directly, give each internal library a thin wrapper contract (in `test/utils/`) that exposes its functions, and exercise the wrapper. The same wrapper is what you feed to fuzzers.
+
+**Naming**
+- `test_<function>_<condition>` for units (`test_deposit_revertsIfPaused`), `test_fuzz_<function>_<condition>` for fuzz, `test_<function>_gas` for a function whose sole job is to run the happy path once and record a gas snapshot. Keep names descriptive enough to read the suite as a spec.
+
+**Shared harness**
+- Provide a single `test/utils/Deployers.sol` (or similar) inherited by most tests, exposing canonical constants and params plus a **ladder of setup functions** you pick a rung from: `deployFreshCore()` -> `deployCoreAndPeriphery()` -> `deployMintAndApprove()` -> `deployEverythingWithLiquidity()`. A test should reach a working system in one call.
+
+**Real actor / router harnesses**
+- Test the real callback and settlement paths, not a mocked shortcut. Deploy actual caller/router contracts that implement the real callbacks (`unlockCallback`, receiver hooks) and drive approvals, transfers, and settlement through them - `vm.prank` alone does not exercise approval + callback + caller-identity logic.
+- **One adversarial mock per trust boundary.** For every external-call boundary, commit a mock that abuses it: a reentrant caller, a callback that reverts, a fee-on-transfer / rebasing token, a hook/subscriber that returns wrong data. If a boundary can misbehave, there is a mock that makes it.
+
+**Three complementary test layers**
+1. **Boundary vectors + revert-shape tests.** Hand-write the edge cases (0, 1, MAX, first/last actor, empty/full state) and, for invalid inputs, fuzz the whole parameter struct while asserting the **exact** custom error per invalid region, then assert the success branch (this needs `allow_internal_expect_revert = true`, section 10). Tests may call other tests as setup - they compose.
+2. **Domain-aware bounded fuzz builders.** Turn unbounded fuzz inputs into *valid protocol states* with a reusable builder library (e.g. `test/utils/Fuzzers.sol`) that `bound`s ticks/amounts/prices into the legal range and rounds to protocol granularity. **Bound, do not `vm.assume`** - assumptions throw away runs; bounds keep them. Reserve `vm.assume` for genuinely degenerate cases.
+3. **Differential oracle.** Where the protocol has an off-chain reference for its math (whitepaper model, Python sim, TS SDK quoter), cross-check the on-chain result against it over FFI and assert agreement within a stated tolerance. This is the layer that catches fixed-point / rounding drift between the contract and the model that priced it. (`ffi = true` is already set in section 10.)
+
+**Determinism**
+- Fuzzing uses a **fixed seed** (section 10): `FOUNDRY_FUZZ_SEED` in `.env` plus a matching `seed` in the fuzz profile. Runs are reproducible by default; profiles vary the run *count*, never the seed.
+
+---
+
+### 14. Architecture mechanics (apply where the design calls for it)
+
+> Structural patterns, not style; each is optional and scoped. The core's own architecture is defined by the tech spec - the bullets below are when to reach for each pattern in a new contract.
+
+- **Thin external orchestrator + domain libraries.** Keep the deployable contract as a thin policy/lifecycle layer (access control, ordering, invariant checks, external calls) and push math and accounting into focused, independently testable libraries. The orchestrator stays readable and lifecycle policy stays visible; the hard logic gets unit- and fuzz-tested in isolation.
+- **External storage reads over getter sprawl (`Extsload` / `Exttload`).** When a contract is near the size limit or exposes lots of state, expose raw slot reads (`extsload(bytes32 slot)` / `extsload(bytes32 startSlot, uint256 n)`, plus `exttload` for transient storage) and reconstruct structs in a lens/periphery library instead of writing dozens of view getters. Trades ABI ergonomics for bytecode headroom; document the storage layout callers must assume.
+- **Quote / simulation via revert.** For read-only quoting that must never commit state, simulate the operation and return the answer *as a revert* carrying a **distinct** error (`error QuoteResult(uint256 amount);`). The caller catches it, checks the selector to separate "here is your quote" from "the simulation genuinely failed", and decodes the payload. Nothing can be accidentally committed, and a real failure is never mistaken for a quote. Pair with the interface warning from section 5 that the quote is not a settlement price.
+- **Assembly custom-error throwing on hot paths (optional).** Errors are still declared centrally in `Errors.sol` (section 2). On a *proven-hot* revert path you may throw the declared error via an assembly helper (`Selector.revertWith(arg)`, storing selector + args in scratch space) instead of `require`/`revert`, to save ~40-90 gas. This is an opt-in optimization for hot paths only; the default everywhere else stays `require(cond, Errors.X())` (section 6). If you make an external call that can bubble a revert, consider ERC-7751-style rewrapping so the failure names which target and selector failed.
+
+---
+
+### 15. Quick self-check before committing
+
+- [ ] Mutable storage uses camelCase without a mandatory prefix; `i_` / `ALL_CAPS` naming is correct for immutables and constants.
+- [ ] New custom errors added to `Errors.sol` as `Scope__Name`, not inline require strings.
+- [ ] Shared structs/enums in `DataTypes.sol`; local scratch structs suffixed `Locals`/`Context`/etc.
+- [ ] New contract's state declared in its own `<Contract>Storage.sol` base and inherited, append-only; the constructor lives there if it assigns an immutable.
+- [ ] Each new section wrapped in the 3-line cosmic banner; new deployable contract has a figlet banner.
+- [ ] NatSpec on the interface (not the impl), tags `@notice` -> `@dev` -> `@param` -> `@return`, none of `@author`/`@title`/`@inheritdoc`/`@custom:`; risky functions state units, sign convention, manipulation surface, and unsafe-to-trust returns.
+- [ ] Dependencies limited to OZ + the v4 stack (no direct Solmate/Solady, no new math lib); contracts immutable/constructor-configured unless deployed behind a proxy.
+- [ ] State-changing functions follow FRE-PI ordering; `nonReentrant` on core entrypoints.
+- [ ] Members ordered by protocol lifecycle (external state-changing in lifecycle order; internal helpers, then view getters, last); plain `for` loops, no manual `unchecked { ++i }`.
+- [ ] New public constants / enum values / action codes deprecated by annotation, never deleted (no silent ordinal shifts).
+- [ ] New library/type/contract has a mirrored `*.t.sol`; edge cases + bounded fuzz added, and an adversarial mock exists for any new external-call boundary.
+- [ ] Hot paths and each deployable have `snapshotGasLastCall` / `snapshotValue` snapshots committed; bytecode under 24 KB; `forge coverage` passes the 90% gate.
+- [ ] First-party file pins `0.8.30`; SPDX MIT line 1; named imports with absolute remapped paths; `forge fmt` run.
+- [ ] New addresses read from TOML config, not env vars; env only for RPC/secrets/mode.
+- [ ] New deploy op has a `<verb>-<subject>-<chain>` Makefile target with a `-simulate` twin, ends with post-deploy `require` self-test asserts, and commits its `broadcast/` artifact.
+- [ ] Intentional slither disables carry a `, reason` comment.
+
+---
+
+## Resources · Technical Docs · Specs
+
+_Stubs, filled in as the project grows: deployed addresses / dashboards / links (Resources); architecture and mechanism write-ups (Technical Docs); formal invariants and parameter tables (Specs)._

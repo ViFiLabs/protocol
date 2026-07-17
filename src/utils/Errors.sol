@@ -1,0 +1,30 @@
+// SPDX-License-Identifier: MIT
+pragma solidity 0.8.30;
+
+/// @notice Every custom error in the protocol, grouped by contract scope.
+/// @dev Holds no logic and no state — declarations only. Consumers
+/// `import {Errors} from "src/utils/Errors.sol";` and revert with them directly:
+/// `require(cond, Errors.VFE__TransferFailed())` or
+/// `if (!cond) revert Errors.VFE__TransferFailed();`.
+///
+/// Naming is `Scope__PascalCaseName`, where `Scope` is the owning contract's
+/// short name. Keep one blank-line-separated group per scope, ordered to match
+/// the `src/` layout, and give an error parameters whenever the revert is worth
+/// debugging from the trace (`VFE__SwapBalanceMismatch(uint256 reported, uint256 received)`).
+///
+/// An error that becomes unreachable is deprecated in place, never deleted:
+/// `/// @notice DEPRECATED: <reason> — use <replacement> instead.`
+library Errors {
+    /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
+    /*                          Shared                            */
+    /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
+    // Errors raised from more than one scope. Anything used by a single contract
+    // belongs in that contract's group below, not here.
+
+    /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
+    /*                     ViFiCore ( VFC )                       */
+    /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
+
+    /// @notice The core would be permanently ungovernable, so construction is rejected outright.
+    error VFC__ZeroGovernance();
+}
