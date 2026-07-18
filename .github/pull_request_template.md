@@ -4,6 +4,13 @@
      Allowed types/scopes and the breaking-change `!` rule: see the
      "Commits & pull requests" section of AGENTS.md. -->
 
+## Motivation
+
+<!-- Why this change is needed, in one or two sentences of concise, plain technical
+     language. State the problem, gap, or requirement this PR addresses — the need,
+     not the implementation (what actually changed belongs under Changes below). No
+     aphorisms or analogies; link the driving issue or spec if there is one. -->
+
 ## Changes
 
 <!-- Fill the `Resolves #` line when this PR closes an issue (GitHub auto-closes it
