@@ -1,0 +1,35 @@
+# release-please watches the default branch and, whenever there are releasable
+# Conventional Commits since the last release, opens (or updates) a "release PR"
+# that bumps the version and rolls those commits into CHANGELOG.md. Merging that
+# PR tags the release (vX.Y.Z) and publishes the GitHub release notes. Because we
+# squash-merge with a Conventional Commit PR title, each merged PR contributes
+# exactly one changelog entry, keyed off its type (feat -> Features, fix -> Bug
+# Fixes, ...).
+#
+# Version + changelog are manifest-driven: release-please-config.json (settings)
+# and .release-please-manifest.json (the current version) at the repo root.
+#
+# Token: GITHUB_TOKEN suffices, with two consequences — (1) the repo/org setting
+# "Allow GitHub Actions to create and approve pull requests" must be ON, and
+# (2) events raised by GITHUB_TOKEN do not trigger other workflows, so the release
+# PR will not itself run checks.yml. Swap in a PAT secret if you want CI on it.
+name: release-please
+
+on:
+  push:
+    branches: [main]
+
+permissions:
+  contents: write # tag the release, publish the GitHub release, push the release branch
+  issues: write # label the release PR
+  pull-requests: write # open / update the release PR
+
+jobs:
+  release-please:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: googleapis/release-please-action@v4
+        with:
+          token: ${{ secrets.GITHUB_TOKEN }}
+          config-file: release-please-config.json
+          manifest-file: .release-please-manifest.json
