@@ -1,0 +1,40 @@
+# Validates the pull request TITLE as a Conventional Commit. On a squash merge the
+# PR title becomes the commit subject on the default branch, so it must parse the
+# same way commit messages do. This runs the SAME tool and version as the local
+# `commit-msg` hook (compilerla/conventional-pre-commit, pinned in
+# .pre-commit-config.yaml) with the SAME allowed scopes — so a title is judged
+# identically to a commit message. Keep the scope list below in sync with
+# .pre-commit-config.yaml.
+name: checks
+
+on:
+  pull_request:
+    # `edited` re-runs the check when the title (or body) changes; the rest cover
+    # the normal open / reopen / push lifecycle.
+    types: [opened, edited, reopened, synchronize]
+
+# A new event on the same PR cancels the previous run.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  pr-title:
+    name: conventional pr title
+    runs-on: ubuntu-latest
+    steps:
+      - uses: astral-sh/setup-uv@v5
+
+      - name: Validate PR title as a Conventional Commit
+        env:
+          # Passed via env, never interpolated into the script, so a crafted title
+          # cannot inject shell.
+          PR_TITLE: ${{ github.event.pull_request.title }}
+        run: |
+          printf '%s\n' "$PR_TITLE" > "$RUNNER_TEMP/pr-title.txt"
+          uvx conventional-pre-commit@4.4.0 \
+            --scopes core,vfe,vpamm,ssamm,guarantor,vault,oracle,ayc,governance \
+            "$RUNNER_TEMP/pr-title.txt"
