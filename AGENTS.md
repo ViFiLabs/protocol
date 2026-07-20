@@ -131,7 +131,7 @@ Layout - three subfolders, load-bearing `.s.sol` vs `.sol` distinction:
 | `script/` (root) | Runnable deploy scripts with `run()` | `Deploy<Thing>.s.sol` |
 | `script/helpers/` | Reusable wrappers imported by scripts (never run directly) | `<Thing>.sol` (no `.s`) |
 | `script/interactions/` | On-chain interaction scripts | `<Thing>Interactions.s.sol` |
-| `script/config/` | TOML human config + JSON machine registries | `config.toml`, `*.json` |
+| `script/config/` | JSON machine registries (human config is `config.toml` at repo root) | `*.json` |
 
 **Unified wrapper patterns** (three idioms):
 1. Stateless `library` of pure/view chain helpers (takes `VmSafe vm_` explicitly). Single source of truth for chain-name mapping, RPC env-key derivation, timing, parsing. Consumed by every script.
@@ -165,12 +165,12 @@ Layout - three subfolders, load-bearing `.s.sol` vs `.sol` distinction:
 
 ---
 
-### 8. Config conventions (`script/config/`)
+### 8. Config conventions (`config.toml` + `script/config/`)
 
-- **TOML for human-edited config; JSON for machine-written registries.**
-- `config.toml` sections: `[owner].address`, `[usdc].<CHAIN_NAME>`, `[treasury_adapter.<CHAIN_ID>].address`, `[deployments.<CHAIN_NAME>].*`. Parsers tolerate multiple key shapes (`.<id>`, `._<id>`, `.<name>`) for backward compat.
+- **TOML for human-edited config; JSON for machine-written registries.** The two live in different directories so fs_permissions enforce the split: `config.toml` sits at the repo root under a read-only grant, registries under a read-write grant on `script/config/`. Foundry permits an access if *any* granted path covers it, so the human file must stay outside every read-write directory.
+- `config.toml` holds operator-controlled params only: `[owner].address`, `[treasury_adapter.<CHAIN_ID>].address`. Parsers tolerate multiple key shapes (`.<id>`, `._<id>`, `.<name>`) for backward compat. Fixed third-party addresses (canonical USDC etc.) are not config - they are checksummed constants in `script/helpers/Addresses.sol`, named `<THING>_<CHAIN_NAME>`.
 - Large integers are stored as quoted decimal strings (TOML int limits); parse with a `parseTomlUint` -> `parseDecimalUint(parseTomlString(...))` fallback.
-- **Scripts never round-trip TOML.** `vm.writeToml` rebuilds the document from its parsed values and silently strips **every comment in the file**, so `config.toml` is hand-edited and **read-only to scripts**. Machine-written output goes to the JSON registry beside it, which has no comments to lose - that is the whole reason the TOML/JSON split exists. Where a script genuinely must extend the TOML (e.g. appending a `[[currencies]]` block), read the file and `vm.writeFile` the original text plus the addition; never reach for a cheatcode that reserializes the document.
+- **Scripts never round-trip TOML.** `vm.writeToml` rebuilds the document from its parsed values and silently strips **every comment in the file**, so `config.toml` is hand-edited and **read-only to scripts** - enforced by the fs_permissions layout above, and regression-tested byte-for-byte. Machine-written output goes to the JSON registries under `script/config/`, which have no comments to lose - that is the whole reason the TOML/JSON split exists. Where a script genuinely must extend the TOML (e.g. appending a `[[currencies]]` block), read the file and `vm.writeFile` the original text plus the addition; never reach for a cheatcode that reserializes the document.
 - **Gate every registry write on BROADCAST, not on "not a test"** (`Chains.isBroadcastContext(vm)`). A `--simulate` run is still a script context, so a "skip in test context" guard lets a dry run record an address from a transaction that was never mined.
 - Per-chain JSON registry filename schema: `deployments.<thing>.chain_<chainId>.json`, body `{ "<thing>": "0x..." }`. Real-chain registries are committed; anvil (31337) ones are ignored.
 

@@ -21,7 +21,7 @@ contract DeployViFiCore is Script {
         string chainName;
     }
 
-    string internal constant DEFAULT_CONFIG_PATH = "script/config/config.toml";
+    string internal constant DEFAULT_CONFIG_PATH = "config.toml";
 
     /// @dev Names both the registry file and its single key.
     string internal constant REGISTRY_KEY = "vifi_core";

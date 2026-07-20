@@ -52,9 +52,11 @@ contract DeployViFiCoreTest is Test {
 
     /// @dev Regression: a run must leave `config.toml` byte-for-byte intact, comments and all.
     /// `vm.writeToml` rebuilds the file from parsed values and silently strips every comment, so
-    /// the script writes the JSON registry instead and treats this file as read-only.
+    /// the script writes the JSON registry instead and treats this file as read-only. The file's
+    /// primary guard is fs_permissions (read-only grant in foundry.toml); this test also catches
+    /// that grant being widened.
     function test_run_leavesConfigTomlByteForByteIntact() public {
-        string memory path = "script/config/config.toml";
+        string memory path = "config.toml";
         string memory before = vm.readFile(path);
         assertTrue(bytes(before).length > 0, "fixture: config.toml unreadable");
         // Guard the guard: if the file ever loses its comments, this test proves nothing.

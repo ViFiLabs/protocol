@@ -23,9 +23,9 @@ library Chains {
     /*                      Chain resolution                      */
     /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
 
-    /// @dev Canonical chain NAME for a chain id — the key every `config.toml` lookup is built from
-    /// (`.deployments.<CHAIN_NAME>.`). Reverts on an unknown chain rather than guessing, so a
-    /// deploy to an unconfigured network fails before it broadcasts.
+    /// @dev Canonical chain NAME for a chain id — the key every per-chain `config.toml` lookup
+    /// and `Addresses.sol` constant name is built from. Reverts on an unknown chain rather than
+    /// guessing, so a deploy to an unconfigured network fails before it broadcasts.
     function chainNameForChainId(uint256 chainId) internal pure returns (string memory) {
         if (chainId == BASE_CHAIN_ID) return "BASE";
         if (chainId == BASE_SEPOLIA_CHAIN_ID) return "BASE_SEPOLIA";

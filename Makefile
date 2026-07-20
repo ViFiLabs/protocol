@@ -95,7 +95,7 @@ clean:
 	@$(FORGE) clean
 
 # Deploy ViFiCore. The -simulate twin differs only by omitting --broadcast; run
-# it first. Governance is read from script/config/config.toml, and the script's
+# it first. Governance is read from config.toml, and the script's
 # own post-deploy asserts fail the run if the live contract does not match it.
 deploy-vifi-core-base-sepolia-simulate:
 	@$(FORGE) script script/DeployViFiCore.s.sol:DeployViFiCore \
