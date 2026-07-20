@@ -65,6 +65,13 @@ gh issue create --title "<type(scope): subject>" --body-file <file>
 
 Apply labels and milestone in the same command (`--label`, `--milestone`) when they exist and are known; do not invent them.
 
+## Relationships
+
+After filing, wire the issue into the dependency graph with GitHub's native relationships (GraphQL only; `gh issue edit` has no flag). Node ids come from `gh api repos/{owner}/{repo}/issues/<n> --jq .node_id`.
+
+- **blocked-by** - add an edge for every already-filed issue this one depends on (per the execution plan or the body's own dependencies): `addBlockedBy(input: {issueId: <this>, blockingIssueId: <blocker>})`. Edges toward not-yet-filed issues are added from the later issue's side when it lands.
+- **parent / sub-issue** - `addSubIssue(input: {issueId: <parent>, subIssueId: <child>})` when a ticket is an umbrella (an epic tracking issue) or splits into separately scheduled halves.
+
 ## Common mistakes
 
 - Restating spec or maths in the body - backlink the section instead.
@@ -73,3 +80,4 @@ Apply labels and milestone in the same command (`--label`, `--milestone`) when t
 - Tasks written as activities ("investigate", "look into") - state the outcome that proves done.
 - Empty Out of scope - if truly nothing borders the issue, write `None.` rather than dropping the section.
 - Skipping Testing methodology on a docs/ruling issue - the section stays, with the explicit no-testing line.
+- Filing without wiring blocked-by edges toward already-filed dependencies - the graph is part of the ticket.
