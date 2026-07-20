@@ -5,13 +5,29 @@ description: Use when filing a GitHub issue in this repo - turning backlog or is
 
 # Creating issues
 
-An issue body is exactly four sections, in this order: **Motivation**, **Tasks**, **Out of scope**, **Testing methodology**. Keep the whole body extremely minimal; cite the spec (`tech-spec/vificore-tech-spec.md`) and core-maths sections instead of restating them.
+An issue body is exactly four sections, in this order: **Motivation**, **Tasks**, **Out of scope**, **Testing methodology**. Keep the whole body extremely minimal; every aspect grounded in the spec or the maths is cited as a live backlink (below) instead of restated.
 
 **Title:** Conventional Commit grammar, same allowed types and scopes as commits (AGENTS.md, "Commits & pull requests"). Example: `feat(vfe): expansion primitive`.
 
+## Live backlinks
+
+When grounding an aspect of the issue in the technical specification or the core maths, cite it as a live link into the upstream docs repo - never a naked section number.
+
+The docs repo is the `origin` remote of the local specs checkout (sibling of this repo: `git -C ../specs remote get-url origin`), currently `https://github.com/ViFiLabs/protocol_design_docs`. Technical specs live in `tech-spec/` from that repo root; the maths in `research/mathdocs/`. Link to the default branch:
+
+- Tech spec: `https://github.com/ViFiLabs/protocol_design_docs/blob/main/tech-spec/vificore-tech-spec.md`
+- Core maths: `https://github.com/ViFiLabs/protocol_design_docs/blob/main/research/mathdocs/core-maths.md`
+
+Link text names the section; append the GitHub heading anchor when the heading is known (verify it against the file), otherwise link the file and put the section number in the text:
+
+```markdown
+Grounded in [vificore-tech-spec 3.1](https://github.com/ViFiLabs/protocol_design_docs/blob/main/tech-spec/vificore-tech-spec.md);
+maths in [core-maths 5.1](https://github.com/ViFiLabs/protocol_design_docs/blob/main/research/mathdocs/core-maths.md).
+```
+
 ## The four sections
 
-- **Motivation** - the issue's place in the larger scope of the protocol: what it is part of, what it unblocks, which spec section owns it. One to three sentences.
+- **Motivation** - the issue's place in the larger scope of the protocol: what it is part of, what it unblocks, which spec section owns it (as a live backlink). One to three sentences.
 - **Tasks** - the definition of done for this issue, as checkboxes. Each task is observable: a thing that exists, passes, or reverts - not an activity.
 - **Out of scope** - the boundary of what this issue attempts: concepts or implementation decisions that must not be attempted here, each with where it lives instead (another issue, an open ruling, a later phase).
 - **Testing methodology** - the test-suite additions: which kinds of tests this type of change requires (unit / fuzz / invariant / fork), and what would meaningfully improve the robustness of the functionality in this issue. When no automated testing is warranted (rulings, docs), write exactly `No additional automated testing needed.` plus one line saying why.
@@ -21,7 +37,8 @@ An issue body is exactly four sections, in this order: **Motivation**, **Tasks**
 ```markdown
 ## Motivation
 
-<1-3 sentences: place in the protocol, what it unblocks. Cite spec section.>
+<1-3 sentences: place in the protocol, what it unblocks. Backlink the owning
+spec and maths sections.>
 
 ## Tasks
 
@@ -50,7 +67,8 @@ Apply labels and milestone in the same command (`--label`, `--milestone`) when t
 
 ## Common mistakes
 
-- Restating spec or maths in the body - cite the section instead.
+- Restating spec or maths in the body - backlink the section instead.
+- Naked section references ("spec 3.1") with no live link - every grounding citation links into the docs repo.
 - Tasks written as activities ("investigate", "look into") - state the outcome that proves done.
 - Empty Out of scope - if truly nothing borders the issue, write `None.` rather than dropping the section.
 - Skipping Testing methodology on a docs/ruling issue - the section stays, with the explicit no-testing line.
