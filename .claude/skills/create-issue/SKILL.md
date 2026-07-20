@@ -7,7 +7,7 @@ description: Use when filing a GitHub issue in this repo - turning backlog or is
 
 An issue body is exactly four sections, in this order: **Motivation**, **Tasks**, **Out of scope**, **Testing methodology**. Keep the whole body extremely minimal; every aspect grounded in the spec or the maths is cited as a live backlink (below) instead of restated.
 
-**Title:** Conventional Commit grammar, same allowed types and scopes as commits (AGENTS.md, "Commits & pull requests"). Example: `feat(vfe): expansion primitive`.
+**Title:** Conventional Commit grammar, enforced for issues exactly as for commits and PR titles. The scope list in `.pre-commit-config.yaml` is the source of truth (kept in sync with the CI PR-title check in `.github/workflows/checks.yml`); before filing, read the current list from that file and validate the drafted title against it - never a scope from memory. Example: `feat(vpamm): expansion primitive`.
 
 ## Live backlinks
 
@@ -68,6 +68,7 @@ Apply labels and milestone in the same command (`--label`, `--milestone`) when t
 ## Common mistakes
 
 - Restating spec or maths in the body - backlink the section instead.
+- A scope taken from memory or from a stale doc - the list narrows over time; read `.pre-commit-config.yaml` at filing time.
 - Naked section references ("spec 3.1") with no live link - every grounding citation links into the docs repo.
 - Tasks written as activities ("investigate", "look into") - state the outcome that proves done.
 - Empty Out of scope - if truly nothing borders the issue, write `None.` rather than dropping the section.
