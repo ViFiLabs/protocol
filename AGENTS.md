@@ -1,6 +1,6 @@
 # AGENTS.md - ViFi
 
-> Working guide for this repository, for humans and AI agents alike: how we build here. It currently covers code style, testing, deployment, and tooling, plus commit and pull-request hygiene; Resources, Technical Docs, and Specs are stubbed at the end and filled in as the project grows.
+> Working guide for this repository, for humans and AI agents alike: how we build here. It currently covers code style, testing, deployment, and tooling, plus issue, commit, and pull-request hygiene; Resources, Technical Docs, and Specs are stubbed at the end and filled in as the project grows.
 
 ---
 
@@ -290,6 +290,13 @@ Layout - three subfolders, load-bearing `.s.sol` vs `.sol` distinction:
 - [ ] Intentional slither disables carry a `, reason` comment.
 
 ---
+
+## Issues
+
+> How work gets ticketed. The issue body is the contract for a change; the PR that closes it links back with `Resolves #<n>`.
+
+- **Creating issues** - use the `create-issue` skill (`/create-issue`; agents load `.claude/skills/create-issue/SKILL.md`) whenever filing a GitHub issue. It defines the required body: exactly four sections, in order - **Motivation** (the issue's place in the larger scope of the protocol), **Tasks** (the definition of done, as checkboxes), **Out of scope** (the boundary of what this issue should attempt, and where each excluded item lives instead), **Testing methodology** (the test-suite additions this type of change requires, or an explicit one-line "no additional automated testing needed" justification). Bodies stay minimal and cite the spec rather than restating it.
+- **Issue titles** - same Conventional Commit grammar and allowed types/scopes as PR titles below.
 
 ## Commits & pull requests
 
