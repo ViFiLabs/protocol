@@ -163,7 +163,7 @@ Layout - three subfolders, load-bearing `.s.sol` vs `.sol` distinction:
 - Custom deterministic stringifiers `toAsciiString(address)` / `toHexString(bytes32)` for JSON/TS output (checksum-free, lowercase).
 
 **Deployment audit trail (`broadcast/`)**:
-- **Commit the `broadcast/` artifacts.** Foundry writes `broadcast/<Script>.s.sol/<chainId>/run-latest.json` on every broadcast; keep these in git. They are an immutable, per-chain record of exactly what was deployed, with what calldata, in what tx order - and they are THE record: deployed addresses are read from here (or from the chain), never from the disposable `output/` run reports.
+- **Commit `run-latest.json` under `broadcast/`, and only it.** Foundry writes `broadcast/<Script>.s.sol/<chainId>/run-latest.json` on every broadcast; keep it in git as the per-chain record of exactly what was deployed, with what calldata, in what tx order - it is THE record: deployed addresses are read from here (or from the chain), never from the disposable `output/` run reports. The file is overwritten per deploy, so git history holds the full deployment sequence; the timestamped `run-<ms>.json` duplicates are gitignored (uniswap/v4-periphery pattern).
 
 ---
 

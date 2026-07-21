@@ -2,11 +2,14 @@
 cache/
 out/
 
-# Deployment receipts under broadcast/ are COMMITTED on purpose: they are the
-# per-chain record of what was deployed, with what calldata, in what order.
-# Only the local/simulation noise is ignored.
+# Deployment receipts: run-latest.json under broadcast/ is COMMITTED on purpose
+# as the per-chain record of what was deployed, with what calldata, in what
+# order. It is overwritten per deploy, so git history holds the full sequence;
+# the timestamped duplicates and local/simulation noise are ignored
+# (uniswap/v4-periphery pattern).
 broadcast/**/dry-run/
 broadcast/*/31337/
+broadcast/**/run-[0-9]*.json
 
 # Run reports written by deploy scripts: disposable logs of the last run, never
 # a source of truth. Deployed addresses are read from broadcast/ artifacts.
