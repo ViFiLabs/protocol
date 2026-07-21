@@ -211,7 +211,7 @@ Layout - three subfolders, load-bearing `.s.sol` vs `.sol` distinction:
 
 > `pr.yml` (light gate, on `pull_request`) and `merge.yml` (heavy fuzz/invariant profile, on push to the default branch) are committed. What follows is what must stay true of them.
 
-- **Coverage is a hard gate, not advisory: 95% of `src/` lines** (`script/`, `test/`, and `src/mocks` excluded). The 5% is slack for lines that are reachable in production but impractical to trigger in a test - not a budget to spend. An uncovered line is normally either a test you owe or a line you should delete.
+- **Coverage is a hard gate, not advisory: 95% of `src/` lines** (`script/`, `test/`, and `src/mocks` excluded). The 5% is slack for lines that are reachable in production but impractical to trigger in a test - not a budget to spend. its a relaxed gate for 5% of code paths but ideally we must aim for 100%.
 - **Never reach a branch by fabricating a state the contract under test cannot be in.** Etching oversized code onto a contract the EVM just deployed, or forcing a value its constructor already rejects, proves nothing: that guard cannot fire in production, so **delete the guard rather than test it**. A guard earns its place only if a call can plausibly succeed while violating it. The test is reachability, not which cheatcode was used - mocking an external dependency that really can misbehave is required, not discouraged (section 13).
 - **Coverage is a regression tripwire, not a quality measure.** It cannot see a missing assertion - an `emit` line counts as covered with or without `vm.expectEmit`. Assertions stay a review responsibility.
 - **`forge fmt --check` MUST run and fail the build on any drift** (guarantees `forge fmt` was run).
