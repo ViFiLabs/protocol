@@ -29,10 +29,13 @@ library ViFiCoreDeploy {
 
     /// @dev Post-deploy self-test: verify the live contract against the config it was deployed
     /// from, so a misconfigured deploy reverts instead of shipping.
+    ///
+    /// Two checks only. A guard belongs here just when a deploy can plausibly succeed while
+    /// violating it - a zero-governance or 24 KB check would already be guaranteed by the
+    /// constructor and by EIP-170, and could never fire.
     function verify(ViFiCore core, address governance) internal view {
+        // `core` is a free parameter, so this also catches a stale or mistyped address.
         require(address(core).code.length > 0, "core: no code");
         require(core.governance() == governance, "core: governance");
-        require(core.governance() != address(0), "core: governance zero");
-        require(address(core).code.length < 24_576, "core: over size limit");
     }
 }

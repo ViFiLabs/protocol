@@ -28,6 +28,9 @@ RPC_URL = $(RPC_URL_$(CHAIN_ID))
 # Script knobs. VFE_SCRIPT_MODE is threaded onto individual deploy recipes.
 VFE_PROPOSER_ACCOUNT ?= vifi
 
+# Minimum line coverage of src/, enforced by `coverage` locally and in CI.
+COVERAGE_MIN ?= 95
+
 .PHONY: install hooks hooks-run hooks-uninstall
 .PHONY: build fmt fmt-check test test-pr test-ci coverage snapshot clean
 .PHONY: deploy-vifi deploy-vifi-simulate check-rpc
@@ -90,9 +93,17 @@ test-pr:
 test-ci:
 	@FOUNDRY_PROFILE=ci $(FORGE) test --isolate
 
-# Coverage against the 90% gate CI enforces. Excludes test/ and script/.
+# Line coverage of src/, gated at COVERAGE_MIN. `src/mocks` is testnet-only
+# stand-in code and is excluded alongside script/ and test/.
+#
+# FORGE_SNAPSHOT_EMIT=false because coverage builds are instrumented: letting
+# them write would overwrite the committed gas/size snapshots with numbers that
+# then fail the snapshot gate.
 coverage:
-	@$(FORGE) coverage --no-match-coverage "(test|script)/" --report summary
+	@FORGE_SNAPSHOT_EMIT=false $(FORGE) coverage --no-match-coverage "^(script|test)/|^src/mocks/" --report summary --report lcov
+	@awk -F: -v min=$(COVERAGE_MIN) '/^LF:/{lf+=$$2} /^LH:/{lh+=$$2} \
+		END {pct = lf ? 100*lh/lf : 0; printf "\nline coverage %.1f%% (%d/%d), minimum %s%%\n", pct, lh, lf, min; \
+		if (lf == 0 || pct < min) exit 1}' lcov.info
 
 # Re-record the committed gas / bytecode-size snapshots. Run after an
 # intentional change, then commit the diff as a review artifact.

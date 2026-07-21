@@ -38,6 +38,14 @@ contract ViFiCoreDeployTest is Test {
         assertGt(address(core).code.length, 0);
     }
 
+    /// @dev Verifying an address that holds no code must fail rather than read garbage. `core` is
+    /// a free parameter, so this is the stale-or-mistyped-address case, not a fabricated one: no
+    /// `vm.etch`, just an address nothing was ever deployed to.
+    function test_verify_revertsOnAddressWithNoCode() public {
+        vm.expectRevert(bytes("core: no code"));
+        this.verifyExternal(ViFiCore(address(0xDEAD)), vm.parseAddress(GOVERNANCE_ADDR));
+    }
+
     /// @dev The verify block must actually reject a mismatch, not rubber-stamp whatever deployed.
     function test_verify_revertsOnGovernanceMismatch() public {
         ViFiCore core = ViFiCoreDeploy.deploy(vm.parseAddress(GOVERNANCE_ADDR));

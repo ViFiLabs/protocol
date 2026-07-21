@@ -211,7 +211,9 @@ Layout - three subfolders, load-bearing `.s.sol` vs `.sol` distinction:
 
 > `pr.yml` (light gate, on `pull_request`) and `merge.yml` (heavy fuzz/invariant profile, on push to the default branch) are committed. What follows is what must stay true of them.
 
-- **Coverage is a hard gate, not advisory.** Every PR holds `forge coverage` at or above **90%**, with `test/*` and `script/*` filtered out of the lcov report. Below the floor, the PR fails.
+- **Coverage is a hard gate, not advisory: 95% of `src/` lines** (`script/`, `test/`, and `src/mocks` excluded). Treat the 5% as headroom for genuinely unreachable code, not as a budget to spend: an uncovered line is normally either a test you owe or a line you should delete.
+- **Never satisfy the gate by fabricating a state the production path cannot reach.** A branch that needs `vm.etch`, or a mock of something the EVM or a constructor already guarantees, is dead defence: **delete the guard instead of testing it**. A guard earns its place only if a call can plausibly succeed while violating it.
+- **Coverage is a regression tripwire, not a quality measure.** It cannot see a missing assertion - an `emit` line counts as covered with or without `vm.expectEmit`. Assertions stay a review responsibility.
 - **`forge fmt --check` MUST run and fail the build on any drift** (guarantees `forge fmt` was run).
 - **Gas / bytecode snapshots as a merge gate.** Use Foundry's built-in `vm.snapshotGasLastCall("label")` on every user-facing entrypoint and `vm.snapshotValue("<contract> bytecode size", address(x).code.length)` on each deployable, and commit the resulting `snapshots/*.json`. With `FORGE_SNAPSHOT_CHECK=true`, any gas or size drift fails CI, so a regression is a review artifact rather than a production surprise. The bytecode-size snapshot doubles as a **hard 24 KB (24_576-byte) deployability gate** - a contract that grows past the EVM limit fails here, not at deploy time. If a contract is near the limit, prefer `Extsload`/`Exttload`-style external storage reads (section 14) over adding view getters.
 - **Tests run `--isolate`**: each top-level call becomes its own transaction, which is what makes the gas accounting behind those snapshots accurate.
@@ -281,7 +283,7 @@ Layout - three subfolders, load-bearing `.s.sol` vs `.sol` distinction:
 - [ ] Members ordered by protocol lifecycle (external state-changing in lifecycle order; internal helpers, then view getters, last); plain `for` loops, no manual `unchecked { ++i }`.
 - [ ] New public constants / enum values / action codes deprecated by annotation, never deleted (no silent ordinal shifts).
 - [ ] New library/type/contract has a mirrored `*.t.sol`; edge cases + bounded fuzz added, and an adversarial mock exists for any new external-call boundary.
-- [ ] Hot paths and each deployable have `snapshotGasLastCall` / `snapshotValue` snapshots committed; bytecode under 24 KB; `forge coverage` passes the 90% gate.
+- [ ] Hot paths and each deployable have `snapshotGasLastCall` / `snapshotValue` snapshots committed; bytecode under 24 KB; `src/` passes the 95% coverage gate, with no branch reached by fabricating an impossible state.
 - [ ] First-party file pins `0.8.30`; SPDX MIT line 1; named imports with absolute remapped paths; `forge fmt` run.
 - [ ] New addresses read from TOML config, not env vars; env only for RPC/secrets/mode.
 - [ ] New deploy op has a `<verb>-<subject>-<chain>` Makefile target with a `-simulate` twin, ends with post-deploy `require` self-test asserts, and commits its `broadcast/` artifact.
