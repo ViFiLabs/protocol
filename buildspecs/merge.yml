@@ -1,0 +1,34 @@
+# Heavy gate on merge to the default branch: build plus the deep
+# fuzz/invariant profile, with the gas/size snapshots still enforced. Runs on
+# CodeBuild project `protocol-merge-gate` (org Actions billing blocks workflow
+# runs; see protocol#5).
+#
+# What this adds over pr.yml is depth: the `ci` profile escalates fuzz runs
+# and invariant depth on the same fixed seed.
+
+version: 0.2
+
+env:
+  variables:
+    # Pinned in lockstep with pr.yml — gas snapshots are meaningless if the
+    # toolchain drifts.
+    FOUNDRY_VERSION: v1.5.1
+    FOUNDRY_PROFILE: ci
+    FORGE_SNAPSHOT_CHECK: "true"
+    # Public endpoints (protocol#5 decision): read by the script layer via
+    # vm.envString; nothing forks in tests today.
+    RPC_BASE: https://mainnet.base.org
+    RPC_BASE_SEPOLIA: https://sepolia.base.org
+
+phases:
+  install:
+    commands:
+      - curl -fsSL https://foundry.paradigm.xyz | bash
+      - export PATH="$HOME/.foundry/bin:$PATH"
+      - foundryup --install "$FOUNDRY_VERSION"
+      - git submodule update --init --recursive
+
+  build:
+    commands:
+      - forge build --sizes
+      - forge test --isolate -vvv
