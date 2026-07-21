@@ -297,7 +297,8 @@ Layout - three subfolders, load-bearing `.s.sol` vs `.sol` distinction:
 
 - `protocol-pr-gate` (`buildspecs/pr.yml`) - every PR: pinned Foundry, `forge build --sizes`, `forge fmt --check`, `pr`-profile tests with `FORGE_SNAPSHOT_CHECK`.
 - `protocol-merge-gate` (`buildspecs/merge.yml`) - push to `main`: same build, heavy `ci` fuzz/invariant profile.
-- Deferred pending GitHub write-back (protocol#5 decision): coverage comment gate (protocol#7), PR-title check (protocol#9), release-please (protocol#10). Releases are manual until then.
+- `protocol-coverage` (`buildspecs/coverage.yml`) - every PR: `forge coverage` with a hard 90% line floor over `src/` (`test/` and `script/` filtered out).
+- Deferred pending GitHub write-back (protocol#5 decision): the coverage PR comment, PR-title check (protocol#9), release-please (protocol#10). Releases are manual until then.
 
 ---
 
