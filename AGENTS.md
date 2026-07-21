@@ -291,6 +291,16 @@ Layout - three subfolders, load-bearing `.s.sol` vs `.sol` distinction:
 
 ---
 
+## CI
+
+> CI runs on AWS CodeBuild, not GitHub Actions - org Actions billing blocks all workflow runs (protocol#5). Gates are webhook-driven CodeBuild projects reading buildspecs from this repo; commit statuses post through the CodeConnections GitHub app, so no tokens are involved.
+
+- `protocol-pr-gate` (`buildspecs/pr.yml`) - every PR: pinned Foundry, `forge build --sizes`, `forge fmt --check`, `pr`-profile tests with `FORGE_SNAPSHOT_CHECK`.
+- `protocol-merge-gate` (`buildspecs/merge.yml`) - push to `main`: same build, heavy `ci` fuzz/invariant profile.
+- Deferred pending GitHub write-back (protocol#5 decision): coverage comment gate (protocol#7), PR-title check (protocol#9), release-please (protocol#10). Releases are manual until then.
+
+---
+
 ## Resources · Technical Docs · Specs
 
 _Stubs, filled in as the project grows: deployed addresses / dashboards / links (Resources); architecture and mechanism write-ups (Technical Docs); formal invariants and parameter tables (Specs)._
