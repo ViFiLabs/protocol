@@ -4,13 +4,17 @@ pragma solidity ^0.8.30;
 import {Script} from "@forge-std/Script.sol";
 import {console} from "@forge-std/console.sol";
 import {stdToml} from "@forge-std/StdToml.sol";
-import {Chains} from "script/helpers/Chains.sol";
+import {ForgeContext} from "script/helpers/ForgeContext.sol";
 import {ViFiCore} from "src/ViFiCore.sol";
 
 /// @notice Deploys `ViFiCore` against the config for the current chain.
 /// @dev Doubles as a deployment self-test: `run()` ends in a block of `require` assertions that
 /// verify the live contract against the config it was deployed from, so a misconfigured deploy
 /// reverts instead of shipping.
+///
+/// Chain binding lives at the invocation layer: each Makefile deploy recipe pins `--chain-id`,
+/// which forge checks against the RPC before running. The script itself is chain-agnostic and
+/// reads `block.chainid` only to name the registry file.
 contract DeployViFiCore is Script {
     using stdToml for string;
 
@@ -18,7 +22,7 @@ contract DeployViFiCore is Script {
     struct Deployment {
         ViFiCore core;
         address governance;
-        string chainName;
+        uint256 chainId;
     }
 
     string internal constant DEFAULT_CONFIG_PATH = "config.toml";
@@ -43,10 +47,9 @@ contract DeployViFiCore is Script {
     /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
 
     function run() public returns (Deployment memory deployment) {
-        string memory chainName = Chains.chainNameForChainId(block.chainid);
         address governance = _resolveGovernance();
 
-        console.log("chain:      %s (%s)", chainName, block.chainid);
+        console.log("chain:      %s", block.chainid);
         console.log("governance: %s", governance);
 
         // Explicit sender: the keystore account passed via `--account`, never a raw private key.
@@ -65,7 +68,7 @@ contract DeployViFiCore is Script {
 
         _recordDeployment(address(core));
 
-        deployment = Deployment({core: core, governance: governance, chainName: chainName});
+        deployment = Deployment({core: core, governance: governance, chainId: block.chainid});
     }
 
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
@@ -95,7 +98,7 @@ contract DeployViFiCore is Script {
     function _recordDeployment(address core) internal {
         string memory path = _registryPath();
 
-        if (!Chains.isBroadcastContext(vm)) {
+        if (!ForgeContext.isBroadcastContext(vm)) {
             console.log("dry run: registry NOT written (would be %s)", path);
             return;
         }

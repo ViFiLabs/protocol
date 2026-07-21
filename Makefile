@@ -10,16 +10,27 @@ SHELL := bash
 # Tool paths — override from the environment if a tool is not on PATH.
 FORGE ?= forge
 
-# Chain ids.
+# Chain binding — the single home for it. Deploy recipes take the target chain
+# as `CHAIN_ID=<id>` (default Base Sepolia) and pin --chain-id, which forge
+# checks against the RPC before running; scripts read block.chainid and keep no
+# chain registry of their own. The RPC URL is resolved from RPC_URL_<id> below:
+# add a chain by adding one line, not a new recipe.
 BASE_SEPOLIA_CHAIN_ID ?= 84532
 BASE_CHAIN_ID ?= 8453
+ANVIL_CHAIN_ID ?= 31337
+
+CHAIN_ID ?= $(BASE_SEPOLIA_CHAIN_ID)
+RPC_URL_84532 ?= $(RPC_BASE_SEPOLIA)
+RPC_URL_8453 ?= $(RPC_BASE)
+RPC_URL_31337 ?= http://127.0.0.1:8545
+RPC_URL = $(RPC_URL_$(CHAIN_ID))
 
 # Script knobs. VFE_SCRIPT_MODE is threaded onto individual deploy recipes.
 VFE_PROPOSER_ACCOUNT ?= vifi
 
 .PHONY: install hooks hooks-run hooks-uninstall
 .PHONY: build fmt fmt-check test test-pr test-ci coverage snapshot clean
-.PHONY: deploy-vifi-core-base-sepolia deploy-vifi-core-base-sepolia-simulate
+.PHONY: deploy-vifi deploy-vifi-simulate check-rpc
 
 # Flags shared by every `forge script` invocation. Keystore account auth, never
 # a raw private key.
@@ -94,16 +105,24 @@ snapshot:
 clean:
 	@$(FORGE) clean
 
-# Deploy ViFiCore. The -simulate twin differs only by omitting --broadcast; run
-# it first. Governance is read from config.toml, and the script's
-# own post-deploy asserts fail the run if the live contract does not match it.
-deploy-vifi-core-base-sepolia-simulate:
-	@$(FORGE) script script/DeployViFiCore.s.sol:DeployViFiCore \
-		$(FORGE_SCRIPT_FLAGS) \
-		--rpc-url $(RPC_BASE_SEPOLIA) --chain-id $(BASE_SEPOLIA_CHAIN_ID)
+# Refuse to run against a chain with no configured RPC.
+check-rpc:
+	@test -n "$(RPC_URL)" || { echo "error: no RPC for chain id $(CHAIN_ID) — set RPC_URL_$(CHAIN_ID) (or the matching RPC_<CHAIN> var in .env)"; exit 1; }
 
-deploy-vifi-core-base-sepolia:
+# Deploy ViFiCore to $(CHAIN_ID), default Base Sepolia. The -simulate twin
+# differs only by omitting --broadcast; run it first. Governance is read from
+# config.toml, and the script's own post-deploy asserts fail the run if the
+# live contract does not match it.
+#   make deploy-vifi                    # Base Sepolia
+#   make deploy-vifi CHAIN_ID=8453      # Base mainnet
+#   make deploy-vifi CHAIN_ID=31337     # local anvil
+deploy-vifi-simulate: check-rpc
 	@$(FORGE) script script/DeployViFiCore.s.sol:DeployViFiCore \
 		$(FORGE_SCRIPT_FLAGS) \
-		--rpc-url $(RPC_BASE_SEPOLIA) --chain-id $(BASE_SEPOLIA_CHAIN_ID) \
+		--rpc-url $(RPC_URL) --chain-id $(CHAIN_ID)
+
+deploy-vifi: check-rpc
+	@$(FORGE) script script/DeployViFiCore.s.sol:DeployViFiCore \
+		$(FORGE_SCRIPT_FLAGS) \
+		--rpc-url $(RPC_URL) --chain-id $(CHAIN_ID) \
 		--broadcast

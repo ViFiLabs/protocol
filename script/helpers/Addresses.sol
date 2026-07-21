@@ -5,8 +5,8 @@ pragma solidity 0.8.30;
 /// @dev These are facts about other protocols, not tunable config: their values are fixed by
 /// their issuers, never operator-controlled, so they live as compile-time constants (checksummed
 /// by the compiler) rather than in `config.toml`. Add an address HERE, not inline in a script,
-/// and only for chains `Chains.sol` can resolve. Constant names are keyed by canonical chain
-/// NAME: `<THING>_<CHAIN_NAME>`.
+/// and only for chains the Makefile's RPC_URL_<id> table covers. Constant names are
+/// `<THING>_<CHAIN>` after the chain's common name.
 library Addresses {
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
     /*                            USDC                            */

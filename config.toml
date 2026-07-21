@@ -1,8 +1,9 @@
 # Human-edited deployment config for vifi/contracts-v2.
 #
 # This file holds operator-controlled params only: scripts resolve them from
-# here, keyed by canonical chain NAME, never hardcoded per deploy and never
-# read from env vars. Env is for RPC URLs, secrets, and mode only. Fixed
+# here (global, or keyed by chain id for per-chain sections), never hardcoded
+# per deploy and never read from env vars. Env is for RPC URLs, secrets, and
+# mode only. Fixed
 # third-party addresses (canonical USDC etc.) are not config - they live as
 # checksummed constants in script/helpers/Addresses.sol.
 #

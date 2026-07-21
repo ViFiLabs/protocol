@@ -134,12 +134,12 @@ Layout - three subfolders, load-bearing `.s.sol` vs `.sol` distinction:
 | `script/config/` | JSON machine registries (human config is `config.toml` at repo root) | `*.json` |
 
 **Unified wrapper patterns** (three idioms):
-1. Stateless `library` of pure/view chain helpers (takes `VmSafe vm_` explicitly). Single source of truth for chain-name mapping, RPC env-key derivation, timing, parsing. Consumed by every script.
+1. Stateless `library` of pure/view script helpers (takes `VmSafe vm_` explicitly). Single source of truth for forge execution-context guards, timing, parsing. Consumed by every script.
 2. Factory-function `library` that encapsulates a whole construction behind one overloaded function (a defaults arm + a full arm).
 3. Constructor-executed deployer `contract`: does its work in the constructor, stashes results, exposes a getter; invoked inline as `(new XDeployer(...)).getX()`.
 
 **Chain handling**:
-- Addresses are resolved from TOML config keyed by canonical chain NAME (`chainNameForChainId()` -> `".deployments.<CHAIN_NAME>."`), never hardcoded per deploy.
+- Operator addresses are resolved from `config.toml` (global, or keyed by chain id), never hardcoded per deploy. Chain binding lives at the invocation layer: the deploy recipe pins `--chain-id` from `CHAIN_ID=` (default Base Sepolia), which forge checks against the RPC; scripts stay chain-agnostic and read `block.chainid`. There is no Solidity chain registry.
 - `block.chainid` switches are used ONLY for immutable infra that genuinely differs per chain (factory addresses, verifier, mock-vs-real gating).
 - Prefer a resolution-order fallback for infra: hardcoded official mapping -> local JSON registry -> fresh deploy + configure.
 - Avoid in-script forking as the default: only `createSelectFork` when NOT anvil / NOT test / NOT script context (Foundry treats in-script forking as multi-chain execution, which breaks linked libraries).
@@ -169,14 +169,14 @@ Layout - three subfolders, load-bearing `.s.sol` vs `.sol` distinction:
 
 - **TOML for human-edited config; JSON for machine-written registries.** The two live in different directories so fs_permissions enforce the split: `config.toml` sits at the repo root under a read-only grant, registries under a read-write grant on `script/config/`. Foundry permits an access if *any* granted path covers it, so the human file must stay outside every read-write directory.
 - **Placement rule: config is what we control.** A value belongs in `config.toml` only if ViFi decides it and an operator may legitimately retune it per deployment or environment without a code change: `[owner].address`, `[treasury_adapter.<CHAIN_ID>].address`, future protocol params. Values we do *not* decide are facts, not config, and live in Solidity - where the compiler checksums addresses and a typo'd name is a build error instead of a silent lookup miss:
-  - Canonical third-party contract addresses (USDC etc.): constants in `script/helpers/Addresses.sol`, named `<THING>_<CHAIN_NAME>`, each with a block-explorer link comment, only for chains `Chains.sol` can resolve.
-  - Chain ids and canonical chain names: `script/helpers/Chains.sol`.
+  - Canonical third-party contract addresses (USDC etc.): constants in `script/helpers/Addresses.sol`, named `<THING>_<CHAIN>`, each with a block-explorer link comment, only for chains the Makefile's `RPC_URL_<id>` table covers.
+  - Chain ids: passed to deploy recipes as `CHAIN_ID=` and pinned via `--chain-id`, which forge checks against the RPC. No Solidity chain registry.
 
-  When adding a value, ask who sets it: fixed by a third party or by the chain itself -> Solidity constant; a ViFi decision an operator tunes -> `config.toml`; produced by a deploy -> JSON registry, never either of the first two.
+  When adding a value, ask who sets it: fixed by a third party -> Solidity constant; a ViFi decision an operator tunes -> `config.toml`; produced by a deploy -> JSON registry, never either of the first two.
 - Parsers tolerate multiple `config.toml` key shapes (`.<id>`, `._<id>`, `.<name>`) for backward compat.
 - Large integers are stored as quoted decimal strings (TOML int limits); parse with a `parseTomlUint` -> `parseDecimalUint(parseTomlString(...))` fallback.
 - **Scripts never round-trip TOML.** `vm.writeToml` rebuilds the document from its parsed values and silently strips **every comment in the file**, so `config.toml` is hand-edited and **read-only to scripts** - enforced by the fs_permissions layout above, and regression-tested byte-for-byte. Machine-written output goes to the JSON registries under `script/config/`, which have no comments to lose - that is the whole reason the TOML/JSON split exists. Where a script genuinely must extend the TOML (e.g. appending a `[[currencies]]` block), read the file and `vm.writeFile` the original text plus the addition; never reach for a cheatcode that reserializes the document.
-- **Gate every registry write on BROADCAST, not on "not a test"** (`Chains.isBroadcastContext(vm)`). A `--simulate` run is still a script context, so a "skip in test context" guard lets a dry run record an address from a transaction that was never mined.
+- **Gate every registry write on BROADCAST, not on "not a test"** (`ForgeContext.isBroadcastContext(vm)`). A `--simulate` run is still a script context, so a "skip in test context" guard lets a dry run record an address from a transaction that was never mined.
 - Per-chain JSON registry filename schema: `deployments.<thing>.chain_<chainId>.json`, body `{ "<thing>": "0x..." }`. Real-chain registries are committed; anvil (31337) ones are ignored.
 
 ---
@@ -185,7 +185,7 @@ Layout - three subfolders, load-bearing `.s.sol` vs `.sol` distinction:
 
 - Terse recipe-per-op, env-driven; recipes prefixed `@`, grouped by concern with blank-line separators. Robust bash in multi-line recipes: `set -euo pipefail`, `trap cleanup EXIT`.
 - Chain ids, tool paths, and script knobs are `?=` variables at the top, so every one of them is override-able from the environment (`BASE_SEPOLIA_CHAIN_ID ?= 84532`, `VFE_PROPOSER_ACCOUNT ?= vifi`).
-- **Target naming**: `<verb>-<subject>-<chain>[-test][-simulate]`. Simulate/broadcast pairs differ only by `--broadcast`. Mode threaded via env prefix on the recipe (`@VFE_SCRIPT_MODE=PROPOSE $(FORGE) script ...`).
+- **Target naming**: `<verb>-<subject>[-test][-simulate]`, chain-agnostic. The target chain is a parameter, not part of the name: `make deploy-vifi CHAIN_ID=<id>` (default Base Sepolia), with the RPC resolved from the `RPC_URL_<id>` table and a `check-rpc` guard refusing unconfigured chains. Simulate/broadcast pairs differ only by `--broadcast`. Mode threaded via env prefix on the recipe (`@VFE_SCRIPT_MODE=PROPOSE $(FORGE) script ...`).
 - Standard `forge script` flags: `--account vifi --password $(PASSWORD) --disable-block-gas-limit --slow --delay 100 --rpc-url ... --broadcast --chain-id ...`. Keystore account auth, not raw keys.
 
 ---
