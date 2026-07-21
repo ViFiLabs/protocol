@@ -1,11 +1,15 @@
 # Light gate on every pull request: build, format, light-fuzz tests with the
-# gas/size snapshots enforced, and a hard 90% coverage floor.
+# gas/size snapshots enforced, and the coverage floor from `make coverage`.
 #
 # The heavy fuzz/invariant profile runs on merge instead — see merge.yml.
 name: pr
 
 on:
   pull_request:
+
+# Least privilege: no job here writes a PR comment, so read is all that is needed.
+permissions:
+  contents: read
 
 # A new push to the same PR cancels the previous run.
 concurrency:
@@ -82,24 +86,10 @@ jobs:
         with:
           version: ${{ env.FOUNDRY_VERSION }}
 
-      - name: forge coverage
-        run: forge coverage --report lcov --report summary
+      # Hard gate. The command and its threshold live in the Makefile so CI and a
+      # local `make coverage` can never disagree.
+      - name: coverage
+        run: make coverage
         env:
           RPC_BASE: ${{ secrets.RPC_BASE }}
           RPC_BASE_SEPOLIA: ${{ secrets.RPC_BASE_SEPOLIA }}
-
-      - name: Filter test/ and script/ out of the report
-        run: |
-          sudo apt-get update && sudo apt-get install -y lcov
-          lcov --remove lcov.info 'test/*' 'script/*' \
-            --output-file lcov.filtered.info \
-            --rc branch_coverage=1 --ignore-errors unused
-
-      # Hard gate, not advisory: below 90% the PR fails.
-      - name: Enforce 90% minimum coverage
-        uses: zgosalvez/github-actions-report-lcov@v4
-        with:
-          coverage-files: lcov.filtered.info
-          minimum-coverage: 90
-          github-token: ${{ secrets.GITHUB_TOKEN }}
-          update-comment: true
