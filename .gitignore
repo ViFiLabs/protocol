@@ -8,9 +8,9 @@ out/
 broadcast/**/dry-run/
 broadcast/*/31337/
 
-# Registries a deploy wrote against a local anvil chain. Real-chain registries
-# ARE committed — they are the queryable source of truth for deployed addresses.
-script/config/deployments.*.chain_31337.json
+# Run reports written by deploy scripts: disposable logs of the last run, never
+# a source of truth. Deployed addresses are read from broadcast/ artifacts.
+output/
 
 # Secrets, RPC URLs, and script mode. Committed template: .env.example
 .env

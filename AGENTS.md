@@ -131,17 +131,19 @@ Layout - three subfolders, load-bearing `.s.sol` vs `.sol` distinction:
 | `script/` (root) | Runnable deploy scripts with `run()` | `Deploy<Thing>.s.sol` |
 | `script/helpers/` | Reusable wrappers imported by scripts (never run directly) | `<Thing>.sol` (no `.s`) |
 | `script/interactions/` | On-chain interaction scripts | `<Thing>Interactions.s.sol` |
-| `script/config/` | JSON machine registries (human config is `config.toml` at repo root) | `*.json` |
+| `output/` (gitignored) | Disposable run reports written by deploy scripts | `*.json` |
+
+**Deploy scripts are thin, untested shells.** All deploy logic (config resolution, deployment, post-deploy verification) lives in a `script/helpers/` library the test suite exercises directly (`ViFiCoreDeploy`); the `.s.sol` script only adds broadcast, logging, and the run report. Tests never execute a script entry point, so scripts need no execution-context introspection (`vm.isContext`) - same factoring as aave-v4 (`src/deployments/` orchestration) and uniswap v4-periphery (`test/shared/Deploy.sol` helpers).
 
 **Unified wrapper patterns** (three idioms):
-1. Stateless `library` of pure/view script helpers (takes `VmSafe vm_` explicitly). Single source of truth for forge execution-context guards, timing, parsing. Consumed by every script.
+1. Stateless `library` of pure/view script helpers. Single source of truth for the logic it wraps (deploy steps, timing, parsing). Consumed by scripts and tests alike.
 2. Factory-function `library` that encapsulates a whole construction behind one overloaded function (a defaults arm + a full arm).
 3. Constructor-executed deployer `contract`: does its work in the constructor, stashes results, exposes a getter; invoked inline as `(new XDeployer(...)).getX()`.
 
 **Chain handling**:
 - Operator addresses are resolved from `config.toml` (global, or keyed by chain id), never hardcoded per deploy. Chain binding lives at the invocation layer: the deploy recipe pins `--chain-id` from `CHAIN_ID=` (default Base Sepolia), which forge checks against the RPC; scripts stay chain-agnostic and read `block.chainid`. There is no Solidity chain registry.
 - `block.chainid` switches are used ONLY for immutable infra that genuinely differs per chain (factory addresses, verifier, mock-vs-real gating).
-- Prefer a resolution-order fallback for infra: hardcoded official mapping -> local JSON registry -> fresh deploy + configure.
+- Prefer a resolution-order fallback for infra: hardcoded official mapping (`Addresses.sol`) -> fresh deploy + configure.
 - Avoid in-script forking as the default: only `createSelectFork` when NOT anvil / NOT test / NOT script context (Foundry treats in-script forking as multi-chain execution, which breaks linked libraries).
 
 **Foundry idioms**:
@@ -161,23 +163,22 @@ Layout - three subfolders, load-bearing `.s.sol` vs `.sol` distinction:
 - Custom deterministic stringifiers `toAsciiString(address)` / `toHexString(bytes32)` for JSON/TS output (checksum-free, lowercase).
 
 **Deployment audit trail (`broadcast/`)**:
-- **Commit the `broadcast/` artifacts.** Foundry writes `broadcast/<Script>.s.sol/<chainId>/run-latest.json` on every broadcast; keep these in git. They are an immutable, per-chain record of exactly what was deployed, with what calldata, in what tx order - a deployment audit trail that complements (does not replace) the human-editable JSON registries in `script/config/`. Keep both: the config registry is the queryable source of truth, `broadcast/` is the receipt.
+- **Commit the `broadcast/` artifacts.** Foundry writes `broadcast/<Script>.s.sol/<chainId>/run-latest.json` on every broadcast; keep these in git. They are an immutable, per-chain record of exactly what was deployed, with what calldata, in what tx order - and they are THE record: deployed addresses are read from here (or from the chain), never from the disposable `output/` run reports.
 
 ---
 
-### 8. Config conventions (`config.toml` + `script/config/`)
+### 8. Config conventions (`config.toml` + `output/`)
 
-- **TOML for human-edited config; JSON for machine-written registries.** The two live in different directories so fs_permissions enforce the split: `config.toml` sits at the repo root under a read-only grant, registries under a read-write grant on `script/config/`. Foundry permits an access if *any* granted path covers it, so the human file must stay outside every read-write directory.
+- **TOML for human-edited config; disposable JSON run reports for script output.** The two live in different directories so fs_permissions enforce the split: `config.toml` sits at the repo root under a read-only grant, run reports under a read-write grant on `output/`. Foundry permits an access if *any* granted path covers it, so the human file must stay outside every read-write directory.
 - **Placement rule: config is what we control.** A value belongs in `config.toml` only if ViFi decides it and an operator may legitimately retune it per deployment or environment without a code change: `[owner].address`, `[treasury_adapter.<CHAIN_ID>].address`, future protocol params. Values we do *not* decide are facts, not config, and live in Solidity - where the compiler checksums addresses and a typo'd name is a build error instead of a silent lookup miss:
   - Canonical third-party contract addresses (USDC etc.): constants in `script/helpers/Addresses.sol`, named `<THING>_<CHAIN>`, each with a block-explorer link comment, only for chains the Makefile's `RPC_URL_<id>` table covers.
   - Chain ids: passed to deploy recipes as `CHAIN_ID=` and pinned via `--chain-id`, which forge checks against the RPC. No Solidity chain registry.
 
-  When adding a value, ask who sets it: fixed by a third party -> Solidity constant; a ViFi decision an operator tunes -> `config.toml`; produced by a deploy -> JSON registry, never either of the first two.
+  When adding a value, ask who sets it: fixed by a third party -> Solidity constant; a ViFi decision an operator tunes -> `config.toml`; produced by a deploy -> the committed `broadcast/` artifact (plus a disposable `output/` run report), never either of the first two.
 - Parsers tolerate multiple `config.toml` key shapes (`.<id>`, `._<id>`, `.<name>`) for backward compat.
 - Large integers are stored as quoted decimal strings (TOML int limits); parse with a `parseTomlUint` -> `parseDecimalUint(parseTomlString(...))` fallback.
-- **Scripts never round-trip TOML.** `vm.writeToml` rebuilds the document from its parsed values and silently strips **every comment in the file**, so `config.toml` is hand-edited and **read-only to scripts** - enforced by the fs_permissions layout above, and regression-tested byte-for-byte. Machine-written output goes to the JSON registries under `script/config/`, which have no comments to lose - that is the whole reason the TOML/JSON split exists. Where a script genuinely must extend the TOML (e.g. appending a `[[currencies]]` block), read the file and `vm.writeFile` the original text plus the addition; never reach for a cheatcode that reserializes the document.
-- **Gate every registry write on BROADCAST, not on "not a test"** (`ForgeContext.isBroadcastContext(vm)`). A `--simulate` run is still a script context, so a "skip in test context" guard lets a dry run record an address from a transaction that was never mined.
-- Per-chain JSON registry filename schema: `deployments.<thing>.chain_<chainId>.json`, body `{ "<thing>": "0x..." }`. Real-chain registries are committed; anvil (31337) ones are ignored.
+- **Scripts never round-trip TOML.** `vm.writeToml` rebuilds the document from its parsed values and silently strips **every comment in the file**, so `config.toml` is hand-edited and **read-only to scripts** - enforced by the fs_permissions layout above. Machine-written output goes to `output/`, which has no comments to lose. Where a script genuinely must extend the TOML (e.g. appending a `[[currencies]]` block), read the file and `vm.writeFile` the original text plus the addition; never reach for a cheatcode that reserializes the document.
+- **The committed record of a deployment is the `broadcast/` artifact forge writes** - what was deployed, with what calldata, confirmed on-chain. Run reports under `output/` (`<thing>.chain_<chainId>.json`) are disposable logs of the last run, written unconditionally (dry runs included) precisely because they are gitignored and authoritative for nothing. Never read a deployed address from `output/`.
 
 ---
 
