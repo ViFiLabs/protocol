@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: MIT
 pragma solidity 0.8.30;
 
+import {Dollars, Fiat} from "src/utils/Money.sol";
+
 /// @notice Enums and structs shared by more than one contract.
 /// @dev Holds no logic and no state — type declarations only. May import
 /// interface types for typed fields.
@@ -16,12 +18,217 @@ pragma solidity 0.8.30;
 /// Enum ordinals are load-bearing once stored calldata or an integrator depends
 /// on them, so a superseded value is deprecated in place, never deleted:
 /// `/// @notice DEPRECATED: <reason> — use <replacement> instead.`
+///
+/// Layout provenance: the storage structs below transcribe the printed spec
+/// blocks verbatim (vificore-tech-spec 6.1, 6.2, 6.2.1) — printed-only, no
+/// interpolated placements. Types the spec references but never prints
+/// (Roles, AYCPosition, PendingRelease, OracleGateConfig, Status) carry
+/// prose-derived provisional shapes, each flagged with the ticket that
+/// finalizes it. Money typing (Dollars / Fiat) is the #16 adoption; the spec
+/// prints these fields as uint256 and absorbs the refinement upstream.
 library DataTypes {
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
     /*                     Enums Definitions                      */
     /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
+
+    /// @notice VFE lifecycle state: Active | Terminated (rate-locked).
+    /// @dev Provisional (never printed; ordinals canonical once shipped);
+    /// finalized with the termination ticket (#54).
+    enum Status {
+        Active,
+        Terminated
+    }
+
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
     /*                    Structs Definitions                     */
     /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
 
+    /// @notice Cooldown queue entry: rent-inactive but pool-active until tau
+    /// elapses (spec 3.4).
+    /// @dev Provisional shape (never printed); finalized with the Guarantor
+    /// leave ticket (#44).
+    struct PendingRelease {
+        uint256 shares;
+        uint64 releasableAt;
     }
+
+    /// @notice The commitment lock over one book's liquidity (spec 3.4).
+    struct GuarantorBook {
+        /// @notice Committed shares S_G; the rent accumulator's denominator.
+        uint256 sG;
+        /// @notice Rent accumulator a_B: cumulative B_U per committed share.
+        uint256 aB;
+        /// @notice Committed shares per holder (g_i).
+        mapping(address holder => uint256) gI;
+        /// @notice Rent debt per holder (d_i); claimable_i = g_i * a_B - d_i.
+        mapping(address holder => uint256) dI;
+        /// @notice Cooldown queue per holder.
+        mapping(address holder => PendingRelease[]) pending;
+    }
+
+    /// @notice Per-book parameters, fixed at listing (the Blue pattern, spec 2.3).
+    struct BookConfig {
+        /// @notice StableSwap amplification A_ss (default 1000).
+        uint256 aSS;
+        /// @notice Pool fee f_ss; may be zero; accrues to the book.
+        uint256 fSS;
+        /// @notice Guarantor cooldown tau (default 7d, min 1d).
+        uint64 tau;
+    }
+
+    /// @notice One stable book per (currency, wrapper); the wrapper key is the
+    /// book's identity (spec 3.3, 7.1.1).
+    struct WrapperBook {
+        /// @notice Synthetic leg; a location within wF. // 18d
+        Fiat xSynF;
+        /// @notice rwa leg; user property, absent from every backing computation (I8). // 18d
+        Fiat yRwaF;
+        /// @notice The commitment lock over this book's liquidity.
+        GuarantorBook guarantor;
+        /// @notice Registration-fixed book parameters; immutable after listing.
+        BookConfig cfg;
+    }
+
+    /// @notice Initial guard values handed to a currency's OracleGate at
+    /// registration (spec 3.7.1); the guard's own state lives in the gate.
+    /// @dev Provisional shape (never printed); finalized with the OracleGate
+    /// ticket (#40). Ordered so the two uint64 bounds pack into one slot.
+    struct OracleGateConfig {
+        /// @notice Per-print deviation bound b. // 1e18-scaled
+        uint256 b;
+        /// @notice Windowed cumulative movement bound m. // 1e18-scaled
+        uint256 m;
+        /// @notice Publication-age bound tau_o.
+        uint64 tauO;
+        /// @notice Staleness threshold tau_stale; past it lambda degrades to 1.
+        uint64 tauStale;
+    }
+
+    /// @notice Currency-level immutables, written once at registerCurrency
+    /// (spec 7.1).
+    struct RegistrationConfig {
+        /// @notice Issuer address; the genesis Guarantor.
+        address issuer;
+        /// @notice Issuer premium rate I_R; the genesis pool opens at rho = I_R. // 1e18-scaled
+        uint256 iR;
+        /// @notice Initial guard values handed to the currency's OracleGate.
+        OracleGateConfig gateConfig;
+        /// @notice The currency's ERC20Proxy address (CREATE2 on currencyId).
+        address fiatProxy;
+        /// @notice Swap-fee snapshot at registration: gamma, and the alpha
+        /// share of it (beta = 1 - alpha). // BPS
+        uint256 gamma;
+        uint256 alphaShare;
+    }
+
+    /// @notice Per-currency runtime parameters, Curator-tunable within the
+    /// G-48 ranges (spec 9.2, 9.8); genesis-valued by registerCurrency.
+    /// @dev Type printed in spec 6.2.1 but attached to no storage location in
+    /// any printed block — deliberately NOT a member of VFE or CoreStorage
+    /// here (printed-only). Placement lands with the governance tickets
+    /// (#39/#48) once the spec rules it; ERC-7201 appends are offset-safe.
+    struct CurrencyParams {
+        /// @notice Reserve-ratio ceiling RR_max; vent fires iff RR > RR_max.
+        uint256 rrMax;
+        /// @notice Funding-curve exponent n (lambda = FR^n; default 1).
+        uint256 fundingN;
+        /// @notice Per-epoch HubToHeadroom deploy cap.
+        uint256 deployEpochCap;
+    }
+
+    /// @notice Role addresses: owner timelock, curator, allocator, guardian
+    /// (spec 6.1).
+    /// @dev Provisional shape (never printed); finalized with the role-wiring
+    /// ticket (#39).
+    struct Roles {
+        address owner;
+        address curator;
+        address allocator;
+        address guardian;
+    }
+
+    /// @notice One adapter's position row: balance plus the Curator-fixed
+    /// admission parameters (spec 2.4; Aave-style stewardship).
+    /// @dev Provisional shape (never printed); finalized with the adapter
+    /// interface ticket (#42). Ordered so the two uint64 cadence fields pack.
+    struct AYCPosition {
+        /// @notice Booked position balance. // 18d
+        Dollars balance;
+        /// @notice Exposure cap. // 18d
+        Dollars exposureCap;
+        /// @notice Valuation haircut. // BPS
+        uint256 haircut;
+        /// @notice Publisher-trust band. // 1e18-scaled
+        uint256 trustBand;
+        /// @notice Staleness posture for the adapter's valuation.
+        uint64 staleness;
+        /// @notice Harvest cadence.
+        uint64 harvestCadence;
+    }
+
+    /// @notice One ledger per (logicalCurrency, version); all amounts
+    /// 18-decimal fixed point (spec 6.2, transcribed verbatim).
+    /// @dev cU = sU - sR and k = xR * yF are derived, never stored.
+    struct VFE {
+        /// @notice USD supply (CM 1). // 18d
+        Dollars sU;
+        /// @notice Redemption-token supply. // 18d, R units
+        uint256 sR;
+        /// @notice Fiat supply. // 18d
+        Fiat sF;
+        /// @notice vpAMM redemption-token reserve. // 18d, R units
+        uint256 xR;
+        /// @notice vpAMM fiat reserve. // 18d
+        Fiat yF;
+        /// @notice Circulating fiat, the aggregate over the modality leaves (I9). // 18d
+        Fiat wF;
+        /// @notice Tokenized leaf: the ERC-6909 table's total for this id (I10). // 18d
+        Fiat wTknF;
+        /// @notice Parked fiat book. // 18d
+        Fiat zF;
+        /// @notice Parked R book; fills on fiat-bound P7 deploys, drains on P8. // 18d, R units
+        uint256 zR;
+        /// @notice Escrowed USD, gross; stored aggregate of the four-term escrow (I1). // 18d
+        Dollars eU;
+        /// @notice Alpha-share fee bucket. // 18d
+        Dollars qU;
+        /// @notice Beta-share rent bucket; the Guarantor claim. // 18d
+        Dollars bU;
+        /// @notice Hub (airlock) bucket. // 18d
+        Dollars hU;
+        /// @notice L-book supply; NAV_LP and NAV_L are derived on read. // 18d, L units
+        uint256 sL;
+        /// @notice Last accepted oracle rate. // 1e18-scaled
+        uint256 oR;
+        /// @notice Acceptance time; the staleness input for the lambda degrade.
+        uint64 oRTimestamp;
+        /// @notice One stable book per listed wrapper (CM 5.7, multi-wrapper form).
+        mapping(bytes32 wrapper => WrapperBook) books;
+        /// @notice Registration-time currency-level immutables.
+        RegistrationConfig config;
+        /// @notice Active | Terminated (rate-locked).
+        Status status;
+        /// @notice Set once at termination. // 1e18-scaled
+        uint256 lockedRate;
+        /// @notice Exit-depth floor breach timestamp; 0 = none.
+        uint64 thetaBreachedAt;
+    }
+
+    /// @notice ViFiCore's persistent state, rooted at the published ERC-7201
+    /// namespace (spec 6.1 + 6.5, transcribed verbatim). Inherited v4 bases
+    /// keep their own sequential slots; the two regimes coexist by
+    /// construction.
+    /// @custom:storage-location erc7201:vifi.core.main
+    struct CoreStorage {
+        /// @notice Allocatable USDC float. // 18d
+        Dollars aU;
+        /// @notice Manager treasury bucket (G-50); zero in the active configuration. // 18d
+        Dollars tU;
+        /// @notice Per-currency ledgers; currencyId = keccak256(logicalCurrencyId, version).
+        mapping(bytes32 currencyId => VFE) vfes;
+        /// @notice Adapter positions (spec 2.4).
+        mapping(address adapter => AYCPosition) ayc;
+        /// @notice Role addresses.
+        Roles roles;
+    }
+}
