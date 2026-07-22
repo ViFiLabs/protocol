@@ -1,0 +1,45 @@
+# Light gate on every pull request: build, format, light-fuzz tests with the
+# gas/size snapshots enforced. Runs on CodeBuild project `protocol-pr-gate`
+# (org Actions billing blocks workflow runs; see protocol#5).
+#
+# The heavy fuzz/invariant profile runs on merge instead — see merge.yml.
+#
+# Scope decision (protocol#5): build tests only. No coverage gate, no GitHub
+# write-back, and public RPC endpoints as plain env — no fork tests exist yet,
+# so keyed RPC secrets are not needed. Revisit when fork tests land.
+
+version: 0.2
+
+env:
+  variables:
+    # Pinned, never `stable`: gas snapshots are meaningless if the toolchain
+    # drifts underneath them. Bump deliberately, in its own PR, in lockstep
+    # with merge.yml.
+    FOUNDRY_VERSION: v1.5.1
+    FOUNDRY_PROFILE: pr
+    # Enforces the committed snapshots/*.json — any gas or bytecode-size drift
+    # fails here, so a regression is a review artifact rather than a
+    # production surprise. This is also the 24 KB deployability gate.
+    FORGE_SNAPSHOT_CHECK: "true"
+    # Public endpoints (protocol#5 decision): read by the script layer via
+    # vm.envString; nothing forks in tests today.
+    RPC_BASE: https://mainnet.base.org
+    RPC_BASE_SEPOLIA: https://sepolia.base.org
+
+phases:
+  install:
+    commands:
+      - curl -fsSL https://foundry.paradigm.xyz | bash
+      - export PATH="$HOME/.foundry/bin:$PATH"
+      - foundryup --install "$FOUNDRY_VERSION"
+      - git submodule update --init --recursive
+
+  build:
+    commands:
+      - forge build --sizes
+      # Fails on any drift, which guarantees `forge fmt` was run. The same
+      # check runs locally as a pre-commit hook.
+      - forge fmt --check
+      # --isolate runs each top-level call as its own transaction: required
+      # for the gas accounting behind the snapshots to be accurate.
+      - forge test --isolate -vvv
