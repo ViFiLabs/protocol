@@ -1,0 +1,26 @@
+# Human-edited deployment config for vifi/contracts-v2.
+#
+# This file holds operator-controlled params only: scripts resolve them from
+# here (global, or keyed by chain id for per-chain sections), never hardcoded
+# per deploy and never read from env vars. Env is for RPC URLs, secrets, and
+# mode only. Fixed
+# third-party addresses (canonical USDC etc.) are not config - they live as
+# checksummed constants in script/helpers/Addresses.sol.
+#
+# Scripts NEVER write to this file. It sits at the repo root, outside the
+# read-write fs_permissions granted on output/, so any cheatcode write
+# reverts. The committed record of a deployment is the broadcast/ artifact
+# forge writes; scripts also drop a disposable, gitignored run report under
+# output/.
+#
+# Large integers are stored as QUOTED DECIMAL STRINGS — TOML's integer range
+# cannot hold e.g. 1e27 — and parsed with a parseTomlUint -> parseDecimalUint
+# fallback.
+
+[owner]
+address = "0x217dfcc83d0a1f691f6deb4ea159f1460cecb9e6"
+
+# Per-chain-id adapters. Parsers tolerate the .<id> / ._<id> / .<name> key
+# shapes for backward compat.
+# [treasury_adapter.84532]
+# address = "0x..."

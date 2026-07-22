@@ -3,7 +3,42 @@
 # Git commit hooks are managed by pre-commit (https://pre-commit.com) and run
 # on the uv-managed Python toolchain — no npm / yarn / pnpm install required.
 
+-include .env
+
+SHELL := bash
+
+# Tool paths — override from the environment if a tool is not on PATH.
+FORGE ?= forge
+
+# Chain binding — the single home for it. Deploy recipes take the target chain
+# as `CHAIN_ID=<id>` (default Base Sepolia) and pin --chain-id, which forge
+# checks against the RPC before running; scripts read block.chainid and keep no
+# chain registry of their own. The RPC URL is resolved from RPC_URL_<id> below:
+# add a chain by adding one line, not a new recipe.
+BASE_SEPOLIA_CHAIN_ID ?= 84532
+BASE_CHAIN_ID ?= 8453
+ANVIL_CHAIN_ID ?= 31337
+
+CHAIN_ID ?= $(BASE_SEPOLIA_CHAIN_ID)
+RPC_URL_84532 ?= $(RPC_BASE_SEPOLIA)
+RPC_URL_8453 ?= $(RPC_BASE)
+RPC_URL_31337 ?= http://127.0.0.1:8545
+RPC_URL = $(RPC_URL_$(CHAIN_ID))
+
+# Script knobs. VFE_SCRIPT_MODE is threaded onto individual deploy recipes.
+VFE_PROPOSER_ACCOUNT ?= vifi
+
+# Minimum line coverage of src/, enforced by `coverage` locally and in CI.
+COVERAGE_MIN ?= 95
+
 .PHONY: install hooks hooks-run hooks-uninstall
+.PHONY: build fmt fmt-check test test-pr test-ci coverage snapshot clean
+.PHONY: deploy-vifi deploy-vifi-simulate check-rpc
+
+# Flags shared by every `forge script` invocation. Keystore account auth, never
+# a raw private key.
+FORGE_SCRIPT_FLAGS ?= --account $(VFE_PROPOSER_ACCOUNT) --password $(PASSWORD) \
+	--disable-block-gas-limit --slow --delay 100
 
 # One-command bootstrap for a fresh clone. Run once after `git clone`.
 #
@@ -30,3 +65,75 @@ hooks-run:
 # Remove the wired git hooks (the pre-commit tool itself stays installed).
 hooks-uninstall:
 	pre-commit uninstall --hook-type pre-commit --hook-type commit-msg
+
+# Build every contract and print runtime code sizes (the 24 KB deployability
+# gate is enforced by the committed size snapshots, not by this target).
+build:
+	@$(FORGE) build --sizes
+
+# Apply / check formatting. `fmt-check` is what the pre-commit hook and CI run.
+fmt:
+	@$(FORGE) fmt
+
+fmt-check:
+	@$(FORGE) fmt --check
+
+# Test rungs, escalating fuzz/invariant depth on a fixed seed.
+#   test     -> local default profile
+#   test-pr  -> light gate, mirrors pr.yml
+#   test-ci  -> heavy gate, mirrors merge.yml
+# --isolate runs each top-level call as its own transaction, which is what makes
+# the gas accounting behind the snapshots accurate.
+test:
+	@$(FORGE) test --isolate
+
+test-pr:
+	@FOUNDRY_PROFILE=pr $(FORGE) test --isolate
+
+test-ci:
+	@FOUNDRY_PROFILE=ci $(FORGE) test --isolate
+
+# Line coverage of src/, gated at COVERAGE_MIN. `src/mocks` is testnet-only
+# stand-in code and is excluded alongside script/ and test/.
+#
+# FORGE_SNAPSHOT_EMIT=false because coverage builds are instrumented: letting
+# them write would overwrite the committed gas/size snapshots with numbers that
+# then fail the snapshot gate.
+coverage:
+	@FORGE_SNAPSHOT_EMIT=false $(FORGE) coverage --no-match-coverage "^(script|test)/|^src/mocks/" --report summary --report lcov
+	@awk -F: -v min=$(COVERAGE_MIN) '/^LF:/{lf+=$$2} /^LH:/{lh+=$$2} \
+		END {pct = lf ? 100*lh/lf : 0; printf "\nline coverage %.1f%% (%d/%d), minimum %s%%\n", pct, lh, lf, min; \
+		if (lf == 0 || pct < min) exit 1}' lcov.info
+
+# Re-record the committed gas / bytecode-size snapshots. Run after an
+# intentional change, then commit the diff as a review artifact.
+#
+# Pins the profile deliberately: a debug-profile run records different gas and
+# bytecode sizes (no viaIR, small optimizer budget) and would fail CI.
+snapshot:
+	@FOUNDRY_PROFILE=pr $(FORGE) test --isolate
+
+clean:
+	@$(FORGE) clean
+
+# Refuse to run against a chain with no configured RPC.
+check-rpc:
+	@test -n "$(RPC_URL)" || { echo "error: no RPC for chain id $(CHAIN_ID) — set RPC_URL_$(CHAIN_ID) (or the matching RPC_<CHAIN> var in .env)"; exit 1; }
+
+# Deploy ViFiCore to $(CHAIN_ID), default Base Sepolia. The -simulate twin
+# differs only by omitting --broadcast; run it first. Governance is read from
+# config.toml, and the script's own post-deploy asserts fail the run if the
+# live contract does not match it.
+#   make deploy-vifi                    # Base Sepolia
+#   make deploy-vifi CHAIN_ID=8453      # Base mainnet
+#   make deploy-vifi CHAIN_ID=31337     # local anvil
+deploy-vifi-simulate: check-rpc
+	@$(FORGE) script script/DeployViFiCore.s.sol:DeployViFiCore \
+		$(FORGE_SCRIPT_FLAGS) \
+		--rpc-url $(RPC_URL) --chain-id $(CHAIN_ID)
+
+deploy-vifi: check-rpc
+	@$(FORGE) script script/DeployViFiCore.s.sol:DeployViFiCore \
+		$(FORGE_SCRIPT_FLAGS) \
+		--rpc-url $(RPC_URL) --chain-id $(CHAIN_ID) \
+		--broadcast
