@@ -1,0 +1,15 @@
+# Code owners for the ViFi protocol repository.
+#
+# GitHub automatically requests a review from the owners listed below whenever
+# a pull request touches a matching path. Paired with the "Require review from
+# Code Owners" branch-protection rule on `main`, a code-owner approval becomes
+# a merge requirement — so no PR lands without their sign-off.
+#
+# Syntax notes:
+#   - Patterns follow .gitignore rules; `*` matches every file in the repo.
+#   - For any given path, the LAST matching pattern wins.
+#   - List all required owners on a single line for a pattern (owners on a
+#     later line for the same pattern would override, not add).
+
+# All files — every PR requires review from both code owners.
+*       @0xumarkhatab @shottah
