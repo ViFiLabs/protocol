@@ -144,6 +144,16 @@ contract MoneyTest is Test {
         assertLt(Fiat.unwrap(residue), factor);
     }
 
+    function test_toNative_dollars_zeroFactorPanics() public {
+        vm.expectRevert(stdError.divisionError);
+        w.toNativeDollars(Dollars.wrap(1e18), 0);
+    }
+
+    function test_toNative_fiat_zeroFactorPanics() public {
+        vm.expectRevert(stdError.divisionError);
+        w.toNativeFiat(Fiat.wrap(1e18), 0);
+    }
+
     function test_fuzz_toNative_fiat_reconstructs(uint256 a, uint8 decimals) public view {
         decimals = uint8(bound(decimals, 0, 18));
         uint256 factor = 10 ** (18 - uint256(decimals));
