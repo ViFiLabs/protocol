@@ -13,9 +13,10 @@ import {Errors} from "src/utils/Errors.sol";
 /// Requirements-before-Effects ordering intact - a check in the derived constructor's body would
 /// run AFTER this assignment, not before.
 ///
-/// Storage layout is append-only: new variables go at the END, below the last declaration. This
-/// contract has no proxy today, but reordering these slots is exactly the kind of change that is
-/// silent at compile time and catastrophic later.
+/// Storage layout is append-only: new variables go at the END, below the last declaration. Not
+/// an upgradeability concern - there is no proxy and the posture is immutable, so a redeploy
+/// gets a fresh layout - but off-chain consumers (subgraph, indexers, tooling) hardcode storage
+/// slot numbers, and stable ordering keeps cross-version layout diffs legible.
 abstract contract ViFiCoreStorage {
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
     /*                     Storage Variables                      */
