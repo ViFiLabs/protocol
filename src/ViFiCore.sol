@@ -1,7 +1,10 @@
 // SPDX-License-Identifier: MIT
 pragma solidity 0.8.30;
 
+import {ERC6909Claims} from "v4-core/src/ERC6909Claims.sol";
 import {IViFiCore} from "src/interfaces/IViFiCore.sol";
+import {Errors} from "src/utils/Errors.sol";
+import {Fiat} from "src/utils/Money.sol";
 import {ViFiCoreStorage} from "src/ViFiCoreStorage.sol";
 import {DataTypes} from "src/utils/DataTypes.sol";
 import {VARQ} from "src/libraries/VARQ.sol";
@@ -21,7 +24,7 @@ __      __ _  ______  _    _____
 
 /// @notice Skeleton for the protocol core. Carries governance wiring and nothing else yet.
 /// @dev State lives in `ViFiCoreStorage`, including the constructor that validates and binds it.
-contract ViFiCore is ViFiCoreStorage, IViFiCore {
+contract ViFiCore is ViFiCoreStorage, IViFiCore, ERC6909Claims {
     // The five internal libraries operate on CoreStorage by reference with an
     // explicit receiver — never `using ... for *` (spec 5).
     using VARQ for DataTypes.CoreStorage;
@@ -36,6 +39,46 @@ contract ViFiCore is ViFiCoreStorage, IViFiCore {
 
     constructor(address _governance) ViFiCoreStorage(_governance) {
         emit Deployed(_governance);
+    }
+
+    /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
+    /*              vFiat ledger ( ERC-6909 overrides )           */
+    /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
+
+    /// @notice Closed by design: vFiat moves only through its currency's proxy
+    /// (spec 6.3, decision 2026-07-19). Enforced, not conventional.
+    function transfer(address, uint256, uint256) public pure override returns (bool) {
+        revert Errors.VFC__VFiatTransferClosed();
+    }
+
+    /// @notice The sole vFiat mover: the currency's ERC20Proxy is the born
+    /// operator of its id, replacing the v4 operator/allowance authorization
+    /// wholesale (spec 6.3). ERC-20 allowances live proxy-side; an
+    /// unregistered id has a zero proxy and authorizes nobody. Deliberately no
+    /// pause gate: a transfer moves no aggregate and threatens no invariant
+    /// (spec 9.4), so I9's wF stays untouched here by construction.
+    function transferFrom(address sender, address receiver, uint256 id, uint256 amount) public override returns (bool) {
+        require(msg.sender == _coreStorage().vfes[bytes32(id)].config.fiatProxy, Errors.VFC__NotFiatProxy());
+        balanceOf[sender][id] -= amount;
+        balanceOf[receiver][id] += amount;
+        emit Transfer(msg.sender, sender, receiver, id, amount);
+        return true;
+    }
+
+    /// @dev Settlement mint (spec 5.1: holdings book at take/burn time) also
+    /// maintains wTknF, the table's per-currency total (I10 leaf).
+    function _mint(address receiver, uint256 id, uint256 amount) internal override {
+        DataTypes.VFE storage vfe = _coreStorage().vfes[bytes32(id)];
+        vfe.wTknF = vfe.wTknF + Fiat.wrap(amount);
+        super._mint(receiver, id, amount);
+    }
+
+    /// @dev Settlement burn mirrors the total down; checked math, so a burn
+    /// past the recorded total reverts before touching balances.
+    function _burn(address sender, uint256 id, uint256 amount) internal override {
+        DataTypes.VFE storage vfe = _coreStorage().vfes[bytes32(id)];
+        vfe.wTknF = vfe.wTknF - Fiat.wrap(amount);
+        super._burn(sender, id, amount);
     }
 
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/

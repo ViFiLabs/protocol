@@ -31,6 +31,14 @@ library Errors {
 
     /// @notice The core would be permanently ungovernable, so construction is rejected outright.
     error VFC__ZeroGovernance();
+
+    /// @notice The raw ERC-6909 `transfer` is closed by design: vFiat moves only through its
+    /// currency's proxy (spec 6.3, decision 2026-07-19).
+    error VFC__VFiatTransferClosed();
+
+    /// @notice `transferFrom` is proxy-only: the currency's ERC20Proxy is the born operator of
+    /// its id, replacing the v4 operator/allowance authorization (spec 6.3).
+    error VFC__NotFiatProxy();
     // @notice Temporary error for unimplemented VARQ functions.
     /// @notice DEPRECATED: VARQ's pure-math stubs gained bodies (#23) - kept in place per the
     /// deprecate-by-annotation rule.
