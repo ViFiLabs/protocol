@@ -21,6 +21,10 @@ library Errors {
     // Errors raised from more than one scope. Anything used by a single contract
     // belongs in that contract's group below, not here.
 
+    /// @notice Stub member whose body lands with a later ticket; callable but
+    /// deliberately unimplemented until then.
+    error ViFi__NotImplemented();
+
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
     /*                     ViFiCore ( VFC )                       */
     /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
@@ -31,4 +35,12 @@ library Errors {
     error VARQ__NotImplemented();
     // @notice Temporary error for unimplemented SSAMM functions.
     error SSAMM__NotImplemented();
+
+    /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
+    /*                           Money                            */
+    /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
+
+    /// @notice A token reporting more than 18 decimals is inadmissible: the
+    /// scale factor would divide and lose precision (spec 7.1.1).
+    error Money__DecimalsTooLarge();
 }
