@@ -295,20 +295,21 @@ Layout - three subfolders, load-bearing `.s.sol` vs `.sol` distinction:
 
 > How changes land. Commit messages are gated locally by pre-commit; pull requests follow the same grammar, so the change *type* lives in metadata rather than in a description checkbox.
 
-- **Commit messages** - Conventional Commits, enforced by the `commit-msg` hook (`.pre-commit-config.yaml`, wired by `make install`). That file is the source of truth for the allowed **types** (the conventional defaults: `feat`, `fix`, `build`, `chore`, `ci`, `docs`, `perf`, `refactor`, `revert`, `style`, `test`) and the allowed **scopes** (`vault`, `singleton`, `vfe`, `amm`, `curve`, `pfp`, `ayc`, `oracle`, `swap`, `unwind`, `termination`, `governance`). Scope is optional; when present it MUST be one of those. Breaking changes take a `!` before the colon (`feat(vfe)!: ...`) or a `BREAKING CHANGE:` footer.
-- **PR titles** - the title MUST itself be a valid Conventional Commit: the same `type(scope): subject` grammar and the same allowed types/scopes as a commit message. The change type therefore lives in the title, which is why the PR body has no "type of change" section; it also keeps the title safe to reuse verbatim as the squash-merge commit subject on the default branch. Keep each PR to a single primary type - a change that spans several unrelated types is onerous to review, so split it.
+- **Commit messages** - Conventional Commits, enforced by the `commit-msg` hook (`.pre-commit-config.yaml`, wired by `make install`). That file is the source of truth for the allowed **types** (the conventional defaults: `feat`, `fix`, `build`, `chore`, `ci`, `docs`, `perf`, `refactor`, `revert`, `style`, `test`) and the allowed **scopes** (`core`, `vfe`, `vpamm`, `ssamm`, `guarantor`, `vault`, `oracle`, `ayc`, `governance`). Scope is optional; when present it MUST be one of those. Breaking changes take a `!` before the colon (`feat(vfe)!: ...`) or a `BREAKING CHANGE:` footer.
+- **PR titles** - the title MUST itself be a valid Conventional Commit: the same `type(scope): subject` grammar and the same allowed types/scopes as a commit message, validated on every PR by CI (`.github/workflows/checks.yml`, which runs the same tool against the title). The change type therefore lives in the title, which is why the PR body has no "type of change" section; the title also travels into the merge commit on the default branch, so mainline history stays greppable by the same grammar. Keep each PR to a single primary type - a change that spans several unrelated types is onerous to review, so split it.
 - **PR description** - fill in `.github/pull_request_template.md`: **Motivation** (one or two sentences of concise, plain technical language on why the change is needed - the problem or requirement it addresses, not the implementation), **Changes** (a `Resolves #<n>` line when the PR closes an issue, then one bullet per commit - short commit hash + a single-line summary of the commit message), **Invariants / protocol maths** (prose only - where any newly implemented invariant lives and how each component upholds it), and **Tests** (instructions to run the relevant tests, or the modules whose results should differ from the base commit). If a formula or invariant documented elsewhere changes, update that doc in the same PR - code and its canonical description never drift.
 
 ---
 
 ## CI
 
-> CI runs on AWS CodeBuild, not GitHub Actions - org Actions billing blocks all workflow runs (protocol#5). Gates are webhook-driven CodeBuild projects reading buildspecs from this repo; commit statuses post through the CodeConnections GitHub app, so no tokens are involved.
+> Heavy gates run on AWS CodeBuild (protocol#5 decision); minor scripts - not tests, not builds - run as GitHub Actions workflows, with Actions billing supported for them. CodeBuild gates are webhook-driven projects reading buildspecs from this repo; commit statuses post through the CodeConnections GitHub app, so no tokens are involved.
 
 - `protocol-pr-gate` (`buildspecs/pr.yml`) - every PR: pinned Foundry, `forge build --sizes`, `forge fmt --check`, `pr`-profile tests with `FORGE_SNAPSHOT_CHECK`.
 - `protocol-merge-gate` (`buildspecs/merge.yml`) - push to `main`: same build, heavy `ci` fuzz/invariant profile.
 - `protocol-coverage` (`buildspecs/coverage.yml`) - every PR: `forge coverage` with a hard 90% line floor over `src/` (`test/` and `script/` filtered out).
-- Deferred pending GitHub write-back (protocol#5 decision): the coverage PR comment, PR-title check (protocol#9), release-please (protocol#10). Releases are manual until then.
+- `checks` (`.github/workflows/checks.yml`) - every PR: the conventional PR-title check, same scopes as the commit-lint hook.
+- Deferred pending GitHub write-back (protocol#5 decision): the coverage PR comment, release-please (protocol#10). Releases are manual until then.
 
 ---
 
