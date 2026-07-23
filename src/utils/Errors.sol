@@ -21,14 +21,14 @@ library Errors {
     // Errors raised from more than one scope. Anything used by a single contract
     // belongs in that contract's group below, not here.
 
-    /// @notice Stub member whose body lands with a later ticket; callable but
-    /// deliberately unimplemented until then.
-    error ViFi__NotImplemented();
-
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
     /*                     ViFiCore ( VFC )                       */
     /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
 
     /// @notice The core would be permanently ungovernable, so construction is rejected outright.
     error VFC__ZeroGovernance();
+    // @notice Temporary error for unimplemented VARQ functions.
+    error VARQ__NotImplemented();
+    // @notice Temporary error for unimplemented SSAMM functions.
+    error SSAMM__NotImplemented();
 }

@@ -7,7 +7,7 @@ import {Errors} from "src/utils/Errors.sol";
 
 contract SSAMMTest is Test {
     function test_computeD_revertsUnimplemented() public {
-        vm.expectRevert(Errors.ViFi__NotImplemented.selector);
+        vm.expectRevert(Errors.SSAMM__NotImplemented.selector);
         SSAMM.computeD(0, 0, 0);
     }
 }

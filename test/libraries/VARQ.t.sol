@@ -7,12 +7,12 @@ import {Errors} from "src/utils/Errors.sol";
 
 contract VARQTest is Test {
     function test_optimalR_revertsUnimplemented() public {
-        vm.expectRevert(Errors.ViFi__NotImplemented.selector);
+        vm.expectRevert(Errors.VARQ__NotImplemented.selector);
         VARQ.optimalR(0, 0, 0, 0);
     }
 
     function test_sqrt_revertsUnimplemented() public {
-        vm.expectRevert(Errors.ViFi__NotImplemented.selector);
+        vm.expectRevert(Errors.VARQ__NotImplemented.selector);
         VARQ.sqrt(0);
     }
 }

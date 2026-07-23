@@ -13,11 +13,14 @@ import {Errors} from "src/utils/Errors.sol";
 /// their tickets: stable swap #41, Guarantor join #43 / leave #44, rent #47,
 /// genesis book seeding #50.
 library SSAMM {
-    /// @notice StableSwap invariant via Newton iteration. Pure math: scalars
-    /// only, no storage.
-    /// @dev Provisional parameter shape (the two reserves and the amplification
-    /// coefficient); the list is finalized with #41, which brings the body.
+    /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
+    /*                         Pure Math                          */
+    /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
+
+    /// @notice StableSwap invariant `D` for a two-asset book, via Newton iteration.
+    /// @dev Args `(x, y, aSS)`: the two reserves, 18d WAD and pre-normalized (spec 6.6), and the
+    ///      raw `A_ss`.
     function computeD(uint256, uint256, uint256) internal pure returns (uint256) {
-        revert Errors.ViFi__NotImplemented();
+        revert Errors.SSAMM__NotImplemented();
     }
 }
