@@ -48,6 +48,18 @@ contract LockHarness is ViFiCore {
         if (leaveUnsettled) NonzeroDeltaCount.increment();
     }
 
+    /// @dev Demo session-interior entry standing in for the future primitives
+    /// and settlement verbs; touches so success is observable.
+    function interiorEntry(bytes32 ccy) external onlyWhenUnlocked {
+        _touch(ccy);
+    }
+
+    /// @dev A selfLock session calling an interior entry: both doors open
+    /// sessions the interior gate accepts.
+    function directEntryCallingInterior() external selfLock {
+        this.interiorEntry("A");
+    }
+
     /// @dev Direct entry that tries to open the plan door mid-session.
     function directEntryNestingUnlock() external selfLock {
         this.unlock("");
@@ -79,6 +91,7 @@ contract PlanRouter {
             else if (op == 4) i_core.unlock("");
             else if (op == 5) i_core.directEntry("A", false);
             else if (op == 6) recordedTouched = i_core.touchedCount();
+            else if (op == 7) i_core.interiorEntry("C");
         }
         return abi.encode("done");
     }
