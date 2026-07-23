@@ -32,6 +32,8 @@ library Errors {
     /// @notice The core would be permanently ungovernable, so construction is rejected outright.
     error VFC__ZeroGovernance();
     // @notice Temporary error for unimplemented VARQ functions.
+    /// @notice DEPRECATED: VARQ's pure-math stubs gained bodies (#23) - kept in place per the
+    /// deprecate-by-annotation rule.
     error VARQ__NotImplemented();
     // @notice Temporary error for unimplemented SSAMM functions.
     error SSAMM__NotImplemented();
