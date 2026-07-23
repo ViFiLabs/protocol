@@ -39,6 +39,13 @@ library Errors {
     /// @notice `transferFrom` is proxy-only: the currency's ERC20Proxy is the born operator of
     /// its id, replacing the v4 operator/allowance authorization (spec 6.3).
     error VFC__NotFiatProxy();
+
+    /// @notice Either door is already held: nested unlocks and cross-door entry are
+    /// mutually exclusive by construction (spec 5.1).
+    error VFC__AlreadyUnlocked();
+
+    /// @notice The lock cannot close over an unsettled per-token delta (spec 2.1).
+    error VFC__CurrencyNotSettled();
     // @notice Temporary error for unimplemented VARQ functions.
     /// @notice DEPRECATED: VARQ's pure-math stubs gained bodies (#23) - kept in place per the
     /// deprecate-by-annotation rule.
