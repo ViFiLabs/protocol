@@ -5,7 +5,7 @@ description: Use when opening a pull request in this repo - pushing work up for 
 
 # Creating pull requests
 
-**Title:** a valid Conventional Commit - the same `type(scope): subject` grammar and the same allowed types/scopes as a commit message (source of truth: `.pre-commit-config.yaml`; see AGENTS.md "Commits & pull requests"). The change type lives in the title, which is why the body has no "type of change" section; it also keeps the title safe to reuse verbatim as the squash-merge commit subject on the default branch. Breaking changes take a `!` before the colon or a `BREAKING CHANGE:` footer. Keep each PR to a single primary type - a change that spans several unrelated types is onerous to review, so split it.
+**Title:** a valid Conventional Commit - the same `type(scope): subject` grammar and the same allowed types/scopes as a commit message (source of truth: `.pre-commit-config.yaml`; see AGENTS.md "Commits & pull requests"). The change type lives in the title, which is why the body has no "type of change" section; the title also travels into the merge commit on the default branch, so mainline history stays greppable by the same grammar. Breaking changes take a `!` before the colon or a `BREAKING CHANGE:` footer. Keep each PR to a single primary type - a change that spans several unrelated types is onerous to review, so split it.
 
 **Description:** fill `.github/pull_request_template.md`; its inline comments are the per-section contract. In brief:
 
