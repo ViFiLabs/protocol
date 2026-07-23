@@ -27,4 +27,12 @@ library Errors {
 
     /// @notice The core would be permanently ungovernable, so construction is rejected outright.
     error VFC__ZeroGovernance();
+
+    /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
+    /*                           Money                            */
+    /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
+
+    /// @notice A token reporting more than 18 decimals is inadmissible: the
+    /// scale factor would divide and lose precision (spec 7.1.1).
+    error Money__DecimalsTooLarge();
 }
