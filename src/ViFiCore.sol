@@ -61,6 +61,11 @@ contract ViFiCore is ViFiCoreStorage, IViFiCore, ERC6909Claims {
     /// when the spec 2.3 modifier set lands (#39, with the proxy itself in
     /// #53), it hoists to an `onlyFiatProxy(id)` modifier. Non-blocking -
     /// the authorization rule is identical either way.
+    /// @dev Body = the base's transferFrom minus its operator/allowance block:
+    /// the pinned v4 ERC6909 exposes no `_transfer` internal to reuse (only
+    /// `_mint`/`_burn`), and `super.transferFrom` would re-run the exact
+    /// authorization the spec replaces. The delta against v4 is an
+    /// authorization rule, not a new function (spec 5).
     function transferFrom(address sender, address receiver, uint256 id, uint256 amount) public override returns (bool) {
         require(msg.sender == _coreStorage().vfes[bytes32(id)].config.fiatProxy, Errors.VFC__NotFiatProxy());
         balanceOf[sender][id] -= amount;
