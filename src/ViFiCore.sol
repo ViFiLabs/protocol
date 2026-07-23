@@ -59,12 +59,25 @@ contract ViFiCore is ViFiCoreStorage, IViFiCore {
         _lock();
     }
 
+    /// @notice The session-interior gate (spec 2.1): the spec-3 primitives and
+    /// the settlement verbs run only inside an open session - they never open
+    /// the lock, they require a door already did. First consumers are the
+    /// clearing verbs (#27) and the primitives (#30+).
+    modifier onlyWhenUnlocked() {
+        _checkUnlocked();
+        _;
+    }
+
     /// @notice The plan door (spec 2.1, v4 shape): opens the lock, hands
     /// control to the caller's plan, and closes through the one checkpoint.
     function unlock(bytes calldata data) external returns (bytes memory result) {
         _unlock();
         result = IUnlockCallback(msg.sender).unlockCallback(data);
         _lock();
+    }
+
+    function _checkUnlocked() internal view {
+        require(Lock.isUnlocked(), Errors.VFC__CoreLocked());
     }
 
     function _unlock() internal {

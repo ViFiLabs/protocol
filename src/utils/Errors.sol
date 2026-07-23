@@ -38,6 +38,11 @@ library Errors {
 
     /// @notice The lock cannot close over an unsettled per-token delta (spec 2.1).
     error VFC__CurrencyNotSettled();
+
+    /// @notice A session-interior function was called with no session open: the
+    /// primitives and settlement verbs never open the lock, they require a door
+    /// already did (spec 5.1).
+    error VFC__CoreLocked();
     // @notice Temporary error for unimplemented VARQ functions.
     /// @notice DEPRECATED: VARQ's pure-math stubs gained bodies (#23) - kept in place per the
     /// deprecate-by-annotation rule.

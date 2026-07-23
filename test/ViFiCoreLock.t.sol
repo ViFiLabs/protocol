@@ -83,6 +83,27 @@ contract ViFiCoreLockTest is Test {
     }
 
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
+    /*                 the session-interior gate                  */
+    /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
+
+    function test_onlyWhenUnlocked_revertsOutsideSession() public {
+        vm.expectRevert(Errors.VFC__CoreLocked.selector);
+        core.interiorEntry("A");
+    }
+
+    function test_onlyWhenUnlocked_allowedInsidePlanSession() public {
+        // op 7 = interior entry (touches "C"), op 6 records the count
+        _ops(hex"0706");
+        assertEq(router.recordedTouched(), 1, "interior entry ran inside the plan session");
+    }
+
+    function test_onlyWhenUnlocked_allowedInsideSelfLockSession() public {
+        core.directEntryCallingInterior();
+        assertFalse(core.isUnlocked());
+        assertEq(core.touchedCount(), 0, "session closed clean");
+    }
+
+    /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
     /*                      the touched set                       */
     /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
 
