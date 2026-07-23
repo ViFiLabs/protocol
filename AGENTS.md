@@ -1,6 +1,6 @@
 # AGENTS.md - ViFi
 
-> Working guide for this repository, for humans and AI agents alike: how we build here. It currently covers code style, testing, deployment, and tooling, plus commit and pull-request hygiene; Resources, Technical Docs, and Specs are stubbed at the end and filled in as the project grows.
+> Working guide for this repository, for humans and AI agents alike: how we build here. It currently covers code style, testing, deployment, and tooling, plus issue, commit, and pull-request hygiene; Resources, Technical Docs, and Specs are stubbed at the end and filled in as the project grows.
 
 ---
 
@@ -291,13 +291,19 @@ Layout - three subfolders, load-bearing `.s.sol` vs `.sol` distinction:
 
 ---
 
+## Issues
+
+> How work gets ticketed. The issue body is the contract for a change; the PR that closes it links back with `Resolves #<n>`.
+
+- **Creating issues** - use the `create-issue` skill (`/create-issue`; agents load `.claude/skills/create-issue/SKILL.md`) whenever filing a GitHub issue. It defines the required body: exactly four sections, in order - **Motivation** (the issue's place in the larger scope of the protocol), **Tasks** (the definition of done, as checkboxes), **Out of scope** (the boundary of what this issue should attempt, and where each excluded item lives instead), **Testing methodology** (the test-suite additions this type of change requires, or an explicit one-line "no additional automated testing needed" justification). Bodies stay minimal and ground themselves in live backlinks to the upstream tech-spec and core-maths documents (URL scheme in the skill) rather than restating them.
+- **Issue titles** - same Conventional Commit grammar and allowed types/scopes as commit messages and PR titles (see **Commits & pull requests** below).
+
 ## Commits & pull requests
 
 > How changes land. Commit messages are gated locally by pre-commit; pull requests follow the same grammar, so the change *type* lives in metadata rather than in a description checkbox.
 
 - **Commit messages** - Conventional Commits, enforced by the `commit-msg` hook (`.pre-commit-config.yaml`, wired by `make install`). That file is the source of truth for the allowed **types** (the conventional defaults: `feat`, `fix`, `build`, `chore`, `ci`, `docs`, `perf`, `refactor`, `revert`, `style`, `test`) and the allowed **scopes** (`core`, `vfe`, `vpamm`, `ssamm`, `guarantor`, `vault`, `oracle`, `ayc`, `governance`). Scope is optional; when present it MUST be one of those. Breaking changes take a `!` before the colon (`feat(vfe)!: ...`) or a `BREAKING CHANGE:` footer.
-- **PR titles** - the title MUST itself be a valid Conventional Commit: the same `type(scope): subject` grammar and the same allowed types/scopes as a commit message, validated on every PR by CI (`.github/workflows/checks.yml`, which runs the same tool against the title). The change type therefore lives in the title, which is why the PR body has no "type of change" section; the title also travels into the merge commit on the default branch, so mainline history stays greppable by the same grammar. Keep each PR to a single primary type - a change that spans several unrelated types is onerous to review, so split it.
-- **PR description** - fill in `.github/pull_request_template.md`: **Motivation** (one or two sentences of concise, plain technical language on why the change is needed - the problem or requirement it addresses, not the implementation), **Changes** (a `Resolves #<n>` line when the PR closes an issue, then one bullet per commit - short commit hash + a single-line summary of the commit message), **Invariants / protocol maths** (prose only - where any newly implemented invariant lives and how each component upholds it), and **Tests** (instructions to run the relevant tests, or the modules whose results should differ from the base commit). If a formula or invariant documented elsewhere changes, update that doc in the same PR - code and its canonical description never drift.
+- **Creating pull requests** - use the `create-pr` skill (`/create-pr`; agents load `.claude/skills/create-pr/SKILL.md`) whenever opening a pull request. It defines the title grammar (a valid Conventional Commit, same allowed types/scopes as commits, one primary type per PR), how to fill `.github/pull_request_template.md` (**Motivation**, **Changes**, **Invariants / protocol maths**, **Tests**), and the rule that code and its canonical docs never drift - a formula or invariant that changes gets its doc updated in the same PR. The title is checked on every PR by CI (`.github/workflows/checks.yml`), which runs the same tool against it that the `commit-msg` hook runs against commit messages.
 
 ---
 
