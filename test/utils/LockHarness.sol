@@ -43,13 +43,13 @@ contract LockHarness is ViFiCore {
     /// @dev Demo direct-door entry standing in for the future keeper/vault/
     /// lifecycle surface; optionally leaves an unsettled delta to prove the
     /// door exits through the identical close-assert.
-    function directEntry(bytes32 ccy, bool leaveUnsettled) external directDoor {
+    function directEntry(bytes32 ccy, bool leaveUnsettled) external selfLock {
         _touch(ccy);
         if (leaveUnsettled) NonzeroDeltaCount.increment();
     }
 
     /// @dev Direct entry that tries to open the plan door mid-session.
-    function directEntryNestingUnlock() external directDoor {
+    function directEntryNestingUnlock() external selfLock {
         this.unlock("");
     }
 }
