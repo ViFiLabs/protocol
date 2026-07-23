@@ -57,6 +57,10 @@ contract ViFiCore is ViFiCoreStorage, IViFiCore, ERC6909Claims {
     /// unregistered id has a zero proxy and authorizes nobody. Deliberately no
     /// pause gate: a transfer moves no aggregate and threatens no invariant
     /// (spec 9.4), so I9's wF stays untouched here by construction.
+    /// @dev The inline require is the interim form of the proxy-only gate:
+    /// when the spec 2.3 modifier set lands (#39, with the proxy itself in
+    /// #53), it hoists to an `onlyFiatProxy(id)` modifier. Non-blocking -
+    /// the authorization rule is identical either way.
     function transferFrom(address sender, address receiver, uint256 id, uint256 amount) public override returns (bool) {
         require(msg.sender == _coreStorage().vfes[bytes32(id)].config.fiatProxy, Errors.VFC__NotFiatProxy());
         balanceOf[sender][id] -= amount;
