@@ -1,6 +1,6 @@
-# Validates the pull request TITLE as a Conventional Commit. On a squash merge the
-# PR title becomes the commit subject on the default branch, so it must parse the
-# same way commit messages do. This runs the SAME tool and version as the local
+# Validates the pull request TITLE as a Conventional Commit. The title travels
+# into the merge commit on the default branch and labels the change everywhere
+# GitHub surfaces it, so it must parse the same way commit messages do. This runs the SAME tool and version as the local
 # `commit-msg` hook (compilerla/conventional-pre-commit, pinned in
 # .pre-commit-config.yaml) with the SAME allowed scopes — so a title is judged
 # identically to a commit message. Keep the scope list below in sync with
