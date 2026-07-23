@@ -99,9 +99,12 @@ contract ViFiCore is ViFiCoreStorage, IViFiCore, ERC6909Claims {
     /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
 
     /// @notice The direct door (spec 5.1): zero-delta and identity-gated
-    /// entries acquire the lock themselves and exit through the identical
-    /// close-assert. Mutually exclusive with `unlock` by construction.
-    modifier directDoor() {
+    /// entries acquire the lock themselves - hence selfLock - and exit
+    /// through the identical close-assert. Mutually exclusive with `unlock`
+    /// by construction. Future direct entries (reallocate, mark, vent, poke,
+    /// collect, initiateCooldown, putFloat, drawFloat, the spec-7 lifecycle
+    /// surface) attach this modifier.
+    modifier selfLock() {
         _unlock();
         _;
         _lock();
