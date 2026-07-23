@@ -1,7 +1,12 @@
 // SPDX-License-Identifier: MIT
 pragma solidity 0.8.30;
 
+import {Lock} from "v4-core/src/libraries/Lock.sol";
+import {NonzeroDeltaCount} from "v4-core/src/libraries/NonzeroDeltaCount.sol";
+import {IUnlockCallback} from "v4-core/src/interfaces/callback/IUnlockCallback.sol";
 import {IViFiCore} from "src/interfaces/IViFiCore.sol";
+import {Errors} from "src/utils/Errors.sol";
+import {TouchedCurrencies} from "src/libraries/TouchedCurrencies.sol";
 import {ViFiCoreStorage} from "src/ViFiCoreStorage.sol";
 import {DataTypes} from "src/utils/DataTypes.sol";
 import {VARQ} from "src/libraries/VARQ.sol";
@@ -36,6 +41,52 @@ contract ViFiCore is ViFiCoreStorage, IViFiCore {
 
     constructor(address _governance) ViFiCoreStorage(_governance) {
         emit Deployed(_governance);
+    }
+
+    /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
+    /*            The lock ( one checkpoint, two doors )          */
+    /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
+
+    /// @notice The direct door (spec 5.1): zero-delta and identity-gated
+    /// entries acquire the lock themselves and exit through the identical
+    /// close-assert. Mutually exclusive with `unlock` by construction.
+    modifier directDoor() {
+        _openDoor();
+        _;
+        _closeDoor();
+    }
+
+    /// @notice The plan door (spec 2.1, v4 shape): opens the lock, hands
+    /// control to the caller's plan, and closes through the one checkpoint.
+    function unlock(bytes calldata data) external returns (bytes memory result) {
+        _openDoor();
+        result = IUnlockCallback(msg.sender).unlockCallback(data);
+        _closeDoor();
+    }
+
+    function _openDoor() internal {
+        require(!Lock.isUnlocked(), Errors.VFC__AlreadyUnlocked());
+        Lock.unlock();
+    }
+
+    /// @dev The one checkpoint (spec 5.1, decision 2026-07-19): settled-close
+    /// first - the identities are settlement-dependent, so they are asserted
+    /// only over a fully settled session - then the identity seam runs for
+    /// every touched currency (bodies land with #33), the set clears, and the
+    /// lock relocks.
+    function _closeDoor() internal {
+        require(NonzeroDeltaCount.read() == 0, Errors.VFC__CurrencyNotSettled());
+        DataTypes.CoreStorage storage s = _coreStorage();
+        uint256 n = TouchedCurrencies.count();
+        for (uint256 i = 0; i < n; i++) {
+            s.check(TouchedCurrencies.at(i));
+        }
+        TouchedCurrencies.clear();
+        Lock.lock();
+    }
+
+    function _touch(bytes32 ccy) internal {
+        TouchedCurrencies.add(ccy);
     }
 
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/

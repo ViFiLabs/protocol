@@ -31,6 +31,13 @@ library Errors {
 
     /// @notice The core would be permanently ungovernable, so construction is rejected outright.
     error VFC__ZeroGovernance();
+
+    /// @notice Either door is already held: nested unlocks and cross-door entry are
+    /// mutually exclusive by construction (spec 5.1).
+    error VFC__AlreadyUnlocked();
+
+    /// @notice The lock cannot close over an unsettled per-token delta (spec 2.1).
+    error VFC__CurrencyNotSettled();
     // @notice Temporary error for unimplemented VARQ functions.
     /// @notice DEPRECATED: VARQ's pure-math stubs gained bodies (#23) - kept in place per the
     /// deprecate-by-annotation rule.
