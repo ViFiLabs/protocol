@@ -33,6 +33,9 @@ phases:
       - export PATH="$HOME/.foundry/bin:$PATH"
       - foundryup --install "$FOUNDRY_VERSION"
       - git submodule update --init --recursive
+      # Pinned like the toolchain: the VARQ differential suite shells out to
+      # mpmath over FFI (test/differential/optimal_r.py).
+      - pip3 install mpmath==1.3.0
 
   build:
     commands:
