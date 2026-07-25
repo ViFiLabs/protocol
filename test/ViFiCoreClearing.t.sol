@@ -3,7 +3,7 @@ pragma solidity 0.8.30;
 
 import {Test, stdError} from "@forge-std/Test.sol";
 import {Currency} from "v4-core/src/types/Currency.sol";
-import {LockHarness, ClearingRouter} from "test/utils/LockHarness.sol";
+import {LockHarness, ClearingRouter, ReentrantToken} from "test/utils/LockHarness.sol";
 import {MockToken, FeeOnTransferToken, RevertingToken} from "test/utils/TokenMocks.sol";
 import {Errors} from "src/utils/Errors.sol";
 
@@ -111,13 +111,39 @@ contract ViFiCoreClearingTest is Test {
         router.takeOut(bad, ALICE, 1e18);
     }
 
+    /// @dev The natspec claim on take, asserted: the debit books before the
+    /// transfer (FRE-PI), so a reentrant callback reading mid-transfer sees
+    /// the credit already consumed - zero, not +amount.
+    function test_take_reentrantObserverSeesReducedDelta() public {
+        ReentrantToken spy = new ReentrantToken(core);
+        spy.mint(address(core), 10e18);
+        spy.setObserved(address(router));
+        router.takeOut(spy, ALICE, 1e18);
+        assertEq(spy.observedDelta(), 0, "debit booked before the interaction");
+        assertEq(spy.balanceOf(ALICE), 1e18, "payout still lands");
+    }
+
+    /// @dev The abuse case: a reentrant second take succeeds in the moment
+    /// (the session is open, the gate passes) but books an unbacked negative
+    /// delta on the token's own account, and the close-assert unwinds the
+    /// entire transaction - stolen transfer included. Flash accounting does
+    /// not block reentrancy; it makes reentrancy unable to survive the close.
+    function test_take_reentrantDoubleTakeDiesAtClose() public {
+        ReentrantToken thief = new ReentrantToken(core);
+        thief.mint(address(core), 10e18);
+        thief.setAttack(true);
+        vm.expectRevert(Errors.VFC__CurrencyNotSettled.selector);
+        router.takeOut(thief, ALICE, 1e18);
+    }
+
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
     /*               the vFiat leg ( mint / burn )                */
     /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
 
     /// @dev Mint realizes the credit as a claim and books the holdings pair:
     /// wF (aggregate, the verb) and wTknF (leaf, the 6909 override) move in
-    /// lockstep, which is what I9 asserts at close.
+    /// lockstep - the I9 identity the close will assert once the #33 bodies
+    /// land (the Valuations.check seam is deliberately empty today).
     function test_mint_realizesCreditAndBooksHoldings() public {
         router.mintClaim(CCY, ALICE, 5e18);
         assertEq(core.balanceOf(ALICE, _id(CCY)), 5e18, "claim minted");

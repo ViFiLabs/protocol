@@ -296,6 +296,51 @@ contract ClearingRouter {
     }
 }
 
+/// @notice Adversarial mock for take's reentrancy claim (one mock per trust
+/// boundary, AGENTS 13): its transfer re-enters the core mid-call - as an
+/// observer recording a live delta, or as a thief attempting a second take.
+/// Lives here rather than TokenMocks.sol because it needs the core's surface,
+/// and TokenMocks must stay import-free of this file (MockToken flows the
+/// other way).
+contract ReentrantToken is MockToken {
+    LockHarness internal immutable i_core;
+
+    /// @dev Whose delta the observer mode reads mid-transfer.
+    address public observed;
+    /// @dev Thief mode: re-enter take for a second, unbacked payout.
+    bool public attack;
+    /// @dev One re-entry only, or the thief recurses itself out of gas.
+    bool internal entered;
+    int256 public observedDelta;
+
+    constructor(LockHarness core) MockToken("ReentrantToken", "REENT", 18) {
+        i_core = core;
+    }
+
+    function setObserved(address who) external {
+        observed = who;
+    }
+
+    function setAttack(bool on) external {
+        attack = on;
+    }
+
+    function transfer(address to, uint256 amount) external override returns (bool) {
+        balanceOf[msg.sender] -= amount;
+        balanceOf[to] += amount;
+        if (attack && !entered) {
+            entered = true;
+            // books a debit on THIS contract's account; nothing backs it, so
+            // the close-assert must unwind the whole session
+            i_core.take(Currency.wrap(address(this)), to, amount);
+        } else if (observed != address(0)) {
+            bytes32 key = bytes32(uint256(uint160(address(this))));
+            observedDelta = int256(uint256(i_core.exttload(keccak256(abi.encode(observed, key)))));
+        }
+        return true;
+    }
+}
+
 /// @notice Adversarial callback that always reverts (one mock per trust
 /// boundary, AGENTS 13).
 contract RevertingRouter {
