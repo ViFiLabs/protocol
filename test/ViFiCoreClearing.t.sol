@@ -1,0 +1,262 @@
+// SPDX-License-Identifier: MIT
+pragma solidity 0.8.30;
+
+import {Test, stdError} from "@forge-std/Test.sol";
+import {Currency} from "v4-core/src/types/Currency.sol";
+import {LockHarness, ClearingRouter} from "test/utils/LockHarness.sol";
+import {MockToken, FeeOnTransferToken, RevertingToken} from "test/utils/TokenMocks.sol";
+import {Errors} from "src/utils/Errors.sol";
+
+/// @notice Suite for the spec 2.1 clearing verbs: external tokens clear
+/// against real balances (sync/settle/take, native decimals), vFiat clears as
+/// a 6909 claim (burn/mint, 18d) under the spec 6.3 authorization surface.
+/// Every session runs through the real router; the harness door stands in for
+/// the #30+ primitives that will open deltas in production.
+contract ViFiCoreClearingTest is Test {
+    LockHarness internal core;
+    ClearingRouter internal router;
+    MockToken internal usdc;
+
+    address internal constant ALICE = address(0x0A11CE);
+
+    /// @dev A versioned vFiat id: high bits set, disjoint from every address key.
+    bytes32 internal constant CCY = bytes32((uint256(1) << 160) | uint256(0xc0ffee));
+
+    function setUp() public {
+        core = new LockHarness();
+        router = new ClearingRouter(core);
+        usdc = new MockToken("USD Coin", "USDC", 6);
+        usdc.mint(address(router), 1_000_000e6);
+    }
+
+    function _id(bytes32 ccy) internal pure returns (uint256) {
+        return uint256(ccy);
+    }
+
+    /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
+    /*             the external leg ( sync / settle )             */
+    /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
+
+    /// @dev The v4-verbatim exemption: sync writes only the transient snapshot,
+    /// so it is callable outside a session and dies with the transaction.
+    function test_sync_isUngatedOutsideSession() public {
+        core.sync(Currency.wrap(address(usdc)));
+    }
+
+    /// @dev The happy inbound path: debt opened, synced, paid, settled; the
+    /// session closes with the counter at zero and the tokens escrowed.
+    function test_settle_paysBalanceDiff() public {
+        router.settleIn(usdc, 100e6, 100e6);
+        assertEq(router.recordedPaid(), 100e6, "credited the balance diff");
+        assertEq(usdc.balanceOf(address(core)), 100e6, "tokens escrowed");
+        assertEq(core.deltaCount(), 0, "settled at close");
+        assertFalse(core.isUnlocked(), "session closed");
+    }
+
+    /// @dev No synced token: v4 would fall through to native settling, which
+    /// does not exist here - the verb must revert, not credit.
+    function test_settle_revertsWithoutSync() public {
+        vm.expectRevert(Errors.VFC__TokenNotSynced.selector);
+        router.settleNoSync(usdc, 100e6);
+    }
+
+    /// @dev Underpayment leaves the debt open: settle credits only what
+    /// arrived and the close-assert rejects the session.
+    function test_settle_underpaymentDiesAtClose() public {
+        vm.expectRevert(Errors.VFC__CurrencyNotSettled.selector);
+        router.settleIn(usdc, 100e6, 99e6);
+    }
+
+    /// @dev The adversarial token boundary: a fee-on-transfer token credits
+    /// what the core measured, never what the sender claims to have sent.
+    function test_settle_feeOnTransferCreditsReceivedNotSent() public {
+        FeeOnTransferToken feeToken = new FeeOnTransferToken(100); // 1%
+        feeToken.mint(address(router), 100e18);
+        router.settleIn(feeToken, 99e18, 100e18); // pays 100, arrives 99
+        assertEq(router.recordedPaid(), 99e18, "credited what arrived");
+        assertEq(feeToken.balanceOf(address(core)), 99e18);
+    }
+
+    /// @dev The gate restated (spec 5.1): the verb is the session boundary,
+    /// because _accountDelta beneath it is ungated internal machinery.
+    function test_settle_revertsOutsideSession() public {
+        vm.expectRevert(Errors.VFC__CoreLocked.selector);
+        core.settle();
+    }
+
+    /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
+    /*                the external leg ( take )                   */
+    /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
+
+    /// @dev The outbound path: a credit taken out to a third party.
+    function test_take_paysOut() public {
+        usdc.mint(address(core), 500e6);
+        router.takeOut(usdc, ALICE, 200e6);
+        assertEq(usdc.balanceOf(ALICE), 200e6, "recipient paid");
+        assertEq(usdc.balanceOf(address(core)), 300e6, "escrow reduced");
+        assertFalse(core.isUnlocked(), "session closed");
+    }
+
+    function test_take_revertsOutsideSession() public {
+        vm.expectRevert(Errors.VFC__CoreLocked.selector);
+        core.take(Currency.wrap(address(usdc)), ALICE, 1);
+    }
+
+    /// @dev The reverting-transfer boundary: the failure bubbles instead of
+    /// stranding a booked debit behind a silent no-op.
+    function test_take_revertingTokenBubbles() public {
+        RevertingToken bad = new RevertingToken();
+        bad.mint(address(core), 10e18);
+        vm.expectRevert();
+        router.takeOut(bad, ALICE, 1e18);
+    }
+
+    /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
+    /*               the vFiat leg ( mint / burn )                */
+    /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
+
+    /// @dev Mint realizes the credit as a claim and books the holdings pair:
+    /// wF (aggregate, the verb) and wTknF (leaf, the 6909 override) move in
+    /// lockstep, which is what I9 asserts at close.
+    function test_mint_realizesCreditAndBooksHoldings() public {
+        router.mintClaim(CCY, ALICE, 5e18);
+        assertEq(core.balanceOf(ALICE, _id(CCY)), 5e18, "claim minted");
+        assertEq(core.wFOf(CCY), 5e18, "wF aggregate booked");
+        assertEq(core.wTknFOf(CCY), 5e18, "wTknF leaf mirrored");
+        assertEq(core.deltaCount(), 0, "credit consumed");
+    }
+
+    /// @dev The per-write touch (ruled on #27): the verb registers its own
+    /// currency because no entry point can enumerate a session's currencies
+    /// upfront. Observable only mid-session - the close clears the set.
+    function test_mint_touchesItsCurrency() public {
+        router.mintClaim(CCY, ALICE, 1e18);
+        assertEq(router.recordedTouched(), 1, "the verb touched its currency");
+        assertEq(core.touchedCount(), 0, "set cleared at close");
+    }
+
+    function test_mint_revertsOutsideSession() public {
+        vm.expectRevert(Errors.VFC__CoreLocked.selector);
+        core.mint(CCY, ALICE, 1);
+    }
+
+    /// @dev Burn from the router's own balance needs no approval: from is
+    /// msg.sender inside the core.
+    function test_burn_dischargesDebtFromSelf() public {
+        router.mintClaim(CCY, address(router), 7e18);
+        router.burnClaim(CCY, address(router), 7e18);
+        assertEq(core.balanceOf(address(router), _id(CCY)), 0, "claim burned");
+        assertEq(core.wFOf(CCY), 0, "wF unwound");
+        assertEq(core.wTknFOf(CCY), 0, "wTknF unwound");
+    }
+
+    /// @dev The operator arm of the spec 6.3 authorization surface.
+    function test_burn_underOperatorApproval() public {
+        router.mintClaim(CCY, ALICE, 3e18);
+        vm.prank(ALICE);
+        core.setOperator(address(router), true);
+        router.burnClaim(CCY, ALICE, 3e18);
+        assertEq(core.balanceOf(ALICE, _id(CCY)), 0, "burned under operator");
+    }
+
+    /// @dev The allowance arm: a finite allowance is spent by the burn.
+    function test_burn_underAllowanceSpendsIt() public {
+        router.mintClaim(CCY, ALICE, 3e18);
+        vm.prank(ALICE);
+        core.approve(address(router), _id(CCY), 3e18);
+        router.burnClaim(CCY, ALICE, 2e18);
+        assertEq(core.balanceOf(ALICE, _id(CCY)), 1e18, "partial burn");
+        assertEq(core.allowance(ALICE, address(router), _id(CCY)), 1e18, "allowance spent");
+    }
+
+    /// @dev vFiat cannot move without authorization: no allowance, no
+    /// operator, no burn (v4's 6909 rejects via checked allowance math).
+    function test_burn_unauthorizedReverts() public {
+        router.mintClaim(CCY, ALICE, 3e18);
+        vm.expectRevert(stdError.arithmeticError);
+        router.burnClaim(CCY, ALICE, 3e18);
+    }
+
+    function test_burn_revertsOutsideSession() public {
+        vm.expectRevert(Errors.VFC__CoreLocked.selector);
+        core.burn(CCY, ALICE, 1);
+    }
+
+    /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
+    /*             the mixed plan ( dispatch shape )              */
+    /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
+
+    /// @dev The expansion shape: one session owing USDC and owed vFiat, each
+    /// key cleared by its own verb - the SETTLE_ALL/TAKE_ALL dispatch the
+    /// router (#31) will encode, exercised harness-side.
+    function test_mixedPlan_eachKeyClearsWithItsOwnVerb() public {
+        router.mixedPlan(usdc, 100e6, CCY, 5e18, ALICE);
+        assertEq(router.recordedPaid(), 100e6, "external leg settled");
+        assertEq(usdc.balanceOf(address(core)), 100e6, "USDC escrowed");
+        assertEq(core.balanceOf(ALICE, _id(CCY)), 5e18, "vFiat leg minted");
+        assertEq(core.wFOf(CCY), 5e18, "holdings booked");
+        assertEq(core.deltaCount(), 0, "both keys settled");
+        assertFalse(core.isUnlocked(), "one checkpoint out");
+    }
+
+    /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
+    /*                           fuzz                             */
+    /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
+
+    /// @dev Any bounded amount settles in and leaves the counter at zero.
+    function test_fuzz_settle_roundTripsAnyAmount(uint256 amount) public {
+        amount = bound(amount, 1, 1e30);
+        usdc.mint(address(router), amount);
+        router.settleIn(usdc, amount, amount);
+        assertEq(router.recordedPaid(), amount);
+        assertEq(core.deltaCount(), 0);
+    }
+
+    /// @dev Mint-then-burn is value-neutral: claims, wF, and wTknF all return
+    /// to zero, and vFiat supply moved only under authorization (self-burn).
+    function test_fuzz_mintBurn_roundTripIsNeutral(uint256 amount) public {
+        amount = bound(amount, 1, 1e30);
+        router.mintClaim(CCY, address(router), amount);
+        router.burnClaim(CCY, address(router), amount);
+        assertEq(core.balanceOf(address(router), _id(CCY)), 0);
+        assertEq(core.wFOf(CCY), 0);
+        assertEq(core.wTknFOf(CCY), 0);
+    }
+
+    /// @dev The mixed plan over arbitrary bounded legs: both classes clear in
+    /// one session for any amounts.
+    function test_fuzz_mixedPlan_bothClassesClear(uint256 tokenAmt, uint256 fiatAmt) public {
+        tokenAmt = bound(tokenAmt, 1, 1e30);
+        fiatAmt = bound(fiatAmt, 1, 1e30);
+        usdc.mint(address(router), tokenAmt);
+        router.mixedPlan(usdc, tokenAmt, CCY, fiatAmt, ALICE);
+        assertEq(core.balanceOf(ALICE, _id(CCY)), fiatAmt);
+        assertEq(core.deltaCount(), 0);
+    }
+
+    /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
+    /*                            gas                             */
+    /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
+
+    function test_settle_gas() public {
+        router.settleIn(usdc, 100e6, 100e6);
+        vm.snapshotGasLastCall("settle session (sync, pay, settle)");
+    }
+
+    function test_take_gas() public {
+        usdc.mint(address(core), 500e6);
+        router.takeOut(usdc, ALICE, 200e6);
+        vm.snapshotGasLastCall("take session (credit, take)");
+    }
+
+    function test_mint_gas() public {
+        router.mintClaim(CCY, ALICE, 5e18);
+        vm.snapshotGasLastCall("mint session (credit, mint claim)");
+    }
+
+    function test_burn_gas() public {
+        router.mintClaim(CCY, address(router), 5e18);
+        router.burnClaim(CCY, address(router), 5e18);
+        vm.snapshotGasLastCall("burn session (debt, burn claim)");
+    }
+}

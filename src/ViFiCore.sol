@@ -3,8 +3,11 @@ pragma solidity 0.8.30;
 
 import {ERC6909Claims} from "v4-core/src/ERC6909Claims.sol";
 import {Exttload} from "v4-core/src/Exttload.sol";
+import {Currency} from "v4-core/src/types/Currency.sol";
 import {Lock} from "v4-core/src/libraries/Lock.sol";
 import {NonzeroDeltaCount} from "v4-core/src/libraries/NonzeroDeltaCount.sol";
+import {CurrencyReserves} from "v4-core/src/libraries/CurrencyReserves.sol";
+import {SafeCast} from "v4-core/src/libraries/SafeCast.sol";
 import {IUnlockCallback} from "v4-core/src/interfaces/callback/IUnlockCallback.sol";
 import {IViFiCore} from "src/interfaces/IViFiCore.sol";
 import {Errors} from "src/utils/Errors.sol";
@@ -176,6 +179,75 @@ contract ViFiCore is ViFiCoreStorage, IViFiCore, ERC6909Claims, Exttload {
         } else if (previous == 0) {
             NonzeroDeltaCount.increment();
         }
+    }
+
+    /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
+    /*             Settlement ( delta clearing, spec 2.1 )        */
+    /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
+
+    /// @notice Ungated by design (v4-verbatim): writes only the transient
+    /// synced pair, which dies with the transaction. Native address(0) path
+    /// stripped - the core holds no native currency (spec 2.1).
+    function sync(Currency currency) external {
+        uint256 balance = currency.balanceOfSelf();
+        CurrencyReserves.syncCurrencyAndReserves(currency, balance);
+    }
+
+    /// @notice Credits the balance received since `sync` against the caller's
+    /// debt. Non-payable: where v4 falls through to native settling on a
+    /// missing sync, the core reverts - it holds no native currency.
+    function settle() external onlyWhenUnlocked returns (uint256 paid) {
+        Currency currency = CurrencyReserves.getSyncedCurrency();
+        require(!currency.isAddressZero(), Errors.VFC__TokenNotSynced());
+        uint256 reservesBefore = CurrencyReserves.getSyncedReserves();
+        paid = currency.balanceOfSelf() - reservesBefore;
+        CurrencyReserves.resetCurrency();
+        _accountDelta(_tokenKey(currency), SafeCast.toInt128(paid), msg.sender);
+    }
+
+    /// @notice Pays out an external-token credit. The debit books before the
+    /// transfer (FRE-PI): a reentrant callback observes the reduced delta.
+    function take(Currency currency, address to, uint256 amount) external onlyWhenUnlocked {
+        unchecked {
+            // negation safe: amount is non-negative and toInt128 bounds it
+            _accountDelta(_tokenKey(currency), -SafeCast.toInt128(amount), msg.sender);
+        }
+        currency.transfer(to, amount);
+    }
+
+    /// @notice Discharges a vFiat debt by burning `from`'s claim under the
+    /// 6909 allowance/operator surface; the credit lands on msg.sender (v4's
+    /// target map). Books wF down (wTknF mirrors in `_burn`) and touches the
+    /// currency: the touched set builds per write, because a session can span
+    /// currencies no entry point can enumerate upfront (#27 ruling).
+    function burn(bytes32 ccy, address from, uint256 amount) external onlyWhenUnlocked {
+        _accountDelta(ccy, SafeCast.toInt128(amount), msg.sender);
+        DataTypes.VFE storage vfe = _coreStorage().vfes[ccy];
+        vfe.wF = vfe.wF - Fiat.wrap(amount);
+        _touch(ccy);
+        _burnFrom(from, uint256(ccy), amount);
+    }
+
+    /// @notice Realizes a vFiat credit as a claim to `to`. Only ever mints
+    /// against an existing positive delta - an unearned mint leaves the
+    /// session unsettled and the close-assert rejects it. Books wF up
+    /// (wTknF mirrors in `_mint`) and touches the currency, as `burn`.
+    function mint(bytes32 ccy, address to, uint256 amount) external onlyWhenUnlocked {
+        unchecked {
+            // negation safe: amount is non-negative and toInt128 bounds it
+            _accountDelta(ccy, -SafeCast.toInt128(amount), msg.sender);
+        }
+        DataTypes.VFE storage vfe = _coreStorage().vfes[ccy];
+        vfe.wF = vfe.wF + Fiat.wrap(amount);
+        _touch(ccy);
+        _mint(to, uint256(ccy), amount);
+    }
+
+    /// @dev The external-token delta key: the address left-padded, high 96
+    /// bits zero - disjoint from every versioned vFiat id (spec 6.4). #75
+    /// types this boundary.
+    function _tokenKey(Currency currency) internal pure returns (bytes32) {
+        return bytes32(uint256(uint160(Currency.unwrap(currency))));
     }
 
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/

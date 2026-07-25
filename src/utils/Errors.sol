@@ -51,6 +51,11 @@ library Errors {
     /// primitives and settlement verbs never open the lock, they require a door
     /// already did (spec 5.1).
     error VFC__CoreLocked();
+
+    /// @notice `settle` found no synced token. v4 falls through to native-currency
+    /// settling here; ViFiCore holds no native currency (spec 2.1), so a settle
+    /// whose sync was skipped or already consumed is an error, not a payment.
+    error VFC__TokenNotSynced();
     // @notice Temporary error for unimplemented VARQ functions.
     /// @notice DEPRECATED: VARQ's pure-math stubs gained bodies (#23) - kept in place per the
     /// deprecate-by-annotation rule.
