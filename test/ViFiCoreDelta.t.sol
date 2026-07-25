@@ -46,6 +46,16 @@ contract ViFiCoreDeltaTest is Test {
         (deltas[0], deltas[1]) = (a, b);
     }
 
+    function _triple(bytes32 a, bytes32 b, bytes32 c) internal pure returns (bytes32[] memory keys) {
+        keys = new bytes32[](3);
+        (keys[0], keys[1], keys[2]) = (a, b, c);
+    }
+
+    function _triple(int128 a, int128 b, int128 c) internal pure returns (int128[] memory deltas) {
+        deltas = new int128[](3);
+        (deltas[0], deltas[1], deltas[2]) = (a, b, c);
+    }
+
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
     /*                  the exttload round trip                   */
     /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
@@ -116,6 +126,18 @@ contract ViFiCoreDeltaTest is Test {
         assertEq(router.deltaCountMidSession(), 1, "counted once");
     }
 
+    /// @dev The other zero crossing: a key settled to zero mid-session and
+    /// reopened counts a second time, so the counter ends the writes at one,
+    /// not zero (the settle-to-zero decremented) and not two (each open
+    /// counted from a zero previous, never twice for one key held open).
+    function test_accountDelta_reopenedKeyCountsAgain() public {
+        router.roundTrip(
+            _triple(VERSIONED_KEY, VERSIONED_KEY, VERSIONED_KEY), _triple(int128(7), int128(-7), int128(3))
+        );
+        assertEq(router.viaLibrary(2), 3, "reopened value stands");
+        assertEq(router.deltaCountMidSession(), 1, "reopen counted again after settling to zero");
+    }
+
     /// @dev The happy path end to end: a delta opened and settled inside one
     /// session leaves the counter at zero and the lock closed.
     function test_accountDelta_settledCloseSucceeds() public {
@@ -136,5 +158,16 @@ contract ViFiCoreDeltaTest is Test {
     function test_accountDelta_revertsOutsideSession() public {
         vm.expectRevert(Errors.VFC__CoreLocked.selector);
         core.accountDelta(VERSIONED_KEY, 1, address(this));
+    }
+
+    /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
+    /*                            gas                             */
+    /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
+
+    /// @dev The baseline the #27 clearing verbs regress against: one session
+    /// opening, reading, and settling a single versioned key.
+    function test_accountDelta_gas() public {
+        router.roundTrip(_one(VERSIONED_KEY), _one(int128(7)));
+        vm.snapshotGasLastCall("delta session (open, read, settle one key)");
     }
 }
