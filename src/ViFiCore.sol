@@ -185,6 +185,16 @@ contract ViFiCore is ViFiCoreStorage, IViFiCore, ERC6909Claims, Exttload {
     /*             Settlement ( delta clearing, spec 2.1 )        */
     /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
 
+    /// @dev These verbs book the holdings aggregate (wF) directly rather than
+    /// through the spec-5 ledger libraries: the spec places the clearing verbs
+    /// as core functions over the inherited flash-accounting machinery, as on
+    /// PoolManager (spec 5), and the write-map names the verb set itself as
+    /// the writer family for the holdings pair (spec 8, fn. 3). The pair
+    /// splits by layer on purpose: wF books here, at settlement only; wTknF
+    /// books in the 6909 overrides, which intercept every mint/burn - fusing
+    /// wF in there would corrupt I9 the day non-settlement burns land (the
+    /// SSAMM leaf moves, #41, keep the aggregate still while leaves trade).
+
     /// @notice Ungated by design (v4-verbatim): writes only the transient
     /// synced pair, which dies with the transaction. Native address(0) path
     /// stripped - the core holds no native currency (spec 2.1).
