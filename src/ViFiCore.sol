@@ -2,12 +2,14 @@
 pragma solidity 0.8.30;
 
 import {ERC6909Claims} from "v4-core/src/ERC6909Claims.sol";
+import {Exttload} from "v4-core/src/Exttload.sol";
 import {Lock} from "v4-core/src/libraries/Lock.sol";
 import {NonzeroDeltaCount} from "v4-core/src/libraries/NonzeroDeltaCount.sol";
 import {IUnlockCallback} from "v4-core/src/interfaces/callback/IUnlockCallback.sol";
 import {IViFiCore} from "src/interfaces/IViFiCore.sol";
 import {Errors} from "src/utils/Errors.sol";
 import {Fiat} from "src/utils/Money.sol";
+import {CurrencyDelta} from "src/libraries/CurrencyDelta.sol";
 import {TouchedCurrencies} from "src/libraries/TouchedCurrencies.sol";
 import {ViFiCoreStorage} from "src/ViFiCoreStorage.sol";
 import {DataTypes} from "src/utils/DataTypes.sol";
@@ -28,7 +30,7 @@ __      __ _  ______  _    _____
 
 /// @notice Skeleton for the protocol core. Carries governance wiring and nothing else yet.
 /// @dev State lives in `ViFiCoreStorage`, including the constructor that validates and binds it.
-contract ViFiCore is ViFiCoreStorage, IViFiCore, ERC6909Claims {
+contract ViFiCore is ViFiCoreStorage, IViFiCore, ERC6909Claims, Exttload {
     // The five internal libraries operate on CoreStorage by reference with an
     // explicit receiver — never `using ... for *` (spec 5).
     using VARQ for DataTypes.CoreStorage;
@@ -154,6 +156,26 @@ contract ViFiCore is ViFiCoreStorage, IViFiCore, ERC6909Claims {
 
     function _touch(bytes32 ccy) internal {
         TouchedCurrencies.add(ccy);
+    }
+
+    /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
+    /*           Flash accounting ( the delta ledger )            */
+    /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
+
+    /// @notice The one write path into the transient deltas (spec 2.1), and the
+    /// sole maintainer of the counter `_lock`'s close-assert reads. The clearing
+    /// verbs (#27) and the primitives (#30+) reach them only through here.
+    /// @dev v4's shape over the spec 6.4 derivation. The counter tracks
+    /// nonzero-ness, not magnitude: a key already open accumulates without
+    /// counting again.
+    function _accountDelta(bytes32 key, int128 delta, address target) internal {
+        if (delta == 0) return;
+        (int256 previous, int256 newValue) = CurrencyDelta.applyDelta(key, target, delta);
+        if (newValue == 0) {
+            NonzeroDeltaCount.decrement();
+        } else if (previous == 0) {
+            NonzeroDeltaCount.increment();
+        }
     }
 
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
