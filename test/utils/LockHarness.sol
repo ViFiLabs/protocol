@@ -341,6 +341,83 @@ contract ReentrantToken is MockToken {
     }
 }
 
+/// @notice Adversarial router: the untrusted half of the plan door (AGENTS
+/// 13). `unlock` is permissionless, so anyone may deploy a callback and open a
+/// session - the core's defense is never an allowlist, it is that every
+/// extraction books an IOU against the caller and no session closes over an
+/// open one. Each mode below is one attack the core must survive.
+/// @dev The modes split by which defense they probe: RE_ENTER_UNLOCK and
+/// RE_ENTER_DIRECT_DOOR hit the mutually-exclusive doors, TAKE_ and
+/// MINT_WITHOUT_CREDIT hit the settled-close, DOUBLE_SETTLE hits the
+/// consume-on-settle sync snapshot.
+contract MaliciousRouter {
+    LockHarness internal immutable i_core;
+
+    uint8 internal constant RE_ENTER_UNLOCK = 1;
+    uint8 internal constant RE_ENTER_DIRECT_DOOR = 2;
+    uint8 internal constant TAKE_WITHOUT_CREDIT = 3;
+    uint8 internal constant MINT_WITHOUT_CREDIT = 4;
+    uint8 internal constant DOUBLE_SETTLE = 5;
+
+    /// @dev Second-settle credit, recorded to show it never arrives.
+    uint256 public secondPaid;
+
+    constructor(LockHarness core) {
+        i_core = core;
+    }
+
+    /// @dev Re-enter the plan door from inside its own callback.
+    function attackNestedUnlock() external {
+        i_core.unlock(abi.encode(RE_ENTER_UNLOCK, bytes("")));
+    }
+
+    /// @dev Open the direct door while holding the plan door.
+    function attackDirectDoorMidSession() external {
+        i_core.unlock(abi.encode(RE_ENTER_DIRECT_DOOR, bytes("")));
+    }
+
+    /// @dev Take real tokens with no credit behind them.
+    function attackTakeWithoutCredit(MockToken token, address to, uint256 amount) external {
+        i_core.unlock(abi.encode(TAKE_WITHOUT_CREDIT, abi.encode(token, to, amount)));
+    }
+
+    /// @dev Print vFiat with no credit behind it.
+    function attackMintWithoutCredit(bytes32 ccy, address to, uint256 amount) external {
+        i_core.unlock(abi.encode(MINT_WITHOUT_CREDIT, abi.encode(ccy, to, amount)));
+    }
+
+    /// @dev Pay once, settle twice, hoping for a second credit to take out.
+    function attackDoubleSettle(MockToken token, uint256 amount) external {
+        i_core.unlock(abi.encode(DOUBLE_SETTLE, abi.encode(token, amount)));
+    }
+
+    function unlockCallback(bytes calldata data) external returns (bytes memory) {
+        (uint8 mode, bytes memory p) = abi.decode(data, (uint8, bytes));
+        if (mode == RE_ENTER_UNLOCK) {
+            i_core.unlock("");
+        } else if (mode == RE_ENTER_DIRECT_DOOR) {
+            i_core.directEntry("A", false);
+        } else if (mode == TAKE_WITHOUT_CREDIT) {
+            (MockToken token, address to, uint256 amount) = abi.decode(p, (MockToken, address, uint256));
+            i_core.take(Currency.wrap(address(token)), to, amount);
+        } else if (mode == MINT_WITHOUT_CREDIT) {
+            (bytes32 ccy, address to, uint256 amount) = abi.decode(p, (bytes32, address, uint256));
+            i_core.mint(ccy, to, amount);
+        } else if (mode == DOUBLE_SETTLE) {
+            (MockToken token, uint256 amount) = abi.decode(p, (MockToken, uint256));
+            bytes32 key = bytes32(uint256(uint160(address(token))));
+            i_core.accountDelta(key, -int128(uint128(amount)), address(this));
+            i_core.sync(Currency.wrap(address(token)));
+            token.transfer(address(i_core), amount);
+            i_core.settle();
+            // the snapshot was consumed by the first settle; a replay must not
+            // manufacture a second credit off one payment
+            secondPaid = i_core.settle();
+        }
+        return "";
+    }
+}
+
 /// @notice Adversarial callback that always reverts (one mock per trust
 /// boundary, AGENTS 13).
 contract RevertingRouter {

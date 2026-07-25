@@ -3,7 +3,7 @@ pragma solidity 0.8.30;
 
 import {Test, stdError} from "@forge-std/Test.sol";
 import {Currency} from "v4-core/src/types/Currency.sol";
-import {LockHarness, ClearingRouter, ReentrantToken} from "test/utils/LockHarness.sol";
+import {LockHarness, ClearingRouter, ReentrantToken, MaliciousRouter} from "test/utils/LockHarness.sol";
 import {MockToken, FeeOnTransferToken, RevertingToken} from "test/utils/TokenMocks.sol";
 import {Errors} from "src/utils/Errors.sol";
 
@@ -223,6 +223,63 @@ contract ViFiCoreClearingTest is Test {
         assertEq(core.wFOf(CCY), 5e18, "holdings booked");
         assertEq(core.deltaCount(), 0, "both keys settled");
         assertFalse(core.isUnlocked(), "one checkpoint out");
+    }
+
+    /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
+    /*            the adversarial router ( the open door )        */
+    /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
+
+    /// @dev `unlock` is permissionless, so the router is untrusted by design:
+    /// these prove the core needs no allowlist, because every attack either
+    /// hits a door gate or dies at the settled close.
+
+    /// @dev Re-entering the plan door from inside its own callback: sessions
+    /// do not nest (spec 5.1).
+    function test_maliciousRouter_nestedUnlockReverts() public {
+        MaliciousRouter bad = new MaliciousRouter(core);
+        vm.expectRevert(Errors.VFC__AlreadyUnlocked.selector);
+        bad.attackNestedUnlock();
+    }
+
+    /// @dev The other half of mutual exclusion: the direct door refuses to
+    /// open while a plan holds the lock, so no entry escapes the checkpoint.
+    function test_maliciousRouter_directDoorMidSessionReverts() public {
+        MaliciousRouter bad = new MaliciousRouter(core);
+        vm.expectRevert(Errors.VFC__AlreadyUnlocked.selector);
+        bad.attackDirectDoorMidSession();
+    }
+
+    /// @dev The headline case: a hostile router takes real tokens it never
+    /// earned. The transfer succeeds in the moment - and the close-assert
+    /// unwinds the whole transaction, because the debit it booked against
+    /// itself has nothing behind it. No allowlist required.
+    function test_maliciousRouter_takeWithoutCreditDiesAtClose() public {
+        MaliciousRouter bad = new MaliciousRouter(core);
+        usdc.mint(address(core), 1_000e6);
+        vm.expectRevert(Errors.VFC__CurrencyNotSettled.selector);
+        bad.attackTakeWithoutCredit(usdc, ALICE, 1_000e6);
+        assertEq(usdc.balanceOf(ALICE), 0, "nothing left the core");
+        assertEq(usdc.balanceOf(address(core)), 1_000e6, "escrow intact");
+    }
+
+    /// @dev The same defense on the claim side: vFiat cannot be printed, and
+    /// the holdings it transiently booked unwind with the revert.
+    function test_maliciousRouter_mintWithoutCreditDiesAtClose() public {
+        MaliciousRouter bad = new MaliciousRouter(core);
+        vm.expectRevert(Errors.VFC__CurrencyNotSettled.selector);
+        bad.attackMintWithoutCredit(CCY, ALICE, 5e18);
+        assertEq(core.balanceOf(ALICE, _id(CCY)), 0, "no claim minted");
+        assertEq(core.wFOf(CCY), 0, "wF unwound");
+    }
+
+    /// @dev Replay on the inbound leg: one payment, two settles. The sync
+    /// snapshot is consumed by the first, so the second finds nothing to diff
+    /// and reverts rather than crediting the payment twice.
+    function test_maliciousRouter_doubleSettleReverts() public {
+        MaliciousRouter bad = new MaliciousRouter(core);
+        usdc.mint(address(bad), 100e6);
+        vm.expectRevert(Errors.VFC__TokenNotSynced.selector);
+        bad.attackDoubleSettle(usdc, 100e6);
     }
 
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
