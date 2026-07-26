@@ -23,6 +23,12 @@ lcov.info
 lcov.filtered.info
 coverage/
 
+# Snapshot files whose name carries the test path, not just the contract name.
+# Committed snapshots are `snapshots/<ContractName>.json`; a run under WSL over
+# the Windows filesystem emits `<path>.t.sol<Contract>Test.json` instead, with
+# the separator mapped to a private-use codepoint. Same content, unusable name.
+snapshots/*.t.sol*
+
 # Editor / OS
 .DS_Store
 .vscode/

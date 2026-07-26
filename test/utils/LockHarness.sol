@@ -27,6 +27,12 @@ contract LockHarness is ViFiCore {
         _accountDelta(key, delta, target);
     }
 
+    /// @dev Stands in for registerCurrency (#36): the vFiat verbs gate on the
+    /// registration sentinel, so a suite exercising them has to register first.
+    function seedCurrency(bytes32 ccy, address proxy) external {
+        _coreStorage().vfes[ccy].config.fiatProxy = proxy;
+    }
+
     /// @dev Holdings reads for the clearing suite: wF is the aggregate the
     /// vFiat verbs book, wTknF the leaf the 6909 overrides mirror (I9 pair).
     function wFOf(bytes32 ccy) external view returns (uint256) {

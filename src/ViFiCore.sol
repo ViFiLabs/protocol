@@ -195,17 +195,14 @@ contract ViFiCore is ViFiCoreStorage, IViFiCore, ERC6909Claims, Exttload {
     /// wF in there would corrupt I9 the day non-settlement burns land (the
     /// SSAMM leaf moves, #41, keep the aggregate still while leaves trade).
 
-    /// @notice Ungated by design (v4-verbatim): writes only the transient
-    /// synced pair, which dies with the transaction. Native address(0) path
-    /// stripped - the core holds no native currency (spec 2.1).
+    /// @inheritdoc IViFiCore
     function sync(Currency currency) external {
+        _requireExternal(currency);
         uint256 balance = currency.balanceOfSelf();
         CurrencyReserves.syncCurrencyAndReserves(currency, balance);
     }
 
-    /// @notice Credits the balance received since `sync` against the caller's
-    /// debt. Non-payable: where v4 falls through to native settling on a
-    /// missing sync, the core reverts - it holds no native currency.
+    /// @inheritdoc IViFiCore
     function settle() external onlyWhenUnlocked returns (uint256 paid) {
         Currency currency = CurrencyReserves.getSyncedCurrency();
         require(!currency.isAddressZero(), Errors.VFC__TokenNotSynced());
@@ -215,9 +212,9 @@ contract ViFiCore is ViFiCoreStorage, IViFiCore, ERC6909Claims, Exttload {
         _accountDelta(_tokenKey(currency), SafeCast.toInt128(paid), msg.sender);
     }
 
-    /// @notice Pays out an external-token credit. The debit books before the
-    /// transfer (FRE-PI): a reentrant callback observes the reduced delta.
+    /// @inheritdoc IViFiCore
     function take(Currency currency, address to, uint256 amount) external onlyWhenUnlocked {
+        _requireExternal(currency);
         unchecked {
             // negation safe: amount is non-negative and toInt128 bounds it
             _accountDelta(_tokenKey(currency), -SafeCast.toInt128(amount), msg.sender);
@@ -225,12 +222,12 @@ contract ViFiCore is ViFiCoreStorage, IViFiCore, ERC6909Claims, Exttload {
         currency.transfer(to, amount);
     }
 
-    /// @notice Discharges a vFiat debt by burning `from`'s claim under the
-    /// 6909 allowance/operator surface; the credit lands on msg.sender (v4's
-    /// target map). Books wF down (wTknF mirrors in `_burn`) and touches the
-    /// currency: the touched set builds per write, because a session can span
-    /// currencies no entry point can enumerate upfront (#27 ruling).
+    /// @inheritdoc IViFiCore
+    /// @dev Books wF down (wTknF mirrors in `_burn`) and touches the currency:
+    /// the touched set builds per write, because a session can span currencies
+    /// no entry point can enumerate upfront (#27 ruling).
     function burn(bytes32 ccy, address from, uint256 amount) external onlyWhenUnlocked {
+        _requireVFiat(ccy);
         _accountDelta(ccy, SafeCast.toInt128(amount), msg.sender);
         DataTypes.VFE storage vfe = _coreStorage().vfes[ccy];
         vfe.wF = vfe.wF - Fiat.wrap(amount);
@@ -238,11 +235,11 @@ contract ViFiCore is ViFiCoreStorage, IViFiCore, ERC6909Claims, Exttload {
         _burnFrom(from, uint256(ccy), amount);
     }
 
-    /// @notice Realizes a vFiat credit as a claim to `to`. Only ever mints
-    /// against an existing positive delta - an unearned mint leaves the
-    /// session unsettled and the close-assert rejects it. Books wF up
-    /// (wTknF mirrors in `_mint`) and touches the currency, as `burn`.
+    /// @inheritdoc IViFiCore
+    /// @dev Books wF up (wTknF mirrors in `_mint`) and touches the currency,
+    /// as `burn`.
     function mint(bytes32 ccy, address to, uint256 amount) external onlyWhenUnlocked {
+        _requireVFiat(ccy);
         unchecked {
             // negation safe: amount is non-negative and toInt128 bounds it
             _accountDelta(ccy, -SafeCast.toInt128(amount), msg.sender);
@@ -258,6 +255,23 @@ contract ViFiCore is ViFiCoreStorage, IViFiCore, ERC6909Claims, Exttload {
     /// types this boundary.
     function _tokenKey(Currency currency) internal pure returns (bytes32) {
         return bytes32(uint256(uint160(Currency.unwrap(currency))));
+    }
+
+    /// @dev Registration is the asset-class sentinel, not key shape: a currency
+    /// id whose high 96 bits happen to be zero is address-shaped and a shape
+    /// test would misfile it. An unregistered id has no VFE, so booking wF
+    /// against one would write a ledger that does not exist.
+    function _requireVFiat(bytes32 ccy) internal view {
+        require(_coreStorage().vfes[ccy].config.fiatProxy != address(0), Errors.VFC__NotVFiat());
+    }
+
+    /// @dev The external side of the same wall: spec 2.1 strips the native
+    /// paths, and a registered vFiat id clears by burn/mint, never by transfer.
+    /// `settle` needs no such guard - its currency can only have arrived
+    /// through `sync`, which already refused both.
+    function _requireExternal(Currency currency) internal view {
+        require(!currency.isAddressZero(), Errors.VFC__NotExternalToken());
+        require(_coreStorage().vfes[_tokenKey(currency)].config.fiatProxy == address(0), Errors.VFC__NotExternalToken());
     }
 
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/

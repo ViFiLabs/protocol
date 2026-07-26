@@ -18,6 +18,13 @@ contract ViFiCoreClearingTest is Test {
     MockToken internal usdc;
 
     address internal constant ALICE = address(0x0A11CE);
+    address internal constant PROXY = address(0x9209);
+
+    /// @dev Never handed to `seedCurrency`, so the registration sentinel is zero.
+    bytes32 internal constant UNREGISTERED_CCY = bytes32((uint256(9) << 160) | uint256(0xdead));
+    /// @dev A registered id that is also address-shaped: the case a key-shape
+    /// classifier gets wrong and a registration lookup gets right.
+    bytes32 internal constant ADDRESS_SHAPED_CCY = bytes32(uint256(uint160(address(0xBEEF))));
 
     /// @dev A versioned vFiat id: high bits set, disjoint from every address key.
     bytes32 internal constant CCY = bytes32((uint256(1) << 160) | uint256(0xc0ffee));
@@ -27,6 +34,7 @@ contract ViFiCoreClearingTest is Test {
         router = new ClearingRouter(core);
         usdc = new MockToken("USD Coin", "USDC", 6);
         usdc.mint(address(router), 1_000_000e6);
+        core.seedCurrency(CCY, PROXY);
     }
 
     function _id(bytes32 ccy) internal pure returns (uint256) {
@@ -342,4 +350,44 @@ contract ViFiCoreClearingTest is Test {
         router.burnClaim(CCY, address(router), 5e18);
         vm.snapshotGasLastCall("burn session (debt, burn claim)");
     }
+
+    /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
+    /*                    the asset-class wall                   */
+    /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
+
+    /// @dev An unregistered id has no VFE, so booking wF against it would write
+    /// a ledger that does not exist. Registration is the sentinel.
+    function test_mint_revertsForUnregisteredId() public {
+        vm.expectRevert(Errors.VFC__NotVFiat.selector);
+        router.mintClaim(UNREGISTERED_CCY, ALICE, 1e18);
+    }
+
+    function test_burn_revertsForUnregisteredId() public {
+        vm.expectRevert(Errors.VFC__NotVFiat.selector);
+        router.burnClaim(UNREGISTERED_CCY, address(router), 1e18);
+    }
+
+    /// @dev The wall from the other side, and why the sentinel is registration
+    /// rather than key shape: this id IS address-shaped, so a shape test would
+    /// hand it to the external verbs.
+    function test_take_revertsForAddressShapedVFiatId() public {
+        core.seedCurrency(ADDRESS_SHAPED_CCY, PROXY);
+        vm.expectRevert(Errors.VFC__NotExternalToken.selector);
+        router.takeOut(MockToken(address(uint160(uint256(ADDRESS_SHAPED_CCY)))), ALICE, 1);
+    }
+
+    /// @dev Spec 2.1 strips the native paths; settle already reverts, and the
+    /// other two external verbs must refuse address(0) rather than treat it as
+    /// a token whose balance is the core's ether.
+    function test_sync_revertsForNativeCurrency() public {
+        vm.expectRevert(Errors.VFC__NotExternalToken.selector);
+        core.sync(Currency.wrap(address(0)));
+    }
+
+    function test_take_revertsForNativeCurrency() public {
+        vm.expectRevert(Errors.VFC__NotExternalToken.selector);
+        router.takeOut(MockToken(address(0)), ALICE, 1);
+    }
+
+    /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
 }
