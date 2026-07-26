@@ -51,6 +51,20 @@ library Errors {
     /// primitives and settlement verbs never open the lock, they require a door
     /// already did (spec 5.1).
     error VFC__CoreLocked();
+
+    /// @notice `settle` found no synced token. v4 falls through to native-currency
+    /// settling here; ViFiCore holds no native currency (spec 2.1), so a settle
+    /// whose sync was skipped or already consumed is an error, not a payment.
+    error VFC__TokenNotSynced();
+
+    /// @notice The vFiat verbs clear registered currency ids only: an unregistered id has no
+    /// VFE, so booking `wF` against it would write a ledger that does not exist (spec 6.3).
+    error VFC__NotVFiat();
+
+    /// @notice The external verbs clear tokens only: neither native currency, whose paths the
+    /// core strips (spec 2.1), nor a registered vFiat id, which clears by burn/mint instead.
+    error VFC__NotExternalToken();
+
     // @notice Temporary error for unimplemented VARQ functions.
     /// @notice DEPRECATED: VARQ's pure-math stubs gained bodies (#23) - kept in place per the
     /// deprecate-by-annotation rule.

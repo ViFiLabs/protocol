@@ -97,7 +97,8 @@ Separate every logical section with a decorative 3-line Unicode "cosmic" banner,
 ### 5. NatSpec
 
 - **NatSpec lives in the interface, not the implementation.** Each contract has an `ISomething.sol` interface that carries the full per-function NatSpec. The implementation stays terse: a short `///` note only where behavior is non-obvious, plus inline `//` comments.
-- **No `@author`, `@title`, `@inheritdoc`, or `@custom:` tags** - with one required exception: `@custom:storage-location erc7201:...` on an ERC-7201 storage struct (the standard mandates it).
+- **No `@author`, `@title`, or `@custom:` tags** - with one required exception: `@custom:storage-location erc7201:...` on an ERC-7201 storage struct (the standard mandates it).
+- **`@inheritdoc` is the implementation's link back to its interface** (decision 2026-07-25). An external/public function implementing a documented interface member carries `/// @inheritdoc ISomething`, plus an implementation-only `@dev` where the contract does something the ABI should not describe (which ledger a write lands in, why a helper is split). It never restates the interface block, never substitutes for writing it, and is not used where the interface declares nothing - internals, overrides of a third-party base, and interface-less contracts keep the terse `///` note.
 - **Interface function NatSpec**: `/** ... */` blocks with a leading ` * ` per line and column-aligned tags. Tag order: `@notice` then `@dev` (optional) then `@param` (in signature order) then `@return`.
 - **Document all external/public functions densely on the interface.** `@dev` carries design rationale and math derivations (`E_U = S_U + Q_U`). For any function whose arguments or returns carry risk, the interface must state: **units/scale** (`[ray]`, `18d`, `bps`); the **sign convention** of signed quantities (e.g. `BalanceDelta` owed-to vs owed-by the caller); **manipulation surfaces** (inputs/returns that are attacker-influenced, oracle-derived, spot-price-based, or flash-loanable); and **explicit warnings on returns unsafe to act on directly** (e.g. a quote that must never be used as a settlement price). If a value can be gamed, say so at the ABI, not buried in the impl.
 
@@ -277,7 +278,7 @@ Layout - three subfolders, load-bearing `.s.sol` vs `.sol` distinction:
 - [ ] Shared structs/enums in `DataTypes.sol`; local scratch structs suffixed `Locals`/`Context`/etc.
 - [ ] New contract's state declared in its own `<Contract>Storage.sol` base and inherited, append-only; the constructor lives there if it assigns an immutable.
 - [ ] Each new section wrapped in the 3-line cosmic banner; new deployable contract has a figlet banner.
-- [ ] NatSpec on the interface (not the impl), tags `@notice` -> `@dev` -> `@param` -> `@return`, none of `@author`/`@title`/`@inheritdoc`/`@custom:`; risky functions state units, sign convention, manipulation surface, and unsafe-to-trust returns.
+- [ ] NatSpec on the interface (not the impl), tags `@notice` -> `@dev` -> `@param` -> `@return`, none of `@author`/`@title`/`@custom:`; the impl carries `@inheritdoc` for interface members and a terse `///` note otherwise, never a restatement of the interface block; risky functions state units, sign convention, manipulation surface, and unsafe-to-trust returns.
 - [ ] Dependencies limited to OZ + the v4 stack (no direct Solmate/Solady, no new math lib); contracts immutable/constructor-configured unless deployed behind a proxy.
 - [ ] State-changing functions follow FRE-PI ordering; `nonReentrant` on core entrypoints.
 - [ ] Members ordered by protocol lifecycle (external state-changing in lifecycle order; internal helpers, then view getters, last); plain `for` loops, no manual `unchecked { ++i }`.

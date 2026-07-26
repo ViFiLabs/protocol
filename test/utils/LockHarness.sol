@@ -3,13 +3,16 @@ pragma solidity 0.8.30;
 
 import {ViFiCore} from "src/ViFiCore.sol";
 import {Lock} from "v4-core/src/libraries/Lock.sol";
+import {Currency} from "v4-core/src/types/Currency.sol";
 import {NonzeroDeltaCount} from "v4-core/src/libraries/NonzeroDeltaCount.sol";
 import {CurrencyDelta} from "src/libraries/CurrencyDelta.sol";
 import {TouchedCurrencies} from "src/libraries/TouchedCurrencies.sol";
+import {Fiat} from "src/utils/Money.sol";
+import {MockToken} from "test/utils/TokenMocks.sol";
 
 /// @notice Test-only door to the lock machinery: exposes _touch, the core's
-/// delta accounting, the raw transient counter (still standing in for the #27
-/// clearing verbs), a demo direct-door entry, and the session views.
+/// delta accounting, the raw transient counter (kept for the lock suite's
+/// counter-only scenarios), a demo direct-door entry, and the session views.
 contract LockHarness is ViFiCore {
     constructor() ViFiCore(address(1)) {}
 
@@ -18,10 +21,26 @@ contract LockHarness is ViFiCore {
     }
 
     /// @dev The core's delta write path, session-gated as the clearing verbs
-    /// (#27) will be. The bump/settle pair below drives the counter directly
+    /// (#27) are. The bump/settle pair below drives the counter directly
     /// and knows nothing about slots.
     function accountDelta(bytes32 key, int128 delta, address target) external onlyWhenUnlocked {
         _accountDelta(key, delta, target);
+    }
+
+    /// @dev Stands in for registerCurrency (#36): the vFiat verbs gate on the
+    /// registration sentinel, so a suite exercising them has to register first.
+    function seedCurrency(bytes32 ccy, address proxy) external {
+        _coreStorage().vfes[ccy].config.fiatProxy = proxy;
+    }
+
+    /// @dev Holdings reads for the clearing suite: wF is the aggregate the
+    /// vFiat verbs book, wTknF the leaf the 6909 overrides mirror (I9 pair).
+    function wFOf(bytes32 ccy) external view returns (uint256) {
+        return Fiat.unwrap(_coreStorage().vfes[ccy].wF);
+    }
+
+    function wTknFOf(bytes32 ccy) external view returns (uint256) {
+        return Fiat.unwrap(_coreStorage().vfes[ccy].wTknF);
     }
 
     function bumpDelta() external {
@@ -164,6 +183,242 @@ contract DeltaRouter {
             for (uint256 i = 0; i < keys.length; i++) {
                 i_core.accountDelta(keys[i], -deltas[i], address(this));
             }
+        }
+        return "";
+    }
+}
+
+/// @notice Real-actor router for the clearing verbs (#27): every scenario is
+/// one session that opens deltas through the harness door (standing in for
+/// the #30+ primitives) and clears them with the real verb for the key's
+/// asset class - the SETTLE_ALL/TAKE_ALL dispatch shape, harness-side.
+/// @dev A contract, not the test body, for the same reason as DeltaRouter:
+/// under `--isolate` a delta lives exactly one transaction, so opening and
+/// clearing must share one callback.
+contract ClearingRouter {
+    LockHarness internal immutable i_core;
+
+    /// @dev Scenario tags for the callback dispatch.
+    uint8 internal constant SETTLE_IN = 1;
+    uint8 internal constant SETTLE_NO_SYNC = 2;
+    uint8 internal constant TAKE_OUT = 3;
+    uint8 internal constant MINT_CLAIM = 4;
+    uint8 internal constant BURN_CLAIM = 5;
+    uint8 internal constant MIXED = 6;
+
+    /// @dev Recorded in storage so assertions outlive the session.
+    uint256 public recordedPaid;
+    /// @dev Touched-set size sampled after a vFiat verb, before the close
+    /// clears it: the per-write touch is only observable mid-session.
+    uint256 public recordedTouched;
+
+    constructor(LockHarness core) {
+        i_core = core;
+    }
+
+    /// @dev Opens a debt of `debt` on the token's key, pays `pay` in through
+    /// sync -> transfer -> settle. pay == debt settles; pay != debt must die
+    /// at the close-assert.
+    function settleIn(MockToken token, uint256 debt, uint256 pay) external {
+        i_core.unlock(abi.encode(SETTLE_IN, abi.encode(token, debt, pay)));
+    }
+
+    /// @dev The same inbound leg with the sync skipped: settle has no snapshot
+    /// to diff against and must revert rather than credit.
+    function settleNoSync(MockToken token, uint256 pay) external {
+        i_core.unlock(abi.encode(SETTLE_NO_SYNC, abi.encode(token, pay)));
+    }
+
+    /// @dev Opens a credit and takes it out to `to`.
+    function takeOut(MockToken token, address to, uint256 amount) external {
+        i_core.unlock(abi.encode(TAKE_OUT, abi.encode(token, to, amount)));
+    }
+
+    /// @dev Opens a vFiat credit and realizes it as a 6909 claim to `to`.
+    function mintClaim(bytes32 ccy, address to, uint256 amount) external {
+        i_core.unlock(abi.encode(MINT_CLAIM, abi.encode(ccy, to, amount)));
+    }
+
+    /// @dev Opens a vFiat debt and discharges it by burning `from`'s claim
+    /// (needs `from`'s 6909 allowance or operator approval of this router,
+    /// unless `from` is the router itself).
+    function burnClaim(bytes32 ccy, address from, uint256 amount) external {
+        i_core.unlock(abi.encode(BURN_CLAIM, abi.encode(ccy, from, amount)));
+    }
+
+    /// @dev The mixed plan: one session owing an external token and owed
+    /// vFiat (the expansion shape). Each key clears with its own verb.
+    function mixedPlan(MockToken token, uint256 tokenAmt, bytes32 ccy, uint256 fiatAmt, address to) external {
+        i_core.unlock(abi.encode(MIXED, abi.encode(token, tokenAmt, ccy, fiatAmt, to)));
+    }
+
+    function unlockCallback(bytes calldata data) external returns (bytes memory) {
+        (uint8 kind, bytes memory p) = abi.decode(data, (uint8, bytes));
+        if (kind == SETTLE_IN) {
+            (MockToken token, uint256 debt, uint256 pay) = abi.decode(p, (MockToken, uint256, uint256));
+            i_core.accountDelta(_key(token), -_i128(debt), address(this));
+            i_core.sync(Currency.wrap(address(token)));
+            token.transfer(address(i_core), pay);
+            recordedPaid = i_core.settle();
+        } else if (kind == SETTLE_NO_SYNC) {
+            (MockToken token, uint256 pay) = abi.decode(p, (MockToken, uint256));
+            i_core.accountDelta(_key(token), -_i128(pay), address(this));
+            token.transfer(address(i_core), pay);
+            recordedPaid = i_core.settle();
+        } else if (kind == TAKE_OUT) {
+            (MockToken token, address to, uint256 amount) = abi.decode(p, (MockToken, address, uint256));
+            i_core.accountDelta(_key(token), _i128(amount), address(this));
+            i_core.take(Currency.wrap(address(token)), to, amount);
+        } else if (kind == MINT_CLAIM) {
+            (bytes32 ccy, address to, uint256 amount) = abi.decode(p, (bytes32, address, uint256));
+            i_core.accountDelta(ccy, _i128(amount), address(this));
+            i_core.mint(ccy, to, amount);
+            recordedTouched = i_core.touchedCount();
+        } else if (kind == BURN_CLAIM) {
+            (bytes32 ccy, address from, uint256 amount) = abi.decode(p, (bytes32, address, uint256));
+            i_core.accountDelta(ccy, -_i128(amount), address(this));
+            i_core.burn(ccy, from, amount);
+            recordedTouched = i_core.touchedCount();
+        } else if (kind == MIXED) {
+            (MockToken token, uint256 tokenAmt, bytes32 ccy, uint256 fiatAmt, address to) =
+                abi.decode(p, (MockToken, uint256, bytes32, uint256, address));
+            i_core.accountDelta(_key(token), -_i128(tokenAmt), address(this));
+            i_core.accountDelta(ccy, _i128(fiatAmt), address(this));
+            i_core.sync(Currency.wrap(address(token)));
+            token.transfer(address(i_core), tokenAmt);
+            recordedPaid = i_core.settle();
+            i_core.mint(ccy, to, fiatAmt);
+        }
+        return "";
+    }
+
+    /// @dev The external-token key: the address, high 96 bits zero (spec 6.4).
+    function _key(MockToken token) internal pure returns (bytes32) {
+        return bytes32(uint256(uint160(address(token))));
+    }
+
+    function _i128(uint256 x) internal pure returns (int128) {
+        return int128(uint128(x));
+    }
+}
+
+/// @notice Adversarial mock for take's reentrancy claim (one mock per trust
+/// boundary, AGENTS 13): its transfer re-enters the core mid-call - as an
+/// observer recording a live delta, or as a thief attempting a second take.
+/// Lives here rather than TokenMocks.sol because it needs the core's surface,
+/// and TokenMocks must stay import-free of this file (MockToken flows the
+/// other way).
+contract ReentrantToken is MockToken {
+    LockHarness internal immutable i_core;
+
+    /// @dev Whose delta the observer mode reads mid-transfer.
+    address public observed;
+    /// @dev Thief mode: re-enter take for a second, unbacked payout.
+    bool public attack;
+    /// @dev One re-entry only, or the thief recurses itself out of gas.
+    bool internal entered;
+    int256 public observedDelta;
+
+    constructor(LockHarness core) MockToken("ReentrantToken", "REENT", 18) {
+        i_core = core;
+    }
+
+    function setObserved(address who) external {
+        observed = who;
+    }
+
+    function setAttack(bool on) external {
+        attack = on;
+    }
+
+    function transfer(address to, uint256 amount) external override returns (bool) {
+        balanceOf[msg.sender] -= amount;
+        balanceOf[to] += amount;
+        if (attack && !entered) {
+            entered = true;
+            // books a debit on THIS contract's account; nothing backs it, so
+            // the close-assert must unwind the whole session
+            i_core.take(Currency.wrap(address(this)), to, amount);
+        } else if (observed != address(0)) {
+            bytes32 key = bytes32(uint256(uint160(address(this))));
+            observedDelta = int256(uint256(i_core.exttload(keccak256(abi.encode(observed, key)))));
+        }
+        return true;
+    }
+}
+
+/// @notice Adversarial router: the untrusted half of the plan door (AGENTS
+/// 13). `unlock` is permissionless, so anyone may deploy a callback and open a
+/// session - the core's defense is never an allowlist, it is that every
+/// extraction books an IOU against the caller and no session closes over an
+/// open one. Each mode below is one attack the core must survive.
+/// @dev The modes split by which defense they probe: RE_ENTER_UNLOCK and
+/// RE_ENTER_DIRECT_DOOR hit the mutually-exclusive doors, TAKE_ and
+/// MINT_WITHOUT_CREDIT hit the settled-close, DOUBLE_SETTLE hits the
+/// consume-on-settle sync snapshot.
+contract MaliciousRouter {
+    LockHarness internal immutable i_core;
+
+    uint8 internal constant RE_ENTER_UNLOCK = 1;
+    uint8 internal constant RE_ENTER_DIRECT_DOOR = 2;
+    uint8 internal constant TAKE_WITHOUT_CREDIT = 3;
+    uint8 internal constant MINT_WITHOUT_CREDIT = 4;
+    uint8 internal constant DOUBLE_SETTLE = 5;
+
+    /// @dev Second-settle credit, recorded to show it never arrives.
+    uint256 public secondPaid;
+
+    constructor(LockHarness core) {
+        i_core = core;
+    }
+
+    /// @dev Re-enter the plan door from inside its own callback.
+    function attackNestedUnlock() external {
+        i_core.unlock(abi.encode(RE_ENTER_UNLOCK, bytes("")));
+    }
+
+    /// @dev Open the direct door while holding the plan door.
+    function attackDirectDoorMidSession() external {
+        i_core.unlock(abi.encode(RE_ENTER_DIRECT_DOOR, bytes("")));
+    }
+
+    /// @dev Take real tokens with no credit behind them.
+    function attackTakeWithoutCredit(MockToken token, address to, uint256 amount) external {
+        i_core.unlock(abi.encode(TAKE_WITHOUT_CREDIT, abi.encode(token, to, amount)));
+    }
+
+    /// @dev Print vFiat with no credit behind it.
+    function attackMintWithoutCredit(bytes32 ccy, address to, uint256 amount) external {
+        i_core.unlock(abi.encode(MINT_WITHOUT_CREDIT, abi.encode(ccy, to, amount)));
+    }
+
+    /// @dev Pay once, settle twice, hoping for a second credit to take out.
+    function attackDoubleSettle(MockToken token, uint256 amount) external {
+        i_core.unlock(abi.encode(DOUBLE_SETTLE, abi.encode(token, amount)));
+    }
+
+    function unlockCallback(bytes calldata data) external returns (bytes memory) {
+        (uint8 mode, bytes memory p) = abi.decode(data, (uint8, bytes));
+        if (mode == RE_ENTER_UNLOCK) {
+            i_core.unlock("");
+        } else if (mode == RE_ENTER_DIRECT_DOOR) {
+            i_core.directEntry("A", false);
+        } else if (mode == TAKE_WITHOUT_CREDIT) {
+            (MockToken token, address to, uint256 amount) = abi.decode(p, (MockToken, address, uint256));
+            i_core.take(Currency.wrap(address(token)), to, amount);
+        } else if (mode == MINT_WITHOUT_CREDIT) {
+            (bytes32 ccy, address to, uint256 amount) = abi.decode(p, (bytes32, address, uint256));
+            i_core.mint(ccy, to, amount);
+        } else if (mode == DOUBLE_SETTLE) {
+            (MockToken token, uint256 amount) = abi.decode(p, (MockToken, uint256));
+            bytes32 key = bytes32(uint256(uint160(address(token))));
+            i_core.accountDelta(key, -int128(uint128(amount)), address(this));
+            i_core.sync(Currency.wrap(address(token)));
+            token.transfer(address(i_core), amount);
+            i_core.settle();
+            // the snapshot was consumed by the first settle; a replay must not
+            // manufacture a second credit off one payment
+            secondPaid = i_core.settle();
         }
         return "";
     }
