@@ -34,4 +34,8 @@ phases:
   build:
     commands:
       - forge build --sizes
+      # Fails on formatting drift before the heavier merge-profile tests run.
+      - forge fmt --check
+      # Keeps first-party protocol event declarations on IViFiCore's spec-4 surface.
+      - python3 tooling/check_event_surface.py
       - forge test --isolate -vvv

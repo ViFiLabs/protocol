@@ -32,7 +32,7 @@ VFE_PROPOSER_ACCOUNT ?= vifi
 COVERAGE_MIN ?= 95
 
 .PHONY: install hooks hooks-run hooks-uninstall
-.PHONY: build fmt fmt-check test test-pr test-ci coverage snapshot clean
+.PHONY: build fmt fmt-check lint-events test test-pr test-ci coverage snapshot clean
 .PHONY: deploy-vifi deploy-vifi-simulate check-rpc
 
 # Flags shared by every `forge script` invocation. Keystore account auth, never
@@ -49,7 +49,7 @@ FORGE_SCRIPT_FLAGS ?= --account $(VFE_PROPOSER_ACCOUNT) --password $(PASSWORD) \
 # so the hook wiring is never accidentally dropped.
 install: hooks
 	@echo ""
-	@echo "Setup complete — commit hooks active (conventional commits + forge fmt)."
+	@echo "Setup complete — commit hooks active (conventional commits + forge fmt + event surface)."
 
 # Install the pre-commit tool (uv, persistent) and wire the local git hooks
 # (.git/hooks/commit-msg + .git/hooks/pre-commit).
@@ -77,6 +77,10 @@ fmt:
 
 fmt-check:
 	@$(FORGE) fmt --check
+
+# Keep every first-party protocol event declaration on IViFiCore's central surface.
+lint-events:
+	@python3 tooling/check_event_surface.py
 
 # Test rungs, escalating fuzz/invariant depth on a fixed seed.
 #   test     -> local default profile
