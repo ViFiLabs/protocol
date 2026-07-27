@@ -67,19 +67,15 @@ Storage field names for each term (`DataTypes.VFE`): `qU`, `hU`, `sU`, `sR`, `sF
 
 ---
 
-## 2. BLOCKER: there is no way to enumerate currencies
+## 2. RULED: the currency registry lands here
 
-`CoreStorage` holds `mapping(bytes32 currencyId => VFE) vfes` and no list of ids. `sum_i` over
-registered currencies is not expressible against current storage, so `nav()` cannot be written to
-spec until an iterable registry exists.
+`CoreStorage` holds `mapping(bytes32 currencyId => VFE) vfes` and no list of ids, while section
+3.8 requires that "`nav()` iterates every registered currency" - the spec mandates an iteration it
+provides no storage for. Confirmed as a gap and approved (spec review, rulings 3).
 
-**DECISION N2 - where the registry lands. Recommendation: add it in this ticket.** A
-`bytes32[] currencyIds` appended to `CoreStorage` (storage is append-only per AGENTS section 2,
-and ERC-7201 appends are offset-safe), written by `registerCurrency` when #36 lands. Rationale:
-`nav()` is the first consumer, the field is three lines, and #36 landing first would have to
-invent it anyway without a consumer to shape it. The alternative is to declare `nav()` blocked on
-#36, which stalls a ticket whose actual content - the unit, the booked-not-balance rule, the
-marks - is independent of registration.
+Append `bytes32[] currencyIds` to `CoreStorage` under the section 6.5 namespace (storage is
+append-only per AGENTS section 2, and ERC-7201 appends are offset-safe), with `registerCurrency`
+as its writer when #36 lands.
 
 Note in the field's NatSpec that it is append-only and never compacted: removing an id on
 termination would break `nav()`'s enumeration contract and the section 3.8 cost analysis
@@ -88,72 +84,99 @@ termination would break `nav()`'s enumeration contract and the section 3.8 cost 
 Until #36 lands the array is empty, so `nav()` correctly returns `A_U` and every test in section 6
 below is still meaningful.
 
----
-
-## 3. BLOCKER: the section 3.8 prose contradicts the maths on AYC
-
-Spec section 3.8 says `nav()` is "the float plus the vault's equity in every VFE, **AYC positions
-at haircut**", and its cost bullet says "each `NAV_LP(i)` sums that VFE's seven buckets (section 8)
-with its AYC positions at haircut".
-
-`core-maths.md` section 7 defines `NAV_LP` as exactly the seven terms, with no AYC summand, and
-Proposition 8 proves the escrow balance on that definition. Adding an eighth AYC term would
-double-count: adapter value enters the buckets through `mark` (P4 books `+y` into `E_U`, `S_U`,
-`C_U`), so the positions are already represented as claims. The two readings differ by the entire
-AYC balance.
-
-**Recommendation: implement Definition 11 as written (seven terms, no AYC), and raise the section
-3.8 prose as a spec amendment.** `core-maths.md` self-declares as "the authority on pure
-mathematics", and the double-count argument is decisive. This is the same class of finding as the
-section 5 periphery comment on protocol_design_docs PR #98 and should be filed the same way,
-before this PR leaves draft.
+**The paired currency-count bound.** The review pairs the array with the "enforced currency-count
+bound" section 3.8 already names, since an unbounded array makes a hot-path read unbounded in gas.
+Ownership splits three ways and should not be silently absorbed here: this ticket declares the
+`MAX_CURRENCIES` constant and documents the contract; the enforcing `require` belongs to
+`registerCurrency` (#36), which is the only writer; and the *value* is properly an output of
+#37's DoS analysis, whose own motivation lists "a bounded currency count" as one of the candidate
+maintenance strategies. Declaring it here with a provisional value and a comment naming #37 as
+its ratifier keeps all three honest. Confirm that split before implementing.
 
 ---
 
-## 4. DECISION N1: the pinned return unit
+## 3. RULED: seven terms, no AYC summand
 
-The ticket's headline deliverable, and the spec does not state it. Spec 3.8 prints
-`function nav() external view returns (uint256)`; `A_U` and every `NAV_LP` term is 18d
-(`DataTypes` annotates `Dollars aU // 18d`); the vault prices deposits in 6d USDC.
+Spec section 3.8 describes `nav()` as "the float plus the vault's equity in every VFE, **AYC
+positions at haircut**", which reads as an eighth summand. `core-maths.md` section 7 defines
+`NAV_LP` as exactly the seven terms, and Definition 11 fixes them further.
 
-**Recommendation: return `Dollars`, the 18d ledger domain.** Reasons: every summand is already
-18d, so no scaling happens inside `nav()` and no rounding is introduced by the return; `Dollars`
-erases to `uint256` in the ABI, so the printed signature is honoured; and the type makes the unit
-unmistakable to the immutable vault reading it, which is precisely what "pinned exactly, frozen
-with the ABI" asks for. The vault down-scales at its own boundary under the section 6.6
-favor-the-protocol rule, where the residue routing is already specified.
+Ruled in favour of Definition 11 (spec review, rulings 1). The phrase is a statement about how AYC
+value is valued *when booked*, not a term. Four arguments, the last decisive:
 
-Whichever way this is ruled, the NatSpec must state the unit, that the figure is booked value,
-and that it is not a settlement price.
+- Definition 11 says it outright: `N = A_U + sum_i NAV_LP(i)` "(booked values; marks fire on every
+  touch, section 5.5)". `nav()` reports the ledger.
+- AYC is the asset side, not the claim side. The singleton bound is `M_U <= value(USDC + AYC)`,
+  and I7 is exactly that bound; an AYC term inside `nav()` would make I7 compare adapter value
+  against itself and stop being a solvency check.
+- The double count is confirmed at the mark: P4 books `y` as `E_U += y`, `S_U += y`, hence
+  `C_U += y`, and `C_U` is one of the seven terms. The impairment ladder writes down
+  `A_U -> H_U -> Q_U -> C_U`, all four already in `nav()`.
+- Stage 1 of the signed mark absorbs loss against the slack `value(AUM) - M_U` "with no bucket
+  entry at all". If `nav()` read live adapter value, that absorption would move the share price,
+  contradicting stage 1, breaking the channel separation, and destroying Proposition 9's exact
+  partition.
+
+Implement the seven terms. The spec correction is owed on the docs side (vificore section 3.8's
+docstring and enumeration bullet, and overview section 5), with suggested wording: "the seven
+buckets, into which AYC value has already been booked at haircut by the section 5.5 mark." That
+is a docs-repo change, not a task in this ticket.
 
 ---
 
-## 5. DECISION N3: rounding direction, and it is not a free choice
+## 4. RULED: the return unit is 18d
 
-Both marks divide by `D`, so `nav()` rounds. Integer floor on each division understates `N`.
+The vifiusdc spec carried a preference for a USDC-6 boundary ABI (OPEN-12). Ruled
+as 18d for the NAV read with a carve-out: value-moving calls stay USDC-6, the read does not
+(spec review, rulings 2). The reason is rounding direction, and it is stronger than the
+symmetry argument this plan originally gave:
 
-Understating `N` is not neutral: by Definition 11 a deposit of `d` mints `d * s / N` shares, so a
-lower `N` mints **more** shares and dilutes existing holders; a higher `N` under-mints. The usual
-"favor the protocol" heuristic does not resolve this, because the two sides of a NAV read are
-depositors and existing holders, not user and protocol.
+- Deposit prices `Δs = d·s/N`, so favouring existing holders wants `N` rounded **up**.
+- Settlement prices `p_E = N/s`, so favouring remaining holders wants `N` rounded **down**.
 
-**Recommendation: floor every division, sum the floored terms, and document the direction and its
-consequence at the ABI**, flagging the question to the vifiUSDC component spec, which owns share
-pricing. Flooring is deterministic, monotone, and understates rather than overstates the vault's
-claim, which is the safer error for a solvency figure. Do not silently pick the other direction:
-the wei-level dilution is a real, if tiny, transfer between two classes of user.
+One floored 6d view cannot serve both. A 6d floor understates `N` by up to a micro-dollar,
+inflating `Δs` on the deposit path by roughly `1/N_6d` - about 1e6 wei-shares at a $1M NAV - which
+the share-side floor does not reliably recover. Returning exact 18d transports no rounding across
+the boundary and lets the vault round per use site.
 
-Sum-then-divide is not available as an alternative: the seven terms have different denominators
-only in the sense that `Q_U`, `C_U`, `H_U` are undivided while the four marks share `D`. Grouping
-the four marked terms over a single division is arithmetically identical and cheaper, and reduces
-the rounding sites from four to one:
+Section 6.6's flooring rule does not apply here: it governs outgoing deltas with a residue kept
+protocol-side, and `nav()` posts no delta and has no residue. A floor there would discard value in
+the depositor's favour, against the policy direction.
+
+Return `Dollars`, which erases to `uint256` at the ABI so the printed signature is honoured while
+the type makes the unit unmistakable to the immutable vault reading it. Keep the name `nav()`;
+`navUSDC` is misleading under an 18d return. The NatSpec must state the unit, that the figure is
+booked value, and that it is not a settlement price.
+
+Vault-side consequences (`pE = mulDiv(nav(), 1e18, totalShares)`, the `navUSDC` rename across the
+specs, the `1e12` up-scale of `outstandingObligation` for OPEN-14's netting, closing OPEN-12) are
+vifiusdc-side and land in that component, not here.
+
+---
+
+## 5. DECISION N3: the residual rounding inside the marks
+
+The 18d ruling removes rounding at the *boundary*, but not inside `nav()`. Both marks divide by
+`D`, so the four marked terms still round, and the ruling's own argument applies at wei scale:
+flooring understates `N`, which mints more shares on deposit and favours the entrant.
+
+The magnitude is different by orders of magnitude - wei per term rather than a micro-dollar of
+`N` - so this is a documentation and test-tolerance question, not a design one.
+
+**Recommendation: floor every division, sum the floored terms, and state the direction in the
+NatSpec.** Flooring is deterministic and monotone, and understating is the safer error for a
+solvency figure. Carry the resulting slack as the stated tolerance in the Proposition 8 test
+(section 9) rather than asserting exact equality.
+
+Grouping the four marked terms over a single division removes three of the four rounding sites and
+is arithmetically identical:
 
 ```
 marked = (Y_F + Z_F + (X_R + Z_R) * rho) / D
 ```
 
-Confirm this against `core-maths.md` Corollary 1 (`V_P = 2 Y_F / D`) before adopting it, and pin
-the equivalence in a test.
+Confirm against `core-maths.md` Corollary 1 (`V_P = 2 Y_F / D`) before adopting it, and pin the
+equivalence in a test.
 
 ---
 
@@ -263,10 +286,11 @@ seed bucket values without registration.
 
 ## 11. Risks to surface in the PR body
 
-- The section 3.8 AYC discrepancy (section 3 above) needs a spec ruling; the implementation
-  follows `core-maths.md` in the meantime and the number differs materially under the other
-  reading.
 - The registry field (section 2) is a storage-layout addition that #36 must write; if #36 lands
-  first with a different shape, one of the two has to move.
-- Rounding direction (section 5) has a real distributional consequence and is currently an
-  implementation choice, not a specified one.
+  first with a different shape, one of the two has to move. Its paired currency-count bound spans
+  three tickets and needs the split in section 2 confirmed.
+- The section 3.8 and overview section 5 wording is now known to be wrong as written (section 3).
+  The code follows Definition 11; the docs correction is owed on the design-docs side and should
+  be filed so the next reader does not re-derive the same double-count.
+- Residual mark rounding (section 5) is an implementation choice with a wei-scale distributional
+  effect, documented rather than specified.
