@@ -207,6 +207,25 @@ Fill in alongside the existing `check` seam, following the file's stated receive
 
 Loops use the plain readable form per AGENTS section 6; no hand-rolled `unchecked { ++i }`.
 
+**How to compute the marks, because the obvious two forms are both wrong.** Definition 4 is a
+ratio of ratios, and neither naive reading survives contact with 18d integers:
+
+- `D = sF / sR + yF / xR` in plain integer division truncates each term. A currency whose
+  `P_R < 1` (a fiat unit worth more than a dollar) collapses to zero and takes the whole mark
+  with it. Any integer form of `D` must carry a WAD scale.
+- The cancellation-free expansion from Corollary 1,
+  `V_F(F_a) = F_a * S_R * X_R / (S_F * X_R + Y_F * S_R)`, is exact in rationals and overflows in
+  `uint256`: three 18d quantities multiplied reach roughly `1e108` against a ceiling near
+  `1.15e77`. It compiles, passes small-number tests, and reverts on realistic supplies.
+
+Use OZ `Math.mulDiv` (512-bit intermediate) for the marks, available under the existing
+`@openzeppelin/` remapping and admissible as an OZ utility rather than a new math library
+(AGENTS section 0). Compute `D` once per VFE at WAD scale, then apply each mark through `mulDiv`
+so no intermediate product is materialised at full width. Pin the chosen form against
+`core-maths.md` Example 2 (`D = 28`, `V_F(Y_F) = 1000/28 = 35.71`) in a test, and add a
+boundary case at supplies large enough that the overflowing form would have reverted, so the
+regression is caught if someone later "simplifies" it back.
+
 ### 7.2 `src/ViFiCore.sol` and `src/interfaces/IViFiCore.sol`
 
 `function nav() external view returns (Dollars)` on the core, delegating to
@@ -269,8 +288,16 @@ Per the issue, plus what the maths makes available:
 - **Gas**: `vm.snapshotGasLastCall` on `nav()` at zero, one, and several currencies, so #37 has a
   baseline to improve against.
 
-Storage harness: `test/utils/CoreStorageHarness.sol` already exists and is the natural place to
-seed bucket values without registration.
+**Harness gap: nothing can call `nav()` yet.** `test/utils/CoreStorageHarness.sol` has the
+`seedVfe` / `seedSingleton` bodies these tests need, but it extends `ViFiCoreStorage` - a storage
+base with no core functions, so it cannot expose `nav()`. `test/utils/LockHarness.sol` is a real
+`ViFiCore` subclass but seeds only `config.fiatProxy`.
+
+Close it the cheaper way: extend `LockHarness` with bucket and float seeding lifted from
+`CoreStorageHarness`, rather than adding a third harness. Both already write the same namespaced
+storage, so the bodies port directly, and the `Deployers` ladder keeps one core-shaped harness
+instead of two. If `LockHarness` is judged to be doing too much by then, a `NavHarness is ViFiCore`
+with the same borrowed bodies is the fallback.
 
 ---
 
