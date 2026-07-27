@@ -1,0 +1,365 @@
+// SPDX-License-Identifier: MIT
+pragma solidity 0.8.30;
+
+import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
+import {Test} from "@forge-std/Test.sol";
+import {IViFiCore} from "src/interfaces/IViFiCore.sol";
+import {Dollars} from "src/utils/Money.sol";
+import {NavHarness} from "test/utils/NavHarness.sol";
+import {MockToken} from "test/utils/TokenMocks.sol";
+
+/// @notice NAV tests at the real core boundary: exact unit vectors, booked
+/// versus live balances, neutral ledger reclassifications, the claimant
+/// partition, and gas growth over the append-only registry.
+contract ValuationsTest is Test {
+    uint256 internal constant WAD = 1e18;
+    bytes32 internal constant CCY = keccak256("TTD.v1");
+
+    NavHarness internal core;
+
+    function setUp() public {
+        core = new NavHarness();
+    }
+
+    function _register(bytes32 ccy, NavHarness.VfeNavState memory state) internal {
+        core.seedVfeNav(ccy, state);
+        core.appendCurrencyId(ccy);
+    }
+
+    function _exactState() internal pure returns (NavHarness.VfeNavState memory state) {
+        state.sU = 105e18;
+        state.sR = 100e18;
+        state.sF = 100e18;
+        state.xR = 100e18;
+        state.yF = 100e18;
+        state.zF = 20e18;
+        state.zR = 20e18;
+        state.qU = 2e18;
+        state.hU = 3e18;
+    }
+
+    /// @dev CM Example 6: P_R = 26, rho = 2, D = 28. Its four marks
+    /// floor to 82.142857142857142855 USD, three wei below the rational sum.
+    function _exampleSix() internal pure returns (NavHarness.VfeNavState memory state) {
+        state.sU = 105e18;
+        state.sR = 100e18;
+        state.sF = 2_600e18;
+        state.xR = 500e18;
+        state.yF = 1_000e18;
+        state.wF = 500e18;
+        state.zF = 100e18;
+        state.zR = 100e18;
+        state.eU = 111e18;
+        state.qU = 2e18;
+        state.bU = 1e18;
+        state.hU = 3e18;
+    }
+
+    /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
+    /*                    NAV boundary vectors                    */
+    /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
+
+    function test_nav_emptyProtocolReturnsFloat() public {
+        core.seedFloat(7e18);
+        assertEq(Dollars.unwrap(core.nav()), 7e18);
+    }
+
+    function test_nav_knownLedgerPins18DecimalUnit() public {
+        core.seedFloat(10e18);
+        _register(CCY, _exactState());
+
+        // C_U = 5, USD buckets = 10, marks = 120, float = 10.
+        assertEq(Dollars.unwrap(IViFiCore(address(core)).nav()), 140e18);
+    }
+
+    function test_nav_aggregatesEveryRegisteredCurrency() public {
+        core.seedFloat(11e18);
+        NavHarness.VfeNavState memory first = _exactState();
+        NavHarness.VfeNavState memory second = _exactState();
+        second.qU = 7e18;
+        _register(keccak256("TTD.v1"), first);
+        _register(keccak256("JPY.v1"), second);
+
+        // first NAV_LP = 130, second = 135, singleton float = 11.
+        assertEq(Dollars.unwrap(core.nav()), 276e18);
+    }
+
+    function test_nav_ignoresDirectTokenDonation() public {
+        core.seedFloat(10e18);
+        _register(CCY, _exactState());
+        uint256 beforeDonation = Dollars.unwrap(core.nav());
+
+        MockToken usdc = new MockToken("USD Coin", "USDC", 6);
+        usdc.mint(address(this), 1_000_000e6);
+        assertTrue(usdc.transfer(address(core), 1_000_000e6), "donation transfer");
+
+        assertEq(usdc.balanceOf(address(core)), 1_000_000e6, "donation arrived");
+        assertEq(Dollars.unwrap(core.nav()), beforeDonation, "live balance leaked into booked NAV");
+    }
+
+    function test_nav_ignoresNativeBalance() public {
+        core.seedFloat(10e18);
+        _register(CCY, _exactState());
+        uint256 beforeDonation = Dollars.unwrap(core.nav());
+
+        vm.deal(address(core), 10 ether);
+
+        assertEq(address(core).balance, 10 ether, "native balance forced in");
+        assertEq(Dollars.unwrap(core.nav()), beforeDonation, "native balance leaked into booked NAV");
+    }
+
+    function test_nav_ignoresAycPositionBalance() public {
+        core.seedFloat(10e18);
+        _register(CCY, _exactState());
+        uint256 beforeAyc = Dollars.unwrap(core.nav());
+
+        core.seedAycBalance(address(0xA7C), 1_000_000e18);
+
+        assertEq(Dollars.unwrap(core.nav()), beforeAyc, "AYC double-counted after its mark was booked");
+    }
+
+    function test_nav_ignoresManagerTreasuryClaim() public {
+        core.seedFloat(10e18);
+        _register(CCY, _exactState());
+        uint256 beforeTreasury = Dollars.unwrap(core.nav());
+
+        core.seedManagerTreasury(1_000_000e18);
+
+        assertEq(Dollars.unwrap(core.nav()), beforeTreasury, "T_U manager claim leaked into Vault NAV");
+    }
+
+    function test_nav_zeroReserveLegReturnsBucketSum() public {
+        NavHarness.VfeNavState memory state = _exactState();
+        state.xR = 0;
+        _register(CCY, state);
+
+        assertEq(core.navLPOf(CCY), 10e18);
+        assertEq(Dollars.unwrap(core.nav()), 10e18);
+    }
+
+    function test_nav_zeroRedemptionSupplyReturnsBucketSum() public {
+        NavHarness.VfeNavState memory state = _exactState();
+        state.sU = 10e18;
+        state.sR = 0;
+        _register(CCY, state);
+
+        assertEq(core.navLPOf(CCY), 15e18);
+    }
+
+    function test_denominator_zeroReserveLegReturnsZero() public {
+        NavHarness.VfeNavState memory state = _exactState();
+        state.xR = 0;
+        core.seedVfeNav(CCY, state);
+        assertEq(core.denominatorOf(CCY), 0, "zero X_R");
+
+        state.xR = 100e18;
+        state.sR = 0;
+        core.seedVfeNav(CCY, state);
+        assertEq(core.denominatorOf(CCY), 0, "zero S_R");
+    }
+
+    /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
+    /*                  Definition 4 arithmetic                  */
+    /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
+
+    function test_denominator_cmExampleTwo() public {
+        core.seedVfeNav(CCY, _exampleSix());
+        assertEq(core.denominatorOf(CCY), 28e18);
+    }
+
+    function test_navLP_cmExampleSixDifferentialFixture() public {
+        core.seedVfeNav(CCY, _exampleSix());
+        assertEq(core.navLPOf(CCY), 92_142_857_142_857_142_855);
+    }
+
+    function test_navLP_subUnitFractionalRatesRetainWadPrecision() public {
+        NavHarness.VfeNavState memory state;
+        state.sU = 3e18;
+        state.sR = 3e18;
+        state.sF = 1e18;
+        state.xR = 2e18;
+        state.yF = 1e18;
+        state.zF = 5e18;
+        state.zR = 7e18;
+        core.seedVfeNav(CCY, state);
+
+        assertEq(core.denominatorOf(CCY), 833_333_333_333_333_333);
+        // Independent denominator floors put this three wei above the exact
+        // 12.6e18 rational mark; pin that specified integer behavior.
+        assertEq(core.navLPOf(CCY), 12_600_000_000_000_000_003);
+    }
+
+    function test_navLP_largeSuppliesAvoidTripleProductOverflow() public {
+        NavHarness.VfeNavState memory state;
+        state.sU = 1e40;
+        state.sR = 1e40;
+        state.sF = 1e40;
+        state.xR = 1e40;
+        state.yF = 1e40;
+        state.zF = 1e40;
+        state.zR = 1e40;
+        core.seedVfeNav(CCY, state);
+
+        assertEq(core.denominatorOf(CCY), 2e18);
+        assertEq(core.navLPOf(CCY), 2e40);
+    }
+
+    function test_navLP_groupedMarks_cmExampleWithinFloorTolerance() public {
+        NavHarness.VfeNavState memory state = _exampleSix();
+        core.seedVfeNav(CCY, state);
+
+        uint256 d = core.denominatorOf(CCY);
+        uint256 rho = Math.mulDiv(state.yF, WAD, state.xR);
+        uint256 groupedNumerator = state.yF + state.zF + Math.mulDiv(state.xR + state.zR, rho, WAD);
+        uint256 groupedMarks = Math.mulDiv(groupedNumerator, WAD, d);
+        uint256 individualMarks = core.navLPOf(CCY) - 10e18;
+
+        assertApproxEqAbs(individualMarks, groupedMarks, 3, "independent floors exceeded four-mark tolerance");
+    }
+
+    /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
+    /*                   Claimant partition                       */
+    /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
+
+    function test_navLP_propositionEight_cmExampleWithinFloorTolerance() public {
+        NavHarness.VfeNavState memory state = _exampleSix();
+        core.seedVfeNav(CCY, state);
+
+        uint256 vFWF = Math.mulDiv(state.wF, WAD, core.denominatorOf(CCY));
+        uint256 partition = core.navLPOf(CCY) + state.bU + vFWF;
+
+        assertApproxEqAbs(partition, state.eU, 3, "Vault, Beta, and Fiat claims do not partition E_U");
+    }
+
+    /// @dev Exact rational reference over whole-token bounded states. Flooring
+    /// P_R and rho can move the integer result in either direction; the bound
+    /// accounts for at most two denominator wei on V_F, one ratio wei on V_R,
+    /// the five independent mark floors, and the exact aggregate's own floor.
+    function test_fuzz_navLP_propositionEightWithinDerivedFloorTolerance(
+        uint256 sRUnits,
+        uint256 sFUnits,
+        uint256 xRUnits,
+        uint256 yFUnits,
+        uint256 zFUnits,
+        uint256 zRUnits,
+        uint256 wFUnits
+    ) public {
+        sRUnits = bound(sRUnits, 1, 1_000_000);
+        sFUnits = bound(sFUnits, 1, 1_000_000);
+        xRUnits = bound(xRUnits, 1, 1_000_000);
+        yFUnits = bound(yFUnits, 1, 1_000_000);
+        zFUnits = bound(zFUnits, 0, 1_000_000);
+        zRUnits = bound(zRUnits, 0, 1_000_000);
+        wFUnits = bound(wFUnits, 0, 1_000_000);
+
+        NavHarness.VfeNavState memory state;
+        state.sR = sRUnits * WAD;
+        state.sU = state.sR + 3e18;
+        state.sF = sFUnits * WAD;
+        state.xR = xRUnits * WAD;
+        state.yF = yFUnits * WAD;
+        state.zF = zFUnits * WAD;
+        state.zR = zRUnits * WAD;
+        state.wF = wFUnits * WAD;
+        state.qU = 2e18;
+        state.bU = 7e18;
+        state.hU = 5e18;
+
+        uint256 cross = sFUnits * xRUnits + yFUnits * sRUnits;
+        uint256 fiatTotalUnits = yFUnits + zFUnits + wFUnits;
+        uint256 rTotalUnits = xRUnits + zRUnits;
+        uint256 exactNumeratorUnits = fiatTotalUnits * sRUnits * xRUnits + rTotalUnits * yFUnits * sRUnits;
+        uint256 exactMarks = Math.mulDiv(exactNumeratorUnits, WAD, cross);
+        state.eU = 17e18 + exactMarks;
+        core.seedVfeNav(CCY, state);
+
+        uint256 d = core.denominatorOf(CCY);
+        uint256 partition = core.navLPOf(CCY) + state.bU + Math.mulDiv(state.wF, WAD, d);
+        uint256 fiatTotal = fiatTotalUnits * WAD;
+        uint256 rTotal = rTotalUnits * WAD;
+        uint256 tolerance = Math.ceilDiv(2 * fiatTotal * WAD, d * d) + Math.ceilDiv(rTotal, d) + 6;
+
+        assertApproxEqAbs(partition, state.eU, tolerance, "Proposition 8 exceeded derived integer tolerance");
+    }
+
+    /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
+    /*                Neutral reclassification                    */
+    /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
+
+    function test_fuzz_nav_neutralAcrossFloatAndBucketPassages(uint256 amount) public {
+        amount = bound(amount, 0, 100e18);
+        NavHarness.VfeNavState memory state = _exactState();
+        state.hU = 200e18;
+        core.seedFloat(200e18);
+        _register(CCY, state);
+        uint256 initial = Dollars.unwrap(core.nav());
+
+        // FloatToHub
+        core.seedFloat(200e18 - amount);
+        state.hU = 200e18 + amount;
+        core.seedVfeNav(CCY, state);
+        assertEq(Dollars.unwrap(core.nav()), initial);
+
+        // HubToFloat
+        core.seedFloat(200e18);
+        state.hU = 200e18;
+        core.seedVfeNav(CCY, state);
+        assertEq(Dollars.unwrap(core.nav()), initial);
+
+        // HubToHeadroom: C_U rises through S_U by exactly what H_U releases.
+        state.hU = 200e18 - amount;
+        state.sU = 105e18 + amount;
+        core.seedVfeNav(CCY, state);
+        assertEq(Dollars.unwrap(core.nav()), initial);
+    }
+
+    function test_fuzz_nav_neutralAcrossVentReserveReclassification(uint256 rAmount) public {
+        rAmount = bound(rAmount, 0, 50e18);
+        NavHarness.VfeNavState memory state;
+        state.sU = 100e18;
+        state.sR = 100e18;
+        state.sF = 100e18;
+        state.xR = 100e18;
+        state.yF = 200e18;
+        state.zF = 100e18;
+        state.zR = 50e18;
+        _register(CCY, state);
+        uint256 initial = Dollars.unwrap(core.nav());
+
+        // Move a rho-matched pair between the pool and parked books. Totals
+        // and rho stay fixed, so the four marked terms are reclassified only.
+        state.xR -= rAmount;
+        state.yF -= 2 * rAmount;
+        state.zR += rAmount;
+        state.zF += 2 * rAmount;
+        core.seedVfeNav(CCY, state);
+
+        assertApproxEqAbs(
+            Dollars.unwrap(core.nav()), initial, 3, "reserve reclassification exceeded four-mark floor tolerance"
+        );
+    }
+
+    /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
+    /*                         Gas                                */
+    /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
+
+    function test_nav_zeroCurrencies_gas() public {
+        core.nav();
+        vm.snapshotGasLastCall("nav (zero currencies)");
+    }
+
+    function test_nav_oneCurrency_gas() public {
+        _register(CCY, _exactState());
+        core.nav();
+        vm.snapshotGasLastCall("nav (one currency)");
+    }
+
+    function test_nav_severalCurrencies_gas() public {
+        NavHarness.VfeNavState memory state = _exactState();
+        for (uint256 i = 0; i < 4; i++) {
+            _register(bytes32(i + 1), state);
+        }
+        core.nav();
+        vm.snapshotGasLastCall("nav (four currencies)");
+    }
+}

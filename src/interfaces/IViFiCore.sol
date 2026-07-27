@@ -3,6 +3,7 @@ pragma solidity 0.8.30;
 
 import {Currency} from "v4-core/src/types/Currency.sol";
 import {DataTypes} from "src/utils/DataTypes.sol";
+import {Dollars} from "src/utils/Money.sol";
 
 interface IViFiCore {
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
@@ -324,6 +325,22 @@ interface IViFiCore {
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
     /*                 User facing Getter functions               */
     /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
+
+    /**
+     * @notice Returns the Vault claim's booked net asset value in 18-decimal USD.
+     * @dev Sums the singleton float A_U and the seven NAV_LP ledger terms for every currency
+     *      ever registered. AYC positions are not an additional summand: their haircutted value
+     *      enters these buckets when booked. Every fixed-point division floors independently.
+     *      Every registered VFE must satisfy S_R <= S_U; a live VFE must also have a positive
+     *      denominator representable at WAD scale. Violating either ledger invariant can revert,
+     *      so callers depend on registration and lifecycle transitions preserving both. Cost is
+     *      O(currencies) over the append-only lifetime registry. This is a ledger valuation, not
+     *      a settlement or bulk-exercise price; callers must apply the applicable Slippage Wall
+     *      and use-site rounding before moving value. Token balances, native balances, and live
+     *      adapter valuations do not affect this read.
+     * @return The booked NAV in 18d USD; no 6d boundary conversion or rounding is applied.
+     */
+    function nav() external view returns (Dollars);
 
     /**
      * @notice The address permitted to administer the protocol.

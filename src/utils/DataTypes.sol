@@ -268,6 +268,13 @@ library DataTypes {
         Dollars tU;
         /// @notice Per-currency ledgers; currencyId = keccak256(logicalCurrencyId, version).
         mapping(bytes32 currencyId => VFE) vfes;
+        /// @notice Append-only registry of every currency id ever registered.
+        /// @dev Never compacted, including after termination: `nav()` must
+        /// enumerate the complete lifetime registry in O(currencies). Placed
+        /// here, not appended, to hold the field order spec 6.5 publishes: the
+        /// layout is a read surface third parties derive offsets from, so it
+        /// is fixed at the position the field is introduced.
+        bytes32[] currencyIds;
         /// @notice Adapter positions (spec 2.4).
         mapping(address adapter => AYCPosition) ayc;
         /// @notice Role addresses.

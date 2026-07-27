@@ -11,7 +11,7 @@ import {SafeCast} from "v4-core/src/libraries/SafeCast.sol";
 import {IUnlockCallback} from "v4-core/src/interfaces/callback/IUnlockCallback.sol";
 import {IViFiCore} from "src/interfaces/IViFiCore.sol";
 import {Errors} from "src/utils/Errors.sol";
-import {Fiat} from "src/utils/Money.sol";
+import {Dollars, Fiat} from "src/utils/Money.sol";
 import {CurrencyDelta} from "src/libraries/CurrencyDelta.sol";
 import {TouchedCurrencies} from "src/libraries/TouchedCurrencies.sol";
 import {ViFiCoreStorage} from "src/ViFiCoreStorage.sol";
@@ -279,6 +279,11 @@ contract ViFiCore is ViFiCoreStorage, IViFiCore, ERC6909Claims, Exttload {
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
     /*                 User facing Getter functions               */
     /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
+
+    /// @inheritdoc IViFiCore
+    function nav() external view returns (Dollars) {
+        return _coreStorage().nav();
+    }
 
     function governance() external view returns (address) {
         return i_governance;
