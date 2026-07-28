@@ -145,9 +145,9 @@ contract ViFiCore is ViFiCoreStorage, IViFiCore, ERC6909Claims, Exttload {
 
     /// @dev The close: the one checkpoint (spec 5.1, decision 2026-07-19): settled-close
     /// first - the identities are settlement-dependent, so they are asserted
-    /// only over a fully settled session - then the identity seam runs for
-    /// every touched currency (bodies land with #33), the set clears, and the
-    /// lock relocks.
+    /// only over a fully settled session - then the standing identities run
+    /// for every touched currency, the global seam runs once even for an empty
+    /// set, the set clears, and the lock relocks.
     function _lock() internal {
         require(NonzeroDeltaCount.read() == 0, Errors.VFC__CurrencyNotSettled());
         DataTypes.CoreStorage storage s = _coreStorage();
@@ -155,6 +155,7 @@ contract ViFiCore is ViFiCoreStorage, IViFiCore, ERC6909Claims, Exttload {
         for (uint256 i = 0; i < n; i++) {
             s.check(TouchedCurrencies.at(i));
         }
+        s.checkGlobal();
         TouchedCurrencies.clear();
         Lock.lock();
     }
