@@ -66,39 +66,60 @@ library VARQ {
         vfe.wF = vfe.wF + outF;
     }
 
-    /// @notice The R issued for a post-fee input under the funding rule and its
-    ///         budget constraint (CM Def. 6).
+    /// @notice The R issued for a post-fee input under the funding rule, its
+    ///         budget constraint, and the equilibrium crossing (CM Def. 6,
+    ///         I2-I3, Cor. 2).
     /// @dev The active instance is `lambda = FR^n` at `n = 1`, so `lambda = FR`;
     ///      `n` is Curator-set per currency, but `CurrencyParams` has no storage
-    ///      home in the printed spec yet, so only the active instance is
-    ///      implemented (see the PR body).
+    ///      home in this repo yet, so only the active instance is implemented
+    ///      (see the PR body).
     ///      I1 (same-side coupling) is structural in `lambda = FR`: `FR < 1`
     ///      throttles issuance and grows `C_U`, `FR > 1` subsidizes and spends it.
-    ///      I2 (budget) is one-sided and applies only to the spending direction:
-    ///      with `FR > 1` and the purse at or within `epsilon` of empty, issuance
-    ///      is unsubsidized outright; otherwise a trade larger than
-    ///      `C_U / (lambda - 1)` executes in two legs, the first spending the
-    ///      buffer to exactly zero at the frozen lambda and the remainder at
-    ///      `lambda = 1`. Nothing caps the growing direction, so a devaluation
-    ///      never splits however large the trade.
+    ///      I3 (the crossing): the frozen lambda holds only up to
+    ///      `Delta^eq_U = (S_F - O_R S_R) / (O_R (lambda - 1))`, the input that
+    ///      lands `P_R' = O_R`; there lambda re-evaluates once, to 1, and the
+    ///      remainder mints unsubsidized and rate-preserving at equilibrium.
+    ///      Both signs split: strengthening at `min(Delta^eq, Delta^cap)`,
+    ///      devaluation at `Delta^eq` alone - its throttle grows the purse, so
+    ///      no budget is in play. Overshoot through the oracle is therefore
+    ///      impossible on either side: for any `dU >= Delta^eq`, `P_R' = O_R`
+    ///      in reals. At `n = 1` the quotient collapses to `Delta^eq = S_R`
+    ///      exactly (numerator and denominator share the factor `P_R - O_R`),
+    ///      which is what the code binds; the general form returns with `n`.
+    ///      I2 (budget) binds only the spending direction: with `FR > 1` and
+    ///      the purse at or within `epsilon` of empty, issuance is unsubsidized
+    ///      outright. Every floor under-mints, and the lambda leg multiplies at
+    ///      most `min(dU, S_R)`, so the products stay bounded for any `dU`.
     function _issuance(DataTypes.VFE storage vfe, uint256 dU) private view returns (uint256) {
         if (vfe.sR == 0) return dU; // no rate to measure against: lambda = 1
 
-        // lambda = FR = P_R / O_R, with P_R = S_F / S_R.
+        // lambda = FR = P_R / O_R, with P_R = S_F / S_R. Both floors shave
+        // lambda down, which under-mints R on every branch below.
         uint256 pR = (Fiat.unwrap(vfe.sF) * WAD) / vfe.sR;
         uint256 lambda = (pR * WAD) / vfe.oR;
+        if (lambda == WAD) return dU; // at equilibrium already: one leg at par
 
-        if (lambda <= WAD) return (dU * lambda) / WAD; // devaluation: no cap
+        // Delta^eq (Cor. 2): exact at n = 1, so the crossing point itself
+        // contributes no rounding. Restore the general quotient with `n`.
+        uint256 dEq = vfe.sR;
+
+        if (lambda < WAD) {
+            // devaluation: the throttle grows C_U, so no budget is in play and
+            // the split point is the crossing alone (I3).
+            if (dU <= dEq) return (dU * lambda) / WAD;
+            return (dEq * lambda) / WAD + (dU - dEq); // remainder at par
+        }
 
         uint256 cU = Dollars.unwrap(vfe.sU) - vfe.sR;
-        // the epsilon-floor pause: an empty purse buys nothing
+        // the epsilon-floor pause: an empty purse buys nothing (I2)
         if (cU <= (vfe.sR / 1e9)) return dU;
 
+        // strengthening: lambda holds to the earlier of the budget wall
+        // C_U / (lambda - 1) and the crossing (I2 wedge I3); past it, par.
         uint256 cap = (cU * WAD) / (lambda - WAD);
-        if (dU <= cap) return (dU * lambda) / WAD;
-
-        // two legs: the cap at the frozen lambda, the remainder at par
-        return (cap * lambda) / WAD + (dU - cap);
+        uint256 split = cap < dEq ? cap : dEq;
+        if (dU <= split) return (dU * lambda) / WAD;
+        return (split * lambda) / WAD + (dU - split);
     }
 
     /// @notice Exit-quadratic root (CM Def. 7): the optimal split of exit fiat between the pool

@@ -142,7 +142,7 @@ contract ViFiCoreExpansionTest is Test {
     }
 
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
-    /*              the budget split ( CM Def. 6, I2 )            */
+    /*       the crossing and the budget ( CM Def. 6, I2-I3 )     */
     /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
 
     /// @dev The cap: subsidized issuance never spends past C_U. A trade larger
@@ -180,17 +180,76 @@ contract ViFiCoreExpansionTest is Test {
         assertApproxEqAbs(core.srOf(CCY), SR + expectedR, 1e6, "capped leg at lambda, remainder at par");
     }
 
-    /// @dev The one-sidedness of I2: a devaluation grows the buffer, so no cap
-    /// applies however large the trade.
-    function test_expansion_devaluationNeverSplits() public {
+    /// @dev I3 on the devaluing side: the throttle grows the buffer, so no
+    /// budget is in play, but the frozen lambda still holds only to the
+    /// crossing. Delta^eq = S_R = 100 at n = 1; past it the remainder mints at
+    /// par and the trade pins the rate. Worked example 2 of CM Cor. 2.
+    function test_expansion_devaluationSplitsAtTheCrossing() public {
         uint256 oR = 20e18;
-        _seed(oR, 0, 0, 0); // zero buffer, yet no split applies
-        uint256 lambda = (18e18 * WAD) / oR;
+        _seed(oR, 0, 0, 0); // zero buffer: the devaluing split needs none
         uint256 dU = 10_000e18;
 
         core.expand(CCY, dU);
 
-        assertEq(core.srOf(CCY), SR + (dU * lambda) / WAD, "one leg at lambda throughout");
+        // leg 1: 100 at lambda = 0.9 -> 90; leg 2: 9900 at par
+        assertEq(core.srOf(CCY), SR + 9_990e18, "100 * 0.9 + 9900");
+        // the crossing pins the rate: P_R' = 201800 / 10090 = 20 = O_R exactly
+        assertEq((core.sfOf(CCY) * WAD) / core.srOf(CCY), oR, "P_R' = O_R exactly");
+        // leg 1's throttle premium is the only buffer move: 100 - 90 = 10
+        assertEq(core.suOf(CCY) - core.srOf(CCY), 10e18, "no budget moves past the crossing");
+    }
+
+    /// @dev I3 on the strengthening side with buffer to spare: the crossing
+    /// binds before the budget wall (min picks Delta^eq = 100 over the cap of
+    /// 175), the subsidy stops at equilibrium, and the buffer keeps everything
+    /// past the convergence bill. Worked example 1 of CM Cor. 2.
+    function test_expansion_strengtheningSplitsAtTheCrossing() public {
+        uint256 oR = 17.5e18;
+        uint256 cU = 5e18; // cap = 5 / 0.02857... = 175 > Delta^eq = 100
+        _seed(oR, cU, 0, 0);
+        uint256 lambda = (18e18 * WAD) / oR;
+        uint256 dU = 150e18;
+
+        core.expand(CCY, dU);
+
+        // leg 1: 100 at the frozen lambda; leg 2: 50 at par
+        assertEq(core.srOf(CCY), SR + (100e18 * lambda) / WAD + 50e18, "crossing leg plus par remainder");
+        // the convergence bill is Delta^eq (lambda - 1) = 2.857..., not the purse
+        uint256 spend = cU - (core.suOf(CCY) - core.srOf(CCY));
+        assertApproxEqAbs(spend, (100e18 * (lambda - WAD)) / WAD, 2, "buffer pays the bill only");
+        uint256 prPost = (core.sfOf(CCY) * WAD) / core.srOf(CCY);
+        assertApproxEqAbs(prPost, oR, 1e3, "P_R' lands on O_R");
+    }
+
+    /// @dev The min() other way: a thin purse walls the trade before the
+    /// crossing, so the split is the budget cap and the rate stops short of
+    /// the oracle. The pre-I3 two-leg arithmetic is preserved bit-for-bit.
+    function test_expansion_strengtheningBudgetBindsBeforeTheCrossing() public {
+        uint256 oR = 17.5e18;
+        uint256 cU = 1e18; // cap = 35 < Delta^eq = 100: the wall binds
+        _seed(oR, cU, 0, 0);
+        uint256 lambda = (18e18 * WAD) / oR;
+        uint256 cap = (cU * WAD) / (lambda - WAD);
+        uint256 rem = 50e18;
+
+        core.expand(CCY, cap + rem);
+
+        uint256 expectedR = (cap * lambda) / WAD + rem;
+        assertApproxEqAbs(core.srOf(CCY), SR + expectedR, 1e6, "capped leg at lambda, remainder at par");
+        uint256 prPost = (core.sfOf(CCY) * WAD) / core.srOf(CCY);
+        assertGt(prPost, oR, "the wall stops the trade short of equilibrium");
+    }
+
+    /// @dev The devaluing boundary: dU exactly at Delta^eq is one leg, and the
+    /// landing is exact in every quantity (all divisions are clean).
+    function test_expansion_devaluationExactlyAtTheSplitIsOneLeg() public {
+        uint256 oR = 20e18;
+        _seed(oR, 0, 0, 0);
+
+        core.expand(CCY, 100e18); // == Delta^eq = S_R
+
+        assertEq(core.srOf(CCY), SR + 90e18, "one leg: 100 * 0.9");
+        assertEq((core.sfOf(CCY) * WAD) / core.srOf(CCY), oR, "P_R' = 3800 / 190 = 20 exactly");
     }
 
     /// @dev The budget pause: with FR > 1 and the buffer already at (or within
@@ -252,6 +311,95 @@ contract ViFiCoreExpansionTest is Test {
         assertGe(core.suOf(CCY), core.srOf(CCY), "S_U >= S_R throughout");
     }
 
+    /// @dev I3's headline property: no trade pushes P_R through O_R at the
+    /// frozen lambda, on either side, at any size, with any purse. Strengthening
+    /// descends toward the oracle and stops at or above it; devaluation rises
+    /// toward it and stops at or below. Tolerance covers the integer floors
+    /// (hundreds of rate-wei at these bounds; 1e6 is 1e-12 relative).
+    function test_fuzz_expansion_neverOvershootsOracle(uint256 grossIn, uint256 oR, uint256 cU) public {
+        grossIn = bound(grossIn, 1e12, 1_000_000e18);
+        oR = bound(oR, 1e18, 100e18);
+        cU = bound(cU, 0, 1000e18);
+        _seed(oR, cU, 0, 0);
+
+        core.expand(CCY, grossIn);
+
+        uint256 prPost = (core.sfOf(CCY) * WAD) / core.srOf(CCY);
+        if (oR <= 18e18) {
+            assertGe(prPost + 1e6, oR, "strengthening never lands below the oracle");
+        } else {
+            assertLe(prPost, oR + 1e6, "devaluation never lands above the oracle");
+        }
+    }
+
+    /// @dev Cor. 2 for every size, not just the boundary: any trade at or past
+    /// Delta^eq lands P_R' = O_R (the remainder is rate-preserving at par). On
+    /// the strengthening side the purse is bounded ample so the crossing, not
+    /// the wall, is the split.
+    function test_fuzz_expansion_crossingLandsOnOracle(uint256 dU, uint256 oR, uint256 cU) public {
+        dU = bound(dU, 100e18, 1_000_000e18); // >= Delta^eq = S_R
+        oR = bound(oR, 1e18, 100e18);
+        uint256 lambda = (18e18 * WAD) / oR;
+        if (lambda > WAD) {
+            uint256 bill = (SR * (lambda - WAD)) / WAD + 1;
+            cU = bound(cU, bill + SR / 1e9 + 1, bill + 1000e18); // ample: cap >= Delta^eq
+        } else {
+            cU = bound(cU, 0, 1000e18);
+        }
+        _seed(oR, cU, 0, 0);
+
+        core.expand(CCY, dU);
+
+        uint256 prPost = (core.sfOf(CCY) * WAD) / core.srOf(CCY);
+        assertApproxEqRel(prPost, oR, 1e12, "the crossing pins P_R' to O_R");
+    }
+
+    /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
+    /*                the differential ( mpmath )                 */
+    /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
+
+    /// @dev Cross-checks the whole issuance surface against a 60-digit
+    /// reference that computes the GENERAL Delta^eq quotient (Cor. 2), so the
+    /// n = 1 collapse the contract binds (Delta^eq = S_R) is itself under
+    /// test. Directional: the contract never out-mints the real blend, and the
+    /// shortfall stays within the derived floor budget - pR floors into lambda
+    /// (error < 1 + WAD/oR lambda-wei), the single lambda-leg product floors
+    /// once (< 1 + m/WAD + m/oR R-wei, m = min(dU, S_R) since no leg exceeds
+    /// the split <= S_R), and the cap floor moves at most one input-wei
+    /// between legs; the constant pads the branch-boundary flip.
+    /// forge-config: default.fuzz.runs = 64
+    /// forge-config: pr.fuzz.runs = 128
+    /// forge-config: ci.fuzz.runs = 256
+    function test_fuzz_expansion_differentialCrossingSplit(uint256 sR, uint256 pR, uint256 oR, uint256 cU, uint256 dU)
+        public
+    {
+        sR = bound(sR, 1e18, 1e27);
+        pR = bound(pR, 1e16, 1e20);
+        oR = bound(oR, pR / 2, pR * 2); // lambda in [0.5, 2]
+        cU = bound(cU, 0, 1e27);
+        dU = bound(dU, 1, 1e27);
+        uint256 sF = (sR * pR) / WAD; // the script receives the actual sF
+        core.seedExpansionState(CCY, sR, sF, sR, sF / 2, oR, cU, 0, 0);
+
+        string[] memory cmd = new string[](7);
+        cmd[0] = "python3";
+        cmd[1] = "test/differential/crossing_split.py";
+        cmd[2] = vm.toString(sF);
+        cmd[3] = vm.toString(sR);
+        cmd[4] = vm.toString(oR);
+        cmd[5] = vm.toString(cU);
+        cmd[6] = vm.toString(dU);
+        uint256 ref = abi.decode(vm.ffi(cmd), (uint256));
+
+        core.expand(CCY, dU);
+        uint256 sol = core.srOf(CCY) - sR;
+
+        uint256 m = dU < sR ? dU : sR;
+        uint256 tol = 6 + 2 * (m / 1e18 + m / oR);
+        assertLe(sol, ref, "minted past the high-precision blend");
+        assertLe(ref - sol, tol, "over-conservative beyond the chain tolerance");
+    }
+
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
     /*                            gas                             */
     /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
@@ -260,5 +408,11 @@ contract ViFiCoreExpansionTest is Test {
         _seed(OR_EQ, 5e18, 20, 6000);
         core.expand(CCY, 1000e18);
         vm.snapshotGasLastCall("expansion (base case, no split)");
+    }
+
+    function test_expansion_crossingSplit_gas() public {
+        _seed(17.5e18, 5e18, 20, 6000);
+        core.expand(CCY, 150e18); // past Delta^eq: two legs, purse touched
+        vm.snapshotGasLastCall("expansion (crossing split, two legs)");
     }
 }
