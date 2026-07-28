@@ -17,6 +17,7 @@ contract NavHarness is ViFiCore {
         uint256 xR;
         uint256 yF;
         uint256 wF;
+        uint256 wTknF;
         uint256 zF;
         uint256 zR;
         uint256 eU;
@@ -52,6 +53,7 @@ contract NavHarness is ViFiCore {
         vfe.xR = state.xR;
         vfe.yF = Fiat.wrap(state.yF);
         vfe.wF = Fiat.wrap(state.wF);
+        vfe.wTknF = Fiat.wrap(state.wTknF);
         vfe.zF = Fiat.wrap(state.zF);
         vfe.zR = state.zR;
         vfe.eU = Dollars.wrap(state.eU);
@@ -66,5 +68,11 @@ contract NavHarness is ViFiCore {
 
     function navLPOf(bytes32 ccy) external view returns (uint256) {
         return Dollars.unwrap(Valuations.navLP(_coreStorage().vfes[ccy]));
+    }
+
+    /// @dev Direct-door invariant seam: raw state is seeded only to test the
+    /// checkpoint whose job is detecting impossible post-operation states.
+    function checkpoint(bytes32 ccy) external selfLock {
+        _touch(ccy);
     }
 }
