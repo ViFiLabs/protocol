@@ -94,9 +94,7 @@ contract ViFiCore is ViFiCoreStorage, IViFiCore, ERC6909Claims, Exttload {
     }
 
     /// @dev Every core burn mirrors the total down; checked math rejects a burn
-    /// past the recorded total before touching balances. The proxy's
-    /// manufactured `Transfer(sender, 0)` mirror reaches its core-only
-    /// `emitTransfer` hook with #53.
+    /// past the recorded total before touching balances.
     function _burn(address sender, uint256 id, uint256 amount) internal override {
         DataTypes.VFE storage vfe = _coreStorage().vfes[bytes32(id)];
         vfe.wTknF = vfe.wTknF - Fiat.wrap(amount);
