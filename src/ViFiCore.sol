@@ -86,9 +86,7 @@ contract ViFiCore is ViFiCoreStorage, IViFiCore, ERC6909Claims, Exttload {
         return true;
     }
 
-    /// @dev Every core mint maintains wTknF, the ERC-6909 table's I10 leaf; the
-    /// proxy's manufactured `Transfer(0, receiver)` mirror reaches its
-    /// core-only `emitTransfer` hook with #53.
+    /// @dev Every core mint maintains wTknF, the ERC-6909 table's I10 leaf.
     function _mint(address receiver, uint256 id, uint256 amount) internal override {
         DataTypes.VFE storage vfe = _coreStorage().vfes[bytes32(id)];
         vfe.wTknF = vfe.wTknF + Fiat.wrap(amount);
