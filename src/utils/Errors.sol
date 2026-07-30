@@ -69,6 +69,10 @@ library Errors {
     /// @notice DEPRECATED: VARQ's pure-math stubs gained bodies (#23) - kept in place per the
     /// deprecate-by-annotation rule.
     error VARQ__NotImplemented();
+
+    /// @notice Expansion needs a stored oracle rate to mint its fiat leg; a currency
+    /// with no accepted print has nothing to mint against (spec 3.1, CM 5.1).
+    error VARQ__NoRate();
     // @notice Temporary error for unimplemented SSAMM functions.
     error SSAMM__NotImplemented();
 

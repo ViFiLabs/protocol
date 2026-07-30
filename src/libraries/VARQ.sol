@@ -1,6 +1,10 @@
 // SPDX-License-Identifier: MIT
 pragma solidity 0.8.30;
 
+import {DataTypes} from "src/utils/DataTypes.sol";
+import {Errors} from "src/utils/Errors.sol";
+import {Dollars, Fiat} from "src/utils/Money.sol";
+
 /// @notice VARQ - expansion and contraction, the rates, funding lambda, the exit
 /// quadratic, and the vpAMM (spec 3.1-3.2); propagates the vFiat proxy ERC-20
 /// `Transfer` on the mint/burn it performs (spec 6.3).
@@ -10,6 +14,114 @@ pragma solidity 0.8.30;
 /// `CoreStorage` struct (#22) as their first `storage` parameter and attach via
 /// `using VARQ for CoreStorage` - never `using ... for *`. Bodies land with their tickets.
 library VARQ {
+    /// @dev 1e18 fixed-point one, and the BPS denominator for the fee split.
+    uint256 internal constant WAD = 1e18;
+    uint256 internal constant TOTAL_BPS = 10_000;
+
+    /// @notice The expansion primitive (spec 3.1, CM 5.1): USDC in, fee off the
+    ///         top, both legs minted at their rates, the minted R swapped
+    ///         forward, all resulting fiat to the caller.
+    /// @dev Every quantity is 18d. The row, verbatim from CM 5.1:
+    ///      fee `Delta_U = Delta^in_U (1 - gamma)`; mint `Delta_R = Delta_U lambda`
+    ///      and `Delta_F = Delta_U O_R`; forward swap
+    ///      `Delta^swap_F = Y_F Delta_R / (X_R + Delta_R)`; the caller receives
+    ///      `Delta_F + Delta^swap_F`. `S_F` grows only by the mint, because the
+    ///      swap leg moves fiat from `Y_F` to `W_F` rather than issuing it (I2).
+    /// @dev Rounding favors the protocol at every step: the fee ceils, both
+    ///      mints floor, and the swap output floors. Less R minted leaves a
+    ///      larger buffer; less fiat out is less the caller receives.
+    /// @return outF The fiat delivered to the caller, 18d.
+    function expansion(DataTypes.CoreStorage storage s, bytes32 ccy, Dollars grossIn) internal returns (Fiat outF) {
+        DataTypes.VFE storage vfe = s.vfes[ccy];
+        uint256 gross = Dollars.unwrap(grossIn);
+
+        // Requirements: an unpriced currency cannot mint a fiat leg.
+        require(vfe.oR != 0, Errors.VARQ__NoRate());
+
+        // Fee first (CM 5.1), ceiled so the protocol never under-collects.
+        uint256 fee = (gross * vfe.config.gamma + TOTAL_BPS - 1) / TOTAL_BPS;
+        uint256 dU = gross - fee;
+        uint256 alpha = (fee * vfe.config.alphaShare) / TOTAL_BPS;
+
+        // The two mints. Delta_R carries the funding split; Delta_F does not,
+        // since the fiat leg mints at the oracle rate however lambda resolves.
+        uint256 dR = _issuance(vfe, dU);
+        uint256 dF = (dU * vfe.oR) / WAD;
+
+        // The forward swap: the minted R never leaves the core, it lands in
+        // the pool and buys the caller additional fiat (CM 5.0).
+        uint256 swapF = vfe.xR + dR == 0 ? 0 : (Fiat.unwrap(vfe.yF) * dR) / (vfe.xR + dR);
+
+        // Effects. Supplies, then the pool, then the buckets and the escrow.
+        vfe.sU = vfe.sU + Dollars.wrap(dU);
+        vfe.sR = vfe.sR + dR;
+        vfe.sF = vfe.sF + Fiat.wrap(dF);
+        vfe.xR = vfe.xR + dR;
+        vfe.yF = vfe.yF - Fiat.wrap(swapF);
+        vfe.qU = vfe.qU + Dollars.wrap(alpha);
+        vfe.bU = vfe.bU + Dollars.wrap(fee - alpha);
+        vfe.eU = vfe.eU + grossIn;
+
+        outF = Fiat.wrap(dF + swapF);
+        vfe.wF = vfe.wF + outF;
+    }
+
+    /// @notice The R issued for a post-fee input under the funding rule, its
+    ///         budget constraint, and the equilibrium crossing (CM Def. 6,
+    ///         I2-I3, Cor. 2).
+    /// @dev The active instance is `lambda = FR^n` at `n = 1`, so `lambda = FR`;
+    ///      `n` is Curator-set per currency, but `CurrencyParams` has no storage
+    ///      home in this repo yet, so only the active instance is implemented
+    ///      (see the PR body).
+    ///      I1 (same-side coupling) is structural in `lambda = FR`: `FR < 1`
+    ///      throttles issuance and grows `C_U`, `FR > 1` subsidizes and spends it.
+    ///      I3 (the crossing): the frozen lambda holds only up to
+    ///      `Delta^eq_U = (S_F - O_R S_R) / (O_R (lambda - 1))`, the input that
+    ///      lands `P_R' = O_R`; there lambda re-evaluates once, to 1, and the
+    ///      remainder mints unsubsidized and rate-preserving at equilibrium.
+    ///      Both signs split: strengthening at `min(Delta^eq, Delta^cap)`,
+    ///      devaluation at `Delta^eq` alone - its throttle grows the purse, so
+    ///      no budget is in play. Overshoot through the oracle is therefore
+    ///      impossible on either side: for any `dU >= Delta^eq`, `P_R' = O_R`
+    ///      in reals. At `n = 1` the quotient collapses to `Delta^eq = S_R`
+    ///      exactly (numerator and denominator share the factor `P_R - O_R`),
+    ///      which is what the code binds; the general form returns with `n`.
+    ///      I2 (budget) binds only the spending direction: with `FR > 1` and
+    ///      the purse at or within `epsilon` of empty, issuance is unsubsidized
+    ///      outright. Every floor under-mints, and the lambda leg multiplies at
+    ///      most `min(dU, S_R)`, so the products stay bounded for any `dU`.
+    function _issuance(DataTypes.VFE storage vfe, uint256 dU) private view returns (uint256) {
+        if (vfe.sR == 0) return dU; // no rate to measure against: lambda = 1
+
+        // lambda = FR = P_R / O_R, with P_R = S_F / S_R. Both floors shave
+        // lambda down, which under-mints R on every branch below.
+        uint256 pR = (Fiat.unwrap(vfe.sF) * WAD) / vfe.sR;
+        uint256 lambda = (pR * WAD) / vfe.oR;
+        if (lambda == WAD) return dU; // at equilibrium already: one leg at par
+
+        // Delta^eq (Cor. 2): exact at n = 1, so the crossing point itself
+        // contributes no rounding. Restore the general quotient with `n`.
+        uint256 dEq = vfe.sR;
+
+        if (lambda < WAD) {
+            // devaluation: the throttle grows C_U, so no budget is in play and
+            // the split point is the crossing alone (I3).
+            if (dU <= dEq) return (dU * lambda) / WAD;
+            return (dEq * lambda) / WAD + (dU - dEq); // remainder at par
+        }
+
+        uint256 cU = Dollars.unwrap(vfe.sU) - vfe.sR;
+        // the epsilon-floor pause: an empty purse buys nothing (I2)
+        if (cU <= (vfe.sR / 1e9)) return dU;
+
+        // strengthening: lambda holds to the earlier of the budget wall
+        // C_U / (lambda - 1) and the crossing (I2 wedge I3); past it, par.
+        uint256 cap = (cU * WAD) / (lambda - WAD);
+        uint256 split = cap < dEq ? cap : dEq;
+        if (dU <= split) return (dU * lambda) / WAD;
+        return (split * lambda) / WAD + (dU - split);
+    }
+
     /// @notice Exit-quadratic root (CM Def. 7): the optimal split of exit fiat between the pool
     ///         leg and the exercise leg.
     /// @dev Args `(xR, yF, pR, dF)`, all 18d WAD - the two reserves, the redemption price, and the
