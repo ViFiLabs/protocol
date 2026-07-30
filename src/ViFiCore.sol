@@ -75,6 +75,9 @@ contract ViFiCore is ViFiCoreStorage, IViFiCore, ERC6909Claims, Exttload {
     /// `_mint`/`_burn`), and `super.transferFrom` would re-run the exact
     /// authorization the spec replaces. The delta against v4 is an
     /// authorization rule, not a new function (spec 5).
+    /// @dev The core emits the ERC-6909 `Transfer`; the authorized proxy
+    /// mirrors the ERC-20 `Transfer(sender, receiver, amount)` at its own
+    /// address after the core move, landing with #53.
     function transferFrom(address sender, address receiver, uint256 id, uint256 amount) public override returns (bool) {
         require(msg.sender == _coreStorage().vfes[bytes32(id)].config.fiatProxy, Errors.VFC__NotFiatProxy());
         balanceOf[sender][id] -= amount;
@@ -83,16 +86,15 @@ contract ViFiCore is ViFiCoreStorage, IViFiCore, ERC6909Claims, Exttload {
         return true;
     }
 
-    /// @dev Settlement mint (spec 5.1: holdings book at take/burn time) also
-    /// maintains wTknF, the table's per-currency total (I10 leaf).
+    /// @dev Every core mint maintains wTknF, the ERC-6909 table's I10 leaf.
     function _mint(address receiver, uint256 id, uint256 amount) internal override {
         DataTypes.VFE storage vfe = _coreStorage().vfes[bytes32(id)];
         vfe.wTknF = vfe.wTknF + Fiat.wrap(amount);
         super._mint(receiver, id, amount);
     }
 
-    /// @dev Settlement burn mirrors the total down; checked math, so a burn
-    /// past the recorded total reverts before touching balances.
+    /// @dev Every core burn mirrors the total down; checked math rejects a burn
+    /// past the recorded total before touching balances.
     function _burn(address sender, uint256 id, uint256 amount) internal override {
         DataTypes.VFE storage vfe = _coreStorage().vfes[bytes32(id)];
         vfe.wTknF = vfe.wTknF - Fiat.wrap(amount);

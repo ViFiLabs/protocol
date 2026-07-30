@@ -19,17 +19,39 @@ import {Dollars, Fiat} from "src/utils/Money.sol";
 /// on them, so a superseded value is deprecated in place, never deleted:
 /// `/// @notice DEPRECATED: <reason> — use <replacement> instead.`
 ///
-/// Layout provenance: the storage structs below transcribe the printed spec
-/// blocks verbatim (vificore-tech-spec 6.1, 6.2, 6.2.1) — printed-only, no
+/// Layout provenance: the types below transcribe the printed spec blocks
+/// verbatim (vificore-tech-spec 3.7.4, 6.1, 6.2, 6.2.1) — printed-only, no
 /// interpolated placements. Types the spec references but never prints
-/// (Roles, AYCPosition, PendingRelease, OracleGateConfig, Status) carry
-/// prose-derived provisional shapes, each flagged with the ticket that
-/// finalizes it. Money typing (Dollars / Fiat) is the #16 adoption; the spec
-/// prints these fields as uint256 and absorbs the refinement upstream.
+/// (Role, AdmissionParams, Roles, AYCPosition, PendingRelease,
+/// OracleGateConfig, Status) carry prose-derived provisional shapes, each
+/// flagged with the ticket that finalizes it. Money typing (Dollars / Fiat) is
+/// the #16 adoption; the spec prints these fields as uint256 and absorbs the
+/// refinement upstream.
 library DataTypes {
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
     /*                     Enums Definitions                      */
     /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
+
+    /// @notice The airlock's closed capital graph, one edge per move (spec 3.7.4).
+    /// @dev Ordinals are load-bearing once an integrator indexes `Reallocated`;
+    /// deprecate in place, never delete.
+    enum Passage {
+        FloatToHub,
+        HubToFloat,
+        HubToHeadroom,
+        HubToDepth,
+        DepthToHub
+    }
+
+    /// @notice Rotatable protocol roles: owner, curator, allocator, and guardian (spec 9.1).
+    /// @dev Provisional (never printed; ordinals canonical once shipped);
+    /// finalized with the role-wiring ticket (#39). Ordering mirrors `Roles`.
+    enum Role {
+        Owner,
+        Curator,
+        Allocator,
+        Guardian
+    }
 
     /// @notice VFE lifecycle state: Active | Terminated (rate-locked).
     /// @dev Provisional (never printed; ordinals canonical once shipped);
@@ -147,10 +169,30 @@ library DataTypes {
         address guardian;
     }
 
+    /// @notice Curator-fixed adapter parameters supplied at admission (spec 2.4, 7.4).
+    /// @dev Provisional shape (never printed); finalized with the adapter
+    /// interface (#42) and timelock modifier classes (#46). The stored row is
+    /// `AYCPosition`, which additionally carries the live balance.
+    struct AdmissionParams {
+        /// @notice Exposure cap. // 18d
+        Dollars exposureCap;
+        /// @notice Valuation haircut. // BPS
+        uint256 haircut;
+        /// @notice Publisher-trust band. // 1e18-scaled
+        uint256 trustBand;
+        /// @notice Staleness posture for the adapter's valuation.
+        uint64 staleness;
+        /// @notice Harvest cadence.
+        uint64 harvestCadence;
+        /// @notice Timelock stamp consumed by `afterTimelock`.
+        uint256 validAt;
+    }
+
     /// @notice One adapter's position row: balance plus the Curator-fixed
     /// admission parameters (spec 2.4; Aave-style stewardship).
     /// @dev Provisional shape (never printed); finalized with the adapter
     /// interface ticket (#42). Ordered so the two uint64 cadence fields pack.
+    /// The admission calldata bundle is `AdmissionParams`.
     struct AYCPosition {
         /// @notice Booked position balance. // 18d
         Dollars balance;

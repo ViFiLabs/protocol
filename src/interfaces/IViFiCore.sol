@@ -2,6 +2,7 @@
 pragma solidity 0.8.30;
 
 import {Currency} from "v4-core/src/types/Currency.sol";
+import {DataTypes} from "src/utils/DataTypes.sol";
 
 interface IViFiCore {
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
@@ -10,9 +11,236 @@ interface IViFiCore {
 
     /**
      * @notice Emitted once, at construction, recording the governance address the core is bound to.
+     * @dev Emitted by the `ViFiCore` constructor.
      * @param governance The address that will administer the protocol.
      */
     event Deployed(address indexed governance);
+
+    // ==== User operations ====
+
+    /**
+     * @notice Records gross USDC entering and vFiat delivered by an expansion.
+     * @dev Emitted by `expansion` for both the direct-mint and vpAMM-forward-swap legs
+     *      (spec 3.1; event surface spec 4).
+     * @param ccy       The versioned currency id.
+     * @param to        The vFiat recipient.
+     * @param amountIn  Gross USDC received before the gamma skim, 6d.
+     * @param amountOut Total vFiat delivered, 18d.
+     */
+    event Expansion(bytes32 indexed ccy, address indexed to, uint256 amountIn, uint256 amountOut);
+
+    /**
+     * @notice Records vFiat returned and net USDC delivered by a contraction.
+     * @dev Emitted by `contraction` (spec 3.2; event surface spec 4).
+     * @param ccy       The versioned currency id.
+     * @param from      The vFiat holder contracted from.
+     * @param amountIn  vFiat received, 18d.
+     * @param amountOut USDC delivered after the terminal fee skim, 6d.
+     */
+    event Contraction(bytes32 indexed ccy, address indexed from, uint256 amountIn, uint256 amountOut);
+
+    /**
+     * @notice Records a swap between synthetic fiat and one listed rwaFiat wrapper.
+     * @dev Emitted by `swap` (spec 3.3; event surface spec 4). Amounts are the
+     *      18d book-domain legs, not the rwaFiat wrapper's native-decimal settlement amount.
+     * @param ccy      The versioned currency id.
+     * @param wrapper  The listed rwaFiat wrapper's book key.
+     * @param synToRwa True for synthetic-to-rwaFiat and false for rwaFiat-to-synthetic.
+     * @param amountIn The input leg in the book domain, 18d.
+     * @param amountOut The output leg in the book domain, 18d.
+     */
+    event Swap(bytes32 indexed ccy, bytes32 indexed wrapper, bool synToRwa, uint256 amountIn, uint256 amountOut);
+
+    /**
+     * @notice Records a deposit into or matured release from a Guarantor book.
+     * @dev Emitted by `modifyLiquidity` (spec 3.4; event surface spec 4).
+     *      `type(int256).min` requests release of every matured cooldown entry.
+     * @param ccy         The versioned currency id.
+     * @param wrapper     The listed wrapper whose book changed.
+     * @param who         The Guarantor whose commitment changed.
+     * @param sharesDelta Signed book-share amount: positive deposits, negative matured releases.
+     */
+    event LiquidityModified(bytes32 indexed ccy, bytes32 indexed wrapper, address indexed who, int256 sharesDelta);
+
+    /**
+     * @notice Records vFiat redeemed against the frozen rate after termination.
+     * @dev Emitted by `claimLocked` (spec 7.3; event surface spec 4).
+     * @param ccy     The terminated versioned currency id.
+     * @param holder  The holder whose vFiat is redeemed.
+     * @param fiatIn  vFiat redeemed at `lockedRate`, 18d.
+     * @param usdcOut USDC delivered, 6d.
+     */
+    event Claimed(bytes32 indexed ccy, address indexed holder, uint256 fiatIn, uint256 usdcOut);
+
+    /**
+     * @notice Records rent collected from a Guarantor book's `bU` allocation.
+     * @dev Emitted by standalone `collect` and by every forced collection inside
+     *      `modifyLiquidity` or `initiateCooldown` (spec 3.4; event surface spec 4).
+     * @param ccy     The versioned currency id.
+     * @param wrapper The listed wrapper whose book pays the rent.
+     * @param holder  The Guarantor receiving the rent.
+     * @param usdcOut USDC delivered from `bU`, 6d.
+     */
+    event Collected(bytes32 indexed ccy, bytes32 indexed wrapper, address indexed holder, uint256 usdcOut);
+
+    /**
+     * @notice Records Guarantor shares entering cooldown and their maturity.
+     * @dev Emitted by `initiateCooldown` (spec 3.5; event surface spec 4). Rent
+     *      stops at emission; principal becomes releasable at `releasableAt`.
+     * @param ccy          The versioned currency id.
+     * @param wrapper      The listed wrapper whose book is cooling down.
+     * @param holder       The Guarantor beginning the cooldown.
+     * @param gShares      The amount entering cooldown, in the book's share units.
+     * @param releasableAt The Unix timestamp when the principal matures.
+     */
+    event CooldownInitiated(
+        bytes32 indexed ccy, bytes32 indexed wrapper, address indexed holder, uint256 gShares, uint64 releasableAt
+    );
+
+    // ==== Keeper and capital ====
+
+    /**
+     * @notice Records a newly accepted oracle rate for a currency.
+     * @dev Emitted by `poke` (spec 3.7.1; event surface spec 4); the operation
+     *      has an all-zero conservation row.
+     * @param ccy     The versioned currency id.
+     * @param newRate The accepted O_R rate, 1e18-scaled.
+     */
+    event Poked(bytes32 indexed ccy, uint256 newRate);
+
+    /**
+     * @notice Records the signed change recognized from an adapter mark.
+     * @dev Emitted by `mark` (spec 3.7.2; event surface spec 4). Positive `y`
+     *      books headroom through P4; negative `y` walks the P4- loss waterfall.
+     * @param adapter The adapter whose position was marked.
+     * @param y       Valuation change plus harvest since the prior mark, signed 18d.
+     */
+    event Marked(address indexed adapter, int256 y);
+
+    /**
+     * @notice Records escrow reclassified from C_U into H_U.
+     * @dev Emitted by `vent` (spec 3.7.3; event surface spec 4); the move is
+     *      P_R-neutral and coverage-neutral.
+     * @param ccy The versioned currency id.
+     * @param e   The amount reclassified, 18d.
+     */
+    event Vented(bytes32 indexed ccy, uint256 e);
+
+    /**
+     * @notice Records one move across the airlock's closed capital graph.
+     * @dev Emitted once per element by `reallocate` (spec 3.7.4; event surface spec 4).
+     * @param ccy     The versioned currency id.
+     * @param passage The airlock edge traversed.
+     * @param amount  The amount moved, 18d.
+     */
+    event Reallocated(bytes32 indexed ccy, DataTypes.Passage passage, uint256 amount);
+
+    // ==== Vault boundary ====
+
+    /**
+     * @notice Records the signed movement of the protocol's global USDC float.
+     * @dev Emitted by `putFloat` and `drawFloat` (spec 3.6; event surface spec 4).
+     *      One unindexed stream reconstructs the global float time series.
+     * @param delta The A_U ledger change, signed 18d: positive for `putFloat`,
+     *              negative for `drawFloat`.
+     */
+    event FloatMoved(int256 delta);
+
+    // ==== Lifecycle ====
+
+    /**
+     * @notice Records atomic genesis of a versioned currency and its ERC-20 proxy.
+     * @dev Emitted by `registerCurrency` (spec 7.1; event surface spec 4).
+     * @param ccy       The newly registered versioned currency id.
+     * @param fiatProxy The CREATE2 ERC20Proxy representing its ERC-6909 claims.
+     */
+    event CurrencyRegistered(bytes32 indexed ccy, address fiatProxy);
+
+    /**
+     * @notice Records creation of a currency's vpAMM or one listed wrapper book.
+     * @dev Emitted for every book created by `registerCurrency` (spec 7.1.1;
+     *      event surface spec 4).
+     * @param ccy     The versioned currency id.
+     * @param wrapper The listed wrapper key, or bytes32(0) for the vpAMM.
+     * @param stable  False for the currency's sole vpAMM; true for an SSAMM book.
+     */
+    event PoolCreated(bytes32 indexed ccy, bytes32 indexed wrapper, bool stable);
+
+    /**
+     * @notice Records a currency entering its rate-locked terminal state.
+     * @dev Emitted by `terminate` or `foreclose` (spec 7.3; event surface spec 4).
+     *      A purely discretionary termination has `thetaBreachedAt == 0`; every
+     *      foreclosure has a nonzero breach timestamp by construction.
+     * @param ccy             The terminated versioned currency id.
+     * @param lockedRate      The frozen redemption rate, 1e18-scaled.
+     * @param thetaBreachedAt The exit-depth-floor breach Unix timestamp, or zero.
+     */
+    event Terminated(bytes32 indexed ccy, uint256 lockedRate, uint64 thetaBreachedAt);
+
+    // ==== Governance ====
+
+    /**
+     * @notice Records appointment of a rotatable protocol role.
+     * @dev Emitted by `setRole` (spec 9.1; event surface spec 4); the operation
+     *      has an all-zero conservation row.
+     * @param role The role appointed.
+     * @param who  The address now holding the role.
+     */
+    event RoleSet(DataTypes.Role indexed role, address who);
+
+    /**
+     * @notice Records replacement of the protocol fee parameters.
+     * @dev Emitted by `setFeeParams` (spec 9.1; event surface spec 4); beta is
+     *      `1 - alpha`, both values are guardrail-clamped, and conservation is unchanged.
+     * @param gamma    The total swap fee, BPS.
+     * @param alphaBps The alpha share of the fee, BPS.
+     */
+    event FeeParamsSet(uint16 gamma, uint16 alphaBps);
+
+    /**
+     * @notice Records replacement of a currency's Curator-tunable runtime parameters.
+     * @dev Emitted by `setCurrencyParams` (spec 9.2; event surface spec 4);
+     *      the operation has an all-zero conservation row.
+     * @param ccy    The versioned currency id.
+     * @param params The runtime parameter bundle defined by `DataTypes.CurrencyParams`.
+     */
+    event CurrencyParamsSet(bytes32 indexed ccy, DataTypes.CurrencyParams params);
+
+    /**
+     * @notice Records an adapter admitted with its fixed per-asset parameters.
+     * @dev Emitted by `listAdapter` (spec 9.2; event surface spec 4); the
+     *      operation has an all-zero conservation row.
+     * @param adapter The admitted adapter.
+     * @param params  Its admission bundle: exposure cap 18d, haircut BPS,
+     *                trust band 1e18-scaled, cadence bounds, and timelock stamp.
+     */
+    event AdapterListed(address indexed adapter, DataTypes.AdmissionParams params);
+
+    /**
+     * @notice Records one scheduled increase of an adapter's exposure cap.
+     * @dev Emitted by `stepAdapterCap` (spec 9.2; event surface spec 4); the
+     *      step follows the hardcoded ramp and leaves conservation unchanged.
+     * @param adapter The adapter whose cap changed.
+     * @param newCap  The new exposure cap, 18d.
+     */
+    event AdapterCapStepped(address indexed adapter, uint256 newCap);
+
+    /**
+     * @notice Records a currency-scoped or protocol-wide pause and its automatic expiry.
+     * @dev Emitted by `pause` and `pauseProtocol` (spec 9.4; event surface
+     *      spec 4); the operation has an all-zero conservation row.
+     * @param scope     The currency id, or bytes32(0) for a protocol-wide pause.
+     * @param expiresAt The Unix timestamp when the pause expires automatically.
+     */
+    event PauseSet(bytes32 indexed scope, uint64 expiresAt);
+
+    /**
+     * @notice Records a pending timelocked core action vetoed by the Guardian.
+     * @dev Emitted by `revokePending` inside the Guardian window (spec 9.4;
+     *      event surface spec 4); the operation has an all-zero conservation row.
+     * @param actionId The identifier of the revoked pending action.
+     */
+    event PendingRevoked(bytes32 indexed actionId);
 
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
     /*              Settlement ( delta clearing, spec 2.1 )       */
@@ -67,6 +295,9 @@ interface IViFiCore {
      *      aggregate here, `wTknF` leaf in `_burn`; spec 5.1 write-map fn.3) and touches the
      *      currency for the close-assert: a session can span currencies no entry point can
      *      enumerate upfront, so the touched set builds per write. Amounts are 18d vFiat.
+     *      The core emits the ERC-6909 `Transfer` at its own address; the currency's ERC20Proxy
+     *      mirrors it as ERC-20 `Transfer(from, address(0), amount)` through the core-only
+     *      `emitTransfer` hook landing with #53. One balance movement serves two audiences.
      * @param ccy The versioned currency id (spec 6.4 key space; 6909 id = uint256(ccy)).
      * @param from The claim holder burned from, under 6909 authorization.
      * @param amount The vFiat burned, 18d; credits msg.sender's delta.
@@ -80,7 +311,10 @@ interface IViFiCore {
      *      positive delta - an unearned mint leaves the session unsettled and the close-assert
      *      rejects it, so no registered-currency guard is needed. Books the holdings pair up
      *      (`wF` here, `wTknF` in `_mint`) and touches the currency, as `burn`. The ERC20Proxy
-     *      exposes the claim as an ERC-20 (spec 6.3). Amounts are 18d vFiat.
+     *      exposes the claim as an ERC-20 (spec 6.3). Amounts are 18d vFiat. The core emits the
+     *      ERC-6909 `Transfer` at its own address; the currency's ERC20Proxy mirrors it as ERC-20
+     *      `Transfer(address(0), to, amount)` through the core-only `emitTransfer` hook landing
+     *      with #53. One balance movement serves two audiences.
      * @param ccy The versioned currency id (spec 6.4 key space; 6909 id = uint256(ccy)).
      * @param to The recipient of the minted claim.
      * @param amount The vFiat minted, 18d; debits msg.sender's delta.

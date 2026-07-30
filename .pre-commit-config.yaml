@@ -9,7 +9,7 @@
 #
 # What fires:
 #   commit-msg  -> Conventional Commit message enforcement (type + allowed scope)
-#   pre-commit  -> `forge fmt --check` on staged Solidity files
+#   pre-commit  -> Solidity formatting and the single event declaration site
 #
 minimum_pre_commit_version: "3.5.0"
 
@@ -44,3 +44,9 @@ repos:
         language: system
         files: \.sol$
         pass_filenames: true
+      - id: event-surface
+        name: single event declaration site
+        entry: python3 tooling/check_event_surface.py
+        language: system
+        files: \.sol$
+        pass_filenames: false
