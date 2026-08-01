@@ -33,7 +33,7 @@ COVERAGE_MIN ?= 95
 
 .PHONY: install hooks hooks-run hooks-uninstall
 .PHONY: build fmt fmt-check lint-events test test-pr test-ci coverage snapshot clean
-.PHONY: deploy-vifi deploy-vifi-simulate check-rpc
+.PHONY: deploy-vifi deploy-vifi-simulate deploy-vifi-router deploy-vifi-router-simulate check-rpc
 
 # Flags shared by every `forge script` invocation. Keystore account auth, never
 # a raw private key.
@@ -138,6 +138,19 @@ deploy-vifi-simulate: check-rpc
 
 deploy-vifi: check-rpc
 	@$(FORGE) script script/DeployViFiCore.s.sol:DeployViFiCore \
+		$(FORGE_SCRIPT_FLAGS) \
+		--rpc-url $(RPC_URL) --chain-id $(CHAIN_ID) \
+		--broadcast
+
+# Deploy ViFiRouter against the core recorded in this chain's committed
+# DeployViFiCore run-latest artifact. Canonical USDC comes from Addresses.sol.
+deploy-vifi-router-simulate: check-rpc
+	@$(FORGE) script script/DeployViFiRouter.s.sol:DeployViFiRouter \
+		$(FORGE_SCRIPT_FLAGS) \
+		--rpc-url $(RPC_URL) --chain-id $(CHAIN_ID)
+
+deploy-vifi-router: check-rpc
+	@$(FORGE) script script/DeployViFiRouter.s.sol:DeployViFiRouter \
 		$(FORGE_SCRIPT_FLAGS) \
 		--rpc-url $(RPC_URL) --chain-id $(CHAIN_ID) \
 		--broadcast
