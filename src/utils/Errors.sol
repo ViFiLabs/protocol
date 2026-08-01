@@ -83,6 +83,42 @@ library Errors {
     /// @notice I9: circulating fiat differs from the currently enumerable modality leaves.
     error VFC__I9ModalityChecksum(bytes32 ccy, uint256 wF, uint256 leaves);
 
+    /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
+    /*                    ViFiRouter ( VFR )                     */
+    /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
+
+    /// @notice The router was constructed without a core address.
+    error VFR__ZeroCore();
+
+    /// @notice The router was constructed without a USDC boundary token.
+    error VFR__ZeroUsdc();
+
+    /// @notice Plan execution began after the caller's last acceptable timestamp.
+    error VFR__DeadlineExpired(uint256 deadline, uint256 nowTs);
+
+    /// @notice The unlock callback was invoked by an address other than the immutable core.
+    error VFR__NotCore();
+
+    /// @notice A quote-only re-entry function was invoked by an address other than the router.
+    error VFR__NotSelf();
+
+    /// @notice A plan did not supply exactly one parameter blob for each action.
+    error VFR__ActionsParamsLengthMismatch(uint256 actions, uint256 params);
+
+    /// @notice A plan used an action code outside the append-only router table.
+    error VFR__UnknownAction(uint256 action);
+
+    /// @notice A take would return less than the caller's settlement bound.
+    error VFR__MinimumOutNotMet(uint256 expected, uint256 actual);
+
+    /// @notice A settlement would pull more than the caller's settlement bound.
+    error VFR__MaximumInExceeded(uint256 max, uint256 actual);
+
+    /// @notice Internal successful-quote carrier used to revert and unwind simulated state.
+    /// @dev The public quote entrypoint recognizes this exact selector and 68-byte ABI shape;
+    /// every other revert payload is treated as a genuine simulation failure and bubbled.
+    error VFR__QuoteResult(uint256 amountOut, uint256 gasEstimate);
+
     // @notice Temporary error for unimplemented VARQ functions.
     /// @notice DEPRECATED: VARQ's pure-math stubs gained bodies (#23) - kept in place per the
     /// deprecate-by-annotation rule.
