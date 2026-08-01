@@ -18,6 +18,7 @@
   - **The v4 stack constrains what a `0.8.30` file may import.** v4-core's `PoolManager.sol` pins `0.8.26` *exactly*, and no single compiler satisfies both pins - so a `0.8.30` file can import v4's interfaces, types, and libraries (`^0.8.24` / `^0.8.0`) but **never the concrete `PoolManager`**. This is not a limitation in practice: first-party code depends on `IPoolManager`, not the implementation. A test or script harness that must deploy a real `PoolManager` floats `^0.8.26` instead; Foundry compiles both versions in one run. `solc` is therefore never pinned in `foundry.toml` (section 10) - the per-file pragma selects the compiler.
 - **License**: every file begins with `// SPDX-License-Identifier: MIT` on line 1.
 - **Dependencies**: OpenZeppelin utilities plus the Uniswap v4 stack the spec builds on. Do NOT import Solmate directly (it is transitive via v4-core), do NOT add Solady or a new math library, and implement protocol math in-house.
+- **v4-periphery reference snapshot**: first-party periphery code that names an upstream v4-periphery source descends from commit `363226d9e1e2180b67bf6857023dbaad751010c5`. This is provenance only: v4-periphery is referenced, never imported or installed. Keep the pin here instead of repeating it in Solidity headers; each header names the reference file and states ViFi's material differences.
 - **Upgradeability**: default posture is immutable, constructor-configured contracts. Use OZ `Initializable` / UUPS only for a contract actually deployed behind a proxy.
 - **Imports**: always named imports, `import {Symbol} from "path";`. First-party imports use absolute remapped paths (`import {Errors} from "src/utils/Errors.sol";`), not relative `../`. Dependency aliases: `@openzeppelin/`, `@openzeppelin-upgradeable/`, `@forge-std/`.
 
@@ -30,6 +31,7 @@ Organize contracts into "context" folders. Root holds top-level deployable contr
 | Folder | Holds |
 |--------|-------|
 | `src/` (root) | Top-level deployable / core contracts (vaults, escrow, tokens), each paired with its own `<Contract>Storage.sol` base (section 2). |
+| `src/base/` | First-party abstract base contracts shared through inheritance. |
 | `src/interfaces/` | `I`-prefixed external interfaces. Nest third-party interfaces in a subfolder (e.g. `src/interfaces/stableswap/`). |
 | `src/tokens/` | Token implementations. |
 | `src/utils/` | Shared libraries and helpers (`Errors.sol`, `DataTypes.sol`, oracle / math / util libraries). |
