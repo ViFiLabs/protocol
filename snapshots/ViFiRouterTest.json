@@ -1,0 +1,12 @@
+{
+  "Actions.CLAIM": "4",
+  "Actions.CONTRACT": "1",
+  "Actions.EXPAND": "0",
+  "Actions.MODIFY_LIQUIDITY": "3",
+  "Actions.SETTLE_ALL": "5",
+  "Actions.SWAP": "2",
+  "Actions.TAKE_ALL": "6",
+  "ViFiRouter bytecode size": "6297",
+  "ViFiRouter.execute expansion": "306938",
+  "ViFiRouter.quoteExactInputSingle expansion": "172851"
+}
