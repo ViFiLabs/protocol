@@ -259,6 +259,21 @@ interface IViFiCore is IExtsload {
     event PendingRevoked(bytes32 indexed actionId);
 
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
+    /*                 Plan door ( flash accounting )            */
+    /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
+
+    /**
+     * @notice Opens one flash-accounting session and calls the caller back with the supplied data.
+     * @dev The caller must implement `IUnlockCallback`. The callback may invoke session-only
+     *      primitives and clearing verbs; every resulting delta must be zero before the session
+     *      closes or the entire call reverts. Callback data is caller-controlled and the core
+     *      makes no claim about its encoding.
+     * @param data The opaque bytes forwarded to `msg.sender`'s unlock callback.
+     * @return result The callback's returned bytes.
+     */
+    function unlock(bytes calldata data) external returns (bytes memory result);
+
+    /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
     /*              Settlement ( delta clearing, spec 2.1 )       */
     /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
 
