@@ -1,13 +1,16 @@
 // SPDX-License-Identifier: MIT
 pragma solidity 0.8.30;
 
+import {Locker} from "v4-periphery/src/libraries/Locker.sol";
 import {IViFiCore} from "src/interfaces/IViFiCore.sol";
 import {Errors} from "src/utils/Errors.sol";
 
 /// @notice Immutable and transient state shared by the ViFiRouter bases.
 /// @dev Inherited once through the router's diamond-shaped base graph. The
 /// caller slot is transaction-scoped EIP-1153 state and is cleared before a
-/// successful execute or quote entry returns.
+/// successful execute or quote entry returns. Its integrity between set and
+/// clear relies on the core rejecting nested unlocks: a reentrant entry
+/// reverts inside `ViFiCore.unlock`, rolling its transient writes back.
 abstract contract ViFiRouterStorage {
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
     /*                     Storage Variables                      */
@@ -22,9 +25,6 @@ abstract contract ViFiRouterStorage {
 
     /// @dev USDC's external-token delta key: its address widened to bytes32.
     bytes32 internal immutable i_usdcKey;
-
-    /// @dev Dedicated transient namespace for the original plan caller.
-    bytes32 internal constant MSG_SENDER_SLOT = keccak256("vifi.router.msgSender");
 
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
     /*                         Constructor                        */
@@ -42,19 +42,13 @@ abstract contract ViFiRouterStorage {
         i_usdcKey = bytes32(uint256(uint160(_usdc)));
     }
 
-    /// @dev Records or clears the original entry caller in transient storage.
+    /// @dev Records or clears the original entry caller (v4-periphery `Locker`).
     function _setMsgSender(address originalCaller) internal {
-        bytes32 slot = MSG_SENDER_SLOT;
-        assembly ("memory-safe") {
-            tstore(slot, originalCaller)
-        }
+        Locker.set(originalCaller);
     }
 
     /// @dev Returns the transient caller, or zero outside an active entry flow.
-    function _storedMsgSender() internal view returns (address originalCaller) {
-        bytes32 slot = MSG_SENDER_SLOT;
-        assembly ("memory-safe") {
-            originalCaller := tload(slot)
-        }
+    function _storedMsgSender() internal view returns (address) {
+        return Locker.get();
     }
 }
