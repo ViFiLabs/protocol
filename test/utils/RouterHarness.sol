@@ -9,9 +9,12 @@ import {LockHarness} from "test/utils/LockHarness.sol";
 
 /// @notice Test-only primitive completion for ViFiRouter integration tests.
 /// @dev The production router's primitive arms remain deliberate stubs. This
-/// subclass supplies only the delta and checkpoint effects those future core
-/// primitives provide, so settlement, composition, and quote rollback can run
-/// now against the real LockHarness core.
+/// subclass is a delta-injection seam, not a math model: it supplies only the
+/// delta and checkpoint effects the future settlement wrappers provide, so
+/// settlement, composition, and quote rollback can run now against the real
+/// LockHarness core. It retires arm-by-arm as the wrappers land (#94
+/// expansion, #35 contraction, #41 swap) and is deleted once all three are
+/// real; `DecodeRouterHarness` stays, since dispatch recording models nothing.
 contract RouterHarness is ViFiRouter {
     LockHarness internal immutable i_harness;
 
