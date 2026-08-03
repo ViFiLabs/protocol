@@ -4,7 +4,6 @@ pragma solidity 0.8.30;
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {SafeERC20} from "@openzeppelin/contracts/token/ERC20/utils/SafeERC20.sol";
 import {SafeCast} from "@openzeppelin/contracts/utils/math/SafeCast.sol";
-import {IExttload} from "v4-core/src/interfaces/IExttload.sol";
 import {Currency} from "v4-core/src/types/Currency.sol";
 import {ViFiRouterStorage} from "src/ViFiRouterStorage.sol";
 import {CoreSlots} from "src/libraries/CoreSlots.sol";
@@ -77,8 +76,7 @@ abstract contract DeltaResolver is ViFiRouterStorage {
 
     /// @dev Reads this router's full-width delta from the core's transient store.
     function _currencyDelta(bytes32 key) internal view returns (int256 delta) {
-        bytes32 slot = CurrencyDelta._computeSlot(address(this), key);
-        bytes32 stored = IExttload(address(i_core)).exttload(slot);
+        bytes32 stored = i_core.exttload(CurrencyDelta._computeSlot(address(this), key));
         assembly ("memory-safe") {
             delta := stored
         }
