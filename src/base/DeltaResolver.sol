@@ -15,7 +15,9 @@ import {Errors} from "src/utils/Errors.sol";
 /// @dev Descends from v4-periphery's `base/DeltaResolver.sol`. ViFi reads
 /// full-width keys, determines asset class from the core's registration
 /// layout, and clears external tokens with sync/settle/take or vFiat with
-/// burn/mint.
+/// burn/mint. Unlike upstream, `_getFullDebt` and `_getFullCredit` return
+/// zero on a wrong-sign delta instead of reverting; the settle and take
+/// bounds surface the miss.
 abstract contract DeltaResolver is ViFiRouterStorage {
     using SafeERC20 for IERC20;
 
