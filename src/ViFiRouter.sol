@@ -67,22 +67,22 @@ contract ViFiRouter is IViFiRouter, BaseActionsRouter, DeltaResolver, BaseViFiQu
     function _handleAction(uint256 action, bytes memory p) internal override {
         if (action == Actions.EXPAND) {
             (bytes32 ccy, uint256 amountIn) = abi.decode(p, (bytes32, uint256));
-            _expand(ccy, _mapInputAmount(amountIn, i_usdcKey));
+            _expand(ccy, _mapTakeAmount(amountIn, i_usdcKey));
         } else if (action == Actions.CONTRACT) {
             (bytes32 ccy, uint256 amountIn) = abi.decode(p, (bytes32, uint256));
-            _contract(ccy, _mapInputAmount(amountIn, ccy));
+            _contract(ccy, _mapTakeAmount(amountIn, ccy));
         } else if (action == Actions.SWAP) {
             (bytes32 ccy, bytes32 wrapper, bool synToRwa, uint256 amountIn) =
                 abi.decode(p, (bytes32, bytes32, bool, uint256));
             bytes32 inputKey = synToRwa ? ccy : _toKey(_toAddress(wrapper));
-            _swap(ccy, wrapper, synToRwa, _mapInputAmount(amountIn, inputKey));
+            _swap(ccy, wrapper, synToRwa, _mapTakeAmount(amountIn, inputKey));
         } else if (action == Actions.MODIFY_LIQUIDITY) {
             (bytes32 ccy, bytes32 wrapper, int256 sharesDelta, address who) =
                 abi.decode(p, (bytes32, bytes32, int256, address));
             _modifyLiquidity(ccy, wrapper, sharesDelta, who);
         } else if (action == Actions.CLAIM) {
             (bytes32 ccy, uint256 fiatAmount) = abi.decode(p, (bytes32, uint256));
-            _claim(ccy, _mapInputAmount(fiatAmount, ccy));
+            _claim(ccy, _mapTakeAmount(fiatAmount, ccy));
         } else if (action == Actions.SETTLE_ALL) {
             (bytes32 key, uint256 maxAmount) = abi.decode(p, (bytes32, uint256));
             _settleAll(key, maxAmount, msgSender());
