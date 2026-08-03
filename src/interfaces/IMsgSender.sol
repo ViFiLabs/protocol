@@ -2,7 +2,9 @@
 pragma solidity 0.8.30;
 
 /// @notice Exposes the original caller while a callback-based plan is executing.
-/// @dev Descends from v4-periphery's `IMsgSender.sol`.
+/// @dev Descends from v4-periphery's `IMsgSender.sol`. ViFi records the caller
+/// in a transient slot per entry and returns zero outside an active plan or
+/// quote; upstream leaves the storage mechanism to the implementer.
 interface IMsgSender {
     /**
      * @notice Returns the caller recorded at the current router entry.
