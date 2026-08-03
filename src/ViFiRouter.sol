@@ -96,27 +96,27 @@ contract ViFiRouter is IViFiRouter, BaseActionsRouter, DeltaResolver, BaseViFiQu
 
     // #30 supplies the external core wrapper over VARQ.expansion.
     function _expand(bytes32, uint256) internal virtual returns (BalanceDelta) {
-        revert Errors.ViFi__NotImplemented();
+        revert Errors.VFR__NotImplemented();
     }
 
     // #35 supplies the contraction primitive.
     function _contract(bytes32, uint256) internal virtual returns (BalanceDelta) {
-        revert Errors.ViFi__NotImplemented();
+        revert Errors.VFR__NotImplemented();
     }
 
     // #41 supplies the stable-swap primitive.
     function _swap(bytes32, bytes32, bool, uint256) internal virtual returns (BalanceDelta) {
-        revert Errors.ViFi__NotImplemented();
+        revert Errors.VFR__NotImplemented();
     }
 
     // #43/#44 supply the signed liquidity primitive.
     function _modifyLiquidity(bytes32, bytes32, int256, address) internal virtual returns (BalanceDelta) {
-        revert Errors.ViFi__NotImplemented();
+        revert Errors.VFR__NotImplemented();
     }
 
     // #54 supplies the terminated-currency claim primitive.
     function _claim(bytes32, uint256) internal virtual returns (BalanceDelta) {
-        revert Errors.ViFi__NotImplemented();
+        revert Errors.VFR__NotImplemented();
     }
 
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/

@@ -99,6 +99,10 @@ library Errors {
     /// @notice The unlock callback was invoked by an address other than the immutable core.
     error VFR__NotCore();
 
+    /// @notice A primitive arm whose body lands with a later core ticket; callable
+    /// but deliberately unimplemented until then.
+    error VFR__NotImplemented();
+
     /// @notice A quote-only re-entry function was invoked by an address other than the router.
     error VFR__NotSelf();
 

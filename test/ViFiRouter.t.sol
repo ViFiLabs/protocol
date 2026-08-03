@@ -465,7 +465,7 @@ contract ViFiRouterTest is Test {
         IViFiRouter.QuoteExactSingleParams memory quoteParams =
             IViFiRouter.QuoteExactSingleParams({ccy: CCY_A, wrapper: bytes32(0), zeroForOne: true, exactAmount: 1});
 
-        vm.expectRevert(Errors.ViFi__NotImplemented.selector);
+        vm.expectRevert(Errors.VFR__NotImplemented.selector);
         productionRouter.quoteExactInputSingle(quoteParams);
     }
 
@@ -660,7 +660,7 @@ contract ViFiRouterTest is Test {
     }
 
     function _expectStub(uint256 action, bytes memory params) private {
-        vm.expectRevert(Errors.ViFi__NotImplemented.selector);
+        vm.expectRevert(Errors.VFR__NotImplemented.selector);
         _executeOne(productionRouter, action, params);
     }
 
