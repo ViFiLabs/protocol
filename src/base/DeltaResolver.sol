@@ -87,23 +87,21 @@ abstract contract DeltaResolver is ViFiRouterStorage {
     /// particular, an address-shaped registered currency id is still vFiat.
     function _isVFiat(bytes32 key) internal view returns (bool) {
         bytes32 stored = i_core.extsload(CoreSlots.fiatProxySlot(key));
-        return _address(stored) != address(0);
+        return _toAddress(stored) != address(0);
     }
 
     /// @dev Narrows an external-token delta key to v4's address-backed Currency.
     function _currency(bytes32 key) internal pure returns (Currency) {
-        return Currency.wrap(_address(key));
+        return Currency.wrap(_toAddress(key));
     }
 
-    /// @dev Wrapper book ids are the registered external rwaFiat ERC-20
-    /// addresses widened to bytes32; normalize explicitly to the address key.
-    function rwaKey(bytes32 wrapper) internal pure returns (bytes32 normalized) {
-        assembly ("memory-safe") {
-            normalized := and(wrapper, 0xffffffffffffffffffffffffffffffffffffffff)
-        }
+    /// @dev Widens an address to its full-width delta key.
+    function _toKey(address value) internal pure returns (bytes32) {
+        return bytes32(uint256(uint160(value)));
     }
 
-    function _address(bytes32 value) private pure returns (address result) {
+    /// @dev Masks a delta key down to its address payload.
+    function _toAddress(bytes32 value) internal pure returns (address result) {
         assembly ("memory-safe") {
             result := and(value, 0xffffffffffffffffffffffffffffffffffffffff)
         }

@@ -20,6 +20,9 @@ abstract contract ViFiRouterStorage {
     /// deployment must verify the two bindings agree.
     address internal immutable i_usdc;
 
+    /// @dev USDC's external-token delta key: its address widened to bytes32.
+    bytes32 internal immutable i_usdcKey;
+
     /// @dev Dedicated transient namespace for the original plan caller.
     bytes32 internal constant MSG_SENDER_SLOT = keccak256("vifi.router.msgSender");
 
@@ -36,6 +39,7 @@ abstract contract ViFiRouterStorage {
 
         i_core = _core;
         i_usdc = _usdc;
+        i_usdcKey = bytes32(uint256(uint160(_usdc)));
     }
 
     /// @dev Records or clears the original entry caller in transient storage.

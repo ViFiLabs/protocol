@@ -67,14 +67,14 @@ contract ViFiRouter is IViFiRouter, BaseActionsRouter, DeltaResolver, BaseViFiQu
     function _handleAction(uint256 action, bytes memory p) internal override {
         if (action == Actions.EXPAND) {
             (bytes32 ccy, uint256 amountIn) = abi.decode(p, (bytes32, uint256));
-            _expand(ccy, _mapInputAmount(amountIn, _usdcKey()));
+            _expand(ccy, _mapInputAmount(amountIn, i_usdcKey));
         } else if (action == Actions.CONTRACT) {
             (bytes32 ccy, uint256 amountIn) = abi.decode(p, (bytes32, uint256));
             _contract(ccy, _mapInputAmount(amountIn, ccy));
         } else if (action == Actions.SWAP) {
             (bytes32 ccy, bytes32 wrapper, bool synToRwa, uint256 amountIn) =
                 abi.decode(p, (bytes32, bytes32, bool, uint256));
-            bytes32 inputKey = synToRwa ? ccy : rwaKey(wrapper);
+            bytes32 inputKey = synToRwa ? ccy : _toKey(_toAddress(wrapper));
             _swap(ccy, wrapper, synToRwa, _mapInputAmount(amountIn, inputKey));
         } else if (action == Actions.MODIFY_LIQUIDITY) {
             (bytes32 ccy, bytes32 wrapper, int256 sharesDelta, address who) =
@@ -153,12 +153,12 @@ contract ViFiRouter is IViFiRouter, BaseActionsRouter, DeltaResolver, BaseViFiQu
         if (params.wrapper == bytes32(0)) {
             action = params.zeroForOne ? Actions.EXPAND : Actions.CONTRACT;
             actionParams = abi.encode(params.ccy, params.exactAmount);
-            outputKey = params.zeroForOne ? params.ccy : _usdcKey();
+            outputKey = params.zeroForOne ? params.ccy : i_usdcKey;
         } else {
             // `_swap` uses synToRwa, the inverse of zeroForOne.
             action = Actions.SWAP;
             actionParams = abi.encode(params.ccy, params.wrapper, !params.zeroForOne, params.exactAmount);
-            outputKey = params.zeroForOne ? params.ccy : rwaKey(params.wrapper);
+            outputKey = params.zeroForOne ? params.ccy : _toKey(_toAddress(params.wrapper));
         }
 
         return this._quoteAction(action, actionParams, outputKey);
@@ -176,12 +176,6 @@ contract ViFiRouter is IViFiRouter, BaseActionsRouter, DeltaResolver, BaseViFiQu
     {
         _handleAction(action, actionParams);
         revert Errors.VFR__QuoteResult(_getFullCredit(outputKey), 0);
-    }
-
-    /// @dev Returns USDC's external-token delta key: its address left-padded
-    /// to bytes32, with the high 96 bits zero.
-    function _usdcKey() internal view returns (bytes32) {
-        return bytes32(uint256(uint160(i_usdc)));
     }
 
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/

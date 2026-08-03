@@ -43,7 +43,7 @@ contract RouterHarness is ViFiRouter {
         returns (BalanceDelta)
     {
         lastAmountIn = amount;
-        bytes32 externalKey = rwaKey(wrapper);
+        bytes32 externalKey = _toKey(_toAddress(wrapper));
         if (synToRwa) {
             i_harness.seedClearingCheckpoint(ccy, 0, 0, 0);
             i_harness.accountDelta(ccy, -_toInt128(amount), address(this));
