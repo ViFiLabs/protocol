@@ -36,9 +36,12 @@ interface IViFiRouter is IMsgSender {
      *      book. `zeroForOne` follows the protocol's `BalanceDelta` convention: true means the
      *      external leg into 18d vFiat. The call executes the same primitive dispatch as a real
      *      plan, reads the primitive's positive transient output delta, and reverts the entire
-     *      core session with a typed result carrier. The outer entrypoint catches and decodes
-     *      that carrier, so the ABI call returns normally while all simulated writes roll back.
-     *      It is intentionally not `view` because it enters the real state-changing path.
+     *      core session with v4-periphery's `QuoteSwap` carrier. The outer entrypoint catches
+     *      and decodes that carrier, so the ABI call returns normally while all simulated writes
+     *      roll back. A genuine simulation failure bubbles wrapped in
+     *      `QuoterRevert.UnexpectedRevertBytes` carrying the underlying revert data.
+     *      It is intentionally not `view` because it enters the real state-changing path, and
+     *      like upstream's quoter it is not gas efficient and should not be called on-chain.
      *      The result is deterministic only for the state and transaction context being simulated.
      *      Protocol state and transaction ordering may change before execution, so the quote is
      *      non-binding and MUST NOT be used as an oracle or guaranteed settlement amount.
@@ -47,8 +50,8 @@ interface IViFiRouter is IMsgSender {
      *        input is in that token's native decimals; vFiat input is 18d.
      * @return amountOut The simulated positive output delta: native decimals for an external
      *         output or 18d for vFiat.
-     * @return gasEstimate The gas consumed by the callback simulation path, excluding settlement
-     *         actions, public-entry overhead, and core-unlock setup before the callback.
+     * @return gasEstimate The gas consumed by the whole simulated core session (unlock,
+     *         callback, and revert unwind), upstream V4Quoter's measurement boundary.
      */
     function quoteExactInputSingle(QuoteExactSingleParams calldata params)
         external

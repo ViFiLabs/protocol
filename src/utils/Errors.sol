@@ -103,9 +103,6 @@ library Errors {
     /// but deliberately unimplemented until then.
     error VFR__NotImplemented();
 
-    /// @notice A quote-only re-entry function was invoked by an address other than the router.
-    error VFR__NotSelf();
-
     /// @notice A plan did not supply exactly one parameter blob for each action.
     error VFR__ActionsParamsLengthMismatch(uint256 actions, uint256 params);
 
@@ -117,11 +114,6 @@ library Errors {
 
     /// @notice A settlement would pull more than the caller's settlement bound.
     error VFR__MaximumInExceeded(uint256 max, uint256 actual);
-
-    /// @notice Internal successful-quote carrier used to revert and unwind simulated state.
-    /// @dev The public quote entrypoint recognizes this exact selector and 68-byte ABI shape;
-    /// every other revert payload is treated as a genuine simulation failure and bubbled.
-    error VFR__QuoteResult(uint256 amountOut, uint256 gasEstimate);
 
     // @notice Temporary error for unimplemented VARQ functions.
     /// @notice DEPRECATED: VARQ's pure-math stubs gained bodies (#23) - kept in place per the

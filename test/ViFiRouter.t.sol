@@ -5,6 +5,7 @@ import {Test} from "@forge-std/Test.sol";
 import {BalanceDelta, BalanceDeltaLibrary} from "v4-core/src/types/BalanceDelta.sol";
 import {CurrencyLibrary} from "v4-core/src/types/Currency.sol";
 import {CustomRevert} from "v4-core/src/libraries/CustomRevert.sol";
+import {QuoterRevert} from "v4-periphery/src/libraries/QuoterRevert.sol";
 import {IViFiCore} from "src/interfaces/IViFiCore.sol";
 import {IViFiRouter} from "src/interfaces/IViFiRouter.sol";
 import {ViFiRouter} from "src/ViFiRouter.sol";
@@ -461,11 +462,17 @@ contract ViFiRouterTest is Test {
         assertEq(amountOut, amount);
     }
 
-    function test_quoteExactInputSingle_bubblesPrimitiveFailure() public {
+    function test_quoteExactInputSingle_wrapsPrimitiveFailure() public {
         IViFiRouter.QuoteExactSingleParams memory quoteParams =
             IViFiRouter.QuoteExactSingleParams({ccy: CCY_A, wrapper: bytes32(0), zeroForOne: true, exactAmount: 1});
 
-        vm.expectRevert(Errors.VFR__NotImplemented.selector);
+        // A genuine simulation failure surfaces wrapped in QuoterRevert's
+        // UnexpectedRevertBytes, carrying the underlying revert data.
+        vm.expectRevert(
+            abi.encodeWithSelector(
+                QuoterRevert.UnexpectedRevertBytes.selector, abi.encodeWithSelector(Errors.VFR__NotImplemented.selector)
+            )
+        );
         productionRouter.quoteExactInputSingle(quoteParams);
     }
 
@@ -490,11 +497,13 @@ contract ViFiRouterTest is Test {
         router.unlockCallback("");
     }
 
-    function test_quoteReentry_revertsWhenCallerIsNotSelf() public {
-        IViFiRouter.QuoteExactSingleParams memory quoteParams =
-            IViFiRouter.QuoteExactSingleParams({ccy: CCY_A, wrapper: bytes32(0), zeroForOne: true, exactAmount: 1});
-        vm.expectRevert(Errors.VFR__NotSelf.selector);
-        router._quoteExactInputSingle(quoteParams);
+    function test_execute_quoteShapedCalldataDecodesAsPlan() public {
+        // Quote handling is selected by a transient flag `execute` never sets,
+        // so calldata shaped like a quote payload is decoded as a plan (and
+        // fails plan-side) instead of reaching the quote path.
+        bytes memory quoteShaped = abi.encode(uint256(Actions.EXPAND), abi.encode(CCY_A, uint256(1)), bytes32(0));
+        vm.expectRevert();
+        router.execute(quoteShaped, block.timestamp);
     }
 
     function test_execute_revertsOnActionsParamsLengthMismatch() public {
