@@ -1,0 +1,248 @@
+// SPDX-License-Identifier: MIT
+pragma solidity 0.8.30;
+
+import {IViFiRouter} from "src/interfaces/IViFiRouter.sol";
+import {Actions} from "src/libraries/Actions.sol";
+import {ActionConstants} from "src/libraries/ActionConstants.sol";
+import {Errors} from "src/utils/Errors.sol";
+import {RouterFixtures} from "test/utils/RouterFixtures.sol";
+import {RouterHarness} from "test/utils/RouterHarness.sol";
+import {MockToken, ReentrantRouterToken} from "test/utils/TokenMocks.sol";
+
+/// @notice Composition flows over RouterHarness's placeholder primitive arms.
+/// @dev QUARANTINE. RouterHarness fakes each primitive one-to-one (amount in
+/// equals amount out), so every exact-amount assertion here encodes that
+/// placeholder, not protocol math. When the real settlement wrappers land (#94
+/// expansion, #35 contraction, #41 swap), rewrite these as golden-value tests
+/// computed from the real core, upstream `V4Router.t.sol` style. The
+/// settlement, lock-close, and reentrancy properties exercised along the way
+/// are permanent and also covered in the mirrored suites.
+contract ViFiRouterFlowsTest is RouterFixtures {
+    function test_execute_expansionSettlesExternalAndTakesVFiat() public {
+        uint256 amount = 1_000_000;
+        _fundAndApproveUsdc(router, amount);
+
+        uint256[] memory actions = _actions3(Actions.EXPAND, Actions.SETTLE_ALL, Actions.TAKE_ALL);
+        bytes[] memory params = new bytes[](3);
+        params[0] = abi.encode(CCY_A, amount);
+        params[1] = abi.encode(_key(address(usdc)), amount);
+        params[2] = abi.encode(CCY_A, USER, amount);
+
+        vm.prank(USER);
+        router.execute(abi.encode(actions, params), block.timestamp);
+
+        assertEq(usdc.balanceOf(USER), 0);
+        assertEq(usdc.balanceOf(address(core)), amount);
+        assertEq(core.balanceOf(USER, uint256(CCY_A)), amount);
+        assertEq(router.msgSender(), address(0));
+    }
+
+    function test_execute_contractionSettlesVFiatAndTakesExternal() public {
+        uint256 amount = 2e18;
+        core.seedClaim(CCY_A, USER, amount);
+        usdc.mint(address(core), amount);
+        vm.prank(USER);
+        core.approve(address(router), uint256(CCY_A), amount);
+
+        uint256[] memory actions = _actions3(Actions.CONTRACT, Actions.SETTLE_ALL, Actions.TAKE_ALL);
+        bytes[] memory params = new bytes[](3);
+        params[0] = abi.encode(CCY_A, amount);
+        params[1] = abi.encode(CCY_A, amount);
+        params[2] = abi.encode(_key(address(usdc)), USER, amount);
+
+        vm.prank(USER);
+        router.execute(abi.encode(actions, params), block.timestamp);
+
+        assertEq(core.balanceOf(USER, uint256(CCY_A)), 0);
+        assertEq(usdc.balanceOf(USER), amount);
+    }
+
+    function test_execute_crossCurrencyUsesOpenDeltaWithoutSettlingUsdc() public {
+        uint256 amount = 5e18;
+        core.seedClaim(CCY_A, USER, amount);
+        vm.prank(USER);
+        core.approve(address(router), uint256(CCY_A), amount);
+
+        // The contraction's USDC credit becomes the following expansion's input.
+        uint256[] memory actions = new uint256[](4);
+        actions[0] = Actions.CONTRACT;
+        actions[1] = Actions.EXPAND;
+        actions[2] = Actions.SETTLE_ALL;
+        actions[3] = Actions.TAKE_ALL;
+        bytes[] memory params = new bytes[](4);
+        params[0] = abi.encode(CCY_A, amount);
+        params[1] = abi.encode(CCY_B, ActionConstants.OPEN_DELTA);
+        params[2] = abi.encode(CCY_A, amount);
+        params[3] = abi.encode(CCY_B, USER, amount);
+
+        vm.prank(USER);
+        router.execute(abi.encode(actions, params), block.timestamp);
+
+        assertEq(router.lastAmountIn(), amount);
+        assertEq(core.balanceOf(USER, uint256(CCY_A)), 0);
+        assertEq(core.balanceOf(USER, uint256(CCY_B)), amount);
+        assertEq(usdc.balanceOf(address(core)), 0);
+    }
+
+    function test_execute_repeatedSettlementCodeClearsTwoVFiatKeys() public {
+        uint256 amountA = 3e18;
+        uint256 amountB = 4e18;
+        core.seedClaim(CCY_A, USER, amountA);
+        core.seedClaim(CCY_B, USER, amountB);
+        usdc.mint(address(core), amountA + amountB);
+        vm.startPrank(USER);
+        core.approve(address(router), uint256(CCY_A), amountA);
+        core.approve(address(router), uint256(CCY_B), amountB);
+        vm.stopPrank();
+
+        uint256[] memory actions = new uint256[](5);
+        actions[0] = Actions.CONTRACT;
+        actions[1] = Actions.CONTRACT;
+        actions[2] = Actions.SETTLE_ALL;
+        actions[3] = Actions.SETTLE_ALL;
+        actions[4] = Actions.TAKE_ALL;
+        bytes[] memory params = new bytes[](5);
+        params[0] = abi.encode(CCY_A, amountA);
+        params[1] = abi.encode(CCY_B, amountB);
+        params[2] = abi.encode(CCY_A, amountA);
+        params[3] = abi.encode(CCY_B, amountB);
+        params[4] = abi.encode(_key(address(usdc)), USER, amountA + amountB);
+
+        vm.prank(USER);
+        router.execute(abi.encode(actions, params), block.timestamp);
+
+        assertEq(core.balanceOf(USER, uint256(CCY_A)), 0);
+        assertEq(core.balanceOf(USER, uint256(CCY_B)), 0);
+        assertEq(usdc.balanceOf(USER), amountA + amountB);
+    }
+
+    function test_execute_swapRwaToSyntheticSettlesWrapperAndMintsVFiat() public {
+        uint256 amount = 8e18;
+        MockToken rwaFiat = new MockToken("RWA Fiat", "RWA", 18);
+        bytes32 wrapper = _key(address(rwaFiat));
+        rwaFiat.mint(USER, amount);
+        vm.prank(USER);
+        rwaFiat.approve(address(router), amount);
+
+        uint256[] memory actions = _actions3(Actions.SWAP, Actions.SETTLE_ALL, Actions.TAKE_ALL);
+        bytes[] memory params = new bytes[](3);
+        params[0] = abi.encode(CCY_A, wrapper, false, amount);
+        params[1] = abi.encode(wrapper, amount);
+        params[2] = abi.encode(CCY_A, USER, amount);
+
+        vm.prank(USER);
+        router.execute(abi.encode(actions, params), block.timestamp);
+
+        assertEq(rwaFiat.balanceOf(address(core)), amount);
+        assertEq(core.balanceOf(USER, uint256(CCY_A)), amount);
+    }
+
+    function test_execute_swapSyntheticToRwaBurnsVFiatAndTakesWrapper() public {
+        uint256 amount = 9e18;
+        MockToken rwaFiat = new MockToken("RWA Fiat", "RWA", 18);
+        bytes32 wrapper = _key(address(rwaFiat));
+        core.seedClaim(CCY_A, USER, amount);
+        rwaFiat.mint(address(core), amount);
+        vm.prank(USER);
+        core.approve(address(router), uint256(CCY_A), amount);
+
+        uint256[] memory actions = _actions3(Actions.SWAP, Actions.SETTLE_ALL, Actions.TAKE_ALL);
+        bytes[] memory params = new bytes[](3);
+        params[0] = abi.encode(CCY_A, wrapper, true, amount);
+        params[1] = abi.encode(CCY_A, amount);
+        params[2] = abi.encode(wrapper, USER, amount);
+
+        vm.prank(USER);
+        router.execute(abi.encode(actions, params), block.timestamp);
+
+        assertEq(core.balanceOf(USER, uint256(CCY_A)), 0);
+        assertEq(rwaFiat.balanceOf(USER), amount);
+    }
+
+    function test_execute_partialSettlementRevertsAtCoreClose() public {
+        uint256 amount = 10;
+        _fundAndApproveUsdc(router, amount);
+        uint256[] memory actions = new uint256[](2);
+        actions[0] = Actions.EXPAND;
+        actions[1] = Actions.SETTLE_ALL;
+        bytes[] memory params = new bytes[](2);
+        params[0] = abi.encode(CCY_A, amount);
+        params[1] = abi.encode(_key(address(usdc)), amount);
+
+        vm.expectRevert(Errors.VFC__CurrencyNotSettled.selector);
+        vm.prank(USER);
+        router.execute(abi.encode(actions, params), block.timestamp);
+        assertEq(usdc.balanceOf(USER), amount);
+    }
+
+    function test_execute_reentrantTokenCannotOpenNestedPlan() public {
+        ReentrantRouterToken token = new ReentrantRouterToken();
+        RouterHarness tokenRouter = new RouterHarness(core, address(token));
+        token.setRouter(IViFiRouter(address(tokenRouter)));
+        token.mint(USER, 10);
+        vm.prank(USER);
+        token.approve(address(tokenRouter), 10);
+
+        vm.expectRevert(Errors.VFC__AlreadyUnlocked.selector);
+        vm.prank(USER);
+        _executeExpansion(tokenRouter, address(token), 10, 0);
+        assertEq(token.balanceOf(USER), 10);
+    }
+
+    function test_fuzz_quoteMatchesExecuteAndNeverMutates(uint128 rawAmount) public {
+        uint256 amount = bound(uint256(rawAmount), 1, 1e24);
+        IViFiRouter.QuoteExactSingleParams memory quoteParams = IViFiRouter.QuoteExactSingleParams({
+            ccy: CCY_A, wrapper: bytes32(0), zeroForOne: true, exactAmount: amount
+        });
+
+        // The quote executes the primitive path, then its result revert rolls back every write.
+        uint256 wFBefore = core.wFOf(CCY_A);
+        uint256 tokenBefore = usdc.balanceOf(address(core));
+        uint256 claimBefore = core.balanceOf(USER, uint256(CCY_A));
+        vm.prank(USER);
+        (uint256 quoted, uint256 gasEstimate) = router.quoteExactInputSingle(quoteParams);
+
+        assertEq(quoted, amount);
+        assertGt(gasEstimate, 0);
+        assertEq(core.wFOf(CCY_A), wFBefore);
+        assertEq(usdc.balanceOf(address(core)), tokenBefore);
+        assertEq(core.balanceOf(USER, uint256(CCY_A)), claimBefore);
+        assertEq(router.lastAmountIn(), 0);
+        assertEq(router.msgSender(), address(0));
+
+        _fundAndApproveUsdc(router, amount);
+        uint256[] memory actions = _actions3(Actions.EXPAND, Actions.SETTLE_ALL, Actions.TAKE_ALL);
+        bytes[] memory params = new bytes[](3);
+        params[0] = abi.encode(CCY_A, amount);
+        params[1] = abi.encode(_key(address(usdc)), amount);
+        params[2] = abi.encode(CCY_A, USER, amount);
+        vm.prank(USER);
+        router.execute(abi.encode(actions, params), block.timestamp);
+
+        assertEq(core.balanceOf(USER, uint256(CCY_A)), quoted);
+    }
+
+    function test_quoteExactInputSingle_routesEverySingleHopShape() public {
+        uint256 amount = 123e18;
+        bytes32 wrapper = _key(address(0x1234));
+
+        IViFiRouter.QuoteExactSingleParams memory quoteParams = IViFiRouter.QuoteExactSingleParams({
+            ccy: CCY_A, wrapper: bytes32(0), zeroForOne: true, exactAmount: amount
+        });
+        (uint256 amountOut,) = router.quoteExactInputSingle(quoteParams);
+        assertEq(amountOut, amount);
+
+        quoteParams.zeroForOne = false;
+        (amountOut,) = router.quoteExactInputSingle(quoteParams);
+        assertEq(amountOut, amount);
+
+        quoteParams.wrapper = wrapper;
+        quoteParams.zeroForOne = true;
+        (amountOut,) = router.quoteExactInputSingle(quoteParams);
+        assertEq(amountOut, amount);
+
+        quoteParams.zeroForOne = false;
+        (amountOut,) = router.quoteExactInputSingle(quoteParams);
+        assertEq(amountOut, amount);
+    }
+}

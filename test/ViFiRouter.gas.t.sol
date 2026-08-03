@@ -1,0 +1,37 @@
+// SPDX-License-Identifier: MIT
+pragma solidity 0.8.30;
+
+import {IViFiRouter} from "src/interfaces/IViFiRouter.sol";
+import {Actions} from "src/libraries/Actions.sol";
+import {RouterFixtures} from "test/utils/RouterFixtures.sol";
+
+/// @notice Gas and bytecode-size gates for the router's entrypoints.
+/// @dev Gas-only twin of `ViFiRouter.t.sol`, upstream `V4Router.gas.t.sol`
+/// style: no correctness assertions beyond the deployability bound.
+contract ViFiRouterGasTest is RouterFixtures {
+    function test_execute_gas() public {
+        uint256 amount = 1_000_000;
+        _fundAndApproveUsdc(router, amount);
+        uint256[] memory actions = _actions3(Actions.EXPAND, Actions.SETTLE_ALL, Actions.TAKE_ALL);
+        bytes[] memory params = new bytes[](3);
+        params[0] = abi.encode(CCY_A, amount);
+        params[1] = abi.encode(_key(address(usdc)), amount);
+        params[2] = abi.encode(CCY_A, USER, amount);
+        vm.prank(USER);
+        router.execute(abi.encode(actions, params), block.timestamp);
+        vm.snapshotGasLastCall("ViFiRouter.execute expansion");
+    }
+
+    function test_quoteExactInputSingle_gas() public {
+        IViFiRouter.QuoteExactSingleParams memory quoteParams = IViFiRouter.QuoteExactSingleParams({
+            ccy: CCY_A, wrapper: bytes32(0), zeroForOne: true, exactAmount: 1_000_000
+        });
+        router.quoteExactInputSingle(quoteParams);
+        vm.snapshotGasLastCall("ViFiRouter.quoteExactInputSingle expansion");
+    }
+
+    function test_routerBytecodeSize() public {
+        vm.snapshotValue("ViFiRouter bytecode size", address(productionRouter).code.length);
+        assertLe(address(productionRouter).code.length, 24_576);
+    }
+}
