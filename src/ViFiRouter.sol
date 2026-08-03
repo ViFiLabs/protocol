@@ -2,13 +2,13 @@
 pragma solidity 0.8.30;
 
 import {BalanceDelta} from "v4-core/src/types/BalanceDelta.sol";
+import {QuoterRevert} from "v4-periphery/src/libraries/QuoterRevert.sol";
 import {IViFiCore} from "src/interfaces/IViFiCore.sol";
 import {IViFiRouter} from "src/interfaces/IViFiRouter.sol";
 import {IMsgSender} from "src/interfaces/IMsgSender.sol";
 import {ViFiRouterStorage} from "src/ViFiRouterStorage.sol";
 import {BaseActionsRouter} from "src/base/BaseActionsRouter.sol";
 import {DeltaResolver} from "src/base/DeltaResolver.sol";
-import {BaseViFiQuoter} from "src/base/BaseViFiQuoter.sol";
 import {Actions} from "src/libraries/Actions.sol";
 import {Errors} from "src/utils/Errors.sol";
 
@@ -24,7 +24,10 @@ __      __ _  ______  _   _____              _
 /// @notice First-party ViFi action router and exact-input quoter.
 /// @dev Persistent configuration and transient caller state live in
 /// `ViFiRouterStorage`; the inherited bases share that one storage ancestor.
-contract ViFiRouter is IViFiRouter, BaseActionsRouter, DeltaResolver, BaseViFiQuoter {
+/// Quote simulation carries its result with v4-periphery's `QuoterRevert`.
+contract ViFiRouter is IViFiRouter, BaseActionsRouter, DeltaResolver {
+    using QuoterRevert for *;
+
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
     /*                 Initializer ( for ViFiRouter )             */
     /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
@@ -45,20 +48,12 @@ contract ViFiRouter is IViFiRouter, BaseActionsRouter, DeltaResolver, BaseViFiQu
         _setMsgSender(address(0));
     }
 
-    /// @dev Routes exact quote calldata by selector; all other callback data is
-    /// decoded as `abi.encode(uint256[] actions, bytes[] params)`.
-    function _unlockCallback(bytes calldata data)
-        internal
-        override(BaseActionsRouter, BaseViFiQuoter)
-        returns (bytes memory)
-    {
-        bytes4 selector;
-        if (data.length >= 4) {
-            assembly ("memory-safe") {
-                selector := calldataload(data.offset)
-            }
-        }
-        if (selector == this._quoteExactInputSingle.selector) return BaseViFiQuoter._unlockCallback(data);
+    /// @dev Quote handling is selected by the transient flag only
+    /// `quoteExactInputSingle` sets, so every `execute` payload decodes as
+    /// `abi.encode(uint256[] actions, bytes[] params)` and can never alias
+    /// into the quote path.
+    function _unlockCallback(bytes calldata data) internal override returns (bytes memory) {
+        if (_inQuoteMode()) return _quoteUnlockCallback(data);
         return BaseActionsRouter._unlockCallback(data);
     }
 
@@ -94,7 +89,7 @@ contract ViFiRouter is IViFiRouter, BaseActionsRouter, DeltaResolver, BaseViFiQu
         }
     }
 
-    // #30 supplies the external core wrapper over VARQ.expansion.
+    // #94 supplies the expansion settlement wrapper over VARQ.expansion.
     function _expand(bytes32, uint256) internal virtual returns (BalanceDelta) {
         revert Errors.VFR__NotImplemented();
     }
@@ -124,32 +119,34 @@ contract ViFiRouter is IViFiRouter, BaseActionsRouter, DeltaResolver, BaseViFiQu
     /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
 
     /// @inheritdoc IViFiRouter
-    /// @dev Records the caller, opens a core session with exact self-call
-    /// calldata, then catches the revert that rolls back and carries the quote.
+    /// @dev Records the caller, flags quote mode, and measures gas around the
+    /// whole simulated core session, upstream V4Quoter's boundary.
     function quoteExactInputSingle(QuoteExactSingleParams calldata params)
         external
         returns (uint256 amountOut, uint256 gasEstimate)
     {
         _setMsgSender(msg.sender);
+        _setQuoteMode(true);
+        (uint256 action, bytes memory actionParams, bytes32 outputKey) = _mapQuote(params);
 
-        // Exact calldata: 4-byte selector plus four static ABI words (132 bytes).
-        try i_core.unlock(abi.encodeCall(this._quoteExactInputSingle, (params))) returns (bytes memory) {
+        uint256 gasBefore = gasleft();
+        try i_core.unlock(abi.encode(action, actionParams, outputKey)) returns (bytes memory) {
             assert(false);
         } catch (bytes memory reason) {
+            gasEstimate = gasBefore - gasleft();
+            _setQuoteMode(false);
             _setMsgSender(address(0));
-            return _parseQuoteResult(reason);
+            amountOut = reason.parseQuoteAmount();
         }
     }
 
-    /// @dev Converts a typed quote into the same action code and frozen params
-    /// tuple used by execution. `_quoteAction` returns the result by revert.
-    /// @param params Currency, optional wrapper book, external/vFiat direction,
-    ///        and exact native-domain input amount.
-    function _quoteExactInputSingle(QuoteExactSingleParams calldata params) external selfOnly returns (bytes memory) {
-        uint256 action;
-        bytes memory actionParams;
-        bytes32 outputKey;
-
+    /// @dev Maps a typed quote onto the action code, frozen params tuple, and
+    /// output delta key that execution uses.
+    function _mapQuote(QuoteExactSingleParams calldata params)
+        internal
+        view
+        returns (uint256 action, bytes memory actionParams, bytes32 outputKey)
+    {
         if (params.wrapper == bytes32(0)) {
             action = params.zeroForOne ? Actions.EXPAND : Actions.CONTRACT;
             actionParams = abi.encode(params.ccy, params.exactAmount);
@@ -160,22 +157,14 @@ contract ViFiRouter is IViFiRouter, BaseActionsRouter, DeltaResolver, BaseViFiQu
             actionParams = abi.encode(params.ccy, params.wrapper, !params.zeroForOne, params.exactAmount);
             outputKey = params.zeroForOne ? params.ccy : _toKey(_toAddress(params.wrapper));
         }
-
-        return this._quoteAction(action, actionParams, outputKey);
     }
 
-    /// @dev Runs the execution dispatcher, reads the positive output delta,
-    /// and reverts it to guarantee rollback. The callback replaces zero gas.
-    /// @param action ViFi action code selected from the typed quote request.
-    /// @param actionParams Exact frozen params tuple for that action code.
-    /// @param outputKey Full-width transient delta key of the quoted output leg.
-    function _quoteAction(uint256 action, bytes calldata actionParams, bytes32 outputKey)
-        external
-        selfOnly
-        returns (bytes memory)
-    {
+    /// @dev Runs one action inside the open session, then reverts the positive
+    /// output delta as the quote carrier so every simulated write rolls back.
+    function _quoteUnlockCallback(bytes calldata data) internal returns (bytes memory) {
+        (uint256 action, bytes memory actionParams, bytes32 outputKey) = abi.decode(data, (uint256, bytes, bytes32));
         _handleAction(action, actionParams);
-        revert Errors.VFR__QuoteResult(_getFullCredit(outputKey), 0);
+        _getFullCredit(outputKey).revertQuote();
     }
 
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
