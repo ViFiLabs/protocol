@@ -29,6 +29,10 @@ contract CoreStorageHarness is ViFiCoreStorage {
         s.roles.guardian = address(uint160(C + 7));
     }
 
+    function seedCurrencyId(bytes32 ccy) external {
+        _coreStorage().currencyIds.push(ccy);
+    }
+
     function seedVfe(bytes32 ccy) external {
         DataTypes.VFE storage v = _coreStorage().vfes[ccy];
         v.sU = Dollars.wrap(C + 0);

@@ -55,10 +55,15 @@ contract ViFiCoreStorageTest is Test {
         uint256 r = _root();
         assertEq(_load(r + 0), C + 0, "aU");
         assertEq(_load(r + 1), C + 1, "tU");
-        assertEq(_load(r + 4), C + 4, "roles.owner");
-        assertEq(_load(r + 5), C + 5, "roles.curator");
-        assertEq(_load(r + 6), C + 6, "roles.allocator");
-        assertEq(_load(r + 7), C + 7, "roles.guardian");
+        assertEq(_load(r + 5), C + 4, "roles.owner");
+        assertEq(_load(r + 6), C + 5, "roles.curator");
+        assertEq(_load(r + 7), C + 6, "roles.allocator");
+        assertEq(_load(r + 8), C + 7, "roles.guardian");
+
+        h.seedCurrencyId(CCY);
+        assertEq(_load(r + 3), 1, "currencyIds.length");
+        uint256 firstCurrencyIdSlot = uint256(keccak256(abi.encode(r + 3)));
+        assertEq(_load(firstCurrencyIdSlot), uint256(CCY), "currencyIds[0]");
     }
 
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
@@ -127,7 +132,7 @@ contract ViFiCoreStorageTest is Test {
 
     function test_layout_aycOffsets() public {
         h.seedAyc(ADAPTER);
-        uint256 p = uint256(keccak256(abi.encode(ADAPTER, _root() + 3)));
+        uint256 p = uint256(keccak256(abi.encode(ADAPTER, _root() + 4)));
         assertEq(_load(p + 0), A + 0, "balance");
         assertEq(_load(p + 1), A + 1, "exposureCap");
         assertEq(_load(p + 2), A + 2, "haircut");
@@ -148,8 +153,9 @@ contract ViFiCoreStorageTest is Test {
         vm.snapshotValue("CoreStorage.aU offset", 0);
         vm.snapshotValue("CoreStorage.tU offset", 1);
         vm.snapshotValue("CoreStorage.vfes offset", 2);
-        vm.snapshotValue("CoreStorage.ayc offset", 3);
-        vm.snapshotValue("CoreStorage.roles offset", 4);
+        vm.snapshotValue("CoreStorage.currencyIds offset", 3);
+        vm.snapshotValue("CoreStorage.ayc offset", 4);
+        vm.snapshotValue("CoreStorage.roles offset", 5);
         vm.snapshotValue("VFE.sU offset", 0);
         vm.snapshotValue("VFE.sR offset", 1);
         vm.snapshotValue("VFE.sF offset", 2);
