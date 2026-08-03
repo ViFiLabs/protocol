@@ -57,9 +57,10 @@ abstract contract DeltaResolver is ViFiRouterStorage {
         IERC20(Currency.unwrap(token)).safeTransferFrom(payer, address(i_core), amount);
     }
 
-    /// @dev Replaces `OPEN_DELTA` with the current positive input-asset delta.
-    function _mapInputAmount(uint256 amount, bytes32 inputKey) internal view returns (uint256) {
-        return amount == ActionConstants.OPEN_DELTA ? _getFullCredit(inputKey) : amount;
+    /// @dev Upstream's take-direction `OPEN_DELTA` mapping; ViFi also applies
+    /// it to primitive input amounts.
+    function _mapTakeAmount(uint256 amount, bytes32 key) internal view returns (uint256) {
+        return amount == ActionConstants.OPEN_DELTA ? _getFullCredit(key) : amount;
     }
 
     /// @dev Returns the magnitude of a negative delta, or zero.
