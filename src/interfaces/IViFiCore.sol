@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 pragma solidity 0.8.30;
 
+import {BalanceDelta} from "v4-core/src/types/BalanceDelta.sol";
 import {Currency} from "v4-core/src/types/Currency.sol";
 import {IExtsload} from "v4-core/src/interfaces/IExtsload.sol";
 import {IExttload} from "v4-core/src/interfaces/IExttload.sol";
@@ -266,6 +267,28 @@ interface IViFiCore is IExtsload, IExttload {
      * @return result The callback's returned bytes.
      */
     function unlock(bytes calldata data) external returns (bytes memory result);
+
+    /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
+    /*                 Primitives ( spec 3.1 - 3.5 )             */
+    /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
+
+    /**
+     * @notice Mints vFiat against USDC: the expansion primitive (spec 3.1, CM 5.1).
+     * @dev Session-only and permissionless. The fee comes off the top, the remainder mints fiat
+     *      at the oracle rate and redemption tokens at the funding-scaled rate, and the minted R
+     *      swaps forward through the vpAMM for additional fiat; the fee splits alpha to `qU` and
+     *      beta to `bU`, neither forming a delta leg. This books deltas rather than moving value:
+     *      the caller owes USDC in its native 6d and is owed vFiat at 18d, and both legs must
+     *      clear through the settlement verbs before the session closes. Holdings (`wF` and its
+     *      `wTknF` mirror) book at take time, not here, so I2 and I9 hold only at lock close.
+     *      Slippage and recipient protections are the caller's: this reverts on neither a poor
+     *      rate nor a small output.
+     * @param ccy The registered currency id to expand.
+     * @param amountIn Gross USDC entering, in native 6d, before the fee skim.
+     * @return delta The caller's position: `amount0` the USDC leg, negative in native 6d;
+     *         `amount1` the vFiat leg, positive at 18d.
+     */
+    function expansion(bytes32 ccy, uint256 amountIn) external returns (BalanceDelta delta);
 
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
     /*              Settlement ( delta clearing, spec 2.1 )       */

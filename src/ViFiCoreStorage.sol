@@ -37,6 +37,11 @@ abstract contract ViFiCoreStorage {
     /// @dev Local alias for the shared root used by every slot consumer.
     bytes32 internal constant CORE_STORAGE_ROOT = CoreSlots.CORE_STORAGE_ROOT;
 
+    /// @dev The up-scale from USDC's native 6d into the 18d ledger (spec 6.6).
+    /// A constant, not a read: 6 decimals is what makes an asset admissible as
+    /// the boundary, so it is fixed at the singleton, per `MoneyLibrary`.
+    uint256 internal constant USDC_SCALE = 1e12;
+
     /// @dev The single door to ViFiCore's namespaced state. Inherited v4-core
     /// bases keep their own sequential slots; a 7201 root cannot collide with
     /// them (spec 6.5).

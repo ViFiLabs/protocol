@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 pragma solidity 0.8.30;
 
+import {BalanceDelta, toBalanceDelta} from "v4-core/src/types/BalanceDelta.sol";
 import {ERC6909Claims} from "v4-core/src/ERC6909Claims.sol";
 import {Extsload} from "v4-core/src/Extsload.sol";
 import {Exttload} from "v4-core/src/Exttload.sol";
@@ -12,7 +13,7 @@ import {SafeCast} from "v4-core/src/libraries/SafeCast.sol";
 import {IUnlockCallback} from "v4-core/src/interfaces/callback/IUnlockCallback.sol";
 import {IViFiCore} from "src/interfaces/IViFiCore.sol";
 import {Errors} from "src/utils/Errors.sol";
-import {Dollars, Fiat} from "src/utils/Money.sol";
+import {Dollars, Fiat, MoneyLibrary} from "src/utils/Money.sol";
 import {CurrencyDelta} from "src/libraries/CurrencyDelta.sol";
 import {TouchedCurrencies} from "src/libraries/TouchedCurrencies.sol";
 import {ViFiCoreStorage} from "src/ViFiCoreStorage.sol";
@@ -182,6 +183,41 @@ contract ViFiCore is ViFiCoreStorage, IViFiCore, ERC6909Claims, Extsload, Exttlo
         } else if (previous == 0) {
             NonzeroDeltaCount.increment();
         }
+    }
+
+    /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
+    /*                 Primitives ( spec 3.1 - 3.5 )             */
+    /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
+
+    /// @inheritdoc IViFiCore
+    /// @dev The wrapper around the CM 5.1 ledger row: the VARQ library owns the
+    /// math and mutates the VFE, this owns everything session-shaped around it -
+    /// the decimal boundary, the delta pair, the touched-set registration, and
+    /// the log. The pause and termination gates land with #39 and #55.
+    function expansion(bytes32 ccy, uint256 amountIn) external onlyWhenUnlocked returns (BalanceDelta) {
+        _requireVFiat(ccy);
+
+        // The ledger is 18d and the input is native: it up-scales here, at the
+        // primitive's write boundary, and never inside settle/take (spec 6.6).
+        Fiat outF = _coreStorage().expansion(ccy, MoneyLibrary.toDollars(amountIn, USDC_SCALE));
+        uint256 amountOut = Fiat.unwrap(outF);
+
+        // Deltas stay native, because settle reconciles against a real balance.
+        // The caller owes the USDC it has not paid yet and is owed the vFiat it
+        // has not taken yet; both clear before the session closes.
+        int128 usdcLeg = -SafeCast.toInt128(amountIn);
+        int128 fiatLeg = SafeCast.toInt128(amountOut);
+        _accountDelta(_tokenKey(Currency.wrap(i_usdc)), usdcLeg, msg.sender);
+        _accountDelta(ccy, fiatLeg, msg.sender);
+
+        _touch(ccy);
+
+        // Fires at the primitive, not at settlement (spec 4): the state
+        // transition books here, and the settlement legs surface through the
+        // 6909 stream and the token's own logs.
+        emit Expansion(ccy, msg.sender, amountIn, amountOut);
+
+        return toBalanceDelta(usdcLeg, fiatLeg);
     }
 
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/

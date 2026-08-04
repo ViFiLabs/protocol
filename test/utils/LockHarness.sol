@@ -4,6 +4,7 @@ pragma solidity 0.8.30;
 import {ViFiCore} from "src/ViFiCore.sol";
 import {Lock} from "v4-core/src/libraries/Lock.sol";
 import {Currency} from "v4-core/src/types/Currency.sol";
+import {BalanceDelta} from "v4-core/src/types/BalanceDelta.sol";
 import {NonzeroDeltaCount} from "v4-core/src/libraries/NonzeroDeltaCount.sol";
 import {CurrencyDelta} from "src/libraries/CurrencyDelta.sol";
 import {TouchedCurrencies} from "src/libraries/TouchedCurrencies.sol";
@@ -57,10 +58,48 @@ contract LockHarness is ViFiCore {
         vfe.eU = Dollars.wrap(sR);
     }
 
+    /// @dev Seeds a VFE the expansion primitive can run against inside a real
+    /// session: the oracle print, the fee split, the pool, and supplies that
+    /// satisfy I1-I5 on entry. All fiat starts in the pool, so `wF` opens at
+    /// zero and stays paired with the empty 6909 leaf (I9) until a take books
+    /// both. `xR` mirrors `sR` for I3, and `cU` is the buffer above par.
+    function seedExpansionVfe(
+        bytes32 ccy,
+        uint256 sR,
+        uint256 yF,
+        uint256 oR,
+        uint256 cU,
+        uint256 gammaBps,
+        uint256 alphaBps
+    ) external {
+        DataTypes.VFE storage vfe = _coreStorage().vfes[ccy];
+        vfe.sR = sR;
+        vfe.xR = sR;
+        vfe.sU = Dollars.wrap(sR + cU);
+        vfe.eU = Dollars.wrap(sR + cU);
+        vfe.sF = Fiat.wrap(yF);
+        vfe.yF = Fiat.wrap(yF);
+        vfe.oR = oR;
+        vfe.config.gamma = gammaBps;
+        vfe.config.alphaShare = alphaBps;
+    }
+
     /// @dev Holdings reads for the clearing suite: wF is the aggregate the
     /// vFiat verbs book, wTknF the leaf the 6909 overrides mirror (I9 pair).
     function wFOf(bytes32 ccy) external view returns (uint256) {
         return Fiat.unwrap(_coreStorage().vfes[ccy].wF);
+    }
+
+    function euOf(bytes32 ccy) external view returns (uint256) {
+        return Dollars.unwrap(_coreStorage().vfes[ccy].eU);
+    }
+
+    function quOf(bytes32 ccy) external view returns (uint256) {
+        return Dollars.unwrap(_coreStorage().vfes[ccy].qU);
+    }
+
+    function buOf(bytes32 ccy) external view returns (uint256) {
+        return Dollars.unwrap(_coreStorage().vfes[ccy].bU);
     }
 
     function wTknFOf(bytes32 ccy) external view returns (uint256) {
@@ -81,6 +120,15 @@ contract LockHarness is ViFiCore {
 
     function isUnlocked() external view returns (bool) {
         return Lock.isUnlocked();
+    }
+
+    /// @dev Expands inside a session and closes without clearing either leg:
+    /// the close-assert is the only thing standing between a booked delta and
+    /// a half-settled session.
+    function expandOnly(bytes32 ccy, uint256 amountIn) external {
+        _unlock();
+        this.expansion(ccy, amountIn);
+        _lock();
     }
 
     function touchedCount() external view returns (uint256) {
@@ -229,12 +277,16 @@ contract ClearingRouter {
     uint8 internal constant MINT_CLAIM = 4;
     uint8 internal constant BURN_CLAIM = 5;
     uint8 internal constant MIXED = 6;
+    uint8 internal constant EXPANSION = 7;
 
     /// @dev Recorded in storage so assertions outlive the session.
     uint256 public recordedPaid;
     /// @dev Touched-set size sampled after a vFiat verb, before the close
     /// clears it: the per-write touch is only observable mid-session.
     uint256 public recordedTouched;
+    /// @dev The primitive's returned position, kept for post-session asserts.
+    int128 public recordedAmount0;
+    int128 public recordedAmount1;
 
     constructor(LockHarness core) {
         i_core = core;
@@ -276,6 +328,12 @@ contract ClearingRouter {
         i_core.unlock(abi.encode(MIXED, abi.encode(token, tokenAmt, ccy, fiatAmt, to)));
     }
 
+    /// @dev The real expansion plan: the primitive books both legs, then each
+    /// clears with its own verb. This is what the router's EXPAND action drives.
+    function expansionPlan(MockToken usdc, bytes32 ccy, uint256 amountIn, address to) external {
+        i_core.unlock(abi.encode(EXPANSION, abi.encode(usdc, ccy, amountIn, to)));
+    }
+
     function unlockCallback(bytes calldata data) external returns (bytes memory) {
         (uint8 kind, bytes memory p) = abi.decode(data, (uint8, bytes));
         if (kind == SETTLE_IN) {
@@ -312,6 +370,18 @@ contract ClearingRouter {
             token.transfer(address(i_core), tokenAmt);
             recordedPaid = i_core.settle();
             i_core.mint(ccy, to, fiatAmt);
+        } else if (kind == EXPANSION) {
+            (MockToken token, bytes32 ccy, uint256 amountIn, address to) =
+                abi.decode(p, (MockToken, bytes32, uint256, address));
+            BalanceDelta delta = i_core.expansion(ccy, amountIn);
+            recordedAmount0 = delta.amount0();
+            recordedAmount1 = delta.amount1();
+            recordedTouched = i_core.touchedCount();
+
+            i_core.sync(Currency.wrap(address(token)));
+            token.transfer(address(i_core), amountIn);
+            recordedPaid = i_core.settle();
+            i_core.mint(ccy, to, uint256(uint128(delta.amount1())));
         }
         return "";
     }
