@@ -33,3 +33,4 @@ snapshots/*.t.sol*
 .DS_Store
 .vscode/
 .idea/
+.claude/settings.json

@@ -113,7 +113,7 @@ library Valuations {
             revert Errors.VFC__I4HeadroomNegative(ccy, Dollars.unwrap(vfe.sU), sR);
         }
 
-        _checkCoverage(vfe, ccy, sR);
+        _checkRedemptionCoverage(vfe, ccy, sR);
 
         // I9 is intentionally degenerate until #36 appends and writes a
         // per-VFE wrapper registry. No unenumerable book is treated as zero.
@@ -127,7 +127,7 @@ library Valuations {
     /// I2/I3 checks reduce I5 to a raw emptiness proof: S_F == 0 proves all
     /// three fiat legs are zero, while I3 proves both R legs are zero. A live
     /// S_R requires nonzero X_R and a WAD-representable denominator.
-    function _checkCoverage(DataTypes.VFE storage vfe, bytes32 ccy, uint256 sR) private view {
+    function _checkRedemptionCoverage(DataTypes.VFE storage vfe, bytes32 ccy, uint256 sR) private view {
         if (sR == 0) {
             // I2 has already proved sF is the sum of the three fiat legs, and
             // I3 proved both R legs are zero. With no denominator, sF is the
@@ -146,26 +146,44 @@ library Valuations {
         if (d == 0) revert Errors.VFC__I5CoverageDrift(ccy, 0, sR, 0);
 
         uint256 marked = _markedReserves(vfe, d, rho) + Math.mulDiv(Fiat.unwrap(vfe.wF), WAD, d);
-        uint256 tolerance = _coverageTolerance(Fiat.unwrap(vfe.sF), sR, d);
+        uint256 tolerance = _coverageTolerance(sR, d);
         uint256 drift = marked > sR ? marked - sR : sR - marked;
         if (drift > tolerance) revert Errors.VFC__I5CoverageDrift(ccy, marked, sR, tolerance);
     }
 
-    /// @dev Bounds I5's integer drift by
-    /// ceil(2 * S_F * WAD / D^2) + ceil(S_R / D) + 6.
-    /// Nested ceilings avoid squaring D; the 1 / D^2 term widens the band as
-    /// the valuation denominator becomes more sensitive.
-    function _coverageTolerance(uint256 sF, uint256 sR, uint256 d) private pure returns (uint256) {
-        uint256 denominatorDust = Math.mulDiv(sF, 2 * WAD, d, Math.Rounding.Ceil);
-        denominatorDust = Math.ceilDiv(denominatorDust, d);
-        uint256 rhoDust = Math.ceilDiv(sR, d);
-        return denominatorDust + rhoDust + 6;
+    /// @dev Bounds I5's integer drift by ceil(S_R / D) + 6.
+    ///
+    /// The band is small because I2 and I3 have already passed when this runs,
+    /// and together they collapse the marked sum to an identity. Substituting
+    /// S_F = W_F + Y_F + Z_F and S_R = X_R + Z_R gives
+    /// `marked = (S_R * rho + S_F * WAD) / D`, and since `P_R = S_F * WAD / S_R`
+    /// and `D = P_R + rho`, that is `S_R * (P_R + rho) / (P_R + rho) = S_R`
+    /// exactly in reals. D therefore cancels: its quantization error cannot
+    /// move the result, because D divides a numerator D helped build.
+    ///
+    /// What survives is only what does not cancel: `ceil(S_R / D)` for the
+    /// floored P_R and rho reaching the marks, and 6 for the individual
+    /// mulDiv floors in the sum.
+    ///
+    /// An earlier form added `ceil(2 * S_F * WAD / D^2)` for D's sensitivity.
+    /// That term is the one the cancellation above removes, and it is not
+    /// harmless slack: it scales as D^-2 against this band's D^-1, so at a
+    /// small P_R + rho it exceeds the real band by orders of magnitude and
+    /// would admit a genuine coverage break.
+    function _coverageTolerance(uint256 sR, uint256 d) private pure returns (uint256) {
+        return Math.ceilDiv(sR, d) + 6;
     }
 
     /// @dev Once-per-close global checkpoint, including empty touched sets.
     /// I7 remains blocked until #42 supplies the adapter registry,
     /// valuation interface, and settlement-asset binding. The seam is called
     /// unconditionally now so float-only mutations cannot bypass it later.
+    ///
+    /// For #81, the relationship this seam will assert: the V_F and V_R marks
+    /// sit inside M_U, reached as NAV_LP -> the Vault claim -> M_U
+    /// (CM Prop. 8/9). M_U is the protocol's total claimable USD, so it is a
+    /// global sum over currencies and cannot be asserted per touched currency
+    /// the way I1-I5 are - which is why it belongs here rather than in `check`.
     function checkGlobal(DataTypes.CoreStorage storage) internal view {}
 
     /// @dev Operation-scoped I6 seam. #45/#51 will call this after their

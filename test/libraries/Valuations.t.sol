@@ -541,4 +541,46 @@ contract ValuationsTest is Test {
         core.checkpoint(CCY);
         vm.snapshotGasLastCall("checkpoint (direct door, one currency)");
     }
+
+    /// @dev I5's band cannot fire while I2 and I3 hold, and this pins that.
+    ///
+    /// Substituting I2 (`S_F = W_F + Y_F + Z_F`) and I3 (`S_R = X_R + Z_R`)
+    /// collapses the marked sum to `(S_R * rho + S_F * WAD) / D`. Writing
+    /// `S_F * WAD = P_R * S_R + r` with `r < S_R` (the floored `P_R`), and
+    /// using `D = P_R + rho`, that is `(S_R * D + r) / D = S_R + r/D`. So the
+    /// real drift is under `S_R / D`, minus at most the five mulDiv floors -
+    /// which is exactly the band. D cancels: it divides a numerator it helped
+    /// build, so its own quantization cannot move the result.
+    ///
+    /// The consequence is that no I2/I3-consistent state can exceed the
+    /// tolerance, so a negative test for the band is not constructible through
+    /// `check`. This asserts the reachable half instead: over any consistent
+    /// state with a live denominator, the checkpoint passes. That is what makes
+    /// the tightened band safe, since tightening risks false positives and this
+    /// is the property a false positive would break.
+    function test_fuzz_i5BandNeverFiresWhileI2AndI3Hold(uint256 xR, uint256 zR, uint256 yF, uint256 zF, uint256 wF)
+        public
+    {
+        // A live denominator: both P_R and rho must survive their WAD floors.
+        xR = bound(xR, 1e12, 1e30);
+        zR = bound(zR, 0, 1e30);
+        yF = bound(yF, 1e12, 1e30);
+        zF = bound(zF, 0, 1e30);
+        wF = bound(wF, 0, 1e30);
+
+        NavHarness.VfeNavState memory st;
+        st.xR = xR;
+        st.zR = zR;
+        st.sR = xR + zR; // I3
+        st.yF = yF;
+        st.zF = zF;
+        st.wF = wF;
+        st.wTknF = wF; // I9
+        st.sF = yF + zF + wF; // I2
+        st.sU = st.sR; // I4
+        st.eU = st.sU; // I1
+        core.seedVfeNav(CCY, st);
+
+        core.checkpoint(CCY);
+    }
 }
