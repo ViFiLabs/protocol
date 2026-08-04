@@ -24,11 +24,6 @@ contract ViFiRouterTest is RouterFixtures {
         _executeOne(productionRouter, 99, "");
     }
 
-    function test_execute_contractionRevertsUntilPrimitiveLands() public {
-        vm.expectRevert(Errors.VFR__NotImplemented.selector);
-        _executeOne(productionRouter, Actions.CONTRACT, abi.encode(CCY_A, uint256(1)));
-    }
-
     function test_execute_swapRevertsUntilPrimitiveLands() public {
         vm.expectRevert(Errors.VFR__NotImplemented.selector);
         _executeOne(productionRouter, Actions.SWAP, abi.encode(CCY_A, bytes32(uint256(1)), true, uint256(1)));

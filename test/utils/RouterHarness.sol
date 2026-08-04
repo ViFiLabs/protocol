@@ -11,17 +11,12 @@ import {LockHarness} from "test/utils/LockHarness.sol";
 /// @dev A delta-injection seam for the arms that have no core primitive yet,
 /// not a math model: it supplies the delta and checkpoint effects their future
 /// wrappers will, so settlement, composition, and quote rollback can run now.
-/// Expansion no longer needs it (#94 landed the wrapper) and this arm only
-/// records the input before deferring to the core. Contraction and swap retire
-/// the same way with #35 and #41, at which point this harness is deleted;
+/// Expansion and contraction no longer need it (#94 and #35 landed the
+/// wrappers) and those arms only record the input before deferring to the core.
+/// Swap retires the same way with #41, at which point this harness is deleted;
 /// `DecodeRouterHarness` stays, since dispatch recording models nothing.
 contract RouterHarness is ViFiRouter {
     LockHarness internal immutable i_harness;
-
-    /// @dev USDC's native scale. The placeholder arms below book the external
-    /// leg natively, as the real primitives do, so a plan can chain one into
-    /// the next without a unit mismatch.
-    uint256 internal constant USDC_SCALE = 1e12;
 
     uint256 public lastAmountIn;
 
@@ -36,13 +31,11 @@ contract RouterHarness is ViFiRouter {
         return super._expand(ccy, amount);
     }
 
+    /// @dev Contraction is real (#35): the arm only records what the plan asked
+    /// for and defers to the core primitive for the row and the deltas.
     function _contract(bytes32 ccy, uint256 amount) internal override returns (BalanceDelta) {
         lastAmountIn = amount;
-        uint256 nativeOut = amount / USDC_SCALE;
-        i_harness.seedClearingCheckpoint(ccy, 0, 0, 0);
-        i_harness.accountDelta(ccy, -_toInt128(amount), address(this));
-        i_harness.accountDelta(_externalKey(i_usdc), _toInt128(nativeOut), address(this));
-        return toBalanceDelta(_toInt128(nativeOut), -_toInt128(amount));
+        return super._contract(ccy, amount);
     }
 
     function _swap(bytes32 ccy, bytes32 wrapper, bool synToRwa, uint256 amount)
@@ -63,10 +56,6 @@ contract RouterHarness is ViFiRouter {
         i_harness.accountDelta(externalKey, -_toInt128(amount), address(this));
         i_harness.accountDelta(ccy, _toInt128(amount), address(this));
         return toBalanceDelta(-_toInt128(amount), _toInt128(amount));
-    }
-
-    function _externalKey(address token) private pure returns (bytes32) {
-        return bytes32(uint256(uint160(token)));
     }
 
     function _toInt128(uint256 amount) private pure returns (int128) {

@@ -220,6 +220,44 @@ contract ViFiCore is ViFiCoreStorage, IViFiCore, ERC6909Claims, Extsload, Exttlo
         return toBalanceDelta(usdcLeg, fiatLeg);
     }
 
+    /// @inheritdoc IViFiCore
+    /// @dev The wrapper around the CM 5.2 exit row: the VARQ library owns the
+    /// maths and mutates the VFE, this owns everything session-shaped around
+    /// it - the decimal boundary, the delta pair, the touched-set
+    /// registration, and the log. The pause and termination gates land with
+    /// #39 and #55.
+    function contraction(bytes32 ccy, uint256 amountIn) external onlyWhenUnlocked returns (BalanceDelta) {
+        _requireVFiat(ccy);
+
+        Dollars outU = _coreStorage().contraction(ccy, Fiat.wrap(amountIn));
+
+        // The ledger is 18d and the payout is native: it floors here, at the
+        // primitive's write boundary, and never inside take (spec 6.6). The
+        // sub-scale residue would otherwise leave escrow with no claimant, so
+        // it returns to the hub bucket, which keeps I1 whole (G-29).
+        (uint256 nativeOut, Dollars residue) = MoneyLibrary.toNative(outU, USDC_SCALE);
+        if (Dollars.unwrap(residue) != 0) {
+            DataTypes.VFE storage vfe = _coreStorage().vfes[ccy];
+            vfe.eU = vfe.eU + residue;
+            vfe.hU = vfe.hU + residue;
+        }
+
+        // Deltas stay native, because take reconciles against a real balance.
+        // The mirror of expansion: the caller owes the vFiat it has not burned
+        // yet and is owed the USDC it has not taken yet.
+        int128 fiatLeg = -SafeCast.toInt128(amountIn);
+        int128 usdcLeg = SafeCast.toInt128(nativeOut);
+        _accountDelta(ccy, fiatLeg, msg.sender);
+        _accountDelta(_tokenKey(Currency.wrap(i_usdc)), usdcLeg, msg.sender);
+
+        _touch(ccy);
+
+        // Fires at the primitive, not at settlement (spec 4).
+        emit Contraction(ccy, msg.sender, amountIn, nativeOut);
+
+        return toBalanceDelta(usdcLeg, fiatLeg);
+    }
+
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
     /*             Settlement ( delta clearing, spec 2.1 )        */
     /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/

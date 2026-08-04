@@ -79,7 +79,7 @@ contract DeltaResolverTest is RouterFixtures {
         bytes32 addressShapedCcy = _key(address(0x1234));
         // Registration, not key shape, distinguishes vFiat from external tokens.
         core.seedCurrency(addressShapedCcy, address(0x5678));
-        core.seedExpansionVfe(addressShapedCcy, SEED_SR, SEED_YF, SEED_OR, SEED_CU, 0, 0);
+        core.seedVfe(addressShapedCcy, SEED_SR, SEED_YF, SEED_YF, SEED_OR, SEED_CU, 0, 0);
         _fundAndApproveUsdc(router, amount);
 
         uint256[] memory actions = _actions3(Actions.EXPAND, Actions.SETTLE_ALL, Actions.TAKE_ALL);
@@ -123,10 +123,10 @@ contract DeltaResolverTest is RouterFixtures {
     function test_takeAll_bubblesRevertingTakeTransfer() public {
         RevertingToken token = new RevertingToken();
         (LockHarness pairCore, RouterHarness tokenRouter) = _deployPairFor(address(token));
-        // Large enough that the contraction's native credit is non-zero.
-        uint256 amount = 10e12;
-        pairCore.seedClaim(CCY_A, USER, amount);
-        token.mint(address(pairCore), amount / 1e12);
+        // Large enough that the exit's native credit is non-zero.
+        uint256 amount = 2e18;
+        pairCore.seedHolder(CCY_A, USER, amount);
+        token.mint(address(pairCore), 1_000e6);
         vm.prank(USER);
         pairCore.approve(address(tokenRouter), uint256(CCY_A), amount);
 
@@ -141,7 +141,7 @@ contract DeltaResolverTest is RouterFixtures {
             )
         );
         vm.prank(USER);
-        _executeContraction(tokenRouter, address(token), amount);
+        _executeContraction(tokenRouter, address(token), amount, 0);
 
         assertEq(pairCore.balanceOf(USER, uint256(CCY_A)), amount, "the claim survived the revert");
         assertEq(token.balanceOf(USER), 0);

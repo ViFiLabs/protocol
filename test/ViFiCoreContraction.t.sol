@@ -205,4 +205,23 @@ contract ViFiCoreContractionTest is Test {
         vm.expectRevert(Errors.VARQ__NoRedemption.selector);
         core.contract_(CCY, 1e18);
     }
+
+    /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
+    /*                            gas                             */
+    /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
+
+    /// @dev The whole-supply exit: the pool leg drains to nothing, so the
+    /// exercise leg carries the row and the residual sweep runs.
+    function test_contraction_gas() public {
+        _seed(20, 6000);
+        core.contract_(CCY, WF);
+        vm.snapshotGasLastCall("contraction (whole circulating supply)");
+    }
+
+    /// @dev The common case: a partial exit the pool absorbs on its own.
+    function test_contraction_partial_gas() public {
+        _seed(20, 6000);
+        core.contract_(CCY, WF / 10);
+        vm.snapshotGasLastCall("contraction (partial, pool absorbs)");
+    }
 }

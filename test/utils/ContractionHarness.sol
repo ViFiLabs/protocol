@@ -9,12 +9,12 @@ import {VARQ} from "src/libraries/VARQ.sol";
 /// @notice Test-only door to the contraction primitive and the VFE rows it
 /// writes. Seeding stands in for genesis (#36), which is the only production
 /// writer of a VFE's opening state; the ledger call is the library member
-/// itself, so the suite measures CM 5.2 rather than the settlement wrapper
-/// that lands with the second half of #35.
+/// itself, so the suite measures CM 5.2 rather than the settlement wrapper.
 contract ContractionHarness is ViFiCore {
     using VARQ for DataTypes.CoreStorage;
 
-    constructor() ViFiCore(address(1)) {}
+    // USDC is a non-zero placeholder: this harness never books an external leg.
+    constructor() ViFiCore(address(1), address(2)) {}
 
     /// @dev The reference VFE: supplies, pool reserves, the holdings leg, and
     /// the fee split. The escrow opens at `sU + qU + bU` so I1 reads as a pure
