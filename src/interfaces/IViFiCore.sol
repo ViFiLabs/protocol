@@ -13,6 +13,13 @@ import {Dollars} from "src/utils/Money.sol";
 /// published ERC-7201 layout. Slot addresses and batch sizes are
 /// caller-controlled; reads cannot mutate state, while an excessive batch can
 /// exhaust the caller's gas.
+/// @dev `IExttload` is deliberately NOT inherited here yet, and its absence is
+/// scoping rather than an oversight: the same rationale applies to transient
+/// reads, so it lands with the first consumer that needs it through the
+/// interface rather than by casting to the concrete type. `LockHarness` casts
+/// today and the #31 router does the same; #38's lens is the ticket that adds
+/// it and retires both casts. Until then, a transient reader must reach
+/// `ViFiCore` directly.
 interface IViFiCore is IExtsload {
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
     /*                     Event Definitions                      */
