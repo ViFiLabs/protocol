@@ -70,6 +70,18 @@ contract NavHarness is ViFiCore {
         return Dollars.unwrap(Valuations.navLP(_coreStorage().vfes[ccy]));
     }
 
+    function checkGlobal() external view {
+        Valuations.checkGlobal(_coreStorage());
+    }
+
+    function checkRemovalBound(bytes32 ccy) external view {
+        Valuations.checkRemovalBound(_coreStorage(), ccy);
+    }
+
+    function checkStableRow(bytes32 ccy) external view {
+        Valuations.checkStableRow(_coreStorage(), ccy);
+    }
+
     /// @dev Direct-door invariant seam: raw state is seeded only to test the
     /// checkpoint whose job is detecting impossible post-operation states.
     function checkpoint(bytes32 ccy) external selfLock {
