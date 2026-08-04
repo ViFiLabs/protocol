@@ -69,7 +69,7 @@ contract CoreSlotsTest is Test {
         h.seedVfe(CCY);
 
         bytes32 slot = CoreSlots.fiatProxySlot(CCY);
-        assertEq(uint256(slot) - uint256(CoreSlots.vfeBase(CCY)), 22, "VFE fiatProxy offset");
+        assertEq(uint256(slot) - uint256(CoreSlots.vfeBase(CCY)), 23, "VFE fiatProxy offset");
 
         bytes32 beforeSlot = bytes32(uint256(slot) - 1);
         bytes32 afterSlot = bytes32(uint256(slot) + 1);
@@ -82,7 +82,7 @@ contract CoreSlotsTest is Test {
         assertEq(_read(beforeSlot), beforeValue, "packed gate timestamps unchanged");
         assertEq(_read(afterSlot), afterValue, "gamma unchanged");
         assertEq(uint256(beforeValue), 0xAA | (uint256(0xBB) << 64), "distinct prior sentinel");
-        assertEq(uint256(afterValue), C + 23, "distinct next sentinel");
+        assertEq(uint256(afterValue), C + 24, "distinct next sentinel");
     }
 
     function test_fiatProxySlot_hostileKeysDoNotAlias() public {

@@ -92,15 +92,16 @@ contract ViFiCoreStorageTest is Test {
         // v + 16 is the books mapping marker slot (always zero)
         assertEq(_load(v + 17), uint160(C + 17), "config.issuer");
         assertEq(_load(v + 18), C + 18, "config.iR");
-        assertEq(_load(v + 19), C + 19, "config.gateConfig.b");
-        assertEq(_load(v + 20), C + 20, "config.gateConfig.m");
-        assertEq(_load(v + 21), 0xAA | (uint256(0xBB) << 64), "config.gateConfig tauO|tauStale packed");
-        assertEq(_load(v + 22), uint160(C + 22), "config.fiatProxy");
-        assertEq(_load(v + 23), C + 23, "config.gamma");
-        assertEq(_load(v + 24), C + 24, "config.alphaShare");
-        assertEq(_load(v + 25), 1, "status (Terminated ordinal)");
-        assertEq(_load(v + 26), C + 26, "lockedRate");
-        assertEq(_load(v + 27), 0xE2, "thetaBreachedAt");
+        assertEq(_load(v + 19), uint160(C + 19), "config.oracleGate");
+        assertEq(_load(v + 20), C + 20, "config.gateConfig.b");
+        assertEq(_load(v + 21), C + 21, "config.gateConfig.m");
+        assertEq(_load(v + 22), 0xAA | (uint256(0xBB) << 64), "config.gateConfig tauO|tauStale packed");
+        assertEq(_load(v + 23), uint160(C + 23), "config.fiatProxy");
+        assertEq(_load(v + 24), C + 24, "config.gamma");
+        assertEq(_load(v + 25), C + 25, "config.alphaShare");
+        assertEq(_load(v + 26), 1, "status (Terminated ordinal)");
+        assertEq(_load(v + 27), C + 27, "lockedRate");
+        assertEq(_load(v + 28), 0xE2, "thetaBreachedAt");
     }
 
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
@@ -174,9 +175,14 @@ contract ViFiCoreStorageTest is Test {
         vm.snapshotValue("VFE.oRTimestamp offset", 15);
         vm.snapshotValue("VFE.books offset", 16);
         vm.snapshotValue("VFE.config offset", 17);
-        vm.snapshotValue("VFE.status offset", 25);
-        vm.snapshotValue("VFE.lockedRate offset", 26);
-        vm.snapshotValue("VFE.thetaBreachedAt offset", 27);
+        vm.snapshotValue("RegistrationConfig.issuer offset", 0);
+        vm.snapshotValue("RegistrationConfig.iR offset", 1);
+        vm.snapshotValue("RegistrationConfig.oracleGate offset", 2);
+        vm.snapshotValue("RegistrationConfig.gateConfig offset", 3);
+        vm.snapshotValue("RegistrationConfig.fiatProxy offset", 6);
+        vm.snapshotValue("VFE.status offset", 26);
+        vm.snapshotValue("VFE.lockedRate offset", 27);
+        vm.snapshotValue("VFE.thetaBreachedAt offset", 28);
         vm.snapshotValue("WrapperBook.xSynF offset", 0);
         vm.snapshotValue("WrapperBook.yRwaF offset", 1);
         vm.snapshotValue("WrapperBook.guarantor offset", 2);

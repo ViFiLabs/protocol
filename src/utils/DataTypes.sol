@@ -123,6 +123,8 @@ library DataTypes {
         /// @notice Publication-age bound tau_o.
         uint64 tauO;
         /// @notice Staleness threshold tau_stale; past it lambda degrades to 1.
+        /// @dev Exception: Core owns this threshold even though the other
+        ///      values seed the OracleGate at registration.
         uint64 tauStale;
     }
 
@@ -133,6 +135,9 @@ library DataTypes {
         address issuer;
         /// @notice Issuer premium rate I_R; the genesis pool opens at rho = I_R. // 1e18-scaled
         uint256 iR;
+        /// @notice Registration-fixed OracleGate that accepts this currency's
+        /// oracle prints before Core stores them.
+        address oracleGate;
         /// @notice Initial guard values handed to the currency's OracleGate.
         OracleGateConfig gateConfig;
         /// @notice The currency's ERC20Proxy address (CREATE2 on currencyId).

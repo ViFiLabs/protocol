@@ -410,6 +410,18 @@ interface IViFiCore is IExtsload, IExttload {
     function nav() external view returns (Dollars);
 
     /**
+     * @notice Polls a currency's OracleGate and stores a newly accepted rate.
+     * @dev Permissionless keeper primitive (spec 3.7.1). A gate rejection,
+     *      revert, or off-ABI reply holds the last rate: it writes no Core
+     *      storage and emits no event. The rate is gate- and source-controlled
+     *      and must not be used as a settlement quote before acceptance. A
+     *      fresh accepted print updates O_R in 1e18 scale and its Unix
+     *      acceptance timestamp, which clears staleness degradation.
+     * @param ccy The registered versioned currency id whose gate is polled.
+     */
+    function poke(bytes32 ccy) external;
+
+    /**
      * @notice The address permitted to administer the protocol.
      * @dev Fixed at construction and immutable thereafter: there is no rotation path, so handing
      *      governance to a new address requires a redeploy. Validated non-zero at construction, so

@@ -12,6 +12,7 @@ import {CurrencyReserves} from "v4-core/src/libraries/CurrencyReserves.sol";
 import {SafeCast} from "v4-core/src/libraries/SafeCast.sol";
 import {IUnlockCallback} from "v4-core/src/interfaces/callback/IUnlockCallback.sol";
 import {IViFiCore} from "src/interfaces/IViFiCore.sol";
+import {IOracleGate} from "src/interfaces/IOracleGate.sol";
 import {Errors} from "src/utils/Errors.sol";
 import {Dollars, Fiat, MoneyLibrary} from "src/utils/Money.sol";
 import {CurrencyDelta} from "src/libraries/CurrencyDelta.sol";
@@ -133,6 +134,41 @@ contract ViFiCore is ViFiCoreStorage, IViFiCore, ERC6909Claims, Extsload, Exttlo
         _unlock();
         result = IUnlockCallback(msg.sender).unlockCallback(data);
         _lock();
+    }
+
+    /// @inheritdoc IViFiCore
+    /// @dev Keeper entry through the direct door. Its P3 row is all-zero, so
+    /// it does not touch the currency: the standing identities do not read the
+    /// two repricing fields. Gate read failures hold last rather than reverting.
+    function poke(bytes32 ccy) external selfLock {
+        _requireVFiat(ccy);
+
+        DataTypes.VFE storage vfe = _coreStorage().vfes[ccy];
+        address oracleGate = vfe.config.oracleGate;
+        bytes4 selector = IOracleGate.poke.selector;
+        bool success;
+        uint256 acceptedWord;
+        uint256 newRate;
+        assembly ("memory-safe") {
+            let ptr := mload(0x40)
+            mstore(ptr, selector)
+            success := call(gas(), oracleGate, 0, ptr, 4, 0, 0)
+            if and(success, eq(returndatasize(), 96)) {
+                returndatacopy(ptr, 0, 64)
+                acceptedWord := mload(ptr)
+                newRate := mload(add(ptr, 0x20))
+            }
+            if iszero(eq(returndatasize(), 96)) { success := 0 }
+        }
+
+        // Read only the consumed words. A gate reason is observability data and
+        // intentionally has no Core-side range validation.
+        if (!success) return;
+        if (acceptedWord != 1) return;
+
+        vfe.oR = newRate;
+        vfe.oRTimestamp = uint64(block.timestamp);
+        emit Poked(ccy, newRate);
     }
 
     function _checkUnlocked() internal view {

@@ -54,15 +54,16 @@ contract CoreStorageHarness is ViFiCore {
         v.oRTimestamp = 0xE1;
         v.config.issuer = address(uint160(C + 17));
         v.config.iR = C + 18;
-        v.config.gateConfig.b = C + 19;
-        v.config.gateConfig.m = C + 20;
+        v.config.oracleGate = address(uint160(C + 19));
+        v.config.gateConfig.b = C + 20;
+        v.config.gateConfig.m = C + 21;
         v.config.gateConfig.tauO = 0xAA;
         v.config.gateConfig.tauStale = 0xBB;
-        v.config.fiatProxy = address(uint160(C + 22));
-        v.config.gamma = C + 23;
-        v.config.alphaShare = C + 24;
+        v.config.fiatProxy = address(uint160(C + 23));
+        v.config.gamma = C + 24;
+        v.config.alphaShare = C + 25;
         v.status = DataTypes.Status.Terminated;
-        v.lockedRate = C + 26;
+        v.lockedRate = C + 27;
         v.thetaBreachedAt = 0xE2;
     }
 

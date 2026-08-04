@@ -37,6 +37,24 @@ contract LockHarness is ViFiCore {
         _coreStorage().vfes[ccy].config.fiatProxy = proxy;
     }
 
+    /// @dev Seeds the registration fields and live oracle state #36 will set.
+    function seedOracle(bytes32 ccy, address gate, uint256 rate, uint64 acceptedAt, uint64 staleAfter) external {
+        DataTypes.VFE storage vfe = _coreStorage().vfes[ccy];
+        vfe.config.oracleGate = gate;
+        vfe.oR = rate;
+        vfe.oRTimestamp = acceptedAt;
+        vfe.config.gateConfig.tauStale = staleAfter;
+    }
+
+    function seedOracleGate(bytes32 ccy, address gate) external {
+        _coreStorage().vfes[ccy].config.oracleGate = gate;
+    }
+
+    function oracleState(bytes32 ccy) external view returns (uint256 rate, uint64 acceptedAt, uint64 staleAfter) {
+        DataTypes.VFE storage vfe = _coreStorage().vfes[ccy];
+        return (vfe.oR, vfe.oRTimestamp, vfe.config.gateConfig.tauStale);
+    }
+
     /// @dev Seeds a holder balance for router settlement fixtures. The
     /// matching checkpoint state is supplied by the test primitive before the
     /// session closes; this hook is not a production registration path.

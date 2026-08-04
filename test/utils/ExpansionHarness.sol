@@ -36,11 +36,27 @@ contract ExpansionHarness is ViFiCore {
         vfe.xR = xR;
         vfe.yF = Fiat.wrap(yF);
         vfe.oR = oR;
+        vfe.oRTimestamp = uint64(block.timestamp);
+        vfe.config.gateConfig.tauStale = 7 days;
         vfe.sU = Dollars.wrap(sR + cU);
         vfe.config.gamma = gammaBps;
         vfe.config.alphaShare = alphaBps;
         // the seeded pool fiat is a location of the seeded supply (I2)
         vfe.wF = Fiat.wrap(sF - yF);
+    }
+
+    /// @dev Explicit timing hook for the staleness-degradation suite.
+    function seedOracleTiming(bytes32 ccy, uint64 acceptedAt, uint64 staleAfter) external {
+        DataTypes.VFE storage vfe = _coreStorage().vfes[ccy];
+        vfe.oRTimestamp = acceptedAt;
+        vfe.config.gateConfig.tauStale = staleAfter;
+    }
+
+    /// @dev Adds the registration fields needed to drive the real poke door.
+    function seedPokeRegistration(bytes32 ccy, address proxy, address gate) external {
+        DataTypes.VFE storage vfe = _coreStorage().vfes[ccy];
+        vfe.config.fiatProxy = proxy;
+        vfe.config.oracleGate = gate;
     }
 
     /// @dev Drives the library member directly, in 18d, with no session: the
