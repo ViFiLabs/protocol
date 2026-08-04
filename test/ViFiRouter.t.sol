@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 pragma solidity 0.8.30;
 
+import {stdError} from "@forge-std/Test.sol";
 import {QuoterRevert} from "v4-periphery/src/libraries/QuoterRevert.sol";
 import {IViFiRouter} from "src/interfaces/IViFiRouter.sol";
 import {Actions} from "src/libraries/Actions.sol";
@@ -21,6 +22,26 @@ contract ViFiRouterTest is RouterFixtures {
     function test_execute_revertsOnUnknownAction() public {
         vm.expectRevert(abi.encodeWithSelector(Errors.VFR__UnknownAction.selector, 99));
         _executeOne(productionRouter, 99, "");
+    }
+
+    function test_execute_contractionRevertsUntilPrimitiveLands() public {
+        vm.expectRevert(Errors.VFR__NotImplemented.selector);
+        _executeOne(productionRouter, Actions.CONTRACT, abi.encode(CCY_A, uint256(1)));
+    }
+
+    function test_execute_swapRevertsUntilPrimitiveLands() public {
+        vm.expectRevert(Errors.VFR__NotImplemented.selector);
+        _executeOne(productionRouter, Actions.SWAP, abi.encode(CCY_A, bytes32(uint256(1)), true, uint256(1)));
+    }
+
+    function test_execute_modifyLiquidityRevertsUntilPrimitiveLands() public {
+        vm.expectRevert(Errors.VFR__NotImplemented.selector);
+        _executeOne(productionRouter, Actions.MODIFY_LIQUIDITY, abi.encode(CCY_A, bytes32(uint256(1)), int256(1), USER));
+    }
+
+    function test_execute_claimRevertsUntilPrimitiveLands() public {
+        vm.expectRevert(Errors.VFR__NotImplemented.selector);
+        _executeOne(productionRouter, Actions.CLAIM, abi.encode(CCY_A, uint256(1)));
     }
 
     function test_execute_revertsOnTruncatedParams() public {
@@ -49,5 +70,19 @@ contract ViFiRouterTest is RouterFixtures {
             )
         );
         productionRouter.quoteExactInputSingle(quoteParams);
+    }
+
+    function test_quoteExactInputSingle_panicsIfCoreReturns() public {
+        IViFiRouter.QuoteExactSingleParams memory quoteParams =
+            IViFiRouter.QuoteExactSingleParams({ccy: CCY_A, wrapper: bytes32(0), zeroForOne: true, exactAmount: 1});
+        vm.mockCall(address(core), abi.encodeWithSelector(core.unlock.selector), abi.encode(bytes("")));
+
+        vm.expectRevert(stdError.assertionError);
+        productionRouter.quoteExactInputSingle(quoteParams);
+    }
+
+    function test_constructorConfiguration_getters() public view {
+        assertEq(address(productionRouter.core()), address(core));
+        assertEq(productionRouter.usdc(), address(usdc));
     }
 }
