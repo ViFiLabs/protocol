@@ -1,19 +1,19 @@
 // SPDX-License-Identifier: MIT
 pragma solidity 0.8.30;
 
-import {ViFiCoreStorage} from "src/ViFiCoreStorage.sol";
+import {ViFiCore} from "src/ViFiCore.sol";
 import {DataTypes} from "src/utils/DataTypes.sol";
 import {Dollars, Fiat} from "src/utils/Money.sol";
 
 /// @notice Test-only door to the namespaced state: seeds every struct family
 /// with offset-keyed sentinels so the suite can prove each published offset
 /// against a raw `vm.load` at the expected slot.
-contract CoreStorageHarness is ViFiCoreStorage {
+contract CoreStorageHarness is ViFiCore {
     uint256 internal constant C = 0xCAFE00; // full-slot sentinel base (singleton + VFE)
     uint256 internal constant B = 0xBEEF00; // full-slot sentinel base (book + guarantor)
     uint256 internal constant A = 0xD00D00; // full-slot sentinel base (ayc)
 
-    constructor() ViFiCoreStorage(address(1)) {}
+    constructor() ViFiCore(address(1)) {}
 
     function root() external pure returns (bytes32) {
         return CORE_STORAGE_ROOT;
@@ -63,6 +63,10 @@ contract CoreStorageHarness is ViFiCoreStorage {
         v.status = DataTypes.Status.Terminated;
         v.lockedRate = C + 26;
         v.thetaBreachedAt = 0xE2;
+    }
+
+    function seedFiatProxy(bytes32 ccy, address proxy) external {
+        _coreStorage().vfes[ccy].config.fiatProxy = proxy;
     }
 
     function seedBook(bytes32 ccy, bytes32 wrapper, address holder) external {
