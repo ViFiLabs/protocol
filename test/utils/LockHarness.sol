@@ -7,7 +7,8 @@ import {Currency} from "v4-core/src/types/Currency.sol";
 import {NonzeroDeltaCount} from "v4-core/src/libraries/NonzeroDeltaCount.sol";
 import {CurrencyDelta} from "src/libraries/CurrencyDelta.sol";
 import {TouchedCurrencies} from "src/libraries/TouchedCurrencies.sol";
-import {Fiat} from "src/utils/Money.sol";
+import {DataTypes} from "src/utils/DataTypes.sol";
+import {Dollars, Fiat} from "src/utils/Money.sol";
 import {MockToken} from "test/utils/TokenMocks.sol";
 
 /// @notice Test-only door to the lock machinery: exposes _touch, the core's
@@ -31,6 +32,19 @@ contract LockHarness is ViFiCore {
     /// registration sentinel, so a suite exercising them has to register first.
     function seedCurrency(bytes32 ccy, address proxy) external {
         _coreStorage().vfes[ccy].config.fiatProxy = proxy;
+    }
+
+    /// @dev Restores I1-I5 for clearing tests that intentionally exercise one
+    /// settlement verb without the lifecycle half that normally moves supply,
+    /// reserves, and escrow together. Inputs describe the post-session state.
+    function seedClearingCheckpoint(bytes32 ccy, uint256 sR, uint256 sF, uint256 yF) external {
+        DataTypes.VFE storage vfe = _coreStorage().vfes[ccy];
+        vfe.sU = Dollars.wrap(sR);
+        vfe.sR = sR;
+        vfe.sF = Fiat.wrap(sF);
+        vfe.xR = sR;
+        vfe.yF = Fiat.wrap(yF);
+        vfe.eU = Dollars.wrap(sR);
     }
 
     /// @dev Holdings reads for the clearing suite: wF is the aggregate the

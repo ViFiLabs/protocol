@@ -2,9 +2,10 @@
 pragma solidity 0.8.30;
 
 import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
-import {Test} from "@forge-std/Test.sol";
+import {Test, stdError} from "@forge-std/Test.sol";
 import {IViFiCore} from "src/interfaces/IViFiCore.sol";
 import {Dollars} from "src/utils/Money.sol";
+import {Errors} from "src/utils/Errors.sol";
 import {NavHarness} from "test/utils/NavHarness.sol";
 import {MockToken} from "test/utils/TokenMocks.sol";
 
@@ -53,6 +54,20 @@ contract ValuationsTest is Test {
         state.qU = 2e18;
         state.bU = 1e18;
         state.hU = 3e18;
+    }
+
+    function _invariantState() internal pure returns (NavHarness.VfeNavState memory state) {
+        state.sU = 100e18;
+        state.sR = 100e18;
+        state.sF = 100e18;
+        state.xR = 80e18;
+        state.yF = 80e18;
+        state.zF = 20e18;
+        state.zR = 20e18;
+        state.eU = 110e18;
+        state.qU = 2e18;
+        state.bU = 3e18;
+        state.hU = 5e18;
     }
 
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
@@ -340,6 +355,164 @@ contract ValuationsTest is Test {
     }
 
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
+    /*                    Invariant Checks                        */
+    /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
+
+    /// @dev Raw seeding is deliberate here: the checkpoint exists to detect
+    /// impossible states, so a seeded violation is the only negative control
+    /// for a branch that correct protocol writers must never reach.
+    function test_check_revertsOnI1EscrowMismatch() public {
+        NavHarness.VfeNavState memory state = _invariantState();
+        state.eU = 109e18;
+        core.seedVfeNav(CCY, state);
+
+        vm.expectRevert(abi.encodeWithSelector(Errors.VFC__I1EscrowMismatch.selector, CCY, 109e18, 110e18));
+        core.checkpoint(CCY);
+    }
+
+    function test_check_panicsOnConservationSumOverflow() public {
+        NavHarness.VfeNavState memory state;
+        state.sU = type(uint256).max;
+        state.qU = 1;
+        core.seedVfeNav(CCY, state);
+
+        vm.expectRevert(stdError.arithmeticError);
+        core.checkpoint(CCY);
+    }
+
+    function test_check_revertsOnI2FiatConservation() public {
+        NavHarness.VfeNavState memory state = _invariantState();
+        state.sF = 99e18;
+        core.seedVfeNav(CCY, state);
+
+        vm.expectRevert(abi.encodeWithSelector(Errors.VFC__I2FiatConservation.selector, CCY, 99e18, 100e18));
+        core.checkpoint(CCY);
+    }
+
+    function test_check_revertsOnI3RedemptionLocation() public {
+        NavHarness.VfeNavState memory state = _invariantState();
+        state.zR = 19e18;
+        core.seedVfeNav(CCY, state);
+
+        vm.expectRevert(abi.encodeWithSelector(Errors.VFC__I3RedemptionLocation.selector, CCY, 100e18, 99e18));
+        core.checkpoint(CCY);
+    }
+
+    function test_check_revertsOnI4NegativeHeadroom() public {
+        NavHarness.VfeNavState memory state = _invariantState();
+        state.sU = 99e18;
+        state.eU = 109e18;
+        core.seedVfeNav(CCY, state);
+
+        vm.expectRevert(abi.encodeWithSelector(Errors.VFC__I4HeadroomNegative.selector, CCY, 99e18, 100e18));
+        core.checkpoint(CCY);
+    }
+
+    function test_check_revertsOnI5UnrepresentableCoverage() public {
+        NavHarness.VfeNavState memory state;
+        state.sU = 2e18;
+        state.sR = 2e18;
+        state.sF = 1;
+        state.xR = 2e18;
+        state.yF = 1;
+        state.eU = 2e18;
+        core.seedVfeNav(CCY, state);
+
+        vm.expectRevert(abi.encodeWithSelector(Errors.VFC__I5CoverageDrift.selector, CCY, 0, 2e18, 0));
+        core.checkpoint(CCY);
+    }
+
+    function test_check_revertsOnI5MissingReserveLeg() public {
+        NavHarness.VfeNavState memory state;
+        state.sU = 2e18;
+        state.sR = 2e18;
+        state.zR = 2e18;
+        state.eU = 2e18;
+        core.seedVfeNav(CCY, state);
+
+        vm.expectRevert(abi.encodeWithSelector(Errors.VFC__I5CoverageDrift.selector, CCY, 0, 2e18, 0));
+        core.checkpoint(CCY);
+    }
+
+    function test_check_revertsOnI5StrandedFiatAtZeroRedemptionSupply() public {
+        NavHarness.VfeNavState memory state;
+        state.sF = 1e18;
+        state.wF = 1e18;
+        state.wTknF = 1e18;
+        core.seedVfeNav(CCY, state);
+
+        vm.expectRevert(abi.encodeWithSelector(Errors.VFC__I5CoverageDrift.selector, CCY, 1e18, 0, 0));
+        core.checkpoint(CCY);
+    }
+
+    function test_check_revertsOnI9ModalityMismatch() public {
+        NavHarness.VfeNavState memory state = _invariantState();
+        state.wTknF = 1;
+        core.seedVfeNav(CCY, state);
+
+        vm.expectRevert(abi.encodeWithSelector(Errors.VFC__I9ModalityChecksum.selector, CCY, 0, 1));
+        core.checkpoint(CCY);
+    }
+
+    function test_check_acceptsExactHeadroomEquality() public {
+        core.seedVfeNav(CCY, _invariantState());
+        core.checkpoint(CCY);
+    }
+
+    function test_check_acceptsCoverageInsideDerivedTolerance() public {
+        NavHarness.VfeNavState memory state;
+        state.sU = 3e18;
+        state.sR = 3e18;
+        state.sF = 3e18;
+        state.xR = 2e18;
+        state.yF = 1e18;
+        state.wF = 1e18;
+        state.wTknF = 1e18;
+        state.zF = 1e18;
+        state.zR = 1e18;
+        state.eU = 3e18;
+        core.seedVfeNav(CCY, state);
+
+        core.checkpoint(CCY);
+    }
+
+    function test_fuzz_check_acceptsConservedState(
+        uint256 xRUnits,
+        uint256 zRUnits,
+        uint256 yFUnits,
+        uint256 zFUnits,
+        uint256 wFUnits
+    ) public {
+        xRUnits = bound(xRUnits, 1, 1_000_000);
+        zRUnits = bound(zRUnits, 0, 1_000_000);
+        yFUnits = bound(yFUnits, 1, 1_000_000);
+        zFUnits = bound(zFUnits, 0, 1_000_000);
+        wFUnits = bound(wFUnits, 0, 1_000_000);
+
+        NavHarness.VfeNavState memory state;
+        state.xR = xRUnits * WAD;
+        state.zR = zRUnits * WAD;
+        state.sR = state.xR + state.zR;
+        state.yF = yFUnits * WAD;
+        state.zF = zFUnits * WAD;
+        state.wF = wFUnits * WAD;
+        state.wTknF = state.wF;
+        state.sF = state.yF + state.zF + state.wF;
+        state.sU = state.sR + 3e18;
+        state.qU = 2e18;
+        state.bU = 7e18;
+        state.hU = 5e18;
+        state.eU = state.sU + state.qU + state.bU + state.hU;
+        core.seedVfeNav(CCY, state);
+
+        core.checkpoint(CCY);
+    }
+
+    function test_check_acceptsEmptyVfe() public {
+        core.checkpoint(CCY);
+    }
+
+    /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
     /*                         Gas                                */
     /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
 
@@ -361,5 +534,53 @@ contract ValuationsTest is Test {
         }
         core.nav();
         vm.snapshotGasLastCall("nav (four currencies)");
+    }
+
+    function test_check_directDoor_gas() public {
+        core.seedVfeNav(CCY, _invariantState());
+        core.checkpoint(CCY);
+        vm.snapshotGasLastCall("checkpoint (direct door, one currency)");
+    }
+
+    /// @dev I5's band cannot fire while I2 and I3 hold, and this pins that.
+    ///
+    /// Substituting I2 (`S_F = W_F + Y_F + Z_F`) and I3 (`S_R = X_R + Z_R`)
+    /// collapses the marked sum to `(S_R * rho + S_F * WAD) / D`. Writing
+    /// `S_F * WAD = P_R * S_R + r` with `r < S_R` (the floored `P_R`), and
+    /// using `D = P_R + rho`, that is `(S_R * D + r) / D = S_R + r/D`. So the
+    /// real drift is under `S_R / D`, minus at most the five mulDiv floors -
+    /// which is exactly the band. D cancels: it divides a numerator it helped
+    /// build, so its own quantization cannot move the result.
+    ///
+    /// The consequence is that no I2/I3-consistent state can exceed the
+    /// tolerance, so a negative test for the band is not constructible through
+    /// `check`. This asserts the reachable half instead: over any consistent
+    /// state with a live denominator, the checkpoint passes. That is what makes
+    /// the tightened band safe, since tightening risks false positives and this
+    /// is the property a false positive would break.
+    function test_fuzz_i5BandNeverFiresWhileI2AndI3Hold(uint256 xR, uint256 zR, uint256 yF, uint256 zF, uint256 wF)
+        public
+    {
+        // A live denominator: both P_R and rho must survive their WAD floors.
+        xR = bound(xR, 1e12, 1e30);
+        zR = bound(zR, 0, 1e30);
+        yF = bound(yF, 1e12, 1e30);
+        zF = bound(zF, 0, 1e30);
+        wF = bound(wF, 0, 1e30);
+
+        NavHarness.VfeNavState memory st;
+        st.xR = xR;
+        st.zR = zR;
+        st.sR = xR + zR; // I3
+        st.yF = yF;
+        st.zF = zF;
+        st.wF = wF;
+        st.wTknF = wF; // I9
+        st.sF = yF + zF + wF; // I2
+        st.sU = st.sR; // I4
+        st.eU = st.sU; // I1
+        core.seedVfeNav(CCY, st);
+
+        core.checkpoint(CCY);
     }
 }

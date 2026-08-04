@@ -65,6 +65,24 @@ library Errors {
     /// core strips (spec 2.1), nor a registered vFiat id, which clears by burn/mint instead.
     error VFC__NotExternalToken();
 
+    /// @notice I1: gross USD escrow must equal USD supply plus the three protocol buckets.
+    error VFC__I1EscrowMismatch(bytes32 ccy, uint256 eU, uint256 sum);
+
+    /// @notice I2: fiat supply must be conserved across circulation, pool reserves, and parking.
+    error VFC__I2FiatConservation(bytes32 ccy, uint256 sF, uint256 sum);
+
+    /// @notice I3: redemption-token supply must be located in the pool or the parked book.
+    error VFC__I3RedemptionLocation(bytes32 ccy, uint256 sR, uint256 sum);
+
+    /// @notice I4: USD supply must cover redemption-token supply at par.
+    error VFC__I4HeadroomNegative(bytes32 ccy, uint256 sU, uint256 sR);
+
+    /// @notice I5: the five marked coverage legs moved outside their derived fixed-point band.
+    error VFC__I5CoverageDrift(bytes32 ccy, uint256 marked, uint256 sR, uint256 tolerance);
+
+    /// @notice I9: circulating fiat differs from the currently enumerable modality leaves.
+    error VFC__I9ModalityChecksum(bytes32 ccy, uint256 wF, uint256 leaves);
+
     // @notice Temporary error for unimplemented VARQ functions.
     /// @notice DEPRECATED: VARQ's pure-math stubs gained bodies (#23) - kept in place per the
     /// deprecate-by-annotation rule.

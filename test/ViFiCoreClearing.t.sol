@@ -41,6 +41,28 @@ contract ViFiCoreClearingTest is Test {
         return uint256(ccy);
     }
 
+    /// @dev Clearing verbs are the closing half of a wider lifecycle
+    /// operation. These helpers supply the supply, reserve, and escrow effects
+    /// that the omitted opening half would have made.
+    function _mintClaim(address to, uint256 amount) internal {
+        uint256 postWF = core.wFOf(CCY) + amount;
+        core.seedClearingCheckpoint(CCY, postWF, postWF, 0);
+        router.mintClaim(CCY, to, amount);
+    }
+
+    function _burnClaim(address from, uint256 amount) internal {
+        uint256 currentWF = core.wFOf(CCY);
+        uint256 postWF = currentWF - amount;
+        core.seedClearingCheckpoint(CCY, currentWF, currentWF + postWF, currentWF);
+        router.burnClaim(CCY, from, amount);
+    }
+
+    function _mixedPlan(uint256 tokenAmt, uint256 fiatAmt, address to) internal {
+        uint256 postWF = core.wFOf(CCY) + fiatAmt;
+        core.seedClearingCheckpoint(CCY, postWF, postWF, 0);
+        router.mixedPlan(usdc, tokenAmt, CCY, fiatAmt, to);
+    }
+
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
     /*             the external leg ( sync / settle )             */
     /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
@@ -150,10 +172,9 @@ contract ViFiCoreClearingTest is Test {
 
     /// @dev Mint realizes the credit as a claim and books the holdings pair:
     /// wF (aggregate, the verb) and wTknF (leaf, the 6909 override) move in
-    /// lockstep - the I9 identity the close will assert once the #33 bodies
-    /// land (the Valuations.check seam is deliberately empty today).
+    /// lockstep - the I9 identity asserted at the close.
     function test_mint_realizesCreditAndBooksHoldings() public {
-        router.mintClaim(CCY, ALICE, 5e18);
+        _mintClaim(ALICE, 5e18);
         assertEq(core.balanceOf(ALICE, _id(CCY)), 5e18, "claim minted");
         assertEq(core.wFOf(CCY), 5e18, "wF aggregate booked");
         assertEq(core.wTknFOf(CCY), 5e18, "wTknF leaf mirrored");
@@ -164,7 +185,7 @@ contract ViFiCoreClearingTest is Test {
     /// currency because no entry point can enumerate a session's currencies
     /// upfront. Observable only mid-session - the close clears the set.
     function test_mint_touchesItsCurrency() public {
-        router.mintClaim(CCY, ALICE, 1e18);
+        _mintClaim(ALICE, 1e18);
         assertEq(router.recordedTouched(), 1, "the verb touched its currency");
         assertEq(core.touchedCount(), 0, "set cleared at close");
     }
@@ -177,8 +198,8 @@ contract ViFiCoreClearingTest is Test {
     /// @dev Burn from the router's own balance needs no approval: from is
     /// msg.sender inside the core.
     function test_burn_dischargesDebtFromSelf() public {
-        router.mintClaim(CCY, address(router), 7e18);
-        router.burnClaim(CCY, address(router), 7e18);
+        _mintClaim(address(router), 7e18);
+        _burnClaim(address(router), 7e18);
         assertEq(core.balanceOf(address(router), _id(CCY)), 0, "claim burned");
         assertEq(core.wFOf(CCY), 0, "wF unwound");
         assertEq(core.wTknFOf(CCY), 0, "wTknF unwound");
@@ -186,19 +207,19 @@ contract ViFiCoreClearingTest is Test {
 
     /// @dev The operator arm of the spec 6.3 authorization surface.
     function test_burn_underOperatorApproval() public {
-        router.mintClaim(CCY, ALICE, 3e18);
+        _mintClaim(ALICE, 3e18);
         vm.prank(ALICE);
         core.setOperator(address(router), true);
-        router.burnClaim(CCY, ALICE, 3e18);
+        _burnClaim(ALICE, 3e18);
         assertEq(core.balanceOf(ALICE, _id(CCY)), 0, "burned under operator");
     }
 
     /// @dev The allowance arm: a finite allowance is spent by the burn.
     function test_burn_underAllowanceSpendsIt() public {
-        router.mintClaim(CCY, ALICE, 3e18);
+        _mintClaim(ALICE, 3e18);
         vm.prank(ALICE);
         core.approve(address(router), _id(CCY), 3e18);
-        router.burnClaim(CCY, ALICE, 2e18);
+        _burnClaim(ALICE, 2e18);
         assertEq(core.balanceOf(ALICE, _id(CCY)), 1e18, "partial burn");
         assertEq(core.allowance(ALICE, address(router), _id(CCY)), 1e18, "allowance spent");
     }
@@ -206,7 +227,8 @@ contract ViFiCoreClearingTest is Test {
     /// @dev vFiat cannot move without authorization: no allowance, no
     /// operator, no burn (v4's 6909 rejects via checked allowance math).
     function test_burn_unauthorizedReverts() public {
-        router.mintClaim(CCY, ALICE, 3e18);
+        _mintClaim(ALICE, 3e18);
+        core.seedClearingCheckpoint(CCY, 3e18, 3e18, 3e18);
         vm.expectRevert(stdError.arithmeticError);
         router.burnClaim(CCY, ALICE, 3e18);
     }
@@ -224,7 +246,7 @@ contract ViFiCoreClearingTest is Test {
     /// key cleared by its own verb - the SETTLE_ALL/TAKE_ALL dispatch the
     /// router (#31) will encode, exercised harness-side.
     function test_mixedPlan_eachKeyClearsWithItsOwnVerb() public {
-        router.mixedPlan(usdc, 100e6, CCY, 5e18, ALICE);
+        _mixedPlan(100e6, 5e18, ALICE);
         assertEq(router.recordedPaid(), 100e6, "external leg settled");
         assertEq(usdc.balanceOf(address(core)), 100e6, "USDC escrowed");
         assertEq(core.balanceOf(ALICE, _id(CCY)), 5e18, "vFiat leg minted");
@@ -307,8 +329,8 @@ contract ViFiCoreClearingTest is Test {
     /// to zero, and vFiat supply moved only under authorization (self-burn).
     function test_fuzz_mintBurn_roundTripIsNeutral(uint256 amount) public {
         amount = bound(amount, 1, 1e30);
-        router.mintClaim(CCY, address(router), amount);
-        router.burnClaim(CCY, address(router), amount);
+        _mintClaim(address(router), amount);
+        _burnClaim(address(router), amount);
         assertEq(core.balanceOf(address(router), _id(CCY)), 0);
         assertEq(core.wFOf(CCY), 0);
         assertEq(core.wTknFOf(CCY), 0);
@@ -320,7 +342,7 @@ contract ViFiCoreClearingTest is Test {
         tokenAmt = bound(tokenAmt, 1, 1e30);
         fiatAmt = bound(fiatAmt, 1, 1e30);
         usdc.mint(address(router), tokenAmt);
-        router.mixedPlan(usdc, tokenAmt, CCY, fiatAmt, ALICE);
+        _mixedPlan(tokenAmt, fiatAmt, ALICE);
         assertEq(core.balanceOf(ALICE, _id(CCY)), fiatAmt);
         assertEq(core.deltaCount(), 0);
     }
@@ -341,13 +363,13 @@ contract ViFiCoreClearingTest is Test {
     }
 
     function test_mint_gas() public {
-        router.mintClaim(CCY, ALICE, 5e18);
+        _mintClaim(ALICE, 5e18);
         vm.snapshotGasLastCall("mint session (credit, mint claim)");
     }
 
     function test_burn_gas() public {
-        router.mintClaim(CCY, address(router), 5e18);
-        router.burnClaim(CCY, address(router), 5e18);
+        _mintClaim(address(router), 5e18);
+        _burnClaim(address(router), 5e18);
         vm.snapshotGasLastCall("burn session (debt, burn claim)");
     }
 
