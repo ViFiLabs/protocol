@@ -62,8 +62,11 @@ library VARQ {
         vfe.bU = vfe.bU + Dollars.wrap(fee - alpha);
         vfe.eU = vfe.eU + grossIn;
 
+        // Holdings are deliberately NOT booked here: `wF` and its `wTknF`
+        // mirror land at take time, when the caller's positive delta clears
+        // through `mint` (spec 5.1). Booking them here would double-count `wF`
+        // against that mint and break I2 and I9 at lock close.
         outF = Fiat.wrap(dF + swapF);
-        vfe.wF = vfe.wF + outF;
     }
 
     /// @notice The R issued for a post-fee input under the funding rule, its
