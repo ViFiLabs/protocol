@@ -15,7 +15,9 @@ import {MockToken} from "test/utils/TokenMocks.sol";
 /// delta accounting, the raw transient counter (kept for the lock suite's
 /// counter-only scenarios), a demo direct-door entry, and the session views.
 contract LockHarness is ViFiCore {
-    constructor() ViFiCore(address(1)) {}
+    /// @dev Binds the suite's USDC mock so the core books expansion's
+    /// external leg against the same address the router settles.
+    constructor(address usdc) ViFiCore(address(1), usdc) {}
 
     function touch(bytes32 ccy) external {
         _touch(ccy);

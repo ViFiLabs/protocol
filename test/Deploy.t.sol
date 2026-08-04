@@ -55,7 +55,7 @@ contract DeployTest is Test {
     function test_core_bindsGovernance() public {
         address governance = vm.parseAddress(GOVERNANCE_ADDR);
 
-        ViFiCore core = Deploy.core(governance);
+        ViFiCore core = Deploy.core(governance, Addresses.USDC_BASE_SEPOLIA);
 
         assertEq(core.governance(), governance);
         assertGt(address(core).code.length, 0);

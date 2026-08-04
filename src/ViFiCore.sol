@@ -47,7 +47,7 @@ contract ViFiCore is ViFiCoreStorage, IViFiCore, ERC6909Claims, Extsload, Exttlo
     /*                  Initializer ( for ViFiCore )              */
     /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
 
-    constructor(address _governance) ViFiCoreStorage(_governance) {
+    constructor(address _governance, address _usdc) ViFiCoreStorage(_governance, _usdc) {
         emit Deployed(_governance);
     }
 

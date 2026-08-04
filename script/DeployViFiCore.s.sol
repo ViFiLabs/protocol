@@ -30,13 +30,16 @@ contract DeployViFiCore is Script {
 
     function run() public returns (Deployment memory deployment) {
         address governance = Deploy.resolveGovernance(vm.readFile(DEFAULT_CONFIG_PATH));
+        address usdc = Deploy.resolveUsdc(block.chainid);
 
         console.log("chain:      %s", block.chainid);
         console.log("governance: %s", governance);
+        console.log("USDC:       %s", usdc);
+        console.log("USDC:       %s", usdc);
 
         // Explicit sender: the keystore account passed via `--account`, never a raw private key.
         vm.startBroadcast(msg.sender);
-        ViFiCore core = Deploy.core(governance);
+        ViFiCore core = Deploy.core(governance, usdc);
         vm.stopBroadcast();
 
         console.log("ViFiCore:   %s", address(core));

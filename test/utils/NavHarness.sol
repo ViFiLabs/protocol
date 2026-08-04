@@ -26,7 +26,8 @@ contract NavHarness is ViFiCore {
         uint256 hU;
     }
 
-    constructor() ViFiCore(address(1)) {}
+    // USDC is a non-zero placeholder: this harness never books an external leg.
+    constructor() ViFiCore(address(1), address(2)) {}
 
     /// @dev NAV-only registration seam until registerCurrency lands in #36.
     function appendCurrencyId(bytes32 ccy) external {

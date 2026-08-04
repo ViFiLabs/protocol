@@ -13,7 +13,8 @@ contract CoreStorageHarness is ViFiCore {
     uint256 internal constant B = 0xBEEF00; // full-slot sentinel base (book + guarantor)
     uint256 internal constant A = 0xD00D00; // full-slot sentinel base (ayc)
 
-    constructor() ViFiCore(address(1)) {}
+    // USDC is a non-zero placeholder: this harness never books an external leg.
+    constructor() ViFiCore(address(1), address(2)) {}
 
     function root() external pure returns (bytes32) {
         return CORE_STORAGE_ROOT;

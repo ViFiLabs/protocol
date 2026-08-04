@@ -30,9 +30,9 @@ contract ViFiCoreClearingTest is Test {
     bytes32 internal constant CCY = bytes32((uint256(1) << 160) | uint256(0xc0ffee));
 
     function setUp() public {
-        core = new LockHarness();
-        router = new ClearingRouter(core);
         usdc = new MockToken("USD Coin", "USDC", 6);
+        core = new LockHarness(address(usdc));
+        router = new ClearingRouter(core);
         usdc.mint(address(router), 1_000_000e6);
         core.seedCurrency(CCY, PROXY);
     }

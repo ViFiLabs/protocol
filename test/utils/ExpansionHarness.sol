@@ -13,7 +13,8 @@ import {VARQ} from "src/libraries/VARQ.sol";
 contract ExpansionHarness is ViFiCore {
     using VARQ for DataTypes.CoreStorage;
 
-    constructor() ViFiCore(address(1)) {}
+    // USDC is a non-zero placeholder: this harness never books an external leg.
+    constructor() ViFiCore(address(1), address(2)) {}
 
     /// @dev The reference VFE: supplies, pool reserves, the stored oracle rate,
     /// and a buffer expressed as `sU = sR + cU`. The escrow opens at zero and

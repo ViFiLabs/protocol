@@ -27,6 +27,13 @@ abstract contract ViFiCoreStorage {
     /// @dev Read by `ViFiCore.governance()`. Immutable, so it occupies bytecode, not a slot.
     address internal immutable i_governance;
 
+    /// @dev The protocol's USDC boundary asset. Bound here, not passed per
+    /// call: a primitive books the external leg against this address, so a
+    /// caller-named token could settle an expansion with a worthless asset.
+    /// The router binds the same address; deployment must verify the two
+    /// agree (spec 6.6, and the I7 custody read once it lands).
+    address internal immutable i_usdc;
+
     /// @dev Local alias for the shared root used by every slot consumer.
     bytes32 internal constant CORE_STORAGE_ROOT = CoreSlots.CORE_STORAGE_ROOT;
 
@@ -44,9 +51,11 @@ abstract contract ViFiCoreStorage {
     /*                         Constructor                        */
     /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
 
-    constructor(address _governance) {
+    constructor(address _governance, address _usdc) {
         require(_governance != address(0), Errors.VFC__ZeroGovernance());
+        require(_usdc != address(0), Errors.VFC__ZeroUsdc());
 
         i_governance = _governance;
+        i_usdc = _usdc;
     }
 }

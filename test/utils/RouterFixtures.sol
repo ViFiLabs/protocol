@@ -44,8 +44,8 @@ abstract contract RouterFixtures is Test {
 
     /// @dev Deploys production, primitive-complete, and decode-recording router variants.
     function setUp() public virtual {
-        core = new LockHarness();
         usdc = new MockToken("USD Coin", "USDC", 6);
+        core = new LockHarness(address(usdc));
         productionRouter = new ViFiRouter(IViFiCore(address(core)), address(usdc));
         router = new RouterHarness(core, address(usdc));
         decoder = new DecodeRouterHarness(IViFiCore(address(core)), address(usdc));

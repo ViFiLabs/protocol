@@ -32,6 +32,9 @@ library Errors {
     /// @notice The core would be permanently ungovernable, so construction is rejected outright.
     error VFC__ZeroGovernance();
 
+    /// @notice The core would have no boundary asset to book expansion's external leg against.
+    error VFC__ZeroUsdc();
+
     /// @notice The raw ERC-6909 `transfer` is closed by design: vFiat moves only through its
     /// currency's proxy (spec 6.3, decision 2026-07-19).
     error VFC__VFiatTransferClosed();
