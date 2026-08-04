@@ -66,7 +66,7 @@ contract DeployTest is Test {
     /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
 
     function test_router_bindsCoreAndUsdc() public {
-        ViFiCore core = new ViFiCore(address(0xBEEF));
+        ViFiCore core = new ViFiCore(address(0xBEEF), Addresses.USDC_BASE_SEPOLIA);
         ViFiRouter router = Deploy.router(IViFiCore(address(core)), Addresses.USDC_BASE_SEPOLIA);
 
         assertEq(address(router.core()), address(core));
