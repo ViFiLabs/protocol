@@ -127,8 +127,7 @@ contract ViFiCore is ViFiCoreStorage, IViFiCore, ERC6909Claims, Extsload, Exttlo
         _;
     }
 
-    /// @notice The plan door (spec 2.1, v4 shape): opens the lock, hands
-    /// control to the caller's plan, and closes through the one checkpoint.
+    /// @inheritdoc IViFiCore
     function unlock(bytes calldata data) external returns (bytes memory result) {
         _unlock();
         result = IUnlockCallback(msg.sender).unlockCallback(data);

@@ -3,24 +3,18 @@ pragma solidity 0.8.30;
 
 import {Currency} from "v4-core/src/types/Currency.sol";
 import {IExtsload} from "v4-core/src/interfaces/IExtsload.sol";
+import {IExttload} from "v4-core/src/interfaces/IExttload.sol";
 import {DataTypes} from "src/utils/DataTypes.sol";
 import {Dollars} from "src/utils/Money.sol";
 
 /// @notice External surface of the ViFi protocol core.
-/// @dev Raw persistent reads are inherited from `IExtsload`: one slot, a
-/// contiguous range, or an arbitrary slot list. Every result is untyped and
-/// layout-dependent, so callers must decode it against this ViFiCore version's
-/// published ERC-7201 layout. Slot addresses and batch sizes are
-/// caller-controlled; reads cannot mutate state, while an excessive batch can
-/// exhaust the caller's gas.
-/// @dev `IExttload` is deliberately NOT inherited here yet, and its absence is
-/// scoping rather than an oversight: the same rationale applies to transient
-/// reads, so it lands with the first consumer that needs it through the
-/// interface rather than by casting to the concrete type. `LockHarness` casts
-/// today and the #31 router does the same; #38's lens is the ticket that adds
-/// it and retires both casts. Until then, a transient reader must reach
-/// `ViFiCore` directly.
-interface IViFiCore is IExtsload {
+/// @dev Raw persistent reads are inherited from `IExtsload` and transient
+/// reads from `IExttload`: one slot, a contiguous range, or an arbitrary slot
+/// list. Every result is untyped and layout-dependent, so callers must decode
+/// it against this ViFiCore version's published ERC-7201 layout. Slot
+/// addresses and batch sizes are caller-controlled; reads cannot mutate
+/// state, while an excessive batch can exhaust the caller's gas.
+interface IViFiCore is IExtsload, IExttload {
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
     /*                     Event Definitions                      */
     /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
@@ -257,6 +251,21 @@ interface IViFiCore is IExtsload {
      * @param actionId The identifier of the revoked pending action.
      */
     event PendingRevoked(bytes32 indexed actionId);
+
+    /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
+    /*                 Plan door ( flash accounting )            */
+    /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
+
+    /**
+     * @notice Opens one flash-accounting session and calls the caller back with the supplied data.
+     * @dev The caller must implement `IUnlockCallback`. The callback may invoke session-only
+     *      primitives and clearing verbs; every resulting delta must be zero before the session
+     *      closes or the entire call reverts. Callback data is caller-controlled and the core
+     *      makes no claim about its encoding.
+     * @param data The opaque bytes forwarded to `msg.sender`'s unlock callback.
+     * @return result The callback's returned bytes.
+     */
+    function unlock(bytes calldata data) external returns (bytes memory result);
 
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
     /*              Settlement ( delta clearing, spec 2.1 )       */

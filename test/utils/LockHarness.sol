@@ -34,6 +34,14 @@ contract LockHarness is ViFiCore {
         _coreStorage().vfes[ccy].config.fiatProxy = proxy;
     }
 
+    /// @dev Seeds a holder balance for router settlement fixtures. The
+    /// matching checkpoint state is supplied by the test primitive before the
+    /// session closes; this hook is not a production registration path.
+    function seedClaim(bytes32 ccy, address holder, uint256 amount) external {
+        _coreStorage().vfes[ccy].wF = _coreStorage().vfes[ccy].wF + Fiat.wrap(amount);
+        _mint(holder, uint256(ccy), amount);
+    }
+
     /// @dev Restores I1-I5 for clearing tests that intentionally exercise one
     /// settlement verb without the lifecycle half that normally moves supply,
     /// reserves, and escrow together. Inputs describe the post-session state.

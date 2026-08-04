@@ -512,6 +512,12 @@ contract ValuationsTest is Test {
         core.checkpoint(CCY);
     }
 
+    function test_deferredInvariantSeams_acceptUntilImplementationsLand() public view {
+        core.checkGlobal();
+        core.checkRemovalBound(CCY);
+        core.checkStableRow(CCY);
+    }
+
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
     /*                         Gas                                */
     /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/

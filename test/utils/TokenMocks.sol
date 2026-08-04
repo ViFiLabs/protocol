@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: MIT
 pragma solidity 0.8.30;
 
+import {IViFiRouter} from "src/interfaces/IViFiRouter.sol";
+
 /// @notice Minimal ERC-20 for the clearing suites: configurable decimals so
 /// one mock covers USDC (6d) and rwaFiat wrappers (d_i), public mint for
 /// seeding. Test-only - never deployed.
@@ -33,7 +35,7 @@ contract MockToken {
         return true;
     }
 
-    function transferFrom(address from, address to, uint256 amount) external returns (bool) {
+    function transferFrom(address from, address to, uint256 amount) external virtual returns (bool) {
         allowance[from][msg.sender] -= amount;
         balanceOf[from] -= amount;
         balanceOf[to] += amount;
@@ -57,6 +59,14 @@ contract FeeOnTransferToken is MockToken {
         balanceOf[to] += amount - fee; // the fee evaporates
         return true;
     }
+
+    function transferFrom(address from, address to, uint256 amount) external override returns (bool) {
+        allowance[from][msg.sender] -= amount;
+        uint256 fee = amount * feeBps / 10_000;
+        balanceOf[from] -= amount;
+        balanceOf[to] += amount - fee;
+        return true;
+    }
 }
 
 /// @notice Adversarial mock for the take boundary: every transfer reverts, so
@@ -66,5 +76,36 @@ contract RevertingToken is MockToken {
 
     function transfer(address, uint256) external pure override returns (bool) {
         revert("RevertingToken: transfer disabled");
+    }
+}
+
+/// @notice Adversarial inbound token: the router's allowance pull reverts.
+contract RevertingTransferFromToken is MockToken {
+    constructor() MockToken("RevertingPullToken", "NO_PULL", 18) {}
+
+    function transferFrom(address, address, uint256) external pure override returns (bool) {
+        revert("RevertingTransferFromToken: transfer disabled");
+    }
+}
+
+/// @notice Adversarial inbound token that re-enters the router during payment.
+contract ReentrantRouterToken is MockToken {
+    IViFiRouter internal router;
+
+    constructor() MockToken("ReentrantRouterToken", "RRT", 18) {}
+
+    function setRouter(IViFiRouter _router) external {
+        router = _router;
+    }
+
+    function transferFrom(address from, address to, uint256 amount) external override returns (bool) {
+        allowance[from][msg.sender] -= amount;
+        balanceOf[from] -= amount;
+        balanceOf[to] += amount;
+
+        uint256[] memory actions = new uint256[](0);
+        bytes[] memory params = new bytes[](0);
+        router.execute(abi.encode(actions, params), type(uint256).max);
+        return true;
     }
 }
