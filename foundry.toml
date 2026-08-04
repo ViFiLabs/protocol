@@ -43,6 +43,9 @@ allow_internal_expect_revert = true
 # output:        disposable, gitignored run reports written by deploy scripts.
 # out:           artifact reads for code-size assertions.
 # snapshots:     committed gas / bytecode-size snapshots.
+# broadcast/ has NO grant on purpose: it is the audit record of what was
+# deployed, never a machine-read input — deploy chaining passes addresses as
+# run() arguments instead (v4-periphery and aave-v4 both keep this split).
 fs_permissions = [
     { access = "read", path = "./config.toml" },
     { access = "read-write", path = "./output" },

@@ -1,0 +1,65 @@
+// SPDX-License-Identifier: MIT
+pragma solidity 0.8.30;
+
+import {stdToml} from "@forge-std/StdToml.sol";
+import {IViFiCore} from "src/interfaces/IViFiCore.sol";
+import {ViFiCore} from "src/ViFiCore.sol";
+import {ViFiRouter} from "src/ViFiRouter.sol";
+import {Addresses} from "script/helpers/Addresses.sol";
+
+/// @notice Shared deploy library: construction, configuration resolution, and
+/// post-deploy verification for every ViFi deployable, one section per
+/// contract.
+/// @dev The v4-periphery `test/shared/Deploy.sol` shape — a plain library with
+/// no forge context — homed in `script/helpers/` per section 7. Deploy scripts
+/// and the test suite import the same functions, so tests exercise exactly
+/// what scripts run without ever calling a script entry point. Configuration
+/// readers take raw file contents as strings; the script shells own the file
+/// reads.
+library Deploy {
+    using stdToml for string;
+
+    /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
+    /*                       Configuration                        */
+    /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
+
+    /// @dev Governance comes from TOML, never from env vars, and must be set: reject an unset
+    /// owner BEFORE broadcasting rather than leaving the core to revert on it downstream.
+    function resolveGovernance(string memory toml) internal pure returns (address governance) {
+        governance = toml.readAddress(".owner.address");
+        require(governance != address(0), "config: owner.address unset");
+    }
+
+    /// @dev Returns canonical USDC for a supported deployment chain.
+    function resolveUsdc(uint256 chainId) internal pure returns (address usdc) {
+        if (chainId == Addresses.BASE_CHAIN_ID) return Addresses.USDC_BASE;
+        if (chainId == Addresses.BASE_SEPOLIA_CHAIN_ID) return Addresses.USDC_BASE_SEPOLIA;
+        revert("router: unsupported chain");
+    }
+
+    /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
+    /*                          ViFiCore                          */
+    /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
+
+    /// @dev Deploys a core governed by the supplied address. No post-deploy
+    /// readback: everything a require could check here is already guaranteed
+    /// by the constructor, the v4-periphery `01_PoolManager` shape. The free
+    /// input is governance, guarded in `resolveGovernance` before broadcast.
+    function core(address governance) internal returns (ViFiCore) {
+        return new ViFiCore(governance);
+    }
+
+    /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
+    /*                         ViFiRouter                         */
+    /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
+
+    /// @dev Deploys a router bound to the supplied core and USDC token. The
+    /// one require guards the operator-supplied core address: the constructor
+    /// only zero-checks, so binding a dead core would otherwise succeed
+    /// silently and irrecoverably. Everything the constructor itself
+    /// guarantees is not re-checked.
+    function router(IViFiCore core, address usdc) internal returns (ViFiRouter) {
+        require(address(core).code.length > 0, "router: core code");
+        return new ViFiRouter(core, usdc);
+    }
+}

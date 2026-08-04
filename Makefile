@@ -33,7 +33,7 @@ COVERAGE_MIN ?= 95
 
 .PHONY: install hooks hooks-run hooks-uninstall
 .PHONY: build fmt fmt-check lint-events test test-pr test-ci coverage snapshot clean
-.PHONY: deploy-vifi deploy-vifi-simulate check-rpc
+.PHONY: deploy-vifi deploy-vifi-simulate deploy-vifi-router deploy-vifi-router-simulate check-rpc check-core
 
 # Flags shared by every `forge script` invocation. Keystore account auth, never
 # a raw private key.
@@ -139,5 +139,28 @@ deploy-vifi-simulate: check-rpc
 deploy-vifi: check-rpc
 	@$(FORGE) script script/DeployViFiCore.s.sol:DeployViFiCore \
 		$(FORGE_SCRIPT_FLAGS) \
+		--rpc-url $(RPC_URL) --chain-id $(CHAIN_ID) \
+		--broadcast
+
+# Deploy ViFiRouter against an existing core. The core chains in as a
+# run(address) argument, v4-periphery's product-deploy shape: pass
+# CORE=<address>, read from the chain or this chain's committed
+# broadcast/DeployViFiCore.s.sol/<id>/run-latest.json. Canonical USDC comes
+# from Addresses.sol; the script's post-deploy asserts abort the run during
+# forge's pre-broadcast simulation if the live wiring disagrees.
+#   make deploy-vifi-router CORE=0x... CHAIN_ID=84532
+check-core:
+	@test -n "$(CORE)" || { echo "error: CORE unset — pass CORE=<ViFiCore address> (this chain's record: broadcast/DeployViFiCore.s.sol/$(CHAIN_ID)/run-latest.json)"; exit 1; }
+
+deploy-vifi-router-simulate: check-rpc check-core
+	@$(FORGE) script script/DeployViFiRouter.s.sol:DeployViFiRouter \
+		$(FORGE_SCRIPT_FLAGS) \
+		--sig "run(address)" $(CORE) \
+		--rpc-url $(RPC_URL) --chain-id $(CHAIN_ID)
+
+deploy-vifi-router: check-rpc check-core
+	@$(FORGE) script script/DeployViFiRouter.s.sol:DeployViFiRouter \
+		$(FORGE_SCRIPT_FLAGS) \
+		--sig "run(address)" $(CORE) \
 		--rpc-url $(RPC_URL) --chain-id $(CHAIN_ID) \
 		--broadcast

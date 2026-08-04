@@ -136,7 +136,7 @@ Layout - three subfolders, load-bearing `.s.sol` vs `.sol` distinction:
 | `script/interactions/` | On-chain interaction scripts | `<Thing>Interactions.s.sol` |
 | `output/` (gitignored) | Disposable run reports written by deploy scripts | `*.json` |
 
-**Deploy scripts are thin, untested shells.** All deploy logic (config resolution, deployment, post-deploy verification) lives in a `script/helpers/` library the test suite exercises directly (`ViFiCoreDeploy`); the `.s.sol` script only adds broadcast, logging, and the run report. Tests never execute a script entry point, so scripts need no execution-context introspection (`vm.isContext`) - same factoring as aave-v4 (`src/deployments/` orchestration) and uniswap v4-periphery (`test/shared/Deploy.sol` helpers).
+**Deploy scripts are thin, untested shells.** All deploy logic (config resolution, deployment, post-deploy verification) lives in the shared `script/helpers/Deploy.sol` library the test suite exercises directly; the `.s.sol` script only adds broadcast, logging, and the run report. Tests never execute a script entry point, so scripts need no execution-context introspection (`vm.isContext`) - same factoring as aave-v4 (`src/deployments/` orchestration) and uniswap v4-periphery (`test/shared/Deploy.sol` helpers).
 
 **Unified wrapper patterns** (three idioms):
 1. Stateless `library` of pure/view script helpers. Single source of truth for the logic it wraps (deploy steps, timing, parsing). Consumed by scripts and tests alike.
@@ -157,7 +157,7 @@ Layout - three subfolders, load-bearing `.s.sol` vs `.sol` distinction:
 - Add test-hook setters (`setConfigToml`, `setCurrenciesToml`, `setCurveFactoryRegistryPath`) plus context guards (`isTestContext(vm)`, `isScriptContext(vm)`, `isBroadcastContext(vm)`) so scripts are unit-testable without files and skip forking in tests. File-writes gate on `isBroadcastContext` specifically (section 8).
 
 **Post-deploy verification (hard convention)**:
-- Every deploy script MUST end with a block of `require` assertions that verify the deployed system against its intended config: for each contract assert wiring (owner / admin / roles), immutable and init values (rates, caps, bounds, decimals), and cross-references between contracts. Deploy scripts double as deployment self-tests, so a misconfigured deploy reverts instead of shipping. Assert only what can actually differ - a check the constructor or the EVM already guarantees can never fire, and is dead weight that reads as a real threat model (section 11).
+- Guard every free input with a `require` that can actually fire: config values before broadcast, and operator-supplied dependency addresses at the deploy seam (a dependency's `code.length`, since a constructor only zero-checks). Do NOT re-assert what `new` already guarantees - a post-deploy readback of a constructor-set immutable can never fire and is dead weight that reads as a real threat model (section 11; the v4-periphery `01_PoolManager` shape is a fresh `new` with no guards at all). Deploy scripts still double as deployment self-tests; the requires just live where the inputs are free.
 - Use short bare-label reasons for these asserts (`require(vault.asset() == asset, "asset")`), distinct from the `Scope__Error` production convention.
 
 **Logging / output**:

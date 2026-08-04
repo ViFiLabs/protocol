@@ -3,12 +3,12 @@ pragma solidity ^0.8.30;
 
 import {Script} from "@forge-std/Script.sol";
 import {console} from "@forge-std/console.sol";
-import {ViFiCoreDeploy} from "script/helpers/ViFiCoreDeploy.sol";
+import {Deploy} from "script/helpers/Deploy.sol";
 import {ViFiCore} from "src/ViFiCore.sol";
 
 /// @notice Deploys `ViFiCore` against the config for the current chain.
-/// @dev Thin, untested shell: all deploy logic (config resolution, deployment, post-deploy
-/// verification) lives in `ViFiCoreDeploy`, which the test suite exercises directly. This
+/// @dev Thin, untested shell: all deploy logic (config resolution and deployment)
+/// lives in the shared `Deploy` library, which the test suite exercises directly. This
 /// contract only adds what cannot run under test: broadcast, logging, and the run report.
 ///
 /// Chain binding lives at the invocation layer: each Makefile deploy recipe pins `--chain-id`,
@@ -29,17 +29,15 @@ contract DeployViFiCore is Script {
     string internal constant OUTPUT_DIR = "output/deployments/";
 
     function run() public returns (Deployment memory deployment) {
-        address governance = ViFiCoreDeploy.resolveGovernance(vm.readFile(DEFAULT_CONFIG_PATH));
+        address governance = Deploy.resolveGovernance(vm.readFile(DEFAULT_CONFIG_PATH));
 
         console.log("chain:      %s", block.chainid);
         console.log("governance: %s", governance);
 
         // Explicit sender: the keystore account passed via `--account`, never a raw private key.
         vm.startBroadcast(msg.sender);
-        ViFiCore core = ViFiCoreDeploy.deploy(governance);
+        ViFiCore core = Deploy.core(governance);
         vm.stopBroadcast();
-
-        ViFiCoreDeploy.verify(core, governance);
 
         console.log("ViFiCore:   %s", address(core));
         console.log("code size:  %s bytes", address(core).code.length);
