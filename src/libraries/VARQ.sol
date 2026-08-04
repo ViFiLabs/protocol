@@ -69,6 +69,67 @@ library VARQ {
         outF = Fiat.wrap(dF + swapF);
     }
 
+    /// @notice The contraction primitive (spec 3.2, CM 5.2): vFiat in, the exit
+    ///         split at the quadratic root, the pool leg swapped in reverse, the
+    ///         exercise leg redeemed at par, the fee skimmed off the USD out.
+    /// @dev Every quantity is 18d. The row, verbatim from CM 5.2: the split
+    ///      `Delta^opt_R = x(Delta^exit_F)` (Def. 7, the #23 root); the reverse
+    ///      swap `Delta^swap_F = Y_F Delta^opt_R / (X_R - Delta^opt_R)`; the
+    ///      redemption `Delta_U = Delta^opt_R` at nominal par (Def. 3); the
+    ///      refund `Delta^ref_F = (Delta^exit_F - Delta^swap_F) - Delta^opt_R P_R`;
+    ///      and the terminal skim `Delta^out_U = Delta_U (1 - gamma)`. Only the
+    ///      exercised fiat leaves supply, never the whole exit: the swap leg
+    ///      moves fiat into `Y_F` rather than retiring it (the A.1 erratum).
+    /// @dev Rate-neutral by construction (CM Prop. 5): `S_F` and `S_R` fall in
+    ///      the ratio `P_R`, so the rate the remaining holders sit at is
+    ///      untouched and no funding state moves - the row's `Delta C_U` is 0.
+    /// @dev Holdings are not booked here: `wF` unbooks at settle time, when the
+    ///      caller's vFiat debt clears through `burn` (spec 5.1). Booking it
+    ///      here would double-count against that burn and break I2 and I9.
+    /// @dev Rounding favors the protocol at every step: the root floors, the
+    ///      swap output floors, the exercised leg floors, and the fee ceils.
+    ///      The residual those floors leave is protocol dust, swept to `zF`
+    ///      (G-29) rather than refunded; the root's postcondition
+    ///      `consumed(x) <= Delta^exit_F` is what makes it non-negative, and a
+    ///      mis-solved root underflows here rather than sweeping user fiat.
+    /// @return outU The USD owed to the caller after the skim, 18d.
+    function contraction(DataTypes.CoreStorage storage s, bytes32 ccy, Fiat exitF) internal returns (Dollars outU) {
+        DataTypes.VFE storage vfe = s.vfes[ccy];
+        uint256 exit = Fiat.unwrap(exitF);
+
+        // Requirements: nothing is redeemable against an empty redemption
+        // supply, and P_R is undefined there.
+        require(vfe.sR != 0, Errors.VARQ__NoRedemption());
+
+        uint256 pR = (Fiat.unwrap(vfe.sF) * WAD) / vfe.sR;
+        uint256 optR = optimalR(vfe.xR, Fiat.unwrap(vfe.yF), pR, exit);
+
+        // The two legs the split pays for: fiat into the pool for R, then that
+        // R exercised at P_R. Both floor, so the consumed total never exceeds
+        // the exit and the difference is the dust.
+        uint256 swapF = (Fiat.unwrap(vfe.yF) * optR) / (vfe.xR - optR);
+        uint256 exercised = (optR * pR) / WAD;
+        uint256 refundF = exit - swapF - exercised;
+
+        // The fee is terminal, on the USD leg, ceiled so the protocol never
+        // under-collects (CM Remark 4: the swap and the quadratic are fee-free).
+        uint256 fee = (optR * vfe.config.gamma + TOTAL_BPS - 1) / TOTAL_BPS;
+        uint256 alpha = (fee * vfe.config.alphaShare) / TOTAL_BPS;
+
+        // Effects. Supplies, then the pool, then the buckets and the escrow.
+        vfe.sU = vfe.sU - Dollars.wrap(optR);
+        vfe.sR = vfe.sR - optR;
+        vfe.sF = vfe.sF - Fiat.wrap(exercised);
+        vfe.xR = vfe.xR - optR;
+        vfe.yF = vfe.yF + Fiat.wrap(swapF);
+        vfe.zF = vfe.zF + Fiat.wrap(refundF);
+        vfe.qU = vfe.qU + Dollars.wrap(alpha);
+        vfe.bU = vfe.bU + Dollars.wrap(fee - alpha);
+
+        outU = Dollars.wrap(optR - fee);
+        vfe.eU = vfe.eU - outU;
+    }
+
     /// @notice The R issued for a post-fee input under the funding rule, its
     ///         budget constraint, and the equilibrium crossing (CM Def. 6,
     ///         I2-I3, Cor. 2).

@@ -1,0 +1,208 @@
+// SPDX-License-Identifier: MIT
+pragma solidity 0.8.30;
+
+import {Test} from "@forge-std/Test.sol";
+import {Errors} from "src/utils/Errors.sol";
+import {ContractionHarness} from "test/utils/ContractionHarness.sol";
+
+/// @notice The CM 5.2 exit row: the optimal split, the reverse swap, the
+/// exercise at par, and the terminal skim.
+/// @dev Measures the library member against the maths, not the settlement
+/// wrapper: the exit fiat is passed directly and the USD owed comes back as a
+/// return value, because the delta pair and the native down-scale belong to
+/// the core entrypoint that lands with the second half of #35.
+contract ViFiCoreContractionTest is Test {
+    ContractionHarness internal core;
+
+    bytes32 internal constant CCY = bytes32((uint256(1) << 160) | uint256(0xc0ffee));
+    uint256 internal constant WAD = 1e18;
+
+    /// @dev CM's reference VFE (Example 1), 18d: P_R = S_F/S_R = 18 and the
+    /// pool sits at rho = Y_F/X_R = 10, with 500 of circulating fiat.
+    uint256 internal constant SR = 100e18;
+    uint256 internal constant SF = 1800e18;
+    uint256 internal constant XR = 100e18;
+    uint256 internal constant YF = 1000e18;
+    uint256 internal constant WF = 500e18;
+    uint256 internal constant CU = 5e18;
+
+    function setUp() public {
+        core = new ContractionHarness();
+    }
+
+    function _seed(uint256 gammaBps, uint256 alphaBps) internal {
+        core.seedContractionState(CCY, SR, SF, XR, YF, WF, CU, gammaBps, alphaBps);
+    }
+
+    /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
+    /*                   the worked CM example                    */
+    /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
+
+    /// @dev CM Example 3, the fixture that closes in exact arithmetic: exiting
+    /// the entire circulating supply of 500 obtains x(500) = 600/36 = 16.67 R,
+    /// the quantity CM meets again as Delta^max_R.
+    function test_contraction_reproducesTheWorkedExample() public {
+        _seed(0, 0);
+
+        uint256 root = core.rootFor(CCY, WF);
+
+        assertEq(root, (600e18 * WAD) / 36e18, "x(500) = (3300 - 2700) / 36");
+        assertApproxEqAbs(root, 16.666666666666666666e18, 1, "16.67 R, as printed");
+    }
+
+    /// @dev The refund vanishes at the optimum (CM Def. 7): the two legs the
+    /// split pays for consume the exit down to flooring dust, which is what
+    /// makes the split optimal rather than merely feasible.
+    function test_contraction_theOptimumConsumesTheWholeExit() public {
+        _seed(0, 0);
+        uint256 zfBefore = core.zfOf(CCY);
+
+        core.contract_(CCY, WF);
+
+        assertLt(core.zfOf(CCY) - zfBefore, 100, "the residual is dust, not a refund");
+    }
+
+    /// @dev The pool leg buys R and the exercise leg redeems it at par, so the
+    /// caller receives the root itself when no fee is charged (Def. 3).
+    function test_contraction_redeemsAtNominalPar() public {
+        _seed(0, 0);
+        uint256 root = core.rootFor(CCY, WF);
+
+        uint256 outU = core.contract_(CCY, WF);
+
+        assertEq(outU, root, "R exercises one for one with USD");
+    }
+
+    /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
+    /*                    the conservation row                    */
+    /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
+
+    /// @dev CM Prop. 4: the row is (-D_U, -D_U, +alpha D_U gamma, +beta D_U
+    /// gamma, 0 | 0, -D_U(1-gamma)). Every entry, at a fee that splits.
+    function test_contraction_matchesTheConservationRow() public {
+        _seed(30, 6000); // 0.30% fee, 60% of it to alpha
+        uint256 root = core.rootFor(CCY, WF);
+        uint256 fee = (root * 30 + 9_999) / 10_000;
+
+        uint256 outU = core.contract_(CCY, WF);
+
+        assertEq(core.suOf(CCY), SR + CU - root, "S_U falls by the redemption");
+        assertEq(core.srOf(CCY), SR - root, "S_R falls by the same");
+        assertEq(core.quOf(CCY), (fee * 6000) / 10_000, "alpha share to Q_U");
+        assertEq(core.buOf(CCY), fee - (fee * 6000) / 10_000, "beta share to B_U");
+        assertEq(core.euOf(CCY), SR + CU - outU, "escrow falls by the net out only");
+        assertEq(outU, root - fee, "the skim is terminal, on the USD leg");
+    }
+
+    /// @dev I1 restated as the row's own identity: what left the escrow equals
+    /// what left supply less what the buckets kept.
+    function test_contraction_conservesEscrow() public {
+        _seed(30, 6000);
+
+        core.contract_(CCY, WF);
+
+        assertEq(core.euOf(CCY), core.suOf(CCY) + core.quOf(CCY) + core.buOf(CCY), "I1 holds post-contraction");
+    }
+
+    /// @dev I3: the redeemed R leaves the pool, so supply and location fall
+    /// together and the parked book is untouched.
+    function test_contraction_conservesRedemptionLocation() public {
+        _seed(0, 0);
+
+        core.contract_(CCY, WF);
+
+        assertEq(core.srOf(CCY), core.xrOf(CCY), "S_R = X_R + Z_R with an empty parked book");
+    }
+
+    /// @dev The buffer is untouched, which is the row's `Delta C_U = 0` and the
+    /// reason an exit moves no funding state.
+    function test_contraction_leavesTheBufferUntouched() public {
+        _seed(0, 0);
+
+        core.contract_(CCY, WF);
+
+        assertEq(core.suOf(CCY) - core.srOf(CCY), CU, "C_U is unchanged by the exit");
+    }
+
+    /// @dev Only the exercised fiat leaves supply, never the whole exit: the
+    /// swap leg moves fiat into the pool rather than retiring it. This is the
+    /// A.1 erratum, and asserting it is what keeps the double-count out.
+    function test_contraction_retiresOnlyTheExercisedFiat() public {
+        _seed(0, 0);
+        uint256 root = core.rootFor(CCY, WF);
+        uint256 exercised = (root * ((SF * WAD) / SR)) / WAD;
+
+        core.contract_(CCY, WF);
+
+        assertEq(core.sfOf(CCY), SF - exercised, "S_F falls by the exercise leg alone");
+    }
+
+    /// @dev Holdings do not unbook here: `wF` moves at settle time, when the
+    /// caller's vFiat debt clears through `burn` (spec 5.1). The gap the exit
+    /// leaves in I2 is exactly what that burn will remove.
+    function test_contraction_deferredFiatGapEqualsTheExit() public {
+        _seed(0, 0);
+
+        core.contract_(CCY, WF);
+
+        uint256 fiatSum = core.wFOf(CCY) + core.yfOf(CCY) + core.zfOf(CCY);
+        assertEq(fiatSum, core.sfOf(CCY) + WF, "the I2 gap is exactly the exit the burn retires");
+    }
+
+    /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
+    /*                    the standing properties                 */
+    /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
+
+    /// @dev CM Prop. 5, the property the whole design turns on: whoever leaves,
+    /// the rate the remaining holders sit at is untouched. Exact in real
+    /// arithmetic; integer flooring leaves at most a wei of drift.
+    function test_fuzz_contraction_isRateNeutral(uint256 exitF) public {
+        exitF = bound(exitF, 1e15, WF);
+        _seed(0, 0);
+        uint256 rateBefore = (SF * WAD) / SR;
+
+        core.contract_(CCY, exitF);
+
+        uint256 rateAfter = (core.sfOf(CCY) * WAD) / core.srOf(CCY);
+        assertApproxEqAbs(rateAfter, rateBefore, 1e3, "P_R survives the exit");
+    }
+
+    /// @dev The dust is non-negative by the root's postcondition
+    /// `consumed(x) <= exit`, which is what stops a mis-solved root sweeping
+    /// user fiat: the two legs together never exceed what the caller committed.
+    function test_fuzz_contraction_dustIsNonNegative(uint256 exitF) public {
+        exitF = bound(exitF, 1e15, WF);
+        _seed(0, 0);
+        uint256 zfBefore = core.zfOf(CCY);
+
+        core.contract_(CCY, exitF);
+
+        assertGe(core.zfOf(CCY), zfBefore, "the residual never runs negative");
+    }
+
+    /// @dev The exit never over-pays: what the caller receives is bounded by
+    /// the R the split obtained, and the fee only reduces it further.
+    function test_fuzz_contraction_neverOverPays(uint256 exitF, uint256 gammaBps) public {
+        exitF = bound(exitF, 1e15, WF);
+        gammaBps = bound(gammaBps, 0, 100);
+        _seed(gammaBps, 5000);
+        uint256 root = core.rootFor(CCY, exitF);
+
+        uint256 outU = core.contract_(CCY, exitF);
+
+        assertLe(outU, root, "never more than the redeemed par");
+    }
+
+    /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
+    /*                        the guards                          */
+    /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
+
+    /// @dev An empty redemption supply has nothing to redeem against and no
+    /// P_R to price the exercise leg at.
+    function test_contraction_revertsWithoutRedemptionSupply() public {
+        core.seedContractionState(CCY, 0, 0, 0, 0, 0, 0, 0, 0);
+
+        vm.expectRevert(Errors.VARQ__NoRedemption.selector);
+        core.contract_(CCY, 1e18);
+    }
+}
