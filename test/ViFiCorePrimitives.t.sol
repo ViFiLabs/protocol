@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 pragma solidity 0.8.30;
 
-import {Test, Vm} from "@forge-std/Test.sol";
+import {Test} from "@forge-std/Test.sol";
 import {IViFiCore} from "src/interfaces/IViFiCore.sol";
 import {Errors} from "src/utils/Errors.sol";
 import {LockHarness, ClearingRouter} from "test/utils/LockHarness.sol";
@@ -100,11 +100,11 @@ contract ViFiCorePrimitivesTest is Test {
     /// native input and the 18d output.
     function test_expansion_emitsAtThePrimitive() public {
         uint256 amountIn = 100 * ONE_USDC;
+        uint256 amountOut = 2700e18;
 
-        vm.recordLogs();
+        vm.expectEmit(true, true, false, true);
+        emit IViFiCore.Expansion(CCY, address(router), amountIn, amountOut);
         router.expansionPlan(usdc, CCY, amountIn, USER);
-
-        assertEq(uint256(uint128(router.recordedAmount1())), _loggedAmountOut(), "logged output is the vFiat credit");
     }
 
     /// @dev The fee never forms a delta leg: it splits into the buckets, so the
@@ -154,17 +154,5 @@ contract ViFiCorePrimitivesTest is Test {
     function test_expansion_unsettledLegRevertsAtTheClose() public {
         vm.expectRevert(Errors.VFC__CurrencyNotSettled.selector);
         core.expandOnly(CCY, 100 * ONE_USDC);
-    }
-
-    /// @dev Reads the `Expansion` log's `amountOut` word.
-    function _loggedAmountOut() private returns (uint256 amountOut) {
-        Vm.Log[] memory logs = vm.getRecordedLogs();
-        for (uint256 i = 0; i < logs.length; i++) {
-            if (logs[i].topics[0] == IViFiCore.Expansion.selector) {
-                (, amountOut) = abi.decode(logs[i].data, (uint256, uint256));
-                return amountOut;
-            }
-        }
-        revert("no Expansion log");
     }
 }

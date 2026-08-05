@@ -34,15 +34,16 @@ interface IViFiCore is IExtsload, IExttload {
      * @dev Emitted by `expansion` for both the direct-mint and vpAMM-forward-swap legs
      *      (spec 3.1; event surface spec 4).
      * @param ccy       The versioned currency id.
-     * @param to        The vFiat recipient.
+     * @param caller    The session actor; the settlement leg, not this primitive, chooses the recipient.
      * @param amountIn  Gross USDC received before the gamma skim, 6d.
      * @param amountOut Total vFiat delivered, 18d.
      */
-    event Expansion(bytes32 indexed ccy, address indexed to, uint256 amountIn, uint256 amountOut);
+    event Expansion(bytes32 indexed ccy, address indexed caller, uint256 amountIn, uint256 amountOut);
 
     /**
      * @notice Records vFiat returned and net USDC delivered by a contraction.
-     * @dev Emitted by `contraction` (spec 3.2; event surface spec 4).
+     * @dev Emitted by `contraction` (spec 3.2; event surface spec 4). When the primitive lands,
+     *      its indexed actor follows `Expansion`'s session-caller ruling.
      * @param ccy       The versioned currency id.
      * @param from      The vFiat holder contracted from.
      * @param amountIn  vFiat received, 18d.
@@ -75,7 +76,8 @@ interface IViFiCore is IExtsload, IExttload {
 
     /**
      * @notice Records vFiat redeemed against the frozen rate after termination.
-     * @dev Emitted by `claimLocked` (spec 7.3; event surface spec 4).
+     * @dev Emitted by `claimLocked` (spec 7.3; event surface spec 4). When the primitive lands,
+     *      its indexed actor follows `Expansion`'s session-caller ruling.
      * @param ccy     The terminated versioned currency id.
      * @param holder  The holder whose vFiat is redeemed.
      * @param fiatIn  vFiat redeemed at `lockedRate`, 18d.
