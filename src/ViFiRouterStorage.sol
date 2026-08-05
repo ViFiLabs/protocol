@@ -22,8 +22,8 @@ abstract contract ViFiRouterStorage {
     /// @dev Core opened and settled by every router entrypoint.
     IViFiCore internal immutable i_core;
 
-    /// @dev Router-side settlement fact. If the core ever binds USDC itself,
-    /// deployment must verify the two bindings agree.
+    /// @dev Router-side settlement fact. The constructor verifies that it
+    /// agrees with the core's immutable USDC binding.
     address internal immutable i_usdc;
 
     /// @dev USDC's external-token delta key: its address widened to bytes32.
@@ -44,6 +44,8 @@ abstract contract ViFiRouterStorage {
     constructor(IViFiCore _core, address _usdc) {
         require(address(_core) != address(0), Errors.VFR__ZeroCore());
         require(_usdc != address(0), Errors.VFR__ZeroUsdc());
+        address coreUsdc = _core.usdc();
+        require(coreUsdc == _usdc, Errors.VFR__UsdcMismatch(coreUsdc, _usdc));
 
         i_core = _core;
         i_usdc = _usdc;

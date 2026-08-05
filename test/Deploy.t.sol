@@ -52,12 +52,13 @@ contract DeployTest is Test {
     /*                          ViFiCore                          */
     /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
 
-    function test_core_bindsGovernance() public {
+    function test_core_bindsGovernanceAndUsdc() public {
         address governance = vm.parseAddress(GOVERNANCE_ADDR);
 
         ViFiCore core = Deploy.core(governance, Addresses.USDC_BASE_SEPOLIA);
 
         assertEq(core.governance(), governance);
+        assertEq(core.usdc(), Addresses.USDC_BASE_SEPOLIA);
         assertGt(address(core).code.length, 0);
     }
 

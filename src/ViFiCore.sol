@@ -325,4 +325,9 @@ contract ViFiCore is ViFiCoreStorage, IViFiCore, ERC6909Claims, Extsload, Exttlo
     function governance() external view returns (address) {
         return i_governance;
     }
+
+    /// @inheritdoc IViFiCore
+    function usdc() external view returns (address) {
+        return i_usdc;
+    }
 }

@@ -397,4 +397,12 @@ interface IViFiCore is IExtsload, IExttload {
      * @return The governance address.
      */
     function governance() external view returns (address);
+
+    /**
+     * @notice The boundary asset expansion books its external settlement leg against.
+     * @dev Fixed at construction and immutable thereafter. A router serving this core must bind
+     *      the same address or its settlement plan would leave the core's external leg open.
+     * @return The core's USDC boundary-asset address.
+     */
+    function usdc() external view returns (address);
 }

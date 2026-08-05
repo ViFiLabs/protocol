@@ -96,6 +96,9 @@ library Errors {
     /// @notice The router was constructed without a USDC boundary token.
     error VFR__ZeroUsdc();
 
+    /// @notice The core and router were constructed with different USDC boundary assets.
+    error VFR__UsdcMismatch(address core, address router);
+
     /// @notice Plan execution began after the caller's last acceptable timestamp.
     error VFR__DeadlineExpired(uint256 deadline, uint256 nowTs);
 

@@ -30,8 +30,8 @@ abstract contract ViFiCoreStorage {
     /// @dev The protocol's USDC boundary asset. Bound here, not passed per
     /// call: a primitive books the external leg against this address, so a
     /// caller-named token could settle an expansion with a worthless asset.
-    /// The router binds the same address; deployment must verify the two
-    /// agree (spec 6.6, and the I7 custody read once it lands).
+    /// The router constructor verifies that its own binding agrees with this
+    /// one (spec 6.6, and the I7 custody read once it lands).
     address internal immutable i_usdc;
 
     /// @dev Local alias for the shared root used by every slot consumer.
