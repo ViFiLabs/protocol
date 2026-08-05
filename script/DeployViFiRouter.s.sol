@@ -25,7 +25,7 @@ contract DeployViFiRouter is Script {
 
     string internal constant OUTPUT_DIR = "output/deployments/";
 
-    /// @notice Deploys against `core`, verifies wiring, and writes a report.
+    /// @notice Deploys against `core`; the router constructor verifies its USDC binding, and this writes a report.
     /// @param core The deployed ViFiCore this router binds immutably.
     /// @return deployment Router, dependencies, and chain id used by this run.
     function run(address core) public returns (Deployment memory deployment) {

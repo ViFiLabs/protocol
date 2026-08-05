@@ -14,7 +14,8 @@ contract ViFiCoreLockTest is Test {
     PlanRouter internal router;
 
     function setUp() public {
-        core = new LockHarness();
+        // No external leg in this suite: any non-zero boundary asset does.
+        core = new LockHarness(address(0xA0));
         router = new PlanRouter(core);
     }
 

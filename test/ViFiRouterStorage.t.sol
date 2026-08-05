@@ -19,6 +19,13 @@ contract ViFiRouterStorageTest is RouterFixtures {
         new ViFiRouter(IViFiCore(address(core)), address(0));
     }
 
+    function test_constructor_revertsOnUsdcMismatch() public {
+        address routerUsdc = address(0xBEEF);
+
+        vm.expectRevert(abi.encodeWithSelector(Errors.VFR__UsdcMismatch.selector, address(usdc), routerUsdc));
+        new ViFiRouter(IViFiCore(address(core)), routerUsdc);
+    }
+
     function test_msgSender_zeroOutsideActiveEntry() public view {
         assertEq(productionRouter.msgSender(), address(0));
     }

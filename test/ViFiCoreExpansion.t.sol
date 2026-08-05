@@ -58,7 +58,9 @@ contract ViFiCoreExpansionTest is Test {
         uint256 dR = dU;
         uint256 swapF = (YF * dR) / (XR + dR);
         assertEq(outF, (dU * OR_EQ) / WAD + swapF, "out = mint + swap");
-        assertEq(core.wFOf(CCY), outF, "holdings booked to the caller");
+        // Holdings do not book here: `wF` moves at take time, when the
+        // caller's delta clears through `mint` (spec 5.1).
+        assertEq(core.wFOf(CCY), SF - YF, "holdings unchanged until the take leg");
     }
 
     /// @dev The pool takes the minted R and gives up fiat: the vpAMM row.
@@ -286,16 +288,19 @@ contract ViFiCoreExpansionTest is Test {
         );
     }
 
-    /// @dev I2 in the fiat family: S_F = W_F + Y_F + Z_F holds across the
-    /// mint-and-swap, which is what makes the swap leg a move rather than an
-    /// issuance.
-    function test_fuzz_expansion_conservesFiatSupply(uint256 grossIn) public {
+    /// @dev I2 in the fiat family: S_F = W_F + Y_F + Z_F. Expansion leaves it
+    /// short by exactly what the caller is owed, because holdings book at take
+    /// time (spec 5.1); the gap closes when `mint` clears the positive delta,
+    /// which is why the identity is assertable only at lock close. Pinning the
+    /// gap to `outF` is what proves the deferral is exact rather than lossy.
+    function test_fuzz_expansion_deferredFiatGapEqualsTheCallerClaim(uint256 grossIn) public {
         grossIn = bound(grossIn, 1e12, 100_000e18);
         _seed(OR_EQ, 5e18, 20, 6000);
 
-        core.expand(CCY, grossIn);
+        uint256 outF = core.expand(CCY, grossIn);
 
-        assertEq(core.sfOf(CCY), core.wFOf(CCY) + core.yfOf(CCY) + core.zfOf(CCY), "I2 holds post-expansion");
+        uint256 fiatSum = core.wFOf(CCY) + core.yfOf(CCY) + core.zfOf(CCY);
+        assertEq(core.sfOf(CCY), fiatSum + outF, "the I2 gap is exactly the caller's claim");
     }
 
     /// @dev The buffer never goes negative, in any regime and at any size -

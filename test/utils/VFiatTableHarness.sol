@@ -9,7 +9,8 @@ import {Fiat} from "src/utils/Money.sol";
 /// (`config.fiatProxy`). Coherent, reachable state; migrates to real
 /// registerCurrency rungs when #36 lands.
 contract VFiatTableHarness is ViFiCore {
-    constructor() ViFiCore(address(1)) {}
+    // USDC is a non-zero placeholder: this harness never books an external leg.
+    constructor() ViFiCore(address(1), address(2)) {}
 
     function mint(address to, uint256 id, uint256 amount) external {
         _mint(to, id, amount);

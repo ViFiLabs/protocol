@@ -20,7 +20,8 @@ contract ViFiCoreDeltaTest is Test {
     bytes32 internal constant VERSIONED_KEY_V2 = bytes32((uint256(2) << 160) | uint256(0xc0ffee));
 
     function setUp() public {
-        core = new LockHarness();
+        // No external leg in this suite: any non-zero boundary asset does.
+        core = new LockHarness(address(0xA0));
         router = new DeltaRouter(core);
     }
 

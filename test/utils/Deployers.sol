@@ -33,7 +33,7 @@ abstract contract Deployers is Test {
 
     /// @dev Rung 1: a bare core bound to `GOVERNANCE`, nothing else wired.
     function deployFreshCore() internal {
-        core = new ViFiCore(GOVERNANCE);
+        core = new ViFiCore(GOVERNANCE, TEST_USDC);
         vm.label(address(core), "ViFiCore");
         vm.label(GOVERNANCE, "governance");
     }

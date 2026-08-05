@@ -32,6 +32,9 @@ library Errors {
     /// @notice The core would be permanently ungovernable, so construction is rejected outright.
     error VFC__ZeroGovernance();
 
+    /// @notice The core would have no boundary asset to book expansion's external leg against.
+    error VFC__ZeroUsdc();
+
     /// @notice The raw ERC-6909 `transfer` is closed by design: vFiat moves only through its
     /// currency's proxy (spec 6.3, decision 2026-07-19).
     error VFC__VFiatTransferClosed();
@@ -92,6 +95,9 @@ library Errors {
 
     /// @notice The router was constructed without a USDC boundary token.
     error VFR__ZeroUsdc();
+
+    /// @notice The core and router were constructed with different USDC boundary assets.
+    error VFR__UsdcMismatch(address core, address router);
 
     /// @notice Plan execution began after the caller's last acceptable timestamp.
     error VFR__DeadlineExpired(uint256 deadline, uint256 nowTs);

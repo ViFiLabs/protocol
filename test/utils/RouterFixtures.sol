@@ -28,6 +28,14 @@ abstract contract RouterFixtures is Test {
     address internal constant PROXY_B = address(0xB0B);
     address internal constant USER = address(0xCA11);
 
+    /// @dev Both currencies open at equilibrium (P_R = S_F/S_R = O_R = 18) with
+    /// no fee, so expansion runs at lambda = 1 and the plan arithmetic stays
+    /// legible: the pool is the only thing that moves the output off par.
+    uint256 internal constant SEED_SR = 100e18;
+    uint256 internal constant SEED_YF = 1800e18;
+    uint256 internal constant SEED_OR = 18e18;
+    uint256 internal constant SEED_CU = 5e18;
+
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
     /*                      State variables                       */
     /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
@@ -44,20 +52,33 @@ abstract contract RouterFixtures is Test {
 
     /// @dev Deploys production, primitive-complete, and decode-recording router variants.
     function setUp() public virtual {
-        core = new LockHarness();
         usdc = new MockToken("USD Coin", "USDC", 6);
+        core = new LockHarness(address(usdc));
         productionRouter = new ViFiRouter(IViFiCore(address(core)), address(usdc));
         router = new RouterHarness(core, address(usdc));
         decoder = new DecodeRouterHarness(IViFiCore(address(core)), address(usdc));
 
         core.seedCurrency(CCY_A, PROXY_A);
         core.seedCurrency(CCY_B, PROXY_B);
+        core.seedExpansionVfe(CCY_A, SEED_SR, SEED_YF, SEED_OR, SEED_CU, 0, 0);
+        core.seedExpansionVfe(CCY_B, SEED_SR, SEED_YF, SEED_OR, SEED_CU, 0, 0);
         vm.label(USER, "user");
     }
 
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
     /*                    Plan-building helpers                   */
     /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
+
+    /// @dev A core and router bound to the same boundary token. The core books
+    /// expansion's external leg against its own immutable, so a router settling
+    /// a different token would leave that leg open at the close - the binding
+    /// agreement the deploy path is required to verify.
+    function _deployPairFor(address token) internal returns (LockHarness pairCore, RouterHarness pairRouter) {
+        pairCore = new LockHarness(token);
+        pairRouter = new RouterHarness(pairCore, token);
+        pairCore.seedCurrency(CCY_A, PROXY_A);
+        pairCore.seedExpansionVfe(CCY_A, SEED_SR, SEED_YF, SEED_OR, SEED_CU, 0, 0);
+    }
 
     function _fundAndApproveUsdc(RouterHarness target, uint256 amount) internal {
         usdc.mint(USER, amount);
@@ -83,12 +104,14 @@ abstract contract RouterFixtures is Test {
         target.execute(abi.encode(actions, params), block.timestamp);
     }
 
+    /// @dev The vFiat legs are 18d and the external take is native, matching
+    /// what the primitives book on each side of the boundary.
     function _executeContraction(RouterHarness target, address token, uint256 amount) internal {
         uint256[] memory actions = _actions3(Actions.CONTRACT, Actions.SETTLE_ALL, Actions.TAKE_ALL);
         bytes[] memory params = new bytes[](3);
         params[0] = abi.encode(CCY_A, amount);
         params[1] = abi.encode(CCY_A, amount);
-        params[2] = abi.encode(_key(token), USER, amount);
+        params[2] = abi.encode(_key(token), USER, amount / 1e12);
         target.execute(abi.encode(actions, params), block.timestamp);
     }
 

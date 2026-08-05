@@ -44,7 +44,7 @@ contract DeployTest is Test {
     }
 
     function test_resolveUsdc_revertsOnUnsupportedChain() public {
-        vm.expectRevert(bytes("router: unsupported chain"));
+        vm.expectRevert(bytes("deploy: unsupported chain"));
         this.resolveUsdcExternal(31337);
     }
 
@@ -52,12 +52,13 @@ contract DeployTest is Test {
     /*                          ViFiCore                          */
     /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
 
-    function test_core_bindsGovernance() public {
+    function test_core_bindsGovernanceAndUsdc() public {
         address governance = vm.parseAddress(GOVERNANCE_ADDR);
 
-        ViFiCore core = Deploy.core(governance);
+        ViFiCore core = Deploy.core(governance, Addresses.USDC_BASE_SEPOLIA);
 
         assertEq(core.governance(), governance);
+        assertEq(core.usdc(), Addresses.USDC_BASE_SEPOLIA);
         assertGt(address(core).code.length, 0);
     }
 
@@ -66,7 +67,7 @@ contract DeployTest is Test {
     /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
 
     function test_router_bindsCoreAndUsdc() public {
-        ViFiCore core = new ViFiCore(address(0xBEEF));
+        ViFiCore core = new ViFiCore(address(0xBEEF), Addresses.USDC_BASE_SEPOLIA);
         ViFiRouter router = Deploy.router(IViFiCore(address(core)), Addresses.USDC_BASE_SEPOLIA);
 
         assertEq(address(router.core()), address(core));

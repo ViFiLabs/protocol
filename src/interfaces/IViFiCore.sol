@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 pragma solidity 0.8.30;
 
+import {BalanceDelta} from "v4-core/src/types/BalanceDelta.sol";
 import {Currency} from "v4-core/src/types/Currency.sol";
 import {IExtsload} from "v4-core/src/interfaces/IExtsload.sol";
 import {IExttload} from "v4-core/src/interfaces/IExttload.sol";
@@ -33,15 +34,16 @@ interface IViFiCore is IExtsload, IExttload {
      * @dev Emitted by `expansion` for both the direct-mint and vpAMM-forward-swap legs
      *      (spec 3.1; event surface spec 4).
      * @param ccy       The versioned currency id.
-     * @param to        The vFiat recipient.
+     * @param caller    The session actor; the settlement leg, not this primitive, chooses the recipient.
      * @param amountIn  Gross USDC received before the gamma skim, 6d.
      * @param amountOut Total vFiat delivered, 18d.
      */
-    event Expansion(bytes32 indexed ccy, address indexed to, uint256 amountIn, uint256 amountOut);
+    event Expansion(bytes32 indexed ccy, address indexed caller, uint256 amountIn, uint256 amountOut);
 
     /**
      * @notice Records vFiat returned and net USDC delivered by a contraction.
-     * @dev Emitted by `contraction` (spec 3.2; event surface spec 4).
+     * @dev Emitted by `contraction` (spec 3.2; event surface spec 4). When the primitive lands,
+     *      its indexed actor follows `Expansion`'s session-caller ruling.
      * @param ccy       The versioned currency id.
      * @param from      The vFiat holder contracted from.
      * @param amountIn  vFiat received, 18d.
@@ -74,7 +76,8 @@ interface IViFiCore is IExtsload, IExttload {
 
     /**
      * @notice Records vFiat redeemed against the frozen rate after termination.
-     * @dev Emitted by `claimLocked` (spec 7.3; event surface spec 4).
+     * @dev Emitted by `claimLocked` (spec 7.3; event surface spec 4). When the primitive lands,
+     *      its indexed actor follows `Expansion`'s session-caller ruling.
      * @param ccy     The terminated versioned currency id.
      * @param holder  The holder whose vFiat is redeemed.
      * @param fiatIn  vFiat redeemed at `lockedRate`, 18d.
@@ -268,6 +271,28 @@ interface IViFiCore is IExtsload, IExttload {
     function unlock(bytes calldata data) external returns (bytes memory result);
 
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
+    /*                 Primitives ( spec 3.1 - 3.5 )             */
+    /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
+
+    /**
+     * @notice Mints vFiat against USDC: the expansion primitive (spec 3.1, CM 5.1).
+     * @dev Session-only and permissionless. The fee comes off the top, the remainder mints fiat
+     *      at the oracle rate and redemption tokens at the funding-scaled rate, and the minted R
+     *      swaps forward through the vpAMM for additional fiat; the fee splits alpha to `qU` and
+     *      beta to `bU`, neither forming a delta leg. This books deltas rather than moving value:
+     *      the caller owes USDC in its native 6d and is owed vFiat at 18d, and both legs must
+     *      clear through the settlement verbs before the session closes. Holdings (`wF` and its
+     *      `wTknF` mirror) book at take time, not here, so I2 and I9 hold only at lock close.
+     *      Slippage and recipient protections are the caller's: this reverts on neither a poor
+     *      rate nor a small output.
+     * @param ccy The registered currency id to expand.
+     * @param amountIn Gross USDC entering, in native 6d, before the fee skim.
+     * @return delta The caller's position: `amount0` the USDC leg, negative in native 6d;
+     *         `amount1` the vFiat leg, positive at 18d.
+     */
+    function expansion(bytes32 ccy, uint256 amountIn) external returns (BalanceDelta delta);
+
+    /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
     /*              Settlement ( delta clearing, spec 2.1 )       */
     /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
 
@@ -374,4 +399,12 @@ interface IViFiCore is IExtsload, IExttload {
      * @return The governance address.
      */
     function governance() external view returns (address);
+
+    /**
+     * @notice The boundary asset expansion books its external settlement leg against.
+     * @dev Fixed at construction and immutable thereafter. A router serving this core must bind
+     *      the same address or its settlement plan would leave the core's external leg open.
+     * @return The core's USDC boundary-asset address.
+     */
+    function usdc() external view returns (address);
 }

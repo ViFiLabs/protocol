@@ -89,9 +89,11 @@ contract ViFiRouter is IViFiRouter, BaseActionsRouter, DeltaResolver {
         }
     }
 
-    // #94 supplies the expansion settlement wrapper over VARQ.expansion.
-    function _expand(bytes32, uint256) internal virtual returns (BalanceDelta) {
-        revert Errors.VFR__NotImplemented();
+    /// @dev The core owns the ledger row and the delta pair; the router only
+    /// hands it the plan's input and lets the settlement actions clear what it
+    /// books. Still virtual, so a harness can observe the call.
+    function _expand(bytes32 ccy, uint256 amountIn) internal virtual returns (BalanceDelta) {
+        return i_core.expansion(ccy, amountIn);
     }
 
     // #35 supplies the contraction primitive.

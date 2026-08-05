@@ -59,14 +59,16 @@ contract ViFiRouterTest is RouterFixtures {
     }
 
     function test_quoteExactInputSingle_wrapsPrimitiveFailure() public {
-        IViFiRouter.QuoteExactSingleParams memory quoteParams =
-            IViFiRouter.QuoteExactSingleParams({ccy: CCY_A, wrapper: bytes32(0), zeroForOne: true, exactAmount: 1});
+        // An unregistered currency has no VFE, so the primitive rejects it.
+        IViFiRouter.QuoteExactSingleParams memory quoteParams = IViFiRouter.QuoteExactSingleParams({
+            ccy: keccak256("UNREGISTERED.v1"), wrapper: bytes32(0), zeroForOne: true, exactAmount: 1e6
+        });
 
         // A genuine simulation failure surfaces wrapped in QuoterRevert's
         // UnexpectedRevertBytes, carrying the underlying revert data.
         vm.expectRevert(
             abi.encodeWithSelector(
-                QuoterRevert.UnexpectedRevertBytes.selector, abi.encodeWithSelector(Errors.VFR__NotImplemented.selector)
+                QuoterRevert.UnexpectedRevertBytes.selector, abi.encodeWithSelector(Errors.VFC__NotVFiat.selector)
             )
         );
         productionRouter.quoteExactInputSingle(quoteParams);

@@ -34,19 +34,21 @@ library Deploy {
     function resolveUsdc(uint256 chainId) internal pure returns (address usdc) {
         if (chainId == Addresses.BASE_CHAIN_ID) return Addresses.USDC_BASE;
         if (chainId == Addresses.BASE_SEPOLIA_CHAIN_ID) return Addresses.USDC_BASE_SEPOLIA;
-        revert("router: unsupported chain");
+        revert("deploy: unsupported chain");
     }
 
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
     /*                          ViFiCore                          */
     /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
 
-    /// @dev Deploys a core governed by the supplied address. No post-deploy
-    /// readback: everything a require could check here is already guaranteed
-    /// by the constructor, the v4-periphery `01_PoolManager` shape. The free
-    /// input is governance, guarded in `resolveGovernance` before broadcast.
-    function core(address governance) internal returns (ViFiCore) {
-        return new ViFiCore(governance);
+    /// @dev Deploys a core governed by the supplied address and bound to the
+    /// boundary asset its primitives book against. No post-deploy readback:
+    /// everything a require could check here is already guaranteed by the
+    /// constructor, the v4-periphery `01_PoolManager` shape. The free inputs
+    /// are governance and USDC, both guarded before broadcast by
+    /// `resolveGovernance` and `resolveUsdc`.
+    function core(address governance, address usdc) internal returns (ViFiCore) {
+        return new ViFiCore(governance, usdc);
     }
 
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/

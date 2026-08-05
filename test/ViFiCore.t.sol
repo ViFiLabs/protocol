@@ -23,12 +23,19 @@ contract ViFiCoreTest is Deployers {
     function test_constructor_emitsDeployed() public {
         vm.expectEmit(true, false, false, false);
         emit IViFiCore.Deployed(GOVERNANCE);
-        new ViFiCore(GOVERNANCE);
+        new ViFiCore(GOVERNANCE, TEST_USDC);
     }
 
     function test_constructor_revertsIfGovernanceIsZero() public {
         vm.expectRevert(Errors.VFC__ZeroGovernance.selector);
-        new ViFiCore(address(0));
+        new ViFiCore(address(0), TEST_USDC);
+    }
+
+    /// @dev The boundary asset is immutable, so a zero binding would leave
+    /// every expansion booking its external leg against address(0).
+    function test_constructor_revertsIfUsdcIsZero() public {
+        vm.expectRevert(Errors.VFC__ZeroUsdc.selector);
+        new ViFiCore(GOVERNANCE, address(0));
     }
 
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
