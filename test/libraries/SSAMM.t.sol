@@ -28,6 +28,14 @@ contract SSAMMTest is Test {
     /// anything a live peg sustains.
     uint256 internal constant MAX_SKEW = 10;
 
+    /// @dev Both Newton loops stop at `|x - prev| <= 1`, and `computeY` inherits
+    /// `computeD`'s wei, so the contract sits a small constant off a
+    /// fully-converged root. Measured rather than guessed: over the bounded
+    /// domain below the worst observed drift is 2 wei (a tolerance of 1 fails),
+    /// so this is that doubled - loose enough not to be brittle, tight enough
+    /// that a real divergence still trips it.
+    uint256 internal constant TOL = 4;
+
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
     /*                      the invariant D                       */
     /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
@@ -198,6 +206,55 @@ contract SSAMMTest is Test {
 
         assertEq(SSAMM.outFor(leg, leg, 1000, 10_000, true, 1_000e18), 0, "the fee took all of it");
         assertGt(SSAMM.outFor(leg, leg, 1000, 100, true, 1_000e18), 0, "at the 100 BPS ceiling it pays");
+    }
+
+    /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
+    /*                   differential oracle                      */
+    /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
+
+    /// @dev Against the MSML reference model carried at 60 digits (AGENTS 13,
+    /// layer 3). Both sides bind `Ann = A n^n`, so what this measures is
+    /// fixed-point and Newton drift, never a convention gap - the gap the
+    /// contract carried until the model was consulted.
+    function _reference(uint256 x, uint256 y, uint256 aSS, uint256 fSS, bool synToRwa, uint256 amountIn)
+        internal
+        returns (uint256)
+    {
+        string[] memory cmd = new string[](7);
+        cmd[0] = "python3";
+        cmd[1] = "test/differential/stable_swap.py";
+        cmd[2] = vm.toString(x);
+        cmd[3] = vm.toString(y);
+        cmd[4] = vm.toString(aSS);
+        cmd[5] = vm.toString(fSS);
+        cmd[6] = vm.toString(synToRwa ? uint256(1) : uint256(0));
+        string[] memory full = new string[](8);
+        for (uint256 i = 0; i < 7; i++) {
+            full[i] = cmd[i];
+        }
+        full[7] = vm.toString(amountIn);
+        return abi.decode(vm.ffi(full), (uint256));
+    }
+
+    function test_outFor_differentialAtTheReferenceBook() public {
+        uint256 x = 1_200_000e18;
+        uint256 y = 800_000e18;
+
+        uint256 ref = _reference(x, y, 1000, 0, true, 100_000e18);
+        uint256 sol = SSAMM.outFor(x, y, 1000, 0, true, 100_000e18);
+
+        assertApproxEqAbs(sol, ref, TOL, "the skewed book drifted from the model");
+    }
+
+    function test_fuzz_outFor_differential(uint256 x, uint256 y, uint256 amountIn, bool synToRwa) public {
+        x = bound(x, MIN_LEG, MAX_LEG);
+        y = bound(y, x / MAX_SKEW == 0 ? 1 : x / MAX_SKEW, x * MAX_SKEW);
+        amountIn = bound(amountIn, 1e15, (synToRwa ? x : y) / 10);
+
+        uint256 ref = _reference(x, y, 1000, 30, synToRwa, amountIn);
+        uint256 sol = SSAMM.outFor(x, y, 1000, 30, synToRwa, amountIn);
+
+        assertApproxEqAbs(sol, ref, TOL, "drifted from the model");
     }
 
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/

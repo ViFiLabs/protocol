@@ -23,6 +23,21 @@ library SSAMM {
     /// @dev Two-asset book, so `n = 2` everywhere the StableSwap form carries `n`.
     uint256 internal constant N_COINS = 2;
 
+    /// @dev THE AMPLIFICATION CONVENTION, stated once so the three symbols that
+    /// look alike cannot drift apart again:
+    ///
+    ///   `A_ss`  the stored registration parameter, `BookConfig.aSS`
+    ///   `Ann`   the coefficient in both Newton iterates, `A_ss * n^n` (= 4 * A_ss)
+    ///   `n`     `N_COINS`, 2
+    ///
+    /// `A_ss` is the StableSwap whitepaper's `A`, which is what the MSML
+    /// reference model passes to `ss_d`/`ss_y` as its `A` (`a_ss = 1000` by
+    /// default, coefficient `4A`). It is NOT Curve's on-chain `amp`: Curve
+    /// stores `amp = A * n^(n-1)` and computes `Ann = amp * n`, so a value
+    /// copied from a Curve pool's storage is `n^(n-1)` = 2x too large here.
+    /// Later Curve contracts scale `amp` by `A_PRECISION = 100` on top of that.
+    /// Registration takes `A_ss`, never `amp`.
+
     /// @dev The fee denominator for `f_ss`, in BPS as the book stores it.
     uint256 internal constant TOTAL_BPS = 10_000;
 
@@ -32,15 +47,15 @@ library SSAMM {
     uint256 internal constant MAX_ITER = 255;
 
     /// @notice StableSwap invariant `D` for a two-asset book, via Newton iteration.
-    /// @dev Args `(x, y, aSS)`: the two reserves, 18d WAD and pre-normalized (spec 6.6), and the
-    ///      raw `A_ss`. Solves `4A(x + y) + D = 4AD + D^3 / (4xy)` for `D`, the Curve form at
-    ///      `n = 2`. The iterate is carried as Curve carries it, dividing by one reserve at a
-    ///      time, so the cube never materializes and the intermediate stays bounded.
+    /// @dev Args `(x, y, aSS)`: the two reserves, 18d WAD and pre-normalized (spec 6.6), and
+    ///      `A_ss`. Solves `4A(x + y) + D = 4AD + D^3 / (4xy)` for `D` at `n = 2`, where `A` is
+    ///      `aSS`. The iterate divides by one reserve at a time, so the cube never materializes
+    ///      and the intermediate stays bounded.
     function computeD(uint256 x, uint256 y, uint256 aSS) internal pure returns (uint256) {
         uint256 s = x + y;
         if (s == 0) return 0;
 
-        uint256 ann = aSS * N_COINS;
+        uint256 ann = aSS * N_COINS ** N_COINS;
         uint256 d = s;
 
         for (uint256 i = 0; i < MAX_ITER; i++) {
@@ -59,12 +74,13 @@ library SSAMM {
 
     /// @notice The output reserve that restores `D` once the input reserve holds `xNew`.
     /// @dev Solves `y^2 + by - c = 0` by Newton, with `b = xNew + D/Ann - D` folded as Curve
-    ///      folds it and `c = D^(n+1) / (n^n * xNew * Ann)`. Both roots are positive; the
-    ///      iterate starts at `D` and descends to the one on the curve.
+    ///      folds it and `c = D^(n+1) / (n^n * xNew * Ann)`, for the same `Ann` the library
+    ///      header defines. Both roots are positive; the iterate starts at `D` and descends to
+    ///      the one on the curve.
     function computeY(uint256 xNew, uint256 d, uint256 aSS) internal pure returns (uint256) {
         if (d == 0) return 0;
 
-        uint256 ann = aSS * N_COINS;
+        uint256 ann = aSS * N_COINS ** N_COINS;
 
         uint256 c = d;
         c = Math.mulDiv(c, d, xNew * N_COINS);

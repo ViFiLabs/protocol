@@ -91,14 +91,19 @@ library DataTypes {
     /// @notice Per-book parameters, fixed at listing (the Blue pattern, spec 2.3).
     struct BookConfig {
         /// @notice StableSwap amplification A_ss (default 1000).
+        /// @dev The whitepaper's `A`, which is what the MSML reference model
+        /// takes; the curve binds `Ann = A_ss * n^n`. NOT Curve's on-chain
+        /// `amp`, which is `A * n^(n-1)` and 2x this at n = 2, nor a value read
+        /// off a pool that scales `amp` by `A_PRECISION`. See `SSAMM.sol`.
         uint256 aSS;
         /// @notice Pool fee f_ss; may be zero; accrues to the book. // BPS
-        /// @dev Ceiling is 100 BPS, enforced at registration by genesis (#36),
-        /// not here: a free input belongs guarded where it is supplied. The
-        /// bound is load-bearing, not stylistic. At 10000 the fee consumes the
-        /// whole payout and every trade returns zero; above it the skim
-        /// underflows. 100 sits two orders above what a peg-holding book
-        /// charges in practice and leaves the payout property with margin.
+        /// @dev Bounded at registration by genesis (#36), not here: a free
+        /// input belongs guarded where it is supplied. The bound is
+        /// load-bearing, not stylistic. At 10000 the fee consumes the whole
+        /// payout and every trade returns zero; above it the skim underflows.
+        /// The ceiling itself is CM's `f_ss_max`, deferred to the G-48
+        /// addendum; 100 BPS is this PR's provisional figure, 20x the MSML
+        /// reference default of 5 BPS, and is not a ratified value.
         uint256 fSS;
         /// @notice Guarantor cooldown tau (default 7d, min 1d).
         uint64 tau;

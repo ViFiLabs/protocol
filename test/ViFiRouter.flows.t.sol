@@ -129,7 +129,7 @@ contract ViFiRouterFlowsTest is RouterFixtures {
         bytes32 wrapper = _key(address(rwaFiat));
         _seedSwapBook(wrapper);
         // Golden: the curve's output for 8 vFiat into a balanced book at A=1000.
-        uint256 expectedOut = 7_999_999_936_063_936_570;
+        uint256 expectedOut = 7_999_999_968_015_992_129;
         rwaFiat.mint(USER, amount);
         vm.prank(USER);
         rwaFiat.approve(address(router), amount);
@@ -152,7 +152,7 @@ contract ViFiRouterFlowsTest is RouterFixtures {
         MockToken rwaFiat = new MockToken("RWA Fiat", "RWA", 18);
         bytes32 wrapper = _key(address(rwaFiat));
         _seedSwapBook(wrapper);
-        uint256 expectedOut = 8_999_999_919_080_919_801;
+        uint256 expectedOut = 8_999_999_959_520_240_058;
         rwaFiat.mint(address(core), amount);
         vm.prank(USER);
         core.approve(address(router), uint256(CCY_A), amount);
@@ -255,7 +255,7 @@ contract ViFiRouterFlowsTest is RouterFixtures {
         // is seeded here, not in setUp, because listing one moves the fiat the
         // currency legs above are priced against.
         _seedSwapBook(wrapper);
-        uint256 curveOut = 122_999_984_886_115_515_063;
+        uint256 curveOut = 122_999_992_439_280_710_300;
         quoteParams.wrapper = wrapper;
         quoteParams.zeroForOne = true;
         (amountOut,) = router.quoteExactInputSingle(quoteParams);
