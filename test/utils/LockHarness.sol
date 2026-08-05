@@ -72,6 +72,68 @@ contract LockHarness is ViFiCore {
         return Dollars.unwrap(_coreStorage().vfes[ccy].hU);
     }
 
+    /// @dev Lists a wrapper book. The synthetic leg is not issued here, it
+    /// MOVES: circulating fiat that was tokenized becomes book-entry, so `wF`
+    /// and `sF` are untouched and only the two leaves trade places
+    /// (`W_F = W^tkn_F + sum_w X^syn_F(w)`). Seed a holder first with at least
+    /// `xSynF`, since that is the fiat the book takes. The rwa leg is external
+    /// property and sits outside `S_F` entirely.
+    function seedBook(bytes32 ccy, bytes32 wrapper, uint256 xSynF, uint256 yRwaF, uint256 aSS, uint256 fSS) external {
+        DataTypes.VFE storage vfe = _coreStorage().vfes[ccy];
+        DataTypes.WrapperBook storage book = vfe.books[wrapper];
+        book.xSynF = Fiat.wrap(xSynF);
+        book.yRwaF = Fiat.wrap(yRwaF);
+        book.cfg.aSS = aSS;
+        book.cfg.fSS = fSS;
+
+        vfe.xSynF = vfe.xSynF + Fiat.wrap(xSynF);
+        vfe.wTknF = vfe.wTknF - Fiat.wrap(xSynF);
+    }
+
+    /// @dev Retunes a listed book's fee without re-running the leaf move, so a
+    /// suite can price the same book with and without a fee.
+    function seedBookFee(bytes32 ccy, bytes32 wrapper, uint256 fSS) external {
+        _coreStorage().vfes[ccy].books[wrapper].cfg.fSS = fSS;
+    }
+
+    /// @dev Seeds a VFE deep enough to satisfy I1 to I5 on entry: supplies at
+    /// par with a buffer, the pool mirroring `sR` for I3, and all fiat in the
+    /// pool so the circulating leaves open empty.
+    function seedVfe(bytes32 ccy, uint256 sR, uint256 yF, uint256 cU) external {
+        DataTypes.VFE storage vfe = _coreStorage().vfes[ccy];
+        vfe.sR = sR;
+        vfe.xR = sR;
+        vfe.sU = Dollars.wrap(sR + cU);
+        vfe.eU = Dollars.wrap(sR + cU);
+        vfe.sF = Fiat.wrap(yF);
+        vfe.yF = Fiat.wrap(yF);
+    }
+
+    function xSynFOf(bytes32 ccy) external view returns (uint256) {
+        return Fiat.unwrap(_coreStorage().vfes[ccy].xSynF);
+    }
+
+    function bookXSynFOf(bytes32 ccy, bytes32 wrapper) external view returns (uint256) {
+        return Fiat.unwrap(_coreStorage().vfes[ccy].books[wrapper].xSynF);
+    }
+
+    function bookYRwaFOf(bytes32 ccy, bytes32 wrapper) external view returns (uint256) {
+        return Fiat.unwrap(_coreStorage().vfes[ccy].books[wrapper].yRwaF);
+    }
+
+    function sfOf(bytes32 ccy) external view returns (uint256) {
+        return Fiat.unwrap(_coreStorage().vfes[ccy].sF);
+    }
+
+    /// @dev Swaps inside a session and closes without clearing either leg: the
+    /// close-assert is the only thing between a booked delta and a
+    /// half-settled session.
+    function swapOnly(bytes32 ccy, bytes32 wrapper, bool synToRwa, uint256 amountIn) external {
+        _unlock();
+        this.swap(ccy, wrapper, synToRwa, amountIn);
+        _lock();
+    }
+
     /// @dev Restores I1-I5 for clearing tests that intentionally exercise one
     /// settlement verb without the lifecycle half that normally moves supply,
     /// reserves, and escrow together. Inputs describe the post-session state.
@@ -309,15 +371,16 @@ contract ClearingRouter {
     uint8 internal constant MIXED = 6;
     uint8 internal constant EXPANSION = 7;
     uint8 internal constant CONTRACTION = 8;
+    uint8 internal constant STABLE_SWAP = 9;
 
     /// @dev Recorded in storage so assertions outlive the session.
     uint256 public recordedPaid;
-    /// @dev Touched-set size sampled after a vFiat verb, before the close
-    /// clears it: the per-write touch is only observable mid-session.
-    uint256 public recordedTouched;
     /// @dev The primitive's returned position, kept for post-session asserts.
     int128 public recordedAmount0;
     int128 public recordedAmount1;
+    /// @dev Touched-set size sampled after a vFiat verb, before the close
+    /// clears it: the per-write touch is only observable mid-session.
+    uint256 public recordedTouched;
 
     constructor(LockHarness core) {
         i_core = core;
@@ -370,6 +433,12 @@ contract ClearingRouter {
     /// CONTRACT action drives.
     function contractionPlan(MockToken usdc, bytes32 ccy, uint256 exitF, address from, address to) external {
         i_core.unlock(abi.encode(CONTRACTION, abi.encode(usdc, ccy, exitF, from, to)));
+    }
+
+    /// @dev The real stable-swap plan, synthetic to rwaFiat: the primitive
+    /// books both legs, the vFiat debt burns, and the rwaFiat credit is taken.
+    function stableSwapPlan(MockToken rwa, bytes32 ccy, uint256 amountIn, address from, address to) external {
+        i_core.unlock(abi.encode(STABLE_SWAP, abi.encode(rwa, ccy, amountIn, from, to)));
     }
 
     function unlockCallback(bytes calldata data) external returns (bytes memory) {
@@ -430,6 +499,18 @@ contract ClearingRouter {
 
             i_core.burn(ccy, from, exitF);
             i_core.take(Currency.wrap(address(token)), to, uint256(uint128(delta.amount0())));
+        } else if (kind == STABLE_SWAP) {
+            (MockToken rwa, bytes32 ccy, uint256 amountIn, address from, address to) =
+                abi.decode(p, (MockToken, bytes32, uint256, address, address));
+            bytes32 wrapper = bytes32(uint256(uint160(address(rwa))));
+
+            BalanceDelta delta = i_core.swap(ccy, wrapper, true, amountIn);
+            recordedAmount0 = delta.amount0();
+            recordedAmount1 = delta.amount1();
+            recordedTouched = i_core.touchedCount();
+
+            i_core.burn(ccy, from, amountIn);
+            i_core.take(Currency.wrap(address(rwa)), to, uint256(uint128(delta.amount0())));
         }
         return "";
     }

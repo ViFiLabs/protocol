@@ -115,10 +115,13 @@ library Valuations {
 
         _checkRedemptionCoverage(vfe, ccy, sR);
 
-        // I9 is intentionally degenerate until #36 appends and writes a
-        // per-VFE wrapper registry. No unenumerable book is treated as zero.
+        // I9, the modality checksum (CM 5.7): circulating fiat splits into the
+        // tokenized leaf and the book-entry leaf, `W_F = W^tkn_F + sum_w
+        // X^syn_F(w)`. The second term is the running aggregate, since `books`
+        // is not enumerable; a swap moves value between the two leaves and
+        // must leave the total still.
         uint256 wF = Fiat.unwrap(vfe.wF);
-        uint256 leaves = Fiat.unwrap(vfe.wTknF);
+        uint256 leaves = Fiat.unwrap(vfe.wTknF) + Fiat.unwrap(vfe.xSynF);
         if (wF != leaves) revert Errors.VFC__I9ModalityChecksum(ccy, wF, leaves);
     }
 

@@ -1,7 +1,10 @@
 // SPDX-License-Identifier: MIT
 pragma solidity 0.8.30;
 
+import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
+import {DataTypes} from "src/utils/DataTypes.sol";
 import {Errors} from "src/utils/Errors.sol";
+import {Fiat} from "src/utils/Money.sol";
 
 /// @notice SSAMM - the StableSwap curve and the Guarantor commitment layer:
 /// shares and beta-rent (spec 3.3-3.5).
@@ -17,10 +20,146 @@ library SSAMM {
     /*                         Pure Math                          */
     /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
 
+    /// @dev Two-asset book, so `n = 2` everywhere the StableSwap form carries `n`.
+    uint256 internal constant N_COINS = 2;
+
+    /// @dev The fee denominator for `f_ss`, in BPS as the book stores it.
+    uint256 internal constant TOTAL_BPS = 10_000;
+
+    /// @dev Newton's bound. Curve's own choice; convergence is quadratic, so a
+    /// well-formed book lands in single digits and the bound only exists to
+    /// stop an unreachable state spinning.
+    uint256 internal constant MAX_ITER = 255;
+
     /// @notice StableSwap invariant `D` for a two-asset book, via Newton iteration.
     /// @dev Args `(x, y, aSS)`: the two reserves, 18d WAD and pre-normalized (spec 6.6), and the
-    ///      raw `A_ss`.
-    function computeD(uint256, uint256, uint256) internal pure returns (uint256) {
-        revert Errors.SSAMM__NotImplemented();
+    ///      raw `A_ss`. Solves `4A(x + y) + D = 4AD + D^3 / (4xy)` for `D`, the Curve form at
+    ///      `n = 2`. The iterate is carried as Curve carries it, dividing by one reserve at a
+    ///      time, so the cube never materializes and the intermediate stays bounded.
+    function computeD(uint256 x, uint256 y, uint256 aSS) internal pure returns (uint256) {
+        uint256 s = x + y;
+        if (s == 0) return 0;
+
+        uint256 ann = aSS * N_COINS;
+        uint256 d = s;
+
+        for (uint256 i = 0; i < MAX_ITER; i++) {
+            // dP = D^(n+1) / (n^n * prod(reserves)), accumulated per reserve.
+            uint256 dP = d;
+            dP = Math.mulDiv(dP, d, x * N_COINS);
+            dP = Math.mulDiv(dP, d, y * N_COINS);
+
+            uint256 prev = d;
+            d = Math.mulDiv(ann * s + dP * N_COINS, d, (ann - 1) * d + (N_COINS + 1) * dP);
+
+            if (d > prev ? d - prev <= 1 : prev - d <= 1) return d;
+        }
+        revert Errors.SSAMM__DidNotConverge();
+    }
+
+    /// @notice The output reserve that restores `D` once the input reserve holds `xNew`.
+    /// @dev Solves `y^2 + by - c = 0` by Newton, with `b = xNew + D/Ann - D` folded as Curve
+    ///      folds it and `c = D^(n+1) / (n^n * xNew * Ann)`. Both roots are positive; the
+    ///      iterate starts at `D` and descends to the one on the curve.
+    function computeY(uint256 xNew, uint256 d, uint256 aSS) internal pure returns (uint256) {
+        if (d == 0) return 0;
+
+        uint256 ann = aSS * N_COINS;
+
+        uint256 c = d;
+        c = Math.mulDiv(c, d, xNew * N_COINS);
+        c = Math.mulDiv(c, d, ann * N_COINS);
+        uint256 b = xNew + d / ann;
+
+        uint256 y = d;
+        for (uint256 i = 0; i < MAX_ITER; i++) {
+            uint256 prev = y;
+            // The one site that is not a plain mul-div: the numerator carries a
+            // sum, so a 512-bit path would have to round the two terms apart
+            // and shift the fixed point by a wei. `y <= D` bounds the square,
+            // so this overflows only past `D > 2^128` - reserves no book reaches.
+            y = (y * y + c) / (N_COINS * y + b - d);
+
+            if (y > prev ? y - prev <= 1 : prev - y <= 1) return y;
+        }
+        revert Errors.SSAMM__DidNotConverge();
+    }
+
+    /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
+    /*                       The swap row                         */
+    /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
+
+    /// @notice The stable-swap output for an exact input against a book's reserves (CM 5.7).
+    /// @dev Scalars only, so the router and the lens can quote off `extsload`ed reserves without
+    ///      reaching core storage; the exact-output direction inverts the same `computeY` by
+    ///      fixing the output reserve instead, which is why this stays free of state.
+    ///      The fee comes off the output and stays in the book - the book keeps `dy - amountOut`,
+    ///      which is what raises the Guarantor share value, Curve-parity. `f_ss` may be zero, in
+    ///      which case only the rounding wei is retained. Rounding favors the book at every step:
+    ///      `D` and `y` floor, and one wei comes off the raw output before the fee, so the curve
+    ///      can never pay out more than it holds.
+    /// @return amountOut The counter-leg amount owed to the caller, 18d.
+    function outFor(uint256 xSyn, uint256 yRwa, uint256 aSS, uint256 fSS, bool synToRwa, uint256 amountIn)
+        internal
+        pure
+        returns (uint256 amountOut)
+    {
+        uint256 d = computeD(xSyn, yRwa, aSS);
+
+        // The input leg takes the deposit; the output leg is whatever restores D.
+        uint256 xNew = (synToRwa ? xSyn : yRwa) + amountIn;
+        uint256 yNew = computeY(xNew, d, aSS);
+
+        uint256 outReserve = synToRwa ? yRwa : xSyn;
+        // The wei favors the book, as Curve's own `get_dy` does.
+        uint256 dy = outReserve - yNew - 1;
+
+        amountOut = dy - Math.mulDiv(dy, fSS, TOTAL_BPS);
+    }
+
+    /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
+    /*                        The ledger row                      */
+    /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
+
+    /// @notice The stable-swap primitive (spec 3.3, CM 5.7): vFiat against one wrapper's rwaFiat,
+    ///         priced on the book's curve with the fee retained as depth.
+    /// @dev The protocol row is all zeros. No supply, escrow, bucket or NAV term moves, because
+    ///      both legs are user property; the only aggregate that changes is where the vFiat sits.
+    /// @dev The modality move (CM 5.7). Circulating fiat partitions as
+    ///      `W_F = W^tkn_F + sum_w X^syn_F(w)`, so the vFiat leg changes leaf rather than total
+    ///      and `W_F` must come out still. The settlement verbs do move it - `burn` takes it down,
+    ///      `mint` puts it up - so this pre-applies the inverse, and the two cancel by the close.
+    ///      The aggregate follows the book because `books` is not enumerable, which is what lets
+    ///      I9 pair the leaves in O(1) at the checkpoint.
+    /// @return amountOut The counter-leg amount owed to the caller, 18d.
+    function swap(DataTypes.CoreStorage storage s, bytes32 ccy, bytes32 wrapper, bool synToRwa, uint256 amountIn)
+        internal
+        returns (uint256 amountOut)
+    {
+        DataTypes.VFE storage vfe = s.vfes[ccy];
+        DataTypes.WrapperBook storage book = vfe.books[wrapper];
+
+        // Requirements: an unlisted wrapper has no reserves to price against.
+        uint256 xSyn = Fiat.unwrap(book.xSynF);
+        uint256 yRwa = Fiat.unwrap(book.yRwaF);
+        require(xSyn != 0 || yRwa != 0, Errors.SSAMM__BookNotListed(ccy, wrapper));
+
+        amountOut = outFor(xSyn, yRwa, book.cfg.aSS, book.cfg.fSS, synToRwa, amountIn);
+
+        // Effects on the book: the input leg takes the deposit, the output leg
+        // gives up only what the caller receives, so the fee stays as depth.
+        if (synToRwa) {
+            book.xSynF = Fiat.wrap(xSyn + amountIn);
+            book.yRwaF = Fiat.wrap(yRwa - amountOut);
+
+            vfe.xSynF = vfe.xSynF + Fiat.wrap(amountIn);
+            vfe.wF = vfe.wF + Fiat.wrap(amountIn); // the coming `burn` removes it again
+        } else {
+            book.yRwaF = Fiat.wrap(yRwa + amountIn);
+            book.xSynF = Fiat.wrap(xSyn - amountOut);
+
+            vfe.xSynF = vfe.xSynF - Fiat.wrap(amountOut);
+            vfe.wF = vfe.wF - Fiat.wrap(amountOut); // the coming `mint` adds it again
+        }
     }
 }

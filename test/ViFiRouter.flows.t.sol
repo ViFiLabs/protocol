@@ -10,13 +10,11 @@ import {RouterHarness} from "test/utils/RouterHarness.sol";
 import {MockToken, ReentrantRouterToken} from "test/utils/TokenMocks.sol";
 
 /// @notice Composition flows across the router's primitive arms.
-/// @dev PARTIAL QUARANTINE. Expansion (#94) and contraction (#35) are real, so
-/// their amounts are golden values computed from the CM 5.1 and 5.2 rows and
-/// their legs cross the decimal boundary as production does. Swap still runs
-/// against RouterHarness's placeholder, which mimics the unit semantics but not
-/// the math: every exact-amount assertion on that arm encodes the placeholder
-/// and gets the same golden-value rewrite when #41 lands. The settlement,
-/// lock-close, and reentrancy properties here are permanent either way.
+/// @dev Quarantine lifted. All three primitive arms are real (#94, #35, #41),
+/// so every amount here is a golden value computed from the CM 5.1, 5.2 and 5.7
+/// rows, and every leg crosses the decimal boundary as production does. Nothing
+/// in this file encodes a placeholder any more; the settlement, lock-close and
+/// reentrancy properties it also carries were always permanent.
 contract ViFiRouterFlowsTest is RouterFixtures {
     function test_execute_expansionSettlesExternalAndTakesVFiat() public {
         uint256 amount = 1_000_000;
@@ -129,6 +127,9 @@ contract ViFiRouterFlowsTest is RouterFixtures {
         uint256 amount = 8e18;
         MockToken rwaFiat = new MockToken("RWA Fiat", "RWA", 18);
         bytes32 wrapper = _key(address(rwaFiat));
+        _seedSwapBook(wrapper);
+        // Golden: the curve's output for 8 vFiat into a balanced book at A=1000.
+        uint256 expectedOut = 7_999_999_936_063_936_570;
         rwaFiat.mint(USER, amount);
         vm.prank(USER);
         rwaFiat.approve(address(router), amount);
@@ -137,20 +138,21 @@ contract ViFiRouterFlowsTest is RouterFixtures {
         bytes[] memory params = new bytes[](3);
         params[0] = abi.encode(CCY_A, wrapper, false, amount);
         params[1] = abi.encode(wrapper, amount);
-        params[2] = abi.encode(CCY_A, USER, amount);
+        params[2] = abi.encode(CCY_A, USER, expectedOut);
 
         vm.prank(USER);
         router.execute(abi.encode(actions, params), block.timestamp);
 
         assertEq(rwaFiat.balanceOf(address(core)), amount);
-        assertEq(core.balanceOf(USER, uint256(CCY_A)), amount);
+        assertEq(core.balanceOf(USER, uint256(CCY_A)), SEED_HOLDINGS + expectedOut);
     }
 
     function test_execute_swapSyntheticToRwaBurnsVFiatAndTakesWrapper() public {
         uint256 amount = 9e18;
         MockToken rwaFiat = new MockToken("RWA Fiat", "RWA", 18);
         bytes32 wrapper = _key(address(rwaFiat));
-        core.seedHolder(CCY_A, USER, amount);
+        _seedSwapBook(wrapper);
+        uint256 expectedOut = 8_999_999_919_080_919_801;
         rwaFiat.mint(address(core), amount);
         vm.prank(USER);
         core.approve(address(router), uint256(CCY_A), amount);
@@ -159,13 +161,13 @@ contract ViFiRouterFlowsTest is RouterFixtures {
         bytes[] memory params = new bytes[](3);
         params[0] = abi.encode(CCY_A, wrapper, true, amount);
         params[1] = abi.encode(CCY_A, amount);
-        params[2] = abi.encode(wrapper, USER, amount);
+        params[2] = abi.encode(wrapper, USER, expectedOut);
 
         vm.prank(USER);
         router.execute(abi.encode(actions, params), block.timestamp);
 
-        assertEq(core.balanceOf(USER, uint256(CCY_A)), 0);
-        assertEq(rwaFiat.balanceOf(USER), amount);
+        assertEq(core.balanceOf(USER, uint256(CCY_A)), SEED_HOLDINGS - amount, "the exact input left the wallet");
+        assertEq(rwaFiat.balanceOf(USER), expectedOut);
     }
 
     function test_execute_partialSettlementRevertsAtCoreClose() public {
@@ -231,9 +233,8 @@ contract ViFiRouterFlowsTest is RouterFixtures {
     }
 
     /// @dev Each shape carries its own input domain: the boundary legs are
-    /// native USDC, the vFiat and wrapper legs 18d. Both currency arms are real,
-    /// so they quote protocol math; the wrapper arm quotes its placeholder
-    /// until #41 lands.
+    /// native USDC, the vFiat and wrapper legs 18d. Every arm is real, so every
+    /// shape quotes protocol maths.
     function test_quoteExactInputSingle_routesEverySingleHopShape() public {
         bytes32 wrapper = _key(address(0x1234));
 
@@ -249,14 +250,19 @@ contract ViFiRouterFlowsTest is RouterFixtures {
         (amountOut,) = router.quoteExactInputSingle(quoteParams);
         assertEq(amountOut, 3_358_315, "the exit quotes the real row, natively");
 
-        // SWAP, both directions: placeholder arm, 18d on each side of a book.
+        // The wrapper shapes quote the real curve now (#41): a balanced book
+        // prices a hair under par, and the same either way at the peg. The book
+        // is seeded here, not in setUp, because listing one moves the fiat the
+        // currency legs above are priced against.
+        _seedSwapBook(wrapper);
+        uint256 curveOut = 122_999_984_886_115_515_063;
         quoteParams.wrapper = wrapper;
         quoteParams.zeroForOne = true;
         (amountOut,) = router.quoteExactInputSingle(quoteParams);
-        assertEq(amountOut, 123e18);
+        assertEq(amountOut, curveOut, "the wrapper leg quotes the real curve");
 
         quoteParams.zeroForOne = false;
         (amountOut,) = router.quoteExactInputSingle(quoteParams);
-        assertEq(amountOut, 123e18);
+        assertEq(amountOut, curveOut, "and the same in reverse at the peg");
     }
 }

@@ -5,9 +5,197 @@ import {Test} from "@forge-std/Test.sol";
 import {SSAMM} from "src/libraries/SSAMM.sol";
 import {Errors} from "src/utils/Errors.sol";
 
+/// @notice The StableSwap solvers: the invariant, the counter-leg root, and the
+/// exact-input row built on them.
+/// @dev Properties only. The golden vectors and the high-precision differential
+/// wait on the `A^ss` and `f^ss` scale ruling (G-48), because a vector asserts
+/// what a stored `1000` means while these assert what the curve does whatever
+/// it means. The members are `internal pure`, so the suite calls them directly
+/// rather than through a wrapper.
 contract SSAMMTest is Test {
-    function test_computeD_revertsUnimplemented() public {
-        vm.expectRevert(Errors.SSAMM__NotImplemented.selector);
-        SSAMM.computeD(0, 0, 0);
+    /// @dev Curve's own default, carried by the spec as the registration value.
+    uint256 internal constant A = 1000;
+    uint256 internal constant TOTAL_BPS = 10_000;
+
+    /// @dev The fuzz operates on books a peg can actually produce. StableSwap's
+    /// Newton is stiff far from balance, and a book whose legs differ by orders
+    /// of magnitude is not a stable pool that drifted, it is one that has failed
+    /// - arbitrage against the peg is what holds the ratio near one. The
+    /// boundary itself is asserted below rather than avoided.
+    uint256 internal constant MIN_LEG = 1_000e18;
+    uint256 internal constant MAX_LEG = 1_000_000_000e18;
+    /// @dev The widest imbalance the fuzz explores: a hundred to one, far past
+    /// anything a live peg sustains.
+    uint256 internal constant MAX_SKEW = 10;
+
+    /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
+    /*                      the invariant D                       */
+    /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
+
+    /// @dev At the peg the curve degenerates to the sum: a balanced book has
+    /// `D = sum(reserves)` exactly, for any amplification. This is the one
+    /// point where StableSwap has a closed form, so it pins the iteration's
+    /// fixed point without needing a reference.
+    function test_computeD_balancedBookIsTheSum() public pure {
+        assertEq(SSAMM.computeD(1_000e18, 1_000e18, A), 2_000e18, "balanced D is the sum");
+        assertEq(SSAMM.computeD(7e18, 7e18, A), 14e18, "and at any depth");
+    }
+
+    /// @dev The invariant is symmetric in its two legs; nothing about the
+    /// solver may prefer the synthetic side.
+    function test_fuzz_computeD_isSymmetric(uint256 x, uint256 y) public pure {
+        x = bound(x, MIN_LEG, MAX_LEG);
+        y = bound(y, x / MAX_SKEW + 1, x * MAX_SKEW);
+
+        // Symmetric up to a wei: `dP` divides by one leg then the other, so
+        // flooring makes the order observable. It cannot leak into pricing,
+        // because `outFor` always passes the legs in the book's own order
+        // whichever way the trade runs.
+        assertApproxEqAbs(SSAMM.computeD(x, y, A), SSAMM.computeD(y, x, A), 1, "D is leg-symmetric to a wei");
+    }
+
+    /// @dev An empty book has no invariant to solve; the solver says so rather
+    /// than diverging.
+    function test_computeD_emptyBookIsZero() public pure {
+        assertEq(SSAMM.computeD(0, 0, A), 0);
+    }
+
+    /// @dev Adding depth cannot shrink the invariant.
+    function test_fuzz_computeD_isMonotonicInDepth(uint256 x, uint256 y, uint256 add) public pure {
+        x = bound(x, MIN_LEG, MAX_LEG);
+        y = bound(y, x / MAX_SKEW + 1, x * MAX_SKEW);
+        // Depth is added within the peg band; past it the iteration has no
+        // root to be monotonic about, which the edge test below pins.
+        add = bound(add, 1, x);
+
+        assertGe(SSAMM.computeD(x + add, y, A), SSAMM.computeD(x, y, A), "depth cannot shrink D");
+    }
+
+    /// @dev The solver's domain has an edge and it fails loudly at it. Far from
+    /// balance the integer iteration can enter a two-cycle, stepping between
+    /// adjacent values without ever landing inside its own tolerance - a trait
+    /// of Curve's own form, and unreachable for a book a peg holds together.
+    /// Reverting is the correct answer: a half-solved invariant would price
+    /// every later swap against a curve that does not exist. The edge is not
+    /// monotonic in the leg ratio, so it is pinned by a witness rather than a
+    /// threshold: `1e30 / 1e12` converges while this, a narrower ratio, does not.
+    function test_computeD_revertsRatherThanReturningAHalfSolvedRoot() public {
+        vm.expectRevert(Errors.SSAMM__DidNotConverge.selector);
+        this.computeDExternal(1e30, 1e19, A);
+    }
+
+    /// @dev Library members are internal; the trampoline gives `expectRevert` a
+    /// call frame to catch.
+    function computeDExternal(uint256 x, uint256 y, uint256 aSS) external pure returns (uint256) {
+        return SSAMM.computeD(x, y, aSS);
+    }
+
+    /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
+    /*                    the counter-leg root                    */
+    /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
+
+    /// @dev The solver's defining property: fixing one leg at its current value
+    /// returns the other, because that point is already on the curve. Newton
+    /// lands within its own one-wei tolerance.
+    function test_fuzz_computeY_recoversTheStandingLeg(uint256 x, uint256 y) public pure {
+        x = bound(x, MIN_LEG, MAX_LEG);
+        y = bound(y, x / MAX_SKEW + 1, x * MAX_SKEW);
+
+        uint256 d = SSAMM.computeD(x, y, A);
+
+        // Both solvers floor, so the round trip carries their combined
+        // truncation rather than landing exactly. The error is bounded
+        // relatively, not absolutely: a wei of D is a wei whatever the depth.
+        assertApproxEqRel(SSAMM.computeY(x, d, A), y, 1e6, "the standing leg is on the curve");
+    }
+
+    /// @dev More of one leg means less of the other: the curve slopes downward
+    /// everywhere, which is what makes a swap a swap.
+    function test_fuzz_computeY_fallsAsTheInputLegGrows(uint256 x, uint256 y, uint256 add) public pure {
+        x = bound(x, MIN_LEG, MAX_LEG);
+        y = bound(y, x / MAX_SKEW + 1, x * MAX_SKEW);
+        add = bound(add, 1e12, MAX_LEG);
+
+        uint256 d = SSAMM.computeD(x, y, A);
+
+        assertLe(SSAMM.computeY(x + add, d, A), SSAMM.computeY(x, d, A), "the counter leg falls");
+    }
+
+    /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
+    /*                       the swap row                         */
+    /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
+
+    /// @dev The property the stable pool exists for: at the peg, with depth far
+    /// above the trade, the output is within a hair of the input.
+    function test_outFor_isNearParAtThePeg() public pure {
+        uint256 amountIn = 1_000e18;
+        uint256 out = SSAMM.outFor(1_000_000e18, 1_000_000e18, A, 0, true, amountIn);
+
+        assertApproxEqRel(out, amountIn, 1e15, "within 0.1% of par");
+        assertLt(out, amountIn, "but never above it");
+    }
+
+    /// @dev The curve can never pay out more than the leg it draws from, at any
+    /// size: the last unit of depth is unreachable, which is what stops a book
+    /// being drained by one trade.
+    function test_fuzz_outFor_neverDrainsTheOutputLeg(uint256 amountIn) public pure {
+        uint256 reserve = 1_000_000e18;
+        amountIn = bound(amountIn, 1e12, 1e30);
+
+        uint256 out = SSAMM.outFor(reserve, reserve, A, 0, true, amountIn);
+
+        assertLt(out, reserve, "the output leg survives any input");
+    }
+
+    /// @dev The fee comes off the output and stays in the book, so a fee-bearing
+    /// book pays out strictly less than a free one; the difference is what
+    /// raises the Guarantor share value.
+    function test_outFor_feeReducesTheOutputAndStaysInTheBook() public pure {
+        uint256 amountIn = 1_000e18;
+        uint256 free = SSAMM.outFor(1_000_000e18, 1_000_000e18, A, 0, true, amountIn);
+        uint256 charged = SSAMM.outFor(1_000_000e18, 1_000_000e18, A, 30, true, amountIn);
+
+        assertLt(charged, free, "the fee reduces the payout");
+        assertApproxEqRel(free - charged, (free * 30) / TOTAL_BPS, 1e12, "by the fee rate");
+    }
+
+    /// @dev Trading more never returns less.
+    function test_fuzz_outFor_isMonotonicInInput(uint256 amountIn, uint256 add) public pure {
+        amountIn = bound(amountIn, 1e12, 1e26);
+        add = bound(add, 1e12, 1e26);
+
+        uint256 less = SSAMM.outFor(1_000_000e18, 1_000_000e18, A, 4, true, amountIn);
+        uint256 more = SSAMM.outFor(1_000_000e18, 1_000_000e18, A, 4, true, amountIn + add);
+
+        assertGe(more, less, "more in, never less out");
+    }
+
+    /// @dev Both directions price on the same curve, so a balanced book quotes
+    /// the same either way.
+    function test_outFor_isDirectionSymmetricAtThePeg() public pure {
+        uint256 amountIn = 5_000e18;
+        uint256 synToRwa = SSAMM.outFor(1_000_000e18, 1_000_000e18, A, 4, true, amountIn);
+        uint256 rwaToSyn = SSAMM.outFor(1_000_000e18, 1_000_000e18, A, 4, false, amountIn);
+
+        assertEq(synToRwa, rwaToSyn, "a balanced book has no preferred direction");
+    }
+
+    /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
+    /*                            gas                             */
+    /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
+
+    /// @dev The pricing path both directions share: one `computeD` and one
+    /// `computeY`, which is where the iteration cost lives.
+    function test_outFor_gas() public {
+        this.outForExternal(1_000_000e18, 1_000_000e18, 1000, 0, true, 1_000e18);
+        vm.snapshotGasLastCall("outFor (balanced book, no fee)");
+    }
+
+    function outForExternal(uint256 xSyn, uint256 yRwa, uint256 aSS, uint256 fSS, bool synToRwa, uint256 amountIn)
+        external
+        pure
+        returns (uint256)
+    {
+        return SSAMM.outFor(xSyn, yRwa, aSS, fSS, synToRwa, amountIn);
     }
 }

@@ -254,6 +254,12 @@ library DataTypes {
         uint256 lockedRate;
         /// @notice Exit-depth floor breach timestamp; 0 = none.
         uint64 thetaBreachedAt;
+        /// @notice Book-entry leaf of the circulating supply: the sum of every
+        /// wrapper book's synthetic leg, `sum_w X^syn_F(w)` (CM 5.7). Held as a
+        /// running total because `books` is not enumerable, and paired with
+        /// `wTknF` by I9: `wF == wTknF + xSynF`. Appended, so no offset the
+        /// published 6.5 layout names moves. // 18d
+        Fiat xSynF;
     }
 
     /// @notice ViFiCore's persistent state, rooted at the published ERC-7201

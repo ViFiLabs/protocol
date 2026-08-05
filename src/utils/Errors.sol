@@ -142,6 +142,15 @@ library Errors {
     // @notice Temporary error for unimplemented SSAMM functions.
     error SSAMM__NotImplemented();
 
+    /// @notice The StableSwap Newton iteration did not converge within its bound. Unreachable for
+    /// admissible reserves; it exists so a pathological book reverts rather than returning a
+    /// half-solved root (spec 3.3, CM 5.7).
+    error SSAMM__DidNotConverge();
+
+    /// @notice The named wrapper has no book on this currency: an unlisted wrapper has no reserves
+    /// to trade against, and swapping it would price against an empty curve.
+    error SSAMM__BookNotListed(bytes32 ccy, bytes32 wrapper);
+
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
     /*                           Money                            */
     /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
