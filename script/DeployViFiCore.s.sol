@@ -35,7 +35,6 @@ contract DeployViFiCore is Script {
         console.log("chain:      %s", block.chainid);
         console.log("governance: %s", governance);
         console.log("USDC:       %s", usdc);
-        console.log("USDC:       %s", usdc);
 
         // Explicit sender: the keystore account passed via `--account`, never a raw private key.
         vm.startBroadcast(msg.sender);

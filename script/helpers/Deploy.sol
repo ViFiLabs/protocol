@@ -34,7 +34,7 @@ library Deploy {
     function resolveUsdc(uint256 chainId) internal pure returns (address usdc) {
         if (chainId == Addresses.BASE_CHAIN_ID) return Addresses.USDC_BASE;
         if (chainId == Addresses.BASE_SEPOLIA_CHAIN_ID) return Addresses.USDC_BASE_SEPOLIA;
-        revert("router: unsupported chain");
+        revert("deploy: unsupported chain");
     }
 
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/

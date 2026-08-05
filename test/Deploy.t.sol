@@ -44,7 +44,7 @@ contract DeployTest is Test {
     }
 
     function test_resolveUsdc_revertsOnUnsupportedChain() public {
-        vm.expectRevert(bytes("router: unsupported chain"));
+        vm.expectRevert(bytes("deploy: unsupported chain"));
         this.resolveUsdcExternal(31337);
     }
 
