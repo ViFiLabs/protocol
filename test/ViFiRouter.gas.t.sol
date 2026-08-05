@@ -16,7 +16,7 @@ contract ViFiRouterGasTest is RouterFixtures {
         bytes[] memory params = new bytes[](3);
         params[0] = abi.encode(CCY_A, amount);
         params[1] = abi.encode(_key(address(usdc)), amount);
-        params[2] = abi.encode(CCY_A, USER, amount);
+        params[2] = abi.encode(CCY_A, USER, uint256(0));
         vm.prank(USER);
         router.execute(abi.encode(actions, params), block.timestamp);
         vm.snapshotGasLastCall("ViFiRouter.execute expansion");

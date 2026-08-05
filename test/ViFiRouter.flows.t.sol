@@ -197,7 +197,7 @@ contract ViFiRouterFlowsTest is RouterFixtures {
     }
 
     function test_fuzz_quoteMatchesExecuteAndNeverMutates(uint128 rawAmount) public {
-        uint256 amount = bound(uint256(rawAmount), 1e6, 1e12);
+        uint256 amount = bound(uint256(rawAmount), 1, 1e24);
         IViFiRouter.QuoteExactSingleParams memory quoteParams = IViFiRouter.QuoteExactSingleParams({
             ccy: CCY_A, wrapper: bytes32(0), zeroForOne: true, exactAmount: amount
         });
@@ -221,7 +221,7 @@ contract ViFiRouterFlowsTest is RouterFixtures {
         bytes[] memory params = new bytes[](3);
         params[0] = abi.encode(CCY_A, amount);
         params[1] = abi.encode(_key(address(usdc)), amount);
-        params[2] = abi.encode(CCY_A, USER, amount);
+        params[2] = abi.encode(CCY_A, USER, quoted);
         vm.prank(USER);
         router.execute(abi.encode(actions, params), block.timestamp);
 
