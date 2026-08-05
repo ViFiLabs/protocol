@@ -52,6 +52,12 @@ library VARQ {
         // the pool and buys the caller additional fiat (CM 5.0).
         uint256 swapF = vfe.xR + dR == 0 ? 0 : (Fiat.unwrap(vfe.yF) * dR) / (vfe.xR + dR);
 
+        // An entry that mints nothing still books the caller's dollar into
+        // escrow. Both legs floor, so a sub-parity rate against a drained pool
+        // can land there. Zero in for zero out stays a priced no-op; a non-zero
+        // commitment returning nothing does not.
+        require(gross == 0 || dF + swapF != 0, Errors.VARQ__ZeroOutput());
+
         // Effects. Supplies, then the pool, then the buckets and the escrow.
         vfe.sU = vfe.sU + Dollars.wrap(dU);
         vfe.sR = vfe.sR + dR;
@@ -101,13 +107,25 @@ library VARQ {
         // supply, and P_R is undefined there.
         require(vfe.sR != 0, Errors.VARQ__NoRedemption());
 
+        // P_R prices the exercise leg and scales the quadratic's root; at zero
+        // the root is undefined, exactly as the oracle rate is for an entry.
         uint256 pR = (Fiat.unwrap(vfe.sF) * WAD) / vfe.sR;
+        require(pR != 0, Errors.VARQ__NoRate());
+
+        // CM Lemma 2 gives exactly one root in (0, X_R) for any positive exit,
+        // and Lemma 3 that it is strictly increasing from x(0) = 0. Integer
+        // flooring breaks that at the boundary: a drained pool, or an exit
+        // below the smallest one buying a whole wei of R, floors to zero. The
+        // G-29 sweep to `zF` is a rule about dust, and at optR = 0 the swept
+        // amount is the whole commitment, so refuse rather than apply it out
+        // of its domain.
         uint256 optR = optimalR(vfe.xR, Fiat.unwrap(vfe.yF), pR, exit);
+        require(exit == 0 || optR != 0, Errors.VARQ__ZeroOutput());
 
         // The two legs the split pays for: fiat into the pool for R, then that
         // R exercised at P_R. Both floor, so the consumed total never exceeds
         // the exit and the difference is the dust.
-        uint256 swapF = (Fiat.unwrap(vfe.yF) * optR) / (vfe.xR - optR);
+        uint256 swapF = optR == 0 ? 0 : (Fiat.unwrap(vfe.yF) * optR) / (vfe.xR - optR);
         uint256 exercised = (optR * pR) / WAD;
         uint256 refundF = exit - swapF - exercised;
 

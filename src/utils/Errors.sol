@@ -133,6 +133,12 @@ library Errors {
     /// @notice Contraction redeems against the redemption supply and prices the exercise
     /// leg at P_R = S_F / S_R; an empty S_R has nothing to redeem and no rate (spec 3.2).
     error VARQ__NoRedemption();
+
+    /// @dev A row that would take the caller's commitment and return nothing.
+    /// Distinct from the conservation identities checked at lock close: a
+    /// zero-output row satisfies every one of them, because the value lands in
+    /// a protocol bucket rather than vanishing.
+    error VARQ__ZeroOutput();
     // @notice Temporary error for unimplemented SSAMM functions.
     error SSAMM__NotImplemented();
 

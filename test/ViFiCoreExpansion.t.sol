@@ -4,6 +4,7 @@ pragma solidity 0.8.30;
 import {Test} from "@forge-std/Test.sol";
 import {ExpansionHarness} from "test/utils/ExpansionHarness.sol";
 import {Dollars, Fiat} from "src/utils/Money.sol";
+import {Errors} from "src/utils/Errors.sol";
 
 /// @notice Suite for the expansion primitive (spec 3.1, CM 5.1): USDC in, fee
 /// off the top, both legs minted at their rates, the minted R swapped forward,
@@ -375,6 +376,20 @@ contract ViFiCoreExpansionTest is Test {
     /// forge-config: default.fuzz.runs = 64
     /// forge-config: pr.fuzz.runs = 128
     /// forge-config: ci.fuzz.runs = 256
+    /// @dev A drained pool under a sub-parity rate floors both legs, so a dust
+    /// entry would book the caller's dollar into escrow and mint nothing. The
+    /// row refuses rather than keep it; zero in for zero out stays a no-op.
+    function test_expansion_revertsWhenTheEntryMintsNothing() public {
+        // oR below par, no pool to swap the minted R against.
+        core.seedExpansionState(CCY, SR, SF, 0, 0, 0.79e18, 5e18, 0, 0);
+
+        vm.expectRevert(Errors.VARQ__ZeroOutput.selector);
+        core.expand(CCY, 1);
+
+        // One wei above the boundary the fiat leg rounds to a whole unit.
+        assertGt(core.expand(CCY, 2), 0, "the smallest accepted entry still mints");
+    }
+
     function test_fuzz_expansion_differentialCrossingSplit(uint256 sR, uint256 pR, uint256 oR, uint256 cU, uint256 dU)
         public
     {
@@ -382,7 +397,11 @@ contract ViFiCoreExpansionTest is Test {
         pR = bound(pR, 1e16, 1e20);
         oR = bound(oR, pR / 2, pR * 2); // lambda in [0.5, 2]
         cU = bound(cU, 0, 1e27);
-        dU = bound(dU, 1, 1e27);
+        // Above the dust boundary: at the domain's weakest rate the fiat leg
+        // floors to nothing below ~200 wei, which `VARQ__ZeroOutput` now
+        // rejects. The boundary itself is pinned by a unit test rather than
+        // explored here, since this fuzz measures the crossing split.
+        dU = bound(dU, 1e3, 1e27);
         uint256 sF = (sR * pR) / WAD; // the script receives the actual sF
         core.seedExpansionState(CCY, sR, sF, sR, sF / 2, oR, cU, 0, 0);
 

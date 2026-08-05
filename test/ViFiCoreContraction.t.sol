@@ -157,7 +157,7 @@ contract ViFiCoreContractionTest is Test {
     /// the rate the remaining holders sit at is untouched. Exact in real
     /// arithmetic; integer flooring leaves at most a wei of drift.
     function test_fuzz_contraction_isRateNeutral(uint256 exitF) public {
-        exitF = bound(exitF, 1e15, WF);
+        exitF = bound(exitF, 29, WF); // the smallest exit the row prices
         _seed(0, 0);
         uint256 rateBefore = (SF * WAD) / SR;
 
@@ -173,7 +173,7 @@ contract ViFiCoreContractionTest is Test {
     /// what a uint can only ever satisfy, and it is the upper bound that
     /// separates a flooring residual from an exit swept whole.
     function test_fuzz_contraction_dustIsStrictlyBelowTheCommitment(uint256 exitF) public {
-        exitF = bound(exitF, 1e15, WF);
+        exitF = bound(exitF, 29, WF); // the smallest exit the row prices
         _seed(0, 0);
         uint256 zfBefore = core.zfOf(CCY);
 
@@ -185,8 +185,11 @@ contract ViFiCoreContractionTest is Test {
     /// @dev The exit never over-pays: what the caller receives is bounded by
     /// the R the split obtained, and the fee only reduces it further.
     function test_fuzz_contraction_neverOverPays(uint256 exitF, uint256 gammaBps) public {
-        exitF = bound(exitF, 1e15, WF);
-        gammaBps = bound(gammaBps, 0, 100);
+        exitF = bound(exitF, 29, WF); // the smallest exit the row prices
+        // Well past any rate governance would set, but short of the ceiling
+        // where the fee consumes the payout outright: that case turns on the
+        // registration-time gamma bound, which is #36's to settle.
+        gammaBps = bound(gammaBps, 0, 2_000);
         _seed(gammaBps, 5000);
         uint256 root = core.rootFor(CCY, exitF);
 
@@ -198,6 +201,42 @@ contract ViFiCoreContractionTest is Test {
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
     /*                        the guards                          */
     /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
+
+    /// @dev CM Lemma 2 promises a strictly positive root for any positive exit;
+    /// integer flooring breaks that below the smallest exit buying a whole wei
+    /// of R. Sweeping there would take the whole commitment and pay nothing, so
+    /// the row refuses instead of applying the G-29 dust rule out of its domain.
+    function test_contraction_revertsBelowTheSmallestPricedExit() public {
+        _seed(0, 0);
+
+        // P_R = 18 here, and the first exit buying a whole wei of R is 29.
+        assertEq(core.rootFor(CCY, 28), 0, "the root still floors to nothing");
+        vm.expectRevert(Errors.VARQ__ZeroOutput.selector);
+        core.contract_(CCY, 28);
+
+        assertGt(core.rootFor(CCY, 29), 0, "the first priced exit has a root");
+        assertGt(core.contract_(CCY, 29), 0, "and it pays");
+    }
+
+    /// @dev All R resting in `zR` is a state I3 permits, and no exit can price
+    /// against an empty pool. The root floors to zero, which is the same
+    /// condition as a dust exit and takes the same named revert.
+    function test_contraction_revertsWithoutAPool() public {
+        core.seedContractionState(CCY, SR, SF, 0, 0, WF, CU, 0, 0);
+
+        vm.expectRevert(Errors.VARQ__ZeroOutput.selector);
+        core.contract_(CCY, 1e18);
+    }
+
+    /// @dev P_R prices the exercise leg and scales the root. At zero the
+    /// quadratic is undefined, exactly as the oracle rate is for an entry, and
+    /// it reuses that same error.
+    function test_contraction_revertsWithoutARate() public {
+        core.seedContractionState(CCY, SR, 0, XR, 0, 0, CU, 0, 0);
+
+        vm.expectRevert(Errors.VARQ__NoRate.selector);
+        core.contract_(CCY, 1e18);
+    }
 
     /// @dev An empty redemption supply has nothing to redeem against and no
     /// P_R to price the exercise leg at.
