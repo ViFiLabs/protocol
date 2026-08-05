@@ -176,6 +176,22 @@ library Errors {
     /// and the input still settles into the book, so refuse it.
     error SSAMM__ZeroOutput();
 
+    /// @dev A join priced against a book that holds no shares. The share price
+    /// is `reserves / S_G`, undefined at zero, and the first depositor would
+    /// set it unilaterally - the donation-inflation surface. Genesis seeds the
+    /// designated book so `S_G > 0` from birth (spec 7.1.1), which is what
+    /// closes it; this is the assertion that the seeding actually happened.
+    error SSAMM__BookNotSeeded(bytes32 ccy, bytes32 wrapper);
+
+    /// @dev A join for zero shares, or one whose proportional legs both floor
+    /// to nothing: it would mint a commitment the book was not paid for.
+    error SSAMM__ZeroShares();
+
+    /// @dev Genesis seeding a book that already holds reserves or shares. The
+    /// opening price is set once, at birth, by the Issuer's commitment; a
+    /// second seeding would reset it out from under the standing Guarantors.
+    error SSAMM__BookAlreadySeeded(bytes32 ccy, bytes32 wrapper);
+
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
     /*                           Money                            */
     /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/

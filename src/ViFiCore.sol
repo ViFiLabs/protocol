@@ -290,6 +290,56 @@ contract ViFiCore is ViFiCoreStorage, IViFiCore, ERC6909Claims, Extsload, Exttlo
         return synToRwa ? toBalanceDelta(outLeg, inLeg) : toBalanceDelta(inLeg, outLeg);
     }
 
+    /// @inheritdoc IViFiCore
+    /// @dev The SSAMM library prices the commitment and owns the book effects;
+    /// this owns everything session-shaped around it - the branch gate, the
+    /// delta pair, the touched-set registration, and the log. Only the positive
+    /// branch exists: the matured release is #44, and it reverts until then
+    /// rather than silently accepting a sign it cannot serve. The pause and
+    /// termination gates land with #39 and #55.
+    function modifyLiquidity(bytes32 ccy, bytes32 wrapper, int256 sharesDelta, address who)
+        external
+        onlyWhenUnlocked
+        returns (BalanceDelta)
+    {
+        _requireVFiat(ccy);
+        // A negative delta is the matured release (#44). Zero is not that: it
+        // is a join for nothing, which the library names for what it is.
+        require(sharesDelta >= 0, Errors.SSAMM__NotImplemented());
+
+        // Price, then book: the library does not chain into itself, so the
+        // order is visible here rather than buried one call down.
+        uint256 shares = uint256(sharesDelta);
+        (uint256 synAmt, uint256 rwaAmt) = _coreStorage().join(ccy, wrapper, shares);
+        _coreStorage().credit(ccy, wrapper, who, shares, synAmt, rwaAmt);
+
+        // The credit genesis does not share. Here the fiat arrives already
+        // tokenized, from the depositor's own balance, so this books `wF` and
+        // the settling `burn` removes it again - `W_F` comes out unmoved and I9
+        // pairs the leaves. At genesis the fiat is minted into the position
+        // rather than pulled from a holder, so that mint carries the credit and
+        // repeating it here would double-count.
+        DataTypes.VFE storage vfe = _coreStorage().vfes[ccy];
+        vfe.wF = vfe.wF + Fiat.wrap(synAmt);
+
+        // Both legs are owed BY the depositor, so both deltas are negative and
+        // no take exists: the shares mint as book entries, not as a payout
+        // (spec 3.4). The rwa leg keys by token address, the vFiat leg by
+        // currency id, as the swap's do.
+        bytes32 rwaKey = _tokenKey(Currency.wrap(_toAddress(wrapper)));
+        int128 fiatLeg = -SafeCast.toInt128(synAmt);
+        int128 rwaLeg = -SafeCast.toInt128(rwaAmt);
+        _accountDelta(ccy, fiatLeg, msg.sender);
+        _accountDelta(rwaKey, rwaLeg, msg.sender);
+
+        _touch(ccy);
+
+        emit LiquidityModified(ccy, wrapper, who, sharesDelta);
+
+        // amount0 is the external leg, amount1 the vFiat leg (OQ-17).
+        return toBalanceDelta(rwaLeg, fiatLeg);
+    }
+
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
     /*             Settlement ( delta clearing, spec 2.1 )        */
     /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/

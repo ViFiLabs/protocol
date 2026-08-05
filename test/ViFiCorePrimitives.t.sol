@@ -512,3 +512,295 @@ contract ViFiCoreSwapPrimitiveTest is Test {
         revert("no Swap log");
     }
 }
+
+/// @notice The Guarantor join, on its own fixture: a deposit needs a book that
+/// already has a share price, which the swap suite's book does not.
+/// @dev The share price itself is measured in `libraries/SSAMMJoin.t.sol`. This
+/// suite is about what the entrypoint adds: the branch gate, the delta pair
+/// with no take, the attribution, the debt carry, the touched-set registration,
+/// the log, and the close-assert those choices must survive.
+contract ViFiCoreJoinPrimitiveTest is Test {
+    bytes32 internal constant CCY = bytes32((uint256(1) << 160) | uint256(0xc0ffee));
+    address internal constant PROXY = address(0xA11CE);
+    address internal constant USER = address(0xCA11);
+    address internal constant ISSUER = address(0x1550E4);
+    address internal constant FRIEND = address(0xF41E4D);
+
+    uint256 internal constant SR = 100e18;
+    uint256 internal constant YF = 1_000e18;
+    uint256 internal constant CU = 5e18;
+    uint256 internal constant HOLDINGS = 2_000_000e18;
+    uint256 internal constant BOOK_LEG = 1_000_000e18;
+    uint256 internal constant A_SS = 1000;
+
+    LockHarness internal core;
+    ClearingRouter internal router;
+    MockToken internal rwa;
+    bytes32 internal wrapper;
+
+    function setUp() public {
+        rwa = new MockToken("RWA Fiat", "RWA", 18);
+        wrapper = bytes32(uint256(uint160(address(rwa))));
+
+        core = new LockHarness(address(new MockToken("USD Coin", "USDC", 6)));
+        router = new ClearingRouter(core);
+        rwa.mint(address(core), BOOK_LEG);
+
+        core.seedCurrency(CCY, PROXY);
+        core.seedVfe(CCY, SR, YF, CU);
+        core.seedHolder(CCY, USER, HOLDINGS);
+        core.seedBookConfig(CCY, wrapper, A_SS, 0);
+        core.seedGenesis(CCY, wrapper, BOOK_LEG, BOOK_LEG, ISSUER);
+
+        // The router pays the rwa leg in; the payer's vFiat burns from USER.
+        rwa.mint(address(router), BOOK_LEG);
+        vm.prank(USER);
+        core.approve(address(router), uint256(CCY), type(uint256).max);
+
+        vm.label(USER, "user");
+        vm.label(ISSUER, "issuer");
+        vm.label(FRIEND, "friend");
+    }
+
+    function _shares(uint256 n) internal view returns (uint256) {
+        return core.totalSharesOf(CCY, wrapper) / n;
+    }
+
+    /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
+    /*                      the join's row                        */
+    /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
+
+    /// @dev The commitment mints and both reserves take their proportional leg.
+    function test_join_mintsSharesAndTakesBothLegs() public {
+        uint256 shares = _shares(10);
+        (uint256 xPre, uint256 yPre) = core.bookLegsOf(CCY, wrapper);
+        uint256 totalPre = core.totalSharesOf(CCY, wrapper);
+
+        router.joinPlan(rwa, CCY, wrapper, int256(shares), USER, USER);
+
+        (uint256 xPost, uint256 yPost) = core.bookLegsOf(CCY, wrapper);
+        assertEq(core.sharesOf(CCY, wrapper, USER), shares, "the commitment minted");
+        assertEq(core.totalSharesOf(CCY, wrapper), totalPre + shares, "and joined the total");
+        assertEq(xPost - xPre, (xPre * shares + totalPre - 1) / totalPre, "the synthetic leg landed");
+        assertEq(yPost - yPre, (yPre * shares + totalPre - 1) / totalPre, "and so did the rwa leg");
+    }
+
+    /// @dev A deposit is owed by the caller on BOTH legs, so both deltas are
+    /// negative and no take exists - the shares are book entries, not a payout.
+    function test_join_owesBothLegsAndTakesNothing() public {
+        router.joinPlan(rwa, CCY, wrapper, int256(_shares(10)), USER, USER);
+
+        assertLt(router.recordedAmount0(), 0, "the rwa leg is owed by the caller");
+        assertLt(router.recordedAmount1(), 0, "and so is the vFiat leg");
+    }
+
+    /// @dev The synthetic leg is a location inside W_F, so the deposit relocates
+    /// circulating fiat rather than issuing it. The settling burn removes what
+    /// the row credited, which is why the aggregate must come out unmoved.
+    function test_join_movesFiatBetweenLeavesWithoutMovingTheTotal() public {
+        uint256 sfPre = core.sfOf(CCY);
+
+        router.joinPlan(rwa, CCY, wrapper, int256(_shares(10)), USER, USER);
+
+        assertEq(core.sfOf(CCY), sfPre, "supply moved");
+    }
+
+    /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
+    /*                  attribution and rent                      */
+    /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
+
+    /// @dev Crediting a third party is a gift, never a transfer: the shares are
+    /// non-transferable, so `who` can only gain a position, and the payer's own
+    /// holding is untouched. That is why the credit needs no authorization.
+    function test_join_creditsAThirdPartyWithoutTouchingThePayer() public {
+        uint256 shares = _shares(10);
+
+        router.joinPlan(rwa, CCY, wrapper, int256(shares), FRIEND, USER);
+
+        assertEq(core.sharesOf(CCY, wrapper, FRIEND), shares, "the friend was credited");
+        assertEq(core.sharesOf(CCY, wrapper, USER), 0, "the payer holds nothing");
+        assertEq(core.sharesOf(CCY, wrapper, ISSUER), core.totalSharesOf(CCY, wrapper) - shares, "issuer untouched");
+    }
+
+    /// @dev An entrant joining a book that has already accrued rent earns none
+    /// of it: the debt carries up by the accumulator on exactly the new shares,
+    /// so `claimable = g*aB - d` opens at zero.
+    function test_join_entrantEarnsNoRentForPeriodsBeforeJoining() public {
+        uint256 aB = 7e18;
+        core.seedRentAccumulator(CCY, wrapper, aB);
+        uint256 shares = _shares(10);
+
+        router.joinPlan(rwa, CCY, wrapper, int256(shares), USER, USER);
+
+        assertEq(core.rentDebtOf(CCY, wrapper, USER), shares * aB, "the entrant opened with a claim");
+    }
+
+    /// @dev And a top-up forfeits nothing: the standing claim is the same
+    /// before and after, because the debt rose only by the new shares' worth.
+    function test_join_topUpNeitherEarnsNorForfeits() public {
+        uint256 aB = 7e18;
+        uint256 first = _shares(10);
+        router.joinPlan(rwa, CCY, wrapper, int256(first), USER, USER);
+
+        // Rent accrues against the position, then the holder adds to it.
+        core.seedRentAccumulator(CCY, wrapper, aB);
+        uint256 claimBefore = core.sharesOf(CCY, wrapper, USER) * aB - core.rentDebtOf(CCY, wrapper, USER);
+
+        router.joinPlan(rwa, CCY, wrapper, int256(_shares(20)), USER, USER);
+
+        uint256 claimAfter = core.sharesOf(CCY, wrapper, USER) * aB - core.rentDebtOf(CCY, wrapper, USER);
+        assertEq(claimAfter, claimBefore, "the top-up moved the standing claim");
+        assertGt(claimBefore, 0, "and the claim was non-trivial");
+    }
+
+    /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
+    /*                        the guards                          */
+    /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
+
+    /// @dev The share price is reserves over shares. A listed book with none
+    /// has no price, and the first depositor would set it unilaterally - the
+    /// donation-inflation surface. Genesis seeds the book so that depositor
+    /// never exists (spec 7.1.1); this asserts the seeding is load-bearing.
+    function test_join_revertsOnABookGenesisNeverSeeded() public {
+        MockToken other = new MockToken("Other RWA", "ORWA", 18);
+        bytes32 unseeded = bytes32(uint256(uint160(address(other))));
+        core.seedBook(CCY, unseeded, BOOK_LEG, BOOK_LEG, A_SS, 0);
+
+        vm.expectRevert(abi.encodeWithSelector(Errors.SSAMM__BookNotSeeded.selector, CCY, unseeded));
+        core.joinOnly(CCY, unseeded, int256(1e18), USER);
+    }
+
+    /// @dev The classic inflation attack needs the attacker to be first in, set
+    /// the price by donation, and round the next depositor to zero. Being first
+    /// is the step the seeding removes, so the attack cannot start.
+    function test_join_donationCannotInflateTheSharePrice() public {
+        // The attacker donates a reserve leg outright, the usual price pump.
+        rwa.mint(address(core), BOOK_LEG);
+        uint256 shares = _shares(10);
+
+        router.joinPlan(rwa, CCY, wrapper, int256(shares), USER, USER);
+
+        // The price read internal balances, not `balanceOf`, so the donation
+        // never entered it and the honest depositor got their full share.
+        assertEq(core.sharesOf(CCY, wrapper, USER), shares, "the donation moved the price");
+    }
+
+    function test_join_revertsOnZeroShares() public {
+        vm.expectRevert(Errors.SSAMM__ZeroShares.selector);
+        core.joinOnly(CCY, wrapper, 0, USER);
+    }
+
+    /// @dev The matured release is #44. Until it lands the sign is rejected
+    /// rather than silently treated as a deposit.
+    function test_join_revertsOnTheReleaseBranch() public {
+        vm.expectRevert(Errors.SSAMM__NotImplemented.selector);
+        core.joinOnly(CCY, wrapper, -int256(1e18), USER);
+    }
+
+    function test_join_revertsOnAnUnlistedWrapper() public {
+        bytes32 unlisted = bytes32(uint256(uint160(address(0xDEAD))));
+
+        vm.expectRevert(abi.encodeWithSelector(Errors.SSAMM__BookNotListed.selector, CCY, unlisted));
+        core.joinOnly(CCY, unlisted, int256(1e18), USER);
+    }
+
+    function test_join_revertsOnAnUnregisteredCurrency() public {
+        vm.expectRevert(Errors.VFC__NotVFiat.selector);
+        core.joinOnly(keccak256("UNREGISTERED.v1"), wrapper, int256(1e18), USER);
+    }
+
+    function test_join_revertsOutsideASession() public {
+        vm.expectRevert(Errors.VFC__CoreLocked.selector);
+        core.modifyLiquidity(CCY, wrapper, int256(1e18), USER);
+    }
+
+    /// @dev Leaving either leg open must die at the close rather than ship a
+    /// half-settled session: the entrypoint books deltas, it does not move
+    /// value. A deposit owes both legs, so neither can be skipped.
+    function test_join_unsettledLegRevertsAtTheClose() public {
+        // Read the price before arming: `expectRevert` binds the next call, and
+        // a view in the argument list would take it instead of the join.
+        uint256 shares = _shares(10);
+
+        vm.expectRevert(Errors.VFC__CurrencyNotSettled.selector);
+        core.joinOnly(CCY, wrapper, int256(shares), USER);
+    }
+
+    /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
+    /*                    genesis seeding                         */
+    /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
+
+    /// @dev The opening commitment is the book's invariant, which at a balanced
+    /// book is the sum of the legs. That is the price every later join is
+    /// quoted against, so it is worth pinning rather than inferring.
+    function test_seed_opensAtTheBooksInvariant() public view {
+        assertEq(core.totalSharesOf(CCY, wrapper), BOOK_LEG * 2, "the opening shares are D");
+        assertEq(core.sharesOf(CCY, wrapper, ISSUER), BOOK_LEG * 2, "and they are the Issuer's");
+    }
+
+    /// @dev Genesis is the one caller that may set a price, and only once: a
+    /// second seeding would reprice the book under the Guarantors already in it.
+    function test_seed_revertsOnAlreadySeededBook() public {
+        vm.expectRevert(abi.encodeWithSelector(Errors.SSAMM__BookAlreadySeeded.selector, CCY, wrapper));
+        core.seedGenesis(CCY, wrapper, BOOK_LEG, BOOK_LEG, ISSUER);
+    }
+
+    /// @dev A one-legged opening has no ratio to hold the peg against.
+    function test_seed_revertsOnAnEmptyLeg() public {
+        MockToken other = new MockToken("Other RWA", "ORWA", 18);
+        bytes32 fresh = bytes32(uint256(uint160(address(other))));
+        core.seedBookConfig(CCY, fresh, A_SS, 0);
+
+        vm.expectRevert(Errors.SSAMM__ZeroShares.selector);
+        core.seedGenesis(CCY, fresh, BOOK_LEG, 0, ISSUER);
+    }
+
+    /// @dev The genesis deposit books no `wF` of its own: the vFiat is minted
+    /// into the position rather than pulled from a holder, so the mint carries
+    /// that credit and the deposit only moves the modality aggregate. Getting
+    /// this wrong double-counts circulating supply and breaks I9 at the close.
+    function test_seed_leavesTheCirculatingTotalToTheMint() public {
+        MockToken other = new MockToken("Other RWA", "ORWA", 18);
+        bytes32 fresh = bytes32(uint256(uint160(address(other))));
+        core.seedBookConfig(CCY, fresh, A_SS, 0);
+        uint256 wfPre = core.wFOf(CCY);
+        uint256 xSynPre = core.xSynFOf(CCY);
+
+        core.seedGenesis(CCY, fresh, 1_000e18, 1_000e18, ISSUER);
+
+        // The harness stands in for the mint, so wF rises by exactly the mint.
+        assertEq(core.wFOf(CCY), wfPre + 1_000e18, "the deposit added a second credit");
+        assertEq(core.xSynFOf(CCY), xSynPre + 1_000e18, "the modality aggregate missed it");
+    }
+
+    /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
+    /*                     no dilution                            */
+    /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
+
+    /// @dev A join never dilutes the Guarantors already in the book. Each pays
+    /// its proportional legs, so the reserves behind one share can only hold or
+    /// rise - the ceiling on both legs is what makes it rise rather than drift
+    /// down a wei at a time.
+    function test_fuzz_join_neverDilutesStandingGuarantors(uint256 a, uint256 b, uint256 c) public {
+        uint256 total = core.totalSharesOf(CCY, wrapper);
+        // Bounded by what the payer holds and the router can pay in: three
+        // joins at the book's full size would exhaust both, and the property
+        // under test is about the price, not about running the fixture dry.
+        uint256 cap = total / 100;
+        uint256[3] memory asks = [bound(a, 1e12, cap), bound(b, 1e12, cap), bound(c, 1e12, cap)];
+
+        for (uint256 i = 0; i < asks.length; i++) {
+            (uint256 xPre, uint256 yPre) = core.bookLegsOf(CCY, wrapper);
+            uint256 sharesPre = core.totalSharesOf(CCY, wrapper);
+
+            router.joinPlan(rwa, CCY, wrapper, int256(asks[i]), USER, USER);
+
+            (uint256 xPost, uint256 yPost) = core.bookLegsOf(CCY, wrapper);
+            uint256 sharesPost = core.totalSharesOf(CCY, wrapper);
+
+            // reserve-per-share, cross-multiplied so neither side rounds.
+            assertGe(xPost * sharesPre, xPre * sharesPost, "the synthetic leg diluted");
+            assertGe(yPost * sharesPre, yPre * sharesPost, "the rwa leg diluted");
+        }
+    }
+}

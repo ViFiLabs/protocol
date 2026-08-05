@@ -157,6 +157,141 @@ library SSAMM {
     }
 
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
+    /*                   The Guarantor join                       */
+    /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
+
+    /// @notice Prices the positive branch of `modifyLiquidity`: the legs a
+    ///         two-leg deposit owes for a commitment (spec 3.4, CM 5.7).
+    /// @dev Prices only; `credit` books it, sequenced by the caller. Keeping
+    ///      the two apart is what lets a lens quote a join off `extsload`ed
+    ///      state, and what lets genesis reach the same write through `seed`
+    ///      without either pricer reaching into the other.
+    /// @param s The core's namespaced storage.
+    /// @param ccy The registered currency id.
+    /// @param wrapper The listed wrapper's book key.
+    /// @param shares The commitment being bought; must be non-zero.
+    /// @return synAmt The vFiat leg the depositor owes, 18d.
+    /// @return rwaAmt The rwaFiat leg the depositor owes, 18d.
+    function join(DataTypes.CoreStorage storage s, bytes32 ccy, bytes32 wrapper, uint256 shares)
+        internal
+        view
+        returns (uint256 synAmt, uint256 rwaAmt)
+    {
+        DataTypes.WrapperBook storage book = s.vfes[ccy].books[wrapper];
+
+        require(shares != 0, Errors.SSAMM__ZeroShares());
+
+        // `&&` for the reason the swap row carries: `seed` opens every book
+        // with both legs non-zero and nothing built so far reduces one, so the
+        // stricter form costs nothing and states the precondition where it is
+        // depended on rather than two functions away.
+        uint256 xSyn = Fiat.unwrap(book.xSynF);
+        uint256 yRwa = Fiat.unwrap(book.yRwaF);
+        require(xSyn != 0 && yRwa != 0, Errors.SSAMM__BookNotListed(ccy, wrapper));
+
+        // The share price is reserves over shares, so a book with none has no
+        // price and the first depositor would set it. Genesis is the only
+        // caller that ever may, through `seed` below (spec 7.1.1).
+        uint256 totalShares = book.guarantor.sG + book.pendingShares;
+        require(totalShares != 0, Errors.SSAMM__BookNotSeeded(ccy, wrapper));
+
+        // ERC-4626-style over internally tracked balances, never `balanceOf`
+        // (spec 3.4), which is what makes a donated reserve invisible to the
+        // price. Both legs round UP, so a join always pays at least its
+        // proportional share and an indivisible split accrues to the standing
+        // Guarantors rather than to the entrant - the direction every other row
+        // rounds. `totalShares` counts cooling entries too: they are
+        // rent-inactive but still pool-active, so their reserves back the price
+        // being quoted.
+        //
+        // No zero-leg guard follows, and the ceiling is why: both reserves are
+        // non-zero by the check above, `shares` and `totalShares` by the two
+        // before it, so each leg ceils to at least a wei. A guard there could
+        // not fire in either form, and a guard that cannot fire reads as a
+        // threat model that does not exist (AGENTS 11).
+        synAmt = Math.mulDiv(xSyn, shares, totalShares, Math.Rounding.Ceil);
+        rwaAmt = Math.mulDiv(yRwa, shares, totalShares, Math.Rounding.Ceil);
+    }
+
+    /// @notice Prices the Issuer's first commitment: the shares that open a book.
+    /// @dev The inverse of `join`. A join takes the standing price and derives
+    ///      the legs from the shares; genesis has no standing price to take, so
+    ///      it takes the legs and derives the shares - the book's invariant, as
+    ///      the reference model opens `s_g`. Reachable only from
+    ///      `registerCurrency` (spec 7.1.1), which is what keeps the public
+    ///      branch's `BookNotSeeded` guard load-bearing: no caller who is not
+    ///      the Issuer at birth can ever be the one setting a book's price,
+    ///      which is the whole of the first-deposit inflation surface. Prices
+    ///      only; `credit` books it, sequenced by the caller.
+    /// @param s The core's namespaced storage.
+    /// @param ccy The registered currency id.
+    /// @param wrapper The listed wrapper's book key.
+    /// @param synAmt The genesis vFiat leg, 18d. Minted fee-free by the caller.
+    /// @param rwaAmt The genesis rwaFiat leg, 18d. Pulled from the Issuer.
+    /// @return shares The commitment to mint, the book's opening invariant.
+    function seed(DataTypes.CoreStorage storage s, bytes32 ccy, bytes32 wrapper, uint256 synAmt, uint256 rwaAmt)
+        internal
+        view
+        returns (uint256 shares)
+    {
+        DataTypes.WrapperBook storage book = s.vfes[ccy].books[wrapper];
+
+        require(synAmt != 0 && rwaAmt != 0, Errors.SSAMM__ZeroShares());
+
+        // Once, at birth. A second seeding would reset the price under the
+        // Guarantors already priced against the first.
+        bool empty = Fiat.unwrap(book.xSynF) == 0 && Fiat.unwrap(book.yRwaF) == 0 && book.guarantor.sG == 0
+            && book.pendingShares == 0;
+        require(empty, Errors.SSAMM__BookAlreadySeeded(ccy, wrapper));
+
+        shares = computeD(synAmt, rwaAmt, book.cfg.aSS);
+    }
+
+    /// @notice Books a deposit whose numbers a caller has already priced.
+    /// @dev The one mutator the two openings share, and the reason neither of
+    ///      them calls it: a caller sequences `join` then this, or `seed` then
+    ///      this, so the pricing stays readable off `extsload`ed state and the
+    ///      write happens once, in the open. `wF` is deliberately absent - it
+    ///      is a settlement concern and differs between the two callers, so
+    ///      each books its own. The debt carry leaves
+    ///      `claimable = g_i * a_B - d_i` untouched, so a depositor neither
+    ///      earns rent for periods before the deposit nor forfeits a claim
+    ///      standing at it; the spec's forced `collect` reaches the same
+    ///      invariant by paying the claim out, and this form needs no payout
+    ///      (protocol#43, ruling requested on the spec).
+    /// @param s The core's namespaced storage.
+    /// @param ccy The registered currency id.
+    /// @param wrapper The listed wrapper's book key.
+    /// @param who The address credited with the commitment.
+    /// @param shares The commitment to mint.
+    /// @param synAmt The vFiat leg entering the book, 18d.
+    /// @param rwaAmt The rwaFiat leg entering the book, 18d.
+    function credit(
+        DataTypes.CoreStorage storage s,
+        bytes32 ccy,
+        bytes32 wrapper,
+        address who,
+        uint256 shares,
+        uint256 synAmt,
+        uint256 rwaAmt
+    ) internal {
+        DataTypes.VFE storage vfe = s.vfes[ccy];
+        DataTypes.WrapperBook storage book = vfe.books[wrapper];
+        DataTypes.GuarantorBook storage g = book.guarantor;
+
+        book.xSynF = Fiat.wrap(Fiat.unwrap(book.xSynF) + synAmt);
+        book.yRwaF = Fiat.wrap(Fiat.unwrap(book.yRwaF) + rwaAmt);
+        g.sG = g.sG + shares;
+        g.gI[who] = g.gI[who] + shares;
+        g.dI[who] = g.dI[who] + shares * g.aB;
+
+        // The synthetic leg is a location inside W_F, never new supply, so the
+        // aggregate I9 pairs against moves with it. The rwa leg sits outside
+        // S_F entirely (I8) and has no VFE-level term at all.
+        vfe.xSynF = vfe.xSynF + Fiat.wrap(synAmt);
+    }
+
+    /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
     /*                       The swap row                         */
     /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
 
