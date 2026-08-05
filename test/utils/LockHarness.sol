@@ -45,6 +45,33 @@ contract LockHarness is ViFiCore {
         _mint(holder, uint256(ccy), amount);
     }
 
+    /// @dev Seeds a holder balance for router settlement fixtures. The
+    /// matching checkpoint state is supplied by the test primitive before the
+    /// session closes; this hook is not a production registration path.
+    /// @dev Seeds circulating fiat whole: the holder's claim, its 6909 leaf,
+    /// and the supply backing it, so I2 and I9 both hold on entry. `seedClaim`
+    /// below books only the holdings side, for suites that repair supply
+    /// separately through `seedClearingCheckpoint`.
+    function seedHolder(bytes32 ccy, address holder, uint256 amount) external {
+        DataTypes.VFE storage vfe = _coreStorage().vfes[ccy];
+        vfe.sF = vfe.sF + Fiat.wrap(amount);
+        vfe.wF = vfe.wF + Fiat.wrap(amount);
+        _mint(holder, uint256(ccy), amount);
+    }
+
+    /// @dev Exits inside a session and closes without clearing either leg:
+    /// the close-assert is the only thing between a booked delta and a
+    /// half-settled session.
+    function contractOnly(bytes32 ccy, uint256 exitF) external {
+        _unlock();
+        this.contraction(ccy, exitF);
+        _lock();
+    }
+
+    function huOf(bytes32 ccy) external view returns (uint256) {
+        return Dollars.unwrap(_coreStorage().vfes[ccy].hU);
+    }
+
     /// @dev Restores I1-I5 for clearing tests that intentionally exercise one
     /// settlement verb without the lifecycle half that normally moves supply,
     /// reserves, and escrow together. Inputs describe the post-session state.
@@ -58,14 +85,17 @@ contract LockHarness is ViFiCore {
         vfe.eU = Dollars.wrap(sR);
     }
 
-    /// @dev Seeds a VFE the expansion primitive can run against inside a real
+    /// @dev Seeds a VFE either primitive can run against inside a real
     /// session: the oracle print, the fee split, the pool, and supplies that
-    /// satisfy I1-I5 on entry. All fiat starts in the pool, so `wF` opens at
-    /// zero and stays paired with the empty 6909 leaf (I9) until a take books
-    /// both. `xR` mirrors `sR` for I3, and `cU` is the buffer above par.
-    function seedExpansionVfe(
+    /// satisfy I1-I5 on entry. `sF` is passed separately from `yF` so a suite
+    /// can open with fiat already circulating; pass them equal and all fiat
+    /// starts in the pool, leaving `wF` at zero and paired with the empty 6909
+    /// leaf (I9) until a take books both. `xR` mirrors `sR` for I3, and `cU` is
+    /// the buffer above par.
+    function seedVfe(
         bytes32 ccy,
         uint256 sR,
+        uint256 sF,
         uint256 yF,
         uint256 oR,
         uint256 cU,
@@ -77,7 +107,7 @@ contract LockHarness is ViFiCore {
         vfe.xR = sR;
         vfe.sU = Dollars.wrap(sR + cU);
         vfe.eU = Dollars.wrap(sR + cU);
-        vfe.sF = Fiat.wrap(yF);
+        vfe.sF = Fiat.wrap(sF);
         vfe.yF = Fiat.wrap(yF);
         vfe.oR = oR;
         vfe.config.gamma = gammaBps;
@@ -278,6 +308,7 @@ contract ClearingRouter {
     uint8 internal constant BURN_CLAIM = 5;
     uint8 internal constant MIXED = 6;
     uint8 internal constant EXPANSION = 7;
+    uint8 internal constant CONTRACTION = 8;
 
     /// @dev Recorded in storage so assertions outlive the session.
     uint256 public recordedPaid;
@@ -334,6 +365,13 @@ contract ClearingRouter {
         i_core.unlock(abi.encode(EXPANSION, abi.encode(usdc, ccy, amountIn, to)));
     }
 
+    /// @dev The real contraction plan: the primitive books both legs, then the
+    /// vFiat debt burns and the USDC credit is taken. This is what the router's
+    /// CONTRACT action drives.
+    function contractionPlan(MockToken usdc, bytes32 ccy, uint256 exitF, address from, address to) external {
+        i_core.unlock(abi.encode(CONTRACTION, abi.encode(usdc, ccy, exitF, from, to)));
+    }
+
     function unlockCallback(bytes calldata data) external returns (bytes memory) {
         (uint8 kind, bytes memory p) = abi.decode(data, (uint8, bytes));
         if (kind == SETTLE_IN) {
@@ -382,6 +420,16 @@ contract ClearingRouter {
             token.transfer(address(i_core), amountIn);
             recordedPaid = i_core.settle();
             i_core.mint(ccy, to, uint256(uint128(delta.amount1())));
+        } else if (kind == CONTRACTION) {
+            (MockToken token, bytes32 ccy, uint256 exitF, address from, address to) =
+                abi.decode(p, (MockToken, bytes32, uint256, address, address));
+            BalanceDelta delta = i_core.contraction(ccy, exitF);
+            recordedAmount0 = delta.amount0();
+            recordedAmount1 = delta.amount1();
+            recordedTouched = i_core.touchedCount();
+
+            i_core.burn(ccy, from, exitF);
+            i_core.take(Currency.wrap(address(token)), to, uint256(uint128(delta.amount0())));
         }
         return "";
     }

@@ -42,14 +42,14 @@ interface IViFiCore is IExtsload, IExttload {
 
     /**
      * @notice Records vFiat returned and net USDC delivered by a contraction.
-     * @dev Emitted by `contraction` (spec 3.2; event surface spec 4). When the primitive lands,
-     *      its indexed actor follows `Expansion`'s session-caller ruling.
+     * @dev Emitted by `contraction` (spec 3.2; event surface spec 4).
      * @param ccy       The versioned currency id.
-     * @param from      The vFiat holder contracted from.
+     * @param caller    The session actor; the settlement leg, not this primitive, chooses whose
+     *                  vFiat burns.
      * @param amountIn  vFiat received, 18d.
      * @param amountOut USDC delivered after the terminal fee skim, 6d.
      */
-    event Contraction(bytes32 indexed ccy, address indexed from, uint256 amountIn, uint256 amountOut);
+    event Contraction(bytes32 indexed ccy, address indexed caller, uint256 amountIn, uint256 amountOut);
 
     /**
      * @notice Records a swap between synthetic fiat and one listed rwaFiat wrapper.
@@ -291,6 +291,24 @@ interface IViFiCore is IExtsload, IExttload {
      *         `amount1` the vFiat leg, positive at 18d.
      */
     function expansion(bytes32 ccy, uint256 amountIn) external returns (BalanceDelta delta);
+
+    /**
+     * @notice Exits vFiat to USDC: the contraction primitive (spec 3.2, CM 5.2).
+     * @dev Session-only and permissionless. The committed fiat splits at the exit quadratic
+     *      into a pool leg and an exercise leg, the pool leg swaps in reverse for redemption
+     *      tokens, those exercise against escrow at nominal par, and the fee skims terminally
+     *      off the USD leg, alpha to `qU` and beta to `bU`, neither forming a delta leg. This
+     *      books deltas rather than moving value: the caller owes vFiat at 18d and is owed
+     *      USDC in its native 6d, and both legs must clear before the session closes. Holdings
+     *      (`wF` and its `wTknF` mirror) unbook at settle time, not here, so I2 and I9 hold
+     *      only at lock close. Rate-neutral by construction: the rate the remaining holders
+     *      sit at is untouched. Slippage and recipient protections are the caller's.
+     * @param ccy The registered currency id to exit.
+     * @param amountIn The vFiat committed to the exit, 18d.
+     * @return delta The caller's position: `amount0` the USDC leg, positive in native 6d;
+     *         `amount1` the vFiat leg, negative at 18d.
+     */
+    function contraction(bytes32 ccy, uint256 amountIn) external returns (BalanceDelta delta);
 
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
     /*              Settlement ( delta clearing, spec 2.1 )       */

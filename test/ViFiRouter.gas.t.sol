@@ -22,6 +22,23 @@ contract ViFiRouterGasTest is RouterFixtures {
         vm.snapshotGasLastCall("ViFiRouter.execute expansion");
     }
 
+    function test_execute_contraction_gas() public {
+        uint256 amount = 2e18;
+        core.seedHolder(CCY_A, USER, amount);
+        usdc.mint(address(core), 1_000e6);
+        vm.prank(USER);
+        core.approve(address(router), uint256(CCY_A), amount);
+
+        uint256[] memory actions = _actions3(Actions.CONTRACT, Actions.SETTLE_ALL, Actions.TAKE_ALL);
+        bytes[] memory params = new bytes[](3);
+        params[0] = abi.encode(CCY_A, amount);
+        params[1] = abi.encode(CCY_A, amount);
+        params[2] = abi.encode(_key(address(usdc)), USER, uint256(0));
+        vm.prank(USER);
+        router.execute(abi.encode(actions, params), block.timestamp);
+        vm.snapshotGasLastCall("ViFiRouter.execute contraction");
+    }
+
     function test_quoteExactInputSingle_gas() public {
         IViFiRouter.QuoteExactSingleParams memory quoteParams = IViFiRouter.QuoteExactSingleParams({
             ccy: CCY_A, wrapper: bytes32(0), zeroForOne: true, exactAmount: 1_000_000

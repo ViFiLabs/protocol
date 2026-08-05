@@ -10,13 +10,13 @@ import {RouterHarness} from "test/utils/RouterHarness.sol";
 import {MockToken, ReentrantRouterToken} from "test/utils/TokenMocks.sol";
 
 /// @notice Composition flows across the router's primitive arms.
-/// @dev PARTIAL QUARANTINE. Expansion is real (#94), so its amounts are golden
-/// values computed from the CM 5.1 row and its legs cross the decimal boundary
-/// as production does. Contraction and swap still run against RouterHarness's
-/// placeholders, which mimic the unit semantics but not the math: every
-/// exact-amount assertion on those arms encodes the placeholder and gets the
-/// same golden-value rewrite when #35 and #41 land. The settlement, lock-close,
-/// and reentrancy properties here are permanent either way.
+/// @dev PARTIAL QUARANTINE. Expansion (#94) and contraction (#35) are real, so
+/// their amounts are golden values computed from the CM 5.1 and 5.2 rows and
+/// their legs cross the decimal boundary as production does. Swap still runs
+/// against RouterHarness's placeholder, which mimics the unit semantics but not
+/// the math: every exact-amount assertion on that arm encodes the placeholder
+/// and gets the same golden-value rewrite when #41 lands. The settlement,
+/// lock-close, and reentrancy properties here are permanent either way.
 contract ViFiRouterFlowsTest is RouterFixtures {
     function test_execute_expansionSettlesExternalAndTakesVFiat() public {
         uint256 amount = 1_000_000;
@@ -42,9 +42,10 @@ contract ViFiRouterFlowsTest is RouterFixtures {
 
     function test_execute_contractionSettlesVFiatAndTakesExternal() public {
         uint256 amount = 2e18;
-        uint256 nativeOut = amount / 1e12;
-        core.seedClaim(CCY_A, USER, amount);
-        usdc.mint(address(core), nativeOut);
+        // Golden: the exit row against the seeded VFE, floored to native 6d.
+        uint256 nativeOut = 55_509;
+        core.seedHolder(CCY_A, USER, amount);
+        usdc.mint(address(core), 1_000e6);
         vm.prank(USER);
         core.approve(address(router), uint256(CCY_A), amount);
 
@@ -63,7 +64,7 @@ contract ViFiRouterFlowsTest is RouterFixtures {
 
     function test_execute_crossCurrencyUsesOpenDeltaWithoutSettlingUsdc() public {
         uint256 amount = 5e18;
-        core.seedClaim(CCY_A, USER, amount);
+        core.seedHolder(CCY_A, USER, amount);
         vm.prank(USER);
         core.approve(address(router), uint256(CCY_A), amount);
 
@@ -77,26 +78,27 @@ contract ViFiRouterFlowsTest is RouterFixtures {
         params[0] = abi.encode(CCY_A, amount);
         params[1] = abi.encode(CCY_B, ActionConstants.OPEN_DELTA);
         params[2] = abi.encode(CCY_A, amount);
-        params[3] = abi.encode(CCY_B, USER, amount);
+        params[3] = abi.encode(CCY_B, USER, uint256(0));
 
         vm.prank(USER);
         router.execute(abi.encode(actions, params), block.timestamp);
 
-        // The contraction's native USDC credit becomes the expansion's input,
-        // so the second leg sees 5 USDC and mints the golden output against it.
-        assertEq(router.lastAmountIn(), amount / 1e12, "the open delta fed the expansion natively");
+        // The exit's native USDC credit becomes the entry's input, so the
+        // second leg mints the golden output against that native figure.
+        uint256 nativeCredit = 138_600;
+        assertEq(router.lastAmountIn(), nativeCredit, "the open delta fed the entry natively");
         assertEq(core.balanceOf(USER, uint256(CCY_A)), 0);
-        assertEq(core.balanceOf(USER, uint256(CCY_B)), 175_714_285_714_285_714_285);
+        assertEq(core.balanceOf(USER, uint256(CCY_B)), 4_986_146_993_067_608_294);
         assertEq(usdc.balanceOf(address(core)), 0);
     }
 
     function test_execute_repeatedSettlementCodeClearsTwoVFiatKeys() public {
         uint256 amountA = 3e18;
         uint256 amountB = 4e18;
-        uint256 nativeOut = (amountA + amountB) / 1e12;
-        core.seedClaim(CCY_A, USER, amountA);
-        core.seedClaim(CCY_B, USER, amountB);
-        usdc.mint(address(core), nativeOut);
+        core.seedHolder(CCY_A, USER, amountA);
+        core.seedHolder(CCY_B, USER, amountB);
+        uint256 nativeOut = 194_155; // golden: both exits, floored
+        usdc.mint(address(core), 1_000e6);
         vm.startPrank(USER);
         core.approve(address(router), uint256(CCY_A), amountA);
         core.approve(address(router), uint256(CCY_B), amountB);
@@ -148,7 +150,7 @@ contract ViFiRouterFlowsTest is RouterFixtures {
         uint256 amount = 9e18;
         MockToken rwaFiat = new MockToken("RWA Fiat", "RWA", 18);
         bytes32 wrapper = _key(address(rwaFiat));
-        core.seedClaim(CCY_A, USER, amount);
+        core.seedHolder(CCY_A, USER, amount);
         rwaFiat.mint(address(core), amount);
         vm.prank(USER);
         core.approve(address(router), uint256(CCY_A), amount);
@@ -229,8 +231,9 @@ contract ViFiRouterFlowsTest is RouterFixtures {
     }
 
     /// @dev Each shape carries its own input domain: the boundary legs are
-    /// native USDC, the vFiat and wrapper legs 18d. Only the expansion arm is
-    /// real, so only it quotes protocol math; the rest quote their placeholder.
+    /// native USDC, the vFiat and wrapper legs 18d. Both currency arms are real,
+    /// so they quote protocol math; the wrapper arm quotes its placeholder
+    /// until #41 lands.
     function test_quoteExactInputSingle_routesEverySingleHopShape() public {
         bytes32 wrapper = _key(address(0x1234));
 
@@ -240,13 +243,13 @@ contract ViFiRouterFlowsTest is RouterFixtures {
         (uint256 amountOut,) = router.quoteExactInputSingle(quoteParams);
         assertEq(amountOut, 3_206_825_112_107_623_318_385, "expansion quotes the real row");
 
-        // CONTRACT: 123 vFiat in, the placeholder's native credit out.
+        // CONTRACT: 123 vFiat committed, the real exit row's native credit out.
         quoteParams.zeroForOne = false;
         quoteParams.exactAmount = 123e18;
         (amountOut,) = router.quoteExactInputSingle(quoteParams);
-        assertEq(amountOut, 123e6, "the boundary leg quotes natively");
+        assertEq(amountOut, 3_358_315, "the exit quotes the real row, natively");
 
-        // SWAP, both directions: 18d on each side of a wrapper book.
+        // SWAP, both directions: placeholder arm, 18d on each side of a book.
         quoteParams.wrapper = wrapper;
         quoteParams.zeroForOne = true;
         (amountOut,) = router.quoteExactInputSingle(quoteParams);

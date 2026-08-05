@@ -52,6 +52,12 @@ library VARQ {
         // the pool and buys the caller additional fiat (CM 5.0).
         uint256 swapF = vfe.xR + dR == 0 ? 0 : (Fiat.unwrap(vfe.yF) * dR) / (vfe.xR + dR);
 
+        // An entry that mints nothing still books the caller's dollar into
+        // escrow. Both legs floor, so a sub-parity rate against a drained pool
+        // can land there. Zero in for zero out stays a priced no-op; a non-zero
+        // commitment returning nothing does not.
+        require(gross == 0 || dF + swapF != 0, Errors.VARQ__ZeroOutput());
+
         // Effects. Supplies, then the pool, then the buckets and the escrow.
         vfe.sU = vfe.sU + Dollars.wrap(dU);
         vfe.sR = vfe.sR + dR;
@@ -67,6 +73,84 @@ library VARQ {
         // through `mint` (spec 5.1). Booking them here would double-count `wF`
         // against that mint and break I2 and I9 at lock close.
         outF = Fiat.wrap(dF + swapF);
+    }
+
+    /// @notice The contraction primitive (spec 3.2, CM 5.2): vFiat in, the exit
+    ///         split at the quadratic root, the pool leg swapped in reverse, the
+    ///         exercise leg redeemed at par, the fee skimmed off the USD out.
+    /// @dev Every quantity is 18d. The row, verbatim from CM 5.2: the split
+    ///      `Delta^opt_R = x(Delta^exit_F)` (Def. 7, the #23 root); the reverse
+    ///      swap `Delta^swap_F = Y_F Delta^opt_R / (X_R - Delta^opt_R)`; the
+    ///      redemption `Delta_U = Delta^opt_R` at nominal par (Def. 3); the
+    ///      refund `Delta^ref_F = (Delta^exit_F - Delta^swap_F) - Delta^opt_R P_R`;
+    ///      and the terminal skim `Delta^out_U = Delta_U (1 - gamma)`. Only the
+    ///      exercised fiat leaves supply, never the whole exit: the swap leg
+    ///      moves fiat into `Y_F` rather than retiring it (the A.1 erratum).
+    /// @dev Rate-neutral by construction (CM Prop. 5): `S_F` and `S_R` fall in
+    ///      the ratio `P_R`, so the rate the remaining holders sit at is
+    ///      untouched and no funding state moves - the row's `Delta C_U` is 0.
+    /// @dev Holdings are not booked here: `wF` unbooks at settle time, when the
+    ///      caller's vFiat debt clears through `burn` (spec 5.1). Booking it
+    ///      here would double-count against that burn and break I2 and I9.
+    /// @dev Rounding favors the protocol at every step: the root floors, the
+    ///      swap output floors, the exercised leg floors, and the fee ceils.
+    ///      The residual those floors leave is protocol dust, swept to `zF`
+    ///      (G-29) rather than refunded; the root's postcondition
+    ///      `consumed(x) <= Delta^exit_F` is what makes it non-negative, and a
+    ///      mis-solved root underflows here rather than sweeping user fiat.
+    /// @return outU The USD owed to the caller after the skim, 18d.
+    function contraction(DataTypes.CoreStorage storage s, bytes32 ccy, Fiat exitF) internal returns (Dollars outU) {
+        DataTypes.VFE storage vfe = s.vfes[ccy];
+        uint256 exit = Fiat.unwrap(exitF);
+
+        // Requirements: nothing is redeemable against an empty redemption
+        // supply, and P_R is undefined there.
+        require(vfe.sR != 0, Errors.VARQ__NoRedemption());
+
+        // P_R prices the exercise leg and scales the quadratic's root; at zero
+        // the root is undefined, exactly as the oracle rate is for an entry.
+        uint256 pR = (Fiat.unwrap(vfe.sF) * WAD) / vfe.sR;
+        require(pR != 0, Errors.VARQ__NoRate());
+
+        // CM Lemma 2 gives exactly one root in (0, X_R) for any positive exit,
+        // and Lemma 3 that it is strictly increasing from x(0) = 0. Integer
+        // flooring breaks that near the origin, so the root can come back zero.
+        uint256 optR = optimalR(vfe.xR, Fiat.unwrap(vfe.yF), pR, exit);
+
+        // The two legs the split pays for: fiat into the pool for R, then that
+        // R exercised at P_R. Both floor, so the consumed total never exceeds
+        // the exit and the difference is the dust.
+        uint256 swapF = optR == 0 ? 0 : (Fiat.unwrap(vfe.yF) * optR) / (vfe.xR - optR);
+        uint256 exercised = (optR * pR) / WAD;
+
+        // G-29 sweeps dust to `zF`, and dust is what flooring left behind. The
+        // guard is on what the exit consumed, not on the root: a drained pool
+        // or an exit under the smallest priced one floors the root to zero, and
+        // a sub-parity P_R can floor both legs even at optR = 1. In every one of
+        // those the swept amount would be the whole commitment rather than a
+        // residual, which is the rule applied outside its domain. Guarding here
+        // is what makes `refundF < exit` hold for every accepted exit.
+        require(exit == 0 || swapF + exercised != 0, Errors.VARQ__ZeroOutput());
+
+        uint256 refundF = exit - swapF - exercised;
+
+        // The fee is terminal, on the USD leg, ceiled so the protocol never
+        // under-collects (CM Remark 4: the swap and the quadratic are fee-free).
+        uint256 fee = (optR * vfe.config.gamma + TOTAL_BPS - 1) / TOTAL_BPS;
+        uint256 alpha = (fee * vfe.config.alphaShare) / TOTAL_BPS;
+
+        // Effects. Supplies, then the pool, then the buckets and the escrow.
+        vfe.sU = vfe.sU - Dollars.wrap(optR);
+        vfe.sR = vfe.sR - optR;
+        vfe.sF = vfe.sF - Fiat.wrap(exercised);
+        vfe.xR = vfe.xR - optR;
+        vfe.yF = vfe.yF + Fiat.wrap(swapF);
+        vfe.zF = vfe.zF + Fiat.wrap(refundF);
+        vfe.qU = vfe.qU + Dollars.wrap(alpha);
+        vfe.bU = vfe.bU + Dollars.wrap(fee - alpha);
+
+        outU = Dollars.wrap(optR - fee);
+        vfe.eU = vfe.eU - outU;
     }
 
     /// @notice The R issued for a post-fee input under the funding rule, its

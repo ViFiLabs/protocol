@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 pragma solidity 0.8.30;
 
-import {Test} from "@forge-std/Test.sol";
+import {Test, Vm} from "@forge-std/Test.sol";
 import {IViFiCore} from "src/interfaces/IViFiCore.sol";
 import {CoreSlots} from "src/libraries/CoreSlots.sol";
 import {Errors} from "src/utils/Errors.sol";
@@ -40,7 +40,7 @@ contract ViFiCorePrimitivesTest is Test {
         usdc.mint(address(router), 1_000_000e6);
 
         core.seedCurrency(CCY, PROXY);
-        core.seedExpansionVfe(CCY, SR, YF, OR_EQ, CU, 0, 0);
+        core.seedVfe(CCY, SR, YF, YF, OR_EQ, CU, 0, 0);
         vm.label(USER, "user");
     }
 
@@ -130,7 +130,7 @@ contract ViFiCorePrimitivesTest is Test {
     /// @dev The fee never forms a delta leg: it splits into the buckets, so the
     /// caller owes the gross and the escrow keeps the skim.
     function test_expansion_feeSplitsToTheBucketsWithoutADeltaLeg() public {
-        core.seedExpansionVfe(CCY, SR, YF, OR_EQ, CU, 30, 6000); // 0.30% fee, 60% alpha
+        core.seedVfe(CCY, SR, YF, YF, OR_EQ, CU, 30, 6000); // 0.30% fee, 60% alpha
         uint256 amountIn = 100 * ONE_USDC;
 
         router.expansionPlan(usdc, CCY, amountIn, USER);
@@ -174,5 +174,154 @@ contract ViFiCorePrimitivesTest is Test {
     function test_expansion_unsettledLegRevertsAtTheClose() public {
         vm.expectRevert(Errors.VFC__CurrencyNotSettled.selector);
         core.expandOnly(CCY, 100 * ONE_USDC);
+    }
+}
+
+/// @notice The exit half of the primitive door, on its own fixture: the exit
+/// draws from circulating fiat, so it seeds a holder where the entry seeds a
+/// pool.
+/// @dev The exit row itself is measured in `ViFiCoreContraction.t.sol` against
+/// the library. This suite is about what the wrapper adds: the decimal
+/// boundary, the delta pair, the touched-set registration, the log, and the
+/// close-assert those choices have to survive.
+contract ViFiCoreContractionPrimitiveTest is Test {
+    bytes32 internal constant CCY = bytes32((uint256(1) << 160) | uint256(0xc0ffee));
+    address internal constant PROXY = address(0xA11CE);
+    address internal constant USER = address(0xCA11);
+
+    /// @dev CM's reference VFE, 18d: P_R = S_F/S_R = 18, pool at rho = 10.
+    uint256 internal constant SR = 100e18;
+    uint256 internal constant SF = 1800e18;
+    uint256 internal constant YF = 1000e18;
+    uint256 internal constant CU = 5e18;
+    /// @dev The circulating fiat the exit draws from: S_F - Y_F.
+    uint256 internal constant WF = 800e18;
+
+    uint256 internal constant USDC_SCALE = 1e12;
+
+    LockHarness internal core;
+    ClearingRouter internal router;
+    MockToken internal usdc;
+
+    function setUp() public {
+        usdc = new MockToken("USD Coin", "USDC", 6);
+        core = new LockHarness(address(usdc));
+        router = new ClearingRouter(core);
+        usdc.mint(address(core), 1_000_000e6);
+
+        core.seedCurrency(CCY, PROXY);
+        core.seedVfe(CCY, SR, SF, YF, 0, CU, 0, 0);
+        core.seedClaim(CCY, USER, WF);
+        vm.prank(USER);
+        core.approve(address(router), uint256(CCY), type(uint256).max);
+        vm.label(USER, "user");
+    }
+
+    /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
+    /*                   the contraction plan                     */
+    /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
+
+    /// @dev The whole point of the wrapper: a plan that exits, burns the vFiat
+    /// it owes and takes the USDC it is owed closes cleanly, which means both
+    /// legs netted and every touched-currency invariant held at the close.
+    function test_contraction_planBurnsVFiatAndTakesUsdc() public {
+        uint256 exitF = 100e18;
+
+        router.contractionPlan(usdc, CCY, exitF, USER, USER);
+
+        assertEq(core.balanceOf(USER, uint256(CCY)), WF - exitF, "the claim was burned");
+        assertGt(usdc.balanceOf(USER), 0, "the caller was paid natively");
+        assertEq(usdc.balanceOf(USER), uint256(uint128(router.recordedAmount0())), "paid exactly the credit");
+    }
+
+    /// @dev The returned position is the caller's, in the spec's binding and
+    /// the mirror of expansion: amount0 the external leg in native decimals,
+    /// positive because it is owed to the caller; amount1 the vFiat leg at 18d,
+    /// negative because the caller owes it.
+    function test_contraction_returnsTheCallerPosition() public {
+        uint256 exitF = 100e18;
+
+        router.contractionPlan(usdc, CCY, exitF, USER, USER);
+
+        assertGt(router.recordedAmount0(), 0, "usdc leg is owed to the caller");
+        assertEq(router.recordedAmount1(), -int128(uint128(exitF)), "vFiat leg is the exit, owed by the caller");
+    }
+
+    /// @dev The payout crosses the decimal boundary at the primitive, not at
+    /// settlement: what the caller is owed is the 18d row floored to 6d.
+    function test_contraction_floorsThePayoutAtTheLedgerBoundary() public {
+        uint256 exitF = 100e18;
+
+        router.contractionPlan(usdc, CCY, exitF, USER, USER);
+
+        uint256 nativeOut = uint256(uint128(router.recordedAmount0()));
+        assertLt(nativeOut, SR / USDC_SCALE, "native, not the 18d figure");
+        assertEq(usdc.balanceOf(USER), nativeOut, "the take paid the floored amount");
+    }
+
+    /// @dev The sub-scale residue the floor leaves would otherwise sit in
+    /// escrow with no claimant, so it returns to the hub bucket and I1 stays
+    /// whole. The close-assert is what proves it: a residue booked to neither
+    /// side would fail I1 there.
+    function test_contraction_sweepsTheSubScaleResidueToTheHub() public {
+        uint256 exitF = 100e18 + 7; // a size whose payout cannot land on a 6d boundary
+
+        router.contractionPlan(usdc, CCY, exitF, USER, USER);
+
+        assertGt(core.huOf(CCY), 0, "the residue landed in the hub bucket");
+    }
+
+    /// @dev The currency has to reach the touched set, or its I1-I5 and I9
+    /// checks silently never run at the close.
+    function test_contraction_registersTheCurrencyForTheCheckpoint() public {
+        router.contractionPlan(usdc, CCY, 100e18, USER, USER);
+
+        assertEq(router.recordedTouched(), 1, "the exited currency is registered");
+    }
+
+    /// @dev Fires at the primitive, not at settlement (spec 4), with the 18d
+    /// exit and the native payout.
+    function test_contraction_emitsAtThePrimitive() public {
+        uint256 exitF = 100e18;
+        uint256 nativeOut = 3_525_418;
+
+        vm.expectEmit(true, true, false, true);
+        emit IViFiCore.Contraction(CCY, address(router), exitF, nativeOut);
+        router.contractionPlan(usdc, CCY, exitF, USER, USER);
+    }
+
+    /// @dev The fee never forms a delta leg: it splits into the buckets, so the
+    /// caller is owed the net and the escrow keeps the skim.
+    function test_contraction_feeSplitsToTheBucketsWithoutADeltaLeg() public {
+        core.seedVfe(CCY, SR, SF, YF, 0, CU, 30, 6000); // 0.30% fee, 60% alpha
+
+        router.contractionPlan(usdc, CCY, 100e18, USER, USER);
+
+        assertGt(core.quOf(CCY), 0, "alpha share to qU");
+        assertGt(core.buOf(CCY), 0, "beta share to bU");
+    }
+
+    /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
+    /*                      the guards it owns                    */
+    /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
+
+    /// @dev Session-only: outside a lock there is no delta book to write into.
+    function test_contraction_revertsOutsideASession() public {
+        vm.expectRevert(Errors.VFC__CoreLocked.selector);
+        core.contraction(CCY, 1e18);
+    }
+
+    /// @dev An unregistered id has no VFE, so exiting it would redeem against a
+    /// ledger that does not exist.
+    function test_contraction_revertsOnAnUnregisteredCurrency() public {
+        vm.expectRevert(Errors.VFC__NotVFiat.selector);
+        router.contractionPlan(usdc, keccak256("UNREGISTERED.v1"), 1e18, USER, USER);
+    }
+
+    /// @dev Leaving either leg open must die at the close rather than ship a
+    /// half-settled session: the wrapper books deltas, it does not move value.
+    function test_contraction_unsettledLegRevertsAtTheClose() public {
+        vm.expectRevert(Errors.VFC__CurrencyNotSettled.selector);
+        core.contractOnly(CCY, 100e18);
     }
 }

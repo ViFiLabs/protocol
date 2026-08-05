@@ -96,9 +96,11 @@ contract ViFiRouter is IViFiRouter, BaseActionsRouter, DeltaResolver {
         return i_core.expansion(ccy, amountIn);
     }
 
-    // #35 supplies the contraction primitive.
-    function _contract(bytes32, uint256) internal virtual returns (BalanceDelta) {
-        revert Errors.VFR__NotImplemented();
+    /// @dev The core owns the exit row and the delta pair; the router only
+    /// hands it the plan's input and lets the settlement actions clear what it
+    /// books. Still virtual, so a harness can observe the call.
+    function _contract(bytes32 ccy, uint256 amountIn) internal virtual returns (BalanceDelta) {
+        return i_core.contraction(ccy, amountIn);
     }
 
     // #41 supplies the stable-swap primitive.
