@@ -42,14 +42,14 @@ interface IViFiCore is IExtsload, IExttload {
 
     /**
      * @notice Records vFiat returned and net USDC delivered by a contraction.
-     * @dev Emitted by `contraction` (spec 3.2; event surface spec 4). When the primitive lands,
-     *      its indexed actor follows `Expansion`'s session-caller ruling.
+     * @dev Emitted by `contraction` (spec 3.2; event surface spec 4).
      * @param ccy       The versioned currency id.
-     * @param from      The vFiat holder contracted from.
+     * @param caller    The session actor; the settlement leg, not this primitive, chooses whose
+     *                  vFiat burns.
      * @param amountIn  vFiat received, 18d.
      * @param amountOut USDC delivered after the terminal fee skim, 6d.
      */
-    event Contraction(bytes32 indexed ccy, address indexed from, uint256 amountIn, uint256 amountOut);
+    event Contraction(bytes32 indexed ccy, address indexed caller, uint256 amountIn, uint256 amountOut);
 
     /**
      * @notice Records a swap between synthetic fiat and one listed rwaFiat wrapper.

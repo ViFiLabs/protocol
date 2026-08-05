@@ -167,17 +167,19 @@ contract ViFiCoreContractionTest is Test {
         assertApproxEqAbs(rateAfter, rateBefore, 1e3, "P_R survives the exit");
     }
 
-    /// @dev The dust is non-negative by the root's postcondition
-    /// `consumed(x) <= exit`, which is what stops a mis-solved root sweeping
-    /// user fiat: the two legs together never exceed what the caller committed.
-    function test_fuzz_contraction_dustIsNonNegative(uint256 exitF) public {
+    /// @dev The residual is what flooring left behind, never the commitment
+    /// itself: both legs floor against a root that bought as much R as the exit
+    /// could afford, so something must always have been consumed. `>= 0` is
+    /// what a uint can only ever satisfy, and it is the upper bound that
+    /// separates a flooring residual from an exit swept whole.
+    function test_fuzz_contraction_dustIsStrictlyBelowTheCommitment(uint256 exitF) public {
         exitF = bound(exitF, 1e15, WF);
         _seed(0, 0);
         uint256 zfBefore = core.zfOf(CCY);
 
         core.contract_(CCY, exitF);
 
-        assertGe(core.zfOf(CCY), zfBefore, "the residual never runs negative");
+        assertLt(core.zfOf(CCY) - zfBefore, exitF, "the exit consumed nothing");
     }
 
     /// @dev The exit never over-pays: what the caller receives is bounded by

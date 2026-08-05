@@ -282,10 +282,12 @@ contract ViFiCoreContractionPrimitiveTest is Test {
     /// @dev Fires at the primitive, not at settlement (spec 4), with the 18d
     /// exit and the native payout.
     function test_contraction_emitsAtThePrimitive() public {
-        vm.recordLogs();
-        router.contractionPlan(usdc, CCY, 100e18, USER, USER);
+        uint256 exitF = 100e18;
+        uint256 nativeOut = 3_525_418;
 
-        assertEq(uint256(uint128(router.recordedAmount0())), _loggedAmountOut(), "logged output is the native credit");
+        vm.expectEmit(true, true, false, true);
+        emit IViFiCore.Contraction(CCY, address(router), exitF, nativeOut);
+        router.contractionPlan(usdc, CCY, exitF, USER, USER);
     }
 
     /// @dev The fee never forms a delta leg: it splits into the buckets, so the
@@ -321,17 +323,5 @@ contract ViFiCoreContractionPrimitiveTest is Test {
     function test_contraction_unsettledLegRevertsAtTheClose() public {
         vm.expectRevert(Errors.VFC__CurrencyNotSettled.selector);
         core.contractOnly(CCY, 100e18);
-    }
-
-    /// @dev Reads the `Contraction` log's `amountOut` word.
-    function _loggedAmountOut() private returns (uint256 amountOut) {
-        Vm.Log[] memory logs = vm.getRecordedLogs();
-        for (uint256 i = 0; i < logs.length; i++) {
-            if (logs[i].topics[0] == IViFiCore.Contraction.selector) {
-                (, amountOut) = abi.decode(logs[i].data, (uint256, uint256));
-                return amountOut;
-            }
-        }
-        revert("no Contraction log");
     }
 }
