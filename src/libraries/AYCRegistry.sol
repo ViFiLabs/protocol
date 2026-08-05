@@ -1,0 +1,121 @@
+// SPDX-License-Identifier: MIT
+pragma solidity 0.8.30;
+
+import {AYCRead} from "src/libraries/AYCRead.sol";
+import {DataTypes} from "src/utils/DataTypes.sol";
+import {Errors} from "src/utils/Errors.sol";
+import {Dollars} from "src/utils/Money.sol";
+
+/// @notice The admitted-adapter set, and the custody sum taken over it.
+/// @dev PROVISIONAL, and deliberately small for that reason. This is the first
+/// thing that joins the core to its adapters: before it, `CoreStorage.ayc` was
+/// written by nothing and readable by no enumeration, so I7's `Σ_i
+/// valuationInUSDC(adapter_i)` had no set to range over. #42 adds it because no
+/// other issue did.
+///
+/// **How adapters are registered is an open decision on #81**, which weighs
+/// three shapes: this stored array, a caller-supplied list the core validates
+/// for completeness, and a running aggregate maintained by `mark` that would
+/// need no enumeration and would take the external calls off the close path
+/// entirely. The third would make most of this library redundant and would move
+/// the `AYCRead` boundary from the checkpoint to the keeper path. Nothing here
+/// should be read as settled; it exists so the join is reachable and testable
+/// rather than deferred to a ticket that does not own it.
+library AYCRegistry {
+    /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
+    /*                        Admission                           */
+    /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
+
+    /// @notice Admits an adapter and fixes its risk row.
+    /// @dev The Aave-shaped stewardship of spec 2.4: one Curator lists an asset
+    ///      and fixes its per-asset parameters at admission, with no
+    ///      class-level machinery. The full admission mechanics - the timelock,
+    ///      the Guardian veto, and the exposure-cap ramp schedule - live in a
+    ///      spec that is not written, so the gate on the entrypoint is minimal
+    ///      for now, the same MVP posture #36 takes for genesis.
+    /// @param s The core's namespaced storage.
+    /// @param adapter The adapter being admitted; its address is its identity.
+    /// @param params The admission bundle spec 2.4 fixes at listing.
+    function list(DataTypes.CoreStorage storage s, address adapter, DataTypes.AdmissionParams calldata params)
+        internal
+    {
+        require(adapter != address(0), Errors.AYC__ZeroAddress());
+        require(!isAdmitted(s, adapter), Errors.AYC__AlreadyAdmitted(adapter));
+
+        // A zero cap is what `isAdmitted` reads, so admitting at zero would
+        // append an adapter the set could never see - a silent no-op.
+        require(Dollars.unwrap(params.exposureCap) != 0, Errors.AYC__ZeroExposureCap());
+
+        // The position opens at a zero balance: admission grants the right to
+        // hold value, it does not book any. `params.validAt` is deliberately
+        // unread - it is the stamp `afterTimelock` consumes, and that modifier
+        // class is unbuilt (see `ViFiCore.onlyGovernance`).
+        DataTypes.AYCPosition storage position = s.ayc[adapter];
+        position.exposureCap = params.exposureCap;
+        position.haircut = params.haircut;
+        position.trustBand = params.trustBand;
+        position.staleness = params.staleness;
+        position.harvestCadence = params.harvestCadence;
+
+        s.adapters.push(adapter);
+    }
+
+    /// @dev Admission is the non-zero exposure cap, not array membership: the
+    /// array is never compacted, so presence in it outlives admission.
+    function isAdmitted(DataTypes.CoreStorage storage s, address adapter) internal view returns (bool) {
+        return Dollars.unwrap(s.ayc[adapter].exposureCap) != 0;
+    }
+
+    function count(DataTypes.CoreStorage storage s) internal view returns (uint256) {
+        return s.adapters.length;
+    }
+
+    /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
+    /*                       The custody sum                      */
+    /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
+
+    /// @notice The haircut custody value of every admitted adapter, 6d.
+    /// @dev I7's `Σ_i valuationInUSDC(adapter_i)` term. Each read goes through
+    ///      the `AYCRead` boundary, so one reverting or gas-heavy adapter
+    ///      contributes nothing rather than reverting the sum - which is the
+    ///      whole point of that boundary, and the reason this returns the
+    ///      unreadable count alongside the total instead of hiding it.
+    ///
+    ///      **What a caller does with `unreadable` is not decided here**, and
+    ///      is #81's to rule: treating a silent adapter as zero tightens the
+    ///      bound and fails safe, but lets one broken adapter fail I7 for the
+    ///      whole protocol; carrying its last booked balance keeps the close
+    ///      alive against a number nothing currently confirms. This library
+    ///      reports both and chooses neither.
+    ///
+    ///      The haircut is applied per adapter, at its own admitted rate, so a
+    ///      generous cap on one asset cannot subsidize another's discount.
+    /// @param s The core's namespaced storage.
+    /// @return total The haircut sum over adapters that answered, 6d.
+    /// @return unreadable How many admitted adapters did not answer.
+    function custodyValuation(DataTypes.CoreStorage storage s)
+        internal
+        view
+        returns (uint256 total, uint256 unreadable)
+    {
+        uint256 len = s.adapters.length;
+        for (uint256 i = 0; i < len; i++) {
+            address adapter = s.adapters[i];
+            if (!isAdmitted(s, adapter)) continue;
+
+            (bool ok, uint256 gross) = AYCRead.valuationOf(adapter);
+            if (!ok) {
+                unreadable++;
+                continue;
+            }
+
+            // The cap bounds what a lying adapter can add; the haircut
+            // discounts what an honest one reports. Both are admission-fixed.
+            uint256 cap = Dollars.unwrap(s.ayc[adapter].exposureCap);
+            uint256 capped = gross > cap ? cap : gross;
+            total += capped - (capped * s.ayc[adapter].haircut) / TOTAL_BPS;
+        }
+    }
+
+    uint256 private constant TOTAL_BPS = 10_000;
+}

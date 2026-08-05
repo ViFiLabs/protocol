@@ -480,6 +480,45 @@ interface IViFiCore is IExtsload, IExttload {
     function nav() external view returns (Dollars);
 
     /**
+     * @notice Admits an AYC adapter and fixes its per-asset risk row (spec 2.4).
+     * @dev PROVISIONAL on two axes, and a reviewer should weigh them apart. The **gate** stands in
+     *      for spec 2.4's Curator behind a timelock and a Guardian veto, which the unbuilt modifier
+     *      classes will express; the implementation's `onlyGovernance` NatSpec records that this is
+     *      expected to be re-gated once the governance specification lands on docs#98. The
+     *      **registry** it appends to is a separate open decision (#81), weighing a stored array
+     *      against a caller-supplied list and against a running aggregate that would need no
+     *      registry. `params.validAt` is accepted and deliberately unread, since the modifier that
+     *      consumes it does not exist.
+     *
+     *      Admission is once per adapter and never undone here: the registry is append-only, so a
+     *      de-admitted adapter still holding value stays in the custody sum. The exposure cap must
+     *      be non-zero, because a zero cap is what marks an adapter absent from the set.
+     * @param adapter The adapter being admitted; its address is its identity and its position key.
+     * @param params The admission bundle fixed at listing.
+     */
+    function listAdapter(address adapter, DataTypes.AdmissionParams calldata params) external;
+
+    /**
+     * @notice The haircut USDC value of every admitted AYC adapter (spec 3.8).
+     * @dev The term I7 sums against `USDC.balanceOf(core)` to cover `M_U`. Denominated in USDC's
+     *      native 6d, matching that balance; the 18d crossing is the caller's.
+     *
+     *      Each adapter is read through a gas-capped `staticcall`, so a reverting or gas-heavy one
+     *      contributes nothing rather than reverting the whole sum, and each is capped at its
+     *      exposure cap then discounted by its own haircut before being added - a lying adapter
+     *      cannot add more than its admitted ceiling.
+     *
+     *      **`unreadable` is a fact, not a policy.** It counts admitted adapters that did not
+     *      answer. Whether a non-zero count should fail a solvency assertion, be carried at last
+     *      booked value, or be surfaced to a keeper is #81's ruling; this returns the number and
+     *      takes no position. A caller treating `total` as complete while ignoring `unreadable`
+     *      understates custody by exactly the silent adapters' value.
+     * @return total The haircut, capped sum over adapters that answered, 6d.
+     * @return unreadable How many admitted adapters did not answer.
+     */
+    function aycCustodyValuation() external view returns (uint256 total, uint256 unreadable);
+
+    /**
      * @notice The address permitted to administer the protocol.
      * @dev Fixed at construction and immutable thereafter: there is no rotation path, so handing
      *      governance to a new address requires a redeploy. Validated non-zero at construction, so

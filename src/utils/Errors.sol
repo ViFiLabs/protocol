@@ -199,4 +199,31 @@ library Errors {
     /// @notice A token reporting more than 18 decimals is inadmissible: the
     /// scale factor would divide and lose precision (spec 7.1.1).
     error Money__DecimalsTooLarge();
+
+    /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
+    /*                            AYC                             */
+    /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
+
+    /// @dev The caller reached an adapter read without enough gas to give it a
+    /// fair attempt under the 63/64 rule. Reverting rather than reporting zero:
+    /// a starved read is indistinguishable from an honest zero, and reporting
+    /// one would understate custody in the bound that sums it.
+    error AYC__InsufficientGasForRead();
+
+    /// @dev An adapter constructed against a zero core or zero asset; it would
+    /// value a position that cannot exist.
+    error AYC__ZeroAddress();
+
+    /// @dev Re-admitting an adapter already in the registry. The array is never
+    /// compacted, so a second listing would double-count it in the custody sum.
+    error AYC__AlreadyAdmitted(address adapter);
+
+    /// @dev Admitting at a zero exposure cap. The cap is what marks an adapter
+    /// admitted, so this would append one the set can never see.
+    error AYC__ZeroExposureCap();
+
+    /// @dev Adapter admission attempted by anyone but governance. A provisional
+    /// gate: spec 2.4 puts admission behind Curator plus a timelock and a
+    /// Guardian veto, and the modifier classes that express it are unbuilt.
+    error AYC__NotGovernance();
 }

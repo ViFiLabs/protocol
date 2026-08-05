@@ -323,5 +323,18 @@ library DataTypes {
         mapping(address adapter => AYCPosition) ayc;
         /// @notice Role addresses.
         Roles roles;
+        /// @notice Append-only registry of every admitted AYC adapter.
+        /// @dev PROVISIONAL - the first join between the core and the adapters,
+        /// added with #42 because no other issue introduced one and I7 cannot
+        /// enumerate a mapping. How adapters are registered is an open decision
+        /// on #81, which weighs this array against a caller-supplied list and
+        /// against a running aggregate that would need no enumeration at all.
+        /// If either wins, this field is the thing that changes. Appended, so
+        /// the offsets spec 6.5 publishes are unmoved either way.
+        ///
+        /// Never compacted, matching `currencyIds`: a de-admitted adapter that
+        /// still holds value must stay in the custody sum, so removal is a
+        /// position question, not a registry one.
+        address[] adapters;
     }
 }
