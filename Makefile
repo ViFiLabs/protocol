@@ -126,8 +126,7 @@ check-rpc:
 
 # Deploy ViFiCore to $(CHAIN_ID), default Base Sepolia. The -simulate twin
 # differs only by omitting --broadcast; run it first. Governance is read from
-# config.toml, and the script's own post-deploy asserts fail the run if the
-# live contract does not match it.
+# config.toml, and resolveGovernance rejects an unset address before broadcast.
 #   make deploy-vifi                    # Base Sepolia
 #   make deploy-vifi CHAIN_ID=8453      # Base mainnet
 #   make deploy-vifi CHAIN_ID=31337     # local anvil
@@ -146,8 +145,8 @@ deploy-vifi: check-rpc
 # run(address) argument, v4-periphery's product-deploy shape: pass
 # CORE=<address>, read from the chain or this chain's committed
 # broadcast/DeployViFiCore.s.sol/<id>/run-latest.json. Canonical USDC comes
-# from Addresses.sol; the script's post-deploy asserts abort the run during
-# forge's pre-broadcast simulation if the live wiring disagrees.
+# from Addresses.sol; the router constructor rejects a core bound to a
+# different USDC during forge's pre-broadcast simulation.
 #   make deploy-vifi-router CORE=0x... CHAIN_ID=84532
 check-core:
 	@test -n "$(CORE)" || { echo "error: CORE unset — pass CORE=<ViFiCore address> (this chain's record: broadcast/DeployViFiCore.s.sol/$(CHAIN_ID)/run-latest.json)"; exit 1; }
