@@ -483,6 +483,16 @@ contract ViFiCoreSwapPrimitiveTest is Test {
         core.swapOnly(CCY, unlisted, true, 1e18);
     }
 
+    /// @dev `dy` hands the book a wei before the fee, so the smallest input
+    /// prices to nothing while the input leg still settles into the book. That
+    /// is a donation, not a trade, and it is the entry and exit rows'
+    /// zero-output defect on the arm that floors the same way. The boundary's
+    /// own arithmetic is pinned against the curve in `libraries/SSAMM.t.sol`.
+    function test_swap_revertsWhenTheTradePricesToNothing() public {
+        vm.expectRevert(Errors.SSAMM__ZeroOutput.selector);
+        core.swapOnly(CCY, wrapper, true, 1);
+    }
+
     /// @dev Leaving either leg open must die at the close rather than ship a
     /// half-settled session: the entrypoint books deltas, it does not move value.
     function test_swap_unsettledLegRevertsAtTheClose() public {

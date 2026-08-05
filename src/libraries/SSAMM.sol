@@ -146,6 +146,13 @@ library SSAMM {
 
         amountOut = outFor(xSyn, yRwa, book.cfg.aSS, book.cfg.fSS, synToRwa, amountIn);
 
+        // `dy` gives the book a wei before the fee, so the smallest input
+        // prices to nothing while the input leg still settles into the book -
+        // a donation, not a trade. Zero in for zero out stays a no-op; a
+        // non-zero commitment returning nothing does not. This is the entry and
+        // exit rows' `VARQ__ZeroOutput` on the arm that floors the same way.
+        require(amountIn == 0 || amountOut != 0, Errors.SSAMM__ZeroOutput());
+
         // Effects on the book: the input leg takes the deposit, the output leg
         // gives up only what the caller receives, so the fee stays as depth.
         if (synToRwa) {

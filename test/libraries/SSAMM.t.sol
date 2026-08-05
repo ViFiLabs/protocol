@@ -180,6 +180,26 @@ contract SSAMMTest is Test {
         assertEq(synToRwa, rwaToSyn, "a balanced book has no preferred direction");
     }
 
+    /// @dev The wei `dy` hands the book floors the smallest input to a zero
+    /// payout, at any depth and any amplification. The row refuses to settle
+    /// there (`SSAMM__ZeroOutput`); this pins where the curve itself turns over.
+    function test_outFor_smallestInputPricesToNothing() public pure {
+        uint256 leg = 1_000_000e18;
+
+        assertEq(SSAMM.outFor(leg, leg, 1000, 0, true, 1), 0, "one wei buys nothing");
+        assertGt(SSAMM.outFor(leg, leg, 1000, 0, true, 2), 0, "two wei is the smallest priced trade");
+    }
+
+    /// @dev The fee ceiling is why `f_ss` is bounded at registration rather than
+    /// trusted: at TOTAL_BPS the skim consumes the whole payout, and the trade
+    /// would settle for nothing however large it is. #36 carries the guard.
+    function test_outFor_aFullFeeConsumesThePayout() public pure {
+        uint256 leg = 1_000_000e18;
+
+        assertEq(SSAMM.outFor(leg, leg, 1000, 10_000, true, 1_000e18), 0, "the fee took all of it");
+        assertGt(SSAMM.outFor(leg, leg, 1000, 100, true, 1_000e18), 0, "at the 100 BPS ceiling it pays");
+    }
+
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
     /*                            gas                             */
     /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/

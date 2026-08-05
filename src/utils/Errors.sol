@@ -151,6 +151,11 @@ library Errors {
     /// to trade against, and swapping it would price against an empty curve.
     error SSAMM__BookNotListed(bytes32 ccy, bytes32 wrapper);
 
+    /// @dev A trade that would take the caller's leg and return nothing. The
+    /// wei that favors the book floors the smallest input to a zero payout,
+    /// and the input still settles into the book, so refuse it.
+    error SSAMM__ZeroOutput();
+
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
     /*                           Money                            */
     /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
