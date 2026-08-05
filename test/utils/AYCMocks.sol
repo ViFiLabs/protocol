@@ -110,3 +110,26 @@ contract MockSavingsVault {
         return (shares * s_rate) / 1e18;
     }
 }
+
+/// @dev Spark's cross-chain SSR oracle, at the two members the adapter reads.
+/// The rate is a ray, as the real one returns.
+contract MockSSROracle {
+    uint256 private s_rate = 1e27;
+    uint256 private s_rho;
+
+    function setRate(uint256 rate) external {
+        s_rate = rate;
+    }
+
+    function setRho(uint256 rho) external {
+        s_rho = rho;
+    }
+
+    function getConversionRate() external view returns (uint256) {
+        return s_rate;
+    }
+
+    function getRho() external view returns (uint256) {
+        return s_rho;
+    }
+}

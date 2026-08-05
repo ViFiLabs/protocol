@@ -3,9 +3,10 @@ pragma solidity 0.8.30;
 
 import {Test} from "@forge-std/Test.sol";
 import {SUSDSAdapter} from "src/SUSDSAdapter.sol";
-import {IERC4626} from "@openzeppelin/contracts/interfaces/IERC4626.sol";
+import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
+import {ISSROracle} from "src/interfaces/ISSROracle.sol";
 import {Errors} from "src/utils/Errors.sol";
-import {MockSavingsVault} from "test/utils/AYCMocks.sol";
+import {MockSSROracle, MockSavingsVault} from "test/utils/AYCMocks.sol";
 
 /// @notice The first admitted yield asset's valuation.
 /// @dev The containment around the read is measured in `libraries/AYCRead.t.sol`;
@@ -14,17 +15,19 @@ contract SUSDSAdapterTest is Test {
     address internal constant CORE = address(0xC0FFEE);
 
     MockSavingsVault internal vault;
+    MockSSROracle internal oracle;
     SUSDSAdapter internal adapter;
 
     function setUp() public {
         vault = new MockSavingsVault();
-        adapter = new SUSDSAdapter(IERC4626(address(vault)), CORE);
+        oracle = new MockSSROracle();
+        adapter = new SUSDSAdapter(IERC20(address(vault)), ISSROracle(address(oracle)), CORE);
     }
 
     /// @dev At par the position is its share count, scaled 18d to USDC's 6d.
     function test_valuationInUSDC_atParIsTheScaledBalance() public {
         vault.setBalance(CORE, 1_000e18);
-        vault.setRate(1e18);
+        oracle.setRate(1e27);
 
         assertEq(adapter.valuationInUSDC(), 1_000e6, "par valued wrong");
     }
@@ -33,7 +36,7 @@ contract SUSDSAdapterTest is Test {
     /// more as the vault's price per share rises.
     function test_valuationInUSDC_followsThePricePerShare() public {
         vault.setBalance(CORE, 1_000e18);
-        vault.setRate(1.05e18);
+        oracle.setRate(1.05e27);
 
         assertEq(adapter.valuationInUSDC(), 1_050e6, "the accrual was not picked up");
     }
@@ -44,13 +47,13 @@ contract SUSDSAdapterTest is Test {
     function test_valuationInUSDC_valuesTheCoreNotItself() public {
         vault.setBalance(address(adapter), 5_000e18);
         vault.setBalance(CORE, 1_000e18);
-        vault.setRate(1e18);
+        oracle.setRate(1e27);
 
         assertEq(adapter.valuationInUSDC(), 1_000e6, "it valued its own balance");
     }
 
     function test_valuationInUSDC_emptyPositionIsZero() public {
-        vault.setRate(1e18);
+        oracle.setRate(1e27);
 
         assertEq(adapter.valuationInUSDC(), 0);
     }
@@ -59,30 +62,35 @@ contract SUSDSAdapterTest is Test {
     /// protocol's side: an adapter never over-reports through rounding.
     function test_valuationInUSDC_roundsDownAgainstItself() public {
         vault.setBalance(CORE, 1e18 + 999_999_999_999); // just under one more unit
-        vault.setRate(1e18);
+        oracle.setRate(1e27);
 
         assertEq(adapter.valuationInUSDC(), 1e6, "the sub-unit residue was reported");
     }
 
     function test_fuzz_valuationInUSDC_neverOverReports(uint256 shares, uint256 rate) public {
         shares = bound(shares, 0, 1e30);
-        rate = bound(rate, 1e18, 10e18); // monotonic PPS, never below par
+        rate = bound(rate, 1e27, 10e27); // monotonic rate, never below par
         vault.setBalance(CORE, shares);
-        vault.setRate(rate);
+        oracle.setRate(rate);
 
-        uint256 assets = vault.convertToAssets(shares);
+        uint256 assets = (shares * rate) / 1e27;
 
         assertLe(adapter.valuationInUSDC() * 1e12, assets, "reported more than the position holds");
     }
 
-    function test_constructor_rejectsZeroVault() public {
+    function test_constructor_rejectsZeroToken() public {
         vm.expectRevert(Errors.AYC__ZeroAddress.selector);
-        new SUSDSAdapter(IERC4626(address(0)), CORE);
+        new SUSDSAdapter(IERC20(address(0)), ISSROracle(address(oracle)), CORE);
+    }
+
+    function test_constructor_rejectsZeroOracle() public {
+        vm.expectRevert(Errors.AYC__ZeroAddress.selector);
+        new SUSDSAdapter(IERC20(address(vault)), ISSROracle(address(0)), CORE);
     }
 
     function test_constructor_rejectsZeroCore() public {
         vm.expectRevert(Errors.AYC__ZeroAddress.selector);
-        new SUSDSAdapter(IERC4626(address(vault)), address(0));
+        new SUSDSAdapter(IERC20(address(vault)), ISSROracle(address(oracle)), address(0));
     }
 
     function test_adapterBytecodeSize() public {
@@ -92,7 +100,7 @@ contract SUSDSAdapterTest is Test {
 
     function test_valuationInUSDC_gas() public {
         vault.setBalance(CORE, 1_000e18);
-        vault.setRate(1.05e18);
+        oracle.setRate(1.05e27);
         adapter.valuationInUSDC();
         vm.snapshotGasLastCall("SUSDSAdapter.valuationInUSDC");
     }

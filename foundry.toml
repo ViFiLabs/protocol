@@ -140,3 +140,10 @@ quote_style = "double"
 # and must survive the formatter byte-for-byte.
 wrap_comments = false
 number_underscore = "preserve"
+
+# Fork targets. The URL is a secret so it comes from the environment; the alias
+# is what a test names. Tests read it through `vm.envOr` and skip rather than
+# fail when it is unset, so a contributor without an archive node still gets a
+# green suite (AGENTS 11: fork tests get RPC-URL secrets injected).
+[rpc_endpoints]
+base = "${RPC_BASE}"
