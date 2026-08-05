@@ -168,10 +168,10 @@ contract ViFiCoreContractionTest is Test {
     }
 
     /// @dev The residual is what flooring left behind, never the commitment
-    /// itself: both legs floor against a root that bought as much R as the exit
-    /// could afford, so something must always have been consumed. `>= 0` is
-    /// what a uint can only ever satisfy, and it is the upper bound that
-    /// separates a flooring residual from an exit swept whole.
+    /// itself. The row rejects any exit whose legs both floor to nothing, so an
+    /// accepted exit has always consumed something and the strict bound holds by
+    /// construction. `>= 0` is what a uint can only ever satisfy; this upper
+    /// bound is what separates a flooring residual from an exit swept whole.
     function test_fuzz_contraction_dustIsStrictlyBelowTheCommitment(uint256 exitF) public {
         exitF = bound(exitF, 29, WF); // the smallest exit the row prices
         _seed(0, 0);
@@ -216,6 +216,19 @@ contract ViFiCoreContractionTest is Test {
 
         assertGt(core.rootFor(CCY, 29), 0, "the first priced exit has a root");
         assertGt(core.contract_(CCY, 29), 0, "and it pays");
+    }
+
+    /// @dev A root of one is not enough on its own. Under a sub-parity P_R both
+    /// legs can still floor to nothing, and the sweep would take the whole
+    /// commitment for a payout of one wei. The guard is on what the exit
+    /// consumed, so this reaches the same revert as a zero root.
+    function test_contraction_revertsWhenBothLegsFloorAtAUnitRoot() public {
+        // P_R = 0.79, a rate a currency worth more than a dollar really carries.
+        core.seedContractionState(CCY, 100e18, 79e18, 100e18, 40e18, 39e18, CU, 0, 0);
+
+        assertEq(core.rootFor(CCY, 2), 1, "the root itself is non-zero");
+        vm.expectRevert(Errors.VARQ__ZeroOutput.selector);
+        core.contract_(CCY, 2);
     }
 
     /// @dev All R resting in `zR` is a state I3 permits, and no exit can price

@@ -114,19 +114,24 @@ library VARQ {
 
         // CM Lemma 2 gives exactly one root in (0, X_R) for any positive exit,
         // and Lemma 3 that it is strictly increasing from x(0) = 0. Integer
-        // flooring breaks that at the boundary: a drained pool, or an exit
-        // below the smallest one buying a whole wei of R, floors to zero. The
-        // G-29 sweep to `zF` is a rule about dust, and at optR = 0 the swept
-        // amount is the whole commitment, so refuse rather than apply it out
-        // of its domain.
+        // flooring breaks that near the origin, so the root can come back zero.
         uint256 optR = optimalR(vfe.xR, Fiat.unwrap(vfe.yF), pR, exit);
-        require(exit == 0 || optR != 0, Errors.VARQ__ZeroOutput());
 
         // The two legs the split pays for: fiat into the pool for R, then that
         // R exercised at P_R. Both floor, so the consumed total never exceeds
         // the exit and the difference is the dust.
         uint256 swapF = optR == 0 ? 0 : (Fiat.unwrap(vfe.yF) * optR) / (vfe.xR - optR);
         uint256 exercised = (optR * pR) / WAD;
+
+        // G-29 sweeps dust to `zF`, and dust is what flooring left behind. The
+        // guard is on what the exit consumed, not on the root: a drained pool
+        // or an exit under the smallest priced one floors the root to zero, and
+        // a sub-parity P_R can floor both legs even at optR = 1. In every one of
+        // those the swept amount would be the whole commitment rather than a
+        // residual, which is the rule applied outside its domain. Guarding here
+        // is what makes `refundF < exit` hold for every accepted exit.
+        require(exit == 0 || swapF + exercised != 0, Errors.VARQ__ZeroOutput());
+
         uint256 refundF = exit - swapF - exercised;
 
         // The fee is terminal, on the USD leg, ceiled so the protocol never
