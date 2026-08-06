@@ -76,15 +76,43 @@ library SSAMM {
     /// @dev Solves `y^2 + by - c = 0` by Newton, with `b = xNew + D/Ann - D` folded as Curve
     ///      folds it and `c = D^(n+1) / (n^n * xNew * Ann)`, for the same `Ann` the library
     ///      header defines. Both roots are positive; the iterate starts at `D` and descends to
-    ///      the one on the curve.
+    ///      the one on the curve. This is Curve's `get_y` in its own shape - same seed, same
+    ///      iterate, same bound, same stopping rule - and the quadratic's root in radicals is
+    ///      deliberately not taken: extracting it needs `sqrt(m^2 + 4c)` and then a subtraction
+    ///      of two near-equal terms on one arm, and cancellation there is a precision hazard the
+    ///      iteration simply does not have.
+    /// @dev **The seed is `D`, and `D` is not always above the root.** `c` scales as `1/xNew`, so
+    ///      a nearly-empty input leg puts the root orders of magnitude above the seed; Newton on
+    ///      a convex `f` approaches from above only when it starts there, and from below the
+    ///      first step overshoots by an amount nothing bounds. The square can then leave a word
+    ///      before the loop converges.
+    ///
+    ///      Unreachable through `outFor`, where `xNew >= reserve` and `D` is built from those
+    ///      same reserves. Reachable through the exact-output inversion this member advertises,
+    ///      where the two arrive from different sources - so the iterate is bounded here rather
+    ///      than assumed, and leaves through a named error the way `computeD`'s edge does.
     function computeY(uint256 xNew, uint256 d, uint256 aSS) internal pure returns (uint256) {
         if (d == 0) return 0;
+        // `c` divides by the input leg, so an empty one has no finite counter
+        // leg to return: the curve's asymptote, not a book state.
+        require(xNew != 0, Errors.SSAMM__EmptyInputLeg());
 
         uint256 ann = aSS * N_COINS ** N_COINS;
+        uint256 denom = ann * N_COINS;
 
         uint256 c = d;
         c = Math.mulDiv(c, d, xNew * N_COINS);
-        c = Math.mulDiv(c, d, ann * N_COINS);
+
+        // `c` leaves a word before the loop runs once, once `D^3 / xNew` does,
+        // so it is checked before it is formed rather than after. Rearranged as
+        // a division so the check itself cannot overflow; at `d <= denom` the
+        // bound is vacuous, since `c` is then no larger than the intermediate
+        // already in hand.
+        if (d > denom) {
+            require(c <= Math.mulDiv(type(uint256).max, denom, d), Errors.SSAMM__CounterLegOutOfRange(xNew, d));
+        }
+
+        c = Math.mulDiv(c, d, denom);
         uint256 b = xNew + d / ann;
 
         uint256 y = d;
@@ -92,9 +120,20 @@ library SSAMM {
             uint256 prev = y;
             // The one site that is not a plain mul-div: the numerator carries a
             // sum, so a 512-bit path would have to round the two terms apart
-            // and shift the fixed point by a wei. `y <= D` bounds the square,
-            // so this overflows only past `D > 2^128` - reserves no book reaches.
-            y = (y * y + c) / (N_COINS * y + b - d);
+            // and shift the fixed point by a wei. The bound is asserted per
+            // iterate instead, which is where an overshoot shows up, and costs
+            // two comparisons against a panic that names nothing.
+            //
+            // Both halves, and exactly: `y < 2^128` is what makes the square
+            // representable, and the sum is then checked against what the
+            // square left. A rounder bound - `y <= 2^127` - would be simpler
+            // and would refuse inputs this iterate handles, narrowing the
+            // domain rather than describing it.
+            require(y <= type(uint128).max, Errors.SSAMM__CounterLegOutOfRange(xNew, d));
+            uint256 yy = y * y;
+            require(yy <= type(uint256).max - c, Errors.SSAMM__CounterLegOutOfRange(xNew, d));
+
+            y = (yy + c) / (N_COINS * y + b - d);
 
             if (y > prev ? y - prev <= 1 : prev - y <= 1) return y;
         }

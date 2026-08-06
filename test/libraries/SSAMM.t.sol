@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: MIT
 pragma solidity 0.8.30;
 
-import {Test} from "@forge-std/Test.sol";
+import {Test, stdError} from "@forge-std/Test.sol";
+import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
 import {SSAMM} from "src/libraries/SSAMM.sol";
 import {Errors} from "src/utils/Errors.sol";
 
@@ -127,6 +128,65 @@ contract SSAMMTest is Test {
         uint256 d = SSAMM.computeD(x, y, A);
 
         assertLe(SSAMM.computeY(x + add, d, A), SSAMM.computeY(x, d, A), "the counter leg falls");
+    }
+
+    /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
+    /*                   the solver's domain                      */
+    /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
+
+    /// @dev The seed `D` sits below the root once the input leg empties, and
+    /// Newton then overshoots by an amount nothing bounds. The boundary was
+    /// bisected on #100: at `D = 2e24` the iterate leaves a word just under
+    /// `xNew = 734_501`. It leaves through a named error rather than a panic,
+    /// which is the property `computeD`'s edge already had and its twin did not.
+    function test_computeY_revertsNamedWhereTheIterateWouldOverflow() public {
+        vm.expectPartialRevert(Errors.SSAMM__CounterLegOutOfRange.selector);
+        this.computeYExternal(734_500, 2e24, A);
+    }
+
+    /// @dev One wei the other side of that boundary the solver still answers,
+    /// and the answer is on the curve. The guard bounds the iterate; it does
+    /// not narrow the domain Curve's own form reaches.
+    function test_computeY_answersImmediatelyAboveTheBoundary() public view {
+        uint256 y = SSAMM.computeY(734_501, 2e24, A);
+        assertApproxEqAbs(SSAMM.computeD(734_501, y, A), 2e24, 1, "the answer is on the curve");
+    }
+
+    /// @dev Past the width the fixed point can carry, the refusal is named too:
+    /// `c` leaves a word before the loop runs once, so it is checked before it
+    /// is formed.
+    function test_computeY_revertsNamedBeyondTheRepresentableLeg() public {
+        vm.expectPartialRevert(Errors.SSAMM__CounterLegOutOfRange.selector);
+        this.computeYExternal(1, 1e30, A);
+    }
+
+    /// @dev An empty input leg has no finite counter leg, and says so rather
+    /// than dividing by zero.
+    function test_computeY_revertsOnAnEmptyInputLeg() public {
+        vm.expectRevert(Errors.SSAMM__EmptyInputLeg.selector);
+        this.computeYExternal(0, 1e24, A);
+    }
+
+    /// @dev No invariant is no curve, so there is no leg to stand on it. The
+    /// mirror of `computeD`'s empty book, and the branch #100's coverage gap
+    /// first pointed at.
+    function test_computeY_zeroInvariantIsZero() public pure {
+        assertEq(SSAMM.computeY(1_000e18, 0, A), 0);
+    }
+
+    /// @dev The square and the sum are bounded separately because either can be
+    /// the half that fails. Here the square fits a word on its own and the
+    /// numerator does not once `c` is added, which the second bound is what
+    /// catches.
+    function test_computeY_revertsWhenTheSumLeavesAWordButTheSquareDoesNot() public {
+        uint256 d = type(uint128).max; // the seed passes the first bound exactly
+
+        vm.expectPartialRevert(Errors.SSAMM__CounterLegOutOfRange.selector);
+        this.computeYExternal(1e40, d, A);
+    }
+
+    function computeYExternal(uint256 xNew, uint256 d, uint256 aSS) external pure returns (uint256) {
+        return SSAMM.computeY(xNew, d, aSS);
     }
 
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
