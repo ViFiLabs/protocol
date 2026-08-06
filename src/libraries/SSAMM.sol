@@ -195,9 +195,20 @@ library SSAMM {
         DataTypes.WrapperBook storage book = vfe.books[wrapper];
 
         // Requirements: an unlisted wrapper has no reserves to price against.
+        //
+        // `&&` rather than `||`, and the difference is unobservable today: a
+        // one-legged book cannot be built. `seed` is the only opener and takes
+        // both legs non-zero; `credit` only adds to them; `join` ceils both
+        // legs off non-zero reserves, so each is at least a wei; and the wei
+        // this row hands the book keeps the output leg from reaching zero. The
+        // stricter form is what the reader needs anyway - `computeD` early
+        // returns only on `s == 0`, so a one-legged book would not be refused
+        // here, it would be priced, and `computeD(0, y, A)` panics on the zero
+        // denominator with no exit row that still works. #44's leave is the
+        // first operation that reduces a leg, and carries the note.
         uint256 xSyn = Fiat.unwrap(book.xSynF);
         uint256 yRwa = Fiat.unwrap(book.yRwaF);
-        require(xSyn != 0 || yRwa != 0, Errors.SSAMM__BookNotListed(ccy, wrapper));
+        require(xSyn != 0 && yRwa != 0, Errors.SSAMM__BookNotListed(ccy, wrapper));
 
         amountOut = outFor(xSyn, yRwa, book.cfg.aSS, book.cfg.fSS, synToRwa, amountIn);
 
