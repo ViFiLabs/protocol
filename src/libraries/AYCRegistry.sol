@@ -66,10 +66,6 @@ library AYCRegistry {
         return Dollars.unwrap(s.ayc[adapter].exposureCap) != 0;
     }
 
-    function count(DataTypes.CoreStorage storage s) internal view returns (uint256) {
-        return s.adapters.length;
-    }
-
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
     /*                       The custody sum                      */
     /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
@@ -98,10 +94,14 @@ library AYCRegistry {
         view
         returns (uint256 total, uint256 unreadable)
     {
+        // No admitted-check inside the loop: `list` is the only writer of the
+        // array and always sets a non-zero cap, so every member is admitted by
+        // construction. A skip here could not fire, and a guard that cannot
+        // fire reads as a threat model that does not exist (AGENTS 11). The
+        // ticket that introduces de-admission adds it back with its own test.
         uint256 len = s.adapters.length;
         for (uint256 i = 0; i < len; i++) {
             address adapter = s.adapters[i];
-            if (!isAdmitted(s, adapter)) continue;
 
             (bool ok, uint256 gross) = AYCRead.valuationOf(adapter);
             if (!ok) {
