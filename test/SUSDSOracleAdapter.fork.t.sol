@@ -4,7 +4,7 @@ pragma solidity 0.8.30;
 import {Test} from "@forge-std/Test.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {ISSROracle} from "src/interfaces/ISSROracle.sol";
-import {SUSDSAdapter} from "src/SUSDSAdapter.sol";
+import {SUSDSOracleAdapter} from "src/SUSDSOracleAdapter.sol";
 import {AYCRead} from "src/libraries/AYCRead.sol";
 import {Addresses} from "script/helpers/Addresses.sol";
 
@@ -19,7 +19,7 @@ import {Addresses} from "script/helpers/Addresses.sol";
 ///
 /// Skips rather than fails without `RPC_BASE`, so a contributor without an
 /// archive node still gets a green suite; CI injects it (AGENTS 11).
-contract SUSDSAdapterForkTest is Test {
+contract SUSDSOracleAdapterForkTest is Test {
     /// @dev Pinning makes the run reproducible, but serving a historical block
     /// needs an archive node, which a contributor may not have. So the pin is
     /// opt-in: set `FORK_BLOCK` for a reproducible run, leave it unset to fork
@@ -30,7 +30,7 @@ contract SUSDSAdapterForkTest is Test {
 
     IERC20 internal susds;
     ISSROracle internal oracle;
-    SUSDSAdapter internal adapter;
+    SUSDSOracleAdapter internal adapter;
 
     function setUp() public {
         string memory rpc = vm.envOr("RPC_BASE", string(""));
@@ -44,7 +44,7 @@ contract SUSDSAdapterForkTest is Test {
         }
         susds = IERC20(Addresses.SUSDS_BASE);
         oracle = ISSROracle(Addresses.SSR_ORACLE_BASE);
-        adapter = new SUSDSAdapter(susds, oracle, HOLDER);
+        adapter = new SUSDSOracleAdapter(susds, oracle, HOLDER);
     }
 
     modifier onFork() {

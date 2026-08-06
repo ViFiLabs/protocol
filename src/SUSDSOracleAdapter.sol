@@ -5,7 +5,7 @@ import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
 import {ISSROracle} from "src/interfaces/ISSROracle.sol";
 import {IAYCAdapter} from "src/interfaces/IAYCAdapter.sol";
-import {SUSDSAdapterStorage} from "src/SUSDSAdapterStorage.sol";
+import {SUSDSOracleAdapterStorage} from "src/SUSDSOracleAdapterStorage.sol";
 
 /*
 
@@ -30,8 +30,10 @@ import {SUSDSAdapterStorage} from "src/SUSDSAdapterStorage.sol";
 /// zero-fee exit through the Spark PSM, and no cooldown - the cleanest AYC to
 /// value and the cheapest to unwind. The exit path itself is not implemented
 /// here; this adapter carries the read alone (see `IAYCAdapter`).
-contract SUSDSAdapter is SUSDSAdapterStorage, IAYCAdapter {
-    constructor(IERC20 _susds, ISSROracle _ssrOracle, address _core) SUSDSAdapterStorage(_susds, _ssrOracle, _core) {}
+contract SUSDSOracleAdapter is SUSDSOracleAdapterStorage, IAYCAdapter {
+    constructor(IERC20 _susds, ISSROracle _ssrOracle, address _core)
+        SUSDSOracleAdapterStorage(_susds, _ssrOracle, _core)
+    {}
 
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
     /*                      Valuation read                        */

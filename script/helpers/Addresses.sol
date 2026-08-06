@@ -14,6 +14,7 @@ library Addresses {
 
     // Defined once here per the shared-constants rule; the Makefile's
     // RPC_URL_<id> table mirrors these on the invocation side.
+    uint256 internal constant MAINNET_CHAIN_ID = 1;
     uint256 internal constant BASE_CHAIN_ID = 8453;
     uint256 internal constant BASE_SEPOLIA_CHAIN_ID = 84532;
 
@@ -31,8 +32,14 @@ library Addresses {
     /*                            sUSDS                           */
     /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
 
-    // Sky's savings USDS, the first admitted AYC (#42). ERC-4626 over USDS,
-    // valued at its live price per share.
+    // Sky's savings USDS, the first admitted AYC (#42). Its shape differs by
+    // chain, which is why there are two adapters: on mainnet it is the savings
+    // module itself, ERC-4626 over USDS, and prices its own shares.
+    // https://etherscan.io/token/0xa3931d71877C0E7a3148CB7Eb4463524FEc27fbD
+    address internal constant SUSDS_MAINNET = 0xa3931d71877C0E7a3148CB7Eb4463524FEc27fbD;
+
+    // On Base it is a bridged ERC-20: `asset` and `convertToAssets` revert, so
+    // the price comes from the SSR oracle below instead.
     // https://basescan.org/token/0x5875eEE11Cf8398102FdAd704C9E96607675467a
     address internal constant SUSDS_BASE = 0x5875eEE11Cf8398102FdAd704C9E96607675467a;
 

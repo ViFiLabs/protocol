@@ -2,7 +2,7 @@
 pragma solidity 0.8.30;
 
 import {Test} from "@forge-std/Test.sol";
-import {SUSDSAdapter} from "src/SUSDSAdapter.sol";
+import {SUSDSOracleAdapter} from "src/SUSDSOracleAdapter.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {ISSROracle} from "src/interfaces/ISSROracle.sol";
 import {Errors} from "src/utils/Errors.sol";
@@ -11,17 +11,17 @@ import {MockSSROracle, MockSavingsVault} from "test/utils/AYCMocks.sol";
 /// @notice The first admitted yield asset's valuation.
 /// @dev The containment around the read is measured in `libraries/AYCRead.t.sol`;
 /// this is about the number itself and the two conversions that produce it.
-contract SUSDSAdapterTest is Test {
+contract SUSDSOracleAdapterTest is Test {
     address internal constant CORE = address(0xC0FFEE);
 
     MockSavingsVault internal vault;
     MockSSROracle internal oracle;
-    SUSDSAdapter internal adapter;
+    SUSDSOracleAdapter internal adapter;
 
     function setUp() public {
         vault = new MockSavingsVault();
         oracle = new MockSSROracle();
-        adapter = new SUSDSAdapter(IERC20(address(vault)), ISSROracle(address(oracle)), CORE);
+        adapter = new SUSDSOracleAdapter(IERC20(address(vault)), ISSROracle(address(oracle)), CORE);
     }
 
     /// @dev At par the position is its share count, scaled 18d to USDC's 6d.
@@ -80,21 +80,21 @@ contract SUSDSAdapterTest is Test {
 
     function test_constructor_rejectsZeroToken() public {
         vm.expectRevert(Errors.AYC__ZeroAddress.selector);
-        new SUSDSAdapter(IERC20(address(0)), ISSROracle(address(oracle)), CORE);
+        new SUSDSOracleAdapter(IERC20(address(0)), ISSROracle(address(oracle)), CORE);
     }
 
     function test_constructor_rejectsZeroOracle() public {
         vm.expectRevert(Errors.AYC__ZeroAddress.selector);
-        new SUSDSAdapter(IERC20(address(vault)), ISSROracle(address(0)), CORE);
+        new SUSDSOracleAdapter(IERC20(address(vault)), ISSROracle(address(0)), CORE);
     }
 
     function test_constructor_rejectsZeroCore() public {
         vm.expectRevert(Errors.AYC__ZeroAddress.selector);
-        new SUSDSAdapter(IERC20(address(vault)), ISSROracle(address(oracle)), address(0));
+        new SUSDSOracleAdapter(IERC20(address(vault)), ISSROracle(address(oracle)), address(0));
     }
 
     function test_adapterBytecodeSize() public {
-        vm.snapshotValue("SUSDSAdapter bytecode size", address(adapter).code.length);
+        vm.snapshotValue("SUSDSOracleAdapter bytecode size", address(adapter).code.length);
         assertLe(address(adapter).code.length, 24_576);
     }
 
@@ -102,6 +102,6 @@ contract SUSDSAdapterTest is Test {
         vault.setBalance(CORE, 1_000e18);
         oracle.setRate(1.05e27);
         adapter.valuationInUSDC();
-        vm.snapshotGasLastCall("SUSDSAdapter.valuationInUSDC");
+        vm.snapshotGasLastCall("SUSDSOracleAdapter.valuationInUSDC");
     }
 }
