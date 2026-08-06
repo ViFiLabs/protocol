@@ -2,25 +2,427 @@
 pragma solidity 0.8.30;
 
 import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
+import {SafeCast} from "v4-core/src/libraries/SafeCast.sol";
+import {AYCRegistry} from "src/libraries/AYCRegistry.sol";
 import {VARQ} from "src/libraries/VARQ.sol";
 import {DataTypes} from "src/utils/DataTypes.sol";
 import {Errors} from "src/utils/Errors.sol";
-import {Dollars, Fiat} from "src/utils/Money.sol";
+import {Dollars, Fiat, MoneyLibrary} from "src/utils/Money.sol";
 
-/// @notice The airlock's internal edge, partial: `DepthToHub` only.
-/// @dev PARTIAL BY DESIGN. Spec 3.7.4 separates `reallocate(Reallocation[])`,
-/// the Allocator-gated batch, from the internal edge
-/// `_reallocate(passage, ccy, amount)` that "is also reached by the impairment
-/// ladder (3.7.2), the recall, and genesis (7.1.1), so no or-core arm exists on
-/// the external gate". **#51 owns the true implementation**: the external entry,
-/// the gate matrix, Curator escalation, per-epoch caps, and the other four
-/// passages. This library exists because the mark's forced-realization stage
-/// needs P8 and #51 sits downstream of it through #49 - a cycle (#104).
+/// @notice The signed mark and the airlock passages, P4-P8 (spec 5, 3.7).
+/// @dev Two members, and only two, of what spec 5 assigns this library. `mark`
+/// is whole - both signs on one entry, CM 5.5's stages in order. The passage set
+/// is PARTIAL BY DESIGN: `depthToHub` alone.
+///
+/// Spec 3.7.4 separates `reallocate(Reallocation[])`, the Allocator-gated batch,
+/// from the internal edge `_reallocate(passage, ccy, amount)` that "is also
+/// reached by the impairment ladder (3.7.2), the recall, and genesis (7.1.1), so
+/// no or-core arm exists on the external gate". **#51 owns the true
+/// implementation**: the external entry, the gate matrix, Curator escalation,
+/// per-epoch caps, and the other four passages. `depthToHub` exists here because
+/// the mark's forced-realization stage needs P8 and #51 sits downstream of the
+/// mark through #49 - a cycle (#104).
 ///
 /// A later caller must not assume the other four passages exist here. When #51
-/// lands, this collapses into it rather than growing siblings.
+/// lands, that half of this library collapses into it rather than growing
+/// siblings.
 library Airlock {
     uint256 internal constant WAD = 1e18;
+    uint256 internal constant TOTAL_BPS = 10_000;
+
+    /// @dev The ledger stages of CM 5.5's Vault-claim tier, in seniority order.
+    /// Locals rather than a `DataTypes` enum: nothing outside this library
+    /// names them, and no stored value or event carries the ordinal.
+    uint8 private constant STAGE_HUB = 0;
+    uint8 private constant STAGE_FEES = 1;
+    uint8 private constant STAGE_HEADROOM = 2;
+
+    /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
+    /*                  P4 / P4- - the signed mark                */
+    /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
+
+    /// @notice Marks one adapter, both signs on one entry (spec 3.7.2, CM 5.5).
+    /// @dev `y` is the change in the adapter's valuation since its last mark.
+    ///      Harvest is the other half of the spec's definition and is absent
+    ///      here because `IAYCAdapter` carries the read alone: the asset-side
+    ///      `harvest` needs the transient custody flow the AYC adapter spec
+    ///      owns and which is unwritten (#42). A harvest that lands as USDC in
+    ///      the core is already inside `custodyNative` below, so it is measured
+    ///      rather than missed - it simply arrives through the balance term.
+    ///
+    ///      `y >= 0` books as headroom, the P4 row `(+y, 0, 0, 0, 0 | +y, +y)`,
+    ///      spread across VFEs proportional to `E_U`. `y < 0` walks CM 5.5's
+    ///      stages in order and is documented at `_absorb`.
+    ///
+    ///      **The G-50 yield-fee skim is not implemented.** Spec 3.7.2 reserves
+    ///      it at this recognition gate; CM 7.3 fixes every fee parameter at
+    ///      zero in the active configuration, so the whole of `y` books, which
+    ///      is that configuration exactly rather than an omission of it.
+    /// @param s The core's namespaced storage.
+    /// @param adapter The valuation source; the mark keys on it, not a currency.
+    /// @param custodyNative The core's own USDC balance, native 6d - the other
+    ///        half of `value(AUM)` alongside the adapter sum (spec 3.8).
+    /// @param usdScale The 6d-to-18d up-scale for USDC (`MoneyLibrary`).
+    /// @return y The signed mark, 18d: the adapter's valuation now against what
+    ///         its last mark read.
+    function mark(DataTypes.CoreStorage storage s, address adapter, uint256 custodyNative, uint256 usdScale)
+        internal
+        returns (int256 y)
+    {
+        require(AYCRegistry.isAdmitted(s, adapter), Errors.AYC__NotAdmitted(adapter));
+
+        (uint256 recognized, uint256 net) = _recognizedAssets(s, adapter, custodyNative, usdScale);
+        uint256 booked = Dollars.unwrap(s.ayc[adapter].balance);
+
+        // The book advances to the reading on both branches, which is what
+        // makes `y` the change since the last mark rather than the change since
+        // the last *booking*. Anything the spread's floors leave behind is not
+        // lost - it rests as slack, real backing with no claimant yet, and the
+        // next loss nets against it (CM 5.5, stage 1).
+        s.ayc[adapter].balance = Dollars.wrap(net);
+
+        if (net >= booked) {
+            _bookGain(s, net - booked);
+            return SafeCast.toInt256(net - booked);
+        }
+
+        // Stage 1, slack: the loss nets against unrecognized gain with no
+        // bucket entry at all. It needs no branch of its own - `recognized`
+        // prices custody live, so a residual exists only once slack is spent.
+        uint256 mU = _solvencyAggregate(s);
+        if (mU > recognized) _absorb(s, mU - recognized);
+
+        return -SafeCast.toInt256(booked - net);
+    }
+
+    /// @notice `value(AUM)` as this mark is entitled to read it, 18d.
+    /// @dev Custody plus one term per admitted adapter, and the term is where
+    ///      the care is:
+    ///
+    ///        the target     its live value, which is the point of the call.
+    ///                       A silent target reverts - there is no signed input
+    ///                       without a valuation, and inventing one either
+    ///                       fabricates a loss or conceals it.
+    ///        a sibling      `min(live, booked)`. Flooring at the book excludes
+    ///                       an unbooked sibling GAIN, so a gain elsewhere can
+    ///                       never conceal this adapter's impairment (the
+    ///                       reference model's `ignored_slack`, msml
+    ///                       `vault.recognize_yield`). A sibling LOSS is left in
+    ///                       and absorbs here, which is conservative and cannot
+    ///                       double-book: once absorbed, that sibling's own mark
+    ///                       finds no residual left to take.
+    ///        a silent one   its last booked balance. Silence is not evidence of
+    ///                       loss, so it contributes neither slack nor
+    ///                       impairment - the neutral reading of the choice
+    ///                       `AYCRegistry.custodyValuation` deliberately leaves
+    ///                       open for its own caller.
+    /// @return recognized The recognized custody value, 18d.
+    /// @return net The target's own haircut valuation, 18d. Not capped: the
+    ///         exposure cap bounds principal at deployment, not the value a
+    ///         position accrues to (`AYCRegistry.netValuationOf`).
+    function _recognizedAssets(DataTypes.CoreStorage storage s, address target, uint256 custodyNative, uint256 usdScale)
+        private
+        view
+        returns (uint256 recognized, uint256 net)
+    {
+        recognized = Dollars.unwrap(MoneyLibrary.toDollars(custodyNative, usdScale));
+
+        uint256 len = s.adapters.length;
+        for (uint256 i = 0; i < len; i++) {
+            address adapter = s.adapters[i];
+            (bool ok, uint256 live) = AYCRegistry.netValuationOf(s, adapter);
+
+            // The 6d read crosses into the 18d ledger here, at the one write
+            // boundary the mark has (spec 6.6).
+            uint256 live18 = Dollars.unwrap(MoneyLibrary.toDollars(live, usdScale));
+            uint256 booked = Dollars.unwrap(s.ayc[adapter].balance);
+
+            if (adapter == target) {
+                require(ok, Errors.AYC__AdapterUnreadable(target));
+                net = live18;
+                recognized += live18;
+                continue;
+            }
+            recognized += !ok ? booked : Math.min(live18, booked);
+        }
+    }
+
+    /// @dev `M_U = A_U + T_U + sum E_U(i)` (CM Def. 14, the purse-active form;
+    /// `T_U` is zero in the active configuration and is summed anyway, so the
+    /// day G-50 switches on this reads correctly rather than silently short).
+    /// The registry is a lifetime one and is never compacted, so this is
+    /// O(currencies) by construction - the growth question #37 rules on, and
+    /// the mark's own cost rather than a dependency on that ruling.
+    function _solvencyAggregate(DataTypes.CoreStorage storage s) private view returns (uint256 mU) {
+        mU = Dollars.unwrap(s.aU) + Dollars.unwrap(s.tU);
+        uint256 len = s.currencyIds.length;
+        for (uint256 i = 0; i < len; i++) {
+            mU += Dollars.unwrap(s.vfes[s.currencyIds[i]].eU);
+        }
+    }
+
+    /// @notice The P4 row: recognized yield lands as headroom.
+    /// @dev `E_U' = E_U + y`, `S_U' = S_U + y`, hence `C_U' = C_U + y` - the
+    ///      stream refills the convergence purse before overflow reaches vault
+    ///      liquidity through P5 (CM 5.5). The cross-VFE split is proportional
+    ///      to `E_U` (map D-G). Every share floors, so the row never books more
+    ///      escrow than the custody behind it; the residue rests as slack.
+    function _bookGain(DataTypes.CoreStorage storage s, uint256 gain) private {
+        uint256 len = s.currencyIds.length;
+        uint256 total;
+        for (uint256 i = 0; i < len; i++) {
+            total += Dollars.unwrap(s.vfes[s.currencyIds[i]].eU);
+        }
+        // No live escrow is no P4 destination, and the gain stays slack in
+        // full - which is what keeps `M_U <= value(AUM)` true of a protocol
+        // whose adapters are earning before its first currency exists.
+        if (total == 0) return;
+
+        for (uint256 i = 0; i < len; i++) {
+            DataTypes.VFE storage vfe = s.vfes[s.currencyIds[i]];
+            uint256 share = Math.mulDiv(gain, Dollars.unwrap(vfe.eU), total);
+            if (share == 0) continue;
+            vfe.sU = vfe.sU + Dollars.wrap(share);
+            vfe.eU = vfe.eU + Dollars.wrap(share);
+        }
+    }
+
+    /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
+    /*                 P4- - the impairment ladder                */
+    /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
+
+    /// @notice Walks the residual down CM 5.5's seniority ladder, in order.
+    /// @dev The order is the whole mechanism, so it is written as one function
+    ///      rather than distributed across helpers that could be reordered:
+    ///
+    ///        1  slack        absorbed by the caller before this runs; a
+    ///                        residual reaching here is what slack could not
+    ///                        cover, and it books nothing of its own.
+    ///        2  the Vault    `A_U` (a float write-down, outside `E_U`), then
+    ///                        the per-VFE ledger buckets `H_U -> Q_U -> C_U`,
+    ///                        each spread proportional to `E_U`. `C_U` is last
+    ///                        on purpose: a collateral event degrades repricing
+    ///                        capacity only as a final resort.
+    ///        3  realization  forced, mandatory: the Vault's remaining equity
+    ///                        is positions, decrementable only by realizing
+    ///                        them. P8 raises USD into `H_U` pro-rata across
+    ///                        liquid realizable capacity, and the `H_U` row
+    ///                        above writes it straight back down.
+    ///
+    ///      **Past stage 3 this reverts, and that is the scope line.** CM sends
+    ///      a VFE that must dip past its `Delta^max_R` reserve into
+    ///      collateral-driven termination - the third door into Theorem 2 (spec
+    ///      7.3) - which runs the termination procedure #54 owns and which does
+    ///      not exist. Stages 4 (Beta) and 5 (Fiat) sit BEHIND that door, and a
+    ///      loss only reaches them by passing through it, so implementing
+    ///      either here would invert seniority exactly as CM's errata E-7
+    ///      describes: `B_U` written down while vault equity still stood.
+    ///      Refusing the mark records nothing and books nothing; booking half a
+    ///      catastrophic loss would leave the senior claimants carrying the
+    ///      rest with no entry saying so.
+    function _absorb(DataTypes.CoreStorage storage s, uint256 residual) private {
+        // The float first. Outside `E_U`, so it is a write-down and not a row.
+        uint256 fromFloat = Math.min(Dollars.unwrap(s.aU), residual);
+        if (fromFloat != 0) {
+            s.aU = s.aU - Dollars.wrap(fromFloat);
+            residual -= fromFloat;
+        }
+
+        if (residual != 0) residual -= _spread(s, residual, STAGE_HUB);
+        if (residual != 0) residual -= _spread(s, residual, STAGE_FEES);
+        if (residual != 0) residual -= _spread(s, residual, STAGE_HEADROOM);
+        if (residual != 0) residual -= _realize(s, residual);
+
+        require(residual == 0, Errors.AIRLOCK__CollateralTerminationRequired(residual));
+    }
+
+    /// @notice One ledger stage, spread across VFEs proportional to `E_U` and
+    ///         capped by what each holds in that bucket.
+    /// @dev The rounds are the reference model's overflow re-spread
+    ///      (msml `vault.pro_rata_capped`): a VFE whose bucket is thinner than
+    ///      its proportional share takes what it has, and the overflow
+    ///      re-spreads across the rest. Weights are snapshotted so a write-down
+    ///      inside the stage cannot reweight the stage that is producing it.
+    ///
+    ///      Bounded at `len` rounds, which is exact rather than approximate: a
+    ///      round that spends less than the need either exhausted a cap -
+    ///      shrinking the open set, so at most `len` of those exist - or stopped
+    ///      on integer floors, which strand under one wei per VFE. The greedy
+    ///      finisher closes that remainder, so the pair leaves nothing.
+    /// @return taken What the stage absorbed; at most `need`.
+    function _spread(DataTypes.CoreStorage storage s, uint256 need, uint8 stage) private returns (uint256 taken) {
+        uint256 len = s.currencyIds.length;
+        uint256[] memory weights = new uint256[](len);
+        for (uint256 i = 0; i < len; i++) {
+            weights[i] = Dollars.unwrap(s.vfes[s.currencyIds[i]].eU);
+        }
+
+        for (uint256 round = 0; round < len && taken < need; round++) {
+            uint256 open;
+            for (uint256 i = 0; i < len; i++) {
+                if (_capOf(s.vfes[s.currencyIds[i]], stage) != 0) open += weights[i];
+            }
+            if (open == 0) break;
+
+            uint256 remaining = need - taken;
+            uint256 spent;
+            for (uint256 i = 0; i < len; i++) {
+                DataTypes.VFE storage vfe = s.vfes[s.currencyIds[i]];
+                uint256 cap = _capOf(vfe, stage);
+                if (cap == 0) continue;
+
+                uint256 take = Math.min(Math.mulDiv(remaining, weights[i], open), cap);
+                if (take == 0) continue;
+                _writeDown(vfe, stage, take);
+                spent += take;
+            }
+            if (spent == 0) break;
+            taken += spent;
+        }
+
+        for (uint256 i = 0; i < len && taken < need; i++) {
+            DataTypes.VFE storage vfe = s.vfes[s.currencyIds[i]];
+            uint256 take = Math.min(_capOf(vfe, stage), need - taken);
+            if (take == 0) continue;
+            _writeDown(vfe, stage, take);
+            taken += take;
+        }
+    }
+
+    /// @dev What one VFE can give up at this stage. `C_U` is derived, never
+    /// stored, so the headroom cap is read as `S_U - S_R`; I4 makes that
+    /// subtraction total at every reachable state.
+    function _capOf(DataTypes.VFE storage vfe, uint8 stage) private view returns (uint256) {
+        if (stage == STAGE_HUB) return Dollars.unwrap(vfe.hU);
+        if (stage == STAGE_FEES) return Dollars.unwrap(vfe.qU);
+        return Dollars.unwrap(vfe.sU) - vfe.sR;
+    }
+
+    /// @dev The three write-down rows of CM 5.5, each satisfying the escrow
+    /// identity with `Delta E_U = -y`: `H_U` gives `(0,0,0,0,-y | 0,-y)`, `Q_U`
+    /// gives `(0,0,-y,0,0 | 0,-y)`, and the headroom stage `(-y,0,0,0,0 | -y,
+    /// -y)` - the only one of the three that moves `S_U`, and hence the only one
+    /// that costs the VFE repricing capacity.
+    function _writeDown(DataTypes.VFE storage vfe, uint8 stage, uint256 y) private {
+        if (stage == STAGE_HUB) {
+            vfe.hU = vfe.hU - Dollars.wrap(y);
+        } else if (stage == STAGE_FEES) {
+            vfe.qU = vfe.qU - Dollars.wrap(y);
+        } else {
+            vfe.sU = vfe.sU - Dollars.wrap(y);
+        }
+        vfe.eU = vfe.eU - Dollars.wrap(y);
+    }
+
+    /// @notice Stage 3: forced realization of vault position equity.
+    /// @dev The ledger stages can only decrement USD buckets, and what the Vault
+    ///      still owns past them is positions - pool legs and parked books whose
+    ///      marks are coverage-identity terms, decrementable only by realizing
+    ///      them (CM 5.5, errata E-7). So the residual raises USD through P8 and
+    ///      the raise absorbs against the `H_U` row it lands in. Net per VFE:
+    ///      `S_U` and `S_R` fall by the raise, `E_U` falls by it, `H_U` is
+    ///      unchanged - the passage put it there and the row took it straight
+    ///      out again.
+    ///
+    ///      Pro-rata across liquid realizable capacity, which makes the weights
+    ///      the caps themselves; no VFE can overflow its own share, so one
+    ///      proportional pass plus the floor finisher is exact and the
+    ///      re-spread rounds of `_spread` are not needed here.
+    /// @return raised The USD realized; at most `residual`.
+    function _realize(DataTypes.CoreStorage storage s, uint256 residual) private returns (uint256 raised) {
+        uint256 len = s.currencyIds.length;
+        uint256[] memory caps = new uint256[](len);
+        uint256 capSum;
+        for (uint256 i = 0; i < len; i++) {
+            caps[i] = _raisable(s.vfes[s.currencyIds[i]]);
+            capSum += caps[i];
+        }
+        if (capSum == 0) return 0;
+
+        uint256 need = Math.min(residual, capSum);
+        uint256[] memory draws = new uint256[](len);
+        for (uint256 i = 0; i < len; i++) {
+            draws[i] = Math.mulDiv(need, caps[i], capSum);
+            raised += draws[i];
+        }
+        for (uint256 i = 0; i < len && raised < need; i++) {
+            uint256 extra = Math.min(caps[i] - draws[i], need - raised);
+            draws[i] += extra;
+            raised += extra;
+        }
+
+        for (uint256 i = 0; i < len; i++) {
+            if (draws[i] == 0) continue;
+            bytes32 ccy = s.currencyIds[i];
+            depthToHub(s, ccy, draws[i]);
+
+            DataTypes.VFE storage vfe = s.vfes[ccy];
+            vfe.hU = vfe.hU - Dollars.wrap(draws[i]);
+            vfe.eU = vfe.eU - Dollars.wrap(draws[i]);
+        }
+    }
+
+    /// @notice The USD one VFE can raise through P8 right now, 18d.
+    /// @dev CM Def. 15's effective gauge `z* + r*` in USD-raised semantics
+    ///      (R-1), expressed as the largest `r` the executor below actually
+    ///      accepts rather than as the closed form - a capacity a caller cannot
+    ///      draw would revert the whole ladder, and the ladder has nowhere to
+    ///      retry. Two branches, matching that executor's two:
+    ///
+    ///        parked only   `r <= Z_R` leaves the pool alone, and the fiat leg
+    ///                      admits `r <= floor(Z_F WAD / P_R)`. That is `z*`,
+    ///                      and it is exact - the leg ceils into an integer
+    ///                      `Z_F`, so nothing is lost.
+    ///        with the pool `r > Z_R` pulls a balanced slice bringing `rho` per
+    ///                      unit against an exercise costing `P_R`, so
+    ///                      `r (P_R - rho) <= Z_F WAD - rho Z_R`. Two wei come
+    ///                      off: one for the fiat leg's ceiling and one for the
+    ///                      slice's own floor, neither of which the closed form
+    ///                      sees.
+    ///
+    ///      Both are capped by the removal bound `Z_R + (X_R - x(W_F))`, which
+    ///      is what keeps the `W_F`-service reserve in the pool (CM Def. 8).
+    function _raisable(DataTypes.VFE storage vfe) private view returns (uint256) {
+        uint256 sR = vfe.sR;
+        uint256 xR = vfe.xR;
+        if (sR == 0 || xR == 0) return 0;
+
+        uint256 pR = Math.mulDiv(Fiat.unwrap(vfe.sF), WAD, sR);
+        if (pR == 0) return 0;
+
+        uint256 zR = vfe.zR;
+        uint256 zF = Fiat.unwrap(vfe.zF);
+        uint256 parked = Math.min(zR, Math.mulDiv(zF, WAD, pR));
+
+        uint256 yF = Fiat.unwrap(vfe.yF);
+        uint256 rho = Math.mulDiv(yF, WAD, xR);
+        uint256 ceiling = zR + (xR - VARQ.optimalR(xR, yF, pR, Fiat.unwrap(vfe.wF)));
+
+        if (pR <= rho) {
+            // The slice over-funds its own exercise, so every unit past the
+            // parked book pays for itself. The head of the pull still has to
+            // clear, and only the parked fiat can carry it; where it cannot,
+            // the honest answer is the parked-only branch rather than a
+            // capacity that reverts on its first wei.
+            return zF * WAD >= rho * zR ? ceiling : parked;
+        }
+
+        uint256 budget = zF * WAD;
+        if (budget <= rho * zR) return parked;
+
+        uint256 withPool = (budget - rho * zR) / (pR - rho);
+        withPool = withPool < 2 ? 0 : withPool - 2;
+
+        // The removal bound applied unconditionally, not as a branch. No
+        // fixture has yet found a state where it binds before the fiat budget -
+        // at `Z_R = 0` the two read `Z_F X_R / (W_F + Z_F)` against
+        // `X_R - x(W_F)`, and the first stayed under the second everywhere it
+        // was pushed - but CM Def. 8 states the bound without that caveat, and
+        // an unclamped quote the passage then refuses would take the whole mark
+        // down with no way to retry. It is cheaper to hold the bound than to
+        // depend on an inequality nothing here proves.
+        return Math.max(parked, Math.min(withPool, ceiling));
+    }
 
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
     /*                     P8 - DepthToHub                        */

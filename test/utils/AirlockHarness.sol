@@ -6,13 +6,20 @@ import {Airlock} from "src/libraries/Airlock.sol";
 import {DataTypes} from "src/utils/DataTypes.sol";
 import {Dollars, Fiat} from "src/utils/Money.sol";
 
-/// @notice Test-only door to the airlock's P8 edge.
+/// @notice Test-only door to the airlock: the signed mark and the P8 edge.
 /// @dev Seeding stands in for genesis and the deploy passage, the production
-/// writers of a VFE's opening state; the call is the library member itself.
+/// writers of a VFE's opening state; the calls are the library members
+/// themselves.
 contract AirlockHarness is ViFiCore {
     using Airlock for DataTypes.CoreStorage;
 
-    constructor() ViFiCore(address(1), address(2)) {}
+    constructor(address _governance, address _usdc) ViFiCore(_governance, _usdc) {}
+
+    /// @dev The reading a previous mark left behind. `list` opens a position at
+    /// zero, and a ladder test needs to start from a position already marked.
+    function seedBooked(address adapter, uint256 balance) external {
+        _coreStorage().ayc[adapter].balance = Dollars.wrap(balance);
+    }
 
     /// @dev A VFE with depth in both layers, so a pull can be watched draining
     /// the parked books before it reaches the pool.
@@ -35,12 +42,66 @@ contract AirlockHarness is ViFiCore {
         vfe.zR = zR;
         vfe.zF = Fiat.wrap(zF);
         vfe.wF = Fiat.wrap(wF);
+        // I9's only leaf today is the tokenized one, so the aggregate and the
+        // 6909 table's total are the same number. Seeding one without the other
+        // would be a state the mint/burn overrides cannot produce, and the
+        // close would - correctly - refuse it.
+        vfe.wTknF = Fiat.wrap(wF);
         vfe.sU = Dollars.wrap(sR + cU);
         vfe.eU = Dollars.wrap(sR + cU);
     }
 
+    /// @dev The USD buckets the impairment ladder walks. `E_U` grows with them
+    /// so I1 holds on entry, exactly as `seedVfe` keeps I2 and I3 whole.
+    function seedBuckets(bytes32 ccy, uint256 hU, uint256 qU, uint256 bU) external {
+        DataTypes.VFE storage vfe = _coreStorage().vfes[ccy];
+        vfe.hU = Dollars.wrap(hU);
+        vfe.qU = Dollars.wrap(qU);
+        vfe.bU = Dollars.wrap(bU);
+        vfe.eU = vfe.eU + Dollars.wrap(hU + qU + bU);
+    }
+
+    /// @dev The lifetime registry `mark` spreads over; `registerCurrency` (#36)
+    /// is its production writer.
+    function register(bytes32 ccy) external {
+        _coreStorage().currencyIds.push(ccy);
+    }
+
+    function seedFloat(uint256 aU) external {
+        _coreStorage().aU = Dollars.wrap(aU);
+    }
+
     function pull(bytes32 ccy, uint256 r) external {
         _coreStorage().depthToHub(ccy, r);
+    }
+
+    /// @dev The library member itself, with custody supplied rather than read
+    /// off a token, so a suite can hold `value(AUM)` still while it moves an
+    /// adapter - and vice versa.
+    function doMark(address adapter, uint256 custodyNative) external returns (int256) {
+        return _coreStorage().mark(adapter, custodyNative, 1e12);
+    }
+
+    /// @dev The direct door reached from inside an open session, which spec 5.1
+    /// forbids: `selfLock` and `unlock` are mutually exclusive by construction,
+    /// and there is no production caller that could try this.
+    function markWhileUnlocked(address adapter) external {
+        _unlock();
+        this.mark(adapter);
+    }
+
+    function bookedOf(address adapter) external view returns (uint256) {
+        return Dollars.unwrap(_coreStorage().ayc[adapter].balance);
+    }
+
+    function floatOf() external view returns (uint256) {
+        return Dollars.unwrap(_coreStorage().aU);
+    }
+
+    /// @dev The two buckets `row` leaves out; together they cover the ladder.
+    function bucketsOf(bytes32 ccy) external view returns (uint256 qU, uint256 bU) {
+        DataTypes.VFE storage vfe = _coreStorage().vfes[ccy];
+        return (Dollars.unwrap(vfe.qU), Dollars.unwrap(vfe.bU));
     }
 
     /// @dev The row's terms, flat: `VFE` nests a mapping so it cannot cross an

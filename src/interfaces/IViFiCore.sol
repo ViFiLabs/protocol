@@ -512,6 +512,39 @@ interface IViFiCore is IExtsload, IExttload {
     function listAdapter(address adapter, DataTypes.AdmissionParams calldata params) external;
 
     /**
+     * @notice The signed mark: books an adapter's valuation change, both directions (spec 3.7.2).
+     * @dev Keeper entry, permissionless by design (D-I, "automation, not governance"): it only
+     *      enforces a protocol-favorable transition, so the caller's identity is irrelevant. It
+     *      keys on the adapter rather than a currency, because the adapter is the valuation source
+     *      and the booking spreads across every VFE proportional to `E_U` (CM §5.5).
+     *
+     *      `y > 0` books as over-collateralization - `E_U' = E_U + y`, `S_U' = S_U + y`, hence
+     *      `C_U' = C_U + y` - refilling the convergence buffer before overflow reaches vault
+     *      liquidity through `vent`. The reserved G-50 yield-fee skim would tap here first; it is
+     *      zero in the active configuration and unimplemented.
+     *
+     *      `y < 0` walks the three-tier seniority waterfall, and the order is the mechanism:
+     *      unrecognized slack absorbs first with no bucket entry, then the Vault claim
+     *      (`A_U -> H_U -> Q_U -> C_U`, the per-VFE stages spread proportional to `E_U`), then
+     *      forced realization, which raises USD through the `DepthToHub` passage and writes it down
+     *      where it lands. **The loss can never reach the Beta or Fiat claims through this call**:
+     *      those sit behind collateral-driven termination, which is the third door into the
+     *      termination procedure (spec 7.3) and is not built, so a residual surviving forced
+     *      realization reverts the whole mark rather than booking part of it. Nothing is written
+     *      when it does.
+     *
+     *      **Manipulation surface.** The custody side is read live - the core's own USDC balance
+     *      plus each admitted adapter's `valuationInUSDC()` at its cap and haircut - so an
+     *      over-reporting adapter inflates recognized backing by up to its exposure cap, and a
+     *      donation of USDC to the core defers recognition of a real impairment by exactly the
+     *      donated amount. Neither can move the ladder's order or exceed the admitted bound. An
+     *      adapter that does not answer its own read reverts this call; a *sibling* that does not
+     *      answer contributes its last booked balance instead.
+     * @param adapter The admitted adapter to mark; reverts if it was never admitted.
+     */
+    function mark(address adapter) external;
+
+    /**
      * @notice The haircut USDC value of every admitted AYC adapter (spec 3.8).
      * @dev The term I7 sums against `USDC.balanceOf(core)` to cover `M_U`. Denominated in USDC's
      *      native 6d, matching that balance; the 18d crossing is the caller's.

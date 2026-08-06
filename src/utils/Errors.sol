@@ -228,6 +228,16 @@ library Errors {
     /// admitted, so this would append one the set can never see.
     error AYC__ZeroExposureCap();
 
+    /// @dev Marking an address the registry never admitted. The mark keys on the
+    /// adapter as its valuation source (spec 3.7.2), so an unadmitted one has no
+    /// booked balance to measure a change against.
+    error AYC__NotAdmitted(address adapter);
+
+    /// @dev The marked adapter did not answer its own read. A sibling's silence
+    /// is survivable - it contributes its last booked balance and no mark - but
+    /// the target's is not: there is no signed input without a valuation.
+    error AYC__AdapterUnreadable(address adapter);
+
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
     /*                        Airlock                             */
     /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
@@ -246,4 +256,12 @@ library Errors {
 
     /// @dev A pull of nothing.
     error AIRLOCK__ZeroAmount();
+
+    /// @dev The impairment ladder exhausted every stage it can execute and the
+    /// residual still stands, which is CM section 5.5's collateral-driven
+    /// termination - the third door into Theorem 2 (spec 7.3). That door runs
+    /// the termination procedure, which #54 owns and which does not exist, so
+    /// the mark refuses rather than half-booking a loss the senior claimants
+    /// would then be carrying unrecorded.
+    error AIRLOCK__CollateralTerminationRequired(uint256 residual);
 }

@@ -21,6 +21,24 @@ contract HonestAdapter is IAYCAdapter {
     }
 }
 
+/// @dev The honest case with a movable valuation, so a suite can drive a
+/// position up and down across successive marks the way an asset actually does.
+contract SettableAdapter is IAYCAdapter {
+    uint256 private s_value;
+
+    constructor(uint256 value) {
+        s_value = value;
+    }
+
+    function set(uint256 value) external {
+        s_value = value;
+    }
+
+    function valuationInUSDC() external view returns (uint256) {
+        return s_value;
+    }
+}
+
 /// @dev Reverts on every read. The core must survive it; I7 must not.
 contract RevertingAdapter is IAYCAdapter {
     error Nope();
