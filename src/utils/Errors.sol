@@ -227,4 +227,23 @@ library Errors {
     /// @dev Admitting at a zero exposure cap. The cap is what marks an adapter
     /// admitted, so this would append one the set can never see.
     error AYC__ZeroExposureCap();
+
+    /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
+    /*                        Airlock                             */
+    /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
+
+    /// @dev A pull that would take the pool below the W_F-service reserve. The
+    /// bound reads X_R rather than S_R on purpose: re-basing it onto the pool
+    /// IS the seniority protection, since keeping it on S_R would inflate the
+    /// allowance by exactly Z_R (CM Def. 8).
+    error AIRLOCK__RemovalBoundExceeded(bytes32 ccy, uint256 requested, uint256 removable);
+
+    /// @dev The parked books cannot fund the exercise's fiat leg. Exercising R
+    /// consumes commensurate fiat, and a burn without it would raise
+    /// P_R = S_F/S_R and reprice the VFE - a different instrument, not a
+    /// degraded version of this one (CM section 5.3, guard (a)).
+    error AIRLOCK__InsufficientParkedFiat(bytes32 ccy, uint256 needed, uint256 held);
+
+    /// @dev A pull of nothing.
+    error AIRLOCK__ZeroAmount();
 }

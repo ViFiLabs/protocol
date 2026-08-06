@@ -1,6 +1,6 @@
 {
-  "ViFiCore bytecode size": "16622",
-  "ViFiCore.extsload contiguous 8": "17835",
-  "ViFiCore.extsload single": "2375",
-  "ViFiCore.extsload sparse 3": "7495"
+  "ViFiCore bytecode size": "18592",
+  "ViFiCore.extsload contiguous 8": "18172",
+  "ViFiCore.extsload single": "2639",
+  "ViFiCore.extsload sparse 3": "7166"
 }
