@@ -95,6 +95,19 @@ library DataTypes {
         /// takes; the curve binds `Ann = A_ss * n^n`. NOT Curve's on-chain
         /// `amp`, which is `A * n^(n-1)` and 2x this at n = 2, nor a value read
         /// off a pool that scales `amp` by `A_PRECISION`. See `SSAMM.sol`.
+        /// @dev Bounded at registration by genesis (#36), not here, for the
+        /// reason `f_ss` below carries: a free input belongs guarded where it
+        /// is supplied, and nothing in `src/` writes this field today. The
+        /// bound is load-bearing, not stylistic. At zero `Ann` is zero and the
+        /// book is bricked from listing rather than merely mispriced - every
+        /// swap and every quote against it fails permanently, and the two
+        /// solvers do not even fail alike: `computeD` panics `0x11` on
+        /// `(Ann - 1) * D`, while `computeY` leaves through
+        /// `SSAMM__CounterLegOutOfRange`, which names the symptom and not this
+        /// cause. So the floor is 1, and 1 is a working value rather than a
+        /// merely admissible one (`A_ss = 1` prices a balanced book exactly).
+        /// The band above it is CM's `A_ss` range, deferred to the G-48
+        /// addendum alongside `f_ss_max`.
         uint256 aSS;
         /// @notice Pool fee f_ss; may be zero; accrues to the book. // BPS
         /// @dev Bounded at registration by genesis (#36), not here: a free
