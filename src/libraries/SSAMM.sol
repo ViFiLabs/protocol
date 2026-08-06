@@ -150,9 +150,27 @@ library SSAMM {
     ///      fixing the output reserve instead, which is why this stays free of state.
     ///      The fee comes off the output and stays in the book - the book keeps `dy - amountOut`,
     ///      which is what raises the Guarantor share value, Curve-parity. `f_ss` may be zero, in
-    ///      which case only the rounding wei is retained. Rounding favors the book at every step:
-    ///      `D` and `y` floor, and one wei comes off the raw output before the fee, so the curve
-    ///      can never pay out more than it holds.
+    ///      which case only the rounding wei is retained.
+    /// @dev **Where each rounding site sends its residue**, measured rather than asserted, because
+    ///      the four do not all point the same way and an earlier draft of this comment claimed
+    ///      they did:
+    ///
+    ///        `computeD` floors    understates `D`, which lowers `y` and RAISES `dy`   trader
+    ///        `computeY` floors    lowers `y`, and `dy = outReserve - y - 1`, so RAISES  trader
+    ///        `b = xNew + D/Ann`   floors, which raises `y` and lowers `dy`             book
+    ///        the fee              CEILS, so the retained skim is never short           book
+    ///
+    ///      The first two are not rounding choices this row can make. They are where two Newton
+    ///      iterations stopped, each within a wei of a root, and forcing either direction means
+    ///      leaving both Curve's form and the MSML reference the differential checks against. The
+    ///      fee is a choice, and it is taken for the book: `Math.Rounding.Ceil` hands the residue
+    ///      to the depth rather than to the caller, which is the favour-the-protocol rule (AGENTS
+    ///      3) applied at the one site here that is free to obey it.
+    ///
+    ///      What makes the row safe is not the flooring, and this is worth stating plainly because
+    ///      the `- 1` below looks removable without it: the explicit wei is what bounds the payout
+    ///      under the reserve. Two of the four sites pay the trader, so an implementation that
+    ///      dropped the `- 1` on the strength of "everything floors" would be able to overpay.
     /// @return amountOut The counter-leg amount owed to the caller, 18d.
     function outFor(uint256 xSyn, uint256 yRwa, uint256 aSS, uint256 fSS, bool synToRwa, uint256 amountIn)
         internal
@@ -169,7 +187,11 @@ library SSAMM {
         // The wei favors the book, as Curve's own `get_dy` does.
         uint256 dy = outReserve - yNew - 1;
 
-        amountOut = dy - Math.mulDiv(dy, fSS, TOTAL_BPS);
+        // The skim ceils, so an indivisible fee accrues to the book rather than
+        // to the caller. Curve floors here; the divergence is a wei per trade,
+        // always in the protocol's direction, and the reference model carries
+        // the same rule so the differential still compares like with like.
+        amountOut = dy - Math.mulDiv(dy, fSS, TOTAL_BPS, Math.Rounding.Ceil);
     }
 
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/

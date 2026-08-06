@@ -46,6 +46,6 @@ in_reserve, out_reserve = (xSyn, yRwa) if syn_to_rwa else (yRwa, xSyn)
 y_new = ss_y(in_reserve + amount_in, d, aSS)
 
 dy = int(mpf(out_reserve) - y_new) - 1  # the wei that favors the book
-out = dy - (dy * fSS) // BPS
+out = dy - -(-dy * fSS // BPS)  # the skim ceils, so the residue stays in the book
 
 print("0x" + hex(max(out, 0))[2:].zfill(64))

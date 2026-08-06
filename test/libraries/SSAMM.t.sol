@@ -227,6 +227,26 @@ contract SSAMMTest is Test {
         assertApproxEqRel(free - charged, (free * 30) / TOTAL_BPS, 1e12, "by the fee rate");
     }
 
+    /// @dev The one rounding site this row is free to choose sends its residue
+    /// to the book. An indivisible skim is kept, not handed over: the payout is
+    /// what a ceiled fee leaves, never what a floored one would have.
+    function test_fuzz_outFor_theIndivisibleFeeAccruesToTheBook(uint256 amountIn) public pure {
+        uint256 reserve = 1_000_000e18;
+        amountIn = bound(amountIn, 1e12, reserve / 10);
+        uint256 fee = 30;
+
+        uint256 free = SSAMM.outFor(reserve, reserve, A, 0, true, amountIn);
+        uint256 charged = SSAMM.outFor(reserve, reserve, A, fee, true, amountIn);
+
+        // `free` is the raw `dy`, so the two roundings can be compared directly
+        // against it rather than against a re-derived quantity.
+        uint256 flooredSkim = (free * fee) / TOTAL_BPS;
+        uint256 ceiledSkim = flooredSkim * TOTAL_BPS == free * fee ? flooredSkim : flooredSkim + 1;
+
+        assertEq(charged, free - ceiledSkim, "the payout is not what a ceiled skim leaves");
+        assertLe(charged, free - flooredSkim, "flooring would have paid the caller more");
+    }
+
     /// @dev Trading more never returns less.
     function test_fuzz_outFor_isMonotonicInInput(uint256 amountIn, uint256 add) public pure {
         amountIn = bound(amountIn, 1e12, 1e26);
