@@ -23,12 +23,22 @@ library SSAMM {
     /// @dev Two-asset book, so `n = 2` everywhere the StableSwap form carries `n`.
     uint256 internal constant N_COINS = 2;
 
-    /// @dev THE AMPLIFICATION CONVENTION, stated once so the three symbols that
-    /// look alike cannot drift apart again:
+    /// @dev THE AMPLIFICATION CONVENTION, stated once so the symbols that look
+    /// alike cannot drift apart again:
     ///
     ///   `A_ss`  the stored registration parameter, `BookConfig.aSS`
+    ///   `A`     the same number under its whitepaper name, which is what the
+    ///           invariant is conventionally written in; `4A` is `Ann` at n = 2
     ///   `Ann`   the coefficient in both Newton iterates, `A_ss * n^n` (= 4 * A_ss)
     ///   `n`     `N_COINS`, 2
+    ///
+    /// `A` earns a line rather than an aside because both forms are live in the
+    /// reference material and a reader will meet each: MSML's `ss_d` writes the
+    /// invariant as `4A(x+y) + D - 4AD - D^3/(4xy)`, the differential harness
+    /// that checks this file writes the same identity as
+    /// `ann*s + d - ann*d - d^3/(n^n*x*y)`. Neither is preferred here. What is
+    /// not allowed is a symbol turning up inside one docstring and being
+    /// reconciled there, which is the drift this block exists to stop.
     ///
     /// `A_ss` is the StableSwap whitepaper's `A`, which is what the MSML
     /// reference model passes to `ss_d`/`ss_y` as its `A` (`a_ss = 1000` by
@@ -48,9 +58,10 @@ library SSAMM {
 
     /// @notice StableSwap invariant `D` for a two-asset book, via Newton iteration.
     /// @dev Args `(x, y, aSS)`: the two reserves, 18d WAD and pre-normalized (spec 6.6), and
-    ///      `A_ss`. Solves `4A(x + y) + D = 4AD + D^3 / (4xy)` for `D` at `n = 2`, where `A` is
-    ///      `aSS`. The iterate divides by one reserve at a time, so the cube never materializes
-    ///      and the intermediate stays bounded.
+    ///      `A_ss`. Solves `4A(x + y) + D = 4AD + D^3 / (4xy)` for `D` at `n = 2`, in the symbol
+    ///      the header defines and MSML's `ss_d` uses; the code line below is the same identity
+    ///      written in `Ann`, since `Ann = 4A` here. The iterate divides by one reserve at a time,
+    ///      so the cube never materializes and the intermediate stays bounded.
     function computeD(uint256 x, uint256 y, uint256 aSS) internal pure returns (uint256) {
         uint256 s = x + y;
         if (s == 0) return 0;
