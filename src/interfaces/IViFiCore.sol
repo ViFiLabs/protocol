@@ -310,6 +310,26 @@ interface IViFiCore is IExtsload, IExttload {
      */
     function contraction(bytes32 ccy, uint256 amountIn) external returns (BalanceDelta delta);
 
+    /**
+     * @notice Trades vFiat against a wrapper's rwaFiat inside that wrapper's book (spec 3.3, CM 5.7).
+     * @dev Session-only and permissionless. Prices on the StableSwap curve at the book's
+     *      registration-fixed amplification, with the fee retained by the book, which is what
+     *      raises the Guarantor share value. The protocol row is all zeros: no supply, escrow,
+     *      bucket or NAV term moves, because both legs are user property. The vFiat leg moves
+     *      between the two leaves of the circulating supply rather than in or out of it
+     *      (`W_F = W^tkn_F + sum_w X^syn_F(w)`), so `W_F` is unchanged and I9 pairs the leaves
+     *      at lock close. Both legs are 18d; the rwaFiat leg settles at its token's native scale.
+     *      Which wrapper to route through is caller policy, never core logic, and the caller owns
+     *      its own slippage bound: this reverts on neither a poor rate nor a small output.
+     * @param ccy The registered currency id whose book is traded.
+     * @param wrapper The listed wrapper's book key.
+     * @param synToRwa True to sell vFiat for rwaFiat; false for the reverse.
+     * @param amountIn The exact input leg, 18d in the book domain.
+     * @return delta The caller's position: `amount0` the external rwaFiat leg, `amount1` the
+     *         vFiat leg; negative is owed by the caller, positive owed to it.
+     */
+    function swap(bytes32 ccy, bytes32 wrapper, bool synToRwa, uint256 amountIn) external returns (BalanceDelta delta);
+
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
     /*              Settlement ( delta clearing, spec 2.1 )       */
     /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/

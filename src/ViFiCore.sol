@@ -258,6 +258,38 @@ contract ViFiCore is ViFiCoreStorage, IViFiCore, ERC6909Claims, Extsload, Exttlo
         return toBalanceDelta(usdcLeg, fiatLeg);
     }
 
+    /// @inheritdoc IViFiCore
+    /// @dev The SSAMM library prices the curve; this owns everything
+    /// session-shaped around it - the book gate, the delta pair, the modality
+    /// bookkeeping, the touched-set registration, and the log. The pause and
+    /// termination gates land with #39 and #55.
+    function swap(bytes32 ccy, bytes32 wrapper, bool synToRwa, uint256 amountIn)
+        external
+        onlyWhenUnlocked
+        returns (BalanceDelta)
+    {
+        _requireVFiat(ccy);
+
+        uint256 amountOut = _coreStorage().swap(ccy, wrapper, synToRwa, amountIn);
+
+        // Deltas cross asset classes: vFiat keys by currency id, rwaFiat by
+        // token address. Negative is owed by the caller, positive owed to it.
+        // The book key names an rwaFiat ERC-20, so its delta lives in the
+        // external-token domain: mask to the address, then key it as any token.
+        bytes32 rwaKey = _tokenKey(Currency.wrap(_toAddress(wrapper)));
+        int128 inLeg = -SafeCast.toInt128(amountIn);
+        int128 outLeg = SafeCast.toInt128(amountOut);
+        _accountDelta(synToRwa ? ccy : rwaKey, inLeg, msg.sender);
+        _accountDelta(synToRwa ? rwaKey : ccy, outLeg, msg.sender);
+
+        _touch(ccy);
+
+        emit Swap(ccy, wrapper, synToRwa, amountIn, amountOut);
+
+        // amount0 is the external leg, amount1 the vFiat leg (OQ-17).
+        return synToRwa ? toBalanceDelta(outLeg, inLeg) : toBalanceDelta(inLeg, outLeg);
+    }
+
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
     /*             Settlement ( delta clearing, spec 2.1 )        */
     /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
@@ -332,6 +364,13 @@ contract ViFiCore is ViFiCoreStorage, IViFiCore, ERC6909Claims, Extsload, Exttlo
     /// types this boundary.
     function _tokenKey(Currency currency) internal pure returns (bytes32) {
         return bytes32(uint256(uint160(Currency.unwrap(currency))));
+    }
+
+    /// @dev The inverse: a delta or book key masked back to its address
+    /// payload. `DeltaResolver` carries the same pair router-side; the two
+    /// belong in one shared home once #97 and #99 stop touching that file.
+    function _toAddress(bytes32 key) internal pure returns (address) {
+        return address(uint160(uint256(key)));
     }
 
     /// @dev Registration is the asset-class sentinel, not key shape: a currency

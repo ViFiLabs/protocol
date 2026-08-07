@@ -325,3 +325,190 @@ contract ViFiCoreContractionPrimitiveTest is Test {
         core.contractOnly(CCY, 100e18);
     }
 }
+
+/// @notice The swap half of the primitive door, on its own fixture: the trade
+/// needs a listed book and circulating fiat where the entry needs neither.
+/// @dev The curve itself is measured in `test/libraries/SSAMM.t.sol` and the
+/// ledger row inside the library. This suite is about what the entrypoint adds:
+/// the book gate, the delta pair, the modality move, the touched-set
+/// registration, the log, and the close-assert those choices must survive.
+contract ViFiCoreSwapPrimitiveTest is Test {
+    bytes32 internal constant CCY = bytes32((uint256(1) << 160) | uint256(0xc0ffee));
+    address internal constant PROXY = address(0xA11CE);
+    address internal constant USER = address(0xCA11);
+
+    /// @dev A VFE backing the circulating fiat, and a balanced book at Curve's
+    /// default amplification deep enough to price near par.
+    uint256 internal constant SR = 100e18;
+    uint256 internal constant YF = 1_000e18;
+    uint256 internal constant CU = 5e18;
+    uint256 internal constant HOLDINGS = 2_000_000e18;
+    uint256 internal constant BOOK_LEG = 1_000_000e18;
+    uint256 internal constant A_SS = 1000;
+
+    LockHarness internal core;
+    ClearingRouter internal router;
+    MockToken internal rwa;
+    bytes32 internal wrapper;
+
+    function setUp() public {
+        rwa = new MockToken("RWA Fiat", "RWA", 18);
+        wrapper = bytes32(uint256(uint160(address(rwa))));
+
+        core = new LockHarness(address(new MockToken("USD Coin", "USDC", 6)));
+        router = new ClearingRouter(core);
+        rwa.mint(address(core), BOOK_LEG);
+
+        core.seedCurrency(CCY, PROXY);
+        core.seedVfe(CCY, SR, YF, CU);
+        core.seedHolder(CCY, USER, HOLDINGS);
+        core.seedBook(CCY, wrapper, BOOK_LEG, BOOK_LEG, A_SS, 0);
+
+        vm.prank(USER);
+        core.approve(address(router), uint256(CCY), type(uint256).max);
+        vm.label(USER, "user");
+    }
+
+    /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
+    /*                      the swap plan                         */
+    /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
+
+    /// @dev The whole point of the entrypoint: a plan that swaps, burns the
+    /// vFiat it owes and takes the rwaFiat it is owed closes cleanly, which
+    /// means both legs netted and every touched-currency invariant held.
+    function test_swap_planBurnsVFiatAndTakesRwa() public {
+        uint256 amountIn = 1_000e18;
+
+        router.stableSwapPlan(rwa, CCY, amountIn, USER, USER);
+
+        assertEq(core.balanceOf(USER, uint256(CCY)), HOLDINGS - amountIn, "the exact input left the wallet");
+        assertGt(rwa.balanceOf(USER), 0, "the counter leg was paid out");
+        assertEq(rwa.balanceOf(USER), uint256(uint128(router.recordedAmount0())), "paid exactly the credit");
+    }
+
+    /// @dev The returned position in the spec's binding: amount0 the external
+    /// rwaFiat leg, positive because it is owed to the caller; amount1 the
+    /// vFiat leg, negative because the caller owes it.
+    function test_swap_returnsTheCallerPosition() public {
+        uint256 amountIn = 1_000e18;
+
+        router.stableSwapPlan(rwa, CCY, amountIn, USER, USER);
+
+        assertGt(router.recordedAmount0(), 0, "rwa leg is owed to the caller");
+        assertEq(router.recordedAmount1(), -int128(uint128(amountIn)), "vFiat leg is the input, owed by the caller");
+    }
+
+    /// @dev The row the ticket is named for. No supply, escrow or bucket term
+    /// moves: both legs are user property, and the protocol takes nothing.
+    function test_swap_leavesTheProtocolRowAllZero() public {
+        uint256 sfBefore = core.sfOf(CCY);
+        uint256 euBefore = core.euOf(CCY);
+        uint256 quBefore = core.quOf(CCY);
+
+        router.stableSwapPlan(rwa, CCY, 1_000e18, USER, USER);
+
+        assertEq(core.sfOf(CCY), sfBefore, "fiat supply untouched");
+        assertEq(core.euOf(CCY), euBefore, "escrow untouched");
+        assertEq(core.quOf(CCY), quBefore, "buckets untouched");
+    }
+
+    /// @dev The modality move (CM 5.7): circulating fiat changes leaf, not
+    /// total. The book's synthetic leg takes exactly what the tokenized leaf
+    /// gives up, which is what I9 pairs at the close.
+    function test_swap_movesFiatBetweenLeavesWithoutMovingTheTotal() public {
+        uint256 amountIn = 1_000e18;
+        uint256 wFBefore = core.wFOf(CCY);
+        uint256 xSynBefore = core.xSynFOf(CCY);
+        uint256 wTknBefore = core.wTknFOf(CCY);
+
+        router.stableSwapPlan(rwa, CCY, amountIn, USER, USER);
+
+        assertEq(core.wFOf(CCY), wFBefore, "the circulating total is still");
+        assertEq(core.xSynFOf(CCY), xSynBefore + amountIn, "the book leaf took the input");
+        assertEq(core.wTknFOf(CCY), wTknBefore - amountIn, "the tokenized leaf gave it up");
+    }
+
+    /// @dev The fee stays in the book as depth rather than accruing to the
+    /// protocol, which is what raises the Guarantor share value.
+    function test_swap_feeStaysInTheBook() public {
+        uint256 amountIn = 1_000e18;
+        core.seedBookFee(CCY, wrapper, 30); // 0.30%
+
+        uint256 quBefore = core.quOf(CCY);
+        router.stableSwapPlan(rwa, CCY, amountIn, USER, USER);
+
+        uint256 paidOut = uint256(uint128(router.recordedAmount0()));
+        assertEq(core.quOf(CCY), quBefore, "no protocol bucket saw the fee");
+        assertGt(BOOK_LEG - paidOut, 0, "the book kept what the caller did not receive");
+    }
+
+    /// @dev The currency has to reach the touched set, or its checks silently
+    /// never run at the close.
+    function test_swap_registersTheCurrencyForTheCheckpoint() public {
+        router.stableSwapPlan(rwa, CCY, 1_000e18, USER, USER);
+
+        assertEq(router.recordedTouched(), 1, "the swapped currency is registered");
+    }
+
+    /// @dev Fires at the primitive, not at settlement (spec 4).
+    function test_swap_emitsAtThePrimitive() public {
+        vm.recordLogs();
+        router.stableSwapPlan(rwa, CCY, 1_000e18, USER, USER);
+
+        assertEq(uint256(uint128(router.recordedAmount0())), _loggedAmountOut(), "logged output is the credit");
+    }
+
+    /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
+    /*                     the guards it owns                     */
+    /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
+
+    /// @dev Session-only: outside a lock there is no delta book to write into.
+    function test_swap_revertsOutsideASession() public {
+        vm.expectRevert(Errors.VFC__CoreLocked.selector);
+        core.swap(CCY, wrapper, true, 1e18);
+    }
+
+    /// @dev An unregistered id has no VFE, so its books cannot exist either.
+    function test_swap_revertsOnAnUnregisteredCurrency() public {
+        vm.expectRevert(Errors.VFC__NotVFiat.selector);
+        core.swapOnly(keccak256("UNREGISTERED.v1"), wrapper, true, 1e18);
+    }
+
+    /// @dev An unlisted wrapper has no reserves, so there is no curve to price
+    /// against; pricing an empty book would hand out the whole of nothing.
+    function test_swap_revertsOnAnUnlistedWrapper() public {
+        bytes32 unlisted = bytes32(uint256(uint160(address(0xDEAD))));
+
+        vm.expectRevert(abi.encodeWithSelector(Errors.SSAMM__BookNotListed.selector, CCY, unlisted));
+        core.swapOnly(CCY, unlisted, true, 1e18);
+    }
+
+    /// @dev `dy` hands the book a wei before the fee, so the smallest input
+    /// prices to nothing while the input leg still settles into the book. That
+    /// is a donation, not a trade, and it is the entry and exit rows'
+    /// zero-output defect on the arm that floors the same way. The boundary's
+    /// own arithmetic is pinned against the curve in `libraries/SSAMM.t.sol`.
+    function test_swap_revertsWhenTheTradePricesToNothing() public {
+        vm.expectRevert(Errors.SSAMM__ZeroOutput.selector);
+        core.swapOnly(CCY, wrapper, true, 1);
+    }
+
+    /// @dev Leaving either leg open must die at the close rather than ship a
+    /// half-settled session: the entrypoint books deltas, it does not move value.
+    function test_swap_unsettledLegRevertsAtTheClose() public {
+        vm.expectRevert(Errors.VFC__CurrencyNotSettled.selector);
+        core.swapOnly(CCY, wrapper, true, 1_000e18);
+    }
+
+    /// @dev Reads the `Swap` log's `amountOut` word.
+    function _loggedAmountOut() private returns (uint256 amountOut) {
+        Vm.Log[] memory logs = vm.getRecordedLogs();
+        for (uint256 i = 0; i < logs.length; i++) {
+            if (logs[i].topics[0] == IViFiCore.Swap.selector) {
+                (,, amountOut) = abi.decode(logs[i].data, (bool, uint256, uint256));
+                return amountOut;
+            }
+        }
+        revert("no Swap log");
+    }
+}

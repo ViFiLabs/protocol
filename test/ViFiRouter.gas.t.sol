@@ -47,6 +47,23 @@ contract ViFiRouterGasTest is RouterFixtures {
         vm.snapshotGasLastCall("ViFiRouter.quoteExactInputSingle expansion");
     }
 
+    function test_execute_swap_gas() public {
+        uint256 amount = 1_000e18;
+        bytes32 wrapper = _key(address(0x1234));
+        _seedSwapBook(wrapper);
+        vm.prank(USER);
+        core.approve(address(router), uint256(CCY_A), amount);
+
+        uint256[] memory actions = _actions3(Actions.SWAP, Actions.SETTLE_ALL, Actions.TAKE_ALL);
+        bytes[] memory params = new bytes[](3);
+        params[0] = abi.encode(CCY_A, wrapper, true, amount);
+        params[1] = abi.encode(CCY_A, amount);
+        params[2] = abi.encode(wrapper, USER, uint256(0));
+        vm.prank(USER);
+        router.execute(abi.encode(actions, params), block.timestamp);
+        vm.snapshotGasLastCall("ViFiRouter.execute swap");
+    }
+
     function test_routerBytecodeSize() public {
         vm.snapshotValue("ViFiRouter bytecode size", address(productionRouter).code.length);
         assertLe(address(productionRouter).code.length, 24_576);
