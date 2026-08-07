@@ -14,7 +14,6 @@ library Addresses {
 
     // Defined once here per the shared-constants rule; the Makefile's
     // RPC_URL_<id> table mirrors these on the invocation side.
-    uint256 internal constant MAINNET_CHAIN_ID = 1;
     uint256 internal constant BASE_CHAIN_ID = 8453;
     uint256 internal constant BASE_SEPOLIA_CHAIN_ID = 84532;
 
@@ -36,7 +35,6 @@ library Addresses {
     // chain, which is why there are two adapters: on mainnet it is the savings
     // module itself, ERC-4626 over USDS, and prices its own shares.
     // https://etherscan.io/token/0xa3931d71877C0E7a3148CB7Eb4463524FEc27fbD
-    address internal constant SUSDS_MAINNET = 0xa3931d71877C0E7a3148CB7Eb4463524FEc27fbD;
 
     // On Base it is a bridged ERC-20: `asset` and `convertToAssets` revert, so
     // the price comes from the SSR oracle below instead.
