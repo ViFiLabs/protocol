@@ -86,6 +86,12 @@ library Errors {
     /// @notice I9: circulating fiat differs from the currently enumerable modality leaves.
     error VFC__I9ModalityChecksum(bytes32 ccy, uint256 wF, uint256 leaves);
 
+    /// @notice A privileged entry called by anyone but governance. Scoped VFC rather than AYC
+    /// because `ViFiCore._onlyGovernance` throws it: the error names the gate, not the surface
+    /// behind the gate. A provisional gate - spec 2.4 puts admission behind Curator plus a
+    /// timelock and a Guardian veto, and the modifier classes that express it are unbuilt.
+    error VFC__NotGovernance();
+
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
     /*                    ViFiRouter ( VFR )                     */
     /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
@@ -221,9 +227,4 @@ library Errors {
     /// @dev Admitting at a zero exposure cap. The cap is what marks an adapter
     /// admitted, so this would append one the set can never see.
     error AYC__ZeroExposureCap();
-
-    /// @dev Adapter admission attempted by anyone but governance. A provisional
-    /// gate: spec 2.4 puts admission behind Curator plus a timelock and a
-    /// Guardian veto, and the modifier classes that express it are unbuilt.
-    error AYC__NotGovernance();
 }

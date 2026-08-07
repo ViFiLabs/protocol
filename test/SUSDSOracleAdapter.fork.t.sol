@@ -111,6 +111,13 @@ contract SUSDSOracleAdapterForkTest is Test {
 
         assertTrue(ok, "the real adapter did not fit its gas budget");
         assertGt(value, 0);
+
+        // The margin, recorded rather than merely passed. sUSDS sits behind an
+        // ERC1967Proxy, so Sky can make this read arbitrarily more expensive
+        // under us; asserting `ok` alone would keep passing right up until it
+        // stopped. `FORGE_SNAPSHOT_CHECK` turns an erosion into a review
+        // artifact (AGENTS 11).
+        vm.snapshotGasLastCall("SUSDSOracleAdapter.valuationInUSDC through AYCRead (Base fork)");
     }
 
     function readThroughBoundary(address a) external view returns (bool, uint256) {

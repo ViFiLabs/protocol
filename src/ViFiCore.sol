@@ -547,7 +547,7 @@ contract ViFiCore is ViFiCoreStorage, IViFiCore, ERC6909Claims, Extsload, Exttlo
     /// costs one jump rather than an inlined body at every site. Provisional
     /// with the modifier; see its NatSpec.
     function _onlyGovernance() internal view {
-        require(msg.sender == i_governance, Errors.AYC__NotGovernance());
+        require(msg.sender == i_governance, Errors.VFC__NotGovernance());
     }
 
     function governance() external view returns (address) {

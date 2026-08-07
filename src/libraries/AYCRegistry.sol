@@ -23,6 +23,13 @@ import {Dollars} from "src/utils/Money.sol";
 /// rather than deferred to a ticket that does not own it.
 library AYCRegistry {
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
+    /*                     Constant Variables                     */
+    /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
+
+    /// @dev The BPS denominator for each adapter's admission haircut.
+    uint256 private constant TOTAL_BPS = 10_000;
+
+    /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
     /*                        Admission                           */
     /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
 
@@ -116,6 +123,4 @@ library AYCRegistry {
             total += capped - (capped * s.ayc[adapter].haircut) / TOTAL_BPS;
         }
     }
-
-    uint256 private constant TOTAL_BPS = 10_000;
 }

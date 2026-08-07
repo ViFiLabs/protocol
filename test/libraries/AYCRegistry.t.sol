@@ -86,7 +86,7 @@ contract AYCRegistryTest is Test {
         address a = address(new HonestAdapter(1e6));
 
         vm.prank(NOT_GOV);
-        vm.expectRevert(Errors.AYC__NotGovernance.selector);
+        vm.expectRevert(Errors.VFC__NotGovernance.selector);
         core.listAdapter(a, _params(10_000e6, 0));
     }
 
