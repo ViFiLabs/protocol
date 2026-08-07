@@ -144,7 +144,12 @@ library SSAMM {
             uint256 yy = y * y;
             require(yy <= type(uint256).max - c, Errors.SSAMM__CounterLegOutOfRange(xNew, d));
 
-            y = (yy + c) / (N_COINS * y + b - d);
+            // `f(y) = y^2 + (b - D)y - c`, so `f'(y) = 2y + b - D` and the
+            // Newton step folds to this. The literal 2 is that derivative and
+            // NOT `n`: it is 2 for a book of any width, which is why Curve
+            // writes it out even at three coins. Every other `N_COINS` in this
+            // file is the coin count the header defines.
+            y = (yy + c) / (2 * y + b - d);
 
             if (y > prev ? y - prev <= 1 : prev - y <= 1) return y;
         }
