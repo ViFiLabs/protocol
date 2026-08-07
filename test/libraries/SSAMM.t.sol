@@ -112,10 +112,13 @@ contract SSAMMTest is Test {
 
         uint256 d = SSAMM.computeD(x, y, A);
 
-        // Both solvers floor, so the round trip carries their combined
-        // truncation rather than landing exactly. The error is bounded
-        // relatively, not absolutely: a wei of D is a wei whatever the depth.
-        assertApproxEqRel(SSAMM.computeY(x, d, A), y, 1e6, "the standing leg is on the curve");
+        // Absolutely, not relatively. Both solvers stop within a wei of their
+        // own root, so the round trip carries a wei and not a fraction - and a
+        // relative bound is the one form that cannot say so. The `1e6` this
+        // replaces read as tight and was not: `maxPercentDelta` is 18-decimal,
+        // so it admitted 1e9 wei at MIN_LEG and 1e15 at MAX_LEG, a thousandth
+        // of a token.
+        assertApproxEqAbs(SSAMM.computeY(x, d, A), y, 1, "the standing leg is on the curve");
     }
 
     /// @dev More of one leg means less of the other: the curve slopes downward
@@ -224,7 +227,11 @@ contract SSAMMTest is Test {
         uint256 charged = SSAMM.outFor(1_000_000e18, 1_000_000e18, A, 30, true, amountIn);
 
         assertLt(charged, free, "the fee reduces the payout");
-        assertApproxEqRel(free - charged, (free * 30) / TOTAL_BPS, 1e12, "by the fee rate");
+        // Exactly the skim, and the skim ceils. The tolerance this replaces was
+        // slack over a floored quotient, which stopped being the right quantity
+        // when the fee took its residue for the book - so it was hiding a wei
+        // of drift rather than absorbing one.
+        assertEq(free - charged, Math.mulDiv(free, 30, TOTAL_BPS, Math.Rounding.Ceil), "by the fee rate");
     }
 
     /// @dev The one rounding site this row is free to choose sends its residue
