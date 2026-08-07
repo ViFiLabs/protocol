@@ -120,13 +120,26 @@ contract AYCRegistryTest is Test {
         assertEq(total, 900e6 + 1_000e6, "the haircuts were not applied per adapter");
     }
 
-    /// @dev The cap is the admission-vector bound: it is what stops a lying
-    /// adapter inflating protocol-wide backing without limit.
-    function test_custodyValuation_capsALyingAdapter() public {
+    /// @dev The cap does NOT clamp the valuation, and the inverted assertion is
+    /// the point. It bounds principal at deployment; an AYC's value grows
+    /// monotonically from there, so a healthy position passes any fixed cap
+    /// with certainty and clamping would confiscate the yield it exists to
+    /// earn. A position reporting above its cap is the normal mature state,
+    /// not evidence of anything, and it is counted in full.
+    function test_custodyValuation_doesNotClampAPositionAboveItsCap() public {
         _list(address(new HonestAdapter(1_000_000e6)), 500e6, 0);
 
         (uint256 total,) = core.aycCustodyValuation();
-        assertEq(total, 500e6, "the overstatement was not capped");
+        assertEq(total, 1_000_000e6, "an accrued position was clamped to its principal bound");
+    }
+
+    /// @dev And the haircut still applies to the whole of it, since the haircut
+    /// discounts the report rather than bounding the size.
+    function test_custodyValuation_haircutsTheWholeAccruedPosition() public {
+        _list(address(new HonestAdapter(1_000_000e6)), 500e6, 1_000); // 10%
+
+        (uint256 total,) = core.aycCustodyValuation();
+        assertEq(total, 900_000e6, "the haircut did not reach the accrued value");
     }
 
     /// @dev The containment made visible at the set level: a broken adapter

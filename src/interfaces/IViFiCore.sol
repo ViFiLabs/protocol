@@ -517,9 +517,14 @@ interface IViFiCore is IExtsload, IExttload {
      *      native 6d, matching that balance; the 18d crossing is the caller's.
      *
      *      Each adapter is read through a gas-capped `staticcall`, so a reverting or gas-heavy one
-     *      contributes nothing rather than reverting the whole sum, and each is capped at its
-     *      exposure cap then discounted by its own haircut before being added - a lying adapter
-     *      cannot add more than its admitted ceiling.
+     *      contributes nothing rather than reverting the whole sum, and each is discounted by its
+     *      own haircut before being added.
+     *
+     *      **The exposure cap does not bound this sum.** It bounds principal at deployment, and an
+     *      AYC's value grows monotonically after that, so a healthy position passes its cap with
+     *      certainty; clamping here would confiscate the yield the position exists to earn. A
+     *      mis-reporting adapter is therefore NOT bounded by the cap on this path - that is a
+     *      separate concern with its own defences, and #81 owns it.
      *
      *      **`unreadable` is a fact, not a policy.** It counts admitted adapters that did not
      *      answer. Whether a non-zero count should fail a solvency assertion, be carried at last

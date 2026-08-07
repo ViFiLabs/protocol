@@ -115,11 +115,16 @@ library AYCRegistry {
                 continue;
             }
 
-            // The cap bounds what a lying adapter can add; the haircut
-            // discounts what an honest one reports. Both are admission-fixed.
-            uint256 cap = s.ayc[adapter].exposureCap;
-            uint256 capped = gross > cap ? cap : gross;
-            total += capped - (capped * s.ayc[adapter].haircut) / TOTAL_BPS;
+            // The haircut discounts what an honest adapter reports. The
+            // exposure cap deliberately does NOT clamp here: it bounds
+            // principal at deployment, and an AYC's value grows monotonically
+            // after that - sUSDS's whole premise. Clamping the live valuation
+            // would confiscate accrued yield the moment a healthy position
+            // matured past its cap, which is certain rather than exceptional.
+            // A mis-reporting adapter is a different concern with its own
+            // defences (staleness posture, trust band, circuit breaker); it is
+            // not this ceiling's job (#81).
+            total += gross - (gross * s.ayc[adapter].haircut) / TOTAL_BPS;
         }
     }
 }
