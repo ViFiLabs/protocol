@@ -4,7 +4,6 @@ pragma solidity 0.8.30;
 import {AYCRead} from "src/libraries/AYCRead.sol";
 import {DataTypes} from "src/utils/DataTypes.sol";
 import {Errors} from "src/utils/Errors.sol";
-import {Dollars} from "src/utils/Money.sol";
 
 /// @notice The admitted-adapter set, and the custody sum taken over it.
 /// @dev PROVISIONAL, and deliberately small for that reason. This is the first
@@ -51,7 +50,7 @@ library AYCRegistry {
 
         // A zero cap is what `isAdmitted` reads, so admitting at zero would
         // append an adapter the set could never see - a silent no-op.
-        require(Dollars.unwrap(params.exposureCap) != 0, Errors.AYC__ZeroExposureCap());
+        require(params.exposureCap != 0, Errors.AYC__ZeroExposureCap());
 
         // The position opens at a zero balance: admission grants the right to
         // hold value, it does not book any. `params.validAt` is deliberately
@@ -70,7 +69,7 @@ library AYCRegistry {
     /// @dev Admission is the non-zero exposure cap, not array membership: the
     /// array is never compacted, so presence in it outlives admission.
     function isAdmitted(DataTypes.CoreStorage storage s, address adapter) internal view returns (bool) {
-        return Dollars.unwrap(s.ayc[adapter].exposureCap) != 0;
+        return s.ayc[adapter].exposureCap != 0;
     }
 
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
@@ -118,7 +117,7 @@ library AYCRegistry {
 
             // The cap bounds what a lying adapter can add; the haircut
             // discounts what an honest one reports. Both are admission-fixed.
-            uint256 cap = Dollars.unwrap(s.ayc[adapter].exposureCap);
+            uint256 cap = s.ayc[adapter].exposureCap;
             uint256 capped = gross > cap ? cap : gross;
             total += capped - (capped * s.ayc[adapter].haircut) / TOTAL_BPS;
         }

@@ -212,8 +212,16 @@ library DataTypes {
     /// interface (#42) and timelock modifier classes (#46). The stored row is
     /// `AYCPosition`, which additionally carries the live balance.
     struct AdmissionParams {
-        /// @notice Exposure cap. // 18d
-        Dollars exposureCap;
+        /// @notice Exposure cap, in USDC's own 6 decimals. // 6d
+        /// @dev **Curator: this is 6d, not the ledger's 18d.** It is compared
+        /// against `IAYCAdapter.valuationInUSDC`, which is 6d because USDC is
+        /// what an AYC position is denominated in, so the cap is quoted in the
+        /// asset it bounds rather than in the internal ledger unit. A cap
+        /// entered at 18d does not bind: `1_000_000e18` against a 5m USDC
+        /// position clamps nothing, because every plausible position is under
+        /// it. The mis-set fails OPEN, which is why it is `uint256` rather than
+        /// `Dollars` - the type would assert a scale this field does not carry.
+        uint256 exposureCap;
         /// @notice Valuation haircut. // BPS
         uint256 haircut;
         /// @notice Publisher-trust band. // 1e18-scaled
@@ -234,8 +242,13 @@ library DataTypes {
     struct AYCPosition {
         /// @notice Booked position balance. // 18d
         Dollars balance;
-        /// @notice Exposure cap. // 18d
-        Dollars exposureCap;
+        /// @notice Exposure cap, in USDC's own 6 decimals; see `AdmissionParams`. // 6d
+        /// @dev Serves twice, deliberately: non-zero is what `isAdmitted` reads,
+        /// and the value is the ceiling `custodyValuation` clamps a reported
+        /// valuation to. Note it sits beside `balance`, which IS 18d - the two
+        /// are different units in adjacent slots because they answer to
+        /// different sides of the boundary.
+        uint256 exposureCap;
         /// @notice Valuation haircut. // BPS
         uint256 haircut;
         /// @notice Publisher-trust band. // 1e18-scaled

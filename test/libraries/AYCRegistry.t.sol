@@ -25,7 +25,7 @@ contract AYCRegistryTest is Test {
 
     function _params(uint256 cap, uint256 haircutBps) internal pure returns (DataTypes.AdmissionParams memory) {
         return DataTypes.AdmissionParams({
-            exposureCap: Dollars.wrap(cap),
+            exposureCap: cap,
             haircut: haircutBps,
             trustBand: 1e18,
             staleness: 1 days,

@@ -224,8 +224,10 @@ interface IViFiCore is IExtsload, IExttload {
      * @dev Emitted by `listAdapter` (spec 9.2; event surface spec 4); the
      *      operation has an all-zero conservation row.
      * @param adapter The admitted adapter.
-     * @param params  Its admission bundle: exposure cap 18d, haircut BPS,
+     * @param params  Its admission bundle: exposure cap **6d**, haircut BPS,
      *                trust band 1e18-scaled, cadence bounds, and timelock stamp.
+     *                The cap is USDC's own unit, not the ledger's 18d, because
+     *                it bounds `valuationInUSDC` - see `DataTypes.AdmissionParams`.
      */
     event AdapterListed(address indexed adapter, DataTypes.AdmissionParams params);
 
@@ -233,8 +235,19 @@ interface IViFiCore is IExtsload, IExttload {
      * @notice Records one scheduled increase of an adapter's exposure cap.
      * @dev Emitted by `stepAdapterCap` (spec 9.2; event surface spec 4); the
      *      step follows the hardcoded ramp and leaves conservation unchanged.
+     * @dev **`stepAdapterCap` is unbuilt and has no ticket.** Two things it
+     *      must carry when it lands, recorded here because this event is the
+     *      only surface that names it today. First, `newCap` is **6d**, USDC's
+     *      own unit, matching `AdmissionParams.exposureCap`; a value entered at
+     *      18d does not bind and the mis-set fails open. Second, stepping a cap
+     *      DOWN is the protocol's only de-admission lever, and a cap below the
+     *      position it bounds leaves value outside the ceiling that is supposed
+     *      to bound it - so the step likely owes a reduction of the excess
+     *      rather than only a number change. Neither is settled here: this PR
+     *      rules what the cap means for admission and for the NAV weight on the
+     *      hot path, not what de-listing does.
      * @param adapter The adapter whose cap changed.
-     * @param newCap  The new exposure cap, 18d.
+     * @param newCap  The new exposure cap, 6d.
      */
     event AdapterCapStepped(address indexed adapter, uint256 newCap);
 
