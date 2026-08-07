@@ -173,6 +173,15 @@ contract VFiatTableHandler is Test {
 
 /// @notice The conservation invariant later primitives inherit: for every
 /// currency, the sum of table balances equals the recorded wTknF total.
+/// @dev This suite opts out of `--isolate`. The flag exists to make the gas
+/// accounting behind the committed snapshots accurate (AGENTS.md section 11),
+/// and this suite records no snapshot - it asserts a supply identity, never a
+/// cost. Paying for it means wrapping all runs x depth handler calls in their
+/// own transaction, which cost 668s of the suite's 685s. The invariant, the
+/// handler surface, and the run/depth budget are unchanged.
+/// forge-config: default.isolate = false
+/// forge-config: pr.isolate = false
+/// forge-config: ci.isolate = false
 contract VFiatTableInvariantTest is Test {
     VFiatTableHarness internal h;
     VFiatTableHandler internal handler;
