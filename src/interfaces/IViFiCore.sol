@@ -330,6 +330,32 @@ interface IViFiCore is IExtsload, IExttload {
      */
     function swap(bytes32 ccy, bytes32 wrapper, bool synToRwa, uint256 amountIn) external returns (BalanceDelta delta);
 
+    /**
+     * @notice Deposits two-leg liquidity into a wrapper book and mints a Guarantor commitment
+     *         (spec 3.4, CM 5.7).
+     * @dev Session-only and permissionless. Only the positive branch is live: a negative
+     *      `sharesDelta` is the matured release and reverts until #44 lands. The commitment is
+     *      priced ERC-4626-style over the book's internally tracked reserves, never `balanceOf`,
+     *      and both legs round UP so an entrant never pays less than its proportional share.
+     *      This books deltas rather than moving value: the caller owes both legs, at 18d, and
+     *      both must clear before the session closes - there is no take, because shares mint as
+     *      non-transferable book entries. The vFiat leg moves between the leaves of the
+     *      circulating supply rather than in or out of it, so `W_F` is unchanged; the rwaFiat leg
+     *      sits outside `S_F` entirely (I8). Crediting `who` is pure attribution and gift-safe,
+     *      since a non-transferable share can only be handed to someone, never taken from them.
+     *      Slippage protection is the caller's: this reverts on neither a poor share price nor a
+     *      large leg, so a plan that does not bound its settle amounts can overpay.
+     * @param ccy The registered currency id whose book is joined.
+     * @param wrapper The listed wrapper's book key.
+     * @param sharesDelta The commitment to mint, positive; negative reverts until #44.
+     * @param who The address credited with the shares.
+     * @return delta The caller's position: `amount0` the rwaFiat leg, `amount1` the vFiat leg,
+     *         both negative because the depositor owes both.
+     */
+    function modifyLiquidity(bytes32 ccy, bytes32 wrapper, int256 sharesDelta, address who)
+        external
+        returns (BalanceDelta delta);
+
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
     /*              Settlement ( delta clearing, spec 2.1 )       */
     /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/

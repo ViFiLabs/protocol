@@ -133,6 +133,15 @@ library DataTypes {
         GuarantorBook guarantor;
         /// @notice Registration-fixed book parameters; immutable after listing.
         BookConfig cfg;
+        /// @notice Shares in cooldown: rent-inactive, still pool-active, so
+        /// they belong in the share price's denominator alongside `sG`.
+        /// @dev A running aggregate because `guarantor.pending` is per-holder
+        /// and not enumerable. Appended HERE rather than inside `GuarantorBook`
+        /// on purpose: that struct inlines into this one, so a field added to
+        /// its end would shift `cfg` off the offset spec 6.5 publishes and the
+        /// layout snapshot pins. Written by the cooldown branch (#44); zero
+        /// until it lands, which leaves the denominator equal to `sG`.
+        uint256 pendingShares;
     }
 
     /// @notice Initial guard values handed to a currency's OracleGate at

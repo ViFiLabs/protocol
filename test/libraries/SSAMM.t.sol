@@ -4,6 +4,7 @@ pragma solidity 0.8.30;
 import {Test, stdError} from "@forge-std/Test.sol";
 import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
 import {SSAMM} from "src/libraries/SSAMM.sol";
+import {SSAMMHarness} from "test/utils/SSAMMHarness.sol";
 import {Errors} from "src/utils/Errors.sol";
 
 /// @notice The StableSwap solvers: the invariant, the counter-leg root, and the
@@ -293,6 +294,107 @@ contract SSAMMTest is Test {
 
         assertEq(SSAMM.outFor(leg, leg, 1000, 10_000, true, 1_000e18), 0, "the fee took all of it");
         assertGt(SSAMM.outFor(leg, leg, 1000, 100, true, 1_000e18), 0, "at the 100 BPS ceiling it pays");
+    }
+
+    /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
+    /*                    the join's price                        */
+    /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
+
+    bytes32 internal constant CCY = bytes32((uint256(1) << 160) | uint256(0xc0ffee));
+    bytes32 internal constant WRAPPER = bytes32(uint256(uint160(address(0x1234))));
+
+    function _book(uint256 xSyn, uint256 yRwa, uint256 sG) internal returns (SSAMMHarness h) {
+        h = new SSAMMHarness();
+        h.seedBook(CCY, WRAPPER, xSyn, yRwa, sG, 1000);
+    }
+
+    /// @dev A proportional deposit: half the standing shares buys half of each
+    /// reserve, exactly, when the split divides.
+    function test_join_proportionalDepositIsExact() public {
+        SSAMMHarness h = _book(1_000_000e18, 1_000_000e18, 1_000e18);
+
+        (uint256 syn, uint256 rwa) = h.join(CCY, WRAPPER, 500e18);
+
+        assertEq(syn, 500_000e18, "the synthetic leg is half the reserve");
+        assertEq(rwa, 500_000e18, "and so is the rwa leg");
+    }
+
+    /// @dev An imbalanced book still charges each leg its own proportion, so a
+    /// joiner cannot enter cheaply on the thin side.
+    function test_join_chargesEachLegItsOwnProportion() public {
+        SSAMMHarness h = _book(1_200_000e18, 800_000e18, 1_000e18);
+
+        (uint256 syn, uint256 rwa) = h.join(CCY, WRAPPER, 100e18);
+
+        assertEq(syn, 120_000e18, "a tenth of the deep leg");
+        assertEq(rwa, 80_000e18, "a tenth of the thin one");
+    }
+
+    /// @dev Rounding is the protocol's, not the entrant's: an indivisible split
+    /// costs the extra wei rather than handing it over. The standing Guarantors
+    /// keep the residue, which is the direction every other row rounds.
+    function test_join_roundsUpAgainstTheEntrant() public {
+        // 1 share out of 3 against a reserve of 10: exact is 3.33.
+        SSAMMHarness h = _book(10, 10, 3);
+
+        (uint256 syn, uint256 rwa) = h.join(CCY, WRAPPER, 1);
+
+        assertEq(syn, 4, "ceiled, not floored");
+        assertEq(rwa, 4, "on both legs");
+    }
+
+    /// @dev Cooling shares are rent-inactive but still pool-active, so their
+    /// reserves back the price a joiner is quoted. Leaving them out of the
+    /// denominator would overcharge every entrant for the length of a cooldown.
+    function test_join_pricesAgainstCoolingSharesToo() public {
+        SSAMMHarness h = _book(1_000e18, 1_000e18, 500e18);
+        h.seedCooling(CCY, WRAPPER, 500e18);
+
+        (uint256 syn,) = h.join(CCY, WRAPPER, 100e18);
+
+        assertEq(syn, 100e18, "the cooling half was left out of the price");
+    }
+
+    /// @dev The entrant never pays less than the proportional share, at any
+    /// size or skew. This is the property the ceiling exists for.
+    function test_fuzz_join_neverUnderchargesTheEntrant(uint256 xSyn, uint256 yRwa, uint256 total, uint256 shares)
+        public
+    {
+        xSyn = bound(xSyn, 1e18, 1e30);
+        yRwa = bound(yRwa, 1e18, 1e30);
+        total = bound(total, 1e18, 1e30);
+        shares = bound(shares, 1, total);
+        SSAMMHarness h = _book(xSyn, yRwa, total);
+
+        (uint256 syn, uint256 rwa) = h.join(CCY, WRAPPER, shares);
+
+        assertGe(syn * total, xSyn * shares, "the synthetic leg undercharged");
+        assertGe(rwa * total, yRwa * shares, "the rwa leg undercharged");
+    }
+
+    /// @dev And never overcharges by more than the wei the ceiling adds, so
+    /// "favors the protocol" cannot drift into a hidden fee.
+    function test_fuzz_join_overchargesByAtMostOneWei(uint256 xSyn, uint256 yRwa, uint256 total, uint256 shares)
+        public
+    {
+        xSyn = bound(xSyn, 1e18, 1e30);
+        yRwa = bound(yRwa, 1e18, 1e30);
+        total = bound(total, 1e18, 1e30);
+        shares = bound(shares, 1, total);
+        SSAMMHarness h = _book(xSyn, yRwa, total);
+
+        (uint256 syn, uint256 rwa) = h.join(CCY, WRAPPER, shares);
+
+        assertLe(syn - (xSyn * shares) / total, 1, "the synthetic leg drifted");
+        assertLe(rwa - (yRwa * shares) / total, 1, "the rwa leg drifted");
+    }
+
+    /// @dev Genesis is the inverse: it has no standing price to take, so it
+    /// takes the legs and derives the shares as the book's invariant.
+    function test_seed_opensAtTheBooksInvariant() public {
+        SSAMMHarness h = _book(0, 0, 0);
+
+        assertEq(h.seedPrice(CCY, WRAPPER, 1_000e18, 1_000e18), 2_000e18, "a balanced opening is the sum");
     }
 
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/

@@ -99,6 +99,15 @@ abstract contract RouterFixtures is Test {
         core.seedBook(CCY_A, wrapper, SEED_BOOK_LEG, SEED_BOOK_LEG, SEED_A_SS, 0);
     }
 
+    /// @dev A book opened the way genesis opens one, so a join has a price to
+    /// take. Separate from `_seedSwapBook` because that one writes reserves
+    /// directly and leaves the book with no standing commitment.
+    function _seedJoinBook(bytes32 wrapper, address issuer) internal {
+        core.seedHolder(CCY_A, USER, SEED_HOLDINGS);
+        core.seedBookConfig(CCY_A, wrapper, SEED_A_SS, 0);
+        core.seedGenesis(CCY_A, wrapper, SEED_BOOK_LEG, SEED_BOOK_LEG, issuer);
+    }
+
     function _fundAndApproveUsdc(RouterHarness target, uint256 amount) internal {
         usdc.mint(USER, amount);
         vm.prank(USER);
