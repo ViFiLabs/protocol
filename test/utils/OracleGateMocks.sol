@@ -5,18 +5,30 @@ import {IOracleGate} from "src/interfaces/IOracleGate.sol";
 import {LockHarness} from "test/utils/LockHarness.sol";
 
 /// @notice Adversarial gate that re-enters Core while its poke call is active.
+/// @dev The direct door holds the lock open across the gate call, so the gate
+/// reaches the session-interior verbs. Three postures probe what that is worth:
+/// NESTED_POKE hits the door itself, SESSION_INTERIOR leaves a delta open, and
+/// SETTLED_SESSION runs the one thing the first two cannot - a nested session
+/// that clears, which the close-assert therefore has to accept.
 contract ReentrantOracleGate is IOracleGate {
     enum Attack {
         NONE,
         NESTED_POKE,
-        SESSION_INTERIOR
+        SESSION_INTERIOR,
+        SETTLED_SESSION
     }
+
+    /// @dev The claim the settled posture prints and then retires.
+    uint256 public constant ROUND_TRIP = 5e18;
 
     LockHarness internal immutable i_core;
     bytes32 internal immutable i_ccy;
     Attack public attack;
     uint256 public nextRate;
     bytes4 public observedRevertSelector;
+    /// @dev Set once both legs of the settled posture return, so a swallowed
+    /// nested revert cannot pass for a cleared session.
+    bool public nestedSettled;
 
     constructor(LockHarness core, bytes32 ccy) {
         i_core = core;
@@ -32,6 +44,16 @@ contract ReentrantOracleGate is IOracleGate {
     }
 
     function poke() external returns (bool accepted, uint256 newRate, RejectReason reason) {
+        if (attack == Attack.SETTLED_SESSION) {
+            // Mint against this gate, then retire the same claim: the delta
+            // opens and closes, so the session is settled when poke returns.
+            // A revert on either leg takes the whole poke down with it.
+            i_core.mint(i_ccy, address(this), ROUND_TRIP);
+            i_core.burn(i_ccy, address(this), ROUND_TRIP);
+            nestedSettled = true;
+            return (true, nextRate, RejectReason.NONE);
+        }
+
         bytes memory callData;
         if (attack == Attack.NESTED_POKE) {
             callData = abi.encodeCall(i_core.poke, (i_ccy));

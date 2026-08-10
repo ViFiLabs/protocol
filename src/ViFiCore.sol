@@ -140,6 +140,12 @@ contract ViFiCore is ViFiCoreStorage, IViFiCore, ERC6909Claims, Extsload, Exttlo
     /// @dev Keeper entry through the direct door. Its P3 row is all-zero, so
     /// it does not touch the currency: the standing identities do not read the
     /// two repricing fields. Gate read failures hold last rather than reverting.
+    /// @dev The one place the effect follows the interaction, because the value
+    /// written is what the interaction returns. Two things make the inversion
+    /// safe. `selfLock` is the guard FRE-PI asks for: `_unlock` reverts on a
+    /// lock already open, so the gate cannot reenter this door. And the write
+    /// cannot disturb the close that follows it, because `check` and
+    /// `checkGlobal` never read either repricing field.
     function poke(bytes32 ccy) external selfLock {
         _requireVFiat(ccy);
 

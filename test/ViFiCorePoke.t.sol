@@ -183,6 +183,32 @@ contract ViFiCorePokeTest is Test {
         assertFalse(core.isUnlocked(), "revert restores lock");
     }
 
+    /// @dev The posture the two above cannot reach: a gate that settles what it
+    /// opens. The checkpoint accepts it, because a cleared session is exactly
+    /// what the checkpoint is for. The point is what acceptance is worth - the
+    /// raw VFE comes back changed in the two repricing fields and nowhere else,
+    /// and the gate holds nothing it did not hold before. Reentry through this
+    /// door buys a hostile gate no state it could not reach by opening its own
+    /// session and then calling this permissionless door, in either order.
+    function test_poke_reentrantGateSettledSessionPersistsNothing() public {
+        ReentrantOracleGate bad = new ReentrantOracleGate(core, CCY);
+        bad.setAttack(ReentrantOracleGate.Attack.SETTLED_SESSION);
+        bad.setNextRate(19e18);
+        core.seedOracleGate(CCY, address(bad));
+        vm.warp(block.timestamp + 1);
+        CoreStateDiff.Snapshot memory before_ = CoreStateDiff.snapshot(vm, address(core), CCY);
+
+        core.poke(CCY);
+
+        assertTrue(bad.nestedSettled(), "nested session ran and cleared");
+        CoreStateDiff.Snapshot memory after_ = CoreStateDiff.snapshot(vm, address(core), CCY);
+        assertTrue(CoreStateDiff.onlyOracleFieldsChanged(before_, after_), "settled reentry moves nothing else");
+        assertEq(core.balanceOf(address(bad), uint256(CCY)), 0, "gate keeps no claim");
+        (uint256 rate,,) = _state();
+        assertEq(rate, 19e18, "acceptance stands");
+        assertFalse(core.isUnlocked(), "direct door closed");
+    }
+
     function test_poke_revertsForUnregisteredCurrency() public {
         vm.expectRevert(Errors.VFC__NotVFiat.selector);
         core.poke("UNKNOWN");

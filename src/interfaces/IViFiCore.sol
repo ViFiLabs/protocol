@@ -271,6 +271,30 @@ interface IViFiCore is IExtsload, IExttload {
     function unlock(bytes calldata data) external returns (bytes memory result);
 
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
+    /*                Direct door ( keeper entry )                */
+    /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
+
+    /**
+     * @notice Polls a currency's OracleGate and stores a newly accepted rate.
+     * @dev Permissionless keeper primitive (spec 3.7.1). A gate rejection,
+     *      revert, or off-ABI reply holds the last rate: it writes no Core
+     *      storage and emits no event. The rate is gate- and source-controlled
+     *      and must not be used as a settlement quote before acceptance. A
+     *      fresh accepted print updates O_R in 1e18 scale and its Unix
+     *      acceptance timestamp, which clears staleness degradation.
+     * @dev The direct door holds the lock open across the gate call, so the
+     *      configured gate can reach the session-interior verbs while it
+     *      answers. That grants it nothing: this door is permissionless and so
+     *      is `unlock`, so a hostile gate reaches the same state in one
+     *      transaction without reentering, and whatever it does still faces
+     *      the one checkpoint at close. The door that matters is shut the
+     *      other way: the lock is taken on entry, so `poke` cannot run inside
+     *      an open session and reprice it mid-flight.
+     * @param ccy The registered versioned currency id whose gate is polled.
+     */
+    function poke(bytes32 ccy) external;
+
+    /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
     /*                 Primitives ( spec 3.1 - 3.5 )             */
     /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
 
@@ -454,18 +478,6 @@ interface IViFiCore is IExtsload, IExttload {
      * @return The booked NAV in 18d USD; no 6d boundary conversion or rounding is applied.
      */
     function nav() external view returns (Dollars);
-
-    /**
-     * @notice Polls a currency's OracleGate and stores a newly accepted rate.
-     * @dev Permissionless keeper primitive (spec 3.7.1). A gate rejection,
-     *      revert, or off-ABI reply holds the last rate: it writes no Core
-     *      storage and emits no event. The rate is gate- and source-controlled
-     *      and must not be used as a settlement quote before acceptance. A
-     *      fresh accepted print updates O_R in 1e18 scale and its Unix
-     *      acceptance timestamp, which clears staleness degradation.
-     * @param ccy The registered versioned currency id whose gate is polled.
-     */
-    function poke(bytes32 ccy) external;
 
     /**
      * @notice The address permitted to administer the protocol.
