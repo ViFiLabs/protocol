@@ -18,7 +18,7 @@ pragma solidity 0.8.30;
 /// | roles        | 5-8    |
 ///
 /// Within `vfes[currencyId]`, `config` begins at offset 17 and
-/// `RegistrationConfig.fiatProxy` at offset 5, so `fiatProxy` is VFE offset 22.
+/// `RegistrationConfig.fiatProxy` at offset 6, so `fiatProxy` is VFE offset 23.
 /// These offsets are a public compatibility surface: reordering an indexed
 /// storage struct is a breaking change even though ViFiCore is not upgradeable.
 library CoreSlots {
@@ -38,7 +38,7 @@ library CoreSlots {
     uint256 internal constant ROLES_OFFSET = 5;
 
     uint256 internal constant VFE_CONFIG_OFFSET = 17;
-    uint256 internal constant REGISTRATION_FIAT_PROXY_OFFSET = 5;
+    uint256 internal constant REGISTRATION_FIAT_PROXY_OFFSET = 6;
     uint256 internal constant VFE_FIAT_PROXY_OFFSET = VFE_CONFIG_OFFSET + REGISTRATION_FIAT_PROXY_OFFSET;
 
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/

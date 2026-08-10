@@ -179,6 +179,9 @@ library VARQ {
     ///      most `min(dU, S_R)`, so the products stay bounded for any `dU`.
     function _issuance(DataTypes.VFE storage vfe, uint256 dU) private view returns (uint256) {
         if (vfe.sR == 0) return dU; // no rate to measure against: lambda = 1
+        // Past tau_stale with no accepted print the currency prices unsubsidized
+        // (OracleGate spec section 4). The rate is kept; only lambda is clamped.
+        if (block.timestamp > uint256(vfe.oRTimestamp) + uint256(vfe.config.gateConfig.tauStale)) return dU;
 
         // lambda = FR = P_R / O_R, with P_R = S_F / S_R. Both floors shave
         // lambda down, which under-mints R on every branch below.

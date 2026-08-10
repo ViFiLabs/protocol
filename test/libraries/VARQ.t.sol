@@ -3,6 +3,8 @@ pragma solidity 0.8.30;
 
 import {Test} from "@forge-std/Test.sol";
 import {VARQ} from "src/libraries/VARQ.sol";
+import {MockOracleGate} from "src/mocks/MockOracleGate.sol";
+import {ExpansionHarness} from "test/utils/ExpansionHarness.sol";
 
 /// @notice Suite for the VARQ pure maths: floor sqrt and the exit-quadratic
 /// root (CM Def. 7) with protocol-favoring down-rounding. Three layers per the
@@ -13,6 +15,7 @@ import {VARQ} from "src/libraries/VARQ.sol";
 contract VARQTest is Test {
     uint256 internal constant WAD = 1e18;
     uint256 internal constant SQRT_MAX = 340282366920938463463374607431768211455; // 2^128 - 1
+    bytes32 internal constant CCY = keccak256("VARQ.stale.v1");
 
     /// @dev Chain-derived tolerance: one numerator unit is worth 1e18/(2*pR)
     /// root-wei, the m-floor costs at most one more, plus one per floor.
@@ -43,6 +46,78 @@ contract VARQTest is Test {
         } else {
             assertEq(s, SQRT_MAX, "top of the sqrt range");
         }
+    }
+
+    /*´:°•.°+.*•´.*:˚.°*.˚•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:*/
+    /*                    staleness degradation                  */
+    /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
+
+    /// @dev P_R = 18 and O_R = 20, so fresh issuance is 0.9 dU while a
+    /// stale rate must bypass that funding curve and mint precisely at par.
+    function test_issuance_staleRateMintsAtPar() public {
+        ExpansionHarness h = new ExpansionHarness();
+        vm.warp(1_000);
+        h.seedExpansionState(CCY, 100e18, 1800e18, 100e18, 900e18, 20e18, 100e18, 0, 0);
+        h.seedOracleTiming(CCY, 900, 99); // 1_000 > 900 + 99: stale
+
+        h.expand(CCY, 10e18);
+
+        assertEq(h.srOf(CCY), 110e18, "stale lambda = 1");
+    }
+
+    function test_issuance_stalenessThresholdIsStrictAndRecoveryIsImmediate() public {
+        ExpansionHarness h = new ExpansionHarness();
+        vm.warp(1_000);
+        h.seedExpansionState(CCY, 100e18, 1800e18, 100e18, 900e18, 20e18, 100e18, 0, 0);
+        h.seedOracleTiming(CCY, 900, 100); // equality is fresh
+
+        h.expand(CCY, 10e18);
+        assertEq(h.srOf(CCY), 109e18, "equal threshold remains fresh");
+
+        // A real fresh acceptance clears degradation without a stored flag.
+        h.seedExpansionState(CCY, 100e18, 1800e18, 100e18, 900e18, 20e18, 100e18, 0, 0);
+        h.seedOracleTiming(CCY, 900, 99); // stale before the direct-door print
+        MockOracleGate gate = new MockOracleGate();
+        gate.setNextRate(20e18);
+        h.seedPokeRegistration(CCY, address(1), address(gate));
+        h.poke(CCY);
+        h.expand(CCY, 10e18);
+        assertEq(h.srOf(CCY), 109e18, "fresh acceptance recovers in this block");
+    }
+
+    function test_issuance_zeroStaleThresholdExpiresAfterAcceptanceSecond() public {
+        ExpansionHarness h = new ExpansionHarness();
+        vm.warp(1_000);
+        h.seedExpansionState(CCY, 100e18, 1800e18, 100e18, 900e18, 20e18, 100e18, 0, 0);
+        h.seedOracleTiming(CCY, 1_000, 0);
+        h.expand(CCY, 10e18);
+        assertEq(h.srOf(CCY), 109e18, "acceptance second itself is fresh");
+
+        h.seedExpansionState(CCY, 100e18, 1800e18, 100e18, 900e18, 20e18, 100e18, 0, 0);
+        vm.warp(1_001);
+        h.seedOracleTiming(CCY, 1_000, 0);
+        h.expand(CCY, 10e18);
+        assertEq(h.srOf(CCY), 110e18, "later second is stale");
+    }
+
+    /// @dev The clamp has no history: final acceptance time and tauStale alone
+    /// decide whether the deliberately non-equilibrium 0.9 lambda applies.
+    function test_fuzz_issuance_degradationDependsOnlyOnFinalTiming(uint64 age, uint64 tauStale, uint256 dU) public {
+        age = uint64(bound(age, 0, 1_000_000));
+        tauStale = uint64(bound(tauStale, 0, 1_000_000));
+        dU = bound(dU, 1, 100e18); // <= S_R, so fresh issuance is one 0.9 leg
+
+        ExpansionHarness h = new ExpansionHarness();
+        uint64 nowTs = 1_000_000;
+        vm.warp(nowTs);
+        h.seedExpansionState(CCY, 100e18, 1800e18, 100e18, 900e18, 20e18, 100e18, 0, 0);
+        h.seedOracleTiming(CCY, nowTs - age, tauStale);
+
+        h.expand(CCY, dU);
+
+        uint256 minted = h.srOf(CCY) - 100e18;
+        uint256 expected = age > tauStale ? dU : (dU * 9) / 10;
+        assertEq(minted, expected, "strict final-timing degradation");
     }
 
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
