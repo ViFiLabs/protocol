@@ -91,8 +91,32 @@ library DataTypes {
     /// @notice Per-book parameters, fixed at listing (the Blue pattern, spec 2.3).
     struct BookConfig {
         /// @notice StableSwap amplification A_ss (default 1000).
+        /// @dev The whitepaper's `A`, which is what the MSML reference model
+        /// takes; the curve binds `Ann = A_ss * n^n`. NOT Curve's on-chain
+        /// `amp`, which is `A * n^(n-1)` and 2x this at n = 2, nor a value read
+        /// off a pool that scales `amp` by `A_PRECISION`. See `SSAMM.sol`.
+        /// @dev Bounded at registration by genesis (#36), not here, for the
+        /// reason `f_ss` below carries: a free input belongs guarded where it
+        /// is supplied, and nothing in `src/` writes this field today. The
+        /// bound is load-bearing, not stylistic. At zero `Ann` is zero and the
+        /// book is bricked from listing rather than merely mispriced - every
+        /// swap and every quote against it fails permanently, and the two
+        /// solvers do not even fail alike: `computeD` panics `0x11` on
+        /// `(Ann - 1) * D`, while `computeY` leaves through
+        /// `SSAMM__CounterLegOutOfRange`, which names the symptom and not this
+        /// cause. So the floor is 1, and 1 is a working value rather than a
+        /// merely admissible one (`A_ss = 1` prices a balanced book exactly).
+        /// The band above it is CM's `A_ss` range, deferred to the G-48
+        /// addendum alongside `f_ss_max`.
         uint256 aSS;
-        /// @notice Pool fee f_ss; may be zero; accrues to the book.
+        /// @notice Pool fee f_ss; may be zero; accrues to the book. // BPS
+        /// @dev Bounded at registration by genesis (#36), not here: a free
+        /// input belongs guarded where it is supplied. The bound is
+        /// load-bearing, not stylistic. At 10000 the fee consumes the whole
+        /// payout and every trade returns zero; above it the skim underflows.
+        /// The ceiling itself is CM's `f_ss_max`, deferred to the G-48
+        /// addendum; 100 BPS is this PR's provisional figure, 20x the MSML
+        /// reference default of 5 BPS, and is not a ratified value.
         uint256 fSS;
         /// @notice Guarantor cooldown tau (default 7d, min 1d).
         uint64 tau;
@@ -109,6 +133,15 @@ library DataTypes {
         GuarantorBook guarantor;
         /// @notice Registration-fixed book parameters; immutable after listing.
         BookConfig cfg;
+        /// @notice Shares in cooldown: rent-inactive, still pool-active, so
+        /// they belong in the share price's denominator alongside `sG`.
+        /// @dev A running aggregate because `guarantor.pending` is per-holder
+        /// and not enumerable. Appended HERE rather than inside `GuarantorBook`
+        /// on purpose: that struct inlines into this one, so a field added to
+        /// its end would shift `cfg` off the offset spec 6.5 publishes and the
+        /// layout snapshot pins. Written by the cooldown branch (#44); zero
+        /// until it lands, which leaves the denominator equal to `sG`.
+        uint256 pendingShares;
     }
 
     /// @notice Initial guard values handed to a currency's OracleGate at
@@ -259,6 +292,12 @@ library DataTypes {
         uint256 lockedRate;
         /// @notice Exit-depth floor breach timestamp; 0 = none.
         uint64 thetaBreachedAt;
+        /// @notice Book-entry leaf of the circulating supply: the sum of every
+        /// wrapper book's synthetic leg, `sum_w X^syn_F(w)` (CM 5.7). Held as a
+        /// running total because `books` is not enumerable, and paired with
+        /// `wTknF` by I9: `wF == wTknF + xSynF`. Appended, so no offset the
+        /// published 6.5 layout names moves. // 18d
+        Fiat xSynF;
     }
 
     /// @notice ViFiCore's persistent state, rooted at the published ERC-7201

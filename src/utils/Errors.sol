@@ -142,6 +142,56 @@ library Errors {
     // @notice Temporary error for unimplemented SSAMM functions.
     error SSAMM__NotImplemented();
 
+    /// @notice The StableSwap Newton iteration did not converge within its bound (spec 3.3, CM 5.7).
+    /// Live in `computeD`, where a far-from-balance book can enter a two-cycle and the suite pins a
+    /// witness for it.
+    ///
+    /// @notice UNREACHABLE IN `computeY`, AND IT STAYS. A ~201k sweep and a 270-point grid both
+    /// found zero exhaustions there - the iterate overflows first, and the bounds now name that
+    /// case instead. It is not dead weight, because it is the loop's terminator rather than a
+    /// guard: Solidity returns zero from a function that falls off its end, and `outFor` computes
+    /// `dy = outReserve - yNew - 1`, so a silent zero pays out the entire output leg less one wei.
+    /// The compiler accepts the fallthrough without a warning. Deleting this converts an
+    /// unreachable revert into a book drain, which is why AGENTS 11's delete-the-guard rule does
+    /// not reach it - that rule is for guards a call could plausibly violate while succeeding, and
+    /// this one only ever fires instead of succeeding wrongly.
+    error SSAMM__DidNotConverge();
+
+    /// @notice The named wrapper has no book on this currency: an unlisted wrapper has no reserves
+    /// to trade against, and swapping it would price against an empty curve.
+    error SSAMM__BookNotListed(bytes32 ccy, bytes32 wrapper);
+
+    /// @notice The counter-leg solver was handed an empty input leg. `c` divides by it, and the
+    /// curve's counter leg diverges as the input leg empties, so there is no finite root to
+    /// return - a named refusal rather than the division's panic (spec 3.3, CM 5.7).
+    error SSAMM__EmptyInputLeg();
+
+    /// @notice The counter leg that would restore `D` is too large to square inside a word. The
+    /// curve sends it to infinity as the input leg empties; this is where the fixed width stops
+    /// following, not where a book stops being valid, so it is named rather than a panic.
+    error SSAMM__CounterLegOutOfRange(uint256 xNew, uint256 d);
+
+    /// @dev A trade that would take the caller's leg and return nothing. The
+    /// wei that favors the book floors the smallest input to a zero payout,
+    /// and the input still settles into the book, so refuse it.
+    error SSAMM__ZeroOutput();
+
+    /// @dev A join priced against a book that holds no shares. The share price
+    /// is `reserves / S_G`, undefined at zero, and the first depositor would
+    /// set it unilaterally - the donation-inflation surface. Genesis seeds the
+    /// designated book so `S_G > 0` from birth (spec 7.1.1), which is what
+    /// closes it; this is the assertion that the seeding actually happened.
+    error SSAMM__BookNotSeeded(bytes32 ccy, bytes32 wrapper);
+
+    /// @dev A join for zero shares, or one whose proportional legs both floor
+    /// to nothing: it would mint a commitment the book was not paid for.
+    error SSAMM__ZeroShares();
+
+    /// @dev Genesis seeding a book that already holds reserves or shares. The
+    /// opening price is set once, at birth, by the Issuer's commitment; a
+    /// second seeding would reset it out from under the standing Guarantors.
+    error SSAMM__BookAlreadySeeded(bytes32 ccy, bytes32 wrapper);
+
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
     /*                           Money                            */
     /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/

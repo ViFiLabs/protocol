@@ -103,14 +103,24 @@ contract ViFiRouter is IViFiRouter, BaseActionsRouter, DeltaResolver {
         return i_core.contraction(ccy, amountIn);
     }
 
-    // #41 supplies the stable-swap primitive.
-    function _swap(bytes32, bytes32, bool, uint256) internal virtual returns (BalanceDelta) {
-        revert Errors.VFR__NotImplemented();
+    /// @dev The core owns the curve and the delta pair; the router only hands
+    /// it the plan's input and lets the settlement actions clear what it books.
+    /// Still virtual, so a harness can observe the call.
+    function _swap(bytes32 ccy, bytes32 wrapper, bool synToRwa, uint256 amountIn)
+        internal
+        virtual
+        returns (BalanceDelta)
+    {
+        return i_core.swap(ccy, wrapper, synToRwa, amountIn);
     }
 
-    // #43/#44 supply the signed liquidity primitive.
-    function _modifyLiquidity(bytes32, bytes32, int256, address) internal virtual returns (BalanceDelta) {
-        revert Errors.VFR__NotImplemented();
+    /// @dev #44 supplies the negative branch; the core rejects it until then.
+    function _modifyLiquidity(bytes32 ccy, bytes32 wrapper, int256 sharesDelta, address who)
+        internal
+        virtual
+        returns (BalanceDelta)
+    {
+        return i_core.modifyLiquidity(ccy, wrapper, sharesDelta, who);
     }
 
     // #54 supplies the terminated-currency claim primitive.

@@ -38,6 +38,14 @@ abstract contract RouterFixtures is Test {
     uint256 internal constant SEED_OR = 18e18;
     uint256 internal constant SEED_CU = 5e18;
 
+    /// @dev A balanced wrapper book at Curve's default amplification, deep
+    /// enough that a test-sized trade prices within a hair of par.
+    uint256 internal constant SEED_BOOK_LEG = 1_000_000e18;
+    uint256 internal constant SEED_A_SS = 1000;
+
+    /// @dev Tokenized fiat seeded before any book takes its share.
+    uint256 internal constant SEED_HOLDINGS = 2_000_000e18;
+
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
     /*                      State variables                       */
     /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
@@ -80,6 +88,24 @@ abstract contract RouterFixtures is Test {
         pairRouter = new RouterHarness(pairCore, token);
         pairCore.seedCurrency(CCY_A, PROXY_A);
         pairCore.seedVfe(CCY_A, SEED_SR, SEED_YF, SEED_YF, SEED_OR, SEED_CU, 0, 0);
+    }
+
+    /// @dev The rung a swap needs: a backed VFE, tokenized fiat in the user's
+    /// hands, and a listed book that took its synthetic leg out of that fiat.
+    /// Kept off the shared `setUp` because the exit arm is still a placeholder
+    /// that rewrites supplies wholesale, and would trample it.
+    function _seedSwapBook(bytes32 wrapper) internal {
+        core.seedHolder(CCY_A, USER, SEED_HOLDINGS);
+        core.seedBook(CCY_A, wrapper, SEED_BOOK_LEG, SEED_BOOK_LEG, SEED_A_SS, 0);
+    }
+
+    /// @dev A book opened the way genesis opens one, so a join has a price to
+    /// take. Separate from `_seedSwapBook` because that one writes reserves
+    /// directly and leaves the book with no standing commitment.
+    function _seedJoinBook(bytes32 wrapper, address issuer) internal {
+        core.seedHolder(CCY_A, USER, SEED_HOLDINGS);
+        core.seedBookConfig(CCY_A, wrapper, SEED_A_SS, 0);
+        core.seedGenesis(CCY_A, wrapper, SEED_BOOK_LEG, SEED_BOOK_LEG, issuer);
     }
 
     function _fundAndApproveUsdc(RouterHarness target, uint256 amount) internal {

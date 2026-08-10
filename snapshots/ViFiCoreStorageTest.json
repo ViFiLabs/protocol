@@ -39,6 +39,7 @@
   "VFE.zR offset": "8",
   "WrapperBook.cfg offset": "7",
   "WrapperBook.guarantor offset": "2",
+  "WrapperBook.pendingShares offset": "10",
   "WrapperBook.xSynF offset": "0",
   "WrapperBook.yRwaF offset": "1"
 }

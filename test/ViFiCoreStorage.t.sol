@@ -125,6 +125,9 @@ contract ViFiCoreStorageTest is Test {
         assertEq(_load(w + 7), B + 7, "cfg.aSS");
         assertEq(_load(w + 8), B + 8, "cfg.fSS");
         assertEq(_load(w + 9), 0xDD, "cfg.tau");
+        // Appended after `cfg` rather than inside `guarantor`: that struct
+        // inlines here, so growing it would have walked `cfg` off offset 7.
+        assertEq(_load(w + 10), B + 9, "pendingShares");
     }
 
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
@@ -187,6 +190,7 @@ contract ViFiCoreStorageTest is Test {
         vm.snapshotValue("WrapperBook.yRwaF offset", 1);
         vm.snapshotValue("WrapperBook.guarantor offset", 2);
         vm.snapshotValue("WrapperBook.cfg offset", 7);
+        vm.snapshotValue("WrapperBook.pendingShares offset", 10);
         vm.snapshotValue("AYCPosition.balance offset", 0);
         vm.snapshotValue("AYCPosition.exposureCap offset", 1);
         vm.snapshotValue("AYCPosition.haircut offset", 2);
