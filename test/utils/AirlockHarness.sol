@@ -3,6 +3,7 @@ pragma solidity 0.8.30;
 
 import {ViFiCore} from "src/ViFiCore.sol";
 import {Airlock} from "src/libraries/Airlock.sol";
+import {Valuations} from "src/libraries/Valuations.sol";
 import {DataTypes} from "src/utils/DataTypes.sol";
 import {Dollars, Fiat} from "src/utils/Money.sol";
 
@@ -92,6 +93,13 @@ contract AirlockHarness is ViFiCore {
 
     function bookedOf(address adapter) external view returns (uint256) {
         return Dollars.unwrap(_coreStorage().ayc[adapter].balance);
+    }
+
+    /// @dev The close-assert's I1-I5, callable on a resting state: a fuzz can
+    /// prove a seed legal before acting on it, and prove the rest state legal
+    /// after a mark that succeeded.
+    function checkVfe(bytes32 ccy) external view {
+        Valuations.check(_coreStorage(), ccy);
     }
 
     function floatOf() external view returns (uint256) {

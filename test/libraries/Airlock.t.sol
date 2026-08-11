@@ -899,23 +899,38 @@ contract AirlockMarkTest is Test {
         assertEq(eU, sU + qU + bU + hU, "I1 broke inside the ladder");
     }
 
-    /// @dev The realization stage never quotes capacity it cannot draw. The
-    /// gauge's closed form floors where the passage's fiat leg ceils, so the
-    /// quote comes two wei short on purpose: a capacity that reverts on its last
-    /// wei would take the whole mark with it, and the ladder has nowhere to
-    /// retry.
-    function test_fuzz_mark_quotedCapacityIsAlwaysDrawable(uint256 zR, uint256 zF) public {
-        zR = bound(zR, 0, 40e18);
+    /// @dev The realization stage never quotes capacity it cannot draw: the
+    /// quote verifies against the passage's own floor/ceil arithmetic rather
+    /// than margining, so the only revert a deep mark may surface is the
+    /// collateral door. Fuzzed over five of the state's seven dimensions -
+    /// `wF = 0` included, where the service reserve vanishes and the ceiling
+    /// is the whole pool - and a mark that SUCCEEDS must rest where the close
+    /// allows: `S_R` zeroed with fiat behind is I5's to refuse, so the quote
+    /// must never produce it (findings 6 and 7 of the ceilings review).
+    function test_fuzz_mark_quotedCapacityIsAlwaysDrawable(uint256 sR, uint256 zR, uint256 zF, uint256 yF, uint256 wF)
+        public
+    {
+        sR = bound(sR, 1e18, 400e18);
+        zR = bound(zR, 0, sR - 1); // the pool leg stays nonzero
         zF = bound(zF, 0, 600e18);
-        core.seedVfe(CCY, SR, WF + (SF - WF - zF) + zF, SR - zR, SF - WF - zF, zR, zF, WF, CU);
+        yF = bound(yF, 1, 1500e18);
+        wF = bound(wF, 0, 600e18);
+        core.seedVfe(CCY, sR, wF + yF + zF, sR - zR, yF, zR, zF, wF, CU);
         core.register(CCY);
         core.seedFloat(0);
+
+        // Only a state the protocol could rest in is worth measuring.
+        try core.checkVfe(CCY) {}
+        catch {
+            return;
+        }
 
         // Deeper than anything the ledger stages can cover, so the residual
         // reaches stage 3 and asks it for everything it has.
         adapter.set(0);
-        try core.doMark(address(adapter), 0) {}
-        catch (bytes memory reason) {
+        try core.doMark(address(adapter), 0) {
+            core.checkVfe(CCY);
+        } catch (bytes memory reason) {
             assertEq(
                 bytes4(reason),
                 Errors.AIRLOCK__CollateralTerminationRequired.selector,

@@ -490,11 +490,13 @@ library Airlock {
     ///        with the pool `r > Z_R` pulls a balanced slice bringing `rho` per
     ///                      unit against an exercise costing `P_R`, so each
     ///                      unit runs a deficit the standing `Z_F` funds:
-    ///                      `r (P_R - rho) <= Z_F WAD - rho Z_R`. Two wei come
-    ///                      off: one for the fiat leg's ceiling and one for the
-    ///                      slice's own floor, neither of which the closed form
-    ///                      sees. At `P_R <= rho` the slice over-funds its own
-    ///                      exercise and only the removal bound binds.
+    ///                      `r (P_R - rho) <= Z_F WAD - rho Z_R`. The closed
+    ///                      form does not see the fiat leg's ceiling or the
+    ///                      slice's own floor, so the candidate it produces is
+    ///                      verified against the passage's arithmetic
+    ///                      (`_wouldDraw`) rather than margined. At
+    ///                      `P_R <= rho` the slice over-funds its own exercise
+    ///                      and only the removal bound binds.
     ///
     ///      Both are capped by the removal bound `Z_R + (X_R - x(W_F))`, which
     ///      is what keeps the `W_F`-service reserve in the pool (CM Def. 8).
@@ -523,32 +525,71 @@ library Airlock {
 
         uint256 yF = Fiat.unwrap(vfe.yF);
         uint256 rho = Math.mulDiv(yF, WAD, xR);
-        uint256 ceiling = zR + (xR - VARQ.optimalR(xR, yF, pR, Fiat.unwrap(vfe.wF)));
+        uint256 removable = xR - VARQ.optimalR(xR, yF, pR, Fiat.unwrap(vfe.wF));
+        uint256 ceiling = zR + removable;
 
+        uint256 candidate;
         if (pR <= rho) {
             // The slice over-funds its own exercise, so every unit past the
             // parked book pays for itself. The head of the pull still has to
             // clear, and only the parked fiat can carry it; where it cannot,
             // the honest answer is the parked-only branch rather than a
             // capacity that reverts on its first wei.
-            return zF * WAD >= rho * zR ? ceiling : parked;
+            candidate = zF * WAD >= rho * zR ? ceiling : parked;
+        } else {
+            uint256 budget = zF * WAD;
+            if (budget <= rho * zR) {
+                candidate = parked;
+            } else {
+                // The removal bound applied unconditionally, not as a branch.
+                // No fixture has yet found a state where it binds before the
+                // fiat budget, but CM Def. 8 states the bound without that
+                // caveat, and it is cheaper to hold it than to depend on an
+                // inequality nothing here proves.
+                candidate = Math.max(parked, Math.min((budget - rho * zR) / (pR - rho), ceiling));
+            }
         }
 
-        uint256 budget = zF * WAD;
-        if (budget <= rho * zR) return parked;
+        // The passage's own answer, asked ahead of the pull rather than
+        // approximated with a margin. The closed form mis-prices the slice's
+        // floor against the leg's ceil by a wei or two, and the acceptance
+        // set has holes exactly that wide - a constant margin can land INSIDE
+        // one, which is how the old `withPool - 2` produced a quote the
+        // passage refused. So the quote verifies, and walks down past any
+        // hole; the sixteen-step bound is an order above the widest hole the
+        // rounding interplay can dig, and a walk that somehow exhausts it
+        // quotes nothing rather than something undrawable.
+        for (uint256 i = 0; candidate != 0 && i < 16; i++) {
+            if (_wouldDraw(vfe, candidate, pR, removable)) return candidate;
+            candidate--;
+        }
+        return 0;
+    }
 
-        uint256 withPool = (budget - rho * zR) / (pR - rho);
-        withPool = withPool < 2 ? 0 : withPool - 2;
+    /// @notice Whether `depthToHub` would accept a pull of `r`, asked ahead.
+    /// @dev The passage's own arithmetic replayed without effects - the slice
+    ///      floored, the leg ceiled, the removal bound checked - plus one
+    ///      refusal the passage itself does not make: a draw resting at
+    ///      `S_R = 0` with fiat surviving. That state is I5's to refuse at
+    ///      the close ("#54 must unwind fiat before S_R reaches zero"), so a
+    ///      quote that produces it converts a truthful
+    ///      `CollateralTerminationRequired` into an invariant revert.
+    function _wouldDraw(DataTypes.VFE storage vfe, uint256 r, uint256 pR, uint256 removable)
+        private
+        view
+        returns (bool)
+    {
+        uint256 zF = Fiat.unwrap(vfe.zF);
+        if (r > vfe.zR) {
+            uint256 need = r - vfe.zR;
+            if (need > removable) return false;
+            zF += Math.mulDiv(Fiat.unwrap(vfe.yF), need, vfe.xR);
+        }
 
-        // The removal bound applied unconditionally, not as a branch. No
-        // fixture has yet found a state where it binds before the fiat budget -
-        // at `Z_R = 0` the two read `Z_F X_R / (W_F + Z_F)` against
-        // `X_R - x(W_F)`, and the first stayed under the second everywhere it
-        // was pushed - but CM Def. 8 states the bound without that caveat, and
-        // an unclamped quote the passage then refuses would take the whole mark
-        // down with no way to retry. It is cheaper to hold the bound than to
-        // depend on an inequality nothing here proves.
-        return Math.max(parked, Math.min(withPool, ceiling));
+        uint256 leg = Math.mulDiv(r, pR, WAD, Math.Rounding.Ceil);
+        if (leg > zF) return false;
+
+        return r != vfe.sR || Fiat.unwrap(vfe.sF) == leg;
     }
 
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
