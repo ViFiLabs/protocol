@@ -39,7 +39,14 @@ phases:
 
   build:
     commands:
-      - forge build --sizes
+      # Sizes over deployables only: test/** holds `is ViFiCore` harnesses
+      # that inherit the core's whole surface and legitimately exceed EIP-170
+      # (a Foundry test EVM deploys them regardless), so they would fail a
+      # gate that exists for production contracts. The core and every other
+      # deployable stay gated; the suite itself still compiles at the test
+      # step. The structural shrink that buys the core headroom back is
+      # protocol#63's.
+      - forge build --skip 'test/**' --sizes
       # Fails on any drift, which guarantees `forge fmt` was run. The same
       # check runs locally as a pre-commit hook.
       - forge fmt --check
