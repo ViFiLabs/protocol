@@ -212,8 +212,22 @@ library DataTypes {
     /// interface (#42) and timelock modifier classes (#46). The stored row is
     /// `AYCPosition`, which additionally carries the live balance.
     struct AdmissionParams {
-        /// @notice Exposure cap. // 18d
-        Dollars exposureCap;
+        /// @notice Exposure cap: principal at deployment, in USDC's 6 decimals. // 6d
+        /// @dev **Curator: this bounds PRINCIPAL, not live valuation, and it is
+        /// 6d rather than the ledger's 18d.** It is the size of the position
+        /// the protocol chose to put at risk, quoted in the asset that
+        /// position is denominated in. It is deliberately not a ceiling on
+        /// what the adapter later reports: an AYC's value grows monotonically
+        /// by construction, so a healthy position passes any fixed cap on
+        /// valuation with certainty, and clamping there would confiscate the
+        /// yield the position exists to earn.
+        ///
+        /// Enforced by whatever deploys principal into the position, which is
+        /// unbuilt - the same posture as `staleness`, `trustBand` and
+        /// `harvestCadence` beside it, all admission-fixed and awaiting their
+        /// enforcer. `uint256` rather than `Dollars` because the type would
+        /// assert the 18d ledger scale this field does not carry.
+        uint256 exposureCap;
         /// @notice Valuation haircut. // BPS
         uint256 haircut;
         /// @notice Publisher-trust band. // 1e18-scaled
@@ -234,8 +248,14 @@ library DataTypes {
     struct AYCPosition {
         /// @notice Booked position balance. // 18d
         Dollars balance;
-        /// @notice Exposure cap. // 18d
-        Dollars exposureCap;
+        /// @notice Exposure cap: principal at deployment; see `AdmissionParams`. // 6d
+        /// @dev Serves twice, deliberately: non-zero is what `isAdmitted` reads,
+        /// and the value is the principal bound the deploy path owes. It does
+        /// NOT clamp `custodyValuation` - see `AdmissionParams` for why a cap
+        /// on live valuation confiscates yield. Note it sits beside `balance`,
+        /// which IS 18d: different units in adjacent slots, because they answer
+        /// to different sides of the boundary.
+        uint256 exposureCap;
         /// @notice Valuation haircut. // BPS
         uint256 haircut;
         /// @notice Publisher-trust band. // 1e18-scaled
@@ -323,5 +343,18 @@ library DataTypes {
         mapping(address adapter => AYCPosition) ayc;
         /// @notice Role addresses.
         Roles roles;
+        /// @notice Append-only registry of every admitted AYC adapter.
+        /// @dev PROVISIONAL - the first join between the core and the adapters,
+        /// added with #42 because no other issue introduced one and I7 cannot
+        /// enumerate a mapping. How adapters are registered is an open decision
+        /// on #81, which weighs this array against a caller-supplied list and
+        /// against a running aggregate that would need no enumeration at all.
+        /// If either wins, this field is the thing that changes. Appended, so
+        /// the offsets spec 6.5 publishes are unmoved either way.
+        ///
+        /// Never compacted, matching `currencyIds`: a de-admitted adapter that
+        /// still holds value must stay in the custody sum, so removal is a
+        /// position question, not a registry one.
+        address[] adapters;
     }
 }

@@ -20,6 +20,7 @@ import {TouchedCurrencies} from "src/libraries/TouchedCurrencies.sol";
 import {ViFiCoreStorage} from "src/ViFiCoreStorage.sol";
 import {DataTypes} from "src/utils/DataTypes.sol";
 import {VARQ} from "src/libraries/VARQ.sol";
+import {AYCRegistry} from "src/libraries/AYCRegistry.sol";
 import {SSAMM} from "src/libraries/SSAMM.sol";
 import {Airlock} from "src/libraries/Airlock.sol";
 import {Valuations} from "src/libraries/Valuations.sol";
@@ -41,6 +42,7 @@ contract ViFiCore is ViFiCoreStorage, IViFiCore, ERC6909Claims, Extsload, Exttlo
     // explicit receiver — never `using ... for *` (spec 5).
     using VARQ for DataTypes.CoreStorage;
     using SSAMM for DataTypes.CoreStorage;
+    using AYCRegistry for DataTypes.CoreStorage;
     using Airlock for DataTypes.CoreStorage;
     using Valuations for DataTypes.CoreStorage;
     using Lifecycle for DataTypes.CoreStorage;
@@ -126,6 +128,27 @@ contract ViFiCore is ViFiCoreStorage, IViFiCore, ERC6909Claims, Extsload, Exttlo
     /// clearing verbs (#27) and the primitives (#30+).
     modifier onlyWhenUnlocked() {
         _checkUnlocked();
+        _;
+    }
+
+    /// @notice PROVISIONAL privileged gate, and the only one in the core today.
+    /// @dev It is a placeholder for a governance surface that does not exist
+    /// yet, not a design. Spec 2.4 and 7.1 put privileged actions behind named
+    /// roles - Curator, Allocator, Guardian, Owner, already carried as
+    /// `DataTypes.Roles` and read by nothing - composed with a timelock and a
+    /// Guardian veto, expressed as three modifier classes. None of that is
+    /// built, and the governance specification that fixes its shape is still
+    /// moving on [docs#98](https://github.com/ViFiLabs/protocol_design_docs/pull/98).
+    ///
+    /// So every function wearing this modifier is gated on the single
+    /// constructor-set `i_governance` address as an MVP stand-in, the same
+    /// posture #36 takes for genesis ("a minimal delay gate at MVP; the
+    /// modifier classes replace it when they land"). **Each such function is
+    /// expected to be re-gated** to its proper role and timelock class once the
+    /// governance spec lands, and a reviewer should read the gate as "privileged,
+    /// shape pending" rather than as the intended authority.
+    modifier onlyGovernance() {
+        _onlyGovernance();
         _;
     }
 
@@ -489,6 +512,42 @@ contract ViFiCore is ViFiCoreStorage, IViFiCore, ERC6909Claims, Extsload, Exttlo
     /// @inheritdoc IViFiCore
     function nav() external view returns (Dollars) {
         return _coreStorage().nav();
+    }
+
+    /// @inheritdoc IViFiCore
+    /// @dev PROVISIONAL in two independent ways, and a reviewer should weigh
+    /// them separately. **The gate** is `onlyGovernance`, whose own NatSpec
+    /// records that it stands in for the Curator-plus-timelock-plus-veto shape
+    /// spec 2.4 calls for; this function is expected to be re-gated when the
+    /// governance specification lands on
+    /// [docs#98](https://github.com/ViFiLabs/protocol_design_docs/pull/98).
+    /// **The registry** it appends to is a separate open decision on #81, which
+    /// weighs the stored array against a caller-supplied list and against a
+    /// running aggregate needing no registry at all. This exists so the core
+    /// reaches its adapters and the join is testable, not because either shape
+    /// is settled.
+    function listAdapter(address adapter, DataTypes.AdmissionParams calldata params) external onlyGovernance {
+        _coreStorage().list(adapter, params);
+
+        emit AdapterListed(adapter, params);
+    }
+
+    /// @inheritdoc IViFiCore
+    /// @dev The term I7 will sum against `USDC.balanceOf(core)` (spec 3.8).
+    /// Reads every admitted adapter through the `AYCRead` boundary, so one
+    /// reverting or gas-heavy adapter contributes nothing instead of reverting
+    /// the sum, and reports how many did not answer rather than hiding them.
+    /// What I7 should do with a non-zero `unreadable` is #81's ruling; this
+    /// surfaces the fact and takes no position.
+    function aycCustodyValuation() external view returns (uint256 total, uint256 unreadable) {
+        return _coreStorage().custodyValuation();
+    }
+
+    /// @dev The `onlyGovernance` check, split out per AGENTS 6 so the modifier
+    /// costs one jump rather than an inlined body at every site. Provisional
+    /// with the modifier; see its NatSpec.
+    function _onlyGovernance() internal view {
+        require(msg.sender == i_governance, Errors.VFC__NotGovernance());
     }
 
     function governance() external view returns (address) {

@@ -86,10 +86,14 @@ contract CoreStorageHarness is ViFiCore {
         w.pendingShares = B + 9;
     }
 
+    function seedAdapter(address adapter) external {
+        _coreStorage().adapters.push(adapter);
+    }
+
     function seedAyc(address adapter) external {
         DataTypes.AYCPosition storage p = _coreStorage().ayc[adapter];
         p.balance = Dollars.wrap(A + 0);
-        p.exposureCap = Dollars.wrap(A + 1);
+        p.exposureCap = A + 1;
         p.haircut = A + 2;
         p.trustBand = A + 3;
         p.staleness = 0xEE;

@@ -26,4 +26,27 @@ library Addresses {
 
     // https://sepolia.basescan.org/address/0x036CbD53842c5426634e7929541eC2318f3dCF7e
     address internal constant USDC_BASE_SEPOLIA = 0x036CbD53842c5426634e7929541eC2318f3dCF7e;
+
+    /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
+    /*                            sUSDS                           */
+    /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
+
+    // Sky's savings USDS, the first admitted AYC (#42). Its shape differs by
+    // chain, which is why there are two adapters: on mainnet it is the savings
+    // module itself, ERC-4626 over USDS, and prices its own shares.
+    // https://etherscan.io/token/0xa3931d71877C0E7a3148CB7Eb4463524FEc27fbD
+
+    // On Base it is a bridged ERC-20: `asset` and `convertToAssets` revert, so
+    // the price comes from the SSR oracle below instead.
+    // https://basescan.org/token/0x5875eEE11Cf8398102FdAd704C9E96607675467a
+    address internal constant SUSDS_BASE = 0x5875eEE11Cf8398102FdAd704C9E96607675467a;
+
+    // No Base Sepolia counterpart: Sky publishes none, so the sUSDS adapter is
+    // fork-tested against Base and a testnet deployment binds a mock instead.
+
+    // Spark's cross-chain SSR oracle. On Base, sUSDS is a bridged ERC-20 with
+    // no vault surface - `asset` and `convertToAssets` revert - so the price per
+    // share comes from here instead, synced over the canonical bridge.
+    // https://basescan.org/address/0x65d946e533748A998B1f0E430803e39A6388f7a1
+    address internal constant SSR_ORACLE_BASE = 0x65d946e533748A998B1f0E430803e39A6388f7a1;
 }

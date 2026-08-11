@@ -64,6 +64,14 @@ contract ViFiCoreStorageTest is Test {
         assertEq(_load(r + 3), 1, "currencyIds.length");
         uint256 firstCurrencyIdSlot = uint256(keccak256(abi.encode(r + 3)));
         assertEq(_load(firstCurrencyIdSlot), uint256(CCY), "currencyIds[0]");
+
+        // `roles` is a four-address struct, so it spans r+5 to r+8 and the
+        // appended registry lands at r+9 - not r+6, which the field order
+        // alone would suggest.
+        h.seedAdapter(ADAPTER);
+        assertEq(_load(r + 9), 1, "adapters.length");
+        uint256 firstAdapterSlot = uint256(keccak256(abi.encode(r + 9)));
+        assertEq(_load(firstAdapterSlot), uint256(uint160(ADAPTER)), "adapters[0]");
     }
 
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
@@ -160,6 +168,7 @@ contract ViFiCoreStorageTest is Test {
         vm.snapshotValue("CoreStorage.currencyIds offset", 3);
         vm.snapshotValue("CoreStorage.ayc offset", 4);
         vm.snapshotValue("CoreStorage.roles offset", 5);
+        vm.snapshotValue("CoreStorage.adapters offset", 9);
         vm.snapshotValue("VFE.sU offset", 0);
         vm.snapshotValue("VFE.sR offset", 1);
         vm.snapshotValue("VFE.sF offset", 2);

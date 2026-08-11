@@ -224,8 +224,10 @@ interface IViFiCore is IExtsload, IExttload {
      * @dev Emitted by `listAdapter` (spec 9.2; event surface spec 4); the
      *      operation has an all-zero conservation row.
      * @param adapter The admitted adapter.
-     * @param params  Its admission bundle: exposure cap 18d, haircut BPS,
+     * @param params  Its admission bundle: exposure cap **6d**, haircut BPS,
      *                trust band 1e18-scaled, cadence bounds, and timelock stamp.
+     *                The cap is USDC's own unit, not the ledger's 18d, because
+     *                it bounds `valuationInUSDC` - see `DataTypes.AdmissionParams`.
      */
     event AdapterListed(address indexed adapter, DataTypes.AdmissionParams params);
 
@@ -233,8 +235,19 @@ interface IViFiCore is IExtsload, IExttload {
      * @notice Records one scheduled increase of an adapter's exposure cap.
      * @dev Emitted by `stepAdapterCap` (spec 9.2; event surface spec 4); the
      *      step follows the hardcoded ramp and leaves conservation unchanged.
+     * @dev **`stepAdapterCap` is unbuilt and has no ticket.** Two things it
+     *      must carry when it lands, recorded here because this event is the
+     *      only surface that names it today. First, `newCap` is **6d**, USDC's
+     *      own unit, matching `AdmissionParams.exposureCap`; a value entered at
+     *      18d does not bind and the mis-set fails open. Second, stepping a cap
+     *      DOWN is the protocol's only de-admission lever, and a cap below the
+     *      position it bounds leaves value outside the ceiling that is supposed
+     *      to bound it - so the step likely owes a reduction of the excess
+     *      rather than only a number change. Neither is settled here: this PR
+     *      rules what the cap means for admission and for the NAV weight on the
+     *      hot path, not what de-listing does.
      * @param adapter The adapter whose cap changed.
-     * @param newCap  The new exposure cap, 18d.
+     * @param newCap  The new exposure cap, 6d.
      */
     event AdapterCapStepped(address indexed adapter, uint256 newCap);
 
@@ -478,6 +491,50 @@ interface IViFiCore is IExtsload, IExttload {
      * @return The booked NAV in 18d USD; no 6d boundary conversion or rounding is applied.
      */
     function nav() external view returns (Dollars);
+
+    /**
+     * @notice Admits an AYC adapter and fixes its per-asset risk row (spec 2.4).
+     * @dev PROVISIONAL on two axes, and a reviewer should weigh them apart. The **gate** stands in
+     *      for spec 2.4's Curator behind a timelock and a Guardian veto, which the unbuilt modifier
+     *      classes will express; the implementation's `onlyGovernance` NatSpec records that this is
+     *      expected to be re-gated once the governance specification lands on docs#98. The
+     *      **registry** it appends to is a separate open decision (#81), weighing a stored array
+     *      against a caller-supplied list and against a running aggregate that would need no
+     *      registry. `params.validAt` is accepted and deliberately unread, since the modifier that
+     *      consumes it does not exist.
+     *
+     *      Admission is once per adapter and never undone here: the registry is append-only, so a
+     *      de-admitted adapter still holding value stays in the custody sum. The exposure cap must
+     *      be non-zero, because a zero cap is what marks an adapter absent from the set.
+     * @param adapter The adapter being admitted; its address is its identity and its position key.
+     * @param params The admission bundle fixed at listing.
+     */
+    function listAdapter(address adapter, DataTypes.AdmissionParams calldata params) external;
+
+    /**
+     * @notice The haircut USDC value of every admitted AYC adapter (spec 3.8).
+     * @dev The term I7 sums against `USDC.balanceOf(core)` to cover `M_U`. Denominated in USDC's
+     *      native 6d, matching that balance; the 18d crossing is the caller's.
+     *
+     *      Each adapter is read through a gas-capped `staticcall`, so a reverting or gas-heavy one
+     *      contributes nothing rather than reverting the whole sum, and each is discounted by its
+     *      own haircut before being added.
+     *
+     *      **The exposure cap does not bound this sum.** It bounds principal at deployment, and an
+     *      AYC's value grows monotonically after that, so a healthy position passes its cap with
+     *      certainty; clamping here would confiscate the yield the position exists to earn. A
+     *      mis-reporting adapter is therefore NOT bounded by the cap on this path - that is a
+     *      separate concern with its own defences, and #81 owns it.
+     *
+     *      **`unreadable` is a fact, not a policy.** It counts admitted adapters that did not
+     *      answer. Whether a non-zero count should fail a solvency assertion, be carried at last
+     *      booked value, or be surfaced to a keeper is #81's ruling; this returns the number and
+     *      takes no position. A caller treating `total` as complete while ignoring `unreadable`
+     *      understates custody by exactly the silent adapters' value.
+     * @return total The haircut, capped sum over adapters that answered, 6d.
+     * @return unreadable How many admitted adapters did not answer.
+     */
+    function aycCustodyValuation() external view returns (uint256 total, uint256 unreadable);
 
     /**
      * @notice The address permitted to administer the protocol.
