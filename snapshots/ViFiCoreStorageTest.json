@@ -2,6 +2,7 @@
   "AYCPosition.balance offset": "0",
   "AYCPosition.exposureCap offset": "1",
   "AYCPosition.haircut offset": "2",
+  "AYCPosition.lastMarkAt offset": "4",
   "AYCPosition.staleness offset": "4",
   "AYCPosition.trustBand offset": "3",
   "CoreStorage erc7201 root": "46619691136428729905750294727005474055213055410217537991462935329838820659712",
