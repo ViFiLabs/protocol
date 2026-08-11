@@ -596,6 +596,18 @@ contract AirlockMarkTest is Test {
     /*                        the guards                          */
     /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
 
+    /// @dev The aggregate read-gas floor, priced per admitted adapter. A caller
+    /// arriving under it could starve a read into `(false, 0)` and turn its own
+    /// shortfall into a silent sibling, so the loop refuses before the first
+    /// read. The shape is the production one - an underfunded outer call - not
+    /// a fabricated gas level inside the library.
+    function test_mark_revertsWhenTheCallerCannotFundTheReads() public {
+        _seedExample7();
+
+        vm.expectRevert(Errors.AYC__InsufficientGasForRead.selector);
+        core.doMark{gas: 150_000}(address(adapter), 0);
+    }
+
     function test_mark_revertsForAnUnadmittedAdapter() public {
         _seedExample7();
         address stranger = address(new SettableAdapter(1e6));

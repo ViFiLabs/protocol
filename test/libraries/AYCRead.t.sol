@@ -3,7 +3,6 @@ pragma solidity 0.8.30;
 
 import {Test} from "@forge-std/Test.sol";
 import {AYCRead} from "src/libraries/AYCRead.sol";
-import {Errors} from "src/utils/Errors.sol";
 import {
     GasHeavyAdapter,
     HonestAdapter,
@@ -108,17 +107,6 @@ contract AYCReadTest is Test {
         this.readExternal(address(attacker));
 
         assertEq(victim.touched(), 0, "the re-entry mutated state");
-    }
-
-    /// @dev A starved read is indistinguishable from an honest zero, and
-    /// reporting zero would understate custody in the bound that sums it. The
-    /// caller's shortfall is the one failure that is not the adapter's, so it
-    /// is the one that reverts.
-    function test_valuationOf_revertsWhenTheCallerCannotFundTheRead() public {
-        address honest = address(new HonestAdapter(1e6));
-
-        vm.expectRevert(Errors.AYC__InsufficientGasForRead.selector);
-        this.readExternal{gas: AYCRead.MIN_GAS_TO_READ - 20_000}(honest);
     }
 
     function test_valuationOf_gas() public {

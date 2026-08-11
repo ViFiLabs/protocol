@@ -3,6 +3,7 @@ pragma solidity 0.8.30;
 
 import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
 import {SafeCast} from "v4-core/src/libraries/SafeCast.sol";
+import {AYCRead} from "src/libraries/AYCRead.sol";
 import {AYCRegistry} from "src/libraries/AYCRegistry.sol";
 import {VARQ} from "src/libraries/VARQ.sol";
 import {DataTypes} from "src/utils/DataTypes.sol";
@@ -128,6 +129,17 @@ library Airlock {
         recognized = Dollars.unwrap(MoneyLibrary.toDollars(custodyNative, usdScale));
 
         uint256 len = s.adapters.length;
+
+        // The one aggregate floor for every read below, in place of a per-read
+        // check inside `AYCRead` - which would put a revert in the one library
+        // built never to revert, and pay for it `len` times. Below the floor a
+        // read can be starved by the caller's own gas rather than failing for
+        // cause, and `unreadable` must stay a fact about the adapter. Gas is
+        // the caller's own to supply, so this reverts nobody but them. The
+        // 63/64 slack EIP-150 leaves on the last reads is immaterial against a
+        // measured honest read of ~24k gas, an order under the per-read cap.
+        require(gasleft() >= len * AYCRead.READ_GAS_LIMIT, Errors.AYC__InsufficientGasForRead());
+
         for (uint256 i = 0; i < len; i++) {
             address adapter = s.adapters[i];
             (bool ok, uint256 live) = AYCRegistry.netValuationOf(s, adapter);
