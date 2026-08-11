@@ -250,6 +250,11 @@ contract AirlockMarkTest is Test {
     /*                        the fixtures                        */
     /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
 
+    /// @dev The standard bundle, with `trustBand: 1e18` - 100% of the book per
+    /// second, the band switched effectively OFF - so the ladder and ceiling
+    /// tests measure their own subject with clean numbers. The tests that
+    /// measure the band itself admit through `_freshWithBand` at realistic
+    /// scales; see the production-scale test for what ON looks like.
     function _admit(address who) internal {
         DataTypes.AdmissionParams memory p = DataTypes.AdmissionParams({
             exposureCap: 1_000_000e6, haircut: 0, trustBand: 1e18, staleness: 1 days, harvestCadence: 1 days, validAt: 0
@@ -496,6 +501,21 @@ contract AirlockMarkTest is Test {
         fresh.set(110e6);
         assertEq(core.doMark(address(fresh), 0), 4.04e18, "the unconsumed window did not carry");
         assertEq(core.bookedOf(address(fresh)), 105.04e18, "the book did not take both bookings");
+    }
+
+    /// @dev The band at its production scale: sUSDS accrues ~3.52% APY, a
+    /// per-second rate near 1.12e9, so a day admits about a hundredth of a
+    /// percent of the book and a five-dollar jump on a hundred-dollar book
+    /// books under a cent. The fixture's 1e18 elsewhere is the band switched
+    /// OFF so the ladder tests measure the ladder; this is what ON looks like.
+    function test_mark_theBandAtProductionScaleAdmitsBasisPoints() public {
+        SettableAdapter fresh = _freshWithBand(100e6, 1.12e9);
+        core.seedBooked(address(fresh), 100e18);
+        core.doMark(address(fresh), 0); // the first mark starts the clock
+
+        vm.warp(block.timestamp + 1 days);
+        fresh.set(105e6);
+        assertEq(core.doMark(address(fresh), 0), 9.6768e15, "a day did not admit a day's trust");
     }
 
     /// @dev One admission bundle per band-sensitive test, the band being the
