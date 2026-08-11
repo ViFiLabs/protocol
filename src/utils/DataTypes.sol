@@ -223,14 +223,17 @@ library DataTypes {
         /// yield the position exists to earn.
         ///
         /// Enforced by whatever deploys principal into the position, which is
-        /// unbuilt - the same posture as `staleness`, `trustBand` and
-        /// `harvestCadence` beside it, all admission-fixed and awaiting their
-        /// enforcer. `uint256` rather than `Dollars` because the type would
-        /// assert the 18d ledger scale this field does not carry.
+        /// unbuilt - the same posture as `staleness` and `harvestCadence`
+        /// beside it, admission-fixed and awaiting their enforcer; it also
+        /// bounds the FIRST mark of a fresh position, the one reading with no
+        /// book to rate against (`Airlock._gainAllowance`). `uint256` rather
+        /// than `Dollars` because the type would assert the 18d ledger scale
+        /// this field does not carry.
         uint256 exposureCap;
         /// @notice Valuation haircut. // BPS
         uint256 haircut;
-        /// @notice Publisher-trust band. // 1e18-scaled
+        /// @notice Publisher-trust band: the per-second growth rate of the
+        ///         reported valuation the mark trusts; see `AYCPosition`. // 1e18-scaled
         uint256 trustBand;
         /// @notice Staleness posture for the adapter's valuation.
         uint64 staleness;
@@ -258,12 +261,22 @@ library DataTypes {
         uint256 exposureCap;
         /// @notice Valuation haircut. // BPS
         uint256 haircut;
-        /// @notice Publisher-trust band. // 1e18-scaled
+        /// @notice Publisher-trust band: the growth rate of the reported
+        ///         valuation the protocol trusts, per second. // 1e18-scaled
+        /// @dev Read by the mark's gain allowance (`Airlock._gainAllowance`):
+        /// a gain books no faster than `booked * trustBand * elapsed`. Aave's
+        /// CAPO adapters bound yield-bearing collateral the same way - a rate
+        /// ceiling on the reported ratio, never a level ceiling - because the
+        /// honest quantity at the level grows without bound while the honest
+        /// rate is small and stable. Its compiled range is #48's ruling.
         uint256 trustBand;
         /// @notice Staleness posture for the adapter's valuation.
         uint64 staleness;
         /// @notice Harvest cadence.
         uint64 harvestCadence;
+        /// @notice When the mark last advanced this book; the gain allowance's
+        ///         clock. Zero until the first mark.
+        uint64 lastMarkAt;
     }
 
     /// @notice One ledger per (logicalCurrency, version); all amounts

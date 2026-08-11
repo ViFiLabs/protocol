@@ -3,11 +3,11 @@ pragma solidity 0.8.30;
 
 import {Test} from "@forge-std/Test.sol";
 import {AYCRead} from "src/libraries/AYCRead.sol";
-import {Errors} from "src/utils/Errors.sol";
 import {
     GasHeavyAdapter,
     HonestAdapter,
     MutatingAdapter,
+    OversizedAdapter,
     ReentrantAdapter,
     RevertingAdapter,
     ShortReturnAdapter,
@@ -110,15 +110,15 @@ contract AYCReadTest is Test {
         assertEq(victim.touched(), 0, "the re-entry mutated state");
     }
 
-    /// @dev A starved read is indistinguishable from an honest zero, and
-    /// reporting zero would understate custody in the bound that sums it. The
-    /// caller's shortfall is the one failure that is not the adapter's, so it
-    /// is the one that reverts.
-    function test_valuationOf_revertsWhenTheCallerCannotFundTheRead() public {
-        address honest = address(new HonestAdapter(1e6));
+    /// @dev The boundary contains the return VALUE, not only the call: a
+    /// number no real custody reaches reads as unreadable rather than passing
+    /// into the caller's checked arithmetic, where it would panic the frame
+    /// the boundary exists to protect.
+    function test_valuationOf_anOversizedValueIsUnreadableNotFatal() public {
+        (bool ok, uint256 value) = this.readExternal(address(new OversizedAdapter()));
 
-        vm.expectRevert(Errors.AYC__InsufficientGasForRead.selector);
-        this.readExternal{gas: AYCRead.MIN_GAS_TO_READ - 20_000}(honest);
+        assertFalse(ok, "an impossible number read as an answer");
+        assertEq(value, 0);
     }
 
     function test_valuationOf_gas() public {

@@ -227,4 +227,51 @@ library Errors {
     /// @dev Admitting at a zero exposure cap. The cap is what marks an adapter
     /// admitted, so this would append one the set can never see.
     error AYC__ZeroExposureCap();
+
+    /// @dev Admitting at a zero trust band. The band is the mark's gain
+    /// allowance rate, so zero would freeze gain recognition for the
+    /// position's whole life - there is no setter to repair it.
+    error AYC__ZeroTrustBand();
+
+    /// @dev Admitting at a haircut above 100%. The discount would underflow
+    /// inside the loop every mark runs over every adapter, so one bad listing
+    /// would brick marking for all of them - permanently, with no delist.
+    error AYC__HaircutExceedsTotal();
+
+    /// @dev Marking an address the registry never admitted. The mark keys on the
+    /// adapter as its valuation source (spec 3.7.2), so an unadmitted one has no
+    /// booked balance to measure a change against.
+    error AYC__NotAdmitted(address adapter);
+
+    /// @dev The marked adapter did not answer its own read. A sibling's silence
+    /// is survivable - it contributes its last booked balance and no mark - but
+    /// the target's is not: there is no signed input without a valuation.
+    error AYC__AdapterUnreadable(address adapter);
+
+    /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
+    /*                        Airlock                             */
+    /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
+
+    /// @dev A pull that would take the pool below the W_F-service reserve. The
+    /// bound reads X_R rather than S_R on purpose: re-basing it onto the pool
+    /// IS the seniority protection, since keeping it on S_R would inflate the
+    /// allowance by exactly Z_R (CM Def. 8).
+    error AIRLOCK__RemovalBoundExceeded(bytes32 ccy, uint256 requested, uint256 removable);
+
+    /// @dev The parked books cannot fund the exercise's fiat leg. Exercising R
+    /// consumes commensurate fiat, and a burn without it would raise
+    /// P_R = S_F/S_R and reprice the VFE - a different instrument, not a
+    /// degraded version of this one (CM section 5.3, guard (a)).
+    error AIRLOCK__InsufficientParkedFiat(bytes32 ccy, uint256 needed, uint256 held);
+
+    /// @dev A pull of nothing.
+    error AIRLOCK__ZeroAmount();
+
+    /// @dev The impairment ladder exhausted every stage it can execute and the
+    /// residual still stands, which is CM section 5.5's collateral-driven
+    /// termination - the third door into Theorem 2 (spec 7.3). That door runs
+    /// the termination procedure, which #54 owns and which does not exist, so
+    /// the mark refuses rather than half-booking a loss the senior claimants
+    /// would then be carrying unrecorded.
+    error AIRLOCK__CollateralTerminationRequired(uint256 residual);
 }

@@ -512,6 +512,47 @@ interface IViFiCore is IExtsload, IExttload {
     function listAdapter(address adapter, DataTypes.AdmissionParams calldata params) external;
 
     /**
+     * @notice The signed mark: books an adapter's valuation change, both directions (spec 3.7.2).
+     * @dev Keeper entry, permissionless by design (D-I, "automation, not governance"): it only
+     *      enforces a protocol-favorable transition, so the caller's identity is irrelevant. It
+     *      keys on the adapter rather than a currency, because the adapter is the valuation source
+     *      and the booking spreads across every VFE proportional to `E_U` (CM §5.5).
+     *
+     *      `y > 0` books as over-collateralization - `E_U' = E_U + y`, `S_U' = S_U + y`, hence
+     *      `C_U' = C_U + y` - refilling the convergence buffer before overflow reaches vault
+     *      liquidity through `vent`. What books is the reading under the two gain ceilings
+     *      below; what they defer re-presents at the next mark rather than being lost. The
+     *      reserved G-50 yield-fee skim would tap here first; it is zero in the active
+     *      configuration and unimplemented.
+     *
+     *      `y < 0` walks the three-tier seniority waterfall, and the order is the mechanism:
+     *      unrecognized slack absorbs first with no bucket entry, then the Vault claim
+     *      (`A_U -> H_U -> Q_U -> C_U`, the per-VFE stages spread proportional to `E_U`), then
+     *      forced realization, which raises USD through the `DepthToHub` passage and writes it down
+     *      where it lands. **The loss can never reach the Beta or Fiat claims through this call**:
+     *      those sit behind collateral-driven termination, which is the third door into the
+     *      termination procedure (spec 7.3) and is not built, so a residual surviving forced
+     *      realization reverts the whole mark rather than booking part of it. Nothing is written
+     *      when it does.
+     *
+     *      **Manipulation surface.** The custody side is read live - the core's own USDC balance
+     *      plus each admitted adapter's `valuationInUSDC()` at its haircut; the exposure cap does
+     *      not clamp the read (`AYCRegistry.netValuationOf`). Two ceilings bound what a reported
+     *      gain can BOOK instead: the trust band - `booked * trustBand * elapsed`, the admission
+     *      row's per-second publisher trust, integrated since the book last advanced - and
+     *      recognized custody, so a gain never books past `value(AUM) - M_U` and I7 survives the
+     *      branch that computed both sides. An over-reporting adapter therefore books at the
+     *      band's rate however large it lies, same-block re-marks add nothing, and the ladder's
+     *      order cannot be moved. A donation of USDC to the core defers recognition of a real
+     *      impairment by exactly the donated amount. Losses book in full, immediately - only
+     *      gains are throttled. An adapter that does not answer its own read reverts this call; a
+     *      *sibling* that does not answer contributes its last booked balance instead (the
+     *      silent-adapter posture is #115's ruling).
+     * @param adapter The admitted adapter to mark; reverts if it was never admitted.
+     */
+    function mark(address adapter) external;
+
+    /**
      * @notice The haircut USDC value of every admitted AYC adapter (spec 3.8).
      * @dev The term I7 sums against `USDC.balanceOf(core)` to cover `M_U`. Denominated in USDC's
      *      native 6d, matching that balance; the 18d crossing is the caller's.
@@ -523,8 +564,9 @@ interface IViFiCore is IExtsload, IExttload {
      *      **The exposure cap does not bound this sum.** It bounds principal at deployment, and an
      *      AYC's value grows monotonically after that, so a healthy position passes its cap with
      *      certainty; clamping here would confiscate the yield the position exists to earn. A
-     *      mis-reporting adapter is therefore NOT bounded by the cap on this path - that is a
-     *      separate concern with its own defences, and #81 owns it.
+     *      mis-reporting adapter is therefore NOT bounded by the cap on this path - the mark's
+     *      gain ceilings bound what it can book (`mark`), and the remaining defences - staleness
+     *      posture, the scoped circuit breaker, the silent-adapter policy - are #115's.
      *
      *      **`unreadable` is a fact, not a policy.** It counts admitted adapters that did not
      *      answer. Whether a non-zero count should fail a solvency assertion, be carried at last

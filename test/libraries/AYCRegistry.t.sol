@@ -75,6 +75,35 @@ contract AYCRegistryTest is Test {
         core.listAdapter(a, _params(0, 0));
     }
 
+    /// @dev A zero band would freeze the mark's gain allowance for the
+    /// position's whole life, with no setter to repair it - unrepresentable
+    /// at the constructor, like the zero cap above. The band's compiled
+    /// range is #48's ruling; this is only the floor.
+    function test_listAdapter_rejectsZeroTrustBand() public {
+        address a = address(new HonestAdapter(1e6));
+        DataTypes.AdmissionParams memory p = _params(10_000e6, 0);
+        p.trustBand = 0;
+
+        vm.prank(GOV);
+        vm.expectRevert(Errors.AYC__ZeroTrustBand.selector);
+        core.listAdapter(a, p);
+    }
+
+    /// @dev A haircut above 100% would underflow inside the loop every mark
+    /// runs over every adapter - one bad listing bricks marking for all of
+    /// them, permanently, with no delist. 100% itself is legal: a full
+    /// discount is a zero contribution, not a panic.
+    function test_listAdapter_rejectsHaircutAboveTotal() public {
+        address a = address(new HonestAdapter(1e6));
+
+        vm.prank(GOV);
+        vm.expectRevert(Errors.AYC__HaircutExceedsTotal.selector);
+        core.listAdapter(a, _params(10_000e6, 10_001));
+
+        vm.prank(GOV);
+        core.listAdapter(a, _params(10_000e6, 10_000)); // the boundary lists
+    }
+
     function test_listAdapter_rejectsZeroAdapter() public {
         vm.prank(GOV);
         vm.expectRevert(Errors.AYC__ZeroAddress.selector);

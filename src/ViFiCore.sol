@@ -506,6 +506,40 @@ contract ViFiCore is ViFiCoreStorage, IViFiCore, ERC6909Claims, Extsload, Exttlo
     }
 
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
+    /*        Capital and keeper operations ( spec 3.7 )          */
+    /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
+
+    /// @inheritdoc IViFiCore
+    /// @dev The first direct-door entry (spec 5.1): it takes the lock itself
+    /// and leaves through the same close-assert every session does, which is
+    /// what puts I1-I5 over a ladder that writes `S_U`, `E_U`, and both pool
+    /// legs across every VFE at once. No gate: the keeper class is
+    /// permissionless, and the pause and termination gates land with #39/#54.
+    ///
+    /// The whole registry is touched rather than only what moved. A mark that
+    /// books is protocol-wide by construction - the spread is over every VFE -
+    /// and a mark that books nothing costs a few transient words to prove it
+    /// left the identities standing. The alternative, threading a touched set
+    /// out of the library, would make the assertion depend on the library
+    /// having reported honestly, which is the one thing a checkpoint may not
+    /// assume.
+    function mark(address adapter) external selfLock {
+        DataTypes.CoreStorage storage s = _coreStorage();
+
+        // The custody read is the core's own balance; the adapter half of
+        // `value(AUM)` is summed inside, through the AYCRead boundary. Native
+        // 6d crosses to the ledger's 18d inside the library, at its writes.
+        int256 y = s.mark(adapter, Currency.wrap(i_usdc).balanceOfSelf(), USDC_SCALE);
+
+        uint256 len = s.currencyIds.length;
+        for (uint256 i = 0; i < len; i++) {
+            _touch(s.currencyIds[i]);
+        }
+
+        emit Marked(adapter, y);
+    }
+
+    /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
     /*                 User facing Getter functions               */
     /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
 

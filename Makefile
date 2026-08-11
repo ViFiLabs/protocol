@@ -104,7 +104,7 @@ test-ci:
 # them write would overwrite the committed gas/size snapshots with numbers that
 # then fail the snapshot gate.
 coverage:
-	@FORGE_SNAPSHOT_EMIT=false $(FORGE) coverage --no-match-coverage "^(script|test)/|^src/mocks/" --report summary --report lcov
+	@FORGE_SNAPSHOT_EMIT=false $(FORGE) coverage --no-match-test "[bB]ytecodeSize" --no-match-coverage "^(script|test)/|^src/mocks/" --report summary --report lcov
 	@awk -F: -v min=$(COVERAGE_MIN) '/^LF:/{lf+=$$2} /^LH:/{lh+=$$2} \
 		END {pct = lf ? 100*lh/lf : 0; printf "\nline coverage %.1f%% (%d/%d), minimum %s%%\n", pct, lh, lf, min; \
 		if (lf == 0 || pct < min) exit 1}' lcov.info

@@ -52,6 +52,19 @@ library AYCRegistry {
         // append an adapter the set could never see - a silent no-op.
         require(params.exposureCap != 0, Errors.AYC__ZeroExposureCap());
 
+        // A zero band would freeze the mark's gain allowance at zero for the
+        // position's whole life, with no setter to repair it. The band's
+        // compiled range is #48's ruling; unrepresentable-at-zero is this
+        // constructor's own floor, same as the cap above.
+        require(params.trustBand != 0, Errors.AYC__ZeroTrustBand());
+
+        // A haircut above 100% underflows `netValuationOf` inside the loop
+        // every mark runs over every adapter, so one bad listing would brick
+        // marking for all of them - permanently, with no delist. Same posture
+        // as the band: the compiled range is #48's, the unrepresentable
+        // extreme is this constructor's.
+        require(params.haircut <= TOTAL_BPS, Errors.AYC__HaircutExceedsTotal());
+
         // The position opens at a zero balance: admission grants the right to
         // hold value, it does not book any. `params.validAt` is deliberately
         // unread - it is the stamp `afterTimelock` consumes, and that modifier
@@ -84,11 +97,14 @@ library AYCRegistry {
     ///      unreadable count alongside the total instead of hiding it.
     ///
     ///      **What a caller does with `unreadable` is not decided here**, and
-    ///      is #81's to rule: treating a silent adapter as zero tightens the
+    ///      is #115's to rule: treating a silent adapter as zero tightens the
     ///      bound and fails safe, but lets one broken adapter fail I7 for the
     ///      whole protocol; carrying its last booked balance keeps the close
     ///      alive against a number nothing currently confirms. This library
-    ///      reports both and chooses neither.
+    ///      reports both and chooses neither. Note the mark's own reader
+    ///      (`Airlock._recognizedAssets`) DID choose - a silent sibling
+    ///      carries its book there - so the two readers diverge until #115
+    ///      rules once, for both.
     ///
     ///      The haircut is applied per adapter, at its own admitted rate, so a
     ///      generous cap on one asset cannot subsidize another's discount.
@@ -107,24 +123,43 @@ library AYCRegistry {
         // ticket that introduces de-admission adds it back with its own test.
         uint256 len = s.adapters.length;
         for (uint256 i = 0; i < len; i++) {
-            address adapter = s.adapters[i];
-
-            (bool ok, uint256 gross) = AYCRead.valuationOf(adapter);
+            (bool ok, uint256 net) = netValuationOf(s, s.adapters[i]);
             if (!ok) {
                 unreadable++;
                 continue;
             }
-
-            // The haircut discounts what an honest adapter reports. The
-            // exposure cap deliberately does NOT clamp here: it bounds
-            // principal at deployment, and an AYC's value grows monotonically
-            // after that - sUSDS's whole premise. Clamping the live valuation
-            // would confiscate accrued yield the moment a healthy position
-            // matured past its cap, which is certain rather than exceptional.
-            // A mis-reporting adapter is a different concern with its own
-            // defences (staleness posture, trust band, circuit breaker); it is
-            // not this ceiling's job (#81).
-            total += gross - (gross * s.ayc[adapter].haircut) / TOTAL_BPS;
+            total += net;
         }
+    }
+
+    /// @notice One adapter's custody value after its own haircut, 6d.
+    /// @dev The single place the haircut is applied, so the custody sum above
+    ///      and the signed mark (`Airlock.mark`) can never disagree about what
+    ///      an adapter is worth.
+    ///
+    ///      **The exposure cap does not enter here.** It bounds principal at
+    ///      deployment, and an AYC's value grows monotonically after that, so
+    ///      clamping the live valuation would confiscate accrued yield the
+    ///      moment a healthy position matured past its cap - certain rather
+    ///      than exceptional. What a mis-reported number can BOOK is bounded
+    ///      at the mark's gain ceilings (`Airlock.mark`); the remaining
+    ///      defences are #115's.
+    ///
+    ///      Quoted in the adapter's own unit - USDC's native 6d, the unit
+    ///      `valuationInUSDC` returns and the unit `USDC.balanceOf(core)` is
+    ///      summed against in I7. The 18d ledger crossing happens at the write
+    ///      boundary in `Airlock.mark`, never here.
+    /// @return ok Whether the adapter answered its read at all.
+    /// @return net Its haircut value, 6d; zero when `ok` is false.
+    function netValuationOf(DataTypes.CoreStorage storage s, address adapter)
+        internal
+        view
+        returns (bool ok, uint256 net)
+    {
+        uint256 gross;
+        (ok, gross) = AYCRead.valuationOf(adapter);
+        if (!ok) return (false, 0);
+
+        net = gross - (gross * s.ayc[adapter].haircut) / TOTAL_BPS;
     }
 }

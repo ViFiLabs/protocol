@@ -149,7 +149,11 @@ contract ViFiCoreStorageTest is Test {
         assertEq(_load(p + 1), A + 1, "exposureCap");
         assertEq(_load(p + 2), A + 2, "haircut");
         assertEq(_load(p + 3), A + 3, "trustBand");
-        assertEq(_load(p + 4), 0xEE | (uint256(0xFF) << 64), "staleness|harvestCadence packed");
+        assertEq(
+            _load(p + 4),
+            0xEE | (uint256(0xFF) << 64) | (uint256(0xAA) << 128),
+            "staleness|harvestCadence|lastMarkAt packed"
+        );
     }
 
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
@@ -205,5 +209,6 @@ contract ViFiCoreStorageTest is Test {
         vm.snapshotValue("AYCPosition.haircut offset", 2);
         vm.snapshotValue("AYCPosition.trustBand offset", 3);
         vm.snapshotValue("AYCPosition.staleness offset", 4);
+        vm.snapshotValue("AYCPosition.lastMarkAt offset", 4);
     }
 }

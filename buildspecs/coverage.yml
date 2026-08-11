@@ -36,7 +36,11 @@ phases:
 
   build:
     commands:
-      - forge coverage --report lcov --report summary
+      # bytecodeSize assertions measure the artifact of the build they run
+      # in, and coverage builds are instrumented and unoptimized - the wrong
+      # artifact to hold against EIP-170. The pr and merge gates size the
+      # real one.
+      - forge coverage --no-match-test '[bB]ytecodeSize' --report lcov --report summary
       - |
         python3 - << 'PYEOF'
         import os, sys

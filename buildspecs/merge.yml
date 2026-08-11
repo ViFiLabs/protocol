@@ -33,7 +33,9 @@ phases:
 
   build:
     commands:
-      - forge build --sizes
+      # Sizes over deployables only, in lockstep with pr.yml: test/** holds
+      # `is ViFiCore` harnesses that legitimately exceed EIP-170.
+      - forge build --skip 'test/**' --sizes
       # Fails on formatting drift before the heavier merge-profile tests run.
       - forge fmt --check
       # Keeps first-party event declarations in the admitted contract interfaces.
