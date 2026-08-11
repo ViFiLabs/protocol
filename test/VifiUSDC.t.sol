@@ -268,6 +268,10 @@ contract VifiUSDCTest is Test {
         assertEq(usdc.balanceOf(address(vault)), 0);
     }
 
+    /// @dev Reads the shipped ABI off disk, so it depends on a prior `forge
+    /// build` under the production profile. `forge coverage` compiles
+    /// unoptimized for source mapping and writes no artifact to out/, which is
+    /// why buildspecs/coverage.yml builds before it runs.
     function test_productionAbiHasNoAssetMovingPath() public view {
         string memory json = vm.readFile("out/VifiUSDC.sol/VifiUSDC.json");
         string[] memory methods = vm.parseJsonKeys(json, ".methodIdentifiers");

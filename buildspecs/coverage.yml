@@ -36,6 +36,11 @@ phases:
 
   build:
     commands:
+      # Emits the production artifacts under out/. `forge coverage` compiles
+      # unoptimized for source mapping and writes no artifact there, so a test
+      # that reads the shipped ABI off disk has nothing to read without this
+      # step. pr.yml gets the same artifacts from its own `forge build --sizes`.
+      - forge build
       - forge coverage --report lcov --report summary
       - |
         python3 - << 'PYEOF'
