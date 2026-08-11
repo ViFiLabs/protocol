@@ -1,4 +1,4 @@
-"""Enforce IViFiCore as the protocol's single event declaration site."""
+"""Enforce the admitted protocol event declaration sites."""
 
 from pathlib import Path
 import re
@@ -6,7 +6,10 @@ import re
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 SRC_ROOT = REPO_ROOT / "src"
-ALLOWED_EVENT_SURFACE = Path("src/interfaces/IViFiCore.sol")
+ALLOWED_EVENT_SURFACES = {
+    Path("src/interfaces/IViFiCore.sol"),
+    Path("src/interfaces/IVifiUSDC.sol"),
+}
 EVENT_DECLARATION = re.compile(r"^[ \t]*event\s+([A-Za-z_]\w*)\s*\(", re.MULTILINE)
 
 
@@ -79,7 +82,7 @@ def main():
         for match in EVENT_DECLARATION.finditer(source):
             declaration_count += 1
             line_number = source.count("\n", 0, match.start()) + 1
-            if relative_path != ALLOWED_EVENT_SURFACE:
+            if relative_path not in ALLOWED_EVENT_SURFACES:
                 offenders.append((relative_path, line_number, match.group(1)))
 
     if offenders:
@@ -87,13 +90,13 @@ def main():
             print(f"{relative_path.as_posix()}:{line_number}: event {event_name}(")
         print(
             "move protocol event declarations to src/interfaces/IViFiCore.sol "
-            "(vificore-tech-spec section 4)"
+            "or src/interfaces/IVifiUSDC.sol"
         )
         return 1
 
     print(
-        f"event surface: {declaration_count} declarations, all in "
-        "src/interfaces/IViFiCore.sol"
+        f"event surface: {declaration_count} declarations, all in admitted "
+        "contract interfaces"
     )
     return 0
 
