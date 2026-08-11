@@ -360,6 +360,20 @@ contract ViFiCoreExpansionTest is Test {
         assertApproxEqRel(prPost, oR, 1e12, "the crossing pins P_R' to O_R");
     }
 
+    /// @dev A drained pool under a sub-parity rate floors both legs, so a dust
+    /// entry would book the caller's dollar into escrow and mint nothing. The
+    /// row refuses rather than keep it; zero in for zero out stays a no-op.
+    function test_expansion_revertsWhenTheEntryMintsNothing() public {
+        // oR below par, no pool to swap the minted R against.
+        core.seedExpansionState(CCY, SR, SF, 0, 0, 0.79e18, 5e18, 0, 0);
+
+        vm.expectRevert(Errors.VARQ__ZeroOutput.selector);
+        core.expand(CCY, 1);
+
+        // One wei above the boundary the fiat leg rounds to a whole unit.
+        assertGt(core.expand(CCY, 2), 0, "the smallest accepted entry still mints");
+    }
+
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
     /*                the differential ( mpmath )                 */
     /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
@@ -376,20 +390,6 @@ contract ViFiCoreExpansionTest is Test {
     /// forge-config: default.fuzz.runs = 64
     /// forge-config: pr.fuzz.runs = 128
     /// forge-config: ci.fuzz.runs = 256
-    /// @dev A drained pool under a sub-parity rate floors both legs, so a dust
-    /// entry would book the caller's dollar into escrow and mint nothing. The
-    /// row refuses rather than keep it; zero in for zero out stays a no-op.
-    function test_expansion_revertsWhenTheEntryMintsNothing() public {
-        // oR below par, no pool to swap the minted R against.
-        core.seedExpansionState(CCY, SR, SF, 0, 0, 0.79e18, 5e18, 0, 0);
-
-        vm.expectRevert(Errors.VARQ__ZeroOutput.selector);
-        core.expand(CCY, 1);
-
-        // One wei above the boundary the fiat leg rounds to a whole unit.
-        assertGt(core.expand(CCY, 2), 0, "the smallest accepted entry still mints");
-    }
-
     function test_fuzz_expansion_differentialCrossingSplit(uint256 sR, uint256 pR, uint256 oR, uint256 cU, uint256 dU)
         public
     {
