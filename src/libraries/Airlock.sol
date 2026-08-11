@@ -43,7 +43,11 @@ library Airlock {
     /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
 
     /// @notice Marks one adapter, both signs on one entry (spec 3.7.2, CM 5.5).
-    /// @dev `y` is the change in the adapter's valuation since its last mark.
+    /// @dev `y` is the change this mark BOOKED: the valuation change since the
+    ///      last mark for a loss, and that change under two gain ceilings -
+    ///      the trust-band rate and recognized custody - for a gain, with the
+    ///      remainder deferred to later marks rather than lost (see the gain
+    ///      branch).
     ///      Harvest is the other half of the spec's definition and is absent
     ///      here because `IAYCAdapter` carries the read alone: the asset-side
     ///      `harvest` needs the transient custody flow the AYC adapter spec
@@ -64,8 +68,8 @@ library Airlock {
     /// @param custodyNative The core's own USDC balance, native 6d - the other
     ///        half of `value(AUM)` alongside the adapter sum (spec 3.8).
     /// @param usdScale The 6d-to-18d up-scale for USDC (`MoneyLibrary`).
-    /// @return y The signed mark, 18d: the adapter's valuation now against what
-    ///         its last mark read.
+    /// @return y The signed mark, 18d: what this call booked. Negative in
+    ///         full, positive up to the gain ceilings.
     function mark(DataTypes.CoreStorage storage s, address adapter, uint256 custodyNative, uint256 usdScale)
         internal
         returns (int256 y)
@@ -73,27 +77,73 @@ library Airlock {
         require(AYCRegistry.isAdmitted(s, adapter), Errors.AYC__NotAdmitted(adapter));
 
         (uint256 recognized, uint256 net) = _recognizedAssets(s, adapter, custodyNative, usdScale);
-        uint256 booked = Dollars.unwrap(s.ayc[adapter].balance);
-
-        // The book advances to the reading on both branches, which is what
-        // makes `y` the change since the last mark rather than the change since
-        // the last *booking*. Anything the spread's floors leave behind is not
-        // lost - it rests as slack, real backing with no claimant yet, and the
-        // next loss nets against it (CM 5.5, stage 1).
-        s.ayc[adapter].balance = Dollars.wrap(net);
+        DataTypes.AYCPosition storage position = s.ayc[adapter];
+        uint256 booked = Dollars.unwrap(position.balance);
+        uint256 mU = _solvencyAggregate(s);
 
         if (net >= booked) {
-            _bookGain(s, net - booked);
-            return SafeCast.toInt256(net - booked);
+            // Two ceilings on the gain, and the book advances by what BOOKS
+            // rather than to the reading - so anything a ceiling defers
+            // re-presents at the next mark instead of being confiscated, which
+            // is what lets a ceiling exist at all against a quantity that
+            // grows without bound (the level-cap lesson of the exposure cap).
+            //
+            //   the trust band   `booked * trustBand * elapsed`: honest yield
+            //                    arrives at a rate, a fabrication arrives as a
+            //                    step, and the two are separable by speed
+            //                    where no level bound can separate them by
+            //                    size. Aave's CAPO adapters bound yield-
+            //                    bearing collateral the same way.
+            //   recognized       what custody supports: booking past it is
+            //                    I7's `M_U <= value(AUM)` broken by the very
+            //                    call that computed both sides. Not a bare
+            //                    require - a sibling holding a real unbooked
+            //                    gain makes `recognized` understate custody,
+            //                    and an honest mark must not revert for it.
+            //
+            // The deferred remainder rests where an unbooked gain always
+            // rests: as slack, priced live by the next mark's `recognized`.
+            uint256 gain = Math.min(net - booked, _gainAllowance(position, booked, usdScale));
+            gain = Math.min(gain, recognized > mU ? recognized - mU : 0);
+
+            position.balance = Dollars.wrap(booked + gain);
+            position.lastMarkAt = uint64(block.timestamp);
+            _bookGain(s, gain);
+            return SafeCast.toInt256(gain);
         }
 
-        // Stage 1, slack: the loss nets against unrecognized gain with no
-        // bucket entry at all. It needs no branch of its own - `recognized`
-        // prices custody live, so a residual exists only once slack is spent.
-        uint256 mU = _solvencyAggregate(s);
+        // A loss advances the book to the reading in full - impairment is
+        // never deferred, only gains are throttled. Stage 1, slack: the loss
+        // nets against unrecognized gain with no bucket entry at all. It needs
+        // no branch of its own - `recognized` prices custody live, so a
+        // residual exists only once slack is spent.
+        position.balance = Dollars.wrap(net);
+        position.lastMarkAt = uint64(block.timestamp);
         if (mU > recognized) _absorb(s, mU - recognized);
 
         return -SafeCast.toInt256(booked - net);
+    }
+
+    /// @notice The most a mark may book as gain right now, 18d.
+    /// @dev The rate bound: `booked * trustBand * elapsed`, the admission row's
+    ///      trust in the publisher integrated over the time since the book
+    ///      last advanced. Repeated marks integrate to the same allowance one
+    ///      mark would have had, so walking a fabrication in through many
+    ///      small marks buys nothing; marks in one block book nothing extra.
+    ///
+    ///      A fresh position (`booked == 0`) has no book to rate against, so
+    ///      its first mark is bounded by the exposure cap instead - the
+    ///      principal the protocol chose to put at risk, which is what a
+    ///      first reading should approximate. The checked `trustBand *
+    ///      elapsed` product reverts only on a band far past #48's range.
+    function _gainAllowance(DataTypes.AYCPosition storage position, uint256 booked, uint256 usdScale)
+        private
+        view
+        returns (uint256)
+    {
+        if (booked == 0) return Dollars.unwrap(MoneyLibrary.toDollars(position.exposureCap, usdScale));
+        uint256 elapsed = block.timestamp - position.lastMarkAt;
+        return Math.mulDiv(booked, position.trustBand * elapsed, WAD);
     }
 
     /// @notice `value(AUM)` as this mark is entitled to read it, 18d.

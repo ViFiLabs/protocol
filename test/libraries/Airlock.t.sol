@@ -320,7 +320,15 @@ contract AirlockMarkTest is Test {
         core.register(CCY2);
         uint256 escrow2 = _escrow(CCY2);
 
-        _markAt(BOOKED + 148e6);
+        // The book opens two dollars above M_U, Example 7's slack, so the
+        // recognized ceiling clears the whole 148 and the split alone is what
+        // is measured. The old seeding left the book at 133 against an M_U of
+        // 183.5 - custody nowhere near the escrow it backs - which is exactly
+        // the state the ceiling now refuses to deepen.
+        uint256 booked = EU + escrow2 + FLOAT + 2e18;
+        core.seedBooked(address(adapter), booked);
+
+        _markAt((booked / 1e12) + 148e6);
 
         uint256 total = EU + escrow2;
         assertEq(_escrow(CCY) - EU, (148e18 * EU) / total, "the first VFE's share is not proportional");
@@ -350,6 +358,88 @@ contract AirlockMarkTest is Test {
         assertEq(y, 0, "an unchanged position reported a mark");
         assertEq(_escrow(CCY), EU, "E_U moved on a zero mark");
         assertEq(core.floatOf(), FLOAT, "the float moved on a zero mark");
+    }
+
+    /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
+    /*                  P4 - the gain ceilings                    */
+    /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
+
+    /// @dev The recognized ceiling, at the review's own fixture: the books sum
+    /// to exactly M_U, the sibling falls to 6 unmarked, the target rises 10
+    /// and is the one marked. `recognized` prices the sibling at its live 6,
+    /// so only 6 of the 10 books - without the ceiling M_U ends at 141 against
+    /// custody of 137, I7 broken by the branch that computed both sides. The
+    /// remainder is deferred, not confiscated: the sibling's own mark absorbs
+    /// its standing loss, and the target's next mark books the rest.
+    function test_mark_aGainNeverOutrunsRecognizedCustody() public {
+        _seedExample7();
+        SettableAdapter sibling = new SettableAdapter(10e6);
+        _admit(address(sibling));
+        core.seedBooked(address(sibling), 10e18);
+        core.seedBooked(address(adapter), 121e18); // the two books are M_U's 131, no slack
+        sibling.set(6e6);
+        adapter.set(131e6);
+
+        int256 y = core.doMark(address(adapter), 0);
+
+        assertEq(y, 6e18, "the gain outran what custody supports");
+        assertEq(core.bookedOf(address(adapter)), 127e18, "the book advanced past what booked");
+        assertLe(core.floatOf() + _escrow(CCY), 137e18, "M_U outran the custody backing it");
+
+        core.doMark(address(sibling), 0); // absorbs the sibling's standing 4
+        vm.warp(block.timestamp + 1);
+        int256 rest = core.doMark(address(adapter), 0);
+
+        assertEq(rest, 4e18, "the deferred gain did not re-present");
+        assertEq(core.bookedOf(address(adapter)), 131e18, "the book did not close on the reading");
+    }
+
+    /// @dev The trust band separates honest yield from a fabrication by speed:
+    /// a jump books only the band integrated over the time since the book last
+    /// advanced, and the remainder re-presents at later marks. Same-block
+    /// marks add nothing, so the jump cannot be walked in through many small
+    /// marks either - repeated marks integrate to the one allowance.
+    function test_mark_aGainBooksNoFasterThanTheTrustBand() public {
+        SettableAdapter fresh = new SettableAdapter(100e6);
+        DataTypes.AdmissionParams memory p = DataTypes.AdmissionParams({
+            exposureCap: 1_000_000e6,
+            haircut: 0,
+            trustBand: 1e14, // 0.01% of the book per second
+            staleness: 1 days,
+            harvestCadence: 1 days,
+            validAt: 0
+        });
+        vm.prank(GOVERNANCE);
+        core.listAdapter(address(fresh), p);
+        core.seedBooked(address(fresh), 100e18);
+
+        vm.warp(100); // the book has never advanced, so the clock reads from zero
+        fresh.set(105e6);
+
+        assertEq(core.doMark(address(fresh), 0), 1e18, "the band did not clamp the jump");
+        assertEq(core.bookedOf(address(fresh)), 101e18, "the book advanced past what booked");
+        assertEq(core.doMark(address(fresh), 0), 0, "a same-block re-mark booked something");
+
+        vm.warp(500); // four hundred seconds buys 4.04, so the remaining 4 books whole
+        assertEq(core.doMark(address(fresh), 0), 4e18, "the remainder did not re-present");
+        assertEq(core.bookedOf(address(fresh)), 105e18, "the book did not close on the reading");
+    }
+
+    /// @dev A fresh position has no book to rate against, so its first mark is
+    /// bounded by the principal the protocol chose to put at risk - the
+    /// exposure cap, in its one other job beside the admission sentinel.
+    function test_mark_theFirstMarkIsBoundedByPrincipal() public {
+        SettableAdapter fresh = new SettableAdapter(80e6);
+        DataTypes.AdmissionParams memory p = DataTypes.AdmissionParams({
+            exposureCap: 50e6, haircut: 0, trustBand: 1e18, staleness: 1 days, harvestCadence: 1 days, validAt: 0
+        });
+        vm.prank(GOVERNANCE);
+        core.listAdapter(address(fresh), p);
+
+        int256 y = core.doMark(address(fresh), 0);
+
+        assertEq(y, 50e18, "the first mark outran the principal bound");
+        assertEq(core.bookedOf(address(fresh)), 50e18, "the book advanced past the principal");
     }
 
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/

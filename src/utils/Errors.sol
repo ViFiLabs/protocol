@@ -228,6 +228,11 @@ library Errors {
     /// admitted, so this would append one the set can never see.
     error AYC__ZeroExposureCap();
 
+    /// @dev Admitting at a zero trust band. The band is the mark's gain
+    /// allowance rate, so zero would freeze gain recognition for the
+    /// position's whole life - there is no setter to repair it.
+    error AYC__ZeroTrustBand();
+
     /// @dev Marking an address the registry never admitted. The mark keys on the
     /// adapter as its valuation source (spec 3.7.2), so an unadmitted one has no
     /// booked balance to measure a change against.

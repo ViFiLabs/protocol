@@ -52,6 +52,12 @@ library AYCRegistry {
         // append an adapter the set could never see - a silent no-op.
         require(params.exposureCap != 0, Errors.AYC__ZeroExposureCap());
 
+        // A zero band would freeze the mark's gain allowance at zero for the
+        // position's whole life, with no setter to repair it. The band's
+        // compiled range is #48's ruling; unrepresentable-at-zero is this
+        // constructor's own floor, same as the cap above.
+        require(params.trustBand != 0, Errors.AYC__ZeroTrustBand());
+
         // The position opens at a zero balance: admission grants the right to
         // hold value, it does not book any. `params.validAt` is deliberately
         // unread - it is the stamp `afterTimelock` consumes, and that modifier

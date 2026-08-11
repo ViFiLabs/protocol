@@ -84,6 +84,10 @@ contract ViFiCoreMarkTest is Test {
         emit IViFiCore.Marked(address(adapter), -5e18);
         core.mark(address(adapter));
 
+        // A block's worth of time: a same-block gain books zero by design -
+        // the trust band integrates from the last advance, so back-to-back
+        // marks in one block cannot walk a jump in.
+        vm.warp(block.timestamp + 1);
         adapter.set(138e6);
         vm.expectEmit(true, false, false, true, address(core));
         emit IViFiCore.Marked(address(adapter), 10e18);

@@ -75,6 +75,20 @@ contract AYCRegistryTest is Test {
         core.listAdapter(a, _params(0, 0));
     }
 
+    /// @dev A zero band would freeze the mark's gain allowance for the
+    /// position's whole life, with no setter to repair it - unrepresentable
+    /// at the constructor, like the zero cap above. The band's compiled
+    /// range is #48's ruling; this is only the floor.
+    function test_listAdapter_rejectsZeroTrustBand() public {
+        address a = address(new HonestAdapter(1e6));
+        DataTypes.AdmissionParams memory p = _params(10_000e6, 0);
+        p.trustBand = 0;
+
+        vm.prank(GOV);
+        vm.expectRevert(Errors.AYC__ZeroTrustBand.selector);
+        core.listAdapter(a, p);
+    }
+
     function test_listAdapter_rejectsZeroAdapter() public {
         vm.prank(GOV);
         vm.expectRevert(Errors.AYC__ZeroAddress.selector);

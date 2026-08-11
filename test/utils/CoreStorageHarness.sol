@@ -98,5 +98,6 @@ contract CoreStorageHarness is ViFiCore {
         p.trustBand = A + 3;
         p.staleness = 0xEE;
         p.harvestCadence = 0xFF;
+        p.lastMarkAt = 0xAA;
     }
 }
