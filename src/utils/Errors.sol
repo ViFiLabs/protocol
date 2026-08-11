@@ -93,6 +93,34 @@ library Errors {
     error VFC__NotGovernance();
 
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
+    /*                   VifiUSDC ( VUSDC )                      */
+    /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
+
+    /// @notice The vault was constructed without a core address.
+    error VUSDC__ZeroCore();
+
+    /// @notice The vault was constructed without a USDC boundary token.
+    error VUSDC__ZeroUsdc();
+
+    /// @notice The vault was constructed without its immutable owner role.
+    error VUSDC__ZeroOwner();
+
+    /// @notice The vault was constructed without its immutable curator role.
+    error VUSDC__ZeroCurator();
+
+    /// @notice The vault was constructed without its immutable guardian role.
+    error VUSDC__ZeroGuardian();
+
+    /// @notice The core and vault were constructed with different USDC boundary assets.
+    error VUSDC__UsdcMismatch(address core, address vault);
+
+    /// @notice The vault asset does not use the required 6-decimal USDC scale.
+    error VUSDC__InvalidUsdcDecimals(uint8 decimals);
+
+    /// @notice ERC-7540 forbids previews for the asynchronous redemption leg.
+    error VUSDC__AsyncRedeemPreview();
+
+    /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
     /*                    ViFiRouter ( VFR )                     */
     /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
 
