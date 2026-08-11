@@ -412,17 +412,49 @@ contract AirlockMarkTest is Test {
         vm.prank(GOVERNANCE);
         core.listAdapter(address(fresh), p);
         core.seedBooked(address(fresh), 100e18);
+        core.doMark(address(fresh), 0); // the true first mark spends the principal grant and starts the clock
 
-        vm.warp(100); // the book has never advanced, so the clock reads from zero
+        vm.warp(101); // one hundred seconds on the clock
         fresh.set(105e6);
 
         assertEq(core.doMark(address(fresh), 0), 1e18, "the band did not clamp the jump");
         assertEq(core.bookedOf(address(fresh)), 101e18, "the book advanced past what booked");
         assertEq(core.doMark(address(fresh), 0), 0, "a same-block re-mark booked something");
 
-        vm.warp(500); // four hundred seconds buys 4.04, so the remaining 4 books whole
+        vm.warp(501); // four hundred seconds buys 4.04, so the remaining 4 books whole
         assertEq(core.doMark(address(fresh), 0), 4e18, "the remainder did not re-present");
         assertEq(core.bookedOf(address(fresh)), 105e18, "the book did not close on the reading");
+    }
+
+    /// @dev The review's collapse-then-recover bypass: a zero READING returns
+    /// the book to zero, and a zero book must not re-arm the first-mark
+    /// principal grant - a collapsed-then-recovered feed is the Summer.fi
+    /// mechanism, and arming it was free (slack covered the collapse). A
+    /// recovered book rates on the clock, the cap standing in only as the
+    /// base a zero book cannot provide.
+    function test_mark_aZeroReadingDoesNotRearmThePrincipalGrant() public {
+        SettableAdapter fresh = new SettableAdapter(10e6);
+        DataTypes.AdmissionParams memory p = DataTypes.AdmissionParams({
+            exposureCap: 1_000_000e6,
+            haircut: 0,
+            trustBand: 1e12, // 8.64% of the base per day
+            staleness: 1 days,
+            harvestCadence: 1 days,
+            validAt: 0
+        });
+        vm.prank(GOVERNANCE);
+        core.listAdapter(address(fresh), p);
+        core.seedBooked(address(fresh), 10e18);
+        core.doMark(address(fresh), 0); // the true first mark; the grant is spent
+
+        fresh.set(0);
+        core.doMark(address(fresh), 0); // the book returns to zero, free of charge
+
+        fresh.set(1_000_000e6);
+        assertEq(core.doMark(address(fresh), 0), 0, "the zero book re-armed the grant in-block");
+
+        vm.warp(block.timestamp + 1 days);
+        assertEq(core.doMark(address(fresh), 0), 86_400e18, "the recovered book did not rate on the clock");
     }
 
     /// @dev A fresh position has no book to rate against, so its first mark is

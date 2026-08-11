@@ -131,19 +131,28 @@ library Airlock {
     ///      mark would have had, so walking a fabrication in through many
     ///      small marks buys nothing; marks in one block book nothing extra.
     ///
-    ///      A fresh position (`booked == 0`) has no book to rate against, so
-    ///      its first mark is bounded by the exposure cap instead - the
-    ///      principal the protocol chose to put at risk, which is what a
-    ///      first reading should approximate. The checked `trustBand *
+    ///      The exposure cap enters twice, one narrow role each. The TRUE
+    ///      first mark - `lastMarkAt == 0`, a book that has never advanced -
+    ///      is bounded by the cap whole: no book to rate against, and the
+    ///      principal the protocol chose to put at risk is what a first
+    ///      reading should approximate. A book that RETURNED to zero is not
+    ///      that: the loss branch writes a zero reading straight to the book,
+    ///      so a collapsed-then-recovered feed re-enters with `booked == 0`
+    ///      and the clock still running - the Summer.fi shape - and it rates
+    ///      on the clock like everyone else, the cap standing in only for the
+    ///      base a zero book cannot provide. The checked `trustBand *
     ///      elapsed` product reverts only on a band far past #48's range.
     function _gainAllowance(DataTypes.AYCPosition storage position, uint256 booked, uint256 usdScale)
         private
         view
         returns (uint256)
     {
-        if (booked == 0) return Dollars.unwrap(MoneyLibrary.toDollars(position.exposureCap, usdScale));
+        uint256 cap = Dollars.unwrap(MoneyLibrary.toDollars(position.exposureCap, usdScale));
+        if (position.lastMarkAt == 0) return cap;
+
+        uint256 base = booked == 0 ? cap : booked;
         uint256 elapsed = block.timestamp - position.lastMarkAt;
-        return Math.mulDiv(booked, position.trustBand * elapsed, WAD);
+        return Math.mulDiv(base, position.trustBand * elapsed, WAD);
     }
 
     /// @notice `value(AUM)` as this mark is entitled to read it, 18d.
