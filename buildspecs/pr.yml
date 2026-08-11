@@ -43,7 +43,7 @@ phases:
       # Fails on any drift, which guarantees `forge fmt` was run. The same
       # check runs locally as a pre-commit hook.
       - forge fmt --check
-      # Keeps first-party protocol event declarations on IViFiCore's spec-4 surface.
+      # Keeps first-party event declarations in the admitted contract interfaces.
       - python3 tooling/check_event_surface.py
       # --isolate runs each top-level call as its own transaction: required
       # for the gas accounting behind the snapshots to be accurate.

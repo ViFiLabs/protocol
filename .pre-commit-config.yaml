@@ -9,7 +9,7 @@
 #
 # What fires:
 #   commit-msg  -> Conventional Commit message enforcement (type + allowed scope)
-#   pre-commit  -> Solidity formatting and the single event declaration site
+#   pre-commit  -> Solidity formatting and the admitted event declaration sites
 #
 minimum_pre_commit_version: "3.5.0"
 
@@ -45,7 +45,7 @@ repos:
         files: \.sol$
         pass_filenames: true
       - id: event-surface
-        name: single event declaration site
+        name: admitted event declaration sites
         entry: python3 tooling/check_event_surface.py
         language: system
         files: \.sol$
