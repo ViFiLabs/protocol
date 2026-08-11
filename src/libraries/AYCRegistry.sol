@@ -90,11 +90,14 @@ library AYCRegistry {
     ///      unreadable count alongside the total instead of hiding it.
     ///
     ///      **What a caller does with `unreadable` is not decided here**, and
-    ///      is #81's to rule: treating a silent adapter as zero tightens the
+    ///      is #115's to rule: treating a silent adapter as zero tightens the
     ///      bound and fails safe, but lets one broken adapter fail I7 for the
     ///      whole protocol; carrying its last booked balance keeps the close
     ///      alive against a number nothing currently confirms. This library
-    ///      reports both and chooses neither.
+    ///      reports both and chooses neither. Note the mark's own reader
+    ///      (`Airlock._recognizedAssets`) DID choose - a silent sibling
+    ///      carries its book there - so the two readers diverge until #115
+    ///      rules once, for both.
     ///
     ///      The haircut is applied per adapter, at its own admitted rate, so a
     ///      generous cap on one asset cannot subsidize another's discount.
@@ -131,8 +134,9 @@ library AYCRegistry {
     ///      deployment, and an AYC's value grows monotonically after that, so
     ///      clamping the live valuation would confiscate accrued yield the
     ///      moment a healthy position matured past its cap - certain rather
-    ///      than exceptional. A mis-reporting adapter is a separate concern
-    ///      with its own defences (#81).
+    ///      than exceptional. What a mis-reported number can BOOK is bounded
+    ///      at the mark's gain ceilings (`Airlock.mark`); the remaining
+    ///      defences are #115's.
     ///
     ///      Quoted in the adapter's own unit - USDC's native 6d, the unit
     ///      `valuationInUSDC` returns and the unit `USDC.balanceOf(core)` is

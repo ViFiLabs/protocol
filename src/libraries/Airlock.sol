@@ -164,9 +164,10 @@ library Airlock {
     ///                       finds no residual left to take.
     ///        a silent one   its last booked balance. Silence is not evidence of
     ///                       loss, so it contributes neither slack nor
-    ///                       impairment - the neutral reading of the choice
-    ///                       `AYCRegistry.custodyValuation` deliberately leaves
-    ///                       open for its own caller.
+    ///                       impairment - a choice `AYCRegistry.custodyValuation`
+    ///                       deliberately leaves open for its own caller, so the
+    ///                       two readers diverge until #115 rules the
+    ///                       silent-adapter posture once, for both.
     /// @return recognized The recognized custody value, 18d.
     /// @return net The target's own haircut valuation, 18d. Not capped: the
     ///         exposure cap bounds principal at deployment, not the value a
@@ -306,12 +307,27 @@ library Airlock {
     ///      re-spreads across the rest. Weights are snapshotted so a write-down
     ///      inside the stage cannot reweight the stage that is producing it.
     ///
+    ///      Three VFEs weighted 60/30/10 and holding 100/5/100 in this bucket,
+    ///      against a need of 60:
+    ///
+    ///        round 1        open 100. Takes 36/5/6: B's bucket of 5 caps the
+    ///                       18 its weight asks for, and B leaves the open
+    ///                       set. taken 47.
+    ///        round 2        open 70 - membership fell, the weights did not.
+    ///                       Takes 11/-/1 of the 13 still owed. taken 59.
+    ///        round 3        1 owed, and both 1*60/70 and 1*10/70 floor to
+    ///                       zero, so nothing spends and the rounds break one
+    ///                       short with A and C still holding.
+    ///        the finisher   A gives the last 1. taken 60, and no bucket that
+    ///                       could have paid was left holding.
+    ///
     ///      Bounded at `len` rounds, which is exact rather than approximate: a
     ///      round that spends less than the need either exhausted a cap -
     ///      shrinking the open set, so at most `len` of those exist - or stopped
     ///      on integer floors, which strand under one wei per VFE. The greedy
     ///      finisher closes that remainder, so the pair leaves nothing.
-    /// @return taken What the stage absorbed; at most `need`.
+    /// @return taken What the stage absorbed: `min(need, the stage's own
+    ///         capacity)`, exactly. The finisher is what makes it an equality.
     function _spread(DataTypes.CoreStorage storage s, uint256 need, uint8 stage) private returns (uint256 taken) {
         uint256 len = s.currencyIds.length;
         uint256[] memory weights = new uint256[](len);
@@ -425,7 +441,16 @@ library Airlock {
     }
 
     /// @notice The USD one VFE can raise through P8 right now, 18d.
-    /// @dev CM Def. 15's effective gauge `z* + r*` in USD-raised semantics
+    /// @dev What the number is, before what it equals: the protocol raises USD
+    ///      by exercising R against escrow at par, and every exercise also
+    ///      consumes fiat at `P_R` that only the PARKED book can pay - pool
+    ///      fiat is not spendable until a balanced slice carries it across (CM
+    ///      5.3's routing discipline; the parked books are the only door to
+    ///      the pool). So `Z_F` is not merely a source. It is the budget for
+    ///      the whole operation, the pool half included, and the sign of
+    ///      `P_R - rho` is this function's only real question.
+    ///
+    ///      CM Def. 15's effective gauge `z* + r*` in USD-raised semantics
     ///      (R-1), expressed as the largest `r` the executor below actually
     ///      accepts rather than as the closed form - a capacity a caller cannot
     ///      draw would revert the whole ladder, and the ladder has nowhere to
@@ -436,14 +461,27 @@ library Airlock {
     ///                      and it is exact - the leg ceils into an integer
     ///                      `Z_F`, so nothing is lost.
     ///        with the pool `r > Z_R` pulls a balanced slice bringing `rho` per
-    ///                      unit against an exercise costing `P_R`, so
+    ///                      unit against an exercise costing `P_R`, so each
+    ///                      unit runs a deficit the standing `Z_F` funds:
     ///                      `r (P_R - rho) <= Z_F WAD - rho Z_R`. Two wei come
     ///                      off: one for the fiat leg's ceiling and one for the
     ///                      slice's own floor, neither of which the closed form
-    ///                      sees.
+    ///                      sees. At `P_R <= rho` the slice over-funds its own
+    ///                      exercise and only the removal bound binds.
     ///
     ///      Both are capped by the removal bound `Z_R + (X_R - x(W_F))`, which
     ///      is what keeps the `W_F`-service reserve in the pool (CM Def. 8).
+    ///
+    ///      The reference VFE (`P_R 18`, `rho 10`, `Z_F 300`, `Z_R 0`):
+    ///      `z* = min(0, 300/18) = 0`, the removal ceiling reads `83.33`, and
+    ///      the budget arm gives `300 / 8 = 37.5`, which binds. Nothing is
+    ///      parked in R and the answer is still 37.5 - the parked book is the
+    ///      door, not the stock, and note which ceiling bound: the pool held
+    ///      83.33 and the budget reached 37.5.
+    ///
+    ///      This is Def. 15's `liquid^eff_c` LESS `H_U + Q_U`. Those are not
+    ///      missing: `_absorb` drains both stages before stage 3 can run, so
+    ///      counting them here would raise the same dollars twice.
     function _raisable(DataTypes.VFE storage vfe) private view returns (uint256) {
         uint256 sR = vfe.sR;
         uint256 xR = vfe.xR;
