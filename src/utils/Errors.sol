@@ -233,6 +233,11 @@ library Errors {
     /// position's whole life - there is no setter to repair it.
     error AYC__ZeroTrustBand();
 
+    /// @dev Admitting at a haircut above 100%. The discount would underflow
+    /// inside the loop every mark runs over every adapter, so one bad listing
+    /// would brick marking for all of them - permanently, with no delist.
+    error AYC__HaircutExceedsTotal();
+
     /// @dev Marking an address the registry never admitted. The mark keys on the
     /// adapter as its valuation source (spec 3.7.2), so an unadmitted one has no
     /// booked balance to measure a change against.

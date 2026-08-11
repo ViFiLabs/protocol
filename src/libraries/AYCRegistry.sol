@@ -58,6 +58,13 @@ library AYCRegistry {
         // constructor's own floor, same as the cap above.
         require(params.trustBand != 0, Errors.AYC__ZeroTrustBand());
 
+        // A haircut above 100% underflows `netValuationOf` inside the loop
+        // every mark runs over every adapter, so one bad listing would brick
+        // marking for all of them - permanently, with no delist. Same posture
+        // as the band: the compiled range is #48's, the unrepresentable
+        // extreme is this constructor's.
+        require(params.haircut <= TOTAL_BPS, Errors.AYC__HaircutExceedsTotal());
+
         // The position opens at a zero balance: admission grants the right to
         // hold value, it does not book any. `params.validAt` is deliberately
         // unread - it is the stamp `afterTimelock` consumes, and that modifier
