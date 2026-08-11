@@ -457,6 +457,58 @@ contract AirlockMarkTest is Test {
         assertEq(core.doMark(address(fresh), 0), 86_400e18, "the recovered book did not rate on the clock");
     }
 
+    /// @dev Finding 2's spam scenario: the clock advances by what a mark
+    /// CONSUMED, so a no-op mark - a flat adapter, here - moves nothing, and
+    /// spam that reads as keeper activity cannot burn the allowance honest
+    /// yield accrues under. Three hundred quiet seconds book three hundred
+    /// seconds' worth, however many flat marks landed inside them.
+    function test_mark_aNoOpMarkDoesNotBurnTheAllowance() public {
+        SettableAdapter fresh = _freshWithBand(100e6, 1e14);
+        core.seedBooked(address(fresh), 100e18);
+        core.doMark(address(fresh), 0); // the first mark starts the clock at t = 1
+
+        vm.warp(101);
+        assertEq(core.doMark(address(fresh), 0), 0, "a flat mark booked");
+        vm.warp(201);
+        assertEq(core.doMark(address(fresh), 0), 0, "a flat mark booked");
+
+        vm.warp(301);
+        fresh.set(105e6);
+        assertEq(core.doMark(address(fresh), 0), 3e18, "the no-op marks burned the allowance");
+    }
+
+    /// @dev The exact version: a partial gain advances the clock in
+    /// proportion to the allowance it consumed, so the unconsumed window
+    /// carries. Consuming a fifth of five hundred seconds leaves four hundred
+    /// standing, and the same-block follow-up books exactly what they earn on
+    /// the advanced book.
+    function test_mark_aPartialGainCarriesTheUnconsumedWindow() public {
+        SettableAdapter fresh = _freshWithBand(100e6, 1e14);
+        core.seedBooked(address(fresh), 100e18);
+        core.doMark(address(fresh), 0); // the first mark starts the clock at t = 1
+
+        vm.warp(501); // five hundred seconds: the allowance stands at 5
+        fresh.set(101e6);
+        assertEq(core.doMark(address(fresh), 0), 1e18, "the gain did not book whole");
+
+        // A fifth consumed, so the clock sits at 101 and four hundred seconds
+        // carry: 101 * 1e14 * 400 / 1e18 on the advanced book.
+        fresh.set(110e6);
+        assertEq(core.doMark(address(fresh), 0), 4.04e18, "the unconsumed window did not carry");
+        assertEq(core.bookedOf(address(fresh)), 105.04e18, "the book did not take both bookings");
+    }
+
+    /// @dev One admission bundle per band-sensitive test, the band being the
+    /// one thing they vary.
+    function _freshWithBand(uint256 valueE6, uint256 band) internal returns (SettableAdapter fresh) {
+        fresh = new SettableAdapter(valueE6);
+        DataTypes.AdmissionParams memory p = DataTypes.AdmissionParams({
+            exposureCap: 1_000_000e6, haircut: 0, trustBand: band, staleness: 1 days, harvestCadence: 1 days, validAt: 0
+        });
+        vm.prank(GOVERNANCE);
+        core.listAdapter(address(fresh), p);
+    }
+
     /// @dev A fresh position has no book to rate against, so its first mark is
     /// bounded by the principal the protocol chose to put at risk - the
     /// exposure cap, in its one other job beside the admission sentinel.

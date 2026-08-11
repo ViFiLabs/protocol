@@ -103,11 +103,12 @@ library Airlock {
             //
             // The deferred remainder rests where an unbooked gain always
             // rests: as slack, priced live by the next mark's `recognized`.
-            uint256 gain = Math.min(net - booked, _gainAllowance(position, booked, usdScale));
+            uint256 allowance = _gainAllowance(position, booked, usdScale);
+            uint256 gain = Math.min(net - booked, allowance);
             gain = Math.min(gain, recognized > mU ? recognized - mU : 0);
 
             position.balance = Dollars.wrap(booked + gain);
-            position.lastMarkAt = uint64(block.timestamp);
+            _advanceClock(position, gain, allowance);
             _bookGain(s, gain);
             return SafeCast.toInt256(gain);
         }
@@ -153,6 +154,23 @@ library Airlock {
         uint256 base = booked == 0 ? cap : booked;
         uint256 elapsed = block.timestamp - position.lastMarkAt;
         return Math.mulDiv(base, position.trustBand * elapsed, WAD);
+    }
+
+    /// @dev The allowance clock advances by what the mark CONSUMED, not by the
+    ///      call: `elapsed * gain / allowance`, floored. A no-op mark - a flat
+    ///      adapter, or the recognized ceiling binding while the protocol is
+    ///      short - moves nothing, so spam that reads as keeper activity
+    ///      cannot burn the allowance honest yield accrues under. A gain that
+    ///      consumes the whole allowance stamps to now, and so does the true
+    ///      first mark, whose one-shot principal grant has no window to carry.
+    function _advanceClock(DataTypes.AYCPosition storage position, uint256 gain, uint256 allowance) private {
+        uint64 last = position.lastMarkAt;
+        if (last == 0 || gain == allowance) {
+            position.lastMarkAt = uint64(block.timestamp);
+            return;
+        }
+        if (gain == 0) return;
+        position.lastMarkAt = last + uint64(((block.timestamp - last) * gain) / allowance);
     }
 
     /// @notice `value(AUM)` as this mark is entitled to read it, 18d.
