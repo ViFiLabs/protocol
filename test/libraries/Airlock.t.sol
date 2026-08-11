@@ -7,7 +7,7 @@ import {DataTypes} from "src/utils/DataTypes.sol";
 import {Errors} from "src/utils/Errors.sol";
 import {Dollars} from "src/utils/Money.sol";
 import {AirlockHarness} from "test/utils/AirlockHarness.sol";
-import {RevertingAdapter, SettableAdapter} from "test/utils/AYCMocks.sol";
+import {OversizedAdapter, RevertingAdapter, SettableAdapter} from "test/utils/AYCMocks.sol";
 
 /// @notice P8, the de-risk passage: pulling deployed depth back to the hub.
 /// @dev CM's reference VFE throughout, so the worked numbers in section 5.3 are
@@ -800,6 +800,22 @@ contract AirlockMarkTest is Test {
 
         vm.expectRevert(abi.encodeWithSelector(Errors.AYC__AdapterUnreadable.selector, broken));
         core.doMark(broken, 0);
+    }
+
+    /// @dev Finding 5's control pair: an oversized return is contained at the
+    /// read - unreadable, not fatal. The rogue's own mark refuses for want of
+    /// a valuation; a healthy adapter beside it marks exactly as it would
+    /// alone, where an uncontained decode panicked the shared loop and made
+    /// the healthy adapter unmarkable.
+    function test_mark_anOversizedSiblingCannotBrickTheHealthyMark() public {
+        _seedExample7();
+        address rogue = address(new OversizedAdapter());
+        _admit(rogue);
+
+        vm.expectRevert(abi.encodeWithSelector(Errors.AYC__AdapterUnreadable.selector, rogue));
+        core.doMark(rogue, 0);
+
+        assertEq(_markAt(128e6), -5e18, "the oversized sibling changed the healthy mark");
     }
 
     /// @dev A silent SIBLING is survivable, and carries its last booked balance:

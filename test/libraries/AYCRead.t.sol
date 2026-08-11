@@ -7,6 +7,7 @@ import {
     GasHeavyAdapter,
     HonestAdapter,
     MutatingAdapter,
+    OversizedAdapter,
     ReentrantAdapter,
     RevertingAdapter,
     ShortReturnAdapter,
@@ -107,6 +108,17 @@ contract AYCReadTest is Test {
         this.readExternal(address(attacker));
 
         assertEq(victim.touched(), 0, "the re-entry mutated state");
+    }
+
+    /// @dev The boundary contains the return VALUE, not only the call: a
+    /// number no real custody reaches reads as unreadable rather than passing
+    /// into the caller's checked arithmetic, where it would panic the frame
+    /// the boundary exists to protect.
+    function test_valuationOf_anOversizedValueIsUnreadableNotFatal() public {
+        (bool ok, uint256 value) = this.readExternal(address(new OversizedAdapter()));
+
+        assertFalse(ok, "an impossible number read as an answer");
+        assertEq(value, 0);
     }
 
     function test_valuationOf_gas() public {

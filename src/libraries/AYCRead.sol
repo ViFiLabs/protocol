@@ -43,6 +43,15 @@ library AYCRead {
     /// before the first one, priced off this constant (see the header).
     uint256 internal constant READ_GAS_LIMIT = 200_000;
 
+    /// @dev The ceiling on a decoded valuation, 6d: 1e24 dollars, far past any
+    /// real custody. The boundary contains the return VALUE, not only the
+    /// call - an unbounded number would panic checked arithmetic in the
+    /// caller's frame, past the boundary, inside the loop every mark runs.
+    /// Chosen so every downstream step stays deep inside uint256: the BPS
+    /// haircut multiplies by 1e4 and the ledger crossing by 1e12, peaking a
+    /// reportable value at 1e46 against 2^256 ~ 1.16e77.
+    uint256 internal constant MAX_REPORTABLE = 1e30;
+
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
     /*                      Valuation read                        */
     /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
@@ -50,9 +59,13 @@ library AYCRead {
     /// @notice Reads an adapter's valuation without letting it stall the caller.
     /// @dev Returns `ok = false` for every failure mode, and never reverts: a
     ///      revert, running out of the capped gas, a return too short to decode,
-    ///      or an address with no code. A read starved by the caller's own gas
-    ///      lands in the same `(false, 0)` - distinguishing it is the caller's
-    ///      job, done once per loop rather than once per read (see the header).
+    ///      an address with no code, or a value past `MAX_REPORTABLE` - a
+    ///      number no real custody reaches, reported only by a bug or a
+    ///      compromise, and unreadable is what a caller can survive where a
+    ///      panic in its own frame is not. A read starved by the caller's own
+    ///      gas lands in the same `(false, 0)` - distinguishing it is the
+    ///      caller's job, done once per loop rather than once per read (see
+    ///      the header).
     /// @param adapter The admitted adapter to read.
     /// @return ok Whether the adapter answered.
     /// @return usdcValue The value it reported, 6d, or zero when `ok` is false.
@@ -66,6 +79,8 @@ library AYCRead {
         // the length check is what distinguishes an answer from an absence.
         if (!success || ret.length < 32) return (false, 0);
 
-        return (true, abi.decode(ret, (uint256)));
+        uint256 reported = abi.decode(ret, (uint256));
+        if (reported > MAX_REPORTABLE) return (false, 0);
+        return (true, reported);
     }
 }

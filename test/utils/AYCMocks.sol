@@ -67,6 +67,15 @@ contract GasHeavyAdapter is IAYCAdapter {
     }
 }
 
+/// @dev Reports a value no real custody can reach. The boundary must contain
+/// the return VALUE, not only the call: undecoded past `MAX_REPORTABLE` this
+/// would panic checked arithmetic in the caller's own frame.
+contract OversizedAdapter is IAYCAdapter {
+    function valuationInUSDC() external pure returns (uint256) {
+        return type(uint256).max;
+    }
+}
+
 /// @dev Returns less than a word, so a naive decode would read past the end.
 contract ShortReturnAdapter {
     fallback() external {
