@@ -113,6 +113,20 @@ contract CoreSlotsTest is Test {
         assertEq(_read(CoreSlots.fiatProxySlot(ccy)), _asWord(proxy));
     }
 
+    function test_vfeSupplySlots_matchTypedStorageGroundTruth() public {
+        h.seedVfe(CCY);
+        assertEq(uint256(_read(CoreSlots.yFSlot(CCY))), C + 4, "yF");
+        assertEq(uint256(_read(CoreSlots.wFSlot(CCY))), C + 5, "wF");
+        assertEq(uint256(_read(CoreSlots.wTknFSlot(CCY))), C + 6, "wTknF");
+        assertEq(uint256(_read(CoreSlots.zFSlot(CCY))), C + 7, "zF");
+        assertEq(uint256(_read(CoreSlots.xSynFSlot(CCY))), C + 29, "xSynF");
+    }
+
+    function test_vfeSupplySlots_unknownCurrencyReadsZero() public view {
+        assertEq(_read(CoreSlots.wFSlot(UNKNOWN_CCY)), bytes32(0), "unknown wF");
+        assertEq(_read(CoreSlots.xSynFSlot(UNKNOWN_CCY)), bytes32(0), "unknown xSynF");
+    }
+
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
     /*                       Batched Reads                        */
     /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/

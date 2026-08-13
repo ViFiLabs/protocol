@@ -65,6 +65,7 @@ contract CoreStorageHarness is ViFiCore {
         v.status = DataTypes.Status.Terminated;
         v.lockedRate = C + 27;
         v.thetaBreachedAt = 0xE2;
+        v.xSynF = Fiat.wrap(C + 29);
     }
 
     function seedFiatProxy(bytes32 ccy, address proxy) external {
