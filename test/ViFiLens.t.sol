@@ -119,4 +119,20 @@ contract ViFiLensTest is Test {
         probe.probe(bytes32(uint256(0xBEEF)), delta);
         assertEq(probe.midLock(), int256(delta), "mid-lock read equals booked delta");
     }
+
+    function test_getters_gas() public {
+        h.seedSingleton();
+        h.seedVfe(CCY);
+        lens.float();
+        vm.snapshotGasLastCall("ViFiLens.float");
+        lens.circulatingSupply(CCY);
+        vm.snapshotGasLastCall("ViFiLens.circulatingSupply");
+        lens.supplyBreakdown(CCY);
+        vm.snapshotGasLastCall("ViFiLens.supplyBreakdown");
+        lens.vFiatBalanceOf(address(0xB0B), CCY);
+        vm.snapshotGasLastCall("ViFiLens.vFiatBalanceOf");
+        lens.currencyDelta(address(this), bytes32(uint256(0xBEEF)));
+        vm.snapshotGasLastCall("ViFiLens.currencyDelta");
+        vm.snapshotValue("ViFiLens bytecode size", address(lens).code.length);
+    }
 }
