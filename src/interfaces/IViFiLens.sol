@@ -66,4 +66,18 @@ interface IViFiLens {
      * @return balance The holder's tokenized vFiat. // 18d
      */
     function vFiatBalanceOf(address owner, bytes32 ccy) external view returns (uint256 balance);
+
+    /**
+     * @notice A target's live delta in an asset during an open lock.
+     * @dev Transient state (EIP-1153) via exttload of the shared
+     *      CurrencyDelta slot; zero outside a lock. Sign convention:
+     *      positive = the core owes the target; negative = the target owes
+     *      the core. Meaningful only to same-transaction readers (routers,
+     *      integrations composing plans); indexers reading between
+     *      transactions always observe zero.
+     * @param target The delta holder (a locker or settlement counterparty).
+     * @param key The asset key (external token address widened, or vFiat id).
+     * @return delta The live signed delta.
+     */
+    function currencyDelta(address target, bytes32 key) external view returns (int256 delta);
 }

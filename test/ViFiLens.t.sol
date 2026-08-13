@@ -6,6 +6,7 @@ import {IViFiCore} from "src/interfaces/IViFiCore.sol";
 import {IViFiLens} from "src/interfaces/IViFiLens.sol";
 import {ViFiLens} from "src/ViFiLens.sol";
 import {CoreStorageHarness} from "test/utils/CoreStorageHarness.sol";
+import {LockHarness, LensDeltaProbe} from "test/utils/LockHarness.sol";
 import {Errors} from "src/utils/Errors.sol";
 import {Dollars, Fiat} from "src/utils/Money.sol";
 
@@ -95,5 +96,27 @@ contract ViFiLensTest is Test {
 
     function test_vFiatBalanceOf_zeroForUnknownOwner() public view {
         assertEq(lens.vFiatBalanceOf(address(0xDEAD), CCY), 0);
+    }
+
+    function test_currencyDelta_readsLiveDeltaMidLockAndZeroAfter() public {
+        LockHarness lockCore = new LockHarness(address(0xA0));
+        IViFiLens lockLens = new ViFiLens(IViFiCore(address(lockCore)));
+        LensDeltaProbe probe = new LensDeltaProbe(lockCore, lockLens);
+
+        bytes32 key = bytes32((uint256(1) << 160) | uint256(0xc0ffee));
+        probe.probe(key, int128(42));
+
+        assertEq(probe.midLock(), 42, "live delta visible through exttload mid-lock");
+        assertEq(lockLens.currencyDelta(address(probe), key), 0, "transient state gone after close");
+    }
+
+    function test_fuzz_currencyDelta_agreesWithAccounting(int128 delta) public {
+        delta = int128(bound(delta, type(int128).min + 1, type(int128).max));
+        LockHarness lockCore = new LockHarness(address(0xA0));
+        IViFiLens lockLens = new ViFiLens(IViFiCore(address(lockCore)));
+        LensDeltaProbe probe = new LensDeltaProbe(lockCore, lockLens);
+
+        probe.probe(bytes32(uint256(0xBEEF)), delta);
+        assertEq(probe.midLock(), int256(delta), "mid-lock read equals booked delta");
     }
 }

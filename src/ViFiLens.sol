@@ -5,6 +5,7 @@ import {IViFiCore} from "src/interfaces/IViFiCore.sol";
 import {IViFiLens} from "src/interfaces/IViFiLens.sol";
 import {ViFiLensStorage} from "src/ViFiLensStorage.sol";
 import {CoreSlots} from "src/libraries/CoreSlots.sol";
+import {CurrencyDelta} from "src/libraries/CurrencyDelta.sol";
 import {Dollars, Fiat} from "src/utils/Money.sol";
 
 /*
@@ -56,5 +57,10 @@ contract ViFiLens is ViFiLensStorage, IViFiLens {
     /// @inheritdoc IViFiLens
     function vFiatBalanceOf(address owner, bytes32 ccy) external view returns (uint256) {
         return uint256(i_core.extsload(CoreSlots.erc6909BalanceSlot(owner, uint256(ccy))));
+    }
+
+    /// @inheritdoc IViFiLens
+    function currencyDelta(address target, bytes32 key) external view returns (int256) {
+        return int256(uint256(i_core.exttload(CurrencyDelta._computeSlot(target, key))));
     }
 }
