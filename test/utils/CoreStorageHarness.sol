@@ -101,4 +101,8 @@ contract CoreStorageHarness is ViFiCore {
         p.harvestCadence = 0xFF;
         p.lastMarkAt = 0xAA;
     }
+
+    function mint6909(address to, bytes32 ccy, uint256 amount) external {
+        _mint(to, uint256(ccy), amount);
+    }
 }

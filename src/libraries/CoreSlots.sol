@@ -56,6 +56,11 @@ library CoreSlots {
     /// (17-25), status (26), lockedRate (27), thetaBreachedAt (28).
     uint256 internal constant VFE_X_SYN_F_OFFSET = 29;
 
+    /// @dev v4 ERC6909's sequential base slots (ViFiCoreStorage declares no
+    /// sequential storage, so the inherited bases sit at slots 0/1/2:
+    /// isOperator, balanceOf, allowance). Spec 6.5, mixed-layout rule.
+    uint256 internal constant ERC6909_BALANCE_OF_SLOT = 1;
+
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
     /*                      Slot Derivation                       */
     /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
@@ -110,6 +115,11 @@ library CoreSlots {
 
     function aycBase(address adapter) internal pure returns (bytes32) {
         return keccak256(abi.encode(adapter, aycSlot()));
+    }
+
+    /// @dev balanceOf is mapping(address owner => mapping(uint256 id => uint256)).
+    function erc6909BalanceSlot(address owner, uint256 id) internal pure returns (bytes32) {
+        return keccak256(abi.encode(id, keccak256(abi.encode(owner, ERC6909_BALANCE_OF_SLOT))));
     }
 
     function _topLevelSlot(uint256 offset) private pure returns (bytes32) {
