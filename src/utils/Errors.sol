@@ -127,13 +127,6 @@ library Errors {
     /// @notice A settlement would pull more than the caller's settlement bound.
     error VFR__MaximumInExceeded(uint256 max, uint256 actual);
 
-    /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
-    /*                     ViFiLens ( VFL )                       */
-    /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
-
-    /// @notice ViFiLens constructor zero-check.
-    error VFL__ZeroCore();
-
     // @notice Temporary error for unimplemented VARQ functions.
     /// @notice DEPRECATED: VARQ's pure-math stubs gained bodies (#23) - kept in place per the
     /// deprecate-by-annotation rule.
@@ -204,6 +197,13 @@ library Errors {
     /// opening price is set once, at birth, by the Issuer's commitment; a
     /// second seeding would reset it out from under the standing Guarantors.
     error SSAMM__BookAlreadySeeded(bytes32 ccy, bytes32 wrapper);
+
+    /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
+    /*                     ViFiLens ( VFL )                       */
+    /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
+
+    /// @notice ViFiLens constructor zero-check.
+    error VFL__ZeroCore();
 
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
     /*                           Money                            */

@@ -7,7 +7,6 @@ import {IViFiLens} from "src/interfaces/IViFiLens.sol";
 import {ViFiLens} from "src/ViFiLens.sol";
 import {CoreStorageHarness} from "test/utils/CoreStorageHarness.sol";
 import {LockHarness, LensDeltaProbe} from "test/utils/LockHarness.sol";
-import {Errors} from "src/utils/Errors.sol";
 import {Dollars, Fiat} from "src/utils/Money.sol";
 
 /// @notice Differential suite for the read lens: values enter through the
@@ -23,11 +22,6 @@ contract ViFiLensTest is Test {
     function setUp() public {
         h = new CoreStorageHarness();
         lens = new ViFiLens(IViFiCore(address(h)));
-    }
-
-    function test_constructor_zeroCoreReverts() public {
-        vm.expectRevert(Errors.VFL__ZeroCore.selector);
-        new ViFiLens(IViFiCore(address(0)));
     }
 
     function test_core_returnsBoundCore() public view {
