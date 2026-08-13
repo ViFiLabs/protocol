@@ -127,6 +127,13 @@ library Errors {
     /// @notice A settlement would pull more than the caller's settlement bound.
     error VFR__MaximumInExceeded(uint256 max, uint256 actual);
 
+    /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
+    /*                     ViFiLens ( VFL )                       */
+    /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
+
+    /// @notice ViFiLens constructor zero-check.
+    error VFL__ZeroCore();
+
     // @notice Temporary error for unimplemented VARQ functions.
     /// @notice DEPRECATED: VARQ's pure-math stubs gained bodies (#23) - kept in place per the
     /// deprecate-by-annotation rule.
