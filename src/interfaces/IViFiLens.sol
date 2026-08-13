@@ -55,4 +55,15 @@ interface IViFiLens {
      * @return zF Parked fiat book. // 18d
      */
     function supplyBreakdown(bytes32 ccy) external view returns (Fiat wTknF, Fiat xSynF, Fiat yF, Fiat zF);
+
+    /**
+     * @notice An owner's in-core vFiat balance (the ERC-6909 tokenized leaf),
+     *         decoded from the sequential v4 base slots.
+     * @dev Equals the core's public `balanceOf(owner, uint256(ccy))`; hosted
+     *      here so both storage regimes decode through one read surface.
+     * @param owner The balance holder.
+     * @param ccy The versioned currency id (the 6909 id is uint256(ccy)).
+     * @return balance The holder's tokenized vFiat. // 18d
+     */
+    function vFiatBalanceOf(address owner, bytes32 ccy) external view returns (uint256 balance);
 }

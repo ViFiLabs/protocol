@@ -52,4 +52,9 @@ contract ViFiLens is ViFiLensStorage, IViFiLens {
         yF = Fiat.wrap(uint256(i_core.extsload(CoreSlots.yFSlot(ccy))));
         zF = Fiat.wrap(uint256(i_core.extsload(CoreSlots.zFSlot(ccy))));
     }
+
+    /// @inheritdoc IViFiLens
+    function vFiatBalanceOf(address owner, bytes32 ccy) external view returns (uint256) {
+        return uint256(i_core.extsload(CoreSlots.erc6909BalanceSlot(owner, uint256(ccy))));
+    }
 }

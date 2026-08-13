@@ -80,4 +80,20 @@ contract ViFiLensTest is Test {
         assertEq(Fiat.unwrap(c), yF, "yF");
         assertEq(Fiat.unwrap(d), zF, "zF");
     }
+
+    function test_vFiatBalanceOf_matchesPublicGetter() public {
+        address owner = address(0xB0B);
+        h.mint6909(owner, CCY, 777);
+        assertEq(lens.vFiatBalanceOf(owner, CCY), h.balanceOf(owner, uint256(CCY)), "regimes agree");
+        assertEq(lens.vFiatBalanceOf(owner, CCY), 777, "value");
+    }
+
+    function test_fuzz_vFiatBalanceOf_matchesPublicGetter(address owner, bytes32 ccy, uint256 amount) public {
+        h.mint6909(owner, ccy, amount);
+        assertEq(lens.vFiatBalanceOf(owner, ccy), h.balanceOf(owner, uint256(ccy)));
+    }
+
+    function test_vFiatBalanceOf_zeroForUnknownOwner() public view {
+        assertEq(lens.vFiatBalanceOf(address(0xDEAD), CCY), 0);
+    }
 }
