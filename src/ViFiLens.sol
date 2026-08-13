@@ -5,7 +5,7 @@ import {IViFiCore} from "src/interfaces/IViFiCore.sol";
 import {IViFiLens} from "src/interfaces/IViFiLens.sol";
 import {ViFiLensStorage} from "src/ViFiLensStorage.sol";
 import {CoreSlots} from "src/libraries/CoreSlots.sol";
-import {Dollars} from "src/utils/Money.sol";
+import {Dollars, Fiat} from "src/utils/Money.sol";
 
 /*
 __      ___ ______ _   _
@@ -38,5 +38,18 @@ contract ViFiLens is ViFiLensStorage, IViFiLens {
     /// @inheritdoc IViFiLens
     function float() external view returns (Dollars) {
         return Dollars.wrap(uint256(i_core.extsload(CoreSlots.aUSlot())));
+    }
+
+    /// @inheritdoc IViFiLens
+    function circulatingSupply(bytes32 ccy) external view returns (Fiat) {
+        return Fiat.wrap(uint256(i_core.extsload(CoreSlots.wFSlot(ccy))));
+    }
+
+    /// @inheritdoc IViFiLens
+    function supplyBreakdown(bytes32 ccy) external view returns (Fiat wTknF, Fiat xSynF, Fiat yF, Fiat zF) {
+        wTknF = Fiat.wrap(uint256(i_core.extsload(CoreSlots.wTknFSlot(ccy))));
+        xSynF = Fiat.wrap(uint256(i_core.extsload(CoreSlots.xSynFSlot(ccy))));
+        yF = Fiat.wrap(uint256(i_core.extsload(CoreSlots.yFSlot(ccy))));
+        zF = Fiat.wrap(uint256(i_core.extsload(CoreSlots.zFSlot(ccy))));
     }
 }

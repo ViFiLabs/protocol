@@ -7,7 +7,7 @@ import {IViFiLens} from "src/interfaces/IViFiLens.sol";
 import {ViFiLens} from "src/ViFiLens.sol";
 import {CoreStorageHarness} from "test/utils/CoreStorageHarness.sol";
 import {Errors} from "src/utils/Errors.sol";
-import {Dollars} from "src/utils/Money.sol";
+import {Dollars, Fiat} from "src/utils/Money.sol";
 
 /// @notice Differential suite for the read lens: values enter through the
 /// harness's typed storage accessor and leave through the lens getters, so a
@@ -44,5 +44,40 @@ contract ViFiLensTest is Test {
     function test_float_matchesSeededSingleton() public {
         h.seedSingleton();
         assertEq(Dollars.unwrap(lens.float()), C + 0, "aU via lens");
+    }
+
+    function test_circulatingSupply_matchesSeededVfe() public {
+        h.seedVfe(CCY);
+        assertEq(Fiat.unwrap(lens.circulatingSupply(CCY)), C + 5, "wF via lens");
+    }
+
+    function test_circulatingSupply_unregisteredCurrencyReadsZero() public view {
+        assertEq(Fiat.unwrap(lens.circulatingSupply(keccak256("UNKNOWN.v1"))), 0);
+    }
+
+    function test_supplyBreakdown_matchesSeededVfe() public {
+        h.seedVfe(CCY);
+        (Fiat wTknF, Fiat xSynF, Fiat yF, Fiat zF) = lens.supplyBreakdown(CCY);
+        assertEq(Fiat.unwrap(wTknF), C + 6, "wTknF");
+        assertEq(Fiat.unwrap(xSynF), C + 29, "xSynF");
+        assertEq(Fiat.unwrap(yF), C + 4, "yF");
+        assertEq(Fiat.unwrap(zF), C + 7, "zF");
+    }
+
+    function test_fuzz_supplyGetters_matchSeededState(
+        bytes32 ccy,
+        uint256 wF,
+        uint256 wTknF,
+        uint256 xSynF,
+        uint256 yF,
+        uint256 zF
+    ) public {
+        h.seedSupplyTree(ccy, wF, wTknF, xSynF, yF, zF);
+        assertEq(Fiat.unwrap(lens.circulatingSupply(ccy)), wF, "wF");
+        (Fiat a, Fiat b, Fiat c, Fiat d) = lens.supplyBreakdown(ccy);
+        assertEq(Fiat.unwrap(a), wTknF, "wTknF");
+        assertEq(Fiat.unwrap(b), xSynF, "xSynF");
+        assertEq(Fiat.unwrap(c), yF, "yF");
+        assertEq(Fiat.unwrap(d), zF, "zF");
     }
 }

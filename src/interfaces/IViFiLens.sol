@@ -2,7 +2,7 @@
 pragma solidity 0.8.30;
 
 import {IViFiCore} from "src/interfaces/IViFiCore.sol";
-import {Dollars} from "src/utils/Money.sol";
+import {Dollars, Fiat} from "src/utils/Money.sol";
 
 /// @notice Canonical read lens over ViFiCore (spec 3.8.1, the StateView
 /// pattern): unprivileged, replaceable, holding no state but the core
@@ -32,4 +32,27 @@ interface IViFiLens {
      * @return aU The float. // 18d
      */
     function float() external view returns (Dollars aU);
+
+    /**
+     * @notice W_F, a currency's true circulating vFiat (the aggregate over
+     *         the modality leaves, I9).
+     * @dev The off-chain-reader guard (overview spec 5): the ERC20 proxy's
+     *      totalSupply() reports ONLY the tokenized leaf W_tkn_F. Consumers
+     *      needing circulating supply MUST read this, never the token.
+     * @param ccy The versioned currency id.
+     * @return wF Circulating vFiat. // 18d
+     */
+    function circulatingSupply(bytes32 ccy) external view returns (Fiat wF);
+
+    /**
+     * @notice The S_F location tree's leaves for one currency.
+     * @dev Live booked values; components of I9 (wF == wTknF + xSynF) and
+     *      the S_F conservation row. Order fixed by overview spec 5.
+     * @param ccy The versioned currency id.
+     * @return wTknF Tokenized leaf (ERC-6909 table total). // 18d
+     * @return xSynF Book-entry leaf (sum of wrapper books' synthetic legs). // 18d
+     * @return yF vpAMM fiat reserve. // 18d
+     * @return zF Parked fiat book. // 18d
+     */
+    function supplyBreakdown(bytes32 ccy) external view returns (Fiat wTknF, Fiat xSynF, Fiat yF, Fiat zF);
 }

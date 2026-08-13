@@ -102,6 +102,15 @@ contract CoreStorageHarness is ViFiCore {
         p.lastMarkAt = 0xAA;
     }
 
+    function seedSupplyTree(bytes32 ccy, uint256 wF, uint256 wTknF, uint256 xSynF, uint256 yF, uint256 zF) external {
+        DataTypes.VFE storage v = _coreStorage().vfes[ccy];
+        v.wF = Fiat.wrap(wF);
+        v.wTknF = Fiat.wrap(wTknF);
+        v.xSynF = Fiat.wrap(xSynF);
+        v.yF = Fiat.wrap(yF);
+        v.zF = Fiat.wrap(zF);
+    }
+
     function mint6909(address to, bytes32 ccy, uint256 amount) external {
         _mint(to, uint256(ccy), amount);
     }
