@@ -5,6 +5,7 @@ import {stdToml} from "@forge-std/StdToml.sol";
 import {IViFiCore} from "src/interfaces/IViFiCore.sol";
 import {ViFiCore} from "src/ViFiCore.sol";
 import {ViFiRouter} from "src/ViFiRouter.sol";
+import {ViFiLens} from "src/ViFiLens.sol";
 import {Addresses} from "script/helpers/Addresses.sol";
 
 /// @notice Shared deploy library: construction, configuration resolution, and
@@ -63,5 +64,17 @@ library Deploy {
     function router(IViFiCore core, address usdc) internal returns (ViFiRouter) {
         require(address(core).code.length > 0, "router: core code");
         return new ViFiRouter(core, usdc);
+    }
+
+    /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
+    /*                          ViFiLens                          */
+    /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
+
+    /// @dev Deploys the read lens bound to the supplied core. The require
+    /// guards the operator-supplied address: the constructor only
+    /// zero-checks, so binding a dead core would otherwise succeed.
+    function lens(IViFiCore core) internal returns (ViFiLens) {
+        require(address(core).code.length > 0, "lens: core code");
+        return new ViFiLens(core);
     }
 }

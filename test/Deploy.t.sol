@@ -5,8 +5,11 @@ import {Test} from "@forge-std/Test.sol";
 import {IViFiCore} from "src/interfaces/IViFiCore.sol";
 import {ViFiCore} from "src/ViFiCore.sol";
 import {ViFiRouter} from "src/ViFiRouter.sol";
+import {ViFiLens} from "src/ViFiLens.sol";
+import {Dollars} from "src/utils/Money.sol";
 import {Deploy} from "script/helpers/Deploy.sol";
 import {Addresses} from "script/helpers/Addresses.sol";
+import {MockToken} from "test/utils/TokenMocks.sol";
 
 /// @notice Covers the shared deploy library: configuration resolution and
 /// construction for every deployable.
@@ -82,6 +85,25 @@ contract DeployTest is Test {
     }
 
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
+    /*                          ViFiLens                           */
+    /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
+
+    function test_lens_deploysAgainstLiveCore() public {
+        ViFiCore core = Deploy.core(address(this), address(new MockToken("USD Coin", "USDC", 6)));
+        ViFiLens lens = Deploy.lens(IViFiCore(address(core)));
+
+        assertEq(address(lens.core()), address(core), "binding");
+        assertEq(Dollars.unwrap(lens.float()), 0, "live read succeeds on fresh core");
+    }
+
+    /// @dev The constructor only zero-checks the core, so the deploy function's
+    /// liveness require is what rejects a fat-fingered or stale core address.
+    function test_lens_revertsOnCodelessCore() public {
+        vm.expectRevert(bytes("lens: core code"));
+        this.lensExternal(IViFiCore(address(0xDEAD)));
+    }
+
+    /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
     /*                    External trampolines                    */
     /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
 
@@ -96,5 +118,9 @@ contract DeployTest is Test {
 
     function routerExternal(IViFiCore core, address usdc) external returns (ViFiRouter) {
         return Deploy.router(core, usdc);
+    }
+
+    function lensExternal(IViFiCore core) external returns (ViFiLens) {
+        return Deploy.lens(core);
     }
 }

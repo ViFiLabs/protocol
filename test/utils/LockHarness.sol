@@ -12,6 +12,7 @@ import {DataTypes} from "src/utils/DataTypes.sol";
 import {SSAMM} from "src/libraries/SSAMM.sol";
 import {Dollars, Fiat} from "src/utils/Money.sol";
 import {MockToken} from "test/utils/TokenMocks.sol";
+import {IViFiLens} from "src/interfaces/IViFiLens.sol";
 
 /// @notice Test-only door to the lock machinery: exposes _touch, the core's
 /// delta accounting, the raw transient counter (kept for the lock suite's
@@ -771,5 +772,31 @@ contract RevertingRouter {
 
     function unlockCallback(bytes calldata) external pure returns (bytes memory) {
         revert RouterBoom();
+    }
+}
+
+/// @notice Drives one session and reads its own delta back through the lens
+/// mid-lock: the exttload path of issue #38, exercised where deltas exist.
+contract LensDeltaProbe {
+    LockHarness internal immutable i_core;
+    IViFiLens internal immutable i_lens;
+
+    int256 public midLock;
+
+    constructor(LockHarness core_, IViFiLens lens_) {
+        i_core = core_;
+        i_lens = lens_;
+    }
+
+    function probe(bytes32 key, int128 delta) external {
+        i_core.unlock(abi.encode(key, delta));
+    }
+
+    function unlockCallback(bytes calldata data) external returns (bytes memory) {
+        (bytes32 key, int128 delta) = abi.decode(data, (bytes32, int128));
+        i_core.accountDelta(key, delta, address(this));
+        midLock = i_lens.currencyDelta(address(this), key);
+        i_core.accountDelta(key, -delta, address(this));
+        return "";
     }
 }

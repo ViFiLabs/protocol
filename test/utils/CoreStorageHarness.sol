@@ -65,6 +65,7 @@ contract CoreStorageHarness is ViFiCore {
         v.status = DataTypes.Status.Terminated;
         v.lockedRate = C + 27;
         v.thetaBreachedAt = 0xE2;
+        v.xSynF = Fiat.wrap(C + 29);
     }
 
     function seedFiatProxy(bytes32 ccy, address proxy) external {
@@ -99,5 +100,18 @@ contract CoreStorageHarness is ViFiCore {
         p.staleness = 0xEE;
         p.harvestCadence = 0xFF;
         p.lastMarkAt = 0xAA;
+    }
+
+    function seedSupplyTree(bytes32 ccy, uint256 wF, uint256 wTknF, uint256 xSynF, uint256 yF, uint256 zF) external {
+        DataTypes.VFE storage v = _coreStorage().vfes[ccy];
+        v.wF = Fiat.wrap(wF);
+        v.wTknF = Fiat.wrap(wTknF);
+        v.xSynF = Fiat.wrap(xSynF);
+        v.yF = Fiat.wrap(yF);
+        v.zF = Fiat.wrap(zF);
+    }
+
+    function mint6909(address to, bytes32 ccy, uint256 amount) external {
+        _mint(to, uint256(ccy), amount);
     }
 }

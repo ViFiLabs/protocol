@@ -33,7 +33,7 @@ COVERAGE_MIN ?= 95
 
 .PHONY: install hooks hooks-run hooks-uninstall
 .PHONY: build fmt fmt-check lint-events test test-pr test-ci coverage snapshot clean
-.PHONY: deploy-vifi deploy-vifi-simulate deploy-vifi-router deploy-vifi-router-simulate check-rpc check-core
+.PHONY: deploy-vifi deploy-vifi-simulate deploy-vifi-router deploy-vifi-router-simulate deploy-vifi-lens deploy-vifi-lens-simulate check-rpc check-core
 
 # Flags shared by every `forge script` invocation. Keystore account auth, never
 # a raw private key.
@@ -159,6 +159,21 @@ deploy-vifi-router-simulate: check-rpc check-core
 
 deploy-vifi-router: check-rpc check-core
 	@$(FORGE) script script/DeployViFiRouter.s.sol:DeployViFiRouter \
+		$(FORGE_SCRIPT_FLAGS) \
+		--sig "run(address)" $(CORE) \
+		--rpc-url $(RPC_URL) --chain-id $(CHAIN_ID) \
+		--broadcast
+
+# Deploy ViFiLens against an existing core, product-deploy shape (CORE=...).
+#   make deploy-vifi-lens CORE=0x... CHAIN_ID=84532
+deploy-vifi-lens-simulate: check-rpc check-core
+	@$(FORGE) script script/DeployViFiLens.s.sol:DeployViFiLens \
+		$(FORGE_SCRIPT_FLAGS) \
+		--sig "run(address)" $(CORE) \
+		--rpc-url $(RPC_URL) --chain-id $(CHAIN_ID)
+
+deploy-vifi-lens: check-rpc check-core
+	@$(FORGE) script script/DeployViFiLens.s.sol:DeployViFiLens \
 		$(FORGE_SCRIPT_FLAGS) \
 		--sig "run(address)" $(CORE) \
 		--rpc-url $(RPC_URL) --chain-id $(CHAIN_ID) \

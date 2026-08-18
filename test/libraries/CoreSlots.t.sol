@@ -113,6 +113,41 @@ contract CoreSlotsTest is Test {
         assertEq(_read(CoreSlots.fiatProxySlot(ccy)), _asWord(proxy));
     }
 
+    function test_vfeSupplySlots_matchTypedStorageGroundTruth() public {
+        h.seedVfe(CCY);
+        assertEq(uint256(_read(CoreSlots.yFSlot(CCY))), C + 4, "yF");
+        assertEq(uint256(_read(CoreSlots.wFSlot(CCY))), C + 5, "wF");
+        assertEq(uint256(_read(CoreSlots.wTknFSlot(CCY))), C + 6, "wTknF");
+        assertEq(uint256(_read(CoreSlots.zFSlot(CCY))), C + 7, "zF");
+        assertEq(uint256(_read(CoreSlots.xSynFSlot(CCY))), C + 29, "xSynF");
+    }
+
+    function test_vfeSupplySlots_unknownCurrencyReadsZero() public view {
+        assertEq(_read(CoreSlots.wFSlot(UNKNOWN_CCY)), bytes32(0), "unknown wF");
+        assertEq(_read(CoreSlots.xSynFSlot(UNKNOWN_CCY)), bytes32(0), "unknown xSynF");
+    }
+
+    /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
+    /*                   ERC-6909 Balance Slots                    */
+    /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
+
+    function test_erc6909BalanceSlot_matchesPublicGetter() public {
+        address owner = address(0xB0B);
+        h.mint6909(owner, CCY, 1234);
+        bytes32 slot = CoreSlots.erc6909BalanceSlot(owner, uint256(CCY));
+        assertEq(uint256(_read(slot)), h.balanceOf(owner, uint256(CCY)), "sequential regime decode");
+        assertEq(uint256(_read(slot)), 1234, "value");
+    }
+
+    function test_fuzz_erc6909BalanceSlot_matchesPublicGetter(address owner, bytes32 ccy, uint256 amount) public {
+        h.mint6909(owner, ccy, amount);
+        assertEq(
+            uint256(_read(CoreSlots.erc6909BalanceSlot(owner, uint256(ccy)))),
+            h.balanceOf(owner, uint256(ccy)),
+            "fuzzed sequential decode"
+        );
+    }
+
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
     /*                       Batched Reads                        */
     /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
