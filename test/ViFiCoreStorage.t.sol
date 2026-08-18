@@ -110,6 +110,10 @@ contract ViFiCoreStorageTest is Test {
         assertEq(_load(v + 26), 1, "status (Terminated ordinal)");
         assertEq(_load(v + 27), C + 27, "lockedRate");
         assertEq(_load(v + 28), 0xE2, "thetaBreachedAt");
+        assertEq(_load(v + 29), C + 29, "xSynF");
+        assertEq(_load(v + 30), C + 30, "params.rrMax");
+        assertEq(_load(v + 31), C + 31, "params.fundingN");
+        assertEq(_load(v + 32), C + 32, "params.deployEpochCap");
     }
 
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
@@ -199,6 +203,8 @@ contract ViFiCoreStorageTest is Test {
         vm.snapshotValue("VFE.status offset", 26);
         vm.snapshotValue("VFE.lockedRate offset", 27);
         vm.snapshotValue("VFE.thetaBreachedAt offset", 28);
+        vm.snapshotValue("VFE.xSynF offset", 29);
+        vm.snapshotValue("VFE.params offset", 30);
         vm.snapshotValue("WrapperBook.xSynF offset", 0);
         vm.snapshotValue("WrapperBook.yRwaF offset", 1);
         vm.snapshotValue("WrapperBook.guarantor offset", 2);

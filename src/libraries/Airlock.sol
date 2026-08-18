@@ -11,9 +11,12 @@ import {Errors} from "src/utils/Errors.sol";
 import {Dollars, Fiat, MoneyLibrary} from "src/utils/Money.sol";
 
 /// @notice The signed mark and the airlock passages, P4-P8 (spec 5, 3.7).
-/// @dev Two members, and only two, of what spec 5 assigns this library. `mark`
-/// is whole - both signs on one entry, CM 5.5's stages in order. The passage set
-/// is PARTIAL BY DESIGN: `depthToHub` alone.
+/// @dev Three members of what spec 5 assigns this library. `mark` is whole -
+/// both signs on one entry, CM 5.5's stages in order. `vent` is whole too, and
+/// is NOT a passage: P5 is a keeper row with no `DataTypes.Passage` ordinal, so
+/// #51's gate matrix, Curator escalation, and per-epoch caps must cover it
+/// explicitly rather than inheriting it from the enum. The passage set proper is
+/// PARTIAL BY DESIGN: `depthToHub` alone.
 ///
 /// Spec 3.7.4 separates `reallocate(Reallocation[])`, the Allocator-gated batch,
 /// from the internal edge `_reallocate(passage, ccy, amount)` that "is also
@@ -22,7 +25,8 @@ import {Dollars, Fiat, MoneyLibrary} from "src/utils/Money.sol";
 /// implementation**: the external entry, the gate matrix, Curator escalation,
 /// per-epoch caps, and the other four passages. `depthToHub` exists here because
 /// the mark's forced-realization stage needs P8 and #51 sits downstream of the
-/// mark through #49 - a cycle (#104).
+/// mark through #49 - a cycle (#104). CM 5.9's rung 4 reuses the P5 row under
+/// recall authorization, extended below `RR_max`; that extension is #51's too.
 ///
 /// A later caller must not assume the other four passages exist here. When #51
 /// lands, that half of this library collapses into it rather than growing
@@ -30,6 +34,13 @@ import {Dollars, Fiat, MoneyLibrary} from "src/utils/Money.sol";
 library Airlock {
     uint256 internal constant WAD = 1e18;
     uint256 internal constant TOTAL_BPS = 10_000;
+
+    /// @dev The largest reserve-ratio ceiling `vent` will read: `RR_max` of
+    /// 1000x. Not the G-48 band - that is #48's - but the point past which the
+    /// ceiling multiplication stops being representable against any supply the
+    /// protocol can hold, so a bad write from a future setter surfaces as a
+    /// named revert rather than an arithmetic panic.
+    uint256 internal constant MAX_RR_MAX = 1_000 * WAD;
 
     /// @dev The ledger stages of CM 5.5's Vault-claim tier, in seniority order.
     /// Locals rather than a `DataTypes` enum: nothing outside this library
@@ -590,6 +601,55 @@ library Airlock {
         if (leg > zF) return false;
 
         return r != vfe.sR || Fiat.unwrap(vfe.sF) == leg;
+    }
+
+    /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
+    /*                         P5 - Vent                          */
+    /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
+
+    /// @notice Reclassifies headroom above `RR_max` into the hub (P5, spec 3.7.3).
+    /// @dev `e = C_U - (RR_max - 1) S_R = S_U - RR_max S_R`. One floored ceiling
+    ///      supplies both the firing test and the amount, so a successful call
+    ///      rests AT OR JUST BELOW `RR_max` - exactly at it only when the
+    ///      product divides `WAD` - and a repeat call reverts either way.
+    ///      A keeper deriving an expected post-state should read the floor, not
+    ///      the equality.
+    ///      `E_U` is not rewritten: the two writes move value between terms of
+    ///      its four-bucket identity, so the aggregate is unchanged by
+    ///      construction.
+    ///
+    ///      The ceiling is bracketed on both sides, and neither bound is the
+    ///      G-48 band #48 will compile - both are this operation's own
+    ///      representability limits, the posture `AYCRegistry.list` takes for
+    ///      its zero cap. Below `WAD` the row would rest at `S_U < S_R`, which
+    ///      is I4 broken by the call that computed it. Above `MAX_RR_MAX` the
+    ///      ceiling multiplication can overflow, and vent would brick for that
+    ///      currency behind a bare arithmetic panic rather than a named reason.
+    ///
+    ///      **At `S_R == 0` the ceiling is zero for every admissible `RR_max`**,
+    ///      so the row degenerates to "move all of `C_U` to the hub" and the
+    ///      parameter has no influence on the amount. That is the continuous
+    ///      reading, not an oversight: `RR = S_U / S_R` grows without bound as
+    ///      `S_R` falls, so the firing test tends to "always" and the ceiling to
+    ///      zero. Headroom funds repricing, and a VFE with no redemption supply
+    ///      has nothing to reprice, so the alternative would be an unbounded
+    ///      unvented buffer in exactly the state where it serves nothing.
+    /// @param s The core's namespaced storage.
+    /// @param ccy The currency whose excess headroom is vented.
+    /// @return e The USD reclassified from `S_U` into `H_U`, 18d.
+    function vent(DataTypes.CoreStorage storage s, bytes32 ccy) internal returns (uint256 e) {
+        DataTypes.VFE storage vfe = s.vfes[ccy];
+        uint256 rrMax = vfe.params.rrMax;
+        require(rrMax >= WAD, Errors.AIRLOCK__VentCeilingBelowParity(ccy, rrMax));
+        require(rrMax <= MAX_RR_MAX, Errors.AIRLOCK__VentCeilingAboveRange(ccy, rrMax, MAX_RR_MAX));
+
+        uint256 sU = Dollars.unwrap(vfe.sU);
+        uint256 ceiling = Math.mulDiv(rrMax, vfe.sR, WAD);
+        require(sU > ceiling, Errors.AIRLOCK__VentNotDue(ccy, sU, ceiling));
+
+        e = sU - ceiling;
+        vfe.sU = Dollars.wrap(ceiling);
+        vfe.hU = vfe.hU + Dollars.wrap(e);
     }
 
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/

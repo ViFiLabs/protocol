@@ -2,11 +2,13 @@
 pragma solidity 0.8.30;
 
 import {Test} from "@forge-std/Test.sol";
+import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
 import {VARQ} from "src/libraries/VARQ.sol";
 import {DataTypes} from "src/utils/DataTypes.sol";
 import {Errors} from "src/utils/Errors.sol";
 import {Dollars} from "src/utils/Money.sol";
 import {AirlockHarness} from "test/utils/AirlockHarness.sol";
+import {CoreStateDiff} from "test/utils/CoreStateDiff.sol";
 import {OversizedAdapter, RevertingAdapter, SettableAdapter} from "test/utils/AYCMocks.sol";
 
 /// @notice P8, the de-risk passage: pulling deployed depth back to the hub.
@@ -203,6 +205,239 @@ contract AirlockTest is Test {
         _seedWithParked(10e18, 300e18);
         core.pull(CCY, 5e18);
         vm.snapshotGasLastCall("Airlock.depthToHub (parked covers it)");
+    }
+}
+
+/// @notice P5, the keeper vent from excess headroom into the hub.
+/// @dev The row is a one-VFE escrow reclassification. The raw-storage diff
+/// proves every field outside S_U and H_U is bit-still.
+contract AirlockVentTest is Test {
+    bytes32 internal constant CCY = bytes32((uint256(1) << 160) | uint256(0xc0ffee));
+    uint256 internal constant WAD = 1e18;
+
+    uint256 internal constant SR = 100e18;
+    uint256 internal constant SF = 1800e18;
+    uint256 internal constant XR = 100e18;
+    uint256 internal constant YF = 1000e18;
+    uint256 internal constant WF = 500e18;
+    uint256 internal constant ZF = 300e18;
+
+    AirlockHarness internal core;
+
+    function setUp() public {
+        core = new AirlockHarness(address(1), address(2));
+    }
+
+    function _seed(uint256 cU, uint256 rrMax) internal {
+        core.seedVfe(CCY, SR, SF, XR, YF, 0, ZF, WF, cU);
+        core.seedParams(CCY, rrMax);
+    }
+
+    function _assertFuzzVentRested(uint256 ceiling, uint256 nav0) internal {
+        (uint256 sU, uint256 sR, uint256 sF, uint256 xR, uint256 yF,,,,) = core.row(CCY);
+        assertEq(sU, ceiling, "did not rest at the ceiling");
+        assertEq(Math.mulDiv(sF, WAD, sR), 18 * WAD, "P_R moved");
+        assertEq(Math.mulDiv(yF, WAD, xR), 10 * WAD, "rho moved");
+        assertEq(Dollars.unwrap(core.nav()), nav0, "NAV moved");
+        core.checkVfe(CCY);
+
+        vm.expectRevert(abi.encodeWithSelector(Errors.AIRLOCK__VentNotDue.selector, CCY, ceiling, ceiling));
+        core.doVent(CCY);
+    }
+
+    function test_vent_revertsAtTheCeiling() public {
+        _seed(5e18, 1.05e18);
+
+        vm.expectRevert(abi.encodeWithSelector(Errors.AIRLOCK__VentNotDue.selector, CCY, 105e18, 105e18));
+        core.doVent(CCY);
+    }
+
+    function test_vent_oneWeiAboveTheCeilingVentsOneWeiAndRestsAtTheCeiling() public {
+        _seed(5e18 + 1, 1.05e18);
+        CoreStateDiff.Snapshot memory before_ = CoreStateDiff.snapshot(vm, address(core), CCY);
+        (uint256 sU0,,,,,,, uint256 hU0, uint256 eU0) = core.row(CCY);
+
+        uint256 e = core.doVent(CCY);
+
+        (uint256 sU1,,,,,,, uint256 hU1, uint256 eU1) = core.row(CCY);
+        CoreStateDiff.Snapshot memory after_ = CoreStateDiff.snapshot(vm, address(core), CCY);
+        assertEq(e, 1, "wrong excess");
+        assertEq(sU0 - sU1, e, "S_U row");
+        assertEq(hU1 - hU0, e, "H_U row");
+        assertEq(eU1, eU0, "E_U moved");
+        assertTrue(CoreStateDiff.onlyVentFieldsChanged(before_, after_), "P5 widened beyond S_U and H_U");
+
+        vm.expectRevert(abi.encodeWithSelector(Errors.AIRLOCK__VentNotDue.selector, CCY, sU1, sU1));
+        core.doVent(CCY);
+    }
+
+    function test_vent_revertsWhenRrMaxIsUnconfigured() public {
+        _seed(5e18, 0);
+
+        vm.expectRevert(abi.encodeWithSelector(Errors.AIRLOCK__VentCeilingBelowParity.selector, CCY, 0));
+        core.doVent(CCY);
+    }
+
+    function test_vent_revertsWhenRrMaxIsBelowParity() public {
+        _seed(5e18, WAD - 1);
+
+        vm.expectRevert(abi.encodeWithSelector(Errors.AIRLOCK__VentCeilingBelowParity.selector, CCY, WAD - 1));
+        core.doVent(CCY);
+    }
+
+    /// @dev The other side of the bracket. Without it `mulDiv` panics `0x11`
+    /// and vent is bricked for the currency behind a bare arithmetic error, so
+    /// a bad write from a future setter would be undiagnosable from the trace.
+    function test_vent_revertsWhenRrMaxIsAboveRange() public {
+        _seed(5e18, type(uint256).max);
+
+        vm.expectRevert(
+            abi.encodeWithSelector(Errors.AIRLOCK__VentCeilingAboveRange.selector, CCY, type(uint256).max, 1_000 * WAD)
+        );
+        core.doVent(CCY);
+    }
+
+    function test_vent_atParityDrainsTheWholeBuffer() public {
+        _seed(5e18, WAD);
+        core.checkVfe(CCY);
+
+        assertEq(core.doVent(CCY), 5e18);
+
+        (uint256 sU, uint256 sR,,,,,,,) = core.row(CCY);
+        assertEq(sU, sR, "C_U did not rest at zero");
+        core.checkVfe(CCY);
+    }
+
+    function test_vent_withZeroRedemptionSupplyVentsTheWholeBuffer() public {
+        uint256 cU = 5e18;
+        core.seedVfe(CCY, 0, 0, 0, 0, 0, 0, 0, cU);
+        core.seedParams(CCY, 2 * WAD);
+        core.checkVfe(CCY);
+
+        assertEq(core.doVent(CCY), cU);
+
+        (uint256 sU, uint256 sR,,,,,, uint256 hU, uint256 eU) = core.row(CCY);
+        assertEq(sU, 0, "S_U did not rest at zero");
+        assertEq(sR, 0, "S_R moved");
+        assertEq(hU, cU, "hub did not receive the buffer");
+        assertEq(eU, cU, "E_U moved");
+        core.checkVfe(CCY);
+    }
+
+    /// @dev One ceiling and one floor drive both the test and the amount. The
+    /// row preserves the standing identities, both rates, and booked NAV, then
+    /// makes a second call fail at the exact rested ceiling.
+    function test_fuzz_vent_preservesTheRowRatesAndNav(uint256 sR, uint256 rrMax, uint256 excess) public {
+        sR = bound(sR, 1e12, 1_000_000e18);
+        rrMax = bound(rrMax, WAD, 5 * WAD);
+        excess = bound(excess, 1, 1_000_000e18);
+        uint256 ceiling = Math.mulDiv(rrMax, sR, WAD);
+
+        core.seedVfe(CCY, sR, 18 * sR, sR, 10 * sR, 0, 3 * sR, 5 * sR, ceiling - sR + excess);
+        core.seedParams(CCY, rrMax);
+        core.register(CCY);
+        core.checkVfe(CCY);
+        uint256 nav0 = Dollars.unwrap(core.nav());
+
+        assertEq(core.doVent(CCY), excess, "one-ceiling amount");
+
+        _assertFuzzVentRested(ceiling, nav0);
+    }
+}
+
+/// @notice P5 against the P4- ladder: vent reorders which bucket absorbs a loss.
+/// @dev `_absorb` walks `A_U -> H_U -> Q_U -> headroom`, and headroom sits last
+/// on purpose - a collateral event degrades repricing capacity only as a final
+/// resort. Vent converts last-absorbed headroom into first-absorbed `H_U`, so a
+/// vent taken before a loss changes which claimants pay it. `E_U` and NAV_LP are
+/// identical either way, so the close-assert cannot see the reordering and no
+/// reverse passage exists until #51. This suite pins the difference with
+/// concrete numbers rather than leaving it undocumented.
+contract AirlockVentSeniorityTest is Test {
+    bytes32 internal constant CCY = bytes32((uint256(1) << 160) | uint256(0xc0ffee));
+    address internal constant GOVERNANCE = address(1);
+
+    // CM's reference VFE, as the mark suite uses it.
+    uint256 internal constant SR = 100e18;
+    uint256 internal constant SF = 1800e18;
+    uint256 internal constant XR = 100e18;
+    uint256 internal constant YF = 1000e18;
+    uint256 internal constant WF = 500e18;
+    uint256 internal constant ZF = 300e18;
+    uint256 internal constant CU = 5e18;
+    uint256 internal constant HU = 3e18;
+    uint256 internal constant QU = 2e18;
+    uint256 internal constant BU = 1e18;
+    uint256 internal constant FLOAT = 20e18;
+
+    uint256 internal constant BOOKED = 133e6;
+    // M_U is 131 (float 20 + E_U 111); a reading of 107 leaves a residual of 24,
+    // which is deliberately short of the ladder's full bucket capacity so the
+    // walk stops inside it and the ordering is observable.
+    uint256 internal constant IMPAIRED = 107e6;
+    // Ceiling 102 against S_U of 105: the vent is due for 3, exactly the H_U the
+    // fixture already holds, which doubles the first rung.
+    uint256 internal constant RR_MAX = 1.02e18;
+
+    AirlockHarness internal core;
+    SettableAdapter internal adapter;
+
+    function setUp() public {
+        core = new AirlockHarness(GOVERNANCE, address(2));
+        adapter = new SettableAdapter(BOOKED);
+        DataTypes.AdmissionParams memory p = DataTypes.AdmissionParams({
+            exposureCap: 1_000_000e6, haircut: 0, trustBand: 1e18, staleness: 1 days, harvestCadence: 1 days, validAt: 0
+        });
+        vm.prank(GOVERNANCE);
+        core.listAdapter(address(adapter), p);
+        core.seedBooked(address(adapter), BOOKED * 1e12);
+
+        core.seedVfe(CCY, SR, SF, XR, YF, 0, ZF, WF, CU);
+        core.seedBuckets(CCY, HU, QU, BU);
+        core.seedParams(CCY, RR_MAX);
+        core.register(CCY);
+        core.seedFloat(FLOAT);
+    }
+
+    /// @dev Custody is the adapter alone, so the treatise's numbers land
+    /// unmodified.
+    function _impair() internal {
+        adapter.set(IMPAIRED);
+        core.doMark(address(adapter), 0);
+    }
+
+    /// @dev Without a vent the residual of 24 spends the float, exhausts `H_U`,
+    /// and takes 1 from the fee bucket. Repricing capacity is untouched.
+    function test_ventThenLoss_baselineLadderStopsInTheFeeBucket() public {
+        _impair();
+
+        (uint256 sU,,,,,,, uint256 hU, uint256 eU) = core.row(CCY);
+        (uint256 qU,) = core.bucketsOf(CCY);
+        assertEq(core.floatOf(), 0, "float");
+        assertEq(hU, 0, "H_U exhausted");
+        assertEq(qU, 1e18, "fee bucket took the remainder");
+        assertEq(sU - SR, CU, "repricing capacity untouched");
+        assertEq(eU, 107e18, "E_U");
+        core.checkVfe(CCY);
+    }
+
+    /// @dev The same loss after a vent stops one rung earlier: the 3 the vent
+    /// moved into `H_U` absorbs what the fee bucket paid before, so `Q_U` comes
+    /// out whole and repricing capacity is 3 lower - the vent, not the loss,
+    /// spent it. Same `E_U`, so the checkpoint sees no difference.
+    function test_ventThenLoss_redirectsTheWriteDownOffTheFeeBucket() public {
+        assertEq(core.doVent(CCY), 3e18, "vent amount");
+
+        _impair();
+
+        (uint256 sU,,,,,,, uint256 hU, uint256 eU) = core.row(CCY);
+        (uint256 qU,) = core.bucketsOf(CCY);
+        assertEq(core.floatOf(), 0, "float");
+        assertEq(hU, 2e18, "H_U carried the rung the fee bucket paid before");
+        assertEq(qU, QU, "fee bucket untouched");
+        assertEq(sU - SR, 2e18, "repricing capacity spent by the vent, not the loss");
+        assertEq(eU, 107e18, "E_U identical to the unvented ladder");
+        core.checkVfe(CCY);
     }
 }
 

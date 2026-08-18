@@ -271,6 +271,21 @@ library Errors {
     /// degraded version of this one (CM section 5.3, guard (a)).
     error AIRLOCK__InsufficientParkedFiat(bytes32 ccy, uint256 needed, uint256 held);
 
+    /// @dev Vent cannot represent a reserve-ratio ceiling below parity: its P5
+    /// row would leave `S_U < S_R` and break I4. The band above parity belongs
+    /// to #48; this is the operation's own representability floor.
+    error AIRLOCK__VentCeilingBelowParity(bytes32 ccy, uint256 rrMax);
+
+    /// @dev Vent will not read a reserve-ratio ceiling past the point where its
+    /// P5 row stops being representable against any supply the protocol can
+    /// hold. Names the bad write instead of leaving vent bricked behind an
+    /// arithmetic panic. The compiled band is #48's; this is the outer limit.
+    error AIRLOCK__VentCeilingAboveRange(bytes32 ccy, uint256 rrMax, uint256 maxRrMax);
+
+    /// @dev The reserve ratio has not crossed its configured ceiling. Both
+    /// operands are returned so a keeper can measure the remaining distance.
+    error AIRLOCK__VentNotDue(bytes32 ccy, uint256 sU, uint256 ceiling);
+
     /// @dev A pull of nothing.
     error AIRLOCK__ZeroAmount();
 

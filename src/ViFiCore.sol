@@ -539,6 +539,16 @@ contract ViFiCore is ViFiCoreStorage, IViFiCore, ERC6909Claims, Extsload, Exttlo
         emit Marked(adapter, y);
     }
 
+    /// @inheritdoc IViFiCore
+    /// @dev The P5 row touches one VFE only. `selfLock` moves the invariant
+    /// check to lock close, after the row is complete.
+    function vent(bytes32 ccy) external selfLock {
+        _requireVFiat(ccy);
+        uint256 e = _coreStorage().vent(ccy);
+        _touch(ccy);
+        emit Vented(ccy, e);
+    }
+
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
     /*                 User facing Getter functions               */
     /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/

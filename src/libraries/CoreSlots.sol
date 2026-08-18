@@ -17,6 +17,7 @@ pragma solidity 0.8.30;
 /// | ayc          | 4      |
 /// | roles        | 5-8    |
 ///
+
 /// Within `vfes[currencyId]`, the supply tree fields:
 /// | Field        | Offset |
 /// |--------------|--------|
@@ -26,7 +27,8 @@ pragma solidity 0.8.30;
 /// | zF           | 7      |
 ///
 /// `config` begins at offset 17 and `RegistrationConfig.fiatProxy` at offset 6,
-/// so `fiatProxy` is VFE offset 23. `xSynF` is appended at offset 29 (tail field).
+/// so `fiatProxy` is VFE offset 23. `xSynF` is appended at offset 29 and
+/// `params` after it at offset 30, both tail fields.
 /// These offsets are a public compatibility surface: reordering an indexed
 /// storage struct is a breaking change even though ViFiCore is not upgradeable.
 library CoreSlots {
@@ -50,6 +52,7 @@ library CoreSlots {
     uint256 internal constant VFE_W_TKN_F_OFFSET = 6;
     uint256 internal constant VFE_Z_F_OFFSET = 7;
     uint256 internal constant VFE_CONFIG_OFFSET = 17;
+    uint256 internal constant VFE_PARAMS_OFFSET = 30;
     uint256 internal constant REGISTRATION_FIAT_PROXY_OFFSET = 6;
     uint256 internal constant VFE_FIAT_PROXY_OFFSET = VFE_CONFIG_OFFSET + REGISTRATION_FIAT_PROXY_OFFSET;
     /// @dev Appended tail field (spec 6.5 append-only rule): after config

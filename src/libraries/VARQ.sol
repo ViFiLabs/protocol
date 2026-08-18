@@ -157,9 +157,10 @@ library VARQ {
     ///         budget constraint, and the equilibrium crossing (CM Def. 6,
     ///         I2-I3, Cor. 2).
     /// @dev The active instance is `lambda = FR^n` at `n = 1`, so `lambda = FR`;
-    ///      `n` is Curator-set per currency, but `CurrencyParams` has no storage
-    ///      home in this repo yet, so only the active instance is implemented
-    ///      (see the PR body).
+    ///      `n` is Curator-set per currency and now has a storage home
+    ///      (`VFE.params.fundingN`, #49), but nothing writes it and the general
+    ///      form is unimplemented, so only the active instance is served. The
+    ///      field is read by whichever ticket lands the curve.
     ///      I1 (same-side coupling) is structural in `lambda = FR`: `FR < 1`
     ///      throttles issuance and grows `C_U`, `FR > 1` subsidizes and spends it.
     ///      I3 (the crossing): the frozen lambda holds only up to

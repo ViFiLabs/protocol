@@ -3,7 +3,7 @@ pragma solidity 0.8.30;
 
 import {Test, Vm} from "@forge-std/Test.sol";
 import {IViFiCore} from "src/interfaces/IViFiCore.sol";
-import {CoreSlots} from "src/libraries/CoreSlots.sol";
+import {CoreStateDiff} from "test/utils/CoreStateDiff.sol";
 import {Errors} from "src/utils/Errors.sol";
 import {LockHarness, ClearingRouter} from "test/utils/LockHarness.sol";
 import {MockToken} from "test/utils/TokenMocks.sol";
@@ -111,8 +111,7 @@ contract ViFiCorePrimitivesTest is Test {
     /// @dev Zero is the priced limit of a small expansion, so it remains an
     /// inert plan rather than paying a hot-path guard on every real call.
     function test_expansion_zeroInputIsAPricedNoOp() public {
-        bytes32 vfeBase = CoreSlots.vfeBase(CCY);
-        bytes32 vfeBefore = keccak256(abi.encode(core.extsload(vfeBase, 28)));
+        CoreStateDiff.Snapshot memory vfeBefore = CoreStateDiff.snapshot(vm, address(core), CCY);
 
         vm.expectEmit(true, true, false, true);
         emit IViFiCore.Expansion(CCY, address(router), 0, 0);
@@ -124,7 +123,9 @@ contract ViFiCorePrimitivesTest is Test {
         assertEq(router.recordedAmount1(), 0, "no vFiat delta was booked");
         assertEq(router.recordedPaid(), 0, "no settlement was credited");
         assertEq(router.recordedTouched(), 1, "the currency was still touched");
-        assertEq(keccak256(abi.encode(core.extsload(vfeBase, 28))), vfeBefore, "the VFE did not move");
+        assertTrue(
+            CoreStateDiff.identical(vfeBefore, CoreStateDiff.snapshot(vm, address(core), CCY)), "the VFE did not move"
+        );
     }
 
     /// @dev The fee never forms a delta leg: it splits into the buckets, so the

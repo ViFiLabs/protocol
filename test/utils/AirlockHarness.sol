@@ -7,7 +7,7 @@ import {Valuations} from "src/libraries/Valuations.sol";
 import {DataTypes} from "src/utils/DataTypes.sol";
 import {Dollars, Fiat} from "src/utils/Money.sol";
 
-/// @notice Test-only door to the airlock: the signed mark and the P8 edge.
+/// @notice Test-only door to the airlock: the signed mark and the P5/P8 edges.
 /// @dev Seeding stands in for genesis and the deploy passage, the production
 /// writers of a VFE's opening state; the calls are the library members
 /// themselves.
@@ -72,8 +72,31 @@ contract AirlockHarness is ViFiCore {
         _coreStorage().aU = Dollars.wrap(aU);
     }
 
+    /// @dev Stands in for `registerCurrency` / `setCurrencyParams`, which are
+    /// the production writers owned by #36/#39.
+    function seedParams(bytes32 ccy, uint256 rrMax) external {
+        _coreStorage().vfes[ccy].params.rrMax = rrMax;
+    }
+
+    /// @dev Stands in for registration's proxy write so the core identity gate
+    /// can be exercised before #36 lands.
+    function seedProxy(bytes32 ccy, address proxy) external {
+        _coreStorage().vfes[ccy].config.fiatProxy = proxy;
+    }
+
+    /// @dev Negative-control hook for touched-set tests. Production writers
+    /// cannot create this mismatch; the test uses it only to detect whether an
+    /// unrelated currency was included in a direct door's checkpoint.
+    function seedEscrowAggregate(bytes32 ccy, uint256 eU) external {
+        _coreStorage().vfes[ccy].eU = Dollars.wrap(eU);
+    }
+
     function pull(bytes32 ccy, uint256 r) external {
         _coreStorage().depthToHub(ccy, r);
+    }
+
+    function doVent(bytes32 ccy) external returns (uint256) {
+        return _coreStorage().vent(ccy);
     }
 
     /// @dev The library member itself, with custody supplied rather than read
@@ -89,6 +112,11 @@ contract AirlockHarness is ViFiCore {
     function markWhileUnlocked(address adapter) external {
         _unlock();
         this.mark(adapter);
+    }
+
+    function ventWhileUnlocked(bytes32 ccy) external {
+        _unlock();
+        this.vent(ccy);
     }
 
     function bookedOf(address adapter) external view returns (uint256) {

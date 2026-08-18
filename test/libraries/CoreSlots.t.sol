@@ -85,6 +85,20 @@ contract CoreSlotsTest is Test {
         assertEq(uint256(afterValue), C + 24, "distinct next sentinel");
     }
 
+    /// @dev The published `params` offset proved against the compiler rather
+    /// than against its own literal: an offset-keyed sentinel enters through
+    /// the typed accessor and leaves through `extsload` at the derived slot,
+    /// so a `params` that moves fails here. All three fields are read, since
+    /// the offset names the struct and only its head would catch a shift.
+    function test_vfeParamsSlots_matchTypedStorageGroundTruth() public {
+        h.seedVfe(CCY);
+
+        uint256 params = uint256(CoreSlots.vfeBase(CCY)) + CoreSlots.VFE_PARAMS_OFFSET;
+        assertEq(uint256(_read(bytes32(params))), C + 30, "params.rrMax");
+        assertEq(uint256(_read(bytes32(params + 1))), C + 31, "params.fundingN");
+        assertEq(uint256(_read(bytes32(params + 2))), C + 32, "params.deployEpochCap");
+    }
+
     function test_fiatProxySlot_hostileKeysDoNotAlias() public {
         uint256 lowBits = 0xC0FFEE;
         bytes32 addressShapedCcy = bytes32(lowBits);

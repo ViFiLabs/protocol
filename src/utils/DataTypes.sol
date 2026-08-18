@@ -183,12 +183,11 @@ library DataTypes {
 
     /// @notice Per-currency runtime parameters, Curator-tunable within the
     /// G-48 ranges (spec 9.2, 9.8); genesis-valued by registerCurrency.
-    /// @dev Type printed in spec 6.2.1 but attached to no storage location in
-    /// any printed block — deliberately NOT a member of VFE or CoreStorage
-    /// here (printed-only). Placement lands with the governance tickets
-    /// (#39/#48) once the spec rules it; ERC-7201 appends are offset-safe.
+    /// @dev Printed as `VFE.params` in spec 6.2 and stored there as the VFE's
+    /// tail field rather than at the printed position; the reason travels with
+    /// the field, not the type. #39/#48 own its writers and governance ranges.
     struct CurrencyParams {
-        /// @notice Reserve-ratio ceiling RR_max; vent fires iff RR > RR_max.
+        /// @notice Reserve-ratio ceiling RR_max; vent fires iff RR > RR_max. // 1e18-scaled
         uint256 rrMax;
         /// @notice Funding-curve exponent n (lambda = FR^n; default 1).
         uint256 fundingN;
@@ -331,6 +330,16 @@ library DataTypes {
         /// `wTknF` by I9: `wF == wTknF + xSynF`. Appended, so no offset the
         /// published 6.5 layout names moves. // 18d
         Fiat xSynF;
+        /// @notice Curator-tunable runtime parameters (spec 6.2.1, 9.2).
+        /// @dev Spec 6.2 prints this between `config` and `status`. It is
+        /// appended instead, and the divergence is deliberate: three in-repo
+        /// rules hold this layout append-only (AGENTS 2, `ViFiCoreStorage`,
+        /// `CoreSlots`), the published offsets are a compatibility surface
+        /// `CoreSlots` and `ViFiLens` already derive from, and the printed
+        /// position would move `status`, `lockedRate`, `thetaBreachedAt`, and
+        /// `xSynF` under both. The order divergence is filed upstream rather
+        /// than resolved by breaking readers here (review of #140).
+        CurrencyParams params;
     }
 
     /// @notice ViFiCore's persistent state, rooted at the published ERC-7201

@@ -307,6 +307,37 @@ interface IViFiCore is IExtsload, IExttload {
      */
     function poke(bytes32 ccy) external;
 
+    /**
+     * @notice Reclassifies reserve headroom above `RR_max` into the hub (spec 3.7.3, P5).
+     * @dev Permissionless keeper entry. It fires only when `RR = S_U / S_R > RR_max` and
+     *      reverts rather than doing nothing when the ceiling is not crossed. The amount is
+     *      `e = S_U - floor(RR_max * S_R / 1e18)`, in 18d USD. The row lowers `S_U` by `e`
+     *      and raises `H_U` by `e`, so `E_U` is unchanged. It leaves `P_R = S_F / S_R` and
+     *      `rho = Y_F / X_R` unchanged by construction because it writes none of those four
+     *      fields. The caller has no value-bearing input and receives no value.
+     *
+     *      **It is not third-party neutral, and that is accepted rather than overlooked.**
+     *      `C_U` is the live funding budget the expansion primitive spends when `FR > 1`,
+     *      so a due vent shortens the subsidised leg of any expansion that follows it and
+     *      the next caller receives less vFiat than an unvented ledger would have paid.
+     *      At `RR_max = 1e18` the buffer rests at zero and every expansion prices
+     *      unsubsidised until yield or a deploy refills it. A keeper can therefore order a
+     *      vent ahead of a queued expansion and change that caller's output. This is the
+     *      P5 mechanism working, not a leak: the ceiling exists precisely to stop the
+     *      protocol padding a repricing budget past `RR_max`, the keeper gains nothing by
+     *      the reordering, and the value stays inside `E_U`. Integrators quoting an
+     *      expansion must therefore treat the subsidy as a live protocol parameter and
+     *      pass their own minimum-output bound, exactly as they would against any other
+     *      permissionless state change.
+     *
+     *      `rrMax` has no production writer until `registerCurrency` / `setCurrencyParams`
+     *      land in #36/#39, so this entry cannot fire in production before those tickets.
+     *      The specification also applies `whenActive(ccy)`; that gate lands with #39/#54,
+     *      as for the current `poke` and `mark` entries.
+     * @param ccy The registered versioned currency id whose excess headroom is vented.
+     */
+    function vent(bytes32 ccy) external;
+
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
     /*                 Primitives ( spec 3.1 - 3.5 )             */
     /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/

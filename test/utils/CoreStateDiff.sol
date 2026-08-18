@@ -7,8 +7,13 @@ import {Vm} from "@forge-std/Vm.sol";
 /// @dev Derives the ERC-7201 root and VFE mapping slot locally on purpose: this
 /// helper is independent evidence and must never import `CoreSlots`.
 library CoreStateDiff {
-    uint256 internal constant SINGLETON_SLOTS = 9;
-    uint256 internal constant VFE_SLOTS = 29;
+    // Covers the adapter registry at root+9. The former 9-slot sweep stopped at
+    // roles.guardian, so an operation that wrote the registry read as "no
+    // singleton write".
+    uint256 internal constant SINGLETON_SLOTS = 10;
+    // Covers both tail fields, xSynF and the appended params. The former
+    // 29-slot sweep stopped at thetaBreachedAt and could miss either.
+    uint256 internal constant VFE_SLOTS = 33;
 
     struct Snapshot {
         bytes32[SINGLETON_SLOTS] singleton;
@@ -35,6 +40,17 @@ library CoreStateDiff {
         }
         for (uint256 i = 0; i < VFE_SLOTS; i++) {
             if (i != 14 && i != 15 && before_.vfe[i] != after_.vfe[i]) return false;
+        }
+        return true;
+    }
+
+    /// @notice Returns true iff P5 changed only S_U and H_U.
+    function onlyVentFieldsChanged(Snapshot memory before_, Snapshot memory after_) internal pure returns (bool) {
+        for (uint256 i = 0; i < SINGLETON_SLOTS; i++) {
+            if (before_.singleton[i] != after_.singleton[i]) return false;
+        }
+        for (uint256 i = 0; i < VFE_SLOTS; i++) {
+            if (i != 0 && i != 12 && before_.vfe[i] != after_.vfe[i]) return false;
         }
         return true;
     }
