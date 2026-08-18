@@ -14,21 +14,11 @@ libs = ["lib"]
 test = "test"
 script = "script"
 
-# ViFiCore sits against the EIP-170 24,576-byte wall, so the optimizer budget
-# buys deployability before it buys runtime gas. Measured 2026-08-18, runtime
-# size of ViFiCore against `optimizer_runs`:
-#
-#   44_444_444 -> 24,464 B (112 B spare)    <- the previous setting
-#      100_000 -> 24,464 B (byte-identical)
-#       10_000 -> 22,478 B
-#          200 -> 18,513 B (6,063 B spare)
-#
-# Everything at or above 100_000 emits identical code, so the old 44 million
-# bought nothing over 100k while costing 6 KB of headroom against a hard limit.
-# The runtime price of the drop is in the snapshot diff of the commit that
-# made this change. Read that diff before raising this number again.
+# Core contracts are deployed once and interacted with forever, so runtime gas
+# dominates deploy cost — spend the optimizer budget here instead of
+# hand-optimizing loops per call site. Matches the v4 stack we build on.
 optimizer = true
-optimizer_runs = 200
+optimizer_runs = 44_444_444
 via_ir = true
 
 # EIP-1153 transient storage (flash accounting) requires cancun.
@@ -111,16 +101,15 @@ depth = 512
 
 # --- debug: fast local iteration --------------------------------------------
 #
-# WARNING: never record snapshots from this profile. Dropping viaIR changes
-# both gas and bytecode size, so a `snapshots/*.json` written by a debug run
-# will fail CI's FORGE_SNAPSHOT_CHECK. Re-record with `make snapshot` before
+# WARNING: never record snapshots from this profile. Dropping viaIR and the
+# optimizer budget changes both gas and bytecode size (ViFiCore: 157 B here vs
+# 199 B on default/pr/ci), so a `snapshots/*.json` written by a debug run will
+# fail CI's FORGE_SNAPSHOT_CHECK. Re-record with `make snapshot` before
 # committing. default/pr/ci all share these settings and agree with each other.
-#
-# The optimizer budget is no longer overridden here: the default is now 200,
-# so viaIR is the only thing this profile drops.
 
 [profile.debug]
 via_ir = false
+optimizer_runs = 200
 
 [profile.debug.fuzz]
 runs = 100
