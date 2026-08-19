@@ -28,18 +28,6 @@ RPC_URL = $(RPC_URL_$(CHAIN_ID))
 # Script knobs.
 VIFI_KEYSTORE_ACCOUNT_NAME ?= vifi
 
-# The address behind VIFI_KEYSTORE_ACCOUNT_NAME. `--account`/`--password`
-# alone pick the signer for broadcast transactions, but every deploy script
-# here calls `vm.startBroadcast(msg.sender)` (explicit sender, never the
-# implicit form) - forge cannot infer msg.sender for the script's own
-# execution context from `--account` alone, and silently falls back to its
-# placeholder DEFAULT_SENDER if `--sender` is omitted, which then fails
-# broadcast with "You seem to be using Foundry's default sender." `:=`
-# (not `=`) resolves this once per `make` invocation, not once per reference -
-# `$(shell ...)` is the actual command substitution; a bare `$(cast ...)` is
-# Make trying to expand a variable named "cast ...", which is always empty.
-DEPLOYER_ACCOUNT := $(shell cast wallet address --account $(VIFI_KEYSTORE_ACCOUNT_NAME) --password $(PASSWORD))
-
 # Minimum line coverage of src/, enforced by `coverage` locally and in CI.
 COVERAGE_MIN ?= 95
 
@@ -49,11 +37,26 @@ COVERAGE_MIN ?= 95
 .PHONY: deploy-vifi-system deploy-vifi-system-simulate
 .PHONY: export-abi export-deployment
 
-# Flags shared by every `forge script` invocation. Keystore account auth, never
-# a raw private key.
+# Flags shared by every `forge script` invocation. Keystore account auth,
+# never a raw private key. --sender is deliberately not here - it is resolved
+# per deploy recipe via resolve_deployer below, so plain build/test targets
+# never touch the keystore.
 FORGE_SCRIPT_FLAGS ?= --account $(VIFI_KEYSTORE_ACCOUNT_NAME) --password $(PASSWORD) \
-	--sender $(DEPLOYER_ACCOUNT) \
 	--disable-block-gas-limit --slow --delay 100
+
+# Resolves the address behind VIFI_KEYSTORE_ACCOUNT_NAME into $$deployer,
+# right before broadcasting. `--account`/`--password` alone pick the signer
+# for broadcast transactions, but every deploy script here calls
+# `vm.startBroadcast(msg.sender)` (explicit sender, never the implicit form) -
+# forge cannot infer msg.sender for the script's own execution context from
+# `--account` alone, and silently falls back to its placeholder DEFAULT_SENDER
+# if `--sender` is omitted, which then fails broadcast with "You seem to be
+# using Foundry's default sender." This is a shell snippet, not a Make
+# variable holding an address: it is expanded only inside a deploy recipe's
+# own `$$(cast ...)` call, so it never runs for build/fmt/test, and `test -n`
+# turns a `cast` failure (wrong PASSWORD, missing keystore) into a hard error
+# instead of a silently empty --sender.
+resolve_deployer = deployer=$$(cast wallet address --account $(VIFI_KEYSTORE_ACCOUNT_NAME) --password $(PASSWORD)) && test -n "$$deployer" || { echo "error: could not resolve signer for keystore '$(VIFI_KEYSTORE_ACCOUNT_NAME)' - check PASSWORD and that the keystore exists"; exit 1; };
 
 # One-command bootstrap for a fresh clone. Run once after `git clone`.
 #
@@ -106,7 +109,8 @@ ABI_CONTRACTS := ViFiCore ViFiRouter ViFiLens
 
 export-abi: build
 	@mkdir -p $(ABI_DIR)
-	@for contract in $(ABI_CONTRACTS); do \
+	@set -euo pipefail; \
+	for contract in $(ABI_CONTRACTS); do \
 		$(FORGE) inspect $$contract abi --json > $(ABI_DIR)/$$contract.json; \
 		echo "abi:        $(ABI_DIR)/$$contract.json"; \
 	done
@@ -167,13 +171,15 @@ check-rpc:
 #   make deploy-vifi CHAIN_ID=8453      # Base mainnet
 #   make deploy-vifi CHAIN_ID=31337     # local anvil
 deploy-vifi-simulate: check-rpc
-	@$(FORGE) script script/DeployViFiCore.s.sol:DeployViFiCore \
-		$(FORGE_SCRIPT_FLAGS) \
+	@$(resolve_deployer) \
+	$(FORGE) script script/DeployViFiCore.s.sol:DeployViFiCore \
+		$(FORGE_SCRIPT_FLAGS) --sender $$deployer \
 		--rpc-url $(RPC_URL) --chain-id $(CHAIN_ID)
 
 deploy-vifi: check-rpc
-	@$(FORGE) script script/DeployViFiCore.s.sol:DeployViFiCore \
-		$(FORGE_SCRIPT_FLAGS) \
+	@$(resolve_deployer) \
+	$(FORGE) script script/DeployViFiCore.s.sol:DeployViFiCore \
+		$(FORGE_SCRIPT_FLAGS) --sender $$deployer \
 		--rpc-url $(RPC_URL) --chain-id $(CHAIN_ID) \
 		--broadcast
 
@@ -188,14 +194,16 @@ check-core:
 	@test -n "$(CORE)" || { echo "error: CORE unset — pass CORE=<ViFiCore address> (this chain's record: broadcast/DeployViFiCore.s.sol/$(CHAIN_ID)/run-latest.json)"; exit 1; }
 
 deploy-vifi-router-simulate: check-rpc check-core
-	@$(FORGE) script script/DeployViFiRouter.s.sol:DeployViFiRouter \
-		$(FORGE_SCRIPT_FLAGS) \
+	@$(resolve_deployer) \
+	$(FORGE) script script/DeployViFiRouter.s.sol:DeployViFiRouter \
+		$(FORGE_SCRIPT_FLAGS) --sender $$deployer \
 		--sig "run(address)" $(CORE) \
 		--rpc-url $(RPC_URL) --chain-id $(CHAIN_ID)
 
 deploy-vifi-router: check-rpc check-core
-	@$(FORGE) script script/DeployViFiRouter.s.sol:DeployViFiRouter \
-		$(FORGE_SCRIPT_FLAGS) \
+	@$(resolve_deployer) \
+	$(FORGE) script script/DeployViFiRouter.s.sol:DeployViFiRouter \
+		$(FORGE_SCRIPT_FLAGS) --sender $$deployer \
 		--sig "run(address)" $(CORE) \
 		--rpc-url $(RPC_URL) --chain-id $(CHAIN_ID) \
 		--broadcast
@@ -203,14 +211,16 @@ deploy-vifi-router: check-rpc check-core
 # Deploy ViFiLens against an existing core, product-deploy shape (CORE=...).
 #   make deploy-vifi-lens CORE=0x... CHAIN_ID=84532
 deploy-vifi-lens-simulate: check-rpc check-core
-	@$(FORGE) script script/DeployViFiLens.s.sol:DeployViFiLens \
-		$(FORGE_SCRIPT_FLAGS) \
+	@$(resolve_deployer) \
+	$(FORGE) script script/DeployViFiLens.s.sol:DeployViFiLens \
+		$(FORGE_SCRIPT_FLAGS) --sender $$deployer \
 		--sig "run(address)" $(CORE) \
 		--rpc-url $(RPC_URL) --chain-id $(CHAIN_ID)
 
 deploy-vifi-lens: check-rpc check-core
-	@$(FORGE) script script/DeployViFiLens.s.sol:DeployViFiLens \
-		$(FORGE_SCRIPT_FLAGS) \
+	@$(resolve_deployer) \
+	$(FORGE) script script/DeployViFiLens.s.sol:DeployViFiLens \
+		$(FORGE_SCRIPT_FLAGS) --sender $$deployer \
 		--sig "run(address)" $(CORE) \
 		--rpc-url $(RPC_URL) --chain-id $(CHAIN_ID) \
 		--broadcast
@@ -221,12 +231,14 @@ deploy-vifi-lens: check-rpc check-core
 #   make deploy-vifi-system                    # Base Sepolia
 #   make deploy-vifi-system CHAIN_ID=8453       # Base mainnet
 deploy-vifi-system-simulate: check-rpc
-	@$(FORGE) script script/DeployViFiSystem.s.sol:DeployViFiSystem \
-		$(FORGE_SCRIPT_FLAGS) \
+	@$(resolve_deployer) \
+	$(FORGE) script script/DeployViFiSystem.s.sol:DeployViFiSystem \
+		$(FORGE_SCRIPT_FLAGS) --sender $$deployer \
 		--rpc-url $(RPC_URL) --chain-id $(CHAIN_ID)
 
 deploy-vifi-system: check-rpc
-	@$(FORGE) script script/DeployViFiSystem.s.sol:DeployViFiSystem \
-		$(FORGE_SCRIPT_FLAGS) \
+	@$(resolve_deployer) \
+	$(FORGE) script script/DeployViFiSystem.s.sol:DeployViFiSystem \
+		$(FORGE_SCRIPT_FLAGS) --sender $$deployer \
 		--rpc-url $(RPC_URL) --chain-id $(CHAIN_ID) \
 		--broadcast
