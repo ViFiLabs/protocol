@@ -25,8 +25,20 @@ RPC_URL_8453 ?= $(RPC_BASE)
 RPC_URL_31337 ?= http://127.0.0.1:8545
 RPC_URL = $(RPC_URL_$(CHAIN_ID))
 
-# Script knobs. VFE_SCRIPT_MODE is threaded onto individual deploy recipes.
-VFE_PROPOSER_ACCOUNT ?= vifi
+# Script knobs.
+VIFI_KEYSTORE_ACCOUNT_NAME ?= vifi
+
+# The address behind VIFI_KEYSTORE_ACCOUNT_NAME. `--account`/`--password`
+# alone pick the signer for broadcast transactions, but every deploy script
+# here calls `vm.startBroadcast(msg.sender)` (explicit sender, never the
+# implicit form) - forge cannot infer msg.sender for the script's own
+# execution context from `--account` alone, and silently falls back to its
+# placeholder DEFAULT_SENDER if `--sender` is omitted, which then fails
+# broadcast with "You seem to be using Foundry's default sender." `:=`
+# (not `=`) resolves this once per `make` invocation, not once per reference -
+# `$(shell ...)` is the actual command substitution; a bare `$(cast ...)` is
+# Make trying to expand a variable named "cast ...", which is always empty.
+DEPLOYER_ACCOUNT := $(shell cast wallet address --account $(VIFI_KEYSTORE_ACCOUNT_NAME) --password $(PASSWORD))
 
 # Minimum line coverage of src/, enforced by `coverage` locally and in CI.
 COVERAGE_MIN ?= 95
@@ -39,7 +51,8 @@ COVERAGE_MIN ?= 95
 
 # Flags shared by every `forge script` invocation. Keystore account auth, never
 # a raw private key.
-FORGE_SCRIPT_FLAGS ?= --account $(VFE_PROPOSER_ACCOUNT) --password $(PASSWORD) \
+FORGE_SCRIPT_FLAGS ?= --account $(VIFI_KEYSTORE_ACCOUNT_NAME) --password $(PASSWORD) \
+	--sender $(DEPLOYER_ACCOUNT) \
 	--disable-block-gas-limit --slow --delay 100
 
 # One-command bootstrap for a fresh clone. Run once after `git clone`.
