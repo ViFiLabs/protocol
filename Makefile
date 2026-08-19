@@ -34,6 +34,8 @@ COVERAGE_MIN ?= 95
 .PHONY: install hooks hooks-run hooks-uninstall
 .PHONY: build fmt fmt-check lint-events test test-pr test-ci coverage snapshot clean
 .PHONY: deploy-vifi deploy-vifi-simulate deploy-vifi-router deploy-vifi-router-simulate deploy-vifi-lens deploy-vifi-lens-simulate check-rpc check-core
+.PHONY: deploy-vifi-system deploy-vifi-system-simulate
+.PHONY: export-abi export-deployment
 
 # Flags shared by every `forge script` invocation. Keystore account auth, never
 # a raw private key.
@@ -81,6 +83,27 @@ fmt-check:
 # Keep every first-party protocol event declaration on IViFiCore's central surface.
 lint-events:
 	@python3 tooling/check_event_surface.py
+
+# ABIs for downstream integration (frontend, other services). `out/` holds
+# these too, but mixed with bytecode/metadata and gitignored - this pulls just
+# the ABI for each deployable into its own file. Re-run after any interface
+# change; nothing here is chain-specific.
+ABI_DIR := abi
+ABI_CONTRACTS := ViFiCore ViFiRouter ViFiLens
+
+export-abi: build
+	@mkdir -p $(ABI_DIR)
+	@for contract in $(ABI_CONTRACTS); do \
+		$(FORGE) inspect $$contract abi --json > $(ABI_DIR)/$$contract.json; \
+		echo "abi:        $(ABI_DIR)/$$contract.json"; \
+	done
+
+# Collapses this chain's three broadcast records into one address manifest for
+# downstream integration. broadcast/ stays the audit trail; this is the clean
+# read.
+#   make export-deployment CHAIN_ID=8453
+export-deployment:
+	@python3 tooling/export_deployment_manifest.py $(CHAIN_ID)
 
 # Test rungs, escalating fuzz/invariant depth on a fixed seed.
 #   test     -> local default profile
@@ -176,5 +199,21 @@ deploy-vifi-lens: check-rpc check-core
 	@$(FORGE) script script/DeployViFiLens.s.sol:DeployViFiLens \
 		$(FORGE_SCRIPT_FLAGS) \
 		--sig "run(address)" $(CORE) \
+		--rpc-url $(RPC_URL) --chain-id $(CHAIN_ID) \
+		--broadcast
+
+# Deploy the whole system - Core, Router, Lens - in one run. Fresh-system path;
+# the individual targets above still exist for deploying or redeploying one
+# piece against an already-live system.
+#   make deploy-vifi-system                    # Base Sepolia
+#   make deploy-vifi-system CHAIN_ID=8453       # Base mainnet
+deploy-vifi-system-simulate: check-rpc
+	@$(FORGE) script script/DeployViFiSystem.s.sol:DeployViFiSystem \
+		$(FORGE_SCRIPT_FLAGS) \
+		--rpc-url $(RPC_URL) --chain-id $(CHAIN_ID)
+
+deploy-vifi-system: check-rpc
+	@$(FORGE) script script/DeployViFiSystem.s.sol:DeployViFiSystem \
+		$(FORGE_SCRIPT_FLAGS) \
 		--rpc-url $(RPC_URL) --chain-id $(CHAIN_ID) \
 		--broadcast

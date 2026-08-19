@@ -2,6 +2,12 @@
 cache/
 out/
 
+# ABIs exported by `make export-abi`: fully derivable from src/ at any commit,
+# same standing as out/. deployments/*.json is different in kind - it records
+# actual on-chain addresses, which no source checkout can regenerate - so that
+# directory IS committed.
+abi/
+
 # Deployment receipts: run-latest.json under broadcast/ is COMMITTED on purpose
 # as the per-chain record of what was deployed, with what calldata, in what
 # order. It is overwritten per deploy, so git history holds the full sequence;
