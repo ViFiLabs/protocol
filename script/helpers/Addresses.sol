@@ -13,8 +13,8 @@ library Addresses {
     /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
 
     // Defined once here per the shared-constants rule; the Makefile's
-    // RPC_URL_<id> table mirrors these on the invocation side.
-    uint256 internal constant MAINNET_CHAIN_ID = 1;
+    // RPC_URL_<id> table mirrors these on the invocation side. Mainnet has
+    // no id here on purpose: it is a fork source, never a deploy target.
     uint256 internal constant BASE_CHAIN_ID = 8453;
     uint256 internal constant BASE_SEPOLIA_CHAIN_ID = 84532;
 
@@ -37,6 +37,10 @@ library Addresses {
     // module itself, ERC-4626 over USDS, and prices its own shares.
     // https://etherscan.io/token/0xa3931d71877C0E7a3148CB7Eb4463524FEc27fbD
     address internal constant SUSDS_MAINNET = 0xa3931d71877C0E7a3148CB7Eb4463524FEc27fbD;
+
+    // USDS, the vault's 18d underlying; the fork suite pins `asset()` to it.
+    // https://etherscan.io/token/0xdC035D45d973E3EC169d2276DDab16f1e407384F
+    address internal constant USDS_MAINNET = 0xdC035D45d973E3EC169d2276DDab16f1e407384F;
 
     // On Base it is a bridged ERC-20: `asset` and `convertToAssets` revert, so
     // the price comes from the SSR oracle below instead.

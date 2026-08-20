@@ -20,7 +20,8 @@ BASE_CHAIN_ID ?= 8453
 ANVIL_CHAIN_ID ?= 31337
 
 CHAIN_ID ?= $(BASE_SEPOLIA_CHAIN_ID)
-RPC_URL_1 ?= $(RPC_MAINNET)
+# No RPC_URL_1 row on purpose: mainnet is a fork source for the sUSDS suite
+# (read straight from RPC_MAINNET by the tests), never a deploy target.
 RPC_URL_84532 ?= $(RPC_BASE_SEPOLIA)
 RPC_URL_8453 ?= $(RPC_BASE)
 RPC_URL_31337 ?= http://127.0.0.1:8545
