@@ -1,7 +1,0 @@
-{
-  "chainId": 84532,
-  "network": "base-sepolia",
-  "core": "0xce93f0d81e16be221d0435b0a1dfb372757871af",
-  "router": "0xdb26dbf390ba9d05997cfceb16add115e18c42f1",
-  "lens": "0xdbe19f6f85109a8af9541c38b872d9e21b05f096"
-}

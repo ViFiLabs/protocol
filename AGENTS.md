@@ -188,9 +188,9 @@ Layout - three subfolders, load-bearing `.s.sol` vs `.sol` distinction:
 ### 9. Makefile
 
 - Terse recipe-per-op, env-driven; recipes prefixed `@`, grouped by concern with blank-line separators. Robust bash in multi-line recipes: `set -euo pipefail`, `trap cleanup EXIT`.
-- Chain ids, tool paths, and script knobs are `?=` variables at the top, so every one of them is override-able from the environment (`BASE_SEPOLIA_CHAIN_ID ?= 84532`, `VFE_PROPOSER_ACCOUNT ?= vifi`).
-- **Target naming**: `<verb>-<subject>[-test][-simulate]`, chain-agnostic. The target chain is a parameter, not part of the name: `make deploy-vifi CHAIN_ID=<id>` (default Base Sepolia), with the RPC resolved from the `RPC_URL_<id>` table and a `check-rpc` guard refusing unconfigured chains. Simulate/broadcast pairs differ only by `--broadcast`. Mode threaded via env prefix on the recipe (`@VFE_SCRIPT_MODE=PROPOSE $(FORGE) script ...`).
-- Standard `forge script` flags: `--account vifi --password $(PASSWORD) --disable-block-gas-limit --slow --delay 100 --rpc-url ... --broadcast --chain-id ...`. Keystore account auth, not raw keys.
+- Chain ids, tool paths, and script knobs are `?=` variables at the top, so every one of them is override-able from the environment (`BASE_SEPOLIA_CHAIN_ID ?= 84532`, `VIFI_KEYSTORE_ACCOUNT_NAME ?= vifi`). The exception is a flag set that must never be partially overridden (`FORGE_SCRIPT_FLAGS`, section 7's broadcast auth/ordering flags) - that stays a plain `=`, with a separate `?=` knob (`EXTRA_FORGE_FLAGS`) for operator-supplied additions that append rather than replace.
+- **Target naming**: `<verb>-<subject>[-test][-simulate]`, chain-agnostic. The target chain is a parameter, not part of the name: `make deploy-vifi CHAIN_ID=<id>` (default Base Sepolia), with the RPC resolved from the `RPC_URL_<id>` table and a `check-rpc` guard refusing unconfigured chains. Simulate/broadcast pairs differ only by `--broadcast`.
+- Standard `forge script` flags: `--account $(VIFI_KEYSTORE_ACCOUNT_NAME) --password $(PASSWORD) --disable-block-gas-limit --slow --delay 100 --rpc-url ... --broadcast --chain-id ...`. Keystore account auth, not raw keys. A script needing `vm.startBroadcast(msg.sender)` (explicit sender, section 7) also needs `--sender`, resolved from the keystore just before broadcast rather than at Makefile parse time, so non-deploy targets never touch the keystore.
 
 ---
 

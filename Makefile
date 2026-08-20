@@ -9,6 +9,7 @@ SHELL := bash
 
 # Tool paths — override from the environment if a tool is not on PATH.
 FORGE ?= forge
+CAST ?= cast
 
 # Chain binding — the single home for it. Deploy recipes take the target chain
 # as `CHAIN_ID=<id>` (default Base Sepolia) and pin --chain-id, which forge
@@ -34,15 +35,21 @@ COVERAGE_MIN ?= 95
 .PHONY: install hooks hooks-run hooks-uninstall
 .PHONY: build fmt fmt-check lint-events test test-pr test-ci coverage snapshot clean
 .PHONY: deploy-vifi deploy-vifi-simulate deploy-vifi-router deploy-vifi-router-simulate deploy-vifi-lens deploy-vifi-lens-simulate check-rpc check-core
-.PHONY: deploy-vifi-system deploy-vifi-system-simulate
-.PHONY: export-abi export-deployment
 
-# Flags shared by every `forge script` invocation. Keystore account auth,
-# never a raw private key. --sender is deliberately not here - it is resolved
-# per deploy recipe via resolve_deployer below, so plain build/test targets
-# never touch the keystore.
-FORGE_SCRIPT_FLAGS ?= --account $(VIFI_KEYSTORE_ACCOUNT_NAME) --password $(PASSWORD) \
+# Flags every `forge script` invocation needs to broadcast correctly: keystore
+# account auth (never a raw private key) and the ordering guarantee for
+# multi-tx recipes. Deliberately NOT a `?=` default - an operator overriding
+# this wholesale would silently drop `--slow`/`--disable-block-gas-limit` too.
+# Add operator-supplied flags via EXTRA_FORGE_FLAGS instead, which appends
+# rather than replaces. --sender is also not here - it is resolved per deploy
+# recipe via resolve_deployer below, so plain build/test targets never touch
+# the keystore.
+FORGE_SCRIPT_FLAGS = --account $(VIFI_KEYSTORE_ACCOUNT_NAME) --password $(PASSWORD) \
 	--disable-block-gas-limit --slow --delay 100
+
+# Appends to FORGE_SCRIPT_FLAGS without replacing it, e.g.
+# `make deploy-vifi EXTRA_FORGE_FLAGS="--legacy --gas-price 2000000000"`.
+EXTRA_FORGE_FLAGS ?=
 
 # Resolves the address behind VIFI_KEYSTORE_ACCOUNT_NAME into $$deployer,
 # right before broadcasting. `--account`/`--password` alone pick the signer
@@ -56,7 +63,7 @@ FORGE_SCRIPT_FLAGS ?= --account $(VIFI_KEYSTORE_ACCOUNT_NAME) --password $(PASSW
 # own `$$(cast ...)` call, so it never runs for build/fmt/test, and `test -n`
 # turns a `cast` failure (wrong PASSWORD, missing keystore) into a hard error
 # instead of a silently empty --sender.
-resolve_deployer = deployer=$$(cast wallet address --account $(VIFI_KEYSTORE_ACCOUNT_NAME) --password $(PASSWORD)) && test -n "$$deployer" || { echo "error: could not resolve signer for keystore '$(VIFI_KEYSTORE_ACCOUNT_NAME)' - check PASSWORD and that the keystore exists"; exit 1; };
+resolve_deployer = deployer=$$($(CAST) wallet address --account $(VIFI_KEYSTORE_ACCOUNT_NAME) --password $(PASSWORD)) && test -n "$$deployer" || { echo "error: could not resolve signer for keystore '$(VIFI_KEYSTORE_ACCOUNT_NAME)' - check PASSWORD and that the keystore exists"; exit 1; };
 
 # One-command bootstrap for a fresh clone. Run once after `git clone`.
 #
@@ -99,28 +106,6 @@ fmt-check:
 # Keep every first-party protocol event declaration on IViFiCore's central surface.
 lint-events:
 	@python3 tooling/check_event_surface.py
-
-# ABIs for downstream integration (frontend, other services). `out/` holds
-# these too, but mixed with bytecode/metadata and gitignored - this pulls just
-# the ABI for each deployable into its own file. Re-run after any interface
-# change; nothing here is chain-specific.
-ABI_DIR := abi
-ABI_CONTRACTS := ViFiCore ViFiRouter ViFiLens
-
-export-abi: build
-	@mkdir -p $(ABI_DIR)
-	@set -euo pipefail; \
-	for contract in $(ABI_CONTRACTS); do \
-		$(FORGE) inspect $$contract abi --json > $(ABI_DIR)/$$contract.json; \
-		echo "abi:        $(ABI_DIR)/$$contract.json"; \
-	done
-
-# Collapses this chain's three broadcast records into one address manifest for
-# downstream integration. broadcast/ stays the audit trail; this is the clean
-# read.
-#   make export-deployment CHAIN_ID=8453
-export-deployment:
-	@python3 tooling/export_deployment_manifest.py $(CHAIN_ID)
 
 # Test rungs, escalating fuzz/invariant depth on a fixed seed.
 #   test     -> local default profile
@@ -173,13 +158,13 @@ check-rpc:
 deploy-vifi-simulate: check-rpc
 	@$(resolve_deployer) \
 	$(FORGE) script script/DeployViFiCore.s.sol:DeployViFiCore \
-		$(FORGE_SCRIPT_FLAGS) --sender $$deployer \
+		$(FORGE_SCRIPT_FLAGS) --sender $$deployer $(EXTRA_FORGE_FLAGS) \
 		--rpc-url $(RPC_URL) --chain-id $(CHAIN_ID)
 
 deploy-vifi: check-rpc
 	@$(resolve_deployer) \
 	$(FORGE) script script/DeployViFiCore.s.sol:DeployViFiCore \
-		$(FORGE_SCRIPT_FLAGS) --sender $$deployer \
+		$(FORGE_SCRIPT_FLAGS) --sender $$deployer $(EXTRA_FORGE_FLAGS) \
 		--rpc-url $(RPC_URL) --chain-id $(CHAIN_ID) \
 		--broadcast
 
@@ -196,14 +181,14 @@ check-core:
 deploy-vifi-router-simulate: check-rpc check-core
 	@$(resolve_deployer) \
 	$(FORGE) script script/DeployViFiRouter.s.sol:DeployViFiRouter \
-		$(FORGE_SCRIPT_FLAGS) --sender $$deployer \
+		$(FORGE_SCRIPT_FLAGS) --sender $$deployer $(EXTRA_FORGE_FLAGS) \
 		--sig "run(address)" $(CORE) \
 		--rpc-url $(RPC_URL) --chain-id $(CHAIN_ID)
 
 deploy-vifi-router: check-rpc check-core
 	@$(resolve_deployer) \
 	$(FORGE) script script/DeployViFiRouter.s.sol:DeployViFiRouter \
-		$(FORGE_SCRIPT_FLAGS) --sender $$deployer \
+		$(FORGE_SCRIPT_FLAGS) --sender $$deployer $(EXTRA_FORGE_FLAGS) \
 		--sig "run(address)" $(CORE) \
 		--rpc-url $(RPC_URL) --chain-id $(CHAIN_ID) \
 		--broadcast
@@ -213,32 +198,14 @@ deploy-vifi-router: check-rpc check-core
 deploy-vifi-lens-simulate: check-rpc check-core
 	@$(resolve_deployer) \
 	$(FORGE) script script/DeployViFiLens.s.sol:DeployViFiLens \
-		$(FORGE_SCRIPT_FLAGS) --sender $$deployer \
+		$(FORGE_SCRIPT_FLAGS) --sender $$deployer $(EXTRA_FORGE_FLAGS) \
 		--sig "run(address)" $(CORE) \
 		--rpc-url $(RPC_URL) --chain-id $(CHAIN_ID)
 
 deploy-vifi-lens: check-rpc check-core
 	@$(resolve_deployer) \
 	$(FORGE) script script/DeployViFiLens.s.sol:DeployViFiLens \
-		$(FORGE_SCRIPT_FLAGS) --sender $$deployer \
+		$(FORGE_SCRIPT_FLAGS) --sender $$deployer $(EXTRA_FORGE_FLAGS) \
 		--sig "run(address)" $(CORE) \
-		--rpc-url $(RPC_URL) --chain-id $(CHAIN_ID) \
-		--broadcast
-
-# Deploy the whole system - Core, Router, Lens - in one run. Fresh-system path;
-# the individual targets above still exist for deploying or redeploying one
-# piece against an already-live system.
-#   make deploy-vifi-system                    # Base Sepolia
-#   make deploy-vifi-system CHAIN_ID=8453       # Base mainnet
-deploy-vifi-system-simulate: check-rpc
-	@$(resolve_deployer) \
-	$(FORGE) script script/DeployViFiSystem.s.sol:DeployViFiSystem \
-		$(FORGE_SCRIPT_FLAGS) --sender $$deployer \
-		--rpc-url $(RPC_URL) --chain-id $(CHAIN_ID)
-
-deploy-vifi-system: check-rpc
-	@$(resolve_deployer) \
-	$(FORGE) script script/DeployViFiSystem.s.sol:DeployViFiSystem \
-		$(FORGE_SCRIPT_FLAGS) --sender $$deployer \
 		--rpc-url $(RPC_URL) --chain-id $(CHAIN_ID) \
 		--broadcast
