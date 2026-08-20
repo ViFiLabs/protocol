@@ -3,6 +3,7 @@ pragma solidity 0.8.30;
 
 import {Test} from "@forge-std/Test.sol";
 import {IERC4626} from "@openzeppelin/contracts/interfaces/IERC4626.sol";
+import {IERC20Metadata} from "@openzeppelin/contracts/token/ERC20/extensions/IERC20Metadata.sol";
 import {SUSDSVaultAdapter} from "src/SUSDSVaultAdapter.sol";
 import {AYCRead} from "src/libraries/AYCRead.sol";
 import {Addresses} from "script/helpers/Addresses.sol";
@@ -15,7 +16,8 @@ import {Addresses} from "script/helpers/Addresses.sol";
 /// absent there. Read together they are why two adapters exist rather than one.
 ///
 /// Skips rather than fails without `RPC_MAINNET`, so a contributor without a
-/// node still gets a green suite; CI injects it (AGENTS 11).
+/// node still gets a green suite. Local-only: no buildspec injects
+/// `RPC_MAINNET`, so this suite runs only where an operator sets it.
 contract SUSDSVaultAdapterForkTest is Test {
     address internal constant HOLDER = address(0xC0FFEE);
 
@@ -49,7 +51,8 @@ contract SUSDSVaultAdapterForkTest is Test {
     function test_fork_susdsIsARealVaultHere() public onFork {
         assertGt(susds.totalSupply(), 0, "no supply on the fork");
         assertEq(susds.decimals(), 18, "shares are not 18d");
-        assertTrue(susds.asset() != address(0), "the vault names no asset");
+        assertEq(susds.asset(), Addresses.USDS_MAINNET, "the vault's asset is not USDS");
+        assertEq(IERC20Metadata(susds.asset()).decimals(), 18, "assets are not 18d");
         assertGt(susds.convertToAssets(1e18), 0, "the vault priced a share at nothing");
     }
 

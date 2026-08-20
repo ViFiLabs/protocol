@@ -71,7 +71,10 @@ contract SUSDSVaultAdapterTest is Test {
         vault.setBalance(CORE, shares);
         vault.setRate(rate);
 
-        uint256 assets = vault.convertToAssets(shares);
+        // Recomputed from the seeded values, never read back through the mock:
+        // the adapter calls convertToAssets itself, so comparing against that
+        // same call would prove floor division and nothing else.
+        uint256 assets = (shares * rate) / 1e18;
 
         assertLe(adapter.valuationInUSDC() * 1e12, assets, "reported more than the position holds");
     }
