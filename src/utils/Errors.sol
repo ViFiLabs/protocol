@@ -263,6 +263,12 @@ library Errors {
     /// ceiling partial-fill; only a state with nothing removable is refused.
     error AIRLOCK__NothingRemovable(bytes32 ccy);
 
+    /// @dev A move asked the global float for more USD than it holds.
+    error AIRLOCK__InsufficientFloat(uint256 needed, uint256 held);
+
+    /// @dev A move asked one VFE's hub for more USD than it holds.
+    error AIRLOCK__InsufficientHub(bytes32 ccy, uint256 needed, uint256 held);
+
     /// @dev The parked books cannot fund the exercise's fiat leg. Exercising R
     /// consumes commensurate fiat, and a burn without it would raise
     /// P_R = S_F/S_R and reprice the VFE - a different instrument, not a

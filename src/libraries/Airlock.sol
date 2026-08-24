@@ -11,27 +11,19 @@ import {DataTypes} from "src/utils/DataTypes.sol";
 import {Errors} from "src/utils/Errors.sol";
 import {Dollars, Fiat, MoneyLibrary} from "src/utils/Money.sol";
 
-/// @notice The signed mark and the airlock passages, P4-P8 (spec 5, 3.7).
-/// @dev Three members of what spec 5 assigns this library. `mark` is whole -
-/// both signs on one entry, CM 5.5's stages in order. `vent` is whole too, and
-/// is NOT a passage: P5 is a keeper row with no `DataTypes.Passage` ordinal, so
-/// #51's gate matrix, Curator escalation, and per-epoch caps must cover it
-/// explicitly rather than inheriting it from the enum. The passage set proper is
-/// PARTIAL BY DESIGN: `depthToHub` alone.
+/// @notice The signed mark and the complete airlock passage set, P4-P8 (spec 5, 3.7).
+/// @dev `mark` is whole - both signs on one entry, CM 5.5's stages in order.
+/// `vent` is whole too, and is NOT a passage: P5 is a keeper row with no
+/// `DataTypes.Passage` ordinal, so the gate matrix does not apply to it. The
+/// five enum passages form the closed capital graph below.
 ///
 /// Spec 3.7.4 separates `reallocate(Reallocation[])`, the Allocator-gated batch,
 /// from the internal edge `_reallocate(passage, ccy, amount)` that "is also
 /// reached by the impairment ladder (3.7.2), the recall, and genesis (7.1.1), so
-/// no or-core arm exists on the external gate". **#51 owns the true
-/// implementation**: the external entry, the gate matrix, Curator escalation,
-/// per-epoch caps, and the other four passages. `depthToHub` exists here because
-/// the mark's forced-realization stage needs P8 and #51 sits downstream of the
-/// mark through #49 - a cycle (#104). CM 5.9's rung 4 reuses the P5 row under
-/// recall authorization, extended below `RR_max`; that extension is #51's too.
-///
-/// A later caller must not assume the other four passages exist here. When #51
-/// lands, that half of this library collapses into it rather than growing
-/// siblings.
+/// no or-core arm exists on the external gate". Named internal edges let those
+/// protocol callers state the move directly, while the dispatcher serves the
+/// external batch. Recall rung 4 has no passage ordinal; whichever ticket lands
+/// the recall owns that distinct path rather than extending this closed set.
 library Airlock {
     uint256 internal constant WAD = 1e18;
     uint256 internal constant TOTAL_BPS = 10_000;
@@ -653,6 +645,94 @@ library Airlock {
         e = sU - ceiling;
         vfe.sU = Dollars.wrap(ceiling);
         vfe.hU = vfe.hU + Dollars.wrap(e);
+    }
+
+    /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
+    /*                    Airlock passages                       */
+    /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
+
+    /// @notice Dispatches one nonzero move across the airlock's closed graph.
+    /// @return executed The amount moved; `DepthToHub` can partial-fill.
+    function reallocate(DataTypes.CoreStorage storage s, DataTypes.Passage p, bytes32 ccy, uint256 amount)
+        internal
+        returns (uint256 executed)
+    {
+        require(amount != 0, Errors.AIRLOCK__ZeroAmount());
+
+        if (p == DataTypes.Passage.FloatToHub) {
+            floatToHub(s, ccy, amount);
+        } else if (p == DataTypes.Passage.HubToFloat) {
+            hubToFloat(s, ccy, amount);
+        } else if (p == DataTypes.Passage.HubToHeadroom) {
+            hubToHeadroom(s, ccy, amount);
+        } else if (p == DataTypes.Passage.HubToDepth) {
+            hubToDepth(s, ccy, amount);
+        } else {
+            return depthToHub(s, ccy, amount);
+        }
+        return amount;
+    }
+
+    /// @notice Moves global float into one currency's hub and escrow row.
+    function floatToHub(DataTypes.CoreStorage storage s, bytes32 ccy, uint256 amount) internal {
+        uint256 float = Dollars.unwrap(s.aU);
+        require(float >= amount, Errors.AIRLOCK__InsufficientFloat(amount, float));
+
+        DataTypes.VFE storage vfe = s.vfes[ccy];
+        s.aU = Dollars.wrap(float - amount);
+        vfe.hU = vfe.hU + Dollars.wrap(amount);
+        vfe.eU = vfe.eU + Dollars.wrap(amount);
+    }
+
+    /// @notice Returns one currency's hub balance to global float.
+    function hubToFloat(DataTypes.CoreStorage storage s, bytes32 ccy, uint256 amount) internal {
+        DataTypes.VFE storage vfe = s.vfes[ccy];
+        uint256 hub = Dollars.unwrap(vfe.hU);
+        require(hub >= amount, Errors.AIRLOCK__InsufficientHub(ccy, amount, hub));
+
+        vfe.hU = Dollars.wrap(hub - amount);
+        vfe.eU = vfe.eU - Dollars.wrap(amount);
+        s.aU = s.aU + Dollars.wrap(amount);
+    }
+
+    /// @notice Reclassifies one currency's hub balance into reserve headroom (P6).
+    function hubToHeadroom(DataTypes.CoreStorage storage s, bytes32 ccy, uint256 amount) internal {
+        DataTypes.VFE storage vfe = s.vfes[ccy];
+        uint256 hub = Dollars.unwrap(vfe.hU);
+        require(hub >= amount, Errors.AIRLOCK__InsufficientHub(ccy, amount, hub));
+
+        vfe.hU = Dollars.wrap(hub - amount);
+        vfe.sU = vfe.sU + Dollars.wrap(amount);
+    }
+
+    /// @notice Mints depth from one currency's hub and pushes its balanced slice (P7).
+    /// @dev The push is total against an empty pool: when either reserve is zero,
+    /// the whole mint remains parked and this passage never opens the pool.
+    function hubToDepth(DataTypes.CoreStorage storage s, bytes32 ccy, uint256 amount) internal {
+        DataTypes.VFE storage vfe = s.vfes[ccy];
+        uint256 hub = Dollars.unwrap(vfe.hU);
+        require(hub >= amount, Errors.AIRLOCK__InsufficientHub(ccy, amount, hub));
+        require(vfe.oR != 0, Errors.VARQ__NoRate());
+
+        uint256 dR = VARQ.issuance(vfe, amount);
+        uint256 dF = Math.mulDiv(amount, vfe.oR, WAD);
+        uint256 xR = vfe.xR;
+        uint256 yF = Fiat.unwrap(vfe.yF);
+        uint256 q;
+        uint256 f;
+        if (xR != 0 && yF != 0) {
+            q = Math.min(dR, Math.mulDiv(dF, xR, yF));
+            f = Math.mulDiv(yF, q, xR);
+        }
+
+        vfe.sU = vfe.sU + Dollars.wrap(amount);
+        vfe.hU = Dollars.wrap(hub - amount);
+        vfe.sR = vfe.sR + dR;
+        vfe.sF = vfe.sF + Fiat.wrap(dF);
+        vfe.zR = vfe.zR + dR - q;
+        vfe.zF = vfe.zF + Fiat.wrap(dF - f);
+        vfe.xR = xR + q;
+        vfe.yF = Fiat.wrap(yF + f);
     }
 
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
