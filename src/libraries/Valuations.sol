@@ -78,9 +78,7 @@ library Valuations {
             // W_F stays out as a senior claim, so only Y_F and Z_F remain, each
             // floored on its own as on the live-pool path.
             return result
-                + Dollars.wrap(
-                    Math.mulDiv(Fiat.unwrap(vfe.yF), WAD, pR) + Math.mulDiv(Fiat.unwrap(vfe.zF), WAD, pR)
-                );
+                + Dollars.wrap(Math.mulDiv(Fiat.unwrap(vfe.yF), WAD, pR) + Math.mulDiv(Fiat.unwrap(vfe.zF), WAD, pR));
         }
 
         (uint256 d, uint256 rho) = _denominatorAndRho(vfe, sR, xR);
