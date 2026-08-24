@@ -191,7 +191,9 @@ library DataTypes {
         uint256 rrMax;
         /// @notice Funding-curve exponent n (lambda = FR^n; default 1).
         uint256 fundingN;
-        /// @notice Per-epoch HubToHeadroom deploy cap.
+        /// @notice Per-window HubToHeadroom deploy cap. // 18d
+        /// @dev Bounds `allocatorDefendedInWindow` over the compiled
+        /// `ALLOCATOR_DEFEND_WINDOW_LENGTH`; Curator escalations do not accrue.
         uint256 deployEpochCap;
     }
 
@@ -340,6 +342,12 @@ library DataTypes {
         /// `xSynF` under both. The order divergence is filed upstream rather
         /// than resolved by breaking readers here (review of #140).
         CurrencyParams params;
+        /// @notice HubToHeadroom the Allocator has spent in the current defend window. // 18d
+        /// @dev The Curator path never writes this field.
+        uint192 allocatorDefendedInWindow;
+        /// @notice The window that `allocatorDefendedInWindow` belongs to.
+        /// @dev Computed as `block.timestamp / ALLOCATOR_DEFEND_WINDOW_LENGTH`.
+        uint64 allocatorDefendWindow;
     }
 
     /// @notice ViFiCore's persistent state, rooted at the published ERC-7201

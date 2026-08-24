@@ -27,6 +27,7 @@ import {Dollars, Fiat, MoneyLibrary} from "src/utils/Money.sol";
 library Airlock {
     uint256 internal constant WAD = 1e18;
     uint256 internal constant TOTAL_BPS = 10_000;
+    uint64 internal constant ALLOCATOR_DEFEND_WINDOW_LENGTH = 1 days;
 
     /// @dev The largest reserve-ratio ceiling `vent` will read: `RR_max` of
     /// 1000x. Not the G-48 band - that is #48's - but the point past which the
@@ -703,6 +704,34 @@ library Airlock {
 
         vfe.hU = Dollars.wrap(hub - amount);
         vfe.sU = vfe.sU + Dollars.wrap(amount);
+    }
+
+    /// @notice The role required by the live per-currency defend budget.
+    function allocatorDefendRole(DataTypes.VFE storage vfe, uint256 amount) internal view returns (DataTypes.Role) {
+        uint64 window = _allocatorDefendWindow();
+        uint256 spent = vfe.allocatorDefendWindow == window ? vfe.allocatorDefendedInWindow : 0;
+        uint256 cap = vfe.params.deployEpochCap;
+
+        if (amount > type(uint192).max - spent || amount > cap || spent > cap - amount) {
+            return DataTypes.Role.Curator;
+        }
+        return DataTypes.Role.Allocator;
+    }
+
+    /// @notice Records a defend already admitted to the Allocator path.
+    function recordAllocatorDefend(DataTypes.VFE storage vfe, uint256 amount) internal {
+        uint64 window = _allocatorDefendWindow();
+        uint256 spent = vfe.allocatorDefendWindow == window ? vfe.allocatorDefendedInWindow : 0;
+
+        // `allocatorDefendRole` admits the Allocator only when the sum fits the
+        // packed accumulator. This is the effect half of that same path.
+        // forge-lint: disable-next-line(unsafe-typecast)
+        vfe.allocatorDefendedInWindow = uint192(spent + amount);
+        vfe.allocatorDefendWindow = window;
+    }
+
+    function _allocatorDefendWindow() private view returns (uint64) {
+        return uint64(block.timestamp / ALLOCATOR_DEFEND_WINDOW_LENGTH);
     }
 
     /// @notice Mints depth from one currency's hub and pushes its balanced slice (P7).
