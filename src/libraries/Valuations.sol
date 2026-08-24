@@ -74,7 +74,13 @@ library Valuations {
 
             uint256 pR = Math.mulDiv(sF, WAD, sR);
             if (pR == 0) return result;
-            return result + Dollars.wrap(Math.mulDiv(sF, WAD, pR));
+            // `_markedReserves` at rho = 0: the two R legs mark to nothing and
+            // W_F stays out as a senior claim, so only Y_F and Z_F remain, each
+            // floored on its own as on the live-pool path.
+            return result
+                + Dollars.wrap(
+                    Math.mulDiv(Fiat.unwrap(vfe.yF), WAD, pR) + Math.mulDiv(Fiat.unwrap(vfe.zF), WAD, pR)
+                );
         }
 
         (uint256 d, uint256 rho) = _denominatorAndRho(vfe, sR, xR);

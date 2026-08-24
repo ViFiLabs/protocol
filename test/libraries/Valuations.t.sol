@@ -371,7 +371,16 @@ contract ValuationsTest is Test {
         core.seedVfeNav(CCY, state);
 
         core.checkpoint(CCY);
-        assertEq(core.navLPOf(CCY), 105e18, "fully parked marks were dropped");
+
+        // At X_R == 0 the denominator is P_R, and W_F stays a senior claim, so
+        // NAV_LP books (S_U - S_R) plus the junior fiat legs only: 5 + 1300/18.
+        assertEq(core.navLPOf(CCY), 77_222_222_222_222_222_222, "fully parked marks were dropped");
+
+        // CM Prop. 8 at the boundary. `denominatorOf` reads zero with no pool,
+        // so the senior fiat mark is taken against P_R directly.
+        uint256 pR = Math.mulDiv(state.sF, WAD, state.sR);
+        uint256 partition = core.navLPOf(CCY) + state.bU + Math.mulDiv(state.wF, WAD, pR);
+        assertApproxEqAbs(partition, state.eU, 3, "Vault, Beta, and Fiat claims do not partition E_U");
     }
 
     /// @dev Raw seeding is deliberate here: the checkpoint exists to detect
