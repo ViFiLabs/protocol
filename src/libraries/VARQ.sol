@@ -45,7 +45,7 @@ library VARQ {
 
         // The two mints. Delta_R carries the funding split; Delta_F does not,
         // since the fiat leg mints at the oracle rate however lambda resolves.
-        uint256 dR = _issuance(vfe, dU);
+        uint256 dR = issuance(vfe, dU);
         uint256 dF = (dU * vfe.oR) / WAD;
 
         // The forward swap: the minted R never leaves the core, it lands in
@@ -178,7 +178,7 @@ library VARQ {
     ///      the purse at or within `epsilon` of empty, issuance is unsubsidized
     ///      outright. Every floor under-mints, and the lambda leg multiplies at
     ///      most `min(dU, S_R)`, so the products stay bounded for any `dU`.
-    function _issuance(DataTypes.VFE storage vfe, uint256 dU) private view returns (uint256) {
+    function issuance(DataTypes.VFE storage vfe, uint256 dU) internal view returns (uint256) {
         if (vfe.sR == 0) return dU; // no rate to measure against: lambda = 1
         // Past tau_stale with no accepted print the currency prices unsubsidized
         // (OracleGate spec section 4). The rate is kept; only lambda is clamped.

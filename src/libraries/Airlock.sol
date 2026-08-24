@@ -522,7 +522,7 @@ library Airlock {
     ///      This is Def. 15's `liquid^eff_c` LESS `H_U + Q_U`. Those are not
     ///      missing: `_absorb` drains both stages before stage 3 can run, so
     ///      counting them here would raise the same dollars twice.
-    function _raisable(DataTypes.VFE storage vfe) private view returns (uint256) {
+    function _raisable(DataTypes.VFE storage vfe) internal view returns (uint256) {
         uint256 sR = vfe.sR;
         uint256 xR = vfe.xR;
         if (sR == 0 || xR == 0) return 0;
