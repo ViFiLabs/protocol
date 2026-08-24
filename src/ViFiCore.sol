@@ -550,10 +550,6 @@ contract ViFiCore is ViFiCoreStorage, IViFiCore, ERC6909Claims, Extsload, Exttlo
     }
 
     /// @inheritdoc IViFiCore
-    /// @dev The pause check is a deliberate seam for #120: its call site is
-    /// live per move, while the singleton and per-VFE pause storage remain
-    /// owned by that ticket. `_requireRole` is likewise provisional and is
-    /// expected to be re-gated when the governance specification lands.
     function reallocate(DataTypes.Reallocation[] calldata moves) external selfLock {
         DataTypes.CoreStorage storage s = _coreStorage();
         uint256 len = moves.length;
@@ -581,8 +577,8 @@ contract ViFiCore is ViFiCoreStorage, IViFiCore, ERC6909Claims, Extsload, Exttlo
         return DataTypes.Role.Allocator;
     }
 
-    /// @dev PROVISIONAL named-role gate. Governance remains an interim
-    /// superuser until #39 lands the production role writers and modifiers.
+    /// @dev Provisional. Governance is an interim superuser until #39 lands the
+    /// production role writers.
     function _requireRole(DataTypes.Role role) internal view {
         DataTypes.Roles storage roles = _coreStorage().roles;
         address holder;
@@ -603,8 +599,8 @@ contract ViFiCore is ViFiCoreStorage, IViFiCore, ERC6909Claims, Extsload, Exttlo
         require(_coreStorage().vfes[ccy].status == DataTypes.Status.Active, Errors.VFC__CurrencyNotActive(ccy));
     }
 
-    /// @dev Empty until #120 lands the singleton and per-VFE pause storage.
-    /// The per-move call site is live now so no passage can bypass that gate.
+    /// @dev Empty until #120 lands the pause storage. The per-move call site is
+    /// live now so no passage can bypass the gate later.
     function _requireNotPaused(bytes32) internal view {}
 
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/

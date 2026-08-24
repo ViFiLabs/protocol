@@ -266,8 +266,7 @@ library Errors {
     /*                        Airlock                             */
     /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
 
-    /// @dev A depth pull reached a zero live ceiling. Requests above a nonzero
-    /// ceiling partial-fill; only a state with nothing removable is refused.
+    /// @dev A depth pull found a zero ceiling. Above a nonzero ceiling it partial-fills.
     error AIRLOCK__NothingRemovable(bytes32 ccy);
 
     /// @dev A move asked the global float for more USD than it holds.

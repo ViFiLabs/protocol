@@ -340,20 +340,16 @@ interface IViFiCore is IExtsload, IExttload {
 
     /**
      * @notice Slides USD across one or more airlock passages atomically (spec 3.7.4).
-     * @dev Takes the direct lock and checks the standing identities once at batch close. Every
-     *      move requires a registered, active, unpaused currency. FloatToHub, HubToFloat,
-     *      HubToDepth, and DepthToHub require the Allocator role. HubToHeadroom requires the
-     *      Allocator while its cumulative amount remains within `deployEpochCap` for the compiled
-     *      defend window, and the Curator above it. Curator escalation does not consume the
-     *      Allocator budget. Governance is an interim superuser until the production role wiring
-     *      lands. A fixed-window boundary can admit up to twice the cap across a rollover.
+     * @dev Takes the direct lock and checks the standing identities once at batch close. Amounts
+     *      are 18d USD. Every move needs a registered, active, unpaused currency and the Allocator
+     *      role; HubToHeadroom escalates to the Curator past `deployEpochCap` for the compiled
+     *      defend window, that escalation does not consume the Allocator budget, and a fixed
+     *      window can admit twice the cap across a rollover. Governance is an interim superuser
+     *      until the role wiring lands.
      *
-     *      Amounts are 18d USD. DepthToHub treats `amount` as a ceiling and emits its partial fill;
-     *      every other passage executes exactly the requested amount. A zero amount or any failed
-     *      move reverts the whole batch. No custody crosses this boundary and no delta is created.
-     *      HubToDepth against an empty pool succeeds with the entire mint parked and does not open
-     *      the pool. The trusted caller must size later moves against a possible DepthToHub partial
-     *      fill; checked arithmetic reverts an inconsistent atomic batch.
+     *      DepthToHub treats `amount` as a ceiling and emits its partial fill; every other passage
+     *      executes the requested amount. HubToDepth against an empty pool parks the whole mint. A
+     *      zero amount or any failed move reverts the batch.
      * @param moves Ordered airlock passages, currency ids, and requested 18d amounts.
      */
     function reallocate(DataTypes.Reallocation[] calldata moves) external;

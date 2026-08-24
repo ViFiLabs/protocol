@@ -64,10 +64,9 @@ library Valuations {
         result = vfe.qU + (vfe.sU - redeemableAtPar) + vfe.hU;
         if (sR == 0) return result;
 
-        // P7 is total against an empty pool and parks the whole mint. With no
-        // live rho, take its zero continuation: D = P_R and the fiat legs mark
-        // to S_R by I2. This keeps the fully parked boundary NAV-continuous
-        // without inventing depth or a pool ratio.
+        // P7 parks the whole mint against an empty pool (currency genesis). With
+        // no live rho, take its zero continuation: D = P_R, and I2 marks the
+        // fiat legs to S_R.
         if (xR == 0) {
             uint256 sF = Fiat.unwrap(vfe.sF);
             uint256 fiatSum = Fiat.unwrap(vfe.wF) + Fiat.unwrap(vfe.yF) + Fiat.unwrap(vfe.zF);
@@ -162,9 +161,8 @@ library Valuations {
             uint256 pR = Math.mulDiv(Fiat.unwrap(vfe.sF), WAD, sR);
             if (pR == 0) revert Errors.VFC__I5CoverageDrift(ccy, 0, sR, 0);
 
-            // I2 has already reduced every fiat location to S_F. At the empty
-            // pool boundary rho is undefined, but the coverage identity is
-            // independent of its continuation; rho = 0 gives S_F / P_R.
+            // I2 has already reduced every fiat location to S_F. The coverage
+            // identity does not depend on rho's continuation; rho = 0 gives S_F / P_R.
             uint256 markedAtBoundary = Math.mulDiv(Fiat.unwrap(vfe.sF), WAD, pR);
             uint256 boundaryTolerance = _coverageTolerance(sR, pR);
             uint256 boundaryDrift = markedAtBoundary > sR ? markedAtBoundary - sR : sR - markedAtBoundary;

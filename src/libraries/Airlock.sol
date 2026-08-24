@@ -12,18 +12,13 @@ import {Errors} from "src/utils/Errors.sol";
 import {Dollars, Fiat, MoneyLibrary} from "src/utils/Money.sol";
 
 /// @notice The signed mark and the complete airlock passage set, P4-P8 (spec 5, 3.7).
-/// @dev `mark` is whole - both signs on one entry, CM 5.5's stages in order.
-/// `vent` is whole too, and is NOT a passage: P5 is a keeper row with no
-/// `DataTypes.Passage` ordinal, so the gate matrix does not apply to it. The
-/// five enum passages form the closed capital graph below.
+/// @dev `mark` and `vent` are whole. `vent` is not a passage: P5 has no
+/// `DataTypes.Passage` ordinal, so the gate matrix does not reach it. Recall
+/// rung 4 has none either, and belongs to whichever ticket lands the recall.
 ///
-/// Spec 3.7.4 separates `reallocate(Reallocation[])`, the Allocator-gated batch,
-/// from the internal edge `_reallocate(passage, ccy, amount)` that "is also
-/// reached by the impairment ladder (3.7.2), the recall, and genesis (7.1.1), so
-/// no or-core arm exists on the external gate". Named internal edges let those
-/// protocol callers state the move directly, while the dispatcher serves the
-/// external batch. Recall rung 4 has no passage ordinal; whichever ticket lands
-/// the recall owns that distinct path rather than extending this closed set.
+/// Spec 3.7.4 splits the surface: the named internal edges serve the impairment
+/// ladder, the recall, and genesis, while the dispatcher serves the external
+/// Allocator-gated batch.
 library Airlock {
     uint256 internal constant WAD = 1e18;
     uint256 internal constant TOTAL_BPS = 10_000;
@@ -709,7 +704,7 @@ library Airlock {
     /// @notice The role required by the live per-currency defend budget.
     function allocatorDefendRole(DataTypes.VFE storage vfe, uint256 amount) internal view returns (DataTypes.Role) {
         uint64 window = _allocatorDefendWindow();
-        uint256 spent = vfe.allocatorDefendWindow == window ? vfe.allocatorDefendedInWindow : 0;
+        uint256 spent = vfe.allocatorDefendWindow == window ? vfe.allocatorDefendedAmountInWindow : 0;
         uint256 cap = vfe.params.deployEpochCap;
 
         if (amount > type(uint192).max - spent || amount > cap || spent > cap - amount) {
@@ -721,12 +716,11 @@ library Airlock {
     /// @notice Records a defend already admitted to the Allocator path.
     function recordAllocatorDefend(DataTypes.VFE storage vfe, uint256 amount) internal {
         uint64 window = _allocatorDefendWindow();
-        uint256 spent = vfe.allocatorDefendWindow == window ? vfe.allocatorDefendedInWindow : 0;
+        uint256 spent = vfe.allocatorDefendWindow == window ? vfe.allocatorDefendedAmountInWindow : 0;
 
-        // `allocatorDefendRole` admits the Allocator only when the sum fits the
-        // packed accumulator. This is the effect half of that same path.
+        // `allocatorDefendRole` admits the Allocator only when the sum fits uint192.
         // forge-lint: disable-next-line(unsafe-typecast)
-        vfe.allocatorDefendedInWindow = uint192(spent + amount);
+        vfe.allocatorDefendedAmountInWindow = uint192(spent + amount);
         vfe.allocatorDefendWindow = window;
     }
 
@@ -735,8 +729,7 @@ library Airlock {
     }
 
     /// @notice Mints depth from one currency's hub and pushes its balanced slice (P7).
-    /// @dev The push is total against an empty pool: when either reserve is zero,
-    /// the whole mint remains parked and this passage never opens the pool.
+    /// @dev Against an empty pool the whole mint stays parked; P7 never opens one.
     function hubToDepth(DataTypes.CoreStorage storage s, bytes32 ccy, uint256 amount) internal {
         DataTypes.VFE storage vfe = s.vfes[ccy];
         uint256 hub = Dollars.unwrap(vfe.hU);

@@ -19,7 +19,7 @@
   "RegistrationConfig.issuer offset": "0",
   "RegistrationConfig.oracleGate offset": "2",
   "VFE.allocatorDefendWindow offset": "33",
-  "VFE.allocatorDefendedInWindow offset": "33",
+  "VFE.allocatorDefendedAmountInWindow offset": "33",
   "VFE.bU offset": "11",
   "VFE.books offset": "16",
   "VFE.config offset": "17",

@@ -161,7 +161,7 @@ contract AirlockHarness is ViFiCore {
 
     function defendState(bytes32 ccy) external view returns (uint192 spent, uint64 window) {
         DataTypes.VFE storage vfe = _coreStorage().vfes[ccy];
-        return (vfe.allocatorDefendedInWindow, vfe.allocatorDefendWindow);
+        return (vfe.allocatorDefendedAmountInWindow, vfe.allocatorDefendWindow);
     }
 
     function defendWindowLength() external pure returns (uint64) {
