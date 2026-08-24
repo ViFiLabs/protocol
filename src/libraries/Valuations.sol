@@ -62,7 +62,21 @@ library Valuations {
         // them one-for-one in USD terms (core-maths section 7).
         Dollars redeemableAtPar = Dollars.wrap(sR);
         result = vfe.qU + (vfe.sU - redeemableAtPar) + vfe.hU;
-        if (sR == 0 || xR == 0) return result;
+        if (sR == 0) return result;
+
+        // P7 is total against an empty pool and parks the whole mint. With no
+        // live rho, take its zero continuation: D = P_R and the fiat legs mark
+        // to S_R by I2. This keeps the fully parked boundary NAV-continuous
+        // without inventing depth or a pool ratio.
+        if (xR == 0) {
+            uint256 sF = Fiat.unwrap(vfe.sF);
+            uint256 fiatSum = Fiat.unwrap(vfe.wF) + Fiat.unwrap(vfe.yF) + Fiat.unwrap(vfe.zF);
+            if (vfe.zR != sR || fiatSum != sF) return result;
+
+            uint256 pR = Math.mulDiv(sF, WAD, sR);
+            if (pR == 0) return result;
+            return result + Dollars.wrap(Math.mulDiv(sF, WAD, pR));
+        }
 
         (uint256 d, uint256 rho) = _denominatorAndRho(vfe, sR, xR);
         result = result + Dollars.wrap(_markedReserves(vfe, d, rho));
@@ -129,7 +143,8 @@ library Valuations {
     /// S_R has no valuation denominator, so the prior
     /// I2/I3 checks reduce I5 to a raw emptiness proof: S_F == 0 proves all
     /// three fiat legs are zero, while I3 proves both R legs are zero. A live
-    /// S_R requires nonzero X_R and a WAD-representable denominator.
+    /// S_R requires a WAD-representable denominator; at X_R == 0, P7's fully
+    /// parked boundary takes rho's zero continuation instead of opening a pool.
     function _checkRedemptionCoverage(DataTypes.VFE storage vfe, bytes32 ccy, uint256 sR) private view {
         if (sR == 0) {
             // I2 has already proved sF is the sum of the three fiat legs, and
@@ -143,7 +158,21 @@ library Valuations {
         }
 
         uint256 xR = vfe.xR;
-        if (xR == 0) revert Errors.VFC__I5CoverageDrift(ccy, 0, sR, 0);
+        if (xR == 0) {
+            uint256 pR = Math.mulDiv(Fiat.unwrap(vfe.sF), WAD, sR);
+            if (pR == 0) revert Errors.VFC__I5CoverageDrift(ccy, 0, sR, 0);
+
+            // I2 has already reduced every fiat location to S_F. At the empty
+            // pool boundary rho is undefined, but the coverage identity is
+            // independent of its continuation; rho = 0 gives S_F / P_R.
+            uint256 markedAtBoundary = Math.mulDiv(Fiat.unwrap(vfe.sF), WAD, pR);
+            uint256 boundaryTolerance = _coverageTolerance(sR, pR);
+            uint256 boundaryDrift = markedAtBoundary > sR ? markedAtBoundary - sR : sR - markedAtBoundary;
+            if (boundaryDrift > boundaryTolerance) {
+                revert Errors.VFC__I5CoverageDrift(ccy, markedAtBoundary, sR, boundaryTolerance);
+            }
+            return;
+        }
 
         (uint256 d, uint256 rho) = _denominatorAndRho(vfe, sR, xR);
         if (d == 0) revert Errors.VFC__I5CoverageDrift(ccy, 0, sR, 0);

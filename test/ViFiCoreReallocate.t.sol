@@ -1,0 +1,225 @@
+// SPDX-License-Identifier: MIT
+pragma solidity 0.8.30;
+
+import {Test} from "@forge-std/Test.sol";
+import {IViFiCore} from "src/interfaces/IViFiCore.sol";
+import {DataTypes} from "src/utils/DataTypes.sol";
+import {Errors} from "src/utils/Errors.sol";
+import {AirlockHarness} from "test/utils/AirlockHarness.sol";
+import {CoreStateDiff} from "test/utils/CoreStateDiff.sol";
+
+contract ViFiCoreReallocateTest is Test {
+    bytes32 internal constant CCY = bytes32((uint256(1) << 160) | uint256(0xc0ffee));
+    bytes32 internal constant CCY_2 = bytes32((uint256(2) << 160) | uint256(0xbaddad));
+    bytes32 internal constant UNTOUCHED = bytes32((uint256(3) << 160) | uint256(0xdecaf));
+
+    address internal governance = makeAddr("governance");
+    address internal allocator = makeAddr("allocator");
+    address internal curator = makeAddr("curator");
+    address internal stranger = makeAddr("stranger");
+
+    AirlockHarness internal core;
+
+    function setUp() public {
+        core = new AirlockHarness(governance, address(2));
+        core.seedRoles(allocator, curator);
+        _seedCurrency(CCY);
+    }
+
+    function _seedCurrency(bytes32 ccy) internal {
+        core.seedVfe(ccy, 100e18, 1800e18, 100e18, 1000e18, 0, 300e18, 500e18, 100e18);
+        core.seedBuckets(ccy, 100e18, 0, 0);
+        core.seedOracle(ccy, 18e18, uint64(block.timestamp), 30 days);
+        core.seedProxy(ccy, address(uint160(uint256(ccy))));
+        core.seedDeployCap(ccy, 100e18);
+    }
+
+    function _one(DataTypes.Passage passage, bytes32 ccy, uint256 amount)
+        internal
+        pure
+        returns (DataTypes.Reallocation[] memory moves)
+    {
+        moves = new DataTypes.Reallocation[](1);
+        moves[0] = DataTypes.Reallocation({passage: passage, ccy: ccy, amount: amount});
+    }
+
+    function test_reallocate_gateMatrixRejectsNonAllocatorForAllFivePassages() public {
+        DataTypes.Passage[5] memory passages = [
+            DataTypes.Passage.FloatToHub,
+            DataTypes.Passage.HubToFloat,
+            DataTypes.Passage.HubToHeadroom,
+            DataTypes.Passage.HubToDepth,
+            DataTypes.Passage.DepthToHub
+        ];
+
+        for (uint256 i = 0; i < passages.length; i++) {
+            vm.expectRevert(abi.encodeWithSelector(Errors.VFC__NotRole.selector, stranger, allocator));
+            vm.prank(stranger);
+            core.reallocate(_one(passages[i], CCY, 1e18));
+        }
+    }
+
+    function test_reallocate_allocatorCanDriveTheWholeWithinCapMatrix() public {
+        core.seedFloat(20e18);
+        DataTypes.Reallocation[] memory moves = new DataTypes.Reallocation[](5);
+        moves[0] = DataTypes.Reallocation(DataTypes.Passage.FloatToHub, CCY, 1e18);
+        moves[1] = DataTypes.Reallocation(DataTypes.Passage.HubToFloat, CCY, 1e18);
+        moves[2] = DataTypes.Reallocation(DataTypes.Passage.HubToHeadroom, CCY, 1e18);
+        moves[3] = DataTypes.Reallocation(DataTypes.Passage.HubToDepth, CCY, 1e18);
+        moves[4] = DataTypes.Reallocation(DataTypes.Passage.DepthToHub, CCY, 1e18);
+
+        vm.prank(allocator);
+        core.reallocate(moves);
+
+        core.checkVfe(CCY);
+        (uint192 spent,) = core.defendState(CCY);
+        assertEq(spent, 1e18, "within-cap defend not accrued");
+    }
+
+    function test_reallocate_curatorEscalationDoesNotConsumeAllocatorBudget() public {
+        core.seedDeployCap(CCY, 5e18);
+
+        vm.prank(allocator);
+        core.reallocate(_one(DataTypes.Passage.HubToHeadroom, CCY, 4e18));
+
+        vm.expectRevert(abi.encodeWithSelector(Errors.VFC__NotRole.selector, allocator, curator));
+        vm.prank(allocator);
+        core.reallocate(_one(DataTypes.Passage.HubToHeadroom, CCY, 6e18));
+
+        vm.prank(curator);
+        core.reallocate(_one(DataTypes.Passage.HubToHeadroom, CCY, 6e18));
+
+        (uint192 spent,) = core.defendState(CCY);
+        assertEq(spent, 4e18, "Curator escalation consumed Allocator budget");
+    }
+
+    function test_reallocate_zeroDeployCapIsCuratorOnly() public {
+        core.seedDeployCap(CCY, 0);
+
+        vm.expectRevert(abi.encodeWithSelector(Errors.VFC__NotRole.selector, allocator, curator));
+        vm.prank(allocator);
+        core.reallocate(_one(DataTypes.Passage.HubToHeadroom, CCY, 1e18));
+
+        vm.prank(curator);
+        core.reallocate(_one(DataTypes.Passage.HubToHeadroom, CCY, 1e18));
+
+        (uint192 spent,) = core.defendState(CCY);
+        assertEq(spent, 0, "Curator-only move accrued");
+    }
+
+    function test_reallocate_defendBudgetRefreshesAtWindowRollover() public {
+        core.seedDeployCap(CCY, 10e18);
+        assertEq(core.defendWindowLength(), 1 days, "compiled window length");
+
+        vm.prank(allocator);
+        core.reallocate(_one(DataTypes.Passage.HubToHeadroom, CCY, 6e18));
+        (uint192 spent0, uint64 window0) = core.defendState(CCY);
+        assertEq(spent0, 6e18, "first window spend");
+
+        vm.warp((uint256(window0) + 1) * 1 days);
+        vm.prank(allocator);
+        core.reallocate(_one(DataTypes.Passage.HubToHeadroom, CCY, 5e18));
+
+        (uint192 spent1, uint64 window1) = core.defendState(CCY);
+        assertEq(spent1, 5e18, "new window did not reset the budget");
+        assertEq(window1, window0 + 1, "window stamp did not advance");
+    }
+
+    function test_reallocate_governanceIsInterimSuperuser() public {
+        core.seedDeployCap(CCY, 0);
+
+        vm.prank(governance);
+        core.reallocate(_one(DataTypes.Passage.HubToHeadroom, CCY, 1e18));
+
+        (uint192 spent,) = core.defendState(CCY);
+        assertEq(spent, 0, "Curator-gated governance path accrued");
+    }
+
+    function test_reallocate_revertsForTerminatedCurrency() public {
+        core.seedStatus(CCY, DataTypes.Status.Terminated);
+
+        vm.expectRevert(abi.encodeWithSelector(Errors.VFC__CurrencyNotActive.selector, CCY));
+        vm.prank(allocator);
+        core.reallocate(_one(DataTypes.Passage.HubToFloat, CCY, 1e18));
+    }
+
+    function test_reallocate_revertsForUnregisteredCurrency() public {
+        vm.expectRevert(Errors.VFC__NotVFiat.selector);
+        vm.prank(allocator);
+        core.reallocate(_one(DataTypes.Passage.HubToFloat, bytes32(uint256(99)), 1e18));
+    }
+
+    function test_reallocate_emitsTheDepthToHubPartialFill() public {
+        vm.expectEmit(true, false, false, true, address(core));
+        emit IViFiCore.Reallocated(CCY, DataTypes.Passage.DepthToHub, 37.5e18);
+
+        vm.prank(allocator);
+        core.reallocate(_one(DataTypes.Passage.DepthToHub, CCY, 100e18));
+    }
+
+    function test_reallocate_midBatchRevertRollsBackEveryPriorMove() public {
+        core.seedFloat(20e18);
+        CoreStateDiff.Snapshot memory before_ = CoreStateDiff.snapshot(vm, address(core), CCY);
+        DataTypes.Reallocation[] memory moves = new DataTypes.Reallocation[](2);
+        moves[0] = DataTypes.Reallocation(DataTypes.Passage.FloatToHub, CCY, 5e18);
+        moves[1] = DataTypes.Reallocation(DataTypes.Passage.HubToFloat, CCY, 200e18);
+
+        vm.expectRevert(abi.encodeWithSelector(Errors.AIRLOCK__InsufficientHub.selector, CCY, 200e18, 105e18));
+        vm.prank(allocator);
+        core.reallocate(moves);
+
+        CoreStateDiff.Snapshot memory after_ = CoreStateDiff.snapshot(vm, address(core), CCY);
+        assertTrue(CoreStateDiff.identical(before_, after_), "VFE or singleton state escaped the revert");
+    }
+
+    function test_reallocate_multiCurrencyBatchChecksTouchedCurrenciesAndDedupesRepeats() public {
+        _seedCurrency(CCY_2);
+        core.seedVfe(UNTOUCHED, 0, 0, 0, 0, 0, 0, 0, 0);
+        core.seedEscrowAggregate(UNTOUCHED, 1);
+        core.seedFloat(20e18);
+        DataTypes.Reallocation[] memory moves = new DataTypes.Reallocation[](4);
+        moves[0] = DataTypes.Reallocation(DataTypes.Passage.FloatToHub, CCY, 1e18);
+        moves[1] = DataTypes.Reallocation(DataTypes.Passage.FloatToHub, CCY_2, 2e18);
+        moves[2] = DataTypes.Reallocation(DataTypes.Passage.HubToFloat, CCY, 1e18);
+        moves[3] = DataTypes.Reallocation(DataTypes.Passage.HubToHeadroom, CCY, 1e18);
+
+        vm.prank(allocator);
+        core.reallocate(moves);
+
+        core.checkVfe(CCY);
+        core.checkVfe(CCY_2);
+        assertEq(core.floatOf(), 18e18, "wrong multi-currency float result");
+    }
+
+    function test_fuzz_reallocate_batchClosesI1ToI5(uint256 floatIn, uint256 defend, uint256 deploy, uint256 pull)
+        public
+    {
+        floatIn = bound(floatIn, 1e12, 10e18);
+        defend = bound(defend, 1e12, 10e18);
+        deploy = bound(deploy, 1e12, 10e18);
+        pull = bound(pull, 1e12, 20e18);
+        core.seedFloat(100e18);
+        core.seedDeployCap(CCY, 1000e18);
+        DataTypes.Reallocation[] memory moves = new DataTypes.Reallocation[](4);
+        moves[0] = DataTypes.Reallocation(DataTypes.Passage.FloatToHub, CCY, floatIn);
+        moves[1] = DataTypes.Reallocation(DataTypes.Passage.HubToHeadroom, CCY, defend);
+        moves[2] = DataTypes.Reallocation(DataTypes.Passage.HubToDepth, CCY, deploy);
+        moves[3] = DataTypes.Reallocation(DataTypes.Passage.DepthToHub, CCY, pull);
+
+        vm.prank(allocator);
+        core.reallocate(moves);
+
+        core.checkVfe(CCY);
+    }
+
+    function test_reallocate_gas() public {
+        core.seedFloat(20e18);
+        DataTypes.Reallocation[] memory moves = new DataTypes.Reallocation[](2);
+        moves[0] = DataTypes.Reallocation(DataTypes.Passage.FloatToHub, CCY, 1e18);
+        moves[1] = DataTypes.Reallocation(DataTypes.Passage.HubToHeadroom, CCY, 1e18);
+
+        vm.prank(allocator);
+        core.reallocate(moves);
+        vm.snapshotGasLastCall("ViFiCore.reallocate (two moves, one currency)");
+    }
+}

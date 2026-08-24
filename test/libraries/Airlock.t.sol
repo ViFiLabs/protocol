@@ -55,7 +55,7 @@ contract AirlockTest is Test {
         uint256 r = 5e18;
         (uint256 sU0, uint256 sR0,,,,,, uint256 hU0, uint256 eU0) = core.row(CCY);
 
-        core.pull(CCY, r);
+        assertEq(core.pull(CCY, r), r, "exact fill reported the wrong execution");
 
         (uint256 sU1, uint256 sR1,,,,,, uint256 hU1, uint256 eU1) = core.row(CCY);
         assertEq(sU0 - sU1, r, "S_U did not fall by r");
@@ -128,15 +128,17 @@ contract AirlockTest is Test {
     /// @dev The removal bound, read on the POOL. CM is explicit that the
     /// re-basing onto X_R is the seniority protection: on S_R the allowance
     /// would inflate by exactly Z_R and let a pull drain below the reserve.
-    function test_depthToHub_revertsPastTheRemovalBound() public {
+    function test_depthToHub_partialFillsAtTheLiveCeiling() public {
         _seedPoolOnly();
         uint256 pR = (SF * WAD) / SR;
         uint256 removable = XR - VARQ.optimalR(XR, YF, pR, WF);
+        (, uint256 sR0,,,,,,,) = core.row(CCY);
 
-        vm.expectRevert(
-            abi.encodeWithSelector(Errors.AIRLOCK__RemovalBoundExceeded.selector, CCY, removable + 1, removable)
-        );
-        core.pull(CCY, removable + 1);
+        uint256 executed = core.pull(CCY, removable + 1);
+
+        (, uint256 sR1,,,,,,,) = core.row(CCY);
+        assertEq(executed, 37.5e18, "wrong live ceiling");
+        assertEq(sR0 - sR1, executed, "row did not use the partial fill");
     }
 
     /// @dev The removal bound is not what binds in practice, and that is worth
@@ -146,37 +148,30 @@ contract AirlockTest is Test {
     /// `rho = 10`. The effective limit is therefore `Z_F / (P_R - rho)`, and it
     /// sits well below `S^res_R`: a pull sized to the bound reverts on fiat,
     /// not on the bound. CM's `S^res_R` is a ceiling, not the constraint.
-    function test_depthToHub_theFiatLegBindsBeforeTheRemovalBound() public {
+    function test_depthToHub_referenceVector_budgetBindsBeforeTheRemovalBound() public {
         _seedPoolOnly();
         uint256 pR = (SF * WAD) / SR;
         uint256 removable = XR - VARQ.optimalR(XR, YF, pR, WF);
 
-        // Past the bound it is the bound that speaks.
-        vm.expectRevert(
-            abi.encodeWithSelector(Errors.AIRLOCK__RemovalBoundExceeded.selector, CCY, removable + 1, removable)
-        );
-        core.pull(CCY, removable + 1);
-
-        // At the bound it is the fiat leg, because the parked books cannot fund
-        // the exercise however much depth the pool is willing to give up.
-        vm.expectRevert();
-        core.pull(CCY, removable);
+        assertApproxEqAbs(XR - removable, 16.67e18, 0.01e18, "CM Example 4 optimal exit");
+        assertApproxEqAbs(removable, 83.33e18, 0.01e18, "CM Example 4 removal ceiling");
+        assertEq(core.pull(CCY, removable), 37.5e18, "fiat budget did not bind at 37.5");
     }
 
     /// @dev No naked burn: R leaves only with its fiat. Without enough parked
     /// fiat the exercise cannot happen, and reverting is the point - proceeding
     /// would raise P_R and reprice the VFE.
-    function test_depthToHub_revertsWithoutFiatToExerciseAgainst() public {
-        _seedWithParked(10e18, 1e18); // parked R, almost no parked fiat
+    function test_depthToHub_revertsWhenNothingIsRemovable() public {
+        _seedWithParked(10e18, 0);
 
-        vm.expectRevert();
+        vm.expectRevert(abi.encodeWithSelector(Errors.AIRLOCK__NothingRemovable.selector, CCY));
         core.pull(CCY, 5e18);
     }
 
     function test_depthToHub_revertsOnZero() public {
         _seedWithParked(10e18, 300e18);
 
-        vm.expectRevert(Errors.AIRLOCK__ZeroAmount.selector);
+        vm.expectRevert(abi.encodeWithSelector(Errors.AIRLOCK__NothingRemovable.selector, CCY));
         core.pull(CCY, 0);
     }
 
@@ -205,6 +200,224 @@ contract AirlockTest is Test {
         _seedWithParked(10e18, 300e18);
         core.pull(CCY, 5e18);
         vm.snapshotGasLastCall("Airlock.depthToHub (parked covers it)");
+    }
+}
+
+/// @notice P6/P7 and the two global-float edges, each through the dispatcher.
+contract AirlockPassagesTest is Test {
+    bytes32 internal constant CCY = bytes32((uint256(1) << 160) | uint256(0xc0ffee));
+    uint256 internal constant WAD = 1e18;
+    uint256 internal constant SR = 100e18;
+    uint256 internal constant SF = 1800e18;
+    uint256 internal constant XR = 100e18;
+    uint256 internal constant YF = 1000e18;
+    uint256 internal constant WF = 500e18;
+    uint256 internal constant ZF = 300e18;
+
+    AirlockHarness internal core;
+
+    function setUp() public {
+        core = new AirlockHarness(address(1), address(2));
+    }
+
+    function _seedReference(uint256 cU, uint256 hub, uint256 oR) internal {
+        core.seedVfe(CCY, SR, SF, XR, YF, 0, ZF, WF, cU);
+        core.seedBuckets(CCY, hub, 0, 0);
+        core.seedOracle(CCY, oR, uint64(block.timestamp), 30 days);
+    }
+
+    function test_floatToHub_booksTheFloatRow() public {
+        _seedReference(5e18, 0, 18e18);
+        core.seedFloat(10e18);
+        (,,,,,,, uint256 hU0, uint256 eU0) = core.row(CCY);
+
+        assertEq(core.move(DataTypes.Passage.FloatToHub, CCY, 4e18), 4e18);
+
+        (,,,,,,, uint256 hU1, uint256 eU1) = core.row(CCY);
+        assertEq(core.floatOf(), 6e18, "float row");
+        assertEq(hU1 - hU0, 4e18, "hub row");
+        assertEq(eU1 - eU0, 4e18, "escrow row");
+        core.checkVfe(CCY);
+    }
+
+    function test_floatToHub_revertsOnInsufficientFloat() public {
+        _seedReference(5e18, 0, 18e18);
+        core.seedFloat(3e18);
+
+        vm.expectRevert(abi.encodeWithSelector(Errors.AIRLOCK__InsufficientFloat.selector, 4e18, 3e18));
+        core.move(DataTypes.Passage.FloatToHub, CCY, 4e18);
+    }
+
+    function test_hubToFloat_booksTheMirrorRow() public {
+        _seedReference(5e18, 10e18, 18e18);
+        (,,,,,,, uint256 hU0, uint256 eU0) = core.row(CCY);
+
+        assertEq(core.move(DataTypes.Passage.HubToFloat, CCY, 4e18), 4e18);
+
+        (,,,,,,, uint256 hU1, uint256 eU1) = core.row(CCY);
+        assertEq(core.floatOf(), 4e18, "float row");
+        assertEq(hU0 - hU1, 4e18, "hub row");
+        assertEq(eU0 - eU1, 4e18, "escrow row");
+        core.checkVfe(CCY);
+    }
+
+    function test_hubToFloat_revertsOnInsufficientHub() public {
+        _seedReference(5e18, 3e18, 18e18);
+
+        vm.expectRevert(abi.encodeWithSelector(Errors.AIRLOCK__InsufficientHub.selector, CCY, 4e18, 3e18));
+        core.move(DataTypes.Passage.HubToFloat, CCY, 4e18);
+    }
+
+    function test_hubToHeadroom_booksTheP6Row() public {
+        _seedReference(5e18, 10e18, 18e18);
+        (uint256 sU0,,,,,,, uint256 hU0, uint256 eU0) = core.row(CCY);
+
+        assertEq(core.move(DataTypes.Passage.HubToHeadroom, CCY, 4e18), 4e18);
+
+        (uint256 sU1,,,,,,, uint256 hU1, uint256 eU1) = core.row(CCY);
+        assertEq(sU1 - sU0, 4e18, "headroom row");
+        assertEq(hU0 - hU1, 4e18, "hub row");
+        assertEq(eU1, eU0, "escrow moved");
+        core.checkVfe(CCY);
+    }
+
+    function test_hubToHeadroom_revertsOnInsufficientHub() public {
+        _seedReference(5e18, 3e18, 18e18);
+
+        vm.expectRevert(abi.encodeWithSelector(Errors.AIRLOCK__InsufficientHub.selector, CCY, 4e18, 3e18));
+        core.move(DataTypes.Passage.HubToHeadroom, CCY, 4e18);
+    }
+
+    function test_reallocate_dispatcherRejectsZeroOnce() public {
+        _seedReference(5e18, 10e18, 18e18);
+
+        vm.expectRevert(Errors.AIRLOCK__ZeroAmount.selector);
+        core.move(DataTypes.Passage.HubToHeadroom, CCY, 0);
+    }
+
+    function test_hubToDepth_mintsUnderLambdaBelowOne() public {
+        _seedReference(20e18, 10e18, 20e18);
+        (, uint256 sR0,,,,,,,) = core.row(CCY);
+
+        core.move(DataTypes.Passage.HubToDepth, CCY, 2e18);
+
+        (, uint256 sR1,,,,,,,) = core.row(CCY);
+        assertEq(sR1 - sR0, 1.8e18, "lambda < 1 mint");
+        core.checkVfe(CCY);
+    }
+
+    function test_hubToDepth_mintsAtLambdaOne() public {
+        _seedReference(20e18, 10e18, 18e18);
+        (, uint256 sR0,,,,,,,) = core.row(CCY);
+
+        core.move(DataTypes.Passage.HubToDepth, CCY, 2e18);
+
+        (, uint256 sR1,,,,,,,) = core.row(CCY);
+        assertEq(sR1 - sR0, 2e18, "lambda == 1 mint");
+        core.checkVfe(CCY);
+    }
+
+    function test_hubToDepth_mintsUnderLambdaAboveOne() public {
+        _seedReference(20e18, 10e18, 10e18);
+        (, uint256 sR0,,,,,,,) = core.row(CCY);
+
+        core.move(DataTypes.Passage.HubToDepth, CCY, 2e18);
+
+        (, uint256 sR1,,,,,,,) = core.row(CCY);
+        assertEq(sR1 - sR0, 3.6e18, "lambda > 1 mint");
+        core.checkVfe(CCY);
+    }
+
+    function test_hubToDepth_budgetWallPreservesI4() public {
+        _seedReference(1e18, 10e18, 9e18);
+        (, uint256 sR0,,,,,,,) = core.row(CCY);
+
+        core.move(DataTypes.Passage.HubToDepth, CCY, 5e18);
+
+        (uint256 sU1, uint256 sR1,,,,,,,) = core.row(CCY);
+        assertEq(sR1 - sR0, 6e18, "budget split");
+        assertEq(sU1, sR1, "budget wall spent past I4");
+        core.checkVfe(CCY);
+    }
+
+    function test_hubToDepth_staleRateClampsIssuanceToPar() public {
+        _seedReference(20e18, 10e18, 9e18);
+        core.seedOracle(CCY, 9e18, uint64(block.timestamp), 1 days);
+        vm.warp(block.timestamp + 1 days + 1);
+        (, uint256 sR0,,,,,,,) = core.row(CCY);
+
+        core.move(DataTypes.Passage.HubToDepth, CCY, 2e18);
+
+        (, uint256 sR1,,,,,,,) = core.row(CCY);
+        assertEq(sR1 - sR0, 2e18, "stale lambda was not clamped");
+        core.checkVfe(CCY);
+    }
+
+    function test_hubToDepth_rBoundPushLeavesFiatResidueParked() public {
+        _seedReference(20e18, 10e18, 18e18);
+
+        core.move(DataTypes.Passage.HubToDepth, CCY, 1e18);
+
+        (,,, uint256 xR, uint256 yF, uint256 zR, uint256 zF,,) = core.row(CCY);
+        assertEq(xR, 101e18, "R-bound q");
+        assertEq(yF, 1010e18, "balanced fiat push");
+        assertEq(zR, 0, "R residue");
+        assertEq(zF, 308e18, "fiat residue");
+    }
+
+    function test_hubToDepth_fiatBoundPushLeavesRResidueParked() public {
+        _seedReference(1000e18, 10e18, 5e18);
+
+        core.move(DataTypes.Passage.HubToDepth, CCY, 1e18);
+
+        (,,, uint256 xR, uint256 yF, uint256 zR, uint256 zF,,) = core.row(CCY);
+        assertEq(xR, 100.5e18, "fiat-bound q");
+        assertEq(yF, 1005e18, "fiat-bound f");
+        assertEq(zR, 3.1e18, "R residue");
+        assertEq(zF, ZF, "pre-existing fiat was spent");
+        core.checkVfe(CCY);
+    }
+
+    function test_hubToDepth_emptyPoolRestsTheWholeMintParked() public {
+        core.seedVfe(CCY, SR, SF, 0, 0, SR, SF - WF, WF, 20e18);
+        core.seedBuckets(CCY, 10e18, 0, 0);
+        core.seedOracle(CCY, 18e18, uint64(block.timestamp), 30 days);
+        core.register(CCY);
+        uint256 nav0 = Dollars.unwrap(core.nav());
+
+        core.move(DataTypes.Passage.HubToDepth, CCY, 1e18);
+
+        (,,, uint256 xR, uint256 yF, uint256 zR, uint256 zF,,) = core.row(CCY);
+        assertEq(xR, 0, "P7 opened R depth");
+        assertEq(yF, 0, "P7 opened fiat depth");
+        assertEq(zR, 101e18, "R mint did not park");
+        assertEq(zF, 1318e18, "fiat mint did not park");
+        assertEq(Dollars.unwrap(core.nav()), nav0, "fully parked P7 moved NAV");
+        core.checkVfe(CCY);
+    }
+
+    function test_hubToDepth_revertsWithoutAnOracleRate() public {
+        _seedReference(20e18, 10e18, 0);
+
+        vm.expectRevert(Errors.VARQ__NoRate.selector);
+        core.move(DataTypes.Passage.HubToDepth, CCY, 1e18);
+    }
+
+    function test_fuzz_hubToDepthThenDepthToHub_preservesRatesWithinFlooringBand(uint256 push, uint256 pull) public {
+        push = bound(push, 1e12, 10e18);
+        pull = bound(pull, 1e12, 20e18);
+        _seedReference(100e18, 20e18, 18e18);
+        (,, uint256 sF0, uint256 xR0, uint256 yF0,,,,) = core.row(CCY);
+        uint256 pR0 = Math.mulDiv(sF0, WAD, SR);
+        uint256 rho0 = Math.mulDiv(yF0, WAD, xR0);
+
+        core.move(DataTypes.Passage.HubToDepth, CCY, push);
+        core.move(DataTypes.Passage.DepthToHub, CCY, pull);
+
+        (, uint256 sR1, uint256 sF1, uint256 xR1, uint256 yF1,,,,) = core.row(CCY);
+        assertApproxEqAbs(Math.mulDiv(sF1, WAD, sR1), pR0, 2, "P_R flooring band");
+        assertApproxEqAbs(Math.mulDiv(yF1, WAD, xR1), rho0, 2, "rho flooring band");
+        core.checkVfe(CCY);
     }
 }
 

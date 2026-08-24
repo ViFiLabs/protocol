@@ -11,9 +11,9 @@ library CoreStateDiff {
     // roles.guardian, so an operation that wrote the registry read as "no
     // singleton write".
     uint256 internal constant SINGLETON_SLOTS = 10;
-    // Covers both tail fields, xSynF and the appended params. The former
-    // 29-slot sweep stopped at thetaBreachedAt and could miss either.
-    uint256 internal constant VFE_SLOTS = 33;
+    // Covers xSynF, the appended params, and the packed allocator defend
+    // window. The former 33-slot sweep stopped at deployEpochCap.
+    uint256 internal constant VFE_SLOTS = 34;
 
     struct Snapshot {
         bytes32[SINGLETON_SLOTS] singleton;

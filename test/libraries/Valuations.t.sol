@@ -358,6 +358,22 @@ contract ValuationsTest is Test {
     /*                    Invariant Checks                        */
     /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
 
+    function test_check_acceptsFullyParkedP7Boundary() public {
+        NavHarness.VfeNavState memory state;
+        state.sU = 105e18;
+        state.sR = 100e18;
+        state.sF = 1800e18;
+        state.wF = 500e18;
+        state.wTknF = 500e18;
+        state.zF = 1300e18;
+        state.zR = 100e18;
+        state.eU = 105e18;
+        core.seedVfeNav(CCY, state);
+
+        core.checkpoint(CCY);
+        assertEq(core.navLPOf(CCY), 105e18, "fully parked marks were dropped");
+    }
+
     /// @dev Raw seeding is deliberate here: the checkpoint exists to detect
     /// impossible states, so a seeded violation is the only negative control
     /// for a branch that correct protocol writers must never reach.

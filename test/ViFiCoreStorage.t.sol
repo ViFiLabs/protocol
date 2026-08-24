@@ -114,6 +114,7 @@ contract ViFiCoreStorageTest is Test {
         assertEq(_load(v + 30), C + 30, "params.rrMax");
         assertEq(_load(v + 31), C + 31, "params.fundingN");
         assertEq(_load(v + 32), C + 32, "params.deployEpochCap");
+        assertEq(_load(v + 33), (C + 33) | (uint256(0xE3) << 192), "allocator defend window packed slot");
     }
 
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
@@ -205,6 +206,8 @@ contract ViFiCoreStorageTest is Test {
         vm.snapshotValue("VFE.thetaBreachedAt offset", 28);
         vm.snapshotValue("VFE.xSynF offset", 29);
         vm.snapshotValue("VFE.params offset", 30);
+        vm.snapshotValue("VFE.allocatorDefendedInWindow offset", 33);
+        vm.snapshotValue("VFE.allocatorDefendWindow offset", 33);
         vm.snapshotValue("WrapperBook.xSynF offset", 0);
         vm.snapshotValue("WrapperBook.yRwaF offset", 1);
         vm.snapshotValue("WrapperBook.guarantor offset", 2);

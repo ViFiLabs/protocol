@@ -70,6 +70,8 @@ contract CoreStorageHarness is ViFiCore {
         v.params.rrMax = C + 30;
         v.params.fundingN = C + 31;
         v.params.deployEpochCap = C + 32;
+        v.allocatorDefendedInWindow = uint192(C + 33);
+        v.allocatorDefendWindow = 0xE3;
     }
 
     function seedFiatProxy(bytes32 ccy, address proxy) external {

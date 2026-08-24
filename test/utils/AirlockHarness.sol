@@ -7,7 +7,7 @@ import {Valuations} from "src/libraries/Valuations.sol";
 import {DataTypes} from "src/utils/DataTypes.sol";
 import {Dollars, Fiat} from "src/utils/Money.sol";
 
-/// @notice Test-only door to the airlock: the signed mark and the P5/P8 edges.
+/// @notice Test-only door to the airlock: the signed mark and the P5-P8 edges.
 /// @dev Seeding stands in for genesis and the deploy passage, the production
 /// writers of a VFE's opening state; the calls are the library members
 /// themselves.
@@ -78,6 +78,27 @@ contract AirlockHarness is ViFiCore {
         _coreStorage().vfes[ccy].params.rrMax = rrMax;
     }
 
+    function seedDeployCap(bytes32 ccy, uint256 deployEpochCap) external {
+        _coreStorage().vfes[ccy].params.deployEpochCap = deployEpochCap;
+    }
+
+    function seedOracle(bytes32 ccy, uint256 oR, uint64 acceptedAt, uint64 tauStale) external {
+        DataTypes.VFE storage vfe = _coreStorage().vfes[ccy];
+        vfe.oR = oR;
+        vfe.oRTimestamp = acceptedAt;
+        vfe.config.gateConfig.tauStale = tauStale;
+    }
+
+    /// @dev Stands in for the role writers owned by #39.
+    function seedRoles(address allocator, address curator) external {
+        _coreStorage().roles.allocator = allocator;
+        _coreStorage().roles.curator = curator;
+    }
+
+    function seedStatus(bytes32 ccy, DataTypes.Status status) external {
+        _coreStorage().vfes[ccy].status = status;
+    }
+
     /// @dev Stands in for registration's proxy write so the core identity gate
     /// can be exercised before #36 lands.
     function seedProxy(bytes32 ccy, address proxy) external {
@@ -91,8 +112,12 @@ contract AirlockHarness is ViFiCore {
         _coreStorage().vfes[ccy].eU = Dollars.wrap(eU);
     }
 
-    function pull(bytes32 ccy, uint256 r) external {
-        _coreStorage().depthToHub(ccy, r);
+    function move(DataTypes.Passage passage, bytes32 ccy, uint256 amount) external returns (uint256) {
+        return _coreStorage().reallocate(passage, ccy, amount);
+    }
+
+    function pull(bytes32 ccy, uint256 r) external returns (uint256) {
+        return _coreStorage().depthToHub(ccy, r);
     }
 
     function doVent(bytes32 ccy) external returns (uint256) {
@@ -132,6 +157,15 @@ contract AirlockHarness is ViFiCore {
 
     function floatOf() external view returns (uint256) {
         return Dollars.unwrap(_coreStorage().aU);
+    }
+
+    function defendState(bytes32 ccy) external view returns (uint192 spent, uint64 window) {
+        DataTypes.VFE storage vfe = _coreStorage().vfes[ccy];
+        return (vfe.allocatorDefendedInWindow, vfe.allocatorDefendWindow);
+    }
+
+    function defendWindowLength() external pure returns (uint64) {
+        return Airlock.ALLOCATOR_DEFEND_WINDOW_LENGTH;
     }
 
     /// @dev The two buckets `row` leaves out; together they cover the ladder.
