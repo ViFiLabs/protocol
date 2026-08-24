@@ -5,6 +5,7 @@ import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
 import {SafeCast} from "v4-core/src/libraries/SafeCast.sol";
 import {AYCRead} from "src/libraries/AYCRead.sol";
 import {AYCRegistry} from "src/libraries/AYCRegistry.sol";
+import {Valuations} from "src/libraries/Valuations.sol";
 import {VARQ} from "src/libraries/VARQ.sol";
 import {DataTypes} from "src/utils/DataTypes.sol";
 import {Errors} from "src/utils/Errors.sol";
@@ -457,24 +458,26 @@ library Airlock {
 
         uint256 need = Math.min(residual, capSum);
         uint256[] memory draws = new uint256[](len);
+        uint256 allocated;
         for (uint256 i = 0; i < len; i++) {
             draws[i] = Math.mulDiv(need, caps[i], capSum);
-            raised += draws[i];
+            allocated += draws[i];
         }
-        for (uint256 i = 0; i < len && raised < need; i++) {
-            uint256 extra = Math.min(caps[i] - draws[i], need - raised);
+        for (uint256 i = 0; i < len && allocated < need; i++) {
+            uint256 extra = Math.min(caps[i] - draws[i], need - allocated);
             draws[i] += extra;
-            raised += extra;
+            allocated += extra;
         }
 
         for (uint256 i = 0; i < len; i++) {
             if (draws[i] == 0) continue;
             bytes32 ccy = s.currencyIds[i];
-            depthToHub(s, ccy, draws[i]);
+            uint256 executed = depthToHub(s, ccy, draws[i]);
 
             DataTypes.VFE storage vfe = s.vfes[ccy];
-            vfe.hU = vfe.hU - Dollars.wrap(draws[i]);
-            vfe.eU = vfe.eU - Dollars.wrap(draws[i]);
+            vfe.hU = vfe.hU - Dollars.wrap(executed);
+            vfe.eU = vfe.eU - Dollars.wrap(executed);
+            raised += executed;
         }
     }
 
@@ -656,7 +659,7 @@ library Airlock {
     /*                     P8 - DepthToHub                        */
     /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
 
-    /// @notice Pulls `r` USD of deployed depth back into the hub (P8, CM 5.3).
+    /// @notice Pulls up to `r` USD of deployed depth back into the hub (P8, CM 5.3).
     /// @dev `balanced pull ∘ exercise-from-parked`, in that order and not the
     ///      other: the parked layer drains first because it sits one step from
     ///      USD, and the pool gives up nothing until parked R is exhausted.
@@ -675,12 +678,13 @@ library Airlock {
     ///      `z` USD (CM 5.3, guard (a)).
     /// @param s The core's namespaced storage.
     /// @param ccy The currency whose depth is pulled.
-    /// @param r The USD to raise, 18d. Also the R exercised, since S_R's units
-    ///        are redeemable at par within S_U.
-    function depthToHub(DataTypes.CoreStorage storage s, bytes32 ccy, uint256 r) internal {
+    /// @param r The maximum USD to raise, 18d. Also the maximum R exercised,
+    ///        since S_R's units are redeemable at par within S_U.
+    /// @return executed The USD raised, capped at the live removal ceiling.
+    function depthToHub(DataTypes.CoreStorage storage s, bytes32 ccy, uint256 r) internal returns (uint256 executed) {
         DataTypes.VFE storage vfe = s.vfes[ccy];
-
-        require(r != 0, Errors.AIRLOCK__ZeroAmount());
+        executed = Math.min(r, _raisable(vfe));
+        require(executed != 0, Errors.AIRLOCK__NothingRemovable(ccy));
 
         uint256 sR = vfe.sR;
         uint256 pR = Math.mulDiv(Fiat.unwrap(vfe.sF), WAD, sR);
@@ -689,16 +693,10 @@ library Airlock {
         // slice from the pool into the parked books. Supply-neutral - a
         // location move with no row of its own - and it preserves rho, hence
         // every mark that reads it.
-        if (vfe.zR < r) {
-            uint256 need = r - vfe.zR;
+        if (vfe.zR < executed) {
+            uint256 need = executed - vfe.zR;
             uint256 xR = vfe.xR;
             uint256 yF = Fiat.unwrap(vfe.yF);
-
-            // The bound reads the POOL, not the supply. Re-basing it onto X_R
-            // is the seniority protection: on S_R it would inflate by exactly
-            // Z_R and let a pull drain below the service reserve (CM Def. 8).
-            uint256 removable = xR - VARQ.optimalR(xR, yF, pR, Fiat.unwrap(vfe.wF));
-            require(need <= removable, Errors.AIRLOCK__RemovalBoundExceeded(ccy, need, removable));
 
             // The balanced slice, floored: the pool keeps the residue.
             uint256 f = Math.mulDiv(yF, need, xR);
@@ -708,20 +706,22 @@ library Airlock {
             vfe.zF = vfe.zF + Fiat.wrap(f);
         }
 
-        // Step two: exercise `r` parked R against escrow at par, with its fiat
+        // Step two: exercise `executed` parked R against escrow at par, with its fiat
         // leg drawn from the parked books. Ceiled, so the fiat consumed is
         // never short of what the R redeemed is worth.
-        uint256 fiatLeg = Math.mulDiv(r, pR, WAD, Math.Rounding.Ceil);
+        uint256 fiatLeg = Math.mulDiv(executed, pR, WAD, Math.Rounding.Ceil);
         uint256 parkedFiat = Fiat.unwrap(vfe.zF);
         require(fiatLeg <= parkedFiat, Errors.AIRLOCK__InsufficientParkedFiat(ccy, fiatLeg, parkedFiat));
 
-        vfe.zR = vfe.zR - r;
+        vfe.zR = vfe.zR - executed;
         vfe.zF = Fiat.wrap(parkedFiat - fiatLeg);
-        vfe.sR = sR - r;
+        vfe.sR = sR - executed;
         vfe.sF = vfe.sF - Fiat.wrap(fiatLeg);
 
         // The row itself. E_U is untouched: the USD moves between buckets.
-        vfe.sU = vfe.sU - Dollars.wrap(r);
-        vfe.hU = vfe.hU + Dollars.wrap(r);
+        vfe.sU = vfe.sU - Dollars.wrap(executed);
+        vfe.hU = vfe.hU + Dollars.wrap(executed);
+
+        Valuations.checkRemovalBound(s, ccy);
     }
 }

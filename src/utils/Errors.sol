@@ -259,11 +259,9 @@ library Errors {
     /*                        Airlock                             */
     /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
 
-    /// @dev A pull that would take the pool below the W_F-service reserve. The
-    /// bound reads X_R rather than S_R on purpose: re-basing it onto the pool
-    /// IS the seniority protection, since keeping it on S_R would inflate the
-    /// allowance by exactly Z_R (CM Def. 8).
-    error AIRLOCK__RemovalBoundExceeded(bytes32 ccy, uint256 requested, uint256 removable);
+    /// @dev A depth pull reached a zero live ceiling. Requests above a nonzero
+    /// ceiling partial-fill; only a state with nothing removable is refused.
+    error AIRLOCK__NothingRemovable(bytes32 ccy);
 
     /// @dev The parked books cannot fund the exercise's fiat leg. Exercising R
     /// consumes commensurate fiat, and a burn without it would raise
