@@ -338,6 +338,26 @@ interface IViFiCore is IExtsload, IExttload {
      */
     function vent(bytes32 ccy) external;
 
+    /**
+     * @notice Slides USD across one or more airlock passages atomically (spec 3.7.4).
+     * @dev Takes the direct lock and checks the standing identities once at batch close. Every
+     *      move requires a registered, active, unpaused currency. FloatToHub, HubToFloat,
+     *      HubToDepth, and DepthToHub require the Allocator role. HubToHeadroom requires the
+     *      Allocator while its cumulative amount remains within `deployEpochCap` for the compiled
+     *      defend window, and the Curator above it. Curator escalation does not consume the
+     *      Allocator budget. Governance is an interim superuser until the production role wiring
+     *      lands. A fixed-window boundary can admit up to twice the cap across a rollover.
+     *
+     *      Amounts are 18d USD. DepthToHub treats `amount` as a ceiling and emits its partial fill;
+     *      every other passage executes exactly the requested amount. A zero amount or any failed
+     *      move reverts the whole batch. No custody crosses this boundary and no delta is created.
+     *      HubToDepth against an empty pool succeeds with the entire mint parked and does not open
+     *      the pool. The trusted caller must size later moves against a possible DepthToHub partial
+     *      fill; checked arithmetic reverts an inconsistent atomic batch.
+     * @param moves Ordered airlock passages, currency ids, and requested 18d amounts.
+     */
+    function reallocate(DataTypes.Reallocation[] calldata moves) external;
+
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
     /*                 Primitives ( spec 3.1 - 3.5 )             */
     /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/

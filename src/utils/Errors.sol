@@ -92,6 +92,13 @@ library Errors {
     /// timelock and a Guardian veto, and the modifier classes that express it are unbuilt.
     error VFC__NotGovernance();
 
+    /// @dev Caller holds neither the selected role nor the interim governance
+    /// superuser authority. `roleHolder` is zero while that role is unseeded.
+    error VFC__NotRole(address caller, address roleHolder);
+
+    /// @dev A discretionary capital move targeted a terminated currency.
+    error VFC__CurrencyNotActive(bytes32 ccy);
+
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
     /*                    ViFiRouter ( VFR )                     */
     /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/

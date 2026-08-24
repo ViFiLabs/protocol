@@ -113,7 +113,7 @@ contract ViFiCore is ViFiCoreStorage, IViFiCore, ERC6909Claims, Extsload, Exttlo
     /// @notice The direct door (spec 5.1): zero-delta and identity-gated
     /// entries acquire the lock themselves - hence selfLock - and exit
     /// through the identical close-assert. Mutually exclusive with `unlock`
-    /// by construction. Future direct entries (reallocate, mark, vent, poke,
+    /// by construction. Future direct entries (mark, vent, poke,
     /// collect, initiateCooldown, putFloat, drawFloat, the spec-7 lifecycle
     /// surface) attach this modifier.
     modifier selfLock() {
@@ -548,6 +548,64 @@ contract ViFiCore is ViFiCoreStorage, IViFiCore, ERC6909Claims, Extsload, Exttlo
         _touch(ccy);
         emit Vented(ccy, e);
     }
+
+    /// @inheritdoc IViFiCore
+    /// @dev The pause check is a deliberate seam for #120: its call site is
+    /// live per move, while the singleton and per-VFE pause storage remain
+    /// owned by that ticket. `_requireRole` is likewise provisional and is
+    /// expected to be re-gated when the governance specification lands.
+    function reallocate(DataTypes.Reallocation[] calldata moves) external selfLock {
+        DataTypes.CoreStorage storage s = _coreStorage();
+        uint256 len = moves.length;
+        for (uint256 i = 0; i < len; i++) {
+            DataTypes.Reallocation calldata move = moves[i];
+            _requireActiveVFiat(move.ccy);
+            _requireNotPaused(move.ccy);
+
+            DataTypes.Role role = _gateOf(move.passage, move.ccy, move.amount);
+            _requireRole(role);
+            uint256 executed = s.reallocate(move.passage, move.ccy, move.amount);
+            if (move.passage == DataTypes.Passage.HubToHeadroom && role == DataTypes.Role.Allocator) {
+                Airlock.recordAllocatorDefend(s.vfes[move.ccy], move.amount);
+            }
+
+            _touch(move.ccy);
+            emit Reallocated(move.ccy, move.passage, executed);
+        }
+    }
+
+    function _gateOf(DataTypes.Passage passage, bytes32 ccy, uint256 amount) internal view returns (DataTypes.Role) {
+        if (passage == DataTypes.Passage.HubToHeadroom) {
+            return Airlock.allocatorDefendRole(_coreStorage().vfes[ccy], amount);
+        }
+        return DataTypes.Role.Allocator;
+    }
+
+    /// @dev PROVISIONAL named-role gate. Governance remains an interim
+    /// superuser until #39 lands the production role writers and modifiers.
+    function _requireRole(DataTypes.Role role) internal view {
+        DataTypes.Roles storage roles = _coreStorage().roles;
+        address holder;
+        if (role == DataTypes.Role.Owner) {
+            holder = roles.owner;
+        } else if (role == DataTypes.Role.Curator) {
+            holder = roles.curator;
+        } else if (role == DataTypes.Role.Allocator) {
+            holder = roles.allocator;
+        } else {
+            holder = roles.guardian;
+        }
+        require(msg.sender == holder || msg.sender == i_governance, Errors.VFC__NotRole(msg.sender, holder));
+    }
+
+    function _requireActiveVFiat(bytes32 ccy) internal view {
+        _requireVFiat(ccy);
+        require(_coreStorage().vfes[ccy].status == DataTypes.Status.Active, Errors.VFC__CurrencyNotActive(ccy));
+    }
+
+    /// @dev Empty until #120 lands the singleton and per-VFE pause storage.
+    /// The per-move call site is live now so no passage can bypass that gate.
+    function _requireNotPaused(bytes32) internal view {}
 
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
     /*                 User facing Getter functions               */

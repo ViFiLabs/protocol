@@ -197,6 +197,13 @@ library DataTypes {
         uint256 deployEpochCap;
     }
 
+    /// @notice One move across the airlock's closed capital graph (spec 3.7.4).
+    struct Reallocation {
+        Passage passage;
+        bytes32 ccy;
+        uint256 amount;
+    }
+
     /// @notice Role addresses: owner timelock, curator, allocator, guardian
     /// (spec 6.1).
     /// @dev Provisional shape (never printed); finalized with the role-wiring
