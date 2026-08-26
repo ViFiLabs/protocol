@@ -561,7 +561,7 @@ contract ViFiCore is ViFiCoreStorage, IViFiCore, ERC6909Claims, Extsload, Exttlo
             DataTypes.Role role = _gateOf(move.passage, move.ccy, move.amount);
             _requireRole(role);
             uint256 executed = s.reallocate(move.passage, move.ccy, move.amount);
-            if (move.passage == DataTypes.Passage.HubToHeadroom && role == DataTypes.Role.Allocator) {
+            if (move.passage == DataTypes.Passage.HubToHeadroom && msg.sender == s.roles.allocator) {
                 Airlock.recordAllocatorDefend(s.vfes[move.ccy], move.amount);
             }
 
