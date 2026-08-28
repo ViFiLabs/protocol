@@ -503,6 +503,10 @@ library Airlock {
     ///      Both are capped by the removal bound `Z_R + (X_R - x(W_F))`, which
     ///      is what keeps the `W_F`-service reserve in the pool (CM Def. 8).
     ///
+    ///      A drained pool takes the first branch on its own. There is no slice
+    ///      to price and no reserve to keep back, so the answer is the parked
+    ///      capacity alone - see the `X_R == 0` arm below.
+    ///
     ///      The reference VFE (`P_R 18`, `rho 10`, `Z_F 300`, `Z_R 0`):
     ///      `z* = min(0, 300/18) = 0`, the removal ceiling reads `83.33`, and
     ///      the budget arm gives `300 / 8 = 37.5`, which binds. Nothing is
@@ -515,8 +519,7 @@ library Airlock {
     ///      counting them here would raise the same dollars twice.
     function _raisable(DataTypes.VFE storage vfe) internal view returns (uint256) {
         uint256 sR = vfe.sR;
-        uint256 xR = vfe.xR;
-        if (sR == 0 || xR == 0) return 0;
+        if (sR == 0) return 0;
 
         uint256 pR = Math.mulDiv(Fiat.unwrap(vfe.sF), WAD, sR);
         if (pR == 0) return 0;
@@ -525,30 +528,41 @@ library Airlock {
         uint256 zF = Fiat.unwrap(vfe.zF);
         uint256 parked = Math.min(zR, Math.mulDiv(zF, WAD, pR));
 
-        uint256 yF = Fiat.unwrap(vfe.yF);
-        uint256 rho = Math.mulDiv(yF, WAD, xR);
-        uint256 removable = xR - VARQ.optimalR(xR, yF, pR, Fiat.unwrap(vfe.wF));
-        uint256 ceiling = zR + removable;
-
+        uint256 xR = vfe.xR;
         uint256 candidate;
-        if (pR <= rho) {
-            // The slice over-funds its own exercise, so every unit past the
-            // parked book pays for itself. The head of the pull still has to
-            // clear, and only the parked fiat can carry it; where it cannot,
-            // the honest answer is the parked-only branch rather than a
-            // capacity that reverts on its first wei.
-            candidate = zF * WAD >= rho * zR ? ceiling : parked;
+        uint256 removable;
+        if (xR == 0) {
+            // A drained pool. P8 itself reaches this state - a currency with no
+            // circulating fiat keeps no `W_F`-service reserve, so a pull takes
+            // `X_R` flat - and the next P7 then parks its whole mint against it
+            // (CM 5.3). There is no slice to take and no reserve left to
+            // protect, so the parked books ARE the capacity here.
+            candidate = parked;
         } else {
-            uint256 budget = zF * WAD;
-            if (budget <= rho * zR) {
-                candidate = parked;
+            uint256 yF = Fiat.unwrap(vfe.yF);
+            uint256 rho = Math.mulDiv(yF, WAD, xR);
+            removable = xR - VARQ.optimalR(xR, yF, pR, Fiat.unwrap(vfe.wF));
+            uint256 ceiling = zR + removable;
+
+            if (pR <= rho) {
+                // The slice over-funds its own exercise, so every unit past the
+                // parked book pays for itself. The head of the pull still has to
+                // clear, and only the parked fiat can carry it; where it cannot,
+                // the honest answer is the parked-only branch rather than a
+                // capacity that reverts on its first wei.
+                candidate = zF * WAD >= rho * zR ? ceiling : parked;
             } else {
-                // The removal bound applied unconditionally, not as a branch.
-                // No fixture has yet found a state where it binds before the
-                // fiat budget, but CM Def. 8 states the bound without that
-                // caveat, and it is cheaper to hold it than to depend on an
-                // inequality nothing here proves.
-                candidate = Math.max(parked, Math.min((budget - rho * zR) / (pR - rho), ceiling));
+                uint256 budget = zF * WAD;
+                if (budget <= rho * zR) {
+                    candidate = parked;
+                } else {
+                    // The removal bound applied unconditionally, not as a branch.
+                    // No fixture has yet found a state where it binds before the
+                    // fiat budget, but CM Def. 8 states the bound without that
+                    // caveat, and it is cheaper to hold it than to depend on an
+                    // inequality nothing here proves.
+                    candidate = Math.max(parked, Math.min((budget - rho * zR) / (pR - rho), ceiling));
+                }
             }
         }
 

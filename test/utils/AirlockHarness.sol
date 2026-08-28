@@ -120,6 +120,12 @@ contract AirlockHarness is ViFiCore {
         return _coreStorage().depthToHub(ccy, r);
     }
 
+    /// @dev What the gauge says a pull could raise, without pulling. Lets a
+    /// suite separate "the capacity was quoted" from "the pull executed".
+    function quoteOf(bytes32 ccy) external view returns (uint256) {
+        return Airlock._raisable(_coreStorage().vfes[ccy]);
+    }
+
     function doVent(bytes32 ccy) external returns (uint256) {
         return _coreStorage().vent(ccy);
     }

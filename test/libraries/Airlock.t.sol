@@ -175,6 +175,27 @@ contract AirlockTest is Test {
         core.pull(CCY, 0);
     }
 
+    /// @dev An empty pool is a live resting state, and P8 itself is one of the
+    /// ways to reach it: a currency with no circulating fiat keeps no
+    /// `W_F`-service reserve, so a pull takes `X_R` flat and the next P7 parks
+    /// its whole mint against the drained pool (CM 5.3). The gauge used to
+    /// short-circuit `X_R == 0` to zero, which stranded that capital: the pull
+    /// reverted `NothingRemovable`, and the impairment ladder read a zero cap
+    /// and refused a loss the parked books could have covered.
+    function test_depthToHub_anEmptyPoolStillPullsItsParkedBooksBack() public {
+        // Everything parked, no pool at all, and no circulating fiat to serve.
+        core.seedVfe(CCY, SR, SF, 0, 0, SR, SF, 0, CU);
+
+        assertEq(core.quoteOf(CCY), 100e18, "the parked books quoted no capacity");
+
+        uint256 executed = core.pull(CCY, 40e18);
+        assertEq(executed, 40e18, "the parked-only pull did not execute");
+
+        (,,, uint256 xR,, uint256 zR,,,) = core.row(CCY);
+        assertEq(xR, 0, "the pull opened a pool");
+        assertEq(zR, 60e18, "the parked book did not drain by the pull");
+    }
+
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
     /*                        properties                          */
     /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
