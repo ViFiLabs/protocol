@@ -518,6 +518,30 @@ library Airlock {
     ///      missing: `_absorb` drains both stages before stage 3 can run, so
     ///      counting them here would raise the same dollars twice.
     function _raisable(DataTypes.VFE storage vfe) internal view returns (uint256) {
+        return _quote(vfe, type(uint256).max);
+    }
+
+    /// @notice The same gauge, capped at `request` before the walk checks it.
+    /// @dev Why the cap goes inside. Once a pull has to take R from the pool, a
+    ///      smaller request is not always easier to fill: the pool slice rounds
+    ///      down while the exercise leg rounds up, so a few single-wei amounts
+    ///      cannot be drawn even though the amount just above them can. Taking
+    ///      `min(r, _raisable(vfe))` outside handed one of those straight to
+    ///      the effects, which then refused it with `InsufficientParkedFiat`
+    ///      instead of the partial fill 3.7.4 promises. `mark` hit the same
+    ///      hole, because `_realize` draws pro rata and lands below `caps[i]`
+    ///      whenever more than one VFE has capacity.
+    ///
+    ///      Capping inside means the walk checks the request itself and steps
+    ///      down past any such gap, so what comes out is always an amount the
+    ///      effects accept.
+    ///
+    ///      Stepping down is always safe. When `rho > pR` the pool is never
+    ///      touched at all: the ceiling branch needs `Z_F >= rho Z_R`, while I2
+    ///      and I3 force `Z_F <= S_F - rho X_R`, and both hold only when
+    ///      `rho <= pR`. So that case answers with `parked`, which is at most
+    ///      `Z_R`, and below `Z_R` a smaller request is always easier to fill.
+    function _quote(DataTypes.VFE storage vfe, uint256 request) private view returns (uint256) {
         uint256 sR = vfe.sR;
         if (sR == 0) return 0;
 
@@ -565,6 +589,8 @@ library Airlock {
                 }
             }
         }
+
+        candidate = Math.min(candidate, request);
 
         // The passage's own answer, asked ahead of the pull rather than
         // approximated with a margin. The closed form mis-prices the slice's
@@ -799,7 +825,9 @@ library Airlock {
     /// @return executed The USD raised, capped at the live removal ceiling.
     function depthToHub(DataTypes.CoreStorage storage s, bytes32 ccy, uint256 r) internal returns (uint256 executed) {
         DataTypes.VFE storage vfe = s.vfes[ccy];
-        executed = Math.min(r, _raisable(vfe));
+        // Capped inside the gauge, so `executed` is always an amount the
+        // effects below accept - never a sub-quote value that lands in a hole.
+        executed = _quote(vfe, r);
         require(executed != 0, Errors.AIRLOCK__NothingRemovable(ccy));
 
         uint256 sR = vfe.sR;

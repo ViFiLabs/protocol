@@ -196,6 +196,37 @@ contract AirlockTest is Test {
         assertEq(zR, 60e18, "the parked book did not drain by the pull");
     }
 
+    /// @dev A request below the quote must fill, not revert. Once the pool is
+    /// sliced, drawability is not monotone: the slice floors while the exercise
+    /// leg ceils, so a few single-wei amounts under an accepted quote cannot be
+    /// drawn. Capping outside the gauge handed one of those to the effects,
+    /// which refused it with `InsufficientParkedFiat` rather than partial
+    /// filling. The state below is the I2/I3-exact counterexample.
+    function test_depthToHub_everySubQuoteRequestFillsRatherThanReverts() public {
+        uint256 sR = 2_000_000_000_000_000_002;
+        uint256 sF = 1_000_000_000_000_000_003;
+        uint256 xR = 1_448_608_031_268_702_206;
+        uint256 zR = 551_391_968_731_297_796;
+        uint256 zF = 291_561_199_646_889_093;
+        uint256 wF = 84_332_183_317_182_584;
+        uint256 yF = sF - wF - zF;
+
+        core.seedVfe(CCY, sR, sF, xR, yF, zR, zF, wF, CU);
+        uint256 quote = core.quoteOf(CCY);
+        assertEq(quote, 780_763_974_349_148_828, "the counterexample state moved");
+
+        for (uint256 back = 0; back <= 10; back++) {
+            uint256 request = quote - back;
+            core.seedVfe(CCY, sR, sF, xR, yF, zR, zF, wF, CU);
+
+            uint256 executed = core.pull(CCY, request);
+            assertLe(executed, request, "the pull exceeded the request");
+            // At most the one-wei hole the floor/ceil interplay can dig. Never
+            // a revert, and never a silent zero.
+            assertGe(executed, request - 1, "the walk stepped past more than a hole");
+        }
+    }
+
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
     /*                        properties                          */
     /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
