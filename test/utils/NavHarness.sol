@@ -75,8 +75,8 @@ contract NavHarness is ViFiCore {
         Valuations.checkGlobal(_coreStorage());
     }
 
-    function checkRemovalBound(bytes32 ccy) external view {
-        Valuations.checkRemovalBound(_coreStorage(), ccy);
+    function checkRemovalBound(bytes32 ccy, uint256 requiredR) external view {
+        Valuations.checkRemovalBound(_coreStorage(), ccy, requiredR);
     }
 
     function checkStableRow(bytes32 ccy) external view {

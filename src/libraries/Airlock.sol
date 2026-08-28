@@ -872,10 +872,18 @@ library Airlock {
         // slice from the pool into the parked books. Supply-neutral - a
         // location move with no row of its own - and it preserves rho, hence
         // every mark that reads it.
+        //
+        // I6's before-image is taken here and nowhere else. The bound compares
+        // the pool AFTER the slice against the reserve it needed BEFORE, and
+        // this is the last point at which the pool still holds the before
+        // state. A pull the parked layer covers leaves the pool untouched, so
+        // it carries a zero before-image and the bound cannot bind.
+        uint256 requiredR;
         if (vfe.zR < executed) {
             uint256 need = executed - vfe.zR;
             uint256 xR = vfe.xR;
             uint256 yF = Fiat.unwrap(vfe.yF);
+            requiredR = VARQ.optimalR(xR, yF, pR, Fiat.unwrap(vfe.wF));
 
             // The balanced slice, floored: the pool keeps the residue.
             uint256 f = Math.mulDiv(yF, need, xR);
@@ -901,6 +909,6 @@ library Airlock {
         vfe.sU = vfe.sU - Dollars.wrap(executed);
         vfe.hU = vfe.hU + Dollars.wrap(executed);
 
-        Valuations.checkRemovalBound(s, ccy);
+        Valuations.checkRemovalBound(s, ccy, requiredR);
     }
 }

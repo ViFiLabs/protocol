@@ -175,6 +175,30 @@ contract AirlockTest is Test {
         core.pull(CCY, 0);
     }
 
+    /// @dev The ceiling arm, which had no fixture of its own, and the reason a
+    /// `P_R > rho` one cannot exist. I2 and I3 make the two limits dependent:
+    /// substituting `S_F = W_F + Y_F + Z_F` and `S_R = X_R + Z_R` collapses the
+    /// fiat budget `(Z_F - rho Z_R)/(P_R - rho)` to `S_R - W_F/(P_R - rho)`,
+    /// against a removal ceiling of `Z_R + (X_R - x(W_F)) = S_R - x(W_F)`. The
+    /// exit root is concave in `W_F` and starts at slope `1/(P_R + rho)`, which
+    /// is below `1/(P_R - rho)`, so `x(W_F) < W_F/(P_R - rho)` for every
+    /// `W_F > 0`: the budget is STRICTLY tighter whenever any fiat circulates.
+    /// The ceiling therefore binds only as a tie, at `W_F = 0`, and this is
+    /// that state.
+    function test_depthToHub_theRemovalCeilingBindsOnlyWithNoCirculatingFiat() public {
+        // P_R = rho = 5, W_F = 0: the whole pool is removable, and the ceiling
+        // reaches the whole supply.
+        core.seedVfe(CCY, 120e18, 600e18, 100e18, 500e18, 20e18, 100e18, 0, CU);
+        assertEq(VARQ.optimalR(100e18, 500e18, 5e18, 0), 0, "no circulating fiat, so no reserve to keep");
+        assertEq(core.raisableOf(CCY), 120e18, "the ceiling did not admit the whole supply");
+        assertEq(core.pull(CCY, type(uint256).max), 120e18, "the pull was not held at the ceiling");
+
+        // One wei of circulating fiat, and the budget is tighter than the
+        // ceiling again, which is the general case.
+        core.seedVfe(CCY, 120e18, 600e18, 100e18, 500e18, 20e18, 100e18 - 1, 1, CU);
+        assertLt(core.raisableOf(CCY), 120e18, "circulating fiat did not tighten the limit");
+    }
+
     /// @dev An empty pool is a live resting state, and P8 itself is one of the
     /// ways to reach it: a currency with no circulating fiat keeps no
     /// `W_F`-service reserve, so a pull takes `X_R` flat and the next P7 parks

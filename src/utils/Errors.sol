@@ -83,6 +83,11 @@ library Errors {
     /// @notice I5: the five marked coverage legs moved outside their derived fixed-point band.
     error VFC__I5CoverageDrift(bytes32 ccy, uint256 marked, uint256 sR, uint256 tolerance);
 
+    /// @notice I6: the post-state pool no longer holds the `W_F`-service
+    /// reserve (CM Def. 8). Operation-scoped, asserted after a removal rather
+    /// than at the close: contraction is not a standing identity.
+    error VFC__I6RemovalBound(bytes32 ccy, uint256 xR, uint256 required);
+
     /// @notice I9: circulating fiat differs from the currently enumerable modality leaves.
     error VFC__I9ModalityChecksum(bytes32 ccy, uint256 wF, uint256 leaves);
 

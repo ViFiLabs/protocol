@@ -220,11 +220,29 @@ library Valuations {
     /// the way I1-I5 are - which is why it belongs here rather than in `check`.
     function checkGlobal(DataTypes.CoreStorage storage) internal view {}
 
-    /// @dev Operation-scoped I6 seam. #45/#51 will call this after their
-    /// removal effects, when the
-    /// operation kind is known. Contraction is not a standing close identity,
-    /// so this must never be folded into the per-currency close checkpoint.
-    function checkRemovalBound(DataTypes.CoreStorage storage, bytes32) internal view {}
+    /// @notice Asserts I6: a removal left the pool holding its service reserve.
+    /// @dev The bound is CM Def. 8, footnote 2: a removal must not take `X_R`
+    /// below the reserve the pool needed to serve `W_F` when the removal was
+    /// priced. The removing operation calls this once its effects have landed.
+    /// Contraction is not a standing close identity, so this must never be
+    /// folded into the per-currency close checkpoint.
+    ///
+    /// **`requiredR` is a before-image, and it has to be.** Read on the
+    /// post-state alone, `X_R >= x(X_R, Y_F, P_R, W_F)` is a theorem rather
+    /// than a check: writing the root as `(a - s) / 2 P_R` with
+    /// `a = W_F + Y_F + m` and `m = P_R X_R`, the claim `a - s <= 2 m` squares
+    /// to `4 Y_F m >= 0`, which holds for every state. The root falls with the
+    /// pool it is measured on, so the post-state can never witness the breach.
+    /// The caller passes the root it priced the removal against, exactly as
+    /// #41 will supply I8's before-image.
+    ///
+    /// A zero `requiredR` is the removal that took nothing from the pool: the
+    /// parked layer covered it, or the pool was already drained. Neither
+    /// leaves anything for the bound to bind on.
+    function checkRemovalBound(DataTypes.CoreStorage storage s, bytes32 ccy, uint256 requiredR) internal view {
+        uint256 xR = s.vfes[ccy].xR;
+        if (xR < requiredR) revert Errors.VFC__I6RemovalBound(ccy, xR, requiredR);
+    }
 
     /// @dev Operation-scoped I8 seam. #41 supplies the before-image and call
     /// site; Guarantor ownership

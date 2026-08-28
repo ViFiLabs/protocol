@@ -4,6 +4,7 @@ pragma solidity 0.8.30;
 import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
 import {Test, stdError} from "@forge-std/Test.sol";
 import {IViFiCore} from "src/interfaces/IViFiCore.sol";
+import {VARQ} from "src/libraries/VARQ.sol";
 import {Dollars} from "src/utils/Money.sol";
 import {Errors} from "src/utils/Errors.sol";
 import {NavHarness} from "test/utils/NavHarness.sol";
@@ -539,8 +540,63 @@ contract ValuationsTest is Test {
 
     function test_deferredInvariantSeams_acceptUntilImplementationsLand() public view {
         core.checkGlobal();
-        core.checkRemovalBound(CCY);
         core.checkStableRow(CCY);
+    }
+
+    /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
+    /*                   I6 - the removal bound                   */
+    /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
+
+    /// @dev The bound: a removal must leave the pool at or above the
+    /// `W_F`-service reserve it held when the removal was priced (CM Def. 8).
+    function test_checkRemovalBound_acceptsAPoolStillHoldingItsServiceReserve() public {
+        NavHarness.VfeNavState memory state = _exampleSix();
+        uint256 pR = Math.mulDiv(state.sF, WAD, state.sR);
+        uint256 requiredR = VARQ.optimalR(state.xR, state.yF, pR, state.wF);
+        assertGt(requiredR, 0, "fixture has no service reserve to protect");
+
+        core.seedVfeNav(CCY, state);
+        core.checkRemovalBound(CCY, requiredR);
+    }
+
+    /// @dev The same before-image against a pool drawn one wei below it.
+    function test_checkRemovalBound_revertsOnAPoolDrawnBelowTheBeforeImage() public {
+        NavHarness.VfeNavState memory state = _exampleSix();
+        uint256 pR = Math.mulDiv(state.sF, WAD, state.sR);
+        uint256 requiredR = VARQ.optimalR(state.xR, state.yF, pR, state.wF);
+
+        state.xR = requiredR - 1;
+        core.seedVfeNav(CCY, state);
+
+        vm.expectRevert(abi.encodeWithSelector(Errors.VFC__I6RemovalBound.selector, CCY, state.xR, requiredR));
+        core.checkRemovalBound(CCY, requiredR);
+    }
+
+    /// @dev Why the before-image is a parameter and not a re-read. The root is
+    /// bounded by the pool it is computed on - `a - s <= 2 P_R X_R` squares to
+    /// `4 Y_F P_R X_R >= 0` - so a post-state comparison is a theorem, not a
+    /// check, and would pass on the very state the bound exists to reject.
+    function test_checkRemovalBound_thePostStateAloneCannotWitnessTheBreach() public {
+        NavHarness.VfeNavState memory state = _exampleSix();
+        uint256 pR = Math.mulDiv(state.sF, WAD, state.sR);
+        uint256 requiredR = VARQ.optimalR(state.xR, state.yF, pR, state.wF);
+
+        state.xR = requiredR - 1;
+        core.seedVfeNav(CCY, state);
+
+        // Re-read on the drained pool, the root falls with it and the same
+        // state passes.
+        uint256 reread = VARQ.optimalR(state.xR, state.yF, pR, state.wF);
+        assertLe(reread, state.xR, "the root outran its own pool");
+        core.checkRemovalBound(CCY, reread);
+    }
+
+    /// @dev A removal that took nothing from the pool carries a zero
+    /// before-image: the parked layer covered it, or the pool was already
+    /// drained. Neither leaves anything for the bound to bind on.
+    function test_checkRemovalBound_aRemovalThatSlicedNothingHasNoBound() public {
+        core.seedVfeNav(CCY, _exampleSix());
+        core.checkRemovalBound(CCY, 0);
     }
 
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
