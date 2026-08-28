@@ -23,24 +23,26 @@ library Valuations {
     /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
 
     /// @dev Returns D = S_F / S_R + Y_F / X_R in WAD scale, flooring
-    /// each ratio independently and returning zero for an empty reserve leg.
+    /// each ratio independently and returning zero for an empty supply.
     function denominator(DataTypes.VFE storage vfe) internal view returns (uint256 d) {
         uint256 sR = vfe.sR;
-        uint256 xR = vfe.xR;
-        if (sR == 0 || xR == 0) return 0;
+        if (sR == 0) return 0;
 
-        (d,) = _denominatorAndRho(vfe, sR, xR);
+        (d,) = _denominatorAndRho(vfe, sR, vfe.xR);
     }
 
-    /// @dev Computes D and rho from one snapshot; callers establish nonzero
-    /// S_R and X_R, and both ratios floor independently.
+    /// @dev Computes D and rho from one snapshot; callers establish a nonzero
+    /// S_R, and both ratios floor independently. An empty pool takes rho's zero
+    /// continuation: `Y_F / X_R` tends to nothing as the pool drains, so D
+    /// collapses to P_R. Every reader reaches that boundary through this one
+    /// expression, where three hand-derivations once disagreed by two units.
     function _denominatorAndRho(DataTypes.VFE storage vfe, uint256 sR, uint256 xR)
         private
         view
         returns (uint256 d, uint256 rho)
     {
         uint256 pR = Math.mulDiv(Fiat.unwrap(vfe.sF), WAD, sR);
-        rho = Math.mulDiv(Fiat.unwrap(vfe.yF), WAD, xR);
+        rho = xR == 0 ? 0 : Math.mulDiv(Fiat.unwrap(vfe.yF), WAD, xR);
         d = pR + rho;
     }
 
@@ -53,35 +55,22 @@ library Valuations {
 
     /// @dev Returns the seven booked Vault-claim terms for one VFE. Every
     /// division floors; B_U, V_F(W_F), and T_U are senior claims
-    /// and deliberately absent. A terminated VFE with an empty reserve leg
+    /// and deliberately absent. A terminated VFE with no redemption supply
     /// retains only its three USD bucket terms.
     function navLP(DataTypes.VFE storage vfe) internal view returns (Dollars result) {
         uint256 sR = vfe.sR;
-        uint256 xR = vfe.xR;
         // S_R's 18d R units are redeemable at par within S_U, so C_U subtracts
         // them one-for-one in USD terms (core-maths section 7).
         Dollars redeemableAtPar = Dollars.wrap(sR);
         result = vfe.qU + (vfe.sU - redeemableAtPar) + vfe.hU;
         if (sR == 0) return result;
 
-        // P7 parks the whole mint against an empty pool (currency genesis). With
-        // no live rho, take its zero continuation: D = P_R, and I2 marks the
-        // fiat legs to S_R.
-        if (xR == 0) {
-            uint256 sF = Fiat.unwrap(vfe.sF);
-            uint256 fiatSum = Fiat.unwrap(vfe.wF) + Fiat.unwrap(vfe.yF) + Fiat.unwrap(vfe.zF);
-            if (vfe.zR != sR || fiatSum != sF) return result;
+        // A live supply priced against a zero denominator has no NAV. Reverting
+        // matches I5 at the same boundary; returning the USD buckets alone
+        // would hand the vault a price silently missing its reserve legs.
+        (uint256 d, uint256 rho) = _denominatorAndRho(vfe, sR, vfe.xR);
+        if (d == 0) revert Errors.VFC__NavDenominatorZero(sR);
 
-            uint256 pR = Math.mulDiv(sF, WAD, sR);
-            if (pR == 0) return result;
-            // `_markedReserves` at rho = 0: the two R legs mark to nothing and
-            // W_F stays out as a senior claim, so only Y_F and Z_F remain, each
-            // floored on its own as on the live-pool path.
-            return result
-                + Dollars.wrap(Math.mulDiv(Fiat.unwrap(vfe.yF), WAD, pR) + Math.mulDiv(Fiat.unwrap(vfe.zF), WAD, pR));
-        }
-
-        (uint256 d, uint256 rho) = _denominatorAndRho(vfe, sR, xR);
         result = result + Dollars.wrap(_markedReserves(vfe, d, rho));
     }
 
@@ -146,8 +135,7 @@ library Valuations {
     /// S_R has no valuation denominator, so the prior
     /// I2/I3 checks reduce I5 to a raw emptiness proof: S_F == 0 proves all
     /// three fiat legs are zero, while I3 proves both R legs are zero. A live
-    /// S_R requires a WAD-representable denominator; at X_R == 0, P7's fully
-    /// parked boundary takes rho's zero continuation instead of opening a pool.
+    /// S_R requires a WAD-representable denominator.
     function _checkRedemptionCoverage(DataTypes.VFE storage vfe, bytes32 ccy, uint256 sR) private view {
         if (sR == 0) {
             // I2 has already proved sF is the sum of the three fiat legs, and
@@ -160,23 +148,12 @@ library Valuations {
             return;
         }
 
-        uint256 xR = vfe.xR;
-        if (xR == 0) {
-            uint256 pR = Math.mulDiv(Fiat.unwrap(vfe.sF), WAD, sR);
-            if (pR == 0) revert Errors.VFC__I5CoverageDrift(ccy, 0, sR, 0);
-
-            // I2 has already reduced every fiat location to S_F. The coverage
-            // identity does not depend on rho's continuation; rho = 0 gives S_F / P_R.
-            uint256 markedAtBoundary = Math.mulDiv(Fiat.unwrap(vfe.sF), WAD, pR);
-            uint256 boundaryTolerance = _coverageTolerance(sR, pR);
-            uint256 boundaryDrift = markedAtBoundary > sR ? markedAtBoundary - sR : sR - markedAtBoundary;
-            if (boundaryDrift > boundaryTolerance) {
-                revert Errors.VFC__I5CoverageDrift(ccy, markedAtBoundary, sR, boundaryTolerance);
-            }
-            return;
-        }
-
-        (uint256 d, uint256 rho) = _denominatorAndRho(vfe, sR, xR);
+        // The empty pool reaches this path too, and its drift can now stand up
+        // to two units higher: the deleted branch took one floor over the fiat
+        // sum where the marked sum below takes three separate floors. That is
+        // well inside the band, and it is the rounding the live pool has always
+        // used.
+        (uint256 d, uint256 rho) = _denominatorAndRho(vfe, sR, vfe.xR);
         if (d == 0) revert Errors.VFC__I5CoverageDrift(ccy, 0, sR, 0);
 
         uint256 marked = _markedReserves(vfe, d, rho) + Math.mulDiv(Fiat.unwrap(vfe.wF), WAD, d);

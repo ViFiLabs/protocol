@@ -83,6 +83,11 @@ library Errors {
     /// @notice I5: the five marked coverage legs moved outside their derived fixed-point band.
     error VFC__I5CoverageDrift(bytes32 ccy, uint256 marked, uint256 sR, uint256 tolerance);
 
+    /// @notice A live redemption supply priced against a zero denominator. The
+    /// vault's pricing read refuses rather than returning a NAV missing its
+    /// reserve legs, which would understate the claim silently.
+    error VFC__NavDenominatorZero(uint256 sR);
+
     /// @notice I6: the post-state pool no longer holds the `W_F`-service
     /// reserve (CM Def. 8). Operation-scoped, asserted after a removal rather
     /// than at the close: contraction is not a standing identity.

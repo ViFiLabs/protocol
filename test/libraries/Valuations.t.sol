@@ -144,13 +144,26 @@ contract ValuationsTest is Test {
         assertEq(Dollars.unwrap(core.nav()), beforeTreasury, "T_U manager claim leaked into Vault NAV");
     }
 
-    function test_nav_zeroReserveLegReturnsBucketSum() public {
-        NavHarness.VfeNavState memory state = _exactState();
-        state.xR = 0;
+    /// @dev A drained pool is a live P8 resting state, not an absent VFE. Rho
+    /// takes its zero continuation, so D collapses to P_R and the parked fiat
+    /// still marks; W_F stays out as a senior claim. The state is I2/I3-exact,
+    /// which the deleted boundary branch used to require before it would price
+    /// anything at all.
+    function test_nav_emptyPoolMarksTheParkedFiatAtItsRedemptionPrice() public {
+        NavHarness.VfeNavState memory state;
+        state.sU = 105e18;
+        state.sR = 100e18;
+        state.sF = 100e18;
+        state.zR = 100e18; // I3: the pool drained flat, all R parked
+        state.zF = 20e18;
+        state.wF = 80e18; // I2: S_F = W_F + Y_F + Z_F
+        state.qU = 2e18;
+        state.hU = 3e18;
         _register(CCY, state);
 
-        assertEq(core.navLPOf(CCY), 10e18);
-        assertEq(Dollars.unwrap(core.nav()), 10e18);
+        // Buckets 2 + (105 - 100) + 3 = 10, plus Z_F marked at P_R = 1.
+        assertEq(core.navLPOf(CCY), 30e18);
+        assertEq(Dollars.unwrap(core.nav()), 30e18);
     }
 
     function test_nav_zeroRedemptionSupplyReturnsBucketSum() public {
@@ -162,11 +175,14 @@ contract ValuationsTest is Test {
         assertEq(core.navLPOf(CCY), 15e18);
     }
 
-    function test_denominator_zeroReserveLegReturnsZero() public {
+    /// @dev Only an empty supply has no denominator. An empty pool has one:
+    /// `rho -> 0` leaves `D = P_R`, which is the single reading `denominator`,
+    /// `navLP` and I5 now share at the boundary.
+    function test_denominator_emptyPoolCollapsesToRedemptionPrice() public {
         NavHarness.VfeNavState memory state = _exactState();
         state.xR = 0;
         core.seedVfeNav(CCY, state);
-        assertEq(core.denominatorOf(CCY), 0, "zero X_R");
+        assertEq(core.denominatorOf(CCY), 1e18, "zero X_R: D = P_R");
 
         state.xR = 100e18;
         state.sR = 0;
