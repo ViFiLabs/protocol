@@ -457,15 +457,19 @@ library Airlock {
             allocated += extra;
         }
 
+        // The uncapped pull, not the passage. Every `draws[i]` is already
+        // bounded by the `caps[i]` this function quoted, so asking the gauge
+        // again on identical state would return `draws[i]` and nothing else.
         for (uint256 i = 0; i < len; i++) {
-            if (draws[i] == 0) continue;
+            uint256 draw = draws[i];
+            if (draw == 0) continue;
             bytes32 ccy = s.currencyIds[i];
-            uint256 executed = depthToHub(s, ccy, draws[i]);
+            _pull(s, ccy, draw);
 
             DataTypes.VFE storage vfe = s.vfes[ccy];
-            vfe.hU = vfe.hU - Dollars.wrap(executed);
-            vfe.eU = vfe.eU - Dollars.wrap(executed);
-            raised += executed;
+            vfe.hU = vfe.hU - Dollars.wrap(draw);
+            vfe.eU = vfe.eU - Dollars.wrap(draw);
+            raised += draw;
         }
     }
 
@@ -496,7 +500,7 @@ library Airlock {
     ///                      form does not see the fiat leg's ceiling or the
     ///                      slice's own floor, so the candidate it produces is
     ///                      verified against the passage's arithmetic
-    ///                      (`_wouldDraw`) rather than margined. At
+    ///                      (`_canPull`) rather than margined. At
     ///                      `P_R <= rho` the slice over-funds its own exercise
     ///                      and only the removal bound binds.
     ///
@@ -518,30 +522,50 @@ library Airlock {
     ///      missing: `_absorb` drains both stages before stage 3 can run, so
     ///      counting them here would raise the same dollars twice.
     function _raisable(DataTypes.VFE storage vfe) internal view returns (uint256) {
-        return _quote(vfe, type(uint256).max);
+        return _raisableUpTo(vfe, type(uint256).max);
     }
 
-    /// @notice The same gauge, capped at `request` before the walk checks it.
-    /// @dev Why the cap goes inside. Once a pull has to take R from the pool, a
-    ///      smaller request is not always easier to fill: the pool slice rounds
-    ///      down while the exercise leg rounds up, so a few single-wei amounts
-    ///      cannot be drawn even though the amount just above them can. Taking
-    ///      `min(r, _raisable(vfe))` outside handed one of those straight to
-    ///      the effects, which then refused it with `InsufficientParkedFiat`
-    ///      instead of the partial fill 3.7.4 promises. `mark` hit the same
-    ///      hole, because `_realize` draws pro rata and lands below `caps[i]`
-    ///      whenever more than one VFE has capacity.
+    /// @notice The gauge above, capped: the largest pull at or below `request`
+    ///         that the effects will accept.
+    /// @dev Two questions live here, and `_canPull` answers the cheap one:
     ///
-    ///      Capping inside means the walk checks the request itself and steps
-    ///      down past any such gap, so what comes out is always an amount the
-    ///      effects accept.
+    ///        `_canPull`      yes or no on ONE exact amount. It replays the
+    ///                        effects and reports whether they would accept
+    ///                        that amount. It does not search, so it costs a
+    ///                        few storage reads and two multiplications.
+    ///        this function   the largest amount that works, at or below the
+    ///                        request. It derives a ceiling from the reserve
+    ///                        formulas, which costs a Babylonian root, then
+    ///                        calls `_canPull` up to sixteen times, stepping
+    ///                        down until one answer is yes.
+    ///
+    ///      The fast path asks the cheap question alone, because at or below
+    ///      `Z_R` that is the whole question. The pool stays untouched, so the
+    ///      only cost is the exercise leg, and that leg only grows as the pull
+    ///      grows. So if a pull of `request` can pay its own fiat bill, every
+    ///      smaller pull can too: there is no gap to step past and no root to
+    ///      take. That is the case P8 is asked about most often, and before
+    ///      this PR it paid for `optimalR` anyway.
+    ///
+    ///      Above `Z_R` the search is needed, and the cap has to go INSIDE it.
+    ///      Once a pull takes R from the pool, a smaller request is not always
+    ///      easier to fill: the pool slice rounds down while the exercise leg
+    ///      rounds up, so a few single-wei amounts cannot be drawn even though
+    ///      the amount just above them can. Taking `min(r, _raisable(vfe))`
+    ///      outside handed one of those straight to the effects, which then
+    ///      refused it with `InsufficientParkedFiat` instead of the partial
+    ///      fill 3.7.4 promises. `mark` hit the same hole, because `_realize`
+    ///      draws pro rata and lands below `caps[i]` whenever more than one VFE
+    ///      has capacity. Capping inside means the walk checks the request
+    ///      itself and steps down past any such gap, so what comes out is
+    ///      always an amount the effects accept.
     ///
     ///      Stepping down is always safe. When `rho > pR` the pool is never
-    ///      touched at all: the ceiling branch needs `Z_F >= rho Z_R`, while I2
-    ///      and I3 force `Z_F <= S_F - rho X_R`, and both hold only when
-    ///      `rho <= pR`. So that case answers with `parked`, which is at most
-    ///      `Z_R`, and below `Z_R` a smaller request is always easier to fill.
-    function _quote(DataTypes.VFE storage vfe, uint256 request) private view returns (uint256) {
+    ///      touched: the ceiling arm needs `Z_F >= rho Z_R`, while I2 and I3
+    ///      force `Z_F <= S_F - rho X_R`, and both hold only when `rho <= pR`.
+    ///      So that case answers with `parked`, which is at most `Z_R`, and at
+    ///      or below `Z_R` a smaller request is always easier to fill.
+    function _raisableUpTo(DataTypes.VFE storage vfe, uint256 request) private view returns (uint256) {
         uint256 sR = vfe.sR;
         if (sR == 0) return 0;
 
@@ -549,6 +573,8 @@ library Airlock {
         if (pR == 0) return 0;
 
         uint256 zR = vfe.zR;
+        if (request <= zR && _canPull(vfe, request, pR, 0)) return request;
+
         uint256 zF = Fiat.unwrap(vfe.zF);
         uint256 parked = Math.min(zR, Math.mulDiv(zF, WAD, pR));
 
@@ -568,25 +594,26 @@ library Airlock {
             removable = xR - VARQ.optimalR(xR, yF, pR, Fiat.unwrap(vfe.wF));
             uint256 ceiling = zR + removable;
 
-            if (pR <= rho) {
+            uint256 budget = zF * WAD;
+            uint256 head = rho * zR;
+            if (budget < head) {
+                // Both regimes refuse the same way. The head of the pull has to
+                // clear whatever the slice is worth, and only the parked fiat
+                // can carry it; where it cannot, the honest answer is the
+                // parked books rather than a capacity that reverts on its first
+                // wei.
+                candidate = parked;
+            } else if (pR <= rho) {
                 // The slice over-funds its own exercise, so every unit past the
-                // parked book pays for itself. The head of the pull still has to
-                // clear, and only the parked fiat can carry it; where it cannot,
-                // the honest answer is the parked-only branch rather than a
-                // capacity that reverts on its first wei.
-                candidate = zF * WAD >= rho * zR ? ceiling : parked;
+                // parked book pays for itself and only the removal bound binds.
+                candidate = ceiling;
             } else {
-                uint256 budget = zF * WAD;
-                if (budget <= rho * zR) {
-                    candidate = parked;
-                } else {
-                    // The removal bound applied unconditionally, not as a branch.
-                    // No fixture has yet found a state where it binds before the
-                    // fiat budget, but CM Def. 8 states the bound without that
-                    // caveat, and it is cheaper to hold it than to depend on an
-                    // inequality nothing here proves.
-                    candidate = Math.max(parked, Math.min((budget - rho * zR) / (pR - rho), ceiling));
-                }
+                // The removal bound applied unconditionally, not as a branch.
+                // No fixture has yet found a state where it binds before the
+                // fiat budget, but CM Def. 8 states the bound without that
+                // caveat, and it is cheaper to hold it than to depend on an
+                // inequality nothing here proves.
+                candidate = Math.max(parked, Math.min((budget - head) / (pR - rho), ceiling));
             }
         }
 
@@ -602,7 +629,7 @@ library Airlock {
         // rounding interplay can dig, and a walk that somehow exhausts it
         // quotes nothing rather than something undrawable.
         for (uint256 i = 0; candidate != 0 && i < 16; i++) {
-            if (_wouldDraw(vfe, candidate, pR, removable)) return candidate;
+            if (_canPull(vfe, candidate, pR, removable)) return candidate;
             candidate--;
         }
         return 0;
@@ -616,11 +643,7 @@ library Airlock {
     ///      the close ("#54 must unwind fiat before S_R reaches zero"), so a
     ///      quote that produces it converts a truthful
     ///      `CollateralTerminationRequired` into an invariant revert.
-    function _wouldDraw(DataTypes.VFE storage vfe, uint256 r, uint256 pR, uint256 removable)
-        private
-        view
-        returns (bool)
-    {
+    function _canPull(DataTypes.VFE storage vfe, uint256 r, uint256 pR, uint256 removable) private view returns (bool) {
         uint256 zF = Fiat.unwrap(vfe.zF);
         if (r > vfe.zR) {
             uint256 need = r - vfe.zR;
@@ -825,11 +848,23 @@ library Airlock {
     /// @return executed The USD raised, capped at the live removal ceiling.
     function depthToHub(DataTypes.CoreStorage storage s, bytes32 ccy, uint256 r) internal returns (uint256 executed) {
         DataTypes.VFE storage vfe = s.vfes[ccy];
-        // Capped inside the gauge, so `executed` is always an amount the
-        // effects below accept - never a sub-quote value that lands in a hole.
-        executed = _quote(vfe, r);
+        executed = _raisableUpTo(vfe, r);
         require(executed != 0, Errors.AIRLOCK__NothingRemovable(ccy));
+        _pull(s, ccy, executed);
+    }
 
+    /// @notice Executes a P8 pull: moves `executed` USD from depth into the hub.
+    /// @dev Takes an amount already proved drawable, and applies no cap of its
+    ///      own.
+    ///
+    ///      Uncapped on purpose. The impairment ladder holds a cap it verified
+    ///      itself, and `_realize` bounds `draws[i] <= caps[i]` twice - in the
+    ///      proportional pass and again in the finisher - so re-quoting there
+    ///      resolves to `draws[i]` by construction. That second quote was a
+    ///      provable no-op, paid once per VFE on every loss mark, sqrt
+    ///      included.
+    function _pull(DataTypes.CoreStorage storage s, bytes32 ccy, uint256 executed) private {
+        DataTypes.VFE storage vfe = s.vfes[ccy];
         uint256 sR = vfe.sR;
         uint256 pR = Math.mulDiv(Fiat.unwrap(vfe.sF), WAD, sR);
 

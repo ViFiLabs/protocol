@@ -186,7 +186,7 @@ contract AirlockTest is Test {
         // Everything parked, no pool at all, and no circulating fiat to serve.
         core.seedVfe(CCY, SR, SF, 0, 0, SR, SF, 0, CU);
 
-        assertEq(core.quoteOf(CCY), 100e18, "the parked books quoted no capacity");
+        assertEq(core.raisableOf(CCY), 100e18, "the parked books quoted no capacity");
 
         uint256 executed = core.pull(CCY, 40e18);
         assertEq(executed, 40e18, "the parked-only pull did not execute");
@@ -212,7 +212,7 @@ contract AirlockTest is Test {
         uint256 yF = sF - wF - zF;
 
         core.seedVfe(CCY, sR, sF, xR, yF, zR, zF, wF, CU);
-        uint256 quote = core.quoteOf(CCY);
+        uint256 quote = core.raisableOf(CCY);
         assertEq(quote, 780_763_974_349_148_828, "the counterexample state moved");
 
         for (uint256 back = 0; back <= 10; back++) {
