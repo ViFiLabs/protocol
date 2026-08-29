@@ -207,7 +207,7 @@ contract ViFiCoreStorageTest is Test {
         vm.snapshotValue("VFE.xSynF offset", 29);
         vm.snapshotValue("VFE.params offset", 30);
         vm.snapshotValue("VFE.allocatorDefendedAmountInWindow offset", 33);
-        vm.snapshotValue("VFE.allocatorDefendWindow offset", 33);
+        vm.snapshotValue("VFE.allocatorDefendWindowStart offset", 33);
         vm.snapshotValue("WrapperBook.xSynF offset", 0);
         vm.snapshotValue("WrapperBook.yRwaF offset", 1);
         vm.snapshotValue("WrapperBook.guarantor offset", 2);

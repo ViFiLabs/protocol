@@ -348,8 +348,9 @@ interface IViFiCore is IExtsload, IExttload {
      *      The defend budget bounds the headroom the Allocator commits per window, by whatever
      *      route: HubToHeadroom charges its whole amount, and HubToDepth charges the shortfall it
      *      adds to `C_U` under devaluation, so composing the two cannot deploy around the cap. Past
-     *      `deployEpochCap` the move needs the Curator, and that escalation does not consume the
-     *      Allocator budget. A fixed window can still admit twice the cap across a rollover.
+     *      `deployEpochCap` - itself clamped at 25% of the VFE's `E_U` - the move needs the Curator,
+     *      and that escalation does not consume the Allocator budget. The window is anchored at its
+     *      own first spend rather than on a calendar boundary, so no rollover admits two caps.
      *
      *      DepthToHub treats `amount` as a ceiling and emits its partial fill; every other passage
      *      executes the requested amount. HubToDepth against an empty pool parks the whole mint. A

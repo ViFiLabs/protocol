@@ -191,12 +191,14 @@ library DataTypes {
         uint256 rrMax;
         /// @notice Funding-curve exponent n (lambda = FR^n; default 1).
         uint256 fundingN;
-        /// @notice Per-window deploy cap: the headroom the Allocator may
+        /// @notice Per-defend-window deploy cap: the headroom the Allocator may
         /// commit, by any route. // 18d
         /// @dev Bounds `allocatorDefendedAmountInWindow` over
         /// `ALLOCATOR_DEFEND_WINDOW_LENGTH`. Curator escalations do not accrue.
         /// Charged on `Delta C_U`, so P7's devaluation shortfall consumes it
-        /// alongside P6 rather than composing around it.
+        /// alongside P6 rather than composing around it. Clamped at use time by
+        /// spec 9.8's ceiling of 25% of the VFE's `E_U`. The name is the spec's
+        /// and stays (ViFiLabs/protocol_design_docs@dba4e38).
         uint256 deployEpochCap;
     }
 
@@ -355,8 +357,13 @@ library DataTypes {
         /// @notice HubToHeadroom the Allocator has spent in the current defend
         /// window; the Curator path never writes it. // 18d
         uint192 allocatorDefendedAmountInWindow;
-        /// @notice Its window: `block.timestamp / ALLOCATOR_DEFEND_WINDOW_LENGTH`.
-        uint64 allocatorDefendWindow;
+        /// @notice When the live defend window opened; zero when none is open.
+        /// @dev A start, not a calendar index. An index rolls over on a fixed
+        /// boundary, so a defend just before one and another just after admit
+        /// twice the cap within a single window's length. The start is stamped
+        /// at a window's FIRST spend and never re-stamped, so the deadline
+        /// cannot slide forward with each move.
+        uint64 allocatorDefendWindowStart;
     }
 
     /// @notice ViFiCore's persistent state, rooted at the published ERC-7201

@@ -147,6 +147,25 @@ contract ViFiCoreReallocateTest is Test {
         assertEq(spent, 0, "a parity P7 consumed the defend budget");
     }
 
+    /// @dev Spec 9.8 caps the defend spend at 25% of the VFE's `E_U`, and `E_U`
+    /// moves, so the clamp binds at use time rather than only where the
+    /// parameter was written.
+    function test_reallocate_deployCapIsClampedAtAQuarterOfEscrow() public {
+        // E_U = S_R + C_U + H_U = 300, so the live ceiling is 75 whatever the
+        // Curator set.
+        core.seedDeployCap(CCY, 200e18);
+
+        vm.expectRevert(abi.encodeWithSelector(Errors.VFC__NotRole.selector, allocator, curator));
+        vm.prank(allocator);
+        core.reallocate(_one(DataTypes.Passage.HubToHeadroom, CCY, 76e18));
+
+        vm.prank(allocator);
+        core.reallocate(_one(DataTypes.Passage.HubToHeadroom, CCY, 75e18));
+
+        (uint192 spent,) = core.defendState(CCY);
+        assertEq(spent, 75e18, "the clamped cap did not admit its own ceiling");
+    }
+
     function test_reallocate_zeroDeployCapIsCuratorOnly() public {
         core.seedDeployCap(CCY, 0);
 
@@ -161,22 +180,41 @@ contract ViFiCoreReallocateTest is Test {
         assertEq(spent, 0, "Curator-only move accrued");
     }
 
-    function test_reallocate_defendBudgetRefreshesAtWindowRollover() public {
+    /// @dev The window is anchored at its own first spend, never on a calendar
+    /// boundary. A fixed boundary admits a full cap just before it and another
+    /// just after, so two caps land inside one window's length.
+    function test_reallocate_defendWindowRunsOneLengthFromItsFirstSpend() public {
         core.seedDeployCap(CCY, 10e18);
         assertEq(core.defendWindowLength(), 1 days, "compiled window length");
 
+        vm.warp(1_000_000);
         vm.prank(allocator);
         core.reallocate(_one(DataTypes.Passage.HubToHeadroom, CCY, 6e18));
-        (uint192 spent0, uint64 window0) = core.defendState(CCY);
+        (uint192 spent0, uint64 start0) = core.defendState(CCY);
         assertEq(spent0, 6e18, "first window spend");
+        assertEq(start0, 1_000_000, "the first spend did not anchor the window");
 
-        vm.warp((uint256(window0) + 1) * 1 days);
+        // A later spend inside the window accumulates and must NOT re-stamp the
+        // start: a deadline that slides with each move never arrives.
+        vm.warp(1_000_000 + 12 hours);
+        vm.prank(allocator);
+        core.reallocate(_one(DataTypes.Passage.HubToHeadroom, CCY, 4e18));
+        (uint192 spent1, uint64 start1) = core.defendState(CCY);
+        assertEq(spent1, 10e18, "the second spend did not accumulate");
+        assertEq(start1, start0, "the window start slid forward");
+
+        // One second short of a full length, the budget is still spent.
+        vm.warp(uint256(start0) + 1 days - 1);
+        vm.expectRevert(abi.encodeWithSelector(Errors.VFC__NotRole.selector, allocator, curator));
+        vm.prank(allocator);
+        core.reallocate(_one(DataTypes.Passage.HubToHeadroom, CCY, 1));
+
+        vm.warp(uint256(start0) + 1 days);
         vm.prank(allocator);
         core.reallocate(_one(DataTypes.Passage.HubToHeadroom, CCY, 5e18));
-
-        (uint192 spent1, uint64 window1) = core.defendState(CCY);
-        assertEq(spent1, 5e18, "new window did not reset the budget");
-        assertEq(window1, window0 + 1, "window stamp did not advance");
+        (uint192 spent2, uint64 start2) = core.defendState(CCY);
+        assertEq(spent2, 5e18, "the new window did not reset the budget");
+        assertEq(start2, uint64(uint256(start0) + 1 days), "the new window did not re-anchor");
     }
 
     function test_reallocate_governanceIsInterimSuperuser() public {

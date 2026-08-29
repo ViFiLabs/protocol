@@ -23,6 +23,13 @@ import {Dollars, Fiat, MoneyLibrary} from "src/utils/Money.sol";
 library Airlock {
     uint256 internal constant WAD = 1e18;
     uint256 internal constant TOTAL_BPS = 10_000;
+    /// @dev The period the Allocator's defend budget refreshes over. The core's
+    /// own window, not the vault's settlement epoch: the spec writes "per
+    /// epoch" and never says whose, and the vault's `epochLength` sits behind a
+    /// boundary that runs the other way, so the core cannot read it
+    /// (ViFiLabs/protocol_design_docs#147). Compiled rather than stored because
+    /// the Curator already reaches any spending rate through the per-currency
+    /// cap, so a second knob would buy no control.
     uint64 internal constant ALLOCATOR_DEFEND_WINDOW_LENGTH = 1 days;
 
     /// @dev The largest reserve-ratio ceiling `vent` will read: `RR_max` of
@@ -840,8 +847,8 @@ library Airlock {
 
     /// @notice Whether the Allocator's live window still has room for `headroom`.
     function withinDefendCap(DataTypes.VFE storage vfe, uint256 headroom) internal view returns (bool) {
-        uint256 spent = _defendSpent(vfe);
-        uint256 cap = vfe.params.deployEpochCap;
+        (uint256 spent,) = _defendSpent(vfe);
+        uint256 cap = _defendCap(vfe);
 
         // Not a redundant third cap check: it is the only proof behind the
         // unchecked cast in `recordAllocatorDefend`.
@@ -851,20 +858,37 @@ library Airlock {
 
     /// @notice Records a defend already admitted to the Allocator path.
     function recordAllocatorDefend(DataTypes.VFE storage vfe, uint256 headroom) internal {
+        (uint256 spent, uint64 windowStart) = _defendSpent(vfe);
+
+        // Anchor a NEW window at its first spend only. Re-stamping on every
+        // defend would slide the deadline forward with each move, and the
+        // window would never close.
+        if (windowStart == 0) vfe.allocatorDefendWindowStart = uint64(block.timestamp);
+
         // `withinDefendCap` admits the Allocator only when the sum fits uint192.
         // forge-lint: disable-next-line(unsafe-typecast)
-        vfe.allocatorDefendedAmountInWindow = uint192(_defendSpent(vfe) + headroom);
-        vfe.allocatorDefendWindow = _allocatorDefendWindow();
+        vfe.allocatorDefendedAmountInWindow = uint192(spent + headroom);
     }
 
-    /// @dev What the live window has already spent. Shared, so the gate and the
-    /// recorder can never disagree on the number.
-    function _defendSpent(DataTypes.VFE storage vfe) private view returns (uint256) {
-        return vfe.allocatorDefendWindow == _allocatorDefendWindow() ? vfe.allocatorDefendedAmountInWindow : 0;
+    /// @dev The live window's spend, and its start - zero when no window is
+    /// open, which is the recorder's signal to anchor one. Shared, so the gate
+    /// and the recorder can never disagree on the number.
+    function _defendSpent(DataTypes.VFE storage vfe) private view returns (uint256 spent, uint64 windowStart) {
+        windowStart = vfe.allocatorDefendWindowStart;
+        if (windowStart == 0 || block.timestamp >= uint256(windowStart) + ALLOCATOR_DEFEND_WINDOW_LENGTH) {
+            return (0, 0);
+        }
+        spent = vfe.allocatorDefendedAmountInWindow;
     }
 
-    function _allocatorDefendWindow() private view returns (uint64) {
-        return uint64(block.timestamp / ALLOCATOR_DEFEND_WINDOW_LENGTH);
+    /// @dev The cap as it binds right now: the Curator's setting, clamped by
+    /// spec 9.8's ceiling of 25% of the VFE's `E_U`. Clamped at USE time and
+    /// not only where the parameter is written, because `E_U` moves - a loss
+    /// mark shrinks it, and a setter-side check alone would run loosest in
+    /// exactly the state a defend is most likely to be called for. The
+    /// setter-side clamp belongs to whichever ticket lands `setCurrencyParams`.
+    function _defendCap(DataTypes.VFE storage vfe) private view returns (uint256) {
+        return Math.min(vfe.params.deployEpochCap, Dollars.unwrap(vfe.eU) / 4);
     }
 
     /// @notice Mints depth from one currency's hub and pushes its balanced slice (P7).

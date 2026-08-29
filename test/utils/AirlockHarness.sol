@@ -165,9 +165,9 @@ contract AirlockHarness is ViFiCore {
         return Dollars.unwrap(_coreStorage().aU);
     }
 
-    function defendState(bytes32 ccy) external view returns (uint192 spent, uint64 window) {
+    function defendState(bytes32 ccy) external view returns (uint192 spent, uint64 windowStart) {
         DataTypes.VFE storage vfe = _coreStorage().vfes[ccy];
-        return (vfe.allocatorDefendedAmountInWindow, vfe.allocatorDefendWindow);
+        return (vfe.allocatorDefendedAmountInWindow, vfe.allocatorDefendWindowStart);
     }
 
     /// @dev The `Delta C_U` the gate prices a move at, not the amount.
