@@ -558,40 +558,11 @@ contract ViFiCore is ViFiCoreStorage, IViFiCore, ERC6909Claims, Extsload, Exttlo
             _requireActiveVFiat(move.ccy);
             _requireNotPaused(move.ccy);
 
-            DataTypes.Role role = _gateOf(move.passage, move.ccy, move.amount);
-            _requireRole(role);
-            uint256 executed = s.reallocate(move.passage, move.ccy, move.amount);
-            if (move.passage == DataTypes.Passage.HubToHeadroom && msg.sender == s.roles.allocator) {
-                Airlock.recordAllocatorDefend(s.vfes[move.ccy], move.amount);
-            }
+            uint256 executed = s.reallocateGated(move, i_governance);
 
             _touch(move.ccy);
             emit Reallocated(move.ccy, move.passage, executed);
         }
-    }
-
-    function _gateOf(DataTypes.Passage passage, bytes32 ccy, uint256 amount) internal view returns (DataTypes.Role) {
-        if (passage == DataTypes.Passage.HubToHeadroom) {
-            return Airlock.allocatorDefendRole(_coreStorage().vfes[ccy], amount);
-        }
-        return DataTypes.Role.Allocator;
-    }
-
-    /// @dev Provisional. Governance is an interim superuser until #39 lands the
-    /// production role writers.
-    function _requireRole(DataTypes.Role role) internal view {
-        DataTypes.Roles storage roles = _coreStorage().roles;
-        address holder;
-        if (role == DataTypes.Role.Owner) {
-            holder = roles.owner;
-        } else if (role == DataTypes.Role.Curator) {
-            holder = roles.curator;
-        } else if (role == DataTypes.Role.Allocator) {
-            holder = roles.allocator;
-        } else {
-            holder = roles.guardian;
-        }
-        require(msg.sender == holder || msg.sender == i_governance, Errors.VFC__NotRole(msg.sender, holder));
     }
 
     function _requireActiveVFiat(bytes32 ccy) internal view {

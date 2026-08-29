@@ -342,10 +342,14 @@ interface IViFiCore is IExtsload, IExttload {
      * @notice Slides USD across one or more airlock passages atomically (spec 3.7.4).
      * @dev Takes the direct lock and checks the standing identities once at batch close. Amounts
      *      are 18d USD. Every move needs a registered, active, unpaused currency and the Allocator
-     *      role; HubToHeadroom escalates to the Curator past `deployEpochCap` for the compiled
-     *      defend window, that escalation does not consume the Allocator budget, and a fixed
-     *      window can admit twice the cap across a rollover. Governance is an interim superuser
-     *      until the role wiring lands.
+     *      role or above: Curator, Owner and interim governance satisfy any Allocator gate, and the
+     *      Guardian never does.
+     *
+     *      The defend budget bounds the headroom the Allocator commits per window, by whatever
+     *      route: HubToHeadroom charges its whole amount, and HubToDepth charges the shortfall it
+     *      adds to `C_U` under devaluation, so composing the two cannot deploy around the cap. Past
+     *      `deployEpochCap` the move needs the Curator, and that escalation does not consume the
+     *      Allocator budget. A fixed window can still admit twice the cap across a rollover.
      *
      *      DepthToHub treats `amount` as a ceiling and emits its partial fill; every other passage
      *      executes the requested amount. HubToDepth against an empty pool parks the whole mint. A

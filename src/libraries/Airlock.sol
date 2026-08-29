@@ -5,6 +5,7 @@ import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
 import {SafeCast} from "v4-core/src/libraries/SafeCast.sol";
 import {AYCRead} from "src/libraries/AYCRead.sol";
 import {AYCRegistry} from "src/libraries/AYCRegistry.sol";
+import {Governance} from "src/libraries/Governance.sol";
 import {Valuations} from "src/libraries/Valuations.sol";
 import {VARQ} from "src/libraries/VARQ.sol";
 import {DataTypes} from "src/utils/DataTypes.sol";
@@ -710,6 +711,41 @@ library Airlock {
     /*                    Airlock passages                       */
     /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
 
+    /// @notice Runs one move under its authority ladder, and bills the budget.
+    /// @dev The gate, the passage, and the budget the passage consumed, all in
+    ///      the library that owns the passages. The core keeps only what is the
+    ///      core's: the currency gates, the touch, and the event.
+    ///
+    ///      The gate runs before the effect, so `headroomAdded` prices the move
+    ///      off the pre-state, which is why the P7 charge pays for a second
+    ///      `VARQ.issuance`. A modifier on the passage functions cannot express
+    ///      this: the charge the gate computes is the charge the recorder must
+    ///      write, and a modifier has no way to hand it to the body.
+    /// @return executed The amount moved; `DepthToHub` can partial-fill.
+    function reallocateGated(DataTypes.CoreStorage storage s, DataTypes.Reallocation calldata move, address governance)
+        internal
+        returns (uint256 executed)
+    {
+        DataTypes.VFE storage vfe = s.vfes[move.ccy];
+        uint256 headroom = headroomAdded(vfe, move.passage, move.amount);
+
+        // A move that grows no headroom has no budget to check, so it takes the
+        // plain ladder. One that does takes the stricter gate: the same ladder,
+        // plus a cap the Allocator alone must fit inside.
+        if (headroom == 0) {
+            Governance.requireAtLeastAllocator(s.roles, governance);
+        } else {
+            Governance.requireAtLeastAllocatorWithinCap(s.roles, governance, vfe, headroom);
+        }
+
+        executed = reallocate(s, move.passage, move.ccy, move.amount);
+
+        // Charged on the caller, never on the role class the amount fell into:
+        // the gate above cap-checks exactly this predicate, so a Curator or
+        // governance defend leaves the Allocator's window untouched.
+        if (headroom != 0 && msg.sender == s.roles.allocator) recordAllocatorDefend(vfe, headroom);
+    }
+
     /// @notice Dispatches one nonzero move across the airlock's closed graph.
     /// @return executed The amount moved; `DepthToHub` can partial-fill.
     function reallocate(DataTypes.CoreStorage storage s, DataTypes.Passage p, bytes32 ccy, uint256 amount)
@@ -764,27 +800,67 @@ library Airlock {
         vfe.sU = vfe.sU + Dollars.wrap(amount);
     }
 
-    /// @notice The role required by the live per-currency defend budget.
-    function allocatorDefendRole(DataTypes.VFE storage vfe, uint256 amount) internal view returns (DataTypes.Role) {
-        uint64 window = _allocatorDefendWindow();
-        uint256 spent = vfe.allocatorDefendWindow == window ? vfe.allocatorDefendedAmountInWindow : 0;
+    /// @notice How much headroom this move creates: `Delta C_U`, 18d.
+    /// @dev Headroom is `C_U = S_U - S_R`, the USD a VFE holds above what its
+    ///      redemption supply needs at par. Headroom is what pays for
+    ///      repricing, so committing it is the thing the defend budget bounds.
+    ///      The budget bounds the OUTCOME, so it charges by how much headroom a
+    ///      move grows rather than by which passage grew it:
+    ///
+    ///        P6  HubToHeadroom   `S_U` rises by the amount and `S_R` does not,
+    ///                            so the whole amount lands as headroom.
+    ///        P7  HubToDepth      `S_U` rises by the amount while `S_R` rises
+    ///                            only by the mint `dR = lambda * amount`, so a
+    ///                            devalued currency banks the shortfall
+    ///                            `amount - dR`. At par it banks nothing.
+    ///        the rest            move USD with `S_U - S_R` unchanged, so they
+    ///                            grow no headroom at all.
+    ///
+    ///      Charging the outcome makes the budget route-independent: two ways
+    ///      to reach the same state cost the same. A direct `HubToHeadroom 5`
+    ///      charges 5, and so does `[HubToDepth 10, DepthToHub 5]` at
+    ///      `lambda = 0.5` - 5 for the P7 leg, and nothing for the P8, which
+    ///      unwinds `S_U` and `S_R` together. Charging the hub USD a move
+    ///      spends instead would price those two routes differently, and would
+    ///      bill `HubToFloat` for returning USD that never became a buffer.
+    ///      Charging P6 alone left the second route free of charge, and
+    ///      repeatable per block while the currency is devalued.
+    function headroomAdded(DataTypes.VFE storage vfe, DataTypes.Passage p, uint256 amount)
+        internal
+        view
+        returns (uint256)
+    {
+        if (p == DataTypes.Passage.HubToHeadroom) return amount;
+        if (p == DataTypes.Passage.HubToDepth) {
+            uint256 dR = VARQ.issuance(vfe, amount);
+            return amount > dR ? amount - dR : 0;
+        }
+        return 0;
+    }
+
+    /// @notice Whether the Allocator's live window still has room for `headroom`.
+    function withinDefendCap(DataTypes.VFE storage vfe, uint256 headroom) internal view returns (bool) {
+        uint256 spent = _defendSpent(vfe);
         uint256 cap = vfe.params.deployEpochCap;
 
-        if (amount > type(uint192).max - spent || amount > cap || spent > cap - amount) {
-            return DataTypes.Role.Curator;
-        }
-        return DataTypes.Role.Allocator;
+        // Not a redundant third cap check: it is the only proof behind the
+        // unchecked cast in `recordAllocatorDefend`.
+        if (headroom > type(uint192).max - spent) return false;
+        return headroom <= cap && spent <= cap - headroom;
     }
 
     /// @notice Records a defend already admitted to the Allocator path.
-    function recordAllocatorDefend(DataTypes.VFE storage vfe, uint256 amount) internal {
-        uint64 window = _allocatorDefendWindow();
-        uint256 spent = vfe.allocatorDefendWindow == window ? vfe.allocatorDefendedAmountInWindow : 0;
-
-        // `allocatorDefendRole` admits the Allocator only when the sum fits uint192.
+    function recordAllocatorDefend(DataTypes.VFE storage vfe, uint256 headroom) internal {
+        // `withinDefendCap` admits the Allocator only when the sum fits uint192.
         // forge-lint: disable-next-line(unsafe-typecast)
-        vfe.allocatorDefendedAmountInWindow = uint192(spent + amount);
-        vfe.allocatorDefendWindow = window;
+        vfe.allocatorDefendedAmountInWindow = uint192(_defendSpent(vfe) + headroom);
+        vfe.allocatorDefendWindow = _allocatorDefendWindow();
+    }
+
+    /// @dev What the live window has already spent. Shared, so the gate and the
+    /// recorder can never disagree on the number.
+    function _defendSpent(DataTypes.VFE storage vfe) private view returns (uint256) {
+        return vfe.allocatorDefendWindow == _allocatorDefendWindow() ? vfe.allocatorDefendedAmountInWindow : 0;
     }
 
     function _allocatorDefendWindow() private view returns (uint64) {

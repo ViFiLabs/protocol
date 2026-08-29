@@ -170,6 +170,11 @@ contract AirlockHarness is ViFiCore {
         return (vfe.allocatorDefendedAmountInWindow, vfe.allocatorDefendWindow);
     }
 
+    /// @dev The `Delta C_U` the gate prices a move at, not the amount.
+    function headroomAddedBy(bytes32 ccy, DataTypes.Passage p, uint256 amount) external view returns (uint256) {
+        return Airlock.headroomAdded(_coreStorage().vfes[ccy], p, amount);
+    }
+
     function defendWindowLength() external pure returns (uint64) {
         return Airlock.ALLOCATOR_DEFEND_WINDOW_LENGTH;
     }

@@ -191,9 +191,12 @@ library DataTypes {
         uint256 rrMax;
         /// @notice Funding-curve exponent n (lambda = FR^n; default 1).
         uint256 fundingN;
-        /// @notice Per-window HubToHeadroom deploy cap. // 18d
+        /// @notice Per-window deploy cap: the headroom the Allocator may
+        /// commit, by any route. // 18d
         /// @dev Bounds `allocatorDefendedAmountInWindow` over
         /// `ALLOCATOR_DEFEND_WINDOW_LENGTH`. Curator escalations do not accrue.
+        /// Charged on `Delta C_U`, so P7's devaluation shortfall consumes it
+        /// alongside P6 rather than composing around it.
         uint256 deployEpochCap;
     }
 

@@ -93,6 +93,60 @@ contract ViFiCoreReallocateTest is Test {
         assertEq(spent, 4e18, "Curator escalation consumed Allocator budget");
     }
 
+    /// @dev The gate is a ladder, not an exact match: wherever the Allocator
+    /// suffices, the Curator does too. Under the old exact-role gate the
+    /// Curator was refused every within-cap defend and all four other
+    /// passages - it could move above the cap but not below it.
+    function test_reallocate_curatorSatisfiesEveryAllocatorGate() public {
+        core.seedFloat(20e18);
+        DataTypes.Reallocation[] memory moves = new DataTypes.Reallocation[](5);
+        moves[0] = DataTypes.Reallocation(DataTypes.Passage.FloatToHub, CCY, 1e18);
+        moves[1] = DataTypes.Reallocation(DataTypes.Passage.HubToFloat, CCY, 1e18);
+        moves[2] = DataTypes.Reallocation(DataTypes.Passage.HubToHeadroom, CCY, 1e18);
+        moves[3] = DataTypes.Reallocation(DataTypes.Passage.HubToDepth, CCY, 1e18);
+        moves[4] = DataTypes.Reallocation(DataTypes.Passage.DepthToHub, CCY, 1e18);
+
+        vm.prank(curator);
+        core.reallocate(moves);
+
+        core.checkVfe(CCY);
+        (uint192 spent,) = core.defendState(CCY);
+        assertEq(spent, 0, "a Curator within-cap defend consumed the Allocator budget");
+    }
+
+    /// @dev The cap guards the outcome, so it prices by route. Under
+    /// devaluation P7 mints `dR < amount` against the same hub dollar, so it
+    /// grows `C_U` by the shortfall - and `[HubToDepth a, DepthToHub a*lambda]`
+    /// nets to an unbudgeted defend of `a*(1 - lambda)` if only P6 is charged.
+    function test_reallocate_hubToDepthChargesItsDevaluationShortfall() public {
+        // P_R = S_F/S_R = 9 against O_R = 18, so lambda = 0.5. The extra supply
+        // rests parked, which keeps I3 whole.
+        core.seedVfe(CCY, 200e18, 1800e18, 100e18, 1000e18, 100e18, 300e18, 500e18, 100e18);
+        core.seedBuckets(CCY, 100e18, 0, 0);
+        core.seedDeployCap(CCY, 100e18);
+
+        assertEq(core.headroomAddedBy(CCY, DataTypes.Passage.HubToDepth, 10e18), 5e18, "wrong P7 headroom");
+
+        vm.prank(allocator);
+        core.reallocate(_one(DataTypes.Passage.HubToDepth, CCY, 10e18));
+
+        (uint192 spent,) = core.defendState(CCY);
+        assertEq(spent, 5e18, "the composed route deployed outside the budget");
+    }
+
+    /// @dev At equilibrium and above, P7 mints at par or better, so it grows no
+    /// buffer and consumes no defend budget. Charging it would price a move
+    /// that did not defend anything.
+    function test_reallocate_hubToDepthAtParityChargesNothing() public {
+        assertEq(core.headroomAddedBy(CCY, DataTypes.Passage.HubToDepth, 10e18), 0, "parity P7 was charged");
+
+        vm.prank(allocator);
+        core.reallocate(_one(DataTypes.Passage.HubToDepth, CCY, 10e18));
+
+        (uint192 spent,) = core.defendState(CCY);
+        assertEq(spent, 0, "a parity P7 consumed the defend budget");
+    }
+
     function test_reallocate_zeroDeployCapIsCuratorOnly() public {
         core.seedDeployCap(CCY, 0);
 
