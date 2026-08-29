@@ -149,8 +149,10 @@ library Errors {
     /// deprecate-by-annotation rule.
     error VARQ__NotImplemented();
 
-    /// @notice Expansion needs a stored oracle rate to mint its fiat leg; a currency
-    /// with no accepted print has nothing to mint against (spec 3.1, CM 5.1).
+    /// @notice A mint with no stored oracle rate to mint its fiat leg against; a
+    /// currency with no accepted print has nothing to price the leg by (spec
+    /// 3.1, CM 5.1). Raised by `VARQ.expansion` and by the `HubToDepth` airlock
+    /// passage, which mints the same two legs without the fee.
     error VARQ__NoRate();
 
     /// @notice Contraction redeems against the redemption supply and prices the exercise
@@ -284,6 +286,16 @@ library Errors {
 
     /// @dev A move asked one VFE's hub for more USD than it holds.
     error AIRLOCK__InsufficientHub(bytes32 ccy, uint256 needed, uint256 held);
+
+    /// @notice DEPRECATED: a pull is now capped at the bound instead of refused
+    /// by it, and what remains is asserted after the effects - use
+    /// `VFC__I6RemovalBound` instead. Kept in place per the
+    /// deprecate-by-annotation rule, so a decoder still finds the name.
+    /// @dev A pull that would take the pool below the W_F-service reserve. The
+    /// bound reads X_R rather than S_R on purpose: re-basing it onto the pool
+    /// IS the seniority protection, since keeping it on S_R would inflate the
+    /// allowance by exactly Z_R (CM Def. 8).
+    error AIRLOCK__RemovalBoundExceeded(bytes32 ccy, uint256 requested, uint256 removable);
 
     /// @dev The parked books cannot fund the exercise's fiat leg. Exercising R
     /// consumes commensurate fiat, and a burn without it would raise

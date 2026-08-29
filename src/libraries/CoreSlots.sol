@@ -27,8 +27,10 @@ pragma solidity 0.8.30;
 /// | zF           | 7      |
 ///
 /// `config` begins at offset 17 and `RegistrationConfig.fiatProxy` at offset 6,
-/// so `fiatProxy` is VFE offset 23. `xSynF` is appended at offset 29 and
-/// `params` after it at offset 30, both tail fields.
+/// so `fiatProxy` is VFE offset 23. Three tail fields follow: `xSynF` at 29,
+/// `params` at 30-32, and the Allocator's defend window at 33, which packs
+/// `allocatorDefendedAmountInWindow` and `allocatorDefendWindowStart` into one
+/// slot. The VFE is 34 slots.
 /// These offsets are a public compatibility surface: reordering an indexed
 /// storage struct is a breaking change even though ViFiCore is not upgradeable.
 library CoreSlots {
@@ -58,6 +60,9 @@ library CoreSlots {
     /// @dev Appended tail field (spec 6.5 append-only rule): after config
     /// (17-25), status (26), lockedRate (27), thetaBreachedAt (28).
     uint256 internal constant VFE_X_SYN_F_OFFSET = 29;
+    /// @dev The last tail field, after `params` (30-32). One slot for both
+    /// halves of the defend window: a uint192 spend and a uint64 start.
+    uint256 internal constant VFE_ALLOCATOR_DEFEND_OFFSET = 33;
 
     /// @dev v4 ERC6909's sequential base slots (ViFiCoreStorage declares no
     /// sequential storage, so the inherited bases sit at slots 0/1/2:

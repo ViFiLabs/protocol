@@ -99,6 +99,15 @@ contract CoreSlotsTest is Test {
         assertEq(uint256(_read(bytes32(params + 2))), C + 32, "params.deployEpochCap");
     }
 
+    /// @dev The same proof for the VFE's last slot, which packs two fields. The
+    /// whole word is read, so a change to either half's width fails here.
+    function test_vfeAllocatorDefendSlot_matchesTypedStorageGroundTruth() public {
+        h.seedVfe(CCY);
+
+        uint256 defend = uint256(CoreSlots.vfeBase(CCY)) + CoreSlots.VFE_ALLOCATOR_DEFEND_OFFSET;
+        assertEq(uint256(_read(bytes32(defend))), (C + 33) | (uint256(0xE3) << 192), "packed defend window");
+    }
+
     function test_fiatProxySlot_hostileKeysDoNotAlias() public {
         uint256 lowBits = 0xC0FFEE;
         bytes32 addressShapedCcy = bytes32(lowBits);
