@@ -656,7 +656,7 @@ library Airlock {
         if (r > vfe.zR) {
             uint256 need = r - vfe.zR;
             if (need > removable) return false;
-            zF += Math.mulDiv(Fiat.unwrap(vfe.yF), need, vfe.xR);
+            zF += _balancedFiat(Fiat.unwrap(vfe.yF), need, vfe.xR);
         }
 
         uint256 leg = Math.mulDiv(r, pR, WAD, Math.Rounding.Ceil);
@@ -791,10 +791,8 @@ library Airlock {
     /// @notice Returns one currency's hub balance to global float.
     function hubToFloat(DataTypes.CoreStorage storage s, bytes32 ccy, uint256 amount) internal {
         DataTypes.VFE storage vfe = s.vfes[ccy];
-        uint256 hub = Dollars.unwrap(vfe.hU);
-        require(hub >= amount, Errors.AIRLOCK__InsufficientHub(ccy, amount, hub));
+        _drawHub(vfe, ccy, amount);
 
-        vfe.hU = Dollars.wrap(hub - amount);
         vfe.eU = vfe.eU - Dollars.wrap(amount);
         s.aU = s.aU + Dollars.wrap(amount);
     }
@@ -802,11 +800,25 @@ library Airlock {
     /// @notice Reclassifies one currency's hub balance into reserve headroom (P6).
     function hubToHeadroom(DataTypes.CoreStorage storage s, bytes32 ccy, uint256 amount) internal {
         DataTypes.VFE storage vfe = s.vfes[ccy];
+        _drawHub(vfe, ccy, amount);
+
+        vfe.sU = vfe.sU + Dollars.wrap(amount);
+    }
+
+    /// @dev The hub-draw prologue the three outbound passages share: prove the
+    /// bucket holds it, then debit it. One copy so the three cannot drift.
+    function _drawHub(DataTypes.VFE storage vfe, bytes32 ccy, uint256 amount) private {
         uint256 hub = Dollars.unwrap(vfe.hU);
         require(hub >= amount, Errors.AIRLOCK__InsufficientHub(ccy, amount, hub));
-
         vfe.hU = Dollars.wrap(hub - amount);
-        vfe.sU = vfe.sU + Dollars.wrap(amount);
+    }
+
+    /// @dev The pool's balanced (proportional) fiat leg for `r` R units, floored so the pool
+    /// keeps the residue. Shared because `_canPull` replays it: a quote whose
+    /// replay drifts from the passage widens the acceptance holes it exists to
+    /// walk past.
+    function _balancedFiat(uint256 yF, uint256 r, uint256 xR) private pure returns (uint256) {
+        return Math.mulDiv(yF, r, xR);
     }
 
     /// @notice How much headroom this move creates: `Delta C_U`, 18d.
@@ -845,7 +857,9 @@ library Airlock {
             return amount > dR ? amount - dR : 0;
         }
         if (p == DataTypes.Passage.FloatToHub || p == DataTypes.Passage.HubToFloat || p == DataTypes.Passage.DepthToHub)
-        return 0;
+        {
+            return 0;
+        }
         revert Errors.AIRLOCK__UnknownPassage();
     }
 
@@ -899,9 +913,8 @@ library Airlock {
     /// @dev Against an empty pool the whole mint stays parked; P7 never opens one.
     function hubToDepth(DataTypes.CoreStorage storage s, bytes32 ccy, uint256 amount) internal {
         DataTypes.VFE storage vfe = s.vfes[ccy];
-        uint256 hub = Dollars.unwrap(vfe.hU);
-        require(hub >= amount, Errors.AIRLOCK__InsufficientHub(ccy, amount, hub));
         require(vfe.oR != 0, Errors.VARQ__NoRate());
+        _drawHub(vfe, ccy, amount);
 
         uint256 dR = VARQ.issuance(vfe, amount);
         uint256 dF = Math.mulDiv(amount, vfe.oR, WAD);
@@ -911,11 +924,10 @@ library Airlock {
         uint256 f;
         if (xR != 0 && yF != 0) {
             q = Math.min(dR, Math.mulDiv(dF, xR, yF));
-            f = Math.mulDiv(yF, q, xR);
+            f = _balancedFiat(yF, q, xR);
         }
 
         vfe.sU = vfe.sU + Dollars.wrap(amount);
-        vfe.hU = Dollars.wrap(hub - amount);
         vfe.sR = vfe.sR + dR;
         vfe.sF = vfe.sF + Fiat.wrap(dF);
         vfe.zR = vfe.zR + dR - q;
@@ -989,8 +1001,7 @@ library Airlock {
             uint256 yF = Fiat.unwrap(vfe.yF);
             requiredR = VARQ.optimalR(xR, yF, pR, Fiat.unwrap(vfe.wF));
 
-            // The balanced slice, floored: the pool keeps the residue.
-            uint256 f = Math.mulDiv(yF, need, xR);
+            uint256 f = _balancedFiat(yF, need, xR);
             vfe.xR = xR - need;
             vfe.yF = Fiat.wrap(yF - f);
             vfe.zR = vfe.zR + need;
