@@ -1,13 +1,73 @@
 // SPDX-License-Identifier: MIT
 pragma solidity 0.8.30;
 
+import {IERC20Metadata} from "@openzeppelin/contracts/token/ERC20/extensions/IERC20Metadata.sol";
+import {Airlock} from "src/libraries/Airlock.sol";
+import {DataTypes} from "src/utils/DataTypes.sol";
+import {Errors} from "src/utils/Errors.sol";
+import {Dollars, MoneyLibrary} from "src/utils/Money.sol";
+
 /// @notice Lifecycle - genesis and termination (spec 7); recall and the
 /// shortfall waterfall defer to their own specs (spec 7.3, 11).
 /// @dev Stateless internal library in the v4 PoolManager pattern (spec 5,
 /// https://github.com/ViFiLabs/protocol_design_docs/blob/main/tech-spec/vificore-tech-spec.md#5-interfaces-bases-and-libraries):
 /// members inline into ViFiCore at compile time. State-touching members take the
 /// `CoreStorage` struct (#22) as their first `storage` parameter and attach via
-/// `using Lifecycle for CoreStorage` - never `using ... for *`. Bodies land with
-/// their tickets: registerCurrency genesis #36, termination doors and the rate
-/// lock #54.
-library Lifecycle {}
+/// `using Lifecycle for CoreStorage` - never `using ... for *`. Genesis lands
+/// with #36; termination doors and the rate lock remain #54's.
+library Lifecycle {
+    /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
+    /*                    Constant Variables                      */
+    /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
+
+    uint256 internal constant WAD = 1e18;
+    uint256 internal constant TOTAL_BPS = 10_000;
+    uint256 internal constant GAMMA_MAX = 500;
+    uint256 internal constant F_SS_MAX = 100;
+    uint256 internal constant A_SS_MIN = 1;
+    uint256 internal constant A_SS_MAX = 1_000_000;
+    uint64 internal constant TAU_MIN = 1 days;
+
+    /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
+    /*                  Registration validation                   */
+    /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
+
+    /// @dev Validates every free admission input before genesis writes state.
+    /// The outer bounds are representability limits; governance bands remain #48's.
+    function _validateRegistration(DataTypes.CoreStorage storage s, DataTypes.RegistrationParams calldata p)
+        internal
+        view
+        returns (uint256 rwaScale)
+    {
+        require(s.vfes[p.ccy].config.fiatProxy == address(0), Errors.LIFECYCLE__AlreadyRegistered(p.ccy));
+        require(uint256(p.ccy) >> 160 != 0, Errors.LIFECYCLE__CurrencyIdAddressShaped(p.ccy));
+        require(uint256(p.wrapper) >> 160 == 0, Errors.LIFECYCLE__WrapperKeyNotAddressShaped(p.wrapper));
+        require(
+            p.fiatProxy != address(0) && p.fiatProxy.code.length != 0, Errors.LIFECYCLE__InvalidFiatProxy(p.fiatProxy)
+        );
+        require(p.issuer != address(0), Errors.LIFECYCLE__ZeroIssuer());
+        require(p.oracleGate.code.length != 0, Errors.LIFECYCLE__InvalidOracleGate(p.oracleGate));
+        require(p.iR != 0, Errors.LIFECYCLE__ZeroPremium());
+        require(p.gamma <= GAMMA_MAX, Errors.LIFECYCLE__GammaAboveRange(p.gamma, GAMMA_MAX));
+        require(p.alphaShare <= TOTAL_BPS, Errors.LIFECYCLE__AlphaShareAboveRange(p.alphaShare, TOTAL_BPS));
+        require(
+            p.aSS >= A_SS_MIN && p.aSS <= A_SS_MAX, Errors.LIFECYCLE__AmplificationOutOfRange(p.aSS, A_SS_MIN, A_SS_MAX)
+        );
+        require(p.fSS <= F_SS_MAX, Errors.LIFECYCLE__StableFeeAboveRange(p.fSS, F_SS_MAX));
+        require(p.tau >= TAU_MIN, Errors.LIFECYCLE__CooldownBelowRange(p.tau, TAU_MIN));
+        require(p.zeta < WAD, Errors.LIFECYCLE__BufferOutOfRange(p.zeta));
+        require(
+            p.params.rrMax >= WAD && p.params.rrMax <= Airlock.MAX_RR_MAX,
+            Errors.LIFECYCLE__ReserveRatioOutOfRange(p.params.rrMax, WAD, Airlock.MAX_RR_MAX)
+        );
+        require(p.params.fundingN != 0, Errors.LIFECYCLE__ZeroFundingExponent());
+        require(p.uUser == 0, Errors.LIFECYCLE__IssuerLegDeferred(p.uUser));
+        require(p.uVifi != 0, Errors.LIFECYCLE__ZeroVaultProvision());
+
+        uint256 float = Dollars.unwrap(s.aU);
+        require(float >= p.uVifi, Errors.AIRLOCK__InsufficientFloat(p.uVifi, float));
+
+        address wrapperToken = address(uint160(uint256(p.wrapper)));
+        rwaScale = MoneyLibrary.scaleFactor(IERC20Metadata(wrapperToken).decimals());
+    }
+}

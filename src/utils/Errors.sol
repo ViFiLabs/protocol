@@ -117,6 +117,28 @@ library Errors {
     error VFC__CurrencyNotActive(bytes32 ccy);
 
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
+    /*                  Lifecycle ( LIFECYCLE )                  */
+    /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
+
+    error LIFECYCLE__AlreadyRegistered(bytes32 ccy);
+    error LIFECYCLE__CurrencyIdAddressShaped(bytes32 ccy);
+    error LIFECYCLE__WrapperKeyNotAddressShaped(bytes32 wrapper);
+    error LIFECYCLE__InvalidFiatProxy(address fiatProxy);
+    error LIFECYCLE__ZeroIssuer();
+    error LIFECYCLE__InvalidOracleGate(address oracleGate);
+    error LIFECYCLE__ZeroPremium();
+    error LIFECYCLE__GammaAboveRange(uint256 gamma, uint256 maxGamma);
+    error LIFECYCLE__AlphaShareAboveRange(uint256 alphaShare, uint256 maxAlphaShare);
+    error LIFECYCLE__AmplificationOutOfRange(uint256 aSS, uint256 minASS, uint256 maxASS);
+    error LIFECYCLE__StableFeeAboveRange(uint256 fSS, uint256 maxFSS);
+    error LIFECYCLE__CooldownBelowRange(uint64 tau, uint64 minTau);
+    error LIFECYCLE__BufferOutOfRange(uint256 zeta);
+    error LIFECYCLE__ReserveRatioOutOfRange(uint256 rrMax, uint256 minRrMax, uint256 maxRrMax);
+    error LIFECYCLE__ZeroFundingExponent();
+    error LIFECYCLE__IssuerLegDeferred(uint256 uUser);
+    error LIFECYCLE__ZeroVaultProvision();
+
+    /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
     /*                    ViFiRouter ( VFR )                     */
     /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
 
