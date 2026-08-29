@@ -93,9 +93,9 @@ library Valuations {
     /// order, then I9. All sums use
     /// Solidity checked arithmetic: an overflow is itself a broken ledger and
     /// intentionally panics rather than reporting a fabricated operand. I5 may
-    /// rely on the successful I2 and I3 checks immediately before it. I9 is
-    /// tokenized-only until #36 makes wrapper books enumerable; I10 waits for
-    /// the proxy in #53.
+    /// rely on the successful I2 and I3 checks immediately before it. I9 reads
+    /// the running `xSynF` aggregate because wrapper books are not enumerable;
+    /// I10 waits for the proxy in #53.
     function check(DataTypes.CoreStorage storage s, bytes32 ccy) internal view {
         DataTypes.VFE storage vfe = s.vfes[ccy];
 

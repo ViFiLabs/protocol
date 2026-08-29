@@ -261,7 +261,7 @@ library Airlock {
 
     /// @notice The P4 row: recognized yield lands as headroom.
     /// @dev `E_U' = E_U + y`, `S_U' = S_U + y`, hence `C_U' = C_U + y` - the
-    ///      stream refills the convergence purse before overflow reaches vault
+    ///      stream refills the headroom (`C_U`) reserve before overflow reaches vault
     ///      liquidity through P5 (CM 5.5). The cross-VFE split is proportional
     ///      to `E_U` (map D-G). Every share floors, so the row never books more
     ///      escrow than the custody behind it; the residue rests as slack.

@@ -284,8 +284,29 @@ interface IViFiCore is IExtsload, IExttload {
     function unlock(bytes calldata data) external returns (bytes memory result);
 
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
-    /*                Direct door ( keeper entry )                */
+    /*              Direct door ( genesis and keepers )           */
     /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
+
+    /**
+     * @notice Atomically registers and opens one versioned currency (spec 7.1).
+     * @dev Curator-gated, with governance as the interim superuser until #39.
+     *      The admission pending row, delay, execution window, and Guardian
+     *      veto land together in #46; `p` deliberately carries no `validAt`.
+     *
+     *      `ccy` must be non-address-shaped and `wrapper` address-shaped. All
+     *      ledger amounts are 18d; `iR` and `zeta` are 1e18-scaled; fees are
+     *      BPS. Genesis currently admits only the Vault leg (`uUser == 0`). It
+     *      reads wrapper decimals and polls the supplied OracleGate during the
+     *      call, so both external contracts are manipulation surfaces; any
+     *      rejection, malformed reply, infeasible seed, or failed checkpoint
+     *      reverts the entire registration with no partial state.
+     * @param p The complete registration, wrapper-book, and runtime-parameter bundle.
+     * @return currencyId The supplied versioned currency id, unchanged.
+     * @return fiatProxy The predeployed proxy bound to the new currency.
+     */
+    function registerCurrency(DataTypes.RegistrationParams calldata p)
+        external
+        returns (bytes32 currencyId, address fiatProxy);
 
     /**
      * @notice Polls a currency's OracleGate and stores a newly accepted rate.
@@ -342,8 +363,8 @@ interface IViFiCore is IExtsload, IExttload {
      * @notice Slides USD across one or more airlock passages atomically (spec 3.7.4).
      * @dev Takes the direct lock and checks the standing identities once at batch close. Amounts
      *      are 18d USD. Every move needs a registered, active, unpaused currency and the Allocator
-     *      role or above: Curator, Owner and interim governance satisfy any Allocator gate, and the
-     *      Guardian never does.
+     *      role or above: Curator and interim governance satisfy any Allocator gate, and the
+     *      Guardian never does. The Owner role remains unwired until #39.
      *
      *      The defend budget bounds the headroom the Allocator commits per window, by whatever
      *      route: HubToHeadroom charges its whole amount, and HubToDepth charges the shortfall it
@@ -571,7 +592,7 @@ interface IViFiCore is IExtsload, IExttload {
      *      and the booking spreads across every VFE proportional to `E_U` (CM §5.5).
      *
      *      `y > 0` books as over-collateralization - `E_U' = E_U + y`, `S_U' = S_U + y`, hence
-     *      `C_U' = C_U + y` - refilling the convergence buffer before overflow reaches vault
+     *      `C_U' = C_U + y` - refilling the headroom (`C_U`) buffer before overflow reaches vault
      *      liquidity through `vent`. What books is the reading under the two gain ceilings
      *      below; what they defer re-presents at the next mark rather than being lost. The
      *      reserved G-50 yield-fee skim would tap here first; it is zero in the active

@@ -223,7 +223,7 @@ library DataTypes {
         OracleGateConfig gateConfig;
         /// @notice Parallel premium I_R. // 1e18-scaled
         uint256 iR;
-        /// @notice Vault provision reserved as convergence buffer. // 1e18-scaled fraction
+        /// @notice Vault provision reserved as the headroom (`C_U`) buffer. // 1e18-scaled fraction
         uint256 zeta;
         /// @notice Vault provision Delta_gen. // 18d
         uint256 uVifi;

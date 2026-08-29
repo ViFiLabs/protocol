@@ -20,14 +20,17 @@ contract GovernanceTest is Test {
         governance.seedRoles(OWNER, CURATOR, ALLOCATOR, GUARDIAN);
     }
 
-    function test_requireAtLeastCurator_acceptsCuratorOwnerAndGovernance() public {
+    function test_requireAtLeastCurator_acceptsCuratorAndGovernance() public {
         vm.prank(CURATOR);
         governance.requireAtLeastCurator();
 
-        vm.prank(OWNER);
-        governance.requireAtLeastCurator();
-
         vm.prank(GOVERNANCE);
+        governance.requireAtLeastCurator();
+    }
+
+    function test_requireAtLeastCurator_revertsForUnwiredOwner() public {
+        vm.prank(OWNER);
+        vm.expectRevert(abi.encodeWithSelector(Errors.VFC__NotRole.selector, OWNER, CURATOR));
         governance.requireAtLeastCurator();
     }
 

@@ -832,7 +832,7 @@ contract AirlockMarkTest is Test {
     /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
 
     /// @dev The P4 row: `(+y, 0, 0, 0, 0 | +y, +y)`. Recognized yield lands as
-    /// headroom, so the convergence purse refills before anything overflows to
+    /// headroom, so the headroom (`C_U`) reserve refills before anything overflows to
     /// vault liquidity through P5.
     function test_mark_booksTheP4Row() public {
         _seedExample7();

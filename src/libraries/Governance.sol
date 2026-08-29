@@ -22,27 +22,25 @@ library Governance {
     /// Allocator can move capital inside that set but cannot extend it. The
     /// Guardian can veto or pause and also cannot admit a currency.
     function requireAtLeastCurator(DataTypes.Roles storage roles, address governance) internal view {
-        bool authorized = msg.sender == roles.curator || msg.sender == roles.owner || msg.sender == governance;
-        require(authorized, Errors.VFC__NotRole(msg.sender, roles.curator));
+        require(_atLeastCurator(roles, governance), Errors.VFC__NotRole(msg.sender, roles.curator));
     }
 
     /// @notice governance 4.2's `onlyAllocator()`: the Allocator or above.
     /// @dev A ladder, not an exact match. The Curator names the Allocator
-    /// "within its own remit", and the MetaMorpho `onlyXRole` family that 4.2
-    /// cites admits curator and owner at every rung, so an authority that may
-    /// appoint the Allocator may also act as one. The Guardian stays out: it
-    /// vetoes and pauses rather than moving capital, so mapping an unknown
-    /// role onto it would be an authority it was never granted.
+    /// "within its own remit", so an authority that may appoint the Allocator
+    /// may also act as one. Interim governance stands at the top until #39
+    /// wires the production roles. The Guardian stays out: it vetoes and
+    /// pauses rather than moving capital.
     function requireAtLeastAllocator(DataTypes.Roles storage roles, address governance) internal view {
         require(_atLeastAllocator(roles, governance), Errors.VFC__NotRole(msg.sender, roles.allocator));
     }
 
     /// @notice governance 4.2's `onlyAllocatorWithinCapOrCurator(bytes32, uint256)`.
     /// @dev "Allocator within the per-defend-window cap, or Curator without
-    /// limit" (spec 3.7.4). Curator, Owner and interim governance pass
-    /// unconditionally; only the Allocator is cap-checked. That is the same
-    /// predicate the recorder charges on, so a Curator defend cannot consume
-    /// the Allocator's window.
+    /// limit" (spec 3.7.4). Curator and interim governance pass unconditionally;
+    /// only the Allocator is cap-checked. That is the same predicate the
+    /// recorder charges on, so a Curator defend cannot consume the Allocator's
+    /// window.
     /// @param headroom The `Delta C_U` this move creates, not the passage
     ///        amount. The cap guards the outcome, so the caller computes it
     ///        (`Airlock.headroomAdded`) and this gate enforces it.
@@ -52,7 +50,7 @@ library Governance {
         DataTypes.VFE storage vfe,
         uint256 headroom
     ) internal view {
-        if (msg.sender == roles.curator || msg.sender == roles.owner || msg.sender == governance) {
+        if (_atLeastCurator(roles, governance)) {
             return;
         }
 
@@ -65,7 +63,10 @@ library Governance {
     }
 
     function _atLeastAllocator(DataTypes.Roles storage roles, address governance) private view returns (bool) {
-        return msg.sender == roles.allocator || msg.sender == roles.curator || msg.sender == roles.owner
-            || msg.sender == governance;
+        return msg.sender == roles.allocator || _atLeastCurator(roles, governance);
+    }
+
+    function _atLeastCurator(DataTypes.Roles storage roles, address governance) private view returns (bool) {
+        return msg.sender == roles.curator || msg.sender == governance;
     }
 }

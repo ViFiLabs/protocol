@@ -156,7 +156,7 @@ contract ViFiCoreExpansionTest is Test {
     /// away would mint more R and spend buffer the trade had not earned.
     function test_expansion_budgetSplitLandsBufferAtZero() public {
         uint256 oR = 17.5e18;
-        uint256 cU = 1e18; // bill for full convergence is 2.857: the cap binds
+        uint256 cU = 1e18; // full headroom (C_U) cost to reach parity is 2.857: the cap binds
         _seed(oR, cU, 0, 0);
         uint256 lambda = (18e18 * WAD) / oR;
         uint256 cap = (cU * WAD) / (lambda - WAD);
@@ -205,7 +205,7 @@ contract ViFiCoreExpansionTest is Test {
     /// @dev I3 on the strengthening side with buffer to spare: the crossing
     /// binds before the budget wall (min picks Delta^eq = 100 over the cap of
     /// 175), the subsidy stops at equilibrium, and the buffer keeps everything
-    /// past the convergence bill. Worked example 1 of CM Cor. 2.
+    /// past the headroom (`C_U`) cost to reach parity. Worked example 1 of CM Cor. 2.
     function test_expansion_strengtheningSplitsAtTheCrossing() public {
         uint256 oR = 17.5e18;
         uint256 cU = 5e18; // cap = 5 / 0.02857... = 175 > Delta^eq = 100
@@ -217,7 +217,7 @@ contract ViFiCoreExpansionTest is Test {
 
         // leg 1: 100 at the frozen lambda; leg 2: 50 at par
         assertEq(core.srOf(CCY), SR + (100e18 * lambda) / WAD + 50e18, "crossing leg plus par remainder");
-        // the convergence bill is Delta^eq (lambda - 1) = 2.857..., not the purse
+        // the headroom (C_U) cost to reach parity is Delta^eq (lambda - 1) = 2.857..., not the available reserve
         uint256 spend = cU - (core.suOf(CCY) - core.srOf(CCY));
         assertApproxEqAbs(spend, (100e18 * (lambda - WAD)) / WAD, 2, "buffer pays the bill only");
         uint256 prPost = (core.sfOf(CCY) * WAD) / core.srOf(CCY);

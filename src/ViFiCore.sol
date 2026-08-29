@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 pragma solidity 0.8.30;
 
+import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
 import {BalanceDelta, toBalanceDelta} from "v4-core/src/types/BalanceDelta.sol";
 import {ERC6909Claims} from "v4-core/src/ERC6909Claims.sol";
 import {Extsload} from "v4-core/src/Extsload.sol";
@@ -23,6 +24,7 @@ import {VARQ} from "src/libraries/VARQ.sol";
 import {AYCRegistry} from "src/libraries/AYCRegistry.sol";
 import {SSAMM} from "src/libraries/SSAMM.sol";
 import {Airlock} from "src/libraries/Airlock.sol";
+import {Governance} from "src/libraries/Governance.sol";
 import {Valuations} from "src/libraries/Valuations.sol";
 import {Lifecycle} from "src/libraries/Lifecycle.sol";
 
@@ -38,12 +40,13 @@ __      __ _  ______  _    _____
 /// @notice Skeleton for the protocol core. Carries governance wiring and nothing else yet.
 /// @dev State lives in `ViFiCoreStorage`, including the constructor that validates and binds it.
 contract ViFiCore is ViFiCoreStorage, IViFiCore, ERC6909Claims, Extsload, Exttload {
-    // The five internal libraries operate on CoreStorage by reference with an
+    // The internal libraries operate on CoreStorage by reference with an
     // explicit receiver — never `using ... for *` (spec 5).
     using VARQ for DataTypes.CoreStorage;
     using SSAMM for DataTypes.CoreStorage;
     using AYCRegistry for DataTypes.CoreStorage;
     using Airlock for DataTypes.CoreStorage;
+    using Governance for DataTypes.Roles;
     using Valuations for DataTypes.CoreStorage;
     using Lifecycle for DataTypes.CoreStorage;
 
@@ -113,9 +116,8 @@ contract ViFiCore is ViFiCoreStorage, IViFiCore, ERC6909Claims, Extsload, Exttlo
     /// @notice The direct door (spec 5.1): zero-delta and identity-gated
     /// entries acquire the lock themselves - hence selfLock - and exit
     /// through the identical close-assert. Mutually exclusive with `unlock`
-    /// by construction. Future direct entries (mark, vent, poke,
-    /// collect, initiateCooldown, putFloat, drawFloat, the spec-7 lifecycle
-    /// surface) attach this modifier.
+    /// by construction. Direct entries include registration, mark, vent, poke,
+    /// and the remaining keeper and lifecycle surfaces as they land.
     modifier selfLock() {
         _unlock();
         _;
@@ -141,12 +143,11 @@ contract ViFiCore is ViFiCoreStorage, IViFiCore, ERC6909Claims, Extsload, Exttlo
     /// moving on [docs#98](https://github.com/ViFiLabs/protocol_design_docs/pull/98).
     ///
     /// So every function wearing this modifier is gated on the single
-    /// constructor-set `i_governance` address as an MVP stand-in, the same
-    /// posture #36 takes for genesis ("a minimal delay gate at MVP; the
-    /// modifier classes replace it when they land"). **Each such function is
-    /// expected to be re-gated** to its proper role and timelock class once the
-    /// governance spec lands, and a reviewer should read the gate as "privileged,
-    /// shape pending" rather than as the intended authority.
+    /// constructor-set `i_governance` address as an MVP stand-in. Genesis uses
+    /// the named Curator ladder from `Governance`; #46 adds its pending row,
+    /// delay, execution window, and Guardian veto together. **Each function
+    /// still wearing this modifier is expected to be re-gated** to its proper
+    /// role and timelock class once that surface lands.
     modifier onlyGovernance() {
         _onlyGovernance();
         _;
@@ -157,6 +158,38 @@ contract ViFiCore is ViFiCoreStorage, IViFiCore, ERC6909Claims, Extsload, Exttlo
         _unlock();
         result = IUnlockCallback(msg.sender).unlockCallback(data);
         _lock();
+    }
+
+    /// @inheritdoc IViFiCore
+    /// @dev Atomic genesis uses the direct door so every ledger identity is
+    /// asserted once, after the configuration, rate, vault leg, and seed exist.
+    function registerCurrency(DataTypes.RegistrationParams calldata p)
+        external
+        selfLock
+        returns (bytes32 currencyId, address fiatProxy)
+    {
+        DataTypes.CoreStorage storage s = _coreStorage();
+        s.roles.requireAtLeastCurator(i_governance);
+        uint256 rwaScale = s._validateRegistration(p);
+
+        s.register(p, rwaScale);
+
+        DataTypes.VFE storage vfe = s.vfes[p.ccy];
+        (bool accepted, uint256 rate) = _pokeGate(vfe);
+        require(accepted && rate != 0, Errors.LIFECYCLE__NoOpeningRate());
+        vfe.oR = rate;
+        vfe.oRTimestamp = uint64(block.timestamp);
+
+        uint256 buffer = Math.mulDiv(p.uVifi, p.zeta, 1e18);
+        uint256 provision = p.uVifi - buffer;
+        s.floatToHub(p.ccy, p.uVifi);
+        if (buffer != 0) s.hubToHeadroom(p.ccy, buffer);
+        s._seedPool(p.ccy, provision);
+        s._initializeLBook(p.ccy);
+
+        _touch(p.ccy);
+        emit CurrencyRegistered(p.ccy, p.fiatProxy);
+        return (p.ccy, p.fiatProxy);
     }
 
     /// @inheritdoc IViFiCore

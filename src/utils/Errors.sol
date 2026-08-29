@@ -137,6 +137,7 @@ library Errors {
     error LIFECYCLE__ZeroFundingExponent();
     error LIFECYCLE__IssuerLegDeferred(uint256 uUser);
     error LIFECYCLE__ZeroVaultProvision();
+    error LIFECYCLE__NoOpeningRate();
     error LIFECYCLE__InfeasibleGenesis(uint256 availableFiat, uint256 requiredFiat);
 
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/

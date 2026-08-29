@@ -157,6 +157,7 @@ library Lifecycle {
             Errors.LIFECYCLE__ReserveRatioOutOfRange(p.params.rrMax, WAD, Airlock.MAX_RR_MAX)
         );
         require(p.params.fundingN != 0, Errors.LIFECYCLE__ZeroFundingExponent());
+        // Issue #50 enables the issuer leg and must enforce uUser <= uVifi.
         require(p.uUser == 0, Errors.LIFECYCLE__IssuerLegDeferred(p.uUser));
         require(p.uVifi != 0, Errors.LIFECYCLE__ZeroVaultProvision());
 
