@@ -309,6 +309,16 @@ library Errors {
     /// @dev A pull of nothing.
     error AIRLOCK__ZeroAmount();
 
+    /// @dev A `Passage` ordinal no branch names. The enum is documented
+    /// append-only, so a sixth passage is how this evolves rather than a
+    /// hypothetical, and Solidity has no exhaustiveness check on an if-else
+    /// chain: without this branch the new member would fall through to
+    /// whichever arm sits last, which is the passage with the most side
+    /// effects to run by accident. Unreachable today, because the calldata
+    /// enum decode range-checks the ordinal before either caller sees it, so
+    /// naming it costs nothing at runtime.
+    error AIRLOCK__UnknownPassage();
+
     /// @dev The impairment ladder exhausted every stage it can execute and the
     /// residual still stands, which is CM section 5.5's collateral-driven
     /// termination - the third door into Theorem 2 (spec 7.3). That door runs

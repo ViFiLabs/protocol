@@ -769,8 +769,10 @@ library Airlock {
             hubToHeadroom(s, ccy, amount);
         } else if (p == DataTypes.Passage.HubToDepth) {
             hubToDepth(s, ccy, amount);
-        } else {
+        } else if (p == DataTypes.Passage.DepthToHub) {
             return depthToHub(s, ccy, amount);
+        } else {
+            revert Errors.AIRLOCK__UnknownPassage();
         }
         return amount;
     }
@@ -842,7 +844,9 @@ library Airlock {
             uint256 dR = VARQ.issuance(vfe, amount);
             return amount > dR ? amount - dR : 0;
         }
+        if (p == DataTypes.Passage.FloatToHub || p == DataTypes.Passage.HubToFloat || p == DataTypes.Passage.DepthToHub)
         return 0;
+        revert Errors.AIRLOCK__UnknownPassage();
     }
 
     /// @notice Whether the Allocator's live window still has room for `headroom`.
