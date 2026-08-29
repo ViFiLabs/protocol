@@ -1,8 +1,8 @@
 {
-  "ViFiLens bytecode size": "3525",
-  "ViFiLens.circulatingSupply": "2917",
-  "ViFiLens.currencyDelta": "2568",
-  "ViFiLens.float": "2016",
-  "ViFiLens.supplyBreakdown": "10263",
-  "ViFiLens.vFiatBalanceOf": "4957"
+  "ViFiLens bytecode size": "1747",
+  "ViFiLens.circulatingSupply": "5759",
+  "ViFiLens.currencyDelta": "4565",
+  "ViFiLens.float": "5549",
+  "ViFiLens.supplyBreakdown": "15220",
+  "ViFiLens.vFiatBalanceOf": "6044"
 }

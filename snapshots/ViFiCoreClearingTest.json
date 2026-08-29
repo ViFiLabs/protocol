@@ -1,6 +1,6 @@
 {
-  "burn session (debt, burn claim)": "31848",
-  "mint session (credit, mint claim)": "131253",
-  "settle session (sync, pay, settle)": "80321",
-  "take session (credit, take)": "46076"
+  "burn session (debt, burn claim)": "76276",
+  "mint session (credit, mint claim)": "162050",
+  "settle session (sync, pay, settle)": "94993",
+  "take session (credit, take)": "68362"
 }
