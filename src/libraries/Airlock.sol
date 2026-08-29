@@ -917,7 +917,7 @@ library Airlock {
         _drawHub(vfe, ccy, amount);
 
         uint256 dR = VARQ.issuance(vfe, amount);
-        uint256 dF = Math.mulDiv(amount, vfe.oR, WAD);
+        uint256 dF = VARQ.fiatMint(amount, vfe.oR);
         uint256 xR = vfe.xR;
         uint256 yF = Fiat.unwrap(vfe.yF);
         uint256 q;

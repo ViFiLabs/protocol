@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 pragma solidity 0.8.30;
 
+import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
 import {DataTypes} from "src/utils/DataTypes.sol";
 import {Errors} from "src/utils/Errors.sol";
 import {Dollars, Fiat} from "src/utils/Money.sol";
@@ -46,7 +47,7 @@ library VARQ {
         // The two mints. Delta_R carries the funding split; Delta_F does not,
         // since the fiat leg mints at the oracle rate however lambda resolves.
         uint256 dR = issuance(vfe, dU);
-        uint256 dF = (dU * vfe.oR) / WAD;
+        uint256 dF = fiatMint(dU, vfe.oR);
 
         // The forward swap: the minted R never leaves the core, it lands in
         // the pool and buys the caller additional fiat (CM 5.0).
@@ -211,6 +212,17 @@ library VARQ {
         uint256 split = cap < dEq ? cap : dEq;
         if (dU <= split) return (dU * lambda) / WAD;
         return (split * lambda) / WAD + (dU - split);
+    }
+
+    /// @notice The fiat mint leg at the oracle rate, floored (CM 5.1).
+    /// @dev One arithmetic for both minting sites. `expansion` mints against
+    ///      its post-fee `dU`; the P7 airlock passage takes no fee and mints
+    ///      against the gross hub amount - the operand differs, the operation
+    ///      does not. `mulDiv` rather than `dU * oR / WAD` so a large
+    ///      provision against a high-rate currency cannot panic on an
+    ///      intermediate the result would have fitted.
+    function fiatMint(uint256 dU, uint256 oR) internal pure returns (uint256) {
+        return Math.mulDiv(dU, oR, WAD);
     }
 
     /// @notice Exit-quadratic root (CM Def. 7): the optimal split of exit fiat between the pool
