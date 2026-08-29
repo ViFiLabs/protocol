@@ -2,6 +2,7 @@
 pragma solidity 0.8.30;
 
 import {IERC20Metadata} from "@openzeppelin/contracts/token/ERC20/extensions/IERC20Metadata.sol";
+import {IViFiCore} from "src/interfaces/IViFiCore.sol";
 import {Airlock} from "src/libraries/Airlock.sol";
 import {DataTypes} from "src/utils/DataTypes.sol";
 import {Errors} from "src/utils/Errors.sol";
@@ -27,6 +28,64 @@ library Lifecycle {
     uint256 internal constant A_SS_MIN = 1;
     uint256 internal constant A_SS_MAX = 1_000_000;
     uint64 internal constant TAU_MIN = 1 days;
+
+    /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
+    /*                     Book creation                          */
+    /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
+
+    /// @dev Writes the complete registration row and creates both empty books.
+    /// The volatile branch has no storage row: its zero state is represented by
+    /// absence, while the event makes that birth observable to indexers.
+    function register(DataTypes.CoreStorage storage s, DataTypes.RegistrationParams calldata p, uint256 rwaScale)
+        internal
+    {
+        DataTypes.VFE storage vfe = s.vfes[p.ccy];
+        vfe.config = DataTypes.RegistrationConfig({
+            issuer: p.issuer,
+            iR: p.iR,
+            oracleGate: p.oracleGate,
+            gateConfig: p.gateConfig,
+            fiatProxy: p.fiatProxy,
+            gamma: p.gamma,
+            alphaShare: p.alphaShare
+        });
+        vfe.params = p.params;
+        s.currencyIds.push(p.ccy);
+
+        createPool(s, p.ccy, bytes32(0), false, 0, 0, 0, 0);
+        createPool(s, p.ccy, p.wrapper, true, p.aSS, p.fSS, p.tau, rwaScale);
+        // `Status.Active` is ordinal zero, so the fresh mapping value is the
+        // intended lifecycle state and no SSTORE is needed here.
+    }
+
+    /// @dev Creates one born book. Stable books store their registration-fixed
+    /// config; the sole vpAMM is born as the VFE's existing zero state.
+    function createPool(
+        DataTypes.CoreStorage storage s,
+        bytes32 ccy,
+        bytes32 wrapper,
+        bool stable,
+        uint256 aSS,
+        uint256 fSS,
+        uint64 tau,
+        uint256 rwaScale
+    ) internal {
+        if (stable) createBook(s, ccy, wrapper, aSS, fSS, tau, rwaScale);
+        emit IViFiCore.PoolCreated(ccy, wrapper, stable);
+    }
+
+    /// @dev Lists the one stable book empty; #50 supplies its opening reserves.
+    function createBook(
+        DataTypes.CoreStorage storage s,
+        bytes32 ccy,
+        bytes32 wrapper,
+        uint256 aSS,
+        uint256 fSS,
+        uint64 tau,
+        uint256 rwaScale
+    ) internal {
+        s.vfes[ccy].books[wrapper].cfg = DataTypes.BookConfig({aSS: aSS, fSS: fSS, tau: tau, rwaScale: rwaScale});
+    }
 
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
     /*                  Registration validation                   */
