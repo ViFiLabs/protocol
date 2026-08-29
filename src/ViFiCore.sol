@@ -553,6 +553,8 @@ contract ViFiCore is ViFiCoreStorage, IViFiCore, ERC6909Claims, Extsload, Exttlo
     function reallocate(DataTypes.Reallocation[] calldata moves) external selfLock {
         DataTypes.CoreStorage storage s = _coreStorage();
         uint256 len = moves.length;
+        require(len != 0, Errors.VFC__EmptyReallocation());
+
         for (uint256 i = 0; i < len; i++) {
             DataTypes.Reallocation calldata move = moves[i];
             _requireActiveVFiat(move.ccy);

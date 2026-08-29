@@ -227,6 +227,21 @@ contract ViFiCoreReallocateTest is Test {
         assertEq(spent, 0, "Curator-gated governance path accrued");
     }
 
+    /// @dev Every check the batch runs sits inside the loop, so an empty batch
+    /// used to step over all of them and still open the lock, run the close
+    /// checkpoint and return - for any caller at all.
+    function test_reallocate_revertsForAnEmptyBatch() public {
+        DataTypes.Reallocation[] memory none = new DataTypes.Reallocation[](0);
+
+        vm.expectRevert(Errors.VFC__EmptyReallocation.selector);
+        vm.prank(stranger);
+        core.reallocate(none);
+
+        vm.expectRevert(Errors.VFC__EmptyReallocation.selector);
+        vm.prank(allocator);
+        core.reallocate(none);
+    }
+
     function test_reallocate_revertsForTerminatedCurrency() public {
         core.seedStatus(CCY, DataTypes.Status.Terminated);
 

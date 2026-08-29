@@ -353,8 +353,8 @@ interface IViFiCore is IExtsload, IExttload {
      *      own first spend rather than on a calendar boundary, so no rollover admits two caps.
      *
      *      DepthToHub treats `amount` as a ceiling and emits its partial fill; every other passage
-     *      executes the requested amount. HubToDepth against an empty pool parks the whole mint. A
-     *      zero amount or any failed move reverts the batch.
+     *      executes the requested amount. HubToDepth against an empty pool parks the whole mint. An
+     *      empty batch, a zero amount, or any failed move reverts.
      * @param moves Ordered airlock passages, currency ids, and requested 18d amounts.
      */
     function reallocate(DataTypes.Reallocation[] calldata moves) external;

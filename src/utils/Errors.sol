@@ -68,6 +68,13 @@ library Errors {
     /// core strips (spec 2.1), nor a registered vFiat id, which clears by burn/mint instead.
     error VFC__NotExternalToken();
 
+    /// @notice A batch of no moves. Every check `reallocate` runs - the role
+    /// ladder, the active-currency test, the pause gate - sits inside the loop
+    /// with the move it guards, so an empty batch steps over all of them while
+    /// still opening the lock and running the close checkpoint. A request to do
+    /// nothing is refused rather than served ungated.
+    error VFC__EmptyReallocation();
+
     /// @notice I1: gross USD escrow must equal USD supply plus the three protocol buckets.
     error VFC__I1EscrowMismatch(bytes32 ccy, uint256 eU, uint256 sum);
 

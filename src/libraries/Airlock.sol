@@ -970,6 +970,8 @@ library Airlock {
     ///        since S_R's units are redeemable at par within S_U.
     /// @return executed The USD raised, capped at the live removal ceiling.
     function depthToHub(DataTypes.CoreStorage storage s, bytes32 ccy, uint256 r) internal returns (uint256 executed) {
+        require(r != 0, Errors.AIRLOCK__ZeroAmount());
+
         DataTypes.VFE storage vfe = s.vfes[ccy];
         executed = _raisableUpTo(vfe, r);
         require(executed != 0, Errors.AIRLOCK__NothingRemovable(ccy));

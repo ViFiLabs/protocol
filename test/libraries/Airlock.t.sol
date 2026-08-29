@@ -168,10 +168,14 @@ contract AirlockTest is Test {
         core.pull(CCY, 5e18);
     }
 
+    /// @dev A request of nothing and a ceiling of nothing are different states
+    /// and now report differently. The gauge answers zero for both, so the
+    /// passage used to tell a currency holding 300e18 parked that it had
+    /// nothing to remove.
     function test_depthToHub_revertsOnZero() public {
         _seedWithParked(10e18, 300e18);
 
-        vm.expectRevert(abi.encodeWithSelector(Errors.AIRLOCK__NothingRemovable.selector, CCY));
+        vm.expectRevert(Errors.AIRLOCK__ZeroAmount.selector);
         core.pull(CCY, 0);
     }
 
