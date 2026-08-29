@@ -173,11 +173,21 @@ contract ViFiCore is ViFiCoreStorage, IViFiCore, ERC6909Claims, Extsload, Exttlo
         _requireVFiat(ccy);
 
         DataTypes.VFE storage vfe = _coreStorage().vfes[ccy];
+        (bool accepted, uint256 newRate) = _pokeGate(vfe);
+        if (!accepted) return;
+
+        vfe.oR = newRate;
+        vfe.oRTimestamp = uint64(block.timestamp);
+        emit Poked(ccy, newRate);
+    }
+
+    /// @dev Shared raw gate call. `poke` holds last on false; genesis has no
+    /// last value and will reject the same result.
+    function _pokeGate(DataTypes.VFE storage vfe) internal returns (bool accepted, uint256 newRate) {
         address oracleGate = vfe.config.oracleGate;
         bytes4 selector = IOracleGate.poke.selector;
         bool success;
         uint256 acceptedWord;
-        uint256 newRate;
         assembly ("memory-safe") {
             let ptr := mload(0x40)
             mstore(ptr, selector)
@@ -192,12 +202,7 @@ contract ViFiCore is ViFiCoreStorage, IViFiCore, ERC6909Claims, Extsload, Exttlo
 
         // Read only the consumed words. A gate reason is observability data and
         // intentionally has no Core-side range validation.
-        if (!success) return;
-        if (acceptedWord != 1) return;
-
-        vfe.oR = newRate;
-        vfe.oRTimestamp = uint64(block.timestamp);
-        emit Poked(ccy, newRate);
+        accepted = success && acceptedWord == 1;
     }
 
     function _checkUnlocked() internal view {
