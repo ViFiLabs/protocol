@@ -778,6 +778,13 @@ library Airlock {
     }
 
     /// @notice Moves global float into one currency's hub and escrow row.
+    /// @dev **No net-inflow gate, and the absence is a ruling rather than an
+    ///      omission.** Spec 3.7.4's column reads "aU >= amount; net inflow is
+    ///      Allocator direction judgment, not a core reservation": CM 5.4
+    ///      glosses net inflow as stakers exceeding unstakers, that queue lives
+    ///      in the vault's epoch machinery, and vifiusdc section 4 keeps it
+    ///      outside the five core crossings - so `aU >= amount` is the only
+    ///      half the core can prove.
     function floatToHub(DataTypes.CoreStorage storage s, bytes32 ccy, uint256 amount) internal {
         uint256 float = Dollars.unwrap(s.aU);
         require(float >= amount, Errors.AIRLOCK__InsufficientFloat(amount, float));
