@@ -17,6 +17,15 @@ import {Errors} from "src/utils/Errors.sol";
 /// production role wiring. It is a parameter rather than stored state because
 /// the core holds it as an immutable, outside the namespaced storage.
 library Governance {
+    /// @notice governance 4.2's `onlyCurator()`: the Curator or above.
+    /// @dev Registration changes the protocol's admitted currency set. The
+    /// Allocator can move capital inside that set but cannot extend it. The
+    /// Guardian can veto or pause and also cannot admit a currency.
+    function requireAtLeastCurator(DataTypes.Roles storage roles, address governance) internal view {
+        bool authorized = msg.sender == roles.curator || msg.sender == roles.owner || msg.sender == governance;
+        require(authorized, Errors.VFC__NotRole(msg.sender, roles.curator));
+    }
+
     /// @notice governance 4.2's `onlyAllocator()`: the Allocator or above.
     /// @dev A ladder, not an exact match. The Curator names the Allocator
     /// "within its own remit", and the MetaMorpho `onlyXRole` family that 4.2
