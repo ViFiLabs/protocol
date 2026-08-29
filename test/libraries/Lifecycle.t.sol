@@ -78,6 +78,50 @@ contract LifecycleTest is Test {
         assertEq(uint256(lifecycle.status(params.ccy)), uint256(DataTypes.Status.Active));
     }
 
+    function test_seedPool_opensAtTheConfiguredRatiosAndInitializesLBook() public {
+        DataTypes.RegistrationParams memory params = _params();
+        lifecycle.register(params, 1e12);
+
+        uint256 buffer = 5e18;
+        uint256 provision = PROVISION - buffer;
+        lifecycle.seedOpeningState(params.ccy, buffer, provision, 18e18);
+        lifecycle.seedPool(params.ccy, provision);
+        lifecycle.initializeLBook(params.ccy);
+
+        (uint256 sU, uint256 sR, uint256 sF, uint256 xR, uint256 yF, uint256 zF, uint256 hU, uint256 sL) =
+            lifecycle.genesisState(params.ccy);
+        assertEq(sU, PROVISION);
+        assertEq(sR, 95e18);
+        assertEq(sF, 1_710e18);
+        assertEq(xR, 95e18);
+        assertEq(yF, 950e18);
+        assertEq(zF, 760e18);
+        assertEq(hU, 0);
+        assertEq(sL, lifecycle.navLP(params.ccy));
+        assertEq(PROVISION - sL, 1);
+    }
+
+    function test_seedPool_revertsBeforeWritesIfGenesisIsInfeasible() public {
+        DataTypes.RegistrationParams memory params = _params();
+        params.iR = 19e18;
+        lifecycle.register(params, 1e12);
+        lifecycle.seedOpeningState(params.ccy, 5e18, 95e18, 18e18);
+
+        vm.expectRevert(abi.encodeWithSelector(Errors.LIFECYCLE__InfeasibleGenesis.selector, 1_710e18, 1_805e18));
+        lifecycle.seedPool(params.ccy, 95e18);
+
+        (uint256 sU, uint256 sR, uint256 sF, uint256 xR, uint256 yF, uint256 zF, uint256 hU, uint256 sL) =
+            lifecycle.genesisState(params.ccy);
+        assertEq(sU, 5e18);
+        assertEq(sR, 0);
+        assertEq(sF, 0);
+        assertEq(xR, 0);
+        assertEq(yF, 0);
+        assertEq(zF, 0);
+        assertEq(hU, 95e18);
+        assertEq(sL, 0);
+    }
+
     function _params() internal view returns (DataTypes.RegistrationParams memory params) {
         params.ccy = bytes32((uint256(1) << 160) | 1);
         params.wrapper = bytes32(uint256(uint160(address(wrapper))));

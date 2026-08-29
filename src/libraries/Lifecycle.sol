@@ -2,11 +2,14 @@
 pragma solidity 0.8.30;
 
 import {IERC20Metadata} from "@openzeppelin/contracts/token/ERC20/extensions/IERC20Metadata.sol";
+import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
 import {IViFiCore} from "src/interfaces/IViFiCore.sol";
 import {Airlock} from "src/libraries/Airlock.sol";
+import {Valuations} from "src/libraries/Valuations.sol";
+import {VARQ} from "src/libraries/VARQ.sol";
 import {DataTypes} from "src/utils/DataTypes.sol";
 import {Errors} from "src/utils/Errors.sol";
-import {Dollars, MoneyLibrary} from "src/utils/Money.sol";
+import {Dollars, Fiat, MoneyLibrary} from "src/utils/Money.sol";
 
 /// @notice Lifecycle - genesis and termination (spec 7); recall and the
 /// shortfall waterfall defer to their own specs (spec 7.3, 11).
@@ -85,6 +88,40 @@ library Lifecycle {
         uint256 rwaScale
     ) internal {
         s.vfes[ccy].books[wrapper].cfg = DataTypes.BookConfig({aSS: aSS, fSS: fSS, tau: tau, rwaScale: rwaScale});
+    }
+
+    /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
+    /*                      Pool genesis                          */
+    /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
+
+    /// @dev Transcribes CM 5.8 Definition 10, v1's deployed genesis, and the
+    /// MSML `genesis_state`: all R enters X_R; fiat mints at O_R against that R
+    /// count; Y_F opens at I_R; and the protocol-favouring residual stays Z_F.
+    /// `u` is the hub remainder `D - floor(D*zeta/WAD)`, not a second mulDiv.
+    function _seedPool(DataTypes.CoreStorage storage s, bytes32 ccy, uint256 u) internal {
+        DataTypes.VFE storage vfe = s.vfes[ccy];
+        uint256 hub = Dollars.unwrap(vfe.hU);
+        require(hub >= u, Errors.AIRLOCK__InsufficientHub(ccy, u, hub));
+
+        uint256 xR = VARQ.issuance(vfe, u);
+        uint256 f0 = Math.mulDiv(u, vfe.oR, WAD);
+        uint256 yF = Math.mulDiv(xR, vfe.config.iR, WAD);
+        require(f0 >= yF, Errors.LIFECYCLE__InfeasibleGenesis(f0, yF));
+
+        vfe.hU = Dollars.wrap(hub - u);
+        vfe.sU = vfe.sU + Dollars.wrap(u);
+        vfe.sR += xR;
+        vfe.xR = xR;
+        vfe.sF = vfe.sF + Fiat.wrap(f0);
+        vfe.yF = Fiat.wrap(yF);
+        vfe.zF = vfe.zF + Fiat.wrap(f0 - yF);
+    }
+
+    /// @dev Opens the L book at a one-to-one share price after the pool seed.
+    /// Airlock-flow mint and burn maintenance remains a separate follow-up.
+    function _initializeLBook(DataTypes.CoreStorage storage s, bytes32 ccy) internal {
+        DataTypes.VFE storage vfe = s.vfes[ccy];
+        vfe.sL = Dollars.unwrap(Valuations.navLP(vfe));
     }
 
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/

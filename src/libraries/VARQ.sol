@@ -179,6 +179,8 @@ library VARQ {
     ///      the purse at or within `epsilon` of empty, issuance is unsubsidized
     ///      outright. Every floor under-mints, and the lambda leg multiplies at
     ///      most `min(dU, S_R)`, so the products stay bounded for any `dU`.
+    /// @dev The zero-supply branch is the shared funding rule's genesis case;
+    /// `Lifecycle._seedPool` is its first production caller.
     function issuance(DataTypes.VFE storage vfe, uint256 dU) internal view returns (uint256) {
         if (vfe.sR == 0) return dU; // no rate to measure against: lambda = 1
         // Past tau_stale with no accepted print the currency prices unsubsidized

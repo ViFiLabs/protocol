@@ -2,8 +2,9 @@
 pragma solidity 0.8.30;
 
 import {Lifecycle} from "src/libraries/Lifecycle.sol";
+import {Valuations} from "src/libraries/Valuations.sol";
 import {DataTypes} from "src/utils/DataTypes.sol";
-import {Dollars} from "src/utils/Money.sol";
+import {Dollars, Fiat} from "src/utils/Money.sol";
 
 /// @notice Thin wrapper for direct tests of Lifecycle's internal functions.
 contract LifecycleHarness {
@@ -53,5 +54,43 @@ contract LifecycleHarness {
 
     function status(bytes32 ccy) external view returns (DataTypes.Status) {
         return s.vfes[ccy].status;
+    }
+
+    function seedOpeningState(bytes32 ccy, uint256 sU, uint256 hU, uint256 oR) external {
+        DataTypes.VFE storage vfe = s.vfes[ccy];
+        vfe.sU = Dollars.wrap(sU);
+        vfe.hU = Dollars.wrap(hU);
+        vfe.oR = oR;
+        vfe.oRTimestamp = uint64(block.timestamp);
+    }
+
+    function seedPool(bytes32 ccy, uint256 provision) external {
+        s._seedPool(ccy, provision);
+    }
+
+    function initializeLBook(bytes32 ccy) external {
+        s._initializeLBook(ccy);
+    }
+
+    function navLP(bytes32 ccy) external view returns (uint256) {
+        return Dollars.unwrap(Valuations.navLP(s.vfes[ccy]));
+    }
+
+    function genesisState(bytes32 ccy)
+        external
+        view
+        returns (uint256 sU, uint256 sR, uint256 sF, uint256 xR, uint256 yF, uint256 zF, uint256 hU, uint256 sL)
+    {
+        DataTypes.VFE storage vfe = s.vfes[ccy];
+        return (
+            Dollars.unwrap(vfe.sU),
+            vfe.sR,
+            Fiat.unwrap(vfe.sF),
+            vfe.xR,
+            Fiat.unwrap(vfe.yF),
+            Fiat.unwrap(vfe.zF),
+            Dollars.unwrap(vfe.hU),
+            vfe.sL
+        );
     }
 }
