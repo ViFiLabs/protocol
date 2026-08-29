@@ -580,51 +580,9 @@ library Airlock {
         uint256 pR = Math.mulDiv(Fiat.unwrap(vfe.sF), WAD, sR);
         if (pR == 0) return 0;
 
-        uint256 zR = vfe.zR;
-        if (request <= zR && _canPull(vfe, request, pR, 0)) return request;
+        if (request <= vfe.zR && _canPull(vfe, request, pR, 0)) return request;
 
-        uint256 zF = Fiat.unwrap(vfe.zF);
-        uint256 parked = Math.min(zR, Math.mulDiv(zF, WAD, pR));
-
-        uint256 xR = vfe.xR;
-        uint256 candidate;
-        uint256 removable;
-        if (xR == 0) {
-            // A drained pool. P8 itself reaches this state - a currency with no
-            // circulating fiat keeps no `W_F`-service reserve, so a pull takes
-            // `X_R` flat - and the next P7 then parks its whole mint against it
-            // (CM 5.3). There is no slice to take and no reserve left to
-            // protect, so the parked books ARE the capacity here.
-            candidate = parked;
-        } else {
-            uint256 yF = Fiat.unwrap(vfe.yF);
-            uint256 rho = Math.mulDiv(yF, WAD, xR);
-            removable = xR - VARQ.optimalR(xR, yF, pR, Fiat.unwrap(vfe.wF));
-            uint256 ceiling = zR + removable;
-
-            uint256 budget = zF * WAD;
-            uint256 head = rho * zR;
-            if (budget < head) {
-                // Both regimes refuse the same way. The head of the pull has to
-                // clear whatever the slice is worth, and only the parked fiat
-                // can carry it; where it cannot, the honest answer is the
-                // parked books rather than a capacity that reverts on its first
-                // wei.
-                candidate = parked;
-            } else if (pR <= rho) {
-                // The slice over-funds its own exercise, so every unit past the
-                // parked book pays for itself and only the removal bound binds.
-                candidate = ceiling;
-            } else {
-                // The removal bound applied unconditionally, not as a branch.
-                // No fixture has yet found a state where it binds before the
-                // fiat budget, but CM Def. 8 states the bound without that
-                // caveat, and it is cheaper to hold it than to depend on an
-                // inequality nothing here proves.
-                candidate = Math.max(parked, Math.min((budget - head) / (pR - rho), ceiling));
-            }
-        }
-
+        (uint256 candidate, uint256 removable) = _capacity(vfe, pR);
         candidate = Math.min(candidate, request);
 
         // The passage's own answer, asked ahead of the pull rather than
@@ -641,6 +599,53 @@ library Airlock {
             candidate--;
         }
         return 0;
+    }
+
+    /// @dev The closed form's answer, before the walk above verifies it: the
+    ///      capacity, and the pool's removal allowance for `_canPull` to hold
+    ///      the walk against. A function of its own rather than a branch inside
+    ///      the caller, because between them the two hold more locals than the
+    ///      legacy code generator has stack for - which the instrumented,
+    ///      unoptimized coverage build is the first to hit.
+    function _capacity(DataTypes.VFE storage vfe, uint256 pR)
+        private
+        view
+        returns (uint256 candidate, uint256 removable)
+    {
+        uint256 zR = vfe.zR;
+        uint256 zF = Fiat.unwrap(vfe.zF);
+        uint256 parked = Math.min(zR, Math.mulDiv(zF, WAD, pR));
+
+        uint256 xR = vfe.xR;
+        // A drained pool. P8 itself reaches this state - a currency with no
+        // circulating fiat keeps no `W_F`-service reserve, so a pull takes
+        // `X_R` flat - and the next P7 then parks its whole mint against it
+        // (CM 5.3). There is no slice to take and no reserve left to protect,
+        // so the parked books ARE the capacity here.
+        if (xR == 0) return (parked, 0);
+
+        uint256 yF = Fiat.unwrap(vfe.yF);
+        uint256 rho = Math.mulDiv(yF, WAD, xR);
+        removable = xR - VARQ.optimalR(xR, yF, pR, Fiat.unwrap(vfe.wF));
+
+        uint256 budget = zF * WAD;
+        uint256 head = rho * zR;
+        // Both regimes refuse the same way. The head of the pull has to clear
+        // whatever the slice is worth, and only the parked fiat can carry it;
+        // where it cannot, the honest answer is the parked books rather than a
+        // capacity that reverts on its first wei.
+        if (budget < head) return (parked, removable);
+
+        uint256 ceiling = zR + removable;
+        // The slice over-funds its own exercise, so every unit past the parked
+        // book pays for itself and only the removal bound binds.
+        if (pR <= rho) return (ceiling, removable);
+
+        // The removal bound applied unconditionally, not as a branch. No
+        // fixture has yet found a state where it binds before the fiat budget,
+        // but CM Def. 8 states the bound without that caveat, and it is cheaper
+        // to hold it than to depend on an inequality nothing here proves.
+        return (Math.max(parked, Math.min((budget - head) / (pR - rho), ceiling)), removable);
     }
 
     /// @notice Whether `depthToHub` would accept a pull of `r`, asked ahead.
