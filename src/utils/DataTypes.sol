@@ -120,6 +120,8 @@ library DataTypes {
         uint256 fSS;
         /// @notice Guarantor cooldown tau (default 7d, min 1d).
         uint64 tau;
+        /// @notice Wrapper-native to 18d scale, fixed from `decimals()` at registration.
+        uint256 rwaScale;
     }
 
     /// @notice One stable book per (currency, wrapper); the wrapper key is the
@@ -200,6 +202,45 @@ library DataTypes {
         /// spec 9.8's ceiling of 25% of the VFE's `E_U`. The name is the spec's
         /// and stays (ViFiLabs/protocol_design_docs@dba4e38).
         uint256 deployEpochCap;
+    }
+
+    /// @notice Atomic currency-genesis inputs (spec 7.1 and 7.1.1).
+    /// @dev The opening oracle rate is read from `oracleGate`, the wrapper token
+    /// is the address encoded by `wrapper`, and #46 owns the admission delay's
+    /// pending row. None is accepted as a second caller-supplied value.
+    struct RegistrationParams {
+        /// @notice Supplied versioned currency id; must not be address-shaped.
+        bytes32 ccy;
+        /// @notice Address-shaped key of the one wrapper listed at birth.
+        bytes32 wrapper;
+        /// @notice Genesis Guarantor; the Issuer leg itself lands with #50.
+        address issuer;
+        /// @notice Predeployed ERC20Proxy for this currency.
+        address fiatProxy;
+        /// @notice Registration-fixed gate polled for the opening rate.
+        address oracleGate;
+        /// @notice Initial gate thresholds retained by Core.
+        OracleGateConfig gateConfig;
+        /// @notice Parallel premium I_R. // 1e18-scaled
+        uint256 iR;
+        /// @notice Vault provision reserved as convergence buffer. // 1e18-scaled fraction
+        uint256 zeta;
+        /// @notice Vault provision Delta_gen. // 18d
+        uint256 uVifi;
+        /// @notice Issuer provision, required to be zero until #50 lands. // 18d
+        uint256 uUser;
+        /// @notice vpAMM swap fee. // BPS
+        uint256 gamma;
+        /// @notice Alpha share of the swap fee. // BPS
+        uint256 alphaShare;
+        /// @notice Stable-book amplification.
+        uint256 aSS;
+        /// @notice Stable-book fee. // BPS
+        uint256 fSS;
+        /// @notice Guarantor cooldown.
+        uint64 tau;
+        /// @notice Initial Curator-tunable currency parameters.
+        CurrencyParams params;
     }
 
     /// @notice One move across the airlock's closed capital graph (spec 3.7.4).

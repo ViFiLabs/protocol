@@ -90,7 +90,8 @@ contract CoreStorageHarness is ViFiCore {
         w.cfg.aSS = B + 7;
         w.cfg.fSS = B + 8;
         w.cfg.tau = 0xDD;
-        w.pendingShares = B + 9;
+        w.cfg.rwaScale = B + 9;
+        w.pendingShares = B + 10;
     }
 
     function seedAdapter(address adapter) external {
