@@ -1,8 +1,8 @@
 {
   "ViFiRouter bytecode size": "4800",
-  "ViFiRouter.execute contraction": "229223",
-  "ViFiRouter.execute expansion": "243731",
-  "ViFiRouter.execute modifyLiquidity": "201560",
-  "ViFiRouter.execute swap": "161926",
+  "ViFiRouter.execute contraction": "229181",
+  "ViFiRouter.execute expansion": "243689",
+  "ViFiRouter.execute modifyLiquidity": "201518",
+  "ViFiRouter.execute swap": "161887",
   "ViFiRouter.quoteExactInputSingle expansion": "109638"
 }
