@@ -15,18 +15,20 @@ contract LifecycleTest is Test {
     LifecycleHarness internal lifecycle;
     MockToken internal wrapper;
     MockToken internal proxy;
+    MockToken internal usdc;
     MockOracleGate internal gate;
 
     function setUp() public {
         lifecycle = new LifecycleHarness();
         wrapper = new MockToken("Wrapped Fiat", "wFIAT", 6);
         proxy = new MockToken("Proxy", "PROXY", 18);
+        usdc = new MockToken("USD Coin", "USDC", 6);
         gate = new MockOracleGate();
         lifecycle.seedFloat(PROVISION);
     }
 
     function test_validateRegistration_returnsWrapperScale() public view {
-        assertEq(lifecycle.validateRegistration(_params()), 1e12);
+        assertEq(lifecycle.validateRegistration(_params(), address(usdc)), 1e12);
     }
 
     function test_validateRegistration_revertsForAddressShapedCurrencyId() public {
@@ -34,7 +36,7 @@ contract LifecycleTest is Test {
         params.ccy = bytes32(uint256(uint160(address(0xCAFE))));
 
         vm.expectRevert(abi.encodeWithSelector(Errors.LIFECYCLE__CurrencyIdAddressShaped.selector, params.ccy));
-        lifecycle.validateRegistration(params);
+        lifecycle.validateRegistration(params, address(usdc));
     }
 
     function test_validateRegistration_revertsForNonAddressShapedWrapper() public {
@@ -42,7 +44,26 @@ contract LifecycleTest is Test {
         params.wrapper = bytes32((uint256(1) << 160) | uint256(uint160(address(wrapper))));
 
         vm.expectRevert(abi.encodeWithSelector(Errors.LIFECYCLE__WrapperKeyNotAddressShaped.selector, params.wrapper));
-        lifecycle.validateRegistration(params);
+        lifecycle.validateRegistration(params, address(usdc));
+    }
+
+    /// @dev A wrapper the protocol already has a role for is counted twice: the
+    /// settlement asset reads as custody while the book calls it user property,
+    /// and the currency's own proxy puts both leaves of `W_F` in one book.
+    function test_validateRegistration_revertsForAWrapperTheProtocolAlreadyOwns() public {
+        DataTypes.RegistrationParams memory params = _params();
+        params.wrapper = bytes32(uint256(uint160(address(usdc))));
+        vm.expectRevert(
+            abi.encodeWithSelector(Errors.LIFECYCLE__WrapperNotDistinct.selector, address(usdc), address(usdc))
+        );
+        lifecycle.validateRegistration(params, address(usdc));
+
+        params = _params();
+        params.wrapper = bytes32(uint256(uint160(address(proxy))));
+        vm.expectRevert(
+            abi.encodeWithSelector(Errors.LIFECYCLE__WrapperNotDistinct.selector, address(proxy), address(proxy))
+        );
+        lifecycle.validateRegistration(params, address(usdc));
     }
 
     function test_register_writesConfigurationAndCreatesBothBooks() public {

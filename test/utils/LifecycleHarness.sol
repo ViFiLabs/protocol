@@ -20,12 +20,12 @@ contract LifecycleHarness {
         s.vfes[ccy].config.fiatProxy = fiatProxy;
     }
 
-    function validateRegistration(DataTypes.RegistrationParams calldata params)
+    function validateRegistration(DataTypes.RegistrationParams calldata params, address usdc)
         external
         view
         returns (uint256 rwaScale)
     {
-        return s._validateRegistration(params);
+        return s._validateRegistration(params, usdc);
     }
 
     function register(DataTypes.RegistrationParams calldata params, uint256 rwaScale) external {

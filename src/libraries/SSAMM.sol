@@ -217,8 +217,9 @@ library SSAMM {
     /// @dev The inverse of `join`. A join takes the standing price and derives
     ///      the legs from the shares; genesis has no standing price to take, so
     ///      it takes the legs and derives the shares - the book's invariant, as
-    ///      the reference model opens `s_g`. Reachable only from
-    ///      `registerCurrency` (spec 7.1.1), which is what keeps the public
+    ///      the reference model opens `s_g`. To be reachable only from
+    ///      `registerCurrency` (spec 7.1.1); it has no caller in `src/` until
+    ///      #50 lands the Issuer leg, which is what will keep the public
     ///      branch's `BookNotSeeded` guard load-bearing: no caller who is not
     ///      the Issuer at birth can ever be the one setting a book's price,
     ///      which is the whole of the first-deposit inflation surface. Prices

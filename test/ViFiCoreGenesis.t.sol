@@ -111,10 +111,14 @@ contract ViFiCoreGenesisTest is Test {
     GenesisHarness internal core;
     MockToken internal wrapperToken;
     MockToken internal fiatProxy;
+    MockToken internal usdc;
     MockOracleGate internal gate;
 
     function setUp() public {
-        core = new GenesisHarness(GOVERNANCE, address(0xA0));
+        // A live token rather than a bare address: the wrapper guards compare
+        // against the settlement asset, and a codeless one never reaches them.
+        usdc = new MockToken("USD Coin", "USDC", 6);
+        core = new GenesisHarness(GOVERNANCE, address(usdc));
         wrapperToken = new MockToken("RWA", "RWA", 6);
         fiatProxy = new MockToken("vFiat", "VF", 18);
         gate = new MockOracleGate();
@@ -330,7 +334,9 @@ contract ViFiCoreGenesisTest is Test {
         p.uVifi = 5;
         p.iR = 1e17;
 
-        _expectRegistrationRevert(p, abi.encodeWithSelector(Errors.LIFECYCLE__ZeroPremium.selector));
+        // Named apart from the `iR == 0` guard: the input that failed is the
+        // pair, and raising the provision repairs it as surely as raising `iR`.
+        _expectRegistrationRevert(p, abi.encodeWithSelector(Errors.LIFECYCLE__PremiumFlooredToZero.selector, 5, 1e17));
         _assertRegistrationRolledBack();
     }
 
@@ -458,8 +464,24 @@ contract ViFiCoreGenesisTest is Test {
         p = _params(wrapperToken);
         p.tau = 1 days - 1;
         _expectRegistrationRevert(
-            p, abi.encodeWithSelector(Errors.LIFECYCLE__CooldownBelowRange.selector, uint64(1 days - 1), uint64(1 days))
+            p,
+            abi.encodeWithSelector(
+                Errors.LIFECYCLE__CooldownOutOfRange.selector, uint64(1 days - 1), uint64(1 days), uint64(365 days)
+            )
         );
+
+        p = _params(wrapperToken);
+        p.tau = 365 days + 1;
+        _expectRegistrationRevert(
+            p,
+            abi.encodeWithSelector(
+                Errors.LIFECYCLE__CooldownOutOfRange.selector, uint64(365 days + 1), uint64(1 days), uint64(365 days)
+            )
+        );
+
+        p = _params(wrapperToken);
+        p.gateConfig.tauStale = 0;
+        _expectRegistrationRevert(p, abi.encodeWithSelector(Errors.LIFECYCLE__ZeroStalenessThreshold.selector));
 
         p = _params(wrapperToken);
         p.zeta = WAD;
@@ -479,7 +501,32 @@ contract ViFiCoreGenesisTest is Test {
 
         p = _params(wrapperToken);
         p.params.fundingN = 0;
-        _expectRegistrationRevert(p, abi.encodeWithSelector(Errors.LIFECYCLE__ZeroFundingExponent.selector));
+        _expectRegistrationRevert(
+            p, abi.encodeWithSelector(Errors.LIFECYCLE__UnsupportedFundingExponent.selector, 0, 1)
+        );
+
+        // Rejected for the same reason zero is: `VARQ.issuance` binds n = 1, so
+        // any other value stores a curve the currency does not price on.
+        p = _params(wrapperToken);
+        p.params.fundingN = 2;
+        _expectRegistrationRevert(
+            p, abi.encodeWithSelector(Errors.LIFECYCLE__UnsupportedFundingExponent.selector, 2, 1)
+        );
+
+        p = _params(wrapperToken);
+        p.wrapper = bytes32(uint256(uint160(address(usdc))));
+        _expectRegistrationRevert(
+            p, abi.encodeWithSelector(Errors.LIFECYCLE__WrapperNotDistinct.selector, address(usdc), address(usdc))
+        );
+
+        p = _params(wrapperToken);
+        p.wrapper = bytes32(uint256(uint160(address(fiatProxy))));
+        _expectRegistrationRevert(
+            p,
+            abi.encodeWithSelector(
+                Errors.LIFECYCLE__WrapperNotDistinct.selector, address(fiatProxy), address(fiatProxy)
+            )
+        );
 
         p = _params(wrapperToken);
         p.uUser = 1;

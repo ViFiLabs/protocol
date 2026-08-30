@@ -31,6 +31,16 @@ library Lifecycle {
     uint256 internal constant A_SS_MIN = 1;
     uint256 internal constant A_SS_MAX = 1_000_000;
     uint64 internal constant TAU_MIN = 1 days;
+    /// @dev A cooldown, not a lock. `BookConfig` is immutable after listing, so
+    /// a tau no Guarantor outlives never releases the shares it holds; a year
+    /// is the point past which the field stops describing a cooldown at all.
+    /// The band inside it is #48's, as the two bounds above are.
+    uint64 internal constant TAU_MAX = 365 days;
+    /// @dev The only funding exponent `VARQ.issuance` serves: it binds
+    /// `lambda = FR` and `Delta^eq = S_R`, both exact at `n = 1` alone. Genesis
+    /// pins it so the stored parameter cannot claim a curve the engine does not
+    /// run; #49 relaxes this when the general form lands.
+    uint256 internal constant FUNDING_N = 1;
 
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
     /*                     Book creation                          */
@@ -60,8 +70,7 @@ library Lifecycle {
 
         createPool(vfe, p.ccy, bytes32(0), false, 0, 0, 0, 0);
         createPool(vfe, p.ccy, p.wrapper, true, p.aSS, p.fSS, p.tau, rwaScale);
-        // `Status.Active` is ordinal zero, so the fresh mapping value is the
-        // intended lifecycle state and no SSTORE is needed here.
+        vfe.status = DataTypes.Status.Active;
     }
 
     /// @dev Creates one born book. Stable books store their registration-fixed
@@ -111,8 +120,7 @@ library Lifecycle {
         // condition; the product still floors to nothing for a sub-unit premium
         // against a dust provision, and a book born at `Y_F = 0` has `k = 0`,
         // quotes nothing, and cannot be reseeded because registration is
-        // one-shot.
-        require(yF != 0, Errors.LIFECYCLE__ZeroPremium());
+        require(yF != 0, Errors.LIFECYCLE__PremiumFlooredToZero(xR, vfe.config.iR));
         require(f0 >= yF, Errors.LIFECYCLE__InfeasibleGenesis(f0, yF));
 
         vfe.hU = Dollars.wrap(hub - u);
@@ -136,11 +144,13 @@ library Lifecycle {
 
     /// @dev Validates every free admission input before genesis writes state.
     /// The outer bounds are representability limits; governance bands remain #48's.
-    function _validateRegistration(DataTypes.CoreStorage storage s, DataTypes.RegistrationParams calldata p)
-        internal
-        view
-        returns (uint256 rwaScale)
-    {
+    /// @param usdc The settlement asset, passed from the core's immutable: a
+    /// wrapper is compared against it, and this library cannot read it.
+    function _validateRegistration(
+        DataTypes.CoreStorage storage s,
+        DataTypes.RegistrationParams calldata p,
+        address usdc
+    ) internal view returns (uint256 rwaScale) {
         require(s.vfes[p.ccy].config.fiatProxy == address(0), Errors.LIFECYCLE__AlreadyRegistered(p.ccy));
         require(uint256(p.ccy) >> 160 != 0, Errors.LIFECYCLE__CurrencyIdAddressShaped(p.ccy));
         require(uint256(p.wrapper) >> 160 == 0, Errors.LIFECYCLE__WrapperKeyNotAddressShaped(p.wrapper));
@@ -150,19 +160,22 @@ library Lifecycle {
         require(p.issuer != address(0), Errors.LIFECYCLE__ZeroIssuer());
         require(p.oracleGate.code.length != 0, Errors.LIFECYCLE__InvalidOracleGate(p.oracleGate));
         require(p.iR != 0, Errors.LIFECYCLE__ZeroPremium());
+        require(p.gateConfig.tauStale != 0, Errors.LIFECYCLE__ZeroStalenessThreshold());
         require(p.gamma <= GAMMA_MAX, Errors.LIFECYCLE__GammaAboveRange(p.gamma, GAMMA_MAX));
         require(p.alphaShare <= TOTAL_BPS, Errors.LIFECYCLE__AlphaShareAboveRange(p.alphaShare, TOTAL_BPS));
         require(
             p.aSS >= A_SS_MIN && p.aSS <= A_SS_MAX, Errors.LIFECYCLE__AmplificationOutOfRange(p.aSS, A_SS_MIN, A_SS_MAX)
         );
         require(p.fSS <= F_SS_MAX, Errors.LIFECYCLE__StableFeeAboveRange(p.fSS, F_SS_MAX));
-        require(p.tau >= TAU_MIN, Errors.LIFECYCLE__CooldownBelowRange(p.tau, TAU_MIN));
+        require(p.tau >= TAU_MIN && p.tau <= TAU_MAX, Errors.LIFECYCLE__CooldownOutOfRange(p.tau, TAU_MIN, TAU_MAX));
         require(p.zeta < WAD, Errors.LIFECYCLE__BufferOutOfRange(p.zeta));
         require(
             p.params.rrMax >= WAD && p.params.rrMax <= Airlock.MAX_RR_MAX,
             Errors.LIFECYCLE__ReserveRatioOutOfRange(p.params.rrMax, WAD, Airlock.MAX_RR_MAX)
         );
-        require(p.params.fundingN != 0, Errors.LIFECYCLE__ZeroFundingExponent());
+        require(
+            p.params.fundingN == FUNDING_N, Errors.LIFECYCLE__UnsupportedFundingExponent(p.params.fundingN, FUNDING_N)
+        );
         // Issue #50 enables the issuer leg and must enforce uUser <= uVifi.
         require(p.uUser == 0, Errors.LIFECYCLE__IssuerLegDeferred(p.uUser));
         require(p.uVifi != 0, Errors.LIFECYCLE__ZeroVaultProvision());
@@ -176,6 +189,15 @@ library Lifecycle {
         // failing input the way the proxy and gate guards already do.
         address wrapperToken = address(uint160(uint256(p.wrapper)));
         require(wrapperToken.code.length != 0, Errors.LIFECYCLE__InvalidWrapperToken(wrapperToken));
+
+        // A wrapper the protocol already has a role for is counted twice. USDC:
+        // the `Y^rwa_F` leg is user property (I8), but `mark` reads the core's
+        // whole USDC balance as custody. The currency's own proxy: the book
+        // would trade one side of I9's `W_F` split against the other. The book
+        // config is immutable, so admission is the only place to refuse either.
+        require(wrapperToken != usdc, Errors.LIFECYCLE__WrapperNotDistinct(wrapperToken, usdc));
+        require(wrapperToken != p.fiatProxy, Errors.LIFECYCLE__WrapperNotDistinct(wrapperToken, p.fiatProxy));
+
         rwaScale = MoneyLibrary.scaleFactor(IERC20Metadata(wrapperToken).decimals());
     }
 }

@@ -110,7 +110,7 @@ library DataTypes {
         /// addendum alongside `f_ss_max`.
         uint256 aSS;
         /// @notice Pool fee f_ss; may be zero; accrues to the book. // BPS
-        /// @dev Bounded at registration by genesis (#36), not here: a free
+        /// @dev Bounded at registration by genesis , not here: a free
         /// input belongs guarded where it is supplied. The bound is
         /// load-bearing, not stylistic. At 10000 the fee consumes the whole
         /// payout and every trade returns zero; above it the skim underflows.
@@ -119,6 +119,7 @@ library DataTypes {
         /// reference default of 5 BPS, and is not a ratified value.
         uint256 fSS;
         /// @notice Guarantor cooldown tau (default 7d, min 1d).
+        /// @dev Bounded on BOTH sides at registration by genesis
         uint64 tau;
         /// @notice Wrapper-native to 18d scale, fixed from `decimals()` at registration.
         uint256 rwaScale;
@@ -146,10 +147,15 @@ library DataTypes {
         uint256 pendingShares;
     }
 
-    /// @notice Initial guard values handed to a currency's OracleGate at
-    /// registration (spec 3.7.1); the guard's own state lives in the gate.
+    /// @notice Initial guard values for a currency's OracleGate (spec 3.7.1);
+    /// the guard's own state lives in the gate.
     /// @dev Provisional shape (never printed); finalized with the OracleGate
     /// ticket (#40). Ordered so the two uint64 bounds pack into one slot.
+    /// @dev **The handoff to the gate does not exist yet.** `IOracleGate`
+    /// carries only `poke()`, so registration stores these values and passes
+    /// none of them on; `b`, `m`, and `tauO` are read by nothing until #40
+    /// lands the seeding call. `tauStale` is the exception and is live: Core
+    /// reads it in `VARQ.issuance`, and genesis bounds it for that reason.
     struct OracleGateConfig {
         /// @notice Per-print deviation bound b. // 1e18-scaled
         uint256 b;
@@ -192,6 +198,7 @@ library DataTypes {
         /// @notice Reserve-ratio ceiling RR_max; vent fires iff RR > RR_max. // 1e18-scaled
         uint256 rrMax;
         /// @notice Funding-curve exponent n (lambda = FR^n; default 1).
+        /// @dev Pinned to 1 at registration until #49 lands the general curve.
         uint256 fundingN;
         /// @notice Per-defend-window deploy cap: the headroom the Allocator may
         /// commit, by any route. // 18d

@@ -170,7 +170,7 @@ contract ViFiCore is ViFiCoreStorage, IViFiCore, ERC6909Claims, Extsload, Exttlo
     {
         DataTypes.CoreStorage storage s = _coreStorage();
         s.roles.requireAtLeastCurator(i_governance);
-        uint256 rwaScale = s._validateRegistration(p);
+        uint256 rwaScale = s._validateRegistration(p, i_usdc);
 
         // Poll before the first write: the gate call runs inside the open
         // session, and `_seedPool` assigns `xR` and `yF` rather than
@@ -208,6 +208,13 @@ contract ViFiCore is ViFiCoreStorage, IViFiCore, ERC6909Claims, Extsload, Exttlo
     /// lock already open, so the gate cannot reenter this door. And the write
     /// cannot disturb the close that follows it, because `check` and
     /// `checkGlobal` never read either repricing field.
+    ///
+    /// The gate is not shut out of the core entirely, and does not need to be.
+    /// A direct door holds the lock OPEN across the call, so every
+    /// `onlyWhenUnlocked` verb is reachable for its duration. The close is
+    /// what bounds that: the session cannot end with an unsettled delta, and
+    /// every currency the gate touched is checked beside this one, so the gate
+    /// can do only what any caller could have done in a session of its own.
     function poke(bytes32 ccy) external selfLock {
         _requireVFiat(ccy);
 
