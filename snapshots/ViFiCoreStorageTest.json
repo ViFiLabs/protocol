@@ -5,6 +5,7 @@
   "AYCPosition.lastMarkAt offset": "4",
   "AYCPosition.staleness offset": "4",
   "AYCPosition.trustBand offset": "3",
+  "BookConfig.rwaScale offset": "10",
   "CoreStorage erc7201 root": "46619691136428729905750294727005474055213055410217537991462935329838820659712",
   "CoreStorage.aU offset": "0",
   "CoreStorage.adapters offset": "9",
@@ -45,7 +46,7 @@
   "VFE.zR offset": "8",
   "WrapperBook.cfg offset": "7",
   "WrapperBook.guarantor offset": "2",
-  "WrapperBook.pendingShares offset": "10",
+  "WrapperBook.pendingShares offset": "11",
   "WrapperBook.xSynF offset": "0",
   "WrapperBook.yRwaF offset": "1"
 }
