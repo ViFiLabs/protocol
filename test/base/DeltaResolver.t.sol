@@ -71,27 +71,23 @@ contract DeltaResolverTest is RouterFixtures {
         router.execute(abi.encode(actions, params), block.timestamp);
     }
 
-    function test_isVFiat_addressShapedRegisteredIdUsesMint() public {
+    function test_isVFiat_registeredVersionedIdUsesMint() public {
         uint256 amount = 17;
         // Real expansion output for 17 native USDC against the seeded VFE:
         // the 18d mint at O_R plus the forward swap, floored (CM 5.1).
         uint256 expectedOut = 611_999_947_980_008;
-        bytes32 addressShapedCcy = _key(address(0x1234));
-        // Registration, not key shape, distinguishes vFiat from external tokens.
-        core.seedCurrency(addressShapedCcy, address(0x5678));
-        core.seedVfe(addressShapedCcy, SEED_SR, SEED_YF, SEED_YF, SEED_OR, SEED_CU, 0, 0);
         _fundAndApproveUsdc(router, amount);
 
         uint256[] memory actions = _actions3(Actions.EXPAND, Actions.SETTLE_ALL, Actions.TAKE_ALL);
         bytes[] memory params = new bytes[](3);
-        params[0] = abi.encode(addressShapedCcy, amount);
+        params[0] = abi.encode(CCY_A, amount);
         params[1] = abi.encode(_key(address(usdc)), amount);
-        params[2] = abi.encode(addressShapedCcy, USER, amount);
+        params[2] = abi.encode(CCY_A, USER, amount);
 
         vm.prank(USER);
         router.execute(abi.encode(actions, params), block.timestamp);
 
-        assertEq(core.balanceOf(USER, uint256(addressShapedCcy)), expectedOut, "minted, not settled");
+        assertEq(core.balanceOf(USER, uint256(CCY_A)), expectedOut, "minted, not settled");
     }
 
     function test_pay_feeOnTransferCreditsReceivedAndFailsUnsettledClose() public {

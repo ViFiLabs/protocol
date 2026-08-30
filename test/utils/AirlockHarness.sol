@@ -99,8 +99,8 @@ contract AirlockHarness is ViFiCore {
         _coreStorage().vfes[ccy].status = status;
     }
 
-    /// @dev Stands in for registration's proxy write so the core identity gate
-    /// can be exercised before #36 lands.
+    /// @dev Raw proxy seam for Airlock unit vectors that construct a mid-life
+    /// VFE directly instead of entering through production genesis.
     function seedProxy(bytes32 ccy, address proxy) external {
         _coreStorage().vfes[ccy].config.fiatProxy = proxy;
     }

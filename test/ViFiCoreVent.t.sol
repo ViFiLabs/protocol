@@ -13,6 +13,7 @@ import {SettableAdapter} from "test/utils/AYCMocks.sol";
 import {CoreStateDiff} from "test/utils/CoreStateDiff.sol";
 import {ClearingRouter, LockHarness} from "test/utils/LockHarness.sol";
 import {MockToken} from "test/utils/TokenMocks.sol";
+import {Deployers} from "test/utils/Deployers.sol";
 
 /// @notice The core's `vent` P5 keeper entry (spec 3.7.3).
 /// @dev The Airlock suite proves the row. This suite proves what the entry
@@ -116,9 +117,8 @@ contract ViFiCoreVentTest is Test {
 /// @notice Composite P3/P4/P5 timing and griefing properties.
 /// @dev Expansion uses the real unlock, settle, and mint plan. Mark and vent
 /// use their real direct doors. The harness adds only missing genesis writers.
-contract ViFiCoreVentSequenceTest is Test {
+contract ViFiCoreVentSequenceTest is Deployers {
     bytes32 internal constant CCY = bytes32((uint256(1) << 160) | uint256(0xc0ffee));
-    address internal constant PROXY = address(0xF1A7);
     address internal constant USER = address(0xA11CE);
     address internal constant KEEPER = address(0xCAFE);
 
@@ -153,15 +153,14 @@ contract ViFiCoreVentSequenceTest is Test {
         deployedAdapter = new SettableAdapter(200e6);
 
         usdc.mint(address(deployedRouter), 1_000_000e6);
-        deployedCore.seedCurrency(CCY, PROXY);
+        registerTestCurrency(deployedCore, CCY, address(usdc), OR_EQ, SR);
         deployedCore.seedVfe(CCY, SR, SF, SF, OR_EQ, CU, 0, 0);
         deployedCore.seedParams(CCY, RR_MAX);
-        deployedCore.register(CCY);
 
         DataTypes.AdmissionParams memory p = DataTypes.AdmissionParams({
             exposureCap: 1_000_000e6, haircut: 0, trustBand: WAD, staleness: 1 days, harvestCadence: 1 days, validAt: 0
         });
-        vm.prank(address(1));
+        vm.prank(address(deployedCore));
         deployedCore.listAdapter(address(deployedAdapter), p);
         deployedCore.seedBooked(address(deployedAdapter), 200e18);
         deployedCore.checkVfe(CCY);
@@ -289,9 +288,8 @@ contract ViFiCoreVentSequenceTest is Test {
 /// interface NatSpec accepts it in writing, and these numbers are what it
 /// accepts. The griefing suite above runs at equilibrium, where `lambda == WAD`
 /// and `_issuance` returns before it ever reads `C_U`, so it cannot see this.
-contract ViFiCoreVentPricingTest is Test {
+contract ViFiCoreVentPricingTest is Deployers {
     bytes32 internal constant CCY = bytes32((uint256(1) << 160) | uint256(0xc0ffee));
-    address internal constant PROXY = address(0xF1A7);
     address internal constant USER = address(0xA11CE);
     address internal constant KEEPER = address(0xCAFE);
 
@@ -318,14 +316,9 @@ contract ViFiCoreVentPricingTest is Test {
         core = new VentSequenceHarness(address(usdc));
         router = new ClearingRouter(core);
         usdc.mint(address(router), 1_000_000e6);
-        core.seedCurrency(CCY, PROXY);
+        registerTestCurrency(core, CCY, address(usdc), OR_SUB, SR);
         core.seedVfe(CCY, SR, SF, SF, OR_SUB, CU, 0, 0);
-        // A fresh stamp matters: without it `_issuance` leaves through the
-        // staleness branch before lambda is computed and the coupling is
-        // invisible whatever C_U holds.
-        core.seedOracle(CCY, address(0), OR_SUB, uint64(block.timestamp), 1 days);
         core.seedParams(CCY, RR_MAX);
-        core.register(CCY);
         core.checkVfe(CCY);
     }
 
@@ -362,10 +355,6 @@ contract VentSequenceHarness is LockHarness {
 
     function seedParams(bytes32 ccy, uint256 rrMax) external {
         _coreStorage().vfes[ccy].params.rrMax = rrMax;
-    }
-
-    function register(bytes32 ccy) external {
-        _coreStorage().currencyIds.push(ccy);
     }
 
     function seedBooked(address adapter, uint256 balance) external {

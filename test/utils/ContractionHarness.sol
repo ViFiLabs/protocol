@@ -7,9 +7,9 @@ import {Dollars, Fiat} from "src/utils/Money.sol";
 import {VARQ} from "src/libraries/VARQ.sol";
 
 /// @notice Test-only door to the contraction primitive and the VFE rows it
-/// writes. Seeding stands in for genesis (#36), which is the only production
-/// writer of a VFE's opening state; the ledger call is the library member
-/// itself, so the suite measures CM 5.2 rather than the settlement wrapper.
+/// writes. Seeding constructs direct library vectors; production genesis is
+/// covered through `registerCurrency`. The ledger call is the library member
+/// itself, so this suite measures CM 5.2 rather than the settlement wrapper.
 contract ContractionHarness is ViFiCore {
     using VARQ for DataTypes.CoreStorage;
 

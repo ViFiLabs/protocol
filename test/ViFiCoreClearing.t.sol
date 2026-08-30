@@ -1,40 +1,37 @@
 // SPDX-License-Identifier: MIT
 pragma solidity 0.8.30;
 
-import {Test, stdError} from "@forge-std/Test.sol";
+import {stdError} from "@forge-std/Test.sol";
 import {Currency} from "v4-core/src/types/Currency.sol";
 import {LockHarness, ClearingRouter, ReentrantToken, MaliciousRouter} from "test/utils/LockHarness.sol";
 import {MockToken, FeeOnTransferToken, RevertingToken} from "test/utils/TokenMocks.sol";
 import {Errors} from "src/utils/Errors.sol";
+import {Deployers} from "test/utils/Deployers.sol";
 
 /// @notice Suite for the spec 2.1 clearing verbs: external tokens clear
 /// against real balances (sync/settle/take, native decimals), vFiat clears as
 /// a 6909 claim (burn/mint, 18d) under the spec 6.3 authorization surface.
 /// Every session runs through the real router; the harness door stands in for
 /// the #30+ primitives that will open deltas in production.
-contract ViFiCoreClearingTest is Test {
+contract ViFiCoreClearingTest is Deployers {
     LockHarness internal core;
     ClearingRouter internal router;
     MockToken internal usdc;
 
     address internal constant ALICE = address(0x0A11CE);
-    address internal constant PROXY = address(0x9209);
 
-    /// @dev Never handed to `seedCurrency`, so the registration sentinel is zero.
+    /// @dev Never handed to `registerCurrency`, so the registration sentinel is zero.
     bytes32 internal constant UNREGISTERED_CCY = bytes32((uint256(9) << 160) | uint256(0xdead));
-    /// @dev A registered id that is also address-shaped: the case a key-shape
-    /// classifier gets wrong and a registration lookup gets right.
-    bytes32 internal constant ADDRESS_SHAPED_CCY = bytes32(uint256(uint160(address(0xBEEF))));
 
     /// @dev A versioned vFiat id: high bits set, disjoint from every address key.
     bytes32 internal constant CCY = bytes32((uint256(1) << 160) | uint256(0xc0ffee));
 
     function setUp() public {
         usdc = new MockToken("USD Coin", "USDC", 6);
-        core = new LockHarness(address(usdc));
+        core = deployLockHarness(address(usdc));
         router = new ClearingRouter(core);
         usdc.mint(address(router), 1_000_000e6);
-        core.seedCurrency(CCY, PROXY);
+        registerTestCurrency(core, CCY, address(usdc), 1e18, 1e18);
     }
 
     function _id(bytes32 ccy) internal pure returns (uint256) {
@@ -387,15 +384,6 @@ contract ViFiCoreClearingTest is Test {
     function test_burn_revertsForUnregisteredId() public {
         vm.expectRevert(Errors.VFC__NotVFiat.selector);
         router.burnClaim(UNREGISTERED_CCY, address(router), 1e18);
-    }
-
-    /// @dev The wall from the other side, and why the sentinel is registration
-    /// rather than key shape: this id IS address-shaped, so a shape test would
-    /// hand it to the external verbs.
-    function test_take_revertsForAddressShapedVFiatId() public {
-        core.seedCurrency(ADDRESS_SHAPED_CCY, PROXY);
-        vm.expectRevert(Errors.VFC__NotExternalToken.selector);
-        router.takeOut(MockToken(address(uint160(uint256(ADDRESS_SHAPED_CCY)))), ALICE, 1);
     }
 
     /// @dev Spec 2.1 strips the native paths; settle already reverts, and the

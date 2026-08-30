@@ -1,12 +1,13 @@
 // SPDX-License-Identifier: MIT
 pragma solidity 0.8.30;
 
-import {Test, Vm} from "@forge-std/Test.sol";
+import {Vm} from "@forge-std/Vm.sol";
 import {IViFiCore} from "src/interfaces/IViFiCore.sol";
 import {CoreStateDiff} from "test/utils/CoreStateDiff.sol";
 import {Errors} from "src/utils/Errors.sol";
 import {LockHarness, ClearingRouter} from "test/utils/LockHarness.sol";
 import {MockToken} from "test/utils/TokenMocks.sol";
+import {Deployers} from "test/utils/Deployers.sol";
 
 /// @notice The session-gated primitive door: the settlement behaviour the
 /// spec-3 primitives own around their ledger libraries.
@@ -14,9 +15,8 @@ import {MockToken} from "test/utils/TokenMocks.sol";
 /// the library. This suite is about what the wrapper adds: the decimal
 /// boundary, the delta pair, the touched-set registration, the log, and the
 /// close-assert those choices have to survive.
-contract ViFiCorePrimitivesTest is Test {
+contract ViFiCorePrimitivesTest is Deployers {
     bytes32 internal constant CCY = bytes32((uint256(1) << 160) | uint256(0xc0ffee));
-    address internal constant PROXY = address(0xA11CE);
     address internal constant USER = address(0xCA11);
 
     /// @dev The reference VFE, 18d, seeded at equilibrium so lambda is 1.
@@ -35,11 +35,11 @@ contract ViFiCorePrimitivesTest is Test {
 
     function setUp() public {
         usdc = new MockToken("USD Coin", "USDC", 6);
-        core = new LockHarness(address(usdc));
+        core = deployLockHarness(address(usdc));
         router = new ClearingRouter(core);
         usdc.mint(address(router), 1_000_000e6);
 
-        core.seedCurrency(CCY, PROXY);
+        registerTestCurrency(core, CCY, address(usdc), OR_EQ, SR);
         core.seedVfe(CCY, SR, YF, YF, OR_EQ, CU, 0, 0);
         vm.label(USER, "user");
     }
@@ -161,15 +161,6 @@ contract ViFiCorePrimitivesTest is Test {
         router.expansionPlan(usdc, unknown, 100 * ONE_USDC, USER);
     }
 
-    /// @dev An unpriced currency cannot mint its fiat leg.
-    function test_expansion_revertsWithoutAnOraclePrint() public {
-        bytes32 unpriced = bytes32((uint256(1) << 160) | uint256(0xbeef));
-        core.seedCurrency(unpriced, PROXY);
-
-        vm.expectRevert(Errors.VARQ__NoRate.selector);
-        router.expansionPlan(usdc, unpriced, 100 * ONE_USDC, USER);
-    }
-
     /// @dev Leaving either leg open must die at the close rather than ship a
     /// half-settled session: the wrapper books deltas, it does not move value.
     function test_expansion_unsettledLegRevertsAtTheClose() public {
@@ -185,9 +176,8 @@ contract ViFiCorePrimitivesTest is Test {
 /// the library. This suite is about what the wrapper adds: the decimal
 /// boundary, the delta pair, the touched-set registration, the log, and the
 /// close-assert those choices have to survive.
-contract ViFiCoreContractionPrimitiveTest is Test {
+contract ViFiCoreContractionPrimitiveTest is Deployers {
     bytes32 internal constant CCY = bytes32((uint256(1) << 160) | uint256(0xc0ffee));
-    address internal constant PROXY = address(0xA11CE);
     address internal constant USER = address(0xCA11);
 
     /// @dev CM's reference VFE, 18d: P_R = S_F/S_R = 18, pool at rho = 10.
@@ -206,12 +196,12 @@ contract ViFiCoreContractionPrimitiveTest is Test {
 
     function setUp() public {
         usdc = new MockToken("USD Coin", "USDC", 6);
-        core = new LockHarness(address(usdc));
+        core = deployLockHarness(address(usdc));
         router = new ClearingRouter(core);
         usdc.mint(address(core), 1_000_000e6);
 
-        core.seedCurrency(CCY, PROXY);
-        core.seedVfe(CCY, SR, SF, YF, 0, CU, 0, 0);
+        registerTestCurrency(core, CCY, address(usdc), 18e18, SR);
+        core.seedVfe(CCY, SR, SF, YF, 18e18, CU, 0, 0);
         core.seedClaim(CCY, USER, WF);
         vm.prank(USER);
         core.approve(address(router), uint256(CCY), type(uint256).max);
@@ -294,7 +284,7 @@ contract ViFiCoreContractionPrimitiveTest is Test {
     /// @dev The fee never forms a delta leg: it splits into the buckets, so the
     /// caller is owed the net and the escrow keeps the skim.
     function test_contraction_feeSplitsToTheBucketsWithoutADeltaLeg() public {
-        core.seedVfe(CCY, SR, SF, YF, 0, CU, 30, 6000); // 0.30% fee, 60% alpha
+        core.seedVfe(CCY, SR, SF, YF, 18e18, CU, 30, 6000); // 0.30% fee, 60% alpha
 
         router.contractionPlan(usdc, CCY, 100e18, USER, USER);
 
@@ -333,9 +323,8 @@ contract ViFiCoreContractionPrimitiveTest is Test {
 /// ledger row inside the library. This suite is about what the entrypoint adds:
 /// the book gate, the delta pair, the modality move, the touched-set
 /// registration, the log, and the close-assert those choices must survive.
-contract ViFiCoreSwapPrimitiveTest is Test {
+contract ViFiCoreSwapPrimitiveTest is Deployers {
     bytes32 internal constant CCY = bytes32((uint256(1) << 160) | uint256(0xc0ffee));
-    address internal constant PROXY = address(0xA11CE);
     address internal constant USER = address(0xCA11);
 
     /// @dev A VFE backing the circulating fiat, and a balanced book at Curve's
@@ -356,11 +345,11 @@ contract ViFiCoreSwapPrimitiveTest is Test {
         rwa = new MockToken("RWA Fiat", "RWA", 18);
         wrapper = bytes32(uint256(uint160(address(rwa))));
 
-        core = new LockHarness(address(new MockToken("USD Coin", "USDC", 6)));
+        core = deployLockHarness(address(new MockToken("USD Coin", "USDC", 6)));
         router = new ClearingRouter(core);
         rwa.mint(address(core), BOOK_LEG);
 
-        core.seedCurrency(CCY, PROXY);
+        registerTestCurrency(core, CCY, address(rwa), 10e18, SR);
         core.seedVfe(CCY, SR, YF, CU);
         core.seedHolder(CCY, USER, HOLDINGS);
         core.seedBook(CCY, wrapper, BOOK_LEG, BOOK_LEG, A_SS, 0);
@@ -520,9 +509,8 @@ contract ViFiCoreSwapPrimitiveTest is Test {
 /// suite is about what the entrypoint adds: the branch gate, the delta pair
 /// with no take, the attribution, the debt carry, the touched-set registration,
 /// the log, and the close-assert those choices must survive.
-contract ViFiCoreJoinPrimitiveTest is Test {
+contract ViFiCoreJoinPrimitiveTest is Deployers {
     bytes32 internal constant CCY = bytes32((uint256(1) << 160) | uint256(0xc0ffee));
-    address internal constant PROXY = address(0xA11CE);
     address internal constant USER = address(0xCA11);
     address internal constant ISSUER = address(0x1550E4);
     address internal constant FRIEND = address(0xF41E4D);
@@ -543,11 +531,11 @@ contract ViFiCoreJoinPrimitiveTest is Test {
         rwa = new MockToken("RWA Fiat", "RWA", 18);
         wrapper = bytes32(uint256(uint160(address(rwa))));
 
-        core = new LockHarness(address(new MockToken("USD Coin", "USDC", 6)));
+        core = deployLockHarness(address(new MockToken("USD Coin", "USDC", 6)));
         router = new ClearingRouter(core);
         rwa.mint(address(core), BOOK_LEG);
 
-        core.seedCurrency(CCY, PROXY);
+        registerTestCurrency(core, CCY, address(rwa), 10e18, SR);
         core.seedVfe(CCY, SR, YF, CU);
         core.seedHolder(CCY, USER, HOLDINGS);
         core.seedBookConfig(CCY, wrapper, A_SS, 0);

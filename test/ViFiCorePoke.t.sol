@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: MIT
 pragma solidity 0.8.30;
 
-import {Test} from "@forge-std/Test.sol";
 import {Vm} from "@forge-std/Vm.sol";
 import {IViFiCore} from "src/interfaces/IViFiCore.sol";
 import {IOracleGate} from "src/interfaces/IOracleGate.sol";
@@ -10,11 +9,12 @@ import {MockOracleGate} from "src/mocks/MockOracleGate.sol";
 import {LockHarness} from "test/utils/LockHarness.sol";
 import {CoreStateDiff} from "test/utils/CoreStateDiff.sol";
 import {MalformedOracleGate, ReentrantOracleGate, RevertingOracleGate} from "test/utils/OracleGateMocks.sol";
+import {MockToken} from "test/utils/TokenMocks.sol";
+import {Deployers} from "test/utils/Deployers.sol";
 
 /// @notice P3 state-machine, direct-door, and raw-storage conservation suite.
-contract ViFiCorePokeTest is Test {
+contract ViFiCorePokeTest is Deployers {
     bytes32 internal constant CCY = keccak256("POKE.v1");
-    address internal constant PROXY = address(0xBEEF);
     address internal constant SILENT_GATE = address(0xD00D);
     uint256 internal constant OLD_RATE = 18e18;
     uint64 internal constant STALE_AFTER = 1 days;
@@ -23,10 +23,9 @@ contract ViFiCorePokeTest is Test {
     MockOracleGate internal gate;
 
     function setUp() public {
-        core = new LockHarness(address(0xA0));
-        gate = new MockOracleGate();
-        core.seedCurrency(CCY, PROXY);
-        core.seedOracle(CCY, address(gate), OLD_RATE, uint64(block.timestamp), STALE_AFTER);
+        core = deployLockHarness(address(0xA0));
+        MockToken wrapper = new MockToken("RWA", "RWA", 18);
+        (gate,) = registerTestCurrency(core, CCY, address(wrapper), OLD_RATE, 1e18);
     }
 
     function _state() internal view returns (uint256 rate, uint64 acceptedAt, uint64 staleAfter) {

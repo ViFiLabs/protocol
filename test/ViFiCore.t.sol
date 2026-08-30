@@ -17,7 +17,7 @@ contract ViFiCoreTest is Deployers {
     /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
 
     function test_constructor_bindsGovernance() public view {
-        assertEq(core.governance(), GOVERNANCE);
+        assertEq(deployedCore.governance(), GOVERNANCE);
     }
 
     function test_constructor_emitsDeployed() public {
@@ -43,18 +43,18 @@ contract ViFiCoreTest is Deployers {
     /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
 
     function test_governance_gas() public {
-        core.governance();
+        deployedCore.governance();
         vm.snapshotGasLastCall("ViFiCore", "governance");
     }
 
     function test_extsload_single_gas() public {
-        bytes32 value = core.extsload(CoreSlots.aUSlot());
+        bytes32 value = deployedCore.extsload(CoreSlots.aUSlot());
         vm.snapshotGasLastCall("ViFiCore.extsload single");
         assertEq(value, bytes32(0));
     }
 
     function test_extsload_contiguous_gas() public {
-        bytes32[] memory values = core.extsload(CoreSlots.aUSlot(), 8);
+        bytes32[] memory values = deployedCore.extsload(CoreSlots.aUSlot(), 8);
         vm.snapshotGasLastCall("ViFiCore.extsload contiguous 8");
         assertEq(values.length, 8);
     }
@@ -65,14 +65,14 @@ contract ViFiCoreTest is Deployers {
         slots[1] = CoreSlots.tUSlot();
         slots[2] = CoreSlots.rolesSlot();
 
-        bytes32[] memory values = core.extsload(slots);
+        bytes32[] memory values = deployedCore.extsload(slots);
         vm.snapshotGasLastCall("ViFiCore.extsload sparse 3");
         assertEq(values.length, 3);
     }
 
     /// @dev Doubles as the 24 KB deployability gate under FORGE_SNAPSHOT_CHECK.
     function test_viFiCore_bytecodeSize() public {
-        vm.snapshotValue("ViFiCore bytecode size", address(core).code.length);
-        assertLt(address(core).code.length, 24_576);
+        vm.snapshotValue("ViFiCore bytecode size", address(deployedCore).code.length);
+        assertLt(address(deployedCore).code.length, 24_576);
     }
 }

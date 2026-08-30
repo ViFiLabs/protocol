@@ -6,8 +6,8 @@ import {Fiat} from "src/utils/Money.sol";
 
 /// @notice Test-only door to the vFiat table: exposes the internal settlement
 /// verbs and seeds the registration-shaped state the authorization rule reads
-/// (`config.fiatProxy`). Coherent, reachable state; migrates to real
-/// registerCurrency rungs when #36 lands.
+/// (`config.fiatProxy`). This unit harness isolates ERC-6909 table behavior;
+/// integration fixtures use production registration.
 contract VFiatTableHarness is ViFiCore {
     // USDC is a non-zero placeholder: this harness never books an external leg.
     constructor() ViFiCore(address(1), address(2)) {}

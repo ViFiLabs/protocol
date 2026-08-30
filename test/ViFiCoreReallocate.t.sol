@@ -5,8 +5,10 @@ import {Test} from "@forge-std/Test.sol";
 import {IViFiCore} from "src/interfaces/IViFiCore.sol";
 import {DataTypes} from "src/utils/DataTypes.sol";
 import {Errors} from "src/utils/Errors.sol";
+import {MockOracleGate} from "src/mocks/MockOracleGate.sol";
 import {AirlockHarness} from "test/utils/AirlockHarness.sol";
 import {CoreStateDiff} from "test/utils/CoreStateDiff.sol";
+import {MockToken} from "test/utils/TokenMocks.sol";
 
 contract ViFiCoreReallocateTest is Test {
     bytes32 internal constant CCY = bytes32((uint256(1) << 160) | uint256(0xc0ffee));
@@ -27,10 +29,37 @@ contract ViFiCoreReallocateTest is Test {
     }
 
     function _seedCurrency(bytes32 ccy) internal {
+        MockToken wrapper = new MockToken("RWA", "RWA", 18);
+        MockToken fiatProxy = new MockToken("vFiat", "VF", 18);
+        MockOracleGate openingGate = new MockOracleGate();
+        openingGate.setNextRate(18e18);
+        DataTypes.RegistrationParams memory p = DataTypes.RegistrationParams({
+            ccy: ccy,
+            wrapper: bytes32(uint256(uint160(address(wrapper)))),
+            issuer: address(this),
+            fiatProxy: address(fiatProxy),
+            oracleGate: address(openingGate),
+            gateConfig: DataTypes.OracleGateConfig({b: 0.05e18, m: 0.1e18, tauO: 30 minutes, tauStale: 30 days}),
+            iR: 18e18,
+            zeta: 0,
+            uVifi: 100e18,
+            uUser: 0,
+            gamma: 0,
+            alphaShare: 0,
+            aSS: 1_000,
+            fSS: 0,
+            tau: 7 days,
+            params: DataTypes.CurrencyParams({rrMax: 2e18, fundingN: 1, deployEpochCap: 100e18})
+        });
+        core.seedFloat(100e18);
+        vm.prank(governance);
+        core.registerCurrency(p);
+
+        // Reallocation tests need a later, layered airlock state. Admission is
+        // real; these narrow seeders move that admitted VFE to the test vector.
         core.seedVfe(ccy, 100e18, 1800e18, 100e18, 1000e18, 0, 300e18, 500e18, 100e18);
         core.seedBuckets(ccy, 100e18, 0, 0);
         core.seedOracle(ccy, 18e18, uint64(block.timestamp), 30 days);
-        core.seedProxy(ccy, address(uint160(uint256(ccy))));
         core.seedDeployCap(ccy, 100e18);
     }
 

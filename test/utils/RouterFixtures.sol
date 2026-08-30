@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: MIT
 pragma solidity 0.8.30;
 
-import {Test} from "@forge-std/Test.sol";
 import {IViFiCore} from "src/interfaces/IViFiCore.sol";
 import {ViFiRouter} from "src/ViFiRouter.sol";
 import {Actions} from "src/libraries/Actions.sol";
+import {Deployers} from "test/utils/Deployers.sol";
 import {LockHarness} from "test/utils/LockHarness.sol";
 import {RouterHarness} from "test/utils/RouterHarness.sol";
 import {DecodeRouterHarness} from "test/utils/DecodeRouterHarness.sol";
@@ -12,20 +12,19 @@ import {MockToken} from "test/utils/TokenMocks.sol";
 
 /// @notice Shared fixture for the router suites: one LockHarness core, a USDC
 /// mock, the three router variants, and plan-building helpers.
-/// @dev vFiat legs run against LockHarness because registerCurrency is #36;
-/// the router is typed against IViFiCore, so the harness satisfies it with no
+/// @dev vFiat legs register through the production genesis door on LockHarness,
+/// then tests that need a specific mid-life row adjust it through narrow seeders.
+/// The router is typed against IViFiCore, so the harness satisfies it with no
 /// production concession. Each suite picks the router variant matching what it
 /// observes: `productionRouter` (shipped bytecode), `router` (primitive arms
 /// completed with placeholder effects), `decoder` (records decoded tuples).
-abstract contract RouterFixtures is Test {
+abstract contract RouterFixtures is Deployers {
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
     /*                     Constant Variables                     */
     /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
 
     bytes32 internal constant CCY_A = keccak256("NGN.v1");
     bytes32 internal constant CCY_B = keccak256("KES.v1");
-    address internal constant PROXY_A = address(0xA11CE);
-    address internal constant PROXY_B = address(0xB0B);
     address internal constant USER = address(0xCA11);
 
     /// @dev Both currencies open at equilibrium (P_R = S_F/S_R = O_R = 18, pool
@@ -63,13 +62,13 @@ abstract contract RouterFixtures is Test {
     /// @dev Deploys production, primitive-complete, and decode-recording router variants.
     function setUp() public virtual {
         usdc = new MockToken("USD Coin", "USDC", 6);
-        core = new LockHarness(address(usdc));
+        core = deployLockHarness(address(usdc));
         productionRouter = new ViFiRouter(IViFiCore(address(core)), address(usdc));
         router = new RouterHarness(core, address(usdc));
         decoder = new DecodeRouterHarness(IViFiCore(address(core)), address(usdc));
 
-        core.seedCurrency(CCY_A, PROXY_A);
-        core.seedCurrency(CCY_B, PROXY_B);
+        registerTestCurrency(core, CCY_A, address(usdc), SEED_OR, SEED_SR);
+        registerTestCurrency(core, CCY_B, address(usdc), SEED_OR, SEED_SR);
         core.seedVfe(CCY_A, SEED_SR, SEED_YF, SEED_YF, SEED_OR, SEED_CU, 0, 0);
         core.seedVfe(CCY_B, SEED_SR, SEED_YF, SEED_YF, SEED_OR, SEED_CU, 0, 0);
         vm.label(USER, "user");
@@ -84,9 +83,9 @@ abstract contract RouterFixtures is Test {
     /// settling a different token would leave that leg open at the close - the
     /// binding agreement the deploy path is required to verify.
     function _deployPairFor(address token) internal returns (LockHarness pairCore, RouterHarness pairRouter) {
-        pairCore = new LockHarness(token);
+        pairCore = deployLockHarness(token);
         pairRouter = new RouterHarness(pairCore, token);
-        pairCore.seedCurrency(CCY_A, PROXY_A);
+        registerTestCurrency(pairCore, CCY_A, token, SEED_OR, SEED_SR);
         pairCore.seedVfe(CCY_A, SEED_SR, SEED_YF, SEED_YF, SEED_OR, SEED_CU, 0, 0);
     }
 

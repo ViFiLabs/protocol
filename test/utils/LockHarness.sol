@@ -22,7 +22,7 @@ contract LockHarness is ViFiCore {
 
     /// @dev Binds the suite's USDC mock so the core books expansion's
     /// external leg against the same address the router settles.
-    constructor(address usdc) ViFiCore(address(1), usdc) {}
+    constructor(address usdc) ViFiCore(address(this), usdc) {}
 
     function touch(bytes32 ccy) external {
         _touch(ccy);
@@ -35,13 +35,41 @@ contract LockHarness is ViFiCore {
         _accountDelta(key, delta, target);
     }
 
-    /// @dev Stands in for registerCurrency (#36): the vFiat verbs gate on the
-    /// registration sentinel, so a suite exercising them has to register first.
-    function seedCurrency(bytes32 ccy, address proxy) external {
-        _coreStorage().vfes[ccy].config.fiatProxy = proxy;
+    /// @dev Supplies the pre-existing Vault float that issue #36 consumes, then
+    /// calls the production registration door as this harness's governance.
+    /// The caller supplies a live wrapper and an OracleGate with its opening
+    /// print already configured. Mid-life suites can overwrite the resulting
+    /// VFE row after this real admission step.
+    function registerTestCurrency(bytes32 ccy, address wrapper, address oracleGate, uint256 iR, uint256 uVifi)
+        external
+        returns (address fiatProxy)
+    {
+        fiatProxy = address(new MockToken("vFiat", "VF", 18));
+        DataTypes.RegistrationParams memory p = DataTypes.RegistrationParams({
+            ccy: ccy,
+            wrapper: bytes32(uint256(uint160(wrapper))),
+            issuer: msg.sender,
+            fiatProxy: fiatProxy,
+            oracleGate: oracleGate,
+            gateConfig: DataTypes.OracleGateConfig({b: 0.05e18, m: 0.1e18, tauO: 30 minutes, tauStale: 1 days}),
+            iR: iR,
+            zeta: 0,
+            uVifi: uVifi,
+            uUser: 0,
+            gamma: 0,
+            alphaShare: 0,
+            aSS: 1_000,
+            fSS: 0,
+            tau: 7 days,
+            params: DataTypes.CurrencyParams({rrMax: 2e18, fundingN: 1, deployEpochCap: 25e18})
+        });
+
+        _coreStorage().aU = _coreStorage().aU + Dollars.wrap(uVifi);
+        this.registerCurrency(p);
     }
 
-    /// @dev Seeds the registration fields and live oracle state #36 will set.
+    /// @dev Overrides registration's gate and live oracle state for Poke's
+    /// adversarial post-genesis vectors.
     function seedOracle(bytes32 ccy, address gate, uint256 rate, uint64 acceptedAt, uint64 staleAfter) external {
         DataTypes.VFE storage vfe = _coreStorage().vfes[ccy];
         vfe.config.oracleGate = gate;

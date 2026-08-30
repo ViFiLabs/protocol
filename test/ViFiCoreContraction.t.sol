@@ -186,9 +186,8 @@ contract ViFiCoreContractionTest is Test {
     /// the R the split obtained, and the fee only reduces it further.
     function test_fuzz_contraction_neverOverPays(uint256 exitF, uint256 gammaBps) public {
         exitF = bound(exitF, 29, WF); // the smallest exit the row prices
-        // Well past any rate governance would set, but short of the ceiling
-        // where the fee consumes the payout outright: that case turns on the
-        // registration-time gamma bound, which is #36's to settle.
+        // This direct library vector intentionally exceeds registration's
+        // gamma bound but stays short of a fee that consumes the payout.
         gammaBps = bound(gammaBps, 0, 2_000);
         _seed(gammaBps, 5000);
         uint256 root = core.rootFor(CCY, exitF);
