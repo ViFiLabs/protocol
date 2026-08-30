@@ -178,9 +178,9 @@ contract ViFiCore is ViFiCoreStorage, IViFiCore, ERC6909Claims, Extsload, Exttlo
         (bool accepted, uint256 rate) = _pokeGate(p.oracleGate);
         require(accepted && rate != 0, Errors.LIFECYCLE__NoOpeningRate());
 
-        s.register(p, rwaScale);
-
-        DataTypes.VFE storage vfe = s.vfes[p.ccy];
+        // `register` hands back the row it wrote, so the remaining stages reuse
+        // one mapping lookup instead of rehashing the key at each of them.
+        DataTypes.VFE storage vfe = s.register(p, rwaScale);
         vfe.oR = rate;
         vfe.oRTimestamp = uint64(block.timestamp);
         // The opening print is a rate acceptance like any other: an indexer
@@ -188,11 +188,10 @@ contract ViFiCore is ViFiCoreStorage, IViFiCore, ERC6909Claims, Extsload, Exttlo
         emit Poked(p.ccy, rate);
 
         uint256 buffer = Math.mulDiv(p.uVifi, p.zeta, 1e18);
-        uint256 provision = p.uVifi - buffer;
         s.floatToHub(p.ccy, p.uVifi);
         if (buffer != 0) s.hubToHeadroom(p.ccy, buffer);
-        s._seedPool(p.ccy, provision);
-        s._initializeLBook(p.ccy);
+        Lifecycle._seedPool(vfe, p.ccy, p.uVifi - buffer);
+        Lifecycle._initializeLBook(vfe);
 
         _touch(p.ccy);
         emit CurrencyRegistered(p.ccy, p.fiatProxy);

@@ -65,11 +65,11 @@ contract LifecycleHarness {
     }
 
     function seedPool(bytes32 ccy, uint256 provision) external {
-        s._seedPool(ccy, provision);
+        Lifecycle._seedPool(s.vfes[ccy], ccy, provision);
     }
 
     function initializeLBook(bytes32 ccy) external {
-        s._initializeLBook(ccy);
+        Lifecycle._initializeLBook(s.vfes[ccy]);
     }
 
     function navLP(bytes32 ccy) external view returns (uint256) {

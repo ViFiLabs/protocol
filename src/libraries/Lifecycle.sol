@@ -39,10 +39,13 @@ library Lifecycle {
     /// @dev Writes the complete registration row and creates both empty books.
     /// The volatile branch has no storage row: its zero state is represented by
     /// absence, while the event makes that birth observable to indexers.
+    /// @return vfe The row just written, so the caller reuses this lookup
+    /// rather than repeating the mapping hash for each remaining stage.
     function register(DataTypes.CoreStorage storage s, DataTypes.RegistrationParams calldata p, uint256 rwaScale)
         internal
+        returns (DataTypes.VFE storage vfe)
     {
-        DataTypes.VFE storage vfe = s.vfes[p.ccy];
+        vfe = s.vfes[p.ccy];
         vfe.config = DataTypes.RegistrationConfig({
             issuer: p.issuer,
             iR: p.iR,
@@ -55,8 +58,8 @@ library Lifecycle {
         vfe.params = p.params;
         s.currencyIds.push(p.ccy);
 
-        createPool(s, p.ccy, bytes32(0), false, 0, 0, 0, 0);
-        createPool(s, p.ccy, p.wrapper, true, p.aSS, p.fSS, p.tau, rwaScale);
+        createPool(vfe, p.ccy, bytes32(0), false, 0, 0, 0, 0);
+        createPool(vfe, p.ccy, p.wrapper, true, p.aSS, p.fSS, p.tau, rwaScale);
         // `Status.Active` is ordinal zero, so the fresh mapping value is the
         // intended lifecycle state and no SSTORE is needed here.
     }
@@ -64,7 +67,7 @@ library Lifecycle {
     /// @dev Creates one born book. Stable books store their registration-fixed
     /// config; the sole vpAMM is born as the VFE's existing zero state.
     function createPool(
-        DataTypes.CoreStorage storage s,
+        DataTypes.VFE storage vfe,
         bytes32 ccy,
         bytes32 wrapper,
         bool stable,
@@ -73,21 +76,20 @@ library Lifecycle {
         uint64 tau,
         uint256 rwaScale
     ) internal {
-        if (stable) createBook(s, ccy, wrapper, aSS, fSS, tau, rwaScale);
+        if (stable) createBook(vfe, wrapper, aSS, fSS, tau, rwaScale);
         emit IViFiCore.PoolCreated(ccy, wrapper, stable);
     }
 
     /// @dev Lists the one stable book empty; #50 supplies its opening reserves.
     function createBook(
-        DataTypes.CoreStorage storage s,
-        bytes32 ccy,
+        DataTypes.VFE storage vfe,
         bytes32 wrapper,
         uint256 aSS,
         uint256 fSS,
         uint64 tau,
         uint256 rwaScale
     ) internal {
-        s.vfes[ccy].books[wrapper].cfg = DataTypes.BookConfig({aSS: aSS, fSS: fSS, tau: tau, rwaScale: rwaScale});
+        vfe.books[wrapper].cfg = DataTypes.BookConfig({aSS: aSS, fSS: fSS, tau: tau, rwaScale: rwaScale});
     }
 
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
@@ -98,8 +100,7 @@ library Lifecycle {
     /// MSML `genesis_state`: all R enters X_R; fiat mints at O_R against that R
     /// count; Y_F opens at I_R; and the protocol-favouring residual stays Z_F.
     /// `u` is the hub remainder `D - floor(D*zeta/WAD)`, not a second mulDiv.
-    function _seedPool(DataTypes.CoreStorage storage s, bytes32 ccy, uint256 u) internal {
-        DataTypes.VFE storage vfe = s.vfes[ccy];
+    function _seedPool(DataTypes.VFE storage vfe, bytes32 ccy, uint256 u) internal {
         uint256 hub = Dollars.unwrap(vfe.hU);
         require(hub >= u, Errors.AIRLOCK__InsufficientHub(ccy, u, hub));
 
@@ -125,8 +126,7 @@ library Lifecycle {
 
     /// @dev Opens the L book at a one-to-one share price after the pool seed.
     /// Airlock-flow mint and burn maintenance remains a separate follow-up.
-    function _initializeLBook(DataTypes.CoreStorage storage s, bytes32 ccy) internal {
-        DataTypes.VFE storage vfe = s.vfes[ccy];
+    function _initializeLBook(DataTypes.VFE storage vfe) internal {
         vfe.sL = Dollars.unwrap(Valuations.navLP(vfe));
     }
 
