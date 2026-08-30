@@ -91,7 +91,7 @@ library Lifecycle {
     }
 
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
-    /*                      Pool genesis                          */
+    /*                      VpAmm Pool genesis                    */
     /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
 
     /// @dev Transcribes CM 5.8 Definition 10, v1's deployed genesis, and the
