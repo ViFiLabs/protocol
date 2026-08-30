@@ -172,13 +172,20 @@ contract ViFiCore is ViFiCoreStorage, IViFiCore, ERC6909Claims, Extsload, Exttlo
         s.roles.requireAtLeastCurator(i_governance);
         uint256 rwaScale = s._validateRegistration(p);
 
+        // Poll before the first write: the gate call runs inside the open
+        // session, and `_seedPool` assigns `xR` and `yF` rather than
+        // accumulating, so the row must not be reachable until it is complete.
+        (bool accepted, uint256 rate) = _pokeGate(p.oracleGate);
+        require(accepted && rate != 0, Errors.LIFECYCLE__NoOpeningRate());
+
         s.register(p, rwaScale);
 
         DataTypes.VFE storage vfe = s.vfes[p.ccy];
-        (bool accepted, uint256 rate) = _pokeGate(vfe);
-        require(accepted && rate != 0, Errors.LIFECYCLE__NoOpeningRate());
         vfe.oR = rate;
         vfe.oRTimestamp = uint64(block.timestamp);
+        // The opening print is a rate acceptance like any other: an indexer
+        // following `Poked` would otherwise never see a currency's first rate.
+        emit Poked(p.ccy, rate);
 
         uint256 buffer = Math.mulDiv(p.uVifi, p.zeta, 1e18);
         uint256 provision = p.uVifi - buffer;
@@ -206,7 +213,7 @@ contract ViFiCore is ViFiCoreStorage, IViFiCore, ERC6909Claims, Extsload, Exttlo
         _requireVFiat(ccy);
 
         DataTypes.VFE storage vfe = _coreStorage().vfes[ccy];
-        (bool accepted, uint256 newRate) = _pokeGate(vfe);
+        (bool accepted, uint256 newRate) = _pokeGate(vfe.config.oracleGate);
         if (!accepted) return;
 
         vfe.oR = newRate;
@@ -215,9 +222,9 @@ contract ViFiCore is ViFiCoreStorage, IViFiCore, ERC6909Claims, Extsload, Exttlo
     }
 
     /// @dev Shared raw gate call. `poke` holds last on false; genesis has no
-    /// last value and will reject the same result.
-    function _pokeGate(DataTypes.VFE storage vfe) internal returns (bool accepted, uint256 newRate) {
-        address oracleGate = vfe.config.oracleGate;
+    /// last value and will reject the same result. Takes the address rather
+    /// than the VFE so genesis can poll before its registration row exists.
+    function _pokeGate(address oracleGate) internal returns (bool accepted, uint256 newRate) {
         bytes4 selector = IOracleGate.poke.selector;
         bool success;
         uint256 acceptedWord;

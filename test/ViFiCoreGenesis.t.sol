@@ -3,6 +3,7 @@ pragma solidity 0.8.30;
 
 import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
 import {Test} from "@forge-std/Test.sol";
+import {BalanceDelta} from "v4-core/src/types/BalanceDelta.sol";
 import {IViFiCore} from "src/interfaces/IViFiCore.sol";
 import {IOracleGate} from "src/interfaces/IOracleGate.sol";
 import {MockOracleGate} from "src/mocks/MockOracleGate.sol";
@@ -18,6 +19,36 @@ error DecimalsUnavailable();
 contract RevertingDecimalsToken {
     function decimals() external pure returns (uint8) {
         revert DecimalsUnavailable();
+    }
+}
+
+/// @notice Gate that reaches back into Core for the currency being registered.
+/// @dev The direct door holds the lock open across the gate call, so the gate
+/// reaches every `onlyWhenUnlocked` verb. Registration polls before it writes,
+/// so `_requireVFiat` still finds no proxy. The revert is swallowed and its
+/// selector recorded, because a bubbled revert would fail the outer call and
+/// prove nothing about which guard fired.
+contract CurrencyProbingOracleGate is IOracleGate {
+    IViFiCore internal immutable i_core;
+    bytes32 internal immutable i_ccy;
+    uint256 internal immutable i_rate;
+    bytes4 public observedRevertSelector;
+    bool public probed;
+
+    constructor(IViFiCore core_, bytes32 ccy_, uint256 rate_) {
+        i_core = core_;
+        i_ccy = ccy_;
+        i_rate = rate_;
+    }
+
+    function poke() external returns (bool accepted, uint256 newRate, RejectReason reason) {
+        probed = true;
+        try i_core.expansion(i_ccy, 1e6) returns (BalanceDelta) {
+            observedRevertSelector = bytes4(0);
+        } catch (bytes memory err) {
+            observedRevertSelector = bytes4(err);
+        }
+        return (true, i_rate, RejectReason.NONE);
     }
 }
 
@@ -247,6 +278,71 @@ contract ViFiCoreGenesisTest is Test {
         vm.prank(GOVERNANCE);
         core.registerCurrency(p);
 
+        _assertRegistrationRolledBack();
+    }
+
+    /// @dev The gate call runs inside the open session and can reach every
+    /// `onlyWhenUnlocked` verb. Registration polls before it writes, so the
+    /// probe finds no proxy. Without that ordering an expansion could land on a
+    /// currency whose pool is not yet seeded, and `_seedPool` would then assign
+    /// `xR` and `yF` over live reserves.
+    function test_registerCurrency_gateCannotReachTheCurrencyInFlight() public {
+        CurrencyProbingOracleGate probe = new CurrencyProbingOracleGate(IViFiCore(address(core)), CCY, OPENING_RATE);
+        DataTypes.RegistrationParams memory p = _params(wrapperToken);
+        p.oracleGate = address(probe);
+
+        vm.prank(GOVERNANCE);
+        core.registerCurrency(p);
+
+        assertTrue(probe.probed(), "the gate ran");
+        assertEq(probe.observedRevertSelector(), Errors.VFC__NotVFiat.selector, "currency not addressable mid-genesis");
+        // The registration still lands whole: the probe changed nothing.
+        _assertRow(
+            GenesisRowExpected({
+                sU: PROVISION,
+                sR: PROVISION,
+                sF: 1_800e18,
+                xR: PROVISION,
+                yF: 1_000e18,
+                zF: 800e18,
+                hU: 0,
+                eU: PROVISION
+            })
+        );
+        core.checkVfe(CCY);
+    }
+
+    /// @dev The opening print is a rate acceptance, and an indexer following
+    /// `Poked` would otherwise never see a currency's first rate.
+    function test_registerCurrency_emitsTheOpeningPrint() public {
+        vm.expectEmit(address(core));
+        emit IViFiCore.Poked(CCY, OPENING_RATE);
+
+        vm.prank(GOVERNANCE);
+        core.registerCurrency(_params(wrapperToken));
+    }
+
+    /// @dev CM erratum E-10 in its integer form. `iR != 0` passes here, but the
+    /// product floors to nothing, and a book born at `Y_F = 0` quotes nothing
+    /// and cannot be reseeded.
+    function test_registerCurrency_rejectsPremiumThatFloorsToZero() public {
+        DataTypes.RegistrationParams memory p = _params(wrapperToken);
+        p.uVifi = 5;
+        p.iR = 1e17;
+
+        _expectRegistrationRevert(p, abi.encodeWithSelector(Errors.LIFECYCLE__ZeroPremium.selector));
+        _assertRegistrationRolledBack();
+    }
+
+    /// @dev The address-shape guard admits `bytes32(0)` - which is also the
+    /// volatile branch's sentinel - and every other codeless address. Both reach
+    /// `decimals()`, so the guard names the failing input rather than leaving a
+    /// Curator with a bare decode panic.
+    function test_registerCurrency_rejectsCodelessWrapperToken() public {
+        DataTypes.RegistrationParams memory p = _params(wrapperToken);
+        p.wrapper = bytes32(0);
+
+        _expectRegistrationRevert(p, abi.encodeWithSelector(Errors.LIFECYCLE__InvalidWrapperToken.selector, address(0)));
         _assertRegistrationRolledBack();
     }
 

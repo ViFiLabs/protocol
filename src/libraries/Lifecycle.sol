@@ -106,6 +106,12 @@ library Lifecycle {
         uint256 xR = VARQ.issuance(vfe, u);
         uint256 f0 = Math.mulDiv(u, vfe.oR, WAD);
         uint256 yF = Math.mulDiv(xR, vfe.config.iR, WAD);
+        // CM erratum E-10 in its integer form. `iR != 0` guards the real-valued
+        // condition; the product still floors to nothing for a sub-unit premium
+        // against a dust provision, and a book born at `Y_F = 0` has `k = 0`,
+        // quotes nothing, and cannot be reseeded because registration is
+        // one-shot.
+        require(yF != 0, Errors.LIFECYCLE__ZeroPremium());
         require(f0 >= yF, Errors.LIFECYCLE__InfeasibleGenesis(f0, yF));
 
         vfe.hU = Dollars.wrap(hub - u);
@@ -164,7 +170,12 @@ library Lifecycle {
         uint256 float = Dollars.unwrap(s.aU);
         require(float >= p.uVifi, Errors.AIRLOCK__InsufficientFloat(p.uVifi, float));
 
+        // The shape guard above admits `bytes32(0)`, which is also the volatile
+        // branch's sentinel key, and any other address that holds no code. Both
+        // reach `decimals()` and revert on the empty return, so this names the
+        // failing input the way the proxy and gate guards already do.
         address wrapperToken = address(uint160(uint256(p.wrapper)));
+        require(wrapperToken.code.length != 0, Errors.LIFECYCLE__InvalidWrapperToken(wrapperToken));
         rwaScale = MoneyLibrary.scaleFactor(IERC20Metadata(wrapperToken).decimals());
     }
 }

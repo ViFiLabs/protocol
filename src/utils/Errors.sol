@@ -123,6 +123,7 @@ library Errors {
     error LIFECYCLE__AlreadyRegistered(bytes32 ccy);
     error LIFECYCLE__CurrencyIdAddressShaped(bytes32 ccy);
     error LIFECYCLE__WrapperKeyNotAddressShaped(bytes32 wrapper);
+    error LIFECYCLE__InvalidWrapperToken(address wrapperToken);
     error LIFECYCLE__InvalidFiatProxy(address fiatProxy);
     error LIFECYCLE__ZeroIssuer();
     error LIFECYCLE__InvalidOracleGate(address oracleGate);
