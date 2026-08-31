@@ -68,10 +68,23 @@ hooks-run:
 hooks-uninstall:
 	pre-commit uninstall --hook-type pre-commit --hook-type commit-msg
 
-# Build every contract and print runtime code sizes (the 24 KB deployability
-# gate is enforced by the committed size snapshots, not by this target).
+# Compile everything, then print runtime code sizes for the deployable set.
+#
+# Two invocations, because `--sizes` fails the build on any contract past
+# EIP-170 and it measures every contract it compiled. The test harnesses
+# inherit ViFiCore and bolt helpers on top, so several sit past 24 KB by
+# design; forge does not enforce the limit on test contracts, and none of them
+# is ever deployed. Gating on them fails this target for a reason that has
+# nothing to do with deployability.
+#
+# So the first call compiles the whole tree, which is what keeps `test/` and
+# `script/` type-checked here, and the second re-runs warm over `src/` alone to
+# print and gate the contracts that do ship. The 24 KB gate that guards a
+# release is still the assertion in `test/ViFiCore.t.sol` against the committed
+# size snapshot; this one only stops the target from going red on a harness.
 build:
-	@$(FORGE) build --sizes
+	@$(FORGE) build
+	@$(FORGE) build --sizes src/
 
 # Apply / check formatting. `fmt-check` is what the pre-commit hook and CI run.
 fmt:
