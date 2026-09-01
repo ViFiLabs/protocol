@@ -1,0 +1,29 @@
+// SPDX-License-Identifier: MIT
+pragma solidity 0.8.30;
+
+/// @notice Rented Base mainnet addresses. Each carries the evidence that identified it;
+/// evidence is the contract's own answer to a call, never documentation.
+library Addresses {
+    // symbol()="USDC", decimals()=6
+    address internal constant USDC = 0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913;
+    // symbol()="cNGN", decimals()=6
+    address internal constant CNGN = 0x46C85152bFe9f96829aA94755D9f915F9B10EF5F;
+    // symbol()="USDS"
+    address internal constant USDS = 0x820C137fa70C8691f0e44Dc420a5e53c168921Dc;
+    // symbol()="sUSDS", decimals()=18
+    address internal constant SUSDS = 0x5875eEE11Cf8398102FdAd704C9E96607675467a;
+    // usdc()/usds()/susds() return the three above
+    address internal constant PSM3 = 0x1601843c5E9bC251A3272907010AFa41Fa18347E;
+    // 24,010 bytes; owner() answers
+    address internal constant POOL_MANAGER = 0x498581fF718922c3f8e6A244956aF099B2652b2b;
+    // name()="Uniswap v4 Positions NFT"; poolManager() == POOL_MANAGER
+    address internal constant POSITION_MANAGER = 0x7C5f5A4bBd8fD63184577525326123B519429bDc;
+    // pool_count()=728
+    address internal constant CURVE_NG_FACTORY = 0xd2002373543Ce3527023C75e7518C274A51ce712;
+    // name()="Yearn v3.0.4 Vault Factory"
+    address internal constant YEARN_FACTORY = 0x770D0d1Fb036483Ed4AbB6d53c1C88fb277D812F;
+    // description()="NGN / USD", decimals()=8
+    address internal constant NGN_USD_FEED = 0xdfbb5Cbc88E382de007bfe6CE99C388176ED80aD;
+
+    uint256 internal constant FORK_BLOCK = 50753601;
+}
