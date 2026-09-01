@@ -1,0 +1,64 @@
+// SPDX-License-Identifier: MIT
+pragma solidity 0.8.30;
+
+import {Test} from "@forge-std/Test.sol";
+import {FT} from "src/FT.sol";
+import {RT} from "src/RT.sol";
+
+contract TokensTest is Test {
+    FT internal ft;
+    RT internal rt;
+    address internal core = makeAddr("core");
+    address internal user = makeAddr("user");
+
+    function setUp() public {
+        ft = new FT("ViFi NGN", "vNGN", core);
+        rt = new RT("ViFi Reserve", "vRT", core);
+    }
+
+    function test_coreCanMintAndBurn() public {
+        vm.prank(core);
+        ft.mint(user, 1e18);
+        assertEq(ft.balanceOf(user), 1e18, "minted");
+        vm.prank(core);
+        ft.burn(user, 4e17);
+        assertEq(ft.balanceOf(user), 6e17, "burned");
+    }
+
+    function test_mint_revertsForNonCore() public {
+        vm.expectRevert(FT.NotCore.selector);
+        vm.prank(user);
+        ft.mint(user, 1e18);
+    }
+
+    function test_burn_revertsForNonCore() public {
+        vm.prank(core);
+        ft.mint(user, 1e18);
+        vm.expectRevert(FT.NotCore.selector);
+        vm.prank(user);
+        ft.burn(user, 1e18);
+    }
+
+    function test_rt_coreCanMintAndBurn() public {
+        vm.prank(core);
+        rt.mint(user, 1e18);
+        assertEq(rt.balanceOf(user), 1e18, "minted");
+        vm.prank(core);
+        rt.burn(user, 4e17);
+        assertEq(rt.balanceOf(user), 6e17, "burned");
+    }
+
+    function test_rt_mint_revertsForNonCore() public {
+        vm.expectRevert(RT.NotCore.selector);
+        vm.prank(user);
+        rt.mint(user, 1e18);
+    }
+
+    function test_rt_burn_revertsForNonCore() public {
+        vm.prank(core);
+        rt.mint(user, 1e18);
+        vm.expectRevert(RT.NotCore.selector);
+        vm.prank(user);
+        rt.burn(user, 1e18);
+    }
+}
