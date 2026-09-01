@@ -21,7 +21,7 @@ owned surface estimates at **~350 LoC**.
 | D3 | Fork tests only, against Base mainnet | Every counterparty real, fully reproducible, nothing left standing to operate |
 | D4 | vpAMM = vanilla full-range Uniswap v4 pool (RT/FT), no hook | Confirmed by `vifi-v4-hooks`: a vanilla pool suffices for this leg |
 | D5 | ssAMM = Curve stableswap-ng pool (FT/cNGN) | Chosen over Aerodrome on evidence — see below |
-| D6 | Vault = Yearn v3 vault from the permissionless factory | Yearn owns share math, withdrawal queues, roles, and the debt allocator |
+| D6 | The USDC vault is a Yearn v3 vault from the permissionless factory | Yearn owns share math, withdrawal queues, roles, and the debt allocator |
 | D7 | One yield strategy: sUSDS via Sky PSM3 | sUSDe rejected on evidence — see below |
 | D8 | `O_R` = CBN rate, sourced from the Chainlink NGN/USD feed | Chainlink tracks the CBN NFEM window to 0.005% — see below |
 | D9 | Pool liquidity is seeded by the test harness, not by a ViFi actor | Scopes the POC to the swap legs; consequences under *What this does not prove* |
@@ -163,9 +163,11 @@ and belongs in a library, not a stateful contract. Renting the ledger also makes
 claimants permissionless, which is an economics decision against Def 10
 premium-seeding, not a wiring detail.
 
-Cooldown τ stays absent even under D10: Yearn v3 has `profit_max_unlock_time`
-for profit unlock but no per-depositor lockup, so the G-book proves custody,
-claims, fee accrual and unwind, and not the exit clock.
+Cooldown τ stays absent under D10 for a simpler reason: a bare LP token has no
+lockup, and neither does any rentable vault that could hold one — Yearn v3's
+`profit_max_unlock_time` unlocks profit, not principal. So the G-book proves
+custody, claims, NAV, fee accrual and unwind, and not the exit clock. τ is the
+one Guarantor property that would cost owned lines (~80) if it were in scope.
 
 Also unproven: the rest of the Guarantor lifecycle (D2), async ERC-7540 epoch semantics
 (Yearn v3 is synchronous, so the settlement exit floor cannot be expressed), and
