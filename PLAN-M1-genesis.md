@@ -4,20 +4,20 @@
 
 **Goal:** Stand up a ViFi NGN corridor on a Base mainnet fork whose AMMs, vault and oracle are all rented from deployed protocols, and prove the genesis invariants hold.
 
-**Architecture:** A clean-room `poc/` foundry project owning only `FT`, `RT`, `Core` and two Yearn strategies. Uniswap v4 carries the vpAMM, Curve stableswap-ng the ssAMM, a Yearn v3 vault the LP share ledger, Sky PSM3 the yield venue, and Chainlink the NGN rate. `Core` holds the float `A_U`, custodies both LP positions and books `NAV_LP`, exactly as `Valuations.nav` requires.
+**Architecture:** A clean-room `src/` foundry project owning only `FT`, `RT`, `Core` and two Yearn strategies. Uniswap v4 carries the vpAMM, Curve stableswap-ng the ssAMM, a Yearn v3 vault the LP share ledger, Sky PSM3 the yield venue, and Chainlink the NGN rate. `Core` holds the float `A_U`, custodies both LP positions and books `NAV_LP`, exactly as `Valuations.nav` requires.
 
 **Tech Stack:** Solidity 0.8.30, Foundry (fork tests only), Uniswap v4-core, OpenZeppelin ERC-20.
 
-**Spec:** `poc/DESIGN.md` — decisions D1–D12. Read it before Task 1.
+**Spec:** `DESIGN.md` — decisions D1–D12. Read it before Task 1.
 
 ## Global Constraints
 
 - Solidity pinned `0.8.30` in every first-party file; SPDX MIT on line 1.
-- `poc/` imports nothing from `protocol/src/` and nothing from `vifi-v4-hooks` (D1). Enforced by `poc/tooling/check_clean_room.py`, not by discipline.
+- Clean room is structural (D1): the parent protocol is deleted on this branch, so there is nothing to import and no gate to maintain. Do not re-add `src/` contents from `main`.
 - Fork tests only (D3). No broadcast, no testnet deploy, no mainnet deploy.
 - Fork is pinned to Base block **50753601** for determinism. Every test inherits `ForkFixture`.
 - **Verify external contracts by CALLING them, never by grepping bytecode for a selector.** A selector grep gave a false negative on PSM3's `previewSwapExactIn` during design; a `cast call` settled it.
-- Every rented address is a named constant in `poc/src/Addresses.sol` with a one-line comment naming the evidence that identified it.
+- Every rented address is a named constant in `src/Addresses.sol` with a one-line comment naming the evidence that identified it.
 - `forge fmt` clean; commit messages are Conventional Commits, and `poc` is **not** an allowed scope — use no scope.
 
 ## Verified externals (Base mainnet, probed 2026-09-01)
@@ -80,143 +80,41 @@ Nothing after Task 1 compiles until this completes.
 
 | File | Responsibility |
 |---|---|
-| `poc/foundry.toml` | Own project. `src = "src"`, no remapping reaching `../src` |
-| `poc/tooling/check_clean_room.py` | Fails if any `poc/**/*.sol` imports outside `poc/` or `lib/` |
-| `poc/src/Addresses.sol` | Rented addresses as constants, each with its evidence comment |
-| `poc/src/FT.sol`, `poc/src/RT.sol` | ERC-20s, mint/burn gated to `Core` |
-| `poc/src/Core.sol` | `split`/`recombine`, float `A_U`, LP custody, `nav()`, `putFloat`/`drawFloat`/`maxDraw` |
-| `poc/src/CoreFloatStrategy.sol` | Yearn strategy: deploy→`putFloat`, free→`drawFloat`, report→claim on `nav()` |
-| `poc/src/SUSDSStrategy.sol` | Yearn strategy: USDC↔sUSDS through PSM3 |
-| `poc/src/interfaces/*.sol` | Minimal hand-written interfaces for the rented protocols |
-| `poc/test/ForkFixture.sol` | Pinned fork, funded actors, address identity assertions |
-| `poc/test/Probes.t.sol` | The four open questions, each answered as an assertion |
-| `poc/test/Genesis.t.sol` | Milestone 1 invariants |
+| `src/Addresses.sol` | Rented addresses as constants, each with its evidence comment |
+| `src/FT.sol`, `src/RT.sol` | ERC-20s, mint/burn gated to `Core` |
+| `src/Core.sol` | `split`/`recombine`, float `A_U`, LP custody, `nav()`, `putFloat`/`drawFloat`/`maxDraw` |
+| `src/CoreFloatStrategy.sol` | Yearn strategy: deploy→`putFloat`, free→`drawFloat`, report→claim on `nav()` |
+| `src/SUSDSStrategy.sol` | Yearn strategy: USDC↔sUSDS through PSM3 |
+| `src/interfaces/*.sol` | Minimal hand-written interfaces for the rented protocols |
+| `test/ForkFixture.sol` | Pinned fork, funded actors, address identity assertions |
+| `test/Probes.t.sol` | The four open questions, each answered as an assertion |
+| `test/Genesis.t.sol` | Milestone 1 invariants |
 
 ---
 
-### Task 1: The clean-room project
+### Task 1: COMPLETE — the branch is prepared
 
-**Files:**
-- Create: `poc/foundry.toml`, `poc/tooling/check_clean_room.py`, `poc/src/Addresses.sol`
-- Test: `poc/test/CleanRoom.t.sol`
+Delivered before task execution resumed, by scrapping rather than gating.
 
-**Interfaces:**
-- Consumes: nothing
-- Produces: `Addresses` library with every constant in the table above.
+`src/`, `test/`, `script/`, `snapshots/` and `broadcast/` were deleted on this branch (130
+files); they remain on `main` and in history. `src/Addresses.sol` holds the rented address
+table with its evidence comments. The repository's existing `foundry.toml` serves the POC
+unchanged.
 
-- [ ] **Step 1: Write the failing check**
+An earlier draft of this task built `tooling/check_clean_room.py`, a gate proving the absence
+of forbidden imports, and spent two fix rounds hardening it against remapping bypasses and
+exotic import forms. Deleting the parent protocol makes all of that unnecessary: an import of
+code that is not in the tree cannot compile. The gate is gone.
 
-`poc/tooling/check_clean_room.py`:
-
-```python
-#!/usr/bin/env python3
-"""Fails if any poc/ Solidity file imports from outside poc/ or lib/ (D1)."""
-import pathlib, re, sys
-
-ROOT = pathlib.Path(__file__).resolve().parent.parent
-BANNED = re.compile(r'import\s[^;]*["\'](?!(?:\./|\.\./(?!\.\./)|@|forge-std/|src/|test/|interfaces/))', re.S)
-EXPLICIT = re.compile(r'["\'][^"\']*(?:protocol/src|\.\./\.\./src|vifi-v4-hooks|univifi)[^"\']*["\']')
-
-bad = []
-for f in ROOT.rglob("*.sol"):
-    if "lib" in f.parts:
-        continue
-    text = f.read_text()
-    for m in EXPLICIT.finditer(text):
-        bad.append(f"{f.relative_to(ROOT)}: imports {m.group(0)}")
-if bad:
-    print("clean-room violation (D1):")
-    for b in bad:
-        print("  " + b)
-    sys.exit(1)
-print(f"clean room: {len(list(ROOT.rglob('*.sol')))} files, no imports from src/ or vifi-v4-hooks")
-```
-
-- [ ] **Step 2: Run it against a deliberately violating file to verify it fails**
-
-```bash
-cd poc && mkdir -p src && printf 'import {X} from "../../src/ViFiCore.sol";\n' > src/_bad.sol
-python3 tooling/check_clean_room.py; echo "exit=$?"   # expect: violation listed, exit=1
-rm src/_bad.sol
-```
-
-- [ ] **Step 3: Write `poc/foundry.toml`**
-
-```toml
-[profile.default]
-src = "src"
-out = "out"
-libs = ["../lib"]
-test = "test"
-solc = "0.8.30"
-optimizer = true
-optimizer_runs = 200
-via_ir = true
-fs_permissions = [{ access = "read", path = "./" }]
-
-[profile.default.fuzz]
-runs = 256
-seed = "0x4242"
-
-[rpc_endpoints]
-base = "${RPC_BASE}"
-```
-
-- [ ] **Step 4: Write `poc/src/Addresses.sol`**
-
-```solidity
-// SPDX-License-Identifier: MIT
-pragma solidity 0.8.30;
-
-/// @notice Rented Base mainnet addresses. Each carries the evidence that identified it;
-/// evidence is the contract's own answer to a call, never documentation.
-library Addresses {
-    // symbol()="USDC", decimals()=6
-    address internal constant USDC = 0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913;
-    // symbol()="cNGN", decimals()=6
-    address internal constant CNGN = 0x46C85152bFe9f96829aA94755D9f915F9B10EF5F;
-    // symbol()="USDS"
-    address internal constant USDS = 0x820C137fa70C8691f0e44Dc420a5e53c168921Dc;
-    // symbol()="sUSDS", decimals()=18
-    address internal constant SUSDS = 0x5875eEE11Cf8398102FdAd704C9E96607675467a;
-    // usdc()/usds()/susds() return the three above
-    address internal constant PSM3 = 0x1601843c5E9bC251A3272907010AFa41Fa18347E;
-    // 24,010 bytes; owner() answers
-    address internal constant POOL_MANAGER = 0x498581fF718922c3f8e6A244956aF099B2652b2b;
-    // name()="Uniswap v4 Positions NFT"; poolManager() == POOL_MANAGER
-    address internal constant POSITION_MANAGER = 0x7C5f5A4bBd8fD63184577525326123B519429bDc;
-    // pool_count()=728
-    address internal constant CURVE_NG_FACTORY = 0xd2002373543Ce3527023C75e7518C274A51ce712;
-    // name()="Yearn v3.0.4 Vault Factory"
-    address internal constant YEARN_FACTORY = 0x770D0d1Fb036483Ed4AbB6d53c1C88fb277D812F;
-    // description()="NGN / USD", decimals()=8
-    address internal constant NGN_USD_FEED = 0xdfbb5Cbc88E382de007bfe6CE99C388176ED80aD;
-
-    uint256 internal constant FORK_BLOCK = 50753601;
-}
-```
-
-- [ ] **Step 5: Run the check on the real tree and the build**
-
-```bash
-cd poc && python3 tooling/check_clean_room.py && forge build
-```
-Expected: check prints the clean-room line, build succeeds.
-
-- [ ] **Step 6: Commit**
-
-```bash
-git add poc/foundry.toml poc/tooling/check_clean_room.py poc/src/Addresses.sol
-git commit -m "build: clean-room poc project with the rented address table"
-```
-
----
+Verification: `forge build` succeeds against `src/Addresses.sol` alone, and
+`python3 tooling/check_event_surface.py` reports 0 declarations and exits 0, so the repo's
+existing pre-commit hooks still pass on the emptied tree.
 
 ### Task 2: The fork fixture that proves every address
 
 **Files:**
-- Create: `poc/test/ForkFixture.sol`
-- Test: `poc/test/Addresses.t.sol`
+- Create: `test/ForkFixture.sol`
+- Test: `test/Addresses.t.sol`
 
 **Interfaces:**
 - Consumes: `Addresses` (Task 1)
@@ -224,7 +122,7 @@ git commit -m "build: clean-room poc project with the rented address table"
 
 - [ ] **Step 1: Write the failing identity test**
 
-`poc/test/Addresses.t.sol`:
+`test/Addresses.t.sol`:
 
 ```solidity
 // SPDX-License-Identifier: MIT
@@ -274,11 +172,11 @@ contract AddressesTest is ForkFixture {
 - [ ] **Step 2: Run it to verify it fails**
 
 ```bash
-cd poc && forge test --match-contract AddressesTest -vv
+forge test --match-contract AddressesTest -vv
 ```
 Expected: FAIL — `ForkFixture.sol` does not exist.
 
-- [ ] **Step 3: Write `poc/test/ForkFixture.sol`**
+- [ ] **Step 3: Write `test/ForkFixture.sol`**
 
 ```solidity
 // SPDX-License-Identifier: MIT
@@ -313,14 +211,14 @@ abstract contract ForkFixture is Test {
 - [ ] **Step 4: Run to verify it passes**
 
 ```bash
-cd poc && forge test --match-contract AddressesTest -vv
+forge test --match-contract AddressesTest -vv
 ```
 Expected: 4 tests PASS. If `deal` reverts for cNGN, note it — Task 3 resolves funding.
 
 - [ ] **Step 5: Commit**
 
 ```bash
-git add poc/test/ForkFixture.sol poc/test/Addresses.t.sol
+git add test/ForkFixture.sol test/Addresses.t.sol
 git commit -m "test: pin the fork and assert every rented address on-chain"
 ```
 
@@ -329,7 +227,7 @@ git commit -m "test: pin the fork and assert every rented address on-chain"
 ### Task 3: Probes — answer the four open questions
 
 **Files:**
-- Create: `poc/test/Probes.t.sol`, `poc/src/interfaces/ICurveNGFactory.sol`, `poc/src/interfaces/IYearnFactory.sol`
+- Create: `test/Probes.t.sol`, `src/interfaces/ICurveNGFactory.sol`, `src/interfaces/IYearnFactory.sol`
 
 **Interfaces:**
 - Consumes: `ForkFixture`, `Addresses`
@@ -342,7 +240,7 @@ Each probe asserts the answer it finds, so a later change in external behaviour 
 
 - [ ] **Step 1: Write the interfaces**
 
-`poc/src/interfaces/ICurveNGFactory.sol`:
+`src/interfaces/ICurveNGFactory.sol`:
 
 ```solidity
 // SPDX-License-Identifier: MIT
@@ -369,7 +267,7 @@ interface ICurveNGFactory {
 }
 ```
 
-`poc/src/interfaces/IYearnFactory.sol`:
+`src/interfaces/IYearnFactory.sol`:
 
 ```solidity
 // SPDX-License-Identifier: MIT
@@ -391,7 +289,7 @@ interface IYearnFactory {
 
 - [ ] **Step 2: Write the probe tests**
 
-`poc/test/Probes.t.sol`:
+`test/Probes.t.sol`:
 
 ```solidity
 // SPDX-License-Identifier: MIT
@@ -439,18 +337,18 @@ contract ProbesTest is ForkFixture {
 - [ ] **Step 3: Run the probes**
 
 ```bash
-cd poc && forge test --match-contract ProbesTest -vvv
+forge test --match-contract ProbesTest -vvv
 ```
 Expected: both PASS. Read the emitted logs — the Curve one tells you whether `fee = 0` was accepted.
 
 - [ ] **Step 4: Record the answers in the spec**
 
-Edit `poc/DESIGN.md`, "Open questions the first tests answer": replace each answered question with the answer and the test that established it. This keeps the spec and the code from drifting.
+Edit `DESIGN.md`, "Open questions the first tests answer": replace each answered question with the answer and the test that established it. This keeps the spec and the code from drifting.
 
 - [ ] **Step 5: Commit**
 
 ```bash
-git add poc/test/Probes.t.sol poc/src/interfaces/ poc/DESIGN.md
+git add test/Probes.t.sol src/interfaces/ DESIGN.md
 git commit -m "test: answer the external-protocol open questions on a fork"
 ```
 
@@ -459,8 +357,8 @@ git commit -m "test: answer the external-protocol open questions on a fork"
 ### Task 4: FT and RT
 
 **Files:**
-- Create: `poc/src/FT.sol`, `poc/src/RT.sol`
-- Test: `poc/test/Tokens.t.sol`
+- Create: `src/FT.sol`, `src/RT.sol`
+- Test: `test/Tokens.t.sol`
 
 **Interfaces:**
 - Produces: `FT(string,string,address core)` and `RT(string,string,address core)`, each with
@@ -513,13 +411,13 @@ contract TokensTest is Test {
 - [ ] **Step 2: Run to verify it fails**
 
 ```bash
-cd poc && forge test --match-contract TokensTest -vv
+forge test --match-contract TokensTest -vv
 ```
 Expected: FAIL — `src/FT.sol` not found.
 
 - [ ] **Step 3: Implement**
 
-`poc/src/FT.sol`:
+`src/FT.sol`:
 
 ```solidity
 // SPDX-License-Identifier: MIT
@@ -554,19 +452,19 @@ contract FT is ERC20 {
 }
 ```
 
-`poc/src/RT.sol` is the same contract with its NatSpec naming the reserve leg. Write it out in full rather than aliasing — the two diverge in milestone 2 when RT gains the termination behaviour.
+`src/RT.sol` is the same contract with its NatSpec naming the reserve leg. Write it out in full rather than aliasing — the two diverge in milestone 2 when RT gains the termination behaviour.
 
 - [ ] **Step 4: Run to verify it passes**
 
 ```bash
-cd poc && forge test --match-contract TokensTest -vv
+forge test --match-contract TokensTest -vv
 ```
 Expected: 3 PASS.
 
 - [ ] **Step 5: Commit**
 
 ```bash
-git add poc/src/FT.sol poc/src/RT.sol poc/test/Tokens.t.sol
+git add src/FT.sol src/RT.sol test/Tokens.t.sol
 git commit -m "feat: FT and RT, core-gated mint and burn"
 ```
 
@@ -575,8 +473,8 @@ git commit -m "feat: FT and RT, core-gated mint and burn"
 ### Task 5: Core — the rate read and split
 
 **Files:**
-- Create: `poc/src/Core.sol`, `poc/src/interfaces/IRateSource.sol`
-- Test: `poc/test/Split.t.sol`
+- Create: `src/Core.sol`, `src/interfaces/IRateSource.sol`
+- Test: `test/Split.t.sol`
 
 **Interfaces:**
 - Consumes: `FT`, `RT` (Task 4), `Addresses` (Task 1)
@@ -637,13 +535,13 @@ contract SplitTest is ForkFixture {
 - [ ] **Step 2: Run to verify it fails**
 
 ```bash
-cd poc && forge test --match-contract SplitTest -vv
+forge test --match-contract SplitTest -vv
 ```
 Expected: FAIL — `Core.sol` / `ChainlinkRateSource.sol` not found.
 
 - [ ] **Step 3: Implement the rate source**
 
-`poc/src/ChainlinkRateSource.sol`:
+`src/ChainlinkRateSource.sol`:
 
 ```solidity
 // SPDX-License-Identifier: MIT
@@ -685,7 +583,7 @@ contract ChainlinkRateSource is IRateSource {
 }
 ```
 
-`poc/src/interfaces/IRateSource.sol` declares the single `rate()` function with NatSpec stating units: NGN per USD, WAD.
+`src/interfaces/IRateSource.sol` declares the single `rate()` function with NatSpec stating units: NGN per USD, WAD.
 
 - [ ] **Step 4: Implement `Core.split`**
 
@@ -747,14 +645,14 @@ contract Core {
 - [ ] **Step 5: Run to verify it passes**
 
 ```bash
-cd poc && forge test --match-contract SplitTest -vv
+forge test --match-contract SplitTest -vv
 ```
 Expected: 2 PASS.
 
 - [ ] **Step 6: Commit**
 
 ```bash
-git add poc/src/Core.sol poc/src/ChainlinkRateSource.sol poc/src/interfaces/IRateSource.sol poc/test/Split.t.sol
+git add src/Core.sol src/ChainlinkRateSource.sol src/interfaces/IRateSource.sol test/Split.t.sol
 git commit -m "feat: core split against the Chainlink NGN rate"
 ```
 
@@ -763,8 +661,8 @@ git commit -m "feat: core split against the Chainlink NGN rate"
 ### Task 6: Core — the float pair
 
 **Files:**
-- Modify: `poc/src/Core.sol`
-- Test: `poc/test/Float.t.sol`
+- Modify: `src/Core.sol`
+- Test: `test/Float.t.sol`
 
 **Interfaces:**
 - Produces, on `Core`:
@@ -814,7 +712,7 @@ function test_drawFloat_revertsAboveMaxDraw() public {
 - [ ] **Step 2: Run to verify it fails**
 
 ```bash
-cd poc && forge test --match-contract FloatTest -vv
+forge test --match-contract FloatTest -vv
 ```
 Expected: FAIL — `putFloat` undefined.
 
@@ -846,14 +744,14 @@ Expected: FAIL — `putFloat` undefined.
 - [ ] **Step 4: Run to verify it passes**
 
 ```bash
-cd poc && forge test --match-contract FloatTest -vv
+forge test --match-contract FloatTest -vv
 ```
 Expected: 3 PASS.
 
 - [ ] **Step 5: Commit**
 
 ```bash
-git add poc/src/Core.sol poc/test/Float.t.sol
+git add src/Core.sol test/Float.t.sol
 git commit -m "feat: the putFloat and drawFloat pair with a draw ceiling"
 ```
 
@@ -862,9 +760,9 @@ git commit -m "feat: the putFloat and drawFloat pair with a draw ceiling"
 ### Task 7: Genesis — the Curve leg
 
 **Files:**
-- Modify: `poc/src/Core.sol`
-- Create: `poc/src/interfaces/ICurvePool.sol`
-- Test: `poc/test/Genesis.t.sol`
+- Modify: `src/Core.sol`
+- Create: `src/interfaces/ICurvePool.sol`
+- Test: `test/Genesis.t.sol`
 
 **Interfaces:**
 - Produces, on `Core`: `openSsammPool(uint256 A, uint256 fee) returns (address pool)` which
@@ -906,7 +804,7 @@ function test_genesis_issuerSeedsTheBookOneToOne() public {
 - [ ] **Step 2: Run to verify it fails**
 
 ```bash
-cd poc && forge test --match-test test_genesis_issuerSeeds -vvv
+forge test --match-test test_genesis_issuerSeeds -vvv
 ```
 Expected: FAIL — `openSsammPool` undefined.
 
@@ -938,14 +836,14 @@ accepted it, `1000000` (1 bps) if not.
 - [ ] **Step 4: Run to verify it passes**
 
 ```bash
-cd poc && forge test --match-test test_genesis_issuerSeeds -vvv
+forge test --match-test test_genesis_issuerSeeds -vvv
 ```
 Expected: PASS, `S_G > 0`, virtual price within 0.1% of parity.
 
 - [ ] **Step 5: Commit**
 
 ```bash
-git add poc/src/Core.sol poc/src/interfaces/ICurvePool.sol poc/test/Genesis.t.sol
+git add src/Core.sol src/interfaces/ICurvePool.sol test/Genesis.t.sol
 git commit -m "feat: open the ssAMM pool and seed it from the Issuer at genesis"
 ```
 
@@ -954,8 +852,8 @@ git commit -m "feat: open the ssAMM pool and seed it from the Issuer at genesis"
 ### Task 8: Genesis — the Uniswap v4 leg
 
 **Files:**
-- Modify: `poc/src/Core.sol`
-- Test: `poc/test/Genesis.t.sol`
+- Modify: `src/Core.sol`
+- Test: `test/Genesis.t.sol`
 
 **Interfaces:**
 - Produces, on `Core`:
@@ -992,7 +890,7 @@ function test_genesis_vpammOpensAtPrEqualsOr() public {
 - [ ] **Step 2: Run to verify it fails**
 
 ```bash
-cd poc && forge test --match-test test_genesis_vpamm -vvv
+forge test --match-test test_genesis_vpamm -vvv
 ```
 Expected: FAIL — `openVpammPool` undefined.
 
@@ -1014,7 +912,7 @@ import {LiquidityAmounts} from "@uniswap/v4-core/test/utils/LiquidityAmounts.sol
 
 Two things that will bite otherwise: `ModifyLiquidityParams` is declared in
 `IPoolManager.sol` (not `PoolOperation.sol`) in this version, and `LiquidityAmounts` lives
-under **`test/utils/`**, so `poc/foundry.toml` must not exclude that path from the v4-core
+under **`test/utils/`**, so `foundry.toml` must not exclude that path from the v4-core
 remapping. `Core` must also declare `is IUnlockCallback`.
 
 - [ ] **Step 4: Implement**
@@ -1135,14 +1033,14 @@ the assertion a tautology. Value the position's legs at the live pool price inst
 - [ ] **Step 6: Run to verify it passes**
 
 ```bash
-cd poc && forge test --match-test test_genesis_vpamm -vvv
+forge test --match-test test_genesis_vpamm -vvv
 ```
 Expected: PASS with `P_R` within 0.1% of `O_R`.
 
 - [ ] **Step 7: Commit**
 
 ```bash
-git add poc/src/Core.sol poc/test/Genesis.t.sol
+git add src/Core.sol test/Genesis.t.sol
 git commit -m "feat: open and seed the vpAMM pool, book NAV_LP at the live price"
 ```
 
@@ -1151,8 +1049,8 @@ git commit -m "feat: open and seed the vpAMM pool, book NAV_LP at the live price
 ### Task 9: The float strategy and the adversarial draw
 
 **Files:**
-- Create: `poc/src/CoreFloatStrategy.sol`
-- Test: `poc/test/FloatStrategy.t.sol`
+- Create: `src/CoreFloatStrategy.sol`
+- Test: `test/FloatStrategy.t.sol`
 
 **Interfaces:**
 - Consumes: `Core.putFloat`, `Core.drawFloat`, `Core.maxDraw`, `Core.nav`
@@ -1190,7 +1088,7 @@ function test_allocatorCannotDrawCommittedFloat() public {
 - [ ] **Step 2: Run to verify it fails**
 
 ```bash
-cd poc && forge test --match-test test_allocatorCannotDraw -vvv
+forge test --match-test test_allocatorCannotDraw -vvv
 ```
 Expected: FAIL — `CoreFloatStrategy` not found.
 
@@ -1267,14 +1165,14 @@ what the caller sees, rather than a confusing balance failure inside the 4626 ba
 - [ ] **Step 5: Run to verify it passes**
 
 ```bash
-cd poc && forge test --match-contract FloatStrategyTest -vvv
+forge test --match-contract FloatStrategyTest -vvv
 ```
 Expected: PASS — the over-limit withdrawal reverts with `DrawExceedsMax`.
 
 - [ ] **Step 6: Commit**
 
 ```bash
-git add poc/src/CoreFloatStrategy.sol poc/test/FloatStrategy.t.sol
+git add src/CoreFloatStrategy.sol test/FloatStrategy.t.sol
 git commit -m "feat: float strategy with a draw ceiling the vault cannot cross"
 ```
 
@@ -1283,8 +1181,8 @@ git commit -m "feat: float strategy with a draw ceiling the vault cannot cross"
 ### Task 10: Genesis end to end
 
 **Files:**
-- Test: `poc/test/Genesis.t.sol`
-- Modify: `Makefile` (root), `poc/DESIGN.md`
+- Test: `test/Genesis.t.sol`
+- Modify: `Makefile` (root), `DESIGN.md`
 
 - [ ] **Step 1: Write the full genesis test**
 
@@ -1333,17 +1231,17 @@ established.
 - [ ] **Step 2: Run it**
 
 ```bash
-cd poc && forge test --match-test test_genesis_endToEnd -vvv
+forge test --match-test test_genesis_endToEnd -vvv
 ```
 
 - [ ] **Step 3: Add the make target**
 
 ```make
 poc-test:
-	@cd poc && forge test --fork-url $(RPC_BASE)
+	@forge test --fork-url $(RPC_BASE)
 
 poc-lint:
-	@python3 poc/tooling/check_clean_room.py
+	@python3 tooling/check_clean_room.py
 ```
 
 - [ ] **Step 4: Run the whole suite and the clean-room gate**
@@ -1355,12 +1253,12 @@ Expected: all green, clean-room check passes.
 
 - [ ] **Step 5: Record the results in the spec**
 
-Update `poc/DESIGN.md`: mark milestone 1 delivered, replace each open question with its
+Update `DESIGN.md`: mark milestone 1 delivered, replace each open question with its
 answer, and state the measured owned-LoC count against the ~600 estimate.
 
 - [ ] **Step 6: Commit**
 
 ```bash
-git add poc/test/Genesis.t.sol Makefile poc/DESIGN.md
+git add test/Genesis.t.sol Makefile DESIGN.md
 git commit -m "test: the full genesis sequence and its four invariants"
 ```

@@ -1,6 +1,7 @@
 # POC: renting the protocol
 
-> Design spec for the `poc/` tree. Status: **awaiting review**. Nothing here is built yet.
+> Design spec for the rented-infrastructure POC, built on branch `poc/external-infra`.
+> Milestone 1 is in progress; nothing is deployed anywhere.
 
 ## Thesis
 
@@ -16,7 +17,7 @@ owned surface estimates at **~350 LoC**.
 
 | # | Decision | Rationale |
 |---|---|---|
-| D1 | Clean room: `poc/` imports nothing from `protocol/src/` and nothing from `vifi-v4-hooks` | The build enforces it: `poc/` is its own foundry project with no remapping that reaches `../src`. The maths canon (`core-maths.md`, `core-maths-modular.md`, msml) stays readable — we are re-wiring the protocol, not reinventing it |
+| D1 | Clean room: this branch **deletes** the parent protocol; `src/` holds only POC code | Structural, not enforced. The v1 contracts, tests, scripts, snapshots and broadcast artifacts are removed on `poc/external-infra` and remain on `main`. Nothing can import code that is not in the tree, so no gate is needed — an earlier draft spent three subagent dispatches hardening one before this was seen |
 | D2 | Success bar: deposit → SPLIT → swap both legs → RECOMBINE → vault redeem, with idle USDC earning and marking into NAV | Guarantor lifecycle deferred |
 | D3 | Fork tests only, against Base mainnet | Every counterparty real, fully reproducible, nothing left standing to operate |
 | D4 | vpAMM = vanilla full-range Uniswap v4 pool (RT/FT), no hook | Confirmed by `vifi-v4-hooks`: a vanilla pool suffices for this leg |
@@ -196,12 +197,15 @@ which is the best available estimate for `SUSDSStrategy`.
 ## Layout
 
 ```
-poc/
-  foundry.toml        own project; no remapping reaches ../src
-  DESIGN.md           this file
-  src/                FT, RT, Core, CoreFloatStrategy, SUSDSStrategy
-  interfaces/         minimal external interfaces
-  test/               the fork round trip
+src/            Addresses, FT, RT, Core, CoreFloatStrategy, SUSDSStrategy, interfaces/
+test/           ForkFixture, the probes, the genesis suite
+DESIGN.md       this file
+PLAN-M1-genesis.md
 ```
 
-Root `Makefile` gains `poc-test`, running the suite against `--fork-url $RPC_BASE`.
+The repository's existing `foundry.toml` needs no change: `src = "src"`, `test = "test"`,
+`libs = ["lib"]`, and its remappings already cover `@forge-std/`, `@openzeppelin/` and
+`@uniswap/v4-core/` — the last unnarrowed, which matters because `LiquidityAmounts` lives
+under `lib/v4-core/test/utils/`.
+
+`make poc-test` runs the suite against `--fork-url $RPC_BASE`.
