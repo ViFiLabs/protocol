@@ -38,6 +38,15 @@ library Deploy {
         revert("deploy: unsupported chain");
     }
 
+    /// @dev Refuses a chain outside the supported deployment set. A deployable with a
+    /// chain-keyed dependency gets this for free from the resolver it already calls
+    /// before broadcast; one with no such dependency calls this instead, so every
+    /// script refuses the same chains with the same failure. Delegates rather than
+    /// restating the table: the supported set is whatever `resolveUsdc` maps.
+    function requireSupportedChain(uint256 chainId) internal pure {
+        resolveUsdc(chainId);
+    }
+
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
     /*                          ViFiCore                          */
     /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/

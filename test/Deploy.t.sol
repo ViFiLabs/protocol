@@ -51,6 +51,19 @@ contract DeployTest is Test {
         this.resolveUsdcExternal(31337);
     }
 
+    /// @dev The standalone guard for deployables with no chain-keyed dependency
+    /// to resolve: it is the only thing that refuses a chain for them, so both
+    /// directions are proven here rather than inherited from `resolveUsdc`.
+    function test_requireSupportedChain_acceptsCanonicalChains() public pure {
+        Deploy.requireSupportedChain(8453);
+        Deploy.requireSupportedChain(84532);
+    }
+
+    function test_requireSupportedChain_revertsOnUnsupportedChain() public {
+        vm.expectRevert(bytes("deploy: unsupported chain"));
+        this.requireSupportedChainExternal(31337);
+    }
+
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
     /*                          ViFiCore                          */
     /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
@@ -114,6 +127,10 @@ contract DeployTest is Test {
 
     function resolveUsdcExternal(uint256 chainId) external pure returns (address) {
         return Deploy.resolveUsdc(chainId);
+    }
+
+    function requireSupportedChainExternal(uint256 chainId) external pure {
+        Deploy.requireSupportedChain(chainId);
     }
 
     function routerExternal(IViFiCore core, address usdc) external returns (ViFiRouter) {
