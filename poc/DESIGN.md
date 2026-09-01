@@ -24,7 +24,9 @@ owned surface estimates at **~350 LoC**.
 | D6 | The USDC vault is a Yearn v3 vault from the permissionless factory | Yearn owns share math, withdrawal queues, roles, and the debt allocator |
 | D7 | One yield strategy: sUSDS via Sky PSM3 | sUSDe rejected on evidence — see below |
 | D8 | `O_R` = CBN rate, sourced from the Chainlink NGN/USD feed | Chainlink tracks the CBN NFEM window to 0.005% — see below |
-| D9 | Pool liquidity is seeded by the test harness, not by a ViFi actor | Scopes the POC to the swap legs; consequences under *What this does not prove* |
+| D9 | Pool liquidity is sourced from the core's float `A_U`, not from the harness | Canon: `Valuations.nav` is `s.aU` plus every VFE's booked `NAV_LP`, so the **core** holds the positions and the vault holds a claim on `nav()`. Supersedes the earlier harness-seeded scoping |
+| D11 | `putFloat`/`drawFloat` is a Yearn TokenizedStrategy | The strategy interface is the float pair verbatim: `_deployFunds` → `putFloat`, `_freeFunds` → `drawFloat`, `_harvestAndReport` → the claim on `nav()`. One vault, two strategies; Yearn's debt allocator decides float versus yield and `update_max_debt_for_strategy` caps each |
+| D12 | Genesis ships first; the round trip is milestone 2 | Genesis is the deploy-script-heavy half, which is where this design claims the wiring lives |
 | D10 | The G-book **is** the Curve LP token: `S_G` ≡ LP balance, no vault | A Curve NG pool is its own ERC-20, so custody, claims, NAV and balanced unwind are native to the token. The G-book reaches **zero owned lines**; a vault on top would add a dependency and remove no code. D9 still holds for the vpAMM leg |
 
 ## What we rent
@@ -88,14 +90,35 @@ remains the production answer if the windows ever diverge as they did pre-2023.
 | Contract | Purpose | Est. LoC |
 |---|---|---|
 | `FT.sol`, `RT.sol` | ERC-20s, mint/burn gated to the splitter | ~50 |
-| `Splitter.sol` | `split`: `u USDC → u·O_R FT + u·λ RT`; `recombine`: `x RT + x·P_R FT → x USDC`; reads `O_R` through a one-function rate interface | ~150 |
+| `Core.sol` | `split` / `recombine` against `O_R`; holds the float `A_U`; custodies both LP positions; books `NAV_LP`; exposes `nav() = A_U + Σ NAV_LP`, `putFloat`, `drawFloat`, `maxDraw` | ~250 |
+| `CoreFloatStrategy.sol` | Yearn TokenizedStrategy: `_deployFunds` → `putFloat`, `_freeFunds` → `drawFloat`, `_harvestAndReport` → claim on `nav()`, `maxWithdraw` → `core.maxDraw()` | ~100 |
 | `SUSDSStrategy.sol` | Yearn TokenizedStrategy over PSM3: `_deployFunds`, `_freeFunds`, `_harvestAndReport` | ~120 |
 | `interfaces/` | Hand-written minimal interfaces for PoolManager, Curve factory/pool, Yearn factory/vault, the aggregator | ~80 |
 
 `O_R` is read through a one-function interface so the source is swappable for
-`OracleZk` without touching the splitter.
+`OracleZk` without touching the core. Total owned surface is therefore **~600
+LoC**, not the ~350 of the pre-genesis draft: taking D9 and D11 moved float
+custody, position custody and `nav()` in-house, which is where canon puts them.
 
-## The round trip, as a test
+## Milestone 1 — genesis
+
+The first deliverable. One fork test, mostly deploy-script wiring:
+
+1. Deploy `FT` (vNGN), `RT`, `Core`; register NGN with its parameters; bind `O_R` to the Chainlink aggregator
+2. `deploy_new_vault(USDC, …)` on the Yearn factory; deploy both strategies; `add_strategy` each; `update_max_debt_for_strategy` sets the float cap and the AYC cap
+3. LPs deposit USDC into the vault and receive shares
+4. `update_debt(CoreFloatStrategy, x)` → `putFloat(x)` → the core's `A_U = x`
+5. The core splits from `A_U` at `O_R`; `PoolManager.initialize` the RT/FT pool at `P_R = O_R`; mint the full-range position, owned by the core
+6. `deploy_plain_pool([FT, cNGN], A, fee)`; the **Issuer** seeds it 1:1 as first Guarantor, so `S_G > 0` from birth (protocol#50, §7.1.1)
+7. Assert the genesis invariants: `P_R = O_R`, `S_G > 0`, `nav() = A_U + NAV_LP`, and the opening ratio per CM §5.8
+
+**The adversarial test that belongs here**, because it is the sharpest new risk
+in D11: Yearn's debt allocator may call `_freeFunds` on any rebalance, which is
+`drawFloat`. Assert that an allocator withdrawal exceeding `core.maxDraw()` is
+refused — that the vault cannot break a core solvency constraint while behaving
+correctly by its own rules.
+
+## Milestone 2 — the round trip
 
 One fork test is the spec:
 
@@ -119,59 +142,35 @@ pro rata — the Thm-2 unwind, inherited rather than implemented.
 - Is `deploy_new_vault` permissionless on the Base 3.0.4 factory, or role-gated?
 - What `A` does the FT/cNGN pair want? A measurement, not a choice
 - Can a v4 pool be initialised with a static `fee` of `0` and no hook?
+- Does Yearn's allocator honour a strategy's `maxWithdraw`, so core solvency can gate `drawFloat`?
 
 ## What this does not prove
 
-`vifi-v4-hooks` stubs pool funding the same way this design does — `LBook`'s
-claimant is "the vault (the deployer here stands in)", every liquidity entry
-point is `onlyOwner`, and its README lists "genesis = owner seed" under
-*Prototype choices (marked, never canon)*. So harness-seeded liquidity (D9) is
-not the divergence from prior art.
+D9 and D11 close the custody gap the earlier draft carried: the core holds both
+positions and books `NAV_LP`, exactly as `Valuations.nav` requires, and the
+vault's claim runs through `nav()` rather than through position ownership. There
+is no L-book contract to rent or write, because canon puts that custody
+core-side.
 
-The divergence is that **no contract owns the position.** `vifi-v4-hooks` spends
-~780 LoC — `BaseBook` (97), `LBook` (314), the G-book inside `SSAMMHook` (370) —
-making a book the position owner inside the PoolManager and ledgerizing claims
-over it: `sL` (canon `S_L`), `totalNavUt`, `navUt`, `rho`, `deltaMaxR`,
-`removableLiq`, `depthCapacityUsd`, `partition`, and a balanced two-leg
-withdrawal through `remove` that is the Thm-2 unwind condition. Owning the
-position is also what makes fee accrual v4-native, with no collection plumbing.
+What remains absent is the limit **policy** — `deltaMaxR`, `removableLiq`,
+`depthCapacityUsd`, `partition`. `vifi-v4-hooks` carries these on `LBook`. They
+are pure read-only math over pool state, so they belong in a library rather than
+a contract, and nothing in either milestone needs them. Deferred, not solved.
 
-None of that exists here. This POC proves the swap legs route and price
-correctly through rented AMMs; it does not prove ViFi's capital structure can
-custody the LP positions, and `S_L`, `NAV_LP` and the price-preserving unwind
-are absent rather than approximated.
+The G-book needs nothing at all (D10). A Curve NG pool **is** its own ERC-20, so
+the LP balance is `S_G`, `get_virtual_price()` is NAV per unit, fee accrual is
+that price rising, and `remove_liquidity` is the balanced unwind — four
+properties in **zero owned lines**, against the 370 LoC of hook `vifi-v4-hooks`
+needed because v4 forces custody into the hook and Curve does not.
 
-The G-book is the exception, and D10 takes it. A Curve NG pool **is** its own
-ERC-20, so the LP balance is the claim ledger (`S_G`), `get_virtual_price()` is
-NAV per unit, fee accrual is that price rising, and `remove_liquidity` is the
-balanced unwind. All four arrive in **zero owned lines**, absorbing the G-book
-that cost `vifi-v4-hooks` 370 LoC of hook — v4 forces custody into the hook,
-Curve does not. The vpAMM position is also
-custodiable: minted through the **v4 PositionManager**
-(`0x7C5f5A4bBd8fD63184577525326123B519429bDc`, `name()="Uniswap v4 Positions
-NFT"`, `poolManager()` matching ours) it is a transferable ERC-721. It is not
-*fungible*, so a claim ledger over it needs either an ALM's ERC-20 shares
-(Arrakis, Bunni and Gamma all ship v4 vault products; addresses unverified) or a
-thin share ledger of our own.
+Cooldown τ stays absent: a bare LP token has no lockup, and no rentable vault
+supplies one — Yearn's `profit_max_unlock_time` unlocks profit, not principal. τ
+is the one Guarantor property that would cost owned lines (~80) if in scope.
 
-Two of the book's properties come free from renting rather than being
-implemented: pro-rata share redemption removes both legs proportionally, which
-is the Thm-2 unwind condition, and whoever owns the position accrues its fees.
-What stays ours is the limit *policy* — `deltaMaxR`, `removableLiq`,
-`depthCapacityUsd`, `partition` — which is pure read-only math over pool state
-and belongs in a library, not a stateful contract. Renting the ledger also makes
-claimants permissionless, which is an economics decision against Def 10
-premium-seeding, not a wiring detail.
-
-Cooldown τ stays absent under D10 for a simpler reason: a bare LP token has no
-lockup, and neither does any rentable vault that could hold one — Yearn v3's
-`profit_max_unlock_time` unlocks profit, not principal. So the G-book proves
-custody, claims, NAV, fee accrual and unwind, and not the exit clock. τ is the
-one Guarantor property that would cost owned lines (~80) if it were in scope.
-
-Also unproven: the rest of the Guarantor lifecycle (D2), async ERC-7540 epoch semantics
-(Yearn v3 is synchronous, so the settlement exit floor cannot be expressed), and
-oracle integration (D8 reads Chainlink, not `OracleZk`).
+Also unproven: the Guarantor lifecycle past genesis seeding (D2), async ERC-7540
+epoch semantics — Yearn v3 is synchronous, so the settlement exit floor cannot be
+expressed — and oracle integration, since D8 reads Chainlink rather than
+`OracleZk`.
 
 ## Prior art, and the one thing that is not rentable
 
