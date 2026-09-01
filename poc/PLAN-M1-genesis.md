@@ -996,21 +996,26 @@ cd poc && forge test --match-test test_genesis_vpamm -vvv
 ```
 Expected: FAIL — `openVpammPool` undefined.
 
-- [ ] **Step 3: Confirm the v4 import paths against the pinned lib**
+- [ ] **Step 3: Use these import paths — resolved against the pinned lib**
 
-The v4-core version in `lib/` decides whether `ModifyLiquidityParams` lives in
-`IPoolManager.sol` or `types/PoolOperation.sol`. Settle it before writing:
+Already checked against `lib/v4-core` in this worktree, so use them as written:
 
-```bash
-cd poc && grep -rn "struct ModifyLiquidityParams" ../lib/v4-core/src/ | head -2
-ls ../lib/v4-core/src/interfaces/callback/
+```solidity
+import {IPoolManager, ModifyLiquidityParams} from "@uniswap/v4-core/src/interfaces/IPoolManager.sol";
+import {IUnlockCallback} from "@uniswap/v4-core/src/interfaces/callback/IUnlockCallback.sol";
+import {IHooks} from "@uniswap/v4-core/src/interfaces/IHooks.sol";
+import {PoolKey} from "@uniswap/v4-core/src/types/PoolKey.sol";
+import {PoolId, PoolIdLibrary} from "@uniswap/v4-core/src/types/PoolId.sol";
+import {Currency} from "@uniswap/v4-core/src/types/Currency.sol";
+import {TickMath} from "@uniswap/v4-core/src/libraries/TickMath.sol";
+import {StateLibrary} from "@uniswap/v4-core/src/libraries/StateLibrary.sol";
+import {LiquidityAmounts} from "@uniswap/v4-core/test/utils/LiquidityAmounts.sol";
 ```
 
-Use whichever path the grep reports. The remaining imports are stable across versions:
-`types/PoolKey.sol` (`PoolKey`, and `PoolIdLibrary` for `.toId()`), `types/Currency.sol`,
-`interfaces/IHooks.sol`, `libraries/TickMath.sol`, `libraries/StateLibrary.sol`, and
-`LiquidityAmounts` — which lives under `test/utils/` in v4-core, so confirm with
-`ls ../lib/v4-core/test/utils/LiquidityAmounts.sol` before importing it.
+Two things that will bite otherwise: `ModifyLiquidityParams` is declared in
+`IPoolManager.sol` (not `PoolOperation.sol`) in this version, and `LiquidityAmounts` lives
+under **`test/utils/`**, so `poc/foundry.toml` must not exclude that path from the v4-core
+remapping. `Core` must also declare `is IUnlockCallback`.
 
 - [ ] **Step 4: Implement**
 
