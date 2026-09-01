@@ -13,6 +13,8 @@ import {IRateSource} from "./interfaces/IRateSource.sol";
 contract Core {
     using SafeERC20 for IERC20;
 
+    error DrawExceedsMax(uint256 requested, uint256 max);
+
     IERC20 public immutable usdc;
     IRateSource public immutable rateSource;
     FT public immutable ft;
@@ -23,6 +25,8 @@ contract Core {
     IERC20 public immutable cngn;
     address public immutable curveFactory;
     IPoolManager public immutable poolManager;
+
+    uint256 public aU; // the float, USDC 6 dp
 
     constructor(address usdc_, address cngn_, address rateSource_, address curveFactory_, address poolManager_) {
         usdc = IERC20(usdc_);
@@ -49,5 +53,27 @@ contract Core {
         rtOut = wad;
         ft.mint(to, ftOut);
         rt.mint(to, rtOut);
+    }
+
+    /// @notice Pulls USDC from the caller into the float.
+    function putFloat(uint256 amount) external {
+        usdc.safeTransferFrom(msg.sender, address(this), amount);
+        aU += amount;
+    }
+
+    /// @notice Returns USDC from the float to the caller, bounded by maxDraw().
+    /// @dev No separate "committed" counter: when the core later deploys float into a
+    /// position, seedVpamm decrements aU and the value reappears as NAV_LP, which is
+    /// what keeps nav() = A_U + Sum NAV_LP conserved across a deployment.
+    function drawFloat(uint256 amount) external {
+        uint256 max = maxDraw();
+        if (amount > max) revert DrawExceedsMax(amount, max);
+        aU -= amount;
+        usdc.safeTransfer(msg.sender, amount);
+    }
+
+    /// @notice How much of the float may leave right now.
+    function maxDraw() public view returns (uint256) {
+        return aU;
     }
 }
