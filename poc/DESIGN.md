@@ -25,9 +25,9 @@ owned surface estimates at **~350 LoC**.
 | D7 | One yield strategy: sUSDS via Sky PSM3 | sUSDe rejected on evidence — see below |
 | D8 | `O_R` = CBN rate, sourced from the Chainlink NGN/USD feed | Chainlink tracks the CBN NFEM window to 0.005% — see below |
 | D9 | Pool liquidity is sourced from the core's float `A_U`, not from the harness | Canon: `Valuations.nav` is `s.aU` plus every VFE's booked `NAV_LP`, so the **core** holds the positions and the vault holds a claim on `nav()`. Supersedes the earlier harness-seeded scoping |
+| D10 | The G-book **is** the Curve LP token: `S_G` ≡ LP balance, no vault | A Curve NG pool is its own ERC-20, so custody, claims, NAV and balanced unwind are native to the token. The G-book reaches **zero owned lines**; a vault on top would add a dependency and remove no code. D9 still holds for the vpAMM leg |
 | D11 | `putFloat`/`drawFloat` is a Yearn TokenizedStrategy | The strategy interface is the float pair verbatim: `_deployFunds` → `putFloat`, `_freeFunds` → `drawFloat`, `_harvestAndReport` → the claim on `nav()`. One vault, two strategies; Yearn's debt allocator decides float versus yield and `update_max_debt_for_strategy` caps each |
 | D12 | Genesis ships first; the round trip is milestone 2 | Genesis is the deploy-script-heavy half, which is where this design claims the wiring lives |
-| D10 | The G-book **is** the Curve LP token: `S_G` ≡ LP balance, no vault | A Curve NG pool is its own ERC-20, so custody, claims, NAV and balanced unwind are native to the token. The G-book reaches **zero owned lines**; a vault on top would add a dependency and remove no code. D9 still holds for the vpAMM leg |
 
 ## What we rent
 
