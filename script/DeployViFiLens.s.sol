@@ -9,10 +9,10 @@ import {Dollars} from "src/utils/Money.sol";
 import {Deploy} from "script/helpers/Deploy.sol";
 
 /// @notice Deploys `ViFiLens` bound to an existing `ViFiCore`.
-/// @dev Thin, untested shell (the `Deploy` library owns construction and the
-/// core-liveness require); adds broadcast, logging, post-deploy self-tests
-/// that can actually fire, and a disposable run report. Product-deploy
-/// shape: `make deploy-vifi-lens CORE=<address>`.
+/// @dev Thin, untested shell (the `Deploy` library owns construction, the chain
+/// guard, and the core-liveness require); adds broadcast, logging, post-deploy
+/// self-tests that can actually fire, and a disposable run report.
+/// Product-deploy shape: `make deploy-vifi-lens CORE=<address>`.
 contract DeployViFiLens is Script {
     struct Deployment {
         ViFiLens lens;
@@ -23,6 +23,11 @@ contract DeployViFiLens is Script {
     string internal constant OUTPUT_DIR = "output/deployments/";
 
     function run(address core) public returns (Deployment memory deployment) {
+        // Refuse an unsupported chain before broadcasting, the same as the core and
+        // router scripts do through the USDC resolution they run first. The lens has
+        // no chain-keyed dependency to resolve, so it asks for the check outright.
+        Deploy.requireSupportedChain(block.chainid);
+
         IViFiCore viFiCore = IViFiCore(core);
 
         console.log("chain:      %s", block.chainid);
