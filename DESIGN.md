@@ -215,6 +215,19 @@ flatters this design.
 Its `SkyPsmAdapter` is 78 LoC against the same PSM3 address recorded above,
 which is the best available estimate for `SUSDSStrategy`.
 
+## Conventions
+
+The root `AGENTS.md` governs the production protocol, not this POC. What carries over:
+the `0.8.30` pin, SPDX on line 1, Conventional Commits (hook-enforced, and `poc` is **not**
+an allowed scope — use the scopeless form), `forge fmt`, `test/` mirroring `src/`, and
+`test_<function>_<condition>` naming.
+
+What does not: section and figlet banners, a central `Errors.sol`, `<Contract>Storage.sol`
+bases, and NatSpec-on-the-interface-only. Those exist for an audited, upgradeable protocol
+under EIP-170 pressure. None of that applies to a few hundred lines of fork-test code, and
+the ceremony is part of what this POC is measuring the absence of. Errors are declared on the
+contract that reverts with them.
+
 ## Layout
 
 ```
