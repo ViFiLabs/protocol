@@ -25,7 +25,7 @@ owned surface estimates at **~350 LoC**.
 | D7 | One yield strategy: sUSDS via Sky PSM3 | sUSDe rejected on evidence — see below |
 | D8 | `O_R` = CBN rate, sourced from the Chainlink NGN/USD feed | Chainlink tracks the CBN NFEM window to 0.005% — see below |
 | D9 | Pool liquidity is seeded by the test harness, not by a ViFi actor | Scopes the POC to the swap legs; consequences under *What this does not prove* |
-| D10 | The G-book is a Yearn v3 vault whose asset is the Curve LP token | Zero new owned contracts: Yearn's shares are `S_G`, its `totalAssets()` is the NAV, fee accrual and Thm-2 unwind come free. D9 still holds for the vpAMM leg |
+| D10 | The G-book **is** the Curve LP token: `S_G` ≡ LP balance, no vault | A Curve NG pool is its own ERC-20, so custody, claims, NAV and balanced unwind are native to the token. The G-book reaches **zero owned lines**; a vault on top would add a dependency and remove no code. D9 still holds for the vpAMM leg |
 
 ## What we rent
 
@@ -41,6 +41,7 @@ contract's own answer, not documentation.
 | Sky PSM3 | `0x1601843c5E9bC251A3272907010AFa41Fa18347E` | `usdc()`, `usds()`, `susds()` return the three rows above; `totalAssets()=3.528e24` |
 | v4 PoolManager | `0x498581fF718922c3f8e6A244956aF099B2652b2b` | 24,010 bytes; `owner()=0x31FAfd48…` |
 | Curve NG factory | `0xd2002373543Ce3527023C75e7518C274A51ce712` | `pool_count()=728`; `pool_list(0)` → USDC/USDM pool with `A()=1500`, `fee()=1e6` |
+| Curve pool = its own LP token | (the pool address) | sample pool answers `symbol()="usdc-usdm"`, `decimals()=18`, `totalSupply()=1.359e21`, `get_virtual_price()=1.0401e18` |
 | Yearn v3.0.4 factory | `0x770D0d1Fb036483Ed4AbB6d53c1C88fb277D812F` | `name()="Yearn v3.0.4 Vault Factory"`, `apiVersion()="3.0.4"` |
 | Chainlink NGN/USD | `0xdfbb5Cbc88E382de007bfe6CE99C388176ED80aD` | `description()="NGN / USD"`, `decimals()=8`, `aggregator()=0x74535Ecc…` |
 
@@ -106,12 +107,11 @@ One fork test is the spec:
 6. Yearn vault: deposit USDC, `update_debt` into `SUSDSStrategy`, roll time, `report()`, assert NAV rose, redeem
 7. Override the aggregator with `vm.mockCall` and assert the re-mark
 
-The G-book (D10) rides on steps 1 and 4. A Guarantor adds liquidity to the Curve
-pool, deposits the LP token into a second Yearn vault, and holds its shares as
-`S_G`. After the step-4 swap, assert the vault's `totalAssets()` rose by the fee
-the pool charged (Curve accrues fees into `get_virtual_price()`), then redeem a
-fraction of the shares and assert both legs came back pro rata — the Thm-2
-unwind, inherited rather than implemented.
+The G-book (D10) rides on steps 1 and 4, and needs no contract of ours. A
+Guarantor adds liquidity to the Curve pool and holds the LP token; that balance
+is `S_G`. After the step-4 swap, assert `get_virtual_price()` rose by the fee the
+pool charged, then `remove_liquidity` a fraction and assert both legs came back
+pro rata — the Thm-2 unwind, inherited rather than implemented.
 
 ## Open questions the first tests answer
 
@@ -119,7 +119,6 @@ unwind, inherited rather than implemented.
 - Is `deploy_new_vault` permissionless on the Base 3.0.4 factory, or role-gated?
 - What `A` does the FT/cNGN pair want? A measurement, not a choice
 - Can a v4 pool be initialised with a static `fee` of `0` and no hook?
-- Does `deploy_new_vault` accept an arbitrary ERC-20 (the Curve LP token) as `asset`?
 
 ## What this does not prove
 
@@ -142,11 +141,12 @@ correctly through rented AMMs; it does not prove ViFi's capital structure can
 custody the LP positions, and `S_L`, `NAV_LP` and the price-preserving unwind
 are absent rather than approximated.
 
-The G-book is the exception, and D10 takes it: Curve returns an **ERC-20 LP
-token**, so ssAMM custody collapses to holding a token, and a Yearn vault over it
-makes Yearn's shares `S_G` and its `totalAssets` the NAV — absorbing in zero
-owned lines the G-book that cost `vifi-v4-hooks` 370 LoC of hook (v4 forces
-custody into the hook; Curve does not). The vpAMM position is also
+The G-book is the exception, and D10 takes it. A Curve NG pool **is** its own
+ERC-20, so the LP balance is the claim ledger (`S_G`), `get_virtual_price()` is
+NAV per unit, fee accrual is that price rising, and `remove_liquidity` is the
+balanced unwind. All four arrive in **zero owned lines**, absorbing the G-book
+that cost `vifi-v4-hooks` 370 LoC of hook — v4 forces custody into the hook,
+Curve does not. The vpAMM position is also
 custodiable: minted through the **v4 PositionManager**
 (`0x7C5f5A4bBd8fD63184577525326123B519429bDc`, `name()="Uniswap v4 Positions
 NFT"`, `poolManager()` matching ours) it is a transferable ERC-721. It is not
@@ -170,6 +170,27 @@ claims, fee accrual and unwind, and not the exit clock.
 Also unproven: the rest of the Guarantor lifecycle (D2), async ERC-7540 epoch semantics
 (Yearn v3 is synchronous, so the settlement exit floor cannot be expressed), and
 oracle integration (D8 reads Chainlink, not `OracleZk`).
+
+## Prior art, and the one thing that is not rentable
+
+`vifi-v4-hooks` rents no vault infrastructure. It writes 1,526 LoC of it —
+`VifiUSDC` (708), `RecallVault` (338), `IERC7540` (47) and an AYC adapter layer
+(433) — and rents only the yield *venues* beneath: Sky PSM3, ERC-4626, Pendle SY.
+Its split is the inverse of this design's.
+
+Those 708 lines are not incidental. `VifiUSDC`'s own doc block defines them as
+the async epoch model: deposits mint at `p = N/s`, redemptions are epoch-batched,
+"the cutoff fixes quantity never price", fulfilment prices at `p_E = N/s`, and
+what the float cannot pay settles pro-rata at the marks with the remainder
+queued. Nothing rentable is async — Yearn, MetaMorpho and every ERC-4626 settle
+at the live price-per-share, and ERC-7540 implementations exist but not behind a
+permissionless factory. So the largest offloadable block in the protocol is the
+one that cannot be offloaded. This POC does not rent it; it omits it (D2), and
+that omission is the single biggest reason the ~350 versus 5,820 comparison
+flatters this design.
+
+Its `SkyPsmAdapter` is 78 LoC against the same PSM3 address recorded above,
+which is the best available estimate for `SUSDSStrategy`.
 
 ## Layout
 
