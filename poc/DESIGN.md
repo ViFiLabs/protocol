@@ -133,12 +133,26 @@ correctly through rented AMMs; it does not prove ViFi's capital structure can
 custody the LP positions, and `S_L`, `NAV_LP` and the price-preserving unwind
 are absent rather than approximated.
 
-A route out exists on one leg only. Curve returns an **ERC-20 LP token**, so
-ssAMM custody collapses to holding a token — a second Yearn strategy could hold
-it, absorbing the G-book that cost `vifi-v4-hooks` 370 LoC of hook (v4 forces
-custody into the hook; Curve does not). The vpAMM side has no such route: a v4
-position lives in the PoolManager keyed by owner and salt, not as a transferable
-token, so the L-book stays owed.
+A route out exists on both legs, and it is the subject of a follow-up design
+pass. Curve returns an **ERC-20 LP token**, so ssAMM custody collapses to holding
+a token — a Yearn vault over it makes Yearn's shares `S_G` and its `totalAssets`
+the NAV, absorbing the G-book that cost `vifi-v4-hooks` 370 LoC of hook (v4
+forces custody into the hook; Curve does not). The vpAMM position is also
+custodiable: minted through the **v4 PositionManager**
+(`0x7C5f5A4bBd8fD63184577525326123B519429bDc`, `name()="Uniswap v4 Positions
+NFT"`, `poolManager()` matching ours) it is a transferable ERC-721. It is not
+*fungible*, so a claim ledger over it needs either an ALM's ERC-20 shares
+(Arrakis, Bunni and Gamma all ship v4 vault products; addresses unverified) or a
+thin share ledger of our own.
+
+Two of the book's properties come free from renting rather than being
+implemented: pro-rata share redemption removes both legs proportionally, which
+is the Thm-2 unwind condition, and whoever owns the position accrues its fees.
+What stays ours is the limit *policy* — `deltaMaxR`, `removableLiq`,
+`depthCapacityUsd`, `partition` — which is pure read-only math over pool state
+and belongs in a library, not a stateful contract. Renting the ledger also makes
+claimants permissionless, which is an economics decision against Def 10
+premium-seeding, not a wiring detail.
 
 Also unproven: the Guarantor lifecycle (D2), async ERC-7540 epoch semantics
 (Yearn v3 is synchronous, so the settlement exit floor cannot be expressed), and
