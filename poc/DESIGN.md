@@ -25,6 +25,7 @@ owned surface estimates at **~350 LoC**.
 | D7 | One yield strategy: sUSDS via Sky PSM3 | sUSDe rejected on evidence — see below |
 | D8 | `O_R` = CBN rate, sourced from the Chainlink NGN/USD feed | Chainlink tracks the CBN NFEM window to 0.005% — see below |
 | D9 | Pool liquidity is seeded by the test harness, not by a ViFi actor | Scopes the POC to the swap legs; consequences under *What this does not prove* |
+| D10 | The G-book is a Yearn v3 vault whose asset is the Curve LP token | Zero new owned contracts: Yearn's shares are `S_G`, its `totalAssets()` is the NAV, fee accrual and Thm-2 unwind come free. D9 still holds for the vpAMM leg |
 
 ## What we rent
 
@@ -105,12 +106,20 @@ One fork test is the spec:
 6. Yearn vault: deposit USDC, `update_debt` into `SUSDSStrategy`, roll time, `report()`, assert NAV rose, redeem
 7. Override the aggregator with `vm.mockCall` and assert the re-mark
 
+The G-book (D10) rides on steps 1 and 4. A Guarantor adds liquidity to the Curve
+pool, deposits the LP token into a second Yearn vault, and holds its shares as
+`S_G`. After the step-4 swap, assert the vault's `totalAssets()` rose by the fee
+the pool charged (Curve accrues fees into `get_virtual_price()`), then redeem a
+fraction of the shares and assert both legs came back pro rata — the Thm-2
+unwind, inherited rather than implemented.
+
 ## Open questions the first tests answer
 
 - Does Curve NG accept `fee = 0`? 1 bps is demonstrably live; `0` is unverified
 - Is `deploy_new_vault` permissionless on the Base 3.0.4 factory, or role-gated?
 - What `A` does the FT/cNGN pair want? A measurement, not a choice
 - Can a v4 pool be initialised with a static `fee` of `0` and no hook?
+- Does `deploy_new_vault` accept an arbitrary ERC-20 (the Curve LP token) as `asset`?
 
 ## What this does not prove
 
@@ -133,11 +142,11 @@ correctly through rented AMMs; it does not prove ViFi's capital structure can
 custody the LP positions, and `S_L`, `NAV_LP` and the price-preserving unwind
 are absent rather than approximated.
 
-A route out exists on both legs, and it is the subject of a follow-up design
-pass. Curve returns an **ERC-20 LP token**, so ssAMM custody collapses to holding
-a token — a Yearn vault over it makes Yearn's shares `S_G` and its `totalAssets`
-the NAV, absorbing the G-book that cost `vifi-v4-hooks` 370 LoC of hook (v4
-forces custody into the hook; Curve does not). The vpAMM position is also
+The G-book is the exception, and D10 takes it: Curve returns an **ERC-20 LP
+token**, so ssAMM custody collapses to holding a token, and a Yearn vault over it
+makes Yearn's shares `S_G` and its `totalAssets` the NAV — absorbing in zero
+owned lines the G-book that cost `vifi-v4-hooks` 370 LoC of hook (v4 forces
+custody into the hook; Curve does not). The vpAMM position is also
 custodiable: minted through the **v4 PositionManager**
 (`0x7C5f5A4bBd8fD63184577525326123B519429bDc`, `name()="Uniswap v4 Positions
 NFT"`, `poolManager()` matching ours) it is a transferable ERC-721. It is not
@@ -154,7 +163,11 @@ and belongs in a library, not a stateful contract. Renting the ledger also makes
 claimants permissionless, which is an economics decision against Def 10
 premium-seeding, not a wiring detail.
 
-Also unproven: the Guarantor lifecycle (D2), async ERC-7540 epoch semantics
+Cooldown τ stays absent even under D10: Yearn v3 has `profit_max_unlock_time`
+for profit unlock but no per-depositor lockup, so the G-book proves custody,
+claims, fee accrual and unwind, and not the exit clock.
+
+Also unproven: the rest of the Guarantor lifecycle (D2), async ERC-7540 epoch semantics
 (Yearn v3 is synchronous, so the settlement exit floor cannot be expressed), and
 oracle integration (D8 reads Chainlink, not `OracleZk`).
 
