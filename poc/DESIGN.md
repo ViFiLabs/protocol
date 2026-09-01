@@ -89,7 +89,7 @@ remains the production answer if the windows ever diverge as they did pre-2023.
 
 | Contract | Purpose | Est. LoC |
 |---|---|---|
-| `FT.sol`, `RT.sol` | ERC-20s, mint/burn gated to the splitter | ~50 |
+| `FT.sol`, `RT.sol` | ERC-20s, mint/burn gated to the core | ~50 |
 | `Core.sol` | `split` / `recombine` against `O_R`; holds the float `A_U`; custodies both LP positions; books `NAV_LP`; exposes `nav() = A_U + Σ NAV_LP`, `putFloat`, `drawFloat`, `maxDraw` | ~250 |
 | `CoreFloatStrategy.sol` | Yearn TokenizedStrategy: `_deployFunds` → `putFloat`, `_freeFunds` → `drawFloat`, `_harvestAndReport` → claim on `nav()`, `maxWithdraw` → `core.maxDraw()` | ~100 |
 | `SUSDSStrategy.sol` | Yearn TokenizedStrategy over PSM3: `_deployFunds`, `_freeFunds`, `_harvestAndReport` | ~120 |
@@ -199,7 +199,7 @@ which is the best available estimate for `SUSDSStrategy`.
 poc/
   foundry.toml        own project; no remapping reaches ../src
   DESIGN.md           this file
-  src/                FT, RT, Splitter, SUSDSStrategy
+  src/                FT, RT, Core, CoreFloatStrategy, SUSDSStrategy
   interfaces/         minimal external interfaces
   test/               the fork round trip
 ```
