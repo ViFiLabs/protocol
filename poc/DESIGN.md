@@ -122,17 +122,17 @@ correctly by its own rules.
 
 One fork test is the spec:
 
-1. Harness funds an actor and seeds both pools (D9)
-2. Deposit USDC → `Splitter.split` → assert `FT` and `RT` balances against `O_R`
+1. Start from the milestone-1 genesis state: both pools live, `A_U` funded, `S_G > 0`
+2. Deposit USDC → `Core.split` → assert `FT` and `RT` balances against `O_R`
 3. Swap RT/FT on the v4 pool; assert the delta
 4. Swap FT/cNGN on the Curve pool; assert slippage against `A`
-5. `Splitter.recombine` back to USDC
+5. `Core.recombine` back to USDC
 6. Yearn vault: deposit USDC, `update_debt` into `SUSDSStrategy`, roll time, `report()`, assert NAV rose, redeem
 7. Override the aggregator with `vm.mockCall` and assert the re-mark
 
-The G-book (D10) rides on steps 1 and 4, and needs no contract of ours. A
-Guarantor adds liquidity to the Curve pool and holds the LP token; that balance
-is `S_G`. After the step-4 swap, assert `get_virtual_price()` rose by the fee the
+The G-book (D10) needs no contract of ours. The Issuer's genesis seed already
+left it holding the Curve LP token, and that balance is `S_G`; a later Guarantor
+joins by calling `add_liquidity` itself. After the step-4 swap, assert `get_virtual_price()` rose by the fee the
 pool charged, then `remove_liquidity` a fraction and assert both legs came back
 pro rata — the Thm-2 unwind, inherited rather than implemented.
 
