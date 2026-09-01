@@ -48,6 +48,14 @@ contract's own answer, not documentation.
 | Yearn v3.0.4 factory | `0x770D0d1Fb036483Ed4AbB6d53c1C88fb277D812F` | `name()="Yearn v3.0.4 Vault Factory"`, `apiVersion()="3.0.4"` |
 | Chainlink NGN/USD | `0xdfbb5Cbc88E382de007bfe6CE99C388176ED80aD` | `description()="NGN / USD"`, `decimals()=8`, `aggregator()=0x74535Ecc…` |
 
+Vendor interfaces are submoduled wherever the vendor ships Solidity, rather than
+hand-written: `yearn/tokenized-strategy` (`BaseStrategy`, which the float strategy
+implements), `sparkdotfi/spark-psm` (`IPSM3`), `chainlink-brownie-contracts`
+(`AggregatorV3Interface`). The reason is that a hand-written header can compile and still
+mean something else — `swapExactIn(assetIn, assetOut, …)` with the first two transposed
+swaps the wrong way — and on a surface we *implement* rather than call, a mismatch is
+silent. Curve is the exception only because it is Vyper.
+
 ### Why Curve rather than Aerodrome (D5)
 
 | | Aerodrome `0x420DD381…` | Curve NG `0xd2002373…` |
@@ -93,8 +101,8 @@ remains the production answer if the windows ever diverge as they did pre-2023.
 | `FT.sol`, `RT.sol` | ERC-20s, mint/burn gated to the core | ~50 |
 | `Core.sol` | `split` / `recombine` against `O_R`; holds the float `A_U`; custodies both LP positions; books `NAV_LP`; exposes `nav() = A_U + Σ NAV_LP`, `putFloat`, `drawFloat`, `maxDraw` | ~250 |
 | `CoreFloatStrategy.sol` | Yearn TokenizedStrategy: `_deployFunds` → `putFloat`, `_freeFunds` → `drawFloat`, `_harvestAndReport` → claim on `nav()`, `maxWithdraw` → `core.maxDraw()` | ~100 |
-| `SUSDSStrategy.sol` | Yearn TokenizedStrategy over PSM3: `_deployFunds`, `_freeFunds`, `_harvestAndReport` | ~120 |
-| `interfaces/` | Hand-written minimal interfaces for PoolManager, Curve factory/pool, Yearn factory/vault, the aggregator | ~80 |
+| ~~`SUSDSStrategy.sol`~~ | Deferred to milestone 2 — genesis needs no yield leg | — |
+| `interfaces/` | Hand-written for **Curve only** — stableswap-ng is Vyper, so no Solidity header exists to import. Their signatures are pinned by fork assertions, the same tripwire the addresses get | ~40 |
 
 `O_R` is read through a one-function interface so the source is swappable for
 `OracleZk` without touching the core. Total owned surface is therefore **~600
@@ -106,7 +114,7 @@ custody, position custody and `nav()` in-house, which is where canon puts them.
 The first deliverable. One fork test, mostly deploy-script wiring:
 
 1. Deploy `FT` (vNGN), `RT`, `Core`; register NGN with its parameters; bind `O_R` to the Chainlink aggregator
-2. `deploy_new_vault(USDC, …)` on the Yearn factory; deploy both strategies; `add_strategy` each; `update_max_debt_for_strategy` sets the float cap and the AYC cap
+2. `deploy_new_vault(USDC, …)` on the Yearn factory; deploy `CoreFloatStrategy`; `add_strategy`; `update_max_debt_for_strategy` sets the float cap. The vault carries **one** strategy in M1 — `SUSDSStrategy` and the AYC cap belong to milestone 2, where yield is actually exercised
 3. LPs deposit USDC into the vault and receive shares
 4. `update_debt(CoreFloatStrategy, x)` → `putFloat(x)` → the core's `A_U = x`
 5. The core splits from `A_U` at `O_R`; `PoolManager.initialize` the RT/FT pool at `P_R = O_R`; mint the full-range position, owned by the core
@@ -146,9 +154,16 @@ pro rata — the Thm-2 unwind, inherited rather than implemented.
 - **`deploy_new_vault` is permissionless on the Base 3.0.4 factory.** `lp`, an address
   holding no roles, called it directly and got back a vault. Established by
   `test_yearnDeployNewVaultIsPermissionless` in `test/Probes.t.sol`.
-- What `A` does the FT/cNGN pair want? A measurement, not a choice
-- Can a v4 pool be initialised with a static `fee` of `0` and no hook?
-- Does Yearn's allocator honour a strategy's `maxWithdraw`, so core solvency can gate `drawFloat`?
+Still open, each with the task that closes it — no single task answers them all:
+
+- What `A` does the FT/cNGN pair want? A measurement, not a choice. **Task 7** produces it
+  when the pool exists.
+- Can a v4 pool be initialised with a static `fee` of `0` and no hook? **Task 8**'s
+  `openVpammPool` either does it or fails trying.
+- Does Yearn's allocator honour a strategy's withdraw limit, so core solvency can gate
+  `drawFloat`? **Task 9**'s adversarial test. Note the mechanism is
+  `availableWithdrawLimit`, not a `maxWithdraw` override — `maxWithdraw` is `external` on
+  the TokenizedStrategy singleton and cannot be overridden.
 
 ## What this does not prove
 

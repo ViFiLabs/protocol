@@ -84,7 +84,7 @@ Nothing after Task 1 compiles until this completes.
 | `src/FT.sol`, `src/RT.sol` | ERC-20s, mint/burn gated to `Core` |
 | `src/Core.sol` | `split`/`recombine`, float `A_U`, LP custody, `nav()`, `putFloat`/`drawFloat`/`maxDraw` |
 | `src/CoreFloatStrategy.sol` | Yearn strategy: deploy→`putFloat`, free→`drawFloat`, report→claim on `nav()` |
-| `src/SUSDSStrategy.sol` | Yearn strategy: USDC↔sUSDS through PSM3 |
+| ~~`src/SUSDSStrategy.sol`~~ | **Milestone 2.** No M1 task builds it, and genesis does not need yield — the vault carries one strategy in M1 |
 | `src/interfaces/*.sol` | Minimal hand-written interfaces for the rented protocols |
 | `test/ForkFixture.sol` | Pinned fork, funded actors, address identity assertions |
 | `test/Probes.t.sol` | The four open questions, each answered as an assertion |
@@ -547,15 +547,8 @@ Expected: FAIL — `Core.sol` / `ChainlinkRateSource.sol` not found.
 // SPDX-License-Identifier: MIT
 pragma solidity 0.8.30;
 
+import {AggregatorV3Interface} from "@chainlink/v0.8/shared/interfaces/AggregatorV3Interface.sol";
 import {IRateSource} from "./interfaces/IRateSource.sol";
-
-interface IAggregatorV3 {
-    function decimals() external view returns (uint8);
-    function latestRoundData()
-        external
-        view
-        returns (uint80 roundId, int256 answer, uint256 startedAt, uint256 updatedAt, uint80 answeredInRound);
-}
 
 /// @notice O_R from Chainlink's NGN/USD feed, inverted to NGN per USD in WAD.
 /// @dev The feed publishes USD per NGN. It tracks the CBN NFEM window to 0.005% but lags
@@ -565,11 +558,11 @@ contract ChainlinkRateSource is IRateSource {
     error StaleRate();
     error BadRate();
 
-    IAggregatorV3 public immutable feed;
+    AggregatorV3Interface public immutable feed;
     uint256 public immutable maxAge;
 
     constructor(address feed_) {
-        feed = IAggregatorV3(feed_);
+        feed = AggregatorV3Interface(feed_);
         maxAge = 2 days; // the feed lags the CBN print by ~1 day; 2 days is one print of slack
     }
 
@@ -1108,59 +1101,52 @@ In `Core.sol`, `seedVpamm` must increase `committedUsdc`, and:
 // SPDX-License-Identifier: MIT
 pragma solidity 0.8.30;
 
-import {ERC20} from "@openzeppelin/contracts/token/ERC20/ERC20.sol";
-import {ERC4626} from "@openzeppelin/contracts/token/ERC20/extensions/ERC4626.sol";
-import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
-import {IERC20Metadata} from "@openzeppelin/contracts/token/ERC20/extensions/IERC20Metadata.sol";
+import {BaseStrategy} from "@yearn/BaseStrategy.sol";
 import {Core} from "./Core.sol";
 
-/// @notice The float pair as a vault strategy: deposit is putFloat, withdraw is drawFloat.
-/// @dev ERC-4626 is the surface a Yearn v3 vault drives a strategy through. The ceiling in
-/// `maxWithdraw` is the load-bearing line: without it the allocator could pull float the
-/// core has committed to a live position and break solvency while behaving correctly by
-/// Yearn's own rules.
-contract CoreFloatStrategy is ERC4626 {
+/// @notice The float pair as a Yearn strategy: deposit is `putFloat`, withdraw is
+/// `drawFloat`, and the report is the strategy's claim on `nav()`.
+/// @dev Extends Yearn's own `BaseStrategy` rather than a hand-rolled ERC-4626. This is a
+/// surface we IMPLEMENT, not one we call: if the shape were wrong the vault would simply
+/// never drive us correctly, and nothing would revert to say so.
+contract CoreFloatStrategy is BaseStrategy {
     Core public immutable core;
 
-    constructor(Core core_)
-        ERC20("ViFi Core Float", "vFLOAT")
-        ERC4626(IERC20(address(core_.usdc())))
-    {
+    constructor(Core core_) BaseStrategy(address(core_.usdc()), "ViFi Core Float") {
         core = core_;
-        IERC20(address(core_.usdc())).approve(address(core_), type(uint256).max);
+        asset.approve(address(core_), type(uint256).max);
     }
 
-    /// @dev What the strategy has placed with the core, which is its claim on nav().
-    function totalAssets() public view override returns (uint256) {
-        return core.aU();
+    function _deployFunds(uint256 amount) internal override {
+        core.putFloat(amount);
     }
 
-    function maxWithdraw(address owner) public view override returns (uint256) {
-        uint256 byShares = super.maxWithdraw(owner);
-        uint256 byCore = core.maxDraw();
-        return byShares < byCore ? byShares : byCore;
+    function _freeFunds(uint256 amount) internal override {
+        core.drawFloat(amount);
     }
 
-    function _deposit(address caller, address receiver, uint256 assets, uint256 shares)
-        internal
-        override
-    {
-        super._deposit(caller, receiver, assets, shares);
-        core.putFloat(assets);
+    function _harvestAndReport() internal override returns (uint256) {
+        return core.aU() + asset.balanceOf(address(this));
     }
 
-    function _withdraw(address caller, address receiver, address owner, uint256 assets, uint256 shares)
-        internal
-        override
-    {
-        core.drawFloat(assets);
-        super._withdraw(caller, receiver, owner, assets, shares);
+    /// @dev The load-bearing override. Yearn's allocator consults this before withdrawing;
+    /// without it the vault could pull float the core has committed to a live position and
+    /// break solvency while behaving correctly by its own rules. Note `maxWithdraw` lives on
+    /// the TokenizedStrategy singleton and is `external` — it cannot be overridden, so this
+    /// is the only place the ceiling can be expressed.
+    function availableWithdrawLimit(address) public view override returns (uint256) {
+        return core.maxDraw() + asset.balanceOf(address(this));
     }
 }
 ```
 
-Note the ordering in `_withdraw`: `drawFloat` runs first so its `DrawExceedsMax` revert is
-what the caller sees, rather than a confusing balance failure inside the 4626 base.
+`asset` is `BaseStrategy`'s own `ERC20 internal immutable`; do not redeclare it.
+
+The Step 1 test asserts on `strategy.maxWithdraw(lp)`. That still works — `maxWithdraw` is
+served by the TokenizedStrategy singleton, which consults the `availableWithdrawLimit` above.
+Keep the test's expectation of a `DrawExceedsMax` revert on an over-limit withdrawal: the
+ceiling should make the vault refuse before `drawFloat` is ever reached, so if that revert
+does NOT fire, establish which layer refused and report it rather than relaxing the test.
 
 - [ ] **Step 5: Run to verify it passes**
 
