@@ -480,7 +480,9 @@ git commit -m "feat: FT and RT, core-gated mint and burn"
 - Consumes: `FT`, `RT` (Task 4), `Addresses` (Task 1)
 - Produces:
   - `IRateSource.rate() external view returns (uint256)` — NGN per USD in WAD
-  - `Core(address usdc, address rateSource)`, with `ft()`, `rt()`, `oR() returns (uint256)`,
+  - `Core(address usdc, address cngn, address rateSource, address curveFactory, address poolManager)` —
+    five args; the last three are unused until Tasks 7 and 8 but are bound at construction so the
+    core is immutable in its dependencies. Exposes `ft()`, `rt()`, `oR() returns (uint256)`,
     and `split(uint256 usdcIn, address to) returns (uint256 ftOut, uint256 rtOut)`
 
 - [ ] **Step 1: Write the failing test**
