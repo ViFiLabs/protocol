@@ -22,6 +22,18 @@ interface IFeed {
 
 interface IPosm {
     function poolManager() external view returns (address);
+    function name() external view returns (string memory);
+    function symbol() external view returns (string memory);
+}
+
+interface IYearnFactory {
+    function name() external view returns (string memory);
+    function apiVersion() external view returns (string memory);
+}
+
+interface ICurveNGFactory {
+    function pool_count() external view returns (uint256);
+    function pool_list(uint256 i) external view returns (address);
 }
 
 /// @dev The rented-address table is only as good as the chain agrees. This suite is
@@ -47,11 +59,33 @@ contract AddressesTest is ForkFixture {
     }
 
     function test_positionManagerBindsOurPoolManager() public view {
-        assertEq(IPosm(Addresses.POSITION_MANAGER).poolManager(), Addresses.POOL_MANAGER, "posm");
+        // Identity: a wrong-but-plausible NFT position manager sharing our PoolManager
+        // would pass the poolManager() cross-check below vacuously, so both are needed.
+        assertTrue(_eq(IPosm(Addresses.POSITION_MANAGER).name(), "Uniswap v4 Positions NFT"), "posm name");
+        assertTrue(_eq(IPosm(Addresses.POSITION_MANAGER).symbol(), "UNI-V4-POSM"), "posm symbol");
+        assertEq(IPosm(Addresses.POSITION_MANAGER).poolManager(), Addresses.POOL_MANAGER, "posm binding");
     }
 
     function test_feedIsNgnUsd() public view {
         assertTrue(_eq(IFeed(Addresses.NGN_USD_FEED).description(), "NGN / USD"), "feed");
         assertEq(IFeed(Addresses.NGN_USD_FEED).decimals(), 8, "feed dp");
+    }
+
+    function test_yearnFactoryIdentity() public view {
+        assertTrue(_eq(IYearnFactory(Addresses.YEARN_FACTORY).name(), "Yearn v3.0.4 Vault Factory"), "yearn name");
+        assertTrue(_eq(IYearnFactory(Addresses.YEARN_FACTORY).apiVersion(), "3.0.4"), "yearn apiVersion");
+    }
+
+    /// @dev `pool_count()` and `pool_list(i)` are the only identifying calls this
+    /// factory answers - it has no `name()`. A bare "the call did not revert" check
+    /// would pass for plenty of unrelated contracts (any registry with a matching
+    /// selector), so this pins the exact deterministic state at the pinned fork
+    /// block instead: the registry's exact pool count, and the exact pool address
+    /// sitting at index 0. A wrong factory address could not coincidentally hold
+    /// both the same count and the same pool at that index.
+    function test_curveFactoryIdentity() public view {
+        ICurveNGFactory factory = ICurveNGFactory(Addresses.CURVE_NG_FACTORY);
+        assertEq(factory.pool_count(), 728, "curve pool_count");
+        assertEq(factory.pool_list(0), 0x63Eb7846642630456707C3efBb50A03c79B89D81, "curve pool_list(0)");
     }
 }
