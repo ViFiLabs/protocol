@@ -19,6 +19,7 @@
 [submodule "lib/spark-psm"]
 	path = lib/spark-psm
 	url = https://github.com/sparkdotfi/spark-psm
+	ignore = dirty
 [submodule "lib/chainlink-brownie-contracts"]
 	path = lib/chainlink-brownie-contracts
 	url = https://github.com/smartcontractkit/chainlink-brownie-contracts
