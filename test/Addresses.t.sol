@@ -3,6 +3,8 @@ pragma solidity 0.8.30;
 
 import {ForkFixture} from "./ForkFixture.sol";
 import {Addresses} from "src/Addresses.sol";
+import {ICurveNGFactory} from "src/interfaces/ICurveNGFactory.sol";
+import {IYearnFactory} from "src/interfaces/IYearnFactory.sol";
 
 interface IERC20Meta {
     function symbol() external view returns (string memory);
@@ -24,16 +26,6 @@ interface IPosm {
     function poolManager() external view returns (address);
     function name() external view returns (string memory);
     function symbol() external view returns (string memory);
-}
-
-interface IYearnFactory {
-    function name() external view returns (string memory);
-    function apiVersion() external view returns (string memory);
-}
-
-interface ICurveNGFactory {
-    function pool_count() external view returns (uint256);
-    function pool_list(uint256 i) external view returns (address);
 }
 
 /// @dev The rented-address table is only as good as the chain agrees. This suite is
