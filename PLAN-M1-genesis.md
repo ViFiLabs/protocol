@@ -667,8 +667,11 @@ git commit -m "feat: core split against the Chainlink NGN rate"
   - `maxDraw() returns (uint256)` — how much of the float may leave right now
   - `error DrawExceedsMax(uint256 requested, uint256 max)`
 
-`maxDraw()` returns `aU` minus USDC committed to live positions. In milestone 1 nothing is
-committed until genesis runs, so it equals `aU` before genesis and the uncommitted remainder after.
+`maxDraw()` returns `aU` outright. There is no separate "committed" counter: when the core
+deploys float into a position, `seedVpamm` **decrements `aU`** and the value reappears as
+`NAV_LP`. That is what makes canon's `nav() = A_U + Σ NAV_LP` conserve value across a
+deployment — leaving `aU` whole while also booking `NAV_LP` would report 150k of NAV on 100k
+of capital.
 
 - [ ] **Step 1: Write the failing test**
 
@@ -715,7 +718,6 @@ Expected: FAIL — `putFloat` undefined.
 
 ```solidity
     uint256 public aU;              // the float, USDC 6 dp
-    uint256 public committedUsdc;   // USDC deployed into live positions
 
     error DrawExceedsMax(uint256 requested, uint256 max);
 
@@ -938,7 +940,7 @@ remapping. `Core` must also declare `is IUnlockCallback`.
     /// Core-side custody is what makes NAV_LP core-side, per Valuations.nav.
     function seedVpamm(uint256 usdcFromFloat) external returns (uint128 liquidity) {
         if (usdcFromFloat > maxDraw()) revert DrawExceedsMax(usdcFromFloat, maxDraw());
-        committedUsdc += usdcFromFloat;
+        aU -= usdcFromFloat;   // the float falls by what it deployed; it reappears as NAV_LP
         uint256 wad = usdcFromFloat * USDC_TO_WAD;
         uint256 ftLeg = (wad * oR()) / 1e18;
         ft.mint(address(this), ftLeg);
@@ -1087,15 +1089,12 @@ forge test --match-test test_allocatorCannotDraw -vvv
 ```
 Expected: FAIL — `CoreFloatStrategy` not found.
 
-- [ ] **Step 3: Tighten `maxDraw` to exclude committed float**
+- [ ] **Step 3: No `maxDraw` change is needed**
 
-In `Core.sol`, `seedVpamm` must increase `committedUsdc`, and:
-
-```solidity
-    function maxDraw() public view returns (uint256) {
-        return aU > committedUsdc ? aU - committedUsdc : 0;
-    }
-```
+An earlier draft retightened `maxDraw` here to subtract a `committedUsdc` counter. That
+counter no longer exists: `seedVpamm` decrements `aU` directly (Task 8), so `maxDraw()`
+returning `aU` is already the uncommitted float. The Step 1 test's expectation of `20_000e6`
+withdrawable after depositing 100k and seeding 80k holds under that definition. Skip to Step 4.
 
 - [ ] **Step 4: Implement the strategy**
 
