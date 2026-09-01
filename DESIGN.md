@@ -148,9 +148,10 @@ pro rata — the Thm-2 unwind, inherited rather than implemented.
 ## Open questions the first tests answer
 
 - **Curve NG accepts `fee = 0`.** `deploy_plain_pool` deployed a live pool with `fee = 0`
-  at `0x110b17fcB15406B8155A7fc67D4a06f8595e7653` on the pinned fork block — it was not
-  refused. `CURVE_FEE` for Task 7 is therefore `0`, not the 1 bps fallback. Established by
-  `test_curveAcceptsZeroFee` in `test/Probes.t.sol`.
+  at `0x110b17fcB15406B8155A7fc67D4a06f8595e7653` on the pinned fork block; the deployed
+  pool's own `fee()` read back `0`, so the factory stored the literal value rather than
+  clamping it to a floor. `CURVE_FEE` for Task 7 is therefore `0`, not the 1 bps fallback.
+  Established by `test_curveAcceptsZeroFee` in `test/Probes.t.sol`.
 - **`deploy_new_vault` is permissionless on the Base 3.0.4 factory.** `lp`, an address
   holding no roles, called it directly and got back a vault. Established by
   `test_yearnDeployNewVaultIsPermissionless` in `test/Probes.t.sol`.
