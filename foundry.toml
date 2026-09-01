@@ -78,6 +78,16 @@ remappings = [
     "forge-std/=lib/forge-std/src/",
     "ds-test/=lib/forge-std/lib/ds-test/src/",
     "solmate/=lib/v4-core/lib/solmate/",
+    # Vendor interfaces for the rented protocols. Submoduled rather than
+    # hand-written: for a surface we IMPLEMENT (Yearn's BaseStrategy) a
+    # signature mismatch is silent, and for PSM3 a transposed assetIn/assetOut
+    # compiles and swaps the wrong way. Curve is Vyper-only, so its interfaces
+    # stay hand-written under src/interfaces/ and are pinned by fork assertions.
+    "@yearn/=lib/tokenized-strategy/src/",
+    "@spark/=lib/spark-psm/src/",
+    # spark-psm's IPSM3 imports IERC20 from this; used only as a return type.
+    "erc20-helpers/=lib/erc20-helpers/src/",
+    "@chainlink/=lib/chainlink-brownie-contracts/contracts/src/",
 ]
 
 # The seed is fixed and shared by every profile (mirrored in .env as
