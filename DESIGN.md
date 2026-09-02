@@ -174,13 +174,16 @@ pro rata — the Thm-2 unwind, inherited rather than implemented.
   `maxWithdraw` override — `maxWithdraw` is `external` on the TokenizedStrategy singleton
   and cannot be overridden. Established by `test_allocatorCannotDrawCommittedFloat` in
   `test/FloatStrategy.t.sol`.
+- **A v4 pool initialises with a static `fee` of `0` and no hook.** `openVpammPool` does it
+  with `IHooks(address(0))` and `fee = 0`, and the pool then accepts a full-range position and
+  prices it back at `O_R`. Established by `test_genesis_vpammOpensAtPrEqualsOr` in
+  `test/Genesis.t.sol`.
+
 Still open, each with the task that closes it — no single task answers them all:
 
 - What `A` does the FT/cNGN pair want? A measurement, not a choice. **Milestone 2**, not
   genesis: `A` only shows itself once the pool is traded against, and genesis needs only a
   pool that opens at parity, which any sane `A` gives. Task 7 uses `A = 100` as a placeholder.
-- Can a v4 pool be initialised with a static `fee` of `0` and no hook? **Task 8**'s
-  `openVpammPool` either does it or fails trying.
 
 ## What this does not prove
 
