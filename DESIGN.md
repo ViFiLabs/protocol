@@ -100,7 +100,7 @@ remains the production answer if the windows ever diverge as they did pre-2023.
 |---|---|---|
 | `FT.sol`, `RT.sol` | ERC-20s, mint/burn gated to the core | ~50 |
 | `Core.sol` | `split` / `recombine` against `O_R`; holds the float `A_U`; custodies both LP positions; books `NAV_LP`; exposes `nav() = A_U + Σ NAV_LP`, `putFloat`, `drawFloat`, `maxDraw`, and a one-time `setFloatStrategy` binding that gates the float pair | ~262 |
-| `CoreFloatStrategy.sol` | Yearn TokenizedStrategy: `_deployFunds` → `putFloat`, `_freeFunds` → `drawFloat`, `_harvestAndReport` → claim on `nav()`, `maxWithdraw` → `core.maxDraw()` | ~100 |
+| `CoreFloatStrategy.sol` | Yearn `BaseStrategy`: `_deployFunds` → `putFloat`, `_freeFunds` → `drawFloat`, `_harvestAndReport` → `nav()` plus any idle asset, and `availableWithdrawLimit` → `core.maxDraw()` plus idle. **Not** `maxWithdraw`, which is `external` on the TokenizedStrategy singleton and cannot be overridden | 45 |
 | ~~`SUSDSStrategy.sol`~~ | Deferred to milestone 2 — genesis needs no yield leg | — |
 | `interfaces/` | Hand-written for **Curve only** — stableswap-ng is Vyper, so no Solidity header exists to import. Their signatures are pinned by fork assertions, the same tripwire the addresses get | ~40 |
 
@@ -164,6 +164,16 @@ pro rata — the Thm-2 unwind, inherited rather than implemented.
 - **`deploy_new_vault` is permissionless on the Base 3.0.4 factory.** `lp`, an address
   holding no roles, called it directly and got back a vault. Established by
   `test_yearnDeployNewVaultIsPermissionless` in `test/Probes.t.sol`.
+- **Yearn's allocator honours a strategy's withdraw limit, so core solvency can gate
+  `drawFloat`.** `TokenizedStrategy.withdraw` checks `assets <= _maxWithdraw(owner)` and
+  reverts `ERC4626: withdraw more than max` *before* it calls `freeFunds`, and
+  `_maxWithdraw` is where `availableWithdrawLimit` is consulted; `freeFunds` has exactly
+  one call site, inside `_withdraw`, reachable only through `withdraw`/`redeem`. So the
+  ceiling has no bypass, and `Core.drawFloat`'s own bound is the backstop behind it rather
+  than the thing being relied on. The mechanism is `availableWithdrawLimit`, not a
+  `maxWithdraw` override — `maxWithdraw` is `external` on the TokenizedStrategy singleton
+  and cannot be overridden. Established by `test_allocatorCannotDrawCommittedFloat` in
+  `test/FloatStrategy.t.sol`.
 Still open, each with the task that closes it — no single task answers them all:
 
 - What `A` does the FT/cNGN pair want? A measurement, not a choice. **Milestone 2**, not
@@ -171,10 +181,6 @@ Still open, each with the task that closes it — no single task answers them al
   pool that opens at parity, which any sane `A` gives. Task 7 uses `A = 100` as a placeholder.
 - Can a v4 pool be initialised with a static `fee` of `0` and no hook? **Task 8**'s
   `openVpammPool` either does it or fails trying.
-- Does Yearn's allocator honour a strategy's withdraw limit, so core solvency can gate
-  `drawFloat`? **Task 9**'s adversarial test. Note the mechanism is
-  `availableWithdrawLimit`, not a `maxWithdraw` override — `maxWithdraw` is `external` on
-  the TokenizedStrategy singleton and cannot be overridden.
 
 ## What this does not prove
 
