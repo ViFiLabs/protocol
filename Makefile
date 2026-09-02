@@ -100,15 +100,19 @@ test-pr:
 test-ci:
 	@FOUNDRY_PROFILE=ci $(FORGE) test --isolate
 
-# The POC suite (DESIGN.md, branch poc/external-infra). Every test in it is a fork
-# test against pinned Base mainnet — ForkFixture calls createSelectFork itself and
-# fails loudly on an unset RPC_BASE rather than skipping, so a green run always
-# means the fork was real. The guard turns that failure into one legible line.
+# The POC suite (DESIGN.md, branch poc/external-infra). 49 of its 55 tests are fork
+# tests against pinned Base mainnet — ForkFixture calls createSelectFork itself and
+# fails loudly on an unset RPC_BASE rather than skipping, so a green run means the
+# fork was real for every test that inherits it. The guard turns that failure into
+# one legible line. The other six live in test/Tokens.t.sol, which is `is Test` and
+# selects no fork of its own: --fork-url below runs them against Base at HEAD,
+# unpinned. RPC_BASE must be archive-capable — a public node will not serve
+# Addresses.FORK_BLOCK.
 #
 # No --isolate here: the POC commits no gas snapshots, so the per-transaction gas
 # accounting --isolate buys costs runtime and gates nothing.
 check-rpc-base:
-	@test -n "$(RPC_BASE)" || { echo "error: RPC_BASE unset - every POC test forks Base mainnet (set RPC_BASE in .env or the environment)"; exit 1; }
+	@test -n "$(RPC_BASE)" || { echo "error: RPC_BASE unset - 49 of the 55 POC tests fork Base mainnet at a pinned block, so RPC_BASE must be an archive endpoint (set it in .env or the environment)"; exit 1; }
 
 poc-test: check-rpc-base
 	@$(FORGE) test --fork-url $(RPC_BASE)
