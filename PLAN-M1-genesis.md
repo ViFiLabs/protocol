@@ -794,7 +794,15 @@ function test_genesis_issuerSeedsTheBookOneToOne() public {
 
     assertGt(sG, 0, "S_G > 0 from birth");
     assertEq(ICurvePool(pool).balanceOf(issuer), sG, "Issuer holds S_G");
-    assertApproxEqRel(ICurvePool(pool).get_virtual_price(), 1e18, 1e15, "opens at parity");
+    // NOT get_virtual_price(): Curve mints LP = D on a first deposit, so it reads 1e18 for
+    // ANY opening ratio. Compare the pool's own custodied balances instead; the 1e12 scaling
+    // is Curve's own rate_multiplier normalisation for a 6dp coin against an 18dp one.
+    assertApproxEqAbs(
+        IERC20(Addresses.CNGN).balanceOf(pool) * 1e12,
+        IERC20(address(core.ft())).balanceOf(pool),
+        1e12,
+        "opens at value parity"
+    );
 }
 ```
 
@@ -1207,9 +1215,15 @@ function test_genesis_endToEnd() public {
     // 7: the four genesis invariants.
     assertApproxEqRel(core.pR(), core.oR(), 1e15, "I: P_R = O_R");
     assertGt(sG, 0, "II: S_G > 0 from birth");
-    assertEq(core.nav(), core.aU() + core.navLP(), "III: nav = A_U + NAV_LP");
-    assertApproxEqRel(
-        ICurvePool(pool).get_virtual_price(), 1e18, 1e15, "IV: opening ratio, CM 5.8"
+    // NOT assertEq(nav(), aU() + navLP()) — nav() is *defined* as that sum, so it cannot
+    // fail. Assert conservation instead: the float that entered genesis is still accounted
+    // for, split between what remains liquid and what became the position.
+    assertApproxEqRel(core.nav(), 100_000e6, 1e15, "III: nav conserved across genesis");
+    assertApproxEqAbs(
+        IERC20(Addresses.CNGN).balanceOf(pool) * 1e12,
+        IERC20(address(core.ft())).balanceOf(pool),
+        1e12,
+        "IV: opening ratio, CM 5.8 - value parity of the pool's own custodied balances"
     );
 }
 ```

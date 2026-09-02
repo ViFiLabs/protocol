@@ -119,7 +119,16 @@ The first deliverable. One fork test, mostly deploy-script wiring:
 4. `update_debt(CoreFloatStrategy, x)` → `putFloat(x)` → the core's `A_U = x`
 5. The core splits from `A_U` at `O_R`; `PoolManager.initialize` the RT/FT pool at `P_R = O_R`; mint the full-range position, owned by the core
 6. `deploy_plain_pool([FT, cNGN], A, fee)`; the **Issuer** seeds it 1:1 as first Guarantor, so `S_G > 0` from birth (protocol#50, §7.1.1)
-7. Assert the genesis invariants: `P_R = O_R`, `S_G > 0`, `nav() = A_U + NAV_LP`, and the opening ratio per CM §5.8
+7. Assert the genesis invariants: `P_R = O_R`, `S_G > 0` (as the Issuer's LP *balance*, not
+   `add_liquidity`'s return), `nav()` conserved against the USDC that entered the float, and
+   the opening ratio per CM §5.8 — checked as **value parity between the pool's own custodied
+   balances**, cNGN scaled by `1e12`.
+
+   Not `get_virtual_price() ≈ 1e18`: that **cannot fail on a first deposit**. Curve NG mints
+   `mint_amount = D` when `total_supply == 0`, so `get_virtual_price() = D·1e18/totalSupply`
+   is `1e18` identically for any opening ratio — confirmed empirically against a 3x-lopsided
+   seed. The `1e12` scaling reproduces Curve's own internal `rate_multiplier`
+   (`10^(36-decimals)`), so the parity check is mechanism-identical rather than a heuristic.
 
 **The adversarial test that belongs here**, because it is the sharpest new risk
 in D11: Yearn's debt allocator may call `_freeFunds` on any rebalance, which is
@@ -157,8 +166,9 @@ pro rata — the Thm-2 unwind, inherited rather than implemented.
   `test_yearnDeployNewVaultIsPermissionless` in `test/Probes.t.sol`.
 Still open, each with the task that closes it — no single task answers them all:
 
-- What `A` does the FT/cNGN pair want? A measurement, not a choice. **Task 7** produces it
-  when the pool exists.
+- What `A` does the FT/cNGN pair want? A measurement, not a choice. **Milestone 2**, not
+  genesis: `A` only shows itself once the pool is traded against, and genesis needs only a
+  pool that opens at parity, which any sane `A` gives. Task 7 uses `A = 100` as a placeholder.
 - Can a v4 pool be initialised with a static `fee` of `0` and no hook? **Task 8**'s
   `openVpammPool` either does it or fails trying.
 - Does Yearn's allocator honour a strategy's withdraw limit, so core solvency can gate
