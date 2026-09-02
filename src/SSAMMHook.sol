@@ -635,4 +635,18 @@ contract SSAMMHook is IHooks, IUnlockCallback {
     function amplification(PoolId id) external view returns (uint256) {
         return config[id].amplification;
     }
+
+    /// @notice The decimal scales this pool's two legs were FROZEN at, `10 ** (18 - dec)`
+    /// each, in the key's own currency order. `(0, 0)` for a pool never configured.
+    /// @dev Exposed because `ViFiFactory` needs the same factor twice -- to price the pool at
+    /// value parity and to size the Issuer's genesis seed -- and re-deriving it there from a
+    /// live `decimals()` made three independent derivations of one number with nothing
+    /// checking any of them against the others. The freeze is the whole point (`_wadScale`
+    /// says why): a leg whose `decimals()` moves would silently re-scale reserves already
+    /// deposited, and a caller reading live would move with it while this contract did not.
+    /// Reading it back is what turns that agreement from a comment into a fact.
+    function wadScales(PoolId id) external view returns (uint256 scale0, uint256 scale1) {
+        PoolConfig storage c = config[id];
+        return (c.wadScale0, c.wadScale1);
+    }
 }

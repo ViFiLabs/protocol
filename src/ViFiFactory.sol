@@ -2,12 +2,12 @@
 pragma solidity 0.8.30;
 
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
-import {IERC20Metadata} from "@openzeppelin/contracts/token/ERC20/extensions/IERC20Metadata.sol";
 import {SafeERC20} from "@openzeppelin/contracts/token/ERC20/utils/SafeERC20.sol";
 import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
 import {IPoolManager} from "v4-core/src/interfaces/IPoolManager.sol";
 import {IHooks} from "v4-core/src/interfaces/IHooks.sol";
 import {PoolKey} from "v4-core/src/types/PoolKey.sol";
+import {PoolId, PoolIdLibrary} from "v4-core/src/types/PoolId.sol";
 import {Currency as V4Currency} from "v4-core/src/types/Currency.sol";
 import {FT} from "./FT.sol";
 import {RT} from "./RT.sol";
@@ -24,6 +24,7 @@ import {IRateSource} from "./interfaces/IRateSource.sol";
 /// uses for the same collision.
 contract ViFiFactory {
     using SafeERC20 for IERC20;
+    using PoolIdLibrary for PoolKey;
 
     /// @notice Genesis' three degrees of freedom (`Delta^gen_U`, `I_R`, `zeta`) plus the
     /// per-currency wiring. `iota = 0.1` is canon's and lives in `GenesisMath` (D17).
@@ -212,14 +213,19 @@ contract ViFiFactory {
         GenesisMath.Genesis memory g =
             GenesisMath.construct(c.provision * USDC_TO_WAD, c.genesisOr, c.premium, c.buffer);
         // `W_F` is 18 dp and the counter leg is whatever it declares, so the pair is 1:1 by
-        // VALUE, not by units. The gap is the leg's own, never a hard-coded `1e12`: this is
-        // the same `decimals()` read `_openSsamm` puts through the hook and
-        // `_ssammParityPriceX96` prices the pool at, and it is the number the hook FROZE as
-        // this pool's wad scale. Seeding against a different one funds a book whose two legs
-        // disagree with the price it was opened at. The subtraction cannot underflow: the
-        // hook refuses a leg above 18 dp by name at `initializePool`, which has already run
-        // for any id in the registry.
-        uint256 rwaAmount = g.wF / 10 ** (18 - IERC20Metadata(c.rwaFiat).decimals());
+        // VALUE, not by units. The gap is the leg's own, never a hard-coded `1e12` -- and it
+        // is READ BACK from the hook rather than re-derived from a live `decimals()`. The
+        // hook froze `10 ** (18 - decimals)` for both legs at `initializePool` and scales its
+        // own reserves by it forever after; a second derivation here would be a second
+        // number, agreeing with the first only by the token's continued good behaviour, and
+        // seeding against a different one funds a book whose two legs disagree with the price
+        // the pool was opened at. `_ssammParityPriceX96` reads the same row for the same
+        // reason. Nonzero for any id in the registry: `registerCurrency` refuses an `ssammKey`
+        // whose amplification is zero, and `initializePool` writes both scales in the same
+        // statement as the amplification.
+        bool ftIsCurrency0 = V4Currency.unwrap(c.ssammKey.currency0) == address(c.ft);
+        (uint256 scale0, uint256 scale1) = ssammHook.wadScales(c.ssammKey.toId());
+        uint256 rwaAmount = g.wF / (ftIsCurrency0 ? scale1 : scale0);
         // GenesisMath.ZeroPoolLeg only guards Y_F; W_F can still floor to zero once scaled
         // to rwaFiat's decimals here, one step further down a chain GenesisMath cannot see
         // (it is asset-blind). The venue does not change that: measured with this line
@@ -228,8 +234,7 @@ contract ViFiFactory {
         // layer that knows nothing about rwaFiat's decimals. The cause is refused here.
         if (rwaAmount == 0) revert ZeroRwaLeg();
 
-        (uint256 amount0, uint256 amount1) =
-            V4Currency.unwrap(c.ssammKey.currency0) == address(c.ft) ? (g.wF, rwaAmount) : (rwaAmount, g.wF);
+        (uint256 amount0, uint256 amount1) = ftIsCurrency0 ? (g.wF, rwaAmount) : (rwaAmount, g.wF);
 
         IERC20(address(c.ft)).safeTransferFrom(msg.sender, address(this), g.wF);
         IERC20(c.rwaFiat).safeTransferFrom(msg.sender, address(this), rwaAmount);
@@ -248,13 +253,15 @@ contract ViFiFactory {
     /// currency0 < currency1, FT is CREATEd at a nonce-dependent address two lines before
     /// this call, and every amount the hook is later handed is `(amount0, amount1)` in THAT
     /// order. Curve was told `[ft, rwaFiat]` and could be; v4 cannot.
-    /// @dev The hook is configured BEFORE the pool is initialised, which is the opposite of
-    /// the order the two reads suggest. Nothing about `initializePool` needs the v4 pool to
-    /// exist — a `PoolId` is a hash of the key, and this hook takes no `beforeInitialize` —
-    /// while `initializePool` is where a leg wider than 18 decimals is refused BY NAME
-    /// (`UnsupportedDecimals`). Priced first, a 78-decimal leg would instead panic
-    /// anonymously inside `10 ** decimals()` below, which is the class of failure this
-    /// design has spent two tasks eliminating.
+    /// @dev The hook is configured BEFORE the pool is initialised, and that order is now
+    /// load-bearing rather than merely tidy: `_ssammParityPriceX96` prices the pool off the
+    /// scale `initializePool` froze, so the freeze has to have happened. Nothing about
+    /// `initializePool` needs the v4 pool to exist — a `PoolId` is a hash of the key, and this
+    /// hook takes no `beforeInitialize` — while `initializePool` is where a leg wider than 18
+    /// decimals is refused BY NAME (`UnsupportedDecimals`), which is the class of anonymous
+    /// failure this design has spent two tasks eliminating. Reversed, the price would be
+    /// computed against an unconfigured pool's zero scale and divide by zero, and a
+    /// 78-decimal leg would reach that division before anything named it.
     function _openSsamm(CurrencyParams calldata p, address ft) internal returns (PoolKey memory key) {
         (V4Currency c0, V4Currency c1) = p.rwaFiat < ft
             ? (V4Currency.wrap(p.rwaFiat), V4Currency.wrap(ft))
@@ -267,7 +274,7 @@ contract ViFiFactory {
             hooks: IHooks(address(ssammHook))
         });
         ssammHook.initializePool(key, p.ssammA);
-        poolManager.initialize(key, _ssammParityPriceX96(p.rwaFiat, V4Currency.unwrap(c0) == ft));
+        poolManager.initialize(key, _ssammParityPriceX96(key.toId(), V4Currency.unwrap(c0) == ft));
     }
 
     /// @dev The RT/FT vpAMM leg as a vanilla full-range Uniswap v4 pool, no hook, opened at
@@ -312,17 +319,23 @@ contract ViFiFactory {
     /// FT is worth one whole unit of fiat, off by the entire decimal gap. This is why
     /// `_sqrtPriceX96` above is not reused: it answers a different question (FT against RT at
     /// a rate) and needs no decimal correction precisely because that pair has no gap.
-    /// @dev The fiat leg's `decimals()` is read, not assumed to be 6. The hook scales its own
-    /// reserves by `10 ** (18 - decimals)`, and a pool whose opening price and whose curve
-    /// disagreed about the gap would be wrong in the one place nothing reads until a swap.
-    /// The read cannot overflow `10 **`: `_openSsamm` has already put the same value through
-    /// the hook, which refuses anything above 18 dp.
+    /// @dev The fiat leg's scale is READ BACK OFF THE HOOK, not re-derived from a live
+    /// `decimals()` and not assumed to be 6. The hook scales its own reserves by
+    /// `10 ** (18 - decimals)` frozen at `initializePool`, and a pool whose opening price and
+    /// whose curve disagreed about the gap would be wrong in the one place nothing reads
+    /// again until a swap. Taking the number from the contract that will use it is what makes
+    /// that agreement a fact rather than an assertion about a token's good behaviour.
+    /// @dev `FT_UNIT / scale` is exact and cannot divide by zero: the scale is
+    /// `10 ** (18 - dec)` for some `dec <= 18` (the hook refuses wider by name), so it divides
+    /// 1e18 exactly and is at least 1 for any pool `initializePool` has run on — which
+    /// `_openSsamm` guarantees by calling it one line above.
     /// @dev `sqrt(x * 2^192) = sqrt(x) * 2^96`; mulDiv carries the 512-bit intermediate. The
     /// largest reachable result is a 0-dp fiat leg as currency1, `sqrt(1e18 * 2^192) ~ 2.5e37`,
     /// far below 2^160, so the cast cannot truncate — and both extremes sit well inside
     /// TickMath's `MIN_SQRT_PRICE`/`MAX_SQRT_PRICE`, so v4 accepts the price it is handed.
-    function _ssammParityPriceX96(address rwaFiat, bool ftIsCurrency0) internal view returns (uint160) {
-        uint256 fiatUnit = 10 ** IERC20Metadata(rwaFiat).decimals();
+    function _ssammParityPriceX96(PoolId id, bool ftIsCurrency0) internal view returns (uint160) {
+        (uint256 scale0, uint256 scale1) = ssammHook.wadScales(id);
+        uint256 fiatUnit = FT_UNIT / (ftIsCurrency0 ? scale1 : scale0);
         uint256 ratioX192 = ftIsCurrency0 ? Math.mulDiv(fiatUnit, Q192, FT_UNIT) : Math.mulDiv(FT_UNIT, Q192, fiatUnit);
         return uint160(Math.sqrt(ratioX192));
     }

@@ -57,6 +57,35 @@ contract Fiat18 is ERC20 {
     constructor() ERC20("ViFi Fiat Eighteen", "F18") {}
 }
 
+/// @dev A fiat leg that answers the hook and the factory differently. Not a plausible
+/// token — it IS the disagreement, made observable. `SSAMMHook.initializePool` FREEZES
+/// `10 ** (18 - decimals)` per leg, and the factory used to re-derive that same factor twice
+/// from a live read: once to price the pool at value parity, once to size the Issuer's
+/// genesis seed. Three derivations of one number, none checked against the others, with the
+/// agreement asserted only in a comment. This token is what makes the other two disagree
+/// with the frozen one.
+/// @dev Answers on `msg.sender` rather than on a read COUNTER, deliberately: which of a
+/// pool's two legs `initializePool` reads first depends on the FT/fiat address ordering,
+/// which is a property of the factory's CREATE nonce, so a counter would key the flip to
+/// something this test cannot choose.
+/// @dev A mutable `decimals()` is not only adversarial. It is what an upgradeable fiat token
+/// is, and it is the exact risk the hook's freeze exists to absorb — see `_wadScale`.
+contract TwoFacedFiat is ERC20 {
+    address internal immutable trusted;
+
+    constructor(address trusted_) ERC20("ViFi Two Faced", "TF2") {
+        trusted = trusted_;
+    }
+
+    function decimals() public view override returns (uint8) {
+        return msg.sender == trusted ? 6 : 8;
+    }
+
+    function mint(address to, uint256 amount) external {
+        _mint(to, amount);
+    }
+}
+
 /// @notice `ViFiFactory.createCurrency` against the rented stack (DESIGN-createCurrency.md
 /// D15/D16). The headline property is CM section 5.8 Definition 10's seeding rule — the
 /// vpAMM opens at the PARALLEL price `rho = I_R`, not at `O_R` — which milestone 1 got
@@ -876,6 +905,52 @@ contract FactoryTest is ForkFixture {
         // call and has no way to return a token stranded on it.
         assertEq(c.ft.balanceOf(address(factory)), 0, "the factory keeps no FT");
         assertEq(IERC20(Addresses.CNGN).balanceOf(address(factory)), 0, "the factory keeps no fiat");
+    }
+
+    /// @dev One number, one derivation. The hook FREEZES `10 ** (18 - decimals)` per leg at
+    /// `initializePool`, and the factory reads it back for both of the things it used to
+    /// re-derive live: the pool's opening price and the size of the Issuer's genesis seed.
+    /// `TwoFacedFiat` is what separates the two — it tells the hook 6 dp and the factory 8 —
+    /// so each assertion below fails on the live read and passes on the frozen one.
+    /// @dev The Issuer is funded for the WRONG sizing as well as the right one, so the seed
+    /// assertion fails on the number rather than on a balance. A test that starved the wrong
+    /// path would pass against any refusal at all, including an unrelated one.
+    /// @dev Both halves matter for different reasons. The seed is recoverable-looking and is
+    /// not: the pool would simply hold a book skewed by the whole decimal gap. The PRICE is
+    /// worse — nothing reads `slot0` again until a swap, so a pool opened on the wrong scale
+    /// is wrong in the one place no later assertion looks.
+    function test_createCurrency_pricesAndSeedsOnTheScaleTheHookFroze() public {
+        TwoFacedFiat fiat = new TwoFacedFiat(address(hook));
+        bytes32 id = _createWithFiat("vFROZE", address(fiat));
+        MetaVifi.Currency memory c = meta.currency(id);
+        PoolId ssammId = _ssammId(c);
+        bool ftFirst = address(c.ft) < address(fiat);
+
+        (uint256 scale0, uint256 scale1) = hook.wadScales(ssammId);
+        assertEq(ftFirst ? scale1 : scale0, 1e12, "the hook froze the fiat leg at the 6 dp it was shown");
+        assertEq(ftFirst ? scale0 : scale1, 1, "and FT at 18");
+
+        (uint160 sqrtPriceX96,,,) = StateLibrary.getSlot0(IPoolManager(Addresses.POOL_MANAGER), ssammId);
+        assertEq(
+            sqrtPriceX96,
+            ftFirst ? SSAMM_PARITY_FT_FIRST : SSAMM_PARITY_FIAT_FIRST,
+            "the pool opens on the frozen scale, not on what decimals() told the factory"
+        );
+
+        uint256 wF = c.ft.balanceOf(issuer);
+        uint256 frozenLeg = wF / 1e12;
+        fiat.mint(issuer, frozenLeg * 100); // 100x: what the live 8-dp read would have asked for
+
+        vm.startPrank(issuer);
+        c.ft.approve(address(factory), wF);
+        fiat.approve(address(factory), type(uint256).max);
+        factory.seedCurrency(id);
+        vm.stopPrank();
+
+        (uint256 r0, uint256 r1) = hook.reserves(ssammId);
+        (uint256 ftReserve, uint256 fiatReserve) = ftFirst ? (r0, r1) : (r1, r0);
+        assertEq(ftReserve, wF, "the whole W_F went into the FT leg");
+        assertEq(fiatReserve, frozenLeg, "and the counter leg is sized on the frozen scale too");
     }
 
     /// @dev The rate FALLS between the two transactions. `createCurrency` minted the Issuer
