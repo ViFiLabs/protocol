@@ -28,7 +28,6 @@ contract FloatStrategyTest is TokenizedStrategyBootstrap {
             Addresses.USDC,
             Addresses.CNGN,
             address(new ChainlinkRateSource(Addresses.NGN_USD_FEED)),
-            Addresses.CURVE_NG_FACTORY,
             Addresses.POOL_MANAGER
         );
         impl = new MetaVifiFloatStrategy(core);

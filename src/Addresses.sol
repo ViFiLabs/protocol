@@ -21,8 +21,6 @@ library Addresses {
     // position through unlock/modifyLiquidity, so the position NFT is not in the design.
     // Kept because the assertion is what proves the fork is the Base v4 deployment we mean.
     address internal constant POSITION_MANAGER = 0x7C5f5A4bBd8fD63184577525326123B519429bDc;
-    // pool_count()=728
-    address internal constant CURVE_NG_FACTORY = 0xd2002373543Ce3527023C75e7518C274A51ce712;
     // name()="Yearn v3.0.4 Vault Factory"
     address internal constant YEARN_FACTORY = 0x770D0d1Fb036483Ed4AbB6d53c1C88fb277D812F;
     // description()="NGN / USD", decimals()=8

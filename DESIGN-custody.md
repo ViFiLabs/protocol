@@ -8,7 +8,9 @@ Decisions continue at D19.*
 Milestone 1 rented five protocols and put both books in different venues: the vpAMM on
 Uniswap v4, the ssAMM on Curve stableswap-ng. That was the cheapest way to get a stable
 curve without writing one, and it worked — but it left the protocol with two venues, two
-integration surfaces, and no single path a swap could take from USDC to fiat.
+integration surfaces, and no single path a swap could take from USDC to fiat. Task 6 of
+`PLAN-M2a` carried D19 out: Curve's factory and pool left the rented set, leaving four
+protocols rented — v4, Yearn, Sky PSM3 and Chainlink.
 
 The user's direction closes that: **every pool is a Uniswap v4 pool**, which makes a single
 router possible, and makes the swap path expressible as three hops through one venue. The

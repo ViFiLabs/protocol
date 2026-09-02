@@ -6,7 +6,6 @@ import {Addresses} from "src/Addresses.sol";
 import {MetaVifi} from "src/MetaVifi.sol";
 import {MetaVifiFloatStrategy} from "src/MetaVifiFloatStrategy.sol";
 import {ChainlinkRateSource} from "src/ChainlinkRateSource.sol";
-import {ICurvePool} from "src/interfaces/ICurvePool.sol";
 import {IYearnFactory} from "src/interfaces/IYearnFactory.sol";
 import {IYearnVault} from "src/interfaces/IYearnVault.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
@@ -21,24 +20,13 @@ contract GenesisTest is TokenizedStrategyBootstrap {
     MetaVifi internal core;
     address internal rateSource;
 
-    // Task 3's probe (test_curveAcceptsZeroFee in Probes.t.sol): the factory accepted a
-    // literal zero fee and the deployed pool's own fee() read back 0.
-    uint256 internal constant CURVE_FEE = 0;
-
     // The vpAMM opens with a zero LP fee and 60-tick spacing, the brief's parameters.
     uint24 internal constant VPAMM_FEE = 0;
     int24 internal constant VPAMM_TICK_SPACING = 60;
 
-    // The ssAMM's amplification. A placeholder, and DESIGN.md says so: A only shows itself
-    // once the pool is traded against, which is milestone 2. Genesis needs a pool that
-    // opens at parity, which any sane A gives.
-    uint256 internal constant SSAMM_A = 100;
-
-    // Genesis sizing: the float the LP funds, the half of it committed to the vpAMM, and
-    // the USDC the Issuer splits to seed the ssAMM book.
+    // Genesis sizing: the float the LP funds, and the half of it committed to the vpAMM.
     uint256 internal constant GENESIS_FLOAT = 100_000e6;
     uint256 internal constant VPAMM_SEED = 50_000e6;
-    uint256 internal constant SSAMM_SEED = 10_000e6;
 
     // Every bit of Yearn v3.0.4's `Roles` flag — 14 members, so 2**14 - 1. The factory
     // records a role manager but grants it nothing, so genesis has to take the roles it
@@ -80,8 +68,7 @@ contract GenesisTest is TokenizedStrategyBootstrap {
     }
 
     function _deployCore() internal returns (MetaVifi) {
-        return
-            new MetaVifi(Addresses.USDC, Addresses.CNGN, rateSource, Addresses.CURVE_NG_FACTORY, Addresses.POOL_MANAGER);
+        return new MetaVifi(Addresses.USDC, Addresses.CNGN, rateSource, Addresses.POOL_MANAGER);
     }
 
     function _vpammId() internal view returns (PoolId) {
@@ -96,49 +83,17 @@ contract GenesisTest is TokenizedStrategyBootstrap {
         (sqrtPriceX96, tick,,) = StateLibrary.getSlot0(IPoolManager(Addresses.POOL_MANAGER), _vpammId());
     }
 
-    /// @dev protocol#50's genesis seed, extracted so the standalone test below and the
-    /// end-to-end sequence drive the same code: funds the Issuer, splits `usdcIn` at O_R,
-    /// and puts the whole FT leg into `pool` against an equal value of cNGN.
-    /// @dev `sG` is the Issuer's LP *balance*, which is what canon calls S_G (DESIGN.md
-    /// step 7); `minted` is what `add_liquidity` claimed to mint. They are returned
-    /// separately because their agreement is an assertion, not an axiom.
-    function _issuerSeed(MetaVifi c, address pool, uint256 usdcIn)
-        internal
-        returns (uint256 sG, uint256 minted, uint256 ftOut)
-    {
-        // The amounts array is positional, so the pool's coin order is checked rather than
-        // assumed: transposed, the seed sends 13.33M *cNGN-denominated* units of FT and the
-        // downstream balance assertions all measure the wrong pair.
-        assertEq(ICurvePool(pool).coins(0), address(c.ft()), "coin 0 is FT");
-        assertEq(ICurvePool(pool).coins(1), Addresses.CNGN, "coin 1 is cNGN");
-
-        // The Issuer needs both legs: FT from a split, cNGN from the chain. The cNGN leg is
-        // sized at the rate rather than at a round number — 10,000 USDC at the pinned
-        // block's O_R (~1,333 NGN/USD) splits into ~13.33M FT, and an earlier fixed 10M
-        // funding reverted "transfer amount exceeds balance". floor(usdcIn * O_R / 1e18) is
-        // exactly `cngnLeg` below, because the two nested floors collapse into one.
-        fundUSDC(issuer, usdcIn);
-        fundCNGN(issuer, (usdcIn * c.oR()) / 1e18);
-        vm.startPrank(issuer);
-        IERC20(Addresses.USDC).approve(address(c), usdcIn);
-        (ftOut,) = c.split(usdcIn, issuer);
-
-        uint256 cngnLeg = ftOut / 1e12; // FT is WAD, cNGN is 6 dp
-        IERC20(address(c.ft())).approve(pool, ftOut);
-        IERC20(Addresses.CNGN).approve(pool, cngnLeg);
-        uint256[] memory amounts = new uint256[](2);
-        amounts[0] = ftOut;
-        amounts[1] = cngnLeg;
-        minted = ICurvePool(pool).add_liquidity(amounts, 0);
-        vm.stopPrank();
-
-        sG = ICurvePool(pool).balanceOf(issuer);
-    }
-
-    /// @dev DESIGN.md's seven genesis steps, in order, in one test, against the real
-    /// rented stack: Yearn's v3.0.4 factory and vault, Uniswap v4's PoolManager, Curve's
-    /// stableswap-ng factory and Chainlink's NGN/USD feed. Ends on the four genesis
-    /// invariants.
+    /// @dev DESIGN.md's genesis sequence, steps 1-5, driven end to end against the real
+    /// rented stack: Yearn's v3.0.4 factory and vault, Uniswap v4's PoolManager and
+    /// Chainlink's NGN/USD feed. The ssAMM leg (step 6, the Issuer seeding the book 1:1) is
+    /// deliberately not driven here — it moved off Curve onto a v4 pool behind the ssAMM
+    /// hook (D19/D22), reached through `ViFiFactory.createCurrency`/`seedCurrency` rather
+    /// than through this core directly, and `Factory.t.sol`'s
+    /// `test_seedCurrency_givesTheIssuerGenesisGuarantorShares` already proves S_G > 0 from
+    /// birth and reserve value parity on that path. Standing up a `ViFiFactory` and hook
+    /// here too, just to re-run that proof against a vault-funded float, would test the
+    /// same claim twice; this test's own subject is the vault-driven float and the vpAMM,
+    /// so it ends on the two invariants that are actually its own.
     ///
     /// The vault is driven, not just deployed. Steps 2-4 are what make the design's central
     /// claim testable — that a rented ERC-4626 allocator can fund the core's float without
@@ -146,11 +101,8 @@ contract GenesisTest is TokenizedStrategyBootstrap {
     /// it (add_strategy, a debt cap, an LP deposit, update_debt), not by calling the
     /// strategy directly.
     ///
-    /// Every invariant below was checked by mutation, not by reasoning — DESIGN.md's
-    /// milestone-1 Result table records which source edit fails which one. Invariant II is the weakest of the four on its own: it fails
-    /// only if the seed did not happen. It is here because "S_G > 0 from birth" is a
-    /// property of the SEQUENCE — the book is guarantor-backed before anything can trade
-    /// against it — and this is the only test that runs the sequence.
+    /// Both invariants below were checked by mutation, not by reasoning — DESIGN.md's
+    /// milestone-1 Result table records which source edit fails which one.
     function test_genesis_endToEnd() public {
         // 1: FT, RT and the core, bound to the Chainlink feed at construction. A fresh core,
         // not setUp's: setUp binds `lp` as the float strategy and that binding is once-only.
@@ -194,93 +146,27 @@ contract GenesisTest is TokenizedStrategyBootstrap {
         uint128 liq = genesisCore.seedVpamm(VPAMM_SEED);
         assertGt(liq, 0, "vpAMM seeded");
 
-        // 6: the Issuer seeds the ssAMM book 1:1 as the first Guarantor (protocol#50 7.1.1).
-        address pool = genesisCore.openSsammPool(SSAMM_A, CURVE_FEE);
-        (uint256 sG,,) = _issuerSeed(genesisCore, pool, SSAMM_SEED);
-
-        // 7: the four genesis invariants.
-        uint256 ftHeld = IERC20(address(genesisCore.ft())).balanceOf(pool);
-        uint256 cngnHeldInWad = IERC20(Addresses.CNGN).balanceOf(pool) * 1e12;
-        emit log_named_uint("I   rho (NGN per USD, WAD)", genesisCore.rho());
-        emit log_named_uint("I   O_R (NGN per USD, WAD)", genesisCore.oR());
-        emit log_named_uint("II  S_G (Issuer LP balance)", sG);
-        emit log_named_uint("III nav() (USDC 6dp)", genesisCore.nav());
-        emit log_named_uint("III   A_U", genesisCore.aU());
-        emit log_named_uint("III   NAV_LP", genesisCore.navLP());
-        emit log_named_uint("IV  FT held by the pool (WAD)", ftHeld);
-        emit log_named_uint("IV  cNGN held by the pool, x1e12", cngnHeldInWad);
+        // 6: the two genesis invariants this test proves.
+        emit log_named_uint("I  rho (NGN per USD, WAD)", genesisCore.rho());
+        emit log_named_uint("I  O_R (NGN per USD, WAD)", genesisCore.oR());
+        emit log_named_uint("II nav() (USDC 6dp)", genesisCore.nav());
+        emit log_named_uint("II   A_U", genesisCore.aU());
+        emit log_named_uint("II   NAV_LP", genesisCore.navLP());
 
         // I on its own does NOT pin the pool's orientation: flipping BOTH the branch in
         // _sqrtPriceX96FromOr and the one in rho() leaves this equality exactly intact, and
         // the pool then quotes the reciprocal. Measured. What rejects that upside-down pool
-        // from THIS test is III, two lines down — the inverted price strands one leg at
+        // from THIS test is II, two lines down — the inverted price strands one leg at
         // mint, so NAV_LP marks 25,000.014069 instead of 50,000 and conservation breaks.
         // The direct rejection lives in test_genesis_vpammOpensAtPrEqualsOr's off-chain
         // sqrt price and tick sign.
         assertApproxEqRel(genesisCore.rho(), genesisCore.oR(), 1e15, "I: P_R = O_R");
-        assertGt(sG, 0, "II: S_G > 0 from birth");
         // NOT assertEq(nav(), aU() + navLP()) — nav() is *defined* as that sum, so that
         // form cannot fail. This is conservation instead: the float that entered genesis is
         // still accounted for, now split between what stayed liquid and what became the
         // position. The superseded par-sum mark read 150k here.
-        assertApproxEqRel(genesisCore.nav(), GENESIS_FLOAT, 1e15, "III: nav conserved across genesis");
-        assertLe(genesisCore.nav(), GENESIS_FLOAT, "III: and rounding never invents value");
-        // NOT get_virtual_price() ~ 1e18: Curve mints LP == D on a first deposit, so that
-        // reads 1e18 for ANY opening ratio (confirmed against a 3x-lopsided seed). This is
-        // value parity between the pool's own custodied balances, cNGN scaled by 1e12 —
-        // which is Curve's own rate_multiplier normalisation, 10**(36-decimals).
-        assertApproxEqAbs(
-            cngnHeldInWad, ftHeld, 1e12, "IV: opening ratio, CM 5.8 - value parity of the pool's custodied balances"
-        );
-    }
-
-    /// @dev protocol#50: the Issuer is the first Guarantor and seeds the book 1:1,
-    /// so S_G > 0 from birth and the first-deposit inflation surface closes at genesis.
-    function test_genesis_issuerSeedsTheBookOneToOne() public {
-        address pool = core.openSsammPool(SSAMM_A, CURVE_FEE);
-        assertTrue(pool != address(0), "pool created");
-
-        (uint256 sG, uint256 minted, uint256 ftOut) = _issuerSeed(core, pool, SSAMM_SEED);
-
-        emit log_named_address("ssAMM pool", pool);
-        emit log_named_uint("S_G (Issuer LP balance)", sG);
-        emit log_named_uint("get_virtual_price()", ICurvePool(pool).get_virtual_price());
-
-        assertGt(sG, 0, "S_G > 0 from birth");
-        assertEq(sG, minted, "the Issuer holds exactly what add_liquidity claimed to mint");
-        assertApproxEqRel(ICurvePool(pool).get_virtual_price(), 1e18, 1e15, "opens at parity");
-
-        // get_virtual_price() alone does NOT prove parity: Curve mints LP == D on a
-        // pool's very first add_liquidity, so virtual_price reads ~1e18 for ANY opening
-        // deposit, balanced or not (verified: a deliberately 3x-lopsided cNGN seed on
-        // this same pool still read exactly 1e18). The assertion above is the brief's
-        // check and stays, but the real 1:1-value proof is the pool's own custodied
-        // balances, scaled to a common unit and compared directly.
-        uint256 ftHeld = IERC20(address(core.ft())).balanceOf(pool);
-        uint256 cngnHeldInWad = IERC20(Addresses.CNGN).balanceOf(pool) * 1e12;
-        assertEq(ftHeld, ftOut, "pool custodies the full FT leg");
-        // Off by less than 1e12 (one unit of cNGN's 6dp precision): cngnLeg = ftOut / 1e12
-        // truncates FT's sub-cNGN-precision dust, so exact equality is the wrong bar here.
-        assertApproxEqAbs(cngnHeldInWad, ftHeld, 1e12, "cNGN leg equals the FT leg in value: genuine 1:1 seed");
-    }
-
-    /// @dev setUp's `new MetaVifi(...)` makes this test contract the deployer, so any other
-    /// address — including a funded, otherwise-legitimate actor like the Issuer — must be
-    /// refused. Mirrors FloatTest's test_setFloatStrategy_revertsIfNotDeployer for the
-    /// same reason: ssammPool feeds milestone 2's swap leg and the G-book's NAV, so an
-    /// arbitrary caller must not be able to point it at a pool of their choosing.
-    function test_openSsammPool_revertsIfNotDeployer() public {
-        vm.prank(issuer);
-        vm.expectRevert(MetaVifi.NotDeployer.selector);
-        core.openSsammPool(100, CURVE_FEE);
-    }
-
-    /// @dev The deployer itself is refused a second time too: ssammPool is set-once, the
-    /// same shape as setFloatStrategy's FloatStrategyAlreadySet guard.
-    function test_openSsammPool_revertsIfAlreadySet() public {
-        core.openSsammPool(100, CURVE_FEE);
-        vm.expectRevert(MetaVifi.SsammPoolAlreadySet.selector);
-        core.openSsammPool(100, CURVE_FEE);
+        assertApproxEqRel(genesisCore.nav(), GENESIS_FLOAT, 1e15, "II: nav conserved across genesis");
+        assertLe(genesisCore.nav(), GENESIS_FLOAT, "II: and rounding never invents value");
     }
 
     /// @dev The headline vpAMM assertion: the pool opens at the oracle rate, so the price
@@ -580,7 +466,7 @@ contract GenesisTest is TokenizedStrategyBootstrap {
 
     /// @dev vpammKey is what rho(), navLP() and nav() price the book off, so an arbitrary
     /// caller must not be able to point it at a pool of their choosing. Same shape as
-    /// openSsammPool's gate.
+    /// setFloatStrategy's deployer-only gate.
     function test_openVpammPool_revertsIfNotDeployer() public {
         vm.prank(issuer);
         vm.expectRevert(MetaVifi.NotDeployer.selector);

@@ -33,12 +33,12 @@ flatters, recorded under "Prior art".
 | D2 | Success bar: deposit → SPLIT → swap both legs → RECOMBINE → vault redeem, with idle USDC earning and marking into NAV | Guarantor lifecycle deferred |
 | D3 | Fork tests only, against Base mainnet | Every counterparty real, fully reproducible, nothing left standing to operate |
 | D4 | vpAMM = vanilla full-range Uniswap v4 pool (RT/FT), no hook | Confirmed by `vifi-v4-hooks`: a vanilla pool suffices for this leg |
-| D5 | ssAMM = Curve stableswap-ng pool (FT/cNGN) | Chosen over Aerodrome on evidence — see below |
+| D5 | ssAMM = Curve stableswap-ng pool (FT/cNGN) — **superseded by [DESIGN-custody.md](DESIGN-custody.md) D19** | Chosen over Aerodrome on evidence — see below |
 | D6 | The USDC vault is a Yearn v3 vault from the permissionless factory | Yearn owns share math, withdrawal queues, roles, and the debt allocator |
 | D7 | One yield strategy: sUSDS via Sky PSM3 | sUSDe rejected on evidence — see below |
 | D8 | `O_R` = CBN rate, sourced from the Chainlink NGN/USD feed | Chainlink tracks the CBN NFEM window to 0.005% — see below |
 | D9 | Pool liquidity is sourced from the core's float `A_U`, not from the harness | Canon: `Valuations.nav` is `s.aU` plus every VFE's booked `NAV_LP`, so the **core** holds the positions and the vault holds a claim on `nav()`. Supersedes the earlier harness-seeded scoping |
-| D10 | The G-book **is** the Curve LP token: `S_G` ≡ LP balance, no vault | A Curve NG pool is its own ERC-20, so custody, claims, NAV and balanced unwind are native to the token. The G-book reaches **zero owned lines**; a vault on top would add a dependency and remove no code. D9 still holds for the vpAMM leg |
+| D10 | The G-book **is** the Curve LP token: `S_G` ≡ LP balance, no vault — **superseded by [DESIGN-custody.md](DESIGN-custody.md) D22** | A Curve NG pool is its own ERC-20, so custody, claims, NAV and balanced unwind are native to the token. The G-book reaches **zero owned lines**; a vault on top would add a dependency and remove no code. D9 still holds for the vpAMM leg. **The "zero owned lines" claim no longer holds**: D22 makes the G-book a share ledger inside the ssAMM hook we write and own, not a rented token — an owned-line recount is pending, tracked with the rest of the milestone |
 | D11 | `putFloat`/`drawFloat` is a Yearn TokenizedStrategy | The strategy interface is the float pair verbatim: `_deployFunds` → `putFloat`, `_freeFunds` → `drawFloat`, `_harvestAndReport` → the claim on `nav()`. One vault, two strategies; Yearn's debt allocator decides float versus yield and `update_max_debt_for_strategy` caps each |
 | D12 | Genesis ships first; the round trip is milestone 2 | Genesis is the deploy-script-heavy half, which is where this design claims the wiring lives |
 
@@ -55,10 +55,12 @@ contract's own answer, not documentation.
 | sUSDS | `0x5875eEE11Cf8398102FdAd704C9E96607675467a` | `symbol()="sUSDS"`, `decimals()=18` |
 | Sky PSM3 | `0x1601843c5E9bC251A3272907010AFa41Fa18347E` | `usdc()`, `usds()`, `susds()` return the three rows above; `totalAssets()=3.528e24` |
 | v4 PoolManager | `0x498581fF718922c3f8e6A244956aF099B2652b2b` | 24,010 bytes; `owner()=0x31FAfd48…` |
-| Curve NG factory | `0xd2002373543Ce3527023C75e7518C274A51ce712` | `pool_count()=728`; `pool_list(0)` → USDC/USDM pool with `A()=1500`, `fee()=1e6` |
-| Curve pool = its own LP token | (the pool address) | sample pool answers `symbol()="usdc-usdm"`, `decimals()=18`, `totalSupply()=1.359e21`, `get_virtual_price()=1.0401e18` |
 | Yearn v3.0.4 factory | `0x770D0d1Fb036483Ed4AbB6d53c1C88fb277D812F` | `name()="Yearn v3.0.4 Vault Factory"`, `apiVersion()="3.0.4"` |
 | Chainlink NGN/USD | `0xdfbb5Cbc88E382de007bfe6CE99C388176ED80aD` | `description()="NGN / USD"`, `decimals()=8`, `aggregator()=0x74535Ecc…` |
+
+Curve's NG factory and pool were rented here through milestone 1 (D5/D10) and left the
+rented set when [DESIGN-custody.md](DESIGN-custody.md) D19 moved the ssAMM onto a Uniswap
+v4 pool priced by a hook this POC writes and owns.
 
 Vendor interfaces are submoduled wherever the vendor ships Solidity, rather than
 hand-written: `yearn/tokenized-strategy` (`BaseStrategy`, which the float strategy
@@ -66,11 +68,14 @@ implements), `sparkdotfi/spark-psm` (`IPSM3`), `chainlink-brownie-contracts`
 (`AggregatorV3Interface`). The reason is that a hand-written header can compile and still
 mean something else — `swapExactIn(assetIn, assetOut, …)` with the first two transposed
 swaps the wrong way — and on a surface we *implement* rather than call, a mismatch is
-silent. The exceptions are the two Vyper vendors — Curve's pool and factory, and Yearn's
-*vault* and factory (Yearn's *strategy* side is Solidity and is submoduled) — which ship no
-Solidity header to import.
+silent. The exception is Yearn's *vault* and factory (Yearn's *strategy* side is Solidity
+and is submoduled), which ship no Solidity header to import.
 
 ### Why Curve rather than Aerodrome (D5)
+
+**Superseded by [DESIGN-custody.md](DESIGN-custody.md) D19**: the ssAMM moved off Curve
+entirely, onto a Uniswap v4 pool priced by a hook this POC writes and owns. The comparison
+below is kept as the record of why Curve was the milestone-1 choice between these two.
 
 | | Aerodrome `0x420DD381…` | Curve NG `0xd2002373…` |
 |---|---|---|
@@ -273,8 +278,11 @@ pro rata — the Thm-2 unwind, inherited rather than implemented.
 - **Curve NG accepts `fee = 0`.** `deploy_plain_pool` deployed a live pool with `fee = 0`
   at `0x110b17fcB15406B8155A7fc67D4a06f8595e7653` on the pinned fork block; the deployed
   pool's own `fee()` read back `0`, so the factory stored the literal value rather than
-  clamping it to a floor. `CURVE_FEE` for Task 7 is therefore `0`, not the 1 bps fallback.
-  Established by `test_curveAcceptsZeroFee` in `test/Probes.t.sol`.
+  clamping it to a floor. Superseded: PLAN-M2a Task 6 retired the Curve integration
+  (D19/D22), and `test_curveAcceptsZeroFee` in `test/Probes.t.sol` went with it — the
+  ssAMM's fee is fixed at zero by `ViFiFactory`'s own registration check now, not by a
+  rented factory's acceptance of the argument, so there is no live test behind this bullet
+  any more.
 - **`deploy_new_vault` is permissionless on the Base 3.0.4 factory.** `lp`, an address
   holding no roles, called it directly and got back a vault. Established by
   `test_yearnDeployNewVaultIsPermissionless` in `test/Probes.t.sol`.

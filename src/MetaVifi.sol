@@ -18,7 +18,6 @@ import {FT} from "./FT.sol";
 import {RT} from "./RT.sol";
 import {GenesisMath} from "./GenesisMath.sol";
 import {IRateSource} from "./interfaces/IRateSource.sol";
-import {ICurveNGFactory} from "./interfaces/ICurveNGFactory.sol";
 
 /// @notice The one thing the core needs from the factory bound to it: which ssAMM hook that
 /// factory builds its pool keys with. Declared inline rather than by importing
@@ -101,7 +100,6 @@ contract MetaVifi is IUnlockCallback {
     error FloatStrategyAlreadySet();
     error ZeroFloatStrategy();
     error NotFloatStrategy();
-    error SsammPoolAlreadySet();
     error VpammPoolAlreadySet();
     error NotPoolManager();
     error NotFactory();
@@ -122,7 +120,6 @@ contract MetaVifi is IUnlockCallback {
     uint256 internal constant Q192 = 1 << 192;
 
     IERC20 public immutable cngn;
-    address public immutable curveFactory;
     IPoolManager public immutable poolManager;
 
     address public immutable deployer;
@@ -139,16 +136,6 @@ contract MetaVifi is IUnlockCallback {
     /// @notice The Yearn float strategy (Task 9), the only address allowed to call
     /// putFloat/drawFloat. Zero until setFloatStrategy binds it.
     address public floatStrategy;
-
-    /// @notice The FT/cNGN Curve stableswap-ng pool. Zero until openSsammPool deploys it.
-    /// @dev The pool is its own ERC-20 LP token (DESIGN.md D10), so this address is the
-    /// entire G-book: no wrapper, no registry, no claim ledger.
-    address public ssammPool;
-
-    /// @notice Whether openSsammPool has run. Separate from `ssammPool != address(0)`
-    /// because the pool address only exists after the factory returns: this is the flag
-    /// that lets the effect precede the interaction rather than follow it.
-    bool public ssammPoolOpened;
 
     /// @notice The RT/FT Uniswap v4 pool, no hook. Zero until openVpammPool initialises it.
     /// @dev The core holds the position itself (unlock -> modifyLiquidity, this contract as
@@ -190,11 +177,10 @@ contract MetaVifi is IUnlockCallback {
         _;
     }
 
-    constructor(address usdc_, address cngn_, address rateSource_, address curveFactory_, address poolManager_) {
+    constructor(address usdc_, address cngn_, address rateSource_, address poolManager_) {
         usdc = IERC20(usdc_);
         cngn = IERC20(cngn_);
         rateSource = IRateSource(rateSource_);
-        curveFactory = curveFactory_;
         poolManager = IPoolManager(poolManager_);
         deployer = msg.sender;
         ft = new FT("ViFi NGN", "vNGN", address(this));
@@ -237,33 +223,6 @@ contract MetaVifi is IUnlockCallback {
         rtOut = wad;
         ft.mint(to, ftOut);
         rt.mint(to, rtOut);
-    }
-
-    /// @notice Opens the FT/cNGN ssAMM leg as a Curve stableswap-ng pool. Callable only by
-    /// the deploying address, and only once — everything downstream (milestone 2's ssAMM
-    /// swap leg, the G-book's NAV) reads ssammPool, so nothing may repoint it afterward.
-    /// @dev The pool IS the LP token (a Curve NG pool is its own ERC-20), so no book
-    /// contract exists: the LP balance is canon S_G (DESIGN.md D10).
-    /// @dev The once-only guard reads `ssammPoolOpened`, not `ssammPool`, because the pool
-    /// address is the factory's return value and so cannot be written before the call. The
-    /// flag can be, which is what keeps the effect ahead of the interaction. Nothing on
-    /// this path is reachable by reentry — the factory does not call back and the gate is
-    /// the deployer's — so this buys ordering, not a fix to a live hole.
-    function openSsammPool(uint256 A, uint256 fee) external returns (address pool) {
-        if (msg.sender != deployer) revert NotDeployer();
-        if (ssammPoolOpened) revert SsammPoolAlreadySet();
-        ssammPoolOpened = true;
-        address[] memory coins = new address[](2);
-        coins[0] = address(ft);
-        coins[1] = address(cngn);
-        uint8[] memory assetTypes = new uint8[](2);
-        bytes4[] memory methodIds = new bytes4[](2);
-        address[] memory oracles = new address[](2);
-        pool = ICurveNGFactory(curveFactory)
-            .deploy_plain_pool(
-                "ViFi NGN/cNGN", "vNGN-cNGN", coins, A, fee, 20000000000, 866, 0, assetTypes, methodIds, oracles
-            );
-        ssammPool = pool;
     }
 
     /// @notice Opens the vpAMM leg as a vanilla full-range Uniswap v4 pool, RT against FT,

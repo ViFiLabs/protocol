@@ -127,9 +127,7 @@ contract FactoryTest is ForkFixture {
     function setUp() public override {
         super.setUp();
         rateSource = address(new ChainlinkRateSource(Addresses.NGN_USD_FEED));
-        meta = new MetaVifi(
-            Addresses.USDC, Addresses.CNGN, rateSource, Addresses.CURVE_NG_FACTORY, Addresses.POOL_MANAGER
-        );
+        meta = new MetaVifi(Addresses.USDC, Addresses.CNGN, rateSource, Addresses.POOL_MANAGER);
         hook = _deployHook();
         factory = new ViFiFactory(meta, hook);
         // `lp` stands in for the Task-9 float strategy, exactly as Genesis.t.sol does: the

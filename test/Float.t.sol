@@ -25,7 +25,6 @@ contract FloatTest is ForkFixture {
             Addresses.USDC,
             Addresses.CNGN,
             address(new ChainlinkRateSource(Addresses.NGN_USD_FEED)),
-            Addresses.CURVE_NG_FACTORY,
             Addresses.POOL_MANAGER
         );
     }

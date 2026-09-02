@@ -3,7 +3,6 @@ pragma solidity 0.8.30;
 
 import {ForkFixture} from "./ForkFixture.sol";
 import {Addresses} from "src/Addresses.sol";
-import {ICurveNGFactory} from "src/interfaces/ICurveNGFactory.sol";
 import {IYearnFactory} from "src/interfaces/IYearnFactory.sol";
 import {IPSM3} from "@spark/interfaces/IPSM3.sol";
 
@@ -66,19 +65,6 @@ contract AddressesTest is ForkFixture {
     function test_yearnFactoryIdentity() public view {
         assertTrue(_eq(IYearnFactory(Addresses.YEARN_FACTORY).name(), "Yearn v3.0.4 Vault Factory"), "yearn name");
         assertTrue(_eq(IYearnFactory(Addresses.YEARN_FACTORY).apiVersion(), "3.0.4"), "yearn apiVersion");
-    }
-
-    /// @dev `pool_count()` and `pool_list(i)` are the only identifying calls this
-    /// factory answers - it has no `name()`. A bare "the call did not revert" check
-    /// would pass for plenty of unrelated contracts (any registry with a matching
-    /// selector), so this pins the exact deterministic state at the pinned fork
-    /// block instead: the registry's exact pool count, and the exact pool address
-    /// sitting at index 0. A wrong factory address could not coincidentally hold
-    /// both the same count and the same pool at that index.
-    function test_curveFactoryIdentity() public view {
-        ICurveNGFactory factory = ICurveNGFactory(Addresses.CURVE_NG_FACTORY);
-        assertEq(factory.pool_count(), 728, "curve pool_count");
-        assertEq(factory.pool_list(0), 0x63Eb7846642630456707C3efBb50A03c79B89D81, "curve pool_list(0)");
     }
 
     /// @dev The deterministic-deployment proxy answers no call at all, so identity here is
