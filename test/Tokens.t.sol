@@ -26,7 +26,7 @@ contract TokensTest is Test {
     }
 
     function test_mint_revertsForNonCore() public {
-        vm.expectRevert(FT.NotCore.selector);
+        vm.expectRevert(FT.NotMetaVifi.selector);
         vm.prank(user);
         ft.mint(user, 1e18);
     }
@@ -34,7 +34,7 @@ contract TokensTest is Test {
     function test_burn_revertsForNonCore() public {
         vm.prank(core);
         ft.mint(user, 1e18);
-        vm.expectRevert(FT.NotCore.selector);
+        vm.expectRevert(FT.NotMetaVifi.selector);
         vm.prank(user);
         ft.burn(user, 1e18);
     }
@@ -49,7 +49,7 @@ contract TokensTest is Test {
     }
 
     function test_rt_mint_revertsForNonCore() public {
-        vm.expectRevert(RT.NotCore.selector);
+        vm.expectRevert(RT.NotMetaVifi.selector);
         vm.prank(user);
         rt.mint(user, 1e18);
     }
@@ -57,7 +57,7 @@ contract TokensTest is Test {
     function test_rt_burn_revertsForNonCore() public {
         vm.prank(core);
         rt.mint(user, 1e18);
-        vm.expectRevert(RT.NotCore.selector);
+        vm.expectRevert(RT.NotMetaVifi.selector);
         vm.prank(user);
         rt.burn(user, 1e18);
     }

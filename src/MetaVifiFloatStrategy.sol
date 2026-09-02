@@ -2,17 +2,17 @@
 pragma solidity 0.8.30;
 
 import {BaseStrategy} from "@yearn/BaseStrategy.sol";
-import {Core} from "./Core.sol";
+import {MetaVifi} from "./MetaVifi.sol";
 
 /// @notice The float pair as a Yearn strategy: deposit is `putFloat`, withdraw is
 /// `drawFloat`, and the report is the strategy's claim on `nav()`.
 /// @dev Extends Yearn's own `BaseStrategy` rather than a hand-rolled ERC-4626. This is a
 /// surface we IMPLEMENT, not one we call: if the shape were wrong the vault would simply
 /// never drive us correctly, and nothing would revert to say so.
-contract CoreFloatStrategy is BaseStrategy {
-    Core public immutable core;
+contract MetaVifiFloatStrategy is BaseStrategy {
+    MetaVifi public immutable core;
 
-    constructor(Core core_) BaseStrategy(address(core_.usdc()), "ViFi Core Float") {
+    constructor(MetaVifi core_) BaseStrategy(address(core_.usdc()), "ViFi Core Float") {
         core = core_;
         asset.approve(address(core_), type(uint256).max);
     }

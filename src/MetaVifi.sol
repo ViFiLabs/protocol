@@ -23,7 +23,7 @@ import {ICurveNGFactory} from "./interfaces/ICurveNGFactory.sol";
 /// float that backs them, and custody of both LP positions. Everything else the POC needs
 /// is rented (DESIGN.md D4-D8). Burning is `recombine`, which is milestone 2: FT and RT
 /// carry a core-gated `burn`, but nothing in this contract calls it yet.
-contract Core is IUnlockCallback {
+contract MetaVifi is IUnlockCallback {
     using SafeERC20 for IERC20;
     using PoolIdLibrary for PoolKey;
     using StateLibrary for IPoolManager;

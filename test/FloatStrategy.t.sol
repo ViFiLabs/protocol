@@ -3,18 +3,18 @@ pragma solidity 0.8.30;
 
 import {TokenizedStrategyBootstrap} from "./TokenizedStrategyBootstrap.sol";
 import {Addresses} from "src/Addresses.sol";
-import {Core} from "src/Core.sol";
-import {CoreFloatStrategy} from "src/CoreFloatStrategy.sol";
+import {MetaVifi} from "src/MetaVifi.sol";
+import {MetaVifiFloatStrategy} from "src/MetaVifiFloatStrategy.sol";
 import {ChainlinkRateSource} from "src/ChainlinkRateSource.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {IStrategy} from "@yearn/interfaces/IStrategy.sol";
 
 contract FloatStrategyTest is TokenizedStrategyBootstrap {
-    Core internal core;
-    CoreFloatStrategy internal impl;
+    MetaVifi internal core;
+    MetaVifiFloatStrategy internal impl;
     /// @dev The vault-facing surface. Everything a Yearn allocator drives — deposit,
     /// withdraw, maxWithdraw, report — lives on the TokenizedStrategy singleton and reaches
-    /// the strategy through its fallback, so it is not on `CoreFloatStrategy`'s own ABI.
+    /// the strategy through its fallback, so it is not on `MetaVifiFloatStrategy`'s own ABI.
     IStrategy internal strategy;
 
     // The vpAMM's genesis parameters, the same pair GenesisTest opens the pool with.
@@ -24,14 +24,14 @@ contract FloatStrategyTest is TokenizedStrategyBootstrap {
     function setUp() public override {
         super.setUp();
         _standUpTokenizedStrategy();
-        core = new Core(
+        core = new MetaVifi(
             Addresses.USDC,
             Addresses.CNGN,
             address(new ChainlinkRateSource(Addresses.NGN_USD_FEED)),
             Addresses.CURVE_NG_FACTORY,
             Addresses.POOL_MANAGER
         );
-        impl = new CoreFloatStrategy(core);
+        impl = new MetaVifiFloatStrategy(core);
         strategy = IStrategy(address(impl));
         // putFloat/drawFloat are onlyFloatStrategy, so without this bind every test below
         // reverts NotFloatStrategy and the adversarial test proves nothing.
@@ -98,7 +98,7 @@ contract FloatStrategyTest is TokenizedStrategyBootstrap {
     /// @dev The vault must not be able to pull float the core has committed. This is the
     /// test that proves renting the vault did not rent away solvency.
     /// @dev The refusal comes from the TokenizedStrategy singleton, NOT from
-    /// `Core.DrawExceedsMax`: `withdraw` checks `assets <= _maxWithdraw(owner)` before it
+    /// `MetaVifi.DrawExceedsMax`: `withdraw` checks `assets <= _maxWithdraw(owner)` before it
     /// ever calls `freeFunds`, and `_maxWithdraw` is where `availableWithdrawLimit` is
     /// consulted. The core's own ceiling is the backstop behind it — delete
     /// `availableWithdrawLimit` and this same call reaches `drawFloat` and reverts

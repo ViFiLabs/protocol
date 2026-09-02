@@ -7,7 +7,7 @@ import {ERC20} from "@openzeppelin/contracts/token/ERC20/ERC20.sol";
 /// @dev 18 decimals regardless of the corridor's fiat convention: the core's maths is
 /// WAD-native and converts at the boundary, so the token never carries a scale.
 contract RT is ERC20 {
-    error NotCore();
+    error NotMetaVifi();
 
     address public immutable core;
 
@@ -16,7 +16,7 @@ contract RT is ERC20 {
     }
 
     modifier onlyCore() {
-        if (msg.sender != core) revert NotCore();
+        if (msg.sender != core) revert NotMetaVifi();
         _;
     }
 

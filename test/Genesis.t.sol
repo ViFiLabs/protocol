@@ -3,8 +3,8 @@ pragma solidity 0.8.30;
 
 import {TokenizedStrategyBootstrap} from "./TokenizedStrategyBootstrap.sol";
 import {Addresses} from "src/Addresses.sol";
-import {Core} from "src/Core.sol";
-import {CoreFloatStrategy} from "src/CoreFloatStrategy.sol";
+import {MetaVifi} from "src/MetaVifi.sol";
+import {MetaVifiFloatStrategy} from "src/MetaVifiFloatStrategy.sol";
 import {ChainlinkRateSource} from "src/ChainlinkRateSource.sol";
 import {ICurvePool} from "src/interfaces/ICurvePool.sol";
 import {IYearnFactory} from "src/interfaces/IYearnFactory.sol";
@@ -18,7 +18,7 @@ import {Currency} from "v4-core/src/types/Currency.sol";
 import {StateLibrary} from "v4-core/src/libraries/StateLibrary.sol";
 
 contract GenesisTest is TokenizedStrategyBootstrap {
-    Core internal core;
+    MetaVifi internal core;
     address internal rateSource;
 
     // Task 3's probe (test_curveAcceptsZeroFee in Probes.t.sol): the factory accepted a
@@ -79,8 +79,9 @@ contract GenesisTest is TokenizedStrategyBootstrap {
         vm.stopPrank();
     }
 
-    function _deployCore() internal returns (Core) {
-        return new Core(Addresses.USDC, Addresses.CNGN, rateSource, Addresses.CURVE_NG_FACTORY, Addresses.POOL_MANAGER);
+    function _deployCore() internal returns (MetaVifi) {
+        return
+            new MetaVifi(Addresses.USDC, Addresses.CNGN, rateSource, Addresses.CURVE_NG_FACTORY, Addresses.POOL_MANAGER);
     }
 
     function _vpammId() internal view returns (PoolId) {
@@ -101,7 +102,7 @@ contract GenesisTest is TokenizedStrategyBootstrap {
     /// @dev `sG` is the Issuer's LP *balance*, which is what canon calls S_G (DESIGN.md
     /// step 7); `minted` is what `add_liquidity` claimed to mint. They are returned
     /// separately because their agreement is an assertion, not an axiom.
-    function _issuerSeed(Core c, address pool, uint256 usdcIn)
+    function _issuerSeed(MetaVifi c, address pool, uint256 usdcIn)
         internal
         returns (uint256 sG, uint256 minted, uint256 ftOut)
     {
@@ -153,7 +154,7 @@ contract GenesisTest is TokenizedStrategyBootstrap {
     function test_genesis_endToEnd() public {
         // 1: FT, RT and the core, bound to the Chainlink feed at construction. A fresh core,
         // not setUp's: setUp binds `lp` as the float strategy and that binding is once-only.
-        Core genesisCore = _deployCore();
+        MetaVifi genesisCore = _deployCore();
 
         // 2: the vault, the strategy, and the bind between them. The bind must land here,
         // between the strategy existing and the first update_debt — the float pair is
@@ -162,7 +163,7 @@ contract GenesisTest is TokenizedStrategyBootstrap {
             IYearnFactory(Addresses.YEARN_FACTORY)
                 .deploy_new_vault(Addresses.USDC, "POC USDC", "pocUSDC", address(this), 7 days)
         );
-        CoreFloatStrategy strategy = new CoreFloatStrategy(genesisCore);
+        MetaVifiFloatStrategy strategy = new MetaVifiFloatStrategy(genesisCore);
         genesisCore.setFloatStrategy(address(strategy));
         // The factory records a role manager but grants it nothing, and a fresh vault caps
         // deposits at zero. Both are Yearn's own defaults, not POC scaffolding: this is the
@@ -263,14 +264,14 @@ contract GenesisTest is TokenizedStrategyBootstrap {
         assertApproxEqAbs(cngnHeldInWad, ftHeld, 1e12, "cNGN leg equals the FT leg in value: genuine 1:1 seed");
     }
 
-    /// @dev setUp's `new Core(...)` makes this test contract the deployer, so any other
+    /// @dev setUp's `new MetaVifi(...)` makes this test contract the deployer, so any other
     /// address — including a funded, otherwise-legitimate actor like the Issuer — must be
     /// refused. Mirrors FloatTest's test_setFloatStrategy_revertsIfNotDeployer for the
     /// same reason: ssammPool feeds milestone 2's swap leg and the G-book's NAV, so an
     /// arbitrary caller must not be able to point it at a pool of their choosing.
     function test_openSsammPool_revertsIfNotDeployer() public {
         vm.prank(issuer);
-        vm.expectRevert(Core.NotDeployer.selector);
+        vm.expectRevert(MetaVifi.NotDeployer.selector);
         core.openSsammPool(100, CURVE_FEE);
     }
 
@@ -278,7 +279,7 @@ contract GenesisTest is TokenizedStrategyBootstrap {
     /// same shape as setFloatStrategy's FloatStrategyAlreadySet guard.
     function test_openSsammPool_revertsIfAlreadySet() public {
         core.openSsammPool(100, CURVE_FEE);
-        vm.expectRevert(Core.SsammPoolAlreadySet.selector);
+        vm.expectRevert(MetaVifi.SsammPoolAlreadySet.selector);
         core.openSsammPool(100, CURVE_FEE);
     }
 
@@ -346,7 +347,7 @@ contract GenesisTest is TokenizedStrategyBootstrap {
     function test_genesis_vpammOpensAtPrEqualsOr_theOtherCurrencyOrdering() public {
         bool wantFtFirst = !(address(core.ft()) < address(core.rt()));
 
-        Core alt;
+        MetaVifi alt;
         bool found;
         for (uint256 i = 0; i < 64 && !found; i++) {
             alt = _deployCore();
@@ -540,7 +541,7 @@ contract GenesisTest is TokenizedStrategyBootstrap {
         // One unit of USDC's 6dp short, and NOT because the marks round down — dMark()
         // floors the denominator, which biases them UP by at most ~19 wei. That bias is
         // ~5.3e10x below the 1e12 granularity of the final floor to 6 dp, which is what
-        // actually takes the last unit off. See navLP()'s bound in Core.sol.
+        // actually takes the last unit off. See navLP()'s bound in MetaVifi.sol.
         assertLe(core.nav(), 100_000e6, "rounding never invents value");
         assertApproxEqAbs(core.nav(), 100_000e6, 1, "III still holds with supply outside the pool");
     }
@@ -582,13 +583,13 @@ contract GenesisTest is TokenizedStrategyBootstrap {
     /// openSsammPool's gate.
     function test_openVpammPool_revertsIfNotDeployer() public {
         vm.prank(issuer);
-        vm.expectRevert(Core.NotDeployer.selector);
+        vm.expectRevert(MetaVifi.NotDeployer.selector);
         core.openVpammPool(VPAMM_FEE, VPAMM_TICK_SPACING);
     }
 
     function test_openVpammPool_revertsIfAlreadySet() public {
         core.openVpammPool(VPAMM_FEE, VPAMM_TICK_SPACING);
-        vm.expectRevert(Core.VpammPoolAlreadySet.selector);
+        vm.expectRevert(MetaVifi.VpammPoolAlreadySet.selector);
         core.openVpammPool(VPAMM_FEE, VPAMM_TICK_SPACING);
     }
 
@@ -596,7 +597,7 @@ contract GenesisTest is TokenizedStrategyBootstrap {
         _fillFloat(100_000e6);
         core.openVpammPool(VPAMM_FEE, VPAMM_TICK_SPACING);
         vm.prank(issuer);
-        vm.expectRevert(Core.NotDeployer.selector);
+        vm.expectRevert(MetaVifi.NotDeployer.selector);
         core.seedVpamm(50_000e6);
     }
 
@@ -605,7 +606,7 @@ contract GenesisTest is TokenizedStrategyBootstrap {
     function test_seedVpamm_revertsIfExceedsMaxDraw() public {
         _fillFloat(100_000e6);
         core.openVpammPool(VPAMM_FEE, VPAMM_TICK_SPACING);
-        vm.expectRevert(abi.encodeWithSelector(Core.DrawExceedsMax.selector, 100_001e6, 100_000e6));
+        vm.expectRevert(abi.encodeWithSelector(MetaVifi.DrawExceedsMax.selector, 100_001e6, 100_000e6));
         core.seedVpamm(100_001e6);
     }
 
@@ -613,7 +614,7 @@ contract GenesisTest is TokenizedStrategyBootstrap {
     /// because v4 has already taken the lock before calling back. Anyone else calling it
     /// directly would be doing so with no lock and no deltas to settle.
     function test_unlockCallback_revertsIfNotPoolManager() public {
-        vm.expectRevert(Core.NotPoolManager.selector);
+        vm.expectRevert(MetaVifi.NotPoolManager.selector);
         core.unlockCallback(abi.encode(uint256(1), uint256(1)));
     }
 }

@@ -3,12 +3,12 @@ pragma solidity 0.8.30;
 
 import {ForkFixture} from "./ForkFixture.sol";
 import {Addresses} from "src/Addresses.sol";
-import {Core} from "src/Core.sol";
+import {MetaVifi} from "src/MetaVifi.sol";
 import {ChainlinkRateSource} from "src/ChainlinkRateSource.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 
 contract FloatTest is ForkFixture {
-    Core internal core;
+    MetaVifi internal core;
 
     function setUp() public override {
         super.setUp();
@@ -18,10 +18,10 @@ contract FloatTest is ForkFixture {
         core.setFloatStrategy(lp);
     }
 
-    /// @dev Deploys a fresh, unbound Core, for the tests that need to observe behavior
+    /// @dev Deploys a fresh, unbound MetaVifi, for the tests that need to observe behavior
     /// before setFloatStrategy has ever been called.
-    function _deployCore() internal returns (Core) {
-        return new Core(
+    function _deployCore() internal returns (MetaVifi) {
+        return new MetaVifi(
             Addresses.USDC,
             Addresses.CNGN,
             address(new ChainlinkRateSource(Addresses.NGN_USD_FEED)),
@@ -78,7 +78,7 @@ contract FloatTest is ForkFixture {
         vm.startPrank(lp);
         IERC20(Addresses.USDC).approve(address(core), 500e6);
         core.putFloat(500e6);
-        vm.expectRevert(abi.encodeWithSelector(Core.DrawExceedsMax.selector, 600e6, 500e6));
+        vm.expectRevert(abi.encodeWithSelector(MetaVifi.DrawExceedsMax.selector, 600e6, 500e6));
         core.drawFloat(600e6);
         vm.stopPrank();
     }
@@ -87,11 +87,11 @@ contract FloatTest is ForkFixture {
     /// so no real caller (never address(0) here) can pass the gate. Guards against a
     /// version that lets putFloat through until a strategy happens to be bound.
     function test_putFloat_revertsIfStrategyNotBound() public {
-        Core unbound = _deployCore();
+        MetaVifi unbound = _deployCore();
         fundUSDC(lp, 500e6);
         vm.startPrank(lp);
         IERC20(Addresses.USDC).approve(address(unbound), 500e6);
-        vm.expectRevert(Core.NotFloatStrategy.selector);
+        vm.expectRevert(MetaVifi.NotFloatStrategy.selector);
         unbound.putFloat(500e6);
         vm.stopPrank();
     }
@@ -99,9 +99,9 @@ contract FloatTest is ForkFixture {
     /// @dev Mirrors the putFloat case for drawFloat: an unbound core refuses the draw
     /// gate before it ever reaches the maxDraw check.
     function test_drawFloat_revertsIfStrategyNotBound() public {
-        Core unbound = _deployCore();
+        MetaVifi unbound = _deployCore();
         vm.prank(lp);
-        vm.expectRevert(Core.NotFloatStrategy.selector);
+        vm.expectRevert(MetaVifi.NotFloatStrategy.selector);
         unbound.drawFloat(0);
     }
 
@@ -112,7 +112,7 @@ contract FloatTest is ForkFixture {
         fundUSDC(issuer, 500e6);
         vm.startPrank(issuer);
         IERC20(Addresses.USDC).approve(address(core), 500e6);
-        vm.expectRevert(Core.NotFloatStrategy.selector);
+        vm.expectRevert(MetaVifi.NotFloatStrategy.selector);
         core.putFloat(500e6);
         vm.stopPrank();
     }
@@ -127,23 +127,23 @@ contract FloatTest is ForkFixture {
         vm.stopPrank();
 
         vm.prank(issuer);
-        vm.expectRevert(Core.NotFloatStrategy.selector);
+        vm.expectRevert(MetaVifi.NotFloatStrategy.selector);
         core.drawFloat(100e6);
     }
 
     /// @dev setUp already bound floatStrategy to lp once; a second bind, even to a
     /// different address and even from the deployer itself, must be refused.
     function test_setFloatStrategy_revertsIfAlreadyBound() public {
-        vm.expectRevert(Core.FloatStrategyAlreadySet.selector);
+        vm.expectRevert(MetaVifi.FloatStrategyAlreadySet.selector);
         core.setFloatStrategy(makeAddr("otherStrategy"));
     }
 
     /// @dev Only the address that deployed the core (this test contract, via setUp's
-    /// `new Core(...)`) may bind the strategy — not an arbitrary caller.
+    /// `new MetaVifi(...)`) may bind the strategy — not an arbitrary caller.
     function test_setFloatStrategy_revertsIfNotDeployer() public {
-        Core unbound = _deployCore();
+        MetaVifi unbound = _deployCore();
         vm.prank(lp);
-        vm.expectRevert(Core.NotDeployer.selector);
+        vm.expectRevert(MetaVifi.NotDeployer.selector);
         unbound.setFloatStrategy(lp);
     }
 
@@ -151,8 +151,8 @@ contract FloatTest is ForkFixture {
     /// "never bound", permanently disabling the float — worth a guard because, unlike an
     /// address(this) default, this address is operator-supplied.
     function test_setFloatStrategy_revertsOnZeroAddress() public {
-        Core unbound = _deployCore();
-        vm.expectRevert(Core.ZeroFloatStrategy.selector);
+        MetaVifi unbound = _deployCore();
+        vm.expectRevert(MetaVifi.ZeroFloatStrategy.selector);
         unbound.setFloatStrategy(address(0));
     }
 }

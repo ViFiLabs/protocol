@@ -3,17 +3,17 @@ pragma solidity 0.8.30;
 
 import {ForkFixture} from "./ForkFixture.sol";
 import {Addresses} from "src/Addresses.sol";
-import {Core} from "src/Core.sol";
+import {MetaVifi} from "src/MetaVifi.sol";
 import {ChainlinkRateSource} from "src/ChainlinkRateSource.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {AggregatorV3Interface} from "@chainlink/v0.8/shared/interfaces/AggregatorV3Interface.sol";
 
 contract SplitTest is ForkFixture {
-    Core internal core;
+    MetaVifi internal core;
 
     function setUp() public override {
         super.setUp();
-        core = new Core(
+        core = new MetaVifi(
             Addresses.USDC,
             Addresses.CNGN,
             address(new ChainlinkRateSource(Addresses.NGN_USD_FEED)),
@@ -79,7 +79,7 @@ contract SplitTest is ForkFixture {
 
         // Independent derivation: read the feed's raw answer directly and invert it
         // ourselves, instead of going through core.oR() a second time. This is the
-        // assertion that would actually catch a wrong formula in Core.split or in
+        // assertion that would actually catch a wrong formula in MetaVifi.split or in
         // ChainlinkRateSource.rate() — the line above only proves split() agrees with
         // oR(), which would pass even if both computed the same wrong thing.
         (, int256 answer,,,) = AggregatorV3Interface(Addresses.NGN_USD_FEED).latestRoundData();

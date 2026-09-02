@@ -6,7 +6,7 @@ import {Addresses} from "src/Addresses.sol";
 import {TokenizedStrategy} from "@yearn/TokenizedStrategy.sol";
 
 /// @notice Stands Yearn's TokenizedStrategy singleton up at the address `BaseStrategy`
-/// delegatecalls. Inherited by the two suites that deploy a `CoreFloatStrategy`, and by
+/// delegatecalls. Inherited by the two suites that deploy a `MetaVifiFloatStrategy`, and by
 /// no others.
 /// @dev Deliberately NOT folded into `ForkFixture`. The etch target is the test contract's
 /// own nonce-2 CREATE slot — Yearn picked the deterministic second-deployment address of a
