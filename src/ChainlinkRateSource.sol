@@ -25,6 +25,7 @@ contract ChainlinkRateSource is IRateSource {
         if (answer <= 0) revert BadRate();
         if (block.timestamp > updatedAt + maxAge) revert StaleRate();
         // answer is USD per NGN at `decimals()` dp; invert to NGN per USD in WAD.
+        // forge-lint: disable-next-line(unsafe-typecast) , answer <= 0 already reverted BadRate above, so answer is a positive int256 and every positive int256 fits in uint256
         return (1e18 * (10 ** feed.decimals())) / uint256(answer);
     }
 }

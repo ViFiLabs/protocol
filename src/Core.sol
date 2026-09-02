@@ -19,8 +19,10 @@ import {RT} from "./RT.sol";
 import {IRateSource} from "./interfaces/IRateSource.sol";
 import {ICurveNGFactory} from "./interfaces/ICurveNGFactory.sol";
 
-/// @notice The irreducible ViFi surface: mint and burn two legs against an oracle rate.
-/// Everything else the POC needs is rented (DESIGN.md D4-D8).
+/// @notice The irreducible ViFi surface: minting two legs against an oracle rate, the
+/// float that backs them, and custody of both LP positions. Everything else the POC needs
+/// is rented (DESIGN.md D4-D8). Burning is `recombine`, which is milestone 2: FT and RT
+/// carry a core-gated `burn`, but nothing in this contract calls it yet.
 contract Core is IUnlockCallback {
     using SafeERC20 for IERC20;
     using PoolIdLibrary for PoolKey;
@@ -51,9 +53,11 @@ contract Core is IUnlockCallback {
 
     address public immutable deployer;
 
-    /// @notice aU <= usdc.balanceOf(address(this)) always, never equal: split() also
-    /// moves USDC into the core without touching aU, so the raw balance is not a valid
-    /// stand-in for the float.
+    /// @notice aU <= usdc.balanceOf(address(this)) always. The two are EQUAL until the
+    /// first split() — at genesis they are, and putFloat/drawFloat move both together —
+    /// and diverge from it onward, because split() moves USDC into the core without
+    /// touching aU. So the raw balance is not a valid stand-in for the float, and a test
+    /// that observes them equal has not established that it is one either.
     uint256 public aU; // the float, USDC 6 dp
 
     /// @notice The Yearn float strategy (Task 9), the only address allowed to call
@@ -64,6 +68,11 @@ contract Core is IUnlockCallback {
     /// @dev The pool is its own ERC-20 LP token (DESIGN.md D10), so this address is the
     /// entire G-book: no wrapper, no registry, no claim ledger.
     address public ssammPool;
+
+    /// @notice Whether openSsammPool has run. Separate from `ssammPool != address(0)`
+    /// because the pool address only exists after the factory returns: this is the flag
+    /// that lets the effect precede the interaction rather than follow it.
+    bool public ssammPoolOpened;
 
     /// @notice The RT/FT Uniswap v4 pool, no hook. Zero until openVpammPool initialises it.
     /// @dev The core holds the position itself (unlock -> modifyLiquidity, this contract as
@@ -128,9 +137,15 @@ contract Core is IUnlockCallback {
     /// swap leg, the G-book's NAV) reads ssammPool, so nothing may repoint it afterward.
     /// @dev The pool IS the LP token (a Curve NG pool is its own ERC-20), so no book
     /// contract exists: the LP balance is canon S_G (DESIGN.md D10).
+    /// @dev The once-only guard reads `ssammPoolOpened`, not `ssammPool`, because the pool
+    /// address is the factory's return value and so cannot be written before the call. The
+    /// flag can be, which is what keeps the effect ahead of the interaction. Nothing on
+    /// this path is reachable by reentry — the factory does not call back and the gate is
+    /// the deployer's — so this buys ordering, not a fix to a live hole.
     function openSsammPool(uint256 A, uint256 fee) external returns (address pool) {
         if (msg.sender != deployer) revert NotDeployer();
-        if (ssammPool != address(0)) revert SsammPoolAlreadySet();
+        if (ssammPoolOpened) revert SsammPoolAlreadySet();
+        ssammPoolOpened = true;
         address[] memory coins = new address[](2);
         coins[0] = address(ft);
         coins[1] = address(cngn);
@@ -238,6 +253,7 @@ contract Core is IUnlockCallback {
         int256 owed = poolManager.currencyDelta(address(this), currency);
         if (owed >= 0) return;
         poolManager.sync(currency);
+        // forge-lint: disable-next-line(unsafe-typecast) , the early return above leaves owed strictly negative, so -owed is a positive int256 and every positive int256 fits in uint256
         IERC20(Currency.unwrap(currency)).safeTransfer(address(poolManager), uint256(-owed));
         poolManager.settle();
     }

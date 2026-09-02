@@ -17,6 +17,9 @@ library Addresses {
     // 24,010 bytes; owner() answers
     address internal constant POOL_MANAGER = 0x498581fF718922c3f8e6A244956aF099B2652b2b;
     // name()="Uniswap v4 Positions NFT"; poolManager() == POOL_MANAGER
+    // Asserted, never called, and by D9 never will be: the core mints its own full-range
+    // position through unlock/modifyLiquidity, so the position NFT is not in the design.
+    // Kept because the assertion is what proves the fork is the Base v4 deployment we mean.
     address internal constant POSITION_MANAGER = 0x7C5f5A4bBd8fD63184577525326123B519429bDc;
     // pool_count()=728
     address internal constant CURVE_NG_FACTORY = 0xd2002373543Ce3527023C75e7518C274A51ce712;
