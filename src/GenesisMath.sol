@@ -16,6 +16,13 @@ library GenesisMath {
     /// @dev Errata E-10: a zero premium seeds Y_F = 0 and the pool cannot quote.
     error ZeroPremium();
 
+    /// @dev Errata E-10's other door: `I_R > 0` does not guarantee `Y_F > 0` on its own —
+    /// `Y_F = I_R * X_R / 1e18` floors, so a 1-wei premium against a dust `X_R` seeds
+    /// `Y_F = 0` too, with `ZeroPremium` never firing. Left open, that input reaches
+    /// `createCurrency` and only fails deep inside v4's callback, after FT, RT and two
+    /// pools have already been deployed.
+    error ZeroPoolLeg();
+
     /// @dev Proposition 7(iii). Canon: a premium this large is "a currency genesis
     /// rightly refuses".
     error Infeasible(uint256 fmr, uint256 ceiling);
@@ -40,6 +47,7 @@ library GenesisMath {
         g.xR = Math.mulDiv(oneMinusZeta, provisionWad, WAD);
         g.f0 = Math.mulDiv(g.xR, oR, WAD);
         g.yF = Math.mulDiv(iR, g.xR, WAD);
+        if (g.yF == 0) revert ZeroPoolLeg();
         g.wF = Math.mulDiv(Math.mulDiv(IOTA, provisionWad, WAD), oR + iR, WAD);
         g.cU = Math.mulDiv(zeta, provisionWad, WAD);
 

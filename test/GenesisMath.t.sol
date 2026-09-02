@@ -53,6 +53,19 @@ contract GenesisMathTest is Test {
         this.constructExternal(D, OR, 0, 0);
     }
 
+    /// @dev Errata E-10's other door: `I_R > 0` does not by itself guarantee `Y_F > 0` —
+    /// `Y_F = I_R * X_R / 1e18` floors, so a 1-wei premium against a dust `X_R` (1e12 wad,
+    /// createCurrency's scaling for a 1-unit USDC provision) floors `Y_F` to zero too,
+    /// through a door `ZeroPremium` does not guard. The construction is otherwise feasible
+    /// (claims = wF only, well under f0), so nothing else refuses it — verified by mutation:
+    /// deleting the guard makes `construct` return normally instead of reverting, which is
+    /// exactly the gap `createCurrency` used to fall through before dying deep inside a v4
+    /// callback on `Position.CannotUpdateEmptyPosition`.
+    function test_construct_refusesAZeroPoolLeg() public {
+        vm.expectRevert(GenesisMath.ZeroPoolLeg.selector);
+        this.constructExternal(1e12, OR, 1, 0);
+    }
+
     /// @dev Proposition 7(iii): Z_F >= 0 iff FMR <= 2*O_R*(1-zeta)/(1-zeta+iota).
     /// At zeta=0 that ceiling is 2*18/1.1 = 32.727..., so I_R = 20 (FMR = 38) must refuse.
     /// A bare `vm.expectRevert()` would also pass if the explicit feasibility check were

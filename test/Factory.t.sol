@@ -17,7 +17,6 @@ import {PoolId, PoolIdLibrary} from "v4-core/src/types/PoolId.sol";
 import {Currency as V4Currency} from "v4-core/src/types/Currency.sol";
 import {StateLibrary} from "v4-core/src/libraries/StateLibrary.sol";
 import {TickMath} from "v4-core/src/libraries/TickMath.sol";
-import {Position} from "v4-core/src/libraries/Position.sol";
 
 /// @notice `ViFiFactory.createCurrency` against the rented stack (DESIGN-createCurrency.md
 /// D15/D16). The headline property is CM section 5.8 Definition 10's seeding rule — the
@@ -356,21 +355,15 @@ contract FactoryTest is ForkFixture {
 
     /// @dev `ZeroPremium` refuses `I_R == 0`, but `Y_F = I_R * X_R / 1e18` floors, so a
     /// premium of 1 wei against a dust provision seeds `Y_F = 0` through a different door —
-    /// canon's Errata E-10 condition reached without a zero premium. The construction is
-    /// feasible (`Z_F > 0`), so nothing upstream refuses it.
+    /// canon's Errata E-10 condition reached without a zero premium. `GenesisMath.ZeroPoolLeg`
+    /// (task 5's second deliverable) closes that door, refusing at `construct` before
+    /// `createCurrency` deploys anything.
     ///
-    /// It is refused by **v4**, not by `MetaVifi.NoLiquidityMinted`: `registerCurrency`
-    /// always mints into a pool the factory initialised in the same transaction, so the
-    /// core's position is always empty, and `Position.update` refuses a zero
-    /// `liquidityDelta` on an empty position. That is asserted here rather than the core's
-    /// own guard, because asserting the core's guard would be asserting a line this call can
-    /// never reach — see the report for why the guard is still carried.
-    function test_createCurrency_refusesAGenesisThatMintsNoLiquidity() public {
-        GenesisMath.Genesis memory g = GenesisMath.construct(1e12, IRateSource(rateSource).rate(), 1, BUFFER);
-        assertEq(g.yF, 0, "a 1-wei premium on a dust provision floors the pool leg to zero");
-        assertGt(g.zF, 0, "and the construction is otherwise feasible, so nothing upstream refuses it");
-
-        vm.expectRevert(Position.CannotUpdateEmptyPosition.selector);
+    /// Before that guard existed this input passed both refusals, deployed FT, RT, the ssAMM
+    /// pool and the vpAMM pool, and only failed deep inside v4's unlock callback on
+    /// `Position.CannotUpdateEmptyPosition` — see the task-5 report for the earlier trace.
+    function test_createCurrency_refusesAGenesisThatWouldMintNoLiquidity() public {
+        vm.expectRevert(GenesisMath.ZeroPoolLeg.selector);
         _create(1, 1, BUFFER);
     }
 }
