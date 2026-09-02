@@ -33,6 +33,9 @@ contract MetaVifi is IUnlockCallback {
     /// @notice One currency's full registry entry (DESIGN-createCurrency.md D14).
     /// @dev provision/premium/buffer are registration parameters (Delta^gen_U, I_R, zeta),
     /// not ledger state — W_F is derived from them when needed, never stored (D13).
+    /// @dev `ssammPoolId` is a v4 `PoolId`, not a pool ADDRESS: the ssAMM is a Uniswap v4
+    /// pool priced by the ssAMM hook (D19), which has no per-pool contract and no LP token.
+    /// The G-book claim that used to be an LP balance is the hook's `shares` row (D22).
     /// @dev Named `Currency` per the plan's interface, which collides with v4-core's own
     /// `Currency` (a wrapped-address type this file already used for pool leg addresses) —
     /// that import is aliased to `V4Currency` throughout so this struct keeps its required
@@ -43,7 +46,7 @@ contract MetaVifi is IUnlockCallback {
         IRateSource rateSource;
         PoolKey vpammKey;
         bool ftIsCurrency0;
-        address ssammPool;
+        PoolId ssammPoolId;
         address rwaFiat;
         address issuer;
         uint256 provision;
@@ -323,6 +326,12 @@ contract MetaVifi is IUnlockCallback {
         // of the wrong size against a correctly-named pool, silently. `onlyFactory` makes
         // both a factory bug rather than an attacker's move — but the core is the side
         // holding the money.
+        //
+        // `ssammPoolId` gets no such treatment, and cannot: it is a hash of a key built
+        // from the ssAMM hook and two constants this contract does not hold, so there is
+        // nothing here to recompute it against. It is recorded, not verified. Nothing in
+        // the core moves money against it yet; whatever first does (the G-book's NAV) is
+        // what has to close that gap.
         (address lo, address hi) =
             address(c.ft) < address(c.rt) ? (address(c.ft), address(c.rt)) : (address(c.rt), address(c.ft));
         if (
