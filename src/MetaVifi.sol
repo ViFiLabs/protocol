@@ -9,7 +9,7 @@ import {IUnlockCallback} from "v4-core/src/interfaces/callback/IUnlockCallback.s
 import {IHooks} from "v4-core/src/interfaces/IHooks.sol";
 import {PoolKey} from "v4-core/src/types/PoolKey.sol";
 import {PoolId, PoolIdLibrary} from "v4-core/src/types/PoolId.sol";
-import {Currency} from "v4-core/src/types/Currency.sol";
+import {Currency as V4Currency} from "v4-core/src/types/Currency.sol";
 import {TickMath} from "v4-core/src/libraries/TickMath.sol";
 import {StateLibrary} from "v4-core/src/libraries/StateLibrary.sol";
 import {TransientStateLibrary} from "v4-core/src/libraries/TransientStateLibrary.sol";
@@ -29,6 +29,27 @@ contract MetaVifi is IUnlockCallback {
     using StateLibrary for IPoolManager;
     using TransientStateLibrary for IPoolManager;
 
+    /// @notice One currency's full registry entry (DESIGN-createCurrency.md D14).
+    /// @dev provision/premium/buffer are registration parameters (Delta^gen_U, I_R, zeta),
+    /// not ledger state — W_F is derived from them when needed, never stored (D13).
+    /// @dev Named `Currency` per the plan's interface, which collides with v4-core's own
+    /// `Currency` (a wrapped-address type this file already used for pool leg addresses) —
+    /// that import is aliased to `V4Currency` throughout so this struct keeps its required
+    /// name.
+    struct Currency {
+        FT ft;
+        RT rt;
+        IRateSource rateSource;
+        PoolKey vpammKey;
+        bool ftIsCurrency0;
+        address ssammPool;
+        address rwaFiat;
+        address issuer;
+        uint256 provision;
+        uint256 premium;
+        uint256 buffer;
+    }
+
     error DrawExceedsMax(uint256 requested, uint256 max);
     error NotDeployer();
     error FloatStrategyAlreadySet();
@@ -37,6 +58,10 @@ contract MetaVifi is IUnlockCallback {
     error SsammPoolAlreadySet();
     error VpammPoolAlreadySet();
     error NotPoolManager();
+    error NotFactory();
+    error FactoryAlreadySet();
+    error ZeroFactory();
+    error UnknownCurrency(bytes32 id);
 
     IERC20 public immutable usdc;
     IRateSource public immutable rateSource;
@@ -90,8 +115,29 @@ contract MetaVifi is IUnlockCallback {
     /// perfectly while quoting the reciprocal.
     bool public ftIsCurrency0;
 
+    /// @notice The registry (DESIGN-createCurrency.md D14): one MetaVifi custodies many
+    /// currencies. Empty until ViFiFactory.registerCurrency writes one (Task 4) — added
+    /// alongside the single-currency fields above, which stay until every construction
+    /// path has migrated off them (Task 8).
+    mapping(bytes32 => Currency) internal currencies;
+
+    /// @notice Every registered currency id, in registration order. What nav() (Task 6)
+    /// enumerates.
+    bytes32[] public currencyIds;
+
+    /// @notice ViFiFactory, the only address allowed to call registerCurrency (Task 4).
+    /// Zero until setFactory binds it.
+    address public factory;
+
     modifier onlyFloatStrategy() {
         if (msg.sender != floatStrategy) revert NotFloatStrategy();
+        _;
+    }
+
+    /// @notice Gates registerCurrency (Task 4) to the bound ViFiFactory, the same way
+    /// onlyFloatStrategy gates the float pair to the bound strategy.
+    modifier onlyFactory() {
+        if (msg.sender != factory) revert NotFactory();
         _;
     }
 
@@ -115,6 +161,16 @@ contract MetaVifi is IUnlockCallback {
         if (floatStrategy != address(0)) revert FloatStrategyAlreadySet();
         if (strategy == address(0)) revert ZeroFloatStrategy();
         floatStrategy = strategy;
+    }
+
+    /// @notice One-time binding of the currency factory. Mirrors setFloatStrategy exactly:
+    /// callable only by the deploying address, and only once — registerCurrency (Task 4)
+    /// moves real USDC out of the float, so nothing may re-point it afterward.
+    function setFactory(address factory_) external {
+        if (msg.sender != deployer) revert NotDeployer();
+        if (factory != address(0)) revert FactoryAlreadySet();
+        if (factory_ == address(0)) revert ZeroFactory();
+        factory = factory_;
     }
 
     /// @notice O_R, NGN per USD, WAD.
@@ -170,11 +226,11 @@ contract MetaVifi is IUnlockCallback {
     /// property, not a hook one.
     function openVpammPool(uint24 fee, int24 tickSpacing) external {
         if (msg.sender != deployer) revert NotDeployer();
-        if (Currency.unwrap(vpammKey.currency0) != address(0)) revert VpammPoolAlreadySet();
-        (Currency c0, Currency c1) = address(rt) < address(ft)
-            ? (Currency.wrap(address(rt)), Currency.wrap(address(ft)))
-            : (Currency.wrap(address(ft)), Currency.wrap(address(rt)));
-        ftIsCurrency0 = Currency.unwrap(c0) == address(ft);
+        if (V4Currency.unwrap(vpammKey.currency0) != address(0)) revert VpammPoolAlreadySet();
+        (V4Currency c0, V4Currency c1) = address(rt) < address(ft)
+            ? (V4Currency.wrap(address(rt)), V4Currency.wrap(address(ft)))
+            : (V4Currency.wrap(address(ft)), V4Currency.wrap(address(rt)));
+        ftIsCurrency0 = V4Currency.unwrap(c0) == address(ft);
         vpammKey =
             PoolKey({currency0: c0, currency1: c1, fee: fee, tickSpacing: tickSpacing, hooks: IHooks(address(0))});
         poolManager.initialize(vpammKey, _sqrtPriceX96FromOr());
@@ -251,12 +307,12 @@ contract MetaVifi is IUnlockCallback {
     /// currency the core does NOT owe is skipped rather than settled: v4 refuses to close
     /// the lock while any delta is nonzero, so paying the wrong currency here cannot pass
     /// silently — the untouched one still reverts the whole unlock.
-    function _settle(Currency currency) internal {
-        int256 owed = poolManager.currencyDelta(address(this), currency);
+    function _settle(V4Currency leg) internal {
+        int256 owed = poolManager.currencyDelta(address(this), leg);
         if (owed >= 0) return;
-        poolManager.sync(currency);
+        poolManager.sync(leg);
         // forge-lint: disable-next-line(unsafe-typecast) , the early return above leaves owed strictly negative, so -owed is a positive int256 and every positive int256 fits in uint256
-        IERC20(Currency.unwrap(currency)).safeTransfer(address(poolManager), uint256(-owed));
+        IERC20(V4Currency.unwrap(leg)).safeTransfer(address(poolManager), uint256(-owed));
         poolManager.settle();
     }
 
@@ -324,7 +380,7 @@ contract MetaVifi is IUnlockCallback {
     /// of 1e12 wei, about 5.3e10 times coarser, so the upward bias cannot reach the last
     /// digit returned. Measured: navLP() reads one 6-dp unit UNDER the float deployed.
     function navLP() public view returns (uint256) {
-        if (Currency.unwrap(vpammKey.currency0) == address(0)) return 0; // no pool yet
+        if (V4Currency.unwrap(vpammKey.currency0) == address(0)) return 0; // no pool yet
         (int24 lower, int24 upper) = _fullRange();
         PoolId id = vpammKey.toId();
         (uint160 sqrtPriceX96,,,) = poolManager.getSlot0(id);
@@ -363,5 +419,47 @@ contract MetaVifi is IUnlockCallback {
     /// @notice nav = the float plus every booked position, USDC 6 dp.
     function nav() public view returns (uint256) {
         return aU + navLP();
+    }
+
+    /// @dev Reverts UnknownCurrency for an id registerCurrency (Task 4) has never written.
+    /// ft is the sentinel: registration always deploys a fresh FT, so an entry's ft is zero
+    /// if and only if nothing has been registered at that id.
+    function _currency(bytes32 id) internal view returns (Currency storage c) {
+        c = currencies[id];
+        if (address(c.ft) == address(0)) revert UnknownCurrency(id);
+    }
+
+    /// @notice The full registry entry for `id`.
+    function currency(bytes32 id) external view returns (Currency memory) {
+        return _currency(id);
+    }
+
+    /// @notice P_R for a registered currency: the supply ratio S_F/S_R, WAD.
+    /// @dev NOT rho(id) — see the singleton rho()'s @dev for why the two diverge once a
+    /// currency's pool has been traded against.
+    function pR(bytes32 id) public view returns (uint256) {
+        Currency storage c = _currency(id);
+        return Math.mulDiv(c.ft.totalSupply(), 1e18, c.rt.totalSupply());
+    }
+
+    /// @notice rho for a registered currency: the vpAMM's own ratio Y_F/X_R, WAD.
+    /// @dev Mirrors the singleton rho() exactly, reading the registry entry's own
+    /// vpammKey/ftIsCurrency0 instead of the single-currency storage.
+    function rho(bytes32 id) public view returns (uint256) {
+        Currency storage c = _currency(id);
+        (uint160 sqrtPriceX96,,,) = poolManager.getSlot0(c.vpammKey.toId());
+        uint256 priceX96 = Math.mulDiv(sqrtPriceX96, sqrtPriceX96, Q96);
+        uint256 raw = Math.mulDiv(priceX96, 1e18, Q96); // amount1 per amount0, WAD
+        return c.ftIsCurrency0 ? (1e36 / raw) : raw;
+    }
+
+    /// @notice D for a registered currency: pR(id) + rho(id), WAD.
+    function dMark(bytes32 id) public view returns (uint256) {
+        return pR(id) + rho(id);
+    }
+
+    /// @notice O_R for a registered currency, sourced from its own bound rate source.
+    function oR(bytes32 id) public view returns (uint256) {
+        return _currency(id).rateSource.rate();
     }
 }
