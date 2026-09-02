@@ -73,7 +73,11 @@ contract RegistryTest is ForkFixture {
     /// @dev Same guard, exercised through each id-taking view rather than only the raw
     /// getter — a version that checks existence in `currency()` but reads `currencies[id]`
     /// directly elsewhere would pass the test above and still let these four read zeroed-out
-    /// storage (and, for pR/dMark, divide by zero) instead of failing cleanly.
+    /// storage instead of failing cleanly. What they would do then differs per view, which is
+    /// why all four are asserted: `pR`, `dMark` and `oR` call into a zero-address FT/RT or
+    /// rate source and revert on the empty-account check with no return data, while `rho`
+    /// reads slot0 through `extsload`, which does not revert for an uninitialised pool and
+    /// would hand back a silent zero. Only the explicit guard makes all four fail alike.
     function test_idViews_revertForUnregisteredId() public {
         bytes32 id = keccak256("NGN");
 
