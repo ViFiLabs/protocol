@@ -1,0 +1,101 @@
+# Custody, books and routing — the v4-only shape
+
+*Supersedes parts of [`DESIGN.md`](DESIGN.md) and [`DESIGN-createCurrency.md`](DESIGN-createCurrency.md).
+Decisions continue at D19.*
+
+## Why
+
+Milestone 1 rented five protocols and put both books in different venues: the vpAMM on
+Uniswap v4, the ssAMM on Curve stableswap-ng. That was the cheapest way to get a stable
+curve without writing one, and it worked — but it left the protocol with two venues, two
+integration surfaces, and no single path a swap could take from USDC to fiat.
+
+The user's direction closes that: **every pool is a Uniswap v4 pool**, which makes a single
+router possible, and makes the swap path expressible as three hops through one venue. The
+cost is that v4 has no native stableswap, so the ssAMM curve becomes ours to write.
+
+Two further corrections arrive with it. `A_U` stops being an idle USDC balance and becomes
+USDC deployed into yield venues. And `vifiUSDC` stops valuing the whole protocol and values
+only the L-book — which is what it actually has a claim on.
+
+## Decisions
+
+| # | Decision | Why |
+|---|---|---|
+| D19 | The ssAMM moves from **Curve stableswap-ng to a Uniswap v4 pool** with a hook we write | One venue for every pool is what makes a single router possible. Curve's pool is a separate venue with its own LP token, its own accounting, and no path into a v4 swap route |
+| D20 | The ssAMM hook is **built in the POC**, not lifted from `univifi` and not rented | User's call. `univifi`'s `SSAMMHook` exists and is canon-validated, but the POC's purpose is to measure what ViFi must own, and a lifted hook measured as owned surface tells us nothing a fresh one doesn't |
+| D21 | Book positions are minted through **v4's `PositionManager`** (ERC-721), held by `MetaVifi` | Verified on-chain at `0x7C5f…9bDc`: `"Uniswap v4 Positions NFT"`, `supportsInterface(0x80ac58cd) == true`. It is a rentable position wrapper already in `Addresses.sol`. This replaces notes 6/7's ERC-4626 vaults, which could not have conformed: 4626 describes one asset, and an LP position is two |
+| D22 | The Issuer's G-book claim is an explicit **internal ledger** on `MetaVifi` | The corollary of D21 — with no share token to hold, "MetaVifi owes the Issuer" has to be recorded. **This reverses D13**, which kept the ledger out by deriving `W_F` rather than storing it. Derivation was correct while the Issuer held Curve LP directly; it is not available once MetaVifi holds the position |
+| D23 | `A_U` = USDC **deployed into AYC venues**, not an idle balance | Idle USDC earns nothing and misstates what the float is worth. The venue is sUSDS via Sky's PSM3, both already rented and already in `Addresses.sol` |
+| D24 | Every AYC venue must support **immediate 4626 withdrawal** | A swap settles in one transaction. A venue that queues redemption cannot pay a `recombine`, so async venues are out of scope regardless of yield |
+| D25 | `vifiUSDC` stays a **4626 float vault (Yearn)**; ERC-7540 is declined | User's call, deliberately diverging from the note that asked for 7540. Renting Yearn's vault is what keeps the rent-don't-build thesis measurable; an async vault is the one component nobody deploys for us |
+| D26 | Valuation splits: **`navL()` feeds `vifiUSDC`**, the G-book is valued separately | `vifiUSDC` is the LP claim, and LPs own the L-book. Summing both books into one `nav()` credits LP shares with value that belongs to Guarantors |
+| D27 | `MetaVifi` owns **split and recombine**; the router owns **swaps** | Split mints RT and FT against `O_R` and takes custody of the USDC; that is a custody action. Chaining two pool swaps is not, and does not belong in the contract holding the money |
+
+## The shape
+
+Per currency, two Uniswap v4 pools and one fiat token:
+
+```
+vpAMM   RT/FT      vanilla full-range          the L-book    claimants: vifiUSDC holders
+ssAMM   FT/fiat    our stableswap hook         the G-book    claimant:  the Issuer
+                   A^ss = 100, f^ss = 0
+```
+
+Both positions are ERC-721s minted through `PositionManager` and held by `MetaVifi`.
+`MetaVifi` records `gBookOwed[id]` — the Issuer's claim on the G-book position.
+
+## The swap path
+
+```
+USDC → fiat     MetaVifi.split(USDC) → RT + FT     custody: USDC → AYC
+                router: RT → FT   on the vpAMM
+                router: FT → fiat on the ssAMM
+
+fiat → USDC     router: fiat → FT on the ssAMM
+                router: FT → RT  on the vpAMM
+                MetaVifi.recombine(RT + FT) → USDC  custody: AYC → USDC (exact)
+```
+
+Split deposits the exact USDC into the AYC venue; recombine withdraws the exact USDC back.
+Both directions therefore move the venue balance, which is what makes D24 binding.
+
+## Valuation
+
+```
+A_U      = the AYC adapter's realizable USDC value
+navL()   = A_U + Σ over currencies of the vpAMM position's USDC value   → vifiUSDC
+navG(id) = the ssAMM position's USDC value                              → owed to the Issuer
+```
+
+`MetaVifiFloatStrategy._harvestAndReport` returns `navL()`, not `nav()`.
+
+## Milestones
+
+Each is independently testable and lands on its own.
+
+| M | Deliverable | Retires |
+|---|---|---|
+| **M2a** | The stableswap hook, and `createCurrency` opening the ssAMM as a v4 pool | Curve: `_openSsamm`, `ICurvePool`, `ICurveNGFactory` |
+| **M2b** | Positions minted via `PositionManager`; `gBookOwed` ledger; `seedCurrency` reshaped | Direct `PoolManager.unlock` minting; D13's derivation |
+| **M2c** | The AYC adapter, `A_U` redefined, `navL()`/`navG()` split | `nav()`'s single sum |
+| **M2d** | The router, both directions | — |
+
+## What survives untouched
+
+`GenesisMath` — it is pure and asset-blind, and Definition 10 does not change because the
+venue did. Its three refusals (`ZeroPremium`, `ZeroPoolLeg`, `Infeasible`) stand. `FT`, `RT`,
+`ChainlinkRateSource`, `Addresses`, the currency registry and its id-taking views
+(`pR`/`rho`/`dMark`/`oR`), and `MetaVifi.split`.
+
+`nav()` enumerating the registry (commit `9ed835e`) survives in shape — M2c changes what it
+sums, not that it sums.
+
+## What this does not do
+
+- No ERC-7540. Redemption stays synchronous, so the delay rule and the recall ladder are out.
+- No G-book claim transfer. `gBookOwed` is a balance, not a token; the Issuer cannot sell it.
+- No multi-venue AYC. One adapter, sUSDS via PSM3. Morpho and the rest are a later ladder.
+- No exit quadratic, no fees. `f^ss = 0` and the vpAMM's fee tier is whatever the currency
+  registers; neither book accrues to a pot.
+- The hook implements a stableswap curve, not canon's full PFP mechanics.
