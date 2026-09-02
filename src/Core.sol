@@ -19,6 +19,7 @@ contract Core {
     error FloatStrategyAlreadySet();
     error ZeroFloatStrategy();
     error NotFloatStrategy();
+    error SsammPoolAlreadySet();
 
     IERC20 public immutable usdc;
     IRateSource public immutable rateSource;
@@ -91,10 +92,14 @@ contract Core {
         rt.mint(to, rtOut);
     }
 
-    /// @notice Opens the FT/cNGN ssAMM leg as a Curve stableswap-ng pool.
+    /// @notice Opens the FT/cNGN ssAMM leg as a Curve stableswap-ng pool. Callable only by
+    /// the deploying address, and only once — everything downstream (milestone 2's ssAMM
+    /// swap leg, the G-book's NAV) reads ssammPool, so nothing may repoint it afterward.
     /// @dev The pool IS the LP token (a Curve NG pool is its own ERC-20), so no book
     /// contract exists: the LP balance is canon S_G (DESIGN.md D10).
     function openSsammPool(uint256 A, uint256 fee) external returns (address pool) {
+        if (msg.sender != deployer) revert NotDeployer();
+        if (ssammPool != address(0)) revert SsammPoolAlreadySet();
         address[] memory coins = new address[](2);
         coins[0] = address(ft);
         coins[1] = address(cngn);

@@ -74,4 +74,23 @@ contract GenesisTest is ForkFixture {
         // truncates FT's sub-cNGN-precision dust, so exact equality is the wrong bar here.
         assertApproxEqAbs(cngnHeldInWad, ftHeld, 1e12, "cNGN leg equals the FT leg in value: genuine 1:1 seed");
     }
+
+    /// @dev setUp's `new Core(...)` makes this test contract the deployer, so any other
+    /// address — including a funded, otherwise-legitimate actor like the Issuer — must be
+    /// refused. Mirrors FloatTest's test_setFloatStrategy_revertsIfNotDeployer for the
+    /// same reason: ssammPool feeds milestone 2's swap leg and the G-book's NAV, so an
+    /// arbitrary caller must not be able to point it at a pool of their choosing.
+    function test_openSsammPool_revertsIfNotDeployer() public {
+        vm.prank(issuer);
+        vm.expectRevert(Core.NotDeployer.selector);
+        core.openSsammPool(100, CURVE_FEE);
+    }
+
+    /// @dev The deployer itself is refused a second time too: ssammPool is set-once, the
+    /// same shape as setFloatStrategy's FloatStrategyAlreadySet guard.
+    function test_openSsammPool_revertsIfAlreadySet() public {
+        core.openSsammPool(100, CURVE_FEE);
+        vm.expectRevert(Core.SsammPoolAlreadySet.selector);
+        core.openSsammPool(100, CURVE_FEE);
+    }
 }
