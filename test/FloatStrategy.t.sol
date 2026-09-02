@@ -1,29 +1,21 @@
 // SPDX-License-Identifier: MIT
 pragma solidity 0.8.30;
 
-import {ForkFixture} from "./ForkFixture.sol";
+import {TokenizedStrategyBootstrap} from "./TokenizedStrategyBootstrap.sol";
 import {Addresses} from "src/Addresses.sol";
 import {Core} from "src/Core.sol";
 import {CoreFloatStrategy} from "src/CoreFloatStrategy.sol";
 import {ChainlinkRateSource} from "src/ChainlinkRateSource.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {IStrategy} from "@yearn/interfaces/IStrategy.sol";
-import {TokenizedStrategy} from "@yearn/TokenizedStrategy.sol";
 
-contract FloatStrategyTest is ForkFixture {
+contract FloatStrategyTest is TokenizedStrategyBootstrap {
     Core internal core;
     CoreFloatStrategy internal impl;
     /// @dev The vault-facing surface. Everything a Yearn allocator drives — deposit,
     /// withdraw, maxWithdraw, report — lives on the TokenizedStrategy singleton and reaches
     /// the strategy through its fallback, so it is not on `CoreFloatStrategy`'s own ABI.
     IStrategy internal strategy;
-
-    /// @dev Yearn's BaseStrategy delegatecalls this hardcoded singleton, and on Base the
-    /// address holds no code. A delegatecall to a codeless address SUCCEEDS with empty
-    /// returndata, so an unpatched BaseStrategy would construct without initialising and
-    /// then answer nothing — no revert anywhere to say so. Stand the real implementation
-    /// up there before anything else.
-    address internal constant TOKENIZED_STRATEGY = 0x2e234DAe75C793f67A35089C9d99245E1C58470b;
 
     // The vpAMM's genesis parameters, the same pair GenesisTest opens the pool with.
     uint24 internal constant VPAMM_FEE = 0;
@@ -44,26 +36,6 @@ contract FloatStrategyTest is ForkFixture {
         // putFloat/drawFloat are onlyFloatStrategy, so without this bind every test below
         // reverts NotFloatStrategy and the adversarial test proves nothing.
         core.setFloatStrategy(address(impl));
-    }
-
-    /// @dev `FACTORY` is immutable, so the real v3.0.4 factory is baked into the runtime
-    /// code and survives the etch; the constructor's `asset = address(1)` write is a
-    /// direct-initialisation guard on the deployed copy's own storage, which delegatecall
-    /// never reads.
-    function _standUpTokenizedStrategy() internal {
-        // Fires on either of two causes: the fork does have code there after all (Yearn
-        // deployed a real singleton on Base), or an earlier `new` in this setUp has landed
-        // on the slot — see the nonce note below. Etching over either would be silent.
-        assertEq(TOKENIZED_STRATEGY.code.length, 0, "nothing else may occupy the etch target before the etch");
-        address singleton = address(new TokenizedStrategy(Addresses.YEARN_FACTORY));
-        vm.etch(TOKENIZED_STRATEGY, singleton.code);
-        // The constant is a CREATE address of this very contract — Yearn picked the
-        // deterministic nonce-2 slot of a Foundry test contract — so without this step a
-        // later `new` here would try to deploy on top of the singleton and fail.
-        uint64 nonce = vm.getNonce(address(this));
-        if (vm.computeCreateAddress(address(this), nonce) == TOKENIZED_STRATEGY) {
-            vm.setNonce(address(this), nonce + 1);
-        }
     }
 
     /// @dev Deposits `amount` of LP money through the vault surface, which is the only
