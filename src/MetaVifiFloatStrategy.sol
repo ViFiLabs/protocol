@@ -25,11 +25,18 @@ contract MetaVifiFloatStrategy is BaseStrategy {
         core.drawFloat(amount);
     }
 
-    /// @dev The core's whole NAV, not just the float: `seedVpamm` moves value out of A_U
-    /// and into NAV_LP, so a claim on A_U alone would read a deployment as an outright
-    /// loss of everything deployed and burn the depositors' shares for it. `nav()` is what
-    /// makes a deployment value-conserving, which is the property Task 8 exists to
-    /// establish. Loose `asset` is added because it is real and outside the core's books.
+    /// @dev The core's whole NAV, not just the float: `seedVpamm` and `registerCurrency`
+    /// both move value out of A_U and into a NAV_LP term, so a claim on A_U alone would read
+    /// a deployment as an outright loss of everything deployed and burn the depositors'
+    /// shares for it. `nav()` is what makes a deployment value-conserving, which is the
+    /// property Task 8 exists to establish. Loose `asset` is added because it is real and
+    /// outside the core's books.
+    /// @dev `nav()` books POSITIONS, and a genesis converts float into three claims of which
+    /// only one is a position -- the `Z_F` fiat it parks on the core and the `W_F` it hands
+    /// the Issuer are neither. So `createCurrency` still books a loss here, of exactly
+    /// `V_F(Z_F) + V_F(W_F)`; what it no longer books is the position, which was the whole
+    /// `X_R` draw. `test_report_booksTheRegistryPositionAsWellAsTheSingleton` measures both
+    /// halves. Closing the remainder is D26's `navL()`/`navG()` split, M2c work.
     /// @dev PRECONDITION: `nav()` is the whole core's NAV and is taken here as THIS
     /// strategy's claim, which holds only while this strategy is the core's sole funder of
     /// equity. At milestone 1 it is: `setFloatStrategy` binds one address once, A_U has no

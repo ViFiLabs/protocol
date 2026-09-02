@@ -6,6 +6,7 @@ import {Addresses} from "src/Addresses.sol";
 import {MetaVifi} from "src/MetaVifi.sol";
 import {ViFiFactory} from "src/ViFiFactory.sol";
 import {GenesisMath} from "src/GenesisMath.sol";
+import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
 import {ChainlinkRateSource} from "src/ChainlinkRateSource.sol";
 import {SSAMMHook} from "src/SSAMMHook.sol";
 import {IRateSource} from "src/interfaces/IRateSource.sol";
@@ -383,6 +384,43 @@ contract FactoryTest is ForkFixture {
         assertEq(aUBefore - meta.aU(), g.xR / 1e12, "aU falls by exactly (1-zeta)*Delta^gen_U");
         assertEq(IERC20(Addresses.USDC).balanceOf(address(meta)), GENESIS_FLOAT, "the USDC itself never moved");
         assertEq(meta.currency(id).rt.totalSupply(), g.xR, "X_R = S_R, all of it minted");
+    }
+
+    /// @dev `nav()` enumerates `currencyIds`, so the sum has to hold for MORE than one
+    /// entry. Two currencies, each with its own FT/RT pair and its own vpAMM pool, and the
+    /// expected mark for each is reconstructed from that currency's own genesis numbers and
+    /// its own `FMR` — a nav() that summed one term twice, or read the wrong entry's `D`,
+    /// lands on a different number than either.
+    /// @dev The singleton book contributes nothing here: this fixture never calls
+    /// `openVpammPool`, so `navLP()` is zero and the whole of `nav() - aU` is the registry.
+    /// The additivity of the two books is pinned in `FloatStrategy.t.sol`, where both are
+    /// live at once.
+    function test_nav_sumsEveryRegisteredCurrency() public {
+        bytes32 first = _createNgn();
+        bytes32 second = _createWithA("vNGN2", SSAMM_A);
+
+        assertEq(meta.navLP(), 0, "the singleton book is empty in this fixture");
+        assertEq(meta.currencyIds(0), first, "both ids are enumerable");
+        assertEq(meta.currencyIds(1), second, "in registration order");
+        assertTrue(
+            PoolId.unwrap(_poolId(first)) != PoolId.unwrap(_poolId(second)),
+            "each currency's position sits in its own pool, so the sum cannot double-count"
+        );
+
+        uint256 expected =
+            meta.aU() + _expectedMark(first, PROVISION_WAD) + _expectedMark(second, SMALL_PROVISION * 1e12);
+        assertApproxEqAbs(meta.nav(), expected, 2, "nav is the float plus every registry position");
+        assertGt(meta.navLP(second), 0, "and the smaller currency's position is marked, not skipped");
+    }
+
+    /// @dev `NAV_LP(id) = (V_R(X_R) + V_F(Y_F))/1e12`, which at genesis is `2*Y_F/D` with
+    /// `D = O_R + I_R`. Built from the recorded `genesisOr` and the test's own `PREMIUM`,
+    /// NOT from `dMark(id)`: the core derives `D` from the token supplies and the pool's own
+    /// price, so reusing it would agree with the core however wrong it was.
+    function _expectedMark(bytes32 id, uint256 provisionWad) internal view returns (uint256) {
+        MetaVifi.Currency memory c = meta.currency(id);
+        GenesisMath.Genesis memory g = GenesisMath.construct(provisionWad, c.genesisOr, PREMIUM, BUFFER);
+        return Math.mulDiv(2 * g.yF, 1e18, c.genesisOr + PREMIUM) / 1e12;
     }
 
     /// @dev The headline of this change (D19): the G-book's venue is a Uniswap v4 pool

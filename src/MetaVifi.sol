@@ -512,6 +512,36 @@ contract MetaVifi is IUnlockCallback {
         return (vR(rtAmt) + vF(ftAmt)) / USDC_TO_WAD;
     }
 
+    /// @notice The booked value of the core's vpAMM position for a registered currency,
+    /// USDC 6 dp.
+    /// @dev The id-taking mirror of `navLP()` above, reading the registry entry's own
+    /// `vpammKey`/`ftIsCurrency0` and its own `D` instead of the single-currency storage.
+    /// Every remark on the no-arg version carries: ledger-based rather than balance-based,
+    /// marked with core-maths section 3 Definition 4 rather than at par, floored to 6 dp.
+    /// @dev Neither of that version's two early returns is repeated, because neither state
+    /// is reachable through the registry. `registerCurrency` writes the entry, initialises
+    /// nothing (the factory has already opened the pool) and mints the position in one
+    /// transaction, refusing a zero-liquidity mint by name (`NoLiquidityMinted`) -- so a
+    /// registered id always names an initialised pool holding a live position, and an
+    /// unregistered one reverts `UnknownCurrency` out of `_currency`, which is the right
+    /// answer to a question about a currency that does not exist.
+    function navLP(bytes32 id) public view returns (uint256) {
+        Currency storage c = _currency(id);
+        (int24 lower, int24 upper) = _fullRange(c.vpammKey.tickSpacing);
+        PoolId pid = c.vpammKey.toId();
+        (uint160 sqrtPriceX96,,,) = poolManager.getSlot0(pid);
+        (uint128 liq,,) = poolManager.getPositionInfo(pid, address(this), lower, upper, bytes32(0));
+        (uint256 amt0, uint256 amt1) = LiquidityAmounts.getAmountsForLiquidity(
+            sqrtPriceX96, TickMath.getSqrtPriceAtTick(lower), TickMath.getSqrtPriceAtTick(upper), liq
+        );
+        (uint256 ftAmt, uint256 rtAmt) = c.ftIsCurrency0 ? (amt0, amt1) : (amt1, amt0);
+        // `D` read once and shared by both marks, which is what `vR`/`vF` do for the
+        // singleton -- the two must divide by the SAME denominator or the pair is not
+        // Definition 4's linear family any more.
+        uint256 d = dMark(id);
+        return (Math.mulDiv(rtAmt, rho(id), d) + Math.mulDiv(ftAmt, 1e18, d)) / USDC_TO_WAD;
+    }
+
     /// @notice V_F, the mark on `fAmt` units of F, WAD. core-maths section 3 Definition 4.
     function vF(uint256 fAmt) public view returns (uint256) {
         return Math.mulDiv(fAmt, 1e18, dMark());
@@ -536,8 +566,34 @@ contract MetaVifi is IUnlockCallback {
     }
 
     /// @notice nav = the float plus every booked position, USDC 6 dp.
+    /// @dev ADDITIVE over BOTH books -- the legacy singleton `vpammKey` position and every
+    /// registry currency's -- not one or the other. `registerCurrency` debits `A_U` to fund
+    /// a registry position, so a `nav()` reading only the singleton reported every genesis
+    /// as an outright loss of the whole `X_R` draw; `MetaVifiFloatStrategy._harvestAndReport`
+    /// hands this number straight to Yearn, where that books against the LPs' shares. The
+    /// mirror-image error is a `nav()` that enumerates the registry INSTEAD of the
+    /// singleton, which drops the legacy position the milestone-1 construction path still
+    /// deploys into. Both terms stay until that path is retired.
+    /// @dev Nothing is double-counted, and disjointness is what guarantees it rather than a
+    /// check here. The singleton term marks the pool over this contract's own immutable
+    /// `ft`/`rt`; each registry term marks the pool over an FT/RT pair `ViFiFactory` CREATEd
+    /// for that entry alone. `registerCurrency` refuses a `vpammKey` naming any pair but the
+    /// entry's own (`KeyMismatch`) and refuses a second entry at an id already in
+    /// `currencyIds` (`CurrencyExists`), so no two terms can name one pool -- and each
+    /// term's `D` is built from its own pair's supplies, so no two share a denominator
+    /// either.
+    /// @dev UNBOUNDED ENUMERATION. The registry has no cap, so this loop's cost grows with
+    /// every currency registered and there is a count past which `nav()` cannot be called at
+    /// all. That is `Valuations.nav`'s own growth problem, protocol#37's to rule on, and out
+    /// of scope for the POC -- recorded here because the float strategy calls this on every
+    /// Yearn report, which makes the ceiling a liveness bound and not merely a view's.
     function nav() public view returns (uint256) {
-        return aU + navLP();
+        uint256 total = aU + navLP();
+        uint256 n = currencyIds.length;
+        for (uint256 i = 0; i < n; i++) {
+            total += navLP(currencyIds[i]);
+        }
+        return total;
     }
 
     /// @dev Reverts UnknownCurrency for an id registerCurrency (Task 4) has never written.
