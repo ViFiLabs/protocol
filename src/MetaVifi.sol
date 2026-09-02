@@ -379,11 +379,18 @@ contract MetaVifi is IUnlockCallback {
         // comparing them by equality could only assert agreement with a second copy invented
         // here. The hook answers instead: `A^ss` is nonzero for exactly the ids
         // `initializePool` was called on, and a `PoolId` is the hash of every field, so one
-        // read settles both remaining fields -- and any field a future key gains. It also
-        // subsumes the `hooks` clause above, since the hook only ever configures an id whose
-        // key names itself; that clause is kept anyway, the same defense-in-depth the
-        // `NoLiquidityMinted` guard below is kept for, because it states the mistake an
-        // operator actually makes at the point it would be made.
+        // read settles both remaining fields -- and any field a future key gains.
+        //
+        // That makes the `hooks` clause above SUBSUMED, and it is kept anyway. `PoolId`
+        // hashes the `hooks` field too, so a key naming a different hook derives a different
+        // id, which necessarily has zero amplification -- the amplification clause alone
+        // already refuses everything the `hooks` clause refuses. Measured: deleting the
+        // `hooks` clause and keeping this one fails no test (mutation M-13 in the task-5
+        // report). It does NOT earn its place on coverage and should not be read as if it
+        // did. It is retained because the guarantee that makes it redundant lives outside
+        // this contract -- v4's `PoolId` derivation, which we rent -- so if that derivation
+        // changed, or if the amplification clause were later narrowed, this is the check
+        // still standing. Same standing as the `NoLiquidityMinted` guard below.
         address ssammHook = ISsammHookSource(factory).ssammHook();
         (lo, hi) = address(c.ft) < c.rwaFiat ? (address(c.ft), c.rwaFiat) : (c.rwaFiat, address(c.ft));
         if (
