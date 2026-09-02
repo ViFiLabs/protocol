@@ -3,12 +3,13 @@ pragma solidity 0.8.30;
 
 import {IERC20Metadata} from "@openzeppelin/contracts/token/ERC20/extensions/IERC20Metadata.sol";
 import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
+import {SafeCast} from "@openzeppelin/contracts/utils/math/SafeCast.sol";
 import {IHooks} from "v4-core/src/interfaces/IHooks.sol";
 import {IPoolManager} from "v4-core/src/interfaces/IPoolManager.sol";
 import {IUnlockCallback} from "v4-core/src/interfaces/callback/IUnlockCallback.sol";
 import {Hooks} from "v4-core/src/libraries/Hooks.sol";
 import {BalanceDelta} from "v4-core/src/types/BalanceDelta.sol";
-import {BeforeSwapDelta} from "v4-core/src/types/BeforeSwapDelta.sol";
+import {BeforeSwapDelta, toBeforeSwapDelta} from "v4-core/src/types/BeforeSwapDelta.sol";
 import {Currency as V4Currency} from "v4-core/src/types/Currency.sol";
 import {PoolId, PoolIdLibrary} from "v4-core/src/types/PoolId.sol";
 import {PoolKey} from "v4-core/src/types/PoolKey.sol";
@@ -26,9 +27,9 @@ import {SsammMath} from "./SsammMath.sol";
 /// @dev The Issuer's G-book claim `S_G` is the `shares` row (D22, reversing D13). With the
 /// reserves inside the hook there is no LP token to hand over, so the claim has to be
 /// recorded where the reserves are.
-/// @dev Swap pricing is deliberately absent here and arrives in the next task;
-/// `beforeSwap` names itself unimplemented rather than returning a zero delta, which would
-/// let v4 fill a swap the curve never priced.
+/// @dev Swaps are priced in `beforeSwap` against those reserves and settled from them, so
+/// the delta the hook returns REPLACES v4's own pricing rather than adjusting it. A zero
+/// delta would tell v4 to fill the swap out of tick liquidity that does not exist.
 /// @dev There is no `BaseHook` in the vendored v4-periphery (D28), so this implements
 /// `IHooks` directly -- inherited rather than restated, so a signature that drifted from
 /// v4's would fail to compile instead of silently never being called. Every callback is
@@ -81,7 +82,19 @@ contract SSAMMHook is IHooks, IUnlockCallback {
     error ZeroAmplification();
     error InsufficientShares();
     error UnsupportedDecimals(address token, uint8 decimals);
+    error InsufficientReserves();
+    error SwapAmountTooLarge();
+    error SwapAmountTooSmall();
     error HookNotImplemented();
+
+    /// @dev The largest amount either leg of a swap may carry, in token units AND in WAD.
+    /// `amountSpecified` is free input, and v4 settles in `int128`, so nothing above this can
+    /// be paid whatever the curve says. The WAD half is the one that does real work: a 6-dp
+    /// leg scales up by 1e12 on the way in, so an amount that fits a token-unit `int128` can
+    /// still overflow the SCALING itself -- measured, an exact-input swap of 1e70 fiat units
+    /// reverts `Panic(0x11)` from `_toWad` with this bound removed, which is exactly the
+    /// anonymous failure an unpriceable trade must not produce.
+    uint256 internal constant MAX_SWAP_AMOUNT = uint256(uint128(type(int128).max));
 
     IPoolManager public immutable poolManager;
 
@@ -317,16 +330,61 @@ contract SSAMMHook is IHooks, IUnlockCallback {
         revert TickLiquidityUnsupported();
     }
 
-    /// @dev The custom curve, and the next task's. Left naming itself rather than returning
-    /// a zero delta: a zero delta tells v4 to fill the swap out of tick liquidity that does
-    /// not exist.
-    function beforeSwap(address, PoolKey calldata, IPoolManager.SwapParams calldata, bytes calldata)
+    /// @notice The custom curve: prices one swap against this pool's own reserves and pays it
+    /// out of them. `beforeSwapReturnDelta` is what makes the returned delta REPLACE v4's
+    /// pricing rather than adjust it, which it has to -- the pool carries no tick liquidity
+    /// for v4 to price against.
+    /// @dev Both swap types are priced. The SPECIFIED leg is whichever `amountSpecified`
+    /// names: the input on an exact-input swap, the output on an exact-output one, which is
+    /// why the two sign pairs below are mirrored rather than shared. The rule underneath both
+    /// is one rule -- the hook is OWED the input (positive; the swapper pays it) and OWES the
+    /// output (negative; the swapper receives it) -- and returning the specified delta as
+    /// exactly `-amountSpecified` is what leaves v4 a zero-amount swap to run.
+    /// @dev `f^ss = 0`, so there is no fee term. `A` is read from THIS pool's row: one hook
+    /// serves every currency (D30), so a constant, or another pool's `A`, prices a curve the
+    /// reserves are not on.
+    /// @dev A trade the curve cannot price reverts from wherever it failed, deliberately.
+    /// `SsammMath` names `DidNotConverge` (extreme skew, which Curve's own solver shares) and
+    /// `OutOfDomain` (an unrepresentable pair) precisely so a caller can tell an unpriceable
+    /// trade from a defect, and both reach the router intact inside v4's `WrappedError`.
+    /// Re-labelling them here as one "unpriceable" error would throw that distinction away
+    /// and hide a real bug behind the same selector as a legitimate no-route. What the hook
+    /// refuses itself is only what would otherwise reach `SsammMath` as arithmetic rather
+    /// than as a curve: an empty pool, a trade that would empty a leg, an amount larger than
+    /// v4's own `int128` settlement, and one too small to price at all.
+    function beforeSwap(address, PoolKey calldata key, IPoolManager.SwapParams calldata params, bytes calldata)
         external
-        view
         onlyPoolManager
         returns (bytes4, BeforeSwapDelta, uint24)
     {
-        revert HookNotImplemented();
+        PoolId id = key.toId();
+        uint256 a = config[id].amplification;
+        if (a == 0) revert PoolNotConfigured();
+
+        bool zeroForOne = params.zeroForOne;
+        Reserves memory r = balances[id];
+        (uint256 rIn, uint256 rOut) = zeroForOne ? (r.amount0, r.amount1) : (r.amount1, r.amount0);
+        if (rIn == 0 || rOut == 0) revert InsufficientReserves();
+
+        (uint256 amountIn, uint256 amountOut) = _quote(id, a, zeroForOne, rIn, rOut, params.amountSpecified);
+
+        balances[id] = zeroForOne
+            ? Reserves({amount0: rIn + amountIn, amount1: rOut - amountOut})
+            : Reserves({amount0: rOut - amountOut, amount1: rIn + amountIn});
+
+        // The reserves move as claims, never as tokens: the input arrives as newly minted
+        // ERC-6909 and the output is paid by burning the hook's own. Both legs are settled
+        // here so that the hook's delta and the delta v4 books against it in `afterSwap` net
+        // to zero, which is what lets the swapper's side of the trade stand alone.
+        (V4Currency inputCurrency, V4Currency outputCurrency) =
+            zeroForOne ? (key.currency0, key.currency1) : (key.currency1, key.currency0);
+        inputCurrency.take(poolManager, address(this), amountIn, true);
+        outputCurrency.settle(poolManager, address(this), amountOut, true);
+
+        (int128 specified, int128 unspecified) = params.amountSpecified < 0
+            ? (_toInt128(amountIn), -_toInt128(amountOut))
+            : (-_toInt128(amountOut), _toInt128(amountIn));
+        return (IHooks.beforeSwap.selector, toBeforeSwapDelta(specified, unspecified), 0);
     }
 
     /*  The permission bits below are off, so v4 never calls these. They are external all the
@@ -388,14 +446,87 @@ contract SSAMMHook is IHooks, IUnlockCallback {
         revert HookNotImplemented();
     }
 
-    /// @dev Token units -> WAD, and the ONE place in this contract where the decimal gap is
-    /// crossed. `SsammMath` is WAD-native and asset-blind; the reserves are token units; two
-    /// independent conversions of an 18-dp / 6-dp pair is precisely the defect that produced
-    /// two separate zero-leg bugs in this design's predecessor, so every call site goes
-    /// through here rather than scaling inline.
+    /// @dev The curve, both ways round: returns the pair `(amountIn, amountOut)` in TOKEN
+    /// units whichever of the two `amountSpecified` named. `d` is solved from the reserves as
+    /// they stand, so every swap prices against the pool's own current invariant.
+    /// @dev Rounding favours the pool on both branches -- the output it pays floors, the input
+    /// it charges ceils -- so the residue of the 1e12 between an 18-dp and a 6-dp leg stays
+    /// with the liquidity rather than with the swapper. That is also why a round trip through
+    /// the pair returns strictly less than it sent, with `f^ss = 0` and no fee anywhere.
+    function _quote(PoolId id, uint256 a, bool zeroForOne, uint256 rIn, uint256 rOut, int256 amountSpecified)
+        private
+        view
+        returns (uint256 amountIn, uint256 amountOut)
+    {
+        if (amountSpecified > int256(MAX_SWAP_AMOUNT) || amountSpecified < -int256(MAX_SWAP_AMOUNT)) {
+            revert SwapAmountTooLarge();
+        }
+        bool exactInput = amountSpecified < 0;
+        // The specified leg is the INPUT on an exact-input swap and the OUTPUT on an
+        // exact-output one, so it is `currency0` exactly when those two flags agree.
+        uint256 specifiedWad =
+            _toWad(id, exactInput == zeroForOne, uint256(exactInput ? -amountSpecified : amountSpecified));
+        if (specifiedWad > MAX_SWAP_AMOUNT) revert SwapAmountTooLarge();
+
+        uint256 rInWad = _toWad(id, zeroForOne, rIn);
+        uint256 rOutWad = _toWad(id, !zeroForOne, rOut);
+        uint256 dInvariant = SsammMath.d(rInWad, rOutWad, a);
+
+        if (exactInput) {
+            amountIn = uint256(-amountSpecified);
+            uint256 newOutWad = SsammMath.y(rInWad + specifiedWad, dInvariant, a);
+            // `y` is strictly decreasing in `x`, so a solved curve cannot put the new output
+            // reserve above the old one. Written as a comparison rather than as a bare
+            // subtraction so a solver that did would revert by name instead of underflowing.
+            amountOut = _fromWad(id, !zeroForOne, newOutWad < rOutWad ? rOutWad - newOutWad : 0, false);
+            if (amountOut == 0) revert SwapAmountTooSmall();
+            // Only reachable by draining the output leg to under one of its own token units;
+            // refused because a leg at zero leaves a pool `d` can no longer be solved for.
+            if (amountOut >= rOut) revert InsufficientReserves();
+        } else {
+            amountOut = uint256(amountSpecified);
+            // Checked BEFORE the curve: `y` goes to zero only as `x` goes to infinity, so the
+            // whole leg has no finite price, and `y(0, ...)` divides by zero rather than
+            // saying so.
+            if (amountOut >= rOut) revert InsufficientReserves();
+            uint256 newInWad = SsammMath.y(rOutWad - specifiedWad, dInvariant, a);
+            amountIn = _fromWad(id, zeroForOne, newInWad > rInWad ? newInWad - rInWad : 0, true);
+            // An output too small to charge for would otherwise be handed over free.
+            if (amountIn == 0) revert SwapAmountTooSmall();
+            if (amountIn > MAX_SWAP_AMOUNT) revert SwapAmountTooLarge();
+        }
+    }
+
+    /// @dev Token units -> WAD, and with `_fromWad` below the ONE place in this contract where
+    /// the decimal gap is crossed. `SsammMath` is WAD-native and asset-blind; the reserves are
+    /// token units; two independent conversions of an 18-dp / 6-dp pair is precisely the
+    /// defect that produced two separate zero-leg bugs in this design's predecessor, so every
+    /// call site goes through here rather than scaling inline, and both directions read the
+    /// one factor `_wadScaleOf` returns.
     function _toWad(PoolId id, bool isCurrency0, uint256 amount) internal view returns (uint256) {
+        return amount * _wadScaleOf(id, isCurrency0);
+    }
+
+    /// @dev WAD -> token units, the inverse of `_toWad` through the same stored factor: v4
+    /// settles in token units, so the curve's answer has to come back down. `roundUp` is the
+    /// caller's to choose because the direction that favours the pool differs by leg -- the
+    /// output the pool pays rounds DOWN, the input it charges rounds UP.
+    function _fromWad(PoolId id, bool isCurrency0, uint256 amountWad, bool roundUp) internal view returns (uint256) {
+        uint256 scale = _wadScaleOf(id, isCurrency0);
+        return roundUp ? Math.ceilDiv(amountWad, scale) : amountWad / scale;
+    }
+
+    /// @dev One leg's frozen scale factor, and the only place a leg is chosen between.
+    function _wadScaleOf(PoolId id, bool isCurrency0) private view returns (uint256) {
         PoolConfig storage c = config[id];
-        return amount * (isCurrency0 ? c.wadScale0 : c.wadScale1);
+        return isCurrency0 ? c.wadScale0 : c.wadScale1;
+    }
+
+    /// @dev uint256 -> the `int128` v4 settles in. Through `SafeCast` rather than a plain
+    /// cast: a value that did not fit would otherwise wrap into a delta of the opposite sign,
+    /// which is a drained pool rather than a failed swap.
+    function _toInt128(uint256 amount) private pure returns (int128) {
+        return SafeCast.toInt128(SafeCast.toInt256(amount));
     }
 
     /// @dev Frozen at registration rather than read per call: the factor is a property of the

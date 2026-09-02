@@ -5,6 +5,7 @@ import {ForkFixture} from "./ForkFixture.sol";
 import {Addresses} from "src/Addresses.sol";
 import {FT} from "src/FT.sol";
 import {SSAMMHook} from "src/SSAMMHook.sol";
+import {SsammMath} from "src/SsammMath.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {ERC20} from "@openzeppelin/contracts/token/ERC20/ERC20.sol";
 import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
@@ -13,6 +14,7 @@ import {IPoolManager} from "v4-core/src/interfaces/IPoolManager.sol";
 import {IUnlockCallback} from "v4-core/src/interfaces/callback/IUnlockCallback.sol";
 import {CustomRevert} from "v4-core/src/libraries/CustomRevert.sol";
 import {Hooks} from "v4-core/src/libraries/Hooks.sol";
+import {TickMath} from "v4-core/src/libraries/TickMath.sol";
 import {TransientStateLibrary} from "v4-core/src/libraries/TransientStateLibrary.sol";
 import {BalanceDelta} from "v4-core/src/types/BalanceDelta.sol";
 import {Currency as V4Currency, CurrencyLibrary} from "v4-core/src/types/Currency.sol";
@@ -69,6 +71,50 @@ contract TickLiquidityRouter is IUnlockCallback {
         poolManager.sync(leg);
         IERC20(V4Currency.unwrap(leg)).transfer(address(poolManager), uint256(-owed));
         poolManager.settle();
+    }
+}
+
+/// @dev The real caller path for a swap, and the counterpart to `TickLiquidityRouter`: v4
+/// admits `swap` only inside a lock, and it is the SWAPPER's deltas -- not the hook's -- that
+/// have to be resolved once the hook has priced the trade.
+/// @dev It pays what it owes out of tokens the test sends it and takes what it is owed as real
+/// ERC-20s, never as claims, so its own token balances are exactly what a swapper paid and
+/// received. A router that left a delta open would die on v4's `CurrencyNotSettled` whatever
+/// the hook returned, which would leave the pricing untested.
+contract SsammSwapRouter is IUnlockCallback {
+    using TransientStateLibrary for IPoolManager;
+
+    error NotPoolManager();
+
+    IPoolManager internal immutable poolManager;
+
+    constructor(IPoolManager pm) {
+        poolManager = pm;
+    }
+
+    function swap(PoolKey calldata key, IPoolManager.SwapParams calldata params) external returns (BalanceDelta) {
+        return abi.decode(poolManager.unlock(abi.encode(key, params)), (BalanceDelta));
+    }
+
+    function unlockCallback(bytes calldata data) external returns (bytes memory) {
+        if (msg.sender != address(poolManager)) revert NotPoolManager();
+        (PoolKey memory key, IPoolManager.SwapParams memory params) =
+            abi.decode(data, (PoolKey, IPoolManager.SwapParams));
+        BalanceDelta delta = poolManager.swap(key, params, "");
+        _resolve(key.currency0);
+        _resolve(key.currency1);
+        return abi.encode(delta);
+    }
+
+    function _resolve(V4Currency leg) internal {
+        int256 owed = poolManager.currencyDelta(address(this), leg);
+        if (owed < 0) {
+            poolManager.sync(leg);
+            IERC20(V4Currency.unwrap(leg)).transfer(address(poolManager), uint256(-owed));
+            poolManager.settle();
+        } else if (owed > 0) {
+            poolManager.take(leg, address(this), uint256(owed));
+        }
     }
 }
 
@@ -170,6 +216,31 @@ contract SsammHookTest is ForkFixture {
     uint256 internal constant FIRST_DEPOSIT_SHARES = 2_000e18;
 
     uint256 internal constant Q192 = 1 << 192;
+
+    // A tenth of the balanced pool, and the two legs of it are the same size in WAD. Big
+    // enough that a wrong curve shows in the output: 1:1 would return 100 of the other leg,
+    // the stableswap 99.949776, and constant product 90.909090.
+    uint256 internal constant SWAP_IN_FT = 100e18;
+    uint256 internal constant SWAP_IN_FIAT = 100e6;
+
+    // What the curve owes for that trade out of a balanced 1_000/1_000 pool, at A = 100 and
+    // at A = 10. Independently derived: `test/differential/ssamm_math.py` root-finds the
+    // invariant itself at 60 digits rather than replaying SsammMath's Newton recurrence, so
+    // these are an oracle rather than a restatement of the library under test.
+    uint256 internal constant SWAP_OUT_WAD = 99_949776770075445966;
+    uint256 internal constant SWAP_OUT_FIAT = 99_949776; // the same number floored to 6 dp
+    uint256 internal constant SWAP_OUT_FIAT_LOW_A = 99_521771; // A = 10: a steeper curve
+
+    // The mirror of it, from the same reference: buying exactly 100 of the other leg out of
+    // the same pool costs this, which is MORE than the 100 that 1:1 would charge.
+    uint256 internal constant EXACT_OUT_COST_FT = 100_050274233535744750;
+
+    // A^ss for the second pool of the per-pool amplification test.
+    uint256 internal constant SSAMM_A_LOW = 10;
+
+    // Newton closes to 1 wei and the reference is exact, so the two agree to within a few
+    // wei. A micro-micro-FT of slack is what separates "agrees" from "tuned to the answer".
+    uint256 internal constant WAD_TOLERANCE = 1e6;
 
     function setUp() public override {
         super.setUp();
@@ -576,6 +647,244 @@ contract SsammHookTest is ForkFixture {
         hook.removeLiquidity(key, 0);
     }
 
+    /*  swaps  */
+
+    /// @dev The headline: the hook, not the pool, sets the price. The pool has NO tick
+    /// liquidity, so v4 has nothing of its own to fill from -- what the swapper receives is
+    /// whatever `beforeSwap` returned. The output is asserted as the exact number the
+    /// reference model gives, and the reserves are asserted alongside it: an output that
+    /// matched while the reserves did not would mean the money came from somewhere else.
+    function test_swap_exactInputPricesOnTheCurve() public {
+        _deposit(lp, FT_LEG, FIAT_LEG);
+
+        SsammSwapRouter router = _router();
+        ft.mint(address(router), SWAP_IN_FT);
+        uint256 out = _swapExactIn(router, key, ftIsCurrency0, SWAP_IN_FT);
+
+        assertEq(out, SWAP_OUT_FIAT, "the stableswap price -- 1:1 is 100e6, constant product 90_909090");
+        assertEq(IERC20(Addresses.CNGN).balanceOf(address(router)), SWAP_OUT_FIAT, "and it reached the swapper");
+        assertEq(ft.balanceOf(address(router)), 0, "who paid the whole input");
+
+        (uint256 expected0, uint256 expected1) = _legs(FT_LEG + SWAP_IN_FT, FIAT_LEG - SWAP_OUT_FIAT);
+        (uint256 r0, uint256 r1) = hook.reserves(id);
+        assertEq(r0, expected0, "the input leg grew by exactly the input");
+        assertEq(r1, expected1, "and the output leg shrank by exactly the output");
+
+        // The reserves are ERC-6909 claims inside the PoolManager, so the ledger above is
+        // only half the story -- this is where the money actually moved.
+        assertEq(_claims(key.currency0), expected0, "the claim on leg 0 tracks the reserve");
+        assertEq(_claims(key.currency1), expected1, "and so does leg 1");
+
+        assertEq(hook.totalShares(id), FIRST_DEPOSIT_SHARES, "a swap mints no shares");
+    }
+
+    /// @dev Both directions, and the reverse one is the sharper of the two: it is priced by
+    /// the same curve read the other way up, so it owes the SAME number -- in 18 dp, where
+    /// nothing is floored away. A hook that scaled only one leg passes the forward trade.
+    function test_swap_bothDirections() public {
+        _deposit(lp, FT_LEG, FIAT_LEG);
+        uint256 balanced = vm.snapshotState();
+
+        SsammSwapRouter buyer = _router();
+        fundCNGN(address(buyer), SWAP_IN_FIAT);
+        uint256 ftOut = _swapExactIn(buyer, key, !ftIsCurrency0, SWAP_IN_FIAT);
+
+        assertApproxEqAbs(ftOut, SWAP_OUT_WAD, WAD_TOLERANCE, "the mirror trade prices identically");
+        assertEq(ft.balanceOf(address(buyer)), ftOut, "the FT leg reached the swapper");
+        assertEq(IERC20(Addresses.CNGN).balanceOf(address(buyer)), 0, "who paid the whole fiat input");
+
+        (uint256 e0, uint256 e1) = _legs(FT_LEG - ftOut, FIAT_LEG + SWAP_IN_FIAT);
+        (uint256 r0, uint256 r1) = hook.reserves(id);
+        assertEq(r0, e0, "the FT leg shrank by exactly the output");
+        assertEq(r1, e1, "and the fiat leg grew by exactly the input");
+
+        vm.revertToState(balanced);
+
+        // Out and back through the same pool. There is no fee (f^ss = 0), so the only thing
+        // the round trip loses is the residue each leg floors back into the pool -- but it
+        // must lose SOMETHING, or the pair is a money pump.
+        SsammSwapRouter tripper = _router();
+        ft.mint(address(tripper), SWAP_IN_FT);
+        uint256 fiatOut = _swapExactIn(tripper, key, ftIsCurrency0, SWAP_IN_FT);
+        uint256 ftBack = _swapExactIn(tripper, key, !ftIsCurrency0, fiatOut);
+
+        assertLt(ftBack, SWAP_IN_FT, "a round trip never returns more than it sent");
+        assertApproxEqRel(ftBack, SWAP_IN_FT, 1e12, "and loses only the rounding");
+    }
+
+    /// @dev The invariant is what a swap moves ALONG, so `D` survives it. Asserted in both
+    /// directions at once: it may not fall (that would be value leaving the pool) and it may
+    /// not rise beyond the rounding residue (that would be the swapper overpaying). A
+    /// constant-product quote lands 0.45% above, four orders outside the band.
+    function test_swap_conservesD() public {
+        _deposit(lp, FT_LEG, FIAT_LEG);
+        (uint256 r0, uint256 r1) = hook.reserves(id);
+        uint256 dBefore = SsammMath.d(_wad(true, r0), _wad(false, r1), SSAMM_A);
+        assertEq(dBefore, FIRST_DEPOSIT_SHARES, "the balanced pool's D is the sum of its legs");
+
+        SsammSwapRouter router = _router();
+        ft.mint(address(router), SWAP_IN_FT);
+        _swapExactIn(router, key, ftIsCurrency0, SWAP_IN_FT);
+
+        (uint256 a0, uint256 a1) = hook.reserves(id);
+        uint256 dAfter = SsammMath.d(_wad(true, a0), _wad(false, a1), SSAMM_A);
+
+        assertGe(dAfter, dBefore, "a swap never takes value out of the pool");
+        assertApproxEqRel(dAfter, dBefore, 1e11, "the curve, not the pool, priced it");
+    }
+
+    /// @dev Exact output: the swapper names what it wants and the hook charges for it. The
+    /// specified leg is the OUTPUT here, which inverts the sign convention -- a hook that
+    /// reused the exact-input signs would hand over the output and charge nothing.
+    function test_swap_exactOutputPricesOnTheCurve() public {
+        _deposit(lp, FT_LEG, FIAT_LEG);
+
+        SsammSwapRouter router = _router();
+        ft.mint(address(router), 2 * SWAP_IN_FT);
+        uint256 spent = _swapExactOut(router, key, ftIsCurrency0, SWAP_IN_FIAT);
+
+        assertApproxEqAbs(spent, EXACT_OUT_COST_FT, WAD_TOLERANCE, "the curve's price for exactly 100 fiat");
+        assertGt(spent, SWAP_IN_FT, "which is strictly more than 1:1 would charge");
+        assertEq(
+            IERC20(Addresses.CNGN).balanceOf(address(router)), SWAP_IN_FIAT, "the swapper got exactly what it asked"
+        );
+        assertEq(ft.balanceOf(address(router)), 2 * SWAP_IN_FT - spent, "and paid exactly the quote");
+
+        (uint256 e0, uint256 e1) = _legs(FT_LEG + spent, FIAT_LEG - SWAP_IN_FIAT);
+        (uint256 r0, uint256 r1) = hook.reserves(id);
+        assertEq(r0, e0, "the input leg grew by exactly the charge");
+        assertEq(r1, e1, "and the output leg shrank by exactly the amount asked for");
+        assertEq(_claims(key.currency0), e0, "the claim on leg 0 tracks the reserve");
+        assertEq(_claims(key.currency1), e1, "and so does leg 1");
+    }
+
+    /// @dev The two directions read one curve, so buying back exactly what an exact-input
+    /// trade produced must cost at most what that trade paid. Both run from the same pool
+    /// state, which is what makes them comparable at all.
+    function test_swap_exactOutputMirrorsExactInput() public {
+        _deposit(lp, FT_LEG, FIAT_LEG);
+        uint256 balanced = vm.snapshotState();
+
+        SsammSwapRouter taker = _router();
+        ft.mint(address(taker), SWAP_IN_FT);
+        uint256 out = _swapExactIn(taker, key, ftIsCurrency0, SWAP_IN_FT);
+
+        vm.revertToState(balanced);
+
+        SsammSwapRouter buyer = _router();
+        ft.mint(address(buyer), 2 * SWAP_IN_FT);
+        uint256 spent = _swapExactOut(buyer, key, ftIsCurrency0, out);
+
+        assertLe(spent, SWAP_IN_FT, "buying the same output back never costs more than it paid");
+        assertApproxEqRel(spent, SWAP_IN_FT, 1e12, "the two directions read the same curve");
+    }
+
+    /// @dev `A^ss` is per pool (D30) -- one hook serves every currency. Two pools with the
+    /// SAME reserves and different `A` must price the same trade differently, which a hook
+    /// holding `A` as a constant, or reading another pool's row, cannot do.
+    function test_swap_readsAmplificationPerPool() public {
+        (PoolKey memory lowA, bool lowAFtIsCurrency0) = _poolKey(1);
+        IPoolManager(Addresses.POOL_MANAGER).initialize(lowA, _parityPriceX96(lowAFtIsCurrency0));
+        hook.initializePool(lowA, SSAMM_A_LOW);
+
+        _deposit(lp, FT_LEG, FIAT_LEG);
+        (uint256 b0, uint256 b1) = _legs(FT_LEG, FIAT_LEG);
+        vm.prank(issuer);
+        hook.addLiquidity(lowA, b0, b1, issuer);
+
+        SsammSwapRouter high = _router();
+        ft.mint(address(high), SWAP_IN_FT);
+        uint256 outHigh = _swapExactIn(high, key, ftIsCurrency0, SWAP_IN_FT);
+
+        SsammSwapRouter low = _router();
+        ft.mint(address(low), SWAP_IN_FT);
+        uint256 outLow = _swapExactIn(low, lowA, ftIsCurrency0, SWAP_IN_FT);
+
+        assertEq(outHigh, SWAP_OUT_FIAT, "A = 100, the flatter curve");
+        assertEq(outLow, SWAP_OUT_FIAT_LOW_A, "A = 10 on identical reserves");
+        assertLt(outLow, outHigh, "and the same trade is worth less through the steeper one");
+    }
+
+    /// @dev Which leg sorts first is a property of this test's deployment nonces, so a scale
+    /// applied to the wrong leg prices correctly in one ordering and not in the other. The
+    /// same discipline `test_addLiquidity_isExactInEitherCurrencyOrder` uses, on the half of
+    /// the contract that crosses the 1e12 twice per call.
+    function test_swap_isExactInEitherCurrencyOrder() public {
+        FT mirror = _ftSortingOppositeTo(ftIsCurrency0);
+        bool mirrorFtIsCurrency0 = address(mirror) < Addresses.CNGN;
+        assertTrue(mirrorFtIsCurrency0 != ftIsCurrency0, "the mirror pool sorts the other way");
+
+        (V4Currency c0, V4Currency c1) = mirrorFtIsCurrency0
+            ? (V4Currency.wrap(address(mirror)), V4Currency.wrap(Addresses.CNGN))
+            : (V4Currency.wrap(Addresses.CNGN), V4Currency.wrap(address(mirror)));
+        PoolKey memory mirrorKey =
+            PoolKey({currency0: c0, currency1: c1, fee: SSAMM_FEE, tickSpacing: TICK_SPACING, hooks: IHooks(hook)});
+        IPoolManager(Addresses.POOL_MANAGER).initialize(mirrorKey, _parityPriceX96(mirrorFtIsCurrency0));
+        hook.initializePool(mirrorKey, SSAMM_A);
+
+        mirror.mint(lp, FT_LEG);
+        vm.startPrank(lp);
+        IERC20(address(mirror)).approve(address(hook), FT_LEG);
+        (uint256 a0, uint256 a1) = mirrorFtIsCurrency0 ? (FT_LEG, FIAT_LEG) : (FIAT_LEG, FT_LEG);
+        hook.addLiquidity(mirrorKey, a0, a1, lp);
+        vm.stopPrank();
+
+        SsammSwapRouter router = _router();
+        mirror.mint(address(router), SWAP_IN_FT);
+        uint256 out = _swapExactIn(router, mirrorKey, mirrorFtIsCurrency0, SWAP_IN_FT);
+
+        assertEq(out, SWAP_OUT_FIAT, "the same curve whichever way the legs sort");
+    }
+
+    /// @dev The hook prices against reserves it HOLDS, so a pool with none is not a pool with
+    /// a bad price -- it is no route at all, and says so. Both ways of having none are
+    /// covered: registered and unfunded, and never registered.
+    function test_swap_revertsWhenThePoolHasNoReserves() public {
+        SsammSwapRouter router = _router();
+        ft.mint(address(router), SWAP_IN_FT);
+
+        vm.expectRevert(_wrapped(abi.encodeWithSelector(SSAMMHook.InsufficientReserves.selector)));
+        _swapExactIn(router, key, ftIsCurrency0, SWAP_IN_FT);
+
+        // `PoolManager.initialize` is permissionless, so anyone may open a v4 pool whose key
+        // names this hook; `initializePool` is the factory's call and is what makes it ours.
+        (PoolKey memory stranger,) = _poolKey(10);
+        IPoolManager(Addresses.POOL_MANAGER).initialize(stranger, _parityPriceX96(ftIsCurrency0));
+
+        vm.expectRevert(_wrapped(abi.encodeWithSelector(SSAMMHook.PoolNotConfigured.selector)));
+        _swapExactIn(router, stranger, ftIsCurrency0, SWAP_IN_FT);
+    }
+
+    /// @dev The three trades the curve will not price, each named rather than left to a
+    /// panic. `SsammMath` already distinguishes "did not converge" from "out of domain"; the
+    /// hook's job is to keep an unpriceable trade from ever reaching them as arithmetic.
+    function test_swap_revertsOnATradeThePoolCannotPrice() public {
+        _deposit(lp, FT_LEG, FIAT_LEG);
+        SsammSwapRouter router = _router();
+        ft.mint(address(router), FT_LEG);
+
+        // A millionth of the fiat leg's smallest unit: the curve prices it at nothing, and
+        // the hook refuses to take payment for nothing rather than floor it away.
+        vm.expectRevert(_wrapped(abi.encodeWithSelector(SSAMMHook.SwapAmountTooSmall.selector)));
+        _swapExactIn(router, key, ftIsCurrency0, 1);
+
+        // v4 settles in int128, so an amount past that cannot be paid whatever the curve
+        // says.
+        vm.expectRevert(_wrapped(abi.encodeWithSelector(SSAMMHook.SwapAmountTooLarge.selector)));
+        _swapExactIn(router, key, ftIsCurrency0, uint256(uint128(type(int128).max)) + 1);
+
+        // And the same bound in WAD, which is the half that does the work: 1e27 fiat units
+        // clear the int128 bar in TOKEN units and blow past it once scaled by the 1e12, which
+        // is where the scaling itself overflows into a panic rather than into a price.
+        vm.expectRevert(_wrapped(abi.encodeWithSelector(SSAMMHook.SwapAmountTooLarge.selector)));
+        _swapExactIn(router, key, !ftIsCurrency0, 1e27);
+
+        // The whole fiat leg has no finite price on this curve -- `y` goes to zero only as
+        // `x` goes to infinity -- so it is refused rather than solved for.
+        vm.expectRevert(_wrapped(abi.encodeWithSelector(SSAMMHook.InsufficientReserves.selector)));
+        _swapExactOut(router, key, ftIsCurrency0, FIAT_LEG);
+    }
+
     /*  the ledger is keyed by pool AND account (D30)  */
 
     /// @dev One hook serves every currency, so a ledger keyed by account alone -- or
@@ -650,6 +959,13 @@ contract SsammHookTest is ForkFixture {
         IPoolManager.SwapParams memory swap =
             IPoolManager.SwapParams({zeroForOne: true, amountSpecified: -1e18, sqrtPriceLimitX96: 0});
         vm.expectRevert(SSAMMHook.NotPoolManager.selector);
+        hook.beforeSwap(address(this), key, swap, "");
+
+        // The same pairing on `beforeSwap`: the PoolManager gets past the guard and is
+        // refused by the curve instead, on a pool nobody has funded. It reaches a REVERT
+        // rather than a settlement, so this arm is not a live swap outside a lock.
+        vm.prank(Addresses.POOL_MANAGER);
+        vm.expectRevert(SSAMMHook.InsufficientReserves.selector);
         hook.beforeSwap(address(this), key, swap, "");
     }
 
@@ -776,5 +1092,63 @@ contract SsammHookTest is ForkFixture {
     /// actually sit.
     function _claims(V4Currency currency) internal view returns (uint256) {
         return IPoolManager(Addresses.POOL_MANAGER).balanceOf(address(hook), currency.toId());
+    }
+
+    function _router() internal returns (SsammSwapRouter) {
+        return new SsammSwapRouter(IPoolManager(Addresses.POOL_MANAGER));
+    }
+
+    /// @dev The price limit is the one a real router passes, not the hook's business: the
+    /// hook zeroes the swap amount, so v4 never reaches its own limit check. Passing a valid
+    /// one anyway means a hook that failed to zero it would fail HERE, loudly, rather than
+    /// filling part of the trade out of tick liquidity that does not exist.
+    function _swapExactIn(SsammSwapRouter router, PoolKey memory k, bool zeroForOne, uint256 amountIn)
+        internal
+        returns (uint256 amountOut)
+    {
+        BalanceDelta delta = router.swap(
+            k,
+            IPoolManager.SwapParams({
+                zeroForOne: zeroForOne,
+                amountSpecified: -int256(amountIn),
+                sqrtPriceLimitX96: zeroForOne ? TickMath.MIN_SQRT_PRICE + 1 : TickMath.MAX_SQRT_PRICE - 1
+            })
+        );
+        return uint256(int256(zeroForOne ? delta.amount1() : delta.amount0()));
+    }
+
+    function _swapExactOut(SsammSwapRouter router, PoolKey memory k, bool zeroForOne, uint256 amountOut)
+        internal
+        returns (uint256 amountIn)
+    {
+        BalanceDelta delta = router.swap(
+            k,
+            IPoolManager.SwapParams({
+                zeroForOne: zeroForOne,
+                amountSpecified: int256(amountOut),
+                sqrtPriceLimitX96: zeroForOne ? TickMath.MIN_SQRT_PRICE + 1 : TickMath.MAX_SQRT_PRICE - 1
+            })
+        );
+        return uint256(-int256(zeroForOne ? delta.amount0() : delta.amount1()));
+    }
+
+    /// @dev Token units -> WAD, computed from the fixture's own knowledge of which leg is FT
+    /// rather than from the hook's stored scale factors. A test that asked the contract for
+    /// the scale it is being checked against would agree with it however wrong it was.
+    function _wad(bool isCurrency0, uint256 amount) internal view returns (uint256) {
+        return isCurrency0 == ftIsCurrency0 ? amount : amount * 1e12;
+    }
+
+    /// @dev v4 re-throws a reverting hook wrapped in `WrappedError`, so the inner selector has
+    /// to be named or an unrelated failure inside the PoolManager would satisfy the
+    /// expectation just as well.
+    function _wrapped(bytes memory inner) internal view returns (bytes memory) {
+        return abi.encodeWithSelector(
+            CustomRevert.WrappedError.selector,
+            address(hook),
+            IHooks.beforeSwap.selector,
+            inner,
+            abi.encodeWithSelector(Hooks.HookCallFailed.selector)
+        );
     }
 }
