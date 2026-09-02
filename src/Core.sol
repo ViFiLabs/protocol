@@ -7,6 +7,7 @@ import {IPoolManager} from "v4-core/src/interfaces/IPoolManager.sol";
 import {FT} from "./FT.sol";
 import {RT} from "./RT.sol";
 import {IRateSource} from "./interfaces/IRateSource.sol";
+import {ICurveNGFactory} from "./interfaces/ICurveNGFactory.sol";
 
 /// @notice The irreducible ViFi surface: mint and burn two legs against an oracle rate.
 /// Everything else the POC needs is rented (DESIGN.md D4-D8).
@@ -40,6 +41,11 @@ contract Core {
     /// @notice The Yearn float strategy (Task 9), the only address allowed to call
     /// putFloat/drawFloat. Zero until setFloatStrategy binds it.
     address public floatStrategy;
+
+    /// @notice The FT/cNGN Curve stableswap-ng pool. Zero until openSsammPool deploys it.
+    /// @dev The pool is its own ERC-20 LP token (DESIGN.md D10), so this address is the
+    /// entire G-book: no wrapper, no registry, no claim ledger.
+    address public ssammPool;
 
     modifier onlyFloatStrategy() {
         if (msg.sender != floatStrategy) revert NotFloatStrategy();
@@ -83,6 +89,23 @@ contract Core {
         rtOut = wad;
         ft.mint(to, ftOut);
         rt.mint(to, rtOut);
+    }
+
+    /// @notice Opens the FT/cNGN ssAMM leg as a Curve stableswap-ng pool.
+    /// @dev The pool IS the LP token (a Curve NG pool is its own ERC-20), so no book
+    /// contract exists: the LP balance is canon S_G (DESIGN.md D10).
+    function openSsammPool(uint256 A, uint256 fee) external returns (address pool) {
+        address[] memory coins = new address[](2);
+        coins[0] = address(ft);
+        coins[1] = address(cngn);
+        uint8[] memory assetTypes = new uint8[](2);
+        bytes4[] memory methodIds = new bytes4[](2);
+        address[] memory oracles = new address[](2);
+        pool = ICurveNGFactory(curveFactory)
+            .deploy_plain_pool(
+                "ViFi NGN/cNGN", "vNGN-cNGN", coins, A, fee, 20000000000, 866, 0, assetTypes, methodIds, oracles
+            );
+        ssammPool = pool;
     }
 
     /// @notice Pulls USDC from the float strategy into the float.
