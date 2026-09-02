@@ -146,7 +146,7 @@ contract Core is IUnlockCallback {
 
     /// @notice Opens the vpAMM leg as a vanilla full-range Uniswap v4 pool, RT against FT,
     /// no hook, initialised at O_R. Callable only by the deploying address, and only once:
-    /// pR(), navLP() and nav() all read vpammKey, so a repointable key would let any address
+    /// rho(), navLP() and nav() all read vpammKey, so a repointable key would let any address
     /// choose the price the core marks its own book at.
     /// @dev No hook is the point of the leg. The invariant the vpAMM needs at milestone 1 is
     /// that the core, not a position NFT, owns the liquidity — that is an unlock/callback
@@ -268,17 +268,19 @@ contract Core is IUnlockCallback {
         return aU;
     }
 
-    /// @notice P_R read back out of the pool, NGN per USD in WAD.
+    /// @notice rho, the vpAMM's own ratio Y_F/X_R, read back out of the pool. NGN per USD
+    /// in WAD.
+    /// @dev NOT canon's P_R, which is the supply ratio S_F/S_R — that one is dMark()'s
+    /// first term. This function was called pR() and is deliberately not, because the two
+    /// coincide exactly while every token minted sits in the pool (Z_R = 0, so S_R = X_R
+    /// and S_F = Y_F) and diverge the moment the pool is traded against. Milestone 2's
+    /// funding rule prices that divergence, so a caller wiring it to the wrong one of the
+    /// two gets a plausible number, no revert, and correct behaviour at genesis.
     /// @dev The pool's own price, not the oracle's: at genesis the two agree because
-    /// openVpammPool initialised at O_R, and afterwards they are free to diverge — that
-    /// divergence is what milestone 2's funding rule prices.
-    /// @dev NAMING: this is canon's rho, the pool ratio Y_F/X_R — NOT canon's P_R, which
-    /// is the supply ratio S_F/S_R. The two coincide only while every token minted sits in
-    /// the pool, which is true at genesis and is why the headline invariant reads P_R =
-    /// O_R either way. dMark() needs both and computes them separately.
+    /// openVpammPool initialised at O_R, and afterwards they are free to diverge.
     /// @dev sqrtPriceX96^2 is up to 2^320, so the squaring goes through mulDiv rather than
     /// a plain multiply; the two Q96 divisions leave price * 1e18.
-    function pR() public view returns (uint256) {
+    function rho() public view returns (uint256) {
         (uint160 sqrtPriceX96,,,) = poolManager.getSlot0(vpammKey.toId());
         uint256 priceX96 = Math.mulDiv(sqrtPriceX96, sqrtPriceX96, Q96);
         uint256 raw = Math.mulDiv(priceX96, 1e18, Q96); // amount1 per amount0, WAD
@@ -297,7 +299,12 @@ contract Core is IUnlockCallback {
     /// family that is additive, exhausts exactly S_R, and prices R against F at the pool
     /// ratio; Corollary 1 gives the pool's mark as V_R(X_R) + V_F(Y_F), which by Lemma 1
     /// is two equal-valued legs.
-    /// @dev Rounds down, so the residue stays protocol-side.
+    /// @dev NOT monotonically rounded down: dMark() floors the DENOMINATOR, which biases
+    /// both marks up. The bias is bounded by magnitude rather than by construction — each
+    /// of D's two terms floors by under 1 wei, so D is low by under 2 out of ~2.67e21, and
+    /// a 2.5e22 mark is high by at most ~19 wei. The final floor to 6 dp has a granularity
+    /// of 1e12 wei, about 5.3e10 times coarser, so the upward bias cannot reach the last
+    /// digit returned. Measured: navLP() reads one 6-dp unit UNDER the float deployed.
     function navLP() public view returns (uint256) {
         if (Currency.unwrap(vpammKey.currency0) == address(0)) return 0; // no pool yet
         (int24 lower, int24 upper) = _fullRange();
@@ -318,10 +325,10 @@ contract Core is IUnlockCallback {
     }
 
     /// @notice V_R, the mark on `rAmt` units of R, WAD. core-maths section 3 Definition 4.
-    /// @dev rho, the pool ratio Y_F/X_R, is what pR() reads back: the position is
-    /// full-range, so the pool's marginal price and its reserve ratio are the same number.
+    /// @dev rho() is the pool ratio Y_F/X_R: the position is full-range, so the pool's
+    /// marginal price and its reserve ratio are the same number.
     function vR(uint256 rAmt) public view returns (uint256) {
-        return Math.mulDiv(rAmt, pR(), dMark());
+        return Math.mulDiv(rAmt, rho(), dMark());
     }
 
     /// @notice D from core-maths section 3 Definition 4, WAD: `S_F/S_R + Y_F/X_R`, the
@@ -332,7 +339,7 @@ contract Core is IUnlockCallback {
     /// sits in the pool — at genesis Z_R = 0, so S_R = X_R and S_F = Y_F. A swap moves rho
     /// without moving either supply, and from that point the collapsed form is wrong.
     function dMark() public view returns (uint256) {
-        return Math.mulDiv(ft.totalSupply(), 1e18, rt.totalSupply()) + pR();
+        return Math.mulDiv(ft.totalSupply(), 1e18, rt.totalSupply()) + rho();
     }
 
     /// @notice nav = the float plus every booked position, USDC 6 dp.

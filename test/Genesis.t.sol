@@ -145,7 +145,7 @@ contract GenesisTest is ForkFixture {
     /// the core reads back out of Uniswap agrees with the price it put in.
     ///
     /// P_R == O_R on its own is a WEAK check, and deliberately not the only one here:
-    /// _sqrtPriceX96FromOr() and pR() branch on the same ftIsCurrency0, so flipping BOTH
+    /// _sqrtPriceX96FromOr() and rho() branch on the same ftIsCurrency0, so flipping BOTH
     /// branches leaves the equality intact while the pool quotes the reciprocal — a pool
     /// that works perfectly and is upside down. The two assertions after it are what
     /// actually pin the orientation, and neither is derived from the core:
@@ -160,7 +160,7 @@ contract GenesisTest is ForkFixture {
         uint128 liq = core.seedVpamm(50_000e6);
 
         assertGt(liq, 0, "position minted");
-        assertApproxEqRel(core.pR(), core.oR(), 1e15, "P_R = O_R at genesis");
+        assertApproxEqRel(core.rho(), core.oR(), 1e15, "rho = O_R at genesis");
         assertEq(core.aU(), 50_000e6, "float reduced by what was deployed");
 
         // Ordering read off the tokens themselves, never off the core's stored flag.
@@ -169,7 +169,7 @@ contract GenesisTest is ForkFixture {
 
         (uint160 sqrtPriceX96, int24 tick) = _slot0();
         emit log_named_uint("O_R (NGN per USD, WAD)", core.oR());
-        emit log_named_uint("P_R (NGN per USD, WAD)", core.pR());
+        emit log_named_uint("rho (NGN per USD, WAD)", core.rho());
         emit log_named_uint("sqrtPriceX96", sqrtPriceX96);
         emit log_named_int("tick", tick);
         emit log_named_uint("liquidity", liq);
@@ -194,7 +194,7 @@ contract GenesisTest is ForkFixture {
     /// @dev The other half of the ordering logic. Which token becomes currency0 is a
     /// property of the core's own address — FT and RT are CREATEd by its constructor — and
     /// this fixture's core happens to sort RT first, so the entire `ftIsCurrency0 == true`
-    /// side is unreachable from the test above: the reciprocal sqrt price, pR()'s 1e36/raw
+    /// side is unreachable from the test above: the reciprocal sqrt price, rho()'s 1e36/raw
     /// inversion, and navLP()'s swapped legs all go unexecuted. Deploying cores until one
     /// sorts the other way is the only way to run that code, and currency ordering is
     /// precisely where a wrong pool is indistinguishable from a right one at a glance.
@@ -235,12 +235,12 @@ contract GenesisTest is ForkFixture {
         );
         emit log_named_uint("sqrtPriceX96 (FT first)", sqrtPriceX96);
         emit log_named_int("tick (FT first)", tick);
-        emit log_named_uint("P_R (FT first)", alt.pR());
+        emit log_named_uint("rho (FT first)", alt.rho());
 
         assertGt(liq, 0, "position minted");
         assertEq(sqrtPriceX96, SQRT_PRICE_FT_FIRST, "the reciprocal sqrt price, derived off-chain");
         assertLt(tick, 0, "FT as currency0 quotes USD per NGN, so the tick is negative");
-        assertApproxEqRel(alt.pR(), alt.oR(), 1e15, "P_R = O_R through the inverted read");
+        assertApproxEqRel(alt.rho(), alt.oR(), 1e15, "rho = O_R through the inverted read");
         assertApproxEqRel(alt.navLP(), 50_000e6, 1e9, "navLP marks the same either way up");
     }
 
@@ -284,9 +284,14 @@ contract GenesisTest is ForkFixture {
     /// what stayed liquid and what became the position.
     ///
     /// This can fail: NAV_LP is priced off the position's live liquidity, never booked at
-    /// cost, so a settlement that stranded a leg, a price read the wrong way up, or a
-    /// mis-ordered mark all show up as nav below its opening value. The superseded formula
-    /// (`rtAmt + ftAmt/P_R`, each leg at par) read exactly 2x here and reported 150k.
+    /// cost, so a settlement that stranded a leg, or a mis-ordered mark, shows up as nav
+    /// below its opening value. The superseded formula (`rtAmt + ftAmt/P_R`, each leg at
+    /// par) read exactly 2x here and reported 150k.
+    ///
+    /// It does NOT reject an inverted rho, and an earlier version of this docstring wrongly
+    /// claimed it did. D carries rho in it, so inverting rho shifts the value from V_R onto
+    /// V_F and navLP() returns the same 49999999999. Lemma 1 in
+    /// test_marksExhaustTheBaseAndSplitTheSliceEvenly is what catches inversion.
     function test_genesis_navLP_equalsTheFloatDeployed() public {
         _fillFloat(100_000e6);
         core.openVpammPool(VPAMM_FEE, VPAMM_TICK_SPACING);
@@ -308,15 +313,13 @@ contract GenesisTest is ForkFixture {
     }
 
     /// @dev Definition 4's own stated requirement: the marks jointly exhaust exactly S_R —
-    /// no value invented, none lost. Note what this does and does not catch. It holds
-    /// algebraically for ANY rho, since D carries S_F/S_R in it, so it cannot detect a
-    /// wrong pool ratio; the sqrt-price and tick-sign assertions above are what pin rho.
-    /// What it does catch is the implementation: a wrong D, a transposed mulDiv, a mark
-    /// applied to the wrong leg, or rounding that drifts.
+    /// no value invented, none lost. This is also where D's shape is pinned, by three
+    /// assertions that each reject a different wrong D.
     ///
-    /// Lemma 1 is asserted alongside it, and that one is discriminating: a balanced slice
-    /// has two EQUAL-valued legs. Swapping the marks over the legs leaves exhaustion
-    /// intact but puts these two orders of magnitude apart.
+    /// What exhaustion alone cannot do is detect a wrong rho: the identity
+    /// `V_F(S_F) + V_R(S_R) = S_R` holds algebraically for ANY rho, because D carries
+    /// S_F/S_R in it. The sqrt-price and tick-sign assertions above are what pin rho, and
+    /// Lemma 1 below is what rejects inverting it.
     function test_marksExhaustTheBaseAndSplitTheSliceEvenly() public {
         _fillFloat(100_000e6);
         core.openVpammPool(VPAMM_FEE, VPAMM_TICK_SPACING);
@@ -328,7 +331,16 @@ contract GenesisTest is ForkFixture {
         emit log_named_uint("V_F(S_F) + V_R(S_R)", marked);
         emit log_named_uint("S_R", sR);
 
-        // Both marks round down, so the sum can sit at most a couple of wei under S_R.
+        // Both legs mint at O_R, so the supply ratio S_F/S_R is exactly O_R and D's first
+        // term is separable from its second. Exact, and the sharpest of the three: a D
+        // built from the POOL's reserve ratio instead of the supply ratio misses by 2,643
+        // wei, and the collapsed `2 * rho` misses by 1.
+        assertEq(core.dMark(), core.oR() + core.rho(), "D's first term is the supply ratio, not a second rho");
+
+        // Exhaustion amplifies a D error by S_R/D ~ 18.75x, which is what gives these two
+        // teeth. `2 * rho` puts the sum 18 wei ABOVE S_R and trips the assertLe; a
+        // pool-reserve first term drifts 49,569 wei low and trips the assertApproxEqAbs
+        // (it stays under S_R, so the assertLe would let it through).
         assertLe(marked, sR, "the marks never invent value");
         assertApproxEqAbs(marked, sR, 2, "the marks exhaust the base");
 
@@ -341,17 +353,16 @@ contract GenesisTest is ForkFixture {
         assertApproxEqRel(core.vR(rtLeg), 25_000e6 * 1e12, 1e9, "each leg is half the slice");
     }
 
-    /// @dev D's first term is the supply ratio S_F/S_R, not the pool's rho, so minting
-    /// outside the pool has to leave the position's mark alone. `split` mints both legs at
-    /// O_R, which is the ratio the supplies already sit in, so P_R does not move and
-    /// NAV_LP must not either.
+    /// @dev Minting outside the pool must leave the position's mark alone. `split` mints
+    /// both legs at O_R, which is the ratio the supplies already sit in, so S_F/S_R does
+    /// not move and NAV_LP must not either. This is the Z_R > 0 state PLAN Task 11 reaches.
     ///
-    /// Being straight about the limit of this test: it exercises Z_R > 0, which is the
-    /// state PLAN Task 11 reaches, but it does NOT discriminate the two-term D from the
-    /// collapsed `2 * rho`. Nothing reachable in milestone 1 does — every mint goes through
-    /// split at O_R, so P_R == rho in every state this suite can build. Separating them
-    /// needs a swap against the vpAMM, which moves rho while both supplies stay put, and
-    /// that is milestone 2 with a v4 swap harness behind it.
+    /// This test earns NO credit for pinning D's shape, and an earlier docstring wrongly
+    /// claimed it did: an outside split moves neither the supply ratio nor the pool's
+    /// reserves, so a supply-based D and a pool-reserve D are both unchanged by it and
+    /// `dMark() == dBefore` passes either way. That credit belongs to the assertions in
+    /// test_marksExhaustTheBaseAndSplitTheSliceEvenly. What this one does catch is a D or
+    /// a mark that reads a raw token balance, which an outside mint would move.
     function test_navLP_unmovedByMintingOutsideThePool() public {
         _fillFloat(100_000e6);
         core.openVpammPool(VPAMM_FEE, VPAMM_TICK_SPACING);
@@ -368,6 +379,7 @@ contract GenesisTest is ForkFixture {
 
         assertGt(IERC20(address(core.rt())).totalSupply(), 50_000e6 * 1e12, "Z_R > 0 now");
         assertEq(core.dMark(), dBefore, "a split at O_R leaves D where it was");
+        emit log_named_uint("D after the outside split", core.dMark());
         assertEq(core.navLP(), navLpBefore, "the position's mark is untouched by outside supply");
         // One unit of USDC's 6dp short: navLP rounds down at the marks and again on the
         // way back to 6dp. Never above, which is the half that matters.
@@ -407,7 +419,7 @@ contract GenesisTest is ForkFixture {
         assertApproxEqRel(core.navLP(), 80_000e6, 1e9, "both deployments together mark at what they cost");
     }
 
-    /// @dev vpammKey is what pR(), navLP() and nav() price the book off, so an arbitrary
+    /// @dev vpammKey is what rho(), navLP() and nav() price the book off, so an arbitrary
     /// caller must not be able to point it at a pool of their choosing. Same shape as
     /// openSsammPool's gate.
     function test_openVpammPool_revertsIfNotDeployer() public {
