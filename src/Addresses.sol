@@ -28,5 +28,12 @@ library Addresses {
     // description()="NGN / USD", decimals()=8
     address internal constant NGN_USD_FEED = 0xdfbb5Cbc88E382de007bfe6CE99C388176ED80aD;
 
+    // The canonical deterministic-deployment proxy, byte-identical on every chain that has
+    // it: 69 bytes of runtime that CREATE2s `calldata[32:]` under `calldata[:32]` as the salt
+    // and returns the deployed address. What `forge script` uses for `new X{salt: ...}`, and
+    // therefore what `msg.sender` is inside a mined hook's constructor (D28). Pinned by its
+    // exact runtime bytecode in `test/Addresses.t.sol`, not by name.
+    address internal constant CREATE2_PROXY = 0x4e59b44847b379578588920cA78FbF26c0B4956C;
+
     uint256 internal constant FORK_BLOCK = 50753601;
 }

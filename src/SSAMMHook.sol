@@ -71,6 +71,7 @@ contract SSAMMHook is IHooks, IUnlockCallback {
     error NotFactory();
     error FactoryAlreadySet();
     error ZeroFactory();
+    error ZeroDeployer();
     error NotThisHook();
     error PoolNotConfigured();
     error PoolAlreadyConfigured();
@@ -84,14 +85,18 @@ contract SSAMMHook is IHooks, IUnlockCallback {
 
     IPoolManager public immutable poolManager;
 
-    /// @notice The address that deployed this hook, and the only one that may bind the
-    /// factory.
-    /// @dev Recorded from `msg.sender`, as `MetaVifi` does. One caveat this contract carries
-    /// that `MetaVifi` does not: the hook MUST be CREATE2-deployed at a mined salt (D28), so
-    /// if it is ever deployed through a CREATE2 proxy rather than directly by an owned
-    /// contract, `deployer` is that proxy and `setFactory` becomes uncallable. The POC's fork
-    /// tests deploy it directly, which is why this stays `msg.sender` and matches the house
-    /// pattern; a script-based deployment would have to pass the deployer in instead.
+    /// @notice The operator that owns this hook's configuration, and the only address that
+    /// may bind the factory.
+    /// @dev A constructor ARGUMENT, deliberately, where `MetaVifi` takes `msg.sender`. That
+    /// pattern is written for a contract deployed with plain `CREATE`, where `msg.sender` is
+    /// the operator. This hook cannot be: D28 makes CREATE2 mining mandatory, because the
+    /// permission bits live in the address -- and `forge script`'s `new X{salt: ...}` routes
+    /// through the canonical deterministic-deployment proxy, so `msg.sender` in here is that
+    /// proxy. Taking `msg.sender` would bind the pointer to a contract that can only CREATE2
+    /// and will never call `setFactory`, on an address that cannot be changed without
+    /// re-mining. Naming the operator explicitly is what makes the hook deployable by any
+    /// route; the miner already accounts for it, since the argument is part of the initcode
+    /// it hashes.
     address public immutable deployer;
 
     /// @notice ViFiFactory, the only address allowed to call `initializePool`. Zero until
@@ -110,9 +115,13 @@ contract SSAMMHook is IHooks, IUnlockCallback {
     /// @dev v4 validates a hook's declared permissions against its address bits at
     /// deployment, not at first use, so a hook deployed at an unmined address fails here
     /// rather than by never being called.
-    constructor(IPoolManager pm) {
+    /// @dev The zero check runs BEFORE the permission validation so it fires at any address,
+    /// not only a mined one -- a hook constructed with no one able to bind its factory is
+    /// dead, and its address cannot be reused without re-mining.
+    constructor(IPoolManager pm, address deployer_) {
+        if (deployer_ == address(0)) revert ZeroDeployer();
         poolManager = pm;
-        deployer = msg.sender;
+        deployer = deployer_;
         Hooks.validateHookPermissions(IHooks(address(this)), getHookPermissions());
     }
 

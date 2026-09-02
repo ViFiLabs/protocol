@@ -80,4 +80,19 @@ contract AddressesTest is ForkFixture {
         assertEq(factory.pool_count(), 728, "curve pool_count");
         assertEq(factory.pool_list(0), 0x63Eb7846642630456707C3efBb50A03c79B89D81, "curve pool_list(0)");
     }
+
+    /// @dev The deterministic-deployment proxy answers no call at all, so identity here is
+    /// its runtime bytecode, compared against the canonical 69 bytes rather than against
+    /// anything read back off this chain. That is what makes it a cross-check: the literal
+    /// below is the same on every chain that carries this proxy, so a wrong address or a
+    /// chain-local impostor fails. It matters to `SSAMMHook` because a mined hook (D28) is
+    /// deployed THROUGH this contract, which makes it the constructor's `msg.sender`.
+    function test_create2ProxyIsTheCanonicalOne() public view {
+        assertEq(
+            Addresses.CREATE2_PROXY.code,
+            hex"7fffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffe0"
+            hex"3601600081602082378035828234f58015156039578182fd5b8082525050506014600cf3",
+            "canonical deterministic-deployment proxy runtime"
+        );
+    }
 }

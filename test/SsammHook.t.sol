@@ -220,6 +220,49 @@ contract SsammHookTest is ForkFixture {
 
     /*  the factory binding  */
 
+    /// @dev The hook's address is MINED, so a hook constructed with no address able to bind a
+    /// factory cannot simply be redeployed over -- recovering means re-mining. Checked before
+    /// the permission validation, so it fires at any address rather than only a mined one.
+    function test_constructor_revertsOnAZeroDeployer() public {
+        vm.expectRevert(SSAMMHook.ZeroDeployer.selector);
+        new SSAMMHook(IPoolManager(Addresses.POOL_MANAGER), address(0));
+    }
+
+    /// @dev The reason `deployer` is a constructor argument rather than `msg.sender`. D28
+    /// makes CREATE2 mining mandatory, and `forge script`'s `new X{salt: ...}` goes through
+    /// the canonical deterministic-deployment proxy -- so the constructor's `msg.sender` is
+    /// that proxy, not the operator. This deploys through the REAL proxy on the fork, which
+    /// is what makes the test worth anything: `msg.sender` really is `0x4e59...` here, and
+    /// under the old `deployer = msg.sender` the binding would have been stranded on a
+    /// contract that can only CREATE2 and will never call `setFactory`.
+    function test_setFactory_bindsTheNamedDeployerAfterACreate2ProxyDeploy() public {
+        address operator = makeAddr("operator");
+        bytes memory args = abi.encode(Addresses.POOL_MANAGER, operator);
+        (address mined, bytes32 salt) =
+            HookMiner.find(Addresses.CREATE2_PROXY, _flags(), type(SSAMMHook).creationCode, args);
+
+        // The proxy's whole ABI: 32 bytes of salt, then the initcode. It returns the address.
+        (bool ok, bytes memory ret) =
+            Addresses.CREATE2_PROXY.call(abi.encodePacked(salt, type(SSAMMHook).creationCode, args));
+        assertTrue(ok, "the canonical CREATE2 proxy deployed it");
+        assertEq(address(uint160(bytes20(ret))), mined, "at the mined address");
+        assertGt(mined.code.length, 0, "and there is really a contract there");
+
+        SSAMMHook proxied = SSAMMHook(mined);
+        assertEq(uint160(mined) & Hooks.ALL_HOOK_MASK, _flags(), "mined through the proxy, permissions intact");
+        assertEq(proxied.deployer(), operator, "deployer is the named operator");
+        assertTrue(proxied.deployer() != Addresses.CREATE2_PROXY, "and emphatically not the proxy that made it");
+
+        // The constructor's actual msg.sender cannot bind anything.
+        vm.prank(Addresses.CREATE2_PROXY);
+        vm.expectRevert(SSAMMHook.NotDeployer.selector);
+        proxied.setFactory(address(this));
+
+        vm.prank(operator);
+        proxied.setFactory(address(this));
+        assertEq(proxied.factory(), address(this), "the named operator bound it");
+    }
+
     /// @dev setUp bound the factory once; a second bind, even from the deployer, is refused.
     function test_setFactory_revertsIfAlreadyBound() public {
         vm.expectRevert(SSAMMHook.FactoryAlreadySet.selector);
@@ -669,12 +712,14 @@ contract SsammHookTest is ForkFixture {
     /// addresses that already carry code, so a second call returns a different salt rather
     /// than colliding with the fixture's hook.
     function _deployHook() internal returns (SSAMMHook fresh) {
-        uint160 flags =
-            uint160(Hooks.BEFORE_ADD_LIQUIDITY_FLAG | Hooks.BEFORE_SWAP_FLAG | Hooks.BEFORE_SWAP_RETURNS_DELTA_FLAG);
-        (address mined, bytes32 salt) =
-            HookMiner.find(address(this), flags, type(SSAMMHook).creationCode, abi.encode(Addresses.POOL_MANAGER));
-        fresh = new SSAMMHook{salt: salt}(IPoolManager(Addresses.POOL_MANAGER));
+        bytes memory args = abi.encode(Addresses.POOL_MANAGER, address(this));
+        (address mined, bytes32 salt) = HookMiner.find(address(this), _flags(), type(SSAMMHook).creationCode, args);
+        fresh = new SSAMMHook{salt: salt}(IPoolManager(Addresses.POOL_MANAGER), address(this));
         assertEq(address(fresh), mined, "the hook deployed at the mined salt");
+    }
+
+    function _flags() internal pure returns (uint160) {
+        return uint160(Hooks.BEFORE_ADD_LIQUIDITY_FLAG | Hooks.BEFORE_SWAP_FLAG | Hooks.BEFORE_SWAP_RETURNS_DELTA_FLAG);
     }
 
     /// @dev v4 requires currency0 < currency1 by address, and FT is CREATEd at a
