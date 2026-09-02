@@ -227,20 +227,19 @@ contract SsammHookTest is ForkFixture {
     // at A = 10. Independently derived: `test/differential/ssamm_math.py` root-finds the
     // invariant itself at 60 digits rather than replaying SsammMath's Newton recurrence, so
     // these are an oracle rather than a restatement of the library under test.
-    uint256 internal constant SWAP_OUT_WAD = 99_949776770075445966;
+    uint256 internal constant SWAP_OUT_WAD = 99_949776770075445966; // floor of `...5966.933`
     uint256 internal constant SWAP_OUT_FIAT = 99_949776; // the same number floored to 6 dp
     uint256 internal constant SWAP_OUT_FIAT_LOW_A = 99_521771; // A = 10: a steeper curve
 
     // The mirror of it, from the same reference: buying exactly 100 of the other leg out of
-    // the same pool costs this, which is MORE than the 100 that 1:1 would charge.
-    uint256 internal constant EXACT_OUT_COST_FT = 100_050274233535744750;
+    // the same pool costs `100050274233535744750.184` wei, which is MORE than the 100 that
+    // 1:1 would charge -- and the pool charges the CEIL of it, because the residue on a leg
+    // it is owed stays with the pool. `SWAP_OUT_WAD` above is the same reference floored for
+    // the same reason on a leg the pool PAYS: the exact output is `...5966.933`.
+    uint256 internal constant EXACT_OUT_COST_FT = 100_050274233535744751;
 
     // A^ss for the second pool of the per-pool amplification test.
     uint256 internal constant SSAMM_A_LOW = 10;
-
-    // Newton closes to 1 wei and the reference is exact, so the two agree to within a few
-    // wei. A micro-micro-FT of slack is what separates "agrees" from "tuned to the answer".
-    uint256 internal constant WAD_TOLERANCE = 1e6;
 
     function setUp() public override {
         super.setUp();
@@ -689,7 +688,10 @@ contract SsammHookTest is ForkFixture {
         fundCNGN(address(buyer), SWAP_IN_FIAT);
         uint256 ftOut = _swapExactIn(buyer, key, !ftIsCurrency0, SWAP_IN_FIAT);
 
-        assertApproxEqAbs(ftOut, SWAP_OUT_WAD, WAD_TOLERANCE, "the mirror trade prices identically");
+        // Exact, not approximate. Both sides of this are derived: the reference gives the
+        // real-valued output, and the pool pays the FLOOR of it because the residue is the
+        // pool's. Asserting a tolerance here would admit the wei the pool must not give away.
+        assertEq(ftOut, SWAP_OUT_WAD, "the mirror trade prices identically, to the wei");
         assertEq(ft.balanceOf(address(buyer)), ftOut, "the FT leg reached the swapper");
         assertEq(IERC20(Addresses.CNGN).balanceOf(address(buyer)), 0, "who paid the whole fiat input");
 
@@ -763,7 +765,7 @@ contract SsammHookTest is ForkFixture {
         ft.mint(address(router), 2 * SWAP_IN_FT);
         uint256 spent = _swapExactOut(router, key, ftIsCurrency0, SWAP_IN_FIAT);
 
-        assertApproxEqAbs(spent, EXACT_OUT_COST_FT, WAD_TOLERANCE, "the curve's price for exactly 100 fiat");
+        assertEq(spent, EXACT_OUT_COST_FT, "the curve's price for exactly 100 fiat, rounded the pool's way");
         assertGt(spent, SWAP_IN_FT, "which is strictly more than 1:1 would charge");
         assertEq(
             IERC20(Addresses.CNGN).balanceOf(address(router)), SWAP_IN_FIAT, "the swapper got exactly what it asked"
@@ -1127,13 +1129,12 @@ contract SsammHookTest is ForkFixture {
     /// @dev `D` after a swap against `D` before it. The band is ASYMMETRIC and both edges are
     /// load-bearing.
     ///
-    /// Below, exactly one wei, and never more. That wei is `SsammMath`'s own stated
-    /// convergence tolerance rather than a leak: `y` closes to within 1 wei of a root that is
-    /// irrational, and truncating it can land on the swapper's side of it. Measured against
-    /// the 60-digit reference on the 18-dp arms, the true shortfall is 0.067 wei of `D` --
-    /// two successive floors, `y`'s and then `d`'s own, are what round it into a whole one.
-    /// The old form of this test asserted `dAfter >= dBefore` and passed only because it was
-    /// never run in a direction where the floor had nothing to give it.
+    /// Below, NOTHING. `D` may not fall at all. `SsammMath.y` closes to within one wei of an
+    /// irrational root and its flooring recurrence lands below that root about seven times in
+    /// ten, which is the swapper's side; `beforeSwap` raises the solved reserve back over it,
+    /// so what is left is not a tolerance to absorb. This edge is the rounding rule itself --
+    /// the residue stays protocol-side -- and a band that admitted one wei would be stating
+    /// the leak rather than forbidding it.
     ///
     /// Above, one token unit of whichever leg the pool rounded, which is exactly the residue
     /// the floor and the ceil deliberately keep -- `slackWad` is zero when that leg is the
@@ -1141,7 +1142,7 @@ contract SsammHookTest is ForkFixture {
     /// breaks, and it breaks it by seven orders more than the whole band.
     function _assertDConserved(uint256 dBefore, uint256 slackWad, string memory what) internal view {
         uint256 dAfter = _currentD();
-        assertGe(dAfter + 1, dBefore, string.concat(what, ": D fell past the solver's own wei"));
+        assertGe(dAfter, dBefore, string.concat(what, ": D fell -- the residue left the pool"));
         assertLe(dAfter, dBefore + slackWad, string.concat(what, ": D rose past the rounding residue"));
     }
 
