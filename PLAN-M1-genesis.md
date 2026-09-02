@@ -866,7 +866,9 @@ git commit -m "feat: open the ssAMM pool and seed it from the Issuer at genesis"
   - `openVpammPool(uint24 fee, int24 tickSpacing)` — deployer-gated, once-only; stores `vpammKey`, initialises at `O_R`
   - `seedVpamm(uint256 usdcFromFloat) returns (uint128 liquidity)` — splits from the float, mints full-range
   - `unlockCallback(bytes) returns (bytes)` — the v4 settlement callback
-  - `pR() returns (uint256)` — price read back from the pool, NGN per USD in WAD
+  - `rho() returns (uint256)` — canon's ρ (`Y_F/X_R`), the pool ratio read back, NGN per USD in WAD.
+    **Not** canon's `P_R` (`S_F/S_R`) — the two coincide only at genesis, and milestone 2's funding
+    rule prices exactly their divergence, so the distinction is load-bearing.
   - `navLP() returns (uint256)` — the position's booked value, USDC 6 dp
   - `nav() returns (uint256)` — `aU + navLP()`
 
@@ -888,7 +890,7 @@ function test_genesis_vpammOpensAtPrEqualsOr() public {
     uint128 liq = core.seedVpamm(50_000e6);
 
     assertGt(liq, 0, "position minted");
-    assertApproxEqRel(core.pR(), core.oR(), 1e15, "P_R = O_R at genesis");
+    assertApproxEqRel(core.rho(), core.oR(), 1e15, "P_R = O_R at genesis");
     assertEq(core.aU(), 50_000e6, "float reduced by what was deployed");
 }
 ```
@@ -1221,7 +1223,7 @@ function test_genesis_endToEnd() public {
     uint256 sG = _issuerSeed(pool, 10_000e6);
 
     // 7: the four genesis invariants.
-    assertApproxEqRel(core.pR(), core.oR(), 1e15, "I: P_R = O_R");
+    assertApproxEqRel(core.rho(), core.oR(), 1e15, "I: P_R = O_R");
     assertGt(sG, 0, "II: S_G > 0 from birth");
     // NOT assertEq(nav(), aU() + navLP()) — nav() is *defined* as that sum, so it cannot
     // fail. Assert conservation instead: the float that entered genesis is still accounted
