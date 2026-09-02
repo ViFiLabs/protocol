@@ -549,7 +549,11 @@ contract SSAMMHook is IHooks, IUnlockCallback {
         if (solved == 0) return 0;
         // Re-checked after EVERY wei rather than once. One is usually enough and is sometimes
         // two; a single unverified bump would under-correct silently, which is the same leak
-        // in a smaller size.
+        // in a smaller size. `d` is asked about the CANDIDATE pair, so it can exhaust its own
+        // budget where that pair is extreme: a trade draining more than ~99.99% of a leg
+        // reverts `DidNotConverge` rather than settling. That is the fail-closed posture
+        // `beforeSwap` documents, reached one level down, and it is not new here -- the
+        // correction has called `d` on this pair since it was introduced.
         for (uint256 added = 0; added <= MAX_RESERVE_CORRECTION; added++) {
             if (SsammMath.d(known, solved, a) >= dInvariant) return solved;
             solved++;

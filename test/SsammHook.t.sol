@@ -243,7 +243,7 @@ contract SsammHookTest is ForkFixture {
 
     // The smallest exact-input FT trade against the balanced pool for which `SsammMath.y`
     // floors the output leg to exactly ZERO. Solved by bisection against a replica of the
-    // library's own integer recurrence: at `newInWad = 2236067978497079393263140049051`
+    // library's own integer recurrence: at `newInWad = 2236067977497079393263140049051`
     // (~sqrt(5)e30, which is `sqrt(D^3 / 4A^ss n^n)`) `y` returns 0, and one wei below it
     // returns 1. Comfortably inside `MAX_SWAP_AMOUNT`, so nothing above refuses it first.
     uint256 internal constant ZERO_FLOOR_INPUT_FT = 2_236067977497079393263140049051;
