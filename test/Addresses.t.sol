@@ -5,16 +5,11 @@ import {ForkFixture} from "./ForkFixture.sol";
 import {Addresses} from "src/Addresses.sol";
 import {ICurveNGFactory} from "src/interfaces/ICurveNGFactory.sol";
 import {IYearnFactory} from "src/interfaces/IYearnFactory.sol";
+import {IPSM3} from "@spark/interfaces/IPSM3.sol";
 
 interface IERC20Meta {
     function symbol() external view returns (string memory);
     function decimals() external view returns (uint8);
-}
-
-interface IPSM3Ids {
-    function usdc() external view returns (address);
-    function usds() external view returns (address);
-    function susds() external view returns (address);
 }
 
 interface IFeed {
@@ -44,10 +39,15 @@ contract AddressesTest is ForkFixture {
         assertEq(IERC20Meta(Addresses.SUSDS).decimals(), 18, "sUSDS dp");
     }
 
+    /// @dev Read through Spark's own `IPSM3`, not a hand-written header, which is the
+    /// rule DESIGN.md states for every vendor that ships Solidity. It costs nothing here —
+    /// three accessors are hard to transpose — but it is what makes the spark-psm and
+    /// erc20-helpers submodules compile-checked rather than merely declared, so the
+    /// milestone-2 yield leg inherits a submodule this suite has already exercised.
     function test_psm3BindsTheThreeAssets() public view {
-        assertEq(IPSM3Ids(Addresses.PSM3).usdc(), Addresses.USDC, "psm usdc");
-        assertEq(IPSM3Ids(Addresses.PSM3).usds(), Addresses.USDS, "psm usds");
-        assertEq(IPSM3Ids(Addresses.PSM3).susds(), Addresses.SUSDS, "psm susds");
+        assertEq(address(IPSM3(Addresses.PSM3).usdc()), Addresses.USDC, "psm usdc");
+        assertEq(address(IPSM3(Addresses.PSM3).usds()), Addresses.USDS, "psm usds");
+        assertEq(address(IPSM3(Addresses.PSM3).susds()), Addresses.SUSDS, "psm susds");
     }
 
     function test_positionManagerBindsOurPoolManager() public view {
