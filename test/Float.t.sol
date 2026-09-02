@@ -33,14 +33,23 @@ contract FloatTest is ForkFixture {
     /// @dev Checks both sides: aU must move, and the USDC must actually have left the
     /// caller and landed on the core. A version that credits aU without pulling the
     /// tokens would still pass an aU-only assertion.
+    /// @dev Two deposits, of DIFFERENT sizes, because aU is an accumulator and the whole
+    /// draw and deployment surface is bounded by it. A core that wrote `aU = amount`
+    /// instead of `aU += amount` passes every single-deposit test in this file; two
+    /// deposits of the same size would leave that mutation indistinguishable from the sum.
+    /// The intermediate assertion is what makes the accumulation visible, and it is also
+    /// the only place in this file where a putFloat is observed at anything but 500e6, so
+    /// it is what rules out a hardcoded ceiling behind the revert test below.
     function test_putFloat_increasesAu() public {
         fundUSDC(lp, 500e6);
         vm.startPrank(lp);
         IERC20(Addresses.USDC).approve(address(core), 500e6);
-        core.putFloat(500e6);
+        core.putFloat(200e6);
+        assertEq(core.aU(), 200e6, "float after the first deposit");
+        core.putFloat(300e6);
         vm.stopPrank();
 
-        assertEq(core.aU(), 500e6, "float");
+        assertEq(core.aU(), 500e6, "float accumulates across deposits");
         assertEq(IERC20(Addresses.USDC).balanceOf(address(core)), 500e6, "core custodied the USDC");
         assertEq(IERC20(Addresses.USDC).balanceOf(lp), 0, "caller's USDC actually left");
     }
