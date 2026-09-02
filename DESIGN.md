@@ -436,8 +436,9 @@ themselves and would fail loudly without it, so a run without the guard would be
 report on nothing.
 
 **The suite needs an archive-capable RPC, and it is not CI-wired.** `RPC_BASE` must be an
-**archive** endpoint: `FORK_BLOCK` is 50753601, and a public node will not serve state that
-far back. The repo's committed gates cannot run this branch as they stand — `buildspecs/pr.yml`
+**archive** endpoint: `FORK_BLOCK` is 50753601, and a public node serves it only until the
+block falls out of that endpoint's state-retention window, after which the whole suite
+fails. The repo's committed gates cannot run this branch as they stand — `buildspecs/pr.yml`
 and `buildspecs/coverage.yml` both hardcode `RPC_BASE: https://mainnet.base.org` under a
 comment reading "nothing forks in tests today", which was true when it was written and is
 false now that 49 of the 55 tests fork; and `pr.yml` additionally sets

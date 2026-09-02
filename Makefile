@@ -106,8 +106,9 @@ test-ci:
 # fork was real for every test that inherits it. The guard turns that failure into
 # one legible line. The other six live in test/Tokens.t.sol, which is `is Test` and
 # selects no fork of its own: --fork-url below runs them against Base at HEAD,
-# unpinned. RPC_BASE must be archive-capable — a public node will not serve
-# Addresses.FORK_BLOCK.
+# unpinned. RPC_BASE must be archive-capable — a public node serves
+# Addresses.FORK_BLOCK only until it falls out of that endpoint's state-retention
+# window.
 #
 # No --isolate here: the POC commits no gas snapshots, so the per-transaction gas
 # accounting --isolate buys costs runtime and gates nothing.
