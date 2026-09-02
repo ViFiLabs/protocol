@@ -133,18 +133,22 @@ contract SSAMMHook is IHooks, IUnlockCallback {
     /// @dev The key's `hooks` field is NOT checked against this contract. A key naming a
     /// different hook has a different `PoolId`, so it can only ever produce a reserve bucket
     /// no swap reaches, and its depositor can still withdraw the pair in full.
-    /// @dev `amplification` is written BEFORE the two `decimals()` reads, not in one struct
-    /// assignment after them: `_wadScale` calls out to a token this contract has never seen,
-    /// and a leg whose `decimals()` re-entered here would otherwise pass the once-only check
-    /// a second time. Marking the pool configured first is what makes that check hold.
+    /// @dev Both scales are read into locals FIRST, and only then is anything written. Each
+    /// `_wadScale` calls out to a token this contract has never seen, so no storage may be
+    /// live while one is outstanding -- a half-written config publishes a pool whose second
+    /// leg still scales to zero. Writing `amplification` first and the scales after is the
+    /// version of this that looks fixed and is not: the once-only check passes, and the
+    /// window merely moves. The once-only check sits after both reads for the same reason,
+    /// so a re-entrant registration of the same id is caught rather than overwritten.
     function initializePool(PoolKey calldata key, uint256 a) external {
         if (a == 0) revert ZeroAmplification();
+
+        uint256 scale0 = _wadScale(key.currency0);
+        uint256 scale1 = _wadScale(key.currency1);
+
         PoolId id = key.toId();
         if (config[id].amplification != 0) revert PoolAlreadyConfigured();
-
-        config[id].amplification = a;
-        config[id].wadScale0 = _wadScale(key.currency0);
-        config[id].wadScale1 = _wadScale(key.currency1);
+        config[id] = PoolConfig({amplification: a, wadScale0: scale0, wadScale1: scale1});
     }
 
     /// @notice Deposits both legs and credits the caller a share of the pool.

@@ -72,6 +72,43 @@ contract TickLiquidityRouter is IUnlockCallback {
     }
 }
 
+/// @dev A 6-dp leg that looks back at the hook from inside its own `decimals()` -- the one
+/// moment `initializePool` is mid-flight, with one leg read and the other not. It reverts if
+/// the hook already reports the pool as configured, so `initializePool` completing at all is
+/// the assertion: no caller can observe a pool whose scale factors are half written.
+/// @dev It can only READ. `IERC20Metadata.decimals()` is declared `view`, so solc emits
+/// STATICCALL and a leg cannot mutate anything from in here. That bounds the defect to
+/// observability -- but the ordering is still wrong, and the next external call added to this
+/// function would not be bounded by anything.
+contract ReentrantDecimalsProbe is ERC20 {
+    error PoolReadableAsConfiguredMidInitialize(uint256 amplification);
+
+    SSAMMHook internal immutable hook;
+    PoolId internal armedId;
+    bool internal armed;
+
+    constructor(SSAMMHook hook_) ERC20("Probe Fiat", "pFIAT") {
+        hook = hook_;
+    }
+
+    function arm(PoolId id) external {
+        armedId = id;
+        armed = true;
+    }
+
+    function mint(address to, uint256 amount) external {
+        _mint(to, amount);
+    }
+
+    function decimals() public view override returns (uint8) {
+        if (armed) {
+            uint256 a = hook.amplification(armedId);
+            if (a != 0) revert PoolReadableAsConfiguredMidInitialize(a);
+        }
+        return 6;
+    }
+}
+
 /// @dev The adversary on the `unlockCallback` boundary. Calling the hook's callback from an
 /// EOA proves little -- v4's own `ManagerLocked` refuses the settlement before the guard is
 /// reached. This one takes the lock FIRST and then hands the hook a well-formed withdrawal
@@ -190,6 +227,37 @@ contract SsammHookTest is ForkFixture {
         (uint256 r0, uint256 r1) = hook.reserves(id);
         assertEq(r0 + r1, 0, "opened empty -- addLiquidity funds it");
         assertEq(hook.totalShares(id), 0, "and with no shares outstanding");
+    }
+
+    /// @dev The pool must not be readable as configured while `initializePool` is still
+    /// calling out to a leg. The probe is that leg: it reverts if it can see a nonzero
+    /// amplification from inside its own `decimals()`, so a completed `initializePool` is the
+    /// proof. The deposit afterwards is what keeps the test from being vacuous -- minting
+    /// exactly `D` requires the probe's 6 decimals to have been read and applied, so the
+    /// callback really did run inside the window.
+    function test_initializePool_publishesNothingUntilBothLegsHaveBeenRead() public {
+        ReentrantDecimalsProbe probe = new ReentrantDecimalsProbe(hook);
+        (V4Currency c0, V4Currency c1) = address(probe) < address(ft)
+            ? (V4Currency.wrap(address(probe)), V4Currency.wrap(address(ft)))
+            : (V4Currency.wrap(address(ft)), V4Currency.wrap(address(probe)));
+        PoolKey memory probeKey =
+            PoolKey({currency0: c0, currency1: c1, fee: SSAMM_FEE, tickSpacing: TICK_SPACING, hooks: IHooks(hook)});
+        PoolId probeId = probeKey.toId();
+        probe.arm(probeId);
+
+        hook.initializePool(probeKey, SSAMM_A);
+
+        assertEq(hook.amplification(probeId), SSAMM_A, "configured, once and only after both legs were read");
+
+        bool probeIsCurrency0 = V4Currency.unwrap(c0) == address(probe);
+        probe.mint(lp, FIAT_LEG);
+        vm.startPrank(lp);
+        IERC20(address(probe)).approve(address(hook), FIAT_LEG);
+        (uint256 a0, uint256 a1) = probeIsCurrency0 ? (FIAT_LEG, FT_LEG) : (FT_LEG, FIAT_LEG);
+        uint256 minted = hook.addLiquidity(probeKey, a0, a1);
+        vm.stopPrank();
+
+        assertEq(minted, FIRST_DEPOSIT_SHARES, "the probe's 6 decimals were read and applied");
     }
 
     function test_initializePool_revertsOnASecondCall() public {
