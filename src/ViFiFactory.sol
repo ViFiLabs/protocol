@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: MIT
 pragma solidity 0.8.30;
 
+import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
+import {SafeERC20} from "@openzeppelin/contracts/token/ERC20/utils/SafeERC20.sol";
 import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
 import {IPoolManager} from "v4-core/src/interfaces/IPoolManager.sol";
 import {IHooks} from "v4-core/src/interfaces/IHooks.sol";
@@ -12,6 +14,7 @@ import {GenesisMath} from "./GenesisMath.sol";
 import {MetaVifi} from "./MetaVifi.sol";
 import {IRateSource} from "./interfaces/IRateSource.sol";
 import {ICurveNGFactory} from "./interfaces/ICurveNGFactory.sol";
+import {ICurvePool} from "./interfaces/ICurvePool.sol";
 
 /// @notice Currency construction (DESIGN-createCurrency.md D16): deploys a currency's two
 /// legs, opens and prices both of its pools, then hands the whole thing to `MetaVifi`,
@@ -20,6 +23,8 @@ import {ICurveNGFactory} from "./interfaces/ICurveNGFactory.sol";
 /// registry entry this file builds — is also named in it, the same aliasing `MetaVifi.sol`
 /// uses for the same collision.
 contract ViFiFactory {
+    using SafeERC20 for IERC20;
+
     /// @notice Genesis' three degrees of freedom (`Delta^gen_U`, `I_R`, `zeta`) plus the
     /// per-currency wiring. `iota = 0.1` is canon's and lives in `GenesisMath` (D17).
     struct CurrencyParams {
@@ -38,6 +43,7 @@ contract ViFiFactory {
     }
 
     error NotDeployer();
+    error NotIssuer();
 
     uint256 internal constant USDC_TO_WAD = 1e12; // 6 dp -> 18 dp
     uint256 internal constant Q192 = 1 << 192;
@@ -106,10 +112,52 @@ contract ViFiFactory {
         );
     }
 
+    /// @notice The Issuer's genesis Guarantor leg (D15, CM section 5.7): pairs the `W_F`
+    /// createCurrency already sent them 1:1 with rwaFiat and deposits both into the ssAMM,
+    /// so `S_G > 0` from birth. Callable only by the currency's recorded issuer.
+    /// @dev `W_F` is derived from the registered params and the LIVE `oR`, not stored (D13)
+    /// — the same construction `createCurrency` already proved feasible, re-run against
+    /// whatever the oracle now reads.
+    /// @dev The issuer check runs on nothing but `c.issuer`, before `c.provision` /
+    /// `c.premium` / `c.buffer` are used for anything and before any token is touched — an
+    /// unrelated revert reached first would make this guard pass for the wrong reason.
+    function seedCurrency(bytes32 id) external {
+        MetaVifi.Currency memory c = meta.currency(id);
+        if (msg.sender != c.issuer) revert NotIssuer();
+
+        GenesisMath.Genesis memory g =
+            GenesisMath.construct(c.provision * USDC_TO_WAD, meta.oR(id), c.premium, c.buffer);
+        uint256 rwaAmount = g.wF / USDC_TO_WAD;
+
+        IERC20(address(c.ft)).safeTransferFrom(msg.sender, address(this), g.wF);
+        IERC20(c.rwaFiat).safeTransferFrom(msg.sender, address(this), rwaAmount);
+
+        // Coin order read off the deployed pool, not assumed (Task 5 risk #1): _openSsamm
+        // always deploys [ft, rwaFiat] today, but discovering it here matches the discipline
+        // _openVpamm already uses for the v4 leg, rather than trusting that this stays true.
+        bool ftIsCoin0 = ICurvePool(c.ssammPool).coins(0) == address(c.ft);
+        uint256[] memory amounts = new uint256[](2);
+        amounts[ftIsCoin0 ? 0 : 1] = g.wF;
+        amounts[ftIsCoin0 ? 1 : 0] = rwaAmount;
+
+        IERC20(address(c.ft)).forceApprove(c.ssammPool, g.wF);
+        IERC20(c.rwaFiat).forceApprove(c.ssammPool, rwaAmount);
+
+        // min_mint_amount = 0 is not slippage-unprotected here: createCurrency opened this
+        // pool moments earlier in the same genesis transaction sequence and nothing has
+        // deposited since, so the Issuer is provably the first depositor into an empty pool
+        // (totalSupply == 0) — there is no existing position to front-run, and Curve mints
+        // LP == D on an empty pool, so a floor would only ever bind on the Issuer's own
+        // input, never on an attacker's.
+        uint256 minted = ICurvePool(c.ssammPool).add_liquidity(amounts, 0);
+
+        IERC20(c.ssammPool).safeTransfer(msg.sender, minted);
+    }
+
     /// @dev The FT/rwaFiat ssAMM leg as a Curve stableswap-ng pool. The pool IS its own
     /// ERC-20 LP token (DESIGN.md D10), so its address is the entire G-book. FT is coin 0
-    /// and the rwaFiat coin 1; Task 5's Issuer seed and every balance read downstream
-    /// assume that order, so it is fixed here rather than sorted.
+    /// and the rwaFiat coin 1, fixed here rather than sorted — `seedCurrency` does not
+    /// assume that stays true, and reads it back off the deployed pool instead.
     function _openSsamm(CurrencyParams calldata p, address ft) internal returns (address pool) {
         address[] memory coins = new address[](2);
         coins[0] = ft;

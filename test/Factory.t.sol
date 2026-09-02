@@ -366,4 +366,49 @@ contract FactoryTest is ForkFixture {
         vm.expectRevert(GenesisMath.ZeroPoolLeg.selector);
         _create(1, 1, BUFFER);
     }
+
+    /// @dev CM section 5.7: "the Issuer's 10% leg seeds the SSAMM — their genesis W_F paired
+    /// 1:1 with their rwaFiat". S_G > 0 from birth is what closes the first-depositor
+    /// inflation surface, so it is asserted as the Issuer's LP *balance*.
+    /// @dev Approves `address(factory)`, not the pool. `seedCurrency` pulls the Issuer's FT
+    /// and rwaFiat into itself first (the same pull idiom `MetaVifi.split` already uses)
+    /// and only then calls `add_liquidity`, so the allowance Curve's own internal
+    /// `transferFrom` checks is `factory -> pool`, which `seedCurrency` sets with
+    /// `forceApprove`. An allowance granted directly to the pool would sit unused: Curve's
+    /// `add_liquidity` pulls from whoever calls it, and that caller is the factory, not the
+    /// Issuer's EOA — confirmed against the live pool on the pinned fork (see the task-5
+    /// report).
+    function test_seedCurrency_givesTheIssuerGenesisGuarantorShares() public {
+        bytes32 id = _createNgn();
+        uint256 wF = meta.currency(id).ft.balanceOf(issuer);
+        fundCNGN(issuer, wF / 1e12);
+
+        vm.startPrank(issuer);
+        meta.currency(id).ft.approve(address(factory), wF);
+        IERC20(Addresses.CNGN).approve(address(factory), wF / 1e12);
+        factory.seedCurrency(id);
+        vm.stopPrank();
+
+        address pool = meta.currency(id).ssammPool;
+        uint256 sG = ICurvePool(pool).balanceOf(issuer);
+        assertGt(sG, 0, "S_G > 0 from birth");
+        // Sharper than sG > 0 alone: the Issuer is the pool's first-ever depositor (D10, D15),
+        // so nothing else can hold any of the genesis LP supply — an implementation that
+        // forwarded only part of the minted LP, or left some on the factory, fails this.
+        assertEq(sG, ICurvePool(pool).totalSupply(), "the Issuer holds the entire genesis LP supply");
+        // value parity of the pool's own custodied balances; 1e12 is Curve's rate_multiplier
+        // normalisation for a 6dp coin against an 18dp one.
+        assertApproxEqAbs(
+            IERC20(Addresses.CNGN).balanceOf(pool) * 1e12,
+            meta.currency(id).ft.balanceOf(pool),
+            1e12,
+            "the book opens at value parity"
+        );
+    }
+
+    function test_seedCurrency_revertsForAnyoneButTheIssuer() public {
+        bytes32 id = _createNgn();
+        vm.expectRevert(ViFiFactory.NotIssuer.selector);
+        factory.seedCurrency(id);
+    }
 }
