@@ -392,9 +392,15 @@ contract FactoryTest is ForkFixture {
         address pool = meta.currency(id).ssammPool;
         uint256 sG = ICurvePool(pool).balanceOf(issuer);
         assertGt(sG, 0, "S_G > 0 from birth");
-        // Sharper than sG > 0 alone: the Issuer is the pool's first-ever depositor (D10, D15),
-        // so nothing else can hold any of the genesis LP supply — an implementation that
-        // forwarded only part of the minted LP, or left some on the factory, fails this.
+        // Sharper than sG > 0 alone: within this test's atomic call sequence nothing else
+        // deposits into the pool between createCurrency and seedCurrency, so nothing else
+        // can hold any of the genesis LP supply — an implementation that forwarded only
+        // part of the minted LP, or left some on the factory, fails this. In production
+        // this is not a guarantee: createCurrency and seedCurrency are two separate
+        // transactions against a public pool, so a real deployment can see this assertion's
+        // premise broken by a front-run (see seedCurrency's own comment on what that costs
+        // the Issuer, and why it is a dilution risk rather than a value-extraction one at
+        // ssammFee = 0).
         assertEq(sG, ICurvePool(pool).totalSupply(), "the Issuer holds the entire genesis LP supply");
         // value parity of the pool's own custodied balances; 1e12 is Curve's rate_multiplier
         // normalisation for a 6dp coin against an 18dp one.

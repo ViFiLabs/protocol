@@ -143,12 +143,23 @@ contract ViFiFactory {
         IERC20(address(c.ft)).forceApprove(c.ssammPool, g.wF);
         IERC20(c.rwaFiat).forceApprove(c.ssammPool, rwaAmount);
 
-        // min_mint_amount = 0 is not slippage-unprotected here: createCurrency opened this
-        // pool moments earlier in the same genesis transaction sequence and nothing has
-        // deposited since, so the Issuer is provably the first depositor into an empty pool
-        // (totalSupply == 0) — there is no existing position to front-run, and Curve mints
-        // LP == D on an empty pool, so a floor would only ever bind on the Issuer's own
-        // input, never on an attacker's.
+        // min_mint_amount = 0, kept deliberately, but "the Issuer is provably the first
+        // depositor" is not true of this call in production — only within one test's
+        // atomic sequence. createCurrency and seedCurrency are two separate transactions
+        // against a PUBLIC Curve pool: the pool the first opens has no gate stopping anyone
+        // else from calling add_liquidity on it before the second lands.
+        //
+        // What that front-run costs the Issuer turns on ssammFee, not on whether it
+        // happened. Curve only prices an imbalanced deposit unfavourably when its own fee
+        // is nonzero; at fee = 0 (what every currency registers with, D17) a pool someone
+        // else seeded first still mints the Issuer LP proportional to the value they
+        // deposit, with no haircut for anyone to skim. The cost is dilution of S_G — the
+        // Issuer ends up owning less than the whole genesis LP supply — not a loss of
+        // value against what they put in. If ssammFee is ever set above zero for a
+        // currency, that stops holding: a skewed pre-deposit could then fee-penalize the
+        // Issuer's own deposit and hand the difference to whoever front-ran it, and a real
+        // floor (or bundling both calls into one transaction) would be needed before that
+        // currency's genesis.
         uint256 minted = ICurvePool(c.ssammPool).add_liquidity(amounts, 0);
 
         IERC20(c.ssammPool).safeTransfer(msg.sender, minted);
