@@ -1050,7 +1050,8 @@ git commit -m "feat: open and seed the vpAMM pool, book NAV_LP at the live price
 - Test: `test/FloatStrategy.t.sol`
 
 **Interfaces:**
-- Consumes: `Core.putFloat`, `Core.drawFloat`, `Core.maxDraw`, `Core.nav`
+- Consumes: `Core.putFloat`, `Core.drawFloat`, `Core.maxDraw`, `Core.nav`, `Core.setFloatStrategy`
+- **The strategy must be bound before it can call anything.** `putFloat`/`drawFloat` carry `onlyFloatStrategy`, so this suite's `setUp` must call `core.setFloatStrategy(address(strategy))` from the core's deployer after constructing the strategy. Without it every test reverts `NotFloatStrategy` and the adversarial test proves nothing.
 - Produces: `CoreFloatStrategy(address core)` exposing the Yearn strategy surface —
   `asset()`, `totalAssets()`, `maxWithdraw(address)`, `deposit`, `withdraw`, `report()`.
 
@@ -1180,6 +1181,9 @@ function test_genesis_endToEnd() public {
     address vault = IYearnFactory(Addresses.YEARN_FACTORY)
         .deploy_new_vault(Addresses.USDC, "POC USDC", "pocUSDC", address(this), 7 days);
     assertTrue(vault != address(0), "vault");
+
+    // The float pair is gated; without this bind step 4 reverts NotFloatStrategy.
+    core.setFloatStrategy(address(floatStrategy));
 
     // 3: LPs deposit.
     fundUSDC(lp, 100_000e6);

@@ -99,7 +99,7 @@ remains the production answer if the windows ever diverge as they did pre-2023.
 | Contract | Purpose | Est. LoC |
 |---|---|---|
 | `FT.sol`, `RT.sol` | ERC-20s, mint/burn gated to the core | ~50 |
-| `Core.sol` | `split` / `recombine` against `O_R`; holds the float `A_U`; custodies both LP positions; books `NAV_LP`; exposes `nav() = A_U + Σ NAV_LP`, `putFloat`, `drawFloat`, `maxDraw` | ~250 |
+| `Core.sol` | `split` / `recombine` against `O_R`; holds the float `A_U`; custodies both LP positions; books `NAV_LP`; exposes `nav() = A_U + Σ NAV_LP`, `putFloat`, `drawFloat`, `maxDraw`, and a one-time `setFloatStrategy` binding that gates the float pair | ~262 |
 | `CoreFloatStrategy.sol` | Yearn TokenizedStrategy: `_deployFunds` → `putFloat`, `_freeFunds` → `drawFloat`, `_harvestAndReport` → claim on `nav()`, `maxWithdraw` → `core.maxDraw()` | ~100 |
 | ~~`SUSDSStrategy.sol`~~ | Deferred to milestone 2 — genesis needs no yield leg | — |
 | `interfaces/` | Hand-written for **Curve only** — stableswap-ng is Vyper, so no Solidity header exists to import. Their signatures are pinned by fork assertions, the same tripwire the addresses get | ~40 |
@@ -114,7 +114,7 @@ custody, position custody and `nav()` in-house, which is where canon puts them.
 The first deliverable. One fork test, mostly deploy-script wiring:
 
 1. Deploy `FT` (vNGN), `RT`, `Core`; register NGN with its parameters; bind `O_R` to the Chainlink aggregator
-2. `deploy_new_vault(USDC, …)` on the Yearn factory; deploy `CoreFloatStrategy`; `add_strategy`; `update_max_debt_for_strategy` sets the float cap. The vault carries **one** strategy in M1 — `SUSDSStrategy` and the AYC cap belong to milestone 2, where yield is actually exercised
+2. `deploy_new_vault(USDC, …)` on the Yearn factory; deploy `CoreFloatStrategy`; `core.setFloatStrategy(address(strategy))`; `add_strategy`; `update_max_debt_for_strategy` sets the float cap. **The bind is not optional** — `putFloat`/`drawFloat` are gated on it, so without it step 4 reverts `NotFloatStrategy`. It must be called by the address that deployed the core, which is recorded immutably at construction. The vault carries **one** strategy in M1 — `SUSDSStrategy` and the AYC cap belong to milestone 2, where yield is actually exercised
 3. LPs deposit USDC into the vault and receive shares
 4. `update_debt(CoreFloatStrategy, x)` → `putFloat(x)` → the core's `A_U = x`
 5. The core splits from `A_U` at `O_R`; `PoolManager.initialize` the RT/FT pool at `P_R = O_R`; mint the full-range position, owned by the core
