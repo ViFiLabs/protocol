@@ -71,6 +71,16 @@ contract SsammMathTest is Test {
         }
     }
 
+    /// @dev DidNotConverge is reachable under the REAL 255-iteration cap, not just under a
+    /// cap tampered down to prove the guard exists. Found by exploratory fuzzing: at a
+    /// ~1e8:1 reserve skew and A=404, `d`'s Newton solve does not close to within 1 wei in
+    /// 255 steps and reverts, rather than returning a half-converged value. Pinned exactly
+    /// as found -- this is the counterexample, not a synthesized one.
+    function test_d_revertsAtExtremeSkew() public {
+        vm.expectRevert(SsammMath.DidNotConverge.selector);
+        SsammMath.d(99999999000000000000002440, 1000000000000000000, 404);
+    }
+
     function _ffi(string memory fn, uint256 x, uint256 other, uint256 a) internal returns (uint256) {
         string[] memory inputs = new string[](6);
         inputs[0] = "python3";
