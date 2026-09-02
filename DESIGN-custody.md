@@ -26,13 +26,13 @@ only the L-book — which is what it actually has a claim on.
 | D20 | The ssAMM hook is **built in the POC**, not lifted from `univifi` and not rented | User's call. `univifi`'s `SSAMMHook` exists and is canon-validated, but the POC's purpose is to measure what ViFi must own, and a lifted hook measured as owned surface tells us nothing a fresh one doesn't |
 | D21 | The **vpAMM** position is minted through v4's `PositionManager` (ERC-721), held by `MetaVifi`. The **ssAMM has no tick position at all** | Verified on-chain at `0x7C5f…9bDc`: `"Uniswap v4 Positions NFT"`, `supportsInterface(0x80ac58cd) == true` — a rentable position wrapper already in `Addresses.sol`. This replaces notes 6/7's ERC-4626 vaults, which could not have conformed: 4626 describes one asset, an LP position is two. The asymmetry is forced by D20: a custom-curve hook prices against **its own reserves**, so the G-book's liquidity sits in the hook, not in v4's tick structure. `univifi`'s `SSAMMHook` is built this way, and any stableswap-on-v4 must be |
 | D22 | The Issuer's G-book claim is a **share ledger on the hook** (`S_G`), not a token | The corollary of D21 — with the reserves inside the hook and no LP token to hand over, the Issuer's claim has to be recorded where the reserves are. **This reverses D13**, which kept the ledger out by deriving `W_F` rather than storing it. Derivation was correct while the Issuer held Curve LP directly; it is not available once the hook custodies the pair |
-| D28 | The hook implements **`IHooks` directly**; there is no `BaseHook` in the vendored `v4-periphery` | Checked: `lib/v4-periphery/src/hooks/` contains only `permissionedPools`. A hook's permissions are encoded in its **address bits**, so deployment needs CREATE2 mining — `lib/v4-periphery/test/shared/HookMiner.sol` is vendored and is the test-side tool for it |
-| D29 | The router extends **`v4-periphery`'s abstract `V4Router`** | `lib/v4-periphery/src/V4Router.sol` already carries the swap plumbing, delta resolution and action decoding. Hand-rolling that is owned surface for nothing |
 | D23 | `A_U` = USDC **deployed into AYC venues**, not an idle balance | Idle USDC earns nothing and misstates what the float is worth. The venue is sUSDS via Sky's PSM3, both already rented and already in `Addresses.sol` |
 | D24 | Every AYC venue must support **immediate 4626 withdrawal** | A swap settles in one transaction. A venue that queues redemption cannot pay a `recombine`, so async venues are out of scope regardless of yield |
 | D25 | `vifiUSDC` stays a **4626 float vault (Yearn)**; ERC-7540 is declined | User's call, deliberately diverging from the note that asked for 7540. Renting Yearn's vault is what keeps the rent-don't-build thesis measurable; an async vault is the one component nobody deploys for us |
 | D26 | Valuation splits: **`navL()` feeds `vifiUSDC`**, the G-book is valued separately | `vifiUSDC` is the LP claim, and LPs own the L-book. Summing both books into one `nav()` credits LP shares with value that belongs to Guarantors |
 | D27 | `MetaVifi` owns **split and recombine**; the router owns **swaps** | Split mints RT and FT against `O_R` and takes custody of the USDC; that is a custody action. Chaining two pool swaps is not, and does not belong in the contract holding the money |
+| D28 | The hook implements **`IHooks` directly**; there is no `BaseHook` in the vendored `v4-periphery` | Checked: `lib/v4-periphery/src/hooks/` contains only `permissionedPools`. A hook's permissions are encoded in its **address bits**, so deployment needs CREATE2 mining — `lib/v4-periphery/test/shared/HookMiner.sol` is vendored and is the test-side tool for it |
+| D29 | The router extends **`v4-periphery`'s abstract `V4Router`** | `lib/v4-periphery/src/V4Router.sol` already carries the swap plumbing, delta resolution and action decoding. Hand-rolling that is owned surface for nothing |
 
 ## The shape
 
@@ -97,7 +97,7 @@ sums, not that it sums.
 ## What this does not do
 
 - No ERC-7540. Redemption stays synchronous, so the delay rule and the recall ladder are out.
-- No G-book claim transfer. `gBookOwed` is a balance, not a token; the Issuer cannot sell it.
+- No G-book claim transfer. `S_G` is a balance on the hook, not a token; the Issuer cannot sell it.
 - No multi-venue AYC. One adapter, sUSDS via PSM3. Morpho and the rest are a later ladder.
 - No exit quadratic, no fees. `f^ss = 0` and the vpAMM's fee tier is whatever the currency
   registers; neither book accrues to a pot.
