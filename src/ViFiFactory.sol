@@ -201,7 +201,15 @@ contract ViFiFactory {
 
         GenesisMath.Genesis memory g =
             GenesisMath.construct(c.provision * USDC_TO_WAD, c.genesisOr, c.premium, c.buffer);
-        uint256 rwaAmount = g.wF / USDC_TO_WAD;
+        // `W_F` is 18 dp and the counter leg is whatever it declares, so the pair is 1:1 by
+        // VALUE, not by units. The gap is the leg's own, never a hard-coded `1e12`: this is
+        // the same `decimals()` read `_openSsamm` puts through the hook and
+        // `_ssammParityPriceX96` prices the pool at, and it is the number the hook FROZE as
+        // this pool's wad scale. Seeding against a different one funds a book whose two legs
+        // disagree with the price it was opened at. The subtraction cannot underflow: the
+        // hook refuses a leg above 18 dp by name at `initializePool`, which has already run
+        // for any id in the registry.
+        uint256 rwaAmount = g.wF / 10 ** (18 - IERC20Metadata(c.rwaFiat).decimals());
         // GenesisMath.ZeroPoolLeg only guards Y_F; W_F can still floor to zero once scaled
         // to rwaFiat's decimals here, one step further down a chain GenesisMath cannot see
         // (it is asset-blind). The venue does not change that: measured with this line
