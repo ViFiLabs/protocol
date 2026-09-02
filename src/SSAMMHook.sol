@@ -103,6 +103,14 @@ contract SSAMMHook is IHooks, IUnlockCallback {
     /// swap fails loudly rather than settling on an invariant it did not restore. The measured
     /// worst over 320_000 sampled trades (A from 1 to 10_000, reserves 1e3 to 1e27 WAD, skew to
     /// 1e24:1) is TWO; this carries one wei of headroom over that.
+    /// @dev Re-measured against the regime the deep walks actually live in, since a uniform
+    /// sample over that whole grid draws `A = 1` once in ten thousand: 120_000 trades with `A`
+    /// in 1..8, both legs 18 dp, and an exact-input trade against near-balanced reserves of
+    /// 1e18 to 1e23 WAD split 20.9% / 78.9% / 0.152% across walk depths 0 / 1 / 2, with
+    /// nothing at 3 or beyond. The bound's own liveness is measured too, by mutation: at 1
+    /// `test_swap_correctsMoreThanOneWeiWhenTheSolverNeedsIt` reverts `InvariantNotRestored`;
+    /// at 2 the whole suite is green. So 3 is one wei clear of the deepest walk any test
+    /// drives, and `InvariantNotRestored` is unreached at it -- see `_solveReserve`.
     uint256 internal constant MAX_RESERVE_CORRECTION = 3;
 
     IPoolManager public immutable poolManager;
@@ -534,8 +542,22 @@ contract SSAMMHook is IHooks, IUnlockCallback {
     /// is NOT always enough to satisfy that test either: at low `A` and heavy skew, roughly
     /// four sampled trades in ten thousand need a second, and
     /// `test_swap_correctsMoreThanOneWeiWhenTheSolverNeedsIt` is one of them.
-    /// `MAX_RESERVE_CORRECTION` bounds the walk, and the revert past it is what makes the
-    /// guarantee structural instead of empirical.
+    /// `MAX_RESERVE_CORRECTION` bounds the walk, and past it `InvariantNotRestored` refuses
+    /// the swap rather than letting it settle on an invariant this did not restore.
+    /// @dev That revert is UNREACHED at the shipped bound and must not be read as if a test
+    /// defended it. No input has been found needing a fourth wei -- the two measurements on
+    /// `MAX_RESERVE_CORRECTION` above, 440_000 sampled trades between them, top out at two --
+    /// and no test in the suite drives it. It is live code rather than dead: lowering the
+    /// bound to 1 makes `test_swap_correctsMoreThanOneWeiWhenTheSolverNeedsIt` revert with
+    /// this selector, measured.
+    /// @dev It is retained, and it is NOT on the same footing as the subsumed `hooks` clause
+    /// in `MetaVifi.registerCurrency`. That one is provably redundant; this one is merely
+    /// unobserved. The walk's depth is `y`'s terminal error in wei -- bounded by its `within1`
+    /// termination and one floor per step, so about two -- plus up to one more from `d`'s own
+    /// one-wei convergence tolerance wherever `dD/dy` is near 1. Both bounds are arguments
+    /// about a tail, not a wall: they say a fourth wei is very unlikely, never that it cannot
+    /// happen. A guard over a tail has to be a revert, because the alternative is an
+    /// under-corrected swap settling silently -- the leak this whole function exists to close.
     /// @dev Direction-agnostic on purpose: `SsammMath` solves a curve and has no notion of a
     /// swapper, and `d` is symmetric in its two reserves, so this reads the same whichever leg
     /// was solved for. Only `beforeSwap` knows which one is the output.
