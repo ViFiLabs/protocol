@@ -84,10 +84,16 @@ remappings = [
     # compiles and swaps the wrong way. Curve is Vyper-only, so its interfaces
     # stay hand-written under src/interfaces/ and are pinned by fork assertions.
     "@yearn/=lib/tokenized-strategy/src/",
+    # Yearn's tokenized-strategy is written against OpenZeppelin v4 (`Math.Rounding.Down`,
+    # renamed to `.Floor` in v5), while first-party code is on v5.6.1. This is a
+    # CONTEXT remapping — it applies only to files under lib/tokenized-strategy/, so
+    # Yearn's sources see their own pinned v4.9.5 and ours still see v5. CI already runs
+    # `git submodule update --init --recursive`, which is what populates that nested lib.
     "@spark/=lib/spark-psm/src/",
     # spark-psm's IPSM3 imports IERC20 from this; used only as a return type.
     "erc20-helpers/=lib/erc20-helpers/src/",
     "@chainlink/=lib/chainlink-brownie-contracts/contracts/src/",
+    "lib/tokenized-strategy/:@openzeppelin/=lib/tokenized-strategy/lib/openzeppelin-contracts/",
 ]
 
 # The seed is fixed and shared by every profile (mirrored in .env as

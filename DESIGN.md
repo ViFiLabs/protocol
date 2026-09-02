@@ -255,9 +255,14 @@ DESIGN.md       this file
 PLAN-M1-genesis.md
 ```
 
-The repository's existing `foundry.toml` needs no change: `src = "src"`, `test = "test"`,
-`libs = ["lib"]`, and its remappings already cover `@forge-std/`, `@openzeppelin/` and
-`@uniswap/v4-core/` — the last unnarrowed, which matters because `LiquidityAmounts` lives
-under `lib/v4-core/test/utils/`.
+The repository's existing `foundry.toml` needs one change, not none: `src = "src"`,
+`test = "test"`, `libs = ["lib"]`, and its remappings already cover `@forge-std/`,
+`@openzeppelin/` and `@uniswap/v4-core/` — the last unnarrowed, which matters because
+`LiquidityAmounts` lives under `lib/v4-core/test/utils/`. What it did not cover is that
+Yearn's `tokenized-strategy` is written against OpenZeppelin v4 (`Math.Rounding.Down`,
+renamed `.Floor` in v5) while first-party code is on v5.6.1, so `@openzeppelin/` is
+additionally remapped **in the `lib/tokenized-strategy/` context only**, onto that
+submodule's own pinned v4.9.5. A context remapping is what keeps the two versions from
+being a choice: Yearn's sources see theirs, ours see ours, and neither is patched.
 
 `make poc-test` runs the suite against `--fork-url $RPC_BASE`.
