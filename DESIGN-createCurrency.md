@@ -91,13 +91,17 @@ struct Currency {
     PoolKey vpammKey; bool ftIsCurrency0;
     PoolKey ssammKey; address rwaFiat; address issuer;
     uint256 provision; uint256 premium; uint256 buffer;  // Δ^gen_U, I_R, ζ
+    uint256 genesisOr;                                   // the O_R the construction was built at
 }
 mapping(bytes32 => Currency) internal currencies;
 bytes32[] public currencyIds;
 ```
 
-Storing `(provision, premium, buffer)` is registration state, not ledger — §5.7 already fixes
-`A^ss` and `f^ss` at registration. `W_F` is **derived** when `seedCurrency` needs it.
+Storing `(provision, premium, buffer, genesisOr)` is registration state, not ledger — §5.7
+already fixes `A^ss` and `f^ss` at registration. `W_F` is **derived** when `seedCurrency` needs
+it, from those four. The rate is one of them because genesis is a moment: `createCurrency`
+minted the Issuer their `W_F` at the `O_R` it read, and a `W_F` re-derived from a later print
+is a different number — too large to pay, or short enough to strand the remainder on them.
 
 **`ViFiFactory`** does construction, and is bound into `MetaVifi` once by the deployer — the
 same one-time pointer pattern as `setFloatStrategy`, per `DESIGN.md`'s state-setting
@@ -131,7 +135,7 @@ struct CurrencyParams {
    parks `Z_F`
 
 **`seedCurrency(bytes32 id)`** — Issuer-gated: pairs their `W_F` vFiat 1:1 by value with
-rwaFiat (`W_F / 1e12` of a 6-decimal counter leg) and deposits both through
+rwaFiat (`W_F / 10**(18-d)` for a `d`-decimal counter leg) and deposits both through
 `SSAMMHook.addLiquidity`, which credits the Issuer's `shares` row — that row *is* `S_G`
 (D22; there is no LP token to receive). §5.7's *"`S_G > 0` from birth"* becomes an
 assertion.
