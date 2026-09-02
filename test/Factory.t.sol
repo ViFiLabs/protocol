@@ -9,7 +9,9 @@ import {GenesisMath} from "src/GenesisMath.sol";
 import {ChainlinkRateSource} from "src/ChainlinkRateSource.sol";
 import {SSAMMHook} from "src/SSAMMHook.sol";
 import {IRateSource} from "src/interfaces/IRateSource.sol";
+import {Token24} from "./SsammHook.t.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
+import {ERC20} from "@openzeppelin/contracts/token/ERC20/ERC20.sol";
 import {IPoolManager} from "v4-core/src/interfaces/IPoolManager.sol";
 import {IHooks} from "v4-core/src/interfaces/IHooks.sol";
 import {Hooks} from "v4-core/src/libraries/Hooks.sol";
@@ -35,6 +37,18 @@ contract FixedRateSource is IRateSource {
     function rate() external view returns (uint256) {
         return r;
     }
+}
+
+/// @dev An 18-decimal fiat leg: the case where the ssAMM's decimal gap CLOSES. Every other
+/// fiat leg in this suite is 6-dp cNGN, which is exactly what makes the factory's
+/// `decimals()` read indistinguishable from a hard-coded `1e6` — with both legs at 18 dp,
+/// value parity IS unit parity and the pool must open at `1 << 96` instead. Nothing needs to
+/// be minted: `createCurrency` reads the leg's decimals and names it in a `PoolKey`, and
+/// never moves a unit of it.
+/// @dev The 24-decimal counterpart is `Token24`, imported from `SsammHook.t.sol` rather than
+/// redeclared — one definition of a token whose only content is a wrong `decimals()`.
+contract Fiat18 is ERC20 {
+    constructor() ERC20("ViFi Fiat Eighteen", "F18") {}
 }
 
 /// @notice `ViFiFactory.createCurrency` against the rented stack (DESIGN-createCurrency.md
@@ -175,6 +189,28 @@ contract FactoryTest is ForkFixture {
                 premium: PREMIUM,
                 buffer: BUFFER,
                 ssammA: a,
+                ssammFee: SSAMM_FEE,
+                vpammFee: VPAMM_FEE,
+                vpammTickSpacing: VPAMM_TICK_SPACING
+            })
+        );
+    }
+
+    /// @dev A currency whose ssAMM counter leg is something other than cNGN. Only the
+    /// decimal-gap tests use it; `createCurrency` never moves a unit of `rwaFiat`, so the
+    /// leg needs no balance and no minting.
+    function _createWithFiat(string memory symbol, address rwaFiat) internal returns (bytes32) {
+        return factory.createCurrency(
+            ViFiFactory.CurrencyParams({
+                name: "ViFi Other",
+                symbol: symbol,
+                rwaFiat: rwaFiat,
+                rateSource: rateSource,
+                issuer: issuer,
+                provision: SMALL_PROVISION,
+                premium: PREMIUM,
+                buffer: BUFFER,
+                ssammA: SSAMM_A,
                 ssammFee: SSAMM_FEE,
                 vpammFee: VPAMM_FEE,
                 vpammTickSpacing: VPAMM_TICK_SPACING
@@ -416,6 +452,33 @@ contract FactoryTest is ForkFixture {
             return;
         }
         revert("no FT address sorted the other way in 32 currencies");
+    }
+
+    /// @dev The decimal READ, which the two tests above cannot see. Both of them pair the
+    /// same 6-dp cNGN, so replacing `10 ** decimals()` with a hard-coded `1e6` passes them
+    /// and the whole suite — the correction would be right by accident. Pairing an 18-dp leg
+    /// is what closes the gap: with both legs at 18 dp, value parity IS unit parity, so the
+    /// pool must open at exactly `1 << 96` and at tick zero, whichever way the two addresses
+    /// sort. A factory that hard-coded the 6-dp correction opens this pool twelve orders out.
+    function test_createCurrency_opensTheSsammAtUnitParityWhenTheLegsShareDecimals() public {
+        address fiat18 = address(new Fiat18());
+        MetaVifi.Currency memory c = meta.currency(_createWithFiat("vF18", fiat18));
+
+        (uint160 sqrtPriceX96, int24 tick,,) =
+            StateLibrary.getSlot0(IPoolManager(Addresses.POOL_MANAGER), c.ssammPoolId);
+        assertEq(sqrtPriceX96, SQRT_PRICE_1_TO_1, "no decimal gap: value parity is unit parity");
+        assertEq(tick, 0, "and so the pool opens at tick zero, either way up");
+    }
+
+    /// @dev The other end of the same read. A leg above 18 dp has no `10 ** (18 - decimals)`
+    /// scale factor, and the hook refuses it BY NAME — which is why `_openSsamm` configures
+    /// the hook before it prices the pool. Priced first, `10 ** 24` would be computed and
+    /// stored as a nonsense parity price and a 78-dp leg would panic anonymously inside
+    /// `10 **` instead; the ordering is what makes this refusal reachable at all.
+    function test_createCurrency_refusesAFiatLegWiderThanWad() public {
+        address fiat24 = address(new Token24());
+        vm.expectRevert(abi.encodeWithSelector(SSAMMHook.UnsupportedDecimals.selector, fiat24, uint8(24)));
+        _createWithFiat("vF24", fiat24);
     }
 
     /// @dev A^ss is operator-supplied and now enters a curve nothing else bounds. Curve's
