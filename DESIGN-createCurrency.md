@@ -89,7 +89,7 @@ struct Currency {
     FT ft; RT rt;
     IRateSource rateSource;
     PoolKey vpammKey; bool ftIsCurrency0;
-    address ssammPool; address rwaFiat; address issuer;
+    PoolKey ssammKey; address rwaFiat; address issuer;
     uint256 provision; uint256 premium; uint256 buffer;  // Δ^gen_U, I_R, ζ
 }
 mapping(bytes32 => Currency) internal currencies;
@@ -123,20 +123,23 @@ struct CurrencyParams {
 
 1. `GenesisMath.construct(...)`; revert on either refusal above
 2. deploy `FT`/`RT`, minting gated to `MetaVifi`
-3. `deploy_plain_pool([FT, rwaFiat], A^ss, f^ss)` on Curve
+3. `SSAMMHook.initializePool` then `PoolManager.initialize` the FT/rwaFiat pool at value
+   parity, carried by the ssAMM hook (D19 supersedes the Curve pool this used to deploy)
 4. `PoolManager.initialize` the RT/FT pool at the sqrt price implied by **`ρ = I_R`**
 5. `MetaVifi.registerCurrency(...)` — draws `(1-ζ)Δ^gen_U` from the float, mints `F_0` and
    `X_R`, mints the full-range position **owned by `MetaVifi`**, sends `W_F` to the Issuer,
    parks `Z_F`
 
 **`seedCurrency(bytes32 id)`** — Issuer-gated: pairs their `W_F` vFiat 1:1 by value with
-rwaFiat (`W_F / 1e12` of a 6-decimal counter leg) into the Curve pool, receiving the LP
-balance, which *is* `S_G`. §5.7's *"`S_G > 0` from birth"* becomes an assertion.
+rwaFiat (`W_F / 1e12` of a 6-decimal counter leg) and deposits both through
+`SSAMMHook.addLiquidity`, which credits the Issuer's `shares` row — that row *is* `S_G`
+(D22; there is no LP token to receive). §5.7's *"`S_G > 0` from birth"* becomes an
+assertion.
 
 ## What the registry wipes
 
 Currency-scoped functions take an id: `split(id, …)`, `oR(id)`, `rho(id)`, `navLP(id)`,
-`vF(id, …)`, `vR(id, …)`, `dMark(id)`. The `ft`/`rt`/`vpammKey`/`ftIsCurrency0`/`ssammPool`
+`vF(id, …)`, `vR(id, …)`, `dMark(id)`. The `ft`/`rt`/`vpammKey`/`ftIsCurrency0`/`ssammKey`
 immutables move into the struct. `unlockCallback` learns the id from the unlock payload.
 
 **Deleted:** `openSsammPool`, `openVpammPool`, `seedVpamm`, and their guards and guard-tests.

@@ -1,12 +1,13 @@
 // SPDX-License-Identifier: MIT
 pragma solidity 0.8.30;
 
+import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {IERC20Metadata} from "@openzeppelin/contracts/token/ERC20/extensions/IERC20Metadata.sol";
+import {SafeERC20} from "@openzeppelin/contracts/token/ERC20/utils/SafeERC20.sol";
 import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
 import {IPoolManager} from "v4-core/src/interfaces/IPoolManager.sol";
 import {IHooks} from "v4-core/src/interfaces/IHooks.sol";
 import {PoolKey} from "v4-core/src/types/PoolKey.sol";
-import {PoolId, PoolIdLibrary} from "v4-core/src/types/PoolId.sol";
 import {Currency as V4Currency} from "v4-core/src/types/Currency.sol";
 import {FT} from "./FT.sol";
 import {RT} from "./RT.sol";
@@ -22,7 +23,7 @@ import {IRateSource} from "./interfaces/IRateSource.sol";
 /// registry entry this file builds — is also named in it, the same aliasing `MetaVifi.sol`
 /// uses for the same collision.
 contract ViFiFactory {
-    using PoolIdLibrary for PoolKey;
+    using SafeERC20 for IERC20;
 
     /// @notice Genesis' three degrees of freedom (`Delta^gen_U`, `I_R`, `zeta`) plus the
     /// per-currency wiring. `iota = 0.1` is canon's and lives in `GenesisMath` (D17).
@@ -47,7 +48,6 @@ contract ViFiFactory {
     error ZeroHook();
     error AmplificationOutOfRange(uint256 a);
     error SsammFeeUnsupported(uint256 fee);
-    error SsammSeedNotMigrated();
 
     uint256 internal constant USDC_TO_WAD = 1e12; // 6 dp -> 18 dp
     uint256 internal constant Q192 = 1 << 192;
@@ -73,8 +73,7 @@ contract ViFiFactory {
     // against them, so the pool carries no tick liquidity for a spacing to quantise, and
     // v4's own LP fee is never charged -- `beforeSwap` returns a full `BeforeSwapDelta`, so
     // `amountToSwap` is zero and v4 never reaches its own swap. Constants rather than
-    // registered parameters, which is also what lets the key be rebuilt from a registry
-    // entry that stores only the `PoolId`.
+    // registered parameters: neither is a degree of freedom a currency should carry.
     uint24 internal constant SSAMM_POOL_FEE = 0;
     int24 internal constant SSAMM_TICK_SPACING = 1;
 
@@ -128,8 +127,8 @@ contract ViFiFactory {
         FT ft = new FT(p.name, p.symbol, address(meta));
         RT rt = new RT(string.concat(p.name, " Reserve"), string.concat("r", p.symbol), address(meta));
 
-        PoolId ssammPoolId = _openSsamm(p, address(ft));
-        (PoolKey memory key, bool ftIsCurrency0) = _openVpamm(p, address(ft), address(rt));
+        PoolKey memory ssammKey = _openSsamm(p, address(ft));
+        (PoolKey memory vpammKey, bool ftIsCurrency0) = _openVpamm(p, address(ft), address(rt));
 
         id = keccak256(bytes(p.symbol));
         meta.registerCurrency(
@@ -138,9 +137,9 @@ contract ViFiFactory {
                 ft: ft,
                 rt: rt,
                 rateSource: IRateSource(p.rateSource),
-                vpammKey: key,
+                vpammKey: vpammKey,
                 ftIsCurrency0: ftIsCurrency0,
-                ssammPoolId: ssammPoolId,
+                ssammKey: ssammKey,
                 rwaFiat: p.rwaFiat,
                 issuer: p.issuer,
                 provision: p.provision,
@@ -160,13 +159,36 @@ contract ViFiFactory {
     /// @dev The issuer check runs on nothing but `c.issuer`, before `c.provision` /
     /// `c.premium` / `c.buffer` are used for anything and before any token is touched — an
     /// unrelated revert reached first would make this guard pass for the wrong reason.
-    /// @dev The deposit itself is UNBUILT and this reverts once both refusals have had
-    /// their say. `createCurrency` no longer opens a Curve pool, so there is no longer an
-    /// LP token to mint the Issuer and no address in the registry to deposit into; the
-    /// G-book is now the hook's `shares` ledger (D22) and moving this onto
-    /// `SSAMMHook.addLiquidity` is its own change. Refusing by name is what keeps the gap
-    /// loud: the alternative — pulling the Issuer's two legs and finding nowhere to put
-    /// them — strands real tokens on this contract, which has no way to return them.
+    /// @dev The G-book is the hook's `shares` ledger (D22), not an LP token, so the claim is
+    /// credited rather than transferred: `addLiquidity` charges its own caller and credits
+    /// the `to` it is handed, and this passes `msg.sender`. Forwarding afterwards is not an
+    /// option — that ledger is append-only, with no transfer and no admin move — so a claim
+    /// credited to this contract would be stranded on a contract that cannot spend it.
+    /// @dev The two amounts are ordered by the KEY, never as `(ft, rwaFiat)`. v4 sorts a
+    /// pool's currencies by address and FT is CREATEd at a nonce-dependent one, so which leg
+    /// is `amount0` is a fact about this factory's nonce. `_openSsamm` discovers it when it
+    /// builds the key; this reads it back off the key rather than deriving it a second time.
+    /// @dev The allowance goes to the HOOK, not to the PoolManager: `addLiquidity` settles
+    /// through the hook's own `unlockCallback`, so the `transferFrom` that pulls both legs
+    /// is the hook's, charging this factory as `addLiquidity`'s caller.
+    /// @dev There is no slippage floor because `addLiquidity` takes none — and Curve's
+    /// `min_mint_amount = 0` reasoning does not carry over, because the question it answered
+    /// is different here. The window is still open in code: `SSAMMHook.addLiquidity` is
+    /// permissionless and the pool is configured from `createCurrency` onward, so nothing in
+    /// the hook stops a deposit landing between the two transactions. What closes it at
+    /// genesis is the FT leg. A registered currency's FT is minted only by
+    /// `registerCurrency`, which puts `Y_F` in the vpAMM position, `W_F` with the Issuer and
+    /// `Z_F` on the core; the only other way to a unit of it is buying it out of the vpAMM,
+    /// which has to be paid for in RT, and every RT that exists is either in that same
+    /// position or on the core. Nobody else has a pair to deposit with.
+    /// @dev Were it reachable, the cost would be dilution of `S_G`'s FRACTION, not of its
+    /// value, and this is where the hook's share rule differs from an LP token's. First
+    /// deposit mints `D`; every later one mints `totalShares * (D_after - D_before)/D_before`,
+    /// pro-rata on the invariant, so a depositor is credited for the value they actually add
+    /// however skewed the pool already is. The hook charges no fee, so there is no haircut to
+    /// skim, and reserves are an internal ledger rather than a token balance, so the donation
+    /// half of the classic first-depositor attack cannot move the share price at all. The one
+    /// thing the Issuer would lose is the assertion that they ARE the whole G-book.
     function seedCurrency(bytes32 id) external {
         MetaVifi.Currency memory c = meta.currency(id);
         if (msg.sender != c.issuer) revert NotIssuer();
@@ -176,10 +198,22 @@ contract ViFiFactory {
         uint256 rwaAmount = g.wF / USDC_TO_WAD;
         // GenesisMath.ZeroPoolLeg only guards Y_F; W_F can still floor to zero once scaled
         // to rwaFiat's decimals here, one step further down a chain GenesisMath cannot see
-        // (it is asset-blind). Left unguarded, a deposit would run with one leg empty.
+        // (it is asset-blind). The venue does not change that: measured with this line
+        // removed, the call now reaches `SSAMMHook.NoLiquidityToAdd` instead of Curve's
+        // undecoded Vyper string, which is a named refusal but names the symptom in the
+        // layer that knows nothing about rwaFiat's decimals. The cause is refused here.
         if (rwaAmount == 0) revert ZeroRwaLeg();
 
-        revert SsammSeedNotMigrated();
+        (uint256 amount0, uint256 amount1) =
+            V4Currency.unwrap(c.ssammKey.currency0) == address(c.ft) ? (g.wF, rwaAmount) : (rwaAmount, g.wF);
+
+        IERC20(address(c.ft)).safeTransferFrom(msg.sender, address(this), g.wF);
+        IERC20(c.rwaFiat).safeTransferFrom(msg.sender, address(this), rwaAmount);
+
+        IERC20(address(c.ft)).forceApprove(address(ssammHook), g.wF);
+        IERC20(c.rwaFiat).forceApprove(address(ssammHook), rwaAmount);
+
+        ssammHook.addLiquidity(c.ssammKey, amount0, amount1, msg.sender);
     }
 
     /// @dev The FT/rwaFiat ssAMM leg as a Uniswap v4 pool priced by `ssammHook`, where it
@@ -197,11 +231,11 @@ contract ViFiFactory {
     /// (`UnsupportedDecimals`). Priced first, a 78-decimal leg would instead panic
     /// anonymously inside `10 ** decimals()` below, which is the class of failure this
     /// design has spent two tasks eliminating.
-    function _openSsamm(CurrencyParams calldata p, address ft) internal returns (PoolId id) {
+    function _openSsamm(CurrencyParams calldata p, address ft) internal returns (PoolKey memory key) {
         (V4Currency c0, V4Currency c1) = p.rwaFiat < ft
             ? (V4Currency.wrap(p.rwaFiat), V4Currency.wrap(ft))
             : (V4Currency.wrap(ft), V4Currency.wrap(p.rwaFiat));
-        PoolKey memory key = PoolKey({
+        key = PoolKey({
             currency0: c0,
             currency1: c1,
             fee: SSAMM_POOL_FEE,
@@ -210,7 +244,6 @@ contract ViFiFactory {
         });
         ssammHook.initializePool(key, p.ssammA);
         poolManager.initialize(key, _ssammParityPriceX96(p.rwaFiat, V4Currency.unwrap(c0) == ft));
-        id = key.toId();
     }
 
     /// @dev The RT/FT vpAMM leg as a vanilla full-range Uniswap v4 pool, no hook, opened at

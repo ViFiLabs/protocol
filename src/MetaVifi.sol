@@ -20,6 +20,13 @@ import {GenesisMath} from "./GenesisMath.sol";
 import {IRateSource} from "./interfaces/IRateSource.sol";
 import {ICurveNGFactory} from "./interfaces/ICurveNGFactory.sol";
 
+/// @notice The one thing the core needs from the factory bound to it: which ssAMM hook that
+/// factory builds its pool keys with. Declared inline rather than by importing
+/// `ViFiFactory`, which already imports this file.
+interface ISsammHookSource {
+    function ssammHook() external view returns (address);
+}
+
 /// @notice The irreducible ViFi surface: minting two legs against an oracle rate, the
 /// float that backs them, and custody of both LP positions. Everything else the POC needs
 /// is rented (DESIGN.md D4-D8). Burning is `recombine`, which is milestone 2: FT and RT
@@ -33,9 +40,13 @@ contract MetaVifi is IUnlockCallback {
     /// @notice One currency's full registry entry (DESIGN-createCurrency.md D14).
     /// @dev provision/premium/buffer are registration parameters (Delta^gen_U, I_R, zeta),
     /// not ledger state — W_F is derived from them when needed, never stored (D13).
-    /// @dev `ssammPoolId` is a v4 `PoolId`, not a pool ADDRESS: the ssAMM is a Uniswap v4
+    /// @dev `ssammKey` is a v4 `PoolKey`, not a pool ADDRESS: the ssAMM is a Uniswap v4
     /// pool priced by the ssAMM hook (D19), which has no per-pool contract and no LP token.
     /// The G-book claim that used to be an LP balance is the hook's `shares` row (D22).
+    /// @dev The whole key rather than its `PoolId`, mirroring `vpammKey`. A `PoolId` is a
+    /// hash, so an entry holding only the id can neither be checked at registration nor be
+    /// used to call the hook, which takes the key — and the hook's ledger is where `S_G`
+    /// lives. The id is derived where it is wanted.
     /// @dev Named `Currency` per the plan's interface, which collides with v4-core's own
     /// `Currency` (a wrapped-address type this file already used for pool leg addresses) —
     /// that import is aliased to `V4Currency` throughout so this struct keeps its required
@@ -46,7 +57,7 @@ contract MetaVifi is IUnlockCallback {
         IRateSource rateSource;
         PoolKey vpammKey;
         bool ftIsCurrency0;
-        PoolId ssammPoolId;
+        PoolKey ssammKey;
         address rwaFiat;
         address issuer;
         uint256 provision;
@@ -326,17 +337,32 @@ contract MetaVifi is IUnlockCallback {
         // of the wrong size against a correctly-named pool, silently. `onlyFactory` makes
         // both a factory bug rather than an attacker's move — but the core is the side
         // holding the money.
-        //
-        // `ssammPoolId` gets no such treatment, and cannot: it is a hash of a key built
-        // from the ssAMM hook and two constants this contract does not hold, so there is
-        // nothing here to recompute it against. It is recorded, not verified. Nothing in
-        // the core moves money against it yet; whatever first does (the G-book's NAV) is
-        // what has to close that gap.
         (address lo, address hi) =
             address(c.ft) < address(c.rt) ? (address(c.ft), address(c.rt)) : (address(c.rt), address(c.ft));
         if (
             V4Currency.unwrap(c.vpammKey.currency0) != lo || V4Currency.unwrap(c.vpammKey.currency1) != hi
                 || c.ftIsCurrency0 != (lo == address(c.ft))
+        ) revert KeyMismatch(id);
+        // The ssAMM key gets the same treatment, which the entry storing a bare `PoolId`
+        // made impossible: a hash cannot be recomputed from the parts this contract holds,
+        // so the id arrived trusted and unverified — the very gap the vpAMM key's check
+        // closes, reappearing on the other book. With the whole key here it closes on both.
+        // A key naming some other pair puts `S_G` and the G-book's reserves on a pool that
+        // is not this currency's; a key that lost its hook names a REAL v4 pool rather than
+        // an error, since `address(0)` in a `PoolKey` is a valid hookless vanilla one — and
+        // that pool has no curve to price it and no `shares` row behind it.
+        //
+        // The hook is read off the bound factory, the only reference the core has: it is
+        // the address the deployer chose when they constructed the factory, and the factory
+        // is itself once-only and deployer-bound. Reading it back is what makes this a check
+        // on the KEY rather than a restatement of it. The two inert key fields (`fee`,
+        // `tickSpacing`) are the factory's constants and are deliberately NOT checked here:
+        // the core does not hold them, and inventing a second copy to compare against would
+        // assert agreement with itself.
+        (lo, hi) = address(c.ft) < c.rwaFiat ? (address(c.ft), c.rwaFiat) : (c.rwaFiat, address(c.ft));
+        if (
+            V4Currency.unwrap(c.ssammKey.currency0) != lo || V4Currency.unwrap(c.ssammKey.currency1) != hi
+                || address(c.ssammKey.hooks) != ISsammHookSource(factory).ssammHook()
         ) revert KeyMismatch(id);
         // X_R is WAD; the float is USDC 6 dp. The floor can leave under one 6-dp unit of
         // X_R undrawn — both sides of that residue are core-held (the float keeps it, the

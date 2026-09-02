@@ -173,6 +173,12 @@ contract FactoryTest is ForkFixture {
         return PoolIdLibrary.toId(meta.currency(id).vpammKey);
     }
 
+    /// @dev The registry stores the ssAMM as a full `PoolKey`, mirroring `vpammKey`, so the
+    /// `PoolId` the hook's ledger is keyed by is derived here rather than stored.
+    function _ssammId(MetaVifi.Currency memory c) internal pure returns (PoolId) {
+        return PoolIdLibrary.toId(c.ssammKey);
+    }
+
     /// @dev A currency that differs from `_createNgn`'s only in its symbol and its A^ss.
     /// The registry id is `keccak256(symbol)`, so a second currency needs its own; the
     /// provision is the small one because these tests are about the parameter, not the
@@ -363,31 +369,31 @@ contract FactoryTest is ForkFixture {
     function test_createCurrency_opensTheSsammAsAV4Pool() public {
         bytes32 id = _createNgn();
         MetaVifi.Currency memory c = meta.currency(id);
-        (uint256 r0, uint256 r1) = hook.reserves(c.ssammPoolId);
+        (uint256 r0, uint256 r1) = hook.reserves(_ssammId(c));
         assertEq(r0 + r1, 0, "opened empty -- seedCurrency funds it");
-        assertEq(hook.amplification(c.ssammPoolId), SSAMM_A, "A^ss recorded per pool");
-        assertEq(hook.totalShares(c.ssammPoolId), 0, "and with no G-book claim outstanding");
+        assertEq(hook.amplification(_ssammId(c)), SSAMM_A, "A^ss recorded per pool");
+        assertEq(hook.totalShares(_ssammId(c)), 0, "and with no G-book claim outstanding");
     }
 
-    /// @dev The ssAMM leg Task 5's `seedCurrency` deposits into. The registry now stores a
-    /// `PoolId`, which is a HASH, so what it names can only be asserted by rebuilding the
-    /// key and comparing — which is stronger than the `coins(0)`/`coins(1)` read-back it
-    /// replaces, because the one equality pins the coin order, the hook and both key
-    /// constants at once. Transposed, the Issuer's seed would send FT into the rwaFiat slot
-    /// and every downstream balance check would measure the wrong pair.
+    /// @dev The ssAMM leg `seedCurrency` deposits into. The registry stores the whole key,
+    /// so this compares `PoolId`s — the hash of every field at once, which is stronger than
+    /// the `coins(0)`/`coins(1)` read-back it replaces, because the one equality pins the
+    /// coin order, the hook and both key constants together. Transposed, the Issuer's seed
+    /// would send FT into the rwaFiat slot and every downstream balance check would measure
+    /// the wrong pair.
     function test_createCurrency_opensTheSsammPoolOnTheRegisteredCoins() public {
         bytes32 id = _createNgn();
         MetaVifi.Currency memory c = meta.currency(id);
 
         PoolKey memory expected = _expectedSsammKey(address(c.ft));
         assertEq(
-            PoolId.unwrap(c.ssammPoolId),
+            PoolId.unwrap(_ssammId(c)),
             PoolId.unwrap(PoolIdLibrary.toId(expected)),
-            "the registered id is the FT/rwaFiat key carried by this hook"
+            "the registered key is the FT/rwaFiat key carried by this hook"
         );
         // Named on the rented PoolManager, not merely hashed: a nonzero slot0 price is the
         // PoolManager's own answer that this id is an initialised pool.
-        (uint160 sqrtPriceX96,,,) = StateLibrary.getSlot0(IPoolManager(Addresses.POOL_MANAGER), c.ssammPoolId);
+        (uint160 sqrtPriceX96,,,) = StateLibrary.getSlot0(IPoolManager(Addresses.POOL_MANAGER), _ssammId(c));
         assertGt(sqrtPriceX96, 0, "the pool is live on the rented PoolManager");
 
         assertEq(c.rwaFiat, Addresses.CNGN, "the registry records the counter leg");
@@ -408,8 +414,7 @@ contract FactoryTest is ForkFixture {
         MetaVifi.Currency memory c = meta.currency(id);
         bool ftFirst = address(c.ft) < Addresses.CNGN;
 
-        (uint160 sqrtPriceX96, int24 tick,,) =
-            StateLibrary.getSlot0(IPoolManager(Addresses.POOL_MANAGER), c.ssammPoolId);
+        (uint160 sqrtPriceX96, int24 tick,,) = StateLibrary.getSlot0(IPoolManager(Addresses.POOL_MANAGER), _ssammId(c));
         assertEq(
             sqrtPriceX96,
             ftFirst ? SSAMM_PARITY_FT_FIRST : SSAMM_PARITY_FIAT_FIRST,
@@ -438,7 +443,7 @@ contract FactoryTest is ForkFixture {
             if (ftFirst == fixtureFtFirst) continue;
 
             (uint160 sqrtPriceX96, int24 tick,,) =
-                StateLibrary.getSlot0(IPoolManager(Addresses.POOL_MANAGER), c.ssammPoolId);
+                StateLibrary.getSlot0(IPoolManager(Addresses.POOL_MANAGER), _ssammId(c));
             assertEq(
                 sqrtPriceX96,
                 ftFirst ? SSAMM_PARITY_FT_FIRST : SSAMM_PARITY_FIAT_FIRST,
@@ -464,8 +469,7 @@ contract FactoryTest is ForkFixture {
         address fiat18 = address(new Fiat18());
         MetaVifi.Currency memory c = meta.currency(_createWithFiat("vF18", fiat18));
 
-        (uint160 sqrtPriceX96, int24 tick,,) =
-            StateLibrary.getSlot0(IPoolManager(Addresses.POOL_MANAGER), c.ssammPoolId);
+        (uint160 sqrtPriceX96, int24 tick,,) = StateLibrary.getSlot0(IPoolManager(Addresses.POOL_MANAGER), _ssammId(c));
         assertEq(sqrtPriceX96, SQRT_PRICE_1_TO_1, "no decimal gap: value parity is unit parity");
         assertEq(tick, 0, "and so the pool opens at tick zero, either way up");
     }
@@ -492,8 +496,8 @@ contract FactoryTest is ForkFixture {
     function test_createCurrency_acceptsBothEdgesOfTheAmplificationRange() public {
         bytes32 low = _createWithA("vLOW", SSAMM_A_MIN);
         bytes32 high = _createWithA("vHIG", SSAMM_A_MAX);
-        assertEq(hook.amplification(meta.currency(low).ssammPoolId), SSAMM_A_MIN, "A = 1 is admitted");
-        assertEq(hook.amplification(meta.currency(high).ssammPoolId), SSAMM_A_MAX, "A = 999_999 is admitted");
+        assertEq(hook.amplification(_ssammId(meta.currency(low))), SSAMM_A_MIN, "A = 1 is admitted");
+        assertEq(hook.amplification(_ssammId(meta.currency(high))), SSAMM_A_MAX, "A = 999_999 is admitted");
     }
 
     /// @dev A = 0 is the sharper of the two refusals: `SsammMath.d` computes `Ann - 1` with
@@ -672,6 +676,53 @@ contract FactoryTest is ForkFixture {
         meta.registerCurrency(other, c, g);
     }
 
+    /// @dev The ssAMM key's turn, and the defect that storing a bare `PoolId` created: a
+    /// hash cannot be recomputed from the parts the core holds, so the id the factory handed
+    /// over was recorded and never checked — the same trusted-but-unverified value the
+    /// vpAMM's `KeyMismatch` already closes, on the other book. The whole key can be
+    /// checked, and must be: `S_G` and the G-book's reserves are keyed on this pool, so a
+    /// key naming another pair books the Issuer's genesis claim on a different market.
+    /// @dev The decoy names cNGN/USDC — properly sorted, and a pair the core really holds a
+    /// balance of — and it is deliberately NOT initialised on the PoolManager, because
+    /// `registerCurrency` never touches the ssAMM pool: nothing downstream of this check
+    /// would have refused it.
+    function test_registerCurrency_refusesAnSsammKeyThatNamesOtherTokens() public {
+        bytes32 id = _createNgn();
+        MetaVifi.Currency memory c = meta.currency(id);
+        GenesisMath.Genesis memory g = GenesisMath.construct(PROVISION_WAD, meta.oR(id), PREMIUM, BUFFER);
+
+        c.ssammKey = PoolKey({
+            currency0: V4Currency.wrap(Addresses.CNGN),
+            currency1: V4Currency.wrap(Addresses.USDC),
+            fee: SSAMM_POOL_FEE,
+            tickSpacing: SSAMM_TICK_SPACING,
+            hooks: IHooks(address(hook))
+        });
+
+        bytes32 other = keccak256("vGHS");
+        vm.prank(address(factory));
+        vm.expectRevert(abi.encodeWithSelector(MetaVifi.KeyMismatch.selector, other));
+        meta.registerCurrency(other, c, g);
+    }
+
+    /// @dev The hook field on its own, with the pair left correct. `address(0)` in a
+    /// `PoolKey` is not an error to v4 — it is a valid, hookless vanilla pool — so an ssAMM
+    /// key that lost its hook names a REAL pool, one no curve prices and no `shares` row
+    /// tracks. The core has exactly one reference to check it against: the hook the bound
+    /// factory itself carries.
+    function test_registerCurrency_refusesAnSsammKeyWithoutTheHook() public {
+        bytes32 id = _createNgn();
+        MetaVifi.Currency memory c = meta.currency(id);
+        GenesisMath.Genesis memory g = GenesisMath.construct(PROVISION_WAD, meta.oR(id), PREMIUM, BUFFER);
+
+        c.ssammKey.hooks = IHooks(address(0));
+
+        bytes32 other = keccak256("vGHS");
+        vm.prank(address(factory));
+        vm.expectRevert(abi.encodeWithSelector(MetaVifi.KeyMismatch.selector, other));
+        meta.registerCurrency(other, c, g);
+    }
+
     /// @dev `ZeroPremium` refuses `I_R == 0`, but `Y_F = I_R * X_R / 1e18` floors, so a
     /// premium of 1 wei against a dust provision seeds `Y_F = 0` through a different door —
     /// canon's Errata E-10 condition reached without a zero premium. `GenesisMath.ZeroPoolLeg`
@@ -686,20 +737,57 @@ contract FactoryTest is ForkFixture {
         _create(1, 1, BUFFER);
     }
 
-    /// @dev TEMPORARY, and the change that moves the G-book onto the hook replaces it.
-    /// `createCurrency` no longer opens a Curve pool, so the Issuer's genesis deposit has
-    /// no venue until `seedCurrency` is rebuilt on `SSAMMHook.addLiquidity` — and the claim
-    /// it credits is no longer an LP balance but the hook's `shares` row (D22). What this
-    /// pins in the meantime is that the gap is LOUD: the refusal is named and it lands
-    /// after both of the function's own guards, so `S_G > 0 from birth` cannot silently
-    /// read as satisfied while nothing has been deposited.
-    function test_seedCurrency_refusesUntilTheGbookMovesToTheHook() public {
+    /// @dev CM section 5.7: "the Issuer's 10% leg seeds the SSAMM — their genesis W_F paired
+    /// 1:1 with their rwaFiat". `S_G > 0` from birth is what closes the first-depositor
+    /// inflation surface, and it is now the hook's `shares` ROW rather than an LP balance
+    /// (D22): the hook custodies both reserves, so there is no token for the Issuer to hold.
+    /// @dev Approves `address(factory)`, not the hook and not the PoolManager.
+    /// `seedCurrency` pulls the Issuer's two legs into itself first (the same pull idiom
+    /// `MetaVifi.split` uses) and only then calls `addLiquidity`, so the allowance actually
+    /// spent is `factory -> hook`: `CurrencySettler.settle` runs `transferFrom` from inside
+    /// the HOOK's `unlockCallback`, charging `addLiquidity`'s caller, which is the factory
+    /// and never the Issuer's EOA.
+    /// @dev The reserves are read back through the KEY's ordering, not as `(ft, fiat)`. FT
+    /// is CREATEd at a nonce-dependent address, so `amount0` is whichever leg sorts lower,
+    /// and an implementation that passed `(wF, rwaAmount)` positionally would put `W_F` in
+    /// the fiat slot. Measured: at this fixture's ordering the hook refuses that deposit
+    /// first, `DidNotConverge()` out of the D solve, because the transposed pair is skewed
+    /// by the whole 1e12 decimal gap once scaled. The FT-side equality below is the
+    /// statement of intent — it names the leg rather than leaving the curve to notice.
+    function test_seedCurrency_givesTheIssuerGenesisGuarantorShares() public {
         bytes32 id = _createNgn();
-        assertEq(hook.totalShares(meta.currency(id).ssammPoolId), 0, "nothing has seeded the G-book");
+        MetaVifi.Currency memory c = meta.currency(id);
+        uint256 wF = c.ft.balanceOf(issuer);
+        fundCNGN(issuer, wF / 1e12);
 
-        vm.prank(issuer);
-        vm.expectRevert(ViFiFactory.SsammSeedNotMigrated.selector);
+        vm.startPrank(issuer);
+        c.ft.approve(address(factory), wF);
+        IERC20(Addresses.CNGN).approve(address(factory), wF / 1e12);
         factory.seedCurrency(id);
+        vm.stopPrank();
+
+        PoolId ssammId = _ssammId(c);
+        uint256 sG = hook.shares(ssammId, issuer);
+        assertGt(sG, 0, "S_G > 0 from birth");
+        // Sharper than `sG > 0` alone: nothing else has deposited into this pool, so nothing
+        // else can hold any of the genesis claim — an implementation that credited the
+        // factory, or split the claim, fails here. Genesis is the one moment this is
+        // guaranteed rather than merely observed: `addLiquidity` is permissionless, but a
+        // registered currency's FT exists only as the vpAMM position, the Issuer's `W_F` and
+        // the core's `Z_F`, so no third party has a leg to deposit with.
+        assertEq(sG, hook.totalShares(ssammId), "the Issuer is the whole G-book at genesis");
+
+        (uint256 r0, uint256 r1) = hook.reserves(ssammId);
+        (uint256 ftReserve, uint256 fiatReserve) =
+            V4Currency.unwrap(c.ssammKey.currency0) == address(c.ft) ? (r0, r1) : (r1, r0);
+        assertEq(ftReserve, wF, "the whole W_F went into the FT leg, in the key's own order");
+        // Value parity of the reserves the hook custodies; 1e12 is the 18-to-6 decimal gap,
+        // and this is what catches a dropped scaling.
+        assertApproxEqAbs(fiatReserve * 1e12, ftReserve, 1e12, "the book opens at value parity");
+        // Nothing is left behind on the factory, which holds both legs for the length of one
+        // call and has no way to return a token stranded on it.
+        assertEq(c.ft.balanceOf(address(factory)), 0, "the factory keeps no FT");
+        assertEq(IERC20(Addresses.CNGN).balanceOf(address(factory)), 0, "the factory keeps no fiat");
     }
 
     function test_seedCurrency_revertsForAnyoneButTheIssuer() public {
