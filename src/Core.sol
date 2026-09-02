@@ -53,11 +53,13 @@ contract Core is IUnlockCallback {
 
     address public immutable deployer;
 
-    /// @notice aU <= usdc.balanceOf(address(this)) always. The two are EQUAL until the
-    /// first split() — at genesis they are, and putFloat/drawFloat move both together —
-    /// and diverge from it onward, because split() moves USDC into the core without
-    /// touching aU. So the raw balance is not a valid stand-in for the float, and a test
-    /// that observes them equal has not established that it is one either.
+    /// @notice aU <= usdc.balanceOf(address(this)) always. The two are EQUAL only until the
+    /// first seedVpamm() or split(), whichever lands first — at genesis they are, and
+    /// putFloat/drawFloat move both together. Each widens the gap from its own side:
+    /// seedVpamm decrements aU while the USDC stays put (what it deploys into the pool is
+    /// freshly minted FT and RT), and split moves USDC in without touching aU. So the raw
+    /// balance is not a valid stand-in for the float, and a test that observes them equal
+    /// has not established that it is one either.
     uint256 public aU; // the float, USDC 6 dp
 
     /// @notice The Yearn float strategy (Task 9), the only address allowed to call
