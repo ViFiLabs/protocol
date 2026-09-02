@@ -254,7 +254,7 @@ contract SsammHookTest is ForkFixture {
         vm.startPrank(lp);
         IERC20(address(probe)).approve(address(hook), FIAT_LEG);
         (uint256 a0, uint256 a1) = probeIsCurrency0 ? (FIAT_LEG, FT_LEG) : (FT_LEG, FIAT_LEG);
-        uint256 minted = hook.addLiquidity(probeKey, a0, a1);
+        uint256 minted = hook.addLiquidity(probeKey, a0, a1, lp);
         vm.stopPrank();
 
         assertEq(minted, FIRST_DEPOSIT_SHARES, "the probe's 6 decimals were read and applied");
@@ -298,7 +298,7 @@ contract SsammHookTest is ForkFixture {
 
         (uint256 a0, uint256 a1) = _legs(FT_LEG, FIAT_LEG);
         vm.prank(lp);
-        uint256 minted = hook.addLiquidity(key, a0, a1);
+        uint256 minted = hook.addLiquidity(key, a0, a1, lp);
 
         assertEq(minted, FIRST_DEPOSIT_SHARES, "shares == D == the balanced legs in WAD");
         assertEq(hook.totalShares(id), FIRST_DEPOSIT_SHARES, "and the whole supply is that deposit");
@@ -324,13 +324,13 @@ contract SsammHookTest is ForkFixture {
 
         (uint256 a0, uint256 a1) = _legs(FT_LEG, FIAT_LEG);
         vm.prank(issuer);
-        uint256 second = hook.addLiquidity(key, a0, a1);
+        uint256 second = hook.addLiquidity(key, a0, a1, issuer);
         assertEq(second, FIRST_DEPOSIT_SHARES, "an equal deposit doubles the supply");
         assertEq(hook.totalShares(id), 2 * FIRST_DEPOSIT_SHARES, "supply is the sum of the two");
 
         (uint256 h0, uint256 h1) = _legs(FT_LEG / 2, FIAT_LEG / 2);
         vm.prank(issuer);
-        uint256 third = hook.addLiquidity(key, h0, h1);
+        uint256 third = hook.addLiquidity(key, h0, h1, issuer);
         assertEq(third, FIRST_DEPOSIT_SHARES / 2, "half the pool's size mints half the first deposit");
         assertEq(
             hook.shares(id, issuer), FIRST_DEPOSIT_SHARES + FIRST_DEPOSIT_SHARES / 2, "the depositor's running total"
@@ -347,14 +347,14 @@ contract SsammHookTest is ForkFixture {
 
         (uint256 b0, uint256 b1) = _legs(FT_LEG, FIAT_LEG);
         vm.prank(issuer);
-        uint256 balanced = hook.addLiquidity(key, b0, b1);
+        uint256 balanced = hook.addLiquidity(key, b0, b1, issuer);
 
         vm.revertToState(snapshot);
 
         // 1_200 + 800 in WAD, the same 2_000 total the balanced pair carries.
         (uint256 s0, uint256 s1) = _legs(1_200e18, 800e6);
         vm.prank(issuer);
-        uint256 skewed = hook.addLiquidity(key, s0, s1);
+        uint256 skewed = hook.addLiquidity(key, s0, s1, issuer);
 
         assertEq(balanced, FIRST_DEPOSIT_SHARES, "the balanced deposit is the reference");
         assertLt(skewed, balanced, "the same value, unbalanced, is worth strictly fewer shares");
@@ -382,7 +382,7 @@ contract SsammHookTest is ForkFixture {
         vm.startPrank(lp);
         IERC20(address(mirror)).approve(address(hook), FT_LEG);
         (uint256 a0, uint256 a1) = mirrorFtIsCurrency0 ? (FT_LEG, FIAT_LEG) : (FIAT_LEG, FT_LEG);
-        uint256 minted = hook.addLiquidity(mirrorKey, a0, a1);
+        uint256 minted = hook.addLiquidity(mirrorKey, a0, a1, lp);
         vm.stopPrank();
 
         assertEq(minted, FIRST_DEPOSIT_SHARES, "the same balanced pair mints the same D either way up");
@@ -391,16 +391,47 @@ contract SsammHookTest is ForkFixture {
         assertEq(r1, a1, "and reserve1 the one that sorted second");
     }
 
+    /// @dev `S_G` has to be able to reach the Issuer. `seedCurrency` (Task 5) pulls the
+    /// Issuer's `W_F` into the factory and deposits it, so the factory is the payer and the
+    /// Issuer must be the holder -- with no `to` the claim would strand on the factory, and
+    /// the hook has no transfer and no admin move to rescue it with.
+    function test_addLiquidity_creditsTheNamedRecipientNotThePayer() public {
+        uint256 ftBefore = ft.balanceOf(lp);
+        uint256 fiatBefore = IERC20(Addresses.CNGN).balanceOf(lp);
+
+        (uint256 a0, uint256 a1) = _legs(FT_LEG, FIAT_LEG);
+        vm.prank(lp);
+        uint256 minted = hook.addLiquidity(key, a0, a1, issuer);
+
+        assertEq(minted, FIRST_DEPOSIT_SHARES, "the same D is minted");
+        assertEq(hook.shares(id, issuer), FIRST_DEPOSIT_SHARES, "credited to the named recipient");
+        assertEq(hook.shares(id, lp), 0, "and not to the payer");
+        assertEq(hook.totalShares(id), FIRST_DEPOSIT_SHARES, "supply is unaffected by who holds it");
+
+        assertEq(ftBefore - ft.balanceOf(lp), FT_LEG, "the payer still paid the FT leg");
+        assertEq(fiatBefore - IERC20(Addresses.CNGN).balanceOf(lp), FIAT_LEG, "and the fiat leg");
+        assertEq(ft.balanceOf(issuer), 100 * FT_LEG, "the recipient paid nothing");
+    }
+
+    /// @dev Crediting the zero address would burn the claim on a deposit that really landed,
+    /// with no way back -- there is no transfer on this ledger.
+    function test_addLiquidity_revertsOnAZeroRecipient() public {
+        (uint256 a0, uint256 a1) = _legs(FT_LEG, FIAT_LEG);
+        vm.prank(lp);
+        vm.expectRevert(SSAMMHook.ZeroShareRecipient.selector);
+        hook.addLiquidity(key, a0, a1, address(0));
+    }
+
     function test_addLiquidity_revertsOnAZeroLeg() public {
         (uint256 a0, uint256 a1) = _legs(FT_LEG, FIAT_LEG);
 
         vm.prank(lp);
         vm.expectRevert(SSAMMHook.NoLiquidityToAdd.selector);
-        hook.addLiquidity(key, 0, a1);
+        hook.addLiquidity(key, 0, a1, lp);
 
         vm.prank(lp);
         vm.expectRevert(SSAMMHook.NoLiquidityToAdd.selector);
-        hook.addLiquidity(key, a0, 0);
+        hook.addLiquidity(key, a0, 0, lp);
     }
 
     function test_addLiquidity_revertsOnAnUnconfiguredPool() public {
@@ -409,7 +440,7 @@ contract SsammHookTest is ForkFixture {
 
         vm.prank(lp);
         vm.expectRevert(SSAMMHook.PoolNotConfigured.selector);
-        hook.addLiquidity(other, a0, a1);
+        hook.addLiquidity(other, a0, a1, lp);
     }
 
     /*  liquidity out  */
@@ -473,7 +504,7 @@ contract SsammHookTest is ForkFixture {
 
         (uint256 a0, uint256 a1) = _legs(FT_LEG / 4, FIAT_LEG / 4);
         vm.prank(issuer);
-        hook.addLiquidity(second, a0, a1);
+        hook.addLiquidity(second, a0, a1, issuer);
 
         assertEq(hook.shares(id, lp), FIRST_DEPOSIT_SHARES, "pool 1 belongs to lp");
         assertEq(hook.shares(id, issuer), 0, "and not to the second pool's depositor");
@@ -637,7 +668,7 @@ contract SsammHookTest is ForkFixture {
     function _deposit(address who, uint256 ftAmount, uint256 fiatAmount) internal returns (uint256 minted) {
         (uint256 a0, uint256 a1) = _legs(ftAmount, fiatAmount);
         vm.prank(who);
-        minted = hook.addLiquidity(key, a0, a1);
+        minted = hook.addLiquidity(key, a0, a1, who);
     }
 
     /// @dev The hook's ERC-6909 claim balance inside the PoolManager -- where the reserves

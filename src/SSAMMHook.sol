@@ -70,6 +70,7 @@ contract SSAMMHook is IHooks, IUnlockCallback {
     error PoolNotConfigured();
     error PoolAlreadyConfigured();
     error NoLiquidityToAdd();
+    error ZeroShareRecipient();
     error TickLiquidityUnsupported();
     error ZeroAmplification();
     error InsufficientShares();
@@ -157,19 +158,23 @@ contract SSAMMHook is IHooks, IUnlockCallback {
     /// `shares = totalShares * (D_after - D_before) / D_before`. Pro-rata on the SUM of the
     /// legs would be a different rule -- it would pay the same for a skewed deposit as for a
     /// balanced one of equal size, which is value the pool did not receive.
-    /// @dev Shares are credited to `msg.sender`, not to a `to` parameter. The factory's
-    /// `seedCurrency` therefore has to forward them; that is the intended shape, because it
-    /// keeps "who paid" and "who is credited" the same address and leaves the hook with no
-    /// way to mint a claim to a third party.
+    /// @dev The caller always PAYS; `to` decides who is CREDITED. The two come apart in
+    /// `seedCurrency` (Task 5), where the factory holds the Issuer's `W_F` for the length of
+    /// one call and the Issuer must end up holding `S_G` -- and this ledger has no transfer
+    /// and no admin move, so a claim credited to the wrong address is stranded for good.
+    /// Splitting them here rather than adding a transfer keeps the ledger append-only.
+    /// @dev Still permissionless: a later Guarantor adding liquidity is a legitimate path,
+    /// and `to` changes only who is credited for tokens the caller is already paying.
     /// @dev Rounding floors, so the residue stays with the pool rather than with the
     /// depositor.
-    function addLiquidity(PoolKey calldata key, uint256 amount0, uint256 amount1)
+    function addLiquidity(PoolKey calldata key, uint256 amount0, uint256 amount1, address to)
         external
         returns (uint256 sharesMinted)
     {
         PoolId id = key.toId();
         uint256 a = config[id].amplification;
         if (a == 0) revert PoolNotConfigured();
+        if (to == address(0)) revert ZeroShareRecipient();
         if (amount0 == 0 || amount1 == 0) revert NoLiquidityToAdd();
 
         Reserves memory r = balances[id];
@@ -189,7 +194,7 @@ contract SSAMMHook is IHooks, IUnlockCallback {
 
         balances[id] = Reserves({amount0: r.amount0 + amount0, amount1: r.amount1 + amount1});
         totalShares[id] = supply + sharesMinted;
-        shares[id][msg.sender] += sharesMinted;
+        shares[id][to] += sharesMinted;
 
         poolManager.unlock(
             abi.encode(
