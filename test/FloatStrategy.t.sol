@@ -199,4 +199,22 @@ contract FloatStrategyTest is ForkFixture {
         assertEq(strategy.totalAssets(), core.nav(), "the strategy is marked at the core's NAV");
         assertApproxEqAbs(core.nav(), 100_000e6, 1, "and the NAV still holds what was deposited");
     }
+
+    /// @dev The report's second term. Asset sitting loose on the strategy is real and
+    /// outside the core's books, so a report that marked only `nav()` would under-mark the
+    /// strategy by exactly whatever was donated or left undeployed — and the next
+    /// withdrawal would realise it as phantom profit for whoever happened to be present.
+    /// The assertion is on the returned `profit`, which is pre-fee: `performanceFee`
+    /// defaults to 1000 bps, so a post-fee share balance would not pin the number.
+    function test_report_booksLooseAssetOnTopOfTheNav() public {
+        _deposit(100_000e6);
+        _commit(80_000e6);
+        fundUSDC(address(strategy), 5_000e6); // an airdrop, outside the core's books
+
+        (uint256 profit, uint256 loss) = strategy.report();
+
+        assertApproxEqAbs(profit, 5_000e6, 1, "the loose balance is booked, not ignored");
+        assertEq(loss, 0, "and it is not a loss");
+        assertEq(strategy.totalAssets(), core.nav() + 5_000e6, "NAV plus what is idle here");
+    }
 }
