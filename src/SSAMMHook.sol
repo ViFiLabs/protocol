@@ -343,6 +343,14 @@ contract SSAMMHook is IHooks, IUnlockCallback {
     /// @dev `f^ss = 0`, so there is no fee term. `A` is read from THIS pool's row: one hook
     /// serves every currency (D30), so a constant, or another pool's `A`, prices a curve the
     /// reserves are not on.
+    /// @dev `params.sqrtPriceLimitX96` is ACCEPTED AND IGNORED, and cannot be otherwise here.
+    /// The hook zeroes the swap amount, and `Pool.swap` returns on a zero amount BEFORE it
+    /// validates the limit, so the field never reaches the code that would enforce it. A
+    /// caller therefore gets NO slippage protection from it: protection has to come from the
+    /// router's own `amountOutMinimum`, which `V4Router` already carries (D29). Enforcing the
+    /// limit in here would be a second slippage mechanism competing with that one, against a
+    /// price the pool's own slot0 no longer tracks -- the curve is the hook's reserves, and
+    /// nothing moves slot0 when they move.
     /// @dev A trade the curve cannot price reverts from wherever it failed, deliberately.
     /// `SsammMath` names `DidNotConverge` (extreme skew, which Curve's own solver shares) and
     /// `OutOfDomain` (an unrepresentable pair) precisely so a caller can tell an unpriceable
