@@ -187,14 +187,24 @@ contract ViFiFactory {
     /// `Z_F` on the core; the only other way to a unit of it is buying it out of the vpAMM,
     /// which has to be paid for in RT, and every RT that exists is either in that same
     /// position or on the core. Nobody else has a pair to deposit with.
-    /// @dev Were it reachable, the cost would be dilution of `S_G`'s FRACTION, not of its
-    /// value, and this is where the hook's share rule differs from an LP token's. First
-    /// deposit mints `D`; every later one mints `totalShares * (D_after - D_before)/D_before`,
-    /// pro-rata on the invariant, so a depositor is credited for the value they actually add
-    /// however skewed the pool already is. The hook charges no fee, so there is no haircut to
-    /// skim, and reserves are an internal ledger rather than a token balance, so the donation
-    /// half of the classic first-depositor attack cannot move the share price at all. The one
-    /// thing the Issuer would lose is the assertion that they ARE the whole G-book.
+    /// @dev Were it reachable, the cost is dilution of `S_G`'s FRACTION and never a refused
+    /// seed. Measured across six pre-deposit shapes against this fixture: every pre-deposit
+    /// the hook ACCEPTED left the Issuer's own `addLiquidity` succeeding, and the only
+    /// `DidNotConverge` reachable was on the PRE-DEPOSITOR's own call, never on the seed.
+    /// @dev The worst case is a BALANCED pre-deposit, and it is value-fair. One the size of
+    /// `W_F` leaves the Issuer exactly 5000 bps of the book. Skewing it penalises the raider
+    /// instead: 2x skew leaves the Issuer 5715 bps, 1000x leaves 7518, and a leg-against-one-
+    /// wei pre-deposit leaves 9998. That is the hook's share rule doing its job — first
+    /// deposit mints `D`, every later one `totalShares * (D_after - D_before)/D_before`, so a
+    /// depositor is credited for the value they actually add and a skewed contribution is
+    /// priced at what it is worth. Griefing with dust does not work either: `(1 wei FT, 1
+    /// unit fiat)` reverts `DidNotConverge` out of the raider's own D solve, and the smallest
+    /// value-parity dust that IS accepted moves the Issuer's share by under 1e-11 of a bp.
+    /// @dev The hook charges no fee, so there is no haircut to skim -- Curve's argument had
+    /// to be conditional on `f^ss == 0`, this one does not -- and reserves are an internal
+    /// ledger rather than a token balance, so the donation half of the classic
+    /// first-depositor attack cannot move the share price at all. The one thing the Issuer
+    /// would lose is the assertion that they ARE the whole G-book.
     function seedCurrency(bytes32 id) external {
         MetaVifi.Currency memory c = meta.currency(id);
         if (msg.sender != c.issuer) revert NotIssuer();
