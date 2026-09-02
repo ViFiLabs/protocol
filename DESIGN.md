@@ -12,16 +12,24 @@ subtraction is the protocol's irreducible core. This POC measures what survives.
 
 The number to beat is `vifi-v4-hooks`, which implements the same protocol on
 deployed Uniswap v4 in **5,820 LoC** of first-party Solidity. At the end of
-milestone 1 this design's owned surface **measures 618 lines, 346 of them code**
-(see "What we own"). The comparison is only as sound as the counting rule on the
-other side of it, which is not ours; what is not in doubt is the omission the
-comparison flatters, recorded under "Prior art".
+milestone 1 this design's owned surface **measures 638 lines, 348 of them code**
+(see "What we own").
+
+Divide those two and you get 17x, which is not the number. At **comparable
+scope** this design would owe roughly **1,200 lines**: the 348 delivered, plus
+the ~708-line async epoch vault it omits rather than rents, the ~78-line PSM
+adapter and the ~80-line cooldown — all three sized under "Prior art". Against
+5,820 that is still close to a **5x** reduction (5,820/1,200 ≈ 4.8), and unlike
+17x it survives being quoted back at us. The comparison is only as sound as the
+counting rule on the other side of it, which is not ours and which those three
+added figures also come from; what is not in doubt is the omission the raw ratio
+flatters, recorded under "Prior art".
 
 ## Decisions
 
 | # | Decision | Rationale |
 |---|---|---|
-| D1 | Clean room: this branch **deletes** the parent protocol; `src/` holds only POC code | Structural, not enforced. The v1 contracts, tests, scripts, snapshots and broadcast artifacts are removed on `poc/external-infra` and remain on `main`. Nothing can import code that is not in the tree, so no gate is needed — an earlier draft spent three subagent dispatches hardening one before this was seen |
+| D1 | Clean room: this branch **deletes** the parent protocol; `src/` holds only POC code | Structural, not enforced. The v1 contracts, tests, scripts, snapshots and broadcast artifacts are removed on `poc/external-infra` and remain on `main`. Nothing can import code that is not in the tree, so no gate is needed — an earlier draft hardened one before this was seen |
 | D2 | Success bar: deposit → SPLIT → swap both legs → RECOMBINE → vault redeem, with idle USDC earning and marking into NAV | Guarantor lifecycle deferred |
 | D3 | Fork tests only, against Base mainnet | Every counterparty real, fully reproducible, nothing left standing to operate |
 | D4 | vpAMM = vanilla full-range Uniswap v4 pool (RT/FT), no hook | Confirmed by `vifi-v4-hooks`: a vanilla pool suffices for this leg |
@@ -110,18 +118,18 @@ someone else counted.
 | Contract | Purpose | raw / code |
 |---|---|---|
 | `FT.sol`, `RT.sol` | ERC-20s, mint/burn gated to the core | 60 / 38 |
-| `Core.sol` | `split` against `O_R`; holds the float `A_U`; custodies both LP positions; books `NAV_LP`; exposes `nav() = A_U + Σ NAV_LP`, `putFloat`, `drawFloat`, `maxDraw`, the deployer-gated pool openers, and a one-time `setFloatStrategy` binding that gates the float pair. `recombine` is milestone 2 | 349 / 201 |
+| `Core.sol` | `split` against `O_R`; holds the float `A_U`; custodies both LP positions; books `NAV_LP`; exposes `nav() = A_U + Σ NAV_LP`, `putFloat`, `drawFloat`, `maxDraw`, the deployer-gated pool openers, and a one-time `setFloatStrategy` binding that gates the float pair. `recombine` is milestone 2 | 365 / 203 |
 | `CoreFloatStrategy.sol` | Yearn `BaseStrategy`: `_deployFunds` → `putFloat`, `_freeFunds` → `drawFloat`, `_harvestAndReport` → `nav()` plus any idle asset, and `availableWithdrawLimit` → `core.maxDraw()` plus idle. **Not** `maxWithdraw`, which is `external` on the TokenizedStrategy singleton and cannot be overridden | 52 / 22 |
-| `ChainlinkRateSource.sol` | `O_R` behind the one-function `IRateSource`, so the source swaps for `OracleZk` without touching the core | 30 / 19 |
-| `Addresses.sol` | the rented addresses, each with the answer that identified it | 29 / 14 |
+| `ChainlinkRateSource.sol` | `O_R` behind the one-function `IRateSource`, so the source swaps for `OracleZk` without touching the core | 31 / 19 |
+| `Addresses.sol` | the rented addresses, each with the answer that identified it | 32 / 14 |
 | ~~`SUSDSStrategy.sol`~~ | Deferred to milestone 2 — genesis needs no yield leg | — |
 | `interfaces/` | Hand-written for the **Vyper** vendors only — Curve's pool and factory, Yearn's vault and factory. Neither ships a Solidity header to import, and every other vendor surface is submoduled. Each carries only the members a test actually calls, and their signatures are pinned by fork assertions, the same tripwire the addresses get | 98 / 52 |
-| **Total** | | **618 / 346** |
+| **Total** | | **638 / 348** |
 
-The pre-genesis draft estimated ~600 and the measurement came in at 618 raw, so
+The pre-genesis draft estimated ~600 and the measurement came in at 638 raw, so
 the estimate held. It held for a reason worth stating: taking D9 and D11 moved
 float custody, position custody and `nav()` in-house, which is where canon puts
-them, and `Core.sol` is 56% of the owned surface as a result.
+them, and `Core.sol` is 57% of the owned surface as a result.
 
 ## Milestone 1 — genesis (delivered)
 
@@ -153,30 +161,50 @@ correctly by its own rules.
 ### Result
 
 `test_genesis_endToEnd` in `test/Genesis.t.sol` runs all seven steps in one fork test.
-The suite is **55 tests across 8 files**, every one of them a fork test at
-`Addresses.FORK_BLOCK`; `make poc-test` runs it. The four invariants, observed:
+The suite is **55 tests across 8 files**, of which **49 are fork tests** pinned at
+`Addresses.FORK_BLOCK` — every contract that inherits `ForkFixture`, whose `setUp`
+calls `createSelectFork` against the pin. The other six are `test/Tokens.t.sol`, which
+is `contract TokensTest is Test`: plain unit tests over `FT` and `RT` that select no
+fork of their own. `make poc-test` passes `--fork-url $RPC_BASE` to the whole run, so
+those six execute against Base at **head**, unpinned. A green run therefore means the
+fork was real for the 49 that select it, not for all 55. The four invariants, observed:
 
-| | Invariant | Observed at the pinned block |
-|---|---|---|
-| I | `P_R = O_R` | `rho() = 1333013410114905755950` against `oR() = 1333013410114905755951`, both WAD — one wei apart |
-| II | `S_G > 0` from birth | `26660268202298057559510000`, held by the Issuer as an LP balance |
-| III | nav conserved | `nav() = 99999999999` against the `100000000000` that entered the float: `A_U = 50000000000` plus `NAV_LP = 49999999999` |
-| IV | opening ratio, CM §5.8 | FT `13330134101149057559510000` against cNGN·1e12 `13330134101149000000000000` — 5.76e10 apart, inside the 1e12 granularity of cNGN's last digit |
+| | Invariant | Observed at the pinned block | Constrains |
+|---|---|---|---|
+| I | `P_R = O_R` | `rho() = 1333013410114905755950` against `oR() = 1333013410114905755951`, both WAD — one wei apart | the **contract** |
+| II | `S_G > 0` from birth | `26660268202298057559510000`, held by the Issuer as an LP balance | the **harness** |
+| III | nav conserved | `nav() = 99999999999` against the `100000000000` that entered the float: `A_U = 50000000000` plus `NAV_LP = 49999999999` | the **contract** |
+| IV | the Curve pool custodied both legs in full | FT `13330134101149057559510000` against cNGN·1e12 `13330134101149000000000000` — 5.76e10 apart, inside the 1e12 granularity of cNGN's last digit | the **harness** |
+
+**Two of the four constrain the harness, not the contract, and the table used to hide it.**
+I and III are pinned by mutations to `src/`: a wrong price or a wrong mark breaks them. II
+and IV are pinned only by mutations to the test, and IV is the sharper case. `_issuerSeed`
+sizes the cNGN leg as `cngnLeg = ftOut / 1e12` from `split`'s own return value
+(`test/Genesis.t.sol:125`), so `cngnHeldInWad ≈ ftHeld` holds **by construction** and moves
+with `split`'s output even if `split` is wrong. **No first-party formula can break invariant
+IV.** What it does verify is real and worth checking — that Curve took both legs in full and
+custodied them, which a transposed coin order or a fee-taking pool would break — but that is
+a property of the *rented pool*, not the opening ratio of CM §5.8, which is what this row
+used to be labelled. Sizing `cngnLeg` from `usdcIn` and `O_R` directly rather than from
+`split`'s return would turn IV into a real constraint on the contract (the test's own
+comment at `:118` notes the two are numerically equal today, so the swap is free); that is
+not written. `test/Genesis.t.sol:149-152` already makes the same concession for II.
 
 Each was checked by mutation rather than by reasoning, because two of the four
-originally could not fail at all and reasoning is what let them through:
+originally could not fail at all and reasoning is what let them through. The
+mutations are marked **src** or **test** for the reason above:
 
-| Mutation | Fails |
-|---|---|
-| `_sqrtPriceX96FromOr` opens the pool at `2·O_R` | I, `2666026820229811511901 !~= 1333013410114905755951` |
-| `_issuerSeed` seeds a third of the cNGN leg | IV, off by `8.9e24` |
-| the Issuer never calls `add_liquidity` | II, `0 <= 0` |
-| `seedVpamm` stops decrementing `aU` | III, `149999999999` |
-| `navLP()` returns `0` | III, `50000000000` |
-| `navLP()` reverts to the superseded par-sum mark | III, `149999999999` — the 2x this design already rejected once |
-| `putFloat` books `A_U` without pulling the USDC | the custody readback in step 4, `0 != 100000000000` |
-| `setFloatStrategy` is not called | step 4 reverts `NotFloatStrategy`, which is the claim above stated as a test |
-| the pool is opened upside down (**both** the `_sqrtPriceX96FromOr` branch and `rho()`'s) | III, `75000014069` — **not** I, which survives it exactly. An inverted price strands a leg at mint, so conservation catches what the price equality cannot |
+| Mutation | Where | Fails |
+|---|---|---|
+| `_sqrtPriceX96FromOr` opens the pool at `2·O_R` | src | I, `2666026820229811511901 !~= 1333013410114905755951` |
+| `_issuerSeed` seeds a third of the cNGN leg | test | IV, off by `8.9e24` |
+| the Issuer never calls `add_liquidity` | test | II, `0 <= 0` |
+| `seedVpamm` stops decrementing `aU` | src | III, `149999999999` |
+| `navLP()` returns `0` | src | III, `50000000000` |
+| `navLP()` reverts to the superseded par-sum mark | src | III, `149999999999` — the 2x this design already rejected once |
+| `putFloat` books `A_U` without pulling the USDC | src | the custody readback in step 4, `0 != 100000000000` |
+| `setFloatStrategy` is not called | test | step 4 reverts `NotFloatStrategy`, which is the claim above stated as a test |
+| the pool is opened upside down (**both** the `_sqrtPriceX96FromOr` branch and `rho()`'s) | src | III, `75000014069` — **not** I, which survives it exactly. An inverted price strands a leg at mint, so conservation catches what the price equality cannot |
 
 That last row is why invariant I is not the vpAMM's real check. The direct
 rejections of an inverted pool are `test_genesis_vpammOpensAtPrEqualsOr`'s
@@ -195,6 +223,25 @@ position and books `NAV_LP` off the PoolManager's own ledger (D9). The G-book is
 the Curve LP token and cost zero owned lines (D10). And the vault cannot pull float
 the core has committed — `availableWithdrawLimit` refuses it before `_freeFunds`
 is reached (`test_allocatorCannotDrawCommittedFloat`).
+
+**What renting the price costs: reported NAV is third-party manipulable.**
+`CoreFloatStrategy._harvestAndReport` returns `core.nav()`, which carries `navLP()`, which
+is marked off `rho()` — the live `slot0` of a **public, hookless, `fee = 0`** v4 pool. Any
+address may swap RT/FT and move that mark, and at `fee = 0` a round trip costs only price
+impact. `report()` is where a moved mark would latch into the vault's price per share. This
+is the direct cost of renting a public AMM for the price rather than writing a hook that
+could restrict who trades against it, and it is the bill for D4.
+
+**Solvency survives it**, and the reason is worth stating precisely.
+`availableWithdrawLimit` is bounded by `maxDraw() = aU`, and no swap moves `aU`: a
+manipulated mark cannot make the core release one dollar more USDC than the float actually
+holds — that is the ceiling `test_allocatorCannotDrawCommittedFloat` pins. What a moved mark
+does reach is the *share price*, which is a value-transfer surface between LPs rather than a
+drain. Neither is exercised at milestone 1: no test swaps against the vpAMM, so `rho` never
+leaves the price `openVpammPool` opened it at, and the two `report()` tests mark against an
+unmoved pool. Milestone 2 step 3 is the first swap against that pool and so the first time
+the mark can move, which is when the mark's source — spot, a TWAP, or the
+`min(recorded, TWAP)` the exit floor already contemplates — has to be settled.
 
 **What genesis did not establish.** Nothing round-trips: no swap on either leg, no
 `recombine`, no redeem, no yield — that is D2's success bar and it is milestone 2
@@ -329,13 +376,29 @@ under EIP-170 pressure. None of that applies to a few hundred lines of fork-test
 the ceremony is part of what this POC is measuring the absence of. Errors are declared on the
 contract that reverts with them.
 
-**Core state-setting convention.** Every entry point that sets core state is gated on the
-immutable `deployer` recorded at construction, and every *pointer* — the float strategy, each
-pool — is once-only. This is not belt-and-braces: three separate reviews found the same
-unguarded-setter gap independently, on `putFloat`/`drawFloat`, on `openSsammPool`, and on the
-vpAMM pair. An unguarded setter is not a POC-scope shortcut, because the POC's central claim
-is that the **core** custodies the positions, and a core whose pointers any address can set
-custodies nothing.
+**Core state-setting convention.** Three tiers, and which one an entry point takes is a
+decision rather than a default:
+
+1. **Configuration pointers: deployer-gated and once-only.** `setFloatStrategy`,
+   `openSsammPool` and `openVpammPool` are callable only by the immutable `deployer`
+   recorded at construction, and each may run exactly once. `seedVpamm` takes the deployer
+   gate but is deliberately **not** once-only — it is an operation, not a pointer, and every
+   call is bounded by `maxDraw()`.
+2. **The float pair: gated on the bound strategy, not the deployer.** `putFloat` and
+   `drawFloat` carry `onlyFloatStrategy`, which is what makes the Yearn allocator — and not
+   an operator — the only thing that can move float in or out.
+3. **`split` and `unlockCallback`: open to their respective callers by design.** `split` is
+   **permissionless**, because minting the two legs against `O_R` is the protocol's public
+   entry point; gating it would break the protocol, not harden it. `unlockCallback` is gated
+   on the PoolManager, the only address that may call it and only ever inside a lock v4 has
+   already established.
+
+Read that as a whitelist rather than as a rule with exceptions. The gap the reviews found
+was an unguarded **pointer**, not an unguarded entry point in general: three separate
+reviews independently flagged the same thing, on `putFloat`/`drawFloat`, on `openSsammPool`,
+and on the vpAMM pair. An unguarded pointer is not a POC-scope shortcut, because the POC's
+central claim is that the **core** custodies the positions, and a core whose pointers any
+address can set custodies nothing.
 
 ## Layout
 
@@ -368,5 +431,17 @@ submodule's own pinned v4.9.5. A context remapping is what keeps the two version
 being a choice: Yearn's sources see theirs, ours see ours, and neither is patched.
 
 `make poc-test` runs the suite against `--fork-url $RPC_BASE`, refusing to start if that
-variable is unset: every test forks, so a run without it would be a green report on
-nothing.
+variable is unset: the 49 tests that inherit `ForkFixture` select the pinned fork
+themselves and would fail loudly without it, so a run without the guard would be a green
+report on nothing.
+
+**The suite needs an archive-capable RPC, and it is not CI-wired.** `RPC_BASE` must be an
+**archive** endpoint: `FORK_BLOCK` is 50753601, and a public node will not serve state that
+far back. The repo's committed gates cannot run this branch as they stand — `buildspecs/pr.yml`
+and `buildspecs/coverage.yml` both hardcode `RPC_BASE: https://mainnet.base.org` under a
+comment reading "nothing forks in tests today", which was true when it was written and is
+false now that 49 of the 55 tests fork; and `pr.yml` additionally sets
+`FORGE_SNAPSHOT_CHECK: "true"` against a `snapshots/` directory this branch deleted along
+with the rest of the parent protocol (D1). None of that is fixed here. Running the POC suite
+is a local operation with an archive `RPC_BASE` set, and wiring it to a gate — a keyed RPC
+secret, and a decision about the snapshot check — is work this milestone did not do.
