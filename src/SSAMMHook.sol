@@ -67,6 +67,11 @@ contract SSAMMHook is IHooks, IUnlockCallback {
     }
 
     error NotPoolManager();
+    error NotDeployer();
+    error NotFactory();
+    error FactoryAlreadySet();
+    error ZeroFactory();
+    error NotThisHook();
     error PoolNotConfigured();
     error PoolAlreadyConfigured();
     error NoLiquidityToAdd();
@@ -78,6 +83,20 @@ contract SSAMMHook is IHooks, IUnlockCallback {
     error HookNotImplemented();
 
     IPoolManager public immutable poolManager;
+
+    /// @notice The address that deployed this hook, and the only one that may bind the
+    /// factory.
+    /// @dev Recorded from `msg.sender`, as `MetaVifi` does. One caveat this contract carries
+    /// that `MetaVifi` does not: the hook MUST be CREATE2-deployed at a mined salt (D28), so
+    /// if it is ever deployed through a CREATE2 proxy rather than directly by an owned
+    /// contract, `deployer` is that proxy and `setFactory` becomes uncallable. The POC's fork
+    /// tests deploy it directly, which is why this stays `msg.sender` and matches the house
+    /// pattern; a script-based deployment would have to pass the deployer in instead.
+    address public immutable deployer;
+
+    /// @notice ViFiFactory, the only address allowed to call `initializePool`. Zero until
+    /// `setFactory` binds it.
+    address public factory;
 
     mapping(PoolId => PoolConfig) internal config;
     mapping(PoolId => Reserves) internal balances;
@@ -93,12 +112,29 @@ contract SSAMMHook is IHooks, IUnlockCallback {
     /// rather than by never being called.
     constructor(IPoolManager pm) {
         poolManager = pm;
+        deployer = msg.sender;
         Hooks.validateHookPermissions(IHooks(address(this)), getHookPermissions());
     }
 
     modifier onlyPoolManager() {
         if (msg.sender != address(poolManager)) revert NotPoolManager();
         _;
+    }
+
+    modifier onlyFactory() {
+        if (msg.sender != factory) revert NotFactory();
+        _;
+    }
+
+    /// @notice One-time binding of the currency factory. Mirrors `MetaVifi.setFactory`:
+    /// callable only by the deploying address, and only once.
+    /// @dev It cannot be a constructor argument for the same reason `MetaVifi`'s cannot --
+    /// `ViFiFactory` takes this hook as an immutable, so the hook exists first.
+    function setFactory(address factory_) external {
+        if (msg.sender != deployer) revert NotDeployer();
+        if (factory != address(0)) revert FactoryAlreadySet();
+        if (factory_ == address(0)) revert ZeroFactory();
+        factory = factory_;
     }
 
     /// @notice The permission set, which must equal the bottom 14 bits of this contract's
@@ -125,15 +161,17 @@ contract SSAMMHook is IHooks, IUnlockCallback {
 
     /// @notice Records `A^ss` for a pool and freezes the decimal scale of both its legs.
     /// Callable once per `PoolId`.
-    /// @dev Deliberately ungated, which mirrors `PoolManager.initialize` itself: the pool
-    /// this configures is public and anyone can open it. The window that leaves is that a
-    /// third party could register a DIFFERENT `A` for a key before the factory's own call
-    /// lands. It costs the factory a reverted `createCurrency`, not a mispriced pool -- the
-    /// key is refused, never silently re-parameterised -- so the mitigation is to notice the
-    /// revert, not to hold a lock nothing else in this POC holds.
-    /// @dev The key's `hooks` field is NOT checked against this contract. A key naming a
-    /// different hook has a different `PoolId`, so it can only ever produce a reserve bucket
-    /// no swap reaches, and its depositor can still withdraw the pair in full.
+    /// @dev Gated on the bound factory, and the gate is not about `A`. The two leg addresses
+    /// in a `PoolKey` are free input: ungated, anyone could make an attacker-written ERC-20 a
+    /// leg of a pool this hook custodies, which puts a hostile `transferFrom` inside this
+    /// contract's own `unlock` and inside v4's `sync -> settle` window. No drain was found
+    /// through it -- claims are per currency, `burn` authorises on `msg.sender == from`, and
+    /// deltas must net to zero -- but "no drain found" is not a security boundary, and
+    /// deciding which tokens this hook ever touches is the factory's job. It also makes the
+    /// grief recoverable: a currency whose key was squatted can be reissued by the factory
+    /// rather than needing a fresh FT.
+    /// @dev The key must name THIS hook. A key naming another has a different `PoolId`, so
+    /// configuring it could only ever produce a reserve bucket no swap of ours reaches.
     /// @dev Both scales are read into locals FIRST, and only then is anything written. Each
     /// `_wadScale` calls out to a token this contract has never seen, so no storage may be
     /// live while one is outstanding -- a half-written config publishes a pool whose second
@@ -141,8 +179,9 @@ contract SSAMMHook is IHooks, IUnlockCallback {
     /// version of this that looks fixed and is not: the once-only check passes, and the
     /// window merely moves. The once-only check sits after both reads for the same reason,
     /// so a re-entrant registration of the same id is caught rather than overwritten.
-    function initializePool(PoolKey calldata key, uint256 a) external {
+    function initializePool(PoolKey calldata key, uint256 a) external onlyFactory {
         if (a == 0) revert ZeroAmplification();
+        if (address(key.hooks) != address(this)) revert NotThisHook();
 
         uint256 scale0 = _wadScale(key.currency0);
         uint256 scale1 = _wadScale(key.currency1);

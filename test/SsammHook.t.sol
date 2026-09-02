@@ -174,12 +174,10 @@ contract SsammHookTest is ForkFixture {
     function setUp() public override {
         super.setUp();
 
-        uint160 flags =
-            uint160(Hooks.BEFORE_ADD_LIQUIDITY_FLAG | Hooks.BEFORE_SWAP_FLAG | Hooks.BEFORE_SWAP_RETURNS_DELTA_FLAG);
-        (address mined, bytes32 salt) =
-            HookMiner.find(address(this), flags, type(SSAMMHook).creationCode, abi.encode(Addresses.POOL_MANAGER));
-        hook = new SSAMMHook{salt: salt}(IPoolManager(Addresses.POOL_MANAGER));
-        assertEq(address(hook), mined, "the hook deployed at the mined salt");
+        hook = _deployHook();
+        // This test contract stands in for ViFiFactory, exactly as `Factory.t.sol` lets `lp`
+        // stand in for the float strategy: `initializePool` is the factory's call to make.
+        hook.setFactory(address(this));
 
         // The real FT, not a mock: its 18 decimals are the left half of the decimal gap the
         // hook has to cross, and `core` is this test so the legs can be minted.
@@ -220,7 +218,53 @@ contract SsammHookTest is ForkFixture {
         assertTrue(p.beforeSwapReturnDelta, "beforeSwapReturnDelta on -- the custom curve");
     }
 
+    /*  the factory binding  */
+
+    /// @dev setUp bound the factory once; a second bind, even from the deployer, is refused.
+    function test_setFactory_revertsIfAlreadyBound() public {
+        vm.expectRevert(SSAMMHook.FactoryAlreadySet.selector);
+        hook.setFactory(makeAddr("otherFactory"));
+    }
+
+    /// @dev Only the address that deployed the hook may bind the factory.
+    function test_setFactory_revertsIfNotDeployer() public {
+        SSAMMHook unbound = _deployHook();
+        vm.prank(lp);
+        vm.expectRevert(SSAMMHook.NotDeployer.selector);
+        unbound.setFactory(address(this));
+    }
+
+    /// @dev Binding zero would leave `factory` indistinguishable from "never bound", which
+    /// permanently disables `initializePool` -- and unlike a default, this address is
+    /// operator-supplied.
+    function test_setFactory_revertsOnZeroAddress() public {
+        SSAMMHook unbound = _deployHook();
+        vm.expectRevert(SSAMMHook.ZeroFactory.selector);
+        unbound.setFactory(address(0));
+    }
+
     /*  configuration  */
+
+    /// @dev The leg addresses in a `PoolKey` are attacker-chosen if anyone may register one.
+    /// A hostile leg puts a `transferFrom` this contract calls inside its own `unlock`, in
+    /// v4's `sync -> settle` window -- so the gate is not about griefing the factory out of
+    /// an `A` value, it is about who decides what this hook ever touches.
+    function test_initializePool_revertsForAnyoneButTheFactory() public {
+        (PoolKey memory other,) = _poolKey(1);
+        vm.prank(lp);
+        vm.expectRevert(SSAMMHook.NotFactory.selector);
+        hook.initializePool(other, SSAMM_A);
+    }
+
+    /// @dev A key naming a different hook has a different `PoolId`, so configuring one would
+    /// create a reserve bucket no swap of this hook's can ever reach. Refused rather than
+    /// left to produce an orphan.
+    function test_initializePool_revertsOnAKeyNamingAnotherHook() public {
+        (PoolKey memory other,) = _poolKey(1);
+        other.hooks = IHooks(address(0));
+        vm.expectRevert(SSAMMHook.NotThisHook.selector);
+        hook.initializePool(other, SSAMM_A);
+    }
 
     function test_initializePool_recordsAmplificationPerPool() public view {
         assertEq(hook.amplification(id), SSAMM_A, "A^ss recorded against this PoolId");
@@ -620,6 +664,18 @@ contract SsammHookTest is ForkFixture {
     }
 
     /*  helpers  */
+
+    /// @dev A freshly mined and deployed hook, with no factory bound. `HookMiner.find` skips
+    /// addresses that already carry code, so a second call returns a different salt rather
+    /// than colliding with the fixture's hook.
+    function _deployHook() internal returns (SSAMMHook fresh) {
+        uint160 flags =
+            uint160(Hooks.BEFORE_ADD_LIQUIDITY_FLAG | Hooks.BEFORE_SWAP_FLAG | Hooks.BEFORE_SWAP_RETURNS_DELTA_FLAG);
+        (address mined, bytes32 salt) =
+            HookMiner.find(address(this), flags, type(SSAMMHook).creationCode, abi.encode(Addresses.POOL_MANAGER));
+        fresh = new SSAMMHook{salt: salt}(IPoolManager(Addresses.POOL_MANAGER));
+        assertEq(address(fresh), mined, "the hook deployed at the mined salt");
+    }
 
     /// @dev v4 requires currency0 < currency1 by address, and FT is CREATEd at a
     /// nonce-dependent address, so which leg sorts first is discovered, never assumed --
