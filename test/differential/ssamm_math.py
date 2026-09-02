@@ -1,11 +1,19 @@
 #!/usr/bin/env python3
 """Differential reference for src/SsammMath.sol.
 
-Solves the same two-coin stableswap invariant Newton's method solves on-chain, but at
-50-digit precision with mpmath instead of WAD fixed-point integers. This is deliberately
-the same recurrence, not a different formula -- the point is to catch fixed-point /
-rounding drift between the WAD solver and the maths it approximates, not to re-derive the
-invariant a second way.
+Solves the two-coin stableswap invariant directly with a general-purpose root finder
+(mpmath.findroot) at 50-digit precision, rather than replaying the on-chain Newton
+recurrence. This is deliberate: replaying the same recurrence at higher precision only
+catches fixed-point / rounding drift, and agrees with a mis-derived recurrence just as
+readily as with a correct one, since both sides would be wrong together. Solving the
+invariant equation itself -- the one thing both sides claim to satisfy, by a different
+numerical method -- means a wrong derivation shows up as disagreement.
+
+The invariant, n = 2, Ann = 4A, S = x + y, P = x*y (DESIGN.md / task brief):
+    Ann*S + D = Ann*D + D^3 / (4*P)
+restated as a residual to root-find, holding whichever of D or the missing reserve is
+unknown:
+    f(D) = Ann*S + D - Ann*D - D^3/(4*x*y) = 0
 
 Usage:
     ssamm_math.py d <x_wad> <y_wad> <a>   solves D
@@ -20,36 +28,23 @@ import mpmath
 
 mpmath.mp.dps = 50
 WAD = mpmath.mpf(10) ** 18
-EPSILON = mpmath.mpf(10) ** -30
-MAX_ITERATIONS = 1000
+
+
+def _residual(dd: mpmath.mpf, x: mpmath.mpf, y: mpmath.mpf, ann: mpmath.mpf) -> mpmath.mpf:
+    return ann * (x + y) + dd - ann * dd - dd**3 / (4 * x * y)
 
 
 def solve_d(x: mpmath.mpf, y: mpmath.mpf, a: mpmath.mpf) -> mpmath.mpf:
-    s = x + y
-    if s == 0:
+    if x + y == 0:
         return mpmath.mpf(0)
     ann = a * 4
-    dd = s
-    for _ in range(MAX_ITERATIONS):
-        d_p = dd**3 / (4 * x * y)
-        d_prev = dd
-        dd = (ann * s + 2 * d_p) * dd / ((ann - 1) * dd + 3 * d_p)
-        if abs(dd - d_prev) < EPSILON:
-            break
-    return dd
+    guess = x + y  # exact at balance; a fine starting point off it too
+    return mpmath.findroot(lambda dd: _residual(dd, x, y, ann), guess)
 
 
 def solve_y(x: mpmath.mpf, dd: mpmath.mpf, a: mpmath.mpf) -> mpmath.mpf:
     ann = a * 4
-    c = dd**3 / (4 * x * ann)
-    b = x + dd / ann
-    yy = dd
-    for _ in range(MAX_ITERATIONS):
-        y_prev = yy
-        yy = (yy**2 + c) / (2 * yy + b - dd)
-        if abs(yy - y_prev) < EPSILON:
-            break
-    return yy
+    return mpmath.findroot(lambda yy: _residual(dd, x, yy, ann), dd)
 
 
 def main() -> None:
