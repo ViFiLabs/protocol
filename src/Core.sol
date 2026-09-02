@@ -185,10 +185,10 @@ contract Core is IUnlockCallback {
     /// @dev Deployer-gated but deliberately NOT once-only: adding liquidity later is a
     /// legitimate operation in a way that re-pointing a pool is not, and every call is
     /// still bounded by maxDraw(), so it cannot deploy value the float does not hold.
-    /// @dev aU falls by exactly what left the float. The intent is that the same value
-    /// reappears in navLP(), keeping nav() = A_U + Sum NAV_LP conserved across a
-    /// deployment; it currently does not — see navLP()'s note and the finding recorded in
-    /// test_genesis_navLP_doubleCountsTheDeployedFloat.
+    /// @dev aU falls by exactly what left the float and the same value reappears in
+    /// navLP(), which is what keeps nav() = A_U + Sum NAV_LP conserved across a deployment.
+    /// The two legs are one split unit per dollar, so the pair is marked at what it cost,
+    /// not at twice it — see navLP().
     function seedVpamm(uint256 usdcFromFloat) external returns (uint128 liquidity) {
         if (msg.sender != deployer) revert NotDeployer();
         uint256 max = maxDraw();
@@ -272,6 +272,10 @@ contract Core is IUnlockCallback {
     /// @dev The pool's own price, not the oracle's: at genesis the two agree because
     /// openVpammPool initialised at O_R, and afterwards they are free to diverge — that
     /// divergence is what milestone 2's funding rule prices.
+    /// @dev NAMING: this is canon's rho, the pool ratio Y_F/X_R — NOT canon's P_R, which
+    /// is the supply ratio S_F/S_R. The two coincide only while every token minted sits in
+    /// the pool, which is true at genesis and is why the headline invariant reads P_R =
+    /// O_R either way. dMark() needs both and computes them separately.
     /// @dev sqrtPriceX96^2 is up to 2^320, so the squaring goes through mulDiv rather than
     /// a plain multiply; the two Q96 divisions leave price * 1e18.
     function pR() public view returns (uint256) {
@@ -287,14 +291,12 @@ contract Core is IUnlockCallback {
     /// balance, so a stray transfer into this contract cannot inflate it — and it is not
     /// booked at cost, so nav() = A_U + NAV_LP is a real reconciliation rather than a
     /// restatement of what seedVpamm subtracted.
-    /// @dev UNRESOLVED, and the reason nav() does not currently conserve. This prices RT
-    /// at par (1 RT = 1 USD in WAD) and FT at pR() and adds them, but seedVpamm mints the
-    /// two legs as one split unit per dollar — `O_R` FT plus 1 RT recombines to $1 — so
-    /// the pair is worth what it cost, not twice it, and this reads exactly 2x. The
-    /// recombine and pool constraints together give
-    /// NAV_LP = (rtAmt * P_R + ftAmt) / (P_R + O_R), which reduces to rtAmt at P_R == O_R.
-    /// Left as the brief specifies pending a decision on the valuation model; see
-    /// test_genesis_navLP_doubleCountsTheDeployedFloat.
+    /// @dev The legs are marked with core-maths section 3 Definition 4, NOT valued at par
+    /// and added: seedVpamm mints FT and RT as two legs of the SAME dollar, so pricing
+    /// each at par double-counts and reads exactly 2x. Definition 4 is the unique linear
+    /// family that is additive, exhausts exactly S_R, and prices R against F at the pool
+    /// ratio; Corollary 1 gives the pool's mark as V_R(X_R) + V_F(Y_F), which by Lemma 1
+    /// is two equal-valued legs.
     /// @dev Rounds down, so the residue stays protocol-side.
     function navLP() public view returns (uint256) {
         if (Currency.unwrap(vpammKey.currency0) == address(0)) return 0; // no pool yet
@@ -307,7 +309,30 @@ contract Core is IUnlockCallback {
             sqrtPriceX96, TickMath.getSqrtPriceAtTick(lower), TickMath.getSqrtPriceAtTick(upper), liq
         );
         (uint256 ftAmt, uint256 rtAmt) = ftIsCurrency0 ? (amt0, amt1) : (amt1, amt0);
-        return (rtAmt + Math.mulDiv(ftAmt, 1e18, pR())) / USDC_TO_WAD;
+        return (vR(rtAmt) + vF(ftAmt)) / USDC_TO_WAD;
+    }
+
+    /// @notice V_F, the mark on `fAmt` units of F, WAD. core-maths section 3 Definition 4.
+    function vF(uint256 fAmt) public view returns (uint256) {
+        return Math.mulDiv(fAmt, 1e18, dMark());
+    }
+
+    /// @notice V_R, the mark on `rAmt` units of R, WAD. core-maths section 3 Definition 4.
+    /// @dev rho, the pool ratio Y_F/X_R, is what pR() reads back: the position is
+    /// full-range, so the pool's marginal price and its reserve ratio are the same number.
+    function vR(uint256 rAmt) public view returns (uint256) {
+        return Math.mulDiv(rAmt, pR(), dMark());
+    }
+
+    /// @notice D from core-maths section 3 Definition 4, WAD: `S_F/S_R + Y_F/X_R`, the
+    /// denominator both marks divide by.
+    /// @dev The two terms are computed separately and NOT collapsed to `2 * rho`. They are
+    /// distinct quantities: P_R = S_F/S_R is a supply ratio over the whole system, rho =
+    /// Y_F/X_R is the pool's own ratio. They coincide only while every token ever minted
+    /// sits in the pool — at genesis Z_R = 0, so S_R = X_R and S_F = Y_F. A swap moves rho
+    /// without moving either supply, and from that point the collapsed form is wrong.
+    function dMark() public view returns (uint256) {
+        return Math.mulDiv(ft.totalSupply(), 1e18, rt.totalSupply()) + pR();
     }
 
     /// @notice nav = the float plus every booked position, USDC 6 dp.

@@ -241,9 +241,7 @@ contract GenesisTest is ForkFixture {
         assertEq(sqrtPriceX96, SQRT_PRICE_FT_FIRST, "the reciprocal sqrt price, derived off-chain");
         assertLt(tick, 0, "FT as currency0 quotes USD per NGN, so the tick is negative");
         assertApproxEqRel(alt.pR(), alt.oR(), 1e15, "P_R = O_R through the inverted read");
-        // Same 2x defect as the RT-first case: recorded, not asserted away. See
-        // test_genesis_navLP_doubleCountsTheDeployedFloat.
-        assertApproxEqRel(alt.navLP(), 100_000e6, 1e9, "navLP reads the same either way up");
+        assertApproxEqRel(alt.navLP(), 50_000e6, 1e9, "navLP marks the same either way up");
     }
 
     /// @dev The custody claim: the PoolManager ends up holding both legs, and the core
@@ -281,43 +279,100 @@ contract GenesisTest is ForkFixture {
         assertEq(IERC20(Addresses.USDC).balanceOf(address(core)), 100_000e6, "USDC stays custodied");
     }
 
-    /// @dev FINDING, not a passing invariant. `navLP()` as Task 8's brief specifies it
-    /// books the position at EXACTLY twice the float the position cost, so a 100k float
-    /// with 50k deployed reports `nav() == 150_000e6`.
+    /// @dev Invariant III, nav = A_U + NAV_LP, with NAV_LP marked per core-maths section 3
+    /// Definition 4. The float that entered genesis is still accounted for, split between
+    /// what stayed liquid and what became the position.
     ///
-    /// Diagnosis. `seedVpamm` splits the whole draw the way `split()` does: A dollars mint
-    /// `A * O_R` FT AND `A` RT. Those two legs are one split unit per dollar — recombining
-    /// `O_R` FT plus 1 RT returns $1 — so the pair is jointly worth A, not 2A. The brief's
-    /// `usdWad = rtAmt + ftAmt / P_R` instead prices RT at par USD and FT at the full pool
-    /// rate, adding the two halves of one dollar as if each were a whole one. Solving the
-    /// two constraints the legs actually satisfy — recombine (`p_RT + O_R * p_FT = 1`) and
-    /// the pool (`p_RT / p_FT = P_R`) — gives
-    ///     NAV_LP = (rtAmt * P_R + ftAmt) / (P_R + O_R),
-    /// which at genesis, where `P_R == O_R`, reduces to `rtAmt` and reads 50_000e6.
-    ///
-    /// This contradicts three canonical statements, so it is escalated rather than fixed
-    /// here: DESIGN.md's genesis step 7 ("nav() conserved against the USDC that entered the
-    /// float"), PLAN Task 6's prose (150k of NAV on 100k of capital is named as the wrong
-    /// answer), and PLAN Task 11's `assertApproxEqRel(core.nav(), 100_000e6, ...)` for
-    /// invariant III, which will fail against this implementation.
-    ///
-    /// The assertion below records what the shipped code does, so the resolution is a
-    /// deliberate change rather than a silent one. Replace it, and the doubling, together.
-    function test_genesis_navLP_doubleCountsTheDeployedFloat() public {
+    /// This can fail: NAV_LP is priced off the position's live liquidity, never booked at
+    /// cost, so a settlement that stranded a leg, a price read the wrong way up, or a
+    /// mis-ordered mark all show up as nav below its opening value. The superseded formula
+    /// (`rtAmt + ftAmt/P_R`, each leg at par) read exactly 2x here and reported 150k.
+    function test_genesis_navLP_equalsTheFloatDeployed() public {
         _fillFloat(100_000e6);
         core.openVpammPool(VPAMM_FEE, VPAMM_TICK_SPACING);
 
-        assertEq(core.nav(), 100_000e6, "nav is the float alone before anything is deployed");
+        uint256 navBefore = core.nav();
+        assertEq(navBefore, 100_000e6, "nav is the float alone before anything is deployed");
 
         core.seedVpamm(50_000e6);
 
         emit log_named_uint("A_U after seeding", core.aU());
         emit log_named_uint("NAV_LP", core.navLP());
         emit log_named_uint("nav()", core.nav());
+        emit log_named_uint("D (Definition 4)", core.dMark());
 
         assertEq(core.aU(), 50_000e6, "the float fell by exactly what was deployed");
-        assertApproxEqRel(core.navLP(), 100_000e6, 1e9, "DEFECT: 50k of float books as 100k of NAV_LP");
-        assertApproxEqRel(core.nav(), 150_000e6, 1e9, "DEFECT: nav reports 150k on 100k of capital");
+        assertApproxEqRel(core.navLP(), 50_000e6, 1e9, "the deployed float reappears as NAV_LP");
+        assertApproxEqRel(core.nav(), navBefore, 1e9, "III: nav conserved across the deployment");
+        assertLe(core.nav(), navBefore, "rounding never invents value");
+    }
+
+    /// @dev Definition 4's own stated requirement: the marks jointly exhaust exactly S_R —
+    /// no value invented, none lost. Note what this does and does not catch. It holds
+    /// algebraically for ANY rho, since D carries S_F/S_R in it, so it cannot detect a
+    /// wrong pool ratio; the sqrt-price and tick-sign assertions above are what pin rho.
+    /// What it does catch is the implementation: a wrong D, a transposed mulDiv, a mark
+    /// applied to the wrong leg, or rounding that drifts.
+    ///
+    /// Lemma 1 is asserted alongside it, and that one is discriminating: a balanced slice
+    /// has two EQUAL-valued legs. Swapping the marks over the legs leaves exhaustion
+    /// intact but puts these two orders of magnitude apart.
+    function test_marksExhaustTheBaseAndSplitTheSliceEvenly() public {
+        _fillFloat(100_000e6);
+        core.openVpammPool(VPAMM_FEE, VPAMM_TICK_SPACING);
+        core.seedVpamm(50_000e6);
+
+        uint256 sF = IERC20(address(core.ft())).totalSupply();
+        uint256 sR = IERC20(address(core.rt())).totalSupply();
+        uint256 marked = core.vF(sF) + core.vR(sR);
+        emit log_named_uint("V_F(S_F) + V_R(S_R)", marked);
+        emit log_named_uint("S_R", sR);
+
+        // Both marks round down, so the sum can sit at most a couple of wei under S_R.
+        assertLe(marked, sR, "the marks never invent value");
+        assertApproxEqAbs(marked, sR, 2, "the marks exhaust the base");
+
+        // Lemma 1: at the balanced slice each leg is worth Y_F/D.
+        uint256 rtLeg = 50_000e6 * 1e12;
+        uint256 ftLeg = (rtLeg * core.oR()) / 1e18;
+        emit log_named_uint("V_R(X_R)", core.vR(rtLeg));
+        emit log_named_uint("V_F(Y_F)", core.vF(ftLeg));
+        assertApproxEqRel(core.vR(rtLeg), core.vF(ftLeg), 1e9, "Lemma 1: the two legs mark equal");
+        assertApproxEqRel(core.vR(rtLeg), 25_000e6 * 1e12, 1e9, "each leg is half the slice");
+    }
+
+    /// @dev D's first term is the supply ratio S_F/S_R, not the pool's rho, so minting
+    /// outside the pool has to leave the position's mark alone. `split` mints both legs at
+    /// O_R, which is the ratio the supplies already sit in, so P_R does not move and
+    /// NAV_LP must not either.
+    ///
+    /// Being straight about the limit of this test: it exercises Z_R > 0, which is the
+    /// state PLAN Task 11 reaches, but it does NOT discriminate the two-term D from the
+    /// collapsed `2 * rho`. Nothing reachable in milestone 1 does — every mint goes through
+    /// split at O_R, so P_R == rho in every state this suite can build. Separating them
+    /// needs a swap against the vpAMM, which moves rho while both supplies stay put, and
+    /// that is milestone 2 with a v4 swap harness behind it.
+    function test_navLP_unmovedByMintingOutsideThePool() public {
+        _fillFloat(100_000e6);
+        core.openVpammPool(VPAMM_FEE, VPAMM_TICK_SPACING);
+        core.seedVpamm(50_000e6);
+
+        uint256 navLpBefore = core.navLP();
+        uint256 dBefore = core.dMark();
+
+        fundUSDC(issuer, 10_000e6);
+        vm.startPrank(issuer);
+        IERC20(Addresses.USDC).approve(address(core), 10_000e6);
+        core.split(10_000e6, issuer);
+        vm.stopPrank();
+
+        assertGt(IERC20(address(core.rt())).totalSupply(), 50_000e6 * 1e12, "Z_R > 0 now");
+        assertEq(core.dMark(), dBefore, "a split at O_R leaves D where it was");
+        assertEq(core.navLP(), navLpBefore, "the position's mark is untouched by outside supply");
+        // One unit of USDC's 6dp short: navLP rounds down at the marks and again on the
+        // way back to 6dp. Never above, which is the half that matters.
+        assertLe(core.nav(), 100_000e6, "rounding never invents value");
+        assertApproxEqAbs(core.nav(), 100_000e6, 1, "III still holds with supply outside the pool");
     }
 
     /// @dev Both no-position states are real and must not revert: nav() has to be readable
@@ -346,11 +401,10 @@ contract GenesisTest is ForkFixture {
         assertGt(first, 0, "first seed minted liquidity");
         assertEq(core.aU(), 20_000e6, "both draws came out of the float");
         // Adding liquidity does not move the price, so an identical second deployment must
-        // mint identical liquidity and double the booked value. Asserting the ratio rather
-        // than an absolute keeps this test independent of the NAV_LP scale defect recorded
-        // in test_genesis_navLP_doubleCountsTheDeployedFloat.
+        // mint identical liquidity and double the marked value.
         assertEq(second, first, "an equal second deployment mints equal liquidity");
-        assertApproxEqRel(core.navLP(), 2 * navAfterFirst, 1e9, "the second deployment is booked too");
+        assertApproxEqRel(core.navLP(), 2 * navAfterFirst, 1e9, "the second deployment is marked too");
+        assertApproxEqRel(core.navLP(), 80_000e6, 1e9, "both deployments together mark at what they cost");
     }
 
     /// @dev vpammKey is what pR(), navLP() and nav() price the book off, so an arbitrary
