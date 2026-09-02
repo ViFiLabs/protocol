@@ -381,8 +381,10 @@ contract GenesisTest is ForkFixture {
         assertEq(core.dMark(), dBefore, "a split at O_R leaves D where it was");
         emit log_named_uint("D after the outside split", core.dMark());
         assertEq(core.navLP(), navLpBefore, "the position's mark is untouched by outside supply");
-        // One unit of USDC's 6dp short: navLP rounds down at the marks and again on the
-        // way back to 6dp. Never above, which is the half that matters.
+        // One unit of USDC's 6dp short, and NOT because the marks round down — dMark()
+        // floors the denominator, which biases them UP by at most ~19 wei. That bias is
+        // ~5.3e10x below the 1e12 granularity of the final floor to 6 dp, which is what
+        // actually takes the last unit off. See navLP()'s bound in Core.sol.
         assertLe(core.nav(), 100_000e6, "rounding never invents value");
         assertApproxEqAbs(core.nav(), 100_000e6, 1, "III still holds with supply outside the pool");
     }
