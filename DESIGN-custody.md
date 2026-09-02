@@ -33,6 +33,7 @@ only the L-book — which is what it actually has a claim on.
 | D27 | `MetaVifi` owns **split and recombine**; the router owns **swaps** | Split mints RT and FT against `O_R` and takes custody of the USDC; that is a custody action. Chaining two pool swaps is not, and does not belong in the contract holding the money |
 | D28 | The hook implements **`IHooks` directly**; there is no `BaseHook` in the vendored `v4-periphery` | Checked: `lib/v4-periphery/src/hooks/` contains only `permissionedPools`. A hook's permissions are encoded in its **address bits**, so deployment needs CREATE2 mining — `lib/v4-periphery/test/shared/HookMiner.sol` is vendored and is the test-side tool for it |
 | D29 | The router extends **`v4-periphery`'s abstract `V4Router`** | `lib/v4-periphery/src/V4Router.sol` already carries the swap plumbing, delta resolution and action decoding. Hand-rolling that is owned surface for nothing |
+| D30 | **One hook serves every currency**, keyed by `PoolId` | A hook's permissions live in its address bits, so each instance needs a mined CREATE2 salt — which a contract cannot do at runtime. A per-currency hook would make `createCurrency` undeployable without an off-chain mining step per call. The singleton is mined once, passed to `ViFiFactory` as an immutable, and holds `reserves[poolId]`, `A[poolId]` and `shares[poolId][account]` |
 
 ## The shape
 
