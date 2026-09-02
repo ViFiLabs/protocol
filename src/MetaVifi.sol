@@ -39,7 +39,17 @@ contract MetaVifi is IUnlockCallback {
 
     /// @notice One currency's full registry entry (DESIGN-createCurrency.md D14).
     /// @dev provision/premium/buffer are registration parameters (Delta^gen_U, I_R, zeta),
-    /// not ledger state — W_F is derived from them when needed, never stored (D13).
+    /// and `genesisOr` is the fourth: the `O_R` the construction was actually built at.
+    /// Genesis is a moment, not a formula evaluated whenever someone asks — `createCurrency`
+    /// mints the Issuer `W_F` at the rate it read, and nothing afterwards can change how
+    /// many tokens they hold. Recomputing `W_F` from a LIVE rate in `seedCurrency` therefore
+    /// pulls the wrong number in both directions: a risen rate makes the seed unpayable, a
+    /// fallen one seeds short and strands the difference on the Issuer with no second call
+    /// able to place it. Storing the rate rather than `W_F` keeps the WHOLE genesis
+    /// reconstructible from one entry instead of pinning one leg of it.
+    /// @dev This is not the exception to D13 it would have been: D22 already reversed D13
+    /// when the share ledger arrived, so recording genesis inputs is what the design now
+    /// says, not a departure from it.
     /// @dev `ssammKey` is a v4 `PoolKey`, not a pool ADDRESS: the ssAMM is a Uniswap v4
     /// pool priced by the ssAMM hook (D19), which has no per-pool contract and no LP token.
     /// The G-book claim that used to be an LP balance is the hook's `shares` row (D22).
@@ -63,6 +73,7 @@ contract MetaVifi is IUnlockCallback {
         uint256 provision;
         uint256 premium;
         uint256 buffer;
+        uint256 genesisOr;
     }
 
     /// @notice Everything `unlockCallback` needs to mint one full-range position, carried

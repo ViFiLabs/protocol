@@ -22,15 +22,20 @@ import {StateLibrary} from "v4-core/src/libraries/StateLibrary.sol";
 import {TickMath} from "v4-core/src/libraries/TickMath.sol";
 import {HookMiner} from "v4-periphery/test/shared/HookMiner.sol";
 
-/// @dev A controllable O_R for test_seedCurrency_refusesARwaLegThatFloorsToZero: the real
-/// Chainlink NGN/USD feed on the pinned block reports O_R ~= 1333, which is far too large
-/// for the reviewer's floor-to-zero input to reproduce — W_F scales with O_R, so the
-/// smallest nonzero provision still clears 1e12 of rwaFiat at that rate. A fixed near-parity
-/// rate is what makes the input reachable without unpinning the fork or touching the feed.
-contract FixedRateSource is IRateSource {
-    uint256 internal immutable r;
+/// @dev A controllable O_R, for two things the pinned Chainlink feed cannot express. The
+/// first is `test_seedCurrency_refusesARwaLegThatFloorsToZero`: the real NGN/USD feed on the
+/// pinned block reports O_R ~= 1333, far too large for the floor-to-zero input to reproduce,
+/// since W_F scales with O_R and the smallest nonzero provision still clears 1e12 of rwaFiat
+/// at that rate. The second is the rate MOVING between `createCurrency` and `seedCurrency`,
+/// which the feed cannot do at a pinned block at all — hence the setter.
+contract ControlledRateSource is IRateSource {
+    uint256 internal r;
 
     constructor(uint256 r_) {
+        r = r_;
+    }
+
+    function setRate(uint256 r_) external {
         r = r_;
     }
 
@@ -195,6 +200,29 @@ contract FactoryTest is ForkFixture {
                 premium: PREMIUM,
                 buffer: BUFFER,
                 ssammA: a,
+                ssammFee: SSAMM_FEE,
+                vpammFee: VPAMM_FEE,
+                vpammTickSpacing: VPAMM_TICK_SPACING
+            })
+        );
+    }
+
+    /// @dev A currency built against a rate source the test controls, so `O_R` can be moved
+    /// between `createCurrency` and `seedCurrency` — which the pinned Chainlink feed cannot
+    /// do. `PREMIUM` is not reused: `I_R` has to sit under Proposition 7(iii)'s ceiling
+    /// against THIS `O_R`, so both are passed together.
+    function _createWithRate(string memory symbol, address rateSource_, uint256 premium) internal returns (bytes32) {
+        return factory.createCurrency(
+            ViFiFactory.CurrencyParams({
+                name: "ViFi Other",
+                symbol: symbol,
+                rwaFiat: Addresses.CNGN,
+                rateSource: rateSource_,
+                issuer: issuer,
+                provision: SMALL_PROVISION,
+                premium: premium,
+                buffer: BUFFER,
+                ssammA: SSAMM_A,
                 ssammFee: SSAMM_FEE,
                 vpammFee: VPAMM_FEE,
                 vpammTickSpacing: VPAMM_TICK_SPACING
@@ -790,6 +818,93 @@ contract FactoryTest is ForkFixture {
         assertEq(IERC20(Addresses.CNGN).balanceOf(address(factory)), 0, "the factory keeps no fiat");
     }
 
+    /// @dev The rate FALLS between the two transactions. `createCurrency` minted the Issuer
+    /// `W_F` at the genesis `O_R` and nothing can change that number afterwards, so a
+    /// `seedCurrency` that re-derived `W_F` from the live rate would pull less than the
+    /// Issuer holds and leave the remainder stranded — silently, with no revert and no
+    /// second call able to place it. The genesis rate is recorded at registration and the
+    /// whole construction is reconstructed from it.
+    /// @dev `O_R = 1000` and `I_R = 50` rather than the fixture's numbers because
+    /// Proposition 7(iii) bounds `I_R` against `O_R`, and this test needs a rate it can move
+    /// in both directions while both endpoints stay feasible.
+    function test_seedCurrency_seedsTheGenesisLegAfterTheRateFalls() public {
+        ControlledRateSource src = new ControlledRateSource(1_000e18);
+        bytes32 id = _createWithRate("vDOWN", address(src), 50e18);
+        MetaVifi.Currency memory c = meta.currency(id);
+        uint256 wF = c.ft.balanceOf(issuer);
+        fundCNGN(issuer, wF / 1e12);
+
+        src.setRate(500e18);
+
+        vm.startPrank(issuer);
+        c.ft.approve(address(factory), wF);
+        IERC20(Addresses.CNGN).approve(address(factory), wF / 1e12);
+        factory.seedCurrency(id);
+        vm.stopPrank();
+
+        PoolId ssammId = _ssammId(c);
+        (uint256 r0, uint256 r1) = hook.reserves(ssammId);
+        (uint256 ftReserve,) = V4Currency.unwrap(c.ssammKey.currency0) == address(c.ft) ? (r0, r1) : (r1, r0);
+        assertEq(ftReserve, wF, "the whole genesis W_F went into the book, not the live one");
+        assertEq(c.ft.balanceOf(issuer), 0, "and no genesis FT is stranded on the Issuer");
+    }
+
+    /// @dev The other direction, where the same defect is loud instead of silent: a `W_F`
+    /// re-derived from a RISEN rate is larger than the Issuer was ever minted, so the pull
+    /// reverts on their balance and the currency can never be seeded at all. Same fix, and
+    /// this is the half that shows the fix is not merely rounding.
+    function test_seedCurrency_seedsTheGenesisLegAfterTheRateRises() public {
+        ControlledRateSource src = new ControlledRateSource(1_000e18);
+        bytes32 id = _createWithRate("vUP", address(src), 50e18);
+        MetaVifi.Currency memory c = meta.currency(id);
+        uint256 wF = c.ft.balanceOf(issuer);
+        fundCNGN(issuer, wF / 1e12);
+
+        src.setRate(2_000e18);
+
+        vm.startPrank(issuer);
+        c.ft.approve(address(factory), wF);
+        IERC20(Addresses.CNGN).approve(address(factory), wF / 1e12);
+        factory.seedCurrency(id);
+        vm.stopPrank();
+
+        PoolId ssammId = _ssammId(c);
+        (uint256 r0, uint256 r1) = hook.reserves(ssammId);
+        (uint256 ftReserve,) = V4Currency.unwrap(c.ssammKey.currency0) == address(c.ft) ? (r0, r1) : (r1, r0);
+        assertEq(ftReserve, wF, "the seed is the genesis W_F, whatever the rate has since done");
+        assertEq(c.ft.balanceOf(issuer), 0, "the Issuer's whole genesis leg went in");
+    }
+
+    /// @dev M13: the fiat leg scales to ITS OWN decimals, not to a hard-coded `1e12`. Every
+    /// other seed test pairs 6-dp cNGN, which is exactly what makes `W_F / 1e12`
+    /// indistinguishable from the general form — with an 18-dp counter leg the gap closes and
+    /// value parity IS unit parity, so the correct fiat leg is `W_F` itself. `_openSsamm` and
+    /// `_ssammParityPriceX96` already read this token's `decimals()`; before this change
+    /// `seedCurrency` was the one step on the construction path that did not.
+    function test_seedCurrency_scalesTheFiatLegToTheCounterLegsDecimals() public {
+        address fiat18 = address(new Fiat18());
+        bytes32 id = _createWithFiat("vF18", fiat18);
+        MetaVifi.Currency memory c = meta.currency(id);
+        uint256 wF = c.ft.balanceOf(issuer);
+        deal(fiat18, issuer, wF, true);
+
+        vm.startPrank(issuer);
+        c.ft.approve(address(factory), wF);
+        IERC20(fiat18).approve(address(factory), wF);
+        factory.seedCurrency(id);
+        vm.stopPrank();
+
+        PoolId ssammId = _ssammId(c);
+        (uint256 r0, uint256 r1) = hook.reserves(ssammId);
+        (uint256 ftReserve, uint256 fiatReserve) =
+            V4Currency.unwrap(c.ssammKey.currency0) == address(c.ft) ? (r0, r1) : (r1, r0);
+        assertEq(ftReserve, wF, "the whole W_F");
+        assertEq(fiatReserve, wF, "an 18-dp counter leg pairs by UNITS: the fiat leg is W_F, not W_F/1e12");
+        assertEq(IERC20(fiat18).balanceOf(issuer), 0, "the Issuer's whole fiat leg went in");
+        assertEq(hook.shares(ssammId, issuer), hook.totalShares(ssammId), "and the Issuer is the whole G-book");
+        assertGt(hook.shares(ssammId, issuer), 0, "S_G > 0 from birth in this ordering too");
+    }
+
     function test_seedCurrency_revertsForAnyoneButTheIssuer() public {
         bytes32 id = _createNgn();
         vm.expectRevert(ViFiFactory.NotIssuer.selector);
@@ -805,7 +920,7 @@ contract FactoryTest is ForkFixture {
     /// `W_F = 1e11 < 1e12`, so `rwaAmount` floors to 0 and `add_liquidity` would be asked to
     /// run with one leg empty.
     function test_seedCurrency_refusesARwaLegThatFloorsToZero() public {
-        address flatRate = address(new FixedRateSource(1e18));
+        address flatRate = address(new ControlledRateSource(1e18));
         bytes32 id = factory.createCurrency(
             ViFiFactory.CurrencyParams({
                 name: "ViFi ZZZ",

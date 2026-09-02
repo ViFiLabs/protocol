@@ -144,7 +144,8 @@ contract ViFiFactory {
                 issuer: p.issuer,
                 provision: p.provision,
                 premium: p.premium,
-                buffer: p.buffer
+                buffer: p.buffer,
+                genesisOr: oR
             }),
             g
         );
@@ -153,9 +154,14 @@ contract ViFiFactory {
     /// @notice The Issuer's genesis Guarantor leg (D15, CM section 5.7): pairs the `W_F`
     /// createCurrency already sent them 1:1 with rwaFiat and deposits both into the ssAMM,
     /// so `S_G > 0` from birth. Callable only by the currency's recorded issuer.
-    /// @dev `W_F` is derived from the registered params and the LIVE `oR`, not stored (D13)
-    /// — the same construction `createCurrency` already proved feasible, re-run against
-    /// whatever the oracle now reads.
+    /// @dev `W_F` is reconstructed from the registered params and the `O_R` the registry
+    /// recorded at genesis, not from the live one. `createCurrency` minted the Issuer their
+    /// `W_F` at that rate and no later oracle print changes how many tokens they hold, so a
+    /// live re-derivation asks for the wrong number: risen, it exceeds their balance and the
+    /// currency can never be seeded; fallen, it pulls less than they were minted and strands
+    /// the rest on them, silently and with no second call able to place it. Reconstruction
+    /// still beats storing `W_F` — one recorded input reproduces the whole `Genesis`, and
+    /// the two refusals stay on the same path they were proved feasible against.
     /// @dev The issuer check runs on nothing but `c.issuer`, before `c.provision` /
     /// `c.premium` / `c.buffer` are used for anything and before any token is touched — an
     /// unrelated revert reached first would make this guard pass for the wrong reason.
@@ -194,7 +200,7 @@ contract ViFiFactory {
         if (msg.sender != c.issuer) revert NotIssuer();
 
         GenesisMath.Genesis memory g =
-            GenesisMath.construct(c.provision * USDC_TO_WAD, meta.oR(id), c.premium, c.buffer);
+            GenesisMath.construct(c.provision * USDC_TO_WAD, c.genesisOr, c.premium, c.buffer);
         uint256 rwaAmount = g.wF / USDC_TO_WAD;
         // GenesisMath.ZeroPoolLeg only guards Y_F; W_F can still floor to zero once scaled
         // to rwaFiat's decimals here, one step further down a chain GenesisMath cannot see
