@@ -24,8 +24,10 @@ only the L-book — which is what it actually has a claim on.
 |---|---|---|
 | D19 | The ssAMM moves from **Curve stableswap-ng to a Uniswap v4 pool** with a hook we write | One venue for every pool is what makes a single router possible. Curve's pool is a separate venue with its own LP token, its own accounting, and no path into a v4 swap route |
 | D20 | The ssAMM hook is **built in the POC**, not lifted from `univifi` and not rented | User's call. `univifi`'s `SSAMMHook` exists and is canon-validated, but the POC's purpose is to measure what ViFi must own, and a lifted hook measured as owned surface tells us nothing a fresh one doesn't |
-| D21 | Book positions are minted through **v4's `PositionManager`** (ERC-721), held by `MetaVifi` | Verified on-chain at `0x7C5f…9bDc`: `"Uniswap v4 Positions NFT"`, `supportsInterface(0x80ac58cd) == true`. It is a rentable position wrapper already in `Addresses.sol`. This replaces notes 6/7's ERC-4626 vaults, which could not have conformed: 4626 describes one asset, and an LP position is two |
-| D22 | The Issuer's G-book claim is an explicit **internal ledger** on `MetaVifi` | The corollary of D21 — with no share token to hold, "MetaVifi owes the Issuer" has to be recorded. **This reverses D13**, which kept the ledger out by deriving `W_F` rather than storing it. Derivation was correct while the Issuer held Curve LP directly; it is not available once MetaVifi holds the position |
+| D21 | The **vpAMM** position is minted through v4's `PositionManager` (ERC-721), held by `MetaVifi`. The **ssAMM has no tick position at all** | Verified on-chain at `0x7C5f…9bDc`: `"Uniswap v4 Positions NFT"`, `supportsInterface(0x80ac58cd) == true` — a rentable position wrapper already in `Addresses.sol`. This replaces notes 6/7's ERC-4626 vaults, which could not have conformed: 4626 describes one asset, an LP position is two. The asymmetry is forced by D20: a custom-curve hook prices against **its own reserves**, so the G-book's liquidity sits in the hook, not in v4's tick structure. `univifi`'s `SSAMMHook` is built this way, and any stableswap-on-v4 must be |
+| D22 | The Issuer's G-book claim is a **share ledger on the hook** (`S_G`), not a token | The corollary of D21 — with the reserves inside the hook and no LP token to hand over, the Issuer's claim has to be recorded where the reserves are. **This reverses D13**, which kept the ledger out by deriving `W_F` rather than storing it. Derivation was correct while the Issuer held Curve LP directly; it is not available once the hook custodies the pair |
+| D28 | The hook implements **`IHooks` directly**; there is no `BaseHook` in the vendored `v4-periphery` | Checked: `lib/v4-periphery/src/hooks/` contains only `permissionedPools`. A hook's permissions are encoded in its **address bits**, so deployment needs CREATE2 mining — `lib/v4-periphery/test/shared/HookMiner.sol` is vendored and is the test-side tool for it |
+| D29 | The router extends **`v4-periphery`'s abstract `V4Router`** | `lib/v4-periphery/src/V4Router.sol` already carries the swap plumbing, delta resolution and action decoding. Hand-rolling that is owned surface for nothing |
 | D23 | `A_U` = USDC **deployed into AYC venues**, not an idle balance | Idle USDC earns nothing and misstates what the float is worth. The venue is sUSDS via Sky's PSM3, both already rented and already in `Addresses.sol` |
 | D24 | Every AYC venue must support **immediate 4626 withdrawal** | A swap settles in one transaction. A venue that queues redemption cannot pay a `recombine`, so async venues are out of scope regardless of yield |
 | D25 | `vifiUSDC` stays a **4626 float vault (Yearn)**; ERC-7540 is declined | User's call, deliberately diverging from the note that asked for 7540. Renting Yearn's vault is what keeps the rent-don't-build thesis measurable; an async vault is the one component nobody deploys for us |
@@ -42,8 +44,9 @@ ssAMM   FT/fiat    our stableswap hook         the G-book    claimant:  the Issu
                    A^ss = 100, f^ss = 0
 ```
 
-Both positions are ERC-721s minted through `PositionManager` and held by `MetaVifi`.
-`MetaVifi` records `gBookOwed[id]` — the Issuer's claim on the G-book position.
+The vpAMM position is an ERC-721 minted through `PositionManager` and held by `MetaVifi`.
+The ssAMM has no tick position: the hook holds the FT/fiat reserves and records `S_G`, the
+Issuer's share of them.
 
 ## The swap path
 
@@ -65,7 +68,7 @@ Both directions therefore move the venue balance, which is what makes D24 bindin
 ```
 A_U      = the AYC adapter's realizable USDC value
 navL()   = A_U + Σ over currencies of the vpAMM position's USDC value   → vifiUSDC
-navG(id) = the ssAMM position's USDC value                              → owed to the Issuer
+navG(id) = the hook's reserves valued in USDC                           → owed to the Issuer
 ```
 
 `MetaVifiFloatStrategy._harvestAndReport` returns `navL()`, not `nav()`.
@@ -76,8 +79,8 @@ Each is independently testable and lands on its own.
 
 | M | Deliverable | Retires |
 |---|---|---|
-| **M2a** | The stableswap hook, and `createCurrency` opening the ssAMM as a v4 pool | Curve: `_openSsamm`, `ICurvePool`, `ICurveNGFactory` |
-| **M2b** | Positions minted via `PositionManager`; `gBookOwed` ledger; `seedCurrency` reshaped | Direct `PoolManager.unlock` minting; D13's derivation |
+| **M2a** | The stableswap hook with its own reserves and `S_G` ledger; `createCurrency` opening the ssAMM as a v4 pool; `seedCurrency` depositing into the hook | Curve: `_openSsamm`, `ICurvePool`, `ICurveNGFactory`; D13's derivation |
+| **M2b** | The vpAMM position minted via `PositionManager` | Direct `PoolManager.unlock` minting |
 | **M2c** | The AYC adapter, `A_U` redefined, `navL()`/`navG()` split | `nav()`'s single sum |
 | **M2d** | The router, both directions | — |
 
