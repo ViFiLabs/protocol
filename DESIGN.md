@@ -238,6 +238,14 @@ under EIP-170 pressure. None of that applies to a few hundred lines of fork-test
 the ceremony is part of what this POC is measuring the absence of. Errors are declared on the
 contract that reverts with them.
 
+**Core state-setting convention.** Every entry point that sets core state is gated on the
+immutable `deployer` recorded at construction, and every *pointer* — the float strategy, each
+pool — is once-only. This is not belt-and-braces: three separate reviews found the same
+unguarded-setter gap independently, on `putFloat`/`drawFloat`, on `openSsammPool`, and on the
+vpAMM pair. An unguarded setter is not a POC-scope shortcut, because the POC's central claim
+is that the **core** custodies the positions, and a core whose pointers any address can set
+custodies nothing.
+
 ## Layout
 
 ```
