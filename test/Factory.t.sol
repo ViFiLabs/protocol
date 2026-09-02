@@ -1,0 +1,296 @@
+// SPDX-License-Identifier: MIT
+pragma solidity 0.8.30;
+
+import {ForkFixture} from "./ForkFixture.sol";
+import {Addresses} from "src/Addresses.sol";
+import {MetaVifi} from "src/MetaVifi.sol";
+import {ViFiFactory} from "src/ViFiFactory.sol";
+import {GenesisMath} from "src/GenesisMath.sol";
+import {ChainlinkRateSource} from "src/ChainlinkRateSource.sol";
+import {ICurvePool} from "src/interfaces/ICurvePool.sol";
+import {IRateSource} from "src/interfaces/IRateSource.sol";
+import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
+import {IPoolManager} from "v4-core/src/interfaces/IPoolManager.sol";
+import {PoolId, PoolIdLibrary} from "v4-core/src/types/PoolId.sol";
+import {Currency as V4Currency} from "v4-core/src/types/Currency.sol";
+import {StateLibrary} from "v4-core/src/libraries/StateLibrary.sol";
+import {TickMath} from "v4-core/src/libraries/TickMath.sol";
+
+/// @notice `ViFiFactory.createCurrency` against the rented stack (DESIGN-createCurrency.md
+/// D15/D16). The headline property is CM section 5.8 Definition 10's seeding rule — the
+/// vpAMM opens at the PARALLEL price `rho = I_R`, not at `O_R` — which milestone 1 got
+/// wrong and which every assertion in `test_createCurrency_opensTheVpammAtTheParallelPrice`
+/// exists to pin.
+/// @dev v4-core's `Currency` is aliased to `V4Currency` here for the same reason it is in
+/// `MetaVifi.sol`: `MetaVifi.Currency` is the registry entry and both types appear below.
+contract FactoryTest is ForkFixture {
+    MetaVifi internal meta;
+    ViFiFactory internal factory;
+    address internal rateSource;
+
+    // The float the LP funds before any currency is constructed. Sized so the 100k
+    // provision's (1-zeta) draw fits with room to spare.
+    uint256 internal constant GENESIS_FLOAT = 100_000e6;
+
+    // Delta^gen_U, USDC 6 dp, and the same number in WAD for GenesisMath.
+    uint256 internal constant PROVISION = 100_000e6;
+    uint256 internal constant PROVISION_WAD = PROVISION * 1e12;
+
+    // zeta, the buffer fraction.
+    uint256 internal constant BUFFER = 0.5e18;
+
+    // I_R, the declared parallel premium, WAD. 5% of O_R at the pinned block — and derived
+    // off-chain from the feed's RAW answer, NOT from the core: NGN/USD
+    // latestRoundData().answer = 75018 at 8 dp, so O_R = 1e26 / 75018 =
+    // 1333013410114905755951 and I_R = O_R / 20 = 66650670505745287797. Pinning it as a
+    // literal is what makes `rho == I_R` a check against a number computed by a different
+    // tool, rather than against the same expression the factory evaluated.
+    uint256 internal constant PREMIUM = 66650670505745287797;
+
+    // Registration-fixed per DESIGN-createCurrency.md D17.
+    uint256 internal constant SSAMM_A = 100;
+    uint256 internal constant SSAMM_FEE = 0;
+    uint24 internal constant VPAMM_FEE = 0;
+    int24 internal constant VPAMM_TICK_SPACING = 60;
+
+    function setUp() public override {
+        super.setUp();
+        rateSource = address(new ChainlinkRateSource(Addresses.NGN_USD_FEED));
+        meta = new MetaVifi(
+            Addresses.USDC, Addresses.CNGN, rateSource, Addresses.CURVE_NG_FACTORY, Addresses.POOL_MANAGER
+        );
+        factory = new ViFiFactory(meta);
+        // `lp` stands in for the Task-9 float strategy, exactly as Genesis.t.sol does: the
+        // vpAMM leg is drawn out of the float, so the float has to be fillable.
+        meta.setFloatStrategy(lp);
+        meta.setFactory(address(factory));
+        _fillFloat(GENESIS_FLOAT);
+    }
+
+    /// @dev Fills the float through the bound strategy, the only route into aU.
+    function _fillFloat(uint256 amount) internal {
+        fundUSDC(lp, amount);
+        vm.startPrank(lp);
+        IERC20(Addresses.USDC).approve(address(meta), amount);
+        meta.putFloat(amount);
+        vm.stopPrank();
+    }
+
+    function _create(uint256 provision, uint256 premium, uint256 buffer) internal returns (bytes32) {
+        return factory.createCurrency(
+            ViFiFactory.CurrencyParams({
+                name: "ViFi NGN",
+                symbol: "vNGN",
+                rwaFiat: Addresses.CNGN,
+                rateSource: rateSource,
+                issuer: issuer,
+                provision: provision,
+                premium: premium,
+                buffer: buffer,
+                ssammA: SSAMM_A,
+                ssammFee: SSAMM_FEE,
+                vpammFee: VPAMM_FEE,
+                vpammTickSpacing: VPAMM_TICK_SPACING
+            })
+        );
+    }
+
+    function _createNgn() internal returns (bytes32) {
+        return _create(PROVISION, PREMIUM, BUFFER);
+    }
+
+    function _poolId(bytes32 id) internal view returns (PoolId) {
+        return PoolIdLibrary.toId(meta.currency(id).vpammKey);
+    }
+
+    /// @dev The whole point of the redesign. `rho == I_R` is Definition 10's seeding rule
+    /// `Y_F = I_R * X_R` read back out of Uniswap; `P_R == O_R` is the supply ratio
+    /// `S_F/S_R` falling out of the mint; `D == FMR` is the two together. Milestone 1
+    /// seeded at `O_R`, which makes the first assertion read ~1333 against ~66.65 and the
+    /// third read `2*O_R` against `FMR` — see the mutation record in the task report.
+    function test_createCurrency_opensTheVpammAtTheParallelPrice() public {
+        bytes32 id = _createNgn();
+        assertApproxEqRel(meta.rho(id), PREMIUM, 1e15, "rho == I_R, not O_R");
+        assertApproxEqRel(meta.pR(id), meta.oR(id), 1e15, "P_R == O_R from the token supplies");
+        assertApproxEqRel(meta.dMark(id), meta.oR(id) + PREMIUM, 1e15, "D == FMR");
+    }
+
+    /// @dev `rho == I_R` alone does NOT pin the pool's orientation: `_sqrtPriceX96` and
+    /// `rho(id)` branch on the same `ftIsCurrency0`, so flipping BOTH leaves the equality
+    /// intact while the pool quotes the reciprocal. These two assertions are what reject
+    /// that upside-down pool, and neither is derived from the factory's own helper: the
+    /// ordering is read off the two token contracts' addresses, and the tick's SIGN follows
+    /// from `I_R` being far above 1 in raw 18-dp units (so FT-as-currency0 quotes
+    /// `1/I_R < 1`, tick < 0, and RT-as-currency0 quotes `I_R > 1`, tick > 0).
+    function test_createCurrency_pricesTheVpammRightWayUp() public {
+        bytes32 id = _createNgn();
+        MetaVifi.Currency memory c = meta.currency(id);
+
+        assertEq(c.ftIsCurrency0, address(c.ft) < address(c.rt), "ordering discovered, not assumed");
+        assertEq(
+            V4Currency.unwrap(c.vpammKey.currency0),
+            address(c.ft) < address(c.rt) ? address(c.ft) : address(c.rt),
+            "currency0 is the lower address"
+        );
+
+        (, int24 tick,,) = StateLibrary.getSlot0(IPoolManager(Addresses.POOL_MANAGER), _poolId(id));
+        if (c.ftIsCurrency0) {
+            assertLt(tick, 0, "FT first: the pool must quote USD per NGN, below 1");
+        } else {
+            assertGt(tick, 0, "RT first: the pool must quote NGN per USD, above 1");
+        }
+    }
+
+    /// @dev Definition 10's ledger split: `F_0 = Y_F + W_F + Z_F`, with `Y_F` in the pool,
+    /// `W_F` sent to the Issuer and `Z_F` parked on the core. All four are asserted, so an
+    /// implementation that mints the right total but routes any leg to the wrong holder
+    /// fails.
+    ///
+    /// The pool leg and the parked leg are matched RELATIVELY, and the exact statement is
+    /// the three-way conservation below them, because v4 declines a sliver of what it is
+    /// offered: `getLiquidityForAmounts` takes `min(L0, L1)` and rounds down, and a
+    /// full-range position's amounts carry the `MIN_SQRT_PRICE/sqrtP` and `sqrtP/MAX` end
+    /// corrections, so the non-binding leg is short by that fraction. Measured at this
+    /// block: 4 wei of FT out of 3.33e24 and 21,854 wei of RT out of 5.00e22 — about 2^-61
+    /// relative, which is where the 1e-12 bound comes from. Whatever the pool declines is
+    /// still parked, so nothing is lost; only the split point moves.
+    function test_createCurrency_sendsTheIssuerLegAndParksTheRest() public {
+        bytes32 id = _createNgn();
+        GenesisMath.Genesis memory g = GenesisMath.construct(PROVISION_WAD, meta.oR(id), PREMIUM, BUFFER);
+        MetaVifi.Currency memory c = meta.currency(id);
+
+        // v4 is a singleton that custodies every pool's tokens, and this FT was deployed by
+        // this call, so its entire PoolManager balance is this pool's leg.
+        uint256 pooled = c.ft.balanceOf(Addresses.POOL_MANAGER);
+        uint256 parked = c.ft.balanceOf(address(meta));
+        emit log_named_uint("Y_F declined by the pool (wei of FT)", g.yF - pooled);
+        emit log_named_uint("X_R declined by the pool (wei of RT)", g.xR - c.rt.balanceOf(Addresses.POOL_MANAGER));
+
+        assertEq(c.ft.totalSupply(), g.f0, "F_0 minted in full");
+        assertEq(c.ft.balanceOf(issuer), g.wF, "W_F to the Issuer");
+        assertEq(pooled + parked + g.wF, g.f0, "F_0 splits three ways and nothing leaks");
+        assertApproxEqRel(pooled, g.yF, 1e6, "Y_F is the pool leg");
+        assertApproxEqRel(parked, g.zF, 1e6, "Z_F parked on the core");
+        // Definition 10's seeding rule stated in the LEDGER rather than in the price: the
+        // pool opens at `rho = I_R` and is offered `Y_F = I_R * X_R`, so the deposit ratio
+        // is exactly the pool's own and BOTH legs are consumed whole. Seed the same amounts
+        // into a pool opened at O_R instead and the reserve leg comes back ~20x oversized,
+        // stranded on the core — which is what makes this assertion, not just the price
+        // one, fail under the milestone-1 defect.
+        assertApproxEqRel(
+            c.rt.balanceOf(Addresses.POOL_MANAGER), g.xR, 1e6, "X_R is consumed whole, not stranded on the core"
+        );
+    }
+
+    /// @dev The position is the core's, not a periphery NFT's — D9, and the reason the POC
+    /// can claim custody at all. Also pins the float accounting: aU falls by exactly the
+    /// `(1-zeta)` draw while the USDC itself never moves, which is what keeps nav()
+    /// conserved once Task 6 sums the registry.
+    function test_createCurrency_mintsTheVpammPositionToMetaVifi() public {
+        uint256 aUBefore = meta.aU();
+        bytes32 id = _createNgn();
+        GenesisMath.Genesis memory g = GenesisMath.construct(PROVISION_WAD, meta.oR(id), PREMIUM, BUFFER);
+
+        (uint128 liquidity,,) = StateLibrary.getPositionInfo(
+            IPoolManager(Addresses.POOL_MANAGER),
+            _poolId(id),
+            address(meta),
+            TickMath.minUsableTick(VPAMM_TICK_SPACING),
+            TickMath.maxUsableTick(VPAMM_TICK_SPACING),
+            bytes32(0)
+        );
+        assertGt(liquidity, 0, "MetaVifi owns the full-range position");
+
+        assertEq(aUBefore - meta.aU(), g.xR / 1e12, "aU falls by exactly (1-zeta)*Delta^gen_U");
+        assertEq(IERC20(Addresses.USDC).balanceOf(address(meta)), GENESIS_FLOAT, "the USDC itself never moved");
+        assertEq(meta.currency(id).rt.totalSupply(), g.xR, "X_R = S_R, all of it minted");
+    }
+
+    /// @dev The ssAMM leg Task 5's `seedCurrency` deposits into. The coin ORDER is asserted
+    /// rather than assumed: transposed, the Issuer's seed sends FT into the rwaFiat slot and
+    /// every downstream balance check measures the wrong pair.
+    function test_createCurrency_opensTheSsammPoolOnTheRegisteredCoins() public {
+        bytes32 id = _createNgn();
+        MetaVifi.Currency memory c = meta.currency(id);
+        assertTrue(c.ssammPool != address(0), "ssAMM pool created");
+        assertEq(ICurvePool(c.ssammPool).coins(0), address(c.ft), "coin 0 is FT");
+        assertEq(ICurvePool(c.ssammPool).coins(1), Addresses.CNGN, "coin 1 is the rwaFiat");
+        assertEq(c.rwaFiat, Addresses.CNGN, "the registry records the counter leg");
+        assertEq(c.issuer, issuer, "the registry records the Issuer");
+    }
+
+    /// @dev The registry's own bookkeeping: the id is enumerable (what Task 6's nav() walks)
+    /// and the three registration parameters read back, since Task 5 re-derives W_F from
+    /// them rather than from stored ledger state (D13).
+    function test_createCurrency_recordsTheRegistrationParameters() public {
+        bytes32 id = _createNgn();
+        assertEq(meta.currencyIds(0), id, "the id is enumerable");
+        MetaVifi.Currency memory c = meta.currency(id);
+        assertEq(c.provision, PROVISION, "Delta^gen_U recorded");
+        assertEq(c.premium, PREMIUM, "I_R recorded");
+        assertEq(c.buffer, BUFFER, "zeta recorded");
+        assertEq(address(c.rateSource), rateSource, "the currency's own rate source");
+    }
+
+    /// @dev Proposition 7(iii) / Remark 6: "a premium so large that the parallel market
+    /// values the currency at less than half its official rate is a currency genesis rightly
+    /// refuses." At zeta = 0 the ceiling is 2*O_R/1.1 = 2423 NGN/USD; I_R = 20*O_R puts FMR
+    /// at 21*O_R = 27993, far past it.
+    /// @dev `expectPartialRevert`, not a bare `expectRevert`: `Infeasible` carries two
+    /// arguments, and a bare expectRevert here would also be satisfied by any unrelated
+    /// arithmetic revert reached before the guard.
+    /// @dev The rate is read BEFORE the expectation is armed. Inline, the `rate()` call is
+    /// an external call evaluated while building the argument, and the cheatcode latches
+    /// onto that one instead — this test failed with "next call did not revert as expected"
+    /// until it was hoisted.
+    function test_createCurrency_refusesAnInfeasiblePremium() public {
+        uint256 infeasiblePremium = 20 * IRateSource(rateSource).rate();
+        vm.expectPartialRevert(GenesisMath.Infeasible.selector);
+        _create(PROVISION, infeasiblePremium, 0);
+    }
+
+    /// @dev Errata E-10, the other canon refusal: a zero premium seeds `Y_F = 0` and the
+    /// pool cannot quote.
+    function test_createCurrency_refusesAZeroPremium() public {
+        vm.expectRevert(GenesisMath.ZeroPremium.selector);
+        _create(PROVISION, 0, BUFFER);
+    }
+
+    /// @dev Construction is a configuration act, not a public one (D15) — it draws real
+    /// USDC out of the float and hands `W_F` to an address of the caller's choosing.
+    function test_createCurrency_revertsIfNotDeployer() public {
+        vm.prank(issuer);
+        vm.expectRevert(ViFiFactory.NotDeployer.selector);
+        _createNgn();
+    }
+
+    /// @dev A second registration at the same id would orphan the first currency's two pools
+    /// and push the id into `currencyIds` twice, which Task 6's nav() then double-counts.
+    /// The float is deliberately still large enough to fund the second draw, so this reaches
+    /// the existence check rather than tripping DrawExceedsMax on the way.
+    function test_createCurrency_refusesADuplicateId() public {
+        bytes32 id = _createNgn();
+        assertGe(meta.maxDraw(), 50_000e6, "the second draw would otherwise be affordable");
+        vm.expectRevert(abi.encodeWithSelector(MetaVifi.CurrencyExists.selector, id));
+        _createNgn();
+    }
+
+    /// @dev The provision is drawn from the float, so a currency larger than the float is
+    /// refused by the same bound `drawFloat` and `seedVpamm` carry — the core cannot deploy
+    /// value it does not hold.
+    function test_createCurrency_refusesAProvisionLargerThanTheFloat() public {
+        vm.expectRevert(abi.encodeWithSelector(MetaVifi.DrawExceedsMax.selector, 150_000e6, GENESIS_FLOAT));
+        _create(300_000e6, PREMIUM, BUFFER);
+    }
+
+    /// @dev The gate Task 3 added the modifier for and could not yet exercise: only the
+    /// bound factory may write the registry, because registerCurrency moves the float and
+    /// mints both legs.
+    function test_registerCurrency_revertsForAnyoneButTheFactory() public {
+        MetaVifi.Currency memory c;
+        GenesisMath.Genesis memory g;
+        vm.prank(issuer);
+        vm.expectRevert(MetaVifi.NotFactory.selector);
+        meta.registerCurrency(keccak256("vNGN"), c, g);
+    }
+}

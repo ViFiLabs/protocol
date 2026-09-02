@@ -16,6 +16,7 @@ import {TransientStateLibrary} from "v4-core/src/libraries/TransientStateLibrary
 import {LiquidityAmounts} from "v4-core/test/utils/LiquidityAmounts.sol";
 import {FT} from "./FT.sol";
 import {RT} from "./RT.sol";
+import {GenesisMath} from "./GenesisMath.sol";
 import {IRateSource} from "./interfaces/IRateSource.sol";
 import {ICurveNGFactory} from "./interfaces/ICurveNGFactory.sol";
 
@@ -50,6 +51,19 @@ contract MetaVifi is IUnlockCallback {
         uint256 buffer;
     }
 
+    /// @notice Everything `unlockCallback` needs to mint one full-range position, carried
+    /// through the unlock payload instead of read back out of storage.
+    /// @dev The pool is named by its key rather than by a currency id so the ONE callback
+    /// serves both callers: `seedVpamm` passes the single-currency key, `registerCurrency`
+    /// passes the registry entry's. A callback that looked the id up would need a second
+    /// arm for the singleton path, which is exactly the fork this avoids.
+    struct MintParams {
+        PoolKey key;
+        bool ftIsCurrency0;
+        uint256 ftLeg;
+        uint256 rtLeg;
+    }
+
     error DrawExceedsMax(uint256 requested, uint256 max);
     error NotDeployer();
     error FloatStrategyAlreadySet();
@@ -62,6 +76,7 @@ contract MetaVifi is IUnlockCallback {
     error FactoryAlreadySet();
     error ZeroFactory();
     error UnknownCurrency(bytes32 id);
+    error CurrencyExists(bytes32 id);
 
     IERC20 public immutable usdc;
     IRateSource public immutable rateSource;
@@ -272,34 +287,82 @@ contract MetaVifi is IUnlockCallback {
         uint256 rtLeg = wad;
         ft.mint(address(this), ftLeg);
         rt.mint(address(this), rtLeg);
-        liquidity = abi.decode(poolManager.unlock(abi.encode(ftLeg, rtLeg)), (uint128));
+        liquidity = abi.decode(
+            poolManager.unlock(
+                abi.encode(MintParams({key: vpammKey, ftIsCurrency0: ftIsCurrency0, ftLeg: ftLeg, rtLeg: rtLeg}))
+            ),
+            (uint128)
+        );
+    }
+
+    /// @notice Writes one currency into the registry and executes its genesis ledger:
+    /// draws `X_R` from the float, mints `F_0` and `X_R`, puts `(X_R, Y_F)` into the vpAMM
+    /// as a position this contract owns, sends `W_F` to the Issuer and parks `Z_F` here.
+    /// @dev Gated on the bound `ViFiFactory` alone. Construction is the factory's (D16);
+    /// custody, the float and the registry are this contract's, and this is the seam
+    /// between them — which is why the money moves here and nowhere else.
+    /// @dev `g` arrives already constructed rather than being recomputed: `GenesisMath`
+    /// reverts before anything is deployed (DESIGN-createCurrency.md, the two refusals), so
+    /// by the time this runs the construction is known feasible.
+    /// @dev The draw is `g.xR`, i.e. `(1-zeta)*Delta^gen_U` — the buffer `C_U` stays in the
+    /// float. As in `seedVpamm`, the USDC itself does not move: `aU` falls and the value
+    /// reappears in the position's mark, which is what keeps nav() conserved.
+    function registerCurrency(bytes32 id, Currency memory c, GenesisMath.Genesis memory g) external onlyFactory {
+        // Not `_currency(id)`: this is the inverse test, and re-registering would orphan the
+        // first entry's two pools and push `id` into `currencyIds` a second time, which
+        // nav() would then double-count.
+        if (address(currencies[id].ft) != address(0)) revert CurrencyExists(id);
+        // X_R is WAD; the float is USDC 6 dp. The floor can leave under one 6-dp unit of
+        // X_R undrawn — both sides of that residue are core-held (the float keeps it, the
+        // position is marked with the full X_R), and it is below the smallest amount the
+        // float can represent, so there is nothing finer to debit.
+        uint256 draw = g.xR / USDC_TO_WAD;
+        uint256 max = maxDraw();
+        if (draw > max) revert DrawExceedsMax(draw, max);
+
+        aU -= draw;
+        currencies[id] = c;
+        currencyIds.push(id);
+
+        c.ft.mint(address(this), g.f0);
+        c.rt.mint(address(this), g.xR);
+        poolManager.unlock(
+            abi.encode(MintParams({key: c.vpammKey, ftIsCurrency0: c.ftIsCurrency0, ftLeg: g.yF, rtLeg: g.xR}))
+        );
+        IERC20(address(c.ft)).safeTransfer(c.issuer, g.wF);
     }
 
     /// @notice v4's settlement callback. Mints the full-range position and pays for it.
     /// @dev Only the PoolManager may call this: it is the one entry point that moves the
     /// core's tokens without a deployer gate, and it is only safe because v4 has already
     /// established a lock before calling back.
+    /// @dev The pool comes in on the payload, so this one body serves both `seedVpamm` and
+    /// `registerCurrency`. `msg.sender` is this contract for the `modifyLiquidity` call, so
+    /// the position is keyed to the core regardless of which of the two drove the unlock.
+    /// @dev Taking the key from the payload rather than from storage does NOT widen the
+    /// surface: v4 calls `unlockCallback` only on the address that called `unlock`, so the
+    /// only bytes that can arrive here are bytes this contract itself passed.
     function unlockCallback(bytes calldata data) external returns (bytes memory) {
         if (msg.sender != address(poolManager)) revert NotPoolManager();
-        (uint256 ftLeg, uint256 rtLeg) = abi.decode(data, (uint256, uint256));
-        (int24 lower, int24 upper) = _fullRange();
-        (uint160 sqrtPriceX96,,,) = poolManager.getSlot0(vpammKey.toId());
+        MintParams memory m = abi.decode(data, (MintParams));
+        (int24 lower, int24 upper) = _fullRange(m.key.tickSpacing);
+        (uint160 sqrtPriceX96,,,) = poolManager.getSlot0(m.key.toId());
         uint128 liq = LiquidityAmounts.getLiquidityForAmounts(
             sqrtPriceX96,
             TickMath.getSqrtPriceAtTick(lower),
             TickMath.getSqrtPriceAtTick(upper),
-            ftIsCurrency0 ? ftLeg : rtLeg,
-            ftIsCurrency0 ? rtLeg : ftLeg
+            m.ftIsCurrency0 ? m.ftLeg : m.rtLeg,
+            m.ftIsCurrency0 ? m.rtLeg : m.ftLeg
         );
         poolManager.modifyLiquidity(
-            vpammKey,
+            m.key,
             IPoolManager.ModifyLiquidityParams({
                 tickLower: lower, tickUpper: upper, liquidityDelta: int256(uint256(liq)), salt: bytes32(0)
             }),
             ""
         );
-        _settle(vpammKey.currency0);
-        _settle(vpammKey.currency1);
+        _settle(m.key.currency0);
+        _settle(m.key.currency1);
         return abi.encode(liq);
     }
 
@@ -316,11 +379,12 @@ contract MetaVifi is IUnlockCallback {
         poolManager.settle();
     }
 
-    /// @dev The widest range the pool's tick spacing admits. Full-range is what makes the
+    /// @dev The widest range the given tick spacing admits. Full-range is what makes the
     /// position a constant-product book over the whole price domain, so navLP() never has
     /// to reason about the position being out of range.
-    function _fullRange() internal view returns (int24 lower, int24 upper) {
-        int24 spacing = vpammKey.tickSpacing;
+    /// @dev Takes the spacing rather than reading `vpammKey`, because each registry entry
+    /// carries its own.
+    function _fullRange(int24 spacing) internal pure returns (int24 lower, int24 upper) {
         lower = TickMath.minUsableTick(spacing);
         upper = TickMath.maxUsableTick(spacing);
     }
@@ -381,7 +445,7 @@ contract MetaVifi is IUnlockCallback {
     /// digit returned. Measured: navLP() reads one 6-dp unit UNDER the float deployed.
     function navLP() public view returns (uint256) {
         if (V4Currency.unwrap(vpammKey.currency0) == address(0)) return 0; // no pool yet
-        (int24 lower, int24 upper) = _fullRange();
+        (int24 lower, int24 upper) = _fullRange(vpammKey.tickSpacing);
         PoolId id = vpammKey.toId();
         (uint160 sqrtPriceX96,,,) = poolManager.getSlot0(id);
         (uint128 liq,,) = poolManager.getPositionInfo(id, address(this), lower, upper, bytes32(0));
