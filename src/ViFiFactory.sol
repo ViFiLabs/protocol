@@ -44,6 +44,7 @@ contract ViFiFactory {
 
     error NotDeployer();
     error NotIssuer();
+    error ZeroRwaLeg();
 
     uint256 internal constant USDC_TO_WAD = 1e12; // 6 dp -> 18 dp
     uint256 internal constant Q192 = 1 << 192;
@@ -128,6 +129,12 @@ contract ViFiFactory {
         GenesisMath.Genesis memory g =
             GenesisMath.construct(c.provision * USDC_TO_WAD, meta.oR(id), c.premium, c.buffer);
         uint256 rwaAmount = g.wF / USDC_TO_WAD;
+        // GenesisMath.ZeroPoolLeg only guards Y_F; W_F can still floor to zero once scaled
+        // to rwaFiat's decimals here, one step further down a chain GenesisMath cannot see
+        // (it is asset-blind). Left unguarded, Curve's own `add_liquidity` would run with
+        // one leg empty and revert on an undecoded Vyper string, not a selector this
+        // contract's caller can rely on.
+        if (rwaAmount == 0) revert ZeroRwaLeg();
 
         IERC20(address(c.ft)).safeTransferFrom(msg.sender, address(this), g.wF);
         IERC20(c.rwaFiat).safeTransferFrom(msg.sender, address(this), rwaAmount);

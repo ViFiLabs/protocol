@@ -18,6 +18,23 @@ import {Currency as V4Currency} from "v4-core/src/types/Currency.sol";
 import {StateLibrary} from "v4-core/src/libraries/StateLibrary.sol";
 import {TickMath} from "v4-core/src/libraries/TickMath.sol";
 
+/// @dev A controllable O_R for test_seedCurrency_refusesARwaLegThatFloorsToZero: the real
+/// Chainlink NGN/USD feed on the pinned block reports O_R ~= 1333, which is far too large
+/// for the reviewer's floor-to-zero input to reproduce — W_F scales with O_R, so the
+/// smallest nonzero provision still clears 1e12 of rwaFiat at that rate. A fixed near-parity
+/// rate is what makes the input reachable without unpinning the fork or touching the feed.
+contract FixedRateSource is IRateSource {
+    uint256 internal immutable r;
+
+    constructor(uint256 r_) {
+        r = r_;
+    }
+
+    function rate() external view returns (uint256) {
+        return r;
+    }
+}
+
 /// @notice `ViFiFactory.createCurrency` against the rented stack (DESIGN-createCurrency.md
 /// D15/D16). The headline property is CM section 5.8 Definition 10's seeding rule — the
 /// vpAMM opens at the PARALLEL price `rho = I_R`, not at `O_R` — which milestone 1 got
@@ -416,5 +433,42 @@ contract FactoryTest is ForkFixture {
         bytes32 id = _createNgn();
         vm.expectRevert(ViFiFactory.NotIssuer.selector);
         factory.seedCurrency(id);
+    }
+
+    /// @dev `GenesisMath.ZeroPoolLeg` guards `Y_F` floor-to-zero, but `rwaAmount = W_F /
+    /// 1e12` is a SECOND, independent floor — one decimal-scaling step further down, in
+    /// `ViFiFactory` rather than `GenesisMath`, which is asset-blind and knows nothing of
+    /// rwaFiat's decimals. `zeta=0, provisionWad=1e12, oR=1e18, iR=1e6` (a near-parity rate
+    /// a fixed-rate stand-in reaches, since the real NGN/USD feed on the pinned block reports
+    /// O_R ~= 1333e18 and never floors this leg): `Y_F = 1` (nonzero, clears ZeroPoolLeg) but
+    /// `W_F = 1e11 < 1e12`, so `rwaAmount` floors to 0 and `add_liquidity` would be asked to
+    /// run with one leg empty.
+    function test_seedCurrency_refusesARwaLegThatFloorsToZero() public {
+        address flatRate = address(new FixedRateSource(1e18));
+        bytes32 id = factory.createCurrency(
+            ViFiFactory.CurrencyParams({
+                name: "ViFi ZZZ",
+                symbol: "vZZZ",
+                rwaFiat: Addresses.CNGN,
+                rateSource: flatRate,
+                issuer: issuer,
+                provision: 1,
+                premium: 1e6,
+                buffer: 0,
+                ssammA: SSAMM_A,
+                ssammFee: SSAMM_FEE,
+                vpammFee: VPAMM_FEE,
+                vpammTickSpacing: VPAMM_TICK_SPACING
+            })
+        );
+        GenesisMath.Genesis memory g = GenesisMath.construct(1e12, 1e18, 1e6, 0);
+        assertGt(g.yF, 0, "Y_F clears GenesisMath's own guard");
+        assertEq(g.wF, 1e11, "W_F floors below 1e12 once scaled to rwaFiat's 6 decimals");
+
+        vm.startPrank(issuer);
+        meta.currency(id).ft.approve(address(factory), g.wF);
+        vm.expectRevert(ViFiFactory.ZeroRwaLeg.selector);
+        factory.seedCurrency(id);
+        vm.stopPrank();
     }
 }
