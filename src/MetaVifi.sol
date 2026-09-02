@@ -207,6 +207,23 @@ contract MetaVifi is IUnlockCallback {
         rt.mint(to, rtOut);
     }
 
+    /// @notice Splits USDC into `id`'s two legs at that currency's own live rate.
+    /// @dev The registry twin of `split`: the same rule, reading the currency's rate source
+    /// and minting its FT and RT instead of the single-currency pair. `lambda` is fixed at
+    /// WAD here too.
+    /// @dev The USDC lands on this contract WITHOUT crediting `aU`, exactly as the singleton
+    /// split does — a split is a mint against dollars the splitter keeps a claim on through
+    /// the two legs, not a contribution to the float.
+    function split(bytes32 id, uint256 usdcIn, address to) external returns (uint256 ftOut, uint256 rtOut) {
+        Currency storage c = _currency(id);
+        usdc.safeTransferFrom(msg.sender, address(this), usdcIn);
+        uint256 wad = usdcIn * USDC_TO_WAD;
+        ftOut = (wad * oR(id)) / 1e18;
+        rtOut = wad;
+        c.ft.mint(to, ftOut);
+        c.rt.mint(to, rtOut);
+    }
+
     /// @notice Opens the FT/cNGN ssAMM leg as a Curve stableswap-ng pool. Callable only by
     /// the deploying address, and only once — everything downstream (milestone 2's ssAMM
     /// swap leg, the G-book's NAV) reads ssammPool, so nothing may repoint it afterward.
@@ -508,9 +525,27 @@ contract MetaVifi is IUnlockCallback {
         return Math.mulDiv(ft.totalSupply(), 1e18, rt.totalSupply()) + rho();
     }
 
-    /// @notice nav = the float plus every booked position, USDC 6 dp.
+    /// @notice nav = the float plus every registered currency's booked position, USDC 6 dp.
+    /// @dev `Valuations.nav`'s exact shape, and with it the unbounded enumeration
+    /// protocol#37 exists to rule on: `currencyIds` only ever grows, `registerCurrency` is
+    /// the only writer, and nothing bounds the loop. Out of scope for the POC
+    /// (DESIGN-createCurrency.md, "What this does not do"), and recorded here because the
+    /// POC now carries the real core's growth problem.
+    /// @dev It sums the POSITIONS and nothing else. `Z_F` — the fiat a genesis parks on this
+    /// contract — is protocol-owned value this sum does not see, so after a construction
+    /// nav() reads below the float that funded it by `V_F(Z_F)` on top of the `V_F(W_F)`
+    /// that genuinely left for the Issuer. Canon's own figure for what the protocol still
+    /// holds is `(1-iota)*Delta^gen_U` (DESIGN-createCurrency.md, "The construction"), which
+    /// this sum does not reach. Task 6 specifies `aU + Sum navLP(id)`; closing the gap needs
+    /// a parked-fiat term nothing in this plan defines.
+    /// @dev The legacy single-currency position is NOT in this sum: it lives outside the
+    /// registry, and `seedVpamm` is deleted in the task after this one.
     function nav() public view returns (uint256) {
-        return aU + navLP();
+        uint256 total = aU;
+        for (uint256 i = 0; i < currencyIds.length; i++) {
+            total += navLP(currencyIds[i]);
+        }
+        return total;
     }
 
     /// @dev Reverts UnknownCurrency for an id registerCurrency (Task 4) has never written.
@@ -553,5 +588,40 @@ contract MetaVifi is IUnlockCallback {
     /// @notice O_R for a registered currency, sourced from its own bound rate source.
     function oR(bytes32 id) public view returns (uint256) {
         return _currency(id).rateSource.rate();
+    }
+
+    /// @notice V_F for a registered currency: the mark on `fAmt` units of its F, WAD.
+    /// core-maths section 3 Definition 4.
+    function vF(bytes32 id, uint256 fAmt) public view returns (uint256) {
+        return Math.mulDiv(fAmt, 1e18, dMark(id));
+    }
+
+    /// @notice V_R for a registered currency: the mark on `rAmt` units of its R, WAD.
+    /// core-maths section 3 Definition 4.
+    function vR(bytes32 id, uint256 rAmt) public view returns (uint256) {
+        return Math.mulDiv(rAmt, rho(id), dMark(id));
+    }
+
+    /// @notice The booked value of `id`'s vpAMM position, USDC 6 dp. What nav() sums.
+    /// @dev The registry twin of navLP(): the same ledger-based read and the same Definition
+    /// 4 marking, off the currency's own key, orientation and token supplies. It never reads
+    /// a token balance, so a stray transfer into this contract cannot inflate it.
+    /// @dev navLP()'s two zero guards are deliberately NOT carried over, because neither is
+    /// reachable for a registered id. `registerCurrency` initialises the position in the same
+    /// transaction that writes the entry and refuses a genesis that minted none
+    /// (`NoLiquidityMinted`), so the pool always exists and the liquidity is always nonzero —
+    /// and a zero liquidity would in any case mark two zero legs rather than misprice
+    /// anything. An unregistered id reverts `UnknownCurrency` in `_currency` instead.
+    function navLP(bytes32 id) public view returns (uint256) {
+        Currency storage c = _currency(id);
+        (int24 lower, int24 upper) = _fullRange(c.vpammKey.tickSpacing);
+        PoolId poolId = c.vpammKey.toId();
+        (uint160 sqrtPriceX96,,,) = poolManager.getSlot0(poolId);
+        (uint128 liq,,) = poolManager.getPositionInfo(poolId, address(this), lower, upper, bytes32(0));
+        (uint256 amt0, uint256 amt1) = LiquidityAmounts.getAmountsForLiquidity(
+            sqrtPriceX96, TickMath.getSqrtPriceAtTick(lower), TickMath.getSqrtPriceAtTick(upper), liq
+        );
+        (uint256 ftAmt, uint256 rtAmt) = c.ftIsCurrency0 ? (amt0, amt1) : (amt1, amt0);
+        return (vR(id, rtAmt) + vF(id, ftAmt)) / USDC_TO_WAD;
     }
 }

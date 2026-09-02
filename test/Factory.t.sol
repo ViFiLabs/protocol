@@ -10,6 +10,7 @@ import {ChainlinkRateSource} from "src/ChainlinkRateSource.sol";
 import {ICurvePool} from "src/interfaces/ICurvePool.sol";
 import {IRateSource} from "src/interfaces/IRateSource.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
+import {ERC20} from "@openzeppelin/contracts/token/ERC20/ERC20.sol";
 import {IPoolManager} from "v4-core/src/interfaces/IPoolManager.sol";
 import {IHooks} from "v4-core/src/interfaces/IHooks.sol";
 import {PoolKey} from "v4-core/src/types/PoolKey.sol";
@@ -32,6 +33,21 @@ contract FixedRateSource is IRateSource {
 
     function rate() external view returns (uint256) {
         return r;
+    }
+}
+
+/// @dev A 6-decimal rwaFiat stand-in, for the second currency the nav() sum test needs.
+/// The fork carries exactly one real fiat token (cNGN) and one real feed,
+/// and a single registered currency cannot distinguish a SUM from a return of the first
+/// element — so the second currency's counter leg is a mock while its Curve pool and its v4
+/// pool are really deployed on the fork. Nothing ever holds a balance of it: `createCurrency`
+/// only names it as the ssAMM's coin 1, and only `seedCurrency` would move any.
+contract MockFiat is ERC20 {
+    constructor() ERC20("Mock KES", "mKES") {}
+
+    /// @dev The whole point of the stand-in: a 6-dp counter leg, as cNGN is.
+    function decimals() public pure override returns (uint8) {
+        return 6;
     }
 }
 
@@ -71,6 +87,22 @@ contract FactoryTest is ForkFixture {
     uint256 internal constant SSAMM_FEE = 0;
     uint24 internal constant VPAMM_FEE = 0;
     int24 internal constant VPAMM_TICK_SPACING = 60;
+
+    // The second currency, a KES corridor on stand-in infrastructure: a fixed rate source
+    // in place of the one real Chainlink feed and a mock 6-dp token in place of the one real
+    // fiat token. Its rate is deliberately far from the NGN feed's ~1333 and its premium is a
+    // DIFFERENT fraction of it (10% against NGN's 5%), so the two positions cannot mark
+    // equal — a nav() that summed one of them twice would otherwise be indistinguishable.
+    // Feasible by Proposition 7(iii): at zeta = 0.5 the ceiling is 2*129*0.5/0.6 = 215
+    // against an FMR of 141.9.
+    uint256 internal constant KES_RATE = 129e18;
+    uint256 internal constant KES_PREMIUM = 12.9e18;
+    uint256 internal constant KES_PROVISION = 60_000e6;
+
+    // The float each construction draws, (1-zeta)*provision scaled to USDC's 6 dp. Both are
+    // exact: zeta = 0.5 halves a whole number of USDC.
+    uint256 internal constant NGN_DRAW = 50_000e6;
+    uint256 internal constant KES_DRAW = 30_000e6;
 
     // 2^96, v4's encoding of a 1:1 price. Only used to stand up the decoy pool in
     // test_registerCurrency_refusesAKeyThatNamesOtherTokens.
@@ -120,6 +152,28 @@ contract FactoryTest is ForkFixture {
 
     function _createNgn() internal returns (bytes32) {
         return _create(PROVISION, PREMIUM, BUFFER);
+    }
+
+    /// @dev The second currency. Deploys its own stand-in rate source and counter leg, so
+    /// the only things it shares with the NGN currency are the float it draws on and the
+    /// registry it lands in.
+    function _createKes() internal returns (bytes32) {
+        return factory.createCurrency(
+            ViFiFactory.CurrencyParams({
+                name: "ViFi KES",
+                symbol: "vKES",
+                rwaFiat: address(new MockFiat()),
+                rateSource: address(new FixedRateSource(KES_RATE)),
+                issuer: issuer,
+                provision: KES_PROVISION,
+                premium: KES_PREMIUM,
+                buffer: BUFFER,
+                ssammA: SSAMM_A,
+                ssammFee: SSAMM_FEE,
+                vpammFee: VPAMM_FEE,
+                vpammTickSpacing: VPAMM_TICK_SPACING
+            })
+        );
     }
 
     function _poolId(bytes32 id) internal view returns (PoolId) {
@@ -253,6 +307,45 @@ contract FactoryTest is ForkFixture {
         assertEq(c.premium, PREMIUM, "I_R recorded");
         assertEq(c.buffer, BUFFER, "zeta recorded");
         assertEq(address(c.rateSource), rateSource, "the currency's own rate source");
+    }
+
+    /// @dev Task 6's headline: `nav()` is the float plus EVERY registered position, summed
+    /// over `currencyIds`. TWO currencies are registered because one cannot tell a sum from a
+    /// return of the first element — and their marks are made unequal (a 10% premium against
+    /// a 5% one) so summing the same position twice is not the sum either.
+    ///
+    /// The two delta assertions are the load-bearing ones. Each registration debits an exact,
+    /// known amount of float and puts a position in its place, so nav()'s movement across it
+    /// is fully determined: a nav() that stopped at `currencyIds[0]` matches the first delta
+    /// and misses the second by the whole KES mark.
+    ///
+    /// `navLP(ngn)` is read AFTER the second construction and used to explain the FIRST
+    /// delta, which is sound because the two currencies share nothing that could move it:
+    /// each has its own FT/RT pair (so its own supply ratio) and its own v4 pool.
+    function test_nav_sumsEveryRegisteredCurrency() public {
+        uint256 navEmpty = meta.nav();
+        assertEq(navEmpty, GENESIS_FLOAT, "an empty registry marks the float alone");
+
+        bytes32 ngn = _createNgn();
+        uint256 navOne = meta.nav();
+        bytes32 kes = _createKes();
+        uint256 navTwo = meta.nav();
+
+        uint256 lpNgn = meta.navLP(ngn);
+        uint256 lpKes = meta.navLP(kes);
+        emit log_named_uint("navLP(vNGN) (USDC 6dp)", lpNgn);
+        emit log_named_uint("navLP(vKES) (USDC 6dp)", lpKes);
+        emit log_named_uint("A_U after both constructions", meta.aU());
+        emit log_named_uint("nav()", navTwo);
+
+        assertGt(lpNgn, 0, "the NGN position is marked");
+        assertGt(lpKes, 0, "the KES position is marked");
+        assertTrue(lpNgn != lpKes, "the two marks differ, so one counted twice is not the sum");
+
+        assertEq(meta.aU(), GENESIS_FLOAT - NGN_DRAW - KES_DRAW, "both draws left the float");
+        assertEq(navOne, navEmpty - NGN_DRAW + lpNgn, "the first currency's position entered nav");
+        assertEq(navTwo, navOne - KES_DRAW + lpKes, "the second entered without displacing the first");
+        assertEq(navTwo, meta.aU() + lpNgn + lpKes, "nav is the float plus every position");
     }
 
     /// @dev Proposition 7(iii) / Remark 6: "a premium so large that the parallel market
