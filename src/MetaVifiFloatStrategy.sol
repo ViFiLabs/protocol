@@ -12,7 +12,7 @@ import {MetaVifi} from "./MetaVifi.sol";
 contract MetaVifiFloatStrategy is BaseStrategy {
     MetaVifi public immutable core;
 
-    constructor(MetaVifi core_) BaseStrategy(address(core_.usdc()), "ViFi Float") {
+    constructor(MetaVifi core_) BaseStrategy(address(core_.usdc()), "ViFi Core Float") {
         core = core_;
         asset.approve(address(core_), type(uint256).max);
     }
