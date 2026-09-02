@@ -11,10 +11,13 @@ import {ICurvePool} from "src/interfaces/ICurvePool.sol";
 import {IRateSource} from "src/interfaces/IRateSource.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {IPoolManager} from "v4-core/src/interfaces/IPoolManager.sol";
+import {IHooks} from "v4-core/src/interfaces/IHooks.sol";
+import {PoolKey} from "v4-core/src/types/PoolKey.sol";
 import {PoolId, PoolIdLibrary} from "v4-core/src/types/PoolId.sol";
 import {Currency as V4Currency} from "v4-core/src/types/Currency.sol";
 import {StateLibrary} from "v4-core/src/libraries/StateLibrary.sol";
 import {TickMath} from "v4-core/src/libraries/TickMath.sol";
+import {Position} from "v4-core/src/libraries/Position.sol";
 
 /// @notice `ViFiFactory.createCurrency` against the rented stack (DESIGN-createCurrency.md
 /// D15/D16). The headline property is CM section 5.8 Definition 10's seeding rule — the
@@ -52,6 +55,10 @@ contract FactoryTest is ForkFixture {
     uint256 internal constant SSAMM_FEE = 0;
     uint24 internal constant VPAMM_FEE = 0;
     int24 internal constant VPAMM_TICK_SPACING = 60;
+
+    // 2^96, v4's encoding of a 1:1 price. Only used to stand up the decoy pool in
+    // test_registerCurrency_refusesAKeyThatNamesOtherTokens.
+    uint160 internal constant SQRT_PRICE_1_TO_1 = 79228162514264337593543950336;
 
     function setUp() public override {
         super.setUp();
@@ -292,5 +299,78 @@ contract FactoryTest is ForkFixture {
         vm.prank(issuer);
         vm.expectRevert(MetaVifi.NotFactory.selector);
         meta.registerCurrency(keccak256("vNGN"), c, g);
+    }
+
+    /// @dev `registerCurrency` is handed `ft`, `rt`, `vpammKey` and `ftIsCurrency0` as four
+    /// separate facts and then moves money against all four. `onlyFactory` makes a key that
+    /// names some other pair a factory bug rather than an attacker's move, but the core is
+    /// the side holding the money: it must not fund a pool whose legs are not the two tokens
+    /// it just minted.
+    ///
+    /// The decoy pool is really initialised first, and deliberately names cNGN/USDC — a pair
+    /// `MetaVifi` genuinely holds a balance of. Without the check the callback reads THAT
+    /// pool's slot0, mints against it, and `_settle` pays out of the core's own holdings; an
+    /// uninitialised decoy would be stopped by v4's own `PoolNotInitialized` and would prove
+    /// nothing about this guard.
+    function test_registerCurrency_refusesAKeyThatNamesOtherTokens() public {
+        bytes32 id = _createNgn();
+        MetaVifi.Currency memory c = meta.currency(id);
+        GenesisMath.Genesis memory g = GenesisMath.construct(PROVISION_WAD, meta.oR(id), PREMIUM, BUFFER);
+
+        // cNGN < USDC by address, so this is a properly sorted, live v4 key in every respect
+        // except that neither leg is this currency's.
+        PoolKey memory decoy = PoolKey({
+            currency0: V4Currency.wrap(Addresses.CNGN),
+            currency1: V4Currency.wrap(Addresses.USDC),
+            fee: VPAMM_FEE,
+            tickSpacing: VPAMM_TICK_SPACING,
+            hooks: IHooks(address(0))
+        });
+        IPoolManager(Addresses.POOL_MANAGER).initialize(decoy, SQRT_PRICE_1_TO_1);
+        c.vpammKey = decoy;
+
+        bytes32 other = keccak256("vGHS");
+        vm.prank(address(factory));
+        vm.expectRevert(abi.encodeWithSelector(MetaVifi.KeyMismatch.selector, other));
+        meta.registerCurrency(other, c, g);
+    }
+
+    /// @dev The orientation flag on its own, with the key left correct. `ftIsCurrency0` is
+    /// what `unlockCallback` branches on to decide which leg amount is `amount0`, so an
+    /// inverted flag offers the FT amount as the RT leg and mints a position of the wrong
+    /// size against a correctly-named pool. Measured before the guard existed: this call
+    /// SUCCEEDED — a silent corruption with no address to point at, which is why the flag is
+    /// checked against the addresses rather than trusted.
+    function test_registerCurrency_refusesAnInvertedCurrencyOrdering() public {
+        bytes32 id = _createNgn();
+        MetaVifi.Currency memory c = meta.currency(id);
+        GenesisMath.Genesis memory g = GenesisMath.construct(PROVISION_WAD, meta.oR(id), PREMIUM, BUFFER);
+
+        c.ftIsCurrency0 = !c.ftIsCurrency0;
+
+        bytes32 other = keccak256("vGHS");
+        vm.prank(address(factory));
+        vm.expectRevert(abi.encodeWithSelector(MetaVifi.KeyMismatch.selector, other));
+        meta.registerCurrency(other, c, g);
+    }
+
+    /// @dev `ZeroPremium` refuses `I_R == 0`, but `Y_F = I_R * X_R / 1e18` floors, so a
+    /// premium of 1 wei against a dust provision seeds `Y_F = 0` through a different door —
+    /// canon's Errata E-10 condition reached without a zero premium. The construction is
+    /// feasible (`Z_F > 0`), so nothing upstream refuses it.
+    ///
+    /// It is refused by **v4**, not by `MetaVifi.NoLiquidityMinted`: `registerCurrency`
+    /// always mints into a pool the factory initialised in the same transaction, so the
+    /// core's position is always empty, and `Position.update` refuses a zero
+    /// `liquidityDelta` on an empty position. That is asserted here rather than the core's
+    /// own guard, because asserting the core's guard would be asserting a line this call can
+    /// never reach — see the report for why the guard is still carried.
+    function test_createCurrency_refusesAGenesisThatMintsNoLiquidity() public {
+        GenesisMath.Genesis memory g = GenesisMath.construct(1e12, IRateSource(rateSource).rate(), 1, BUFFER);
+        assertEq(g.yF, 0, "a 1-wei premium on a dust provision floors the pool leg to zero");
+        assertGt(g.zF, 0, "and the construction is otherwise feasible, so nothing upstream refuses it");
+
+        vm.expectRevert(Position.CannotUpdateEmptyPosition.selector);
+        _create(1, 1, BUFFER);
     }
 }

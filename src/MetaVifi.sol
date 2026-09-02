@@ -77,6 +77,8 @@ contract MetaVifi is IUnlockCallback {
     error ZeroFactory();
     error UnknownCurrency(bytes32 id);
     error CurrencyExists(bytes32 id);
+    error KeyMismatch(bytes32 id);
+    error NoLiquidityMinted(bytes32 id);
 
     IERC20 public immutable usdc;
     IRateSource public immutable rateSource;
@@ -312,6 +314,21 @@ contract MetaVifi is IUnlockCallback {
         // first entry's two pools and push `id` into `currencyIds` a second time, which
         // nav() would then double-count.
         if (address(currencies[id].ft) != address(0)) revert CurrencyExists(id);
+        // `ft`, `rt`, `vpammKey` and `ftIsCurrency0` arrive as four independent facts and
+        // this function moves money against all four, so they are checked against each
+        // other rather than trusted. A key naming some other pair would have
+        // `unlockCallback` size the position off THAT pool's slot0 and `_settle` pay for it
+        // out of whatever the core holds of those two currencies; an inverted
+        // `ftIsCurrency0` swaps which leg amount is offered as amount0 and mints a position
+        // of the wrong size against a correctly-named pool, silently. `onlyFactory` makes
+        // both a factory bug rather than an attacker's move — but the core is the side
+        // holding the money.
+        (address lo, address hi) =
+            address(c.ft) < address(c.rt) ? (address(c.ft), address(c.rt)) : (address(c.rt), address(c.ft));
+        if (
+            V4Currency.unwrap(c.vpammKey.currency0) != lo || V4Currency.unwrap(c.vpammKey.currency1) != hi
+                || c.ftIsCurrency0 != (lo == address(c.ft))
+        ) revert KeyMismatch(id);
         // X_R is WAD; the float is USDC 6 dp. The floor can leave under one 6-dp unit of
         // X_R undrawn — both sides of that residue are core-held (the float keeps it, the
         // position is marked with the full X_R), and it is below the smallest amount the
@@ -326,9 +343,20 @@ contract MetaVifi is IUnlockCallback {
 
         c.ft.mint(address(this), g.f0);
         c.rt.mint(address(this), g.xR);
-        poolManager.unlock(
-            abi.encode(MintParams({key: c.vpammKey, ftIsCurrency0: c.ftIsCurrency0, ftLeg: g.yF, rtLeg: g.xR}))
+        uint128 liq = abi.decode(
+            poolManager.unlock(
+                abi.encode(MintParams({key: c.vpammKey, ftIsCurrency0: c.ftIsCurrency0, ftLeg: g.yF, rtLeg: g.xR}))
+            ),
+            (uint128)
         );
+        // Defense in depth, and knowingly not reachable from here: a genesis that debited
+        // the float, minted F_0 and X_R and deployed nothing must not be allowed to report
+        // success. Today v4 refuses first — the key check above forces the pool to be the
+        // one the factory initialised in this same transaction, so the core's position is
+        // always empty and `Position.update` rejects a zero `liquidityDelta` outright. This
+        // guard does not depend on that continuing to be true, and it is the reason the
+        // unlock's return value is read rather than discarded.
+        if (liq == 0) revert NoLiquidityMinted(id);
         IERC20(address(c.ft)).safeTransfer(c.issuer, g.wF);
     }
 
