@@ -191,7 +191,7 @@ contract SSAMMHook is IHooks, IUnlockCallback {
         config[id] = PoolConfig({amplification: a, wadScale0: scale0, wadScale1: scale1});
     }
 
-    /// @notice Deposits both legs and credits the caller a share of the pool.
+    /// @notice Deposits both legs from the caller and credits `to` a share of the pool.
     /// @dev The first deposit mints `D` itself, which at balanced reserves is exactly the
     /// two legs summed in WAD. Every later deposit is pro-rata on `D`:
     /// `shares = totalShares * (D_after - D_before) / D_before`. Pro-rata on the SUM of the
