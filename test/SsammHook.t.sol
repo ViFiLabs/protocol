@@ -712,25 +712,45 @@ contract SsammHookTest is ForkFixture {
         assertApproxEqRel(ftBack, SWAP_IN_FT, 1e12, "and loses only the rounding");
     }
 
-    /// @dev The invariant is what a swap moves ALONG, so `D` survives it. Asserted in both
-    /// directions at once: it may not fall (that would be value leaving the pool) and it may
-    /// not rise beyond the rounding residue (that would be the swapper overpaying). A
-    /// constant-product quote lands 0.45% above, four orders outside the band.
+    /// @dev The invariant is what a swap moves ALONG, so `D` survives one -- in all FOUR
+    /// shapes a swap comes in, because the slack differs by shape and only two of them have
+    /// any. When the rounded leg is the 6-dp one, `_fromWad` keeps up to a whole fiat unit
+    /// (1e12 in WAD) with the pool. When it is the 18-dp one, the floor and the ceil are both
+    /// no-ops and `SsammMath`'s convergence tolerance is the ENTIRE budget -- which is the
+    /// tightest case and the one worth having.
     function test_swap_conservesD() public {
         _deposit(lp, FT_LEG, FIAT_LEG);
-        (uint256 r0, uint256 r1) = hook.reserves(id);
-        uint256 dBefore = SsammMath.d(_wad(true, r0), _wad(false, r1), SSAMM_A);
+        uint256 dBefore = _currentD();
         assertEq(dBefore, FIRST_DEPOSIT_SHARES, "the balanced pool's D is the sum of its legs");
+        uint256 balanced = vm.snapshotState();
 
-        SsammSwapRouter router = _router();
-        ft.mint(address(router), SWAP_IN_FT);
-        _swapExactIn(router, key, ftIsCurrency0, SWAP_IN_FT);
+        SsammSwapRouter forward = _router();
+        ft.mint(address(forward), SWAP_IN_FT);
+        _swapExactIn(forward, key, ftIsCurrency0, SWAP_IN_FT);
+        _assertDConserved(dBefore, 1e12, "exact input, 6-dp output");
 
-        (uint256 a0, uint256 a1) = hook.reserves(id);
-        uint256 dAfter = SsammMath.d(_wad(true, a0), _wad(false, a1), SSAMM_A);
+        vm.revertToState(balanced);
 
-        assertGe(dAfter, dBefore, "a swap never takes value out of the pool");
-        assertApproxEqRel(dAfter, dBefore, 1e11, "the curve, not the pool, priced it");
+        SsammSwapRouter reverse = _router();
+        fundCNGN(address(reverse), SWAP_IN_FIAT);
+        _swapExactIn(reverse, key, !ftIsCurrency0, SWAP_IN_FIAT);
+        _assertDConserved(dBefore, 0, "exact input, 18-dp output");
+
+        vm.revertToState(balanced);
+
+        // Exact output charging the 18-dp leg: `_fromWad`'s ceil has nothing to round up
+        // either, so this is the no-slack case again, from the other side of the quote.
+        SsammSwapRouter buyer = _router();
+        ft.mint(address(buyer), 2 * SWAP_IN_FT);
+        _swapExactOut(buyer, key, ftIsCurrency0, SWAP_IN_FIAT);
+        _assertDConserved(dBefore, 0, "exact output, 18-dp input");
+
+        vm.revertToState(balanced);
+
+        SsammSwapRouter buyer2 = _router();
+        fundCNGN(address(buyer2), 2 * SWAP_IN_FIAT);
+        _swapExactOut(buyer2, key, !ftIsCurrency0, SWAP_IN_FT);
+        _assertDConserved(dBefore, 1e12, "exact output, 6-dp input");
     }
 
     /// @dev Exact output: the swapper names what it wants and the hook charges for it. The
@@ -1096,6 +1116,33 @@ contract SsammHookTest is ForkFixture {
 
     function _router() internal returns (SsammSwapRouter) {
         return new SsammSwapRouter(IPoolManager(Addresses.POOL_MANAGER));
+    }
+
+    /// @dev The fixture pool's `D`, from the reserves the hook currently reports.
+    function _currentD() internal view returns (uint256) {
+        (uint256 r0, uint256 r1) = hook.reserves(id);
+        return SsammMath.d(_wad(true, r0), _wad(false, r1), SSAMM_A);
+    }
+
+    /// @dev `D` after a swap against `D` before it. The band is ASYMMETRIC and both edges are
+    /// load-bearing.
+    ///
+    /// Below, exactly one wei, and never more. That wei is `SsammMath`'s own stated
+    /// convergence tolerance rather than a leak: `y` closes to within 1 wei of a root that is
+    /// irrational, and truncating it can land on the swapper's side of it. Measured against
+    /// the 60-digit reference on the 18-dp arms, the true shortfall is 0.067 wei of `D` --
+    /// two successive floors, `y`'s and then `d`'s own, are what round it into a whole one.
+    /// The old form of this test asserted `dAfter >= dBefore` and passed only because it was
+    /// never run in a direction where the floor had nothing to give it.
+    ///
+    /// Above, one token unit of whichever leg the pool rounded, which is exactly the residue
+    /// the floor and the ceil deliberately keep -- `slackWad` is zero when that leg is the
+    /// 18-dp one, because then they keep nothing. This is the edge a constant-product quote
+    /// breaks, and it breaks it by seven orders more than the whole band.
+    function _assertDConserved(uint256 dBefore, uint256 slackWad, string memory what) internal view {
+        uint256 dAfter = _currentD();
+        assertGe(dAfter + 1, dBefore, string.concat(what, ": D fell past the solver's own wei"));
+        assertLe(dAfter, dBefore + slackWad, string.concat(what, ": D rose past the rounding residue"));
     }
 
     /// @dev The price limit is the one a real router passes, not the hook's business: the
