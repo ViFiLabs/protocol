@@ -81,6 +81,17 @@ contract SsammMathTest is Test {
         SsammMath.d(99999999000000000000002440, 1000000000000000000, 404);
     }
 
+    /// @dev A second, distinct failure mode found by exploratory fuzzing of `y` alone: an
+    /// (x, dInvariant, a) triple where dInvariant is enormous relative to x -- a pair
+    /// `d` could never itself produce (D <= S always), but that `y` has no way to refuse,
+    /// since dInvariant arrives as a free input. Before this fix it raised a bare
+    /// Panic(0x11) from inside Math.mulDiv, indistinguishable from a genuine defect.
+    /// Pinned exactly as found.
+    function test_y_revertsOutOfDomain() public {
+        vm.expectRevert(SsammMath.OutOfDomain.selector);
+        SsammMath.y(1, 129235283466363132073419459699, 993561);
+    }
+
     function _ffi(string memory fn, uint256 x, uint256 other, uint256 a) internal returns (uint256) {
         string[] memory inputs = new string[](6);
         inputs[0] = "python3";

@@ -16,6 +16,14 @@ library SsammMath {
     /// instead returned the half-converged value would fail silently, so this reverts.
     error DidNotConverge();
 
+    /// @dev x and dInvariant describe a point Newton is never given the chance to attempt:
+    /// an intermediate term overflows uint256 before the first iteration runs. Distinct
+    /// from DidNotConverge, which is a failure to close within budget on an otherwise
+    /// representable computation -- `d` can never produce a dInvariant this triggers on
+    /// (D <= x + y always), but `y` takes dInvariant as a free input and has no other way
+    /// to refuse an (x, dInvariant) pair that does not correspond to any real reserve pair.
+    error OutOfDomain();
+
     /// @notice Solves D from reserves x, y and amplification a. Seeded at S = x + y.
     function d(uint256 x, uint256 y, uint256 a) internal pure returns (uint256) {
         uint256 s = x + y;
@@ -45,14 +53,14 @@ library SsammMath {
 
         // c = D^3 / (4*x*Ann), b = x + D/Ann -- the quadratic y^2 + (b-D)*y - c = 0 in y.
         uint256 c = dInvariant;
-        c = Math.mulDiv(c, dInvariant, x * N);
-        c = Math.mulDiv(c, dInvariant, ann * N);
+        c = _mulDiv(c, dInvariant, x * N);
+        c = _mulDiv(c, dInvariant, ann * N);
         uint256 b = x + dInvariant / ann;
 
         uint256 yy = dInvariant;
         for (uint256 i = 0; i < MAX_ITERATIONS; i++) {
             uint256 yPrev = yy;
-            yy = (Math.mulDiv(yy, yy, 1) + c) / (2 * yy + b - dInvariant);
+            yy = (_mulDiv(yy, yy, 1) + c) / (2 * yy + b - dInvariant);
 
             if (_within1(yy, yPrev)) return yy;
         }
@@ -61,5 +69,15 @@ library SsammMath {
 
     function _within1(uint256 a, uint256 b) private pure returns (bool) {
         return a > b ? a - b <= 1 : b - a <= 1;
+    }
+
+    /// @dev Math.mulDiv reverts with a bare Panic(0x11) when the true product does not fit
+    /// in 256 bits -- indistinguishable, to a caller, from a defect in this library. This
+    /// repeats mulDiv's own overflow check (OZ Math.sol's `denominator <= high` test) up
+    /// front so the same condition instead reverts through the named OutOfDomain error.
+    function _mulDiv(uint256 p, uint256 q, uint256 denominator) private pure returns (uint256) {
+        (uint256 high,) = Math.mul512(p, q);
+        if (high != 0 && denominator <= high) revert OutOfDomain();
+        return Math.mulDiv(p, q, denominator);
     }
 }
