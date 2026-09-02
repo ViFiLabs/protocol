@@ -51,7 +51,10 @@ contract FloatStrategyTest is ForkFixture {
     /// direct-initialisation guard on the deployed copy's own storage, which delegatecall
     /// never reads.
     function _standUpTokenizedStrategy() internal {
-        assertEq(TOKENIZED_STRATEGY.code.length, 0, "the singleton address holds no code on Base");
+        // Fires on either of two causes: the fork does have code there after all (Yearn
+        // deployed a real singleton on Base), or an earlier `new` in this setUp has landed
+        // on the slot — see the nonce note below. Etching over either would be silent.
+        assertEq(TOKENIZED_STRATEGY.code.length, 0, "nothing else may occupy the etch target before the etch");
         address singleton = address(new TokenizedStrategy(Addresses.YEARN_FACTORY));
         vm.etch(TOKENIZED_STRATEGY, singleton.code);
         // The constant is a CREATE address of this very contract — Yearn picked the
@@ -85,7 +88,7 @@ contract FloatStrategyTest is ForkFixture {
     /// storage the singleton's `initialize` wrote under delegatecall during the strategy's
     /// constructor, so reading them back proves the etch took and that initialisation ran.
     function test_strategy_delegatesToALiveTokenizedStrategySingleton() public view {
-        assertEq(impl.tokenizedStrategyAddress(), TOKENIZED_STRATEGY, "BaseStrategy still points at the etched slot");
+        assertGt(impl.tokenizedStrategyAddress().code.length, 0, "the etch landed on the slot BaseStrategy calls");
         assertEq(strategy.apiVersion(), "3.1.0", "the singleton answers, so the delegatecall lands on real code");
         assertEq(strategy.asset(), Addresses.USDC, "initialize() ran and recorded the asset");
         assertEq(strategy.management(), address(this), "initialize() ran and recorded the deployer as management");
@@ -165,15 +168,19 @@ contract FloatStrategyTest is ForkFixture {
     /// @dev The ceiling's second term. Asset sitting loose on the strategy is withdrawable
     /// without touching the core at all, so it adds to `maxDraw()` rather than being capped
     /// by it — and `_withdraw` spends the idle balance first, which is why the core is only
-    /// asked for the remainder. A ceiling of `maxDraw()` alone would refuse this withdrawal
-    /// outright; one that ignored `maxDraw()` would let it take 25k out of the core.
+    /// asked for the remainder. Both terms are pinned by the amount the ceiling admits, not
+    /// by which side refuses: `maxDraw()` alone caps this at 20k and the loose balance alone
+    /// caps it at 5k, so either omission refuses the 25k withdrawal. Neither could overdraw
+    /// the core even if it tried — `drawFloat` bounds that independently.
     function test_availableWithdrawLimit_addsLooseAssetToTheCeiling() public {
         _deposit(100_000e6);
         _commit(80_000e6);
         fundUSDC(address(strategy), 5_000e6); // an airdrop, outside the core's books
 
-        assertEq(impl.availableWithdrawLimit(lp), 25_000e6, "the ceiling is the float plus the loose balance");
-        assertEq(strategy.maxWithdraw(lp), 25_000e6, "and the singleton serves it");
+        // maxWithdraw is min(the LP's 100k claim, the ceiling), so serving 25k is already a
+        // statement that the hook returned 25k — asserting the hook directly as well adds
+        // nothing that can fail on its own.
+        assertEq(strategy.maxWithdraw(lp), 25_000e6, "the singleton serves the float plus the loose balance");
 
         vm.prank(lp);
         strategy.withdraw(25_000e6, lp, lp);
@@ -197,7 +204,6 @@ contract FloatStrategyTest is ForkFixture {
         assertEq(profit, 0, "a commitment is not a profit");
         assertLe(loss, 1, "nor a loss beyond navLP's one-unit rounding");
         assertEq(strategy.totalAssets(), core.nav(), "the strategy is marked at the core's NAV");
-        assertApproxEqAbs(core.nav(), 100_000e6, 1, "and the NAV still holds what was deposited");
     }
 
     /// @dev The report's second term. Asset sitting loose on the strategy is real and

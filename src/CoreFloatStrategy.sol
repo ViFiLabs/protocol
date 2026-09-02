@@ -30,6 +30,13 @@ contract CoreFloatStrategy is BaseStrategy {
     /// loss of everything deployed and burn the depositors' shares for it. `nav()` is what
     /// makes a deployment value-conserving, which is the property Task 8 exists to
     /// establish. Loose `asset` is added because it is real and outside the core's books.
+    /// @dev PRECONDITION: `nav()` is the whole core's NAV and is taken here as THIS
+    /// strategy's claim, which holds only while this strategy is the core's sole funder of
+    /// equity. At milestone 1 it is: `setFloatStrategy` binds one address once, A_U has no
+    /// other source, and every NAV_LP term is seeded out of A_U. Nothing enforces it beyond
+    /// that, and no test pins it — a second float provider, or a NAV term funded from
+    /// anywhere but the float, would make this over-mark the strategy by the other funder's
+    /// share. Revisit at milestone 2 before adding either.
     function _harvestAndReport() internal view override returns (uint256) {
         return core.nav() + asset.balanceOf(address(this));
     }
