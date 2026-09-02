@@ -3,7 +3,17 @@ pragma solidity 0.8.30;
 
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {SafeERC20} from "@openzeppelin/contracts/token/ERC20/utils/SafeERC20.sol";
+import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
 import {IPoolManager} from "v4-core/src/interfaces/IPoolManager.sol";
+import {IUnlockCallback} from "v4-core/src/interfaces/callback/IUnlockCallback.sol";
+import {IHooks} from "v4-core/src/interfaces/IHooks.sol";
+import {PoolKey} from "v4-core/src/types/PoolKey.sol";
+import {PoolId, PoolIdLibrary} from "v4-core/src/types/PoolId.sol";
+import {Currency} from "v4-core/src/types/Currency.sol";
+import {TickMath} from "v4-core/src/libraries/TickMath.sol";
+import {StateLibrary} from "v4-core/src/libraries/StateLibrary.sol";
+import {TransientStateLibrary} from "v4-core/src/libraries/TransientStateLibrary.sol";
+import {LiquidityAmounts} from "v4-core/test/utils/LiquidityAmounts.sol";
 import {FT} from "./FT.sol";
 import {RT} from "./RT.sol";
 import {IRateSource} from "./interfaces/IRateSource.sol";
@@ -11,8 +21,11 @@ import {ICurveNGFactory} from "./interfaces/ICurveNGFactory.sol";
 
 /// @notice The irreducible ViFi surface: mint and burn two legs against an oracle rate.
 /// Everything else the POC needs is rented (DESIGN.md D4-D8).
-contract Core {
+contract Core is IUnlockCallback {
     using SafeERC20 for IERC20;
+    using PoolIdLibrary for PoolKey;
+    using StateLibrary for IPoolManager;
+    using TransientStateLibrary for IPoolManager;
 
     error DrawExceedsMax(uint256 requested, uint256 max);
     error NotDeployer();
@@ -20,6 +33,8 @@ contract Core {
     error ZeroFloatStrategy();
     error NotFloatStrategy();
     error SsammPoolAlreadySet();
+    error VpammPoolAlreadySet();
+    error NotPoolManager();
 
     IERC20 public immutable usdc;
     IRateSource public immutable rateSource;
@@ -27,6 +42,8 @@ contract Core {
     RT public immutable rt;
 
     uint256 internal constant USDC_TO_WAD = 1e12; // 6 dp -> 18 dp
+    uint256 internal constant Q96 = 1 << 96;
+    uint256 internal constant Q192 = 1 << 192;
 
     IERC20 public immutable cngn;
     address public immutable curveFactory;
@@ -47,6 +64,20 @@ contract Core {
     /// @dev The pool is its own ERC-20 LP token (DESIGN.md D10), so this address is the
     /// entire G-book: no wrapper, no registry, no claim ledger.
     address public ssammPool;
+
+    /// @notice The RT/FT Uniswap v4 pool, no hook. Zero until openVpammPool initialises it.
+    /// @dev The core holds the position itself (unlock -> modifyLiquidity, this contract as
+    /// the position owner), which is what makes NAV_LP core-side rather than an NFT balance
+    /// held somewhere else.
+    PoolKey public vpammKey;
+
+    /// @notice Whether FT sorted below RT, and so became v4's currency0.
+    /// @dev v4 requires currency0 < currency1 by address. FT and RT are CREATEd by this
+    /// contract's constructor, so which one sorts first is a property of the core's own
+    /// address: discovered at openVpammPool, never assumed. Every price and amount read
+    /// afterwards branches on this, and getting it backwards yields a pool that works
+    /// perfectly while quoting the reciprocal.
+    bool public ftIsCurrency0;
 
     modifier onlyFloatStrategy() {
         if (msg.sender != floatStrategy) revert NotFloatStrategy();
@@ -113,6 +144,25 @@ contract Core {
         ssammPool = pool;
     }
 
+    /// @notice Opens the vpAMM leg as a vanilla full-range Uniswap v4 pool, RT against FT,
+    /// no hook, initialised at O_R. Callable only by the deploying address, and only once:
+    /// pR(), navLP() and nav() all read vpammKey, so a repointable key would let any address
+    /// choose the price the core marks its own book at.
+    /// @dev No hook is the point of the leg. The invariant the vpAMM needs at milestone 1 is
+    /// that the core, not a position NFT, owns the liquidity — that is an unlock/callback
+    /// property, not a hook one.
+    function openVpammPool(uint24 fee, int24 tickSpacing) external {
+        if (msg.sender != deployer) revert NotDeployer();
+        if (Currency.unwrap(vpammKey.currency0) != address(0)) revert VpammPoolAlreadySet();
+        (Currency c0, Currency c1) = address(rt) < address(ft)
+            ? (Currency.wrap(address(rt)), Currency.wrap(address(ft)))
+            : (Currency.wrap(address(ft)), Currency.wrap(address(rt)));
+        ftIsCurrency0 = Currency.unwrap(c0) == address(ft);
+        vpammKey =
+            PoolKey({currency0: c0, currency1: c1, fee: fee, tickSpacing: tickSpacing, hooks: IHooks(address(0))});
+        poolManager.initialize(vpammKey, _sqrtPriceX96FromOr());
+    }
+
     /// @notice Pulls USDC from the float strategy into the float.
     function putFloat(uint256 amount) external onlyFloatStrategy {
         aU += amount;
@@ -130,8 +180,138 @@ contract Core {
         usdc.safeTransfer(msg.sender, amount);
     }
 
+    /// @notice Deploys `usdcFromFloat` of the float into the vpAMM as one full-range
+    /// position owned by this contract.
+    /// @dev Deployer-gated but deliberately NOT once-only: adding liquidity later is a
+    /// legitimate operation in a way that re-pointing a pool is not, and every call is
+    /// still bounded by maxDraw(), so it cannot deploy value the float does not hold.
+    /// @dev aU falls by exactly what left the float. The intent is that the same value
+    /// reappears in navLP(), keeping nav() = A_U + Sum NAV_LP conserved across a
+    /// deployment; it currently does not — see navLP()'s note and the finding recorded in
+    /// test_genesis_navLP_doubleCountsTheDeployedFloat.
+    function seedVpamm(uint256 usdcFromFloat) external returns (uint128 liquidity) {
+        if (msg.sender != deployer) revert NotDeployer();
+        uint256 max = maxDraw();
+        if (usdcFromFloat > max) revert DrawExceedsMax(usdcFromFloat, max);
+        aU -= usdcFromFloat;
+        uint256 wad = usdcFromFloat * USDC_TO_WAD;
+        uint256 ftLeg = (wad * oR()) / 1e18; // the same split() uses, so the legs open at O_R
+        uint256 rtLeg = wad;
+        ft.mint(address(this), ftLeg);
+        rt.mint(address(this), rtLeg);
+        liquidity = abi.decode(poolManager.unlock(abi.encode(ftLeg, rtLeg)), (uint128));
+    }
+
+    /// @notice v4's settlement callback. Mints the full-range position and pays for it.
+    /// @dev Only the PoolManager may call this: it is the one entry point that moves the
+    /// core's tokens without a deployer gate, and it is only safe because v4 has already
+    /// established a lock before calling back.
+    function unlockCallback(bytes calldata data) external returns (bytes memory) {
+        if (msg.sender != address(poolManager)) revert NotPoolManager();
+        (uint256 ftLeg, uint256 rtLeg) = abi.decode(data, (uint256, uint256));
+        (int24 lower, int24 upper) = _fullRange();
+        (uint160 sqrtPriceX96,,,) = poolManager.getSlot0(vpammKey.toId());
+        uint128 liq = LiquidityAmounts.getLiquidityForAmounts(
+            sqrtPriceX96,
+            TickMath.getSqrtPriceAtTick(lower),
+            TickMath.getSqrtPriceAtTick(upper),
+            ftIsCurrency0 ? ftLeg : rtLeg,
+            ftIsCurrency0 ? rtLeg : ftLeg
+        );
+        poolManager.modifyLiquidity(
+            vpammKey,
+            IPoolManager.ModifyLiquidityParams({
+                tickLower: lower, tickUpper: upper, liquidityDelta: int256(uint256(liq)), salt: bytes32(0)
+            }),
+            ""
+        );
+        _settle(vpammKey.currency0);
+        _settle(vpammKey.currency1);
+        return abi.encode(liq);
+    }
+
+    /// @dev Pays whatever the position owes by syncing, transferring and settling. A
+    /// currency the core does NOT owe is skipped rather than settled: v4 refuses to close
+    /// the lock while any delta is nonzero, so paying the wrong currency here cannot pass
+    /// silently — the untouched one still reverts the whole unlock.
+    function _settle(Currency currency) internal {
+        int256 owed = poolManager.currencyDelta(address(this), currency);
+        if (owed >= 0) return;
+        poolManager.sync(currency);
+        IERC20(Currency.unwrap(currency)).safeTransfer(address(poolManager), uint256(-owed));
+        poolManager.settle();
+    }
+
+    /// @dev The widest range the pool's tick spacing admits. Full-range is what makes the
+    /// position a constant-product book over the whole price domain, so navLP() never has
+    /// to reason about the position being out of range.
+    function _fullRange() internal view returns (int24 lower, int24 upper) {
+        int24 spacing = vpammKey.tickSpacing;
+        lower = TickMath.minUsableTick(spacing);
+        upper = TickMath.maxUsableTick(spacing);
+    }
+
+    /// @dev O_R as a v4 sqrt price. v4 encodes price as amount1/amount0 in RAW token units;
+    /// FT and RT are both 18 dp, so the raw ratio IS the real one and no decimal correction
+    /// is needed. Which way up it goes is the whole content of ftIsCurrency0: with FT as
+    /// currency0 the pool quotes RT per FT (USD per NGN, 1/O_R), otherwise FT per RT (O_R).
+    /// sqrt(x * 2^192) = sqrt(x) * 2^96; mulDiv carries the 512-bit intermediate, and the
+    /// result of sqrt() on a uint256 is below 2^128, so the uint160 cast cannot truncate.
+    function _sqrtPriceX96FromOr() internal view returns (uint160) {
+        uint256 rate = oR();
+        uint256 ratioX192 = ftIsCurrency0 ? Math.mulDiv(1e18, Q192, rate) : Math.mulDiv(rate, Q192, 1e18);
+        return uint160(Math.sqrt(ratioX192));
+    }
+
     /// @notice How much of the float may leave right now.
     function maxDraw() public view returns (uint256) {
         return aU;
+    }
+
+    /// @notice P_R read back out of the pool, NGN per USD in WAD.
+    /// @dev The pool's own price, not the oracle's: at genesis the two agree because
+    /// openVpammPool initialised at O_R, and afterwards they are free to diverge — that
+    /// divergence is what milestone 2's funding rule prices.
+    /// @dev sqrtPriceX96^2 is up to 2^320, so the squaring goes through mulDiv rather than
+    /// a plain multiply; the two Q96 divisions leave price * 1e18.
+    function pR() public view returns (uint256) {
+        (uint160 sqrtPriceX96,,,) = poolManager.getSlot0(vpammKey.toId());
+        uint256 priceX96 = Math.mulDiv(sqrtPriceX96, sqrtPriceX96, Q96);
+        uint256 raw = Math.mulDiv(priceX96, 1e18, Q96); // amount1 per amount0, WAD
+        return ftIsCurrency0 ? (1e36 / raw) : raw;
+    }
+
+    /// @notice The booked value of the core's vpAMM position, USDC 6 dp.
+    /// @dev Ledger-based, per canon: it reads the position's liquidity out of the
+    /// PoolManager and values the two legs at the live price. It never reads a token
+    /// balance, so a stray transfer into this contract cannot inflate it — and it is not
+    /// booked at cost, so nav() = A_U + NAV_LP is a real reconciliation rather than a
+    /// restatement of what seedVpamm subtracted.
+    /// @dev UNRESOLVED, and the reason nav() does not currently conserve. This prices RT
+    /// at par (1 RT = 1 USD in WAD) and FT at pR() and adds them, but seedVpamm mints the
+    /// two legs as one split unit per dollar — `O_R` FT plus 1 RT recombines to $1 — so
+    /// the pair is worth what it cost, not twice it, and this reads exactly 2x. The
+    /// recombine and pool constraints together give
+    /// NAV_LP = (rtAmt * P_R + ftAmt) / (P_R + O_R), which reduces to rtAmt at P_R == O_R.
+    /// Left as the brief specifies pending a decision on the valuation model; see
+    /// test_genesis_navLP_doubleCountsTheDeployedFloat.
+    /// @dev Rounds down, so the residue stays protocol-side.
+    function navLP() public view returns (uint256) {
+        if (Currency.unwrap(vpammKey.currency0) == address(0)) return 0; // no pool yet
+        (int24 lower, int24 upper) = _fullRange();
+        PoolId id = vpammKey.toId();
+        (uint160 sqrtPriceX96,,,) = poolManager.getSlot0(id);
+        (uint128 liq,,) = poolManager.getPositionInfo(id, address(this), lower, upper, bytes32(0));
+        if (liq == 0) return 0; // pool open, nothing deployed into it yet
+        (uint256 amt0, uint256 amt1) = LiquidityAmounts.getAmountsForLiquidity(
+            sqrtPriceX96, TickMath.getSqrtPriceAtTick(lower), TickMath.getSqrtPriceAtTick(upper), liq
+        );
+        (uint256 ftAmt, uint256 rtAmt) = ftIsCurrency0 ? (amt0, amt1) : (amt1, amt0);
+        return (rtAmt + Math.mulDiv(ftAmt, 1e18, pR())) / USDC_TO_WAD;
+    }
+
+    /// @notice nav = the float plus every booked position, USDC 6 dp.
+    function nav() public view returns (uint256) {
+        return aU + navLP();
     }
 }

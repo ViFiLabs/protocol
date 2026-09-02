@@ -7,23 +7,70 @@ import {Core} from "src/Core.sol";
 import {ChainlinkRateSource} from "src/ChainlinkRateSource.sol";
 import {ICurvePool} from "src/interfaces/ICurvePool.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
+import {IPoolManager} from "v4-core/src/interfaces/IPoolManager.sol";
+import {IHooks} from "v4-core/src/interfaces/IHooks.sol";
+import {PoolKey} from "v4-core/src/types/PoolKey.sol";
+import {PoolId, PoolIdLibrary} from "v4-core/src/types/PoolId.sol";
+import {Currency} from "v4-core/src/types/Currency.sol";
+import {StateLibrary} from "v4-core/src/libraries/StateLibrary.sol";
 
 contract GenesisTest is ForkFixture {
     Core internal core;
+    address internal rateSource;
 
     // Task 3's probe (test_curveAcceptsZeroFee in Probes.t.sol): the factory accepted a
     // literal zero fee and the deployed pool's own fee() read back 0.
     uint256 internal constant CURVE_FEE = 0;
 
+    // The vpAMM opens with a zero LP fee and 60-tick spacing, the brief's parameters.
+    uint24 internal constant VPAMM_FEE = 0;
+    int24 internal constant VPAMM_TICK_SPACING = 60;
+
+    // Derived off-chain from the pinned block's RAW Chainlink answer, NOT from the core:
+    // NGN/USD latestRoundData().answer = 75018 at 8 dp, so O_R = 1e26 / 75018 =
+    // 1333013410114905755951 (1,333.01 NGN per USD, which is the CBN NFEM window at that
+    // date). sqrtPriceX96 = isqrt(price * 2**192) for each ordering, where v4's price is
+    // amount1/amount0 in raw units and both legs are 18 dp:
+    //   FT as currency0 -> price = RT/FT = USD per NGN  = 1e18/O_R
+    //   RT as currency0 -> price = FT/RT = NGN per USD  = O_R/1e18
+    // Pinning both means the price the core writes into v4 is checked against a number
+    // computed by a different tool from the feed's own output, not against itself.
+    uint160 internal constant SQRT_PRICE_FT_FIRST = 2170012944627837969021660482;
+    uint160 internal constant SQRT_PRICE_RT_FIRST = 2892656355311842449838955230134;
+
     function setUp() public override {
         super.setUp();
-        core = new Core(
-            Addresses.USDC,
-            Addresses.CNGN,
-            address(new ChainlinkRateSource(Addresses.NGN_USD_FEED)),
-            Addresses.CURVE_NG_FACTORY,
-            Addresses.POOL_MANAGER
-        );
+        rateSource = address(new ChainlinkRateSource(Addresses.NGN_USD_FEED));
+        core = _deployCore();
+        // lp stands in for the Task-9 float strategy, exactly as FloatTest binds it:
+        // the vpAMM leg is seeded out of the float, so the float has to be fillable.
+        core.setFloatStrategy(lp);
+    }
+
+    /// @dev Fills the float to `amount` through the bound strategy, which is the only
+    /// route into aU.
+    function _fillFloat(uint256 amount) internal {
+        fundUSDC(lp, amount);
+        vm.startPrank(lp);
+        IERC20(Addresses.USDC).approve(address(core), amount);
+        core.putFloat(amount);
+        vm.stopPrank();
+    }
+
+    function _deployCore() internal returns (Core) {
+        return new Core(Addresses.USDC, Addresses.CNGN, rateSource, Addresses.CURVE_NG_FACTORY, Addresses.POOL_MANAGER);
+    }
+
+    function _vpammId() internal view returns (PoolId) {
+        (Currency c0, Currency c1, uint24 fee, int24 tickSpacing, IHooks hooks) = core.vpammKey();
+        return
+            PoolIdLibrary.toId(
+                PoolKey({currency0: c0, currency1: c1, fee: fee, tickSpacing: tickSpacing, hooks: hooks})
+            );
+    }
+
+    function _slot0() internal view returns (uint160 sqrtPriceX96, int24 tick) {
+        (sqrtPriceX96, tick,,) = StateLibrary.getSlot0(IPoolManager(Addresses.POOL_MANAGER), _vpammId());
     }
 
     /// @dev protocol#50: the Issuer is the first Guarantor and seeds the book 1:1,
@@ -92,5 +139,257 @@ contract GenesisTest is ForkFixture {
         core.openSsammPool(100, CURVE_FEE);
         vm.expectRevert(Core.SsammPoolAlreadySet.selector);
         core.openSsammPool(100, CURVE_FEE);
+    }
+
+    /// @dev The headline vpAMM assertion: the pool opens at the oracle rate, so the price
+    /// the core reads back out of Uniswap agrees with the price it put in.
+    ///
+    /// P_R == O_R on its own is a WEAK check, and deliberately not the only one here:
+    /// _sqrtPriceX96FromOr() and pR() branch on the same ftIsCurrency0, so flipping BOTH
+    /// branches leaves the equality intact while the pool quotes the reciprocal — a pool
+    /// that works perfectly and is upside down. The two assertions after it are what
+    /// actually pin the orientation, and neither is derived from the core:
+    ///   1. the stored sqrtPriceX96 against a constant computed off-chain from the feed's
+    ///      own raw answer, and
+    ///   2. the sign of the pool's tick against the FT/RT address ordering read directly
+    ///      off the two token contracts.
+    function test_genesis_vpammOpensAtPrEqualsOr() public {
+        _fillFloat(100_000e6);
+
+        core.openVpammPool(VPAMM_FEE, VPAMM_TICK_SPACING);
+        uint128 liq = core.seedVpamm(50_000e6);
+
+        assertGt(liq, 0, "position minted");
+        assertApproxEqRel(core.pR(), core.oR(), 1e15, "P_R = O_R at genesis");
+        assertEq(core.aU(), 50_000e6, "float reduced by what was deployed");
+
+        // Ordering read off the tokens themselves, never off the core's stored flag.
+        bool ftFirst = address(core.ft()) < address(core.rt());
+        assertEq(core.ftIsCurrency0(), ftFirst, "currency0 discovered, not assumed");
+
+        (uint160 sqrtPriceX96, int24 tick) = _slot0();
+        emit log_named_uint("O_R (NGN per USD, WAD)", core.oR());
+        emit log_named_uint("P_R (NGN per USD, WAD)", core.pR());
+        emit log_named_uint("sqrtPriceX96", sqrtPriceX96);
+        emit log_named_int("tick", tick);
+        emit log_named_uint("liquidity", liq);
+        emit log_named_uint("navLP() (USDC 6dp)", core.navLP());
+
+        assertEq(
+            sqrtPriceX96,
+            ftFirst ? SQRT_PRICE_FT_FIRST : SQRT_PRICE_RT_FIRST,
+            "pool opened at the independently derived sqrt price"
+        );
+        // FT is NGN and RT is USD, so one NGN buys far less than one USD. v4's price is
+        // amount1/amount0: with FT as currency0 that ratio is ~1/1333 and the tick must be
+        // negative; with RT as currency0 it is ~1333 and the tick must be positive. An
+        // inverted price passes P_R == O_R but lands on the wrong side of zero here.
+        if (ftFirst) {
+            assertLt(tick, 0, "FT is currency0: pool quotes USD per NGN, so tick < 0");
+        } else {
+            assertGt(tick, 0, "RT is currency0: pool quotes NGN per USD, so tick > 0");
+        }
+    }
+
+    /// @dev The other half of the ordering logic. Which token becomes currency0 is a
+    /// property of the core's own address — FT and RT are CREATEd by its constructor — and
+    /// this fixture's core happens to sort RT first, so the entire `ftIsCurrency0 == true`
+    /// side is unreachable from the test above: the reciprocal sqrt price, pR()'s 1e36/raw
+    /// inversion, and navLP()'s swapped legs all go unexecuted. Deploying cores until one
+    /// sorts the other way is the only way to run that code, and currency ordering is
+    /// precisely where a wrong pool is indistinguishable from a right one at a glance.
+    function test_genesis_vpammOpensAtPrEqualsOr_ftAsCurrency0() public {
+        Core alt;
+        bool found;
+        for (uint256 i = 0; i < 64 && !found; i++) {
+            alt = _deployCore();
+            found = address(alt.ft()) < address(alt.rt());
+        }
+        assertTrue(found, "no FT-first core in 64 deployments");
+
+        alt.setFloatStrategy(lp);
+        fundUSDC(lp, 100_000e6);
+        vm.startPrank(lp);
+        IERC20(Addresses.USDC).approve(address(alt), 100_000e6);
+        alt.putFloat(100_000e6);
+        vm.stopPrank();
+
+        alt.openVpammPool(VPAMM_FEE, VPAMM_TICK_SPACING);
+        uint128 liq = alt.seedVpamm(50_000e6);
+
+        (Currency c0,,, int24 tickSpacing, IHooks hooks) = alt.vpammKey();
+        assertEq(Currency.unwrap(c0), address(alt.ft()), "FT is currency0 here");
+        assertTrue(alt.ftIsCurrency0(), "flag agrees with the key");
+
+        (uint160 sqrtPriceX96, int24 tick,,) = StateLibrary.getSlot0(
+            IPoolManager(Addresses.POOL_MANAGER),
+            PoolIdLibrary.toId(
+                PoolKey({
+                    currency0: c0,
+                    currency1: Currency.wrap(address(alt.rt())),
+                    fee: VPAMM_FEE,
+                    tickSpacing: tickSpacing,
+                    hooks: hooks
+                })
+            )
+        );
+        emit log_named_uint("sqrtPriceX96 (FT first)", sqrtPriceX96);
+        emit log_named_int("tick (FT first)", tick);
+        emit log_named_uint("P_R (FT first)", alt.pR());
+
+        assertGt(liq, 0, "position minted");
+        assertEq(sqrtPriceX96, SQRT_PRICE_FT_FIRST, "the reciprocal sqrt price, derived off-chain");
+        assertLt(tick, 0, "FT as currency0 quotes USD per NGN, so the tick is negative");
+        assertApproxEqRel(alt.pR(), alt.oR(), 1e15, "P_R = O_R through the inverted read");
+        // Same 2x defect as the RT-first case: recorded, not asserted away. See
+        // test_genesis_navLP_doubleCountsTheDeployedFloat.
+        assertApproxEqRel(alt.navLP(), 100_000e6, 1e9, "navLP reads the same either way up");
+    }
+
+    /// @dev The custody claim: the PoolManager ends up holding both legs, and the core
+    /// keeps only rounding dust. This is the assertion that fails loudly if the price is
+    /// inverted — getLiquidityForAmounts takes the min of the two legs, so a pool priced
+    /// the wrong way up consumes one leg and strands the other almost entirely, while
+    /// still minting a nonzero position and still reading P_R == O_R.
+    function test_seedVpamm_deploysBothLegsIntoThePool() public {
+        _fillFloat(100_000e6);
+        core.openVpammPool(VPAMM_FEE, VPAMM_TICK_SPACING);
+
+        uint256 rtLeg = 50_000e6 * 1e12; // USDC 6dp -> WAD
+        uint256 ftLeg = (rtLeg * core.oR()) / 1e18;
+
+        core.seedVpamm(50_000e6);
+
+        IERC20 ftToken = IERC20(address(core.ft()));
+        IERC20 rtToken = IERC20(address(core.rt()));
+        emit log_named_uint("FT minted", ftLeg);
+        emit log_named_uint("FT taken by PoolManager", ftToken.balanceOf(Addresses.POOL_MANAGER));
+        emit log_named_uint("FT stranded on core", ftToken.balanceOf(address(core)));
+        emit log_named_uint("RT minted", rtLeg);
+        emit log_named_uint("RT taken by PoolManager", rtToken.balanceOf(Addresses.POOL_MANAGER));
+        emit log_named_uint("RT stranded on core", rtToken.balanceOf(address(core)));
+
+        // 1e-9 relative: full-range liquidity is limited by whichever leg rounds short,
+        // so one side is exact and the other is a handful of wei light. An inverted pool
+        // would strand ~100% of a leg, not a billionth of one.
+        assertApproxEqRel(ftToken.balanceOf(Addresses.POOL_MANAGER), ftLeg, 1e9, "FT leg deployed");
+        assertApproxEqRel(rtToken.balanceOf(Addresses.POOL_MANAGER), rtLeg, 1e9, "RT leg deployed");
+        assertEq(ftToken.totalSupply(), ftLeg, "no FT minted beyond the leg");
+        assertEq(rtToken.totalSupply(), rtLeg, "no RT minted beyond the leg");
+        // The USDC never moves: seedVpamm converts float into position value on the ledger,
+        // so the core still custodies every dollar the strategy put in.
+        assertEq(IERC20(Addresses.USDC).balanceOf(address(core)), 100_000e6, "USDC stays custodied");
+    }
+
+    /// @dev FINDING, not a passing invariant. `navLP()` as Task 8's brief specifies it
+    /// books the position at EXACTLY twice the float the position cost, so a 100k float
+    /// with 50k deployed reports `nav() == 150_000e6`.
+    ///
+    /// Diagnosis. `seedVpamm` splits the whole draw the way `split()` does: A dollars mint
+    /// `A * O_R` FT AND `A` RT. Those two legs are one split unit per dollar — recombining
+    /// `O_R` FT plus 1 RT returns $1 — so the pair is jointly worth A, not 2A. The brief's
+    /// `usdWad = rtAmt + ftAmt / P_R` instead prices RT at par USD and FT at the full pool
+    /// rate, adding the two halves of one dollar as if each were a whole one. Solving the
+    /// two constraints the legs actually satisfy — recombine (`p_RT + O_R * p_FT = 1`) and
+    /// the pool (`p_RT / p_FT = P_R`) — gives
+    ///     NAV_LP = (rtAmt * P_R + ftAmt) / (P_R + O_R),
+    /// which at genesis, where `P_R == O_R`, reduces to `rtAmt` and reads 50_000e6.
+    ///
+    /// This contradicts three canonical statements, so it is escalated rather than fixed
+    /// here: DESIGN.md's genesis step 7 ("nav() conserved against the USDC that entered the
+    /// float"), PLAN Task 6's prose (150k of NAV on 100k of capital is named as the wrong
+    /// answer), and PLAN Task 11's `assertApproxEqRel(core.nav(), 100_000e6, ...)` for
+    /// invariant III, which will fail against this implementation.
+    ///
+    /// The assertion below records what the shipped code does, so the resolution is a
+    /// deliberate change rather than a silent one. Replace it, and the doubling, together.
+    function test_genesis_navLP_doubleCountsTheDeployedFloat() public {
+        _fillFloat(100_000e6);
+        core.openVpammPool(VPAMM_FEE, VPAMM_TICK_SPACING);
+
+        assertEq(core.nav(), 100_000e6, "nav is the float alone before anything is deployed");
+
+        core.seedVpamm(50_000e6);
+
+        emit log_named_uint("A_U after seeding", core.aU());
+        emit log_named_uint("NAV_LP", core.navLP());
+        emit log_named_uint("nav()", core.nav());
+
+        assertEq(core.aU(), 50_000e6, "the float fell by exactly what was deployed");
+        assertApproxEqRel(core.navLP(), 100_000e6, 1e9, "DEFECT: 50k of float books as 100k of NAV_LP");
+        assertApproxEqRel(core.nav(), 150_000e6, 1e9, "DEFECT: nav reports 150k on 100k of capital");
+    }
+
+    /// @dev Both no-position states are real and must not revert: nav() has to be readable
+    /// from birth, and _fullRange() divides by tickSpacing, which is zero before the pool
+    /// key is set.
+    function test_navLP_isZeroBeforeThePositionExists() public {
+        _fillFloat(1_000e6);
+        assertEq(core.navLP(), 0, "no pool: nothing booked");
+        assertEq(core.nav(), 1_000e6, "nav is the float alone");
+
+        core.openVpammPool(VPAMM_FEE, VPAMM_TICK_SPACING);
+        assertEq(core.navLP(), 0, "pool open, nothing deployed");
+        assertEq(core.nav(), 1_000e6, "nav unchanged by opening a pool");
+    }
+
+    /// @dev seedVpamm is deliberately NOT once-only: topping the position up later is a
+    /// legitimate operation in a way that re-pointing a pool is not.
+    function test_seedVpamm_addsToTheSamePositionWhenCalledAgain() public {
+        _fillFloat(100_000e6);
+        core.openVpammPool(VPAMM_FEE, VPAMM_TICK_SPACING);
+
+        uint128 first = core.seedVpamm(40_000e6);
+        uint256 navAfterFirst = core.navLP();
+        uint128 second = core.seedVpamm(40_000e6);
+
+        assertGt(first, 0, "first seed minted liquidity");
+        assertEq(core.aU(), 20_000e6, "both draws came out of the float");
+        // Adding liquidity does not move the price, so an identical second deployment must
+        // mint identical liquidity and double the booked value. Asserting the ratio rather
+        // than an absolute keeps this test independent of the NAV_LP scale defect recorded
+        // in test_genesis_navLP_doubleCountsTheDeployedFloat.
+        assertEq(second, first, "an equal second deployment mints equal liquidity");
+        assertApproxEqRel(core.navLP(), 2 * navAfterFirst, 1e9, "the second deployment is booked too");
+    }
+
+    /// @dev vpammKey is what pR(), navLP() and nav() price the book off, so an arbitrary
+    /// caller must not be able to point it at a pool of their choosing. Same shape as
+    /// openSsammPool's gate.
+    function test_openVpammPool_revertsIfNotDeployer() public {
+        vm.prank(issuer);
+        vm.expectRevert(Core.NotDeployer.selector);
+        core.openVpammPool(VPAMM_FEE, VPAMM_TICK_SPACING);
+    }
+
+    function test_openVpammPool_revertsIfAlreadySet() public {
+        core.openVpammPool(VPAMM_FEE, VPAMM_TICK_SPACING);
+        vm.expectRevert(Core.VpammPoolAlreadySet.selector);
+        core.openVpammPool(VPAMM_FEE, VPAMM_TICK_SPACING);
+    }
+
+    function test_seedVpamm_revertsIfNotDeployer() public {
+        _fillFloat(100_000e6);
+        core.openVpammPool(VPAMM_FEE, VPAMM_TICK_SPACING);
+        vm.prank(issuer);
+        vm.expectRevert(Core.NotDeployer.selector);
+        core.seedVpamm(50_000e6);
+    }
+
+    /// @dev The float is the only source seedVpamm may draw on, so it is bounded by the
+    /// same maxDraw() ceiling drawFloat is.
+    function test_seedVpamm_revertsIfExceedsMaxDraw() public {
+        _fillFloat(100_000e6);
+        core.openVpammPool(VPAMM_FEE, VPAMM_TICK_SPACING);
+        vm.expectRevert(abi.encodeWithSelector(Core.DrawExceedsMax.selector, 100_001e6, 100_000e6));
+        core.seedVpamm(100_001e6);
+    }
+
+    /// @dev unlockCallback moves the core's tokens with no deployer gate — it is only safe
+    /// because v4 has already taken the lock before calling back. Anyone else calling it
+    /// directly would be doing so with no lock and no deltas to settle.
+    function test_unlockCallback_revertsIfNotPoolManager() public {
+        vm.expectRevert(Core.NotPoolManager.selector);
+        core.unlockCallback(abi.encode(uint256(1), uint256(1)));
     }
 }
