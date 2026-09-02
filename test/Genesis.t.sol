@@ -102,7 +102,11 @@ contract GenesisTest is TokenizedStrategyBootstrap {
     /// strategy directly.
     ///
     /// Both invariants below were checked by mutation, not by reasoning — DESIGN.md's
-    /// milestone-1 Result table records which source edit fails which one.
+    /// milestone-1 Result table records which source edit fails which one. They are that
+    /// table's I and III: the rows it numbers II and IV belonged to the Curve harness and
+    /// went with it (D19), and the two mutation rows behind them name code this tree no
+    /// longer has. `S_G > 0` from birth moved to
+    /// `test_seedCurrency_givesTheIssuerGenesisGuarantorShares` rather than lapsing.
     function test_genesis_endToEnd() public {
         // 1: FT, RT and the core, bound to the Chainlink feed at construction. A fresh core,
         // not setUp's: setUp binds `lp` as the float strategy and that binding is once-only.

@@ -177,9 +177,9 @@ fork was real for the 49 that select it, not for all 55. The four invariants, ob
 | | Invariant | Observed at the pinned block | Constrains |
 |---|---|---|---|
 | I | `P_R = O_R` | `rho() = 1333013410114905755950` against `oR() = 1333013410114905755951`, both WAD — one wei apart | the **contract** |
-| II | `S_G > 0` from birth | `26660268202298057559510000`, held by the Issuer as an LP balance | the **harness** |
+| II | `S_G > 0` from birth — **superseded, D19/D22** | `26660268202298057559510000`, held by the Issuer as an LP balance | the **harness** |
 | III | nav conserved | `nav() = 99999999999` against the `100000000000` that entered the float: `A_U = 50000000000` plus `NAV_LP = 49999999999` | the **contract** |
-| IV | the Curve pool custodied both legs in full | FT `13330134101149057559510000` against cNGN·1e12 `13330134101149000000000000` — 5.76e10 apart, inside the 1e12 granularity of cNGN's last digit | the **harness** |
+| IV | the Curve pool custodied both legs in full — **superseded, D19** | FT `13330134101149057559510000` against cNGN·1e12 `13330134101149000000000000` — 5.76e10 apart, inside the 1e12 granularity of cNGN's last digit | the **harness** |
 
 **Two of the four constrain the harness, not the contract, and the table used to hide it.**
 I and III are pinned by mutations to `src/`: a wrong price or a wrong mark breaks them. II
@@ -195,6 +195,21 @@ used to be labelled. Sizing `cngnLeg` from `usdcIn` and `O_R` directly rather th
 comment at `:118` notes the two are numerically equal today, so the swap is free); that is
 not written. `test/Genesis.t.sol:149-152` already makes the same concession for II.
 
+**M2a retired II and IV, and the two rows that were only ever the harness's are the two it
+took.** D19 moved the G-book off Curve onto a Uniswap v4 pool priced by a hook this project
+owns, and D22 made `S_G` that hook's `shares` row, so there is no Curve pool custodying a
+pair and no LP balance to read: `_issuerSeed` and the `add_liquidity` call it drove are both
+gone from `test/Genesis.t.sol`, which now ends on the two invariants that are its own.
+`S_G > 0` from birth did not lapse with them — it moved to
+`test_seedCurrency_givesTheIssuerGenesisGuarantorShares`, which asserts the Issuer's `shares`
+row IS the whole G-book, a strictly stronger statement than the LP balance II read.
+Invariant IV has no successor and needs none: it was a property of the rented pool.
+
+The narrowed `test_genesis_endToEnd` numbers its own two invariants **I** and **II**. Those
+are this table's **I** and **III**. Two rows of the mutation table below therefore name code
+this tree no longer has; they are kept as the milestone-1 measurement they are, marked in
+place.
+
 Each was checked by mutation rather than by reasoning, because two of the four
 originally could not fail at all and reasoning is what let them through. The
 mutations are marked **src** or **test** for the reason above:
@@ -202,8 +217,8 @@ mutations are marked **src** or **test** for the reason above:
 | Mutation | Where | Fails |
 |---|---|---|
 | `_sqrtPriceX96FromOr` opens the pool at `2·O_R` | src | I, `2666026820229811511901 !~= 1333013410114905755951` |
-| `_issuerSeed` seeds a third of the cNGN leg | test | IV, off by `8.9e24` |
-| the Issuer never calls `add_liquidity` | test | II, `0 <= 0` |
+| `_issuerSeed` seeds a third of the cNGN leg — **M1 only, `_issuerSeed` deleted with Curve (D19)** | test | IV, off by `8.9e24` |
+| the Issuer never calls `add_liquidity` — **M1 only, `add_liquidity` is Curve's (D19)** | test | II, `0 <= 0` |
 | `seedVpamm` stops decrementing `aU` | src | III, `149999999999` |
 | `navLP()` returns `0` | src | III, `50000000000` |
 | `navLP()` reverts to the superseded par-sum mark | src | III, `149999999999` — the 2x this design already rejected once |

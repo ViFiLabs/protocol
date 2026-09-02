@@ -135,25 +135,41 @@ struct CurrencyParams {
    parks `Z_F`
 
 **`seedCurrency(bytes32 id)`** — Issuer-gated: pairs their `W_F` vFiat 1:1 by value with
-rwaFiat (`W_F / 10**(18-d)` for a `d`-decimal counter leg) and deposits both through
+rwaFiat (`W_F / 10**(18-d)` for a `d`-decimal counter leg, with `10**(18-d)` read back from
+the scale `SSAMMHook.initializePool` froze rather than from a live `decimals()`) and
+deposits both through
 `SSAMMHook.addLiquidity`, which credits the Issuer's `shares` row — that row *is* `S_G`
 (D22; there is no LP token to receive). §5.7's *"`S_G > 0` from birth"* becomes an
 assertion.
 
 ## What the registry wipes
 
-Currency-scoped functions take an id: `split(id, …)`, `oR(id)`, `rho(id)`, `navLP(id)`,
-`vF(id, …)`, `vR(id, …)`, `dMark(id)`. The `ft`/`rt`/`vpammKey`/`ftIsCurrency0`/`ssammKey`
-immutables move into the struct. `unlockCallback` learns the id from the unlock payload.
+*Written as the plan, annotated with what actually landed. Half of it is still outstanding
+and the section is a record, so the plan is marked rather than rewritten.*
 
-**Deleted:** `openSsammPool`, `openVpammPool`, `seedVpamm`, and their guards and guard-tests.
+Currency-scoped functions take an id. **Landed:** `oR(id)`, `pR(id)`, `rho(id)`,
+`dMark(id)`, `navLP(id)`. **Not landed:** `split(id, …)`, `vF(id, …)`, `vR(id, …)` — `split`
+is still singleton, and the two mark helpers stayed singleton because `navLP(id)` divides
+both marks by `dMark(id)` inline rather than through an id-taking pair. The
+`ft`/`rt`/`vpammKey`/`ftIsCurrency0`/`ssammKey` immutables are now fields of the registry
+struct, but they did not *move*: the singleton copies survive beside them. `unlockCallback`
+learns its pool from the unlock payload — as the whole `PoolKey` rather than as an id, which
+is what lets one callback body serve both `seedVpamm` and `registerCurrency` with no fork.
+
+**Deleted:** `openSsammPool`, and its guards and guard-tests. `openVpammPool` and `seedVpamm`
+are **not** deleted and are still reachable: the milestone-1 construction path is what
+`Genesis.t.sol` drives end to end, and it retires with that test or not at all.
 
 **Unchanged, because canon makes them singleton:** `aU`, `putFloat`, `drawFloat`, `maxDraw`,
 `setFloatStrategy`.
 
-**`nav()` becomes `aU + Σ navLP(id)`** over `currencyIds` — `Valuations.nav`'s exact shape,
-and with it the unbounded enumeration protocol#37 exists to rule on. Out of scope here; noted
-because the POC now carries the real core's growth problem.
+**`nav()` is `aU + navLP() + Σ navLP(id)`** over `currencyIds` — additive over BOTH books
+rather than `Valuations.nav`'s pure sum, precisely because the singleton position above still
+exists and a registry-only sum drops it. The `Σ` half brings the unbounded enumeration
+protocol#37 exists to rule on; out of scope here, noted because the POC now carries the real
+core's growth problem. The two terms cannot double-count: a registry entry's position sits in
+a pool over an FT/RT pair `ViFiFactory` CREATEd for that entry alone, and `registerCurrency`
+refuses a `vpammKey` naming any other pair.
 
 `CoreFloatStrategy` becomes `MetaVifiFloatStrategy`.
 

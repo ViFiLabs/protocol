@@ -392,9 +392,14 @@ contract FactoryTest is ForkFixture {
     }
 
     /// @dev The position is the core's, not a periphery NFT's — D9, and the reason the POC
-    /// can claim custody at all. Also pins the float accounting: aU falls by exactly the
-    /// `(1-zeta)` draw while the USDC itself never moves, which is what keeps nav()
-    /// conserved once Task 6 sums the registry.
+    /// can claim custody at all. D21 moves the minting through v4's `PositionManager` in
+    /// M2b; the position stays `MetaVifi`'s either way, which is the half this asserts.
+    /// @dev Also pins the float accounting: aU falls by exactly the `(1-zeta)` draw while the
+    /// USDC itself never moves. `nav()` now books what that draw bought —
+    /// `test_nav_sumsEveryRegisteredCurrency` here and
+    /// `test_report_booksTheRegistryPositionAsWellAsTheSingleton` in `FloatStrategy.t.sol`
+    /// are where the sum over `currencyIds` is pinned, and the second is where the residual
+    /// that `nav()` still does not book is measured.
     function test_createCurrency_mintsTheVpammPositionToMetaVifi() public {
         uint256 aUBefore = meta.aU();
         bytes32 id = _createNgn();
