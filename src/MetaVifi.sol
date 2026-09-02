@@ -27,6 +27,13 @@ interface ISsammHookSource {
     function ssammHook() external view returns (address);
 }
 
+/// @notice The one thing the core needs from that hook: whether it has configured a pool.
+/// `A^ss` is nonzero for exactly the ids `initializePool` was called on, so this answers
+/// "is this key one the factory really opened" for every field of the key at once.
+interface ISsammHook {
+    function amplification(PoolId id) external view returns (uint256);
+}
+
 /// @notice The irreducible ViFi surface: minting two legs against an oracle rate, the
 /// float that backs them, and custody of both LP positions. Everything else the POC needs
 /// is rented (DESIGN.md D4-D8). Burning is `recombine`, which is milestone 2: FT and RT
@@ -366,14 +373,22 @@ contract MetaVifi is IUnlockCallback {
         // The hook is read off the bound factory, the only reference the core has: it is
         // the address the deployer chose when they constructed the factory, and the factory
         // is itself once-only and deployer-bound. Reading it back is what makes this a check
-        // on the KEY rather than a restatement of it. The two inert key fields (`fee`,
-        // `tickSpacing`) are the factory's constants and are deliberately NOT checked here:
-        // the core does not hold them, and inventing a second copy to compare against would
-        // assert agreement with itself.
+        // on the KEY rather than a restatement of it.
+        //
+        // `fee` and `tickSpacing` are the factory's constants and the core holds no copy, so
+        // comparing them by equality could only assert agreement with a second copy invented
+        // here. The hook answers instead: `A^ss` is nonzero for exactly the ids
+        // `initializePool` was called on, and a `PoolId` is the hash of every field, so one
+        // read settles both remaining fields -- and any field a future key gains. It also
+        // subsumes the `hooks` clause above, since the hook only ever configures an id whose
+        // key names itself; that clause is kept anyway, the same defense-in-depth the
+        // `NoLiquidityMinted` guard below is kept for, because it states the mistake an
+        // operator actually makes at the point it would be made.
+        address ssammHook = ISsammHookSource(factory).ssammHook();
         (lo, hi) = address(c.ft) < c.rwaFiat ? (address(c.ft), c.rwaFiat) : (c.rwaFiat, address(c.ft));
         if (
             V4Currency.unwrap(c.ssammKey.currency0) != lo || V4Currency.unwrap(c.ssammKey.currency1) != hi
-                || address(c.ssammKey.hooks) != ISsammHookSource(factory).ssammHook()
+                || address(c.ssammKey.hooks) != ssammHook || ISsammHook(ssammHook).amplification(c.ssammKey.toId()) == 0
         ) revert KeyMismatch(id);
         // X_R is WAD; the float is USDC 6 dp. The floor can leave under one 6-dp unit of
         // X_R undrawn — both sides of that residue are core-held (the float keeps it, the

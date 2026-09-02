@@ -751,6 +751,30 @@ contract FactoryTest is ForkFixture {
         meta.registerCurrency(other, c, g);
     }
 
+    /// @dev The two fields the pair-and-hooks clauses leave free. `fee` and `tickSpacing`
+    /// are the factory's constants and the core does not hold a copy to compare against, so
+    /// checking them by equality would only assert agreement with a second copy invented
+    /// here. The hook answers instead: a `PoolId` is the hash of every field, and only the
+    /// key the factory actually put through `initializePool` has a nonzero `A^ss`. One read
+    /// closes both fields, and would close any field a future key gained.
+    function test_registerCurrency_refusesAnSsammKeyWithTheWrongPoolConstants() public {
+        bytes32 id = _createNgn();
+        MetaVifi.Currency memory c = meta.currency(id);
+        GenesisMath.Genesis memory g = GenesisMath.construct(PROVISION_WAD, meta.oR(id), PREMIUM, BUFFER);
+        bytes32 other = keccak256("vGHS");
+
+        c.ssammKey.tickSpacing = SSAMM_TICK_SPACING + 1;
+        vm.prank(address(factory));
+        vm.expectRevert(abi.encodeWithSelector(MetaVifi.KeyMismatch.selector, other));
+        meta.registerCurrency(other, c, g);
+
+        c.ssammKey.tickSpacing = SSAMM_TICK_SPACING;
+        c.ssammKey.fee = SSAMM_POOL_FEE + 1;
+        vm.prank(address(factory));
+        vm.expectRevert(abi.encodeWithSelector(MetaVifi.KeyMismatch.selector, other));
+        meta.registerCurrency(other, c, g);
+    }
+
     /// @dev `ZeroPremium` refuses `I_R == 0`, but `Y_F = I_R * X_R / 1e18` floors, so a
     /// premium of 1 wei against a dust provision seeds `Y_F = 0` through a different door —
     /// canon's Errata E-10 condition reached without a zero premium. `GenesisMath.ZeroPoolLeg`
