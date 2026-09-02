@@ -12,7 +12,16 @@ contract FloatTest is ForkFixture {
 
     function setUp() public override {
         super.setUp();
-        core = new Core(
+        core = _deployCore();
+        // lp stands in for the Task-9 float strategy: only the bound address may call
+        // putFloat/drawFloat, so every happy-path test below binds it up front.
+        core.setFloatStrategy(lp);
+    }
+
+    /// @dev Deploys a fresh, unbound Core, for the tests that need to observe behavior
+    /// before setFloatStrategy has ever been called.
+    function _deployCore() internal returns (Core) {
+        return new Core(
             Addresses.USDC,
             Addresses.CNGN,
             address(new ChainlinkRateSource(Addresses.NGN_USD_FEED)),
@@ -63,5 +72,78 @@ contract FloatTest is ForkFixture {
         vm.expectRevert(abi.encodeWithSelector(Core.DrawExceedsMax.selector, 600e6, 500e6));
         core.drawFloat(600e6);
         vm.stopPrank();
+    }
+
+    /// @dev Before setFloatStrategy is ever called, floatStrategy is the zero address,
+    /// so no real caller (never address(0) here) can pass the gate. Guards against a
+    /// version that lets putFloat through until a strategy happens to be bound.
+    function test_putFloat_revertsIfStrategyNotBound() public {
+        Core unbound = _deployCore();
+        fundUSDC(lp, 500e6);
+        vm.startPrank(lp);
+        IERC20(Addresses.USDC).approve(address(unbound), 500e6);
+        vm.expectRevert(Core.NotFloatStrategy.selector);
+        unbound.putFloat(500e6);
+        vm.stopPrank();
+    }
+
+    /// @dev Mirrors the putFloat case for drawFloat: an unbound core refuses the draw
+    /// gate before it ever reaches the maxDraw check.
+    function test_drawFloat_revertsIfStrategyNotBound() public {
+        Core unbound = _deployCore();
+        vm.prank(lp);
+        vm.expectRevert(Core.NotFloatStrategy.selector);
+        unbound.drawFloat(0);
+    }
+
+    /// @dev Once bound to lp, a different address — including one that holds and has
+    /// approved real USDC — must still be rejected. This is the test that would catch a
+    /// gate checking "is msg.sender nonzero" instead of "is msg.sender the bound strategy".
+    function test_putFloat_revertsIfCallerNotStrategy() public {
+        fundUSDC(issuer, 500e6);
+        vm.startPrank(issuer);
+        IERC20(Addresses.USDC).approve(address(core), 500e6);
+        vm.expectRevert(Core.NotFloatStrategy.selector);
+        core.putFloat(500e6);
+        vm.stopPrank();
+    }
+
+    /// @dev Same as above for drawFloat, seeded with real float from the bound strategy
+    /// first, so the only thing under test is the caller check, not an empty float.
+    function test_drawFloat_revertsIfCallerNotStrategy() public {
+        fundUSDC(lp, 500e6);
+        vm.startPrank(lp);
+        IERC20(Addresses.USDC).approve(address(core), 500e6);
+        core.putFloat(500e6);
+        vm.stopPrank();
+
+        vm.prank(issuer);
+        vm.expectRevert(Core.NotFloatStrategy.selector);
+        core.drawFloat(100e6);
+    }
+
+    /// @dev setUp already bound floatStrategy to lp once; a second bind, even to a
+    /// different address and even from the deployer itself, must be refused.
+    function test_setFloatStrategy_revertsIfAlreadyBound() public {
+        vm.expectRevert(Core.FloatStrategyAlreadySet.selector);
+        core.setFloatStrategy(makeAddr("otherStrategy"));
+    }
+
+    /// @dev Only the address that deployed the core (this test contract, via setUp's
+    /// `new Core(...)`) may bind the strategy — not an arbitrary caller.
+    function test_setFloatStrategy_revertsIfNotDeployer() public {
+        Core unbound = _deployCore();
+        vm.prank(lp);
+        vm.expectRevert(Core.NotDeployer.selector);
+        unbound.setFloatStrategy(lp);
+    }
+
+    /// @dev Binding to the zero address would leave floatStrategy indistinguishable from
+    /// "never bound", permanently disabling the float — worth a guard because, unlike an
+    /// address(this) default, this address is operator-supplied.
+    function test_setFloatStrategy_revertsOnZeroAddress() public {
+        Core unbound = _deployCore();
+        vm.expectRevert(Core.ZeroFloatStrategy.selector);
+        unbound.setFloatStrategy(address(0));
     }
 }

@@ -14,6 +14,10 @@ contract Core {
     using SafeERC20 for IERC20;
 
     error DrawExceedsMax(uint256 requested, uint256 max);
+    error NotDeployer();
+    error FloatStrategyAlreadySet();
+    error ZeroFloatStrategy();
+    error NotFloatStrategy();
 
     IERC20 public immutable usdc;
     IRateSource public immutable rateSource;
@@ -26,7 +30,21 @@ contract Core {
     address public immutable curveFactory;
     IPoolManager public immutable poolManager;
 
+    address public immutable deployer;
+
+    /// @notice aU <= usdc.balanceOf(address(this)) always, never equal: split() also
+    /// moves USDC into the core without touching aU, so the raw balance is not a valid
+    /// stand-in for the float.
     uint256 public aU; // the float, USDC 6 dp
+
+    /// @notice The Yearn float strategy (Task 9), the only address allowed to call
+    /// putFloat/drawFloat. Zero until setFloatStrategy binds it.
+    address public floatStrategy;
+
+    modifier onlyFloatStrategy() {
+        if (msg.sender != floatStrategy) revert NotFloatStrategy();
+        _;
+    }
 
     constructor(address usdc_, address cngn_, address rateSource_, address curveFactory_, address poolManager_) {
         usdc = IERC20(usdc_);
@@ -34,8 +52,20 @@ contract Core {
         rateSource = IRateSource(rateSource_);
         curveFactory = curveFactory_;
         poolManager = IPoolManager(poolManager_);
+        deployer = msg.sender;
         ft = new FT("ViFi NGN", "vNGN", address(this));
         rt = new RT("ViFi NGN Reserve", "rNGN", address(this));
+    }
+
+    /// @notice One-time binding of the float strategy. The core is constructed before
+    /// the strategy exists (the strategy's constructor takes the core), so this can't be
+    /// a constructor argument. Callable only by the deploying address, and only once —
+    /// the float custodies real USDC, so nothing may re-point it afterward.
+    function setFloatStrategy(address strategy) external {
+        if (msg.sender != deployer) revert NotDeployer();
+        if (floatStrategy != address(0)) revert FloatStrategyAlreadySet();
+        if (strategy == address(0)) revert ZeroFloatStrategy();
+        floatStrategy = strategy;
     }
 
     /// @notice O_R, NGN per USD, WAD.
@@ -55,17 +85,17 @@ contract Core {
         rt.mint(to, rtOut);
     }
 
-    /// @notice Pulls USDC from the caller into the float.
-    function putFloat(uint256 amount) external {
-        usdc.safeTransferFrom(msg.sender, address(this), amount);
+    /// @notice Pulls USDC from the float strategy into the float.
+    function putFloat(uint256 amount) external onlyFloatStrategy {
         aU += amount;
+        usdc.safeTransferFrom(msg.sender, address(this), amount);
     }
 
-    /// @notice Returns USDC from the float to the caller, bounded by maxDraw().
+    /// @notice Returns USDC from the float to the float strategy, bounded by maxDraw().
     /// @dev No separate "committed" counter: when the core later deploys float into a
     /// position, seedVpamm decrements aU and the value reappears as NAV_LP, which is
     /// what keeps nav() = A_U + Sum NAV_LP conserved across a deployment.
-    function drawFloat(uint256 amount) external {
+    function drawFloat(uint256 amount) external onlyFloatStrategy {
         uint256 max = maxDraw();
         if (amount > max) revert DrawExceedsMax(amount, max);
         aU -= amount;
