@@ -241,6 +241,13 @@ contract SsammHookTest is ForkFixture {
     // A^ss for the second pool of the per-pool amplification test.
     uint256 internal constant SSAMM_A_LOW = 10;
 
+    // The smallest exact-input FT trade against the balanced pool for which `SsammMath.y`
+    // floors the output leg to exactly ZERO. Solved by bisection against a replica of the
+    // library's own integer recurrence: at `newInWad = 2236067978497079393263140049051`
+    // (~sqrt(5)e30, which is `sqrt(D^3 / 4A^ss n^n)`) `y` returns 0, and one wei below it
+    // returns 1. Comfortably inside `MAX_SWAP_AMOUNT`, so nothing above refuses it first.
+    uint256 internal constant ZERO_FLOOR_INPUT_FT = 2_236067977497079393263140049051;
+
     function setUp() public override {
         super.setUp();
 
@@ -907,6 +914,62 @@ contract SsammHookTest is ForkFixture {
         _swapExactOut(router, key, ftIsCurrency0, FIAT_LEG);
     }
 
+    /// @dev Past a certain size `SsammMath.y` does not merely round the output leg down, it
+    /// floors it to exactly ZERO -- and a zero leg is not a reserve pair `d` can be evaluated
+    /// on, because `d` divides by each of them. Without the guard the correction reaches
+    /// `d(known, 0)` and the trade dies on `Panic(0x12)`, division by zero, one layer above
+    /// the anonymous panics this hook already refuses.
+    /// @dev The neighbour a wei below is asserted too, and it is the sharper half: it does NOT
+    /// reach the zero, and it still fails -- as `SsammMath.DidNotConverge`, because the curve
+    /// cannot be solved that far out. Two adjacent inputs, two DIFFERENT named refusals, no
+    /// panic between them. That is the distinction this task exists to keep: a trade with no
+    /// route says which kind of no route it is.
+    function test_swap_revertsWhenTheCurveSolvesTheOutputLegToZero() public {
+        _deposit(lp, FT_LEG, FIAT_LEG);
+        SsammSwapRouter router = _router();
+
+        vm.expectRevert(_wrapped(abi.encodeWithSelector(SSAMMHook.InsufficientReserves.selector)));
+        _swapExactIn(router, key, ftIsCurrency0, ZERO_FLOOR_INPUT_FT);
+
+        vm.expectRevert(_wrapped(abi.encodeWithSelector(SsammMath.DidNotConverge.selector)));
+        _swapExactIn(router, key, ftIsCurrency0, ZERO_FLOOR_INPUT_FT - 1);
+    }
+
+    /// @dev One wei of correction is not always enough. This pool and this trade need TWO:
+    /// `SsammMath.y` lands two wei under the reserve the invariant requires, and stopping at
+    /// one leaves `D` a wei DOWN -- the exact leak the correction exists to close, on an
+    /// 18-dp output leg where no floor covers it. Found by searching a replica of the
+    /// library's own recurrence; low `A` and heavy skew are where it lives.
+    /// @dev It is also the case that refutes the tidier design. A single re-check that
+    /// REVERTED when still short would refuse this trade, and there is nothing wrong with it.
+    function test_swap_correctsMoreThanOneWeiWhenTheSolverNeedsIt() public {
+        // A^ss = 1 is the flattest registration the hook accepts, and the closest the
+        // stableswap gets to constant product.
+        (PoolKey memory skewed, bool skewedFtIsCurrency0) = _poolKey(200);
+        IPoolManager(Addresses.POOL_MANAGER).initialize(skewed, _parityPriceX96(skewedFtIsCurrency0));
+        hook.initializePool(skewed, 1);
+        PoolId skewedId = skewed.toId();
+
+        uint256 ftReserve = 899_516000000000000000;
+        uint256 fiatReserve = 388_226000;
+        uint256 fiatIn = 526_419894;
+
+        ft.mint(lp, ftReserve);
+        fundCNGN(lp, fiatReserve);
+        (uint256 a0, uint256 a1) = _legs(ftReserve, fiatReserve);
+        vm.prank(lp);
+        hook.addLiquidity(skewed, a0, a1, lp);
+
+        uint256 dBefore = _dOf(skewedId, 1);
+
+        SsammSwapRouter router = _router();
+        fundCNGN(address(router), fiatIn);
+        uint256 out = _swapExactIn(router, skewed, !skewedFtIsCurrency0, fiatIn);
+
+        assertGt(out, 0, "the trade really happened");
+        assertGe(_dOf(skewedId, 1), dBefore, "two wei of correction, not one");
+    }
+
     /*  the ledger is keyed by pool AND account (D30)  */
 
     /// @dev One hook serves every currency, so a ledger keyed by account alone -- or
@@ -1122,8 +1185,14 @@ contract SsammHookTest is ForkFixture {
 
     /// @dev The fixture pool's `D`, from the reserves the hook currently reports.
     function _currentD() internal view returns (uint256) {
-        (uint256 r0, uint256 r1) = hook.reserves(id);
-        return SsammMath.d(_wad(true, r0), _wad(false, r1), SSAMM_A);
+        return _dOf(id, SSAMM_A);
+    }
+
+    /// @dev Any pool's `D`. Both this fixture's pools pair the same FT with the same fiat, so
+    /// `_wad` reads their legs the same way.
+    function _dOf(PoolId poolId, uint256 a) internal view returns (uint256) {
+        (uint256 r0, uint256 r1) = hook.reserves(poolId);
+        return SsammMath.d(_wad(true, r0), _wad(false, r1), a);
     }
 
     /// @dev `D` after a swap against `D` before it. The band is ASYMMETRIC and both edges are

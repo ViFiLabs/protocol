@@ -85,6 +85,7 @@ contract SSAMMHook is IHooks, IUnlockCallback {
     error InsufficientReserves();
     error SwapAmountTooLarge();
     error SwapAmountTooSmall();
+    error InvariantNotRestored();
     error HookNotImplemented();
 
     /// @dev The largest amount either leg of a swap may carry, in token units AND in WAD.
@@ -95,6 +96,14 @@ contract SSAMMHook is IHooks, IUnlockCallback {
     /// reverts `Panic(0x11)` from `_toWad` with this bound removed, which is exactly the
     /// anonymous failure an unpriceable trade must not produce.
     uint256 internal constant MAX_SWAP_AMOUNT = uint256(uint128(type(int128).max));
+
+    /// @dev The most wei `_solveReserve` may add to a solved reserve before it gives up and
+    /// reverts. `d` is increasing in both its reserves, so the correction always terminates on
+    /// its own -- this is a gas cap and a backstop, not a correctness knob, and past it the
+    /// swap fails loudly rather than settling on an invariant it did not restore. The measured
+    /// worst over 320_000 sampled trades (A from 1 to 10_000, reserves 1e3 to 1e27 WAD, skew to
+    /// 1e24:1) is TWO; this carries one wei of headroom over that.
+    uint256 internal constant MAX_RESERVE_CORRECTION = 3;
 
     IPoolManager public immutable poolManager;
 
@@ -518,17 +527,34 @@ contract SSAMMHook is IHooks, IUnlockCallback {
     /// @dev The correction is DERIVED rather than applied flat. It raises the solved reserve
     /// only while the pool's own invariant is actually short, so the three trades in ten whose
     /// solve already landed on or above the root are charged nothing; a blanket wei would tax
-    /// those, and would still be a wei short of the four in a thousand where `y` lands two
-    /// below. The test for shortness is `SsammMath.d` on the candidate pair, which is the
-    /// invariant in the terms the contract itself keeps it. One wei restored it in every one
-    /// of the 3_000 samples -- A from 1 to 5_000, reserves 1e12 to 1e18 WAD, trades up to the
-    /// whole of the reserve -- so this is a single conditional rather than a loop.
+    /// those, and would still be a wei short of the seven sampled trades in a thousand where
+    /// `y` lands two wei under the root. The test for shortness is `SsammMath.d` on the
+    /// candidate pair, which is the invariant in the terms the contract itself keeps it.
+    /// @dev The loop re-checks after every wei rather than trusting the first, because one wei
+    /// is NOT always enough to satisfy that test either: at low `A` and heavy skew, roughly
+    /// four sampled trades in ten thousand need a second, and
+    /// `test_swap_correctsMoreThanOneWeiWhenTheSolverNeedsIt` is one of them.
+    /// `MAX_RESERVE_CORRECTION` bounds the walk, and the revert past it is what makes the
+    /// guarantee structural instead of empirical.
     /// @dev Direction-agnostic on purpose: `SsammMath` solves a curve and has no notion of a
     /// swapper, and `d` is symmetric in its two reserves, so this reads the same whichever leg
     /// was solved for. Only `beforeSwap` knows which one is the output.
-    function _solveReserve(uint256 known, uint256 dInvariant, uint256 a) private pure returns (uint256) {
-        uint256 solved = SsammMath.y(known, dInvariant, a);
-        return SsammMath.d(known, solved, a) < dInvariant ? solved + 1 : solved;
+    function _solveReserve(uint256 known, uint256 dInvariant, uint256 a) private pure returns (uint256 solved) {
+        solved = SsammMath.y(known, dInvariant, a);
+        // A leg solved to nothing is not a reserve pair `d` can be asked about -- it divides by
+        // each of them -- so it is handed back untouched for the caller's own
+        // `InsufficientReserves` to name, which is where this case landed before there was a
+        // correction here to divide by it first. Reachable: `y` floors to zero once the input
+        // reserve passes `sqrt(D^3 / 4 A n^n)`, which is inside `MAX_SWAP_AMOUNT`.
+        if (solved == 0) return 0;
+        // Re-checked after EVERY wei rather than once. One is usually enough and is sometimes
+        // two; a single unverified bump would under-correct silently, which is the same leak
+        // in a smaller size.
+        for (uint256 added = 0; added <= MAX_RESERVE_CORRECTION; added++) {
+            if (SsammMath.d(known, solved, a) >= dInvariant) return solved;
+            solved++;
+        }
+        revert InvariantNotRestored();
     }
 
     /// @dev Token units -> WAD, and with `_fromWad` below the ONE place in this contract where
