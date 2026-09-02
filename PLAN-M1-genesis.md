@@ -862,7 +862,8 @@ git commit -m "feat: open the ssAMM pool and seed it from the Issuer at genesis"
 
 **Interfaces:**
 - Produces, on `Core`:
-  - `openVpammPool(uint24 fee, int24 tickSpacing)` — stores `vpammKey`, initialises at `O_R`
+  - `error VpammPoolAlreadySet()` — declared on `Core`, alongside the existing guard errors
+  - `openVpammPool(uint24 fee, int24 tickSpacing)` — deployer-gated, once-only; stores `vpammKey`, initialises at `O_R`
   - `seedVpamm(uint256 usdcFromFloat) returns (uint128 liquidity)` — splits from the float, mints full-range
   - `unlockCallback(bytes) returns (bytes)` — the v4 settlement callback
   - `pR() returns (uint256)` — price read back from the pool, NGN per USD in WAD
@@ -929,7 +930,11 @@ remapping. `Core` must also declare `is IUnlockCallback`.
     /// @dev v4 requires currency0 < currency1 by address, so the ordering is discovered,
     /// never assumed; `ftIsCurrency0` is what later price maths reads to know which way up
     /// the pool is.
+    /// @dev Deployer-gated and once-only, matching `setFloatStrategy` and `openSsammPool`.
+    /// A core whose pool pointers any address can set does not custody anything.
     function openVpammPool(uint24 fee, int24 tickSpacing) external {
+        if (msg.sender != deployer) revert NotDeployer();
+        if (Currency.unwrap(vpammKey.currency0) != address(0)) revert VpammPoolAlreadySet();
         (Currency c0, Currency c1) = address(rt) < address(ft)
             ? (Currency.wrap(address(rt)), Currency.wrap(address(ft)))
             : (Currency.wrap(address(ft)), Currency.wrap(address(rt)));
@@ -946,7 +951,10 @@ remapping. `Core` must also declare `is IUnlockCallback`.
 
     /// @dev Splits from the float and mints one full-range position owned by this contract.
     /// Core-side custody is what makes NAV_LP core-side, per Valuations.nav.
+    /// @dev Deployer-gated but NOT once-only: adding further liquidity later is legitimate,
+    /// unlike setting a pool pointer.
     function seedVpamm(uint256 usdcFromFloat) external returns (uint128 liquidity) {
+        if (msg.sender != deployer) revert NotDeployer();
         if (usdcFromFloat > maxDraw()) revert DrawExceedsMax(usdcFromFloat, maxDraw());
         aU -= usdcFromFloat;   // the float falls by what it deployed; it reappears as NAV_LP
         uint256 wad = usdcFromFloat * USDC_TO_WAD;
