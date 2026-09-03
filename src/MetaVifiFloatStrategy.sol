@@ -30,19 +30,24 @@ contract MetaVifiFloatStrategy is BaseStrategy {
     /// outright loss of everything deployed and burn the depositors' shares for it. `navL()`
     /// is what makes a deployment value-conserving. Loose `asset` is added because it is
     /// real and outside the core's books.
-    /// @dev `navL()` books POSITIONS, and a genesis converts float into three claims of which
-    /// only one is a position -- the `Z_F` fiat it parks on the core and the `W_F` it hands
-    /// the Issuer are neither. So `createCurrency` still books a loss here, of exactly
-    /// `V_F(Z_F) + V_F(W_F)`; what it no longer books is the position, which was the whole
-    /// `X_R` draw. `test_report_booksEveryRegisteredCurrency` measures both
-    /// halves. Closing the remainder is D26's `navL()`/`navG()` split, M2c work.
-    /// @dev PRECONDITION: `navL()` is the whole core's NAV and is taken here as THIS
-    /// strategy's claim, which holds only while this strategy is the core's sole funder of
-    /// equity. At milestone 1 it is: `setFloatStrategy` binds one address once, A_U has no
-    /// other source, and every NAV_LP term is seeded out of A_U. Nothing enforces it beyond
-    /// that, and no test pins it — a second float provider, or a NAV term funded from
-    /// anywhere but the float, would make this over-mark the strategy by the other funder's
-    /// share. Revisit at milestone 2 before adding either.
+    /// @dev `navL()` books the L-BOOK: the float, each currency's vpAMM position, and both
+    /// of its parked books. A genesis converts float into three claims and navL keeps two
+    /// of them -- the position and the `Z_F` parked on the core, which is fiat nobody
+    /// outside the protocol has a claim on. The third, the `W_F` handed to the Issuer, is
+    /// canon's `NAV_U` and is not vault equity, so `createCurrency` still books a loss
+    /// here, and that loss is now exactly `V_F(W_F)` -- a tenth of the provision, in
+    /// dollars. `test_report_marksTheStrategyAtCoreNav` measures it.
+    /// @dev What is still NOT in the report is the G-book: `S_G` is the Issuer's row on the
+    /// ssAMM hook, valued by `navG` (D26), and it is owed to Guarantors rather than to this
+    /// strategy's depositors. That side is M2c work; the L-book side is closed.
+    /// @dev PRECONDITION: `navL()` is the WHOLE L-book and is taken here as THIS strategy's
+    /// claim, which holds only while this strategy is the core's sole funder of it. Today it
+    /// is: `setFloatStrategy` binds one address once, A_U has no other source, and every
+    /// term navL sums is seeded out of A_U -- the positions and the parked books alike, the
+    /// latter through a `split` whose dollars are themselves escrowed from the same USDC.
+    /// Nothing enforces it beyond that, and no test pins it — a second float provider, or a
+    /// navL term funded from anywhere but the float, would make this over-mark the strategy
+    /// by the other funder's share. Revisit before adding either.
     function _harvestAndReport() internal view override returns (uint256) {
         return core.navL() + asset.balanceOf(address(this));
     }

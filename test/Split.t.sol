@@ -231,9 +231,9 @@ contract SplitTest is ForkFixture {
         assertEq(c.rt.balanceOf(router), 0, "nothing outside the protocol holds R");
     }
 
-    /// @dev Both legs land in the parked books and nothing leaves the protocol. The VALUE
-    /// property -- that navL rises by exactly the dollars in -- is Task 4's, once the marks
-    /// exist; this task pins the locations.
+    /// @dev Both legs land in the parked books and nothing leaves the protocol. This pins
+    /// the LOCATIONS; the value property that pairs with it --  that navL rises by exactly
+    /// the dollars in -- is `test_split_raisesNavLByExactlyTheDollarsIn` below.
     function test_split_mintsIntoTheParkedBooks() public {
         bytes32 id = _createNgn();
         MetaVifi.Currency memory before = meta.currency(id);
@@ -268,6 +268,68 @@ contract SplitTest is ForkFixture {
         assertEq(c.zF, before.zF, "a donation does not move Z_F");
         assertEq(c.zR, before.zR, "nor Z_R");
         assertGt(c.ft.balanceOf(address(meta)), c.zF, "the balance moved and the ledger did not");
+    }
+
+    /// @dev A mint moves the LOCATION of dollars, not their amount, so `navL()` must rise
+    /// by exactly the dollars it takes in and by not one unit more. This is the property
+    /// Task 2 could not state, because the marks it needs did not exist yet.
+    ///
+    /// It is also what makes `V_R(Z_R)` load-bearing. The pair `split` mints realizes par
+    /// exactly under Definition 4 -- `V_R(z) + V_F(z*P_R) = z*(rho + P_R)/D = z` -- so BOTH
+    /// legs have to be marked, each at its own mark, for the sum to land on the dollars in.
+    /// A `navL()` that books `V_F(Z_F)` and drops `V_R(Z_R)` rises by the fiat leg alone,
+    /// 9,523.809523 of the 10,000 paid; one that books `Z_R` at par instead of at `rho/D`
+    /// rises by about 19,523, inventing value out of a location change. The `assertLt` is
+    /// what makes the first of those two visible here rather than merely arithmetic: the
+    /// fiat leg on its own provably does not reach the dollars in, so something must be
+    /// marking the R leg.
+    ///
+    /// None of the rise comes through `A_U` -- `split` books its dollars as escrow, pinned
+    /// by `test_split_booksTheDollarsAsEscrowNotFloat` -- so the float is asserted flat
+    /// here too rather than assumed.
+    function test_split_raisesNavLByExactlyTheDollarsIn() public {
+        bytes32 id = _createNgn();
+        uint256 floatBefore = meta.aU();
+        uint256 navBefore = meta.navL();
+
+        (uint256 ftOut,) = _split(id, SPLIT_IN);
+        uint256 fiatLegAlone = Math.mulDiv(ftOut, 1e18, meta.dMark(id)) / 1e12;
+
+        emit log_named_uint("navL() before the mint", navBefore);
+        emit log_named_uint("navL() after       ", meta.navL());
+        emit log_named_uint("dollars in         ", SPLIT_IN);
+        emit log_named_uint("V_F of the fiat leg alone", fiatLegAlone);
+
+        assertEq(meta.aU(), floatBefore, "the rise is not the float moving");
+        assertApproxEqAbs(meta.navL() - navBefore, SPLIT_IN, 2, "navL rises by exactly the dollars in");
+        assertLt(
+            fiatLegAlone, SPLIT_IN, "and the fiat leg alone cannot account for them, so V_R(Z_R) is carrying the rest"
+        );
+    }
+
+    /// @dev The same property over TWO currencies, with unequal mints. `navL()` sums the
+    /// registry, and a one-currency test cannot tell a sum from a read of the first
+    /// element: a parked mark that credited `currencyIds[0]` for every entry would raise
+    /// navL correctly for the first mint and by nothing at all for the second, and would
+    /// pass the test above. Each currency also has its own `D`, so a mark that reached for
+    /// the wrong entry's denominator lands on a different number here.
+    function test_split_raisesNavLForEveryCurrencySeparately() public {
+        _fillFloat(GENESIS_FLOAT);
+        bytes32 a = _createCurrency("vNGN", PROVISION);
+        bytes32 b = _createCurrency("vGHS", PROVISION_2);
+        uint256 navBefore = meta.navL();
+
+        _split(a, SPLIT_IN);
+        uint256 navMid = meta.navL();
+        assertApproxEqAbs(navMid - navBefore, SPLIT_IN, 2, "the first currency's mint is booked");
+
+        _split(b, SPLIT_IN_2);
+        emit log_named_uint("navL rise on vNGN (10k in)", navMid - navBefore);
+        emit log_named_uint("navL rise on vGHS (4k in) ", meta.navL() - navMid);
+        assertApproxEqAbs(meta.navL() - navMid, SPLIT_IN_2, 2, "and the second's, against its own entry and its own D");
+        assertApproxEqAbs(
+            meta.navL() - navBefore, SPLIT_IN + SPLIT_IN_2, 3, "the whole rise is the sum, not twice either term"
+        );
     }
 
     /// @dev The dollars in are booked as this currency's escrow (`S_U`), NOT as float.

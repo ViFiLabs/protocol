@@ -132,19 +132,6 @@ contract FloatStrategyTest is TokenizedStrategyBootstrap {
         return _markFiat(id, g.wF);
     }
 
-    /// @dev `V_F(Z_F)`, USDC 6 dp: the fiat a genesis parks on the core. Still the
-    /// protocol's, and NOT counted by `navL()`, which sums positions only.
-    function _parkedLeg(bytes32 id) internal view returns (uint256) {
-        return _markFiat(id, core.currency(id).ft.balanceOf(address(core)));
-    }
-
-    /// @dev The whole of what a construction takes out of `navL()`'s count: the Issuer's
-    /// leg plus the fiat parked on the core. Neither is a position, so `navL()` -- which
-    /// sums positions only -- books neither.
-    function _unmarkedByNav(bytes32 id) internal view returns (uint256) {
-        return _parkedLeg(id) + _issuerLeg(id);
-    }
-
     /// @dev The blocker this task had to clear, asserted rather than assumed: BaseStrategy
     /// holds no logic of its own, so if the singleton were absent every one of these calls
     /// would return empty returndata instead of reverting. `asset()` and `management()` are
@@ -255,13 +242,15 @@ contract FloatStrategyTest is TokenizedStrategyBootstrap {
 
     /// @dev The report is `navL()`, whatever `navL()` says. A construction is NOT
     /// value-conserving against the float the way `seedVpamm` was: Definition 10 hands
-    /// `W_F` to the Issuer and parks `Z_F` on the core, and `navL()` (Task 6) sums positions
-    /// only, so it does not count either. Both show up here as reported loss.
+    /// `W_F` to the Issuer, and that leg is canon's `NAV_U` -- a liability to whoever holds
+    /// the currency, not vault equity -- so `navL()` does not count it and it shows up here
+    /// as reported loss.
     ///
-    /// So the assertion is not "no loss" but "the loss is exactly the value navL() stops
-    /// counting, and not one unit more" -- which still fails against a report marked on
-    /// `A_U` alone (that would book the whole 80k), against a mark that dropped the
-    /// position, and against any drift in either unbooked term.
+    /// So the assertion is not "no loss" but "the loss is exactly `V_F(W_F)`, and not one
+    /// unit more" -- which fails against a report marked on `A_U` alone (that would book
+    /// the whole 80k), against a mark that dropped the position, and against a `navL()`
+    /// that had gone on treating the parked `Z_F` as somebody else's (that would book
+    /// 72,380.952380 instead of 16,000.000001).
     function test_report_marksTheStrategyAtCoreNav() public {
         _deposit(100_000e6);
         bytes32 id = _createCurrency("vNGN", 160_000e6); // zeta = 0.5, so 80k is drawn
@@ -271,22 +260,25 @@ contract FloatStrategyTest is TokenizedStrategyBootstrap {
         emit log_named_uint("navL() after the construction", core.navL());
         emit log_named_uint("reported loss", loss);
         emit log_named_uint("V_F(W_F), value that really left", _issuerLeg(id));
-        emit log_named_uint("V_F(Z_F), parked and uncounted by navL()", _parkedLeg(id));
 
         assertEq(profit, 0, "a construction is not a profit");
         assertEq(strategy.totalAssets(), core.navL(), "the strategy is marked at the core's NAV");
-        // Two floors to 6 dp on the right-hand side, so 2 units is the exact cost of the
-        // integer arithmetic and not a slack tolerance.
-        assertApproxEqAbs(loss, _unmarkedByNav(id), 2, "the loss is exactly the value navL() stops counting");
-        assertApproxEqAbs(_issuerLeg(id), 16_000e6, 1, "of which iota * Delta^gen_U really left for the Issuer");
+        // Floors to 6 dp on both sides, so 2 units is the exact cost of the integer
+        // arithmetic and not a slack tolerance.
+        assertApproxEqAbs(loss, _issuerLeg(id), 2, "the loss is exactly the value navL() stops counting");
+        // And the magnitude, independently: V_F(W_F) = iota*Delta^gen_U*(O_R+I_R)/(P_R+rho),
+        // and at genesis P_R = O_R and rho = I_R, so the rate cancels and the Issuer's leg
+        // is a tenth of the provision in dollars. Without this line a loss of zero against
+        // an issuerLeg that computed to zero would agree with itself.
+        assertApproxEqAbs(_issuerLeg(id), 16_000e6, 1, "iota * Delta^gen_U really left for the Issuer");
     }
 
     /// @dev The report's second term. Asset sitting loose on the strategy is real and
     /// outside the core's books, so a report that marked only `navL()` would under-mark the
     /// strategy by exactly whatever was donated or left undeployed -- and the next
     /// withdrawal would realise it as phantom profit for whoever happened to be present.
-    /// @dev A construction now dominates the report (see the test above: the Issuer's leg
-    /// alone is 16k), so the loose balance shows up as 5k LESS loss rather than as 5k of
+    /// @dev A construction still dominates the report (see the test above: the Issuer's leg
+    /// is 16k), so the loose balance shows up as 5k LESS loss rather than as 5k of
     /// profit. That is the same claim measured from the other side, and it still fails
     /// against a `_harvestAndReport` that dropped the `asset.balanceOf(this)` term: the
     /// loss would then be 5k larger.
@@ -300,7 +292,7 @@ contract FloatStrategyTest is TokenizedStrategyBootstrap {
         assertEq(profit, 0, "the construction still dominates, so there is no profit to book");
         assertEq(strategy.totalAssets(), core.navL() + 5_000e6, "NAV plus what is idle here");
         assertApproxEqAbs(
-            loss + 5_000e6, _unmarkedByNav(id), 2, "the loose balance is booked: it shrinks the loss by its own size"
+            loss + 5_000e6, _issuerLeg(id), 2, "the loose balance is booked: it shrinks the loss by its own size"
         );
     }
 
@@ -312,11 +304,11 @@ contract FloatStrategyTest is TokenizedStrategyBootstrap {
     /// is what proves the first construction did not silently absorb or duplicate the
     /// second's draw.
     ///
-    /// Genesis converts each `X_R` of float into three claims, and `navL()` books exactly
-    /// one of them: `X_R = NAV_LP(id) + V_F(Z_F) + V_F(W_F)`, the marked position, the
-    /// `Z_F` fiat parked on the core, and the `W_F` handed to the Issuer. The last two are
-    /// FIAT -- core-held and Issuer-held -- not positions, and `navL() = A_U + Sum NAV_LP`
-    /// books neither by construction. That is D26a's `navL()` split, M2b Task 4 work.
+    /// Genesis converts each `X_R` of float into three claims and `navL()` books two of
+    /// them: `X_R = NAV_LP(id) + V_F(Z_F) + V_F(W_F)`, the marked position, the `Z_F` fiat
+    /// parked on the core, and the `W_F` handed to the Issuer. Only the last is outside the
+    /// L-book -- it is core-maths' `NAV_U`, owed to whoever holds the currency -- so the
+    /// loss over two constructions is the two Issuer legs and nothing else.
     function test_report_booksEveryRegisteredCurrency() public {
         _deposit(100_000e6);
         bytes32 first = _createCurrency("vNGN", 20_000e6);
@@ -333,7 +325,10 @@ contract FloatStrategyTest is TokenizedStrategyBootstrap {
         uint256 expectedMark2 = Math.mulDiv(2 * g2.yF, 1e18, c2.genesisOr + PREMIUM) / 1e12;
         assertApproxEqAbs(core.navLP(second), expectedMark2, 1, "the second position is marked at 2*Y_F/FMR");
 
-        uint256 unbooked = _unmarkedByNav(first) + _unmarkedByNav(second);
+        uint256 unbooked = _issuerLeg(first) + _issuerLeg(second);
+        // Unequal, by construction: the two provisions differ, so the sum below cannot be
+        // satisfied by doubling either term.
+        assertTrue(_issuerLeg(first) != _issuerLeg(second), "two unequal legs, so neither stands in for the sum");
         (uint256 profit, uint256 loss) = strategy.report();
 
         assertEq(profit, 0, "two constructions are not a profit");

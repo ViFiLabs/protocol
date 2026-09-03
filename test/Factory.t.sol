@@ -420,11 +420,44 @@ contract FactoryTest is ForkFixture {
         assertEq(meta.currency(id).rt.totalSupply(), g.xR, "X_R = S_R, all of it minted");
     }
 
+    /// @dev Genesis converts `X_R` of float into three claims — the position, the `Z_F`
+    /// parked on the core, and the `W_F` handed to the Issuer. The vault owns the first
+    /// two: `Z_F` is fiat nobody else has a claim on, funded by the same provision. `W_F`
+    /// is the Issuer's G-book leg and is not vault equity, so it is canon's `NAV_U`
+    /// (`core-maths.md:660`) and not `NAV_LP`. `navL()` must therefore fall by exactly
+    /// `V_F(W_F)`, no more.
+    /// @dev The magnitude is pinned as well as the difference, and the two are independent
+    /// claims. `V_F(W_F) = W_F/D = iota*Delta^gen_U*(O_R + I_R)/(P_R + rho)`, and at genesis
+    /// `P_R = O_R` and `rho = I_R`, so the whole thing collapses to `iota*Delta^gen_U` — a
+    /// tenth of the provision, in dollars, with the rate cancelling out. Without that
+    /// second line a `navL()` that fell by nothing at all against an `issuerLeg` that
+    /// computed to zero would agree with itself.
+    /// @dev This test cannot see the `V_R(Z_R)` term: genesis parks only what v4's
+    /// settlement left behind (21,854 wei of R at this fixture), which marks to under a
+    /// millionth of a USDC unit and floors away. `Split.t.sol`'s
+    /// `test_split_raisesNavLByExactlyTheDollarsIn` is where that term is load-bearing.
+    function test_navL_falls_byTheIssuerLegAlone() public {
+        uint256 floatBefore = meta.navL();
+        bytes32 id = _createNgn();
+        GenesisMath.Genesis memory g =
+            GenesisMath.construct(PROVISION_WAD, meta.currency(id).genesisOr, PREMIUM, BUFFER);
+        uint256 issuerLeg = Math.mulDiv(g.wF, 1e18, meta.dMark(id)) / 1e12;
+
+        emit log_named_uint("navL() before the construction", floatBefore);
+        emit log_named_uint("navL() after ", meta.navL());
+        emit log_named_uint("V_F(W_F), the Issuer's leg", issuerLeg);
+
+        assertApproxEqAbs(floatBefore - meta.navL(), issuerLeg, 2, "navL falls by V_F(W_F) and nothing else");
+        assertApproxEqAbs(issuerLeg, PROVISION / 10, 1, "and V_F(W_F) is iota * Delta^gen_U, the rate cancelling");
+    }
+
     /// @dev `navL()` enumerates `currencyIds`, so the sum has to hold for MORE than one
     /// entry. Two currencies, each with its own FT/RT pair and its own vpAMM pool, and the
-    /// expected mark for each is reconstructed from that currency's own genesis numbers and
-    /// its own `FMR` — a navL() that summed one term twice, or read the wrong entry's `D`,
-    /// lands on a different number than either.
+    /// expected contribution of each is reconstructed from that currency's own genesis
+    /// numbers and its own `FMR` — a navL() that summed one term twice, or read the wrong
+    /// entry's `D`, or credited every parked book to `currencyIds[0]`, lands on a different
+    /// number than either. The two provisions differ by two orders of magnitude precisely
+    /// so that no such confusion produces the right total by accident.
     function test_navL_sumsEveryRegisteredCurrency() public {
         bytes32 first = _createNgn();
         bytes32 second = _createWithA("vNGN2", SSAMM_A);
@@ -437,19 +470,31 @@ contract FactoryTest is ForkFixture {
         );
 
         uint256 expected =
-            meta.aU() + _expectedMark(first, PROVISION_WAD) + _expectedMark(second, SMALL_PROVISION * 1e12);
-        assertApproxEqAbs(meta.navL(), expected, 2, "nav is the float plus every registry position");
+            meta.aU() + _expectedBook(first, PROVISION_WAD) + _expectedBook(second, SMALL_PROVISION * 1e12);
+        assertApproxEqAbs(meta.navL(), expected, 2, "navL is the float plus every registry currency's whole L-book");
         assertGt(meta.navLP(second), 0, "and the smaller currency's position is marked, not skipped");
+        assertTrue(
+            _expectedBook(first, PROVISION_WAD) != _expectedBook(second, SMALL_PROVISION * 1e12),
+            "the two contributions are unequal, so neither can stand in for the sum"
+        );
     }
 
-    /// @dev `NAV_LP(id) = (V_R(X_R) + V_F(Y_F))/1e12`, which at genesis is `2*Y_F/D` with
-    /// `D = O_R + I_R`. Built from the recorded `genesisOr` and the test's own `PREMIUM`,
-    /// NOT from `dMark(id)`: the core derives `D` from the token supplies and the pool's own
-    /// price, so reusing it would agree with the core however wrong it was.
-    function _expectedMark(bytes32 id, uint256 provisionWad) internal view returns (uint256) {
+    /// @dev What one registered currency contributes to `navL()`: `V_R(X_R) + V_F(Y_F)`,
+    /// which at genesis is `2*Y_F/D`, plus the two parked marks `V_F(Z_F) + V_R(Z_R)`.
+    /// @dev `D` is built from the recorded `genesisOr` and the test's own `PREMIUM`, NOT
+    /// from `dMark(id)`, and `rho` is `PREMIUM` rather than `rho(id)`: the core derives both
+    /// from the token supplies and the pool's own price, so reusing them would agree with
+    /// the core however wrong it was. `zF`/`zR` do come off the entry, because they are
+    /// ledgers rather than formulas — what is checked of them here is the MARK applied to
+    /// them, and `Split.t.sol` pins the ledgers themselves against the tokens' own supplies.
+    /// @dev One floor at the end, matching `navL()`'s own: it sums a currency's marks in
+    /// WAD and truncates once, so flooring each term separately here would sit up to three
+    /// units low.
+    function _expectedBook(bytes32 id, uint256 provisionWad) internal view returns (uint256) {
         MetaVifi.Currency memory c = meta.currency(id);
         GenesisMath.Genesis memory g = GenesisMath.construct(provisionWad, c.genesisOr, PREMIUM, BUFFER);
-        return Math.mulDiv(2 * g.yF, 1e18, c.genesisOr + PREMIUM) / 1e12;
+        uint256 d = c.genesisOr + PREMIUM;
+        return (Math.mulDiv(2 * g.yF, 1e18, d) + Math.mulDiv(c.zF, 1e18, d) + Math.mulDiv(c.zR, PREMIUM, d)) / 1e12;
     }
 
     /// @dev The headline of this change (D19): the G-book's venue is a Uniswap v4 pool

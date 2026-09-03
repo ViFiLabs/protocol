@@ -70,11 +70,29 @@ Both directions therefore move the venue balance, which is what makes D24 bindin
 
 ```
 A_U      = the AYC adapter's realizable USDC value
-navL()   = A_U + Σ over currencies of the vpAMM position's USDC value   → vifiUSDC
-navG(id) = the hook's reserves valued in USDC                           → owed to the Issuer
+navL()   = A_U + Σ over currencies of [ V_R(X_R) + V_F(Y_F) + V_F(Z_F) + V_R(Z_R) ]  → vifiUSDC
+navG(id) = the hook's reserves valued in USDC                                        → owed to the Issuer
 ```
 
 `MetaVifiFloatStrategy._harvestAndReport` returns `navL()`, not `nav()`.
+
+**`navL()` is the position AND both parked books**, not the position alone. That is canon's
+`NAV_LP` (`core-maths.md:660`) with this POC's zero terms dropped: `Q_U = 0` (no fees),
+`H_U = 0` (no hub), and `C_U = ζ·Δ^gen_U` never leaves `A_U`, so it is already counted as
+float. `V_R(X_R) + V_F(Y_F)` is the position; `V_F(Z_F) + V_R(Z_R)` is the parked layer
+`split` mints into, and it is protocol-owned equity that nobody outside has a claim on.
+
+`V_R(Z_R)` is in it for a reason worth stating once: Proposition 9's exhaustiveness rests on
+`S_R = X_R + Z_R` with `X_R` inside `V_P` and `Z_R` directly in `NAV_LP` (`:673`), and a
+balanced push moves protocol-owned R from the parked book into the pool at the live `ρ` —
+so a `navL()` booking `V_R(X_R)` but not `V_R(Z_R)` would mint value out of a location
+change and let an allocator move the vault's share price by shuffling inventory. It is
+marked at `ρ/D`, never at par: a parked R needs commensurate fiat at `P_R` to be exercised,
+and the pair realizes par exactly, `V_R(z) + V_F(z·P_R) = z`.
+
+Out of `navL()`: `V_F(W_F)`, which is canon's `NAV_U` — circulating currency is a liability
+to its holder, not LP equity — and the whole G-book, which is `S_G` on the hook and the
+Issuer's.
 
 ## Milestones
 
@@ -83,8 +101,8 @@ Each is independently testable and lands on its own.
 | M | Deliverable | Retires |
 |---|---|---|
 | **M2a** | The stableswap hook with its own reserves and `S_G` ledger; `createCurrency` opening the ssAMM as a v4 pool; `seedCurrency` depositing into the hook | Curve: `_openSsamm`, `ICurvePool`, `ICurveNGFactory`; D13's derivation |
-| **M2b** | The vpAMM position minted via `PositionManager` | Direct `PoolManager.unlock` minting |
-| **M2c** | The AYC adapter, `A_U` redefined, `navL()`/`navG()` split | `nav()`'s single sum |
+| **M2b** | The vpAMM position minted via `PositionManager`; `nav()` becomes `navL()` and books the L-book alone | Direct `PoolManager.unlock` minting; `nav()`'s undifferentiated sum |
+| **M2c** | The AYC adapter, `A_U` redefined, `navG()` | The idle-balance `A_U` |
 | **M2d** | The router, both directions | — |
 
 ## What survives untouched
@@ -94,8 +112,9 @@ venue did. Its three refusals (`ZeroPremium`, `ZeroPoolLeg`, `Infeasible`) stand
 `ChainlinkRateSource`, `Addresses`, the currency registry and its id-taking views
 (`pR`/`rho`/`dMark`/`oR`), and `MetaVifi.split`.
 
-`nav()` enumerating the registry (commit `9ed835e`) survives in shape — M2c changes what it
-sums, not that it sums.
+`nav()` enumerating the registry (commit `9ed835e`) survives in shape — M2b Task 4 changed
+what it sums and what it is called, not that it sums. M2c still owes `navG()` and the
+redefinition of `A_U`.
 
 ## What this does not do
 

@@ -71,10 +71,11 @@ contract MetaVifi is IUnlockCallback {
     /// is `S_U`, the dollars escrowed against this currency's live redemption claims; `zF`
     /// and `zR` are canon's parked books `(Z_F, Z_R)` — the fiat and redemption tokens the
     /// protocol holds outside the pool (`core-maths.md:87`).
-    /// @dev They are ledgers RATHER THAN BALANCE READS on purpose. `navL()` marks positions
-    /// from the PoolManager's own accounting for exactly this reason, and the parked books
-    /// are marked into it next: `ft.balanceOf(address(this))` would let anyone inflate the
-    /// vault's reported assets by sending the core tokens it never minted.
+    /// @dev They are ledgers RATHER THAN BALANCE READS on purpose. `navL()` marks both
+    /// parked books straight off `zF` and `zR` (see `_marks`), the same way it marks
+    /// positions out of the PoolManager's own accounting: `ft.balanceOf(address(this))`
+    /// would let anyone inflate the vault's reported assets by sending the core tokens it
+    /// never minted.
     /// @dev The cost of that choice is that WHATEVER MOVES EITHER PARKED BOOK MUST MOVE ITS
     /// LEDGER, or every mark taken off it goes stale. Two things move them today —
     /// `registerCurrency` and `split` — and a third must add its own line here.
@@ -285,8 +286,9 @@ contract MetaVifi is IUnlockCallback {
 
     /// @notice Returns USDC from the float to the float strategy, bounded by maxDraw().
     /// @dev No separate "committed" counter: when the core later deploys float into a
-    /// position, registerCurrency decrements aU and the value reappears as NAV_LP, which
-    /// is what keeps navL() = A_U + Sum NAV_LP conserved across a deployment.
+    /// position, registerCurrency decrements aU and the value reappears in that currency's
+    /// marks -- the position and the `Z_F` it parks -- which is what keeps navL()
+    /// conserved across a deployment, net of the `W_F` the Issuer really takes away.
     function drawFloat(uint256 amount) external onlyFloatStrategy {
         uint256 max = maxDraw();
         if (amount > max) revert DrawExceedsMax(amount, max);
@@ -304,8 +306,10 @@ contract MetaVifi is IUnlockCallback {
     /// reverts before anything is deployed (DESIGN-createCurrency.md, the two refusals), so
     /// by the time this runs the construction is known feasible.
     /// @dev The draw is `g.xR`, i.e. `(1-zeta)*Delta^gen_U` — the buffer `C_U` stays in the
-    /// float. The USDC itself does not move: `aU` falls and the value reappears in the
-    /// position's mark, which is what keeps navL() conserved.
+    /// float and is already counted there. The USDC itself does not move: `aU` falls and
+    /// the value reappears across this entry's three marks, `V_R(X_R) + V_F(Y_F)` in the
+    /// position and `V_F(Z_F) + V_R(Z_R)` in the parked books. Those exhaust `X_R` less the
+    /// `V_F(W_F)` handed to the Issuer, which is the whole of what navL() loses here.
     function registerCurrency(bytes32 id, Currency memory c, GenesisMath.Genesis memory g) external onlyFactory {
         // Not `_currency(id)`: this is the inverse test, and re-registering would orphan the
         // first entry's two pools and push `id` into `currencyIds` a second time, which
@@ -521,8 +525,11 @@ contract MetaVifi is IUnlockCallback {
     /// PoolManager and values the two legs at the live price off the entry's own
     /// `vpammKey`/`ftIsCurrency0` and its own `D` (`dMark(id)`). It never reads a token
     /// balance, so a stray transfer into this contract cannot inflate it, and it is not
-    /// booked at cost, so `navL() = A_U + Sum navLP(id)` is a real reconciliation rather
-    /// than a restatement of what `registerCurrency` drew from the float.
+    /// booked at cost, so it is a real reconciliation rather than a restatement of what
+    /// `registerCurrency` drew from the float.
+    /// @dev The POSITION alone. It is one of the three terms `navL()` sums per currency,
+    /// not the whole of a currency's contribution -- the parked books `Z_F` and `Z_R` are
+    /// the other two, and `_marks(id)` is where all three are taken off one read of `D`.
     /// @dev The legs are marked with core-maths section 3 Definition 4, NOT valued at par
     /// and added: `registerCurrency` mints `Y_F` FT and `X_R` RT as the two legs of the
     /// same position, so pricing each at par double-counts and reads exactly 2x.
@@ -542,6 +549,32 @@ contract MetaVifi is IUnlockCallback {
     /// `_currency`, which is the right answer to a question about a currency that does
     /// not exist.
     function navLP(bytes32 id) public view returns (uint256) {
+        (uint256 position,) = _marks(id);
+        return position / USDC_TO_WAD;
+    }
+
+    /// @dev The two WAD marks one registered currency contributes to `navL()`: what its
+    /// vpAMM position is worth, and what its parked books are worth.
+    /// @dev `D` IS READ ONCE, HERE, and all four marks divide by that one read. Definition
+    /// 4 is a linear family over a single denominator; two `dMark(id)` calls would agree
+    /// today only because nothing moves between them, which is not a guarantee this
+    /// contract states anywhere. Same reasoning puts `rho(id)` in a local: `V_R` is one
+    /// function, not two that happen to look alike. That is also why the parked marks live
+    /// in here rather than in `navL()`'s loop body -- computing them out there would take a
+    /// second `D`.
+    /// @dev The parked marks are taken off the entry's LEDGERS, `c.zF` and `c.zR`, never
+    /// off `ft.balanceOf(address(this))`. A balance-fed mark is one donation away from
+    /// inflating what the Yearn vault reports as its assets, which is the whole reason the
+    /// position above is priced out of the PoolManager's accounting too. The cost is that
+    /// WHATEVER MOVES EITHER PARKED BOOK MUST MOVE ITS LEDGER, or the mark here goes stale
+    /// -- `registerCurrency` and `split` are the two that do today, and the `Currency`
+    /// struct carries the same warning at the declaration.
+    /// @dev `Z_R` is marked at `rho/D`, NOT at par. A parked redemption token cannot be
+    /// exercised on its own -- it needs commensurate fiat at `P_R`, and the pair realizes
+    /// par exactly: `V_R(z) + V_F(z*P_R) = z*rho/D + z*P_R/D = z`. Booking `Z_R` at par
+    /// would charge the whole dollar to the R leg and then count the fiat leg a second time
+    /// through `Z_F`, so a `split` would raise `navL()` by about twice the dollars it took.
+    function _marks(bytes32 id) internal view returns (uint256 position, uint256 parked) {
         Currency storage c = _currency(id);
         (int24 lower, int24 upper) = _fullRange(c.vpammKey.tickSpacing);
         PoolId pid = c.vpammKey.toId();
@@ -551,13 +584,43 @@ contract MetaVifi is IUnlockCallback {
             sqrtPriceX96, TickMath.getSqrtPriceAtTick(lower), TickMath.getSqrtPriceAtTick(upper), liq
         );
         (uint256 ftAmt, uint256 rtAmt) = c.ftIsCurrency0 ? (amt0, amt1) : (amt1, amt0);
-        // `D` read once and shared by both marks: the two must divide by the SAME
-        // denominator or the pair is not Definition 4's linear family any more.
+        uint256 r = rho(id);
         uint256 d = dMark(id);
-        return (Math.mulDiv(rtAmt, rho(id), d) + Math.mulDiv(ftAmt, 1e18, d)) / USDC_TO_WAD;
+        position = Math.mulDiv(rtAmt, r, d) + Math.mulDiv(ftAmt, 1e18, d);
+        parked = Math.mulDiv(c.zR, r, d) + Math.mulDiv(c.zF, 1e18, d);
     }
 
-    /// @notice nav = the float plus every registered currency's booked position, USDC 6 dp.
+    /// @notice navL = the L-book, and only the L-book: the float, plus every registered
+    /// currency's vpAMM position and both of its parked books, USDC 6 dp.
+    /// @dev Canon's `NAV_LP = Q_U + C_U + H_U + V_R(X_R) + V_F(Y_F) + V_F(Z_F) + V_R(Z_R)`
+    /// (`core-maths.md:660`), reduced to what this POC has. `Q_U = 0` (no fees) and
+    /// `H_U = 0` (no hub); `C_U = zeta*Delta^gen_U` is the buffer `registerCurrency`
+    /// deliberately leaves behind in `aU`, so it is already counted as float and adding it
+    /// again would count it twice; `V_R(X_R) + V_F(Y_F)` is `navLP(id)`. What is left is
+    /// the two parked terms.
+    /// @dev WHAT IS EXCLUDED, both by decision rather than by omission. `V_F(W_F)` is
+    /// canon's `NAV_U` (`:661`): circulating currency is a LIABILITY to whoever holds it,
+    /// not equity of the vault's LPs, and a navL that counted it would mark the vault at
+    /// the value of money it owes away. The whole G-book is out for the same shape of
+    /// reason -- `S_G` is a row in the ssAMM hook's own ledger and belongs to Guarantors
+    /// (D26), so summing both books into one number credits LP shares with somebody else's
+    /// value.
+    /// @dev WHY `V_R(Z_R)` IS IN IT rather than dropped as dust. Proposition 9's
+    /// exhaustiveness rests on `S_R = X_R + Z_R` with `X_R` inside `V_P` and `Z_R` DIRECTLY
+    /// in `NAV_LP` (`:673`), and Proposition 8's identity fails by exactly `V_R(Z_R)`
+    /// without it (`:667`). Operationally: a balanced push moves protocol-owned R out of
+    /// the parked book and into the pool at the live `rho`, so booking `V_R(X_R)` while
+    /// dropping `V_R(Z_R)` would mint value out of a LOCATION CHANGE -- and hand an
+    /// allocator a lever that moves the vault's share price by shuffling inventory the
+    /// protocol already owned. At genesis the term is only the wei v4's settlement declined
+    /// (21,854 at the fixture's construction) and floors away; after a `split` it is the
+    /// whole R leg of the mint, and `split` raising navL by exactly the dollars it took in
+    /// is the property that pins it.
+    /// @dev ONE FLOOR PER CURRENCY, over that currency's whole contribution rather than one
+    /// floor per mark. The marks are summed in WAD and truncated once, so this is NOT
+    /// bit-identical to `A_U + Sum navLP(id) + Sum floor(parked)` -- it is up to one 6-dp
+    /// unit per currency larger, because that decomposition discards each term's remainder
+    /// separately. Fewer floors is the more faithful number and the direction is still down.
     /// @dev UNBOUNDED ENUMERATION. The registry has no cap, so this loop's cost grows with
     /// every currency registered and there is a count past which `navL()` cannot be called at
     /// all. That is `Valuations.nav`'s own growth problem, protocol#37's to rule on, and out
@@ -567,7 +630,8 @@ contract MetaVifi is IUnlockCallback {
         uint256 total = aU;
         uint256 n = currencyIds.length;
         for (uint256 i = 0; i < n; i++) {
-            total += navLP(currencyIds[i]);
+            (uint256 position, uint256 parked) = _marks(currencyIds[i]);
+            total += (position + parked) / USDC_TO_WAD;
         }
         return total;
     }
