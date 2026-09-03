@@ -105,6 +105,25 @@ function test_navL_falls_byTheIssuerLegAlone() public {
 
 Add a NatSpec note that **whatever first spends `Z_F` must decrement it**, or the mark goes stale high. Nothing spends it today; that is why this is safe now and a trap later.
 
+- [ ] **Step 3b: Assert `Z_R` stays zero, rather than adding a term for it.**
+
+`navL` books core-held fiat (`Z_F`) but has no counterpart for core-held reserve. That is
+correct only while the core holds no RT, which Definition 10 guarantees at genesis —
+`X_R = S_R`, the whole mint is seeded, `Z_R = 0`. It is a property of the construction, not an
+enforced invariant, and `test/Factory.t.sol:390` asserts the pooled RT only to 1e-12 relative,
+so the sliver v4 declines on a full-range mint (measured in M2a at 21,854 wei RT) is permitted
+and sits on the core unbooked.
+
+Add an assertion bounding the core's RT balance to that dust, so that if a later path ever
+parks RT on the core — `recombine`, expansion, or the router's intermediate legs in M2d — a
+test fails loudly instead of `navL` quietly under-reporting. Derive the bound from the
+measured residue rather than picking a round number, and say what you measured.
+
+Do **not** add a `V_R(Z_R)` term. Fed from a balance it would be donation-manipulable, exactly
+as a balance-fed `Z_F` would be; fed from a ledger that nothing increments it is dead weight.
+The invariant is the cheaper guard and catches the same regression. Whatever first parks RT on
+the core owns adding the term, and this assertion is what will tell them.
+
 - [ ] **Step 4: Rename `nav()` → `navL()`** and point `MetaVifiFloatStrategy._harvestAndReport` at it. The name is the point: a reader must not have to discover which book it means.
 - [ ] **Step 5: Prove the term is load-bearing.** Delete the `Z_F` term, confirm the Step 1 test fails by exactly `V_F(Z_F)`, restore.
 - [ ] **Step 6: Full suite. Commit** — `feat: navL books the L-book, and the L-book alone`
