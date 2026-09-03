@@ -35,7 +35,7 @@ contract MetaVifiFloatStrategy is BaseStrategy {
     /// only one is a position -- the `Z_F` fiat it parks on the core and the `W_F` it hands
     /// the Issuer are neither. So `createCurrency` still books a loss here, of exactly
     /// `V_F(Z_F) + V_F(W_F)`; what it no longer books is the position, which was the whole
-    /// `X_R` draw. `test_report_booksTheRegistryPositionAsWellAsTheSingleton` measures both
+    /// `X_R` draw. `test_report_booksEveryRegisteredCurrency` measures both
     /// halves. Closing the remainder is D26's `navL()`/`navG()` split, M2c work.
     /// @dev PRECONDITION: `nav()` is the whole core's NAV and is taken here as THIS
     /// strategy's claim, which holds only while this strategy is the core's sole funder of

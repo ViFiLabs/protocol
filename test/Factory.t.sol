@@ -397,7 +397,7 @@ contract FactoryTest is ForkFixture {
     /// @dev Also pins the float accounting: aU falls by exactly the `(1-zeta)` draw while the
     /// USDC itself never moves. `nav()` now books what that draw bought —
     /// `test_nav_sumsEveryRegisteredCurrency` here and
-    /// `test_report_booksTheRegistryPositionAsWellAsTheSingleton` in `FloatStrategy.t.sol`
+    /// `test_report_booksEveryRegisteredCurrency` in `FloatStrategy.t.sol`
     /// are where the sum over `currencyIds` is pinned, and the second is where the residual
     /// that `nav()` still does not book is measured.
     function test_createCurrency_mintsTheVpammPositionToMetaVifi() public {
