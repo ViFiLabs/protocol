@@ -262,6 +262,14 @@ contract MetaVifi is IUnlockCallback {
     /// The router composes this leg with the forward swap that delivers the caller their
     /// `W_F`; until it exists the pointer is unset and nothing can mint at all, which is the
     /// correct posture for a half-built path.
+    /// @dev HALF AN OPERATION, and its value-neutrality is not general. The fiat leg mints at
+    /// the ORACLE rate — canon's `Delta_F = Delta_U * O_R` (`core-maths.md:299`) — while the
+    /// parked marks divide by `D = P_R + rho`. So `navL` rises by exactly the dollars in only
+    /// while `P_R == O_R`, which is where genesis sits; under drift it does not. That is not a
+    /// defect and the rate is not the thing to change: canon's expansion mints both legs and
+    /// *immediately swaps the R forward through the pool* (`:294`), so the minted R never rests
+    /// in `Z_R`. Value-neutrality belongs to the composed mint-and-swap route the router
+    /// performs, not to this leg alone — see `test_split_raisesNavLByExactlyTheDollarsIn`.
     function split(bytes32 id, uint256 usdcIn) external onlyRouter returns (uint256 ftOut, uint256 rtOut) {
         Currency storage c = _currency(id);
         uint256 rate = c.rateSource.rate(); // oR(id), off the entry's own source

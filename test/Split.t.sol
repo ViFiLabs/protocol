@@ -140,6 +140,22 @@ contract SplitTest is ForkFixture {
         vm.stopPrank();
     }
 
+    /// @dev The general ledger-vs-holding cross-check: the core HOLDS AT LEAST what each
+    /// parked book claims. Asserted on every path below that moves either book.
+    /// @dev An inequality rather than `balanceOf == z`, and the direction is the point.
+    /// Equality is a per-path accident -- true right after a mint, FALSE the moment anyone
+    /// donates a token to the core, which is a thing anyone may do at any time and which
+    /// `test_split_parkedBooksAreLedgersNotBalances` deliberately does. So an equality
+    /// cannot be asserted generally; this can. And it catches exactly the dangerous
+    /// direction: a book claiming MORE than the core holds is a mark on tokens that are
+    /// not there, which is over-marking, which inflates the vault's share price. A book
+    /// claiming less is a donation the protocol declines to count, and is safe.
+    function _assertParkedBooksAreCovered(bytes32 id, string memory when) internal view {
+        MetaVifi.Currency memory c = meta.currency(id);
+        assertGe(c.ft.balanceOf(address(meta)), c.zF, string.concat("the core holds at least Z_F ", when));
+        assertGe(c.rt.balanceOf(address(meta)), c.zR, string.concat("the core holds at least Z_R ", when));
+    }
+
     /// @dev O_R, NGN per USD in WAD, read through the registry entry's own rate source.
     /// The feed publishes USD per NGN at 8 dp; at the pinned block it answers 75018, so
     /// O_R is 1e26/75018 ~= 1.333e21.
@@ -241,8 +257,7 @@ contract SplitTest is ForkFixture {
         MetaVifi.Currency memory c = meta.currency(id);
         assertEq(c.zR - before.zR, SPLIT_IN * 1e12, "the R leg parks, it does not leave");
         assertEq(c.zF - before.zF, Math.mulDiv(SPLIT_IN * 1e12, meta.oR(id), 1e18), "and so does the fiat leg");
-        assertEq(c.rt.balanceOf(address(meta)), c.zR, "the core holds every parked R");
-        assertEq(c.ft.balanceOf(address(meta)), c.zF, "and every parked F");
+        _assertParkedBooksAreCovered(id, "after a mint");
     }
 
     /// @dev The parked books are LEDGERS, not balances. A donation of FT or RT straight to
@@ -268,6 +283,9 @@ contract SplitTest is ForkFixture {
         assertEq(c.zF, before.zF, "a donation does not move Z_F");
         assertEq(c.zR, before.zR, "nor Z_R");
         assertGt(c.ft.balanceOf(address(meta)), c.zF, "the balance moved and the ledger did not");
+        // The general cross-check survives the donation, which is what an equality would
+        // not have done -- this is the path that proves it had to be an inequality.
+        _assertParkedBooksAreCovered(id, "after a donation");
     }
 
     /// @dev A mint moves the LOCATION of dollars, not their amount, so `navL()` must rise
@@ -286,11 +304,24 @@ contract SplitTest is ForkFixture {
     ///
     /// None of the rise comes through `A_U` -- `split` books its dollars as escrow, pinned
     /// by `test_split_booksTheDollarsAsEscrowNotFloat` -- so the float is asserted flat
-    /// here too rather than assumed.
+    /// here too rather than assumed. The POSITION is asserted flat for the same reason: the
+    /// residue is only attributable to the parked R if `navLP(id)` did not move, and without
+    /// that assertion the rise could have come from the pool mark instead.
+    ///
+    /// @dev THE EQUALITY IS A `P_R == O_R` SPECIAL CASE, NOT A GENERAL LAW. Canon mints the
+    /// fiat leg at the ORACLE rate -- `Delta_F = Delta_U * O_R` (`core-maths.md:299`) --
+    /// while the marks divide by `D = P_R + rho`, so the sum lands on the dollars in only
+    /// while `P_R == O_R`, which is where genesis sits. Under drift it does not, and that is
+    /// not a defect: canon's expansion mints both legs and *immediately swaps the R forward
+    /// through the pool* (`:294`), so the minted R never rests in `Z_R` at all. `split` is
+    /// half an operation, and value-neutrality belongs to the composed mint-and-swap route
+    /// the router performs -- not to the mint standing alone. Do not inherit this as an
+    /// invariant of `split`.
     function test_split_raisesNavLByExactlyTheDollarsIn() public {
         bytes32 id = _createNgn();
         uint256 floatBefore = meta.aU();
         uint256 navBefore = meta.navL();
+        uint256 navLPBefore = meta.navLP(id);
 
         (uint256 ftOut,) = _split(id, SPLIT_IN);
         uint256 fiatLegAlone = Math.mulDiv(ftOut, 1e18, meta.dMark(id)) / 1e12;
@@ -301,6 +332,7 @@ contract SplitTest is ForkFixture {
         emit log_named_uint("V_F of the fiat leg alone", fiatLegAlone);
 
         assertEq(meta.aU(), floatBefore, "the rise is not the float moving");
+        assertApproxEqAbs(meta.navLP(id), navLPBefore, 1, "nor the position mark moving");
         assertApproxEqAbs(meta.navL() - navBefore, SPLIT_IN, 2, "navL rises by exactly the dollars in");
         assertLt(
             fiatLegAlone, SPLIT_IN, "and the fiat leg alone cannot account for them, so V_R(Z_R) is carrying the rest"
@@ -414,6 +446,8 @@ contract SplitTest is ForkFixture {
 
         // And Z_F is Definition 10's, up to the settlement residue: the vpAMM took a few
         // wei less FT than Y_F, and those wei are parked rather than pooled.
+        _assertParkedBooksAreCovered(id, "at genesis");
+
         assertGe(c.zF, g.zF, "Z_F is at least Definition 10's parked fiat");
         assertLe(c.zF - g.zF, 1e6, "and over it only by the v4 settlement residue");
         emit log_named_uint("Z_F - g.zF (wei of FT the pool did not take)", c.zF - g.zF);
@@ -446,6 +480,7 @@ contract SplitTest is ForkFixture {
         emit log_named_uint("X_R (PoolManager)", pooled);
         emit log_named_uint("Z_R (parked book) ", c.zR);
 
+        _assertParkedBooksAreCovered(id, when);
         assertEq(c.rt.totalSupply(), pooled + c.zR, string.concat("S_R = X_R + Z_R ", when));
         // The parked book is where the core's own R is, not merely equal in total: a zR
         // that matched the sum while the R sat somewhere else would pass the line above.
