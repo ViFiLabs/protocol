@@ -66,11 +66,47 @@ Tests only — `src/` is untouched, so the singleton still exists and the tree s
 
 ---
 
-### Task 2: Delete the single-currency surface
+### Task 2: `split` mints into the parked layer
+
+**Files:** Modify `src/MetaVifi.sol`, `test/Split.t.sol`
+
+Canon, `core-maths.md:87`: R lives in exactly two places, `X_R` and `Z_R`, **both protocol-internal, never user-held** — and *"the parked books `(Z_R, Z_F)` are the only door to the pool: all vault-side liquidity routes USD ↔ `(Z_R, Z_F)` ↔ `(X_R, Y_F)`; **mint and exercise touch only the parked layer**"*.
+
+Today `split(usdcIn, to)` mints **both** legs to a caller-chosen address (`src/MetaVifi.sol:219-226`), so users hold R and a third R location exists that canon's partition has no term for. Proposition 9's exhaustiveness fails as written. Separately, the USDC it pulls in enters **no ledger at all** — `aU` is untouched — so it mints claims against an escrow that is never booked.
+
+- [ ] **Step 1: Write the failing test.** The property is that a mint creates no value and destroys none — it changes the location of dollars, not their amount:
+
+```solidity
+/// @dev Both legs land in the parked books and nothing leaves the protocol. The VALUE
+/// property — that navL rises by exactly the dollars in — is Task 4's, once the marks
+/// exist; this task pins the locations.
+function test_split_mintsIntoTheParkedBooks() public {
+    bytes32 id = _createNgn();
+    MetaVifi.Currency memory before = meta.currency(id);
+    meta.split(id, 10_000e6);
+    MetaVifi.Currency memory c = meta.currency(id);
+    assertEq(c.zR - before.zR, 10_000e6 * 1e12, "the R leg parks, it does not leave");
+    assertEq(c.zF - before.zF, Math.mulDiv(10_000e6 * 1e12, meta.oR(id), 1e18), "and so does the fiat leg");
+    assertEq(c.rt.balanceOf(address(meta)), c.zR, "the core holds every parked R");
+}
+```
+
+- [ ] **Step 2: Run and watch it fail** — today both legs go to a caller-chosen address.
+- [ ] **Step 3: Implement.** Add `zF` and `zR` to the registry entry — genesis sets `zF = g.zF` and `zR = 0` — then make `split` currency-scoped and mint into them: `zR += rtOut`, `zF += ftOut`, tokens minted to `address(this)`. These two ledgers are this task's deliverable; Task 4 marks them. Book the incoming USDC — decide deliberately whether it joins `aU` or an escrow ledger of its own, and **say which and why in the report**; canon separates them (`M_U = A_U + Σ E_U(i)`, `:153`) and this POC has only `aU`.
+- [ ] **Step 4: Remove the free `to`.** There is no recipient any more: nothing leaves the protocol. A user obtains `W_F` by swapping through the parked fiat, which is the router's job in M2d.
+- [ ] **Step 5: Assert the invariant directly.** Add a test that the core holds all of `S_R`: `rt.totalSupply() == xR_pooled + zR`, with nothing anywhere else. This is `S_R = X_R + Z_R`, and it is what Prop 9 rests on.
+- [ ] **Step 7: Full suite.** `test/Split.t.sol` asserts the old user-facing shape and must be migrated, not deleted — say per test what it asserts now.
+- [ ] **Step 8: Commit** — `fix: split mints into the parked books, not to a user`
+
+---
+
+### Task 3: Delete the single-currency surface
 
 **Files:** Modify `src/MetaVifi.sol`, `src/ViFiFactory.sol`
 
-- [ ] **Step 1: Delete** `openVpammPool`, `seedVpamm`, the `ft`/`rt`/`vpammKey`/`ftIsCurrency0` fields, the no-arg `navLP()`/`vF`/`vR`/`dMark`/`oR`/`rho`/`pR` singleton views, their guards, and their errors. `split` is singleton by canon — **leave it**, and note in the report what it now reads.
+- [ ] **Step 1: Delete** `openVpammPool`, `seedVpamm`, the `ft`/`rt`/`vpammKey`/`ftIsCurrency0` fields, the no-arg `navLP()`/`vF`/`vR`/`dMark`/`oR`/`rho`/`pR` singleton views, their guards, and their errors.
+
+Task 2 made `split` currency-scoped, so nothing should still read `ft`/`rt`. If something does, that is a Task 2 miss — say so rather than reintroducing a singleton field to satisfy it.
 - [ ] **Step 2: `nav()` becomes `A_U + Σ navLP(id)`** — the singleton term goes with the singleton. The disjointness argument that justified summing two books is no longer needed; delete it rather than leaving it describing an addition that no longer happens.
 - [ ] **Step 3: Build and run the full suite.** Anything still referencing a deleted member is a Task 1 miss.
 - [ ] **Step 4: Confirm nothing lost coverage** — state per deleted test what replaced it.
@@ -78,7 +114,7 @@ Tests only — `src/` is untouched, so the singleton still exists and the tree s
 
 ---
 
-### Task 3: `navL()` books the L-book, and only the L-book
+### Task 4: `navL()` books the L-book, and only the L-book
 
 **Files:** Modify `src/MetaVifi.sol`, `src/MetaVifiFloatStrategy.sol`
 
@@ -107,43 +143,11 @@ function test_navL_falls_byTheIssuerLegAlone() public {
 
 **Mark `Z_R` at `ρ/D`, never at par.** A parked R cannot be exercised alone — it needs commensurate fiat at `P_R`, and the pair realizes par exactly: `V_R(z) + V_F(z·P_R) = z·ρ/D + z·P_R/D = z`. Booking `Z_R` at par would double-count against `Z_F`.
 
-Add a NatSpec note that **whatever moves either parked book must move its ledger**, or the mark goes stale. Task 4 is the first thing that does.
+Add a NatSpec note that **whatever moves either parked book must move its ledger**, or the mark goes stale. Task 2 is the first thing that does.
 
 - [ ] **Step 4: Rename `nav()` → `navL()`** and point `MetaVifiFloatStrategy._harvestAndReport` at it. The name is the point: a reader must not have to discover which book it means.
 - [ ] **Step 5: Prove the term is load-bearing.** Delete the `Z_F` term, confirm the Step 1 test fails by exactly `V_F(Z_F)`, restore.
 - [ ] **Step 6: Full suite. Commit** — `feat: navL books the L-book, and the L-book alone`
-
----
-
-### Task 4: `split` mints into the parked layer
-
-**Files:** Modify `src/MetaVifi.sol`, `test/Split.t.sol`
-
-Canon, `core-maths.md:87`: R lives in exactly two places, `X_R` and `Z_R`, **both protocol-internal, never user-held** — and *"the parked books `(Z_R, Z_F)` are the only door to the pool: all vault-side liquidity routes USD ↔ `(Z_R, Z_F)` ↔ `(X_R, Y_F)`; **mint and exercise touch only the parked layer**"*.
-
-Today `split(usdcIn, to)` mints **both** legs to a caller-chosen address (`src/MetaVifi.sol:219-226`), so users hold R and a third R location exists that canon's partition has no term for. Proposition 9's exhaustiveness fails as written. Separately, the USDC it pulls in enters **no ledger at all** — `aU` is untouched — so it mints claims against an escrow that is never booked.
-
-- [ ] **Step 1: Write the failing test.** The property is that a mint creates no value and destroys none — it changes the location of dollars, not their amount:
-
-```solidity
-/// @dev USD in, marks out, nothing minted from a location change. This is the assertion
-/// V_R(Z_R) exists to make true: split moves dollars into the parked books, and navL must
-/// rise by exactly what arrived. Without the Z_R term it rises by only the fiat leg.
-function test_split_raisesNavByExactlyTheDollarsIn() public {
-    bytes32 id = _createNgn();
-    uint256 before = meta.navL();
-    meta.split(id, 10_000e6);
-    assertApproxEqAbs(meta.navL() - before, 10_000e6, 2, "navL rises by the USD in, no more and no less");
-}
-```
-
-- [ ] **Step 2: Run and watch it fail** — by the R leg's mark, which is the size of the hole.
-- [ ] **Step 3: Implement.** `split` becomes currency-scoped and mints into the parked books: `zR += rtOut`, `zF += ftOut`, both on the registry entry, with the tokens minted to `address(this)`. Book the incoming USDC — decide deliberately whether it joins `aU` or an escrow ledger of its own, and **say which and why in the report**; canon separates them (`M_U = A_U + Σ E_U(i)`, `:153`) and this POC has only `aU`.
-- [ ] **Step 4: Remove the free `to`.** There is no recipient any more: nothing leaves the protocol. A user obtains `W_F` by swapping through the parked fiat, which is the router's job in M2d.
-- [ ] **Step 5: Assert the invariant directly.** Add a test that the core holds all of `S_R`: `rt.totalSupply() == xR_pooled + zR`, with nothing anywhere else. This is `S_R = X_R + Z_R`, and it is what Prop 9 rests on.
-- [ ] **Step 6: Prove the `Z_R` term is load-bearing.** Delete it from `navL`, confirm Step 1's test fails by exactly `V_R(zR)`, restore.
-- [ ] **Step 7: Full suite.** `test/Split.t.sol` asserts the old user-facing shape and must be migrated, not deleted — say per test what it asserts now.
-- [ ] **Step 8: Commit** — `fix: split mints into the parked books, not to a user`
 
 ---
 
@@ -190,5 +194,5 @@ Record the `tokenId` in the registry entry. The mint's `amount0Max`/`amount1Max`
 - Tasks 1 and 2 are the F1 pattern from a previous plan, split safely: the migration lands first with `src/` untouched, so no window exists where a suite is green only because it still measures a deleted surface.
 - Task 3 changes what `nav()` means and Task 5 changes where it reads from; they are separated so a valuation change and a custody change never land in one commit.
 - `GenesisMath` is untouched by all six tasks.
-- Task 4 is what makes Task 3's `V_R(Z_R)` term more than a zero: at genesis `Z_R = 0`, and `split` is the first thing that moves it. They are ordered so the term exists before anything can change it.
+- Task order is load-bearing and was corrected in the pre-flight scan. `split` reads `ft`/`rt`, so it must become currency-scoped (Task 2) **before** those fields are deleted (Task 3). And `navL` (Task 4) follows both, so `V_R(Z_R)` is marked only once something can actually move it — at genesis `Z_R = 0`.
 - Open item carried from M2a: `SsammMath` reverts `DidNotConverge` at extreme skew, so the future router must treat an unpriceable quote as no route.
