@@ -71,7 +71,7 @@ contract MetaVifi is IUnlockCallback {
     /// is `S_U`, the dollars escrowed against this currency's live redemption claims; `zF`
     /// and `zR` are canon's parked books `(Z_F, Z_R)` — the fiat and redemption tokens the
     /// protocol holds outside the pool (`core-maths.md:87`).
-    /// @dev They are ledgers RATHER THAN BALANCE READS on purpose. `nav()` marks positions
+    /// @dev They are ledgers RATHER THAN BALANCE READS on purpose. `navL()` marks positions
     /// from the PoolManager's own accounting for exactly this reason, and the parked books
     /// are marked into it next: `ft.balanceOf(address(this))` would let anyone inflate the
     /// vault's reported assets by sending the core tokens it never minted.
@@ -156,7 +156,7 @@ contract MetaVifi is IUnlockCallback {
     /// currencies. Empty until ViFiFactory.registerCurrency writes one.
     mapping(bytes32 => Currency) internal currencies;
 
-    /// @notice Every registered currency id, in registration order. What nav() (Task 6)
+    /// @notice Every registered currency id, in registration order. What navL() (Task 6)
     /// enumerates.
     bytes32[] public currencyIds;
 
@@ -286,7 +286,7 @@ contract MetaVifi is IUnlockCallback {
     /// @notice Returns USDC from the float to the float strategy, bounded by maxDraw().
     /// @dev No separate "committed" counter: when the core later deploys float into a
     /// position, registerCurrency decrements aU and the value reappears as NAV_LP, which
-    /// is what keeps nav() = A_U + Sum NAV_LP conserved across a deployment.
+    /// is what keeps navL() = A_U + Sum NAV_LP conserved across a deployment.
     function drawFloat(uint256 amount) external onlyFloatStrategy {
         uint256 max = maxDraw();
         if (amount > max) revert DrawExceedsMax(amount, max);
@@ -305,11 +305,11 @@ contract MetaVifi is IUnlockCallback {
     /// by the time this runs the construction is known feasible.
     /// @dev The draw is `g.xR`, i.e. `(1-zeta)*Delta^gen_U` — the buffer `C_U` stays in the
     /// float. The USDC itself does not move: `aU` falls and the value reappears in the
-    /// position's mark, which is what keeps nav() conserved.
+    /// position's mark, which is what keeps navL() conserved.
     function registerCurrency(bytes32 id, Currency memory c, GenesisMath.Genesis memory g) external onlyFactory {
         // Not `_currency(id)`: this is the inverse test, and re-registering would orphan the
         // first entry's two pools and push `id` into `currencyIds` a second time, which
-        // nav() would then double-count.
+        // navL() would then double-count.
         if (address(currencies[id].ft) != address(0)) revert CurrencyExists(id);
         // `ft`, `rt`, `vpammKey` and `ftIsCurrency0` arrive as four independent facts and
         // this function moves money against all four, so they are checked against each
@@ -521,7 +521,7 @@ contract MetaVifi is IUnlockCallback {
     /// PoolManager and values the two legs at the live price off the entry's own
     /// `vpammKey`/`ftIsCurrency0` and its own `D` (`dMark(id)`). It never reads a token
     /// balance, so a stray transfer into this contract cannot inflate it, and it is not
-    /// booked at cost, so `nav() = A_U + Sum navLP(id)` is a real reconciliation rather
+    /// booked at cost, so `navL() = A_U + Sum navLP(id)` is a real reconciliation rather
     /// than a restatement of what `registerCurrency` drew from the float.
     /// @dev The legs are marked with core-maths section 3 Definition 4, NOT valued at par
     /// and added: `registerCurrency` mints `Y_F` FT and `X_R` RT as the two legs of the
@@ -559,11 +559,11 @@ contract MetaVifi is IUnlockCallback {
 
     /// @notice nav = the float plus every registered currency's booked position, USDC 6 dp.
     /// @dev UNBOUNDED ENUMERATION. The registry has no cap, so this loop's cost grows with
-    /// every currency registered and there is a count past which `nav()` cannot be called at
+    /// every currency registered and there is a count past which `navL()` cannot be called at
     /// all. That is `Valuations.nav`'s own growth problem, protocol#37's to rule on, and out
     /// of scope for the POC -- recorded here because the float strategy calls this on every
     /// Yearn report, which makes the ceiling a liveness bound and not merely a view's.
-    function nav() public view returns (uint256) {
+    function navL() public view returns (uint256) {
         uint256 total = aU;
         uint256 n = currencyIds.length;
         for (uint256 i = 0; i < n; i++) {

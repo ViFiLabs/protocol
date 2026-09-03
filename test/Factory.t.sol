@@ -395,11 +395,11 @@ contract FactoryTest is ForkFixture {
     /// can claim custody at all. D21 moves the minting through v4's `PositionManager` in
     /// M2b; the position stays `MetaVifi`'s either way, which is the half this asserts.
     /// @dev Also pins the float accounting: aU falls by exactly the `(1-zeta)` draw while the
-    /// USDC itself never moves. `nav()` now books what that draw bought —
-    /// `test_nav_sumsEveryRegisteredCurrency` here and
+    /// USDC itself never moves. `navL()` now books what that draw bought —
+    /// `test_navL_sumsEveryRegisteredCurrency` here and
     /// `test_report_booksEveryRegisteredCurrency` in `FloatStrategy.t.sol`
     /// are where the sum over `currencyIds` is pinned, and the second is where the residual
-    /// that `nav()` still does not book is measured.
+    /// that `navL()` still does not book is measured.
     function test_createCurrency_mintsTheVpammPositionToMetaVifi() public {
         uint256 aUBefore = meta.aU();
         bytes32 id = _createNgn();
@@ -420,12 +420,12 @@ contract FactoryTest is ForkFixture {
         assertEq(meta.currency(id).rt.totalSupply(), g.xR, "X_R = S_R, all of it minted");
     }
 
-    /// @dev `nav()` enumerates `currencyIds`, so the sum has to hold for MORE than one
+    /// @dev `navL()` enumerates `currencyIds`, so the sum has to hold for MORE than one
     /// entry. Two currencies, each with its own FT/RT pair and its own vpAMM pool, and the
     /// expected mark for each is reconstructed from that currency's own genesis numbers and
-    /// its own `FMR` — a nav() that summed one term twice, or read the wrong entry's `D`,
+    /// its own `FMR` — a navL() that summed one term twice, or read the wrong entry's `D`,
     /// lands on a different number than either.
-    function test_nav_sumsEveryRegisteredCurrency() public {
+    function test_navL_sumsEveryRegisteredCurrency() public {
         bytes32 first = _createNgn();
         bytes32 second = _createWithA("vNGN2", SSAMM_A);
 
@@ -438,7 +438,7 @@ contract FactoryTest is ForkFixture {
 
         uint256 expected =
             meta.aU() + _expectedMark(first, PROVISION_WAD) + _expectedMark(second, SMALL_PROVISION * 1e12);
-        assertApproxEqAbs(meta.nav(), expected, 2, "nav is the float plus every registry position");
+        assertApproxEqAbs(meta.navL(), expected, 2, "nav is the float plus every registry position");
         assertGt(meta.navLP(second), 0, "and the smaller currency's position is marked, not skipped");
     }
 
@@ -641,7 +641,7 @@ contract FactoryTest is ForkFixture {
         new ViFiFactory(meta, SSAMMHook(address(0)));
     }
 
-    /// @dev The registry's own bookkeeping: the id is enumerable (what Task 6's nav() walks)
+    /// @dev The registry's own bookkeeping: the id is enumerable (what Task 6's navL() walks)
     /// and the three registration parameters read back, since Task 5 re-derives W_F from
     /// them rather than from stored ledger state (D13).
     function test_createCurrency_recordsTheRegistrationParameters() public {
@@ -687,7 +687,7 @@ contract FactoryTest is ForkFixture {
     }
 
     /// @dev A second registration at the same id would orphan the first currency's two pools
-    /// and push the id into `currencyIds` twice, which Task 6's nav() then double-counts.
+    /// and push the id into `currencyIds` twice, which Task 6's navL() then double-counts.
     /// The float is deliberately still large enough to fund the second draw, so this reaches
     /// the existence check rather than tripping DrawExceedsMax on the way.
     function test_createCurrency_refusesADuplicateId() public {

@@ -88,7 +88,7 @@ contract RegistryTest is ForkFixture {
     }
 
     /// @dev A fresh core's registry is empty, not just "empty at some id" — currencyIds
-    /// starts at length zero, which is what nav() (Task 6) will enumerate.
+    /// starts at length zero, which is what navL() (Task 6) will enumerate.
     function test_currencyIds_startsEmpty() public {
         vm.expectRevert();
         core.currencyIds(0);

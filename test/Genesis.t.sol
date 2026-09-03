@@ -163,7 +163,7 @@ contract GenesisTest is TokenizedStrategyBootstrap {
         return Math.mulDiv(rAmt, core.rho(id), core.dMark(id));
     }
 
-    /// @dev `_vF` floored to USDC's 6 dp, for the nav()-conservation checks below -- nav()
+    /// @dev `_vF` floored to USDC's 6 dp, for the navL()-conservation checks below -- navL()
     /// is itself 6 dp, so comparing against it needs the same floor.
     function _markFiat(bytes32 id, uint256 fAmt) internal view returns (uint256) {
         return _vF(id, fAmt) / 1e12;
@@ -183,12 +183,12 @@ contract GenesisTest is TokenizedStrategyBootstrap {
     /// milestone-1 ones. Milestone 1 seeded the vpAMM at O_R and asserted `rho() == O_R`;
     /// `createCurrency` seeds it at the PARALLEL price I_R instead (pinned in full by
     /// `Factory.t.sol`'s `test_createCurrency_opensTheVpammAtTheParallelPrice`), so
-    /// invariant I is restated against I_R. Milestone 1's `nav()` equalled the whole float
+    /// invariant I is restated against I_R. Milestone 1's `navL()` equalled the whole float
     /// because `seedVpamm` moved nothing out of the protocol; `createCurrency` hands the
-    /// Issuer `W_F` and parks `Z_F` uncounted, both of which genuinely leave `nav()`'s sum
+    /// Issuer `W_F` and parks `Z_F` uncounted, both of which genuinely leave `navL()`'s sum
     /// today (PLAN-M2b's Task 4 exists to close exactly this gap), so invariant II can no
-    /// longer read `nav() == GENESIS_FLOAT` -- it is restated as conservation INCLUDING the
-    /// fiat `nav()` does not yet book, the same identity `test_genesis_navAcrossAConstruction`
+    /// longer read `navL() == GENESIS_FLOAT` -- it is restated as conservation INCLUDING the
+    /// fiat `navL()` does not yet book, the same identity `test_genesis_navAcrossAConstruction`
     /// and `FloatStrategy.t.sol`'s report tests pin.
     function test_genesis_endToEnd() public {
         // 1: the core, its ssAMM hook and its factory, bound to each other and to the
@@ -247,7 +247,7 @@ contract GenesisTest is TokenizedStrategyBootstrap {
         emit log_named_uint("I(a) I_R", PREMIUM);
         emit log_named_uint("I(b) P_R", genesisCore.pR(id));
         emit log_named_uint("I(b) O_R", genesisCore.oR(id));
-        emit log_named_uint("II  nav() (USDC 6dp)", genesisCore.nav());
+        emit log_named_uint("II  navL() (USDC 6dp)", genesisCore.navL());
         emit log_named_uint("II    A_U", genesisCore.aU());
         emit log_named_uint("II    navLP(id)", genesisCore.navLP(id));
         emit log_named_uint("II    unbooked fiat (parked Z_F + Issuer's W_F)", unbooked);
@@ -259,14 +259,14 @@ contract GenesisTest is TokenizedStrategyBootstrap {
         assertApproxEqRel(genesisCore.rho(id), PREMIUM, 1e15, "I(a): rho == I_R, the parallel premium");
         assertApproxEqRel(genesisCore.pR(id), genesisCore.oR(id), 1e15, "I(b): P_R == O_R from the token supplies");
 
-        // II, restated: nav() plus the fiat it does not yet book conserves the float
-        // exactly, up to floor rounding -- NOT nav() == GENESIS_FLOAT, which held only
+        // II, restated: navL() plus the fiat it does not yet book conserves the float
+        // exactly, up to floor rounding -- NOT navL() == GENESIS_FLOAT, which held only
         // because seedVpamm moved nothing out of the protocol. createCurrency genuinely
         // hands W_F to the Issuer and parks Z_F uncounted.
         assertApproxEqAbs(
-            genesisCore.nav() + unbooked, GENESIS_FLOAT, 3, "II: nav() plus the unbooked fiat conserves the float"
+            genesisCore.navL() + unbooked, GENESIS_FLOAT, 3, "II: navL() plus the unbooked fiat conserves the float"
         );
-        assertLe(genesisCore.nav() + unbooked, GENESIS_FLOAT, "II: and rounding never invents value");
+        assertLe(genesisCore.navL() + unbooked, GENESIS_FLOAT, "II: and rounding never invents value");
     }
 
     /// @dev The other half of the ordering logic that `Factory.t.sol` does not reach for
@@ -338,9 +338,9 @@ contract GenesisTest is TokenizedStrategyBootstrap {
     }
 
     /// @dev Invariant III on its own, driven directly against `core` rather than through
-    /// the vault: nav() is readable before any currency exists (the sum over an empty
+    /// the vault: navL() is readable before any currency exists (the sum over an empty
     /// registry is the float alone), the float falls by exactly the (1-zeta) draw, and
-    /// what the draw bought is still marked -- as the position, plus the fiat nav() does
+    /// what the draw bought is still marked -- as the position, plus the fiat navL() does
     /// not count.
     ///
     /// This can fail: navLP(id) is priced off the position's live liquidity, never booked
@@ -348,7 +348,7 @@ contract GenesisTest is TokenizedStrategyBootstrap {
     /// as a total short of what the construction should leave behind.
     function test_genesis_navAcrossAConstruction() public {
         _fillFloat(GENESIS_FLOAT);
-        assertEq(core.nav(), GENESIS_FLOAT, "nav is the float alone before any currency exists");
+        assertEq(core.navL(), GENESIS_FLOAT, "nav is the float alone before any currency exists");
 
         bytes32 id = _createNgn();
         GenesisMath.Genesis memory g = _genesisOf(id);
@@ -357,15 +357,15 @@ contract GenesisTest is TokenizedStrategyBootstrap {
 
         emit log_named_uint("A_U after the construction", core.aU());
         emit log_named_uint("navLP(id)", core.navLP(id));
-        emit log_named_uint("nav()", core.nav());
+        emit log_named_uint("navL()", core.navL());
         emit log_named_uint("unbooked fiat (parked Z_F + Issuer's W_F)", unbooked);
 
         assertEq(core.aU(), GENESIS_FLOAT - g.xR / 1e12, "the float fell by exactly (1-zeta)*Delta^gen_U");
         assertGt(core.navLP(id), 0, "the draw reappears as a marked position");
         assertApproxEqAbs(
-            core.nav() + unbooked, GENESIS_FLOAT, 3, "III: nav() plus the unbooked fiat conserves the float"
+            core.navL() + unbooked, GENESIS_FLOAT, 3, "III: navL() plus the unbooked fiat conserves the float"
         );
-        assertLe(core.nav() + unbooked, GENESIS_FLOAT, "III: and rounding never invents value");
+        assertLe(core.navL() + unbooked, GENESIS_FLOAT, "III: and rounding never invents value");
     }
 
     /// @dev Definition 4's own stated requirement, pinned against a registry currency: the

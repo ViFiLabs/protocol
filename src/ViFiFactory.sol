@@ -85,7 +85,7 @@ contract ViFiFactory {
 
     /// @dev The PoolManager is read off `MetaVifi` rather than passed in again, so the
     /// factory cannot be pointed at one the core does not use — a pool opened on a
-    /// different PoolManager would be invisible to nav().
+    /// different PoolManager would be invisible to navL().
     /// @dev The hook cannot come from there: `MetaVifi` does not know it, and it cannot,
     /// because a hook's permissions live in its address bits and so it must be deployed at
     /// a mined CREATE2 salt before anything that names it (D28/D30). It is an argument, and
