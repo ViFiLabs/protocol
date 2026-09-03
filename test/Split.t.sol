@@ -43,6 +43,12 @@ contract SplitTest is ForkFixture {
     // The dollars each split sends in, USDC 6 dp.
     uint256 internal constant SPLIT_IN = 10_000e6;
 
+    // A second currency, for the summation. Its provision is deliberately NOT `PROVISION`
+    // and the dollars split into it are deliberately not `SPLIT_IN`: with two equal terms a
+    // sum is indistinguishable from twice the first one.
+    uint256 internal constant PROVISION_2 = 30_000e6;
+    uint256 internal constant SPLIT_IN_2 = 4_000e6;
+
     // I_R, the declared parallel premium, WAD -- 5% of O_R at the pinned block, derived
     // off-chain from the feed's RAW answer exactly as `Factory.t.sol` and `Genesis.t.sol`
     // derive it: NGN/USD latestRoundData().answer = 75018 at 8 dp, so
@@ -99,14 +105,20 @@ contract SplitTest is ForkFixture {
 
     function _createNgn() internal returns (bytes32) {
         _fillFloat(GENESIS_FLOAT);
+        return _createCurrency("vNGN", PROVISION);
+    }
+
+    /// @dev Constructs one currency against an already-filled float, so a test that wants
+    /// two of them does not refill between the pair.
+    function _createCurrency(string memory symbol, uint256 provision) internal returns (bytes32) {
         return factory.createCurrency(
             ViFiFactory.CurrencyParams({
-                name: "ViFi NGN",
-                symbol: "vNGN",
+                name: string.concat("ViFi ", symbol),
+                symbol: symbol,
                 rwaFiat: Addresses.CNGN,
                 rateSource: rateSource,
                 issuer: issuer,
-                provision: PROVISION,
+                provision: provision,
                 premium: PREMIUM,
                 buffer: BUFFER,
                 ssammA: SSAMM_A,
@@ -283,6 +295,42 @@ contract SplitTest is ForkFixture {
         // genesis draw moves A_U into S_U without the USDC moving at all, and split moves
         // both together.
         assertEq(meta.aU() + c.sU, IERC20(Addresses.USDC).balanceOf(address(meta)), "M_U = A_U + S_U, all custodied");
+    }
+
+    /// @dev The singleton bound is a SUM over currencies (`M_U = A_U + Sum E_U(i)`,
+    /// `core-maths.md:153`), and the one-currency assertion above cannot tell a sum from a
+    /// read of the first element. Two currencies, with unequal provisions and unequal
+    /// splits, so neither term can stand in for the other and a doubled first term is not
+    /// the right answer either.
+    function test_split_booksEveryCurrencysEscrowSeparately() public {
+        _fillFloat(GENESIS_FLOAT);
+        bytes32 a = _createCurrency("vNGN", PROVISION);
+        bytes32 b = _createCurrency("vGHS", PROVISION_2);
+        _split(a, SPLIT_IN);
+        _split(b, SPLIT_IN_2);
+
+        uint256 sA = meta.currency(a).sU;
+        uint256 sB = meta.currency(b).sU;
+        emit log_named_uint("S_U(vNGN)", sA);
+        emit log_named_uint("S_U(vGHS)", sB);
+        emit log_named_uint("A_U      ", meta.aU());
+
+        // Each entry books its OWN dollars: its (1-zeta) draw plus its own split, and
+        // nothing of the other's.
+        assertEq(sA, PROVISION / 2 + SPLIT_IN, "vNGN's escrow is its draw plus its own mint");
+        assertEq(sB, PROVISION_2 / 2 + SPLIT_IN_2, "vGHS's escrow is its draw plus its own mint");
+        assertTrue(sA != sB, "the two terms are unequal, so neither can stand in for the sum");
+
+        // The registry holds two entries, not one written twice -- which is also what makes
+        // the sum below a sum over two currencies.
+        assertEq(meta.currencyIds(0), a, "first id registered");
+        assertEq(meta.currencyIds(1), b, "second id registered");
+
+        assertEq(
+            meta.aU() + sA + sB,
+            IERC20(Addresses.USDC).balanceOf(address(meta)),
+            "M_U = A_U + Sum S_U(i), all custodied"
+        );
     }
 
     /// @dev Genesis books the same two ledgers, so `split` is adding to a book rather than

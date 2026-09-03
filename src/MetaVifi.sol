@@ -452,8 +452,6 @@ contract MetaVifi is IUnlockCallback {
         if (draw > max) revert DrawExceedsMax(draw, max);
 
         aU -= draw;
-        currencies[id] = c;
-        currencyIds.push(id);
 
         c.ft.mint(address(this), g.f0);
         c.rt.mint(address(this), g.xR);
@@ -472,10 +470,31 @@ contract MetaVifi is IUnlockCallback {
         // unlock's return value is read rather than discarded.
         if (liq == 0) revert NoLiquidityMinted(id);
 
-        // The three ledgers. `currencies[id] = c` above copied whatever the factory put in
-        // the entry's last three fields; these three lines overwrite all of them
-        // unconditionally, which is what keeps them the core's to write. Nothing reads the
-        // entry in between.
+        // The entry is PUBLISHED HERE, after the unlock, complete with its three ledgers —
+        // not before it and then patched. Two reasons.
+        //
+        // The registry is never visible in a half-built state, so nothing reached during the
+        // unlock can read an entry whose books do not yet exist, and nothing can credit one
+        // and have the credit silently destroyed by a later overwrite. That destruction was
+        // the shape of the old ordering: publish, unlock, then `entry.zR = ...` with a plain
+        // `=`. It is not reachable today — the vpAMM is hookless, `unlockCallback` reaches
+        // only `modifyLiquidity` and `_settle`, FT and RT are plain ERC20s with no transfer
+        // hook, and `split` is router-gated — so nothing attacker-controlled runs inside the
+        // window at all. It is ordered this way because the migration to `PositionManager`
+        // puts an external periphery contract in the middle of exactly that window, which is
+        // the condition that makes such a callback plausible rather than impossible.
+        //
+        // And the three ledger fields are written onto the memory struct, so ONE store
+        // publishes the whole entry. The factory names `sU`/`zF`/`zR` in its literal because
+        // Solidity requires every field; these three lines overwrite all of them
+        // unconditionally, which is what keeps them the core's to write.
+        //
+        // What this does NOT change is the `CurrencyExists` window: the check is at the top
+        // and the publish is now after the unlock, so a re-entrant `registerCurrency` at the
+        // same id would still push `id` into `currencyIds` twice and make nav double-count.
+        // That needs the bound factory, which is itself deployer-gated and once-only, and
+        // the old ordering was no safer under that assumption — it produced the same double
+        // push. Closing it properly is a guard, not an ordering.
         //
         // `sU` is Theorem 1's P0 mint-leg row, `Delta S_U = +(1-zeta)*Delta^gen_U`
         // (`core-maths.md:596`) — exactly the draw that left the float, so `aU + sU` is
@@ -498,10 +517,11 @@ contract MetaVifi is IUnlockCallback {
         // g.zF` and the pool is offered `g.yF`, `g.xR` — and an over-consuming settlement
         // would underflow here rather than book a wrong number.
         (uint256 ftPooled, uint256 rtPooled) = c.ftIsCurrency0 ? (paid0, paid1) : (paid1, paid0);
-        Currency storage entry = currencies[id];
-        entry.sU = draw;
-        entry.zR = g.xR - rtPooled;
-        entry.zF = g.f0 - ftPooled - g.wF;
+        c.sU = draw;
+        c.zR = g.xR - rtPooled;
+        c.zF = g.f0 - ftPooled - g.wF;
+        currencies[id] = c;
+        currencyIds.push(id);
 
         IERC20(address(c.ft)).safeTransfer(c.issuer, g.wF);
     }

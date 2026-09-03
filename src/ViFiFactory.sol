@@ -147,9 +147,9 @@ contract ViFiFactory {
                 premium: p.premium,
                 buffer: p.buffer,
                 genesisOr: oR,
-                // The three ledgers are `MetaVifi`'s to write and it overwrites whatever
-                // arrives in them; they are named here only because Solidity's struct
-                // literal requires every field.
+                // The three ledgers are `MetaVifi`'s to write — it fills them in from what
+                // the settlement actually took and publishes the entry itself. They are
+                // named here only because Solidity's struct literal requires every field.
                 sU: 0,
                 zF: 0,
                 zR: 0
