@@ -4,6 +4,7 @@ pragma solidity 0.8.30;
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {SafeERC20} from "@openzeppelin/contracts/token/ERC20/utils/SafeERC20.sol";
 import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
+import {SafeCast} from "@openzeppelin/contracts/utils/math/SafeCast.sol";
 import {IPoolManager} from "v4-core/src/interfaces/IPoolManager.sol";
 import {IUnlockCallback} from "v4-core/src/interfaces/callback/IUnlockCallback.sol";
 import {PoolKey} from "v4-core/src/types/PoolKey.sol";
@@ -12,7 +13,10 @@ import {Currency as V4Currency} from "v4-core/src/types/Currency.sol";
 import {TickMath} from "v4-core/src/libraries/TickMath.sol";
 import {StateLibrary} from "v4-core/src/libraries/StateLibrary.sol";
 import {TransientStateLibrary} from "v4-core/src/libraries/TransientStateLibrary.sol";
+import {SqrtPriceMath} from "v4-core/src/libraries/SqrtPriceMath.sol";
 import {LiquidityAmounts} from "v4-core/test/utils/LiquidityAmounts.sol";
+import {IPositionManager} from "v4-periphery/src/interfaces/IPositionManager.sol";
+import {Actions} from "v4-periphery/src/libraries/Actions.sol";
 import {FT} from "./FT.sol";
 import {RT} from "./RT.sol";
 import {GenesisMath} from "./GenesisMath.sol";
@@ -66,11 +70,16 @@ contract MetaVifi is IUnlockCallback {
     /// `Currency` (a wrapped-address type this file already used for pool leg addresses) —
     /// that import is aliased to `V4Currency` throughout so this struct keeps its required
     /// name.
-    /// @dev The last three fields are LEDGERS the core writes, not registration parameters
-    /// the factory supplies: `registerCurrency` overwrites whatever arrives in them. `sU`
+    /// @dev The last four fields are the CORE's to write, not registration parameters the
+    /// factory supplies: `registerCurrency` overwrites whatever arrives in them. `tokenId`
+    /// names the v4 `PositionManager` ERC-721 the vpAMM position was minted as (D21); `sU`
     /// is `S_U`, the dollars escrowed against this currency's live redemption claims; `zF`
     /// and `zR` are canon's parked books `(Z_F, Z_R)` — the fiat and redemption tokens the
     /// protocol holds outside the pool (`core-maths.md:87`).
+    /// @dev `tokenId` is the ONLY handle the core keeps on its position. The position's v4
+    /// key is `(vpammKey.toId(), positionManager, fullRange, bytes32(tokenId))` — owned by
+    /// the periphery inside the PoolManager, and by this contract at the ERC-721 — so an
+    /// entry that lost it could neither mark the position nor ever unwind it.
     /// @dev They are ledgers RATHER THAN BALANCE READS on purpose. `navL()` marks both
     /// parked books straight off `zF` and `zR` (see `_marks`), the same way it marks
     /// positions out of the PoolManager's own accounting: `ft.balanceOf(address(this))`
@@ -92,6 +101,7 @@ contract MetaVifi is IUnlockCallback {
         uint256 premium;
         uint256 buffer;
         uint256 genesisOr;
+        uint256 tokenId; // the PositionManager ERC-721 the vpAMM position is held as
         uint256 sU; // S_U, escrowed dollars behind this currency's claims, USDC 6 dp
         uint256 zF; // Z_F, the parked fiat book, WAD
         uint256 zR; // Z_R, the parked redemption book, WAD
@@ -131,6 +141,11 @@ contract MetaVifi is IUnlockCallback {
     uint256 internal constant Q96 = 1 << 96;
 
     IPoolManager public immutable poolManager;
+
+    /// @notice v4's `PositionManager` (D21). Every vpAMM position is minted through it and
+    /// held by this contract as the ERC-721 it hands back, so this is the periphery the
+    /// core's custody now runs through rather than a contract it merely knows about.
+    IPositionManager public immutable positionManager;
 
     address public immutable deployer;
 
@@ -190,9 +205,10 @@ contract MetaVifi is IUnlockCallback {
         _;
     }
 
-    constructor(address usdc_, address poolManager_) {
+    constructor(address usdc_, address poolManager_, address positionManager_) {
         usdc = IERC20(usdc_);
         poolManager = IPoolManager(poolManager_);
+        positionManager = IPositionManager(positionManager_);
         deployer = msg.sender;
     }
 
@@ -386,34 +402,32 @@ contract MetaVifi is IUnlockCallback {
 
         c.ft.mint(address(this), g.f0);
         c.rt.mint(address(this), g.xR);
-        (uint128 liq, uint256 paid0, uint256 paid1) = abi.decode(
-            poolManager.unlock(
-                abi.encode(MintParams({key: c.vpammKey, ftIsCurrency0: c.ftIsCurrency0, ftLeg: g.yF, rtLeg: g.xR}))
-            ),
-            (uint128, uint256, uint256)
-        );
+        (uint256 tokenId, uint128 liq, uint256 paid0, uint256 paid1) =
+            _mintVpamm(c.vpammKey, c.ftIsCurrency0, g.yF, g.xR);
         // Defense in depth, and knowingly not reachable from here: a genesis that debited
         // the float, minted F_0 and X_R and deployed nothing must not be allowed to report
         // success. Today v4 refuses first — the key check above forces the pool to be the
-        // one the factory initialised in this same transaction, so the core's position is
-        // always empty and `Position.update` rejects a zero `liquidityDelta` outright. This
-        // guard does not depend on that continuing to be true, and it is the reason the
-        // unlock's return value is read rather than discarded.
+        // one the factory initialised in this same transaction, so the position `_mintVpamm`
+        // opens is always fresh and `Position.update` rejects a zero `liquidityDelta`
+        // outright, whether the caller reaching it is this contract or the periphery. This
+        // guard does not depend on that continuing to be true, and it is the reason
+        // `_mintVpamm` returns the liquidity rather than only the tokenId.
         if (liq == 0) revert NoLiquidityMinted(id);
 
         // The entry is PUBLISHED HERE, after the unlock, complete with its three ledgers —
         // not before it and then patched. Two reasons.
         //
         // The registry is never visible in a half-built state, so nothing reached during the
-        // unlock can read an entry whose books do not yet exist, and nothing can credit one
+        // mint can read an entry whose books do not yet exist, and nothing can credit one
         // and have the credit silently destroyed by a later overwrite. That destruction was
-        // the shape of the old ordering: publish, unlock, then `entry.zR = ...` with a plain
-        // `=`. It is not reachable today — the vpAMM is hookless, `unlockCallback` reaches
-        // only `modifyLiquidity` and `_settle`, FT and RT are plain ERC20s with no transfer
-        // hook, and `split` is router-gated — so nothing attacker-controlled runs inside the
-        // window at all. It is ordered this way because the migration to `PositionManager`
-        // puts an external periphery contract in the middle of exactly that window, which is
-        // the condition that makes such a callback plausible rather than impossible.
+        // the shape of the old ordering: publish, mint, then `entry.zR = ...` with a plain
+        // `=`. THE MIGRATION THIS ORDERING WAS WRITTEN FOR HAS NOW LANDED: `_mintVpamm` puts
+        // `PositionManager` — an external periphery contract, with its own callbacks and its
+        // own notion of who the locker is — inside exactly that window. It still reaches
+        // nothing attacker-controlled here (the vpAMM is hookless, the position has no
+        // subscriber, FT and RT are plain ERC20s with no transfer hook, and `split` is
+        // router-gated), but it is no longer a call surface this contract fully enumerates,
+        // which is precisely why the entry is published after it rather than before.
         //
         // And the three ledger fields are written onto the memory struct, so ONE store
         // publishes the whole entry. The factory names `sU`/`zF`/`zR` in its literal because
@@ -448,6 +462,7 @@ contract MetaVifi is IUnlockCallback {
         // g.zF` and the pool is offered `g.yF`, `g.xR` — and an over-consuming settlement
         // would underflow here rather than book a wrong number.
         (uint256 ftPooled, uint256 rtPooled) = c.ftIsCurrency0 ? (paid0, paid1) : (paid1, paid0);
+        c.tokenId = tokenId;
         c.sU = draw;
         c.zR = g.xR - rtPooled;
         c.zF = g.f0 - ftPooled - g.wF;
@@ -457,7 +472,77 @@ contract MetaVifi is IUnlockCallback {
         IERC20(address(c.ft)).safeTransfer(c.issuer, g.wF);
     }
 
+    /// @dev Mints one full-range position through v4's `PositionManager` (D21) and returns
+    /// the ERC-721 it came back as, the liquidity it holds, and what each leg ACTUALLY cost.
+    /// `registerCurrency` sizes the parked books off those last two, so they are the point of
+    /// this function as much as the position is.
+    /// @dev THE PERIPHERY IS PAID EXACTLY, never over-funded and swept. `PositionManager`
+    /// pays the pool out of its own balance whenever the settle action names it as payer
+    /// (`payerIsUser = false`), which is what keeps Permit2 out of this path entirely --
+    /// `PositionManager._pay` only reaches for Permit2 when the payer is somebody else. The
+    /// alternative shape, hand it both whole legs and sweep the change back, would put FT
+    /// and RT at a fourth address between the transfer and the sweep and would leave the
+    /// core unable to say what settlement took without reading a balance. Both are the
+    /// things this contract is built not to do.
+    /// @dev Which means the cost has to be known BEFORE the call, and it is computed with
+    /// v4's own `SqrtPriceMath` at the same rounding the pool charges at --
+    /// `getAmount0Delta`/`getAmount1Delta` with `roundUp`, which is the branch `Pool.modifyLiquidity` takes for a positive
+    /// `liquidityDelta` with the price inside the range, and full-range is exactly the
+    /// condition that guarantees it is inside. This is rented arithmetic, not a local
+    /// re-derivation of it: the pool and this function call the same library.
+    /// @dev And it is SELF-CHECKING rather than trusted. The settle actions name explicit
+    /// amounts, so if these numbers disagreed with what the pool charged in either
+    /// direction the lock would close on a nonzero delta and v4 would revert
+    /// `CurrencyNotSettled`. There is no quiet way for the parked books to be sized off a
+    /// number settlement did not actually pay.
+    /// @dev `amount0Max`/`amount1Max` are the OFFER, `(Y_F, X_R)` in key order -- the legs
+    /// `GenesisMath` sized -- not `type(uint128).max` and not the costs computed just above.
+    /// The costs would be tautological, since both come from the one `slot0` read; the offer
+    /// is an independent number from a different computation, and it is the economically
+    /// meaningful ceiling: the position may not cost more than the construction said the
+    /// pool leg was.
+    /// @dev The deadline is `block.timestamp`. `checkDeadline` refuses a PAST deadline, so
+    /// this is the tightest value that passes, and nothing looser would protect anything --
+    /// there is no window between the price read and the mint for a deadline to bound.
+    function _mintVpamm(PoolKey memory key, bool ftIsCurrency0, uint256 ftLeg, uint256 rtLeg)
+        internal
+        returns (uint256 tokenId, uint128 liq, uint256 paid0, uint256 paid1)
+    {
+        (int24 lower, int24 upper) = _fullRange(key.tickSpacing);
+        uint160 sqrtLower = TickMath.getSqrtPriceAtTick(lower);
+        uint160 sqrtUpper = TickMath.getSqrtPriceAtTick(upper);
+        (uint160 sqrtPriceX96,,,) = poolManager.getSlot0(key.toId());
+
+        (uint256 offer0, uint256 offer1) = ftIsCurrency0 ? (ftLeg, rtLeg) : (rtLeg, ftLeg);
+        liq = LiquidityAmounts.getLiquidityForAmounts(sqrtPriceX96, sqrtLower, sqrtUpper, offer0, offer1);
+        paid0 = SqrtPriceMath.getAmount0Delta(sqrtPriceX96, sqrtUpper, liq, true);
+        paid1 = SqrtPriceMath.getAmount1Delta(sqrtLower, sqrtPriceX96, liq, true);
+
+        // Read before the mint rather than `nextTokenId() - 1` after it: `MINT_POSITION` is
+        // the first action in the batch, so the id it will take is the one standing now, and
+        // reading it here does not depend on nothing else having minted in between.
+        tokenId = positionManager.nextTokenId();
+
+        IERC20(V4Currency.unwrap(key.currency0)).safeTransfer(address(positionManager), paid0);
+        IERC20(V4Currency.unwrap(key.currency1)).safeTransfer(address(positionManager), paid1);
+
+        bytes memory actions =
+            abi.encodePacked(uint8(Actions.MINT_POSITION), uint8(Actions.SETTLE), uint8(Actions.SETTLE));
+        bytes[] memory params = new bytes[](3);
+        params[0] = abi.encode(
+            key, lower, upper, liq, SafeCast.toUint128(offer0), SafeCast.toUint128(offer1), address(this), bytes("")
+        );
+        params[1] = abi.encode(key.currency0, paid0, false);
+        params[2] = abi.encode(key.currency1, paid1, false);
+        positionManager.modifyLiquidities(abi.encode(actions, params), block.timestamp);
+    }
+
     /// @notice v4's settlement callback. Mints the full-range position and pays for it.
+    /// @dev NOTHING IN THIS CONTRACT CALLS `poolManager.unlock` ANY MORE. `_mintVpamm`
+    /// replaced the direct path, so the PoolManager has no reason to call back here and this
+    /// function, `_settle` and `MintParams` are unreached. They are kept for one commit
+    /// because M2b Task 6 deletes them together with the change that points `navLP` at the
+    /// token — a custody change and a valuation change deliberately not landing at once.
     /// @dev Only the PoolManager may call this: it is the one entry point that moves the
     /// core's tokens without a deployer gate, and it is only safe because v4 has already
     /// established a lock before calling back.
@@ -530,7 +615,9 @@ contract MetaVifi is IUnlockCallback {
     /// @notice The booked value of the core's vpAMM position for a registered currency,
     /// USDC 6 dp.
     /// @dev Ledger-based, per canon: it reads the position's liquidity out of the
-    /// PoolManager and values the two legs at the live price off the entry's own
+    /// PoolManager — under the PERIPHERY's key now (owner `positionManager`, salt
+    /// `bytes32(tokenId)`), because that is where a position minted through v4's
+    /// `PositionManager` lives — and values the two legs at the live price off the entry's own
     /// `vpammKey`/`ftIsCurrency0` and its own `D` (`dMark(id)`). It never reads a token
     /// balance, so a stray transfer into this contract cannot inflate it, and it is not
     /// booked at cost, so it is a real reconciliation rather than a restatement of what
@@ -587,7 +674,7 @@ contract MetaVifi is IUnlockCallback {
         (int24 lower, int24 upper) = _fullRange(c.vpammKey.tickSpacing);
         PoolId pid = c.vpammKey.toId();
         (uint160 sqrtPriceX96,,,) = poolManager.getSlot0(pid);
-        (uint128 liq,,) = poolManager.getPositionInfo(pid, address(this), lower, upper, bytes32(0));
+        (uint128 liq,,) = poolManager.getPositionInfo(pid, address(positionManager), lower, upper, bytes32(c.tokenId));
         (uint256 amt0, uint256 amt1) = LiquidityAmounts.getAmountsForLiquidity(
             sqrtPriceX96, TickMath.getSqrtPriceAtTick(lower), TickMath.getSqrtPriceAtTick(upper), liq
         );

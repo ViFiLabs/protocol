@@ -22,6 +22,7 @@ import {Currency as V4Currency} from "v4-core/src/types/Currency.sol";
 import {StateLibrary} from "v4-core/src/libraries/StateLibrary.sol";
 import {TickMath} from "v4-core/src/libraries/TickMath.sol";
 import {HookMiner} from "v4-periphery/test/shared/HookMiner.sol";
+import {IERC721} from "@openzeppelin/contracts/token/ERC721/IERC721.sol";
 
 /// @dev A controllable O_R, for two things the pinned Chainlink feed cannot express. The
 /// first is `test_seedCurrency_refusesARwaLegThatFloorsToZero`: the real NGN/USD feed on the
@@ -154,10 +155,15 @@ contract FactoryTest is ForkFixture {
     // ssAMM's own price is asserted against in test_createCurrency_opensTheSsammAtValueParity.
     uint160 internal constant SQRT_PRICE_1_TO_1 = 79228162514264337593543950336;
 
+    // What the direct `unlock`/`modifyLiquidity` path minted for `_createNgn()` at this
+    // fixture on the pinned block, measured before the `PositionManager` migration. The
+    // migrated path must land on exactly this.
+    uint128 internal constant DIRECT_PATH_LIQUIDITY = 408199309485407164492650;
+
     function setUp() public override {
         super.setUp();
         rateSource = address(new ChainlinkRateSource(Addresses.NGN_USD_FEED));
-        meta = new MetaVifi(Addresses.USDC, Addresses.POOL_MANAGER);
+        meta = new MetaVifi(Addresses.USDC, Addresses.POOL_MANAGER, Addresses.POSITION_MANAGER);
         hook = _deployHook();
         factory = new ViFiFactory(meta, hook);
         // `lp` stands in for the Task-9 float strategy, exactly as Genesis.t.sol does: the
@@ -204,6 +210,22 @@ contract FactoryTest is ForkFixture {
 
     function _poolId(bytes32 id) internal view returns (PoolId) {
         return PoolIdLibrary.toId(meta.currency(id).vpammKey);
+    }
+
+    /// @dev The liquidity in a currency's vpAMM position, read out of the PoolManager under
+    /// the key a `PositionManager` mint uses: owner `PositionManager`, salt
+    /// `bytes32(tokenId)`. Read through v4's OWN accounting rather than through the
+    /// periphery's `getPositionLiquidity`, so the two are still independent when Task 6
+    /// points `navLP` at the token and asserts they agree.
+    function _vpammLiquidity(bytes32 id) internal view returns (uint128 liquidity) {
+        (liquidity,,) = StateLibrary.getPositionInfo(
+            IPoolManager(Addresses.POOL_MANAGER),
+            _poolId(id),
+            Addresses.POSITION_MANAGER,
+            TickMath.minUsableTick(VPAMM_TICK_SPACING),
+            TickMath.maxUsableTick(VPAMM_TICK_SPACING),
+            bytes32(meta.currency(id).tokenId)
+        );
     }
 
     /// @dev The registry stores the ssAMM as a full `PoolKey`, mirroring `vpammKey`, so the
@@ -405,19 +427,57 @@ contract FactoryTest is ForkFixture {
         bytes32 id = _createNgn();
         GenesisMath.Genesis memory g = GenesisMath.construct(PROVISION_WAD, meta.oR(id), PREMIUM, BUFFER);
 
-        (uint128 liquidity,,) = StateLibrary.getPositionInfo(
-            IPoolManager(Addresses.POOL_MANAGER),
-            _poolId(id),
-            address(meta),
-            TickMath.minUsableTick(VPAMM_TICK_SPACING),
-            TickMath.maxUsableTick(VPAMM_TICK_SPACING),
-            bytes32(0)
-        );
-        assertGt(liquidity, 0, "MetaVifi owns the full-range position");
+        assertGt(_vpammLiquidity(id), 0, "MetaVifi owns the full-range position");
 
         assertEq(aUBefore - meta.aU(), g.xR / 1e12, "aU falls by exactly (1-zeta)*Delta^gen_U");
         assertEq(IERC20(Addresses.USDC).balanceOf(address(meta)), GENESIS_FLOAT, "the USDC itself never moved");
         assertEq(meta.currency(id).rt.totalSupply(), g.xR, "X_R = S_R, all of it minted");
+    }
+
+    /// @dev D21: the position is minted through v4's `PositionManager`, so custody is now an
+    /// ERC-721 that `MetaVifi` holds rather than a v4 position keyed directly to `MetaVifi`.
+    /// Both halves are asserted, because either alone is satisfiable by an implementation
+    /// that lost the other — a `tokenId` recorded against a token somebody else owns, or a
+    /// position `MetaVifi` owns under a `tokenId` the registry never learned.
+    /// @dev The liquidity is pinned to a LITERAL rather than to `> 0`: 408199309485407164492650
+    /// is what the direct `unlock`/`modifyLiquidity` path minted at this fixture on this
+    /// pinned block, measured before the migration. Asserting the migrated path lands on
+    /// the same number is what makes this a migration rather than a rewrite — a route that
+    /// offered the pool different amounts, or sized the position off a different price,
+    /// would still be `> 0`.
+    function test_createCurrency_mintsTheVpammPositionThroughPositionManager() public {
+        bytes32 id = _createNgn();
+        MetaVifi.Currency memory c = meta.currency(id);
+
+        assertGt(c.tokenId, 0, "the registry records the position's tokenId");
+        assertEq(
+            IERC721(Addresses.POSITION_MANAGER).ownerOf(c.tokenId),
+            address(meta),
+            "and MetaVifi is the owner of that ERC-721"
+        );
+        assertEq(_vpammLiquidity(id), DIRECT_PATH_LIQUIDITY, "the position holds what the direct path minted");
+    }
+
+    /// @dev The periphery is not allowed to become a FOURTH place tokens can be. The route
+    /// hands `PositionManager` exactly what the mint costs and it settles exactly that, so
+    /// nothing is stranded there; a route that offered the whole leg and swept the remainder
+    /// back would be one failed sweep away from R that `S_R = X_R + Z_R` has no term for and
+    /// fiat that `Z_F` does not count. The core's own two ledgers are asserted against real
+    /// balances in the same breath, since that is the property the migration most endangers.
+    function test_createCurrency_leavesNothingAtThePositionManager() public {
+        bytes32 id = _createNgn();
+        MetaVifi.Currency memory c = meta.currency(id);
+
+        assertEq(c.rt.balanceOf(Addresses.POSITION_MANAGER), 0, "the periphery holds no R");
+        assertEq(c.ft.balanceOf(Addresses.POSITION_MANAGER), 0, "nor any fiat");
+
+        // Z_R and Z_F are what the core minted minus what settlement actually took, so they
+        // must equal what the core physically still holds, to the wei.
+        assertEq(c.zR, c.rt.balanceOf(address(meta)), "Z_R is the R the core holds");
+        assertEq(c.zF, c.ft.balanceOf(address(meta)), "Z_F is the fiat the core holds");
+        // And the R partition closes over the two locations canon names, with nothing left
+        // over for the periphery to be holding.
+        assertEq(c.rt.totalSupply(), c.rt.balanceOf(Addresses.POOL_MANAGER) + c.zR, "S_R = X_R + Z_R, and nowhere else");
     }
 
     /// @dev Genesis converts `X_R` of float into three claims — the position, the `Z_F`

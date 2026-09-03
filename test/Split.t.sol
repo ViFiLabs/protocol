@@ -64,7 +64,7 @@ contract SplitTest is ForkFixture {
     function setUp() public override {
         super.setUp();
         rateSource = address(new ChainlinkRateSource(Addresses.NGN_USD_FEED));
-        meta = new MetaVifi(Addresses.USDC, Addresses.POOL_MANAGER);
+        meta = new MetaVifi(Addresses.USDC, Addresses.POOL_MANAGER, Addresses.POSITION_MANAGER);
         // `lp` stands in for the Task-9 float strategy, as `Genesis.t.sol` binds it: the
         // provision is drawn out of the float, so the float has to be fillable.
         meta.setFloatStrategy(lp);
@@ -80,7 +80,7 @@ contract SplitTest is ForkFixture {
     /// @dev A fresh, unbound core -- what the pointer guards below need, since setUp's bind
     /// is once-only. Mirrors `Float.t.sol`'s `_deployCore`.
     function _deployCore() internal returns (MetaVifi) {
-        return new MetaVifi(Addresses.USDC, Addresses.POOL_MANAGER);
+        return new MetaVifi(Addresses.USDC, Addresses.POOL_MANAGER, Addresses.POSITION_MANAGER);
     }
 
     function _deployHook() internal returns (SSAMMHook fresh) {
@@ -491,6 +491,11 @@ contract SplitTest is ForkFixture {
         assertEq(c.rt.balanceOf(issuer), 0, string.concat("the Issuer holds no R ", when));
         assertEq(c.rt.balanceOf(address(factory)), 0, string.concat("the factory holds no R ", when));
         assertEq(c.rt.balanceOf(address(hook)), 0, string.concat("the hook holds no R ", when));
+        // The vpAMM position is minted through v4's `PositionManager` (D21), which is the
+        // one address this invariant did not have to name before: a route that overpaid the
+        // periphery and left the change there would open exactly the third R location the
+        // partition has no term for.
+        assertEq(c.rt.balanceOf(Addresses.POSITION_MANAGER), 0, string.concat("the periphery holds no R ", when));
     }
 
     /// @dev `split` is currency-scoped now, so an id nothing was ever registered at must

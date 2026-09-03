@@ -19,7 +19,7 @@ contract RegistryTest is ForkFixture {
 
     /// @dev Fresh, unbound MetaVifi — mirrors Float.t.sol's `_deployCore`.
     function _deployCore() internal returns (MetaVifi) {
-        return new MetaVifi(Addresses.USDC, Addresses.POOL_MANAGER);
+        return new MetaVifi(Addresses.USDC, Addresses.POOL_MANAGER, Addresses.POSITION_MANAGER);
     }
 
     /// @dev Only the address that deployed the core (this test contract, via `_deployCore`'s

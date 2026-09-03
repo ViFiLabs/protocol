@@ -20,7 +20,7 @@ contract FloatTest is ForkFixture {
     /// @dev Deploys a fresh, unbound MetaVifi, for the tests that need to observe behavior
     /// before setFloatStrategy has ever been called.
     function _deployCore() internal returns (MetaVifi) {
-        return new MetaVifi(Addresses.USDC, Addresses.POOL_MANAGER);
+        return new MetaVifi(Addresses.USDC, Addresses.POOL_MANAGER, Addresses.POSITION_MANAGER);
     }
 
     /// @dev Checks both sides: aU must move, and the USDC must actually have left the

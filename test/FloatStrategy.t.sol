@@ -49,7 +49,7 @@ contract FloatStrategyTest is TokenizedStrategyBootstrap {
         super.setUp();
         _standUpTokenizedStrategy();
         rateSource = address(new ChainlinkRateSource(Addresses.NGN_USD_FEED));
-        core = new MetaVifi(Addresses.USDC, Addresses.POOL_MANAGER);
+        core = new MetaVifi(Addresses.USDC, Addresses.POOL_MANAGER, Addresses.POSITION_MANAGER);
         impl = new MetaVifiFloatStrategy(core);
         strategy = IStrategy(address(impl));
         // putFloat/drawFloat are onlyFloatStrategy, so without this bind every test below
