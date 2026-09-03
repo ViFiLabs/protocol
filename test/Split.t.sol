@@ -4,34 +4,132 @@ pragma solidity 0.8.30;
 import {ForkFixture} from "./ForkFixture.sol";
 import {Addresses} from "src/Addresses.sol";
 import {MetaVifi} from "src/MetaVifi.sol";
+import {ViFiFactory} from "src/ViFiFactory.sol";
+import {SSAMMHook} from "src/SSAMMHook.sol";
+import {GenesisMath} from "src/GenesisMath.sol";
 import {ChainlinkRateSource} from "src/ChainlinkRateSource.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
+import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
 import {AggregatorV3Interface} from "@chainlink/v0.8/shared/interfaces/AggregatorV3Interface.sol";
+import {IPoolManager} from "v4-core/src/interfaces/IPoolManager.sol";
+import {Hooks} from "v4-core/src/libraries/Hooks.sol";
+import {HookMiner} from "v4-periphery/test/shared/HookMiner.sol";
 
+/// @notice `MetaVifi.split`, the VARQ mint leg, against a registered currency. Milestone 1
+/// drove this on the singleton `ft`/`rt` and handed both legs to a caller-chosen address;
+/// it is now currency-scoped and mints into the parked books, so nothing leaves the
+/// protocol (CM section 1, `core-maths.md:87`).
+/// @dev The fixture grew a factory and a hook because `split` is no longer callable without
+/// a registered currency. The `O_R` tests below therefore read `oR(id)` off the entry's own
+/// rate source rather than the singleton `oR()`, which M2b Task 3 deletes -- same
+/// `ChainlinkRateSource`, reached through the surface that survives.
 contract SplitTest is ForkFixture {
-    MetaVifi internal core;
+    MetaVifi internal meta;
+    ViFiFactory internal factory;
+    SSAMMHook internal hook;
+    address internal rateSource;
+
+    // The float the LP funds, and the provision the currency is constructed with. Sized so
+    // the (1-zeta) draw fits with room for the splits below.
+    uint256 internal constant GENESIS_FLOAT = 100_000e6;
+    uint256 internal constant PROVISION = 100_000e6;
+    uint256 internal constant BUFFER = 0.5e18;
+
+    // The dollars each split sends in, USDC 6 dp.
+    uint256 internal constant SPLIT_IN = 10_000e6;
+
+    // I_R, the declared parallel premium, WAD -- 5% of O_R at the pinned block, derived
+    // off-chain from the feed's RAW answer exactly as `Factory.t.sol` and `Genesis.t.sol`
+    // derive it: NGN/USD latestRoundData().answer = 75018 at 8 dp, so
+    // O_R = 1e26 / 75018 = 1333013410114905755951 and I_R = O_R / 20.
+    uint256 internal constant PREMIUM = 66650670505745287797;
+
+    // Registration-fixed per DESIGN-createCurrency.md D17.
+    uint256 internal constant SSAMM_A = 100;
+    uint256 internal constant SSAMM_FEE = 0;
+    uint24 internal constant VPAMM_FEE = 0;
+    int24 internal constant VPAMM_TICK_SPACING = 60;
 
     function setUp() public override {
         super.setUp();
-        core = new MetaVifi(
-            Addresses.USDC,
-            Addresses.CNGN,
-            address(new ChainlinkRateSource(Addresses.NGN_USD_FEED)),
-            Addresses.POOL_MANAGER
+        rateSource = address(new ChainlinkRateSource(Addresses.NGN_USD_FEED));
+        meta = new MetaVifi(Addresses.USDC, Addresses.CNGN, rateSource, Addresses.POOL_MANAGER);
+        // `lp` stands in for the Task-9 float strategy, as `Genesis.t.sol` binds it: the
+        // provision is drawn out of the float, so the float has to be fillable.
+        meta.setFloatStrategy(lp);
+        hook = _deployHook();
+        factory = new ViFiFactory(meta, hook);
+        meta.setFactory(address(factory));
+        hook.setFactory(address(factory));
+    }
+
+    /// @dev The hook's permissions are the bottom 14 bits of its address, so it can only be
+    /// deployed at a mined CREATE2 salt (D28) -- the same routine `Genesis.t.sol` uses.
+    function _deployHook() internal returns (SSAMMHook fresh) {
+        bytes memory args = abi.encode(Addresses.POOL_MANAGER, address(this));
+        (address mined, bytes32 salt) = HookMiner.find(address(this), _flags(), type(SSAMMHook).creationCode, args);
+        fresh = new SSAMMHook{salt: salt}(IPoolManager(Addresses.POOL_MANAGER), address(this));
+        assertEq(address(fresh), mined, "the hook deployed at the mined salt");
+    }
+
+    function _flags() internal pure returns (uint160) {
+        return uint160(Hooks.BEFORE_ADD_LIQUIDITY_FLAG | Hooks.BEFORE_SWAP_FLAG | Hooks.BEFORE_SWAP_RETURNS_DELTA_FLAG);
+    }
+
+    /// @dev Fills the float through the bound strategy, the only route into aU.
+    function _fillFloat(uint256 amount) internal {
+        fundUSDC(lp, amount);
+        vm.startPrank(lp);
+        IERC20(Addresses.USDC).approve(address(meta), amount);
+        meta.putFloat(amount);
+        vm.stopPrank();
+    }
+
+    function _createNgn() internal returns (bytes32) {
+        _fillFloat(GENESIS_FLOAT);
+        return factory.createCurrency(
+            ViFiFactory.CurrencyParams({
+                name: "ViFi NGN",
+                symbol: "vNGN",
+                rwaFiat: Addresses.CNGN,
+                rateSource: rateSource,
+                issuer: issuer,
+                provision: PROVISION,
+                premium: PREMIUM,
+                buffer: BUFFER,
+                ssammA: SSAMM_A,
+                ssammFee: SSAMM_FEE,
+                vpammFee: VPAMM_FEE,
+                vpammTickSpacing: VPAMM_TICK_SPACING
+            })
         );
     }
 
-    /// @dev The feed publishes USD per NGN at 8 dp; O_R is NGN per USD in WAD.
-    /// At the pinned block the feed answers 75018, so O_R is 1e26/75018 ~= 1.333e21.
-    function test_oR_isNgnPerUsdInWad() public view {
-        uint256 oR = core.oR();
+    /// @dev Drives `split` as `lp` -- funded and approved, and emphatically not the
+    /// deployer. `split` is permissionless by design (DESIGN.md, Conventions tier 3), and
+    /// calling it from an unprivileged address is what keeps that a tested property rather
+    /// than a claim in a comment.
+    function _split(bytes32 id, uint256 usdcIn) internal returns (uint256 ftOut, uint256 rtOut) {
+        fundUSDC(lp, usdcIn);
+        vm.startPrank(lp);
+        IERC20(Addresses.USDC).approve(address(meta), usdcIn);
+        (ftOut, rtOut) = meta.split(id, usdcIn);
+        vm.stopPrank();
+    }
+
+    /// @dev O_R, NGN per USD in WAD, read through the registry entry's own rate source.
+    /// The feed publishes USD per NGN at 8 dp; at the pinned block it answers 75018, so
+    /// O_R is 1e26/75018 ~= 1.333e21.
+    function test_oR_isNgnPerUsdInWad() public {
+        bytes32 id = _createNgn();
+        uint256 oR = meta.oR(id);
         assertGt(oR, 1_000e18, "sane lower bound");
         assertLt(oR, 2_000e18, "sane upper bound");
 
         // Tightened beyond the sanity band: a hardcoded oR (e.g. a stub returning
         // 1500e18 regardless of the feed) would still pass the bounds above. Read the
         // feed's raw answer directly and invert it in the test, independent of the
-        // call chain oR() itself uses, and require exact agreement.
+        // call chain oR(id) itself uses, and require exact agreement.
         (, int256 answer,,,) = AggregatorV3Interface(Addresses.NGN_USD_FEED).latestRoundData();
         uint8 feedDecimals = AggregatorV3Interface(Addresses.NGN_USD_FEED).decimals();
         uint256 expectedOR = (1e18 * (10 ** feedDecimals)) / uint256(answer);
@@ -41,8 +139,10 @@ contract SplitTest is ForkFixture {
     /// @dev block.timestamp is frozen at Addresses.FORK_BLOCK by createSelectFork, and the
     /// feed's real updatedAt for that round is likewise a fixed historical fact, so the gap
     /// between them never crosses maxAge on a real call. Force it with vm.mockCall so the
-    /// StaleRate branch is actually executed at least once.
+    /// StaleRate branch is actually executed at least once. The currency is constructed
+    /// BEFORE the mock, since its own genesis reads the same feed.
     function test_oR_revertsIfStale() public {
+        bytes32 id = _createNgn();
         (, int256 answer,,,) = AggregatorV3Interface(Addresses.NGN_USD_FEED).latestRoundData();
         uint256 staleUpdatedAt = block.timestamp - 2 days - 1; // 1 second past maxAge
         vm.mockCall(
@@ -51,52 +151,201 @@ contract SplitTest is ForkFixture {
             abi.encode(uint80(0), answer, uint256(0), staleUpdatedAt, uint80(0))
         );
         vm.expectRevert(ChainlinkRateSource.StaleRate.selector);
-        core.oR();
+        meta.oR(id);
     }
 
     /// @dev No real round at the pinned block has a non-positive answer, so BadRate is
     /// likewise unreachable without forcing it.
     function test_oR_revertsIfAnswerNotPositive() public {
+        bytes32 id = _createNgn();
         vm.mockCall(
             Addresses.NGN_USD_FEED,
             abi.encodeWithSelector(AggregatorV3Interface.latestRoundData.selector),
             abi.encode(uint80(0), int256(-1), uint256(0), block.timestamp, uint80(0))
         );
         vm.expectRevert(ChainlinkRateSource.BadRate.selector);
-        core.oR();
+        meta.oR(id);
     }
 
+    /// @dev The two returned amounts, unchanged from milestone 1 in VALUE and changed in
+    /// LOCATION: fiat at the entry's own O_R, redemption tokens 1:1 with the dollars in
+    /// (Definition 3 nominal par at lambda = 1), and both minted to the core rather than to
+    /// a caller-chosen address. Its milestone-1 predecessor asserted the same two formulas
+    /// and then that `lp` held both legs; the balance assertions now name the core, which
+    /// is the whole content of this task.
     function test_split_mintsFtAtTheRate() public {
-        fundUSDC(lp, 1_000e6);
-        vm.startPrank(lp);
-        IERC20(Addresses.USDC).approve(address(core), 1_000e6);
-        (uint256 ftOut, uint256 rtOut) = core.split(1_000e6, lp);
-        vm.stopPrank();
+        bytes32 id = _createNgn();
+        MetaVifi.Currency memory c = meta.currency(id);
+        // Snapshotted as numbers, not as a struct: `c.ft` is the live token, so reading a
+        // balance off it after the split would re-read the post-state and net to zero.
+        uint256 ftHeld = c.ft.balanceOf(address(meta));
+        uint256 rtHeld = c.rt.balanceOf(address(meta));
+        (uint256 ftOut, uint256 rtOut) = _split(id, SPLIT_IN);
 
-        // 1,000 USDC at O_R NGN/USD, USDC's 6 dp scaled to WAD.
-        assertEq(ftOut, (1_000e6 * 1e12 * core.oR()) / 1e18, "FT out");
+        assertEq(ftOut, Math.mulDiv(SPLIT_IN * 1e12, meta.oR(id), 1e18), "FT out");
 
         // Independent derivation: read the feed's raw answer directly and invert it
-        // ourselves, instead of going through core.oR() a second time. This is the
+        // ourselves, instead of going through meta.oR(id) a second time. This is the
         // assertion that would actually catch a wrong formula in MetaVifi.split or in
-        // ChainlinkRateSource.rate() — the line above only proves split() agrees with
-        // oR(), which would pass even if both computed the same wrong thing.
+        // ChainlinkRateSource.rate() -- the line above only proves split() agrees with
+        // oR(id), which would pass even if both computed the same wrong thing.
         (, int256 answer,,,) = AggregatorV3Interface(Addresses.NGN_USD_FEED).latestRoundData();
         uint8 feedDecimals = AggregatorV3Interface(Addresses.NGN_USD_FEED).decimals();
         // independentOR = NGN per USD in WAD, derived straight from the raw feed answer.
         uint256 independentOR = (1e18 * (10 ** feedDecimals)) / uint256(answer);
-        uint256 expectedFtOut = (1_000e6 * 1e12 * independentOR) / 1e18;
-        assertEq(ftOut, expectedFtOut, "FT out matches independently-derived rate");
-        // Sanity: at the pinned block the feed answers 75018 at 8dp, so 1,000 USDC
-        // should mint on the order of 1.33 million FT.
-        assertApproxEqRel(ftOut, 1_333_000e18, 0.01e18, "FT out is ~1.33M at the pinned block");
-
-        assertEq(core.ft().balanceOf(lp), ftOut, "FT credited");
-        assertEq(IERC20(Addresses.USDC).balanceOf(address(core)), 1_000e6, "USDC custodied");
+        assertEq(ftOut, Math.mulDiv(SPLIT_IN * 1e12, independentOR, 1e18), "FT out matches the independent rate");
+        // Sanity: at the pinned block the feed answers 75018 at 8dp, so 10,000 USDC
+        // should mint on the order of 13.33 million FT.
+        assertApproxEqRel(ftOut, 13_330_000e18, 0.01e18, "FT out is ~13.33M at the pinned block");
 
         // rtOut is a straight WAD-scaling of usdcIn, no division involved, so this holds
         // exactly rather than approximately.
-        assertEq(rtOut, 1_000e6 * 1e12, "RT out is USDC in scaled to WAD");
-        assertEq(core.rt().balanceOf(lp), rtOut, "RT credited");
+        assertEq(rtOut, SPLIT_IN * 1e12, "RT out is USDC in scaled to WAD");
+
+        assertEq(c.ft.balanceOf(address(meta)) - ftHeld, ftOut, "FT credited to the core");
+        assertEq(c.rt.balanceOf(address(meta)) - rtHeld, rtOut, "RT credited to the core");
+        assertEq(c.ft.balanceOf(lp), 0, "and none of it to the caller");
+        assertEq(c.rt.balanceOf(lp), 0, "users hold no R");
+    }
+
+    /// @dev Both legs land in the parked books and nothing leaves the protocol. The VALUE
+    /// property -- that navL rises by exactly the dollars in -- is Task 4's, once the marks
+    /// exist; this task pins the locations.
+    function test_split_mintsIntoTheParkedBooks() public {
+        bytes32 id = _createNgn();
+        MetaVifi.Currency memory before = meta.currency(id);
+        _split(id, SPLIT_IN);
+        MetaVifi.Currency memory c = meta.currency(id);
+        assertEq(c.zR - before.zR, SPLIT_IN * 1e12, "the R leg parks, it does not leave");
+        assertEq(c.zF - before.zF, Math.mulDiv(SPLIT_IN * 1e12, meta.oR(id), 1e18), "and so does the fiat leg");
+        assertEq(c.rt.balanceOf(address(meta)), c.zR, "the core holds every parked R");
+        assertEq(c.ft.balanceOf(address(meta)), c.zF, "and every parked F");
+    }
+
+    /// @dev The parked books are LEDGERS, not balances. A donation of FT or RT straight to
+    /// the core must not move either one -- Task 4 marks them into navL, and a book that
+    /// tracked `balanceOf` would let anyone inflate the vault's reported assets by sending
+    /// the core tokens it never minted.
+    function test_split_parkedBooksAreLedgersNotBalances() public {
+        bytes32 id = _createNgn();
+        _split(id, SPLIT_IN);
+        MetaVifi.Currency memory before = meta.currency(id);
+        // Not vacuous: both books are non-empty before the donation, so "unchanged" is a
+        // real claim about a real number rather than about two zeroes.
+        assertGt(before.zF, 0, "Z_F is booked before the donation");
+        assertGt(before.zR, 0, "and so is Z_R");
+
+        // The only holder of either token with a spare balance is the Issuer, who was
+        // handed W_F at genesis. Donating it to the core is the cheapest possible inflation
+        // attempt and moves nothing.
+        vm.prank(issuer);
+        IERC20(address(before.ft)).transfer(address(meta), 1_000e18);
+
+        MetaVifi.Currency memory c = meta.currency(id);
+        assertEq(c.zF, before.zF, "a donation does not move Z_F");
+        assertEq(c.zR, before.zR, "nor Z_R");
+        assertGt(c.ft.balanceOf(address(meta)), c.zF, "the balance moved and the ledger did not");
+    }
+
+    /// @dev The dollars in are booked as this currency's escrow (`S_U`), NOT as float.
+    /// `A_U` is the undeployed pot `drawFloat` is bounded by, so crediting `split`'s escrow
+    /// there would let the Yearn strategy withdraw the dollars standing behind newly minted
+    /// R -- and Task 4's navL would count them twice, once raw and once through the marks
+    /// on the R and F they back. Canon keeps them apart for the same reason:
+    /// `M_U = A_U + Sum E_U(i)` (`core-maths.md:153`).
+    function test_split_booksTheDollarsAsEscrowNotFloat() public {
+        bytes32 id = _createNgn();
+        MetaVifi.Currency memory before = meta.currency(id);
+        uint256 floatBefore = meta.aU();
+        uint256 heldBefore = IERC20(Addresses.USDC).balanceOf(address(meta));
+
+        _split(id, SPLIT_IN);
+
+        MetaVifi.Currency memory c = meta.currency(id);
+        assertEq(c.sU - before.sU, SPLIT_IN, "S_U rises by exactly the dollars in");
+        assertEq(meta.aU(), floatBefore, "the float is untouched");
+        assertEq(meta.maxDraw(), floatBefore, "so the strategy cannot withdraw the escrow");
+        assertEq(IERC20(Addresses.USDC).balanceOf(address(meta)) - heldBefore, SPLIT_IN, "the core custodies them");
+
+        // The singleton bound, `core-maths.md:153`: every dollar the core is accountable
+        // for is a dollar it holds. Equality rather than `<=` on the registry path -- the
+        // genesis draw moves A_U into S_U without the USDC moving at all, and split moves
+        // both together.
+        assertEq(meta.aU() + c.sU, IERC20(Addresses.USDC).balanceOf(address(meta)), "M_U = A_U + S_U, all custodied");
+    }
+
+    /// @dev Genesis books the same two ledgers, so `split` is adding to a book rather than
+    /// opening one. `S_U` is Theorem 1's P0 mint-leg row `(1-zeta)*Delta^gen_U`
+    /// (`core-maths.md:596`), exactly the draw that left the float; `Z_F` is Definition
+    /// 10's parked fiat; `Z_R` is what the v4 settlement did not take, which canon's
+    /// `Z_R >= 0` has a term for and Proposition 7's exact arithmetic does not.
+    function test_genesis_booksTheParkedLayer() public {
+        bytes32 id = _createNgn();
+        MetaVifi.Currency memory c = meta.currency(id);
+        GenesisMath.Genesis memory g = GenesisMath.construct(PROVISION * 1e12, c.genesisOr, PREMIUM, BUFFER);
+
+        assertEq(c.sU, g.xR / 1e12, "S_U is the (1-zeta) draw, the P0 mint-leg row");
+        assertEq(meta.aU(), GENESIS_FLOAT - c.sU, "and it is exactly what left the float");
+
+        // Both parked books are what the core physically holds, to the wei.
+        assertEq(c.zF, c.ft.balanceOf(address(meta)), "Z_F is the fiat the core holds");
+        assertEq(c.zR, c.rt.balanceOf(address(meta)), "Z_R is the R the core holds");
+
+        // And Z_F is Definition 10's, up to the settlement residue: the vpAMM took a few
+        // wei less FT than Y_F, and those wei are parked rather than pooled.
+        assertGe(c.zF, g.zF, "Z_F is at least Definition 10's parked fiat");
+        assertLe(c.zF - g.zF, 1e6, "and over it only by the v4 settlement residue");
+        emit log_named_uint("Z_F - g.zF (wei of FT the pool did not take)", c.zF - g.zF);
+        emit log_named_uint("Z_R at genesis (wei of R the pool did not take)", c.zR);
+    }
+
+    /// @dev The R-location invariant, `S_R = X_R + Z_R` (`core-maths.md:150`), asserted over
+    /// real balances: the token's own totalSupply against the PoolManager's holding plus the
+    /// parked book. This is what Proposition 9's exhaustiveness rests on (`:673`) -- both
+    /// locations protocol-internal and Vault-assigned, no user-held R for the partition to
+    /// leave unassigned. It is asserted at genesis AND after a mint, because a mint is
+    /// precisely the operation that used to open the third location.
+    /// @dev Not a restatement of the ledger against itself. `totalSupply()` is the ERC20's,
+    /// `balanceOf(POOL_MANAGER)` is v4's, and only `zR` is ours; a `zR` that drifted from
+    /// the R the core actually holds fails here, as does R escaping to any address at all.
+    function test_split_rLivesOnlyInThePoolAndTheParkedBook() public {
+        bytes32 id = _createNgn();
+        _assertRLocation(id, "at genesis");
+        _split(id, SPLIT_IN);
+        _assertRLocation(id, "after a mint");
+        _split(id, SPLIT_IN);
+        _assertRLocation(id, "after a second mint");
+    }
+
+    function _assertRLocation(bytes32 id, string memory when) internal {
+        MetaVifi.Currency memory c = meta.currency(id);
+        uint256 pooled = c.rt.balanceOf(Addresses.POOL_MANAGER);
+        emit log_named_string("--- S_R = X_R + Z_R", when);
+        emit log_named_uint("S_R (totalSupply)", c.rt.totalSupply());
+        emit log_named_uint("X_R (PoolManager)", pooled);
+        emit log_named_uint("Z_R (parked book) ", c.zR);
+
+        assertEq(c.rt.totalSupply(), pooled + c.zR, string.concat("S_R = X_R + Z_R ", when));
+        // The parked book is where the core's own R is, not merely equal in total: a zR
+        // that matched the sum while the R sat somewhere else would pass the line above.
+        assertEq(c.rt.balanceOf(address(meta)), c.zR, string.concat("the core holds exactly Z_R ", when));
+        // Users hold no R, canon's other half of the same invariant.
+        assertEq(c.rt.balanceOf(lp), 0, string.concat("the caller holds no R ", when));
+        assertEq(c.rt.balanceOf(issuer), 0, string.concat("the Issuer holds no R ", when));
+        assertEq(c.rt.balanceOf(address(factory)), 0, string.concat("the factory holds no R ", when));
+        assertEq(c.rt.balanceOf(address(hook)), 0, string.concat("the hook holds no R ", when));
+    }
+
+    /// @dev `split` is currency-scoped now, so an id nothing was ever registered at must
+    /// fail cleanly rather than mint a second currency's legs or read a zeroed entry and
+    /// call into a zero-address rate source.
+    function test_split_revertsForUnregisteredId() public {
+        bytes32 id = keccak256("NGN");
+        fundUSDC(lp, SPLIT_IN);
+        vm.startPrank(lp);
+        IERC20(Addresses.USDC).approve(address(meta), SPLIT_IN);
+        vm.expectRevert(abi.encodeWithSelector(MetaVifi.UnknownCurrency.selector, id));
+        meta.split(id, SPLIT_IN);
+        vm.stopPrank();
     }
 }

@@ -67,6 +67,18 @@ contract MetaVifi is IUnlockCallback {
     /// `Currency` (a wrapped-address type this file already used for pool leg addresses) —
     /// that import is aliased to `V4Currency` throughout so this struct keeps its required
     /// name.
+    /// @dev The last three fields are LEDGERS the core writes, not registration parameters
+    /// the factory supplies: `registerCurrency` overwrites whatever arrives in them. `sU`
+    /// is `S_U`, the dollars escrowed against this currency's live redemption claims; `zF`
+    /// and `zR` are canon's parked books `(Z_F, Z_R)` — the fiat and redemption tokens the
+    /// protocol holds outside the pool (`core-maths.md:87`).
+    /// @dev They are ledgers RATHER THAN BALANCE READS on purpose. `nav()` marks positions
+    /// from the PoolManager's own accounting for exactly this reason, and the parked books
+    /// are marked into it next: `ft.balanceOf(address(this))` would let anyone inflate the
+    /// vault's reported assets by sending the core tokens it never minted.
+    /// @dev The cost of that choice is that WHATEVER MOVES EITHER PARKED BOOK MUST MOVE ITS
+    /// LEDGER, or every mark taken off it goes stale. Two things move them today —
+    /// `registerCurrency` and `split` — and a third must add its own line here.
     struct Currency {
         FT ft;
         RT rt;
@@ -80,6 +92,9 @@ contract MetaVifi is IUnlockCallback {
         uint256 premium;
         uint256 buffer;
         uint256 genesisOr;
+        uint256 sU; // S_U, escrowed dollars behind this currency's claims, USDC 6 dp
+        uint256 zF; // Z_F, the parked fiat book, WAD
+        uint256 zR; // Z_R, the parked redemption book, WAD
     }
 
     /// @notice Everything `unlockCallback` needs to mint one full-range position, carried
@@ -124,13 +139,18 @@ contract MetaVifi is IUnlockCallback {
 
     address public immutable deployer;
 
-    /// @notice aU <= usdc.balanceOf(address(this)) always. The two are EQUAL only until the
-    /// first seedVpamm() or split(), whichever lands first — at genesis they are, and
-    /// putFloat/drawFloat move both together. Each widens the gap from its own side:
-    /// seedVpamm decrements aU while the USDC stays put (what it deploys into the pool is
-    /// freshly minted FT and RT), and split moves USDC in without touching aU. So the raw
-    /// balance is not a valid stand-in for the float, and a test that observes them equal
-    /// has not established that it is one either.
+    /// @notice The float: undeployed USD, and the ceiling `maxDraw()` reports and
+    /// `drawFloat` enforces.
+    /// @dev `aU + Sum currencies[id].sU <= usdc.balanceOf(address(this))` always, and the
+    /// two sides are EQUAL on the registry path. putFloat/drawFloat move the balance and
+    /// `aU` together; registerCurrency moves `aU` into that entry's `sU` while the USDC
+    /// itself stays put; split moves the balance and `sU` together. That identity is canon's
+    /// singleton bound `M_U = A_U + Sum E_U(i) <= value(USDC)` (`core-maths.md:153`), with
+    /// `E_U` reduced to the one bucket this POC keeps.
+    /// @dev What leaves it an inequality rather than an equality is the milestone-1
+    /// `seedVpamm`, which decrements `aU` while the USDC stays put and books it nowhere.
+    /// That path is retired next. Either way the raw balance is not a valid stand-in for the
+    /// float, and a test that observes the two equal has not established that it is one.
     uint256 public aU; // the float, USDC 6 dp
 
     /// @notice The Yearn float strategy (Task 9), the only address allowed to call
@@ -213,16 +233,48 @@ contract MetaVifi is IUnlockCallback {
         return rateSource.rate();
     }
 
-    /// @notice Splits USDC into the two legs at the live rate.
-    /// @dev lambda is fixed at WAD for milestone 1: the funding rule that varies it is
-    /// milestone 2 work, and pinning it keeps genesis closed-form.
-    function split(uint256 usdcIn, address to) external returns (uint256 ftOut, uint256 rtOut) {
-        usdc.safeTransferFrom(msg.sender, address(this), usdcIn);
+    /// @notice The VARQ mint leg for a registered currency: `usdcIn` dollars mint
+    /// `Delta_R = usdcIn` redemption tokens and `Delta_F = usdcIn * O_R` fiat, and BOTH are
+    /// parked. Permissionless, per DESIGN.md's third state-setting tier.
+    /// @dev lambda is fixed at WAD: the funding rule that varies it is later-milestone work,
+    /// and pinning it keeps this leg and genesis closed-form. At lambda = 1 the R leg is
+    /// Definition 3's nominal par, one redemption token per dollar in.
+    /// @dev NOTHING LEAVES THE PROTOCOL, and there is no recipient argument with which to
+    /// ask it to. Canon (`core-maths.md:87`): redemption tokens live in exactly two places,
+    /// `X_R` and `Z_R`, both protocol-internal and never user-held, and "the parked books
+    /// `(Z_R, Z_F)` are the only door to the pool — mint and exercise touch only the parked
+    /// layer". The milestone-1 form minted both legs to a caller-chosen address, which put R
+    /// in a third location the R-location invariant `S_R = X_R + Z_R` (`:150`) has no term
+    /// for and Proposition 9's partition-completeness (`:673`) rests on there not being. A
+    /// caller obtains circulating `W_F` by swapping through the parked fiat, which is the
+    /// router's job in a later milestone; until it exists this call returns the two amounts
+    /// and hands back no tokens at all.
+    /// @dev The dollars are booked to this currency's `sU` and emphatically NOT to `aU`.
+    /// Three reasons, and the first two are correctness rather than taste. `aU` is what
+    /// `maxDraw()` returns, so crediting the escrow there would let the float strategy
+    /// withdraw the dollars standing behind R that had just been minted against them. And
+    /// the parked books are about to be marked into nav: at equilibrium the pair this call
+    /// creates marks at exactly par, `V_R(Delta) + V_F(Delta*O_R) = Delta*(rho + P_R)/D =
+    /// Delta`, so a float that also grew by `usdcIn` would make nav rise by twice the
+    /// dollars in — a mint inventing value out of a location change. Canon separates them
+    /// for the same reason: `M_U = A_U + Sum E_U(i)` (`:153`), where `A_U` is the undeployed
+    /// float and escrow behind live claims is not undeployed.
+    /// @dev The oracle read precedes the effects because it sizes them; every call after it
+    /// is either an effect or a transfer of this contract's own tokens.
+    function split(bytes32 id, uint256 usdcIn) external returns (uint256 ftOut, uint256 rtOut) {
+        Currency storage c = _currency(id);
+        uint256 rate = c.rateSource.rate(); // oR(id), off the entry's own source
         uint256 wad = usdcIn * USDC_TO_WAD;
-        ftOut = (wad * oR()) / 1e18;
+        ftOut = Math.mulDiv(wad, rate, 1e18);
         rtOut = wad;
-        ft.mint(to, ftOut);
-        rt.mint(to, rtOut);
+
+        c.sU += usdcIn;
+        c.zR += rtOut;
+        c.zF += ftOut;
+
+        usdc.safeTransferFrom(msg.sender, address(this), usdcIn);
+        c.ft.mint(address(this), ftOut);
+        c.rt.mint(address(this), rtOut);
     }
 
     /// @notice Opens the vpAMM leg as a vanilla full-range Uniswap v4 pool, RT against FT,
@@ -280,11 +332,13 @@ contract MetaVifi is IUnlockCallback {
         uint256 rtLeg = wad;
         ft.mint(address(this), ftLeg);
         rt.mint(address(this), rtLeg);
-        liquidity = abi.decode(
+        // The two settled amounts the callback also returns are dropped here: this path
+        // writes no registry entry, so there are no parked books for them to reconcile.
+        (liquidity,,) = abi.decode(
             poolManager.unlock(
                 abi.encode(MintParams({key: vpammKey, ftIsCurrency0: ftIsCurrency0, ftLeg: ftLeg, rtLeg: rtLeg}))
             ),
-            (uint128)
+            (uint128, uint256, uint256)
         );
     }
 
@@ -370,11 +424,11 @@ contract MetaVifi is IUnlockCallback {
 
         c.ft.mint(address(this), g.f0);
         c.rt.mint(address(this), g.xR);
-        uint128 liq = abi.decode(
+        (uint128 liq, uint256 paid0, uint256 paid1) = abi.decode(
             poolManager.unlock(
                 abi.encode(MintParams({key: c.vpammKey, ftIsCurrency0: c.ftIsCurrency0, ftLeg: g.yF, rtLeg: g.xR}))
             ),
-            (uint128)
+            (uint128, uint256, uint256)
         );
         // Defense in depth, and knowingly not reachable from here: a genesis that debited
         // the float, minted F_0 and X_R and deployed nothing must not be allowed to report
@@ -384,6 +438,38 @@ contract MetaVifi is IUnlockCallback {
         // guard does not depend on that continuing to be true, and it is the reason the
         // unlock's return value is read rather than discarded.
         if (liq == 0) revert NoLiquidityMinted(id);
+
+        // The three ledgers. `currencies[id] = c` above copied whatever the factory put in
+        // the entry's last three fields; these three lines overwrite all of them
+        // unconditionally, which is what keeps them the core's to write. Nothing reads the
+        // entry in between.
+        //
+        // `sU` is Theorem 1's P0 mint-leg row, `Delta S_U = +(1-zeta)*Delta^gen_U`
+        // (`core-maths.md:596`) — exactly the draw that left the float, so `aU + sU` is
+        // conserved across a genesis and the USDC itself never moves. The buffer
+        // `C_U = zeta*Delta^gen_U` is deliberately not in it: it stays in `aU` and is
+        // already counted there.
+        //
+        // Both parked books are the difference between what this contract MINTED and what
+        // left it, never a balance read. Canon's partition leaves no third place for either
+        // token to be: R that is not in the pool is `Z_R` by definition of the R-location
+        // invariant, and fiat that is neither pooled nor with the Issuer is `Z_F`. That
+        // matters because the settlement does not take the whole offer — v4 sizes the
+        // position by liquidity and charges what that liquidity costs, which is a few wei
+        // under each leg — and `zR = 0` would leave those wei a third R location with no
+        // term in `S_R = X_R + Z_R`. Canon's own `Z_R >= 0` has the term; Proposition 7(i)'s
+        // `Z_R = 0` is the ideal construction's arithmetic, which does not model v4's
+        // rounding. Measured at this fixture's genesis: 21,854 wei of R and 4 wei of F.
+        //
+        // Both subtractions are the right way round by construction — `g.f0 = g.yF + g.wF +
+        // g.zF` and the pool is offered `g.yF`, `g.xR` — and an over-consuming settlement
+        // would underflow here rather than book a wrong number.
+        (uint256 ftPooled, uint256 rtPooled) = c.ftIsCurrency0 ? (paid0, paid1) : (paid1, paid0);
+        Currency storage entry = currencies[id];
+        entry.sU = draw;
+        entry.zR = g.xR - rtPooled;
+        entry.zF = g.f0 - ftPooled - g.wF;
+
         IERC20(address(c.ft)).safeTransfer(c.issuer, g.wF);
     }
 
@@ -416,21 +502,28 @@ contract MetaVifi is IUnlockCallback {
             }),
             ""
         );
-        _settle(m.key.currency0);
-        _settle(m.key.currency1);
-        return abi.encode(liq);
+        // The two settled amounts ride back with the liquidity because `registerCurrency`
+        // books its parked books off them: what the core minted minus what the pool took.
+        // Reading the difference off `balanceOf` instead would make those ledgers — which
+        // nav marks — movable by anyone willing to donate a token to this contract.
+        uint256 paid0 = _settle(m.key.currency0);
+        uint256 paid1 = _settle(m.key.currency1);
+        return abi.encode(liq, paid0, paid1);
     }
 
-    /// @dev Pays whatever the position owes by syncing, transferring and settling. A
-    /// currency the core does NOT owe is skipped rather than settled: v4 refuses to close
-    /// the lock while any delta is nonzero, so paying the wrong currency here cannot pass
-    /// silently — the untouched one still reverts the whole unlock.
-    function _settle(V4Currency leg) internal {
+    /// @dev Pays whatever the position owes by syncing, transferring and settling, and
+    /// returns what it paid. A currency the core does NOT owe is skipped rather than
+    /// settled: v4 refuses to close the lock while any delta is nonzero, so paying the wrong
+    /// currency here cannot pass silently — the untouched one still reverts the whole
+    /// unlock. That skip returns zero, which is the truthful answer for a leg the pool took
+    /// nothing of.
+    function _settle(V4Currency leg) internal returns (uint256 paid) {
         int256 owed = poolManager.currencyDelta(address(this), leg);
-        if (owed >= 0) return;
+        if (owed >= 0) return 0;
         poolManager.sync(leg);
         // forge-lint: disable-next-line(unsafe-typecast) , the early return above leaves owed strictly negative, so -owed is a positive int256 and every positive int256 fits in uint256
-        IERC20(V4Currency.unwrap(leg)).safeTransfer(address(poolManager), uint256(-owed));
+        paid = uint256(-owed);
+        IERC20(V4Currency.unwrap(leg)).safeTransfer(address(poolManager), paid);
         poolManager.settle();
     }
 
