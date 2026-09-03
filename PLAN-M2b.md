@@ -194,5 +194,8 @@ Record the `tokenId` in the registry entry. The mint's `amount0Max`/`amount1Max`
 - Tasks 1 and 2 are the F1 pattern from a previous plan, split safely: the migration lands first with `src/` untouched, so no window exists where a suite is green only because it still measures a deleted surface.
 - Task 3 changes what `nav()` means and Task 5 changes where it reads from; they are separated so a valuation change and a custody change never land in one commit.
 - `GenesisMath` is untouched by all six tasks.
-- Task order is load-bearing and was corrected in the pre-flight scan. `split` reads `ft`/`rt`, so it must become currency-scoped (Task 2) **before** those fields are deleted (Task 3). And `navL` (Task 4) follows both, so `V_R(Z_R)` is marked only once something can actually move it — at genesis `Z_R = 0`.
+- Task order is load-bearing and was corrected in the pre-flight scan. `split` reads `ft`/`rt`, so it must become currency-scoped (Task 2) **before** those fields are deleted (Task 3). And `navL` (Task 4) follows both, so `V_R(Z_R)` is marked only once something can actually move it — at genesis `Z_R` is the **v4 settlement dust**, not zero: the full-range mint leaves ~21,854 wei
+  of RT and 4 wei of FT unpooled, and booking that as `Z_R`/`Z_F` is what makes `S_R = X_R + Z_R`
+  exactly true rather than approximately. Prop 7(i)'s `Z_R = 0` is the ideal construction and does
+  not model v4 rounding.
 - Open item carried from M2a: `SsammMath` reverts `DidNotConverge` at extreme skew, so the future router must treat an unpriceable quote as no route.
