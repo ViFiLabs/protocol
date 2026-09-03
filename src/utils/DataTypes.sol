@@ -121,8 +121,6 @@ library DataTypes {
         /// @notice Guarantor cooldown tau (default 7d, min 1d).
         /// @dev Bounded on BOTH sides at registration by genesis
         uint64 tau;
-        /// @notice Wrapper-native to 18d scale, fixed from `decimals()` at registration.
-        uint256 rwaScale;
     }
 
     /// @notice One stable book per (currency, wrapper); the wrapper key is the
@@ -145,6 +143,9 @@ library DataTypes {
         /// layout snapshot pins. Written by the cooldown branch (#44); zero
         /// until it lands, which leaves the denominator equal to `sG`.
         uint256 pendingShares;
+        /// @notice Wrapper-native to 18d scale, fixed from `decimals()` at
+        /// registration (#36).
+        uint256 rwaScale;
     }
 
     /// @notice Initial guard values for a currency's OracleGate (spec 3.7.1);

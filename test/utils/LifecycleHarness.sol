@@ -44,6 +44,10 @@ contract LifecycleHarness {
         return s.vfes[ccy].books[wrapper].cfg;
     }
 
+    function bookScale(bytes32 ccy, bytes32 wrapper) external view returns (uint256) {
+        return s.vfes[ccy].books[wrapper].rwaScale;
+    }
+
     function currencyIdsLength() external view returns (uint256) {
         return s.currencyIds.length;
     }

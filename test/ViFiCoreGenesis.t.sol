@@ -67,6 +67,10 @@ contract GenesisHarness is AirlockHarness {
         return _coreStorage().vfes[ccy].books[wrapper].cfg;
     }
 
+    function bookScaleOf(bytes32 ccy, bytes32 wrapper) external view returns (uint256) {
+        return _coreStorage().vfes[ccy].books[wrapper].rwaScale;
+    }
+
     function openingState(bytes32 ccy)
         external
         view
@@ -370,7 +374,7 @@ contract ViFiCoreGenesisTest is Test {
         vm.prank(GOVERNANCE);
         core.registerCurrency(p);
 
-        assertEq(core.bookConfigOf(CCY, p.wrapper).rwaScale, 1);
+        assertEq(core.bookScaleOf(CCY, p.wrapper), 1);
     }
 
     function test_registerCurrency_rejectsWrapperAbove18Decimals() public {
@@ -642,7 +646,7 @@ contract ViFiCoreGenesisTest is Test {
         assertEq(book.aSS, p.aSS);
         assertEq(book.fSS, p.fSS);
         assertEq(book.tau, p.tau);
-        assertEq(book.rwaScale, expectedScale);
+        assertEq(core.bookScaleOf(CCY, p.wrapper), expectedScale);
     }
 
     function _assertRow(GenesisRowExpected memory expected) internal view {

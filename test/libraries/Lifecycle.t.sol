@@ -93,7 +93,7 @@ contract LifecycleTest is Test {
         assertEq(book.aSS, params.aSS);
         assertEq(book.fSS, params.fSS);
         assertEq(book.tau, params.tau);
-        assertEq(book.rwaScale, 1e12);
+        assertEq(lifecycle.bookScale(params.ccy, params.wrapper), 1e12);
         assertEq(lifecycle.currencyIdsLength(), 1);
         assertEq(lifecycle.currencyIdAt(0), params.ccy);
         assertEq(uint256(lifecycle.status(params.ccy)), uint256(DataTypes.Status.Active));

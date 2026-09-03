@@ -98,7 +98,9 @@ library Lifecycle {
         uint64 tau,
         uint256 rwaScale
     ) internal {
-        vfe.books[wrapper].cfg = DataTypes.BookConfig({aSS: aSS, fSS: fSS, tau: tau, rwaScale: rwaScale});
+        DataTypes.WrapperBook storage book = vfe.books[wrapper];
+        book.cfg = DataTypes.BookConfig({aSS: aSS, fSS: fSS, tau: tau});
+        book.rwaScale = rwaScale;
     }
 
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
@@ -154,9 +156,8 @@ library Lifecycle {
         require(s.vfes[p.ccy].config.fiatProxy == address(0), Errors.LIFECYCLE__AlreadyRegistered(p.ccy));
         require(uint256(p.ccy) >> 160 != 0, Errors.LIFECYCLE__CurrencyIdAddressShaped(p.ccy));
         require(uint256(p.wrapper) >> 160 == 0, Errors.LIFECYCLE__WrapperKeyNotAddressShaped(p.wrapper));
-        require(
-            p.fiatProxy != address(0) && p.fiatProxy.code.length != 0, Errors.LIFECYCLE__InvalidFiatProxy(p.fiatProxy)
-        );
+        // The zero address holds no code, so the code test covers it too.
+        require(p.fiatProxy.code.length != 0, Errors.LIFECYCLE__InvalidFiatProxy(p.fiatProxy));
         require(p.issuer != address(0), Errors.LIFECYCLE__ZeroIssuer());
         require(p.oracleGate.code.length != 0, Errors.LIFECYCLE__InvalidOracleGate(p.oracleGate));
         require(p.iR != 0, Errors.LIFECYCLE__ZeroPremium());
