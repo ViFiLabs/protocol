@@ -21,7 +21,7 @@ import {HookMiner} from "v4-periphery/test/shared/HookMiner.sol";
 /// protocol (CM section 1, `core-maths.md:87`).
 /// @dev The fixture grew a factory and a hook because `split` is no longer callable without
 /// a registered currency. The `O_R` tests below therefore read `oR(id)` off the entry's own
-/// rate source rather than the singleton `oR()`, which M2b Task 3 deletes -- same
+/// rate source rather than the singleton `oR()`, which M2b Task 3 deleted -- same
 /// `ChainlinkRateSource`, reached through the surface that survives.
 contract SplitTest is ForkFixture {
     MetaVifi internal meta;
