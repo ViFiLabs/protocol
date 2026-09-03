@@ -25,12 +25,11 @@ contract MetaVifiFloatStrategy is BaseStrategy {
         core.drawFloat(amount);
     }
 
-    /// @dev The core's whole NAV, not just the float: `seedVpamm` and `registerCurrency`
-    /// both move value out of A_U and into a NAV_LP term, so a claim on A_U alone would read
-    /// a deployment as an outright loss of everything deployed and burn the depositors'
-    /// shares for it. `nav()` is what makes a deployment value-conserving, which is the
-    /// property Task 8 exists to establish. Loose `asset` is added because it is real and
-    /// outside the core's books.
+    /// @dev The core's whole NAV, not just the float: `registerCurrency` moves value out of
+    /// A_U and into a NAV_LP term, so a claim on A_U alone would read a deployment as an
+    /// outright loss of everything deployed and burn the depositors' shares for it. `nav()`
+    /// is what makes a deployment value-conserving. Loose `asset` is added because it is
+    /// real and outside the core's books.
     /// @dev `nav()` books POSITIONS, and a genesis converts float into three claims of which
     /// only one is a position -- the `Z_F` fiat it parks on the core and the `W_F` it hands
     /// the Issuer are neither. So `createCurrency` still books a loss here, of exactly

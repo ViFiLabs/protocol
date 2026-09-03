@@ -6,7 +6,6 @@ import {SafeERC20} from "@openzeppelin/contracts/token/ERC20/utils/SafeERC20.sol
 import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
 import {IPoolManager} from "v4-core/src/interfaces/IPoolManager.sol";
 import {IUnlockCallback} from "v4-core/src/interfaces/callback/IUnlockCallback.sol";
-import {IHooks} from "v4-core/src/interfaces/IHooks.sol";
 import {PoolKey} from "v4-core/src/types/PoolKey.sol";
 import {PoolId, PoolIdLibrary} from "v4-core/src/types/PoolId.sol";
 import {Currency as V4Currency} from "v4-core/src/types/Currency.sol";
@@ -99,10 +98,8 @@ contract MetaVifi is IUnlockCallback {
 
     /// @notice Everything `unlockCallback` needs to mint one full-range position, carried
     /// through the unlock payload instead of read back out of storage.
-    /// @dev The pool is named by its key rather than by a currency id so the ONE callback
-    /// serves both callers: `seedVpamm` passes the single-currency key, `registerCurrency`
-    /// passes the registry entry's. A callback that looked the id up would need a second
-    /// arm for the singleton path, which is exactly the fork this avoids.
+    /// @dev The pool is named by its key rather than by a currency id: `unlockCallback` has
+    /// no id to look one up with, only the bytes `registerCurrency` passed into `unlock`.
     struct MintParams {
         PoolKey key;
         bool ftIsCurrency0;
@@ -115,7 +112,6 @@ contract MetaVifi is IUnlockCallback {
     error FloatStrategyAlreadySet();
     error ZeroFloatStrategy();
     error NotFloatStrategy();
-    error VpammPoolAlreadySet();
     error NotPoolManager();
     error NotFactory();
     error FactoryAlreadySet();
@@ -130,12 +126,9 @@ contract MetaVifi is IUnlockCallback {
 
     IERC20 public immutable usdc;
     IRateSource public immutable rateSource;
-    FT public immutable ft;
-    RT public immutable rt;
 
     uint256 internal constant USDC_TO_WAD = 1e12; // 6 dp -> 18 dp
     uint256 internal constant Q96 = 1 << 96;
-    uint256 internal constant Q192 = 1 << 192;
 
     IERC20 public immutable cngn;
     IPoolManager public immutable poolManager;
@@ -144,40 +137,25 @@ contract MetaVifi is IUnlockCallback {
 
     /// @notice The float: undeployed USD, and the ceiling `maxDraw()` reports and
     /// `drawFloat` enforces.
-    /// @dev `aU + Sum currencies[id].sU <= usdc.balanceOf(address(this))` always, and the
-    /// two sides are EQUAL on the registry path. putFloat/drawFloat move the balance and
-    /// `aU` together; registerCurrency moves `aU` into that entry's `sU` while the USDC
-    /// itself stays put; split moves the balance and `sU` together. That identity is canon's
-    /// singleton bound `M_U = A_U + Sum E_U(i) <= value(USDC)` (`core-maths.md:153`), with
-    /// `E_U` reduced to the one bucket this POC keeps.
-    /// @dev What leaves it an inequality rather than an equality is the milestone-1
-    /// `seedVpamm`, which decrements `aU` while the USDC stays put and books it nowhere.
-    /// That path is retired next. Either way the raw balance is not a valid stand-in for the
-    /// float, and a test that observes the two equal has not established that it is one.
+    /// @dev `aU + Sum currencies[id].sU == usdc.balanceOf(address(this))` always.
+    /// putFloat/drawFloat move the balance and `aU` together; registerCurrency moves `aU`
+    /// into that entry's `sU` while the USDC itself stays put; split moves the balance and
+    /// `sU` together. That identity is canon's singleton bound
+    /// `M_U = A_U + Sum E_U(i) <= value(USDC)` (`core-maths.md:153`), with `E_U` reduced to
+    /// the one bucket this POC keeps, and holding as an equality rather than the canon
+    /// inequality because nothing left in this contract can move the USDC balance without
+    /// booking one of the two terms on the left.
+    /// @dev The raw balance is still not a valid stand-in for the float on its own — `aU`
+    /// is the undeployed remainder, not the total custodied — so a test that observes the
+    /// two equal without a registered currency has shown the sum, not the float.
     uint256 public aU; // the float, USDC 6 dp
 
     /// @notice The Yearn float strategy (Task 9), the only address allowed to call
     /// putFloat/drawFloat. Zero until setFloatStrategy binds it.
     address public floatStrategy;
 
-    /// @notice The RT/FT Uniswap v4 pool, no hook. Zero until openVpammPool initialises it.
-    /// @dev The core holds the position itself (unlock -> modifyLiquidity, this contract as
-    /// the position owner), which is what makes NAV_LP core-side rather than an NFT balance
-    /// held somewhere else.
-    PoolKey public vpammKey;
-
-    /// @notice Whether FT sorted below RT, and so became v4's currency0.
-    /// @dev v4 requires currency0 < currency1 by address. FT and RT are CREATEd by this
-    /// contract's constructor, so which one sorts first is a property of the core's own
-    /// address: discovered at openVpammPool, never assumed. Every price and amount read
-    /// afterwards branches on this, and getting it backwards yields a pool that works
-    /// perfectly while quoting the reciprocal.
-    bool public ftIsCurrency0;
-
     /// @notice The registry (DESIGN-createCurrency.md D14): one MetaVifi custodies many
-    /// currencies. Empty until ViFiFactory.registerCurrency writes one (Task 4) — added
-    /// alongside the single-currency fields above, which stay until every construction
-    /// path has migrated off them (Task 8).
+    /// currencies. Empty until ViFiFactory.registerCurrency writes one.
     mapping(bytes32 => Currency) internal currencies;
 
     /// @notice Every registered currency id, in registration order. What nav() (Task 6)
@@ -219,8 +197,6 @@ contract MetaVifi is IUnlockCallback {
         rateSource = IRateSource(rateSource_);
         poolManager = IPoolManager(poolManager_);
         deployer = msg.sender;
-        ft = new FT("ViFi NGN", "vNGN", address(this));
-        rt = new RT("ViFi NGN Reserve", "rNGN", address(this));
     }
 
     /// @notice One-time binding of the float strategy. The core is constructed before
@@ -252,11 +228,6 @@ contract MetaVifi is IUnlockCallback {
         if (router != address(0)) revert RouterAlreadySet();
         if (router_ == address(0)) revert ZeroRouter();
         router = router_;
-    }
-
-    /// @notice O_R, NGN per USD, WAD.
-    function oR() public view returns (uint256) {
-        return rateSource.rate();
     }
 
     /// @notice The VARQ mint leg for a registered currency: `usdcIn` dollars mint
@@ -310,25 +281,6 @@ contract MetaVifi is IUnlockCallback {
         c.rt.mint(address(this), rtOut);
     }
 
-    /// @notice Opens the vpAMM leg as a vanilla full-range Uniswap v4 pool, RT against FT,
-    /// no hook, initialised at O_R. Callable only by the deploying address, and only once:
-    /// rho(), navLP() and nav() all read vpammKey, so a repointable key would let any address
-    /// choose the price the core marks its own book at.
-    /// @dev No hook is the point of the leg. The invariant the vpAMM needs at milestone 1 is
-    /// that the core, not a position NFT, owns the liquidity — that is an unlock/callback
-    /// property, not a hook one.
-    function openVpammPool(uint24 fee, int24 tickSpacing) external {
-        if (msg.sender != deployer) revert NotDeployer();
-        if (V4Currency.unwrap(vpammKey.currency0) != address(0)) revert VpammPoolAlreadySet();
-        (V4Currency c0, V4Currency c1) = address(rt) < address(ft)
-            ? (V4Currency.wrap(address(rt)), V4Currency.wrap(address(ft)))
-            : (V4Currency.wrap(address(ft)), V4Currency.wrap(address(rt)));
-        ftIsCurrency0 = V4Currency.unwrap(c0) == address(ft);
-        vpammKey =
-            PoolKey({currency0: c0, currency1: c1, fee: fee, tickSpacing: tickSpacing, hooks: IHooks(address(0))});
-        poolManager.initialize(vpammKey, _sqrtPriceX96FromOr());
-    }
-
     /// @notice Pulls USDC from the float strategy into the float.
     function putFloat(uint256 amount) external onlyFloatStrategy {
         aU += amount;
@@ -337,42 +289,13 @@ contract MetaVifi is IUnlockCallback {
 
     /// @notice Returns USDC from the float to the float strategy, bounded by maxDraw().
     /// @dev No separate "committed" counter: when the core later deploys float into a
-    /// position, seedVpamm decrements aU and the value reappears as NAV_LP, which is
-    /// what keeps nav() = A_U + Sum NAV_LP conserved across a deployment.
+    /// position, registerCurrency decrements aU and the value reappears as NAV_LP, which
+    /// is what keeps nav() = A_U + Sum NAV_LP conserved across a deployment.
     function drawFloat(uint256 amount) external onlyFloatStrategy {
         uint256 max = maxDraw();
         if (amount > max) revert DrawExceedsMax(amount, max);
         aU -= amount;
         usdc.safeTransfer(msg.sender, amount);
-    }
-
-    /// @notice Deploys `usdcFromFloat` of the float into the vpAMM as one full-range
-    /// position owned by this contract.
-    /// @dev Deployer-gated but deliberately NOT once-only: adding liquidity later is a
-    /// legitimate operation in a way that re-pointing a pool is not, and every call is
-    /// still bounded by maxDraw(), so it cannot deploy value the float does not hold.
-    /// @dev aU falls by exactly what left the float and the same value reappears in
-    /// navLP(), which is what keeps nav() = A_U + Sum NAV_LP conserved across a deployment.
-    /// The two legs are one split unit per dollar, so the pair is marked at what it cost,
-    /// not at twice it — see navLP().
-    function seedVpamm(uint256 usdcFromFloat) external returns (uint128 liquidity) {
-        if (msg.sender != deployer) revert NotDeployer();
-        uint256 max = maxDraw();
-        if (usdcFromFloat > max) revert DrawExceedsMax(usdcFromFloat, max);
-        aU -= usdcFromFloat;
-        uint256 wad = usdcFromFloat * USDC_TO_WAD;
-        uint256 ftLeg = (wad * oR()) / 1e18; // the same split() uses, so the legs open at O_R
-        uint256 rtLeg = wad;
-        ft.mint(address(this), ftLeg);
-        rt.mint(address(this), rtLeg);
-        // The two settled amounts the callback also returns are dropped here: this path
-        // writes no registry entry, so there are no parked books for them to reconcile.
-        (liquidity,,) = abi.decode(
-            poolManager.unlock(
-                abi.encode(MintParams({key: vpammKey, ftIsCurrency0: ftIsCurrency0, ftLeg: ftLeg, rtLeg: rtLeg}))
-            ),
-            (uint128, uint256, uint256)
-        );
     }
 
     /// @notice Writes one currency into the registry and executes its genesis ledger:
@@ -385,8 +308,8 @@ contract MetaVifi is IUnlockCallback {
     /// reverts before anything is deployed (DESIGN-createCurrency.md, the two refusals), so
     /// by the time this runs the construction is known feasible.
     /// @dev The draw is `g.xR`, i.e. `(1-zeta)*Delta^gen_U` — the buffer `C_U` stays in the
-    /// float. As in `seedVpamm`, the USDC itself does not move: `aU` falls and the value
-    /// reappears in the position's mark, which is what keeps nav() conserved.
+    /// float. The USDC itself does not move: `aU` falls and the value reappears in the
+    /// position's mark, which is what keeps nav() conserved.
     function registerCurrency(bytes32 id, Currency memory c, GenesisMath.Genesis memory g) external onlyFactory {
         // Not `_currency(id)`: this is the inverse test, and re-registering would orphan the
         // first entry's two pools and push `id` into `currencyIds` a second time, which
@@ -530,9 +453,10 @@ contract MetaVifi is IUnlockCallback {
     /// @dev Only the PoolManager may call this: it is the one entry point that moves the
     /// core's tokens without a deployer gate, and it is only safe because v4 has already
     /// established a lock before calling back.
-    /// @dev The pool comes in on the payload, so this one body serves both `seedVpamm` and
-    /// `registerCurrency`. `msg.sender` is this contract for the `modifyLiquidity` call, so
-    /// the position is keyed to the core regardless of which of the two drove the unlock.
+    /// @dev The pool comes in on the payload rather than off storage, since `registerCurrency`
+    /// — the only caller of `unlock` — operates on one entry among many in the registry.
+    /// `msg.sender` is this contract for the `modifyLiquidity` call, so the position is
+    /// keyed to the core regardless of which currency it is being opened for.
     /// @dev Taking the key from the payload rather than from storage does NOT widen the
     /// surface: v4 calls `unlockCallback` only on the address that called `unlock`, so the
     /// only bytes that can arrive here are bytes this contract itself passed.
@@ -590,87 +514,37 @@ contract MetaVifi is IUnlockCallback {
         upper = TickMath.maxUsableTick(spacing);
     }
 
-    /// @dev O_R as a v4 sqrt price. v4 encodes price as amount1/amount0 in RAW token units;
-    /// FT and RT are both 18 dp, so the raw ratio IS the real one and no decimal correction
-    /// is needed. Which way up it goes is the whole content of ftIsCurrency0: with FT as
-    /// currency0 the pool quotes RT per FT (USD per NGN, 1/O_R), otherwise FT per RT (O_R).
-    /// sqrt(x * 2^192) = sqrt(x) * 2^96; mulDiv carries the 512-bit intermediate, and the
-    /// result of sqrt() on a uint256 is below 2^128, so the uint160 cast cannot truncate.
-    function _sqrtPriceX96FromOr() internal view returns (uint160) {
-        uint256 rate = oR();
-        uint256 ratioX192 = ftIsCurrency0 ? Math.mulDiv(1e18, Q192, rate) : Math.mulDiv(rate, Q192, 1e18);
-        return uint160(Math.sqrt(ratioX192));
-    }
-
     /// @notice How much of the float may leave right now.
     function maxDraw() public view returns (uint256) {
         return aU;
     }
 
-    /// @notice rho, the vpAMM's own ratio Y_F/X_R, read back out of the pool. NGN per USD
-    /// in WAD.
-    /// @dev NOT canon's P_R, which is the supply ratio S_F/S_R — that one is dMark()'s
-    /// first term. This function was called pR() and is deliberately not, because the two
-    /// coincide exactly while every token minted sits in the pool (Z_R = 0, so S_R = X_R
-    /// and S_F = Y_F) and diverge the moment the pool is traded against. Milestone 2's
-    /// funding rule prices that divergence, so a caller wiring it to the wrong one of the
-    /// two gets a plausible number, no revert, and correct behaviour at genesis.
-    /// @dev The pool's own price, not the oracle's: at genesis the two agree because
-    /// openVpammPool initialised at O_R, and afterwards they are free to diverge.
-    /// @dev sqrtPriceX96^2 is up to 2^320, so the squaring goes through mulDiv rather than
-    /// a plain multiply; the two Q96 divisions leave price * 1e18.
-    function rho() public view returns (uint256) {
-        (uint160 sqrtPriceX96,,,) = poolManager.getSlot0(vpammKey.toId());
-        uint256 priceX96 = Math.mulDiv(sqrtPriceX96, sqrtPriceX96, Q96);
-        uint256 raw = Math.mulDiv(priceX96, 1e18, Q96); // amount1 per amount0, WAD
-        return ftIsCurrency0 ? (1e36 / raw) : raw;
-    }
-
-    /// @notice The booked value of the core's vpAMM position, USDC 6 dp.
-    /// @dev Ledger-based, per canon: it reads the position's liquidity out of the
-    /// PoolManager and values the two legs at the live price. It never reads a token
-    /// balance, so a stray transfer into this contract cannot inflate it — and it is not
-    /// booked at cost, so nav() = A_U + NAV_LP is a real reconciliation rather than a
-    /// restatement of what seedVpamm subtracted.
-    /// @dev The legs are marked with core-maths section 3 Definition 4, NOT valued at par
-    /// and added: seedVpamm mints FT and RT as two legs of the SAME dollar, so pricing
-    /// each at par double-counts and reads exactly 2x. Definition 4 is the unique linear
-    /// family that is additive, exhausts exactly S_R, and prices R against F at the pool
-    /// ratio; Corollary 1 gives the pool's mark as V_R(X_R) + V_F(Y_F), which by Lemma 1
-    /// is two equal-valued legs.
-    /// @dev NOT monotonically rounded down: dMark() floors the DENOMINATOR, which biases
-    /// both marks up. The bias is bounded by magnitude rather than by construction — each
-    /// of D's two terms floors by under 1 wei, so D is low by under 2 out of ~2.67e21, and
-    /// a 2.5e22 mark is high by at most ~19 wei. The final floor to 6 dp has a granularity
-    /// of 1e12 wei, about 5.3e10 times coarser, so the upward bias cannot reach the last
-    /// digit returned. Measured: navLP() reads one 6-dp unit UNDER the float deployed.
-    function navLP() public view returns (uint256) {
-        if (V4Currency.unwrap(vpammKey.currency0) == address(0)) return 0; // no pool yet
-        (int24 lower, int24 upper) = _fullRange(vpammKey.tickSpacing);
-        PoolId id = vpammKey.toId();
-        (uint160 sqrtPriceX96,,,) = poolManager.getSlot0(id);
-        (uint128 liq,,) = poolManager.getPositionInfo(id, address(this), lower, upper, bytes32(0));
-        if (liq == 0) return 0; // pool open, nothing deployed into it yet
-        (uint256 amt0, uint256 amt1) = LiquidityAmounts.getAmountsForLiquidity(
-            sqrtPriceX96, TickMath.getSqrtPriceAtTick(lower), TickMath.getSqrtPriceAtTick(upper), liq
-        );
-        (uint256 ftAmt, uint256 rtAmt) = ftIsCurrency0 ? (amt0, amt1) : (amt1, amt0);
-        return (vR(rtAmt) + vF(ftAmt)) / USDC_TO_WAD;
-    }
-
     /// @notice The booked value of the core's vpAMM position for a registered currency,
     /// USDC 6 dp.
-    /// @dev The id-taking mirror of `navLP()` above, reading the registry entry's own
-    /// `vpammKey`/`ftIsCurrency0` and its own `D` instead of the single-currency storage.
-    /// Every remark on the no-arg version carries: ledger-based rather than balance-based,
-    /// marked with core-maths section 3 Definition 4 rather than at par, floored to 6 dp.
-    /// @dev Neither of that version's two early returns is repeated, because neither state
-    /// is reachable through the registry. `registerCurrency` writes the entry, initialises
-    /// nothing (the factory has already opened the pool) and mints the position in one
-    /// transaction, refusing a zero-liquidity mint by name (`NoLiquidityMinted`) -- so a
-    /// registered id always names an initialised pool holding a live position, and an
-    /// unregistered one reverts `UnknownCurrency` out of `_currency`, which is the right
-    /// answer to a question about a currency that does not exist.
+    /// @dev Ledger-based, per canon: it reads the position's liquidity out of the
+    /// PoolManager and values the two legs at the live price off the entry's own
+    /// `vpammKey`/`ftIsCurrency0` and its own `D` (`dMark(id)`). It never reads a token
+    /// balance, so a stray transfer into this contract cannot inflate it, and it is not
+    /// booked at cost, so `nav() = A_U + Sum navLP(id)` is a real reconciliation rather
+    /// than a restatement of what `registerCurrency` drew from the float.
+    /// @dev The legs are marked with core-maths section 3 Definition 4, NOT valued at par
+    /// and added: `registerCurrency` mints `Y_F` FT and `X_R` RT as the two legs of the
+    /// same position, so pricing each at par double-counts and reads exactly 2x.
+    /// Definition 4 is the unique linear family that is additive, exhausts exactly `S_R`,
+    /// and prices R against F at the pool ratio; Corollary 1 gives the pool's mark as
+    /// `V_R(X_R) + V_F(Y_F)`, which by Lemma 1 is two equal-valued legs.
+    /// @dev NOT monotonically rounded down: `dMark(id)` floors the DENOMINATOR of both
+    /// marks, which biases them up rather than down. The bias is bounded by magnitude —
+    /// each mulDiv floors by under 1 wei of WAD — and the final floor to 6 dp discards
+    /// twelve decimal digits, many orders coarser than that bias, so it cannot reach the
+    /// last digit returned.
+    /// @dev No early return for "no pool yet" or "nothing deployed": `registerCurrency`
+    /// writes the entry, initialises nothing (the factory has already opened the pool)
+    /// and mints the position in the same transaction, refusing a zero-liquidity mint by
+    /// name (`NoLiquidityMinted`) -- so a registered id always names an initialised pool
+    /// holding a live position, and an unregistered one reverts `UnknownCurrency` out of
+    /// `_currency`, which is the right answer to a question about a currency that does
+    /// not exist.
     function navLP(bytes32 id) public view returns (uint256) {
         Currency storage c = _currency(id);
         (int24 lower, int24 upper) = _fullRange(c.vpammKey.tickSpacing);
@@ -681,60 +555,20 @@ contract MetaVifi is IUnlockCallback {
             sqrtPriceX96, TickMath.getSqrtPriceAtTick(lower), TickMath.getSqrtPriceAtTick(upper), liq
         );
         (uint256 ftAmt, uint256 rtAmt) = c.ftIsCurrency0 ? (amt0, amt1) : (amt1, amt0);
-        // `D` read once and shared by both marks, which is what `vR`/`vF` do for the
-        // singleton -- the two must divide by the SAME denominator or the pair is not
-        // Definition 4's linear family any more.
+        // `D` read once and shared by both marks: the two must divide by the SAME
+        // denominator or the pair is not Definition 4's linear family any more.
         uint256 d = dMark(id);
         return (Math.mulDiv(rtAmt, rho(id), d) + Math.mulDiv(ftAmt, 1e18, d)) / USDC_TO_WAD;
     }
 
-    /// @notice V_F, the mark on `fAmt` units of F, WAD. core-maths section 3 Definition 4.
-    function vF(uint256 fAmt) public view returns (uint256) {
-        return Math.mulDiv(fAmt, 1e18, dMark());
-    }
-
-    /// @notice V_R, the mark on `rAmt` units of R, WAD. core-maths section 3 Definition 4.
-    /// @dev rho() is the pool ratio Y_F/X_R: the position is full-range, so the pool's
-    /// marginal price and its reserve ratio are the same number.
-    function vR(uint256 rAmt) public view returns (uint256) {
-        return Math.mulDiv(rAmt, rho(), dMark());
-    }
-
-    /// @notice D from core-maths section 3 Definition 4, WAD: `S_F/S_R + Y_F/X_R`, the
-    /// denominator both marks divide by.
-    /// @dev The two terms are computed separately and NOT collapsed to `2 * rho`. They are
-    /// distinct quantities: P_R = S_F/S_R is a supply ratio over the whole system, rho =
-    /// Y_F/X_R is the pool's own ratio. They coincide only while every token ever minted
-    /// sits in the pool — at genesis Z_R = 0, so S_R = X_R and S_F = Y_F. A swap moves rho
-    /// without moving either supply, and from that point the collapsed form is wrong.
-    function dMark() public view returns (uint256) {
-        return Math.mulDiv(ft.totalSupply(), 1e18, rt.totalSupply()) + rho();
-    }
-
-    /// @notice nav = the float plus every booked position, USDC 6 dp.
-    /// @dev ADDITIVE over BOTH books -- the legacy singleton `vpammKey` position and every
-    /// registry currency's -- not one or the other. `registerCurrency` debits `A_U` to fund
-    /// a registry position, so a `nav()` reading only the singleton reported every genesis
-    /// as an outright loss of the whole `X_R` draw; `MetaVifiFloatStrategy._harvestAndReport`
-    /// hands this number straight to Yearn, where that books against the LPs' shares. The
-    /// mirror-image error is a `nav()` that enumerates the registry INSTEAD of the
-    /// singleton, which drops the legacy position the milestone-1 construction path still
-    /// deploys into. Both terms stay until that path is retired.
-    /// @dev Nothing is double-counted, and disjointness is what guarantees it rather than a
-    /// check here. The singleton term marks the pool over this contract's own immutable
-    /// `ft`/`rt`; each registry term marks the pool over an FT/RT pair `ViFiFactory` CREATEd
-    /// for that entry alone. `registerCurrency` refuses a `vpammKey` naming any pair but the
-    /// entry's own (`KeyMismatch`) and refuses a second entry at an id already in
-    /// `currencyIds` (`CurrencyExists`), so no two terms can name one pool -- and each
-    /// term's `D` is built from its own pair's supplies, so no two share a denominator
-    /// either.
+    /// @notice nav = the float plus every registered currency's booked position, USDC 6 dp.
     /// @dev UNBOUNDED ENUMERATION. The registry has no cap, so this loop's cost grows with
     /// every currency registered and there is a count past which `nav()` cannot be called at
     /// all. That is `Valuations.nav`'s own growth problem, protocol#37's to rule on, and out
     /// of scope for the POC -- recorded here because the float strategy calls this on every
     /// Yearn report, which makes the ceiling a liveness bound and not merely a view's.
     function nav() public view returns (uint256) {
-        uint256 total = aU + navLP();
+        uint256 total = aU;
         uint256 n = currencyIds.length;
         for (uint256 i = 0; i < n; i++) {
             total += navLP(currencyIds[i]);
@@ -756,16 +590,20 @@ contract MetaVifi is IUnlockCallback {
     }
 
     /// @notice P_R for a registered currency: the supply ratio S_F/S_R, WAD.
-    /// @dev NOT rho(id) — see the singleton rho()'s @dev for why the two diverge once a
-    /// currency's pool has been traded against.
+    /// @dev NOT rho(id) — see rho(id)'s @dev for why the two diverge.
     function pR(bytes32 id) public view returns (uint256) {
         Currency storage c = _currency(id);
         return Math.mulDiv(c.ft.totalSupply(), 1e18, c.rt.totalSupply());
     }
 
     /// @notice rho for a registered currency: the vpAMM's own ratio Y_F/X_R, WAD.
-    /// @dev Mirrors the singleton rho() exactly, reading the registry entry's own
-    /// vpammKey/ftIsCurrency0 instead of the single-currency storage.
+    /// @dev NOT canon's P_R, which is the supply ratio S_F/S_R — that one is pR(id). The
+    /// two coincide exactly while every token minted sits in the pool (Z_R = 0, so
+    /// S_R = X_R and S_F = Y_F) and diverge once anything is parked outside it or the
+    /// pool is traded against — a caller wiring one to the wrong one of the two gets a
+    /// plausible number, no revert.
+    /// @dev sqrtPriceX96^2 is up to 2^320, so the squaring goes through mulDiv rather than
+    /// a plain multiply; the two Q96 divisions leave price * 1e18.
     function rho(bytes32 id) public view returns (uint256) {
         Currency storage c = _currency(id);
         (uint160 sqrtPriceX96,,,) = poolManager.getSlot0(c.vpammKey.toId());
@@ -774,7 +612,12 @@ contract MetaVifi is IUnlockCallback {
         return c.ftIsCurrency0 ? (1e36 / raw) : raw;
     }
 
-    /// @notice D for a registered currency: pR(id) + rho(id), WAD.
+    /// @notice D for a registered currency: pR(id) + rho(id), WAD -- core-maths section 3
+    /// Definition 4's `S_F/S_R + Y_F/X_R`, the denominator both marks divide by.
+    /// @dev The two terms are computed separately and NOT collapsed to `2 * rho(id)`: P_R
+    /// is a supply ratio over the whole currency, rho(id) is the pool's own ratio, and
+    /// they coincide only while every token minted sits in the pool. A swap, or anything
+    /// parked outside the pool, moves one without moving the other.
     function dMark(bytes32 id) public view returns (uint256) {
         return pR(id) + rho(id);
     }

@@ -425,15 +425,10 @@ contract FactoryTest is ForkFixture {
     /// expected mark for each is reconstructed from that currency's own genesis numbers and
     /// its own `FMR` — a nav() that summed one term twice, or read the wrong entry's `D`,
     /// lands on a different number than either.
-    /// @dev The singleton book contributes nothing here: this fixture never calls
-    /// `openVpammPool`, so `navLP()` is zero and the whole of `nav() - aU` is the registry.
-    /// The additivity of the two books is pinned in `FloatStrategy.t.sol`, where both are
-    /// live at once.
     function test_nav_sumsEveryRegisteredCurrency() public {
         bytes32 first = _createNgn();
         bytes32 second = _createWithA("vNGN2", SSAMM_A);
 
-        assertEq(meta.navLP(), 0, "the singleton book is empty in this fixture");
         assertEq(meta.currencyIds(0), first, "both ids are enumerable");
         assertEq(meta.currencyIds(1), second, "in registration order");
         assertTrue(
@@ -703,7 +698,7 @@ contract FactoryTest is ForkFixture {
     }
 
     /// @dev The provision is drawn from the float, so a currency larger than the float is
-    /// refused by the same bound `drawFloat` and `seedVpamm` carry — the core cannot deploy
+    /// refused by the same `maxDraw()` bound `drawFloat` carries — the core cannot deploy
     /// value it does not hold.
     function test_createCurrency_refusesAProvisionLargerThanTheFloat() public {
         vm.expectRevert(abi.encodeWithSelector(MetaVifi.DrawExceedsMax.selector, 150_000e6, GENESIS_FLOAT));

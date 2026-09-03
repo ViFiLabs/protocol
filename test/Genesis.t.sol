@@ -151,9 +151,10 @@ contract GenesisTest is TokenizedStrategyBootstrap {
     }
 
     /// @dev V_F/V_R on a registered currency, WAD -- core-maths section 3 Definition 4.
-    /// Written out here rather than called on the core: `MetaVifi` exposes no id-taking
-    /// `vF`/`vR` (only the no-arg singleton ones), and a test that asked the contract for
-    /// the formula it is checking would agree with it however wrong it was.
+    /// Written out here rather than called on the core: `MetaVifi` exposes no `vF`/`vR` at
+    /// all (M2b Task 3 deleted the only ones it ever had, the no-arg singleton pair), and a
+    /// test that asked the contract for the formula it is checking would agree with it
+    /// however wrong it was.
     function _vF(bytes32 id, uint256 fAmt) internal view returns (uint256) {
         return Math.mulDiv(fAmt, 1e18, core.dMark(id));
     }
