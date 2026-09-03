@@ -20,7 +20,19 @@ scope** this design would owe roughly **1,200 lines**: the 348 delivered, plus
 the ~708-line async epoch vault it omits rather than rents, the ~78-line PSM
 adapter and the ~80-line cooldown — all three sized under "Prior art". Against
 5,820 that is still close to a **5x** reduction (5,820/1,200 ≈ 4.8), and unlike
-17x it survives being quoted back at us. The comparison is only as sound as the
+17x it survives being quoted back at us.
+
+> **Recounted at the end of M2b, and the ratio has moved against us.** The owned
+> surface now measures **2,107 lines, 920 of them code** — up from 348. Almost all
+> of that is one decision: M2a took the ssAMM off Curve and onto a Uniswap v4 pool
+> priced by a hook this project wrote, and `SSAMMHook.sol` alone is 328 code lines.
+> Milestone 1 had *predicted* 370 for exactly that, so its estimate held; what
+> changed is that we chose to pay it. At comparable scope the figure is now
+> **920 + 708 + 78 + 80 ≈ 1,786**, against 5,820 — a **3.3x** reduction, not 4.8x.
+> The honest reading is that renting the G-book was worth roughly 1.5x of the
+> thesis, and that leaving Curve bought one venue, one router and canon fidelity at
+> that price. The 5,820 comparison remains only as sound as the counting rule on
+> the other side of it, which is still not ours. The comparison is only as sound as the
 counting rule on the other side of it, which is not ours and which those three
 added figures also come from; what is not in doubt is the omission the raw ratio
 flatters, recorded under "Prior art".
