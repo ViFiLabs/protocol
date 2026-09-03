@@ -4,7 +4,7 @@
 
 **Goal:** Retire the milestone-1 single-currency surface, correct what `nav()` books for the vault, and mint the vpAMM position through Uniswap's rented `PositionManager`.
 
-**Architecture:** The registry becomes the only way a currency exists. `nav()` becomes `navL()` and books the L-book alone — the float, each currency's vpAMM position, and the `Z_F` fiat parked on the core — while the Issuer's `W_F` and the whole G-book stay out. The position stops being minted directly through `PoolManager.unlock` and becomes an ERC-721 held by `MetaVifi`.
+**Architecture:** The registry becomes the only way a currency exists. `nav()` becomes `navL()` and books the L-book alone — the float, each currency's vpAMM position, and **both parked books**, `V_F(Z_F)` and `V_R(Z_R)` — while circulating `W_F` and the whole G-book stay out. `split` stops handing R to users and mints into the parked layer instead, which is what makes `S_R = X_R + Z_R` true and Proposition 9's partition close. The position stops being minted directly through `PoolManager.unlock` and becomes an ERC-721 held by `MetaVifi`.
 
 **Tech Stack:** Foundry, Solidity 0.8.30, Uniswap v4 (`v4-core`, `v4-periphery`), Base mainnet fork.
 
@@ -14,7 +14,8 @@
 
 | # | Amendment | Why |
 |---|---|---|
-| D26a | `navL()` = `A_U + Σ NAV_LP(id) + Σ V_F(Z_F)`. **`W_F` is excluded; the G-book is excluded.** | User's ruling. `Z_F` is fiat parked on the core, funded by the LP provision and claimed by nobody else, so it stays LP equity. `W_F` leaves for the Issuer's G-book leg and is not vault equity. Without the `Z_F` term the vault would report a loss at every genesis equal to the core's own reserve |
+| D26a | `navL()` = `A_U + Σ [ V_P(id) + V_F(Z_F) + V_R(Z_R) ]`, where `V_P = V_R(X_R) + V_F(Y_F)` is the position mark. **`W_F` and the whole G-book are excluded.** | Canon's `NAV_LP` (`core-maths.md:660`) is `Q_U + C_U + H_U + V_P + V_F(Z_F) + V_R(Z_R)`. In this POC `Q_U = 0` (no fees) and `H_U = 0` (no hub), and `C_U = ζ·Δ^gen_U` never leaves `aU`, so it is already counted as float — leaving the two parked terms. `V_F(W_F)` is `NAV_U`, the circulating-currency liability, and is not vault equity |
+| D26b | **`V_R(Z_R)` is booked, not asserted away.** Marked `ρ/D`, never at par | Prop 9's exhaustiveness rests on `S_R = X_R + Z_R` with `X_R` inside `V_P` and **`Z_R` directly in `NAV_LP`** (`:673`); Prop 8's identity fails by exactly `V_R(Z_R)` without it (`:667`). Decisive on its own: `V_P`'s balanced push moves protocol-owned R from the parked book into the pool at live `ρ`, so excluding `Z_R` while including `V_R(X_R)` would mint NAV out of a location change and let the Allocator move the share price by shuffling inventory. Par would double-count against `Z_F` — the pair realizes par, `V_R(z) + V_F(z·P_R) = z` |
 | D21a | D21's rationale is **recorded as narrowed**. It was decided against *building two ERC-4626 vaults*, where renting won. Against the direct custody that already exists it does not: `PositionManager` is `ERC721Permit_v4 + Permit2Forwarder + BaseActionsRouter`, so the migration adds owned integration code for a position `MetaVifi` already owns. **The user reaffirmed the migration after being shown this**, so it proceeds — but the thesis accounting must record it as a cost, not a saving | Honesty about what the POC is measuring |
 
 ## Global Constraints
@@ -46,7 +47,8 @@
 | `src/MetaVifi.sol` | Singleton surface deleted; `nav()` → `navL()`; `tokenId` in the registry; minting moves to `PositionManager` |
 | `src/MetaVifiFloatStrategy.sol` | Reports `navL()` |
 | `src/ViFiFactory.sol` | Follows `registerCurrency`'s new shape |
-| `DESIGN-custody.md` | D26a and D21a recorded |
+| `src/MetaVifi.sol` | `split` mints into the parked books; `zF`/`zR` ledgers on the registry entry |
+| `DESIGN-custody.md` | D26a, D26b and D21a recorded |
 
 ---
 
@@ -99,30 +101,13 @@ function test_navL_falls_byTheIssuerLegAlone() public {
 ```
 
 - [ ] **Step 2: Run and watch it fail.** Before the `Z_F` term it falls by `V_F(Z_F) + V_F(W_F)`.
-- [ ] **Step 3: Implement.** Add the `Z_F` term per currency.
+- [ ] **Step 3: Implement both parked terms.** `V_F(zF) = zF/D` and `V_R(zR) = zR·ρ/D`, per currency.
 
-**Track `Z_F` as a ledger quantity, not a balance.** `c.ft.balanceOf(address(this))` is donation-manipulable — anyone could inflate the vault's reported assets by sending FT to the core — and this codebase marks positions from the ledger for exactly that reason. Record `zF` at registration and mark `V_F(zF)`.
+**Track both as ledger quantities, never as balances.** `c.ft.balanceOf(address(this))` is donation-manipulable — anyone could inflate the vault's reported assets by sending FT to the core — and this codebase marks positions from the ledger for exactly that reason. Record `zF` and `zR` on the registry entry; genesis sets `zF = g.zF` and `zR = 0`.
 
-Add a NatSpec note that **whatever first spends `Z_F` must decrement it**, or the mark goes stale high. Nothing spends it today; that is why this is safe now and a trap later.
+**Mark `Z_R` at `ρ/D`, never at par.** A parked R cannot be exercised alone — it needs commensurate fiat at `P_R`, and the pair realizes par exactly: `V_R(z) + V_F(z·P_R) = z·ρ/D + z·P_R/D = z`. Booking `Z_R` at par would double-count against `Z_F`.
 
-- [ ] **Step 3b: Assert `Z_R` stays zero, rather than adding a term for it.**
-
-`navL` books core-held fiat (`Z_F`) but has no counterpart for core-held reserve. That is
-correct only while the core holds no RT, which Definition 10 guarantees at genesis —
-`X_R = S_R`, the whole mint is seeded, `Z_R = 0`. It is a property of the construction, not an
-enforced invariant, and `test/Factory.t.sol:390` asserts the pooled RT only to 1e-12 relative,
-so the sliver v4 declines on a full-range mint (measured in M2a at 21,854 wei RT) is permitted
-and sits on the core unbooked.
-
-Add an assertion bounding the core's RT balance to that dust, so that if a later path ever
-parks RT on the core — `recombine`, expansion, or the router's intermediate legs in M2d — a
-test fails loudly instead of `navL` quietly under-reporting. Derive the bound from the
-measured residue rather than picking a round number, and say what you measured.
-
-Do **not** add a `V_R(Z_R)` term. Fed from a balance it would be donation-manipulable, exactly
-as a balance-fed `Z_F` would be; fed from a ledger that nothing increments it is dead weight.
-The invariant is the cheaper guard and catches the same regression. Whatever first parks RT on
-the core owns adding the term, and this assertion is what will tell them.
+Add a NatSpec note that **whatever moves either parked book must move its ledger**, or the mark goes stale. Task 4 is the first thing that does.
 
 - [ ] **Step 4: Rename `nav()` → `navL()`** and point `MetaVifiFloatStrategy._harvestAndReport` at it. The name is the point: a reader must not have to discover which book it means.
 - [ ] **Step 5: Prove the term is load-bearing.** Delete the `Z_F` term, confirm the Step 1 test fails by exactly `V_F(Z_F)`, restore.
@@ -130,7 +115,39 @@ the core owns adding the term, and this assertion is what will tell them.
 
 ---
 
-### Task 4: Mint the vpAMM position through PositionManager
+### Task 4: `split` mints into the parked layer
+
+**Files:** Modify `src/MetaVifi.sol`, `test/Split.t.sol`
+
+Canon, `core-maths.md:87`: R lives in exactly two places, `X_R` and `Z_R`, **both protocol-internal, never user-held** — and *"the parked books `(Z_R, Z_F)` are the only door to the pool: all vault-side liquidity routes USD ↔ `(Z_R, Z_F)` ↔ `(X_R, Y_F)`; **mint and exercise touch only the parked layer**"*.
+
+Today `split(usdcIn, to)` mints **both** legs to a caller-chosen address (`src/MetaVifi.sol:219-226`), so users hold R and a third R location exists that canon's partition has no term for. Proposition 9's exhaustiveness fails as written. Separately, the USDC it pulls in enters **no ledger at all** — `aU` is untouched — so it mints claims against an escrow that is never booked.
+
+- [ ] **Step 1: Write the failing test.** The property is that a mint creates no value and destroys none — it changes the location of dollars, not their amount:
+
+```solidity
+/// @dev USD in, marks out, nothing minted from a location change. This is the assertion
+/// V_R(Z_R) exists to make true: split moves dollars into the parked books, and navL must
+/// rise by exactly what arrived. Without the Z_R term it rises by only the fiat leg.
+function test_split_raisesNavByExactlyTheDollarsIn() public {
+    bytes32 id = _createNgn();
+    uint256 before = meta.navL();
+    meta.split(id, 10_000e6);
+    assertApproxEqAbs(meta.navL() - before, 10_000e6, 2, "navL rises by the USD in, no more and no less");
+}
+```
+
+- [ ] **Step 2: Run and watch it fail** — by the R leg's mark, which is the size of the hole.
+- [ ] **Step 3: Implement.** `split` becomes currency-scoped and mints into the parked books: `zR += rtOut`, `zF += ftOut`, both on the registry entry, with the tokens minted to `address(this)`. Book the incoming USDC — decide deliberately whether it joins `aU` or an escrow ledger of its own, and **say which and why in the report**; canon separates them (`M_U = A_U + Σ E_U(i)`, `:153`) and this POC has only `aU`.
+- [ ] **Step 4: Remove the free `to`.** There is no recipient any more: nothing leaves the protocol. A user obtains `W_F` by swapping through the parked fiat, which is the router's job in M2d.
+- [ ] **Step 5: Assert the invariant directly.** Add a test that the core holds all of `S_R`: `rt.totalSupply() == xR_pooled + zR`, with nothing anywhere else. This is `S_R = X_R + Z_R`, and it is what Prop 9 rests on.
+- [ ] **Step 6: Prove the `Z_R` term is load-bearing.** Delete it from `navL`, confirm Step 1's test fails by exactly `V_R(zR)`, restore.
+- [ ] **Step 7: Full suite.** `test/Split.t.sol` asserts the old user-facing shape and must be migrated, not deleted — say per test what it asserts now.
+- [ ] **Step 8: Commit** — `fix: split mints into the parked books, not to a user`
+
+---
+
+### Task 5: Mint the vpAMM position through PositionManager
 
 **Files:** Modify `src/MetaVifi.sol`, `src/Addresses.sol` (only if the Permit2 route is taken)
 
@@ -148,7 +165,7 @@ Record the `tokenId` in the registry entry. The mint's `amount0Max`/`amount1Max`
 
 ---
 
-### Task 5: Read the position through its token, and retire the direct path
+### Task 6: Read the position through its token, and retire the direct path
 
 **Files:** Modify `src/MetaVifi.sol`
 
@@ -159,11 +176,11 @@ Record the `tokenId` in the registry entry. The mint's `amount0Max`/`amount1Max`
 
 ---
 
-### Task 6: Record what changed
+### Task 7: Record what changed
 
 **Files:** Modify `DESIGN-custody.md`, `DESIGN.md`
 
-- [ ] **Step 1: Record D26a and D21a** in the decision table, with D21a stating plainly that the migration was a cost the user accepted after being shown the comparison.
+- [ ] **Step 1: Record D26a, D26b and D21a** in the decision table, with D21a stating plainly that the migration was a cost the user accepted after being shown the comparison.
 - [ ] **Step 2: Update the milestone table** — M2b's row is now the singleton retirement and the nav correction as well as the position custody.
 - [ ] **Step 3: Recount the owned surface** using `DESIGN.md`'s own rule (`find src -name '*.sol'`; raw is every line, code drops comments and blanks). The last count was 1,910 / 946. Report the real number, and **re-derive the ~1,200 comparable-scope figure alongside it** rather than leaving a ratio computed against a stale denominator. If the reduction is no longer ~5x, say the real number.
 - [ ] **Step 4: Commit** — `docs: record the custody migration and recount`
@@ -173,4 +190,5 @@ Record the `tokenId` in the registry entry. The mint's `amount0Max`/`amount1Max`
 - Tasks 1 and 2 are the F1 pattern from a previous plan, split safely: the migration lands first with `src/` untouched, so no window exists where a suite is green only because it still measures a deleted surface.
 - Task 3 changes what `nav()` means and Task 5 changes where it reads from; they are separated so a valuation change and a custody change never land in one commit.
 - `GenesisMath` is untouched by all six tasks.
+- Task 4 is what makes Task 3's `V_R(Z_R)` term more than a zero: at genesis `Z_R = 0`, and `split` is the first thing that moves it. They are ordered so the term exists before anything can change it.
 - Open item carried from M2a: `SsammMath` reverts `DidNotConverge` at extreme skew, so the future router must treat an unpriceable quote as no route.
