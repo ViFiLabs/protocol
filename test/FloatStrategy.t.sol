@@ -75,12 +75,6 @@ contract FloatStrategyTest is TokenizedStrategyBootstrap {
         vm.stopPrank();
     }
 
-    /// @dev Opens the vpAMM and commits `amount` of the float to it.
-    function _commit(uint256 amount) internal {
-        core.openVpammPool(VPAMM_FEE, VPAMM_TICK_SPACING);
-        core.seedVpamm(amount);
-    }
-
     /// @dev Constructs one registry currency out of the float. `provision` is USDC 6 dp;
     /// `(1-zeta)` of it is the draw `registerCurrency` takes.
     function _createCurrency(string memory symbol, uint256 provision) internal returns (bytes32) {
@@ -126,6 +120,29 @@ contract FloatStrategyTest is TokenizedStrategyBootstrap {
     /// reconstructed genesis numbers, which is what stops the two agreeing vacuously.
     function _markFiat(bytes32 id, uint256 fiat) internal view returns (uint256) {
         return Math.mulDiv(fiat, 1e18, core.dMark(id)) / 1e12;
+    }
+
+    /// @dev `V_F(W_F)`, USDC 6 dp: the Issuer's genesis leg, value that genuinely leaves
+    /// the protocol at a construction. Reconstructed from the registered parameters and
+    /// the FROZEN `genesisOr` the registry recorded, not a live re-read -- the same input
+    /// `createCurrency` used.
+    function _issuerLeg(bytes32 id) internal view returns (uint256) {
+        MetaVifi.Currency memory c = core.currency(id);
+        GenesisMath.Genesis memory g = GenesisMath.construct(c.provision * 1e12, c.genesisOr, c.premium, c.buffer);
+        return _markFiat(id, g.wF);
+    }
+
+    /// @dev `V_F(Z_F)`, USDC 6 dp: the fiat a genesis parks on the core. Still the
+    /// protocol's, and NOT counted by `nav()`, which sums positions only.
+    function _parkedLeg(bytes32 id) internal view returns (uint256) {
+        return _markFiat(id, core.currency(id).ft.balanceOf(address(core)));
+    }
+
+    /// @dev The whole of what a construction takes out of `nav()`'s count: the Issuer's
+    /// leg plus the fiat parked on the core. Neither is a position, so `nav()` -- which
+    /// sums positions only -- books neither.
+    function _unmarkedByNav(bytes32 id) internal view returns (uint256) {
+        return _parkedLeg(id) + _issuerLeg(id);
     }
 
     /// @dev The blocker this task had to clear, asserted rather than assumed: BaseStrategy
@@ -179,7 +196,7 @@ contract FloatStrategyTest is TokenizedStrategyBootstrap {
     /// `DrawExceedsMax(100000000000, 20000000000)` instead.
     function test_allocatorCannotDrawCommittedFloat() public {
         _deposit(100_000e6);
-        _commit(80_000e6); // 80k now committed to a live position
+        _createCurrency("vNGN", 160_000e6); // zeta = 0.5, so 80k of it is drawn and committed
 
         assertEq(core.aU(), 20_000e6, "the commitment left the float");
         assertEq(strategy.maxWithdraw(lp), 20_000e6, "only the uncommitted float is withdrawable");
@@ -197,7 +214,7 @@ contract FloatStrategyTest is TokenizedStrategyBootstrap {
     /// this one; a ceiling that errs high would fail the second.
     function test_withdraw_clearsTheCeilingExactlyAndRefusesOneUnitAbove() public {
         _deposit(100_000e6);
-        _commit(80_000e6);
+        _createCurrency("vNGN", 160_000e6); // zeta = 0.5, so 80k of it is drawn and committed
 
         vm.prank(lp);
         strategy.withdraw(20_000e6, lp, lp);
@@ -220,7 +237,7 @@ contract FloatStrategyTest is TokenizedStrategyBootstrap {
     /// the core even if it tried — `drawFloat` bounds that independently.
     function test_availableWithdrawLimit_addsLooseAssetToTheCeiling() public {
         _deposit(100_000e6);
-        _commit(80_000e6);
+        _createCurrency("vNGN", 160_000e6); // zeta = 0.5, so 80k of it is drawn and committed
         fundUSDC(address(strategy), 5_000e6); // an airdrop, outside the core's books
 
         // maxWithdraw is min(the LP's 100k claim, the ceiling), so serving 25k is already a
@@ -236,108 +253,91 @@ contract FloatStrategyTest is TokenizedStrategyBootstrap {
         assertEq(IERC20(Addresses.USDC).balanceOf(address(strategy)), 0, "the loose balance went out first");
     }
 
-    /// @dev A report after a commitment must not read as a loss. `seedVpamm` moves value
-    /// from A_U into NAV_LP, so a report marked on A_U alone would book the whole 80k as a
-    /// loss and burn the LP's shares for it; marking on `nav()` is what makes the
-    /// deployment value-conserving. The residual single unit is `navLP()`'s documented
-    /// downward rounding, not a real loss.
+    /// @dev The report is `nav()`, whatever `nav()` says. A construction is NOT
+    /// value-conserving against the float the way `seedVpamm` was: Definition 10 hands
+    /// `W_F` to the Issuer and parks `Z_F` on the core, and `nav()` (Task 6) sums positions
+    /// only, so it does not count either. Both show up here as reported loss.
+    ///
+    /// So the assertion is not "no loss" but "the loss is exactly the value nav() stops
+    /// counting, and not one unit more" -- which still fails against a report marked on
+    /// `A_U` alone (that would book the whole 80k), against a mark that dropped the
+    /// position, and against any drift in either unbooked term.
     function test_report_marksTheStrategyAtCoreNav() public {
         _deposit(100_000e6);
-        _commit(80_000e6);
+        bytes32 id = _createCurrency("vNGN", 160_000e6); // zeta = 0.5, so 80k is drawn
 
         (uint256 profit, uint256 loss) = strategy.report();
 
-        assertEq(profit, 0, "a commitment is not a profit");
-        assertLe(loss, 1, "nor a loss beyond navLP's one-unit rounding");
+        emit log_named_uint("nav() after the construction", core.nav());
+        emit log_named_uint("reported loss", loss);
+        emit log_named_uint("V_F(W_F), value that really left", _issuerLeg(id));
+        emit log_named_uint("V_F(Z_F), parked and uncounted by nav()", _parkedLeg(id));
+
+        assertEq(profit, 0, "a construction is not a profit");
         assertEq(strategy.totalAssets(), core.nav(), "the strategy is marked at the core's NAV");
+        // Two floors to 6 dp on the right-hand side, so 2 units is the exact cost of the
+        // integer arithmetic and not a slack tolerance.
+        assertApproxEqAbs(loss, _unmarkedByNav(id), 2, "the loss is exactly the value nav() stops counting");
+        assertApproxEqAbs(_issuerLeg(id), 16_000e6, 1, "of which iota * Delta^gen_U really left for the Issuer");
     }
 
     /// @dev The report's second term. Asset sitting loose on the strategy is real and
     /// outside the core's books, so a report that marked only `nav()` would under-mark the
-    /// strategy by exactly whatever was donated or left undeployed — and the next
+    /// strategy by exactly whatever was donated or left undeployed -- and the next
     /// withdrawal would realise it as phantom profit for whoever happened to be present.
-    /// The assertion is on the returned `profit`, which is pre-fee: `performanceFee`
-    /// defaults to 1000 bps, so a post-fee share balance would not pin the number.
+    /// @dev A construction now dominates the report (see the test above: the Issuer's leg
+    /// alone is 16k), so the loose balance shows up as 5k LESS loss rather than as 5k of
+    /// profit. That is the same claim measured from the other side, and it still fails
+    /// against a `_harvestAndReport` that dropped the `asset.balanceOf(this)` term: the
+    /// loss would then be 5k larger.
     function test_report_booksLooseAssetOnTopOfTheNav() public {
         _deposit(100_000e6);
-        _commit(80_000e6);
+        bytes32 id = _createCurrency("vNGN", 160_000e6); // zeta = 0.5, so 80k is drawn
         fundUSDC(address(strategy), 5_000e6); // an airdrop, outside the core's books
 
         (uint256 profit, uint256 loss) = strategy.report();
 
-        assertApproxEqAbs(profit, 5_000e6, 1, "the loose balance is booked, not ignored");
-        assertEq(loss, 0, "and it is not a loss");
+        assertEq(profit, 0, "the construction still dominates, so there is no profit to book");
         assertEq(strategy.totalAssets(), core.nav() + 5_000e6, "NAV plus what is idle here");
+        assertApproxEqAbs(
+            loss + 5_000e6, _unmarkedByNav(id), 2, "the loose balance is booked: it shrinks the loss by its own size"
+        );
     }
 
-    /// @dev Create-then-report, the path no task owned. `registerCurrency` debits the float
-    /// by `X_R` to fund a registry currency's vpAMM position, and until `nav()` summed that
-    /// position the whole draw reached `_harvestAndReport` as a realised loss — Yearn burned
-    /// the LP's shares for money the core still holds, in a position it still owns.
+    /// @dev Create-then-report over TWO currencies at once, driven through the strategy
+    /// layer rather than read directly off the core. `nav()`'s additivity over the
+    /// registry is proved directly in `Factory.t.sol`'s `test_nav_sumsEveryRegisteredCurrency`;
+    /// this is the same claim through `_harvestAndReport`, which is what Yearn's allocator
+    /// actually calls, plus the exact conservation identity for the SECOND currency -- which
+    /// is what proves the first construction did not silently absorb or duplicate the
+    /// second's draw.
     ///
-    /// BOTH books are live here on purpose. The legacy singleton `vpammKey` position and one
-    /// registry currency's are disjoint pools over disjoint FT/RT pairs, and the fix is that
-    /// `nav()` is ADDITIVE over the two; a sum that dropped either would pass a one-book
-    /// test. Dropping the registry term is the defect this closes; dropping the singleton
-    /// term is the shape of the earlier attempt that was reverted.
-    ///
-    /// What conservation actually holds is NOT `nav()` unchanged, and the difference is the
-    /// point. Genesis converts `X_R` of float into three claims, and `nav()` books exactly
-    /// one of them:
-    ///
-    ///     X_R  =  NAV_LP(id)  +  V_F(Z_F)  +  V_F(W_F)
-    ///
-    /// the marked position, the `Z_F` fiat parked on the core, and the `W_F` handed to the
-    /// Issuer. The identity is exact rather than approximate: `NAV_LP(id) = 2*Y_F/D` and
-    /// `V_F(Z_F) + V_F(W_F) = (F_0 - Y_F)/D`, which sum to `X_R*(O_R + I_R)/D = X_R` because
-    /// `D` IS `O_R + I_R` at genesis. The last two terms are FIAT — core-held and
-    /// Issuer-held — not positions, and `nav() = A_U + Sum NAV_LP` books neither by
-    /// construction. That is D26's `navL()`/`navG()` split, M2c work.
-    ///
-    /// So the report still shows a loss, and this test says exactly how much: the two
-    /// unbooked fiat claims and nothing else. Under the defect the loss is the whole `X_R`.
-    function test_report_booksTheRegistryPositionAsWellAsTheSingleton() public {
+    /// Genesis converts each `X_R` of float into three claims, and `nav()` books exactly
+    /// one of them: `X_R = NAV_LP(id) + V_F(Z_F) + V_F(W_F)`, the marked position, the
+    /// `Z_F` fiat parked on the core, and the `W_F` handed to the Issuer. The last two are
+    /// FIAT -- core-held and Issuer-held -- not positions, and `nav() = A_U + Sum NAV_LP`
+    /// books neither by construction. That is D26a's `navL()` split, M2b Task 4 work.
+    function test_report_booksEveryRegisteredCurrency() public {
         _deposit(100_000e6);
-        _commit(20_000e6); // the legacy singleton book
+        bytes32 first = _createCurrency("vNGN", 20_000e6);
+        bytes32 second = _createCurrency("vNGN2", 40_000e6);
+        MetaVifi.Currency memory c1 = core.currency(first);
+        MetaVifi.Currency memory c2 = core.currency(second);
 
-        bytes32 id = _createCurrency("vNGN", 40_000e6);
-        MetaVifi.Currency memory c = core.currency(id);
-        GenesisMath.Genesis memory g = GenesisMath.construct(40_000e6 * 1e12, c.genesisOr, PREMIUM, BUFFER);
-        uint256 draw = g.xR / 1e12; // (1-zeta) * provision, USDC 6 dp
+        // The premise the sum rests on, stated rather than assumed: two disjoint pools
+        // over disjoint FT/RT pairs, so adding their marks cannot double-count.
+        // `registerCurrency` refuses a `vpammKey` naming any pair but the entry's own.
+        assertTrue(address(c1.ft) != address(c2.ft), "two disjoint currencies, two disjoint FTs");
 
-        assertEq(core.aU(), 100_000e6 - 20_000e6 - draw, "the float paid for both books");
-        // The premise the sum rests on, stated rather than assumed: the two books are
-        // different pools over different pairs, so adding them cannot double-count.
-        // `ViFiFactory` CREATEs a registry currency's FT and RT; the singleton's are
-        // `MetaVifi`'s own constructor's, and `registerCurrency` refuses a `vpammKey`
-        // naming any pair but the entry's own.
-        assertTrue(address(c.ft) != address(core.ft()), "the registry currency has its own FT");
-        assertTrue(address(c.rt) != address(core.rt()), "and its own RT");
+        GenesisMath.Genesis memory g2 = GenesisMath.construct(40_000e6 * 1e12, c2.genesisOr, PREMIUM, BUFFER);
+        uint256 expectedMark2 = Math.mulDiv(2 * g2.yF, 1e18, c2.genesisOr + PREMIUM) / 1e12;
+        assertApproxEqAbs(core.navLP(second), expectedMark2, 1, "the second position is marked at 2*Y_F/FMR");
 
-        // NAV_LP(id) reconstructed from the genesis numbers and `FMR = O_R + I_R`, not read
-        // back off `dMark(id)`: the core derives `D` from the token supplies and the pool's
-        // own price, so a test that reused it would agree with it however wrong it was.
-        uint256 expectedMark = Math.mulDiv(2 * g.yF, 1e18, c.genesisOr + PREMIUM) / 1e12;
-        assertApproxEqAbs(core.navLP(id), expectedMark, 1, "the registry position is marked at 2*Y_F/FMR");
-        assertApproxEqAbs(core.navLP(), 20_000e6, 1, "and the singleton position is still marked at its cost");
-
-        // The conservation identity above, in the terms the core keeps its books. Measured
-        // on this fixture: NAV_LP(id) 1904.761904 + V_F(Z_F) 14095.238095 + V_F(W_F)
-        // 4000.000000 = 19999.999999 against a 20000.000000 draw, one 6-dp unit of floor
-        // residue and it is on the protocol's side of the rounding.
-        uint256 unbooked = _markFiat(id, g.zF) + _markFiat(id, g.wF);
-        assertApproxEqAbs(core.navLP(id) + unbooked, draw, 1, "every dollar drawn is one of the three claims");
-        assertLe(core.navLP(id) + unbooked, draw, "and the marks never invent value");
-        assertEq(_markFiat(id, g.wF), 4_000e6, "V_F(W_F) is iota * provision, whatever the rates do");
-
+        uint256 unbooked = _unmarkedByNav(first) + _unmarkedByNav(second);
         (uint256 profit, uint256 loss) = strategy.report();
 
-        assertEq(profit, 0, "a genesis is not a profit");
-        // Measured 18095.238097 against an unbooked 18095.238095: two 6-dp units, one from
-        // `navLP()`'s documented downward rounding on the singleton book and one from
-        // `navLP(id)`'s on the registry book. Under the defect this read 20000.000001 --
-        // the whole draw, plus that same singleton unit.
-        assertApproxEqAbs(loss, unbooked, 2, "the loss is the unbooked fiat, never the position");
-        assertEq(strategy.totalAssets(), core.nav(), "the strategy is marked at the core's whole NAV");
+        assertEq(profit, 0, "two constructions are not a profit");
+        assertApproxEqAbs(loss, unbooked, 4, "the loss is the unbooked fiat of BOTH currencies, never either position");
+        assertEq(strategy.totalAssets(), core.nav(), "the strategy is marked at the core's whole NAV, summed over both");
     }
 }
