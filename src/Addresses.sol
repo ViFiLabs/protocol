@@ -17,12 +17,10 @@ library Addresses {
     // 24,010 bytes; owner() answers
     address internal constant POOL_MANAGER = 0x498581fF718922c3f8e6A244956aF099B2652b2b;
     // name()="Uniswap v4 Positions NFT"; poolManager() == POOL_MANAGER
-    // Asserted, never called. NOT "never will be": that read of D9 is superseded by
-    // DESIGN-custody.md D21, which routes the vpAMM position through this contract in M2b
-    // while `MetaVifi` still holds it. Today the core mints its own full-range position
-    // through unlock/modifyLiquidity and nothing here is called, so this is a forward
-    // dependency rather than a decoy -- and the assertion is what proves the fork is the
-    // Base v4 deployment we mean either way.
+    // Asserted AND called: D9's "the core mints its own position" is superseded by
+    // DESIGN-custody.md D21, and since M2b `MetaVifi._mintVpamm` mints through this contract,
+    // holding the resulting ERC-721 itself. The assertion also proves the fork is the Base v4
+    // deployment we mean.
     address internal constant POSITION_MANAGER = 0x7C5f5A4bBd8fD63184577525326123B519429bDc;
     // name()="Yearn v3.0.4 Vault Factory"
     address internal constant YEARN_FACTORY = 0x770D0d1Fb036483Ed4AbB6d53c1C88fb277D812F;

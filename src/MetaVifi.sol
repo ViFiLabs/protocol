@@ -341,9 +341,9 @@ contract MetaVifi is IUnlockCallback {
         if (address(currencies[id].ft) != address(0)) revert CurrencyExists(id);
         // `ft`, `rt`, `vpammKey` and `ftIsCurrency0` arrive as four independent facts and
         // this function moves money against all four, so they are checked against each
-        // other rather than trusted. A key naming some other pair would have
-        // `unlockCallback` size the position off THAT pool's slot0 and `_settle` pay for it
-        // out of whatever the core holds of those two currencies; an inverted
+        // other rather than trusted. A key naming some other pair would have `_mintVpamm`
+        // size the position off THAT pool's slot0 and pay for it out of whatever the core
+        // holds of those two currencies; an inverted
         // `ftIsCurrency0` swaps which leg amount is offered as amount0 and mints a position
         // of the wrong size against a correctly-named pool, silently. `onlyFactory` makes
         // both a factory bug rather than an attacker's move — but the core is the side
@@ -495,12 +495,15 @@ contract MetaVifi is IUnlockCallback {
     /// direction the lock would close on a nonzero delta and v4 would revert
     /// `CurrencyNotSettled`. There is no quiet way for the parked books to be sized off a
     /// number settlement did not actually pay.
-    /// @dev `amount0Max`/`amount1Max` are the OFFER, `(Y_F, X_R)` in key order -- the legs
-    /// `GenesisMath` sized -- not `type(uint128).max` and not the costs computed just above.
-    /// The costs would be tautological, since both come from the one `slot0` read; the offer
-    /// is an independent number from a different computation, and it is the economically
-    /// meaningful ceiling: the position may not cost more than the construction said the
-    /// pool leg was.
+    /// @dev `amount0Max`/`amount1Max` are the COSTS computed just above, not the offer and not
+    /// `type(uint128).max`. An earlier draft used the offer `(Y_F, X_R)` on the reasoning that
+    /// the costs would be tautological; that reasoning was backwards. `SlippageCheck.validateMaxIn`
+    /// tests the POOL's realised delta, not our arithmetic, so bounding at our computed cost is
+    /// the STRONGER statement -- it refuses a pool that charges even one wei more than the
+    /// figure we derived from its own `slot0` by its own `SqrtPriceMath`. The offer bound
+    /// carried ~21,854 wei of slack and could not fire on any reachable state; this one fires
+    /// on any disagreement at all, and there is no window for legitimate drift because both
+    /// numbers come from one `slot0` read inside one transaction.
     /// @dev The deadline is `block.timestamp`. `checkDeadline` refuses a PAST deadline, so
     /// this is the tightest value that passes, and nothing looser would protect anything --
     /// there is no window between the price read and the mint for a deadline to bound.
@@ -530,7 +533,7 @@ contract MetaVifi is IUnlockCallback {
             abi.encodePacked(uint8(Actions.MINT_POSITION), uint8(Actions.SETTLE), uint8(Actions.SETTLE));
         bytes[] memory params = new bytes[](3);
         params[0] = abi.encode(
-            key, lower, upper, liq, SafeCast.toUint128(offer0), SafeCast.toUint128(offer1), address(this), bytes("")
+            key, lower, upper, liq, SafeCast.toUint128(paid0), SafeCast.toUint128(paid1), address(this), bytes("")
         );
         params[1] = abi.encode(key.currency0, paid0, false);
         params[2] = abi.encode(key.currency1, paid1, false);
