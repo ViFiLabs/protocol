@@ -18,7 +18,9 @@ import {Hooks} from "v4-core/src/libraries/Hooks.sol";
 import {PoolIdLibrary} from "v4-core/src/types/PoolId.sol";
 import {Currency as V4Currency} from "v4-core/src/types/Currency.sol";
 import {StateLibrary} from "v4-core/src/libraries/StateLibrary.sol";
+import {TickMath} from "v4-core/src/libraries/TickMath.sol";
 import {HookMiner} from "v4-periphery/test/shared/HookMiner.sol";
+import {IPositionManager} from "v4-periphery/src/interfaces/IPositionManager.sol";
 
 /// @notice Genesis end to end on the factory path (DESIGN-createCurrency.md D15/D16), plus
 /// the Definition 4 marks and the nav accounting that hang off a registered currency.
@@ -411,13 +413,34 @@ contract GenesisTest is TokenizedStrategyBootstrap {
         assertApproxEqRel(2 * _vR(id, g.xR), core.navLP(id) * 1e12, 1e9, "navLP(id) is twice either leg's mark");
     }
 
-    /// @dev unlockCallback moves the core's tokens with no deployer gate -- it is only safe
-    /// because v4 has already taken the lock before calling back. Anyone else calling it
-    /// directly would be doing so with no lock and no deltas to settle. Shared
-    /// infrastructure, not singleton scaffolding: `registerCurrency`'s own mint runs
-    /// through this same callback, so it survives the migration unchanged.
-    function test_unlockCallback_revertsIfNotPoolManager() public {
-        vm.expectRevert(MetaVifi.NotPoolManager.selector);
-        core.unlockCallback(abi.encode(uint256(1), uint256(1)));
+    /// @dev The position has TWO independent accountings and they must agree: the periphery's
+    /// own `getPositionLiquidity(tokenId)`, and the pool's raw position record keyed by
+    /// `(owner = positionManager, fullRange, salt = tokenId)`. `navLP(id)` prices the second.
+    /// If the salt convention or the owner were wrong the pool read would return zero while
+    /// the periphery read stayed correct, and the vault would mark a live position at nothing
+    /// -- so this equality is what stands behind the whole migration, not a restatement of it.
+    function test_position_agreesThroughBothAccountings() public {
+        _fillFloat(GENESIS_FLOAT);
+        bytes32 id = _createNgn();
+        MetaVifi.Currency memory c = core.currency(id);
+
+        uint128 viaPeriphery = IPositionManager(Addresses.POSITION_MANAGER).getPositionLiquidity(c.tokenId);
+        (int24 lower, int24 upper) =
+            (TickMath.minUsableTick(c.vpammKey.tickSpacing), TickMath.maxUsableTick(c.vpammKey.tickSpacing));
+        (uint128 viaPool,,) = StateLibrary.getPositionInfo(
+            IPoolManager(Addresses.POOL_MANAGER),
+            c.vpammKey.toId(),
+            Addresses.POSITION_MANAGER,
+            lower,
+            upper,
+            bytes32(c.tokenId)
+        );
+
+        assertGt(viaPeriphery, 0, "the periphery holds a live position");
+        assertEq(viaPool, viaPeriphery, "and the pool records the same liquidity under the tokenId salt");
+        // Ties the convention to the core's OWN read: the two assertions above would still hold
+        // if `_marks` looked the position up under the wrong salt, because they never go through
+        // it. Under that mutation `navLP(id)` marks a live position at nothing.
+        assertGt(core.navLP(id), 0, "and the core prices that same position rather than a phantom");
     }
 }

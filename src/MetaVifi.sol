@@ -6,13 +6,11 @@ import {SafeERC20} from "@openzeppelin/contracts/token/ERC20/utils/SafeERC20.sol
 import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
 import {SafeCast} from "@openzeppelin/contracts/utils/math/SafeCast.sol";
 import {IPoolManager} from "v4-core/src/interfaces/IPoolManager.sol";
-import {IUnlockCallback} from "v4-core/src/interfaces/callback/IUnlockCallback.sol";
 import {PoolKey} from "v4-core/src/types/PoolKey.sol";
 import {PoolId, PoolIdLibrary} from "v4-core/src/types/PoolId.sol";
 import {Currency as V4Currency} from "v4-core/src/types/Currency.sol";
 import {TickMath} from "v4-core/src/libraries/TickMath.sol";
 import {StateLibrary} from "v4-core/src/libraries/StateLibrary.sol";
-import {TransientStateLibrary} from "v4-core/src/libraries/TransientStateLibrary.sol";
 import {SqrtPriceMath} from "v4-core/src/libraries/SqrtPriceMath.sol";
 import {LiquidityAmounts} from "v4-core/test/utils/LiquidityAmounts.sol";
 import {IPositionManager} from "v4-periphery/src/interfaces/IPositionManager.sol";
@@ -40,11 +38,10 @@ interface ISsammHook {
 /// float that backs them, and custody of both LP positions. Everything else the POC needs
 /// is rented (DESIGN.md D4-D8). Burning is `recombine`, which is milestone 2: FT and RT
 /// carry a core-gated `burn`, but nothing in this contract calls it yet.
-contract MetaVifi is IUnlockCallback {
+contract MetaVifi {
     using SafeERC20 for IERC20;
     using PoolIdLibrary for PoolKey;
     using StateLibrary for IPoolManager;
-    using TransientStateLibrary for IPoolManager;
 
     /// @notice One currency's full registry entry (DESIGN-createCurrency.md D14).
     /// @dev provision/premium/buffer are registration parameters (Delta^gen_U, I_R, zeta),
@@ -107,23 +104,11 @@ contract MetaVifi is IUnlockCallback {
         uint256 zR; // Z_R, the parked redemption book, WAD
     }
 
-    /// @notice Everything `unlockCallback` needs to mint one full-range position, carried
-    /// through the unlock payload instead of read back out of storage.
-    /// @dev The pool is named by its key rather than by a currency id: `unlockCallback` has
-    /// no id to look one up with, only the bytes `registerCurrency` passed into `unlock`.
-    struct MintParams {
-        PoolKey key;
-        bool ftIsCurrency0;
-        uint256 ftLeg;
-        uint256 rtLeg;
-    }
-
     error DrawExceedsMax(uint256 requested, uint256 max);
     error NotDeployer();
     error FloatStrategyAlreadySet();
     error ZeroFloatStrategy();
     error NotFloatStrategy();
-    error NotPoolManager();
     error NotFactory();
     error FactoryAlreadySet();
     error ZeroFactory();
@@ -538,66 +523,6 @@ contract MetaVifi is IUnlockCallback {
         params[1] = abi.encode(key.currency0, paid0, false);
         params[2] = abi.encode(key.currency1, paid1, false);
         positionManager.modifyLiquidities(abi.encode(actions, params), block.timestamp);
-    }
-
-    /// @notice v4's settlement callback. Mints the full-range position and pays for it.
-    /// @dev NOTHING IN THIS CONTRACT CALLS `poolManager.unlock` ANY MORE. `_mintVpamm`
-    /// replaced the direct path, so the PoolManager has no reason to call back here and this
-    /// function, `_settle` and `MintParams` are unreached. They are kept for one commit
-    /// because M2b Task 6 deletes them together with the change that points `navLP` at the
-    /// token — a custody change and a valuation change deliberately not landing at once.
-    /// @dev Only the PoolManager may call this: it is the one entry point that moves the
-    /// core's tokens without a deployer gate, and it is only safe because v4 has already
-    /// established a lock before calling back.
-    /// @dev The pool comes in on the payload rather than off storage, since `registerCurrency`
-    /// — the only caller of `unlock` — operates on one entry among many in the registry.
-    /// `msg.sender` is this contract for the `modifyLiquidity` call, so the position is
-    /// keyed to the core regardless of which currency it is being opened for.
-    /// @dev Taking the key from the payload rather than from storage does NOT widen the
-    /// surface: v4 calls `unlockCallback` only on the address that called `unlock`, so the
-    /// only bytes that can arrive here are bytes this contract itself passed.
-    function unlockCallback(bytes calldata data) external returns (bytes memory) {
-        if (msg.sender != address(poolManager)) revert NotPoolManager();
-        MintParams memory m = abi.decode(data, (MintParams));
-        (int24 lower, int24 upper) = _fullRange(m.key.tickSpacing);
-        (uint160 sqrtPriceX96,,,) = poolManager.getSlot0(m.key.toId());
-        uint128 liq = LiquidityAmounts.getLiquidityForAmounts(
-            sqrtPriceX96,
-            TickMath.getSqrtPriceAtTick(lower),
-            TickMath.getSqrtPriceAtTick(upper),
-            m.ftIsCurrency0 ? m.ftLeg : m.rtLeg,
-            m.ftIsCurrency0 ? m.rtLeg : m.ftLeg
-        );
-        poolManager.modifyLiquidity(
-            m.key,
-            IPoolManager.ModifyLiquidityParams({
-                tickLower: lower, tickUpper: upper, liquidityDelta: int256(uint256(liq)), salt: bytes32(0)
-            }),
-            ""
-        );
-        // The two settled amounts ride back with the liquidity because `registerCurrency`
-        // books its parked books off them: what the core minted minus what the pool took.
-        // Reading the difference off `balanceOf` instead would make those ledgers — which
-        // nav marks — movable by anyone willing to donate a token to this contract.
-        uint256 paid0 = _settle(m.key.currency0);
-        uint256 paid1 = _settle(m.key.currency1);
-        return abi.encode(liq, paid0, paid1);
-    }
-
-    /// @dev Pays whatever the position owes by syncing, transferring and settling, and
-    /// returns what it paid. A currency the core does NOT owe is skipped rather than
-    /// settled: v4 refuses to close the lock while any delta is nonzero, so paying the wrong
-    /// currency here cannot pass silently — the untouched one still reverts the whole
-    /// unlock. That skip returns zero, which is the truthful answer for a leg the pool took
-    /// nothing of.
-    function _settle(V4Currency leg) internal returns (uint256 paid) {
-        int256 owed = poolManager.currencyDelta(address(this), leg);
-        if (owed >= 0) return 0;
-        poolManager.sync(leg);
-        // forge-lint: disable-next-line(unsafe-typecast) , the early return above leaves owed strictly negative, so -owed is a positive int256 and every positive int256 fits in uint256
-        paid = uint256(-owed);
-        IERC20(V4Currency.unwrap(leg)).safeTransfer(address(poolManager), paid);
-        poolManager.settle();
     }
 
     /// @dev The widest range the given tick spacing admits. Full-range is what makes the
