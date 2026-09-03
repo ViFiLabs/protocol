@@ -100,7 +100,7 @@ contract GenesisTest is TokenizedStrategyBootstrap {
     }
 
     function _deployCore() internal returns (MetaVifi) {
-        return new MetaVifi(Addresses.USDC, Addresses.CNGN, rateSource, Addresses.POOL_MANAGER);
+        return new MetaVifi(Addresses.USDC, Addresses.POOL_MANAGER);
     }
 
     /// @dev The hook's permissions are the bottom 14 bits of its address, so it can only be

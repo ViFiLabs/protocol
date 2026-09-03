@@ -125,12 +125,10 @@ contract MetaVifi is IUnlockCallback {
     error NoLiquidityMinted(bytes32 id);
 
     IERC20 public immutable usdc;
-    IRateSource public immutable rateSource;
 
     uint256 internal constant USDC_TO_WAD = 1e12; // 6 dp -> 18 dp
     uint256 internal constant Q96 = 1 << 96;
 
-    IERC20 public immutable cngn;
     IPoolManager public immutable poolManager;
 
     address public immutable deployer;
@@ -191,10 +189,8 @@ contract MetaVifi is IUnlockCallback {
         _;
     }
 
-    constructor(address usdc_, address cngn_, address rateSource_, address poolManager_) {
+    constructor(address usdc_, address poolManager_) {
         usdc = IERC20(usdc_);
-        cngn = IERC20(cngn_);
-        rateSource = IRateSource(rateSource_);
         poolManager = IPoolManager(poolManager_);
         deployer = msg.sender;
     }

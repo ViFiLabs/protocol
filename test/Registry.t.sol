@@ -4,7 +4,6 @@ pragma solidity 0.8.30;
 import {ForkFixture} from "./ForkFixture.sol";
 import {Addresses} from "src/Addresses.sol";
 import {MetaVifi} from "src/MetaVifi.sol";
-import {ChainlinkRateSource} from "src/ChainlinkRateSource.sol";
 
 /// @notice Guards for the once-only deployer-gated `factory` pointer (DESIGN-createCurrency.md
 /// D14/D16), plus the registry's own not-found behavior. No currency is ever registered here —
@@ -20,12 +19,7 @@ contract RegistryTest is ForkFixture {
 
     /// @dev Fresh, unbound MetaVifi — mirrors Float.t.sol's `_deployCore`.
     function _deployCore() internal returns (MetaVifi) {
-        return new MetaVifi(
-            Addresses.USDC,
-            Addresses.CNGN,
-            address(new ChainlinkRateSource(Addresses.NGN_USD_FEED)),
-            Addresses.POOL_MANAGER
-        );
+        return new MetaVifi(Addresses.USDC, Addresses.POOL_MANAGER);
     }
 
     /// @dev Only the address that deployed the core (this test contract, via `_deployCore`'s

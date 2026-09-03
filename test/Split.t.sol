@@ -64,7 +64,7 @@ contract SplitTest is ForkFixture {
     function setUp() public override {
         super.setUp();
         rateSource = address(new ChainlinkRateSource(Addresses.NGN_USD_FEED));
-        meta = new MetaVifi(Addresses.USDC, Addresses.CNGN, rateSource, Addresses.POOL_MANAGER);
+        meta = new MetaVifi(Addresses.USDC, Addresses.POOL_MANAGER);
         // `lp` stands in for the Task-9 float strategy, as `Genesis.t.sol` binds it: the
         // provision is drawn out of the float, so the float has to be fillable.
         meta.setFloatStrategy(lp);
@@ -80,7 +80,7 @@ contract SplitTest is ForkFixture {
     /// @dev A fresh, unbound core -- what the pointer guards below need, since setUp's bind
     /// is once-only. Mirrors `Float.t.sol`'s `_deployCore`.
     function _deployCore() internal returns (MetaVifi) {
-        return new MetaVifi(Addresses.USDC, Addresses.CNGN, rateSource, Addresses.POOL_MANAGER);
+        return new MetaVifi(Addresses.USDC, Addresses.POOL_MANAGER);
     }
 
     function _deployHook() internal returns (SSAMMHook fresh) {

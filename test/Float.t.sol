@@ -4,7 +4,6 @@ pragma solidity 0.8.30;
 import {ForkFixture} from "./ForkFixture.sol";
 import {Addresses} from "src/Addresses.sol";
 import {MetaVifi} from "src/MetaVifi.sol";
-import {ChainlinkRateSource} from "src/ChainlinkRateSource.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 
 contract FloatTest is ForkFixture {
@@ -21,12 +20,7 @@ contract FloatTest is ForkFixture {
     /// @dev Deploys a fresh, unbound MetaVifi, for the tests that need to observe behavior
     /// before setFloatStrategy has ever been called.
     function _deployCore() internal returns (MetaVifi) {
-        return new MetaVifi(
-            Addresses.USDC,
-            Addresses.CNGN,
-            address(new ChainlinkRateSource(Addresses.NGN_USD_FEED)),
-            Addresses.POOL_MANAGER
-        );
+        return new MetaVifi(Addresses.USDC, Addresses.POOL_MANAGER);
     }
 
     /// @dev Checks both sides: aU must move, and the USDC must actually have left the
