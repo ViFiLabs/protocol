@@ -282,11 +282,13 @@ One fork test is the spec:
 6. Yearn vault: deposit USDC, `update_debt` into `SUSDSStrategy`, roll time, `report()`, assert NAV rose, redeem
 7. Override the aggregator with `vm.mockCall` and assert the re-mark
 
-The G-book (D10) needs no contract of ours. The Issuer's genesis seed already
-left it holding the Curve LP token, and that balance is `S_G`; a later Guarantor
-joins by calling `add_liquidity` itself. After the step-4 swap, assert `get_virtual_price()` rose by the fee the
-pool charged, then `remove_liquidity` a fraction and assert both legs came back
-pro rata — the Thm-2 unwind, inherited rather than implemented.
+**Superseded by D19/D22.** As planned in milestone 1: the G-book (D10) needs no contract of
+ours; the Issuer's genesis seed leaves them holding the Curve LP token, that balance is `S_G`,
+a later Guarantor joins by calling `add_liquidity`, and the Thm-2 unwind is inherited rather
+than implemented. None of that survives M2a — the G-book is a Uniswap v4 pool priced by
+`SSAMMHook`, `S_G` is a row in that hook's own `shares` ledger, and there is no LP token, no
+`get_virtual_price()` and no `add_liquidity` to call. The unwind is `removeLiquidity` on the
+hook. Kept as the record of what was planned.
 
 ## Open questions the first tests answer
 
@@ -402,8 +404,8 @@ contract that reverts with them.
 **Core state-setting convention.** Three tiers, and which one an entry point takes is a
 decision rather than a default:
 
-1. **Configuration pointers: deployer-gated and once-only.** `setFloatStrategy`,
-   `openSsammPool` and `openVpammPool` are callable only by the immutable `deployer`
+1. **Configuration pointers: deployer-gated and once-only.** `setFloatStrategy` and
+   `openVpammPool` are callable only by the immutable `deployer`
    recorded at construction, and each may run exactly once. `seedVpamm` takes the deployer
    gate but is deliberately **not** once-only — it is an operation, not a pointer, and every
    call is bounded by `maxDraw()`.
@@ -418,8 +420,8 @@ decision rather than a default:
 
 Read that as a whitelist rather than as a rule with exceptions. The gap the reviews found
 was an unguarded **pointer**, not an unguarded entry point in general: three separate
-reviews independently flagged the same thing, on `putFloat`/`drawFloat`, on `openSsammPool`,
-and on the vpAMM pair. An unguarded pointer is not a POC-scope shortcut, because the POC's
+reviews independently flagged the same thing, on `putFloat`/`drawFloat`, on `openSsammPool`
+(since deleted with Curve, D19), and on the vpAMM pair. An unguarded pointer is not a POC-scope shortcut, because the POC's
 central claim is that the **core** custodies the positions, and a core whose pointers any
 address can set custodies nothing.
 

@@ -118,9 +118,12 @@ contract FloatStrategyTest is TokenizedStrategyBootstrap {
 
     /// @dev `V_F` on a registry currency's fiat, USDC 6 dp — core-maths section 3
     /// Definition 4's mark, the same one `navLP(id)` prices the position's FT leg with.
-    /// Written out here rather than called on the core: `MetaVifi` exposes no id-taking
-    /// `vF`, and a test that asked the contract for the formula it is checking would agree
-    /// with it however wrong it was.
+    /// The FORMULA is written out here rather than called on the core: `MetaVifi` exposes no
+    /// id-taking `vF`, and a test that asked the contract for the formula it is checking would
+    /// agree with it however wrong it was. The independence is partial and worth stating: `D`
+    /// itself still comes from `core.dMark(id)` below, so this helper checks the shape of the
+    /// mark, not the denominator. `dMark`'s own correctness is pinned separately against
+    /// reconstructed genesis numbers, which is what stops the two agreeing vacuously.
     function _markFiat(bytes32 id, uint256 fiat) internal view returns (uint256) {
         return Math.mulDiv(fiat, 1e18, core.dMark(id)) / 1e12;
     }

@@ -152,7 +152,9 @@ Currency-scoped functions take an id. **Landed:** `oR(id)`, `pR(id)`, `rho(id)`,
 is still singleton, and the two mark helpers stayed singleton because `navLP(id)` divides
 both marks by `dMark(id)` inline rather than through an id-taking pair. The
 `ft`/`rt`/`vpammKey`/`ftIsCurrency0`/`ssammKey` immutables are now fields of the registry
-struct, but they did not *move*: the singleton copies survive beside them. `unlockCallback`
+struct, but only the first four did not *move*: their singleton copies survive beside the
+struct. `ssammKey` has no singleton counterpart — `openSsammPool` and the `ssammPool`
+field went with Curve (D19), so the registry is the only place an ssAMM pool is named. `unlockCallback`
 learns its pool from the unlock payload — as the whole `PoolKey` rather than as an id, which
 is what lets one callback body serve both `seedVpamm` and `registerCurrency` with no fork.
 

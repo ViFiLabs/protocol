@@ -1057,8 +1057,8 @@ contract FactoryTest is ForkFixture {
     /// rwaFiat's decimals. `zeta=0, provisionWad=1e12, oR=1e18, iR=1e6` (a near-parity rate
     /// a fixed-rate stand-in reaches, since the real NGN/USD feed on the pinned block reports
     /// O_R ~= 1333e18 and never floors this leg): `Y_F = 1` (nonzero, clears ZeroPoolLeg) but
-    /// `W_F = 1e11 < 1e12`, so `rwaAmount` floors to 0 and `add_liquidity` would be asked to
-    /// run with one leg empty.
+    /// `W_F = 1e11 < 1e12`, so `rwaAmount` floors to 0 and `SSAMMHook.addLiquidity` would be
+    /// asked to run with one leg empty.
     function test_seedCurrency_refusesARwaLegThatFloorsToZero() public {
         address flatRate = address(new ControlledRateSource(1e18));
         bytes32 id = factory.createCurrency(
