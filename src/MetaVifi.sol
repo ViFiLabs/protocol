@@ -120,6 +120,9 @@ contract MetaVifi is IUnlockCallback {
     error NotFactory();
     error FactoryAlreadySet();
     error ZeroFactory();
+    error NotRouter();
+    error RouterAlreadySet();
+    error ZeroRouter();
     error UnknownCurrency(bytes32 id);
     error CurrencyExists(bytes32 id);
     error KeyMismatch(bytes32 id);
@@ -185,6 +188,10 @@ contract MetaVifi is IUnlockCallback {
     /// Zero until setFactory binds it.
     address public factory;
 
+    /// @notice The router, the only address allowed to call `split`. Zero until setRouter
+    /// binds it, and while it is zero nothing can mint.
+    address public router;
+
     modifier onlyFloatStrategy() {
         if (msg.sender != floatStrategy) revert NotFloatStrategy();
         _;
@@ -194,6 +201,15 @@ contract MetaVifi is IUnlockCallback {
     /// onlyFloatStrategy gates the float pair to the bound strategy.
     modifier onlyFactory() {
         if (msg.sender != factory) revert NotFactory();
+        _;
+    }
+
+    /// @notice Gates `split` to the bound router. It runs BEFORE the body, which is what
+    /// makes an unbound core answer `NotRouter` rather than whatever the body would have
+    /// reached first — measured: without it an unbound core reverts `UnknownCurrency`, a
+    /// true statement about the wrong question.
+    modifier onlyRouter() {
+        if (msg.sender != router) revert NotRouter();
         _;
     }
 
@@ -228,6 +244,16 @@ contract MetaVifi is IUnlockCallback {
         factory = factory_;
     }
 
+    /// @notice One-time binding of the router. Mirrors setFactory and setFloatStrategy
+    /// exactly: callable only by the deploying address, and only once — the router is the
+    /// only address that may mint claims against escrow, so nothing may re-point it.
+    function setRouter(address router_) external {
+        if (msg.sender != deployer) revert NotDeployer();
+        if (router != address(0)) revert RouterAlreadySet();
+        if (router_ == address(0)) revert ZeroRouter();
+        router = router_;
+    }
+
     /// @notice O_R, NGN per USD, WAD.
     function oR() public view returns (uint256) {
         return rateSource.rate();
@@ -235,7 +261,7 @@ contract MetaVifi is IUnlockCallback {
 
     /// @notice The VARQ mint leg for a registered currency: `usdcIn` dollars mint
     /// `Delta_R = usdcIn` redemption tokens and `Delta_F = usdcIn * O_R` fiat, and BOTH are
-    /// parked. Permissionless, per DESIGN.md's third state-setting tier.
+    /// parked. Gated on the bound router.
     /// @dev lambda is fixed at WAD: the funding rule that varies it is later-milestone work,
     /// and pinning it keeps this leg and genesis closed-form. At lambda = 1 the R leg is
     /// Definition 3's nominal par, one redemption token per dollar in.
@@ -261,7 +287,14 @@ contract MetaVifi is IUnlockCallback {
     /// float and escrow behind live claims is not undeployed.
     /// @dev The oracle read precedes the effects because it sizes them; every call after it
     /// is either an effect or a transfer of this contract's own tokens.
-    function split(bytes32 id, uint256 usdcIn) external returns (uint256 ftOut, uint256 rtOut) {
+    /// @dev ROUTER-GATED, not permissionless. Canon describes these routes as VAULT-SIDE
+    /// liquidity — `USD <-> (Z_R, Z_F) <-> (X_R, Y_F)` (`core-maths.md:87`) — rather than as
+    /// a public entry point, and with the recipient removed this function takes a caller's
+    /// USDC and hands back nothing, so an open one is a footgun on top of a canon mismatch.
+    /// The router composes this leg with the forward swap that delivers the caller their
+    /// `W_F`; until it exists the pointer is unset and nothing can mint at all, which is the
+    /// correct posture for a half-built path.
+    function split(bytes32 id, uint256 usdcIn) external onlyRouter returns (uint256 ftOut, uint256 rtOut) {
         Currency storage c = _currency(id);
         uint256 rate = c.rateSource.rate(); // oR(id), off the entry's own source
         uint256 wad = usdcIn * USDC_TO_WAD;

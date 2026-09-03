@@ -29,6 +29,11 @@ contract SplitTest is ForkFixture {
     SSAMMHook internal hook;
     address internal rateSource;
 
+    /// @dev The bound router, and deliberately NOT `lp`: `lp` is this fixture's float
+    /// strategy, and one address wearing both hats would make every `split` below pass for
+    /// a reason the router gate had nothing to do with.
+    address internal router = makeAddr("router");
+
     // The float the LP funds, and the provision the currency is constructed with. Sized so
     // the (1-zeta) draw fits with room for the splits below.
     uint256 internal constant GENESIS_FLOAT = 100_000e6;
@@ -57,6 +62,7 @@ contract SplitTest is ForkFixture {
         // `lp` stands in for the Task-9 float strategy, as `Genesis.t.sol` binds it: the
         // provision is drawn out of the float, so the float has to be fillable.
         meta.setFloatStrategy(lp);
+        meta.setRouter(router);
         hook = _deployHook();
         factory = new ViFiFactory(meta, hook);
         meta.setFactory(address(factory));
@@ -65,6 +71,12 @@ contract SplitTest is ForkFixture {
 
     /// @dev The hook's permissions are the bottom 14 bits of its address, so it can only be
     /// deployed at a mined CREATE2 salt (D28) -- the same routine `Genesis.t.sol` uses.
+    /// @dev A fresh, unbound core -- what the pointer guards below need, since setUp's bind
+    /// is once-only. Mirrors `Float.t.sol`'s `_deployCore`.
+    function _deployCore() internal returns (MetaVifi) {
+        return new MetaVifi(Addresses.USDC, Addresses.CNGN, rateSource, Addresses.POOL_MANAGER);
+    }
+
     function _deployHook() internal returns (SSAMMHook fresh) {
         bytes memory args = abi.encode(Addresses.POOL_MANAGER, address(this));
         (address mined, bytes32 salt) = HookMiner.find(address(this), _flags(), type(SSAMMHook).creationCode, args);
@@ -105,13 +117,12 @@ contract SplitTest is ForkFixture {
         );
     }
 
-    /// @dev Drives `split` as `lp` -- funded and approved, and emphatically not the
-    /// deployer. `split` is permissionless by design (DESIGN.md, Conventions tier 3), and
-    /// calling it from an unprivileged address is what keeps that a tested property rather
-    /// than a claim in a comment.
+    /// @dev Drives `split` as the bound router -- funded and approved. `split` is
+    /// router-gated, so this is the only address that can drive it at all; that the router
+    /// itself receives nothing back is asserted below, not assumed.
     function _split(bytes32 id, uint256 usdcIn) internal returns (uint256 ftOut, uint256 rtOut) {
-        fundUSDC(lp, usdcIn);
-        vm.startPrank(lp);
+        fundUSDC(router, usdcIn);
+        vm.startPrank(router);
         IERC20(Addresses.USDC).approve(address(meta), usdcIn);
         (ftOut, rtOut) = meta.split(id, usdcIn);
         vm.stopPrank();
@@ -204,8 +215,8 @@ contract SplitTest is ForkFixture {
 
         assertEq(c.ft.balanceOf(address(meta)) - ftHeld, ftOut, "FT credited to the core");
         assertEq(c.rt.balanceOf(address(meta)) - rtHeld, rtOut, "RT credited to the core");
-        assertEq(c.ft.balanceOf(lp), 0, "and none of it to the caller");
-        assertEq(c.rt.balanceOf(lp), 0, "users hold no R");
+        assertEq(c.ft.balanceOf(router), 0, "and none of it to the caller, router or not");
+        assertEq(c.rt.balanceOf(router), 0, "nothing outside the protocol holds R");
     }
 
     /// @dev Both legs land in the parked books and nothing leaves the protocol. The VALUE
@@ -330,7 +341,8 @@ contract SplitTest is ForkFixture {
         // that matched the sum while the R sat somewhere else would pass the line above.
         assertEq(c.rt.balanceOf(address(meta)), c.zR, string.concat("the core holds exactly Z_R ", when));
         // Users hold no R, canon's other half of the same invariant.
-        assertEq(c.rt.balanceOf(lp), 0, string.concat("the caller holds no R ", when));
+        assertEq(c.rt.balanceOf(router), 0, string.concat("the router holds no R ", when));
+        assertEq(c.rt.balanceOf(lp), 0, string.concat("the float strategy holds no R ", when));
         assertEq(c.rt.balanceOf(issuer), 0, string.concat("the Issuer holds no R ", when));
         assertEq(c.rt.balanceOf(address(factory)), 0, string.concat("the factory holds no R ", when));
         assertEq(c.rt.balanceOf(address(hook)), 0, string.concat("the hook holds no R ", when));
@@ -341,11 +353,77 @@ contract SplitTest is ForkFixture {
     /// call into a zero-address rate source.
     function test_split_revertsForUnregisteredId() public {
         bytes32 id = keccak256("NGN");
-        fundUSDC(lp, SPLIT_IN);
-        vm.startPrank(lp);
+        fundUSDC(router, SPLIT_IN);
+        vm.startPrank(router);
         IERC20(Addresses.USDC).approve(address(meta), SPLIT_IN);
         vm.expectRevert(abi.encodeWithSelector(MetaVifi.UnknownCurrency.selector, id));
         meta.split(id, SPLIT_IN);
         vm.stopPrank();
+    }
+
+    /// @dev The mint is a VAULT-SIDE operation, not a public entry point. Canon routes
+    /// `USD <-> (Z_R, Z_F) <-> (X_R, Y_F)` as vault-side liquidity (`core-maths.md:87`), and
+    /// with the recipient gone `split` takes a caller's USDC and hands back nothing, so an
+    /// ungated one is a footgun as well as a canon mismatch. Only the bound router may
+    /// drive it -- checked here on the address that holds every other privilege this
+    /// fixture grants, so passing for the wrong reason is not available.
+    function test_split_revertsIfNotRouter() public {
+        bytes32 id = _createNgn();
+        fundUSDC(lp, SPLIT_IN);
+        vm.startPrank(lp); // the float strategy, and not the router
+        IERC20(Addresses.USDC).approve(address(meta), SPLIT_IN);
+        vm.expectRevert(MetaVifi.NotRouter.selector);
+        meta.split(id, SPLIT_IN);
+        vm.stopPrank();
+
+        // And not the deployer either: binding the pointer is the deployer's privilege,
+        // using it is not.
+        vm.expectRevert(MetaVifi.NotRouter.selector);
+        meta.split(id, SPLIT_IN);
+    }
+
+    /// @dev Unbound, the pointer is `address(0)` and nothing can mint. That is the state a
+    /// deployment sits in until the router exists, and it must fail by name rather than let
+    /// a zero-address caller through.
+    function test_split_revertsWhileTheRouterIsUnbound() public {
+        MetaVifi unbound = _deployCore();
+        assertEq(unbound.router(), address(0), "no router bound yet");
+        vm.expectRevert(MetaVifi.NotRouter.selector);
+        unbound.split(keccak256("vNGN"), SPLIT_IN);
+    }
+
+    /// @dev Only the address that deployed the core may bind the router -- not an arbitrary
+    /// caller. Mirrors `setFactory`/`setFloatStrategy` exactly.
+    function test_setRouter_revertsIfNotDeployer() public {
+        MetaVifi unbound = _deployCore();
+        vm.prank(lp);
+        vm.expectRevert(MetaVifi.NotDeployer.selector);
+        unbound.setRouter(router);
+    }
+
+    /// @dev Binding to the zero address would leave `router` indistinguishable from "never
+    /// bound", permanently disabling the mint -- worth a guard because, unlike an
+    /// address(this) default, this address is operator-supplied.
+    function test_setRouter_revertsOnZeroAddress() public {
+        MetaVifi unbound = _deployCore();
+        vm.expectRevert(MetaVifi.ZeroRouter.selector);
+        unbound.setRouter(address(0));
+    }
+
+    /// @dev setUp already bound the router once; a second bind, even to a different address
+    /// and even from the deployer itself, must be refused. The router is the only address
+    /// that can mint claims against escrow, so nothing may re-point it afterwards.
+    function test_setRouter_revertsIfAlreadyBound() public {
+        vm.expectRevert(MetaVifi.RouterAlreadySet.selector);
+        meta.setRouter(makeAddr("otherRouter"));
+    }
+
+    /// @dev The happy path the three guards above protect: the deployer binds once, and the
+    /// pointer reads back.
+    function test_setRouter_bindsOnce() public {
+        MetaVifi unbound = _deployCore();
+        address fresh = makeAddr("freshRouter");
+        unbound.setRouter(fresh);
+        assertEq(unbound.router(), fresh, "router pointer bound");
     }
 }

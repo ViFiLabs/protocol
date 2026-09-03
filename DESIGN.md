@@ -420,11 +420,16 @@ decision rather than a default:
 2. **The float pair: gated on the bound strategy, not the deployer.** `putFloat` and
    `drawFloat` carry `onlyFloatStrategy`, which is what makes the Yearn allocator — and not
    an operator — the only thing that can move float in or out.
-3. **`split` and `unlockCallback`: open to their respective callers by design.** `split` is
-   **permissionless**, because minting the two legs against `O_R` is the protocol's public
-   entry point; gating it would break the protocol, not harden it. `unlockCallback` is gated
-   on the PoolManager, the only address that may call it and only ever inside a lock v4 has
-   already established.
+3. **`split`: gated on the bound router. `unlockCallback`: open to the PoolManager by
+   design.** `split` used to be **permissionless**, on the reasoning that minting the two legs
+   against `O_R` was the protocol's public entry point. That reasoning went with the
+   caller-chosen recipient. M2b Task 2 removed it — canon's `core-maths.md:87` routes
+   `USD ↔ (Z_R, Z_F) ↔ (X_R, Y_F)` as **vault-side** liquidity, not as a user door, and with
+   nothing handed back an open `split` takes a caller's USDC and returns them nothing. So it
+   carries `onlyRouter`, a deployer-set once-only pointer built exactly like `setFactory` and
+   `setFloatStrategy`; the router composes the mint leg with the forward swap that delivers a
+   user their `W_F`. Unset, nothing can mint. `unlockCallback` is gated on the PoolManager,
+   the only address that may call it and only ever inside a lock v4 has already established.
 
 Read that as a whitelist rather than as a rule with exceptions. The gap the reviews found
 was an unguarded **pointer**, not an unguarded entry point in general: three separate
