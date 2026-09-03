@@ -358,6 +358,14 @@ that price rising, and `remove_liquidity` is the balanced unwind — four
 properties in **zero owned lines**, against the 370 LoC of hook `vifi-v4-hooks`
 needed because v4 forces custody into the hook and Curve does not.
 
+> **Superseded by D19/D22, and worth keeping for the number.** M2a took exactly the path this
+> paragraph priced: the G-book is now a Uniswap v4 pool, `S_G` is a row in `SSAMMHook`'s own
+> `shares` ledger, and the four inherited properties are implemented rather than rented. The
+> estimate held. `vifi-v4-hooks` was cited at 370 LoC; `src/SSAMMHook.sol` measures 616 raw /
+> **324 code** by this document's own counting rule. So "zero owned lines" was true of Curve
+> and is the real price of leaving it — the reason being the one stated here, that v4 forces
+> custody into the hook.
+
 Cooldown τ stays absent: a bare LP token has no lockup, and no rentable vault
 supplies one — Yearn's `profit_max_unlock_time` unlocks profit, not principal. τ
 is the one Guarantor property that would cost owned lines (~80) if in scope.
