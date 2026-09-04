@@ -1,0 +1,463 @@
+// SPDX-License-Identifier: MIT
+pragma solidity 0.8.30;
+
+import {ForkFixture} from "./ForkFixture.sol";
+import {Addresses} from "src/Addresses.sol";
+import {MetaVifi} from "src/MetaVifi.sol";
+import {SusdsAdapter} from "src/SusdsAdapter.sol";
+import {ViFiFactory} from "src/ViFiFactory.sol";
+import {SSAMMHook} from "src/SSAMMHook.sol";
+import {ChainlinkRateSource} from "src/ChainlinkRateSource.sol";
+import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
+import {IPoolManager} from "v4-core/src/interfaces/IPoolManager.sol";
+import {Hooks} from "v4-core/src/libraries/Hooks.sol";
+import {HookMiner} from "v4-periphery/test/shared/HookMiner.sol";
+
+/// @notice The core's AYC seam: binding the venue, deploying idle dollars into it, paying
+/// exact dollars back out of it, and canon's singleton backing bound over every path that
+/// moves money.
+/// @dev The fixture is `Split.t.sol`'s -- float, factory, hook, router, one or two
+/// registered currencies -- plus the venue, because the invariant under test is a statement
+/// about `A_U` AND every `S_U(i)` at once and cannot be posed against a core with no
+/// registry.
+contract AycTest is ForkFixture {
+    MetaVifi internal meta;
+    SusdsAdapter internal adapter;
+    ViFiFactory internal factory;
+    SSAMMHook internal hook;
+    address internal rateSource;
+
+    address internal router = makeAddr("router");
+
+    uint256 internal constant GENESIS_FLOAT = 100_000e6;
+    uint256 internal constant PROVISION = 100_000e6;
+    uint256 internal constant BUFFER = 0.5e18;
+
+    uint256 internal constant SPLIT_IN = 10_000e6;
+
+    // A second currency, so the sum in the invariant is a sum. Its provision and its split
+    // are deliberately unequal to the first's: with two equal terms, a Sigma is
+    // indistinguishable from twice the first element.
+    uint256 internal constant PROVISION_2 = 30_000e6;
+    uint256 internal constant SPLIT_IN_2 = 4_000e6;
+
+    // I_R at the pinned block, derived off-chain from the feed's raw answer exactly as
+    // `Split.t.sol` and `Genesis.t.sol` derive it: O_R = 1e26 / 75018, I_R = O_R / 20.
+    uint256 internal constant PREMIUM = 66650670505745287797;
+
+    uint256 internal constant SSAMM_A = 100;
+    uint256 internal constant SSAMM_FEE = 0;
+    uint24 internal constant VPAMM_FEE = 0;
+    int24 internal constant VPAMM_TICK_SPACING = 60;
+
+    function setUp() public override {
+        super.setUp();
+        rateSource = address(new ChainlinkRateSource(Addresses.NGN_USD_FEED));
+        meta = _deployCore();
+        // `lp` stands in for the Task-9 float strategy, as `Genesis.t.sol` binds it.
+        meta.setFloatStrategy(lp);
+        meta.setRouter(router);
+        adapter = new SusdsAdapter(address(meta));
+        meta.setAdapter(address(adapter));
+        hook = _deployHook();
+        factory = new ViFiFactory(meta, hook);
+        meta.setFactory(address(factory));
+        hook.setFactory(address(factory));
+    }
+
+    /// @dev A fresh core with no venue and no strategy -- what the pointer guards below
+    /// need, since setUp's bind is once-only. Mirrors `Float.t.sol`'s `_deployCore`.
+    function _deployCore() internal returns (MetaVifi) {
+        return new MetaVifi(Addresses.USDC, Addresses.POOL_MANAGER, Addresses.POSITION_MANAGER);
+    }
+
+    function _deployHook() internal returns (SSAMMHook fresh) {
+        bytes memory args = abi.encode(Addresses.POOL_MANAGER, address(this));
+        (address mined, bytes32 salt) = HookMiner.find(address(this), _flags(), type(SSAMMHook).creationCode, args);
+        fresh = new SSAMMHook{salt: salt}(IPoolManager(Addresses.POOL_MANAGER), address(this));
+        assertEq(address(fresh), mined, "the hook deployed at the mined salt");
+    }
+
+    function _flags() internal pure returns (uint160) {
+        return uint160(Hooks.BEFORE_ADD_LIQUIDITY_FLAG | Hooks.BEFORE_SWAP_FLAG | Hooks.BEFORE_SWAP_RETURNS_DELTA_FLAG);
+    }
+
+    function _fillFloat(uint256 amount) internal {
+        fundUSDC(lp, amount);
+        vm.startPrank(lp);
+        IERC20(Addresses.USDC).approve(address(meta), amount);
+        meta.putFloat(amount);
+        vm.stopPrank();
+    }
+
+    function _createNgn() internal returns (bytes32) {
+        _fillFloat(GENESIS_FLOAT);
+        return _createCurrency("vNGN", PROVISION);
+    }
+
+    function _createCurrency(string memory symbol, uint256 provision) internal returns (bytes32) {
+        return factory.createCurrency(
+            ViFiFactory.CurrencyParams({
+                name: string.concat("ViFi ", symbol),
+                symbol: symbol,
+                rwaFiat: Addresses.CNGN,
+                rateSource: rateSource,
+                issuer: issuer,
+                provision: provision,
+                premium: PREMIUM,
+                buffer: BUFFER,
+                ssammA: SSAMM_A,
+                ssammFee: SSAMM_FEE,
+                vpammFee: VPAMM_FEE,
+                vpammTickSpacing: VPAMM_TICK_SPACING
+            })
+        );
+    }
+
+    function _split(bytes32 id, uint256 usdcIn) internal {
+        fundUSDC(router, usdcIn);
+        vm.startPrank(router);
+        IERC20(Addresses.USDC).approve(address(meta), usdcIn);
+        meta.split(id, usdcIn);
+        vm.stopPrank();
+    }
+
+    function _idle() internal view returns (uint256) {
+        return IERC20(Addresses.USDC).balanceOf(address(meta));
+    }
+
+    function _ids(bytes32 a) internal pure returns (bytes32[] memory ids) {
+        ids = new bytes32[](1);
+        ids[0] = a;
+    }
+
+    function _ids(bytes32 a, bytes32 b) internal pure returns (bytes32[] memory ids) {
+        ids = new bytes32[](2);
+        ids[0] = a;
+        ids[1] = b;
+    }
+
+    /// @dev Canon's singleton row, `core-maths.md:154`:
+    /// `M_U = A_U + Sum E_U(i) <= value(USDC) + value(AYC)`, with `E_U` reduced to the one
+    /// bucket this POC keeps (`S_U`; no `Q_U`, `B_U` or `H_U`). Asserted on every path below
+    /// that moves money, the way `Split.t.sol`'s `_assertParkedBooksAreCovered` is.
+    /// @dev AN INEQUALITY, WHERE M2b ASSERTED AN EQUALITY, and the generalisation is the
+    /// point. `aU + Sum sU == usdc.balanceOf(core)` was true only while the assets sat idle;
+    /// once they earn, the asset side may exceed the buckets and the equality has to go. The
+    /// direction that survives is the one that matters: buckets ABOVE backing is the protocol
+    /// owing more than it holds, and backing above buckets is unrecognised yield, which is
+    /// safe and is what the mark in the next task turns into headroom.
+    /// @dev The Sigma is taken over ids the caller names rather than off `currencyIds`,
+    /// which exposes no length -- and passing them explicitly is what lets the two-currency
+    /// journey below assert a real sum rather than a read of the first element.
+    function _assertBackingCoversBuckets(bytes32[] memory ids, string memory when) internal view {
+        uint256 mU = meta.aU();
+        for (uint256 i = 0; i < ids.length; i++) {
+            mU += meta.currency(ids[i]).sU;
+        }
+        assertLe(mU, _idle() + meta.aycValue(), string.concat("M_U <= value(USDC) + value(AYC) ", when));
+    }
+
+    /*  the venue pointer  */
+
+    function test_setAdapter_bindsTheVenue() public {
+        MetaVifi fresh = _deployCore();
+        SusdsAdapter venue = new SusdsAdapter(address(fresh));
+        assertEq(address(fresh.adapter()), address(0), "unbound until set");
+        fresh.setAdapter(address(venue));
+        assertEq(address(fresh.adapter()), address(venue), "bound");
+    }
+
+    /// @dev The venue custodies real dollars, so the pointer takes the same deployer gate
+    /// `setFactory` and `setRouter` take: an address that can re-point it can strand every
+    /// deployed dollar at the old venue.
+    function test_setAdapter_revertsForAnyoneButTheDeployer() public {
+        MetaVifi fresh = _deployCore();
+        SusdsAdapter venue = new SusdsAdapter(address(fresh));
+        vm.prank(lp);
+        vm.expectRevert(MetaVifi.NotDeployer.selector);
+        fresh.setAdapter(address(venue));
+    }
+
+    /// @dev Once-only, for the same reason: a second bind would leave the dollars already
+    /// swapped into sUSDS unreachable, since `aycValue` and `_fund` both read only the
+    /// current pointer.
+    function test_setAdapter_revertsWhenAlreadySet() public {
+        SusdsAdapter second = new SusdsAdapter(address(meta));
+        vm.expectRevert(MetaVifi.AdapterAlreadySet.selector);
+        meta.setAdapter(address(second));
+    }
+
+    /// @dev A zero venue is not "no venue": it would pass the once-only guard's
+    /// already-set test forever after, so binding zero would permanently consume the one
+    /// bind this core gets.
+    function test_setAdapter_revertsForZeroAdapter() public {
+        MetaVifi fresh = _deployCore();
+        vm.expectRevert(MetaVifi.ZeroAdapter.selector);
+        fresh.setAdapter(address(0));
+    }
+
+    /*  the valuation  */
+
+    /// @dev Zero rather than a revert, because zero is the true answer: a core with no venue
+    /// holds no AYC, and canon's bound is then M2b's `M_U <= value(USDC)` with the second
+    /// term absent rather than a question that cannot be asked.
+    function test_aycValue_isZeroWhenNoVenueIsBound() public {
+        MetaVifi fresh = _deployCore();
+        assertEq(fresh.aycValue(), 0, "no venue, no AYC");
+    }
+
+    /// @dev The core reports the VENUE's own realizable number and does not recompute or
+    /// remember it. A cost basis would drift the moment sUSDS appreciated, in the dangerous
+    /// direction once anything was withdrawn against it.
+    function test_aycValue_isTheVenuesRealizableValuation() public {
+        _createNgn();
+        meta.deployIdle(25_000e6);
+        assertGt(meta.aycValue(), 0, "not vacuous: dollars really are deployed");
+        assertEq(meta.aycValue(), adapter.valuationInUSDC(), "the core reports the venue's own valuation");
+    }
+
+    /*  deploying idle dollars  */
+
+    /// @dev Both sides: the USDC must actually leave the core, and the venue must actually
+    /// hold a position worth it. A version that approved and never deposited would still
+    /// pass an `aycValue() > 0` assertion on a venue somebody else had funded.
+    function test_deployIdle_movesIdleDollarsIntoTheVenue() public {
+        _createNgn();
+        uint256 idleBefore = _idle();
+
+        meta.deployIdle(25_000e6);
+
+        assertEq(idleBefore - _idle(), 25_000e6, "the dollars left the core");
+        assertEq(IERC20(Addresses.SUSDS).balanceOf(address(meta)), 0, "and the core holds no sUSDS itself");
+        assertApproxEqAbs(meta.aycValue(), 25_000e6, 1, "the venue holds them, realizable to within its own rounding");
+    }
+
+    function test_deployIdle_revertsForAnyoneButTheDeployer() public {
+        _createNgn();
+        vm.prank(lp);
+        vm.expectRevert(MetaVifi.NotDeployer.selector);
+        meta.deployIdle(25_000e6);
+    }
+
+    /// @dev The guard buys a MESSAGE, not a safety property, and the distinction is worth
+    /// stating: without it the call still refuses, but as `ERC20: approve to the zero
+    /// address` out of USDC (measured -- mutation M9 in the task-2 report), which reads as an
+    /// unrelated token failure rather than as "this core has no venue bound".
+    function test_deployIdle_revertsWhenNoVenueIsBound() public {
+        MetaVifi fresh = _deployCore();
+        vm.expectRevert(MetaVifi.NoAdapter.selector);
+        fresh.deployIdle(1e6);
+    }
+
+    /// @dev THE BUCKETS DO NOT MOVE (D23a, canon `:89`). Deploying reclassifies nothing:
+    /// every `S_U` is untouched, and `A_U` moves only by the venue's rounding friction --
+    /// not by the amount deployed. D23 as originally written said `A_U` BECOMES the AYC
+    /// balance; this test is what that correction looks like as an assertion.
+    function test_deployIdle_leavesEveryBucketWhereItWas() public {
+        bytes32 a = _createNgn();
+        bytes32 b = _createCurrency("vGHS", PROVISION_2);
+        uint256 sABefore = meta.currency(a).sU;
+        uint256 sBBefore = meta.currency(b).sU;
+        uint256 floatBefore = meta.aU();
+
+        meta.deployIdle(_idle());
+
+        assertEq(meta.currency(a).sU, sABefore, "vNGN's escrow is untouched");
+        assertEq(meta.currency(b).sU, sBBefore, "vGHS's escrow is untouched");
+        assertApproxEqAbs(meta.aU(), floatBefore, 2, "the float moves only by the venue's rounding, not by the amount");
+        assertEq(_idle(), 0, "and yet every idle dollar really did leave");
+    }
+
+    /// @dev PSM3 FLOORS, AND THE FLOAT PAYS FOR IT. `swapExactIn` rounds down converting into
+    /// sUSDS and `valuationInUSDC` rounds down pricing the position back, so the realizable
+    /// value that lands is under what left. Measured at this fixture's construction: exactly
+    /// 1 raw USDC unit on a 25,000e6 deposit. Booking it against `A_U` is what keeps canon's
+    /// bound true -- unbooked, those units are backing the protocol has told itself it has
+    /// and does not.
+    function test_deployIdle_booksTheVenuesFrictionAgainstTheFloat() public {
+        bytes32 id = _createNgn();
+        uint256 floatBefore = meta.aU();
+        uint256 backingBefore = _idle() + meta.aycValue();
+
+        meta.deployIdle(25_000e6);
+
+        uint256 charged = floatBefore - meta.aU();
+        uint256 lost = backingBefore - (_idle() + meta.aycValue());
+        assertEq(charged, 1, "the measured friction: 1 raw USDC unit, charged to the float");
+        assertEq(charged, lost, "the float is debited exactly what the backing lost, no more and no less");
+        _assertBackingCoversBuckets(_ids(id), "after deployIdle");
+    }
+
+    /// @dev Once `A_U` is exhausted the only bucket left to absorb a shortfall is a
+    /// currency's escrow, and moving a loss onto `S_U` is canon's five-stage seniority
+    /// waterfall (§5.5) -- deliberately unbuilt here, the same posture the yield mark takes
+    /// on an impairment. Refusing is a refusal to mis-book, not a missing feature.
+    /// @dev Reached without fabricating anything: the strategy draws the whole float
+    /// (legitimately -- nothing is deployed yet, so the draw takes no friction), which
+    /// leaves `A_U` at zero with every escrowed dollar still sitting idle and deployable.
+    function test_deployIdle_refusesWhenTheFloatCannotAbsorbTheFriction() public {
+        _createNgn();
+        uint256 max = meta.maxDraw();
+        vm.prank(lp);
+        meta.drawFloat(max);
+        assertEq(meta.aU(), 0, "the float is empty");
+        assertGt(_idle(), 25_000e6, "and the escrow's dollars are still here to deploy");
+
+        vm.expectRevert(abi.encodeWithSelector(MetaVifi.FrictionExceedsFloat.selector, 1, 0));
+        meta.deployIdle(25_000e6);
+    }
+
+    /*  paying out of the venue  */
+
+    /// @dev RULING C2. `maxDraw` reports the LEDGER and never the idle balance: the bucket
+    /// says what is allocatable, and where the assets sit is the venue's problem. A
+    /// balance-fed `maxDraw` would answer zero here and refuse a draw the float is entirely
+    /// entitled to make.
+    function test_maxDraw_boundsByTheFloatLedgerNotTheIdleBalance() public {
+        _createNgn();
+        meta.deployIdle(_idle());
+
+        assertEq(_idle(), 0, "not one idle dollar left");
+        assertEq(meta.maxDraw(), meta.aU(), "maxDraw is the float ledger");
+        assertGt(meta.maxDraw(), 0, "which still says dollars are allocatable");
+    }
+
+    /// @dev The other half of C2: the draw the ledger permits actually pays, out of the
+    /// venue, in exact dollars. Both sides checked -- the strategy receives precisely what
+    /// it asked for and the venue's position falls by it.
+    function test_drawFloat_paysOutOfTheVenueWhenIdleIsShort() public {
+        bytes32 id = _createNgn();
+        meta.deployIdle(_idle());
+        uint256 aycBefore = meta.aycValue();
+        uint256 draw = 20_000e6;
+
+        vm.prank(lp);
+        meta.drawFloat(draw);
+
+        assertEq(IERC20(Addresses.USDC).balanceOf(lp), draw, "the strategy received exactly what it asked for");
+        assertEq(_idle(), 0, "the core kept none of it back");
+        assertApproxEqAbs(aycBefore - meta.aycValue(), draw, 1, "and the venue's position fell by it");
+        _assertBackingCoversBuckets(_ids(id), "after a drawFloat that reached into the venue");
+    }
+
+    /// @dev A draw the core can cover out of idle USDC must not touch the venue at all --
+    /// a `_fund` that withdrew unconditionally would pay PSM3's rounding on every draw and
+    /// churn the position for nothing.
+    function test_drawFloat_leavesTheVenueAloneWhenIdleCovers() public {
+        _createNgn();
+        meta.deployIdle(25_000e6);
+        uint256 aycBefore = meta.aycValue();
+
+        vm.prank(lp);
+        meta.drawFloat(10_000e6);
+
+        assertEq(meta.aycValue(), aycBefore, "the venue was not touched");
+        assertGt(_idle(), 0, "because the core still held idle dollars to pay from");
+    }
+
+    /// @dev The float cannot draw its very last unit while the dollars are deployed, and
+    /// that is correct rather than an inconvenience: the venue's withdrawal friction has to
+    /// come out of some bucket, and with the float exhausted the next one is a currency's
+    /// escrow. `FrictionExceedsFloat(1, 0)` says exactly that -- one unit to place, nothing
+    /// left in the float to place it in -- which is why the guard exists rather than letting
+    /// the subtraction underflow into an unlabelled panic.
+    function test_drawFloat_revertsWhenFrictionEatsTheLastOfTheFloat() public {
+        _createNgn();
+        meta.deployIdle(_idle());
+        uint256 max = meta.maxDraw();
+
+        vm.prank(lp);
+        vm.expectRevert(abi.encodeWithSelector(MetaVifi.FrictionExceedsFloat.selector, 1, 0));
+        meta.drawFloat(max);
+
+        // And one unit under it goes through, so this is a boundary and not a wall.
+        vm.prank(lp);
+        meta.drawFloat(max - 1);
+        assertEq(IERC20(Addresses.USDC).balanceOf(lp), max - 1, "the draw one unit under the bound pays");
+    }
+
+    /// @dev Genesis draws against `A_U`, not against the idle balance, so a currency can be
+    /// registered with every dollar in the core already earning. The USDC does not move at
+    /// genesis at all -- `A_U` falls and `S_U` rises -- which is exactly why it does not care
+    /// where the assets sit.
+    function test_registerCurrency_succeedsWithEveryDollarDeployed() public {
+        _fillFloat(GENESIS_FLOAT);
+        meta.deployIdle(_idle());
+        assertEq(_idle(), 0, "every dollar is in the venue before the currency exists");
+
+        bytes32 id = _createCurrency("vNGN", PROVISION);
+
+        assertEq(meta.currency(id).sU, PROVISION / 2, "the (1-zeta) draw was booked as escrow");
+        assertEq(_idle(), 0, "and no USDC moved to do it");
+        _assertBackingCoversBuckets(_ids(id), "after a genesis funded entirely out of AYC");
+    }
+
+    /*  canon's singleton bound  */
+
+    /// @dev core-maths.md:154 -- `M_U = A_U + Sum E_U(i) <= value(USDC + AYC)`. M2b asserted
+    /// the EQUALITY against an idle balance; once the assets earn, the asset side may exceed
+    /// the buckets and only the inequality holds. The direction is the whole point: buckets
+    /// above backing is the protocol owing more than it holds.
+    function test_backing_coversEveryBucket() public {
+        bytes32 id = _createNgn();
+        meta.deployIdle(meta.aU() / 2);
+        uint256 mU = meta.aU() + meta.currency(id).sU;
+        // Not vacuous, and the guard is load-bearing: an `aycValue` stuck at zero makes
+        // `deployIdle` charge the WHOLE deployment to the float as friction, which drops
+        // `M_U` by the same amount the backing dropped and leaves the inequality below true
+        // for entirely the wrong reason. The bound is only a statement about backing while
+        // there is an AYC term on the right-hand side to be wrong about.
+        assertGt(meta.aycValue(), 0, "not vacuous: the AYC term is real");
+        assertLe(mU, IERC20(Addresses.USDC).balanceOf(address(meta)) + meta.aycValue(), "M_U <= value(AUM)");
+    }
+
+    /// @dev AND IT IS NOT VACUOUS. `assertLe` passes for free against a backing figure that
+    /// is merely large, so this pins how much slack there actually is: none. At the moment
+    /// dollars are deployed the two sides are equal to the unit, which is what makes the
+    /// mutation proof meaningful -- an `aycValue` that under-reported by even one unit would
+    /// break the bound rather than eat into a cushion.
+    function test_backing_hasNoSlackTheInequalityCouldHideBehind() public {
+        bytes32 id = _createNgn();
+        meta.deployIdle(_idle());
+        assertEq(meta.aU() + meta.currency(id).sU, _idle() + meta.aycValue(), "M_U == value(USDC) + value(AYC)");
+        assertEq(_idle(), 0, "and the whole of the right-hand side is the AYC term");
+    }
+
+    /// @dev AN INVARIANT ASSERTED ONCE IS A SNAPSHOT. This drives the whole money-moving
+    /// surface in one go -- genesis, a mint, a deployment, a second currency, a second mint,
+    /// and a draw that has to reach into the venue to pay -- and re-asserts the bound after
+    /// each. Two currencies with unequal escrow, so the Sigma is a sum rather than a read of
+    /// `currencyIds[0]`.
+    function test_backing_holdsAcrossEveryPathThatMovesMoney() public {
+        bytes32 a = _createNgn();
+        _assertBackingCoversBuckets(_ids(a), "after genesis");
+
+        _split(a, SPLIT_IN);
+        _assertBackingCoversBuckets(_ids(a), "after a split");
+
+        meta.deployIdle(_idle() / 2);
+        _assertBackingCoversBuckets(_ids(a), "after deployIdle");
+
+        bytes32 b = _createCurrency("vGHS", PROVISION_2);
+        _assertBackingCoversBuckets(_ids(a, b), "after a second genesis");
+
+        _split(b, SPLIT_IN_2);
+        _assertBackingCoversBuckets(_ids(a, b), "after a split on the second currency");
+
+        // Deploy everything so the draw below MUST come out of the venue -- otherwise the
+        // last assertion measures an idle balance and the whole test proves nothing new.
+        meta.deployIdle(_idle());
+        assertEq(_idle(), 0, "nothing idle is left to pay from");
+        _assertBackingCoversBuckets(_ids(a, b), "with every dollar deployed");
+
+        uint256 draw = meta.maxDraw() / 2;
+        vm.prank(lp);
+        meta.drawFloat(draw);
+        assertGt(meta.aycValue(), 0, "the venue paid and still holds a position");
+        _assertBackingCoversBuckets(_ids(a, b), "after a drawFloat that reached into the venue");
+
+        // The two escrows are unequal, so neither can stand in for the sum above.
+        assertTrue(meta.currency(a).sU != meta.currency(b).sU, "the Sigma has two distinct terms");
+    }
+}

@@ -18,6 +18,7 @@ import {Actions} from "v4-periphery/src/libraries/Actions.sol";
 import {FT} from "./FT.sol";
 import {RT} from "./RT.sol";
 import {GenesisMath} from "./GenesisMath.sol";
+import {SusdsAdapter} from "./SusdsAdapter.sol";
 import {IRateSource} from "./interfaces/IRateSource.sol";
 
 /// @notice The one thing the core needs from the factory bound to it: which ssAMM hook that
@@ -115,6 +116,10 @@ contract MetaVifi {
     error NotRouter();
     error RouterAlreadySet();
     error ZeroRouter();
+    error AdapterAlreadySet();
+    error ZeroAdapter();
+    error NoAdapter();
+    error FrictionExceedsFloat(uint256 friction, uint256 float);
     error UnknownCurrency(bytes32 id);
     error CurrencyExists(bytes32 id);
     error KeyMismatch(bytes32 id);
@@ -168,6 +173,16 @@ contract MetaVifi {
     /// @notice The router, the only address allowed to call `split`. Zero until setRouter
     /// binds it, and while it is zero nothing can mint.
     address public router;
+
+    /// @notice The AYC venue the core's dollars are held in when they are not idle. Zero
+    /// until setAdapter binds it, and while it is zero the core simply holds USDC — every
+    /// path below degrades to exactly its pre-AYC behavior.
+    /// @dev THE BUCKETS DO NOT MOVE WHEN DOLLARS ARE DEPLOYED. `aU` stays the allocatable
+    /// float ledger and each entry's `sU` stays its escrow; what changes is only WHERE the
+    /// assets backing them sit. Canon `core-maths.md:89`: "buckets are accounting, not
+    /// earmarked assets: the asset side is a pooled mix of USDC and approved yielding
+    /// collateral (AYC), and each bucket's backing is a pro-rata claim on that pool."
+    SusdsAdapter public adapter;
 
     modifier onlyFloatStrategy() {
         if (msg.sender != floatStrategy) revert NotFloatStrategy();
@@ -226,6 +241,17 @@ contract MetaVifi {
         if (router != address(0)) revert RouterAlreadySet();
         if (router_ == address(0)) revert ZeroRouter();
         router = router_;
+    }
+
+    /// @notice One-time binding of the AYC venue. Mirrors setFactory and setRouter exactly:
+    /// callable only by the deploying address, and only once — the venue custodies real
+    /// dollars the core must be able to pay back out, so nothing may re-point it and strand
+    /// them at the old one.
+    function setAdapter(address adapter_) external {
+        if (msg.sender != deployer) revert NotDeployer();
+        if (address(adapter) != address(0)) revert AdapterAlreadySet();
+        if (adapter_ == address(0)) revert ZeroAdapter();
+        adapter = SusdsAdapter(adapter_);
     }
 
     /// @notice The VARQ mint leg for a registered currency: `usdcIn` dollars mint
@@ -298,11 +324,69 @@ contract MetaVifi {
     /// position, registerCurrency decrements aU and the value reappears in that currency's
     /// marks -- the position and the `Z_F` it parks -- which is what keeps navL()
     /// conserved across a deployment, net of the `W_F` the Issuer really takes away.
+    /// @dev THE BOUND IS `aU`, THE LEDGER, AND DELIBERATELY NOT THE IDLE USDC BALANCE. The
+    /// bucket is what says how much is allocatable; where the assets backing it happen to
+    /// sit is the venue's problem, and `_fund` below is what makes that true. A `maxDraw`
+    /// that read the balance would refuse a perfectly legitimate draw for no reason except
+    /// that the dollars were busy earning.
+    /// @dev STRICT FRE-PI, AND THE `_bookFriction` LINE IS THE P STEP RATHER THAN AN EFFECT.
+    /// `aU` falls by the draw BEFORE the venue is touched, so a reentrant path -- which would
+    /// have to be the bound strategy itself, since the gate is on -- cannot see a float that
+    /// still counts the dollars it is being paid. What follows the pull is an invariant
+    /// restoration: the venue kept a raw unit or so of the position beyond what it paid out,
+    /// and that shortfall is booked against the float or the whole draw is refused.
+    /// @dev A DRAW OF THE WHOLE FLOAT IS REFUSED WHILE THE DOLLARS ARE DEPLOYED, by
+    /// `FrictionExceedsFloat` rather than by an underflow, and that is the right answer
+    /// rather than an inconvenience. `aU` is zero by then, so the friction has nowhere left
+    /// to go but a currency's escrow -- canon's impairment waterfall, deliberately unbuilt
+    /// (D32). The float can draw `maxDraw()` when nothing is deployed, and `maxDraw() - 1`
+    /// when everything is.
     function drawFloat(uint256 amount) external onlyFloatStrategy {
         uint256 max = maxDraw();
         if (amount > max) revert DrawExceedsMax(amount, max);
+
         aU -= amount;
+        _bookFriction(_fund(amount));
+
         usdc.safeTransfer(msg.sender, amount);
+    }
+
+    /// @notice Moves idle USDC out of the core and into the AYC venue, where it earns.
+    /// @dev Deployer-gated and repeatable — an OPERATION, not a pointer, so it takes the
+    /// deployer gate without the once-only clause (DESIGN.md "Core state-setting
+    /// convention", tier 1, the same shape as `seedVpamm`).
+    /// @dev NOT bounded by `aU`. Canon `core-maths.md:89` makes the asset side a POOLED mix
+    /// every bucket holds a pro-rata claim on, so the dollars standing behind `sU` are as
+    /// deployable as the float's — bounding this at the float would leave every currency's
+    /// escrow permanently idle for no accounting reason. The real bound is the idle balance,
+    /// and USDC's own `transferFrom` is what enforces it: there is no second guard here
+    /// restating a check the token already makes.
+    /// @dev NO BUCKET IS RECLASSIFIED. `aU` is not credited, no `sU` is debited, and nothing
+    /// is earmarked to the venue. The only ledger this touches is the friction below.
+    /// @dev THE VENUE'S ROUNDING IS A REAL COST AND THE FLOAT PAYS IT. PSM3 floors twice on
+    /// the way in — once converting USDC to sUSDS, once again when `valuationInUSDC` prices
+    /// the position back — so the realizable value that lands is a raw USDC unit or two under
+    /// what left. Measured on the pinned fork: exactly 1 unit on a 25,000e6 deposit into a
+    /// fresh venue, and 0 on a later deposit whose two floors happened to cancel. Left
+    /// unbooked those units are a genuine shortfall of backing against the buckets, and
+    /// canon's singleton bound `M_U <= value(USDC) + value(AYC)` (`:154`) fails by exactly
+    /// them the instant anything deploys. `A_U` absorbs it because `A_U` is the first stage
+    /// of canon's own impairment waterfall (§5.5) and because putting the float to work is
+    /// the float's decision; the alternative, splitting a one-unit residue pro-rata across
+    /// every `sU`, costs a loop to book dust nobody can withdraw.
+    /// @dev This is the FRE-PI P step, not an effect: the deposit happens, and then the
+    /// ledger is corrected to whatever the venue actually realized. It cannot be computed
+    /// first — `realized` is what PSM3 did, not what it was asked to do.
+    function deployIdle(uint256 amount) external {
+        if (msg.sender != deployer) revert NotDeployer();
+        if (address(adapter) == address(0)) revert NoAdapter();
+
+        uint256 before = aycValue();
+        usdc.forceApprove(address(adapter), amount);
+        adapter.deposit(amount);
+
+        uint256 realized = aycValue() - before;
+        _bookFriction(realized < amount ? amount - realized : 0);
     }
 
     /// @notice Writes one currency into the registry and executes its genesis ledger:
@@ -535,9 +619,73 @@ contract MetaVifi {
         upper = TickMath.maxUsableTick(spacing);
     }
 
+    /// @dev Books what a venue round trip kept, against the float. `A_U` is the first stage
+    /// of canon's own impairment waterfall (§5.5, `core-maths.md:425`), and putting the
+    /// dollars to work is the float's decision, so the float is what carries the cost of it.
+    /// @dev IT REFUSES RATHER THAN REACHING PAST `A_U`. Once the float is exhausted the only
+    /// bucket left to absorb a shortfall is a currency's escrow, and moving a loss onto
+    /// `S_U` is the seniority waterfall this POC does not build -- the same posture the
+    /// yield mark takes on an impairment. A revert here is a refusal to mis-book, not a
+    /// missing feature.
+    function _bookFriction(uint256 friction) internal {
+        if (friction == 0) return;
+        if (friction > aU) revert FrictionExceedsFloat(friction, aU);
+        aU -= friction;
+    }
+
+    /// @dev Tops the idle USDC balance up to `amount` out of the AYC venue, so a path that
+    /// must pay exact dollars can pay them wherever the assets happen to be sitting. No-ops
+    /// when no venue is bound and when the balance already covers the payment, which is what
+    /// leaves every pre-AYC path behaving exactly as it did.
+    /// @dev THIS IS THE ONE BALANCE READ, AND IT MARKS NOTHING. Every ledger in this
+    /// contract — `aU`, `sU`, `zF`, `zR` — is a written number precisely so that a donation
+    /// cannot inflate what the vault reports it holds. Reading the core's own USDC balance
+    /// to answer "is there enough here to pay this, or must I withdraw" is the opposite
+    /// question: a donation makes it pull LESS from the venue and changes no book, and a
+    /// balance that lied downward would only cost an unnecessary round trip. The line is
+    /// marking versus routing, and this is routing.
+    /// @dev Pulls only the SHORTFALL, not the whole payment. Withdrawing `amount` when the
+    /// core already holds most of it would burn AYC the protocol did not have to touch and
+    /// pay the venue's rounding on all of it rather than on the part that had to move.
+    /// @dev Returns what the venue kept: PSM3 floors on the way out too, so the position
+    /// gives up marginally more than the core receives, and the caller books that against
+    /// the float. Measured on the pinned fork: 1 raw USDC unit on a 4,000e6 pull. Left
+    /// unbooked it is a real shortfall of backing against the buckets, and canon's singleton
+    /// bound `M_U <= value(USDC) + value(AYC)` (`:154`) fails by exactly it.
+    /// @dev The `before - aycValue()` subtraction cannot underflow: a withdrawal strictly
+    /// reduces the sUSDS the venue holds, and the valuation is monotone in that balance.
+    function _fund(uint256 amount) internal returns (uint256 friction) {
+        if (address(adapter) == address(0)) return 0;
+        uint256 idle = usdc.balanceOf(address(this));
+        if (idle >= amount) return 0;
+
+        uint256 need = amount - idle;
+        uint256 before = aycValue();
+        adapter.withdrawExact(need, address(this));
+        uint256 consumed = before - aycValue();
+        friction = consumed > need ? consumed - need : 0;
+    }
+
     /// @notice How much of the float may leave right now.
+    /// @dev `aU` ALONE, never the idle USDC balance — see `drawFloat`. The float is a
+    /// ledger of what is allocatable, and `_fund` is what makes the assets follow it.
     function maxDraw() public view returns (uint256) {
         return aU;
+    }
+
+    /// @notice What the core's AYC position is realizably worth, USDC 6 dp — zero when no
+    /// venue is bound.
+    /// @dev The asset-side companion to the buckets: canon's singleton bound is
+    /// `M_U = A_U + Sum E_U(i) <= value(USDC) + value(AYC)` (`core-maths.md:154`), and this
+    /// is the second term of the right-hand side. It is the venue's own realizable preview
+    /// of the WHOLE held position, rounded down, not a cost basis — an over-report here is a
+    /// share price that pays departing holders with money that is not there.
+    /// @dev Zero rather than a revert when unbound, because that is the true answer: a core
+    /// with no venue holds no AYC, and the bound above is then M2b's `M_U <= value(USDC)`
+    /// with the second term absent rather than a question that cannot be asked.
+    function aycValue() public view returns (uint256) {
+        if (address(adapter) == address(0)) return 0;
+        return adapter.valuationInUSDC();
     }
 
     /// @notice The booked value of the core's vpAMM position for a registered currency,
