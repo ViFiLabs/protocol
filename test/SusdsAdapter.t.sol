@@ -3,6 +3,7 @@ pragma solidity 0.8.30;
 
 import {ForkFixture} from "./ForkFixture.sol";
 import {SusdsAdapter} from "src/SusdsAdapter.sol";
+import {BaseAYCAdapter} from "src/BaseAYCAdapter.sol";
 import {Addresses} from "src/Addresses.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {IPSM3} from "@spark/interfaces/IPSM3.sol";
@@ -94,14 +95,14 @@ contract SusdsAdapterTest is ForkFixture {
         fundUSDC(address(this), 1_000e6);
         USDC.approve(address(adapter), 1_000e6);
 
-        vm.expectRevert(SusdsAdapter.NotCore.selector);
+        vm.expectRevert(BaseAYCAdapter.NotCore.selector);
         adapter.deposit(1_000e6);
     }
 
     function test_withdrawExact_revertsForAnyoneButTheCore() public {
         _deposit(1_000e6);
 
-        vm.expectRevert(SusdsAdapter.NotCore.selector);
+        vm.expectRevert(BaseAYCAdapter.NotCore.selector);
         adapter.withdrawExact(1, address(this));
     }
 
@@ -110,7 +111,7 @@ contract SusdsAdapterTest is ForkFixture {
     /// (`onlyCore` would then admit only address(0), which is unreachable as a `msg.sender`
     /// but also unfixable -- there is no setter).
     function test_constructor_revertsForZeroCore() public {
-        vm.expectRevert(SusdsAdapter.ZeroCore.selector);
+        vm.expectRevert(BaseAYCAdapter.ZeroCore.selector);
         new SusdsAdapter(address(0), MAX_GAIN_BPS);
     }
 

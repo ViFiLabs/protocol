@@ -5,6 +5,7 @@ import {ForkFixture} from "./ForkFixture.sol";
 import {Addresses} from "src/Addresses.sol";
 import {MetaVifi} from "src/MetaVifi.sol";
 import {SusdsAdapter} from "src/SusdsAdapter.sol";
+import {BaseAYCAdapter} from "src/BaseAYCAdapter.sol";
 import {ViFiFactory} from "src/ViFiFactory.sol";
 import {SSAMMHook} from "src/SSAMMHook.sol";
 import {ChainlinkRateSource} from "src/ChainlinkRateSource.sol";
@@ -549,7 +550,7 @@ contract AycTest is ForkFixture {
 
         uint256 marked = meta.aycMarked(address(adapter));
         vm.mockCall(
-            address(adapter), abi.encodeWithSelector(SusdsAdapter.valuationInUSDC.selector), abi.encode(marked - 1)
+            address(adapter), abi.encodeWithSelector(BaseAYCAdapter.valuationInUSDC.selector), abi.encode(marked - 1)
         );
 
         vm.expectRevert(abi.encodeWithSelector(MetaVifi.YieldImpairment.selector, marked, marked - 1));
