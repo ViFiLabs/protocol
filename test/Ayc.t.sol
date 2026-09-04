@@ -21,6 +21,12 @@ import {HookMiner} from "v4-periphery/test/shared/HookMiner.sol";
 /// about `A_U` AND every `S_U(i)` at once and cannot be posed against a core with no
 /// registry.
 contract AycTest is ForkFixture {
+    /// @dev The venue's plausibility ceiling: a gain may not exceed 20% over the cost
+    /// basis. Far above anything sUSDS earns on these horizons -- 30 days is ~0.5% --
+    /// so it never binds on honest yield, while a venue claiming a multiple of what
+    /// went in is clamped to the basis plus this.
+    uint256 internal constant MAX_GAIN_BPS = 2_000;
+
     MetaVifi internal meta;
     SusdsAdapter internal adapter;
     ViFiFactory internal factory;
@@ -57,7 +63,7 @@ contract AycTest is ForkFixture {
         // `lp` stands in for the Task-9 float strategy, as `Genesis.t.sol` binds it.
         meta.setFloatStrategy(lp);
         meta.setRouter(router);
-        adapter = new SusdsAdapter(address(meta));
+        adapter = new SusdsAdapter(address(meta), MAX_GAIN_BPS);
         meta.setAdapter(address(adapter));
         hook = _deployHook();
         factory = new ViFiFactory(meta, hook);
@@ -162,7 +168,7 @@ contract AycTest is ForkFixture {
 
     function test_setAdapter_bindsTheVenue() public {
         MetaVifi fresh = _deployCore();
-        SusdsAdapter venue = new SusdsAdapter(address(fresh));
+        SusdsAdapter venue = new SusdsAdapter(address(fresh), MAX_GAIN_BPS);
         assertEq(address(fresh.adapter()), address(0), "unbound until set");
         fresh.setAdapter(address(venue));
         assertEq(address(fresh.adapter()), address(venue), "bound");
@@ -173,7 +179,7 @@ contract AycTest is ForkFixture {
     /// deployed dollar at the old venue.
     function test_setAdapter_revertsForAnyoneButTheDeployer() public {
         MetaVifi fresh = _deployCore();
-        SusdsAdapter venue = new SusdsAdapter(address(fresh));
+        SusdsAdapter venue = new SusdsAdapter(address(fresh), MAX_GAIN_BPS);
         vm.prank(lp);
         vm.expectRevert(MetaVifi.NotDeployer.selector);
         fresh.setAdapter(address(venue));
@@ -183,7 +189,7 @@ contract AycTest is ForkFixture {
     /// swapped into sUSDS unreachable, since `aycValue` and `_fund` both read only the
     /// current pointer.
     function test_setAdapter_revertsWhenAlreadySet() public {
-        SusdsAdapter second = new SusdsAdapter(address(meta));
+        SusdsAdapter second = new SusdsAdapter(address(meta), MAX_GAIN_BPS);
         vm.expectRevert(MetaVifi.AdapterAlreadySet.selector);
         meta.setAdapter(address(second));
     }
@@ -475,7 +481,7 @@ contract AycTest is ForkFixture {
         // Real appreciation from the real venue, not a mock: sUSDS accrues per second.
         vm.warp(block.timestamp + 30 days);
 
-        uint256 unrecognized = meta.aycValue() - meta.aycMarked();
+        uint256 unrecognized = meta.aycValue() - meta.aycMarked(address(adapter));
         assertGt(unrecognized, 0, "the venue earned something over 30 days");
         assertEq(meta.navL(), navBefore, "and navL cannot see it until it is marked");
 
@@ -541,12 +547,25 @@ contract AycTest is ForkFixture {
         _createNgn();
         meta.deployIdle(25_000e6);
 
-        uint256 marked = meta.aycMarked();
+        uint256 marked = meta.aycMarked(address(adapter));
         vm.mockCall(
             address(adapter), abi.encodeWithSelector(SusdsAdapter.valuationInUSDC.selector), abi.encode(marked - 1)
         );
 
         vm.expectRevert(abi.encodeWithSelector(MetaVifi.YieldImpairment.selector, marked, marked - 1));
         meta.markYield();
+    }
+
+    /// @dev The watermark is per venue, not one number for all of them. With a single
+    /// aggregate a gain in one venue would net against an impairment in another and
+    /// `markYield` would never reach its `y < 0` branch -- the seniority waterfall bypassed
+    /// by arithmetic rather than by a decision. One venue is bound today, so this asserts
+    /// the SHAPE: the bound venue carries a mark and an unrelated address carries none.
+    function test_aycMarked_isKeyedByVenue() public {
+        _createNgn();
+        meta.deployIdle(25_000e6);
+
+        assertGt(meta.aycMarked(address(adapter)), 0, "the bound venue carries its own mark");
+        assertEq(meta.aycMarked(makeAddr("anotherVenue")), 0, "and an unadmitted one carries none");
     }
 }

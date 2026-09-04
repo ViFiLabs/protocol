@@ -192,7 +192,14 @@ contract MetaVifi {
     /// would recognize the principal as income and credit the float with money that was
     /// already the float's. The two writers below adjust it by what the venue ACTUALLY
     /// realized and consumed, which are the same numbers they book friction from.
-    uint256 public aycMarked;
+    /// @dev KEYED BY VENUE, not a single number, even though exactly one venue is bound
+    /// today. With one aggregate watermark a gain in one venue would net against an
+    /// impairment in another, `markYield` would never enter its `y < 0` branch, and the
+    /// seniority waterfall that branch refuses to approximate would be bypassed by
+    /// arithmetic. Keying it now means admitting a second venue is a registry change rather
+    /// than a correctness fix — `univifi`'s `AycLib` keeps `booked[adapter]` for the same
+    /// reason, and reaches the same `ImpairmentLadderTODO` refusal this contract does.
+    mapping(address => uint256) public aycMarked;
 
     modifier onlyFloatStrategy() {
         if (msg.sender != floatStrategy) revert NotFloatStrategy();
@@ -396,7 +403,7 @@ contract MetaVifi {
         adapter.deposit(amount);
 
         uint256 realized = aycValue() - before;
-        aycMarked += realized;
+        aycMarked[address(adapter)] += realized;
         _bookFriction(realized < amount ? amount - realized : 0);
     }
 
@@ -674,7 +681,7 @@ contract MetaVifi {
         uint256 before = aycValue();
         adapter.withdrawExact(need, address(this));
         uint256 consumed = before - aycValue();
-        aycMarked -= consumed;
+        aycMarked[address(adapter)] -= consumed;
         friction = consumed > need ? consumed - need : 0;
     }
 
@@ -710,11 +717,13 @@ contract MetaVifi {
     /// claimant, which is worse than declining to mark. sUSDS's price per share does not fall
     /// in normal operation, so this should be unreachable.
     function markYield() external returns (uint256 y) {
+        address venue = address(adapter);
+        uint256 marked = aycMarked[venue];
         uint256 live = aycValue();
-        if (live < aycMarked) revert YieldImpairment(aycMarked, live);
+        if (live < marked) revert YieldImpairment(marked, live);
 
-        y = live - aycMarked;
-        aycMarked = live;
+        y = live - marked;
+        aycMarked[venue] = live;
         aU += y;
     }
 
