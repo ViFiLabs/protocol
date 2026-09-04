@@ -22,10 +22,10 @@ adapter and the ~80-line cooldown — all three sized under "Prior art". Against
 5,820 that is still close to a **5x** reduction (5,820/1,200 ≈ 4.8), and unlike
 17x it survives being quoted back at us.
 
-> **Recounted at the end of M2c: 2,367 raw / 1,009 code.** M2c added the sUSDS venue (67/37)
+> **Recounted at the end of M2c: 2,412 raw / 1,021 code.** M2c added the sUSDS venue (67/37)
 > and the AYC plumbing inside `MetaVifi`, and rented nothing new — PSM3 and sUSDS were already
 > in the rented set, so this is the first milestone since M1 that adds a capability without
-> adding a venue. At comparable scope the figure is now **1,009 + 708 + 78 + 80 ≈ 1,875**
+> adding a venue. At comparable scope the figure is now **1,021 + 708 + 78 + 80 ≈ 1,887**
 > against 5,820, a **3.1x** reduction. The trend is the finding: each milestone that buys
 > canon fidelity buys it in owned lines.
 >
