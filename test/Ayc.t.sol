@@ -460,4 +460,93 @@ contract AycTest is ForkFixture {
         // The two escrows are unequal, so neither can stand in for the sum above.
         assertTrue(meta.currency(a).sU != meta.currency(b).sU, "the Sigma has two distinct terms");
     }
+
+    /// @dev The point of parking the dollars. `navL()` reads ledgers, and no ledger moves on
+    /// its own, so sUSDS appreciating is invisible until something recognizes it — the float
+    /// would earn a return no depositor ever saw. Canon §5.5 puts the stream in as headroom,
+    /// `C_U += y`, and this protocol's `C_U` never left `aU`, so `aU` is where it lands.
+    function test_markYield_raisesNavByTheAppreciation() public {
+        bytes32 id = _createNgn();
+        meta.deployIdle(25_000e6);
+
+        uint256 navBefore = meta.navL();
+        uint256 floatBefore = meta.aU();
+
+        // Real appreciation from the real venue, not a mock: sUSDS accrues per second.
+        vm.warp(block.timestamp + 30 days);
+
+        uint256 unrecognized = meta.aycValue() - meta.aycMarked();
+        assertGt(unrecognized, 0, "the venue earned something over 30 days");
+        assertEq(meta.navL(), navBefore, "and navL cannot see it until it is marked");
+
+        uint256 y = meta.markYield();
+        assertEq(y, unrecognized, "the mark recognizes exactly the unrecognized gain");
+        assertEq(meta.aU() - floatBefore, y, "which lands in the float, canon's C_U += y");
+        assertEq(meta.navL() - navBefore, y, "and navL rises by exactly that and no more");
+        _assertBackingCoversBuckets(_ids(id), "after markYield");
+    }
+
+    /// @dev The guard that stops a deposit being recognized as income. `deployIdle` raises
+    /// `aycValue()` by roughly what it sent; if `aycMarked` did not follow, the next mark
+    /// would credit the float with principal that was already the float's — inventing money
+    /// out of a location change, the same error `V_R(Z_R)` exists to prevent on the R side.
+    function test_markYield_doesNotRecognizeDepositedPrincipal() public {
+        _createNgn();
+        uint256 floatBefore = meta.aU();
+
+        meta.deployIdle(25_000e6);
+        uint256 y = meta.markYield();
+
+        assertEq(y, 0, "a deposit in the same block earned nothing and is recognized as nothing");
+        // The float moved only by the venue's friction, never by the 25,000 that was sent.
+        assertEq(floatBefore - meta.aU(), 1, "the float moved by the friction alone");
+    }
+
+    /// @dev And the mirror on the way out: a withdrawal lowers `aycValue()`, so without the
+    /// same bookkeeping the next mark would read a loss where only principal left.
+    function test_markYield_doesNotRecognizeWithdrawnPrincipal() public {
+        _createNgn();
+        // EVERY idle dollar, so the draw below has no choice but to reach into the venue.
+        // Deploying a fixed amount and leaving idle behind makes `_fund` a no-op and the
+        // test vacuous — it then passes whether or not the withdrawal is booked at all.
+        meta.deployIdle(_idle());
+        uint256 aycBefore = meta.aycValue();
+
+        vm.prank(lp);
+        meta.drawFloat(4_000e6);
+        assertLt(meta.aycValue(), aycBefore, "the draw really came out of the venue");
+
+        uint256 y = meta.markYield();
+        assertEq(y, 0, "principal leaving is not a loss, and nothing is recognized");
+    }
+
+    /// @dev Idempotent: the second mark in the same block recognizes nothing, because the
+    /// first one moved the watermark up to the live valuation.
+    function test_markYield_isIdempotentWithinABlock() public {
+        _createNgn();
+        meta.deployIdle(25_000e6);
+        vm.warp(block.timestamp + 30 days);
+
+        uint256 first = meta.markYield();
+        assertGt(first, 0, "the first mark recognizes the gain");
+        assertEq(meta.markYield(), 0, "the second recognizes nothing");
+    }
+
+    /// @dev Canon's `y < 0` branch is a five-stage seniority waterfall — slack, then the
+    /// Vault claim `A_U -> H_U -> Q_U -> C_U`, then forced realization of position equity,
+    /// then Beta, then Fiat. Approximating that would put a loss on the wrong claimant, so
+    /// the mark refuses. Forced here by making the venue report less than the watermark,
+    /// which sUSDS itself will not do.
+    function test_markYield_refusesAnImpairment() public {
+        _createNgn();
+        meta.deployIdle(25_000e6);
+
+        uint256 marked = meta.aycMarked();
+        vm.mockCall(
+            address(adapter), abi.encodeWithSelector(SusdsAdapter.valuationInUSDC.selector), abi.encode(marked - 1)
+        );
+
+        vm.expectRevert(abi.encodeWithSelector(MetaVifi.YieldImpairment.selector, marked, marked - 1));
+        meta.markYield();
+    }
 }

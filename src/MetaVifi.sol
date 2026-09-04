@@ -120,6 +120,7 @@ contract MetaVifi {
     error ZeroAdapter();
     error NoAdapter();
     error FrictionExceedsFloat(uint256 friction, uint256 float);
+    error YieldImpairment(uint256 marked, uint256 live);
     error UnknownCurrency(bytes32 id);
     error CurrencyExists(bytes32 id);
     error KeyMismatch(bytes32 id);
@@ -183,6 +184,15 @@ contract MetaVifi {
     /// earmarked assets: the asset side is a pooled mix of USDC and approved yielding
     /// collateral (AYC), and each bucket's backing is a pro-rata claim on that pool."
     SusdsAdapter public adapter;
+
+    /// @notice What the AYC position was worth at the last recognition, USDC 6 dp. The
+    /// difference between this and `aycValue()` is the unrecognized gain.
+    /// @dev MOVED BY EVERY DEPOSIT AND WITHDRAWAL, not only by `markYield`. A deposit raises
+    /// `aycValue()` by roughly what it sent, and if this did not follow it the next mark
+    /// would recognize the principal as income and credit the float with money that was
+    /// already the float's. The two writers below adjust it by what the venue ACTUALLY
+    /// realized and consumed, which are the same numbers they book friction from.
+    uint256 public aycMarked;
 
     modifier onlyFloatStrategy() {
         if (msg.sender != floatStrategy) revert NotFloatStrategy();
@@ -386,6 +396,7 @@ contract MetaVifi {
         adapter.deposit(amount);
 
         uint256 realized = aycValue() - before;
+        aycMarked += realized;
         _bookFriction(realized < amount ? amount - realized : 0);
     }
 
@@ -663,6 +674,7 @@ contract MetaVifi {
         uint256 before = aycValue();
         adapter.withdrawExact(need, address(this));
         uint256 consumed = before - aycValue();
+        aycMarked -= consumed;
         friction = consumed > need ? consumed - need : 0;
     }
 
@@ -671,6 +683,39 @@ contract MetaVifi {
     /// ledger of what is allocatable, and `_fund` is what makes the assets follow it.
     function maxDraw() public view returns (uint256) {
         return aU;
+    }
+
+    /// @notice Recognizes what the AYC position has earned since the last mark, crediting
+    /// the float. Permissionless: it moves value in one direction only, toward the vault.
+    /// @dev CANON §5.5 (`core-maths.md:425`) puts recognized yield in as headroom —
+    /// `E_U' = E_U + y`, `S_U' = S_U + y`, hence `C_U' = C_U + y`, and it is `C_U` that sits
+    /// in `NAV_LP`. This POC never separated `C_U` out: `GenesisMath` computes `g.cU` and no
+    /// consumer reads it, because `registerCurrency` draws only `(1-zeta)*provision` and the
+    /// buffer simply stays behind in `aU`. So the float IS this protocol's convergence purse,
+    /// and crediting `aU` is canon's `C_U += y` written in the ledger this contract actually
+    /// keeps. An earlier draft of the plan said to credit `sU`; that was wrong — `navL()`
+    /// does not read `sU`, so the yield would have been recognized into a number nobody
+    /// values and the vault would have seen nothing.
+    /// @dev NO CROSS-CURRENCY SPLIT, and canon's `∝ E_U` is not being ignored. That split
+    /// exists because canon gives every VFE its own `C_U`; here there is one singleton float
+    /// standing behind all of them, so there is nothing to apportion. If `C_U` is ever
+    /// separated per currency, this is where the split arrives.
+    /// @dev EXACTLY THE INVERSE OF THE FRICTION BOOKING. `_bookFriction` debits `aU` when a
+    /// venue round trip keeps a raw unit; this credits `aU` when the venue earns. One bucket,
+    /// opposite signs, which is what makes the pair legible.
+    /// @dev THE IMPAIRMENT BRANCH IS NOT BUILT AND THIS REFUSES RATHER THAN APPROXIMATING IT.
+    /// Canon's `y < 0` path is a five-stage seniority waterfall — slack absorbs first, then
+    /// the Vault claim in the order `A_U -> H_U -> Q_U -> C_U`, then forced realization of
+    /// position equity, then Beta, then Fiat. Guessing at that would put a loss on the wrong
+    /// claimant, which is worse than declining to mark. sUSDS's price per share does not fall
+    /// in normal operation, so this should be unreachable.
+    function markYield() external returns (uint256 y) {
+        uint256 live = aycValue();
+        if (live < aycMarked) revert YieldImpairment(aycMarked, live);
+
+        y = live - aycMarked;
+        aycMarked = live;
+        aU += y;
     }
 
     /// @notice What the core's AYC position is realizably worth, USDC 6 dp — zero when no
