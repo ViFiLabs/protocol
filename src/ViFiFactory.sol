@@ -13,6 +13,7 @@ import {FT} from "./FT.sol";
 import {RT} from "./RT.sol";
 import {GenesisMath} from "./GenesisMath.sol";
 import {MetaVifi} from "./MetaVifi.sol";
+import {BaseCustomAccounting} from "@uniswap-hooks/src/base/BaseCustomAccounting.sol";
 import {SSAMMHook} from "./SSAMMHook.sol";
 import {IRateSource} from "./interfaces/IRateSource.sol";
 
@@ -232,7 +233,7 @@ contract ViFiFactory {
         // whose amplification is zero, and `initializePool` writes both scales in the same
         // statement as the amplification.
         bool ftIsCurrency0 = V4Currency.unwrap(c.ssammKey.currency0) == address(c.ft);
-        (uint256 scale0, uint256 scale1) = ssammHook.wadScales(c.ssammKey.toId());
+        (uint256 scale0, uint256 scale1) = ssammHook.wadScales();
         uint256 rwaAmount = g.wF / (ftIsCurrency0 ? scale1 : scale0);
         // GenesisMath.ZeroPoolLeg only guards Y_F; W_F can still floor to zero once scaled
         // to rwaFiat's decimals here, one step further down a chain GenesisMath cannot see
@@ -250,7 +251,18 @@ contract ViFiFactory {
         IERC20(address(c.ft)).forceApprove(address(ssammHook), g.wF);
         IERC20(c.rwaFiat).forceApprove(address(ssammHook), rwaAmount);
 
-        ssammHook.addLiquidity(c.ssammKey, amount0, amount1, msg.sender);
+        ssammHook.addLiquidity(
+            BaseCustomAccounting.AddLiquidityParams({
+                amount0Desired: amount0,
+                amount1Desired: amount1,
+                amount0Min: 0,
+                amount1Min: 0,
+                deadline: block.timestamp,
+                tickLower: 0,
+                tickUpper: 0,
+                userInputSalt: bytes32(uint256(uint160(msg.sender)))
+            })
+        );
     }
 
     /// @dev The FT/rwaFiat ssAMM leg as a Uniswap v4 pool priced by `ssammHook`, where it
@@ -281,7 +293,6 @@ contract ViFiFactory {
             tickSpacing: SSAMM_TICK_SPACING,
             hooks: IHooks(address(ssammHook))
         });
-        ssammHook.initializePool(key, p.ssammA);
         poolManager.initialize(key, _ssammParityPriceX96(key.toId(), V4Currency.unwrap(c0) == ft));
     }
 
@@ -341,8 +352,8 @@ contract ViFiFactory {
     /// largest reachable result is a 0-dp fiat leg as currency1, `sqrt(1e18 * 2^192) ~ 2.5e37`,
     /// far below 2^160, so the cast cannot truncate — and both extremes sit well inside
     /// TickMath's `MIN_SQRT_PRICE`/`MAX_SQRT_PRICE`, so v4 accepts the price it is handed.
-    function _ssammParityPriceX96(PoolId id, bool ftIsCurrency0) internal view returns (uint160) {
-        (uint256 scale0, uint256 scale1) = ssammHook.wadScales(id);
+    function _ssammParityPriceX96(PoolId, bool ftIsCurrency0) internal view returns (uint160) {
+        (uint256 scale0, uint256 scale1) = ssammHook.wadScales();
         uint256 fiatUnit = FT_UNIT / (ftIsCurrency0 ? scale1 : scale0);
         uint256 ratioX192 = ftIsCurrency0 ? Math.mulDiv(fiatUnit, Q192, FT_UNIT) : Math.mulDiv(FT_UNIT, Q192, fiatUnit);
         return uint160(Math.sqrt(ratioX192));
