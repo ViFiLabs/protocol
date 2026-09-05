@@ -59,10 +59,8 @@ contract FloatStrategyTest is TokenizedStrategyBootstrap {
         // this contract's own nonce-2 CREATE slot, and every deployment above is positioned
         // against that. Appending here leaves `core`, its FT/RT and `impl` at the addresses
         // the rest of this suite was measured at.
-        hook = _deployHook();
-        factory = new ViFiFactory(core, hook);
+        factory = new ViFiFactory(core);
         core.setFactory(address(factory));
-        hook.setFactory(address(factory));
     }
 
     /// @dev Deposits `amount` of LP money through the vault surface, which is the only
@@ -77,7 +75,10 @@ contract FloatStrategyTest is TokenizedStrategyBootstrap {
 
     /// @dev Constructs one registry currency out of the float. `provision` is USDC 6 dp;
     /// `(1-zeta)` of it is the draw `registerCurrency` takes.
+    /// @dev One mined hook per currency: `BaseCustomCurve` binds a single `PoolKey`, so a
+    /// second currency cannot reuse the first's. `hook` keeps the most recent.
     function _createCurrency(string memory symbol, uint256 provision) internal returns (bytes32) {
+        hook = _deployHookFor(SSAMM_A);
         return factory.createCurrency(
             ViFiFactory.CurrencyParams({
                 name: "ViFi NGN",
@@ -90,24 +91,11 @@ contract FloatStrategyTest is TokenizedStrategyBootstrap {
                 buffer: BUFFER,
                 ssammA: SSAMM_A,
                 ssammFee: 0,
+                ssammHook: address(hook),
                 vpammFee: VPAMM_FEE,
                 vpammTickSpacing: VPAMM_TICK_SPACING
             })
         );
-    }
-
-    /// @dev The hook's permissions are the bottom 14 bits of its address, so it can only be
-    /// deployed at a mined CREATE2 salt (D28) — the same routine `Factory.t.sol` uses. The
-    /// constructor args passed to the miner MUST be the ones deployed with.
-    function _deployHook() internal returns (SSAMMHook fresh) {
-        bytes memory args = abi.encode(Addresses.POOL_MANAGER, address(this));
-        (address mined, bytes32 salt) = HookMiner.find(address(this), _flags(), type(SSAMMHook).creationCode, args);
-        fresh = new SSAMMHook{salt: salt}(IPoolManager(Addresses.POOL_MANAGER), address(this));
-        assertEq(address(fresh), mined, "the hook deployed at the mined salt");
-    }
-
-    function _flags() internal pure returns (uint160) {
-        return uint160(Hooks.BEFORE_ADD_LIQUIDITY_FLAG | Hooks.BEFORE_SWAP_FLAG | Hooks.BEFORE_SWAP_RETURNS_DELTA_FLAG);
     }
 
     /// @dev `V_F` on a registry currency's fiat, USDC 6 dp — core-maths section 3

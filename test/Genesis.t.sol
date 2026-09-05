@@ -83,12 +83,8 @@ contract GenesisTest is TokenizedStrategyBootstrap {
         // lp stands in for the Task-9 float strategy, exactly as FloatTest binds it:
         // the provision is drawn out of the float, so the float has to be fillable.
         core.setFloatStrategy(lp);
-        hook = _deployHook();
-        factory = new ViFiFactory(core, hook);
+        factory = new ViFiFactory(core);
         core.setFactory(address(factory));
-        // initializePool is factory-gated, so without this every createCurrency below
-        // reverts SSAMMHook.NotFactory.
-        hook.setFactory(address(factory));
     }
 
     /// @dev Fills the float to `amount` through the bound strategy, which is the only
@@ -105,25 +101,13 @@ contract GenesisTest is TokenizedStrategyBootstrap {
         return new MetaVifi(Addresses.USDC, Addresses.POOL_MANAGER, Addresses.POSITION_MANAGER);
     }
 
-    /// @dev The hook's permissions are the bottom 14 bits of its address, so it can only be
-    /// deployed at a mined CREATE2 salt (D28) -- the same routine `Factory.t.sol` uses. The
-    /// constructor args passed to the miner MUST be the ones deployed with.
-    function _deployHook() internal returns (SSAMMHook fresh) {
-        bytes memory args = abi.encode(Addresses.POOL_MANAGER, address(this));
-        (address mined, bytes32 salt) = HookMiner.find(address(this), _flags(), type(SSAMMHook).creationCode, args);
-        fresh = new SSAMMHook{salt: salt}(IPoolManager(Addresses.POOL_MANAGER), address(this));
-        assertEq(address(fresh), mined, "the hook deployed at the mined salt");
-    }
-
-    function _flags() internal pure returns (uint160) {
-        return uint160(Hooks.BEFORE_ADD_LIQUIDITY_FLAG | Hooks.BEFORE_SWAP_FLAG | Hooks.BEFORE_SWAP_RETURNS_DELTA_FLAG);
-    }
-
-    function _params(string memory symbol, uint256 provision)
-        internal
-        view
-        returns (ViFiFactory.CurrencyParams memory)
-    {
+    /// @dev One mined hook per currency: `BaseCustomCurve` binds a single `PoolKey`, so the
+    /// second and later currencies here cannot reuse the first's. Mining inside the params
+    /// builder is what keeps every call site -- including the 16-deep ordering probe below --
+    /// correct without repeating the mine at each of them. NOT `view` any more, because a mine
+    /// deploys.
+    function _params(string memory symbol, uint256 provision) internal returns (ViFiFactory.CurrencyParams memory) {
+        hook = _deployHookFor(SSAMM_A);
         return ViFiFactory.CurrencyParams({
             name: string.concat("ViFi ", symbol),
             symbol: symbol,
@@ -135,6 +119,7 @@ contract GenesisTest is TokenizedStrategyBootstrap {
             buffer: BUFFER,
             ssammA: SSAMM_A,
             ssammFee: SSAMM_FEE,
+            ssammHook: address(hook),
             vpammFee: VPAMM_FEE,
             vpammTickSpacing: VPAMM_TICK_SPACING
         });
@@ -199,8 +184,7 @@ contract GenesisTest is TokenizedStrategyBootstrap {
         // Chainlink feed. A fresh core, not setUp's: setUp binds `lp` as the float
         // strategy and that binding is once-only.
         MetaVifi genesisCore = _deployCore();
-        SSAMMHook genesisHook = _deployHook();
-        ViFiFactory genesisFactory = new ViFiFactory(genesisCore, genesisHook);
+        ViFiFactory genesisFactory = new ViFiFactory(genesisCore);
 
         // 2: the vault, the strategy, and the three binds. The float bind must land here,
         // between the strategy existing and the first update_debt -- the float pair is
@@ -212,7 +196,6 @@ contract GenesisTest is TokenizedStrategyBootstrap {
         MetaVifiFloatStrategy strategy = new MetaVifiFloatStrategy(genesisCore);
         genesisCore.setFloatStrategy(address(strategy));
         genesisCore.setFactory(address(genesisFactory));
-        genesisHook.setFactory(address(genesisFactory));
         // The factory records a role manager but grants it nothing, and a fresh vault caps
         // deposits at zero. Both are Yearn's own defaults, not POC scaffolding: this is the
         // sequence an operator runs before a v3 vault can take a cent.

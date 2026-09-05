@@ -49,23 +49,8 @@ contract ExpansionTest is ForkFixture {
         router = new ViFiRouter(Addresses.POOL_MANAGER, address(meta));
         meta.setFloatStrategy(lp);
         meta.setRouter(address(router));
-        hook = _deployHook();
-        factory = new ViFiFactory(meta, hook);
+        factory = new ViFiFactory(meta);
         meta.setFactory(address(factory));
-        hook.setFactory(address(factory));
-    }
-
-    /// @dev The hook's permissions are the bottom 14 bits of its address, so it can only be
-    /// deployed at a mined CREATE2 salt (D28) -- `Mint.t.sol`'s own routine.
-    function _deployHook() internal returns (SSAMMHook fresh) {
-        bytes memory args = abi.encode(Addresses.POOL_MANAGER, address(this));
-        (address mined, bytes32 salt) = HookMiner.find(address(this), _flags(), type(SSAMMHook).creationCode, args);
-        fresh = new SSAMMHook{salt: salt}(IPoolManager(Addresses.POOL_MANAGER), address(this));
-        assertEq(address(fresh), mined, "the hook deployed at the mined salt");
-    }
-
-    function _flags() internal pure returns (uint160) {
-        return uint160(Hooks.BEFORE_ADD_LIQUIDITY_FLAG | Hooks.BEFORE_SWAP_FLAG | Hooks.BEFORE_SWAP_RETURNS_DELTA_FLAG);
     }
 
     /// @dev Fills the float through the bound strategy, the only route into aU.
@@ -77,8 +62,11 @@ contract ExpansionTest is ForkFixture {
         vm.stopPrank();
     }
 
+    /// @dev One mined hook per currency: `BaseCustomCurve` binds a single `PoolKey`, so a
+    /// second currency cannot reuse the first's. `hook` keeps the most recent.
     function _createNgn() internal returns (bytes32) {
         _fillFloat(GENESIS_FLOAT);
+        hook = _deployHookFor(SSAMM_A);
         return factory.createCurrency(
             ViFiFactory.CurrencyParams({
                 name: "ViFi vNGN",
@@ -91,6 +79,7 @@ contract ExpansionTest is ForkFixture {
                 buffer: BUFFER,
                 ssammA: SSAMM_A,
                 ssammFee: SSAMM_FEE,
+                ssammHook: address(hook),
                 vpammFee: VPAMM_FEE,
                 vpammTickSpacing: VPAMM_TICK_SPACING
             })

@@ -282,7 +282,7 @@ contract SsammHookTest is ForkFixture {
     /// now rather than three: `BaseCustomCurve` also takes `beforeInitialize` (to bind the
     /// pool) and `beforeRemoveLiquidity` (to refuse a tick position on the way out too).
     function test_hookAddressEncodesItsPermissions() public view {
-        assertEq(uint160(address(hook)) & Hooks.ALL_HOOK_MASK, _flags(), "address bits are the permissions");
+        assertEq(uint160(address(hook)) & Hooks.ALL_HOOK_MASK, _ssammHookFlags(), "address bits are the permissions");
     }
 
     /// @dev `getHookPermissions` is the declared set and the address bits are the effective
@@ -308,7 +308,7 @@ contract SsammHookTest is ForkFixture {
         // Mined for the zero-A initcode specifically, so the address bits are valid and the
         // base's own validation cannot be what fires.
         bytes memory args = abi.encode(Addresses.POOL_MANAGER, uint256(0));
-        (, bytes32 salt) = HookMiner.find(address(this), _flags(), type(SSAMMHook).creationCode, args);
+        (, bytes32 salt) = HookMiner.find(address(this), _ssammHookFlags(), type(SSAMMHook).creationCode, args);
         vm.expectRevert(SSAMMHook.ZeroAmplification.selector);
         new SSAMMHook{salt: salt}(IPoolManager(Addresses.POOL_MANAGER), 0);
     }
@@ -321,7 +321,7 @@ contract SsammHookTest is ForkFixture {
         // Plain CREATE, so the address is this contract's next nonce -- read rather than
         // guessed, since setUp has already deployed both a hook and an FT from here.
         address unmined = vm.computeCreateAddress(address(this), vm.getNonce(address(this)));
-        assertTrue(uint160(unmined) & Hooks.ALL_HOOK_MASK != _flags(), "the next nonce is not a mined address");
+        assertTrue(uint160(unmined) & Hooks.ALL_HOOK_MASK != _ssammHookFlags(), "the next nonce is not a mined address");
 
         vm.expectRevert(abi.encodeWithSelector(Hooks.HookAddressNotValid.selector, unmined));
         new SSAMMHook(IPoolManager(Addresses.POOL_MANAGER), SSAMM_A);
@@ -335,7 +335,7 @@ contract SsammHookTest is ForkFixture {
     function test_constructor_deploysThroughTheCanonicalCreate2Proxy() public {
         bytes memory args = abi.encode(Addresses.POOL_MANAGER, SSAMM_A);
         (address mined, bytes32 salt) =
-            HookMiner.find(Addresses.CREATE2_PROXY, _flags(), type(SSAMMHook).creationCode, args);
+            HookMiner.find(Addresses.CREATE2_PROXY, _ssammHookFlags(), type(SSAMMHook).creationCode, args);
 
         // The proxy's whole ABI: 32 bytes of salt, then the initcode. It returns the address.
         (bool ok, bytes memory ret) =
@@ -343,7 +343,7 @@ contract SsammHookTest is ForkFixture {
         assertTrue(ok, "the canonical CREATE2 proxy deployed it");
         assertEq(address(uint160(bytes20(ret))), mined, "at the mined address");
         assertGt(mined.code.length, 0, "and there is really a contract there");
-        assertEq(uint160(mined) & Hooks.ALL_HOOK_MASK, _flags(), "mined through the proxy, permissions intact");
+        assertEq(uint160(mined) & Hooks.ALL_HOOK_MASK, _ssammHookFlags(), "mined through the proxy, permissions intact");
         assertEq(SSAMMHook(mined).amplification(), SSAMM_A, "carrying the A it was mined for");
         assertEq(address(SSAMMHook(mined).poolKey().hooks), address(0), "and bound to no pool yet");
     }
@@ -1157,23 +1157,6 @@ contract SsammHookTest is ForkFixture {
     }
 
     /*  helpers  */
-
-    /// @dev A freshly mined and deployed hook carrying `a` as its `A^ss`. `HookMiner.find`
-    /// skips addresses that already carry code, so a second call with the same `a` returns a
-    /// different salt rather than colliding with the fixture's hook.
-    function _deployHookFor(uint256 a) internal returns (SSAMMHook fresh) {
-        bytes memory args = abi.encode(Addresses.POOL_MANAGER, a);
-        (address mined, bytes32 salt) = HookMiner.find(address(this), _flags(), type(SSAMMHook).creationCode, args);
-        fresh = new SSAMMHook{salt: salt}(IPoolManager(Addresses.POOL_MANAGER), a);
-        assertEq(address(fresh), mined, "the hook deployed at the mined salt");
-    }
-
-    function _flags() internal pure returns (uint160) {
-        return uint160(
-            Hooks.BEFORE_INITIALIZE_FLAG | Hooks.BEFORE_ADD_LIQUIDITY_FLAG | Hooks.BEFORE_REMOVE_LIQUIDITY_FLAG
-                | Hooks.BEFORE_SWAP_FLAG | Hooks.BEFORE_SWAP_RETURNS_DELTA_FLAG
-        );
-    }
 
     /// @dev v4 requires currency0 < currency1 by address, and FT is CREATEd at a
     /// nonce-dependent address, so which leg sorts first is discovered, never assumed --

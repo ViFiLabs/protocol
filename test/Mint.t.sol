@@ -77,10 +77,8 @@ contract MintTest is ForkFixture {
         // provision is drawn out of the float, so the float has to be fillable.
         meta.setFloatStrategy(lp);
         meta.setRouter(router);
-        hook = _deployHook();
-        factory = new ViFiFactory(meta, hook);
+        factory = new ViFiFactory(meta);
         meta.setFactory(address(factory));
-        hook.setFactory(address(factory));
     }
 
     /// @dev The hook's permissions are the bottom 14 bits of its address, so it can only be
@@ -89,17 +87,6 @@ contract MintTest is ForkFixture {
     /// is once-only. Mirrors `Float.t.sol`'s `_deployCore`.
     function _deployCore() internal returns (MetaVifi) {
         return new MetaVifi(Addresses.USDC, Addresses.POOL_MANAGER, Addresses.POSITION_MANAGER);
-    }
-
-    function _deployHook() internal returns (SSAMMHook fresh) {
-        bytes memory args = abi.encode(Addresses.POOL_MANAGER, address(this));
-        (address mined, bytes32 salt) = HookMiner.find(address(this), _flags(), type(SSAMMHook).creationCode, args);
-        fresh = new SSAMMHook{salt: salt}(IPoolManager(Addresses.POOL_MANAGER), address(this));
-        assertEq(address(fresh), mined, "the hook deployed at the mined salt");
-    }
-
-    function _flags() internal pure returns (uint160) {
-        return uint160(Hooks.BEFORE_ADD_LIQUIDITY_FLAG | Hooks.BEFORE_SWAP_FLAG | Hooks.BEFORE_SWAP_RETURNS_DELTA_FLAG);
     }
 
     /// @dev Fills the float through the bound strategy, the only route into aU.
@@ -118,7 +105,10 @@ contract MintTest is ForkFixture {
 
     /// @dev Constructs one currency against an already-filled float, so a test that wants
     /// two of them does not refill between the pair.
+    /// @dev One mined hook per currency: `BaseCustomCurve` binds a single `PoolKey`, so a
+    /// second currency cannot reuse the first's. `hook` keeps the most recent.
     function _createCurrency(string memory symbol, uint256 provision) internal returns (bytes32) {
+        hook = _deployHookFor(SSAMM_A);
         return factory.createCurrency(
             ViFiFactory.CurrencyParams({
                 name: string.concat("ViFi ", symbol),
@@ -131,6 +121,7 @@ contract MintTest is ForkFixture {
                 buffer: BUFFER,
                 ssammA: SSAMM_A,
                 ssammFee: SSAMM_FEE,
+                ssammHook: address(hook),
                 vpammFee: VPAMM_FEE,
                 vpammTickSpacing: VPAMM_TICK_SPACING
             })

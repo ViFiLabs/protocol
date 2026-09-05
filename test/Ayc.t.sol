@@ -69,27 +69,14 @@ contract AycTest is ForkFixture {
         meta.setRouter(router);
         adapter = new SusdsAdapter(address(meta), MAX_GAIN_BPS);
         meta.setAdapter(address(adapter));
-        hook = _deployHook();
-        factory = new ViFiFactory(meta, hook);
+        factory = new ViFiFactory(meta);
         meta.setFactory(address(factory));
-        hook.setFactory(address(factory));
     }
 
     /// @dev A fresh core with no venue and no strategy -- what the pointer guards below
     /// need, since setUp's bind is once-only. Mirrors `Float.t.sol`'s `_deployCore`.
     function _deployCore() internal returns (MetaVifiHarness) {
         return new MetaVifiHarness(Addresses.USDC, Addresses.POOL_MANAGER, Addresses.POSITION_MANAGER);
-    }
-
-    function _deployHook() internal returns (SSAMMHook fresh) {
-        bytes memory args = abi.encode(Addresses.POOL_MANAGER, address(this));
-        (address mined, bytes32 salt) = HookMiner.find(address(this), _flags(), type(SSAMMHook).creationCode, args);
-        fresh = new SSAMMHook{salt: salt}(IPoolManager(Addresses.POOL_MANAGER), address(this));
-        assertEq(address(fresh), mined, "the hook deployed at the mined salt");
-    }
-
-    function _flags() internal pure returns (uint160) {
-        return uint160(Hooks.BEFORE_ADD_LIQUIDITY_FLAG | Hooks.BEFORE_SWAP_FLAG | Hooks.BEFORE_SWAP_RETURNS_DELTA_FLAG);
     }
 
     function _fillFloat(uint256 amount) internal {
@@ -105,7 +92,11 @@ contract AycTest is ForkFixture {
         return _createCurrency("vNGN", PROVISION);
     }
 
+    /// @dev One mined hook per currency: `BaseCustomCurve` binds a single `PoolKey`, so the
+    /// second currency here cannot reuse the first's. `hook` keeps the most recent, which is
+    /// all this suite ever reads it for.
     function _createCurrency(string memory symbol, uint256 provision) internal returns (bytes32) {
+        hook = _deployHookFor(SSAMM_A);
         return factory.createCurrency(
             ViFiFactory.CurrencyParams({
                 name: string.concat("ViFi ", symbol),
@@ -118,6 +109,7 @@ contract AycTest is ForkFixture {
                 buffer: BUFFER,
                 ssammA: SSAMM_A,
                 ssammFee: SSAMM_FEE,
+                ssammHook: address(hook),
                 vpammFee: VPAMM_FEE,
                 vpammTickSpacing: VPAMM_TICK_SPACING
             })
