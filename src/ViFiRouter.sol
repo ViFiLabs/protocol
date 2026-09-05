@@ -48,6 +48,15 @@ contract ViFiRouter is IUnlockCallback {
     /// `unlock`. Not a widened surface either way — v4 calls `unlockCallback` only on the
     /// address that called `unlock`, so the only bytes that can arrive here are ones this
     /// contract itself passed.
+    /// @dev `swapper` WIDENS `_settle`'s THEORETICAL pull surface, from a `core` hardcoded
+    /// into the function body to whatever this field is populated with — every call site
+    /// today passes a literal `core` or `address(this)`, never a value threaded from external
+    /// input, so nothing attacker-chosen reaches it in practice. What stands behind that if a
+    /// future call site ever passed something else is the same fact the paragraph above
+    /// already leans on: v4 calls `unlockCallback` only on the address that itself called
+    /// `unlock`, so this whole struct only ever arrives with values this contract chose.
+    /// Before this generalization the hardcoded `core` was a second, independent defense on
+    /// top of that; now it is the only one.
     struct SwapCallbackParams {
         PoolKey key;
         IPoolManager.SwapParams swap;
@@ -60,6 +69,8 @@ contract ViFiRouter is IUnlockCallback {
     error IncompleteFill(uint256 filled, uint256 requested);
     error ZeroCore();
     error SlippageExceeded(uint256 out, uint256 minOut);
+    error ZeroAmountIn();
+    error ZeroRecipient();
 
     IPoolManager public immutable poolManager;
 
@@ -121,7 +132,23 @@ contract ViFiRouter is IUnlockCallback {
     /// vpAMM legs and is equally inert here — see that function's own docblock and
     /// `SSAMMHook.beforeSwap`'s (`SSAMMHook.sol:363-365`): the hook zeroes the swap amount
     /// before `Pool.swap` ever validates the limit.
+    /// @dev FRE-PI's R step: `usdcIn == 0` and `to == address(0)` are refused by name up
+    /// front, rather than left to whatever downstream call happens to catch them today.
+    /// Verified rather than assumed (measured on this fixture, guards removed): a zero
+    /// `usdcIn` does NOT succeed as a no-op — `expand`'s own `_mint` mints and moves nothing
+    /// and returns successfully, but `expand`'s OWN internal vpAMM leg then calls
+    /// `swapRForF(id, 0)`, and `PoolManager.swap` itself refuses any zero-amount swap
+    /// (`SwapAmountCannotBeZero`, `lib/v4-core/src/PoolManager.sol:191`) before either pool's
+    /// hook ever runs — so it already reverts, just LATE, after the whole pull-and-approve
+    /// dance above has run, and with v4's own generic selector rather than a router-level
+    /// one. A zero `to` fares similarly: it reaches the final `safeTransfer` unrefused and
+    /// reverts there instead, on whichever zero-address guard `rwaFiat` happens to implement
+    /// (measured: `cNGN`'s own string revert) — after the USDC pull, the mint and the ssAMM
+    /// swap have already run. Both guards below are a cheaper, earlier, and more legible
+    /// failure, not a materially different one.
     function usdcToFiat(bytes32 id, uint256 usdcIn, uint256 minFiatOut, address to) external returns (uint256 fiatOut) {
+        if (usdcIn == 0) revert ZeroAmountIn();
+        if (to == address(0)) revert ZeroRecipient();
         MetaVifi.Currency memory c = MetaVifi(core).currency(id);
         IERC20 usdc = MetaVifi(core).usdc();
         usdc.safeTransferFrom(msg.sender, address(this), usdcIn);
@@ -161,7 +188,18 @@ contract ViFiRouter is IUnlockCallback {
     /// at the swap's real cost by a NAMED error, `MaxFInExceeded`), `contract_` pulls the
     /// whole of its `exitF` argument unconditionally (`MetaVifi.sol:426`), so there is no
     /// later check here an unlimited approval would be protecting against.
+    /// @dev FRE-PI's R step, the mirror of `usdcToFiat`'s: `fiatIn == 0` and
+    /// `to == address(0)` refused by name up front, rather than left to whatever downstream
+    /// call happens to catch them today. Verified rather than assumed, the same way: a zero
+    /// `fiatIn` reaches this function's OWN ssAMM swap directly with `amountSpecified == 0`
+    /// and reverts there, `SwapAmountCannotBeZero` again — earlier than `usdcToFiat`'s
+    /// equivalent case, but still after the (no-op) `safeTransferFrom` above has already run.
+    /// A zero `to` reverts on `contract_`'s own final `usdc.safeTransfer`
+    /// (`ERC20InvalidReceiver`, measured), after the fiat pull and the ssAMM swap have
+    /// already run.
     function fiatToUsdc(bytes32 id, uint256 fiatIn, uint256 minUsdcOut, address to) external returns (uint256 usdcOut) {
+        if (fiatIn == 0) revert ZeroAmountIn();
+        if (to == address(0)) revert ZeroRecipient();
         MetaVifi.Currency memory c = MetaVifi(core).currency(id);
         IERC20(c.rwaFiat).safeTransferFrom(msg.sender, address(this), fiatIn);
 
@@ -288,13 +326,13 @@ contract ViFiRouter is IUnlockCallback {
     /// @dev Pays whatever the swap left owing on one leg with ONE transfer, straight from
     /// `swapper` to the `PoolManager` — never through this contract's own balance, so the
     /// input leg is never even transiently held here. This is v4's own settlement shape
-    /// (`lib/v4-core/test/utils/CurrencySettler.sol`'s `settle`, `:27-31`): `PoolManager
+    /// (`lib/v4-core/test/utils/CurrencySettler.sol`'s `settle`, `:28-32`): `PoolManager
     /// ._settle` credits `balanceOfSelf() - syncedReserves`
     /// (`lib/v4-core/src/PoolManager.sol:347-359`), which does not care who moved the tokens
     /// in, so a pull-then-push through this contract would have been one transfer this design
     /// does not need. `swapper == address(this)` — the ssAMM hop, where this contract already
     /// holds the leg it owes — uses a plain `transfer` rather than `transferFrom`, the same
-    /// branch `CurrencySettler.settle` itself takes (`:27-30`); a self-`transferFrom` would
+    /// branch `CurrencySettler.settle` itself takes (`:28-32`); a self-`transferFrom` would
     /// need an allowance from this contract to itself, which nothing here ever grants.
     /// Self-checking rather than trusted: the amount pulled is v4's own transient delta, not
     /// the caller's `rIn`/`maxFIn`/`ftOut`/`fiatIn`, so a swap that charged a different amount

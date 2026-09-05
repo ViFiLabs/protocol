@@ -223,6 +223,12 @@ contract RouteTest is ForkFixture {
     /// sizing without being wide enough to hide a real leak, which (per the plan's own warning
     /// that `Z_F` silently absorbs a wrong burn) would plausibly cost a meaningful fraction of
     /// the principal, not a few thousand raw units.
+    /// @dev MEASURES THE USDC LEG ONLY, not the user's whole position. `contract_` also
+    /// refunds `Delta^ref_F` (`MetaVifi.sol:439`) straight to `to` -- measured on this
+    /// fixture: 15,510 wei of vNGN (~1e-14 USD), economically nil, but real value this
+    /// assertion does not count. The test's conclusion ("the user ends with LESS") still
+    /// holds regardless, since 15,510 wei of FT is not going to reverse a 1-raw-unit USDC
+    /// shortfall, but the claim is over one asset, not the whole round trip.
     function test_roundTrip_returnsLessThanItTook() public {
         bytes32 id = _createNgn();
         address user = makeAddr("user");
@@ -239,6 +245,61 @@ contract RouteTest is ForkFixture {
         uint256 loss = ROUTE_IN - usdcOut;
         assertGt(loss, 0, "the round trip loses something");
         assertLt(loss, 1000, "and loses less than 0.001 USDC -- 1000x the measured 1-unit loss on this fixture");
+    }
+
+    /// @notice THE PROPERTY `test_roundTrip_returnsLessThanItTook` DOES NOT ASSERT: that the
+    /// user's 1-raw-unit loss came out of the USER's own position (the two pools' curves),
+    /// never out of the PROTOCOL's. `navL()` -- the float, plus every currency's vpAMM
+    /// position and both parked books (`MetaVifi.sol:996-1002`) -- is unchanged after a full
+    /// round trip, and stays unchanged over 10 consecutive ones, so a per-trip subsidy too
+    /// small to see once would still accumulate to something an `assertEq` catches.
+    /// @dev MEASURED, both ends: `navL()` dips mid-route (after `usdcToFiat`, before
+    /// `fiatToUsdc`) by ~9,625,268 -- NOT a leak, `navL()` deliberately excludes circulating
+    /// FT as a liability (`MetaVifi.sol:1004-1008`), so between the two legs the protocol has
+    /// booked the user's USDC but written off the FT it handed out; `fiatToUsdc` reverses it
+    /// to the raw unit. Ten round trips move `navL()` by exactly zero at every single one, not
+    /// a small constant and not a drift that only shows up cumulatively.
+    /// @dev NOT MUTATABLE AT THE ROUTER LEVEL — measured, not assumed. A router-level bug
+    /// that shortchanges what one route hands to `expand`/`contract_` strands the difference
+    /// ON THE ROUTER instead (caught by `holdNothingAtRest`, not this test): measured by
+    /// approving/calling `contract_` on `ftIn - 1000` rather than the full `ftIn`, which
+    /// strands 1000 wei of FT on the router and moves `navL()` by exactly zero, because
+    /// `navL()` only reflects what MetaVifi's OWN gated functions are actually TOLD and
+    /// actually PAID, which this contract always keeps in lockstep — it cannot see a router
+    /// that quietly keeps some of what it collected. This test's job is guarding the
+    /// INVARIANT ITSELF: that `expand`'s mint-and-swap and `contract_`'s buy-and-burn stay
+    /// `navL`-neutral as a composed pair, against a future change to the marking convention
+    /// or to either function's own internal accounting — exactly where a real subsidy could
+    /// enter, and exactly what `Expand.t.sol`/`Contract.t.sol`'s own `navL`-based tests
+    /// already watch on each half individually.
+    /// @dev PROVEN WITH TEETH AT THAT LEVEL, temporarily, restored byte-identically after —
+    /// `git diff --stat src/MetaVifi.sol` reports nothing, confirming it is untouched in this
+    /// task's actual diff. Changing `expand`'s `c.zF -= ftOut` to `c.zF -= (ftOut - 1e13)`
+    /// (`MetaVifi.sol:358`) — 1e13 wei left unbacked in `Z_F`, the plan's own "`Z_F` silently
+    /// absorbs it" failure mode — fails this test on the very first trip: `navL()` after is
+    /// 90,000,000,000 against 89,999,999,999 before. THE SAME CHANGE AT ONE WEI DOES NOT FAIL
+    /// IT — also measured — because `navL()` itself floors WAD marks to 6dp
+    /// (`Math.mulDiv(..., 1e18, d) / USDC_TO_WAD`, `MetaVifi.sol:1037`) before comparing, so
+    /// an error under roughly `1e12` wei of `Z_F` is invisible to `navL()` by construction,
+    /// not by a gap in this test. That floor is `navL()`'s own granularity, present on every
+    /// mark it takes, not something specific to the round trip.
+    function test_roundTrip_doesNotDrainTheProtocol() public {
+        bytes32 id = _createNgn();
+        address user = makeAddr("user");
+        MetaVifi.Currency memory c = meta.currency(id);
+        uint256 navBefore = meta.navL();
+
+        uint256 rounds = 10;
+        for (uint256 i = 0; i < rounds; i++) {
+            uint256 fiatOut = _usdcToFiat(id, user, ROUTE_IN, 0, user);
+
+            vm.startPrank(user);
+            IERC20(c.rwaFiat).approve(address(router), fiatOut);
+            router.fiatToUsdc(id, fiatOut, 0, user);
+            vm.stopPrank();
+
+            assertEq(meta.navL(), navBefore, "navL is unchanged after every single round trip, not only cumulatively");
+        }
     }
 
     /// @notice Setting `minFiatOut` one unit above the achievable result refuses the whole
@@ -289,6 +350,62 @@ contract RouteTest is ForkFixture {
         router.fiatToUsdc(id, fiatIn, tooHigh, user);
     }
 
+    /// @notice FRE-PI's R step: a zero `usdcIn` is refused by name rather than left to
+    /// whatever `expand`'s own internal vpAMM swap would have said about it.
+    /// @dev Production change this catches: deleting the `usdcIn == 0` check surfaces v4's
+    /// generic `SwapAmountCannotBeZero` instead (measured, guard removed) -- deep inside
+    /// `expand`'s own vpAMM leg, after this function's pull-and-approve has already run.
+    function test_usdcToFiat_refusesZeroAmountIn() public {
+        bytes32 id = _createNgn();
+        address user = makeAddr("user");
+        vm.expectRevert(ViFiRouter.ZeroAmountIn.selector);
+        vm.prank(user);
+        router.usdcToFiat(id, 0, 0, user);
+    }
+
+    /// @notice FRE-PI's R step: a zero recipient is refused by name up front rather than
+    /// surfacing as `rwaFiat`'s own zero-address revert on the final transfer.
+    /// @dev Production change this catches: deleting the `to == address(0)` check surfaces
+    /// cNGN's own string revert instead (measured, guard removed) -- after the USDC pull,
+    /// the mint and the ssAMM swap have already run.
+    function test_usdcToFiat_refusesZeroRecipient() public {
+        bytes32 id = _createNgn();
+        address user = makeAddr("user");
+        fundUSDC(user, ROUTE_IN);
+        vm.prank(user);
+        IERC20(Addresses.USDC).approve(address(router), ROUTE_IN);
+        vm.expectRevert(ViFiRouter.ZeroRecipient.selector);
+        vm.prank(user);
+        router.usdcToFiat(id, ROUTE_IN, 0, address(0));
+    }
+
+    /// @notice The mirror on the exit leg.
+    /// @dev Production change this catches: deleting the `fiatIn == 0` check surfaces v4's
+    /// generic `SwapAmountCannotBeZero` instead (measured, guard removed), from this
+    /// function's OWN ssAMM swap.
+    function test_fiatToUsdc_refusesZeroAmountIn() public {
+        bytes32 id = _createNgn();
+        address user = makeAddr("user");
+        vm.expectRevert(ViFiRouter.ZeroAmountIn.selector);
+        vm.prank(user);
+        router.fiatToUsdc(id, 0, 0, user);
+    }
+
+    /// @notice The mirror on the exit leg.
+    /// @dev Production change this catches: deleting the `to == address(0)` check surfaces
+    /// `contract_`'s own `ERC20InvalidReceiver` instead (measured, guard removed), after the
+    /// fiat pull and the ssAMM swap have already run.
+    function test_fiatToUsdc_refusesZeroRecipient() public {
+        bytes32 id = _createNgn();
+        address user = makeAddr("user");
+        uint256 fiatIn = _usdcToFiat(id, user, ROUTE_IN, 0, user);
+        vm.prank(user);
+        IERC20(Addresses.CNGN).approve(address(router), fiatIn);
+        vm.expectRevert(ViFiRouter.ZeroRecipient.selector);
+        vm.prank(user);
+        router.fiatToUsdc(id, fiatIn, 0, address(0));
+    }
+
     /// @notice D5's promise, extended to the full route: after EACH direction, the router's
     /// balances of RT, FT, rwaFiat and USDC are all zero. This is the test that catches value
     /// stranded mid-route -- the plan's own warning that a wrong burn in `contract_` does NOT
@@ -310,6 +427,11 @@ contract RouteTest is ForkFixture {
     }
 
     function _assertRouterHoldsNothing(MetaVifi.Currency memory c) internal view {
+        // RT never transits the router's balance on EITHER current route -- it moves only
+        // core<->PoolManager, inside expand/contract_'s own gated vpAMM swaps, via
+        // `_take(leg, core)`. This arm cannot fail against today's two routes; it is a guard
+        // against a future one that does hand the router RT, kept live (checked by forcing a
+        // stray unit onto the router in a throwaway probe -- it fires) rather than dropped.
         assertEq(c.rt.balanceOf(address(router)), 0, "no RT left behind");
         assertEq(c.ft.balanceOf(address(router)), 0, "no FT left behind");
         assertEq(IERC20(c.rwaFiat).balanceOf(address(router)), 0, "no rwaFiat left behind");
