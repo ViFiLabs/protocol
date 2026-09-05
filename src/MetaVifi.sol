@@ -35,6 +35,14 @@ interface ISsammHook {
     function amplification(PoolId id) external view returns (uint256);
 }
 
+/// @notice The one thing the core needs from the bound router: the forward vpAMM swap
+/// `expand` (task 2) delegates its swap leg to, synchronously (DESIGN-custody.md D5,
+/// D27a). Declared inline rather than importing `ViFiRouter`, which already imports this
+/// file.
+interface IRouterSwap {
+    function swapRForF(bytes32 id, uint256 rIn) external returns (uint256 fOut);
+}
+
 /// @notice The irreducible ViFi surface: minting two legs against an oracle rate, the
 /// float that backs them, and custody of both LP positions. Everything else the POC needs
 /// is rented (DESIGN.md D4-D8). Burning is `recombine`, which is milestone 2: FT and RT
@@ -125,6 +133,7 @@ contract MetaVifi {
     error CurrencyExists(bytes32 id);
     error KeyMismatch(bytes32 id);
     error NoLiquidityMinted(bytes32 id);
+    error RLocationInvariantViolated(uint256 supply, uint256 located);
 
     IERC20 public immutable usdc;
 
@@ -271,63 +280,72 @@ contract MetaVifi {
         adapter = SusdsAdapter(adapter_);
     }
 
-    /// @notice The VARQ mint leg for a registered currency: `usdcIn` dollars mint
-    /// `Delta_R = usdcIn` redemption tokens and `Delta_F = usdcIn * O_R` fiat, and BOTH are
-    /// parked. Gated on the bound router.
-    /// @dev lambda is fixed at WAD: the funding rule that varies it is later-milestone work,
-    /// and pinning it keeps this leg and genesis closed-form. At lambda = 1 the R leg is
-    /// Definition 3's nominal par, one redemption token per dollar in.
+    /// @notice The bare VARQ mint leg for a registered currency, unswapped: `usdcIn`
+    /// dollars mint `Delta_R = usdcIn` redemption tokens and `Delta_F = usdcIn * O_R` fiat
+    /// via `_mint`, and BOTH stay parked. Gated on the bound router.
     /// @dev NOTHING LEAVES THE PROTOCOL, and there is no recipient argument with which to
-    /// ask it to. Canon (`core-maths.md:87`): redemption tokens live in exactly two places,
-    /// `X_R` and `Z_R`, both protocol-internal and never user-held, and "the parked books
-    /// `(Z_R, Z_F)` are the only door to the pool — mint and exercise touch only the parked
-    /// layer". The milestone-1 form minted both legs to a caller-chosen address, which put R
-    /// in a third location the R-location invariant `S_R = X_R + Z_R` (`:150`) has no term
-    /// for and Proposition 9's partition-completeness (`:673`) rests on there not being. A
-    /// caller obtains circulating `W_F` by swapping through the parked fiat, which is the
-    /// router's job in a later milestone; until it exists this call returns the two amounts
-    /// and hands back no tokens at all.
-    /// @dev The dollars are booked to this currency's `sU` and emphatically NOT to `aU`.
-    /// Three reasons, and the first two are correctness rather than taste. `aU` is what
-    /// `maxDraw()` returns, so crediting the escrow there would let the float strategy
-    /// withdraw the dollars standing behind R that had just been minted against them. And
-    /// the parked books are about to be marked into nav: at equilibrium the pair this call
-    /// creates marks at exactly par, `V_R(Delta) + V_F(Delta*O_R) = Delta*(rho + P_R)/D =
-    /// Delta`, so a float that also grew by `usdcIn` would make nav rise by twice the
-    /// dollars in — a mint inventing value out of a location change. Canon separates them
-    /// for the same reason: `M_U = A_U + Sum E_U(i)` (`:153`), where `A_U` is the undeployed
-    /// float and escrow behind live claims is not undeployed.
-    /// @dev The oracle read precedes the effects because it sizes them; every call after it
-    /// is either an effect or a transfer of this contract's own tokens.
+    /// ask it to — see `_mint`'s docblock for why. A caller obtains circulating `W_F` by
+    /// swapping through the parked fiat; `expand` (task 2) is that composed route. This
+    /// call alone still returns the two amounts and hands back no tokens at all.
     /// @dev ROUTER-GATED, not permissionless. Canon describes these routes as VAULT-SIDE
     /// liquidity — `USD <-> (Z_R, Z_F) <-> (X_R, Y_F)` (`core-maths.md:87`) — rather than as
     /// a public entry point, and with the recipient removed this function takes a caller's
     /// USDC and hands back nothing, so an open one is a footgun on top of a canon mismatch.
-    /// The router composes this leg with the forward swap that delivers the caller their
-    /// `W_F`; until it exists the pointer is unset and nothing can mint at all, which is the
-    /// correct posture for a half-built path.
     /// @dev HALF AN OPERATION, and its value-neutrality is not general. The fiat leg mints at
     /// the ORACLE rate — canon's `Delta_F = Delta_U * O_R` (`core-maths.md:299`) — while the
     /// parked marks divide by `D = P_R + rho`. So `navL` rises by exactly the dollars in only
     /// while `P_R == O_R`, which is where genesis sits; under drift it does not. That is not a
     /// defect and the rate is not the thing to change: canon's expansion mints both legs and
     /// *immediately swaps the R forward through the pool* (`:294`), so the minted R never rests
-    /// in `Z_R`. Value-neutrality belongs to the composed mint-and-swap route the router
-    /// performs, not to this leg alone — see `test_split_raisesNavLByExactlyTheDollarsIn`.
+    /// in `Z_R`. Value-neutrality belongs to `expand`'s composed mint-and-swap route, not to
+    /// this leg alone — see `test_split_raisesNavLByExactlyTheDollarsIn`.
     function split(bytes32 id, uint256 usdcIn) external onlyRouter returns (uint256 ftOut, uint256 rtOut) {
+        (ftOut, rtOut) = _mint(id, usdcIn);
+    }
+
+    /// @notice Canon's P1 entry (`core-maths.md:294-299`): mints VARQ's two legs via
+    /// `_mint` and immediately swaps ALL of the minted R forward through the vpAMM for
+    /// additional F, paying `to` everything the operation produced. Gated on the bound
+    /// router.
+    /// @dev THE SWAP LEG MINTS NOTHING. `Delta^swap_F` comes out of `Y_F`, which is
+    /// already counted in `S_F` — crediting `zF` with it books a real transfer INTO
+    /// custody's holdings, not new supply. Canon's own supply line for this operation is
+    /// `S_F' = S_F + Delta_F`, the mint leg alone; conflating the two would inflate `S_F`
+    /// and silently break `P_R = S_F / S_R` for every later operation.
+    /// @dev BOTH PARKED BOOKS END EXACTLY WHERE THEY STARTED. `_mint` credits
+    /// `zR += Delta_R` and `zF += Delta_F`; the forward swap moves all of `Delta_R` into
+    /// the pool (`zR -= Delta_R`) and returns `Delta^swap_F` out of `Y_F` into custody
+    /// (`zF += Delta^swap_F`); paying the user `Delta^out_F = Delta_F + Delta^swap_F`
+    /// debits `zF` by exactly that. A completed expansion is parked-book-neutral — the
+    /// parked layer is a transit lounge for expansion, not a destination.
+    /// @dev THE BOOKING FOLLOWS THE SWAP RATHER THAN PRECEDING IT, the same shape
+    /// `registerCurrency` already takes with `_mintVpamm`'s `paid0`/`paid1`: `Delta^swap_F`
+    /// is what the swap actually returned, not a recomputed expectation, and it cannot be
+    /// known before the call. `swapRForF`'s own `IncompleteFill` guard is what makes
+    /// "actually returned" equal "the whole of the minted R" here, so there is no silent
+    /// short fill for this accounting to paper over.
+    /// @dev THE R-LOCATION REASSERTION IS THIS CALL'S OWN FRE-PI P STEP, over real
+    /// balances, not a courtesy — `expand` is the first operation that moves R between its
+    /// two locations (ledger ruling D1), and Proposition 9's partition-completeness
+    /// (`:673`) rests on it holding.
+    function expand(bytes32 id, uint256 usdcIn, address to) external onlyRouter returns (uint256 ftOut) {
+        (uint256 mintedF, uint256 mintedR) = _mint(id, usdcIn);
         Currency storage c = _currency(id);
-        uint256 rate = c.rateSource.rate(); // oR(id), off the entry's own source
-        uint256 wad = usdcIn * USDC_TO_WAD;
-        ftOut = Math.mulDiv(wad, rate, 1e18);
-        rtOut = wad;
 
-        c.sU += usdcIn;
-        c.zR += rtOut;
-        c.zF += ftOut;
+        IERC20(address(c.rt)).forceApprove(router, mintedR);
+        uint256 swapF = IRouterSwap(router).swapRForF(id, mintedR);
 
-        usdc.safeTransferFrom(msg.sender, address(this), usdcIn);
-        c.ft.mint(address(this), ftOut);
-        c.rt.mint(address(this), rtOut);
+        c.zR -= mintedR; // Delta_R leaves the parked book for the pool
+        c.zF += swapF; // Delta^swap_F arrives from Y_F
+        ftOut = mintedF + swapF; // Delta^out_F = Delta_F + Delta^swap_F
+        c.zF -= ftOut; // paid out below
+
+        IERC20(address(c.ft)).safeTransfer(to, ftOut);
+
+        uint256 pooled = c.rt.balanceOf(address(poolManager));
+        if (c.rt.totalSupply() != pooled + c.zR) {
+            revert RLocationInvariantViolated(c.rt.totalSupply(), pooled + c.zR);
+        }
     }
 
     /// @notice Pulls USDC from the float strategy into the float.
@@ -557,6 +575,48 @@ contract MetaVifi {
         currencyIds.push(id);
 
         IERC20(address(c.ft)).safeTransfer(c.issuer, g.wF);
+    }
+
+    /// @dev The VARQ mint leg's own math (ledger ruling D3): `usdcIn` dollars mint
+    /// `Delta_R = usdcIn` redemption tokens and `Delta_F = usdcIn * O_R` fiat, credited to
+    /// this currency's parked books rather than handed to any caller — shared by `split`
+    /// and `expand` so there is exactly one place the parked ledgers can drift from. Canon
+    /// (`core-maths.md:87`): redemption tokens live in exactly two places, `X_R` and
+    /// `Z_R`, both protocol-internal and never user-held, and "the parked books
+    /// `(Z_R, Z_F)` are the only door to the pool — mint and exercise touch only the
+    /// parked layer". A version that minted either leg to a caller-chosen address would
+    /// put R in a third location the R-location invariant `S_R = X_R + Z_R` (`:150`) has
+    /// no term for, and Proposition 9's partition-completeness (`:673`) rests on there not
+    /// being one.
+    /// @dev lambda is fixed at WAD: the funding rule that varies it is later-milestone
+    /// work, and pinning it keeps this leg and genesis closed-form. At lambda = 1 the R
+    /// leg is Definition 3's nominal par, one redemption token per dollar in.
+    /// @dev The dollars are booked to this currency's `sU` and emphatically NOT to `aU`.
+    /// Three reasons, and the first two are correctness rather than taste. `aU` is what
+    /// `maxDraw()` returns, so crediting the escrow there would let the float strategy
+    /// withdraw the dollars standing behind R that had just been minted against them. And
+    /// the parked books are about to be marked into nav: at equilibrium the pair this call
+    /// creates marks at exactly par, `V_R(Delta) + V_F(Delta*O_R) = Delta*(rho + P_R)/D =
+    /// Delta`, so a float that also grew by `usdcIn` would make nav rise by twice the
+    /// dollars in — a mint inventing value out of a location change. Canon separates them
+    /// for the same reason: `M_U = A_U + Sum E_U(i)` (`:153`), where `A_U` is the
+    /// undeployed float and escrow behind live claims is not undeployed.
+    /// @dev The oracle read precedes the effects because it sizes them; every call after
+    /// it is either an effect or a transfer of this contract's own tokens.
+    function _mint(bytes32 id, uint256 usdcIn) internal returns (uint256 ftOut, uint256 rtOut) {
+        Currency storage c = _currency(id);
+        uint256 rate = c.rateSource.rate(); // oR(id), off the entry's own source
+        uint256 wad = usdcIn * USDC_TO_WAD;
+        ftOut = Math.mulDiv(wad, rate, 1e18);
+        rtOut = wad;
+
+        c.sU += usdcIn;
+        c.zR += rtOut;
+        c.zF += ftOut;
+
+        usdc.safeTransferFrom(msg.sender, address(this), usdcIn);
+        c.ft.mint(address(this), ftOut);
+        c.rt.mint(address(this), rtOut);
     }
 
     /// @dev Mints one full-range position through v4's `PositionManager` (D21) and returns
