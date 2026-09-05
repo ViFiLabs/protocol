@@ -47,6 +47,7 @@ contract ViFiRouter is IUnlockCallback {
     error NotCore();
     error NotPoolManager();
     error MaxFInExceeded(uint256 fIn, uint256 maxFIn);
+    error IncompleteFill(uint256 filled, uint256 requested);
     error ZeroCore();
 
     IPoolManager public immutable poolManager;
@@ -80,14 +81,22 @@ contract ViFiRouter is IUnlockCallback {
     /// Canon's P1 swap leg: `Delta^swap_F = Y_F * Delta_R / (X_R + Delta_R)`.
     /// @dev Pulls `rIn` from `core` inside `_settle`, not up front — `core` must have
     /// approved this contract for at least `rIn` before calling, the same shape a caller
-    /// approves `MetaVifi.split` for its USDC. Nothing here trusts `rIn` as the true cost;
-    /// `_settle` reads back what the swap actually charged.
+    /// approves `MetaVifi.split` for its USDC.
+    /// @dev ASSERTS THE FILL RATHER THAN TRUSTING IT. `Pool.swap` can return short of an
+    /// exact-input amount: it exits its loop the moment price reaches `sqrtPriceLimitX96`
+    /// (`lib/v4-core/src/libraries/Pool.sol:344`) and books
+    /// `amountSpecified - amountSpecifiedRemaining` rather than reverting
+    /// (`lib/v4-core/src/libraries/Pool.sol:451-458`) — reachable on a small-liquidity pool
+    /// even with `_priceLimit`'s MIN/MAX bound. `expand` (task 2) swaps ALL the R it just
+    /// minted, so a short fill would leave unswapped R sitting on `core` with no signal;
+    /// `IncompleteFill` makes that a revert instead of a silently smaller `fOut`.
     function swapRForF(bytes32 id, uint256 rIn) external onlyCore returns (uint256 fOut) {
         MetaVifi.Currency memory c = MetaVifi(core).currency(id);
         // Giving R, taking F: R is the input leg, so zeroForOne names R's own side of the
         // pair — true when RT is currency0, i.e. exactly when FT is not.
         bool zeroForOne = !c.ftIsCurrency0;
-        (, fOut) = _swap(
+        uint256 rPaid;
+        (rPaid, fOut) = _swap(
             c.vpammKey,
             IPoolManager.SwapParams({
                 zeroForOne: zeroForOne,
@@ -96,6 +105,7 @@ contract ViFiRouter is IUnlockCallback {
                 sqrtPriceLimitX96: _priceLimit(zeroForOne)
             })
         );
+        if (rPaid != rIn) revert IncompleteFill(rPaid, rIn);
     }
 
     /// @notice Exact-output. Buys exactly `rOut` of the currency's RT from the vpAMM,
@@ -106,12 +116,22 @@ contract ViFiRouter is IUnlockCallback {
     /// invariant assertion at the END of the call (FRE-PI's P step), not a Requirement at the
     /// top of it. `core` must have approved this contract for at least `maxFIn` of FT before
     /// calling; `_settle` pulls only the real cost, never the whole allowance.
+    /// @dev ASSERTS THE FILL BEFORE CHECKING THE COST. `Pool.swap` can deliver less than
+    /// `rOut`: it exits its loop the moment price reaches `sqrtPriceLimitX96`
+    /// (`lib/v4-core/src/libraries/Pool.sol:344`) and books the specified side short rather
+    /// than reverting (`:451-458`). `_priceLimit`'s MIN/MAX bound does not prevent this on a
+    /// small enough pool — it is only out of reach at THIS fixture's liquidity because
+    /// `amountCalculated.toInt128()` overflows first. A short fill would still pass `fIn <=
+    /// maxFIn` (less R costs less F), so `IncompleteFill` is the guard that actually catches
+    /// it; `contract_` (task 3) needs the real `rOut` or its VARQ redemption books the wrong
+    /// `Delta_U`.
     function swapFForRExactOut(bytes32 id, uint256 rOut, uint256 maxFIn) external onlyCore returns (uint256 fIn) {
         MetaVifi.Currency memory c = MetaVifi(core).currency(id);
         // Giving F, taking R: F is the input leg, so zeroForOne names F's own side of the
         // pair — true exactly when FT is currency0.
         bool zeroForOne = c.ftIsCurrency0;
-        (fIn,) = _swap(
+        uint256 rReceived;
+        (fIn, rReceived) = _swap(
             c.vpammKey,
             IPoolManager.SwapParams({
                 zeroForOne: zeroForOne,
@@ -120,6 +140,7 @@ contract ViFiRouter is IUnlockCallback {
                 sqrtPriceLimitX96: _priceLimit(zeroForOne)
             })
         );
+        if (rReceived != rOut) revert IncompleteFill(rReceived, rOut);
         if (fIn > maxFIn) revert MaxFInExceeded(fIn, maxFIn);
     }
 
@@ -151,20 +172,25 @@ contract ViFiRouter is IUnlockCallback {
         (paid, received) = abi.decode(result, (uint256, uint256));
     }
 
-    /// @dev Pays whatever the swap left owing on one leg, pulling exactly that much from
-    /// `core` and forwarding it on. Self-checking rather than trusted: the amount pulled is
-    /// v4's own transient delta, not the caller's `rIn`/`maxFIn`, so a swap that charged a
-    /// different amount than expected is what gets paid, not what was guessed. A leg the
-    /// swap did not touch answers zero and is skipped — v4 refuses to close the lock while
-    /// any delta is nonzero, so settling the wrong leg here cannot pass silently.
+    /// @dev Pays whatever the swap left owing on one leg with ONE transfer, straight from
+    /// `core` to the `PoolManager` — never through this contract's own balance, so the input
+    /// leg is never even transiently held here. This is v4's own settlement shape
+    /// (`lib/v4-core/test/utils/CurrencySettler.sol`'s `settle`): `PoolManager._settle`
+    /// credits `balanceOfSelf() - syncedReserves` (`lib/v4-core/src/PoolManager.sol:347-359`),
+    /// which does not care who moved the tokens in, so a pull-then-push through this
+    /// contract would have been one transfer this design does not need. Self-checking rather
+    /// than trusted: the amount pulled is v4's own transient delta, not the caller's
+    /// `rIn`/`maxFIn`, so a swap that charged a different amount than expected is what gets
+    /// paid, not what was guessed. A leg the swap did not touch answers zero and is skipped
+    /// — v4 refuses to close the lock while any delta is nonzero, so settling the wrong leg
+    /// here cannot pass silently.
     function _settle(V4Currency leg) internal returns (uint256 paid) {
         int256 owed = poolManager.currencyDelta(address(this), leg);
         if (owed >= 0) return 0;
         // forge-lint: disable-next-line(unsafe-typecast) , the early return above leaves owed strictly negative, so -owed is a positive int256 and every positive int256 fits in uint256
         paid = uint256(-owed);
         poolManager.sync(leg);
-        IERC20(V4Currency.unwrap(leg)).safeTransferFrom(core, address(this), paid);
-        IERC20(V4Currency.unwrap(leg)).safeTransfer(address(poolManager), paid);
+        IERC20(V4Currency.unwrap(leg)).safeTransferFrom(core, address(poolManager), paid);
         poolManager.settle();
     }
 

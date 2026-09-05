@@ -122,19 +122,24 @@ contract RouterTest is ForkFixture {
     }
 
     /// @notice The swap agrees with the constant-product formula read off the pool's own
-    /// live reserves, not off the parked ledgers -- `X_R`/`Y_F` are what the vpAMM actually
-    /// holds (`RT`/`FT` balance of the `PoolManager`), since each currency's RT/FT are fresh
-    /// tokens no other pool touches. This is the assertion that distinguishes a working swap
-    /// from one that returns zero, or one that quietly used the wrong reserve.
+    /// live reserves, not off the parked ledgers -- `X_R`/`Y_F` are read as `RT`/`FT`
+    /// balances of the `PoolManager`. RT is exact by construction (the ssAMM never touches
+    /// RT); the FT read is a proxy that happens to be exact HERE because this fixture never
+    /// seeds the ssAMM, which would also hold FT against `rwaFiat`
+    /// (`ViFiFactory.sol:277-283`) -- if a future fixture seeds both pools, this read would
+    /// need to switch to the vpAMM position's own accounting the way `MetaVifi._marks` does
+    /// (`src/MetaVifi.sol:803-809`). This is still the assertion that distinguishes a working
+    /// swap from one that returns zero, or one that quietly used the wrong reserve.
     /// @dev NOT an exact match, and that is v4, not this contract. `Pool.swap` prices through
     /// `SqrtPriceMath` -- deriving a new sqrt price from the input, then the output from the
     /// sqrt-price delta -- which is mathematically equivalent to `y*dx/(x+dx)` only in the
     /// continuous limit; the Q96 fixed-point rounding at each of those two steps leaves a
-    /// small residue a literal integer division does not carry. Measured on this fixture: 27,992
-    /// wei short of the naive formula on a ~6.53e22 result, a relative error of ~4.3e-19 --
-    /// short, consistent with rounding favoring the pool, and the bound below is generous
-    /// against it by nine orders of magnitude, wide enough to survive fork-block drift in the
-    /// feed rate without being wide enough to hide a wrong formula.
+    /// small residue a literal integer division does not carry. Measured on this fixture:
+    /// 27,992 wei short of the naive formula on a ~6.53e22 result, a relative error of
+    /// ~4.3e-19, short, consistent with rounding favoring the pool. The bound below (1e8) is
+    /// still over 3,500x that residue -- enough to survive a change in genesis sizing without
+    /// being wide enough to hide a wrong formula (a 1-pip fee alone would miss by 6.5e16, and
+    /// reading the wrong reserve or the wrong direction misses by orders of magnitude more).
     function test_swapRForF_returnsTheConstantProductAmount() public {
         bytes32 id = _createNgn();
         _mintOntoCore(id, SPLIT_IN);
@@ -153,7 +158,7 @@ contract RouterTest is ForkFixture {
         assertApproxEqAbs(
             fOut,
             expectedFOut,
-            1e10,
+            1e8,
             "fOut matches Y_F * rIn / (X_R + rIn) off the live reserves, up to v4's own sqrt-price rounding"
         );
     }
@@ -161,6 +166,10 @@ contract RouterTest is ForkFixture {
     /// @notice D5's promise, over real balances: the router ends the call holding neither
     /// leg of the pair it just swapped. Proven to have teeth by mutation (task-4a-report.md
     /// Step 5): forwarding one wei less of F than the pool credited fails this assertion.
+    /// @dev A zero balance on the router is necessary but not sufficient -- `_take` paying a
+    /// wrong third party would also leave the router at zero, so the core's own balance is
+    /// asserted too, closing the gap `test_swapFForRExactOut_deliversExactlyTheRequestedR`
+    /// leaves open on the other direction.
     function test_swapRForF_holdsNothingAtRest() public {
         bytes32 id = _createNgn();
         _mintOntoCore(id, SPLIT_IN);
@@ -168,11 +177,14 @@ contract RouterTest is ForkFixture {
 
         uint256 rIn = 1_000e18;
         _approveR(c, rIn);
+        uint256 fBefore = c.ft.balanceOf(address(meta));
+
         vm.prank(address(meta));
-        router.swapRForF(id, rIn);
+        uint256 fOut = router.swapRForF(id, rIn);
 
         assertEq(c.rt.balanceOf(address(router)), 0, "no R left behind");
         assertEq(c.ft.balanceOf(address(router)), 0, "no F left behind");
+        assertEq(c.ft.balanceOf(address(meta)) - fBefore, fOut, "the core received every unit the swap returned");
     }
 
     /// @notice Exact-output delivers exactly `rOut`, not approximately -- checked on the
@@ -196,11 +208,13 @@ contract RouterTest is ForkFixture {
 
     /// @notice Setting `maxFIn` one unit under the route's real cost refuses the swap by the
     /// named selector, with the exact cost pinned in the error -- never a bare
-    /// `vm.expectRevert()`.
+    /// `vm.expectRevert()`. `maxFIn` is INCLUSIVE: a route costing exactly the bound succeeds
+    /// -- the boundary a bare `tooLow` case does not pin, since `>` and `>=` both refuse one
+    /// unit under the real cost.
     /// @dev The real cost is discovered by executing the swap once against a snapshot and
-    /// reverting the state, then replaying it for real against a bound one unit under that
-    /// cost. Hardcoding an assumed cost would test this contract's arithmetic against
-    /// itself; probing the pool is what makes this the pool's own number.
+    /// reverting the state, then replaying it for real against bounds pinned to that cost.
+    /// Hardcoding an assumed cost would test this contract's arithmetic against itself;
+    /// probing the pool is what makes this the pool's own number.
     function test_swapFForRExactOut_refusesAboveMaxFIn() public {
         bytes32 id = _createNgn();
         _mintOntoCore(id, SPLIT_IN);
@@ -217,6 +231,10 @@ contract RouterTest is ForkFixture {
         vm.prank(address(meta));
         vm.expectRevert(abi.encodeWithSelector(ViFiRouter.MaxFInExceeded.selector, realCost, tooLow));
         router.swapFForRExactOut(id, rOut, tooLow);
+
+        vm.prank(address(meta));
+        uint256 fIn = router.swapFForRExactOut(id, rOut, realCost);
+        assertEq(fIn, realCost, "maxFIn is inclusive: a route costing exactly the bound is accepted");
     }
 
     /// @notice `onlyCore` refuses a caller that is not the bound `MetaVifi`, by the named
