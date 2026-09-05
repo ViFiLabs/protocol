@@ -22,6 +22,61 @@ adapter and the ~80-line cooldown — all three sized under "Prior art". Against
 5,820 that is still close to a **5x** reduction (5,820/1,200 ≈ 4.8), and unlike
 17x it survives being quoted back at us.
 
+> **Recounted at the end of M2d: 3,102 raw / 1,269 code — and the comparable-scope arithmetic
+> has been corrected.** M2d added the two halves of the round trip (`ExitMath` 61/16, the
+> hand-rolled `ViFiRouter` 258/107) plus `expand` and `contract_` inside `MetaVifi`. It rented
+> nothing new, and it un-rented one thing: **D29a** retired `V4Router` from the rented set
+> after a measured build failure, so the router is owned surface that the plan had budgeted as
+> free.
+>
+> **The correction.** Every recount since M1 has added `+78` for a PSM adapter, sized here under
+> "Prior art" as *"the best available estimate for `SUSDSStrategy`"* — that is, a line still
+> owed. M2c **built** it (`SusdsAdapter` 59/28 plus `BaseAYCAdapter` 111/41, 69 code lines), so
+> from M2c onward the 78 is inside `code` already and adding it again counts it twice. M1 and
+> M2b legitimately carry it — the adapter did not exist yet — so only M2c and M2d change. Note the
+> direction: the adjustment sits in the **denominator**, so the double-count was *understating*
+> this design's ratio, not flattering it. Comparable scope is now `code + 708 + 80` — the
+> ~708-line async epoch vault (still omitted; **D25** keeps `vifiUSDC` a 4626 Yearn vault) and
+> the ~80-line cooldown (nothing in `src/` implements one).
+>
+> So **1,269 + 708 + 80 = 2,057** against 5,820, a **2.83x** reduction. Restated on the same
+> corrected basis, M2c was 3.22x rather than the 3.1x recorded above.
+>
+> | milestone | code | comparable scope | vs 5,820 |
+> |---|---|---|---|
+> | M1 | 348 | 1,214 | 4.8x |
+> | M2b | 920 | 1,786 | 3.26x |
+> | M2c | 1,021 | 1,809 | 3.22x |
+> | M2d | 1,269 | 2,057 | **2.83x** |
+>
+> **The trend is the finding, and it runs against the thesis.** Every milestone that buys canon
+> fidelity has bought it in owned lines, and none has given any back. Two distinct causes, worth
+> separating because only one is a decision: M2a *chose* to pay for the ssAMM hook (328 code
+> lines) to get onto one venue, and that was a trade made with the cost visible. D29a was not a
+> choice — the vendored `v4-periphery` does not compile against the pinned `v4-core`, so a
+> component budgeted as rentable simply was not. **D35** is the first identified change that
+> would give lines back (~100, rebasing the hook on OZ's `BaseCustomCurve`), and it is still
+> unbuilt. The 5,820 comparison also remains only as sound as the counting rule on the other
+> side of it, which is not ours.
+>
+> **What the POC now does, end to end.** A user sends USDC and receives circulating RWA fiat,
+> and sends it back and receives USDC: `usdcToFiat` mints both VARQ legs against the oracle rate,
+> swaps the minted R forward through the vpAMM, and sells the fiat through the ssAMM;
+> `fiatToUsdc` reverses it, solving canon's Definition 7 quadratic for the optimal split and
+> exercising the R it buys back. The vpAMM is a rented Uniswap v4 pool with its position held
+> through the rented `PositionManager`; the ssAMM is a v4 pool priced by a hook this project
+> owns. The float earns in sUSDS through Sky's PSM3, and yield is recognized into `A_U`.
+> **Measured on the pinned fork:** 500 USDC round-trips to 499.999999 USDC — a 1-raw-unit loss
+> to rounding, both pools being fee-free — while `navL()` moves by **exactly zero**, on one trip
+> and cumulatively over ten. The user pays the rounding; the vault does not subsidize them.
+>
+> **What it still does not do.** No fees (`γ = 0`, so `Q_U` and `B_U` never accrue and canon's
+> terminal skim is absent). No `λ` funding rule — `λ` is pinned at 1. No impairment waterfall
+> beyond `A_U` absorbing venue friction. No async redemption, which is the 708 lines above and
+> the one block nobody deploys for us. No G-book valuation: `S_G` is a hook ledger and `navL` is
+> deliberately blind to it. No Curator, no multi-venue AYC admission, and no Remark 4 swap-back
+> recovery (**D37**, measured unreachable).
+>
 > **Recounted at the end of M2c: 2,412 raw / 1,021 code.** M2c added the sUSDS venue (67/37)
 > and the AYC plumbing inside `MetaVifi`, and rented nothing new — PSM3 and sUSDS were already
 > in the rented set, so this is the first milestone since M1 that adds a capability without
