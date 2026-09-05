@@ -6,8 +6,8 @@ import {SafeERC20} from "@openzeppelin/contracts/token/ERC20/utils/SafeERC20.sol
 import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
 import {IPoolManager} from "v4-core/src/interfaces/IPoolManager.sol";
 import {IHooks} from "v4-core/src/interfaces/IHooks.sol";
+import {Hooks} from "v4-core/src/libraries/Hooks.sol";
 import {PoolKey} from "v4-core/src/types/PoolKey.sol";
-import {PoolId, PoolIdLibrary} from "v4-core/src/types/PoolId.sol";
 import {Currency as V4Currency} from "v4-core/src/types/Currency.sol";
 import {FT} from "./FT.sol";
 import {RT} from "./RT.sol";
@@ -25,7 +25,6 @@ import {IRateSource} from "./interfaces/IRateSource.sol";
 /// uses for the same collision.
 contract ViFiFactory {
     using SafeERC20 for IERC20;
-    using PoolIdLibrary for PoolKey;
 
     /// @notice Genesis' three degrees of freedom (`Delta^gen_U`, `I_R`, `zeta`) plus the
     /// per-currency wiring. `iota = 0.1` is canon's and lives in `GenesisMath` (D17).
@@ -40,6 +39,7 @@ contract ViFiFactory {
         uint256 buffer; // zeta, WAD fraction in [0, 1)
         uint256 ssammA; // A^ss
         uint256 ssammFee; // f^ss
+        address ssammHook; // the caller-mined SSAMMHook this currency's ssAMM binds to
         uint24 vpammFee;
         int24 vpammTickSpacing;
     }
@@ -47,7 +47,7 @@ contract ViFiFactory {
     error NotDeployer();
     error NotIssuer();
     error ZeroRwaLeg();
-    error ZeroHook();
+    error HookPermissionsMismatch(address hook, uint160 flags, uint160 expected);
     error AmplificationOutOfRange(uint256 a);
     error SsammFeeUnsupported(uint256 fee);
 
@@ -79,27 +79,41 @@ contract ViFiFactory {
     uint24 internal constant SSAMM_POOL_FEE = 0;
     int24 internal constant SSAMM_TICK_SPACING = 1;
 
+    // The five permission bits a `BaseCustomCurve` hook must encode in its own address, read
+    // straight off `BaseCustomCurve.getHookPermissions` (`BaseCustomCurve.sol:293-310`):
+    // beforeInitialize (bind the pool), beforeAddLiquidity and beforeRemoveLiquidity (refuse a
+    // v4 tick position on both sides), beforeSwap and beforeSwapReturnDelta (price the trade on
+    // the custom curve instead). `SSAMMHook` does not override that function, so this IS its
+    // permission set.
+    //
+    // EXACT equality, not a subset. v4 dispatches purely on these bits, so a spare bit makes it
+    // call a callback `BaseHook` answers with `HookNotImplemented` -- a pool that initializes
+    // and then reverts on the operation the spare bit named. `BaseHook`'s own constructor holds
+    // the hook to the same exact equality (`Hooks.validateHookPermissions`, reached from
+    // `BaseHook.sol:74-76`); this is that check restated at the boundary where the address stops
+    // being one we deployed and starts being one the caller handed us.
+    uint160 internal constant SSAMM_HOOK_FLAGS = uint160(
+        Hooks.BEFORE_INITIALIZE_FLAG | Hooks.BEFORE_ADD_LIQUIDITY_FLAG | Hooks.BEFORE_REMOVE_LIQUIDITY_FLAG
+            | Hooks.BEFORE_SWAP_FLAG | Hooks.BEFORE_SWAP_RETURNS_DELTA_FLAG
+    );
+
     MetaVifi public immutable meta;
     IPoolManager public immutable poolManager;
-    SSAMMHook public immutable ssammHook;
     address public immutable deployer;
 
     /// @dev The PoolManager is read off `MetaVifi` rather than passed in again, so the
     /// factory cannot be pointed at one the core does not use — a pool opened on a
     /// different PoolManager would be invisible to navL().
-    /// @dev The hook cannot come from there: `MetaVifi` does not know it, and it cannot,
-    /// because a hook's permissions live in its address bits and so it must be deployed at
-    /// a mined CREATE2 salt before anything that names it (D28/D30). It is an argument, and
-    /// zero is refused — `address(0)` in a `PoolKey` is a valid, hookless vanilla pool, so
-    /// the mistake would open an unpriceable ssAMM rather than revert.
-    /// @dev What is NOT checkable here is that the hook's own `setFactory` names this
-    /// factory: the hook exists first, so the binding can only be made afterwards. A hook
-    /// bound elsewhere makes `createCurrency` revert `SSAMMHook.NotFactory`, which is loud.
-    constructor(MetaVifi meta_, SSAMMHook ssammHook_) {
-        if (address(ssammHook_) == address(0)) revert ZeroHook();
+    /// @dev There is no hook argument any more, and that is D30 reversed. `BaseCustomAccounting`
+    /// stores ONE `PoolKey` and binds it one-shot (`BaseCustomAccounting.sol:105`, `:318-326`),
+    /// so a hook serves exactly one pool and a factory-wide immutable could only ever open one
+    /// currency. The hook is per-currency input instead (`CurrencyParams.ssammHook`), mined
+    /// off-chain because a hook's permissions live in its address bits (D28) and no contract
+    /// can mine at runtime. What the immutable used to provide — the assurance that the
+    /// address really is a hook of the right shape — is now `_checkHookPermissions`.
+    constructor(MetaVifi meta_) {
         meta = meta_;
         poolManager = meta_.poolManager();
-        ssammHook = ssammHook_;
         deployer = msg.sender;
     }
 
@@ -116,10 +130,15 @@ contract ViFiFactory {
     /// at zero) and the ssAMM's fee used to be Curve's to charge; the hook that replaced
     /// Curve prices with no fee term at all. Accepting a nonzero one would register a
     /// currency whose declared fee is silently never taken, which is worse than refusing it.
+    /// @dev `p.ssammHook` is checked here, in the requirements step, and not left to
+    /// `_openSsamm` — the hook is free caller input now that D30 is reversed, and the whole
+    /// safety of taking it from the caller rests on this one line. See
+    /// `_checkHookPermissions`.
     function createCurrency(CurrencyParams calldata p) external returns (bytes32 id) {
         if (msg.sender != deployer) revert NotDeployer();
         if (p.ssammA == 0 || p.ssammA >= MAX_SSAMM_A) revert AmplificationOutOfRange(p.ssammA);
         if (p.ssammFee != 0) revert SsammFeeUnsupported(p.ssammFee);
+        _checkHookPermissions(p.ssammHook);
 
         uint256 oR = IRateSource(p.rateSource).rate();
         GenesisMath.Genesis memory g = GenesisMath.construct(p.provision * USDC_TO_WAD, oR, p.premium, p.buffer);
@@ -187,6 +206,11 @@ contract ViFiFactory {
     /// @dev The allowance goes to the HOOK, not to the PoolManager: `addLiquidity` settles
     /// through the hook's own `unlockCallback`, so the `transferFrom` that pulls both legs
     /// is the hook's, charging this factory as `addLiquidity`'s caller.
+    /// @dev WHICH hook is read off the registered `ssammKey`, not off a factory-wide immutable
+    /// — there is no such immutable now that one hook serves one pool. The key is the
+    /// authority: `MetaVifi.registerCurrency` refuses to store one whose hook is not itself
+    /// bound to that exact key, so the address reached here is the same one `createCurrency`
+    /// initialized the pool with.
     /// @dev There is no slippage floor because `addLiquidity` takes none — and Curve's
     /// `min_mint_amount = 0` reasoning does not carry over, because the question it answered
     /// is different here. The window is still open in code: `SSAMMHook.addLiquidity` is
@@ -233,7 +257,8 @@ contract ViFiFactory {
         // whose amplification is zero, and `initializePool` writes both scales in the same
         // statement as the amplification.
         bool ftIsCurrency0 = V4Currency.unwrap(c.ssammKey.currency0) == address(c.ft);
-        (uint256 scale0, uint256 scale1) = ssammHook.wadScales();
+        SSAMMHook hook = SSAMMHook(address(c.ssammKey.hooks));
+        (uint256 scale0, uint256 scale1) = hook.wadScales();
         uint256 rwaAmount = g.wF / (ftIsCurrency0 ? scale1 : scale0);
         // GenesisMath.ZeroPoolLeg only guards Y_F; W_F can still floor to zero once scaled
         // to rwaFiat's decimals here, one step further down a chain GenesisMath cannot see
@@ -248,10 +273,10 @@ contract ViFiFactory {
         IERC20(address(c.ft)).safeTransferFrom(msg.sender, address(this), g.wF);
         IERC20(c.rwaFiat).safeTransferFrom(msg.sender, address(this), rwaAmount);
 
-        IERC20(address(c.ft)).forceApprove(address(ssammHook), g.wF);
-        IERC20(c.rwaFiat).forceApprove(address(ssammHook), rwaAmount);
+        IERC20(address(c.ft)).forceApprove(address(hook), g.wF);
+        IERC20(c.rwaFiat).forceApprove(address(hook), rwaAmount);
 
-        ssammHook.addLiquidity(
+        hook.addLiquidity(
             BaseCustomAccounting.AddLiquidityParams({
                 amount0Desired: amount0,
                 amount1Desired: amount1,
@@ -273,15 +298,19 @@ contract ViFiFactory {
     /// currency0 < currency1, FT is CREATEd at a nonce-dependent address two lines before
     /// this call, and every amount the hook is later handed is `(amount0, amount1)` in THAT
     /// order. Curve was told `[ft, rwaFiat]` and could be; v4 cannot.
-    /// @dev The hook is configured BEFORE the pool is initialised, and that order is now
-    /// load-bearing rather than merely tidy: `_ssammParityPriceX96` prices the pool off the
-    /// scale `initializePool` froze, so the freeze has to have happened. Nothing about
-    /// `initializePool` needs the v4 pool to exist — a `PoolId` is a hash of the key, and this
-    /// hook takes no `beforeInitialize` — while `initializePool` is where a leg wider than 18
-    /// decimals is refused BY NAME (`UnsupportedDecimals`), which is the class of anonymous
-    /// failure this design has spent two tasks eliminating. Reversed, the price would be
-    /// computed against an unconfigured pool's zero scale and divide by zero, and a
-    /// 78-decimal leg would reach that division before anything named it.
+    /// @dev There is no separate hook-configuration call any more. `initialize` IS the
+    /// configuration: the hook binds this key and freezes both legs' decimal scales from
+    /// inside its own `beforeInitialize` (`SSAMMHook._beforeInitialize`), which is also where
+    /// a leg wider than 18 decimals is refused BY NAME (`UnsupportedDecimals`). A hook already
+    /// bound to some other pool refuses here too, with `BaseCustomAccounting.AlreadyInitialized`
+    /// bubbling out through v4's `HookCallFailed` wrapper — the one thing a permissionless
+    /// `PoolManager.initialize` can do to a mined-but-unbound hook is take it first, which
+    /// costs the caller one mined address and never opens a currency on a hook someone else
+    /// controls.
+    /// @dev The price is therefore computed BEFORE the call that would freeze the scale it
+    /// needs, which is why `_ssammParityPriceX96` reads `wadScale(currency)` — a pure function
+    /// of the leg's `decimals()` — rather than the frozen `wadScales()` pair. Reading the pair
+    /// here would read `(0, 0)` and divide by zero.
     function _openSsamm(CurrencyParams calldata p, address ft) internal returns (PoolKey memory key) {
         (V4Currency c0, V4Currency c1) = p.rwaFiat < ft
             ? (V4Currency.wrap(p.rwaFiat), V4Currency.wrap(ft))
@@ -291,9 +320,10 @@ contract ViFiFactory {
             currency1: c1,
             fee: SSAMM_POOL_FEE,
             tickSpacing: SSAMM_TICK_SPACING,
-            hooks: IHooks(address(ssammHook))
+            hooks: IHooks(p.ssammHook)
         });
-        poolManager.initialize(key, _ssammParityPriceX96(key.toId(), V4Currency.unwrap(c0) == ft));
+        bool ftIsCurrency0 = V4Currency.unwrap(c0) == ft;
+        poolManager.initialize(key, _ssammParityPriceX96(p.ssammHook, ftIsCurrency0 ? c1 : c0, ftIsCurrency0));
     }
 
     /// @dev The RT/FT vpAMM leg as a vanilla full-range Uniswap v4 pool, no hook, opened at
@@ -338,24 +368,60 @@ contract ViFiFactory {
     /// FT is worth one whole unit of fiat, off by the entire decimal gap. This is why
     /// `_sqrtPriceX96` above is not reused: it answers a different question (FT against RT at
     /// a rate) and needs no decimal correction precisely because that pair has no gap.
-    /// @dev The fiat leg's scale is READ BACK OFF THE HOOK, not re-derived from a live
-    /// `decimals()` and not assumed to be 6. The hook scales its own reserves by
-    /// `10 ** (18 - decimals)` frozen at `initializePool`, and a pool whose opening price and
-    /// whose curve disagreed about the gap would be wrong in the one place nothing reads
-    /// again until a swap. Taking the number from the contract that will use it is what makes
-    /// that agreement a fact rather than an assertion about a token's good behaviour.
+    /// @dev The fiat leg's scale is TAKEN OFF THE HOOK, not re-derived from a live `decimals()`
+    /// here and not assumed to be 6. The hook scales its own reserves by the same
+    /// `10 ** (18 - decimals)` it hands back, and a pool whose opening price and whose curve
+    /// disagreed about the gap would be wrong in the one place nothing reads again until a
+    /// swap. One derivation, read by both, is what makes that agreement a fact rather than an
+    /// assertion about a token's continued good behaviour.
+    /// @dev It is `wadScale(currency)` and NOT the frozen `wadScales()` pair, and the
+    /// difference is an ordering fact, not a preference. This price is an ARGUMENT to
+    /// `poolManager.initialize`, and that call is what runs the hook's `beforeInitialize` and
+    /// freezes the pair — so the pair is still `(0, 0)` when this runs and reading it would
+    /// divide by zero. `wadScale` is a pure function of the leg's `decimals()`, independent of
+    /// the binding, so it answers the same number before the pool exists that `wadScales()`
+    /// will report after. `seedCurrency` reads the frozen pair instead because it runs later,
+    /// and by then the frozen number is the stronger one to read.
+    /// @dev Only the FIAT leg is read. `FT_UNIT` is the FT's own whole unit and the FT is this
+    /// factory's own 18-dp token, so its scale is 1 by construction; the hook reads it anyway,
+    /// inside `beforeInitialize`, one call later.
     /// @dev `FT_UNIT / scale` is exact and cannot divide by zero: the scale is
-    /// `10 ** (18 - dec)` for some `dec <= 18` (the hook refuses wider by name), so it divides
-    /// 1e18 exactly and is at least 1 for any pool `initializePool` has run on — which
-    /// `_openSsamm` guarantees by calling it one line above.
+    /// `10 ** (18 - dec)` for some `dec <= 18` — the hook refuses a wider leg by name from
+    /// inside this very call, which is why an unpriceable fiat leg fails as
+    /// `UnsupportedDecimals` rather than as a panic — so it divides 1e18 exactly and is at
+    /// least 1.
     /// @dev `sqrt(x * 2^192) = sqrt(x) * 2^96`; mulDiv carries the 512-bit intermediate. The
     /// largest reachable result is a 0-dp fiat leg as currency1, `sqrt(1e18 * 2^192) ~ 2.5e37`,
     /// far below 2^160, so the cast cannot truncate — and both extremes sit well inside
     /// TickMath's `MIN_SQRT_PRICE`/`MAX_SQRT_PRICE`, so v4 accepts the price it is handed.
-    function _ssammParityPriceX96(PoolId, bool ftIsCurrency0) internal view returns (uint160) {
-        (uint256 scale0, uint256 scale1) = ssammHook.wadScales();
-        uint256 fiatUnit = FT_UNIT / (ftIsCurrency0 ? scale1 : scale0);
+    function _ssammParityPriceX96(address hook, V4Currency fiatLeg, bool ftIsCurrency0)
+        internal
+        view
+        returns (uint160)
+    {
+        uint256 fiatUnit = FT_UNIT / SSAMMHook(hook).wadScale(fiatLeg);
         uint256 ratioX192 = ftIsCurrency0 ? Math.mulDiv(fiatUnit, Q192, FT_UNIT) : Math.mulDiv(FT_UNIT, Q192, fiatUnit);
         return uint160(Math.sqrt(ratioX192));
+    }
+
+    /// @dev The check that makes a caller-supplied hook safe to open a currency on, and the
+    /// replacement for the trust the factory-wide immutable used to carry. A v4 hook declares
+    /// nothing to the PoolManager: its permissions ARE the bottom 14 bits of its address
+    /// (D28), which is why one has to be deployed at a mined CREATE2 salt. So this reads the
+    /// address, exactly as v4 will, and refuses anything but `SSAMM_HOOK_FLAGS`.
+    /// @dev Zero is refused by the same line and needs no guard of its own: `address(0)` masks
+    /// to no flags at all, and it is the misconfiguration that most needs naming — a `PoolKey`
+    /// with no hook is not an error to v4 but a perfectly valid VANILLA pool, so without this
+    /// the factory would open, price and register an ssAMM with no curve behind it and no
+    /// `shares` row to hold `S_G`.
+    /// @dev What this does NOT prove is that the address is an `SSAMMHook` rather than some
+    /// other contract mined to the same bits. Nothing at this boundary can: the caller is the
+    /// deployer (`createCurrency` is deployer-gated), so a hostile hook here is the deployer
+    /// attacking their own protocol. The bits are what a MISTAKE gets wrong, and the mistake
+    /// is what this refuses. `MetaVifi.registerCurrency` then makes the hook certify the key
+    /// it is bound to, which is the second half of the same question.
+    function _checkHookPermissions(address hook) internal pure {
+        uint160 flags = uint160(hook) & Hooks.ALL_HOOK_MASK;
+        if (flags != SSAMM_HOOK_FLAGS) revert HookPermissionsMismatch(hook, flags, SSAMM_HOOK_FLAGS);
     }
 }

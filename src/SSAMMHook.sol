@@ -135,7 +135,7 @@ contract SSAMMHook is BaseCustomCurve {
     /// The base half of this reverts `AlreadyInitialized` on any second key
     /// (`BaseCustomAccounting.sol:320`), which is what makes the hook single-pool.
     /// @dev Both scales are read into locals BEFORE anything is written, and the base's
-    /// binding runs between the reads and the writes. Each `_wadScale` calls out to a token
+    /// binding runs between the reads and the writes. Each `wadScale` calls out to a token
     /// this contract has never seen, so no half-written configuration may be observable while
     /// one is outstanding -- a pool published with its second leg still scaling to zero prices
     /// every trade against it wrong. Reading first means an observer inside either
@@ -148,8 +148,8 @@ contract SSAMMHook is BaseCustomCurve {
         override
         returns (bytes4)
     {
-        uint256 scale0 = _wadScale(key.currency0);
-        uint256 scale1 = _wadScale(key.currency1);
+        uint256 scale0 = wadScale(key.currency0);
+        uint256 scale1 = wadScale(key.currency1);
         bytes4 selector = super._beforeInitialize(sender, key, sqrtPriceX96);
         wadScale0 = scale0;
         wadScale1 = scale1;
@@ -438,18 +438,29 @@ contract SSAMMHook is BaseCustomCurve {
         return roundUp ? Math.ceilDiv(amountWad, scale) : amountWad / scale;
     }
 
-    /// @dev One leg's scale factor, `10 ** (18 - decimals)`. A leg wider than WAD is refused BY
-    /// NAME, because `18 - decimals` would otherwise underflow into an anonymous panic.
-    function _wadScale(V4Currency currency) private view returns (uint256) {
+    /// @notice Both legs of the pool, in TOKEN units, in the key's own currency order.
+    function reserves() external view returns (uint256 r0, uint256 r1) {
+        return (reserve0, reserve1);
+    }
+
+    /// @notice One leg's scale factor, `10 ** (18 - decimals)`, derived live from the token.
+    /// A leg wider than WAD is refused BY NAME, because `18 - decimals` would otherwise
+    /// underflow into an anonymous panic.
+    /// @dev Public, and not merely the private helper `_beforeInitialize` uses, because
+    /// `ViFiFactory` has to know one leg's scale BEFORE the pool exists. The parity price is
+    /// an ARGUMENT to `poolManager.initialize`, and that call is what runs `_beforeInitialize`
+    /// and freezes `wadScales()` -- so a factory reading the frozen pair would read `(0, 0)`
+    /// and divide by zero. This function is a pure function of the token's `decimals()` and
+    /// does not depend on the binding, so it answers before it as well as after.
+    /// @dev Exposing this derivation rather than letting the factory write its own is the
+    /// point: `wadScales()`'s own note explains why one number derived in three places, with
+    /// nothing checking any of them against the others, is the defect to avoid. This is that
+    /// one derivation, read by both callers.
+    function wadScale(V4Currency currency) public view returns (uint256) {
         address token = V4Currency.unwrap(currency);
         uint8 dec = IERC20Metadata(token).decimals();
         if (dec > 18) revert UnsupportedDecimals(token, dec);
         return 10 ** (18 - dec);
-    }
-
-    /// @notice Both legs of the pool, in TOKEN units, in the key's own currency order.
-    function reserves() external view returns (uint256 r0, uint256 r1) {
-        return (reserve0, reserve1);
     }
 
     /// @notice The decimal scales this pool's two legs were FROZEN at, `10 ** (18 - dec)`

@@ -22,18 +22,12 @@ import {ExitMath} from "./ExitMath.sol";
 import {SusdsAdapter} from "./SusdsAdapter.sol";
 import {IRateSource} from "./interfaces/IRateSource.sol";
 
-/// @notice The one thing the core needs from the factory bound to it: which ssAMM hook that
-/// factory builds its pool keys with. Declared inline rather than by importing
-/// `ViFiFactory`, which already imports this file.
-interface ISsammHookSource {
-    function ssammHook() external view returns (address);
-}
-
-/// @notice The one thing the core needs from that hook: whether it has configured a pool.
-/// `A^ss` is nonzero for exactly the ids `initializePool` was called on, so this answers
-/// "is this key one the factory really opened" for every field of the key at once.
+/// @notice The one thing the core needs from an ssAMM hook: the pool it is BOUND to. One hook
+/// serves one pool, bound one-shot from its own `beforeInitialize`, so this answers "is this
+/// key the pool this hook prices" for every field of the key at once. Declared inline rather
+/// than by importing `SSAMMHook`, which pulls in the whole v4 hook stack.
 interface ISsammHook {
-    function amplification(PoolId id) external view returns (uint256);
+    function poolKey() external view returns (PoolKey memory);
 }
 
 /// @notice The one thing the core needs from the bound router: the forward vpAMM swap
@@ -543,32 +537,33 @@ contract MetaVifi {
         // an error, since `address(0)` in a `PoolKey` is a valid hookless vanilla one — and
         // that pool has no curve to price it and no `shares` row behind it.
         //
-        // The hook is read off the bound factory, the only reference the core has: it is
-        // the address the deployer chose when they constructed the factory, and the factory
-        // is itself once-only and deployer-bound. Reading it back is what makes this a check
-        // on the KEY rather than a restatement of it.
+        // The hook is no longer read off the factory, because the factory no longer has one:
+        // a `BaseCustomCurve` hook serves exactly ONE pool, so the factory takes a freshly
+        // mined hook per currency instead (D30 reversed) and there is nothing factory-wide
+        // left to compare against. The hook named by the key ANSWERS FOR ITSELF instead: it
+        // binds its `PoolKey` one-shot inside its own `beforeInitialize` and hands the bound
+        // key back, so `poolKey().toId() == ssammKey.toId()` says this hook really is the one
+        // pricing this exact pool -- which is a STRONGER statement than the old read, not a
+        // weaker one. The old check could only say "the key names the factory's hook"; an
+        // unbound hook of the right address passed it. This one cannot be passed by a hook
+        // that has not been initialised at all (its key is zero) nor by one bound elsewhere.
         //
         // `fee` and `tickSpacing` are the factory's constants and the core holds no copy, so
         // comparing them by equality could only assert agreement with a second copy invented
-        // here. The hook answers instead: `A^ss` is nonzero for exactly the ids
-        // `initializePool` was called on, and a `PoolId` is the hash of every field, so one
-        // read settles both remaining fields -- and any field a future key gains.
+        // here. A `PoolId` is the hash of every field, so the one read above settles both
+        // remaining fields -- and any field a future key gains.
         //
-        // That makes the `hooks` clause above SUBSUMED, and it is kept anyway. `PoolId`
-        // hashes the `hooks` field too, so a key naming a different hook derives a different
-        // id, which necessarily has zero amplification -- the amplification clause alone
-        // already refuses everything the `hooks` clause refuses. Measured: deleting the
-        // `hooks` clause and keeping this one fails no test (mutation M-13 in the task-5
-        // report). It does NOT earn its place on coverage and should not be read as if it
-        // did. It is retained because the guarantee that makes it redundant lives outside
-        // this contract -- v4's `PoolId` derivation, which we rent -- so if that derivation
-        // changed, or if the amplification clause were later narrowed, this is the check
-        // still standing. Same standing as the `NoLiquidityMinted` guard below.
-        address ssammHook = ISsammHookSource(factory).ssammHook();
+        // The zero clause is NOT subsumed and is the reason it is written separately: with no
+        // hook, `poolKey()` is a call to an address with no code, which reverts with no data
+        // at all. `address(0)` in a `PoolKey` is not an error to v4 but a valid, hookless
+        // VANILLA pool, so this is a real misconfiguration to name rather than to panic on.
+        address ssammHook = address(c.ssammKey.hooks);
         (lo, hi) = address(c.ft) < c.rwaFiat ? (address(c.ft), c.rwaFiat) : (c.rwaFiat, address(c.ft));
         if (
-            V4Currency.unwrap(c.ssammKey.currency0) != lo || V4Currency.unwrap(c.ssammKey.currency1) != hi
-                || address(c.ssammKey.hooks) != ssammHook || ISsammHook(ssammHook).amplification(c.ssammKey.toId()) == 0
+            ssammHook == address(0) || V4Currency.unwrap(c.ssammKey.currency0) != lo
+                || V4Currency.unwrap(c.ssammKey.currency1) != hi
+                || PoolId.unwrap(PoolIdLibrary.toId(ISsammHook(ssammHook).poolKey()))
+                    != PoolId.unwrap(c.ssammKey.toId())
         ) revert KeyMismatch(id);
         // X_R is WAD; the float is USDC 6 dp. The floor can leave under one 6-dp unit of
         // X_R undrawn — both sides of that residue are core-held (the float keeps it, the
