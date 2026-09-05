@@ -55,7 +55,7 @@ contract AycTest is ForkFixture {
     // `Mint.t.sol` and `Genesis.t.sol` derive it: O_R = 1e26 / 75018, I_R = O_R / 20.
     uint256 internal constant PREMIUM = 66650670505745287797;
 
-    uint256 internal constant SSAMM_A = 100;
+    uint256 internal constant SSAMM_A = 1_000;
     uint256 internal constant SSAMM_FEE = 0;
     uint24 internal constant VPAMM_FEE = 0;
     int24 internal constant VPAMM_TICK_SPACING = 60;

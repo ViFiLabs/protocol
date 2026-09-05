@@ -64,7 +64,7 @@ contract MintTest is ForkFixture {
     uint256 internal constant PREMIUM = 66650670505745287797;
 
     // Registration-fixed per DESIGN-createCurrency.md D17.
-    uint256 internal constant SSAMM_A = 100;
+    uint256 internal constant SSAMM_A = 1_000;
     uint256 internal constant SSAMM_FEE = 0;
     uint24 internal constant VPAMM_FEE = 0;
     int24 internal constant VPAMM_TICK_SPACING = 60;

@@ -27,12 +27,17 @@ import {HookMiner} from "v4-periphery/test/shared/HookMiner.sol";
 /// the genesis `W_F` paired against `rwaFiat`.
 /// @dev `ROUTE_IN` is deliberately far under `EXPAND_IN` (the vpAMM-only fixtures' 10,000
 /// USDC): the genesis ssAMM seed here is worth only the Issuer's 10% leg
-/// (`GenesisMath.Genesis.wF`, ~13,996,640 vNGN paired 1:1 against ~13,996,640 cNGN, measured
-/// against this fixture's own numbers), and `usdcToFiat` sells the WHOLE of `expansion`'s output
-/// into it in one exact-input trade. Measured on this fixture: 200,000 USDC still prices
-/// (draining ~100% of the seeded fiat reserve), 500,000 does not --
+/// (`GenesisMath.Genesis.wF`, ~251,939,534 vNGN paired 1:1 against ~251,939,534 cNGN -- roughly
+/// $189,000 a side at the genesis rate, measured off `hook.reserves`), and `usdcToFiat` sells
+/// the WHOLE of `expansion`'s output into it in one exact-input trade. Measured on this fixture
+/// by bisection: 7,519,531 USDC still prices, 7,539,062 does not --
 /// `test_usdcToFiat_letsAnUnpriceableLegBubble` is deliberately sized past that line;
-/// `ROUTE_IN` is sized two orders of magnitude under it.
+/// `ROUTE_IN` is sized four orders of magnitude under it.
+/// @dev THE CEILING IS THE SEED'S, NOT THE CURVE'S. At `PROVISION = 100_000e6` the seed was
+/// ~13,996,640 a side and the same bisection sat near 100,000 USDC; an 18x provision bought
+/// ~75x ceiling. `SSAMM_A` shifts this line but does not set it -- raising A from 100 to 1_000
+/// improved execution near balance (+3.33% on a 10,000 USDC trade) while LOWERING the ceiling,
+/// because amplification flattens the curve near parity and steepens it away from parity.
 contract RouteTest is ForkFixture {
     MetaVifi internal meta;
     ViFiFactory internal factory;
@@ -42,11 +47,11 @@ contract RouteTest is ForkFixture {
 
     // Mirrors Expansion.t.sol / Contraction.t.sol's genesis sizing exactly -- the fixture that
     // proved this currency's registration, mint and swap paths, reused rather than re-derived.
-    uint256 internal constant GENESIS_FLOAT = 100_000e6;
-    uint256 internal constant PROVISION = 100_000e6;
+    uint256 internal constant GENESIS_FLOAT = 1_800_000e6;
+    uint256 internal constant PROVISION = 1_800_000e6;
     uint256 internal constant BUFFER = 0.5e18;
     uint256 internal constant PREMIUM = 66650670505745287797;
-    uint256 internal constant SSAMM_A = 100;
+    uint256 internal constant SSAMM_A = 1_000;
     uint256 internal constant SSAMM_FEE = 0;
     uint24 internal constant VPAMM_FEE = 0;
     int24 internal constant VPAMM_TICK_SPACING = 60;
@@ -57,7 +62,7 @@ contract RouteTest is ForkFixture {
 
     // Past the point the same seed stops pricing (measured: 200,000 succeeds, 500,000 does
     // not) -- what `test_usdcToFiat_letsAnUnpriceableLegBubble` drives.
-    uint256 internal constant UNPRICEABLE_IN = 500_000e6;
+    uint256 internal constant UNPRICEABLE_IN = 20_000_000e6;
 
     function setUp() public override {
         super.setUp();
@@ -215,9 +220,9 @@ contract RouteTest is ForkFixture {
     /// unsigned-underflow panic on the next line.
     /// @dev THE BOUND IS MEASURED, NOT DERIVED. Both pools carry zero fee in this fixture
     /// (`VPAMM_FEE`/`SSAMM_FEE = 0`), so the whole of `loss` is fixed-point rounding plus the
-    /// curvature of a `ROUTE_IN`-sized trade against reserves worth roughly $10,500 on each
-    /// side of the ssAMM (28x `ROUTE_IN`) and $50,000/$66,000,000-ish worth on the vpAMM --
-    /// both deep relative to this trade. Measured on this fixture: exactly 1 raw USDC unit
+    /// curvature of a `ROUTE_IN`-sized trade against reserves worth roughly $189,000 on each
+    /// side of the ssAMM (378x `ROUTE_IN`) and a vpAMM that scales with `PROVISION` alongside
+    /// it -- both very deep relative to this trade. Measured on this fixture: exactly 1 raw USDC unit
     /// (1e-6 USD) of loss on 500 USDC round-tripped, a fraction of 2e-9. The bound below is
     /// 1000x that measured value (0.001 USDC) -- enough margin to survive a change in genesis
     /// sizing without being wide enough to hide a real leak, which (per the plan's own warning
@@ -442,8 +447,9 @@ contract RouteTest is ForkFixture {
     /// `WrappedError`, and this route does NOT catch it into a generic failure -- the inner
     /// selector survives intact. Per the plan's Step 4.
     /// @dev `UNPRICEABLE_IN` sizes `expansion`'s `ftOut` past what the genesis-only ssAMM seed
-    /// can price in one exact-input trade -- measured on this fixture (file docblock): 200,000
-    /// USDC still prices, 500,000 does not. `SsammMath.DidNotConverge` (extreme skew) is the
+    /// can price in one exact-input trade -- measured on this fixture (file docblock): 7,519,531
+    /// USDC still prices, 7,539,062 does not. It carries ~2.65x headroom over that boundary so a
+    /// change in genesis sizing does not silently make this test vacuous. `SsammMath.DidNotConverge` (extreme skew) is the
     /// error that actually fires here, verified by decoding the real revert data on this
     /// fixture rather than assumed from the two the hook's own docblock names.
     /// @dev Production change this catches: wrapping the ssAMM `_swap` call in a try/catch

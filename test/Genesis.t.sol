@@ -37,7 +37,7 @@ contract GenesisTest is TokenizedStrategyBootstrap {
     int24 internal constant VPAMM_TICK_SPACING = 60;
 
     // Registration-fixed per DESIGN-createCurrency.md D17.
-    uint256 internal constant SSAMM_A = 100;
+    uint256 internal constant SSAMM_A = 1_000;
     uint256 internal constant SSAMM_FEE = 0;
 
     // Genesis sizing: the float the LP funds, the provision the end-to-end test

@@ -43,7 +43,7 @@ contract FloatStrategyTest is TokenizedStrategyBootstrap {
     // zeta, the buffer fraction, and A^ss. Registration-fixed per DESIGN-createCurrency.md
     // D17; restated here rather than read off the factory.
     uint256 internal constant BUFFER = 0.5e18;
-    uint256 internal constant SSAMM_A = 100;
+    uint256 internal constant SSAMM_A = 1_000;
 
     function setUp() public override {
         super.setUp();
