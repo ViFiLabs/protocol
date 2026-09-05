@@ -1,7 +1,8 @@
 # POC: renting the protocol
 
 > Design spec for the rented-infrastructure POC, built on branch `poc/external-infra`.
-> Milestone 1 is delivered; milestone 2 is not started. Nothing is deployed anywhere —
+> Milestones 1 and 2 are delivered (M2a-M2e); the round trip works end to end. Nothing is
+> deployed anywhere —
 > the whole thing lives as fork tests against pinned Base mainnet.
 
 ## Thesis
@@ -22,6 +23,38 @@ adapter and the ~80-line cooldown — all three sized under "Prior art". Against
 5,820 that is still close to a **5x** reduction (5,820/1,200 ≈ 4.8), and unlike
 17x it survives being quoted back at us.
 
+> **Recounted at the end of M2e: 2,999 raw / 1,140 code — and the ratio has moved back TOWARDS
+> the thesis for the first time since milestone 1.** Comparable scope is
+> **1,140 + 708 + 80 = 1,928** against 5,820, a **3.02x** reduction, up from 2.82x.
+>
+> M2e reversed **D30** (one hook for every currency) in favour of one hook per pool, which is
+> what OpenZeppelin's `BaseCustomCurve` requires, and rebased `SSAMMHook` on it: **332 → 175
+> code lines, −157.** `ViFiFactory` gave back **+22** for the permission-bit check that now
+> guards a caller-supplied hook address, and `MetaVifi` −1, for a net **−136**.
+>
+> **This is the first milestone that returned owned surface rather than spending it**, and it is
+> worth being precise about why, because the justification recorded in D35 was wrong. That
+> decision cited `univifi`'s 370/225 against our 652/328 as evidence of ~100 wasted lines. The
+> comparison was never like-for-like: `univifi`'s hook is single-pool *because the base forces
+> it to be*, so a real part of our excess was `mapping(PoolId => …)` keying — a capability, not
+> waste. The saving turned out larger than forecast anyway, but it came mostly from the
+> consequences of dropping multi-pool support, not from inheriting a base class.
+>
+> **What it cost, in three parts.** The suite runs 1.74x slower in wall-clock (2.89s → 5.03s),
+> because every currency now needs its own mined CREATE2 salt. `createCurrency` is no longer
+> self-contained — mining is off-chain, and the factory verifies the hook's permission bits at
+> the boundary in place of the trust an immutable singleton used to give for free. And v4-core
+> now points at `d153b04`, which is **post-`v4.0.0` and untagged**: `BaseCustomCurve` needs
+> `types/PoolOperation.sol`, no released v4-core has it, and both uniswap-hooks releases pin the
+> same unreleased commit. The POC depends on an unreleased core as a direct result.
+>
+> **One consequence recorded but deliberately not acted on:** that same v4-core move dissolved
+> the build failure behind **D29a**. `V4Router` compiles now. Its other objections stand — an
+> exact `0.8.26` pragma against our `0.8.30` house pin, and inheriting multi-hop calldata
+> decoding for two fixed one-hop routes — but "it does not build" is no longer among them. At
+> `ViFiRouter`'s 152 code lines that is the largest remaining rentable block, and a better
+> target than this one was.
+>
 > **Recounted at the end of M2d: 3,102 raw / 1,269 code — and the comparable-scope arithmetic
 > has been corrected.** M2d added the two halves of the round trip (`ExitMath` 61/16, the
 > hand-rolled `ViFiRouter` 258/107) plus `expansion` and `contraction` inside `MetaVifi`. It rented
