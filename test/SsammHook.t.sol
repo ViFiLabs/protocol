@@ -421,7 +421,9 @@ contract SsammHookTest is ForkFixture {
         uint256 minted = hook.addLiquidity(probeKey, a0, a1, lp);
         vm.stopPrank();
 
-        assertEq(minted, FIRST_DEPOSIT_SHARES, "the probe's 6 decimals were read and applied");
+        assertEq(
+            minted, FIRST_DEPOSIT_SHARES - hook.MINIMUM_LIQUIDITY(), "the probe's 6 decimals were read and applied"
+        );
     }
 
     function test_initializePool_revertsOnASecondCall() public {
@@ -464,9 +466,12 @@ contract SsammHookTest is ForkFixture {
         vm.prank(lp);
         uint256 minted = hook.addLiquidity(key, a0, a1, lp);
 
-        assertEq(minted, FIRST_DEPOSIT_SHARES, "shares == D == the balanced legs in WAD");
-        assertEq(hook.totalShares(id), FIRST_DEPOSIT_SHARES, "and the whole supply is that deposit");
-        assertEq(hook.shares(id, lp), FIRST_DEPOSIT_SHARES, "credited to the depositor");
+        // D36: MINIMUM_LIQUIDITY (1000 wei of shares) is locked out of the first deposit, so
+        // the depositor is credited D minus that lock rather than the whole of D.
+        assertEq(minted, FIRST_DEPOSIT_SHARES - hook.MINIMUM_LIQUIDITY(), "shares == D - MINIMUM_LIQUIDITY");
+        assertEq(hook.totalShares(id), FIRST_DEPOSIT_SHARES, "the whole supply, lock included, is D");
+        assertEq(hook.shares(id, lp), FIRST_DEPOSIT_SHARES - hook.MINIMUM_LIQUIDITY(), "credited to the depositor");
+        assertEq(hook.shares(id, address(0)), hook.MINIMUM_LIQUIDITY(), "the lock sits on the zero address");
 
         (uint256 r0, uint256 r1) = hook.reserves(id);
         assertEq(r0, a0, "reserve0 in TOKEN units");
@@ -499,7 +504,11 @@ contract SsammHookTest is ForkFixture {
         assertEq(
             hook.shares(id, issuer), FIRST_DEPOSIT_SHARES + FIRST_DEPOSIT_SHARES / 2, "the depositor's running total"
         );
-        assertEq(hook.shares(id, lp), FIRST_DEPOSIT_SHARES, "and nobody else's balance moved");
+        // lp made the first deposit, so its own balance is D minus the D36 lock, not the
+        // whole of D -- the later deposits above are unaffected by that lock either way.
+        assertEq(
+            hook.shares(id, lp), FIRST_DEPOSIT_SHARES - hook.MINIMUM_LIQUIDITY(), "and nobody else's balance moved"
+        );
     }
 
     /// @dev The discriminator between "pro-rata on D" and "pro-rata on the sum of the legs".
@@ -549,7 +558,11 @@ contract SsammHookTest is ForkFixture {
         uint256 minted = hook.addLiquidity(mirrorKey, a0, a1, lp);
         vm.stopPrank();
 
-        assertEq(minted, FIRST_DEPOSIT_SHARES, "the same balanced pair mints the same D either way up");
+        assertEq(
+            minted,
+            FIRST_DEPOSIT_SHARES - hook.MINIMUM_LIQUIDITY(),
+            "the same balanced pair mints the same D-less-the-lock either way up"
+        );
         (uint256 r0, uint256 r1) = hook.reserves(mirrorKey.toId());
         assertEq(r0, a0, "reserve0 is the leg that sorted first");
         assertEq(r1, a1, "and reserve1 the one that sorted second");
@@ -567,10 +580,12 @@ contract SsammHookTest is ForkFixture {
         vm.prank(lp);
         uint256 minted = hook.addLiquidity(key, a0, a1, issuer);
 
-        assertEq(minted, FIRST_DEPOSIT_SHARES, "the same D is minted");
-        assertEq(hook.shares(id, issuer), FIRST_DEPOSIT_SHARES, "credited to the named recipient");
+        assertEq(minted, FIRST_DEPOSIT_SHARES - hook.MINIMUM_LIQUIDITY(), "D minus the D36 lock is minted");
+        assertEq(
+            hook.shares(id, issuer), FIRST_DEPOSIT_SHARES - hook.MINIMUM_LIQUIDITY(), "credited to the named recipient"
+        );
         assertEq(hook.shares(id, lp), 0, "and not to the payer");
-        assertEq(hook.totalShares(id), FIRST_DEPOSIT_SHARES, "supply is unaffected by who holds it");
+        assertEq(hook.totalShares(id), FIRST_DEPOSIT_SHARES, "supply, lock included, is unaffected by who holds it");
 
         assertEq(ftBefore - ft.balanceOf(lp), FT_LEG, "the payer still paid the FT leg");
         assertEq(fiatBefore - IERC20(Addresses.CNGN).balanceOf(lp), FIAT_LEG, "and the fiat leg");
@@ -607,6 +622,85 @@ contract SsammHookTest is ForkFixture {
         hook.addLiquidity(other, a0, a1, lp);
     }
 
+    /*  D36: MINIMUM_LIQUIDITY lock  */
+
+    /// @notice D36: `MINIMUM_LIQUIDITY` is burned to `address(0)` on every pool's first
+    /// deposit. Three properties in one test: the depositor is short exactly the lock, the
+    /// lock sits INSIDE `totalShares` rather than being an extra mint nobody paid for, and
+    /// the lock is not attributable to any address that could ever call `removeLiquidity` --
+    /// there is no private key for `address(0)`.
+    function test_addLiquidity_locksMinimumLiquidityOnTheFirstDeposit() public {
+        (uint256 a0, uint256 a1) = _legs(FT_LEG, FIAT_LEG);
+        vm.prank(lp);
+        uint256 minted = hook.addLiquidity(key, a0, a1, lp);
+
+        uint256 lock = hook.MINIMUM_LIQUIDITY();
+        assertEq(minted, FIRST_DEPOSIT_SHARES - lock, "the depositor is short exactly the lock");
+        assertEq(hook.totalShares(id), FIRST_DEPOSIT_SHARES, "the lock sits inside totalShares, not on top of it");
+        assertEq(hook.shares(id, lp), minted, "credited to the depositor, lock excluded");
+        assertEq(hook.shares(id, address(0)), lock, "the lock itself sits on the zero address");
+
+        // Not attributable to any WITHDRAWABLE holder: lp can withdraw at most what it was
+        // credited, never the pool's whole totalShares.
+        vm.prank(lp);
+        vm.expectRevert(SSAMMHook.InsufficientShares.selector);
+        hook.removeLiquidity(key, minted + 1);
+    }
+
+    /// @dev The fixture's own pool can never reach this refusal: its fiat leg is 6 dp, so
+    /// even a 1-wei deposit on it alone is already `1e12` WAD -- three orders above
+    /// `MINIMUM_LIQUIDITY`. A pool where BOTH legs are 18 dp is what makes `dAfter` small
+    /// enough to land at or under the lock, so this opens a fresh one rather than reusing
+    /// the fixture's `key`.
+    function test_addLiquidity_refusesAFirstDepositUnderTheMinimum() public {
+        FT counterLeg = new FT("Counter", "CTR", address(this));
+        (V4Currency c0, V4Currency c1) = address(ft) < address(counterLeg)
+            ? (V4Currency.wrap(address(ft)), V4Currency.wrap(address(counterLeg)))
+            : (V4Currency.wrap(address(counterLeg)), V4Currency.wrap(address(ft)));
+        PoolKey memory tinyKey =
+            PoolKey({currency0: c0, currency1: c1, fee: SSAMM_FEE, tickSpacing: TICK_SPACING, hooks: IHooks(hook)});
+        // Both legs 18 dp, so 1:1 by value IS 1:1 by raw units -- parity is exactly Q96.
+        IPoolManager(Addresses.POOL_MANAGER).initialize(tinyKey, uint160(uint256(1) << 96));
+        hook.initializePool(tinyKey, SSAMM_A);
+
+        counterLeg.mint(lp, 500);
+        vm.startPrank(lp);
+        IERC20(address(counterLeg)).approve(address(hook), type(uint256).max);
+        // Balanced reserves make D exactly the WAD sum of the two legs (the fixture's own
+        // closed form, see `addLiquidity`'s NatSpec): 500 + 500 == MINIMUM_LIQUIDITY exactly,
+        // which pins the `<=` in the guard rather than only its strictly-below neighbour.
+        vm.expectRevert(SSAMMHook.InsufficientInitialLiquidity.selector);
+        hook.addLiquidity(tinyKey, 500, 500, lp);
+        vm.stopPrank();
+    }
+
+    /// @notice The property D36 exists for: once every withdrawable holder has burned
+    /// everything they hold, `totalShares` does not fall to zero -- it stops at
+    /// `MINIMUM_LIQUIDITY`, forever, so the pool can never be re-entered through the
+    /// `supply == 0` branch as though it had never been funded.
+    function test_removeLiquidity_cannotDrainTheLockedShares() public {
+        uint256 minted = _deposit(lp, FT_LEG, FIAT_LEG);
+        uint256 lock = hook.MINIMUM_LIQUIDITY();
+        assertEq(hook.totalShares(id), FIRST_DEPOSIT_SHARES, "D36: totalShares includes the lock");
+
+        // lp holds everything EXCEPT the lock -- burn all of it.
+        vm.prank(lp);
+        hook.removeLiquidity(key, minted);
+
+        assertEq(hook.totalShares(id), lock, "the lock survives every withdrawable holder burning their shares");
+        assertEq(hook.shares(id, lp), 0, "lp is left with nothing withdrawable");
+        assertEq(hook.shares(id, address(0)), lock, "and the lock itself never moved");
+
+        // The pool is never re-initializable: a later deposit takes the pro-rata branch
+        // against the surviving `D`, not the `supply == 0` branch that would mint a second,
+        // uncapped `D` as though the pool had never been funded.
+        (uint256 a0, uint256 a1) = _legs(FT_LEG, FIAT_LEG);
+        vm.prank(issuer);
+        uint256 reMinted = hook.addLiquidity(key, a0, a1, issuer);
+        assertGt(reMinted, 0, "a later deposit still succeeds, pro-rata on the surviving D");
+        assertEq(hook.shares(id, address(0)), lock, "the lock is untouched by the fresh deposit");
+    }
+
     /*  liquidity out  */
 
     /// @dev The balanced unwind: burning a fraction of the supply returns that fraction of
@@ -631,7 +725,14 @@ contract SsammHookTest is ForkFixture {
         assertEq(r0, expected0, "reserve0 halved");
         assertEq(r1, expected1, "reserve1 halved");
         assertEq(hook.totalShares(id), FIRST_DEPOSIT_SHARES / 2, "supply halved");
-        assertEq(hook.shares(id, lp), FIRST_DEPOSIT_SHARES / 2, "and so did the holder's ledger row");
+        // lp's own row started at D minus the D36 lock, not the whole of D, so it lands
+        // MINIMUM_LIQUIDITY below the halved totalShares figure -- the lock never left
+        // address(0), which is exactly the property Part A exists for.
+        assertEq(
+            hook.shares(id, lp),
+            FIRST_DEPOSIT_SHARES / 2 - hook.MINIMUM_LIQUIDITY(),
+            "and so did the holder's ledger row"
+        );
 
         assertEq(_claims(key.currency0), expected0, "the paid-out claim was burnt");
         assertEq(_claims(key.currency1), expected1, "on both legs");
@@ -987,9 +1088,15 @@ contract SsammHookTest is ForkFixture {
         vm.prank(issuer);
         hook.addLiquidity(second, a0, a1, issuer);
 
-        assertEq(hook.shares(id, lp), FIRST_DEPOSIT_SHARES, "pool 1 belongs to lp");
+        // Both deposits above are first deposits on their own pool, so both are D minus the
+        // D36 lock -- the lock itself is asserted per-pool in the dedicated D36 tests below.
+        assertEq(hook.shares(id, lp), FIRST_DEPOSIT_SHARES - hook.MINIMUM_LIQUIDITY(), "pool 1 belongs to lp");
         assertEq(hook.shares(id, issuer), 0, "and not to the second pool's depositor");
-        assertEq(hook.shares(secondId, issuer), FIRST_DEPOSIT_SHARES / 4, "pool 2 belongs to issuer");
+        assertEq(
+            hook.shares(secondId, issuer),
+            FIRST_DEPOSIT_SHARES / 4 - hook.MINIMUM_LIQUIDITY(),
+            "pool 2 belongs to issuer"
+        );
         assertEq(hook.shares(secondId, lp), 0, "and not to the first pool's depositor");
 
         (uint256 r0, uint256 r1) = hook.reserves(id);

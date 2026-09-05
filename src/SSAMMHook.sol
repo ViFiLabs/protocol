@@ -34,6 +34,20 @@ import {SsammMath} from "./SsammMath.sol";
 /// `IHooks` directly -- inherited rather than restated, so a signature that drifted from
 /// v4's would fail to compile instead of silently never being called. Every callback is
 /// guarded on the PoolManager.
+/// @dev **Competing-`PoolKey` trust assumption (D36), written down rather than guarded
+/// because no hook can guard it.** `PoolManager.initialize` is permissionless, so anyone may
+/// stand up a rival v4 pool over the same two token addresses with a different hook, or with
+/// none at all -- v4 keys a pool by the FULL `PoolKey` (both currencies, the fee, the tick
+/// spacing AND the hook address), so that rival pool has a different `PoolId` and is a
+/// wholly separate contract-level object. What an attacker CANNOT do is touch this pool's
+/// reserves, shares or price through it: `balances`, `totalShares` and `shares` here are all
+/// keyed by THIS pool's own `PoolId`, so a rival key can only ever address a reserve bucket
+/// this hook has never written to. The residual risk lands on whoever resolves "the pool for
+/// this pair" by token addresses alone rather than by the registered key -- a router or a
+/// user, not this contract. `MetaVifi.Currency.ssammKey` is the protocol's own defence
+/// against that: every first-party path (`seedCurrency`, `ViFiRouter`) reads the pool to swap
+/// against from the registry's stored key rather than deriving one from the two token
+/// addresses, so it can never be pointed at the rival pool by construction.
 contract SSAMMHook is IHooks, IUnlockCallback {
     using PoolIdLibrary for PoolKey;
     using CurrencySettler for V4Currency;
@@ -87,6 +101,7 @@ contract SSAMMHook is IHooks, IUnlockCallback {
     error SwapAmountTooSmall();
     error InvariantNotRestored();
     error HookNotImplemented();
+    error InsufficientInitialLiquidity();
 
     /// @dev The largest amount either leg of a swap may carry, in token units AND in WAD.
     /// `amountSpecified` is free input, and v4 settles in `int128`, so nothing above this can
@@ -112,6 +127,22 @@ contract SSAMMHook is IHooks, IUnlockCallback {
     /// at 2 the whole suite is green. So 3 is one wei clear of the deepest walk any test
     /// drives, and `InvariantNotRestored` is unreached at it -- see `_solveReserve`.
     uint256 internal constant MAX_RESERVE_CORRECTION = 3;
+
+    /// @notice Shares permanently locked out of `addLiquidity`'s first deposit on every pool
+    /// (D36), sized on UniswapV2Pair's own `MINIMUM_LIQUIDITY`.
+    /// @dev This is NOT a defence against the classic first-depositor donation/inflation
+    /// attack -- that attack works by moving the share PRICE, and this pool's price is read
+    /// from `balances[id]` (`beforeSwap`, `addLiquidity`), its own ledger, never from a token
+    /// balance, so a bare token donation cannot move it here. What this locks is
+    /// `totalShares[id]` returning to exactly zero: without it, the sole holder right after
+    /// genesis could burn the entire supply and leave `supply == 0`, and the next
+    /// `addLiquidity` on that `PoolId` would take the `supply == 0` branch again, minting a
+    /// fresh `D` as though the pool had never been funded -- i.e. the pool becomes
+    /// re-initializable. Locked to `address(0)` rather than to this contract, mirroring
+    /// UniswapV2Pair exactly: nothing can ever call `removeLiquidity` as the zero address, so
+    /// the credit is unspendable by construction rather than by a convention this contract
+    /// would have to keep enforcing.
+    uint256 public constant MINIMUM_LIQUIDITY = 1000;
 
     IPoolManager public immutable poolManager;
 
@@ -245,6 +276,11 @@ contract SSAMMHook is IHooks, IUnlockCallback {
     /// and `to` changes only who is credited for tokens the caller is already paying.
     /// @dev Rounding floors, so the residue stays with the pool rather than with the
     /// depositor.
+    /// @dev The first deposit additionally locks `MINIMUM_LIQUIDITY` to `address(0)` (D36;
+    /// see the constant's own NatSpec for what that does and does not defend against), so
+    /// the depositor is credited `dAfter - MINIMUM_LIQUIDITY` rather than the whole of `D`.
+    /// `totalShares[id]` still ends up at `dAfter` -- the lock is a split of the first
+    /// mint, not a reduction of it.
     function addLiquidity(PoolKey calldata key, uint256 amount0, uint256 amount1, address to)
         external
         returns (uint256 sharesMinted)
@@ -258,8 +294,12 @@ contract SSAMMHook is IHooks, IUnlockCallback {
         Reserves memory r = balances[id];
         uint256 supply = totalShares[id];
         uint256 dAfter = SsammMath.d(_toWad(id, true, r.amount0 + amount0), _toWad(id, false, r.amount1 + amount1), a);
+        uint256 locked;
         if (supply == 0) {
-            sharesMinted = dAfter;
+            if (dAfter <= MINIMUM_LIQUIDITY) revert InsufficientInitialLiquidity();
+            locked = MINIMUM_LIQUIDITY;
+            sharesMinted = dAfter - MINIMUM_LIQUIDITY;
+            shares[id][address(0)] += MINIMUM_LIQUIDITY;
         } else {
             uint256 dBefore = SsammMath.d(_toWad(id, true, r.amount0), _toWad(id, false, r.amount1), a);
             // D is strictly increasing in both reserves, so `dAfter > dBefore` holds for any
@@ -271,7 +311,7 @@ contract SSAMMHook is IHooks, IUnlockCallback {
         if (sharesMinted == 0) revert NoLiquidityToAdd();
 
         balances[id] = Reserves({amount0: r.amount0 + amount0, amount1: r.amount1 + amount1});
-        totalShares[id] = supply + sharesMinted;
+        totalShares[id] = supply + sharesMinted + locked;
         shares[id][to] += sharesMinted;
 
         poolManager.unlock(

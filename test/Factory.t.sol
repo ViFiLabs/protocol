@@ -991,13 +991,18 @@ contract FactoryTest is ForkFixture {
         PoolId ssammId = _ssammId(c);
         uint256 sG = hook.shares(ssammId, issuer);
         assertGt(sG, 0, "S_G > 0 from birth");
-        // Sharper than `sG > 0` alone: nothing else has deposited into this pool, so nothing
-        // else can hold any of the genesis claim — an implementation that credited the
-        // factory, or split the claim, fails here. Genesis is the one moment this is
-        // guaranteed rather than merely observed: `addLiquidity` is permissionless, but a
-        // registered currency's FT exists only as the vpAMM position, the Issuer's `W_F` and
-        // the core's `Z_F`, so no third party has a leg to deposit with.
-        assertEq(sG, hook.totalShares(ssammId), "the Issuer is the whole G-book at genesis");
+        // Sharper than `sG > 0` alone: nothing else has deposited into this pool, so no
+        // spendable holder other than the Issuer can hold any of the genesis claim — an
+        // implementation that credited the factory, or split the claim, fails here. Genesis
+        // is the one moment this is guaranteed rather than merely observed: `addLiquidity` is
+        // permissionless, but a registered currency's FT exists only as the vpAMM position,
+        // the Issuer's `W_F` and the core's `Z_F`, so no third party has a leg to deposit
+        // with. The one gap this leaves is D36's `MINIMUM_LIQUIDITY` lock on `address(0)`,
+        // which is not a third party — nothing can ever call as the zero address — so it is
+        // subtracted out here rather than left to fail the equality.
+        assertEq(
+            sG, hook.totalShares(ssammId) - hook.MINIMUM_LIQUIDITY(), "the Issuer holds the whole spendable G-book"
+        );
 
         (uint256 r0, uint256 r1) = hook.reserves(ssammId);
         (uint256 ftReserve, uint256 fiatReserve) =
@@ -1141,7 +1146,13 @@ contract FactoryTest is ForkFixture {
         assertEq(ftReserve, wF, "the whole W_F");
         assertEq(fiatReserve, wF, "an 18-dp counter leg pairs by UNITS: the fiat leg is W_F, not W_F/1e12");
         assertEq(IERC20(fiat18).balanceOf(issuer), 0, "the Issuer's whole fiat leg went in");
-        assertEq(hook.shares(ssammId, issuer), hook.totalShares(ssammId), "and the Issuer is the whole G-book");
+        // D36's MINIMUM_LIQUIDITY lock sits on address(0), not on any spendable holder, so it
+        // is subtracted out here the same way as in the sibling genesis test above.
+        assertEq(
+            hook.shares(ssammId, issuer),
+            hook.totalShares(ssammId) - hook.MINIMUM_LIQUIDITY(),
+            "and the Issuer holds the whole spendable G-book"
+        );
         assertGt(hook.shares(ssammId, issuer), 0, "S_G > 0 from birth in this ordering too");
     }
 
