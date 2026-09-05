@@ -4,6 +4,7 @@ pragma solidity 0.8.30;
 import {ForkFixture} from "./ForkFixture.sol";
 import {Addresses} from "src/Addresses.sol";
 import {MetaVifi} from "src/MetaVifi.sol";
+import {MetaVifiHarness} from "./MetaVifiHarness.sol";
 import {SusdsAdapter} from "src/SusdsAdapter.sol";
 import {BaseAYCAdapter} from "src/BaseAYCAdapter.sol";
 import {ViFiFactory} from "src/ViFiFactory.sol";
@@ -17,10 +18,12 @@ import {HookMiner} from "v4-periphery/test/shared/HookMiner.sol";
 /// @notice The core's AYC seam: binding the venue, deploying idle dollars into it, paying
 /// exact dollars back out of it, and canon's singleton backing bound over every path that
 /// moves money.
-/// @dev The fixture is `Split.t.sol`'s -- float, factory, hook, router, one or two
+/// @dev The fixture is `Mint.t.sol`'s -- float, factory, hook, router, one or two
 /// registered currencies -- plus the venue, because the invariant under test is a statement
 /// about `A_U` AND every `S_U(i)` at once and cannot be posed against a core with no
-/// registry.
+/// registry. `meta` is a `MetaVifiHarness` so the mint helper below can drive `_mint`
+/// directly, the same reason `Mint.t.sol` needs one -- `split`, the milestone-1/2 function
+/// this fixture used to call, is gone now that `expansion` supersedes it (M2d task 6).
 contract AycTest is ForkFixture {
     /// @dev The venue's plausibility ceiling: a gain may not exceed 20% over the cost
     /// basis. Far above anything sUSDS earns on these horizons -- 30 days is ~0.5% --
@@ -28,7 +31,7 @@ contract AycTest is ForkFixture {
     /// went in is clamped to the basis plus this.
     uint256 internal constant MAX_GAIN_BPS = 2_000;
 
-    MetaVifi internal meta;
+    MetaVifiHarness internal meta;
     SusdsAdapter internal adapter;
     ViFiFactory internal factory;
     SSAMMHook internal hook;
@@ -40,16 +43,16 @@ contract AycTest is ForkFixture {
     uint256 internal constant PROVISION = 100_000e6;
     uint256 internal constant BUFFER = 0.5e18;
 
-    uint256 internal constant SPLIT_IN = 10_000e6;
+    uint256 internal constant MINT_IN = 10_000e6;
 
-    // A second currency, so the sum in the invariant is a sum. Its provision and its split
+    // A second currency, so the sum in the invariant is a sum. Its provision and its mint
     // are deliberately unequal to the first's: with two equal terms, a Sigma is
     // indistinguishable from twice the first element.
     uint256 internal constant PROVISION_2 = 30_000e6;
-    uint256 internal constant SPLIT_IN_2 = 4_000e6;
+    uint256 internal constant MINT_IN_2 = 4_000e6;
 
     // I_R at the pinned block, derived off-chain from the feed's raw answer exactly as
-    // `Split.t.sol` and `Genesis.t.sol` derive it: O_R = 1e26 / 75018, I_R = O_R / 20.
+    // `Mint.t.sol` and `Genesis.t.sol` derive it: O_R = 1e26 / 75018, I_R = O_R / 20.
     uint256 internal constant PREMIUM = 66650670505745287797;
 
     uint256 internal constant SSAMM_A = 100;
@@ -74,8 +77,8 @@ contract AycTest is ForkFixture {
 
     /// @dev A fresh core with no venue and no strategy -- what the pointer guards below
     /// need, since setUp's bind is once-only. Mirrors `Float.t.sol`'s `_deployCore`.
-    function _deployCore() internal returns (MetaVifi) {
-        return new MetaVifi(Addresses.USDC, Addresses.POOL_MANAGER, Addresses.POSITION_MANAGER);
+    function _deployCore() internal returns (MetaVifiHarness) {
+        return new MetaVifiHarness(Addresses.USDC, Addresses.POOL_MANAGER, Addresses.POSITION_MANAGER);
     }
 
     function _deployHook() internal returns (SSAMMHook fresh) {
@@ -121,11 +124,11 @@ contract AycTest is ForkFixture {
         );
     }
 
-    function _split(bytes32 id, uint256 usdcIn) internal {
+    function _mint(bytes32 id, uint256 usdcIn) internal {
         fundUSDC(router, usdcIn);
         vm.startPrank(router);
         IERC20(Addresses.USDC).approve(address(meta), usdcIn);
-        meta.split(id, usdcIn);
+        meta.exposed_mint(id, usdcIn);
         vm.stopPrank();
     }
 
@@ -147,7 +150,7 @@ contract AycTest is ForkFixture {
     /// @dev Canon's singleton row, `core-maths.md:154`:
     /// `M_U = A_U + Sum E_U(i) <= value(USDC) + value(AYC)`, with `E_U` reduced to the one
     /// bucket this POC keeps (`S_U`; no `Q_U`, `B_U` or `H_U`). Asserted on every path below
-    /// that moves money, the way `Split.t.sol`'s `_assertParkedBooksAreCovered` is.
+    /// that moves money, the way `Mint.t.sol`'s `_assertParkedBooksAreCovered` is.
     /// @dev AN INEQUALITY, WHERE M2b ASSERTED AN EQUALITY, and the generalisation is the
     /// point. `aU + Sum sU == usdc.balanceOf(core)` was true only while the assets sat idle;
     /// once they earn, the asset side may exceed the buckets and the equality has to go. The
@@ -440,8 +443,8 @@ contract AycTest is ForkFixture {
         bytes32 a = _createNgn();
         _assertBackingCoversBuckets(_ids(a), "after genesis");
 
-        _split(a, SPLIT_IN);
-        _assertBackingCoversBuckets(_ids(a), "after a split");
+        _mint(a, MINT_IN);
+        _assertBackingCoversBuckets(_ids(a), "after a mint");
 
         meta.deployIdle(_idle() / 2);
         _assertBackingCoversBuckets(_ids(a), "after deployIdle");
@@ -449,8 +452,8 @@ contract AycTest is ForkFixture {
         bytes32 b = _createCurrency("vGHS", PROVISION_2);
         _assertBackingCoversBuckets(_ids(a, b), "after a second genesis");
 
-        _split(b, SPLIT_IN_2);
-        _assertBackingCoversBuckets(_ids(a, b), "after a split on the second currency");
+        _mint(b, MINT_IN_2);
+        _assertBackingCoversBuckets(_ids(a, b), "after a mint on the second currency");
 
         // Deploy everything so the draw below MUST come out of the venue -- otherwise the
         // last assertion measures an idle balance and the whole test proves nothing new.

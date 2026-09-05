@@ -1,0 +1,32 @@
+// SPDX-License-Identifier: MIT
+pragma solidity 0.8.30;
+
+import {MetaVifi} from "src/MetaVifi.sol";
+
+/// @notice Test-only subclass of `MetaVifi` exposing the internal VARQ mint leg (`_mint`) so
+/// a test can drive it directly, unswapped -- production reaches `_mint` only through
+/// `expansion`, which immediately swaps every minted R forward through the vpAMM and so is
+/// parked-book-NEUTRAL: `zR` never rests at a nonzero value across a completed `expansion`
+/// call. `Z_R`'s marking convention (D26b, `MetaVifi._marks`) needs a test that leaves R
+/// parked to pin it at all, and `expansion` structurally cannot be that test.
+/// @dev A wrapper over real production code, NOT a fabricated state -- `_mint` is exercised
+/// exactly as written, only reached from a different caller than production uses.
+contract MetaVifiHarness is MetaVifi {
+    constructor(address usdc_, address poolManager_, address positionManager_)
+        MetaVifi(usdc_, poolManager_, positionManager_)
+    {}
+
+    /// @notice Test-only access to the VARQ mint leg, which production reaches only through
+    /// `expansion`. Exposed because `expansion` is parked-book-NEUTRAL -- it swaps the minted
+    /// R straight into the pool -- so it cannot exercise a non-trivial `Z_R`, and `Z_R`'s
+    /// marking convention (D26b) needs one.
+    /// @dev Deliberately UNGATED, unlike `expansion`/`contraction`'s `onlyRouter`: this
+    /// exists to reach `_mint`'s bare value math, not to stand in for the gated production
+    /// route, and `onlyRouter`'s own behavior is already covered directly against
+    /// `expansion`/`contraction` (`Expansion.t.sol`, `Contraction.t.sol`). `_mint` itself
+    /// pulls USDC from `msg.sender`, so the caller here must hold and approve it, exactly as
+    /// the router did for the milestone-1/2 `split` this supersedes.
+    function exposed_mint(bytes32 id, uint256 usdcIn) external returns (uint256 ftOut, uint256 rtOut) {
+        (ftOut, rtOut,) = _mint(id, usdcIn);
+    }
+}

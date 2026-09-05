@@ -4,6 +4,7 @@ pragma solidity 0.8.30;
 import {ForkFixture} from "./ForkFixture.sol";
 import {Addresses} from "src/Addresses.sol";
 import {MetaVifi} from "src/MetaVifi.sol";
+import {MetaVifiHarness} from "./MetaVifiHarness.sol";
 import {ViFiFactory} from "src/ViFiFactory.sol";
 import {ViFiRouter} from "src/ViFiRouter.sol";
 import {SSAMMHook} from "src/SSAMMHook.sol";
@@ -34,7 +35,7 @@ contract ContractionTest is ForkFixture {
     /// @dev Mirrors `Ayc.t.sol`'s ceiling exactly -- see that file for the rationale.
     uint256 internal constant MAX_GAIN_BPS = 2_000;
 
-    MetaVifi internal meta;
+    MetaVifiHarness internal meta;
     ViFiFactory internal factory;
     SSAMMHook internal hook;
     ViFiRouter internal router;
@@ -55,7 +56,7 @@ contract ContractionTest is ForkFixture {
     function setUp() public override {
         super.setUp();
         rateSource = address(new ChainlinkRateSource(Addresses.NGN_USD_FEED));
-        meta = new MetaVifi(Addresses.USDC, Addresses.POOL_MANAGER, Addresses.POSITION_MANAGER);
+        meta = new MetaVifiHarness(Addresses.USDC, Addresses.POOL_MANAGER, Addresses.POSITION_MANAGER);
         router = new ViFiRouter(Addresses.POOL_MANAGER, address(meta));
         meta.setFloatStrategy(lp);
         meta.setRouter(address(router));
@@ -125,8 +126,8 @@ contract ContractionTest is ForkFixture {
 
     /// @dev The token move a real router would already have made -- pulled `exitF` off the
     /// end user -- before ever calling `contraction`: moves it onto the router and approves
-    /// the core for it, mirroring how `_expansion` funds the router with USDC before `split`'s
-    /// mint leg pulls it.
+    /// the core for it, mirroring how `_expansion` funds the router with USDC before
+    /// `expansion`'s mint leg (`_mint`) pulls it.
     function _fundRouterWithFt(MetaVifi.Currency memory c, address from, uint256 exitF) internal {
         vm.prank(from);
         c.ft.transfer(address(router), exitF);
@@ -354,17 +355,17 @@ contract ContractionTest is ForkFixture {
         return _createCurrency("vGHS", PARTIAL_FILL_PROVISION); // standard PREMIUM/BUFFER
     }
 
-    /// @dev A big `split` (never touches the pool) parks at least `PARTIAL_FILL_EXIT_F` of
-    /// FT directly on the core, at the SAME `O_R` ratio genesis minted at -- so, unlike a
-    /// bare `ft.mint`, it leaves `pR(id)` exactly where it was. Sized with slack and a
-    /// floor-rounding margin rather than solved exactly.
+    /// @dev A big bare mint via the test harness (never touches the pool) parks at least
+    /// `PARTIAL_FILL_EXIT_F` of FT directly on the core, at the SAME `O_R` ratio genesis
+    /// minted at -- so, unlike a bare `ft.mint`, it leaves `pR(id)` exactly where it was.
+    /// Sized with slack and a floor-rounding margin rather than solved exactly.
     function _fundCoreWithFt(bytes32 id, uint256 amount) internal {
         uint256 oR = meta.oR(id);
         uint256 usdcIn = Math.mulDiv(amount, 1e6, oR) * 2 + 1_000_000;
         fundUSDC(address(router), usdcIn);
         vm.startPrank(address(router));
         IERC20(Addresses.USDC).approve(address(meta), usdcIn);
-        meta.split(id, usdcIn);
+        meta.exposed_mint(id, usdcIn);
         vm.stopPrank();
     }
 
@@ -413,16 +414,16 @@ contract ContractionTest is ForkFixture {
     /// @dev TWO THINGS ABOUT THE SETUP ARE NOT PRODUCTION-REACHABLE, and are recorded here
     /// rather than left implicit (round-1 review finding 4).
     ///
-    /// (1) THE DELIVERY. `_fundCoreWithFt` parks FT on the core via a real `split` --
-    /// correctly accounted, `pR`-preserving, no fabrication there -- but `split` has no
-    /// recipient argument, and no protocol function sweeps the core's own parked `Z_F` to
-    /// an external address the way this test's `vm.prank(address(meta))` transfer does.
-    /// `expansion` is the only function that pays FT out, and only against a matching fresh
-    /// mint. There is today no protocol-native way to get this much FT onto the router
-    /// without also fabricating the delivery step; using the core's own privileged
-    /// transfer is the smallest available fabrication (it moves real, correctly-minted
-    /// tokens the core legitimately holds, custody only), not a shortcut around the swap
-    /// itself.
+    /// (1) THE DELIVERY. `_fundCoreWithFt` parks FT on the core via a real bare mint
+    /// (`_mint`, driven through the test harness's `exposed_mint`) -- correctly accounted,
+    /// `pR`-preserving, no fabrication there -- but `_mint` has no recipient argument, and no
+    /// protocol function sweeps the core's own parked `Z_F` to an external address the way
+    /// this test's `vm.prank(address(meta))` transfer does. `expansion` is the only
+    /// production function that pays FT out, and only against a matching fresh mint. There
+    /// is today no protocol-native way to get this much FT onto the router without also
+    /// fabricating the delivery step; using the core's own privileged transfer is the
+    /// smallest available fabrication (it moves real, correctly-minted tokens the core
+    /// legitimately holds, custody only), not a shortcut around the swap itself.
     ///
     /// (2) THE SCALE IS NOT PHYSICAL, and -- checked this round -- neither is the smaller
     /// number a genuinely-circulating exit could ever reach. A binary search against this
@@ -448,12 +449,13 @@ contract ContractionTest is ForkFixture {
     /// so the reachable fraction of `X_R` converges to a fixed ceiling well short of what
     /// `IncompleteFill` needs regardless of round count (measured: six escalating rounds
     /// converged near 99%, never closer -- see the task report's Decisions section).
-    /// @dev `split`, NOT a bare `ft.mint`, is what supplies the FT `_fundCoreWithFt` parks:
-    /// a bare mint raises `ft.totalSupply()` without `rt.totalSupply()`, corrupting `pR(id)`
-    /// and making `contraction`'s own `optR` selection disagree with the one probed below
-    /// (measured: it did, landing on `ExerciseShortfall` instead of `IncompleteFill`).
-    /// `split` mints both legs at the SAME `O_R` genesis ratio, so `pR` -- and therefore
-    /// `optR` -- is exactly what it was before the fixture touched it.
+    /// @dev `_mint` (via the harness), NOT a bare `ft.mint`, is what supplies the FT
+    /// `_fundCoreWithFt` parks: a bare `ft.mint` raises `ft.totalSupply()` without
+    /// `rt.totalSupply()`, corrupting `pR(id)` and making `contraction`'s own `optR`
+    /// selection disagree with the one probed below (measured: it did, landing on
+    /// `ExerciseShortfall` instead of `IncompleteFill`). `_mint` mints both legs at the SAME
+    /// `O_R` genesis ratio, so `pR` -- and therefore `optR` -- is exactly what it was before
+    /// the fixture touched it.
     function test_contraction_refusesAPartialFill() public {
         bytes32 id = _createPartialFillCurrency();
         (uint256 xR, uint256 yF) = _reserves(id);

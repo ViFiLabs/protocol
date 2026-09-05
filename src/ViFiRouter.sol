@@ -105,7 +105,7 @@ contract ViFiRouter is IUnlockCallback {
     /// @dev PULLS `usdcIn` FROM THE CALLER FIRST, unlike `swapRForF`/`swapFForRExactOut`
     /// below. Those two run gated `onlyCore`, so `core` has already moved the money into
     /// place before calling either; this function is `expansion`'s CALLER, and `expansion`'s own
-    /// `_mint` pulls its `usdcIn` off `msg.sender` (`MetaVifi.sol:720`), which from inside
+    /// `_mint` pulls its `usdcIn` off `msg.sender` (`MetaVifi.sol:699`), which from inside
     /// `MetaVifi` is this contract, not the end user. So this contract must hold `usdcIn`
     /// and have approved `core` for it before ever calling `expansion` — read off `MetaVifi
     /// .usdc()` rather than duplicating the address, so there is one source of truth for
@@ -121,7 +121,7 @@ contract ViFiRouter is IUnlockCallback {
     /// reserves rather than tick liquidity, but that is `Pool.swap`'s concern, not this
     /// contract's). `zeroForOne` is computed from the two addresses directly — unlike
     /// `vpammKey`, the registry stores no `ftIsCurrency0` twin for `ssammKey`
-    /// (`MetaVifi.sol:592` does the same comparison at registration to check the key).
+    /// (`MetaVifi.sol:567` does the same comparison at registration to check the key).
     /// @dev ASSERTS THE SSAMM LEG FILLED EXACTLY, the same defensive posture `swapRForF`
     /// takes on the vpAMM leg — `SSAMMHook.beforeSwap` returns the specified delta as exactly
     /// `-amountSpecified` (`SSAMMHook.sol:409-412`), so a short fill is not a documented
@@ -178,7 +178,7 @@ contract ViFiRouter is IUnlockCallback {
     /// canon's P2 exit (`contraction`) burns it back for USDC. Permissionless.
     /// @dev Pulls `fiatIn` from `msg.sender` up front — `contraction`'s own pull idiom, one
     /// step earlier since the fiat this route spends has to reach the ssAMM before it ever
-    /// reaches the core. `contraction` pays `to` directly (`MetaVifi.sol:439,442`: both the
+    /// reaches the core. `contraction` pays `to` directly (`MetaVifi.sol:415,418`: both the
     /// USDC and any `Delta^ref_F` dust), so this function never itself touches `usdcOut`
     /// before the slippage check — the FINAL output of the whole route, per ledger ruling D4.
     /// @dev The mirror image of `usdcToFiat`'s direction check: giving `rwaFiat` and taking
@@ -186,7 +186,7 @@ contract ViFiRouter is IUnlockCallback {
     /// @dev The FT the ssAMM hop returns is approved to `core` for EXACTLY `ftIn`, never
     /// `type(uint256).max` — unlike `contraction`'s own approval of this contract (which caps
     /// at the swap's real cost by a NAMED error, `MaxFInExceeded`), `contraction` pulls the
-    /// whole of its `exitF` argument unconditionally (`MetaVifi.sol:426`), so there is no
+    /// whole of its `exitF` argument unconditionally (`MetaVifi.sol:403`), so there is no
     /// later check here an unlimited approval would be protecting against.
     /// @dev FRE-PI's R step, the mirror of `usdcToFiat`'s: `fiatIn == 0` and
     /// `to == address(0)` refused by name up front, rather than left to whatever downstream
@@ -226,8 +226,8 @@ contract ViFiRouter is IUnlockCallback {
     /// @notice Exact-input. Swaps `rIn` of the currency's RT forward through the vpAMM for FT.
     /// Canon's P1 swap leg: `Delta^swap_F = Y_F * Delta_R / (X_R + Delta_R)`.
     /// @dev Pulls `rIn` from `core` inside `_settle`, not up front — `core` must have
-    /// approved this contract for at least `rIn` before calling, the same shape a caller
-    /// approves `MetaVifi.split` for its USDC.
+    /// approved this contract for at least `rIn` before calling, the same shape `usdcToFiat`
+    /// approves `core` for the USDC behind `expansion`.
     /// @dev ASSERTS THE FILL RATHER THAN TRUSTING IT. `Pool.swap` can return short of an
     /// exact-input amount: it exits its loop the moment price reaches `sqrtPriceLimitX96`
     /// (`lib/v4-core/src/libraries/Pool.sol:344`) and books

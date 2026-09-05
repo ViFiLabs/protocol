@@ -15,10 +15,10 @@ import {Hooks} from "v4-core/src/libraries/Hooks.sol";
 import {HookMiner} from "v4-periphery/test/shared/HookMiner.sol";
 
 /// @notice `MetaVifi.expansion`, canon's P1 entry (task 2; `core-maths.md:294-299`) -- the
-/// composed mint-and-swap route `Split.t.sol` kept saying did not exist yet. Delivers the
+/// composed mint-and-swap route `Mint.t.sol` kept saying did not exist yet. Delivers the
 /// user everything canon's expansion produces: the mint leg's fiat plus the forward-swap
 /// proceeds of the mint leg's redemption tokens, in one call.
-/// @dev The fixture is `Router.t.sol`'s: a REAL `ViFiRouter` bound where `Split.t.sol` uses
+/// @dev The fixture is `Router.t.sol`'s: a REAL `ViFiRouter` bound where `Mint.t.sol` uses
 /// `makeAddr("router")`, since `expansion` calls into it synchronously (D5, D27a). Every test
 /// below drives `expansion` the way the real router will -- funded and approved as
 /// `address(router)`, via `_expansion`.
@@ -29,7 +29,7 @@ contract ExpansionTest is ForkFixture {
     ViFiRouter internal router;
     address internal rateSource;
 
-    // Mirrors Split.t.sol / Router.t.sol's genesis sizing exactly -- the fixture that
+    // Mirrors Mint.t.sol / Router.t.sol's genesis sizing exactly -- the fixture that
     // proved this currency's registration, mint and swap paths, reused rather than
     // re-derived.
     uint256 internal constant GENESIS_FLOAT = 100_000e6;
@@ -56,7 +56,7 @@ contract ExpansionTest is ForkFixture {
     }
 
     /// @dev The hook's permissions are the bottom 14 bits of its address, so it can only be
-    /// deployed at a mined CREATE2 salt (D28) -- `Split.t.sol`'s own routine.
+    /// deployed at a mined CREATE2 salt (D28) -- `Mint.t.sol`'s own routine.
     function _deployHook() internal returns (SSAMMHook fresh) {
         bytes memory args = abi.encode(Addresses.POOL_MANAGER, address(this));
         (address mined, bytes32 salt) = HookMiner.find(address(this), _flags(), type(SSAMMHook).creationCode, args);
@@ -99,7 +99,7 @@ contract ExpansionTest is ForkFixture {
 
     /// @dev Drives `expansion` as the bound router would -- funded and approved as
     /// `address(router)`, the only address `onlyRouter` accepts, mirroring
-    /// `RouterTest._mintOntoCore` / `SplitTest._split` exactly.
+    /// `RouterTest._mintOntoCore` / `MintTest._mint` exactly.
     function _expansion(bytes32 id, uint256 usdcIn, address to) internal returns (uint256 ftOut) {
         fundUSDC(address(router), usdcIn);
         vm.startPrank(address(router));
@@ -109,7 +109,7 @@ contract ExpansionTest is ForkFixture {
     }
 
     /// @dev The mint leg alone, `Delta_F = usdcIn * O_R`, computed independently of
-    /// `MetaVifi` -- SplitTest's own derivation of the value `_mint` produces before any
+    /// `MetaVifi` -- `MintTest`'s own derivation of the value `_mint` produces before any
     /// swap runs.
     function _deltaF(bytes32 id, uint256 usdcIn) internal view returns (uint256) {
         return Math.mulDiv(usdcIn * 1e12, meta.oR(id), 1e18);
@@ -117,7 +117,7 @@ contract ExpansionTest is ForkFixture {
 
     /// @notice The user receives everything `expansion` produced, and it is strictly more
     /// than the mint leg alone -- the assertion that proves the swap leg actually ran
-    /// rather than `expansion` degenerating into `split` plus a transfer.
+    /// rather than `expansion` degenerating into a bare mint plus a transfer.
     /// @dev Production change this catches: deleting the `swapRForF` call (or having
     /// `expansion` pay only `mintedF`) collapses `ftOut` to `Delta_F`, failing the `assertGt`.
     function test_expansion_paysBothLegs() public {
@@ -205,8 +205,9 @@ contract ExpansionTest is ForkFixture {
     /// (hence `D = pR + rho`) enough to REPRICE that pre-existing balance -- measured on
     /// this fixture at ~147.65 USDC of the ~214.77 total swing, an order of magnitude
     /// bigger than treating `V_F(ftOut)` alone as the whole liability would predict.
-    /// `split`'s equivalent test never hits this (`test_split_raisesNavLByExactlyTheDollarsIn`
-    /// pins `navLP` flat) because bare `split` never touches the pool, so `D` barely moves.
+    /// The bare mint's equivalent test never hits this (`Mint.t.sol`'s
+    /// `test_mint_raisesNavLByExactlyTheDollarsIn` pins `navLP` flat) because a bare mint
+    /// never touches the pool, so `D` barely moves.
     /// Verified independently before writing this assertion: computing the two sides via
     /// two entirely separate identities (this one off `navL()`+`_mint`'s escrow line, the
     /// other off `ft` balances and `dMark`) landed on the SAME number to the raw unit --
@@ -222,8 +223,8 @@ contract ExpansionTest is ForkFixture {
     /// (1) An `sU` mis-booking. This assertion never reads `c.sU` -- `EXPAND_IN` on the
     /// right-hand side is the test's own literal, not a readback of storage -- so halving
     /// `_mint`'s `c.sU += usdcIn` leaves every test in this file, including this one,
-    /// green. That class is caught in `Split.t.sol` instead
-    /// (`test_split_booksTheDollarsAsEscrowNotFloat`), via the same shared `_mint`.
+    /// green. That class is caught in `Mint.t.sol` instead
+    /// (`test_mint_booksTheDollarsAsEscrowNotFloat`), via the same shared `_mint`.
     /// (2) Any `Z_F`-only error. `zF` enters `navL()`'s parked mark as `+c.zF/D` and this
     /// test's own `W_F` proxy subtracts it as `-c.zF/D`, so it cancels exactly out of
     /// `measuredDelta - predictedDelta` regardless of what value it holds; only
@@ -231,9 +232,9 @@ contract ExpansionTest is ForkFixture {
     /// (3) A `Z_R` marking-convention error (e.g. par instead of `rho/D` in `_marks`).
     /// `expansion` is parked-book-neutral, so `zR` holds the SAME value at both ends of the
     /// call, and any function of an unchanged input contributes zero to either side's
-    /// delta. That convention is pinned in `Split.t.sol` instead, where bare `split`
-    /// leaves the whole minted R leg parked (so `zR` there is NOT unchanged across the
-    /// call).
+    /// delta. That convention is pinned in `Mint.t.sol` instead, where a bare mint (via the
+    /// test harness's `exposed_mint`) leaves the whole minted R leg parked (so `zR` there is
+    /// NOT unchanged across the call).
     /// (4) A skipped swap leg entirely -- Step 5 below found this the hard way.
     /// Proposition 8 is an algebraic identity of Definition 4's OWN valuation scheme,
     /// true for ANY state satisfying the location invariants (`S_R = X_R + Z_R`,
@@ -270,7 +271,11 @@ contract ExpansionTest is ForkFixture {
     }
 
     /// @notice `onlyRouter` refuses a caller that is not the bound router, by the named
-    /// selector -- `expansion`'s mirror of `test_split_revertsIfNotRouter`.
+    /// selector -- this is now the only coverage of that case for the mint leg: the
+    /// milestone-1/2 `test_split_revertsIfNotRouter` this used to mirror tested `split`
+    /// itself, which M2d task 6 deleted; `Mint.t.sol`'s harness deliberately does not
+    /// replicate the gate (it exists to reach `_mint`'s bare value math), so this is where
+    /// the property lives now.
     function test_expansion_refusesANonRouterCaller() public {
         bytes32 id = _createNgn();
         fundUSDC(lp, EXPAND_IN);

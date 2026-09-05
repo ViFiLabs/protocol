@@ -494,8 +494,8 @@ contract FactoryTest is ForkFixture {
     /// computed to zero would agree with itself.
     /// @dev This test cannot see the `V_R(Z_R)` term: genesis parks only what v4's
     /// settlement left behind (21,854 wei of R at this fixture), which marks to under a
-    /// millionth of a USDC unit and floors away. `Split.t.sol`'s
-    /// `test_split_raisesNavLByExactlyTheDollarsIn` is where that term is load-bearing.
+    /// millionth of a USDC unit and floors away. `Mint.t.sol`'s
+    /// `test_mint_raisesNavLByExactlyTheDollarsIn` is where that term is load-bearing.
     function test_navL_falls_byTheIssuerLegAlone() public {
         uint256 floatBefore = meta.navL();
         bytes32 id = _createNgn();
@@ -546,7 +546,7 @@ contract FactoryTest is ForkFixture {
     /// from the token supplies and the pool's own price, so reusing them would agree with
     /// the core however wrong it was. `zF`/`zR` do come off the entry, because they are
     /// ledgers rather than formulas — what is checked of them here is the MARK applied to
-    /// them, and `Split.t.sol` pins the ledgers themselves against the tokens' own supplies.
+    /// them, and `Mint.t.sol` pins the ledgers themselves against the tokens' own supplies.
     /// @dev One floor at the end, matching `navL()`'s own: it sums a currency's marks in
     /// WAD and truncates once, so flooring each term separately here would sit up to three
     /// units low.
@@ -965,7 +965,7 @@ contract FactoryTest is ForkFixture {
     /// (D22): the hook custodies both reserves, so there is no token for the Issuer to hold.
     /// @dev Approves `address(factory)`, not the hook and not the PoolManager.
     /// `seedCurrency` pulls the Issuer's two legs into itself first (the same pull idiom
-    /// `MetaVifi.split` uses) and only then calls `addLiquidity`, so the allowance actually
+    /// `MetaVifi._mint` uses) and only then calls `addLiquidity`, so the allowance actually
     /// spent is `factory -> hook`: `CurrencySettler.settle` runs `transferFrom` from inside
     /// the HOOK's `unlockCallback`, charging `addLiquidity`'s caller, which is the factory
     /// and never the Issuer's EOA.

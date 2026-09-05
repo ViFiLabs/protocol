@@ -224,7 +224,7 @@ contract RouteTest is ForkFixture {
     /// that `Z_F` silently absorbs a wrong burn) would plausibly cost a meaningful fraction of
     /// the principal, not a few thousand raw units.
     /// @dev MEASURES THE USDC LEG ONLY, not the user's whole position. `contraction` also
-    /// refunds `Delta^ref_F` (`MetaVifi.sol:439`) straight to `to` -- measured on this
+    /// refunds `Delta^ref_F` (`MetaVifi.sol:415`) straight to `to` -- measured on this
     /// fixture: 15,510 wei of vNGN (~1e-14 USD), economically nil, but real value this
     /// assertion does not count. The test's conclusion ("the user ends with LESS") still
     /// holds regardless, since 15,510 wei of FT is not going to reverse a 1-raw-unit USDC
@@ -250,12 +250,12 @@ contract RouteTest is ForkFixture {
     /// @notice THE PROPERTY `test_roundTrip_returnsLessThanItTook` DOES NOT ASSERT: that the
     /// user's 1-raw-unit loss came out of the USER's own position (the two pools' curves),
     /// never out of the PROTOCOL's. `navL()` -- the float, plus every currency's vpAMM
-    /// position and both parked books (`MetaVifi.sol:996-1002`) -- is unchanged after a full
+    /// position and both parked books (`MetaVifi.sol:994-1000`) -- is unchanged after a full
     /// round trip, and stays unchanged over 10 consecutive ones, so a per-trip subsidy too
     /// small to see once would still accumulate to something an `assertEq` catches.
     /// @dev MEASURED, both ends: `navL()` dips mid-route (after `usdcToFiat`, before
     /// `fiatToUsdc`) by ~9,625,268 -- NOT a leak, `navL()` deliberately excludes circulating
-    /// FT as a liability (`MetaVifi.sol:1004-1008`), so between the two legs the protocol has
+    /// FT as a liability (`MetaVifi.sol:1002-1006`), so between the two legs the protocol has
     /// booked the user's USDC but written off the FT it handed out; `fiatToUsdc` reverses it
     /// to the raw unit. Ten round trips move `navL()` by exactly zero at every single one, not
     /// a small constant and not a drift that only shows up cumulatively.
@@ -275,11 +275,11 @@ contract RouteTest is ForkFixture {
     /// @dev PROVEN WITH TEETH AT THAT LEVEL, temporarily, restored byte-identically after —
     /// `git diff --stat src/MetaVifi.sol` reports nothing, confirming it is untouched in this
     /// task's actual diff. Changing `expansion`'s `c.zF -= ftOut` to `c.zF -= (ftOut - 1e13)`
-    /// (`MetaVifi.sol:358`) — 1e13 wei left unbacked in `Z_F`, the plan's own "`Z_F` silently
+    /// (`MetaVifi.sol:335`) — 1e13 wei left unbacked in `Z_F`, the plan's own "`Z_F` silently
     /// absorbs it" failure mode — fails this test on the very first trip: `navL()` after is
     /// 90,000,000,000 against 89,999,999,999 before. THE SAME CHANGE AT ONE WEI DOES NOT FAIL
     /// IT — also measured — because `navL()` itself floors WAD marks to 6dp
-    /// (`Math.mulDiv(..., 1e18, d) / USDC_TO_WAD`, `MetaVifi.sol:1037`) before comparing, so
+    /// (`Math.mulDiv(..., 1e18, d) / USDC_TO_WAD`, `MetaVifi.sol:1035`) before comparing, so
     /// an error under roughly `1e12` wei of `Z_F` is invisible to `navL()` by construction,
     /// not by a gap in this test. That floor is `navL()`'s own granularity, present on every
     /// mark it takes, not something specific to the round trip.

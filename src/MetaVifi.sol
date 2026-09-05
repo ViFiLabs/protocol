@@ -53,8 +53,8 @@ interface IRouterSwapExactOut {
 
 /// @notice The irreducible ViFi surface: minting two legs against an oracle rate, the
 /// float that backs them, and custody of both LP positions. Everything else the POC needs
-/// is rented (DESIGN.md D4-D8). Burning is `recombine`, which is milestone 2: FT and RT
-/// carry a core-gated `burn`, but nothing in this contract calls it yet.
+/// is rented (DESIGN.md D4-D8). Minting is `expansion`'s VARQ leg (`_mint`); burning is
+/// `contraction`'s VARQ redeem leg (`_burn`).
 contract MetaVifi {
     using SafeERC20 for IERC20;
     using PoolIdLibrary for PoolKey;
@@ -101,7 +101,7 @@ contract MetaVifi {
     /// never minted.
     /// @dev The cost of that choice is that WHATEVER MOVES EITHER PARKED BOOK MUST MOVE ITS
     /// LEDGER, or every mark taken off it goes stale. Two things move them today —
-    /// `registerCurrency` and `split` — and a third must add its own line here.
+    /// `registerCurrency` and `expansion` — and a third must add its own line here.
     struct Currency {
         FT ft;
         RT rt;
@@ -162,8 +162,8 @@ contract MetaVifi {
     /// `drawFloat` enforces.
     /// @dev `aU + Sum currencies[id].sU == usdc.balanceOf(address(this))` always.
     /// putFloat/drawFloat move the balance and `aU` together; registerCurrency moves `aU`
-    /// into that entry's `sU` while the USDC itself stays put; split moves the balance and
-    /// `sU` together. That identity is canon's singleton bound
+    /// into that entry's `sU` while the USDC itself stays put; expansion moves the balance
+    /// and `sU` together. That identity is canon's singleton bound
     /// `M_U = A_U + Sum E_U(i) <= value(USDC)` (`core-maths.md:153`), with `E_U` reduced to
     /// the one bucket this POC keeps, and holding as an equality rather than the canon
     /// inequality because nothing left in this contract can move the USDC balance without
@@ -189,8 +189,8 @@ contract MetaVifi {
     /// Zero until setFactory binds it.
     address public factory;
 
-    /// @notice The router, the only address allowed to call `split`. Zero until setRouter
-    /// binds it, and while it is zero nothing can mint.
+    /// @notice The router, the only address allowed to call `expansion` and `contraction`.
+    /// Zero until setRouter binds it, and while it is zero nothing can mint or exit.
     address public router;
 
     /// @notice The AYC venue the core's dollars are held in when they are not idle. Zero
@@ -231,10 +231,10 @@ contract MetaVifi {
         _;
     }
 
-    /// @notice Gates `split` to the bound router. It runs BEFORE the body, which is what
-    /// makes an unbound core answer `NotRouter` rather than whatever the body would have
-    /// reached first — measured: without it an unbound core reverts `UnknownCurrency`, a
-    /// true statement about the wrong question.
+    /// @notice Gates `expansion` and `contraction` to the bound router. It runs BEFORE the
+    /// body, which is what makes an unbound core answer `NotRouter` rather than whatever the
+    /// body would have reached first — measured: without it an unbound core reverts
+    /// `UnknownCurrency`, a true statement about the wrong question.
     modifier onlyRouter() {
         if (msg.sender != router) revert NotRouter();
         _;
@@ -287,29 +287,6 @@ contract MetaVifi {
         if (address(adapter) != address(0)) revert AdapterAlreadySet();
         if (adapter_ == address(0)) revert ZeroAdapter();
         adapter = SusdsAdapter(adapter_);
-    }
-
-    /// @notice The bare VARQ mint leg for a registered currency, unswapped: `usdcIn`
-    /// dollars mint `Delta_R = usdcIn` redemption tokens and `Delta_F = usdcIn * O_R` fiat
-    /// via `_mint`, and BOTH stay parked. Gated on the bound router.
-    /// @dev NOTHING LEAVES THE PROTOCOL, and there is no recipient argument with which to
-    /// ask it to — see `_mint`'s docblock for why. A caller obtains circulating `W_F` by
-    /// swapping through the parked fiat; `expansion` (task 2) is that composed route. This
-    /// call alone still returns the two amounts and hands back no tokens at all.
-    /// @dev ROUTER-GATED, not permissionless. Canon describes these routes as VAULT-SIDE
-    /// liquidity — `USD <-> (Z_R, Z_F) <-> (X_R, Y_F)` (`core-maths.md:87`) — rather than as
-    /// a public entry point, and with the recipient removed this function takes a caller's
-    /// USDC and hands back nothing, so an open one is a footgun on top of a canon mismatch.
-    /// @dev HALF AN OPERATION, and its value-neutrality is not general. The fiat leg mints at
-    /// the ORACLE rate — canon's `Delta_F = Delta_U * O_R` (`core-maths.md:299`) — while the
-    /// parked marks divide by `D = P_R + rho`. So `navL` rises by exactly the dollars in only
-    /// while `P_R == O_R`, which is where genesis sits; under drift it does not. That is not a
-    /// defect and the rate is not the thing to change: canon's expansion mints both legs and
-    /// *immediately swaps the R forward through the pool* (`:294`), so the minted R never rests
-    /// in `Z_R`. Value-neutrality belongs to `expansion`'s composed mint-and-swap route, not to
-    /// this leg alone — see `test_split_raisesNavLByExactlyTheDollarsIn`.
-    function split(bytes32 id, uint256 usdcIn) external onlyRouter returns (uint256 ftOut, uint256 rtOut) {
-        (ftOut, rtOut,) = _mint(id, usdcIn);
     }
 
     /// @notice Canon's P1 entry (`core-maths.md:294-299`): mints VARQ's two legs via
@@ -434,8 +411,7 @@ contract MetaVifi {
         if (available < required) revert ExerciseShortfall(available, required);
         uint256 refund = available - required; // Delta^ref_F
 
-        c.ft.burn(address(this), required); // only the exercised fiat leaves supply (subtlety 1)
-        c.rt.burn(address(this), optR); // VARQ redeem: the R bought back is exercised, not parked
+        _burn(c, required, optR); // subtlety 1
         if (refund > 0) IERC20(address(c.ft)).safeTransfer(to, refund); // subtlety 2
 
         _bookFriction(_fund(usdcOut));
@@ -629,9 +605,10 @@ contract MetaVifi {
         // `PositionManager` — an external periphery contract, with its own callbacks and its
         // own notion of who the locker is — inside exactly that window. It still reaches
         // nothing attacker-controlled here (the vpAMM is hookless, the position has no
-        // subscriber, FT and RT are plain ERC20s with no transfer hook, and `split` is
-        // router-gated), but it is no longer a call surface this contract fully enumerates,
-        // which is precisely why the entry is published after it rather than before.
+        // subscriber, FT and RT are plain ERC20s with no transfer hook, and `expansion`/
+        // `contraction` are router-gated), but it is no longer a call surface this contract
+        // fully enumerates, which is precisely why the entry is published after it rather
+        // than before.
         //
         // And the three ledger fields are written onto the memory struct, so ONE store
         // publishes the whole entry. The factory names `sU`/`zF`/`zR` in its literal because
@@ -678,8 +655,10 @@ contract MetaVifi {
 
     /// @dev The VARQ mint leg's own math (ledger ruling D3): `usdcIn` dollars mint
     /// `Delta_R = usdcIn` redemption tokens and `Delta_F = usdcIn * O_R` fiat, credited to
-    /// this currency's parked books rather than handed to any caller — shared by `split`
-    /// and `expansion` so there is exactly one place the parked ledgers can drift from. Canon
+    /// this currency's parked books rather than handed to any caller — `expansion` is
+    /// production's only caller (the test harness's `exposed_mint` is the other, kept out of
+    /// production deliberately, see `MetaVifiHarness`), so there is exactly one place the
+    /// parked ledgers can drift from. Canon
     /// (`core-maths.md:87`): redemption tokens live in exactly two places, `X_R` and
     /// `Z_R`, both protocol-internal and never user-held, and "the parked books
     /// `(Z_R, Z_F)` are the only door to the pool — mint and exercise touch only the
@@ -703,9 +682,9 @@ contract MetaVifi {
     /// @dev The oracle read precedes the effects because it sizes them; every call after
     /// it is either an effect or a transfer of this contract's own tokens.
     /// @dev RETURNS THE STORAGE ENTRY ALONGSIDE THE TWO AMOUNTS so `expansion` (unlike
-    /// `split`, which has no further use for it) is not left to call `_currency(id)` a
-    /// second time for the same lookup and the same `UnknownCurrency` check it already
-    /// paid for here.
+    /// the test harness's `exposed_mint`, which has no further use for it) is not left to
+    /// call `_currency(id)` a second time for the same lookup and the same `UnknownCurrency`
+    /// check it already paid for here.
     function _mint(bytes32 id, uint256 usdcIn) internal returns (uint256 ftOut, uint256 rtOut, Currency storage c) {
         c = _currency(id);
         uint256 rate = c.rateSource.rate(); // oR(id), off the entry's own source
@@ -720,6 +699,25 @@ contract MetaVifi {
         usdc.safeTransferFrom(msg.sender, address(this), usdcIn);
         c.ft.mint(address(this), ftOut);
         c.rt.mint(address(this), rtOut);
+    }
+
+    /// @dev The VARQ redeem leg's own effect, mirroring `_mint`: canon calls this leg "VARQ
+    /// redeem" (`core-maths.md:347`), exactly as `_mint` implements canon's "VARQ mint"
+    /// (`:299`). Burns exactly the exercised leg of both tokens off this currency's own
+    /// ledgers -- `contraction`'s own math (`optR`, `required`) sizes the amounts, so this
+    /// function is the effect alone, taking the storage entry directly rather than an `id`
+    /// to look it up a second time.
+    /// @dev HAS EXACTLY ONE CALLER, `contraction` -- unlike `_mint`, extracting this does not
+    /// keep two production call sites in step with each other. It is factored out anyway,
+    /// deliberately, for the symmetry with `_mint`.
+    /// @dev `ftAmount` MUST BE THE EXERCISED LEG ALONE, `Delta^opt_R * P_R`, NEVER
+    /// `exitF - refund`: canon's own correction of the `vfe-maths` §4.2 double-count
+    /// (`core-maths.md:355`) -- the swap leg `fIn` is paid straight into the pool's `Y_F`
+    /// and stays inside `S_F`, so burning any more than the exercised leg would double-count
+    /// it and understate `S_F` for every mark taken afterward.
+    function _burn(Currency storage c, uint256 ftAmount, uint256 rtAmount) internal {
+        c.ft.burn(address(this), ftAmount); // only the exercised fiat leaves supply
+        c.rt.burn(address(this), rtAmount); // VARQ redeem: the R bought back is exercised, not parked
     }
 
     /// @dev Mints one full-range position through v4's `PositionManager` (D21) and returns
@@ -970,13 +968,13 @@ contract MetaVifi {
     /// inflating what the Yearn vault reports as its assets, which is the whole reason the
     /// position above is priced out of the PoolManager's accounting too. The cost is that
     /// WHATEVER MOVES EITHER PARKED BOOK MUST MOVE ITS LEDGER, or the mark here goes stale
-    /// -- `registerCurrency` and `split` are the two that do today, and the `Currency`
+    /// -- `registerCurrency` and `expansion` are the two that do today, and the `Currency`
     /// struct carries the same warning at the declaration.
     /// @dev `Z_R` is marked at `rho/D`, NOT at par. A parked redemption token cannot be
     /// exercised on its own -- it needs commensurate fiat at `P_R`, and the pair realizes
     /// par exactly: `V_R(z) + V_F(z*P_R) = z*rho/D + z*P_R/D = z`. Booking `Z_R` at par
     /// would charge the whole dollar to the R leg and then count the fiat leg a second time
-    /// through `Z_F`, so a `split` would raise `navL()` by about twice the dollars it took.
+    /// through `Z_F`, so a bare mint would raise `navL()` by about twice the dollars it took.
     function _marks(bytes32 id) internal view returns (uint256 position, uint256 parked) {
         Currency storage c = _currency(id);
         (int24 lower, int24 upper) = _fullRange(c.vpammKey.tickSpacing);
@@ -1016,9 +1014,9 @@ contract MetaVifi {
     /// dropping `V_R(Z_R)` would mint value out of a LOCATION CHANGE -- and hand an
     /// allocator a lever that moves the vault's share price by shuffling inventory the
     /// protocol already owned. At genesis the term is only the wei v4's settlement declined
-    /// (21,854 at the fixture's construction) and floors away; after a `split` it is the
-    /// whole R leg of the mint, and `split` raising navL by exactly the dollars it took in
-    /// is the property that pins it.
+    /// (21,854 at the fixture's construction) and floors away; after a bare mint it is the
+    /// whole R leg of the mint, and a bare mint raising navL by exactly the dollars it took
+    /// in is the property that pins it.
     /// @dev ONE FLOOR PER CURRENCY, over that currency's whole contribution rather than one
     /// floor per mark. The marks are summed in WAD and truncated once, so this is NOT
     /// bit-identical to `A_U + Sum navLP(id) + Sum floor(parked)` -- it is up to one 6-dp

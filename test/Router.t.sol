@@ -4,6 +4,7 @@ pragma solidity 0.8.30;
 import {ForkFixture} from "./ForkFixture.sol";
 import {Addresses} from "src/Addresses.sol";
 import {MetaVifi} from "src/MetaVifi.sol";
+import {MetaVifiHarness} from "./MetaVifiHarness.sol";
 import {ViFiFactory} from "src/ViFiFactory.sol";
 import {ViFiRouter} from "src/ViFiRouter.sol";
 import {SSAMMHook} from "src/SSAMMHook.sol";
@@ -16,24 +17,25 @@ import {HookMiner} from "v4-periphery/test/shared/HookMiner.sol";
 
 /// @notice `ViFiRouter`'s two core-gated vpAMM swap executors (task 4a; DESIGN-custody.md D5,
 /// D27a, D29a) -- the acyclic half of the router `expansion`/`contraction` (tasks 2/3) will call.
-/// @dev The fixture is `Split.t.sol`'s, with one change: a REAL `ViFiRouter` is bound where
+/// @dev The fixture is `Mint.t.sol`'s, with one change: a REAL `ViFiRouter` is bound where
 /// that fixture uses `makeAddr("router")`. `expansion`/`contraction` do not exist yet, so every
 /// test below drives the executors the way custody eventually will -- `vm.prank(address(meta))`
 /// plus the approval the real core would grant -- and gets the R/F sitting in `meta`'s own
-/// balance to swap from the real, router-gated `split` (D3's mint leg), not a raw mint.
+/// balance from the real VARQ mint leg (`_mint`, D3), driven through the test harness's
+/// `exposed_mint` rather than a raw `ft.mint`/`rt.mint`.
 contract RouterTest is ForkFixture {
-    MetaVifi internal meta;
+    MetaVifiHarness internal meta;
     ViFiFactory internal factory;
     SSAMMHook internal hook;
     ViFiRouter internal router;
     address internal rateSource;
 
-    // Mirrors Split.t.sol's genesis sizing exactly -- the fixture that proved this
+    // Mirrors Mint.t.sol's genesis sizing exactly -- the fixture that proved this
     // currency's registration and mint path, reused rather than re-derived.
     uint256 internal constant GENESIS_FLOAT = 100_000e6;
     uint256 internal constant PROVISION = 100_000e6;
     uint256 internal constant BUFFER = 0.5e18;
-    uint256 internal constant SPLIT_IN = 10_000e6;
+    uint256 internal constant MINT_IN = 10_000e6;
     uint256 internal constant PREMIUM = 66650670505745287797;
     uint256 internal constant SSAMM_A = 100;
     uint256 internal constant SSAMM_FEE = 0;
@@ -43,7 +45,7 @@ contract RouterTest is ForkFixture {
     function setUp() public override {
         super.setUp();
         rateSource = address(new ChainlinkRateSource(Addresses.NGN_USD_FEED));
-        meta = new MetaVifi(Addresses.USDC, Addresses.POOL_MANAGER, Addresses.POSITION_MANAGER);
+        meta = new MetaVifiHarness(Addresses.USDC, Addresses.POOL_MANAGER, Addresses.POSITION_MANAGER);
         router = new ViFiRouter(Addresses.POOL_MANAGER, address(meta));
         meta.setFloatStrategy(lp);
         meta.setRouter(address(router));
@@ -54,7 +56,7 @@ contract RouterTest is ForkFixture {
     }
 
     /// @dev The hook's permissions are the bottom 14 bits of its address, so it can only be
-    /// deployed at a mined CREATE2 salt (D28) -- `Split.t.sol`'s own routine.
+    /// deployed at a mined CREATE2 salt (D28) -- `Mint.t.sol`'s own routine.
     function _deployHook() internal returns (SSAMMHook fresh) {
         bytes memory args = abi.encode(Addresses.POOL_MANAGER, address(this));
         (address mined, bytes32 salt) = HookMiner.find(address(this), _flags(), type(SSAMMHook).creationCode, args);
@@ -103,7 +105,7 @@ contract RouterTest is ForkFixture {
         fundUSDC(address(router), usdcIn);
         vm.startPrank(address(router));
         IERC20(Addresses.USDC).approve(address(meta), usdcIn);
-        meta.split(id, usdcIn);
+        meta.exposed_mint(id, usdcIn);
         vm.stopPrank();
     }
 
@@ -128,7 +130,7 @@ contract RouterTest is ForkFixture {
     /// seeds the ssAMM, which would also hold FT against `rwaFiat`
     /// (`ViFiFactory.sol:277-283`) -- if a future fixture seeds both pools, this read would
     /// need to switch to the vpAMM position's own accounting the way `MetaVifi._marks` does
-    /// (`src/MetaVifi.sol:803-809`). This is still the assertion that distinguishes a working
+    /// (`src/MetaVifi.sol:801-807`). This is still the assertion that distinguishes a working
     /// swap from one that returns zero, or one that quietly used the wrong reserve.
     /// @dev NOT an exact match, and that is v4, not this contract. `Pool.swap` prices through
     /// `SqrtPriceMath` -- deriving a new sqrt price from the input, then the output from the
@@ -142,7 +144,7 @@ contract RouterTest is ForkFixture {
     /// reading the wrong reserve or the wrong direction misses by orders of magnitude more).
     function test_swapRForF_returnsTheConstantProductAmount() public {
         bytes32 id = _createNgn();
-        _mintOntoCore(id, SPLIT_IN);
+        _mintOntoCore(id, MINT_IN);
         MetaVifi.Currency memory c = meta.currency(id);
 
         uint256 rIn = 1_000e18;
@@ -172,7 +174,7 @@ contract RouterTest is ForkFixture {
     /// leaves open on the other direction.
     function test_swapRForF_holdsNothingAtRest() public {
         bytes32 id = _createNgn();
-        _mintOntoCore(id, SPLIT_IN);
+        _mintOntoCore(id, MINT_IN);
         MetaVifi.Currency memory c = meta.currency(id);
 
         uint256 rIn = 1_000e18;
@@ -192,7 +194,7 @@ contract RouterTest is ForkFixture {
     /// proceeds back through this contract.
     function test_swapFForRExactOut_deliversExactlyTheRequestedR() public {
         bytes32 id = _createNgn();
-        _mintOntoCore(id, SPLIT_IN);
+        _mintOntoCore(id, MINT_IN);
         MetaVifi.Currency memory c = meta.currency(id);
 
         uint256 rOut = 500e18;
@@ -217,7 +219,7 @@ contract RouterTest is ForkFixture {
     /// probing the pool is what makes this the pool's own number.
     function test_swapFForRExactOut_refusesAboveMaxFIn() public {
         bytes32 id = _createNgn();
-        _mintOntoCore(id, SPLIT_IN);
+        _mintOntoCore(id, MINT_IN);
         MetaVifi.Currency memory c = meta.currency(id);
         uint256 rOut = 500e18;
         _approveF(c, type(uint256).max);
@@ -241,7 +243,7 @@ contract RouterTest is ForkFixture {
     /// selector -- the router's mirror of `MetaVifi.onlyRouter`.
     function test_swapRForF_refusesANonCoreCaller() public {
         bytes32 id = _createNgn();
-        _mintOntoCore(id, SPLIT_IN);
+        _mintOntoCore(id, MINT_IN);
         MetaVifi.Currency memory c = meta.currency(id);
         uint256 rIn = 1_000e18;
         _approveR(c, rIn);
@@ -255,7 +257,7 @@ contract RouterTest is ForkFixture {
     /// the sibling test above to stand in for it.
     function test_swapFForRExactOut_refusesANonCoreCaller() public {
         bytes32 id = _createNgn();
-        _mintOntoCore(id, SPLIT_IN);
+        _mintOntoCore(id, MINT_IN);
         MetaVifi.Currency memory c = meta.currency(id);
         _approveF(c, type(uint256).max);
 

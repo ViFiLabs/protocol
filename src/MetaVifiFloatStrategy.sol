@@ -44,7 +44,7 @@ contract MetaVifiFloatStrategy is BaseStrategy {
     /// claim, which holds only while this strategy is the core's sole funder of it. Today it
     /// is: `setFloatStrategy` binds one address once, A_U has no other source, and every
     /// term navL sums is seeded out of A_U -- the positions and the parked books alike, the
-    /// latter through a `split` whose dollars are themselves escrowed from the same USDC.
+    /// latter through a mint whose dollars are themselves escrowed from the same USDC.
     /// Nothing enforces it beyond that, and no test pins it — a second float provider, or a
     /// navL term funded from anywhere but the float, would make this over-mark the strategy
     /// by the other funder's share. Revisit before adding either.
