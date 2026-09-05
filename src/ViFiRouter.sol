@@ -4,6 +4,7 @@ pragma solidity 0.8.30;
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {SafeERC20} from "@openzeppelin/contracts/token/ERC20/utils/SafeERC20.sol";
 import {IPoolManager} from "v4-core/src/interfaces/IPoolManager.sol";
+import {SwapParams} from "v4-core/src/types/PoolOperation.sol";
 import {IUnlockCallback} from "v4-core/src/interfaces/callback/IUnlockCallback.sol";
 import {PoolKey} from "v4-core/src/types/PoolKey.sol";
 import {Currency as V4Currency} from "v4-core/src/types/Currency.sol";
@@ -59,7 +60,7 @@ contract ViFiRouter is IUnlockCallback {
     /// top of that; now it is the only one.
     struct SwapCallbackParams {
         PoolKey key;
-        IPoolManager.SwapParams swap;
+        SwapParams swap;
         address swapper;
     }
 
@@ -159,7 +160,7 @@ contract ViFiRouter is IUnlockCallback {
         uint256 ftPaid;
         (ftPaid, fiatOut) = _swap(
             c.ssammKey,
-            IPoolManager.SwapParams({
+            SwapParams({
                 zeroForOne: zeroForOne,
                 // forge-lint: disable-next-line(unsafe-typecast) , ftOut is an 18-dp token amount, orders of magnitude under type(int256).max
                 amountSpecified: -int256(ftOut),
@@ -208,7 +209,7 @@ contract ViFiRouter is IUnlockCallback {
         uint256 ftIn;
         (fiatPaid, ftIn) = _swap(
             c.ssammKey,
-            IPoolManager.SwapParams({
+            SwapParams({
                 zeroForOne: zeroForOne,
                 // forge-lint: disable-next-line(unsafe-typecast) , fiatIn is a free external input already bounded by MAX_SWAP_AMOUNT inside SSAMMHook, orders of magnitude under type(int256).max
                 amountSpecified: -int256(fiatIn),
@@ -244,7 +245,7 @@ contract ViFiRouter is IUnlockCallback {
         uint256 rPaid;
         (rPaid, fOut) = _swap(
             c.vpammKey,
-            IPoolManager.SwapParams({
+            SwapParams({
                 zeroForOne: zeroForOne,
                 // forge-lint: disable-next-line(unsafe-typecast) , rIn is an 18-dp token amount, orders of magnitude under type(int256).max
                 amountSpecified: -int256(rIn),
@@ -280,7 +281,7 @@ contract ViFiRouter is IUnlockCallback {
         uint256 rReceived;
         (fIn, rReceived) = _swap(
             c.vpammKey,
-            IPoolManager.SwapParams({
+            SwapParams({
                 zeroForOne: zeroForOne,
                 // forge-lint: disable-next-line(unsafe-typecast) , rOut is an 18-dp token amount, orders of magnitude under type(int256).max
                 amountSpecified: int256(rOut),
@@ -314,7 +315,7 @@ contract ViFiRouter is IUnlockCallback {
     /// the vpAMM executors above pass `core`, `usdcToFiat`/`fiatToUsdc` pass `address(this)`
     /// for their own ssAMM hop — the same lock-and-swap mechanism either way, over a
     /// different party's balance.
-    function _swap(PoolKey memory key, IPoolManager.SwapParams memory params, address swapper)
+    function _swap(PoolKey memory key, SwapParams memory params, address swapper)
         internal
         returns (uint256 paid, uint256 received)
     {

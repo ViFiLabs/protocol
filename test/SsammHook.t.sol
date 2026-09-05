@@ -11,6 +11,7 @@ import {ERC20} from "@openzeppelin/contracts/token/ERC20/ERC20.sol";
 import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
 import {IHooks} from "v4-core/src/interfaces/IHooks.sol";
 import {IPoolManager} from "v4-core/src/interfaces/IPoolManager.sol";
+import {ModifyLiquidityParams, SwapParams} from "v4-core/src/types/PoolOperation.sol";
 import {IUnlockCallback} from "v4-core/src/interfaces/callback/IUnlockCallback.sol";
 import {CustomRevert} from "v4-core/src/libraries/CustomRevert.sol";
 import {Hooks} from "v4-core/src/libraries/Hooks.sol";
@@ -51,14 +52,13 @@ contract TickLiquidityRouter is IUnlockCallback {
         poolManager = pm;
     }
 
-    function mint(PoolKey calldata key, IPoolManager.ModifyLiquidityParams calldata params) external {
+    function mint(PoolKey calldata key, ModifyLiquidityParams calldata params) external {
         poolManager.unlock(abi.encode(key, params));
     }
 
     function unlockCallback(bytes calldata data) external returns (bytes memory) {
         if (msg.sender != address(poolManager)) revert NotPoolManager();
-        (PoolKey memory key, IPoolManager.ModifyLiquidityParams memory params) =
-            abi.decode(data, (PoolKey, IPoolManager.ModifyLiquidityParams));
+        (PoolKey memory key, ModifyLiquidityParams memory params) = abi.decode(data, (PoolKey, ModifyLiquidityParams));
         poolManager.modifyLiquidity(key, params, "");
         _settle(key.currency0);
         _settle(key.currency1);
@@ -92,14 +92,13 @@ contract SsammSwapRouter is IUnlockCallback {
         poolManager = pm;
     }
 
-    function swap(PoolKey calldata key, IPoolManager.SwapParams calldata params) external returns (BalanceDelta) {
+    function swap(PoolKey calldata key, SwapParams calldata params) external returns (BalanceDelta) {
         return abi.decode(poolManager.unlock(abi.encode(key, params)), (BalanceDelta));
     }
 
     function unlockCallback(bytes calldata data) external returns (bytes memory) {
         if (msg.sender != address(poolManager)) revert NotPoolManager();
-        (PoolKey memory key, IPoolManager.SwapParams memory params) =
-            abi.decode(data, (PoolKey, IPoolManager.SwapParams));
+        (PoolKey memory key, SwapParams memory params) = abi.decode(data, (PoolKey, SwapParams));
         BalanceDelta delta = poolManager.swap(key, params, "");
         _resolve(key.currency0);
         _resolve(key.currency1);
@@ -1116,7 +1115,7 @@ contract SsammHookTest is ForkFixture {
         // Funded, so the mint the hook is refusing is one that would otherwise complete.
         ft.mint(address(router), FT_LEG);
         fundCNGN(address(router), FIAT_LEG);
-        IPoolManager.ModifyLiquidityParams memory params = IPoolManager.ModifyLiquidityParams({
+        ModifyLiquidityParams memory params = ModifyLiquidityParams({
             tickLower: -TICK_SPACING, tickUpper: TICK_SPACING, liquidityDelta: 1e18, salt: bytes32(0)
         });
 
@@ -1137,7 +1136,7 @@ contract SsammHookTest is ForkFixture {
     /// PoolManager, so a guard that had been deleted would show up as the wrong reason
     /// rather than as a still-green test.
     function test_callbacks_revertForAnyoneButThePoolManager() public {
-        IPoolManager.ModifyLiquidityParams memory params = IPoolManager.ModifyLiquidityParams({
+        ModifyLiquidityParams memory params = ModifyLiquidityParams({
             tickLower: -TICK_SPACING, tickUpper: TICK_SPACING, liquidityDelta: 1e18, salt: bytes32(0)
         });
 
@@ -1148,8 +1147,7 @@ contract SsammHookTest is ForkFixture {
         vm.expectRevert(SSAMMHook.TickLiquidityUnsupported.selector);
         hook.beforeAddLiquidity(address(this), key, params, "");
 
-        IPoolManager.SwapParams memory swap =
-            IPoolManager.SwapParams({zeroForOne: true, amountSpecified: -1e18, sqrtPriceLimitX96: 0});
+        SwapParams memory swap = SwapParams({zeroForOne: true, amountSpecified: -1e18, sqrtPriceLimitX96: 0});
         vm.expectRevert(SSAMMHook.NotPoolManager.selector);
         hook.beforeSwap(address(this), key, swap, "");
 
@@ -1189,11 +1187,10 @@ contract SsammHookTest is ForkFixture {
     /// functions are external and anyone can, so they name themselves rather than returning
     /// a selector that would tell v4 an unimplemented hook had approved something.
     function test_unpermittedCallbacks_revertAsUnimplemented() public {
-        IPoolManager.ModifyLiquidityParams memory params = IPoolManager.ModifyLiquidityParams({
+        ModifyLiquidityParams memory params = ModifyLiquidityParams({
             tickLower: -TICK_SPACING, tickUpper: TICK_SPACING, liquidityDelta: 1e18, salt: bytes32(0)
         });
-        IPoolManager.SwapParams memory swap =
-            IPoolManager.SwapParams({zeroForOne: true, amountSpecified: -1e18, sqrtPriceLimitX96: 0});
+        SwapParams memory swap = SwapParams({zeroForOne: true, amountSpecified: -1e18, sqrtPriceLimitX96: 0});
         BalanceDelta zero = BalanceDelta.wrap(0);
 
         vm.expectRevert(SSAMMHook.HookNotImplemented.selector);
@@ -1332,7 +1329,7 @@ contract SsammHookTest is ForkFixture {
     {
         BalanceDelta delta = router.swap(
             k,
-            IPoolManager.SwapParams({
+            SwapParams({
                 zeroForOne: zeroForOne,
                 amountSpecified: -int256(amountIn),
                 sqrtPriceLimitX96: zeroForOne ? TickMath.MIN_SQRT_PRICE + 1 : TickMath.MAX_SQRT_PRICE - 1
@@ -1347,7 +1344,7 @@ contract SsammHookTest is ForkFixture {
     {
         BalanceDelta delta = router.swap(
             k,
-            IPoolManager.SwapParams({
+            SwapParams({
                 zeroForOne: zeroForOne,
                 amountSpecified: int256(amountOut),
                 sqrtPriceLimitX96: zeroForOne ? TickMath.MIN_SQRT_PRICE + 1 : TickMath.MAX_SQRT_PRICE - 1
