@@ -73,7 +73,15 @@ remappings = [
     "@openzeppelin-upgradeable/=lib/openzeppelin-contracts-upgradeable/",
     "v4-core/=lib/v4-core/",
     "v4-periphery/=lib/v4-periphery/",
-    "@openzeppelin/uniswap-hooks/=lib/uniswap-hooks/",
+    # OpenZeppelin's uniswap-hooks, published as `@openzeppelin/uniswap-hooks`, is
+    # deliberately NOT remapped under that name. Measured on forge 1.5.1: of two
+    # remappings where one prefix contains the other, only the FIRST survives into the
+    # solc input — with `@openzeppelin/` first, `@openzeppelin/uniswap-hooks/...`
+    # resolves through it to `lib/openzeppelin-contracts/uniswap-hooks/...` and is not
+    # found; put the longer one first and every `@openzeppelin/contracts/...` import in
+    # the repo stops resolving instead. The two cannot coexist, so the hooks library
+    # gets a prefix of its own.
+    "@uniswap-hooks/=lib/uniswap-hooks/",
     # Consumed by our dependencies' own internal imports, not by first-party code.
     "@uniswap/v4-core/=lib/v4-core/",
     "forge-std/=lib/forge-std/src/",

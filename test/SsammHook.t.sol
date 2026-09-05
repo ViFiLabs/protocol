@@ -6,6 +6,9 @@ import {Addresses} from "src/Addresses.sol";
 import {FT} from "src/FT.sol";
 import {SSAMMHook} from "src/SSAMMHook.sol";
 import {SsammMath} from "src/SsammMath.sol";
+import {BaseCustomAccounting} from "@uniswap-hooks/src/base/BaseCustomAccounting.sol";
+import {BaseCustomCurve} from "@uniswap-hooks/src/base/BaseCustomCurve.sol";
+import {BaseHook} from "@uniswap-hooks/src/base/BaseHook.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {ERC20} from "@openzeppelin/contracts/token/ERC20/ERC20.sol";
 import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
@@ -52,7 +55,7 @@ contract TickLiquidityRouter is IUnlockCallback {
         poolManager = pm;
     }
 
-    function mint(PoolKey calldata key, ModifyLiquidityParams calldata params) external {
+    function modify(PoolKey calldata key, ModifyLiquidityParams calldata params) external {
         poolManager.unlock(abi.encode(key, params));
     }
 
@@ -118,26 +121,24 @@ contract SsammSwapRouter is IUnlockCallback {
 }
 
 /// @dev A 6-dp leg that looks back at the hook from inside its own `decimals()` -- the one
-/// moment `initializePool` is mid-flight, with one leg read and the other not. It reverts if
-/// the hook already reports the pool as configured, so `initializePool` completing at all is
-/// the assertion: no caller can observe a pool whose scale factors are half written.
+/// moment `_beforeInitialize` is mid-flight, with one leg read and the other not. It reverts if
+/// the hook already reports a frozen scale or a bound key, so `_beforeInitialize` completing at
+/// all is the assertion: no caller can observe a pool whose configuration is half written.
 /// @dev It can only READ. `IERC20Metadata.decimals()` is declared `view`, so solc emits
 /// STATICCALL and a leg cannot mutate anything from in here. That bounds the defect to
-/// observability -- but the ordering is still wrong, and the next external call added to this
+/// observability -- but the ordering is still wrong, and the next external call added to that
 /// function would not be bounded by anything.
 contract ReentrantDecimalsProbe is ERC20 {
-    error PoolReadableAsConfiguredMidInitialize(uint256 amplification);
+    error HookReadableAsConfiguredMidInitialize(uint256 scale0, uint256 scale1, address boundHook);
 
     SSAMMHook internal immutable hook;
-    PoolId internal armedId;
     bool internal armed;
 
     constructor(SSAMMHook hook_) ERC20("Probe Fiat", "pFIAT") {
         hook = hook_;
     }
 
-    function arm(PoolId id) external {
-        armedId = id;
+    function arm() external {
         armed = true;
     }
 
@@ -147,8 +148,11 @@ contract ReentrantDecimalsProbe is ERC20 {
 
     function decimals() public view override returns (uint8) {
         if (armed) {
-            uint256 a = hook.amplification(armedId);
-            if (a != 0) revert PoolReadableAsConfiguredMidInitialize(a);
+            (uint256 s0, uint256 s1) = hook.wadScales();
+            address bound = address(hook.poolKey().hooks);
+            if (s0 != 0 || s1 != 0 || bound != address(0)) {
+                revert HookReadableAsConfiguredMidInitialize(s0, s1, bound);
+            }
         }
         return 6;
     }
@@ -168,7 +172,7 @@ contract UnlockCallbackAttacker is IUnlockCallback {
         hook = hook_;
     }
 
-    function steal(SSAMMHook.LiquidityCallback calldata payload) external {
+    function steal(BaseCustomCurve.CallbackDataCustom calldata payload) external {
         poolManager.unlock(abi.encode(payload));
     }
 
@@ -178,12 +182,14 @@ contract UnlockCallbackAttacker is IUnlockCallback {
     }
 }
 
-/// @notice The ssAMM hook's permissions, its per-`PoolId` reserves and its `S_G` share
-/// ledger (D21/D22/D30). Pricing is Task 3 and is not exercised here.
+/// @notice The ssAMM hook rebased on OpenZeppelin's `BaseCustomCurve` (D35): its permissions,
+/// its one-shot pool binding, its reserve ledger, its `S_G` share ledger and its curve.
 /// @dev A fork test because the hook is deployed against the RENTED PoolManager at
 /// `Addresses.POOL_MANAGER` and holds its reserves inside it as ERC-6909 claims. Deploying
 /// a local PoolManager would need a floating pragma (v4-core pins 0.8.26 exactly) and would
 /// prove nothing the rented one does not.
+/// @dev ONE hook serves ONE pool now, so every test needing a second pool mines a second hook
+/// through `_deployHookFor`. That is the whole shape change D35 buys.
 /// @dev v4-core's `Currency` is aliased to `V4Currency` for the same collision `MetaVifi.sol`
 /// and `ViFiFactory.sol` alias around.
 contract SsammHookTest is ForkFixture {
@@ -237,7 +243,7 @@ contract SsammHookTest is ForkFixture {
     // the same reason on a leg the pool PAYS: the exact output is `...5966.933`.
     uint256 internal constant EXACT_OUT_COST_FT = 100_050274233535744751;
 
-    // A^ss for the second pool of the per-pool amplification test.
+    // A^ss for the second hook of the per-hook amplification test.
     uint256 internal constant SSAMM_A_LOW = 10;
 
     // The smallest exact-input FT trade against the balanced pool for which `SsammMath.y`
@@ -250,35 +256,33 @@ contract SsammHookTest is ForkFixture {
     function setUp() public override {
         super.setUp();
 
-        hook = _deployHook();
-        // This test contract stands in for ViFiFactory, exactly as `Factory.t.sol` lets `lp`
-        // stand in for the float strategy: `initializePool` is the factory's call to make.
-        hook.setFactory(address(this));
+        hook = _deployHookFor(SSAMM_A);
 
         // The real FT, not a mock: its 18 decimals are the left half of the decimal gap the
         // hook has to cross, and `core` is this test so the legs can be minted.
         ft = new FT("ViFi NGN", "vNGN", address(this));
-        (key, ftIsCurrency0) = _poolKey(TICK_SPACING);
+        (key, ftIsCurrency0) = _keyFor(hook, address(ft), Addresses.CNGN, TICK_SPACING);
         id = key.toId();
+        // The hook binds itself here, through its own `beforeInitialize`. There is no separate
+        // registration call any more -- that is what makes the pool key and the hook one thing.
         IPoolManager(Addresses.POOL_MANAGER).initialize(key, _parityPriceX96(ftIsCurrency0));
-        hook.initializePool(key, SSAMM_A);
 
         ft.mint(lp, 100 * FT_LEG);
         fundCNGN(lp, 100 * FIAT_LEG);
         ft.mint(issuer, 100 * FT_LEG);
         fundCNGN(issuer, 100 * FIAT_LEG);
-        _approveHook(lp);
-        _approveHook(issuer);
+        _approve(hook, lp, address(ft));
+        _approve(hook, issuer, address(ft));
     }
 
     /*  permissions  */
 
     /// @dev The hook's permissions are not a struct v4 reads -- they are the bottom 14 bits
-    /// of its address, which is why deployment needs a mined CREATE2 salt (D28).
+    /// of its address, which is why deployment needs a mined CREATE2 salt (D28). Five bits
+    /// now rather than three: `BaseCustomCurve` also takes `beforeInitialize` (to bind the
+    /// pool) and `beforeRemoveLiquidity` (to refuse a tick position on the way out too).
     function test_hookAddressEncodesItsPermissions() public view {
-        uint160 flags =
-            uint160(Hooks.BEFORE_ADD_LIQUIDITY_FLAG | Hooks.BEFORE_SWAP_FLAG | Hooks.BEFORE_SWAP_RETURNS_DELTA_FLAG);
-        assertEq(uint160(address(hook)) & Hooks.ALL_HOOK_MASK, flags, "address bits are the permissions");
+        assertEq(uint160(address(hook)) & Hooks.ALL_HOOK_MASK, _flags(), "address bits are the permissions");
     }
 
     /// @dev `getHookPermissions` is the declared set and the address bits are the effective
@@ -288,32 +292,48 @@ contract SsammHookTest is ForkFixture {
         Hooks.validateHookPermissions(IHooks(address(hook)), hook.getHookPermissions());
 
         Hooks.Permissions memory p = hook.getHookPermissions();
-        assertFalse(p.beforeInitialize, "beforeInitialize off");
+        assertTrue(p.beforeInitialize, "beforeInitialize on -- the pool binds itself");
         assertTrue(p.beforeAddLiquidity, "beforeAddLiquidity on, to refuse tick liquidity");
+        assertTrue(p.beforeRemoveLiquidity, "and beforeRemoveLiquidity for the same reason");
         assertTrue(p.beforeSwap, "beforeSwap on");
         assertTrue(p.beforeSwapReturnDelta, "beforeSwapReturnDelta on -- the custom curve");
+        assertFalse(p.afterSwap, "and nothing after anything");
     }
 
-    /*  the factory binding  */
+    /*  construction  */
 
-    /// @dev The hook's address is MINED, so a hook constructed with no address able to bind a
-    /// factory cannot simply be redeployed over -- recovering means re-mining. Checked before
-    /// the permission validation, so it fires at any address rather than only a mined one.
-    function test_constructor_revertsOnAZeroDeployer() public {
-        vm.expectRevert(SSAMMHook.ZeroDeployer.selector);
-        new SSAMMHook(IPoolManager(Addresses.POOL_MANAGER), address(0));
+    /// @dev `A^ss` is a constructor immutable now, so zero is refused at deployment rather
+    /// than at registration. Zero would underflow `SsammMath`'s own `Ann - 1` besides.
+    function test_constructor_revertsOnZeroAmplification() public {
+        // Mined for the zero-A initcode specifically, so the address bits are valid and the
+        // base's own validation cannot be what fires.
+        bytes memory args = abi.encode(Addresses.POOL_MANAGER, uint256(0));
+        (, bytes32 salt) = HookMiner.find(address(this), _flags(), type(SSAMMHook).creationCode, args);
+        vm.expectRevert(SSAMMHook.ZeroAmplification.selector);
+        new SSAMMHook{salt: salt}(IPoolManager(Addresses.POOL_MANAGER), 0);
     }
 
-    /// @dev The reason `deployer` is a constructor argument rather than `msg.sender`. D28
-    /// makes CREATE2 mining mandatory, and `forge script`'s `new X{salt: ...}` goes through
-    /// the canonical deterministic-deployment proxy -- so the constructor's `msg.sender` is
-    /// that proxy, not the operator. This deploys through the REAL proxy on the fork, which
-    /// is what makes the test worth anything: `msg.sender` really is `0x4e59...` here, and
-    /// under the old `deployer = msg.sender` the binding would have been stranded on a
-    /// contract that can only CREATE2 and will never call `setFactory`.
-    function test_setFactory_bindsTheNamedDeployerAfterACreate2ProxyDeploy() public {
-        address operator = makeAddr("operator");
-        bytes memory args = abi.encode(Addresses.POOL_MANAGER, operator);
+    /// @dev The permission bits live in the address, so a hook deployed at an unmined one is
+    /// refused at construction rather than by never being called. `BaseHook`'s constructor is
+    /// what enforces it, and it runs BEFORE this contract's own body -- which is why
+    /// `ZeroAmplification` above needs a mined salt to be reachable at all.
+    function test_constructor_revertsAtAnUnminedAddress() public {
+        // Plain CREATE, so the address is this contract's next nonce -- read rather than
+        // guessed, since setUp has already deployed both a hook and an FT from here.
+        address unmined = vm.computeCreateAddress(address(this), vm.getNonce(address(this)));
+        assertTrue(uint160(unmined) & Hooks.ALL_HOOK_MASK != _flags(), "the next nonce is not a mined address");
+
+        vm.expectRevert(abi.encodeWithSelector(Hooks.HookAddressNotValid.selector, unmined));
+        new SSAMMHook(IPoolManager(Addresses.POOL_MANAGER), SSAMM_A);
+    }
+
+    /// @dev Mining is the CALLER's job from M2e on -- one hook per currency, mined off-chain
+    /// before `createCurrency` -- so the deployment route that matters is `forge script`'s
+    /// `new X{salt: ...}`, which goes through the canonical deterministic-deployment proxy.
+    /// This drives the REAL proxy on the fork rather than a local CREATE2, so the address the
+    /// miner predicted for that deployer is the address the chain produces.
+    function test_constructor_deploysThroughTheCanonicalCreate2Proxy() public {
+        bytes memory args = abi.encode(Addresses.POOL_MANAGER, SSAMM_A);
         (address mined, bytes32 salt) =
             HookMiner.find(Addresses.CREATE2_PROXY, _flags(), type(SSAMMHook).creationCode, args);
 
@@ -323,132 +343,93 @@ contract SsammHookTest is ForkFixture {
         assertTrue(ok, "the canonical CREATE2 proxy deployed it");
         assertEq(address(uint160(bytes20(ret))), mined, "at the mined address");
         assertGt(mined.code.length, 0, "and there is really a contract there");
-
-        SSAMMHook proxied = SSAMMHook(mined);
         assertEq(uint160(mined) & Hooks.ALL_HOOK_MASK, _flags(), "mined through the proxy, permissions intact");
-        assertEq(proxied.deployer(), operator, "deployer is the named operator");
-        assertTrue(proxied.deployer() != Addresses.CREATE2_PROXY, "and emphatically not the proxy that made it");
-
-        // The constructor's actual msg.sender cannot bind anything.
-        vm.prank(Addresses.CREATE2_PROXY);
-        vm.expectRevert(SSAMMHook.NotDeployer.selector);
-        proxied.setFactory(address(this));
-
-        vm.prank(operator);
-        proxied.setFactory(address(this));
-        assertEq(proxied.factory(), address(this), "the named operator bound it");
+        assertEq(SSAMMHook(mined).amplification(), SSAMM_A, "carrying the A it was mined for");
+        assertEq(address(SSAMMHook(mined).poolKey().hooks), address(0), "and bound to no pool yet");
     }
 
-    /// @dev setUp bound the factory once; a second bind, even from the deployer, is refused.
-    function test_setFactory_revertsIfAlreadyBound() public {
-        vm.expectRevert(SSAMMHook.FactoryAlreadySet.selector);
-        hook.setFactory(makeAddr("otherFactory"));
-    }
+    /*  the one-shot binding  */
 
-    /// @dev Only the address that deployed the hook may bind the factory.
-    function test_setFactory_revertsIfNotDeployer() public {
-        SSAMMHook unbound = _deployHook();
-        vm.prank(lp);
-        vm.expectRevert(SSAMMHook.NotDeployer.selector);
-        unbound.setFactory(address(this));
-    }
+    /// @dev The pool key and both leg scales are frozen by the v4 `initialize` call itself,
+    /// which is the ordering trap D35 turns on: `A` can be a constructor immutable but the
+    /// scales cannot, because the FT does not exist when the hook's address is mined.
+    function test_beforeInitialize_bindsTheKeyAndFreezesBothScales() public view {
+        assertEq(hook.amplification(), SSAMM_A, "A^ss came from the constructor");
+        assertEq(PoolId.unwrap(hook.poolKey().toId()), PoolId.unwrap(id), "the key bound itself on initialize");
 
-    /// @dev Binding zero would leave `factory` indistinguishable from "never bound", which
-    /// permanently disables `initializePool` -- and unlike a default, this address is
-    /// operator-supplied.
-    function test_setFactory_revertsOnZeroAddress() public {
-        SSAMMHook unbound = _deployHook();
-        vm.expectRevert(SSAMMHook.ZeroFactory.selector);
-        unbound.setFactory(address(0));
-    }
+        (uint256 scale0, uint256 scale1) = hook.wadScales();
+        (uint256 expected0, uint256 expected1) = ftIsCurrency0 ? (uint256(1), uint256(1e12)) : (uint256(1e12), 1);
+        assertEq(scale0, expected0, "leg 0's scale is 10 ** (18 - decimals)");
+        assertEq(scale1, expected1, "and so is leg 1's");
 
-    /*  configuration  */
-
-    /// @dev The leg addresses in a `PoolKey` are attacker-chosen if anyone may register one.
-    /// A hostile leg puts a `transferFrom` this contract calls inside its own `unlock`, in
-    /// v4's `sync -> settle` window -- so the gate is not about griefing the factory out of
-    /// an `A` value, it is about who decides what this hook ever touches.
-    function test_initializePool_revertsForAnyoneButTheFactory() public {
-        (PoolKey memory other,) = _poolKey(1);
-        vm.prank(lp);
-        vm.expectRevert(SSAMMHook.NotFactory.selector);
-        hook.initializePool(other, SSAMM_A);
-    }
-
-    /// @dev A key naming a different hook has a different `PoolId`, so configuring one would
-    /// create a reserve bucket no swap of this hook's can ever reach. Refused rather than
-    /// left to produce an orphan.
-    function test_initializePool_revertsOnAKeyNamingAnotherHook() public {
-        (PoolKey memory other,) = _poolKey(1);
-        other.hooks = IHooks(address(0));
-        vm.expectRevert(SSAMMHook.NotThisHook.selector);
-        hook.initializePool(other, SSAMM_A);
-    }
-
-    function test_initializePool_recordsAmplificationPerPool() public view {
-        assertEq(hook.amplification(id), SSAMM_A, "A^ss recorded against this PoolId");
-        (uint256 r0, uint256 r1) = hook.reserves(id);
+        (uint256 r0, uint256 r1) = hook.reserves();
         assertEq(r0 + r1, 0, "opened empty -- addLiquidity funds it");
-        assertEq(hook.totalShares(id), 0, "and with no shares outstanding");
+        assertEq(hook.totalShares(), 0, "and with no shares outstanding");
     }
 
-    /// @dev The pool must not be readable as configured while `initializePool` is still
-    /// calling out to a leg. The probe is that leg: it reverts if it can see a nonzero
-    /// amplification from inside its own `decimals()`, so a completed `initializePool` is the
-    /// proof. The deposit afterwards is what keeps the test from being vacuous -- minting
-    /// exactly `D` requires the probe's 6 decimals to have been read and applied, so the
-    /// callback really did run inside the window.
-    function test_initializePool_publishesNothingUntilBothLegsHaveBeenRead() public {
-        ReentrantDecimalsProbe probe = new ReentrantDecimalsProbe(hook);
-        (V4Currency c0, V4Currency c1) = address(probe) < address(ft)
-            ? (V4Currency.wrap(address(probe)), V4Currency.wrap(address(ft)))
-            : (V4Currency.wrap(address(ft)), V4Currency.wrap(address(probe)));
-        PoolKey memory probeKey =
-            PoolKey({currency0: c0, currency1: c1, fee: SSAMM_FEE, tickSpacing: TICK_SPACING, hooks: IHooks(hook)});
-        PoolId probeId = probeKey.toId();
-        probe.arm(probeId);
+    /// @dev The property that makes one hook one pool, and the reason D30 is reversed. A
+    /// second key naming this hook cannot be initialized at all, so no rival key can ever
+    /// address this hook's reserves -- the D36 Part B assumption is strictly weaker here than
+    /// it was under the multi-pool hook.
+    function test_beforeInitialize_refusesASecondPool() public {
+        (PoolKey memory rival,) = _keyFor(hook, address(ft), Addresses.CNGN, 1);
 
-        hook.initializePool(probeKey, SSAMM_A);
+        vm.expectRevert(
+            _wrapped(
+                address(hook),
+                IHooks.beforeInitialize.selector,
+                abi.encodeWithSelector(BaseCustomAccounting.AlreadyInitialized.selector)
+            )
+        );
+        IPoolManager(Addresses.POOL_MANAGER).initialize(rival, _parityPriceX96(ftIsCurrency0));
+    }
 
-        assertEq(hook.amplification(probeId), SSAMM_A, "configured, once and only after both legs were read");
+    /// @dev The hook must not be readable as configured while `_beforeInitialize` is still
+    /// calling out to a leg. The probe is that leg: it reverts if it can see a frozen scale or
+    /// a bound key from inside its own `decimals()`, so a completed initialize is the proof.
+    /// The deposit afterwards is what keeps the test from being vacuous -- minting exactly `D`
+    /// requires the probe's 6 decimals to have been read and applied, so the callback really
+    /// did run inside the window.
+    function test_beforeInitialize_publishesNothingUntilBothLegsHaveBeenRead() public {
+        SSAMMHook probeHook = _deployHookFor(SSAMM_A);
+        ReentrantDecimalsProbe probe = new ReentrantDecimalsProbe(probeHook);
+        (PoolKey memory probeKey, bool ftFirst) = _keyFor(probeHook, address(ft), address(probe), TICK_SPACING);
+        probe.arm();
 
-        bool probeIsCurrency0 = V4Currency.unwrap(c0) == address(probe);
+        IPoolManager(Addresses.POOL_MANAGER).initialize(probeKey, _parityPriceX96(ftFirst));
+
+        (uint256 s0, uint256 s1) = probeHook.wadScales();
+        (uint256 expected0, uint256 expected1) = ftFirst ? (uint256(1), uint256(1e12)) : (uint256(1e12), 1);
+        assertEq(s0, expected0, "configured, once and only after both legs were read");
+        assertEq(s1, expected1, "on both legs");
+
         probe.mint(lp, FIAT_LEG);
-        vm.startPrank(lp);
-        IERC20(address(probe)).approve(address(hook), FIAT_LEG);
-        (uint256 a0, uint256 a1) = probeIsCurrency0 ? (FIAT_LEG, FT_LEG) : (FT_LEG, FIAT_LEG);
-        uint256 minted = hook.addLiquidity(probeKey, a0, a1, lp);
-        vm.stopPrank();
+        vm.prank(lp);
+        IERC20(address(probe)).approve(address(probeHook), FIAT_LEG);
+        _approve(probeHook, lp, address(ft));
+        (uint256 a0, uint256 a1) = ftFirst ? (FT_LEG, FIAT_LEG) : (FIAT_LEG, FT_LEG);
+        uint256 minted = _add(probeHook, lp, address(0), a0, a1);
 
         assertEq(
             minted, FIRST_DEPOSIT_SHARES - hook.MINIMUM_LIQUIDITY(), "the probe's 6 decimals were read and applied"
         );
     }
 
-    function test_initializePool_revertsOnASecondCall() public {
-        vm.expectRevert(SSAMMHook.PoolAlreadyConfigured.selector);
-        hook.initializePool(key, SSAMM_A);
-    }
-
-    /// @dev A = 0 is refused rather than stored: `amplification == 0` is what marks a pool
-    /// unconfigured, so storing it would leave the pool permanently unusable AND still
-    /// re-initialisable, and SsammMath's `Ann - 1` underflows on it besides.
-    function test_initializePool_revertsOnZeroAmplification() public {
-        (PoolKey memory other,) = _poolKey(1);
-        vm.expectRevert(SSAMMHook.ZeroAmplification.selector);
-        hook.initializePool(other, 0);
-    }
-
-    function test_initializePool_revertsOnALegWiderThanWad() public {
+    /// @dev A leg wider than WAD has no `10 ** (18 - decimals)`, and the subtraction would
+    /// underflow into an anonymous panic. Refused BY NAME, inside v4's own wrapper.
+    function test_beforeInitialize_revertsOnALegWiderThanWad() public {
+        SSAMMHook wideHook = _deployHookFor(SSAMM_A);
         Token24 wide = new Token24();
-        (V4Currency c0, V4Currency c1) = address(wide) < address(ft)
-            ? (V4Currency.wrap(address(wide)), V4Currency.wrap(address(ft)))
-            : (V4Currency.wrap(address(ft)), V4Currency.wrap(address(wide)));
-        PoolKey memory wideKey =
-            PoolKey({currency0: c0, currency1: c1, fee: SSAMM_FEE, tickSpacing: TICK_SPACING, hooks: IHooks(hook)});
+        (PoolKey memory wideKey, bool ftFirst) = _keyFor(wideHook, address(ft), address(wide), TICK_SPACING);
 
-        vm.expectRevert(abi.encodeWithSelector(SSAMMHook.UnsupportedDecimals.selector, address(wide), uint8(24)));
-        hook.initializePool(wideKey, SSAMM_A);
+        vm.expectRevert(
+            _wrapped(
+                address(wideHook),
+                IHooks.beforeInitialize.selector,
+                abi.encodeWithSelector(SSAMMHook.UnsupportedDecimals.selector, address(wide), uint8(24))
+            )
+        );
+        IPoolManager(Addresses.POOL_MANAGER).initialize(wideKey, _parityPriceX96(ftFirst));
     }
 
     /*  liquidity in  */
@@ -462,17 +443,16 @@ contract SsammHookTest is ForkFixture {
         uint256 fiatBefore = IERC20(Addresses.CNGN).balanceOf(lp);
 
         (uint256 a0, uint256 a1) = _legs(FT_LEG, FIAT_LEG);
-        vm.prank(lp);
-        uint256 minted = hook.addLiquidity(key, a0, a1, lp);
+        uint256 minted = _add(hook, lp, address(0), a0, a1);
 
         // D36: MINIMUM_LIQUIDITY (1000 wei of shares) is locked out of the first deposit, so
         // the depositor is credited D minus that lock rather than the whole of D.
         assertEq(minted, FIRST_DEPOSIT_SHARES - hook.MINIMUM_LIQUIDITY(), "shares == D - MINIMUM_LIQUIDITY");
-        assertEq(hook.totalShares(id), FIRST_DEPOSIT_SHARES, "the whole supply, lock included, is D");
-        assertEq(hook.shares(id, lp), FIRST_DEPOSIT_SHARES - hook.MINIMUM_LIQUIDITY(), "credited to the depositor");
-        assertEq(hook.shares(id, address(0)), hook.MINIMUM_LIQUIDITY(), "the lock sits on the zero address");
+        assertEq(hook.totalShares(), FIRST_DEPOSIT_SHARES, "the whole supply, lock included, is D");
+        assertEq(hook.shares(lp), FIRST_DEPOSIT_SHARES - hook.MINIMUM_LIQUIDITY(), "credited to the depositor");
+        assertEq(hook.shares(address(0)), hook.MINIMUM_LIQUIDITY(), "the lock sits on the zero address");
 
-        (uint256 r0, uint256 r1) = hook.reserves(id);
+        (uint256 r0, uint256 r1) = hook.reserves();
         assertEq(r0, a0, "reserve0 in TOKEN units");
         assertEq(r1, a1, "reserve1 in TOKEN units");
 
@@ -480,9 +460,9 @@ contract SsammHookTest is ForkFixture {
         assertEq(fiatBefore - IERC20(Addresses.CNGN).balanceOf(lp), FIAT_LEG, "and so did the fiat leg");
 
         // The reserves are ERC-6909 claims held by the hook inside the PoolManager, which is
-        // what lets Task 3 pay a swap's output by burning them.
-        assertEq(_claims(key.currency0), a0, "leg 0 custodied as a 6909 claim");
-        assertEq(_claims(key.currency1), a1, "leg 1 custodied as a 6909 claim");
+        // what lets a swap pay its output by burning them.
+        assertEq(_claims(hook, key.currency0), a0, "leg 0 custodied as a 6909 claim");
+        assertEq(_claims(hook, key.currency1), a1, "leg 1 custodied as a 6909 claim");
     }
 
     /// @dev Later deposits are pro-rata on `D`. Three balanced deposits with an exact
@@ -491,23 +471,17 @@ contract SsammHookTest is ForkFixture {
         _deposit(lp, FT_LEG, FIAT_LEG);
 
         (uint256 a0, uint256 a1) = _legs(FT_LEG, FIAT_LEG);
-        vm.prank(issuer);
-        uint256 second = hook.addLiquidity(key, a0, a1, issuer);
+        uint256 second = _add(hook, issuer, address(0), a0, a1);
         assertEq(second, FIRST_DEPOSIT_SHARES, "an equal deposit doubles the supply");
-        assertEq(hook.totalShares(id), 2 * FIRST_DEPOSIT_SHARES, "supply is the sum of the two");
+        assertEq(hook.totalShares(), 2 * FIRST_DEPOSIT_SHARES, "supply is the sum of the two");
 
         (uint256 h0, uint256 h1) = _legs(FT_LEG / 2, FIAT_LEG / 2);
-        vm.prank(issuer);
-        uint256 third = hook.addLiquidity(key, h0, h1, issuer);
+        uint256 third = _add(hook, issuer, address(0), h0, h1);
         assertEq(third, FIRST_DEPOSIT_SHARES / 2, "half the pool's size mints half the first deposit");
-        assertEq(
-            hook.shares(id, issuer), FIRST_DEPOSIT_SHARES + FIRST_DEPOSIT_SHARES / 2, "the depositor's running total"
-        );
+        assertEq(hook.shares(issuer), FIRST_DEPOSIT_SHARES + FIRST_DEPOSIT_SHARES / 2, "the depositor's running total");
         // lp made the first deposit, so its own balance is D minus the D36 lock, not the
         // whole of D -- the later deposits above are unaffected by that lock either way.
-        assertEq(
-            hook.shares(id, lp), FIRST_DEPOSIT_SHARES - hook.MINIMUM_LIQUIDITY(), "and nobody else's balance moved"
-        );
+        assertEq(hook.shares(lp), FIRST_DEPOSIT_SHARES - hook.MINIMUM_LIQUIDITY(), "and nobody else's balance moved");
     }
 
     /// @dev The discriminator between "pro-rata on D" and "pro-rata on the sum of the legs".
@@ -518,15 +492,13 @@ contract SsammHookTest is ForkFixture {
         uint256 snapshot = vm.snapshotState();
 
         (uint256 b0, uint256 b1) = _legs(FT_LEG, FIAT_LEG);
-        vm.prank(issuer);
-        uint256 balanced = hook.addLiquidity(key, b0, b1, issuer);
+        uint256 balanced = _add(hook, issuer, address(0), b0, b1);
 
         vm.revertToState(snapshot);
 
         // 1_200 + 800 in WAD, the same 2_000 total the balanced pair carries.
         (uint256 s0, uint256 s1) = _legs(1_200e18, 800e6);
-        vm.prank(issuer);
-        uint256 skewed = hook.addLiquidity(key, s0, s1, issuer);
+        uint256 skewed = _add(hook, issuer, address(0), s0, s1);
 
         assertEq(balanced, FIRST_DEPOSIT_SHARES, "the balanced deposit is the reference");
         assertLt(skewed, balanced, "the same value, unbalanced, is worth strictly fewer shares");
@@ -538,66 +510,64 @@ contract SsammHookTest is ForkFixture {
     /// whose FT sorts the OTHER way, which is the discipline `Genesis.t.sol` already uses
     /// for the vpAMM's price and the reason that leg's inverted-pool bug was caught.
     function test_addLiquidity_isExactInEitherCurrencyOrder() public {
-        FT mirror = _ftSortingOppositeTo(ftIsCurrency0);
-        bool mirrorFtIsCurrency0 = address(mirror) < Addresses.CNGN;
-        assertTrue(mirrorFtIsCurrency0 != ftIsCurrency0, "the mirror pool sorts the other way");
-
-        (V4Currency c0, V4Currency c1) = mirrorFtIsCurrency0
-            ? (V4Currency.wrap(address(mirror)), V4Currency.wrap(Addresses.CNGN))
-            : (V4Currency.wrap(Addresses.CNGN), V4Currency.wrap(address(mirror)));
-        PoolKey memory mirrorKey =
-            PoolKey({currency0: c0, currency1: c1, fee: SSAMM_FEE, tickSpacing: TICK_SPACING, hooks: IHooks(hook)});
-        IPoolManager(Addresses.POOL_MANAGER).initialize(mirrorKey, _parityPriceX96(mirrorFtIsCurrency0));
-        hook.initializePool(mirrorKey, SSAMM_A);
+        (SSAMMHook mirrorHook, FT mirror, PoolKey memory mirrorKey, bool mirrorFtIsCurrency0) = _mirrorPool();
 
         mirror.mint(lp, FT_LEG);
-        vm.startPrank(lp);
-        IERC20(address(mirror)).approve(address(hook), FT_LEG);
+        vm.prank(lp);
+        IERC20(address(mirror)).approve(address(mirrorHook), FT_LEG);
+        _approve(mirrorHook, lp, address(mirror));
         (uint256 a0, uint256 a1) = mirrorFtIsCurrency0 ? (FT_LEG, FIAT_LEG) : (FIAT_LEG, FT_LEG);
-        uint256 minted = hook.addLiquidity(mirrorKey, a0, a1, lp);
-        vm.stopPrank();
+        uint256 minted = _add(mirrorHook, lp, address(0), a0, a1);
 
         assertEq(
             minted,
             FIRST_DEPOSIT_SHARES - hook.MINIMUM_LIQUIDITY(),
             "the same balanced pair mints the same D-less-the-lock either way up"
         );
-        (uint256 r0, uint256 r1) = hook.reserves(mirrorKey.toId());
+        (uint256 r0, uint256 r1) = mirrorHook.reserves();
         assertEq(r0, a0, "reserve0 is the leg that sorted first");
         assertEq(r1, a1, "and reserve1 the one that sorted second");
+        assertEq(PoolId.unwrap(mirrorKey.toId()), PoolId.unwrap(mirrorHook.poolKey().toId()), "on its own hook");
     }
 
-    /// @dev `S_G` has to be able to reach the Issuer. `seedCurrency` (Task 5) pulls the
-    /// Issuer's `W_F` into the factory and deposits it, so the factory is the payer and the
-    /// Issuer must be the holder -- with no `to` the claim would strand on the factory, and
-    /// the hook has no transfer and no admin move to rescue it with.
+    /// @dev `S_G` has to be able to reach the Issuer. `seedCurrency` pulls the Issuer's `W_F`
+    /// into the factory and deposits it, so the factory is the payer and the Issuer must be
+    /// the holder -- with no recipient the claim would strand on the factory, and the hook has
+    /// no transfer and no admin move to rescue it with.
+    /// @dev The recipient rides in `userInputSalt`, which `BaseCustomCurve` itself never reads.
     function test_addLiquidity_creditsTheNamedRecipientNotThePayer() public {
         uint256 ftBefore = ft.balanceOf(lp);
         uint256 fiatBefore = IERC20(Addresses.CNGN).balanceOf(lp);
 
         (uint256 a0, uint256 a1) = _legs(FT_LEG, FIAT_LEG);
-        vm.prank(lp);
-        uint256 minted = hook.addLiquidity(key, a0, a1, issuer);
+        uint256 minted = _add(hook, lp, issuer, a0, a1);
 
         assertEq(minted, FIRST_DEPOSIT_SHARES - hook.MINIMUM_LIQUIDITY(), "D minus the D36 lock is minted");
         assertEq(
-            hook.shares(id, issuer), FIRST_DEPOSIT_SHARES - hook.MINIMUM_LIQUIDITY(), "credited to the named recipient"
+            hook.shares(issuer), FIRST_DEPOSIT_SHARES - hook.MINIMUM_LIQUIDITY(), "credited to the named recipient"
         );
-        assertEq(hook.shares(id, lp), 0, "and not to the payer");
-        assertEq(hook.totalShares(id), FIRST_DEPOSIT_SHARES, "supply, lock included, is unaffected by who holds it");
+        assertEq(hook.shares(lp), 0, "and not to the payer");
+        assertEq(hook.totalShares(), FIRST_DEPOSIT_SHARES, "supply, lock included, is unaffected by who holds it");
 
         assertEq(ftBefore - ft.balanceOf(lp), FT_LEG, "the payer still paid the FT leg");
         assertEq(fiatBefore - IERC20(Addresses.CNGN).balanceOf(lp), FIAT_LEG, "and the fiat leg");
         assertEq(ft.balanceOf(issuer), 100 * FT_LEG, "the recipient paid nothing");
     }
 
-    /// @dev Crediting the zero address would burn the claim on a deposit that really landed,
-    /// with no way back -- there is no transfer on this ledger.
-    function test_addLiquidity_revertsOnAZeroRecipient() public {
+    /// @dev A zero salt means the caller, so `address(0)` is not expressible and a claim can
+    /// never be credited to a row nothing can spend from. A salt with bits above the bottom
+    /// 160 is refused rather than masked down: silently crediting a truncated address would
+    /// strand the claim exactly as a zero recipient would.
+    function test_addLiquidity_revertsOnASaltThatIsNotAnAddress() public {
         (uint256 a0, uint256 a1) = _legs(FT_LEG, FIAT_LEG);
+        bytes32 dirty = bytes32(uint256(1 << 160) | uint256(uint160(issuer)));
+
+        BaseCustomAccounting.AddLiquidityParams memory p = _addParams(a0, a1, address(0));
+        p.userInputSalt = dirty;
+
         vm.prank(lp);
-        vm.expectRevert(SSAMMHook.ZeroShareRecipient.selector);
-        hook.addLiquidity(key, a0, a1, address(0));
+        vm.expectRevert(abi.encodeWithSelector(SSAMMHook.ShareRecipientNotAnAddress.selector, dirty));
+        hook.addLiquidity(p);
     }
 
     function test_addLiquidity_revertsOnAZeroLeg() public {
@@ -605,72 +575,82 @@ contract SsammHookTest is ForkFixture {
 
         vm.prank(lp);
         vm.expectRevert(SSAMMHook.NoLiquidityToAdd.selector);
-        hook.addLiquidity(key, 0, a1, lp);
+        hook.addLiquidity(_addParams(0, a1, address(0)));
 
         vm.prank(lp);
         vm.expectRevert(SSAMMHook.NoLiquidityToAdd.selector);
-        hook.addLiquidity(key, a0, 0, lp);
+        hook.addLiquidity(_addParams(a0, 0, address(0)));
     }
 
-    function test_addLiquidity_revertsOnAnUnconfiguredPool() public {
-        (PoolKey memory other,) = _poolKey(1);
+    /// @dev A mined but unbound hook has a zero `PoolKey`, so the slot0 it reads is a pool
+    /// that cannot exist -- `currency0 == currency1` is refused by v4's own `initialize`. The
+    /// base names that rather than depositing into nothing.
+    function test_addLiquidity_revertsOnAnUnboundHook() public {
+        SSAMMHook unbound = _deployHookFor(SSAMM_A);
         (uint256 a0, uint256 a1) = _legs(FT_LEG, FIAT_LEG);
 
         vm.prank(lp);
-        vm.expectRevert(SSAMMHook.PoolNotConfigured.selector);
-        hook.addLiquidity(other, a0, a1, lp);
+        vm.expectRevert(BaseCustomAccounting.PoolNotInitialized.selector);
+        unbound.addLiquidity(_addParams(a0, a1, address(0)));
+    }
+
+    /// @dev The deadline is the base's, and it is the one liquidity parameter this hook does
+    /// not otherwise exercise -- so it is asserted rather than assumed to be wired.
+    function test_addLiquidity_revertsPastTheDeadline() public {
+        (uint256 a0, uint256 a1) = _legs(FT_LEG, FIAT_LEG);
+        BaseCustomAccounting.AddLiquidityParams memory p = _addParams(a0, a1, address(0));
+        p.deadline = block.timestamp - 1;
+
+        vm.prank(lp);
+        vm.expectRevert(BaseCustomAccounting.ExpiredPastDeadline.selector);
+        hook.addLiquidity(p);
     }
 
     /*  D36: MINIMUM_LIQUIDITY lock  */
 
-    /// @notice D36: `MINIMUM_LIQUIDITY` is burned to `address(0)` on every pool's first
+    /// @notice D36: `MINIMUM_LIQUIDITY` is burned to `address(0)` on the pool's first
     /// deposit. Three properties in one test: the depositor is short exactly the lock, the
     /// lock sits INSIDE `totalShares` rather than being an extra mint nobody paid for, and
     /// the lock is not attributable to any address that could ever call `removeLiquidity` --
     /// there is no private key for `address(0)`.
     function test_addLiquidity_locksMinimumLiquidityOnTheFirstDeposit() public {
         (uint256 a0, uint256 a1) = _legs(FT_LEG, FIAT_LEG);
-        vm.prank(lp);
-        uint256 minted = hook.addLiquidity(key, a0, a1, lp);
+        uint256 minted = _add(hook, lp, address(0), a0, a1);
 
         uint256 lock = hook.MINIMUM_LIQUIDITY();
         assertEq(minted, FIRST_DEPOSIT_SHARES - lock, "the depositor is short exactly the lock");
-        assertEq(hook.totalShares(id), FIRST_DEPOSIT_SHARES, "the lock sits inside totalShares, not on top of it");
-        assertEq(hook.shares(id, lp), minted, "credited to the depositor, lock excluded");
-        assertEq(hook.shares(id, address(0)), lock, "the lock itself sits on the zero address");
+        assertEq(hook.totalShares(), FIRST_DEPOSIT_SHARES, "the lock sits inside totalShares, not on top of it");
+        assertEq(hook.shares(lp), minted, "credited to the depositor, lock excluded");
+        assertEq(hook.shares(address(0)), lock, "the lock itself sits on the zero address");
 
         // Not attributable to any WITHDRAWABLE holder: lp can withdraw at most what it was
         // credited, never the pool's whole totalShares.
         vm.prank(lp);
         vm.expectRevert(SSAMMHook.InsufficientShares.selector);
-        hook.removeLiquidity(key, minted + 1);
+        hook.removeLiquidity(_removeParams(minted + 1));
     }
 
     /// @dev The fixture's own pool can never reach this refusal: its fiat leg is 6 dp, so
     /// even a 1-wei deposit on it alone is already `1e12` WAD -- three orders above
     /// `MINIMUM_LIQUIDITY`. A pool where BOTH legs are 18 dp is what makes `dAfter` small
-    /// enough to land at or under the lock, so this opens a fresh one rather than reusing
-    /// the fixture's `key`.
+    /// enough to land at or under the lock, so this opens a fresh one on its own hook.
     function test_addLiquidity_refusesAFirstDepositUnderTheMinimum() public {
+        SSAMMHook tinyHook = _deployHookFor(SSAMM_A);
         FT counterLeg = new FT("Counter", "CTR", address(this));
-        (V4Currency c0, V4Currency c1) = address(ft) < address(counterLeg)
-            ? (V4Currency.wrap(address(ft)), V4Currency.wrap(address(counterLeg)))
-            : (V4Currency.wrap(address(counterLeg)), V4Currency.wrap(address(ft)));
-        PoolKey memory tinyKey =
-            PoolKey({currency0: c0, currency1: c1, fee: SSAMM_FEE, tickSpacing: TICK_SPACING, hooks: IHooks(hook)});
+        (PoolKey memory tinyKey,) = _keyFor(tinyHook, address(ft), address(counterLeg), TICK_SPACING);
         // Both legs 18 dp, so 1:1 by value IS 1:1 by raw units -- parity is exactly Q96.
         IPoolManager(Addresses.POOL_MANAGER).initialize(tinyKey, uint160(uint256(1) << 96));
-        hook.initializePool(tinyKey, SSAMM_A);
 
         counterLeg.mint(lp, 500);
-        vm.startPrank(lp);
-        IERC20(address(counterLeg)).approve(address(hook), type(uint256).max);
+        _approve(tinyHook, lp, address(ft));
+        vm.prank(lp);
+        IERC20(address(counterLeg)).approve(address(tinyHook), type(uint256).max);
         // Balanced reserves make D exactly the WAD sum of the two legs (the fixture's own
-        // closed form, see `addLiquidity`'s NatSpec): 500 + 500 == MINIMUM_LIQUIDITY exactly,
+        // closed form, see `_getAmountIn`'s NatSpec): 500 + 500 == MINIMUM_LIQUIDITY exactly,
         // which pins the `<=` in the guard rather than only its strictly-below neighbour.
+        vm.prank(lp);
         vm.expectRevert(SSAMMHook.InsufficientInitialLiquidity.selector);
-        hook.addLiquidity(tinyKey, 500, 500, lp);
-        vm.stopPrank();
+        tinyHook.addLiquidity(_addParams(500, 500, address(0)));
     }
 
     /// @notice The property D36 exists for: once every withdrawable holder has burned
@@ -680,24 +660,23 @@ contract SsammHookTest is ForkFixture {
     function test_removeLiquidity_cannotDrainTheLockedShares() public {
         uint256 minted = _deposit(lp, FT_LEG, FIAT_LEG);
         uint256 lock = hook.MINIMUM_LIQUIDITY();
-        assertEq(hook.totalShares(id), FIRST_DEPOSIT_SHARES, "D36: totalShares includes the lock");
+        assertEq(hook.totalShares(), FIRST_DEPOSIT_SHARES, "D36: totalShares includes the lock");
 
         // lp holds everything EXCEPT the lock -- burn all of it.
         vm.prank(lp);
-        hook.removeLiquidity(key, minted);
+        hook.removeLiquidity(_removeParams(minted));
 
-        assertEq(hook.totalShares(id), lock, "the lock survives every withdrawable holder burning their shares");
-        assertEq(hook.shares(id, lp), 0, "lp is left with nothing withdrawable");
-        assertEq(hook.shares(id, address(0)), lock, "and the lock itself never moved");
+        assertEq(hook.totalShares(), lock, "the lock survives every withdrawable holder burning their shares");
+        assertEq(hook.shares(lp), 0, "lp is left with nothing withdrawable");
+        assertEq(hook.shares(address(0)), lock, "and the lock itself never moved");
 
         // The pool is never re-initializable: a later deposit takes the pro-rata branch
         // against the surviving `D`, not the `supply == 0` branch that would mint a second,
         // uncapped `D` as though the pool had never been funded.
         (uint256 a0, uint256 a1) = _legs(FT_LEG, FIAT_LEG);
-        vm.prank(issuer);
-        uint256 reMinted = hook.addLiquidity(key, a0, a1, issuer);
+        uint256 reMinted = _add(hook, issuer, address(0), a0, a1);
         assertGt(reMinted, 0, "a later deposit still succeeds, pro-rata on the surviving D");
-        assertEq(hook.shares(id, address(0)), lock, "the lock is untouched by the fresh deposit");
+        assertEq(hook.shares(address(0)), lock, "the lock is untouched by the fresh deposit");
     }
 
     /*  liquidity out  */
@@ -711,7 +690,8 @@ contract SsammHookTest is ForkFixture {
         uint256 fiatBefore = IERC20(Addresses.CNGN).balanceOf(lp);
 
         vm.prank(lp);
-        (uint256 out0, uint256 out1) = hook.removeLiquidity(key, FIRST_DEPOSIT_SHARES / 2);
+        BalanceDelta delta = hook.removeLiquidity(_removeParams(FIRST_DEPOSIT_SHARES / 2));
+        (uint256 out0, uint256 out1) = (uint256(uint128(delta.amount0())), uint256(uint128(delta.amount1())));
 
         (uint256 expected0, uint256 expected1) = _legs(FT_LEG / 2, FIAT_LEG / 2);
         assertEq(out0, expected0, "half of reserve0 came back");
@@ -720,21 +700,19 @@ contract SsammHookTest is ForkFixture {
         assertEq(ft.balanceOf(lp) - ftBefore, FT_LEG / 2, "the FT leg reached the withdrawer");
         assertEq(IERC20(Addresses.CNGN).balanceOf(lp) - fiatBefore, FIAT_LEG / 2, "and so did the fiat leg");
 
-        (uint256 r0, uint256 r1) = hook.reserves(id);
+        (uint256 r0, uint256 r1) = hook.reserves();
         assertEq(r0, expected0, "reserve0 halved");
         assertEq(r1, expected1, "reserve1 halved");
-        assertEq(hook.totalShares(id), FIRST_DEPOSIT_SHARES / 2, "supply halved");
+        assertEq(hook.totalShares(), FIRST_DEPOSIT_SHARES / 2, "supply halved");
         // lp's own row started at D minus the D36 lock, not the whole of D, so it lands
         // MINIMUM_LIQUIDITY below the halved totalShares figure -- the lock never left
         // address(0), which is exactly the property Part A exists for.
         assertEq(
-            hook.shares(id, lp),
-            FIRST_DEPOSIT_SHARES / 2 - hook.MINIMUM_LIQUIDITY(),
-            "and so did the holder's ledger row"
+            hook.shares(lp), FIRST_DEPOSIT_SHARES / 2 - hook.MINIMUM_LIQUIDITY(), "and so did the holder's ledger row"
         );
 
-        assertEq(_claims(key.currency0), expected0, "the paid-out claim was burnt");
-        assertEq(_claims(key.currency1), expected1, "on both legs");
+        assertEq(_claims(hook, key.currency0), expected0, "the paid-out claim was burnt");
+        assertEq(_claims(hook, key.currency1), expected1, "on both legs");
     }
 
     function test_removeLiquidity_revertsOnMoreSharesThanHeld() public {
@@ -742,15 +720,15 @@ contract SsammHookTest is ForkFixture {
 
         vm.prank(issuer);
         vm.expectRevert(SSAMMHook.InsufficientShares.selector);
-        hook.removeLiquidity(key, 1);
+        hook.removeLiquidity(_removeParams(1));
 
         vm.prank(lp);
         vm.expectRevert(SSAMMHook.InsufficientShares.selector);
-        hook.removeLiquidity(key, FIRST_DEPOSIT_SHARES + 1);
+        hook.removeLiquidity(_removeParams(FIRST_DEPOSIT_SHARES + 1));
 
         vm.prank(lp);
         vm.expectRevert(SSAMMHook.InsufficientShares.selector);
-        hook.removeLiquidity(key, 0);
+        hook.removeLiquidity(_removeParams(0));
     }
 
     /*  swaps  */
@@ -772,16 +750,16 @@ contract SsammHookTest is ForkFixture {
         assertEq(ft.balanceOf(address(router)), 0, "who paid the whole input");
 
         (uint256 expected0, uint256 expected1) = _legs(FT_LEG + SWAP_IN_FT, FIAT_LEG - SWAP_OUT_FIAT);
-        (uint256 r0, uint256 r1) = hook.reserves(id);
+        (uint256 r0, uint256 r1) = hook.reserves();
         assertEq(r0, expected0, "the input leg grew by exactly the input");
         assertEq(r1, expected1, "and the output leg shrank by exactly the output");
 
         // The reserves are ERC-6909 claims inside the PoolManager, so the ledger above is
         // only half the story -- this is where the money actually moved.
-        assertEq(_claims(key.currency0), expected0, "the claim on leg 0 tracks the reserve");
-        assertEq(_claims(key.currency1), expected1, "and so does leg 1");
+        assertEq(_claims(hook, key.currency0), expected0, "the claim on leg 0 tracks the reserve");
+        assertEq(_claims(hook, key.currency1), expected1, "and so does leg 1");
 
-        assertEq(hook.totalShares(id), FIRST_DEPOSIT_SHARES, "a swap mints no shares");
+        assertEq(hook.totalShares(), FIRST_DEPOSIT_SHARES, "a swap mints no shares");
     }
 
     /// @dev Both directions, and the reverse one is the sharper of the two: it is priced by
@@ -803,7 +781,7 @@ contract SsammHookTest is ForkFixture {
         assertEq(IERC20(Addresses.CNGN).balanceOf(address(buyer)), 0, "who paid the whole fiat input");
 
         (uint256 e0, uint256 e1) = _legs(FT_LEG - ftOut, FIAT_LEG + SWAP_IN_FIAT);
-        (uint256 r0, uint256 r1) = hook.reserves(id);
+        (uint256 r0, uint256 r1) = hook.reserves();
         assertEq(r0, e0, "the FT leg shrank by exactly the output");
         assertEq(r1, e1, "and the fiat leg grew by exactly the input");
 
@@ -880,11 +858,11 @@ contract SsammHookTest is ForkFixture {
         assertEq(ft.balanceOf(address(router)), 2 * SWAP_IN_FT - spent, "and paid exactly the quote");
 
         (uint256 e0, uint256 e1) = _legs(FT_LEG + spent, FIAT_LEG - SWAP_IN_FIAT);
-        (uint256 r0, uint256 r1) = hook.reserves(id);
+        (uint256 r0, uint256 r1) = hook.reserves();
         assertEq(r0, e0, "the input leg grew by exactly the charge");
         assertEq(r1, e1, "and the output leg shrank by exactly the amount asked for");
-        assertEq(_claims(key.currency0), e0, "the claim on leg 0 tracks the reserve");
-        assertEq(_claims(key.currency1), e1, "and so does leg 1");
+        assertEq(_claims(hook, key.currency0), e0, "the claim on leg 0 tracks the reserve");
+        assertEq(_claims(hook, key.currency1), e1, "and so does leg 1");
     }
 
     /// @dev The two directions read one curve, so buying back exactly what an exact-input
@@ -908,18 +886,18 @@ contract SsammHookTest is ForkFixture {
         assertApproxEqRel(spent, SWAP_IN_FT, 1e12, "the two directions read the same curve");
     }
 
-    /// @dev `A^ss` is per pool (D30) -- one hook serves every currency. Two pools with the
-    /// SAME reserves and different `A` must price the same trade differently, which a hook
-    /// holding `A` as a constant, or reading another pool's row, cannot do.
-    function test_swap_readsAmplificationPerPool() public {
-        (PoolKey memory lowA, bool lowAFtIsCurrency0) = _poolKey(1);
-        IPoolManager(Addresses.POOL_MANAGER).initialize(lowA, _parityPriceX96(lowAFtIsCurrency0));
-        hook.initializePool(lowA, SSAMM_A_LOW);
+    /// @dev `A^ss` is per HOOK now, not per `PoolId` -- which is what D30's reversal costs and
+    /// buys. Two hooks over the same pair with the SAME reserves and different `A` must price
+    /// the same trade differently, which a hook holding `A` as a constant cannot do.
+    function test_swap_readsThisPoolsAmplification() public {
+        SSAMMHook lowHook = _deployHookFor(SSAMM_A_LOW);
+        (PoolKey memory lowKey, bool lowFtIsCurrency0) = _keyFor(lowHook, address(ft), Addresses.CNGN, TICK_SPACING);
+        IPoolManager(Addresses.POOL_MANAGER).initialize(lowKey, _parityPriceX96(lowFtIsCurrency0));
+        _approve(lowHook, issuer, address(ft));
 
         _deposit(lp, FT_LEG, FIAT_LEG);
         (uint256 b0, uint256 b1) = _legs(FT_LEG, FIAT_LEG);
-        vm.prank(issuer);
-        hook.addLiquidity(lowA, b0, b1, issuer);
+        _add(lowHook, issuer, address(0), b0, b1);
 
         SsammSwapRouter high = _router();
         ft.mint(address(high), SWAP_IN_FT);
@@ -927,7 +905,7 @@ contract SsammHookTest is ForkFixture {
 
         SsammSwapRouter low = _router();
         ft.mint(address(low), SWAP_IN_FT);
-        uint256 outLow = _swapExactIn(low, lowA, ftIsCurrency0, SWAP_IN_FT);
+        uint256 outLow = _swapExactIn(low, lowKey, lowFtIsCurrency0, SWAP_IN_FT);
 
         assertEq(outHigh, SWAP_OUT_FIAT, "A = 100, the flatter curve");
         assertEq(outLow, SWAP_OUT_FIAT_LOW_A, "A = 10 on identical reserves");
@@ -939,24 +917,14 @@ contract SsammHookTest is ForkFixture {
     /// same discipline `test_addLiquidity_isExactInEitherCurrencyOrder` uses, on the half of
     /// the contract that crosses the 1e12 twice per call.
     function test_swap_isExactInEitherCurrencyOrder() public {
-        FT mirror = _ftSortingOppositeTo(ftIsCurrency0);
-        bool mirrorFtIsCurrency0 = address(mirror) < Addresses.CNGN;
-        assertTrue(mirrorFtIsCurrency0 != ftIsCurrency0, "the mirror pool sorts the other way");
-
-        (V4Currency c0, V4Currency c1) = mirrorFtIsCurrency0
-            ? (V4Currency.wrap(address(mirror)), V4Currency.wrap(Addresses.CNGN))
-            : (V4Currency.wrap(Addresses.CNGN), V4Currency.wrap(address(mirror)));
-        PoolKey memory mirrorKey =
-            PoolKey({currency0: c0, currency1: c1, fee: SSAMM_FEE, tickSpacing: TICK_SPACING, hooks: IHooks(hook)});
-        IPoolManager(Addresses.POOL_MANAGER).initialize(mirrorKey, _parityPriceX96(mirrorFtIsCurrency0));
-        hook.initializePool(mirrorKey, SSAMM_A);
+        (SSAMMHook mirrorHook, FT mirror, PoolKey memory mirrorKey, bool mirrorFtIsCurrency0) = _mirrorPool();
 
         mirror.mint(lp, FT_LEG);
-        vm.startPrank(lp);
-        IERC20(address(mirror)).approve(address(hook), FT_LEG);
+        vm.prank(lp);
+        IERC20(address(mirror)).approve(address(mirrorHook), FT_LEG);
+        _approve(mirrorHook, lp, address(mirror));
         (uint256 a0, uint256 a1) = mirrorFtIsCurrency0 ? (FT_LEG, FIAT_LEG) : (FIAT_LEG, FT_LEG);
-        hook.addLiquidity(mirrorKey, a0, a1, lp);
-        vm.stopPrank();
+        _add(mirrorHook, lp, address(0), a0, a1);
 
         SsammSwapRouter router = _router();
         mirror.mint(address(router), SWAP_IN_FT);
@@ -966,22 +934,18 @@ contract SsammHookTest is ForkFixture {
     }
 
     /// @dev The hook prices against reserves it HOLDS, so a pool with none is not a pool with
-    /// a bad price -- it is no route at all, and says so. Both ways of having none are
-    /// covered: registered and unfunded, and never registered.
+    /// a bad price -- it is no route at all, and says so. Both directions are covered, since
+    /// the guard reads the two reserves in the swap's own order.
     function test_swap_revertsWhenThePoolHasNoReserves() public {
         SsammSwapRouter router = _router();
         ft.mint(address(router), SWAP_IN_FT);
+        fundCNGN(address(router), SWAP_IN_FIAT);
 
-        vm.expectRevert(_wrapped(abi.encodeWithSelector(SSAMMHook.InsufficientReserves.selector)));
+        vm.expectRevert(_wrappedSwap(abi.encodeWithSelector(SSAMMHook.InsufficientReserves.selector)));
         _swapExactIn(router, key, ftIsCurrency0, SWAP_IN_FT);
 
-        // `PoolManager.initialize` is permissionless, so anyone may open a v4 pool whose key
-        // names this hook; `initializePool` is the factory's call and is what makes it ours.
-        (PoolKey memory stranger,) = _poolKey(10);
-        IPoolManager(Addresses.POOL_MANAGER).initialize(stranger, _parityPriceX96(ftIsCurrency0));
-
-        vm.expectRevert(_wrapped(abi.encodeWithSelector(SSAMMHook.PoolNotConfigured.selector)));
-        _swapExactIn(router, stranger, ftIsCurrency0, SWAP_IN_FT);
+        vm.expectRevert(_wrappedSwap(abi.encodeWithSelector(SSAMMHook.InsufficientReserves.selector)));
+        _swapExactIn(router, key, !ftIsCurrency0, SWAP_IN_FIAT);
     }
 
     /// @dev The three trades the curve will not price, each named rather than left to a
@@ -994,23 +958,23 @@ contract SsammHookTest is ForkFixture {
 
         // A millionth of the fiat leg's smallest unit: the curve prices it at nothing, and
         // the hook refuses to take payment for nothing rather than floor it away.
-        vm.expectRevert(_wrapped(abi.encodeWithSelector(SSAMMHook.SwapAmountTooSmall.selector)));
+        vm.expectRevert(_wrappedSwap(abi.encodeWithSelector(SSAMMHook.SwapAmountTooSmall.selector)));
         _swapExactIn(router, key, ftIsCurrency0, 1);
 
         // v4 settles in int128, so an amount past that cannot be paid whatever the curve
         // says.
-        vm.expectRevert(_wrapped(abi.encodeWithSelector(SSAMMHook.SwapAmountTooLarge.selector)));
+        vm.expectRevert(_wrappedSwap(abi.encodeWithSelector(SSAMMHook.SwapAmountTooLarge.selector)));
         _swapExactIn(router, key, ftIsCurrency0, uint256(uint128(type(int128).max)) + 1);
 
         // And the same bound in WAD, which is the half that does the work: 1e27 fiat units
         // clear the int128 bar in TOKEN units and blow past it once scaled by the 1e12, which
         // is where the scaling itself overflows into a panic rather than into a price.
-        vm.expectRevert(_wrapped(abi.encodeWithSelector(SSAMMHook.SwapAmountTooLarge.selector)));
+        vm.expectRevert(_wrappedSwap(abi.encodeWithSelector(SSAMMHook.SwapAmountTooLarge.selector)));
         _swapExactIn(router, key, !ftIsCurrency0, 1e27);
 
         // The whole fiat leg has no finite price on this curve -- `y` goes to zero only as
         // `x` goes to infinity -- so it is refused rather than solved for.
-        vm.expectRevert(_wrapped(abi.encodeWithSelector(SSAMMHook.InsufficientReserves.selector)));
+        vm.expectRevert(_wrappedSwap(abi.encodeWithSelector(SSAMMHook.InsufficientReserves.selector)));
         _swapExactOut(router, key, ftIsCurrency0, FIAT_LEG);
     }
 
@@ -1028,10 +992,10 @@ contract SsammHookTest is ForkFixture {
         _deposit(lp, FT_LEG, FIAT_LEG);
         SsammSwapRouter router = _router();
 
-        vm.expectRevert(_wrapped(abi.encodeWithSelector(SSAMMHook.InsufficientReserves.selector)));
+        vm.expectRevert(_wrappedSwap(abi.encodeWithSelector(SSAMMHook.InsufficientReserves.selector)));
         _swapExactIn(router, key, ftIsCurrency0, ZERO_FLOOR_INPUT_FT);
 
-        vm.expectRevert(_wrapped(abi.encodeWithSelector(SsammMath.DidNotConverge.selector)));
+        vm.expectRevert(_wrappedSwap(abi.encodeWithSelector(SsammMath.DidNotConverge.selector)));
         _swapExactIn(router, key, ftIsCurrency0, ZERO_FLOOR_INPUT_FT - 1);
     }
 
@@ -1045,10 +1009,11 @@ contract SsammHookTest is ForkFixture {
     function test_swap_correctsMoreThanOneWeiWhenTheSolverNeedsIt() public {
         // A^ss = 1 is the flattest registration the hook accepts, and the closest the
         // stableswap gets to constant product.
-        (PoolKey memory skewed, bool skewedFtIsCurrency0) = _poolKey(200);
+        SSAMMHook skewedHook = _deployHookFor(1);
+        (PoolKey memory skewed, bool skewedFtIsCurrency0) =
+            _keyFor(skewedHook, address(ft), Addresses.CNGN, TICK_SPACING);
         IPoolManager(Addresses.POOL_MANAGER).initialize(skewed, _parityPriceX96(skewedFtIsCurrency0));
-        hook.initializePool(skewed, 1);
-        PoolId skewedId = skewed.toId();
+        _approve(skewedHook, lp, address(ft));
 
         uint256 ftReserve = 899_516000000000000000;
         uint256 fiatReserve = 388_226000;
@@ -1056,99 +1021,76 @@ contract SsammHookTest is ForkFixture {
 
         ft.mint(lp, ftReserve);
         fundCNGN(lp, fiatReserve);
-        (uint256 a0, uint256 a1) = _legs(ftReserve, fiatReserve);
-        vm.prank(lp);
-        hook.addLiquidity(skewed, a0, a1, lp);
+        (uint256 a0, uint256 a1) = skewedFtIsCurrency0 ? (ftReserve, fiatReserve) : (fiatReserve, ftReserve);
+        _add(skewedHook, lp, address(0), a0, a1);
 
-        uint256 dBefore = _dOf(skewedId, 1);
+        uint256 dBefore = _dOf(skewedHook, 1, skewedFtIsCurrency0);
 
         SsammSwapRouter router = _router();
         fundCNGN(address(router), fiatIn);
         uint256 out = _swapExactIn(router, skewed, !skewedFtIsCurrency0, fiatIn);
 
         assertGt(out, 0, "the trade really happened");
-        assertGe(_dOf(skewedId, 1), dBefore, "two wei of correction, not one");
-    }
-
-    /*  the ledger is keyed by pool AND account (D30)  */
-
-    /// @dev One hook serves every currency, so a ledger keyed by account alone -- or
-    /// reserves kept in a single pair of slots -- passes every single-pool test above and
-    /// pays the second pool's depositor out of the first pool's money.
-    function test_theLedgerIsKeyedByPoolAndAccount() public {
-        (PoolKey memory second, bool secondFtIsCurrency0) = _poolKey(1);
-        IPoolManager(Addresses.POOL_MANAGER).initialize(second, _parityPriceX96(secondFtIsCurrency0));
-        hook.initializePool(second, SSAMM_A);
-        PoolId secondId = second.toId();
-
-        _deposit(lp, FT_LEG, FIAT_LEG);
-
-        (uint256 a0, uint256 a1) = _legs(FT_LEG / 4, FIAT_LEG / 4);
-        vm.prank(issuer);
-        hook.addLiquidity(second, a0, a1, issuer);
-
-        // Both deposits above are first deposits on their own pool, so both are D minus the
-        // D36 lock -- the lock itself is asserted per-pool in the dedicated D36 tests below.
-        assertEq(hook.shares(id, lp), FIRST_DEPOSIT_SHARES - hook.MINIMUM_LIQUIDITY(), "pool 1 belongs to lp");
-        assertEq(hook.shares(id, issuer), 0, "and not to the second pool's depositor");
-        assertEq(
-            hook.shares(secondId, issuer),
-            FIRST_DEPOSIT_SHARES / 4 - hook.MINIMUM_LIQUIDITY(),
-            "pool 2 belongs to issuer"
-        );
-        assertEq(hook.shares(secondId, lp), 0, "and not to the first pool's depositor");
-
-        (uint256 r0, uint256 r1) = hook.reserves(id);
-        (uint256 s0, uint256 s1) = hook.reserves(secondId);
-        assertEq(r0 + r1, FT_LEG + FIAT_LEG, "pool 1's reserves are its own");
-        assertEq(s0 + s1, FT_LEG / 4 + FIAT_LEG / 4, "and pool 2's are its own");
+        assertGe(_dOf(skewedHook, 1, skewedFtIsCurrency0), dBefore, "two wei of correction, not one");
     }
 
     /*  the guards  */
 
     /// @dev The pool has no tick liquidity at all -- the hook prices against its own
     /// reserves -- so a position minted into it would be silently unpriceable. Driven
-    /// through the real `unlock` -> `modifyLiquidity` path, and the expected revert names
-    /// the inner selector, so an unrelated failure inside v4 cannot satisfy it.
+    /// through the real `unlock` -> `modifyLiquidity` path, in BOTH directions, and the
+    /// expected revert names the inner selector, so an unrelated failure inside v4 cannot
+    /// satisfy it.
     function test_modifyLiquidityThroughThePoolManager_reverts() public {
         TickLiquidityRouter router = new TickLiquidityRouter(IPoolManager(Addresses.POOL_MANAGER));
         // Funded, so the mint the hook is refusing is one that would otherwise complete.
         ft.mint(address(router), FT_LEG);
         fundCNGN(address(router), FIAT_LEG);
-        ModifyLiquidityParams memory params = ModifyLiquidityParams({
-            tickLower: -TICK_SPACING, tickUpper: TICK_SPACING, liquidityDelta: 1e18, salt: bytes32(0)
-        });
 
         vm.expectRevert(
-            abi.encodeWithSelector(
-                CustomRevert.WrappedError.selector,
+            _wrapped(
                 address(hook),
                 IHooks.beforeAddLiquidity.selector,
-                abi.encodeWithSelector(SSAMMHook.TickLiquidityUnsupported.selector),
-                abi.encodeWithSelector(Hooks.HookCallFailed.selector)
+                abi.encodeWithSelector(BaseCustomAccounting.LiquidityOnlyViaHook.selector)
             )
         );
-        router.mint(key, params);
+        router.modify(key, _tickParams(1e18));
+
+        vm.expectRevert(
+            _wrapped(
+                address(hook),
+                IHooks.beforeRemoveLiquidity.selector,
+                abi.encodeWithSelector(BaseCustomAccounting.LiquidityOnlyViaHook.selector)
+            )
+        );
+        router.modify(key, _tickParams(-1e18));
     }
 
     /// @dev Every callback is the PoolManager's to make. The pairing is the point: the same
-    /// call reverts `NotPoolManager` for anyone else and `TickLiquidityUnsupported` for the
-    /// PoolManager, so a guard that had been deleted would show up as the wrong reason
-    /// rather than as a still-green test.
+    /// call reverts `NotPoolManager` for anyone else and something else entirely for the
+    /// PoolManager, so a guard that had been deleted would show up as the wrong reason rather
+    /// than as a still-green test.
     function test_callbacks_revertForAnyoneButThePoolManager() public {
-        ModifyLiquidityParams memory params = ModifyLiquidityParams({
-            tickLower: -TICK_SPACING, tickUpper: TICK_SPACING, liquidityDelta: 1e18, salt: bytes32(0)
-        });
+        ModifyLiquidityParams memory params = _tickParams(1e18);
 
-        vm.expectRevert(SSAMMHook.NotPoolManager.selector);
+        vm.expectRevert(BaseHook.NotPoolManager.selector);
         hook.beforeAddLiquidity(address(this), key, params, "");
 
         vm.prank(Addresses.POOL_MANAGER);
-        vm.expectRevert(SSAMMHook.TickLiquidityUnsupported.selector);
+        vm.expectRevert(BaseCustomAccounting.LiquidityOnlyViaHook.selector);
         hook.beforeAddLiquidity(address(this), key, params, "");
 
+        vm.expectRevert(BaseHook.NotPoolManager.selector);
+        hook.beforeInitialize(address(this), key, 0);
+
+        // Bound already, so the PoolManager gets past the guard and is refused by the
+        // one-shot binding instead.
+        vm.prank(Addresses.POOL_MANAGER);
+        vm.expectRevert(BaseCustomAccounting.AlreadyInitialized.selector);
+        hook.beforeInitialize(address(this), key, 0);
+
         SwapParams memory swap = SwapParams({zeroForOne: true, amountSpecified: -1e18, sqrtPriceLimitX96: 0});
-        vm.expectRevert(SSAMMHook.NotPoolManager.selector);
+        vm.expectRevert(BaseHook.NotPoolManager.selector);
         hook.beforeSwap(address(this), key, swap, "");
 
         // The same pairing on `beforeSwap`: the PoolManager gets past the guard and is
@@ -1167,120 +1109,191 @@ contract SsammHookTest is ForkFixture {
         (uint256 a0, uint256 a1) = _legs(FT_LEG, FIAT_LEG);
 
         UnlockCallbackAttacker attacker = new UnlockCallbackAttacker(IPoolManager(Addresses.POOL_MANAGER), hook);
-        SSAMMHook.LiquidityCallback memory payload =
-            SSAMMHook.LiquidityCallback({key: key, payer: address(attacker), amount0: a0, amount1: a1, isAdd: false});
+        // Negative amounts are the REMOVE arm of `BaseCustomCurve.unlockCallback`: burn the
+        // hook's claims, then send the real tokens to `sender`.
+        BaseCustomCurve.CallbackDataCustom memory payload = BaseCustomCurve.CallbackDataCustom({
+            sender: address(attacker), amount0: -int128(int256(a0)), amount1: -int128(int256(a1))
+        });
 
         // The attacker holds the lock, so the reserves really are spendable here and the
         // payload really would settle: burn the hook's claims, take the pair, net to zero
         // deltas. `NotPoolManager` is what stands between it and the whole pool.
-        vm.expectRevert(SSAMMHook.NotPoolManager.selector);
+        vm.expectRevert(BaseHook.NotPoolManager.selector);
         attacker.steal(payload);
 
         assertEq(ft.balanceOf(address(attacker)), 0, "no FT left the hook");
         assertEq(IERC20(Addresses.CNGN).balanceOf(address(attacker)), 0, "and no fiat did either");
-        (uint256 r0, uint256 r1) = hook.reserves(id);
+        (uint256 r0, uint256 r1) = hook.reserves();
         assertEq(r0, a0, "reserve0 untouched");
         assertEq(r1, a1, "reserve1 untouched");
     }
 
-    /// @dev The eight callbacks whose permission bits are off. v4 never calls them, but the
+    /// @dev The six callbacks whose permission bits are off. v4 never calls them, but the
     /// functions are external and anyone can, so they name themselves rather than returning
-    /// a selector that would tell v4 an unimplemented hook had approved something.
+    /// a selector that would tell v4 an unimplemented hook had approved something -- and the
+    /// PoolManager guard still runs first, which is what the `afterInitialize` pair pins.
     function test_unpermittedCallbacks_revertAsUnimplemented() public {
-        ModifyLiquidityParams memory params = ModifyLiquidityParams({
-            tickLower: -TICK_SPACING, tickUpper: TICK_SPACING, liquidityDelta: 1e18, salt: bytes32(0)
-        });
+        ModifyLiquidityParams memory params = _tickParams(1e18);
         SwapParams memory swap = SwapParams({zeroForOne: true, amountSpecified: -1e18, sqrtPriceLimitX96: 0});
         BalanceDelta zero = BalanceDelta.wrap(0);
 
-        vm.expectRevert(SSAMMHook.HookNotImplemented.selector);
-        hook.beforeInitialize(address(this), key, 0);
-        vm.expectRevert(SSAMMHook.HookNotImplemented.selector);
+        vm.expectRevert(BaseHook.NotPoolManager.selector);
         hook.afterInitialize(address(this), key, 0, 0);
-        vm.expectRevert(SSAMMHook.HookNotImplemented.selector);
+
+        vm.startPrank(Addresses.POOL_MANAGER);
+        vm.expectRevert(BaseHook.HookNotImplemented.selector);
+        hook.afterInitialize(address(this), key, 0, 0);
+        vm.expectRevert(BaseHook.HookNotImplemented.selector);
         hook.afterAddLiquidity(address(this), key, params, zero, zero, "");
-        vm.expectRevert(SSAMMHook.HookNotImplemented.selector);
-        hook.beforeRemoveLiquidity(address(this), key, params, "");
-        vm.expectRevert(SSAMMHook.HookNotImplemented.selector);
+        vm.expectRevert(BaseHook.HookNotImplemented.selector);
         hook.afterRemoveLiquidity(address(this), key, params, zero, zero, "");
-        vm.expectRevert(SSAMMHook.HookNotImplemented.selector);
+        vm.expectRevert(BaseHook.HookNotImplemented.selector);
         hook.afterSwap(address(this), key, swap, zero, "");
-        vm.expectRevert(SSAMMHook.HookNotImplemented.selector);
+        vm.expectRevert(BaseHook.HookNotImplemented.selector);
         hook.beforeDonate(address(this), key, 0, 0, "");
-        vm.expectRevert(SSAMMHook.HookNotImplemented.selector);
+        vm.expectRevert(BaseHook.HookNotImplemented.selector);
         hook.afterDonate(address(this), key, 0, 0, "");
+        vm.stopPrank();
     }
 
     /*  helpers  */
 
-    /// @dev A freshly mined and deployed hook, with no factory bound. `HookMiner.find` skips
-    /// addresses that already carry code, so a second call returns a different salt rather
-    /// than colliding with the fixture's hook.
-    function _deployHook() internal returns (SSAMMHook fresh) {
-        bytes memory args = abi.encode(Addresses.POOL_MANAGER, address(this));
+    /// @dev A freshly mined and deployed hook carrying `a` as its `A^ss`. `HookMiner.find`
+    /// skips addresses that already carry code, so a second call with the same `a` returns a
+    /// different salt rather than colliding with the fixture's hook.
+    function _deployHookFor(uint256 a) internal returns (SSAMMHook fresh) {
+        bytes memory args = abi.encode(Addresses.POOL_MANAGER, a);
         (address mined, bytes32 salt) = HookMiner.find(address(this), _flags(), type(SSAMMHook).creationCode, args);
-        fresh = new SSAMMHook{salt: salt}(IPoolManager(Addresses.POOL_MANAGER), address(this));
+        fresh = new SSAMMHook{salt: salt}(IPoolManager(Addresses.POOL_MANAGER), a);
         assertEq(address(fresh), mined, "the hook deployed at the mined salt");
     }
 
     function _flags() internal pure returns (uint160) {
-        return uint160(Hooks.BEFORE_ADD_LIQUIDITY_FLAG | Hooks.BEFORE_SWAP_FLAG | Hooks.BEFORE_SWAP_RETURNS_DELTA_FLAG);
+        return uint160(
+            Hooks.BEFORE_INITIALIZE_FLAG | Hooks.BEFORE_ADD_LIQUIDITY_FLAG | Hooks.BEFORE_REMOVE_LIQUIDITY_FLAG
+                | Hooks.BEFORE_SWAP_FLAG | Hooks.BEFORE_SWAP_RETURNS_DELTA_FLAG
+        );
     }
 
     /// @dev v4 requires currency0 < currency1 by address, and FT is CREATEd at a
     /// nonce-dependent address, so which leg sorts first is discovered, never assumed --
     /// the same discipline `ViFiFactory._openVpamm` uses on the other pool.
-    function _poolKey(int24 tickSpacing) internal view returns (PoolKey memory k, bool ftFirst) {
-        address fiat = Addresses.CNGN;
-        (V4Currency c0, V4Currency c1) = address(ft) < fiat
-            ? (V4Currency.wrap(address(ft)), V4Currency.wrap(fiat))
-            : (V4Currency.wrap(fiat), V4Currency.wrap(address(ft)));
-        ftFirst = V4Currency.unwrap(c0) == address(ft);
-        k = PoolKey({currency0: c0, currency1: c1, fee: SSAMM_FEE, tickSpacing: tickSpacing, hooks: IHooks(hook)});
+    function _keyFor(SSAMMHook h, address ftToken, address fiatToken, int24 tickSpacing)
+        internal
+        pure
+        returns (PoolKey memory k, bool ftFirst)
+    {
+        (V4Currency c0, V4Currency c1) = ftToken < fiatToken
+            ? (V4Currency.wrap(ftToken), V4Currency.wrap(fiatToken))
+            : (V4Currency.wrap(fiatToken), V4Currency.wrap(ftToken));
+        ftFirst = V4Currency.unwrap(c0) == ftToken;
+        k = PoolKey({currency0: c0, currency1: c1, fee: SSAMM_FEE, tickSpacing: tickSpacing, hooks: IHooks(h)});
     }
 
-    /// @dev A quantity given as (FT, fiat) mapped onto v4's currency order.
+    /// @dev A second FT that sorts against cNGN the opposite way to the fixture's, on its own
+    /// mined hook and its own initialized pool. Deploying until the nonce lands one is how
+    /// `Genesis.t.sol` reaches the ordering its own fixture did not take; there is no other
+    /// way to choose a CREATE address.
+    function _mirrorPool()
+        internal
+        returns (SSAMMHook mirrorHook, FT mirror, PoolKey memory mirrorKey, bool mirrorFtIsCurrency0)
+    {
+        for (uint256 i = 0; i < 64; i++) {
+            mirror = new FT("Mirror NGN", "mNGN", address(this));
+            if ((address(mirror) < Addresses.CNGN) != ftIsCurrency0) break;
+            if (i == 63) revert("no FT address sorted the other way in 64 deployments");
+        }
+        mirrorFtIsCurrency0 = address(mirror) < Addresses.CNGN;
+        assertTrue(mirrorFtIsCurrency0 != ftIsCurrency0, "the mirror pool sorts the other way");
+
+        mirrorHook = _deployHookFor(SSAMM_A);
+        (mirrorKey,) = _keyFor(mirrorHook, address(mirror), Addresses.CNGN, TICK_SPACING);
+        IPoolManager(Addresses.POOL_MANAGER).initialize(mirrorKey, _parityPriceX96(mirrorFtIsCurrency0));
+    }
+
+    /// @dev A quantity given as (FT, fiat) mapped onto the fixture pool's currency order.
     function _legs(uint256 ftAmount, uint256 fiatAmount) internal view returns (uint256 a0, uint256 a1) {
         return ftIsCurrency0 ? (ftAmount, fiatAmount) : (fiatAmount, ftAmount);
     }
 
     /// @dev The pool's opening price. v4 encodes amount1/amount0 in RAW units, so parity
-    /// between an 18-dp and a 6-dp leg is 1e-12 or 1e12, never 1. Nothing in this task reads
-    /// slot0 -- the hook prices against its own reserves -- but the pool has to be opened at
-    /// a price that is not a lie about the pair.
+    /// between an 18-dp and a 6-dp leg is 1e-12 or 1e12, never 1. Nothing here reads slot0
+    /// except the base's own "is this pool open" check -- the hook prices against its own
+    /// reserves -- but the pool has to be opened at a price that is not a lie about the pair.
     function _parityPriceX96(bool ftFirst) internal pure returns (uint160) {
         uint256 ratioX192 = ftFirst ? Math.mulDiv(1e6, Q192, 1e18) : Math.mulDiv(1e18, Q192, 1e6);
         return uint160(Math.sqrt(ratioX192));
     }
 
-    function _approveHook(address who) internal {
+    /// @dev Approves one hook for both of a pool's legs: the named token and cNGN.
+    function _approve(SSAMMHook h, address who, address token) internal {
         vm.startPrank(who);
-        IERC20(address(ft)).approve(address(hook), type(uint256).max);
-        IERC20(Addresses.CNGN).approve(address(hook), type(uint256).max);
+        IERC20(token).approve(address(h), type(uint256).max);
+        IERC20(Addresses.CNGN).approve(address(h), type(uint256).max);
         vm.stopPrank();
     }
 
-    /// @dev A second FT that sorts against cNGN the opposite way to the fixture's. Deploying
-    /// until the nonce lands one is how `Genesis.t.sol` reaches the ordering its own fixture
-    /// did not take; there is no other way to choose a CREATE address.
-    function _ftSortingOppositeTo(bool ftFirst) internal returns (FT mirror) {
-        for (uint256 i = 0; i < 64; i++) {
-            mirror = new FT("Mirror NGN", "mNGN", address(this));
-            if ((address(mirror) < Addresses.CNGN) != ftFirst) return mirror;
-        }
-        revert("no FT address sorted the other way in 64 deployments");
+    /// @dev The base's `AddLiquidityParams`, with `S_G`'s recipient in `userInputSalt`. A
+    /// zero `to` leaves the salt zero, which the hook reads as "credit the caller".
+    function _addParams(uint256 a0, uint256 a1, address to)
+        internal
+        view
+        returns (BaseCustomAccounting.AddLiquidityParams memory)
+    {
+        return BaseCustomAccounting.AddLiquidityParams({
+            amount0Desired: a0,
+            amount1Desired: a1,
+            amount0Min: 0,
+            amount1Min: 0,
+            deadline: block.timestamp,
+            tickLower: 0,
+            tickUpper: 0,
+            userInputSalt: bytes32(uint256(uint160(to)))
+        });
+    }
+
+    function _removeParams(uint256 liquidity)
+        internal
+        view
+        returns (BaseCustomAccounting.RemoveLiquidityParams memory)
+    {
+        return BaseCustomAccounting.RemoveLiquidityParams({
+            liquidity: liquidity,
+            amount0Min: 0,
+            amount1Min: 0,
+            deadline: block.timestamp,
+            tickLower: 0,
+            tickUpper: 0,
+            userInputSalt: bytes32(0)
+        });
+    }
+
+    function _tickParams(int256 liquidityDelta) internal pure returns (ModifyLiquidityParams memory) {
+        return ModifyLiquidityParams({
+            tickLower: -TICK_SPACING, tickUpper: TICK_SPACING, liquidityDelta: liquidityDelta, salt: bytes32(0)
+        });
+    }
+
+    /// @dev A deposit through the base's own `addLiquidity`, which returns a `BalanceDelta`
+    /// rather than a share count -- so the mint is MEASURED off the ledger rather than taken
+    /// from the call. `to == address(0)` credits the payer.
+    function _add(SSAMMHook h, address payer, address to, uint256 a0, uint256 a1) internal returns (uint256 minted) {
+        address credited = to == address(0) ? payer : to;
+        uint256 held = h.shares(credited);
+        vm.prank(payer);
+        h.addLiquidity(_addParams(a0, a1, to));
+        return h.shares(credited) - held;
     }
 
     function _deposit(address who, uint256 ftAmount, uint256 fiatAmount) internal returns (uint256 minted) {
         (uint256 a0, uint256 a1) = _legs(ftAmount, fiatAmount);
-        vm.prank(who);
-        minted = hook.addLiquidity(key, a0, a1, who);
+        return _add(hook, who, address(0), a0, a1);
     }
 
-    /// @dev The hook's ERC-6909 claim balance inside the PoolManager -- where the reserves
+    /// @dev A hook's ERC-6909 claim balance inside the PoolManager -- where the reserves
     /// actually sit.
-    function _claims(V4Currency currency) internal view returns (uint256) {
-        return IPoolManager(Addresses.POOL_MANAGER).balanceOf(address(hook), currency.toId());
+    function _claims(SSAMMHook h, V4Currency currency) internal view returns (uint256) {
+        return IPoolManager(Addresses.POOL_MANAGER).balanceOf(address(h), currency.toId());
     }
 
     function _router() internal returns (SsammSwapRouter) {
@@ -1289,14 +1302,14 @@ contract SsammHookTest is ForkFixture {
 
     /// @dev The fixture pool's `D`, from the reserves the hook currently reports.
     function _currentD() internal view returns (uint256) {
-        return _dOf(id, SSAMM_A);
+        return _dOf(hook, SSAMM_A, ftIsCurrency0);
     }
 
-    /// @dev Any pool's `D`. Both this fixture's pools pair the same FT with the same fiat, so
-    /// `_wad` reads their legs the same way.
-    function _dOf(PoolId poolId, uint256 a) internal view returns (uint256) {
-        (uint256 r0, uint256 r1) = hook.reserves(poolId);
-        return SsammMath.d(_wad(true, r0), _wad(false, r1), a);
+    /// @dev Any hook's `D`. Every pool in this file pairs an 18-dp FT with the same 6-dp
+    /// fiat, so `ftFirst` is all `_wad` needs to read its two legs.
+    function _dOf(SSAMMHook h, uint256 a, bool ftFirst) internal view returns (uint256) {
+        (uint256 r0, uint256 r1) = h.reserves();
+        return SsammMath.d(_wad(true, r0, ftFirst), _wad(false, r1, ftFirst), a);
     }
 
     /// @dev `D` after a swap against `D` before it. The band is ASYMMETRIC and both edges are
@@ -1304,8 +1317,8 @@ contract SsammHookTest is ForkFixture {
     ///
     /// Below, NOTHING. `D` may not fall at all. `SsammMath.y` closes to within one wei of an
     /// irrational root and its flooring recurrence lands below that root about seven times in
-    /// ten, which is the swapper's side; `beforeSwap` raises the solved reserve back over it,
-    /// so what is left is not a tolerance to absorb. This edge is the rounding rule itself --
+    /// ten, which is the swapper's side; `_quote` raises the solved reserve back over it, so
+    /// what is left is not a tolerance to absorb. This edge is the rounding rule itself --
     /// the residue stays protocol-side -- and a band that admitted one wei would be stating
     /// the leak rather than forbidding it.
     ///
@@ -1356,20 +1369,24 @@ contract SsammHookTest is ForkFixture {
     /// @dev Token units -> WAD, computed from the fixture's own knowledge of which leg is FT
     /// rather than from the hook's stored scale factors. A test that asked the contract for
     /// the scale it is being checked against would agree with it however wrong it was.
-    function _wad(bool isCurrency0, uint256 amount) internal view returns (uint256) {
-        return isCurrency0 == ftIsCurrency0 ? amount : amount * 1e12;
+    function _wad(bool isCurrency0, uint256 amount, bool ftFirst) internal pure returns (uint256) {
+        return isCurrency0 == ftFirst ? amount : amount * 1e12;
     }
 
     /// @dev v4 re-throws a reverting hook wrapped in `WrappedError`, so the inner selector has
     /// to be named or an unrelated failure inside the PoolManager would satisfy the
     /// expectation just as well.
-    function _wrapped(bytes memory inner) internal view returns (bytes memory) {
+    function _wrapped(address hookAddress, bytes4 callback, bytes memory inner) internal pure returns (bytes memory) {
         return abi.encodeWithSelector(
             CustomRevert.WrappedError.selector,
-            address(hook),
-            IHooks.beforeSwap.selector,
+            hookAddress,
+            callback,
             inner,
             abi.encodeWithSelector(Hooks.HookCallFailed.selector)
         );
+    }
+
+    function _wrappedSwap(bytes memory inner) internal view returns (bytes memory) {
+        return _wrapped(address(hook), IHooks.beforeSwap.selector, inner);
     }
 }

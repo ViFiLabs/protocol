@@ -3,106 +3,66 @@ pragma solidity 0.8.30;
 
 import {IERC20Metadata} from "@openzeppelin/contracts/token/ERC20/extensions/IERC20Metadata.sol";
 import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
-import {SafeCast} from "@openzeppelin/contracts/utils/math/SafeCast.sol";
-import {IHooks} from "v4-core/src/interfaces/IHooks.sol";
+import {BaseCustomCurve} from "@uniswap-hooks/src/base/BaseCustomCurve.sol";
+import {BaseHook} from "@uniswap-hooks/src/base/BaseHook.sol";
 import {IPoolManager} from "v4-core/src/interfaces/IPoolManager.sol";
-import {ModifyLiquidityParams, SwapParams} from "v4-core/src/types/PoolOperation.sol";
-import {IUnlockCallback} from "v4-core/src/interfaces/callback/IUnlockCallback.sol";
-import {Hooks} from "v4-core/src/libraries/Hooks.sol";
 import {BalanceDelta} from "v4-core/src/types/BalanceDelta.sol";
-import {BeforeSwapDelta, toBeforeSwapDelta} from "v4-core/src/types/BeforeSwapDelta.sol";
 import {Currency as V4Currency} from "v4-core/src/types/Currency.sol";
-import {PoolId, PoolIdLibrary} from "v4-core/src/types/PoolId.sol";
 import {PoolKey} from "v4-core/src/types/PoolKey.sol";
-import {CurrencySettler} from "v4-core/test/utils/CurrencySettler.sol";
+import {SwapParams} from "v4-core/src/types/PoolOperation.sol";
 import {SsammMath} from "./SsammMath.sol";
 
-/// @notice The ssAMM as a Uniswap v4 custom curve (DESIGN-custody.md D19-D22, D28, D30).
-/// The pool carries NO tick liquidity: the hook custodies both reserves itself, inside the
-/// PoolManager as ERC-6909 claims, and prices swaps against them. `beforeAddLiquidity`
-/// therefore exists only to refuse a position, which would otherwise be minted into a pool
-/// nothing can price.
-/// @dev ONE hook serves every currency, keyed by `PoolId` (D30): a hook's permissions live
-/// in its address bits, so each instance needs a mined CREATE2 salt, which a contract cannot
-/// do at runtime -- a per-currency hook would make `createCurrency` undeployable.
+/// @notice The ssAMM as a Uniswap v4 custom curve (DESIGN-custody.md D19-D22, D35), derived
+/// from OpenZeppelin's `BaseCustomCurve`. The pool carries NO tick liquidity: the hook
+/// custodies both reserves itself, inside the PoolManager as ERC-6909 claims, and prices
+/// swaps against them.
+/// @dev ONE hook serves ONE pool, which REVERSES D30. `BaseCustomAccounting` stores a single
+/// `PoolKey` (`BaseCustomAccounting.sol:105`) and binds it one-shot in `_beforeInitialize`
+/// (`:318-326`), so the topology is the base's, not a choice made here. Capital efficiency is
+/// unaffected: every ssAMM pairs currency *i*'s FT against its own rwaFiat, so no two pools
+/// ever shared a token and no cross-pool netting was available to lose. The cost is one
+/// off-chain CREATE2 mine per currency, since a hook's permissions live in its address bits
+/// (D28) and a contract cannot mine at runtime.
+/// @dev `A^ss` is a constructor immutable, and the decimal SCALES cannot be. They derive from
+/// the two legs' `decimals()`, and the FT does not exist until `createCurrency` runs -- while
+/// the caller must mine this hook's address BEFORE that, so every constructor argument has to
+/// be computable ahead of the currency. The scales are therefore read in `_beforeInitialize`,
+/// which is handed the `PoolKey`.
 /// @dev The Issuer's G-book claim `S_G` is the `shares` row (D22, reversing D13). With the
-/// reserves inside the hook there is no LP token to hand over, so the claim has to be
-/// recorded where the reserves are.
-/// @dev Swaps are priced in `beforeSwap` against those reserves and settled from them, so
-/// the delta the hook returns REPLACES v4's own pricing rather than adjusting it. A zero
-/// delta would tell v4 to fill the swap out of tick liquidity that does not exist.
-/// @dev There is no `BaseHook` in the vendored v4-periphery (D28), so this implements
-/// `IHooks` directly -- inherited rather than restated, so a signature that drifted from
-/// v4's would fail to compile instead of silently never being called. Every callback is
-/// guarded on the PoolManager.
-/// @dev **Competing-`PoolKey` trust assumption (D36), written down rather than guarded
+/// reserves inside the hook there is no LP token to hand over, so the claim has to be recorded
+/// where the reserves are.
+/// @dev The reserves are an INTERNAL LEDGER, never `poolManager.balanceOf(address(this), ...)`.
+/// ERC-6909 claims are freely transferable, so anyone may send this hook a claim on either
+/// leg; a hook that priced off its claim balance would let that donation move the curve. The
+/// ledger only ever moves by a deposit, a withdrawal or a swap this contract itself priced.
+/// @dev **Competing-`PoolKey` trust assumption (D36 Part B), written down rather than guarded
 /// because no hook can guard it.** `PoolManager.initialize` is permissionless, so anyone may
 /// stand up a rival v4 pool over the same two token addresses with a different hook, or with
-/// none at all -- v4 keys a pool by the FULL `PoolKey` (both currencies, the fee, the tick
-/// spacing AND the hook address), so that rival pool has a different `PoolId` and is a
-/// wholly separate contract-level object. What an attacker CANNOT do is touch this pool's
-/// reserves, shares or price through it: `balances`, `totalShares` and `shares` here are all
-/// keyed by THIS pool's own `PoolId`, so a rival key can only ever address a reserve bucket
-/// this hook has never written to. The residual risk lands on whoever resolves "the pool for
-/// this pair" by token addresses alone rather than by the registered key -- a router or a
-/// user, not this contract. `MetaVifi.Currency.ssammKey` is the protocol's own defence
-/// against that: every first-party path (`seedCurrency`, `ViFiRouter`) reads the pool to swap
+/// none at all -- v4 keys a pool by the FULL `PoolKey`, so that rival pool is a wholly
+/// separate object. Against a single-pool hook this is now STRONGER than it was under D30: a
+/// rival key naming THIS hook cannot even be initialized, because `_beforeInitialize` reverts
+/// `AlreadyInitialized` on the second binding, so the rival must name a different hook and
+/// therefore cannot reach these reserves, these shares or this price at all. The residual risk
+/// lands on whoever resolves "the pool for this pair" by token addresses alone rather than by
+/// the registered key -- a router or a user, not this contract. `MetaVifi.Currency.ssammKey`
+/// is the protocol's own defence against that: every first-party path reads the pool to swap
 /// against from the registry's stored key rather than deriving one from the two token
 /// addresses, so it can never be pointed at the rival pool by construction.
-contract SSAMMHook is IHooks, IUnlockCallback {
-    using PoolIdLibrary for PoolKey;
-    using CurrencySettler for V4Currency;
-
-    /// @notice A pool's registration: `A^ss` plus the two token-unit-to-WAD scale factors
-    /// the curve is fed through.
-    /// @dev `amplification == 0` IS the unconfigured marker, which is why `initializePool`
-    /// refuses to store a zero.
-    struct PoolConfig {
-        uint256 amplification;
-        uint256 wadScale0; // 10 ** (18 - decimals(currency0))
-        uint256 wadScale1;
-    }
-
-    /// @notice Both legs of one pool, in TOKEN units -- never WAD. FT is 18 dp and the fiat
-    /// leg 6, and conflating the two is the decimal bug this design has already hit twice.
-    struct Reserves {
-        uint256 amount0;
-        uint256 amount1;
-    }
-
-    /// @notice What `unlockCallback` needs to move a deposit or a withdrawal, carried
-    /// through `unlock` because v4 admits token movement only inside a lock.
-    /// @dev `payer` is the depositor on the way in and the recipient on the way out; it is
-    /// always the `addLiquidity` / `removeLiquidity` caller, never a free parameter.
-    struct LiquidityCallback {
-        PoolKey key;
-        address payer;
-        uint256 amount0;
-        uint256 amount1;
-        bool isAdd;
-    }
-
-    error NotPoolManager();
-    error NotDeployer();
-    error NotFactory();
-    error FactoryAlreadySet();
-    error ZeroFactory();
-    error ZeroDeployer();
-    error NotThisHook();
-    error PoolNotConfigured();
-    error PoolAlreadyConfigured();
-    error NoLiquidityToAdd();
-    error ZeroShareRecipient();
-    error TickLiquidityUnsupported();
+/// @dev The one thing a permissionless `initialize` CAN do to a mined-but-unbound hook is bind
+/// it first, to a key of the attacker's choosing. That is a griefing DoS on one mined address
+/// and never a compromise: the factory's own `initialize` then reverts `AlreadyInitialized`
+/// and the currency is opened against a freshly mined hook instead.
+contract SSAMMHook is BaseCustomCurve {
     error ZeroAmplification();
+    error NoLiquidityToAdd();
     error InsufficientShares();
-    error UnsupportedDecimals(address token, uint8 decimals);
+    error UnsupportedDecimals(address token, uint8 tokenDecimals);
     error InsufficientReserves();
     error SwapAmountTooLarge();
     error SwapAmountTooSmall();
     error InvariantNotRestored();
-    error HookNotImplemented();
     error InsufficientInitialLiquidity();
+    error ShareRecipientNotAnAddress(bytes32 userInputSalt);
 
     /// @dev The largest amount either leg of a swap may carry, in token units AND in WAD.
     /// `amountSpecified` is free input, and v4 settles in `int128`, so nothing above this can
@@ -129,386 +89,211 @@ contract SSAMMHook is IHooks, IUnlockCallback {
     /// drives, and `InvariantNotRestored` is unreached at it -- see `_solveReserve`.
     uint256 internal constant MAX_RESERVE_CORRECTION = 3;
 
-    /// @notice Shares permanently locked out of `addLiquidity`'s first deposit on every pool
-    /// (D36), sized on UniswapV2Pair's own `MINIMUM_LIQUIDITY`.
+    /// @notice Shares permanently locked out of the pool's first deposit (D36), sized on
+    /// UniswapV2Pair's own `MINIMUM_LIQUIDITY`.
     /// @dev This is NOT a defence against the classic first-depositor donation/inflation
     /// attack -- that attack works by moving the share PRICE, and this pool's price is read
-    /// from `balances[id]` (`beforeSwap`, `addLiquidity`), its own ledger, never from a token
-    /// balance, so a bare token donation cannot move it here. What this locks is
-    /// `totalShares[id]` returning to exactly zero: without it, the sole holder right after
-    /// genesis could burn the entire supply and leave `supply == 0`, and the next
-    /// `addLiquidity` on that `PoolId` would take the `supply == 0` branch again, minting a
-    /// fresh `D` as though the pool had never been funded -- i.e. the pool becomes
+    /// from its own reserve ledger, never from a token or claim balance, so a bare donation
+    /// cannot move it here. What this locks is `totalShares` returning to exactly zero:
+    /// without it, the sole holder right after genesis could burn the entire supply and leave
+    /// `supply == 0`, and the next `addLiquidity` would take the `supply == 0` branch again,
+    /// minting a fresh `D` as though the pool had never been funded -- i.e. the pool becomes
     /// re-initializable. Locked to `address(0)` rather than to this contract, mirroring
     /// UniswapV2Pair exactly: nothing can ever call `removeLiquidity` as the zero address, so
     /// the credit is unspendable by construction rather than by a convention this contract
     /// would have to keep enforcing.
     uint256 public constant MINIMUM_LIQUIDITY = 1000;
 
-    IPoolManager public immutable poolManager;
+    /// @notice `A^ss` for this pool, registration-fixed (D17).
+    uint256 public immutable amplification;
 
-    /// @notice The operator that owns this hook's configuration, and the only address that
-    /// may bind the factory.
-    /// @dev A constructor ARGUMENT, deliberately, where `MetaVifi` takes `msg.sender`. That
-    /// pattern is written for a contract deployed with plain `CREATE`, where `msg.sender` is
-    /// the operator. This hook cannot be: D28 makes CREATE2 mining mandatory, because the
-    /// permission bits live in the address -- and `forge script`'s `new X{salt: ...}` routes
-    /// through the canonical deterministic-deployment proxy, so `msg.sender` in here is that
-    /// proxy. Taking `msg.sender` would bind the pointer to a contract that can only CREATE2
-    /// and will never call `setFactory`, on an address that cannot be changed without
-    /// re-mining. Naming the operator explicitly is what makes the hook deployable by any
-    /// route; the miner already accounts for it, since the argument is part of the initcode
-    /// it hashes.
-    address public immutable deployer;
+    /// @dev `10 ** (18 - decimals)` per leg, frozen when the pool bound itself.
+    uint256 internal wadScale0;
+    uint256 internal wadScale1;
 
-    /// @notice ViFiFactory, the only address allowed to call `initializePool`. Zero until
-    /// `setFactory` binds it.
-    address public factory;
+    /// @dev Both legs in TOKEN units -- never WAD. FT is 18 dp and the fiat leg 6, and
+    /// conflating the two is the decimal bug this design has already hit twice.
+    uint256 internal reserve0;
+    uint256 internal reserve1;
 
-    mapping(PoolId => PoolConfig) internal config;
-    mapping(PoolId => Reserves) internal balances;
+    /// @notice The G-book's total claim on the pool, `S_G` summed over its holders.
+    uint256 public totalShares;
 
-    /// @notice The G-book's total claim on one pool, `S_G` summed over its holders.
-    mapping(PoolId => uint256) public totalShares;
+    /// @notice One account's claim. The Issuer's row is `S_G` (D22).
+    mapping(address => uint256) public shares;
 
-    /// @notice One account's claim on one pool. The Issuer's row is `S_G` (D22).
-    mapping(PoolId => mapping(address => uint256)) public shares;
-
-    /// @dev v4 validates a hook's declared permissions against its address bits at
-    /// deployment, not at first use, so a hook deployed at an unmined address fails here
-    /// rather than by never being called.
-    /// @dev The zero check runs BEFORE the permission validation so it fires at any address,
-    /// not only a mined one -- a hook constructed with no one able to bind its factory is
-    /// dead, and its address cannot be reused without re-mining.
-    constructor(IPoolManager pm, address deployer_) {
-        if (deployer_ == address(0)) revert ZeroDeployer();
-        poolManager = pm;
-        deployer = deployer_;
-        Hooks.validateHookPermissions(IHooks(address(this)), getHookPermissions());
+    /// @dev `BaseHook`'s own constructor runs first and validates that this contract's address
+    /// really does encode `getHookPermissions`, so `ZeroAmplification` fires only at a mined
+    /// address. That ordering is not worth fighting: `a_` is part of the initcode the miner
+    /// hashes, so a different `A` is a different mined address either way.
+    constructor(IPoolManager poolManager_, uint256 a_) BaseHook(poolManager_) {
+        if (a_ == 0) revert ZeroAmplification();
+        amplification = a_;
     }
 
-    modifier onlyPoolManager() {
-        if (msg.sender != address(poolManager)) revert NotPoolManager();
-        _;
-    }
-
-    modifier onlyFactory() {
-        if (msg.sender != factory) revert NotFactory();
-        _;
-    }
-
-    /// @notice One-time binding of the currency factory. Mirrors `MetaVifi.setFactory`:
-    /// callable only by the deploying address, and only once.
-    /// @dev It cannot be a constructor argument for the same reason `MetaVifi`'s cannot --
-    /// `ViFiFactory` takes this hook as an immutable, so the hook exists first.
-    function setFactory(address factory_) external {
-        if (msg.sender != deployer) revert NotDeployer();
-        if (factory != address(0)) revert FactoryAlreadySet();
-        if (factory_ == address(0)) revert ZeroFactory();
-        factory = factory_;
-    }
-
-    /// @notice The permission set, which must equal the bottom 14 bits of this contract's
-    /// address. `beforeAddLiquidity` is on solely to refuse tick liquidity;
-    /// `beforeSwap` + `beforeSwapReturnDelta` are the custom curve.
-    function getHookPermissions() public pure returns (Hooks.Permissions memory) {
-        return Hooks.Permissions({
-            beforeInitialize: false,
-            afterInitialize: false,
-            beforeAddLiquidity: true,
-            afterAddLiquidity: false,
-            beforeRemoveLiquidity: false,
-            afterRemoveLiquidity: false,
-            beforeSwap: true,
-            afterSwap: false,
-            beforeDonate: false,
-            afterDonate: false,
-            beforeSwapReturnDelta: true,
-            afterSwapReturnDelta: false,
-            afterAddLiquidityReturnDelta: false,
-            afterRemoveLiquidityReturnDelta: false
-        });
-    }
-
-    /// @notice Records `A^ss` for a pool and freezes the decimal scale of both its legs.
-    /// Callable once per `PoolId`.
-    /// @dev Gated on the bound factory, and the gate is not about `A`. The two leg addresses
-    /// in a `PoolKey` are free input: ungated, anyone could make an attacker-written ERC-20 a
-    /// leg of a pool this hook custodies, which puts a hostile `transferFrom` inside this
-    /// contract's own `unlock` and inside v4's `sync -> settle` window. No drain was found
-    /// through it -- claims are per currency, `burn` authorises on `msg.sender == from`, and
-    /// deltas must net to zero -- but "no drain found" is not a security boundary, and
-    /// deciding which tokens this hook ever touches is the factory's job. It also makes the
-    /// grief recoverable: a currency whose key was squatted can be reissued by the factory
-    /// rather than needing a fresh FT.
-    /// @dev The key must name THIS hook. A key naming another has a different `PoolId`, so
-    /// configuring it could only ever produce a reserve bucket no swap of ours reaches.
-    /// @dev Both scales are read into locals FIRST, and only then is anything written. Each
-    /// `_wadScale` calls out to a token this contract has never seen, so no storage may be
-    /// live while one is outstanding -- a half-written config publishes a pool whose second
-    /// leg still scales to zero. Writing `amplification` first and the scales after is the
-    /// version of this that looks fixed and is not: the once-only check passes, and the
-    /// window merely moves. The once-only check sits after both reads for the same reason,
-    /// so a re-entrant registration of the same id is caught rather than overwritten.
-    function initializePool(PoolKey calldata key, uint256 a) external onlyFactory {
-        if (a == 0) revert ZeroAmplification();
-        if (address(key.hooks) != address(this)) revert NotThisHook();
-
+    /// @dev Binds the pool and freezes the decimal scale of both its legs, once and forever.
+    /// The base half of this reverts `AlreadyInitialized` on any second key
+    /// (`BaseCustomAccounting.sol:320`), which is what makes the hook single-pool.
+    /// @dev Both scales are read into locals BEFORE anything is written, and the base's
+    /// binding runs between the reads and the writes. Each `_wadScale` calls out to a token
+    /// this contract has never seen, so no half-written configuration may be observable while
+    /// one is outstanding -- a pool published with its second leg still scaling to zero prices
+    /// every trade against it wrong. Reading first means an observer inside either
+    /// `decimals()` sees an unbound hook with both scales at zero, which is the truth.
+    /// @dev Frozen rather than read per call: the factor is a property of the token, one
+    /// external call is enough, and a leg whose `decimals()` moved underneath a live pool
+    /// would silently re-scale reserves already deposited.
+    function _beforeInitialize(address sender, PoolKey calldata key, uint160 sqrtPriceX96)
+        internal
+        override
+        returns (bytes4)
+    {
         uint256 scale0 = _wadScale(key.currency0);
         uint256 scale1 = _wadScale(key.currency1);
-
-        PoolId id = key.toId();
-        if (config[id].amplification != 0) revert PoolAlreadyConfigured();
-        config[id] = PoolConfig({amplification: a, wadScale0: scale0, wadScale1: scale1});
+        bytes4 selector = super._beforeInitialize(sender, key, sqrtPriceX96);
+        wadScale0 = scale0;
+        wadScale1 = scale1;
+        return selector;
     }
 
-    /// @notice Deposits both legs from the caller and credits `to` a share of the pool.
-    /// @dev The first deposit mints `D` itself, which at balanced reserves is exactly the
-    /// two legs summed in WAD. Every later deposit is pro-rata on `D`:
+    /// @dev The deposit quote AND the reserve half of the ledger. Both amounts are taken
+    /// exactly as offered -- this is a stableswap, so an imbalanced pair is priced rather than
+    /// refused or trimmed to a ratio.
+    /// @dev The first deposit mints `D` itself, which at balanced reserves is exactly the two
+    /// legs summed in WAD. Every later deposit is pro-rata on `D`:
     /// `shares = totalShares * (D_after - D_before) / D_before`. Pro-rata on the SUM of the
     /// legs would be a different rule -- it would pay the same for a skewed deposit as for a
     /// balanced one of equal size, which is value the pool did not receive.
-    /// @dev The caller always PAYS; `to` decides who is CREDITED. The two come apart in
-    /// `seedCurrency` (Task 5), where the factory holds the Issuer's `W_F` for the length of
-    /// one call and the Issuer must end up holding `S_G` -- and this ledger has no transfer
-    /// and no admin move, so a claim credited to the wrong address is stranded for good.
-    /// Splitting them here rather than adding a transfer keeps the ledger append-only.
-    /// @dev Still permissionless: a later Guarantor adding liquidity is a legitimate path,
-    /// and `to` changes only who is credited for tokens the caller is already paying.
     /// @dev Rounding floors, so the residue stays with the pool rather than with the
     /// depositor.
-    /// @dev The first deposit additionally locks `MINIMUM_LIQUIDITY` to `address(0)` (D36;
-    /// see the constant's own NatSpec for what that does and does not defend against), so
-    /// the depositor is credited `dAfter - MINIMUM_LIQUIDITY` rather than the whole of `D`.
-    /// `totalShares[id]` still ends up at `dAfter` -- the lock is a split of the first
-    /// mint, not a reduction of it.
-    function addLiquidity(PoolKey calldata key, uint256 amount0, uint256 amount1, address to)
-        external
-        returns (uint256 sharesMinted)
+    /// @dev The reserves are written HERE rather than in `_mint`, and that is the FRE-PI
+    /// ordering the base leaves us: `BaseCustomAccounting.addLiquidity` calls this, then
+    /// `_modifyLiquidity` (which pulls both legs), then `_mint`. Effects that must not be
+    /// observable as half-applied by a hostile leg's `transferFrom` therefore have to land
+    /// before the pull, not after it.
+    /// @dev The first deposit is additionally short `MINIMUM_LIQUIDITY` (D36; see the
+    /// constant's own NatSpec for what that does and does not defend against). `totalShares`
+    /// still ends up at `dAfter` -- the lock is a split of the first mint, not a reduction of
+    /// it.
+    function _getAmountIn(AddLiquidityParams memory params)
+        internal
+        override
+        returns (uint256 amount0, uint256 amount1, uint256 sharesMinted)
     {
-        PoolId id = key.toId();
-        uint256 a = config[id].amplification;
-        if (a == 0) revert PoolNotConfigured();
-        if (to == address(0)) revert ZeroShareRecipient();
+        amount0 = params.amount0Desired;
+        amount1 = params.amount1Desired;
         if (amount0 == 0 || amount1 == 0) revert NoLiquidityToAdd();
 
-        Reserves memory r = balances[id];
-        uint256 supply = totalShares[id];
-        uint256 dAfter = SsammMath.d(_toWad(id, true, r.amount0 + amount0), _toWad(id, false, r.amount1 + amount1), a);
-        uint256 locked;
-        if (supply == 0) {
+        (uint256 r0, uint256 r1) = (reserve0, reserve1);
+        uint256 a = amplification;
+        uint256 dAfter = SsammMath.d(_toWad(true, r0 + amount0), _toWad(false, r1 + amount1), a);
+        if (totalShares == 0) {
             if (dAfter <= MINIMUM_LIQUIDITY) revert InsufficientInitialLiquidity();
-            locked = MINIMUM_LIQUIDITY;
             sharesMinted = dAfter - MINIMUM_LIQUIDITY;
-            shares[id][address(0)] += MINIMUM_LIQUIDITY;
         } else {
-            uint256 dBefore = SsammMath.d(_toWad(id, true, r.amount0), _toWad(id, false, r.amount1), a);
+            uint256 dBefore = SsammMath.d(_toWad(true, r0), _toWad(false, r1), a);
             // D is strictly increasing in both reserves, so `dAfter > dBefore` holds for any
             // deposit large enough to move it past Newton's 1-wei tolerance. Written as a
             // comparison rather than as a bare subtraction so a deposit too small to move it
             // reverts by name instead of underflowing.
-            sharesMinted = dAfter > dBefore ? Math.mulDiv(supply, dAfter - dBefore, dBefore) : 0;
+            sharesMinted = dAfter > dBefore ? Math.mulDiv(totalShares, dAfter - dBefore, dBefore) : 0;
         }
         if (sharesMinted == 0) revert NoLiquidityToAdd();
 
-        balances[id] = Reserves({amount0: r.amount0 + amount0, amount1: r.amount1 + amount1});
-        totalShares[id] = supply + sharesMinted + locked;
-        shares[id][to] += sharesMinted;
-
-        poolManager.unlock(
-            abi.encode(
-                LiquidityCallback({key: key, payer: msg.sender, amount0: amount0, amount1: amount1, isAdd: true})
-            )
-        );
+        reserve0 = r0 + amount0;
+        reserve1 = r1 + amount1;
     }
 
-    /// @notice Burns a share of the pool and returns that fraction of BOTH reserves.
-    /// @dev The balanced unwind, and deliberately not a curve computation: a pro-rata claim
-    /// on the reserves is exactly what a share is, and pricing it would let a withdrawal
-    /// move the pool off its own invariant.
-    /// @dev Rounding floors on both legs, so the residue stays with the remaining holders.
-    function removeLiquidity(PoolKey calldata key, uint256 sharesToBurn)
-        external
-        returns (uint256 amount0, uint256 amount1)
+    /// @dev The share half of the ledger. Safe after the base's external call because v4's own
+    /// lock forbids the only re-entrancy that would matter: `_modifyLiquidity` is inside
+    /// `poolManager.unlock`, and a second `unlock` reverts `AlreadyUnlocked`
+    /// (`v4-core/src/PoolManager.sol:105`), so a hostile leg cannot re-enter `addLiquidity` or
+    /// `removeLiquidity` from inside the transfer this is waiting on.
+    /// @dev The caller always PAYS; the recipient is `userInputSalt`. The two come apart in
+    /// `seedCurrency`, where the factory holds the Issuer's `W_F` for the length of one call
+    /// and the Issuer must end up holding `S_G` -- and this ledger has no transfer and no admin
+    /// move, so a claim credited to the wrong address is stranded for good.
+    function _mint(AddLiquidityParams memory params, BalanceDelta, BalanceDelta, uint256 sharesMinted)
+        internal
+        override
     {
-        PoolId id = key.toId();
-        if (config[id].amplification == 0) revert PoolNotConfigured();
-        uint256 held = shares[id][msg.sender];
-        if (sharesToBurn == 0 || sharesToBurn > held) revert InsufficientShares();
-
-        Reserves memory r = balances[id];
-        uint256 supply = totalShares[id];
-        amount0 = Math.mulDiv(r.amount0, sharesToBurn, supply);
-        amount1 = Math.mulDiv(r.amount1, sharesToBurn, supply);
-
-        balances[id] = Reserves({amount0: r.amount0 - amount0, amount1: r.amount1 - amount1});
-        totalShares[id] = supply - sharesToBurn;
-        shares[id][msg.sender] = held - sharesToBurn;
-
-        poolManager.unlock(
-            abi.encode(
-                LiquidityCallback({key: key, payer: msg.sender, amount0: amount0, amount1: amount1, isAdd: false})
-            )
-        );
-    }
-
-    /// @notice Moves the two legs, inside the lock v4 requires for any token movement.
-    /// @dev Reachable only from this contract's own `unlock` calls: v4 calls `unlockCallback`
-    /// on the address that called `unlock` and on no other, so the PoolManager guard is what
-    /// makes the payload trustworthy rather than free calldata.
-    /// @dev On the way in the pair is pulled from the depositor into the PoolManager and
-    /// taken back as ERC-6909 claims, which is the form the reserves are held in -- so a
-    /// swap can pay its output by burning them without an ERC-20 transfer. On the way out
-    /// the claims are burnt and the pair leaves as real tokens.
-    function unlockCallback(bytes calldata data) external onlyPoolManager returns (bytes memory) {
-        LiquidityCallback memory c = abi.decode(data, (LiquidityCallback));
-        if (c.isAdd) {
-            c.key.currency0.settle(poolManager, c.payer, c.amount0, false);
-            c.key.currency1.settle(poolManager, c.payer, c.amount1, false);
-            c.key.currency0.take(poolManager, address(this), c.amount0, true);
-            c.key.currency1.take(poolManager, address(this), c.amount1, true);
-        } else {
-            c.key.currency0.settle(poolManager, address(this), c.amount0, true);
-            c.key.currency1.settle(poolManager, address(this), c.amount1, true);
-            c.key.currency0.take(poolManager, c.payer, c.amount0, false);
-            c.key.currency1.take(poolManager, c.payer, c.amount1, false);
+        uint256 supply = totalShares;
+        if (supply == 0) {
+            shares[address(0)] = MINIMUM_LIQUIDITY;
+            supply = MINIMUM_LIQUIDITY;
         }
-        return "";
+        totalShares = supply + sharesMinted;
+        shares[_shareRecipient(params.userInputSalt)] += sharesMinted;
     }
 
-    /// @dev The pool has no tick liquidity and never will: the hook prices against its own
-    /// reserves, so a position minted here would earn nothing and be unpriceable, silently.
-    /// This callback exists for no other purpose.
-    function beforeAddLiquidity(address, PoolKey calldata, ModifyLiquidityParams calldata, bytes calldata)
-        external
-        view
-        onlyPoolManager
-        returns (bytes4)
+    /// @dev The balanced unwind, and deliberately not a curve computation: a pro-rata claim on
+    /// the reserves is exactly what a share is, and pricing it would let a withdrawal move the
+    /// pool off its own invariant.
+    /// @dev Rounding floors on both legs, so the residue stays with the remaining holders.
+    function _getAmountOut(RemoveLiquidityParams memory params)
+        internal
+        override
+        returns (uint256 amount0, uint256 amount1, uint256 sharesBurnt)
     {
-        revert TickLiquidityUnsupported();
+        sharesBurnt = params.liquidity;
+        if (sharesBurnt == 0 || sharesBurnt > shares[msg.sender]) revert InsufficientShares();
+
+        (uint256 r0, uint256 r1) = (reserve0, reserve1);
+        amount0 = Math.mulDiv(r0, sharesBurnt, totalShares);
+        amount1 = Math.mulDiv(r1, sharesBurnt, totalShares);
+
+        reserve0 = r0 - amount0;
+        reserve1 = r1 - amount1;
     }
 
-    /// @notice The custom curve: prices one swap against this pool's own reserves and pays it
-    /// out of them. `beforeSwapReturnDelta` is what makes the returned delta REPLACE v4's
-    /// pricing rather than adjust it, which it has to -- the pool carries no tick liquidity
-    /// for v4 to price against.
-    /// @dev Both swap types are priced. The SPECIFIED leg is whichever `amountSpecified`
-    /// names: the input on an exact-input swap, the output on an exact-output one, which is
-    /// why the two sign pairs below are mirrored rather than shared. The rule underneath both
-    /// is one rule -- the hook is OWED the input (positive; the swapper pays it) and OWES the
-    /// output (negative; the swapper receives it) -- and returning the specified delta as
-    /// exactly `-amountSpecified` is what leaves v4 a zero-amount swap to run.
-    /// @dev `f^ss = 0`, so there is no fee term. `A` is read from THIS pool's row: one hook
-    /// serves every currency (D30), so a constant, or another pool's `A`, prices a curve the
-    /// reserves are not on.
+    /// @dev The counterpart to `_mint`; `_getAmountOut` has already refused a burn larger than
+    /// the holder's row, so neither subtraction can underflow.
+    function _burn(RemoveLiquidityParams memory, BalanceDelta, BalanceDelta, uint256 sharesBurnt) internal override {
+        totalShares -= sharesBurnt;
+        shares[msg.sender] -= sharesBurnt;
+    }
+
+    /// @notice The custom curve: prices one swap against this pool's own reserves. The base
+    /// pays it out of them and assembles the `BeforeSwapDelta` that REPLACES v4's pricing
+    /// rather than adjusting it (`BaseCustomCurve.sol:86-149`), which it has to -- the pool
+    /// carries no tick liquidity for v4 to price against.
+    /// @dev Returns the UNSPECIFIED leg, which is the output on an exact-input swap and the
+    /// input on an exact-output one. The rule underneath both is one rule -- the hook is OWED
+    /// the input and OWES the output -- and the base's mirrored sign pairs are what leave v4 a
+    /// zero-amount swap to run.
+    /// @dev `f^ss = 0`, so `_getSwapFeeAmount` is zero and there is no fee term anywhere.
     /// @dev `params.sqrtPriceLimitX96` is ACCEPTED AND IGNORED, and cannot be otherwise here.
     /// The hook zeroes the swap amount, and `Pool.swap` returns on a zero amount BEFORE it
     /// validates the limit, so the field never reaches the code that would enforce it. A
     /// caller therefore gets NO slippage protection from it: protection has to come from the
-    /// router's own `amountOutMinimum`, which `V4Router` already carries (D29). Enforcing the
-    /// limit in here would be a second slippage mechanism competing with that one, against a
-    /// price the pool's own slot0 no longer tracks -- the curve is the hook's reserves, and
-    /// nothing moves slot0 when they move.
+    /// router's own `amountOutMinimum`. Enforcing the limit in here would be a second slippage
+    /// mechanism competing with that one, against a price the pool's own slot0 no longer
+    /// tracks -- the curve is the hook's reserves, and nothing moves slot0 when they move.
     /// @dev A trade the curve cannot price reverts from wherever it failed, deliberately.
     /// `SsammMath` names `DidNotConverge` (extreme skew, which Curve's own solver shares) and
     /// `OutOfDomain` (an unrepresentable pair) precisely so a caller can tell an unpriceable
     /// trade from a defect, and both reach the router intact inside v4's `WrappedError`.
-    /// Re-labelling them here as one "unpriceable" error would throw that distinction away
-    /// and hide a real bug behind the same selector as a legitimate no-route. What the hook
-    /// refuses itself is only what would otherwise reach `SsammMath` as arithmetic rather
-    /// than as a curve: an empty pool, a trade that would empty a leg, an amount larger than
-    /// v4's own `int128` settlement, and one too small to price at all.
-    function beforeSwap(address, PoolKey calldata key, SwapParams calldata params, bytes calldata)
-        external
-        onlyPoolManager
-        returns (bytes4, BeforeSwapDelta, uint24)
-    {
-        PoolId id = key.toId();
-        uint256 a = config[id].amplification;
-        if (a == 0) revert PoolNotConfigured();
-
+    /// Re-labelling them here as one "unpriceable" error would throw that distinction away and
+    /// hide a real bug behind the same selector as a legitimate no-route. What the hook refuses
+    /// itself is only what would otherwise reach `SsammMath` as arithmetic rather than as a
+    /// curve: an empty pool, a trade that would empty a leg, an amount larger than v4's own
+    /// `int128` settlement, and one too small to price at all.
+    function _getUnspecifiedAmount(SwapParams calldata params) internal override returns (uint256) {
         bool zeroForOne = params.zeroForOne;
-        Reserves memory r = balances[id];
-        (uint256 rIn, uint256 rOut) = zeroForOne ? (r.amount0, r.amount1) : (r.amount1, r.amount0);
+        (uint256 rIn, uint256 rOut) = zeroForOne ? (reserve0, reserve1) : (reserve1, reserve0);
         if (rIn == 0 || rOut == 0) revert InsufficientReserves();
 
-        (uint256 amountIn, uint256 amountOut) = _quote(id, a, zeroForOne, rIn, rOut, params.amountSpecified);
+        (uint256 amountIn, uint256 amountOut) = _quote(zeroForOne, rIn, rOut, params.amountSpecified);
 
-        balances[id] = zeroForOne
-            ? Reserves({amount0: rIn + amountIn, amount1: rOut - amountOut})
-            : Reserves({amount0: rOut - amountOut, amount1: rIn + amountIn});
+        (reserve0, reserve1) = zeroForOne ? (rIn + amountIn, rOut - amountOut) : (rOut - amountOut, rIn + amountIn);
 
-        // The reserves move as claims, never as tokens: the input arrives as newly minted
-        // ERC-6909 and the output is paid by burning the hook's own. Both legs are settled
-        // here so that the hook's delta and the delta v4 books against it in `afterSwap` net
-        // to zero, which is what lets the swapper's side of the trade stand alone.
-        (V4Currency inputCurrency, V4Currency outputCurrency) =
-            zeroForOne ? (key.currency0, key.currency1) : (key.currency1, key.currency0);
-        inputCurrency.take(poolManager, address(this), amountIn, true);
-        outputCurrency.settle(poolManager, address(this), amountOut, true);
-
-        (int128 specified, int128 unspecified) = params.amountSpecified < 0
-            ? (_toInt128(amountIn), -_toInt128(amountOut))
-            : (-_toInt128(amountOut), _toInt128(amountIn));
-        return (IHooks.beforeSwap.selector, toBeforeSwapDelta(specified, unspecified), 0);
+        return params.amountSpecified < 0 ? amountOut : amountIn;
     }
 
-    /*  The permission bits below are off, so v4 never calls these. They are external all the
-        same, and a hook that answered with its selector would be approving something it had
-        not looked at.  */
-
-    function beforeInitialize(address, PoolKey calldata, uint160) external pure returns (bytes4) {
-        revert HookNotImplemented();
-    }
-
-    function afterInitialize(address, PoolKey calldata, uint160, int24) external pure returns (bytes4) {
-        revert HookNotImplemented();
-    }
-
-    function afterAddLiquidity(
-        address,
-        PoolKey calldata,
-        ModifyLiquidityParams calldata,
-        BalanceDelta,
-        BalanceDelta,
-        bytes calldata
-    ) external pure returns (bytes4, BalanceDelta) {
-        revert HookNotImplemented();
-    }
-
-    function beforeRemoveLiquidity(address, PoolKey calldata, ModifyLiquidityParams calldata, bytes calldata)
-        external
-        pure
-        returns (bytes4)
-    {
-        revert HookNotImplemented();
-    }
-
-    function afterRemoveLiquidity(
-        address,
-        PoolKey calldata,
-        ModifyLiquidityParams calldata,
-        BalanceDelta,
-        BalanceDelta,
-        bytes calldata
-    ) external pure returns (bytes4, BalanceDelta) {
-        revert HookNotImplemented();
-    }
-
-    function afterSwap(address, PoolKey calldata, SwapParams calldata, BalanceDelta, bytes calldata)
-        external
-        pure
-        returns (bytes4, int128)
-    {
-        revert HookNotImplemented();
-    }
-
-    function beforeDonate(address, PoolKey calldata, uint256, uint256, bytes calldata) external pure returns (bytes4) {
-        revert HookNotImplemented();
-    }
-
-    function afterDonate(address, PoolKey calldata, uint256, uint256, bytes calldata) external pure returns (bytes4) {
-        revert HookNotImplemented();
+    /// @dev `f^ss` is fixed at zero (D17), so the hook charges the curve's price and nothing
+    /// on top of it.
+    function _getSwapFeeAmount(SwapParams calldata, uint256) internal pure override returns (uint256) {
+        return 0;
     }
 
     /// @dev The curve, both ways round: returns the pair `(amountIn, amountOut)` in TOKEN
@@ -518,7 +303,7 @@ contract SSAMMHook is IHooks, IUnlockCallback {
     /// it charges ceils -- so the residue of the 1e12 between an 18-dp and a 6-dp leg stays
     /// with the liquidity rather than with the swapper. That is also why a round trip through
     /// the pair returns strictly less than it sent, with `f^ss = 0` and no fee anywhere.
-    function _quote(PoolId id, uint256 a, bool zeroForOne, uint256 rIn, uint256 rOut, int256 amountSpecified)
+    function _quote(bool zeroForOne, uint256 rIn, uint256 rOut, int256 amountSpecified)
         private
         view
         returns (uint256 amountIn, uint256 amountOut)
@@ -530,21 +315,21 @@ contract SSAMMHook is IHooks, IUnlockCallback {
         // The specified leg is the INPUT on an exact-input swap and the OUTPUT on an
         // exact-output one, so it is `currency0` exactly when those two flags agree.
         uint256 specifiedWad =
-            _toWad(id, exactInput == zeroForOne, uint256(exactInput ? -amountSpecified : amountSpecified));
+            _toWad(exactInput == zeroForOne, uint256(exactInput ? -amountSpecified : amountSpecified));
         if (specifiedWad > MAX_SWAP_AMOUNT) revert SwapAmountTooLarge();
 
-        uint256 rInWad = _toWad(id, zeroForOne, rIn);
-        uint256 rOutWad = _toWad(id, !zeroForOne, rOut);
+        uint256 a = amplification;
+        uint256 rInWad = _toWad(zeroForOne, rIn);
+        uint256 rOutWad = _toWad(!zeroForOne, rOut);
         uint256 dInvariant = SsammMath.d(rInWad, rOutWad, a);
 
         if (exactInput) {
             amountIn = uint256(-amountSpecified);
-            uint256 newInWad = rInWad + specifiedWad;
-            uint256 newOutWad = _solveReserve(newInWad, dInvariant, a);
+            uint256 newOutWad = _solveReserve(rInWad + specifiedWad, dInvariant, a);
             // `y` is strictly decreasing in `x`, so a solved curve cannot put the new output
             // reserve above the old one. Written as a comparison rather than as a bare
             // subtraction so a solver that did would revert by name instead of underflowing.
-            amountOut = _fromWad(id, !zeroForOne, newOutWad < rOutWad ? rOutWad - newOutWad : 0, false);
+            amountOut = _fromWad(!zeroForOne, newOutWad < rOutWad ? rOutWad - newOutWad : 0, false);
             if (amountOut == 0) revert SwapAmountTooSmall();
             // Only reachable by draining the output leg to under one of its own token units;
             // refused because a leg at zero leaves a pool `d` can no longer be solved for.
@@ -556,7 +341,7 @@ contract SSAMMHook is IHooks, IUnlockCallback {
             // saying so.
             if (amountOut >= rOut) revert InsufficientReserves();
             uint256 newInWad = _solveReserve(rOutWad - specifiedWad, dInvariant, a);
-            amountIn = _fromWad(id, zeroForOne, newInWad > rInWad ? newInWad - rInWad : 0, true);
+            amountIn = _fromWad(zeroForOne, newInWad > rInWad ? newInWad - rInWad : 0, true);
             // An output too small to charge for would otherwise be handed over free.
             if (amountIn == 0) revert SwapAmountTooSmall();
             if (amountIn > MAX_SWAP_AMOUNT) revert SwapAmountTooLarge();
@@ -589,33 +374,28 @@ contract SSAMMHook is IHooks, IUnlockCallback {
     /// `MAX_RESERVE_CORRECTION` above, 440_000 sampled trades between them, top out at two --
     /// and no test in the suite drives it. It is live code rather than dead: lowering the
     /// bound to 1 makes `test_swap_correctsMoreThanOneWeiWhenTheSolverNeedsIt` revert with
-    /// this selector, measured.
-    /// @dev It is retained, and it is NOT on the same footing as the subsumed `hooks` clause
-    /// in `MetaVifi.registerCurrency`. That one is provably redundant; this one is merely
-    /// unobserved. The walk's depth is `y`'s terminal error in wei -- bounded by its `within1`
-    /// termination and one floor per step, so about two -- plus up to one more from `d`'s own
-    /// one-wei convergence tolerance wherever `dD/dy` is near 1. Both bounds are arguments
-    /// about a tail, not a wall: they say a fourth wei is very unlikely, never that it cannot
-    /// happen. A guard over a tail has to be a revert, because the alternative is an
-    /// under-corrected swap settling silently -- the leak this whole function exists to close.
+    /// this selector, measured. The walk's depth is `y`'s terminal error in wei -- bounded by
+    /// its `within1` termination and one floor per step, so about two -- plus up to one more
+    /// from `d`'s own one-wei convergence tolerance wherever `dD/dy` is near 1. Both bounds
+    /// are arguments about a tail, not a wall: they say a fourth wei is very unlikely, never
+    /// that it cannot happen. A guard over a tail has to be a revert, because the alternative
+    /// is an under-corrected swap settling silently -- the leak this function exists to close.
     /// @dev Direction-agnostic on purpose: `SsammMath` solves a curve and has no notion of a
     /// swapper, and `d` is symmetric in its two reserves, so this reads the same whichever leg
-    /// was solved for. Only `beforeSwap` knows which one is the output.
+    /// was solved for. Only `_quote` knows which one is the output.
     function _solveReserve(uint256 known, uint256 dInvariant, uint256 a) private pure returns (uint256 solved) {
         solved = SsammMath.y(known, dInvariant, a);
         // A leg solved to nothing is not a reserve pair `d` can be asked about -- it divides by
         // each of them -- so it is handed back untouched for the caller's own
-        // `InsufficientReserves` to name, which is where this case landed before there was a
-        // correction here to divide by it first. Reachable: `y` floors to zero once the input
-        // reserve passes `sqrt(D^3 / 4 A n^n)`, which is inside `MAX_SWAP_AMOUNT`.
+        // `InsufficientReserves` to name. Reachable: `y` floors to zero once the input reserve
+        // passes `sqrt(D^3 / 4 A n^n)`, which is inside `MAX_SWAP_AMOUNT`.
         if (solved == 0) return 0;
         // Re-checked after EVERY wei rather than once. One is usually enough and is sometimes
         // two; a single unverified bump would under-correct silently, which is the same leak
         // in a smaller size. `d` is asked about the CANDIDATE pair, so it can exhaust its own
         // budget where that pair is extreme: a trade draining more than ~99.99% of a leg
         // reverts `DidNotConverge` rather than settling. That is the fail-closed posture
-        // `beforeSwap` documents, reached one level down, and it is not new here -- the
-        // correction has called `d` on this pair since it was introduced.
+        // `_getUnspecifiedAmount` documents, reached one level down.
         for (uint256 added = 0; added <= MAX_RESERVE_CORRECTION; added++) {
             if (SsammMath.d(known, solved, a) >= dInvariant) return solved;
             solved++;
@@ -623,70 +403,65 @@ contract SSAMMHook is IHooks, IUnlockCallback {
         revert InvariantNotRestored();
     }
 
+    /// @dev Who `_mint` credits. `BaseCustomCurve` never reads `userInputSalt` -- neither
+    /// `_getAddLiquidity` (`BaseCustomCurve.sol:55-63`), nor `_modifyLiquidity` (`:159-170`),
+    /// nor `unlockCallback` (`:179-242`) touches it, because a custom curve has no v4 tick
+    /// position for a salt to distinguish -- so the field is free here, and carrying `S_G`'s
+    /// recipient in it is what lets the factory pay for a seed the Issuer ends up holding
+    /// without this hook adding an entry point the base does not have.
+    /// @dev Zero means the caller, which is both the natural default and the reason there is
+    /// no zero-recipient guard: `address(0)` is not expressible, so a deposit can never be
+    /// credited to a row nothing can ever spend from. A salt with bits above the bottom 160 is
+    /// refused rather than truncated -- silently crediting `bytes32("...")` masked down to an
+    /// address would strand the claim exactly as a zero recipient would.
+    function _shareRecipient(bytes32 userInputSalt) private view returns (address) {
+        if (userInputSalt == bytes32(0)) return msg.sender;
+        if (uint256(userInputSalt) > type(uint160).max) revert ShareRecipientNotAnAddress(userInputSalt);
+        return address(uint160(uint256(userInputSalt)));
+    }
+
     /// @dev Token units -> WAD, and with `_fromWad` below the ONE place in this contract where
     /// the decimal gap is crossed. `SsammMath` is WAD-native and asset-blind; the reserves are
     /// token units; two independent conversions of an 18-dp / 6-dp pair is precisely the
     /// defect that produced two separate zero-leg bugs in this design's predecessor, so every
-    /// call site goes through here rather than scaling inline, and both directions read the
-    /// one factor `_wadScaleOf` returns.
-    function _toWad(PoolId id, bool isCurrency0, uint256 amount) internal view returns (uint256) {
-        return amount * _wadScaleOf(id, isCurrency0);
+    /// call site goes through here rather than scaling inline.
+    function _toWad(bool isCurrency0, uint256 amount) private view returns (uint256) {
+        return amount * (isCurrency0 ? wadScale0 : wadScale1);
     }
 
     /// @dev WAD -> token units, the inverse of `_toWad` through the same stored factor: v4
     /// settles in token units, so the curve's answer has to come back down. `roundUp` is the
     /// caller's to choose because the direction that favours the pool differs by leg -- the
     /// output the pool pays rounds DOWN, the input it charges rounds UP.
-    function _fromWad(PoolId id, bool isCurrency0, uint256 amountWad, bool roundUp) internal view returns (uint256) {
-        uint256 scale = _wadScaleOf(id, isCurrency0);
+    function _fromWad(bool isCurrency0, uint256 amountWad, bool roundUp) private view returns (uint256) {
+        uint256 scale = isCurrency0 ? wadScale0 : wadScale1;
         return roundUp ? Math.ceilDiv(amountWad, scale) : amountWad / scale;
     }
 
-    /// @dev One leg's frozen scale factor, and the only place a leg is chosen between.
-    function _wadScaleOf(PoolId id, bool isCurrency0) private view returns (uint256) {
-        PoolConfig storage c = config[id];
-        return isCurrency0 ? c.wadScale0 : c.wadScale1;
-    }
-
-    /// @dev uint256 -> the `int128` v4 settles in. Through `SafeCast` rather than a plain
-    /// cast: a value that did not fit would otherwise wrap into a delta of the opposite sign,
-    /// which is a drained pool rather than a failed swap.
-    function _toInt128(uint256 amount) private pure returns (int128) {
-        return SafeCast.toInt128(SafeCast.toInt256(amount));
-    }
-
-    /// @dev Frozen at registration rather than read per call: the factor is a property of the
-    /// token, one external call is enough, and a leg whose `decimals()` moved underneath a
-    /// live pool would silently re-scale reserves already deposited.
-    function _wadScale(V4Currency currency) internal view returns (uint256) {
+    /// @dev One leg's scale factor, `10 ** (18 - decimals)`. A leg wider than WAD is refused BY
+    /// NAME, because `18 - decimals` would otherwise underflow into an anonymous panic.
+    function _wadScale(V4Currency currency) private view returns (uint256) {
         address token = V4Currency.unwrap(currency);
         uint8 dec = IERC20Metadata(token).decimals();
         if (dec > 18) revert UnsupportedDecimals(token, dec);
         return 10 ** (18 - dec);
     }
 
-    /// @notice Both legs of a pool, in TOKEN units.
-    function reserves(PoolId id) external view returns (uint256 r0, uint256 r1) {
-        Reserves memory r = balances[id];
-        return (r.amount0, r.amount1);
-    }
-
-    /// @notice `A^ss` for a pool, or zero if it was never registered.
-    function amplification(PoolId id) external view returns (uint256) {
-        return config[id].amplification;
+    /// @notice Both legs of the pool, in TOKEN units, in the key's own currency order.
+    function reserves() external view returns (uint256 r0, uint256 r1) {
+        return (reserve0, reserve1);
     }
 
     /// @notice The decimal scales this pool's two legs were FROZEN at, `10 ** (18 - dec)`
-    /// each, in the key's own currency order. `(0, 0)` for a pool never configured.
+    /// each, in the key's own currency order. `(0, 0)` until the pool is initialized.
     /// @dev Exposed because `ViFiFactory` needs the same factor twice -- to price the pool at
     /// value parity and to size the Issuer's genesis seed -- and re-deriving it there from a
     /// live `decimals()` made three independent derivations of one number with nothing
-    /// checking any of them against the others. The freeze is the whole point (`_wadScale`
+    /// checking any of them against the others. The freeze is the whole point (`_beforeInitialize`
     /// says why): a leg whose `decimals()` moves would silently re-scale reserves already
     /// deposited, and a caller reading live would move with it while this contract did not.
     /// Reading it back is what turns that agreement from a comment into a fact.
-    function wadScales(PoolId id) external view returns (uint256 scale0, uint256 scale1) {
-        PoolConfig storage c = config[id];
-        return (c.wadScale0, c.wadScale1);
+    function wadScales() external view returns (uint256 scale0, uint256 scale1) {
+        return (wadScale0, wadScale1);
     }
 }
