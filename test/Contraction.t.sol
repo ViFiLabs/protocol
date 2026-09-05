@@ -21,13 +21,13 @@ import {LiquidityAmounts} from "v4-core/test/utils/LiquidityAmounts.sol";
 import {Hooks} from "v4-core/src/libraries/Hooks.sol";
 import {HookMiner} from "v4-periphery/test/shared/HookMiner.sol";
 
-/// @notice `MetaVifi.contract_`, canon's P2 exit (task 3; `core-maths.md:294` Definition 7,
-/// `:345-351`) -- the mirror of `Expand.t.sol`'s entry: a holder buys back R from the vpAMM
+/// @notice `MetaVifi.contraction`, canon's P2 exit (task 3; `core-maths.md:294` Definition 7,
+/// `:345-351`) -- the mirror of `Expansion.t.sol`'s entry: a holder buys back R from the vpAMM
 /// with part of their committed fiat, exercises it against the rest at `P_R`, and is paid
 /// the redeemed dollars.
-/// @dev The fixture is `Expand.t.sol`'s, extended: a contraction needs a holder with fiat,
-/// so every test runs an `expand` first and exits part of what it produced.
-contract ContractTest is ForkFixture {
+/// @dev The fixture is `Expansion.t.sol`'s, extended: a contraction needs a holder with fiat,
+/// so every test runs an `expansion` first and exits part of what it produced.
+contract ContractionTest is ForkFixture {
     using PoolIdLibrary for PoolKey;
     using StateLibrary for IPoolManager;
 
@@ -41,7 +41,7 @@ contract ContractTest is ForkFixture {
     SusdsAdapter internal adapter;
     address internal rateSource;
 
-    // Mirrors Expand.t.sol's genesis sizing exactly.
+    // Mirrors Expansion.t.sol's genesis sizing exactly.
     uint256 internal constant GENESIS_FLOAT = 100_000e6;
     uint256 internal constant PROVISION = 100_000e6;
     uint256 internal constant BUFFER = 0.5e18;
@@ -68,7 +68,7 @@ contract ContractTest is ForkFixture {
     }
 
     /// @dev The hook's permissions are the bottom 14 bits of its address, so it can only be
-    /// deployed at a mined CREATE2 salt (D28) -- `Expand.t.sol`'s own routine.
+    /// deployed at a mined CREATE2 salt (D28) -- `Expansion.t.sol`'s own routine.
     function _deployHook() internal returns (SSAMMHook fresh) {
         bytes memory args = abi.encode(Addresses.POOL_MANAGER, address(this));
         (address mined, bytes32 salt) = HookMiner.find(address(this), _flags(), type(SSAMMHook).creationCode, args);
@@ -113,19 +113,19 @@ contract ContractTest is ForkFixture {
         );
     }
 
-    /// @dev Drives `expand` as the bound router would, mirroring `Expand.t.sol`'s `_expand`
+    /// @dev Drives `expansion` as the bound router would, mirroring `Expansion.t.sol`'s `_expansion`
     /// exactly -- this is how every test below gets a holder with fiat to exit.
-    function _expand(bytes32 id, uint256 usdcIn, address to) internal returns (uint256 ftOut) {
+    function _expansion(bytes32 id, uint256 usdcIn, address to) internal returns (uint256 ftOut) {
         fundUSDC(address(router), usdcIn);
         vm.startPrank(address(router));
         IERC20(Addresses.USDC).approve(address(meta), usdcIn);
-        ftOut = meta.expand(id, usdcIn, to);
+        ftOut = meta.expansion(id, usdcIn, to);
         vm.stopPrank();
     }
 
     /// @dev The token move a real router would already have made -- pulled `exitF` off the
-    /// end user -- before ever calling `contract_`: moves it onto the router and approves
-    /// the core for it, mirroring how `_expand` funds the router with USDC before `split`'s
+    /// end user -- before ever calling `contraction`: moves it onto the router and approves
+    /// the core for it, mirroring how `_expansion` funds the router with USDC before `split`'s
     /// mint leg pulls it.
     function _fundRouterWithFt(MetaVifi.Currency memory c, address from, uint256 exitF) internal {
         vm.prank(from);
@@ -134,13 +134,13 @@ contract ContractTest is ForkFixture {
         IERC20(address(c.ft)).approve(address(meta), exitF);
     }
 
-    /// @dev Drives `contract_` as the bound router would, exactly mirroring `_expand`'s
+    /// @dev Drives `contraction` as the bound router would, exactly mirroring `_expansion`'s
     /// shape for the opposite leg.
-    function _contract_(bytes32 id, address holder, uint256 exitF, address to) internal returns (uint256 usdcOut) {
+    function _contraction(bytes32 id, address holder, uint256 exitF, address to) internal returns (uint256 usdcOut) {
         MetaVifi.Currency memory c = meta.currency(id);
         _fundRouterWithFt(c, holder, exitF);
         vm.prank(address(router));
-        usdcOut = meta.contract_(id, exitF, to);
+        usdcOut = meta.contraction(id, exitF, to);
     }
 
     function _idle() internal view returns (uint256) {
@@ -149,7 +149,7 @@ contract ContractTest is ForkFixture {
 
     /// @dev Independent of `MetaVifi._reserves`: reads the vpAMM position's own live
     /// amounts the same way production does (full-range `LiquidityAmounts` off the pool's
-    /// own `slot0` and the position's liquidity), so a test predicting `contract_`'s output
+    /// own `slot0` and the position's liquidity), so a test predicting `contraction`'s output
     /// off this is checking the contract's arithmetic against the pool's real state, not
     /// against a mocked stand-in for it.
     function _reserves(bytes32 id) internal view returns (uint256 xR, uint256 yF) {
@@ -166,7 +166,7 @@ contract ContractTest is ForkFixture {
         (yF, xR) = c.ftIsCurrency0 ? (amt0, amt1) : (amt1, amt0);
     }
 
-    /// @dev The exact value `contract_` is supposed to compute, read independently off the
+    /// @dev The exact value `contraction` is supposed to compute, read independently off the
     /// live pool and supply ratio right before the call -- `ExitMath.optimalR` itself is
     /// pure, so calling it here is not calling into the production contract, only its
     /// (separately, differentially tested) math library.
@@ -180,17 +180,17 @@ contract ContractTest is ForkFixture {
     /// @dev Production change this catches: paying `optR / 1e12` off a stale/recomputed
     /// root, or off `exitF` directly (skipping the quadratic entirely), moves `usdcOut` off
     /// this independently-computed expectation.
-    function test_contract_paysTheRedeemedDollars() public {
+    function test_contraction_paysTheRedeemedDollars() public {
         bytes32 id = _createNgn();
         address holder = makeAddr("holder");
         address to = makeAddr("to");
-        uint256 ftOut = _expand(id, EXPAND_IN, holder);
+        uint256 ftOut = _expansion(id, EXPAND_IN, holder);
         uint256 exitF = ftOut / 2;
 
         uint256 expectedOptR = _optR(id, exitF);
         uint256 toBalanceBefore = IERC20(Addresses.USDC).balanceOf(to);
 
-        uint256 usdcOut = _contract_(id, holder, exitF, to);
+        uint256 usdcOut = _contraction(id, holder, exitF, to);
 
         assertEq(usdcOut, expectedOptR / 1e12, "usdcOut is Delta^opt_R floored to 6dp");
         assertEq(
@@ -203,10 +203,10 @@ contract ContractTest is ForkFixture {
     /// swap leg because `Delta^swap_F` lands inside `Y_F`, still part of `S_F`.
     /// @dev Production change this catches: burning `exitF - refund` (or `exitF`) instead
     /// of `Delta^opt_R * P_R` alone -- proven by mutation in Step 5 of the task report.
-    function test_contract_burnsOnlyTheExercisedFiat() public {
+    function test_contraction_burnsOnlyTheExercisedFiat() public {
         bytes32 id = _createNgn();
         address holder = makeAddr("holder");
-        uint256 ftOut = _expand(id, EXPAND_IN, holder);
+        uint256 ftOut = _expansion(id, EXPAND_IN, holder);
         uint256 exitF = ftOut / 2;
 
         uint256 expectedOptR = _optR(id, exitF);
@@ -215,7 +215,7 @@ contract ContractTest is ForkFixture {
         MetaVifi.Currency memory c = meta.currency(id);
         uint256 supplyBefore = c.ft.totalSupply();
 
-        _contract_(id, holder, exitF, holder);
+        _contraction(id, holder, exitF, holder);
 
         uint256 burned = supplyBefore - c.ft.totalSupply();
         assertEq(burned, expectedBurn, "exactly Delta^opt_R * P_R left supply");
@@ -241,16 +241,16 @@ contract ContractTest is ForkFixture {
     /// on `address(meta)` forever, which this test also confirms by checking the core's own
     /// FT balance is exactly what it was before the call (its unrelated parked `Z_F`), not
     /// that plus the undelivered refund.
-    function test_contract_refundsNothingMaterial() public {
+    function test_contraction_refundsNothingMaterial() public {
         bytes32 id = _createNgn();
         address holder = makeAddr("holder");
         address to = makeAddr("to");
-        uint256 ftOut = _expand(id, EXPAND_IN, holder);
+        uint256 ftOut = _expansion(id, EXPAND_IN, holder);
         uint256 exitF = ftOut / 2;
         MetaVifi.Currency memory c = meta.currency(id);
         uint256 zFBefore = c.zF;
 
-        _contract_(id, holder, exitF, to);
+        _contraction(id, holder, exitF, to);
 
         uint256 refund = c.ft.balanceOf(to);
         emit log_named_uint("exitF", exitF);
@@ -261,15 +261,15 @@ contract ContractTest is ForkFixture {
     }
 
     /// @notice The R-location invariant, `S_R = X_R + Z_R` (`core-maths.md:150`), asserted
-    /// over REAL balances -- `contract_` is the second, opposite-direction operation that
+    /// over REAL balances -- `contraction` is the second, opposite-direction operation that
     /// moves R between its two locations (ledger ruling D1), mirroring
-    /// `test_expand_holdsTheRLocationInvariant` exactly.
-    function test_contract_holdsTheRLocationInvariant() public {
+    /// `test_expansion_holdsTheRLocationInvariant` exactly.
+    function test_contraction_holdsTheRLocationInvariant() public {
         bytes32 id = _createNgn();
         address holder = makeAddr("holder");
-        uint256 ftOut = _expand(id, EXPAND_IN, holder);
+        uint256 ftOut = _expansion(id, EXPAND_IN, holder);
 
-        _contract_(id, holder, ftOut / 2, holder);
+        _contraction(id, holder, ftOut / 2, holder);
 
         MetaVifi.Currency memory c = meta.currency(id);
         uint256 pooled = c.rt.balanceOf(Addresses.POOL_MANAGER);
@@ -284,11 +284,11 @@ contract ContractTest is ForkFixture {
     /// @dev Deploys `_idle()`, the LIVE idle balance, rather than a fixed literal: a fixed
     /// amount under the true idle balance would leave idle USDC behind and make `_fund` a
     /// no-op, which is exactly the mistake the brief warns already shipped once.
-    function test_contract_paysWhileTheFloatIsDeployed() public {
+    function test_contraction_paysWhileTheFloatIsDeployed() public {
         bytes32 id = _createNgn();
         address holder = makeAddr("holder");
         address to = makeAddr("to");
-        uint256 ftOut = _expand(id, EXPAND_IN, holder);
+        uint256 ftOut = _expansion(id, EXPAND_IN, holder);
         uint256 exitF = ftOut / 2;
 
         meta.deployIdle(_idle());
@@ -297,7 +297,7 @@ contract ContractTest is ForkFixture {
         uint256 aUBefore = meta.aU();
         uint256 backingBefore = _idle() + meta.aycValue();
 
-        uint256 usdcOut = _contract_(id, holder, exitF, to);
+        uint256 usdcOut = _contraction(id, holder, exitF, to);
 
         assertGt(usdcOut, 0, "the contraction produced a real payment");
         assertEq(IERC20(Addresses.USDC).balanceOf(to), usdcOut, "and it actually reached the recipient");
@@ -310,26 +310,26 @@ contract ContractTest is ForkFixture {
 
     /// @notice Canon's Proposition 5 (`core-maths.md:361`): every contraction leaves the
     /// protocol rate unchanged. This is the property the whole quadratic exists to deliver.
-    function test_contract_isRateNeutral() public {
+    function test_contraction_isRateNeutral() public {
         bytes32 id = _createNgn();
         address holder = makeAddr("holder");
-        uint256 ftOut = _expand(id, EXPAND_IN, holder);
+        uint256 ftOut = _expansion(id, EXPAND_IN, holder);
         uint256 pRBefore = meta.pR(id);
 
-        _contract_(id, holder, ftOut / 2, holder);
+        _contraction(id, holder, ftOut / 2, holder);
 
         assertApproxEqAbs(meta.pR(id), pRBefore, 2, "P_R' = P_R, within fixed-point rounding");
     }
 
     /// @notice `onlyRouter` refuses a caller that is not the bound router, by the named
-    /// selector -- `contract_`'s mirror of `test_expand_refusesANonRouterCaller`. The
+    /// selector -- `contraction`'s mirror of `test_expansion_refusesANonRouterCaller`. The
     /// modifier runs before the body, so no FT funding or approval is needed for this
     /// revert to fire.
-    function test_contract_refusesANonRouterCaller() public {
+    function test_contraction_refusesANonRouterCaller() public {
         bytes32 id = _createNgn();
         vm.prank(lp); // the float strategy, and not the router
         vm.expectRevert(MetaVifi.NotRouter.selector);
-        meta.contract_(id, 1e18, lp);
+        meta.contraction(id, 1e18, lp);
     }
 
     /// @dev A currency with `provision = 1e6` (1 USDC) lands its vpAMM position at
@@ -345,7 +345,7 @@ contract ContractTest is ForkFixture {
     /// `xR` on THIS pool -- measured, not guessed (see the task report's Decisions
     /// section for the sweep). `Y_F*x/(X_R-x)` diverges so fast approaching the pole that
     /// getting within a few wei of a ~5e17-wei `X_R` costs on the order of 1e37-1e38 of
-    /// committed fiat, dwarfing anything a real `expand` could fund without an even larger
+    /// committed fiat, dwarfing anything a real `expansion` could fund without an even larger
     /// forward swap on the SAME thin pool tripping its own `IncompleteFill` first.
     uint256 internal constant PARTIAL_FILL_EXIT_F = 1e38;
 
@@ -376,7 +376,7 @@ contract ContractTest is ForkFixture {
     /// pool.
     function _probeIncompleteFill(bytes32 id, uint256 rOut) internal returns (uint256 filled, uint256 requested) {
         uint256 snap = vm.snapshotState();
-        // `contract_` would hold this much FT by the time it calls the swap (it pulls
+        // `contraction` would hold this much FT by the time it calls the swap (it pulls
         // `exitF` off the holder first); the probe needs the same balance to reach the
         // SAME failure, not `ERC20InsufficientBalance` on the way there.
         _fundCoreWithFt(id, PARTIAL_FILL_EXIT_F);
@@ -407,7 +407,7 @@ contract ContractTest is ForkFixture {
     /// small-`provision` currency genuinely produces (review-4a-report.md's own estimate:
     /// "a currency provisioned at ~1 USDC lands at L ~= 4e18").
     /// @dev The MECHANISM is genuine: this is the same `swapFForRExactOut` executed against
-    /// the same real pool a direct router call would hit, and `contract_`'s own `optR`
+    /// the same real pool a direct router call would hit, and `contraction`'s own `optR`
     /// selection is what lands `rOut` in the short-fill window -- nothing about the swap
     /// itself is mocked, stubbed, or short-circuited.
     /// @dev TWO THINGS ABOUT THE SETUP ARE NOT PRODUCTION-REACHABLE, and are recorded here
@@ -417,7 +417,7 @@ contract ContractTest is ForkFixture {
     /// correctly accounted, `pR`-preserving, no fabrication there -- but `split` has no
     /// recipient argument, and no protocol function sweeps the core's own parked `Z_F` to
     /// an external address the way this test's `vm.prank(address(meta))` transfer does.
-    /// `expand` is the only function that pays FT out, and only against a matching fresh
+    /// `expansion` is the only function that pays FT out, and only against a matching fresh
     /// mint. There is today no protocol-native way to get this much FT onto the router
     /// without also fabricating the delivery step; using the core's own privileged
     /// transfer is the smallest available fabrication (it moves real, correctly-minted
@@ -442,7 +442,7 @@ contract ContractTest is ForkFixture {
     /// (`provision = 100_000e6`) hits `SafeCastOverflow` at `exitF ~= 1.8e38` with NO
     /// `ExerciseShortfall` window found anywhere below it.
     ///
-    /// Repeated real `expand` calls cannot substitute for either fabrication: each swaps
+    /// Repeated real `expansion` calls cannot substitute for either fabrication: each swaps
     /// its whole minted R leg forward through this SAME thin pool, growing `X_R` in
     /// lock-step with the FT it mints (`Delta_F/Delta_R = O_R`, the genesis ratio itself),
     /// so the reachable fraction of `X_R` converges to a fixed ceiling well short of what
@@ -450,11 +450,11 @@ contract ContractTest is ForkFixture {
     /// converged near 99%, never closer -- see the task report's Decisions section).
     /// @dev `split`, NOT a bare `ft.mint`, is what supplies the FT `_fundCoreWithFt` parks:
     /// a bare mint raises `ft.totalSupply()` without `rt.totalSupply()`, corrupting `pR(id)`
-    /// and making `contract_`'s own `optR` selection disagree with the one probed below
+    /// and making `contraction`'s own `optR` selection disagree with the one probed below
     /// (measured: it did, landing on `ExerciseShortfall` instead of `IncompleteFill`).
     /// `split` mints both legs at the SAME `O_R` genesis ratio, so `pR` -- and therefore
     /// `optR` -- is exactly what it was before the fixture touched it.
-    function test_contract_refusesAPartialFill() public {
+    function test_contraction_refusesAPartialFill() public {
         bytes32 id = _createPartialFillCurrency();
         (uint256 xR, uint256 yF) = _reserves(id);
         uint256 optR = ExitMath.optimalR(PARTIAL_FILL_EXIT_F, xR, yF, meta.pR(id));
@@ -475,6 +475,6 @@ contract ContractTest is ForkFixture {
 
         vm.prank(address(router));
         vm.expectRevert(abi.encodeWithSelector(ViFiRouter.IncompleteFill.selector, filled, requested));
-        meta.contract_(id, PARTIAL_FILL_EXIT_F, recipient);
+        meta.contraction(id, PARTIAL_FILL_EXIT_F, recipient);
     }
 }

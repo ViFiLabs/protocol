@@ -15,9 +15,9 @@ import {Hooks} from "v4-core/src/libraries/Hooks.sol";
 import {HookMiner} from "v4-periphery/test/shared/HookMiner.sol";
 
 /// @notice `ViFiRouter`'s two core-gated vpAMM swap executors (task 4a; DESIGN-custody.md D5,
-/// D27a, D29a) -- the acyclic half of the router `expand`/`contract_` (tasks 2/3) will call.
+/// D27a, D29a) -- the acyclic half of the router `expansion`/`contraction` (tasks 2/3) will call.
 /// @dev The fixture is `Split.t.sol`'s, with one change: a REAL `ViFiRouter` is bound where
-/// that fixture uses `makeAddr("router")`. `expand`/`contract_` do not exist yet, so every
+/// that fixture uses `makeAddr("router")`. `expansion`/`contraction` do not exist yet, so every
 /// test below drives the executors the way custody eventually will -- `vm.prank(address(meta))`
 /// plus the approval the real core would grant -- and gets the R/F sitting in `meta`'s own
 /// balance to swap from the real, router-gated `split` (D3's mint leg), not a raw mint.
@@ -96,7 +96,7 @@ contract RouterTest is ForkFixture {
     }
 
     /// @dev The real mint leg, router-gated and driven as the bound router -- exactly how
-    /// `expand` will get R and F onto the core's own balance before ever calling the swap
+    /// `expansion` will get R and F onto the core's own balance before ever calling the swap
     /// executors below. Parks `usdcIn * O_R` of FT and `usdcIn` (scaled to WAD) of RT
     /// directly onto `address(meta)`.
     function _mintOntoCore(bytes32 id, uint256 usdcIn) internal {

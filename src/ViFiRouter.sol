@@ -12,9 +12,9 @@ import {TransientStateLibrary} from "v4-core/src/libraries/TransientStateLibrary
 import {MetaVifi} from "./MetaVifi.sol";
 
 /// @notice The user-facing round trip (task 4b) plus the core-gated vpAMM swap executors
-/// (DESIGN-custody.md D5, D27a) `MetaVifi`'s `expand`/`contract_` (tasks 2/3) delegate their
+/// (DESIGN-custody.md D5, D27a) `MetaVifi`'s `expansion`/`contraction` (tasks 2/3) delegate their
 /// swap MECHANISM to, synchronously. `usdcToFiat`/`fiatToUsdc` are the protocol's only
-/// PERMISSIONLESS entry points — everything they call (`expand`, `contract_`, the executors
+/// PERMISSIONLESS entry points — everything they call (`expansion`, `contraction`, the executors
 /// below) is gated, this layer is not. Canon: R is protocol-internal and must never rest
 /// anywhere but `X_R` (the pool) or `Z_R` (the parked book), and must never reach a user
 /// (`core-maths.md:87`, `:150`) — a call transiently holding R while it is IN FLIGHT between
@@ -28,7 +28,7 @@ import {MetaVifi} from "./MetaVifi.sol";
 /// even reached. Hand-rolled on `IPoolManager.unlock` instead: the same shape `MetaVifi` used
 /// before M2b's migration to `PositionManager` deleted it (recoverable at `70ea3d6`), now
 /// generalized from one settled leg to a settle-or-take over both.
-/// @dev UNLOCKS ARE SEQUENTIAL, NEVER NESTED (ledger ruling D6). `expand`/`contract_` each
+/// @dev UNLOCKS ARE SEQUENTIAL, NEVER NESTED (ledger ruling D6). `expansion`/`contraction` each
 /// open and close their own unlock for the vpAMM leg before returning, so by the time
 /// `usdcToFiat`/`fiatToUsdc` open a second one for the ssAMM hop, the first is already
 /// closed — v4 reverts on a nested unlock, so folding the two into one lock is not an option.
@@ -100,18 +100,18 @@ contract ViFiRouter is IUnlockCallback {
     }
 
     /// @notice The whole round trip's entry leg: USDC in, `id`'s fiat (`rwaFiat`) out to `to`.
-    /// Canon's P1 entry (`expand`) mints and forward-swaps to FT, then this hop sells that
+    /// Canon's P1 entry (`expansion`) mints and forward-swaps to FT, then this hop sells that
     /// FT into the ssAMM for `rwaFiat`. Permissionless — anyone may call this for anyone.
     /// @dev PULLS `usdcIn` FROM THE CALLER FIRST, unlike `swapRForF`/`swapFForRExactOut`
     /// below. Those two run gated `onlyCore`, so `core` has already moved the money into
-    /// place before calling either; this function is `expand`'s CALLER, and `expand`'s own
+    /// place before calling either; this function is `expansion`'s CALLER, and `expansion`'s own
     /// `_mint` pulls its `usdcIn` off `msg.sender` (`MetaVifi.sol:720`), which from inside
     /// `MetaVifi` is this contract, not the end user. So this contract must hold `usdcIn`
-    /// and have approved `core` for it before ever calling `expand` — read off `MetaVifi
+    /// and have approved `core` for it before ever calling `expansion` — read off `MetaVifi
     /// .usdc()` rather than duplicating the address, so there is one source of truth for
     /// which token the core actually escrows.
-    /// @dev `expand` is paid `address(this)`, not `to` — the ssAMM hop needs FT on hand to
-    /// sell, and `expand` itself carries no `minFOut` (ledger ruling D4; see its own
+    /// @dev `expansion` is paid `address(this)`, not `to` — the ssAMM hop needs FT on hand to
+    /// sell, and `expansion` itself carries no `minFOut` (ledger ruling D4; see its own
     /// docblock), so the only slippage floor on the WHOLE route is `minFiatOut` below,
     /// checked against the FINAL output, never an intermediate leg.
     /// @dev THE SSAMM LEG REUSES `_swap`/`_settle`/`_take` UNCHANGED IN SHAPE, on
@@ -125,7 +125,7 @@ contract ViFiRouter is IUnlockCallback {
     /// @dev ASSERTS THE SSAMM LEG FILLED EXACTLY, the same defensive posture `swapRForF`
     /// takes on the vpAMM leg — `SSAMMHook.beforeSwap` returns the specified delta as exactly
     /// `-amountSpecified` (`SSAMMHook.sol:409-412`), so a short fill is not a documented
-    /// possibility here the way `Pool.swap`'s price-limit early exit is, but `expand` swaps
+    /// possibility here the way `Pool.swap`'s price-limit early exit is, but `expansion` swaps
     /// ALL of `ftOut` with nothing left to reconcile a shortfall against, so the same
     /// `IncompleteFill` guard is cheap insurance rather than a restated risk.
     /// @dev `sqrtPriceLimitX96` is passed via `_priceLimit` for the same reason it is on the
@@ -135,8 +135,8 @@ contract ViFiRouter is IUnlockCallback {
     /// @dev FRE-PI's R step: `usdcIn == 0` and `to == address(0)` are refused by name up
     /// front, rather than left to whatever downstream call happens to catch them today.
     /// Verified rather than assumed (measured on this fixture, guards removed): a zero
-    /// `usdcIn` does NOT succeed as a no-op — `expand`'s own `_mint` mints and moves nothing
-    /// and returns successfully, but `expand`'s OWN internal vpAMM leg then calls
+    /// `usdcIn` does NOT succeed as a no-op — `expansion`'s own `_mint` mints and moves nothing
+    /// and returns successfully, but `expansion`'s OWN internal vpAMM leg then calls
     /// `swapRForF(id, 0)`, and `PoolManager.swap` itself refuses any zero-amount swap
     /// (`SwapAmountCannotBeZero`, `lib/v4-core/src/PoolManager.sol:191`) before either pool's
     /// hook ever runs — so it already reverts, just LATE, after the whole pull-and-approve
@@ -153,7 +153,7 @@ contract ViFiRouter is IUnlockCallback {
         IERC20 usdc = MetaVifi(core).usdc();
         usdc.safeTransferFrom(msg.sender, address(this), usdcIn);
         usdc.forceApprove(core, usdcIn);
-        uint256 ftOut = MetaVifi(core).expand(id, usdcIn, address(this));
+        uint256 ftOut = MetaVifi(core).expansion(id, usdcIn, address(this));
 
         bool zeroForOne = address(c.ft) < c.rwaFiat;
         uint256 ftPaid;
@@ -175,17 +175,17 @@ contract ViFiRouter is IUnlockCallback {
 
     /// @notice The round trip's exit leg: `id`'s fiat (`rwaFiat`) in from the caller, USDC
     /// out to `to`. The mirror of `usdcToFiat` — an ssAMM hop sells the fiat for FT, then
-    /// canon's P2 exit (`contract_`) burns it back for USDC. Permissionless.
-    /// @dev Pulls `fiatIn` from `msg.sender` up front — `contract_`'s own pull idiom, one
+    /// canon's P2 exit (`contraction`) burns it back for USDC. Permissionless.
+    /// @dev Pulls `fiatIn` from `msg.sender` up front — `contraction`'s own pull idiom, one
     /// step earlier since the fiat this route spends has to reach the ssAMM before it ever
-    /// reaches the core. `contract_` pays `to` directly (`MetaVifi.sol:439,442`: both the
+    /// reaches the core. `contraction` pays `to` directly (`MetaVifi.sol:439,442`: both the
     /// USDC and any `Delta^ref_F` dust), so this function never itself touches `usdcOut`
     /// before the slippage check — the FINAL output of the whole route, per ledger ruling D4.
     /// @dev The mirror image of `usdcToFiat`'s direction check: giving `rwaFiat` and taking
     /// FT, so `zeroForOne` is true exactly when `rwaFiat` sorts first.
     /// @dev The FT the ssAMM hop returns is approved to `core` for EXACTLY `ftIn`, never
-    /// `type(uint256).max` — unlike `contract_`'s own approval of this contract (which caps
-    /// at the swap's real cost by a NAMED error, `MaxFInExceeded`), `contract_` pulls the
+    /// `type(uint256).max` — unlike `contraction`'s own approval of this contract (which caps
+    /// at the swap's real cost by a NAMED error, `MaxFInExceeded`), `contraction` pulls the
     /// whole of its `exitF` argument unconditionally (`MetaVifi.sol:426`), so there is no
     /// later check here an unlimited approval would be protecting against.
     /// @dev FRE-PI's R step, the mirror of `usdcToFiat`'s: `fiatIn == 0` and
@@ -194,7 +194,7 @@ contract ViFiRouter is IUnlockCallback {
     /// `fiatIn` reaches this function's OWN ssAMM swap directly with `amountSpecified == 0`
     /// and reverts there, `SwapAmountCannotBeZero` again — earlier than `usdcToFiat`'s
     /// equivalent case, but still after the (no-op) `safeTransferFrom` above has already run.
-    /// A zero `to` reverts on `contract_`'s own final `usdc.safeTransfer`
+    /// A zero `to` reverts on `contraction`'s own final `usdc.safeTransfer`
     /// (`ERC20InvalidReceiver`, measured), after the fiat pull and the ssAMM swap have
     /// already run.
     function fiatToUsdc(bytes32 id, uint256 fiatIn, uint256 minUsdcOut, address to) external returns (uint256 usdcOut) {
@@ -219,7 +219,7 @@ contract ViFiRouter is IUnlockCallback {
         if (fiatPaid != fiatIn) revert IncompleteFill(fiatPaid, fiatIn);
 
         IERC20(address(c.ft)).forceApprove(core, ftIn);
-        usdcOut = MetaVifi(core).contract_(id, ftIn, to);
+        usdcOut = MetaVifi(core).contraction(id, ftIn, to);
         if (usdcOut < minUsdcOut) revert SlippageExceeded(usdcOut, minUsdcOut);
     }
 
@@ -233,7 +233,7 @@ contract ViFiRouter is IUnlockCallback {
     /// (`lib/v4-core/src/libraries/Pool.sol:344`) and books
     /// `amountSpecified - amountSpecifiedRemaining` rather than reverting
     /// (`lib/v4-core/src/libraries/Pool.sol:451-458`) — reachable on a small-liquidity pool
-    /// even with `_priceLimit`'s MIN/MAX bound. `expand` (task 2) swaps ALL the R it just
+    /// even with `_priceLimit`'s MIN/MAX bound. `expansion` (task 2) swaps ALL the R it just
     /// minted, so a short fill would leave unswapped R sitting on `core` with no signal;
     /// `IncompleteFill` makes that a revert instead of a silently smaller `fOut`.
     function swapRForF(bytes32 id, uint256 rIn) external onlyCore returns (uint256 fOut) {
@@ -270,7 +270,7 @@ contract ViFiRouter is IUnlockCallback {
     /// small enough pool — it is only out of reach at THIS fixture's liquidity because
     /// `amountCalculated.toInt128()` overflows first. A short fill would still pass `fIn <=
     /// maxFIn` (less R costs less F), so `IncompleteFill` is the guard that actually catches
-    /// it; `contract_` (task 3) needs the real `rOut` or its VARQ redemption books the wrong
+    /// it; `contraction` (task 3) needs the real `rOut` or its VARQ redemption books the wrong
     /// `Delta_U`.
     function swapFForRExactOut(bytes32 id, uint256 rOut, uint256 maxFIn) external onlyCore returns (uint256 fIn) {
         MetaVifi.Currency memory c = MetaVifi(core).currency(id);

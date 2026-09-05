@@ -37,7 +37,7 @@ interface ISsammHook {
 }
 
 /// @notice The one thing the core needs from the bound router: the forward vpAMM swap
-/// `expand` (task 2) delegates its swap leg to, synchronously (DESIGN-custody.md D5,
+/// `expansion` (task 2) delegates its swap leg to, synchronously (DESIGN-custody.md D5,
 /// D27a). Declared inline rather than importing `ViFiRouter`, which already imports this
 /// file.
 interface IRouterSwap {
@@ -45,7 +45,7 @@ interface IRouterSwap {
 }
 
 /// @notice The one thing the core needs from the bound router for the opposite leg: the
-/// reverse vpAMM swap `contract_` (task 3) delegates its swap leg to, synchronously — the
+/// reverse vpAMM swap `contraction` (task 3) delegates its swap leg to, synchronously — the
 /// mirror of `IRouterSwap` for the exit side. Declared inline for the same reason.
 interface IRouterSwapExactOut {
     function swapFForRExactOut(bytes32 id, uint256 rOut, uint256 maxFIn) external returns (uint256 fIn);
@@ -294,7 +294,7 @@ contract MetaVifi {
     /// via `_mint`, and BOTH stay parked. Gated on the bound router.
     /// @dev NOTHING LEAVES THE PROTOCOL, and there is no recipient argument with which to
     /// ask it to — see `_mint`'s docblock for why. A caller obtains circulating `W_F` by
-    /// swapping through the parked fiat; `expand` (task 2) is that composed route. This
+    /// swapping through the parked fiat; `expansion` (task 2) is that composed route. This
     /// call alone still returns the two amounts and hands back no tokens at all.
     /// @dev ROUTER-GATED, not permissionless. Canon describes these routes as VAULT-SIDE
     /// liquidity — `USD <-> (Z_R, Z_F) <-> (X_R, Y_F)` (`core-maths.md:87`) — rather than as
@@ -306,7 +306,7 @@ contract MetaVifi {
     /// while `P_R == O_R`, which is where genesis sits; under drift it does not. That is not a
     /// defect and the rate is not the thing to change: canon's expansion mints both legs and
     /// *immediately swaps the R forward through the pool* (`:294`), so the minted R never rests
-    /// in `Z_R`. Value-neutrality belongs to `expand`'s composed mint-and-swap route, not to
+    /// in `Z_R`. Value-neutrality belongs to `expansion`'s composed mint-and-swap route, not to
     /// this leg alone — see `test_split_raisesNavLByExactlyTheDollarsIn`.
     function split(bytes32 id, uint256 usdcIn) external onlyRouter returns (uint256 ftOut, uint256 rtOut) {
         (ftOut, rtOut,) = _mint(id, usdcIn);
@@ -339,14 +339,14 @@ contract MetaVifi {
     /// has no equivalent upstream guard bounding the output leg, so it is read from
     /// `swapF` itself rather than a recomputed expectation.
     /// @dev THE R-LOCATION REASSERTION IS THIS CALL'S OWN FRE-PI P STEP, over real
-    /// balances, not a courtesy — `expand` is the first operation that moves R between its
+    /// balances, not a courtesy — `expansion` is the first operation that moves R between its
     /// two locations (ledger ruling D1), and Proposition 9's partition-completeness
     /// (`:673`) rests on it holding.
     /// @dev NO `minFOut` / SLIPPAGE BOUND ON THE SWAP LEG — deliberate, not an
-    /// oversight (ledger ruling D4). `expand` swaps at whatever price the pool quotes;
+    /// oversight (ledger ruling D4). `expansion` swaps at whatever price the pool quotes;
     /// a route-level minimum is task 4b's `amountOutMinimum`, composed around this call
     /// rather than threaded through it.
-    function expand(bytes32 id, uint256 usdcIn, address to) external onlyRouter returns (uint256 ftOut) {
+    function expansion(bytes32 id, uint256 usdcIn, address to) external onlyRouter returns (uint256 ftOut) {
         (uint256 mintedF, uint256 mintedR, Currency storage c) = _mint(id, usdcIn);
 
         IERC20(address(c.rt)).forceApprove(router, mintedR);
@@ -369,7 +369,7 @@ contract MetaVifi {
     /// back `Delta^opt_R` of R from the vpAMM with part of the committed fiat, exercises it
     /// against the rest at `P_R`, and pays `to` the redeemed dollars. Gated on the bound
     /// router.
-    /// @dev THE MIRROR OF `expand`, not a fresh design -- where `expand` mints fresh legs
+    /// @dev THE MIRROR OF `expansion`, not a fresh design -- where `expansion` mints fresh legs
     /// and swaps R forward, this call buys R backward and burns it. Two places the mirror is
     /// deliberately NOT exact are called out below.
     /// @dev SUBTLETY 1, canon's own correction against `vfe-maths` §4.2 (`:355`): burns
@@ -385,10 +385,10 @@ contract MetaVifi {
     /// `drawFloat`'s shape, because the dollars this call owes may currently be earning in
     /// sUSDS (M2c). A plain `usdc.safeTransfer` would revert on every contraction that lands
     /// while the float is deployed.
-    /// @dev D1 (PRE-FLIGHT RULING): the same `S_R = X_R + Z_R` reassertion `expand` makes,
-    /// over real balances -- `contract_` is the second, opposite-direction operation that
+    /// @dev D1 (PRE-FLIGHT RULING): the same `S_R = X_R + Z_R` reassertion `expansion` makes,
+    /// over real balances -- `contraction` is the second, opposite-direction operation that
     /// moves R between its two locations.
-    /// @dev `Z_R`/`Z_F` ARE NEVER TOUCHED, unlike `expand`'s parked-book round trip. The
+    /// @dev `Z_R`/`Z_F` ARE NEVER TOUCHED, unlike `expansion`'s parked-book round trip. The
     /// fiat this call moves never transits the parked ledgers: it arrives from the caller,
     /// splits into the pool payment and the burn, and any remainder returns to `to`
     /// directly -- there is no freshly minted leg staged in `zR`/`zF` for it to pass through.
@@ -408,7 +408,7 @@ contract MetaVifi {
     /// protocol, per this file's own rounding convention, and the same order of dust every
     /// 6dp/18dp boundary in this contract already carries (`_mint`'s `ftOut`, `ExitMath`'s
     /// own floor); left unswept rather than invented a sub-cent accounting entry to zero it.
-    function contract_(bytes32 id, uint256 exitF, address to) external onlyRouter returns (uint256 usdcOut) {
+    function contraction(bytes32 id, uint256 exitF, address to) external onlyRouter returns (uint256 usdcOut) {
         Currency storage c = _currency(id);
         // P_R inlined rather than `pR(id)`, which would repeat the `_currency` lookup and
         // its `UnknownCurrency` check this line already paid for -- the same collapse
@@ -679,7 +679,7 @@ contract MetaVifi {
     /// @dev The VARQ mint leg's own math (ledger ruling D3): `usdcIn` dollars mint
     /// `Delta_R = usdcIn` redemption tokens and `Delta_F = usdcIn * O_R` fiat, credited to
     /// this currency's parked books rather than handed to any caller — shared by `split`
-    /// and `expand` so there is exactly one place the parked ledgers can drift from. Canon
+    /// and `expansion` so there is exactly one place the parked ledgers can drift from. Canon
     /// (`core-maths.md:87`): redemption tokens live in exactly two places, `X_R` and
     /// `Z_R`, both protocol-internal and never user-held, and "the parked books
     /// `(Z_R, Z_F)` are the only door to the pool — mint and exercise touch only the
@@ -702,7 +702,7 @@ contract MetaVifi {
     /// undeployed float and escrow behind live claims is not undeployed.
     /// @dev The oracle read precedes the effects because it sizes them; every call after
     /// it is either an effect or a transfer of this contract's own tokens.
-    /// @dev RETURNS THE STORAGE ENTRY ALONGSIDE THE TWO AMOUNTS so `expand` (unlike
+    /// @dev RETURNS THE STORAGE ENTRY ALONGSIDE THE TWO AMOUNTS so `expansion` (unlike
     /// `split`, which has no further use for it) is not left to call `_currency(id)` a
     /// second time for the same lookup and the same `UnknownCurrency` check it already
     /// paid for here.
@@ -801,7 +801,7 @@ contract MetaVifi {
     }
 
     /// @dev The vpAMM's own reserves for a registered currency, WAD -- `(X_R, Y_F)`, the
-    /// raw amounts `contract_`'s quadratic needs, not the ratio `rho(id)` reports. Read the
+    /// raw amounts `contraction`'s quadratic needs, not the ratio `rho(id)` reports. Read the
     /// same way `_marks` reads the position's amounts: full-range `LiquidityAmounts` off the
     /// live price and the position's own liquidity, never off a token balance.
     function _reserves(Currency storage c) internal view returns (uint256 xR, uint256 yF) {

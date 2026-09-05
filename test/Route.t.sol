@@ -17,18 +17,18 @@ import {CustomRevert} from "v4-core/src/libraries/CustomRevert.sol";
 import {HookMiner} from "v4-periphery/test/shared/HookMiner.sol";
 
 /// @notice `ViFiRouter.usdcToFiat`/`fiatToUsdc` (task 4b), the whole USDC <-> fiat round trip
-/// -- the protocol's only PERMISSIONLESS entry points. `usdcToFiat` composes `MetaVifi.expand`
+/// -- the protocol's only PERMISSIONLESS entry points. `usdcToFiat` composes `MetaVifi.expansion`
 /// (task 2) with a forward ssAMM hop; `fiatToUsdc` the mirror, an ssAMM hop into
-/// `MetaVifi.contract_` (task 3).
-/// @dev The fixture is `Contract.t.sol`'s, extended one step further: a route needs the ssAMM
-/// actually priceable, which none of `Router.t.sol`/`Expand.t.sol`/`Contract.t.sol` ever seed
+/// `MetaVifi.contraction` (task 3).
+/// @dev The fixture is `Contraction.t.sol`'s, extended one step further: a route needs the ssAMM
+/// actually priceable, which none of `Router.t.sol`/`Expansion.t.sol`/`Contraction.t.sol` ever seed
 /// (their vpAMM-only tests do not need it). `_seed` runs the Issuer's real `seedCurrency` leg
 /// (`Factory.t.sol`'s own pattern) so every currency this file registers opens its ssAMM with
 /// the genesis `W_F` paired against `rwaFiat`.
 /// @dev `ROUTE_IN` is deliberately far under `EXPAND_IN` (the vpAMM-only fixtures' 10,000
 /// USDC): the genesis ssAMM seed here is worth only the Issuer's 10% leg
 /// (`GenesisMath.Genesis.wF`, ~13,996,640 vNGN paired 1:1 against ~13,996,640 cNGN, measured
-/// against this fixture's own numbers), and `usdcToFiat` sells the WHOLE of `expand`'s output
+/// against this fixture's own numbers), and `usdcToFiat` sells the WHOLE of `expansion`'s output
 /// into it in one exact-input trade. Measured on this fixture: 200,000 USDC still prices
 /// (draining ~100% of the seeded fiat reserve), 500,000 does not --
 /// `test_usdcToFiat_letsAnUnpriceableLegBubble` is deliberately sized past that line;
@@ -40,7 +40,7 @@ contract RouteTest is ForkFixture {
     ViFiRouter internal router;
     address internal rateSource;
 
-    // Mirrors Expand.t.sol / Contract.t.sol's genesis sizing exactly -- the fixture that
+    // Mirrors Expansion.t.sol / Contraction.t.sol's genesis sizing exactly -- the fixture that
     // proved this currency's registration, mint and swap paths, reused rather than re-derived.
     uint256 internal constant GENESIS_FLOAT = 100_000e6;
     uint256 internal constant PROVISION = 100_000e6;
@@ -73,7 +73,7 @@ contract RouteTest is ForkFixture {
     }
 
     /// @dev The hook's permissions are the bottom 14 bits of its address, so it can only be
-    /// deployed at a mined CREATE2 salt (D28) -- `Contract.t.sol`'s own routine.
+    /// deployed at a mined CREATE2 salt (D28) -- `Contraction.t.sol`'s own routine.
     function _deployHook() internal returns (SSAMMHook fresh) {
         bytes memory args = abi.encode(Addresses.POOL_MANAGER, address(this));
         (address mined, bytes32 salt) = HookMiner.find(address(this), _flags(), type(SSAMMHook).creationCode, args);
@@ -133,7 +133,7 @@ contract RouteTest is ForkFixture {
     }
 
     /// @dev Drives `usdcToFiat` exactly as an end user would -- funded and approved as the
-    /// CALLER, never as the router, unlike every vpAMM-only fixture's `_expand`. This IS the
+    /// CALLER, never as the router, unlike every vpAMM-only fixture's `_expansion`. This IS the
     /// permissionless door; there is no privileged setup step to mirror.
     function _usdcToFiat(bytes32 id, address caller, uint256 usdcIn, uint256 minFiatOut, address to)
         internal
@@ -183,7 +183,7 @@ contract RouteTest is ForkFixture {
     /// permissionless: `holder` earns the fiat, `user` (never having touched `usdcToFiat`)
     /// is the one who calls `fiatToUsdc` and receives the USDC.
     /// @dev Production change this catches: passing `address(this)` instead of `to` into
-    /// `MetaVifi.contract_` leaves the recipient's USDC balance at zero -- `contract_` pays
+    /// `MetaVifi.contraction` leaves the recipient's USDC balance at zero -- `contraction` pays
     /// `to` directly, so a wrong argument here is invisible to any assertion that only reads
     /// `usdcOut`'s return value.
     function test_fiatToUsdc_deliversUsdcToTheRecipient() public {
@@ -223,7 +223,7 @@ contract RouteTest is ForkFixture {
     /// sizing without being wide enough to hide a real leak, which (per the plan's own warning
     /// that `Z_F` silently absorbs a wrong burn) would plausibly cost a meaningful fraction of
     /// the principal, not a few thousand raw units.
-    /// @dev MEASURES THE USDC LEG ONLY, not the user's whole position. `contract_` also
+    /// @dev MEASURES THE USDC LEG ONLY, not the user's whole position. `contraction` also
     /// refunds `Delta^ref_F` (`MetaVifi.sol:439`) straight to `to` -- measured on this
     /// fixture: 15,510 wei of vNGN (~1e-14 USD), economically nil, but real value this
     /// assertion does not count. The test's conclusion ("the user ends with LESS") still
@@ -260,21 +260,21 @@ contract RouteTest is ForkFixture {
     /// to the raw unit. Ten round trips move `navL()` by exactly zero at every single one, not
     /// a small constant and not a drift that only shows up cumulatively.
     /// @dev NOT MUTATABLE AT THE ROUTER LEVEL — measured, not assumed. A router-level bug
-    /// that shortchanges what one route hands to `expand`/`contract_` strands the difference
+    /// that shortchanges what one route hands to `expansion`/`contraction` strands the difference
     /// ON THE ROUTER instead (caught by `holdNothingAtRest`, not this test): measured by
-    /// approving/calling `contract_` on `ftIn - 1000` rather than the full `ftIn`, which
+    /// approving/calling `contraction` on `ftIn - 1000` rather than the full `ftIn`, which
     /// strands 1000 wei of FT on the router and moves `navL()` by exactly zero, because
     /// `navL()` only reflects what MetaVifi's OWN gated functions are actually TOLD and
     /// actually PAID, which this contract always keeps in lockstep — it cannot see a router
     /// that quietly keeps some of what it collected. This test's job is guarding the
-    /// INVARIANT ITSELF: that `expand`'s mint-and-swap and `contract_`'s buy-and-burn stay
+    /// INVARIANT ITSELF: that `expansion`'s mint-and-swap and `contraction`'s buy-and-burn stay
     /// `navL`-neutral as a composed pair, against a future change to the marking convention
     /// or to either function's own internal accounting — exactly where a real subsidy could
-    /// enter, and exactly what `Expand.t.sol`/`Contract.t.sol`'s own `navL`-based tests
+    /// enter, and exactly what `Expansion.t.sol`/`Contraction.t.sol`'s own `navL`-based tests
     /// already watch on each half individually.
     /// @dev PROVEN WITH TEETH AT THAT LEVEL, temporarily, restored byte-identically after —
     /// `git diff --stat src/MetaVifi.sol` reports nothing, confirming it is untouched in this
-    /// task's actual diff. Changing `expand`'s `c.zF -= ftOut` to `c.zF -= (ftOut - 1e13)`
+    /// task's actual diff. Changing `expansion`'s `c.zF -= ftOut` to `c.zF -= (ftOut - 1e13)`
     /// (`MetaVifi.sol:358`) — 1e13 wei left unbacked in `Z_F`, the plan's own "`Z_F` silently
     /// absorbs it" failure mode — fails this test on the very first trip: `navL()` after is
     /// 90,000,000,000 against 89,999,999,999 before. THE SAME CHANGE AT ONE WEI DOES NOT FAIL
@@ -351,10 +351,10 @@ contract RouteTest is ForkFixture {
     }
 
     /// @notice FRE-PI's R step: a zero `usdcIn` is refused by name rather than left to
-    /// whatever `expand`'s own internal vpAMM swap would have said about it.
+    /// whatever `expansion`'s own internal vpAMM swap would have said about it.
     /// @dev Production change this catches: deleting the `usdcIn == 0` check surfaces v4's
     /// generic `SwapAmountCannotBeZero` instead (measured, guard removed) -- deep inside
-    /// `expand`'s own vpAMM leg, after this function's pull-and-approve has already run.
+    /// `expansion`'s own vpAMM leg, after this function's pull-and-approve has already run.
     function test_usdcToFiat_refusesZeroAmountIn() public {
         bytes32 id = _createNgn();
         address user = makeAddr("user");
@@ -393,7 +393,7 @@ contract RouteTest is ForkFixture {
 
     /// @notice The mirror on the exit leg.
     /// @dev Production change this catches: deleting the `to == address(0)` check surfaces
-    /// `contract_`'s own `ERC20InvalidReceiver` instead (measured, guard removed), after the
+    /// `contraction`'s own `ERC20InvalidReceiver` instead (measured, guard removed), after the
     /// fiat pull and the ssAMM swap have already run.
     function test_fiatToUsdc_refusesZeroRecipient() public {
         bytes32 id = _createNgn();
@@ -408,7 +408,7 @@ contract RouteTest is ForkFixture {
 
     /// @notice D5's promise, extended to the full route: after EACH direction, the router's
     /// balances of RT, FT, rwaFiat and USDC are all zero. This is the test that catches value
-    /// stranded mid-route -- the plan's own warning that a wrong burn in `contract_` does NOT
+    /// stranded mid-route -- the plan's own warning that a wrong burn in `contraction` does NOT
     /// revert, the core's `Z_F` silently absorbs it, so a route that left a token behind on
     /// the router would pass every other test in this file and still be leaking value.
     function test_routes_holdNothingAtRest() public {
@@ -428,7 +428,7 @@ contract RouteTest is ForkFixture {
 
     function _assertRouterHoldsNothing(MetaVifi.Currency memory c) internal view {
         // RT never transits the router's balance on EITHER current route -- it moves only
-        // core<->PoolManager, inside expand/contract_'s own gated vpAMM swaps, via
+        // core<->PoolManager, inside expansion/contraction's own gated vpAMM swaps, via
         // `_take(leg, core)`. This arm cannot fail against today's two routes; it is a guard
         // against a future one that does hand the router RT, kept live (checked by forcing a
         // stray unit onto the router in a throwaway probe -- it fires) rather than dropped.
@@ -441,7 +441,7 @@ contract RouteTest is ForkFixture {
     /// @notice A trade the ssAMM cannot price reverts `DidNotConverge`, wrapped in v4's own
     /// `WrappedError`, and this route does NOT catch it into a generic failure -- the inner
     /// selector survives intact. Per the plan's Step 4.
-    /// @dev `UNPRICEABLE_IN` sizes `expand`'s `ftOut` past what the genesis-only ssAMM seed
+    /// @dev `UNPRICEABLE_IN` sizes `expansion`'s `ftOut` past what the genesis-only ssAMM seed
     /// can price in one exact-input trade -- measured on this fixture (file docblock): 200,000
     /// USDC still prices, 500,000 does not. `SsammMath.DidNotConverge` (extreme skew) is the
     /// error that actually fires here, verified by decoding the real revert data on this

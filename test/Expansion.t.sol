@@ -14,15 +14,15 @@ import {IPoolManager} from "v4-core/src/interfaces/IPoolManager.sol";
 import {Hooks} from "v4-core/src/libraries/Hooks.sol";
 import {HookMiner} from "v4-periphery/test/shared/HookMiner.sol";
 
-/// @notice `MetaVifi.expand`, canon's P1 entry (task 2; `core-maths.md:294-299`) -- the
+/// @notice `MetaVifi.expansion`, canon's P1 entry (task 2; `core-maths.md:294-299`) -- the
 /// composed mint-and-swap route `Split.t.sol` kept saying did not exist yet. Delivers the
 /// user everything canon's expansion produces: the mint leg's fiat plus the forward-swap
 /// proceeds of the mint leg's redemption tokens, in one call.
 /// @dev The fixture is `Router.t.sol`'s: a REAL `ViFiRouter` bound where `Split.t.sol` uses
-/// `makeAddr("router")`, since `expand` calls into it synchronously (D5, D27a). Every test
-/// below drives `expand` the way the real router will -- funded and approved as
-/// `address(router)`, via `_expand`.
-contract ExpandTest is ForkFixture {
+/// `makeAddr("router")`, since `expansion` calls into it synchronously (D5, D27a). Every test
+/// below drives `expansion` the way the real router will -- funded and approved as
+/// `address(router)`, via `_expansion`.
+contract ExpansionTest is ForkFixture {
     MetaVifi internal meta;
     ViFiFactory internal factory;
     SSAMMHook internal hook;
@@ -97,14 +97,14 @@ contract ExpandTest is ForkFixture {
         );
     }
 
-    /// @dev Drives `expand` as the bound router would -- funded and approved as
+    /// @dev Drives `expansion` as the bound router would -- funded and approved as
     /// `address(router)`, the only address `onlyRouter` accepts, mirroring
     /// `RouterTest._mintOntoCore` / `SplitTest._split` exactly.
-    function _expand(bytes32 id, uint256 usdcIn, address to) internal returns (uint256 ftOut) {
+    function _expansion(bytes32 id, uint256 usdcIn, address to) internal returns (uint256 ftOut) {
         fundUSDC(address(router), usdcIn);
         vm.startPrank(address(router));
         IERC20(Addresses.USDC).approve(address(meta), usdcIn);
-        ftOut = meta.expand(id, usdcIn, to);
+        ftOut = meta.expansion(id, usdcIn, to);
         vm.stopPrank();
     }
 
@@ -115,18 +115,18 @@ contract ExpandTest is ForkFixture {
         return Math.mulDiv(usdcIn * 1e12, meta.oR(id), 1e18);
     }
 
-    /// @notice The user receives everything `expand` produced, and it is strictly more
+    /// @notice The user receives everything `expansion` produced, and it is strictly more
     /// than the mint leg alone -- the assertion that proves the swap leg actually ran
-    /// rather than `expand` degenerating into `split` plus a transfer.
+    /// rather than `expansion` degenerating into `split` plus a transfer.
     /// @dev Production change this catches: deleting the `swapRForF` call (or having
-    /// `expand` pay only `mintedF`) collapses `ftOut` to `Delta_F`, failing the `assertGt`.
-    function test_expand_paysBothLegs() public {
+    /// `expansion` pay only `mintedF`) collapses `ftOut` to `Delta_F`, failing the `assertGt`.
+    function test_expansion_paysBothLegs() public {
         bytes32 id = _createNgn();
         address user = makeAddr("user");
         MetaVifi.Currency memory c = meta.currency(id);
         uint256 deltaF = _deltaF(id, EXPAND_IN);
 
-        uint256 ftOut = _expand(id, EXPAND_IN, user);
+        uint256 ftOut = _expansion(id, EXPAND_IN, user);
 
         assertEq(c.ft.balanceOf(user), ftOut, "the user's FT balance equals the returned ftOut");
         assertGt(ftOut, deltaF, "ftOut exceeds the mint leg alone -- the swap leg ran");
@@ -139,11 +139,11 @@ contract ExpandTest is ForkFixture {
     /// @dev Production change this catches: crediting `zF` with `Delta^swap_F` and never
     /// debiting it on payout (the S_F-inflation bug canon's own trap warning names) leaves
     /// `zF` strictly higher than before, failing the equality.
-    function test_expand_leavesTheParkedBooksUnchanged() public {
+    function test_expansion_leavesTheParkedBooksUnchanged() public {
         bytes32 id = _createNgn();
         MetaVifi.Currency memory before = meta.currency(id);
 
-        _expand(id, EXPAND_IN, makeAddr("user"));
+        _expansion(id, EXPAND_IN, makeAddr("user"));
 
         MetaVifi.Currency memory c = meta.currency(id);
         assertEq(c.zR, before.zR, "Z_R ends exactly where it started");
@@ -152,22 +152,22 @@ contract ExpandTest is ForkFixture {
 
     /// @notice The R-location invariant, `S_R = X_R + Z_R` (`core-maths.md:150`), asserted
     /// over REAL balances rather than ledgers -- Proposition 9's partition-completeness
-    /// (`:673`) rests on it, and `expand` is the first operation that moves R between its
+    /// (`:673`) rests on it, and `expansion` is the first operation that moves R between its
     /// two locations (ledger ruling D1). The third clause is D5's promise that the router
     /// holds nothing at rest.
     /// @dev Clause 1 (`totalSupply == pooled + zR`) is a BACKSTOP, not an independent
     /// check: with the production P step in place (`RLocationInvariantViolated`), any
-    /// call that would fail this clause has already reverted inside `expand` itself, so
+    /// call that would fail this clause has already reverted inside `expansion` itself, so
     /// by the time this line runs it can only be reached in a state where it was always
     /// going to pass. It earns its place as insurance against someone deleting or
     /// weakening that P step, not as a live discriminator today. Clauses 2 and 3 are
     /// what keep this test worth running: `balanceOf(meta) == zR` and
-    /// `balanceOf(router) == 0` (D5) are not restatements of anything `expand` itself
+    /// `balanceOf(router) == 0` (D5) are not restatements of anything `expansion` itself
     /// asserts.
-    function test_expand_holdsTheRLocationInvariant() public {
+    function test_expansion_holdsTheRLocationInvariant() public {
         bytes32 id = _createNgn();
 
-        _expand(id, EXPAND_IN, makeAddr("user"));
+        _expansion(id, EXPAND_IN, makeAddr("user"));
 
         MetaVifi.Currency memory c = meta.currency(id);
         uint256 pooled = c.rt.balanceOf(Addresses.POOL_MANAGER);
@@ -176,32 +176,32 @@ contract ExpandTest is ForkFixture {
         assertEq(c.rt.balanceOf(address(router)), 0, "the router holds no R at rest (D5)");
     }
 
-    /// @notice Canon `:87`: redemption tokens are never user-held. `expand` is the
+    /// @notice Canon `:87`: redemption tokens are never user-held. `expansion` is the
     /// operation that would break it if the router's proceeds, rather than the swap's F
     /// output, were ever forwarded to the user.
     /// @dev Production change this catches: paying the user `mintedR` (or any R) instead
     /// of only F leaves `rt.balanceOf(user) > 0`.
-    function test_expand_givesTheUserNoR() public {
+    function test_expansion_givesTheUserNoR() public {
         bytes32 id = _createNgn();
         address user = makeAddr("user");
 
-        _expand(id, EXPAND_IN, user);
+        _expansion(id, EXPAND_IN, user);
 
         MetaVifi.Currency memory c = meta.currency(id);
         assertEq(c.rt.balanceOf(user), 0, "R is never user-held (core-maths.md:87)");
     }
 
     /// @notice Proposition 8 (`core-maths.md:667`), `E_U = NAV_LP + B_U + NAV_U`, holds
-    /// identically at every state; `expand` raises escrow (`E_U`, via `_mint`'s `sU`) by
+    /// identically at every state; `expansion` raises escrow (`E_U`, via `_mint`'s `sU`) by
     /// exactly `usdcIn`, so with `B_U = 0` the LP book (`navL`) must rise by exactly
     /// `usdcIn` less the RISE in `NAV_U = V_F(W_F)` -- the rise in the WHOLE circulating
     /// liability, not `V_F(ftOut)` alone. `W_F` is read off canon's own fiat-supply
     /// identity, `S_F = W_F + Y_F + Z_F` (invariants, §2) --
-    /// `ft.totalSupply() - ft.balanceOf(poolManager) - c.zF` -- independent of `expand`'s
+    /// `ft.totalSupply() - ft.balanceOf(poolManager) - c.zF` -- independent of `expansion`'s
     /// own bookkeeping.
     /// @dev THE DISTINCTION FROM `V_F(ftOut)` ALONE IS LOAD-BEARING HERE SPECIFICALLY,
     /// because this fixture's genesis already circulates the Issuer's `W_F`
-    /// (`registerCurrency`'s `g.wF`), and `expand`'s swap leg moves the pool's own `rho`
+    /// (`registerCurrency`'s `g.wF`), and `expansion`'s swap leg moves the pool's own `rho`
     /// (hence `D = pR + rho`) enough to REPRICE that pre-existing balance -- measured on
     /// this fixture at ~147.65 USDC of the ~214.77 total swing, an order of magnitude
     /// bigger than treating `V_F(ftOut)` alone as the whole liability would predict.
@@ -213,7 +213,7 @@ contract ExpandTest is ForkFixture {
     /// see task-2-report.md's Decisions section.
     /// @dev PRODUCTION CHANGE THIS CATCHES, proven by mutation rather than argued (see
     /// task-2-report.md's Fix round 1): value entering or leaving the L-book that is NOT
-    /// the user's liability -- concretely, `aU` credited alongside `sU` inside `expand`,
+    /// the user's liability -- concretely, `aU` credited alongside `sU` inside `expansion`,
     /// or inside the shared `_mint` (the exact double-count `_mint`'s own docblock warns
     /// against). Both mutations moved ONLY this assertion; the other five tests in this
     /// file stayed green.
@@ -227,9 +227,9 @@ contract ExpandTest is ForkFixture {
     /// (2) Any `Z_F`-only error. `zF` enters `navL()`'s parked mark as `+c.zF/D` and this
     /// test's own `W_F` proxy subtracts it as `-c.zF/D`, so it cancels exactly out of
     /// `measuredDelta - predictedDelta` regardless of what value it holds; only
-    /// `test_expand_leavesTheParkedBooksUnchanged` guards `zF` directly.
+    /// `test_expansion_leavesTheParkedBooksUnchanged` guards `zF` directly.
     /// (3) A `Z_R` marking-convention error (e.g. par instead of `rho/D` in `_marks`).
-    /// `expand` is parked-book-neutral, so `zR` holds the SAME value at both ends of the
+    /// `expansion` is parked-book-neutral, so `zR` holds the SAME value at both ends of the
     /// call, and any function of an unchanged input contributes zero to either side's
     /// delta. That convention is pinned in `Split.t.sol` instead, where bare `split`
     /// leaves the whole minted R leg parked (so `zR` there is NOT unchanged across the
@@ -240,23 +240,23 @@ contract ExpandTest is ForkFixture {
     /// `S_F = W_F + Y_F + Z_F`) regardless of which operation produced it; the skip-swap
     /// mutation still restores both parked books to a self-consistent (if wrong) state,
     /// so this assertion holds under it to the same raw-unit tolerance.
-    /// `test_expand_paysBothLegs` and `test_expand_leavesTheParkedBooksUnchanged` are
+    /// `test_expansion_paysBothLegs` and `test_expansion_leavesTheParkedBooksUnchanged` are
     /// what actually prove the swap ran.
-    function test_expand_raisesNavLByTheDollarsLessTheUserLiability() public {
+    function test_expansion_raisesNavLByTheDollarsLessTheUserLiability() public {
         bytes32 id = _createNgn();
         MetaVifi.Currency memory before = meta.currency(id);
         uint256 wFBefore = before.ft.totalSupply() - before.ft.balanceOf(Addresses.POOL_MANAGER) - before.zF;
         uint256 navUBefore = Math.mulDiv(wFBefore, 1e18, meta.dMark(id)) / 1e12;
         uint256 navBefore = meta.navL();
 
-        _expand(id, EXPAND_IN, makeAddr("user"));
+        _expansion(id, EXPAND_IN, makeAddr("user"));
 
         MetaVifi.Currency memory c = meta.currency(id);
         uint256 wFAfter = c.ft.totalSupply() - c.ft.balanceOf(Addresses.POOL_MANAGER) - c.zF;
         uint256 navUAfter = Math.mulDiv(wFAfter, 1e18, meta.dMark(id)) / 1e12;
         uint256 navAfter = meta.navL();
 
-        emit log_named_uint("navL() before expand", navBefore);
+        emit log_named_uint("navL() before expansion", navBefore);
         emit log_named_uint("navL() after        ", navAfter);
         emit log_named_uint("dollars in          ", EXPAND_IN);
         emit log_named_uint("V_F(W_F) before (pre-existing circulating liability)", navUBefore);
@@ -270,14 +270,14 @@ contract ExpandTest is ForkFixture {
     }
 
     /// @notice `onlyRouter` refuses a caller that is not the bound router, by the named
-    /// selector -- `expand`'s mirror of `test_split_revertsIfNotRouter`.
-    function test_expand_refusesANonRouterCaller() public {
+    /// selector -- `expansion`'s mirror of `test_split_revertsIfNotRouter`.
+    function test_expansion_refusesANonRouterCaller() public {
         bytes32 id = _createNgn();
         fundUSDC(lp, EXPAND_IN);
         vm.startPrank(lp); // the float strategy, and not the router
         IERC20(Addresses.USDC).approve(address(meta), EXPAND_IN);
         vm.expectRevert(MetaVifi.NotRouter.selector);
-        meta.expand(id, EXPAND_IN, lp);
+        meta.expansion(id, EXPAND_IN, lp);
         vm.stopPrank();
     }
 }

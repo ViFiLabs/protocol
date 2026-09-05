@@ -24,7 +24,7 @@ adapter and the ~80-line cooldown — all three sized under "Prior art". Against
 
 > **Recounted at the end of M2d: 3,102 raw / 1,269 code — and the comparable-scope arithmetic
 > has been corrected.** M2d added the two halves of the round trip (`ExitMath` 61/16, the
-> hand-rolled `ViFiRouter` 258/107) plus `expand` and `contract_` inside `MetaVifi`. It rented
+> hand-rolled `ViFiRouter` 258/107) plus `expansion` and `contraction` inside `MetaVifi`. It rented
 > nothing new, and it un-rented one thing: **D29a** retired `V4Router` from the rented set
 > after a measured build failure, so the router is owned surface that the plan had budgeted as
 > free.
