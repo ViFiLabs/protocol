@@ -300,7 +300,7 @@ contract MetaVifi {
     /// in `Z_R`. Value-neutrality belongs to `expand`'s composed mint-and-swap route, not to
     /// this leg alone — see `test_split_raisesNavLByExactlyTheDollarsIn`.
     function split(bytes32 id, uint256 usdcIn) external onlyRouter returns (uint256 ftOut, uint256 rtOut) {
-        (ftOut, rtOut) = _mint(id, usdcIn);
+        (ftOut, rtOut,) = _mint(id, usdcIn);
     }
 
     /// @notice Canon's P1 entry (`core-maths.md:294-299`): mints VARQ's two legs via
@@ -318,19 +318,27 @@ contract MetaVifi {
     /// (`zF += Delta^swap_F`); paying the user `Delta^out_F = Delta_F + Delta^swap_F`
     /// debits `zF` by exactly that. A completed expansion is parked-book-neutral — the
     /// parked layer is a transit lounge for expansion, not a destination.
-    /// @dev THE BOOKING FOLLOWS THE SWAP RATHER THAN PRECEDING IT, the same shape
-    /// `registerCurrency` already takes with `_mintVpamm`'s `paid0`/`paid1`: `Delta^swap_F`
-    /// is what the swap actually returned, not a recomputed expectation, and it cannot be
-    /// known before the call. `swapRForF`'s own `IncompleteFill` guard is what makes
-    /// "actually returned" equal "the whole of the minted R" here, so there is no silent
-    /// short fill for this accounting to paper over.
+    /// @dev THE TWO EFFECTS ABOVE COME FROM TWO DIFFERENT SOURCES, NOT BOTH FROM A
+    /// READBACK OF THE SWAP. `zR` is debited by `mintedR` — the amount HANDED to the
+    /// router, known before the call — while `zF` is credited by `swapF`,
+    /// `swapRForF`'s actual RETURN value, which cannot be known before it. Booking `zR`
+    /// off the input rather than a readback is safe specifically because `swapRForF`'s
+    /// own `IncompleteFill` guard (`ViFiRouter.sol:108`) reverts unless the router
+    /// consumed exactly `mintedR` — so by the time this line runs without having
+    /// reverted, "handed to the router" and "actually moved" are already the same
+    /// number BY THE ROUTER'S OWN CONSTRUCTION, not by anything re-checked here. `zF`
+    /// has no equivalent upstream guard bounding the output leg, so it is read from
+    /// `swapF` itself rather than a recomputed expectation.
     /// @dev THE R-LOCATION REASSERTION IS THIS CALL'S OWN FRE-PI P STEP, over real
     /// balances, not a courtesy — `expand` is the first operation that moves R between its
     /// two locations (ledger ruling D1), and Proposition 9's partition-completeness
     /// (`:673`) rests on it holding.
+    /// @dev NO `minFOut` / SLIPPAGE BOUND ON THE SWAP LEG — deliberate, not an
+    /// oversight (ledger ruling D4). `expand` swaps at whatever price the pool quotes;
+    /// a route-level minimum is task 4b's `amountOutMinimum`, composed around this call
+    /// rather than threaded through it.
     function expand(bytes32 id, uint256 usdcIn, address to) external onlyRouter returns (uint256 ftOut) {
-        (uint256 mintedF, uint256 mintedR) = _mint(id, usdcIn);
-        Currency storage c = _currency(id);
+        (uint256 mintedF, uint256 mintedR, Currency storage c) = _mint(id, usdcIn);
 
         IERC20(address(c.rt)).forceApprove(router, mintedR);
         uint256 swapF = IRouterSwap(router).swapRForF(id, mintedR);
@@ -603,8 +611,12 @@ contract MetaVifi {
     /// undeployed float and escrow behind live claims is not undeployed.
     /// @dev The oracle read precedes the effects because it sizes them; every call after
     /// it is either an effect or a transfer of this contract's own tokens.
-    function _mint(bytes32 id, uint256 usdcIn) internal returns (uint256 ftOut, uint256 rtOut) {
-        Currency storage c = _currency(id);
+    /// @dev RETURNS THE STORAGE ENTRY ALONGSIDE THE TWO AMOUNTS so `expand` (unlike
+    /// `split`, which has no further use for it) is not left to call `_currency(id)` a
+    /// second time for the same lookup and the same `UnknownCurrency` check it already
+    /// paid for here.
+    function _mint(bytes32 id, uint256 usdcIn) internal returns (uint256 ftOut, uint256 rtOut, Currency storage c) {
+        c = _currency(id);
         uint256 rate = c.rateSource.rate(); // oR(id), off the entry's own source
         uint256 wad = usdcIn * USDC_TO_WAD;
         ftOut = Math.mulDiv(wad, rate, 1e18);

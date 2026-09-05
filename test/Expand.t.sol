@@ -155,11 +155,15 @@ contract ExpandTest is ForkFixture {
     /// (`:673`) rests on it, and `expand` is the first operation that moves R between its
     /// two locations (ledger ruling D1). The third clause is D5's promise that the router
     /// holds nothing at rest.
-    /// @dev Production change this catches: omitting the final `RLocationInvariantViolated`
-    /// check does not itself break the invariant, but a `zR` miscount (e.g. debiting
-    /// `swapF` instead of `mintedR`) would silently corrupt it with no test here to catch
-    /// it; this test recomputes `pooled + c.zR` independently of `expand`'s own arithmetic
-    /// and compares it against the token's own `totalSupply()`.
+    /// @dev Clause 1 (`totalSupply == pooled + zR`) is a BACKSTOP, not an independent
+    /// check: with the production P step in place (`RLocationInvariantViolated`), any
+    /// call that would fail this clause has already reverted inside `expand` itself, so
+    /// by the time this line runs it can only be reached in a state where it was always
+    /// going to pass. It earns its place as insurance against someone deleting or
+    /// weakening that P step, not as a live discriminator today. Clauses 2 and 3 are
+    /// what keep this test worth running: `balanceOf(meta) == zR` and
+    /// `balanceOf(router) == 0` (D5) are not restatements of anything `expand` itself
+    /// asserts.
     function test_expand_holdsTheRLocationInvariant() public {
         bytes32 id = _createNgn();
 
@@ -207,18 +211,37 @@ contract ExpandTest is ForkFixture {
     /// two entirely separate identities (this one off `navL()`+`_mint`'s escrow line, the
     /// other off `ft` balances and `dMark`) landed on the SAME number to the raw unit --
     /// see task-2-report.md's Decisions section.
-    /// @dev Production change this catches: `_mint` booking `sU` by anything other than
-    /// exactly `usdcIn`, or `expand` leaving either parked book off its starting value
-    /// (which `test_expand_leavesTheParkedBooksUnchanged` also catches directly) --
-    /// EITHER breaks the escrow/coverage identity this assertion is really checking.
-    /// @dev DOES NOT CATCH A SKIPPED SWAP LEG, and Step 5 below is what found that out:
-    /// Proposition 8 is an algebraic identity of Definition 4's OWN valuation scheme, true
-    /// for ANY state satisfying the location invariants (`S_R = X_R + Z_R`,
-    /// `S_F = W_F + Y_F + Z_F`) regardless of which operation produced it. The skip-swap
-    /// mutation still restores both parked books to a self-consistent (if wrong) state, so
-    /// this assertion holds under it to the same raw-unit tolerance -- verified, not
-    /// assumed; see task-2-report.md's Decisions section. `test_expand_paysBothLegs` and
-    /// `test_expand_leavesTheParkedBooksUnchanged` are what actually prove the swap ran.
+    /// @dev PRODUCTION CHANGE THIS CATCHES, proven by mutation rather than argued (see
+    /// task-2-report.md's Fix round 1): value entering or leaving the L-book that is NOT
+    /// the user's liability -- concretely, `aU` credited alongside `sU` inside `expand`,
+    /// or inside the shared `_mint` (the exact double-count `_mint`'s own docblock warns
+    /// against). Both mutations moved ONLY this assertion; the other five tests in this
+    /// file stayed green.
+    /// @dev WHAT IT DOES NOT CATCH, each verified by a surviving mutation rather than
+    /// assumed:
+    /// (1) An `sU` mis-booking. This assertion never reads `c.sU` -- `EXPAND_IN` on the
+    /// right-hand side is the test's own literal, not a readback of storage -- so halving
+    /// `_mint`'s `c.sU += usdcIn` leaves every test in this file, including this one,
+    /// green. That class is caught in `Split.t.sol` instead
+    /// (`test_split_booksTheDollarsAsEscrowNotFloat`), via the same shared `_mint`.
+    /// (2) Any `Z_F`-only error. `zF` enters `navL()`'s parked mark as `+c.zF/D` and this
+    /// test's own `W_F` proxy subtracts it as `-c.zF/D`, so it cancels exactly out of
+    /// `measuredDelta - predictedDelta` regardless of what value it holds; only
+    /// `test_expand_leavesTheParkedBooksUnchanged` guards `zF` directly.
+    /// (3) A `Z_R` marking-convention error (e.g. par instead of `rho/D` in `_marks`).
+    /// `expand` is parked-book-neutral, so `zR` holds the SAME value at both ends of the
+    /// call, and any function of an unchanged input contributes zero to either side's
+    /// delta. That convention is pinned in `Split.t.sol` instead, where bare `split`
+    /// leaves the whole minted R leg parked (so `zR` there is NOT unchanged across the
+    /// call).
+    /// (4) A skipped swap leg entirely -- Step 5 below found this the hard way.
+    /// Proposition 8 is an algebraic identity of Definition 4's OWN valuation scheme,
+    /// true for ANY state satisfying the location invariants (`S_R = X_R + Z_R`,
+    /// `S_F = W_F + Y_F + Z_F`) regardless of which operation produced it; the skip-swap
+    /// mutation still restores both parked books to a self-consistent (if wrong) state,
+    /// so this assertion holds under it to the same raw-unit tolerance.
+    /// `test_expand_paysBothLegs` and `test_expand_leavesTheParkedBooksUnchanged` are
+    /// what actually prove the swap ran.
     function test_expand_raisesNavLByTheDollarsLessTheUserLiability() public {
         bytes32 id = _createNgn();
         MetaVifi.Currency memory before = meta.currency(id);
