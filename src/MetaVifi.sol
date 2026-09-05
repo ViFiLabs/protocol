@@ -392,25 +392,44 @@ contract MetaVifi {
     /// fiat this call moves never transits the parked ledgers: it arrives from the caller,
     /// splits into the pool payment and the burn, and any remainder returns to `to`
     /// directly -- there is no freshly minted leg staged in `zR`/`zF` for it to pass through.
-    /// @dev THE APPROVAL IS RESET TO ZERO after the swap. Unlike `expand`'s exact-input leg,
-    /// which `IncompleteFill` guarantees consumes the whole approved amount, this is an
-    /// exact-OUTPUT swap approved for `exitF` as a ceiling -- `fIn` is almost always less,
-    /// and a stale nonzero allowance would otherwise sit on the router between calls for no
-    /// reason.
+    /// @dev THE APPROVAL IS NOT CAPPED AT `exitF`. It is `type(uint256).max`, reset to zero
+    /// after the swap. `swapFForRExactOut`'s OWN `maxFIn` PARAMETER (passed as `exitF`) is
+    /// the intended cost ceiling, enforced by ITS named `MaxFInExceeded` -- capping the
+    /// approval at the same number is redundant on the path that stays under it and, on the
+    /// path that does not, WRONG: `ViFiRouter._settle` would hit `ERC20InsufficientAllowance`
+    /// while pulling the real (over-ceiling) cost, before the router's own check ever runs,
+    /// so the caller would see a raw OZ error instead of the named protocol one. An unlimited
+    /// approval is safe here specifically because a revert (either guard) unwinds the whole
+    /// call, so nothing is ever actually overspent.
+    /// @dev THE FLOOR ON `usdcOut` KEEPS A SUB-UNIT OF DUST ON `C_U`, not the exact
+    /// `Delta C_U = 0` canon's Proposition 4 states (`:357`). `S_R` falls by the full WAD
+    /// `optR` (`c.rt.burn`) while `S_U`/`c.sU` falls by `optR` floored to 6dp -- up to one
+    /// raw USDC unit less -- so `C_U = S_U - S_R` rises by that unit per exit. Favor-the-
+    /// protocol, per this file's own rounding convention, and the same order of dust every
+    /// 6dp/18dp boundary in this contract already carries (`_mint`'s `ftOut`, `ExitMath`'s
+    /// own floor); left unswept rather than invented a sub-cent accounting entry to zero it.
     function contract_(bytes32 id, uint256 exitF, address to) external onlyRouter returns (uint256 usdcOut) {
         Currency storage c = _currency(id);
-        uint256 rate = pR(id); // P_R, read once and reused for both the root and the exercise leg
+        // P_R inlined rather than `pR(id)`, which would repeat the `_currency` lookup and
+        // its `UnknownCurrency` check this line already paid for -- the same collapse
+        // `a2dea78` made in `_mint`.
+        uint256 rate = Math.mulDiv(c.ft.totalSupply(), 1e18, c.rt.totalSupply());
         (uint256 xR, uint256 yF) = _reserves(c);
 
         uint256 optR = ExitMath.optimalR(exitF, xR, yF, rate); // Delta^opt_R
+        usdcOut = optR / USDC_TO_WAD; // Delta_U = Delta^opt_R; 1 R is par 1 USD, floored to 6dp
+        // Hoisted here, before any interaction: usdcOut is fully determined by optR, which
+        // is already known, so there is no reason for this effect to wait behind four
+        // interactions the way it did before (FRE-PI).
+        c.sU -= usdcOut; // E_U' = E_U - Delta^out_U (gamma = 0 here, so Delta^out_U = Delta_U)
 
         IERC20(address(c.ft)).safeTransferFrom(msg.sender, address(this), exitF);
 
-        IERC20(address(c.ft)).forceApprove(router, exitF);
+        IERC20(address(c.ft)).forceApprove(router, type(uint256).max);
         uint256 fIn = IRouterSwapExactOut(router).swapFForRExactOut(id, optR, exitF);
         IERC20(address(c.ft)).forceApprove(router, 0);
 
-        uint256 available = exitF - fIn; // Delta_F*; exitF >= fIn always (MaxFInExceeded otherwise)
+        uint256 available = exitF - fIn; // Delta_F*; exitF >= fIn is the router's own MaxFInExceeded
         uint256 required = Math.mulDiv(optR, rate, 1e18); // Delta^opt_R * P_R, the exercise leg
         if (available < required) revert ExerciseShortfall(available, required);
         uint256 refund = available - required; // Delta^ref_F
@@ -418,9 +437,6 @@ contract MetaVifi {
         c.ft.burn(address(this), required); // only the exercised fiat leaves supply (subtlety 1)
         c.rt.burn(address(this), optR); // VARQ redeem: the R bought back is exercised, not parked
         if (refund > 0) IERC20(address(c.ft)).safeTransfer(to, refund); // subtlety 2
-
-        usdcOut = optR / USDC_TO_WAD; // Delta_U = Delta^opt_R; 1 R is par 1 USD, floored to 6dp
-        c.sU -= usdcOut; // E_U' = E_U - Delta^out_U (gamma = 0 here, so Delta^out_U = Delta_U)
 
         _bookFriction(_fund(usdcOut));
         usdc.safeTransfer(to, usdcOut);

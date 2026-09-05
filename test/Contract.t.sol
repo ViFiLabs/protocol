@@ -406,19 +406,54 @@ contract ContractTest is ForkFixture {
     /// `SafeCastOverflow` fires first). It IS reachable below `L ~ 9.2e18`, which a
     /// small-`provision` currency genuinely produces (review-4a-report.md's own estimate:
     /// "a currency provisioned at ~1 USDC lands at L ~= 4e18").
-    /// @dev The holder's FT comes from a real `split` (never touches the pool) transferred
-    /// off the core, not a bare `ft.mint` -- a bare mint would raise `ft.totalSupply()`
-    /// without `rt.totalSupply()`, corrupting `pR(id)` and making `contract_`'s OWN
-    /// `optR` selection disagree with the one probed below (measured: it did, landing on
-    /// `ExerciseShortfall` instead). `split` mints both legs at the SAME `O_R` genesis
-    /// ratio, so `pR` -- and therefore `optR` -- is exactly what it was when unperturbed.
-    /// @dev A SPLIT THIS SIZE, NOT MANY ORDINARY EXPANDS, because expand cannot get here at
-    /// all: it swaps its whole minted R leg forward through this SAME thin pool, growing
-    /// `X_R` in lock-step with the FT it mints (`Delta_F/Delta_R = O_R`, the genesis ratio
-    /// itself), so the reachable fraction of `X_R` converges to a fixed ceiling well short
-    /// of what `IncompleteFill` needs regardless of how many rounds run (measured: six
-    /// rounds converged near 99%, never closer -- see the task report's Decisions section
-    /// for the sweep). `split` sidesteps that because it never touches the pool at all.
+    /// @dev The MECHANISM is genuine: this is the same `swapFForRExactOut` executed against
+    /// the same real pool a direct router call would hit, and `contract_`'s own `optR`
+    /// selection is what lands `rOut` in the short-fill window -- nothing about the swap
+    /// itself is mocked, stubbed, or short-circuited.
+    /// @dev TWO THINGS ABOUT THE SETUP ARE NOT PRODUCTION-REACHABLE, and are recorded here
+    /// rather than left implicit (round-1 review finding 4).
+    ///
+    /// (1) THE DELIVERY. `_fundCoreWithFt` parks FT on the core via a real `split` --
+    /// correctly accounted, `pR`-preserving, no fabrication there -- but `split` has no
+    /// recipient argument, and no protocol function sweeps the core's own parked `Z_F` to
+    /// an external address the way this test's `vm.prank(address(meta))` transfer does.
+    /// `expand` is the only function that pays FT out, and only against a matching fresh
+    /// mint. There is today no protocol-native way to get this much FT onto the router
+    /// without also fabricating the delivery step; using the core's own privileged
+    /// transfer is the smallest available fabrication (it moves real, correctly-minted
+    /// tokens the core legitimately holds, custody only), not a shortcut around the swap
+    /// itself.
+    ///
+    /// (2) THE SCALE IS NOT PHYSICAL, and -- checked this round -- neither is the smaller
+    /// number a genuinely-circulating exit could ever reach. A binary search against this
+    /// exact fixture found `ExerciseShortfall` (a DIFFERENT, smaller divergence than
+    /// `IncompleteFill` needs) only starts at `exitF ~= 7.07 * W_F` (~29.68 * Y_F) --
+    /// already past what any real exit can commit, since no holder can hold more FT than
+    /// the currency's whole circulating `W_F`. Reaching the FAR TIGHTER `IncompleteFill`
+    /// window (`optR` within single-digit wei of `X_R`, against `ExerciseShortfall`'s
+    /// looser bound) costs orders of magnitude more still (`PARTIAL_FILL_EXIT_F = 1e38`
+    /// against this currency's `W_F ~= 1.4e20`, i.e. ~7e17 times circulating supply). This
+    /// is not a scale this implementation chose and could have chosen smaller: it is set by
+    /// how fast `Y_F*x/(X_R-x)` diverges approaching the pole, the same mechanism canon's
+    /// own Definition 7 is built on. Confirmed separately that deepening the pool closes
+    /// the window almost immediately rather than widening it: `provision` at 100x this
+    /// fixture's (1e8) already puts `ExerciseShortfall` out of reach of a holder funded
+    /// with a further ~1e13x more FT than used here, and the standard fixture
+    /// (`provision = 100_000e6`) hits `SafeCastOverflow` at `exitF ~= 1.8e38` with NO
+    /// `ExerciseShortfall` window found anywhere below it.
+    ///
+    /// Repeated real `expand` calls cannot substitute for either fabrication: each swaps
+    /// its whole minted R leg forward through this SAME thin pool, growing `X_R` in
+    /// lock-step with the FT it mints (`Delta_F/Delta_R = O_R`, the genesis ratio itself),
+    /// so the reachable fraction of `X_R` converges to a fixed ceiling well short of what
+    /// `IncompleteFill` needs regardless of round count (measured: six escalating rounds
+    /// converged near 99%, never closer -- see the task report's Decisions section).
+    /// @dev `split`, NOT a bare `ft.mint`, is what supplies the FT `_fundCoreWithFt` parks:
+    /// a bare mint raises `ft.totalSupply()` without `rt.totalSupply()`, corrupting `pR(id)`
+    /// and making `contract_`'s own `optR` selection disagree with the one probed below
+    /// (measured: it did, landing on `ExerciseShortfall` instead of `IncompleteFill`).
+    /// `split` mints both legs at the SAME `O_R` genesis ratio, so `pR` -- and therefore
+    /// `optR` -- is exactly what it was before the fixture touched it.
     function test_contract_refusesAPartialFill() public {
         bytes32 id = _createPartialFillCurrency();
         (uint256 xR, uint256 yF) = _reserves(id);
