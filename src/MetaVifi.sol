@@ -18,6 +18,7 @@ import {Actions} from "v4-periphery/src/libraries/Actions.sol";
 import {FT} from "./FT.sol";
 import {RT} from "./RT.sol";
 import {GenesisMath} from "./GenesisMath.sol";
+import {ExitMath} from "./ExitMath.sol";
 import {SusdsAdapter} from "./SusdsAdapter.sol";
 import {IRateSource} from "./interfaces/IRateSource.sol";
 
@@ -41,6 +42,13 @@ interface ISsammHook {
 /// file.
 interface IRouterSwap {
     function swapRForF(bytes32 id, uint256 rIn) external returns (uint256 fOut);
+}
+
+/// @notice The one thing the core needs from the bound router for the opposite leg: the
+/// reverse vpAMM swap `contract_` (task 3) delegates its swap leg to, synchronously — the
+/// mirror of `IRouterSwap` for the exit side. Declared inline for the same reason.
+interface IRouterSwapExactOut {
+    function swapFForRExactOut(bytes32 id, uint256 rOut, uint256 maxFIn) external returns (uint256 fIn);
 }
 
 /// @notice The irreducible ViFi surface: minting two legs against an oracle rate, the
@@ -134,6 +142,7 @@ contract MetaVifi {
     error KeyMismatch(bytes32 id);
     error NoLiquidityMinted(bytes32 id);
     error RLocationInvariantViolated(uint256 supply, uint256 located);
+    error ExerciseShortfall(uint256 available, uint256 required);
 
     IERC20 public immutable usdc;
 
@@ -353,6 +362,72 @@ contract MetaVifi {
         uint256 pooled = c.rt.balanceOf(address(poolManager));
         if (c.rt.totalSupply() != pooled + c.zR) {
             revert RLocationInvariantViolated(c.rt.totalSupply(), pooled + c.zR);
+        }
+    }
+
+    /// @notice Canon's P2 exit (`core-maths.md:294` Definition 7, `:345-351` the flow): buys
+    /// back `Delta^opt_R` of R from the vpAMM with part of the committed fiat, exercises it
+    /// against the rest at `P_R`, and pays `to` the redeemed dollars. Gated on the bound
+    /// router.
+    /// @dev THE MIRROR OF `expand`, not a fresh design -- where `expand` mints fresh legs
+    /// and swaps R forward, this call buys R backward and burns it. Two places the mirror is
+    /// deliberately NOT exact are called out below.
+    /// @dev SUBTLETY 1, canon's own correction against `vfe-maths` §4.2 (`:355`): burns
+    /// EXACTLY `Delta^opt_R * P_R` of FT, never `exitF - refund`. The swap leg `fIn` is paid
+    /// straight into the pool's `Y_F` -- it stays inside `S_F`, relocated rather than
+    /// destroyed -- so burning any more than the exercised leg would double-count it and
+    /// understate `S_F` for every mark taken afterward.
+    /// @dev SUBTLETY 2: `Delta^ref_F` is the whole point of Definition 7 -- zero at the
+    /// mathematical optimum, a raw unit or two in fixed point -- and it is TRANSFERRED back
+    /// to `to` rather than left on this contract's balance, which is where it would
+    /// otherwise sit forever: nothing else in this function ever spends it.
+    /// @dev D2 (PRE-FLIGHT RULING): pays through `_fund` + `_bookFriction`, exactly
+    /// `drawFloat`'s shape, because the dollars this call owes may currently be earning in
+    /// sUSDS (M2c). A plain `usdc.safeTransfer` would revert on every contraction that lands
+    /// while the float is deployed.
+    /// @dev D1 (PRE-FLIGHT RULING): the same `S_R = X_R + Z_R` reassertion `expand` makes,
+    /// over real balances -- `contract_` is the second, opposite-direction operation that
+    /// moves R between its two locations.
+    /// @dev `Z_R`/`Z_F` ARE NEVER TOUCHED, unlike `expand`'s parked-book round trip. The
+    /// fiat this call moves never transits the parked ledgers: it arrives from the caller,
+    /// splits into the pool payment and the burn, and any remainder returns to `to`
+    /// directly -- there is no freshly minted leg staged in `zR`/`zF` for it to pass through.
+    /// @dev THE APPROVAL IS RESET TO ZERO after the swap. Unlike `expand`'s exact-input leg,
+    /// which `IncompleteFill` guarantees consumes the whole approved amount, this is an
+    /// exact-OUTPUT swap approved for `exitF` as a ceiling -- `fIn` is almost always less,
+    /// and a stale nonzero allowance would otherwise sit on the router between calls for no
+    /// reason.
+    function contract_(bytes32 id, uint256 exitF, address to) external onlyRouter returns (uint256 usdcOut) {
+        Currency storage c = _currency(id);
+        uint256 rate = pR(id); // P_R, read once and reused for both the root and the exercise leg
+        (uint256 xR, uint256 yF) = _reserves(c);
+
+        uint256 optR = ExitMath.optimalR(exitF, xR, yF, rate); // Delta^opt_R
+
+        IERC20(address(c.ft)).safeTransferFrom(msg.sender, address(this), exitF);
+
+        IERC20(address(c.ft)).forceApprove(router, exitF);
+        uint256 fIn = IRouterSwapExactOut(router).swapFForRExactOut(id, optR, exitF);
+        IERC20(address(c.ft)).forceApprove(router, 0);
+
+        uint256 available = exitF - fIn; // Delta_F*; exitF >= fIn always (MaxFInExceeded otherwise)
+        uint256 required = Math.mulDiv(optR, rate, 1e18); // Delta^opt_R * P_R, the exercise leg
+        if (available < required) revert ExerciseShortfall(available, required);
+        uint256 refund = available - required; // Delta^ref_F
+
+        c.ft.burn(address(this), required); // only the exercised fiat leaves supply (subtlety 1)
+        c.rt.burn(address(this), optR); // VARQ redeem: the R bought back is exercised, not parked
+        if (refund > 0) IERC20(address(c.ft)).safeTransfer(to, refund); // subtlety 2
+
+        usdcOut = optR / USDC_TO_WAD; // Delta_U = Delta^opt_R; 1 R is par 1 USD, floored to 6dp
+        c.sU -= usdcOut; // E_U' = E_U - Delta^out_U (gamma = 0 here, so Delta^out_U = Delta_U)
+
+        _bookFriction(_fund(usdcOut));
+        usdc.safeTransfer(to, usdcOut);
+
+        uint256 rPooled = c.rt.balanceOf(address(poolManager));
+        if (c.rt.totalSupply() != rPooled + c.zR) {
+            revert RLocationInvariantViolated(c.rt.totalSupply(), rPooled + c.zR);
         }
     }
 
@@ -707,6 +782,21 @@ contract MetaVifi {
     function _fullRange(int24 spacing) internal pure returns (int24 lower, int24 upper) {
         lower = TickMath.minUsableTick(spacing);
         upper = TickMath.maxUsableTick(spacing);
+    }
+
+    /// @dev The vpAMM's own reserves for a registered currency, WAD -- `(X_R, Y_F)`, the
+    /// raw amounts `contract_`'s quadratic needs, not the ratio `rho(id)` reports. Read the
+    /// same way `_marks` reads the position's amounts: full-range `LiquidityAmounts` off the
+    /// live price and the position's own liquidity, never off a token balance.
+    function _reserves(Currency storage c) internal view returns (uint256 xR, uint256 yF) {
+        (int24 lower, int24 upper) = _fullRange(c.vpammKey.tickSpacing);
+        PoolId pid = c.vpammKey.toId();
+        (uint160 sqrtPriceX96,,,) = poolManager.getSlot0(pid);
+        (uint128 liq,,) = poolManager.getPositionInfo(pid, address(positionManager), lower, upper, bytes32(c.tokenId));
+        (uint256 amt0, uint256 amt1) = LiquidityAmounts.getAmountsForLiquidity(
+            sqrtPriceX96, TickMath.getSqrtPriceAtTick(lower), TickMath.getSqrtPriceAtTick(upper), liq
+        );
+        (yF, xR) = c.ftIsCurrency0 ? (amt0, amt1) : (amt1, amt0);
     }
 
     /// @dev Books what a venue round trip kept, against the float. `A_U` is the first stage
