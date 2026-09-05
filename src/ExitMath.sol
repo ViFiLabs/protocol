@@ -18,9 +18,14 @@ import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
 /// `b = -[(Y_F + Delta_exit_F) + P_R*X_R]` and `c = Delta_exit_F*X_R` (using `k = X_R*Y_F`),
 /// whose physical root is the amount below. That root is what makes the exit rate-neutral.
 library ExitMath {
-    /// @dev The committed fiat, pool and rate do not describe a solvable exit: the
-    /// discriminant is negative, so no split of this fiat satisfies the identity above.
-    /// Distinct from returning a clamped root, which would quote an exit that cannot settle.
+    /// @dev A FIXED-POINT ARTIFACT, not the mathematical case, and the distinction matters
+    /// because it says what a revert here would mean. Canon's Lemma 2 (`core-maths.md:337`)
+    /// proves the discriminant is *strictly* positive for every `exitF > 0` against positive
+    /// reserves — "no negative-discriminant case exists" — since the two roots straddle the
+    /// pole at `X_R`. So this can only fire when the three `mulDiv` floors below drive `b*b`
+    /// under `4ac` on reserves small enough for a few wei to matter. It is kept rather than
+    /// asserted away because that flooring is real, and it reverts rather than clamping: a
+    /// clamped root would quote an exit that cannot settle.
     error NoRealRoot();
 
     /// @dev `P_R` is zero, so the exercise leg has no price and the quadratic degenerates to
