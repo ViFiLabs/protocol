@@ -103,8 +103,11 @@ contract MetaVifi {
     /// would let anyone inflate the vault's reported assets by sending the core tokens it
     /// never minted.
     /// @dev The cost of that choice is that WHATEVER MOVES EITHER PARKED BOOK MUST MOVE ITS
-    /// LEDGER, or every mark taken off it goes stale. Two things move them today —
-    /// `registerCurrency` and `expansion` — and a third must add its own line here.
+    /// LEDGER, or every mark taken off it goes stale. FOUR things move them today —
+    /// `registerCurrency`, `expansion`, and the two depth passages `addDepth`/`removeDepth`
+    /// (canon's P7/P8), which route through the parked books precisely because canon's
+    /// routing discipline (`core-maths.md:377`) admits no other door to the pool — and a
+    /// fifth must add its own line here.
     struct Currency {
         FT ft;
         RT rt;
@@ -148,6 +151,8 @@ contract MetaVifi {
     error RLocationInvariantViolated(uint256 supply, uint256 located);
     error ExerciseShortfall(uint256 available, uint256 required);
     error PullExceedsHub(uint256 requested, uint256 available);
+    error RemovalExceedsResidual(uint256 requested, uint256 residual);
+    error ParkedFiatShortfall(uint256 required, uint256 available);
 
     IERC20 public immutable usdc;
 
@@ -535,6 +540,169 @@ contract MetaVifi {
         aU += amount;
     }
 
+    /// @notice Canon's P7 (`core-maths.md:406`), the hub's deploy into AMM depth,
+    /// `H_U -> XYZ` = *mint-to-parked* o *balanced push*: `usdcFromHub` dollars leave this
+    /// currency's hub, mint a fresh VARQ pair into its parked books, and the largest
+    /// balanced slice that mint affords enters the vpAMM at the live `rho`.
+    /// @dev THE ROW IS `(+u, +u*lambda, 0, 0, -u | +u(1-lambda), 0)` (`core-maths.md:406`)
+    /// AND IT IS `E_U`-NEUTRAL: `Delta S_U = +u` against `Delta H_U = -u`, so the identity
+    /// `Delta E_U = Delta S_U + Delta Q_U + Delta B_U + Delta H_U` closes at zero. `A_U` is
+    /// untouched — this passage spends committed capital, never float — and no dollar leaves
+    /// the contract, so the singleton bound's `aU + Sum(sU + hU)` is invariant across it.
+    /// @dev IT IS NOT SUPPLY-NEUTRAL, AND A READING THAT SAYS SO HAS CONFUSED THE COMPOSITE
+    /// WITH ITS SECOND LEG. Canon `:608` says P7's "parked-to-pool transfer leg moves no
+    /// supply at all" — the PUSH leg, which is the balanced slice below. The MINT leg
+    /// carries `Delta S_R = +u*lambda` explicitly in the Theorem 1 table (`:603`) and
+    /// `Delta S_F = +u*O_R` in the P7 bullet (`:406`, `Z_F += u O_R`). What is assertable,
+    /// and what the tests assert, is that the supply change across this whole call is the
+    /// mint leg's AND NOTHING ELSE — which is the property that catches an extra mint or
+    /// burn sneaking into a relocation.
+    /// @dev `lambda = 1`, as everywhere else in this POC (`_mintLegs`). Canon's slice
+    /// `q = min(u*lambda, u*O_R/rho)` therefore reduces to `min(u, u*O_R/rho)` and canon's
+    /// fiat-surplus test `O_R^2 >= rho*P_R` — the same inequality written at `lambda = FR` —
+    /// reduces to `rho <= O_R`. Neither is coded as a branch: `getLiquidityForAmounts` takes
+    /// that `min` by construction (it is the smaller of the two legs' liquidities), so the
+    /// fiat-surplus and fiat-bound cases are one line, exactly as canon claims ("one rule, no
+    /// cases, no shortfall").
+    /// @dev THE SLICE IS SIZED OFF THIS MINT'S OWN PROCEEDS, not off the whole parked books,
+    /// and canon's `q` is written in `u` for that reason. Offering the standing `(Z_R, Z_F)`
+    /// would let P7 sweep inventory that arrived by some other row into the pool — a second,
+    /// unrowed relocation riding on this one.
+    /// @dev `navL()` DOES NOT MOVE ACROSS THIS CALL WHILE `O_R = P_R`, AND THAT CONDITION IS
+    /// LOAD-BEARING RATHER THAN INCIDENTAL. Writing the vault's whole mark as
+    /// `S_R - V_F(W_F)` (canon's Proposition 1, quoted inside Proposition 8's own proof at
+    /// `:669`), this call subtracts `u` from
+    /// `hU`, adds `u` to `S_R`, and leaves `W_F` alone — so the only residue is
+    /// `W_F*(1/D - 1/D')`, which is zero exactly when the mint leaves `P_R` where it found
+    /// it, i.e. when `lambda*P_R = O_R`. At `lambda = 1` that is `O_R = P_R`, which is where
+    /// this POC always sits: genesis opens at `P_R = O_R` (`GenesisMath.f0 = X_R*O_R`), every
+    /// leg that mints here mints at `O_R`, and every leg that burns is `P_R`-neutral
+    /// (Proposition 5). Off that point P7 DOES move `navL`, in the direction canon intends —
+    /// a mint above the protocol rate dilutes the circulating claim `V_F(W_F)` and the
+    /// difference accrues to the vault — and calling that a defect would be calling canon's
+    /// funding rule one.
+    /// @dev DEPLOYER-GATED, for `pushToHub`'s reasons and no others: canon's actor is the
+    /// Allocator (`:603`, the P7 row's actor column), this POC has no RBAC, and of the gates that exist the deployer's
+    /// is the one an operation rather than a pointer takes (DESIGN.md tier 1).
+    /// @dev BOUNDED BY `c.hU` AND REVERTING WITH `PullExceedsHub`, the same error
+    /// `pullFromHub` carries, rather than a near-duplicate: this is a second claim on the one
+    /// hub ledger, exactly as `pushToHub` is a third claim on the one float ledger and
+    /// reuses `DrawExceedsMax` for it.
+    function addDepth(bytes32 id, uint256 usdcFromHub) external returns (uint256 rPooled, uint256 fPooled) {
+        if (msg.sender != deployer) revert NotDeployer();
+        Currency storage c = _currency(id);
+        if (usdcFromHub > c.hU) revert PullExceedsHub(usdcFromHub, c.hU);
+
+        // === LEG 1: mint to parked. The hub pays; the escrow and both parked books grow.
+        c.hU -= usdcFromHub;
+        (uint256 mintedF, uint256 mintedR) = _mintLegs(c, usdcFromHub);
+
+        // === LEG 2: the balanced push. Supply-neutral by construction -- it moves tokens
+        // this contract already holds from the parked books into the position, and v4 prices
+        // the slice off the pool's own `slot0`, so `rho` comes out bit-identical.
+        (rPooled, fPooled) = _pushVpamm(c, mintedR, mintedF);
+        c.zR -= rPooled;
+        c.zF -= fPooled;
+
+        // FRE-PI's P step, the same reassertion `expansion` and `contraction` make: the push
+        // leg is the third operation that moves R between its two locations, and Proposition
+        // 9's partition-completeness (`:673`) rests on `S_R = X_R + Z_R` holding after it.
+        uint256 pooled = c.rt.balanceOf(address(poolManager));
+        if (c.rt.totalSupply() != pooled + c.zR) {
+            revert RLocationInvariantViolated(c.rt.totalSupply(), pooled + c.zR);
+        }
+    }
+
+    /// @notice Canon's P8 (`core-maths.md:407`), the de-risk in the other direction,
+    /// `XYZ -> H_U` = *balanced pull* o *exercise-from-parked*: converts `rOut` of this
+    /// currency's redemption tokens back into hub dollars, draining the parked book first and
+    /// reaching into the pool only for the shortfall.
+    /// @dev THE ROW IS `(-r, -r, 0, 0, +r | 0, 0)` AND IT IS `E_U`- AND `C_U`-NEUTRAL.
+    /// `Delta S_U = -r` against `Delta H_U = +r`; `Delta C_U = 0` because escrow and supply
+    /// fall together; and `P_R` is untouched by Proposition 5's argument — the exercise burns
+    /// `r` R against exactly `r*P_R` F, so `(S_F - r P_R)/(S_R - r) = P_R`. A de-risk that
+    /// repriced the currency would be charging the remaining holders for the allocator's
+    /// convenience.
+    /// @dev THE PARKED LAYER DRAINS FIRST, and canon's reason is structural rather than a
+    /// preference (`:377`): the parked books "sit one step from USD", so out-flows drain them
+    /// by construction and the pool last. `Z_R` is spent before a single unit of `X_R` moves.
+    /// @dev NO NAKED BURN EXISTS HERE. Canon's guard (`:407`): "`Z_R` leaves only by
+    /// exercise-with-fiat (neutral) or termination cancellation — no naked burn ... a burn
+    /// without exercise would reprice (`P_R = S_F/S_R` rises) and is a new instrument
+    /// requiring its own ratification". So the fiat leg is not optional and its shortfall is
+    /// a refusal (`ParkedFiatShortfall`), never a smaller burn.
+    /// @dev `navL()` DOES NOT MOVE ACROSS THIS CALL, unconditionally — unlike P7, this leg
+    /// needs no rate condition. Canon's E-8 guard (a) (`:409`): exercising `z` parked R
+    /// "consumes marks `V_R(z) + V_F(z P_R) = z*rho/D + z*P_R/D = z` and yields `z` USD",
+    /// which is why P8 "is a NAV-neutral reclassification at every step". The marks fall by
+    /// exactly the dollars the hub gains, and the balanced pull that precedes the exercise
+    /// moves the same value from the position mark to the parked mark at one `D`.
+    /// @dev THE BOUND IS THE POINT: `Delta_R <= S^res_R` (Definition 8, `:379`; the removal
+    /// bound is stated at `:385`), so the pool
+    /// retains at least `Delta^max_R = x(W_F)` — the redemption depth the entire circulating
+    /// supply would consume if it contracted at once. It reads on the POOL leg alone, not on
+    /// `rOut`: parked R is not purchasable, so spending it cannot degrade what a departing
+    /// holder can buy. `residualDepth(id)` computes it off `ExitMath.optimalR`, the same root
+    /// `contraction` prices its exit with.
+    /// @dev AND THE BOUND CANNOT BE THE BINDING ONE HERE — MEASURED AND PROVED, see
+    /// `residualDepth`. The fiat the exercise needs runs out strictly earlier than the
+    /// residual does, so `ParkedFiatShortfall` is what a caller reaching for too much
+    /// actually hits unless the residual is checked FIRST, which is why it is. The order is
+    /// deliberate: the residual is the senior claim (user redeemability), the parked fiat is
+    /// a feasibility question, and a refusal should name the senior one.
+    /// @dev IT EXERCISES WHAT THE PULL ACTUALLY DELIVERED, which is `rOut` or a wei under it,
+    /// and RETURNS BOTH so the caller is never left to assume. v4 rounds a removal DOWN
+    /// (`SqrtPriceMath.getAmount0Delta`'s `int128` overload, `:268`), so asking the pool for
+    /// `Delta_R` can return `Delta_R - 1`; exercising the request rather than the delivery
+    /// would underflow `zR` by that wei or, worse, book a burn the books did not fund.
+    /// @dev THE DOLLAR LEG FLOORS TO 6 dp AND THE RESIDUE STAYS PROTOCOL-SIDE, exactly as
+    /// `contraction`'s does: `S_R` falls by the full WAD `r` while `S_U` falls by `r` floored,
+    /// so `C_U = S_U - S_R` rises by under one raw USDC unit per call. Favour-the-protocol,
+    /// and the same order of dust every 6dp/18dp boundary in this contract already carries.
+    function removeDepth(bytes32 id, uint256 rOut) external returns (uint256 rExercised, uint256 usdcToHub) {
+        if (msg.sender != deployer) revert NotDeployer();
+        Currency storage c = _currency(id);
+        // P_R, inlined for the reason `contraction` inlines it: `pR(id)` would repeat the
+        // `_currency` lookup this line has already paid for. Read before anything moves; the
+        // balanced pull below is supply-neutral, so it is the same number afterwards.
+        uint256 rate = Math.mulDiv(c.ft.totalSupply(), 1e18, c.rt.totalSupply());
+
+        uint256 fromParked = Math.min(rOut, c.zR);
+        rExercised = fromParked;
+
+        // === LEG 1: the balanced pull, and only for what the parked book could not cover.
+        uint256 fromPool = rOut - fromParked;
+        if (fromPool > 0) {
+            uint256 residual = residualDepth(id);
+            if (fromPool > residual) revert RemovalExceedsResidual(fromPool, residual);
+
+            (uint256 rPulled, uint256 fPulled) = _pullVpamm(c, fromPool);
+            c.zR += rPulled;
+            c.zF += fPulled;
+            rExercised = fromParked + rPulled;
+        }
+
+        // === LEG 2: exercise from parked. Canon's row, and the only door `Z_R` leaves by.
+        uint256 requiredF = Math.mulDiv(rExercised, rate, 1e18); // r * P_R
+        // Cannot be hoisted into the requirements block: the pull above is what tops `Z_F` up
+        // to `r*P_R`, so the question is only answerable on the post-pull state. A revert
+        // unwinds the pull with it, so nothing is half-executed either way.
+        if (requiredF > c.zF) revert ParkedFiatShortfall(requiredF, c.zF);
+
+        usdcToHub = rExercised / USDC_TO_WAD;
+        c.zR -= rExercised;
+        c.zF -= requiredF;
+        c.sU -= usdcToHub;
+        c.hU += usdcToHub;
+        _burn(c, requiredF, rExercised);
+
+        // FRE-PI's P step, as in `addDepth`.
+        uint256 pooled = c.rt.balanceOf(address(poolManager));
+        if (c.rt.totalSupply() != pooled + c.zR) {
+            revert RLocationInvariantViolated(c.rt.totalSupply(), pooled + c.zR);
+        }
+    }
+
     /// @notice Moves idle USDC out of the core and into the AYC venue, where it earns.
     /// @dev Deployer-gated and repeatable — an OPERATION, not a pointer, so it takes the
     /// deployer gate without the once-only clause (DESIGN.md "Core state-setting
@@ -761,9 +929,10 @@ contract MetaVifi {
     /// @dev The VARQ mint leg's own math (ledger ruling D3): `usdcIn` dollars mint
     /// `Delta_R = usdcIn` redemption tokens and `Delta_F = usdcIn * O_R` fiat, credited to
     /// this currency's parked books rather than handed to any caller — `expansion` is
-    /// production's only caller (the test harness's `exposed_mint` is the other, kept out of
-    /// production deliberately, see `MetaVifiHarness`), so there is exactly one place the
-    /// parked ledgers can drift from. Canon
+    /// production's only caller of THIS wrapper (the test harness's `exposed_mint` is the
+    /// other, kept out of production deliberately, see `MetaVifiHarness`); `addDepth` funds
+    /// the same leg from the hub through `_mintLegs` below, so there is still exactly one
+    /// place the parked ledgers can drift from. Canon
     /// (`core-maths.md:87`): redemption tokens live in exactly two places, `X_R` and
     /// `Z_R`, both protocol-internal and never user-held, and "the parked books
     /// `(Z_R, Z_F)` are the only door to the pool — mint and exercise touch only the
@@ -771,9 +940,6 @@ contract MetaVifi {
     /// put R in a third location the R-location invariant `S_R = X_R + Z_R` (`:150`) has
     /// no term for, and Proposition 9's partition-completeness (`:673`) rests on there not
     /// being one.
-    /// @dev lambda is fixed at WAD: the funding rule that varies it is later-milestone
-    /// work, and pinning it keeps this leg and genesis closed-form. At lambda = 1 the R
-    /// leg is Definition 3's nominal par, one redemption token per dollar in.
     /// @dev The dollars are booked to this currency's `sU` and emphatically NOT to `aU`.
     /// Three reasons, and the first two are correctness rather than taste. `aU` is what
     /// `maxDraw()` returns, so crediting the escrow there would let the float strategy
@@ -790,8 +956,32 @@ contract MetaVifi {
     /// the test harness's `exposed_mint`, which has no further use for it) is not left to
     /// call `_currency(id)` a second time for the same lookup and the same `UnknownCurrency`
     /// check it already paid for here.
+    /// @dev IT IS THE USER-FUNDED MINT SPECIFICALLY, and the value math has moved down into
+    /// `_mintLegs` because it now has a second funder. Canon's P7 (`core-maths.md:406`) is
+    /// "mint-to-parked o balanced push", and its mint leg is this one paid for out of `H_U`
+    /// instead of out of a caller's wallet — same row shape, same parked-book credits, no
+    /// `transferFrom` because the dollars are already custodied. Splitting the pull off the
+    /// arithmetic is what keeps ONE place the parked ledgers can drift from, which is the
+    /// whole reason this function was factored out of `expansion` to begin with.
     function _mint(bytes32 id, uint256 usdcIn) internal returns (uint256 ftOut, uint256 rtOut, Currency storage c) {
         c = _currency(id);
+        (ftOut, rtOut) = _mintLegs(c, usdcIn);
+        usdc.safeTransferFrom(msg.sender, address(this), usdcIn);
+    }
+
+    /// @dev The VARQ mint leg's arithmetic and effects, with no funding attached: `usdcIn`
+    /// dollars of escrow mint `Delta_R = usdcIn` redemption tokens and `Delta_F = usdcIn*O_R`
+    /// fiat into this currency's parked books. Two callers fund it two ways — `_mint` pulls
+    /// the dollars off `msg.sender`, `addDepth` (P7) debits them from `c.hU` — and neither
+    /// duplicates a line of the accounting.
+    /// @dev `lambda` IS FIXED AT WAD, here and therefore in both callers: the funding rule
+    /// that varies it is later-milestone work, and pinning it keeps this leg closed-form. At
+    /// `lambda = 1` the R leg is Definition 3's nominal par, one redemption token per dollar.
+    /// @dev THE USDC PULL IS DELIBERATELY NOT IN HERE and the FRE-PI order is better for it,
+    /// not worse: every effect below completes before `_mint`'s external `transferFrom`
+    /// runs. The two `mint` calls in between are this contract's own tokens minted to
+    /// itself — first-party ERC20s with no transfer hook — so they reach nothing.
+    function _mintLegs(Currency storage c, uint256 usdcIn) internal returns (uint256 ftOut, uint256 rtOut) {
         uint256 rate = c.rateSource.rate(); // oR(id), off the entry's own source
         uint256 wad = usdcIn * USDC_TO_WAD;
         ftOut = Math.mulDiv(wad, rate, 1e18);
@@ -801,7 +991,6 @@ contract MetaVifi {
         c.zR += rtOut;
         c.zF += ftOut;
 
-        usdc.safeTransferFrom(msg.sender, address(this), usdcIn);
         c.ft.mint(address(this), ftOut);
         c.rt.mint(address(this), rtOut);
     }
@@ -891,6 +1080,118 @@ contract MetaVifi {
         params[1] = abi.encode(key.currency0, paid0, false);
         params[2] = abi.encode(key.currency1, paid1, false);
         positionManager.modifyLiquidities(abi.encode(actions, params), block.timestamp);
+    }
+
+    /// @dev The balanced push of canon's P7: tops the EXISTING position up with the largest
+    /// slice `(rIn, fIn)` affords at the live price, and returns what each leg actually cost.
+    /// `addDepth` debits the parked books by those two numbers, so they are the point of this
+    /// function as much as the liquidity is.
+    /// @dev `INCREASE_LIQUIDITY`, NOT `MINT_POSITION` (verified against
+    /// `v4-periphery/src/libraries/Actions.sol:10`, and against `PositionManager._increase`
+    /// at `:289`, which gates on `onlyIfApproved(msgSender(), tokenId)` — satisfied because
+    /// this contract OWNS the ERC-721 `registerCurrency` minted). `_mintVpamm` opens a
+    /// currency's one position at genesis and cannot be reused: a second `MINT_POSITION`
+    /// would open a SECOND position under a new `tokenId`, which every mark this contract
+    /// takes — `_marks`, `_reserves`, `navLP` — would then be blind to, because each reads
+    /// the pool under `bytes32(c.tokenId)` as the position's salt.
+    /// @dev PRICE-PRESERVING BY CONSTRUCTION RATHER THAN BY ARITHMETIC. `modifyLiquidity`
+    /// does not touch `slot0`, so `rho(id)` — which reads `sqrtPriceX96` — comes out
+    /// bit-identical, and the slice is balanced at exactly the ratio the pool is standing at.
+    /// This is canon's "the pool exchanges only balanced slices with [the parked layer], at
+    /// the live `rho` (price-preserving)" (`core-maths.md:377`) rented rather than restated.
+    /// @dev `getLiquidityForAmounts` IS CANON'S `min` (`:406`). It returns the smaller of the
+    /// two legs' liquidities, so the leg in surplus simply does not bind and its remainder
+    /// stays parked — fiat-surplus states leave the excess in `Z_F`, fiat-bound states leave
+    /// it in `Z_R`, and neither is a branch here.
+    /// @dev ZERO LIQUIDITY IS A NO-OP, NOT A REVERT, and that is canon's own empty-pool
+    /// boundary (`:406`): "the balanced push is zero and the entire mint stays parked; P7
+    /// does not revert and never opens a pool". `_mintVpamm`'s `NoLiquidityMinted` is the
+    /// opposite rule for the opposite call — a genesis that deployed nothing is a failure,
+    /// a top-up that could not afford a unit of liquidity is not.
+    /// @dev The costs are computed the way `_mintVpamm` computes them and for the same
+    /// reasons: v4's own `SqrtPriceMath` at the pool's own rounding (`roundUp`, the branch
+    /// `Pool.modifyLiquidity` takes for a positive `liquidityDelta` in range), used as BOTH
+    /// the settle amounts and the `amount0Max`/`amount1Max` slippage bounds. The pair is
+    /// self-checking: settle exactly the wrong number in either direction and the lock closes
+    /// on a nonzero delta, which v4 refuses with `CurrencyNotSettled`. That also means a
+    /// FEE-BEARING vpAMM would revert here rather than mis-book the parked debit, and the
+    /// fee is a REGISTRATION PARAMETER rather than a constant — `ViFiFactory:348` takes
+    /// `p.vpammFee` straight into the `PoolKey`. Every currency this POC constructs passes
+    /// zero, so `feesAccrued` is zero and the principal delta is the whole delta; a nonzero
+    /// one is refused here rather than silently mis-debiting `Z_R`/`Z_F` by the fee.
+    function _pushVpamm(Currency storage c, uint256 rIn, uint256 fIn) internal returns (uint256 rPaid, uint256 fPaid) {
+        PoolKey memory key = c.vpammKey;
+        (int24 lower, int24 upper) = _fullRange(key.tickSpacing);
+        uint160 sqrtLower = TickMath.getSqrtPriceAtTick(lower);
+        uint160 sqrtUpper = TickMath.getSqrtPriceAtTick(upper);
+        (uint160 sqrtPriceX96,,,) = poolManager.getSlot0(key.toId());
+
+        (uint256 offer0, uint256 offer1) = c.ftIsCurrency0 ? (fIn, rIn) : (rIn, fIn);
+        uint128 liq = LiquidityAmounts.getLiquidityForAmounts(sqrtPriceX96, sqrtLower, sqrtUpper, offer0, offer1);
+        if (liq == 0) return (0, 0);
+
+        uint256 paid0 = SqrtPriceMath.getAmount0Delta(sqrtPriceX96, sqrtUpper, liq, true);
+        uint256 paid1 = SqrtPriceMath.getAmount1Delta(sqrtLower, sqrtPriceX96, liq, true);
+
+        IERC20(V4Currency.unwrap(key.currency0)).safeTransfer(address(positionManager), paid0);
+        IERC20(V4Currency.unwrap(key.currency1)).safeTransfer(address(positionManager), paid1);
+
+        bytes memory actions =
+            abi.encodePacked(uint8(Actions.INCREASE_LIQUIDITY), uint8(Actions.SETTLE), uint8(Actions.SETTLE));
+        bytes[] memory params = new bytes[](3);
+        params[0] = abi.encode(c.tokenId, liq, SafeCast.toUint128(paid0), SafeCast.toUint128(paid1), bytes(""));
+        params[1] = abi.encode(key.currency0, paid0, false);
+        params[2] = abi.encode(key.currency1, paid1, false);
+        positionManager.modifyLiquidities(abi.encode(actions, params), block.timestamp);
+
+        (fPaid, rPaid) = c.ftIsCurrency0 ? (paid0, paid1) : (paid1, paid0);
+    }
+
+    /// @dev The balanced pull of canon's P8, the exact mirror of `_pushVpamm`: takes the
+    /// slice of the position worth `rWanted` redemption tokens back into this contract, and
+    /// returns what BOTH legs actually delivered.
+    /// @dev `DECREASE_LIQUIDITY` + two explicit `TAKE`s (`Actions.sol:11` and `:43`).
+    /// `TAKE_PAIR` would have swept the whole credit whatever it turned out to be, which is
+    /// precisely the readback this contract refuses to book off: naming the amounts makes the
+    /// call self-checking the way `_pushVpamm`'s settles are — a credit larger than the two
+    /// numbers below leaves a positive delta and v4 closes the lock with `CurrencyNotSettled`.
+    /// The same numbers are passed as `amount0Min`/`amount1Min`, so the periphery's own
+    /// `validateMinOut` refuses a pool that pays even one wei less.
+    /// @dev THE LIQUIDITY IS DERIVED FROM THE R LEG ALONE, not from a pair of offers. P8's
+    /// quantity is `Delta_R`; the fiat leg is whatever `rho` makes it, which is the definition
+    /// of a balanced slice. `getLiquidityForAmount0`/`1` are the exact inverses of the
+    /// `getAmountXDelta` used to price it back, so the round trip loses at most the one wei
+    /// the floor discards.
+    /// @dev IT DELIVERS AT MOST `rWanted`, NEVER MORE. v4 rounds a removal DOWN, so the
+    /// caller must exercise what came back rather than what it asked for — favour-the-
+    /// protocol, and the residue stays in the pool where it was already protocol-owned.
+    function _pullVpamm(Currency storage c, uint256 rWanted) internal returns (uint256 rGot, uint256 fGot) {
+        PoolKey memory key = c.vpammKey;
+        (int24 lower, int24 upper) = _fullRange(key.tickSpacing);
+        uint160 sqrtLower = TickMath.getSqrtPriceAtTick(lower);
+        uint160 sqrtUpper = TickMath.getSqrtPriceAtTick(upper);
+        (uint160 sqrtPriceX96,,,) = poolManager.getSlot0(key.toId());
+
+        // R is currency1 exactly when FT is currency0, so the leg that prices it is
+        // `amount1` over `[sqrtLower, sqrtPrice]` and otherwise `amount0` over
+        // `[sqrtPrice, sqrtUpper]` -- the two halves `getAmountsForLiquidity` reads back.
+        uint128 liq = c.ftIsCurrency0
+            ? LiquidityAmounts.getLiquidityForAmount1(sqrtLower, sqrtPriceX96, rWanted)
+            : LiquidityAmounts.getLiquidityForAmount0(sqrtPriceX96, sqrtUpper, rWanted);
+        if (liq == 0) return (0, 0);
+
+        uint256 got0 = SqrtPriceMath.getAmount0Delta(sqrtPriceX96, sqrtUpper, liq, false);
+        uint256 got1 = SqrtPriceMath.getAmount1Delta(sqrtLower, sqrtPriceX96, liq, false);
+
+        bytes memory actions =
+            abi.encodePacked(uint8(Actions.DECREASE_LIQUIDITY), uint8(Actions.TAKE), uint8(Actions.TAKE));
+        bytes[] memory params = new bytes[](3);
+        params[0] = abi.encode(c.tokenId, liq, SafeCast.toUint128(got0), SafeCast.toUint128(got1), bytes(""));
+        params[1] = abi.encode(key.currency0, address(this), got0);
+        params[2] = abi.encode(key.currency1, address(this), got1);
+        positionManager.modifyLiquidities(abi.encode(actions, params), block.timestamp);
+
+        (fGot, rGot) = c.ftIsCurrency0 ? (got0, got1) : (got1, got0);
     }
 
     /// @dev The widest range the given tick spacing admits. Full-range is what makes the
@@ -1086,8 +1387,9 @@ contract MetaVifi {
     /// inflating what the Yearn vault reports as its assets, which is the whole reason the
     /// position above is priced out of the PoolManager's accounting too. The cost is that
     /// WHATEVER MOVES EITHER PARKED BOOK MUST MOVE ITS LEDGER, or the mark here goes stale
-    /// -- `registerCurrency` and `expansion` are the two that do today, and the `Currency`
-    /// struct carries the same warning at the declaration.
+    /// -- `registerCurrency`, `expansion` and the two depth passages `addDepth`/`removeDepth`
+    /// are the four that do today, and the `Currency` struct carries the same warning at the
+    /// declaration.
     /// @dev `Z_R` is marked at `rho/D`, NOT at par. A parked redemption token cannot be
     /// exercised on its own -- it needs commensurate fiat at `P_R`, and the pair realizes
     /// par exactly: `V_R(z) + V_F(z*P_R) = z*rho/D + z*P_R/D = z`. Booking `Z_R` at par
@@ -1165,6 +1467,48 @@ contract MetaVifi {
             total += currencies[id].hU + (position + parked) / USDC_TO_WAD;
         }
         return total;
+    }
+
+    /// @notice Canon's Definition 8 (`core-maths.md:379`): the residual
+    /// `S^res_R = X_R - Delta^max_R`, the pool depth `removeDepth` (P8) may take, WAD.
+    /// @dev `Delta^max_R = x(W_F)` is "the redemption depth consumed if the ENTIRE
+    /// circulating supply contracts" — `ExitMath.optimalR` at the full circulating fiat,
+    /// which is the same root `contraction` prices one holder's exit with. Rented, not
+    /// re-derived: canon is explicit that `vfe-maths`'s `R_th` names the wrong quantity, is
+    /// linear/no-slippage, AND states its constraint backwards (`:387`).
+    /// @dev IT READS ON `X_R`, THE POOL RESERVE, NOT ON `S_R`, and canon calls that
+    /// re-basing "the seniority protection" itself (`:409`): parked R is not purchasable —
+    /// a departing holder can buy R only from the pool — so a bound on `S_R` would inflate by
+    /// exactly `Z_R` and let removals drain below the service reserve.
+    /// @dev `W_F` IS DERIVED FROM THE LEDGERS, never from `ft.balanceOf` of a holder:
+    /// `S_F - Y_F - Z_F` is what is neither pooled nor parked, hence circulating. `Y_F` comes
+    /// off the position's liquidity (`_reserves`) and rounds DOWN, so this over-states `W_F`
+    /// by that residue, which over-states `Delta^max_R` and UNDER-states the removable
+    /// residual — favour-the-protocol, the direction a reserve must round.
+    /// @dev THIS BOUND CANNOT BE THE BINDING CONSTRAINT ON `removeDepth`, AND THE PROOF IS
+    /// CANON'S OWN LEMMA 3. Write the fiat the exercise needs against the fiat the parked
+    /// book plus the pulled slice can supply: `Z_R + Delta_R` R costs `(Z_R + Delta_R) P_R`
+    /// fiat and is funded by `Z_F + rho*Delta_R`, so the exercise is affordable only while
+    /// `Delta_R <= (Z_F - Z_R P_R)/(P_R - rho)`. Substituting the fiat partition
+    /// `S_F = Y_F + Z_F + W_F` into `P_R = S_F/(X_R + Z_R)` gives
+    /// `(P_R - rho) X_R = Z_F + W_F - P_R Z_R`, and the two ceilings then differ by exactly
+    /// `[(P_R - rho) x(W_F) - W_F] / (P_R - rho)` — independent of `Z_R`. Lemma 3 (`:389`)
+    /// proves `x(W_F) < W_F/D = W_F/(P_R + rho) <= W_F/(P_R - rho)`, so that difference is
+    /// strictly NEGATIVE for every `W_F > 0`: the parked fiat runs out first, always, and the
+    /// two ceilings coincide only at `W_F = 0` — canon's own "a currency whose circulating
+    /// fiat falls to zero retains no `W_F`-service reserve, so P8 drains `X_R` flat"
+    /// (`:406`). Measured at `test/Depth.t.sol`'s genesis: fiat ceiling 38,947 R against a
+    /// residual of 40,115 R. The bound is therefore checked FIRST in `removeDepth` and is
+    /// belt-and-braces against the day the exercise can source fiat from anywhere but `Z_F`
+    /// (canon's §5.5 forced realization is exactly that day) — not dead weight, but not the
+    /// wall an over-large removal hits first either.
+    function residualDepth(bytes32 id) public view returns (uint256) {
+        Currency storage c = _currency(id);
+        (uint256 xR, uint256 yF) = _reserves(c);
+        uint256 sF = c.ft.totalSupply();
+        uint256 wF = sF - yF - c.zF; // what is neither pooled nor parked
+        uint256 deltaMaxR = ExitMath.optimalR(wF, xR, yF, Math.mulDiv(sF, 1e18, c.rt.totalSupply()));
+        return xR > deltaMaxR ? xR - deltaMaxR : 0;
     }
 
     /// @dev Reverts UnknownCurrency for an id registerCurrency (Task 4) has never written.
