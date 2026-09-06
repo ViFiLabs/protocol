@@ -26,6 +26,17 @@ abstract contract ForkFixture is Test {
     /// that has genuinely gone wrong still terminates.
     uint256 internal constant HOOK_MINE_LIMIT = 163_840;
 
+    /// @dev Canon's `RR^max` (`core-maths.md:419`) for every core the suite constructs, WAD:
+    /// the reserve-ratio cap `convertExcessHeadroom` (P5) harvests above. Canon fixes no
+    /// value for it — it is a Curator parameter inside deploy-time bounds (Definition 6) —
+    /// so this is a fixture choice, not a protocol constant.
+    /// @dev A GENESIS AT `zeta = 0.5` OPENS ABOVE IT, DELIBERATELY. Definition 10 gives
+    /// `S_U = Delta^gen_U` against `S_R = (1-zeta)Delta^gen_U`, so `RR = 1/(1-zeta) = 2`
+    /// at every genesis in this suite — above 1.5, which means P5 has real excess to harvest
+    /// from any suite's fixture rather than needing a state built for it. `Headroom.t.sol`
+    /// deploys its own core at `RR^max = 2` where it needs the at-the-cap boundary instead.
+    uint256 internal constant RR_MAX = 1.5e18;
+
     address internal issuer = makeAddr("issuer");
     address internal lp = makeAddr("lp");
 

@@ -170,7 +170,7 @@ contract FactoryTest is ForkFixture {
     function setUp() public override {
         super.setUp();
         rateSource = address(new ChainlinkRateSource(Addresses.NGN_USD_FEED));
-        meta = new MetaVifi(Addresses.USDC, Addresses.POOL_MANAGER, Addresses.POSITION_MANAGER);
+        meta = new MetaVifi(Addresses.USDC, Addresses.POOL_MANAGER, Addresses.POSITION_MANAGER, RR_MAX);
         factory = new ViFiFactory(meta);
         // `lp` stands in for the Task-9 float strategy, exactly as Genesis.t.sol does: the
         // vpAMM leg is drawn out of the float, so the float has to be fillable.
@@ -484,7 +484,7 @@ contract FactoryTest is ForkFixture {
             (g.xR + g.cU) / 1e12,
             "aU falls by the WHOLE provision: the (1-zeta) mint leg plus the zeta buffer"
         );
-        assertEq(meta.currency(id).hU, g.cU / 1e12, "and the buffer half of it is the hub, not the escrow");
+        assertEq(meta.cU(id), g.cU / 1e12, "and the buffer half of it is the convergence purse, not the mint leg");
         assertEq(IERC20(Addresses.USDC).balanceOf(address(meta)), GENESIS_FLOAT, "the USDC itself never moved");
         assertEq(meta.currency(id).rt.totalSupply(), g.xR, "X_R = S_R, all of it minted");
     }

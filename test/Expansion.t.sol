@@ -45,7 +45,7 @@ contract ExpansionTest is ForkFixture {
     function setUp() public override {
         super.setUp();
         rateSource = address(new ChainlinkRateSource(Addresses.NGN_USD_FEED));
-        meta = new MetaVifi(Addresses.USDC, Addresses.POOL_MANAGER, Addresses.POSITION_MANAGER);
+        meta = new MetaVifi(Addresses.USDC, Addresses.POOL_MANAGER, Addresses.POSITION_MANAGER, RR_MAX);
         router = new ViFiRouter(Addresses.POOL_MANAGER, address(meta));
         meta.setFloatStrategy(lp);
         meta.setRouter(address(router));

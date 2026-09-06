@@ -93,6 +93,10 @@ contract MetaVifi {
     /// @dev It is USDC 6 dp, the same domain as `sU` and `aU`, and NOT the WAD the parked
     /// books carry: the hub holds dollars, not fiat or redemption tokens, so it is marked
     /// at par and enters `navL()` without passing through `D`.
+    /// @dev THERE IS NO `cU` FIELD BESIDE IT AND THAT IS DELIBERATE. Canon's fourth USD
+    /// bucket `C_U` is the derived over-collateralization `S_U - S_R` (`core-maths.md:72`),
+    /// not a ledger — the four-term escrow is `E_U = S_U + Q_U + B_U + H_U` and `C_U` is
+    /// outside it. It is read through `cU(id)`, and the reasoning is in `_headroom`.
     /// @dev `tokenId` is the ONLY handle the core keeps on its position. The position's v4
     /// key is `(vpammKey.toId(), positionManager, fullRange, bytes32(tokenId))` — owned by
     /// the periphery inside the PoolManager, and by this contract at the ERC-721 — so an
@@ -153,6 +157,9 @@ contract MetaVifi {
     error PullExceedsHub(uint256 requested, uint256 available);
     error RemovalExceedsResidual(uint256 requested, uint256 residual);
     error ParkedFiatShortfall(uint256 required, uint256 available);
+    error RrMaxBelowPar(uint256 rrMax);
+    error HeadroomWithinCap(uint256 rr, uint256 rrMax);
+    error HeadroomNegative(uint256 sU, uint256 sR);
 
     IERC20 public immutable usdc;
 
@@ -167,6 +174,28 @@ contract MetaVifi {
     IPositionManager public immutable positionManager;
 
     address public immutable deployer;
+
+    /// @notice Canon's `RR^max` (`core-maths.md:419`), WAD: the reserve ratio `RR = S_U/S_R`
+    /// above which `convertExcessHeadroom` (P5) harvests the excess back to the hub.
+    /// @dev IT IS A PROFIT-HARVEST THRESHOLD, NOT A SAFETY PARAMETER, and canon says so in
+    /// those words (`core-maths.md:650`, user-approved 2026-07-04): it is "the level above
+    /// which marginal inflow (P4 yield, the P1 `(1-lambda)` slice) overflows to `H_U` — the
+    /// point where the protocol stops padding the repricing budget and starts realizing the
+    /// devaluation as market-maker profit", with "no adequacy constraint on the other side"
+    /// because a drained buffer lands in s4's graceful posture rather than in insolvency. A
+    /// cap that a fresh genesis already sits above is therefore a policy choice and not a
+    /// misconfiguration — at `zeta` the genesis ratio is `1/(1-zeta)` by Definition 10.
+    /// @dev A CONSTRUCTOR IMMUTABLE RATHER THAN A GOVERNED SETTER, and that is the scope
+    /// boundary rather than a claim about canon. Canon calls the convert leg "keeper —
+    /// mechanical, a cap not a judgment" (`core-maths.md:419`), which makes `RR^max` the
+    /// judgment: a Curator parameter inside deploy-time bounds (Definition 6). RBAC is
+    /// deliberately out of this milestone, so the parameter is frozen at construction — a
+    /// setter would be inventing the governance role the milestone declined to build.
+    /// @dev FLOORED AT WAD BY THE CONSTRUCTOR. Canon's I2 makes `RR = 1` a floor and not a
+    /// band ("the pause cannot re-arm below `RR = 1`", `core-maths.md:236`), so a cap under
+    /// par would have P5 harvest the convergence purse past empty and into the escrow
+    /// standing behind live claims.
+    uint256 public immutable rrMax;
 
     /// @notice The float: undeployed USD, and the ceiling `maxDraw()` reports and
     /// `drawFloat` enforces.
@@ -186,6 +215,10 @@ contract MetaVifi {
     /// @dev The raw balance is still not a valid stand-in for the float on its own — `aU`
     /// is the undeployed remainder, not the total custodied — so a test that observes the
     /// two equal without a registered currency has shown the sum, not the float.
+    /// @dev `C_U` IS NOT A THIRD TERM IN THIS SUM and adding one would double-count. The
+    /// escrow identity is `E_U = S_U + Q_U + B_U + H_U` (`core-maths.md:147`); the purse
+    /// lives INSIDE `S_U` as `S_U - S_R`, which is why the airlock's two headroom passages
+    /// move `sU` against `hU` and leave this sum alone.
     uint256 public aU; // the float, USDC 6 dp
 
     /// @notice The Yearn float strategy (Task 9), the only address allowed to call
@@ -255,11 +288,13 @@ contract MetaVifi {
         _;
     }
 
-    constructor(address usdc_, address poolManager_, address positionManager_) {
+    constructor(address usdc_, address poolManager_, address positionManager_, uint256 rrMax_) {
+        if (rrMax_ < 1e18) revert RrMaxBelowPar(rrMax_);
         usdc = IERC20(usdc_);
         poolManager = IPoolManager(poolManager_);
         positionManager = IPositionManager(positionManager_);
         deployer = msg.sender;
+        rrMax = rrMax_;
     }
 
     /// @notice One-time binding of the float strategy. The core is constructed before
@@ -400,6 +435,10 @@ contract MetaVifi {
     /// protocol, per this file's own rounding convention, and the same order of dust every
     /// 6dp/18dp boundary in this contract already carries (`_mint`'s `ftOut`, `ExitMath`'s
     /// own floor); left unswept rather than invented a sub-cent accounting entry to zero it.
+    /// @dev AND `navL()` COUNTS IT NOW, which it did not before `C_U` had a term. The unit is
+    /// real backing the protocol keeps against a claim it burned in full, so a nav that
+    /// dropped it was understating the vault by exactly the residue every exit leaves.
+    /// `Route.t.sol`'s round trip asserts the two moves are the same move.
     function contraction(bytes32 id, uint256 exitF, address to) external onlyRouter returns (uint256 usdcOut) {
         Currency storage c = _currency(id);
         // P_R inlined rather than `pR(id)`, which would repeat the `_currency` lookup and
@@ -549,6 +588,14 @@ contract MetaVifi {
     /// `Delta E_U = Delta S_U + Delta Q_U + Delta B_U + Delta H_U` closes at zero. `A_U` is
     /// untouched — this passage spends committed capital, never float — and no dollar leaves
     /// the contract, so the singleton bound's `aU + Sum(sU + hU)` is invariant across it.
+    /// @dev THE ROW'S `C_U` TERM IS WIRED AND IT IS ZERO, which are two different facts and
+    /// both are worth stating. Canon's P7 carries `Delta C_U = +u(1-lambda)` (`:603`) — the
+    /// above-par premium an expansion pays when issuance is throttled. It is not dropped
+    /// here: `C_U = S_U - S_R` (`core-maths.md:72`) is derived, so this call's
+    /// `Delta S_U = +u` against `_mintLegs`' `Delta S_R = +u*lambda` IS that term, for any
+    /// `lambda` the funding rule ever produces. At the `lambda = 1` this POC is pinned to it
+    /// evaluates to zero, which is why `cU(id)` does not move across a P7 today — the
+    /// arithmetic is present and the input is one, not the other way round.
     /// @dev IT IS NOT SUPPLY-NEUTRAL, AND A READING THAT SAYS SO HAS CONFUSED THE COMPOSITE
     /// WITH ITS SECOND LEG. Canon `:608` says P7's "parked-to-pool transfer leg moves no
     /// supply at all" — the PUSH leg, which is the balanced slice below. The MINT leg
@@ -658,7 +705,8 @@ contract MetaVifi {
     /// @dev THE DOLLAR LEG FLOORS TO 6 dp AND THE RESIDUE STAYS PROTOCOL-SIDE, exactly as
     /// `contraction`'s does: `S_R` falls by the full WAD `r` while `S_U` falls by `r` floored,
     /// so `C_U = S_U - S_R` rises by under one raw USDC unit per call. Favour-the-protocol,
-    /// and the same order of dust every 6dp/18dp boundary in this contract already carries.
+    /// and the same order of dust every 6dp/18dp boundary in this contract already carries —
+    /// booked rather than lost, since `navL()` reads `C_U` (`_headroom`).
     function removeDepth(bytes32 id, uint256 rOut) external returns (uint256 rExercised, uint256 usdcToHub) {
         if (msg.sender != deployer) revert NotDeployer();
         Currency storage c = _currency(id);
@@ -701,6 +749,79 @@ contract MetaVifi {
         if (c.rt.totalSupply() != pooled + c.zR) {
             revert RLocationInvariantViolated(c.rt.totalSupply(), pooled + c.zR);
         }
+    }
+
+    /// @notice Canon's P6 (`core-maths.md:420`), the airlock's deploy leg `H_U -> C_U`:
+    /// moves `d` dollars out of this currency's hub and into its convergence purse, where
+    /// they can pay for repricing.
+    /// @dev THE ROW IS `(+d, 0, 0, 0, -d | +d, 0)` (`core-maths.md:602`) AND IT IS
+    /// `E_U`-NEUTRAL. `Delta S_U = +d` against `Delta H_U = -d`, so the four-term escrow
+    /// identity `E_U = S_U + Q_U + B_U + H_U` (`:147`) closes at zero. `Delta C_U = +d`
+    /// follows from the identity rather than from a second write — see `cU` below — which is
+    /// why there is no `c.cU` line here and why there could not be one that stayed honest.
+    /// @dev THE `E_U`-NEUTRAL SUM IS `sU + hU`, NOT `sU + hU + cU`. `C_U` is not a fifth
+    /// bucket: canon defines it as the derived over-collateralization `C_U = S_U - S_R`
+    /// (`core-maths.md:72`, `:100`, `:149`) and deliberately leaves it OUT of the four-term
+    /// escrow, which is why Theorem 1's table prints it after the bar rather than inside
+    /// the identity being conserved (`:596`). A sum that added `cU` to `sU` would count the
+    /// same dollars twice and move by `+d` across this call.
+    /// @dev `navL()` CANNOT MOVE ACROSS THIS CALL, for `pushToHub`'s reason with the buckets
+    /// swapped: `navL()` adds `hU` and `C_U` per currency, both at par and both outside the
+    /// `USDC_TO_WAD` truncation the two marks share, so `-d` on the first and `+d` on the
+    /// second cancel exactly with no rounding anywhere on the path.
+    /// @dev DEPLOYER-GATED, unlike `convertExcessHeadroom` below, and canon draws that line
+    /// itself. P6's actor column is **governance** (`:602`) because the deploy is "a *spend*
+    /// of the capital owners' money in defense of a strengthening currency, gated
+    /// accordingly" (`:420`); P5's is a keeper. This POC has no RBAC (milestone scope), so
+    /// the spend takes the deployer gate `pushToHub` and `addDepth` take — an operation
+    /// rather than a pointer, DESIGN.md tier 1.
+    /// @dev BOUNDED BY `c.hU` AND REVERTING `PullExceedsHub`, the third claim on the one hub
+    /// ledger after `pullFromHub` and `addDepth`, and reusing their error for the same reason
+    /// they share it rather than a near-duplicate.
+    function deployHubToHeadroom(bytes32 id, uint256 d) external {
+        if (msg.sender != deployer) revert NotDeployer();
+        Currency storage c = _currency(id);
+        if (d > c.hU) revert PullExceedsHub(d, c.hU);
+
+        _deployToHeadroom(c, d);
+    }
+
+    /// @notice Canon's P5 (`core-maths.md:419`), the airlock's convert leg `C_U -> H_U`:
+    /// harvests the purse's excess over the reserve-ratio cap back to the hub, where it is
+    /// withdrawable through `pullFromHub`. Reverts when the currency is inside its cap.
+    /// @dev THE ROW IS `(-e, 0, 0, 0, +e | -e, 0)` (`core-maths.md:601`), the exact mirror of
+    /// P6 and `E_U`-neutral on the same `sU + hU` sum.
+    /// @dev THE THRESHOLD IS COMPUTABLE HERE FOR THE FIRST TIME. Canon harvests
+    /// `e = C_U - (RR^max - 1) S_R` when `RR = S_U/S_R > RR^max`; both `C_U` and `RR` read on
+    /// `S_R`, which this contract only started being able to name against `S_U` once the
+    /// airlock separated the buckets. Substituting `C_U = S_U - S_R` collapses the harvest to
+    /// `e = S_U - RR^max * S_R` — algebraically canon's expression, with no intermediate that
+    /// can underflow when `RR < 1` and no second reading of `S_R`.
+    /// @dev THE RETAINED LEG ROUNDS UP, so the purse is left at or ABOVE the cap and never a
+    /// unit under it. Favour-the-protocol per this file's convention, and here that direction
+    /// is the repricing capacity of a live currency rather than dust: a floor would harvest
+    /// one unit too much on every call that does not divide exactly.
+    /// @dev PERMISSIONLESS, AND THAT IS CANON'S OWN WORD FOR IT rather than a convenience.
+    /// The P5 row's actor is a **keeper** and canon spells out why — "mechanical, a cap not a
+    /// judgment" (`core-maths.md:419`): the judgment is `RR^max`, fixed at construction, and
+    /// what is left is arithmetic anyone may run. AGENTS.md section 6 says permissionless
+    /// keeper entry points carry no gate, and `markYield` already takes that shape here. The
+    /// call is `navL()`-neutral and `E_U`-neutral, so there is nothing to grief: it moves
+    /// dollars between two buckets of the same VFE, both marked at par, and can only fire
+    /// above a cap it cannot itself move.
+    /// @dev `S_R = 0` IS NOT A SPECIAL CASE AND IS NOT GUARDED. With no redemption tokens
+    /// outstanding the cap retains `RR^max * 0 = 0` and the whole escrow is excess — canon's
+    /// formula evaluated at the boundary, not an approximation of it. `rr(id)` reports that
+    /// state as `type(uint256).max`, which is only ever an error payload here.
+    function convertExcessHeadroom(bytes32 id) external returns (uint256 e) {
+        Currency storage c = _currency(id);
+        uint256 sR = c.rt.totalSupply() / USDC_TO_WAD;
+        uint256 retained = Math.mulDiv(rrMax, sR, 1e18, Math.Rounding.Ceil); // RR^max * S_R
+        if (c.sU <= retained) revert HeadroomWithinCap(rr(id), rrMax);
+
+        e = c.sU - retained; // (S_U - S_R) - (RR^max - 1) S_R
+        c.sU -= e;
+        c.hU += e;
     }
 
     /// @notice Moves idle USDC out of the core and into the AYC venue, where it earns.
@@ -766,14 +887,17 @@ contract MetaVifi {
     /// only 100,000 was ever free, and drawing it left a live currency with zero repricing
     /// capacity, violating canon's access invariant (`core-maths.md:423`) by exactly `C_U`.
     /// `maxDraw()` needed no change; the buffer needed to leave.
-    /// @dev THIS IS THE FIRST HALF OF A COMPOSITE AND THE INTERMEDIATE IS DELIBERATE.
-    /// Canon's Definition 10 (`core-maths.md:566`) says the genesis state is `H_U = 0` with
-    /// the buffer already in `C_U`, arriving "by the float-leg and P6 rows" — a composite of
-    /// two rows, not one. This lands the float leg only, so genesis here leaves
-    /// `H_U = zeta*Delta^gen_U` and `C_U = 0`. That is NOT canon's genesis state and is not
-    /// claimed to be: `C_U` does not exist as a bucket in this contract yet, and the P6 row
-    /// that completes the composite arrives with it. A reader comparing this against
-    /// Definition 10 today will find exactly that one gap and no other.
+    /// @dev THE COMPOSITE IS COMPLETE AND THE GENESIS STATE IS NOW DEFINITION 10 EXACTLY.
+    /// Canon (`core-maths.md:566`) says the buffer arrives "by the float-leg and P6 rows" — a
+    /// composite of two rows, not one — and the milestone landed them one at a time. The
+    /// float leg alone left `H_U = zeta*Delta^gen_U, C_U = 0`, a state canon does not
+    /// describe; the `_deployToHeadroom` call below is the P6 row that closes it, so the
+    /// published entry has `S_U = E_U = Delta^gen_U`, `H_U = 0` and
+    /// `C_U = S_U - S_R = zeta*Delta^gen_U`, which is Definition 10 term for term.
+    /// @dev `g.cU` HAS ITS CONSUMER, and that is the proof the bucket is real rather than a
+    /// name. `GenesisMath` computed `zeta*Delta^gen_U` for four milestones and nothing read
+    /// it. It is now the buffer's draw AND the value `cU(id)` reports afterwards, to the
+    /// unit — which is only true because the two share one floor (`_headroom`).
     /// @dev THE `USDC_TO_WAD` FLOOR IS TAKEN ON EACH LEG SEPARATELY, not on the sum, so the
     /// two are booked at the same granularity every other 6-dp bucket in this contract uses.
     /// Both residues stay in `aU`, which is where the `g.xR` residue already went.
@@ -895,10 +1019,11 @@ contract MetaVifi {
         // push. Closing it properly is a guard, not an ordering.
         //
         // `sU` is Theorem 1's P0 mint-leg row, `Delta S_U = +(1-zeta)*Delta^gen_U`
-        // (`core-maths.md:596`) — exactly the mint leg's draw, and the buffer is
-        // deliberately NOT in it: canon's P0 row is the mint leg alone, and the buffer
-        // arrives on the separate float-leg row (`:605`) that `hU` below books. `aU + sU +
-        // hU` is conserved across a genesis and the USDC itself never moves.
+        // (`core-maths.md:596`) — exactly the mint leg's draw, and the buffer is not in it
+        // YET: canon's P0 row is the mint leg alone, and the buffer arrives on the separate
+        // float-leg row (`:605`) that `hU` books two lines down, then moves on by the P6 row
+        // at the end of this function. `aU + sU + hU` is conserved across all three and the
+        // USDC itself never moves.
         //
         // Both parked books are the difference between what this contract MINTED and what
         // left it, never a balance read. Canon's partition leaves no third place for either
@@ -922,6 +1047,14 @@ contract MetaVifi {
         c.hU = hub;
         currencies[id] = c;
         currencyIds.push(id);
+
+        // THE SECOND ROW OF CANON'S GENESIS COMPOSITE, and the one that makes this function
+        // Definition 10 rather than most of it. The three lines above are P0's mint leg
+        // (`S_U = (1-zeta)Delta^gen_U`) and the float leg (`H_U = zeta*Delta^gen_U`); this is
+        // the P6 deploy that moves the buffer on to where the definition says it sits, so the
+        // published state is `S_U = E_U = Delta^gen_U`, `H_U = 0`, `C_U = zeta*Delta^gen_U`
+        // (`core-maths.md:566`). It is the live passage's own effect, not a copy of it.
+        _deployToHeadroom(currencies[id], hub);
 
         IERC20(address(c.ft)).safeTransfer(c.issuer, g.wF);
     }
@@ -1219,6 +1352,20 @@ contract MetaVifi {
         (yF, xR) = c.ftIsCurrency0 ? (amt0, amt1) : (amt1, amt0);
     }
 
+    /// @dev Canon's P6 effect, factored out because it has TWO callers rather than for
+    /// symmetry: `deployHubToHeadroom` is the standalone governance row, and
+    /// `registerCurrency` composes the same row onto the float leg to reach canon's genesis
+    /// state (Definition 10, `core-maths.md:566`, "the buffer arrives by the float-leg and
+    /// P6 rows"). One place the two buckets can move against each other means the composite
+    /// genesis and the live passage cannot drift.
+    /// @dev THE BOUND LIVES IN THE CALLERS, not here. `deployHubToHeadroom` checks `d` against
+    /// `c.hU` and names the refusal; `registerCurrency` deploys exactly the hub it credited
+    /// two lines earlier, so a check there could not fire.
+    function _deployToHeadroom(Currency storage c, uint256 d) internal {
+        c.hU -= d;
+        c.sU += d;
+    }
+
     /// @dev Books what a venue round trip kept, against the float. `A_U` is the first stage
     /// of canon's own impairment waterfall (§5.5, `core-maths.md:425`), and putting the
     /// dollars to work is the float's decision, so the float is what carries the cost of it.
@@ -1282,29 +1429,42 @@ contract MetaVifi {
         return aU;
     }
 
-    /// @notice Recognizes what the AYC position has earned since the last mark, crediting
-    /// the float. Permissionless: it moves value in one direction only, toward the vault.
-    /// @dev CANON §5.5 (`core-maths.md:425`) puts recognized yield in as headroom —
-    /// `E_U' = E_U + y`, `S_U' = S_U + y`, hence `C_U' = C_U + y`, and it is `C_U` that sits
-    /// in `NAV_LP`. THIS POC STILL HAS NO `C_U` BUCKET, so the credit lands in `aU`, and
-    /// that is now a KNOWN DIVERGENCE from canon's P4 row rather than the identification it
-    /// used to be. It used to be exact-enough: `registerCurrency` drew only
-    /// `(1-zeta)*provision`, the buffer stayed behind in `aU`, and so the float genuinely
-    /// WAS this protocol's convergence purse (D32). The airlock split ended that — the
-    /// buffer is drawn into each currency's `hU` now, and `aU` is the float and nothing
-    /// else. Crediting `aU` is therefore the nearest bucket this contract has, not canon's
-    /// row; the row is `+y` to `S_U` and `C_U` with `Delta H_U = 0`, so this cannot simply be
-    /// re-pointed at `hU` either. It becomes correct when `C_U` arrives.
-    /// @dev An earlier draft of the plan said to credit `sU`; that was wrong — `navL()` does
-    /// not read `sU`, so the yield would have been recognized into a number nobody values
-    /// and the vault would have seen nothing.
-    /// @dev NO CROSS-CURRENCY SPLIT, and canon's `∝ E_U` is not being ignored. That split
-    /// exists because canon gives every VFE its own `C_U`; the credit here lands in the one
-    /// singleton float standing behind all of them, so there is nothing to apportion. When
-    /// `C_U` is separated per currency, this is where the split arrives.
-    /// @dev EXACTLY THE INVERSE OF THE FRICTION BOOKING. `_bookFriction` debits `aU` when a
-    /// venue round trip keeps a raw unit; this credits `aU` when the venue earns. One bucket,
-    /// opposite signs, which is what makes the pair legible.
+    /// @notice Recognizes what the AYC position has earned since the last mark, crediting it
+    /// to each currency's convergence purse. Permissionless: it moves value in one direction
+    /// only, toward the vault.
+    /// @dev CANON'S P4 ROW, WHICH THIS NOW IMPLEMENTS RATHER THAN APPROXIMATES.
+    /// `core-maths.md:427`: recognized yield "lands in the VFE *as headroom*:
+    /// `E_U' = E_U + y`, `S_U' = S_U + y`, hence `C_U' = C_U + y`", row
+    /// `(+y, 0, 0, 0, 0 | +y, +y)` (`:600`). The credit is a single `c.sU += share` per
+    /// currency: `Delta H_U = 0` as the row demands, and `Delta C_U = +y` follows from
+    /// `C_U = S_U - S_R` with `S_R` untouched. There is no `c.cU` line because there is no
+    /// `cU` ledger — see `cU` below.
+    /// @dev IT USED TO CREDIT `aU` AND THAT WAS A KNOWN DIVERGENCE, recorded as such rather
+    /// than as an identification. While `registerCurrency` drew only `(1-zeta)*provision` the
+    /// buffer stayed behind in the float and the float genuinely WAS this protocol's
+    /// convergence purse (D32); the airlock split ended that, and until `C_U` was expressible
+    /// the yield had nowhere canon-shaped to go — `hU` was not it either, since P4 carries
+    /// `Delta H_U = 0`. That is what closes here.
+    /// @dev AND THE CHANGE IS NOT COSMETIC: `aU` is what `maxDraw()` returns, so crediting
+    /// the float made the yield stream immediately withdrawable by the float strategy.
+    /// Canon routes it the long way on purpose — "the stream first refills the convergence
+    /// purse (§4) before overflow reaches vault liquidity via P5" (`:427`) — so the door out
+    /// of the purse is `convertExcessHeadroom`, above, and it opens only past `RR^max`.
+    /// `navL()` is unchanged by the move: it counted `aU` at par and counts `C_U` at par.
+    /// @dev THE CROSS-VFE SPLIT IS CANON'S `∝ E_U` (`core-maths.md:427`, map D-G), computed
+    /// on the four-term escrow this POC actually keeps, `E_U = S_U + H_U` (`Q_U = B_U = 0`,
+    /// no fees). It is a real split rather than a stub because the singleton it replaced no
+    /// longer exists: every currency has its own purse now, so a credit has to say which.
+    /// @dev THE ROUNDING RESIDUE STAYS UNRECOGNIZED RATHER THAN BEING SWEPT ANYWHERE. Each
+    /// share floors, so the shares can sum to a few raw units under the gain; the watermark
+    /// advances by what was actually BOOKED, not by the live valuation, so the remainder
+    /// stays in canon's own slack term — "the slack is yield earned but not yet booked"
+    /// (`:154`) — and is picked up by a later mark. Advancing the watermark to `live` would
+    /// destroy it; sweeping it to `aU` would re-open the divergence this closes.
+    /// @dev WITH NO CURRENCY REGISTERED IT RECOGNIZES NOTHING AND SAYS SO by returning zero.
+    /// There is no VFE to hold headroom, and the gain is not lost: the watermark does not
+    /// move, so it is still unrecognized slack when the first currency arrives. Booking it to
+    /// the float instead would be the divergence again, on the one path where it is invisible.
     /// @dev THE IMPAIRMENT BRANCH IS NOT BUILT AND THIS REFUSES RATHER THAN APPROXIMATING IT.
     /// Canon's `y < 0` path is a five-stage seniority waterfall — slack absorbs first, then
     /// the Vault claim in the order `A_U -> H_U -> Q_U -> C_U`, then forced realization of
@@ -1317,9 +1477,25 @@ contract MetaVifi {
         uint256 live = aycValue();
         if (live < marked) revert YieldImpairment(marked, live);
 
-        y = live - marked;
-        aycMarked[venue] = live;
-        aU += y;
+        uint256 gain = live - marked;
+        uint256 n = currencyIds.length;
+        // E_U totalled first, in its own pass: a split that divided by a running total would
+        // apportion each currency against the currencies before it rather than against all
+        // of them, and the shares would depend on registration order.
+        uint256 eTotal;
+        for (uint256 i = 0; i < n; i++) {
+            Currency storage c = currencies[currencyIds[i]];
+            eTotal += c.sU + c.hU;
+        }
+        if (eTotal == 0) return 0;
+
+        for (uint256 i = 0; i < n; i++) {
+            Currency storage c = currencies[currencyIds[i]];
+            uint256 share = Math.mulDiv(gain, c.sU + c.hU, eTotal);
+            c.sU += share;
+            y += share;
+        }
+        aycMarked[venue] = marked + y; // not `live`: the floored remainder stays slack
     }
 
     /// @notice What the core's AYC position is realizably worth, USDC 6 dp — zero when no
@@ -1411,12 +1587,53 @@ contract MetaVifi {
         parked = Math.mulDiv(c.zR, r, d) + Math.mulDiv(c.zF, 1e18, d);
     }
 
+    /// @dev Canon's `C_U = S_U - S_R` (`core-maths.md:72`, `:100`, `:149`) for one entry,
+    /// USDC 6 dp. `S_R` is the redemption supply, which the R-location invariant
+    /// `S_R = X_R + Z_R` (`:150`) makes exactly `rt.totalSupply()` — asserted after every
+    /// operation that moves R, so this reads a number the contract already guards rather
+    /// than a balance a donation could move (RT mints and burns are core-only, `RT.sol:19`).
+    /// @dev IT IS DERIVED, NOT STORED, AND THAT IS CANON RATHER THAN A SHORTCUT. `C_U` is not
+    /// one of the four escrow terms — the identity is `E_U = S_U + Q_U + B_U + H_U` (`:147`)
+    /// and Theorem 1 prints `Delta C_U` AFTER the bar for exactly that reason (`:596`). Every
+    /// row of that table is consistent with the identity by construction, so a stored bucket
+    /// would be a fifth ledger with four places to drift from `S_U - S_R`: P1's and P7's
+    /// `+Delta_U(1-lambda)` fall out of it for free at any `lambda`, and P2's and P8's
+    /// sub-unit dust books itself instead of needing a sweep.
+    /// @dev THE FLOOR IS ON `S_R`, WHICH BIASES `C_U` UP by under one raw USDC unit. `S_U` is
+    /// already 6 dp and exact; the WAD supply is not, so the residue every 6dp/18dp exit
+    /// leaves behind (`contraction`, `removeDepth`) surfaces here as the over-collateral it
+    /// physically is, instead of vanishing out of `navL()` the way it did before this term
+    /// existed. Flooring `S_R` rather than ceiling it is what keeps genesis EXACT:
+    /// `registerCurrency` books `S_U = draw + hub` against `S_R = g.xR` with
+    /// `draw = g.xR / 1e12`, so the two floors are the same floor and `C_U` comes out at
+    /// `g.cU / 1e12` to the unit.
+    /// @dev A NEGATIVE `C_U` IS INSOLVENCY, NOT DUST, so it is named rather than left to a
+    /// panic. `RR >= 1` is canon's floor (`:236`) and no row in this contract can cross it:
+    /// mints move `S_U` and `S_R` together, exits move `S_R` by at least what they move
+    /// `S_U`, and P5 stops at the cap. If this ever fires, a claim outran its escrow.
+    function _headroom(Currency storage c) internal view returns (uint256) {
+        uint256 sR = c.rt.totalSupply() / USDC_TO_WAD;
+        if (c.sU < sR) revert HeadroomNegative(c.sU, sR);
+        return c.sU - sR;
+    }
+
     /// @notice navL = the L-book, and only the L-book: the float, plus every registered
     /// currency's vpAMM position and both of its parked books, USDC 6 dp.
     /// @dev Canon's `NAV_LP = Q_U + C_U + H_U + V_R(X_R) + V_F(Y_F) + V_F(Z_F) + V_R(Z_R)`
-    /// (`core-maths.md:660`), reduced to what this POC has. `Q_U = 0` (no fees) and
-    /// `C_U = 0` (the bucket does not exist here yet); `H_U` is `c.hU`, added at par;
+    /// (`core-maths.md:660`), reduced to what this POC has. `Q_U = 0` (no fees) is the only
+    /// term still missing; `C_U` is `_headroom(c)` and `H_U` is `c.hU`, both added at par;
     /// `V_R(X_R) + V_F(Y_F)` is `navLP(id)`. What is left is the two parked terms.
+    /// @dev THE `C_U` TERM ARRIVED WITHOUT MOVING THIS NUMBER, which is the property the
+    /// whole airlock rests on. Genesis used to leave the buffer in `c.hU`; it now composes
+    /// the float leg with P6, so the same dollars leave `hU` and appear in `S_U - S_R`
+    /// instead — first term down by `zeta*Delta^gen_U`, second up by the same, both at par
+    /// and both outside the truncation the marks share. The two airlock passages
+    /// (`deployHubToHeadroom`, `convertExcessHeadroom`) move value between exactly these two
+    /// terms, so they are `navL()`-neutral for the same reason.
+    /// @dev IT ALSO RECOVERED VALUE THAT WAS SILENTLY DROPPED. Every 6dp/18dp exit leaves
+    /// `S_R` falling by more than `S_U` (`contraction`, `removeDepth` both floor the dollar
+    /// leg), so `C_U` rises by up to a raw unit per call. Before this term that
+    /// over-collateral was real backing no bucket counted, and `navL()` fell by it.
     /// @dev THE `H_U` TERM REPLACED A NOTE THAT IS NOW FALSE. This block used to read
     /// "`H_U = 0` (no hub); `C_U = zeta*Delta^gen_U` is the buffer `registerCurrency`
     /// deliberately leaves behind in `aU`, so it is already counted as float" (D26a).
@@ -1464,7 +1681,8 @@ contract MetaVifi {
         for (uint256 i = 0; i < n; i++) {
             bytes32 id = currencyIds[i];
             (uint256 position, uint256 parked) = _marks(id);
-            total += currencies[id].hU + (position + parked) / USDC_TO_WAD;
+            Currency storage c = currencies[id];
+            total += c.hU + _headroom(c) + (position + parked) / USDC_TO_WAD;
         }
         return total;
     }
@@ -1509,6 +1727,39 @@ contract MetaVifi {
         uint256 wF = sF - yF - c.zF; // what is neither pooled nor parked
         uint256 deltaMaxR = ExitMath.optimalR(wF, xR, yF, Math.mulDiv(sF, 1e18, c.rt.totalSupply()));
         return xR > deltaMaxR ? xR - deltaMaxR : 0;
+    }
+
+    /// @notice Canon's convergence purse `C_U = S_U - S_R` (`core-maths.md:72`) for one
+    /// registered currency, USDC 6 dp: the over-collateralization that pays for repricing.
+    /// @dev THERE IS NO `cU` FIELD AND THERE DELIBERATELY IS NOT ONE. Canon makes `C_U` a
+    /// derived identity rather than a bucket — it is absent from the four-term escrow
+    /// `E_U = S_U + Q_U + B_U + H_U` (`:147`) and printed after the bar in Theorem 1 (`:596`)
+    /// — and every consequence of that is load-bearing here rather than tidy: see `_headroom`.
+    /// The plan for this milestone asked for a `Currency.cU` field; canon wins, and the
+    /// divergence is recorded in the ledger rather than in the struct.
+    /// @dev WHAT `GenesisMath.g.cU` MEANS, given the above. It is the genesis TARGET
+    /// `zeta*Delta^gen_U`, and `registerCurrency` reaches it by composing the float leg with
+    /// P6 exactly as Definition 10 says (`:566`) — so `cU(id) == g.cU / 1e12` after a
+    /// genesis, and the field that had no consumer for four milestones now has two.
+    function cU(bytes32 id) public view returns (uint256) {
+        return _headroom(_currency(id));
+    }
+
+    /// @notice Canon's reserve ratio `RR = S_U/S_R` (Definition 5, `core-maths.md:218`), WAD.
+    /// @dev THE QUANTITY THAT WAS UNCOMPUTABLE BEFORE THE AIRLOCK. `S_U` and `S_R` were both
+    /// present, but with the buffer sitting inside `aU` the escrow this divides was not the
+    /// escrow canon names, so the ratio would have read `1` at every state and P5 could never
+    /// have fired. It is what `convertExcessHeadroom` tests against `rrMax`.
+    /// @dev `S_R = 0` RETURNS `type(uint256).max` RATHER THAN REVERTING. The ratio is
+    /// genuinely unbounded there — any escrow at all over no claims at all — and the caller
+    /// that cares (`convertExcessHeadroom`) never divides: it compares `S_U` against
+    /// `RR^max * S_R`, which is well defined at zero. This is a reporting view; a revert
+    /// would make a legitimate state unreadable.
+    function rr(bytes32 id) public view returns (uint256) {
+        Currency storage c = _currency(id);
+        uint256 sR = c.rt.totalSupply() / USDC_TO_WAD;
+        if (sR == 0) return type(uint256).max;
+        return Math.mulDiv(c.sU, 1e18, sR);
     }
 
     /// @dev Reverts UnknownCurrency for an id registerCurrency (Task 4) has never written.

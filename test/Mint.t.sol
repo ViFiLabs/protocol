@@ -78,7 +78,7 @@ contract MintTest is ForkFixture {
     function setUp() public override {
         super.setUp();
         rateSource = address(new ChainlinkRateSource(Addresses.NGN_USD_FEED));
-        meta = new MetaVifiHarness(Addresses.USDC, Addresses.POOL_MANAGER, Addresses.POSITION_MANAGER);
+        meta = new MetaVifiHarness(Addresses.USDC, Addresses.POOL_MANAGER, Addresses.POSITION_MANAGER, RR_MAX);
         // `lp` stands in for the Task-9 float strategy, as `Genesis.t.sol` binds it: the
         // provision is drawn out of the float, so the float has to be fillable.
         meta.setFloatStrategy(lp);
@@ -92,7 +92,7 @@ contract MintTest is ForkFixture {
     /// @dev A fresh, unbound core -- what the pointer guards below need, since setUp's bind
     /// is once-only. Mirrors `Float.t.sol`'s `_deployCore`.
     function _deployCore() internal returns (MetaVifi) {
-        return new MetaVifi(Addresses.USDC, Addresses.POOL_MANAGER, Addresses.POSITION_MANAGER);
+        return new MetaVifi(Addresses.USDC, Addresses.POOL_MANAGER, Addresses.POSITION_MANAGER, RR_MAX);
     }
 
     /// @dev Fills the float through the bound strategy, the only route into aU.
@@ -425,10 +425,10 @@ contract MintTest is ForkFixture {
         emit log_named_uint("S_U(vGHS)", sB);
         emit log_named_uint("A_U      ", meta.aU());
 
-        // Each entry books its OWN dollars: its (1-zeta) draw plus its own mint, and
-        // nothing of the other's.
-        assertEq(sA, PROVISION / 2 + MINT_IN, "vNGN's escrow is its draw plus its own mint");
-        assertEq(sB, PROVISION_2 / 2 + MINT_IN_2, "vGHS's escrow is its draw plus its own mint");
+        // Each entry books its OWN dollars: its whole provision (mint leg plus the buffer
+        // P6 deploys into its purse) plus its own mint, and nothing of the other's.
+        assertEq(sA, PROVISION + MINT_IN, "vNGN's escrow is its whole provision plus its own mint");
+        assertEq(sB, PROVISION_2 + MINT_IN_2, "vGHS's escrow is its whole provision plus its own mint");
         assertTrue(sA != sB, "the two terms are unequal, so neither can stand in for the sum");
 
         // The registry holds two entries, not one written twice -- which is also what makes
@@ -444,17 +444,19 @@ contract MintTest is ForkFixture {
     }
 
     /// @dev Genesis books the same two ledgers, so a mint is adding to a book rather than
-    /// opening one. `S_U` is Theorem 1's P0 mint-leg row `(1-zeta)*Delta^gen_U`
-    /// (`core-maths.md:596`), exactly the draw that left the float; `Z_F` is Definition
-    /// 10's parked fiat; `Z_R` is what the v4 settlement did not take, which canon's
-    /// `Z_R >= 0` has a term for and Proposition 7's exact arithmetic does not.
+    /// opening one. `S_U` is Definition 10's `S_U = E_U = Delta^gen_U` — the P0 mint-leg row
+    /// `(1-zeta)*Delta^gen_U` (`core-maths.md:596`) plus the buffer the float leg and P6
+    /// carry in after it; `Z_F` is Definition 10's parked fiat; `Z_R` is what the v4
+    /// settlement did not take, which canon's `Z_R >= 0` has a term for and Proposition 7's
+    /// exact arithmetic does not.
     function test_genesis_booksTheParkedLayer() public {
         bytes32 id = _createNgn();
         MetaVifi.Currency memory c = meta.currency(id);
         GenesisMath.Genesis memory g = GenesisMath.construct(PROVISION * 1e12, c.genesisOr, PREMIUM, BUFFER);
 
-        assertEq(c.sU, g.xR / 1e12, "S_U is the (1-zeta) draw, the P0 mint-leg row");
-        assertEq(c.hU, g.cU / 1e12, "H_U is the zeta buffer, the separate float-leg row");
+        assertEq(c.sU, (g.xR + g.cU) / 1e12, "S_U is the whole provision: the mint leg and the buffer");
+        assertEq(meta.cU(id), g.cU / 1e12, "C_U = S_U - S_R is the zeta buffer alone");
+        assertEq(c.hU, 0, "H_U = 0: the float leg and P6 both ran (Definition 10)");
         assertEq(meta.aU(), GENESIS_FLOAT - c.sU - c.hU, "and the two together are exactly what left the float");
 
         // Both parked books are what the core physically holds, to the wei.

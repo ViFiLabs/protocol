@@ -49,8 +49,11 @@ contract DepthTest is ForkFixture {
     uint256 internal constant PROVISION = 100_000e6;
     uint256 internal constant BUFFER = 0.5e18;
 
-    // The genesis split at this buffer: the mint leg `(1-zeta)*Delta^gen_U` into escrow, the
-    // rest into the hub, which is what P7 has to spend.
+    // What `_genesis` leaves in the hub for P7 to spend. It is pushed there by the float
+    // leg rather than left by genesis: canon's Definition 10 opens a VFE at `H_U = 0` with
+    // the buffer already in `C_U`, and canon's own P6 bullet says "an empty hub is
+    // replenished first via the float leg" (`core-maths.md:420`). Numerically unchanged from
+    // the buffer this used to read off genesis, so every measured figure below is too.
     uint256 internal constant GENESIS_HUB = 50_000e6;
 
     // What each passage moves. Deliberately not equal to the hub, so a test that passed by
@@ -69,7 +72,7 @@ contract DepthTest is ForkFixture {
     function setUp() public override {
         super.setUp();
         rateSource = address(new ChainlinkRateSource(Addresses.NGN_USD_FEED));
-        meta = new MetaVifiHarness(Addresses.USDC, Addresses.POOL_MANAGER, Addresses.POSITION_MANAGER);
+        meta = new MetaVifiHarness(Addresses.USDC, Addresses.POOL_MANAGER, Addresses.POSITION_MANAGER, RR_MAX);
         meta.setFloatStrategy(lp);
         meta.setRouter(router);
         factory = new ViFiFactory(meta);
@@ -112,6 +115,10 @@ contract DepthTest is ForkFixture {
     function _genesis() internal returns (bytes32 id) {
         _fillFloat(GENESIS_FLOAT);
         id = _createCurrency("vNGN", PROVISION, rateSource, PREMIUM);
+        // The float leg, because genesis no longer leaves anything here to spend: the buffer
+        // now completes its journey to `C_U` inside `registerCurrency` (the P6 half of canon's
+        // Definition 10 composite), so a hub-funded passage has to be funded.
+        meta.pushToHub(id, GENESIS_HUB);
     }
 
     /// @dev `S_R` and `S_F`, the two supplies canon's rows move -- read off the tokens
@@ -266,6 +273,7 @@ contract DepthTest is ForkFixture {
         ControlledRateSource src = new ControlledRateSource(1_000e18);
         _fillFloat(GENESIS_FLOAT);
         bytes32 id = _createCurrency("vCTL", PROVISION, address(src), 50e18);
+        meta.pushToHub(id, GENESIS_HUB); // the float leg, for `_genesis`'s reason
 
         src.setRate(2_000e18); // O_R now above P_R: the currency has devalued
 

@@ -73,7 +73,7 @@ contract AirlockTest is ForkFixture {
     function setUp() public override {
         super.setUp();
         rateSource = address(new ChainlinkRateSource(Addresses.NGN_USD_FEED));
-        meta = new MetaVifi(Addresses.USDC, Addresses.POOL_MANAGER, Addresses.POSITION_MANAGER);
+        meta = new MetaVifi(Addresses.USDC, Addresses.POOL_MANAGER, Addresses.POSITION_MANAGER, RR_MAX);
         // `lp` stands in for the Task-9 float strategy, as `Genesis.t.sol` binds it: the
         // defect is reproduced through `drawFloat`, which is gated on the bound strategy.
         meta.setFloatStrategy(lp);
@@ -132,10 +132,15 @@ contract AirlockTest is ForkFixture {
     /// bit-identical to `navL()` before it, because the buffer's dollars changed which
     /// ledger names them and not where they are. A `navL()` that fell has destroyed
     /// `zeta*Delta^gen_U` of vault equity per currency; one that rose has invented it.
-    /// @dev A HARD EQUALITY, NOT AN APPROXIMATION, and it can be one: both sides of the move
-    /// are integers in the same USDC 6-dp domain, `aU -= hub` and `c.hU = hub` with the same
-    /// `hub`, and `navL()` adds `c.hU` outside the WAD truncation the two marks share. There
-    /// is no rounding anywhere on the path for a tolerance to absorb.
+    /// @dev A HARD EQUALITY, NOT AN APPROXIMATION, and it can be one: every leg of the move
+    /// is an integer in the same USDC 6-dp domain — `aU -= hub`, then `hU`/`sU` against each
+    /// other — and `navL()` adds `H_U` and `C_U` at par, outside the WAD truncation the two
+    /// marks share. There is no rounding anywhere on the path for a tolerance to absorb.
+    /// @dev IT SURVIVED THE SECOND HALF OF THE MILESTONE UNCHANGED, which is the sharper
+    /// claim. When this was written the buffer stopped in `c.hU`; genesis now composes the
+    /// float leg with P6 and it ends in `C_U` instead. The golden value did not move, because
+    /// `navL()` reads both terms at par and the dollars only changed which of the two names
+    /// them — the same argument that made the first half neutral, applied twice.
     /// @dev The decomposition is asserted alongside the total, because the total alone would
     /// pass if the split had never happened at all — that is precisely the state the golden
     /// value was measured in.
@@ -147,9 +152,11 @@ contract AirlockTest is ForkFixture {
         emit log_named_uint("navL() after                                            ", meta.navL());
         emit log_named_uint("  of which A_U", meta.aU());
         emit log_named_uint("  of which H_U", c.hU);
+        emit log_named_uint("  of which C_U", meta.cU(id));
 
         assertEq(meta.navL(), NAV_L_BEFORE_THE_SPLIT, "the split moved no value: navL is bit-identical");
-        assertEq(c.hU, GENESIS_BUFFER, "and the buffer really did leave the float");
+        assertEq(meta.cU(id), GENESIS_BUFFER, "and the buffer really did leave the float");
+        assertEq(c.hU, 0, "passing through the hub without resting there");
         assertEq(meta.aU(), MAX_DRAW_AFTER_THE_SPLIT, "which is the whole of what came out of A_U");
     }
 
@@ -194,7 +201,7 @@ contract AirlockTest is ForkFixture {
 
         emit log_named_uint("maxDraw() before the split", MAX_DRAW_BEFORE_THE_SPLIT);
         emit log_named_uint("maxDraw() after           ", meta.maxDraw());
-        emit log_named_uint("H_U, the committed buffer ", meta.currency(id).hU);
+        emit log_named_uint("C_U, the committed buffer ", meta.cU(id));
 
         assertEq(meta.maxDraw(), MAX_DRAW_AFTER_THE_SPLIT, "the ceiling is the free float alone");
         assertEq(
@@ -206,7 +213,7 @@ contract AirlockTest is ForkFixture {
         meta.drawFloat(drawable);
 
         assertEq(meta.aU(), 0, "the strategy took the whole free float");
-        assertEq(meta.currency(id).hU, GENESIS_BUFFER, "and the committed buffer is untouched by it");
+        assertEq(meta.cU(id), GENESIS_BUFFER, "and the committed buffer is untouched by it");
         assertEq(meta.maxDraw(), 0, "with nothing further offered");
     }
 
@@ -225,19 +232,34 @@ contract AirlockTest is ForkFixture {
     }
 
     /// @dev Canon's ACCESS INVARIANT stated as a test (`core-maths.md:423`): value committed
-    /// to a VFE returns to the float solely via `H_U -> A_U`. So the buffer the strategy
-    /// could not draw above becomes drawable once, and only once, `pullFromHub` has brought
-    /// it back — and the dollars were in the contract the whole time, which is what makes
-    /// this a statement about access rather than about custody.
+    /// to a VFE returns to the float solely via `H_U -> A_U`. The dollars were in the
+    /// contract the whole time, which is what makes this a statement about access rather
+    /// than about custody.
+    /// @dev IT IS A TWO-ROW PATH NOW, AND THAT IS THE INVARIANT GETTING STRICTER RATHER THAN
+    /// A TEST GETTING LONGER. Genesis leaves the buffer in `C_U`, not in the hub, so the
+    /// float cannot reach it in one call at all: P5 (`convertExcessHeadroom`) has to harvest
+    /// the excess over `RR^max` into `H_U` first, and only then does `H_U -> A_U` exist to
+    /// carry it. At this fixture `RR = S_U/S_R = 100,000/50,000 = 2` against `RR^max = 1.5`,
+    /// so the harvest is `S_U - RR^max*S_R = 25,000` and the OTHER 25,000 stays committed —
+    /// which is the cap doing its job, not a shortfall.
     function test_committedCapitalReturnsToTheFloatOnlyThroughTheHub() public {
         bytes32 id = _genesis();
         uint256 custodied = IERC20(Addresses.USDC).balanceOf(address(meta));
 
-        assertEq(meta.maxDraw(), MAX_DRAW_AFTER_THE_SPLIT, "the buffer is not drawable while it is committed");
-        meta.pullFromHub(id, GENESIS_BUFFER);
-        assertEq(meta.maxDraw(), GENESIS_FLOAT - MINT_LEG, "and is drawable once it has come back through the hub");
-        assertEq(meta.currency(id).hU, 0, "the hub is empty");
-        assertEq(IERC20(Addresses.USDC).balanceOf(address(meta)), custodied, "no dollar moved to make that true");
+        assertEq(meta.maxDraw(), MAX_DRAW_AFTER_THE_SPLIT, "the purse is not drawable while it is committed");
+        assertEq(meta.currency(id).hU, 0, "and there is no hub balance standing in for it");
+
+        uint256 harvested = meta.convertExcessHeadroom(id);
+        assertEq(harvested, 25_000e6, "P5 harvests C_U down to the RR^max cap and no further");
+        assertEq(meta.maxDraw(), MAX_DRAW_AFTER_THE_SPLIT, "which is still not float: it is in the hub");
+
+        meta.pullFromHub(id, harvested);
+        assertEq(
+            meta.maxDraw(), MAX_DRAW_AFTER_THE_SPLIT + harvested, "and is drawable once it has come back through H_U"
+        );
+        assertEq(meta.currency(id).hU, 0, "the hub is empty again");
+        assertEq(meta.cU(id), GENESIS_BUFFER - harvested, "the purse kept exactly the capped remainder");
+        assertEq(IERC20(Addresses.USDC).balanceOf(address(meta)), custodied, "no dollar moved to make any of it true");
     }
 
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
@@ -245,22 +267,22 @@ contract AirlockTest is ForkFixture {
     /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
 
     /// @dev `GenesisMath.g.cU` had no consumer for four milestones; this is the assertion
-    /// that it has one. The buffer the library computes is exactly what lands in the hub,
-    /// floored to USDC's 6 dp the same way the mint leg's draw is.
-    /// @dev THE KNOWN INTERMEDIATE, ASSERTED RATHER THAN GLOSSED. Canon's Definition 10
-    /// (`core-maths.md:566`) says the genesis state is `H_U = 0` with the buffer already in
-    /// `C_U`, arriving "by the float-leg and P6 rows" (`:562`) — a composite of two rows.
-    /// Only the float leg exists in the core today, so genesis stops one row short, at
-    /// `H_U = zeta*Delta^gen_U`. `C_U` is not asserted to be zero here because the bucket
-    /// does not exist to assert against; when P6 lands, this test is where the second row
-    /// gets added and this assertion becomes `H_U == 0`.
-    function test_genesis_booksTheBufferToTheHubAndNotToTheFloat() public {
+    /// that it has one, and that it lands where the library's name says it does.
+    /// @dev THE KNOWN INTERMEDIATE IS CLOSED, and this is where it closes. Canon's Definition
+    /// 10 (`core-maths.md:566`) says the genesis state is `S_U = E_U = Delta^gen_U`,
+    /// `Q_U = B_U = H_U = 0`, with the buffer in `C_U` arriving "by the float-leg and P6
+    /// rows" — a composite of two rows. The float leg alone left `H_U = zeta*Delta^gen_U,
+    /// C_U = 0`, a state canon does not describe anywhere; `registerCurrency` now runs the P6
+    /// row too, so all four assertions below are Definition 10 read straight off the entry.
+    function test_genesis_matchesDefinition10() public {
         bytes32 id = _genesis();
         MetaVifi.Currency memory c = meta.currency(id);
         GenesisMath.Genesis memory g = GenesisMath.construct(PROVISION * 1e12, c.genesisOr, PREMIUM, BUFFER);
 
-        assertEq(c.hU, g.cU / 1e12, "the hub is GenesisMath's own C_U, floored to 6 dp");
-        assertEq(c.sU, g.xR / 1e12, "and the escrow is still the mint leg alone");
+        assertEq(meta.cU(id), g.cU / 1e12, "C_U is GenesisMath's own buffer, floored to 6 dp");
+        assertEq(c.hU, 0, "H_U = 0: the hub was a corridor, not a destination");
+        assertEq(c.sU, PROVISION, "S_U = E_U = Delta^gen_U, the whole provision");
+        assertEq(c.sU, g.xR / 1e12 + g.cU / 1e12, "which is the mint leg and the buffer, both rows");
         assertEq(meta.aU(), GENESIS_FLOAT - PROVISION, "the float fell by the WHOLE provision, both legs");
     }
 
@@ -316,7 +338,9 @@ contract AirlockTest is ForkFixture {
         meta.pushToHub(id, 40_000e6);
         assertEq(_mU(id), custodied, "the push is M_U-neutral, canon's float-leg row");
 
-        meta.pullFromHub(id, 65_000e6);
+        // 25,000 rather than the 65,000 this asserted before P6 landed: genesis no longer
+        // leaves 50,000 sitting in the hub for the pull to reach past its own push.
+        meta.pullFromHub(id, 25_000e6);
         assertEq(_mU(id), custodied, "and so is the pull");
         assertEq(IERC20(Addresses.USDC).balanceOf(address(meta)), custodied, "neither moved a dollar");
     }
@@ -358,6 +382,9 @@ contract AirlockTest is ForkFixture {
     /// stops one VFE's committed capital being withdrawn against another's books.
     function test_pullFromHub_refusesMoreThanThisCurrencysHub() public {
         bytes32 id = _genesis();
+        // Funded by the float leg: genesis leaves the hub empty (Definition 10), so a bound
+        // asserted against an untouched entry would only be asserting against zero.
+        meta.pushToHub(id, GENESIS_BUFFER);
         vm.expectRevert(abi.encodeWithSelector(MetaVifi.PullExceedsHub.selector, GENESIS_BUFFER + 1, GENESIS_BUFFER));
         meta.pullFromHub(id, GENESIS_BUFFER + 1);
     }
@@ -370,12 +397,17 @@ contract AirlockTest is ForkFixture {
         bytes32 first = _createCurrency("vNGN", PROVISION);
         bytes32 second = _createCurrency("vGHS", 40_000e6);
 
-        assertEq(meta.currency(first).hU, GENESIS_BUFFER, "the first currency's buffer");
-        assertEq(meta.currency(second).hU, 20_000e6, "the second's, which is its own zeta share");
+        // Both hubs open empty now, so both are filled by the float leg. 30,000 and 20,000
+        // against the 60,000 the two provisions left free.
+        meta.pushToHub(first, 30_000e6);
+        meta.pushToHub(second, 20_000e6);
+
+        assertEq(meta.currency(first).hU, 30_000e6, "the first currency's hub");
+        assertEq(meta.currency(second).hU, 20_000e6, "and the second's, allocated separately");
 
         meta.pullFromHub(second, 20_000e6);
         assertEq(meta.currency(second).hU, 0, "the second's hub is drained");
-        assertEq(meta.currency(first).hU, GENESIS_BUFFER, "and the first's is untouched");
+        assertEq(meta.currency(first).hU, 30_000e6, "and the first's is untouched");
 
         vm.expectRevert(abi.encodeWithSelector(MetaVifi.PullExceedsHub.selector, 1, 0));
         meta.pullFromHub(second, 1);

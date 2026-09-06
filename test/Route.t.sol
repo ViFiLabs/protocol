@@ -67,7 +67,7 @@ contract RouteTest is ForkFixture {
     function setUp() public override {
         super.setUp();
         rateSource = address(new ChainlinkRateSource(Addresses.NGN_USD_FEED));
-        meta = new MetaVifi(Addresses.USDC, Addresses.POOL_MANAGER, Addresses.POSITION_MANAGER);
+        meta = new MetaVifi(Addresses.USDC, Addresses.POOL_MANAGER, Addresses.POSITION_MANAGER, RR_MAX);
         router = new ViFiRouter(Addresses.POOL_MANAGER, address(meta));
         meta.setFloatStrategy(lp);
         meta.setRouter(address(router));
@@ -253,8 +253,17 @@ contract RouteTest is ForkFixture {
     /// `fiatToUsdc`) by ~9,625,268 -- NOT a leak, `navL()` deliberately excludes circulating
     /// FT as a liability (`MetaVifi.sol:1002-1006`), so between the two legs the protocol has
     /// booked the user's USDC but written off the FT it handed out; `fiatToUsdc` reverses it
-    /// to the raw unit. Ten round trips move `navL()` by exactly zero at every single one, not
-    /// a small constant and not a drift that only shows up cumulatively.
+    /// to the raw unit. Ten round trips move `navL()` by exactly the over-collateralization
+    /// the exits left behind and by nothing else, at every single one, not a small constant
+    /// and not a drift that only shows up cumulatively.
+    /// @dev IT WAS A FLAT `assertEq` UNTIL `C_U` ENTERED `navL()`, AND THE IDENTITY IS THE
+    /// STRONGER FORM RATHER THAN A LOOSENED ONE. `contraction` floors the dollar leg
+    /// (`usdcOut = optR / 1e12`) while burning the full WAD `optR`, so `C_U = S_U - S_R`
+    /// (`core-maths.md:72`) rises by under one raw unit per exit -- real over-collateral the
+    /// protocol keeps, which `navL()` simply did not count before the purse had a term. A
+    /// tolerance of one unit would have been the loose repair and would have swallowed the
+    /// `Z_F` mutation below; equating the `navL()` move to the `C_U` move is exact, and a
+    /// `Z_F` error moves the first without moving the second.
     /// @dev NOT MUTATABLE AT THE ROUTER LEVEL — measured, not assumed. A router-level bug
     /// that shortchanges what one route hands to `expansion`/`contraction` strands the difference
     /// ON THE ROUTER instead (caught by `holdNothingAtRest`, not this test): measured by
@@ -271,9 +280,11 @@ contract RouteTest is ForkFixture {
     /// @dev PROVEN WITH TEETH AT THAT LEVEL, temporarily, restored byte-identically after —
     /// `git diff --stat src/MetaVifi.sol` reports nothing, confirming it is untouched in this
     /// task's actual diff. Changing `expansion`'s `c.zF -= ftOut` to `c.zF -= (ftOut - 1e13)`
-    /// (`MetaVifi.sol:335`) — 1e13 wei left unbacked in `Z_F`, the plan's own "`Z_F` silently
-    /// absorbs it" failure mode — fails this test on the very first trip: `navL()` after is
-    /// 90,000,000,000 against 89,999,999,999 before. THE SAME CHANGE AT ONE WEI DOES NOT FAIL
+    /// — 1e13 wei left unbacked in `Z_F`, the plan's own "`Z_F` silently
+    /// absorbs it" failure mode — fails this test on the very first trip, by moving `navL()`
+    /// a unit that `C_U` did not move. (The line number and the 90,000,000,000/89,999,999,999
+    /// figures are the measurement as taken before the purse joined `navL()`; the mutation
+    /// still fails, now against the identity rather than against a flat equality.) THE SAME CHANGE AT ONE WEI DOES NOT FAIL
     /// IT — also measured — because `navL()` itself floors WAD marks to 6dp
     /// (`Math.mulDiv(..., 1e18, d) / USDC_TO_WAD`, `MetaVifi.sol:1035`) before comparing, so
     /// an error under roughly `1e12` wei of `Z_F` is invisible to `navL()` by construction,
@@ -284,6 +295,7 @@ contract RouteTest is ForkFixture {
         address user = makeAddr("user");
         MetaVifi.Currency memory c = meta.currency(id);
         uint256 navBefore = meta.navL();
+        uint256 purseBefore = meta.cU(id);
 
         uint256 rounds = 10;
         for (uint256 i = 0; i < rounds; i++) {
@@ -294,7 +306,12 @@ contract RouteTest is ForkFixture {
             router.fiatToUsdc(id, fiatOut, 0, user);
             vm.stopPrank();
 
-            assertEq(meta.navL(), navBefore, "navL is unchanged after every single round trip, not only cumulatively");
+            assertGe(meta.navL(), navBefore, "a round trip never drains the protocol");
+            assertEq(
+                meta.navL() - navBefore,
+                meta.cU(id) - purseBefore,
+                "and moves navL by exactly the over-collateralization the exit's floored dollar leg left behind"
+            );
         }
     }
 

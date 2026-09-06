@@ -11,6 +11,7 @@ import {ViFiFactory} from "src/ViFiFactory.sol";
 import {SSAMMHook} from "src/SSAMMHook.sol";
 import {ChainlinkRateSource} from "src/ChainlinkRateSource.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
+import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
 import {IPoolManager} from "v4-core/src/interfaces/IPoolManager.sol";
 import {Hooks} from "v4-core/src/libraries/Hooks.sol";
 import {HookMiner} from "v4-periphery/test/shared/HookMiner.sol";
@@ -85,7 +86,7 @@ contract AycTest is ForkFixture {
     /// @dev A fresh core with no venue and no strategy -- what the pointer guards below
     /// need, since setUp's bind is once-only. Mirrors `Float.t.sol`'s `_deployCore`.
     function _deployCore() internal returns (MetaVifiHarness) {
-        return new MetaVifiHarness(Addresses.USDC, Addresses.POOL_MANAGER, Addresses.POSITION_MANAGER);
+        return new MetaVifiHarness(Addresses.USDC, Addresses.POOL_MANAGER, Addresses.POSITION_MANAGER, RR_MAX);
     }
 
     function _fillFloat(uint256 amount) internal {
@@ -404,8 +405,9 @@ contract AycTest is ForkFixture {
 
         bytes32 id = _createCurrency("vNGN", PROVISION);
 
-        assertEq(meta.currency(id).sU, PROVISION / 2, "the (1-zeta) draw was booked as escrow");
-        assertEq(meta.currency(id).hU, PROVISION / 2, "and the zeta buffer as hub, out of the same deployed float");
+        assertEq(meta.currency(id).sU, PROVISION, "the whole provision was booked as escrow, Definition 10");
+        assertEq(meta.cU(id), PROVISION / 2, "of which the zeta buffer is the purse, out of the same deployed float");
+        assertEq(meta.currency(id).hU, 0, "and the hub is empty, having only been passed through");
         assertEq(_idle(), 0, "and no USDC moved to do it");
         _assertBackingCoversBuckets(_ids(id), "after a genesis funded entirely out of AYC");
     }
@@ -483,15 +485,20 @@ contract AycTest is ForkFixture {
     /// @dev The point of parking the dollars. `navL()` reads ledgers, and no ledger moves on
     /// its own, so sUSDS appreciating is invisible until something recognizes it — the float
     /// would earn a return no depositor ever saw. Canon §5.5 puts the stream in as headroom,
-    /// `C_U += y`; this POC still has no `C_U` bucket, so `aU` is where it lands -- a known
-    /// divergence from canon's P4 row since the airlock split drew the genesis buffer out of
-    /// `aU` into `hU`, and one that closes when `C_U` arrives. See `MetaVifi.markYield`.
+    /// `S_U += y` hence `C_U += y` (row P4, `core-maths.md:600`), and that is now where it
+    /// lands: the float is untouched, the currency's purse gains the whole recognition.
+    /// @dev THE FLOAT ASSERTION IS THE POINT, not scaffolding. Until `C_U` existed the credit
+    /// went to `aU`, which is what `maxDraw()` returns — the yield stream was withdrawable by
+    /// the float strategy the instant it was marked. Canon routes it the long way (`:427`):
+    /// the purse refills first and only its overflow reaches vault liquidity, through P5.
+    /// `test_markYield_leavesTheFloatUntilP5AndThenTheHubHarvestIt` is the other half of it.
     function test_markYield_raisesNavByTheAppreciation() public {
         bytes32 id = _createNgn();
         meta.deployIdle(25_000e6);
 
         uint256 navBefore = meta.navL();
         uint256 floatBefore = meta.aU();
+        uint256 purseBefore = meta.cU(id);
 
         // Real appreciation from the real venue, not a mock: sUSDS accrues per second.
         vm.warp(block.timestamp + 30 days);
@@ -502,8 +509,10 @@ contract AycTest is ForkFixture {
 
         uint256 y = meta.markYield();
         assertEq(y, unrecognized, "the mark recognizes exactly the unrecognized gain");
-        assertEq(meta.aU() - floatBefore, y, "which lands in the float, the nearest bucket this POC has to canon's C_U");
-        assertEq(meta.navL() - navBefore, y, "and navL rises by exactly that and no more");
+        assertEq(meta.cU(id) - purseBefore, y, "which lands in the convergence purse, canon's P4 row");
+        assertEq(meta.aU(), floatBefore, "and not in the float, where it used to be immediately drawable");
+        assertEq(meta.currency(id).hU, 0, "P4 carries Delta H_U = 0, so the hub is untouched");
+        assertEq(meta.navL() - navBefore, y, "navL rises by exactly that and no more");
         _assertBackingCoversBuckets(_ids(id), "after markYield");
     }
 
@@ -569,6 +578,94 @@ contract AycTest is ForkFixture {
 
         vm.expectRevert(abi.encodeWithSelector(MetaVifi.YieldImpairment.selector, marked, marked - 1));
         meta.markYield();
+    }
+
+    /// @dev THE OTHER HALF OF THE P4 RE-POINT, and the half that says why it mattered.
+    /// Crediting `aU` made the yield stream withdrawable by the float strategy the instant it
+    /// was marked, because `maxDraw()` returns `aU`. Canon routes it the long way: the stream
+    /// "first refills the convergence purse (SS4) before overflow reaches vault liquidity via
+    /// P5" (`core-maths.md:427`). So the mark moves `maxDraw()` by nothing, P5 moves it by
+    /// nothing either (the harvest lands in `H_U`), and only `pullFromHub` -- canon's access
+    /// invariant, `:423` -- makes it float again.
+    /// @dev THE HARVEST IS MEASURED AGAINST A SNAPSHOT OF THE UNMARKED STATE rather than
+    /// against a hardcoded figure, so the claim is "P5 carries out exactly the recognized
+    /// yield and nothing else". This fixture already sits above `RR^max` at genesis
+    /// (`RR = 1/(1-zeta) = 2` against 1.5), so a P5 that ignored the mark entirely would
+    /// still harvest something -- which is precisely what the snapshot subtracts off.
+    function test_markYield_leavesTheFloatUntilP5AndThenTheHubHarvestIt() public {
+        bytes32 id = _createNgn();
+        meta.deployIdle(25_000e6);
+        vm.warp(block.timestamp + 30 days);
+
+        uint256 drawBefore = meta.maxDraw();
+        uint256 snapshot = vm.snapshotState();
+        uint256 harvestWithoutTheYield = meta.convertExcessHeadroom(id);
+        vm.revertToState(snapshot);
+
+        uint256 y = meta.markYield();
+        assertGt(y, 0, "the venue earned something to recognize");
+        assertEq(meta.maxDraw(), drawBefore, "recognizing it did not grow the float by a unit");
+
+        uint256 harvested = meta.convertExcessHeadroom(id);
+        assertEq(harvested, harvestWithoutTheYield + y, "P5 carries out exactly the recognized yield and no more");
+        assertEq(meta.maxDraw(), drawBefore, "which is still not float: P5 lands in H_U");
+
+        meta.pullFromHub(id, harvested);
+        assertEq(meta.maxDraw(), drawBefore + harvested, "only H_U -> A_U makes it drawable, canon's access invariant");
+    }
+
+    /// @dev Canon's cross-VFE split for the yield mark is `proportional to E_U`
+    /// (`core-maths.md:427`, map D-G), on the four-term escrow this POC keeps,
+    /// `E_U = S_U + H_U`. Two currencies with deliberately unequal provisions, so a split
+    /// that credited the first, or split evenly, cannot pass: the shares are asserted
+    /// against `mulDiv` on each currency's own `E_U` rather than against each other.
+    /// @dev AND THE FLOORED REMAINDER STAYS UNRECOGNIZED. Each share floors, so the two can
+    /// sum a unit under the gain; the watermark advances by what was BOOKED, so the residue
+    /// is still canon's slack (`:154`) and a later mark picks it up. Asserted both ways --
+    /// the watermark equals the booked total, and the gap to the live valuation is the
+    /// remainder rather than zero.
+    function test_markYield_splitsAcrossCurrenciesInProportionToEu() public {
+        bytes32 a = _createNgn();
+        bytes32 b = _createCurrency("vGHS", PROVISION_2);
+        meta.deployIdle(25_000e6);
+        vm.warp(block.timestamp + 30 days);
+
+        uint256 eA = meta.currency(a).sU + meta.currency(a).hU;
+        uint256 eB = meta.currency(b).sU + meta.currency(b).hU;
+        assertTrue(eA != eB, "not a vacuous split: the two escrows are unequal");
+
+        uint256 purseA = meta.cU(a);
+        uint256 purseB = meta.cU(b);
+        uint256 markedBefore = meta.aycMarked(address(adapter));
+        uint256 gain = meta.aycValue() - markedBefore;
+
+        uint256 y = meta.markYield();
+
+        assertEq(meta.cU(a) - purseA, Math.mulDiv(gain, eA, eA + eB), "vNGN took its E_U share");
+        assertEq(meta.cU(b) - purseB, Math.mulDiv(gain, eB, eA + eB), "vGHS took its own, not the same one");
+        assertEq((meta.cU(a) - purseA) + (meta.cU(b) - purseB), y, "and the two shares are the whole recognition");
+        assertEq(meta.aycMarked(address(adapter)), markedBefore + y, "the watermark advanced by what was booked");
+        assertEq(meta.aycValue() - meta.aycMarked(address(adapter)), gain - y, "the floored remainder is still slack");
+        _assertBackingCoversBuckets(_ids(a, b), "after a split mark");
+    }
+
+    /// @dev With no currency registered there is no VFE to hold headroom, so the mark
+    /// recognizes nothing and says so -- and the gain is NOT lost: the watermark does not
+    /// move, so it is still unrecognized slack when the first currency arrives. Booking it to
+    /// `aU` instead would re-open exactly the divergence the P4 re-point closed, on the one
+    /// path where nobody would notice.
+    function test_markYield_recognizesNothingWithNoCurrencyRegistered() public {
+        _fillFloat(GENESIS_FLOAT);
+        meta.deployIdle(25_000e6);
+        vm.warp(block.timestamp + 30 days);
+
+        uint256 marked = meta.aycMarked(address(adapter));
+        uint256 floatBefore = meta.aU();
+        assertGt(meta.aycValue(), marked, "the venue earned something over 30 days");
+
+        assertEq(meta.markYield(), 0, "with no VFE to credit, nothing is recognized");
+        assertEq(meta.aU(), floatBefore, "and nothing leaked into the float");
+        assertEq(meta.aycMarked(address(adapter)), marked, "the watermark held, so the gain is still slack");
     }
 
     /// @dev The watermark is per venue, not one number for all of them. With a single

@@ -98,7 +98,7 @@ contract GenesisTest is TokenizedStrategyBootstrap {
     }
 
     function _deployCore() internal returns (MetaVifi) {
-        return new MetaVifi(Addresses.USDC, Addresses.POOL_MANAGER, Addresses.POSITION_MANAGER);
+        return new MetaVifi(Addresses.USDC, Addresses.POOL_MANAGER, Addresses.POSITION_MANAGER, RR_MAX);
     }
 
     /// @dev One mined hook per currency: `BaseCustomCurve` binds a single `PoolKey`, so the
@@ -352,7 +352,8 @@ contract GenesisTest is TokenizedStrategyBootstrap {
             GENESIS_FLOAT - (g.xR + g.cU) / 1e12,
             "the float fell by the WHOLE provision: the (1-zeta) mint leg plus the zeta buffer"
         );
-        assertEq(core.currency(id).hU, g.cU / 1e12, "the buffer left A_U for the hub rather than staying in it");
+        assertEq(core.cU(id), g.cU / 1e12, "the buffer left A_U for the purse rather than staying in it");
+        assertEq(core.currency(id).hU, 0, "and passed through the hub without resting there (Definition 10)");
         assertGt(core.navLP(id), 0, "the draw reappears as a marked position");
         assertApproxEqAbs(
             core.navL() + issuerLeg, GENESIS_FLOAT, 3, "III: navL() plus the Issuer's leg conserves the float"
