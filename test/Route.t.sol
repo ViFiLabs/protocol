@@ -7,6 +7,7 @@ import {MetaVifi} from "src/MetaVifi.sol";
 import {ViFiFactory} from "src/ViFiFactory.sol";
 import {ViFiRouter} from "src/ViFiRouter.sol";
 import {SSAMMHook} from "src/SSAMMHook.sol";
+import {SusdsAdapter} from "src/SusdsAdapter.sol";
 import {SsammMath} from "src/SsammMath.sol";
 import {ChainlinkRateSource} from "src/ChainlinkRateSource.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
@@ -40,6 +41,7 @@ import {HookMiner} from "v4-periphery/test/shared/HookMiner.sol";
 /// because amplification flattens the curve near parity and steepens it away from parity.
 contract RouteTest is ForkFixture {
     MetaVifi internal meta;
+    SusdsAdapter internal adapter;
     ViFiFactory internal factory;
     SSAMMHook internal hook;
     ViFiRouter internal router;
@@ -52,6 +54,9 @@ contract RouteTest is ForkFixture {
     uint256 internal constant BUFFER = 0.5e18;
     uint256 internal constant PREMIUM = 66650670505745287797;
     uint256 internal constant SSAMM_A = 1_000;
+
+    // The venue plausibility ceiling, matching `Contraction.t.sol` so the two suites agree.
+    uint256 internal constant MAX_GAIN_BPS = 2_000;
     uint256 internal constant SSAMM_FEE = 0;
     uint24 internal constant VPAMM_FEE = 0;
     int24 internal constant VPAMM_TICK_SPACING = 60;
@@ -73,6 +78,8 @@ contract RouteTest is ForkFixture {
         meta.setRouter(address(router));
         factory = new ViFiFactory(meta);
         meta.setFactory(address(factory));
+        adapter = new SusdsAdapter(address(meta), MAX_GAIN_BPS);
+        meta.setAdapter(address(adapter));
     }
 
     /// @dev The hook's permissions are the bottom 14 bits of its address, so it can only be
@@ -92,7 +99,14 @@ contract RouteTest is ForkFixture {
     /// @dev One mined hook per currency: `BaseCustomCurve` binds a single `PoolKey`, so a
     /// second currency cannot reuse the first's. `hook` keeps the most recent.
     function _createNgn() internal returns (bytes32 id) {
-        _fillFloat(GENESIS_FLOAT);
+        return _createNgnWith(GENESIS_FLOAT, PROVISION);
+    }
+
+    /// @dev Sized variant. `test_fiatToUsdc_paysByLiquidatingTheVenue` needs a currency small
+    /// enough that Sky's PSM3 can absorb the whole float -- it holds 967,666 sUSDS at the pinned
+    /// block, roughly 1.07M USDC of capacity, against this suite's 1.8M default.
+    function _createNgnWith(uint256 float, uint256 provision) internal returns (bytes32 id) {
+        _fillFloat(float);
         hook = _deployHookFor(SSAMM_A);
         id = factory.createCurrency(
             ViFiFactory.CurrencyParams({
@@ -101,7 +115,7 @@ contract RouteTest is ForkFixture {
                 rwaFiat: Addresses.CNGN,
                 rateSource: rateSource,
                 issuer: issuer,
-                provision: PROVISION,
+                provision: provision,
                 premium: PREMIUM,
                 buffer: BUFFER,
                 ssammA: SSAMM_A,
@@ -131,6 +145,52 @@ contract RouteTest is ForkFixture {
     /// @dev Drives `usdcToFiat` exactly as an end user would -- funded and approved as the
     /// CALLER, never as the router, unlike every vpAMM-only fixture's `_expansion`. This IS the
     /// permissionless door; there is no privileged setup step to mirror.
+    /// @notice THE EXIT FUNDED BY LIQUIDATING THE AYC, driven through the PUBLIC ROUTE rather
+    /// than through custody directly. `Contraction.t.sol` already proves
+    /// `contraction -> _fund -> adapter.withdrawExact`; what this adds is that the composed
+    /// `fiatToUsdc` reaches it unchanged, which was previously assumed rather than shown -- this
+    /// suite bound no adapter at all until now.
+    /// @dev NO PRODUCTION CODE WAS NEEDED FOR THIS. `poolManager.unlock` is called at exactly one
+    /// site (`ViFiRouter._swap`), so every swap opens and closes its own lock: the ssAMM hop
+    /// settles, then `contraction`'s vpAMM hop settles, and only then does `_fund` run -- with no
+    /// lock open, exactly as in the custody-level test. The route adds a hop, a call frame and an
+    /// FT approval, none of which touch `_fund`.
+    /// @dev THE DEPLOYMENT IS SIZED OFF THE LIVE IDLE BALANCE, NOT A LITERAL. Every expansion
+    /// above books its USDC into the core as `sU` escrow, so a fixed figure would leave idle
+    /// dollars behind, `_fund` would early-return at `if (idle >= amount)`, and this test would
+    /// pass while exercising nothing. That exact defect has shipped in this repo before; the
+    /// `_idle() == 0` assertion below is what makes the venue the only place the money can
+    /// come from.
+    function test_fiatToUsdc_paysByLiquidatingTheVenue() public {
+        // Sized for two independent limits. PSM3 holds 967,666 sUSDS at the pinned block --
+        // roughly 1.07M USDC of capacity -- so this suite's 1.8M default could never be deployed
+        // in full, and the venue could never become the only source of the payment. And the float
+        // must exceed the provision: `registerCurrency` draws `X_R` and moves the buffer to `hU`,
+        // so at `float == provision` the post-genesis `aU` is exactly zero and the venue's
+        // rounding has nothing to be charged against -- `FrictionExceedsFloat(2, 0)`.
+        bytes32 id = _createNgnWith(250_000e6, 200_000e6);
+        address holder = makeAddr("holder");
+        address to = makeAddr("payee");
+
+        uint256 fiatIn = _usdcToFiat(id, holder, ROUTE_IN, 0, holder);
+
+        meta.deployIdle(_idle());
+        assertEq(_idle(), 0, "every idle dollar is in sUSDS before the exit is asked for");
+        uint256 venueBefore = meta.aycValue();
+        assertGt(venueBefore, 0, "the venue really holds the float");
+
+        uint256 usdcOut = _fiatToUsdc(id, holder, fiatIn, 0, to);
+
+        assertGt(usdcOut, 0, "the route produced a real payment");
+        assertEq(IERC20(Addresses.USDC).balanceOf(to), usdcOut, "and it reached the recipient");
+        assertLt(meta.aycValue(), venueBefore, "the venue position was drawn down to pay it");
+    }
+
+    /// @dev The core's idle USDC -- what `_fund` measures before reaching for the venue.
+    function _idle() internal view returns (uint256) {
+        return IERC20(Addresses.USDC).balanceOf(address(meta));
+    }
+
     function _usdcToFiat(bytes32 id, address caller, uint256 usdcIn, uint256 minFiatOut, address to)
         internal
         returns (uint256 fiatOut)
