@@ -1,7 +1,8 @@
 # POC: renting the protocol
 
 > Design spec for the rented-infrastructure POC, built on branch `poc/external-infra`.
-> Milestones 1 and 2 are delivered (M2a-M2e); the round trip works end to end. Nothing is
+> Milestones 1, 2 (M2a-M2e) and 3 are delivered; the round trip works end to end and the
+> airlock buckets are split. Nothing is
 > deployed anywhere —
 > the whole thing lives as fork tests against pinned Base mainnet.
 
@@ -23,6 +24,36 @@ adapter and the ~80-line cooldown — all three sized under "Prior art". Against
 5,820 that is still close to a **5x** reduction (5,820/1,200 ≈ 4.8), and unlike
 17x it survives being quoted back at us.
 
+> **Recounted at the end of M3: 3,761 raw / 1,313 code.** Comparable scope is
+> **1,313 + 708 + 80 = 2,101** against 5,820, a **2.77x** reduction, down from 3.02x. **+173
+> code lines, all but one of them in `MetaVifi.sol`** (364 → 536).
+>
+> M3 gave the POC canon's USD buckets. It had one, `A_U`; canon has `A_U` (float), `H_U`
+> (airlock) and the derived `C_U` (over-collateralization), plus five passages moving capital
+> between them and the pool: the float leg `A_U ↔ H_U`, **P7/P8** `H_U ↔ XYZ`, and **P6/P5**
+> `H_U ↔ C_U`.
+>
+> **This one was not a refactor — it closed a measured defect.** Canon's access invariant says
+> vifiUSDC redeems from `A_U` only, and that capital committed to a VFE returns to the float
+> solely through the hub. With everything collapsed into `aU`, `maxDraw()` returned **150,000**
+> where only **100,000** was ever free, and the float allocator could — and in the probe did —
+> withdraw a live currency's entire repricing capacity. Four milestones missed it for an
+> instructive reason: **the collapse was NAV-neutral.** `C_U` sitting inside `aU` was still
+> counted exactly once, so every valuation test agreed. What was broken was access control, not
+> arithmetic — which is exactly the class of defect a test suite full of value assertions is
+> blind to.
+>
+> It also closed the last real capability gap. Pool depth had been write-once at genesis;
+> P7/P8 make it adjustable, which matters because the seed measurement showed **18× the seed
+> bought ~75× the trade ceiling** — depth is the dominant lever on what the protocol can serve.
+>
+> **The ratio moved against us and that is the honest outcome.** Every milestone that bought
+> canon fidelity has paid for it in owned lines: 4.79x at M1, 3.26x, 3.22x, 2.85x, back up to
+> 3.02x at M2e when the hook rebase returned surface, and now 2.77x. M2e remains the only
+> milestone to give lines back. There is no remaining identified change that would return
+> more — the `V4Router` rental was measured and closed as not worth it (**D29b**), and what is
+> left undone (`Q_U` and fees, the impairment waterfall, RBAC over the passages) all adds.
+>
 > **Recounted at the end of M2e: 2,999 raw / 1,140 code — and the ratio has moved back TOWARDS
 > the thesis for the first time since milestone 1.** Comparable scope is
 > **1,140 + 708 + 80 = 1,928** against 5,820, a **3.02x** reduction, up from 2.82x.
