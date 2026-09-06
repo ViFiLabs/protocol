@@ -101,9 +101,15 @@ contract FactoryTest is ForkFixture {
     ViFiFactory internal factory;
     address internal rateSource;
 
-    // The float the LP funds before any currency is constructed. Sized so the 100k
-    // provision's (1-zeta) draw fits with room to spare.
-    uint256 internal constant GENESIS_FLOAT = 100_000e6;
+    // The float the LP funds before any currency is constructed. Sized so the WHOLE 100k
+    // provision fits with room to spare, plus the 32 small ones the ssAMM ordering probe
+    // may construct alongside it.
+    // @dev RAISED FROM 100k WHEN THE AIRLOCK SPLIT LANDED, and raised rather than the
+    // provision being cut: genesis commits `(1-zeta)` to escrow AND `zeta` to the hub now,
+    // so the float has to cover `Delta^gen_U` and not half of it. The provision is what had
+    // to be preserved here -- `DIRECT_PATH_LIQUIDITY` below is a liquidity figure measured
+    // against a 100k construction, and it moves if the construction does.
+    uint256 internal constant GENESIS_FLOAT = 300_000e6;
 
     // Delta^gen_U, USDC 6 dp, and the same number in WAD for GenesisMath.
     uint256 internal constant PROVISION = 100_000e6;
@@ -473,7 +479,12 @@ contract FactoryTest is ForkFixture {
 
         assertGt(_vpammLiquidity(id), 0, "MetaVifi owns the full-range position");
 
-        assertEq(aUBefore - meta.aU(), g.xR / 1e12, "aU falls by exactly (1-zeta)*Delta^gen_U");
+        assertEq(
+            aUBefore - meta.aU(),
+            (g.xR + g.cU) / 1e12,
+            "aU falls by the WHOLE provision: the (1-zeta) mint leg plus the zeta buffer"
+        );
+        assertEq(meta.currency(id).hU, g.cU / 1e12, "and the buffer half of it is the hub, not the escrow");
         assertEq(IERC20(Addresses.USDC).balanceOf(address(meta)), GENESIS_FLOAT, "the USDC itself never moved");
         assertEq(meta.currency(id).rt.totalSupply(), g.xR, "X_R = S_R, all of it minted");
     }
@@ -584,7 +595,15 @@ contract FactoryTest is ForkFixture {
     }
 
     /// @dev What one registered currency contributes to `navL()`: `V_R(X_R) + V_F(Y_F)`,
-    /// which at genesis is `2*Y_F/D`, plus the two parked marks `V_F(Z_F) + V_R(Z_R)`.
+    /// which at genesis is `2*Y_F/D`, plus the two parked marks `V_F(Z_F) + V_R(Z_R)`, plus
+    /// the hub `H_U` at par.
+    /// @dev THE HUB TERM IS OUTSIDE THE `1e12` FLOOR AND THAT IS NOT A CONVENIENCE. `H_U` is
+    /// already USDC 6 dp — dollars, not fiat or redemption tokens — so it neither divides by
+    /// `D` nor truncates. Folding it in with the WAD marks would divide the buffer by 1e12
+    /// and this reconstruction would agree with a `navL()` that had lost the whole bucket.
+    /// @dev It is `g.cU` rather than `c.hU`, for the same reason `D` is rebuilt here rather
+    /// than read off `dMark(id)`: an expected value taken off the entry the core wrote is an
+    /// expected value the core cannot disagree with.
     /// @dev `D` is built from the recorded `genesisOr` and the test's own `PREMIUM`, NOT
     /// from `dMark(id)`, and `rho` is `PREMIUM` rather than `rho(id)`: the core derives both
     /// from the token supplies and the pool's own price, so reusing them would agree with
@@ -598,7 +617,8 @@ contract FactoryTest is ForkFixture {
         MetaVifi.Currency memory c = meta.currency(id);
         GenesisMath.Genesis memory g = GenesisMath.construct(provisionWad, c.genesisOr, PREMIUM, BUFFER);
         uint256 d = c.genesisOr + PREMIUM;
-        return (Math.mulDiv(2 * g.yF, 1e18, d) + Math.mulDiv(c.zF, 1e18, d) + Math.mulDiv(c.zR, PREMIUM, d)) / 1e12;
+        return (Math.mulDiv(2 * g.yF, 1e18, d) + Math.mulDiv(c.zF, 1e18, d) + Math.mulDiv(c.zR, PREMIUM, d)) / 1e12
+            + g.cU / 1e12;
     }
 
     /// @dev The headline of this change (D19): the G-book's venue is a Uniswap v4 pool
@@ -934,7 +954,7 @@ contract FactoryTest is ForkFixture {
     function test_createCurrency_refusesADuplicateId() public {
         bytes32 id = _createNgn();
         SSAMMHook second = _deployHookFor(SSAMM_A);
-        assertGe(meta.maxDraw(), 50_000e6, "the second draw would otherwise be affordable");
+        assertGe(meta.maxDraw(), PROVISION, "the second construction would otherwise be affordable");
         vm.expectRevert(abi.encodeWithSelector(MetaVifi.CurrencyExists.selector, id));
         _create(PROVISION, PREMIUM, BUFFER, second);
     }
@@ -942,10 +962,15 @@ contract FactoryTest is ForkFixture {
     /// @dev The provision is drawn from the float, so a currency larger than the float is
     /// refused by the same `maxDraw()` bound `drawFloat` carries — the core cannot deploy
     /// value it does not hold.
+    /// @dev THE REFUSAL NAMES THE WHOLE PROVISION NOW, not its `(1-zeta)` share. Before the
+    /// airlock split a 400k provision against a 300k float asked the float for 200k and was
+    /// let through; the buffer that made up the difference simply stayed in `A_U`, where
+    /// `maxDraw()` went on offering it. The commitment is `Delta^gen_U` and the refusal
+    /// says so.
     function test_createCurrency_refusesAProvisionLargerThanTheFloat() public {
         SSAMMHook h = _deployHookFor(SSAMM_A);
-        vm.expectRevert(abi.encodeWithSelector(MetaVifi.DrawExceedsMax.selector, 150_000e6, GENESIS_FLOAT));
-        _create(300_000e6, PREMIUM, BUFFER, h);
+        vm.expectRevert(abi.encodeWithSelector(MetaVifi.DrawExceedsMax.selector, 400_000e6, GENESIS_FLOAT));
+        _create(400_000e6, PREMIUM, BUFFER, h);
     }
 
     /// @dev The gate Task 3 added the modifier for and could not yet exercise: only the

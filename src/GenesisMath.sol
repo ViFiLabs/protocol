@@ -36,6 +36,18 @@ library GenesisMath {
         uint256 cU; // C_U, the buffer
     }
 
+    /// @dev `cU` HAS A CONSUMER NOW, and for four milestones it did not: this library
+    /// computed `zeta*Delta^gen_U` and `MetaVifi.registerCurrency` ignored it, drawing only
+    /// `xR` out of the float and leaving the buffer indistinguishable from free float inside
+    /// `aU` — where `maxDraw()` handed it to the float strategy. `registerCurrency` now
+    /// books it to that currency's `hU`.
+    /// @dev THE FIELD IS STILL NAMED `cU` AND THE VALUE STILL LANDS IN `H_U`, which is
+    /// canon's own composite rather than a mismatch. Definition 10 (`core-maths.md:566`)
+    /// says the buffer arrives "by the float-leg and P6 rows": the float leg puts it in
+    /// `H_U`, P6 moves it on to `C_U`. Only the first row exists in the core today, so
+    /// genesis stops at `H_U = zeta*Delta^gen_U, C_U = 0`. The name records where the value
+    /// is going, not where the current half of the composite leaves it.
+
     function construct(uint256 provisionWad, uint256 oR, uint256 iR, uint256 zeta)
         internal
         pure

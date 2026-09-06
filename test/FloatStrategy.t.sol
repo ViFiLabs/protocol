@@ -171,7 +171,7 @@ contract FloatStrategyTest is TokenizedStrategyBootstrap {
     /// `DrawExceedsMax(100000000000, 20000000000)` instead.
     function test_allocatorCannotDrawCommittedFloat() public {
         _deposit(100_000e6);
-        _createCurrency("vNGN", 160_000e6); // zeta = 0.5, so 80k of it is drawn and committed
+        _createCurrency("vNGN", 80_000e6); // zeta = 0.5: 40k to escrow, 40k to the hub, 80k committed
 
         assertEq(core.aU(), 20_000e6, "the commitment left the float");
         assertEq(strategy.maxWithdraw(lp), 20_000e6, "only the uncommitted float is withdrawable");
@@ -189,7 +189,7 @@ contract FloatStrategyTest is TokenizedStrategyBootstrap {
     /// this one; a ceiling that errs high would fail the second.
     function test_withdraw_clearsTheCeilingExactlyAndRefusesOneUnitAbove() public {
         _deposit(100_000e6);
-        _createCurrency("vNGN", 160_000e6); // zeta = 0.5, so 80k of it is drawn and committed
+        _createCurrency("vNGN", 80_000e6); // zeta = 0.5: 40k to escrow, 40k to the hub, 80k committed
 
         vm.prank(lp);
         strategy.withdraw(20_000e6, lp, lp);
@@ -212,7 +212,7 @@ contract FloatStrategyTest is TokenizedStrategyBootstrap {
     /// the core even if it tried — `drawFloat` bounds that independently.
     function test_availableWithdrawLimit_addsLooseAssetToTheCeiling() public {
         _deposit(100_000e6);
-        _createCurrency("vNGN", 160_000e6); // zeta = 0.5, so 80k of it is drawn and committed
+        _createCurrency("vNGN", 80_000e6); // zeta = 0.5: 40k to escrow, 40k to the hub, 80k committed
         fundUSDC(address(strategy), 5_000e6); // an airdrop, outside the core's books
 
         // maxWithdraw is min(the LP's 100k claim, the ceiling), so serving 25k is already a
@@ -238,10 +238,11 @@ contract FloatStrategyTest is TokenizedStrategyBootstrap {
     /// unit more" -- which fails against a report marked on `A_U` alone (that would book
     /// the whole 80k), against a mark that dropped the position, and against a `navL()`
     /// that had gone on treating the parked `Z_F` as somebody else's (that would book
-    /// 72,380.952380 instead of 16,000.000001).
+    /// 36,190.476191 instead of 8,000.000001 -- re-measured when the airlock split halved
+    /// this fixture's provision to keep `A_U` at the 20,000 the suite is written against).
     function test_report_marksTheStrategyAtCoreNav() public {
         _deposit(100_000e6);
-        bytes32 id = _createCurrency("vNGN", 160_000e6); // zeta = 0.5, so 80k is drawn
+        bytes32 id = _createCurrency("vNGN", 80_000e6); // zeta = 0.5, so the whole 80k is committed
 
         (uint256 profit, uint256 loss) = strategy.report();
 
@@ -258,7 +259,7 @@ contract FloatStrategyTest is TokenizedStrategyBootstrap {
         // and at genesis P_R = O_R and rho = I_R, so the rate cancels and the Issuer's leg
         // is a tenth of the provision in dollars. Without this line a loss of zero against
         // an issuerLeg that computed to zero would agree with itself.
-        assertApproxEqAbs(_issuerLeg(id), 16_000e6, 1, "iota * Delta^gen_U really left for the Issuer");
+        assertApproxEqAbs(_issuerLeg(id), 8_000e6, 1, "iota * Delta^gen_U really left for the Issuer");
     }
 
     /// @dev The report's second term. Asset sitting loose on the strategy is real and
@@ -272,7 +273,7 @@ contract FloatStrategyTest is TokenizedStrategyBootstrap {
     /// loss would then be 5k larger.
     function test_report_booksLooseAssetOnTopOfTheNav() public {
         _deposit(100_000e6);
-        bytes32 id = _createCurrency("vNGN", 160_000e6); // zeta = 0.5, so 80k is drawn
+        bytes32 id = _createCurrency("vNGN", 80_000e6); // zeta = 0.5, so the whole 80k is committed
         fundUSDC(address(strategy), 5_000e6); // an airdrop, outside the core's books
 
         (uint256 profit, uint256 loss) = strategy.report();

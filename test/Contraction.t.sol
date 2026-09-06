@@ -43,7 +43,12 @@ contract ContractionTest is ForkFixture {
     address internal rateSource;
 
     // Mirrors Expansion.t.sol's genesis sizing exactly.
-    uint256 internal constant GENESIS_FLOAT = 100_000e6;
+    // Doubled from 100k when the airlock split landed: genesis commits the WHOLE provision
+    // now -- `(1-zeta)` to escrow and `zeta` to the hub -- so a 100k float against a 100k
+    // provision leaves `A_U` at zero, with nothing to absorb the venue's friction. The
+    // provision is preserved because the exit quadratic's measured residues below are
+    // properties of THIS pool's construction.
+    uint256 internal constant GENESIS_FLOAT = 200_000e6;
     uint256 internal constant PROVISION = 100_000e6;
     uint256 internal constant BUFFER = 0.5e18;
     uint256 internal constant EXPAND_IN = 10_000e6;

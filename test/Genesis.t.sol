@@ -347,7 +347,12 @@ contract GenesisTest is TokenizedStrategyBootstrap {
         emit log_named_uint("navL()", core.navL());
         emit log_named_uint("V_F(W_F), the Issuer's leg", issuerLeg);
 
-        assertEq(core.aU(), GENESIS_FLOAT - g.xR / 1e12, "the float fell by exactly (1-zeta)*Delta^gen_U");
+        assertEq(
+            core.aU(),
+            GENESIS_FLOAT - (g.xR + g.cU) / 1e12,
+            "the float fell by the WHOLE provision: the (1-zeta) mint leg plus the zeta buffer"
+        );
+        assertEq(core.currency(id).hU, g.cU / 1e12, "the buffer left A_U for the hub rather than staying in it");
         assertGt(core.navLP(id), 0, "the draw reappears as a marked position");
         assertApproxEqAbs(
             core.navL() + issuerLeg, GENESIS_FLOAT, 3, "III: navL() plus the Issuer's leg conserves the float"

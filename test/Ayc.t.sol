@@ -40,7 +40,16 @@ contract AycTest is ForkFixture {
     address internal router = makeAddr("router");
 
     uint256 internal constant GENESIS_FLOAT = 100_000e6;
-    uint256 internal constant PROVISION = 100_000e6;
+    // HALVED WHEN THE AIRLOCK SPLIT LANDED, and halved rather than the float being raised.
+    // Genesis commits the WHOLE provision to the currency now -- `(1-zeta)` to its escrow
+    // and `zeta` to its hub -- where it used to commit only the `(1-zeta)` mint leg and
+    // leave the buffer in `A_U`. Every friction figure in this suite is a MEASURED PSM3
+    // rounding on a specific pair of amounts, so the fixture that had to be preserved is
+    // `A_U = 50,000` with `100,000` idle, not the provision: 50,000 at zeta = 0.5 commits
+    // exactly what 100,000 used to, leaving the venue's arithmetic untouched. Raising the
+    // float instead moves every deposit and every withdrawal onto different amounts, and
+    // the measured 1-unit frictions below silently become zero.
+    uint256 internal constant PROVISION = 50_000e6;
     uint256 internal constant BUFFER = 0.5e18;
 
     uint256 internal constant MINT_IN = 10_000e6;
@@ -140,9 +149,13 @@ contract AycTest is ForkFixture {
     }
 
     /// @dev Canon's singleton row, `core-maths.md:154`:
-    /// `M_U = A_U + Sum E_U(i) <= value(USDC) + value(AYC)`, with `E_U` reduced to the one
-    /// bucket this POC keeps (`S_U`; no `Q_U`, `B_U` or `H_U`). Asserted on every path below
-    /// that moves money, the way `Mint.t.sol`'s `_assertParkedBooksAreCovered` is.
+    /// `M_U = A_U + Sum E_U(i) <= value(USDC) + value(AYC)`, with `E_U` reduced to the two
+    /// buckets this POC keeps (`S_U` and `H_U`; no `Q_U` or `B_U`). Asserted on every path
+    /// below that moves money, the way `Mint.t.sol`'s `_assertParkedBooksAreCovered` is.
+    /// @dev THE `H_U` TERM IS WHAT KEEPS THIS HONEST ACROSS THE AIRLOCK SPLIT. Genesis draws
+    /// the buffer out of `A_U` into the currency's hub, so a Sigma that summed `sU` alone
+    /// would under-report `M_U` by `zeta*Delta^gen_U` per currency and pass this bound for
+    /// the one reason it must never pass for: a bucket dropped on the left-hand side.
     /// @dev AN INEQUALITY, WHERE M2b ASSERTED AN EQUALITY, and the generalisation is the
     /// point. `aU + Sum sU == usdc.balanceOf(core)` was true only while the assets sat idle;
     /// once they earn, the asset side may exceed the buckets and the equality has to go. The
@@ -155,7 +168,8 @@ contract AycTest is ForkFixture {
     function _assertBackingCoversBuckets(bytes32[] memory ids, string memory when) internal view {
         uint256 mU = meta.aU();
         for (uint256 i = 0; i < ids.length; i++) {
-            mU += meta.currency(ids[i]).sU;
+            MetaVifi.Currency memory c = meta.currency(ids[i]);
+            mU += c.sU + c.hU;
         }
         assertLe(mU, _idle() + meta.aycValue(), string.concat("M_U <= value(USDC) + value(AYC) ", when));
     }
@@ -381,8 +395,8 @@ contract AycTest is ForkFixture {
 
     /// @dev Genesis draws against `A_U`, not against the idle balance, so a currency can be
     /// registered with every dollar in the core already earning. The USDC does not move at
-    /// genesis at all -- `A_U` falls and `S_U` rises -- which is exactly why it does not care
-    /// where the assets sit.
+    /// genesis at all -- `A_U` falls and `S_U` and `H_U` rise between them -- which is
+    /// exactly why it does not care where the assets sit.
     function test_registerCurrency_succeedsWithEveryDollarDeployed() public {
         _fillFloat(GENESIS_FLOAT);
         meta.deployIdle(_idle());
@@ -391,6 +405,7 @@ contract AycTest is ForkFixture {
         bytes32 id = _createCurrency("vNGN", PROVISION);
 
         assertEq(meta.currency(id).sU, PROVISION / 2, "the (1-zeta) draw was booked as escrow");
+        assertEq(meta.currency(id).hU, PROVISION / 2, "and the zeta buffer as hub, out of the same deployed float");
         assertEq(_idle(), 0, "and no USDC moved to do it");
         _assertBackingCoversBuckets(_ids(id), "after a genesis funded entirely out of AYC");
     }
@@ -404,7 +419,8 @@ contract AycTest is ForkFixture {
     function test_backing_coversEveryBucket() public {
         bytes32 id = _createNgn();
         meta.deployIdle(meta.aU() / 2);
-        uint256 mU = meta.aU() + meta.currency(id).sU;
+        MetaVifi.Currency memory c = meta.currency(id);
+        uint256 mU = meta.aU() + c.sU + c.hU;
         // Not vacuous, and the guard is load-bearing: an `aycValue` stuck at zero makes
         // `deployIdle` charge the WHOLE deployment to the float as friction, which drops
         // `M_U` by the same amount the backing dropped and leaves the inequality below true
@@ -422,7 +438,8 @@ contract AycTest is ForkFixture {
     function test_backing_hasNoSlackTheInequalityCouldHideBehind() public {
         bytes32 id = _createNgn();
         meta.deployIdle(_idle());
-        assertEq(meta.aU() + meta.currency(id).sU, _idle() + meta.aycValue(), "M_U == value(USDC) + value(AYC)");
+        MetaVifi.Currency memory c = meta.currency(id);
+        assertEq(meta.aU() + c.sU + c.hU, _idle() + meta.aycValue(), "M_U == value(USDC) + value(AYC)");
         assertEq(_idle(), 0, "and the whole of the right-hand side is the AYC term");
     }
 
@@ -466,7 +483,9 @@ contract AycTest is ForkFixture {
     /// @dev The point of parking the dollars. `navL()` reads ledgers, and no ledger moves on
     /// its own, so sUSDS appreciating is invisible until something recognizes it — the float
     /// would earn a return no depositor ever saw. Canon §5.5 puts the stream in as headroom,
-    /// `C_U += y`, and this protocol's `C_U` never left `aU`, so `aU` is where it lands.
+    /// `C_U += y`; this POC still has no `C_U` bucket, so `aU` is where it lands -- a known
+    /// divergence from canon's P4 row since the airlock split drew the genesis buffer out of
+    /// `aU` into `hU`, and one that closes when `C_U` arrives. See `MetaVifi.markYield`.
     function test_markYield_raisesNavByTheAppreciation() public {
         bytes32 id = _createNgn();
         meta.deployIdle(25_000e6);
@@ -483,7 +502,7 @@ contract AycTest is ForkFixture {
 
         uint256 y = meta.markYield();
         assertEq(y, unrecognized, "the mark recognizes exactly the unrecognized gain");
-        assertEq(meta.aU() - floatBefore, y, "which lands in the float, canon's C_U += y");
+        assertEq(meta.aU() - floatBefore, y, "which lands in the float, the nearest bucket this POC has to canon's C_U");
         assertEq(meta.navL() - navBefore, y, "and navL rises by exactly that and no more");
         _assertBackingCoversBuckets(_ids(id), "after markYield");
     }

@@ -43,8 +43,14 @@ contract MintTest is ForkFixture {
     address internal router = makeAddr("router");
 
     // The float the LP funds, and the provision the currency is constructed with. Sized so
-    // the (1-zeta) draw fits with room for the mints below.
-    uint256 internal constant GENESIS_FLOAT = 100_000e6;
+    // the WHOLE provision fits with room for the mints below -- and for the second currency,
+    // which the two-currency sums construct alongside the first.
+    // @dev DOUBLED FROM 100k WHEN THE AIRLOCK SPLIT LANDED. Genesis commits `Delta^gen_U`
+    // now, `(1-zeta)` to escrow and `zeta` to the hub, where it used to commit the mint leg
+    // alone and leave the buffer in `A_U`. Raised rather than the provisions being cut,
+    // because the parked-book residues this suite pins against the tokens' own supplies are
+    // properties of the construction and would move with it.
+    uint256 internal constant GENESIS_FLOAT = 200_000e6;
     uint256 internal constant PROVISION = 100_000e6;
     uint256 internal constant BUFFER = 0.5e18;
 
@@ -394,7 +400,11 @@ contract MintTest is ForkFixture {
         // for is a dollar it holds. Equality rather than `<=` on the registry path -- the
         // genesis draw moves A_U into S_U without the USDC moving at all, and a mint moves
         // both together.
-        assertEq(meta.aU() + c.sU, IERC20(Addresses.USDC).balanceOf(address(meta)), "M_U = A_U + S_U, all custodied");
+        assertEq(
+            meta.aU() + c.sU + c.hU,
+            IERC20(Addresses.USDC).balanceOf(address(meta)),
+            "M_U = A_U + S_U + H_U, all custodied"
+        );
     }
 
     /// @dev The singleton bound is a SUM over currencies (`M_U = A_U + Sum E_U(i)`,
@@ -427,9 +437,9 @@ contract MintTest is ForkFixture {
         assertEq(meta.currencyIds(1), b, "second id registered");
 
         assertEq(
-            meta.aU() + sA + sB,
+            meta.aU() + sA + sB + meta.currency(a).hU + meta.currency(b).hU,
             IERC20(Addresses.USDC).balanceOf(address(meta)),
-            "M_U = A_U + Sum S_U(i), all custodied"
+            "M_U = A_U + Sum (S_U(i) + H_U(i)), all custodied"
         );
     }
 
@@ -444,7 +454,8 @@ contract MintTest is ForkFixture {
         GenesisMath.Genesis memory g = GenesisMath.construct(PROVISION * 1e12, c.genesisOr, PREMIUM, BUFFER);
 
         assertEq(c.sU, g.xR / 1e12, "S_U is the (1-zeta) draw, the P0 mint-leg row");
-        assertEq(meta.aU(), GENESIS_FLOAT - c.sU, "and it is exactly what left the float");
+        assertEq(c.hU, g.cU / 1e12, "H_U is the zeta buffer, the separate float-leg row");
+        assertEq(meta.aU(), GENESIS_FLOAT - c.sU - c.hU, "and the two together are exactly what left the float");
 
         // Both parked books are what the core physically holds, to the wei.
         assertEq(c.zF, c.ft.balanceOf(address(meta)), "Z_F is the fiat the core holds");
