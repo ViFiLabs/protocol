@@ -5,6 +5,7 @@ import {ForkFixture} from "./ForkFixture.sol";
 import {Addresses} from "src/Addresses.sol";
 import {MetaVifi} from "src/MetaVifi.sol";
 import {MetaVifiHarness} from "./MetaVifiHarness.sol";
+import {BackingBound} from "./BackingBound.sol";
 import {SusdsAdapter} from "src/SusdsAdapter.sol";
 import {BaseAYCAdapter} from "src/BaseAYCAdapter.sol";
 import {ViFiFactory} from "src/ViFiFactory.sol";
@@ -194,23 +195,16 @@ contract AycTest is ForkFixture {
         assertLe(_mU(ids), _valueAum(), string.concat("M_U <= value(USDC) + value(AYC) ", when));
     }
 
-    /// @dev The bound's LEFT-hand side on its own, `M_U = A_U + Sum_i E_U(i)` (`:154`) over the
-    /// four-term escrow (`:147`). Split out of the assertion above rather than written a second
-    /// time in `Impairment.t.sol`: the impairment waterfall's stage 1 is defined as
-    /// `value(AUM) - M_U`, so the suite that measures the slack and the suite that asserts the
-    /// bound have to be reading the same `M_U` or they will drift apart in silence.
-    function _mU(bytes32[] memory ids) internal view returns (uint256 mU) {
-        mU = meta.aU();
-        for (uint256 i = 0; i < ids.length; i++) {
-            MetaVifi.Currency memory c = meta.currency(ids[i]);
-            mU += c.sU + c.hU + c.qU + c.bU;
-        }
+    /// @dev Both sides of the bound come from `BackingBound`, not from this file. `Impairment.t.sol`
+    /// measures the SLACK in the same bound, `value(AUM) - M_U`, on a different venue; one
+    /// definition is what stops the quantity a mark may absorb and the quantity this suite checks
+    /// the protocol against from drifting apart.
+    function _mU(bytes32[] memory ids) internal view returns (uint256) {
+        return BackingBound.mU(meta, ids);
     }
 
-    /// @dev The bound's RIGHT-hand side, canon's `value(AUM)` — idle USDC plus the venue's own
-    /// realizable preview of the position.
     function _valueAum() internal view returns (uint256) {
-        return _idle() + meta.aycValue();
+        return BackingBound.valueAum(meta);
     }
 
     /*  the venue pointer  */

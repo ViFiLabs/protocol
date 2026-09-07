@@ -1729,14 +1729,18 @@ contract MetaVifi {
     /// There is no VFE to hold headroom, and the gain is not lost: the watermark does not
     /// move, so it is still unrecognized slack when the first currency arrives. Booking it to
     /// the float instead would be the divergence again, on the one path where it is invisible.
-    /// @dev THE SIGNED MARK, STAGE 1 ONLY — AND THE WATERFALL IS PARTIAL ON PURPOSE RATHER
+    /// @dev THE SIGNED MARK, STAGES 1 AND 2 — AND THE WATERFALL IS PARTIAL ON PURPOSE RATHER
     /// THAN BY OVERSIGHT. Canon's `y < 0` path (`core-maths.md:429`) is five stages: slack,
     /// then the Vault claim in the order `A_U -> H_U -> Q_U -> C_U`, then forced realization
-    /// of vault POSITION equity, then Beta, then Fiat. Only the first is implemented below.
-    /// Past the slack this still reverts `YieldImpairment` — the Vault claim is M6 Task 2,
-    /// and stages 3-5 rest on termination, which does not exist in this POC. Refusing there
-    /// is a refusal to mis-book, and it is strictly narrower than the blanket refusal it
-    /// replaces, which turned away a loss of one unit.
+    /// of vault POSITION equity, then Beta, then Fiat. The first two are implemented below.
+    /// Past them this reverts `ForcedRealizationRequired`, because what comes next is stage 3
+    /// and stages 3-5 rest on termination, which does not exist in this POC.
+    /// @dev STAGE 4 CANNOT BE BUILT BEFORE STAGE 3, AND THE REASON IS SENIORITY RATHER THAN
+    /// EFFORT. Canon: "only past ALL REALIZED VAULT EQUITY the residual reaches Beta" (`:429`),
+    /// and realized vault equity IS stage 3's output. Taking `B_U` while vault positions stand
+    /// unrealized would invert the three-tier seniority — Vault (junior) -> Beta -> Fiat — that
+    /// the section exists to enforce, so `B_U` is deliberately NOT a rung below. Stage 5 is
+    /// explicitly "a payment rule, not a bucket decrement" and settles at termination too.
     /// @dev STAGE 1, VERBATIM (`:429`): the loss "nets against the *unrecognized* gain
     /// `value(AUM) - M_U` with **no bucket entry at all** — nothing booked was destroyed, so
     /// nothing books." So a loss inside the slack moves NOTHING: not `A_U`, not any `S_U`,
@@ -1748,10 +1752,46 @@ contract MetaVifi {
     /// "did the loss fit inside the slack" without ever forming a difference that could
     /// underflow, and it hands stage 2 its residual for free — `M_U - value(AUM)` is exactly
     /// canon's "portion that would push `value(AUM)` below `M_U`".
-    /// @dev THE WATERMARK DOES NOT ADVANCE, WHICH IS WHAT KEEPS A RECOVERY FROM BEING INCOME.
-    /// Nothing was booked out, so nothing may be booked back in: `aycMarked` stays at the
-    /// pre-loss figure, the venue climbing back to it recognizes zero, and only value above it
-    /// is a gain again. Marking down to `live` would manufacture that recovery as yield.
+    /// @dev THE WATERMARK DOES NOT ADVANCE ON STAGE 1, WHICH IS WHAT KEEPS A RECOVERY FROM
+    /// BEING INCOME. Nothing was booked out, so nothing may be booked back in: `aycMarked`
+    /// stays at the pre-loss figure, the venue climbing back to it recognizes zero, and only
+    /// value above it is a gain again. Marking down to `live` would manufacture that recovery
+    /// as yield.
+    /// @dev STAGE 2 IS THE VAULT CLAIM, AND ITS ORDER IS THE POINT OF IT. Canon spends the
+    /// residual — "the portion that would push `value(AUM)` below `M_U`" — in the order
+    /// `A_U -> H_U -> Q_U -> C_U` with `C_U` LAST, for a reason it states outright: "a
+    /// collateral event degrades repricing capacity only as a final resort" (`:429`). `C_U` is
+    /// what pays for repricing (Definition 6's subsidy, `:236`), so spending it early would
+    /// buy a dollar of loss absorption with the protocol's ability to converge, while the
+    /// float, the undeployed hub and uncollected fee income were all still sitting there. Each
+    /// rung is therefore drained to the unit before the next is touched, which is what
+    /// `_absorbRung` returns and this function checks.
+    /// @dev `A_U` IS THE FIRST RUNG AND IT IS A SINGLETON, no per-VFE spread: canon calls it "a
+    /// float write-down outside `E_U`" and gives it no row, because the float is not inside any
+    /// VFE's escrow. `_bookFriction` has been a one-rung special case of exactly this since M3
+    /// — venue round-trip friction charged to the float — and is now the general rule's first
+    /// rung written out. The other three spread `∝ E_U` on the four-term escrow; see
+    /// `_absorbRung`.
+    /// @dev THE RESIDUAL IS COMPUTED ONCE, AGAINST CANON'S BOUND, AND THE RUNGS THEN SPEND IT.
+    /// That works because every booked stage carries `Delta E_U = -y` (`:429`), so absorbing
+    /// `residual` lowers `M_U` by exactly `residual` and lands `value(AUM)` back ON the bound:
+    /// stage 1's strict inequality becomes the equality the bound is written to allow. The
+    /// backing invariant is "maintained through BOTH directions of the mark" — canon's words —
+    /// and this is the direction that has to work for it to be true.
+    /// @dev THE REFUSAL IS MEASURED RATHER THAN PRE-CHECKED, WHICH BENDS FRE-PI KNOWINGLY. A
+    /// capacity check hoisted above the effects would have to enumerate the registry a second
+    /// time and could disagree with what the rungs actually take; running the rungs and reading
+    /// what is left cannot. The writes unwind with the revert, so the state consequence is
+    /// identical and the payload is exact: `vaultClaim` is what the Vault claim could really
+    /// absorb, not an estimate of it.
+    /// @dev AND THE WATERMARK DOES FALL ON STAGE 2, BY EXACTLY WHAT WAS BOOKED OUT — the
+    /// opposite of stage 1 and for the same reason. Value that was written off the buckets must
+    /// be bookable back onto them when it returns, or a venue that fell and recovered would
+    /// have destroyed real vault equity permanently. `aycMarked = marked - residual` makes a
+    /// recovery to the pre-loss valuation recognize exactly the residual and not one unit more,
+    /// which is what `y = live - marked` then hands the purses. It cannot underflow: every
+    /// dollar in `M_U` is either idle USDC or watermarked at the venue, so `M_U - idle <=
+    /// marked` and hence `residual = M_U - idle - live <= marked - live`.
     /// @dev AND STAGE 1 HAS NO CAPACITY AT ALL WHILE THE BOOKS ARE TIGHT, WHICH IS WHY IT IS
     /// NOT THE WHOLE ANSWER. The pre-AYC identity above `aU` (`:269`) generalises with a venue
     /// bound to `M_U == idle USDC + aycMarked[venue]`, and every path here preserves it —
@@ -1765,20 +1805,43 @@ contract MetaVifi {
     /// half of it. Keying the watermark per venue is what makes this branch FIRE instead of
     /// letting one venue's gain silently cancel another's loss in the arithmetic; stage 1 is
     /// where the cancellation is then done deliberately, against `value(AUM)`, under canon's
-    /// own rule and with the residual visible. `test/Impairment.t.sol` pins the identity across
-    /// every path that moves money, and the absorption at and either side of the boundary.
+    /// own rule and with the residual visible.
+    /// @dev WHICH VENUE IS BOUND DECIDES WHETHER THIS BRANCH IS REACHABLE AT ALL, and it is not
+    /// a testing detail. `SusdsAdapter` prices through PSM3's `previewSwapExactIn`, a Sky ORACLE
+    /// RATE that does not fall; `ERC4626Adapter` prices through `vault.previewRedeem`, a SHARE
+    /// PRICE `totalAssets/totalSupply` that falls whenever a market the vault supplies takes bad
+    /// debt. A lending venue losing value is the ordinary failure mode this whole waterfall
+    /// exists for, so `test/Impairment.t.sol` binds the ERC-4626 venue and pins the identity
+    /// across every path that moves money, plus the absorption at and either side of the
+    /// boundary.
     function markYield() external returns (uint256 y) {
         address venue = address(adapter);
         uint256 marked = aycMarked[venue];
         uint256 live = aycValue();
         if (live < marked) {
+            uint256 backing = usdc.balanceOf(address(this)) + live;
+            uint256 booked = aU + _escrowTotal();
             // STAGE 1. Canon's singleton bound at the fallen valuation: while the backing still
             // covers every booked dollar the loss sat entirely in the slack, so nothing books
             // and the watermark stays where it is.
-            if (usdc.balanceOf(address(this)) + live >= aU + _escrowTotal()) return 0;
-            // Past that, `M_U - value(AUM)` is the residual and it is stage 2's — the Vault
-            // claim, `A_U -> H_U -> Q_U -> C_U`, which is not built here.
-            revert YieldImpairment(marked, live);
+            if (backing >= booked) return 0;
+
+            // STAGE 2, the Vault claim, on canon's residual. `A_U` first and alone until the
+            // float is gone, then the three escrow rungs in order, `C_U` last.
+            uint256 residual = booked - backing;
+            uint256 need = residual;
+            uint256 fromFloat = need < aU ? need : aU;
+            aU -= fromFloat;
+            need -= fromFloat;
+            need -= _absorbRung(need, Rung.HubUsd);
+            need -= _absorbRung(need, Rung.AlphaFees);
+            need -= _absorbRung(need, Rung.Purse);
+            // STAGE 3, and it is not built. Past the Vault claim the loss can only be met by
+            // realizing vault POSITION equity, which rests on Theorem 2's termination.
+            if (need > 0) revert ForcedRealizationRequired(residual, residual - need);
+
+            aycMarked[venue] = marked - residual;
+            return 0;
         }
 
         uint256 gain = live - marked;
