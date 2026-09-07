@@ -34,13 +34,14 @@ import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
 /// `FR` is `P_R/O_R` and genesis opens at `P_R = O_R` (`GenesisMath.f0 = X_R*O_R`), so a
 /// fixed-block feed can only ever express `FR = 1` -- every interesting state of this rule
 /// needs `O_R` to MOVE after registration, which is what `ControlledRateSource` is for.
-/// @dev I2 (`:231`), THE BUDGET, IS NOT IN THIS TASK AND IS DELIBERATELY NOT TESTED HERE.
-/// `lambda(id)` returns the raw rule, so at `FR > 1` it mints more R than dollars in with no
-/// floor under the spend. Measured against this fixture while writing these tests: an
-/// expansion of exactly `C_U/(lambda-1)` lands the purse on zero to the unit -- canon's
-/// `Delta^cap_U` -- and one raw USDC unit more COMMITS, then reverts `cU(id)` and `navL()`
-/// forever after with `HeadroomNegative`. Asserting that would be pinning a bug as a spec,
-/// so the `FR > 1` tests below read the VIEW and never issue against it.
+/// @dev I2 (`:231`), THE BUDGET, IS THE SECOND HALF OF THIS FILE, AND IT CLOSED A LIVENESS
+/// BUG RATHER THAN TIGHTENING A RULE. `_headroom` is reached only from `navL()` and `cU(id)`,
+/// both views, so nothing on the issuance path ever asserted it: while the rule was
+/// unbudgeted, an expansion one raw USDC unit past `C_U/(lambda-1)` COMMITTED, left
+/// `S_R > S_U`, and reverted `HeadroomNegative` out of both views permanently -- `navL()`
+/// included, which is what `MetaVifiFloatStrategy._harvestAndReport` returns, so the vifiUSDC
+/// valuation bricked with it and no un-mint existed. The budget tests below are written as
+/// LIVENESS tests for that reason: each one reads `navL()` after the trade it makes.
 contract LambdaTest is ForkFixture {
     MetaVifiHarness internal meta;
     ViFiFactory internal factory;
@@ -65,8 +66,17 @@ contract LambdaTest is ForkFixture {
     uint256 internal constant DEVALUED_RATE = 2_000e18;
 
     // `O_R` halved: a STRENGTHENING, `O_R < P_R`, so `FR = 2` and issuance is subsidized.
-    // Canon's s3 -- read-only here, for I2's absence.
+    // Canon's s3.
     uint256 internal constant STRENGTHENED_RATE = 500e18;
+
+    // `O_R` at a fifth: a HARD strengthening, `FR = 5`, so a dollar buys five R and four of
+    // them are subsidy. The budget tests use this rather than `STRENGTHENED_RATE` because it
+    // puts canon's cap `Delta^cap_U = C_U/(lambda-1)` at a quarter of the purse -- 12_500
+    // USDC against this fixture's 50_000 -- so a trade can sit either side of the boundary,
+    // and three times the cap still fits inside both the hub and what a P7 may deploy. At
+    // `FR = 2` the cap IS the whole purse and equals `GENESIS_HUB` exactly, which would
+    // leave the P7 arm unable to cross its own boundary at all.
+    uint256 internal constant SUBSIDY_RATE = 200e18;
 
     // What the P1 and P7 tests issue. Deliberately unequal so a purse assertion that
     // happened to read the wrong operation's row would not land on the right number.
@@ -139,6 +149,23 @@ contract LambdaTest is ForkFixture {
     /// arithmetic, so the tests cross two code paths instead of restating one.
     function _fr(bytes32 id) internal view returns (uint256) {
         return Math.mulDiv(meta.pR(id), 1e18, meta.oR(id));
+    }
+
+    /// @dev Canon's `Delta^cap_U = C_U/(lambda-1)` (`core-maths.md:231`), the trade size at
+    /// which a subsidy spends the purse to exactly zero -- computed here off the two public
+    /// views, never off `_fundedR`'s own arithmetic, so the boundary tests cross two code
+    /// paths rather than restating one. Undefined (and reverting) at `lambda = 1`, which is
+    /// the s4 state and where there is nothing left to cap.
+    function _cap(bytes32 id) internal view returns (uint256) {
+        return Math.mulDiv(meta.cU(id), 1e18, meta.lambda(id) - 1e18);
+    }
+
+    /// @dev The purse at which I2's pause arms, in raw USDC units: `epsilon*S_R`, read off
+    /// the contract's own constant rather than copied, because `epsilon` is RELATIVE and the
+    /// boundary therefore moves with the book.
+    function _pauseAt(bytes32 id) internal view returns (uint256) {
+        uint256 sR = meta.currency(id).rt.totalSupply();
+        return Math.mulDiv(sR, meta.exposed_epsilon(), 1e18) / 1e12;
     }
 
     /// @notice I1's equality case (`core-maths.md:229`): `lambda = 1` EXACTLY at `FR = 1`.
@@ -405,5 +432,267 @@ contract LambdaTest is ForkFixture {
         bytes32 id = keccak256("vNOPE");
         vm.expectRevert(abi.encodeWithSelector(MetaVifi.UnknownCurrency.selector, id));
         meta.lambda(id);
+    }
+
+    /// @notice A zero reference rate is named rather than left to divide by zero: `FR` needs
+    /// `O_R` in its denominator and the feed is the one input this contract does not control.
+    /// @dev THE STATE IS NOT FABRICATED, IT IS AN EXTERNAL DEPENDENCY MISBEHAVING, which is
+    /// the case AGENTS.md section 13 asks for a mock of rather than warns against. Nothing in
+    /// `MetaVifi` constrains what `c.rateSource.rate()` returns, and `ControlledRateSource`
+    /// is the same real `IRateSource` implementation four other suites drive genesis with.
+    /// @dev PINNED BY SELECTOR. A bare `expectRevert` would pass with the guard deleted --
+    /// `mulDiv` would panic on the zero denominator instead, and the test could not tell a
+    /// named refusal from an arithmetic accident. `id` is hoisted for the same class of
+    /// reason the file's other reverting tests hoist: the cheat applies to the NEXT call.
+    function test_lambda_revertsWhenTheReferenceRateIsZero() public {
+        bytes32 id = _genesis();
+        src.setRate(0);
+
+        vm.expectRevert(MetaVifi.ReferenceRateZero.selector);
+        meta.lambda(id);
+    }
+
+    /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
+    /*              I2: the budget and the split                 */
+    /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
+
+    /// @notice Canon's `Delta^cap_U = C_U/(lambda-1)` (`core-maths.md:231`) through the real
+    /// P1 route: an expansion of exactly the cap spends the convergence purse to EXACTLY
+    /// zero, and every view that reads `C_U` still answers afterwards.
+    /// @dev "EXACTLY ZERO" IS CANON'S WORD (`:236`) AND IT IS ASSERTED AS ONE, with no
+    /// tolerance, unlike the two `Delta_U(1-lambda)` tests above. It survives the 6dp/18dp
+    /// floor `_headroom` takes on `S_R` because the capped branch mints `Delta_U + C_U`
+    /// worth of R and both terms are whole raw USDC units, so there is no residue left to
+    /// truncate. A split written as canon's two literal legs -- floor `Delta^cap_U`, then
+    /// multiply the floor back up by `lambda` -- would leave a raw unit here instead.
+    /// @dev IT RUNS THROUGH `expansion` AND NOT THE HARNESS'S BARE MINT, deliberately. It is
+    /// the only test in this section on the real production P1 route, so it is the one that
+    /// says the budget survives everything `expansion` does after `_mintLegs` returns -- the
+    /// forward swap of the whole subsidized R leg, the parked-book round trip, and the
+    /// `S_R = X_R + Z_R` reassertion at the end. The rest of this section reads `rtOut`,
+    /// which that route never exposes.
+    function test_expansion_spendsThePurseToExactlyZeroAtTheCap() public {
+        bytes32 id = _genesis();
+        src.setRate(SUBSIDY_RATE);
+        assertEq(meta.lambda(id), 5e18, "the fixture subsidizes five R per dollar");
+
+        uint256 purseBefore = meta.cU(id);
+        uint256 cap = _cap(id);
+        assertEq(cap, purseBefore / 4, "Delta^cap_U = C_U/(lambda-1) is a quarter of the purse at lambda = 5");
+
+        _expansion(id, cap, makeAddr("user"));
+
+        assertEq(meta.cU(id), 0, "canon's cap spends C_U to exactly zero, not to a residue");
+        assertGt(meta.navL(), 0, "and the valuation the float strategy reports still reads");
+    }
+
+    /// @notice The split itself (`core-maths.md:231`): a trade past the cap issues
+    /// `Delta^cap_U` at the FROZEN `lambda` and the remainder at `lambda = 1`.
+    /// @dev THE ASSERTION IS WRITTEN IN CANON'S TWO-LEG FORM AND THE SOURCE IS WRITTEN AS A
+    /// CEILING; that they agree to the wei is the point of the test. `_fundedR` computes
+    /// `Delta_U + min(Delta_U(lambda-1), C_U)` because the literal form floors a division and
+    /// multiplies the floor back up, so the two coincide exactly only where the cap divides
+    /// evenly -- which this fixture arranges (`C_U = 50_000`, `lambda - 1 = 4`) precisely so
+    /// that the equality can be asserted rather than approximated.
+    /// @dev DRIVEN THROUGH `exposed_mint` BECAUSE `rtOut` IS THE OBSERVABLE. `expansion`
+    /// swaps the minted R away inside the same call and returns `Delta_F + Delta^swap_F`, so
+    /// the R leg the split actually sizes is never visible on its return.
+    function test_mint_issuesTheCapAtTheFrozenLambdaAndTheRemainderAtPar() public {
+        bytes32 id = _genesis();
+        src.setRate(SUBSIDY_RATE);
+        uint256 lam = meta.lambda(id);
+        uint256 cap = _cap(id);
+        uint256 usdcIn = cap * 2;
+
+        fundUSDC(address(this), usdcIn);
+        IERC20(Addresses.USDC).approve(address(meta), usdcIn);
+        (, uint256 rtOut) = meta.exposed_mint(id, usdcIn);
+
+        uint256 capWad = cap * 1e12;
+        uint256 wad = usdcIn * 1e12;
+        uint256 twoLegs = Math.mulDiv(capWad, lam, 1e18) + (wad - capWad); // frozen lambda, then par
+        assertEq(rtOut, twoLegs, "canon's split, leg for leg");
+        assertLt(rtOut, Math.mulDiv(wad, lam, 1e18), "and strictly under what the unbudgeted rule would have minted");
+        assertEq(meta.cU(id), 0, "the first leg spent the purse to exactly zero");
+    }
+
+    /// @notice THE LIVENESS TEST, and the one the mutation kills: an over-budget issuance
+    /// leaves `navL()` readable. Without the split it commits, leaves `S_R > S_U`, and takes
+    /// `navL()` and `cU(id)` down with `HeadroomNegative` for good.
+    /// @dev `navL()` IS READ FIRST, BEFORE `cU(id)`, and the order is the whole design of
+    /// this test. Both views reach `_headroom`, so either would die under the mutation; only
+    /// this order makes the failure name the number `MetaVifiFloatStrategy._harvestAndReport`
+    /// returns, which is where the bug would actually have been felt.
+    /// @dev THREE TIMES THE CAP, not one unit past it. One unit past is the minimum that
+    /// breaks the unguarded build and would be the sharper regression test if the split were
+    /// merely inexact; what is being defended here is that arbitrarily large trades are safe,
+    /// so the size is chosen to be far outside the budget rather than adjacent to it.
+    /// @dev BOTH MUTATIONS WERE RUN AND BOTH LAND HERE. `_fundedR` reduced to the raw
+    /// `mulDiv(wad, lam, 1e18)` Task 1 shipped fails this test at
+    /// `HeadroomNegative(137_500, 237_500)` -- thrown out of `navL()`, on state the mint had
+    /// already committed. Moving its budget read below `_mintLegs`' `c.sU += usdcIn` (so the
+    /// cap is sized off the purse the trade has already grown) fails it at
+    /// `HeadroomNegative(137_500, 175_000)`: less wrong, equally bricked.
+    function test_mint_pastTheCapLeavesTheValuationReadable() public {
+        bytes32 id = _genesis();
+        src.setRate(SUBSIDY_RATE);
+        uint256 usdcIn = _cap(id) * 3;
+
+        fundUSDC(address(this), usdcIn);
+        IERC20(Addresses.USDC).approve(address(meta), usdcIn);
+        meta.exposed_mint(id, usdcIn);
+
+        assertGt(meta.navL(), 0, "navL() still answers after an over-budget issuance");
+        assertEq(meta.cU(id), 0, "and the purse is spent, not overdrawn");
+    }
+
+    /// @notice Canon's `:236`, "the split governs all lambda-paying issuance -- P1 expansions
+    /// and P7 deploys alike": `addDepth` is bounded by the same budget, from the same shared
+    /// `_mintLegs`, and lands on the same exact zero.
+    /// @dev THIS ARM IS NOT OPTIONAL COVER FOR THE P1 ONE. P7's actor is the Allocator, so
+    /// its sizes are set by policy rather than by whatever a user brings -- they are the
+    /// LARGER ones. A budget wired into `expansion` alone would leave the bigger of the two
+    /// lambda-payers able to commit exactly the state this section exists to make
+    /// unreachable, and that was RUN rather than argued: threading a `budgeted` flag through
+    /// `_mintLegs` and passing it `false` from `addDepth` kills this test with
+    /// `HeadroomNegative(125_000, 175_000)` and leaves the other eighteen in this file green.
+    /// @dev IT DEPLOYS TWICE THE CAP, so the split's second leg is exercised rather than just
+    /// its boundary; `GENESIS_HUB` covers it, which is why `SUBSIDY_RATE` and not
+    /// `STRENGTHENED_RATE` sizes this section (see the constant's own note).
+    function test_addDepth_isBoundedByTheSameBudgetAsAnExpansion() public {
+        bytes32 id = _genesis();
+        src.setRate(SUBSIDY_RATE);
+        uint256 cap = _cap(id);
+
+        meta.addDepth(id, cap * 2);
+
+        assertGt(meta.navL(), 0, "the P7 deploy left the valuation readable");
+        assertEq(meta.cU(id), 0, "and spent the purse to exactly zero, the same as a P1 would");
+    }
+
+    /// @notice The PROPERTY, fuzzed across the boundary rather than sampled at it: `C_U`
+    /// never goes negative, is never increased by a subsidy, and is exactly zero on every
+    /// trade at or past canon's cap.
+    /// @dev THE MECHANISM IS DELIBERATELY NOT ASSERTED HERE. `test_mint_issuesTheCapAt...`
+    /// pins the two legs; this one pins what the legs are FOR, so a future funding rule that
+    /// spends the purse by some other arithmetic still has to satisfy it. `cU(id)` and
+    /// `navL()` are called rather than merely compared -- both revert `HeadroomNegative` on a
+    /// negative purse, so reaching the assertion at all is half of what is being tested.
+    /// @dev THE `== 0` IS AN IFF, AND IT IS EXACT ON BOTH SIDES because this fixture's
+    /// arithmetic leaves no residue: `S_R` starts at a whole multiple of `1e12` and `lambda`
+    /// is exactly `5`, so an under-cap trade moves the purse by exactly `4*Delta_U` and
+    /// cannot floor onto zero early.
+    /// @dev BOUNDED TO `[1, 3*cap]`, NOT ASSUMED (AGENTS.md section 13): the interesting
+    /// region is the boundary, and three times the cap is deep enough into the split's
+    /// second leg to catch a budget that was merely too generous rather than absent.
+    /// @dev RUN COUNT CAPPED INLINE, for `test_fuzz_lambda_obeysI1SameSideCoupling`'s reason
+    /// and by the same measurement: `_genesis()` sits in the fuzz body because each run needs
+    /// its own currency, and it costs about 0.22s warm. 16 runs straddle a one-dimensional
+    /// boundary amply; Foundry's default 256 would have cost more wall time than the other
+    /// 24 suites in this repo put together.
+    /// forge-config: default.fuzz.runs = 16
+    function test_fuzz_mint_neverSpendsPastThePurse(uint256 usdcIn) public {
+        bytes32 id = _genesis();
+        src.setRate(SUBSIDY_RATE);
+        uint256 cap = _cap(id);
+        uint256 purseBefore = meta.cU(id);
+        usdcIn = bound(usdcIn, 1, cap * 3);
+
+        fundUSDC(address(this), usdcIn);
+        IERC20(Addresses.USDC).approve(address(meta), usdcIn);
+        meta.exposed_mint(id, usdcIn);
+
+        uint256 purseAfter = meta.cU(id); // reverts HeadroomNegative if the subsidy overdrew
+        assertGt(meta.navL(), 0, "the valuation still reads at every size");
+        assertLe(purseAfter, purseBefore, "a strengthening spends the purse and never fills it");
+        assertEq(purseAfter == 0, usdcIn >= cap, "empty exactly at and past canon's Delta^cap_U");
+    }
+
+    /// @notice I2's pause, canon's s4 (`core-maths.md:231`): `lambda = 1` whenever `FR > 1`
+    /// and `C_U <= epsilon*S_R`. The state is reached honestly -- by spending the purse
+    /// through the split -- rather than constructed.
+    /// @dev `FR` IS ASSERTED TO BE ABOVE PAR AT THE POINT THE PAUSE IS READ, which is what
+    /// separates s4 from parity. An expansion moves `P_R` toward `O_R` (Proposition 2), so a
+    /// large enough subsidy would converge the currency out of the strengthening state
+    /// entirely and `lambda = 1` would then be I1's equality case rather than the budget's
+    /// clamp -- a test that skipped this assertion would pass for the wrong reason.
+    /// @dev IT IS THE PAUSE AND NOT THE SPLIT THAT IS BEING READ. The purse is already at
+    /// zero when this asserts, so `_fundedR` would issue at par regardless; what is pinned
+    /// here is that the QUOTE says so, which is the half of I2 that lives in `lambda(id)`.
+    function test_lambda_pausesTheSubsidyOnceThePurseIsSpent() public {
+        bytes32 id = _genesis();
+        src.setRate(SUBSIDY_RATE);
+        uint256 usdcIn = _cap(id) * 2;
+
+        fundUSDC(address(this), usdcIn);
+        IERC20(Addresses.USDC).approve(address(meta), usdcIn);
+        meta.exposed_mint(id, usdcIn);
+
+        assertEq(meta.cU(id), 0, "the purse is spent");
+        assertGt(_fr(id), 1e18, "and the currency is still strengthening, so this is s4 and not parity");
+        assertEq(meta.lambda(id), 1e18, "I2: lambda = 1 whenever FR > 1 and C_U <= epsilon*S_R");
+    }
+
+    /// @notice `epsilon` is a rounding TOLERANCE and not a trigger (`core-maths.md:236`):
+    /// a purse below `epsilon*S_R` leaves the pause armed, and one above it releases the
+    /// subsidy again.
+    /// @dev BOTH REFILLS ARE SIZED OFF THE CONTRACT'S OWN `epsilon`, not off raw units, so
+    /// this straddles the real boundary at whatever `S_R` the fixture happens to reach. Each
+    /// puts back half of what goes in, so the two purses land at about half the threshold
+    /// and about four and a half times it -- deliberately not adjacent to the boundary,
+    /// because `lambda` at the devaluation rate floors and a refill aimed exactly at it
+    /// could land either side.
+    /// @dev THE REFILL IS A DEVALUATION MINT, WHICH IS THE ONLY THING THAT FILLS `C_U` HERE.
+    /// I1 is what makes that true rather than a fixture choice: `Delta C_U = Delta_U(1-lambda)`
+    /// is non-negative exactly when `FR <= 1` (`:229`), so the purse can only be refilled from
+    /// the side of par the subsidy does not spend. The rate is set to twice `P_R` for a clean
+    /// `lambda = 1/2`, then back to `SUBSIDY_RATE` to read the pause.
+    /// @dev IT DOES NOT PIN `epsilon`'s VALUE AND IS NOT TRYING TO -- MEASURED, NOT ASSUMED.
+    /// Both sizes are read back through `_pauseAt`, so moving the constant moves the test
+    /// with it: `EPSILON` at `4e8`, `2e9` and `5e9` were all run against this test and all
+    /// three passed. That is the right shape for a number canon calls a rounding tolerance
+    /// and whose value nothing's solvency rests on -- `_fundedR` caps the spend at `C_U`
+    /// itself, so `epsilon` only decides at what dust the QUOTE stops advertising a subsidy.
+    /// What this pins instead is the CONDITION: that the pause is a comparison against
+    /// `epsilon*S_R` and not against `C_U == 0` (the `== 0` mutation releases on the dust
+    /// refill and kills the middle assertion), and that it is gated on `FR > 1` (dropping
+    /// that gate clamps the devaluation refill itself to `lambda = 1`, which puts nothing
+    /// back and kills the first). `epsilon`'s upper bound is fenced elsewhere, by
+    /// `test_lambda_risesAboveParWhenTheOracleFallsBelow...`: it reads `lambda = 2` against a
+    /// genesis purse that is exactly `S_R` in matched units, so any `epsilon >= 1` fails.
+    function test_lambda_pauseIsAToleranceAndNotATrigger() public {
+        bytes32 id = _genesis();
+        src.setRate(SUBSIDY_RATE);
+        uint256 spend = _cap(id) * 2;
+        fundUSDC(address(this), spend);
+        IERC20(Addresses.USDC).approve(address(meta), spend);
+        meta.exposed_mint(id, spend);
+        assertEq(meta.cU(id), 0, "s4 reached through the split, not constructed");
+
+        uint256 threshold = _pauseAt(id); // epsilon*S_R, in raw USDC units
+        assertGt(threshold, 4, "the fixture's book is large enough for the boundary to have room either side");
+
+        // A dust refill: `lambda = 1/2` at twice `P_R`, so half of what goes in stays.
+        src.setRate(meta.pR(id) * 2);
+        _refill(id, threshold); // -> C_U ~ threshold/2, under the boundary
+        src.setRate(SUBSIDY_RATE);
+        assertGt(meta.cU(id), 0, "the purse is no longer empty");
+        assertLe(meta.cU(id), threshold, "but it is still inside the rounding tolerance");
+        assertEq(meta.lambda(id), 1e18, "so the pause is still armed -- a tolerance, not a trigger");
+
+        // And a real one, four times the boundary.
+        src.setRate(meta.pR(id) * 2);
+        _refill(id, threshold * 8);
+        src.setRate(SUBSIDY_RATE);
+        assertGt(meta.cU(id), threshold, "the purse is funded again");
+        assertGt(meta.lambda(id), 1e18, "and the subsidy is quoted again");
+    }
+
+    /// @dev A bare mint used only to move `C_U`, never to assert on: the two purse tests
+    /// above own the `Delta_U(1-lambda)` claim.
+    function _refill(bytes32 id, uint256 usdcIn) internal {
+        fundUSDC(address(this), usdcIn);
+        IERC20(Addresses.USDC).approve(address(meta), usdcIn);
+        meta.exposed_mint(id, usdcIn);
     }
 }

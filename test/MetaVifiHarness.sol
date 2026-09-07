@@ -29,4 +29,15 @@ contract MetaVifiHarness is MetaVifi {
     function exposed_mint(bytes32 id, uint256 usdcIn) external returns (uint256 ftOut, uint256 rtOut) {
         (ftOut, rtOut,) = _mint(id, usdcIn);
     }
+
+    /// @notice Test-only read of I2's rounding tolerance `epsilon` (`core-maths.md:231`),
+    /// which production keeps `internal` because no caller needs it: the budget it guards is
+    /// enforced on the issuance path, never requested from anyone.
+    /// @dev EXPOSED SO THE PAUSE TESTS STATE THE BOUNDARY RATHER THAN A FIXTURE CONSTANT.
+    /// `epsilon` is relative to `S_R`, so the purse at which s4 arms moves with the book;
+    /// a test that hardcoded raw units would silently stop straddling the boundary the
+    /// first time the fixture's genesis size changed.
+    function exposed_epsilon() external pure returns (uint256) {
+        return EPSILON;
+    }
 }

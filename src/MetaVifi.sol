@@ -160,12 +160,30 @@ contract MetaVifi {
     error RrMaxBelowPar(uint256 rrMax);
     error HeadroomWithinCap(uint256 rr, uint256 rrMax);
     error HeadroomNegative(uint256 sU, uint256 sR);
-    error NoRedemptionSupply();
+    error ReferenceRateZero();
 
     IERC20 public immutable usdc;
 
     uint256 internal constant USDC_TO_WAD = 1e12; // 6 dp -> 18 dp
     uint256 internal constant Q96 = 1 << 96;
+
+    /// @notice Canon's `epsilon` from I2 (`core-maths.md:231`), WAD and relative to `S_R`:
+    /// the fraction of the redemption supply below which `C_U` reads as spent rather than as
+    /// a purse worth quoting a subsidy against.
+    /// @dev IT IS A ROUNDING TOLERANCE, NOT A TRIGGER, and canon says so in as many words
+    /// (`:236`, "`epsilon` is a rounding *tolerance*, not a trigger"). `1e-9` of `S_R` is
+    /// `0.001` USDC at a million R outstanding — three orders above the sub-unit residue
+    /// `_headroom` biases up by on every 6dp/18dp exit, and far below any purse a currency
+    /// would call funded.
+    /// @dev NOTHING'S SOLVENCY RESTS ON THE VALUE. `_fundedR` bounds the spend at `C_U`
+    /// itself, so `epsilon = 0` would still leave `C_U >= 0` — the constant only decides at
+    /// what dust `lambda(id)` stops REPORTING a subsidy it could only pay a rounding error
+    /// of. `Lambda.t.sol` fences it from both sides anyway, and measured rather than
+    /// assumed: `test_lambda_risesAboveParWhenTheOracleFallsBelowTheProtocolRate` reads
+    /// `lambda = 2` against a genesis purse that is EXACTLY `S_R` in matched units, so any
+    /// `epsilon >= 1` fails there, and `test_lambda_pauseIsAToleranceAndNotATrigger`
+    /// straddles this constant's own order of magnitude.
+    uint256 internal constant EPSILON = 1e9; // 1e-9, WAD
 
     IPoolManager public immutable poolManager;
 
@@ -598,9 +616,11 @@ contract MetaVifi {
     /// devaluation, down in a strengthening — with no credit written anywhere.
     /// @dev IT IS THEREFORE A `C_U` SPENDER AS WELL AS A FILLER, and it is the larger one:
     /// canon's actor here is the Allocator, so P7 sizes are set by policy rather than by
-    /// whatever a user brings. At `FR > 1` this path draws the subsidy down without a
-    /// budget in front of it — canon's I2 split (`:231`) governs "all lambda-paying
-    /// issuance — P1 expansions and P7 deploys alike" (`:236`) and is not built yet.
+    /// whatever a user brings. At `FR > 1` this path draws the subsidy down, and I2's budget
+    /// bounds what it may spend — canon's split governs "all lambda-paying issuance — P1
+    /// expansions and P7 deploys alike" (`:236`), and this row inherits it from the one
+    /// shared `_mintLegs` rather than repeating it. `u` above `C_U/(lambda-1)` deploys in two
+    /// legs and lands the purse on exactly zero, the same as a P1 of the same size.
     /// @dev IT IS NOT SUPPLY-NEUTRAL, AND A READING THAT SAYS SO HAS CONFUSED THE COMPOSITE
     /// WITH ITS SECOND LEG. Canon `:608` says P7's "parked-to-pool transfer leg moves no
     /// supply at all" — the PUSH leg, which is the balanced slice below. The MINT leg
@@ -1141,6 +1161,18 @@ contract MetaVifi {
     /// comes out at or below the exact `usdcIn*lambda` and the residue lands in `C_U` — the
     /// same direction `_headroom`'s own `S_R` floor biases, and the safe one on both sides:
     /// under-minting R never over-claims escrow.
+    /// @dev I2'S BUDGET SITS ON THIS ONE LINE, WHICH IS WHY BOTH CANON ROWS INHERIT IT. The
+    /// R leg goes through `_fundedR` rather than straight through `mulDiv`, so `Delta S_R`
+    /// can never exceed `Delta_U + C_U` and `C_U` can never go negative — from EITHER of the
+    /// two call sites, which is exactly the pair canon says the split governs ("all
+    /// lambda-paying issuance — P1 expansions and P7 deploys alike", `:236`). Guarding
+    /// `expansion` alone would leave `addDepth` able to commit the bricked state, and P7 is
+    /// allocator-driven, so its sizes are the larger ones.
+    /// @dev THE BUDGET IS READ BEFORE ANY EFFECT BELOW IT, WHICH IS LOAD-BEARING, NOT
+    /// INCIDENTAL. `_fundedR` sizes the leg off `_headroom(c)` — `c.sU` against
+    /// `c.rt.totalSupply()` — and both of those are mutated four lines down. Moving the
+    /// computation under the effects would size the cap off the purse the trade had already
+    /// spent.
     /// @dev THE USDC PULL IS DELIBERATELY NOT IN HERE and the FRE-PI order is better for it,
     /// not worse: every effect below completes before `_mint`'s external `transferFrom`
     /// runs. The two `mint` calls in between are this contract's own tokens minted to
@@ -1149,7 +1181,7 @@ contract MetaVifi {
         uint256 rate = c.rateSource.rate(); // oR(id), off the entry's own source
         uint256 wad = usdcIn * USDC_TO_WAD;
         ftOut = Math.mulDiv(wad, rate, 1e18); // Delta_F = Delta_U * O_R, unscaled at every lambda
-        rtOut = Math.mulDiv(wad, _lambda(c, rate), 1e18); // Delta_R = Delta_U * lambda
+        rtOut = _fundedR(c, wad, _lambda(c, rate)); // Delta_R = Delta_U * lambda, inside I2's budget
 
         c.sU += usdcIn;
         c.zR += rtOut;
@@ -1640,8 +1672,17 @@ contract MetaVifi {
     /// `g.cU / 1e12` to the unit.
     /// @dev A NEGATIVE `C_U` IS INSOLVENCY, NOT DUST, so it is named rather than left to a
     /// panic. `RR >= 1` is canon's floor (`:236`) and no row in this contract can cross it:
-    /// mints move `S_U` and `S_R` together, exits move `S_R` by at least what they move
-    /// `S_U`, and P5 stops at the cap. If this ever fires, a claim outran its escrow.
+    /// exits move `S_R` by at least what they move `S_U`, P5 stops at the cap, and a mint
+    /// moves the two together up to a subsidy `_fundedR` caps at `C_U` itself. If this ever
+    /// fires, a claim outran its escrow.
+    /// @dev THIS REVERT WAS ONCE REACHABLE FROM A COMMITTED STATE, AND THAT IS WHY I2 IS A
+    /// CORRECTNESS FIX RATHER THAN A REFINEMENT. Nothing on the issuance path asserts
+    /// headroom — this function is reached only from `navL()` and `cU(id)`, both views — so
+    /// while the funding rule was unbudgeted, an expansion one raw unit past
+    /// `C_U/(lambda-1)` COMMITTED, left `S_R > S_U`, and bricked both views permanently,
+    /// `navL()` included, which is the number `MetaVifiFloatStrategy._harvestAndReport`
+    /// returns. The budget is enforced where the R is minted for exactly that reason: there
+    /// is no un-minting it afterwards.
     function _headroom(Currency storage c) internal view returns (uint256) {
         uint256 sR = c.rt.totalSupply() / USDC_TO_WAD;
         if (c.sU < sR) revert HeadroomNegative(c.sU, sR);
@@ -1665,23 +1706,72 @@ contract MetaVifi {
     /// both factors are the same number, so the product is a square and the equality case is
     /// the same point. Canon asks the core to clamp an arbitrary rule back into I1; with the
     /// rule hardcoded there is no rule to clamp, and the clamp would be dead code.
-    /// @dev I2 (`:231`), THE BUDGET, IS NOT IMPLEMENTED HERE, AND THE GAP IS LOUDER THAN A
-    /// MISSING CLAMP. At `FR > 1` this rule mints MORE R than dollars in — canon's subsidy,
-    /// paid out of `C_U` — and nothing on the issuance path bounds what it spends. `C_U` is
-    /// derived, so an over-budget trade does not underflow at the time: it COMMITS, leaving
-    /// `S_R > S_U`, and the deficit surfaces only on the next read, where `_headroom` reverts
-    /// `HeadroomNegative` and takes `cU(id)` AND `navL()` down with it. Measured on this
-    /// fork: at exactly `Delta_U = C_U/(lambda-1)` the purse lands on zero to the unit —
-    /// canon's `Delta^cap_U` (`:231`) — and one raw USDC unit past it bricks both views.
-    /// Canon's answer is the s4 clamp plus the two-leg split, and it is the next task.
-    /// @dev `S_R == 0` IS NAMED. `P_R` is genuinely undefined with no redemption supply
-    /// outstanding, and an unregistered-but-zeroed entry is a legitimate state of the struct
-    /// rather than a bug, so it reverts by selector instead of by a division panic.
+    /// @dev I2's PAUSE (`:231`), CANON'S s4, IS THE ONE CLAMP THIS FUNCTION DOES CARRY:
+    /// `lambda = 1` whenever `FR > 1` AND `C_U <= epsilon*S_R`. It is ONE-SIDED, and reading
+    /// it as a band is the error canon calls out by name (`:236`: "the pause cannot re-arm
+    /// below `RR = 1` (a floor, not a band)"). `C_U = S_U - S_R`, so the condition is exactly
+    /// `RR <= 1 + epsilon` — monotone in `RR`, hence armed all the way DOWN through par,
+    /// where the superseded `|RR - 1| < epsilon` form would have released the subsidy again
+    /// at the moment the reserve fell furthest short. The floor is doubly held here: below
+    /// `RR = 1` there is no state at all, because `_headroom` refuses it.
+    /// @dev THE PAUSE IS NOT WHAT KEEPS `C_U` NON-NEGATIVE — `_fundedR` is. Canon states two
+    /// mechanisms and this one is the cheaper, coarser half: it stops QUOTING a subsidy the
+    /// purse could only fund a rounding error of, so `lambda(id)` reads `1` in s4 instead of
+    /// reporting a rate no issuance would actually settle at. Every remaining size question
+    /// — a funded purse and a trade larger than it can buy — is the split's, below.
+    /// @dev `O_R == 0` IS NAMED, AND IT IS AN EXTERNAL DEPENDENCY MISBEHAVING RATHER THAN AN
+    /// IMPOSSIBLE STATE. `c.rateSource` is the attested feed (`core-maths.md:224`); nothing
+    /// in this contract constrains what it returns, and a zero read would otherwise divide
+    /// by zero here and mint a zero fiat leg in `_mintLegs` on the way past.
+    /// @dev `S_R == 0` IS NOT GUARDED, AND THE GUARD THAT USED TO BE HERE WAS DELETED RATHER
+    /// THAN TESTED (AGENTS.md section 11). Registration mints `g.xR` in the same call that
+    /// writes the entry, so no caller can observe a registered currency with no redemption
+    /// supply; and no exit can drain it, since `contraction` is bounded by the pool's own
+    /// exit math and `removeDepth` by the residual depth `S^res_R`, which reserves
+    /// `Delta^max_R = x(W_F)` against the circulating fiat. `pR(id)` divides by the same
+    /// supply on the same reachable domain and carries no guard either — one that fires here
+    /// and not there would be claiming a threat model its sibling view declines.
     function _lambda(Currency storage c, uint256 rate) internal view returns (uint256) {
+        if (rate == 0) revert ReferenceRateZero();
         uint256 sR = c.rt.totalSupply();
-        if (sR == 0) revert NoRedemptionSupply();
         uint256 protocolRate = Math.mulDiv(c.ft.totalSupply(), 1e18, sR); // P_R = S_F/S_R
-        return Math.mulDiv(protocolRate, 1e18, rate); // FR = P_R/O_R, and lambda = FR at n = 1
+        uint256 fr = Math.mulDiv(protocolRate, 1e18, rate); // FR = P_R/O_R, and lambda = FR at n = 1
+        // s4: a strengthening with no purse behind it is not quoted a subsidy. One-sided in
+        // `RR`, so it cannot release below par -- canon's floor, not the superseded band.
+        if (fr > 1e18 && _headroom(c) * USDC_TO_WAD <= Math.mulDiv(sR, EPSILON, 1e18)) return 1e18;
+        return fr;
+    }
+
+    /// @dev I2's SPLIT (`core-maths.md:231`), the half that actually bounds the spend:
+    /// `Delta_U > C_U/(lambda-1)` executes in two legs — `Delta^cap_U = C_U/(lambda-1)` at
+    /// the frozen `lambda`, the remainder at `lambda = 1`. Returns `Delta S_R` for a
+    /// `Delta_U` of `wad` (18 dp), which is the only thing either leg changes.
+    /// @dev IT IS WRITTEN AS A CEILING ON THE SUBSIDY RATHER THAN AS TWO LEGS, AND THE TWO
+    /// ARE THE SAME NUMBER. Canon's split gives
+    /// `Delta_R = Delta^cap_U*lambda + (Delta_U - Delta^cap_U) = Delta_U + Delta^cap_U(lambda-1)`
+    /// and `Delta^cap_U(lambda-1)` is `C_U` identically, so the whole rule is
+    /// `Delta_R = Delta_U + min(Delta_U(lambda-1), C_U)`: par, plus as much subsidy as the
+    /// purse holds. The one-expression form is not merely tidier, it is EXACT where the
+    /// literal one is not — computing `Delta^cap_U` first floors a division and then
+    /// multiplies the floor back up, under-spending the budget by under a raw USDC unit,
+    /// which `_headroom`'s own floor on `S_R` then rounds UP into a whole raw unit left
+    /// sitting on the purse. Canon says "exactly zero" (`:236`) and means it.
+    /// @dev THE PURSE LANDS ON EXACTLY ZERO, INCLUDING THE 6dp/18dp FLOOR, and that is
+    /// arithmetic rather than luck. The capped branch mints `wad + C_U*1e12` of R against
+    /// `S_U` rising by `usdcIn`, so `S_R` in 6 dp rises by exactly `usdcIn + C_U` — the
+    /// budget is a whole number of raw USDC units by construction, so `_headroom`'s floor
+    /// has nothing left to truncate and `C_U - C_U = 0` to the unit.
+    /// @dev `lambda <= 1` RETURNS EARLY AND SPENDS NOTHING. A devaluation FILLS the purse
+    /// (I1, `:229`), so there is no budget to test against; the branch exists to keep
+    /// `issued - wad` off the negative side rather than as a policy choice.
+    /// @dev IT READS THE PRE-TRADE PURSE, WHICH IS WHAT CANON SIZES `Delta^cap_U` OFF. Both
+    /// callers arrange it: `_mintLegs` computes this before any of its own effects, and
+    /// `addDepth`'s preceding `c.hU -= usdcFromHub` moves a bucket `_headroom` does not read.
+    function _fundedR(Currency storage c, uint256 wad, uint256 lam) internal view returns (uint256) {
+        uint256 issued = Math.mulDiv(wad, lam, 1e18); // Delta_U*lambda, the unbudgeted rule
+        if (lam <= 1e18) return issued;
+        uint256 budget = _headroom(c) * USDC_TO_WAD; // C_U in WAD: the most R above par it can buy
+        return issued - wad > budget ? wad + budget : issued;
     }
 
     /// @notice navL = the L-book, and only the L-book: the float, plus every registered
@@ -1818,10 +1908,16 @@ contract MetaVifi {
     /// symmetric. `lambda < 1` throttles R so fiat-per-R climbs back toward the oracle and
     /// the buyer's above-par slice `Delta_U(1-lambda)` fills `C_U` — free, always available.
     /// `lambda > 1` mints extra R and SPENDS `C_U` to do it, which is why canon caps that
-    /// side with I2 (`:231`) and not this one. This getter reports the RAW rule: the budget
-    /// that bounds what an issuance may actually pay is not wired yet, so a caller that
-    /// issues against a `lambda` above WAD without sizing the trade against `cU(id)` itself
-    /// can commit a state that reverts every subsequent `cU`/`navL` read — see `_lambda`.
+    /// side with I2 (`:231`) and not this one.
+    /// @dev IT REPORTS THE PAUSE BUT NOT THE SPLIT, AND A CALLER SIZING A LARGE TRADE MUST
+    /// KNOW THE DIFFERENCE. I2 is two mechanisms: the s4 pause is a property of `lambda`
+    /// itself and is inside this number, so a strengthening against an empty purse reads
+    /// exactly `1`. The split is a property of a `Delta_U`, not of a rate — there is no
+    /// `Delta_U` here to split — so a trade larger than `C_U/(lambda-1)` settles at a
+    /// BLENDED rate strictly between this quote and `1`, the frozen `lambda` on
+    /// `Delta^cap_U` and par on the rest (`_fundedR`). Nothing can be over-issued by
+    /// misreading it: the budget is enforced on the issuance path, not requested from the
+    /// caller. It is a quote that flatters a big trade, never one that endangers the purse.
     /// @dev IT IS THE PRE-TRADE RATE, and reading it after a mint gives a different number:
     /// every expansion moves `P_R` toward `O_R` (Proposition 2, `:239`), so `lambda` walks
     /// back toward WAD as the rule does its job. A caller sizing a trade off this must treat
