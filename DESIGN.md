@@ -1,7 +1,7 @@
 # POC: renting the protocol
 
 > Design spec for the rented-infrastructure POC, built on branch `poc/external-infra`.
-> Milestones 1, 2 (M2a-M2e) and 3 are delivered; the round trip works end to end and the
+> Milestones 1, 2 (M2a-M2e), 3 and 4 are delivered; the round trip works end to end and the
 > airlock buckets are split. Nothing is
 > deployed anywhere —
 > the whole thing lives as fork tests against pinned Base mainnet.
@@ -23,6 +23,28 @@ the ~708-line async epoch vault it omits rather than rents, the ~78-line PSM
 adapter and the ~80-line cooldown — all three sized under "Prior art". Against
 5,820 that is still close to a **5x** reduction (5,820/1,200 ≈ 4.8), and unlike
 17x it survives being quoted back at us.
+
+> **Recounted at the end of M4: 1,366 code.** Comparable scope is **1,366 + 708 + 80 = 2,154**
+> against 5,820, a **2.70x** reduction, down from 2.73x. **+20 code lines** — the cheapest
+> milestone yet, and cheap for a structural reason rather than by luck.
+>
+> M4 unpinned canon's funding rule `λ` from 1. Issuance now reprices against the oracle: a
+> devaluing currency throttles its redemption leg so fiat-per-R climbs back toward the rate, and
+> the buyer's above-par slice `Δ_U(1−λ)` funds the convergence purse. It is the last major
+> mechanism canon describes that the POC did not have.
+>
+> **Twenty lines because M3 made it twenty lines.** `C_U` is a derived identity rather than a
+> stored bucket (**D43**), so `ΔS_U = +u` against `ΔS_R = +u·λ` yields `ΔC_U = u(1−λ)` by
+> construction at any λ, and `navL()` already read it. **No new accounting was needed anywhere.**
+> Had `C_U` been the bucket `PLAN-M3` originally specified — and it did specify one, wrongly —
+> every λ-paying operation would have needed its own credit and its own test.
+>
+> **What the milestone actually bought was a bug.** Task 1 shipped the rule unguarded, and the
+> gap was not a mispriced trade: at `λ > 1` an expansion one unit past the budget **committed**,
+> and every later `navL()` reverted permanently — taking the vifiUSDC valuation with it, since
+> that is what the Yearn strategy reports. Canon's I2 budget closes it in one expression in the
+> shared mint leg, so both λ-paying operations inherit it. That is the kind of defect a POC
+> exists to find: it was invisible until the mechanism that reaches it was built.
 
 > **Recounted at the end of M3: 3,761 raw / 1,313 code.** Comparable scope is
 > **1,313 + 708 + 80 = 2,101** against 5,820, a **2.77x** reduction, down from 3.02x. **+173
