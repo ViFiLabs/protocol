@@ -596,20 +596,31 @@ contract AycTest is ForkFixture {
 
     /// @dev Canon's `y < 0` branch is a five-stage seniority waterfall — slack, then the
     /// Vault claim `A_U -> H_U -> Q_U -> C_U`, then forced realization of position equity,
-    /// then Beta, then Fiat. Approximating that would put a loss on the wrong claimant, so
-    /// the mark refuses. Forced here by making the venue report less than the watermark,
+    /// then Beta, then Fiat. Stages 1 and 2 are built (M6), so a loss no longer refuses: with
+    /// the books tight there is no slack for stage 1, and the Vault claim takes it off its
+    /// first rung, the float. Forced here by making the venue report less than the watermark,
     /// which sUSDS itself will not do.
-    function test_markYield_refusesAnImpairment() public {
+    /// @dev THIS ASSERTS THE SEAM, NOT THE WATERFALL. `test/Impairment.t.sol` owns the rung
+    /// order, the per-VFE spread and the exhaustion refusal, on the ERC-4626 venue whose share
+    /// price can genuinely fall; what belongs here is only that the AYC seam's own mark reaches
+    /// the branch and books it. It asserted a blanket `YieldImpairment` before stage 2 existed —
+    /// the posture M6 replaces — and is rewritten rather than deleted because the state it
+    /// drives, one raw unit of loss against tight books, is still worth pinning at this seam.
+    function test_markYield_absorbsAnImpairmentAgainstTheVaultClaim() public {
         _createNgn();
         meta.deployIdle(25_000e6);
 
         uint256 marked = meta.aycMarked(address(adapter));
+        uint256 floatBefore = meta.aU();
+        uint256 navBefore = meta.navL();
         vm.mockCall(
             address(adapter), abi.encodeWithSelector(BaseAYCAdapter.valuationInUSDC.selector), abi.encode(marked - 1)
         );
 
-        vm.expectRevert(abi.encodeWithSelector(MetaVifi.YieldImpairment.selector, marked, marked - 1));
-        meta.markYield();
+        assertEq(meta.markYield(), 0, "an impairment recognizes no yield");
+        assertEq(meta.aU(), floatBefore - 1, "the Vault claim's first rung, A_U, booked it");
+        assertEq(navBefore - meta.navL(), 1, "and navL fell by exactly it");
+        assertEq(meta.aycMarked(address(adapter)), marked - 1, "the watermark fell by what was booked out");
     }
 
     /// @dev THE OTHER HALF OF THE P4 RE-POINT, and the half that says why it mattered.

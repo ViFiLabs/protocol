@@ -185,7 +185,18 @@ contract MetaVifi {
     error ZeroAdapter();
     error NoAdapter();
     error FrictionExceedsFloat(uint256 friction, uint256 float);
+    /// @notice DEPRECATED: it meant "an impairment of any size", which is exactly the posture
+    /// canon's waterfall replaces -- `markYield` absorbs through stage 1 and stage 2 now, and
+    /// refuses with `ForcedRealizationRequired` below. Nothing throws it. Annotated rather than
+    /// deleted per AGENTS.md section 12: it is a selector an integrator may already hold.
     error YieldImpairment(uint256 marked, uint256 live);
+    /// @notice Canon's stage 3 (`core-maths.md:429`), reached and not built. The Vault claim
+    /// `A_U -> H_U -> Q_U -> C_U` is exhausted at `vaultClaim` and the `residual` loss can only
+    /// be met by FORCED REALIZATION of vault POSITION equity -- pool legs and parked books, which
+    /// are coverage-identity terms and decrementable only by realizing them, through Theorem 2's
+    /// termination. This POC has no termination, so the mark refuses here rather than reaching
+    /// past the ledger stages onto a claimant canon puts senior to them.
+    error ForcedRealizationRequired(uint256 residual, uint256 vaultClaim);
     error UnknownCurrency(bytes32 id);
     error CurrencyExists(bytes32 id);
     error KeyMismatch(bytes32 id);
@@ -1693,6 +1704,94 @@ contract MetaVifi {
         }
     }
 
+    /// @dev The per-VFE rungs of canon's Vault claim (`core-maths.md:429`), in canon's order.
+    /// `A_U` is not one of them because it is the singleton float and takes no spread -- canon
+    /// calls it "a float write-down outside `E_U`" and gives it no row. `B_U` is not one of them
+    /// because Beta is canon's stage 4, which sits strictly past stage 3's forced realization --
+    /// "only past ALL realized vault equity the residual reaches Beta" -- so taking it here would
+    /// invert the Vault -> Beta -> Fiat seniority the section exists to enforce.
+    /// @dev IT EXISTS SO THE `∝ E_U` SPLIT IS WRITTEN ONCE. The three rungs differ only in which
+    /// field they debit, and three copies of the split is how the next correction to it lands in
+    /// two of them -- the drift `_escrow` closed for the mark's denominator at `00e1ef7`.
+    /// Solidity has no storage pointer to a value type, so the field is selected by this enum
+    /// rather than handed to the loop.
+    enum Rung {
+        HubUsd, // H_U -- canon's row `(0,0,0,0,-y | 0,-y)`
+        AlphaFees, // Q_U -- canon's row `(0,0,-y,0,0 | 0,-y)`
+        Purse // C_U -- canon's row `(-y,0,0,0,0 | -y,-y)`, an `S_U` decrement; see `_rungDebit`
+    }
+
+    /// @dev What one VFE's rung can still pay. The purse is the derived `C_U = S_U - S_R` rather
+    /// than a field (see `cU`), so its capacity is `_headroom(c)` -- and that is also the bound
+    /// that ENDS stage 2: `_headroom` refuses a negative purse by name, so this rung absorbs at
+    /// most `S_U - S_R` and whatever is left past it is stage 3's.
+    function _rungCapacity(Currency storage c, Rung rung) internal view returns (uint256) {
+        if (rung == Rung.HubUsd) return c.hU;
+        if (rung == Rung.AlphaFees) return c.qU;
+        return _headroom(c);
+    }
+
+    /// @dev THE `C_U` RUNG DEBITS `S_U`, WHICH IS CANON'S ROW AND NOT A SHORTCUT. `:429` gives
+    /// the `C_U` stage as `(-y, 0, 0, 0, 0 | -y, -y)` against Theorem 1's column order
+    /// `(S_U, S_R, Q_U, B_U, H_U | C_U, E_U)` (`:594`): the `Delta S_U` column carries `-y`,
+    /// `Delta S_R` is zero, and `Delta C_U = -y` FOLLOWS from `C_U = S_U - S_R` (`:72`). That is
+    /// D43 paying off again -- the purse is derived, so decrementing the supply moves it for free
+    /// and there is no second write that could disagree with the subtraction. A stored `cU` field
+    /// would have needed one, and would have been the place the two came apart.
+    /// @dev EVERY RUNG SATISFIES `Delta E_U = -y`, which is what makes them interchangeable to
+    /// the caller: `E_U = S_U + Q_U + B_U + H_U` (`:147`) contains all three debited fields, so
+    /// whichever rung pays, the escrow falls by exactly what was paid and `M_U` with it. That is
+    /// the property that lets the residual be computed once, up front, against canon's bound.
+    function _rungDebit(Currency storage c, Rung rung, uint256 amount) internal {
+        if (rung == Rung.HubUsd) c.hU -= amount;
+        else if (rung == Rung.AlphaFees) c.qU -= amount;
+        else c.sU -= amount;
+    }
+
+    /// @dev One rung of the Vault claim, spread across every VFE `∝ E_U` (`:429`), returning what
+    /// it actually took. The caller drains rungs in canon's order and stops at the first that
+    /// cannot cover what is left, so a rung is either drained to the unit or is the last one
+    /// touched -- which is the whole content of "`C_U` last".
+    /// @dev `E_U` IS READ LIVE RATHER THAN FROZEN ACROSS THE WATERFALL, because canon books
+    /// `Delta E_U = -y` on every stage: a rung that drained shrank the escrows it drained from,
+    /// and the proportions the next rung must use are the ones that hold when it runs. The
+    /// denominator is still totalled in its own pass BEFORE this rung books anything -- a split
+    /// dividing by a running total would apportion each VFE against the VFEs before it and make
+    /// the result depend on registration order, the same trap the positive branch's `eTotal` pass
+    /// avoids.
+    /// @dev THE SECOND PASS IS NOT A SECOND POLICY, IT IS THE SAME ONE FINISHED. Two things leave
+    /// a proportional pass short of what the rung can pay: each share floors, and a VFE whose
+    /// bucket holds less than its share cannot carry it. Canon's ORDER is only meaningful if a
+    /// rung is exhausted before the next is touched, so the sweep finishes the rung in
+    /// registration order out of whatever capacity is left. It moves at most `n - 1` units of
+    /// flooring dust plus whatever a capped VFE could not carry, and it does not run at all when
+    /// every VFE can pay its share -- which is the case the spread is asserted on.
+    function _absorbRung(uint256 need, Rung rung) internal returns (uint256 taken) {
+        uint256 n = currencyIds.length;
+        if (need == 0 || n == 0) return 0;
+        uint256 eTotal = _escrowTotal();
+        if (eTotal == 0) return 0;
+
+        uint256 remaining = need;
+        for (uint256 i = 0; i < n; i++) {
+            Currency storage c = currencies[currencyIds[i]];
+            uint256 want = Math.mulDiv(need, _escrow(c), eTotal);
+            uint256 have = _rungCapacity(c, rung);
+            if (want > have) want = have;
+            if (want > remaining) want = remaining;
+            _rungDebit(c, rung, want);
+            remaining -= want;
+        }
+        for (uint256 i = 0; i < n && remaining > 0; i++) {
+            Currency storage c = currencies[currencyIds[i]];
+            uint256 have = _rungCapacity(c, rung);
+            uint256 want = have < remaining ? have : remaining;
+            _rungDebit(c, rung, want);
+            remaining -= want;
+        }
+        return need - remaining;
+    }
+
     /// @notice Recognizes what the AYC position has earned since the last mark, crediting it
     /// to each currency's convergence purse. Permissionless: it moves value in one direction
     /// only, toward the vault.
@@ -1793,7 +1892,7 @@ contract MetaVifi {
     /// dollar in `M_U` is either idle USDC or watermarked at the venue, so `M_U - idle <=
     /// marked` and hence `residual = M_U - idle - live <= marked - live`.
     /// @dev AND STAGE 1 HAS NO CAPACITY AT ALL WHILE THE BOOKS ARE TIGHT, WHICH IS WHY IT IS
-    /// NOT THE WHOLE ANSWER. The pre-AYC identity above `aU` (`:269`) generalises with a venue
+    /// NOT THE WHOLE ANSWER. The pre-AYC identity above `aU` (`:280`) generalises with a venue
     /// bound to `M_U == idle USDC + aycMarked[venue]`, and every path here preserves it —
     /// genesis, `putFloat`/`drawFloat`, `deployIdle` and `_fund` (which book their friction),
     /// the fee skims, and this mark, which advances the watermark by what it BOOKED. Subtract
@@ -1826,14 +1925,23 @@ contract MetaVifi {
             // and the watermark stays where it is.
             if (backing >= booked) return 0;
 
-            // STAGE 2, the Vault claim, on canon's residual. `A_U` first and alone until the
-            // float is gone, then the three escrow rungs in order, `C_U` last.
-            // Past that, `M_U - value(AUM)` is the residual, and meeting it is STAGE 2's --
-            // the Vault claim, `A_U -> H_U -> Q_U -> C_U`, which is NOT BUILT HERE. M6 Task 1
-            // is stage 1 alone. The refusal below is deliberately the pre-waterfall posture,
-            // kept so the boundary is explicit rather than silently absorbed, and Task 2
-            // replaces it with the rungs.
-            revert YieldImpairment(marked, live);
+            // STAGE 2, the Vault claim, on canon's residual `M_U - value(AUM)` -- "the portion
+            // that would push value(AUM) below M_U". `A_U` first and alone until the float is
+            // gone, then the three escrow rungs in canon's order, `C_U` last.
+            uint256 residual = booked - backing;
+            uint256 need = residual;
+            uint256 fromFloat = need < aU ? need : aU;
+            aU -= fromFloat;
+            need -= fromFloat;
+            need -= _absorbRung(need, Rung.HubUsd);
+            need -= _absorbRung(need, Rung.AlphaFees);
+            need -= _absorbRung(need, Rung.Purse);
+            // STAGE 3, and it is not built. Past the Vault claim the loss can only be met by
+            // realizing vault POSITION equity, which rests on Theorem 2's termination.
+            if (need > 0) revert ForcedRealizationRequired(residual, residual - need);
+
+            aycMarked[venue] = marked - residual;
+            return 0;
         }
 
         uint256 gain = live - marked;
