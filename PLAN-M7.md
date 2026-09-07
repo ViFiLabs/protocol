@@ -24,13 +24,30 @@ exceeds *this VFE's own* liquid capacity. That is **exact for a single VFE and c
 several**: it can refuse a termination the pro-rata split would have required, never authorize
 one it would not. M8 replaces the predicate, not the machinery.
 
+**Why the payout paths are NOT here, though this is where they look like they belong.** The
+collateral door is by definition a shortfall: `terminate` is only reachable when stage 2 could
+not cover the loss. So termination is exactly the case where stages 4 and 5 still have work,
+and canon puts both ahead of any payout. A `claimBeta` built now lets the Guarantor drain
+`B_U` *before* stage 4's row can reach it, inverting Vault -> Beta -> Fiat. A `claimFiat`
+paying full locked value is first-come-first-served, and stage 5 says the opposite — claims
+"settle **pro-rata** from remaining custody at the locked rates (the termination payout
+shortfall made explicit)" (`:429`) — which §10 opens by rejecting outright: "The exit must pay
+the ledger, not whoever grabbed first" (`:848`). Both would be built in the one case they are
+wrong in, then rewritten. They follow stages 3-5.
+
+The consequence is deliberate and should not be "fixed" by a later task: after this milestone a
+terminated VFE's user money sits in `S_U` with no exit. That is incomplete, not wrong — nothing
+can be paid out incorrectly — and it makes Task 1's conservation test the only proof the
+partition is exact, which is why that test carries the milestone.
+
 Also out of scope, and each for a stated reason:
 
 | not here | why |
 |---|---|
 | stages 4 (`B_U`) and 5 (Fiat, pro-rata) | they consume terminated VFEs; M8 |
+| **`claimFiat` / `claimBeta`** | **a seniority inversion if built before stages 4-5 — see below** |
 | stage 3a's protocol-wide forced realization | needs the `z*+r*` gauge and `δ` ordering; M8 |
-| RBAC on `terminate` / the claims | user-deferred, standing since M4 |
+| RBAC on `terminate` | user-deferred, standing since M4 |
 | the governance and recall doors | no caller exists in the POC |
 
 ## What already exists — do NOT rebuild these
@@ -166,41 +183,7 @@ Wide but mechanical. Every test here drives a real `terminate` from Task 1.
 
 ---
 
-### Task 3: the claims — `claimFiat` and `claimBeta`
-
-**Files:** `src/MetaVifi.sol`, `test/Termination.t.sol`.
-
-The payout paths promised on PR #150. Note `Q_U` is **not** one of them — it sits inside
-`NAV_LP` (`:660`) and already left with the vault's collapse in Task 2.
-
-- [ ] **`claimFiat(id, amount, to)`** — the terminated analogue of `contraction`, and it must not
-      touch a pool: canon settles this claim "against escrowed USD — *not* through the pool", so
-      there is no swap, no `ExitMath`, no quadratic.
-      - `usdcOut = (amount/lockedD)` floored to 6dp; `sU -= usdcOut`
-      - burn `amount` of FT, and `rBurn = zR·amount/ft.totalSupply()` of RT, `zR -= rBurn`
-      - read `ft.totalSupply()` BEFORE the burn, and do the `mulDiv` before it too
-- [ ] **Only `D` needs locking, not `P_R`.** Burning R *proportionally* to the fiat claimed keeps
-      the R-location invariant without a second snapshot. Assert the invariant after each claim.
-- [ ] **Each claim releases the vault's share of `V_R(Z_R)` to `A_U`.** Task 1 deliberately left
-      `sU = S_R > V_F(W_F)`; the surplus is the parked book's mark, which is vault money
-      (`NAV_LP`). Burning `rBurn` of R drops `S_R` by `rBurn/USDC_TO_WAD` while the user is paid
-      only `usdcOut`, so `release = rBurn/USDC_TO_WAD − usdcOut` moves to `aU`. That keeps
-      `C_U == 0` at every step — assert it after each claim, which is also what proves the
-      release is neither over- nor under-paid.
-- [ ] **`claimBeta(id)` pays `bU` to the ssAMM hook**, because `:686` is blunt that "`B_U`
-      accrues only to `S_G`" and the hook is where `S_G` lives. If `totalShares() == 0`, `β`
-      folded to `α` at booking (`:546`) so `bU` must already be 0 — assert that rather than
-      inventing a recipient.
-- [ ] Both claims require `terminated`; both revert by name otherwise, payload pinned.
-- [ ] Tests: a full drain of `W_F` across two claimants leaves `sU == 0` and `zR == 0` to the
-      unit; a partial claim leaves the rest claimable; `claimBeta` moves exactly `bU` and zeroes
-      it; claiming twice reverts; the R-location invariant and `C_U == 0` hold after every claim;
-      the total released to `aU` across a full drain equals `V_R(Z_R)` as marked at termination.
-- [ ] Commit: `feat(vfe): the fiat and beta claim paths`
-
----
-
-### Task 4: record and recount
+### Task 3: record and recount
 
 **Files:** `DESIGN-custody.md`, `DESIGN.md`.
 
