@@ -1,7 +1,7 @@
 # POC: renting the protocol
 
 > Design spec for the rented-infrastructure POC, built on branch `poc/external-infra`.
-> Milestones 1, 2 (M2a-M2e), 3 and 4 are delivered; the round trip works end to end and the
+> Milestones 1, 2 (M2a-M2e), 3, 4 and 5 are delivered; the round trip works end to end and the
 > airlock buckets are split. Nothing is
 > deployed anywhere —
 > the whole thing lives as fork tests against pinned Base mainnet.
@@ -23,6 +23,35 @@ the ~708-line async epoch vault it omits rather than rents, the ~78-line PSM
 adapter and the ~80-line cooldown — all three sized under "Prior art". Against
 5,820 that is still close to a **5x** reduction (5,820/1,200 ≈ 4.8), and unlike
 17x it survives being quoted back at us.
+
+> **Recounted at the end of M5: 1,420 code.** Comparable scope is **1,420 + 708 + 80 = 2,208**
+> against 5,820, a **2.64x** reduction, down from 2.68x. **+38 code lines.**
+>
+> M5 added canon's fee: one rate `γ`, split `α`/`β` between two claimants. `Q_U` takes the vault
+> LPs' share and sits inside `NAV_LP`; `B_U` takes the Guarantor's rent and does **not** —
+> Proposition 9 makes Beta a separate claimant, so booking it into `navL()` would credit LPs with
+> somebody else's money. Measured at `γ = 30 bps`, `α = 0.6`: 10,000 USDC round-trips to
+> **9,940.09**, the 59.91 cost splitting as 30.000000 on the gross entry and 29.909999 on the
+> redeemed exit, plus one raw unit of AMM cost.
+>
+> **The milestone's more useful output is what it refused.** Before building `γ`, both venue-fee
+> alternatives were measured rather than argued. A vpAMM fee **breaks the exit**: `ExitMath`
+> solves canon's Definition 7 against a fee-free constant product, so a 30 bps pool starves the
+> exercise leg by **100.21** where the fee-free path costs **1 raw unit** — which is exactly why
+> canon calls the quadratic *"fee-free physics"* and puts the fee on the USDC leg instead. An
+> ssAMM fee is structurally compatible but pays only the Guarantor, and cannot be applied through
+> the rented base at all: OpenZeppelin's `BaseCustomCurve` computes `swapFeeAmount` and uses it
+> **only in an event**, never in settlement — a 30 bps `f^ss` produced a byte-identical swap.
+> Both are now refused at the factory, before the pool is built, with the measurements in their
+> docblocks so the guards cannot be lifted on a guess.
+>
+> **Two corrections landed against this milestone's own plan.** It said the exit's venue draw
+> must be sized on the gross redemption; that would have liquidated `Δ_U·γ` out of sUSDS on every
+> exit and paid PSM3's rounding on it, for no reason — buckets are *"accounting, not earmarked
+> assets"* (`:89`), so fee income needs no idle dollars behind it. And it cited `:608` for the
+> four-term escrow when the identity is `:147`. Both were caught by implementers checking the
+> source rather than the brief, which is the only reason a plan written from canon's prose keeps
+> producing code that matches canon's tables.
 
 > **Recounted at the end of M4: 1,366 code.** Comparable scope is **1,366 + 708 + 80 = 2,154**
 > against 5,820, a **2.70x** reduction, down from 2.73x. **+20 code lines** — the cheapest
