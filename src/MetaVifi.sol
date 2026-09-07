@@ -1828,20 +1828,12 @@ contract MetaVifi {
 
             // STAGE 2, the Vault claim, on canon's residual. `A_U` first and alone until the
             // float is gone, then the three escrow rungs in order, `C_U` last.
-            uint256 residual = booked - backing;
-            uint256 need = residual;
-            uint256 fromFloat = need < aU ? need : aU;
-            aU -= fromFloat;
-            need -= fromFloat;
-            need -= _absorbRung(need, Rung.HubUsd);
-            need -= _absorbRung(need, Rung.AlphaFees);
-            need -= _absorbRung(need, Rung.Purse);
-            // STAGE 3, and it is not built. Past the Vault claim the loss can only be met by
-            // realizing vault POSITION equity, which rests on Theorem 2's termination.
-            if (need > 0) revert ForcedRealizationRequired(residual, residual - need);
-
-            aycMarked[venue] = marked - residual;
-            return 0;
+            // Past that, `M_U - value(AUM)` is the residual, and meeting it is STAGE 2's --
+            // the Vault claim, `A_U -> H_U -> Q_U -> C_U`, which is NOT BUILT HERE. M6 Task 1
+            // is stage 1 alone. The refusal below is deliberately the pre-waterfall posture,
+            // kept so the boundary is explicit rather than silently absorbed, and Task 2
+            // replaces it with the rungs.
+            revert YieldImpairment(marked, live);
         }
 
         uint256 gain = live - marked;
