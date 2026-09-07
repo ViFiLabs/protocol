@@ -271,7 +271,10 @@ contract MetaVifi {
     /// moves `aU` into that entry's `sU` AND its `hU` while the USDC itself stays put;
     /// pushToHub/pullFromHub move `aU` and one entry's `hU` against each other and touch no
     /// balance at all; expansion moves the balance by the GROSS `Delta^in_U` and books it across
-    /// `sU`, `qU` and `bU`, which sum to exactly that. That identity is canon's singleton bound
+    /// `sU`, `qU` and `bU`, which sum to exactly that; contraction moves the balance by the NET
+    /// `Delta^out_U = Delta_U(1-gamma)` while debiting `sU` by the whole `Delta_U` and crediting
+    /// `qU` + `bU` with the difference, so the left-hand side falls by the net too. That identity
+    /// is canon's singleton bound
     /// `M_U = A_U + Sum E_U(i) <= value(USDC)` (`core-maths.md:154`), and it holds as an
     /// equality rather than the canon inequality because nothing left in this contract can move
     /// the USDC balance without booking one of the terms on the left.
@@ -478,8 +481,33 @@ contract MetaVifi {
 
     /// @notice Canon's P2 exit (`core-maths.md:294` Definition 7, `:345-351` the flow): buys
     /// back `Delta^opt_R` of R from the vpAMM with part of the committed fiat, exercises it
-    /// against the rest at `P_R`, and pays `to` the redeemed dollars. Gated on the bound
-    /// router.
+    /// against the rest at `P_R`, takes `gamma` off the redeemed dollars and pays `to` the
+    /// remainder. Gated on the bound router.
+    /// @dev THE FEE IS A TERMINAL SKIM AND THE PLACEMENT IS THE WHOLE POINT. Canon's P2 terms
+    /// are `E_U' = E_U - Delta^out_U`, `Q_U' = Q_U + alpha*Delta_U*gamma`,
+    /// `B_U' = B_U + beta*Delta_U*gamma` (`core-maths.md:351`) with
+    /// `Delta^out_U = Delta_U(1-gamma)` (`:348`) -- so the base is `Delta_U`, the amount
+    /// `ExitMath.optimalR` has ALREADY decided to redeem, and the charge lands on the USDC on
+    /// its way out. Nothing upstream of the quadratic sees it: `exitF` reaches `optimalR`
+    /// untouched, the vpAMM leg trades against a fee-free constant product, and the exercise
+    /// leg burns `Delta^opt_R * P_R` of fiat exactly as it did at `gamma = 0`. Remark 4 states
+    /// the rule as a design constraint rather than a convention -- "the fee is a terminal skim
+    /// on the USDC leg; the swap and the quadratic are fee-free physics" (`:371`).
+    /// @dev AND THE ASYMMETRY AGAINST P1 IS DELIBERATE, NOT AN OVERSIGHT TO TIDY. `_mint`
+    /// charges on `Delta^in_U`, the GROSS USDC in, before either leg is minted (`:303`); this
+    /// charges on `Delta_U`, the redeemed USD, AFTER the root has been solved. Moving this one
+    /// earlier -- shrinking `exitF` before `optimalR`, or scaling `optR` down by `(1-gamma)` --
+    /// re-prices the quadratic against fiat the user did not commit and reintroduces exactly
+    /// the failure a vpAMM fee produces: `ExerciseShortfall`, measured at ~100.21 fiat units on
+    /// a path whose fee-free cost is 1 raw unit (`test/FeeParity.t.sol`, and the reason
+    /// `ViFiFactory` refuses `vpammFee` by name). `Fees.t.sol` pins the placement by mutation.
+    /// @dev `_fund` IS SIZED ON THE GROSS `redeemed`, THE PAYMENT ON THE NET. The venue draw
+    /// answers "how many dollars must be liquidated to idle USDC", and the skim is what the
+    /// protocol keeps out of them, so the fee's own dollars land here as idle balance backing
+    /// `c.qU`/`c.bU` rather than staying in sUSDS. Sizing the draw on `usdcOut` instead would
+    /// also pay -- the transfer only needs the net -- and would leave the fee earning; the
+    /// gross is chosen so that a bucket credited in this call is backed by dollars that are
+    /// already here, which is the same posture `_mint` takes on the entry.
     /// @dev THE MIRROR OF `expansion`, not a fresh design -- where `expansion` mints fresh legs
     /// and swaps R forward, this call buys R backward and burns it. Two places the mirror is
     /// deliberately NOT exact are called out below.
@@ -512,13 +540,21 @@ contract MetaVifi {
     /// so the caller would see a raw OZ error instead of the named protocol one. An unlimited
     /// approval is safe here specifically because a revert (either guard) unwinds the whole
     /// call, so nothing is ever actually overspent.
-    /// @dev THE FLOOR ON `usdcOut` KEEPS A SUB-UNIT OF DUST ON `C_U`, not the exact
+    /// @dev THE FLOOR ON `redeemed` KEEPS A SUB-UNIT OF DUST ON `C_U`, not the exact
     /// `Delta C_U = 0` canon's Proposition 4 states (`:357`). `S_R` falls by the full WAD
     /// `optR` (`c.rt.burn`) while `S_U`/`c.sU` falls by `optR` floored to 6dp -- up to one
     /// raw USDC unit less -- so `C_U = S_U - S_R` rises by that unit per exit. Favor-the-
     /// protocol, per this file's own rounding convention, and the same order of dust every
     /// 6dp/18dp boundary in this contract already carries (`_mint`'s `ftOut`, `ExitMath`'s
     /// own floor); left unswept rather than invented a sub-cent accounting entry to zero it.
+    /// @dev THE SKIM DOES NOT DISTURB THAT DUST, AND `gamma` IS ABSENT FROM `Delta C_U` BY
+    /// CANON'S OWN ROW. Proposition 4's row opens `(-Delta_U, -Delta_U, ...)` (`:357`) -- both
+    /// `S_U` AND `S_R` fall by the GROSS `Delta_U`, and its proof reads the consequence off
+    /// them, `Delta C_U = -Delta_U - (-Delta_U) = 0` (`:359`). That is why `c.sU` is debited
+    /// by `redeemed` and never by `usdcOut`. Debiting the net instead would leave `gamma*Delta_U`
+    /// of escrow standing behind supply that had already been burned -- `C_U` inflated by the
+    /// whole fee on every exit, and the fee counted twice: once in `c.qU`/`c.bU` and again as
+    /// headroom.
     /// @dev AND `navL()` COUNTS IT NOW, which it did not before `C_U` had a term. The unit is
     /// real backing the protocol keeps against a claim it burned in full, so a nav that
     /// dropped it was understating the vault by exactly the residue every exit leaves.
@@ -532,11 +568,18 @@ contract MetaVifi {
         (uint256 xR, uint256 yF) = _reserves(c);
 
         uint256 optR = ExitMath.optimalR(exitF, xR, yF, rate); // Delta^opt_R
-        usdcOut = optR / USDC_TO_WAD; // Delta_U = Delta^opt_R; 1 R is par 1 USD, floored to 6dp
-        // Hoisted here, before any interaction: usdcOut is fully determined by optR, which
-        // is already known, so there is no reason for this effect to wait behind four
-        // interactions the way it did before (FRE-PI).
-        c.sU -= usdcOut; // E_U' = E_U - Delta^out_U (gamma = 0 here, so Delta^out_U = Delta_U)
+        uint256 redeemed = optR / USDC_TO_WAD; // Delta_U = Delta^opt_R; 1 R is par 1 USD, floored to 6dp
+        uint256 fee = Math.mulDiv(redeemed, c.gamma, 1e18); // Delta_U * gamma, the terminal skim
+        usdcOut = redeemed - fee; // Delta^out_U = Delta_U(1-gamma)
+        // Hoisted here, before any interaction: every figure above is fully determined by
+        // `optR`, which is already known, so there is no reason for these effects to wait
+        // behind four interactions the way they did before (FRE-PI).
+        c.sU -= redeemed; // S_U' = S_U - Delta_U, the supply leg, on the GROSS
+        {
+            (uint256 alphaShare, uint256 betaShare) = _splitFee(c, fee);
+            c.qU += alphaShare; // Q_U' = Q_U + alpha*Delta_U*gamma
+            c.bU += betaShare; // B_U' = B_U + beta*Delta_U*gamma
+        }
 
         IERC20(address(c.ft)).safeTransferFrom(msg.sender, address(this), exitF);
 
@@ -552,7 +595,7 @@ contract MetaVifi {
         _burn(c, required, optR); // subtlety 1
         if (refund > 0) IERC20(address(c.ft)).safeTransfer(to, refund); // subtlety 2
 
-        _bookFriction(_fund(usdcOut));
+        _bookFriction(_fund(redeemed)); // the draw is sized on the gross, the payment on the net
         usdc.safeTransfer(to, usdcOut);
 
         uint256 rPooled = c.rt.balanceOf(address(poolManager));

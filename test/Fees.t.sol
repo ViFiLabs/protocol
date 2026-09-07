@@ -8,11 +8,12 @@ import {Addresses} from "src/Addresses.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
 
-/// @notice Canon's fee on the ENTRY path: one rate `gamma` charged on the gross
-/// `Delta^in_U`, split `alpha`/`beta` between two claimants (`core-maths.md:107`,
-/// `alpha + beta = 1`) and booked into `Q_U` and `B_U` by P1's own terms (`:303`). Everything
-/// here drives `MetaVifi.expansion`, which is the row those terms belong to; P2's terminal skim
-/// on the exit is a separate placement and is not exercised in this file.
+/// @notice Canon's fee on BOTH paths: one rate `gamma`, split `alpha`/`beta` between two
+/// claimants (`core-maths.md:107`, `alpha + beta = 1`) and booked into `Q_U` and `B_U`.
+/// P1 charges it on the gross `Delta^in_U` before either leg mints (`:303`); P2 charges it as a
+/// terminal skim on the redeemed dollars, `Delta^out_U = Delta_U(1-gamma)` (`:348`, terms at
+/// `:351`), after `ExitMath.optimalR` has already solved. The two placements are asymmetric on
+/// purpose and the second half of this file is what makes that falsifiable.
 /// @dev THE FIXTURE IS `RouteTest`'s BECAUSE THE FOLD NEEDS A REAL `S_G`. `beta`'s domain guard
 /// is "defined only for `S_G > 0`: with no active shares the PFP is empty and `beta` folds to
 /// `alpha`" (`:546`), so a suite that could never seed a Guarantor book could only ever observe
@@ -53,6 +54,34 @@ contract FeesTest is RouteTest {
     struct FeeArm {
         int256 navDelta;
         uint256 fee;
+        uint256 qU;
+        uint256 bU;
+        uint256 sG;
+    }
+
+    /// @dev Everything one exit moved, read off supply and the ledgers rather than off
+    /// `contraction`'s return alone. `rBurned` and `fBurned` are the two legs of canon's VARQ
+    /// redeem (`core-maths.md:347`) taken from `S_R` and `S_F` themselves, which is what lets a
+    /// differential say the QUADRATIC was identical between two arms and not merely the payment.
+    struct ExitArm {
+        uint256 ftOut; // what the entry handed the holder, and what the exit commits
+        uint256 usdcOut; // Delta^out_U, the payment
+        uint256 rBurned; // Delta^opt_R, off S_R -- the root the quadratic solved
+        uint256 fBurned; // Delta^opt_R * P_R, off S_F -- the exercise leg
+        uint256 refund; // Delta^ref_F, the fiat that came back
+        uint256 sUDrop; // -Delta S_U, which canon's P2 row puts at the GROSS Delta_U
+        uint256 qU; // +alpha*Delta_U*gamma
+        uint256 bU; // +beta*Delta_U*gamma
+    }
+
+    /// @dev One arm of the round-trip differential: an entry and the exit that undoes it,
+    /// with `navL` read either side of the pair.
+    struct RoundTrip {
+        int256 navDelta;
+        uint256 usdcIn;
+        uint256 usdcOut;
+        uint256 entryFee;
+        uint256 exitFee;
         uint256 qU;
         uint256 bU;
         uint256 sG;
@@ -108,6 +137,57 @@ contract FeesTest is RouteTest {
     /// is checking `MetaVifi` against would agree with it however wrong it was.
     function _expectedFee(uint256 usdcIn, uint256 gamma) internal pure returns (uint256) {
         return Math.mulDiv(usdcIn, gamma, 1e18);
+    }
+
+    /// @dev Drives `contraction` as the bound router would -- `Contraction.t.sol`'s own routine,
+    /// which is the token move a real router has already made by the time the core is called:
+    /// `exitF` sits on the router and the core is approved for it.
+    function _contraction(bytes32 id, address holder, uint256 exitF, address to) internal returns (uint256 usdcOut) {
+        MetaVifi.Currency memory c = meta.currency(id);
+        vm.prank(holder);
+        c.ft.transfer(address(router), exitF);
+        vm.prank(address(router));
+        IERC20(address(c.ft)).approve(address(meta), exitF);
+        vm.prank(address(router));
+        usdcOut = meta.contraction(id, exitF, to);
+    }
+
+    /// @dev One entry and the exit that undoes it, on an already-registered currency, reported
+    /// as supply and ledger DELTAS rather than as end states -- so an arm is comparable against
+    /// another arm whose genesis differs.
+    /// @dev THE WHOLE POSITION EXITS. `ftOut` is what the entry produced and all of it is
+    /// committed, which is what makes `usdcIn - usdcOut` the round trip's real cost rather than
+    /// a partial one.
+    function _runExit(bytes32 id, uint256 usdcIn) internal returns (ExitArm memory arm) {
+        address holder = makeAddr("holder");
+        address payee = makeAddr("payee");
+        arm.ftOut = _expansion(id, usdcIn, holder);
+
+        MetaVifi.Currency memory c = meta.currency(id);
+        uint256 sRBefore = c.rt.totalSupply();
+        uint256 sFBefore = c.ft.totalSupply();
+        uint256 sUBefore = c.sU;
+        uint256 qUBefore = c.qU;
+        uint256 bUBefore = c.bU;
+
+        arm.usdcOut = _contraction(id, holder, arm.ftOut, payee);
+
+        c = meta.currency(id);
+        arm.rBurned = sRBefore - c.rt.totalSupply();
+        arm.fBurned = sFBefore - c.ft.totalSupply();
+        arm.refund = c.ft.balanceOf(payee);
+        arm.sUDrop = sUBefore - c.sU;
+        arm.qU = c.qU - qUBefore;
+        arm.bU = c.bU - bUBefore;
+    }
+
+    /// @dev The seeded variant, which is what every exit test but the fold uses: `beta` has a
+    /// claimant only while `S_G > 0` (`:546`), so an unseeded arm could only observe the folded
+    /// branch.
+    function _runExitArm(uint256 gamma, uint256 alphaBps, uint256 usdcIn) internal returns (ExitArm memory arm) {
+        bytes32 id = _createFeeNgn("vNGN", gamma, alphaBps);
+        _seed(id);
+        arm = _runExit(id, usdcIn);
     }
 
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
@@ -453,5 +533,217 @@ contract FeesTest is RouteTest {
         MetaVifi.Currency memory c = meta.currency(id);
         assertEq(c.gamma, 1e18, "gamma = 1 is a legal registration");
         assertEq(c.alphaBps, ALL_ALPHA, "and so is alpha = 1");
+    }
+
+    /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
+    /*                 P2's terminal skim, to the unit            */
+    /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
+
+    /// @notice P2's four bucket terms, asserted against canon's own arithmetic:
+    /// `E_U' = E_U - Delta^out_U`, `Q_U' = Q_U + alpha*Delta_U*gamma`,
+    /// `B_U' = B_U + beta*Delta_U*gamma` (`core-maths.md:351`) with
+    /// `Delta^out_U = Delta_U(1-gamma)` (`:348`). The base is `Delta_U`, the REDEEMED dollars,
+    /// which is `Delta^opt_R` floored to 6dp and therefore readable off `S_R` itself.
+    /// @dev `S_U` FALLS BY THE GROSS AND THAT IS THE LINE MOST LIKELY TO BE WRITTEN WRONG.
+    /// Proposition 4's row is `(-Delta_U, -Delta_U, +alpha*Delta_U*gamma, +beta*Delta_U*gamma,
+    /// 0 | 0, -Delta_U(1-gamma))` (`:357`): the first two columns are the SAME number, which is
+    /// what makes `Delta C_U = 0` (`:359`). Debiting `c.sU` by the net payment instead would
+    /// leave the fee standing as headroom on top of the buckets that already hold it -- counted
+    /// twice -- and the last assertion below is what refuses that.
+    /// @dev Production change this catches: `c.sU -= usdcOut` (the net) rather than
+    /// `c.sU -= redeemed` fails the first and last lines by exactly the fee.
+    function test_fees_skimsTheExitFeeIntoQuAndBu() public {
+        ExitArm memory arm = _runExitArm(GAMMA_30BPS, ALPHA_60PCT, FEE_IN);
+
+        uint256 redeemed = arm.rBurned / 1e12; // Delta_U = Delta^opt_R floored to 6dp
+        uint256 fee = Math.mulDiv(redeemed, GAMMA_30BPS, 1e18); // Delta_U * gamma
+        uint256 alphaShare = Math.mulDiv(fee, ALPHA_60PCT, 10_000);
+
+        emit log_named_uint("redeemed Delta_U            ", redeemed);
+        emit log_named_uint("exit fee Delta_U*gamma      ", fee);
+        emit log_named_uint("alpha share -> Q_U          ", alphaShare);
+        emit log_named_uint("beta  share -> B_U          ", fee - alphaShare);
+        emit log_named_uint("paid out Delta^out_U        ", arm.usdcOut);
+
+        assertGt(fee, 0, "not vacuous: the exit really was fee-bearing");
+        assertEq(arm.sUDrop, redeemed, "S_U fell by the GROSS Delta_U, canon's first two columns");
+        assertEq(arm.qU, alphaShare, "Q_U took alpha*Delta_U*gamma");
+        assertEq(arm.bU, fee - alphaShare, "B_U took beta*Delta_U*gamma");
+        assertTrue(arm.qU != arm.bU, "the two shares are unequal, so neither can stand in for the other");
+        assertEq(arm.usdcOut, redeemed - fee, "the user was paid Delta^out_U = Delta_U(1-gamma)");
+        assertEq(arm.sUDrop - arm.qU - arm.bU, arm.usdcOut, "Delta E_U = -Delta_U(1-gamma), exactly what left");
+    }
+
+    /// @notice RULING D3, MADE FALSIFIABLE. The skim is TERMINAL: `ExitMath.optimalR` solves
+    /// against the untouched `Delta^exit_F`, and `gamma` changes the USDC leg and nothing else.
+    /// Canon states it as a design constraint rather than a convention -- "the fee is a terminal
+    /// skim on the USDC leg; the swap and the quadratic are fee-free physics" (`:371`).
+    /// @dev THE TWO ARMS RUN FROM ONE SNAPSHOT AND REACH THE SAME STATE BY TWO ROUTES. The
+    /// charged arm enters with the gross `Delta^in_U` at `gamma`; the free arm enters with
+    /// `Delta^in_U(1-gamma)` at `gamma = 0`. `test_fees_chargeTheGrossAndMintOnlyTheNet` already
+    /// proves those two mint identically, so the pool, `S_R`, `S_F` and `c.sU` standing in front
+    /// of the exit are the same numbers in both -- and the exit therefore commits the same
+    /// `Delta^exit_F` into the same quadratic. Any difference below is caused by `gamma` on the
+    /// exit leg and by nothing else.
+    /// @dev THE ROOT IS THE ASSERTION THAT MATTERS. `rBurned` is `Delta^opt_R` read off `S_R`;
+    /// if the fee were taken anywhere upstream -- off `exitF` before the solve, or off `optR`
+    /// after it -- that number would move, and `fBurned` and `refund` with it. They do not. The
+    /// ONLY divergence is `usdcOut`, and it is exactly `Delta_U*gamma`.
+    /// @dev Production change this catches, and the mutation this test was written for: solving
+    /// `optimalR` against `exitF(1-gamma)` rather than `exitF`.
+    function test_fees_theExitQuadraticNeverSeesTheFee() public {
+        uint256 entryFee = _expectedFee(FEE_IN, GAMMA_30BPS);
+
+        uint256 snap = vm.snapshotState();
+        ExitArm memory charged = _runExitArm(GAMMA_30BPS, ALPHA_60PCT, FEE_IN);
+        vm.revertToState(snap);
+        ExitArm memory free = _runExitArm(0, ALPHA_60PCT, FEE_IN - entryFee);
+
+        uint256 exitFee = Math.mulDiv(free.usdcOut, GAMMA_30BPS, 1e18);
+        emit log_named_uint("Delta^opt_R, gamma arm      ", charged.rBurned);
+        emit log_named_uint("Delta^opt_R, fee-free arm   ", free.rBurned);
+        emit log_named_uint("usdcOut, gamma arm          ", charged.usdcOut);
+        emit log_named_uint("usdcOut, fee-free arm       ", free.usdcOut);
+
+        assertGt(charged.rBurned, 0, "not vacuous: both arms actually exited");
+        assertEq(charged.ftOut, free.ftOut, "both arms commit the same Delta^exit_F");
+        assertEq(charged.rBurned, free.rBurned, "the root is identical: Delta^opt_R never saw gamma");
+        assertEq(charged.fBurned, free.fBurned, "and the exercise leg burned the same fiat");
+        assertEq(charged.refund, free.refund, "and Delta^ref_F came back the same");
+        assertEq(charged.sUDrop, free.sUDrop, "and S_U fell by the same gross Delta_U");
+
+        assertGt(exitFee, 0, "not vacuous: there is a skim to find");
+        assertEq(free.usdcOut - charged.usdcOut, exitFee, "the ONLY divergence is the terminal skim");
+        assertEq(charged.qU + charged.bU, exitFee, "and it is exactly what the two buckets took");
+        assertEq(free.qU + free.bU, 0, "the fee-free arm books nothing into either");
+    }
+
+    /// @notice At `gamma = 0` the exit is exactly what it was before this milestone: the whole
+    /// redemption is paid out and neither bucket is written. Every one of the 360 pre-existing
+    /// tests runs at `ForkFixture.GAMMA = 0` and none was adjusted, which is the real evidence;
+    /// this states it in the code as well.
+    function test_fees_gammaZeroPaysTheWholeRedemption() public {
+        ExitArm memory arm = _runExitArm(0, ALPHA_60PCT, FEE_IN);
+
+        assertGt(arm.usdcOut, 0, "not vacuous: the exit paid something");
+        assertEq(arm.usdcOut, arm.rBurned / 1e12, "Delta^out_U = Delta_U at gamma = 0");
+        assertEq(arm.sUDrop, arm.usdcOut, "and S_U fell by exactly what was paid out");
+        assertEq(arm.qU, 0, "Q_U untouched");
+        assertEq(arm.bU, 0, "B_U untouched");
+    }
+
+    /// @notice Canon's domain guard applies to P2's row as much as to P1's: with `S_G = 0` the
+    /// PFP is empty and `beta` folds to `alpha` (`core-maths.md:546`), so an exit from a
+    /// currency whose ssAMM was never seeded books the WHOLE skim to `Q_U`.
+    /// @dev THE POINT IS THAT `contraction` REUSES `_splitFee` RATHER THAN RE-DERIVING THE
+    /// SPLIT. A second splitter on the exit path could pass every other test in this file and
+    /// still leave rent accruing to a book with no holder; the contrast below is what shows the
+    /// two rows go through one piece of code.
+    /// @dev The unseeded currency exits perfectly well -- `contraction` touches the vpAMM only,
+    /// so an ssAMM with no shares is not an obstacle to it, which is what makes this observable.
+    function test_fees_theExitFeeFoldsToTheVaultWhenTheGuarantorBookIsEmpty() public {
+        bytes32 empty = _createFeeNgn("vNGN", GAMMA_30BPS, ALPHA_60PCT);
+        assertEq(hook.totalShares(), 0, "the ssAMM was never seeded: S_G = 0");
+        ExitArm memory unseeded = _runExit(empty, FEE_IN);
+
+        assertGt(unseeded.qU, 0, "not vacuous: a skim was taken");
+        assertEq(unseeded.bU, 0, "no rent accrued to a book with no holder");
+        assertEq(unseeded.qU, Math.mulDiv(unseeded.rBurned / 1e12, GAMMA_30BPS, 1e18), "and it is the whole skim");
+
+        bytes32 live = _createFeeNgn("vGHS", GAMMA_30BPS, ALPHA_60PCT);
+        _seed(live);
+        assertGt(hook.totalShares(), 0, "the second currency's Guarantor book is live");
+        ExitArm memory seeded = _runExit(live, FEE_IN);
+        assertGt(seeded.bU, 0, "so beta's share really is rent there");
+        assertEq(seeded.qU, Math.mulDiv(seeded.qU + seeded.bU, ALPHA_60PCT, 10_000), "and the split is honoured");
+    }
+
+    /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
+    /*        the round trip: both legs, and D1 across them        */
+    /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
+
+    /// @dev One arm of the round-trip differential: register at `alphaBps`, seed the Guarantor
+    /// book, take `navL()` either side of an entry AND the exit that undoes it, and report what
+    /// each leg charged.
+    function _runRoundTripArm(uint256 alphaBps) internal returns (RoundTrip memory t) {
+        bytes32 id = _createFeeNgn("vNGN", GAMMA_30BPS, alphaBps);
+        _seed(id);
+        t.sG = hook.totalShares();
+
+        uint256 navBefore = meta.navL();
+        t.usdcIn = FEE_IN;
+        ExitArm memory arm = _runExit(id, FEE_IN);
+        t.navDelta = int256(meta.navL()) - int256(navBefore);
+
+        t.usdcOut = arm.usdcOut;
+        t.exitFee = arm.qU + arm.bU;
+
+        MetaVifi.Currency memory c = meta.currency(id);
+        t.qU = c.qU;
+        t.bU = c.bU;
+        t.entryFee = (c.qU + c.bU) - t.exitFee;
+    }
+
+    /// @notice The round trip end to end at a live `gamma`: what the user pays across both legs,
+    /// what each leg booked, and RULING D1 carried onto the exit -- `navL()` moves by the `Q_U`
+    /// share of BOTH fees and by no part of the `B_U` share. Canon puts `Q_U` inside `NAV_LP`
+    /// (`core-maths.md:661`) and makes Beta the separate claimant `pi_U` (Proposition 9, `:671`),
+    /// with `:686` blunt that "`B_U` accrues only to `S_G`".
+    /// @dev THE DIFFERENTIAL IS THE SAME ONE TASK 2 USED, EXTENDED OVER TWO ROWS. Two arms from
+    /// one snapshot, identical in everything but `alphaBps`: the first sends every fee to `Q_U`,
+    /// the second every fee to `B_U`. The AMM cost, the position mark, both parked books and
+    /// `C_U` are bit-identical between them, so the gap between the two `navL` deltas is exactly
+    /// the fee -- and it is exactly the fee ONLY IF `navL` reads one bucket and not the other.
+    /// @dev THE FEE IS A FLOOR ON THE ROUND TRIP'S COST, NOT THE WHOLE OF IT. A user who enters
+    /// and immediately leaves also pays the vpAMM's own path -- `expansion` swaps R forward into
+    /// `Y_F` and `contraction` buys it back at a worse point on the same curve. The assertion is
+    /// therefore an inequality on the cost and an equality on the fee, which is the honest shape:
+    /// `Route.t.sol`'s `test_roundTrip_returnsLessThanItTook` owns the AMM half.
+    /// @dev Production change this catches: adding `c.bU` beside `c.qU` in `navL()`'s loop
+    /// collapses the gap to zero, and so does dropping `c.qU`. Charging the exit fee on the net
+    /// rather than the redeemed leaves the two arms consistent but moves `exitFee` off canon's
+    /// `Delta_U*gamma`, which the entry/exit split below pins.
+    function test_fees_theRoundTripChargesBothLegsAndNavLTakesOnlyTheAlphaShare() public {
+        uint256 snap = vm.snapshotState();
+        RoundTrip memory allAlpha = _runRoundTripArm(ALL_ALPHA);
+        vm.revertToState(snap);
+        RoundTrip memory allBeta = _runRoundTripArm(ALL_BETA);
+
+        emit log_named_uint("usdc in                     ", allAlpha.usdcIn);
+        emit log_named_uint("usdc out                    ", allAlpha.usdcOut);
+        emit log_named_uint("round-trip cost             ", allAlpha.usdcIn - allAlpha.usdcOut);
+        emit log_named_uint("P1 entry fee                ", allAlpha.entryFee);
+        emit log_named_uint("P2 exit  fee                ", allAlpha.exitFee);
+        emit log_named_int("navL delta, all fees to Q_U ", allAlpha.navDelta);
+        emit log_named_int("navL delta, all fees to B_U ", allBeta.navDelta);
+
+        assertGt(allAlpha.sG, 0, "arm 1 has a live Guarantor book");
+        assertEq(allBeta.sG, allAlpha.sG, "and arm 2 is the same genesis, so beta did not fold");
+
+        // The two legs charge on different bases, which is canon's asymmetry and not a defect:
+        // P1 on the gross `Delta^in_U` (`:303`), P2 on the redeemed `Delta_U` (`:351`).
+        assertEq(allAlpha.entryFee, _expectedFee(FEE_IN, GAMMA_30BPS), "P1 charged Delta^in_U*gamma");
+        assertGt(allAlpha.exitFee, 0, "and P2 charged a real skim on the way out");
+        assertTrue(allAlpha.exitFee != allAlpha.entryFee, "on a different base, so the two are not the same number");
+        assertEq(allBeta.entryFee, allAlpha.entryFee, "both arms collected the same entry fee");
+        assertEq(allBeta.exitFee, allAlpha.exitFee, "and the same exit fee");
+        assertEq(allBeta.usdcOut, allAlpha.usdcOut, "and paid the user identically");
+
+        assertGe(
+            allAlpha.usdcIn - allAlpha.usdcOut,
+            allAlpha.entryFee + allAlpha.exitFee,
+            "the two fees are a floor on what the round trip cost"
+        );
+
+        assertEq(allAlpha.qU, allAlpha.entryFee + allAlpha.exitFee, "arm 1 booked both legs as the vault's income");
+        assertEq(allAlpha.bU, 0, "and none of either as rent");
+        assertEq(allBeta.bU, allBeta.entryFee + allBeta.exitFee, "arm 2 booked both legs as rent");
+        assertEq(allBeta.qU, 0, "and none of either as the vault's income");
+
+        assertEq(
+            allAlpha.navDelta - allBeta.navDelta,
+            int256(allAlpha.qU),
+            "navL moved by the Q_U share of both legs and by no part of the B_U share"
+        );
     }
 }
