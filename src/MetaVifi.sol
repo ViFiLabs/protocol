@@ -1704,90 +1704,67 @@ contract MetaVifi {
         }
     }
 
-    /// @dev The per-VFE rungs of canon's Vault claim (`core-maths.md:429`), in canon's order.
+    /// @dev The per-VFE stages of canon's Vault claim (`core-maths.md:429`), in canon's order.
+    /// The name is canon's own: `:429` reads "the `H_U` stage ... the `Q_U` stage ... the `C_U`
+    /// stage", so the enum says what the spec says rather than inventing a second vocabulary.
     /// `A_U` is not one of them because it is the singleton float and takes no spread -- canon
     /// calls it "a float write-down outside `E_U`" and gives it no row. `B_U` is not one of them
     /// because Beta is canon's stage 4, which sits strictly past stage 3's forced realization --
     /// "only past ALL realized vault equity the residual reaches Beta" -- so taking it here would
     /// invert the Vault -> Beta -> Fiat seniority the section exists to enforce.
-    /// @dev IT EXISTS SO THE `∝ E_U` SPLIT IS WRITTEN ONCE. The three rungs differ only in which
+    /// @dev IT EXISTS SO THE `∝ E_U` SPLIT IS WRITTEN ONCE. The three stages differ only in which
     /// field they debit, and three copies of the split is how the next correction to it lands in
     /// two of them -- the drift `_escrow` closed for the mark's denominator at `00e1ef7`.
     /// Solidity has no storage pointer to a value type, so the field is selected by this enum
     /// rather than handed to the loop.
-    enum Rung {
+    enum VaultStage {
         HubUsd, // H_U -- canon's row `(0,0,0,0,-y | 0,-y)`
         AlphaFees, // Q_U -- canon's row `(0,0,-y,0,0 | 0,-y)`
-        Purse // C_U -- canon's row `(-y,0,0,0,0 | -y,-y)`, an `S_U` decrement; see `_rungDebit`
+        Purse // C_U -- canon's row `(-y,0,0,0,0 | -y,-y)`, an `S_U` decrement, since C_U derives
     }
 
-    /// @dev What one VFE's rung can still pay. The purse is the derived `C_U = S_U - S_R` rather
-    /// than a field (see `cU`), so its capacity is `_headroom(c)` -- and that is also the bound
-    /// that ENDS stage 2: `_headroom` refuses a negative purse by name, so this rung absorbs at
-    /// most `S_U - S_R` and whatever is left past it is stage 3's.
-    function _rungCapacity(Currency storage c, Rung rung) internal view returns (uint256) {
-        if (rung == Rung.HubUsd) return c.hU;
-        if (rung == Rung.AlphaFees) return c.qU;
-        return _headroom(c);
-    }
-
-    /// @dev THE `C_U` RUNG DEBITS `S_U`, WHICH IS CANON'S ROW AND NOT A SHORTCUT. `:429` gives
-    /// the `C_U` stage as `(-y, 0, 0, 0, 0 | -y, -y)` against Theorem 1's column order
-    /// `(S_U, S_R, Q_U, B_U, H_U | C_U, E_U)` (`:594`): the `Delta S_U` column carries `-y`,
-    /// `Delta S_R` is zero, and `Delta C_U = -y` FOLLOWS from `C_U = S_U - S_R` (`:72`). That is
-    /// D43 paying off again -- the purse is derived, so decrementing the supply moves it for free
-    /// and there is no second write that could disagree with the subtraction. A stored `cU` field
-    /// would have needed one, and would have been the place the two came apart.
-    /// @dev EVERY RUNG SATISFIES `Delta E_U = -y`, which is what makes them interchangeable to
-    /// the caller: `E_U = S_U + Q_U + B_U + H_U` (`:147`) contains all three debited fields, so
-    /// whichever rung pays, the escrow falls by exactly what was paid and `M_U` with it. That is
-    /// the property that lets the residual be computed once, up front, against canon's bound.
-    function _rungDebit(Currency storage c, Rung rung, uint256 amount) internal {
-        if (rung == Rung.HubUsd) c.hU -= amount;
-        else if (rung == Rung.AlphaFees) c.qU -= amount;
-        else c.sU -= amount;
-    }
-
-    /// @dev One rung of the Vault claim, spread across every VFE `∝ E_U` (`:429`), returning what
-    /// it actually took. The caller drains rungs in canon's order and stops at the first that
-    /// cannot cover what is left, so a rung is either drained to the unit or is the last one
-    /// touched -- which is the whole content of "`C_U` last".
+    /// @dev One stage of the Vault claim, spread across every VFE `∝ E_U` (`:429`), returning
+    /// what it actually took. The caller drains stages in canon's order and stops at the first
+    /// that cannot cover what is left, so a stage is either drained to the unit or is the last
+    /// one touched -- which is the whole content of "`C_U` last".
     /// @dev `E_U` IS READ LIVE RATHER THAN FROZEN ACROSS THE WATERFALL, because canon books
-    /// `Delta E_U = -y` on every stage: a rung that drained shrank the escrows it drained from,
-    /// and the proportions the next rung must use are the ones that hold when it runs. The
-    /// denominator is still totalled in its own pass BEFORE this rung books anything -- a split
+    /// `Delta E_U = -y` on every stage: a stage that drained shrank the escrows it drained from,
+    /// and the proportions the next stage must use are the ones that hold when it runs. The
+    /// denominator is still totalled in its own pass BEFORE this stage books anything -- a split
     /// dividing by a running total would apportion each VFE against the VFEs before it and make
     /// the result depend on registration order, the same trap the positive branch's `eTotal` pass
     /// avoids.
     /// @dev THE SECOND PASS IS NOT A SECOND POLICY, IT IS THE SAME ONE FINISHED. Two things leave
-    /// a proportional pass short of what the rung can pay: each share floors, and a VFE whose
+    /// a proportional pass short of what the stage can pay: each share floors, and a VFE whose
     /// bucket holds less than its share cannot carry it. Canon's ORDER is only meaningful if a
-    /// rung is exhausted before the next is touched, so the sweep finishes the rung in
+    /// stage is exhausted before the next is touched, so the sweep finishes the stage in
     /// registration order out of whatever capacity is left. It moves at most `n - 1` units of
     /// flooring dust plus whatever a capped VFE could not carry, and it does not run at all when
     /// every VFE can pay its share -- which is the case the spread is asserted on.
-    function _absorbRung(uint256 need, Rung rung) internal returns (uint256 taken) {
+    function _absorbStage(uint256 need, VaultStage stage) internal returns (uint256 taken) {
         uint256 n = currencyIds.length;
         if (need == 0 || n == 0) return 0;
         uint256 eTotal = _escrowTotal();
         if (eTotal == 0) return 0;
 
         uint256 remaining = need;
-        for (uint256 i = 0; i < n; i++) {
-            Currency storage c = currencies[currencyIds[i]];
-            uint256 want = Math.mulDiv(need, _escrow(c), eTotal);
-            uint256 have = _rungCapacity(c, rung);
-            if (want > have) want = have;
-            if (want > remaining) want = remaining;
-            _rungDebit(c, rung, want);
-            remaining -= want;
-        }
-        for (uint256 i = 0; i < n && remaining > 0; i++) {
-            Currency storage c = currencies[currencyIds[i]];
-            uint256 have = _rungCapacity(c, rung);
-            uint256 want = have < remaining ? have : remaining;
-            _rungDebit(c, rung, want);
-            remaining -= want;
+        // Pass 1 pays each VFE's proportional share, capped at what that VFE actually holds.
+        // Pass 2 sweeps whatever the caps left behind, in registration order. Two passes rather
+        // than one because a VFE that cannot cover its share must not silently shrink the
+        // stage -- the shortfall belongs to the VFEs that can still pay it, at this stage,
+        // before the order moves on.
+        for (uint256 pass = 0; pass < 2; pass++) {
+            for (uint256 i = 0; i < n && remaining > 0; i++) {
+                Currency storage c = currencies[currencyIds[i]];
+                uint256 have = stage == VaultStage.HubUsd ? c.hU : stage == VaultStage.AlphaFees ? c.qU : _headroom(c);
+                uint256 want = pass == 0 ? Math.mulDiv(need, _escrow(c), eTotal) : remaining;
+                if (want > have) want = have;
+                if (want > remaining) want = remaining;
+                if (stage == VaultStage.HubUsd) c.hU -= want;
+                else if (stage == VaultStage.AlphaFees) c.qU -= want;
+                else c.sU -= want; // C_U is derived, so the purse falls with the supply
+                remaining -= want;
+            }
         }
         return need - remaining;
     }
@@ -1838,7 +1815,7 @@ contract MetaVifi {
     /// EFFORT. Canon: "only past ALL REALIZED VAULT EQUITY the residual reaches Beta" (`:429`),
     /// and realized vault equity IS stage 3's output. Taking `B_U` while vault positions stand
     /// unrealized would invert the three-tier seniority — Vault (junior) -> Beta -> Fiat — that
-    /// the section exists to enforce, so `B_U` is deliberately NOT a rung below. Stage 5 is
+    /// the section exists to enforce, so `B_U` is deliberately NOT a stage below. Stage 5 is
     /// explicitly "a payment rule, not a bucket decrement" and settles at termination too.
     /// @dev STAGE 1, VERBATIM (`:429`): the loss "nets against the *unrecognized* gain
     /// `value(AUM) - M_U` with **no bucket entry at all** — nothing booked was destroyed, so
@@ -1863,15 +1840,15 @@ contract MetaVifi {
     /// what pays for repricing (Definition 6's subsidy, `:236`), so spending it early would
     /// buy a dollar of loss absorption with the protocol's ability to converge, while the
     /// float, the undeployed hub and uncollected fee income were all still sitting there. Each
-    /// rung is therefore drained to the unit before the next is touched, which is what
-    /// `_absorbRung` returns and this function checks.
-    /// @dev `A_U` IS THE FIRST RUNG AND IT IS A SINGLETON, no per-VFE spread: canon calls it "a
+    /// stage is therefore drained to the unit before the next is touched, which is what
+    /// `_absorbStage` returns and this function checks.
+    /// @dev `A_U` IS THE FIRST STAGE AND IT IS A SINGLETON, no per-VFE spread: canon calls it "a
     /// float write-down outside `E_U`" and gives it no row, because the float is not inside any
-    /// VFE's escrow. `_bookFriction` has been a one-rung special case of exactly this since M3
+    /// VFE's escrow. `_bookFriction` has been a one-stage special case of exactly this since M3
     /// — venue round-trip friction charged to the float — and is now the general rule's first
-    /// rung written out. The other three spread `∝ E_U` on the four-term escrow; see
-    /// `_absorbRung`.
-    /// @dev THE RESIDUAL IS COMPUTED ONCE, AGAINST CANON'S BOUND, AND THE RUNGS THEN SPEND IT.
+    /// stage written out. The other three spread `∝ E_U` on the four-term escrow; see
+    /// `_absorbStage`.
+    /// @dev THE RESIDUAL IS COMPUTED ONCE, AGAINST CANON'S BOUND, AND THE STAGES THEN SPEND IT.
     /// That works because every booked stage carries `Delta E_U = -y` (`:429`), so absorbing
     /// `residual` lowers `M_U` by exactly `residual` and lands `value(AUM)` back ON the bound:
     /// stage 1's strict inequality becomes the equality the bound is written to allow. The
@@ -1879,7 +1856,7 @@ contract MetaVifi {
     /// and this is the direction that has to work for it to be true.
     /// @dev THE REFUSAL IS MEASURED RATHER THAN PRE-CHECKED, WHICH BENDS FRE-PI KNOWINGLY. A
     /// capacity check hoisted above the effects would have to enumerate the registry a second
-    /// time and could disagree with what the rungs actually take; running the rungs and reading
+    /// time and could disagree with what the stages actually take; running them and reading
     /// what is left cannot. The writes unwind with the revert, so the state consequence is
     /// identical and the payload is exact: `vaultClaim` is what the Vault claim could really
     /// absorb, not an estimate of it.
@@ -1927,15 +1904,15 @@ contract MetaVifi {
 
             // STAGE 2, the Vault claim, on canon's residual `M_U - value(AUM)` -- "the portion
             // that would push value(AUM) below M_U". `A_U` first and alone until the float is
-            // gone, then the three escrow rungs in canon's order, `C_U` last.
+            // gone, then the three escrow stages in canon's order, `C_U` last.
             uint256 residual = booked - backing;
             uint256 need = residual;
             uint256 fromFloat = need < aU ? need : aU;
             aU -= fromFloat;
             need -= fromFloat;
-            need -= _absorbRung(need, Rung.HubUsd);
-            need -= _absorbRung(need, Rung.AlphaFees);
-            need -= _absorbRung(need, Rung.Purse);
+            need -= _absorbStage(need, VaultStage.HubUsd);
+            need -= _absorbStage(need, VaultStage.AlphaFees);
+            need -= _absorbStage(need, VaultStage.Purse);
             // STAGE 3, and it is not built. Past the Vault claim the loss can only be met by
             // realizing vault POSITION equity, which rests on Theorem 2's termination.
             if (need > 0) revert ForcedRealizationRequired(residual, residual - need);

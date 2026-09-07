@@ -18,14 +18,14 @@ import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
 /// one and two and nothing past them. STAGE 1: a loss that fits inside the slack
 /// `value(AUM) - M_U` books NOTHING -- "nothing booked was destroyed, so nothing books".
 /// STAGE 2: the residual is spent on the Vault claim in canon's order `A_U -> H_U -> Q_U -> C_U`
-/// with `C_U` LAST, the three escrow rungs spread per-VFE `∝ E_U`. Past that the mark refuses
+/// with `C_U` LAST, the three escrow stages spread per-VFE `∝ E_U`. Past that the mark refuses
 /// `ForcedRealizationRequired`, because stage 3 realizes vault POSITION equity through Theorem
 /// 2's termination and this POC has no termination.
 /// @dev THE ORDER IS WHAT THIS SUITE IS FOR, NOT THE TOTAL. A test that only checked how much
 /// was absorbed would pass against an implementation that drained `C_U` first, which is the
 /// precise defect canon warns about -- "a collateral event degrades repricing capacity only as a
-/// final resort". So every rung test sizes the loss to stop MID-rung and asserts that the rungs
-/// BELOW it are untouched and the rungs above it are empty. The mutation that swaps `Q_U` and
+/// final resort". So every stage test sizes the loss to stop MID-stage and asserts that the stages
+/// BELOW it are untouched and the stages above it are empty. The mutation that swaps `Q_U` and
 /// `C_U` in `markYield` is killed by `test_markYield_theFeesAreSpentBeforeThePurseIsTouched`.
 /// @dev THE VENUE IS THE MORPHO ERC-4626 VAULT, NOT sUSDS, AND THE CHOICE IS ABOUT HONESTY
 /// RATHER THAN CONVENIENCE. `SusdsAdapter._grossValueUSD` (`src/SusdsAdapter.sol:57`) prices the
@@ -76,7 +76,7 @@ contract ImpairmentTest is ForkFixture {
     /// @dev Unequal to `MINT_IN` for the same reason `PROVISION_2` is unequal to `PROVISION`.
     uint256 internal constant MINT_IN_2 = 4_000e6;
 
-    /// @dev A fee rate that actually charges, so `Q_U` and `B_U` are real rungs rather than two
+    /// @dev A fee rate that actually charges, so `Q_U` and `B_U` are real stages rather than two
     /// empty buckets the waterfall steps over without anyone noticing.
     uint256 internal constant GAMMA_30BPS = 0.003e18;
     /// @dev `alpha = 0.6`, so the fee splits and `B_U` is NON-EMPTY. The fixture default is
@@ -89,7 +89,7 @@ contract ImpairmentTest is ForkFixture {
     /// while their escrows are deliberately unequal: a spread `∝ E_U` and a spread `∝ H_U` then
     /// give different answers, so the per-VFE proportionality test can tell them apart. Genesis
     /// leaves `H_U = 0` -- `registerCurrency` ends by deploying the whole buffer to headroom
-    /// (`src/MetaVifi.sol:1220`, canon's P6) -- so without this push the `H_U` rung is vacuous.
+    /// (`src/MetaVifi.sol:1220`, canon's P6) -- so without this push the `H_U` stage is vacuous.
     uint256 internal constant HUB_PUSH = 4_000e6;
 
     /// @dev The unbooked backing every absorption test spends, USDC 6 dp. Comfortably above 1,
@@ -179,7 +179,7 @@ contract ImpairmentTest is ForkFixture {
 
     /// @dev `Route.t.sol`'s seed: the Issuer hands its whole `W_F` back through the factory
     /// against matching cNGN, which mints the Guarantor's `S_G`. Needed here only because `S_G`
-    /// gates the fee split -- see `_fixtureWithEveryRungFunded`.
+    /// gates the fee split -- see `_fixtureWithEveryStageFunded`.
     function _seed(bytes32 id) internal {
         MetaVifi.Currency memory c = meta.currency(id);
         uint256 wF = c.ft.balanceOf(issuer);
@@ -260,8 +260,8 @@ contract ImpairmentTest is ForkFixture {
     /// assert nothing. `registerCurrency` ends on `_deployToHeadroom` (`src/MetaVifi.sol:1220`),
     /// so canon's published genesis state is `S_U = E_U = Delta^gen_U` with **`H_U = 0`** (`:566`)
     /// -- and "H_U unmoved" against a hub that was empty to begin with is 0 == 0. Canon's `H_U`
-    /// stage is the SECOND rung of the Vault claim, so a suite that could not tell an untouched
-    /// hub from an absent one would pass with that rung firing here. The amounts are unequal per
+    /// stage is the SECOND stage of the Vault claim, so a suite that could not tell an untouched
+    /// hub from an absent one would pass with that stage firing here. The amounts are unequal per
     /// currency for the same reason the provisions are. `M_U` does not move: `A_U` and `H_U` are
     /// both inside it, so this shifts nothing across the bound and the slack is still the
     /// donation.
@@ -381,7 +381,7 @@ contract ImpairmentTest is ForkFixture {
     }
 
     /// @dev One unit past the boundary is where stage 1 ends and the Vault claim begins, and the
-    /// FIRST rung of that claim is `A_U`. So the unit lands on the float and on nothing else:
+    /// FIRST stage of that claim is `A_U`. So the unit lands on the float and on nothing else:
     /// canon's residual `M_U - value(AUM)` is exactly one, and canon's order spends it at the top
     /// of the ladder. This test asserted a blanket `YieldImpairment` before stage 2 existed --
     /// the posture the milestone replaces -- and it is rewritten rather than deleted because the
@@ -405,7 +405,7 @@ contract ImpairmentTest is ForkFixture {
         uint256 impaired = meta.aycValue() - (_slack(ids) + 1);
         uint256 marked = meta.aycMarked(address(adapter));
         Ledger memory was = _read(ids);
-        assertGt(was.aU, 0, "not vacuous: there is a float for the first rung to take it from");
+        assertGt(was.aU, 0, "not vacuous: there is a float for the first stage to take it from");
         _repriceVenue(impaired);
 
         assertEq(meta.markYield(), 0, "an impairment recognizes no yield");
@@ -475,7 +475,7 @@ contract ImpairmentTest is ForkFixture {
         assertEq(_slack(ids), 0, "leaving no slack at all for an impairment to sit in");
 
         // Which is why one raw unit of loss, against tight books, is already stage 2's: there is
-        // no slack for stage 1 to spend, so the Vault claim takes it off the top rung, `A_U`.
+        // no slack for stage 1 to spend, so the Vault claim takes it off the top stage, `A_U`.
         // This tail asserted a blanket `YieldImpairment` while stage 2 was unbuilt -- the
         // pre-waterfall posture M6 replaces. What it was really demonstrating is unchanged and is
         // why it is rewritten rather than dropped: with the books tight, stage 1 has NO capacity,
@@ -484,7 +484,7 @@ contract ImpairmentTest is ForkFixture {
         uint256 floatBefore = meta.aU();
         _repriceVenue(marked - 1);
         assertEq(meta.markYield(), 0, "the loss recognizes no yield");
-        assertEq(meta.aU(), floatBefore - 1, "and stage 2's first rung books it, because stage 1 had nothing");
+        assertEq(meta.aU(), floatBefore - 1, "and stage 2's first stage books it, because stage 1 had nothing");
         assertEq(meta.aycMarked(venue), marked - 1, "the watermark fell by exactly what was booked");
     }
 
@@ -528,9 +528,9 @@ contract ImpairmentTest is ForkFixture {
 
     /*  stage 2: the Vault claim, A_U -> H_U -> Q_U -> C_U  */
 
-    /// @dev The four rungs of the Vault claim as one reading, so a test can say "this rung moved
+    /// @dev The four stages of the Vault claim as one reading, so a test can say "this stage moved
     /// and the ones below it did not" in one line each. `beta` is carried even though it is not a
-    /// rung -- that is the point of carrying it: canon's stage 4 is out of scope, so `B_U` must be
+    /// stage -- that is the point of carrying it: canon's stage 4 is out of scope, so `B_U` must be
     /// stepped over at every depth including the bottom.
     struct Claim {
         uint256 float;
@@ -558,13 +558,13 @@ contract ImpairmentTest is ForkFixture {
     }
 
     /// @dev Canon's `E_U = S_U + Q_U + B_U + H_U` (`:147`) for one currency -- the weight the
-    /// per-VFE rungs spread by, read here rather than inferred from the provision.
+    /// per-VFE stages spread by, read here rather than inferred from the provision.
     function _escrowOf(bytes32 id) internal view returns (uint256) {
         MetaVifi.Currency memory c = meta.currency(id);
         return c.sU + c.qU + c.bU + c.hU;
     }
 
-    /// @dev Every rung of the Vault claim funded, none of them equal to another, and the books
+    /// @dev Every stage of the Vault claim funded, none of them equal to another, and the books
     /// left TIGHT with nothing idle -- which is what makes `_impairByResidual` exact.
     /// @dev THE HUBS ARE EQUAL AND THE ESCROWS ARE NOT, deliberately: `PROVISION` against
     /// `PROVISION_2` and `MINT_IN` against `MINT_IN_2` give the two VFEs different `E_U`, while
@@ -576,7 +576,7 @@ contract ImpairmentTest is ForkFixture {
     /// unseeded currency sends the WHOLE fee to `Q_U` and leaves `B_U` empty no matter what
     /// `alphaBps` says. Seeding first is what gives the "B_U untouched" assertions something to
     /// be untouched.
-    function _fixtureWithEveryRungFunded() internal returns (bytes32 a, bytes32 b) {
+    function _fixtureWithEveryStageFunded() internal returns (bytes32 a, bytes32 b) {
         _fillFloat(GENESIS_FLOAT);
         a = _createCurrency("vNGN", PROVISION, GAMMA_30BPS, ALPHA_60PCT);
         b = _createCurrency("vGHS", PROVISION_2, GAMMA_30BPS, ALPHA_60PCT);
@@ -590,10 +590,10 @@ contract ImpairmentTest is ForkFixture {
 
         bytes32[] memory ids = _ids(a, b);
         Claim memory k = _claim(ids);
-        assertGt(k.float, 0, "not vacuous: the A_U rung has something to take");
-        assertGt(k.hub, 0, "not vacuous: the H_U rung has something to take");
-        assertGt(k.fees, 0, "not vacuous: the Q_U rung has something to take");
-        assertGt(k.purse, 0, "not vacuous: the C_U rung has something to take");
+        assertGt(k.float, 0, "not vacuous: the A_U stage has something to take");
+        assertGt(k.hub, 0, "not vacuous: the H_U stage has something to take");
+        assertGt(k.fees, 0, "not vacuous: the Q_U stage has something to take");
+        assertGt(k.purse, 0, "not vacuous: the C_U stage has something to take");
         assertGt(k.beta, 0, "not vacuous: B_U is non-empty, so stepping over it is a real claim");
         assertEq(_idle(), 0, "nothing idle, so the books are tight and the loss IS the residual");
         assertEq(_mU(ids), meta.aycMarked(address(adapter)), "M_U == the watermark with nothing idle");
@@ -601,25 +601,25 @@ contract ImpairmentTest is ForkFixture {
     }
 
     /// @dev Drives an impairment whose residual `M_U - value(AUM)` is exactly `residual`. Only
-    /// valid on the tight books `_fixtureWithEveryRungFunded` asserts: there `M_U == marked` and
+    /// valid on the tight books `_fixtureWithEveryStageFunded` asserts: there `M_U == marked` and
     /// `value(AUM) == live`, so the loss and the residual are the same number and stage 1 has no
     /// capacity to take a bite out of it first.
     function _impairByResidual(uint256 residual) internal {
         _repriceVenue(meta.aycValue() - residual);
     }
 
-    /// @dev Rung 1. Canon gives `A_U` no row because it is "a float write-down outside `E_U`" --
+    /// @dev Stage 1. Canon gives `A_U` no row because it is "a float write-down outside `E_U`" --
     /// the singleton float, which no VFE's escrow contains -- so it takes no per-VFE spread and
     /// is simply debited. While it covers, NOTHING else moves, and the three assertions that say
     /// so are the ones that would fail if the order were reversed.
     function test_markYield_theFloatIsSpentFirstAndAlone() public {
-        (bytes32 a, bytes32 b) = _fixtureWithEveryRungFunded();
+        (bytes32 a, bytes32 b) = _fixtureWithEveryStageFunded();
         bytes32[] memory ids = _ids(a, b);
         Claim memory was = _claim(ids);
         uint256 navBefore = meta.navL();
         uint256 marked = meta.aycMarked(address(adapter));
 
-        uint256 residual = was.float / 2; // mid-rung: the float is not exhausted
+        uint256 residual = was.float / 2; // mid-stage: the float is not exhausted
         _impairByResidual(residual);
         assertEq(meta.markYield(), 0, "an impairment recognizes no yield");
 
@@ -632,15 +632,15 @@ contract ImpairmentTest is ForkFixture {
         assertEq(navBefore - meta.navL(), residual, "navL fell by exactly what was absorbed");
         assertEq(meta.aycMarked(address(adapter)), marked - residual, "the watermark fell by the residual");
         assertEq(_mU(ids), _valueAum(), "and value(AUM) lands back ON canon's bound");
-        _assertBackingCoversBuckets(ids, "after the float rung");
+        _assertBackingCoversBuckets(ids, "after the float stage");
     }
 
-    /// @dev Rung 2, and the first assertion of ORDER rather than of arithmetic: the hub is reached
-    /// only once the float is at zero, and the two rungs below it are still whole. Sized to stop
+    /// @dev Stage 2, and the first assertion of ORDER rather than of arithmetic: the hub is reached
+    /// only once the float is at zero, and the two stages below it are still whole. Sized to stop
     /// MID-hub, so "the float drained fully first" and "the hub is partly spent" are both live
     /// facts rather than one boundary doing the work of two.
     function test_markYield_theHubIsUntouchedUntilTheFloatIsGone() public {
-        (bytes32 a, bytes32 b) = _fixtureWithEveryRungFunded();
+        (bytes32 a, bytes32 b) = _fixtureWithEveryStageFunded();
         bytes32[] memory ids = _ids(a, b);
         Claim memory was = _claim(ids);
         uint256 navBefore = meta.navL();
@@ -656,15 +656,15 @@ contract ImpairmentTest is ForkFixture {
         assertEq(now_.purse, was.purse, "C_U untouched");
         assertEq(now_.beta, was.beta, "B_U untouched");
         assertEq(navBefore - meta.navL(), was.float + fromHub, "navL fell by the whole absorption");
-        _assertBackingCoversBuckets(ids, "after the hub rung");
+        _assertBackingCoversBuckets(ids, "after the hub stage");
     }
 
-    /// @dev Rung 3, and THE MUTATION TEST'S TARGET. Swap `Q_U` and `C_U` in `markYield`'s rung
+    /// @dev Stage 3, and THE MUTATION TEST'S TARGET. Swap `Q_U` and `C_U` in `markYield`'s stage
     /// order and this is the test that dies: the residual is sized to consume the fees exactly
     /// halfway, so a contract that reached the purse first would leave `Q_U` whole and take the
     /// difference out of `C_U` -- which the last two assertions refuse in both directions.
     function test_markYield_theFeesAreSpentBeforeThePurseIsTouched() public {
-        (bytes32 a, bytes32 b) = _fixtureWithEveryRungFunded();
+        (bytes32 a, bytes32 b) = _fixtureWithEveryStageFunded();
         bytes32[] memory ids = _ids(a, b);
         Claim memory was = _claim(ids);
         uint256 navBefore = meta.navL();
@@ -680,16 +680,16 @@ contract ImpairmentTest is ForkFixture {
         assertEq(now_.purse, was.purse, "and C_U is untouched while ANY alpha-share is left");
         assertEq(now_.beta, was.beta, "B_U untouched");
         assertEq(navBefore - meta.navL(), was.float + was.hub + fromFees, "navL fell by the whole absorption");
-        _assertBackingCoversBuckets(ids, "after the fee rung");
+        _assertBackingCoversBuckets(ids, "after the fee stage");
     }
 
-    /// @dev Rung 4, the last resort, reached only with every rung above it at zero. This is the
+    /// @dev Stage 4, the last resort, reached only with every stage above it at zero. This is the
     /// one stage that has no bucket of its own: canon's `C_U` row is `(-y,0,0,0,0 | -y,-y)` against
     /// Theorem 1's column order (`:594`), so it is an `S_U` DECREMENT with `S_R` untouched and
     /// `C_U = S_U - S_R` following. The `sU` assertion is what says the contract wrote the supply
     /// and not some fifth ledger; the `rt.totalSupply` assertion is what says it left `S_R` alone.
     function test_markYield_thePurseIsSpentLastAndAsAnSuDecrement() public {
-        (bytes32 a, bytes32 b) = _fixtureWithEveryRungFunded();
+        (bytes32 a, bytes32 b) = _fixtureWithEveryStageFunded();
         bytes32[] memory ids = _ids(a, b);
         Claim memory was = _claim(ids);
         uint256 navBefore = meta.navL();
@@ -713,7 +713,7 @@ contract ImpairmentTest is ForkFixture {
             "and S_R did not move, which is what makes Delta C_U = -y follow from the identity"
         );
         assertEq(navBefore - meta.navL(), was.float + was.hub + was.fees + fromPurse, "navL fell by the absorption");
-        _assertBackingCoversBuckets(ids, "after the purse rung");
+        _assertBackingCoversBuckets(ids, "after the purse stage");
     }
 
     /// @dev The per-VFE spread, `∝ E_U` (`:429`), asserted where it is DISTINGUISHABLE. The two
@@ -723,8 +723,8 @@ contract ImpairmentTest is ForkFixture {
     /// @dev THE TOLERANCE IS ONE RAW UNIT AND IT IS THE FLOOR'S, NOT SLACK IN THE RULE. Each
     /// share floors, so the two can sum to a unit under the take; the contract sweeps that unit in
     /// registration order, which is why the sum is asserted EXACTLY and the parts to within one.
-    function test_markYield_spreadsTheHubRungAcrossVfesInProportionToTheirEscrows() public {
-        (bytes32 a, bytes32 b) = _fixtureWithEveryRungFunded();
+    function test_markYield_spreadsTheHubStageAcrossVfesInProportionToTheirEscrows() public {
+        (bytes32 a, bytes32 b) = _fixtureWithEveryStageFunded();
         bytes32[] memory ids = _ids(a, b);
         Claim memory was = _claim(ids);
         uint256 hubA = meta.currency(a).hU;
@@ -740,18 +740,18 @@ contract ImpairmentTest is ForkFixture {
 
         uint256 tookA = hubA - meta.currency(a).hU;
         uint256 tookB = hubB - meta.currency(b).hU;
-        assertEq(tookA + tookB, fromHub, "the rung absorbed exactly what it was handed");
+        assertEq(tookA + tookB, fromHub, "the stage absorbed exactly what it was handed");
         assertApproxEqAbs(tookA, Math.mulDiv(fromHub, eA, eA + eB), 1, "vNGN paid its E_U share");
         assertApproxEqAbs(tookB, Math.mulDiv(fromHub, eB, eA + eB), 1, "vGHS paid its E_U share");
         assertGt(tookA, tookB, "the larger escrow carried more of the loss");
         assertTrue(tookA != fromHub / 2, "and NOT a 50/50, which is what a hub-weighted split would be");
     }
 
-    /// @dev The boundary: a residual of exactly the whole Vault claim. Every rung lands on zero,
+    /// @dev The boundary: a residual of exactly the whole Vault claim. Every stage lands on zero,
     /// `M_U` lands exactly on `value(AUM)`, and canon's backing invariant holds as the equality
     /// its inequality is written to allow -- "maintained through BOTH directions of the mark".
     function test_markYield_absorbsExactlyTheWholeVaultClaim() public {
-        (bytes32 a, bytes32 b) = _fixtureWithEveryRungFunded();
+        (bytes32 a, bytes32 b) = _fixtureWithEveryStageFunded();
         bytes32[] memory ids = _ids(a, b);
         Claim memory was = _claim(ids);
         uint256 marked = meta.aycMarked(address(adapter));
@@ -776,11 +776,11 @@ contract ImpairmentTest is ForkFixture {
     /// "a loss of any size", which is the posture this milestone replaces. What comes next is
     /// canon's stage 3, forced realization of vault POSITION equity through Theorem 2, and there
     /// is no termination in this POC to realize anything through.
-    /// @dev THE STATE UNWINDS WITH THE REVERT, and that is asserted rather than assumed: the rungs
+    /// @dev THE STATE UNWINDS WITH THE REVERT, and that is asserted rather than assumed: the stages
     /// really are debited before the shortfall is measured, so a reader could reasonably wonder
     /// whether a refused mark leaves the buckets half-spent.
     function test_markYield_refusesForcedRealizationOnePastTheVaultClaim() public {
-        (bytes32 a, bytes32 b) = _fixtureWithEveryRungFunded();
+        (bytes32 a, bytes32 b) = _fixtureWithEveryStageFunded();
         bytes32[] memory ids = _ids(a, b);
         Claim memory was = _claim(ids);
         uint256 claim = _vaultClaim(was);
@@ -802,7 +802,7 @@ contract ImpairmentTest is ForkFixture {
     /// handed stage 2 the raw fall would take `DONATION` more out of the vault's own books than
     /// canon allows, against backing that was really there.
     function test_markYield_slackAbsorbsFirstAndOnlyTheResidualReachesTheClaim() public {
-        (bytes32 a, bytes32 b) = _fixtureWithEveryRungFunded();
+        (bytes32 a, bytes32 b) = _fixtureWithEveryStageFunded();
         bytes32[] memory ids = _ids(a, b);
         _donate(DONATION);
         assertEq(_slack(ids), DONATION, "the donation is unbooked backing, and all of it is slack");
@@ -814,7 +814,7 @@ contract ImpairmentTest is ForkFixture {
 
         Claim memory now_ = _claim(ids);
         assertEq(was.float - now_.float, bite, "the float paid the residual, not the loss");
-        assertEq(now_.hub, was.hub, "and nothing below the first rung was reached");
+        assertEq(now_.hub, was.hub, "and nothing below the first stage was reached");
         assertEq(_slack(ids), 0, "the slack was spent to exactly zero on the way past");
         _assertBackingCoversBuckets(ids, "after slack and the float shared the loss");
     }

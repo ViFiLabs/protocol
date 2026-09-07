@@ -598,9 +598,9 @@ contract AycTest is ForkFixture {
     /// Vault claim `A_U -> H_U -> Q_U -> C_U`, then forced realization of position equity,
     /// then Beta, then Fiat. Stages 1 and 2 are built (M6), so a loss no longer refuses: with
     /// the books tight there is no slack for stage 1, and the Vault claim takes it off its
-    /// first rung, the float. Forced here by making the venue report less than the watermark,
+    /// first stage, the float. Forced here by making the venue report less than the watermark,
     /// which sUSDS itself will not do.
-    /// @dev THIS ASSERTS THE SEAM, NOT THE WATERFALL. `test/Impairment.t.sol` owns the rung
+    /// @dev THIS ASSERTS THE SEAM, NOT THE WATERFALL. `test/Impairment.t.sol` owns the stage
     /// order, the per-VFE spread and the exhaustion refusal, on the ERC-4626 venue whose share
     /// price can genuinely fall; what belongs here is only that the AYC seam's own mark reaches
     /// the branch and books it. It asserted a blanket `YieldImpairment` before stage 2 existed —
@@ -618,7 +618,7 @@ contract AycTest is ForkFixture {
         );
 
         assertEq(meta.markYield(), 0, "an impairment recognizes no yield");
-        assertEq(meta.aU(), floatBefore - 1, "the Vault claim's first rung, A_U, booked it");
+        assertEq(meta.aU(), floatBefore - 1, "the Vault claim's first stage, A_U, booked it");
         assertEq(navBefore - meta.navL(), 1, "and navL fell by exactly it");
         assertEq(meta.aycMarked(address(adapter)), marked - 1, "the watermark fell by what was booked out");
     }
