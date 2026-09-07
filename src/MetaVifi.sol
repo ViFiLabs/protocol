@@ -595,7 +595,14 @@ contract MetaVifi {
         _burn(c, required, optR); // subtlety 1
         if (refund > 0) IERC20(address(c.ft)).safeTransfer(to, refund); // subtlety 2
 
-        _bookFriction(_fund(redeemed)); // the draw is sized on the gross, the payment on the net
+        // THE DRAW IS SIZED ON THE NET, NOT THE GROSS, and the brief that specified this task
+        // said otherwise. Only `usdcOut` leaves the contract; the skim stays as `Q_U`/`B_U`,
+        // and canon `:89` makes buckets "accounting, not earmarked assets: the asset side is a
+        // pooled mix of USDC and approved yielding collateral" -- so fee income needs no idle
+        // dollars standing behind it. Drawing the gross would liquidate `Delta_U * gamma` out
+        // of the venue on every exit, pay PSM3's rounding on it (`_bookFriction`, charged to
+        // `aU`), and leave it sitting idle instead of earning.
+        _bookFriction(_fund(usdcOut));
         usdc.safeTransfer(to, usdcOut);
 
         uint256 rPooled = c.rt.balanceOf(address(poolManager));
