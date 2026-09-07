@@ -50,6 +50,7 @@ contract ViFiFactory {
     error HookPermissionsMismatch(address hook, uint160 flags, uint160 expected);
     error AmplificationOutOfRange(uint256 a);
     error SsammFeeUnsupported(uint256 fee);
+    error VpammFeeUnsupported(uint24 fee);
 
     uint256 internal constant USDC_TO_WAD = 1e12; // 6 dp -> 18 dp
     uint256 internal constant Q192 = 1 << 192;
@@ -122,14 +123,33 @@ contract ViFiFactory {
     /// `W_F` to an address of the caller's choosing, so it is a configuration act, not a
     /// public one. It is deliberately NOT once-only: the registry holds many currencies, and
     /// re-use of an id is refused by `MetaVifi.registerCurrency` instead.
-    /// @dev The order below is load-bearing. The two ssAMM parameters are checked before
-    /// anything is read or deployed, and `GenesisMath.construct` runs next — so a premium
-    /// canon refuses (`ZeroPremium`, `Infeasible`) reverts before a token or either pool
-    /// has been created.
-    /// @dev `f^ss` is refused unless it is zero. It is a registered parameter (D17 fixes it
-    /// at zero) and the ssAMM's fee used to be Curve's to charge; the hook that replaced
-    /// Curve prices with no fee term at all. Accepting a nonzero one would register a
-    /// currency whose declared fee is silently never taken, which is worse than refusing it.
+    /// @dev The order below is load-bearing. The three fee/amplification parameters are
+    /// checked before anything is read or deployed, and `GenesisMath.construct` runs next —
+    /// so a premium canon refuses (`ZeroPremium`, `Infeasible`) reverts before a token or
+    /// either pool has been created.
+    /// @dev `f^ss` is refused unless it is zero. It is registration-fixed at zero (D17), and
+    /// M5's measurement is why: an `f^ss` fee is structurally compatible with the exit — it
+    /// never reaches `ExitMath` (`ExitMath.sol:46`), and `SsammMath` is untouched since
+    /// `BaseCustomCurve` applies a curve fee on top rather than inside it — but it would
+    /// accrue to the hook's own reserves, i.e. `S_G`, so it could only ever pay the
+    /// Guarantor and can never express canon's `alpha` share (`core-maths.md:107`). It also
+    /// cannot be applied through the rented base at all: `BaseCustomCurve._beforeSwap`
+    /// computes `swapFeeAmount` (`BaseCustomCurve.sol:106`) and uses it ONLY in the
+    /// `HookSwap` event (`:129-144`) — never in `settle`, `take`, or the returned delta —
+    /// so a nonzero `ssammFee` would register a currency whose declared fee is silently
+    /// never taken. Refused at the door instead.
+    /// @dev `p.vpammFee` is refused unless it is zero, for a sharper reason than `f^ss`: a
+    /// fee inside the vpAMM pool invalidates canon's Definition 7 root outright.
+    /// `ExitMath.optimalR` (`ExitMath.sol:46`) solves the exit quadratic against a
+    /// FEE-FREE constant product — no fee term appears anywhere in its discriminant — so a
+    /// fee-bearing pool makes the exercise leg come up short of what the root predicted.
+    /// Measured at 30 bps (`test/FeeParity.t.sol`,
+    /// `test_parity_venueFeeBreaksTheExitQuadratic`): `ExerciseShortfall(available
+    /// 666311282503255743027200, required 666411489669750130889467)`, a ~100.21 fiat-unit
+    /// gap where the fee-free path costs 1 raw unit (`test_parity_baselineChargesNothing`).
+    /// Canon says why in as many words (`core-maths.md:371`, Remark 4): "the swap and the
+    /// quadratic are fee-free physics", and places `gamma` instead as a terminal skim on
+    /// the USDC leg (`:348`) — the shape M5 implements.
     /// @dev `p.ssammHook` is checked here, in the requirements step, and not left to
     /// `_openSsamm` — the hook is free caller input now that D30 is reversed, and the whole
     /// safety of taking it from the caller rests on this one line. See
@@ -138,6 +158,7 @@ contract ViFiFactory {
         if (msg.sender != deployer) revert NotDeployer();
         if (p.ssammA == 0 || p.ssammA >= MAX_SSAMM_A) revert AmplificationOutOfRange(p.ssammA);
         if (p.ssammFee != 0) revert SsammFeeUnsupported(p.ssammFee);
+        if (p.vpammFee != 0) revert VpammFeeUnsupported(p.vpammFee);
         _checkHookPermissions(p.ssammHook);
 
         uint256 oR = IRateSource(p.rateSource).rate();

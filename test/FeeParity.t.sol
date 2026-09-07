@@ -2,14 +2,16 @@
 pragma solidity 0.8.30;
 
 import {RouteTest} from "./Route.t.sol";
-import {MetaVifi} from "src/MetaVifi.sol";
+import {ViFiFactory} from "src/ViFiFactory.sol";
 import {Addresses} from "src/Addresses.sol";
-import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 
-/// @notice A SPIKE, not a specification. Measures where a venue fee's proceeds actually land
-/// against where canon's `gamma` fee would send them, so the two paths can be compared on
-/// evidence rather than on argument. Nothing here asserts a target: the assertions pin what was
-/// measured, and the report reads the logs.
+/// @notice What began as a SPIKE that measured where a venue fee's proceeds actually land now
+/// records why the factory refuses to open one at all. The measurement did not change; what
+/// changed is that it is no longer reachable live: `ViFiFactory.createCurrency` refuses a
+/// nonzero `vpammFee` (`VpammFeeUnsupported`) before either pool opens, so the round trip this
+/// file used to drive through a fee-bearing vpAMM can no longer be constructed. The two
+/// fee-bearing tests below assert that refusal directly and keep the measured figures in their
+/// docblocks as the reason M5 exists.
 /// @dev WHAT CANON SPECIFIES, so the divergence has something to be measured against. There is
 /// ONE fee rate `gamma`, and `alpha + beta = 1` splits its proceeds between two CLAIMANTS
 /// (`:107`): `Q_U` takes the `alpha` share as the vault LPs' income and sits inside `NAV_LP`
@@ -21,13 +23,16 @@ import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 /// to whoever owns that pool's liquidity — the vpAMM position `MetaVifi` holds (the vault), or
 /// the ssAMM hook's reserves (`S_G`, the Guarantor). That is the same two claimants, so a venue
 /// fee produces an `alpha`/`beta`-LIKE split as an emergent property. The question this spike
-/// answers is whether that split is CONTROLLABLE, and the answer is what the numbers below say.
-/// @dev THIS SPIKE IS ONLY POSSIBLE BECAUSE `_marks` NOW READS FEE GROWTH. It previously
+/// answered was whether that split was CONTROLLABLE — the vpAMM measurement below is the answer
+/// for that leg, and it is "no" so sharply that the factory now refuses the configuration
+/// outright rather than merely warning about it.
+/// @dev THIS SPIKE WAS ONLY EVER POSSIBLE BECAUSE `_marks` READ FEE GROWTH. It previously
 /// discarded both fee-growth returns of `getPositionInfo` and priced `liquidity` alone, so
 /// every uncollected vpAMM fee was invisible to `navL()` — the vault would have been
-/// under-marked by exactly the quantity being measured here.
+/// under-marked by exactly the quantity the original measurement below found.
 contract FeeParityTest is RouteTest {
-    // 30 bps, Uniswap's middle tier and a valid v4 fee.
+    // 30 bps, Uniswap's middle tier and a valid v4 fee -- the size the shortfall below was
+    // measured at.
     uint24 internal constant FEE_30BPS = 3000;
 
     function _roundTrip(bytes32 id, address who) internal returns (uint256 back, int256 navDelta) {
@@ -50,63 +55,72 @@ contract FeeParityTest is RouteTest {
         assertEq(navDelta, 1, "the vault keeps exactly the unit the user lost");
     }
 
-    /// @notice OPTION 2, measured: a 30 bps vpAMM fee on the same round trip.
-    /// @dev The route crosses the vpAMM TWICE — `expansion` swaps R forward, `contraction` buys
-    /// it back — so a round trip pays this fee on both legs, where canon's `gamma` would be
-    /// charged once per operation on the USDC leg.
+    /// @notice OPTION 2, and the reason the factory now refuses it. Before
+    /// `ViFiFactory.VpammFeeUnsupported` existed, this test opened a 30 bps fee-bearing vpAMM
+    /// and drove the round trip through it: the entry survived it (an exact-input swap takes
+    /// whatever the pool returns), but the exit did not -- `ExitMath.optimalR` solves canon's
+    /// Definition 7 against a FEE-FREE constant product, so the fee-bearing swap cost more than
+    /// the root predicted and the exercise leg came up short:
+    /// `ExerciseShortfall(available 666311282503255743027200, required
+    /// 666411489669750130889467)`, a ~100.21 fiat-unit gap against the fee-free baseline's
+    /// single-raw-unit rounding loss (`test_parity_baselineChargesNothing`). That measurement
+    /// is `PLAN-M5.md`'s reason to exist: the factory now refuses the configuration outright,
+    /// before either pool opens, so the round trip this test used to drive is no longer
+    /// reachable at all -- what it asserts now is that refusal, with the fee that was measured
+    /// pinned in the payload.
+    /// @dev Inlines `RouteTest._createNgnWith` rather than calling it, and funds/deploys the
+    /// hook BEFORE arming `vm.expectRevert` -- calling the helper directly would arm the
+    /// expectation against `_fillFloat`'s first external call (a fixture step that funds and
+    /// approves), not against `createCurrency`, exactly the gotcha `PLAN-M5.md` warns about.
     function test_parity_venueFeeBreaksTheExitQuadratic() public {
-        vpammFeeOverride = FEE_30BPS;
-        bytes32 id = _createNgn();
-        address user = makeAddr("user");
-
-        // The entry survives a fee-bearing pool: it is an exact-input swap and takes whatever
-        // the pool returns.
-        uint256 fiat = _usdcToFiat(id, user, ROUTE_IN, 0, user);
-        assertGt(fiat, 0, "entry still prices through a fee-bearing vpAMM");
-
-        // The exit does not. `ExitMath.optimalR` solves canon's Definition 7 against a
-        // FEE-FREE constant product, so the fee-bearing swap costs more than the root
-        // predicted and the exercise leg comes up short.
-        // Driven through the router DIRECTLY rather than through `_fiatToUsdc`, because that
-        // helper funds and approves first and `vm.expectRevert` binds to the FIRST call it sees
-        // -- it would have armed against `deal`, not against the exit. Fund and approve, then
-        // arm, then call.
-        fundCNGN(user, fiat);
-        vm.startPrank(user);
-        IERC20(Addresses.CNGN).approve(address(router), fiat);
-        // Full payload, not just the selector: this pins the SIZE of the breakage. Available
-        // 666,311.28 against 666,411.49 required -- short by 100.21 fiat units, four orders of
-        // magnitude past the single raw unit the fee-free path costs. Structural, not rounding.
-        vm.expectRevert(
-            abi.encodeWithSelector(
-                MetaVifi.ExerciseShortfall.selector, 666311282503255743027200, 666411489669750130889467
-            )
+        _fillFloat(GENESIS_FLOAT);
+        hook = _deployHookFor(SSAMM_A);
+        vm.expectRevert(abi.encodeWithSelector(ViFiFactory.VpammFeeUnsupported.selector, FEE_30BPS));
+        factory.createCurrency(
+            ViFiFactory.CurrencyParams({
+                name: "ViFi vNGN",
+                symbol: "vNGN",
+                rwaFiat: Addresses.CNGN,
+                rateSource: rateSource,
+                issuer: issuer,
+                provision: PROVISION,
+                premium: PREMIUM,
+                buffer: BUFFER,
+                ssammA: SSAMM_A,
+                ssammFee: SSAMM_FEE,
+                ssammHook: address(hook),
+                vpammFee: FEE_30BPS,
+                vpammTickSpacing: VPAMM_TICK_SPACING
+            })
         );
-        router.fiatToUsdc(id, fiat, 0, user);
-        vm.stopPrank();
     }
 
-    /// @notice The size of the breakage, so the report quotes a measured gap rather than "it
-    /// reverts". Entry-only, since the exit cannot complete at all.
+    /// @notice The refusal is not sized to the shortfall it once measured. The 30 bps figure
+    /// above was structural -- four orders of magnitude past the fee-free path's one raw unit,
+    /// not fixed-point rounding -- but the factory's check does not scale with that magnitude:
+    /// it refuses ANY nonzero `vpammFee`, including one far below the size ever shown to break
+    /// the exit, rather than trying to draw a "safe" threshold under it.
     function test_parity_venueFeeShortfallIsStructuralNotRounding() public {
-        vpammFeeOverride = FEE_30BPS;
-        bytes32 id = _createNgn();
-        address user = makeAddr("user");
-        uint256 fiat = _usdcToFiat(id, user, ROUTE_IN, 0, user);
-
-        uint256 navBefore = meta.navL();
-        emit log_named_uint("entry fiat out (18dp)", fiat);
-        emit log_named_int("navL delta on entry alone", int256(meta.navL()) - int256(navBefore));
-        // The revert payload carries both sides; the shortfall is ~100 fiat units on ~666,411,
-        // four orders of magnitude past the one-unit rounding the fee-free path costs.
-        try this.exitOnce(id, user, fiat) {
-            emit log_string("exit unexpectedly succeeded");
-        } catch (bytes memory err) {
-            emit log_named_bytes("exit reverted with", err);
-        }
-    }
-
-    function exitOnce(bytes32 id, address user, uint256 fiat) external returns (uint256) {
-        return _fiatToUsdc(id, user, fiat, 0, user);
+        uint24 tinyFee = 1; // 1/100th of a bp -- the smallest nonzero v4 fee, nowhere near 30 bps
+        _fillFloat(GENESIS_FLOAT);
+        hook = _deployHookFor(SSAMM_A);
+        vm.expectRevert(abi.encodeWithSelector(ViFiFactory.VpammFeeUnsupported.selector, tinyFee));
+        factory.createCurrency(
+            ViFiFactory.CurrencyParams({
+                name: "ViFi vNGN",
+                symbol: "vNGN",
+                rwaFiat: Addresses.CNGN,
+                rateSource: rateSource,
+                issuer: issuer,
+                provision: PROVISION,
+                premium: PREMIUM,
+                buffer: BUFFER,
+                ssammA: SSAMM_A,
+                ssammFee: SSAMM_FEE,
+                ssammHook: address(hook),
+                vpammFee: tinyFee,
+                vpammTickSpacing: VPAMM_TICK_SPACING
+            })
+        );
     }
 }

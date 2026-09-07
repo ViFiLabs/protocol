@@ -813,6 +813,41 @@ contract FactoryTest is ForkFixture {
         );
     }
 
+    /// @dev The mirror of `test_createCurrency_refusesANonZeroSsammFee`, and the reason M5
+    /// exists: a fee inside the vpAMM pool invalidates canon's Definition 7 root outright.
+    /// `ExitMath.optimalR` (`ExitMath.sol:46`) solves the exit quadratic against a FEE-FREE
+    /// constant product -- no fee term appears anywhere in its discriminant -- so a
+    /// fee-bearing pool makes the exercise leg come up short of what the root predicted.
+    /// `FeeParityTest.test_parity_venueFeeBreaksTheExitQuadratic` measured the gap this
+    /// produced before this check existed, at the same 30 bps used here:
+    /// `ExerciseShortfall(available 666311282503255743027200, required
+    /// 666411489669750130889467)`, ~100.21 fiat units short where the fee-free path costs 1
+    /// raw unit. Canon says why outright (`core-maths.md:371`, Remark 4): "the swap and the
+    /// quadratic are fee-free physics", and places `gamma` instead as a terminal skim on the
+    /// USDC leg (`:348`).
+    function test_createCurrency_refusesANonZeroVpammFee() public {
+        SSAMMHook h = _deployHookFor(SSAMM_A);
+        uint24 fee = 3000; // 30 bps, the size FeeParityTest measured the shortfall at
+        vm.expectRevert(abi.encodeWithSelector(ViFiFactory.VpammFeeUnsupported.selector, fee));
+        factory.createCurrency(
+            ViFiFactory.CurrencyParams({
+                name: "ViFi VPAMM Fee",
+                symbol: "vVPF",
+                rwaFiat: Addresses.CNGN,
+                rateSource: rateSource,
+                issuer: issuer,
+                provision: SMALL_PROVISION,
+                premium: PREMIUM,
+                buffer: BUFFER,
+                ssammA: SSAMM_A,
+                ssammFee: SSAMM_FEE,
+                ssammHook: address(h),
+                vpammFee: fee,
+                vpammTickSpacing: VPAMM_TICK_SPACING
+            })
+        );
+    }
+
     /// @dev The check that replaces the trust the factory-wide immutable used to carry, and
     /// the reason taking the hook from the caller is safe (D30 reversed). A v4 hook declares
     /// nothing: its permissions ARE the bottom 14 bits of its address, so the factory reads

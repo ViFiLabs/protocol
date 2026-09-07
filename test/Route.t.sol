@@ -59,10 +59,6 @@ contract RouteTest is ForkFixture {
     uint256 internal constant MAX_GAIN_BPS = 2_000;
     uint256 internal constant SSAMM_FEE = 0;
     uint24 internal constant VPAMM_FEE = 0;
-
-    /// @dev Overridable so the fee-parity spike can open a fee-bearing vpAMM; every other
-    /// test leaves it at `VPAMM_FEE`, so their pools and their measured figures are unchanged.
-    uint24 internal vpammFeeOverride = VPAMM_FEE;
     int24 internal constant VPAMM_TICK_SPACING = 60;
 
     // Sized against the genesis-only ssAMM seed this fixture opens with -- see the file
@@ -125,7 +121,7 @@ contract RouteTest is ForkFixture {
                 ssammA: SSAMM_A,
                 ssammFee: SSAMM_FEE,
                 ssammHook: address(hook),
-                vpammFee: vpammFeeOverride,
+                vpammFee: VPAMM_FEE,
                 vpammTickSpacing: VPAMM_TICK_SPACING
             })
         );
