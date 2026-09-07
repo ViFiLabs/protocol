@@ -9,6 +9,10 @@ SRC_ROOT = REPO_ROOT / "src"
 ALLOWED_EVENT_SURFACES = {
     Path("src/interfaces/IViFiCore.sol"),
     Path("src/interfaces/IVifiUSDC.sol"),
+    # This POC's core is `MetaVifi`, not `ViFiCore`, so its one admitted surface is named for
+    # the contract it actually describes. The rule is unchanged: one declaration site under
+    # `src/interfaces/`, and every first-party event in it.
+    Path("src/interfaces/IMetaVifi.sol"),
 }
 EVENT_DECLARATION = re.compile(r"^[ \t]*event\s+([A-Za-z_]\w*)\s*\(", re.MULTILINE)
 
@@ -88,10 +92,8 @@ def main():
     if offenders:
         for relative_path, line_number, event_name in offenders:
             print(f"{relative_path.as_posix()}:{line_number}: event {event_name}(")
-        print(
-            "move protocol event declarations to src/interfaces/IViFiCore.sol "
-            "or src/interfaces/IVifiUSDC.sol"
-        )
+        allowed = ", ".join(sorted(path.as_posix() for path in ALLOWED_EVENT_SURFACES))
+        print(f"move protocol event declarations to one of: {allowed}")
         return 1
 
     print(

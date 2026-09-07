@@ -231,14 +231,18 @@ contract ViFiFactory {
                 // in from what the settlement actually took, then publishes the entry
                 // itself. They are named here only because Solidity's struct literal
                 // requires every field. `qU`/`bU` join them because canon's P0 row charges
-                // no fee (`core-maths.md:596`) and the core zeroes both regardless.
+                // no fee (`core-maths.md:596`) and the core zeroes both regardless, and
+                // `terminated`/`lockedD` for the same reason: `MetaVifi.terminate` is the only
+                // writer of either, and a newborn currency is not a terminated one.
                 tokenId: 0,
                 sU: 0,
                 zF: 0,
                 zR: 0,
                 hU: 0,
                 qU: 0,
-                bU: 0
+                bU: 0,
+                terminated: false,
+                lockedD: 0
             }),
             g
         );

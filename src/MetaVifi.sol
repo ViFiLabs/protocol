@@ -23,6 +23,7 @@ import {GenesisMath} from "./GenesisMath.sol";
 import {ExitMath} from "./ExitMath.sol";
 import {BaseAYCAdapter} from "./BaseAYCAdapter.sol";
 import {IRateSource} from "./interfaces/IRateSource.sol";
+import {IMetaVifi} from "./interfaces/IMetaVifi.sol";
 
 /// @notice The two things the core needs from an ssAMM hook: the pool it is BOUND to, and the
 /// Guarantor share supply `S_G` standing behind it. One hook serves one pool, bound one-shot
@@ -58,7 +59,7 @@ interface IRouterSwapExactOut {
 /// float that backs them, and custody of both LP positions. Everything else the POC needs
 /// is rented (DESIGN.md D4-D8). Minting is `expansion`'s VARQ leg (`_mint`); burning is
 /// `contraction`'s VARQ redeem leg (`_burn`).
-contract MetaVifi {
+contract MetaVifi is IMetaVifi {
     using SafeERC20 for IERC20;
     using PoolIdLibrary for PoolKey;
     using StateLibrary for IPoolManager;
@@ -141,11 +142,40 @@ contract MetaVifi {
     /// would let anyone inflate the vault's reported assets by sending the core tokens it
     /// never minted.
     /// @dev The cost of that choice is that WHATEVER MOVES EITHER PARKED BOOK MUST MOVE ITS
-    /// LEDGER, or every mark taken off it goes stale. FOUR things move them today —
-    /// `registerCurrency`, `expansion`, and the two depth passages `addDepth`/`removeDepth`
+    /// LEDGER, or every mark taken off it goes stale. FIVE things move them today —
+    /// `registerCurrency`, `expansion`, the two depth passages `addDepth`/`removeDepth`
     /// (canon's P7/P8), which route through the parked books precisely because canon's
-    /// routing discipline (`core-maths.md:377`) admits no other door to the pool — and a
-    /// fifth must add its own line here.
+    /// routing discipline (`core-maths.md:377`) admits no other door to the pool, and
+    /// `terminate`, which is P8's unbounded sibling and routes the same way — and a sixth
+    /// must add its own line here.
+    /// @dev `terminated` AND `lockedD` ARE APPENDED, never inserted, per AGENTS.md section 2 —
+    /// and `registerCurrency` zeroes both for `qU`/`bU`'s reason: a newborn currency arriving
+    /// with a rate already locked, or already closed, is a factory literal the core must not
+    /// trust. `terminate` is the ONLY writer of either.
+    /// @dev `lockedD` IS `D`, NOT THE ORACLE PRINT, AND THAT IS AN INTERPRETATION OF TERSE
+    /// PROSE AGAINST AN EXPLICIT EQUATION rather than a quotation. Canon's §10 prose says only
+    /// that "the vFiat rate is **locked** ... the last accepted rate" (`core-maths.md:848`),
+    /// which reads like `O_R`; but the quantity the lock has to serve is Definition 4's user
+    /// claim `V_F(W_F) = W_F/D` with `D = P_R + rho` (`:170`), and Theorem 2's Step 2 settles
+    /// exactly that claim "at the **locked** rate against escrowed USD" (`:862`). `O_R` would
+    /// not do: it is the oracle's view of the street rate and appears in no valuation function.
+    /// @dev IT IS NOT SNAPSHOTTED BECAUSE `terminate` MAKES `D` UNREADABLE — MEASURED, IT DOES
+    /// NOT. Both legs are rate-preserving: `modifyLiquidity` never touches `slot0`, so `rho`
+    /// comes out bit-identical off an emptied pool, and the exercise burns `r` R against exactly
+    /// `r P_R` F, so `(S_F - r P_R)/(S_R - r) = P_R` (Proposition 5). `dMark(id)` therefore reads
+    /// the SAME number the instant after termination as before it, and
+    /// `Termination.t.sol:test_terminate_locksARateThatSurvivesTheCallUnchanged` pins that.
+    /// @dev IT IS SNAPSHOTTED FOR WHAT COMES AFTER. `pR(id)` divides by `rt.totalSupply()` and
+    /// `V_F` divides by `D`; the payout rows drain both supplies toward zero as holders collect,
+    /// so the last claim would have no rate left to settle at. And canon wants the stronger
+    /// property anyway — "the locked `V_F(W_F)` protects users even under total wrapper failure"
+    /// (`:848`) — which only a fixed rate gives: every holder is paid at the rate that stood at
+    /// termination, whatever the collections before theirs did to the live one.
+    /// @dev NOTHING IN THIS POC READS IT YET, and that is deliberate rather than dead weight.
+    /// The functions that divide by it are the payout paths, which canon puts strictly after
+    /// stages 4 and 5 (`:429`) — building them at this door would let a claimant collect ahead
+    /// of a stage that is still owed the money. The rate has to be captured at termination
+    /// regardless, because nothing later can reconstruct it once the supplies drain.
     struct Currency {
         FT ft;
         RT rt;
@@ -168,6 +198,8 @@ contract MetaVifi {
         uint256 hU; // H_U, hub USD — allocated to this VFE, not yet deployed, USDC 6 dp
         uint256 qU; // Q_U, the alpha-share of fees — the vault LPs' income, USDC 6 dp
         uint256 bU; // B_U, the beta-share as rent owed to the Guarantor, USDC 6 dp
+        bool terminated; // Theorem 2 has run on this entry; the venue is closed
+        uint256 lockedD; // the terminal rate-lock, canon's `D = P_R + rho` at that moment, WAD
     }
 
     error DrawExceedsMax(uint256 requested, uint256 max);
@@ -210,6 +242,20 @@ contract MetaVifi {
     error HeadroomWithinCap(uint256 rr, uint256 rrMax);
     error HeadroomNegative(uint256 sU, uint256 sR);
     error ReferenceRateZero();
+    /// @notice `terminate`'s first refusal: canon's stages 1 and 2 are NOT exhausted, so the
+    /// collateral-driven door (`core-maths.md:429`) is shut. It is the exact complement of
+    /// `ForcedRealizationRequired` above and carries the same two numbers, so a caller can see
+    /// which side of the boundary the protocol is on from either error.
+    error ForcedRealizationNotRequired(uint256 residual, uint256 vaultClaim);
+    /// @notice `terminate`'s second refusal: this VFE can still raise `unmet` through P8
+    /// without dipping into the `Delta^max_R` reserve, so it is still "a functioning venue"
+    /// (`core-maths.md:429`) and `removeDepth` is the instrument, not termination.
+    error LiquidCapacityCovers(uint256 capacity, uint256 unmet);
+    /// @notice `terminate` is a one-way edge: it is the only writer of `Currency.terminated` and
+    /// there is no un-terminate. A second pass would re-snapshot `lockedD` against a `D` the
+    /// first pass fixed, re-emit, and sweep whatever headroom had accrued since -- none of which
+    /// canon has a row for.
+    error AlreadyTerminated(bytes32 id);
 
     IERC20 public immutable usdc;
 
@@ -1208,6 +1254,12 @@ contract MetaVifi {
         // it into `navL()` and stand it inside the escrow the backing bound is asserted against.
         c.qU = 0;
         c.bU = 0;
+        // Same rule, one milestone later: `terminate` is the only writer of either, so an
+        // entry arriving already closed -- or with a rate locked at a `D` nothing computed --
+        // would publish a currency that could never be terminated and whose senior claim
+        // divided by a number the factory chose.
+        c.terminated = false;
+        c.lockedD = 0;
         currencies[id] = c;
         currencyIds.push(id);
 
@@ -1220,6 +1272,208 @@ contract MetaVifi {
         _deployToHeadroom(currencies[id], hub);
 
         IERC20(address(c.ft)).safeTransfer(c.issuer, g.wF);
+    }
+
+    /// @notice Canon's Theorem 2 (`core-maths.md:856`) through the third of its three doors:
+    /// closes `id` for good — locks the rate, unwinds the whole vpAMM position balanced,
+    /// exercises the protocol's own parked fiat, and partitions the escrow into its three
+    /// claims. Returns the dollars the Vault's share collapsed to the float.
+    /// @dev IT IS `removeDepth`'s UNBOUNDED SIBLING AND REUSES ITS SHAPE. P8 pulls a slice
+    /// bounded by `S^res_R` (Definition 8, `:379`) and exercises it; this pulls the WHOLE
+    /// position and exercises everything the parked fiat can pay for. Termination IS the
+    /// authorization to go past `Delta^max_R`: the reserve exists to keep a LIVE venue able to
+    /// serve `W_F` through the pool, and canon's own boundary note is that "a currency whose
+    /// circulating fiat falls to zero retains no `W_F`-service reserve" (`:406`) — a venue that
+    /// has stopped quoting has stopped needing one either. The senior claim is not abandoned
+    /// with it; it moves off the pool and onto the escrow at the locked rate (Step 2, `:862`).
+    /// @dev PERMISSIONLESS, and canon is the reason rather than the milestone's RBAC gap.
+    /// `:429`: execution of this stage is "**mandatory and unvetoable** (keeper/Allocator
+    /// mechanics): the stage exists to protect senior claimants, and seniority is not
+    /// discretionary". A deployer gate here would make the protection revocable by the one
+    /// party whose junior claim it is spent on. What keeps it safe is the guard, not a role:
+    /// nothing below can be reached while the VFE is still a functioning venue.
+    /// @dev THE GUARD IS NARROW BY DESIGN AND THE NARROWNESS IS STATED, NOT HIDDEN. Canon's
+    /// trigger is a VFE that "must dip past its liquid capacity into the `Delta^max_R` reserve"
+    /// (`:429`), where how much it must raise comes from stage 3a's pro-rata split across EVERY
+    /// VFE's liquid capacity, ordered weakest-first by ascending `delta`. That gauge is not
+    /// built here. This fires when the residual exceeds THIS VFE's own liquid capacity, which
+    /// is exact for a single registered VFE and strictly conservative for several: it can
+    /// refuse a termination the pro-rata split would have required, never authorize one it
+    /// would not. A later milestone replaces the predicate, not the machinery below it.
+    /// @dev THE TWO HALVES REFUSE SEPARATELY, so a refusal says which one failed.
+    /// `ForcedRealizationNotRequired` is the exact complement of `markYield`'s
+    /// `ForcedRealizationRequired` — same `residual`, same `vaultClaim`, opposite side of the
+    /// same boundary — and `LiquidCapacityCovers` is the "still a functioning venue" half.
+    /// @dev `unmet` IS THE POST-CLAIM REMAINDER, NOT THE GROSS RESIDUAL, and canon's sentence
+    /// order settles it: the ledger stages run first and "the residual therefore realizes vault
+    /// position equity" (`:429`) is what is left for stage 3 to raise. It is also the stricter
+    /// of the two readings — a smaller `unmet` is harder to exceed with `capacity`, so this
+    /// refuses more terminations than measuring against the gross residual would.
+    /// @dev THE CAPACITY GAUGE ROUNDS UP INTO 6 dp, against this contract's usual floor.
+    /// Everywhere else the residue stays protocol-side by flooring what leaves; here the
+    /// quantity is what the VFE could still raise WITHOUT terminating, so over-stating it by a
+    /// raw unit is what keeps the residue protocol-side — it refuses a marginal termination
+    /// rather than authorizing one.
+    /// @dev IT IS `residualDepth(id) + Z_R` AT PAR, which is canon's `z* + r*` (`:429`) read
+    /// through E-8's guard (a) (`:409`): exercising `z` parked R "consumes marks
+    /// `V_R(z) + V_F(z P_R) = z` and yields `z` USD", and Definition 3's nominal par (`:67`)
+    /// is what makes an R count subtractable from a USD count. So both terms convert at 1:1 and
+    /// the only scale change is WAD to 6 dp. It over-states what `removeDepth` could actually
+    /// raise — the parked fiat runs out strictly before the residual does, proved under
+    /// `residualDepth` — and over-stating is the conservative direction here for the reason
+    /// above.
+    /// @dev KNOWN MANIPULATION SURFACE, RECORDED RATHER THAN FIXED. The second guard half reads
+    /// `residualDepth(id)`, which is computed off LIVE vpAMM reserves, and this POC's vpAMM is
+    /// created with no hook (`ViFiFactory._openVpamm`, `hooks: IHooks(address(0))`). Any FT
+    /// holder can therefore swap straight through the PoolManager to move `X_R` and shrink
+    /// `capacity` in the same transaction that calls this — and `terminate` is permissionless,
+    /// irreversible, and destroys the position.
+    /// @dev ITS PRECONDITION IS WHAT KEEPS IT FROM BEING A STANDALONE ATTACK, AND THE
+    /// PRECONDITION IS NOT INDUCIBLE. The FIRST half needs `residual > vaultClaim`, i.e. an
+    /// unbooked impairment past the WHOLE protocol-wide Vault claim; `residual` is driven by
+    /// `aycValue()`, an ERC-4626 share price, which a donation only pushes UP and a withdrawal
+    /// leaves flat. So this escalates an existing solvency event into the wrong VFE being
+    /// closed; it cannot manufacture one. Closing it properly means RBAC on this entrypoint
+    /// (deferred POC-wide, DESIGN.md tier 1) or a vpAMM hook — a decision above this task.
+    /// @dev THE VAULT TAKES `C_U`, AND THAT IS CANON RATHER THAN A LIBERTY WITH IT. `C_U` is a
+    /// term of `NAV_LP` — `NAV_LP = Q_U + C_U + H_U + V_R(X_R) + V_F(Y_F) + V_F(Z_F) + V_R(Z_R)`
+    /// (`core-maths.md:853`, restated at `:661`) — and `NAV_LP` is the Vault's junior claim in
+    /// the same equation. `:848` then says where that claim goes at termination: "the Vault's
+    /// share collapsing through the hub to the float". So the purse leaves with the rest of the
+    /// vault's equity; leaving it behind would strand vault money inside a closed venue.
+    /// @dev IT IS NOT IN TENSION WITH `C_U` BEING SPENT LAST WHILE A VFE IS LIVE. Canon's reason
+    /// for that ordering is stated: "a collateral event degrades repricing capacity only as a
+    /// final resort" (`:429`). A terminated VFE has no repricing left to degrade — the pool is
+    /// gone and no issuance can reach it — so the thing the ordering protects no longer exists.
+    /// `:429`'s "the senior `V_F(W_F)` and the spent `C_U` are never part of the absorbing
+    /// quantity" scopes to what a terminating VFE CONTRIBUTES toward the protocol-wide residual,
+    /// which is the pro-rata gauge a later milestone builds — not to what termination
+    /// PARTITIONS.
+    /// @dev THE PARTITION IS HEADROOM-AGNOSTIC AND THAT IS THE WHOLE OF WHAT IT NEEDS. Taking
+    /// exactly `_headroom(c)` leaves `sU == S_R`, hence `C_U == 0` and never negative, for any
+    /// purse the entry happens to be carrying — and conservation is insensitive to its value,
+    /// since `E_U` before equals `vaultTake + B_U + S_R` after either way. An earlier draft
+    /// asserted the purse was already zero here on the reading that canon's stage 2 had drained
+    /// it; `markYield` REVERTS rather than running stage 3, and a revert unwinds every stage-2
+    /// debit, so the purse is intact at this door and the assert only refused live currencies.
+    /// @dev AND `sU` IS EMPHATICALLY NOT SET TO `V_F(W_F)`. It is the obvious move and it is
+    /// wrong: after the unwind Proposition 1's coverage gives `S_R = W_F/P_R`, while
+    /// `V_F(W_F) = W_F/D` with `D = P_R + rho > P_R` (`:170`) — strictly smaller. Writing it
+    /// would put `S_U < S_R`, i.e. `C_U < 0`, which `:72` does not admit; `_headroom` reverts
+    /// there and `navL()` calls `_headroom` on EVERY registered currency, so one terminated VFE
+    /// would brick the vault's share price protocol-wide.
+    /// @dev THE SURPLUS `S_R - V_F(W_F)` IS LEFT STANDING ON PURPOSE AND IS NOT A LEAK. It is
+    /// exactly `V_R(Z_R)`, and canon says where it goes: the parked `Z_R` "is protocol-held and
+    /// cancels in the final partition at its mark `V_R(Z_R)`" (`:862`). It releases as the user
+    /// claims burn the R behind them, which is a later task's row; taking it now would pay the
+    /// vault out of the escrow standing behind claims nobody has collected yet.
+    /// @dev THE UNWIND IS `_pullVpamm`, NOT A SWAP AND NOT A ROUTE. Proportional removal
+    /// preserves `k` and `rho` (Step 2, `:862`), which is precisely what makes "realize at
+    /// mark" true; an unbalanced dump "would move `rho` and realize below mark". `_pullVpamm`
+    /// is already that primitive and is used unchanged.
+    /// @dev THE EXERCISE IS BOUNDED BY BOTH PARKED LEGS, AND WHICH ONE BINDS IS DECIDED BY
+    /// `W_F`. After the pull `S_R = Z_R` and `Z_F = S_F - W_F` (`:148`), so a full exercise would
+    /// need `Z_R * P_R = S_F` fiat against `Z_F = S_F - W_F` — short by exactly `W_F` whenever
+    /// anything circulates. So while `W_F > 0` the FIAT leg binds: the exercisable R is `Z_F/P_R`,
+    /// `requiredF` is `Z_F` to the wei, and the `W_F/P_R` of R left behind is the reserve against
+    /// the senior claim.
+    /// @dev THE RESERVE IS NOT STRUCTURAL, AND THE ARGUMENT THAT SAID IT WAS HAS BEEN WITHDRAWN.
+    /// An earlier draft claimed `W_F > 0` at every reachable state because "nothing in this
+    /// contract burns a holder's fiat". `contraction` does, at `_burn(c, required, optR)`, and
+    /// canon says the fully-exited currency exists — "a currency whose circulating fiat falls to
+    /// zero retains no `W_F`-service reserve, so P8 drains `X_R` flat" (`:406`). MEASURED
+    /// (`Termination.t.sol:test_terminate_closesACurrencyWhoseCirculatingFiatIsAllButGone`): one
+    /// ordinary full-`W_F` exit takes the circulating supply from `1.4e25` wei to `449,146`, and
+    /// the reserve `Z_R - Z_F/P_R` with it, from `1.05e22` wei of R to `336`.
+    /// @dev SO THE `min` IS WHAT KEEPS THE STAGE TOTAL. At 336 wei out of `4e22` what is left is
+    /// not a reserve but the residue of three floors — `_pullVpamm`'s two legs and `P_R`'s own —
+    /// and nothing here establishes its sign. Below zero, `Z_F/P_R` exceeds `Z_R` and the
+    /// unbounded form underflows `c.zR -= rExercised` into an unnamed panic; canon calls this
+    /// stage "mandatory and unvetoable" (`:429`), so it must execute rather than fail. The branch
+    /// is not reached by any state reachable through the public surface today, which is reported
+    /// rather than asserted away — AGENTS.md section 11 admits a guard when "a call can plausibly
+    /// succeed while violating it", and a 336-wei margin is that.
+    /// @dev NO NAKED BURN IN EITHER BRANCH: canon admits `Z_R` leaving only "by
+    /// exercise-with-fiat (neutral) or termination cancellation" (`:407`), and burning R
+    /// without its fiat leg would raise `P_R = S_F/S_R` and reprice the holders on the way out.
+    /// `requiredF` is `rExercised * P_R` whichever leg bound it, so the pair stays commensurate
+    /// and `requiredF <= Z_F` holds in both: the fiat branch by construction, the R branch
+    /// because `Z_R <= Z_F/P_R` is exactly what selected it.
+    /// @dev THE FRE-PI BEND IS `removeDepth`'s, KNOWINGLY. The exercise cannot be sized before
+    /// the pull, because the pull is what tops `Z_F` up; the pull is an external call and the
+    /// exercise's effects follow it. Same shape, same reason, and a revert unwinds both.
+    function terminate(bytes32 id) external returns (uint256 vaultTake) {
+        Currency storage c = _currency(id);
+        if (c.terminated) revert AlreadyTerminated(id);
+
+        // === REQUIREMENTS: canon's stage-3 door, both halves named separately.
+        uint256 backing = usdc.balanceOf(address(this)) + aycValue();
+        uint256 booked = aU + _escrowTotal();
+        uint256 residual = booked > backing ? booked - backing : 0;
+        uint256 vaultClaim = aU + _vaultClaimTotal();
+        if (residual <= vaultClaim) revert ForcedRealizationNotRequired(residual, vaultClaim);
+        uint256 unmet = residual - vaultClaim;
+        uint256 capacity = Math.ceilDiv(residualDepth(id) + c.zR, USDC_TO_WAD);
+        if (capacity >= unmet) revert LiquidCapacityCovers(capacity, unmet);
+
+        // === THE SNAPSHOTS. Only `wF` is FORCED to be here -- it is `S_F - Y_F - Z_F` (`:148`)
+        // and the unwind empties both subtrahends, so after it there is nothing left to
+        // subtract. `rate` and `lockedD` are read here for `removeDepth`'s reason instead: both
+        // legs below are rate-preserving, so these are the same numbers afterwards, and reading
+        // them once is what stops two reads disagreeing about which state they priced.
+        (uint256 xR, uint256 yF) = _reserves(c);
+        uint256 wF = c.ft.totalSupply() - yF - c.zF; // `:148`, S_F = W_F + Y_F + Z_F
+        // P_R, inlined for `removeDepth`'s reason and read here for its second one: the
+        // balanced pull below is supply-neutral, so this is the same number afterwards.
+        uint256 rate = Math.mulDiv(c.ft.totalSupply(), 1e18, c.rt.totalSupply());
+        c.lockedD = dMark(id);
+        c.terminated = true;
+
+        // === LEG 1: the balanced pull, unbounded. The whole position, at the live price.
+        (uint256 rGot, uint256 fGot) = _pullVpamm(c, xR);
+        c.zR += rGot;
+        c.zF += fGot;
+
+        // === LEG 2: exercise from parked, `removeDepth`'s row with the parked fiat as the
+        // bound instead of a caller's request. `requiredF` is `Z_F` to the wei; the floor on
+        // the R leg leaves the residue in `Z_F`, protocol-side.
+        //
+        // Bounded by the R book as well as by the fiat, because the binding leg flips as `W_F`
+        // falls -- see the docblock. While anything circulates the first term is the smaller by
+        // the whole senior reserve `W_F/P_R`; at a fully-exited currency the second is, by the
+        // wei the pull's floor could not withdraw.
+        uint256 exercisable = Math.mulDiv(c.zF, 1e18, rate); // Z_F / P_R
+        uint256 rExercised = exercisable < c.zR ? exercisable : c.zR;
+        uint256 requiredF = Math.mulDiv(rExercised, rate, 1e18); // == Z_F, modulo one wei
+        uint256 usdcToHub = rExercised / USDC_TO_WAD;
+        c.zR -= rExercised;
+        c.zF -= requiredF;
+        c.sU -= usdcToHub;
+        c.hU += usdcToHub;
+        _burn(c, requiredF, rExercised);
+
+        // === THE PARTITION (`:848`): "the Vault's share collapsing through the hub to the
+        // float, the rent and the user claim held static awaiting collection". `B_U` is not
+        // named because it does not move -- that IS the rent held static -- and `sU` is left
+        // holding exactly `S_R`, which is `_headroom`'s own definition of what is left.
+        // The headroom is whatever the purse holds, plus or minus the raw unit the exercise's
+        // two 6-dp floors can disagree by. Taking exactly it is what leaves `sU == S_R`.
+        uint256 headroom = _headroom(c);
+        vaultTake = c.qU + c.hU + headroom;
+        c.qU = 0;
+        c.hU = 0;
+        c.sU -= headroom;
+        aU += vaultTake;
+
+        // FRE-PI's P step, `addDepth`'s and `removeDepth`'s: the pull and the burn are the
+        // fourth and fifth operations that move R between its two locations, and Proposition
+        // 9's partition-completeness (`:673`) rests on `S_R = X_R + Z_R` holding after them.
+        uint256 pooled = c.rt.balanceOf(address(poolManager));
+        if (c.rt.totalSupply() != pooled + c.zR) {
+            revert RLocationInvariantViolated(c.rt.totalSupply(), pooled + c.zR);
+        }
+
+        emit Terminated(id, c.lockedD, wF, vaultTake);
     }
 
     /// @dev The VARQ mint leg's own math (ledger ruling D3): `usdcIn` dollars mint
@@ -1704,6 +1958,27 @@ contract MetaVifi {
         }
     }
 
+    /// @dev What the three per-VFE stages of the Vault claim can absorb across the whole
+    /// registry, USDC 6 dp -- `Sum_i (H_U + Q_U + C_U)`, the escrow half of canon's
+    /// `A_U -> H_U -> Q_U -> C_U` (`core-maths.md:429`). `terminate` adds `aU` to it to get the
+    /// whole claim, which is also the number `markYield` reports as `vaultClaim` when it
+    /// refuses.
+    /// @dev `B_U` IS NOT IN IT AND THAT IS THE SENIORITY, NOT AN OMISSION. Beta is canon's
+    /// stage 4 and sits strictly past stage 3's forced realization -- "only past ALL realized
+    /// vault equity the residual reaches Beta" (`:429`) -- so a claim that included the rent
+    /// would let the door open one stage too late and the vault absorb one stage too little.
+    /// @dev IT IS THE CAPACITY, MEASURED, RATHER THAN WHAT A DRAIN WOULD TAKE. `_absorbStage`
+    /// spends each bucket to the unit before the next is touched, so the two agree exactly;
+    /// this reads the buckets because `terminate` must not run the stages to find out.
+    /// @dev UNBOUNDED ENUMERATION, exactly `_escrowTotal`'s and `navL()`'s. Recorded there.
+    function _vaultClaimTotal() internal view returns (uint256 total) {
+        uint256 n = currencyIds.length;
+        for (uint256 i = 0; i < n; i++) {
+            Currency storage c = currencies[currencyIds[i]];
+            total += c.hU + c.qU + _headroom(c);
+        }
+    }
+
     /// @dev The per-VFE stages of canon's Vault claim (`core-maths.md:429`), in canon's order.
     /// The name is canon's own: `:429` reads "the `H_U` stage ... the `Q_U` stage ... the `C_U`
     /// stage", so the enum says what the spec says rather than inventing a second vocabulary.
@@ -2003,9 +2278,9 @@ contract MetaVifi {
     /// inflating what the Yearn vault reports as its assets, which is the whole reason the
     /// position above is priced out of the PoolManager's accounting too. The cost is that
     /// WHATEVER MOVES EITHER PARKED BOOK MUST MOVE ITS LEDGER, or the mark here goes stale
-    /// -- `registerCurrency`, `expansion` and the two depth passages `addDepth`/`removeDepth`
-    /// are the four that do today, and the `Currency` struct carries the same warning at the
-    /// declaration.
+    /// -- `registerCurrency`, `expansion`, the two depth passages `addDepth`/`removeDepth` and
+    /// `terminate` are the five that do today, and the `Currency` struct carries the same
+    /// warning at the declaration.
     /// @dev `Z_R` is marked at `rho/D`, NOT at par. A parked redemption token cannot be
     /// exercised on its own -- it needs commensurate fiat at `P_R`, and the pair realizes
     /// par exactly: `V_R(z) + V_F(z*P_R) = z*rho/D + z*P_R/D = z`. Booking `Z_R` at par
