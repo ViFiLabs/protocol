@@ -207,6 +207,13 @@ contract LambdaTest is ForkFixture {
     /// rather than the full `uint256`: a 1000x move either way spans every state canon's FSM
     /// names, and it keeps the signed product below `int256`'s ceiling so the invariant can
     /// be asserted in the form canon writes it rather than as two inequalities.
+    /// @dev RUN COUNT CUT FROM FOUNDRY'S DEFAULT 256, DELIBERATELY AND WITH A MEASUREMENT.
+    /// `_genesis()` mines a CREATE2 hook salt and drives a full v4 genesis — about 0.76s — and
+    /// it sits inside the fuzz body because each run needs a currency. At 256 runs that one
+    /// test took the whole suite from 6.5s to 201s wall; at 1 run the suite is 1.18s. 32 runs
+    /// still sweeps the rate across three orders of magnitude either side of parity, which is
+    /// what I1 is being checked over, for about a tenth of the cost.
+    /// forge-config: default.fuzz.runs = 32
     function test_fuzz_lambda_obeysI1SameSideCoupling(uint256 rate) public {
         bytes32 id = _genesis();
         uint256 protocolRate = meta.pR(id);
