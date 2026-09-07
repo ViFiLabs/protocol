@@ -1722,16 +1722,23 @@ contract MetaVifi {
         // E_U totalled first, in its own pass: a split that divided by a running total would
         // apportion each currency against the currencies before it rather than against all
         // of them, and the shares would depend on registration order.
+        // FOUR-TERM `E_U`, not two. Canon's escrow is `E_U = S_U + Q_U + B_U + H_U` (`:147` --
+        // the identity itself; `:608` is only the proof paragraph that uses it), and §5.5 splits
+        // the yield mark `proportional to E_U`. This read `c.sU + c.hU` until M5 gave the fee
+        // buckets something to hold: exact while `gamma = 0`, and systematically wrong the
+        // moment it is not. Weighting by the two-term sum UNDERSTATES the escrow of whichever
+        // currency has earned the most fees, so it apportions yield AWAY from the currencies
+        // generating it -- a bias that compounds as `Q_U` and `B_U` accrue.
         uint256 eTotal;
         for (uint256 i = 0; i < n; i++) {
             Currency storage c = currencies[currencyIds[i]];
-            eTotal += c.sU + c.hU;
+            eTotal += c.sU + c.hU + c.qU + c.bU;
         }
         if (eTotal == 0) return 0;
 
         for (uint256 i = 0; i < n; i++) {
             Currency storage c = currencies[currencyIds[i]];
-            uint256 share = Math.mulDiv(gain, c.sU + c.hU, eTotal);
+            uint256 share = Math.mulDiv(gain, c.sU + c.hU + c.qU + c.bU, eTotal);
             c.sU += share;
             y += share;
         }

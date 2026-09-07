@@ -106,6 +106,13 @@ contract AycTest is ForkFixture {
     /// second currency here cannot reuse the first's. `hook` keeps the most recent, which is
     /// all this suite ever reads it for.
     function _createCurrency(string memory symbol, uint256 provision) internal returns (bytes32) {
+        return _createCurrency(symbol, provision, GAMMA);
+    }
+
+    /// @dev Fee-bearing variant. The two-term/four-term `E_U` split below is invisible at
+    /// `GAMMA = 0`, so a test that can tell them apart needs a currency that actually accrues
+    /// `Q_U`/`B_U`.
+    function _createCurrency(string memory symbol, uint256 provision, uint256 gamma_) internal returns (bytes32) {
         hook = _deployHookFor(SSAMM_A);
         return factory.createCurrency(
             ViFiFactory.CurrencyParams({
@@ -117,7 +124,7 @@ contract AycTest is ForkFixture {
                 provision: provision,
                 premium: PREMIUM,
                 buffer: BUFFER,
-                gamma: GAMMA,
+                gamma: gamma_,
                 alphaBps: ALPHA_BPS,
                 ssammA: SSAMM_A,
                 ssammFee: SSAMM_FEE,
@@ -671,6 +678,46 @@ contract AycTest is ForkFixture {
     /// move, so it is still unrecognized slack when the first currency arrives. Booking it to
     /// `aU` instead would re-open exactly the divergence the P4 re-point closed, on the one
     /// path where nobody would notice.
+    /// @notice The cross-VFE yield split weights by canon's FOUR-TERM escrow, and this is the
+    /// test that can tell the difference.
+    /// @dev `test_markYield_splitsAcrossCurrenciesInProportionToEu` above cannot: it computes
+    /// its expectation as `sU + hU` and compares it to a contract that read `sU + hU`, so both
+    /// sides shared the same stale definition and agreed with the bug. It stayed correct only
+    /// because `GAMMA = 0` makes the missing terms zero.
+    /// @dev Canon's escrow is `E_U = S_U + Q_U + B_U + H_U` (`:147`) and §5.5 splits the mark
+    /// `proportional to E_U`. Weighting by the two-term sum understates whichever currency has
+    /// earned the most fees, apportioning yield AWAY from the currencies generating it. The two
+    /// currencies below are driven at DIFFERENT entry volumes precisely so their fee buckets
+    /// diverge -- with equal volume the bias cancels and this test would pass either way.
+    function test_markYield_splitsByTheFourTermEscrowNotTheTwoTermOne() public {
+        _fillFloat(GENESIS_FLOAT);
+        bytes32 a = _createCurrency("vFEE", PROVISION, 0.003e18); // gamma = 30bps
+        bytes32 b = _createCurrency("vGHS", PROVISION_2, 0.003e18);
+        _mint(a, 40_000e6); // deliberately lopsided, so Q_U/B_U diverge
+        _mint(b, 4_000e6);
+
+        MetaVifi.Currency memory ca = meta.currency(a);
+        MetaVifi.Currency memory cb = meta.currency(b);
+        assertGt(ca.qU + ca.bU, cb.qU + cb.bU, "not vacuous: the fee buckets really differ");
+
+        uint256 eA = ca.sU + ca.hU + ca.qU + ca.bU;
+        uint256 eB = cb.sU + cb.hU + cb.qU + cb.bU;
+        uint256 twoTermA = ca.sU + ca.hU;
+        uint256 twoTermB = cb.sU + cb.hU;
+
+        meta.deployIdle(_idle());
+        vm.warp(block.timestamp + 30 days);
+        uint256 gain = meta.aycValue() - meta.aycMarked(address(adapter));
+        uint256 purseA = meta.cU(a);
+
+        meta.markYield();
+
+        uint256 fourTerm = Math.mulDiv(gain, eA, eA + eB);
+        uint256 twoTerm = Math.mulDiv(gain, twoTermA, twoTermA + twoTermB);
+        assertTrue(fourTerm != twoTerm, "the two weightings must disagree, or this proves nothing");
+        assertEq(meta.cU(a) - purseA, fourTerm, "the share follows the four-term escrow");
+    }
+
     function test_markYield_recognizesNothingWithNoCurrencyRegistered() public {
         _fillFloat(GENESIS_FLOAT);
         meta.deployIdle(25_000e6);
