@@ -24,12 +24,19 @@ import {ExitMath} from "./ExitMath.sol";
 import {BaseAYCAdapter} from "./BaseAYCAdapter.sol";
 import {IRateSource} from "./interfaces/IRateSource.sol";
 
-/// @notice The one thing the core needs from an ssAMM hook: the pool it is BOUND to. One hook
-/// serves one pool, bound one-shot from its own `beforeInitialize`, so this answers "is this
-/// key the pool this hook prices" for every field of the key at once. Declared inline rather
-/// than by importing `SSAMMHook`, which pulls in the whole v4 hook stack.
+/// @notice The two things the core needs from an ssAMM hook: the pool it is BOUND to, and the
+/// Guarantor share supply `S_G` standing behind it. One hook serves one pool, bound one-shot
+/// from its own `beforeInitialize`, so `poolKey` answers "is this key the pool this hook
+/// prices" for every field of the key at once. Declared inline rather than by importing
+/// `SSAMMHook`, which pulls in the whole v4 hook stack.
+/// @dev `totalShares` IS CANON'S `S_G`, and it is read for exactly one reason: `beta`'s domain
+/// guard. Canon defines the rent's reward-per-share accounting "only for `S_G > 0`: with no
+/// active shares the PFP is empty and `beta` folds to `alpha`" (`core-maths.md:546`), so a
+/// currency whose ssAMM has not been seeded must book the WHOLE fee to `Q_U` — see `_splitFee`.
+/// It is `public` on `SSAMMHook` (`SSAMMHook.sol:120`), so this needs no new hook surface.
 interface ISsammHook {
     function poolKey() external view returns (PoolKey memory);
+    function totalShares() external view returns (uint256);
 }
 
 /// @notice The one thing the core needs from the bound router: the forward vpAMM swap
@@ -80,7 +87,17 @@ contract MetaVifi {
     /// `Currency` (a wrapped-address type this file already used for pool leg addresses) —
     /// that import is aliased to `V4Currency` throughout so this struct keeps its required
     /// name.
-    /// @dev The last FIVE fields are the CORE's to write, not registration parameters the
+    /// @dev `gamma` and `alphaBps` are registration parameters like the three above them, and
+    /// canon's fee is exactly two numbers: ONE rate `gamma` and ONE share `alpha`, with
+    /// `alpha + beta = 1` (`core-maths.md:107`). `beta` is DERIVED rather than stored for that
+    /// reason — a second field could disagree with the first, and the identity canon states is
+    /// the thing that must not be storable in a broken state. `_splitFee` takes the complement.
+    /// @dev THEY ARE NOT VENUE FEES AND THE DISTINCTION IS THE WHOLE OF M5. `alpha`/`beta` names
+    /// two CLAIMANTS of one protocol-level fee — the vault and the Guarantor (Proposition 9,
+    /// `:671`) — not a rate each pool charges. The factory refuses both downstream AMM fees
+    /// outright (`SsammFeeUnsupported`, `VpammFeeUnsupported`), measured reasons in its own
+    /// docblocks.
+    /// @dev The last SEVEN fields are the CORE's to write, not registration parameters the
     /// factory supplies: `registerCurrency` overwrites whatever arrives in them. `tokenId`
     /// names the v4 `PositionManager` ERC-721 the vpAMM position was minted as (D21); `sU`
     /// is `S_U`, the dollars escrowed against this currency's live redemption claims; `zF`
@@ -88,7 +105,7 @@ contract MetaVifi {
     /// protocol holds outside the pool (`core-maths.md:87`); `hU` is canon's HUB, below.
     /// @dev `hU` IS PER-VFE, NOT A SINGLETON, and the placement is canon's rather than a
     /// convenience. `NAV_LP = Q_U + C_U + H_U + V_P + V_F(Z_F) + V_R(Z_R)`
-    /// (`core-maths.md:660`) puts `H_U` inside each VFE's own `NAV_LP`, hence inside its
+    /// (`core-maths.md:661`) puts `H_U` inside each VFE's own `NAV_LP`, hence inside its
     /// `E_U` — the float `aU` is the one bucket that sits outside every VFE. A singleton
     /// hub would make canon's `H_U -> C_U` deploy (P6) and `H_U <-> XYZ` depth passages
     /// (P7/P8) unable to say WHICH currency's headroom or pool they were funding.
@@ -99,6 +116,21 @@ contract MetaVifi {
     /// bucket `C_U` is the derived over-collateralization `S_U - S_R` (`core-maths.md:72`),
     /// not a ledger — the four-term escrow is `E_U = S_U + Q_U + B_U + H_U` and `C_U` is
     /// outside it. It is read through `cU(id)`, and the reasoning is in `_headroom`.
+    /// @dev `qU` AND `bU` ARE STORED WHERE `C_U` IS DERIVED, AND THAT ASYMMETRY IS THE CORRECT
+    /// ONE RATHER THAN AN INCONSISTENCY. `C_U` has an identity to fall out of: it is `S_U - S_R`
+    /// by definition (`:149`), two supplies this contract already keeps, so a stored copy would
+    /// be a fifth ledger with four places to drift from the subtraction. Fee income has no such
+    /// identity — nothing in `S_U`, `S_R`, `S_F` or the parked books determines how much
+    /// `gamma` has been collected or how it was split — so `Q_U` and `B_U` can only be BOOKED.
+    /// They are three of the four escrow terms' worth of state (`E_U = S_U + Q_U + B_U + H_U`,
+    /// `:147`) precisely because canon lists them there and lists `C_U` after the bar in
+    /// Theorem 1 (`:596`).
+    /// @dev AND THEY DO NOT BELONG TO THE SAME CLAIMANT, WHICH IS WHY `navL()` TAKES ONE AND NOT
+    /// THE OTHER. `Q_U` is "the vault's alpha-share of swap fees — the LPs' income" (`:89`) and
+    /// sits inside `NAV_LP` (`:661`); `B_U` is "the beta-share as rent owed to wrapper-side LPs"
+    /// (`:89`), Proposition 9's separate claimant `pi_U` (`:671`), and `:686` is blunt that
+    /// "`B_U` accrues only to `S_G`". Adjacency in this struct is the only thing they share.
+    /// Both are USDC 6 dp, the domain `sU`, `hU` and `aU` live in.
     /// @dev `tokenId` is the ONLY handle the core keeps on its position. The position's v4
     /// key is `(vpammKey.toId(), positionManager, fullRange, bytes32(tokenId))` — owned by
     /// the periphery inside the PoolManager, and by this contract at the ERC-721 — so an
@@ -126,12 +158,16 @@ contract MetaVifi {
         uint256 provision;
         uint256 premium;
         uint256 buffer;
+        uint256 gamma; // the fee rate, WAD
+        uint256 alphaBps; // alpha, the vault's share of it, bps; beta = 1 - alpha is derived
         uint256 genesisOr;
         uint256 tokenId; // the PositionManager ERC-721 the vpAMM position is held as
         uint256 sU; // S_U, escrowed dollars behind this currency's claims, USDC 6 dp
         uint256 zF; // Z_F, the parked fiat book, WAD
         uint256 zR; // Z_R, the parked redemption book, WAD
         uint256 hU; // H_U, hub USD — allocated to this VFE, not yet deployed, USDC 6 dp
+        uint256 qU; // Q_U, the alpha-share of fees — the vault LPs' income, USDC 6 dp
+        uint256 bU; // B_U, the beta-share as rent owed to the Guarantor, USDC 6 dp
     }
 
     error DrawExceedsMax(uint256 requested, uint256 max);
@@ -168,6 +204,16 @@ contract MetaVifi {
 
     uint256 internal constant USDC_TO_WAD = 1e12; // 6 dp -> 18 dp
     uint256 internal constant Q96 = 1 << 96;
+
+    /// @notice The denominator `alphaBps` is quoted against — `alpha = 1` is `10_000` bps, and
+    /// canon's `alpha + beta = 1` (`core-maths.md:107`) is `betaBps = BPS - alphaBps`.
+    /// @dev THE FEE SHARE IS IN BPS WHILE THE FEE RATE `gamma` IS IN WAD, on purpose rather than
+    /// by accident. `gamma` is a rate multiplying a dollar amount, so it joins every other rate
+    /// in this contract (`lambda`, `O_R`, `zeta`, `rrMax`) in WAD; `alpha` is a proportion of a
+    /// number this contract has already computed, and bps is the domain a share is actually
+    /// quoted in. `ViFiFactory` refuses `alphaBps > BPS` by name at registration, which is what
+    /// makes the complement below a subtraction that cannot underflow.
+    uint256 internal constant BPS = 10_000;
 
     /// @notice Canon's `epsilon` from I2 (`core-maths.md:231`), WAD and relative to `S_R`:
     /// the fraction of the redemption supply below which `C_U` reads as spent rather than as
@@ -220,15 +266,22 @@ contract MetaVifi {
 
     /// @notice The float: undeployed USD, and the ceiling `maxDraw()` reports and
     /// `drawFloat` enforces.
-    /// @dev `aU + Sum (currencies[id].sU + currencies[id].hU) == usdc.balanceOf(address(this))`
-    /// always. putFloat/drawFloat move the balance and `aU` together; registerCurrency moves
-    /// `aU` into that entry's `sU` AND its `hU` while the USDC itself stays put;
+    /// @dev `aU + Sum (sU + hU + qU + bU) == usdc.balanceOf(address(this))` always, over
+    /// `currencies[id]`. putFloat/drawFloat move the balance and `aU` together; registerCurrency
+    /// moves `aU` into that entry's `sU` AND its `hU` while the USDC itself stays put;
     /// pushToHub/pullFromHub move `aU` and one entry's `hU` against each other and touch no
-    /// balance at all; expansion moves the balance and `sU` together. That identity is
-    /// canon's singleton bound `M_U = A_U + Sum E_U(i) <= value(USDC)`
-    /// (`core-maths.md:154`), with `E_U` reduced to the two buckets this POC keeps, and
-    /// holding as an equality rather than the canon inequality because nothing left in this
-    /// contract can move the USDC balance without booking one of the terms on the left.
+    /// balance at all; expansion moves the balance by the GROSS `Delta^in_U` and books it across
+    /// `sU`, `qU` and `bU`, which sum to exactly that. That identity is canon's singleton bound
+    /// `M_U = A_U + Sum E_U(i) <= value(USDC)` (`core-maths.md:154`), and it holds as an
+    /// equality rather than the canon inequality because nothing left in this contract can move
+    /// the USDC balance without booking one of the terms on the left.
+    /// @dev THE `qU`/`bU` TERMS ARRIVED WITH `gamma` AND THE SUM IS THE FULL FOUR-TERM ESCROW
+    /// NOW. It was `aU + Sum (sU + hU)` while the protocol charged nothing, which was the same
+    /// number only because `Q_U = B_U = 0`; canon's escrow has always been four-term,
+    /// `E_U = S_U + Q_U + B_U + H_U` (`:147`). A fee-bearing entry pulls the whole
+    /// `Delta^in_U` while crediting `sU` with only `Delta_U = Delta^in_U(1-gamma)`, so a sum
+    /// that stopped at `sU + hU` would under-report `M_U` by exactly the fee — a bucket dropped
+    /// from the left-hand side, which is the one way this bound must never be satisfied.
     /// @dev THE `hU` TERM IS NEW AND THE IDENTITY WOULD FAIL WITHOUT IT. Before the airlock
     /// split `registerCurrency` drew only `(1-zeta)*Delta^gen_U` and left the buffer in
     /// `aU`; it now draws the WHOLE provision, so the dollars canon calls `H_U` are missing
@@ -236,7 +289,7 @@ contract MetaVifi {
     /// @dev The raw balance is still not a valid stand-in for the float on its own — `aU`
     /// is the undeployed remainder, not the total custodied — so a test that observes the
     /// two equal without a registered currency has shown the sum, not the float.
-    /// @dev `C_U` IS NOT A THIRD TERM IN THIS SUM and adding one would double-count. The
+    /// @dev `C_U` IS NOT A FURTHER TERM IN THIS SUM and adding one would double-count. The
     /// escrow identity is `E_U = S_U + Q_U + B_U + H_U` (`core-maths.md:147`); the purse
     /// lives INSIDE `S_U` as `S_U - S_R`, which is why the airlock's two headroom passages
     /// move `sU` against `hU` and leave this sum alone.
@@ -360,10 +413,20 @@ contract MetaVifi {
         adapter = BaseAYCAdapter(adapter_);
     }
 
-    /// @notice Canon's P1 entry (`core-maths.md:294-299`): mints VARQ's two legs via
-    /// `_mint` and immediately swaps ALL of the minted R forward through the vpAMM for
-    /// additional F, paying `to` everything the operation produced. Gated on the bound
-    /// router.
+    /// @notice Canon's P1 entry (`core-maths.md:294-303`): takes `gamma` off the gross input,
+    /// mints VARQ's two legs out of the remainder via `_mint`, and immediately swaps ALL of the
+    /// minted R forward through the vpAMM for additional F, paying `to` everything the operation
+    /// produced. Gated on the bound router.
+    /// @dev `usdcIn` IS CANON'S `Delta^in_U`, THE GROSS. What mints is `Delta_U =
+    /// Delta^in_U(1-gamma)` and what the caller pays is the whole `Delta^in_U`; the difference
+    /// splits `alpha`/`beta` into `Q_U` and `B_U` (`:303`). All of that lives in `_mint`, which
+    /// is why nothing about the fee is visible in the body below — see its docblock for why the
+    /// charge sits there and not in `_mintLegs`, which P7's `addDepth` shares.
+    /// @dev THE FEE DOES NOT REACH THE SWAP, AND THAT IS WHAT MAKES IT WORKABLE AT ALL. `gamma`
+    /// is taken on the USDC before either leg is minted, so the vpAMM still trades against a
+    /// fee-free constant product — canon's "the swap and the quadratic are fee-free physics"
+    /// (`:371`, Remark 4). A fee charged inside the pool instead breaks the exit outright, which
+    /// is measured rather than argued and is why `ViFiFactory` refuses `vpammFee` by name.
     /// @dev THE SWAP LEG MINTS NOTHING. `Delta^swap_F` comes out of `Y_F`, which is
     /// already counted in `S_F` — crediting `zF` with it books a real transfer INTO
     /// custody's holdings, not new supply. Canon's own supply line for this operation is
@@ -1077,6 +1140,13 @@ contract MetaVifi {
         c.zR = g.xR - rtPooled;
         c.zF = g.f0 - ftPooled - g.wF;
         c.hU = hub;
+        // Canon's P0 row is `Delta Q_U = Delta B_U = 0` (`core-maths.md:596`) -- genesis charges
+        // no fee, and P0 is "the P1 row at `lambda = 1, gamma = 0`" (`:608`) in as many words.
+        // Zeroed rather than trusted from the literal for the same reason the four above are:
+        // a nonzero arrival would credit a newborn currency with fee income nobody paid, count
+        // it into `navL()` and stand it inside the escrow the backing bound is asserted against.
+        c.qU = 0;
+        c.bU = 0;
         currencies[id] = c;
         currencyIds.push(id);
 
@@ -1128,10 +1198,65 @@ contract MetaVifi {
     /// `transferFrom` because the dollars are already custodied. Splitting the pull off the
     /// arithmetic is what keeps ONE place the parked ledgers can drift from, which is the
     /// whole reason this function was factored out of `expansion` to begin with.
+    /// @dev AND IT IS WHERE P1'S FEE IS CHARGED, FOR THAT SAME REASON. Canon's P1 row carries
+    /// `+alpha*Delta^in_U*gamma` and `+beta*Delta^in_U*gamma` (`core-maths.md:597`, terms at
+    /// `:303`) while P7's row carries `0` in both fee columns (`:603`) — so the fee belongs to
+    /// the user-funded entry, which is this function, and NOT to `_mintLegs`, which `addDepth`
+    /// shares. Putting it a layer down would charge P7's allocator-driven deploys a fee canon
+    /// gives them no row for.
+    /// @dev THE FEE IS ON THE GROSS INPUT AND ONLY THE NET REACHES THE MINT. Canon's terms are
+    /// `Delta_U = Delta^in_U(1-gamma)` with the buckets taking `alpha`/`beta` of
+    /// `Delta^in_U*gamma` (`:303`), so `usdcIn` here is `Delta^in_U`: the whole of it is pulled
+    /// off the caller and the whole of it is booked, but across three ledgers rather than one.
+    /// Charging on the net instead would collect `gamma/(1+gamma)` of the entry and quietly
+    /// under-price every trade.
+    /// @dev PROPOSITION 3 HOLDS TO THE UNIT BY CONSTRUCTION, NOT BY ROUNDING LUCK. Canon proves
+    /// `Delta E_U = Delta S_U + Delta Q_U + Delta B_U + Delta H_U` from
+    /// `Delta_U + (alpha+beta)Delta^in_U*gamma = Delta^in_U` (`:311`); here `net` is
+    /// `usdcIn - fee` exactly and `_splitFee` returns two numbers that sum to `fee` exactly, so
+    /// the three credits below sum to `usdcIn` for every `gamma` and every `alphaBps` with no
+    /// residue to sweep. The floor in `fee` therefore moves a sub-unit between `Q_U`/`B_U` and
+    /// `S_U`, never out of the escrow.
+    /// @dev THE SPLIT IS READ AND THE BUCKETS ARE CREDITED BEFORE `_mintLegs`, WHICH IS SAFE
+    /// AND DELIBERATE: neither `qU` nor `bU` is an input to I2's budget, which `_fundedR` sizes
+    /// off `_headroom(c)` — `c.sU` against the redemption supply — so the order cannot change
+    /// what the mint is allowed to issue. What it must not do is credit `sU` with the gross,
+    /// and that is why `net` is computed first.
     function _mint(bytes32 id, uint256 usdcIn) internal returns (uint256 ftOut, uint256 rtOut, Currency storage c) {
         c = _currency(id);
-        (ftOut, rtOut) = _mintLegs(c, usdcIn);
-        usdc.safeTransferFrom(msg.sender, address(this), usdcIn);
+        uint256 fee = Math.mulDiv(usdcIn, c.gamma, 1e18); // Delta^in_U * gamma
+        (uint256 alphaShare, uint256 betaShare) = _splitFee(c, fee);
+
+        c.qU += alphaShare; // Q_U' = Q_U + alpha*Delta^in_U*gamma
+        c.bU += betaShare; // B_U' = B_U + beta*Delta^in_U*gamma
+
+        (ftOut, rtOut) = _mintLegs(c, usdcIn - fee); // Delta_U = Delta^in_U(1-gamma) mints
+        usdc.safeTransferFrom(msg.sender, address(this), usdcIn); // E_U' = E_U + Delta^in_U
+    }
+
+    /// @dev Canon's `alpha`/`beta` split of one collected fee (`core-maths.md:107`,
+    /// `alpha + beta = 1`), USDC 6 dp: `alpha` to the vault's `Q_U`, the complement to the
+    /// Guarantor's `B_U`.
+    /// @dev `beta` IS THE SUBTRACTION AND NOT A SECOND `mulDiv`, which is what makes the two
+    /// shares sum to `fee` EXACTLY. Two independent floors would leave a raw unit unbooked on
+    /// most inputs, and that unit would fall out of the escrow identity Proposition 3 proves
+    /// (`:311`) — a leak the size of dust is still a leak in an identity asserted to the unit.
+    /// The direction of the residue is toward `B_U`, since `alpha`'s leg is the floored one.
+    /// @dev `beta` FOLDS TO `alpha` AT `S_G == 0`, WHICH IS CANON'S OWN DOMAIN GUARD RATHER THAN
+    /// A CONVENIENCE. The rent's accounting is `a_B' = a_B + beta*U*gamma/S_G`, "defined only
+    /// for `S_G > 0`: with no active shares the PFP is empty and `beta` folds to `alpha`"
+    /// (`:546`). Without this line a currency registered but not yet seeded — every currency
+    /// between `createCurrency` and `seedCurrency`, and any that never gets seeded at all —
+    /// would accrue rent to a book with no holder: `B_U` is claimed by `S_G` alone (`:686`), so
+    /// those dollars would be claimable by nobody while still counting against the escrow.
+    /// @dev IT READS THE HOOK NAMED BY THE ENTRY'S OWN `ssammKey`, and that address is not
+    /// trusted input: `registerCurrency` refuses a key whose hook does not certify itself as
+    /// the one pricing that exact pool, and refuses a zero hook by name, so by the time an
+    /// entry exists this call reaches a bound `SSAMMHook` and nothing else.
+    function _splitFee(Currency storage c, uint256 fee) internal view returns (uint256 alphaShare, uint256 betaShare) {
+        uint256 shareBps = ISsammHook(address(c.ssammKey.hooks)).totalShares() == 0 ? BPS : c.alphaBps;
+        alphaShare = Math.mulDiv(fee, shareBps, BPS);
+        betaShare = fee - alphaShare; // beta = 1 - alpha, derived rather than stored
     }
 
     /// @dev The VARQ mint leg's arithmetic and effects, with no funding attached: `usdcIn`
@@ -1809,9 +1934,24 @@ contract MetaVifi {
     /// @notice navL = the L-book, and only the L-book: the float, plus every registered
     /// currency's vpAMM position and both of its parked books, USDC 6 dp.
     /// @dev Canon's `NAV_LP = Q_U + C_U + H_U + V_R(X_R) + V_F(Y_F) + V_F(Z_F) + V_R(Z_R)`
-    /// (`core-maths.md:660`), reduced to what this POC has. `Q_U = 0` (no fees) is the only
-    /// term still missing; `C_U` is `_headroom(c)` and `H_U` is `c.hU`, both added at par;
-    /// `V_R(X_R) + V_F(Y_F)` is `navLP(id)`. What is left is the two parked terms.
+    /// (`core-maths.md:661`), and every term of it is now here: `Q_U` is `c.qU`, `C_U` is
+    /// `_headroom(c)` and `H_U` is `c.hU`, all three added at par; `V_R(X_R) + V_F(Y_F)` is
+    /// `navLP(id)`; the two parked terms complete it. The note this replaced said "`Q_U = 0`
+    /// (no fees) is the only term still missing", which was true only while `gamma` was
+    /// absent from the protocol entirely.
+    /// @dev `B_U` IS NOT IN THIS SUM, AND ADDING IT WOULD CREDIT VAULT LPs WITH THE
+    /// GUARANTOR'S RENT. It is the one place the two fee buckets must part company. Canon puts
+    /// `Q_U` inside `NAV_LP` (`:661`) as "the vault's alpha-share of swap fees — the LPs'
+    /// income" (`:89`), and puts `B_U` OUTSIDE it: Proposition 8's escrow balance is
+    /// `E_U = NAV_LP + B_U + NAV_U` (`:667`), which only closes because `B_U` is a term
+    /// beside `NAV_LP` rather than inside it, and Proposition 9 (`:671`) makes it a separate
+    /// claimant `pi_U` — "fixed USD rent, paid in USDC" — with `:686` blunt that "`B_U`
+    /// accrues only to `S_G`". A `navL()` that summed both would report the vault's share
+    /// price as including money owed to somebody else, and `MetaVifiFloatStrategy` would mint
+    /// and burn L against it.
+    /// @dev IT IS EXCLUDED THE SAME WAY `V_F(W_F)` AND THE G-BOOK ARE, not on a different
+    /// principle: this function is the L-book alone, and every claim that is not the vault's
+    /// stays out of it whether it sits in a bucket here or on another contract's ledger.
     /// @dev THE `C_U` TERM ARRIVED WITHOUT MOVING THIS NUMBER, which is the property the
     /// whole airlock rests on. Genesis used to leave the buffer in `c.hU`; it now composes
     /// the float leg with P6, so the same dollars leave `hU` and appear in `S_U - S_R`
@@ -1837,7 +1977,7 @@ contract MetaVifi {
     /// truncation the two marks share would divide it by 1e12 and floor a 50,000-dollar hub
     /// (`5e10`) to zero.
     /// @dev WHAT IS EXCLUDED, both by decision rather than by omission. `V_F(W_F)` is
-    /// canon's `NAV_U` (`:661`): circulating currency is a LIABILITY to whoever holds it,
+    /// canon's `NAV_U` (`:664`): circulating currency is a LIABILITY to whoever holds it,
     /// not equity of the vault's LPs, and a navL that counted it would mark the vault at
     /// the value of money it owes away. The whole G-book is out for the same shape of
     /// reason -- `S_G` is a row in the ssAMM hook's own ledger and belongs to Guarantors
@@ -1871,7 +2011,9 @@ contract MetaVifi {
             bytes32 id = currencyIds[i];
             (uint256 position, uint256 parked) = _marks(id);
             Currency storage c = currencies[id];
-            total += c.hU + _headroom(c) + (position + parked) / USDC_TO_WAD;
+            // `c.qU` and NOT `c.bU`: the alpha-share is the LPs' income, the beta-share is the
+            // Guarantor's rent and belongs to Proposition 9's separate claimant. See above.
+            total += c.qU + c.hU + _headroom(c) + (position + parked) / USDC_TO_WAD;
         }
         return total;
     }

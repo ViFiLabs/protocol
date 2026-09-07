@@ -15,7 +15,7 @@ import {Addresses} from "src/Addresses.sol";
 /// @dev WHAT CANON SPECIFIES, so the divergence has something to be measured against. There is
 /// ONE fee rate `gamma`, and `alpha + beta = 1` splits its proceeds between two CLAIMANTS
 /// (`:107`): `Q_U` takes the `alpha` share as the vault LPs' income and sits inside `NAV_LP`
-/// (`:89`, `:660`), while `B_U` takes the `beta` share as rent owed to wrapper-side LPs and is
+/// (`:89`, `:661`), while `B_U` takes the `beta` share as rent owed to wrapper-side LPs and is
 /// a SEPARATE claimant — Proposition 9's `pi_U`, explicitly outside `NAV_LP`, and `:686` is
 /// blunt that "`B_U` accrues only to `S_G`". So `alpha`/`beta` is a tunable dial between vault
 /// and Guarantor.
@@ -86,6 +86,8 @@ contract FeeParityTest is RouteTest {
                 provision: PROVISION,
                 premium: PREMIUM,
                 buffer: BUFFER,
+                gamma: GAMMA,
+                alphaBps: ALPHA_BPS,
                 ssammA: SSAMM_A,
                 ssammFee: SSAMM_FEE,
                 ssammHook: address(hook),
@@ -115,6 +117,8 @@ contract FeeParityTest is RouteTest {
                 provision: PROVISION,
                 premium: PREMIUM,
                 buffer: BUFFER,
+                gamma: GAMMA,
+                alphaBps: ALPHA_BPS,
                 ssammA: SSAMM_A,
                 ssammFee: SSAMM_FEE,
                 ssammHook: address(hook),

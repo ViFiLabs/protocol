@@ -89,6 +89,8 @@ contract FloatStrategyTest is TokenizedStrategyBootstrap {
                 provision: provision,
                 premium: PREMIUM,
                 buffer: BUFFER,
+                gamma: GAMMA,
+                alphaBps: ALPHA_BPS,
                 ssammA: SSAMM_A,
                 ssammFee: 0,
                 ssammHook: address(hook),

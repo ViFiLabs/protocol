@@ -117,6 +117,8 @@ contract AycTest is ForkFixture {
                 provision: provision,
                 premium: PREMIUM,
                 buffer: BUFFER,
+                gamma: GAMMA,
+                alphaBps: ALPHA_BPS,
                 ssammA: SSAMM_A,
                 ssammFee: SSAMM_FEE,
                 ssammHook: address(hook),
@@ -150,9 +152,24 @@ contract AycTest is ForkFixture {
     }
 
     /// @dev Canon's singleton row, `core-maths.md:154`:
-    /// `M_U = A_U + Sum E_U(i) <= value(USDC) + value(AYC)`, with `E_U` reduced to the two
-    /// buckets this POC keeps (`S_U` and `H_U`; no `Q_U` or `B_U`). Asserted on every path
-    /// below that moves money, the way `Mint.t.sol`'s `_assertParkedBooksAreCovered` is.
+    /// `M_U = A_U + Sum E_U(i) <= value(USDC) + value(AYC)`, with `E_U` the FULL four-term
+    /// escrow `S_U + Q_U + B_U + H_U` (`:147`). Asserted on every path below that moves money,
+    /// the way `Mint.t.sol`'s `_assertParkedBooksAreCovered` is.
+    /// @dev THE `qU`/`bU` TERMS ARE M5'S, AND THE BOUND WAS UNDERSTATED WITHOUT THEM. This read
+    /// `aU + Sum (sU + hU)` while the protocol charged nothing — the same number only because
+    /// `Q_U = B_U = 0`. Canon's P1 row books `+alpha*Delta^in_U*gamma` and
+    /// `+beta*Delta^in_U*gamma` into those two buckets (`:597`) against an `E_U` rising by the
+    /// GROSS `Delta^in_U`, so at any nonzero `gamma` a sum that stopped at `sU + hU` would fall
+    /// short of the custodied dollars by exactly the fee and pass this bound for the one reason
+    /// it must never pass for: a bucket dropped from the left-hand side. The suites in this file
+    /// all register at `GAMMA = 0`, so the two terms are zero here and the assertions below are
+    /// unchanged in value — `Fees.t.sol` is where they are made to carry weight.
+    /// @dev IT SUMS `bU` EVEN THOUGH `navL()` DOES NOT, AND THE TWO ARE ASKING DIFFERENT
+    /// QUESTIONS. This is a SOLVENCY bound over `M_U` — every dollar the singleton is
+    /// accountable for, whoever it is owed to — and Proposition 9 assigns `B_U` to the Beta
+    /// claimant `pi_U` (`:671`), which is still inside `M_U`. `navL()` is the vault's book
+    /// alone, so it takes `Q_U` and leaves `B_U` out. Dropping `B_U` here would let rent owed
+    /// to the Guarantor go unbacked and unnoticed.
     /// @dev THE `H_U` TERM IS WHAT KEEPS THIS HONEST ACROSS THE AIRLOCK SPLIT. Genesis draws
     /// the buffer out of `A_U` into the currency's hub, so a Sigma that summed `sU` alone
     /// would under-report `M_U` by `zeta*Delta^gen_U` per currency and pass this bound for
@@ -170,7 +187,7 @@ contract AycTest is ForkFixture {
         uint256 mU = meta.aU();
         for (uint256 i = 0; i < ids.length; i++) {
             MetaVifi.Currency memory c = meta.currency(ids[i]);
-            mU += c.sU + c.hU;
+            mU += c.sU + c.hU + c.qU + c.bU;
         }
         assertLe(mU, _idle() + meta.aycValue(), string.concat("M_U <= value(USDC) + value(AYC) ", when));
     }
@@ -422,7 +439,7 @@ contract AycTest is ForkFixture {
         bytes32 id = _createNgn();
         meta.deployIdle(meta.aU() / 2);
         MetaVifi.Currency memory c = meta.currency(id);
-        uint256 mU = meta.aU() + c.sU + c.hU;
+        uint256 mU = meta.aU() + c.sU + c.hU + c.qU + c.bU;
         // Not vacuous, and the guard is load-bearing: an `aycValue` stuck at zero makes
         // `deployIdle` charge the WHOLE deployment to the float as friction, which drops
         // `M_U` by the same amount the backing dropped and leaves the inequality below true
@@ -441,7 +458,7 @@ contract AycTest is ForkFixture {
         bytes32 id = _createNgn();
         meta.deployIdle(_idle());
         MetaVifi.Currency memory c = meta.currency(id);
-        assertEq(meta.aU() + c.sU + c.hU, _idle() + meta.aycValue(), "M_U == value(USDC) + value(AYC)");
+        assertEq(meta.aU() + c.sU + c.hU + c.qU + c.bU, _idle() + meta.aycValue(), "M_U == value(USDC) + value(AYC)");
         assertEq(_idle(), 0, "and the whole of the right-hand side is the AYC term");
     }
 

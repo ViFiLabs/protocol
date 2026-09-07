@@ -37,6 +37,20 @@ abstract contract ForkFixture is Test {
     /// deploys its own core at `RR^max = 2` where it needs the at-the-cap boundary instead.
     uint256 internal constant RR_MAX = 1.5e18;
 
+    /// @dev Canon's fee rate `gamma` (`core-maths.md:107`) for every currency the suite
+    /// registers, WAD — and it is ZERO, so every figure asserted outside `Fees.t.sol` is a
+    /// fee-free one: `S_U` still rises by the whole `Delta^in_U`, and `Q_U`/`B_U` stay empty.
+    /// @dev A FIXTURE DEFAULT, NOT A PROTOCOL CONSTANT. Canon fixes no value for `gamma` any
+    /// more than it does for `RR^max`; zero is chosen here so the suites written before the fee
+    /// existed keep measuring exactly what they measured, and `Fees.t.sol` names its own rate
+    /// per currency rather than moving this one.
+    uint256 internal constant GAMMA = 0;
+
+    /// @dev Canon's `alpha` share in bps, `alpha + beta = 1` (`:107`). Inert at `GAMMA = 0` —
+    /// there is no fee to split — and named rather than inlined so the literal in every fixture
+    /// reads as the parameter it is. `Fees.t.sol` is where the split is actually exercised.
+    uint256 internal constant ALPHA_BPS = 10_000;
+
     address internal issuer = makeAddr("issuer");
     address internal lp = makeAddr("lp");
 

@@ -211,6 +211,8 @@ contract FactoryTest is ForkFixture {
                 provision: provision,
                 premium: premium,
                 buffer: buffer,
+                gamma: GAMMA,
+                alphaBps: ALPHA_BPS,
                 ssammA: SSAMM_A,
                 ssammFee: SSAMM_FEE,
                 ssammHook: address(h),
@@ -273,6 +275,8 @@ contract FactoryTest is ForkFixture {
                 provision: SMALL_PROVISION,
                 premium: PREMIUM,
                 buffer: BUFFER,
+                gamma: GAMMA,
+                alphaBps: ALPHA_BPS,
                 ssammA: a,
                 ssammFee: SSAMM_FEE,
                 ssammHook: address(h),
@@ -297,6 +301,8 @@ contract FactoryTest is ForkFixture {
                 provision: SMALL_PROVISION,
                 premium: premium,
                 buffer: BUFFER,
+                gamma: GAMMA,
+                alphaBps: ALPHA_BPS,
                 ssammA: SSAMM_A,
                 ssammFee: SSAMM_FEE,
                 ssammHook: address(_deployHookFor(SSAMM_A)),
@@ -328,6 +334,8 @@ contract FactoryTest is ForkFixture {
                 provision: SMALL_PROVISION,
                 premium: PREMIUM,
                 buffer: BUFFER,
+                gamma: GAMMA,
+                alphaBps: ALPHA_BPS,
                 ssammA: SSAMM_A,
                 ssammFee: SSAMM_FEE,
                 ssammHook: address(h),
@@ -351,6 +359,8 @@ contract FactoryTest is ForkFixture {
                 provision: SMALL_PROVISION,
                 premium: PREMIUM,
                 buffer: BUFFER,
+                gamma: GAMMA,
+                alphaBps: ALPHA_BPS,
                 ssammA: SSAMM_A,
                 ssammFee: SSAMM_FEE,
                 ssammHook: ssammHook,
@@ -539,7 +549,7 @@ contract FactoryTest is ForkFixture {
     /// parked on the core, and the `W_F` handed to the Issuer. The vault owns the first
     /// two: `Z_F` is fiat nobody else has a claim on, funded by the same provision. `W_F`
     /// is the Issuer's G-book leg and is not vault equity, so it is canon's `NAV_U`
-    /// (`core-maths.md:660`) and not `NAV_LP`. `navL()` must therefore fall by exactly
+    /// (`core-maths.md:664`) and not `NAV_LP`. `navL()` must therefore fall by exactly
     /// `V_F(W_F)`, no more.
     /// @dev The magnitude is pinned as well as the difference, and the two are independent
     /// claims. `V_F(W_F) = W_F/D = iota*Delta^gen_U*(O_R + I_R)/(P_R + rho)`, and at genesis
@@ -804,6 +814,8 @@ contract FactoryTest is ForkFixture {
                 provision: SMALL_PROVISION,
                 premium: PREMIUM,
                 buffer: BUFFER,
+                gamma: GAMMA,
+                alphaBps: ALPHA_BPS,
                 ssammA: SSAMM_A,
                 ssammFee: fee,
                 ssammHook: address(h),
@@ -839,6 +851,8 @@ contract FactoryTest is ForkFixture {
                 provision: SMALL_PROVISION,
                 premium: PREMIUM,
                 buffer: BUFFER,
+                gamma: GAMMA,
+                alphaBps: ALPHA_BPS,
                 ssammA: SSAMM_A,
                 ssammFee: SSAMM_FEE,
                 ssammHook: address(h),
@@ -1386,6 +1400,8 @@ contract FactoryTest is ForkFixture {
                 provision: 1,
                 premium: 1e6,
                 buffer: 0,
+                gamma: GAMMA,
+                alphaBps: ALPHA_BPS,
                 ssammA: SSAMM_A,
                 ssammFee: SSAMM_FEE,
                 ssammHook: address(_deployHookFor(SSAMM_A)),

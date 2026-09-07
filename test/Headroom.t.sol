@@ -109,6 +109,8 @@ contract HeadroomTest is ForkFixture {
                 provision: provision,
                 premium: PREMIUM,
                 buffer: BUFFER,
+                gamma: GAMMA,
+                alphaBps: ALPHA_BPS,
                 ssammA: SSAMM_A,
                 ssammFee: SSAMM_FEE,
                 ssammHook: address(hook),

@@ -37,6 +37,8 @@ contract ViFiFactory {
         uint256 provision; // Delta^gen_U, USDC 6 dp, drawn from MetaVifi's float
         uint256 premium; // I_R, WAD, strictly > 0
         uint256 buffer; // zeta, WAD fraction in [0, 1)
+        uint256 gamma; // the fee rate, WAD fraction in [0, 1]
+        uint256 alphaBps; // alpha, the vault's share of the fee, bps; beta = 1 - alpha
         uint256 ssammA; // A^ss
         uint256 ssammFee; // f^ss
         address ssammHook; // the caller-mined SSAMMHook this currency's ssAMM binds to
@@ -51,6 +53,8 @@ contract ViFiFactory {
     error AmplificationOutOfRange(uint256 a);
     error SsammFeeUnsupported(uint256 fee);
     error VpammFeeUnsupported(uint24 fee);
+    error FeeRateOutOfRange(uint256 gamma);
+    error AlphaShareOutOfRange(uint256 alphaBps);
 
     uint256 internal constant USDC_TO_WAD = 1e12; // 6 dp -> 18 dp
     uint256 internal constant Q192 = 1 << 192;
@@ -71,6 +75,20 @@ contract ViFiFactory {
     // `x + y > 2.9e70` WAD, i.e. 2.9e52 whole tokens in the pair, which is orders beyond
     // anything a genesis drawn from the float can mint.
     uint256 internal constant MAX_SSAMM_A = 1_000_000;
+
+    // Canon's `gamma` is a fraction of the entry, so WAD is `gamma = 1` -- the whole input
+    // taken as fee. The bound is inclusive because the degenerate end is merely useless
+    // rather than broken (nothing mints, the buckets take everything), whereas one wei past
+    // it makes `Delta_U = Delta^in_U(1-gamma)` negative and `MetaVifi._mint`'s
+    // `usdcIn - fee` underflows into an anonymous arithmetic panic on EVERY expansion --
+    // a currency bricked at registration, by a parameter nothing else would ever check.
+    uint256 internal constant MAX_GAMMA = 1e18;
+
+    // `alpha + beta = 1` (`core-maths.md:107`), and `alpha` is quoted in bps, so this is
+    // `alpha = 1`: the whole fee to the vault. `MetaVifi` stores `alphaBps` and takes `beta`
+    // as `BPS - alphaBps`, which is exactly why the ceiling has to hold here -- past it the
+    // complement is a negative share, and the subtraction underflows on every fee split.
+    uint256 internal constant MAX_ALPHA_BPS = 10_000;
 
     // The ssAMM pool key's two inert fields. The hook custodies both reserves and prices
     // against them, so the pool carries no tick liquidity for a spacing to quantise, and
@@ -150,6 +168,22 @@ contract ViFiFactory {
     /// Canon says why in as many words (`core-maths.md:371`, Remark 4): "the swap and the
     /// quadratic are fee-free physics", and places `gamma` instead as a terminal skim on
     /// the USDC leg (`:348`) — the shape M5 implements.
+    /// @dev `p.gamma` AND `p.alphaBps` ARE THE FEE CANON ACTUALLY SPECIFIES, which is why they
+    /// are bounded here rather than refused: one rate `gamma` and one share `alpha`, split
+    /// between two CLAIMANTS with `alpha + beta = 1` (`core-maths.md:107`). The two rejections
+    /// above are their opposite — venue rates the protocol cannot express `alpha`/`beta`
+    /// through — so the three checks stand together deliberately: this is the door where the
+    /// only workable fee is admitted and the two unworkable ones are turned away.
+    /// @dev BOTH BOUNDS GUARD AN UNDERFLOW RATHER THAN A POLICY. Past `MAX_GAMMA` the net entry
+    /// `Delta_U = Delta^in_U(1-gamma)` is negative and `MetaVifi._mint` panics on every
+    /// expansion; past `MAX_ALPHA_BPS` the derived `beta = BPS - alphaBps` is negative and
+    /// `_splitFee` panics on every fee-bearing one. Either produces a currency that registers
+    /// cleanly and then cannot be entered at all, which is exactly the class of misconfiguration
+    /// this requirements step exists to catch before a token or a pool is created.
+    /// @dev `alphaBps` IS DELIBERATELY NOT CONSTRAINED FURTHER, and in particular `alpha = 0`
+    /// (all rent) and `alpha = 1` (all vault income) are both legal. Canon fixes no value —
+    /// it is the tunable dial between the two claimants — and `alpha = 1` is the value canon's
+    /// own domain guard collapses to whenever `S_G = 0` (`:546`), so it cannot be an error.
     /// @dev `p.ssammHook` is checked here, in the requirements step, and not left to
     /// `_openSsamm` — the hook is free caller input now that D30 is reversed, and the whole
     /// safety of taking it from the caller rests on this one line. See
@@ -159,6 +193,8 @@ contract ViFiFactory {
         if (p.ssammA == 0 || p.ssammA >= MAX_SSAMM_A) revert AmplificationOutOfRange(p.ssammA);
         if (p.ssammFee != 0) revert SsammFeeUnsupported(p.ssammFee);
         if (p.vpammFee != 0) revert VpammFeeUnsupported(p.vpammFee);
+        if (p.gamma > MAX_GAMMA) revert FeeRateOutOfRange(p.gamma);
+        if (p.alphaBps > MAX_ALPHA_BPS) revert AlphaShareOutOfRange(p.alphaBps);
         _checkHookPermissions(p.ssammHook);
 
         uint256 oR = IRateSource(p.rateSource).rate();
@@ -187,17 +223,22 @@ contract ViFiFactory {
                 provision: p.provision,
                 premium: p.premium,
                 buffer: p.buffer,
+                gamma: p.gamma,
+                alphaBps: p.alphaBps,
                 genesisOr: oR,
-                // The tokenId and the four ledgers are `MetaVifi`'s to write — it mints
+                // The tokenId and the six ledgers are `MetaVifi`'s to write — it mints
                 // the position, draws the whole provision out of the float and fills them
                 // in from what the settlement actually took, then publishes the entry
                 // itself. They are named here only because Solidity's struct literal
-                // requires every field.
+                // requires every field. `qU`/`bU` join them because canon's P0 row charges
+                // no fee (`core-maths.md:596`) and the core zeroes both regardless.
                 tokenId: 0,
                 sU: 0,
                 zF: 0,
                 zR: 0,
-                hU: 0
+                hU: 0,
+                qU: 0,
+                bU: 0
             }),
             g
         );
