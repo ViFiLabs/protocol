@@ -160,6 +160,7 @@ contract MetaVifi {
     error RrMaxBelowPar(uint256 rrMax);
     error HeadroomWithinCap(uint256 rr, uint256 rrMax);
     error HeadroomNegative(uint256 sU, uint256 sR);
+    error NoRedemptionSupply();
 
     IERC20 public immutable usdc;
 
@@ -588,14 +589,18 @@ contract MetaVifi {
     /// `Delta E_U = Delta S_U + Delta Q_U + Delta B_U + Delta H_U` closes at zero. `A_U` is
     /// untouched — this passage spends committed capital, never float — and no dollar leaves
     /// the contract, so the singleton bound's `aU + Sum(sU + hU)` is invariant across it.
-    /// @dev THE ROW'S `C_U` TERM IS WIRED AND IT IS ZERO, which are two different facts and
-    /// both are worth stating. Canon's P7 carries `Delta C_U = +u(1-lambda)` (`:603`) — the
-    /// above-par premium an expansion pays when issuance is throttled. It is not dropped
-    /// here: `C_U = S_U - S_R` (`core-maths.md:72`) is derived, so this call's
-    /// `Delta S_U = +u` against `_mintLegs`' `Delta S_R = +u*lambda` IS that term, for any
-    /// `lambda` the funding rule ever produces. At the `lambda = 1` this POC is pinned to it
-    /// evaluates to zero, which is why `cU(id)` does not move across a P7 today — the
-    /// arithmetic is present and the input is one, not the other way round.
+    /// @dev THE ROW'S `C_U` TERM IS WIRED AND IT IS LIVE. Canon's P7 carries
+    /// `Delta C_U = +u(1-lambda)` (`:603`) — the above-par premium an issuance pays when the
+    /// funding rule throttles it. Nothing here books it, and nothing here needs to:
+    /// `C_U = S_U - S_R` (`core-maths.md:72`) is derived, so this call's `Delta S_U = +u`
+    /// against `_mintLegs`' `Delta S_R = +u*lambda` IS that term, for any `lambda` the rule
+    /// ever produces. `cU(id)` moves across a P7 by exactly `u(1-lambda)` — up in a
+    /// devaluation, down in a strengthening — with no credit written anywhere.
+    /// @dev IT IS THEREFORE A `C_U` SPENDER AS WELL AS A FILLER, and it is the larger one:
+    /// canon's actor here is the Allocator, so P7 sizes are set by policy rather than by
+    /// whatever a user brings. At `FR > 1` this path draws the subsidy down without a
+    /// budget in front of it — canon's I2 split (`:231`) governs "all lambda-paying
+    /// issuance — P1 expansions and P7 deploys alike" (`:236`) and is not built yet.
     /// @dev IT IS NOT SUPPLY-NEUTRAL, AND A READING THAT SAYS SO HAS CONFUSED THE COMPOSITE
     /// WITH ITS SECOND LEG. Canon `:608` says P7's "parked-to-pool transfer leg moves no
     /// supply at all" — the PUSH leg, which is the balanced slice below. The MINT leg
@@ -604,10 +609,12 @@ contract MetaVifi {
     /// and what the tests assert, is that the supply change across this whole call is the
     /// mint leg's AND NOTHING ELSE — which is the property that catches an extra mint or
     /// burn sneaking into a relocation.
-    /// @dev `lambda = 1`, as everywhere else in this POC (`_mintLegs`). Canon's slice
-    /// `q = min(u*lambda, u*O_R/rho)` therefore reduces to `min(u, u*O_R/rho)` and canon's
-    /// fiat-surplus test `O_R^2 >= rho*P_R` — the same inequality written at `lambda = FR` —
-    /// reduces to `rho <= O_R`. Neither is coded as a branch: `getLiquidityForAmounts` takes
+    /// @dev CANON'S SLICE IS NOW LITERAL RATHER THAN REDUCED, which is a strengthening of
+    /// this note and not a change to a line below it. `q = min(u*lambda, u*O_R/rho)` used to
+    /// collapse to `min(u, u*O_R/rho)` because lambda was pinned; `_mintLegs` now hands this
+    /// function `u*lambda` and `u*O_R` themselves, so the two arguments to the `min` ARE
+    /// canon's, and its fiat-surplus test `O_R^2 >= rho*P_R` is read at the live `lambda = FR`
+    /// it was written for. Neither is coded as a branch: `getLiquidityForAmounts` takes
     /// that `min` by construction (it is the smaller of the two legs' liquidities), so the
     /// fiat-surplus and fiat-bound cases are one line, exactly as canon claims ("one rule, no
     /// cases, no shortfall").
@@ -621,10 +628,13 @@ contract MetaVifi {
     /// `:669`), this call subtracts `u` from
     /// `hU`, adds `u` to `S_R`, and leaves `W_F` alone — so the only residue is
     /// `W_F*(1/D - 1/D')`, which is zero exactly when the mint leaves `P_R` where it found
-    /// it, i.e. when `lambda*P_R = O_R`. At `lambda = 1` that is `O_R = P_R`, which is where
-    /// this POC always sits: genesis opens at `P_R = O_R` (`GenesisMath.f0 = X_R*O_R`), every
-    /// leg that mints here mints at `O_R`, and every leg that burns is `P_R`-neutral
-    /// (Proposition 5). Off that point P7 DOES move `navL`, in the direction canon intends —
+    /// it, i.e. when `lambda*P_R = O_R`. At the live `lambda = FR = P_R/O_R` that reads
+    /// `P_R^2 = O_R^2`, so the condition is still exactly `O_R = P_R` — the funding rule
+    /// changed how the point is reached, not which point it is. It is where this POC sits
+    /// while the oracle holds: genesis opens at `P_R = O_R` (`GenesisMath.f0 = X_R*O_R`),
+    /// every leg that mints here mints fiat at `O_R` against R at `lambda`, which is
+    /// `P_R`-preserving exactly at parity, and every leg that burns is `P_R`-neutral
+    /// (Proposition 5). A rate move takes it off that point, and then P7 does move `navL`. Off that point P7 DOES move `navL`, in the direction canon intends —
     /// a mint above the protocol rate dilutes the circulating claim `V_F(W_F)` and the
     /// difference accrues to the vault — and calling that a defect would be calling canon's
     /// funding rule one.
@@ -1103,13 +1113,34 @@ contract MetaVifi {
     }
 
     /// @dev The VARQ mint leg's arithmetic and effects, with no funding attached: `usdcIn`
-    /// dollars of escrow mint `Delta_R = usdcIn` redemption tokens and `Delta_F = usdcIn*O_R`
-    /// fiat into this currency's parked books. Two callers fund it two ways — `_mint` pulls
-    /// the dollars off `msg.sender`, `addDepth` (P7) debits them from `c.hU` — and neither
-    /// duplicates a line of the accounting.
-    /// @dev `lambda` IS FIXED AT WAD, here and therefore in both callers: the funding rule
-    /// that varies it is later-milestone work, and pinning it keeps this leg closed-form. At
-    /// `lambda = 1` the R leg is Definition 3's nominal par, one redemption token per dollar.
+    /// dollars of escrow mint `Delta_R = usdcIn*lambda` redemption tokens and
+    /// `Delta_F = usdcIn*O_R` fiat into this currency's parked books. Two callers fund it
+    /// two ways — `_mint` pulls the dollars off `msg.sender`, `addDepth` (P7) debits them
+    /// from `c.hU` — and neither duplicates a line of the accounting.
+    /// @dev `lambda` SCALES THE R LEG AND ONLY THE R LEG. Theorem 1's P1 row reads
+    /// `+Delta_U | +Delta_U*lambda | ...` (`core-maths.md:597`) and P7's `+u | +u*lambda |
+    /// ...` (`:603`): the funding rate sits on `Delta S_R` alone, and `Delta S_F` is
+    /// `Delta_U*O_R` at every lambda.
+    /// @dev SCALING BOTH LEGS IS THE WRONG TURN, AND WHAT IT BREAKS IS SUBTLER THAN IT LOOKS
+    /// — measured by mutation, not argued. It does NOT reverse the convergence direction and
+    /// it does NOT disturb `C_U`: `Delta S_U` and `Delta S_R` are untouched by it, so the
+    /// purse still moves by `Delta_U(1-lambda)`, and `P_R` still drifts toward `O_R`. What it
+    /// destroys is the repricing itself. The mint's OWN ratio `Delta S_F/Delta S_R` would
+    /// stay `O_R` at every lambda, making the whole operation an unscaled mint of a smaller
+    /// size — Proposition 2's drift (`:239`) degrades from the `lambda = FR` form
+    /// `(O_R^2 - P_R^2)/(O_R*S_R)` to `lambda*(O_R - P_R)/S_R`, which is the PINNED drift
+    /// merely throttled. Same sign, same zero, quadratically weaker. The only observable is
+    /// the fiat leg's own size, which is why `Lambda.t.sol` pins both legs against separately
+    /// derived numbers rather than against each other or against any ratio.
+    /// @dev NO `C_U` CREDIT BELONGS IN HERE AND ADDING ONE WOULD DOUBLE-COUNT IT. Both rows
+    /// carry `Delta C_U = +Delta_U(1-lambda)`, and `C_U = S_U - S_R` is derived rather than
+    /// stored (`_headroom`), so `c.sU += usdcIn` against a redemption supply growing by
+    /// `usdcIn*lambda` IS that term, by construction, at any lambda. The premium books
+    /// itself; a bucket crediting it a second time is the bug this note exists to refuse.
+    /// @dev THE ROUNDING IS FAVOR-THE-PROTOCOL BY DEFAULT. `mulDiv` floors, so the R leg
+    /// comes out at or below the exact `usdcIn*lambda` and the residue lands in `C_U` — the
+    /// same direction `_headroom`'s own `S_R` floor biases, and the safe one on both sides:
+    /// under-minting R never over-claims escrow.
     /// @dev THE USDC PULL IS DELIBERATELY NOT IN HERE and the FRE-PI order is better for it,
     /// not worse: every effect below completes before `_mint`'s external `transferFrom`
     /// runs. The two `mint` calls in between are this contract's own tokens minted to
@@ -1117,8 +1148,8 @@ contract MetaVifi {
     function _mintLegs(Currency storage c, uint256 usdcIn) internal returns (uint256 ftOut, uint256 rtOut) {
         uint256 rate = c.rateSource.rate(); // oR(id), off the entry's own source
         uint256 wad = usdcIn * USDC_TO_WAD;
-        ftOut = Math.mulDiv(wad, rate, 1e18);
-        rtOut = wad;
+        ftOut = Math.mulDiv(wad, rate, 1e18); // Delta_F = Delta_U * O_R, unscaled at every lambda
+        rtOut = Math.mulDiv(wad, _lambda(c, rate), 1e18); // Delta_R = Delta_U * lambda
 
         c.sU += usdcIn;
         c.zR += rtOut;
@@ -1617,6 +1648,42 @@ contract MetaVifi {
         return c.sU - sR;
     }
 
+    /// @dev Canon's funding rule (Definition 6, `core-maths.md:236`) at its active instance
+    /// `lambda = FR^n` with the curve parameter `n = 1` — the standard rule `lambda = FR`,
+    /// `FR = P_R/O_R` (Definition 5, `:224`), WAD. `P_R` is the supply ratio `S_F/S_R`, the
+    /// same one `pR(id)` publishes, so `lambda(id) == mulDiv(pR(id), 1e18, oR(id))` exactly.
+    /// @dev `rate` IS PASSED IN RATHER THAN RE-READ. `_mintLegs`, the only caller that
+    /// mutates anything, has already paid for the oracle read that sizes its fiat leg; a
+    /// second read would let a rate that moved between the two price the legs off different
+    /// oracles, which is precisely the drift `FR` exists to measure.
+    /// @dev `n` IS FIXED AT 1 AND NOT CURATOR-SET, AND THAT IS THE GAP. Canon makes the
+    /// calculation a designated policy surface, configurable per currency within deploy-time
+    /// caps (`:236`); this POC has no RBAC (DESIGN.md tier 1), so the standard rule is
+    /// hardcoded here and the configurability is what a production core owes on top.
+    /// @dev I1 (`:229`) IS SATISFIED IDENTICALLY RATHER THAN CLAMPED. The invariant is
+    /// `(lambda - 1)(FR - 1) >= 0` with `lambda = 1` exactly at `FR = 1`; at `lambda = FR`
+    /// both factors are the same number, so the product is a square and the equality case is
+    /// the same point. Canon asks the core to clamp an arbitrary rule back into I1; with the
+    /// rule hardcoded there is no rule to clamp, and the clamp would be dead code.
+    /// @dev I2 (`:231`), THE BUDGET, IS NOT IMPLEMENTED HERE, AND THE GAP IS LOUDER THAN A
+    /// MISSING CLAMP. At `FR > 1` this rule mints MORE R than dollars in — canon's subsidy,
+    /// paid out of `C_U` — and nothing on the issuance path bounds what it spends. `C_U` is
+    /// derived, so an over-budget trade does not underflow at the time: it COMMITS, leaving
+    /// `S_R > S_U`, and the deficit surfaces only on the next read, where `_headroom` reverts
+    /// `HeadroomNegative` and takes `cU(id)` AND `navL()` down with it. Measured on this
+    /// fork: at exactly `Delta_U = C_U/(lambda-1)` the purse lands on zero to the unit —
+    /// canon's `Delta^cap_U` (`:231`) — and one raw USDC unit past it bricks both views.
+    /// Canon's answer is the s4 clamp plus the two-leg split, and it is the next task.
+    /// @dev `S_R == 0` IS NAMED. `P_R` is genuinely undefined with no redemption supply
+    /// outstanding, and an unregistered-but-zeroed entry is a legitimate state of the struct
+    /// rather than a bug, so it reverts by selector instead of by a division panic.
+    function _lambda(Currency storage c, uint256 rate) internal view returns (uint256) {
+        uint256 sR = c.rt.totalSupply();
+        if (sR == 0) revert NoRedemptionSupply();
+        uint256 protocolRate = Math.mulDiv(c.ft.totalSupply(), 1e18, sR); // P_R = S_F/S_R
+        return Math.mulDiv(protocolRate, 1e18, rate); // FR = P_R/O_R, and lambda = FR at n = 1
+    }
+
     /// @notice navL = the L-book, and only the L-book: the float, plus every registered
     /// currency's vpAMM position and both of its parked books, USDC 6 dp.
     /// @dev Canon's `NAV_LP = Q_U + C_U + H_U + V_R(X_R) + V_F(Y_F) + V_F(Z_F) + V_R(Z_R)`
@@ -1743,6 +1810,25 @@ contract MetaVifi {
     /// genesis, and the field that had no consumer for four milestones now has two.
     function cU(bytes32 id) public view returns (uint256) {
         return _headroom(_currency(id));
+    }
+
+    /// @notice Canon's funding rate `lambda` for one registered currency (Definition 6,
+    /// `core-maths.md:236`), WAD: the factor issuance scales its R leg by, `lambda = FR`.
+    /// @dev BELOW WAD IS A DEVALUATION AND ABOVE IT A STRENGTHENING, and the two are not
+    /// symmetric. `lambda < 1` throttles R so fiat-per-R climbs back toward the oracle and
+    /// the buyer's above-par slice `Delta_U(1-lambda)` fills `C_U` — free, always available.
+    /// `lambda > 1` mints extra R and SPENDS `C_U` to do it, which is why canon caps that
+    /// side with I2 (`:231`) and not this one. This getter reports the RAW rule: the budget
+    /// that bounds what an issuance may actually pay is not wired yet, so a caller that
+    /// issues against a `lambda` above WAD without sizing the trade against `cU(id)` itself
+    /// can commit a state that reverts every subsequent `cU`/`navL` read — see `_lambda`.
+    /// @dev IT IS THE PRE-TRADE RATE, and reading it after a mint gives a different number:
+    /// every expansion moves `P_R` toward `O_R` (Proposition 2, `:239`), so `lambda` walks
+    /// back toward WAD as the rule does its job. A caller sizing a trade off this must treat
+    /// it as a spot quote, not a rate the trade will settle at.
+    function lambda(bytes32 id) public view returns (uint256) {
+        Currency storage c = _currency(id);
+        return _lambda(c, c.rateSource.rate());
     }
 
     /// @notice Canon's reserve ratio `RR = S_U/S_R` (Definition 5, `core-maths.md:218`), WAD.
