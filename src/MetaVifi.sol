@@ -11,6 +11,8 @@ import {PoolId, PoolIdLibrary} from "v4-core/src/types/PoolId.sol";
 import {Currency as V4Currency} from "v4-core/src/types/Currency.sol";
 import {TickMath} from "v4-core/src/libraries/TickMath.sol";
 import {StateLibrary} from "v4-core/src/libraries/StateLibrary.sol";
+import {FullMath} from "v4-core/src/libraries/FullMath.sol";
+import {FixedPoint128} from "v4-core/src/libraries/FixedPoint128.sol";
 import {SqrtPriceMath} from "v4-core/src/libraries/SqrtPriceMath.sol";
 import {LiquidityAmounts} from "v4-core/test/utils/LiquidityAmounts.sol";
 import {IPositionManager} from "v4-periphery/src/interfaces/IPositionManager.sol";
@@ -1634,16 +1636,46 @@ contract MetaVifi {
     /// par exactly: `V_R(z) + V_F(z*P_R) = z*rho/D + z*P_R/D = z`. Booking `Z_R` at par
     /// would charge the whole dollar to the R leg and then count the fiat leg a second time
     /// through `Z_F`, so a bare mint would raise `navL()` by about twice the dollars it took.
+    /// @notice Fees the vpAMM position has earned but not yet collected, in the key's own
+    /// currency order.
+    /// @dev THESE WERE INVISIBLE UNTIL NOW, AND AT `vpammFee = 0` THAT COST NOTHING. `_marks`
+    /// discarded both fee-growth returns of `getPositionInfo` and priced `liquidity` alone,
+    /// which is PRINCIPAL only. With a fee-bearing pool that would under-mark the vault by
+    /// every uncollected fee it had earned — real value the position holds and `navL()` reported
+    /// as zero — so a `vpammFee` could not be turned on without this.
+    /// @dev The arithmetic is v4's own: the pool's CURRENT `feeGrowthInside` less the
+    /// checkpoint the position last settled at, times liquidity, descaled by `Q128`. Both
+    /// subtractions are `unchecked` deliberately — fee growth is a wrapping accumulator by
+    /// design, and v4 relies on the wrap cancelling (`Pool.sol`'s own `unchecked` blocks do the
+    /// same). A checked subtraction here would revert on a pool that had simply wrapped.
+    /// @dev Reading rather than collecting: this is a `view`, so it cannot settle the fees into
+    /// the position. `navL()` therefore counts value the pool still custodies. That is the same
+    /// posture the principal legs take — they are marked in place too, not withdrawn.
+    function _feesOwed(PoolId pid, int24 lower, int24 upper, uint128 liq, uint256 fg0Last, uint256 fg1Last)
+        internal
+        view
+        returns (uint256 owed0, uint256 owed1)
+    {
+        if (liq == 0) return (0, 0);
+        (uint256 fg0, uint256 fg1) = poolManager.getFeeGrowthInside(pid, lower, upper);
+        unchecked {
+            owed0 = FullMath.mulDiv(fg0 - fg0Last, liq, FixedPoint128.Q128);
+            owed1 = FullMath.mulDiv(fg1 - fg1Last, liq, FixedPoint128.Q128);
+        }
+    }
+
     function _marks(bytes32 id) internal view returns (uint256 position, uint256 parked) {
         Currency storage c = _currency(id);
         (int24 lower, int24 upper) = _fullRange(c.vpammKey.tickSpacing);
         PoolId pid = c.vpammKey.toId();
         (uint160 sqrtPriceX96,,,) = poolManager.getSlot0(pid);
-        (uint128 liq,,) = poolManager.getPositionInfo(pid, address(positionManager), lower, upper, bytes32(c.tokenId));
+        (uint128 liq, uint256 fg0Last, uint256 fg1Last) =
+            poolManager.getPositionInfo(pid, address(positionManager), lower, upper, bytes32(c.tokenId));
         (uint256 amt0, uint256 amt1) = LiquidityAmounts.getAmountsForLiquidity(
             sqrtPriceX96, TickMath.getSqrtPriceAtTick(lower), TickMath.getSqrtPriceAtTick(upper), liq
         );
-        (uint256 ftAmt, uint256 rtAmt) = c.ftIsCurrency0 ? (amt0, amt1) : (amt1, amt0);
+        (uint256 owed0, uint256 owed1) = _feesOwed(pid, lower, upper, liq, fg0Last, fg1Last);
+        (uint256 ftAmt, uint256 rtAmt) = c.ftIsCurrency0 ? (amt0 + owed0, amt1 + owed1) : (amt1 + owed1, amt0 + owed0);
         uint256 r = rho(id);
         uint256 d = dMark(id);
         position = Math.mulDiv(rtAmt, r, d) + Math.mulDiv(ftAmt, 1e18, d);
