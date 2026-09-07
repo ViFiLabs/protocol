@@ -191,12 +191,26 @@ contract AycTest is ForkFixture {
     /// which exposes no length -- and passing them explicitly is what lets the two-currency
     /// journey below assert a real sum rather than a read of the first element.
     function _assertBackingCoversBuckets(bytes32[] memory ids, string memory when) internal view {
-        uint256 mU = meta.aU();
+        assertLe(_mU(ids), _valueAum(), string.concat("M_U <= value(USDC) + value(AYC) ", when));
+    }
+
+    /// @dev The bound's LEFT-hand side on its own, `M_U = A_U + Sum_i E_U(i)` (`:154`) over the
+    /// four-term escrow (`:147`). Split out of the assertion above rather than written a second
+    /// time in `Impairment.t.sol`: the impairment waterfall's stage 1 is defined as
+    /// `value(AUM) - M_U`, so the suite that measures the slack and the suite that asserts the
+    /// bound have to be reading the same `M_U` or they will drift apart in silence.
+    function _mU(bytes32[] memory ids) internal view returns (uint256 mU) {
+        mU = meta.aU();
         for (uint256 i = 0; i < ids.length; i++) {
             MetaVifi.Currency memory c = meta.currency(ids[i]);
             mU += c.sU + c.hU + c.qU + c.bU;
         }
-        assertLe(mU, _idle() + meta.aycValue(), string.concat("M_U <= value(USDC) + value(AYC) ", when));
+    }
+
+    /// @dev The bound's RIGHT-hand side, canon's `value(AUM)` — idle USDC plus the venue's own
+    /// realizable preview of the position.
+    function _valueAum() internal view returns (uint256) {
+        return _idle() + meta.aycValue();
     }
 
     /*  the venue pointer  */

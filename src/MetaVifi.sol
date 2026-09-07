@@ -1669,6 +1669,30 @@ contract MetaVifi {
         return aU;
     }
 
+    /// @dev Canon's escrow for ONE currency, `E_U = S_U + Q_U + B_U + H_U` (`core-maths.md:147`
+    /// -- the identity itself; `:608` is only the proof paragraph that uses it). A named read
+    /// rather than a repeated sum because three call sites want it and they must not be able to
+    /// disagree: the yield mark's cross-VFE denominator, that mark's per-currency weight, and
+    /// `M_U` in the impairment branch below. The two-term `c.sU + c.hU` this replaces was
+    /// correct only while `gamma = 0` and was wrong from the moment fees accrued (`00e1ef7`);
+    /// having one definition is what stops the next term arriving in some of the places it
+    /// belongs.
+    function _escrow(Currency storage c) internal view returns (uint256) {
+        return c.sU + c.hU + c.qU + c.bU;
+    }
+
+    /// @dev `Sum_i E_U(i)` over the whole registry -- the Sigma in canon's singleton bound
+    /// `M_U = A_U + Sum_i E_U(i) <= value(USDC + AYC)` (`core-maths.md:154`), and the
+    /// denominator of the mark's `∝ E_U` split.
+    /// @dev UNBOUNDED ENUMERATION, exactly `navL()`'s: the registry has no cap, so this grows
+    /// with every currency registered. Recorded there rather than restated here.
+    function _escrowTotal() internal view returns (uint256 total) {
+        uint256 n = currencyIds.length;
+        for (uint256 i = 0; i < n; i++) {
+            total += _escrow(currencies[currencyIds[i]]);
+        }
+    }
+
     /// @notice Recognizes what the AYC position has earned since the last mark, crediting it
     /// to each currency's convergence purse. Permissionless: it moves value in one direction
     /// only, toward the vault.
@@ -1705,40 +1729,69 @@ contract MetaVifi {
     /// There is no VFE to hold headroom, and the gain is not lost: the watermark does not
     /// move, so it is still unrecognized slack when the first currency arrives. Booking it to
     /// the float instead would be the divergence again, on the one path where it is invisible.
-    /// @dev THE IMPAIRMENT BRANCH IS NOT BUILT AND THIS REFUSES RATHER THAN APPROXIMATING IT.
-    /// Canon's `y < 0` path is a five-stage seniority waterfall — slack absorbs first, then
-    /// the Vault claim in the order `A_U -> H_U -> Q_U -> C_U`, then forced realization of
-    /// position equity, then Beta, then Fiat. Guessing at that would put a loss on the wrong
-    /// claimant, which is worse than declining to mark. sUSDS's price per share does not fall
-    /// in normal operation, so this should be unreachable.
+    /// @dev THE SIGNED MARK, STAGE 1 ONLY — AND THE WATERFALL IS PARTIAL ON PURPOSE RATHER
+    /// THAN BY OVERSIGHT. Canon's `y < 0` path (`core-maths.md:429`) is five stages: slack,
+    /// then the Vault claim in the order `A_U -> H_U -> Q_U -> C_U`, then forced realization
+    /// of vault POSITION equity, then Beta, then Fiat. Only the first is implemented below.
+    /// Past the slack this still reverts `YieldImpairment` — the Vault claim is M6 Task 2,
+    /// and stages 3-5 rest on termination, which does not exist in this POC. Refusing there
+    /// is a refusal to mis-book, and it is strictly narrower than the blanket refusal it
+    /// replaces, which turned away a loss of one unit.
+    /// @dev STAGE 1, VERBATIM (`:429`): the loss "nets against the *unrecognized* gain
+    /// `value(AUM) - M_U` with **no bucket entry at all** — nothing booked was destroyed, so
+    /// nothing books." So a loss inside the slack moves NOTHING: not `A_U`, not any `S_U`,
+    /// not a purse, and `navL()` cannot shift across it because nothing it reads is written.
+    /// @dev IT IS WRITTEN AS CANON'S BOUND, NOT AS A SUBTRACTION, AND THAT IS THE SAME
+    /// QUESTION. `M_U = A_U + Sum_i E_U(i) <= value(USDC + AYC)` (`:154`) on the four-term
+    /// escrow (`:147`) is the pairing `test/Ayc.t.sol`'s `_assertBackingCoversBuckets` asserts
+    /// after every path that moves money; evaluating it at the ALREADY-FALLEN valuation asks
+    /// "did the loss fit inside the slack" without ever forming a difference that could
+    /// underflow, and it hands stage 2 its residual for free — `M_U - value(AUM)` is exactly
+    /// canon's "portion that would push `value(AUM)` below `M_U`".
+    /// @dev THE WATERMARK DOES NOT ADVANCE, WHICH IS WHAT KEEPS A RECOVERY FROM BEING INCOME.
+    /// Nothing was booked out, so nothing may be booked back in: `aycMarked` stays at the
+    /// pre-loss figure, the venue climbing back to it recognizes zero, and only value above it
+    /// is a gain again. Marking down to `live` would manufacture that recovery as yield.
+    /// @dev AND STAGE 1 HAS NO CAPACITY AT ALL WHILE THE BOOKS ARE TIGHT, WHICH IS WHY IT IS
+    /// NOT THE WHOLE ANSWER. The pre-AYC identity above `aU` (`:269`) generalises with a venue
+    /// bound to `M_U == idle USDC + aycMarked[venue]`, and every path here preserves it —
+    /// genesis, `putFloat`/`drawFloat`, `deployIdle` and `_fund` (which book their friction),
+    /// the fee skims, and this mark, which advances the watermark by what it BOOKED. Subtract
+    /// it and `slack == aycValue() - aycMarked[venue]`, which is negative exactly when this
+    /// branch is entered. So the only backing stage 1 can spend is backing the marked venue
+    /// does not account for: a bare USDC donation today (`_fund` says why a donation books
+    /// nothing), and in the general shape a SECOND venue's unrecognized gain.
+    /// @dev THAT IS NOT IN TENSION WITH THE PER-VENUE KEYING OF `aycMarked`, it is the other
+    /// half of it. Keying the watermark per venue is what makes this branch FIRE instead of
+    /// letting one venue's gain silently cancel another's loss in the arithmetic; stage 1 is
+    /// where the cancellation is then done deliberately, against `value(AUM)`, under canon's
+    /// own rule and with the residual visible. `test/Impairment.t.sol` pins the identity across
+    /// every path that moves money, and the absorption at and either side of the boundary.
     function markYield() external returns (uint256 y) {
         address venue = address(adapter);
         uint256 marked = aycMarked[venue];
         uint256 live = aycValue();
-        if (live < marked) revert YieldImpairment(marked, live);
+        if (live < marked) {
+            // STAGE 1. Canon's singleton bound at the fallen valuation: while the backing still
+            // covers every booked dollar the loss sat entirely in the slack, so nothing books
+            // and the watermark stays where it is.
+            if (usdc.balanceOf(address(this)) + live >= aU + _escrowTotal()) return 0;
+            // Past that, `M_U - value(AUM)` is the residual and it is stage 2's — the Vault
+            // claim, `A_U -> H_U -> Q_U -> C_U`, which is not built here.
+            revert YieldImpairment(marked, live);
+        }
 
         uint256 gain = live - marked;
         uint256 n = currencyIds.length;
         // E_U totalled first, in its own pass: a split that divided by a running total would
         // apportion each currency against the currencies before it rather than against all
         // of them, and the shares would depend on registration order.
-        // FOUR-TERM `E_U`, not two. Canon's escrow is `E_U = S_U + Q_U + B_U + H_U` (`:147` --
-        // the identity itself; `:608` is only the proof paragraph that uses it), and §5.5 splits
-        // the yield mark `proportional to E_U`. This read `c.sU + c.hU` until M5 gave the fee
-        // buckets something to hold: exact while `gamma = 0`, and systematically wrong the
-        // moment it is not. Weighting by the two-term sum UNDERSTATES the escrow of whichever
-        // currency has earned the most fees, so it apportions yield AWAY from the currencies
-        // generating it -- a bias that compounds as `Q_U` and `B_U` accrue.
-        uint256 eTotal;
-        for (uint256 i = 0; i < n; i++) {
-            Currency storage c = currencies[currencyIds[i]];
-            eTotal += c.sU + c.hU + c.qU + c.bU;
-        }
+        uint256 eTotal = _escrowTotal();
         if (eTotal == 0) return 0;
 
         for (uint256 i = 0; i < n; i++) {
             Currency storage c = currencies[currencyIds[i]];
-            uint256 share = Math.mulDiv(gain, c.sU + c.hU + c.qU + c.bU, eTotal);
+            uint256 share = Math.mulDiv(gain, _escrow(c), eTotal);
             c.sU += share;
             y += share;
         }
