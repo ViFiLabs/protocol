@@ -19,7 +19,7 @@ import {FT} from "./FT.sol";
 import {RT} from "./RT.sol";
 import {GenesisMath} from "./GenesisMath.sol";
 import {ExitMath} from "./ExitMath.sol";
-import {SusdsAdapter} from "./SusdsAdapter.sol";
+import {BaseAYCAdapter} from "./BaseAYCAdapter.sol";
 import {IRateSource} from "./interfaces/IRateSource.sol";
 
 /// @notice The one thing the core needs from an ssAMM hook: the pool it is BOUND to. One hook
@@ -249,7 +249,7 @@ contract MetaVifi {
     /// assets backing them sit. Canon `core-maths.md:89`: "buckets are accounting, not
     /// earmarked assets: the asset side is a pooled mix of USDC and approved yielding
     /// collateral (AYC), and each bucket's backing is a pro-rata claim on that pool."
-    SusdsAdapter public adapter;
+    BaseAYCAdapter public adapter;
 
     /// @notice What the AYC position was worth at the last recognition, USDC 6 dp. The
     /// difference between this and `aycValue()` is the unrecognized gain.
@@ -336,7 +336,7 @@ contract MetaVifi {
         if (msg.sender != deployer) revert NotDeployer();
         if (address(adapter) != address(0)) revert AdapterAlreadySet();
         if (adapter_ == address(0)) revert ZeroAdapter();
-        adapter = SusdsAdapter(adapter_);
+        adapter = BaseAYCAdapter(adapter_);
     }
 
     /// @notice Canon's P1 entry (`core-maths.md:294-299`): mints VARQ's two legs via

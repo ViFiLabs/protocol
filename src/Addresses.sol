@@ -14,6 +14,20 @@ library Addresses {
     address internal constant SUSDS = 0x5875eEE11Cf8398102FdAd704C9E96607675467a;
     // usdc()/usds()/susds() return the three above
     address internal constant PSM3 = 0x1601843c5E9bC251A3272907010AFa41Fa18347E;
+    // name()="Steakhouse Prime USDC", symbol()="steakUSDC", asset()==USDC. A Morpho Vaults V2
+    // vault on Base, holding 448,532,188 USDC at FORK_BLOCK.
+    // CHOSEN OVER SKY'S PSM3 ON DEPTH, measured rather than assumed. PSM3 is a peg module and
+    // not a curve, so its capacity is bare inventory: it can absorb 1,072,325 USDC (its sUSDS
+    // balance) and return 996,522 (its USDC balance). Deploying 1.8M into it reverts
+    // `SUsds/insufficient-balance`. This vault takes 1.8M and returns it for 1 raw unit.
+    // SKY-DIRECT WAS EVALUATED AND DOES NOT EXIST ON BASE: sUSDS here is a BRIDGED ERC-20 --
+    // `asset()`, `deposit()`, `mint()` and `convertToShares()` all revert -- so USDS cannot be
+    // staked into it locally, and every route to sUSDS on Base is bounded by somebody's
+    // existing inventory.
+    // CAVEAT, MEASURED: this is Vaults V2, and its `maxWithdraw`/`maxRedeem` return 0 while
+    // `withdraw` succeeds -- `previewRedeem` and `convertToAssets` are correct. So the venue's
+    // liquidity bound is UNOBSERVABLE here; see `ERC4626Adapter.withdrawableNow`.
+    address internal constant MORPHO_PRIME_USDC = 0xbeef0e0834849aCC03f0089F01f4F1Eeb06873C9;
     // 24,010 bytes; owner() answers
     address internal constant POOL_MANAGER = 0x498581fF718922c3f8e6A244956aF099B2652b2b;
     // name()="Uniswap v4 Positions NFT"; poolManager() == POOL_MANAGER

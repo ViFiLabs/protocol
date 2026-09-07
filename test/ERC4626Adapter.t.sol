@@ -1,0 +1,161 @@
+// SPDX-License-Identifier: MIT
+pragma solidity 0.8.30;
+
+import {ForkFixture} from "./ForkFixture.sol";
+import {Addresses} from "src/Addresses.sol";
+import {ERC4626Adapter} from "src/ERC4626Adapter.sol";
+import {BaseAYCAdapter} from "src/BaseAYCAdapter.sol";
+import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
+import {IERC4626} from "@openzeppelin/contracts/interfaces/IERC4626.sol";
+
+/// @notice The generic ERC-4626 AYC venue, against Morpho's Steakhouse Prime USDC on Base.
+/// @dev WHY THIS VENUE EXISTS ALONGSIDE `SusdsAdapter`, AND WHY BOTH ARE KEPT. Sky's PSM3 is a
+/// peg module rather than a curve, so its capacity is bare inventory rather than slippage:
+/// measured at `FORK_BLOCK` it absorbs 1,072,325 USDC (its sUSDS balance) and returns 996,522
+/// (its USDC balance), and a 1.8M deployment reverts `SUsds/insufficient-balance`. This vault
+/// holds 448,532,188 USDC at the same block. `test_deposit_absorbsWhatPsm3Cannot` is the whole
+/// reason for the change.
+/// @dev THE TWO SUITES TEST DIFFERENT PROPERTIES ON PURPOSE. sUSDS accrues through an oracle
+/// rate that is a pure function of time, so `vm.warp` moves it and `Ayc.t.sol` can drive the
+/// yield path there. A lending vault accrues from borrower interest, which a fork cannot
+/// advance -- measured, all three Morpho USDC vaults on Base show a `previewRedeem` delta of
+/// exactly 0 over a 30-day warp after a deposit. So yield is proved on sUSDS and depth is
+/// proved here, which is also the first real exercise of D33's multi-venue shape.
+contract ERC4626AdapterTest is ForkFixture {
+    // Deliberately far above the 5 units a round trip actually costs, so the ceiling never
+    // masks a real gain; `test_valuation_clampsAtTheCeiling` drives it directly instead.
+    uint256 internal constant MAX_GAIN_BPS = 2_000;
+
+    // What PSM3 refuses. Its sUSDS inventory caps deposits at 1,072,325 USDC.
+    uint256 internal constant BEYOND_PSM3 = 1_800_000e6;
+
+    ERC4626Adapter internal adapter;
+    address internal core = makeAddr("core");
+
+    function setUp() public override {
+        super.setUp();
+        adapter = new ERC4626Adapter(core, MAX_GAIN_BPS, Addresses.MORPHO_PRIME_USDC);
+    }
+
+    function _deposit(uint256 amount) internal {
+        fundUSDC(core, amount);
+        vm.startPrank(core);
+        IERC20(Addresses.USDC).approve(address(adapter), amount);
+        adapter.deposit(amount);
+        vm.stopPrank();
+    }
+
+    /// @notice THE POINT OF THIS VENUE: it takes a deployment Sky's PSM3 cannot.
+    /// @dev Not a synthetic bound. PSM3 pays sUSDS out of its own balance, so a 1.8M deposit
+    /// obliges it to send 1,624,770 sUSDS against the 967,666 it holds and it reverts
+    /// `SUsds/insufficient-balance` -- an inventory shortfall, not slippage, because a peg
+    /// module has no curve to absorb size.
+    function test_deposit_absorbsWhatPsm3Cannot() public {
+        _deposit(BEYOND_PSM3);
+        assertApproxEqAbs(
+            adapter.valuationInUSDC(), BEYOND_PSM3, 5, "the venue booked substantially the whole deployment"
+        );
+    }
+
+    /// @dev The round trip a contraction actually drives: deploy, then draw an exact figure back.
+    function test_withdrawExact_returnsTheAmountAsked() public {
+        _deposit(BEYOND_PSM3);
+        address to = makeAddr("payee");
+        vm.prank(core);
+        adapter.withdrawExact(500_000e6, to);
+        assertEq(IERC20(Addresses.USDC).balanceOf(to), 500_000e6, "the payee got exactly what was asked");
+    }
+
+    /// @dev Rounding stays protocol-side across a full round trip, the same direction
+    /// `SusdsAdapter` takes: the venue may keep a unit, it may never owe one.
+    function test_roundTrip_costsAtMostAFewUnits() public {
+        _deposit(BEYOND_PSM3);
+        address to = makeAddr("payee");
+        uint256 all = adapter.valuationInUSDC();
+        vm.prank(core);
+        adapter.withdrawExact(all, to);
+        assertLe(IERC20(Addresses.USDC).balanceOf(to), BEYOND_PSM3, "the round trip never returns more than went in");
+        assertApproxEqAbs(IERC20(Addresses.USDC).balanceOf(to), BEYOND_PSM3, 5, "and loses only rounding");
+    }
+
+    /// @dev `deposit` and `withdrawExact` are the core's alone -- the gate `BaseAYCAdapter`
+    /// carries and the reason a venue cannot be drained by whoever finds it.
+    function test_deposit_refusesANonCoreCaller() public {
+        fundUSDC(address(this), 1_000e6);
+        IERC20(Addresses.USDC).approve(address(adapter), 1_000e6);
+        vm.expectRevert(BaseAYCAdapter.NotCore.selector);
+        adapter.deposit(1_000e6);
+    }
+
+    function test_withdrawExact_refusesANonCoreCaller() public {
+        _deposit(1_000e6);
+        vm.expectRevert(BaseAYCAdapter.NotCore.selector);
+        adapter.withdrawExact(1e6, address(this));
+    }
+
+    /// @dev The constructor's one real check. A vault settling in something other than USDC
+    /// would leave every valuation wrong by an exchange rate nobody applied, and the venue is
+    /// immutable after construction, so this is the only place to catch it.
+    /// @dev DRIVEN WITH A MOCK, DELIBERATELY. The obvious real candidate is sUSDS -- a venue,
+    /// on Base, whose asset is USDS -- but on Base sUSDS is a BRIDGED ERC-20 whose `asset()`
+    /// reverts outright, so the constructor would fail on the external call and never reach
+    /// the comparison. That test would have passed while proving nothing. This mock answers
+    /// `asset()` honestly with a non-USDC address, which is the only way to reach the branch.
+    function test_constructor_refusesAVaultThatIsNotUsdcDenominated() public {
+        address wrong = address(new AssetStub(Addresses.CNGN));
+        vm.expectRevert(abi.encodeWithSelector(ERC4626Adapter.AssetMismatch.selector, Addresses.USDC, Addresses.CNGN));
+        new ERC4626Adapter(core, MAX_GAIN_BPS, wrong);
+    }
+
+    /// @dev The plausibility ceiling `BaseAYCAdapter` applies over the tracked cost basis. The
+    /// mark is balance-fed and must be, so anyone may donate shares to inflate it; the ceiling
+    /// is what bounds that. Driven with a real donation rather than a mocked valuation.
+    function test_valuation_clampsAtTheCeiling() public {
+        ERC4626Adapter tight = new ERC4626Adapter(core, 100, Addresses.MORPHO_PRIME_USDC); // 1%
+        uint256 principal = 100_000e6;
+        fundUSDC(core, principal);
+        vm.startPrank(core);
+        IERC20(Addresses.USDC).approve(address(tight), principal);
+        tight.deposit(principal);
+        vm.stopPrank();
+
+        // A donor mints shares straight to the adapter -- the vector the ceiling exists for.
+        address donor = makeAddr("donor");
+        fundUSDC(donor, 900_000e6);
+        vm.startPrank(donor);
+        IERC20(Addresses.USDC).approve(Addresses.MORPHO_PRIME_USDC, 900_000e6);
+        IERC4626(Addresses.MORPHO_PRIME_USDC).deposit(900_000e6, address(tight));
+        vm.stopPrank();
+
+        assertEq(tight.valuationInUSDC(), principal + principal / 100, "a 10x donation still marks at basis + 1%");
+    }
+
+    /// @dev D24 is about the settlement MECHANISM, and a 4626 withdraw settles in the calling
+    /// transaction -- no queue, no epoch.
+    function test_isSynchronous() public view {
+        assertTrue(adapter.isSynchronous(), "a 4626 withdraw settles in the transaction that asks");
+    }
+
+    /// @dev MEASURED QUIRK, PINNED SO IT IS NOT MISTAKEN FOR A BUG LATER. The default venue is
+    /// Morpho Vaults V2, whose `maxWithdraw`/`maxRedeem` report 0 while `withdraw` succeeds --
+    /// so `withdrawableNow()` reads 0 on a position that is fully withdrawable, and a caller
+    /// must never gate on it. This asserts the contradiction directly: zero reported, and a
+    /// real withdrawal in the same test.
+    function test_withdrawableNow_readsZeroOnThisVaultDespiteBeingWithdrawable() public {
+        _deposit(BEYOND_PSM3);
+        assertEq(adapter.withdrawableNow(), 0, "Vaults V2 reports no withdrawable amount");
+        vm.prank(core);
+        adapter.withdrawExact(500_000e6, makeAddr("payee"));
+        assertGt(adapter.valuationInUSDC(), 0, "yet the withdrawal succeeded, so the zero was not a liquidity bound");
+    }
+}
+
+/// @notice A vault that answers `asset()` with something other than USDC. The one thing no
+/// real Base venue could supply: a 4626 whose `asset()` both works and is wrong.
+contract AssetStub {
+    address public asset;
+
+    constructor(address asset_) {
+        asset = asset_;
+    }
+}

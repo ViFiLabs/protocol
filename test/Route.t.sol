@@ -7,7 +7,7 @@ import {MetaVifi} from "src/MetaVifi.sol";
 import {ViFiFactory} from "src/ViFiFactory.sol";
 import {ViFiRouter} from "src/ViFiRouter.sol";
 import {SSAMMHook} from "src/SSAMMHook.sol";
-import {SusdsAdapter} from "src/SusdsAdapter.sol";
+import {ERC4626Adapter} from "src/ERC4626Adapter.sol";
 import {SsammMath} from "src/SsammMath.sol";
 import {ChainlinkRateSource} from "src/ChainlinkRateSource.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
@@ -41,7 +41,7 @@ import {HookMiner} from "v4-periphery/test/shared/HookMiner.sol";
 /// because amplification flattens the curve near parity and steepens it away from parity.
 contract RouteTest is ForkFixture {
     MetaVifi internal meta;
-    SusdsAdapter internal adapter;
+    ERC4626Adapter internal adapter;
     ViFiFactory internal factory;
     SSAMMHook internal hook;
     ViFiRouter internal router;
@@ -78,7 +78,7 @@ contract RouteTest is ForkFixture {
         meta.setRouter(address(router));
         factory = new ViFiFactory(meta);
         meta.setFactory(address(factory));
-        adapter = new SusdsAdapter(address(meta), MAX_GAIN_BPS);
+        adapter = new ERC4626Adapter(address(meta), MAX_GAIN_BPS, Addresses.MORPHO_PRIME_USDC);
         meta.setAdapter(address(adapter));
     }
 

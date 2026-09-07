@@ -8,7 +8,7 @@ import {MetaVifiHarness} from "./MetaVifiHarness.sol";
 import {ViFiFactory} from "src/ViFiFactory.sol";
 import {ViFiRouter} from "src/ViFiRouter.sol";
 import {SSAMMHook} from "src/SSAMMHook.sol";
-import {SusdsAdapter} from "src/SusdsAdapter.sol";
+import {ERC4626Adapter} from "src/ERC4626Adapter.sol";
 import {ChainlinkRateSource} from "src/ChainlinkRateSource.sol";
 import {ExitMath} from "src/ExitMath.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
@@ -39,7 +39,7 @@ contract ContractionTest is ForkFixture {
     ViFiFactory internal factory;
     SSAMMHook internal hook;
     ViFiRouter internal router;
-    SusdsAdapter internal adapter;
+    ERC4626Adapter internal adapter;
     address internal rateSource;
 
     // Mirrors Expansion.t.sol's genesis sizing exactly.
@@ -65,7 +65,7 @@ contract ContractionTest is ForkFixture {
         router = new ViFiRouter(Addresses.POOL_MANAGER, address(meta));
         meta.setFloatStrategy(lp);
         meta.setRouter(address(router));
-        adapter = new SusdsAdapter(address(meta), MAX_GAIN_BPS);
+        adapter = new ERC4626Adapter(address(meta), MAX_GAIN_BPS, Addresses.MORPHO_PRIME_USDC);
         meta.setAdapter(address(adapter));
         factory = new ViFiFactory(meta);
         meta.setFactory(address(factory));
