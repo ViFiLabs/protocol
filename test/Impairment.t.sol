@@ -476,6 +476,10 @@ contract ImpairmentTest is ForkFixture {
 
         // Which is why one raw unit of loss, against tight books, is already stage 2's: there is
         // no slack for stage 1 to spend, so the Vault claim takes it off the top rung, `A_U`.
+        // This tail asserted a blanket `YieldImpairment` while stage 2 was unbuilt -- the
+        // pre-waterfall posture M6 replaces. What it was really demonstrating is unchanged and is
+        // why it is rewritten rather than dropped: with the books tight, stage 1 has NO capacity,
+        // so the very first raw unit of loss is already the Vault claim's. Only the answer moved.
         uint256 marked = meta.aycMarked(venue);
         uint256 floatBefore = meta.aU();
         _repriceVenue(marked - 1);

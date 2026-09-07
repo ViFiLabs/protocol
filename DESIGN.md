@@ -1,7 +1,7 @@
 # POC: renting the protocol
 
 > Design spec for the rented-infrastructure POC, built on branch `poc/external-infra`.
-> Milestones 1, 2 (M2a-M2e), 3, 4 and 5 are delivered; the round trip works end to end and the
+> Milestones 1, 2 (M2a-M2e), 3, 4, 5 and 6 are delivered; the round trip works end to end and the
 > airlock buckets are split. Nothing is
 > deployed anywhere —
 > the whole thing lives as fork tests against pinned Base mainnet.
@@ -23,6 +23,35 @@ the ~708-line async epoch vault it omits rather than rents, the ~78-line PSM
 adapter and the ~80-line cooldown — all three sized under "Prior art". Against
 5,820 that is still close to a **5x** reduction (5,820/1,200 ≈ 4.8), and unlike
 17x it survives being quoted back at us.
+
+> **Recounted at the end of M6: 1,480 code.** Comparable scope is **1,480 + 708 + 80 = 2,268**
+> against 5,820, a **2.57x** reduction, down from 2.64x. **+60 code lines.**
+>
+> M6 replaced `markYield`'s blanket refusal of a negative mark with canon's ordered absorption:
+> **stage 1**, where a loss inside unrecognised gain books nothing at all, and **stage 2**, the
+> Vault claim descending `A_U → H_U → Q_U → C_U` with the purse last, because a collateral event
+> should degrade repricing capacity only as a final resort. Before this, a one-wei loss reverted
+> the entire mark.
+>
+> **The order is the deliverable, and the tests had to be built to prove it.** Every
+> total-absorbed assertion passed under *both* ordering mutations — a test that checks only the
+> sum absorbed passes happily with the purse drained first, which is the precise failure canon
+> warns against. It is caught only because the tests stop mid-rung and assert what sits behind
+> them.
+>
+> **Two findings outrank the code.** First, stage 4 is not merely unbuilt but *blocked*: canon
+> reaches Beta only past **all realized vault equity**, which is stage 3's output, and stage 3 is
+> itself the collateral-driven door into termination. Absorbing `B_U` early would invert the
+> seniority the section exists to enforce. Second, **stage 1 is structurally vacuous with a single
+> venue** — measured, `M_U == idle + aycMarked`, so slack is negative exactly when the impairment
+> branch fires. Canon's first stage is a *multi-venue* mechanism, dormant until a second venue
+> carries unrecognised gain. Neither was visible from reading; both came out of building it.
+>
+> **A process note, because it cost real time.** Two implementers and this session ended up
+> writing `src/MetaVifi.sol` concurrently, and a commit landed that did not compile — one agent's
+> half-finished patch captured by another's `commit -a`. The tree was restored and the partial
+> work discarded rather than salvaged, on the rule that a task lands as one reviewable unit. The
+> failure was in dispatch, not in either agent: both detected the collision and stopped.
 
 > **Recounted at the end of M5: 1,420 code.** Comparable scope is **1,420 + 708 + 80 = 2,208**
 > against 5,820, a **2.64x** reduction, down from 2.68x. **+38 code lines.**
