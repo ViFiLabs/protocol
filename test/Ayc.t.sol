@@ -664,7 +664,7 @@ contract AycTest is ForkFixture {
     /// against `mulDiv` on each currency's own `E_U` rather than against each other.
     /// @dev AND THE FLOORED REMAINDER STAYS UNRECOGNIZED. Each share floors, so the two can
     /// sum a unit under the gain; the watermark advances by what was BOOKED, so the residue
-    /// is still canon's slack (`:154`) and a later mark picks it up. Asserted both ways --
+    /// is still canon's slack (`:158`) and a later mark picks it up. Asserted both ways --
     /// the watermark equals the booked total, and the gap to the live valuation is the
     /// remainder rather than zero.
     function test_markYield_splitsAcrossCurrenciesInProportionToEu() public {

@@ -2230,7 +2230,7 @@ contract MetaVifi is IMetaVifi {
     /// share floors, so the shares can sum to a few raw units under the gain; the watermark
     /// advances by what was actually BOOKED, not by the live valuation, so the remainder
     /// stays in canon's own slack term — "the slack is yield earned but not yet booked"
-    /// (`:154`) — and is picked up by a later mark. Advancing the watermark to `live` would
+    /// (`:158`) — and is picked up by a later mark. Advancing the watermark to `live` would
     /// destroy it; sweeping it to `aU` would re-open the divergence this closes.
     /// @dev IT IS THE ONE MUTATING PATH THAT DOES NOT REFUSE A TERMINATED VFE, because it is
     /// not addressed to one: it takes no `id` and marks the whole AYC position, so a refusal

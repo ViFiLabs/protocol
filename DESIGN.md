@@ -1,8 +1,8 @@
 # POC: renting the protocol
 
 > Design spec for the rented-infrastructure POC, built on branch `poc/external-infra`.
-> Milestones 1, 2 (M2a-M2e), 3, 4, 5 and 6 are delivered; the round trip works end to end and the
-> airlock buckets are split. Nothing is
+> Milestones 1, 2 (M2a-M2e), 3, 4, 5, 6 and 7 are delivered; the round trip works end to end, the
+> airlock buckets are split, and a VFE can be terminated exactly. Nothing is
 > deployed anywhere —
 > the whole thing lives as fork tests against pinned Base mainnet.
 
@@ -15,7 +15,9 @@ subtraction is the protocol's irreducible core. This POC measures what survives.
 The number to beat is `vifi-v4-hooks`, which implements the same protocol on
 deployed Uniswap v4 in **5,820 LoC** of first-party Solidity. At the end of
 milestone 1 this design's owned surface **measures 638 lines, 348 of them code**
-(see "What we own").
+(see "What we own"). **That 5,820 is a RAW line count and this 348 is a code count**
+— the M7 recount below is the first to put both sides on one rule, and re-derives
+every ratio in this document on it.
 
 Divide those two and you get 17x, which is not the number. At **comparable
 scope** this design would owe roughly **1,200 lines**: the 348 delivered, plus
@@ -23,6 +25,116 @@ the ~708-line async epoch vault it omits rather than rents, the ~78-line PSM
 adapter and the ~80-line cooldown — all three sized under "Prior art". Against
 5,820 that is still close to a **5x** reduction (5,820/1,200 ≈ 4.8), and unlike
 17x it survives being quoted back at us.
+
+> **Recounted at the end of M7: 1,563 code — and the ratio is RE-DERIVED rather than extended,
+> because the counting rule had never been applied to the other side of it. It has been now.**
+>
+> **The rule, stated once and verified rather than assumed.** Every `*.sol` under `src/`,
+> recursively; **raw** is every line, **code** drops blank lines and comment-only lines (`//`,
+> and `/* … */` tracked across the block). This is M1's rule unchanged — it reproduces the
+> recorded M6 figure of **1,480 exactly** at `beb3720`, the commit that wrote it — so nothing
+> below is a rule change on this side.
+>
+> **The 5,820 is `vifi-v4-hooks`'s RAW count, and every recount in this document has divided it
+> by our CODE count.** The caveat every recount since M2b has carried — *"the counting rule
+> on the other side of it is not ours"* — turns out to be answerable: `vifi-v4-hooks` is on disk
+> as the sibling checkout `../univifi` (`origin git@github.com:ViFiLabs/vifi-v4-hooks`). Same
+> rule, their `src/`: **5,820 raw / 3,905 code** across 27 files. The raw figure reproduces the
+> standing 5,820 **to the line**, which is the proof of what it always was. Two independent
+> cross-checks agree: "Prior art" below sizes `VifiUSDC` at 708, `RecallVault` at 338, `IERC7540`
+> at 47 and the AYC adapter layer at 433, and all four are raw counts under this rule; and D35's
+> *"univifi's 370/225"* is exactly their `SSAMMHook`'s raw / code pair. Their `src/` last changed
+> 2026-08-20, before M1 took its measurement, so both counts are of one tree.
+>
+> **The comparable-scope adjustment carries the same mixing.** The ~708 added for the async epoch
+> vault is `VifiUSDC.sol`'s **raw**; its code is **434**. The ~80 for the cooldown τ is an estimate
+> with nothing measured behind it — though it is worth recording that `vifi-v4-hooks` *does*
+> implement τ, inside its `SSAMMHook` (`src/hooks/SSAMMHook.sol:38`, `:269`), and that hook's
+> whole **225** code lines carry τ **and** the PFP machinery ours lacks against our **175**. So 80
+> is generous to the denominator rather than flattering to the ratio, and is left standing.
+>
+> | basis | this design | `vifi-v4-hooks` | ratio |
+> |---|---|---|---|
+> | **code vs code** — like-for-like | 1,563 + 434 + 80 = **2,077** | **3,905** | **1.88x** |
+> | code vs raw — the standing arithmetic, extended | 1,563 + 708 + 80 = 2,351 | 5,820 | 2.48x |
+> | raw vs raw | 4,997 + 708 + 80 = 5,785 | 5,820 | 1.01x |
+>
+> **1.88x is the number.** The raw-vs-raw row is not a third opinion — it measures this
+> document's own commenting rather than either implementation. `MetaVifi.sol` is **2,869 raw
+> against 733 code**: nearly three quarters of it is the docblocks carrying the canon citations
+> and the measurements, and those are a deliverable of this POC rather than surface it owes.
+> Code against code is the basis that compares implementations. Restated on it, the trend keeps
+> its shape and loses about a third of its height (M1 and M2b carry the PSM adapter estimate,
+> **51 code** — their `SkyPsmAdapter` is 78 raw / 51 code — for the reason the M2d block gives;
+> M2c built it and the rows from there do not):
+>
+> | milestone | code | comparable scope | vs 3,905 | (as previously published, vs 5,820) |
+> |---|---|---|---|---|
+> | M1 | 348 | 913 | 4.28x | 4.8x |
+> | M2b | 920 | 1,485 | 2.63x | 3.26x |
+> | M2c | 1,021 | 1,535 | 2.54x | 3.22x |
+> | M2d | 1,269 | 1,783 | 2.19x | 2.83x |
+> | M2e | 1,140 | 1,654 | 2.36x | 3.02x |
+> | M3 | 1,313 | 1,827 | 2.14x | 2.77x |
+> | M4 | 1,366 | 1,880 | 2.08x | 2.70x |
+> | M5 | 1,420 | 1,934 | 2.02x | 2.64x |
+> | M6 | 1,480 | 1,994 | 1.96x | 2.57x |
+> | **M7** | **1,563** | **2,077** | **1.88x** | 2.48x |
+>
+> **A correction to M6's own figure, found while recounting.** M6 was published at 1,480, measured
+> at `beb3720`; its **last** commit, `61733ef`, collapsed the waterfall absorption into one loop
+> and gave **13 code lines back** — so M6's net was **+47**, not the +60 it published, and the tree
+> M7 started from was **1,467**. The recount missed it by one commit; the row below is left at the
+> published 1,480 so the two columns compare like with like. M7 therefore adds **+96 code**
+> against what actually shipped: `MetaVifi` 643 → 733, `ViFiFactory` +2, and a
+> new four-line `src/interfaces/IMetaVifi.sol` holding the single event declaration. Against
+> **+487 raw** — five raw lines per code line, all of it docblock.
+>
+> **What M7 bought: canon's Theorem 2, exactly, through one of its three doors.** `terminate(id)`
+> locks the rate, unwinds the whole vpAMM position balanced, exercises the protocol's own parked
+> fiat, and partitions the escrow into the Vault's share, the rent and the user claim — with the
+> conservation identity (`core-maths.md:860`, "the buckets sum to exactly the claims") asserted as
+> an exact equality, no flooring tolerance. Eight mutating doors then refuse a terminated VFE, and
+> `markYield` — protocol-wide, so it cannot refuse — skips terminated entries in **both**
+> directions of the mark while `M_U` keeps counting them. Details in
+> [DESIGN-custody.md](DESIGN-custody.md) D53-D57.
+>
+> **The waterfall's true state, because the M6 block below is now half stale.** Stages 1 and 2
+> landed in M6; **stage 3's termination is this milestone**. Stages 4 and 5 remain unbuilt, and
+> stage 4's dependency on stage 3 is unchanged and load-bearing: canon reaches Beta only "past
+> *all* realized vault equity" (`:429`), which is stage 3's output, and stage 3a's protocol-wide
+> pro-rata gauge — the `z*+r*` split ordered weakest-first by ascending `δ` — is still not built.
+> So the ladder is **not** absent, and it is **not** complete: it is 1, 2 and half of 3.
+>
+> **Termination is one door of three, and that is structural rather than a shortcut.** Canon
+> reaches Theorem 2 by "the governance judgment on an exogenously strained VFE …, the
+> liquidity-driven recall plan (§8.1), or the mandatory collateral-driven stage of the loss
+> ladder" (`:848`). This POC has no roles tier, no epoch and no Allocator, so the first two have
+> **no caller** — building them means building their callers first. The third needs no role at
+> all, because canon makes its execution "mandatory and unvetoable" (`:429`). The same absence
+> makes the guard narrow: with no pro-rata gauge, `terminate` fires on *this VFE's own* liquid
+> capacity, which is exact for a single VFE and **conservative for several** — it can refuse a
+> termination the split would have required, never authorize one it would not.
+>
+> **The claim paths are deliberately absent, and the consequence is that a terminated VFE's user
+> money sits in `S_U` with no exit.** That is incomplete rather than wrong — nothing can be paid
+> out incorrectly — and it is why the conservation test carries the milestone alone. Building
+> `claimFiat`/`claimBeta` here would invert seniority: the collateral door is by definition a
+> shortfall, so it is precisely the case where stages 4 and 5 still have work, and canon puts both
+> ahead of any payout. `Q_U` needs no claim path at all — it rides the vault's own collapse into
+> `A_U`, which `navL()` counts, so the Vault owns it through the share price. Only `B_U` is left
+> with a claim of its own and no door.
+>
+> **And a limitation this milestone measured rather than inherited quietly: `MetaVifi` is 1,015
+> bytes OVER EIP-170 and is not deployable.** Runtime 25,591 against the 24,576 limit. It is
+> pre-existing — the M7 ledger records 25,357 / −781 before this milestone's refusals, which added
+> 234, the smallest of four forms tried — and it went unnoticed
+> because D1 deleted the `snapshots/` directory that `AGENTS.md` §11's size gate reads. The
+> contrast with the prior art is the point: `vifi-v4-hooks`'s `VARQCore` holds **+1,285 bytes of
+> headroom** off "six delegatecalled-library extractions" (`univifi/AUDIT.md:120`). Our singleton
+> has none, and `MetaVifi.sol` alone is 47% of this POC's owned code. It also hard-constrains the
+> decided follow-up of de-permissioning the router: one candidate shape has `MetaVifi` reabsorbing
+> the `unlockCallback` M2b moved out, which would make the overage worse.
 
 > **Recounted at the end of M6: 1,480 code.** Comparable scope is **1,480 + 708 + 80 = 2,268**
 > against 5,820, a **2.57x** reduction, down from 2.64x. **+60 code lines.**
@@ -42,7 +154,9 @@ adapter and the ~80-line cooldown — all three sized under "Prior art". Against
 > **Two findings outrank the code.** First, stage 4 is not merely unbuilt but *blocked*: canon
 > reaches Beta only past **all realized vault equity**, which is stage 3's output, and stage 3 is
 > itself the collateral-driven door into termination. Absorbing `B_U` early would invert the
-> seniority the section exists to enforce. Second, **stage 1 is structurally vacuous with a single
+> seniority the section exists to enforce. *(M7 built that door — see the block above. Stage 4's
+> dependency is unchanged: stage 3a's pro-rata gauge is still not built, so "all realized vault
+> equity" is still not a quantity this protocol can produce.)* Second, **stage 1 is structurally vacuous with a single
 > venue** — measured, `M_U == idle + aycMarked`, so slack is negative exactly when the impairment
 > branch fires. Canon's first stage is a *multi-venue* mechanism, dormant until a second venue
 > carries unrecognised gain. Neither was visible from reading; both came out of building it.
@@ -648,6 +762,16 @@ decision rather than a default:
    `setFloatStrategy`; the router composes the mint leg with the forward swap that delivers a
    user their `W_F`. Unset, nothing can mint. `unlockCallback` is gated on the PoolManager,
    the only address that may call it and only ever inside a lock v4 has already established.
+
+   **`onlyRouter` is slated to go, and the removal is not a one-line deletion** (decided
+   2026-09-08, mechanism deliberately left open until the impairment waterfall is complete).
+   The router is meant to be permissionless — anyone may deploy one — and the obstacle is that
+   the coupling runs **both** ways: `expansion` and `contraction` call OUT into the bound
+   router mid-body and trust what comes back, which is the other half of what the gate buys.
+   `vifi-v4-hooks` carries no router binding at all, by inverting the direction — its router
+   performs the swap and hands the core the result. The competing shape, `MetaVifi` reabsorbing
+   the `unlockCallback` M2b moved out, is now hard-constrained by the EIP-170 overage recorded
+   in the M7 block above.
 
 Read that as a whitelist rather than as a rule with exceptions. The gap the reviews found
 was an unguarded **pointer**, not an unguarded entry point in general: three separate

@@ -78,7 +78,7 @@ contract TerminationTest is ForkFixture {
     uint256 internal constant MINT_IN_2 = 4_000e6;
     uint256 internal constant MINT_IN_3 = 25_000e6;
 
-    /// @dev Canon's float leg `A_U -> H_U` (`:419`), run once per genesis so the hub is non-empty
+    /// @dev Canon's float leg `A_U -> H_U` (`:417`), run once per genesis so the hub is non-empty
     /// on ENTRY. `registerCurrency` ends on the P6 row that moves the whole buffer to headroom
     /// (`core-maths.md:566`), so genesis publishes `H_U = 0` -- and "H_U collapsed" against a hub
     /// that was empty before the call would only be testing what the exercise credited, not what
