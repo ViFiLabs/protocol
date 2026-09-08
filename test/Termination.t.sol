@@ -71,6 +71,13 @@ contract TerminationTest is ForkFixture {
     /// pool and leave the parked books untouched.
     uint256 internal constant MINT_IN = 10_000e6;
 
+    /// @dev Two more entry volumes, deliberately unequal to `MINT_IN` and to each other, for the
+    /// multi-currency fixtures below. The `∝ E_U` spread (`:429`) is only DISTINGUISHABLE from an
+    /// even split or a bucket-weighted one when the escrows it weights by actually differ, and
+    /// the provisions are all `PROVISION` -- so the mint is what has to separate them.
+    uint256 internal constant MINT_IN_2 = 4_000e6;
+    uint256 internal constant MINT_IN_3 = 25_000e6;
+
     /// @dev Canon's float leg `A_U -> H_U` (`:419`), run once per genesis so the hub is non-empty
     /// on ENTRY. `registerCurrency` ends on the P6 row that moves the whole buffer to headroom
     /// (`core-maths.md:566`), so genesis publishes `H_U = 0` -- and "H_U collapsed" against a hub
@@ -139,10 +146,7 @@ contract TerminationTest is ForkFixture {
     /// residual and its loss the same number. `Impairment.t.sol`'s `_fixtureWithEveryStageFunded`
     /// establishes the same posture for the same reason.
     function _genesis(uint256 buffer, string memory symbol) internal returns (bytes32 id) {
-        id = _openCurrency(buffer, symbol);
-        _seed(id); // S_G > 0, without which `_splitFee` folds beta into alpha
-        _mintWithFee(id, MINT_IN); // and only now do Q_U and B_U carry anything
-        meta.pushToHub(id, HUB_PUSH); // canon's float leg; genesis leaves H_U at zero
+        id = _fundedCurrency(buffer, symbol, MINT_IN);
         meta.deployIdle(IERC20(Addresses.USDC).balanceOf(address(meta)));
 
         MetaVifi.Currency memory c = meta.currency(id);
@@ -152,6 +156,18 @@ contract TerminationTest is ForkFixture {
         assertEq(_idle(), 0, "nothing idle, so the books are tight and the loss IS the residual");
         assertEq(_mU(id), meta.aycMarked(address(adapter)), "M_U == the watermark with nothing idle");
         assertGt(meta.aU(), 0, "not vacuous: A_U is non-empty, so the first stage of the claim is real");
+    }
+
+    /// @dev ONE currency with every stage of the Vault claim funded, and NOTHING deployed to the
+    /// venue -- `Impairment.t.sol`'s `_fixtureWithEveryStageFunded` broken out per currency, so a
+    /// registry of two or three is assembled from the same four calls the one-currency fixture
+    /// makes rather than from a second recipe. The deploy is the caller's because it is the step
+    /// that has to happen ONCE, after the last currency, or the books are not tight.
+    function _fundedCurrency(uint256 buffer, string memory symbol, uint256 mintIn) internal returns (bytes32 id) {
+        id = _openCurrency(buffer, symbol);
+        _seed(id); // S_G > 0, without which `_splitFee` folds beta into alpha
+        _mintWithFee(id, mintIn); // and only now do Q_U and B_U carry anything
+        meta.pushToHub(id, HUB_PUSH); // canon's float leg; genesis leaves H_U at zero
     }
 
     /// @dev Genesis alone -- no Guarantor seed, no fee-bearing entry, no hub push. Split out
@@ -240,8 +256,38 @@ contract TerminationTest is ForkFixture {
         ids[0] = a;
     }
 
+    function _ids(bytes32 a, bytes32 b) internal pure returns (bytes32[] memory ids) {
+        ids = new bytes32[](2);
+        ids[0] = a;
+        ids[1] = b;
+    }
+
+    function _ids(bytes32 a, bytes32 b, bytes32 c) internal pure returns (bytes32[] memory ids) {
+        ids = new bytes32[](3);
+        ids[0] = a;
+        ids[1] = b;
+        ids[2] = c;
+    }
+
+    /// @dev Canon's `E_U = S_U + Q_U + B_U + H_U` (`:147`) for one entry -- the weight the
+    /// `∝ E_U` spread divides by, and `Impairment.t.sol`'s `_escrowOf` verbatim. Read off the
+    /// four fields rather than off any contract helper: a test that asked the contract for the
+    /// sum it is checking would agree with it however wrong it was.
+    function _escrowOf(bytes32 id) internal view returns (uint256) {
+        MetaVifi.Currency memory c = meta.currency(id);
+        return c.sU + c.qU + c.bU + c.hU;
+    }
+
     function _mU(bytes32 id) internal view returns (uint256) {
-        return BackingBound.mU(meta, _ids(id));
+        return _mU(_ids(id));
+    }
+
+    /// @dev The bound's left side over a registry of several, and the terminated entry is IN it:
+    /// `BackingBound.mU` sums the four-term escrow of every id it is handed, which is exactly
+    /// what `M_U` asks (`:154`) -- whether custody holds the dollars behind every booked claim,
+    /// closed venues included.
+    function _mU(bytes32[] memory ids) internal view returns (uint256) {
+        return BackingBound.mU(meta, ids);
     }
 
     function _valueAum() internal view returns (uint256) {
@@ -253,8 +299,17 @@ contract TerminationTest is ForkFixture {
     /// compares the residual against. `B_U` is NOT in it: Beta is stage 4 and cannot precede
     /// stage 3.
     function _vaultClaim(bytes32 id) internal view returns (uint256) {
-        MetaVifi.Currency memory c = meta.currency(id);
-        return meta.aU() + c.hU + c.qU + meta.cU(id);
+        return _vaultClaim(_ids(id));
+    }
+
+    /// @dev The same claim over a registry of several, which is what `terminate`'s guard and
+    /// `markYield`'s refusal both actually read: `_vaultClaimTotal` enumerates every entry.
+    function _vaultClaim(bytes32[] memory ids) internal view returns (uint256 total) {
+        total = meta.aU();
+        for (uint256 i = 0; i < ids.length; i++) {
+            MetaVifi.Currency memory c = meta.currency(ids[i]);
+            total += c.hU + c.qU + meta.cU(ids[i]);
+        }
     }
 
     /// @dev Canon's `z* + r*` gauge (`:429`) as `terminate` reads it: the removable pool depth
@@ -280,12 +335,59 @@ contract TerminationTest is ForkFixture {
         _repriceVenue(meta.aycValue() - residual);
     }
 
+    /// @dev THE SAME REPRICE, SIZED AGAINST `M_U` DIRECTLY, because `_impairByResidual` above
+    /// cannot be used once the registry holds more than the one currency it was written for: it
+    /// leans on `M_U == aycValue()`, which the tight single-currency books give it and a second
+    /// entry (or a first impairment already standing) does not. `residual` is canon's own
+    /// `M_U - value(AUM)` (`:429`) either way, and the mechanism is one `previewRedeem` mock in
+    /// both -- a second way to impair would be a second thing to keep true.
+    function _impairTo(uint256 residual, bytes32[] memory ids) internal {
+        _repriceVenue(BackingBound.mU(meta, ids) - _idle() - residual);
+    }
+
     /// @dev The one state every happy-path test below starts from: the residual is one raw unit
     /// past the point where BOTH guard halves are satisfied, so each is exercised at its own
     /// boundary rather than by a loss so large that either would have opened the door.
     function _atTheDoor() internal returns (bytes32 id) {
         id = _terminable();
         _impairByResidual(_vaultClaim(id) + _capacity(id) + 1);
+    }
+
+    /// @dev The state everything below Task 1's own suite starts from: a REAL termination, driven
+    /// through `terminate` at the same one-unit-past-the-boundary door every test above uses.
+    /// There is deliberately no second way to set the flag -- `terminate` is its only writer, and
+    /// a fixture that reached the state by any other route would be testing a state the contract
+    /// cannot be in.
+    function _terminated() internal returns (bytes32 id) {
+        id = _atTheDoor();
+        meta.terminate(id);
+    }
+
+    /// @dev A registry with one CLOSED entry and one live one. The live sibling is what makes the
+    /// refusals a statement about the entry rather than about the registry: an implementation
+    /// that refused whenever ANY currency was terminated would pass all eight refusal tests.
+    function _terminatedAndOneLive() internal returns (bytes32 dead, bytes32 live) {
+        dead = _fundedCurrency(ZETA_HALF, "vNGN", MINT_IN);
+        live = _fundedCurrency(ZETA_HALF, "vGHS", MINT_IN_2);
+        meta.deployIdle(_idle());
+        bytes32[] memory ids = _ids(dead, live);
+        _impairTo(_vaultClaim(ids) + _capacity(dead) + 1, ids);
+        meta.terminate(dead);
+    }
+
+    /// @dev One closed entry and TWO live ones, which is the smallest registry in which the skip
+    /// is OBSERVABLE at all. With a single live VFE the denominator makes no difference: pass 1
+    /// hands it a smaller share, pass 2 sweeps the rest back onto the same entry, and the final
+    /// state is identical. It takes a second live VFE for the shares to be distinguishable from
+    /// what a registration-order sweep produces.
+    function _terminatedAmongTwoLive() internal returns (bytes32 dead, bytes32 liveA, bytes32 liveB) {
+        dead = _fundedCurrency(ZETA_HALF, "vNGN", MINT_IN);
+        liveA = _fundedCurrency(ZETA_HALF, "vGHS", MINT_IN_2);
+        liveB = _fundedCurrency(ZETA_HALF, "vKES", MINT_IN_3);
+        meta.deployIdle(_idle());
+        bytes32[] memory ids = _ids(dead, liveA, liveB);
+        _impairTo(_vaultClaim(ids) + _capacity(dead) + 1, ids);
+        meta.terminate(dead);
     }
 
     /*  the guard, both halves, at their boundaries  */
@@ -791,5 +893,310 @@ contract TerminationTest is ForkFixture {
 
         vm.expectRevert(abi.encodeWithSelector(MetaVifi.LiquidCapacityCovers.selector, capacity, unmet));
         meta.terminate(drained);
+    }
+
+    /*  the refusals: a terminated VFE is not a venue  */
+
+    /// @dev CANON CLOSES THE VENUE, NOT JUST THE POSITION. A VFE that reached this door "is no
+    /// longer a functioning venue and terminates" (`core-maths.md:429`), and Theorem 2 leaves the
+    /// rent and the user claim "held static awaiting collection" (`:848`) -- so there is no row
+    /// left for an issuance, an exit, a hub move, a depth change or an airlock pass to book
+    /// against. Eight external doors, one error, one gate: the `notTerminated(id)` modifier, at
+    /// FRE-PI's F step so closure is answered before any door considers its own arguments.
+    /// @dev THE ONE THAT MATTERS MOST IS `pushToHub`, AND IT IS NOT A REVERT AT ALL. Drop the
+    /// modifier and that call SUCCEEDS: the float pays dollars into a closed venue's `H_U`, a
+    /// book with no door left to pay them back out of, and says nothing. A wrong revert is a bug
+    /// a caller can see; this one is money accepted into a dead book in silence.
+    /// @dev WHAT KILLS EACH TEST BELOW. `CurrencyTerminated` is thrown from exactly one place, so
+    /// pinning it selector-and-payload proves the gate fired rather than that the call happened
+    /// to fail. MEASURED, by dropping the modifier and re-running these eight: besides
+    /// `pushToHub` above, `expansion` and `contraction` revert on a token allowance;
+    /// `pullFromHub`, `addDepth` and `deployHubToHeadroom` answer `PullExceedsHub(_, 0)`;
+    /// `removeDepth` answers `ParkedFiatShortfall`; `convertExcessHeadroom` answers
+    /// `HeadroomWithinCap`. Seven true statements about the wrong question and one silent
+    /// success, and `vm.expectRevert` on the exact bytes fails on every one of them.
+    /// @dev `markYield` IS NOT IN THIS SECTION AND MUST NOT BE. It takes no `id` and marks the
+    /// whole AYC position, so refusing it would let one closed venue stop every live VFE from
+    /// being marked. It is made terminated-AWARE instead -- see the mark section below.
+    function test_expansion_refusesATerminatedVfe() public {
+        bytes32 id = _terminated();
+
+        vm.prank(address(router));
+        vm.expectRevert(abi.encodeWithSelector(MetaVifi.CurrencyTerminated.selector, id));
+        meta.expansion(id, MINT_IN, address(this));
+    }
+
+    /// @dev The exit door, and the one refusal with a consequence worth stating: after this
+    /// milestone a holder's money sits in `S_U` with no way out, because canon settles it at
+    /// stage 5 pro-rata from remaining custody (`:429`) and stage 5 is M8. Refusing is what stops
+    /// a first-come-first-served drain in the meantime -- §10 opens by rejecting exactly that,
+    /// "the exit must pay the ledger, not whoever grabbed first" (`:848`).
+    function test_contraction_refusesATerminatedVfe() public {
+        bytes32 id = _terminated();
+
+        vm.prank(address(router));
+        vm.expectRevert(abi.encodeWithSelector(MetaVifi.CurrencyTerminated.selector, id));
+        meta.contraction(id, 1e18, address(this));
+    }
+
+    /// @dev Canon's float leg `A_U -> H_U` (`:417`; `:419` is P5, which the constant above
+    /// mis-cites). This is the one door of the eight that would
+    /// SUCCEED without the guard -- the float is non-empty and a closed VFE's hub takes a credit
+    /// as readily as a live one's -- so it is the refusal that is provably not its arguments.
+    function test_pushToHub_refusesATerminatedVfe() public {
+        bytes32 id = _terminated();
+        assertGt(meta.maxDraw(), 1e6, "not vacuous: the float really could fund this push");
+
+        vm.expectRevert(abi.encodeWithSelector(MetaVifi.CurrencyTerminated.selector, id));
+        meta.pushToHub(id, 1e6);
+    }
+
+    function test_pullFromHub_refusesATerminatedVfe() public {
+        bytes32 id = _terminated();
+
+        vm.expectRevert(abi.encodeWithSelector(MetaVifi.CurrencyTerminated.selector, id));
+        meta.pullFromHub(id, HUB_PUSH);
+    }
+
+    function test_addDepth_refusesATerminatedVfe() public {
+        bytes32 id = _terminated();
+
+        vm.expectRevert(abi.encodeWithSelector(MetaVifi.CurrencyTerminated.selector, id));
+        meta.addDepth(id, 1e6);
+    }
+
+    /// @dev P8. It is refused even though `terminate` composes the same row internally, and that
+    /// is the point of the composition being internal: canon calls the stage "mandatory and
+    /// unvetoable" (`:429`) and gives it `_pullVpamm`/`_burn`, never the caller-facing door, so
+    /// shutting the door does not shut the stage.
+    function test_removeDepth_refusesATerminatedVfe() public {
+        bytes32 id = _terminated();
+
+        vm.expectRevert(abi.encodeWithSelector(MetaVifi.CurrencyTerminated.selector, id));
+        meta.removeDepth(id, 1e18);
+    }
+
+    function test_deployHubToHeadroom_refusesATerminatedVfe() public {
+        bytes32 id = _terminated();
+
+        vm.expectRevert(abi.encodeWithSelector(MetaVifi.CurrencyTerminated.selector, id));
+        meta.deployHubToHeadroom(id, 1e6);
+    }
+
+    function test_convertExcessHeadroom_refusesATerminatedVfe() public {
+        bytes32 id = _terminated();
+
+        vm.expectRevert(abi.encodeWithSelector(MetaVifi.CurrencyTerminated.selector, id));
+        meta.convertExcessHeadroom(id);
+    }
+
+    /// @dev THE REFUSAL IS ADDRESSED TO THE ENTRY, NOT TO THE REGISTRY, and the eight tests above
+    /// cannot tell the difference on their own: a gate that refused whenever ANY
+    /// currency was terminated would pass every one of them -- the modifier takes the `id`, and
+    /// this is what says so. Here a live sibling shares the
+    /// registry with a closed one and its own airlock still turns -- the float leg in, the buffer
+    /// deployed to headroom, the excess harvested back, the hub returned to the float.
+    /// @dev FOUR DOORS AND NOT ALL EIGHT, deliberately. These four move only USD buckets, so they
+    /// compose into one deterministic sequence with no pool interaction to make the assertion
+    /// about anything else; the four that touch the vpAMM or the router have their happy paths
+    /// pinned in their own suites. What is being distinguished here is per-entry from
+    /// registry-wide, and one door would do it -- four is the cheap margin.
+    function test_theRefusalsAreAddressedToTheClosedEntryAndNotTheRegistry() public {
+        (bytes32 dead, bytes32 live) = _terminatedAndOneLive();
+        assertTrue(meta.currency(dead).terminated, "not vacuous: there really is a closed entry present");
+        assertFalse(meta.currency(live).terminated, "and the sibling really is live");
+        uint256 hubBefore = meta.currency(live).hU;
+        uint256 purseBefore = meta.cU(live);
+
+        meta.pushToHub(live, 1e6); // A_U -> H_U
+        meta.deployHubToHeadroom(live, 1e6); // P6, H_U -> C_U
+        uint256 harvested = meta.convertExcessHeadroom(live); // P5, C_U -> H_U
+        meta.pullFromHub(live, harvested); // H_U -> A_U
+
+        assertGt(harvested, 0, "not vacuous: P5 really had excess to harvest, so the call did work");
+        assertEq(meta.cU(live), purseBefore + 1e6 - harvested, "the purse took P6's deploy and gave back P5's harvest");
+        assertEq(meta.currency(live).hU, hubBefore, "and the hub closed where it opened, all four legs having run");
+        assertEq(meta.currency(dead).hU, 0, "the closed entry was never touched by any of it");
+    }
+
+    /*  the mark: terminated books are static in BOTH directions  */
+
+    /// @dev `markYield` DOES NOT REFUSE, and this is the test that says so rather than the
+    /// absence of one. It is protocol-wide -- no `id`, one AYC position -- so a refusal would let
+    /// a single closed venue brick the mark for every live VFE in the registry.
+    /// @dev AND THE CLOSED ENTRY TAKES NO SHARE OF THE GAIN. Canon's P4 lands recognized yield
+    /// "in the VFE *as headroom*: `E_U' = E_U + y`, `S_U' = S_U + y`, hence `C_U' = C_U + y`"
+    /// (`:427`) -- a credit to the convergence purse, which pays for repricing. A closed venue
+    /// has no repricing left to fund and its Vault share has already collapsed through the hub to
+    /// the float (`:848`), so the credit would land on a purse no door can reach: every one of
+    /// the eight above refuses, and the `C_U` stage of an impairment could not spend it back out
+    /// either. Its escrow sits where `A_U` already sits -- custody behind a claim, with no purse
+    /// of its own -- and canon gives `A_U` no P4 row for the same reason.
+    /// @dev WHAT KILLS IT, BOTH HALVES SEPARATELY. Put the denominator back on `_escrowTotal` and
+    /// the live VFE takes `gain * E_live/(E_live + E_dead)` instead of the whole gain, so the
+    /// third assertion fails; drop the `continue` and the closed entry's `S_U` grows by its own
+    /// share, so the second fails. The first pins that a single live VFE takes the mark whole,
+    /// which is what makes the other two exact rather than approximate.
+    function test_markYield_givesATerminatedVfeNoShareOfTheGain() public {
+        (bytes32 dead, bytes32 live) = _terminatedAndOneLive();
+        uint256 marked = meta.aycMarked(address(adapter));
+        uint256 gain = 500e6;
+        _repriceVenue(marked + gain);
+        MetaVifi.Currency memory deadBefore = meta.currency(dead);
+        uint256 liveBefore = meta.currency(live).sU;
+        assertGt(_escrowOf(dead), 0, "not vacuous: the closed entry carries escrow a split could credit");
+        assertEq(meta.cU(dead), 0, "and its purse is exactly zero, which is what terminate left");
+
+        uint256 y = meta.markYield();
+
+        assertEq(y, gain, "the mark ran at all: one live VFE takes the whole recognition");
+        assertEq(meta.currency(dead).sU, deadBefore.sU, "the closed entry took none of it -- held static (`:848`)");
+        assertEq(meta.currency(live).sU - liveBefore, gain, "and the live one took all of it, not a fraction");
+        assertEq(meta.cU(dead), 0, "so the closed purse is still zero and no door is needed to drain it");
+    }
+
+    /// @dev THE IMPAIRMENT SPREAD READS THE LIVE SET ALONE (`:429` spreads the per-VFE stages
+    /// `∝ E_U`; `:848` holds a terminated entry's claims static). Two live VFEs are what make
+    /// that OBSERVABLE: with one, a denominator that wrongly counted the closed entry would hand
+    /// it a smaller pass-1 share and pass 2 would sweep the difference straight back onto the same
+    /// entry, landing on an identical state. With two, the sweep runs in REGISTRATION order
+    /// instead of `∝ E_U`, so the second live VFE pays too little and the first pays its
+    /// shortfall -- which is what the two share assertions catch.
+    /// @dev IT ASSERTS NOTHING ABOUT THE CLOSED ENTRY'S OWN BUCKETS, AND THAT IS A CORRECTION.
+    /// This test's residual is exhausted at the `H_U` stage, so the `Q_U` and `C_U` stages never
+    /// run -- which made "the closed entry paid nothing" a claim about stages that did not
+    /// execute. `dead.hU == 0` was literally `0 == 0`, and `dead.sU` unmoved survived even the
+    /// Purse-cap seniority inversion its own comment named as its killer. Those assertions moved
+    /// to `test_markYield_leavesTheClosedEscrowAloneWhenThePurseStageRuns`, which drives the
+    /// residual far enough that the `C_U` stage actually iterates over the closed entry.
+    /// @dev `navL()` FALLS BY EXACTLY THE RESIDUAL, which is the third thing this pins: the view
+    /// enumerates a terminated entry in a three-currency registry without reverting, and the
+    /// closed entry's own contribution to it is unchanged across the absorption.
+    function test_markYield_spreadsAnImpairmentAcrossTheLiveVfesAlone() public {
+        (bytes32 dead, bytes32 liveA, bytes32 liveB) = _terminatedAmongTwoLive();
+        uint256 hubA = meta.currency(liveA).hU;
+        uint256 hubB = meta.currency(liveB).hU;
+        uint256 eA = _escrowOf(liveA);
+        uint256 eB = _escrowOf(liveB);
+        uint256 eDead = _escrowOf(dead);
+        assertEq(hubA, hubB, "the two live hubs are equal, so a hub-weighted split would be a 50/50");
+        assertTrue(eA != eB, "and the two live escrows are not, so an E_U-weighted split is not");
+        assertGt(eDead, 0, "not vacuous: the closed entry carries escrow a denominator could wrongly count");
+        assertTrue(
+            Math.mulDiv(HUB_PUSH, eA, eA + eB) != Math.mulDiv(HUB_PUSH, eA, eA + eB + eDead),
+            "and the two denominators disagree, or this test proves nothing"
+        );
+
+        uint256 residual = meta.aU() + HUB_PUSH; // the float, then exactly HUB_PUSH of the hub stage
+        uint256 navBefore = meta.navL();
+        _impairTo(residual, _ids(dead, liveA, liveB));
+
+        assertEq(meta.markYield(), 0, "an impairment recognizes no yield");
+
+        uint256 tookA = hubA - meta.currency(liveA).hU;
+        uint256 tookB = hubB - meta.currency(liveB).hU;
+        assertEq(tookA + tookB, HUB_PUSH, "the stage absorbed exactly what the float left it");
+        assertApproxEqAbs(tookA, Math.mulDiv(HUB_PUSH, eA, eA + eB), 1, "vGHS paid its share of the LIVE escrow");
+        assertApproxEqAbs(tookB, Math.mulDiv(HUB_PUSH, eB, eA + eB), 1, "vKES paid its own, against the same total");
+        assertEq(navBefore - meta.navL(), residual, "navL reads across the closed entry and fell by the absorption");
+    }
+
+    /// @dev THE `C_U` STAGE RUNS HERE, WHICH IS THE WHOLE POINT OF THE TEST. The spread test
+    /// above stops at the `H_U` stage, so its "the closed entry paid nothing" assertions were
+    /// about stages that never executed. This one sizes the residual to drain the float, BOTH
+    /// live hubs and BOTH live fee buckets to zero and then take a real bite out of the live
+    /// purses -- so `_absorbStage(need, VaultStage.Purse)` genuinely iterates over the terminated
+    /// entry with money left to spend, and finds `_headroom(c) == 0`.
+    /// @dev WHAT KILLS IT, NAMED. `dead.sU` unmoved dies to the Purse stage capping at `c.sU`
+    /// instead of `_headroom(c)`: that mutation takes `S_R` itself -- the user claim's backing --
+    /// at stage 2, which is the Vault -> Beta -> Fiat inversion Step 3 (`:864`) exists to forbid,
+    /// and it is the worst bug this milestone could hide. The live `B_U` assertions die to the
+    /// Purse arm debiting `c.bU` instead of `c.sU`, a wiring slip that would pay the vault's
+    /// stage out of the Guarantor's rent. Both are checked against a bucket that is NON-EMPTY
+    /// before the call, which the first three assertions establish.
+    /// @dev `dead.bU` IS NOT ASSERTED, DELIBERATELY. `VaultStage` has no Beta rung, so no residual
+    /// this contract can absorb reaches a terminated entry's rent, and no mutation of the code as
+    /// it stands moves it -- an assertion here would be decoration. `B_U` held static is pinned
+    /// where it can fail: across `terminate` itself, in
+    /// `test_terminate_collapsesTheVaultShareAndHoldsTheOthersStatic`.
+    function test_markYield_leavesTheClosedEscrowAloneWhenThePurseStageRuns() public {
+        (bytes32 dead, bytes32 liveA, bytes32 liveB) = _terminatedAmongTwoLive();
+        bytes32[] memory ids = _ids(dead, liveA, liveB);
+        MetaVifi.Currency memory deadBefore = meta.currency(dead);
+        uint256 betaA = meta.currency(liveA).bU;
+        uint256 betaB = meta.currency(liveB).bU;
+        uint256 purseA = meta.cU(liveA);
+        uint256 purseB = meta.cU(liveB);
+        assertGt(deadBefore.sU, 0, "not vacuous: the closed entry holds real escrow a bad cap could take");
+        assertGt(betaA + betaB, 0, "not vacuous: there is live rent a mis-wired Purse arm could take");
+        assertGt(purseA, 0, "not vacuous: the live purses can actually pay the stage");
+        assertGt(purseB, 0, "and both of them, so the C_U stage has a real spread to make");
+        assertEq(meta.cU(dead), 0, "while the closed entry's own purse is zero, as terminate left it");
+
+        // Everything ahead of the `C_U` stage, drained to the unit, plus a bite of the purses.
+        uint256 fromPurse = (purseA < purseB ? purseA : purseB) / 4;
+        uint256 residual = meta.aU() + meta.currency(liveA).hU + meta.currency(liveB).hU + meta.currency(liveA).qU
+            + meta.currency(liveB).qU + fromPurse;
+        _impairTo(residual, ids);
+
+        assertEq(meta.markYield(), 0, "an impairment recognizes no yield");
+
+        // Asserted FIRST so a Purse-cap regression reports itself by name rather than surfacing
+        // as a shortfall in the live-side arithmetic three lines further down.
+        assertEq(meta.currency(dead).sU, deadBefore.sU, "the closed entry paid nothing: its C_U is zero, not its S_U");
+        assertEq(meta.cU(dead), 0, "so its purse is still exactly zero and _headroom cannot revert");
+        assertEq(meta.currency(liveA).hU, 0, "the H_U stage drained the first live hub");
+        assertEq(meta.currency(liveB).hU, 0, "and the second, so the C_U stage is genuinely reached");
+        assertEq(meta.currency(liveA).qU, 0, "the Q_U stage drained the first live fee bucket");
+        assertEq(meta.currency(liveB).qU, 0, "and the second");
+        assertEq(purseA - meta.cU(liveA) + purseB - meta.cU(liveB), fromPurse, "and the C_U stage took its bite");
+        assertLt(meta.cU(liveA), purseA, "from BOTH live purses, so the stage really spread");
+        assertLt(meta.cU(liveB), purseB, "rather than draining one of them");
+        assertEq(meta.currency(liveA).bU, betaA, "and it came out of S_U, not the first Guarantor's rent");
+        assertEq(meta.currency(liveB).bU, betaB, "nor the second's");
+    }
+
+    /// @dev `M_U` STILL COUNTS THE CLOSED ENTRY, WHICH IS THE OTHER USE OF THE SAME SIGMA. The
+    /// spread above reads the live set; the backing bound `M_U = A_U + Sum_i E_U(i) <=
+    /// value(USDC + AYC)` (`:154`) reads every entry, because it asks whether custody holds the
+    /// dollars behind every BOOKED claim and a terminated VFE's claims are still booked and still
+    /// owed. Confusing the two is the one mistake this milestone can make quietly.
+    /// @dev IT IS ASSERTED AT THE EQUALITY, which is where it can actually fail. `markYield`
+    /// absorbs the whole residual, so `M_U` lands exactly ON `value(AUM)` -- canon's "maintained
+    /// through BOTH directions of the mark", the inequality at its boundary. Drop the closed entry
+    /// from `markYield`'s `booked` and the residual it computes is short by that entry's whole
+    /// escrow: it absorbs too little, and `M_U` read over all three ids finishes ABOVE
+    /// `value(AUM)` by exactly `E_U(dead)` -- tens of thousands of dollars, not a rounding unit.
+    function test_markYield_stillCountsATerminatedVfeInTheBackingBound() public {
+        (bytes32 dead, bytes32 liveA, bytes32 liveB) = _terminatedAmongTwoLive();
+        bytes32[] memory ids = _ids(dead, liveA, liveB);
+        assertGt(_mU(ids), _valueAum(), "the door's own impairment is still unbooked, so the bound is violated");
+        assertGt(_escrowOf(dead), 1_000e6, "not vacuous: the closed entry's escrow is thousands of dollars");
+
+        _impairTo(meta.aU() + HUB_PUSH, ids);
+
+        assertEq(meta.markYield(), 0, "an impairment recognizes no yield");
+        assertEq(_mU(ids), _valueAum(), "M_U lands ON value(AUM): the bound counted the closed entry too");
+        assertGt(meta.navL(), 0, "and navL still enumerates all three entries without reverting");
+    }
+
+    /// @dev The `_mU` helper above takes ids because `BackingBound.mU` does; this is the same
+    /// number the contract forms internally, and the two must agree or the assertion above is
+    /// measuring the test's arithmetic rather than the contract's. `terminate` reads
+    /// `aU + _escrowTotal()` as `booked` and refuses on it, so pointing the refusal's payload at
+    /// the same figure the helper computes is what ties them together.
+    function test_terminate_readsTheSameBookedTotalTheHelperDoes() public {
+        (bytes32 dead, bytes32 liveA, bytes32 liveB) = _terminatedAmongTwoLive();
+        bytes32[] memory ids = _ids(dead, liveA, liveB);
+        uint256 residual = _mU(ids) - _idle() - meta.aycValue();
+        uint256 claim = _vaultClaim(ids);
+        assertGt(residual, claim, "not vacuous: the door is still open on the live entries too");
+
+        // The live sibling's own door: the guard reports the residual `M_U - value(AUM)` the
+        // helper computes, which is what pins the two definitions of `booked` to each other.
+        vm.expectRevert(
+            abi.encodeWithSelector(MetaVifi.LiquidCapacityCovers.selector, _capacity(liveA), residual - claim)
+        );
+        meta.terminate(liveA);
     }
 }

@@ -256,6 +256,18 @@ contract MetaVifi is IMetaVifi {
     /// first pass fixed, re-emit, and sweep whatever headroom had accrued since -- none of which
     /// canon has a row for.
     error AlreadyTerminated(bytes32 id);
+    /// @notice Every OPERATING door onto a terminated VFE, refused by name from the one place
+    /// that throws it, the `notTerminated` modifier below. Canon closes the
+    /// venue outright -- a VFE past the collateral-driven stage "is no longer a functioning
+    /// venue and terminates" (`core-maths.md:429`) -- and Theorem 2 holds what is left "static
+    /// awaiting collection" (`:848`), so there is no row left for an issuance, an exit, a hub
+    /// move or a depth change to book against.
+    /// @notice IT IS A SECOND ERROR RATHER THAN `AlreadyTerminated` ABOVE, AND THE TWO SAY
+    /// DIFFERENT THINGS. `AlreadyTerminated` is idempotency on the terminal edge itself: the
+    /// caller asked to close a venue that is already closed. This one is the operating surface
+    /// answering that the venue it was pointed at is gone. Collapsing them would make
+    /// `terminate`'s own refusal indistinguishable from `expansion`'s.
+    error CurrencyTerminated(bytes32 id);
 
     IERC20 public immutable usdc;
 
@@ -422,6 +434,56 @@ contract MetaVifi is IMetaVifi {
         _;
     }
 
+    /// @notice Gates every OPERATING door onto a VFE that Theorem 2 has closed: `expansion` and
+    /// `contraction`, `pushToHub`/`pullFromHub`, `addDepth`/`removeDepth`, and the airlock's
+    /// `deployHubToHeadroom`/`convertExcessHeadroom`. Canon closes the venue and not merely the
+    /// position -- a VFE past the collateral-driven stage "is no longer a functioning venue and
+    /// terminates" (`core-maths.md:429`) -- and Theorem 2 holds what is left "static awaiting
+    /// collection" (`:848`), so there is no row left for any of the eight to book.
+    /// @notice IT IS `notTerminated` AND NOT `onlyTerminated`-SHAPED BECAUSE IT GATES A DIFFERENT
+    /// THING. Every `only*` above tests `msg.sender`; this tests the SUBJECT the call names. One
+    /// prefix per kind of guard is what lets a reader tell from the signature alone whether a
+    /// refusal will be about who called or about what they pointed at -- `expansion` carries both
+    /// and answers `NotRouter` first, which is the caller gate correctly outranking the subject.
+    /// @notice WITHOUT THIS GATE, `pushToHub` SUCCEEDS. Not a wrong revert -- a SILENT SUCCESS:
+    /// the float pays 1 USDC into a closed venue's `H_U`, a book that has no door left to pay it
+    /// back out of, and the caller is told nothing. MEASURED, by deleting the modifier and
+    /// re-running the eight refusal tests. That single line is the strongest reason the gate runs
+    /// at all, and it is why the gate rather than each body's own arithmetic is the right shape.
+    /// @notice THE OTHER SEVEN ANSWER TRUTHFULLY, ABOUT THE WRONG QUESTION, which is the second
+    /// reason. Same measurement: `expansion` reverts "ERC20: transfer amount exceeds allowance"
+    /// and `contraction` `ERC20InsufficientAllowance`, both about a token leg; `pullFromHub`,
+    /// `addDepth` and `deployHubToHeadroom` answer `PullExceedsHub(_, 0)`; `removeDepth` answers
+    /// `ParkedFiatShortfall`; `convertExcessHeadroom` answers `HeadroomWithinCap`. Every one is a
+    /// downstream consequence of the partition having already emptied `H_U`, `Q_U` and `C_U`, so
+    /// a caller reads "this hub is empty" where the truth is "this venue is closed forever".
+    /// @notice WHICH IS WHY IT RUNS BEFORE THE BODY, at FRE-PI's F step and exactly as
+    /// `onlyRouter` above: closure is answered before any door considers its own arguments.
+    /// @notice AN UNKNOWN ID FALLS THROUGH IT DELIBERATELY. An unregistered entry reads
+    /// `terminated == false`, so the body's own `_currency(id)` still answers `UnknownCurrency`
+    /// and this gate never claims a currency that does not exist has been closed.
+    /// @notice IT GATES THE DOORS AND NOT THE ROWS. `_mint`, `_mintLegs`, `_deployToHeadroom` and
+    /// `_burn` carry no check of their own -- `terminate` composes two of them internally and
+    /// must not be refused by its own rule -- so a NEW external caller of any internal row has to
+    /// take this modifier with it.
+    modifier notTerminated(bytes32 id) {
+        _notTerminated(id);
+        _;
+    }
+
+    /// @dev The gate's body, delegated out of the modifier rather than inlined into it, which is
+    /// the ONE place this file departs from its three `only*` neighbours. AGENTS.md section 6
+    /// prescribes exactly this "to shrink bytecode", and here the rule bites where it does not on
+    /// them: they compare `msg.sender` against one immutable and are applied to one or two
+    /// functions each, while this takes a parameter, does a mapping lookup and hangs on EIGHT
+    /// doors -- so an inlined body is emitted eight times. MEASURED at `optimizer_runs = 200`
+    /// with `via_ir`: inlined 25,751 bytes, delegated 25,591, so the departure buys 160 bytes.
+    /// `MetaVifi` is past EIP-170 either way (see the size note on the contract), which is
+    /// precisely why bytes given back for no behavioural cost are worth taking.
+    function _notTerminated(bytes32 id) internal view {
+        if (currencies[id].terminated) revert CurrencyTerminated(id);
+    }
+
     constructor(address usdc_, address poolManager_, address positionManager_, uint256 rrMax_) {
         if (rrMax_ < 1e18) revert RrMaxBelowPar(rrMax_);
         usdc = IERC20(usdc_);
@@ -517,7 +579,12 @@ contract MetaVifi is IMetaVifi {
     /// oversight (ledger ruling D4). `expansion` swaps at whatever price the pool quotes;
     /// a route-level minimum is task 4b's `amountOutMinimum`, composed around this call
     /// rather than threaded through it.
-    function expansion(bytes32 id, uint256 usdcIn, address to) external onlyRouter returns (uint256 ftOut) {
+    function expansion(bytes32 id, uint256 usdcIn, address to)
+        external
+        onlyRouter
+        notTerminated(id)
+        returns (uint256 ftOut)
+    {
         (uint256 mintedF, uint256 mintedR, Currency storage c) = _mint(id, usdcIn);
 
         IERC20(address(c.rt)).forceApprove(router, mintedR);
@@ -616,7 +683,12 @@ contract MetaVifi is IMetaVifi {
     /// real backing the protocol keeps against a claim it burned in full, so a nav that
     /// dropped it was understating the vault by exactly the residue every exit leaves.
     /// `Route.t.sol`'s round trip asserts the two moves are the same move.
-    function contraction(bytes32 id, uint256 exitF, address to) external onlyRouter returns (uint256 usdcOut) {
+    function contraction(bytes32 id, uint256 exitF, address to)
+        external
+        onlyRouter
+        notTerminated(id)
+        returns (uint256 usdcOut)
+    {
         Currency storage c = _currency(id);
         // P_R inlined rather than `pR(id)`, which would repeat the `_currency` lookup and
         // its `UnknownCurrency` check this line already paid for -- the same collapse
@@ -735,7 +807,7 @@ contract MetaVifi is IMetaVifi {
     /// `onlyFloatStrategy` would be the wrong reading — that gate
     /// exists to make the Yearn vault the only thing that can move float IN AND OUT of the
     /// protocol, and this moves float neither in nor out.
-    function pushToHub(bytes32 id, uint256 amount) external {
+    function pushToHub(bytes32 id, uint256 amount) external notTerminated(id) {
         if (msg.sender != deployer) revert NotDeployer();
         Currency storage c = _currency(id);
         uint256 max = maxDraw();
@@ -761,7 +833,7 @@ contract MetaVifi is IMetaVifi {
     /// signs reversed — which makes a push/pull round trip exactly `navL()`-neutral and
     /// `aU`-restoring, not merely approximately so: both legs are integer 6-dp moves with
     /// no rounding anywhere on the path.
-    function pullFromHub(bytes32 id, uint256 amount) external {
+    function pullFromHub(bytes32 id, uint256 amount) external notTerminated(id) {
         if (msg.sender != deployer) revert NotDeployer();
         Currency storage c = _currency(id);
         if (amount > c.hU) revert PullExceedsHub(amount, c.hU);
@@ -837,7 +909,11 @@ contract MetaVifi is IMetaVifi {
     /// `pullFromHub` carries, rather than a near-duplicate: this is a second claim on the one
     /// hub ledger, exactly as `pushToHub` is a third claim on the one float ledger and
     /// reuses `DrawExceedsMax` for it.
-    function addDepth(bytes32 id, uint256 usdcFromHub) external returns (uint256 rPooled, uint256 fPooled) {
+    function addDepth(bytes32 id, uint256 usdcFromHub)
+        external
+        notTerminated(id)
+        returns (uint256 rPooled, uint256 fPooled)
+    {
         if (msg.sender != deployer) revert NotDeployer();
         Currency storage c = _currency(id);
         if (usdcFromHub > c.hU) revert PullExceedsHub(usdcFromHub, c.hU);
@@ -909,7 +985,11 @@ contract MetaVifi is IMetaVifi {
     /// so `C_U = S_U - S_R` rises by under one raw USDC unit per call. Favour-the-protocol,
     /// and the same order of dust every 6dp/18dp boundary in this contract already carries —
     /// booked rather than lost, since `navL()` reads `C_U` (`_headroom`).
-    function removeDepth(bytes32 id, uint256 rOut) external returns (uint256 rExercised, uint256 usdcToHub) {
+    function removeDepth(bytes32 id, uint256 rOut)
+        external
+        notTerminated(id)
+        returns (uint256 rExercised, uint256 usdcToHub)
+    {
         if (msg.sender != deployer) revert NotDeployer();
         Currency storage c = _currency(id);
         // P_R, inlined for the reason `contraction` inlines it: `pR(id)` would repeat the
@@ -980,7 +1060,7 @@ contract MetaVifi is IMetaVifi {
     /// @dev BOUNDED BY `c.hU` AND REVERTING `PullExceedsHub`, the third claim on the one hub
     /// ledger after `pullFromHub` and `addDepth`, and reusing their error for the same reason
     /// they share it rather than a near-duplicate.
-    function deployHubToHeadroom(bytes32 id, uint256 d) external {
+    function deployHubToHeadroom(bytes32 id, uint256 d) external notTerminated(id) {
         if (msg.sender != deployer) revert NotDeployer();
         Currency storage c = _currency(id);
         if (d > c.hU) revert PullExceedsHub(d, c.hU);
@@ -1015,7 +1095,7 @@ contract MetaVifi is IMetaVifi {
     /// outstanding the cap retains `RR^max * 0 = 0` and the whole escrow is excess — canon's
     /// formula evaluated at the boundary, not an approximation of it. `rr(id)` reports that
     /// state as `type(uint256).max`, which is only ever an error payload here.
-    function convertExcessHeadroom(bytes32 id) external returns (uint256 e) {
+    function convertExcessHeadroom(bytes32 id) external notTerminated(id) returns (uint256 e) {
         Currency storage c = _currency(id);
         uint256 sR = c.rt.totalSupply() / USDC_TO_WAD;
         uint256 retained = Math.mulDiv(rrMax, sR, 1e18, Math.Rounding.Ceil); // RR^max * S_R
@@ -1958,6 +2038,42 @@ contract MetaVifi is IMetaVifi {
         }
     }
 
+    /// @dev The same Sigma over the LIVE registry alone -- the denominator of every `∝ E_U`
+    /// split, in both directions of the mark.
+    /// @dev IT IS A SECOND SUM OF THE SAME TERM AND THE DIVERGENCE IS THE WHOLE POINT. `M_U`
+    /// (`:154`) asks whether custody holds the USDC behind every BOOKED claim, and a terminated
+    /// VFE's claims are still booked and still owed -- so `_escrowTotal` above must keep
+    /// counting it, and does. This one asks a different question: which VFEs is a mark's `y`
+    /// apportioned ACROSS. Canon answers it at `:848` -- past termination the rent and the user
+    /// claim are "held static awaiting collection" -- so a terminated entry is not a share of
+    /// the vault's equity in either direction. Merging the two sums breaks whichever question
+    /// it was not written for: with `_escrowTotal` here an impairment would apportion against
+    /// escrow it cannot debit, and with this one there the bound would stop covering the claims
+    /// it exists to cover.
+    /// @dev STATIC MEANS BOTH DIRECTIONS, AND THE POSITIVE ONE IS NOT AN OVERSIGHT. Canon's P4
+    /// lands recognized yield "in the VFE *as headroom*: `E_U' = E_U + y`, `S_U' = S_U + y`,
+    /// hence `C_U' = C_U + y`" (`:427`) -- a credit to the CONVERGENCE PURSE, which is what pays
+    /// for repricing (Definition 6's subsidy, `:236`). A closed venue has no repricing left to
+    /// fund and its
+    /// Vault share has already collapsed through the hub to the float (`:848`), so the credit
+    /// would land on a purse no door can reach: `convertExcessHeadroom` refuses, `pullFromHub`
+    /// refuses, and the `C_U` stage below could not spend it back out either. Its escrow sits
+    /// in exactly the position `A_U` already sits in -- custody backing a claim, with no purse
+    /// of its own to refill -- and canon gives `A_U` no P4 row for the same reason.
+    /// @dev AND IT IS NOT A LOCAL JUDGEMENT CALL: `univifi` reached the identical rule
+    /// independently and audited it -- "pooled allocation reads the LIVE eligibility set only --
+    /// terminated books' escrow and pots are static (Thm 2 Step 3)" (`univifi/AUDIT.md:159`,
+    /// LIFECYCLE #79). Canon plus prior art, both directions, one sum.
+    /// @dev UNBOUNDED ENUMERATION, exactly `_escrowTotal`'s and `navL()`'s. Recorded there.
+    function _liveEscrowTotal() internal view returns (uint256 total) {
+        uint256 n = currencyIds.length;
+        for (uint256 i = 0; i < n; i++) {
+            Currency storage c = currencies[currencyIds[i]];
+            if (c.terminated) continue;
+            total += _escrow(c);
+        }
+    }
+
     /// @dev What the three per-VFE stages of the Vault claim can absorb across the whole
     /// registry, USDC 6 dp -- `Sum_i (H_U + Q_U + C_U)`, the escrow half of canon's
     /// `A_U -> H_U -> Q_U -> C_U` (`core-maths.md:429`). `terminate` adds `aU` to it to get the
@@ -1970,6 +2086,12 @@ contract MetaVifi is IMetaVifi {
     /// @dev IT IS THE CAPACITY, MEASURED, RATHER THAN WHAT A DRAIN WOULD TAKE. `_absorbStage`
     /// spends each bucket to the unit before the next is touched, so the two agree exactly;
     /// this reads the buckets because `terminate` must not run the stages to find out.
+    /// @dev IT ENUMERATES EVERY ENTRY, TERMINATED ONES INCLUDED, AND STILL AGREES WITH THE STAGES
+    /// TO THE UNIT -- which is what the sentence above requires of it. A terminated entry
+    /// contributes zero to all three terms by construction: `terminate` zeroes `H_U` and `Q_U` and
+    /// leaves `S_U == S_R`, so `_headroom(c)` is zero here and cannot revert either. That is the
+    /// same precondition `_absorbStage`'s debit loop rests on and it is written out in full there;
+    /// a skip in this loop would add a branch that changes no number.
     /// @dev UNBOUNDED ENUMERATION, exactly `_escrowTotal`'s and `navL()`'s. Recorded there.
     function _vaultClaimTotal() internal view returns (uint256 total) {
         uint256 n = currencyIds.length;
@@ -2016,10 +2138,44 @@ contract MetaVifi is IMetaVifi {
     /// registration order out of whatever capacity is left. It moves at most `n - 1` units of
     /// flooring dust plus whatever a capped VFE could not carry, and it does not run at all when
     /// every VFE can pay its share -- which is the case the spread is asserted on.
+    /// @dev A TERMINATED VFE IS NOT IN THE `∝ E_U` WEIGHT, AND `M_U` STILL COUNTS IT -- two uses
+    /// of the same Sigma that must diverge. The reason is canon's STATICITY: `:848` holds a
+    /// terminated entry's rent and user claim "static awaiting collection" and Step 3 (`:864`)
+    /// puts that escrow below the whole junior stack, so it is not a share of vault equity for a
+    /// mark to apportion across in either direction. The rule, and the prior art that reached it
+    /// independently, are recorded once at `_liveEscrowTotal`; the backing bound is the other
+    /// question and gets the other sum, also recorded there.
+    /// @dev THE HARM IT IS *NOT* PREVENTING, WRITTEN DOWN SO IT IS NOT RE-ASSERTED. An earlier
+    /// rationale for this said a stage-2 debit against a terminated entry would take Beta and
+    /// Fiat money. It cannot, on two independent counts: `VaultStage` has no Beta rung at all
+    /// (see the enum), and the Purse stage's `have` is `_headroom(c)` = `S_U - S_R`, which cannot
+    /// reach `S_R` -- the user claim's backing -- however large the computed share. The enum and
+    /// that cap are what hold the Vault -> Beta -> Fiat ordering; this weight is about staticity.
+    /// @dev THE DEBIT LOOP DOES NOT SKIP, AND THE PRECONDITION FOR THAT IS NAMED HERE RATHER THAN
+    /// LEFT TO BE REDISCOVERED. A terminated entry's three stage buckets are provably empty:
+    /// `terminate` zeroes `H_U` and `Q_U` and leaves `S_U == S_R`; `S_R` is frozen because the
+    /// three `_burn` call sites are `contraction` and `removeDepth`, both behind `notTerminated`,
+    /// and `terminate`'s own exercise, which is NOT gated but is one-shot -- a second pass
+    /// reverts `AlreadyTerminated` before reaching it; and nothing refills the three, since the
+    /// eight doors are gated and `markYield`'s gain branch steps over the entry. So `have == 0`,
+    /// the cap takes `want` to zero, and a `continue` here would be a no-op branch rather than a
+    /// guard -- which AGENTS.md section 11 says to delete rather than keep.
+    /// @dev THAT PROOF IS OVER THE PRODUCTION SURFACE, WHICH IS THE SCOPE IT NEEDS AND NOT MORE.
+    /// `MetaVifiHarness.exposed_mint` reaches `_mint` on any id, terminated included, because the
+    /// gate is on `expansion` rather than on the row -- deliberately, see `notTerminated`. A test
+    /// build can therefore refill a closed entry's `S_U` where a deployed core cannot, so read
+    /// the paragraph above as "no production path", not as an absolute.
+    /// @dev WHAT WOULD MAKE THE SKIP NECESSARY AGAIN, WHICH IS THE POINT OF NAMING THE
+    /// PRECONDITION. Any future path that CREDITS a terminated `H_U`, `Q_U` or headroom. Canon's
+    /// stages 4 and 5 reach a terminated book on purpose -- "only past ALL realized vault equity
+    /// the residual reaches Beta" (`:429`) -- and a settlement row that moved value back into one
+    /// of these three would leave this loop weighting an entry the denominator has already
+    /// excluded: `need * E_U / eTotal` against a total the entry is not part of, which is a share
+    /// nothing proportions. The skip comes back with that row, not before it.
     function _absorbStage(uint256 need, VaultStage stage) internal returns (uint256 taken) {
         uint256 n = currencyIds.length;
         if (need == 0 || n == 0) return 0;
-        uint256 eTotal = _escrowTotal();
+        uint256 eTotal = _liveEscrowTotal();
         if (eTotal == 0) return 0;
 
         uint256 remaining = need;
@@ -2076,6 +2232,22 @@ contract MetaVifi is IMetaVifi {
     /// stays in canon's own slack term — "the slack is yield earned but not yet booked"
     /// (`:154`) — and is picked up by a later mark. Advancing the watermark to `live` would
     /// destroy it; sweeping it to `aU` would re-open the divergence this closes.
+    /// @dev IT IS THE ONE MUTATING PATH THAT DOES NOT REFUSE A TERMINATED VFE, because it is
+    /// not addressed to one: it takes no `id` and marks the whole AYC position, so a refusal
+    /// would let a single closed venue stop every live VFE from being marked at all. It is made
+    /// terminated-AWARE instead: both branches apportion over `_liveEscrowTotal`, which is the
+    /// same "held static awaiting collection" (`:848`) the eight refusals enforce, expressed as a
+    /// weight rather than as a revert. Only the GAIN branch also steps over the entry in its loop,
+    /// and the asymmetry is deliberate rather than an omission -- a credit is a write that would
+    /// otherwise land, while the impairment stages debit buckets a terminated entry has already
+    /// emptied. `_absorbStage` records the precondition that makes its own loop safe without one.
+    /// @dev AND THE GAIN LOOP'S `continue` IS NOT A STATICITY NICETY, IT IS AN OVER-RECOGNITION
+    /// GUARD, MEASURED. Drop it and the shares are computed against a denominator the terminated
+    /// entry is NOT part of, so they sum to more than the gain: on the two-currency fixture in
+    /// `test_markYield_givesATerminatedVfeNoShareOfTheGain` a 500,000,000 gain recognizes
+    /// 550,344,827 -- 50,344,827 of yield booked into escrow that the venue never earned, and
+    /// `aycMarked` advanced by all of it. That is a broken watermark, not merely a claim that
+    /// moved when canon says it should not.
     /// @dev WITH NO CURRENCY REGISTERED IT RECOGNIZES NOTHING AND SAYS SO by returning zero.
     /// There is no VFE to hold headroom, and the gain is not lost: the watermark does not
     /// move, so it is still unrecognized slack when the first currency arrives. Booking it to
@@ -2201,11 +2373,12 @@ contract MetaVifi is IMetaVifi {
         // E_U totalled first, in its own pass: a split that divided by a running total would
         // apportion each currency against the currencies before it rather than against all
         // of them, and the shares would depend on registration order.
-        uint256 eTotal = _escrowTotal();
+        uint256 eTotal = _liveEscrowTotal();
         if (eTotal == 0) return 0;
 
         for (uint256 i = 0; i < n; i++) {
             Currency storage c = currencies[currencyIds[i]];
+            if (c.terminated) continue; // held static awaiting collection (`:848`)
             uint256 share = Math.mulDiv(gain, _escrow(c), eTotal);
             c.sU += share;
             y += share;
