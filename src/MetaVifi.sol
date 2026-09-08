@@ -2758,6 +2758,130 @@ contract MetaVifi is IMetaVifi {
         return xR > deltaMaxR ? xR - deltaMaxR : 0;
     }
 
+    /// @notice Canon's EFFECTIVE gauge `liquid^eff` (`core-maths.md:774`) for one registered
+    /// currency, USD 6 dp: `z* + r*`, the dollars a single `removeDepth` (P8) can actually
+    /// raise out of this VFE's positions. It is the weight canon's stage 3a apportions an
+    /// impairment residual by -- "pro-rata across all VFEs' liquid realizable capacity (the
+    /// effective gauge `z* + r*`, USD-raised)" (`:429`).
+    /// @dev IT MEASURES THE CAPACITY *INCLUDING* WHAT THE PULL ITSELF SUPPLIES, and the
+    /// distinction is the whole reason the number is not simply `Z_R + S^res_R`. Canon fixes a
+    /// deterministic routing order -- "parked first, pool second" (`:774`) -- and `removeDepth`
+    /// implements exactly it: first exercise `z* = min(Z_R, Z_F/P_R)` parked R against parked
+    /// fiat, then pull a balanced slice from the pool, whose OWN fiat leg `rho` per R co-funds
+    /// the exercise of the R it comes with. So `r*` is a post-pull quantity by construction, and
+    /// a gauge that measured the pre-pull state instead would read `z*` alone and understate a
+    /// live VFE by the whole pool leg.
+    /// @dev IT IS THE LARGEST `rOut` A `removeDepth(id, rOut)` ACCEPTS -- ON EVERY STATE WHERE
+    /// `Z_F >= Z_R P_R`, WHICH IS EVERY LIVE STATE THIS CONTRACT REACHES (see the `min` note
+    /// below), AND NOT UNCONDITIONALLY. Canon routes `z*` of parked R; `removeDepth` splits its
+    /// request at `Z_R`, and the two agree only while `z* == Z_R`. Where they do not -- a
+    /// fiat-bound parked book -- a request of `z* + r*` under `z* < Z_R` never reaches the pull
+    /// the gauge priced, so `requiredF` is measured against the un-topped-up `Z_F` and the call
+    /// reverts `ParkedFiatShortfall`. With `P_R > rho` that costs nothing, because the same
+    /// `Z_F` budget forces `r*` to zero and the gauge collapses to `z*`, which P8 does accept;
+    /// it is only canon's `P_R <= rho` regime, where `r*` is `S^res_R` regardless of the budget,
+    /// that could quote a request P8 refuses. That regime is not reachable here (see below).
+    /// @dev THE TWO BRANCHES ARE CANON'S, VERBATIM (`:774`), and the sign of `P_R - rho` selects
+    /// between them:
+    ///     `P_R > rho`:  `r* = min(S^res_R, (Z_F - z* P_R)/(P_R - rho))`
+    ///     `P_R <= rho`: `r* = S^res_R`
+    /// The first is the fiat budget: `Z_R + Delta_R` R costs `(Z_R + Delta_R) P_R` of fiat and is
+    /// funded by `Z_F + rho*Delta_R`, so the exercise is affordable only while
+    /// `Delta_R <= (Z_F - z* P_R)/(P_R - rho)` -- `residualDepth`'s own docblock derives it and
+    /// `Depth.t.sol`'s `_parkedFiatCeiling` measures it. In the second "the pool slice brings
+    /// MORE fiat than the exercise needs ... that regime is more liquid, not less" (`:774`), the
+    /// budget cannot bind and only Definition 8's removal bound is left.
+    /// @dev `r*` IS NOT `residualDepth(id)`, AND THE PLAN FOR THIS MILESTONE SAID IT WAS. Canon
+    /// writes `r*` as the `min` above; `S^res_R` is only its senior arm. `residualDepth`'s
+    /// docblock proves from Lemma 3 (`:389`) that the fiat arm is STRICTLY the smaller for every
+    /// `W_F > 0` -- the two coincide only at canon's fully-exited currency (`:406`) -- so the
+    /// `min` resolves to the budget on every state this contract can reach with fiat in
+    /// circulation. Measured on `Realization.t.sol`'s fixture: `S^res_R` is 40,115.97 R against
+    /// an `r*` of 38,947.37 R, and after one maximal P8 the gauge is ZERO while `residualDepth`
+    /// still reports 2,471.44 R. Sizing stage 3a off `S^res_R` would demand dollars from a VFE
+    /// that cannot raise a cent and `removeDepth` would answer `ParkedFiatShortfall`. THIS is the
+    /// term M7's `terminate` guard overstates -- not `z*`, which equals `c.zR` on every live
+    /// state this contract can reach.
+    /// @dev `H_U` AND `Q_U` ARE DELIBERATELY NOT IN IT, though canon's Tier-2 sourcing form adds
+    /// them (`liquid^eff_c = z* + r* + H_U + Q_U`, `:774`). Stage 3 is reached only once stage 2
+    /// has spent `A_U -> H_U -> Q_U -> C_U` to the unit (`:429`, and `_vaultClaimTotal` is what
+    /// `terminate` and `markYield` measure that with), so those two buckets are empty by the time
+    /// this number is asked for. Including them would double-count the claim the ladder has
+    /// already absorbed.
+    /// @dev THE `min` ON `z*` AND THE `terminated` EARLY RETURN MASK EACH OTHER, AND BOTH STAY --
+    /// MEASURED BY MUTATION RATHER THAN ARGUED. `Z_R` is the arm that binds on every LIVE state:
+    /// `Z_F - Z_R P_R` is invariant under `_mint`, `expansion` and `contraction` (a constant
+    /// 37,000 R of surplus parked fiat on `Realization.t.sol`'s fixture across all three), shrinks
+    /// only under a pool-reaching `removeDepth`, and reaches zero exactly at the removal this
+    /// gauge sizes -- which is where `ParkedFiatShortfall` already stands. The state where the
+    /// other arm binds is a TERMINATED entry: `terminate` exercises `Z_F` to the wei and leaves
+    /// `Z_R = W_F/P_R` standing as the senior reserve, so `Z_F/P_R` is zero against a `Z_R` of
+    /// 10,500 R. So each of the two alone is inert -- dropping either leaves the suite at 424
+    /// green -- and dropping BOTH underflows `Z_F - z* P_R` on that entry into an unnamed panic,
+    /// which two tests catch. AGENTS.md section 11 admits a guard when "a call can plausibly
+    /// succeed while violating it"; here the call cannot even fail cleanly without the pair.
+    /// @dev A TERMINATED VFE CONTRIBUTES ZERO, and the pattern is `_liveEscrowTotal`'s -- its
+    /// docblock carries the argument, canon's `:848` "held static awaiting collection" plus
+    /// `univifi/AUDIT.md:159`. Theorem 2 has already realized that entry's position equity, so
+    /// there is none left for stage 3a to reach. It is a statement about a functioning venue and
+    /// not an identity that happens to vanish, which is why it is written rather than inferred --
+    /// and stage 4 will need the opposite set, per `_escrowTotal`'s own split.
+    /// @dev IT FLOORS TO 6 dp AND `terminate`'s OWN CAPACITY CEILS, WHICH IS NOT AN INCONSISTENCY.
+    /// The two answer opposite questions. This one is a quantity stage 3a will DEMAND, so
+    /// over-stating it asks a VFE for dollars P8 cannot deliver; `removeDepth` floors the same
+    /// boundary (`usdcToHub = rExercised / USDC_TO_WAD`), so the floor is what makes the gauge
+    /// agree with what actually lands in `H_U`. `terminate`'s figure is a REFUSAL threshold, where
+    /// over-stating shuts a marginal door rather than opening one. Both round away from acting.
+    /// @dev R IS RAISED AT PAR AND THAT IS WHY THE UNIT CONVERSION IS A DIVISION AND NOT A MARK.
+    /// Definition 3 (`:67`): "exercising `Delta_R` tokens pays exactly `Delta_U = Delta_R`
+    /// dollars". The gauge "quotes USD raised -- every exercised R yields par" (`:774`), so both
+    /// legs are WAD R and `USDC_TO_WAD` is the whole of the conversion. A caller sizing a P8 off
+    /// this must multiply back by `USDC_TO_WAD`, never re-derive the WAD figure: the floored
+    /// product is the request this view has actually proved feasible.
+    function liquidCapacity(bytes32 id) public view returns (uint256) {
+        Currency storage c = _currency(id);
+        if (c.terminated) return 0;
+
+        // `pR(id)` and NOT the inlined `Math.mulDiv(S_F, 1e18, S_R)` the mutating passages use.
+        // They inline it to skip a repeated `_currency` lookup; this function cannot make that
+        // saving, because the two lines below pay the same lookup through `residualDepth(id)` and
+        // `rho(id)` anyway. Calling the getter is 216 bytes cheaper on a contract that is over
+        // EIP-170, which outweighs a lookup the function does not avoid either way.
+        uint256 rate = pR(id);
+        uint256 zStar = Math.min(c.zR, Math.mulDiv(c.zF, 1e18, rate)); // min(Z_R, Z_F/P_R)
+        uint256 sRes = residualDepth(id); // S^res_R, Definition 8 (`:379`)
+        uint256 poolRate = rho(id);
+
+        uint256 rStar;
+        if (rate > poolRate) {
+            // `Z_F - z* P_R` cannot underflow: both arms of the `min` above satisfy
+            // `z* <= Z_F/P_R`, and flooring `z* P_R` back only moves it further under `Z_F`.
+            uint256 budget = c.zF - Math.mulDiv(zStar, rate, 1e18);
+            rStar = Math.min(sRes, Math.mulDiv(budget, 1e18, rate - poolRate));
+        } else {
+            rStar = sRes;
+        }
+        return (zStar + rStar) / USDC_TO_WAD;
+    }
+
+    /// @notice The same gauge summed over the LIVE registry, USD 6 dp -- the denominator of
+    /// canon's stage-3a apportionment (`core-maths.md:429`).
+    /// @dev IT SUMS THE FLOORED PER-VFE FIGURES RATHER THAN FLOORING THE SUM, so
+    /// `liquidCapacityTotal() == Sum_i liquidCapacity(i)` over the live set EXACTLY. A pro-rata
+    /// split needs that identity: with the sum floored instead, the shares could total one unit
+    /// more than the denominator they were drawn against and the last VFE would be asked for a
+    /// dollar the gauge never promised.
+    /// @dev THE LIVE SET IS `liquidCapacity`'s OWN EARLY RETURN, not a second `terminated` read
+    /// here. One place decides what a closed venue contributes, which is what stops this sum and
+    /// the per-VFE view disagreeing about a registry they both enumerate.
+    /// @dev UNBOUNDED ENUMERATION, exactly `navL()`'s and `_liveEscrowTotal`'s. Recorded there.
+    function liquidCapacityTotal() public view returns (uint256 total) {
+        uint256 n = currencyIds.length;
+        for (uint256 i = 0; i < n; i++) {
+            total += liquidCapacity(currencyIds[i]);
+        }
+    }
+
     /// @notice Canon's convergence purse `C_U = S_U - S_R` (`core-maths.md:72`) for one
     /// registered currency, USDC 6 dp: the over-collateralization that pays for repricing.
     /// @dev THERE IS NO `cU` FIELD AND THERE DELIBERATELY IS NOT ONE. Canon makes `C_U` a
