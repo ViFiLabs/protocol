@@ -222,12 +222,22 @@ contract MetaVifi is IMetaVifi {
     /// refuses with `ForcedRealizationRequired` below. Nothing throws it. Annotated rather than
     /// deleted per AGENTS.md section 12: it is a selector an integrator may already hold.
     error YieldImpairment(uint256 marked, uint256 live);
-    /// @notice Canon's stage 3 (`core-maths.md:429`), reached and not built. The Vault claim
+    /// @notice Canon's stage 3 (`core-maths.md:429`), reached: the Vault claim
     /// `A_U -> H_U -> Q_U -> C_U` is exhausted at `vaultClaim` and the `residual` loss can only
     /// be met by FORCED REALIZATION of vault POSITION equity -- pool legs and parked books, which
-    /// are coverage-identity terms and decrementable only by realizing them, through Theorem 2's
-    /// termination. This POC has no termination, so the mark refuses here rather than reaching
-    /// past the ledger stages onto a claimant canon puts senior to them.
+    /// are coverage-identity terms and decrementable only by realizing them.
+    /// @notice THE DOOR IS `realizeForLoss()`, AND `terminate(id)` ONLY PAST IT. Canon splits
+    /// stage 3: 3a apportions the residual across every VFE's liquid realizable capacity, and
+    /// only a VFE that "must dip past its liquid capacity into the `Delta^max_R` reserve ... is
+    /// no longer a functioning venue and terminates" (`:429`). So the sequence a keeper runs on
+    /// this refusal is `realizeForLoss()`, then `markYield()` again -- which now books stages 1
+    /// and 2 against a residual 3a has already shrunk -- and `terminate(id)` only for a VFE 3a
+    /// left capped, which `realizeForLoss`'s `unrealized` names in aggregate and
+    /// `realizationShare(id)` against `liquidCapacity(id)` names individually.
+    /// @notice THE MARK STILL REFUSES RATHER THAN RUNNING 3a ITSELF, which is canon's own
+    /// division of labour: stage 3 is "keeper/Allocator mechanics" (`:429`) while this is a
+    /// permissionless mark that must stay gas-bounded, and 3a enumerates the registry with a
+    /// Newton solve and a pool call per VFE.
     error ForcedRealizationRequired(uint256 residual, uint256 vaultClaim);
     error UnknownCurrency(bytes32 id);
     error CurrencyExists(bytes32 id);
@@ -251,6 +261,13 @@ contract MetaVifi is IMetaVifi {
     /// without dipping into the `Delta^max_R` reserve, so it is still "a functioning venue"
     /// (`core-maths.md:429`) and `removeDepth` is the instrument, not termination.
     error LiquidCapacityCovers(uint256 capacity, uint256 unmet);
+    /// @notice `realizeForLoss`'s second refusal: the residual is past the whole Vault claim,
+    /// but canon's effective gauge `z* + r*` (`core-maths.md:774`) sums to ZERO over the live
+    /// registry, so there is no liquid position equity for a pro-rata split to apportion. It is
+    /// not the same statement as `LiquidCapacityCovers`, which says one VFE can still cover its
+    /// own share; this says the whole of stage 3a is spent, and what is left of `unmet` belongs
+    /// to the doors past it -- `terminate` per VFE, then canon's stages 4 and 5.
+    error NoLiquidCapacity(uint256 unmet);
     /// @notice `terminate` is a one-way edge: it is the only writer of `Currency.terminated` and
     /// there is no un-terminate. A second pass would re-snapshot `lockedD` against a `D` the
     /// first pass fixed, re-emit, and sweep whatever headroom had accrued since -- none of which
@@ -991,6 +1008,23 @@ contract MetaVifi is IMetaVifi {
         returns (uint256 rExercised, uint256 usdcToHub)
     {
         if (msg.sender != deployer) revert NotDeployer();
+        return _removeDepth(id, rOut);
+    }
+
+    /// @dev P8's row with the gate and the closure check lifted off it, so that the ONE
+    /// implementation of canon's de-risk serves both callers: the deployer-driven
+    /// `removeDepth` above, and `realizeForLoss`, which sizes the same pull from the
+    /// impairment residual instead of from a caller. Canon's stage 3a "introduces **no new
+    /// primitive** -- it is a composition of P8, Theorem 2, and the write-down rows"
+    /// (`core-maths.md:429`), and this split is what makes that literally true here rather
+    /// than approximately: a second copy of the two legs is how the next correction to the
+    /// exercise lands in one of them.
+    /// @dev IT CARRIES NO `notTerminated` GATE AND ITS CALLERS ARE WHY, which is the rule the
+    /// modifier's own docblock states -- "IT GATES THE DOORS AND NOT THE ROWS". `removeDepth`
+    /// takes the gate. `realizeForLoss` cannot be refused by it (it is registry-wide, not
+    /// addressed to one VFE) and does not need it: `liquidCapacity` returns zero for a
+    /// terminated entry, so the driver's share for one is zero and the call is never made.
+    function _removeDepth(bytes32 id, uint256 rOut) internal returns (uint256 rExercised, uint256 usdcToHub) {
         Currency storage c = _currency(id);
         // P_R, inlined for the reason `contraction` inlines it: `pR(id)` would repeat the
         // `_currency` lookup this line has already paid for. Read before anything moves; the
@@ -1354,6 +1388,143 @@ contract MetaVifi is IMetaVifi {
         IERC20(address(c.ft)).safeTransfer(c.issuer, g.wF);
     }
 
+    /// @notice Canon's stage 3a (`core-maths.md:429`), the mild half of forced realization:
+    /// pulls depth out of EVERY live VFE, pro-rata to its liquid realizable capacity, until the
+    /// impairment residual left past the whole Vault claim is covered -- then absorbs the
+    /// proceeds through the `H_U` row. Returns what it realized and what it could not.
+    /// @dev CANON'S SENTENCE, AND EVERY CLAUSE OF IT IS A LINE BELOW. "The residual therefore
+    /// realizes vault position equity, **pro-rata across all VFEs' liquid realizable capacity**
+    /// (the effective gauge `z* + r*`, USD-raised; P8 mechanics -- proceeds land in `H_U` and
+    /// absorb via the existing `H_U` row)" (`:429`). The gauge is `liquidCapacity`; the
+    /// apportionment is the two passes; P8 is `_removeDepth`; the `H_U` row is `_absorbStage`.
+    /// @dev IT IS A SEPARATE DOOR FROM `markYield` AND NOT A BRANCH INSIDE IT. Canon calls stage
+    /// 3 "keeper/Allocator mechanics" (`:429`) while `markYield` is a permissionless mark that
+    /// must stay gas-bounded, and this function enumerates the registry and runs a Newton solve
+    /// and a pool call per VFE. `terminate` -- stage 3b -- already set that precedent.
+    /// @dev PERMISSIONLESS FOR `terminate`'s REASON, WHICH IS CANON'S: execution of this stage
+    /// is "**mandatory and unvetoable** ... the stage exists to protect senior claimants, and
+    /// seniority is not discretionary" (`:429`). It takes NO amount for the same reason
+    /// `markYield` takes none -- the size is `M_U - value(AUM)` net of the Vault claim, which
+    /// the contract computes, so a caller can neither over- nor under-size the realization.
+    /// @dev IT STOPS AT THE RESIDUAL, AND OVER-REALIZING IS THE FAILURE MODE RATHER THAN
+    /// UNDER-REALIZING. This is the stage that SPARES venues: every dollar raised past `need`
+    /// converts a VFE's pool depth into hub dollars that the impairment did not ask for and
+    /// nothing books, shrinking the depth users redeem against for no gain. Two lines hold it:
+    /// every draw is clamped at `remaining`, and `remaining` starts at the residual and only
+    /// falls. `_realizationNeed` deliberately does NOT pre-cap `need` at the registry's capacity
+    /// -- see there for why that cap was removed.
+    /// @dev THE DENOMINATOR IS TOTALLED IN ITS OWN PASS BEFORE ANYTHING MOVES, which is
+    /// `liquidCapacityTotal` and `_absorbStage`'s rule for the same reason spelled out there: a
+    /// split dividing by a running total apportions each VFE against the VFEs before it and
+    /// makes the result depend on registration order.
+    /// @dev AND PASS 0 MAY READ THE GAUGE LIVE ANYWAY, WHICH IS NOT A CONTRADICTION. The gauge
+    /// is per-currency to its last term -- `pR`, `rho`, `residualDepth`, `Z_R`, `Z_F` all read
+    /// one currency's tokens and one currency's pool -- so realizing out of VFE `j` cannot move
+    /// VFE `i`'s number. Each VFE is visited once in pass 0, so the value read there is still
+    /// the one the denominator pass counted. Pass 1 wants the opposite and gets it from the same
+    /// line: by then a VFE may have already paid, and the sweep must see what is LEFT.
+    /// @dev THE SWEEP IS `_absorbStage`'s SECOND PASS AND IT IS NOT A SECOND POLICY. Two things
+    /// leave the proportional pass short: each share floors, and a VFE whose capacity is under
+    /// its share cannot carry it. Canon apportions the residual across the VFEs that CAN raise
+    /// it, so the shortfall moves to them in registration order rather than shrinking the stage.
+    /// @dev A VFE CAPPED BY ITS OWN CAPACITY IS LEFT STANDING, AND THAT IS STAGE 3b's BUSINESS.
+    /// Canon: a VFE that "must dip past its liquid capacity into the `Delta^max_R` reserve **is
+    /// no longer a functioning venue and terminates**" (`:429`). This function will not take it
+    /// there -- `Delta^max_R` is the depth the whole circulating supply would redeem against --
+    /// so the cap holds and `terminate(id)` is the door. `realizationShare(id)` against
+    /// `liquidCapacity(id)` is the predicate that names WHICH VFE, in a view, before this runs.
+    /// @dev `unrealized` IS THAT ANSWER IN AGGREGATE: the post-claim residual net of what the
+    /// whole live registry could raise. Zero means the impairment is fully absorbed once
+    /// `markYield` books the Vault claim; non-zero is the number a terminating door has to make
+    /// up, and it is the reason `Realized` carries three fields rather than one.
+    /// @dev IT EMITS, AND IT IS THE ONLY WAY THIS STAGE IS VISIBLE OFF-CHAIN. `terminate` has
+    /// `Terminated` and this is its sibling door: permissionless, mandatory, and moving real
+    /// money across every VFE in the registry. `Realized` is declared in `IMetaVifi`, the one
+    /// admitted event surface (`tooling/check_event_surface.py`). It is emitted LAST, past the
+    /// write-down, so the numbers it carries are the settled ones.
+    /// @dev THE PROCEEDS ABSORB THROUGH THE EXISTING `H_U` ROW AND NOT A NEW PATH, because canon
+    /// names that row rather than describing one: `H_U` stage `(0,0,0,0,-y | 0,-y)` (`:429`).
+    /// `_removeDepth` is `E_U`-neutral -- it moves `S_U` into `H_U` -- so realization ALONE
+    /// moves `M_U` by nothing; the write-down is the `_absorbStage` line, and that is what makes
+    /// `M_U` fall by exactly `realized`. The stage spreads `∝ E_U`, not `∝ where the dollars
+    /// landed, which is canon's row and not a liberty with it.
+    /// @dev AND THAT STAGE CANNOT COME UP SHORT HERE, SO THERE IS NO CHECK ON ITS RETURN. It
+    /// takes `min(realized, Sum_i H_U)` and the loop above has just credited exactly `realized`
+    /// into that same sum through `_removeDepth`'s `c.hU += usdcToHub`. Its one early return is
+    /// `_liveEscrowTotal() == 0`, which cannot hold while `total > 0`: a VFE with capacity has
+    /// `S_R > 0`, hence `S_U >= S_R` by `_headroom`, hence a non-empty `E_U`. AGENTS.md section
+    /// 11 deletes a guard that cannot fire; `test_realizeForLoss_dropsMuByExactlyWhatItRealized`
+    /// is what holds the claim instead.
+    /// @dev THE FRE-PI BEND IS `removeDepth`'s AND `terminate`'s, KNOWINGLY. The requirements
+    /// are `_realizationNeed`, which reverts before anything moves; past it the effects and the
+    /// pool interactions interleave, because each pull is what funds its own exercise. The
+    /// P step is per-VFE and lives in `_removeDepth`: the R-location invariant is asserted on
+    /// every entry this touches, and a revert unwinds the whole registry's worth of them.
+    /// @dev KNOWN MANIPULATION SURFACE, RECORDED RATHER THAN FIXED -- `terminate`'s, one door
+    /// along. Every weight here is `liquidCapacity`, which reads `residualDepth` and `rho` off
+    /// LIVE vpAMM reserves, and this POC's vpAMMs are created with no hook
+    /// (`ViFiFactory._openVpamm`, `hooks: IHooks(address(0))`). Any FT holder can therefore swap
+    /// straight through the PoolManager to move one currency's `X_R` in the same transaction
+    /// that calls this, and both the numerator and the denominator move with it.
+    /// @dev WHAT IS AND IS NOT SKEWABLE, BECAUSE THEY ARE NOT THE SAME EXPOSURE. The TOTAL is
+    /// not: `realized` is bounded by `need`, which comes from `M_U - value(AUM)` and the Vault
+    /// claim -- ledger quantities no pool trade touches. What is skewable is the SPLIT: shrinking
+    /// one VFE's gauge moves its share of the realization onto the others, and inflating it pulls
+    /// depth out of a venue the honest weights would have spared. The second direction is the
+    /// one that costs: a VFE driven to its `Delta^max_R` floor here is a VFE `terminate` will
+    /// then admit, so the reachable harm is an induced stage-3b door, not stolen value.
+    /// @dev ITS PRECONDITION IS WHAT KEEPS IT FROM BEING A STANDALONE ATTACK, AND THE PRECONDITION
+    /// IS NOT INDUCIBLE -- `terminate`'s argument, unchanged. `_realizationNeed` needs
+    /// `residual > vaultClaim`: an unbooked impairment past the WHOLE protocol-wide Vault claim,
+    /// driven by `aycValue()`, an ERC-4626 share price a donation only pushes UP and a withdrawal
+    /// leaves flat. So this escalates an existing solvency event into the wrong VFEs bearing it;
+    /// it cannot manufacture one. Closing it properly means RBAC on this entrypoint (deferred
+    /// POC-wide, DESIGN.md tier 1) or a vpAMM hook -- a decision above this task, and the same
+    /// decision `terminate` is waiting on.
+    /// @dev ITS COST IS LINEAR IN THE REGISTRY AND THE CONSTANT IS A NEWTON SOLVE. `liquidCapacity`
+    /// calls `residualDepth`, which runs `ExitMath.optimalR`; the denominator pass pays one per
+    /// VFE, pass 0 pays a second, the sweep a third when it runs, and each `_removeDepth` a
+    /// fourth. That is accepted rather than optimized away: the alternative is a gauge that
+    /// differs from canon's. Measured in `test/Realization.t.sol`.
+    function realizeForLoss() external returns (uint256 realized, uint256 unrealized) {
+        (uint256 need, uint256 total, uint256 residual) = _realizationNeed();
+
+        uint256 n = currencyIds.length;
+        uint256 remaining = need;
+        // Pass 0 asks each VFE for its pro-rata share, capped at its own capacity. Pass 1 sweeps
+        // what the caps and the floors left behind, in registration order. `_absorbStage`'s
+        // shape, and its docblock carries the argument for both passes.
+        for (uint256 pass = 0; pass < 2; pass++) {
+            for (uint256 i = 0; i < n && remaining > 0; i++) {
+                bytes32 id = currencyIds[i];
+                uint256 capacity = liquidCapacity(id);
+                // The same `mulDiv` `realizationShare` publishes -- see that view for why the
+                // driver evaluates it rather than calling it.
+                uint256 want = pass == 0 ? Math.mulDiv(need, capacity, total) : remaining;
+                if (want > capacity) want = capacity;
+                if (want > remaining) want = remaining;
+                if (want == 0) continue;
+
+                // The gauge is floored 6-dp dollars of R at par, so `USDC_TO_WAD` is the whole
+                // of the conversion back -- `liquidCapacity`'s own instruction to a caller
+                // sizing a P8 off it. A terminated entry never reaches here: its capacity is
+                // zero, so `want` is zero.
+                (, uint256 raised) = _removeDepth(id, want * USDC_TO_WAD);
+                remaining -= raised;
+            }
+        }
+
+        realized = need - remaining;
+        // Canon's `H_U` row, spread `∝ E_U` over the live registry. This is the write-down; the
+        // pulls above only reclassified.
+        _absorbStage(realized, VaultStage.HubUsd);
+        // `remaining` IS `need - realized` by the line above, and is the cheaper of the two
+        // spellings on a contract past EIP-170. It is what the passes could not place.
+        unrealized = remaining;
+
+        emit Realized(residual, realized, unrealized);
+    }
+
     /// @notice Canon's Theorem 2 (`core-maths.md:856`) through the third of its three doors:
     /// closes `id` for good — locks the rate, unwinds the whole vpAMM position balanced,
     /// exercises the protocol's own parked fiat, and partitions the escrow into its three
@@ -1487,10 +1658,7 @@ contract MetaVifi is IMetaVifi {
         if (c.terminated) revert AlreadyTerminated(id);
 
         // === REQUIREMENTS: canon's stage-3 door, both halves named separately.
-        uint256 backing = usdc.balanceOf(address(this)) + aycValue();
-        uint256 booked = aU + _escrowTotal();
-        uint256 residual = booked > backing ? booked - backing : 0;
-        uint256 vaultClaim = aU + _vaultClaimTotal();
+        (uint256 residual, uint256 vaultClaim) = _impairmentResidual();
         if (residual <= vaultClaim) revert ForcedRealizationNotRequired(residual, vaultClaim);
         uint256 unmet = residual - vaultClaim;
         uint256 capacity = Math.ceilDiv(residualDepth(id) + c.zR, USDC_TO_WAD);
@@ -2101,6 +2269,75 @@ contract MetaVifi is IMetaVifi {
         }
     }
 
+    /// @dev The two sides of canon's stage-3 door (`core-maths.md:429`), read together because
+    /// they are only meaningful against each other: `residual` is the unbooked impairment
+    /// `M_U - value(AUM)` measured at canon's own bound (`:154`), and `vaultClaim` is everything
+    /// stages 1 and 2 can still absorb, `A_U + Sum_i (H_U + Q_U + C_U)`. Stage 3 opens exactly
+    /// where the first exceeds the second.
+    /// @dev IT IS ONE DEFINITION BECAUSE TWO DOORS ASK THE SAME QUESTION. `terminate` (stage 3b)
+    /// and `_realizationNeed` (stage 3a) both refuse with `ForcedRealizationNotRequired` on the
+    /// same boundary and carry the same two numbers in the payload; written twice, one of them
+    /// would eventually measure a different `M_U` from the other and the two doors would disagree
+    /// about which side of the ladder the protocol is on.
+    /// @dev `markYield` DOES NOT CALL IT, AND THAT IS NOT A DRIFT. The mark already holds the
+    /// venue's live valuation in hand -- it is what decided the branch -- so it forms `backing`
+    /// from that rather than paying `aycValue()` a second time, and it needs the residual before
+    /// it has spent anything. The quantity is the same; the read is not free there.
+    /// @dev `residual` CLAMPS AT ZERO RATHER THAN UNDERFLOWING, because the bound is an
+    /// inequality and the slack side of it is the ordinary state: `value(AUM) >= M_U` is what
+    /// holds whenever there is unrecognized gain, and both callers want "nothing to realize"
+    /// there rather than a revert.
+    function _impairmentResidual() internal view returns (uint256 residual, uint256 vaultClaim) {
+        uint256 backing = usdc.balanceOf(address(this)) + aycValue();
+        uint256 booked = aU + _escrowTotal();
+        residual = booked > backing ? booked - backing : 0;
+        vaultClaim = aU + _vaultClaimTotal();
+    }
+
+    /// @dev The two numbers canon's stage-3a apportionment is written in terms of (`:429`),
+    /// read once from one place so the driver and the per-VFE view cannot price different
+    /// states: `need` is the impairment residual left past the WHOLE Vault claim -- what stage
+    /// 3a is asked for -- and `total` is the effective gauge summed over the live registry, the
+    /// denominator it is apportioned by. `residual` is the GROSS impairment the two were
+    /// derived from, returned rather than recomputed because `Realized` reports it and a second
+    /// `_impairmentResidual()` would sweep the registry twice more to say the same thing.
+    /// @dev `need` IS THE POST-CLAIM REMAINDER AND NOT THE GROSS RESIDUAL, which is `terminate`'s
+    /// reading of the same sentence and settled there: the ledger stages run first and "the
+    /// residual therefore realizes vault position equity" is what is left for stage 3 to raise.
+    /// `markYield` REVERTS at stage 3 rather than running it, so the stage-2 debits are unwound
+    /// by the time this is asked -- the claim is intact and must be subtracted, not assumed
+    /// spent. That is also why `M_U <= value(AUM)` is restored by this function FOLLOWED BY a
+    /// `markYield`, and not by this function alone.
+    /// @dev IT REVERTS RATHER THAN RETURNING ZERO, AND THE TWO NAMES ARE THE TWO ENDS OF THE
+    /// STAGE. `ForcedRealizationNotRequired` is `terminate`'s first half verbatim and
+    /// `markYield`'s `ForcedRealizationRequired` inverted -- stages 1 and 2 still cover the loss,
+    /// so stage 3 is shut. `NoLiquidCapacity` is the far end: every live VFE is at its
+    /// `Delta^max_R` floor and there is nothing left for a pro-rata split to reach.
+    /// @dev IT SHARES `terminate`'s FIRST GUARD HALF THROUGH `_impairmentResidual` AND DIVERGES
+    /// ONLY PAST IT. The two doors want different things on the far side of the same boundary --
+    /// that guard weighs `unmet` against ONE VFE's capacity and must never answer
+    /// `NoLiquidCapacity` -- so the shared part is the boundary and nothing beyond it.
+    /// @dev `need` IS NOT CAPPED AT `total`, AND AN EARLIER DRAFT CAPPED IT -- REMOVED, BECAUSE
+    /// THE CAP WAS BOTH REDUNDANT AND WRONG FOR THE VIEW. Redundant for the driver: past `total`
+    /// every pass-0 share exceeds the capacity it is then clamped to, so the registry drains flat
+    /// and `realized` lands on `total` either way (MEASURED -- the substitution left the whole
+    /// suite green). Wrong for `realizationShare`, which is the part that matters: with `need`
+    /// capped, a registry that CANNOT cover the residual publishes `share_i == liquidCapacity(i)`
+    /// for every VFE, so the predicate canon's stage 3b turns on -- a VFE that "must dip past its
+    /// liquid capacity into the `Delta^max_R` reserve" (`:429`) -- is false everywhere in exactly
+    /// the state where it must be true for all of them. Uncapped, the share exceeds the capacity
+    /// and the predicate fires. `realizeForLoss` stops at the residual through the per-VFE cap
+    /// and `remaining`, which is where the stop belongs.
+    function _realizationNeed() internal view returns (uint256 need, uint256 total, uint256 residual) {
+        uint256 vaultClaim;
+        (residual, vaultClaim) = _impairmentResidual();
+        if (residual <= vaultClaim) revert ForcedRealizationNotRequired(residual, vaultClaim);
+
+        need = residual - vaultClaim;
+        total = liquidCapacityTotal();
+        if (total == 0) revert NoLiquidCapacity(need);
+    }
+
     /// @dev The per-VFE stages of canon's Vault claim (`core-maths.md:429`), in canon's order.
     /// The name is canon's own: `:429` reads "the `H_U` stage ... the `Q_U` stage ... the `C_U`
     /// stage", so the enum says what the spec says rather than inventing a second vocabulary.
@@ -2256,8 +2493,11 @@ contract MetaVifi is IMetaVifi {
     /// THAN BY OVERSIGHT. Canon's `y < 0` path (`core-maths.md:429`) is five stages: slack,
     /// then the Vault claim in the order `A_U -> H_U -> Q_U -> C_U`, then forced realization
     /// of vault POSITION equity, then Beta, then Fiat. The first two are implemented below.
-    /// Past them this reverts `ForcedRealizationRequired`, because what comes next is stage 3
-    /// and stages 3-5 rest on termination, which does not exist in this POC.
+    /// Past them this reverts `ForcedRealizationRequired`, which is a POINTER and no longer a
+    /// dead end: stage 3a is `realizeForLoss()` and stage 3b is `terminate(id)`, both separate
+    /// doors because canon calls the stage "keeper/Allocator mechanics" while this mark is
+    /// permissionless and must stay gas-bounded. The error's own docblock carries the order a
+    /// keeper runs them in. Stages 4 and 5 are still unbuilt.
     /// @dev STAGE 4 CANNOT BE BUILT BEFORE STAGE 3, AND THE REASON IS SENIORITY RATHER THAN
     /// EFFORT. Canon: "only past ALL REALIZED VAULT EQUITY the residual reaches Beta" (`:429`),
     /// and realized vault equity IS stage 3's output. Taking `B_U` while vault positions stand
@@ -2360,8 +2600,9 @@ contract MetaVifi is IMetaVifi {
             need -= _absorbStage(need, VaultStage.HubUsd);
             need -= _absorbStage(need, VaultStage.AlphaFees);
             need -= _absorbStage(need, VaultStage.Purse);
-            // STAGE 3, and it is not built. Past the Vault claim the loss can only be met by
-            // realizing vault POSITION equity, which rests on Theorem 2's termination.
+            // STAGE 3, which is a separate door. Past the Vault claim the loss can only be met
+            // by realizing vault POSITION equity: `realizeForLoss()` first, then this mark
+            // again, then `terminate(id)` for whatever 3a left capped.
             if (need > 0) revert ForcedRealizationRequired(residual, residual - need);
 
             aycMarked[venue] = marked - residual;
@@ -2880,6 +3121,38 @@ contract MetaVifi is IMetaVifi {
         for (uint256 i = 0; i < n; i++) {
             total += liquidCapacity(currencyIds[i]);
         }
+    }
+
+    /// @notice The dollars canon's stage 3a would demand of ONE VFE at the live state, USD 6 dp:
+    /// its share of the realization need, apportioned `∝` its liquid realizable capacity
+    /// (`core-maths.md:429`). This is the number `realizeForLoss` asks that VFE for.
+    /// @dev IT IS UNCAPPED, AND THE CAP IS EXACTLY WHAT A CALLER WANTS TO LEARN FROM IT. Canon's
+    /// collateral-driven termination fires for the VFE that "must dip past its liquid capacity
+    /// into the `Delta^max_R` reserve" (`:429`) -- which is the comparison `share >
+    /// liquidCapacity(id)`, and returning the capped figure would make it unfireable. The driver
+    /// applies the cap itself, one line after evaluating this.
+    /// @dev THAT IS ALSO WHY `_realizationNeed` DOES NOT CAP `need` AT THE REGISTRY'S CAPACITY.
+    /// It would cap this share a second time and from further away: with `need = min(unmet,
+    /// total)`, a registry short of the residual publishes `share_i == liquidCapacity(i)`
+    /// exactly, for EVERY VFE -- so the predicate reads "covered" for all of them in the one
+    /// state where every one of them must close. Uncapped, `share_i > liquidCapacity(i)` and it
+    /// reads what it should.
+    /// @dev IT IS THE SAME EXPRESSION `realizeForLoss`'s PASS 0 EVALUATES, AND THE DRIVER DOES
+    /// NOT CALL IT -- for a complexity reason rather than a stylistic one. `_realizationNeed`
+    /// enumerates the registry three times (`_escrowTotal`, `_vaultClaimTotal`,
+    /// `liquidCapacityTotal`, the last one Newton-solving per VFE), so calling this once per VFE
+    /// inside the driver's loop would make a permissionless MUTATING path quadratic in the
+    /// registry. The driver calls `_realizationNeed` once and writes the `mulDiv` out;
+    /// `test_realizationShare_isWhatTheDriverActuallyDemands` is what holds the two together.
+    /// @dev IT REVERTS WHEN THE DOOR IS SHUT, by `_realizationNeed`'s two names, so a `view`
+    /// caller learns WHY there is no share rather than reading a zero it has to interpret.
+    /// @dev IT IS NOT A CAPACITY AND MUST NOT BE READ AS ONE. `liquidCapacity(id)` is what this
+    /// VFE can raise; this is what it is being ASKED for, which depends on every other VFE in
+    /// the registry and on an impairment outside all of them. The two are compared, never
+    /// substituted.
+    function realizationShare(bytes32 id) public view returns (uint256) {
+        (uint256 need, uint256 total,) = _realizationNeed();
+        return Math.mulDiv(need, liquidCapacity(id), total);
     }
 
     /// @notice Canon's convergence purse `C_U = S_U - S_R` (`core-maths.md:72`) for one
