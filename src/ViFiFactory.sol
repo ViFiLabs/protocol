@@ -12,7 +12,7 @@ import {Currency as V4Currency} from "v4-core/src/types/Currency.sol";
 import {FT} from "./FT.sol";
 import {RT} from "./RT.sol";
 import {GenesisMath} from "./GenesisMath.sol";
-import {MetaVifi} from "./MetaVifi.sol";
+import {MetaVifi, USDC_TO_WAD} from "./MetaVifi.sol";
 import {BaseCustomAccounting} from "@uniswap-hooks/src/base/BaseCustomAccounting.sol";
 import {SSAMMHook} from "./SSAMMHook.sol";
 import {IRateSource} from "./interfaces/IRateSource.sol";
@@ -56,7 +56,6 @@ contract ViFiFactory {
     error FeeRateOutOfRange(uint256 gamma);
     error AlphaShareOutOfRange(uint256 alphaBps);
 
-    uint256 internal constant USDC_TO_WAD = 1e12; // 6 dp -> 18 dp
     uint256 internal constant Q192 = 1 << 192;
     uint256 internal constant FT_UNIT = 1e18; // one whole FT; FT is 18 dp
 
@@ -420,12 +419,23 @@ contract ViFiFactory {
     /// units; FT and RT are both 18 dp, so the raw ratio IS the real one and no decimal
     /// correction is needed. Which way up it goes is the whole content of `ftIsCurrency0`:
     /// with FT as currency0 the pool quotes RT per FT (USD per NGN, 1/rate), otherwise FT
-    /// per RT (rate). sqrt(x * 2^192) = sqrt(x) * 2^96; mulDiv carries the 512-bit
-    /// intermediate, and the result of sqrt() on a uint256 is below 2^128, so the uint160
-    /// cast cannot truncate.
+    /// per RT (rate). The arithmetic under it is `_sqrtRatioX96`, shared with
+    /// `_ssammParityPriceX96` below; what stays here is the question, which is the ternary.
     function _sqrtPriceX96(uint256 rate, bool ftIsCurrency0) internal pure returns (uint160) {
-        uint256 ratioX192 = ftIsCurrency0 ? Math.mulDiv(1e18, Q192, rate) : Math.mulDiv(rate, Q192, 1e18);
-        return uint160(Math.sqrt(ratioX192));
+        return ftIsCurrency0 ? _sqrtRatioX96(1e18, rate) : _sqrtRatioX96(rate, 1e18);
+    }
+
+    /// @dev A ratio as a v4 sqrt price, and the only arithmetic the two named price questions
+    /// above and below have in common: `sqrt(x * 2^192) = sqrt(x) * 2^96`; `mulDiv` carries the
+    /// 512-bit intermediate, and `Math.sqrt` of a uint256 is below 2^128, so the uint160 cast
+    /// cannot truncate.
+    /// @dev IT TAKES THE RATIO ALREADY THE RIGHT WAY UP, and that is what keeps
+    /// `_ssammParityPriceX96`'s "this is why `_sqrtPriceX96` is not reused" true rather than
+    /// stale. The two callers answer DIFFERENT questions -- FT against RT at a rate, versus FT
+    /// against a fiat leg whose decimals do not match -- and each keeps its own `ftIsCurrency0`
+    /// ternary, its own operands and its own name. Only the three tokens underneath are shared.
+    function _sqrtRatioX96(uint256 num, uint256 den) internal pure returns (uint160) {
+        return uint160(Math.sqrt(Math.mulDiv(num, Q192, den)));
     }
 
     /// @dev The ssAMM's opening price: value parity between the two legs, and emphatically
@@ -435,7 +445,9 @@ contract ViFiFactory {
     /// reciprocal the other way up. `1 << 96` would open the pool asserting that one WEI of
     /// FT is worth one whole unit of fiat, off by the entire decimal gap. This is why
     /// `_sqrtPriceX96` above is not reused: it answers a different question (FT against RT at
-    /// a rate) and needs no decimal correction precisely because that pair has no gap.
+    /// a rate) and needs no decimal correction precisely because that pair has no gap. The two
+    /// share `_sqrtRatioX96` and nothing else -- the arithmetic under both questions, never a
+    /// question standing in for the other.
     /// @dev The fiat leg's scale is TAKEN OFF THE HOOK, not re-derived from a live `decimals()`
     /// here and not assumed to be 6. The hook scales its own reserves by the same
     /// `10 ** (18 - decimals)` it hands back, and a pool whose opening price and whose curve
@@ -458,18 +470,17 @@ contract ViFiFactory {
     /// inside this very call, which is why an unpriceable fiat leg fails as
     /// `UnsupportedDecimals` rather than as a panic — so it divides 1e18 exactly and is at
     /// least 1.
-    /// @dev `sqrt(x * 2^192) = sqrt(x) * 2^96`; mulDiv carries the 512-bit intermediate. The
-    /// largest reachable result is a 0-dp fiat leg as currency1, `sqrt(1e18 * 2^192) ~ 2.5e37`,
-    /// far below 2^160, so the cast cannot truncate — and both extremes sit well inside
-    /// TickMath's `MIN_SQRT_PRICE`/`MAX_SQRT_PRICE`, so v4 accepts the price it is handed.
+    /// @dev The largest result reachable HERE is a 0-dp fiat leg as currency1,
+    /// `sqrt(1e18 * 2^192) ~ 2.5e37` — far below the 2^160 `_sqrtRatioX96` bounds generally,
+    /// and both extremes sit well inside TickMath's `MIN_SQRT_PRICE`/`MAX_SQRT_PRICE`, so v4
+    /// accepts the price it is handed.
     function _ssammParityPriceX96(address hook, V4Currency fiatLeg, bool ftIsCurrency0)
         internal
         view
         returns (uint160)
     {
         uint256 fiatUnit = FT_UNIT / SSAMMHook(hook).wadScale(fiatLeg);
-        uint256 ratioX192 = ftIsCurrency0 ? Math.mulDiv(fiatUnit, Q192, FT_UNIT) : Math.mulDiv(FT_UNIT, Q192, fiatUnit);
-        return uint160(Math.sqrt(ratioX192));
+        return ftIsCurrency0 ? _sqrtRatioX96(fiatUnit, FT_UNIT) : _sqrtRatioX96(FT_UNIT, fiatUnit);
     }
 
     /// @dev The check that makes a caller-supplied hook safe to open a currency on, and the
