@@ -254,23 +254,25 @@ contract RealizationTest is ForkFixture {
         }
     }
 
-    /// @dev M7's capacity, `ceil((S^res_R + Z_R)/1e12)` -- `Termination.t.sol:_capacity` verbatim,
-    /// and the number `terminate`'s SECOND guard half still reads. It is here for two jobs: to
-    /// size the impairment that opens that door, and to be the figure the gauge is measured
-    /// AGAINST. Task 3 of this milestone is what retires it from the guard.
+    /// @dev M7's capacity, `ceil((S^res_R + Z_R)/1e12)` -- retired from `terminate`'s guard by
+    /// Task 3 of this milestone and kept for one job only: to be the figure canon's gauge is
+    /// measured AGAINST below. `Termination.t.sol:_capacityM7` is the same helper, where it also
+    /// pins the boundary the old predicate refused at.
     function _capacityM7(bytes32 id) internal view returns (uint256) {
         return Math.ceilDiv(meta.residualDepth(id) + meta.currency(id).zR, 1e12);
     }
 
-    /// @dev A real termination, driven through `terminate` at the same one-unit-past-the-boundary
-    /// door `Termination.t.sol` uses. There is deliberately no second way to set the flag.
+    /// @dev A real termination, driven through `terminate` past the boundary its guard now reads:
+    /// the pro-rata predicate is registry-wide, so the impairment has to exceed what ALL THREE
+    /// entries together could raise before any one of them is asked past its own capacity. There
+    /// is deliberately no second way to set the flag.
     function _terminatedAmongTwoLive() internal returns (bytes32 dead, bytes32 liveA, bytes32 liveB) {
         dead = _fundedCurrency(ZETA_HALF, "vNGN", MINT_IN);
         liveA = _fundedCurrency(ZETA_HALF, "vGHS", MINT_IN_2);
         liveB = _fundedCurrency(ZETA_HALF, "vKES", MINT_IN_3);
         meta.deployIdle(_idle());
         bytes32[] memory ids = _ids(dead, liveA, liveB);
-        _impairTo(_vaultClaim(ids) + _capacityM7(dead) + 1, ids);
+        _impairTo(_vaultClaim(ids) + meta.liquidCapacityTotal() + SHORTFALL, ids);
         meta.terminate(dead);
     }
 
