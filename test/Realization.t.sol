@@ -5,6 +5,7 @@ import {ForkFixture} from "./ForkFixture.sol";
 import {BackingBound} from "./BackingBound.sol";
 import {Addresses} from "src/Addresses.sol";
 import {MetaVifi} from "src/MetaVifi.sol";
+import {IMetaVifi} from "src/interfaces/IMetaVifi.sol";
 import {MetaVifiHarness} from "./MetaVifiHarness.sol";
 import {ERC4626Adapter} from "src/ERC4626Adapter.sol";
 import {ViFiFactory} from "src/ViFiFactory.sol";
@@ -85,6 +86,48 @@ contract RealizationTest is ForkFixture {
     /// @dev The parked fiat the derivation starts from, expressed in the R it can exercise:
     /// `Z_F/P_R`, R WAD.
     uint256 internal constant PARKED_F_IN_R = 46_970e18;
+
+    /// @dev The same derivation for the SECOND VFE of `_twoLive`, which differs from the first in
+    /// one input: `MINT_IN_2` lands `3,988` R in the parked book instead of `9,970`. The surplus
+    /// parked fiat is unchanged at `37,000` R -- it comes from the genesis `PROVISION`, which both
+    /// share -- so `GAUGE_B = 3,988 + 37,000/0.95` floored, on the header's three round numbers.
+    uint256 internal constant GAUGE_B = 42_935_368_421;
+
+    /// @dev The residual left PAST the whole Vault claim in the driver's fixture, USD 6 dp --
+    /// `_impairTo` sizes the impairment so this is exact. A round 10,000 dollars against a
+    /// registry that can raise 91,852.736842, so the stage covers it in full and the shares below
+    /// are its proportional split rather than two capped drains.
+    uint256 internal constant UNMET = 10_000e6;
+
+    /// @dev `UNMET * GAUGE / (GAUGE + GAUGE_B)` floored, computed by hand off the two anchored
+    /// gauges: `10,000 * 48,917.368421 / 91,852.736842`. A literal for `GAUGE`'s own reason -- a
+    /// test that recomputed the driver's `mulDiv` would agree with it however wrong it was.
+    uint256 internal constant SHARE_A = 5_325_629_927;
+
+    /// @dev And the complement, `10,000 * 42,935.368421 / 91,852.736842` floored. The two sum to
+    /// `UNMET - 1`: both shares floor, and the driver's second pass sweeps the missing unit.
+    uint256 internal constant SHARE_B = 4_674_370_072;
+
+    /// @dev What `test_realizeForLoss_namesTheResidualNoLiveVfeCanCarry` asks for BEYOND the whole
+    /// registry's capacity, and what the zero-gauge refusal reports, USD 6 dp.
+    uint256 internal constant SHORTFALL = 5_000e6;
+
+    /// @dev The third VFE's gauge, `_threeLive`'s `vKES`. The header's derivation again, with the
+    /// mint changed: `MINT_IN_3` nets `24,925` R into the parked book (the `0.3%` entry fee, as
+    /// on the other two), against the same `37,000/0.95` of fiat-budgeted pool leg.
+    uint256 internal constant GAUGE_C = 63_872_368_421;
+
+    /// @dev The residual `test_realizationShare_isWhatTheDriverDemandsToTheUnit` runs at, USD
+    /// 6 dp. It is chosen SMALL for one structural reason: at 12,000 dollars every VFE's share
+    /// stays under its own parked book (`3,309 < 3,988` binds first), so every pull is
+    /// parked-only, `_pullVpamm` is never called, and there is NO v4 rounding anywhere in the
+    /// transaction. That is what lets that test assert to the unit with no tolerance at all.
+    uint256 internal constant UNMET_3 = 12_000e6;
+
+    /// @dev `MetaVifi.USDC_TO_WAD`, which is `internal` there. The gauge quotes 6-dp dollars of R
+    /// at par, so this is the whole of the conversion in either direction -- `liquidCapacity`'s
+    /// own instruction to a caller sizing a P8 off it.
+    uint256 internal constant USDC_TO_WAD_T = 1e12;
 
     MetaVifiHarness internal meta;
     ERC4626Adapter internal adapter;
@@ -472,6 +515,492 @@ contract RealizationTest is ForkFixture {
         uint256 narrow = _assertBudgetArmBinds(drained, "W_F all but gone");
 
         assertLt(narrow, wide / 1e15, "the two arms converge as W_F does, which is Lemma 3's boundary");
+    }
+
+    /*  stage 3a -- the driver  */
+    /// @dev `S_R` for one VFE, WAD -- the ONE quantity that says what a realization actually took
+    /// out of THIS entry, whichever leg it came from. `_removeDepth` burns `rExercised` off the
+    /// redemption supply whether the R came from the parked book alone or from a balanced pull
+    /// first, so a `Z_R` reading alone would miss the pool leg and an `X_R` reading would miss
+    /// the parked one. Divided by `USDC_TO_WAD` it is exactly the dollars that entry raised.
+    function _sR(bytes32 id) internal view returns (uint256) {
+        return meta.currency(id).rt.totalSupply();
+    }
+
+    /// @dev The two buckets the write-down must and must not touch, summed over the registry:
+    /// canon's `H_U` stage row `(0,0,0,0,-y | 0,-y)` and the convergence purse the `C_U` stage
+    /// row spends LAST (`:429`).
+    function _hubAndPurse(bytes32[] memory ids) internal view returns (uint256 hub, uint256 purse) {
+        for (uint256 i = 0; i < ids.length; i++) {
+            hub += meta.currency(ids[i]).hU;
+            purse += meta.cU(ids[i]);
+        }
+    }
+
+    /// @dev Two funded VFEs with DELIBERATELY unequal gauges, registered in this order. `vNGN`
+    /// takes `MINT_IN` and `vGHS` `MINT_IN_2`, and the mint lands in the parked books, so the two
+    /// differ by exactly `10,000 - 4,000` USD of `Z_R` and by nothing else -- see `GAUGE_B`.
+    function _twoLive() internal returns (bytes32 a, bytes32 b, bytes32[] memory ids) {
+        a = _fundedCurrency(ZETA_HALF, "vNGN", MINT_IN);
+        b = _fundedCurrency(ZETA_HALF, "vGHS", MINT_IN_2);
+        meta.deployIdle(_idle());
+        ids = new bytes32[](2);
+        ids[0] = a;
+        ids[1] = b;
+    }
+
+    /// @dev Three funded VFEs, the same recipe with a third mint. Registration order is
+    /// `vNGN, vGHS, vKES`, which matters: the sweep places what pass 0's floors left in exactly
+    /// that order, so the FIRST entry carries it and the other two do not.
+    function _threeLive() internal returns (bytes32 a, bytes32 b, bytes32 c, bytes32[] memory ids) {
+        a = _fundedCurrency(ZETA_HALF, "vNGN", MINT_IN);
+        b = _fundedCurrency(ZETA_HALF, "vGHS", MINT_IN_2);
+        c = _fundedCurrency(ZETA_HALF, "vKES", MINT_IN_3);
+        meta.deployIdle(_idle());
+        ids = _ids(a, b, c);
+    }
+
+    /// @dev THE PRIMARY TEST, AND EVERY NUMBER IN IT IS DERIVED BEFORE IT IS ASSERTED. The two
+    /// gauges come off the file header's derivation with one input changed -- `vGHS` is minted
+    /// `MINT_IN_2` instead of `MINT_IN`, so its parked book is `3,988` R against `9,970`, while
+    /// the surplus parked fiat is the SAME `37,000` R on both (it comes from the genesis
+    /// provision, which is `PROVISION` for both). So `GAUGE_B = 3,988 + 37,000/0.95` on the
+    /// header's own three round numbers, and the denominator is the sum. The impairment is then
+    /// sized to leave EXACTLY `UNMET` past the whole Vault claim, and the two shares are
+    /// `UNMET * gauge_i / total` floored -- computed by hand, asserted as literals.
+    /// @dev THE DRAWS ARE ASSERTED EXACTLY, INCLUDING THE ROUNDING, RATHER THAN WITHIN A BAND.
+    /// `vGHS`'s share is larger than its parked book, so its pull reaches the pool and v4 rounds
+    /// a removal DOWN: it raises one wei under the request, which floors to one 6-dp unit less,
+    /// hence `SHARE_B - 1`. Pass 0 therefore ends one unit short of that plus the one unit the
+    /// two floored shares already left, and the sweep places BOTH on `vNGN`, first in
+    /// registration order, hence `SHARE_A + 2`. Every term of that is a named mechanism, so it
+    /// is written as an equality; a tolerance here would be a two-unit hole in the one assertion
+    /// that says the driver demanded what the view published.
+    /// @dev Killed by: swapping pass 0 for a first-come drain, which gives `vNGN` the whole
+    /// `10,000` and `vGHS` nothing; by weighting on anything but the gauge; and by any change to
+    /// `liquidCapacity` itself, which moves the two anchored literals.
+    function test_realizeForLoss_splitsTheResidualProRataAcrossUnequalCapacities() public {
+        (bytes32 a, bytes32 b, bytes32[] memory ids) = _twoLive();
+
+        // The derivation's inputs for the SECOND VFE, anchored exactly as the header anchors the
+        // first: a parked book of 3,988 R against parked fiat that exercises 40,988 R, so the
+        // surplus is the same 37,000 R and only `z*` differs.
+        MetaVifi.Currency memory cb = meta.currency(b);
+        assertApproxEqAbs(cb.zR, 3_988e18, 1e6, "vGHS's Z_R is 3,988 R");
+        assertApproxEqAbs(Math.mulDiv(cb.zF, 1e18, meta.pR(b)), 40_988e18, 1e6, "and its Z_F exercises 40,988 R at P_R");
+        assertEq(meta.liquidCapacity(a), GAUGE, "so vNGN's gauge is the header's 9,970 + 37,000/0.95");
+        assertEq(meta.liquidCapacity(b), GAUGE_B, "and vGHS's is 3,988 + the same 37,000/0.95");
+        assertEq(meta.liquidCapacityTotal(), GAUGE + GAUGE_B, "and the denominator is their sum");
+
+        _impairTo(_vaultClaim(ids) + UNMET, ids);
+        assertEq(meta.realizationShare(a), SHARE_A, "10,000 * 48,917.368421 / 91,852.736842");
+        assertEq(meta.realizationShare(b), SHARE_B, "and 10,000 * 42,935.368421 / 91,852.736842");
+
+        uint256 sA = _sR(a);
+        uint256 sB = _sR(b);
+        (uint256 realized, uint256 unrealized) = meta.realizeForLoss();
+
+        assertEq(realized, UNMET, "the whole residual past the Vault claim, and to the unit");
+        assertEq(unrealized, 0, "with nothing left for a terminating door to make up");
+        uint256 tookA = (sA - _sR(a)) / USDC_TO_WAD_T;
+        uint256 tookB = (sB - _sR(b)) / USDC_TO_WAD_T;
+        assertEq(tookA + tookB, UNMET, "the two draws are the residual exactly, summed");
+        assertEq(tookB, SHARE_B - 1, "vGHS: its share, less the one unit v4's floor cost its pool leg");
+        assertEq(tookA, SHARE_A + 2, "vNGN: its share, plus the two units the sweep placed on it");
+        _assertRLocation(a, "vNGN");
+        _assertRLocation(b, "vGHS");
+    }
+
+    /// @dev CANON'S R-LOCATION INVARIANT `S_R = X_R + Z_R` (`:150`), asserted from OUTSIDE the
+    /// primitive on every entry the driver touched. `_removeDepth` checks it at its own FRE-PI P
+    /// step per call; this is what fails if that check is ever removed, and it is the only place
+    /// the property is asserted after a MULTI-VFE transaction rather than a single removal.
+    function _assertRLocation(bytes32 id, string memory at) internal view {
+        MetaVifi.Currency memory c = meta.currency(id);
+        assertEq(
+            c.rt.totalSupply(),
+            c.rt.balanceOf(Addresses.POOL_MANAGER) + c.zR,
+            string.concat(at, ": S_R = X_R + Z_R after the driver")
+        );
+    }
+
+    /// @dev OVER-REALIZING IS THE FAILURE MODE THIS STAGE EXISTS TO AVOID, so the test measures
+    /// what was SPARED and not only what was taken. Canon stops stage 3a "at the residual"
+    /// (`:429`): every dollar past `unmet` would convert pool depth users redeem against into hub
+    /// dollars that nothing books. Here the registry can raise 91,852.736842 and the impairment
+    /// asks for 10,000, so 89% of the capacity must still be standing afterwards.
+    /// @dev AND `M_U` FALLS BY EXACTLY `realized`, WHICH IS THE OTHER HALF OF THE SAME CLAIM. The
+    /// pulls themselves are `E_U`-neutral -- `_removeDepth` moves `S_U` into `H_U` -- so the only
+    /// thing that can move the bound is the `H_U` write-down row, and it must move it by the
+    /// realized amount and no more. A driver that absorbed twice, or absorbed a figure it did not
+    /// raise, breaks this line and not the one above it.
+    /// @dev AND WHICH BUCKET IS PINNED SEPARATELY FROM HOW MUCH, BECAUSE `M_U` CANNOT TELL THEM
+    /// APART. Every stage of the Vault claim carries `Delta E_U = -y`, so absorbing the proceeds
+    /// through the `C_U` row instead of the `H_U` one moves `M_U` by exactly the same amount --
+    /// MEASURED, that substitution left the whole suite green before these two lines were added.
+    /// It is not a harmless equivalence: canon spends the purse LAST because "a collateral event
+    /// degrades repricing capacity only as a final resort" (`:429`), and it names the `H_U` row
+    /// for stage 3a's proceeds outright. So the hub is asserted to end exactly where it started
+    /// -- it received `realized` and gave `realized` back -- and the purse to be untouched.
+    /// @dev THE EVENT IS PINNED HERE AND NOT ELSEWHERE, because this is the one fixture where
+    /// all three of its fields are exact: a gross residual the fixture SIZED, a registry that
+    /// covers the post-claim remainder in full, and therefore a zero shortfall. Pinning it
+    /// against a state with rounding would weaken the assertion to an approximation, and an
+    /// event that reports an approximate `realized` is worth less than no event.
+    /// @dev Killed by: `need = total` in place of the residual, which drains the whole registry
+    /// for a 10,000-dollar loss; by dropping the `_absorbStage` call, which leaves `M_U` flat; by
+    /// absorbing through the `Q_U` or `C_U` stage, which spends the wrong bucket; and by emitting
+    /// the post-claim remainder as `residual`, which is the field's easiest wrong reading.
+    function test_realizeForLoss_stopsAtTheResidualAndSparesTheRest() public {
+        (bytes32 a, bytes32 b, bytes32[] memory ids) = _twoLive();
+        uint256 totalBefore = meta.liquidCapacityTotal();
+        uint256 claim = _vaultClaim(ids);
+        _impairTo(claim + UNMET, ids);
+        uint256 mBefore = BackingBound.mU(meta, ids);
+
+        (uint256 hubBefore, uint256 purseBefore) = _hubAndPurse(ids);
+        assertGt(hubBefore, 0, "not vacuous: there is a hub to land in");
+        assertGt(purseBefore, 0, "and a purse a wrong row could reach");
+
+        // All three fields are known exactly here, which is why the event is pinned in THIS
+        // test: `_impairTo` sized the gross residual, the registry covers it, and nothing is
+        // left over. `residual` is the GROSS impairment and not the post-claim remainder --
+        // the same scale `markYield` and `terminate` report on, and strictly larger than
+        // `realized + unrealized`.
+        vm.expectEmit(address(meta));
+        emit IMetaVifi.Realized(claim + UNMET, UNMET, 0);
+        (uint256 realized,) = meta.realizeForLoss();
+
+        assertEq(realized, UNMET, "it raised the residual");
+        assertEq(mBefore - BackingBound.mU(meta, ids), realized, "and M_U fell by exactly that, through the H_U row");
+        (uint256 hubAfter, uint256 purseAfter) = _hubAndPurse(ids);
+        assertEq(hubAfter, hubBefore, "the hub took the proceeds in and the H_U row took them straight out");
+        assertApproxEqAbs(
+            purseAfter, purseBefore, 4, "and the purse is untouched, bar P8's own favour-the-protocol dust"
+        );
+        assertApproxEqAbs(
+            meta.liquidCapacityTotal(), totalBefore - realized, 4, "so the capacity spent is the capacity needed"
+        );
+        assertGt(meta.liquidCapacity(a), 38_000e6, "vNGN is still a deep venue");
+        assertGt(meta.liquidCapacity(b), 38_000e6, "and so is vGHS");
+    }
+
+    /// @dev THE STAGE IS THE ONE THAT SPARES VENUES, SO A VFE WITH NOTHING LEFT MUST BE ASKED FOR
+    /// NOTHING. `vGHS` is taken to its `Delta^max_R` floor first, through the one door that can do
+    /// it -- a maximal `removeDepth`, Task 1's own maximal-pull state -- and the impairment then
+    /// arrives. Its share is zero because the DENOMINATOR already excludes it, and `vNGN` carries
+    /// the whole need in consequence.
+    /// @dev THE SHARP CLAIM IS THAT `vGHS` IS UNTOUCHED TO THE WEI, and it is sharp because
+    /// Definition 8's bound still reports real depth there: `residualDepth` reads over 2,400 R
+    /// (Task 1 measured it) while the gauge reads zero. A driver weighted on M7's
+    /// `residualDepth + Z_R` would apportion a share to it and `_removeDepth` would answer
+    /// `ParkedFiatShortfall` -- so this test fails by REVERTING under that mutation, not by an
+    /// assertion.
+    /// @dev Killed by: weighting on anything that reports capacity for a spent VFE; by dropping
+    /// the per-VFE cap, which lets the sweep reach into a book that cannot fund an exercise.
+    function test_realizeForLoss_leavesAVfeAtItsFloorUntouched() public {
+        (bytes32 a, bytes32 b, bytes32[] memory ids) = _twoLive();
+        meta.removeDepth(b, meta.liquidCapacity(b) * USDC_TO_WAD_T);
+
+        assertEq(meta.liquidCapacity(b), 0, "vGHS can raise nothing more");
+        assertGt(meta.residualDepth(b), 2_400e18, "while Definition 8's bound still admits over 2,400 R");
+        assertGt(meta.liquidCapacity(a), 0, "not vacuous: vNGN can still carry the whole need");
+
+        _impairTo(_vaultClaim(ids) + UNMET, ids);
+        assertEq(meta.realizationShare(b), 0, "so stage 3a asks the spent venue for nothing");
+        assertEq(meta.realizationShare(a), UNMET, "and the live one for all of it");
+
+        uint256 sB = _sR(b);
+        uint256 zB = meta.currency(b).zR;
+        uint256 sA = _sR(a);
+        (uint256 realized,) = meta.realizeForLoss();
+
+        assertEq(_sR(b), sB, "vGHS's redemption supply did not move by a wei");
+        assertEq(meta.currency(b).zR, zB, "nor did its parked book");
+        assertApproxEqAbs((sA - _sR(a)) / USDC_TO_WAD_T, UNMET, 1, "vNGN raised the whole residual alone");
+        assertApproxEqAbs(realized, UNMET, 1, "which is what the driver reports");
+    }
+
+    /// @dev THE BACKING BOUND IS RESTORED BY THIS FUNCTION FOLLOWED BY THE MARK, AND NOT BY
+    /// EITHER ALONE -- which is the sequencing canon's five stages imply once stage 3 is a
+    /// separate door. `markYield` runs stages 1 and 2 and REVERTS at stage 3, so its debits
+    /// unwind and the Vault claim is intact when this is called; the driver raises only what sits
+    /// PAST that claim; the second mark then books the claim itself. `M_U <= value(AUM)` (`:154`)
+    /// is what the pair is for, and canon says the bound "is maintained through *both* directions
+    /// of the mark".
+    /// @dev THE REFUSAL IS PINNED WITH ITS FULL PAYLOAD, and both fields are predictable here
+    /// because the fixture SIZED the impairment: `residual` is the Vault claim plus `UNMET` by
+    /// construction, and the second field is what stage 2 absorbed, which is the whole claim.
+    /// @dev Killed by: under-realizing by any amount, which leaves the second `markYield` still
+    /// reverting; by realizing without absorbing, same; and by the driver taking from a stage
+    /// other than `H_U`, which double-spends a bucket stage 2 is about to need.
+    function test_realizeForLoss_restoresTheBackingBoundOnceTheMarkBooksTheVaultClaim() public {
+        (,, bytes32[] memory ids) = _twoLive();
+        uint256 claim = _vaultClaim(ids);
+        _impairTo(claim + UNMET, ids);
+
+        assertGt(BackingBound.mU(meta, ids), BackingBound.valueAum(meta), "not vacuous: the bound really is violated");
+        vm.expectRevert(abi.encodeWithSelector(MetaVifi.ForcedRealizationRequired.selector, claim + UNMET, claim));
+        meta.markYield();
+
+        meta.realizeForLoss();
+        meta.markYield();
+
+        assertLe(BackingBound.mU(meta, ids), BackingBound.valueAum(meta), "M_U <= value(AUM), both directions closed");
+    }
+
+    /// @dev WHAT STAGE 3a CANNOT RAISE IS NAMED RATHER THAN SWALLOWED, because it is the number
+    /// that tells an operator a VFE has to close. The impairment here asks for the whole
+    /// registry's capacity plus 5,000 dollars: every live VFE goes to its `Delta^max_R` floor,
+    /// which is canon's own trigger -- a VFE that "must dip past its liquid capacity into the
+    /// `Delta^max_R` reserve ... is no longer a functioning venue and terminates" (`:429`) -- and
+    /// `unrealized` is what `terminate` then has to make up.
+    /// @dev AND THE MARK STILL REFUSES AFTERWARDS, which is the operational form of the same
+    /// claim: the ladder has not finished, so the door past 3a is still the one to take.
+    /// @dev IT IS ALSO WHERE THE SHORT REGIME'S PER-VFE DEMAND IS PINNED, since
+    /// `test_realizationShare_isWhatTheDriverDemandsToTheUnit` can only reach the covering one --
+    /// see the comment on the assertions below for why the two regimes need different forms of
+    /// the same claim.
+    /// @dev Killed by: reporting `unrealized` as zero; by capping `need` at `unmet` without the
+    /// `total` arm, which would make the driver claim it raised 96,852 dollars.
+    function test_realizeForLoss_namesTheResidualNoLiveVfeCanCarry() public {
+        (bytes32 a, bytes32 b, bytes32[] memory ids) = _twoLive();
+        uint256 total = meta.liquidCapacityTotal();
+        assertGt(total, 0, "not vacuous: there is capacity to exhaust");
+        _impairTo(_vaultClaim(ids) + total + SHORTFALL, ids);
+
+        // The SHORT regime's demand, stated exactly rather than through the draws. Past `total`
+        // every pass-0 share exceeds its own capacity, so `min(share, capacity)` resolves to the
+        // capacity for EVERY VFE at once -- there is no mixed regime, since `share_i <= cap_i`
+        // iff `need <= total` and that is one condition for the whole registry. What the driver
+        // demanded is therefore "all of it", and the exact form of that claim is that no
+        // capacity is left behind. The draws themselves cannot be exact here: draining a VFE
+        // flat necessarily reaches its pool, and v4 floors that removal by a wei.
+        assertGt(meta.realizationShare(a), meta.liquidCapacity(a), "vNGN is asked past its capacity");
+        assertGt(meta.realizationShare(b), meta.liquidCapacity(b), "and so is vGHS");
+
+        (uint256 realized, uint256 unrealized) = meta.realizeForLoss();
+
+        assertEq(meta.liquidCapacity(a), 0, "vNGN was drained flat: the driver demanded the whole cap");
+        assertEq(meta.liquidCapacity(b), 0, "and so was vGHS");
+        assertLe(realized, total, "and never more than the registry could raise");
+        assertGe(realized, total - 2, "less at most the one wei each pool leg's floor cost");
+        assertEq(unrealized, SHORTFALL + (total - realized), "so the shortfall is the residual net of that");
+
+        vm.expectPartialRevert(MetaVifi.ForcedRealizationRequired.selector);
+        meta.markYield();
+    }
+
+    /// @dev THE DOOR IS SHUT WHILE THE VAULT CLAIM STILL COVERS, AND THE BOUNDARY IS EXACT.
+    /// Canon's stage 3 opens only past stages 1 and 2, so the refusal is `terminate`'s own
+    /// `ForcedRealizationNotRequired` with the same two numbers -- one error for one boundary,
+    /// whichever door asks about it.
+    /// @dev THE SECOND HALF IS WHAT MAKES THE FIRST NON-VACUOUS: one raw 6-dp unit past the claim
+    /// the same call succeeds, so the refusal is a boundary and not a blanket.
+    /// @dev Killed by: `<` in place of `<=`, which opens the door on a residual the claim covers
+    /// exactly; by measuring the residual against anything but `aU + _vaultClaimTotal()`.
+    function test_realizeForLoss_refusesWhileTheVaultClaimStillCoversTheLoss() public {
+        (,, bytes32[] memory ids) = _twoLive();
+        uint256 claim = _vaultClaim(ids);
+        assertGt(claim, 0, "not vacuous: there is a Vault claim to be covered by");
+        _impairTo(claim, ids);
+
+        vm.expectRevert(abi.encodeWithSelector(MetaVifi.ForcedRealizationNotRequired.selector, claim, claim));
+        meta.realizeForLoss();
+
+        _impairTo(claim + 1, ids);
+        (uint256 realized,) = meta.realizeForLoss();
+        assertEq(realized, 1, "one unit past it, the stage raises exactly that unit");
+    }
+
+    /// @dev THE FAR END OF THE STAGE, AND IT IS A DIFFERENT STATEMENT FROM `LiquidCapacityCovers`.
+    /// Every live VFE is at its floor, so canon's gauge sums to zero across the registry and there
+    /// is no denominator to apportion by -- the residual belongs to the doors past 3a. The state
+    /// is reached the only way it can be, by spending both gauges through `removeDepth`.
+    /// @dev NON-VACUOUS BECAUSE DEFINITION 8's BOUND IS STILL POSITIVE ON BOTH. The registry is
+    /// not empty and the books are not empty; it is the EFFECTIVE gauge that is zero, which is
+    /// exactly the distinction Task 1 built.
+    /// @dev Killed by: dropping the zero-gauge refusal, which divides by zero in the pass-0
+    /// `mulDiv`; by refusing on `residualDepth` instead, which is still positive here.
+    function test_realizeForLoss_refusesWhenTheWholeLiveRegistryIsAtItsFloor() public {
+        (bytes32 a, bytes32 b, bytes32[] memory ids) = _twoLive();
+        meta.removeDepth(a, meta.liquidCapacity(a) * USDC_TO_WAD_T);
+        meta.removeDepth(b, meta.liquidCapacity(b) * USDC_TO_WAD_T);
+
+        assertEq(meta.liquidCapacityTotal(), 0, "the registry can raise nothing");
+        assertGt(meta.residualDepth(a), 0, "not vacuous: Definition 8's bound still reports depth on vNGN");
+        assertGt(meta.residualDepth(b), 0, "and on vGHS");
+
+        _impairTo(_vaultClaim(ids) + SHORTFALL, ids);
+        vm.expectRevert(abi.encodeWithSelector(MetaVifi.NoLiquidCapacity.selector, SHORTFALL));
+        meta.realizeForLoss();
+    }
+
+    /// @dev THE VIEW AND THE DRIVER MUST NOT DRIFT, AND THIS IS WHAT HOLDS THEM TOGETHER --
+    /// PER VFE, TO THE UNIT, WITH NO TOLERANCE. `realizationShare(id)` is the predicate a `view`
+    /// caller -- and canon's stage-3b door -- reads to decide whether a VFE can carry what stage
+    /// 3a will ask of it; the driver evaluates the same `mulDiv` inline rather than calling the
+    /// view, because calling it once per VFE would make a permissionless mutating path quadratic
+    /// in the registry. That is a deliberate duplication of ONE expression, and an approximate
+    /// test is not a licence for it: a band of `k` units is a licence to perturb the driver's
+    /// rounding by `k`. So there is no band.
+    /// @dev THE FIXTURE IS BUILT SO THAT EXACTNESS IS REACHABLE, AND THE TWO OBSTACLES ARE NAMED.
+    /// (1) v4 rounds a pool removal DOWN, so any pull that reaches the pool raises a wei less
+    /// than it demanded and the outcome stops equalling the demand. `UNMET_3` is sized so every
+    /// share stays under its own parked book -- `vGHS` binds first at `3,309 < 3,988` -- and a
+    /// parked-only pull exercises the request exactly, with `_pullVpamm` never called.
+    /// (2) The sweep adds pass 0's flooring remainder to ONE VFE, and `_absorbStage`'s rule puts
+    /// it on the first in registration order. So `vNGN`'s draw is its share PLUS that remainder,
+    /// and the remainder is computed here from the view's own three figures rather than
+    /// tolerated -- while `vGHS` and `vKES`, which the sweep never reaches, are equalities on
+    /// the bare share.
+    /// @dev THREE VFEs AND NOT TWO, WHICH IS LOAD-BEARING RATHER THAN THOROUGHNESS. With two, a
+    /// driver rounding UP has its second demand clamped by `remaining` back onto the floored
+    /// value -- `need - ceil(A) == floor(B)` when the pair leaves exactly one unit -- and the
+    /// mutation passes. A third entry puts a whole share between the clamp and the assertion, so
+    /// `vGHS` and `vKES` are measured on what the driver asked for and not on what was left.
+    /// @dev Killed by, MEASURED at zero tolerance: `ceilDiv` in place of the driver's `mulDiv`;
+    /// `+1` and `+2` on the driver's `want`; any change to the view's rounding; a `need` or a
+    /// denominator that is not the same one.
+    function test_realizationShare_isWhatTheDriverDemandsToTheUnit() public {
+        (bytes32 a, bytes32 b, bytes32 c, bytes32[] memory ids) = _threeLive();
+        _impairTo(_vaultClaim(ids) + UNMET_3, ids);
+
+        uint256 shareA = meta.realizationShare(a);
+        uint256 shareB = meta.realizationShare(b);
+        uint256 shareC = meta.realizationShare(c);
+        assertGt(shareB, 0, "not vacuous: every share is a real draw");
+        assertTrue(shareA != shareB && shareB != shareC, "and the three are distinguishable");
+
+        // The parked-only precondition, asserted rather than assumed: with every share inside
+        // its own parked book no pull reaches the pool, so no v4 rounding enters the numbers.
+        assertLt(shareA * USDC_TO_WAD_T, meta.currency(a).zR, "vNGN's pull is parked-only");
+        assertLt(shareB * USDC_TO_WAD_T, meta.currency(b).zR, "vGHS's too");
+        assertLt(shareC * USDC_TO_WAD_T, meta.currency(c).zR, "and vKES's");
+
+        // What pass 0's three floors leave for the sweep -- derived from the view, not tolerated.
+        uint256 sweep = UNMET_3 - shareA - shareB - shareC;
+        assertLt(sweep, 3, "and it really is flooring dust rather than a shortfall");
+
+        uint256 sA = _sR(a);
+        uint256 sB = _sR(b);
+        uint256 sC = _sR(c);
+        (uint256 realized, uint256 unrealized) = meta.realizeForLoss();
+
+        assertEq(realized, UNMET_3, "the residual, exactly");
+        assertEq(unrealized, 0, "with nothing the registry could not place");
+        assertEq((sB - _sR(b)) / USDC_TO_WAD_T, shareB, "vGHS was asked for its published share, to the unit");
+        assertEq((sC - _sR(c)) / USDC_TO_WAD_T, shareC, "and vKES likewise, to the unit");
+        assertEq((sA - _sR(a)) / USDC_TO_WAD_T, shareA + sweep, "and vNGN for its share plus the whole of the sweep");
+    }
+
+    /// @dev A CLOSED VENUE IS NOT A SHARE OF STAGE 3a IN EITHER DIRECTION, which is
+    /// `_liveEscrowTotal`'s rule (`:848`) reaching the other half of the vault's claim. Theorem 2
+    /// has already realized that entry's position equity, so there is none for an apportionment to
+    /// find -- and the driver must not call `_removeDepth` on it, which carries no `notTerminated`
+    /// gate of its own.
+    /// @dev Killed by: a driver that enumerated the registry without the gauge's own `terminated`
+    /// early return, which would drive P8 into a closed book.
+    function test_realizeForLoss_stepsOverATerminatedVfe() public {
+        (bytes32 dead, bytes32 liveA, bytes32 liveB) = _terminatedAmongTwoLive();
+        bytes32[] memory ids = _ids(dead, liveA, liveB);
+        MetaVifi.Currency memory before = meta.currency(dead);
+        assertGt(before.zR, 10_000e18, "not vacuous: the closed entry still holds a 10,000 R reserve");
+
+        _impairTo(_vaultClaim(ids) + UNMET, ids);
+        assertEq(meta.realizationShare(dead), 0, "and stage 3a asks it for none of it");
+
+        uint256 sDead = _sR(dead);
+        (uint256 realized,) = meta.realizeForLoss();
+
+        assertEq(realized, UNMET, "the live pair carried the whole residual");
+        assertEq(_sR(dead), sDead, "and the closed entry's redemption supply did not move");
+        assertEq(meta.currency(dead).zR, before.zR, "nor its parked reserve");
+    }
+
+    /// @dev THE DENOMINATOR IS TOTALLED IN ITS OWN PASS, AND THIS IS WHAT SAYS SO FROM OUTSIDE.
+    /// `_absorbStage`'s docblock names the trap: a split that divided by a RUNNING total would
+    /// apportion each VFE against the VFEs before it, so the first registered would be weighted
+    /// against itself alone and take everything. The fixture here is
+    /// `test_realizeForLoss_splitsTheResidualProRataAcrossUnequalCapacities`' with the two
+    /// registrations SWAPPED, and every published number is asserted to be the same literal.
+    /// @dev IT IS NOT A RESTATEMENT OF THAT TEST. That one pins the shares against a hand
+    /// derivation; this one pins that the derivation does not depend on which VFE `currencyIds`
+    /// happens to hold first -- a property no single-order fixture can see, and the one canon's
+    /// "pro-rata across ALL VFEs" (`:429`) actually asserts.
+    /// @dev WHAT IS ORDER-INDEPENDENT IS THE SHARE, AND THE SWEEP DELIBERATELY IS NOT -- so the
+    /// draws below are NOT the same literals as the forward-order run and must not be read as a
+    /// weaker assertion of the same thing. Pass 0's apportionment divides by a total taken in its
+    /// own pass, so `realizationShare` returns the same two figures whichever entry
+    /// `currencyIds` holds first, and those are asserted as the same literals. Pass 1 then places
+    /// what the floors left in REGISTRATION ORDER, which is `_absorbStage`'s rule and the reason
+    /// the stage is exhausted before the next is touched; a sweep that tried to be
+    /// order-independent would have to apportion a remainder of one or two raw units, which is
+    /// not a thing a proportional split can do. The two runs therefore agree on the shares to
+    /// the unit and differ on the draws by exactly where the sweep landed -- which is the
+    /// clearest available statement of which half is which.
+    /// @dev THE SHORT REGIME IS NOT COVERED HERE AND DOES NOT NEED TO BE: past `total` every
+    /// pass-0 share exceeds its own capacity, so every VFE is clamped to `liquidCapacity(id)`
+    /// and the apportionment plays no part -- `test_realizeForLoss_namesTheResidualNoLiveVfeCanCarry`
+    /// is where that regime's demand is pinned.
+    /// @dev Killed by: any running-total denominator, which would hand `vGHS` -- now first --
+    /// `mulDiv(need, GAUGE_B, GAUGE_B)`, the entire residual.
+    function test_realizeForLoss_isIndependentOfRegistrationOrder() public {
+        bytes32 b = _fundedCurrency(ZETA_HALF, "vGHS", MINT_IN_2);
+        bytes32 a = _fundedCurrency(ZETA_HALF, "vNGN", MINT_IN);
+        meta.deployIdle(_idle());
+        bytes32[] memory ids = new bytes32[](2);
+        ids[0] = b;
+        ids[1] = a;
+
+        assertEq(meta.liquidCapacity(a), GAUGE, "the gauges are the registration order's business either way");
+        assertEq(meta.liquidCapacity(b), GAUGE_B, "for both entries");
+
+        _impairTo(_vaultClaim(ids) + UNMET, ids);
+        assertEq(meta.realizationShare(b), SHARE_B, "vGHS registered FIRST still takes its proportional share");
+        assertEq(meta.realizationShare(a), SHARE_A, "and vNGN registered second takes the larger one");
+
+        uint256 sA = _sR(a);
+        uint256 sB = _sR(b);
+        (uint256 realized,) = meta.realizeForLoss();
+
+        assertEq(realized, UNMET, "the residual, whichever order the registry holds");
+        // The SHARES above are the order-independent part and were asserted as the same two
+        // literals. These are the DRAWS, and they differ from the forward-order run by exactly
+        // the sweep's placement: there it put both leftover units on `vNGN` (`SHARE_A + 2`,
+        // `SHARE_B - 1`), here `vGHS` is first and takes the two -- losing one to v4's floor on
+        // the way, since its book is now pool-only -- leaving one for `vNGN`.
+        assertEq((sB - _sR(b)) / USDC_TO_WAD_T, SHARE_B + 1, "vGHS: its share, plus what the sweep put on it first");
+        assertEq((sA - _sR(a)) / USDC_TO_WAD_T, SHARE_A + 1, "vNGN: its share, plus the unit the sweep had left");
+    }
+
+    /// @dev THE PREDICATE CANON'S STAGE 3b TURNS ON, IN BOTH OF ITS REGIMES -- and the reason
+    /// `_realizationNeed` does NOT cap `need` at the registry's capacity. Canon terminates the
+    /// VFE that "must dip past its liquid capacity into the `Delta^max_R` reserve" (`:429`),
+    /// which as a comparison is `realizationShare(id) > liquidCapacity(id)`. It has to be false
+    /// when the live registry can cover the residual between them, and true for every VFE when
+    /// it cannot; both are asserted, on the same fixture, one impairment apart.
+    /// @dev IT IS WHAT MAKES THE UNCAPPED `need` LOAD-BEARING RATHER THAN COSMETIC. Under
+    /// `need = min(unmet, total)` the shortfall regime publishes `share_i == liquidCapacity(i)`
+    /// EXACTLY for every VFE -- `mulDiv(total, cap_i, total)` -- so the predicate reads
+    /// "covered" for all of them in the one state where all of them must close. The driver
+    /// cannot see that difference (both forms drain the registry flat and report the same
+    /// `realized`), which is why the cap measured as a 0-kill mutation until this test existed.
+    /// @dev Killed by: capping `need` at `liquidCapacityTotal()`, at the first two assertions;
+    /// by capping the share at the VFE's own capacity, at the same two.
+    function test_realizationShare_exceedsCapacityOnlyWhenTheRegistryIsShort() public {
+        (bytes32 a, bytes32 b, bytes32[] memory ids) = _twoLive();
+        uint256 total = meta.liquidCapacityTotal();
+
+        // Short: the residual past the Vault claim is the whole registry's capacity and more.
+        _impairTo(_vaultClaim(ids) + total + SHORTFALL, ids);
+        assertGt(meta.realizationShare(a), meta.liquidCapacity(a), "vNGN must dip past its reserve");
+        assertGt(meta.realizationShare(b), meta.liquidCapacity(b), "and so must vGHS");
+
+        // Covered: the same registry against a residual it can carry between them.
+        _impairTo(_vaultClaim(ids) + UNMET, ids);
+        assertLt(meta.realizationShare(a), meta.liquidCapacity(a), "under a residual it covers, vNGN need not");
+        assertLt(meta.realizationShare(b), meta.liquidCapacity(b), "nor vGHS");
     }
 
     function test_liquidCapacity_revertsForAnUnknownCurrency() public {
