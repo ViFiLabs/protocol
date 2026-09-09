@@ -2340,50 +2340,46 @@ contract MetaVifi is IMetaVifi {
         return c.sU + c.hU + c.qU + c.bU;
     }
 
-    /// @dev `Sum_i E_U(i)` over the whole registry -- the Sigma in canon's singleton bound
-    /// `M_U = A_U + Sum_i E_U(i) <= value(USDC + AYC)` (`core-maths.md:154`), and the
-    /// denominator of the mark's `∝ E_U` split.
-    /// @dev UNBOUNDED ENUMERATION, exactly `navL()`'s: the registry has no cap, so this grows
-    /// with every currency registered. Recorded there rather than restated here.
-    function _escrowTotal() internal view returns (uint256 total) {
-        uint256 n = currencyIds.length;
-        for (uint256 i = 0; i < n; i++) {
-            total += _escrow(currencies[currencyIds[i]]);
-        }
-    }
-
-    /// @dev The same Sigma over the LIVE registry alone -- the denominator of every `∝ E_U`
-    /// split, in both directions of the mark.
-    /// @dev IT IS A SECOND SUM OF THE SAME TERM AND THE DIVERGENCE IS THE WHOLE POINT. `M_U`
-    /// (`:154`) asks whether custody holds the USDC behind every BOOKED claim, and a terminated
-    /// VFE's claims are still booked and still owed -- so `_escrowTotal` above must keep
-    /// counting it, and does. This one asks a different question: which VFEs is a mark's `y`
-    /// apportioned ACROSS. Canon answers it at `:848` -- past termination the rent and the user
-    /// claim are "held static awaiting collection" -- so a terminated entry is not a share of
-    /// the vault's equity in either direction. Merging the two sums breaks whichever question
-    /// it was not written for: with `_escrowTotal` here an impairment would apportion against
-    /// escrow it cannot debit, and with this one there the bound would stop covering the claims
-    /// it exists to cover.
+    /// @dev `Sum_i E_U(i)` over the registry, and `liveOnly` chooses WHICH registry: every
+    /// entry, or the live ones alone. Canon's singleton bound
+    /// `M_U = A_U + Sum_i E_U(i) <= value(USDC + AYC)` (`core-maths.md:154`) wants the first;
+    /// every `∝ E_U` split, in both directions of the mark, wants the second.
+    /// @dev THE PARAMETER IS THE DISTINCTION, AND IT IS THE MOST LOAD-BEARING ONE IN THIS FILE.
+    /// These were two functions differing by a single `continue`, and the argument for keeping
+    /// them apart was that the difference matters too much to hide. It does matter that much --
+    /// which is why it is now spelled at each call site by name (`{liveOnly: true}`) instead of
+    /// being carried by a prefix on a function name, and why both questions are stated here
+    /// where a reader meets them together rather than forty lines apart.
+    /// @dev THE TWO QUESTIONS. `M_U` (`:154`) asks whether custody holds the USDC behind every
+    /// BOOKED claim, and a terminated VFE's claims are still booked and still owed -- so the
+    /// bound must keep counting it, and with `liveOnly = false` it does. The `∝ E_U` split asks
+    /// a different question: which VFEs is a mark's `y` apportioned ACROSS. Canon answers it at
+    /// `:848` -- past termination the rent and the user claim are "held static awaiting
+    /// collection" -- so a terminated entry is not a share of the vault's equity in either
+    /// direction. Answering either question with the other's sum breaks it: an impairment would
+    /// apportion against escrow it cannot debit, or the bound would stop covering the claims it
+    /// exists to cover. ONE SUM WITH TWO SCOPES IS NOT ONE ANSWER TO BOTH -- the flag is what
+    /// keeps them apart, and a caller that picks the wrong one is as wrong as it ever was.
     /// @dev STATIC MEANS BOTH DIRECTIONS, AND THE POSITIVE ONE IS NOT AN OVERSIGHT. Canon's P4
     /// lands recognized yield "in the VFE *as headroom*: `E_U' = E_U + y`, `S_U' = S_U + y`,
     /// hence `C_U' = C_U + y`" (`:427`) -- a credit to the CONVERGENCE PURSE, which is what pays
     /// for repricing (Definition 6's subsidy, `:236`). A closed venue has no repricing left to
-    /// fund and its
-    /// Vault share has already collapsed through the hub to the float (`:848`), so the credit
-    /// would land on a purse no door can reach: `convertExcessHeadroom` refuses, `pullFromHub`
-    /// refuses, and the `C_U` stage below could not spend it back out either. Its escrow sits
-    /// in exactly the position `A_U` already sits in -- custody backing a claim, with no purse
-    /// of its own to refill -- and canon gives `A_U` no P4 row for the same reason.
+    /// fund and its Vault share has already collapsed through the hub to the float (`:848`), so
+    /// the credit would land on a purse no door can reach: `convertExcessHeadroom` refuses,
+    /// `pullFromHub` refuses, and the `C_U` stage below could not spend it back out either. Its
+    /// escrow sits in exactly the position `A_U` already sits in -- custody backing a claim,
+    /// with no purse of its own to refill -- and canon gives `A_U` no P4 row for the same reason.
     /// @dev AND IT IS NOT A LOCAL JUDGEMENT CALL: `univifi` reached the identical rule
     /// independently and audited it -- "pooled allocation reads the LIVE eligibility set only --
     /// terminated books' escrow and pots are static (Thm 2 Step 3)" (`univifi/AUDIT.md:159`,
     /// LIFECYCLE #79). Canon plus prior art, both directions, one sum.
-    /// @dev UNBOUNDED ENUMERATION, exactly `_escrowTotal`'s and `navL()`'s. Recorded there.
-    function _liveEscrowTotal() internal view returns (uint256 total) {
+    /// @dev UNBOUNDED ENUMERATION, exactly `navL()`'s: the registry has no cap, so this grows
+    /// with every currency registered. Recorded there rather than restated here.
+    function _escrowTotal(bool liveOnly) internal view returns (uint256 total) {
         uint256 n = currencyIds.length;
         for (uint256 i = 0; i < n; i++) {
             Currency storage c = currencies[currencyIds[i]];
-            if (c.terminated) continue;
+            if (liveOnly && c.terminated) continue;
             total += _escrow(c);
         }
     }
@@ -2435,7 +2431,7 @@ contract MetaVifi is IMetaVifi {
     /// there rather than a revert.
     function _impairmentResidual() internal view returns (uint256 residual, uint256 vaultClaim) {
         uint256 backing = usdc.balanceOf(address(this)) + aycValue();
-        uint256 booked = aU + _escrowTotal();
+        uint256 booked = aU + _escrowTotal({liveOnly: false});
         residual = booked > backing ? booked - backing : 0;
         vaultClaim = aU + _vaultClaimTotal();
     }
@@ -2576,7 +2572,7 @@ contract MetaVifi is IMetaVifi {
     function _absorbStage(uint256 need, VaultStage stage) internal returns (uint256 taken) {
         uint256 n = currencyIds.length;
         if (need == 0 || n == 0) return 0;
-        uint256 eTotal = _liveEscrowTotal();
+        uint256 eTotal = _escrowTotal({liveOnly: true});
         if (eTotal == 0) return 0;
 
         uint256 remaining = need;
@@ -2747,7 +2743,7 @@ contract MetaVifi is IMetaVifi {
         uint256 live = aycValue();
         if (live < marked) {
             uint256 backing = usdc.balanceOf(address(this)) + live;
-            uint256 booked = aU + _escrowTotal();
+            uint256 booked = aU + _escrowTotal({liveOnly: false});
             // STAGE 1. Canon's singleton bound at the fallen valuation: while the backing still
             // covers every booked dollar the loss sat entirely in the slack, so nothing books
             // and the watermark stays where it is.
@@ -2778,7 +2774,7 @@ contract MetaVifi is IMetaVifi {
         // E_U totalled first, in its own pass: a split that divided by a running total would
         // apportion each currency against the currencies before it rather than against all
         // of them, and the shares would depend on registration order.
-        uint256 eTotal = _liveEscrowTotal();
+        uint256 eTotal = _escrowTotal({liveOnly: true});
         if (eTotal == 0) return 0;
 
         for (uint256 i = 0; i < n; i++) {
