@@ -3156,6 +3156,27 @@ contract MetaVifi is IMetaVifi {
     /// belt-and-braces against the day the exercise can source fiat from anywhere but `Z_F`
     /// (canon's §5.5 forced realization is exactly that day) — not dead weight, but not the
     /// wall an over-large removal hits first either.
+    /// @dev THAT PROOF IS IN R AND THIS CONTRACT COMPARES INTEGERS, WHICH IS NOT THE SAME CLAIM
+    /// AND HAS BITTEN US THREE TIMES. Lemma 3's margin is
+    /// `W_F/(P_R - rho) - x(W_F) >= W_F * 2 rho / (P_R^2 - rho^2)`, LINEAR in `W_F` — so it
+    /// vanishes as the circulating supply does, while the error on the ceiling it is being
+    /// compared against does not. That identity holds only for a `rho` equal to `Y_F/X_R`
+    /// exactly, and this contract's `rho` is `sqrtP^2` through two `mulDiv` floors, of a price
+    /// whose relation to a position's MARKED `Y_F/X_R` is itself only asymptotic in the range
+    /// width. The gap between the two enters the fiat ceiling amplified by
+    /// `d/d(rho) = X_R/(P_R - rho)`. MEASURED on `Realization.t.sol`'s drained fixture: the
+    /// amplification is 3.26e19, and `rho` sits 57.26 WAD-units off the position's `Y_F/X_R` —
+    /// +56.71 of that from the range truncation and only -0.55 from this function's own floors —
+    /// so the fiat ceiling carries 1,868 wei of error against a real margin of 52.66 wei. Even
+    /// the run that passes reads a 1,921-wei gap that is 97% representation error, and the
+    /// ordering duly reverses between `forge test` and `forge test --isolate`, which differ only
+    /// by 43 wei of `Y_F`. Below roughly `W_F = 4.8e8` wei the two are not distinguishable.
+    /// @dev IT IS HARMLESS, AND THE REASON IS THE 6-dp FLOOR RATHER THAN THE ORDERING. By the
+    /// time the ceilings can trade places they differ by ~1e4 wei, and `liquidCapacity` floors
+    /// its answer to `USDC_TO_WAD` — 1e12 — so both arms produce the same gauge to the unit.
+    /// `liquidCapacity`'s `min` is what makes that true rather than merely likely, and
+    /// `Realization.t.sol:test_liquidCapacity_takesTheFiatBudgetArmDownToRhosResolution` pins
+    /// the equality rather than an ordering it cannot honestly assert.
     function residualDepth(bytes32 id) public view returns (uint256) {
         Currency storage c = _currency(id);
         (uint256 xR, uint256 yF) = _reserves(c);
@@ -3201,9 +3222,12 @@ contract MetaVifi is IMetaVifi {
     /// @dev `r*` IS NOT `residualDepth(id)`, AND THE PLAN FOR THIS MILESTONE SAID IT WAS. Canon
     /// writes `r*` as the `min` above; `S^res_R` is only its senior arm. `residualDepth`'s
     /// docblock proves from Lemma 3 (`:389`) that the fiat arm is STRICTLY the smaller for every
-    /// `W_F > 0` -- the two coincide only at canon's fully-exited currency (`:406`) -- so the
-    /// `min` resolves to the budget on every state this contract can reach with fiat in
-    /// circulation. Measured on `Realization.t.sol`'s fixture: `S^res_R` is 40,115.97 R against
+    /// `W_F > 0` IN R -- the two coincide only at canon's fully-exited currency (`:406`) -- so
+    /// the `min` resolves to the budget on every state this contract can reach with MATERIAL
+    /// fiat in circulation. Below roughly `W_F = 4.8e8` wei it resolves to neither reliably:
+    /// `residualDepth`'s second docblock measures why, and the answer is that it stops mattering
+    /// there because both arms floor to the same 6-dp gauge. Measured on `Realization.t.sol`'s
+    /// fixture: `S^res_R` is 40,115.97 R against
     /// an `r*` of 38,947.37 R, and after one maximal P8 the gauge is ZERO while `residualDepth`
     /// still reports 2,471.44 R. Sizing stage 3a off `S^res_R` would demand dollars from a VFE
     /// that cannot raise a cent and `removeDepth` would answer `ParkedFiatShortfall`. THIS is the

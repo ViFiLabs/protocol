@@ -66,6 +66,18 @@ contract RealizationTest is ForkFixture {
     uint256 internal constant PAD = 1_000e6;
     uint256 internal constant ZETA_HALF = 0.5e18;
 
+    /// @dev HOW FAR THE CORE'S `rho` CAN SIT FROM THE POSITION'S OWN `Y_F/X_R`, in WAD-units of
+    /// `rho`. MEASURED exactly at the drained state below, against `getAmountsForLiquidity`'s own
+    /// output rather than a balance read: **57.26 units**, and the split is not the obvious one.
+    /// A v4 position's MARKED `Y_F/X_R` is not the marginal price `sqrtP^2` at all -- the two
+    /// agree only in the limit of an unbounded range, and full-range ticks are wide but finite --
+    /// and THAT is +56.71 of the 57.26. `rho()`'s own two `mulDiv` floors contribute -0.55, and
+    /// `sqrtPriceX96` quantisation contributes nothing at all (2.5e-30 relative, 0.0 wei of arm).
+    /// The `--isolate` state, whose `sqrtPriceX96` and liquidity differ, implies ~1,119 units by
+    /// the same amplification. Rounded up to a power of two that covers both, so it reads as the
+    /// bound it is rather than as a fitted number.
+    uint256 internal constant RHO_ULP_WAD = 4_096;
+
     /// @dev `I_R` at the pinned block, derived off-chain from the feed's raw answer exactly as
     /// every other suite derives it: `O_R = 1e26/75018`, `I_R = O_R/20`. The `/20` is what makes
     /// `rho = P_R/20` at genesis, which is the third input to the hand derivation.
@@ -462,41 +474,113 @@ contract RealizationTest is ForkFixture {
         return Math.mulDiv(c.zF - Math.mulDiv(zStar, pr, 1e18), 1e18, pr - meta.rho(id));
     }
 
-    /// @dev The two claims that together say the `min` took the budget arm and did not merely tie:
-    /// the gauge is `z* + budgetArm` exactly, and `S^res_R` was STRICTLY the larger of the two.
-    /// Returns the gap so a caller can show it narrowing.
-    function _assertBudgetArmBinds(bytes32 id, string memory at) internal returns (uint256 gap) {
+    /// @dev `z*`, the parked arm both ceilings share.
+    function _zStar(bytes32 id) internal view returns (uint256) {
         MetaVifi.Currency memory c = meta.currency(id);
-        uint256 zStar = Math.min(c.zR, Math.mulDiv(c.zF, 1e18, meta.pR(id)));
+        return Math.min(c.zR, Math.mulDiv(c.zF, 1e18, meta.pR(id)));
+    }
+
+    /// @dev HOW FINELY THE BUDGET ARM CAN BE READ AT ALL, in wei, and it is the number that
+    /// decides whether comparing the two ceilings means anything at a given state. The arm is
+    /// `(Z_F - z* P_R)/(P_R - rho)`, so `d(arm)/d(rho) = arm/(P_R - rho) ~ X_R/(P_R - rho)` --
+    /// an amplification of 3.26e19 on the drained fixture, i.e. 32.6 wei of arm for every
+    /// WAD-unit of error in `rho`. And `rho` carries error: MEASURED at the drained state, it
+    /// sits 57.26 WAD-units off the position's own `Y_F/X_R` (`RHO_ULP_WAD` carries the split),
+    /// which is 1,868 wei of arm -- against a real Lemma 3 margin of 52.66 wei. So even the run
+    /// that PASSES reads a gap of 1,921 wei that is 97% representation error. `RHO_ULP_WAD` is a
+    /// round bound covering that state and the `--isolate` one.
+    function _armResolutionWei(bytes32 id) internal view returns (uint256) {
+        MetaVifi.Currency memory c = meta.currency(id);
+        uint256 xR = c.rt.balanceOf(Addresses.POOL_MANAGER);
+        return Math.mulDiv(xR, RHO_ULP_WAD, meta.pR(id) - meta.rho(id));
+    }
+
+    /// @dev The two claims that together say the `min` took the budget arm and did not merely tie:
+    /// `S^res_R` was STRICTLY the larger of the two, by a margin `rho`'s resolution cannot
+    /// account for, and the gauge is `z* + budgetArm` exactly. Returns the gap so a caller can
+    /// show it narrowing.
+    function _assertBudgetArmBinds(bytes32 id, string memory at) internal returns (uint256 gap) {
+        uint256 zStar = _zStar(id);
         uint256 arm = _budgetArm(id);
         uint256 sRes = meta.residualDepth(id);
         assertGt(sRes, arm, string.concat(at, ": S^res_R is STRICTLY the larger arm"));
+        gap = sRes - arm;
+        assertGt(gap, _armResolutionWei(id), string.concat(at, ": and by more than rho can resolve"));
         assertEq(meta.liquidCapacity(id), (zStar + arm) / 1e12, string.concat(at, ": and the min took the budget one"));
-        emit log_named_uint(string.concat("gap S^res_R - budget arm, wei @ ", at), sRes - arm);
-        return sRes - arm;
+        emit log_named_uint(string.concat("gap S^res_R - budget arm, wei @ ", at), gap);
     }
 
-    /// @dev DEFINITION 8's BOUND IS THE ARM THE `min` NEVER TAKES, AND THAT IS A THEOREM RATHER
-    /// THAN A PROPERTY OF THIS FIXTURE -- which is the answer this test puts on the record. The
-    /// fiat partition `S_F = W_F + Y_F + Z_F` (`:148`) with `P_R = S_F/S_R` and `S_R = X_R + Z_R`
-    /// gives the IDENTITY `Z_F - Z_R P_R = (P_R - rho)X_R - W_F`, so the budget arm is
-    /// `X_R - W_F/(P_R - rho)` while `S^res_R` is `X_R - x(W_F)` -- and canon's Lemma 3 (`:389`),
+    /// @dev WHAT IS TRUE AT THE `W_F -> 0` BOUNDARY, WHERE `_assertBudgetArmBinds` IS NOT. The
+    /// two ceilings have converged to inside the arm's own resolution, so WHICH of them the `min`
+    /// selects is not a fact about the protocol -- it is a fact about the last bit of `rho`, and
+    /// it reverses under a 43-wei perturbation of `Y_F`. What replaces the ordering claim is the
+    /// reason the ordering stopped mattering: the gauge floors to 6 dp, and by the time the two
+    /// ceilings can trade places they differ by ~1e4 wei against a floor of 1e12, so BOTH ARMS
+    /// PRODUCE THE SAME NUMBER. That is the assertion -- not an inequality that happens to hold.
+    /// @dev WHICH MEANS THE OUTER `min` IS NOT KILLED HERE, AND MEASURED, IT IS NOT KILLED
+    /// ANYWHERE: replacing `Math.min(sRes, ...)` with the budget arm alone leaves the suite at
+    /// 440 green in both `forge test` and `forge test --isolate`. It stays regardless, and the
+    /// justification is canon rather than mutation -- `r*` IS a `min` (`:774`), and
+    /// `residualDepth`'s bound is the wall that holds if a future passage breaks the identity
+    /// this test's own docblock rests on. AGENTS.md section 11 admits a guard when "a call can
+    /// plausibly succeed while violating it"; the identity is exactly what makes that
+    /// implausible TODAY, and exactly what a new passage could remove.
+    /// Returns the unsigned gap so the caller can show the convergence.
+    function _assertArmsConverged(bytes32 id, string memory at) internal returns (uint256 gap) {
+        uint256 zStar = _zStar(id);
+        uint256 arm = _budgetArm(id);
+        uint256 sRes = meta.residualDepth(id);
+        gap = sRes > arm ? sRes - arm : arm - sRes;
+
+        assertLe(gap, _armResolutionWei(id), string.concat(at, ": the two ceilings are inside rho's resolution"));
+        assertEq(
+            (zStar + sRes) / 1e12,
+            (zStar + arm) / 1e12,
+            string.concat(at, ": so both arms floor to the same gauge and neither ordering is a behaviour")
+        );
+        assertEq(meta.liquidCapacity(id), (zStar + sRes) / 1e12, string.concat(at, ": which is what it reports"));
+        emit log_named_uint(string.concat("|gap| S^res_R - budget arm, wei @ ", at), gap);
+    }
+
+    /// @dev DEFINITION 8's BOUND IS THE ARM THE `min` DOES NOT TAKE WHILE THERE IS MATERIAL FIAT
+    /// IN CIRCULATION, AND THAT IS A THEOREM IN R RATHER THAN A PROPERTY OF THIS FIXTURE -- but
+    /// it is a theorem in R and the contract compares two INTEGERS, which is the distinction this
+    /// test now puts on the record. The fiat partition `S_F = W_F + Y_F + Z_F` (`:148`) with
+    /// `P_R = S_F/S_R` and `S_R = X_R + Z_R` gives the IDENTITY
+    /// `Z_F - Z_R P_R = (P_R - rho)X_R - W_F`, so the budget arm is `X_R - W_F/(P_R - rho)` while
+    /// `S^res_R` is `X_R - x(W_F)` -- and canon's Lemma 3 (`:389`),
     /// `x(y) < y/(P_R + rho) <= y/(P_R - rho)`, makes the first STRICTLY the smaller for every
     /// `W_F > 0`. `Z_F` is not a free variable that a fixture could raise against a small pool:
-    /// the identity ties it to `X_R`, which is why no state selects the other arm.
-    /// @dev SO THE TEST WALKS THE SURFACE TOWARD THE ONLY BOUNDARY WHERE THE TWO MEET. Three
-    /// states with genuinely different `X_R`, `rho` and `W_F`: the funded fixture (gap 1,168.60
-    /// R), the same VFE after a pool-reaching P8 has moved both pool legs, and a currency whose
-    /// circulating fiat one ordinary exit has taken to 449,103 wei (gap 1,921 WEI). The gap
-    /// narrows by nineteen orders of magnitude and does not close -- canon's own `W_F -> 0`
-    /// boundary, "P8 drains `X_R` flat" (`:406`), approached and not crossed.
+    /// the identity ties it to `X_R`.
+    /// @dev THE MARGIN THAT THEOREM LEAVES IS `W_F * 2 rho / (P_R^2 - rho^2)`, WHICH GOES TO ZERO
+    /// WITH `W_F` WHILE THE ARM'S OWN RESOLUTION DOES NOT. The identity holds only for a `rho`
+    /// equal to `Y_F/X_R` exactly, and at the drained state below the core's `rho` sits 57.26
+    /// WAD-units away from it -- almost all of it the range truncation rather than `rho()`'s own
+    /// floors, which `RHO_ULP_WAD` splits. `_armResolutionWei` carries the amplification:
+    /// `d(arm)/d(rho) ~ X_R/(P_R - rho)` is 3.26e19 there, so those 57.26 units are 1,868 wei of
+    /// arm against a real margin of 52.66 wei -- the gap the passing run reports as 1,921 is 97%
+    /// representation error. MEASURED both ways: plain `forge test` reads +1,921 wei and
+    /// `--isolate`, which perturbs `Y_F` by 43 wei, reads -36,483 -- the same state, the ordering
+    /// reversed, because below `W_F ~ 4.8e8` wei the comparison is not resolvable at all.
+    /// `--isolate` is the perturbation, not the cause; plain was passing on the right side of a
+    /// coin-flip.
+    /// @dev SO THE TEST WALKS THE SURFACE TO THAT BOUNDARY AND CHANGES ITS CLAIM WHEN IT ARRIVES.
+    /// Three states with genuinely different `X_R`, `rho` and `W_F`: the funded fixture (gap
+    /// 1,168.60 R), the same VFE after a pool-reaching P8 has moved both pool legs -- at both of
+    /// which the budget arm binds by more than `rho` can resolve -- and a currency whose
+    /// circulating fiat one ordinary exit has taken to ~449,103 wei, where the two have converged
+    /// INSIDE that resolution and the facts left are that they converged and that both arms floor
+    /// to the same gauge. That is canon's own `W_F -> 0` boundary, "P8 drains `X_R` flat"
+    /// (`:406`), reached rather than approached.
     /// @dev WHAT IT IS FOR. `residualDepth`'s arm cannot be killed by a mutation (dropping it
     /// leaves the suite green), so this is what stands in its place: it pins that the arm is
-    /// unselected BECAUSE of the identity above, and it fails the day a new passage breaks that
-    /// identity and lets Definition 8's bound become the binding one silently.
-    /// @dev Killed by: dropping the fiat budget from the `min` (`rStar = sRes`), at all three
-    /// states; flipping the branch sign, which lands on the same value.
-    function test_liquidCapacity_neverSelectsDefinition8sBoundOverTheFiatBudget() public {
+    /// unselected BECAUSE of the identity above wherever the identity is legible, and it fails
+    /// the day a new passage breaks that identity and lets Definition 8's bound become the
+    /// binding one silently at a state where the margin is real.
+    /// @dev Killed by: dropping the fiat budget from the `min` (`rStar = sRes`), and flipping the
+    /// branch sign, which lands on the same value. Both die at the funded fixture, the first
+    /// state they reach -- MEASURED as the failure, rather than inferred for the later two.
+    function test_liquidCapacity_takesTheFiatBudgetArmDownToRhosResolution() public {
         bytes32 id = _funded();
         uint256 wide = _assertBudgetArmBinds(id, "the funded fixture");
 
@@ -514,7 +598,7 @@ contract RealizationTest is ForkFixture {
         _contraction(drained, issuer, a.ft.balanceOf(issuer), issuer);
         assertLt(a.ft.balanceOf(issuer), 1e6, "not vacuous: W_F really is wei now, not the 1.4e25 it started at");
         assertGt(a.ft.balanceOf(issuer), 0, "and it is a real state rather than a contrived zero");
-        uint256 narrow = _assertBudgetArmBinds(drained, "W_F all but gone");
+        uint256 narrow = _assertArmsConverged(drained, "W_F all but gone");
 
         assertLt(narrow, wide / 1e15, "the two arms converge as W_F does, which is Lemma 3's boundary");
     }

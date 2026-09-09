@@ -232,7 +232,8 @@ different seams, so a domain-scoped move would still falsify it, and it stays on
    deploy path until someone runs one. Ruling 4's "one library, green, first" should mean green
    *through a deploy script*, not only through the suite.
 4. **Pre-existing, not caused by this spike:**
-   `Realization.t.sol::test_liquidCapacity_neverSelectsDefinition8sBoundOverTheFiatBudget` **fails
+   `Realization.t.sol::test_liquidCapacity_takesTheFiatBudgetArmDownToRhosResolution` (renamed
+   from `...neverSelectsDefinition8sBoundOverTheFiatBudget` when it was fixed) **failed
    under `--isolate` on pristine HEAD `a07d4bd`** (and therefore under `--gas-report`, which
    implies it). AGENTS.md §11 says the suite runs `--isolate`; it does not here. It failed
    identically in every variant, so no delta in this report is affected, but it is a real gap
