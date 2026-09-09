@@ -73,11 +73,11 @@ contract ViFiRouter is IUnlockCallback {
     error ZeroAmountIn();
     error ZeroRecipient();
 
-    IPoolManager public immutable poolManager;
+    IPoolManager internal immutable poolManager;
 
     /// @notice The bound `MetaVifi` — the only address these executors answer to, and the
     /// only address they ever pay a swap's cost to or deliver its proceeds to.
-    address public immutable core;
+    address internal immutable core;
 
     /// @notice Gates both swap executors to the bound core, mirroring `MetaVifi.onlyRouter`
     /// exactly — checked before the body, so a call from anywhere else answers `NotCore`
@@ -106,7 +106,7 @@ contract ViFiRouter is IUnlockCallback {
     /// @dev PULLS `usdcIn` FROM THE CALLER FIRST, unlike `swapRForF`/`swapFForRExactOut`
     /// below. Those two run gated `onlyCore`, so `core` has already moved the money into
     /// place before calling either; this function is `expansion`'s CALLER, and `expansion`'s own
-    /// `_mint` pulls its `usdcIn` off `msg.sender` (`MetaVifi.sol:699`), which from inside
+    /// `_mint` pulls its `usdcIn` off `msg.sender` (`MetaVifi._mint`), which from inside
     /// `MetaVifi` is this contract, not the end user. So this contract must hold `usdcIn`
     /// and have approved `core` for it before ever calling `expansion` — read off `MetaVifi
     /// .usdc()` rather than duplicating the address, so there is one source of truth for
@@ -170,7 +170,7 @@ contract ViFiRouter is IUnlockCallback {
     /// canon's P2 exit (`contraction`) burns it back for USDC. Permissionless.
     /// @dev Pulls `fiatIn` from `msg.sender` up front — `contraction`'s own pull idiom, one
     /// step earlier since the fiat this route spends has to reach the ssAMM before it ever
-    /// reaches the core. `contraction` pays `to` directly (`MetaVifi.sol:415,418`: both the
+    /// reaches the core. `contraction` pays `to` directly (`MetaVifi.contraction`: both the
     /// USDC and any `Delta^ref_F` dust), so this function never itself touches `usdcOut`
     /// before the slippage check — the FINAL output of the whole route, per ledger ruling D4.
     /// @dev The mirror image of `usdcToFiat`'s direction check: giving `rwaFiat` and taking
@@ -178,7 +178,7 @@ contract ViFiRouter is IUnlockCallback {
     /// @dev The FT the ssAMM hop returns is approved to `core` for EXACTLY `ftIn`, never
     /// `type(uint256).max` — unlike `contraction`'s own approval of this contract (which caps
     /// at the swap's real cost by a NAMED error, `MaxFInExceeded`), `contraction` pulls the
-    /// whole of its `exitF` argument unconditionally (`MetaVifi.sol:403`), so there is no
+    /// whole of its `exitF` argument unconditionally (`MetaVifi.contraction`), so there is no
     /// later check here an unlimited approval would be protecting against.
     /// @dev FRE-PI's R step, the mirror of `usdcToFiat`'s: `fiatIn == 0` and
     /// `to == address(0)` refused by name up front, rather than left to whatever downstream

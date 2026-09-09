@@ -335,14 +335,20 @@ contract MetaVifi is IMetaVifi {
     /// straddles this constant's own order of magnitude.
     uint256 internal constant EPSILON = 1e9; // 1e-9, WAD
 
+    /// @notice v4's `PoolManager`. PUBLIC, and it is the only one of these four bindings that
+    /// is -- `ViFiFactory`'s constructor reads the core's PoolManager off this getter rather
+    /// than taking one of its own, so that the factory cannot be pointed at a PoolManager the
+    /// core does not use. Narrowing it breaks that construction.
     IPoolManager public immutable poolManager;
 
     /// @notice v4's `PositionManager` (D21). Every vpAMM position is minted through it and
     /// held by this contract as the ERC-721 it hands back, so this is the periphery the
     /// core's custody now runs through rather than a contract it merely knows about.
-    IPositionManager public immutable positionManager;
+    /// @dev INTERNAL, unlike `poolManager` above, and the asymmetry is measured rather than
+    /// an oversight: nothing in `src/` or `test/` ever read this through its getter.
+    IPositionManager internal immutable positionManager;
 
-    address public immutable deployer;
+    address internal immutable deployer;
 
     /// @notice Canon's `RR^max` (`core-maths.md:419`), WAD: the reserve ratio `RR = S_U/S_R`
     /// above which `convertExcessHeadroom` (P5) harvests the excess back to the hub.
@@ -402,7 +408,7 @@ contract MetaVifi is IMetaVifi {
 
     /// @notice The Yearn float strategy (Task 9), the only address allowed to call
     /// putFloat/drawFloat. Zero until setFloatStrategy binds it.
-    address public floatStrategy;
+    address internal floatStrategy;
 
     /// @notice The registry (DESIGN-createCurrency.md D14): one MetaVifi custodies many
     /// currencies. Empty until ViFiFactory.registerCurrency writes one.

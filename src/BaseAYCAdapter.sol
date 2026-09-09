@@ -24,13 +24,13 @@ abstract contract BaseAYCAdapter {
     error ZeroCore();
 
     /// @notice The only address that may move this venue's money.
-    address public immutable core;
+    address internal immutable core;
 
     /// @notice The plausibility ceiling on a gain, in basis points over the cost basis.
     /// @dev Fixed at construction rather than Curator-settable: this POC has no Curator
     /// role. In `univifi` it is one of several per-source parameters a Curator fixes at
     /// admission, alongside the haircut, the staleness bound and the exposure cap.
-    uint256 public immutable maxGainBps;
+    uint256 internal immutable maxGainBps;
 
     /// @notice Cost basis: every dollar the core deposited, less every dollar it took back,
     /// USDC 6 dp.

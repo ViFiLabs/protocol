@@ -115,9 +115,9 @@ contract ViFiFactory {
             | Hooks.BEFORE_SWAP_FLAG | Hooks.BEFORE_SWAP_RETURNS_DELTA_FLAG
     );
 
-    MetaVifi public immutable meta;
-    IPoolManager public immutable poolManager;
-    address public immutable deployer;
+    MetaVifi internal immutable meta;
+    IPoolManager internal immutable poolManager;
+    address internal immutable deployer;
 
     /// @dev The PoolManager is read off `MetaVifi` rather than passed in again, so the
     /// factory cannot be pointed at one the core does not use — a pool opened on a

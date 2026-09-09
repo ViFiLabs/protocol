@@ -23,7 +23,7 @@ import {ERC20} from "@openzeppelin/contracts/token/ERC20/ERC20.sol";
 /// callers can see it and the base reaches it through `_onlyCore`. Both legs revert the same
 /// `NotMetaVifi()` selector they always did.
 abstract contract SplitLeg is ERC20 {
-    address public immutable core;
+    address internal immutable core;
 
     constructor(string memory name_, string memory symbol_, address core_) ERC20(name_, symbol_) {
         core = core_;
