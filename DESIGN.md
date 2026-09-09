@@ -1,8 +1,9 @@
 # POC: renting the protocol
 
 > Design spec for the rented-infrastructure POC, built on branch `poc/external-infra`.
-> Milestones 1, 2 (M2a-M2e), 3, 4, 5, 6 and 7 are delivered; the round trip works end to end, the
-> airlock buckets are split, and a VFE can be terminated exactly. Nothing is
+> Milestones 1, 2 (M2a-M2e), 3, 4, 5, 6, 7 and 8 are delivered; the round trip works end to end,
+> the airlock buckets are split, an impairment past the Vault claim realizes depth pro-rata out
+> of every VFE, and a VFE that cannot carry its share can be terminated exactly. Nothing is
 > deployed anywhere —
 > the whole thing lives as fork tests against pinned Base mainnet.
 
@@ -25,6 +26,145 @@ the ~708-line async epoch vault it omits rather than rents, the ~78-line PSM
 adapter and the ~80-line cooldown — all three sized under "Prior art". Against
 5,820 that is still close to a **5x** reduction (5,820/1,200 ≈ 4.8), and unlike
 17x it survives being quoted back at us.
+
+> **Recounted at the end of M8: 1,634 code.** The rule is M7's, unchanged, and re-verified on
+> **both** sides before it was used rather than after: every `*.sol` under `src/`, recursively;
+> **raw** is every line, **code** drops blank and comment-only lines with `/* … */` tracked
+> across the block. It reproduces `vifi-v4-hooks` at **5,820 raw / 3,905 code across 27 files**
+> to the line, and this tree at M7's HEAD `25b58ca` at **4,997 / 1,563**, so nothing below is a
+> rule change on either side. Their `src/` still last changed 2026-08-20 (`f588332`) — the same
+> tree M7 measured, so the denominator has not moved.
+>
+> | basis | this design | `vifi-v4-hooks` | ratio |
+> |---|---|---|---|
+> | **code vs code** — like-for-like | 1,634 + 434 + 80 = **2,148** | **3,905** | **1.82x** |
+> | code vs raw — the standing arithmetic, extended | 1,634 + 708 + 80 = 2,422 | 5,820 | 2.40x |
+> | raw vs raw | 5,509 + 708 + 80 = 6,297 | 5,820 | 0.92x |
+>
+> **1.82x is the number**, down from M7's 1.88x. M8 adds **+71 code** — `MetaVifi` 733 → 803 and
+> one event declaration in `IMetaVifi` — against **+512 raw**, seven raw lines per code line, all
+> of it docblock. **The raw-vs-raw row has now crossed below 1.00**: at comparable scope this
+> tree's raw total, 6,297, exceeds their 5,820. That is the clearest evidence yet that the row
+> measures this document's commenting rather than either implementation — `MetaVifi.sol` alone
+> is **3,347 raw against 803 code**, so roughly three quarters of it is the docblocks carrying
+> the canon citations and the measurements, which are a deliverable of this POC rather than
+> surface it owes. On code, the basis that compares implementations, `src/` is 1,634 against
+> 3,905.
+>
+> **And the constraint that now binds ahead of the ratio: `MetaVifi` is 26,603 bytes of runtime
+> against EIP-170's 24,576 — a margin of −2,027 — and it has crossed from a documented limitation
+> into a HARD GATE FAILURE.** Measured at this milestone's HEAD with `forge build --sizes`,
+> `[profile.default]`, row `MetaVifi`. Plain `forge build` still exits 0; **`forge build --sizes`
+> exits 1** on *"some contracts exceed the runtime size limit (EIP-170: 24576 bytes)"* — and that
+> is the command the PR gate runs (`buildspecs/pr.yml:49`, `forge build --skip 'test/**'
+> --sizes`, exit 1 measured with those exact flags), so **CI fails**, not local builds. M7
+> recorded −1,015. **M8 added +1,012 bytes — as much again as the contract was already over**:
+> +297 for the gauge, +698 for the driver and +17 for the guard swap, each of those already the
+> smallest of several measured forms. So library extraction has stopped being a deferral and is
+> now a **prerequisite**: every byte the next milestone spends here is spent on a contract that
+> cannot be deployed, and the milestone that adds surface to `MetaVifi` has to extract before it
+> adds. The contrast with the prior art is M7's, and it has widened by a whole overage:
+> `vifi-v4-hooks`'s `VARQCore` holds "**1,285 bytes** of EIP-170 headroom (six delegatecalled-
+> library extractions — the θ/governance doors moved to TermLib after the Pashov audit fixes)"
+> (`univifi/AUDIT.md:120`, opened and quoted at that line; their `:19` still carries a superseded
+> 738 B, which that line says it supersedes). Their core is **706 code lines** with six libraries
+> beside it; our singleton is **803** with none.
+>
+> **What M8 bought: canon's stage 3a, and stage 3 is now COMPLETE IN BOTH HALVES.** Canon splits
+> the stage and M7 built the severe half first. The mild half is `realizeForLoss()`
+> (`src/MetaVifi.sol:1494`): permissionless, taking no amount, it computes the residual left past
+> the whole Vault claim and pulls depth out of **every live VFE, pro-rata to its liquid
+> realizable capacity, down to each one's `Δ^max_R` floor**, with the proceeds landing in `H_U`
+> and absorbing through the existing `H_U` row. That is canon's sentence clause by clause: the
+> residual "realizes vault position equity, **pro-rata across all VFEs' liquid realizable
+> capacity** (the effective gauge `z* + r*`, USD-raised; P8 mechanics — proceeds land in `H_U`
+> and absorb via the existing `H_U` row)" (`:429`). It introduces **no new primitive**, which is
+> also canon's own claim about the stage — `_removeDepth` already performed exactly this pull;
+> what was missing was the driver. Worked on the two-VFE fork fixture: gauges of 48,917.368421
+> and 42,935.368421 against a residual of exactly 10,000 past the Vault claim give shares of
+> 5,325.629927 and 4,674.370072 — two floors summing to `10,000 − 1`, with the second pass
+> sweeping the last unit (`test/Realization.t.sol:81`-`:109`). `markYield`'s
+> `ForcedRealizationRequired` is no longer a dead end: it names `realizeForLoss()` as the door to
+> try, `markYield()` again to book what 3a shrank, and `terminate(id)` only for a VFE 3a left
+> capped — which `unrealized` names in aggregate and `realizationShare(id)` against
+> `liquidCapacity(id)` names individually. Details in
+> [DESIGN-custody.md](DESIGN-custody.md) D58-D62.
+>
+> **The waterfall's true state, because the M7 block below is now half stale in its turn.**
+> Stages 1 and 2 landed in M6; **stage 3 is complete, 3b in M7 and 3a in M8**; stages 4 and 5
+> remain unbuilt. So the ladder is 1, 2 and 3, and the correction to M7's standing claim is that
+> stage 3 is no longer "the collateral door only" — it has both the partial and the full path,
+> and `realizeForLoss()` is the instrument while `terminate(id)` is the last resort rather than
+> the only one.
+>
+> **What stage 4 has to handle first, and it is not a matter of effort.** Stage 4 must reach a
+> **terminated** VFE's `B_U`. Theorem 2 Step 3 is explicit that a terminated book's shortfall is
+> "absorbed junior-first — `C_U`, then the Vault's `NAV_LP`, then `B_U`, and only past the entire
+> rent claim the most-senior `V_F(W_F)`" (`:864`; `:848` carries the same ordering in prose).
+> But M7's terminated-skip lives in `_liveEscrowTotal` (`src/MetaVifi.sol:2300`), the
+> denominator of every `∝ E_U` split — so
+> reusing `_absorbStage` for stage 4 would apportion the Beta row across live entries alone and
+> exclude precisely the books Step 3 names. `VaultStage` has three members and no Beta one
+> (`:2436`), and `c.bU` is written by the two fee legs and by registration and **decremented
+> nowhere**. That is the first thing the next milestone has to build around, not around the row.
+>
+> **The gauge M7 used OVERSTATED canon's, so replacing `terminate`'s predicate is a CORRECTION
+> and not the loosening this milestone was planned as.** Canon's effective gauge is
+> `z* = min(Z_R, Z_F/P_R)` and `r* = min(S^res_R, (Z_F − z*P_R)/(P_R − ρ))` (`:774`); M7 read it
+> as `residualDepth(id) + Z_R`. Measured on the fork fixture the two read **50,085.966322 against
+> 48,917.368421**, and after one maximal P8 **2,471.443554 against ZERO** — so on M7's form stage
+> 3a would have demanded dollars from a VFE whose `removeDepth` reverts `ParkedFiatShortfall`.
+> Restoring M7's whole predicate reproduces its verdict verbatim,
+> `LiquidCapacityCovers(50085966322, 50085966322)` (`test/Termination.t.sol:493`). The M7 guard
+> made two errors at once — an overstated capacity, and one VFE weighed against the whole
+> registry's demand — and undoing either alone no longer restores its verdict, which is why that
+> test is pinned by the full predicate restore and by neither half.
+>
+> **What is deferred, with each reason verified against canon rather than assumed.** `δ`
+> ordering is **not** deferred for effort: `:429` makes 3a "pro-rata across all VFEs' liquid
+> realizable capacity" — an apportionment, with no sequence in it — and `δ` appears only in the
+> next clause, ordering **terminations**: "among VFEs at that depth, terminations proceed
+> weakest-first by ascending `δ_i` (recall-consistent), stopping at the residual". Since
+> `terminate` closes one VFE per explicit call, no ordering is reachable, and the fee-velocity
+> counter and the epoch window it would need stay out with it. **This also corrects M7's own
+> reading**, and D54's: both attached the `δ` clause to the split rather than to the
+> terminations. Deferred with it: `markYield` still refuses rather than running 3a inline (canon
+> calls stage 3 "keeper/Allocator mechanics" while the mark is permissionless and must stay
+> gas-bounded); stages 4 and 5; the claim paths, for D55's unchanged seniority reason; RBAC; and
+> the governance and recall doors, which still have no caller.
+>
+> **`terminate` changed cost character, and it is recorded as a measured property rather than a
+> complaint.** Measured with `--gas-report`, one call per run, at n = 1 and n = 3 live entries:
+>
+> | | n = 1 | n = 3 | per extra VFE |
+> |---|---|---|---|
+> | M7 (`25b58ca`) | 312,748 | 351,839 | ~19,500 |
+> | M8 (`c6f3505`) | 338,386 | 477,047 | ~69,300 |
+>
+> The plan for this milestone called M7's `terminate` *constant* in registry size. It was not:
+> its guard already called `_escrowTotal()` and `_vaultClaimTotal()`, two registry-wide sweeps,
+> so it was linear from the start. What M8 changed is the **per-VFE constant**, roughly three and
+> a half times over, because the guard now needs `liquidCapacityTotal()` and every entry in that
+> sweep runs `ExitMath.optimalR`, a Newton solve. Closing a whole registry is one call per VFE
+> against a sweep inside each, so the total is **quadratic** in registry size. Two caveats kept
+> with the figures: the n = 1 and n = 3 fixtures differ in more than registry size, so the
+> per-VFE column is a fixture-to-fixture difference rather than an isolated marginal cost, and
+> the same sweep is `realizeForLoss`'s whole design rather than an accident of it.
+>
+> **The manipulation surface is on its third appearance and stops being a per-door note here.**
+> Every weight in stage 3a and in `terminate`'s guard is `liquidCapacity`, which reads
+> `residualDepth` and `ρ` off **live** vpAMM reserves, and this POC's vpAMMs are opened with no
+> hook (`src/ViFiFactory.sol:414`, `hooks: IHooks(address(0))`). So any FT holder can swap
+> through the PoolManager in the same transaction. The **total** is not skewable — `realized` is
+> bounded by `M_U − value(AUM)` net of the Vault claim, ledger quantities no pool trade touches.
+> The **split** is: shrinking a sibling's `X_R` lifts this entry's share and can push it past its
+> own capacity, which `terminate` then admits. The first guard half still bounds it to a real
+> unbooked impairment, so a healthy VFE cannot be closed this way; what an attacker gains is the
+> **choice of which genuinely-impaired VFE takes an irreversible termination**. Sightings: M7
+> review finding 5, M8 Task 2 review finding 1, M8 Task 3 concern 2. One common cause each time
+> it was recorded and not fixed — the hookless vpAMM (D35 territory) plus RBAC deferred POC-wide
+> — which is why it is now a standing item in [DESIGN-custody.md](DESIGN-custody.md) D62 rather
+> than a note on whichever door last touched it.
 
 > **Recounted at the end of M7: 1,563 code — and the ratio is RE-DERIVED rather than extended,
 > because the counting rule had never been applied to the other side of it. It has been now.**
@@ -79,7 +219,8 @@ adapter and the ~80-line cooldown — all three sized under "Prior art". Against
 > | M4 | 1,366 | 1,880 | 2.08x | 2.70x |
 > | M5 | 1,420 | 1,934 | 2.02x | 2.64x |
 > | M6 | 1,480 | 1,994 | 1.96x | 2.57x |
-> | **M7** | **1,563** | **2,077** | **1.88x** | 2.48x |
+> | M7 | 1,563 | 2,077 | 1.88x | 2.48x |
+> | **M8** | **1,634** | **2,148** | **1.82x** | 2.40x |
 >
 > **A correction to M6's own figure, found while recounting.** M6 was published at 1,480, measured
 > at `beb3720`; its **last** commit, `61733ef`, collapsed the waterfall absorption into one loop
@@ -105,6 +246,13 @@ adapter and the ~80-line cooldown — all three sized under "Prior art". Against
 > *all* realized vault equity" (`:429`), which is stage 3's output, and stage 3a's protocol-wide
 > pro-rata gauge — the `z*+r*` split ordered weakest-first by ascending `δ` — is still not built.
 > So the ladder is **not** absent, and it is **not** complete: it is 1, 2 and half of 3.
+>
+> *(Superseded by the M8 block above on both counts. The gauge is built and the ladder is 1, 2
+> and 3. And the parenthetical is wrong quite apart from being stale: `:429` attaches
+> weakest-first-by-ascending-`δ` to **terminations** "among VFEs at that depth", not to the
+> split, which the same sentence makes "pro-rata across all VFEs' liquid realizable capacity".
+> The `z*+r*` split has no ordering in it. Left standing with the correction rather than
+> rewritten, because M8 scoped `δ` out on the strength of re-reading this passage.)*
 >
 > **Termination is one door of three, and that is structural rather than a shortcut.** Canon
 > reaches Theorem 2 by "the governance judgment on an exogenously strained VFE …, the
