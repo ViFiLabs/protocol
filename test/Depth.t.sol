@@ -505,6 +505,41 @@ contract DepthTest is ForkFixture {
     /// @dev DRIVEN OFF A BARE VARQ MINT, which moves `Z_R` and nothing else the reserve reads:
     /// `X_R`, `Y_F` and `W_F` are untouched and the mint is at `O_R = P_R`, so a correct
     /// residual is BIT-IDENTICAL afterwards while an `S_R`-based one jumps by the whole mint.
+    /// @dev CANON'S DEFINITION 8 (`core-maths.md:379`) RE-DERIVED IN THE TEST, off inputs the
+    /// core did not hand it: `S^res_R = X_R - x(W_F)`, with the pool legs read off BALANCES
+    /// (`_poolLegs`) and `W_F` off balances too (`_circulatingF`), where `CoreLib.residualDepth`
+    /// reads the legs off the position's LIQUIDITY and `W_F` off the `S_F - Y_F - Z_F` identity.
+    /// Only the root itself is shared, which is deliberate -- `ExitMath.optimalR` has its own
+    /// differential suite against mpmath, and re-implementing Newton here would test this file's
+    /// arithmetic rather than the contract's.
+    /// @dev IT EXISTS BECAUSE THE OTHER TWO RESIDUAL TESTS CANNOT SEE A WRONG BOUND.
+    /// `test_removeDepth_refusesMoreThanTheResidual` compares the ENFORCED bound against the
+    /// PUBLISHED one, and since M10 collapsed the two to one source (`CoreLib.residualDepth`)
+    /// they agree by construction: mutate the body to `return xR` and that test still passes,
+    /// because both of its sides move together. Measured -- before this test, the whole suite
+    /// caught that mutation in exactly ONE place, and that place was in `Realization.t.sol`,
+    /// reaching it through `liquidCapacity`. A bound this senior should not depend on a
+    /// neighbouring suite noticing.
+    function test_residualDepth_isCanonsRemovalBoundOffIndependentlyReadReserves() public {
+        bytes32 id = _genesis();
+        (uint256 xR, uint256 yF) = _poolLegs(id);
+        uint256 deltaMaxR = ExitMath.optimalR(_circulatingF(id), xR, yF, meta.pR(id));
+
+        emit log_named_uint("X_R (pool balance)          ", xR);
+        emit log_named_uint("Delta^max_R = x(W_F)        ", deltaMaxR);
+
+        assertGt(deltaMaxR, 0, "the senior reserve is real: the whole circulating W_F buys depth");
+        assertLt(deltaMaxR, xR, "and the pool holds more than it, so a removal has room");
+        // ONE WEI OF TOLERANCE, AND IT IS THE MEASUREMENT AND NOT THE BOUND. `_poolLegs` reads
+        // the pool's R off a BALANCE while the core marks it off the position's LIQUIDITY through
+        // `getAmountsForLiquidity`, which floors -- measured here at exactly 1 wei on `X_R` out of
+        // 4.0e22, a relative 2.5e-23. That is the price of the two sides not sharing a read, and
+        // it is what makes the assertion worth making: the mutation this test exists to catch
+        // (`return xR`, dropping the subtraction) moves the answer by 9.9e21, twenty-two orders
+        // above the slack.
+        assertApproxEqAbs(meta.residualDepth(id), xR - deltaMaxR, 1, "S^res_R is X_R less the senior reserve");
+    }
+
     function test_residualDepth_readsOnThePoolReserveAndNotOnTheSupply() public {
         bytes32 id = _genesis();
         uint256 residualBefore = meta.residualDepth(id);
