@@ -731,6 +731,7 @@ contract's own answer, not documentation.
 | Sky PSM3 | `0x1601843c5E9bC251A3272907010AFa41Fa18347E` | `usdc()`, `usds()`, `susds()` return the three rows above; `totalAssets()=3.528e24` |
 | v4 PoolManager | `0x498581fF718922c3f8e6A244956aF099B2652b2b` | 24,010 bytes; `owner()=0x31FAfd48…` |
 | Yearn v3.0.4 factory | `0x770D0d1Fb036483Ed4AbB6d53c1C88fb277D812F` | `name()="Yearn v3.0.4 Vault Factory"`, `apiVersion()="3.0.4"` |
+| Yearn v3.0.4 TokenizedStrategy singleton | `0xD377919FA87120584B21279a491F82D5265A139c` | 16,145 bytes; `apiVersion()="3.0.4"`, `FACTORY()` == the row above. Probed 2026-09-10, later than the rest of this table |
 | Chainlink NGN/USD | `0xdfbb5Cbc88E382de007bfe6CE99C388176ED80aD` | `description()="NGN / USD"`, `decimals()=8`, `aggregator()=0x74535Ecc…` |
 
 Curve's NG factory and pool were rented here through milestone 1 (D5/D10) and left the
@@ -745,6 +746,22 @@ mean something else — `swapExactIn(assetIn, assetOut, …)` with the first two
 swaps the wrong way — and on a surface we *implement* rather than call, a mismatch is
 silent. The exception is Yearn's *vault* and factory (Yearn's *strategy* side is Solidity
 and is submoduled), which ship no Solidity header to import.
+
+`yearn/tokenized-strategy` is pinned to the **`v3.0.4` tag** specifically, and that is a
+correctness constraint rather than a version preference. `BaseStrategy` carries no logic of
+its own: it `delegatecall`s a hardcoded `tokenizedStrategyAddress`, so **that address is the
+float strategy's implementation**, and it is a `constant` compiled into the strategy's
+bytecode — not settable, not overridable. Yearn's *master branch* leaves it a Foundry test
+placeholder that holds no code on Base, while each *release tag* bakes in the singleton
+really deployed for that release; `v3.0.4`'s is the row added to the table above. So the
+singleton is **rented, not deployed by us** — the same thing we do with Yearn's vault, and
+for the same reason: Yearn already bears that maintenance on-chain. Pinning the tag, rather
+than editing the vendored constant, is what keeps a `forge update` or a fresh clone from
+silently reverting it; the residual risk is a careless re-pin, and `test/FloatStrategy.t.sol`
+asserts the deployed strategy's own constant against `Addresses.YEARN_TOKENIZED_STRATEGY` to
+catch that. The failure it guards against is silent — a `delegatecall` to a codeless address
+succeeds with empty returndata — so the strategy would deploy, bind and answer nothing.
+[DESIGN-custody.md](DESIGN-custody.md) D67 carries the decision.
 
 ### Why Curve rather than Aerodrome (D5)
 
@@ -907,7 +924,8 @@ off-chain-derived sqrt price and its tick sign, and both orderings are exercised
 which one the fixture's core takes is a function of the test contract's deployment
 nonces, and it flipped from RT-first to FT-first the moment `setUp` gained the
 TokenizedStrategy stand-up, so the paired test now searches for whichever ordering
-the fixture did *not* land on.
+the fixture did *not* land on. That stand-up has since been deleted (Layout, below),
+which moves the nonces again — and the search is exactly why that costs nothing.
 
 **What genesis established.** A rented Yearn v3 vault reaches the core's float
 without the core giving up custody: `deploy_new_vault` → `set_role` →
@@ -1127,21 +1145,22 @@ address can set custodies nothing.
 
 ```
 src/            Addresses, ChainlinkRateSource, FT, RT, Core, CoreFloatStrategy, interfaces/
-test/           ForkFixture, TokenizedStrategyBootstrap, the probes, the genesis suite
+test/           ForkFixture, the probes, the genesis suite
 DESIGN.md       this file
 PLAN-M1-genesis.md
 ```
 
-`TokenizedStrategyBootstrap` exists because Yearn's `BaseStrategy` delegatecalls a
-hardcoded singleton address that holds no code on Base — Yearn's own comment calls it a
-testing placeholder — and a delegatecall to a codeless address *succeeds* with empty
-returndata, so an unpatched strategy constructs without initialising and then answers
-nothing. The fixture deploys the real `TokenizedStrategy` and etches its runtime there. It
-is a separate base rather than part of `ForkFixture` on purpose: the etch target is the
-test contract's own nonce-2 `CREATE` slot, so whether the etch lands on empty code depends
-on how many contracts have been deployed before it — putting it on `ForkFixture` would run
-it in five suites that have no strategy and shift all of their addresses to share a helper
-they never call.
+A `TokenizedStrategyBootstrap` used to sit beside `ForkFixture`, and **it is gone.** It
+existed because Yearn's `BaseStrategy` delegatecalls a hardcoded singleton address, and the
+submodule was pinned to a revision where that address is a Foundry testing placeholder
+holding no code on Base — Yearn's own comment says so. A delegatecall to a codeless address
+*succeeds* with empty returndata, so the strategy constructed without initialising and then
+answered nothing; the fixture papered over it by deploying a `TokenizedStrategy` and
+`vm.etch`ing its runtime onto the address. Re-pinning the submodule to the `v3.0.4` tag
+removed the need: that tag's constant is the singleton Yearn really deployed, which is
+already present at the pinned fork block. The suites that used the bootstrap now exercise
+**the same singleton a deployment will** — strictly better evidence than an etched copy, and
+one less fixture whose nonce arithmetic every other deployment had to be positioned against.
 
 The repository's existing `foundry.toml` needs one change, not none: `src = "src"`,
 `test = "test"`, `libs = ["lib"]`, and its remappings already cover `@forge-std/`,

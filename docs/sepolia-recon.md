@@ -39,8 +39,9 @@ bytes.
 
 **Counts: 5 LIVE · 5 NOT FOUND · 1 EXISTS-BUT-UNUSABLE.**
 
-There is also a **twelfth, undeclared dependency** that is not in `Addresses.sol` and will
-break a naive deploy — see §5.
+There is also a **twelfth dependency** that this recon found undeclared, and that would have
+broken a naive deploy: Yearn's TokenizedStrategy singleton. It is now declared, rented and
+pinned — see §5.
 
 ---
 
@@ -198,11 +199,20 @@ by donating USDC to the vault. That is adequate for exercising `markYield` and t
 
 ## §5 — The undeclared twelfth dependency: Yearn's TokenizedStrategy singleton
 
-**This will break a naive deploy and is not in `Addresses.sol`.**
+**Found here as a blocker; RESOLVED by pinning the submodule to the `v3.0.4` tag.** The
+singleton is now `Addresses.YEARN_TOKENIZED_STRATEGY`. This section records the decision;
+the reasoning it originally carried — two options, pick one after an ABI check — is
+superseded.
 
 `MetaVifiFloatStrategy` extends Yearn's `BaseStrategy`, which forwards everything it does not
 implement — `deposit`, `withdraw`, `maxWithdraw`, `report` — by `delegatecall` to a hardcoded
-singleton. The vendored copy pins:
+singleton. `BaseStrategy` holds no logic of its own, so **that address IS the strategy's
+implementation**. And it is a `constant`: baked into the strategy's runtime bytecode at
+compile time, not settable by a constructor, a setter or an override.
+
+### What was wrong
+
+The submodule was pinned at `90514f1`, where the constant reads:
 
 ```
 lib/tokenized-strategy/src/BaseStrategy.sol:112-113
@@ -211,39 +221,94 @@ lib/tokenized-strategy/src/BaseStrategy.sol:112-113
         0x2e234DAe75C793f67A35089C9d99245E1C58470b;
 ```
 
-That is a **Foundry test address** — the address a `forge` test contract deploys to at a
-particular nonce. It has **no code on Base Sepolia**, and it cannot be made to: reaching it
-by `CREATE` requires controlling `0x7FA9385bE102ac3EAc297483Dd6233D62b3e1496`, for which no
-key exists.
+That is a **Foundry test address** — where a `forge` test contract deploys at a particular
+nonce. Measured: **0 bytes of code on Base mainnet and on Base Sepolia alike** (`cast code`
+returns `0x`), and it cannot be made to hold any — reaching it by `CREATE` requires
+controlling `0x7FA9385bE102ac3EAc297483Dd6233D62b3e1496`, for which no key exists.
 
-The POC papers over this in tests with `vm.etch` — `test/TokenizedStrategyBootstrap.sol:27`
-declares that same constant and `_standUpTokenizedStrategy()` etches a freshly deployed
-singleton onto it. `test/FloatStrategy.t.sol:130` even asserts the etch landed. **`vm.etch`
-does not exist outside a test VM.** Deployed to Sepolia unchanged, `MetaVifiFloatStrategy`
-would deploy successfully and then fail on every delegated call, because the strategy's whole
-ERC-4626 surface lives behind that address.
+The failure mode is the dangerous kind. A `delegatecall` to a codeless address **succeeds
+with empty returndata** rather than reverting, so a strategy built from that pin would deploy,
+bind, and then answer every call with nothing, forever, with no revert anywhere to say so.
+The POC papered over it in tests with `vm.etch`, which has no on-chain equivalent.
 
-There are two ways out, and they differ in an important way:
+**The pin was the bug, not the version.** Yearn's *master branch* carries that placeholder;
+every *release tag* bakes in the singleton actually deployed for that release. `90514f1` is an
+untagged master commit — `git describe` finds no tag for it, and it is neither an ancestor nor
+a descendant of `v3.1.0`. Nothing had to be patched; the pin had to point at a release.
 
-1. **Point at the live singleton.** A real TokenizedStrategy **is** deployed on Base Sepolia
-   at `0xD377919FA87120584B21279a491F82D5265A139c` (16,145 bytes). Verified: `apiVersion()`
-   returns `"3.0.4"` and `FACTORY()` returns `0x770D0d1Fb036483Ed4AbB6d53c1C88fb277D812F` —
-   the very Yearn factory in row 9. This is genuinely rented infrastructure, consistent with
-   the POC's thesis. **Catch: a version mismatch.** The vendored
-   `lib/tokenized-strategy/src/TokenizedStrategy.sol` is `API_VERSION = "3.1.0"` (submodule
-   pinned at `90514f1`, 2026-06-19), while the live singleton is `3.0.4`. The delegated
-   storage layout and ABI must be checked before trusting this.
-2. **Deploy our own 3.1.0 singleton** and patch the constant to its address. Matches the
-   vendored code exactly, at the cost of one more deployed contract and of no longer renting
-   this piece.
+### What was decided
 
-Either way, **the vendored `BaseStrategy.sol` constant must be edited**, since it is
-`constant` rather than constructor-set. That is a change to a submodule file, which needs a
-deliberate decision about how to carry it (patch file, fork, or a first-party `BaseStrategy`
-descendant).
+**Rent Yearn's singleton, and pin the submodule to the `v3.0.4` tag.** That tag's own
+`BaseStrategy.sol:100` hardcodes `0xD377919FA87120584B21279a491F82D5265A139c`, so the correct
+address arrives from upstream and **no vendored file is edited**.
 
-Recommend option 1 if the ABI check passes, since it keeps the rental thesis intact; option 2
-otherwise.
+Verified on both chains — same address, same code:
+
+| | Base mainnet | Base Sepolia |
+|---|---|---|
+| runtime | 16,145 bytes | 16,145 bytes |
+| `apiVersion()` | `"3.0.4"` | `"3.0.4"` |
+| `FACTORY()` | `0x770D0d1F…812F` | `0x770D0d1F…812F` |
+
+`FACTORY()` is the cross-check that matters: it equals `Addresses.YEARN_FACTORY`, the factory
+in row 9, so the singleton and the vault factory are **halves of one Yearn 3.0.4 deployment**.
+
+**Why rent rather than deploy our own.** Deploying and maintaining a TokenizedStrategy
+singleton is work Yearn already bears on-chain; a parallel copy is a contract we would own,
+secure and keep current for no benefit. It is also the POC's own thesis applied to its own
+dependency — this is genuinely rented infrastructure. The recommendation this page originally
+carried, *"deploy our own 3.1.0 singleton and patch the constant"*, is **withdrawn**: it
+bought version symmetry with the vendored source at the cost of the one property the POC
+exists to measure, and it required carrying a submodule edit forever.
+
+3.0.4 is also what the rest of the rented stack already was. Row 9's factory has always
+answered `name()="Yearn v3.0.4 Vault Factory"` and `test/Addresses.t.sol` has always asserted
+it; the 3.1.0 submodule was the single piece out of step.
+
+### The hazard that outlives the decision
+
+`tokenizedStrategyAddress` is a **vendored `constant`**, so a `forge update`, a fresh clone or
+a careless re-pin changes what the strategy delegatecalls — silently, and into a strategy that
+still deploys and binds cleanly. Three things hold it:
+
+1. **The pin is a release tag, not a patch.** Because `v3.0.4` is correct upstream, there is
+   no local edit for `git submodule update` to revert. Proven by `git submodule deinit -f`
+   followed by `--init --recursive`: the right constant comes back from upstream.
+2. **`foundry.lock` records it** — `lib/tokenized-strategy` → tag `v3.0.4`, rev `8280628`.
+3. **A fork test asserts it.** `test/FloatStrategy.t.sol` reads `tokenizedStrategyAddress()`
+   off the *deployed* strategy and asserts it equals `Addresses.YEARN_TOKENIZED_STRATEGY`.
+   That is a comparison of compiled constants, so it fires on any re-pin regardless of chain
+   state. `test/Addresses.t.sol` separately pins the singleton's on-chain identity.
+
+**If that test fails, re-pin the submodule to `v3.0.4`.** Do not edit the constant, and do not
+relax the assertion to match whatever the submodule now says.
+
+### The 3.1.0 → 3.0.4 API delta
+
+The ABI check this section used to defer is done. **Nothing we depend on differs.**
+
+- `_strategyTotalAssets()` / `strategyTotalAssets()` and the `nonReentrantTokenized` modifier
+  are 3.1.0 additions, absent from 3.0.4. We override none of them.
+- 3.1.0's virtual `_initialize` is inlined into 3.0.4's constructor. The constructor signature
+  `(address _asset, string memory _name)` is **unchanged**.
+- 3.0.4 has `ITokenizedStrategy internal immutable TokenizedStrategy`; 3.1.0 replaces it with
+  a `TokenizedStrategyLib` alias. We reference neither.
+- **Accounting is identical by construction**: 3.1.0's `_strategyTotalAssets` defaults to
+  `lastTotalAssets()` *expressly* to preserve 3.0.4's report-boundary behaviour.
+- One documented constraint is **stricter** on 3.0.4: `availableWithdrawLimit` "should never
+  be lower than `totalIdle`". Our override returns `core.maxDraw()` plus the loose `asset`
+  balance, which satisfies it.
+
+Nested submodule pins (`forge-std`, OpenZeppelin v4.9.5, `erc4626-tests`) are byte-identical
+between the two versions, so `foundry.toml`'s `lib/tokenized-strategy/` context remapping is
+untouched.
+
+### The test bootstrap is gone
+
+`test/TokenizedStrategyBootstrap.sol` is **deleted**, and with it the `vm.etch`. The singleton
+is already present at the pinned fork block, so the two suites that used the bootstrap now
+drive **the same singleton a deployment will drive** — strictly better evidence than an etched
+copy of one.
 
 ## §6 — Hook mining and linked libraries: both fine, one is actively easier
 
@@ -288,9 +353,12 @@ mocked and one AYC venue dropped. Concretely:
 - `YEARN_FACTORY` → `0x770D0d1Fb036483Ed4AbB6d53c1C88fb277D812F` (**identical address**)
 - `CREATE2_PROXY` → unchanged, byte-identical
 
-**Rented with a caveat (1):**
-- Yearn `TokenizedStrategy` → `0xD377919FA87120584B21279a491F82D5265A139c`, pending the
-  3.0.4-vs-3.1.0 ABI check (§5). Requires editing a vendored `constant` either way.
+**Rented, and resolved since this recon (1):**
+- Yearn `TokenizedStrategy` → `0xD377919FA87120584B21279a491F82D5265A139c` (**identical
+  address on both chains**, 16,145 bytes, `apiVersion()="3.0.4"`). No longer a caveat: the
+  ABI check is done and nothing we depend on differs, and the submodule is pinned to the
+  `v3.0.4` tag, whose `BaseStrategy` hardcodes this address — so no vendored `constant` is
+  edited. Now in `Addresses.sol` as `YEARN_TOKENIZED_STRATEGY` (§5).
 
 **Must be deployed by us (3 small contracts):**
 1. **Mock NGN/USD aggregator** — `decimals()` + `latestRoundData()`. Passed to
