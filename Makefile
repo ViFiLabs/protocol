@@ -188,10 +188,16 @@ deploy-vifi: check-rpc
 # read from the chain or from this chain's committed
 # broadcast/DeployVifi.s.sol/$(CHAIN_ID)/run-latest.json. Never from output/.
 #
-# 02 IS LIVE. 01 AND 03 ARE STILL SKELETONS THAT REVERT `NotImplemented`: their
-# targets exist so the invocation is settled and reviewable before the bodies
-# land, and 03 does resolve and print its currency TOML before refusing, which
-# is what makes `create-currency-simulate` useful today as a config validator.
+# 02 AND 03 ARE LIVE. 01 IS STILL A SKELETON THAT REVERTS `NotImplemented`: its
+# target exists so the invocation is settled and reviewable before the body
+# lands. Nothing downstream depends on it -- createCurrency needs no router --
+# so the sequence DeployVifi -> 02 -> 03 stands on its own.
+#
+# 03 NEEDS A FUNDED FLOAT AND DOES NOT FUND IT. registerCurrency draws the whole
+# provision out of A_U, and the only way in is putFloat, which is
+# onlyFloatStrategy -- i.e. an LP depositing USDC into the MetaVifiFloatStrategy
+# DeployVifi printed as `vifiUSDC`. Run 03 against an unfunded float and it
+# reverts DrawExceedsMax in simulation, before anything is sent.
 check-core:
 	@test -n "$(CORE)" || { echo "error: CORE unset - pass CORE=<MetaVifi address> (this chain's record: broadcast/DeployVifi.s.sol/$(CHAIN_ID)/run-latest.json)"; exit 1; }
 
@@ -233,9 +239,16 @@ enroll-ayc: check-rpc check-core
 		--rpc-url $(RPC_URL) --chain-id $(CHAIN_ID) \
 		--broadcast
 
-# One VFE (NGN) through the bound factory, from config/ngn.config.toml. A second
-# currency is a sibling config file plus a sibling 04_Create<Xxx>.s.sol and its
-# own target pair, not a flag here.
+# One VFE (NGN) through the bound factory, from config/ngn.config.toml: a
+# ChainlinkRateSource over the NGN/USD feed, a CREATE2-MINED SSAMMHook (a v4
+# hook's permissions are its address bits, and the mine runs inside the script
+# against the CREATE2 proxy, which is who really sends the create in a
+# broadcast), then createCurrency. A second currency is a sibling config file
+# plus a sibling 04_Create<Xxx>.s.sol and its own target pair, not a flag here.
+#
+# The -simulate twin doubles as the currency-config validator: it echoes every
+# resolved TOML value and runs GenesisMath's feasibility refusals without
+# sending anything.
 #   make create-currency FACTORY=0x... CHAIN_ID=8453
 create-currency-simulate: check-rpc check-factory
 	@$(FORGE) script script/03_CreateCurrency.s.sol:CreateCurrency \

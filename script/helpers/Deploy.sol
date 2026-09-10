@@ -4,13 +4,18 @@ pragma solidity 0.8.30;
 import {StdConstants} from "@forge-std/StdConstants.sol";
 import {stdToml} from "@forge-std/StdToml.sol";
 import {Addresses} from "src/Addresses.sol";
+import {ChainlinkRateSource} from "src/ChainlinkRateSource.sol";
 import {ERC4626Adapter} from "src/ERC4626Adapter.sol";
 import {MetaVifi} from "src/MetaVifi.sol";
 import {MetaVifiFloatStrategy} from "src/MetaVifiFloatStrategy.sol";
+import {SSAMMHook} from "src/SSAMMHook.sol";
 import {ViFiFactory} from "src/ViFiFactory.sol";
 import {AirlockLib} from "src/lib/AirlockLib.sol";
 import {TerminationLib} from "src/lib/TerminationLib.sol";
 import {WaterfallLib} from "src/lib/WaterfallLib.sol";
+import {IPoolManager} from "v4-core/src/interfaces/IPoolManager.sol";
+import {Hooks} from "v4-core/src/libraries/Hooks.sol";
+import {HookMiner} from "v4-periphery/test/shared/HookMiner.sol";
 
 /// @notice Shared deploy library: configuration resolution, construction, and the
 /// pre-broadcast guards for every ViFi deployable, one section per concern.
@@ -324,5 +329,90 @@ library Deploy {
     /// `script/02_EnrollAYC.s.sol` for why one venue is all this binding can ever express.
     function bindAdapter(MetaVifi meta, ERC4626Adapter a) internal {
         meta.setAdapter(address(a));
+    }
+
+    /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
+    /*                     Currency ( a VFE )                     */
+    /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
+
+    /// @notice `O_R` for one currency, as a `ChainlinkRateSource` over its aggregator.
+    /// @dev The feed is an argument rather than `Addresses.NGN_USD_FEED` inlined: the
+    /// contract is per-currency and the constant that names WHICH currency belongs in the
+    /// numbered script, alongside the matching `Addresses.CNGN` — see
+    /// `script/03_CreateCurrency.s.sol` for why a `feed = "0x..."` TOML key is the shape
+    /// section 8 rules out.
+    /// @dev The constructor stores the feed WITHOUT CALLING IT (`maxAge` is a literal), so a
+    /// codeless aggregator deploys clean here and reverts on the first `rate()` — which is
+    /// `createCurrency`'s own first read. Hence the `code.length` guard at the script's seam.
+    function rateSource(address feed) internal returns (ChainlinkRateSource) {
+        return new ChainlinkRateSource(feed);
+    }
+
+    /// @notice The five permission bits a `BaseCustomCurve` hook must encode in its own
+    /// address, restated for the mine.
+    /// @dev A RESTATEMENT, NOT A READ, because `ViFiFactory.SSAMM_HOOK_FLAGS` is `internal`
+    /// and because a miner that asked the contract it must satisfy for the answer would
+    /// agree with it however wrong it was. If this drifts from the factory's set, nothing is
+    /// silent: `BaseHook`'s constructor validates the deployed address against
+    /// `getHookPermissions` and reverts `HookAddressNotValid`, so a wrong value here fails
+    /// at the `new`, on the first hook the suite or a script deploys.
+    uint160 internal constant SSAMM_HOOK_FLAGS = uint160(
+        Hooks.BEFORE_INITIALIZE_FLAG | Hooks.BEFORE_ADD_LIQUIDITY_FLAG | Hooks.BEFORE_REMOVE_LIQUIDITY_FLAG
+            | Hooks.BEFORE_SWAP_FLAG | Hooks.BEFORE_SWAP_RETURNS_DELTA_FLAG
+    );
+
+    /// @dev Iterations one `mineSsammHook` call may spend before giving up. Ten times the
+    /// 2^14 expected cost of a single match, so an honest mine never reaches it and a search
+    /// that has genuinely gone wrong still terminates.
+    uint256 internal constant HOOK_MINE_LIMIT = 163_840;
+
+    /// @notice Searches for a CREATE2 salt at which `SSAMMHook(poolManager, a)` lands on an
+    /// address whose bottom 14 bits are exactly `SSAMM_HOOK_FLAGS`.
+    /// @dev THE ONE SOURCE OF TRUTH FOR THE MINE, shared by `script/03_CreateCurrency.s.sol`
+    /// and by `test/ForkFixture._deployHookFor`. A v4 hook's permissions ARE its address bits
+    /// (D28), so the hook exists only at a salt found by search — and since
+    /// `BaseCustomAccounting` binds ONE `PoolKey` one-shot, every currency needs its own.
+    /// @dev `deployer` IS THE TRAP THIS SIGNATURE EXISTS TO MAKE VISIBLE. CREATE2 hashes the
+    /// deployer's address, so the caller must mine against whoever really sends the create:
+    /// the test contract under `forge test`, but `Addresses.CREATE2_PROXY` inside a
+    /// broadcast, where forge routes `new X{salt: ...}` through the canonical
+    /// deterministic-deployment proxy (`HookMiner.sol:19`; driven against the real proxy in
+    /// `test/SsammHook.t.sol:test_constructor_deploysThroughTheCanonicalCreate2Proxy`). Get
+    /// it wrong and the hook deploys at an address whose bits are not its permissions, which
+    /// `BaseHook`'s constructor refuses outright — loudly, rather than silently.
+    /// @dev `a` IS PART OF THE INITCODE THE MINER HASHES, so two currencies at different
+    /// amplifications search different address streams and a salt found for one is worthless
+    /// for the other.
+    /// @dev IT DOES NOT CALL `HookMiner.find`, and that is measured rather than preferred.
+    /// `find` restarts at salt 0 every call (`HookMiner.sol:32`) and skips a match that
+    /// already carries code (`:36`), so mining the k-th hook of the SAME `a` rescans the
+    /// k-1 salts it already used: one bit in 2^14 matches, the k-th mine costs ~k*16384
+    /// iterations, and `MAX_LOOP` is 160_444 (`:14`) — a hard wall at k = 9 that
+    /// `Genesis.t.sol`'s ordering probe, which constructs up to 16 currencies at one `a` in
+    /// a single test, really does hit. `startSalt` is what makes the cost linear: a caller
+    /// mining repeatedly passes back where the last match left off.
+    function mineSsammHook(address deployer, uint256 a, uint256 startSalt)
+        internal
+        view
+        returns (address hook, uint256 salt)
+    {
+        bytes memory initcode = abi.encodePacked(type(SSAMMHook).creationCode, abi.encode(Addresses.POOL_MANAGER, a));
+        for (uint256 i = 0; i < HOOK_MINE_LIMIT; i++) {
+            salt = startSalt + i;
+            hook = HookMiner.computeAddress(deployer, salt, initcode);
+            if (uint160(hook) & Hooks.ALL_HOOK_MASK == SSAMM_HOOK_FLAGS && hook.code.length == 0) {
+                return (hook, salt);
+            }
+        }
+        revert("no hook salt in HOOK_MINE_LIMIT");
+    }
+
+    /// @notice Deploys the ssAMM hook at a mined salt.
+    /// @dev The constructor arguments MUST be the ones `mineSsammHook` hashed or the address
+    /// is not the mined one — which is why both live in this library rather than in each
+    /// caller. Nothing asserts the two agree, because nothing needs to: `BaseHook`'s
+    /// constructor validates the address it landed on before this function can return.
+    function ssammHook(uint256 a, bytes32 salt) internal returns (SSAMMHook) {
+        return new SSAMMHook{salt: salt}(IPoolManager(Addresses.POOL_MANAGER), a);
     }
 }
