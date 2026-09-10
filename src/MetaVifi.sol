@@ -24,6 +24,7 @@ import {ExitMath} from "./ExitMath.sol";
 import {BaseAYCAdapter} from "./BaseAYCAdapter.sol";
 import {IRateSource} from "./interfaces/IRateSource.sol";
 import {IMetaVifi} from "./interfaces/IMetaVifi.sol";
+import {AirlockLib} from "src/lib/AirlockLib.sol";
 import {WaterfallLib} from "src/lib/WaterfallLib.sol";
 
 /// @notice The two things the core needs from an ssAMM hook: the pool it is BOUND to, and the
@@ -870,13 +871,11 @@ contract MetaVifi is IMetaVifi {
     /// `onlyFloatStrategy` would be the wrong reading — that gate
     /// exists to make the Yearn vault the only thing that can move float IN AND OUT of the
     /// protocol, and this moves float neither in nor out.
+    /// @dev THE BODY IS `AirlockLib.pushToHub`, DELEGATECALLED, and the float comes back as a
+    /// return value because Solidity takes a storage pointer only to a reference type -- `aU` is
+    /// a bare `uint256`, so this line is what writes it. Dropping the assignment compiles.
     function pushToHub(bytes32 id, uint256 amount) external notTerminated(id) onlyDeployer {
-        Currency storage c = _currency(id);
-        uint256 max = maxDraw();
-        if (amount > max) revert DrawExceedsMax(amount, max);
-
-        aU -= amount;
-        c.hU += amount;
+        aU = AirlockLib.pushToHub(_currency(id), aU, amount);
     }
 
     /// @notice Canon's float leg in the other direction, `H_U -> A_U` (`core-maths.md:417`):
@@ -895,12 +894,10 @@ contract MetaVifi is IMetaVifi {
     /// signs reversed — which makes a push/pull round trip exactly `navL()`-neutral and
     /// `aU`-restoring, not merely approximately so: both legs are integer 6-dp moves with
     /// no rounding anywhere on the path.
+    /// @dev THE BODY IS `AirlockLib.pullFromHub`, DELEGATECALLED, with the `aU` write-back
+    /// `pushToHub` describes -- the same hazard with the sign reversed.
     function pullFromHub(bytes32 id, uint256 amount) external notTerminated(id) onlyDeployer {
-        Currency storage c = _currency(id);
-        if (amount > c.hU) revert PullExceedsHub(amount, c.hU);
-
-        c.hU -= amount;
-        aU += amount;
+        aU = AirlockLib.pullFromHub(_currency(id), aU, amount);
     }
 
     /// @notice Canon's P7 (`core-maths.md:406`), the hub's deploy into AMM depth,
@@ -986,7 +983,7 @@ contract MetaVifi is IMetaVifi {
         // === LEG 2: the balanced push. Supply-neutral by construction -- it moves tokens
         // this contract already holds from the parked books into the position, and v4 prices
         // the slice off the pool's own `slot0`, so `rho` comes out bit-identical.
-        (rPooled, fPooled) = _pushVpamm(c, mintedR, mintedF);
+        (rPooled, fPooled) = AirlockLib.pushVpamm(poolManager, positionManager, c, mintedR, mintedF);
         c.zR -= rPooled;
         c.zF -= fPooled;
 
@@ -1043,66 +1040,20 @@ contract MetaVifi is IMetaVifi {
     /// so `C_U = S_U - S_R` rises by under one raw USDC unit per call. Favour-the-protocol,
     /// and the same order of dust every 6dp/18dp boundary in this contract already carries —
     /// booked rather than lost, since `navL()` reads `C_U` (`_headroom`).
+    /// @dev THE BODY IS `AirlockLib.removeDepth`, DELEGATECALLED, and `realizeForLoss` reaches
+    /// the same door -- which is what keeps canon's stage 3a a composition of P8 rather than a
+    /// second copy of it. `addDepth` above did NOT move, and the asymmetry is canon's: P7's mint
+    /// leg is "funding-**active**, paying `lambda` like any expansion" (`core-maths.md:406`) and
+    /// I2's split "governs **all** `lambda`-paying issuance -- P1 expansions and P7 deploys
+    /// alike" (`:236`), so moving it would put the two halves of that one sentence in two files.
+    /// P8 pays no `lambda` at all -- it is "`P_R`-neutral and `C_U`-neutral throughout" (`:407`).
     function removeDepth(bytes32 id, uint256 rOut)
         external
         notTerminated(id)
         onlyDeployer
         returns (uint256 rExercised, uint256 usdcToHub)
     {
-        return _removeDepth(id, rOut);
-    }
-
-    /// @dev P8's row with the gate and the closure check lifted off it, so that the ONE
-    /// implementation of canon's de-risk serves both callers: the deployer-driven
-    /// `removeDepth` above, and `realizeForLoss`, which sizes the same pull from the
-    /// impairment residual instead of from a caller. Canon's stage 3a "introduces **no new
-    /// primitive** -- it is a composition of P8, Theorem 2, and the write-down rows"
-    /// (`core-maths.md:429`), and this split is what makes that literally true here rather
-    /// than approximately: a second copy of the two legs is how the next correction to the
-    /// exercise lands in one of them.
-    /// @dev IT CARRIES NO `notTerminated` GATE AND ITS CALLERS ARE WHY, which is the rule the
-    /// modifier's own docblock states -- "IT GATES THE DOORS AND NOT THE ROWS". `removeDepth`
-    /// takes the gate. `realizeForLoss` cannot be refused by it (it is registry-wide, not
-    /// addressed to one VFE) and does not need it: `liquidCapacity` returns zero for a
-    /// terminated entry, so the driver's share for one is zero and the call is never made.
-    function _removeDepth(bytes32 id, uint256 rOut) internal returns (uint256 rExercised, uint256 usdcToHub) {
-        Currency storage c = _currency(id);
-        // P_R, inlined for the reason `contraction` inlines it: `pR(id)` would repeat the
-        // `_currency` lookup this line has already paid for. Read before anything moves; the
-        // balanced pull below is supply-neutral, so it is the same number afterwards.
-        uint256 rate = Math.mulDiv(c.ft.totalSupply(), 1e18, c.rt.totalSupply());
-
-        uint256 fromParked = Math.min(rOut, c.zR);
-        rExercised = fromParked;
-
-        // === LEG 1: the balanced pull, and only for what the parked book could not cover.
-        uint256 fromPool = rOut - fromParked;
-        if (fromPool > 0) {
-            uint256 residual = residualDepth(id);
-            if (fromPool > residual) revert RemovalExceedsResidual(fromPool, residual);
-
-            (uint256 rPulled, uint256 fPulled) = _pullVpamm(c, fromPool);
-            c.zR += rPulled;
-            c.zF += fPulled;
-            rExercised = fromParked + rPulled;
-        }
-
-        // === LEG 2: exercise from parked. Canon's row, and the only door `Z_R` leaves by.
-        uint256 requiredF = Math.mulDiv(rExercised, rate, 1e18); // r * P_R
-        // Cannot be hoisted into the requirements block: the pull above is what tops `Z_F` up
-        // to `r*P_R`, so the question is only answerable on the post-pull state. A revert
-        // unwinds the pull with it, so nothing is half-executed either way.
-        if (requiredF > c.zF) revert ParkedFiatShortfall(requiredF, c.zF);
-
-        usdcToHub = rExercised / USDC_TO_WAD;
-        c.zR -= rExercised;
-        c.zF -= requiredF;
-        c.sU -= usdcToHub;
-        c.hU += usdcToHub;
-        _burn(c, requiredF, rExercised);
-
-        // FRE-PI's P step, as in `addDepth`.
-        _assertRLocation(c);
+        return AirlockLib.removeDepth(currencies, poolManager, positionManager, id, rOut);
     }
 
     /// @notice Canon's P6 (`core-maths.md:420`), the airlock's deploy leg `H_U -> C_U`:
@@ -1132,11 +1083,10 @@ contract MetaVifi is IMetaVifi {
     /// @dev BOUNDED BY `c.hU` AND REVERTING `PullExceedsHub`, the third claim on the one hub
     /// ledger after `pullFromHub` and `addDepth`, and reusing their error for the same reason
     /// they share it rather than a near-duplicate.
+    /// @dev THE BODY IS `AirlockLib.deployHubToHeadroom`, DELEGATECALLED. No `aU` here: P6 moves
+    /// two buckets of the same VFE and never touches the float.
     function deployHubToHeadroom(bytes32 id, uint256 d) external notTerminated(id) onlyDeployer {
-        Currency storage c = _currency(id);
-        if (d > c.hU) revert PullExceedsHub(d, c.hU);
-
-        _deployToHeadroom(c, d);
+        AirlockLib.deployHubToHeadroom(_currency(id), d);
     }
 
     /// @notice Canon's P5 (`core-maths.md:419`), the airlock's convert leg `C_U -> H_U`:
@@ -1166,15 +1116,13 @@ contract MetaVifi is IMetaVifi {
     /// outstanding the cap retains `RR^max * 0 = 0` and the whole escrow is excess — canon's
     /// formula evaluated at the boundary, not an approximation of it. `rr(id)` reports that
     /// state as `type(uint256).max`, which is only ever an error payload here.
+    /// @dev THE BODY IS `AirlockLib.convertExcessHeadroom`, DELEGATECALLED. `rrMax` is passed in
+    /// because a delegatecalled library cannot read this contract's immutables, and the refusal's
+    /// `rr` term is computed off the entry the door already resolved rather than through the
+    /// public getter -- the same number, since `rr(id)`'s only other work is the `_currency`
+    /// lookup this door has already paid for.
     function convertExcessHeadroom(bytes32 id) external notTerminated(id) returns (uint256 e) {
-        Currency storage c = _currency(id);
-        uint256 sR = c.rt.totalSupply() / USDC_TO_WAD;
-        uint256 retained = Math.mulDiv(rrMax, sR, 1e18, Math.Rounding.Ceil); // RR^max * S_R
-        if (c.sU <= retained) revert HeadroomWithinCap(rr(id), rrMax);
-
-        e = c.sU - retained; // (S_U - S_R) - (RR^max - 1) S_R
-        c.sU -= e;
-        c.hU += e;
+        return AirlockLib.convertExcessHeadroom(_currency(id), rrMax);
     }
 
     /// @notice Moves idle USDC out of the core and into the AYC venue, where it earns.
@@ -1260,7 +1208,7 @@ contract MetaVifi is IMetaVifi {
         if (address(currencies[id].ft) != address(0)) revert CurrencyExists(id);
         // `ft`, `rt`, `vpammKey` and `ftIsCurrency0` arrive as four independent facts and
         // this function moves money against all four, so they are checked against each
-        // other rather than trusted. A key naming some other pair would have `_mintVpamm`
+        // other rather than trusted. A key naming some other pair would have `AirlockLib.mintVpamm`
         // size the position off THAT pool's slot0 and pay for it out of whatever the core
         // holds of those two currencies; an inverted
         // `ftIsCurrency0` swaps which leg amount is offered as amount0 and mints a position
@@ -1331,15 +1279,15 @@ contract MetaVifi is IMetaVifi {
         c.ft.mint(address(this), g.f0);
         c.rt.mint(address(this), g.xR);
         (uint256 tokenId, uint128 liq, uint256 paid0, uint256 paid1) =
-            _mintVpamm(c.vpammKey, c.ftIsCurrency0, g.yF, g.xR);
+            AirlockLib.mintVpamm(poolManager, positionManager, c.vpammKey, c.ftIsCurrency0, g.yF, g.xR);
         // Defense in depth, and knowingly not reachable from here: a genesis that debited
         // the float, minted F_0 and X_R and deployed nothing must not be allowed to report
         // success. Today v4 refuses first — the key check above forces the pool to be the
-        // one the factory initialised in this same transaction, so the position `_mintVpamm`
+        // one the factory initialised in this same transaction, so the position `AirlockLib.mintVpamm`
         // opens is always fresh and `Position.update` rejects a zero `liquidityDelta`
         // outright, whether the caller reaching it is this contract or the periphery. This
         // guard does not depend on that continuing to be true, and it is the reason
-        // `_mintVpamm` returns the liquidity rather than only the tokenId.
+        // `AirlockLib.mintVpamm` returns the liquidity rather than only the tokenId.
         if (liq == 0) revert NoLiquidityMinted(id);
 
         // The entry is PUBLISHED HERE, after the unlock, complete with its three ledgers —
@@ -1349,7 +1297,7 @@ contract MetaVifi is IMetaVifi {
         // mint can read an entry whose books do not yet exist, and nothing can credit one
         // and have the credit silently destroyed by a later overwrite. That destruction was
         // the shape of the old ordering: publish, mint, then `entry.zR = ...` with a plain
-        // `=`. THE MIGRATION THIS ORDERING WAS WRITTEN FOR HAS NOW LANDED: `_mintVpamm` puts
+        // `=`. THE MIGRATION THIS ORDERING WAS WRITTEN FOR HAS NOW LANDED: `AirlockLib.mintVpamm` puts
         // `PositionManager` — an external periphery contract, with its own callbacks and its
         // own notion of who the locker is — inside exactly that window. It still reaches
         // nothing attacker-controlled here (the vpAMM is hookless, the position has no
@@ -1432,7 +1380,7 @@ contract MetaVifi is IMetaVifi {
     /// realizes vault position equity, **pro-rata across all VFEs' liquid realizable capacity**
     /// (the effective gauge `z* + r*`, USD-raised; P8 mechanics -- proceeds land in `H_U` and
     /// absorb via the existing `H_U` row)" (`:429`). The gauge is `liquidCapacity`; the
-    /// apportionment is the two passes; P8 is `_removeDepth`; the `H_U` row is `_absorbStage`.
+    /// apportionment is the two passes; P8 is `_removeDepth`; the `H_U` row is `WaterfallLib.absorbStage`.
     /// @dev IT IS A SEPARATE DOOR FROM `markYield` AND NOT A BRANCH INSIDE IT. Canon calls stage
     /// 3 "keeper/Allocator mechanics" (`:429`) while `markYield` is a permissionless mark that
     /// must stay gas-bounded, and this function enumerates the registry and runs a Newton solve
@@ -1450,7 +1398,7 @@ contract MetaVifi is IMetaVifi {
     /// falls. `_realizationNeed` deliberately does NOT pre-cap `need` at the registry's capacity
     /// -- see there for why that cap was removed.
     /// @dev THE DENOMINATOR IS TOTALLED IN ITS OWN PASS BEFORE ANYTHING MOVES, which is
-    /// `liquidCapacityTotal` and `_absorbStage`'s rule for the same reason spelled out there: a
+    /// `liquidCapacityTotal` and `WaterfallLib.absorbStage`'s rule for the same reason spelled out there: a
     /// split dividing by a running total apportions each VFE against the VFEs before it and
     /// makes the result depend on registration order.
     /// @dev AND PASS 0 MAY READ THE GAUGE LIVE ANYWAY, WHICH IS NOT A CONTRADICTION. The gauge
@@ -1459,7 +1407,7 @@ contract MetaVifi is IMetaVifi {
     /// VFE `i`'s number. Each VFE is visited once in pass 0, so the value read there is still
     /// the one the denominator pass counted. Pass 1 wants the opposite and gets it from the same
     /// line: by then a VFE may have already paid, and the sweep must see what is LEFT.
-    /// @dev THE SWEEP IS `_absorbStage`'s SECOND PASS AND IT IS NOT A SECOND POLICY. Two things
+    /// @dev THE SWEEP IS `WaterfallLib.absorbStage`'s SECOND PASS AND IT IS NOT A SECOND POLICY. Two things
     /// leave the proportional pass short: each share floors, and a VFE whose capacity is under
     /// its share cannot carry it. Canon apportions the residual across the VFEs that CAN raise
     /// it, so the shortfall moves to them in registration order rather than shrinking the stage.
@@ -1481,7 +1429,7 @@ contract MetaVifi is IMetaVifi {
     /// @dev THE PROCEEDS ABSORB THROUGH THE EXISTING `H_U` ROW AND NOT A NEW PATH, because canon
     /// names that row rather than describing one: `H_U` stage `(0,0,0,0,-y | 0,-y)` (`:429`).
     /// `_removeDepth` is `E_U`-neutral -- it moves `S_U` into `H_U` -- so realization ALONE
-    /// moves `M_U` by nothing; the write-down is the `_absorbStage` line, and that is what makes
+    /// moves `M_U` by nothing; the write-down is the `WaterfallLib.absorbStage` line, and that is what makes
     /// `M_U` fall by exactly `realized`. The stage spreads `∝ E_U`, not `∝ where the dollars
     /// landed, which is canon's row and not a liberty with it.
     /// @dev AND THAT STAGE CANNOT COME UP SHORT HERE, SO THERE IS NO CHECK ON ITS RETURN. It
@@ -1528,7 +1476,7 @@ contract MetaVifi is IMetaVifi {
         uint256 n = currencyIds.length;
         uint256 remaining = need;
         // Pass 0 asks each VFE for its pro-rata share, capped at its own capacity. Pass 1 sweeps
-        // what the caps and the floors left behind, in registration order. `_absorbStage`'s
+        // what the caps and the floors left behind, in registration order. `WaterfallLib.absorbStage`'s
         // shape, and its docblock carries the argument for both passes.
         for (uint256 pass = 0; pass < 2; pass++) {
             for (uint256 i = 0; i < n && remaining > 0; i++) {
@@ -1545,7 +1493,8 @@ contract MetaVifi is IMetaVifi {
                 // of the conversion back -- `liquidCapacity`'s own instruction to a caller
                 // sizing a P8 off it. A terminated entry never reaches here: its capacity is
                 // zero, so `want` is zero.
-                (, uint256 raised) = _removeDepth(id, want * USDC_TO_WAD);
+                (, uint256 raised) =
+                    AirlockLib.removeDepth(currencies, poolManager, positionManager, id, want * USDC_TO_WAD);
                 remaining -= raised;
             }
         }
@@ -1697,9 +1646,9 @@ contract MetaVifi is IMetaVifi {
     /// cancels in the final partition at its mark `V_R(Z_R)`" (`:862`). It releases as the user
     /// claims burn the R behind them, which is a later task's row; taking it now would pay the
     /// vault out of the escrow standing behind claims nobody has collected yet.
-    /// @dev THE UNWIND IS `_pullVpamm`, NOT A SWAP AND NOT A ROUTE. Proportional removal
+    /// @dev THE UNWIND IS `AirlockLib.pullVpamm`, NOT A SWAP AND NOT A ROUTE. Proportional removal
     /// preserves `k` and `rho` (Step 2, `:862`), which is precisely what makes "realize at
-    /// mark" true; an unbalanced dump "would move `rho` and realize below mark". `_pullVpamm`
+    /// mark" true; an unbalanced dump "would move `rho` and realize below mark". `AirlockLib.pullVpamm`
     /// is already that primitive and is used unchanged.
     /// @dev THE EXERCISE IS BOUNDED BY BOTH PARKED LEGS, AND WHICH ONE BINDS IS DECIDED BY
     /// `W_F`. After the pull `S_R = Z_R` and `Z_F = S_F - W_F` (`:148`), so a full exercise would
@@ -1716,7 +1665,7 @@ contract MetaVifi is IMetaVifi {
     /// ordinary full-`W_F` exit takes the circulating supply from `1.4e25` wei to `449,146`, and
     /// the reserve `Z_R - Z_F/P_R` with it, from `1.05e22` wei of R to `336`.
     /// @dev SO THE `min` IS WHAT KEEPS THE STAGE TOTAL. At 336 wei out of `4e22` what is left is
-    /// not a reserve but the residue of three floors — `_pullVpamm`'s two legs and `P_R`'s own —
+    /// not a reserve but the residue of three floors — `AirlockLib.pullVpamm`'s two legs and `P_R`'s own —
     /// and nothing here establishes its sign. Below zero, `Z_F/P_R` exceeds `Z_R` and the
     /// unbounded form underflows `c.zR -= rExercised` into an unnamed panic; canon calls this
     /// stage "mandatory and unvetoable" (`:429`), so it must execute rather than fail. The branch
@@ -1773,7 +1722,7 @@ contract MetaVifi is IMetaVifi {
         c.terminated = true;
 
         // === LEG 1: the balanced pull, unbounded. The whole position, at the live price.
-        (uint256 rGot, uint256 fGot) = _pullVpamm(c, xR);
+        (uint256 rGot, uint256 fGot) = AirlockLib.pullVpamm(poolManager, positionManager, c, xR);
         c.zR += rGot;
         c.zF += fGot;
 
@@ -2010,177 +1959,6 @@ contract MetaVifi is IMetaVifi {
         }
     }
 
-    /// @dev Mints one full-range position through v4's `PositionManager` (D21) and returns
-    /// the ERC-721 it came back as, the liquidity it holds, and what each leg ACTUALLY cost.
-    /// `registerCurrency` sizes the parked books off those last two, so they are the point of
-    /// this function as much as the position is.
-    /// @dev THE PERIPHERY IS PAID EXACTLY, never over-funded and swept. `PositionManager`
-    /// pays the pool out of its own balance whenever the settle action names it as payer
-    /// (`payerIsUser = false`), which is what keeps Permit2 out of this path entirely --
-    /// `PositionManager._pay` only reaches for Permit2 when the payer is somebody else. The
-    /// alternative shape, hand it both whole legs and sweep the change back, would put FT
-    /// and RT at a fourth address between the transfer and the sweep and would leave the
-    /// core unable to say what settlement took without reading a balance. Both are the
-    /// things this contract is built not to do.
-    /// @dev Which means the cost has to be known BEFORE the call, and it is computed with
-    /// v4's own `SqrtPriceMath` at the same rounding the pool charges at --
-    /// `getAmount0Delta`/`getAmount1Delta` with `roundUp`, which is the branch `Pool.modifyLiquidity` takes for a positive
-    /// `liquidityDelta` with the price inside the range, and full-range is exactly the
-    /// condition that guarantees it is inside. This is rented arithmetic, not a local
-    /// re-derivation of it: the pool and this function call the same library.
-    /// @dev And it is SELF-CHECKING rather than trusted. The settle actions name explicit
-    /// amounts, so if these numbers disagreed with what the pool charged in either
-    /// direction the lock would close on a nonzero delta and v4 would revert
-    /// `CurrencyNotSettled`. There is no quiet way for the parked books to be sized off a
-    /// number settlement did not actually pay.
-    /// @dev `amount0Max`/`amount1Max` are the COSTS computed just above, not the offer and not
-    /// `type(uint128).max`. An earlier draft used the offer `(Y_F, X_R)` on the reasoning that
-    /// the costs would be tautological; that reasoning was backwards. `SlippageCheck.validateMaxIn`
-    /// tests the POOL's realised delta, not our arithmetic, so bounding at our computed cost is
-    /// the STRONGER statement -- it refuses a pool that charges even one wei more than the
-    /// figure we derived from its own `slot0` by its own `SqrtPriceMath`. The offer bound
-    /// carried ~21,854 wei of slack and could not fire on any reachable state; this one fires
-    /// on any disagreement at all, and there is no window for legitimate drift because both
-    /// numbers come from one `slot0` read inside one transaction.
-    /// @dev The deadline is `block.timestamp`. `checkDeadline` refuses a PAST deadline, so
-    /// this is the tightest value that passes, and nothing looser would protect anything --
-    /// there is no window between the price read and the mint for a deadline to bound.
-    function _mintVpamm(PoolKey memory key, bool ftIsCurrency0, uint256 ftLeg, uint256 rtLeg)
-        internal
-        returns (uint256 tokenId, uint128 liq, uint256 paid0, uint256 paid1)
-    {
-        (, int24 lower, int24 upper, uint160 sqrtLower, uint160 sqrtUpper, uint160 sqrtPriceX96) = _priceFrame(key);
-
-        (uint256 offer0, uint256 offer1) = ftIsCurrency0 ? (ftLeg, rtLeg) : (rtLeg, ftLeg);
-        liq = LiquidityAmounts.getLiquidityForAmounts(sqrtPriceX96, sqrtLower, sqrtUpper, offer0, offer1);
-        paid0 = SqrtPriceMath.getAmount0Delta(sqrtPriceX96, sqrtUpper, liq, true);
-        paid1 = SqrtPriceMath.getAmount1Delta(sqrtLower, sqrtPriceX96, liq, true);
-
-        // Read before the mint rather than `nextTokenId() - 1` after it: `MINT_POSITION` is
-        // the first action in the batch, so the id it will take is the one standing now, and
-        // reading it here does not depend on nothing else having minted in between.
-        tokenId = positionManager.nextTokenId();
-
-        IERC20(V4Currency.unwrap(key.currency0)).safeTransfer(address(positionManager), paid0);
-        IERC20(V4Currency.unwrap(key.currency1)).safeTransfer(address(positionManager), paid1);
-
-        bytes memory actions =
-            abi.encodePacked(uint8(Actions.MINT_POSITION), uint8(Actions.SETTLE), uint8(Actions.SETTLE));
-        bytes[] memory params = new bytes[](3);
-        params[0] = abi.encode(
-            key, lower, upper, liq, SafeCast.toUint128(paid0), SafeCast.toUint128(paid1), address(this), bytes("")
-        );
-        params[1] = abi.encode(key.currency0, paid0, false);
-        params[2] = abi.encode(key.currency1, paid1, false);
-        positionManager.modifyLiquidities(abi.encode(actions, params), block.timestamp);
-    }
-
-    /// @dev The balanced push of canon's P7: tops the EXISTING position up with the largest
-    /// slice `(rIn, fIn)` affords at the live price, and returns what each leg actually cost.
-    /// `addDepth` debits the parked books by those two numbers, so they are the point of this
-    /// function as much as the liquidity is.
-    /// @dev `INCREASE_LIQUIDITY`, NOT `MINT_POSITION` (verified against
-    /// `v4-periphery/src/libraries/Actions.sol:10`, and against `PositionManager._increase`
-    /// at `:289`, which gates on `onlyIfApproved(msgSender(), tokenId)` — satisfied because
-    /// this contract OWNS the ERC-721 `registerCurrency` minted). `_mintVpamm` opens a
-    /// currency's one position at genesis and cannot be reused: a second `MINT_POSITION`
-    /// would open a SECOND position under a new `tokenId`, which every mark this contract
-    /// takes — `_marks`, `_reserves`, `navLP` — would then be blind to, because each reads
-    /// the pool under `bytes32(c.tokenId)` as the position's salt.
-    /// @dev PRICE-PRESERVING BY CONSTRUCTION RATHER THAN BY ARITHMETIC. `modifyLiquidity`
-    /// does not touch `slot0`, so `rho(id)` — which reads `sqrtPriceX96` — comes out
-    /// bit-identical, and the slice is balanced at exactly the ratio the pool is standing at.
-    /// This is canon's "the pool exchanges only balanced slices with [the parked layer], at
-    /// the live `rho` (price-preserving)" (`core-maths.md:377`) rented rather than restated.
-    /// @dev `getLiquidityForAmounts` IS CANON'S `min` (`:406`). It returns the smaller of the
-    /// two legs' liquidities, so the leg in surplus simply does not bind and its remainder
-    /// stays parked — fiat-surplus states leave the excess in `Z_F`, fiat-bound states leave
-    /// it in `Z_R`, and neither is a branch here.
-    /// @dev ZERO LIQUIDITY IS A NO-OP, NOT A REVERT, and that is canon's own empty-pool
-    /// boundary (`:406`): "the balanced push is zero and the entire mint stays parked; P7
-    /// does not revert and never opens a pool". `_mintVpamm`'s `NoLiquidityMinted` is the
-    /// opposite rule for the opposite call — a genesis that deployed nothing is a failure,
-    /// a top-up that could not afford a unit of liquidity is not.
-    /// @dev The costs are computed the way `_mintVpamm` computes them and for the same
-    /// reasons: v4's own `SqrtPriceMath` at the pool's own rounding (`roundUp`, the branch
-    /// `Pool.modifyLiquidity` takes for a positive `liquidityDelta` in range), used as BOTH
-    /// the settle amounts and the `amount0Max`/`amount1Max` slippage bounds. The pair is
-    /// self-checking: settle exactly the wrong number in either direction and the lock closes
-    /// on a nonzero delta, which v4 refuses with `CurrencyNotSettled`. That also means a
-    /// FEE-BEARING vpAMM would revert here rather than mis-book the parked debit, and the
-    /// fee is a REGISTRATION PARAMETER rather than a constant — `ViFiFactory:348` takes
-    /// `p.vpammFee` straight into the `PoolKey`. Every currency this POC constructs passes
-    /// zero, so `feesAccrued` is zero and the principal delta is the whole delta; a nonzero
-    /// one is refused here rather than silently mis-debiting `Z_R`/`Z_F` by the fee.
-    function _pushVpamm(Currency storage c, uint256 rIn, uint256 fIn) internal returns (uint256 rPaid, uint256 fPaid) {
-        PoolKey memory key = c.vpammKey;
-        (,,, uint160 sqrtLower, uint160 sqrtUpper, uint160 sqrtPriceX96) = _priceFrame(key);
-
-        (uint256 offer0, uint256 offer1) = c.ftIsCurrency0 ? (fIn, rIn) : (rIn, fIn);
-        uint128 liq = LiquidityAmounts.getLiquidityForAmounts(sqrtPriceX96, sqrtLower, sqrtUpper, offer0, offer1);
-        if (liq == 0) return (0, 0);
-
-        uint256 paid0 = SqrtPriceMath.getAmount0Delta(sqrtPriceX96, sqrtUpper, liq, true);
-        uint256 paid1 = SqrtPriceMath.getAmount1Delta(sqrtLower, sqrtPriceX96, liq, true);
-
-        IERC20(V4Currency.unwrap(key.currency0)).safeTransfer(address(positionManager), paid0);
-        IERC20(V4Currency.unwrap(key.currency1)).safeTransfer(address(positionManager), paid1);
-
-        bytes memory actions =
-            abi.encodePacked(uint8(Actions.INCREASE_LIQUIDITY), uint8(Actions.SETTLE), uint8(Actions.SETTLE));
-        bytes[] memory params = new bytes[](3);
-        params[0] = abi.encode(c.tokenId, liq, SafeCast.toUint128(paid0), SafeCast.toUint128(paid1), bytes(""));
-        params[1] = abi.encode(key.currency0, paid0, false);
-        params[2] = abi.encode(key.currency1, paid1, false);
-        positionManager.modifyLiquidities(abi.encode(actions, params), block.timestamp);
-
-        (fPaid, rPaid) = c.ftIsCurrency0 ? (paid0, paid1) : (paid1, paid0);
-    }
-
-    /// @dev The balanced pull of canon's P8, the exact mirror of `_pushVpamm`: takes the
-    /// slice of the position worth `rWanted` redemption tokens back into this contract, and
-    /// returns what BOTH legs actually delivered.
-    /// @dev `DECREASE_LIQUIDITY` + two explicit `TAKE`s (`Actions.sol:11` and `:43`).
-    /// `TAKE_PAIR` would have swept the whole credit whatever it turned out to be, which is
-    /// precisely the readback this contract refuses to book off: naming the amounts makes the
-    /// call self-checking the way `_pushVpamm`'s settles are — a credit larger than the two
-    /// numbers below leaves a positive delta and v4 closes the lock with `CurrencyNotSettled`.
-    /// The same numbers are passed as `amount0Min`/`amount1Min`, so the periphery's own
-    /// `validateMinOut` refuses a pool that pays even one wei less.
-    /// @dev THE LIQUIDITY IS DERIVED FROM THE R LEG ALONE, not from a pair of offers. P8's
-    /// quantity is `Delta_R`; the fiat leg is whatever `rho` makes it, which is the definition
-    /// of a balanced slice. `getLiquidityForAmount0`/`1` are the exact inverses of the
-    /// `getAmountXDelta` used to price it back, so the round trip loses at most the one wei
-    /// the floor discards.
-    /// @dev IT DELIVERS AT MOST `rWanted`, NEVER MORE. v4 rounds a removal DOWN, so the
-    /// caller must exercise what came back rather than what it asked for — favour-the-
-    /// protocol, and the residue stays in the pool where it was already protocol-owned.
-    function _pullVpamm(Currency storage c, uint256 rWanted) internal returns (uint256 rGot, uint256 fGot) {
-        PoolKey memory key = c.vpammKey;
-        (,,, uint160 sqrtLower, uint160 sqrtUpper, uint160 sqrtPriceX96) = _priceFrame(key);
-
-        // R is currency1 exactly when FT is currency0, so the leg that prices it is
-        // `amount1` over `[sqrtLower, sqrtPrice]` and otherwise `amount0` over
-        // `[sqrtPrice, sqrtUpper]` -- the two halves `getAmountsForLiquidity` reads back.
-        uint128 liq = c.ftIsCurrency0
-            ? LiquidityAmounts.getLiquidityForAmount1(sqrtLower, sqrtPriceX96, rWanted)
-            : LiquidityAmounts.getLiquidityForAmount0(sqrtPriceX96, sqrtUpper, rWanted);
-        if (liq == 0) return (0, 0);
-
-        uint256 got0 = SqrtPriceMath.getAmount0Delta(sqrtPriceX96, sqrtUpper, liq, false);
-        uint256 got1 = SqrtPriceMath.getAmount1Delta(sqrtLower, sqrtPriceX96, liq, false);
-
-        bytes memory actions =
-            abi.encodePacked(uint8(Actions.DECREASE_LIQUIDITY), uint8(Actions.TAKE), uint8(Actions.TAKE));
-        bytes[] memory params = new bytes[](3);
-        params[0] = abi.encode(c.tokenId, liq, SafeCast.toUint128(got0), SafeCast.toUint128(got1), bytes(""));
-        params[1] = abi.encode(key.currency0, address(this), got0);
-        params[2] = abi.encode(key.currency1, address(this), got1);
-        positionManager.modifyLiquidities(abi.encode(actions, params), block.timestamp);
-
-        (fGot, rGot) = c.ftIsCurrency0 ? (got0, got1) : (got1, got0);
-    }
-
     /// @dev The widest range the given tick spacing admits. Full-range is what makes the
     /// position a constant-product book over the whole price domain, so navLP() never has
     /// to reason about the position being out of range.
@@ -2193,18 +1971,26 @@ contract MetaVifi is IMetaVifi {
 
     /// @dev THE POSITION'S PRICE FRAME, in one place: the full-range ticks the position spans,
     /// both of their sqrt prices, the pool's id, and the price standing at `slot0` right now.
-    /// Five bodies used to derive this for themselves -- `_mintVpamm`, `_pushVpamm`,
-    /// `_pullVpamm`, `_reserves` and `_marks` -- in two shapes that disagreed only about
-    /// whether the two tick sqrt prices were worth a local, which left `_reserves` and `_marks`
-    /// re-deriving them inside a `getAmountsForLiquidity` argument list. There is one answer to
-    /// "what frame is this position marked in", so a sixth caller cannot pick a different one.
+    /// Five bodies used to derive this for themselves -- the genesis mint, the balanced push and
+    /// pull, `_reserves` and `_marks` -- in two shapes that disagreed only about whether the two
+    /// tick sqrt prices were worth a local, which left `_reserves` and `_marks` re-deriving them
+    /// inside a `getAmountsForLiquidity` argument list. There is one answer to "what frame is
+    /// this position marked in", so a sixth caller cannot pick a different one.
+    /// @dev THREE OF THOSE FIVE NOW LIVE IN `VpammLib`, WHICH CARRIES ITS OWN COPY OF THIS. The
+    /// mint, the push and the pull are DELEGATECALLed for EIP-170 headroom, and a delegatecalled
+    /// library cannot read `poolManager` -- an immutable baked into this contract's bytecode --
+    /// so its copy takes the manager as an argument. That leaves `_positionAmounts` as this
+    /// copy's only consumer, which is what lets `via_ir` fold the two and is most of why the seam
+    /// paid. The one-answer rule above now binds across BOTH files: a change here is a change
+    /// there.
     /// @dev HOISTING THE `slot0` READ ONE FRAME EARLIER CANNOT CHANGE A VALUE, and that is the
-    /// one hazard worth naming rather than assuming. Three of the callers then MUTATE
-    /// liquidity, but `modifyLiquidity` does not touch `slot0` -- stated in `_pushVpamm`'s own
-    /// "PRICE-PRESERVING BY CONSTRUCTION" docblock and again on `lockedD` -- so the price this
-    /// reads is the price those calls run at wherever the read sits. The other two are `view`.
-    /// @dev Takes the key by value rather than the currency, because `_mintVpamm` runs at
-    /// genesis with a key that is not in the registry yet.
+    /// one hazard worth naming rather than assuming. Three of the callers -- the three that
+    /// moved -- then MUTATE liquidity, but `modifyLiquidity` does not touch `slot0`, stated in
+    /// `AirlockLib.pushVpamm`'s own "PRICE-PRESERVING BY CONSTRUCTION" docblock and again on
+    /// `lockedD`, so the price this reads is the price those calls run at wherever the read sits.
+    /// The two that stayed are `view`.
+    /// @dev Takes the key by value rather than the currency, because the genesis mint runs with a
+    /// key that is not in the registry yet.
     function _priceFrame(PoolKey memory key)
         internal
         view
@@ -2888,7 +2674,7 @@ contract MetaVifi is IMetaVifi {
     /// state this contract can reach.
     /// @dev `H_U` AND `Q_U` ARE DELIBERATELY NOT IN IT, though canon's Tier-2 sourcing form adds
     /// them (`liquid^eff_c = z* + r* + H_U + Q_U`, `:774`). Stage 3 is reached only once stage 2
-    /// has spent `A_U -> H_U -> Q_U -> C_U` to the unit (`:429`, and `_vaultClaimTotal` is what
+    /// has spent `A_U -> H_U -> Q_U -> C_U` to the unit (`:429`, and `WaterfallLib._vaultClaimTotal` is what
     /// `terminate` and `markYield` measure that with), so those two buckets are empty by the time
     /// this number is asked for. Including them would double-count the claim the ladder has
     /// already absorbed.
@@ -2909,7 +2695,7 @@ contract MetaVifi is IMetaVifi {
     /// `univifi/AUDIT.md:159`. Theorem 2 has already realized that entry's position equity, so
     /// there is none left for stage 3a to reach. It is a statement about a functioning venue and
     /// not an identity that happens to vanish, which is why it is written rather than inferred --
-    /// and stage 4 will need the opposite set, per `_escrowTotal`'s own split.
+    /// and stage 4 will need the opposite set, per `WaterfallLib._escrowTotal`'s own split.
     /// @dev IT FLOORS TO 6 dp AND `terminate`'s OWN CAPACITY CEILS, WHICH IS NOT AN INCONSISTENCY.
     /// The two answer opposite questions. This one is a quantity stage 3a will DEMAND, so
     /// over-stating it asks a VFE for dollars P8 cannot deliver; `removeDepth` floors the same
@@ -2982,7 +2768,7 @@ contract MetaVifi is IMetaVifi {
     /// reads what it should.
     /// @dev IT IS THE SAME EXPRESSION `realizeForLoss`'s PASS 0 EVALUATES, AND THE DRIVER DOES
     /// NOT CALL IT -- for a complexity reason rather than a stylistic one. `_realizationNeed`
-    /// enumerates the registry three times (`_escrowTotal`, `_vaultClaimTotal`,
+    /// enumerates the registry three times (`WaterfallLib._escrowTotal`, `WaterfallLib._vaultClaimTotal`,
     /// `liquidCapacityTotal`, the last one Newton-solving per VFE), so calling this once per VFE
     /// inside the driver's loop would make a permissionless MUTATING path quadratic in the
     /// registry. The driver calls `_realizationNeed` once and writes the `mulDiv` out;
