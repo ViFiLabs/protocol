@@ -16,6 +16,7 @@ import {LiquidityAmounts} from "v4-core/test/utils/LiquidityAmounts.sol";
 import {IPositionManager} from "v4-periphery/src/interfaces/IPositionManager.sol";
 import {Actions} from "v4-periphery/src/libraries/Actions.sol";
 import {ExitMath} from "src/ExitMath.sol";
+import {CoreLib} from "src/lib/CoreLib.sol";
 import {MetaVifi, USDC_TO_WAD} from "src/MetaVifi.sol";
 
 /// @notice CANON'S AIRLOCK (`core-maths.md:415`), whole: the hub `H_U` and the three boundaries
@@ -98,7 +99,7 @@ library AirlockLib {
         uint256 rtLeg
     ) external returns (uint256 tokenId, uint128 liq, uint256 paid0, uint256 paid1) {
         (, int24 lower, int24 upper, uint160 sqrtLower, uint160 sqrtUpper, uint160 sqrtPriceX96) =
-            _priceFrame(poolManager, key);
+            CoreLib.priceFrame(poolManager, key);
 
         (uint256 offer0, uint256 offer1) = ftIsCurrency0 ? (ftLeg, rtLeg) : (rtLeg, ftLeg);
         liq = LiquidityAmounts.getLiquidityForAmounts(sqrtPriceX96, sqrtLower, sqrtUpper, offer0, offer1);
@@ -169,7 +170,7 @@ library AirlockLib {
         uint256 fIn
     ) external returns (uint256 rPaid, uint256 fPaid) {
         PoolKey memory key = c.vpammKey;
-        (,,, uint160 sqrtLower, uint160 sqrtUpper, uint160 sqrtPriceX96) = _priceFrame(poolManager, key);
+        (,,, uint160 sqrtLower, uint160 sqrtUpper, uint160 sqrtPriceX96) = CoreLib.priceFrame(poolManager, key);
 
         (uint256 offer0, uint256 offer1) = c.ftIsCurrency0 ? (fIn, rIn) : (rIn, fIn);
         uint128 liq = LiquidityAmounts.getLiquidityForAmounts(sqrtPriceX96, sqrtLower, sqrtUpper, offer0, offer1);
@@ -229,7 +230,7 @@ library AirlockLib {
         uint256 rWanted
     ) private returns (uint256 rGot, uint256 fGot) {
         PoolKey memory key = c.vpammKey;
-        (,,, uint160 sqrtLower, uint160 sqrtUpper, uint160 sqrtPriceX96) = _priceFrame(poolManager, key);
+        (,,, uint160 sqrtLower, uint160 sqrtUpper, uint160 sqrtPriceX96) = CoreLib.priceFrame(poolManager, key);
 
         // R is currency1 exactly when FT is currency0, so the leg that prices it is
         // `amount1` over `[sqrtLower, sqrtPrice]` and otherwise `amount0` over
@@ -251,45 +252,6 @@ library AirlockLib {
         positionManager.modifyLiquidities(abi.encode(actions, params), block.timestamp);
 
         (fGot, rGot) = c.ftIsCurrency0 ? (got0, got1) : (got1, got0);
-    }
-
-    /// @dev THE POSITION'S PRICE FRAME, in one place: the full-range ticks the position spans,
-    /// both of their sqrt prices, the pool's id, and the price standing at `slot0` right now.
-    /// The three passages above and `MetaVifi`'s `_reserves` and `_marks` all used to derive it
-    /// for themselves, in two shapes that disagreed only about whether the two tick sqrt prices
-    /// were worth a local, which left `_reserves` and `_marks` re-deriving them inside a
-    /// `getAmountsForLiquidity` argument list. There is one answer to "what frame is this position
-    /// marked in", so a sixth caller cannot pick a different one -- and since the extraction split
-    /// the five callers across two files, that rule now binds across both: `MetaVifi._priceFrame`
-    /// is the same function and a change to either is a change to both. The manager is an
-    /// argument here because a delegatecalled library cannot read the caller's immutables.
-    /// @dev HOISTING THE `slot0` READ ONE FRAME EARLIER CANNOT CHANGE A VALUE, and that is the
-    /// one hazard worth naming rather than assuming. Three of the callers then MUTATE
-    /// liquidity, but `modifyLiquidity` does not touch `slot0` -- stated in `pushVpamm`'s own
-    /// "PRICE-PRESERVING BY CONSTRUCTION" docblock and again on `lockedD` -- so the price this
-    /// reads is the price those calls run at wherever the read sits. The other two are `view`.
-    /// @dev Takes the key by value rather than the currency, because `mintVpamm` runs at genesis
-    /// with a key that is not in the registry yet.
-    function _priceFrame(IPoolManager poolManager, PoolKey memory key)
-        private
-        view
-        returns (PoolId pid, int24 lower, int24 upper, uint160 sqrtLower, uint160 sqrtUpper, uint160 sqrtPriceX96)
-    {
-        (lower, upper) = _fullRange(key.tickSpacing);
-        sqrtLower = TickMath.getSqrtPriceAtTick(lower);
-        sqrtUpper = TickMath.getSqrtPriceAtTick(upper);
-        pid = key.toId();
-        (sqrtPriceX96,,,) = poolManager.getSlot0(pid);
-    }
-
-    /// @dev The widest range the given tick spacing admits. Full-range is what makes the
-    /// position a constant-product book over the whole price domain, so navLP() never has
-    /// to reason about the position being out of range.
-    /// @dev Takes the spacing rather than reading `vpammKey`, because each registry entry
-    /// carries its own.
-    function _fullRange(int24 spacing) private pure returns (int24 lower, int24 upper) {
-        lower = TickMath.minUsableTick(spacing);
-        upper = TickMath.maxUsableTick(spacing);
     }
 
     /// @dev CANON'S FLOAT LEG `A_U -> H_U` (`core-maths.md:417`), the first of the three
@@ -324,7 +286,7 @@ library AirlockLib {
     function deployHubToHeadroom(MetaVifi.Currency storage c, uint256 d) external {
         if (d > c.hU) revert MetaVifi.PullExceedsHub(d, c.hU);
 
-        _deployToHeadroom(c, d);
+        CoreLib.deployToHeadroom(c, d);
     }
 
     /// @dev CANON'S P5 (`core-maths.md:419`), the convert half of `H_U <-> C_U`: harvests the
@@ -338,29 +300,11 @@ library AirlockLib {
     function convertExcessHeadroom(MetaVifi.Currency storage c, uint256 rrMax) external returns (uint256 e) {
         uint256 sR = c.rt.totalSupply() / USDC_TO_WAD;
         uint256 retained = Math.mulDiv(rrMax, sR, 1e18, Math.Rounding.Ceil); // RR^max * S_R
-        if (c.sU <= retained) revert MetaVifi.HeadroomWithinCap(_rr(c), rrMax);
+        if (c.sU <= retained) revert MetaVifi.HeadroomWithinCap(CoreLib.rr(c), rrMax);
 
         e = c.sU - retained; // (S_U - S_R) - (RR^max - 1) S_R
         c.sU -= e;
         c.hU += e;
-    }
-
-    /// @dev Canon's P6 effect. A private copy of `MetaVifi._deployToHeadroom`, which stays because
-    /// `registerCurrency` composes the same row onto the float leg to reach canon's genesis state
-    /// (Definition 10, `core-maths.md:566`). Two lines, no arithmetic. THE BOUND LIVES IN THE
-    /// CALLERS, as it does there.
-    function _deployToHeadroom(MetaVifi.Currency storage c, uint256 d) private {
-        c.hU -= d;
-        c.sU += d;
-    }
-
-    /// @dev `RR = S_U/S_R` in WAD, for `convertExcessHeadroom`'s refusal payload alone. A private
-    /// copy of `MetaVifi.rr`, which is public ABI and stays; the `_currency` lookup that getter
-    /// also does has already been paid for by the door, so this takes the entry.
-    function _rr(MetaVifi.Currency storage c) private view returns (uint256) {
-        uint256 sR = c.rt.totalSupply() / USDC_TO_WAD;
-        if (sR == 0) return type(uint256).max;
-        return Math.mulDiv(c.sU, 1e18, sR);
     }
 
     /// @dev CANON'S P8 (`core-maths.md:407`), the de-risk half of the third boundary
@@ -395,7 +339,7 @@ library AirlockLib {
         bytes32 id,
         uint256 rOut
     ) private returns (uint256 rExercised, uint256 usdcToHub) {
-        MetaVifi.Currency storage c = _currency(currencies, id);
+        MetaVifi.Currency storage c = CoreLib.currency(currencies, id);
         // P_R, inlined for the reason `contraction` inlines it: `pR(id)` would repeat the
         // `_currency` lookup this line has already paid for. Read before anything moves; the
         // balanced pull below is supply-neutral, so it is the same number afterwards.
@@ -407,7 +351,7 @@ library AirlockLib {
         // === LEG 1: the balanced pull, and only for what the parked book could not cover.
         uint256 fromPool = rOut - fromParked;
         if (fromPool > 0) {
-            uint256 residual = _residualDepth(currencies, poolManager, positionManager, id);
+            uint256 residual = CoreLib.residualDepth(currencies, poolManager, positionManager, id);
             if (fromPool > residual) revert MetaVifi.RemovalExceedsResidual(fromPool, residual);
 
             (uint256 rPulled, uint256 fPulled) = _pullVpamm(poolManager, positionManager, c, fromPool);
@@ -428,94 +372,9 @@ library AirlockLib {
         c.zF -= requiredF;
         c.sU -= usdcToHub;
         c.hU += usdcToHub;
-        _burn(c, requiredF, rExercised);
+        CoreLib.burn(c, requiredF, rExercised);
 
         // FRE-PI's P step, as in `addDepth`.
-        _assertRLocation(poolManager, c);
-    }
-
-    /// @dev Canon's VARQ redeem leg (`core-maths.md:347`) -- a private copy of `MetaVifi._burn`,
-    /// which keeps its own for `contraction` and `terminate`. Two lines and no arithmetic, so the
-    /// copy carries no formula that could drift from the original.
-    function _burn(MetaVifi.Currency storage c, uint256 ftAmount, uint256 rtAmount) private {
-        c.ft.burn(address(this), ftAmount); // only the exercised fiat leaves supply
-        c.rt.burn(address(this), rtAmount); // VARQ redeem: the R bought back is exercised, not parked
-    }
-
-    /// @dev FRE-PI's P step for every operation that moves R: canon's R-location invariant
-    /// `S_R = X_R + Z_R` (`core-maths.md:150`). A private copy of `MetaVifi._assertRLocation`,
-    /// which keeps its own for `expansion`, `contraction` and `terminate`; `poolManager` is an
-    /// argument because it is an immutable. `totalSupply()` is read twice rather than hoisted, as
-    /// in the original: the second read is the revert's own argument.
-    function _assertRLocation(IPoolManager poolManager, MetaVifi.Currency storage c) private view {
-        uint256 pooled = c.rt.balanceOf(address(poolManager));
-        if (c.rt.totalSupply() != pooled + c.zR) {
-            revert MetaVifi.RLocationInvariantViolated(c.rt.totalSupply(), pooled + c.zR);
-        }
-    }
-
-    /// @dev The position's own read as `(X_R, Y_F)` in WAD, always off LIQUIDITY and never off a
-    /// token balance -- a balance is a donation away from wrong. A private copy of
-    /// `MetaVifi._positionAmounts`, which keeps its own for `_reserves` and `_marks`; the full
-    /// account of the eight returns and the fee-growth checkpoints is there.
-    function _positionAmounts(IPoolManager poolManager, IPositionManager positionManager, MetaVifi.Currency storage c)
-        private
-        view
-        returns (uint256 xR, uint256 yF, PoolId pid, int24 lower, int24 upper, uint128 liq, uint256 f0, uint256 f1)
-    {
-        uint160 sqrtLower;
-        uint160 sqrtUpper;
-        uint160 sqrtPriceX96;
-        (pid, lower, upper, sqrtLower, sqrtUpper, sqrtPriceX96) = _priceFrame(poolManager, c.vpammKey);
-        (liq, f0, f1) = poolManager.getPositionInfo(pid, address(positionManager), lower, upper, bytes32(c.tokenId));
-        (uint256 amt0, uint256 amt1) = LiquidityAmounts.getAmountsForLiquidity(sqrtPriceX96, sqrtLower, sqrtUpper, liq);
-        (yF, xR) = c.ftIsCurrency0 ? (amt0, amt1) : (amt1, amt0);
-    }
-
-    /// @dev The two-value door onto the read above, principal only. Copy of `MetaVifi._reserves`,
-    /// which stays because `contraction` reads it on the hot path -- see the file header for why
-    /// moving that one was refused.
-    function _reserves(IPoolManager poolManager, IPositionManager positionManager, MetaVifi.Currency storage c)
-        private
-        view
-        returns (uint256 xR, uint256 yF)
-    {
-        (xR, yF,,,,,,) = _positionAmounts(poolManager, positionManager, c);
-    }
-
-    /// @dev Canon's removal bound `Delta_R <= S^res_R` (Definition 8, `core-maths.md:379`; the
-    /// bound itself at `:385`), so the pool retains at least `Delta^max_R = x(W_F)` -- the
-    /// redemption depth the whole circulating supply would consume if it contracted at once. It
-    /// reads on the POOL leg alone: parked R is not purchasable, so spending it cannot degrade
-    /// what a departing holder can buy (canon's guard (b), `:409`).
-    /// @dev IT IS A PRIVATE COPY AND `MetaVifi.residualDepth` IS STILL THE PUBLIC ANSWER, which
-    /// `liquidCapacity` also reads. The two must agree to the unit or `removeDepth`'s refusal
-    /// boundary would stop matching the number the getter publishes; both call the same
-    /// `ExitMath.optimalR` root on the same reserves, and `Depth.t.sol` exercises the pairing
-    /// through the refusal.
-    function _residualDepth(
-        mapping(bytes32 => MetaVifi.Currency) storage currencies,
-        IPoolManager poolManager,
-        IPositionManager positionManager,
-        bytes32 id
-    ) private view returns (uint256) {
-        MetaVifi.Currency storage c = _currency(currencies, id);
-        (uint256 xR, uint256 yF) = _reserves(poolManager, positionManager, c);
-        uint256 sF = c.ft.totalSupply();
-        uint256 wF = sF - yF - c.zF; // what is neither pooled nor parked
-        uint256 deltaMaxR = ExitMath.optimalR(wF, xR, yF, Math.mulDiv(sF, 1e18, c.rt.totalSupply()));
-        return xR > deltaMaxR ? xR - deltaMaxR : 0;
-    }
-
-    /// @dev Reverts `UnknownCurrency` for an id `registerCurrency` has never written; `ft` is the
-    /// sentinel. Copy of `MetaVifi._currency`, which has nineteen callers of its own and is one of
-    /// the members the spike measured as unmovable for that reason.
-    function _currency(mapping(bytes32 => MetaVifi.Currency) storage currencies, bytes32 id)
-        private
-        view
-        returns (MetaVifi.Currency storage c)
-    {
-        c = currencies[id];
-        if (address(c.ft) == address(0)) revert MetaVifi.UnknownCurrency(id);
+        CoreLib.assertRLocation(poolManager, c);
     }
 }

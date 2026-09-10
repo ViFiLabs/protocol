@@ -4,7 +4,8 @@ pragma solidity 0.8.30;
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
 import {BaseAYCAdapter} from "src/BaseAYCAdapter.sol";
-import {MetaVifi, USDC_TO_WAD} from "src/MetaVifi.sol";
+import {CoreLib} from "src/lib/CoreLib.sol";
+import {MetaVifi} from "src/MetaVifi.sol";
 
 /// @notice Canon's impairment waterfall (`core-maths.md:429`) and its yield mark, moved out of
 /// `MetaVifi` and reached by `DELEGATECALL`.
@@ -180,7 +181,7 @@ library WaterfallLib {
     ) external returns (uint256 y, uint256 newAU) {
         address venue = address(adapter);
         uint256 marked = aycMarked[venue];
-        uint256 live = _aycValue(adapter);
+        uint256 live = CoreLib.aycValue(adapter);
         newAU = aU;
         if (live < marked) {
             uint256 backing = usdc.balanceOf(address(this)) + live;
@@ -268,7 +269,7 @@ library WaterfallLib {
     /// @dev THE HARM IT IS *NOT* PREVENTING, WRITTEN DOWN SO IT IS NOT RE-ASSERTED. An earlier
     /// rationale for this said a stage-2 debit against a terminated entry would take Beta and
     /// Fiat money. It cannot, on two independent counts: `VaultStage` has no Beta rung at all
-    /// (see the enum), and the Purse stage's `have` is `_headroom(c)` = `S_U - S_R`, which cannot
+    /// (see the enum), and the Purse stage's `have` is `CoreLib.headroom(c)` = `S_U - S_R`, which cannot
     /// reach `S_R` -- the user claim's backing -- however large the computed share. The enum and
     /// that cap are what hold the Vault -> Beta -> Fiat ordering; this weight is about staticity.
     /// @dev THE DEBIT LOOP DOES NOT SKIP, AND THE PRECONDITION FOR THAT IS NAMED HERE RATHER THAN
@@ -314,7 +315,7 @@ library WaterfallLib {
                 MetaVifi.Currency storage c = currencies[currencyIds[i]];
                 uint256 have = stage == MetaVifi.VaultStage.HubUsd
                     ? c.hU
-                    : stage == MetaVifi.VaultStage.AlphaFees ? c.qU : _headroom(c);
+                    : stage == MetaVifi.VaultStage.AlphaFees ? c.qU : CoreLib.headroom(c);
                 uint256 want = pass == 0 ? Math.mulDiv(need, _escrow(c), eTotal) : remaining;
                 if (want > have) want = have;
                 if (want > remaining) want = remaining;
@@ -352,7 +353,7 @@ library WaterfallLib {
         IERC20 usdc,
         BaseAYCAdapter adapter
     ) external view returns (uint256 residual, uint256 vaultClaim) {
-        uint256 backing = usdc.balanceOf(address(this)) + _aycValue(adapter);
+        uint256 backing = usdc.balanceOf(address(this)) + CoreLib.aycValue(adapter);
         uint256 booked = aU + _escrowTotal({currencies: currencies, currencyIds: currencyIds, liveOnly: false});
         residual = booked > backing ? booked - backing : 0;
         vaultClaim = aU + _vaultClaimTotal(currencies, currencyIds);
@@ -373,7 +374,7 @@ library WaterfallLib {
     /// @dev IT ENUMERATES EVERY ENTRY, TERMINATED ONES INCLUDED, AND STILL AGREES WITH THE STAGES
     /// TO THE UNIT -- which is what the sentence above requires of it. A terminated entry
     /// contributes zero to all three terms by construction: `terminate` zeroes `H_U` and `Q_U` and
-    /// leaves `S_U == S_R`, so `_headroom(c)` is zero here and cannot revert either. That is the
+    /// leaves `S_U == S_R`, so `CoreLib.headroom(c)` is zero here and cannot revert either. That is the
     /// same precondition `_absorbStage`'s debit loop rests on and it is written out in full there;
     /// a skip in this loop would add a branch that changes no number.
     /// @dev UNBOUNDED ENUMERATION, exactly `_escrowTotal`'s and `navL()`'s. Recorded there.
@@ -385,7 +386,7 @@ library WaterfallLib {
         uint256 n = currencyIds.length;
         for (uint256 i = 0; i < n; i++) {
             MetaVifi.Currency storage c = currencies[currencyIds[i]];
-            total += c.hU + c.qU + _headroom(c);
+            total += c.hU + c.qU + CoreLib.headroom(c);
         }
     }
 
@@ -447,26 +448,5 @@ library WaterfallLib {
     /// belongs.
     function _escrow(MetaVifi.Currency storage c) private view returns (uint256) {
         return c.sU + c.hU + c.qU + c.bU;
-    }
-
-    /// @dev `C_U = S_U - S_R` for one entry, USDC 6 dp -- a private copy of `MetaVifi._headroom`,
-    /// which still has callers of its own (`terminate`, `_lambda`, `_fundedR`, `navL`, `cU`) and
-    /// therefore stays there too. The reasoning behind the revert -- why a negative `C_U` is
-    /// insolvency rather than dust, and why the floor on `S_R` is what keeps genesis exact -- is
-    /// written out once, at `MetaVifi._headroom`. The error is `MetaVifi`'s so the selector a
-    /// caller catches is the same one from either copy.
-    function _headroom(MetaVifi.Currency storage c) private view returns (uint256) {
-        uint256 sR = c.rt.totalSupply() / USDC_TO_WAD;
-        if (c.sU < sR) revert MetaVifi.HeadroomNegative(c.sU, sR);
-        return c.sU - sR;
-    }
-
-    /// @dev `value(AYC)`, USDC 6 dp -- a private copy of `MetaVifi.aycValue`, which is `public`
-    /// ABI surface and stays. The venue arrives as an argument rather than being read from
-    /// storage, because a delegatecalled library has no way to name the caller's `adapter` slot;
-    /// zero-when-unbound is the true answer and is reasoned out at `MetaVifi.aycValue`.
-    function _aycValue(BaseAYCAdapter adapter) private view returns (uint256) {
-        if (address(adapter) == address(0)) return 0;
-        return adapter.valuationInUSDC();
     }
 }
