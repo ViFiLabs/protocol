@@ -5,6 +5,7 @@ import {StdConstants} from "@forge-std/StdConstants.sol";
 import {stdToml} from "@forge-std/StdToml.sol";
 import {Addresses} from "src/Addresses.sol";
 import {MetaVifi} from "src/MetaVifi.sol";
+import {MetaVifiFloatStrategy} from "src/MetaVifiFloatStrategy.sol";
 import {ViFiFactory} from "src/ViFiFactory.sol";
 import {AirlockLib} from "src/lib/AirlockLib.sol";
 import {TerminationLib} from "src/lib/TerminationLib.sol";
@@ -150,6 +151,29 @@ library Deploy {
         require(address(TerminationLib).code.length > 0, "terminationlib");
     }
 
+    /// @notice The Yearn `TokenizedStrategy` singleton the float strategy delegatecalls.
+    /// @dev THE ONE GUARD THAT TURNS D67's SILENT FAILURE INTO A REFUSAL.
+    /// `MetaVifiFloatStrategy` extends Yearn's `BaseStrategy`, which holds no logic of its
+    /// own: every vault-facing entry point — `deposit`, `withdraw`, `report`, `maxWithdraw`,
+    /// the ERC-20 share surface — arrives through its fallback and is `DELEGATECALL`ed to a
+    /// hardcoded `tokenizedStrategyAddress`. A delegatecall to a codeless address SUCCEEDS
+    /// with empty returndata, so on a chain where Yearn has not deployed that singleton the
+    /// strategy constructs, binds, passes `setFloatStrategy`, and then answers nothing
+    /// forever with no revert anywhere to say so.
+    /// @dev IT GUARDS THE CHAIN, NOT THE PIN, and the split is worth stating. The chain is a
+    /// free input (`--chain-id` / `--rpc-url`) and this is where it is checked. The OTHER
+    /// half of D67 — a `forge update` or careless re-pin moving `lib/tokenized-strategy` off
+    /// the `v3.0.4` tag onto Yearn's master, whose `BaseStrategy` carries a Foundry test
+    /// placeholder instead — cannot be caught from here, because this constant would still
+    /// hold code while the strategy pointed elsewhere. That one is `test/FloatStrategy.t.sol`
+    /// reading `tokenizedStrategyAddress()` off the DEPLOYED strategy and comparing it to
+    /// this same constant: a comparison of compiled constants, so it fires on any re-pin
+    /// regardless of chain state, and CI is what blocks it. If it fails, re-pin — do not
+    /// edit the constant and do not relax the assertion.
+    function checkYearnSingleton() internal view {
+        require(Addresses.YEARN_TOKENIZED_STRATEGY.code.length > 0, "tokenizedstrategy");
+    }
+
     /// @notice The link-time address of each delegatecalled library, read back off the
     /// linked bytecode rather than recomputed.
     /// @dev `address(SomeLibrary)` is the ONLY way to observe this. The value is patched into
@@ -211,5 +235,45 @@ library Deploy {
     /// proven the write.
     function bindFactory(MetaVifi meta, ViFiFactory f) internal {
         meta.setFactory(address(f));
+    }
+
+    /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
+    /*                Float strategy ( vifiUSDC )                 */
+    /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
+
+    /// @notice The float vault: a Yearn tokenized strategy whose deposit is
+    /// `MetaVifi.putFloat` and whose withdrawal is `drawFloat`, marked at `navL()`.
+    /// @dev THIS CONTRACT IS THE `vifiUSDC` SLOT, and there is no second one to wait for.
+    /// D25 keeps the LP-facing vault RENTED — a Yearn ERC-4626 rather than a first-party
+    /// ERC-7540 async vault, "the one component nobody deploys for us" — so the whole
+    /// first-party half of vifiUSDC is this strategy, and Yearn's `TokenizedStrategy`
+    /// singleton supplies every vault-facing entry point through its fallback. An LP
+    /// deposits into the address this returns.
+    /// @dev NO POST-DEPLOY READBACK. `core` and `asset` are constructor-set immutables and
+    /// the max approval to the core is unconditional. The free input is the CHAIN, and
+    /// `checkYearnSingleton` is what refuses it, one frame before the broadcast.
+    /// @dev THE YEARN ROLES ARE NOT CONFIG KEYS, and this is where that is settled.
+    /// `BaseStrategy`'s constructor initializes management, keeper and the performance-fee
+    /// recipient to `msg.sender` in one `initialize` delegatecall — inside the broadcast,
+    /// the configured `[owner].address` — so the key that owns every one-shot binder on the
+    /// core owns the vault too. A `[float].management` key would only ever restate
+    /// `[owner].address`, and re-pointing any of the three afterwards is a management call
+    /// on the deployed strategy (`setPendingManagement`, `setKeeper`): an interaction, not a
+    /// deploy input.
+    function floatStrategy(MetaVifi meta) internal returns (MetaVifiFloatStrategy) {
+        return new MetaVifiFloatStrategy(meta);
+    }
+
+    /// @notice Binds the float strategy to the core, one-shot and permanently.
+    /// @dev A SEPARATE FUNCTION FROM `floatStrategy` FOR THE SAME REASON `bindFactory` IS
+    /// SEPARATE FROM `factory`: it is a second transaction, and one that must be in the same
+    /// broadcast. `setFloatStrategy` is `onlyDeployer`, so a deploy that ends before it runs
+    /// leaves `putFloat` callable by nobody — and since it is also one-shot, nothing can
+    /// repair it later except the key that signed `new MetaVifi`.
+    /// @dev No readback of `meta.floatStrategy()`: the binder reverts
+    /// `FloatStrategyAlreadySet` on a second call and `ZeroFloatStrategy` on the empty one,
+    /// so a successful call has already proven the write.
+    function bindFloatStrategy(MetaVifi meta, MetaVifiFloatStrategy strategy) internal {
+        meta.setFloatStrategy(address(strategy));
     }
 }

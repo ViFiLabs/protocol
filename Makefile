@@ -148,16 +148,17 @@ check-rpc:
 	@test -n "$(RPC_URL)" || { echo "error: no RPC for chain id $(CHAIN_ID) — set RPC_URL_$(CHAIN_ID) (or the matching RPC_<CHAIN> var in .env)"; exit 1; }
 
 # Deploy the ViFi genesis set to $(CHAIN_ID), default Base Sepolia: the three
-# delegatecalled libraries, MetaVifi, and the ViFiFactory bound to it. The
-# -simulate twin differs only by omitting --broadcast; run it first.
+# delegatecalled libraries, MetaVifi, the ViFiFactory bound to it, and the
+# MetaVifiFloatStrategy (vifiUSDC) bound to it. The -simulate twin differs only
+# by omitting --broadcast; run it first.
 #
 # NO --libraries FLAG, ON PURPOSE, ON EVERY RUN. MetaVifi's bytecode carries
 # eleven link-time placeholders (AirlockLib, WaterfallLib, TerminationLib) and
 # TerminationLib carries one of its own for AirlockLib. `forge script` resolves
 # that graph in dependency order and prepends the three library deployments to
 # the broadcast by itself, via CREATE2 -- so their addresses are a pure function
-# of their bytecode and a REDEPLOY reuses them with no flag either (measured: 6
-# transactions on the first run, 3 on the second). See the header of
+# of their bytecode and a REDEPLOY reuses them with no flag either (measured: 8
+# transactions on the first run, 5 on the second). See the header of
 # script/DeployVifi.s.sol for why the alternatives (a foundry.toml `libraries`
 # key, this flag, four `forge create`s) are worse; passing --libraries with a
 # wrong address is caught by Deploy.checkLibraryLinks, not silently linked.
@@ -165,7 +166,9 @@ check-rpc:
 # The deploy must be signed by config.toml's [owner].address: MetaVifi and
 # ViFiFactory both record msg.sender as their permanent `deployer`, and the
 # script refuses ("sender") before broadcasting anything if --account resolves
-# to anyone else.
+# to anyone else. The same key also becomes the float strategy's Yearn
+# management / keeper / performance-fee recipient, since BaseStrategy's
+# constructor initializes all three to its deployer.
 #   make deploy-vifi                    # Base Sepolia
 #   make deploy-vifi CHAIN_ID=8453      # Base mainnet
 #   make deploy-vifi CHAIN_ID=31337     # local anvil
