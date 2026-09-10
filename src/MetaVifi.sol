@@ -26,6 +26,7 @@ import {IRateSource} from "./interfaces/IRateSource.sol";
 import {IMetaVifi} from "./interfaces/IMetaVifi.sol";
 import {AirlockLib} from "src/lib/AirlockLib.sol";
 import {CoreLib} from "src/lib/CoreLib.sol";
+import {TerminationLib} from "src/lib/TerminationLib.sol";
 import {WaterfallLib} from "src/lib/WaterfallLib.sol";
 
 /// @notice The two things the core needs from an ssAMM hook: the pool it is BOUND to, and the
@@ -1709,61 +1710,13 @@ contract MetaVifi is IMetaVifi {
         }
         if (share <= capacity) revert LiquidCapacityCovers(capacity, share);
 
-        // === THE SNAPSHOTS. Only `wF` is FORCED to be here -- it is `S_F - Y_F - Z_F` (`:148`)
-        // and the unwind empties both subtrahends, so after it there is nothing left to
-        // subtract. `rate` and `lockedD` are read here for `removeDepth`'s reason instead: both
-        // legs below are rate-preserving, so these are the same numbers afterwards, and reading
-        // them once is what stops two reads disagreeing about which state they priced.
-        (uint256 xR, uint256 yF) = _reserves(c);
-        uint256 wF = c.ft.totalSupply() - yF - c.zF; // `:148`, S_F = W_F + Y_F + Z_F
-        // P_R, inlined for `removeDepth`'s reason and read here for its second one: the
-        // balanced pull below is supply-neutral, so this is the same number afterwards.
-        uint256 rate = Math.mulDiv(c.ft.totalSupply(), 1e18, c.rt.totalSupply());
-        c.lockedD = dMark(id);
-        c.terminated = true;
-
-        // === LEG 1: the balanced pull, unbounded. The whole position, at the live price.
-        (uint256 rGot, uint256 fGot) = AirlockLib.pullVpamm(poolManager, positionManager, c, xR);
-        c.zR += rGot;
-        c.zF += fGot;
-
-        // === LEG 2: exercise from parked, `removeDepth`'s row with the parked fiat as the
-        // bound instead of a caller's request. `requiredF` is `Z_F` to the wei; the floor on
-        // the R leg leaves the residue in `Z_F`, protocol-side.
-        //
-        // Bounded by the R book as well as by the fiat, because the binding leg flips as `W_F`
-        // falls -- see the docblock. While anything circulates the first term is the smaller by
-        // the whole senior reserve `W_F/P_R`; at a fully-exited currency the second is, by the
-        // wei the pull's floor could not withdraw.
-        uint256 exercisable = Math.mulDiv(c.zF, 1e18, rate); // Z_F / P_R
-        uint256 rExercised = exercisable < c.zR ? exercisable : c.zR;
-        uint256 requiredF = Math.mulDiv(rExercised, rate, 1e18); // == Z_F, modulo one wei
-        uint256 usdcToHub = rExercised / USDC_TO_WAD;
-        c.zR -= rExercised;
-        c.zF -= requiredF;
-        c.sU -= usdcToHub;
-        c.hU += usdcToHub;
-        _burn(c, requiredF, rExercised);
-
-        // === THE PARTITION (`:848`): "the Vault's share collapsing through the hub to the
-        // float, the rent and the user claim held static awaiting collection". `B_U` is not
-        // named because it does not move -- that IS the rent held static -- and `sU` is left
-        // holding exactly `S_R`, which is `_headroom`'s own definition of what is left.
-        // The headroom is whatever the purse holds, plus or minus the raw unit the exercise's
-        // two 6-dp floors can disagree by. Taking exactly it is what leaves `sU == S_R`.
-        uint256 headroom = _headroom(c);
-        vaultTake = c.qU + c.hU + headroom;
-        c.qU = 0;
-        c.hU = 0;
-        c.sU -= headroom;
-        aU += vaultTake;
-
-        // FRE-PI's P step, `addDepth`'s and `removeDepth`'s: the pull and the burn are the
-        // fourth and fifth operations that move R between its two locations, and Proposition
-        // 9's partition-completeness (`:673`) rests on `S_R = X_R + Z_R` holding after them.
-        _assertRLocation(c);
-
-        emit Terminated(id, c.lockedD, wF, vaultTake);
+        // === THE EFFECT, WHOLE, IN `TerminationLib`. Canon puts three doors into Theorem 2 and
+        // the guard above is one of them; the unwind, the exercise and §10's partition are common
+        // to all three, so they live where the other two doors will be built. `dMark(id)` is read
+        // HERE because `pR` and `rho` are this contract's ABI, and the float comes back as a
+        // return value because `aU` cannot be passed as a storage pointer -- dropping that
+        // assignment would compile and strand the entire vault take.
+        (vaultTake, aU) = TerminationLib.terminate(poolManager, positionManager, c, id, aU, dMark(id));
     }
 
     /// @dev The VARQ mint leg's own math (ledger ruling D3): `usdcIn` dollars mint
