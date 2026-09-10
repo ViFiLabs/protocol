@@ -74,7 +74,7 @@ uint256 constant USDC_TO_WAD = 1e12; // 6 dp -> 18 dp
 /// @notice The irreducible ViFi surface: minting two legs against an oracle rate, the
 /// float that backs them, and custody of both LP positions. Everything else the POC needs
 /// is rented (DESIGN.md D4-D8). Minting is `expansion`'s VARQ leg (`_mint`); burning is
-/// `contraction`'s VARQ redeem leg (`_burn`).
+/// `contraction`'s VARQ redeem leg (`CoreLib.burn`).
 contract MetaVifi is IMetaVifi {
     using SafeERC20 for IERC20;
     using PoolIdLibrary for PoolKey;
@@ -535,7 +535,7 @@ contract MetaVifi is IMetaVifi {
     }
 
     /// @notice IT GATES THE DOORS AND NOT THE ROWS. `_mint`, `_mintLegs`, `_deployToHeadroom` and
-    /// `_burn` carry no check of their own -- `terminate` composes two of them internally and
+    /// `CoreLib.burn` carry no check of their own -- `terminate` composes two of them internally and
     /// must not be refused by its own rule -- so a NEW external caller of any internal row has to
     /// take this modifier with it.
     modifier notTerminated(bytes32 id) {
@@ -1382,7 +1382,7 @@ contract MetaVifi is IMetaVifi {
     /// realizes vault position equity, **pro-rata across all VFEs' liquid realizable capacity**
     /// (the effective gauge `z* + r*`, USD-raised; P8 mechanics -- proceeds land in `H_U` and
     /// absorb via the existing `H_U` row)" (`:429`). The gauge is `liquidCapacity`; the
-    /// apportionment is the two passes; P8 is `_removeDepth`; the `H_U` row is `WaterfallLib.absorbStage`.
+    /// apportionment is the two passes; P8 is `AirlockLib.removeDepth`; the `H_U` row is `WaterfallLib.absorbStage`.
     /// @dev IT IS A SEPARATE DOOR FROM `markYield` AND NOT A BRANCH INSIDE IT. Canon calls stage
     /// 3 "keeper/Allocator mechanics" (`:429`) while `markYield` is a permissionless mark that
     /// must stay gas-bounded, and this function enumerates the registry and runs a Newton solve
@@ -1430,21 +1430,21 @@ contract MetaVifi is IMetaVifi {
     /// write-down, so the numbers it carries are the settled ones.
     /// @dev THE PROCEEDS ABSORB THROUGH THE EXISTING `H_U` ROW AND NOT A NEW PATH, because canon
     /// names that row rather than describing one: `H_U` stage `(0,0,0,0,-y | 0,-y)` (`:429`).
-    /// `_removeDepth` is `E_U`-neutral -- it moves `S_U` into `H_U` -- so realization ALONE
+    /// `AirlockLib.removeDepth` is `E_U`-neutral -- it moves `S_U` into `H_U` -- so realization ALONE
     /// moves `M_U` by nothing; the write-down is the `WaterfallLib.absorbStage` line, and that is what makes
     /// `M_U` fall by exactly `realized`. The stage spreads `∝ E_U`, not `∝ where the dollars
     /// landed, which is canon's row and not a liberty with it.
     /// @dev AND THAT STAGE CANNOT COME UP SHORT HERE, SO THERE IS NO CHECK ON ITS RETURN. It
     /// takes `min(realized, Sum_i H_U)` and the loop above has just credited exactly `realized`
-    /// into that same sum through `_removeDepth`'s `c.hU += usdcToHub`. Its one early return is
-    /// `_liveEscrowTotal() == 0`, which cannot hold while `total > 0`: a VFE with capacity has
-    /// `S_R > 0`, hence `S_U >= S_R` by `_headroom`, hence a non-empty `E_U`. AGENTS.md section
+    /// into that same sum through `AirlockLib.removeDepth`'s `c.hU += usdcToHub`. Its one early return is
+    /// `WaterfallLib._escrowTotal({liveOnly: true}) == 0`, which cannot hold while `total > 0`: a VFE
+    /// with capacity has `S_R > 0`, hence `S_U >= S_R` by `_headroom`, hence a non-empty `E_U`. AGENTS.md section
     /// 11 deletes a guard that cannot fire; `test_realizeForLoss_dropsMuByExactlyWhatItRealized`
     /// is what holds the claim instead.
     /// @dev THE FRE-PI BEND IS `removeDepth`'s AND `terminate`'s, KNOWINGLY. The requirements
     /// are `_realizationNeed`, which reverts before anything moves; past it the effects and the
     /// pool interactions interleave, because each pull is what funds its own exercise. The
-    /// P step is per-VFE and lives in `_removeDepth`: the R-location invariant is asserted on
+    /// P step is per-VFE and lives in `AirlockLib.removeDepth`: the R-location invariant is asserted on
     /// every entry this touches, and a revert unwinds the whole registry's worth of them.
     /// @dev KNOWN MANIPULATION SURFACE, RECORDED RATHER THAN FIXED -- `terminate`'s, one door
     /// along. Every weight here is `liquidCapacity`, which reads `residualDepth` and `rho` off
@@ -1469,7 +1469,7 @@ contract MetaVifi is IMetaVifi {
     /// decision `terminate` is waiting on.
     /// @dev ITS COST IS LINEAR IN THE REGISTRY AND THE CONSTANT IS A NEWTON SOLVE. `liquidCapacity`
     /// calls `residualDepth`, which runs `ExitMath.optimalR`; the denominator pass pays one per
-    /// VFE, pass 0 pays a second, the sweep a third when it runs, and each `_removeDepth` a
+    /// VFE, pass 0 pays a second, the sweep a third when it runs, and each `AirlockLib.removeDepth` a
     /// fourth. That is accepted rather than optimized away: the alternative is a gauge that
     /// differs from canon's. Measured in `test/Realization.t.sol`.
     function realizeForLoss() external returns (uint256 realized, uint256 unrealized) {
@@ -2469,7 +2469,7 @@ contract MetaVifi is IMetaVifi {
     /// green -- and dropping BOTH underflows `Z_F - z* P_R` on that entry into an unnamed panic,
     /// which two tests catch. AGENTS.md section 11 admits a guard when "a call can plausibly
     /// succeed while violating it"; here the call cannot even fail cleanly without the pair.
-    /// @dev A TERMINATED VFE CONTRIBUTES ZERO, and the pattern is `_liveEscrowTotal`'s -- its
+    /// @dev A TERMINATED VFE CONTRIBUTES ZERO, and the pattern is `WaterfallLib._escrowTotal`'s -- its
     /// docblock carries the argument, canon's `:848` "held static awaiting collection" plus
     /// `univifi/AUDIT.md:159`. Theorem 2 has already realized that entry's position equity, so
     /// there is none left for stage 3a to reach. It is a statement about a functioning venue and
@@ -2523,7 +2523,7 @@ contract MetaVifi is IMetaVifi {
     /// @dev THE LIVE SET IS `liquidCapacity`'s OWN EARLY RETURN, not a second `terminated` read
     /// here. One place decides what a closed venue contributes, which is what stops this sum and
     /// the per-VFE view disagreeing about a registry they both enumerate.
-    /// @dev UNBOUNDED ENUMERATION, exactly `navL()`'s and `_liveEscrowTotal`'s. Recorded there.
+    /// @dev UNBOUNDED ENUMERATION, exactly `navL()`'s and `WaterfallLib._escrowTotal`'s. Recorded there.
     function liquidCapacityTotal() public view returns (uint256 total) {
         uint256 n = currencyIds.length;
         for (uint256 i = 0; i < n; i++) {

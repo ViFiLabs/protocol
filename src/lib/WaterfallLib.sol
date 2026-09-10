@@ -66,7 +66,7 @@ library WaterfallLib {
     /// @dev IT IS THE ONE MUTATING PATH THAT DOES NOT REFUSE A TERMINATED VFE, because it is
     /// not addressed to one: it takes no `id` and marks the whole AYC position, so a refusal
     /// would let a single closed venue stop every live VFE from being marked at all. It is made
-    /// terminated-AWARE instead: both branches apportion over `_liveEscrowTotal`, which is the
+    /// terminated-AWARE instead: both branches apportion over `_escrowTotal({liveOnly: true})`, which is the
     /// same "held static awaiting collection" (`:848`) the eight refusals enforce, expressed as a
     /// weight rather than as a revert. Only the GAIN branch also steps over the entry in its loop,
     /// and the asymmetry is deliberate rather than an omission -- a credit is a write that would
@@ -264,7 +264,7 @@ library WaterfallLib {
     /// terminated entry's rent and user claim "static awaiting collection" and Step 3 (`:864`)
     /// puts that escrow below the whole junior stack, so it is not a share of vault equity for a
     /// mark to apportion across in either direction. The rule, and the prior art that reached it
-    /// independently, are recorded once at `_liveEscrowTotal`; the backing bound is the other
+    /// independently, are recorded once at `_escrowTotal`; the backing bound is the other
     /// question and gets the other sum, also recorded there.
     /// @dev THE HARM IT IS *NOT* PREVENTING, WRITTEN DOWN SO IT IS NOT RE-ASSERTED. An earlier
     /// rationale for this said a stage-2 debit against a terminated entry would take Beta and
