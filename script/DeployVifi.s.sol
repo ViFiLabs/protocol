@@ -216,28 +216,27 @@ contract DeployVifi is Script {
     /// half of that already exists: `src/MetaVifiFloatStrategy.sol` is a Yearn
     /// `BaseStrategy` over `MetaVifi.putFloat`/`drawFloat`, valued at `navL()` per D26, and
     /// `MetaVifi.setFloatStrategy` is the one-shot binder waiting for it.
-    /// @dev WHY IT STILL CANNOT BE DEPLOYED TO BASE, and this is a hard blocker rather than
-    /// unwritten code. Yearn's `BaseStrategy` delegatecalls a HARDCODED singleton —
-    /// `tokenizedStrategyAddress = 0x2e234DAe75C793f67A35089C9d99245E1C58470b`
-    /// (`lib/tokenized-strategy/src/BaseStrategy.sol:112`) — which is the deterministic
-    /// nonce-2 CREATE address of a Foundry test contract, not a deployment on any chain. It
-    /// holds no code on Base. The suite works only because
-    /// `test/TokenizedStrategyBootstrap.sol` **etches** a freshly built `TokenizedStrategy`
-    /// onto that address, and a `vm.etch` has no on-chain equivalent. Deploying
-    /// `MetaVifiFloatStrategy` as-is would produce a vault whose entire ERC-4626 surface
-    /// (`deposit`, `withdraw`, `report`, `totalAssets`) delegatecalls a codeless address —
-    /// which SUCCEEDS with empty returndata rather than reverting, so it would answer
-    /// nothing, forever, with no failure to say so.
-    /// @dev SO WHAT WOULD HAVE TO EXIST, in order: (1) the address of a real Yearn
-    /// `TokenizedStrategy` singleton on Base, pinned in `src/Addresses.sol` with the
-    /// `apiVersion()` it answers as its evidence, and the `lib/tokenized-strategy` submodule
-    /// re-pinned to the revision whose `tokenizedStrategyAddress` IS that address; (2) a
-    /// `Deploy.floatStrategy(MetaVifi)` arm plus a `code.length` guard on that singleton at
-    /// the seam — the one guard that turns the silent-empty-returndata failure above into a
-    /// refusal; (3) `Deploy.bindFloatStrategy`, calling the one-shot
-    /// `MetaVifi.setFloatStrategy` inside this same broadcast, since it is `onlyDeployer`;
-    /// (4) the Yearn management/keeper roles the vault needs, which are operator addresses
-    /// and therefore `config.toml` keys that do not exist yet.
+    /// @dev THE SINGLETON BLOCKER IS CLEARED. `BaseStrategy` carries no logic of its own: it
+    /// delegatecalls a HARDCODED `tokenizedStrategyAddress`, so that address IS the
+    /// strategy's implementation. This repo used to pin `lib/tokenized-strategy` to a commit
+    /// on Yearn's master branch, where that constant is a Foundry TEST placeholder
+    /// (`0x2e234DAe75C793f67A35089C9d99245E1C58470b`, the deterministic nonce-2 CREATE
+    /// address of a test contract, which holds no code on Base) — and a delegatecall to a
+    /// codeless address SUCCEEDS with empty returndata rather than reverting, so a strategy
+    /// deployed from that pin would answer nothing, forever, with nothing to say so. The
+    /// submodule is now pinned to the v3.0.4 **tag**, whose `BaseStrategy` hardcodes
+    /// `Addresses.YEARN_TOKENIZED_STRATEGY` — the singleton Yearn really deployed on Base,
+    /// `apiVersion()` "3.0.4", `FACTORY()` == `Addresses.YEARN_FACTORY`, the same Yearn
+    /// deployment this script's vault factory already comes from. Nothing is etched and
+    /// nothing of Yearn's is ours to deploy or maintain.
+    /// @dev SO WHAT STILL HAS TO EXIST, in order: (1) a `Deploy.floatStrategy(MetaVifi)` arm,
+    /// plus a `code.length` guard on `Addresses.YEARN_TOKENIZED_STRATEGY` at the seam — the
+    /// one guard that turns a silent-empty-returndata failure into a refusal, and which stays
+    /// worth having on a chain where that singleton may simply not be deployed; (2)
+    /// `Deploy.bindFloatStrategy`, calling the one-shot `MetaVifi.setFloatStrategy` inside
+    /// this same broadcast, since it is `onlyDeployer`; (3) the Yearn management/keeper roles
+    /// the vault needs, which are operator addresses and therefore `config.toml` keys that do
+    /// not exist yet.
     /// @dev Reported rather than reverted: `DeployVifi` is a working script with a named
     /// gap, not a blocked one. The gap is printed on every run and carried as
     /// `Deployment.vifiUsdc == address(0)` so a caller cannot mistake it for deployed.
