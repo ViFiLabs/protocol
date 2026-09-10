@@ -32,11 +32,11 @@ optimizer_runs = 200
 via_ir = true
 
 # `MetaVifi` REQUIRES LINKED LIBRARIES SINCE M10. Its impairment waterfall and
-# its three vpAMM passages live in `src/lib/WaterfallLib.sol` and
-# `src/lib/VpammLib.sol` as `external` functions, which is what makes them
-# DELEGATECALLs into separately deployed code rather than inlined copies -- the
-# lever that bought 3,730 B of EIP-170 headroom back (docs/extraction-spike.md).
-# The cost is a link-time address baked into `MetaVifi`'s bytecode.
+# canon's airlock live in `src/lib/WaterfallLib.sol` and `src/lib/AirlockLib.sol`
+# as `external` functions, which is what makes them DELEGATECALLs into separately
+# deployed code rather than inlined copies -- the lever that bought 4,066 B of
+# EIP-170 headroom back (docs/extraction-spike.md). The cost is a link-time
+# address baked into `MetaVifi`'s bytecode.
 #
 # There is deliberately NO `libraries = [...]` key here. That key pins
 # ALREADY-DEPLOYED addresses, which are per-chain and do not exist until a
@@ -45,10 +45,10 @@ via_ir = true
 # `forge test` and inside a `forge script` broadcast. `forge create` does not:
 #
 #   forge create src/lib/WaterfallLib.sol:WaterfallLib ...
-#   forge create src/lib/VpammLib.sol:VpammLib ...
+#   forge create src/lib/AirlockLib.sol:AirlockLib ...
 #   forge create src/MetaVifi.sol:MetaVifi \
 #     --libraries src/lib/WaterfallLib.sol:WaterfallLib:<addr> \
-#     --libraries src/lib/VpammLib.sol:VpammLib:<addr> ...
+#     --libraries src/lib/AirlockLib.sol:AirlockLib:<addr> ...
 #
 # A GREEN SUITE DOES NOT PROVE THAT PATH -- the auto-linking is precisely what
 # would hide a broken one. The sequence above was run against anvil when the
