@@ -4,6 +4,7 @@ pragma solidity 0.8.30;
 import {StdConstants} from "@forge-std/StdConstants.sol";
 import {stdToml} from "@forge-std/StdToml.sol";
 import {Addresses} from "src/Addresses.sol";
+import {ERC4626Adapter} from "src/ERC4626Adapter.sol";
 import {MetaVifi} from "src/MetaVifi.sol";
 import {MetaVifiFloatStrategy} from "src/MetaVifiFloatStrategy.sol";
 import {ViFiFactory} from "src/ViFiFactory.sol";
@@ -51,6 +52,24 @@ library Deploy {
     /// the same check one frame earlier with a worse message.
     function resolveRrMax(string memory toml) internal pure returns (uint256) {
         return _tolerantUint(toml, ".core.rr_max");
+    }
+
+    /// @dev `BaseAYCAdapter.maxGainBps`, the plausibility ceiling on a venue's reported gain
+    /// over its cost basis, bps. A ViFi decision an operator retunes per deployment and per
+    /// venue without a code change — section 8's second bucket — and the suite's figure is
+    /// 2_000 (20%).
+    /// @dev GUARDED HERE BECAUSE NOTHING DOWNSTREAM REFUSES EITHER END, unlike `rr_max`.
+    /// `BaseAYCAdapter`'s constructor takes any `uint256`. At zero the ceiling collapses onto
+    /// `principal`, so `valuationInUSDC` clamps away every dollar the venue really earned and
+    /// the AYC term of the backing bound can never rise — which is exactly what a missing or
+    /// misspelled key parses to. Past 10_000 bps the ceiling admits a position worth more
+    /// than twice its basis, and since `_grossValueUSD` is necessarily balance-fed (anyone
+    /// may send the adapter vault shares) that ceiling is the only thing bounding a donation
+    /// inflating the mark. Neither end produces a revert anywhere; both produce a live
+    /// deployment that mismarks, so they are refused before the first transaction.
+    function resolveMaxGainBps(string memory toml) internal pure returns (uint256 maxGainBps) {
+        maxGainBps = _tolerantUint(toml, ".ayc.max_gain_bps");
+        require(maxGainBps != 0 && maxGainBps <= 10_000, "max_gain_bps");
     }
 
     /// @notice One VFE's registration parameters, assembled from its per-currency TOML plus
@@ -275,5 +294,35 @@ library Deploy {
     /// so a successful call has already proven the write.
     function bindFloatStrategy(MetaVifi meta, MetaVifiFloatStrategy strategy) internal {
         meta.setFloatStrategy(address(strategy));
+    }
+
+    /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
+    /*                        AYC adapter                         */
+    /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
+
+    /// @notice The yielding-collateral venue, as an ERC-4626 adapter over
+    /// `Addresses.MORPHO_PRIME_USDC`.
+    /// @dev NO POST-DEPLOY READBACK, AND ONE CHECK DELIBERATELY NOT REPEATED: the
+    /// constructor already reads `vault_.asset()` and reverts `AssetMismatch` on anything
+    /// but USDC, so the venue's denomination is proven by the construction itself. The free
+    /// inputs are `maxGainBps` (guarded in `resolveMaxGainBps`), the core (a `code.length`
+    /// guard at the script's seam, since `BaseAYCAdapter` only zero-checks it) and the chain
+    /// (a `code.length` guard on the vault, which has no MetaMorpho layer to point at
+    /// outside Base mainnet).
+    /// @dev THE VENUE IS A COMPILE-TIME CONSTANT HERE WHILE `ERC4626Adapter` TAKES IT AS AN
+    /// ARGUMENT, and both are right. The contract is named for an interface, so one
+    /// deployment shape serves Moonwell, Euler or a second Morpho vault with no new code;
+    /// this function is a deploy recipe, and which vault ViFi rents is section 8's first
+    /// bucket — a third party's address, checksummed by solc rather than looked up.
+    function aycAdapter(MetaVifi meta, uint256 maxGainBps) internal returns (ERC4626Adapter) {
+        return new ERC4626Adapter(address(meta), maxGainBps, Addresses.MORPHO_PRIME_USDC);
+    }
+
+    /// @notice Binds the adapter to the core as THE approved venue, one-shot and permanently.
+    /// @dev `setAdapter` reverts `AdapterAlreadySet` on any second call and `ZeroAdapter` on
+    /// the empty one, so there is nothing a readback could catch. See
+    /// `script/02_EnrollAYC.s.sol` for why one venue is all this binding can ever express.
+    function bindAdapter(MetaVifi meta, ERC4626Adapter a) internal {
+        meta.setAdapter(address(a));
     }
 }

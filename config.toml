@@ -43,6 +43,27 @@ address = "0x217dfcc83d0a1f691f6deb4ea159f1460cecb9e6"
 [core]
 rr_max = "1500000000000000000"
 
+# The AYC venue's admission parameters, read by script/02_EnrollAYC.s.sol.
+#
+# max_gain_bps is BaseAYCAdapter's plausibility ceiling on a venue's reported
+# gain over its cost basis: valuationInUSDC clamps at principal * (1 +
+# max_gain_bps/10_000). A ViFi decision an operator retunes per deployment AND
+# per venue - a money-market vault and a peg module do not earn alike - which is
+# exactly what belongs in this file.
+#
+# BOTH ENDS ARE REFUSED BY Deploy.resolveMaxGainBps AND NEITHER WOULD REVERT ON
+# ITS OWN. BaseAYCAdapter's constructor takes any uint256. At zero - which is
+# what a missing or misspelled key parses to - the ceiling collapses onto
+# principal, so every dollar the venue really earned is clamped away and the AYC
+# term of the backing bound can never rise. Above 10_000 the "plausibility"
+# ceiling admits a position worth more than twice its basis, and since the gross
+# valuation is necessarily balance-fed (anyone may send the adapter vault
+# shares) that ceiling is the only thing bounding a donation inflating the mark.
+#
+# 2_000 (20%) is the suite's figure.
+[ayc]
+max_gain_bps = 2_000
+
 # Per-chain-id adapters. Parsers tolerate the .<id> / ._<id> / .<name> key
 # shapes for backward compat.
 # [treasury_adapter.84532]

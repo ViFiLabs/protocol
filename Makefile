@@ -188,10 +188,10 @@ deploy-vifi: check-rpc
 # read from the chain or from this chain's committed
 # broadcast/DeployVifi.s.sol/$(CHAIN_ID)/run-latest.json. Never from output/.
 #
-# ALL THREE ARE SKELETONS THAT REVERT `NotImplemented`. The targets exist so the
-# invocation is settled and reviewable before the bodies land; 03 does resolve
-# and print its currency TOML before refusing, which is what makes
-# `create-currency-simulate` useful today as a config validator.
+# 02 IS LIVE. 01 AND 03 ARE STILL SKELETONS THAT REVERT `NotImplemented`: their
+# targets exist so the invocation is settled and reviewable before the bodies
+# land, and 03 does resolve and print its currency TOML before refusing, which
+# is what makes `create-currency-simulate` useful today as a config validator.
 check-core:
 	@test -n "$(CORE)" || { echo "error: CORE unset - pass CORE=<MetaVifi address> (this chain's record: broadcast/DeployVifi.s.sol/$(CHAIN_ID)/run-latest.json)"; exit 1; }
 
@@ -216,6 +216,9 @@ deploy-router: check-rpc check-core
 # The AYC adapter, plus the one-shot MetaVifi.setAdapter. ONE venue, bound once:
 # setAdapter reverts AdapterAlreadySet on any second call, so this target runs
 # exactly once per deployment, forever.
+# It also reads [ayc].max_gain_bps from config.toml: the adapter's plausibility
+# ceiling on venue gain over its cost basis, refused at both ends (0 and > 100%)
+# before the broadcast.
 #   make enroll-ayc CORE=0x... CHAIN_ID=8453
 enroll-ayc-simulate: check-rpc check-core
 	@$(FORGE) script script/02_EnrollAYC.s.sol:EnrollAYC \

@@ -3,47 +3,60 @@ pragma solidity 0.8.30;
 
 import {Script} from "@forge-std/Script.sol";
 import {console} from "@forge-std/console.sol";
+import {Addresses} from "src/Addresses.sol";
 import {ERC4626Adapter} from "src/ERC4626Adapter.sol";
+import {MetaVifi} from "src/MetaVifi.sol";
+import {Deploy} from "script/helpers/Deploy.sol";
 
-/// @notice **SKELETON — `run()` reverts `NotImplemented`.** Deploys the AYC adapter and binds
-/// it to the core as **the** approved yielding-collateral venue, step 2 of 3 after
-/// `DeployVifi`.
+/// @notice Deploys the AYC adapter and binds it to the core as **the** approved
+/// yielding-collateral venue, step 2 of 3 after `DeployVifi`.
+/// @dev Thin, untested shell: the config resolution, both constructions and the binding live
+/// in `script/helpers/Deploy.sol`. This contract adds broadcast, logging and the run report.
 ///
 /// # ONE VENUE, BOUND ONCE, PERMANENTLY — THIS SCRIPT CANNOT ENROL SEVERAL
 ///
-/// `MetaVifi.setAdapter` (`src/MetaVifi.sol:600`) is `onlyDeployer`, takes a single address,
-/// and reverts `AdapterAlreadySet` on any second call. There is no unset, no re-point, no
-/// list. So "enrol one or more venues" is not a thing this script can do and no revision of
-/// it will be: one adapter, bound once, for the life of the deployment. The core's reason is
-/// in its own docblock — the venue custodies real dollars the core must be able to pay back
-/// out, and re-pointing would strand them at the old one.
+/// The name says "enrol one or more venues". **It cannot, and no revision of this file will
+/// make it.** `MetaVifi.setAdapter` (`src/MetaVifi.sol:600`) is `onlyDeployer`, takes a
+/// single address, and reverts `AdapterAlreadySet` on any second call. There is no unset, no
+/// re-point and no list: one adapter, bound once, for the life of the deployment. The core's
+/// reason is in its own docblock — the venue custodies real dollars the core must be able to
+/// pay back out, and re-pointing would strand them at the old one.
 ///
-/// The accounting, notably, WAS built for several. `MetaVifi.aycMarked` is a
-/// `mapping(address venue => ...)`, keyed by venue address rather than a single slot, so
-/// per-venue marks already have somewhere to live. Only the BINDING is singular. Widening
-/// this script therefore needs a change in `src/`, not here: `setAdapter` would have to
-/// become an add/remove pair over a venue set, with an allocation policy across them — a
-/// design decision, not a deploy-script concern.
+/// THE ACCOUNTING, NOTABLY, WAS BUILT FOR SEVERAL, and that asymmetry is the thing to know
+/// before anyone reaches for this file to widen it. `MetaVifi.aycMarked` is a
+/// `mapping(address => uint256)` keyed by the venue rather than a single watermark
+/// (`src/MetaVifi.sol:456`), and `_fund` / `deployIdle` / `markYield` all index it
+/// by `address(adapter)` — so per-venue marks already have somewhere to live and the mark
+/// arithmetic already reads as if there were many. ONLY THE BINDING IS SINGULAR. Widening
+/// therefore needs a change in `src/`, not here: `setAdapter` would have to become an
+/// add/remove pair over a venue set, with an allocation policy across them and a rule for
+/// which venue `_fund` draws from — a design decision, not a deploy-script concern.
 ///
-/// # What this will do, in order
+/// # What this does, in order
 ///
-/// 1. Guard the operator-supplied `core`: `require(core.code.length > 0, "core")`.
-///    `BaseAYCAdapter`'s constructor only zero-checks `core_` (`BaseAYCAdapter.sol:50`,
-///    `ZeroCore`).
-/// 2. Guard the venue: `require(Addresses.MORPHO_PRIME_USDC.code.length > 0, "vault")`. It
-///    is a rented Base-mainnet constant and the chain is a free input; on Base Sepolia there
-///    is no MetaMorpho vault layer at all (`docs/sepolia-recon.md` §4).
-/// 3. `new ERC4626Adapter(core, maxGainBps, Addresses.MORPHO_PRIME_USDC)`. The vault is a
+/// 1. Guards the free inputs, all four before the broadcast: the configured sender, the
+///    `max_gain_bps` config value, the operator-supplied `core` (`BaseAYCAdapter`'s
+///    constructor only zero-checks it, `BaseAYCAdapter.sol:50`, so a typo'd-but-nonzero
+///    address binds an adapter to nothing and nothing can re-point it) and the venue itself
+///    (a rented Base-mainnet constant, where the chain is the free input — Base Sepolia has
+///    no MetaMorpho vault layer at all, `docs/sepolia-recon.md` §4).
+/// 2. `new ERC4626Adapter(core, maxGainBps, Addresses.MORPHO_PRIME_USDC)`. The vault is a
 ///    constructor argument by design — one adapter type serves Moonwell, Euler or a second
 ///    Morpho vault with no new contract — and the constructor already refuses a vault whose
 ///    `asset()` is not USDC (`AssetMismatch`), so that is not re-checked here.
-/// 4. `MetaVifi(core).setAdapter(address(adapter))`, inside the same broadcast, for the same
-///    one-shot/`onlyDeployer` reason `01_Router` gives for `setRouter`.
-/// 5. Print the adapter and write the `output/` run report.
+/// 3. `MetaVifi(core).setAdapter(address(adapter))`, inside the same broadcast, for the same
+///    one-shot / `onlyDeployer` reason `01_Router` gives for `setRouter`.
+/// 4. Prints the adapter and writes the `output/` run report.
+///
+/// # No post-deploy readback
+///
+/// `core`, `maxGainBps` and `vault` are constructor-set immutables, and `setAdapter` reverts
+/// rather than no-ops, so nothing a readback could catch is left. The free inputs are the
+/// four guarded in step 1.
 ///
 /// # The caveat this deploy inherits, stated rather than hidden
 ///
-/// The default venue is Morpho Vaults V2, whose `maxWithdraw`/`maxRedeem` return **0 while
+/// The default venue is Morpho Vaults V2, whose `maxWithdraw` / `maxRedeem` return **0 while
 /// `withdraw` succeeds** — measured at `Addresses.FORK_BLOCK`. So
 /// `ERC4626Adapter.withdrawableNow` reports zero on a solvent position and the venue's
 /// liquidity bound is unobservable. Nothing in the deploy can fix that; it is recorded here
@@ -52,23 +65,19 @@ import {ERC4626Adapter} from "src/ERC4626Adapter.sol";
 /// # Config keys
 ///
 /// - `config.toml` `[owner].address` — the sender this must be signed by.
-/// - `config.toml` `[ayc].max_gain_bps` — **does not exist yet.** `maxGainBps` is the
-///   adapter's ceiling on reported gain per mark, a ViFi decision an operator retunes per
-///   deployment, so it is a config value by section 8 and belongs in `config.toml` when this
-///   body is written. It is deliberately not added ahead of the code that reads it: a key
-///   nothing parses is a key that drifts.
+/// - `config.toml` `[ayc].max_gain_bps` — the adapter's ceiling on reported gain over its
+///   cost basis, a ViFi decision an operator retunes per deployment and per venue. Added with
+///   this body rather than ahead of it: a key nothing parses is a key that drifts. Bounded in
+///   `Deploy.resolveMaxGainBps`, which is where the reasons for both ends live.
 ///
-/// # What an operator will type
+/// # What an operator types
 ///
-///   make enroll-ayc CORE=0x... CHAIN_ID=8453
+///   make enroll-ayc-simulate CORE=0x... CHAIN_ID=8453
+///   make enroll-ayc          CORE=0x... CHAIN_ID=8453
 ///
 /// Libraries: `ERC4626Adapter` links against nothing, and this script does not embed
 /// `MetaVifi`'s creation code, so forge deploys no libraries for it.
 contract EnrollAYC is Script {
-    /// @dev Thrown by the skeleton entry point. Not in `src/utils/Errors.sol`: scripts are
-    /// not protocol surface, and this error exists only until the body is written.
-    error NotImplemented();
-
     struct Deployment {
         ERC4626Adapter adapter;
         address core;
@@ -76,8 +85,58 @@ contract EnrollAYC is Script {
         uint256 chainId;
     }
 
-    function run(address core) public pure returns (Deployment memory) {
-        console.log("02_EnrollAYC: not implemented (core %s)", core);
-        revert NotImplemented();
+    string internal constant CONFIG_PATH = "config.toml";
+    string internal constant OUTPUT_DIR = "output/deployments/";
+
+    function run(address core) public returns (Deployment memory deployment) {
+        string memory config = vm.readFile(CONFIG_PATH);
+        address owner = Deploy.resolveOwner(config);
+        uint256 maxGainBps = Deploy.resolveMaxGainBps(config);
+
+        // `setAdapter` is `onlyDeployer` on whichever key signed `new MetaVifi`, so a run
+        // signed by anyone else deploys an adapter that can never be bound and cannot be
+        // re-pointed either. Refused before the first transaction.
+        require(msg.sender == owner, "sender");
+        // The seam guard AGENTS section 7 asks for, and the reason the core chains in as an
+        // argument rather than being re-derived: it is operator-supplied, and the constructor
+        // downstream only zero-checks it.
+        require(core.code.length > 0, "core");
+        require(Addresses.MORPHO_PRIME_USDC.code.length > 0, "vault");
+
+        console.log("chain:            %s", block.chainid);
+        console.log("owner / deployer: %s", owner);
+        console.log("MetaVifi:         %s", core);
+        console.log("venue (4626):     %s", Addresses.MORPHO_PRIME_USDC);
+        console.log("maxGainBps:       %s", maxGainBps);
+
+        vm.startBroadcast(owner);
+        ERC4626Adapter adapter = Deploy.aycAdapter(MetaVifi(core), maxGainBps);
+        Deploy.bindAdapter(MetaVifi(core), adapter);
+        vm.stopBroadcast();
+
+        console.log("ERC4626Adapter:   %s", address(adapter));
+        console.log("  code size:      %s bytes", address(adapter).code.length);
+        console.log("  bound to core:  setAdapter called in this broadcast - ONE venue, forever");
+
+        _writeRunReport(core, address(adapter));
+
+        deployment =
+            Deployment({adapter: adapter, core: core, vault: Addresses.MORPHO_PRIME_USDC, chainId: block.chainid});
+    }
+
+    /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
+    /*                         Run report                         */
+    /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
+
+    /// @dev Disposable log of the last run for this chain, written unconditionally: `output/`
+    /// is gitignored, so a dry-run or failed-send address recorded here misleads nobody.
+    /// Deployed addresses are read from the committed `broadcast/` artifact, never from here.
+    function _writeRunReport(address core, address adapter) internal {
+        vm.createDir(OUTPUT_DIR, true);
+        string memory path = string.concat(OUTPUT_DIR, "ayc.chain_", vm.toString(block.chainid), ".json");
+        vm.serializeAddress("report", "meta_vifi", core);
+        vm.serializeAddress("report", "venue", Addresses.MORPHO_PRIME_USDC);
+        vm.writeJson(vm.serializeAddress("report", "ayc_adapter", adapter), path);
+        console.log("report:           %s", path);
     }
 }
