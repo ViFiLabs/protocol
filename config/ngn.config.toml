@@ -1,0 +1,119 @@
+# NGN — one ViFi Fiat Entity (VFE), as `script/03_CreateCurrency.s.sol` registers it.
+#
+# One file per currency. A second currency is a sibling file plus a sibling
+# `04_Create<Xxx>.s.sol`, never a flag on this one — see that script's header for
+# why (two of `CurrencyParams`' fields are third-party ADDRESSES, which section 8
+# requires be checksummed Solidity constants rather than TOML keys).
+#
+# HAND-EDITED AND READ-ONLY TO SCRIPTS. `vm.writeToml` rebuilds the document from
+# its parsed values and silently strips every comment in it, so no script may
+# round-trip this file. The fs_permissions grant on `./config` in foundry.toml is
+# `read`, which makes that structural rather than a promise. Machine-written
+# output goes to `output/`; the committed record of a registration is the
+# `broadcast/` artifact.
+#
+# WHAT IS IN HERE AND WHAT IS NOT. Only values ViFi decides and an operator may
+# legitimately retune per deployment. Three `CurrencyParams` fields are absent on
+# purpose:
+#
+#   rwaFiat     the fiat leg, `Addresses.CNGN`      — a third party's address, so a
+#                                                     Solidity constant (section 8)
+#   rateSource  a `ChainlinkRateSource` over
+#               `Addresses.NGN_USD_FEED`            — produced by the deploy
+#   ssammHook   the CREATE2-mined `SSAMMHook`       — produced by the deploy
+#
+# LARGE INTEGERS ARE QUOTED DECIMAL STRINGS. TOML's integer type is `i64`, which
+# tops out near 9.22e18 and cannot hold a WAD, so every 18-decimal value below is
+# a string. The reader tolerates either shape (`parseTomlUint` falling back to
+# `parseDecimalUint(parseTomlString(...))`), so quoting a value that would have
+# fit is safe.
+
+[currency]
+# The FT's ERC-20 metadata. The RT's is derived, not configured:
+# `createCurrency` names it `"<name> Reserve"` / `"r<symbol>"`.
+name = "ViFi NGN"
+symbol = "vNGN"
+
+# The Issuer (canon's `W_F` recipient, D15). Receives a tenth of the provision
+# as fiat at genesis and is the ONLY address that may ever call
+# `ViFiFactory.seedCurrency` to place the genesis Guarantor leg. There is no
+# re-assignment: `MetaVifi.Currency.issuer` is written once by
+# `registerCurrency`. `createCurrency` will happily mint to the zero address, so
+# the reader refuses that here instead.
+#
+# PLACEHOLDER — the deployer's own address, so a run against a local fork works
+# out of the box. Replace it with the real Issuer before any broadcast.
+issuer = "0x217dfcc83d0a1f691f6deb4ea159f1460cecb9e6"
+
+[currency.genesis]
+# `Delta^gen_U`, USDC 6 dp. Drawn in full out of `MetaVifi`'s float by
+# `registerCurrency`, so the float must already hold at least this much plus the
+# `zeta` buffer. 100,000 USDC — the figure the suite's fixtures register at.
+provision = 100_000_000_000
+
+# `I_R`, the PARALLEL-market premium, WAD, strictly > 0. NOT a fraction: it is a
+# rate in the same units as `O_R` (fiat per USD), added to it — the vpAMM opens at
+# `O_R + I_R`, not at `O_R` (`GenesisMath` header; canon Definition 10).
+#
+# RE-DERIVE THIS AGAINST THE LIVE FEED BEFORE BROADCASTING. The value below is
+# `O_R / 20` (a 5% premium) computed off the NGN/USD answer at
+# `Addresses.FORK_BLOCK`: the feed reported 75018 at 8 dp, so
+# `O_R = 1e26 / 75018 = 1333013410114905755951` and `I_R = O_R / 20`. `O_R` moves,
+# and this number does not track it — a stale premium is a mispriced genesis, not
+# an error anything catches.
+#
+# THE HARD CEILING IS `GenesisMath.Infeasible`, canon's Proposition 7(iii): at
+# `zeta = 0.5` and `iota = 0.1` the constraint `Z_F >= 0` reduces to
+# `I_R <= (2/3) * O_R`. Above it the currency is "a genesis canon rightly refuses"
+# and `createCurrency` reverts before any token is deployed.
+premium = "66650670505745287797"
+
+# `zeta`, the buffer fraction, WAD in [0, 1). Splits the provision: `(1-zeta)`
+# seeds `X_R = S_R` and `zeta` becomes canon's `C_U` repricing purse, booked to
+# `H_U` by the float leg. It also fixes the opening reserve ratio at
+# `RR = 1/(1-zeta)`, so 0.5 opens at `RR = 2` — deliberately above the
+# `[core].rr_max` of 1.5 in `config.toml`, which is what gives P5's
+# `convertExcessHeadroom` real excess to harvest from birth.
+buffer = "500000000000000000"
+
+[currency.fee]
+# `gamma`, the entry fee rate, WAD in [0, 1]. Taken off the GROSS `Delta^in_U`
+# before either leg is minted, so it never reaches the vpAMM swap — canon places
+# it as a terminal skim on the USDC leg precisely because "the swap and the
+# quadratic are fee-free physics" (Remark 4). Zero here: the POC's fixtures are
+# fee-free everywhere except `test/Fees.t.sol`.
+gamma = "0"
+
+# `alpha` in bps, the VAULT's share of that fee; `beta = 1 - alpha` is the
+# Guarantor's. Bounded at 10_000 by `ViFiFactory` because `MetaVifi` takes `beta`
+# as `BPS - alphaBps` and would underflow past it. Inert at `gamma = 0`, and
+# named rather than dropped so the split is visible when the fee is turned on.
+alpha_bps = 10_000
+
+[currency.ssamm]
+# `A^ss`, the stableswap amplification. `0 < A < 1_000_000` — the same predicate
+# Curve's own `ramp_A` enforces, probed against a live pool rather than taken
+# from documentation.
+amplification = 1_000
+
+# `f^ss`. MUST BE ZERO — `createCurrency` reverts `SsammFeeUnsupported` on
+# anything else. It is registration-fixed at zero (D17) because the rented
+# `BaseCustomCurve` computes a swap fee and then uses it ONLY in an event, never
+# in settlement, so a nonzero value would register a currency whose declared fee
+# is silently never taken. Kept as a key rather than dropped so the zero is a
+# stated decision.
+fee = 0
+
+[currency.vpamm]
+# MUST BE ZERO — `createCurrency` reverts `VpammFeeUnsupported` on anything else,
+# and for a sharper reason than `f^ss`: `ExitMath.optimalR` solves the exit
+# quadratic against a FEE-FREE constant product, so a fee-bearing pool makes the
+# exercise leg come up short of what the root predicted. Measured at 30 bps in
+# `test/FeeParity.t.sol`: a ~100.21 fiat-unit shortfall where the fee-free path
+# costs 1 raw unit.
+fee = 0
+
+# The vpAMM's tick spacing. A real degree of freedom, unlike the two zeros above —
+# the vpAMM is a vanilla full-range v4 position, so this quantises where the
+# position's bounds land. 60 is what every fixture in the suite opens with.
+tick_spacing = 60

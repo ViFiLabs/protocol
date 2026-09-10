@@ -1,0 +1,215 @@
+// SPDX-License-Identifier: MIT
+pragma solidity 0.8.30;
+
+import {StdConstants} from "@forge-std/StdConstants.sol";
+import {stdToml} from "@forge-std/StdToml.sol";
+import {Addresses} from "src/Addresses.sol";
+import {MetaVifi} from "src/MetaVifi.sol";
+import {ViFiFactory} from "src/ViFiFactory.sol";
+import {AirlockLib} from "src/lib/AirlockLib.sol";
+import {TerminationLib} from "src/lib/TerminationLib.sol";
+import {WaterfallLib} from "src/lib/WaterfallLib.sol";
+
+/// @notice Shared deploy library: configuration resolution, construction, and the
+/// pre-broadcast guards for every ViFi deployable, one section per concern.
+/// @dev The v4-periphery `test/shared/Deploy.sol` shape — a plain library with no forge
+/// context of its own — homed in `script/helpers/` per AGENTS section 7. Deploy scripts and
+/// the test suite import the same functions, so a test exercises exactly what a script runs
+/// without ever calling a script entry point. Configuration readers take raw file contents
+/// as strings; the `.s.sol` shells own the file reads and the broadcast.
+/// @dev WHAT THE `require`S IN HERE ARE AND ARE NOT. Every one of them guards a FREE input:
+/// a value an operator supplies (TOML, `--account`, `--chain-id`, `--libraries`) that no
+/// constructor already rejects. There is deliberately no post-deploy readback of a
+/// constructor-set immutable — that assertion cannot fire and would read as a threat model
+/// nobody holds (section 7). Reasons are short bare labels, distinct from the `Scope__Error`
+/// convention `src/` uses.
+library Deploy {
+    using stdToml for string;
+
+    /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
+    /*                       Configuration                        */
+    /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
+
+    /// @dev The address the deploy must be signed by, and the ONLY thing `[owner].address`
+    /// is for. `MetaVifi` and `ViFiFactory` both record `msg.sender` as their `deployer` and
+    /// gate every one-shot binder on it (`setFactory`, `setRouter`, `setAdapter`,
+    /// `createCurrency`), so the key that runs this deploy is the key that owns the protocol
+    /// forever. Pinning it in config turns "signed with the wrong keystore account" from a
+    /// permanent, unrecoverable misdeployment into a refusal before the first transaction.
+    function resolveOwner(string memory toml) internal pure returns (address owner) {
+        owner = toml.readAddress(".owner.address");
+        require(owner != address(0), "owner");
+    }
+
+    /// @dev Canon's `RR^max` (`core-maths.md:419`), WAD. A Curator parameter inside
+    /// deploy-time bounds (Definition 6), which is exactly AGENTS section 8's test for
+    /// config: ViFi decides it and an operator may retune it per deployment without a code
+    /// change. Not guarded here — `MetaVifi`'s constructor reverts `RrMaxBelowPar(rrMax_)`
+    /// on anything under par, including the `0` a missing key parses to, and forge runs that
+    /// constructor in simulation before it broadcasts anything. A `require` here would be
+    /// the same check one frame earlier with a worse message.
+    function resolveRrMax(string memory toml) internal pure returns (uint256) {
+        return _tolerantUint(toml, ".core.rr_max");
+    }
+
+    /// @notice One VFE's registration parameters, assembled from its per-currency TOML plus
+    /// the two addresses a deploy produces rather than reads.
+    /// @dev `rateSource` and `ssammHook` ARE ARGUMENTS, NOT KEYS, and that is section 8's
+    /// third bucket stated in the signature: both are produced by a deploy (the rate source
+    /// is constructed over a Chainlink aggregator; the hook is CREATE2-mined, because a v4
+    /// hook's permissions are the bottom 14 bits of its own address and no contract can mine
+    /// at runtime). Taking them as arguments is what stops a caller returning a struct with
+    /// two silently-zero address fields.
+    /// @dev `rwaFiat` IS A COMPILE-TIME CONSTANT AND DOES NOT APPEAR IN THE TOML. Which
+    /// fiat a VFE pairs against is ViFi's decision, but the ADDRESS of that fiat is a third
+    /// party's fact — section 8's first bucket — so it lives in `src/Addresses.sol`, where
+    /// solc checksums it and `test/Addresses.t.sol` pins it against the chain. A
+    /// `rwa_fiat_symbol = "CNGN"` key resolved through a Solidity name table is the shape
+    /// section 8 rules out in as many words: a typo has to be a build error, not a lookup
+    /// miss. The cost is that this resolver is per-currency rather than generic, which is
+    /// why the currency scripts are numbered — see `script/03_CreateCurrency.s.sol`.
+    function resolveNgnCurrency(string memory toml, address rateSource, address ssammHook)
+        internal
+        pure
+        returns (ViFiFactory.CurrencyParams memory p)
+    {
+        p.name = toml.readString(".currency.name");
+        p.symbol = toml.readString(".currency.symbol");
+        p.rwaFiat = Addresses.CNGN;
+        p.rateSource = rateSource;
+        p.issuer = toml.readAddress(".currency.issuer");
+        p.provision = _tolerantUint(toml, ".currency.genesis.provision");
+        p.premium = _tolerantUint(toml, ".currency.genesis.premium");
+        p.buffer = _tolerantUint(toml, ".currency.genesis.buffer");
+        p.gamma = _tolerantUint(toml, ".currency.fee.gamma");
+        p.alphaBps = _tolerantUint(toml, ".currency.fee.alpha_bps");
+        p.ssammA = _tolerantUint(toml, ".currency.ssamm.amplification");
+        p.ssammFee = _tolerantUint(toml, ".currency.ssamm.fee");
+        p.ssammHook = ssammHook;
+        p.vpammFee = uint24(_tolerantUint(toml, ".currency.vpamm.fee"));
+        p.vpammTickSpacing = int24(toml.readInt(".currency.vpamm.tick_spacing"));
+
+        // The issuer is the only free input here that nothing downstream refuses: it
+        // receives `W_F` and is the sole address that may ever call `seedCurrency`, and
+        // `createCurrency` will hand the mint to the zero address without complaint.
+        require(p.issuer != address(0), "issuer");
+    }
+
+    /// @dev TOML's integer range cannot hold a WAD (`i64` tops out near 9.22e18), so the
+    /// large params are stored as quoted decimal strings and the small ones as bare
+    /// integers. This accepts either shape — section 8's `parseTomlUint` ->
+    /// `parseDecimalUint(parseTomlString(...))` fallback — so an operator who quotes a
+    /// value that happened to fit is not punished for consistency.
+    function _tolerantUint(string memory toml, string memory key) private pure returns (uint256) {
+        try StdConstants.VM.parseTomlUint(toml, key) returns (uint256 value) {
+            return value;
+        } catch {
+            return StdConstants.VM.parseUint(StdConstants.VM.parseTomlString(toml, key));
+        }
+    }
+
+    /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
+    /*                   Pre-broadcast guards                     */
+    /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
+
+    /// @notice The three rented contracts `MetaVifi`'s constructor stores without calling.
+    /// @dev THIS IS THE GUARD `docs/sepolia-recon.md` EXISTS TO MOTIVATE. `src/Addresses.sol`
+    /// is a Base MAINNET table and the chain is a free input (`--chain-id` / `--rpc-url`), so
+    /// on any other chain these constants "would compile, deploy, and then revert on first
+    /// read" — of the eleven addresses in that table, five have no code at all on Base
+    /// Sepolia. `MetaVifi`'s constructor stores all three without a single call, so nothing
+    /// downstream notices until a user's first swap. Checked here, one frame before the
+    /// broadcast, where it costs a refusal instead of a dead deployment.
+    function checkRentedInfra() internal view {
+        require(Addresses.USDC.code.length > 0, "usdc");
+        require(Addresses.POOL_MANAGER.code.length > 0, "poolmanager");
+        require(Addresses.POSITION_MANAGER.code.length > 0, "positionmanager");
+    }
+
+    /// @notice The three delegatecalled libraries `MetaVifi`'s bytecode carries a link-time
+    /// address for.
+    /// @dev THE ONE GUARD THAT CATCHES A SILENT MISLINK, and the reason it is worth the
+    /// bytes. `foundry.toml` explains that a `libraries = [...]` pin (or a `--libraries`
+    /// flag) supplies an address that is never verified: link the wrong one and `MetaVifi`
+    /// deploys clean, then `DELEGATECALL`s an address with no code — which SUCCEEDS with
+    /// empty returndata rather than reverting, so `putFloat`, the impairment waterfall and
+    /// `terminate` would silently do nothing. Under the auto-link path
+    /// `script/DeployVifi.s.sol` uses this cannot happen, and that is precisely why the
+    /// check belongs here: it is what makes a future operator's deviation from that path
+    /// fail loudly instead of quietly.
+    /// @dev IT FIRES, measured rather than assumed. `DeployVifi` run against anvil with
+    /// `--libraries src/lib/AirlockLib.sol:AirlockLib:0x...dEaD` reverts `airlocklib` before
+    /// a transaction is sent; without this guard that same invocation deploys a live,
+    /// silently broken core.
+    /// @dev `src/lib/CoreLib.sol` IS ABSENT ON PURPOSE. It is `internal` throughout, so solc
+    /// inlines it into every caller and its artifact is a 57-byte stub nobody links. There
+    /// is no address to check.
+    function checkLibraryLinks() internal view {
+        require(address(AirlockLib).code.length > 0, "airlocklib");
+        require(address(WaterfallLib).code.length > 0, "waterfalllib");
+        require(address(TerminationLib).code.length > 0, "terminationlib");
+    }
+
+    /// @notice The link-time address of each delegatecalled library, read back off the
+    /// linked bytecode rather than recomputed.
+    /// @dev `address(SomeLibrary)` is the ONLY way to observe this. The value is patched into
+    /// the caller's own creation code at link time, so taking the address here makes the
+    /// consuming script carry a link reference of its own — which is exactly what forces
+    /// forge to place all three even on a run that only prints them. Wrapped as functions so
+    /// a script never has to import the libraries it does not otherwise touch.
+    function airlockLib() internal pure returns (address) {
+        return address(AirlockLib);
+    }
+
+    function waterfallLib() internal pure returns (address) {
+        return address(WaterfallLib);
+    }
+
+    function terminationLib() internal pure returns (address) {
+        return address(TerminationLib);
+    }
+
+    /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
+    /*                          MetaVifi                          */
+    /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
+
+    /// @notice The singleton core, bound to the rented Base infra and to canon's `RR^max`.
+    /// @dev NO POST-DEPLOY READBACK, the v4-periphery `01_PoolManager` shape: `usdc`,
+    /// `poolManager`, `positionManager` and `rrMax` are all constructor-set immutables, so
+    /// re-reading any of them can only ever agree. The free inputs are the three rented
+    /// addresses and `rrMax`, guarded by `checkRentedInfra` and by the constructor's own
+    /// `RrMaxBelowPar` respectively — both before a transaction is sent.
+    /// @dev THE CALLER'S IDENTITY IS THE REAL ARGUMENT. `msg.sender` here becomes the core's
+    /// `deployer`, the only address that may ever call `setFloatStrategy`, `setFactory`,
+    /// `setRouter` or `setAdapter`, each exactly once. Inside a broadcast that is the
+    /// `--account` keystore; `resolveOwner` is what holds it to the configured one.
+    function core(uint256 rrMax) internal returns (MetaVifi) {
+        return new MetaVifi(Addresses.USDC, Addresses.POOL_MANAGER, Addresses.POSITION_MANAGER, rrMax);
+    }
+
+    /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
+    /*                        ViFiFactory                         */
+    /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
+
+    /// @notice The currency construction path, bound to `meta`.
+    /// @dev NO `code.length` GUARD ON `meta`, unlike the router and adapter seams: the
+    /// constructor CALLS `meta_.poolManager()` to read the core's PoolManager rather than
+    /// taking one of its own, so a codeless or wrong-shaped core reverts the construction
+    /// on its own. The guard would be unreachable.
+    function factory(MetaVifi meta) internal returns (ViFiFactory) {
+        return new ViFiFactory(meta);
+    }
+
+    /// @notice Binds the factory to the core, one-shot and permanently.
+    /// @dev A SEPARATE FUNCTION FROM `factory` BECAUSE IT IS A SEPARATE TRANSACTION, and one
+    /// that must be in the same broadcast: `setFactory` is `onlyDeployer`, so if the deploy
+    /// ends before it runs, the only key that can ever bind a factory is whichever key
+    /// signed `new MetaVifi`. Split so a test can drive the two halves apart and prove the
+    /// binder's own refusals.
+    /// @dev No readback of `meta.factory()`: `setFactory` reverts `FactoryAlreadySet` on a
+    /// second call and `ZeroFactory` on the empty one, so a successful call has already
+    /// proven the write.
+    function bindFactory(MetaVifi meta, ViFiFactory f) internal {
+        meta.setFactory(address(f));
+    }
+}

@@ -83,6 +83,11 @@ allow_internal_expect_revert = true
 
 # config.toml:   human config, READ-ONLY to scripts — deliberately outside any
 #                read-write grant so a cheatcode write reverts.
+# config/:       the per-currency files (`config/<ccy>.config.toml`), same deal.
+#                Split from config.toml only because there is one per currency,
+#                not because the posture differs: `vm.writeToml` strips every
+#                comment in a file it round-trips, and these files are almost
+#                entirely comment.
 # output:        disposable, gitignored run reports written by deploy scripts.
 # out:           artifact reads for code-size assertions.
 # snapshots:     committed gas / bytecode-size snapshots.
@@ -91,6 +96,7 @@ allow_internal_expect_revert = true
 # run() arguments instead (v4-periphery and aave-v4 both keep this split).
 fs_permissions = [
     { access = "read", path = "./config.toml" },
+    { access = "read", path = "./config" },
     { access = "read-write", path = "./output" },
     { access = "read-write", path = "./out" },
     { access = "read-write", path = "./snapshots" },

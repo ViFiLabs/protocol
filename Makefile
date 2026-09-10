@@ -36,7 +36,9 @@ COVERAGE_MIN ?= 95
 .PHONY: install hooks hooks-run hooks-uninstall
 .PHONY: build fmt fmt-check lint-events test test-pr test-ci coverage snapshot clean
 .PHONY: poc-test check-rpc-base
-.PHONY: deploy-vifi deploy-vifi-simulate deploy-vifi-router deploy-vifi-router-simulate deploy-vifi-lens deploy-vifi-lens-simulate check-rpc check-core
+.PHONY: deploy-vifi deploy-vifi-simulate deploy-router deploy-router-simulate
+.PHONY: enroll-ayc enroll-ayc-simulate create-currency create-currency-simulate
+.PHONY: check-rpc check-core check-factory
 
 # Flags shared by every `forge script` invocation. Keystore account auth, never
 # a raw private key.
@@ -145,57 +147,99 @@ clean:
 check-rpc:
 	@test -n "$(RPC_URL)" || { echo "error: no RPC for chain id $(CHAIN_ID) — set RPC_URL_$(CHAIN_ID) (or the matching RPC_<CHAIN> var in .env)"; exit 1; }
 
-# Deploy ViFiCore to $(CHAIN_ID), default Base Sepolia. The -simulate twin
-# differs only by omitting --broadcast; run it first. Governance is read from
-# config.toml, and resolveGovernance rejects an unset address before broadcast.
+# Deploy the ViFi genesis set to $(CHAIN_ID), default Base Sepolia: the three
+# delegatecalled libraries, MetaVifi, and the ViFiFactory bound to it. The
+# -simulate twin differs only by omitting --broadcast; run it first.
+#
+# NO --libraries FLAG, ON PURPOSE, ON EVERY RUN. MetaVifi's bytecode carries
+# eleven link-time placeholders (AirlockLib, WaterfallLib, TerminationLib) and
+# TerminationLib carries one of its own for AirlockLib. `forge script` resolves
+# that graph in dependency order and prepends the three library deployments to
+# the broadcast by itself, via CREATE2 -- so their addresses are a pure function
+# of their bytecode and a REDEPLOY reuses them with no flag either (measured: 6
+# transactions on the first run, 3 on the second). See the header of
+# script/DeployVifi.s.sol for why the alternatives (a foundry.toml `libraries`
+# key, this flag, four `forge create`s) are worse; passing --libraries with a
+# wrong address is caught by Deploy.checkLibraryLinks, not silently linked.
+#
+# The deploy must be signed by config.toml's [owner].address: MetaVifi and
+# ViFiFactory both record msg.sender as their permanent `deployer`, and the
+# script refuses ("sender") before broadcasting anything if --account resolves
+# to anyone else.
 #   make deploy-vifi                    # Base Sepolia
 #   make deploy-vifi CHAIN_ID=8453      # Base mainnet
 #   make deploy-vifi CHAIN_ID=31337     # local anvil
 deploy-vifi-simulate: check-rpc
-	@$(FORGE) script script/DeployViFiCore.s.sol:DeployViFiCore \
+	@$(FORGE) script script/DeployVifi.s.sol:DeployVifi \
 		$(FORGE_SCRIPT_FLAGS) \
 		--rpc-url $(RPC_URL) --chain-id $(CHAIN_ID)
 
 deploy-vifi: check-rpc
-	@$(FORGE) script script/DeployViFiCore.s.sol:DeployViFiCore \
+	@$(FORGE) script script/DeployVifi.s.sol:DeployVifi \
 		$(FORGE_SCRIPT_FLAGS) \
 		--rpc-url $(RPC_URL) --chain-id $(CHAIN_ID) \
 		--broadcast
 
-# Deploy ViFiRouter against an existing core. The core chains in as a
-# run(address) argument, v4-periphery's product-deploy shape: pass
-# CORE=<address>, read from the chain or this chain's committed
-# broadcast/DeployViFiCore.s.sol/<id>/run-latest.json. Canonical USDC comes
-# from Addresses.sol; the router constructor rejects a core bound to a
-# different USDC during forge's pre-broadcast simulation.
-#   make deploy-vifi-router CORE=0x... CHAIN_ID=84532
+# The three steps that chain off an existing core, in order. Each takes the
+# upstream address as a run() argument -- v4-periphery's product-deploy shape --
+# read from the chain or from this chain's committed
+# broadcast/DeployVifi.s.sol/$(CHAIN_ID)/run-latest.json. Never from output/.
+#
+# ALL THREE ARE SKELETONS THAT REVERT `NotImplemented`. The targets exist so the
+# invocation is settled and reviewable before the bodies land; 03 does resolve
+# and print its currency TOML before refusing, which is what makes
+# `create-currency-simulate` useful today as a config validator.
 check-core:
-	@test -n "$(CORE)" || { echo "error: CORE unset — pass CORE=<ViFiCore address> (this chain's record: broadcast/DeployViFiCore.s.sol/$(CHAIN_ID)/run-latest.json)"; exit 1; }
+	@test -n "$(CORE)" || { echo "error: CORE unset - pass CORE=<MetaVifi address> (this chain's record: broadcast/DeployVifi.s.sol/$(CHAIN_ID)/run-latest.json)"; exit 1; }
 
-deploy-vifi-router-simulate: check-rpc check-core
-	@$(FORGE) script script/DeployViFiRouter.s.sol:DeployViFiRouter \
+check-factory:
+	@test -n "$(FACTORY)" || { echo "error: FACTORY unset - pass FACTORY=<ViFiFactory address> (this chain's record: broadcast/DeployVifi.s.sol/$(CHAIN_ID)/run-latest.json)"; exit 1; }
+
+# ViFiRouter, plus the one-shot MetaVifi.setRouter in the same broadcast.
+#   make deploy-router CORE=0x... CHAIN_ID=8453
+deploy-router-simulate: check-rpc check-core
+	@$(FORGE) script script/01_Router.s.sol:DeployRouter \
 		$(FORGE_SCRIPT_FLAGS) \
 		--sig "run(address)" $(CORE) \
 		--rpc-url $(RPC_URL) --chain-id $(CHAIN_ID)
 
-deploy-vifi-router: check-rpc check-core
-	@$(FORGE) script script/DeployViFiRouter.s.sol:DeployViFiRouter \
+deploy-router: check-rpc check-core
+	@$(FORGE) script script/01_Router.s.sol:DeployRouter \
 		$(FORGE_SCRIPT_FLAGS) \
 		--sig "run(address)" $(CORE) \
 		--rpc-url $(RPC_URL) --chain-id $(CHAIN_ID) \
 		--broadcast
 
-# Deploy ViFiLens against an existing core, product-deploy shape (CORE=...).
-#   make deploy-vifi-lens CORE=0x... CHAIN_ID=84532
-deploy-vifi-lens-simulate: check-rpc check-core
-	@$(FORGE) script script/DeployViFiLens.s.sol:DeployViFiLens \
+# The AYC adapter, plus the one-shot MetaVifi.setAdapter. ONE venue, bound once:
+# setAdapter reverts AdapterAlreadySet on any second call, so this target runs
+# exactly once per deployment, forever.
+#   make enroll-ayc CORE=0x... CHAIN_ID=8453
+enroll-ayc-simulate: check-rpc check-core
+	@$(FORGE) script script/02_EnrollAYC.s.sol:EnrollAYC \
 		$(FORGE_SCRIPT_FLAGS) \
 		--sig "run(address)" $(CORE) \
 		--rpc-url $(RPC_URL) --chain-id $(CHAIN_ID)
 
-deploy-vifi-lens: check-rpc check-core
-	@$(FORGE) script script/DeployViFiLens.s.sol:DeployViFiLens \
+enroll-ayc: check-rpc check-core
+	@$(FORGE) script script/02_EnrollAYC.s.sol:EnrollAYC \
 		$(FORGE_SCRIPT_FLAGS) \
 		--sig "run(address)" $(CORE) \
+		--rpc-url $(RPC_URL) --chain-id $(CHAIN_ID) \
+		--broadcast
+
+# One VFE (NGN) through the bound factory, from config/ngn.config.toml. A second
+# currency is a sibling config file plus a sibling 04_Create<Xxx>.s.sol and its
+# own target pair, not a flag here.
+#   make create-currency FACTORY=0x... CHAIN_ID=8453
+create-currency-simulate: check-rpc check-factory
+	@$(FORGE) script script/03_CreateCurrency.s.sol:CreateCurrency \
+		$(FORGE_SCRIPT_FLAGS) \
+		--sig "run(address)" $(FACTORY) \
+		--rpc-url $(RPC_URL) --chain-id $(CHAIN_ID)
+
+create-currency: check-rpc check-factory
+	@$(FORGE) script script/03_CreateCurrency.s.sol:CreateCurrency \
+		$(FORGE_SCRIPT_FLAGS) \
+		--sig "run(address)" $(FACTORY) \
 		--rpc-url $(RPC_URL) --chain-id $(CHAIN_ID) \
 		--broadcast

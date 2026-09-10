@@ -17,8 +17,31 @@
 # cannot hold e.g. 1e27 — and parsed with a parseTomlUint -> parseDecimalUint
 # fallback.
 
+# The address every deploy script must be SIGNED BY, not merely a recorded owner.
+# MetaVifi and ViFiFactory each record msg.sender as their `deployer` and gate
+# every one-shot binder on it (setFloatStrategy, setFactory, setRouter,
+# setAdapter, createCurrency), so the key that runs DeployVifi owns the protocol
+# permanently. Pinning it here turns "signed with the wrong keystore account"
+# from an unrecoverable misdeployment into a refusal before the first
+# transaction.
 [owner]
 address = "0x217dfcc83d0a1f691f6deb4ea159f1460cecb9e6"
+
+# Canon's RR^max (core-maths.md:419), WAD: the reserve ratio RR = S_U/S_R above
+# which P5's convertExcessHeadroom harvests the excess back to the hub. A
+# PROFIT-HARVEST THRESHOLD, NOT A SAFETY PARAMETER, and canon says so in those
+# words - so it is a Curator parameter inside deploy-time bounds (Definition 6),
+# which is exactly what belongs in this file.
+#
+# MetaVifi takes it as a constructor immutable with no setter, so retuning it
+# means a new core: edit this before the deploy, never after. The constructor
+# floors it at WAD (RrMaxBelowPar) because canon's I2 makes RR = 1 a floor and
+# not a band; a missing key parses as 0 and is refused there.
+#
+# 1.5e18 is the suite's figure. A genesis at zeta = 0.5 opens at RR = 2, above
+# it deliberately, so P5 has real excess to harvest from birth.
+[core]
+rr_max = "1500000000000000000"
 
 # Per-chain-id adapters. Parsers tolerate the .<id> / ._<id> / .<name> key
 # shapes for backward compat.
