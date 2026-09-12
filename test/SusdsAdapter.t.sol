@@ -7,6 +7,7 @@ import {BaseAYCAdapter} from "src/BaseAYCAdapter.sol";
 import {Addresses} from "src/Addresses.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {IPSM3} from "@spark/interfaces/IPSM3.sol";
+import {Deploy} from "script/helpers/Deploy.sol";
 
 /// @notice The one thing PSM3 prices sUSDS with. Declared inline rather than imported: the
 /// tests below mock it, so they need the selector and nothing else.
@@ -24,10 +25,9 @@ contract SusdsAdapterTest is ForkFixture {
     /// went in is clamped to the basis plus this.
     uint256 internal constant MAX_GAIN_BPS = 2_000;
 
-    // How far above par sUSDS may be priced before `_deploy` refuses. The live rate at
-    // `FORK_BLOCK` is 1.108156666934249563e27, i.e. 1,082 bps of premium, so this admits it
-    // with ~900 bps of room for further accrual. `test_deploy_refusesAPremiumPastTheBound`
-    // drives a tighter one directly.
+    // How far above par sUSDS may be priced before `_deploy` refuses. Mirrors
+    // `config.toml`'s `[ayc].susds_max_premium_bps`, which is the deployed policy;
+    // `test_config_carriesAPremiumBoundTheLiveRateClears` is what keeps the two in step.
     uint256 internal constant MAX_PREMIUM_BPS = 2_000;
 
     IERC20 internal constant USDC = IERC20(Addresses.USDC);
@@ -240,6 +240,24 @@ contract SusdsAdapterTest is ForkFixture {
     function test_constructor_refusesAPremiumBoundThatIsNotABound() public {
         vm.expectRevert(abi.encodeWithSelector(SusdsAdapter.PremiumBoundTooLoose.selector, 5_001));
         new SusdsAdapter(core, MAX_GAIN_BPS, 5_001);
+    }
+
+    /// @notice THE DEPLOYED POLICY IS THE CONFIG VALUE, NOT THIS FILE'S LITERAL, so the two
+    /// are asserted equal and the config one is asserted to actually clear the live rate. A
+    /// key renamed or mistyped parses to zero and `Deploy.resolveSusdsMaxPremiumBps` refuses
+    /// it here rather than at a deploy; a value under the live premium would refuse every
+    /// `deployIdle` after a green deployment, which is the failure this catches early.
+    /// @dev It reads the COMMITTED `config.toml` rather than a fixture string, which is the
+    /// point: the number an operator ships is the number under test. The margin is only
+    /// asserted to be positive, not to be any particular size -- the size is a risk appetite
+    /// and the file says so, while "it must clear the live rate at all" is arithmetic.
+    function test_config_carriesAPremiumBoundTheLiveRateClears() public view {
+        uint256 configured = Deploy.resolveSusdsMaxPremiumBps(vm.readFile("config.toml"));
+        assertEq(configured, MAX_PREMIUM_BPS, "the fixture tracks the deployed policy");
+
+        uint256 rate = IRateProvider(PSM.rateProvider()).getConversionRate();
+        uint256 livePremiumBps = (rate * 10_000) / 1e27 - 10_000;
+        assertGt(configured, livePremiumBps, "and the bound clears the live premium, so a deploy can land");
     }
 
     /// @dev Every AYC venue must settle a withdrawal in the same transaction.

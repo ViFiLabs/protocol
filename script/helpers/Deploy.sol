@@ -77,6 +77,23 @@ library Deploy {
         require(maxGainBps != 0 && maxGainBps <= 10_000, "max_gain_bps");
     }
 
+    /// @dev `SusdsAdapter.maxPremiumBps`, how far above par sUSDS may be priced before a
+    /// deploy into that venue refuses, bps. Section 8's second bucket for `max_gain_bps`'s
+    /// reason: a ViFi risk decision an operator retunes per deployment, with the immutable
+    /// outer range left in Solidity as `SusdsAdapter.MAX_PREMIUM_BPS` — canon's "inside the
+    /// deploy-time ranges" split (`core-maths.md:427`, the G-48 pattern).
+    /// @dev GUARDED HERE BECAUSE ONE END DOES NOT REVERT AND THE OTHER REVERTS TOO LATE. Zero
+    /// is what a missing or misspelled key parses to, and `SusdsAdapter`'s constructor accepts
+    /// it happily — the floor then sits at par, which no honest rate can clear, so every
+    /// deploy into the venue refuses and the failure surfaces on the first `deployIdle` rather
+    /// than at the deploy that caused it. The upper end DOES revert in the constructor
+    /// (`PremiumBoundTooLoose`), but reading it off config first keeps the two ends refused in
+    /// one place and names the key in the failure.
+    function resolveSusdsMaxPremiumBps(string memory toml) internal pure returns (uint256 bps) {
+        bps = _tolerantUint(toml, ".ayc.susds_max_premium_bps");
+        require(bps != 0 && bps <= 5_000, "susds_max_premium_bps");
+    }
+
     /// @notice One VFE's registration parameters, assembled from its per-currency TOML plus
     /// the two addresses a deploy produces rather than reads.
     /// @dev `rateSource` and `ssammHook` ARE ARGUMENTS, NOT KEYS, and that is section 8's

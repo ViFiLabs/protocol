@@ -61,8 +61,33 @@ rr_max = "1500000000000000000"
 # shares) that ceiling is the only thing bounding a donation inflating the mark.
 #
 # 2_000 (20%) is the suite's figure.
+#
+# susds_max_premium_bps is SusdsAdapter's slippage bound: how far ABOVE PAR sUSDS
+# may be priced before `_deploy` refuses to buy it. It is here rather than in
+# Solidity for the same reason max_gain_bps is - a ViFi risk decision an operator
+# retunes per deployment - and the immutable outer range it must sit inside stays
+# in code as SusdsAdapter.MAX_PREMIUM_BPS (5_000), which is canon's "inside the
+# deploy-time ranges" shape (core-maths.md:427, the G-48 pattern).
+#
+# THE VALUE BELOW IS PROVISIONAL AND IS A RISK APPETITE, NOT AN ENGINEERING FACT.
+# What is measured, at Addresses.FORK_BLOCK: the live SSR conversion rate is
+# 1.108156666934249563e27, so sUSDS trades 1,082 bps above par and 100 USDC buys
+# 90.239947 sUSDS. Two consequences the number has to respect:
+#   - anything under 1,082 refuses every deploy TODAY, and
+#   - the floor decays as the Sky Savings Rate compounds, so headroom above the
+#     live premium is the parameter's whole shelf life. At ~5%/yr, 2_000 buys
+#     roughly eight years before par drifts past it and deploys start refusing.
+# A tighter bound catches a wrong rate sooner and expires sooner. That trade is
+# the owner's to make; 2_000 is a placeholder chosen only to clear the live
+# premium with visible room, and it should be ratified or replaced.
+#
+# Deploy.resolveSusdsMaxPremiumBps refuses zero (which is what a missing or
+# misspelled key parses to, and which would refuse every deploy) and anything
+# past MAX_PREMIUM_BPS (past which the floor is under two thirds of par and
+# bounds nothing worth bounding).
 [ayc]
 max_gain_bps = 2_000
+susds_max_premium_bps = 2_000
 
 # Per-chain-id adapters. Parsers tolerate the .<id> / ._<id> / .<name> key
 # shapes for backward compat.

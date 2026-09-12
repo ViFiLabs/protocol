@@ -19,7 +19,7 @@ import {Addresses} from "./Addresses.sol";
 /// arguments. A contract named `SusdsAdapter` whose venue is configurable is a
 /// misconfiguration surface with no use: swapping venues means writing a new adapter.
 /// @dev BOTH SWAP BOUNDS ARE ANCHORED ON PAR, NOT ON A LIVE QUOTE, and that is the whole
-/// point of `MAX_PREMIUM_BPS` / `maxPremiumBps`. PSM3 prices sUSDS off
+/// point of `maxPremiumBps`. PSM3 prices sUSDS off
 /// `IRateProviderLike(rateProvider).getConversionRate()` (`PSM3.sol:360`, `:373`), and it
 /// reads that rate INSIDE the swap it is also asked to preview — so a bound computed from
 /// `previewSwapExactIn` in the same transaction is the swap's own answer handed back to it
@@ -27,10 +27,28 @@ import {Addresses} from "./Addresses.sol";
 /// the venue: sUSDS is a savings vault over USDS, so its conversion rate is at or above
 /// `1e27` by construction and one USDC can never legitimately buy less than
 /// `1e12 / (1 + premium)` sUSDS wei, nor cost more than `1e12` sUSDS wei to buy back.
+/// @dev A SWAP BOUND IS NOT ONE OF CANON'S ADMISSION PARAMETERS, and saying so is part of
+/// the parameter's justification. Canon's AYC admission set is closed and enumerated — "a
+/// single Curator lists an asset and fixes its per-asset parameters at admission — haircut,
+/// staleness bound and fallback posture, publisher-trust band, harvest cadence, exposure
+/// caps — inside the deploy-time ranges" (`core-maths.md:427`) — and a per-swap execution
+/// bound is not a member of it. It is not an omission either: canon's instrument against a
+/// venue that will not pay what it reports is the HAIRCUT, a continuous discount on the mark
+/// rather than a bound on the trade. So `maxPremiumBps` is a ViFi addition the POC's shape
+/// forces, not an instance of canon's set — and the shape is why. Canon's adapters are read
+/// surfaces that only publish `valuationInUSDC`; this one moves money through PSM3, so it is
+/// the only AYC surface in the design with a swap to bound at all.
+/// @dev NOR DOES THE SIBLING NEED ONE. `ERC4626Adapter` cannot carry this defect: ERC-4626's
+/// `deposit` and `withdraw` take no minimum-out or maximum-in argument, so there is no bound
+/// slot to fill with the venue's own answer. Its exposure is the different one its own
+/// `withdrawableNow` docblock states, and canon assigns that to the haircut too.
 contract SusdsAdapter is BaseAYCAdapter {
-    /// @notice A premium bound this loose is not a bound: at 1.5 USDS per sUSDS the venue has
-    /// decades of Sky Savings Rate accrual before par is that far away, so anything past it
-    /// is a typo rather than a policy.
+    /// @notice THE DEPLOY-TIME RANGE, not the policy. Canon fixes per-asset admission values
+    /// "inside the deploy-time ranges" (`core-maths.md:427`, the G-48 pattern), so the outer
+    /// bound is immutable in code and the value inside it is configured: see
+    /// `config.toml`'s `[ayc].susds_max_premium_bps`. A premium bound past this is not a
+    /// bound at all — at 1.5 USDS per sUSDS the venue has decades of Sky Savings Rate accrual
+    /// before par is that far away — so anything above it is a typo rather than a policy.
     uint256 internal constant MAX_PREMIUM_BPS = 5_000;
 
     uint256 internal constant BPS = 10_000;
@@ -44,14 +62,17 @@ contract SusdsAdapter is BaseAYCAdapter {
     IPSM3 internal constant PSM = IPSM3(Addresses.PSM3);
 
     /// @notice How far above par sUSDS may be priced before `_deploy` refuses, in basis
-    /// points. `2_000` admits a rate up to 1.2 USDS per sUSDS.
-    /// @dev Fixed at construction for `maxGainBps`'s reason: this POC has no Curator role.
-    /// It is the one parameter here that MUST be revisited over the venue's life, because the
-    /// savings rate compounds into it — measured at `Addresses.FORK_BLOCK` the live rate was
+    /// points. Read from `config.toml`'s `[ayc].susds_max_premium_bps` by
+    /// `Deploy.resolveSusdsMaxPremiumBps` and passed in, the same path `maxGainBps` takes:
+    /// section 8's second bucket, a ViFi decision an operator retunes per deployment and per
+    /// venue. Canon's actor for it is the Curator at admission; this POC has no Curator role,
+    /// so the operator sets it and the constructor freezes it.
+    /// @dev IT MUST BE REVISITED OVER THE VENUE'S LIFE, because the savings rate compounds
+    /// into it. Measured at `Addresses.FORK_BLOCK` the live rate is
     /// `1.108156666934249563e27`, i.e. 1,082 bps of premium, so a bound under 1,082 refuses
     /// every deploy today and the headroom above it is finite. Refusing is the right failure:
-    /// a rate the operator has not looked at since deployment is exactly what this bound
-    /// exists to stop the adapter paying.
+    /// a rate nobody has looked at since deployment is exactly what this bound exists to stop
+    /// the adapter paying.
     uint256 internal immutable maxPremiumBps;
 
     constructor(address core_, uint256 maxGainBps_, uint256 maxPremiumBps_) BaseAYCAdapter(core_, maxGainBps_) {
