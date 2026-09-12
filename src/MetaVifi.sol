@@ -2146,8 +2146,9 @@ contract MetaVifi is IMetaVifi {
     /// @dev `D` IS READ ONCE, HERE, and all four marks divide by that one read. Definition
     /// 4 is a linear family over a single denominator; two `dMark(id)` calls would agree
     /// today only because nothing moves between them, which is not a guarantee this
-    /// contract states anywhere. Same reasoning puts `rho(id)` in a local: `V_R` is one
-    /// function, not two that happen to look alike. That is also why the parked marks live
+    /// contract states anywhere. Same reasoning puts `rho(id)` in `_rho`: `V_R` is one
+    /// function, not two that happen to look alike. The locals carry canon's own symbols,
+    /// `_rho` taking the leading underscore because `rho` is a function on this contract. That is also why the parked marks live
     /// in here rather than in `navL()`'s loop body -- computing them out there would take a
     /// second `D`.
     /// @dev The parked marks are taken off the entry's LEDGERS, `c.zF` and `c.zR`, never
@@ -2203,10 +2204,10 @@ contract MetaVifi is IMetaVifi {
         // fee leg is left to swizzle here.
         (uint256 ftOwed, uint256 rtOwed) = c.ftIsCurrency0 ? (owed0, owed1) : (owed1, owed0);
         (uint256 ftAmt, uint256 rtAmt) = (yF + ftOwed, xR + rtOwed);
-        uint256 r = rho(id);
-        uint256 d = dMark(id);
-        position = Math.mulDiv(rtAmt, r, d) + Math.mulDiv(ftAmt, 1e18, d);
-        parked = Math.mulDiv(c.zR, r, d) + Math.mulDiv(c.zF, 1e18, d);
+        uint256 _rho = rho(id);
+        uint256 D = dMark(id);
+        position = Math.mulDiv(rtAmt, _rho, D) + Math.mulDiv(ftAmt, 1e18, D);
+        parked = Math.mulDiv(c.zR, _rho, D) + Math.mulDiv(c.zF, 1e18, D);
     }
 
     /// @dev `C_U = S_U - S_R` for one entry. The body and the whole argument for it -- why a
