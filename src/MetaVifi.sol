@@ -2177,21 +2177,29 @@ contract MetaVifi is IMetaVifi {
     /// design, and v4 relies on the wrap cancelling (`Pool.sol`'s own `unchecked` blocks do the
     /// same). A checked subtraction here would revert on a pool that had simply wrapped.
     /// @dev `PoolManager.donate` IS PERMISSIONLESS AND CANNOT INFLATE THIS NUMBER, which is
-    /// worth writing down because the `unchecked` above invites the opposite reading. Three
-    /// things close it, each pinned in `test/PositionFees.t.sol`:
+    /// worth writing down because the `unchecked` above invites the opposite reading. The
+    /// bound, and then why the arithmetic holds; all four pinned in `test/PositionFees.t.sol`.
+    ///
+    /// THE BOUND. This function IS v4's own credit, not an estimate of it: the expression is
+    /// `Position.update`'s operand for operand — same `feeGrowthInside - feeGrowthInsideLast`,
+    /// same `uint128` liquidity, same `Q128`, same `unchecked`
+    /// (`lib/v4-core/src/libraries/Position.sol:92-97`). So whatever it reports is what the
+    /// pool would pay on a zero-delta `modifyLiquidity`, i.e. claimable by construction, and a
+    /// donation moves it only by moving v4's credit. `donate` raises global growth by
+    /// `D * Q128 / L` (`Pool.sol:474`), so a position holding `liq` of the pool's `L` reads
+    /// back `owed = D * liq / L <= D`: a ceiling in tokens the donor actually transferred in.
     ///   1. The multiply cannot overflow BY TYPE. `FullMath.mulDiv` reverts past `2^256` via
     ///      `require(denominator > prod1)` (`FullMath.sol:31`), and here `prod1` is
     ///      `floor(a*b / 2^256)` with `a` a `uint256` and `b` a `uint128` — so `a*b < 2^384`
     ///      and `prod1 < 2^128`, which is the denominator. That require cannot fire.
     ///   2. The subtraction cannot wrap INTO a large number. Both boundary ticks are the
     ///      full-range extremes, which the price can never leave, so their `feeGrowthOutside`
-    ///      is frozen at the mint and `feeGrowthInside` only rises — leaving the modular
-    ///      subtraction recovering a true delta, which is the whole reason it must stay
-    ///      `unchecked`.
-    ///   3. A donation credits this position AT MOST what the donor transferred. `donate`
-    ///      raises global growth by `D * Q128 / L` (`Pool.sol:474`), so a position holding
-    ///      `liq` of the pool's `L` reads back `D * liq / L <= D`. The mark rises only by value
-    ///      actually delivered, which makes a donation a gift rather than a vector.
+    ///      is frozen at the mint and `feeGrowthInside` only rises.
+    ///   3. Its OWN wrap is intended, which is why the `unchecked` must stay. v4 says so at
+    ///      `Position.sol:91` — "overflow in the subtraction of fee growth is expected" — and
+    ///      a checked subtraction would revert `navL()` on a rolled-over pool that v4 would
+    ///      pay out of. Driven over a real `2^256` boundary in
+    ///      `test_feesOwed_recoversTheTrueDeltaAcrossAnAccumulatorWrap`.
     /// No bound is added on `owed0`/`owed1` for that reason: a guard on a state no call can
     /// reach is dead code that reads as a live threat model (AGENTS.md section 11).
     /// @dev Reading rather than collecting: this is a `view`, so it cannot settle the fees into

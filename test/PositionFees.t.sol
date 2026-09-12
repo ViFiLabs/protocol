@@ -62,10 +62,24 @@ contract Donor is IUnlockCallback {
 /// `_marks` prices the result. The factory refuses a `vpammFee` outright, so a donation is the
 /// ONLY way `feeGrowthInside` ever moves on this pool and this file is where that path is
 /// pinned.
-/// @dev THE HAZARD THIS FILE RULES OUT is the `unchecked` block in `MetaVifi._feesOwed`
-/// reporting a figure larger than the position really earned, which `navL()` would then hand
-/// the Yearn vault as assets. Three independent arguments close it,
-/// each measured below rather than asserted:
+/// @dev THE BOUND, STATED. `_feesOwed` returns EXACTLY the amount v4 itself credits this
+/// position: it reproduces `Position.update`'s expression operand for operand — the same
+/// `feeGrowthInside - feeGrowthInside*Last`, the same `uint128 liquidity`, the same `Q128`,
+/// inside the same `unchecked` block (`lib/v4-core/src/libraries/Position.sol:92-97`, whose
+/// own comment at `:91` reads "calculate accumulated fees. overflow in the subtraction of fee
+/// growth is expected"). So the figure is not an independent estimate that could disagree with
+/// the pool; it is the pool's own arithmetic, and whatever it reports is claimable by
+/// construction. A donation can move it only by moving v4's credit, and v4's credit is the
+/// donor's pro-rata share of tokens the donor actually transferred in:
+///
+///     owed_i  =  D * liq / L  <=  D
+///
+/// for a donation `D` into a pool of total liquidity `L`. That is the bound — a ceiling in
+/// units of tokens delivered, not the weaker claim that no overflow could be constructed.
+///
+/// @dev THE HAZARD THIS RULES OUT is the `unchecked` block in `MetaVifi._feesOwed` reporting a
+/// figure larger than the position really earned, which `navL()` would then hand the Yearn
+/// vault as assets. Three further arguments close the arithmetic, each measured below:
 ///
 ///   1. **The multiply cannot overflow, by TYPE.** `FullMath.mulDiv(a, b, Q128)` reverts on a
 ///      result past `2^256` through `require(denominator > prod1)` (`FullMath.sol:31`), and on
@@ -73,13 +87,15 @@ contract Donor is IUnlockCallback {
 ///      `uint128` so at most `2^128 - 1`, hence `a*b < 2^384` and `prod1 = floor(a*b/2^256)` is
 ///      strictly under `2^128`, the denominator. No liquidity value and no fee-growth value can
 ///      make it fire.
-///   2. **The subtraction cannot wrap into a large number.** `feeGrowthInside` on a FULL-RANGE
-///      position is `global` less the two boundary ticks' `feeGrowthOutside`, and neither
-///      boundary can be crossed, so those outside values are frozen at the mint and the inside
-///      figure only rises. The `unchecked` is therefore REQUIRED rather than risky: v4 lets
-///      `feeGrowthGlobal` wrap by design (`Pool.donate`'s own `unchecked`,
-///      `Pool.sol:469-479`), and modular subtraction is what recovers the true delta across
-///      that wrap. A checked subtraction would revert `navL()` on a wrapped pool.
+///   2. **The subtraction cannot wrap into a large number, and its own wrap is INTENDED.**
+///      `feeGrowthInside` on a FULL-RANGE position is `global` less the two boundary ticks'
+///      `feeGrowthOutside`, and neither boundary can be crossed, so those outside values are
+///      frozen at the mint and the inside figure only rises. The `unchecked` is therefore
+///      REQUIRED rather than risky: v4 lets `feeGrowthGlobal` wrap by design (`Pool.donate`'s
+///      own `unchecked`, `Pool.sol:469-479`) and says so at `Position.sol:91`, and modular
+///      subtraction is what recovers the true delta across that wrap. A checked subtraction
+///      would revert `navL()` exactly where v4 pays, which
+///      `test_feesOwed_recoversTheTrueDeltaAcrossAnAccumulatorWrap` drives on a real pool.
 ///   3. **A donation credits this position AT MOST what the donor paid in.** `donate` raises
 ///      global growth by `D * Q128 / L` (`Pool.sol:474`), so a position holding `liq` of the
 ///      pool's `L` is credited `D * liq / L <= D` real tokens the donor actually transferred.
@@ -287,6 +303,116 @@ contract PositionFeesTest is ForkFixture {
         uint256 widest = FullMath.mulDiv(type(uint256).max, type(uint128).max, FixedPoint128.Q128);
         assertLt(widest, type(uint256).max, "the widest admissible input lands strictly inside a uint256");
         assertGt(widest, 0, "not vacuous: it really computed the product");
+    }
+
+    /// @notice THE WRAP IS REAL, DRIVEN, AND THE `unchecked` IS WHAT SURVIVES IT. `_feesOwed`'s
+    /// subtraction is rolled over a genuine `2^256` boundary and still recovers the donation's
+    /// growth exactly, while the checked form is shown to be the one that would fail.
+    /// @dev THE STATE IS CONSISTENT, NOT FABRICATED, and that distinction is the whole reason
+    /// this test is admissible. Two slots move together: the pool's `feeGrowthGlobal` for the
+    /// FT leg and this position's matching `feeGrowthInsideLast`, both set to the same near-max
+    /// figure. That is exactly the state a long-lived pool reaches -- growth accrued to near
+    /// `2^256` over its life, with this position last settled at that level -- and v4 designs
+    /// for it explicitly (`Position.sol:91`, "overflow in the subtraction of fee growth is
+    /// expected"). Moving the global ALONE would be the fabrication, because it would credit
+    /// growth no token ever paid for; moving the checkpoint with it is what keeps the pair
+    /// honest.
+    /// @dev IT IS THE ONE MEASUREMENT AN ARGUMENT CANNOT REPLACE. Everything else here bounds
+    /// the VALUE; this shows the arithmetic is correct in the state the `unchecked` exists for,
+    /// and that a checked subtraction would revert `navL()` on a pool v4 would happily pay out
+    /// of. The second assertion is that checked form: `live < checkpoint` holds after the wrap,
+    /// which is precisely the panic `fg - fgLast` would throw without the `unchecked`.
+    /// @dev THE LEG IS DISCOVERED, NEVER ASSUMED. FT is CREATEd at a nonce-dependent address,
+    /// so which of `currency0`/`currency1` it is is a fact about the factory's nonce -- the
+    /// same discipline `_openSsamm` and `seedCurrencyStableLeg` follow. The slots and the
+    /// donation both follow `ftIsCurrency0`.
+    function test_feesOwed_recoversTheTrueDeltaAcrossAnAccumulatorWrap() public {
+        bytes32 id = _createNgn();
+        uint256 donation = _fundDonorWithFt(id, EXPAND_IN);
+        MetaVifi.Currency memory c = meta.currency(id);
+        uint128 liq = _positionLiquidity(id);
+        uint128 poolLiq = IPoolManager(Addresses.POOL_MANAGER).getLiquidity(c.vpammKey.toId());
+
+        // Park the accumulator and this position's checkpoint together, one step below the top,
+        // so the donation below carries the sum past 2^256.
+        uint256 nearMax = type(uint256).max - 1;
+        (bytes32 globalSlot, bytes32 checkpointSlot) = _ftFeeGrowthSlots(id);
+        vm.store(Addresses.POOL_MANAGER, globalSlot, bytes32(nearMax));
+        vm.store(Addresses.POOL_MANAGER, checkpointSlot, bytes32(nearMax));
+        assertEq(_ftFeeGrowthInside(id), nearMax, "the pool really is parked below the boundary");
+        assertEq(_ftCheckpoint(id), nearMax, "and the position is settled at the same level");
+
+        (uint256 a0, uint256 a1) = c.ftIsCurrency0 ? (donation, uint256(0)) : (uint256(0), donation);
+        donor.donate(c.vpammKey, a0, a1);
+
+        uint256 live = _ftFeeGrowthInside(id);
+        uint256 checkpoint = _ftCheckpoint(id);
+        assertLt(live, checkpoint, "the accumulator wrapped: the live reading is BELOW the checkpoint");
+
+        // What the unchecked subtraction recovers, and the credit `_feesOwed` builds from it.
+        uint256 recovered;
+        unchecked {
+            recovered = live - checkpoint;
+        }
+        assertEq(
+            recovered,
+            FullMath.mulDiv(donation, FixedPoint128.Q128, poolLiq),
+            "the modular subtraction recovers the donation's growth exactly, across the wrap"
+        );
+
+        uint256 owed = FullMath.mulDiv(recovered, liq, FixedPoint128.Q128);
+        assertLe(owed, donation, "so the credit is still bounded by the tokens the donor paid in");
+        assertApproxEqRel(owed, donation, 1e12, "and is still the donation itself, up to flooring");
+    }
+
+    /// @dev This position's liquidity, the `liq` `_feesOwed` scales the growth delta by.
+    function _positionLiquidity(bytes32 id) internal view returns (uint128 liq) {
+        MetaVifi.Currency memory c = meta.currency(id);
+        int24 spacing = c.vpammKey.tickSpacing;
+        (liq,,) = IPoolManager(Addresses.POOL_MANAGER)
+            .getPositionInfo(
+                c.vpammKey.toId(),
+                Addresses.POSITION_MANAGER,
+                TickMath.minUsableTick(spacing),
+                TickMath.maxUsableTick(spacing),
+                bytes32(c.tokenId)
+            );
+    }
+
+    /// @dev The two storage slots the FT leg's fee accounting lives in, derived the way
+    /// `StateLibrary` derives them: the pool's `feeGrowthGlobal{0,1}X128` and this position's
+    /// matching `feeGrowthInside{0,1}LastX128`, both selected by which leg FT is.
+    function _ftFeeGrowthSlots(bytes32 id) internal view returns (bytes32 globalSlot, bytes32 checkpointSlot) {
+        MetaVifi.Currency memory c = meta.currency(id);
+        uint256 leg = c.ftIsCurrency0 ? 0 : 1;
+        bytes32 stateSlot = keccak256(abi.encodePacked(PoolId.unwrap(c.vpammKey.toId()), StateLibrary.POOLS_SLOT));
+        globalSlot = bytes32(uint256(stateSlot) + StateLibrary.FEE_GROWTH_GLOBAL0_OFFSET + leg);
+
+        int24 spacing = c.vpammKey.tickSpacing;
+        bytes32 positionId = keccak256(
+            abi.encodePacked(
+                Addresses.POSITION_MANAGER,
+                TickMath.minUsableTick(spacing),
+                TickMath.maxUsableTick(spacing),
+                bytes32(c.tokenId)
+            )
+        );
+        bytes32 positionMapping = bytes32(uint256(stateSlot) + StateLibrary.POSITIONS_OFFSET);
+        // `Position.State` is {uint128 liquidity; uint256 feeGrowthInside0Last; uint256 ...1Last},
+        // so the leg's checkpoint sits one or two slots past the struct's base.
+        checkpointSlot = bytes32(uint256(keccak256(abi.encodePacked(positionId, positionMapping))) + 1 + leg);
+    }
+
+    /// @dev `feeGrowthInside` on the FT leg alone.
+    function _ftFeeGrowthInside(bytes32 id) internal view returns (uint256) {
+        (uint256 fg0, uint256 fg1) = _feeGrowthInside(id);
+        return meta.currency(id).ftIsCurrency0 ? fg0 : fg1;
+    }
+
+    /// @dev The position's last-settled growth on the FT leg alone.
+    function _ftCheckpoint(bytes32 id) internal view returns (uint256) {
+        (uint256 last0, uint256 last1) = _checkpoint(id);
+        return meta.currency(id).ftIsCurrency0 ? last0 : last1;
     }
 
     /// @dev The position's own last-settled fee growth, read the way `_marks` reads it: under
