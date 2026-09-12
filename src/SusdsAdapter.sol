@@ -6,6 +6,20 @@ import {IPSM3} from "@spark/interfaces/IPSM3.sol";
 import {BaseAYCAdapter} from "./BaseAYCAdapter.sol";
 import {Addresses} from "./Addresses.sol";
 
+// THE DEPLOY-TIME RANGE for `SusdsAdapter.maxPremiumBps`, not the policy. Canon fixes
+// per-asset admission values "inside the deploy-time ranges" (`core-maths.md:427`, the G-48
+// pattern), so the outer bound is immutable in code while the value inside it is configured:
+// see `config.toml`'s `[ayc].susds_max_premium_bps`. A premium bound past this is not a bound
+// at all -- at 1.5 USDS per sUSDS the venue has decades of Sky Savings Rate accrual before par
+// is that far away -- so anything above it is a typo rather than a policy.
+//
+// File level, not a contract member, so `script/helpers/Deploy.sol` can reach it by a named
+// import and the figure lives in exactly one place (AGENTS.md section 12). Solidity does not
+// admit `SusdsAdapter.MAX_PREMIUM_BPS` for a contract-level constant, which is what a first
+// attempt at this tried. NatSpec is not valid on a file-level variable (solc 6546), which is
+// why this block is `//` rather than `///` -- the same shape `MetaVifi`'s `USDC_TO_WAD` takes.
+uint256 constant SUSDS_MAX_PREMIUM_BPS = 5_000;
+
 /// @notice The sUSDS venue: USDC in and out through Sky's PSM3, with the position held as
 /// sUSDS. Three hooks against `BaseAYCAdapter`, which carries the core gate, the cost basis,
 /// the plausibility ceiling and the USDC surface the core calls.
@@ -19,7 +33,7 @@ import {Addresses} from "./Addresses.sol";
 /// arguments. A contract named `SusdsAdapter` whose venue is configurable is a
 /// misconfiguration surface with no use: swapping venues means writing a new adapter.
 /// @dev BOTH SWAP BOUNDS ARE ANCHORED ON PAR, NOT ON A LIVE QUOTE, and that is the whole
-/// point of `maxPremiumBps`. PSM3 prices sUSDS off
+/// point of `maxPremiumBps` and its `SUSDS_MAX_PREMIUM_BPS` range. PSM3 prices sUSDS off
 /// `IRateProviderLike(rateProvider).getConversionRate()` (`PSM3.sol:360`, `:373`), and it
 /// reads that rate INSIDE the swap it is also asked to preview — so a bound computed from
 /// `previewSwapExactIn` in the same transaction is the swap's own answer handed back to it
@@ -43,14 +57,6 @@ import {Addresses} from "./Addresses.sol";
 /// slot to fill with the venue's own answer. Its exposure is the different one its own
 /// `withdrawableNow` docblock states, and canon assigns that to the haircut too.
 contract SusdsAdapter is BaseAYCAdapter {
-    /// @notice THE DEPLOY-TIME RANGE, not the policy. Canon fixes per-asset admission values
-    /// "inside the deploy-time ranges" (`core-maths.md:427`, the G-48 pattern), so the outer
-    /// bound is immutable in code and the value inside it is configured: see
-    /// `config.toml`'s `[ayc].susds_max_premium_bps`. A premium bound past this is not a
-    /// bound at all — at 1.5 USDS per sUSDS the venue has decades of Sky Savings Rate accrual
-    /// before par is that far away — so anything above it is a typo rather than a policy.
-    uint256 internal constant MAX_PREMIUM_BPS = 5_000;
-
     uint256 internal constant BPS = 10_000;
 
     /// @dev USDC is 6 dp and sUSDS is 18: `1e12` sUSDS wei per USDC unit is exactly par.
@@ -76,7 +82,7 @@ contract SusdsAdapter is BaseAYCAdapter {
     uint256 internal immutable maxPremiumBps;
 
     constructor(address core_, uint256 maxGainBps_, uint256 maxPremiumBps_) BaseAYCAdapter(core_, maxGainBps_) {
-        if (maxPremiumBps_ > MAX_PREMIUM_BPS) revert PremiumBoundTooLoose(maxPremiumBps_);
+        if (maxPremiumBps_ > SUSDS_MAX_PREMIUM_BPS) revert PremiumBoundTooLoose(maxPremiumBps_);
         maxPremiumBps = maxPremiumBps_;
         USDC.approve(Addresses.PSM3, type(uint256).max);
         SUSDS.approve(Addresses.PSM3, type(uint256).max);

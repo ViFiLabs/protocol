@@ -66,7 +66,7 @@ rr_max = "1500000000000000000"
 # may be priced before `_deploy` refuses to buy it. It is here rather than in
 # Solidity for the same reason max_gain_bps is - a ViFi risk decision an operator
 # retunes per deployment - and the immutable outer range it must sit inside stays
-# in code as SusdsAdapter.MAX_PREMIUM_BPS (5_000), which is canon's "inside the
+# in code as SUSDS_MAX_PREMIUM_BPS (5_000), which is canon's "inside the
 # deploy-time ranges" shape (core-maths.md:427, the G-48 pattern).
 #
 # THE VALUE BELOW IS PROVISIONAL AND IS A RISK APPETITE, NOT AN ENGINEERING FACT.
@@ -83,7 +83,7 @@ rr_max = "1500000000000000000"
 #
 # Deploy.resolveSusdsMaxPremiumBps refuses zero (which is what a missing or
 # misspelled key parses to, and which would refuse every deploy) and anything
-# past MAX_PREMIUM_BPS (past which the floor is under two thirds of par and
+# past SUSDS_MAX_PREMIUM_BPS (past which the floor is under two thirds of par and
 # bounds nothing worth bounding).
 [ayc]
 max_gain_bps = 2_000

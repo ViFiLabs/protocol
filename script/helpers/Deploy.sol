@@ -6,6 +6,7 @@ import {stdToml} from "@forge-std/StdToml.sol";
 import {Addresses} from "src/Addresses.sol";
 import {ChainlinkRateSource} from "src/ChainlinkRateSource.sol";
 import {ERC4626Adapter} from "src/ERC4626Adapter.sol";
+import {SUSDS_MAX_PREMIUM_BPS} from "src/SusdsAdapter.sol";
 import {MetaVifi} from "src/MetaVifi.sol";
 import {MetaVifiFloatStrategy} from "src/MetaVifiFloatStrategy.sol";
 import {SSAMMHook} from "src/SSAMMHook.sol";
@@ -80,7 +81,7 @@ library Deploy {
     /// @dev `SusdsAdapter.maxPremiumBps`, how far above par sUSDS may be priced before a
     /// deploy into that venue refuses, bps. Section 8's second bucket for `max_gain_bps`'s
     /// reason: a ViFi risk decision an operator retunes per deployment, with the immutable
-    /// outer range left in Solidity as `SusdsAdapter.MAX_PREMIUM_BPS` — canon's "inside the
+    /// outer range left in Solidity as `SUSDS_MAX_PREMIUM_BPS` — canon's "inside the
     /// deploy-time ranges" split (`core-maths.md:427`, the G-48 pattern).
     /// @dev GUARDED HERE BECAUSE ONE END DOES NOT REVERT AND THE OTHER REVERTS TOO LATE. Zero
     /// is what a missing or misspelled key parses to, and `SusdsAdapter`'s constructor accepts
@@ -91,7 +92,7 @@ library Deploy {
     /// one place and names the key in the failure.
     function resolveSusdsMaxPremiumBps(string memory toml) internal pure returns (uint256 bps) {
         bps = _tolerantUint(toml, ".ayc.susds_max_premium_bps");
-        require(bps != 0 && bps <= 5_000, "susds_max_premium_bps");
+        require(bps != 0 && bps <= SUSDS_MAX_PREMIUM_BPS, "susds_max_premium_bps");
     }
 
     /// @notice One VFE's registration parameters, assembled from its per-currency TOML plus
