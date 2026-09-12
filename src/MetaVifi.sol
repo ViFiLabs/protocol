@@ -2176,6 +2176,24 @@ contract MetaVifi is IMetaVifi {
     /// subtractions are `unchecked` deliberately — fee growth is a wrapping accumulator by
     /// design, and v4 relies on the wrap cancelling (`Pool.sol`'s own `unchecked` blocks do the
     /// same). A checked subtraction here would revert on a pool that had simply wrapped.
+    /// @dev `PoolManager.donate` IS PERMISSIONLESS AND CANNOT INFLATE THIS NUMBER, which is
+    /// worth writing down because the `unchecked` above invites the opposite reading. Three
+    /// things close it, each pinned in `test/PositionFees.t.sol`:
+    ///   1. The multiply cannot overflow BY TYPE. `FullMath.mulDiv` reverts past `2^256` via
+    ///      `require(denominator > prod1)` (`FullMath.sol:31`), and here `prod1` is
+    ///      `floor(a*b / 2^256)` with `a` a `uint256` and `b` a `uint128` — so `a*b < 2^384`
+    ///      and `prod1 < 2^128`, which is the denominator. That require cannot fire.
+    ///   2. The subtraction cannot wrap INTO a large number. Both boundary ticks are the
+    ///      full-range extremes, which the price can never leave, so their `feeGrowthOutside`
+    ///      is frozen at the mint and `feeGrowthInside` only rises — leaving the modular
+    ///      subtraction recovering a true delta, which is the whole reason it must stay
+    ///      `unchecked`.
+    ///   3. A donation credits this position AT MOST what the donor transferred. `donate`
+    ///      raises global growth by `D * Q128 / L` (`Pool.sol:474`), so a position holding
+    ///      `liq` of the pool's `L` reads back `D * liq / L <= D`. The mark rises only by value
+    ///      actually delivered, which makes a donation a gift rather than a vector.
+    /// No bound is added on `owed0`/`owed1` for that reason: a guard on a state no call can
+    /// reach is dead code that reads as a live threat model (AGENTS.md section 11).
     /// @dev Reading rather than collecting: this is a `view`, so it cannot settle the fees into
     /// the position. `navL()` therefore counts value the pool still custodies. That is the same
     /// posture the principal legs take — they are marked in place too, not withdrawn.
