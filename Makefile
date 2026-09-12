@@ -102,7 +102,7 @@ test-pr:
 test-ci:
 	@FOUNDRY_PROFILE=ci $(FORGE) test --isolate
 
-# The POC suite (DESIGN.md, branch poc/external-infra). 49 of its 55 tests are fork
+# The POC suite. 49 of its 55 tests are fork
 # tests against pinned Base mainnet — ForkFixture calls createSelectFork itself and
 # fails loudly on an unset RPC_BASE rather than skipping, so a green run means the
 # fork was real for every test that inherits it. The guard turns that failure into

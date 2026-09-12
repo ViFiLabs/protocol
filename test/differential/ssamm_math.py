@@ -9,7 +9,7 @@ readily as with a correct one, since both sides would be wrong together. Solving
 invariant equation itself -- the one thing both sides claim to satisfy, by a different
 numerical method -- means a wrong derivation shows up as disagreement.
 
-The invariant, n = 2, Ann = 4A, S = x + y, P = x*y (DESIGN.md / task brief):
+The invariant, n = 2, Ann = 4A, S = x + y, P = x*y:
     Ann*S + D = Ann*D + D^3 / (4*P)
 restated as a residual to root-find, holding whichever of D or the missing reserve is
 unknown:

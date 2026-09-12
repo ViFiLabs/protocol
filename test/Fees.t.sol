@@ -282,7 +282,7 @@ contract FeesTest is RouteTest {
     }
 
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
-    /*        D1: navL takes Q_U and does not take B_U            */
+    /*            navL takes Q_U and does not take B_U            */
     /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
 
     /// @dev One arm of the differential: register at `alphaBps`, seed the Guarantor book, take
@@ -302,7 +302,7 @@ contract FeesTest is RouteTest {
         arm.fee = c.qU + c.bU;
     }
 
-    /// @notice RULING D1, MADE FALSIFIABLE. `navL()` rises by the `Q_U` share and by no part of
+    /// @notice MADE FALSIFIABLE: `navL()` rises by the `Q_U` share and by no part of
     /// the `B_U` share. Canon puts `Q_U` inside `NAV_LP` (`core-maths.md:661`) as "the vault's
     /// alpha-share of swap fees -- the LPs' income" (`:89`), and puts `B_U` outside it:
     /// Proposition 8's `E_U = NAV_LP + B_U + NAV_U` (`:667`) only closes because `B_U` is a term
@@ -314,8 +314,8 @@ contract FeesTest is RouteTest {
     /// position mark, both parked books, `C_U`) is bit-identical between them, so the gap
     /// between the two deltas is exactly the fee, and it is exactly the fee ONLY IF `navL` reads
     /// one bucket and not the other.
-    /// @dev Production change this catches, and the single most likely wrong turn in this
-    /// milestone: adding `c.bU` beside `c.qU` in `navL()`'s loop makes the two arms move by the
+    /// @dev Production change this catches, and the single most likely wrong turn in the fee
+    /// split: adding `c.bU` beside `c.qU` in `navL()`'s loop makes the two arms move by the
     /// SAME amount and collapses the gap to zero. Dropping `c.qU` collapses it to zero from the
     /// other side. Both fail on the last line.
     /// @dev BOTH DELTAS ARE NEGATIVE AT THIS FIXTURE AND THAT IS NOT THE FEE'S DOING. Measured:
@@ -393,8 +393,8 @@ contract FeesTest is RouteTest {
     /*                   gamma = 0 changes nothing                */
     /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
 
-    /// @notice At `gamma = 0` the entry path is exactly what it was before this milestone: the
-    /// whole `Delta^in_U` becomes escrow and neither bucket is written. That is the property
+    /// @notice At `gamma = 0` THE FEE IS INERT ON THE ENTRY PATH: the whole `Delta^in_U`
+    /// becomes escrow and neither bucket is written. That is the property
     /// every other suite in this repo depends on, and they are the real evidence for it -- all
     /// 337 pre-existing tests register at `ForkFixture.GAMMA = 0` and none of them was adjusted.
     /// @dev Asserted here anyway rather than left implicit, because "the rest of the suite still
@@ -414,16 +414,16 @@ contract FeesTest is RouteTest {
     }
 
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
-    /*             D2: the four-term backing bound                */
+    /*                the four-term backing bound                 */
     /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
 
-    /// @notice RULING D2. Canon's singleton bound `M_U = A_U + Sum E_U(i) <= value(USDC + AYC)`
+    /// @notice Canon's singleton bound `M_U = A_U + Sum E_U(i) <= value(USDC + AYC)`
     /// (`core-maths.md:154`) over the FULL four-term escrow `E_U = S_U + Q_U + B_U + H_U`
     /// (`:147`), asserted after a fee-bearing entry with real dollars in the venue.
-    /// @dev THE SECOND ASSERTION IS THE RULING. `Ayc.t.sol` asserted this bound as
+    /// @dev THE SECOND ASSERTION IS THE POINT. `Ayc.t.sol` asserted this bound as
     /// `aU + Sum (sU + hU)`, which was the same number only while `Q_U = B_U = 0`. Here the gap
     /// that three-term sum leaves against the backing is measured, and it is exactly the fee --
-    /// so the pre-M5 form would have passed this state while under-reporting `M_U` by 30 USDC.
+    /// so the three-term form would have passed this state while under-reporting `M_U` by 30 USDC.
     /// @dev THE VENUE TERM IS MADE REAL FIRST. Half the float is deployed into the ERC-4626
     /// adapter before the entry, so `aycValue()` is nonzero and the right-hand side is a claim
     /// about backing rather than about an idle balance -- `Ayc.t.sol`'s own non-vacuity
@@ -574,7 +574,7 @@ contract FeesTest is RouteTest {
         assertEq(arm.sUDrop - arm.qU - arm.bU, arm.usdcOut, "Delta E_U = -Delta_U(1-gamma), exactly what left");
     }
 
-    /// @notice RULING D3, MADE FALSIFIABLE. The skim is TERMINAL: `ExitMath.optimalR` solves
+    /// @notice MADE FALSIFIABLE: the skim is TERMINAL -- `ExitMath.optimalR` solves
     /// against the untouched `Delta^exit_F`, and `gamma` changes the USDC leg and nothing else.
     /// Canon states it as a design constraint rather than a convention -- "the fee is a terminal
     /// skim on the USDC leg; the swap and the quadratic are fee-free physics" (`:371`).
@@ -618,7 +618,7 @@ contract FeesTest is RouteTest {
         assertEq(free.qU + free.bU, 0, "the fee-free arm books nothing into either");
     }
 
-    /// @notice At `gamma = 0` the exit is exactly what it was before this milestone: the whole
+    /// @notice At `gamma = 0` THE FEE IS INERT ON THE EXIT PATH TOO: the whole
     /// redemption is paid out and neither bucket is written. Every one of the 360 pre-existing
     /// tests runs at `ForkFixture.GAMMA = 0` and none was adjusted, which is the real evidence;
     /// this states it in the code as well.
@@ -659,7 +659,7 @@ contract FeesTest is RouteTest {
     }
 
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
-    /*        the round trip: both legs, and D1 across them        */
+    /*       the round trip: both legs, and navL across them       */
     /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
 
     /// @dev One arm of the round-trip differential: register at `alphaBps`, seed the Guarantor
@@ -685,11 +685,11 @@ contract FeesTest is RouteTest {
     }
 
     /// @notice The round trip end to end at a live `gamma`: what the user pays across both legs,
-    /// what each leg booked, and RULING D1 carried onto the exit -- `navL()` moves by the `Q_U`
+    /// what each leg booked, and the `Q_U`-only rule carried onto the exit -- `navL()` moves by the `Q_U`
     /// share of BOTH fees and by no part of the `B_U` share. Canon puts `Q_U` inside `NAV_LP`
     /// (`core-maths.md:661`) and makes Beta the separate claimant `pi_U` (Proposition 9, `:671`),
     /// with `:686` blunt that "`B_U` accrues only to `S_G`".
-    /// @dev THE DIFFERENTIAL IS THE SAME ONE TASK 2 USED, EXTENDED OVER TWO ROWS. Two arms from
+    /// @dev THE DIFFERENTIAL IS THE ENTRY-ONLY ONE ABOVE, EXTENDED OVER TWO ROWS. Two arms from
     /// one snapshot, identical in everything but `alphaBps`: the first sends every fee to `Q_U`,
     /// the second every fee to `B_U`. The AMM cost, the position mark, both parked books and
     /// `C_U` are bit-identical between them, so the gap between the two `navL` deltas is exactly

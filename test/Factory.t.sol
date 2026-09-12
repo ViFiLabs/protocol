@@ -89,11 +89,10 @@ contract TwoFacedFiat is ERC20 {
     }
 }
 
-/// @notice `ViFiFactory.createCurrency` against the rented stack (DESIGN-createCurrency.md
-/// D15/D16). The headline property is CM section 5.8 Definition 10's seeding rule — the
-/// vpAMM opens at the PARALLEL price `rho = I_R`, not at `O_R` — which milestone 1 got
-/// wrong and which every assertion in `test_createCurrency_opensTheVpammAtTheParallelPrice`
-/// exists to pin.
+/// @notice `ViFiFactory.createCurrency` against the rented stack. The headline property is
+/// CM section 5.8 Definition 10's seeding rule — the vpAMM opens at the PARALLEL price
+/// `rho = I_R`, not at `O_R` — which every assertion in
+/// `test_createCurrency_opensTheVpammAtTheParallelPrice` exists to pin.
 /// @dev v4-core's `Currency` is aliased to `V4Currency` here for the same reason it is in
 /// `MetaVifi.sol`: `MetaVifi.Currency` is the registry entry and both types appear below.
 contract FactoryTest is ForkFixture {
@@ -131,7 +130,7 @@ contract FactoryTest is ForkFixture {
     // parameter, not the size of the genesis.
     uint256 internal constant SMALL_PROVISION = 1_000e6;
 
-    // Registration-fixed per DESIGN-createCurrency.md D17.
+    // Registration-fixed at construction.
     uint256 internal constant SSAMM_A = 1_000;
     uint256 internal constant SSAMM_FEE = 0;
     uint24 internal constant VPAMM_FEE = 0;
@@ -233,8 +232,8 @@ contract FactoryTest is ForkFixture {
     /// @dev The liquidity in a currency's vpAMM position, read out of the PoolManager under
     /// the key a `PositionManager` mint uses: owner `PositionManager`, salt
     /// `bytes32(tokenId)`. Read through v4's OWN accounting rather than through the
-    /// periphery's `getPositionLiquidity`, so the two are still independent when Task 6
-    /// points `navLP` at the token and asserts they agree.
+    /// periphery's `getPositionLiquidity`, so the two stay independent where `navLP` points at
+    /// the token and asserts they agree.
     function _vpammLiquidity(bytes32 id) internal view returns (uint128 liquidity) {
         (liquidity,,) = StateLibrary.getPositionInfo(
             IPoolManager(Addresses.POOL_MANAGER),
@@ -394,11 +393,11 @@ contract FactoryTest is ForkFixture {
         });
     }
 
-    /// @dev The whole point of the redesign. `rho == I_R` is Definition 10's seeding rule
+    /// @dev THE HEADLINE PROPERTY. `rho == I_R` is Definition 10's seeding rule
     /// `Y_F = I_R * X_R` read back out of Uniswap; `P_R == O_R` is the supply ratio
-    /// `S_F/S_R` falling out of the mint; `D == FMR` is the two together. Milestone 1
-    /// seeded at `O_R`, which makes the first assertion read ~1333 against ~66.65 and the
-    /// third read `2*O_R` against `FMR` — see the mutation record in the task report.
+    /// `S_F/S_R` falling out of the mint; `D == FMR` is the two together. Seeding at `O_R`
+    /// instead makes the first assertion read ~1333 against ~66.65 and the third read
+    /// `2*O_R` against `FMR`, measured by mutation.
     function test_createCurrency_opensTheVpammAtTheParallelPrice() public {
         bytes32 id = _createNgn();
         assertApproxEqRel(meta.rho(id), PREMIUM, 1e15, "rho == I_R, not O_R");
@@ -467,15 +466,15 @@ contract FactoryTest is ForkFixture {
         // is exactly the pool's own and BOTH legs are consumed whole. Seed the same amounts
         // into a pool opened at O_R instead and the reserve leg comes back ~20x oversized,
         // stranded on the core — which is what makes this assertion, not just the price
-        // one, fail under the milestone-1 defect.
+        // one, fail against a pool seeded at O_R.
         assertApproxEqRel(
             c.rt.balanceOf(Addresses.POOL_MANAGER), g.xR, 1e6, "X_R is consumed whole, not stranded on the core"
         );
     }
 
-    /// @dev The position is the core's, not a periphery NFT's — D9, and the reason the POC
-    /// can claim custody at all. D21 moves the minting through v4's `PositionManager` in
-    /// M2b; the position stays `MetaVifi`'s either way, which is the half this asserts.
+    /// @dev The position is the core's, not a periphery NFT's, which is the reason the POC
+    /// can claim custody at all. The minting runs through v4's `PositionManager`; the
+    /// position stays `MetaVifi`'s either way, which is the half this asserts.
     /// @dev Also pins the float accounting: aU falls by exactly the `(1-zeta)` draw while the
     /// USDC itself never moves. `navL()` now books what that draw bought —
     /// `test_navL_sumsEveryRegisteredCurrency` here and
@@ -499,7 +498,7 @@ contract FactoryTest is ForkFixture {
         assertEq(meta.currency(id).rt.totalSupply(), g.xR, "X_R = S_R, all of it minted");
     }
 
-    /// @dev D21: the position is minted through v4's `PositionManager`, so custody is now an
+    /// @dev The position is minted through v4's `PositionManager`, so custody is an
     /// ERC-721 that `MetaVifi` holds rather than a v4 position keyed directly to `MetaVifi`.
     /// Both halves are asserted, because either alone is satisfiable by an implementation
     /// that lost the other — a `tokenId` recorded against a token somebody else owns, or a
@@ -631,7 +630,7 @@ contract FactoryTest is ForkFixture {
             + g.cU / 1e12;
     }
 
-    /// @dev The headline of this change (D19): the G-book's venue is a Uniswap v4 pool
+    /// @dev The G-book's venue is a Uniswap v4 pool
     /// carried by the ssAMM hook, not a Curve pool, so both of a currency's pools now live
     /// on one PoolManager and a single router can chain a swap across them.
     /// @dev The pool opens EMPTY — the hook custodies the reserves and nothing has
@@ -796,7 +795,7 @@ contract FactoryTest is ForkFixture {
         _createWithA("vBIG", SSAMM_A_CEILING, h);
     }
 
-    /// @dev `f^ss` is registration-fixed at zero (D17) and the hook that replaced Curve
+    /// @dev `f^ss` is registration-fixed at zero and the hook that replaced Curve
     /// prices with no fee term at all. Curve used to charge whatever was registered; the
     /// hook cannot, so a nonzero `ssammFee` would register a currency whose declared fee is
     /// silently never taken. Refused at the door instead.
@@ -825,8 +824,8 @@ contract FactoryTest is ForkFixture {
         );
     }
 
-    /// @dev The mirror of `test_createCurrency_refusesANonZeroSsammFee`, and the reason M5
-    /// exists: a fee inside the vpAMM pool invalidates canon's Definition 7 root outright.
+    /// @dev The mirror of `test_createCurrency_refusesANonZeroSsammFee`, and the reason the
+    /// refusal exists: a fee inside the vpAMM pool invalidates canon's Definition 7 root outright.
     /// `ExitMath.optimalR` (`ExitMath.sol:46`) solves the exit quadratic against a FEE-FREE
     /// constant product -- no fee term appears anywhere in its discriminant -- so a
     /// fee-bearing pool makes the exercise leg come up short of what the root predicted.
@@ -863,7 +862,7 @@ contract FactoryTest is ForkFixture {
     }
 
     /// @dev The check that replaces the trust the factory-wide immutable used to carry, and
-    /// the reason taking the hook from the caller is safe (D30 reversed). A v4 hook declares
+    /// the reason taking the hook from the caller is safe. A v4 hook declares
     /// nothing: its permissions ARE the bottom 14 bits of its address, so the factory reads
     /// the address exactly as v4 will and refuses anything but `BaseCustomCurve`'s five bits.
     /// @dev Both wrong addresses are a REAL mined hook with ONE bit moved, not random ones.
@@ -948,9 +947,9 @@ contract FactoryTest is ForkFixture {
         _createOnHook("vTKN", address(taken));
     }
 
-    /// @dev The registry's own bookkeeping: the id is enumerable (what Task 6's navL() walks)
-    /// and the three registration parameters read back, since Task 5 re-derives W_F from
-    /// them rather than from stored ledger state (D13).
+    /// @dev The registry's own bookkeeping: the id is enumerable (what `navL()` walks) and the
+    /// three registration parameters read back, since `seedCurrency` re-derives `W_F` from
+    /// them rather than from stored ledger state.
     function test_createCurrency_recordsTheRegistrationParameters() public {
         bytes32 id = _createNgn();
         assertEq(meta.currencyIds(0), id, "the id is enumerable");
@@ -987,7 +986,7 @@ contract FactoryTest is ForkFixture {
         _create(PROVISION, 0, BUFFER, h);
     }
 
-    /// @dev Construction is a configuration act, not a public one (D15) — it draws real
+    /// @dev Construction is a configuration act, not a public one — it draws real
     /// USDC out of the float and hands `W_F` to an address of the caller's choosing.
     function test_createCurrency_revertsIfNotDeployer() public {
         SSAMMHook h = _deployHookFor(SSAMM_A);
@@ -997,7 +996,7 @@ contract FactoryTest is ForkFixture {
     }
 
     /// @dev A second registration at the same id would orphan the first currency's two pools
-    /// and push the id into `currencyIds` twice, which Task 6's navL() then double-counts.
+    /// and push the id into `currencyIds` twice, which `navL()` would then double-count.
     /// The float is deliberately still large enough to fund the second draw, so this reaches
     /// the existence check rather than tripping DrawExceedsMax on the way.
     function test_createCurrency_refusesADuplicateId() public {
@@ -1022,7 +1021,7 @@ contract FactoryTest is ForkFixture {
         _create(400_000e6, PREMIUM, BUFFER, h);
     }
 
-    /// @dev The gate Task 3 added the modifier for and could not yet exercise: only the
+    /// @dev THE ONLY-FACTORY GATE: only the
     /// bound factory may write the registry, because registerCurrency moves the float and
     /// mints both legs.
     function test_registerCurrency_revertsForAnyoneButTheFactory() public {
@@ -1160,7 +1159,7 @@ contract FactoryTest is ForkFixture {
     /// @dev `ZeroPremium` refuses `I_R == 0`, but `Y_F = I_R * X_R / 1e18` floors, so a
     /// premium of 1 wei against a dust provision seeds `Y_F = 0` through a different door —
     /// canon's Errata E-10 condition reached without a zero premium. `GenesisMath.ZeroPoolLeg`
-    /// (task 5's second deliverable) closes that door, refusing at `construct` before
+    /// closes that door, refusing at `construct` before
     /// `createCurrency` deploys anything.
     ///
     /// Before that guard existed this input passed both refusals, deployed FT, RT, the ssAMM
@@ -1174,8 +1173,8 @@ contract FactoryTest is ForkFixture {
 
     /// @dev CM section 5.7: "the Issuer's 10% leg seeds the SSAMM — their genesis W_F paired
     /// 1:1 with their rwaFiat". `S_G > 0` from birth is what closes the first-depositor
-    /// inflation surface, and it is now the hook's `shares` ROW rather than an LP balance
-    /// (D22): the hook custodies both reserves, so there is no token for the Issuer to hold.
+    /// inflation surface, and it is the hook's `shares` ROW rather than an LP balance: the
+    /// hook custodies both reserves, so there is no token for the Issuer to hold.
     /// @dev Approves `address(factory)`, not the hook and not the PoolManager.
     /// `seedCurrency` pulls the Issuer's two legs into itself first (the same pull idiom
     /// `MetaVifi._mint` uses) and only then calls `addLiquidity`, so the allowance actually
@@ -1210,7 +1209,7 @@ contract FactoryTest is ForkFixture {
         // is the one moment this is guaranteed rather than merely observed: `addLiquidity` is
         // permissionless, but a registered currency's FT exists only as the vpAMM position,
         // the Issuer's `W_F` and the core's `Z_F`, so no third party has a leg to deposit
-        // with. The one gap this leaves is D36's `MINIMUM_LIQUIDITY` lock on `address(0)`,
+        // with. The one gap this leaves is the `MINIMUM_LIQUIDITY` lock on `address(0)`,
         // which is not a third party — nothing can ever call as the zero address — so it is
         // subtracted out here rather than left to fail the equality.
         assertEq(sG, hook.totalShares() - hook.MINIMUM_LIQUIDITY(), "the Issuer holds the whole spendable G-book");
@@ -1363,7 +1362,7 @@ contract FactoryTest is ForkFixture {
         assertEq(ftReserve, wF, "the whole W_F");
         assertEq(fiatReserve, wF, "an 18-dp counter leg pairs by UNITS: the fiat leg is W_F, not W_F/1e12");
         assertEq(IERC20(fiat18).balanceOf(issuer), 0, "the Issuer's whole fiat leg went in");
-        // D36's MINIMUM_LIQUIDITY lock sits on address(0), not on any spendable holder, so it
+        // The MINIMUM_LIQUIDITY lock sits on address(0), not on any spendable holder, so it
         // is subtracted out here the same way as in the sibling genesis test above.
         SSAMMHook hook = _hookOf(id);
         assertEq(

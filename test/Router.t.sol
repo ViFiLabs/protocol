@@ -15,13 +15,13 @@ import {IPoolManager} from "v4-core/src/interfaces/IPoolManager.sol";
 import {Hooks} from "v4-core/src/libraries/Hooks.sol";
 import {HookMiner} from "v4-periphery/test/shared/HookMiner.sol";
 
-/// @notice `ViFiRouter`'s two core-gated vpAMM swap executors (task 4a; DESIGN-custody.md D5,
-/// D27a, D29a) -- the acyclic half of the router `expansion`/`contraction` (tasks 2/3) will call.
+/// @notice `ViFiRouter`'s two core-gated vpAMM swap executors -- the acyclic half of the router
+/// `expansion`/`contraction` will call.
 /// @dev The fixture is `Mint.t.sol`'s, with one change: a REAL `ViFiRouter` is bound where
 /// that fixture uses `makeAddr("router")`. `expansion`/`contraction` do not exist yet, so every
 /// test below drives the executors the way custody eventually will -- `vm.prank(address(meta))`
 /// plus the approval the real core would grant -- and gets the R/F sitting in `meta`'s own
-/// balance from the real VARQ mint leg (`_mint`, D3), driven through the test harness's
+/// balance from the real VARQ mint leg (`_mint`), driven through the test harness's
 /// `exposed_mint` rather than a raw `ft.mint`/`rt.mint`.
 contract RouterTest is ForkFixture {
     MetaVifiHarness internal meta;
@@ -54,7 +54,7 @@ contract RouterTest is ForkFixture {
     }
 
     /// @dev The hook's permissions are the bottom 14 bits of its address, so it can only be
-    /// deployed at a mined CREATE2 salt (D28) -- `Mint.t.sol`'s own routine.
+    /// deployed at a mined CREATE2 salt -- `Mint.t.sol`'s own routine.
     /// @dev Fills the float through the bound strategy, the only route into aU.
     function _fillFloat(uint256 amount) internal {
         fundUSDC(lp, amount);
@@ -158,9 +158,9 @@ contract RouterTest is ForkFixture {
         );
     }
 
-    /// @notice D5's promise, over real balances: the router ends the call holding neither
-    /// leg of the pair it just swapped. Proven to have teeth by mutation (task-4a-report.md
-    /// Step 5): forwarding one wei less of F than the pool credited fails this assertion.
+    /// @notice THE ROUTER HOLDS NOTHING AT REST, over real balances: the router ends the call
+    /// holding neither leg of the pair it just swapped. Proven to have teeth by mutation:
+    /// forwarding one wei less of F than the pool credited fails this assertion.
     /// @dev A zero balance on the router is necessary but not sufficient -- `_take` paying a
     /// wrong third party would also leave the router at zero, so the core's own balance is
     /// asserted too, closing the gap `test_swapFForRExactOut_deliversExactlyTheRequestedR`

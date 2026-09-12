@@ -36,7 +36,7 @@ contract ERC4626Adapter is BaseAYCAdapter {
     }
 
     /// @dev A 4626 `withdraw` settles in the transaction that asks for it — no queue, no epoch,
-    /// no cooldown, which is what D24 requires. It is NOT a promise the vault can always pay:
+    /// no cooldown, which is what an AYC venue must guarantee. It is NOT a promise the vault can always pay:
     /// a lending vault's withdrawable amount is bounded by liquidity its markets have not lent
     /// out, so "synchronous" here means the settlement mechanism, not unlimited depth.
     function isSynchronous() external pure override returns (bool) {
@@ -57,7 +57,7 @@ contract ERC4626Adapter is BaseAYCAdapter {
     /// partly realizable. On a V2 vault the bound is not merely unenforced but *unobservable*.
     /// Clamping the mark was deliberately not done: it would make ordinary borrowing-demand
     /// spikes read as impairment and trip `markYield`'s fail-closed branch. The bound belongs
-    /// in D33's deferred per-adapter caps and haircuts, fixed at admission by a Curator.
+    /// in the deferred per-adapter exposure caps and haircuts, fixed at admission by a Curator.
     function withdrawableNow() external view returns (uint256) {
         return vault.maxWithdraw(address(this));
     }

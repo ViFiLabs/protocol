@@ -43,11 +43,11 @@ contract AddressesTest is ForkFixture {
         assertEq(IERC20Meta(Addresses.SUSDS).decimals(), 18, "sUSDS dp");
     }
 
-    /// @dev Read through Spark's own `IPSM3`, not a hand-written header, which is the
-    /// rule DESIGN.md states for every vendor that ships Solidity. It costs nothing here —
+    /// @dev Read through Spark's own `IPSM3`, not a hand-written header, which is the rule
+    /// for every vendor that ships Solidity. It costs nothing here —
     /// three accessors are hard to transpose — but it is what makes the spark-psm and
     /// erc20-helpers submodules compile-checked rather than merely declared, so the
-    /// milestone-2 yield leg inherits a submodule this suite has already exercised.
+    /// yield leg inherits a submodule this suite has already exercised.
     function test_psm3BindsTheThreeAssets() public view {
         assertEq(address(IPSM3(Addresses.PSM3).usdc()), Addresses.USDC, "psm usdc");
         assertEq(address(IPSM3(Addresses.PSM3).usds()), Addresses.USDS, "psm usds");
@@ -93,7 +93,7 @@ contract AddressesTest is ForkFixture {
     /// its runtime bytecode, compared against the canonical 69 bytes rather than against
     /// anything read back off this chain. That is what makes it a cross-check: the literal
     /// below is the same on every chain that carries this proxy, so a wrong address or a
-    /// chain-local impostor fails. It matters to `SSAMMHook` because a mined hook (D28) is
+    /// chain-local impostor fails. It matters to `SSAMMHook` because a mined hook is
     /// deployed THROUGH this contract, which makes it the constructor's `msg.sender`.
     function test_create2ProxyIsTheCanonicalOne() public view {
         assertEq(

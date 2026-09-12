@@ -20,7 +20,7 @@ import {IERC4626} from "@openzeppelin/contracts/interfaces/IERC4626.sol";
 /// yield path there. A lending vault accrues from borrower interest, which a fork cannot
 /// advance -- measured, all three Morpho USDC vaults on Base show a `previewRedeem` delta of
 /// exactly 0 over a 30-day warp after a deposit. So yield is proved on sUSDS and depth is
-/// proved here, which is also the first real exercise of D33's multi-venue shape.
+/// proved here, which is also the first real exercise of the multi-venue adapter shape.
 contract ERC4626AdapterTest is ForkFixture {
     // Deliberately far above the 5 units a round trip actually costs, so the ceiling never
     // masks a real gain; `test_valuation_clampsAtTheCeiling` drives it directly instead.
@@ -130,7 +130,7 @@ contract ERC4626AdapterTest is ForkFixture {
         assertEq(tight.valuationInUSDC(), principal + principal / 100, "a 10x donation still marks at basis + 1%");
     }
 
-    /// @dev D24 is about the settlement MECHANISM, and a 4626 withdraw settles in the calling
+    /// @dev Synchronicity is about the settlement MECHANISM, and a 4626 withdraw settles in the calling
     /// transaction -- no queue, no epoch.
     function test_isSynchronous() public view {
         assertTrue(adapter.isSynchronous(), "a 4626 withdraw settles in the transaction that asks");

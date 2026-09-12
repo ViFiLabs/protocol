@@ -13,8 +13,8 @@ import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
 
 /// @notice Canon's funding rule `lambda` (Definition 6, `core-maths.md:236`) at its active
-/// instance `lambda = FR^n`, `n = 1` -- the repricing dial this POC had pinned at WAD from
-/// milestone 1 until M3 built the purse `C_U` for its premium to land in.
+/// instance `lambda = FR^n`, `n = 1` -- the repricing dial this POC pinned at WAD until the
+/// purse `C_U` existed for its premium to land in.
 /// @dev THE RULE IS ONE MULTIPLICATION AND THE TESTS ARE ABOUT WHERE IT IS *NOT* APPLIED.
 /// Theorem 1's P1 row (`:597`) reads `+Delta_U | +Delta_U*lambda | ...` and P7's (`:603`)
 /// `+u | +u*lambda | ...`: `lambda` sits on `Delta S_R` ALONE and `Delta S_F` is `Delta_U*O_R`
@@ -175,9 +175,8 @@ contract LambdaTest is ForkFixture {
     /// Genesis mints `S_F = mulDiv(X_R, O_R, WAD)` against `S_R = X_R` (`GenesisMath:60-61`),
     /// so `P_R` is `O_R` to the wei and `FR` is `1e18` with no rounding slack at all. An
     /// `assertApproxEqAbs` here would let a rule that merely passes NEAR par through, and
-    /// the whole reason `lambda = 1` had to hold at `FR = 1` before this task could ship is
-    /// that it makes the pinned build a special case of the live one rather than a
-    /// contradiction of it.
+    /// the whole reason `lambda = 1` has to hold at `FR = 1` is that it makes the pinned build
+    /// a special case of the live one rather than a contradiction of it.
     /// @dev Production change this catches: any funding rule that is not `1` at parity --
     /// an off-by-one in either `mulDiv`, or a rule expressed as `O_R/P_R` (which is also 1
     /// here, and is caught by the two directional tests instead).
@@ -257,7 +256,7 @@ contract LambdaTest is ForkFixture {
         assertEq(fr == 1e18, lam == 1e18, "I1's equality case: lambda is one exactly when FR is");
     }
 
-    /// @notice Ruling D1, and the single most load-bearing assertion in this file: `lambda`
+    /// @notice THE SINGLE MOST LOAD-BEARING ASSERTION IN THIS FILE: `lambda`
     /// scales the R leg and the fiat leg mints at `O_R` regardless.
     /// @dev BOTH LEGS ARE PINNED AGAINST INDEPENDENTLY DERIVED NUMBERS, not against each
     /// other, and MEASUREMENT is why. Theorem 1's P1 row (`core-maths.md:597`) is
@@ -322,9 +321,9 @@ contract LambdaTest is ForkFixture {
 
     /// @notice The pinned build as a special case of the live one: at `FR = 1` the premium
     /// is identically zero, so an expansion leaves `C_U` exactly where it found it.
-    /// @dev WHY THIS IS NOT A TRIVIAL TEST. `lambda = 1` made the slice identically zero for
-    /// four milestones, so every purse assertion written before this task passes vacuously;
-    /// this one says the parity case survived unpinning rather than merely that it once held.
+    /// @dev WHY THIS IS NOT A TRIVIAL TEST. A `lambda` pinned at 1 makes the slice identically
+    /// zero, so every purse assertion written against the pinned rule passes vacuously;
+    /// this one says the parity case survives unpinning rather than merely that it once held.
     /// It is also the regression that would fire if `lambda` were ever wired to a rule that
     /// misses par -- the same failure `test_lambda_isOneAtParity` catches in the view, caught
     /// here in the money.
@@ -386,16 +385,16 @@ contract LambdaTest is ForkFixture {
         assertGt(meta.lambda(id), 0.5e18, "but nearer to it than the 1/2 it started at");
     }
 
-    /// @notice Ruling D3, discharged directly: Proposition 8 (`core-maths.md:669`) is
+    /// @notice DISCHARGED DIRECTLY: Proposition 8 (`core-maths.md:669`) is
     /// lambda-INDEPENDENT, and `navL()` still rises by the dollars in less the rise in the
     /// user's liability when `lambda = 1/2`.
-    /// @dev THE M2D TEST COULD NOT ANSWER THIS AND IT IS NOT ITS FAULT.
+    /// @dev THE PARITY-ONLY FIXTURE COULD NOT ANSWER THIS AND IT IS NOT ITS FAULT.
     /// `ExpansionTest.test_expansion_raisesNavLByTheDollarsLessTheUserLiability` runs against
     /// the Chainlink feed at a pinned block, and genesis opens at `P_R = O_R`, so that
-    /// fixture can only ever express `FR = 1`. It passes untouched after this task, which
+    /// fixture can only ever express `FR = 1`. It passes untouched once `lambda` is live, which
     /// says the identity survives at parity -- not that it survives the funding rule. This
     /// test is the same assertion on the same identity, moved onto a source that can leave
-    /// par, and it is where D3 actually gets settled.
+    /// par, which is where lambda-independence actually gets settled.
     /// @dev THE ASSERTION IS COPIED, NOT REDERIVED, so a divergence between the two is a
     /// divergence in the SOURCE and not in two authors' algebra: `V_F(W_F)` is the
     /// circulating fiat marked at `1/D`, and the claim is
@@ -530,7 +529,7 @@ contract LambdaTest is ForkFixture {
     /// merely inexact; what is being defended here is that arbitrarily large trades are safe,
     /// so the size is chosen to be far outside the budget rather than adjacent to it.
     /// @dev BOTH MUTATIONS WERE RUN AND BOTH LAND HERE. `_fundedR` reduced to the raw
-    /// `mulDiv(wad, lam, 1e18)` Task 1 shipped fails this test at
+    /// `mulDiv(wad, lam, 1e18)` fails this test at
     /// `HeadroomNegative(137_500, 237_500)` -- thrown out of `navL()`, on state the mint had
     /// already committed. Moving its budget read below `_mintLegs`' `c.sU += usdcIn` (so the
     /// cap is sized off the purse the trade has already grown) fails it at

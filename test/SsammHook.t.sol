@@ -182,14 +182,14 @@ contract UnlockCallbackAttacker is IUnlockCallback {
     }
 }
 
-/// @notice The ssAMM hook rebased on OpenZeppelin's `BaseCustomCurve` (D35): its permissions,
+/// @notice The ssAMM hook, built on OpenZeppelin's `BaseCustomCurve`: its permissions,
 /// its one-shot pool binding, its reserve ledger, its `S_G` share ledger and its curve.
 /// @dev A fork test because the hook is deployed against the RENTED PoolManager at
 /// `Addresses.POOL_MANAGER` and holds its reserves inside it as ERC-6909 claims. Deploying
 /// a local PoolManager would need a floating pragma (v4-core pins 0.8.26 exactly) and would
 /// prove nothing the rented one does not.
-/// @dev ONE hook serves ONE pool now, so every test needing a second pool mines a second hook
-/// through `_deployHookFor`. That is the whole shape change D35 buys.
+/// @dev ONE hook serves ONE pool, so every test needing a second pool mines a second hook
+/// through `_deployHookFor`.
 /// @dev v4-core's `Currency` is aliased to `V4Currency` for the same collision `MetaVifi.sol`
 /// and `ViFiFactory.sol` alias around.
 contract SsammHookTest is ForkFixture {
@@ -202,7 +202,7 @@ contract SsammHookTest is ForkFixture {
     PoolId internal id;
     bool internal ftIsCurrency0;
 
-    // A^ss, registration-fixed per DESIGN-createCurrency.md D17.
+    // A^ss, registration-fixed at construction.
     uint256 internal constant SSAMM_A = 100;
 
     uint24 internal constant SSAMM_FEE = 0;
@@ -278,7 +278,7 @@ contract SsammHookTest is ForkFixture {
     /*  permissions  */
 
     /// @dev The hook's permissions are not a struct v4 reads -- they are the bottom 14 bits
-    /// of its address, which is why deployment needs a mined CREATE2 salt (D28). Five bits
+    /// of its address, which is why deployment needs a mined CREATE2 salt. Five bits
     /// now rather than three: `BaseCustomCurve` also takes `beforeInitialize` (to bind the
     /// pool) and `beforeRemoveLiquidity` (to refuse a tick position on the way out too).
     function test_hookAddressEncodesItsPermissions() public view {
@@ -327,7 +327,7 @@ contract SsammHookTest is ForkFixture {
         new SSAMMHook(IPoolManager(Addresses.POOL_MANAGER), SSAMM_A);
     }
 
-    /// @dev Mining is the CALLER's job from M2e on -- one hook per currency, mined off-chain
+    /// @dev Mining is the CALLER's job -- one hook per currency, mined off-chain
     /// before `createCurrency` -- so the deployment route that matters is `forge script`'s
     /// `new X{salt: ...}`, which goes through the canonical deterministic-deployment proxy.
     /// This drives the REAL proxy on the fork rather than a local CREATE2, so the address the
@@ -351,7 +351,7 @@ contract SsammHookTest is ForkFixture {
     /*  the one-shot binding  */
 
     /// @dev The pool key and both leg scales are frozen by the v4 `initialize` call itself,
-    /// which is the ordering trap D35 turns on: `A` can be a constructor immutable but the
+    /// which is the ordering trap this shape turns on: `A` can be a constructor immutable but the
     /// scales cannot, because the FT does not exist when the hook's address is mined.
     function test_beforeInitialize_bindsTheKeyAndFreezesBothScales() public view {
         assertEq(hook.amplification(), SSAMM_A, "A^ss came from the constructor");
@@ -367,10 +367,10 @@ contract SsammHookTest is ForkFixture {
         assertEq(hook.totalShares(), 0, "and with no shares outstanding");
     }
 
-    /// @dev The property that makes one hook one pool, and the reason D30 is reversed. A
+    /// @dev The property that makes one hook one pool. A
     /// second key naming this hook cannot be initialized at all, so no rival key can ever
-    /// address this hook's reserves -- the D36 Part B assumption is strictly weaker here than
-    /// it was under the multi-pool hook.
+    /// address this hook's reserves -- the competing-`PoolKey` assumption is strictly weaker
+    /// here than it would be under a hook serving every pool.
     function test_beforeInitialize_refusesASecondPool() public {
         (PoolKey memory rival,) = _keyFor(hook, address(ft), Addresses.CNGN, 1);
 
@@ -445,7 +445,7 @@ contract SsammHookTest is ForkFixture {
         (uint256 a0, uint256 a1) = _legs(FT_LEG, FIAT_LEG);
         uint256 minted = _add(hook, lp, address(0), a0, a1);
 
-        // D36: MINIMUM_LIQUIDITY (1000 wei of shares) is locked out of the first deposit, so
+        // MINIMUM_LIQUIDITY (1000 wei of shares) is locked out of the first deposit, so
         // the depositor is credited D minus that lock rather than the whole of D.
         assertEq(minted, FIRST_DEPOSIT_SHARES - hook.MINIMUM_LIQUIDITY(), "shares == D - MINIMUM_LIQUIDITY");
         assertEq(hook.totalShares(), FIRST_DEPOSIT_SHARES, "the whole supply, lock included, is D");
@@ -479,7 +479,7 @@ contract SsammHookTest is ForkFixture {
         uint256 third = _add(hook, issuer, address(0), h0, h1);
         assertEq(third, FIRST_DEPOSIT_SHARES / 2, "half the pool's size mints half the first deposit");
         assertEq(hook.shares(issuer), FIRST_DEPOSIT_SHARES + FIRST_DEPOSIT_SHARES / 2, "the depositor's running total");
-        // lp made the first deposit, so its own balance is D minus the D36 lock, not the
+        // lp made the first deposit, so its own balance is D minus the lock, not the
         // whole of D -- the later deposits above are unaffected by that lock either way.
         assertEq(hook.shares(lp), FIRST_DEPOSIT_SHARES - hook.MINIMUM_LIQUIDITY(), "and nobody else's balance moved");
     }
@@ -542,7 +542,9 @@ contract SsammHookTest is ForkFixture {
         (uint256 a0, uint256 a1) = _legs(FT_LEG, FIAT_LEG);
         uint256 minted = _add(hook, lp, issuer, a0, a1);
 
-        assertEq(minted, FIRST_DEPOSIT_SHARES - hook.MINIMUM_LIQUIDITY(), "D minus the D36 lock is minted");
+        assertEq(
+            minted, FIRST_DEPOSIT_SHARES - hook.MINIMUM_LIQUIDITY(), "D minus the MINIMUM_LIQUIDITY lock is minted"
+        );
         assertEq(
             hook.shares(issuer), FIRST_DEPOSIT_SHARES - hook.MINIMUM_LIQUIDITY(), "credited to the named recipient"
         );
@@ -606,9 +608,9 @@ contract SsammHookTest is ForkFixture {
         hook.addLiquidity(p);
     }
 
-    /*  D36: MINIMUM_LIQUIDITY lock  */
+    /*  the MINIMUM_LIQUIDITY lock  */
 
-    /// @notice D36: `MINIMUM_LIQUIDITY` is burned to `address(0)` on the pool's first
+    /// @notice `MINIMUM_LIQUIDITY` is burned to `address(0)` on the pool's first
     /// deposit. Three properties in one test: the depositor is short exactly the lock, the
     /// lock sits INSIDE `totalShares` rather than being an extra mint nobody paid for, and
     /// the lock is not attributable to any address that could ever call `removeLiquidity` --
@@ -653,14 +655,14 @@ contract SsammHookTest is ForkFixture {
         tinyHook.addLiquidity(_addParams(500, 500, address(0)));
     }
 
-    /// @notice The property D36 exists for: once every withdrawable holder has burned
+    /// @notice The property the lock exists for: once every withdrawable holder has burned
     /// everything they hold, `totalShares` does not fall to zero -- it stops at
     /// `MINIMUM_LIQUIDITY`, forever, so the pool can never be re-entered through the
     /// `supply == 0` branch as though it had never been funded.
     function test_removeLiquidity_cannotDrainTheLockedShares() public {
         uint256 minted = _deposit(lp, FT_LEG, FIAT_LEG);
         uint256 lock = hook.MINIMUM_LIQUIDITY();
-        assertEq(hook.totalShares(), FIRST_DEPOSIT_SHARES, "D36: totalShares includes the lock");
+        assertEq(hook.totalShares(), FIRST_DEPOSIT_SHARES, "totalShares includes the lock");
 
         // lp holds everything EXCEPT the lock -- burn all of it.
         vm.prank(lp);
@@ -704,9 +706,9 @@ contract SsammHookTest is ForkFixture {
         assertEq(r0, expected0, "reserve0 halved");
         assertEq(r1, expected1, "reserve1 halved");
         assertEq(hook.totalShares(), FIRST_DEPOSIT_SHARES / 2, "supply halved");
-        // lp's own row started at D minus the D36 lock, not the whole of D, so it lands
+        // lp's own row started at D minus the lock, not the whole of D, so it lands
         // MINIMUM_LIQUIDITY below the halved totalShares figure -- the lock never left
-        // address(0), which is exactly the property Part A exists for.
+        // address(0), which is exactly the property the lock exists for.
         assertEq(
             hook.shares(lp), FIRST_DEPOSIT_SHARES / 2 - hook.MINIMUM_LIQUIDITY(), "and so did the holder's ledger row"
         );
@@ -886,8 +888,8 @@ contract SsammHookTest is ForkFixture {
         assertApproxEqRel(spent, SWAP_IN_FT, 1e12, "the two directions read the same curve");
     }
 
-    /// @dev `A^ss` is per HOOK now, not per `PoolId` -- which is what D30's reversal costs and
-    /// buys. Two hooks over the same pair with the SAME reserves and different `A` must price
+    /// @dev `A^ss` is per HOOK, not per `PoolId` -- which is what one hook serving one pool costs
+    /// and buys. Two hooks over the same pair with the SAME reserves and different `A` must price
     /// the same trade differently, which a hook holding `A` as a constant cannot do.
     function test_swap_readsThisPoolsAmplification() public {
         SSAMMHook lowHook = _deployHookFor(SSAMM_A_LOW);
@@ -986,8 +988,8 @@ contract SsammHookTest is ForkFixture {
     /// @dev The neighbour a wei below is asserted too, and it is the sharper half: it does NOT
     /// reach the zero, and it still fails -- as `SsammMath.DidNotConverge`, because the curve
     /// cannot be solved that far out. Two adjacent inputs, two DIFFERENT named refusals, no
-    /// panic between them. That is the distinction this task exists to keep: a trade with no
-    /// route says which kind of no route it is.
+    /// panic between them. That is the distinction the named refusals exist to keep: a trade
+    /// with no route says which kind of no route it is.
     function test_swap_revertsWhenTheCurveSolvesTheOutputLegToZero() public {
         _deposit(lp, FT_LEG, FIAT_LEG);
         SsammSwapRouter router = _router();

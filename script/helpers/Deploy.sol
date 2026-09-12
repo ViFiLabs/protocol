@@ -176,7 +176,7 @@ library Deploy {
     }
 
     /// @notice The Yearn `TokenizedStrategy` singleton the float strategy delegatecalls.
-    /// @dev THE ONE GUARD THAT TURNS D67's SILENT FAILURE INTO A REFUSAL.
+    /// @dev THE ONE GUARD THAT TURNS THIS SILENT FAILURE INTO A REFUSAL.
     /// `MetaVifiFloatStrategy` extends Yearn's `BaseStrategy`, which holds no logic of its
     /// own: every vault-facing entry point — `deposit`, `withdraw`, `report`, `maxWithdraw`,
     /// the ERC-20 share surface — arrives through its fallback and is `DELEGATECALL`ed to a
@@ -186,7 +186,7 @@ library Deploy {
     /// forever with no revert anywhere to say so.
     /// @dev IT GUARDS THE CHAIN, NOT THE PIN, and the split is worth stating. The chain is a
     /// free input (`--chain-id` / `--rpc-url`) and this is where it is checked. The OTHER
-    /// half of D67 — a `forge update` or careless re-pin moving `lib/tokenized-strategy` off
+    /// half of the hazard — a `forge update` or careless re-pin moving `lib/tokenized-strategy` off
     /// the `v3.0.4` tag onto Yearn's master, whose `BaseStrategy` carries a Foundry test
     /// placeholder instead — cannot be caught from here, because this constant would still
     /// hold code while the strategy pointed elsewhere. That one is `test/FloatStrategy.t.sol`
@@ -268,8 +268,8 @@ library Deploy {
     /// @notice The float vault: a Yearn tokenized strategy whose deposit is
     /// `MetaVifi.putFloat` and whose withdrawal is `drawFloat`, marked at `navL()`.
     /// @dev THIS CONTRACT IS THE `vifiUSDC` SLOT, and there is no second one to wait for.
-    /// D25 keeps the LP-facing vault RENTED — a Yearn ERC-4626 rather than a first-party
-    /// ERC-7540 async vault, "the one component nobody deploys for us" — so the whole
+    /// The LP-facing vault stays RENTED — a Yearn ERC-4626 rather than a first-party
+    /// ERC-7540 async vault, the one component nobody deploys for us — so the whole
     /// first-party half of vifiUSDC is this strategy, and Yearn's `TokenizedStrategy`
     /// singleton supplies every vault-facing entry point through its fallback. An LP
     /// deposits into the address this returns.
@@ -369,8 +369,8 @@ library Deploy {
     /// @notice Searches for a CREATE2 salt at which `SSAMMHook(poolManager, a)` lands on an
     /// address whose bottom 14 bits are exactly `SSAMM_HOOK_FLAGS`.
     /// @dev THE ONE SOURCE OF TRUTH FOR THE MINE, shared by `script/03_CreateCurrency.s.sol`
-    /// and by `test/ForkFixture._deployHookFor`. A v4 hook's permissions ARE its address bits
-    /// (D28), so the hook exists only at a salt found by search — and since
+    /// and by `test/ForkFixture._deployHookFor`. A v4 hook's permissions ARE its address bits,
+    /// so the hook exists only at a salt found by search — and since
     /// `BaseCustomAccounting` binds ONE `PoolKey` one-shot, every currency needs its own.
     /// @dev `deployer` IS THE TRAP THIS SIGNATURE EXISTS TO MAKE VISIBLE. CREATE2 hashes the
     /// deployer's address, so the caller must mine against whoever really sends the create:

@@ -19,13 +19,13 @@ import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
 /// @notice Canon's stage-3a gauge (`core-maths.md:774`): `liquidCapacity`, the dollars one
 /// `removeDepth` (P8) can actually raise out of a VFE's positions, and the weight the forced
 /// realization of `:429` apportions an impairment residual by.
-/// @dev THE SUITE'S ONE JOB IS TO SEPARATE THE GAUGE FROM THE REMOVAL BOUND. M7's `terminate`
-/// measured a VFE's capacity as `residualDepth(id) + c.zR`; canon writes `z* + r*` with
+/// @dev THE SUITE'S ONE JOB IS TO SEPARATE THE GAUGE FROM THE REMOVAL BOUND. The superseded
+/// `terminate` guard measured a VFE's capacity as `residualDepth(id) + c.zR`; canon writes `z* + r*` with
 /// `r* = min(S^res_R, (Z_F - z* P_R)/(P_R - rho))`, and `residualDepth`'s own docblock proves
 /// from Lemma 3 (`:389`) that the second arm is strictly the smaller whenever fiat circulates.
 /// The gap is not decorative: on this fixture the two read 48,917.368421 against 50,085.966322,
 /// and after one maximal P8 they read ZERO against 2,471.443554. Every test below is written so
-/// that substituting the M7 form kills it.
+/// that substituting the superseded form kills it.
 /// @dev THE FIXTURE IS `Termination.t.sol`'s, DELIBERATELY. Reaching a funded multi-VFE state
 /// with real `Q_U`, `B_U` and `H_U` buckets, an ssAMM seed, and a Morpho-backed venue that can be
 /// impaired takes exactly the four calls that suite already composes. A third recipe for the same
@@ -266,11 +266,11 @@ contract RealizationTest is ForkFixture {
         }
     }
 
-    /// @dev M7's capacity, `ceil((S^res_R + Z_R)/1e12)` -- retired from `terminate`'s guard by
-    /// Task 3 of this milestone and kept for one job only: to be the figure canon's gauge is
-    /// measured AGAINST below. `Termination.t.sol:_capacityM7` is the same helper, where it also
-    /// pins the boundary the old predicate refused at.
-    function _capacityM7(bytes32 id) internal view returns (uint256) {
+    /// @dev THE SUPERSEDED CAPACITY, `ceil((S^res_R + Z_R)/1e12)` -- retired from `terminate`'s
+    /// guard and kept for one job only: to be the figure canon's gauge is measured AGAINST
+    /// below. `Termination.t.sol:_supersededGauge` is the same helper, where it also pins the
+    /// boundary the old predicate refused at.
+    function _supersededGauge(bytes32 id) internal view returns (uint256) {
         return Math.ceilDiv(meta.residualDepth(id) + meta.currency(id).zR, 1e12);
     }
 
@@ -295,8 +295,8 @@ contract RealizationTest is ForkFixture {
     /// asserted first so the literal is anchored to this state rather than to a run of the
     /// implementation, and the last assertion is the separation that matters: canon's `r*` is
     /// STRICTLY under Definition 8's `S^res_R`, which is why the gauge is 1,168.597901 USD under
-    /// M7's `residualDepth + Z_R`.
-    /// @dev Killed by: any change to the gauge's form. Substituting M7's `residualDepth(id) +
+    /// the superseded `residualDepth + Z_R`.
+    /// @dev Killed by: any change to the gauge's form. Substituting the superseded `residualDepth(id) +
     /// c.zR` moves it to 50,085.966322; dropping the `min` on `r*` moves it to the same place;
     /// dropping `z*` moves it to 38,947.368421.
     function test_liquidCapacity_isCanonsEffectiveGaugeToTheUnit() public {
@@ -316,7 +316,7 @@ contract RealizationTest is ForkFixture {
         uint256 rStar = GAUGE * 1e12 - c.zR;
         assertGt(rStar, 0, "not vacuous: r* is a real pool leg rather than a degenerate zero");
         assertLt(rStar, meta.residualDepth(id), "and it is STRICTLY under S^res_R, so the min really bound");
-        assertEq(_capacityM7(id), 50_085_966_322, "and M7's form reads 1,168.597901 USD higher");
+        assertEq(_supersededGauge(id), 50_085_966_322, "and the superseded form reads 1,168.597901 USD higher");
     }
 
     /// @dev THE GAUGE MEASURED AGAINST THE OPERATION IT PREDICTS, which is the only check that
@@ -336,7 +336,7 @@ contract RealizationTest is ForkFixture {
     /// removal DOWN, so the pull delivers `Delta_R` or a wei under it; the request sits exactly on
     /// a 6-dp boundary, so losing that wei drops the raised dollars by one raw unit. `assertLe` is
     /// what pins the direction: P8 may deliver a unit less than the gauge promised, never more.
-    /// @dev Killed by: M7's form and every other over-stating mutation, which make the SECOND call
+    /// @dev Killed by: the superseded form and every other over-stating mutation, which make the SECOND call
     /// revert `ParkedFiatShortfall`; and by any under-stating one, which makes the FIRST succeed.
     function test_liquidCapacity_isWhatAMaximalRemoveDepthActuallyRaises() public {
         bytes32 id = _funded();
@@ -363,11 +363,11 @@ contract RealizationTest is ForkFixture {
         assertApproxEqAbs(rExercised, gauge * 1e12, 1e6, "the exercise burned the whole request");
     }
 
-    /// @dev THE OTHER SIDE OF THE SAME BOUNDARY. M7's capacity is not merely larger, it is
+    /// @dev THE OTHER SIDE OF THE SAME BOUNDARY. The superseded capacity is not merely larger, it is
     /// INFEASIBLE: asked for, `removeDepth` refuses, because the exercise leg's fiat comes out of
     /// `Z_F` and `Z_F` is what `r*` is measured against. This is the test that says why the
-    /// milestone could not have been built on the old number.
-    /// @dev THE REQUEST IS M7's FIGURE IN WAD, `S^res_R + Z_R`, and not its 6-dp form: the 6-dp
+    /// gauge could not have been built on the old number.
+    /// @dev THE REQUEST IS THE SUPERSEDED FIGURE IN WAD, `S^res_R + Z_R`, and not its 6-dp form: the 6-dp
     /// form CEILS, which pushes the pool leg one rounding step past Definition 8's bound and earns
     /// `RemovalExceedsResidual` instead. The substantive claim is the other one -- that the
     /// exercise runs out of FIAT, which is the wall `r*` is measured against -- so the request is
@@ -375,15 +375,15 @@ contract RealizationTest is ForkFixture {
     /// @dev PINNED BY SELECTOR WITHOUT ITS ARGUMENTS, through `expectPartialRevert` and not a bare
     /// `expectRevert`: both payload fields are functions of what the balanced pull actually
     /// delivered, which is the pool's rounding to decide and not this test's to predict.
-    /// @dev Killed by: a gauge that returned M7's form, which would make the two requests equal
+    /// @dev Killed by: a gauge that returned the superseded form, which would make the two requests equal
     /// and this call succeed.
-    function test_liquidCapacity_stopsWhereM7sCapacityWouldHaveOverdrawn() public {
+    function test_liquidCapacity_stopsWhereTheOldCapacityWouldHaveOverdrawn() public {
         bytes32 id = _funded();
-        uint256 m7Wad = meta.residualDepth(id) + meta.currency(id).zR;
-        assertGt(m7Wad / 1e12, meta.liquidCapacity(id), "not vacuous: the two figures really differ here");
+        uint256 oldWad = meta.residualDepth(id) + meta.currency(id).zR;
+        assertGt(oldWad / 1e12, meta.liquidCapacity(id), "not vacuous: the two figures really differ here");
 
         vm.expectPartialRevert(MetaVifi.ParkedFiatShortfall.selector);
-        meta.removeDepth(id, m7Wad);
+        meta.removeDepth(id, oldWad);
     }
 
     /// @dev THE SHARPEST SEPARATION IN THE SUITE, and the reachable form of "zero at the
@@ -393,7 +393,7 @@ contract RealizationTest is ForkFixture {
     /// round. Measured here: capacity ZERO against a `residualDepth` still reporting over 2,400 R.
     /// @dev The state is reached the only way it can be, by spending the capacity: one maximal P8
     /// empties `Z_R` and leaves `Z_F` at 66,650,670,196,680 wei, which exercises 5e-8 R.
-    /// @dev Killed by: M7's form, which would report 2,471.443555 USD of capacity for a VFE that
+    /// @dev Killed by: the superseded form, which would report 2,471.443555 USD of capacity for a VFE that
     /// cannot raise a cent -- and stage 3a would then demand it and revert.
     function test_liquidCapacity_readsZeroWhileTheRemovalBoundStillReportsDepth() public {
         bytes32 id = _funded();
@@ -401,7 +401,7 @@ contract RealizationTest is ForkFixture {
 
         assertEq(meta.liquidCapacity(id), 0, "the VFE can raise nothing more");
         assertGt(meta.residualDepth(id), 2_400e18, "while Definition 8's bound still admits over 2,400 R");
-        assertGt(_capacityM7(id), 2_400e6, "which is exactly what M7's form would still have offered");
+        assertGt(_supersededGauge(id), 2_400e6, "which is exactly what the superseded form would still have offered");
     }
 
     /// @dev Canon's Theorem 2 has already realized a terminated entry's position equity, so it is
@@ -410,7 +410,7 @@ contract RealizationTest is ForkFixture {
     /// @dev RECORDED HONESTLY: the `terminated` early return is not the only thing holding this at
     /// zero. `terminate` unwinds the whole position, so `residualDepth` is zero afterwards, and it
     /// exercises `Z_F` to the wei, so `z*`'s fiat arm is zero too -- removing the early return
-    /// alone leaves the answer unchanged. What this test kills is the GAUGE FORM: under M7's
+    /// alone leaves the answer unchanged. What this test kills is the GAUGE FORM: under the superseded
     /// `residualDepth + Z_R` a closed venue advertises the 10,500 R senior reserve it is holding
     /// against uncollected user claims as though it were liquid, and stage 3a would apportion
     /// against it.
@@ -421,16 +421,16 @@ contract RealizationTest is ForkFixture {
         assertTrue(c.terminated, "the fixture really closed it");
         assertGt(c.zR, 10_000e18, "not vacuous: over 10,000 R of parked reserve is standing there");
         assertEq(meta.liquidCapacity(dead), 0, "and none of it is capacity");
-        assertGt(_capacityM7(dead), 10_000e6, "which is what M7's form would have called it");
+        assertGt(_supersededGauge(dead), 10_000e6, "which is what the superseded form would have called it");
     }
 
-    /// @dev The denominator canon's `:429` apportions across, and the two properties Task 2 needs
+    /// @dev The denominator canon's `:429` apportions across, and the two properties the driver needs
     /// of it: it enumerates the LIVE set alone, and it equals the sum of the per-VFE gauges
     /// exactly, so the shares drawn against it can never total more than it.
     /// @dev THE `== a + b` FORM IS WHAT CARRIES BOTH CLAIMS AT ONCE. It fails high if the closed
     /// entry contributes anything, and it fails low if the total drops a live one -- and because
     /// `a != b` is asserted first, it cannot be satisfied by a total that picked the wrong two.
-    /// @dev Killed by, MEASURED: M7's form with the `terminated` skip dropped (119,644.932644
+    /// @dev Killed by, MEASURED: the superseded form with the `terminated` skip dropped (119,644.932644
     /// against 109,144.932644 -- the difference is exactly the closed venue's 10,500 R senior
     /// reserve); and dropping both the skip and `z*`'s `min`, where enumerating the closed entry
     /// underflows and the whole view reverts. NOT claimed: a total that floored the sum instead of
@@ -773,12 +773,12 @@ contract RealizationTest is ForkFixture {
 
     /// @dev THE STAGE IS THE ONE THAT SPARES VENUES, SO A VFE WITH NOTHING LEFT MUST BE ASKED FOR
     /// NOTHING. `vGHS` is taken to its `Delta^max_R` floor first, through the one door that can do
-    /// it -- a maximal `removeDepth`, Task 1's own maximal-pull state -- and the impairment then
+    /// it -- a maximal `removeDepth`, the maximal-pull state -- and the impairment then
     /// arrives. Its share is zero because the DENOMINATOR already excludes it, and `vNGN` carries
     /// the whole need in consequence.
     /// @dev THE SHARP CLAIM IS THAT `vGHS` IS UNTOUCHED TO THE WEI, and it is sharp because
     /// Definition 8's bound still reports real depth there: `residualDepth` reads over 2,400 R
-    /// (Task 1 measured it) while the gauge reads zero. A driver weighted on M7's
+    /// (measured) while the gauge reads zero. A driver weighted on the superseded
     /// `residualDepth + Z_R` would apportion a share to it and `_removeDepth` would answer
     /// `ParkedFiatShortfall` -- so this test fails by REVERTING under that mutation, not by an
     /// assertion.
@@ -905,7 +905,7 @@ contract RealizationTest is ForkFixture {
     /// is reached the only way it can be, by spending both gauges through `removeDepth`.
     /// @dev NON-VACUOUS BECAUSE DEFINITION 8's BOUND IS STILL POSITIVE ON BOTH. The registry is
     /// not empty and the books are not empty; it is the EFFECTIVE gauge that is zero, which is
-    /// exactly the distinction Task 1 built.
+    /// exactly the distinction the effective gauge draws.
     /// @dev Killed by: dropping the zero-gauge refusal, which divides by zero in the pass-0
     /// `mulDiv`; by refusing on `residualDepth` instead, which is still positive here.
     function test_realizeForLoss_refusesWhenTheWholeLiveRegistryIsAtItsFloor() public {

@@ -19,8 +19,7 @@ import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 /// where `maxDraw()` handed it to the float strategy — so `GenesisMath:52`'s `g.cU` had no
 /// consumer, `RR = S_U/S_R` could not be computed, and the yield mark had nowhere
 /// canon-shaped to land. All three close here.
-/// @dev THERE IS NO `Currency.cU` FIELD AND THAT IS THE MILESTONE'S ONE DELIBERATE
-/// DEPARTURE FROM ITS OWN PLAN. Canon defines `C_U = S_U - S_R` as an IDENTITY
+/// @dev THERE IS NO `Currency.cU` FIELD AND THAT IS DELIBERATE. Canon defines `C_U = S_U - S_R` as an IDENTITY
 /// (`core-maths.md:72`, `:100`, `:149`) and leaves it out of the four-term escrow
 /// `E_U = S_U + Q_U + B_U + H_U` — Theorem 1 prints `Delta C_U` after the bar for exactly
 /// that reason (`:596`). A stored fifth bucket would have four sites to drift from the
@@ -253,7 +252,7 @@ contract HeadroomTest is ForkFixture {
 
     /// @dev Canon's actor for P6 is GOVERNANCE — the deploy is "a *spend* of the capital
     /// owners' money in defense of a strengthening currency, gated accordingly" (`:420`) —
-    /// and with RBAC out of this milestone that is the deployer here, as it is for
+    /// and with no RBAC in this POC that is the deployer here, as it is for
     /// `pushToHub` and `addDepth`. Pinned by selector: a bare `expectRevert` would pass with
     /// the gate deleted, because `_currency` reverts on the line after it.
     /// @dev The prank is spent on `deployHubToHeadroom` and nothing before it — no view call

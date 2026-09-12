@@ -5,8 +5,8 @@ import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
 
 /// @notice Genesis as CM section 5.8 Definition 10 defines it, as pure arithmetic.
 /// @dev The seeding rule that matters is `Y_F = I_R * X_R`: the pool opens at the
-/// PARALLEL price, not at O_R. Milestone 1 seeded at O_R, which implied a premium equal
-/// to the official rate and an infeasible Z_F — see DESIGN-createCurrency.md.
+/// PARALLEL price, not at O_R. Seeding at O_R instead implies a premium equal to the
+/// official rate and an infeasible Z_F, which is a genesis canon rightly refuses.
 library GenesisMath {
     uint256 internal constant WAD = 1e18;
 
@@ -36,7 +36,7 @@ library GenesisMath {
         uint256 cU; // C_U, the buffer
     }
 
-    /// @dev `cU` HAS A CONSUMER NOW, and for four milestones it did not: this library
+    /// @dev `cU` HAS A CONSUMER, WHICH IT ONCE DID NOT: this library
     /// computed `zeta*Delta^gen_U` and `MetaVifi.registerCurrency` ignored it, drawing only
     /// `xR` out of the float and leaving the buffer indistinguishable from free float inside
     /// `aU` — where `maxDraw()` handed it to the float strategy. `registerCurrency` now

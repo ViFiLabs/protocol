@@ -218,16 +218,16 @@ contract DeployVifi is Script {
     /// @notice The LP-facing vault, deployed and bound above. **This function used to report
     /// its absence; the layer is no longer absent.**
     /// @dev `MetaVifiFloatStrategy` IS `vifiUSDC`. There is no separate vault contract still
-    /// to come and none is missing: D25 (`DESIGN-custody.md:33`) keeps the LP-facing vault
-    /// **rented from Yearn** rather than a first-party ERC-7540 — "an async vault is the one
-    /// component nobody deploys for us" — so the whole first-party half is this strategy, a
+    /// to come and none is missing: the LP-facing vault is deliberately
+    /// **rented from Yearn** rather than built as a first-party ERC-7540 — an async vault is
+    /// the one component nobody deploys for us — so the whole first-party half is this strategy, a
     /// Yearn `BaseStrategy` whose deposit is `MetaVifi.putFloat`, whose withdrawal is
-    /// `drawFloat` and whose report is `navL()` (D26). Every vault-facing entry point an LP
+    /// `drawFloat` and whose report is `navL()`. Every vault-facing entry point an LP
     /// or an allocator touches — `deposit`, `withdraw`, `maxWithdraw`, `report`, the ERC-20
     /// share surface — reaches it through its fallback, `DELEGATECALL`ed to Yearn's
     /// `TokenizedStrategy` singleton, so it is not on this contract's own ABI. The address
     /// printed here is the one an LP deposits into.
-    /// @dev WHAT UNBLOCKED IT WAS A PIN, NOT A PATCH (D67). `BaseStrategy` carries no logic
+    /// @dev WHAT UNBLOCKED IT WAS A PIN, NOT A PATCH. `BaseStrategy` carries no logic
     /// of its own and delegatecalls a HARDCODED `tokenizedStrategyAddress`, so that address
     /// IS the strategy's implementation — a `constant` compiled into the bytecode, settable
     /// by no constructor, setter or override. This repo pinned `lib/tokenized-strategy` to a

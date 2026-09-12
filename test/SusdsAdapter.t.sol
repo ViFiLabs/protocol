@@ -148,7 +148,7 @@ contract SusdsAdapterTest is ForkFixture {
         assertEq(adapter.principal(), 6_000e6, "and down by the withdrawal");
     }
 
-    /// @dev D24 requires every AYC venue to settle a withdrawal in the same transaction.
+    /// @dev Every AYC venue must settle a withdrawal in the same transaction.
     /// Making it queryable is what lets a queued-redemption venue be refused at admission
     /// rather than at the first swap that cannot settle.
     function test_isSynchronous_saysSo() public view {

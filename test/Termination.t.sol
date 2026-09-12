@@ -21,7 +21,7 @@ import {Vm} from "@forge-std/Vm.sol";
 /// `D`, unwinds the WHOLE vpAMM position balanced, exercises the protocol's own parked fiat, and
 /// partitions the escrow into its three claims -- the Vault's share collapsing through the hub
 /// to the float, `B_U` and the user claim held static (`:848`).
-/// @dev THE MILESTONE'S REAL GATE IS THE CONSERVATION IDENTITY, and it holds EXACTLY here rather
+/// @dev THE REAL GATE IS THE CONSERVATION IDENTITY, and it holds EXACTLY here rather
 /// than modulo flooring: `E_U` before equals `Delta A_U + B_U + S_R` after, to the raw unit. That
 /// is Theorem 2's Step 1 (`:860`) -- "the buckets sum to exactly the claims" -- and the algebra
 /// behind the exactness is that every 6-dp floor the exercise takes lands inside the headroom the
@@ -340,11 +340,11 @@ contract TerminationTest is ForkFixture {
         return meta.liquidCapacityTotal();
     }
 
-    /// @dev M7's capacity, `ceil((S^res_R + Z_R)/1e12)`, kept for the ONE test that pins the
+    /// @dev The superseded capacity, `ceil((S^res_R + Z_R)/1e12)`, kept for the ONE test that pins
     /// boundary this door used to refuse at. It over-states canon's gauge on two counts -- `r*`
     /// is the parked-fiat budget and not Definition 8's `S^res_R`, and this division ceils where
     /// the gauge floors -- so it is the figure a termination canon requires was refused at.
-    function _capacityM7(bytes32 id) internal view returns (uint256) {
+    function _supersededGauge(bytes32 id) internal view returns (uint256) {
         return Math.ceilDiv(meta.residualDepth(id) + meta.currency(id).zR, 1e12);
     }
 
@@ -381,7 +381,7 @@ contract TerminationTest is ForkFixture {
         _impairByResidual(_vaultClaim(id) + _capacity(id) + 1);
     }
 
-    /// @dev The state everything below Task 1's own suite starts from: a REAL termination, driven
+    /// @dev The state everything below starts from: a REAL termination, driven
     /// through `terminate` at the same one-unit-past-the-boundary door every test above uses.
     /// There is deliberately no second way to set the flag -- `terminate` is its only writer, and
     /// a fixture that reached the state by any other route would be testing a state the contract
@@ -454,7 +454,7 @@ contract TerminationTest is ForkFixture {
     /// `markYield` reports `(claim + capacity, claim)` and `terminate` reports
     /// `(capacity, capacity)` -- the share it names is exactly the difference of the other two.
     /// @dev Killed by: `<` in place of `<=` in the predicate, which opens the door on a demand the
-    /// gauge covers exactly; by restoring M7's ceiled `residualDepth + Z_R`, which puts the
+    /// gauge covers exactly; by restoring the superseded ceiled `residualDepth + Z_R`, which puts the
     /// payload one whole formula away from this one.
     function test_terminate_refusesWhileTheLiquidCapacityCoversTheResidual() public {
         bytes32 id = _terminable();
@@ -472,25 +472,25 @@ contract TerminationTest is ForkFixture {
         assertFalse(meta.currency(id).terminated, "the refusal left the flag alone");
     }
 
-    /// @dev THE M7 BOUNDARY, PINNED BY NAME: the exact residual the OLD guard refused at, which
-    /// this one admits. M7 weighed the whole `unmet` against `ceil((S^res_R + Z_R)/1e12)`, and
+    /// @dev THE OLD BOUNDARY, PINNED BY NAME: the exact residual the OLD guard refused at, which
+    /// this one admits. It weighed the whole `unmet` against `ceil((S^res_R + Z_R)/1e12)`, and
     /// that figure over-states canon's gauge on two counts -- `r*` is the parked-fiat budget and
     /// not Definition 8's bound, and the division ceils where the gauge floors. So at
-    /// `residual = claim + _capacityM7(id)` the old predicate read "covered" and refused a
+    /// `residual = claim + _supersededGauge(id)` the old predicate read "covered" and refused a
     /// termination canon requires: the VFE cannot raise the last 1,168.60 dollars of that demand
     /// without dipping into the `Delta^max_R` reserve, which is canon's trigger (`:429`).
     /// @dev IT IS A CORRECTION AND NOT MERELY A LOOSENING, and the first two assertions are what
     /// say so. The gap is not a rounding unit but the whole distance between two different
-    /// formulae, and a `removeDepth` sized off the M7 figure is one `liquidCapacity` has proved
-    /// infeasible -- `Realization.t.sol:test_liquidCapacity_stopsWhereM7sCapacityWouldHaveOverdrawn`
+    /// formulae, and a `removeDepth` sized off the old figure is one `liquidCapacity` has proved
+    /// infeasible -- `Realization.t.sol:test_liquidCapacity_stopsWhereTheOldCapacityWouldHaveOverdrawn`
     /// is where that is measured against P8 itself.
     /// @dev BOTH VERDICTS ARE COMPUTED FROM LIVE NUMBERS rather than asserted from the docblock:
-    /// the first is M7's own predicate `capacity >= unmet` evaluated on its own capacity, the
+    /// the first is the old predicate `capacity >= unmet` evaluated on its own capacity, the
     /// second is this one's. They disagree, and the call that follows settles which is in force.
-    /// @dev KILLED BY THE WHOLE M7 PREDICATE AND BY NEITHER HALF OF IT ALONE, MEASURED -- which is
+    /// @dev KILLED BY THE WHOLE OLD PREDICATE AND BY NEITHER HALF OF IT ALONE, MEASURED -- which is
     /// itself worth recording. Restoring BOTH `Math.ceilDiv(residualDepth(id) + c.zR,
     /// USDC_TO_WAD)` as the capacity AND the whole `unmet` as the demand reverts this call with
-    /// `LiquidCapacityCovers(50085966322, 50085966322)`, M7's verdict verbatim (29 kills across
+    /// `LiquidCapacityCovers(50085966322, 50085966322)`, the old verdict verbatim (29 kills across
     /// the suite). Restoring only the CAPACITY does not, because `_realizationShare` takes that
     /// capacity as its argument -- an inflated capacity inflates the share with it and the
     /// comparison survives (5 kills, none of them this). Restoring only the DEMAND does not
@@ -499,22 +499,22 @@ contract TerminationTest is ForkFixture {
     /// @dev AND NOT KILLED BY SWAPPING THE GAUGE FOR DEFINITION 8's BOUND ALONE.
     /// `residualDepth(id) / USDC_TO_WAD` reads 40,115.966321 against a demand this test sizes at
     /// 50,085.966322, so that mutation admits the termination too (MEASURED, 28 kills elsewhere).
-    /// The margin this test lives in is the PARKED arm `z*`, which M7 added to a bound that
+    /// The margin this test lives in is the PARKED arm `z*`, which the old form added to a bound that
     /// already excludes it.
-    function test_terminate_admitsTheTerminationM7sOverstatedCapacityRefused() public {
+    function test_terminate_admitsTheTerminationTheOldCapacityRefused() public {
         bytes32 id = _terminable();
         uint256 claim = _vaultClaim(id);
-        uint256 m7 = _capacityM7(id);
-        _impairByResidual(claim + m7);
+        uint256 overstated = _supersededGauge(id);
+        _impairByResidual(claim + overstated);
         uint256 capacity = _capacity(id);
         uint256 share = meta.realizationShare(id);
 
-        assertGe(m7, share, "M7's predicate read this demand as covered, and refused");
+        assertGe(overstated, share, "the old predicate read this demand as covered, and refused");
         assertGt(share, capacity, "canon's gauge does not cover the same demand, so the venue must close");
 
         uint256 take = meta.terminate(id);
 
-        assertTrue(meta.currency(id).terminated, "and the door M7 held shut is open");
+        assertTrue(meta.currency(id).terminated, "and the door the old guard held shut is open");
         assertGt(take, 0, "with the Vault's share really collapsing to the float");
     }
 
@@ -738,7 +738,7 @@ contract TerminationTest is ForkFixture {
 
     /*  the partition  */
 
-    /// @dev THE MILESTONE'S GATE. Theorem 2's Step 1 (`:860`): "the buckets sum to exactly the
+    /// @dev THE GATE. Theorem 2's Step 1 (`:860`): "the buckets sum to exactly the
     /// claims". `E_U = S_U + Q_U + B_U + H_U` (`:147`) before the call equals what the three
     /// claims hold after it -- the Vault's share now in `A_U`, the rent still in `B_U`, and the
     /// escrow left standing at `S_R` against the user claim. Asserted EXACTLY: every 6-dp floor
@@ -987,8 +987,8 @@ contract TerminationTest is ForkFixture {
     /// which `SHORTFALL` is sized clear of. It is the OTHER shape: an entry already at its
     /// `Delta^max_R` floor, which stage 3a apportions nothing, and nothing is not past a zero
     /// capacity. One short registry, two verdicts.
-    /// @dev IT IS THE CASE M7's GUARD COULD NOT EXPRESS AT ALL. `residualDepth + Z_R` stays
-    /// positive on a drained entry -- Task 1 measured 2,471.44 R where canon's gauge reads zero
+    /// @dev IT IS THE CASE THE OLD GUARD COULD NOT EXPRESS AT ALL. `residualDepth + Z_R` stays
+    /// positive on a drained entry -- measured at 2,471.44 R where canon's gauge reads zero
     /// -- so the old form weighed a registry-wide `unmet` against a capacity `removeDepth` would
     /// answer `ParkedFiatShortfall` to, and the verdict it reached there was an accident of how
     /// big the loss happened to be.
@@ -1005,7 +1005,7 @@ contract TerminationTest is ForkFixture {
         _impairTo(_vaultClaim(ids) + _capacityTotal() + SHORTFALL, ids);
 
         assertEq(_capacity(drained), 0, "vNGN is at its floor, so the split apportions it nothing");
-        assertGt(meta.residualDepth(drained), 0, "not vacuous: M7's form still reports depth on it");
+        assertGt(meta.residualDepth(drained), 0, "not vacuous: the old form still reports depth on it");
         assertEq(meta.realizationShare(drained), 0, "and its share really is zero, not merely small");
         assertGt(meta.realizationShare(funded), _capacity(funded), "while vGHS is asked past its own gauge");
 
@@ -1086,9 +1086,9 @@ contract TerminationTest is ForkFixture {
         meta.expansion(id, MINT_IN, address(this));
     }
 
-    /// @dev The exit door, and the one refusal with a consequence worth stating: after this
-    /// milestone a holder's money sits in `S_U` with no way out, because canon settles it at
-    /// stage 5 pro-rata from remaining custody (`:429`) and stage 5 is M8. Refusing is what stops
+    /// @dev The exit door, and the one refusal with a consequence worth stating: a holder's money
+    /// sits in `S_U` with no way out, because canon settles it at
+    /// stage 5 pro-rata from remaining custody (`:429`) and stage 5 is not built. Refusing is what stops
     /// a first-come-first-served drain in the meantime -- §10 opens by rejecting exactly that,
     /// "the exit must pay the ledger, not whoever grabbed first" (`:848`).
     function test_contraction_refusesATerminatedVfe() public {
@@ -1151,7 +1151,7 @@ contract TerminationTest is ForkFixture {
     }
 
     /// @dev CLOSURE IS ANSWERED BEFORE AUTHORISATION, AND THE ORDER IS THE WHOLE ASSERTION. Five
-    /// of the doors above carry a SECOND gate, `onlyDeployer`, and until M9 both checks were
+    /// of the doors above carry a SECOND gate, `onlyDeployer`, and both checks used to be
     /// written inline at the top of the body -- one function, two `if`s, authored together, with
     /// no order to get wrong. Collapsing the deployer check into a modifier CREATED one:
     /// modifiers run left to right, so `notTerminated(id) onlyDeployer` reproduces where the
@@ -1306,7 +1306,7 @@ contract TerminationTest is ForkFixture {
     /// @dev WHAT KILLS IT, NAMED. `dead.sU` unmoved dies to the Purse stage capping at `c.sU`
     /// instead of `_headroom(c)`: that mutation takes `S_R` itself -- the user claim's backing --
     /// at stage 2, which is the Vault -> Beta -> Fiat inversion Step 3 (`:864`) exists to forbid,
-    /// and it is the worst bug this milestone could hide. The live `B_U` assertions die to the
+    /// and it is the worst bug termination could hide. The live `B_U` assertions die to the
     /// Purse arm debiting `c.bU` instead of `c.sU`, a wiring slip that would pay the vault's
     /// stage out of the Guarantor's rent. Both are checked against a bucket that is NON-EMPTY
     /// before the call, which the first three assertions establish.
@@ -1356,7 +1356,7 @@ contract TerminationTest is ForkFixture {
     /// spread above reads the live set; the backing bound `M_U = A_U + Sum_i E_U(i) <=
     /// value(USDC + AYC)` (`:154`) reads every entry, because it asks whether custody holds the
     /// dollars behind every BOOKED claim and a terminated VFE's claims are still booked and still
-    /// owed. Confusing the two is the one mistake this milestone can make quietly.
+    /// owed. Confusing the two is the one mistake this partition can make quietly.
     /// @dev IT IS ASSERTED AT THE EQUALITY, which is where it can actually fail. `markYield`
     /// absorbs the whole residual, so `M_U` lands exactly ON `value(AUM)` -- canon's "maintained
     /// through BOTH directions of the mark", the inequality at its boundary. Drop the closed entry

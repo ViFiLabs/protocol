@@ -5,10 +5,10 @@ import {ForkFixture} from "./ForkFixture.sol";
 import {Addresses} from "src/Addresses.sol";
 import {MetaVifi} from "src/MetaVifi.sol";
 
-/// @notice Guards for the once-only deployer-gated `factory` pointer (DESIGN-createCurrency.md
-/// D14/D16), plus the registry's own not-found behavior. No currency is ever registered here —
-/// registerCurrency is Task 4, so there is no onlyFactory-gated mutator yet to exercise a
-/// wrong-caller test against; that guard belongs with registerCurrency's own tests.
+/// @notice Guards for the once-only deployer-gated `factory` pointer, plus the registry's own
+/// not-found behavior. No currency is ever registered here, so there is no onlyFactory-gated
+/// mutator to exercise a wrong-caller test against; that guard belongs with
+/// `registerCurrency`'s own tests.
 contract RegistryTest is ForkFixture {
     MetaVifi internal core;
 
@@ -88,7 +88,7 @@ contract RegistryTest is ForkFixture {
     }
 
     /// @dev A fresh core's registry is empty, not just "empty at some id" — currencyIds
-    /// starts at length zero, which is what navL() (Task 6) will enumerate.
+    /// starts at length zero, which is what navL() enumerates.
     function test_currencyIds_startsEmpty() public {
         vm.expectRevert();
         core.currencyIds(0);

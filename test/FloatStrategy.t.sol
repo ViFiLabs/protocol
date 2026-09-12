@@ -40,8 +40,8 @@ contract FloatStrategyTest is ForkFixture {
     // O_R = 1e26 / 75018 = 1333013410114905755951 and I_R = O_R / 20.
     uint256 internal constant PREMIUM = 66650670505745287797;
 
-    // zeta, the buffer fraction, and A^ss. Registration-fixed per DESIGN-createCurrency.md
-    // D17; restated here rather than read off the factory.
+    // zeta, the buffer fraction, and A^ss. Registration-fixed at construction; restated
+    // here rather than read off the factory.
     uint256 internal constant BUFFER = 0.5e18;
     uint256 internal constant SSAMM_A = 1_000;
 
