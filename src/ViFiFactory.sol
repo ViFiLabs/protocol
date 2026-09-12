@@ -33,7 +33,7 @@ contract ViFiFactory {
         string symbol; // "vNGN"
         address rwaFiat; // the ssAMM's counter leg
         address rateSource; // supplies O_R
-        address issuer; // receives W_F; the only address that may call seedGuarantorLeg
+        address issuer; // receives W_F; the only address that may call seedCurrencyStableLeg
         uint256 provision; // Delta^gen_U, USDC 6 dp, drawn from MetaVifi's float
         uint256 premium; // I_R, WAD, strictly > 0
         uint256 buffer; // zeta, WAD fraction in [0, 1)
@@ -247,9 +247,18 @@ contract ViFiFactory {
         );
     }
 
-    /// @notice The Issuer's genesis Guarantor leg (CM section 5.7): pairs the `W_F`
-    /// createCurrency already sent them 1:1 with rwaFiat and deposits both into the ssAMM,
-    /// so `S_G > 0` from birth. Callable only by the currency's recorded issuer.
+    /// @notice Seeds the currency's STABLE leg: pairs the `W_F` createCurrency already sent
+    /// the Issuer 1:1 with rwaFiat and deposits both into the ssAMM, so `S_G > 0` from birth.
+    /// Canon's own name for that pool is the "vFiat <-> rwaFiat stable pool"
+    /// (`core-maths.md:24`), which is the leg this seeds; `createCurrency` seeds the vpAMM.
+    /// Callable only by the currency's recorded issuer.
+    /// @dev THE ISSUER IS THE FIRST GUARANTOR, which is why one address gates a Guarantor
+    /// book. Canon (`core-maths.md:689`): the Issuer's entire `W_F` seeds the SSAMM book at
+    /// genesis, "so the newborn Guarantor holds 100% of Beta *and* 100% of Fiat: the Issuer's
+    /// whole stake is one layered position". The Fiat fraction is 1 at genesis and dilutes as
+    /// tokenized supply `W^tkn_F` grows with expansion, so `c.issuer` and "the Guarantor" name
+    /// the same party here and only here. That is the relationship behind `onlyIssuer` gating a
+    /// deposit into the G-book, and it is not inferable from `S_G`'s ownership alone.
     /// @dev `W_F` is reconstructed from the registered params and the `O_R` the registry
     /// recorded at genesis, not from the live one. `createCurrency` minted the Issuer their
     /// `W_F` at that rate and no later oracle print changes how many tokens they hold, so a
@@ -306,7 +315,7 @@ contract ViFiFactory {
     /// ledger rather than a token balance, so the donation half of the classic
     /// first-depositor attack cannot move the share price at all. The one thing the Issuer
     /// would lose is the assertion that they ARE the whole G-book.
-    function seedGuarantorLeg(bytes32 id) external {
+    function seedCurrencyStableLeg(bytes32 id) external {
         MetaVifi.Currency memory c = meta.currency(id);
         if (msg.sender != c.issuer) revert NotIssuer();
 
@@ -460,7 +469,7 @@ contract ViFiFactory {
     /// freezes the pair — so the pair is still `(0, 0)` when this runs and reading it would
     /// divide by zero. `wadScale` is a pure function of the leg's `decimals()`, independent of
     /// the binding, so it answers the same number before the pool exists that `wadScales()`
-    /// will report after. `seedGuarantorLeg` reads the frozen pair instead because it runs later,
+    /// will report after. `seedCurrencyStableLeg` reads the frozen pair instead because it runs later,
     /// and by then the frozen number is the stronger one to read.
     /// @dev Only the FIAT leg is read. `FT_UNIT` is the FT's own whole unit and the FT is this
     /// factory's own 18-dp token, so its scale is 1 by construction; the hook reads it anyway,

@@ -157,8 +157,8 @@ contract GenesisTest is ForkFixture {
 
     /// @dev The whole genesis sequence, driven end to end against the real rented stack:
     /// Yearn's v3.0.4 factory and vault, Uniswap v4's PoolManager, Chainlink's NGN/USD feed
-    /// and the ssAMM hook. The Issuer's guarantor seed (`seedGuarantorLeg`) is deliberately not
-    /// driven here -- `Factory.t.sol`'s `test_seedGuarantorLeg_givesTheIssuerGenesisGuarantorShares`
+    /// and the ssAMM hook. The Issuer's guarantor seed (`seedCurrencyStableLeg`) is deliberately not
+    /// driven here -- `Factory.t.sol`'s `test_seedCurrencyStableLeg_givesTheIssuerGenesisGuarantorShares`
     /// already proves S_G > 0 from birth and reserve value parity on that path, and
     /// standing up the same factory and hook here only to re-run it against a vault-funded
     /// float would test the same claim twice. This test's own subject is the vault-driven

@@ -18,7 +18,7 @@ import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
 /// is "defined only for `S_G > 0`: with no active shares the PFP is empty and `beta` folds to
 /// `alpha`" (`:546`), so a suite that could never seed a Guarantor book could only ever observe
 /// the folded branch and would pass with the split deleted. `RouteTest._seed` runs the Issuer's
-/// real `seedGuarantorLeg` call, which is what puts shares in the hook's ledger.
+/// real `seedCurrencyStableLeg` call, which is what puts shares in the hook's ledger.
 /// @dev ENTRIES GO THROUGH `expansion` DIRECTLY RATHER THAN THROUGH `router.usdcToFiat`. The fee
 /// is charged inside `MetaVifi`, before either leg is minted; the router's ssAMM hop happens
 /// afterwards and only changes what the user walks away holding. Driving the core entry point

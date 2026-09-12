@@ -187,7 +187,7 @@ contract ImpairmentTest is ForkFixture {
         vm.startPrank(issuer);
         c.ft.approve(address(factory), wF);
         IERC20(Addresses.CNGN).approve(address(factory), wF / 1e12);
-        factory.seedGuarantorLeg(id);
+        factory.seedCurrencyStableLeg(id);
         vm.stopPrank();
     }
 

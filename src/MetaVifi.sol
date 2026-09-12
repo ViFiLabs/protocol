@@ -84,7 +84,7 @@ contract MetaVifi is IMetaVifi {
     /// and `genesisOr` is the fourth: the `O_R` the construction was actually built at.
     /// Genesis is a moment, not a formula evaluated whenever someone asks — `createCurrency`
     /// mints the Issuer `W_F` at the rate it read, and nothing afterwards can change how
-    /// many tokens they hold. Recomputing `W_F` from a LIVE rate in `seedGuarantorLeg` therefore
+    /// many tokens they hold. Recomputing `W_F` from a LIVE rate in `seedCurrencyStableLeg` therefore
     /// pulls the wrong number in both directions: a risen rate makes the seed unpayable, a
     /// fallen one seeds short and strands the difference on the Issuer with no second call
     /// able to place it. Storing the rate rather than `W_F` keeps the WHOLE genesis
@@ -1798,7 +1798,7 @@ contract MetaVifi is IMetaVifi {
     /// A CONVENIENCE. The rent's accounting is `a_B' = a_B + beta*U*gamma/S_G`, "defined only
     /// for `S_G > 0`: with no active shares the PFP is empty and `beta` folds to `alpha`"
     /// (`:546`). Without this line a currency registered but not yet seeded — every currency
-    /// between `createCurrency` and `seedGuarantorLeg`, and any that never gets seeded at all —
+    /// between `createCurrency` and `seedCurrencyStableLeg`, and any that never gets seeded at all —
     /// would accrue rent to a book with no holder: `B_U` is claimed by `S_G` alone (`:686`), so
     /// those dollars would be claimable by nobody while still counting against the escrow.
     /// @dev IT READS THE HOOK NAMED BY THE ENTRY'S OWN `ssammKey`, and that address is not

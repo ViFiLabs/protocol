@@ -211,7 +211,7 @@ contract SSAMMHook is BaseCustomCurve {
     /// (`v4-core/src/PoolManager.sol:105`), so a hostile leg cannot re-enter `addLiquidity` or
     /// `removeLiquidity` from inside the transfer this is waiting on.
     /// @dev The caller always PAYS; the recipient is `userInputSalt`. The two come apart in
-    /// `seedGuarantorLeg`, where the factory holds the Issuer's `W_F` for the length of one call
+    /// `seedCurrencyStableLeg`, where the factory holds the Issuer's `W_F` for the length of one call
     /// and the Issuer must end up holding `S_G` -- and this ledger has no transfer and no admin
     /// move, so a claim credited to the wrong address is stranded for good.
     function _mint(AddLiquidityParams memory params, BalanceDelta, BalanceDelta, uint256 sharesMinted)
