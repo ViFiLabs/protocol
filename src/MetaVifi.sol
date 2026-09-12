@@ -1858,9 +1858,9 @@ contract MetaVifi is IMetaVifi {
     /// itself — first-party ERC20s with no transfer hook — so they reach nothing.
     function _mintLegs(Currency storage c, uint256 usdcIn) internal returns (uint256 ftOut, uint256 rtOut) {
         uint256 rate = c.rateSource.rate(); // oR(id), off the entry's own source
-        uint256 wad = usdcIn * USDC_TO_WAD;
-        ftOut = Math.mulDiv(wad, rate, 1e18); // Delta_F = Delta_U * O_R, unscaled at every lambda
-        rtOut = _fundedR(c, wad, _lambda(c, rate)); // Delta_R = Delta_U * lambda, inside I2's budget
+        uint256 deltaU = usdcIn * USDC_TO_WAD;
+        ftOut = Math.mulDiv(deltaU, rate, 1e18); // Delta_F = Delta_U * O_R, unscaled at every lambda
+        rtOut = _fundedR(c, deltaU, _lambda(c, rate)); // Delta_R = Delta_U * lambda, inside I2's budget
 
         c.sU += usdcIn;
         c.zR += rtOut;
@@ -2273,8 +2273,8 @@ contract MetaVifi is IMetaVifi {
 
     /// @dev I2's SPLIT (`core-maths.md:231`), the half that actually bounds the spend:
     /// `Delta_U > C_U/(lambda-1)` executes in two legs — `Delta^cap_U = C_U/(lambda-1)` at
-    /// the frozen `lambda`, the remainder at `lambda = 1`. Returns `Delta S_R` for a
-    /// `Delta_U` of `wad` (18 dp), which is the only thing either leg changes.
+    /// the frozen `lambda`, the remainder at `lambda = 1`. Returns `Delta S_R` for `deltaU`,
+    /// canon's `Delta_U` in 18 dp, which is the only thing either leg changes.
     /// @dev IT IS WRITTEN AS A CEILING ON THE SUBSIDY RATHER THAN AS TWO LEGS, AND THE TWO
     /// ARE THE SAME NUMBER. Canon's split gives
     /// `Delta_R = Delta^cap_U*lambda + (Delta_U - Delta^cap_U) = Delta_U + Delta^cap_U(lambda-1)`
@@ -2286,21 +2286,21 @@ contract MetaVifi is IMetaVifi {
     /// which `_headroom`'s own floor on `S_R` then rounds UP into a whole raw unit left
     /// sitting on the purse. Canon says "exactly zero" (`:236`) and means it.
     /// @dev THE PURSE LANDS ON EXACTLY ZERO, INCLUDING THE 6dp/18dp FLOOR, and that is
-    /// arithmetic rather than luck. The capped branch mints `wad + C_U*1e12` of R against
+    /// arithmetic rather than luck. The capped branch mints `deltaU + C_U*1e12` of R against
     /// `S_U` rising by `usdcIn`, so `S_R` in 6 dp rises by exactly `usdcIn + C_U` — the
     /// budget is a whole number of raw USDC units by construction, so `_headroom`'s floor
     /// has nothing left to truncate and `C_U - C_U = 0` to the unit.
     /// @dev `lambda <= 1` RETURNS EARLY AND SPENDS NOTHING. A devaluation FILLS the purse
     /// (I1, `:229`), so there is no budget to test against; the branch exists to keep
-    /// `issued - wad` off the negative side rather than as a policy choice.
+    /// `issued - deltaU` off the negative side rather than as a policy choice.
     /// @dev IT READS THE PRE-TRADE PURSE, WHICH IS WHAT CANON SIZES `Delta^cap_U` OFF. Both
     /// callers arrange it: `_mintLegs` computes this before any of its own effects, and
     /// `addDepth`'s preceding `c.hU -= usdcFromHub` moves a bucket `_headroom` does not read.
-    function _fundedR(Currency storage c, uint256 wad, uint256 lam) internal view returns (uint256) {
-        uint256 issued = Math.mulDiv(wad, lam, 1e18); // Delta_U*lambda, the unbudgeted rule
+    function _fundedR(Currency storage c, uint256 deltaU, uint256 lam) internal view returns (uint256) {
+        uint256 issued = Math.mulDiv(deltaU, lam, 1e18); // Delta_U*lambda, the unbudgeted rule
         if (lam <= 1e18) return issued;
         uint256 budget = _headroom(c) * USDC_TO_WAD; // C_U in WAD: the most R above par it can buy
-        return issued - wad > budget ? wad + budget : issued;
+        return issued - deltaU > budget ? deltaU + budget : issued;
     }
 
     /// @notice navL = the L-book, and only the L-book: the float, plus every registered

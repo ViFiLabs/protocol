@@ -270,7 +270,7 @@ contract LambdaTest is ForkFixture {
     /// @dev DRIVEN THROUGH THE HARNESS'S `exposed_mint` RATHER THAN `expansion` because
     /// `expansion` returns `Delta_F + Delta^swap_F` and immediately swaps the R away; the
     /// bare mint leg is the only place both of canon's `Delta` terms are separately visible.
-    /// @dev Production change this catches: `ftOut = mulDiv(wad, rate, 1e18)` growing a
+    /// @dev Production change this catches: `ftOut = mulDiv(deltaU, rate, 1e18)` growing a
     /// `lambda` factor. It fails the fiat assertion while leaving the R one green.
     function test_mint_scalesTheRedemptionLegAndLeavesTheFiatLegAtTheOracle() public {
         bytes32 id = _genesis();
@@ -282,10 +282,10 @@ contract LambdaTest is ForkFixture {
         IERC20(Addresses.USDC).approve(address(meta), EXPAND_IN);
         (uint256 ftOut, uint256 rtOut) = meta.exposed_mint(id, EXPAND_IN);
 
-        uint256 wad = EXPAND_IN * 1e12;
-        assertEq(ftOut, Math.mulDiv(wad, DEVALUED_RATE, 1e18), "Delta_F = Delta_U * O_R, unscaled by lambda");
-        assertEq(rtOut, Math.mulDiv(wad, lam, 1e18), "Delta_R = Delta_U * lambda");
-        assertEq(rtOut, wad / 2, "and at FR = 1/2 that is half of par, stated as a number");
+        uint256 deltaU = EXPAND_IN * 1e12;
+        assertEq(ftOut, Math.mulDiv(deltaU, DEVALUED_RATE, 1e18), "Delta_F = Delta_U * O_R, unscaled by lambda");
+        assertEq(rtOut, Math.mulDiv(deltaU, lam, 1e18), "Delta_R = Delta_U * lambda");
+        assertEq(rtOut, deltaU / 2, "and at FR = 1/2 that is half of par, stated as a number");
     }
 
     /// @notice Canon's P1 row's `C_U` column (`core-maths.md:597`): an expansion moves the
@@ -509,11 +509,11 @@ contract LambdaTest is ForkFixture {
         IERC20(Addresses.USDC).approve(address(meta), usdcIn);
         (, uint256 rtOut) = meta.exposed_mint(id, usdcIn);
 
-        uint256 capWad = cap * 1e12;
-        uint256 wad = usdcIn * 1e12;
-        uint256 twoLegs = Math.mulDiv(capWad, lam, 1e18) + (wad - capWad); // frozen lambda, then par
+        uint256 capDeltaU = cap * 1e12;
+        uint256 deltaU = usdcIn * 1e12;
+        uint256 twoLegs = Math.mulDiv(capDeltaU, lam, 1e18) + (deltaU - capDeltaU); // frozen lambda, then par
         assertEq(rtOut, twoLegs, "canon's split, leg for leg");
-        assertLt(rtOut, Math.mulDiv(wad, lam, 1e18), "and strictly under what the unbudgeted rule would have minted");
+        assertLt(rtOut, Math.mulDiv(deltaU, lam, 1e18), "and strictly under what the unbudgeted rule would have minted");
         assertEq(meta.cU(id), 0, "the first leg spent the purse to exactly zero");
     }
 
@@ -529,7 +529,7 @@ contract LambdaTest is ForkFixture {
     /// merely inexact; what is being defended here is that arbitrarily large trades are safe,
     /// so the size is chosen to be far outside the budget rather than adjacent to it.
     /// @dev BOTH MUTATIONS WERE RUN AND BOTH LAND HERE. `_fundedR` reduced to the raw
-    /// `mulDiv(wad, lam, 1e18)` fails this test at
+    /// `mulDiv(deltaU, lam, 1e18)` fails this test at
     /// `HeadroomNegative(137_500, 237_500)` -- thrown out of `navL()`, on state the mint had
     /// already committed. Moving its budget read below `_mintLegs`' `c.sU += usdcIn` (so the
     /// cap is sized off the purse the trade has already grown) fails it at
