@@ -33,6 +33,10 @@ contract AycTest is ForkFixture {
     /// went in is clamped to the basis plus this.
     uint256 internal constant MAX_GAIN_BPS = 2_000;
 
+    // How far above par sUSDS may be priced before a deploy refuses; see
+    // `SusdsAdapter.maxPremiumBps`. 2,000 bps admits the live rate at `FORK_BLOCK`.
+    uint256 internal constant MAX_PREMIUM_BPS = 2_000;
+
     MetaVifiHarness internal meta;
     SusdsAdapter internal adapter;
     ViFiFactory internal factory;
@@ -78,7 +82,7 @@ contract AycTest is ForkFixture {
         // `lp` stands in for the Task-9 float strategy, as `Genesis.t.sol` binds it.
         meta.setFloatStrategy(lp);
         meta.setRouter(router);
-        adapter = new SusdsAdapter(address(meta), MAX_GAIN_BPS);
+        adapter = new SusdsAdapter(address(meta), MAX_GAIN_BPS, MAX_PREMIUM_BPS);
         meta.setAdapter(address(adapter));
         factory = new ViFiFactory(meta);
         meta.setFactory(address(factory));
@@ -211,7 +215,7 @@ contract AycTest is ForkFixture {
 
     function test_setAdapter_bindsTheVenue() public {
         MetaVifi fresh = _deployCore();
-        SusdsAdapter venue = new SusdsAdapter(address(fresh), MAX_GAIN_BPS);
+        SusdsAdapter venue = new SusdsAdapter(address(fresh), MAX_GAIN_BPS, MAX_PREMIUM_BPS);
         assertEq(address(fresh.adapter()), address(0), "unbound until set");
         fresh.setAdapter(address(venue));
         assertEq(address(fresh.adapter()), address(venue), "bound");
@@ -222,7 +226,7 @@ contract AycTest is ForkFixture {
     /// deployed dollar at the old venue.
     function test_setAdapter_revertsForAnyoneButTheDeployer() public {
         MetaVifi fresh = _deployCore();
-        SusdsAdapter venue = new SusdsAdapter(address(fresh), MAX_GAIN_BPS);
+        SusdsAdapter venue = new SusdsAdapter(address(fresh), MAX_GAIN_BPS, MAX_PREMIUM_BPS);
         vm.prank(lp);
         vm.expectRevert(MetaVifi.NotDeployer.selector);
         fresh.setAdapter(address(venue));
@@ -232,7 +236,7 @@ contract AycTest is ForkFixture {
     /// swapped into sUSDS unreachable, since `aycValue` and `_fund` both read only the
     /// current pointer.
     function test_setAdapter_revertsWhenAlreadySet() public {
-        SusdsAdapter second = new SusdsAdapter(address(meta), MAX_GAIN_BPS);
+        SusdsAdapter second = new SusdsAdapter(address(meta), MAX_GAIN_BPS, MAX_PREMIUM_BPS);
         vm.expectRevert(MetaVifi.AdapterAlreadySet.selector);
         meta.setAdapter(address(second));
     }
