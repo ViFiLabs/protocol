@@ -115,7 +115,7 @@ library Deploy {
         p.vpammTickSpacing = int24(toml.readInt(".currency.vpamm.tick_spacing"));
 
         // The issuer is the only free input here that nothing downstream refuses: it
-        // receives `W_F` and is the sole address that may ever call `seedCurrency`, and
+        // receives `W_F` and is the sole address that may ever call `seedGuarantorLeg`, and
         // `createCurrency` will hand the mint to the zero address without complaint.
         require(p.issuer != address(0), "issuer");
     }

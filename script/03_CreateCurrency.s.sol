@@ -77,7 +77,7 @@ import {Deploy} from "script/helpers/Deploy.sol";
 ///
 /// # What this script deliberately does NOT do
 ///
-/// `ViFiFactory.seedCurrency` — the Issuer's genesis Guarantor leg. It is `onlyIssuer`, it
+/// `ViFiFactory.seedGuarantorLeg` — the Issuer's genesis Guarantor leg. It is `onlyIssuer`, it
 /// pulls the Issuer's own `W_F` and an equal amount of rwaFiat, and the Issuer is not the
 /// deployer. It is the Issuer's transaction and belongs in `script/interactions/`, not in a
 /// deploy script that would have to hold their tokens.

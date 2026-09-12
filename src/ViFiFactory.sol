@@ -33,7 +33,7 @@ contract ViFiFactory {
         string symbol; // "vNGN"
         address rwaFiat; // the ssAMM's counter leg
         address rateSource; // supplies O_R
-        address issuer; // receives W_F; the only address that may seedCurrency
+        address issuer; // receives W_F; the only address that may call seedGuarantorLeg
         uint256 provision; // Delta^gen_U, USDC 6 dp, drawn from MetaVifi's float
         uint256 premium; // I_R, WAD, strictly > 0
         uint256 buffer; // zeta, WAD fraction in [0, 1)
@@ -306,7 +306,7 @@ contract ViFiFactory {
     /// ledger rather than a token balance, so the donation half of the classic
     /// first-depositor attack cannot move the share price at all. The one thing the Issuer
     /// would lose is the assertion that they ARE the whole G-book.
-    function seedCurrency(bytes32 id) external {
+    function seedGuarantorLeg(bytes32 id) external {
         MetaVifi.Currency memory c = meta.currency(id);
         if (msg.sender != c.issuer) revert NotIssuer();
 
@@ -460,7 +460,7 @@ contract ViFiFactory {
     /// freezes the pair — so the pair is still `(0, 0)` when this runs and reading it would
     /// divide by zero. `wadScale` is a pure function of the leg's `decimals()`, independent of
     /// the binding, so it answers the same number before the pool exists that `wadScales()`
-    /// will report after. `seedCurrency` reads the frozen pair instead because it runs later,
+    /// will report after. `seedGuarantorLeg` reads the frozen pair instead because it runs later,
     /// and by then the frozen number is the stronger one to read.
     /// @dev Only the FIAT leg is read. `FT_UNIT` is the FT's own whole unit and the FT is this
     /// factory's own 18-dp token, so its scale is 1 by construction; the hook reads it anyway,

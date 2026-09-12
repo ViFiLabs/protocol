@@ -23,7 +23,7 @@ import {HookMiner} from "v4-periphery/test/shared/HookMiner.sol";
 /// `MetaVifi.contraction`.
 /// @dev The fixture is `Contraction.t.sol`'s, extended one step further: a route needs the ssAMM
 /// actually priceable, which none of `Router.t.sol`/`Expansion.t.sol`/`Contraction.t.sol` ever seed
-/// (their vpAMM-only tests do not need it). `_seed` runs the Issuer's real `seedCurrency` leg
+/// (their vpAMM-only tests do not need it). `_seed` runs the Issuer's real `seedGuarantorLeg`
 /// (`Factory.t.sol`'s own pattern) so every currency this file registers opens its ssAMM with
 /// the genesis `W_F` paired against `rwaFiat`.
 /// @dev `ROUTE_IN` is deliberately far under `EXPAND_IN` (the vpAMM-only fixtures' 10,000
@@ -131,8 +131,8 @@ contract RouteTest is ForkFixture {
     }
 
     /// @dev The Issuer's genesis Guarantor leg, `Factory.t.sol`'s own
-    /// `test_seedCurrency_givesTheIssuerGenesisGuarantorShares` pattern: fund the Issuer's
-    /// counter leg, approve the factory for both, call `seedCurrency`.
+    /// `test_seedGuarantorLeg_givesTheIssuerGenesisGuarantorShares` pattern: fund the Issuer's
+    /// counter leg, approve the factory for both, call `seedGuarantorLeg`.
     function _seed(bytes32 id) internal {
         MetaVifi.Currency memory c = meta.currency(id);
         uint256 wF = c.ft.balanceOf(issuer);
@@ -140,7 +140,7 @@ contract RouteTest is ForkFixture {
         vm.startPrank(issuer);
         c.ft.approve(address(factory), wF);
         IERC20(Addresses.CNGN).approve(address(factory), wF / 1e12);
-        factory.seedCurrency(id);
+        factory.seedGuarantorLeg(id);
         vm.stopPrank();
     }
 

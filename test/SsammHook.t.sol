@@ -530,7 +530,7 @@ contract SsammHookTest is ForkFixture {
         assertEq(PoolId.unwrap(mirrorKey.toId()), PoolId.unwrap(mirrorHook.poolKey().toId()), "on its own hook");
     }
 
-    /// @dev `S_G` has to be able to reach the Issuer. `seedCurrency` pulls the Issuer's `W_F`
+    /// @dev `S_G` has to be able to reach the Issuer. `seedGuarantorLeg` pulls the Issuer's `W_F`
     /// into the factory and deposits it, so the factory is the payer and the Issuer must be
     /// the holder -- with no recipient the claim would strand on the factory, and the hook has
     /// no transfer and no admin move to rescue it with.
