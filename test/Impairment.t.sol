@@ -383,7 +383,7 @@ contract ImpairmentTest is ForkFixture {
     /// @dev One unit past the boundary is where stage 1 ends and the Vault claim begins, and the
     /// FIRST stage of that claim is `A_U`. So the unit lands on the float and on nothing else:
     /// canon's residual `M_U - value(AUM)` is exactly one, and canon's order spends it at the top
-    /// of the ladder. This test asserted a blanket `YieldImpairment` before stage 2 existed --
+    /// of the ladder. This test used to assert that an impairment of ANY size refused --
     /// the pre-waterfall posture -- and it is rewritten rather than deleted because the
     /// STATE it drives is still the interesting one: the first unit the slack cannot hold.
     /// @dev THE CURRENCY IS FEE-BEARING, AND THIS IS THE TEST THAT MAKES THE BRANCH'S `M_U`
@@ -476,8 +476,8 @@ contract ImpairmentTest is ForkFixture {
 
         // Which is why one raw unit of loss, against tight books, is already stage 2's: there is
         // no slack for stage 1 to spend, so the Vault claim takes it off the top stage, `A_U`.
-        // This tail asserted a blanket `YieldImpairment` while stage 2 was unbuilt -- the
-        // pre-waterfall posture the stages replace. What it was really demonstrating is unchanged and is
+        // This tail asserted that an impairment of ANY size refused, while stage 2 was unbuilt
+        // -- the pre-waterfall posture the stages replace. What it was really demonstrating is unchanged and is
         // why it is rewritten rather than dropped: with the books tight, stage 1 has NO capacity,
         // so the very first raw unit of loss is already the Vault claim's. Only the answer moved.
         uint256 marked = meta.aycMarked(venue);
@@ -772,10 +772,12 @@ contract ImpairmentTest is ForkFixture {
     }
 
     /// @dev One raw unit past the claim and the waterfall stops BY NAME, with the residual and
-    /// what could be absorbed both in the payload. It is not `YieldImpairment`: that error meant
-    /// "a loss of any size", which is the posture the waterfall replaces. What comes next is
-    /// canon's stage 3, forced realization of vault POSITION equity through Theorem 2, and there
-    /// is no termination in this POC to realize anything through.
+    /// what could be absorbed both in the payload. THE PAYLOAD IS THE CONTRAST WITH THE REFUSAL
+    /// THIS REPLACED, which fired on a loss of ANY size and reported nothing about where the
+    /// ladder ran out -- so it could not tell a loss stage 1 absorbs from one that has exhausted
+    /// the whole Vault claim, which is the only distinction a caller can act on. What comes next
+    /// is canon's stage 3, forced realization of vault POSITION equity through Theorem 2, whose
+    /// doors are `realizeForLoss()` and `terminate(id)`.
     /// @dev THE STATE UNWINDS WITH THE REVERT, and that is asserted rather than assumed: the stages
     /// really are debited before the shortfall is measured, so a reader could reasonably wonder
     /// whether a refused mark leaves the buckets half-spent.

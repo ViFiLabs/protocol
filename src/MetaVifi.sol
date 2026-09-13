@@ -231,11 +231,6 @@ contract MetaVifi is IMetaVifi {
     error ZeroAdapter();
     error NoAdapter();
     error FrictionExceedsFloat(uint256 friction, uint256 float);
-    /// @notice DEPRECATED: it meant "an impairment of any size", which is exactly the posture
-    /// canon's waterfall replaces -- `markYield` absorbs through stage 1 and stage 2 now, and
-    /// refuses with `ForcedRealizationRequired` below. Nothing throws it. Annotated rather than
-    /// deleted per AGENTS.md section 12: it is a selector an integrator may already hold.
-    error YieldImpairment(uint256 marked, uint256 live);
     /// @notice Canon's stage 3 (`core-maths.md:429`), reached: the Vault claim
     /// `A_U -> H_U -> Q_U -> C_U` is exhausted at `vaultClaim` and the `residual` loss can only
     /// be met by FORCED REALIZATION of vault POSITION equity -- pool legs and parked books, which

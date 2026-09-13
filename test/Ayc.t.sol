@@ -607,7 +607,7 @@ contract AycTest is ForkFixture {
     /// @dev THIS ASSERTS THE SEAM, NOT THE WATERFALL. `test/Impairment.t.sol` owns the stage
     /// order, the per-VFE spread and the exhaustion refusal, on the ERC-4626 venue whose share
     /// price can genuinely fall; what belongs here is only that the AYC seam's own mark reaches
-    /// the branch and books it. It asserted a blanket `YieldImpairment` before stage 2 existed —
+    /// the branch and books it. It used to assert that an impairment of ANY size refused —
     /// the pre-waterfall posture — and is rewritten rather than deleted because the state it
     /// drives, one raw unit of loss against tight books, is still worth pinning at this seam.
     function test_markYield_absorbsAnImpairmentAgainstTheVaultClaim() public {
