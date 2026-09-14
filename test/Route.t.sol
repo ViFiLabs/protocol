@@ -17,13 +17,13 @@ import {Hooks} from "v4-core/src/libraries/Hooks.sol";
 import {CustomRevert} from "v4-core/src/libraries/CustomRevert.sol";
 import {HookMiner} from "v4-periphery/test/shared/HookMiner.sol";
 
-/// @notice `ViFiRouter.usdcToFiat`/`fiatToUsdc` (task 4b), the whole USDC <-> fiat round trip
+/// @notice `ViFiRouter.usdcToFiat`/`fiatToUsdc`, the whole USDC <-> fiat round trip
 /// -- the protocol's only PERMISSIONLESS entry points. `usdcToFiat` composes `MetaVifi.expansion`
-/// (task 2) with a forward ssAMM hop; `fiatToUsdc` the mirror, an ssAMM hop into
-/// `MetaVifi.contraction` (task 3).
+/// with a forward ssAMM hop; `fiatToUsdc` the mirror, an ssAMM hop into
+/// `MetaVifi.contraction`.
 /// @dev The fixture is `Contraction.t.sol`'s, extended one step further: a route needs the ssAMM
 /// actually priceable, which none of `Router.t.sol`/`Expansion.t.sol`/`Contraction.t.sol` ever seed
-/// (their vpAMM-only tests do not need it). `_seed` runs the Issuer's real `seedCurrency` leg
+/// (their vpAMM-only tests do not need it). `_seed` runs the Issuer's real `seedCurrencyStableLeg`
 /// (`Factory.t.sol`'s own pattern) so every currency this file registers opens its ssAMM with
 /// the genesis `W_F` paired against `rwaFiat`.
 /// @dev `ROUTE_IN` is deliberately far under `EXPAND_IN` (the vpAMM-only fixtures' 10,000
@@ -83,7 +83,7 @@ contract RouteTest is ForkFixture {
     }
 
     /// @dev The hook's permissions are the bottom 14 bits of its address, so it can only be
-    /// deployed at a mined CREATE2 salt (D28) -- `Contraction.t.sol`'s own routine.
+    /// deployed at a mined CREATE2 salt -- `Contraction.t.sol`'s own routine.
     /// @dev Fills the float through the bound strategy, the only route into aU.
     function _fillFloat(uint256 amount) internal {
         fundUSDC(lp, amount);
@@ -131,8 +131,8 @@ contract RouteTest is ForkFixture {
     }
 
     /// @dev The Issuer's genesis Guarantor leg, `Factory.t.sol`'s own
-    /// `test_seedCurrency_givesTheIssuerGenesisGuarantorShares` pattern: fund the Issuer's
-    /// counter leg, approve the factory for both, call `seedCurrency`.
+    /// `test_seedCurrencyStableLeg_givesTheIssuerGenesisGuarantorShares` pattern: fund the Issuer's
+    /// counter leg, approve the factory for both, call `seedCurrencyStableLeg`.
     function _seed(bytes32 id) internal {
         MetaVifi.Currency memory c = meta.currency(id);
         uint256 wF = c.ft.balanceOf(issuer);
@@ -140,7 +140,7 @@ contract RouteTest is ForkFixture {
         vm.startPrank(issuer);
         c.ft.approve(address(factory), wF);
         IERC20(Addresses.CNGN).approve(address(factory), wF / 1e12);
-        factory.seedCurrency(id);
+        factory.seedCurrencyStableLeg(id);
         vm.stopPrank();
     }
 
@@ -278,8 +278,8 @@ contract RouteTest is ForkFixture {
     /// it -- both very deep relative to this trade. Measured on this fixture: exactly 1 raw USDC unit
     /// (1e-6 USD) of loss on 500 USDC round-tripped, a fraction of 2e-9. The bound below is
     /// 1000x that measured value (0.001 USDC) -- enough margin to survive a change in genesis
-    /// sizing without being wide enough to hide a real leak, which (per the plan's own warning
-    /// that `Z_F` silently absorbs a wrong burn) would plausibly cost a meaningful fraction of
+    /// sizing without being wide enough to hide a real leak, which -- since `Z_F` silently
+    /// absorbs a wrong burn -- would plausibly cost a meaningful fraction of
     /// the principal, not a few thousand raw units.
     /// @dev MEASURES THE USDC LEG ONLY, not the user's whole position. `contraction` also
     /// refunds `Delta^ref_F` (`MetaVifi.sol:415`) straight to `to` -- measured on this
@@ -340,9 +340,9 @@ contract RouteTest is ForkFixture {
     /// enter, and exactly what `Expansion.t.sol`/`Contraction.t.sol`'s own `navL`-based tests
     /// already watch on each half individually.
     /// @dev PROVEN WITH TEETH AT THAT LEVEL, temporarily, restored byte-identically after —
-    /// `git diff --stat src/MetaVifi.sol` reports nothing, confirming it is untouched in this
-    /// task's actual diff. Changing `expansion`'s `c.zF -= ftOut` to `c.zF -= (ftOut - 1e13)`
-    /// — 1e13 wei left unbacked in `Z_F`, the plan's own "`Z_F` silently
+    /// `git diff --stat src/MetaVifi.sol` reports nothing, confirming it is untouched in the
+    /// committed diff. Changing `expansion`'s `c.zF -= ftOut` to `c.zF -= (ftOut - 1e13)`
+    /// — 1e13 wei left unbacked in `Z_F`, the "`Z_F` silently
     /// absorbs it" failure mode — fails this test on the very first trip, by moving `navL()`
     /// a unit that `C_U` did not move. (The line number and the 90,000,000,000/89,999,999,999
     /// figures are the measurement as taken before the purse joined `navL()`; the mutation
@@ -481,9 +481,9 @@ contract RouteTest is ForkFixture {
         router.fiatToUsdc(id, fiatIn, 0, address(0));
     }
 
-    /// @notice D5's promise, extended to the full route: after EACH direction, the router's
-    /// balances of RT, FT, rwaFiat and USDC are all zero. This is the test that catches value
-    /// stranded mid-route -- the plan's own warning that a wrong burn in `contraction` does NOT
+    /// @notice THE ROUTER HOLDS NOTHING AT REST, over the full route: after EACH direction, the
+    /// router's balances of RT, FT, rwaFiat and USDC are all zero. This is the test that catches
+    /// value stranded mid-route -- a wrong burn in `contraction` does NOT
     /// revert, the core's `Z_F` silently absorbs it, so a route that left a token behind on
     /// the router would pass every other test in this file and still be leaking value.
     function test_routes_holdNothingAtRest() public {
@@ -515,7 +515,7 @@ contract RouteTest is ForkFixture {
 
     /// @notice A trade the ssAMM cannot price reverts `DidNotConverge`, wrapped in v4's own
     /// `WrappedError`, and this route does NOT catch it into a generic failure -- the inner
-    /// selector survives intact. Per the plan's Step 4.
+    /// selector survives intact.
     /// @dev `UNPRICEABLE_IN` sizes `expansion`'s `ftOut` past what the genesis-only ssAMM seed
     /// can price in one exact-input trade -- measured on this fixture (file docblock): 7,519,531
     /// USDC still prices, 7,539,062 does not. It carries ~2.65x headroom over that boundary so a

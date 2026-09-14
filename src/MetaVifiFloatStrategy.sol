@@ -38,8 +38,8 @@ contract MetaVifiFloatStrategy is BaseStrategy {
     /// here, and that loss is now exactly `V_F(W_F)` -- a tenth of the provision, in
     /// dollars. `test_report_marksTheStrategyAtCoreNav` measures it.
     /// @dev What is still NOT in the report is the G-book: `S_G` is the Issuer's row on the
-    /// ssAMM hook, valued by `navG` (D26), and it is owed to Guarantors rather than to this
-    /// strategy's depositors. That side is M2c work; the L-book side is closed.
+    /// ssAMM hook, valued by `navG`, and it is owed to Guarantors rather than to this
+    /// strategy's depositors. Only the L-book is this strategy's claim.
     /// @dev PRECONDITION: `navL()` is the WHOLE L-book and is taken here as THIS strategy's
     /// claim, which holds only while this strategy is the core's sole funder of it. Today it
     /// is: `setFloatStrategy` binds one address once, A_U has no other source, and every

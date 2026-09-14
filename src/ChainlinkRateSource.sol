@@ -6,7 +6,7 @@ import {IRateSource} from "./interfaces/IRateSource.sol";
 
 /// @notice O_R from Chainlink's NGN/USD feed, inverted to NGN per USD in WAD.
 /// @dev The feed publishes USD per NGN. It tracks the CBN NFEM window to 0.005% but lags
-/// the print by about a day (DESIGN.md D8); `OracleZk` remains the production source, which
+/// the print by about a day; `OracleZk` remains the production source, which
 /// is why this sits behind `IRateSource` and not inline in the core.
 contract ChainlinkRateSource is IRateSource {
     error StaleRate();

@@ -44,7 +44,7 @@ library WaterfallLib {
     /// @dev IT USED TO CREDIT `aU` AND THAT WAS A KNOWN DIVERGENCE, recorded as such rather
     /// than as an identification. While `registerCurrency` drew only `(1-zeta)*provision` the
     /// buffer stayed behind in the float and the float genuinely WAS this protocol's
-    /// convergence purse (D32); the airlock split ended that, and until `C_U` was expressible
+    /// convergence purse; the airlock split ended that, and until `C_U` was expressible
     /// the yield had nowhere canon-shaped to go — `hU` was not it either, since P4 carries
     /// `Delta H_U = 0`. That is what closes here.
     /// @dev AND THE CHANGE IS NOT COSMETIC: `aU` is what `maxDraw()` returns, so crediting
@@ -125,8 +125,8 @@ library WaterfallLib {
     /// `_absorbStage` returns and this function checks.
     /// @dev `A_U` IS THE FIRST STAGE AND IT IS A SINGLETON, no per-VFE spread: canon calls it "a
     /// float write-down outside `E_U`" and gives it no row, because the float is not inside any
-    /// VFE's escrow. `_bookFriction` has been a one-stage special case of exactly this since M3
-    /// — venue round-trip friction charged to the float — and is now the general rule's first
+    /// VFE's escrow. `_bookFriction` is a one-stage special case of exactly this
+    /// — venue round-trip friction charged to the float — and this is the general rule's first
     /// stage written out. The other three spread `∝ E_U` on the four-term escrow; see
     /// `_absorbStage`.
     /// @dev THE RESIDUAL IS COMPUTED ONCE, AGAINST CANON'S BOUND, AND THE STAGES THEN SPEND IT.

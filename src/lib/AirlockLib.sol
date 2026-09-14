@@ -55,7 +55,7 @@ library AirlockLib {
     using PoolIdLibrary for PoolKey;
     using StateLibrary for IPoolManager;
 
-    /// @dev Mints one full-range position through v4's `PositionManager` (D21) and returns
+    /// @dev Mints one full-range position through v4's `PositionManager` and returns
     /// the ERC-721 it came back as, the liquidity it holds, and what each leg ACTUALLY cost.
     /// `registerCurrency` sizes the parked books off those last two, so they are the point of
     /// this function as much as the position is.

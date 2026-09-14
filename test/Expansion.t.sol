@@ -14,12 +14,12 @@ import {IPoolManager} from "v4-core/src/interfaces/IPoolManager.sol";
 import {Hooks} from "v4-core/src/libraries/Hooks.sol";
 import {HookMiner} from "v4-periphery/test/shared/HookMiner.sol";
 
-/// @notice `MetaVifi.expansion`, canon's P1 entry (task 2; `core-maths.md:294-299`) -- the
-/// composed mint-and-swap route `Mint.t.sol` kept saying did not exist yet. Delivers the
+/// @notice `MetaVifi.expansion`, canon's P1 entry (`core-maths.md:294-299`) -- the
+/// composed mint-and-swap route. Delivers the
 /// user everything canon's expansion produces: the mint leg's fiat plus the forward-swap
 /// proceeds of the mint leg's redemption tokens, in one call.
 /// @dev The fixture is `Router.t.sol`'s: a REAL `ViFiRouter` bound where `Mint.t.sol` uses
-/// `makeAddr("router")`, since `expansion` calls into it synchronously (D5, D27a). Every test
+/// `makeAddr("router")`, since `expansion` calls into it synchronously. Every test
 /// below drives `expansion` the way the real router will -- funded and approved as
 /// `address(router)`, via `_expansion`.
 contract ExpansionTest is ForkFixture {
@@ -144,8 +144,7 @@ contract ExpansionTest is ForkFixture {
     /// @notice The R-location invariant, `S_R = X_R + Z_R` (`core-maths.md:150`), asserted
     /// over REAL balances rather than ledgers -- Proposition 9's partition-completeness
     /// (`:673`) rests on it, and `expansion` is the first operation that moves R between its
-    /// two locations (ledger ruling D1). The third clause is D5's promise that the router
-    /// holds nothing at rest.
+    /// two locations. The third clause is that the router holds nothing at rest.
     /// @dev Clause 1 (`totalSupply == pooled + zR`) is a BACKSTOP, not an independent
     /// check: with the production P step in place (`RLocationInvariantViolated`), any
     /// call that would fail this clause has already reverted inside `expansion` itself, so
@@ -153,7 +152,7 @@ contract ExpansionTest is ForkFixture {
     /// going to pass. It earns its place as insurance against someone deleting or
     /// weakening that P step, not as a live discriminator today. Clauses 2 and 3 are
     /// what keep this test worth running: `balanceOf(meta) == zR` and
-    /// `balanceOf(router) == 0` (D5) are not restatements of anything `expansion` itself
+    /// `balanceOf(router) == 0` are not restatements of anything `expansion` itself
     /// asserts.
     function test_expansion_holdsTheRLocationInvariant() public {
         bytes32 id = _createNgn();
@@ -164,7 +163,7 @@ contract ExpansionTest is ForkFixture {
         uint256 pooled = c.rt.balanceOf(Addresses.POOL_MANAGER);
         assertEq(c.rt.totalSupply(), pooled + c.zR, "S_R = X_R + Z_R over real balances");
         assertEq(c.rt.balanceOf(address(meta)), c.zR, "the core holds exactly Z_R");
-        assertEq(c.rt.balanceOf(address(router)), 0, "the router holds no R at rest (D5)");
+        assertEq(c.rt.balanceOf(address(router)), 0, "the router holds no R at rest");
     }
 
     /// @notice Canon `:87`: redemption tokens are never user-held. `expansion` is the
@@ -201,10 +200,9 @@ contract ExpansionTest is ForkFixture {
     /// never touches the pool, so `D` barely moves.
     /// Verified independently before writing this assertion: computing the two sides via
     /// two entirely separate identities (this one off `navL()`+`_mint`'s escrow line, the
-    /// other off `ft` balances and `dMark`) landed on the SAME number to the raw unit --
-    /// see task-2-report.md's Decisions section.
-    /// @dev PRODUCTION CHANGE THIS CATCHES, proven by mutation rather than argued (see
-    /// task-2-report.md's Fix round 1): value entering or leaving the L-book that is NOT
+    /// other off `ft` balances and `dMark`) landed on the SAME number to the raw unit.
+    /// @dev PRODUCTION CHANGE THIS CATCHES, proven by mutation rather than argued: value
+    /// entering or leaving the L-book that is NOT
     /// the user's liability -- concretely, `aU` credited alongside `sU` inside `expansion`,
     /// or inside the shared `_mint` (the exact double-count `_mint`'s own docblock warns
     /// against). Both mutations moved ONLY this assertion; the other five tests in this
@@ -263,8 +261,8 @@ contract ExpansionTest is ForkFixture {
 
     /// @notice `onlyRouter` refuses a caller that is not the bound router, by the named
     /// selector -- this is now the only coverage of that case for the mint leg: the
-    /// milestone-1/2 `test_split_revertsIfNotRouter` this used to mirror tested `split`
-    /// itself, which M2d task 6 deleted; `Mint.t.sol`'s harness deliberately does not
+    /// `test_split_revertsIfNotRouter` this used to mirror tested `split`
+    /// itself, which no longer exists; `Mint.t.sol`'s harness deliberately does not
     /// replicate the gate (it exists to reach `_mint`'s bare value math), so this is where
     /// the property lives now.
     function test_expansion_refusesANonRouterCaller() public {

@@ -37,7 +37,7 @@ import {Deploy} from "script/helpers/Deploy.sol";
 ///
 /// # THE HOOK: WHY IT IS MINED, AND THE DEPLOYER-IDENTITY TRAP
 ///
-/// A v4 hook's permissions ARE the bottom 14 bits of its address (D28), so `SSAMMHook` only
+/// A v4 hook's permissions ARE the bottom 14 bits of its address, so `SSAMMHook` only
 /// exists at a CREATE2 salt found by search — and since `BaseCustomAccounting` binds ONE
 /// `PoolKey` one-shot, every currency needs its own. The search must hash the exact
 /// constructor arguments it deploys with, which is why both halves live in `Deploy`
@@ -77,7 +77,7 @@ import {Deploy} from "script/helpers/Deploy.sol";
 ///
 /// # What this script deliberately does NOT do
 ///
-/// `ViFiFactory.seedCurrency` — the Issuer's genesis Guarantor leg. It is `onlyIssuer`, it
+/// `ViFiFactory.seedCurrencyStableLeg` — the Issuer's genesis Guarantor leg. It is `onlyIssuer`, it
 /// pulls the Issuer's own `W_F` and an equal amount of rwaFiat, and the Issuer is not the
 /// deployer. It is the Issuer's transaction and belongs in `script/interactions/`, not in a
 /// deploy script that would have to hold their tokens.

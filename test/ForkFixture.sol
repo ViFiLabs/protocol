@@ -67,7 +67,7 @@ abstract contract ForkFixture is Test {
 
     /// @dev One mined hook for one pool, through the same `Deploy` library
     /// `script/03_CreateCurrency.s.sol` mines with — a v4 hook's permissions ARE the bottom
-    /// 14 bits of its address (D28), and the constructor arguments handed to the miner must
+    /// 14 bits of its address, and the constructor arguments handed to the miner must
     /// be the ones deployed with or the mined address does not match. Sharing that line with
     /// the deploy script is the point: a fixture with its own copy of the mine proves the
     /// suite's hooks are valid and says nothing about the ones a deployment produces.

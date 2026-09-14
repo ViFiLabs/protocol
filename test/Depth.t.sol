@@ -18,13 +18,13 @@ import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
 /// @dev THEY LAND AS A PAIR ON PURPOSE. P7 alone would let a currency's depth only ever
 /// grow, which leaves `S^res_R` -- the reserve that is the whole reason canon bounds a
 /// removal -- never once exercised. Before this pair a currency's pool depth was fixed at
-/// genesis and NOTHING in the POC could change it; measurement in M2e showed 18x the seed
+/// genesis and NOTHING in the POC could change it; measured, 18x the seed
 /// bought ~75x the trade ceiling, so depth is the dominant lever on what the protocol can
 /// actually serve.
 /// @dev A SEPARATE SUITE FROM `Airlock.t.sol`, DELIBERATELY. That suite pins `navL()` against
 /// `NAV_L_BEFORE_THE_SPLIT`, a golden value measured on the PRE-SPLIT build and coupled to
 /// its fixture exactly; anything that added a currency to it would silently invalidate the
-/// one number the milestone rests on. This fixture is its own, and the tests below re-derive
+/// one number that suite rests on. This fixture is its own, and the tests below re-derive
 /// every quantity they assert rather than importing one.
 /// @dev THE THREE PROPERTIES THE PAIR IS JUDGED ON, all asserted below:
 ///   1. `navL()` does not move -- a reallocation changes WHERE capital sits, never how much
@@ -166,7 +166,7 @@ contract DepthTest is ForkFixture {
     /// the ledgers: `Delta H_U = -u`, `Delta S_U = +u`, `Delta A_U = 0` -- the float is not
     /// this passage's to spend -- and not one dollar leaves the contract, because a
     /// reallocation that moved custody would be booking a location change as a payment.
-    /// @dev THE PARKED BOOKS ARE THE DOOR (canon `:377`, ruling D2). The proof is `zF`: it
+    /// @dev THE PARKED BOOKS ARE THE DOOR (canon `:377`). The proof is `zF`: it
     /// ends holding exactly the fiat the mint made minus the slice the pool took, which is a
     /// number only a route THROUGH the parked layer can produce. A pool-direct P7 would have
     /// left `zF` where it found it.
@@ -191,7 +191,7 @@ contract DepthTest is ForkFixture {
         assertEq(c.zF, before.zF + mintedF - fPooled, "and Z_F the mint's fiat less the slice");
     }
 
-    /// @dev RULING D1, THE PROPERTY THE WHOLE MILESTONE RESTS ON: a reallocation changes
+    /// @dev THE PROPERTY THE WHOLE AIRLOCK RESTS ON: a reallocation changes
     /// where capital sits, never how much there is.
     /// @dev IT IS A HARD EQUALITY AND THE CONDITION FOR THAT IS `O_R = P_R`. Writing the
     /// vault's mark as `S_R - V_F(W_F)` (canon's Proposition 1, quoted in Proposition 8's own
@@ -345,7 +345,7 @@ contract DepthTest is ForkFixture {
         assertEq(c.zR, 0, "and the parked book was drained first, to the wei");
     }
 
-    /// @dev RULING D1 again, and here it needs no rate condition at all. Canon's E-8 guard
+    /// @dev THE SAME CONSERVATION PROPERTY, and here it needs no rate condition at all. Canon's E-8 guard
     /// (a) (`:409`): exercising `z` parked R "consumes marks
     /// `V_R(z) + V_F(z P_R) = z*rho/D + z*P_R/D = z` and yields `z` USD", which is why P8 "is
     /// a NAV-neutral reclassification at every step".
@@ -575,7 +575,7 @@ contract DepthTest is ForkFixture {
         assertEq(meta.navL(), nav, "and navL is untouched");
     }
 
-    /// @dev THE FINDING THIS TASK TURNED UP, MEASURED. The plan calls `S^res_R` "the whole
+    /// @dev A MEASURED FINDING. `S^res_R` reads as "the whole
     /// point of P8", and it is the SENIOR bound -- but it can never be the BINDING one while
     /// the exercise sources its fiat from `Z_F`. The two ceilings differ by
     /// `[(P_R - rho)*x(W_F) - W_F]/(P_R - rho)`, independent of `Z_R`, and Lemma 3 makes that
