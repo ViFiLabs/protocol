@@ -10,14 +10,14 @@ import {ViFiRouter} from "src/ViFiRouter.sol";
 ///
 /// # What this will do, in order
 ///
-/// 1. Guard the operator-supplied `metaVifi`: `require(core.code.length > 0, "core")`.
+/// 1. Guard the operator-supplied `metaVifi`: `require(metaVifi.code.length > 0, "metaVifi")`.
 ///    `ViFiRouter`'s constructor only zero-checks its `metaVifi_` argument (`ViFiRouter.sol:98`,
 ///    `ZeroMetaVifi`), so a typo'd-but-nonzero address binds a router to nothing and the router
 ///    is not re-pointable. This is the seam guard AGENTS section 7 asks for, and the reason
 ///    the core chains in as an argument rather than being re-derived.
-/// 2. `new ViFiRouter(Addresses.POOL_MANAGER, core)`. The PoolManager is the rented constant,
+/// 2. `new ViFiRouter(Addresses.POOL_MANAGER, metaVifi)`. The PoolManager is the rented constant,
 ///    the same one `MetaVifi` holds — `checkRentedInfra` covers it.
-/// 3. `MetaVifi(core).setRouter(address(router))`, inside the same broadcast.
+/// 3. `MetaVifi(metaVifi).setRouter(address(router))`, inside the same broadcast.
 /// 4. Print both addresses and write the `output/` run report.
 ///
 /// # Why `setRouter` must be in this script and not a follow-up
@@ -38,7 +38,7 @@ import {ViFiRouter} from "src/ViFiRouter.sol";
 /// # Config keys and arguments
 ///
 /// - `config.toml` `[owner].address` — the sender this must be signed by. No new keys.
-/// - `run(address core)` — the core's address, read from the chain or from this chain's
+/// - `run(address metaVifi)` — the core's address, read from the chain or from this chain's
 ///   committed `broadcast/DeployVifi.s.sol/<chainId>/run-latest.json`. Never from `output/`.
 ///
 /// # What an operator will type

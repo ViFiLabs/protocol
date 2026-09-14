@@ -14,7 +14,7 @@ first; resume from batch 3's open question.
 | `_onlyDeployer` | **drop the gate.** A single `deployer` address is not access control and it is ten doors deep; needs an overhaul, with the router de-permissioning. |
 | `_swapExactly` | KEEP |
 | `_sqrtRatioX96` | KEEP for now; belongs in a vpAMM math library later. |
-| `_onlyCore`, `onlyCore`, `core` | **drop "core" vocabulary entirely** — the contract is `MetaVifi`. Four sites: `SplitLeg.core`, `SplitLeg._onlyCore`/`onlyCore`, the `FT`/`RT` overrides, and `ViFiRouter.onlyCore`. |
+| `_onlyCore`, `onlyCore`, `core` | **EXECUTED 2026-09-14** on `poc/15-rename-core`. Was: drop "core" vocabulary entirely — the contract is `MetaVifi`. Four sites named: `SplitLeg.core`, `SplitLeg._onlyCore`/`onlyCore`, the `FT`/`RT` overrides, and `ViFiRouter.onlyCore`. Landed as `core`/`core_` -> `metaVifi`/`metaVifi_`, `onlyCore` -> `onlyMetaVifi`, `_onlyCore` -> `_onlyMetaVifi`, plus `NotCore` -> `NotMetaVifi` and `ZeroCore` -> `ZeroMetaVifi`, which the entry did not name. 295 replacements, 22 files, every affected contract byte-identical. **Identifiers only:** role-noun prose ("the core") is deliberately left, since canon itself uses it and the confusion the review named was an identifier standing next to the type. |
 
 **Convention, user-set:** a modifier takes no leading `_`. The `_` belongs on the internal
 function a modifier delegates to (CLAUDE.md §6), not on the modifier itself.

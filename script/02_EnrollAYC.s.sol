@@ -40,11 +40,11 @@ import {Deploy} from "script/helpers/Deploy.sol";
 ///    address binds an adapter to nothing and nothing can re-point it) and the venue itself
 ///    (a rented Base-mainnet constant, where the chain is the free input — Base Sepolia has
 ///    no MetaMorpho vault layer at all, `docs/sepolia-recon.md` §4).
-/// 2. `new ERC4626Adapter(core, maxGainBps, Addresses.MORPHO_PRIME_USDC)`. The vault is a
+/// 2. `new ERC4626Adapter(metaVifi, maxGainBps, Addresses.MORPHO_PRIME_USDC)`. The vault is a
 ///    constructor argument by design — one adapter type serves Moonwell, Euler or a second
 ///    Morpho vault with no new contract — and the constructor already refuses a vault whose
 ///    `asset()` is not USDC (`AssetMismatch`), so that is not re-checked here.
-/// 3. `MetaVifi(core).setAdapter(address(adapter))`, inside the same broadcast, for the same
+/// 3. `MetaVifi(metaVifi).setAdapter(address(adapter))`, inside the same broadcast, for the same
 ///    one-shot / `onlyDeployer` reason `01_Router` gives for `setRouter`.
 /// 4. Prints the adapter and writes the `output/` run report.
 ///
@@ -100,7 +100,7 @@ contract EnrollAYC is Script {
         // The seam guard AGENTS section 7 asks for, and the reason the core chains in as an
         // argument rather than being re-derived: it is operator-supplied, and the constructor
         // downstream only zero-checks it.
-        require(metaVifi.code.length > 0, "core");
+        require(metaVifi.code.length > 0, "metavifi");
         require(Addresses.MORPHO_PRIME_USDC.code.length > 0, "vault");
 
         console.log("chain:            %s", block.chainid);
