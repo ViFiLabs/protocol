@@ -73,11 +73,36 @@ remappings = [
     "@openzeppelin-upgradeable/=lib/openzeppelin-contracts-upgradeable/",
     "v4-core/=lib/v4-core/",
     "v4-periphery/=lib/v4-periphery/",
+    # OpenZeppelin's uniswap-hooks, published as `@openzeppelin/uniswap-hooks`, is
+    # deliberately NOT remapped under that name. Measured on forge 1.5.1: of two
+    # remappings where one prefix contains the other, only the FIRST survives into the
+    # solc input — with `@openzeppelin/` first, `@openzeppelin/uniswap-hooks/...`
+    # resolves through it to `lib/openzeppelin-contracts/uniswap-hooks/...` and is not
+    # found; put the longer one first and every `@openzeppelin/contracts/...` import in
+    # the repo stops resolving instead. The two cannot coexist, so the hooks library
+    # gets a prefix of its own.
+    "@uniswap-hooks/=lib/uniswap-hooks/",
     # Consumed by our dependencies' own internal imports, not by first-party code.
     "@uniswap/v4-core/=lib/v4-core/",
     "forge-std/=lib/forge-std/src/",
     "ds-test/=lib/forge-std/lib/ds-test/src/",
     "solmate/=lib/v4-core/lib/solmate/",
+    # Vendor interfaces for the rented protocols. Submoduled rather than
+    # hand-written: for a surface we IMPLEMENT (Yearn's BaseStrategy) a
+    # signature mismatch is silent, and for PSM3 a transposed assetIn/assetOut
+    # compiles and swaps the wrong way. Curve is Vyper-only, so its interfaces
+    # stay hand-written under src/interfaces/ and are pinned by fork assertions.
+    "@yearn/=lib/tokenized-strategy/src/",
+    "@spark/=lib/spark-psm/src/",
+    # spark-psm's IPSM3 imports IERC20 from this; used only as a return type.
+    "erc20-helpers/=lib/erc20-helpers/src/",
+    "@chainlink/=lib/chainlink-brownie-contracts/contracts/src/",
+    # Yearn's tokenized-strategy is written against OpenZeppelin v4 (`Math.Rounding.Down`,
+    # renamed to `.Floor` in v5), while first-party code is on v5.6.1. This is a
+    # CONTEXT remapping — it applies only to files under lib/tokenized-strategy/, so
+    # Yearn's sources see their own pinned v4.9.5 and ours still see v5. CI already runs
+    # `git submodule update --init --recursive`, which is what populates that nested lib.
+    "lib/tokenized-strategy/:@openzeppelin/=lib/tokenized-strategy/lib/openzeppelin-contracts/",
 ]
 
 # The seed is fixed and shared by every profile (mirrored in .env as

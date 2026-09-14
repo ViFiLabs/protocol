@@ -1,0 +1,456 @@
+// SPDX-License-Identifier: MIT
+pragma solidity 0.8.30;
+
+import {ForkFixture} from "./ForkFixture.sol";
+import {Addresses} from "src/Addresses.sol";
+import {MetaVifi} from "src/MetaVifi.sol";
+import {ViFiFactory} from "src/ViFiFactory.sol";
+import {SSAMMHook} from "src/SSAMMHook.sol";
+import {GenesisMath} from "src/GenesisMath.sol";
+import {ChainlinkRateSource} from "src/ChainlinkRateSource.sol";
+import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
+
+/// @notice The airlock's third boundary, canon `core-maths.md` §5.4: `H_U <-> C_U`, the
+/// deploy and convert legs — **P6** `(+d, 0, 0, 0, -d | +d, 0)` and **P5**
+/// `(-e, 0, 0, 0, +e | -e, 0)`, both `E_U`-neutral (`:601`, `:602`).
+/// @dev WHAT THIS PAIR MADE POSSIBLE, and it is more than two functions. `C_U` is canon's
+/// convergence purse: the over-collateralization that pays for repricing (§4). Until the
+/// airlock separated the buckets this POC could not name it — the buffer sat inside `aU`,
+/// where `maxDraw()` handed it to the float strategy — so `GenesisMath:52`'s `g.cU` had no
+/// consumer, `RR = S_U/S_R` could not be computed, and the yield mark had nowhere
+/// canon-shaped to land. All three close here.
+/// @dev THERE IS NO `Currency.cU` FIELD AND THAT IS THE MILESTONE'S ONE DELIBERATE
+/// DEPARTURE FROM ITS OWN PLAN. Canon defines `C_U = S_U - S_R` as an IDENTITY
+/// (`core-maths.md:72`, `:100`, `:149`) and leaves it out of the four-term escrow
+/// `E_U = S_U + Q_U + B_U + H_U` — Theorem 1 prints `Delta C_U` after the bar for exactly
+/// that reason (`:596`). A stored fifth bucket would have four sites to drift from the
+/// identity; derived, P1's and P7's `+Delta_U(1-lambda)` fall out for free and P2's and
+/// P8's sub-unit dust books itself. The consequence this suite asserts is that the
+/// `E_U`-neutral sum is `sU + hU`, NOT `sU + hU + cU` — a sum with the purse in it
+/// double-counts and moves by `+/-d` across both passages.
+/// @dev GENESIS IS NOW DEFINITION 10, WHICH IS WHY THE HUB OPENS EMPTY. Canon says the
+/// buffer arrives "by the float-leg and P6 rows" (`:566`); `registerCurrency` runs both, so
+/// the published state is `S_U = E_U = Delta^gen_U`, `H_U = 0`, `C_U = zeta*Delta^gen_U`.
+/// Every P6 test below therefore funds the hub with the float leg first — canon's own
+/// composite, "an empty hub is replenished first via the float leg" (`:420`).
+contract HeadroomTest is ForkFixture {
+    MetaVifi internal meta;
+    ViFiFactory internal factory;
+    SSAMMHook internal hook;
+    address internal rateSource;
+
+    // Airlock.t.sol's fixture, so the two suites read against the same construction: float
+    // 200,000, provision 100,000, zeta = 0.5.
+    uint256 internal constant GENESIS_FLOAT = 200_000e6;
+    uint256 internal constant PROVISION = 100_000e6;
+    uint256 internal constant BUFFER = 0.5e18;
+
+    // Definition 10 at this fixture, all four terms. `S_R = (1-zeta)*Delta^gen_U` is what
+    // the mint leg seeded; `S_U` is the whole provision; the purse is the difference.
+    uint256 internal constant GENESIS_SR = 50_000e6;
+    uint256 internal constant GENESIS_PURSE = 50_000e6;
+
+    // `RR = S_U/S_R = 100,000/50,000` at genesis, against ForkFixture's `RR^max = 1.5`.
+    uint256 internal constant GENESIS_RR = 2e18;
+
+    // P5's harvest at that state: `e = S_U - RR^max*S_R = 100,000 - 1.5*50,000`.
+    uint256 internal constant EXCESS = 25_000e6;
+
+    // What the float leg pushes in before a P6, and what P6 then deploys. Unequal, so a
+    // passage that drained the hub flat would not pass a test written for a partial one.
+    uint256 internal constant HUB_FUNDING = 40_000e6;
+    uint256 internal constant DEPLOY = 15_000e6;
+
+    // I_R at the pinned block, derived off-chain from the feed's raw answer exactly as
+    // `Genesis.t.sol` and `Airlock.t.sol` derive it: O_R = 1e26 / 75018, I_R = O_R / 20.
+    uint256 internal constant PREMIUM = 66650670505745287797;
+
+    uint256 internal constant SSAMM_A = 1_000;
+    uint256 internal constant SSAMM_FEE = 0;
+    uint24 internal constant VPAMM_FEE = 0;
+    int24 internal constant VPAMM_TICK_SPACING = 60;
+
+    function setUp() public override {
+        super.setUp();
+        rateSource = address(new ChainlinkRateSource(Addresses.NGN_USD_FEED));
+        (meta, factory) = _deployAt(RR_MAX);
+    }
+
+    /// @dev A core and its factory at a chosen `RR^max`. Taken as a parameter because the
+    /// cap is a constructor immutable, so the at-the-cap boundary below cannot be reached by
+    /// moving the state — it needs a differently-capped core.
+    function _deployAt(uint256 cap) internal returns (MetaVifi core, ViFiFactory f) {
+        core = new MetaVifi(Addresses.USDC, Addresses.POOL_MANAGER, Addresses.POSITION_MANAGER, cap);
+        // `lp` stands in for the Task-9 float strategy, as every other suite binds it: the
+        // float pair is gated, so `_fillFloat` reverts `NotFloatStrategy` without this.
+        core.setFloatStrategy(lp);
+        f = new ViFiFactory(core);
+        core.setFactory(address(f));
+    }
+
+    function _fillFloat(MetaVifi core, uint256 amount) internal {
+        fundUSDC(lp, amount);
+        vm.startPrank(lp);
+        IERC20(Addresses.USDC).approve(address(core), amount);
+        core.putFloat(amount);
+        vm.stopPrank();
+    }
+
+    /// @dev One mined hook per currency: `BaseCustomCurve` binds a single `PoolKey`.
+    function _createCurrency(ViFiFactory f, string memory symbol, uint256 provision) internal returns (bytes32) {
+        hook = _deployHookFor(SSAMM_A);
+        return f.createCurrency(
+            ViFiFactory.CurrencyParams({
+                name: string.concat("ViFi ", symbol),
+                symbol: symbol,
+                rwaFiat: Addresses.CNGN,
+                rateSource: rateSource,
+                issuer: issuer,
+                provision: provision,
+                premium: PREMIUM,
+                buffer: BUFFER,
+                gamma: GAMMA,
+                alphaBps: ALPHA_BPS,
+                ssammA: SSAMM_A,
+                ssammFee: SSAMM_FEE,
+                ssammHook: address(hook),
+                vpammFee: VPAMM_FEE,
+                vpammTickSpacing: VPAMM_TICK_SPACING
+            })
+        );
+    }
+
+    function _genesis() internal returns (bytes32 id) {
+        _fillFloat(meta, GENESIS_FLOAT);
+        id = _createCurrency(factory, "vNGN", PROVISION);
+    }
+
+    /// @dev Canon's four-term escrow `E_U = S_U + Q_U + B_U + H_U` (`core-maths.md:147`),
+    /// reduced to the two buckets this POC keeps. Written out here rather than read off the
+    /// core so a core that dropped a term cannot agree with it — and written WITHOUT `cU`,
+    /// which is the whole point: the purse lives inside `S_U`, not beside it.
+    function _eU(bytes32 id) internal view returns (uint256) {
+        MetaVifi.Currency memory c = meta.currency(id);
+        return c.sU + c.hU;
+    }
+
+    /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
+    /*        `C_U` itself: the identity, and its genesis value      */
+    /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
+
+    /// @dev `C_U = S_U - S_R` (`core-maths.md:72`), asserted against the two supplies read
+    /// INDEPENDENTLY of the core's own view — `S_R` off the RT token's total supply, which
+    /// the R-location invariant `S_R = X_R + Z_R` (`:150`) is what makes a legitimate read.
+    /// A `cU()` that returned a stored number could agree with itself; it cannot agree with
+    /// this.
+    function test_cU_isTheOverCollateralizationIdentity() public {
+        bytes32 id = _genesis();
+        MetaVifi.Currency memory c = meta.currency(id);
+
+        assertEq(meta.cU(id), c.sU - c.rt.totalSupply() / 1e12, "C_U = S_U - S_R, off the supply itself");
+        assertEq(meta.cU(id), GENESIS_PURSE, "which at this genesis is zeta*Delta^gen_U");
+        assertEq(c.rt.totalSupply() / 1e12, GENESIS_SR, "against the (1-zeta) mint leg as S_R");
+    }
+
+    /// @dev `RR = S_U/S_R` (Definition 5, `core-maths.md:218`) — the ratio the whole convert
+    /// leg keys on, and one this POC could not compute before the airlock: with the buffer
+    /// inside `aU` the escrow this divides was not the escrow canon names.
+    /// @dev `1/(1-zeta)` EXACTLY, which is Definition 10 read as a ratio rather than as four
+    /// amounts, and it is above `ForkFixture.RR_MAX` — so a fresh genesis already has excess
+    /// for P5 to harvest.
+    function test_rr_atGenesisIsOneOverOneMinusZeta() public {
+        bytes32 id = _genesis();
+        assertEq(meta.rr(id), GENESIS_RR, "RR = S_U/S_R = 1/(1-zeta)");
+        assertGt(meta.rr(id), meta.rrMax(), "and the genesis state opens above the cap");
+    }
+
+    /// @dev The cap is a constructor immutable and canon makes `RR = 1` a floor rather than a
+    /// band ("the pause cannot re-arm below RR = 1", `core-maths.md:236`), so a sub-par cap
+    /// is refused at construction: below par P5 would harvest the purse past empty and into
+    /// the escrow standing behind live claims. Pinned by selector with the offending value.
+    function test_constructor_refusesARrMaxBelowPar() public {
+        vm.expectRevert(abi.encodeWithSelector(MetaVifi.RrMaxBelowPar.selector, 1e18 - 1));
+        new MetaVifi(Addresses.USDC, Addresses.POOL_MANAGER, Addresses.POSITION_MANAGER, 1e18 - 1);
+    }
+
+    /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
+    /*             P6 — deploy, `H_U -> C_U` (governance)           */
+    /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
+
+    /// @dev Canon's P6 row term by term (`core-maths.md:602`): `Delta S_U = +d`,
+    /// `Delta H_U = -d`, `Delta C_U = +d`, and every other column zero. `S_R` is asserted
+    /// unchanged because that is what makes the purse move at all — `C_U` is the difference,
+    /// so a P6 that touched the supply would deploy a different number than it debited.
+    function test_deployHubToHeadroom_movesTheHubIntoThePurse() public {
+        bytes32 id = _genesis();
+        meta.pushToHub(id, HUB_FUNDING);
+
+        MetaVifi.Currency memory before = meta.currency(id);
+        uint256 purseBefore = meta.cU(id);
+        uint256 supplyBefore = before.rt.totalSupply();
+
+        meta.deployHubToHeadroom(id, DEPLOY);
+
+        MetaVifi.Currency memory c = meta.currency(id);
+        assertEq(c.hU, before.hU - DEPLOY, "H_U fell by exactly d");
+        assertEq(c.sU, before.sU + DEPLOY, "S_U rose by exactly d");
+        assertEq(meta.cU(id), purseBefore + DEPLOY, "and the purse gained it: Delta C_U = +d");
+        assertEq(c.rt.totalSupply(), supplyBefore, "Delta S_R = 0, so nothing was minted to fund it");
+        assertEq(c.zR, before.zR, "and neither parked book moved");
+        assertEq(c.zF, before.zF, "");
+    }
+
+    /// @dev `E_U`-neutrality, and the sum is the one canon's escrow identity names —
+    /// `S_U + Q_U + B_U + H_U` with the last two zero (`core-maths.md:147`). The second
+    /// assertion is the interesting one: `sU + hU + cU` is NOT invariant, by exactly `d`,
+    /// because the purse is a slice of `S_U` rather than a bucket beside it. Asserted rather
+    /// than omitted, so a future reader who reaches for the three-term sum finds the answer
+    /// here instead of a passing test that has quietly stopped meaning anything.
+    function test_deployHubToHeadroom_isEuNeutralOnTheFourTermEscrow() public {
+        bytes32 id = _genesis();
+        meta.pushToHub(id, HUB_FUNDING);
+
+        uint256 eBefore = _eU(id);
+        uint256 threeTermBefore = eBefore + meta.cU(id);
+        uint256 floatBefore = meta.aU();
+        uint256 custodied = IERC20(Addresses.USDC).balanceOf(address(meta));
+
+        meta.deployHubToHeadroom(id, DEPLOY);
+
+        assertEq(_eU(id), eBefore, "E_U = S_U + H_U is invariant: canon's P6 row closes at zero");
+        assertEq(_eU(id) + meta.cU(id), threeTermBefore + DEPLOY, "and sU + hU + cU is not, by exactly d");
+        assertEq(meta.aU(), floatBefore, "the float is not this passage's to spend");
+        assertEq(IERC20(Addresses.USDC).balanceOf(address(meta)), custodied, "and no dollar left the contract");
+    }
+
+    /// @dev The reclassification test: `navL()` adds `H_U` and `C_U` at par, both outside the
+    /// WAD truncation the two marks share, so a bit-identical equality is available rather
+    /// than a tolerance. A `navL()` that moved here would mean the deploy invented or
+    /// destroyed vault equity out of a change of ledger.
+    function test_deployHubToHeadroom_doesNotMoveNavL() public {
+        bytes32 id = _genesis();
+        meta.pushToHub(id, HUB_FUNDING);
+
+        uint256 nav = meta.navL();
+        meta.deployHubToHeadroom(id, DEPLOY);
+
+        emit log_named_uint("navL before P6", nav);
+        emit log_named_uint("navL after    ", meta.navL());
+        assertEq(meta.navL(), nav, "P6 moved no value: navL is bit-identical");
+    }
+
+    /// @dev The hub is the bound, and `PullExceedsHub` is reused rather than a near-duplicate
+    /// error minted for it: this is a third claim on the one hub ledger, after `pullFromHub`
+    /// and `addDepth`. Pinned by selector with both operands, so the refusal cannot be
+    /// satisfied by an underflow panic.
+    function test_deployHubToHeadroom_refusesMoreThanTheHub() public {
+        bytes32 id = _genesis();
+        meta.pushToHub(id, HUB_FUNDING);
+
+        vm.expectRevert(abi.encodeWithSelector(MetaVifi.PullExceedsHub.selector, HUB_FUNDING + 1, HUB_FUNDING));
+        meta.deployHubToHeadroom(id, HUB_FUNDING + 1);
+    }
+
+    /// @dev Canon's actor for P6 is GOVERNANCE — the deploy is "a *spend* of the capital
+    /// owners' money in defense of a strengthening currency, gated accordingly" (`:420`) —
+    /// and with RBAC out of this milestone that is the deployer here, as it is for
+    /// `pushToHub` and `addDepth`. Pinned by selector: a bare `expectRevert` would pass with
+    /// the gate deleted, because `_currency` reverts on the line after it.
+    /// @dev The prank is spent on `deployHubToHeadroom` and nothing before it — no view call
+    /// stands between them, which is what `Airlock.t.sol` learned the hard way.
+    function test_deployHubToHeadroom_revertsForAnyoneButTheDeployer() public {
+        bytes32 id = _genesis();
+        meta.pushToHub(id, HUB_FUNDING);
+
+        vm.expectRevert(MetaVifi.NotDeployer.selector);
+        vm.prank(lp);
+        meta.deployHubToHeadroom(id, DEPLOY);
+    }
+
+    /// @dev An id nothing was ever registered at must be refused by name rather than credit a
+    /// zero entry `navL()` never walks — the same guard both float-leg passages carry.
+    function test_deployHubToHeadroom_revertsForAnUnknownCurrency() public {
+        _genesis();
+        bytes32 id = keccak256("vNOPE");
+        vm.expectRevert(abi.encodeWithSelector(MetaVifi.UnknownCurrency.selector, id));
+        meta.deployHubToHeadroom(id, 1e6);
+    }
+
+    /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
+    /*              P5 — convert, `C_U -> H_U` (keeper)             */
+    /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
+
+    /// @dev Canon's harvest `e = C_U - (RR^max - 1) S_R` (`core-maths.md:419`), computed
+    /// against the fixture by hand so the assertion is not the contract's own arithmetic
+    /// read back: `C_U = 50,000`, `S_R = 50,000`, `RR^max = 1.5`, so
+    /// `e = 50,000 - 0.5*50,000 = 25,000`. Both of canon's forms are asserted — the stated
+    /// one and the `S_U - RR^max*S_R` collapse the source computes — because they agree only
+    /// if `C_U` really is `S_U - S_R`.
+    function test_convertExcessHeadroom_harvestsTheExcessOverTheCap() public {
+        bytes32 id = _genesis();
+        MetaVifi.Currency memory before = meta.currency(id);
+
+        uint256 e = meta.convertExcessHeadroom(id);
+
+        MetaVifi.Currency memory c = meta.currency(id);
+        assertEq(e, EXCESS, "e = C_U - (RR^max - 1) S_R, computed by hand at this fixture");
+        assertEq(e, GENESIS_PURSE - (RR_MAX - 1e18) * GENESIS_SR / 1e18, "canon's stated form");
+        assertEq(e, before.sU - RR_MAX * GENESIS_SR / 1e18, "and the collapse the source computes");
+        assertEq(c.hU, before.hU + e, "H_U rose by exactly e");
+        assertEq(c.sU, before.sU - e, "S_U fell by exactly e");
+        assertEq(meta.cU(id), GENESIS_PURSE - e, "and the purse gave up exactly it");
+        assertEq(c.rt.totalSupply(), before.rt.totalSupply(), "Delta S_R = 0: no claim was burned to raise it");
+    }
+
+    /// @dev The cap is where the harvest STOPS, which is the property that makes P5 a cap
+    /// rather than a drain: `RR` lands exactly on `RR^max`, and a second call is refused.
+    function test_convertExcessHeadroom_leavesTheCurrencyExactlyAtTheCap() public {
+        bytes32 id = _genesis();
+        meta.convertExcessHeadroom(id);
+
+        assertEq(meta.rr(id), RR_MAX, "RR is the cap exactly, not under it");
+        assertEq(meta.cU(id), (RR_MAX - 1e18) * GENESIS_SR / 1e18, "so C_U is the (RR^max - 1) S_R canon retains");
+
+        vm.expectRevert(abi.encodeWithSelector(MetaVifi.HeadroomWithinCap.selector, RR_MAX, RR_MAX));
+        meta.convertExcessHeadroom(id);
+    }
+
+    /// @dev `E_U`- and `navL()`-neutral, the exact mirror of P6's pair, and `A_U` untouched:
+    /// P5 relocates capital inside the VFE, it does not return it to the float. The return is
+    /// a separate row (`pullFromHub`), which is canon's access invariant (`:423`) and is
+    /// asserted end to end in `Airlock.t.sol`.
+    function test_convertExcessHeadroom_isEuNeutralAndMovesNoValue() public {
+        bytes32 id = _genesis();
+        uint256 eBefore = _eU(id);
+        uint256 threeTermBefore = eBefore + meta.cU(id);
+        uint256 nav = meta.navL();
+        uint256 floatBefore = meta.aU();
+        uint256 custodied = IERC20(Addresses.USDC).balanceOf(address(meta));
+
+        uint256 e = meta.convertExcessHeadroom(id);
+
+        assertEq(_eU(id), eBefore, "E_U = S_U + H_U is invariant: canon's P5 row closes at zero");
+        assertEq(_eU(id) + meta.cU(id), threeTermBefore - e, "and sU + hU + cU is not, by exactly e");
+        assertEq(meta.navL(), nav, "P5 moved no value: navL is bit-identical");
+        assertEq(meta.aU(), floatBefore, "the float did not gain it: that needs the separate H_U -> A_U row");
+        assertEq(IERC20(Addresses.USDC).balanceOf(address(meta)), custodied, "and no dollar left the contract");
+    }
+
+    /// @dev Canon's actor for P5 is a KEEPER, and canon says why in the same breath:
+    /// "mechanical, a cap not a judgment" (`core-maths.md:419`). The judgment is `RR^max`,
+    /// fixed at construction; what is left is arithmetic anyone may run, so the entry point
+    /// carries no gate (AGENTS.md section 6). Driven from an address that is neither the
+    /// deployer nor the float strategy, and the harvest is asserted rather than merely the
+    /// absence of a revert.
+    function test_convertExcessHeadroom_isPermissionless() public {
+        bytes32 id = _genesis();
+        address keeper = makeAddr("keeper");
+
+        vm.prank(keeper);
+        uint256 e = meta.convertExcessHeadroom(id);
+
+        assertEq(e, EXCESS, "an unprivileged keeper harvested the excess");
+        assertEq(meta.currency(id).hU, e, "and it landed in the hub");
+    }
+
+    /// @dev The refusal below the cap, and it takes a differently-capped core to reach:
+    /// `RR^max` is a constructor immutable, so at `RR^max = 2` a genesis opens EXACTLY at the
+    /// cap (`RR = 1/(1-zeta) = 2`) and canon's trigger is a strict inequality — `RR > RR^max`
+    /// — so the boundary itself does not harvest. That is the sharpest available statement of
+    /// the comparison: an implementation using `>=` passes every other test in this file.
+    function test_convertExcessHeadroom_refusesAtAndBelowTheCap() public {
+        (MetaVifi core, ViFiFactory f) = _deployAt(GENESIS_RR);
+        _fillFloat(core, GENESIS_FLOAT);
+        bytes32 id = _createCurrency(f, "vCAP", PROVISION);
+
+        assertEq(core.rr(id), GENESIS_RR, "the genesis state sits exactly on this core's cap");
+
+        vm.expectRevert(abi.encodeWithSelector(MetaVifi.HeadroomWithinCap.selector, GENESIS_RR, GENESIS_RR));
+        core.convertExcessHeadroom(id);
+    }
+
+    /// @dev THE RETAINED LEG ROUNDS UP, and this is the only test that can see it: at
+    /// `RR^max = 1.5` against `S_R = 50,000` the product divides exactly, so floor and ceiling
+    /// agree and a floored implementation passes every other test in this file (measured by
+    /// mutation). A cap of `1 + 1 wei` does not divide: `RR^max * S_R = 50,000 + 5e10/1e18`,
+    /// so the ceiling retains one raw unit more and the harvest is one raw unit less.
+    /// @dev THE DIRECTION IS FAVOUR-THE-PROTOCOL, per this file's rounding convention, and
+    /// here that is a live currency's repricing capacity rather than dust: a floor would
+    /// harvest the purse a unit BELOW the cap on every call that does not divide exactly.
+    function test_convertExcessHeadroom_roundsTheRetainedLegUp() public {
+        uint256 cap = 1e18 + 1;
+        (MetaVifi core, ViFiFactory f) = _deployAt(cap);
+        _fillFloat(core, GENESIS_FLOAT);
+        bytes32 id = _createCurrency(f, "vRND", PROVISION);
+
+        // The two roundings, written out rather than named, so the assertion is arithmetic
+        // this test did rather than a call into the code under test.
+        uint256 retainedFloored = cap * GENESIS_SR / 1e18;
+        uint256 retainedCeiled = retainedFloored + 1;
+        assertEq(retainedFloored, GENESIS_SR, "the cap is a hair over par, so the floor loses the hair");
+
+        uint256 e = core.convertExcessHeadroom(id);
+
+        assertEq(e, PROVISION - retainedCeiled, "the harvest is against the CEILED retention");
+        assertEq(e, PROVISION - retainedFloored - 1, "one raw unit less than a floor would have taken");
+        assertGe(core.cU(id), (cap - 1e18) * GENESIS_SR / 1e18, "so C_U is left at or above the cap, never under");
+    }
+
+    function test_convertExcessHeadroom_revertsForAnUnknownCurrency() public {
+        _genesis();
+        bytes32 id = keccak256("vNOPE");
+        vm.expectRevert(abi.encodeWithSelector(MetaVifi.UnknownCurrency.selector, id));
+        meta.convertExcessHeadroom(id);
+    }
+
+    /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
+    /*                    The pair, composed                       */
+    /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
+
+    /// @dev P5 then P6 returns the entry to the state it started in, to the unit and in every
+    /// bucket — the two rows really are mirrors (`core-maths.md:420`, "the exact mirror of
+    /// convert") rather than a pair that happens to net out in one aggregate. There is no
+    /// rounding anywhere on either path, so this is an equality and not a tolerance.
+    function test_convertThenDeploy_returnsToTheStart() public {
+        bytes32 id = _genesis();
+        MetaVifi.Currency memory before = meta.currency(id);
+        uint256 purseBefore = meta.cU(id);
+        uint256 nav = meta.navL();
+
+        uint256 e = meta.convertExcessHeadroom(id);
+        assertGt(e, 0, "not a vacuous round trip: the harvest moved something");
+        meta.deployHubToHeadroom(id, e);
+
+        MetaVifi.Currency memory c = meta.currency(id);
+        assertEq(c.sU, before.sU, "S_U is exactly where it started");
+        assertEq(c.hU, before.hU, "as is H_U");
+        assertEq(meta.cU(id), purseBefore, "and the purse");
+        assertEq(meta.navL(), nav, "and navL never moved at either leg");
+    }
+
+    /// @dev The genesis composite as a COMPOSITION rather than as a published state: the
+    /// float leg followed by P6 is what `registerCurrency` runs, so running the two rows by
+    /// hand out of a hub reaches the same place. Asserted against a second currency built on
+    /// the same core, which is also what pins that the purse is per-VFE rather than a
+    /// singleton wearing a mapping.
+    function test_theGenesisCompositeIsTheTwoLivePassages() public {
+        bytes32 first = _genesis();
+        bytes32 second = _createCurrency(factory, "vGHS", 40_000e6);
+
+        // Definition 10 for the second currency, straight off the library.
+        GenesisMath.Genesis memory g =
+            GenesisMath.construct(40_000e6 * 1e12, meta.currency(second).genesisOr, PREMIUM, BUFFER);
+        assertEq(meta.cU(second), g.cU / 1e12, "the second currency's purse is its OWN zeta share");
+        assertEq(meta.cU(first), GENESIS_PURSE, "and the first's is untouched by it");
+        assertEq(meta.currency(second).hU, 0, "both hubs opened empty");
+
+        // The same two rows by hand, on top of the first currency: float leg, then P6.
+        uint256 purseBefore = meta.cU(first);
+        meta.pushToHub(first, HUB_FUNDING);
+        meta.deployHubToHeadroom(first, HUB_FUNDING);
+
+        assertEq(meta.cU(first), purseBefore + HUB_FUNDING, "the composite raised the purse by the whole push");
+        assertEq(meta.currency(first).hU, 0, "leaving the hub empty, exactly as genesis does");
+        assertEq(meta.cU(second), g.cU / 1e12, "and the other currency's purse is still its own");
+    }
+}

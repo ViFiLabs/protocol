@@ -35,6 +35,7 @@ COVERAGE_MIN ?= 95
 
 .PHONY: install hooks hooks-run hooks-uninstall
 .PHONY: build fmt fmt-check lint-events test test-pr test-ci coverage snapshot clean
+.PHONY: poc-test check-rpc-base
 .PHONY: deploy-vifi deploy-vifi-simulate deploy-vifi-router deploy-vifi-router-simulate deploy-vifi-lens deploy-vifi-lens-simulate check-rpc check-core
 
 # Flags shared by every `forge script` invocation. Keystore account auth, never
@@ -98,6 +99,24 @@ test-pr:
 
 test-ci:
 	@FOUNDRY_PROFILE=ci $(FORGE) test --isolate
+
+# The POC suite (DESIGN.md, branch poc/external-infra). 49 of its 55 tests are fork
+# tests against pinned Base mainnet — ForkFixture calls createSelectFork itself and
+# fails loudly on an unset RPC_BASE rather than skipping, so a green run means the
+# fork was real for every test that inherits it. The guard turns that failure into
+# one legible line. The other six live in test/Tokens.t.sol, which is `is Test` and
+# selects no fork of its own: --fork-url below runs them against Base at HEAD,
+# unpinned. RPC_BASE must be archive-capable — a public node serves
+# Addresses.FORK_BLOCK only until it falls out of that endpoint's state-retention
+# window.
+#
+# No --isolate here: the POC commits no gas snapshots, so the per-transaction gas
+# accounting --isolate buys costs runtime and gates nothing.
+check-rpc-base:
+	@test -n "$(RPC_BASE)" || { echo "error: RPC_BASE unset - 49 of the 55 POC tests fork Base mainnet at a pinned block, so RPC_BASE must be an archive endpoint (set it in .env or the environment)"; exit 1; }
+
+poc-test: check-rpc-base
+	@$(FORGE) test --fork-url $(RPC_BASE)
 
 # Line coverage of src/, gated at COVERAGE_MIN. `src/mocks` is testnet-only
 # stand-in code and is excluded alongside script/ and test/.
