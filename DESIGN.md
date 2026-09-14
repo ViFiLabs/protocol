@@ -1,10 +1,11 @@
 # POC: renting the protocol
 
 > Design spec for the rented-infrastructure POC, built on branch `poc/external-infra`.
-> Milestones 1, 2 (M2a-M2e), 3, 4, 5, 6, 7 and 8 are delivered; the round trip works end to end,
-> the airlock buckets are split, an impairment past the Vault claim realizes depth pro-rata out
-> of every VFE, and a VFE that cannot carry its share can be terminated exactly. Nothing is
-> deployed anywhere —
+> Milestones 1, 2 (M2a-M2e), 3, 4, 5, 6, 7, 8 and 9 are delivered; the round trip works end to
+> end, the airlock buckets are split, an impairment past the Vault claim realizes depth pro-rata
+> out of every VFE, a VFE that cannot carry its share can be terminated exactly, and M9's
+> collapse of the redundant surface put `MetaVifi` back under EIP-170 with the PR gate green.
+> Nothing is deployed anywhere —
 > the whole thing lives as fork tests against pinned Base mainnet.
 
 ## Thesis
@@ -27,6 +28,199 @@ adapter and the ~80-line cooldown — all three sized under "Prior art". Against
 5,820 that is still close to a **5x** reduction (5,820/1,200 ≈ 4.8), and unlike
 17x it survives being quoted back at us.
 
+> **Recounted at the end of M9: 1,586 code — and the constraint that has bound every recount
+> since M7 is GONE. `MetaVifi` is legal, the PR gate is green, and the library-extraction
+> milestone that D57 called a PREREQUISITE is not needed for deployability at all.** M9 changed
+> no behaviour; it removed duplicated and over-exposed surface the M8-close audit found.
+>
+> **The whole arc, every row built and its exit code read by me** — `git archive <sha> src` into
+> a scratch tree sharing this one's `lib/` and `foundry.toml` (neither changed across M9), then
+> the buildspec's own command, `forge build --skip 'test/**' --sizes` (`buildspecs/pr.yml:49`,
+> opened and confirmed to be exactly that line). The method reproduces the in-tree build of HEAD
+> to the byte, which is what licenses the other three rows:
+>
+> | | commit | `MetaVifi` | EIP-170 margin | PR gate | `src/` code |
+> |---|---|---|---|---|---|
+> | M9 start | `479223c` | 26,603 | −2,027 | **exit 1** | 1,634 |
+> | Task 1 — mechanical duplications | `8bc5240` | 25,131 | −555 | exit 1 | 1,587 |
+> | Task 2 — the judgement calls | `8ea2ef1` | 24,596 | −20 | exit 1 | 1,586 |
+> | **Task 3 — the over-exposed surface** | **`15b6f0d`** | **24,384** | **+192** | **exit 0** | **1,586** |
+>
+> **A 2,219-byte swing out of 48 net code lines.** Across the deployables the total is 3,721 B:
+> `ViFiFactory` −465, `ViFiRouter` −289, `ChainlinkRateSource` −150, `SusdsAdapter` −148,
+> `ERC4626Adapter` −148, `FT` and `RT` −109 each, `MetaVifiFloatStrategy` −84, `SSAMMHook`
+> unchanged.
+>
+> **WHY it worked, because the mechanism is the transferable part: duplicated source multiplies
+> into bytecode.** Task 1 removed **thirteen** code lines from `MetaVifi` and bought **1,472
+> bytes** — 803 → 790 code, 26,603 → 25,131 B — because those thirteen lines were inlined at
+> **five sites each**, so collapsing them deletes four compiled copies. That is ~113 bytes per
+> source line at five-site duplication, and it is the number that made the extraction milestone
+> unnecessary: three quarters of an overage that had grown for two milestones came off in the
+> task with no judgement calls in it. The ordering — collapse before extract, before rename —
+> paid for itself by a wider margin than it was argued for.
+>
+> **WHAT WAS REFUSED IS THE MORE USEFUL RECORD, and this is the part to read if only one part
+> is read.**
+> - **`_mintVpamm` / `_pushVpamm` was the audit's largest `MetaVifi` finding and the one
+>   everyone expected to pay. It was built, measured, and reverted: the merge COSTS bytes.**
+>   The audit's `existingTokenId == 0` sentinel measured **+441 B**, the explicit compile-time
+>   `bool minting` **+77 B**, against a predicted −15 lines that measured −5. The cause is
+>   specific and worth keeping: at `via_ir`, with one caller each, solc was **already inlining
+>   and specialising the two originals**, so merging them asks the optimizer to undo the merge —
+>   and the sentinel makes `minting` a *runtime* condition on the push path, dragging both the
+>   `MINT_POSITION` and `INCREASE_LIQUIDITY` encodings plus the `nextTokenId()` call into a path
+>   that can never reach them. The sentinel itself is sound (`PositionManager.nextTokenId = 1`,
+>   verified at `lib/v4-periphery/src/PositionManager.sol:121`); it is simply not free.
+> - **The whole AMM surface stays split, and the dispositive evidence is `_pullVpamm`, which
+>   needs a SECOND flag.** Beyond `minting` it diverges on every axis: liquidity from ONE leg
+>   (`getLiquidityForAmount0/1(rWanted)`) against both, `roundUp` inverted, no inbound transfer
+>   at all, and `DECREASE_LIQUIDITY`+`TAKE`+`TAKE` against `INCREASE_LIQUIDITY`+`SETTLE`+`SETTLE`
+>   with different param types in the same slots. A merged signature carries `rIn`, `fIn` and
+>   `rWanted` with each branch using a disjoint subset — a function pretending to be three.
+> - **`_bindOnce` was refused twice, in Task 2 and again in Task 3, and the reason is that a
+>   revert's identity is behaviour.** Collapsing the four one-shot setters collapses **eight**
+>   error selectors — `FloatStrategyAlreadySet`/`ZeroFloatStrategy`, `FactoryAlreadySet`/
+>   `ZeroFactory`, `RouterAlreadySet`/`ZeroRouter`, `AdapterAlreadySet`/`ZeroAdapter`
+>   (`src/MetaVifi.sol:219-229`) — into two, and **eight tests across four suites assert them by
+>   name**. It was held in reserve for the last 20 bytes and is now moot: Task 3 closed the gap
+>   without it.
+> - **`ViFiFactory`'s shared price tail COSTS 1 line and 19 bytes** and was kept anyway, for the
+>   one-home argument. It is the single collapse in M9 that pays nothing, and is recorded as one.
+>
+> **THE AUDIT WAS DIRECTIONALLY USEFUL AND QUANTITATIVELY UNRELIABLE, and the failure mode is
+> not what it looks like.** **Fourteen findings were corrected by measurement** across the three
+> tasks — five in Task 1, six in Task 2, three in Task 3 — including the arithmetic of four of
+> Task 1's five findings, one finding that **cannot be built as written** (a contract's
+> `internal constant` is not reachable as `MetaVifi.USDC_TO_WAD` from another file, solc 9582,
+> so it became a file-level constant at `src/MetaVifi.sol:68`), and a proposed hoist that would
+> have **changed which error a failed genesis reports**. But the miss that mattered was
+> categorical rather than numerical: **audit-mv §4 enumerated `public view` FUNCTIONS and never
+> scanned `public` STATE getters**, whose compiler-generated getters cost exactly the same
+> selector and dispatch entry — and **every byte that closed the gap was in the category it
+> skipped** (`positionManager`, `deployer`, `floatStrategy`: three state bindings, 212 bytes).
+> Treat both audits' over-exposure sections as partial, not as a checklist worked through. The
+> ABI figures below are read off the compiled artifacts, not summed from the findings.
+>
+> **THE GATE, and it is what makes "no behaviour change" checkable rather than asserted.** The
+> suite went **439 → 440 passing / 30 suites**, and `git diff 479223c..15b6f0d -- test/` is **one
+> file, 36 insertions, ZERO deletions, one new test function**. No existing test was edited in
+> any of the three tasks. The one addition —
+> `test/Termination.t.sol::test_terminationIsAnsweredBeforeTheDeployerGate` — pins an ordering
+> **the refactor itself created**: ten copies of an inline `if (msg.sender != deployer)` check,
+> written as the first statement of each *body*, became an `onlyDeployer` **modifier**, and a
+> body-position check runs after every modifier while a modifier's position is a choice. On the
+> five doors that also carry `notTerminated`, listing the new gate first would make a terminated
+> currency report `NotDeployer` where it reports `CurrencyTerminated` today. Swapping the five
+> killed **zero** tests before the addition and exactly **one** after. No existing test could
+> have caught it: `Termination`'s refusal tests all call as the deployer, `Airlock`'s gate tests
+> all call on a live currency, and only a stranger at a terminated door arms both gates at once.
+>
+> **THE STANDING CONVENTION M9 LEAVES BEHIND — the burden of proof is on the SPLIT, not on the
+> merge.** If two separate functions gain nothing over one parameterised function, do not split
+> them. Two functions cost more surface, more names, more review and more bytes, and Task 1 just
+> measured how sharply duplication multiplies into bytecode; a split has to earn that. "The
+> distinction is load-bearing" does **not** earn it — a parameter carries a load-bearing
+> distinction perfectly well. **The operative test is the CALL SITE**: not "is the distinction
+> important" but "does the split communicate it better than a well-chosen parameter does". **The
+> mechanism is a `bool` with a named argument** — `_escrowTotal({liveOnly: true})` — and
+> deliberately **not an enum**, whose type machinery buys nothing for a two-valued choice on a
+> contract measured in bytes. This is a convention, not an anecdote: it flipped **two already-
+> decided refusals**, which is the evidence for it. `_escrowTotal`/`_liveEscrowTotal` merged —
+> and on the half nobody had examined, because `_escrowTotal()` was **silent** about terminated
+> entries, so its scope had to be inferred from the *absence* of a prefix on a different
+> function's name (0 bytes, −6 lines, both scopes independently mutation-killed with disjoint
+> kill sets). The `FT`/`RT` shared base landed — −30 B per leg, 15 of 19 duplicated lines gone
+> per leg. Two exceptions keep it from stampeding: a distinction the **compiler** enforces
+> (`MetaVifi.Currency` holds `FT ft; RT rt;` as distinct types, which no parameter replicates —
+> so `FT`/`RT` take a shared base, never one contract), and anything where merging moves
+> behaviour, FRE-PI ordering, or a revert's identity.
+>
+> **NOTHING WAS DELETED. The surface was over-exposed, not dead.** Fourteen `public` state
+> bindings across seven files became `internal` — **17 selectors off the deployed ABIs for 1,468
+> bytes**, from a diff of fourteen substituted keywords with no docblock reworded and no code
+> line changed. **Every one had an internal reader**, and each was mutation-tested for the
+> converse property — is the binding still exercised through a real internal path, or was the
+> getter its only exercise? Fourteen for fourteen killed, smallest kill set 9. A zero there would
+> have been the finding. Measured off the compiled artifacts, first-party ABI function entries
+> went **136 → 119**: `MetaVifi` 47 → 44, `ViFiFactory` 5 → 2, `ViFiRouter` 7 → 5, `FT`/`RT`
+> 12 → 11 each, `SusdsAdapter` 7 → 5, `ERC4626Adapter` 9 → 7, `MetaVifiFloatStrategy` 11 → 10,
+> `ChainlinkRateSource` 3 → 1, `SSAMMHook` unchanged. No capability was lost.
+>
+> **A COUNTER-INTUITIVE RESULT, recorded because it disqualifies a metric: THE FUNCTION COUNT
+> WENT UP while every other measure fell.** First-party `function`-keyword declarations under
+> `src/` (excluding `src/interfaces/`, which holds third-party glue and the event-only
+> `IMetaVifi`) went **129 → 134** — the rule reproduces the audit's own description-table
+> inventory exactly, 67 for `MetaVifi` + 31 periphery + 31 leaf = 129. It rose because
+> **extracting a helper creates a function**: `MetaVifi` +3 net (`_assertRLocation`,
+> `_priceFrame`, `_positionAmounts`, `_onlyDeployer`, less the `_liveEscrowTotal` merge),
+> `ViFiFactory` +1 (`_sqrtRatioX96`), the split-leg group +1 (two legs of two became two legs of
+> one plus a three-function base), `ViFiRouter` 0 (four sites folded into `_swapExactly` while
+> `_swap` was absorbed into it). Meanwhile bytecode fell 2,219, ABI selectors fell 17, and code
+> lines fell 48. **"Number of functions" moved opposite to real surface in every direction that
+> matters, so it is the wrong metric for it** — and it is the metric a renaming pass is most
+> tempted to reach for.
+>
+> **THE RECOUNT. The rule is M7's, unchanged, and verified on BOTH sides before it was used:**
+> every `*.sol` under `src/`, recursively; **raw** is every line, **code** drops blank and
+> comment-only lines with `/* … */` tracked across the block. It reproduces, to the line, all
+> three standing figures: `vifi-v4-hooks` at **5,820 raw / 3,905 code across 27 files**, this
+> tree at M7's HEAD `25b58ca` at **4,997 / 1,563**, and at M8's close `479223c` at **5,509 /
+> 1,634**. Nothing below is a rule change on either side. Their `src/` still last changed
+> 2026-08-20 (`f588332`), so the denominator has not moved.
+>
+> | basis | this design | `vifi-v4-hooks` | ratio |
+> |---|---|---|---|
+> | **code vs code** — like-for-like | 1,586 + 434 + 80 = **2,100** | **3,905** | **1.86x** |
+> | code vs raw — the standing arithmetic, extended | 1,586 + 708 + 80 = 2,374 | 5,820 | 2.45x |
+> | raw vs raw | 5,624 + 708 + 80 = 6,412 | 5,820 | 0.91x |
+>
+> **1.86x is the number**, up from M8's 1.82x — **the first milestone in this document's history
+> to move the ratio in the favourable direction by removing surface rather than by adding
+> less.** `src/` is **1,634 → 1,586 code, −48**: `ViFiRouter` 152 → 118, `MetaVifi` 803 → 790,
+> the `FT`/`RT`/`SplitLeg` group 38 → 37, `ViFiFactory` unchanged. Raw went the other way,
+> **5,509 → 5,624, +115**, which is the same signal every recount since M2b has carried —
+> `MetaVifi.sol` alone is **3,431 raw against 790 code**, so roughly three quarters of it is the
+> docblocks carrying the canon citations and the measurements that are this POC's deliverable
+> rather than surface it owes. The raw-vs-raw row stays below 1.00 and is not a third opinion.
+>
+> **THE 27 LAYER-PAIR DISTINCTIONS ARE WRITTEN DOWN AND ARE THE RENAMING EXERCISE'S INPUT — and
+> recounting them makes it 28.** They live in `audit-mv.md` §3 (14 numbered items) and
+> `audit-rest.md` §3 (14 bolded items), with the four description tables
+> (`mv-a.md`, `mv-b.md`, `periphery.md`, `leaf.md`) carrying a per-function row beneath them.
+> The standing figure of 27 is one short: `audit-rest.md` §3's
+> `BaseAYCAdapter.{deposit, withdrawExact, valuationInUSDC}` / `{_deploy, _withdraw,
+> _grossValueUSD}` item is the only one of the 28 whose bold marker **wraps across two lines**,
+> so a line-based scan does not see it — which is precisely the pair whose finding is that the
+> naming convention for its own axis is inconsistent across its three sub-pairs. M9 already
+> resolved four of the 28 as **design** decisions rather than naming ones, which is the rule the
+> renaming pass inherits: `_escrowTotal`/`_liveEscrowTotal` **dissolved** into one parameterised
+> function; `FT`/`RT` keeps the pair but the distinction is now structural (`src/base/SplitLeg.sol`
+> plus one `_onlyCore` override per leg) instead of living in a `@notice` line;
+> `_mintVpamm`/`_pushVpamm` is **confirmed as a pair on measurement**, not left open; and
+> `maxDraw()`/`aU` is **decided but unspent** — see below.
+>
+> **`maxDraw` is NOT `aU` under a second selector; the audit's premise was wrong.** It has
+> **three internal callers** (`src/MetaVifi.sol:834`, `:874`, `:1325`), each reverting
+> `DrawExceedsMax` against it, and the only production consumer of the pair
+> (`MetaVifiFloatStrategy:61`). It is the single definition of the ceiling, not an alias; `aU` is
+> the slot it currently reads, and `aU`'s getter is the redundant one. Downgrading `aU` measures
+> **11 bytes against 77 test call sites**, so it was deferred on the measurement rather than on
+> the churn — and deferred to the renaming pass specifically, because moving 77 test lines here
+> would break the gate that makes this milestone readable.
+>
+> **What M9 does NOT buy, stated so the margin is not mistaken for headroom.** **+192 bytes is
+> about two source lines of five-site duplication** at Task 1's measured rate. It came from
+> selectors, so the next externally-visible function spends part of it back. Extraction is no
+> longer needed for **deployability**; it may still be wanted for readability or for headroom
+> after the renaming pass, and the thing that should catch the next regression is the size
+> snapshot (`AGENTS.md` §11) rather than a red build in CI — which this branch cannot currently
+> do, because it deleted the parent protocol's `snapshots/` directory along with the rest of it
+> (D1) and no test here emits `snapshotValue`. Eight deployables changed size across M9, so
+> whoever restores that gate re-records at milestone level, not per task. Also still open:
+> `setFloatStrategy`'s success path is now asserted only by "it did not revert", where its three
+> sibling setters each have a positive read; and `currencyIds` remains half-exposed, since
+> Solidity generates no `length` for a `public bytes32[]` and fixing it means ADDING surface.
 > **Recounted at the end of M8: 1,634 code.** The rule is M7's, unchanged, and re-verified on
 > **both** sides before it was used rather than after: every `*.sol` under `src/`, recursively;
 > **raw** is every line, **code** drops blank and comment-only lines with `/* … */` tracked
@@ -220,7 +414,8 @@ adapter and the ~80-line cooldown — all three sized under "Prior art". Against
 > | M5 | 1,420 | 1,934 | 2.02x | 2.64x |
 > | M6 | 1,480 | 1,994 | 1.96x | 2.57x |
 > | M7 | 1,563 | 2,077 | 1.88x | 2.48x |
-> | **M8** | **1,634** | **2,148** | **1.82x** | 2.40x |
+> | M8 | 1,634 | 2,148 | 1.82x | 2.40x |
+> | **M9** | **1,586** | **2,100** | **1.86x** | 2.45x |
 >
 > **A correction to M6's own figure, found while recounting.** M6 was published at 1,480, measured
 > at `beb3720`; its **last** commit, `61733ef`, collapsed the waterfall absorption into one loop
@@ -536,6 +731,7 @@ contract's own answer, not documentation.
 | Sky PSM3 | `0x1601843c5E9bC251A3272907010AFa41Fa18347E` | `usdc()`, `usds()`, `susds()` return the three rows above; `totalAssets()=3.528e24` |
 | v4 PoolManager | `0x498581fF718922c3f8e6A244956aF099B2652b2b` | 24,010 bytes; `owner()=0x31FAfd48…` |
 | Yearn v3.0.4 factory | `0x770D0d1Fb036483Ed4AbB6d53c1C88fb277D812F` | `name()="Yearn v3.0.4 Vault Factory"`, `apiVersion()="3.0.4"` |
+| Yearn v3.0.4 TokenizedStrategy singleton | `0xD377919FA87120584B21279a491F82D5265A139c` | 16,145 bytes; `apiVersion()="3.0.4"`, `FACTORY()` == the row above. Probed 2026-09-10, later than the rest of this table |
 | Chainlink NGN/USD | `0xdfbb5Cbc88E382de007bfe6CE99C388176ED80aD` | `description()="NGN / USD"`, `decimals()=8`, `aggregator()=0x74535Ecc…` |
 
 Curve's NG factory and pool were rented here through milestone 1 (D5/D10) and left the
@@ -550,6 +746,22 @@ mean something else — `swapExactIn(assetIn, assetOut, …)` with the first two
 swaps the wrong way — and on a surface we *implement* rather than call, a mismatch is
 silent. The exception is Yearn's *vault* and factory (Yearn's *strategy* side is Solidity
 and is submoduled), which ship no Solidity header to import.
+
+`yearn/tokenized-strategy` is pinned to the **`v3.0.4` tag** specifically, and that is a
+correctness constraint rather than a version preference. `BaseStrategy` carries no logic of
+its own: it `delegatecall`s a hardcoded `tokenizedStrategyAddress`, so **that address is the
+float strategy's implementation**, and it is a `constant` compiled into the strategy's
+bytecode — not settable, not overridable. Yearn's *master branch* leaves it a Foundry test
+placeholder that holds no code on Base, while each *release tag* bakes in the singleton
+really deployed for that release; `v3.0.4`'s is the row added to the table above. So the
+singleton is **rented, not deployed by us** — the same thing we do with Yearn's vault, and
+for the same reason: Yearn already bears that maintenance on-chain. Pinning the tag, rather
+than editing the vendored constant, is what keeps a `forge update` or a fresh clone from
+silently reverting it; the residual risk is a careless re-pin, and `test/FloatStrategy.t.sol`
+asserts the deployed strategy's own constant against `Addresses.YEARN_TOKENIZED_STRATEGY` to
+catch that. The failure it guards against is silent — a `delegatecall` to a codeless address
+succeeds with empty returndata — so the strategy would deploy, bind and answer nothing.
+[DESIGN-custody.md](DESIGN-custody.md) D67 carries the decision.
 
 ### Why Curve rather than Aerodrome (D5)
 
@@ -712,7 +924,8 @@ off-chain-derived sqrt price and its tick sign, and both orderings are exercised
 which one the fixture's core takes is a function of the test contract's deployment
 nonces, and it flipped from RT-first to FT-first the moment `setUp` gained the
 TokenizedStrategy stand-up, so the paired test now searches for whichever ordering
-the fixture did *not* land on.
+the fixture did *not* land on. That stand-up has since been deleted (Layout, below),
+which moves the nonces again — and the search is exactly why that costs nothing.
 
 **What genesis established.** A rented Yearn v3 vault reaches the core's float
 without the core giving up custody: `deploy_new_vault` → `set_role` →
@@ -932,21 +1145,22 @@ address can set custodies nothing.
 
 ```
 src/            Addresses, ChainlinkRateSource, FT, RT, Core, CoreFloatStrategy, interfaces/
-test/           ForkFixture, TokenizedStrategyBootstrap, the probes, the genesis suite
+test/           ForkFixture, the probes, the genesis suite
 DESIGN.md       this file
 PLAN-M1-genesis.md
 ```
 
-`TokenizedStrategyBootstrap` exists because Yearn's `BaseStrategy` delegatecalls a
-hardcoded singleton address that holds no code on Base — Yearn's own comment calls it a
-testing placeholder — and a delegatecall to a codeless address *succeeds* with empty
-returndata, so an unpatched strategy constructs without initialising and then answers
-nothing. The fixture deploys the real `TokenizedStrategy` and etches its runtime there. It
-is a separate base rather than part of `ForkFixture` on purpose: the etch target is the
-test contract's own nonce-2 `CREATE` slot, so whether the etch lands on empty code depends
-on how many contracts have been deployed before it — putting it on `ForkFixture` would run
-it in five suites that have no strategy and shift all of their addresses to share a helper
-they never call.
+A `TokenizedStrategyBootstrap` used to sit beside `ForkFixture`, and **it is gone.** It
+existed because Yearn's `BaseStrategy` delegatecalls a hardcoded singleton address, and the
+submodule was pinned to a revision where that address is a Foundry testing placeholder
+holding no code on Base — Yearn's own comment says so. A delegatecall to a codeless address
+*succeeds* with empty returndata, so the strategy constructed without initialising and then
+answered nothing; the fixture papered over it by deploying a `TokenizedStrategy` and
+`vm.etch`ing its runtime onto the address. Re-pinning the submodule to the `v3.0.4` tag
+removed the need: that tag's constant is the singleton Yearn really deployed, which is
+already present at the pinned fork block. The suites that used the bootstrap now exercise
+**the same singleton a deployment will** — strictly better evidence than an etched copy, and
+one less fixture whose nonce arithmetic every other deployment had to be positioned against.
 
 The repository's existing `foundry.toml` needs one change, not none: `src = "src"`,
 `test = "test"`, `libs = ["lib"]`, and its remappings already cover `@forge-std/`,

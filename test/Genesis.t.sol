@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 pragma solidity 0.8.30;
 
-import {TokenizedStrategyBootstrap} from "./TokenizedStrategyBootstrap.sol";
+import {ForkFixture} from "./ForkFixture.sol";
 import {Addresses} from "src/Addresses.sol";
 import {MetaVifi} from "src/MetaVifi.sol";
 import {MetaVifiFloatStrategy} from "src/MetaVifiFloatStrategy.sol";
@@ -26,7 +26,7 @@ import {IPositionManager} from "v4-periphery/src/interfaces/IPositionManager.sol
 /// the Definition 4 marks and the nav accounting that hang off a registered currency.
 /// @dev v4-core's `Currency` is aliased to `V4Currency` for the same reason it is in
 /// `MetaVifi.sol`: `MetaVifi.Currency` is the registry entry, and both types appear below.
-contract GenesisTest is TokenizedStrategyBootstrap {
+contract GenesisTest is ForkFixture {
     MetaVifi internal core;
     ViFiFactory internal factory;
     SSAMMHook internal hook;
@@ -75,9 +75,6 @@ contract GenesisTest is TokenizedStrategyBootstrap {
 
     function setUp() public override {
         super.setUp();
-        // First, before any other `new`: the etch target is this contract's nonce-2 CREATE
-        // slot, so a deployment ahead of it lands on the address the singleton needs.
-        _standUpTokenizedStrategy();
         rateSource = address(new ChainlinkRateSource(Addresses.NGN_USD_FEED));
         core = _deployCore();
         // lp stands in for the Task-9 float strategy, exactly as FloatTest binds it:

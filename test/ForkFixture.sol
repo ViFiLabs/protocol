@@ -4,9 +4,8 @@ pragma solidity 0.8.30;
 import {Test} from "@forge-std/Test.sol";
 import {Addresses} from "src/Addresses.sol";
 import {SSAMMHook} from "src/SSAMMHook.sol";
-import {IPoolManager} from "v4-core/src/interfaces/IPoolManager.sol";
+import {Deploy} from "script/helpers/Deploy.sol";
 import {Hooks} from "v4-core/src/libraries/Hooks.sol";
-import {HookMiner} from "v4-periphery/test/shared/HookMiner.sol";
 
 /// @notice Pinned Base mainnet fork plus funded actors. Every POC test that needs a fork
 /// inherits this - 49 of the suite's 55. The exception is `test/Tokens.t.sol`, which is
@@ -21,11 +20,6 @@ import {HookMiner} from "v4-periphery/test/shared/HookMiner.sol";
 /// read as success. Failing loudly on an unset `RPC_BASE` is correct for this fixture
 /// specifically.
 abstract contract ForkFixture is Test {
-    /// @dev Iterations one `_deployHookFor` call may spend before giving up. Ten times the
-    /// 2^14 expected cost of a single match, so an honest mine never reaches it and a search
-    /// that has genuinely gone wrong still terminates.
-    uint256 internal constant HOOK_MINE_LIMIT = 163_840;
-
     /// @dev Canon's `RR^max` (`core-maths.md:419`) for every core the suite constructs, WAD:
     /// the reserve-ratio cap `convertExcessHeadroom` (P5) harvests above. Canon fixes no
     /// value for it — it is a Curator parameter inside deploy-time bounds (Definition 6) —
@@ -71,37 +65,28 @@ abstract contract ForkFixture is Test {
         deal(Addresses.CNGN, to, amount, true);
     }
 
-    /// @dev One mined hook for one pool. A v4 hook's permissions ARE the bottom 14 bits of its
-    /// address (D28), so it can only be deployed at a CREATE2 salt found by search -- and
-    /// since `BaseCustomCurve` binds a single `PoolKey` one-shot, every currency needs its own.
-    /// Lifted here rather than repeated in the ten suites that need it: the constructor args
-    /// handed to the miner MUST be the ones deployed with or the mined address does not match,
-    /// and that is exactly the line worth having in one place.
-    /// @dev `A^ss` is part of the initcode the miner hashes, so two currencies with different
-    /// amplifications search different address streams.
-    /// @dev It does NOT call `HookMiner.find`, and that is a measured decision rather than a
-    /// preference. `find` restarts at salt 0 on every call (`HookMiner.sol:32`) and skips a
-    /// match that already carries code (`:36`), so mining the k-th hook of the SAME `A` rescans
-    /// the k-1 salts it already used. One bit in 2^14 matches, so the k-th mine costs ~k*16384
-    /// iterations and a test's total is quadratic -- and `MAX_LOOP` is 160_444 (`:14`), which is
-    /// a HARD WALL at k = 9. `Genesis.t.sol`'s ordering probe constructs up to 16 currencies at
-    /// one `A` in a single test, so `find` does not merely get slow there, it reverts
-    /// "HookMiner: could not find salt". Resuming from where the last mine stopped makes the
-    /// cost linear and removes the wall; the salt is still `HookMiner.computeAddress`'s, and the
-    /// `assertEq` below is what proves the address really was mined rather than assumed.
+    /// @dev One mined hook for one pool, through the same `Deploy` library
+    /// `script/03_CreateCurrency.s.sol` mines with — a v4 hook's permissions ARE the bottom
+    /// 14 bits of its address (D28), and the constructor arguments handed to the miner must
+    /// be the ones deployed with or the mined address does not match. Sharing that line with
+    /// the deploy script is the point: a fixture with its own copy of the mine proves the
+    /// suite's hooks are valid and says nothing about the ones a deployment produces.
+    /// @dev THE DEPLOYER ARGUMENT IS `address(this)` HERE AND THE CREATE2 PROXY IN A SCRIPT.
+    /// CREATE2 hashes the deployer, and under `forge test` the create really is sent by this
+    /// contract; inside a broadcast forge routes it through
+    /// `Addresses.CREATE2_PROXY`. `Deploy.mineSsammHook` takes it as an argument rather than
+    /// guessing, and `test/SsammHook.t.sol` drives the proxy path against the real proxy.
+    /// @dev `hookSalt` IS A RESUME CURSOR AND IS DELIBERATELY NOT RESET. `HookMiner.find`
+    /// restarts at zero on every call and skips matches that already carry code, so mining
+    /// the k-th hook of the same `A` rescans the k-1 salts it already used — quadratic, with
+    /// a hard wall at k = 9 that `Genesis.t.sol`'s 16-currency ordering probe really hits.
+    /// Carrying the cursor forward makes it linear; the `assertEq` below is what proves the
+    /// address was mined rather than assumed.
     function _deployHookFor(uint256 a) internal returns (SSAMMHook fresh) {
-        bytes memory initcode = abi.encodePacked(type(SSAMMHook).creationCode, abi.encode(Addresses.POOL_MANAGER, a));
-        uint160 flags = _ssammHookFlags();
-        for (uint256 i = 0; i < HOOK_MINE_LIMIT; i++) {
-            address candidate = HookMiner.computeAddress(address(this), hookSalt, initcode);
-            uint256 salt = hookSalt++;
-            if (uint160(candidate) & Hooks.ALL_HOOK_MASK == flags && candidate.code.length == 0) {
-                fresh = new SSAMMHook{salt: bytes32(salt)}(IPoolManager(Addresses.POOL_MANAGER), a);
-                assertEq(address(fresh), candidate, "the hook deployed at the mined salt");
-                return fresh;
-            }
-        }
-        revert("no hook salt in HOOK_MINE_LIMIT");
+        (address candidate, uint256 salt) = Deploy.mineSsammHook(address(this), a, hookSalt);
+        hookSalt = salt + 1;
+        fresh = Deploy.ssammHook(a, bytes32(salt));
+        assertEq(address(fresh), candidate, "the hook deployed at the mined salt");
     }
 
     /// @dev The five bits `BaseCustomCurve` declares (`BaseCustomCurve.sol:293-310`), restated

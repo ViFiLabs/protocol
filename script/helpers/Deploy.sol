@@ -1,0 +1,418 @@
+// SPDX-License-Identifier: MIT
+pragma solidity 0.8.30;
+
+import {StdConstants} from "@forge-std/StdConstants.sol";
+import {stdToml} from "@forge-std/StdToml.sol";
+import {Addresses} from "src/Addresses.sol";
+import {ChainlinkRateSource} from "src/ChainlinkRateSource.sol";
+import {ERC4626Adapter} from "src/ERC4626Adapter.sol";
+import {MetaVifi} from "src/MetaVifi.sol";
+import {MetaVifiFloatStrategy} from "src/MetaVifiFloatStrategy.sol";
+import {SSAMMHook} from "src/SSAMMHook.sol";
+import {ViFiFactory} from "src/ViFiFactory.sol";
+import {AirlockLib} from "src/lib/AirlockLib.sol";
+import {TerminationLib} from "src/lib/TerminationLib.sol";
+import {WaterfallLib} from "src/lib/WaterfallLib.sol";
+import {IPoolManager} from "v4-core/src/interfaces/IPoolManager.sol";
+import {Hooks} from "v4-core/src/libraries/Hooks.sol";
+import {HookMiner} from "v4-periphery/test/shared/HookMiner.sol";
+
+/// @notice Shared deploy library: configuration resolution, construction, and the
+/// pre-broadcast guards for every ViFi deployable, one section per concern.
+/// @dev The v4-periphery `test/shared/Deploy.sol` shape — a plain library with no forge
+/// context of its own — homed in `script/helpers/` per AGENTS section 7. Deploy scripts and
+/// the test suite import the same functions, so a test exercises exactly what a script runs
+/// without ever calling a script entry point. Configuration readers take raw file contents
+/// as strings; the `.s.sol` shells own the file reads and the broadcast.
+/// @dev WHAT THE `require`S IN HERE ARE AND ARE NOT. Every one of them guards a FREE input:
+/// a value an operator supplies (TOML, `--account`, `--chain-id`, `--libraries`) that no
+/// constructor already rejects. There is deliberately no post-deploy readback of a
+/// constructor-set immutable — that assertion cannot fire and would read as a threat model
+/// nobody holds (section 7). Reasons are short bare labels, distinct from the `Scope__Error`
+/// convention `src/` uses.
+library Deploy {
+    using stdToml for string;
+
+    /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
+    /*                       Configuration                        */
+    /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
+
+    /// @dev The address the deploy must be signed by, and the ONLY thing `[owner].address`
+    /// is for. `MetaVifi` and `ViFiFactory` both record `msg.sender` as their `deployer` and
+    /// gate every one-shot binder on it (`setFactory`, `setRouter`, `setAdapter`,
+    /// `createCurrency`), so the key that runs this deploy is the key that owns the protocol
+    /// forever. Pinning it in config turns "signed with the wrong keystore account" from a
+    /// permanent, unrecoverable misdeployment into a refusal before the first transaction.
+    function resolveOwner(string memory toml) internal pure returns (address owner) {
+        owner = toml.readAddress(".owner.address");
+        require(owner != address(0), "owner");
+    }
+
+    /// @dev Canon's `RR^max` (`core-maths.md:419`), WAD. A Curator parameter inside
+    /// deploy-time bounds (Definition 6), which is exactly AGENTS section 8's test for
+    /// config: ViFi decides it and an operator may retune it per deployment without a code
+    /// change. Not guarded here — `MetaVifi`'s constructor reverts `RrMaxBelowPar(rrMax_)`
+    /// on anything under par, including the `0` a missing key parses to, and forge runs that
+    /// constructor in simulation before it broadcasts anything. A `require` here would be
+    /// the same check one frame earlier with a worse message.
+    function resolveRrMax(string memory toml) internal pure returns (uint256) {
+        return _tolerantUint(toml, ".core.rr_max");
+    }
+
+    /// @dev `BaseAYCAdapter.maxGainBps`, the plausibility ceiling on a venue's reported gain
+    /// over its cost basis, bps. A ViFi decision an operator retunes per deployment and per
+    /// venue without a code change — section 8's second bucket — and the suite's figure is
+    /// 2_000 (20%).
+    /// @dev GUARDED HERE BECAUSE NOTHING DOWNSTREAM REFUSES EITHER END, unlike `rr_max`.
+    /// `BaseAYCAdapter`'s constructor takes any `uint256`. At zero the ceiling collapses onto
+    /// `principal`, so `valuationInUSDC` clamps away every dollar the venue really earned and
+    /// the AYC term of the backing bound can never rise — which is exactly what a missing or
+    /// misspelled key parses to. Past 10_000 bps the ceiling admits a position worth more
+    /// than twice its basis, and since `_grossValueUSD` is necessarily balance-fed (anyone
+    /// may send the adapter vault shares) that ceiling is the only thing bounding a donation
+    /// inflating the mark. Neither end produces a revert anywhere; both produce a live
+    /// deployment that mismarks, so they are refused before the first transaction.
+    function resolveMaxGainBps(string memory toml) internal pure returns (uint256 maxGainBps) {
+        maxGainBps = _tolerantUint(toml, ".ayc.max_gain_bps");
+        require(maxGainBps != 0 && maxGainBps <= 10_000, "max_gain_bps");
+    }
+
+    /// @notice One VFE's registration parameters, assembled from its per-currency TOML plus
+    /// the two addresses a deploy produces rather than reads.
+    /// @dev `rateSource` and `ssammHook` ARE ARGUMENTS, NOT KEYS, and that is section 8's
+    /// third bucket stated in the signature: both are produced by a deploy (the rate source
+    /// is constructed over a Chainlink aggregator; the hook is CREATE2-mined, because a v4
+    /// hook's permissions are the bottom 14 bits of its own address and no contract can mine
+    /// at runtime). Taking them as arguments is what stops a caller returning a struct with
+    /// two silently-zero address fields.
+    /// @dev `rwaFiat` IS A COMPILE-TIME CONSTANT AND DOES NOT APPEAR IN THE TOML. Which
+    /// fiat a VFE pairs against is ViFi's decision, but the ADDRESS of that fiat is a third
+    /// party's fact — section 8's first bucket — so it lives in `src/Addresses.sol`, where
+    /// solc checksums it and `test/Addresses.t.sol` pins it against the chain. A
+    /// `rwa_fiat_symbol = "CNGN"` key resolved through a Solidity name table is the shape
+    /// section 8 rules out in as many words: a typo has to be a build error, not a lookup
+    /// miss. The cost is that this resolver is per-currency rather than generic, which is
+    /// why the currency scripts are numbered — see `script/03_CreateCurrency.s.sol`.
+    function resolveNgnCurrency(string memory toml, address rateSource, address ssammHook)
+        internal
+        pure
+        returns (ViFiFactory.CurrencyParams memory p)
+    {
+        p.name = toml.readString(".currency.name");
+        p.symbol = toml.readString(".currency.symbol");
+        p.rwaFiat = Addresses.CNGN;
+        p.rateSource = rateSource;
+        p.issuer = toml.readAddress(".currency.issuer");
+        p.provision = _tolerantUint(toml, ".currency.genesis.provision");
+        p.premium = _tolerantUint(toml, ".currency.genesis.premium");
+        p.buffer = _tolerantUint(toml, ".currency.genesis.buffer");
+        p.gamma = _tolerantUint(toml, ".currency.fee.gamma");
+        p.alphaBps = _tolerantUint(toml, ".currency.fee.alpha_bps");
+        p.ssammA = _tolerantUint(toml, ".currency.ssamm.amplification");
+        p.ssammFee = _tolerantUint(toml, ".currency.ssamm.fee");
+        p.ssammHook = ssammHook;
+        p.vpammFee = uint24(_tolerantUint(toml, ".currency.vpamm.fee"));
+        p.vpammTickSpacing = int24(toml.readInt(".currency.vpamm.tick_spacing"));
+
+        // The issuer is the only free input here that nothing downstream refuses: it
+        // receives `W_F` and is the sole address that may ever call `seedCurrency`, and
+        // `createCurrency` will hand the mint to the zero address without complaint.
+        require(p.issuer != address(0), "issuer");
+    }
+
+    /// @dev TOML's integer range cannot hold a WAD (`i64` tops out near 9.22e18), so the
+    /// large params are stored as quoted decimal strings and the small ones as bare
+    /// integers. This accepts either shape — section 8's `parseTomlUint` ->
+    /// `parseDecimalUint(parseTomlString(...))` fallback — so an operator who quotes a
+    /// value that happened to fit is not punished for consistency.
+    function _tolerantUint(string memory toml, string memory key) private pure returns (uint256) {
+        try StdConstants.VM.parseTomlUint(toml, key) returns (uint256 value) {
+            return value;
+        } catch {
+            return StdConstants.VM.parseUint(StdConstants.VM.parseTomlString(toml, key));
+        }
+    }
+
+    /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
+    /*                   Pre-broadcast guards                     */
+    /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
+
+    /// @notice The three rented contracts `MetaVifi`'s constructor stores without calling.
+    /// @dev THIS IS THE GUARD `docs/sepolia-recon.md` EXISTS TO MOTIVATE. `src/Addresses.sol`
+    /// is a Base MAINNET table and the chain is a free input (`--chain-id` / `--rpc-url`), so
+    /// on any other chain these constants "would compile, deploy, and then revert on first
+    /// read" — of the eleven addresses in that table, five have no code at all on Base
+    /// Sepolia. `MetaVifi`'s constructor stores all three without a single call, so nothing
+    /// downstream notices until a user's first swap. Checked here, one frame before the
+    /// broadcast, where it costs a refusal instead of a dead deployment.
+    function checkRentedInfra() internal view {
+        require(Addresses.USDC.code.length > 0, "usdc");
+        require(Addresses.POOL_MANAGER.code.length > 0, "poolmanager");
+        require(Addresses.POSITION_MANAGER.code.length > 0, "positionmanager");
+    }
+
+    /// @notice The three delegatecalled libraries `MetaVifi`'s bytecode carries a link-time
+    /// address for.
+    /// @dev THE ONE GUARD THAT CATCHES A SILENT MISLINK, and the reason it is worth the
+    /// bytes. `foundry.toml` explains that a `libraries = [...]` pin (or a `--libraries`
+    /// flag) supplies an address that is never verified: link the wrong one and `MetaVifi`
+    /// deploys clean, then `DELEGATECALL`s an address with no code — which SUCCEEDS with
+    /// empty returndata rather than reverting, so `putFloat`, the impairment waterfall and
+    /// `terminate` would silently do nothing. Under the auto-link path
+    /// `script/DeployVifi.s.sol` uses this cannot happen, and that is precisely why the
+    /// check belongs here: it is what makes a future operator's deviation from that path
+    /// fail loudly instead of quietly.
+    /// @dev IT FIRES, measured rather than assumed. `DeployVifi` run against anvil with
+    /// `--libraries src/lib/AirlockLib.sol:AirlockLib:0x...dEaD` reverts `airlocklib` before
+    /// a transaction is sent; without this guard that same invocation deploys a live,
+    /// silently broken core.
+    /// @dev `src/lib/CoreLib.sol` IS ABSENT ON PURPOSE. It is `internal` throughout, so solc
+    /// inlines it into every caller and its artifact is a 57-byte stub nobody links. There
+    /// is no address to check.
+    function checkLibraryLinks() internal view {
+        require(address(AirlockLib).code.length > 0, "airlocklib");
+        require(address(WaterfallLib).code.length > 0, "waterfalllib");
+        require(address(TerminationLib).code.length > 0, "terminationlib");
+    }
+
+    /// @notice The Yearn `TokenizedStrategy` singleton the float strategy delegatecalls.
+    /// @dev THE ONE GUARD THAT TURNS D67's SILENT FAILURE INTO A REFUSAL.
+    /// `MetaVifiFloatStrategy` extends Yearn's `BaseStrategy`, which holds no logic of its
+    /// own: every vault-facing entry point — `deposit`, `withdraw`, `report`, `maxWithdraw`,
+    /// the ERC-20 share surface — arrives through its fallback and is `DELEGATECALL`ed to a
+    /// hardcoded `tokenizedStrategyAddress`. A delegatecall to a codeless address SUCCEEDS
+    /// with empty returndata, so on a chain where Yearn has not deployed that singleton the
+    /// strategy constructs, binds, passes `setFloatStrategy`, and then answers nothing
+    /// forever with no revert anywhere to say so.
+    /// @dev IT GUARDS THE CHAIN, NOT THE PIN, and the split is worth stating. The chain is a
+    /// free input (`--chain-id` / `--rpc-url`) and this is where it is checked. The OTHER
+    /// half of D67 — a `forge update` or careless re-pin moving `lib/tokenized-strategy` off
+    /// the `v3.0.4` tag onto Yearn's master, whose `BaseStrategy` carries a Foundry test
+    /// placeholder instead — cannot be caught from here, because this constant would still
+    /// hold code while the strategy pointed elsewhere. That one is `test/FloatStrategy.t.sol`
+    /// reading `tokenizedStrategyAddress()` off the DEPLOYED strategy and comparing it to
+    /// this same constant: a comparison of compiled constants, so it fires on any re-pin
+    /// regardless of chain state, and CI is what blocks it. If it fails, re-pin — do not
+    /// edit the constant and do not relax the assertion.
+    function checkYearnSingleton() internal view {
+        require(Addresses.YEARN_TOKENIZED_STRATEGY.code.length > 0, "tokenizedstrategy");
+    }
+
+    /// @notice The link-time address of each delegatecalled library, read back off the
+    /// linked bytecode rather than recomputed.
+    /// @dev `address(SomeLibrary)` is the ONLY way to observe this. The value is patched into
+    /// the caller's own creation code at link time, so taking the address here makes the
+    /// consuming script carry a link reference of its own — which is exactly what forces
+    /// forge to place all three even on a run that only prints them. Wrapped as functions so
+    /// a script never has to import the libraries it does not otherwise touch.
+    function airlockLib() internal pure returns (address) {
+        return address(AirlockLib);
+    }
+
+    function waterfallLib() internal pure returns (address) {
+        return address(WaterfallLib);
+    }
+
+    function terminationLib() internal pure returns (address) {
+        return address(TerminationLib);
+    }
+
+    /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
+    /*                          MetaVifi                          */
+    /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
+
+    /// @notice The singleton core, bound to the rented Base infra and to canon's `RR^max`.
+    /// @dev NO POST-DEPLOY READBACK, the v4-periphery `01_PoolManager` shape: `usdc`,
+    /// `poolManager`, `positionManager` and `rrMax` are all constructor-set immutables, so
+    /// re-reading any of them can only ever agree. The free inputs are the three rented
+    /// addresses and `rrMax`, guarded by `checkRentedInfra` and by the constructor's own
+    /// `RrMaxBelowPar` respectively — both before a transaction is sent.
+    /// @dev THE CALLER'S IDENTITY IS THE REAL ARGUMENT. `msg.sender` here becomes the core's
+    /// `deployer`, the only address that may ever call `setFloatStrategy`, `setFactory`,
+    /// `setRouter` or `setAdapter`, each exactly once. Inside a broadcast that is the
+    /// `--account` keystore; `resolveOwner` is what holds it to the configured one.
+    function core(uint256 rrMax) internal returns (MetaVifi) {
+        return new MetaVifi(Addresses.USDC, Addresses.POOL_MANAGER, Addresses.POSITION_MANAGER, rrMax);
+    }
+
+    /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
+    /*                        ViFiFactory                         */
+    /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
+
+    /// @notice The currency construction path, bound to `meta`.
+    /// @dev NO `code.length` GUARD ON `meta`, unlike the router and adapter seams: the
+    /// constructor CALLS `meta_.poolManager()` to read the core's PoolManager rather than
+    /// taking one of its own, so a codeless or wrong-shaped core reverts the construction
+    /// on its own. The guard would be unreachable.
+    function factory(MetaVifi meta) internal returns (ViFiFactory) {
+        return new ViFiFactory(meta);
+    }
+
+    /// @notice Binds the factory to the core, one-shot and permanently.
+    /// @dev A SEPARATE FUNCTION FROM `factory` BECAUSE IT IS A SEPARATE TRANSACTION, and one
+    /// that must be in the same broadcast: `setFactory` is `onlyDeployer`, so if the deploy
+    /// ends before it runs, the only key that can ever bind a factory is whichever key
+    /// signed `new MetaVifi`. Split so a test can drive the two halves apart and prove the
+    /// binder's own refusals.
+    /// @dev No readback of `meta.factory()`: `setFactory` reverts `FactoryAlreadySet` on a
+    /// second call and `ZeroFactory` on the empty one, so a successful call has already
+    /// proven the write.
+    function bindFactory(MetaVifi meta, ViFiFactory f) internal {
+        meta.setFactory(address(f));
+    }
+
+    /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
+    /*                Float strategy ( vifiUSDC )                 */
+    /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
+
+    /// @notice The float vault: a Yearn tokenized strategy whose deposit is
+    /// `MetaVifi.putFloat` and whose withdrawal is `drawFloat`, marked at `navL()`.
+    /// @dev THIS CONTRACT IS THE `vifiUSDC` SLOT, and there is no second one to wait for.
+    /// D25 keeps the LP-facing vault RENTED — a Yearn ERC-4626 rather than a first-party
+    /// ERC-7540 async vault, "the one component nobody deploys for us" — so the whole
+    /// first-party half of vifiUSDC is this strategy, and Yearn's `TokenizedStrategy`
+    /// singleton supplies every vault-facing entry point through its fallback. An LP
+    /// deposits into the address this returns.
+    /// @dev NO POST-DEPLOY READBACK. `core` and `asset` are constructor-set immutables and
+    /// the max approval to the core is unconditional. The free input is the CHAIN, and
+    /// `checkYearnSingleton` is what refuses it, one frame before the broadcast.
+    /// @dev THE YEARN ROLES ARE NOT CONFIG KEYS, and this is where that is settled.
+    /// `BaseStrategy`'s constructor initializes management, keeper and the performance-fee
+    /// recipient to `msg.sender` in one `initialize` delegatecall — inside the broadcast,
+    /// the configured `[owner].address` — so the key that owns every one-shot binder on the
+    /// core owns the vault too. A `[float].management` key would only ever restate
+    /// `[owner].address`, and re-pointing any of the three afterwards is a management call
+    /// on the deployed strategy (`setPendingManagement`, `setKeeper`): an interaction, not a
+    /// deploy input.
+    function floatStrategy(MetaVifi meta) internal returns (MetaVifiFloatStrategy) {
+        return new MetaVifiFloatStrategy(meta);
+    }
+
+    /// @notice Binds the float strategy to the core, one-shot and permanently.
+    /// @dev A SEPARATE FUNCTION FROM `floatStrategy` FOR THE SAME REASON `bindFactory` IS
+    /// SEPARATE FROM `factory`: it is a second transaction, and one that must be in the same
+    /// broadcast. `setFloatStrategy` is `onlyDeployer`, so a deploy that ends before it runs
+    /// leaves `putFloat` callable by nobody — and since it is also one-shot, nothing can
+    /// repair it later except the key that signed `new MetaVifi`.
+    /// @dev No readback of `meta.floatStrategy()`: the binder reverts
+    /// `FloatStrategyAlreadySet` on a second call and `ZeroFloatStrategy` on the empty one,
+    /// so a successful call has already proven the write.
+    function bindFloatStrategy(MetaVifi meta, MetaVifiFloatStrategy strategy) internal {
+        meta.setFloatStrategy(address(strategy));
+    }
+
+    /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
+    /*                        AYC adapter                         */
+    /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
+
+    /// @notice The yielding-collateral venue, as an ERC-4626 adapter over
+    /// `Addresses.MORPHO_PRIME_USDC`.
+    /// @dev NO POST-DEPLOY READBACK, AND ONE CHECK DELIBERATELY NOT REPEATED: the
+    /// constructor already reads `vault_.asset()` and reverts `AssetMismatch` on anything
+    /// but USDC, so the venue's denomination is proven by the construction itself. The free
+    /// inputs are `maxGainBps` (guarded in `resolveMaxGainBps`), the core (a `code.length`
+    /// guard at the script's seam, since `BaseAYCAdapter` only zero-checks it) and the chain
+    /// (a `code.length` guard on the vault, which has no MetaMorpho layer to point at
+    /// outside Base mainnet).
+    /// @dev THE VENUE IS A COMPILE-TIME CONSTANT HERE WHILE `ERC4626Adapter` TAKES IT AS AN
+    /// ARGUMENT, and both are right. The contract is named for an interface, so one
+    /// deployment shape serves Moonwell, Euler or a second Morpho vault with no new code;
+    /// this function is a deploy recipe, and which vault ViFi rents is section 8's first
+    /// bucket — a third party's address, checksummed by solc rather than looked up.
+    function aycAdapter(MetaVifi meta, uint256 maxGainBps) internal returns (ERC4626Adapter) {
+        return new ERC4626Adapter(address(meta), maxGainBps, Addresses.MORPHO_PRIME_USDC);
+    }
+
+    /// @notice Binds the adapter to the core as THE approved venue, one-shot and permanently.
+    /// @dev `setAdapter` reverts `AdapterAlreadySet` on any second call and `ZeroAdapter` on
+    /// the empty one, so there is nothing a readback could catch. See
+    /// `script/02_EnrollAYC.s.sol` for why one venue is all this binding can ever express.
+    function bindAdapter(MetaVifi meta, ERC4626Adapter a) internal {
+        meta.setAdapter(address(a));
+    }
+
+    /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
+    /*                     Currency ( a VFE )                     */
+    /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
+
+    /// @notice `O_R` for one currency, as a `ChainlinkRateSource` over its aggregator.
+    /// @dev The feed is an argument rather than `Addresses.NGN_USD_FEED` inlined: the
+    /// contract is per-currency and the constant that names WHICH currency belongs in the
+    /// numbered script, alongside the matching `Addresses.CNGN` — see
+    /// `script/03_CreateCurrency.s.sol` for why a `feed = "0x..."` TOML key is the shape
+    /// section 8 rules out.
+    /// @dev The constructor stores the feed WITHOUT CALLING IT (`maxAge` is a literal), so a
+    /// codeless aggregator deploys clean here and reverts on the first `rate()` — which is
+    /// `createCurrency`'s own first read. Hence the `code.length` guard at the script's seam.
+    function rateSource(address feed) internal returns (ChainlinkRateSource) {
+        return new ChainlinkRateSource(feed);
+    }
+
+    /// @notice The five permission bits a `BaseCustomCurve` hook must encode in its own
+    /// address, restated for the mine.
+    /// @dev A RESTATEMENT, NOT A READ, because `ViFiFactory.SSAMM_HOOK_FLAGS` is `internal`
+    /// and because a miner that asked the contract it must satisfy for the answer would
+    /// agree with it however wrong it was. If this drifts from the factory's set, nothing is
+    /// silent: `BaseHook`'s constructor validates the deployed address against
+    /// `getHookPermissions` and reverts `HookAddressNotValid`, so a wrong value here fails
+    /// at the `new`, on the first hook the suite or a script deploys.
+    uint160 internal constant SSAMM_HOOK_FLAGS = uint160(
+        Hooks.BEFORE_INITIALIZE_FLAG | Hooks.BEFORE_ADD_LIQUIDITY_FLAG | Hooks.BEFORE_REMOVE_LIQUIDITY_FLAG
+            | Hooks.BEFORE_SWAP_FLAG | Hooks.BEFORE_SWAP_RETURNS_DELTA_FLAG
+    );
+
+    /// @dev Iterations one `mineSsammHook` call may spend before giving up. Ten times the
+    /// 2^14 expected cost of a single match, so an honest mine never reaches it and a search
+    /// that has genuinely gone wrong still terminates.
+    uint256 internal constant HOOK_MINE_LIMIT = 163_840;
+
+    /// @notice Searches for a CREATE2 salt at which `SSAMMHook(poolManager, a)` lands on an
+    /// address whose bottom 14 bits are exactly `SSAMM_HOOK_FLAGS`.
+    /// @dev THE ONE SOURCE OF TRUTH FOR THE MINE, shared by `script/03_CreateCurrency.s.sol`
+    /// and by `test/ForkFixture._deployHookFor`. A v4 hook's permissions ARE its address bits
+    /// (D28), so the hook exists only at a salt found by search — and since
+    /// `BaseCustomAccounting` binds ONE `PoolKey` one-shot, every currency needs its own.
+    /// @dev `deployer` IS THE TRAP THIS SIGNATURE EXISTS TO MAKE VISIBLE. CREATE2 hashes the
+    /// deployer's address, so the caller must mine against whoever really sends the create:
+    /// the test contract under `forge test`, but `Addresses.CREATE2_PROXY` inside a
+    /// broadcast, where forge routes `new X{salt: ...}` through the canonical
+    /// deterministic-deployment proxy (`HookMiner.sol:19`; driven against the real proxy in
+    /// `test/SsammHook.t.sol:test_constructor_deploysThroughTheCanonicalCreate2Proxy`). Get
+    /// it wrong and the hook deploys at an address whose bits are not its permissions, which
+    /// `BaseHook`'s constructor refuses outright — loudly, rather than silently.
+    /// @dev `a` IS PART OF THE INITCODE THE MINER HASHES, so two currencies at different
+    /// amplifications search different address streams and a salt found for one is worthless
+    /// for the other.
+    /// @dev IT DOES NOT CALL `HookMiner.find`, and that is measured rather than preferred.
+    /// `find` restarts at salt 0 every call (`HookMiner.sol:32`) and skips a match that
+    /// already carries code (`:36`), so mining the k-th hook of the SAME `a` rescans the
+    /// k-1 salts it already used: one bit in 2^14 matches, the k-th mine costs ~k*16384
+    /// iterations, and `MAX_LOOP` is 160_444 (`:14`) — a hard wall at k = 9 that
+    /// `Genesis.t.sol`'s ordering probe, which constructs up to 16 currencies at one `a` in
+    /// a single test, really does hit. `startSalt` is what makes the cost linear: a caller
+    /// mining repeatedly passes back where the last match left off.
+    function mineSsammHook(address deployer, uint256 a, uint256 startSalt)
+        internal
+        view
+        returns (address hook, uint256 salt)
+    {
+        bytes memory initcode = abi.encodePacked(type(SSAMMHook).creationCode, abi.encode(Addresses.POOL_MANAGER, a));
+        for (uint256 i = 0; i < HOOK_MINE_LIMIT; i++) {
+            salt = startSalt + i;
+            hook = HookMiner.computeAddress(deployer, salt, initcode);
+            if (uint160(hook) & Hooks.ALL_HOOK_MASK == SSAMM_HOOK_FLAGS && hook.code.length == 0) {
+                return (hook, salt);
+            }
+        }
+        revert("no hook salt in HOOK_MINE_LIMIT");
+    }
+
+    /// @notice Deploys the ssAMM hook at a mined salt.
+    /// @dev The constructor arguments MUST be the ones `mineSsammHook` hashed or the address
+    /// is not the mined one — which is why both live in this library rather than in each
+    /// caller. Nothing asserts the two agree, because nothing needs to: `BaseHook`'s
+    /// constructor validates the address it landed on before this function can return.
+    function ssammHook(uint256 a, bytes32 salt) internal returns (SSAMMHook) {
+        return new SSAMMHook{salt: salt}(IPoolManager(Addresses.POOL_MANAGER), a);
+    }
+}

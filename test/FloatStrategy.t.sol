@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 pragma solidity 0.8.30;
 
-import {TokenizedStrategyBootstrap} from "./TokenizedStrategyBootstrap.sol";
+import {ForkFixture} from "./ForkFixture.sol";
 import {Addresses} from "src/Addresses.sol";
 import {MetaVifi} from "src/MetaVifi.sol";
 import {MetaVifiFloatStrategy} from "src/MetaVifiFloatStrategy.sol";
@@ -16,7 +16,7 @@ import {Hooks} from "v4-core/src/libraries/Hooks.sol";
 import {HookMiner} from "v4-periphery/test/shared/HookMiner.sol";
 import {IStrategy} from "@yearn/interfaces/IStrategy.sol";
 
-contract FloatStrategyTest is TokenizedStrategyBootstrap {
+contract FloatStrategyTest is ForkFixture {
     MetaVifi internal core;
     MetaVifiFloatStrategy internal impl;
     /// @dev The vault-facing surface. Everything a Yearn allocator drives — deposit,
@@ -47,7 +47,6 @@ contract FloatStrategyTest is TokenizedStrategyBootstrap {
 
     function setUp() public override {
         super.setUp();
-        _standUpTokenizedStrategy();
         rateSource = address(new ChainlinkRateSource(Addresses.NGN_USD_FEED));
         core = new MetaVifi(Addresses.USDC, Addresses.POOL_MANAGER, Addresses.POSITION_MANAGER, RR_MAX);
         impl = new MetaVifiFloatStrategy(core);
@@ -55,10 +54,6 @@ contract FloatStrategyTest is TokenizedStrategyBootstrap {
         // putFloat/drawFloat are onlyFloatStrategy, so without this bind every test below
         // reverts NotFloatStrategy and the adversarial test proves nothing.
         core.setFloatStrategy(address(impl));
-        // Deployed AFTER the strategy, deliberately: `_standUpTokenizedStrategy` etches onto
-        // this contract's own nonce-2 CREATE slot, and every deployment above is positioned
-        // against that. Appending here leaves `core`, its FT/RT and `impl` at the addresses
-        // the rest of this suite was measured at.
         factory = new ViFiFactory(core);
         core.setFactory(address(factory));
     }
@@ -122,14 +117,32 @@ contract FloatStrategyTest is TokenizedStrategyBootstrap {
         return _markFiat(id, g.wF);
     }
 
-    /// @dev The blocker this task had to clear, asserted rather than assumed: BaseStrategy
+    /// @dev The blocker this suite had to clear, asserted rather than assumed: BaseStrategy
     /// holds no logic of its own, so if the singleton were absent every one of these calls
     /// would return empty returndata instead of reverting. `asset()` and `management()` are
     /// storage the singleton's `initialize` wrote under delegatecall during the strategy's
-    /// constructor, so reading them back proves the etch took and that initialisation ran.
+    /// constructor, so reading them back proves initialisation ran.
+    /// @dev THIS IS THE PIN ON THE SUBMODULE, and the reason it reads the constant off the
+    /// DEPLOYED strategy rather than off `Addresses`. `tokenizedStrategyAddress` is a
+    /// `constant`, so it is baked into `MetaVifiFloatStrategy`'s runtime bytecode at compile
+    /// time out of whatever revision of Yearn's `BaseStrategy` the submodule happens to be
+    /// checked out at — it cannot be overridden, injected or configured after the fact.
+    /// Yearn's master branch carries a Foundry TEST placeholder there
+    /// (`0x2e234DAe75C793f67A35089C9d99245E1C58470b`, which holds no code on Base) and each
+    /// 3.1.x tag carries a DIFFERENT singleton, so a submodule bumped off the v3.0.4 tag
+    /// silently changes what this contract delegatecalls. Nothing else in the repo would
+    /// notice: this equality is the tripwire. If it fails, re-pin `lib/tokenized-strategy` to
+    /// `v3.0.4` — do not edit the constant, and do not weaken this to match the submodule.
+    /// @dev No `vm.etch` anywhere: `impl` reaches the singleton Yearn really deployed on
+    /// Base, at `Addresses.FORK_BLOCK`, so what these tests drive is what a deployment drives.
     function test_strategy_delegatesToALiveTokenizedStrategySingleton() public view {
-        assertGt(impl.tokenizedStrategyAddress().code.length, 0, "the etch landed on the slot BaseStrategy calls");
-        assertEq(strategy.apiVersion(), "3.1.0", "the singleton answers, so the delegatecall lands on real code");
+        assertEq(
+            impl.tokenizedStrategyAddress(),
+            Addresses.YEARN_TOKENIZED_STRATEGY,
+            "the submodule is off the v3.0.4 tag: BaseStrategy delegatecalls the wrong singleton"
+        );
+        assertGt(impl.tokenizedStrategyAddress().code.length, 0, "the singleton is really deployed on this fork");
+        assertEq(strategy.apiVersion(), "3.0.4", "the singleton answers, so the delegatecall lands on real code");
         assertEq(strategy.asset(), Addresses.USDC, "initialize() ran and recorded the asset");
         assertEq(strategy.management(), address(this), "initialize() ran and recorded the deployer as management");
     }
