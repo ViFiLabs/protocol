@@ -55,6 +55,18 @@ interface IRouterSwapExactOut {
     function swapFForRExactOut(bytes32 id, uint256 rOut, uint256 maxFIn) external returns (uint256 fIn);
 }
 
+// USDC's 6-dp escrow domain against the 18-dp domain both token legs and every canon quantity
+// live in. This file holds the number because it is the file the domain belongs to -- every
+// floor and every widening in the contract below is taken against it.
+//
+// FILE-LEVEL RATHER THAN A CONTRACT CONSTANT, and that is the whole reason it moved here:
+// `ViFiFactory` sizes genesis in the same two domains and carried its own identical
+// declaration, which is two homes for one number. A contract's `internal constant` cannot be
+// read as `MetaVifi.USDC_TO_WAD` from outside it (solc 9582), so the one shared declaration has
+// to sit at file level, where a named import can reach it. NatSpec is not valid on a file-level
+// variable (solc 6546), which is why this block is `//` rather than `///`.
+uint256 constant USDC_TO_WAD = 1e12; // 6 dp -> 18 dp
+
 /// @notice The irreducible ViFi surface: minting two legs against an oracle rate, the
 /// float that backs them, and custody of both LP positions. Everything else the POC needs
 /// is rented (DESIGN.md D4-D8). Minting is `expansion`'s VARQ leg (`_mint`); burning is
@@ -293,7 +305,6 @@ contract MetaVifi is IMetaVifi {
 
     IERC20 public immutable usdc;
 
-    uint256 internal constant USDC_TO_WAD = 1e12; // 6 dp -> 18 dp
     uint256 internal constant Q96 = 1 << 96;
 
     /// @notice The denominator `alphaBps` is quoted against — `alpha = 1` is `10_000` bps, and
@@ -324,14 +335,20 @@ contract MetaVifi is IMetaVifi {
     /// straddles this constant's own order of magnitude.
     uint256 internal constant EPSILON = 1e9; // 1e-9, WAD
 
+    /// @notice v4's `PoolManager`. PUBLIC, and it is the only one of these four bindings that
+    /// is -- `ViFiFactory`'s constructor reads the core's PoolManager off this getter rather
+    /// than taking one of its own, so that the factory cannot be pointed at a PoolManager the
+    /// core does not use. Narrowing it breaks that construction.
     IPoolManager public immutable poolManager;
 
     /// @notice v4's `PositionManager` (D21). Every vpAMM position is minted through it and
     /// held by this contract as the ERC-721 it hands back, so this is the periphery the
     /// core's custody now runs through rather than a contract it merely knows about.
-    IPositionManager public immutable positionManager;
+    /// @dev INTERNAL, unlike `poolManager` above, and the asymmetry is measured rather than
+    /// an oversight: nothing in `src/` or `test/` ever read this through its getter.
+    IPositionManager internal immutable positionManager;
 
-    address public immutable deployer;
+    address internal immutable deployer;
 
     /// @notice Canon's `RR^max` (`core-maths.md:419`), WAD: the reserve ratio `RR = S_U/S_R`
     /// above which `convertExcessHeadroom` (P5) harvests the excess back to the hub.
@@ -391,7 +408,7 @@ contract MetaVifi is IMetaVifi {
 
     /// @notice The Yearn float strategy (Task 9), the only address allowed to call
     /// putFloat/drawFloat. Zero until setFloatStrategy binds it.
-    address public floatStrategy;
+    address internal floatStrategy;
 
     /// @notice The registry (DESIGN-createCurrency.md D14): one MetaVifi custodies many
     /// currencies. Empty until ViFiFactory.registerCurrency writes one.
@@ -484,6 +501,35 @@ contract MetaVifi is IMetaVifi {
     /// @notice AN UNKNOWN ID FALLS THROUGH IT DELIBERATELY. An unregistered entry reads
     /// `terminated == false`, so the body's own `_currency(id)` still answers `UnknownCurrency`
     /// and this gate never claims a currency that does not exist has been closed.
+    /// @dev The deployer gate, as a modifier rather than ten hand-written copies of
+    /// `if (msg.sender != deployer) revert NotDeployer();`. It is the most-used gate in this
+    /// file and was the only one of the four not written as one, which is the whole of the
+    /// finding.
+    /// @dev The body is delegated out of the modifier for the reason `_notTerminated` states
+    /// below and measures: AGENTS.md section 6 prescribes it "to shrink bytecode", and an
+    /// inlined modifier body is emitted once per door it hangs on. Ten doors is more than the
+    /// eight that bought 160 bytes there.
+    /// @dev ON THE SIX DOORS THAT ALSO TAKE `notTerminated`, THIS MODIFIER COMES SECOND, and
+    /// the order is load-bearing rather than stylistic: modifiers run left to right, and the
+    /// ten sites this replaces all wrote the deployer check as the first statement of the
+    /// BODY -- which runs after every modifier. Listing `onlyDeployer` first would make a
+    /// terminated currency report `NotDeployer` to a non-deployer where it reports
+    /// `CurrencyTerminated` today.
+    /// @dev IT IS `deployer`, AN IMMUTABLE, AND NOT AN OWNER ROLE. Nothing transfers it and
+    /// nothing renounces it; every door it gates is either a one-shot binding or an operation
+    /// the deploying address drives, which is why this file carries no `Ownable` and no
+    /// two-step handover to go with it.
+    modifier onlyDeployer() {
+        _onlyDeployer();
+        _;
+    }
+
+    /// @dev The gate's body, delegated out of the modifier -- see the modifier's docblock, and
+    /// `_notTerminated` below for the measurement the delegation rests on.
+    function _onlyDeployer() internal view {
+        if (msg.sender != deployer) revert NotDeployer();
+    }
+
     /// @notice IT GATES THE DOORS AND NOT THE ROWS. `_mint`, `_mintLegs`, `_deployToHeadroom` and
     /// `_burn` carry no check of their own -- `terminate` composes two of them internally and
     /// must not be refused by its own rule -- so a NEW external caller of any internal row has to
@@ -519,8 +565,7 @@ contract MetaVifi is IMetaVifi {
     /// the strategy exists (the strategy's constructor takes the core), so this can't be
     /// a constructor argument. Callable only by the deploying address, and only once —
     /// the float custodies real USDC, so nothing may re-point it afterward.
-    function setFloatStrategy(address strategy) external {
-        if (msg.sender != deployer) revert NotDeployer();
+    function setFloatStrategy(address strategy) external onlyDeployer {
         if (floatStrategy != address(0)) revert FloatStrategyAlreadySet();
         if (strategy == address(0)) revert ZeroFloatStrategy();
         floatStrategy = strategy;
@@ -529,8 +574,7 @@ contract MetaVifi is IMetaVifi {
     /// @notice One-time binding of the currency factory. Mirrors setFloatStrategy exactly:
     /// callable only by the deploying address, and only once — registerCurrency (Task 4)
     /// moves real USDC out of the float, so nothing may re-point it afterward.
-    function setFactory(address factory_) external {
-        if (msg.sender != deployer) revert NotDeployer();
+    function setFactory(address factory_) external onlyDeployer {
         if (factory != address(0)) revert FactoryAlreadySet();
         if (factory_ == address(0)) revert ZeroFactory();
         factory = factory_;
@@ -539,8 +583,7 @@ contract MetaVifi is IMetaVifi {
     /// @notice One-time binding of the router. Mirrors setFactory and setFloatStrategy
     /// exactly: callable only by the deploying address, and only once — the router is the
     /// only address that may mint claims against escrow, so nothing may re-point it.
-    function setRouter(address router_) external {
-        if (msg.sender != deployer) revert NotDeployer();
+    function setRouter(address router_) external onlyDeployer {
         if (router != address(0)) revert RouterAlreadySet();
         if (router_ == address(0)) revert ZeroRouter();
         router = router_;
@@ -550,8 +593,7 @@ contract MetaVifi is IMetaVifi {
     /// callable only by the deploying address, and only once — the venue custodies real
     /// dollars the core must be able to pay back out, so nothing may re-point it and strand
     /// them at the old one.
-    function setAdapter(address adapter_) external {
-        if (msg.sender != deployer) revert NotDeployer();
+    function setAdapter(address adapter_) external onlyDeployer {
         if (address(adapter) != address(0)) revert AdapterAlreadySet();
         if (adapter_ == address(0)) revert ZeroAdapter();
         adapter = BaseAYCAdapter(adapter_);
@@ -619,10 +661,9 @@ contract MetaVifi is IMetaVifi {
 
         IERC20(address(c.ft)).safeTransfer(to, ftOut);
 
-        uint256 pooled = c.rt.balanceOf(address(poolManager));
-        if (c.rt.totalSupply() != pooled + c.zR) {
-            revert RLocationInvariantViolated(c.rt.totalSupply(), pooled + c.zR);
-        }
+        // FRE-PI's P step: the mint and the forward swap are the first operation that moves R
+        // between its two locations.
+        _assertRLocation(c);
     }
 
     /// @notice Canon's P2 exit (`core-maths.md:294` Definition 7, `:345-351` the flow): buys
@@ -756,10 +797,9 @@ contract MetaVifi is IMetaVifi {
         _bookFriction(_fund(usdcOut));
         usdc.safeTransfer(to, usdcOut);
 
-        uint256 rPooled = c.rt.balanceOf(address(poolManager));
-        if (c.rt.totalSupply() != rPooled + c.zR) {
-            revert RLocationInvariantViolated(c.rt.totalSupply(), rPooled + c.zR);
-        }
+        // FRE-PI's P step: the buy-back and the exercise are the second operation that moves R
+        // between its two locations.
+        _assertRLocation(c);
     }
 
     /// @notice Pulls USDC from the float strategy into the float.
@@ -829,8 +869,7 @@ contract MetaVifi is IMetaVifi {
     /// `onlyFloatStrategy` would be the wrong reading — that gate
     /// exists to make the Yearn vault the only thing that can move float IN AND OUT of the
     /// protocol, and this moves float neither in nor out.
-    function pushToHub(bytes32 id, uint256 amount) external notTerminated(id) {
-        if (msg.sender != deployer) revert NotDeployer();
+    function pushToHub(bytes32 id, uint256 amount) external notTerminated(id) onlyDeployer {
         Currency storage c = _currency(id);
         uint256 max = maxDraw();
         if (amount > max) revert DrawExceedsMax(amount, max);
@@ -855,8 +894,7 @@ contract MetaVifi is IMetaVifi {
     /// signs reversed — which makes a push/pull round trip exactly `navL()`-neutral and
     /// `aU`-restoring, not merely approximately so: both legs are integer 6-dp moves with
     /// no rounding anywhere on the path.
-    function pullFromHub(bytes32 id, uint256 amount) external notTerminated(id) {
-        if (msg.sender != deployer) revert NotDeployer();
+    function pullFromHub(bytes32 id, uint256 amount) external notTerminated(id) onlyDeployer {
         Currency storage c = _currency(id);
         if (amount > c.hU) revert PullExceedsHub(amount, c.hU);
 
@@ -934,9 +972,9 @@ contract MetaVifi is IMetaVifi {
     function addDepth(bytes32 id, uint256 usdcFromHub)
         external
         notTerminated(id)
+        onlyDeployer
         returns (uint256 rPooled, uint256 fPooled)
     {
-        if (msg.sender != deployer) revert NotDeployer();
         Currency storage c = _currency(id);
         if (usdcFromHub > c.hU) revert PullExceedsHub(usdcFromHub, c.hU);
 
@@ -954,10 +992,7 @@ contract MetaVifi is IMetaVifi {
         // FRE-PI's P step, the same reassertion `expansion` and `contraction` make: the push
         // leg is the third operation that moves R between its two locations, and Proposition
         // 9's partition-completeness (`:673`) rests on `S_R = X_R + Z_R` holding after it.
-        uint256 pooled = c.rt.balanceOf(address(poolManager));
-        if (c.rt.totalSupply() != pooled + c.zR) {
-            revert RLocationInvariantViolated(c.rt.totalSupply(), pooled + c.zR);
-        }
+        _assertRLocation(c);
     }
 
     /// @notice Canon's P8 (`core-maths.md:407`), the de-risk in the other direction,
@@ -1010,6 +1045,7 @@ contract MetaVifi is IMetaVifi {
     function removeDepth(bytes32 id, uint256 rOut)
         external
         notTerminated(id)
+        onlyDeployer
         returns (uint256 rExercised, uint256 usdcToHub)
     {
         if (msg.sender != deployer) revert NotDeployer();
@@ -1066,10 +1102,7 @@ contract MetaVifi is IMetaVifi {
         _burn(c, requiredF, rExercised);
 
         // FRE-PI's P step, as in `addDepth`.
-        uint256 pooled = c.rt.balanceOf(address(poolManager));
-        if (c.rt.totalSupply() != pooled + c.zR) {
-            revert RLocationInvariantViolated(c.rt.totalSupply(), pooled + c.zR);
-        }
+        _assertRLocation(c);
     }
 
     /// @notice Canon's P6 (`core-maths.md:420`), the airlock's deploy leg `H_U -> C_U`:
@@ -1099,8 +1132,7 @@ contract MetaVifi is IMetaVifi {
     /// @dev BOUNDED BY `c.hU` AND REVERTING `PullExceedsHub`, the third claim on the one hub
     /// ledger after `pullFromHub` and `addDepth`, and reusing their error for the same reason
     /// they share it rather than a near-duplicate.
-    function deployHubToHeadroom(bytes32 id, uint256 d) external notTerminated(id) {
-        if (msg.sender != deployer) revert NotDeployer();
+    function deployHubToHeadroom(bytes32 id, uint256 d) external notTerminated(id) onlyDeployer {
         Currency storage c = _currency(id);
         if (d > c.hU) revert PullExceedsHub(d, c.hU);
 
@@ -1171,8 +1203,7 @@ contract MetaVifi is IMetaVifi {
     /// @dev This is the FRE-PI P step, not an effect: the deposit happens, and then the
     /// ledger is corrected to whatever the venue actually realized. It cannot be computed
     /// first — `realized` is what PSM3 did, not what it was asked to do.
-    function deployIdle(uint256 amount) external {
-        if (msg.sender != deployer) revert NotDeployer();
+    function deployIdle(uint256 amount) external onlyDeployer {
         if (address(adapter) == address(0)) revert NoAdapter();
 
         uint256 before = aycValue();
@@ -1780,10 +1811,7 @@ contract MetaVifi is IMetaVifi {
         // FRE-PI's P step, `addDepth`'s and `removeDepth`'s: the pull and the burn are the
         // fourth and fifth operations that move R between its two locations, and Proposition
         // 9's partition-completeness (`:673`) rests on `S_R = X_R + Z_R` holding after them.
-        uint256 pooled = c.rt.balanceOf(address(poolManager));
-        if (c.rt.totalSupply() != pooled + c.zR) {
-            revert RLocationInvariantViolated(c.rt.totalSupply(), pooled + c.zR);
-        }
+        _assertRLocation(c);
 
         emit Terminated(id, c.lockedD, wF, vaultTake);
     }
@@ -1964,6 +1992,24 @@ contract MetaVifi is IMetaVifi {
         c.rt.burn(address(this), rtAmount); // VARQ redeem: the R bought back is exercised, not parked
     }
 
+    /// @dev FRE-PI's P step for every operation that moves R, in one place: canon's R-location
+    /// invariant `S_R = X_R + Z_R` (`core-maths.md:150`, and `:87` for why there is no third
+    /// place -- "redemption tokens live in exactly two places, both protocol-internal"). The
+    /// five mutating bodies that move R between those two -- `expansion`, `contraction`,
+    /// `addDepth`, `_removeDepth`, `terminate` -- each call this at the END of the body, after
+    /// every ledger write, which is what Proposition 9's partition-completeness (`:673`) rests
+    /// on. Each call site keeps its own comment naming WHICH operation it is asserting after;
+    /// this holds only the predicate they all share.
+    /// @dev `totalSupply()` IS READ TWICE RATHER THAN HOISTED, exactly as the five copies read
+    /// it: the second read is the revert's own argument. Hoisting would be a smaller body that
+    /// reports a different number than the one the comparison actually failed on.
+    function _assertRLocation(Currency storage c) internal view {
+        uint256 pooled = c.rt.balanceOf(address(poolManager));
+        if (c.rt.totalSupply() != pooled + c.zR) {
+            revert RLocationInvariantViolated(c.rt.totalSupply(), pooled + c.zR);
+        }
+    }
+
     /// @dev Mints one full-range position through v4's `PositionManager` (D21) and returns
     /// the ERC-721 it came back as, the liquidity it holds, and what each leg ACTUALLY cost.
     /// `registerCurrency` sizes the parked books off those last two, so they are the point of
@@ -2003,10 +2049,7 @@ contract MetaVifi is IMetaVifi {
         internal
         returns (uint256 tokenId, uint128 liq, uint256 paid0, uint256 paid1)
     {
-        (int24 lower, int24 upper) = _fullRange(key.tickSpacing);
-        uint160 sqrtLower = TickMath.getSqrtPriceAtTick(lower);
-        uint160 sqrtUpper = TickMath.getSqrtPriceAtTick(upper);
-        (uint160 sqrtPriceX96,,,) = poolManager.getSlot0(key.toId());
+        (, int24 lower, int24 upper, uint160 sqrtLower, uint160 sqrtUpper, uint160 sqrtPriceX96) = _priceFrame(key);
 
         (uint256 offer0, uint256 offer1) = ftIsCurrency0 ? (ftLeg, rtLeg) : (rtLeg, ftLeg);
         liq = LiquidityAmounts.getLiquidityForAmounts(sqrtPriceX96, sqrtLower, sqrtUpper, offer0, offer1);
@@ -2071,10 +2114,7 @@ contract MetaVifi is IMetaVifi {
     /// one is refused here rather than silently mis-debiting `Z_R`/`Z_F` by the fee.
     function _pushVpamm(Currency storage c, uint256 rIn, uint256 fIn) internal returns (uint256 rPaid, uint256 fPaid) {
         PoolKey memory key = c.vpammKey;
-        (int24 lower, int24 upper) = _fullRange(key.tickSpacing);
-        uint160 sqrtLower = TickMath.getSqrtPriceAtTick(lower);
-        uint160 sqrtUpper = TickMath.getSqrtPriceAtTick(upper);
-        (uint160 sqrtPriceX96,,,) = poolManager.getSlot0(key.toId());
+        (,,, uint160 sqrtLower, uint160 sqrtUpper, uint160 sqrtPriceX96) = _priceFrame(key);
 
         (uint256 offer0, uint256 offer1) = c.ftIsCurrency0 ? (fIn, rIn) : (rIn, fIn);
         uint128 liq = LiquidityAmounts.getLiquidityForAmounts(sqrtPriceX96, sqrtLower, sqrtUpper, offer0, offer1);
@@ -2117,10 +2157,7 @@ contract MetaVifi is IMetaVifi {
     /// protocol, and the residue stays in the pool where it was already protocol-owned.
     function _pullVpamm(Currency storage c, uint256 rWanted) internal returns (uint256 rGot, uint256 fGot) {
         PoolKey memory key = c.vpammKey;
-        (int24 lower, int24 upper) = _fullRange(key.tickSpacing);
-        uint160 sqrtLower = TickMath.getSqrtPriceAtTick(lower);
-        uint160 sqrtUpper = TickMath.getSqrtPriceAtTick(upper);
-        (uint160 sqrtPriceX96,,,) = poolManager.getSlot0(key.toId());
+        (,,, uint160 sqrtLower, uint160 sqrtUpper, uint160 sqrtPriceX96) = _priceFrame(key);
 
         // R is currency1 exactly when FT is currency0, so the leg that prices it is
         // `amount1` over `[sqrtLower, sqrtPrice]` and otherwise `amount0` over
@@ -2154,19 +2191,71 @@ contract MetaVifi is IMetaVifi {
         upper = TickMath.maxUsableTick(spacing);
     }
 
-    /// @dev The vpAMM's own reserves for a registered currency, WAD -- `(X_R, Y_F)`, the
-    /// raw amounts `contraction`'s quadratic needs, not the ratio `rho(id)` reports. Read the
-    /// same way `_marks` reads the position's amounts: full-range `LiquidityAmounts` off the
-    /// live price and the position's own liquidity, never off a token balance.
-    function _reserves(Currency storage c) internal view returns (uint256 xR, uint256 yF) {
-        (int24 lower, int24 upper) = _fullRange(c.vpammKey.tickSpacing);
-        PoolId pid = c.vpammKey.toId();
-        (uint160 sqrtPriceX96,,,) = poolManager.getSlot0(pid);
-        (uint128 liq,,) = poolManager.getPositionInfo(pid, address(positionManager), lower, upper, bytes32(c.tokenId));
-        (uint256 amt0, uint256 amt1) = LiquidityAmounts.getAmountsForLiquidity(
-            sqrtPriceX96, TickMath.getSqrtPriceAtTick(lower), TickMath.getSqrtPriceAtTick(upper), liq
-        );
+    /// @dev THE POSITION'S PRICE FRAME, in one place: the full-range ticks the position spans,
+    /// both of their sqrt prices, the pool's id, and the price standing at `slot0` right now.
+    /// Five bodies used to derive this for themselves -- `_mintVpamm`, `_pushVpamm`,
+    /// `_pullVpamm`, `_reserves` and `_marks` -- in two shapes that disagreed only about
+    /// whether the two tick sqrt prices were worth a local, which left `_reserves` and `_marks`
+    /// re-deriving them inside a `getAmountsForLiquidity` argument list. There is one answer to
+    /// "what frame is this position marked in", so a sixth caller cannot pick a different one.
+    /// @dev HOISTING THE `slot0` READ ONE FRAME EARLIER CANNOT CHANGE A VALUE, and that is the
+    /// one hazard worth naming rather than assuming. Three of the callers then MUTATE
+    /// liquidity, but `modifyLiquidity` does not touch `slot0` -- stated in `_pushVpamm`'s own
+    /// "PRICE-PRESERVING BY CONSTRUCTION" docblock and again on `lockedD` -- so the price this
+    /// reads is the price those calls run at wherever the read sits. The other two are `view`.
+    /// @dev Takes the key by value rather than the currency, because `_mintVpamm` runs at
+    /// genesis with a key that is not in the registry yet.
+    function _priceFrame(PoolKey memory key)
+        internal
+        view
+        returns (PoolId pid, int24 lower, int24 upper, uint160 sqrtLower, uint160 sqrtUpper, uint160 sqrtPriceX96)
+    {
+        (lower, upper) = _fullRange(key.tickSpacing);
+        sqrtLower = TickMath.getSqrtPriceAtTick(lower);
+        sqrtUpper = TickMath.getSqrtPriceAtTick(upper);
+        pid = key.toId();
+        (sqrtPriceX96,,,) = poolManager.getSlot0(pid);
+    }
+
+    /// @dev THE POSITION'S OWN READ, in one place: what the vpAMM holds for a registered
+    /// currency as `(X_R, Y_F)` in WAD, plus the pool handles and fee-growth checkpoints a
+    /// caller needs to price the fees on top of it. `_reserves` and `_marks` each derived this
+    /// for themselves and agreed line-for-line except that `_marks` kept the two fee-growth
+    /// returns of `getPositionInfo` that `_reserves` discards -- so the read is shared and the
+    /// discarding moved to the caller that does not want them.
+    /// @dev ALWAYS OFF LIQUIDITY, NEVER OFF A TOKEN BALANCE: full-range `LiquidityAmounts` at
+    /// the live price against the position's own liquidity. A balance is a donation away from
+    /// wrong; the position is not.
+    /// @dev The two fee-growth returns are the position's last-settled CHECKPOINT, not fees --
+    /// `_feesOwed` is what turns them into an amount, and its docblock carries why a mark that
+    /// priced `liquidity` alone would under-report a fee-bearing pool by everything it had
+    /// earned. They are returned rather than consumed here because `_reserves`' three callers
+    /// want principal only.
+    /// @dev EIGHT RETURNS IS THE COST OF ONE READ. `_priceFrame` hands back six, three of which
+    /// (the two tick sqrt prices and the live price) are consumed here and not re-exported, and
+    /// what leaves is the five values a caller cannot re-derive without repeating the two
+    /// external reads, plus the oriented pair. `_reserves` below is the two-value door onto it.
+    function _positionAmounts(Currency storage c)
+        internal
+        view
+        returns (uint256 xR, uint256 yF, PoolId pid, int24 lower, int24 upper, uint128 liq, uint256 f0, uint256 f1)
+    {
+        uint160 sqrtLower;
+        uint160 sqrtUpper;
+        uint160 sqrtPriceX96;
+        (pid, lower, upper, sqrtLower, sqrtUpper, sqrtPriceX96) = _priceFrame(c.vpammKey);
+        (liq, f0, f1) = poolManager.getPositionInfo(pid, address(positionManager), lower, upper, bytes32(c.tokenId));
+        (uint256 amt0, uint256 amt1) = LiquidityAmounts.getAmountsForLiquidity(sqrtPriceX96, sqrtLower, sqrtUpper, liq);
         (yF, xR) = c.ftIsCurrency0 ? (amt0, amt1) : (amt1, amt0);
+    }
+
+    /// @dev The vpAMM's own reserves for a registered currency, WAD -- `(X_R, Y_F)`, the
+    /// raw amounts `contraction`'s quadratic needs, not the ratio `rho(id)` reports. Principal
+    /// only: the fee-growth checkpoints `_positionAmounts` returns are dropped here, which is
+    /// the whole of the difference between this and what `_marks` asks the same read for, and
+    /// the reason three callers do not carry an eight-value tuple to ignore six of it.
+    function _reserves(Currency storage c) internal view returns (uint256 xR, uint256 yF) {
+        (xR, yF,,,,,,) = _positionAmounts(c);
     }
 
     /// @dev Canon's P6 effect, factored out because it has TWO callers rather than for
@@ -2258,50 +2347,46 @@ contract MetaVifi is IMetaVifi {
         return c.sU + c.hU + c.qU + c.bU;
     }
 
-    /// @dev `Sum_i E_U(i)` over the whole registry -- the Sigma in canon's singleton bound
-    /// `M_U = A_U + Sum_i E_U(i) <= value(USDC + AYC)` (`core-maths.md:154`), and the
-    /// denominator of the mark's `∝ E_U` split.
-    /// @dev UNBOUNDED ENUMERATION, exactly `navL()`'s: the registry has no cap, so this grows
-    /// with every currency registered. Recorded there rather than restated here.
-    function _escrowTotal() internal view returns (uint256 total) {
-        uint256 n = currencyIds.length;
-        for (uint256 i = 0; i < n; i++) {
-            total += _escrow(currencies[currencyIds[i]]);
-        }
-    }
-
-    /// @dev The same Sigma over the LIVE registry alone -- the denominator of every `∝ E_U`
-    /// split, in both directions of the mark.
-    /// @dev IT IS A SECOND SUM OF THE SAME TERM AND THE DIVERGENCE IS THE WHOLE POINT. `M_U`
-    /// (`:154`) asks whether custody holds the USDC behind every BOOKED claim, and a terminated
-    /// VFE's claims are still booked and still owed -- so `_escrowTotal` above must keep
-    /// counting it, and does. This one asks a different question: which VFEs is a mark's `y`
-    /// apportioned ACROSS. Canon answers it at `:848` -- past termination the rent and the user
-    /// claim are "held static awaiting collection" -- so a terminated entry is not a share of
-    /// the vault's equity in either direction. Merging the two sums breaks whichever question
-    /// it was not written for: with `_escrowTotal` here an impairment would apportion against
-    /// escrow it cannot debit, and with this one there the bound would stop covering the claims
-    /// it exists to cover.
+    /// @dev `Sum_i E_U(i)` over the registry, and `liveOnly` chooses WHICH registry: every
+    /// entry, or the live ones alone. Canon's singleton bound
+    /// `M_U = A_U + Sum_i E_U(i) <= value(USDC + AYC)` (`core-maths.md:154`) wants the first;
+    /// every `∝ E_U` split, in both directions of the mark, wants the second.
+    /// @dev THE PARAMETER IS THE DISTINCTION, AND IT IS THE MOST LOAD-BEARING ONE IN THIS FILE.
+    /// These were two functions differing by a single `continue`, and the argument for keeping
+    /// them apart was that the difference matters too much to hide. It does matter that much --
+    /// which is why it is now spelled at each call site by name (`{liveOnly: true}`) instead of
+    /// being carried by a prefix on a function name, and why both questions are stated here
+    /// where a reader meets them together rather than forty lines apart.
+    /// @dev THE TWO QUESTIONS. `M_U` (`:154`) asks whether custody holds the USDC behind every
+    /// BOOKED claim, and a terminated VFE's claims are still booked and still owed -- so the
+    /// bound must keep counting it, and with `liveOnly = false` it does. The `∝ E_U` split asks
+    /// a different question: which VFEs is a mark's `y` apportioned ACROSS. Canon answers it at
+    /// `:848` -- past termination the rent and the user claim are "held static awaiting
+    /// collection" -- so a terminated entry is not a share of the vault's equity in either
+    /// direction. Answering either question with the other's sum breaks it: an impairment would
+    /// apportion against escrow it cannot debit, or the bound would stop covering the claims it
+    /// exists to cover. ONE SUM WITH TWO SCOPES IS NOT ONE ANSWER TO BOTH -- the flag is what
+    /// keeps them apart, and a caller that picks the wrong one is as wrong as it ever was.
     /// @dev STATIC MEANS BOTH DIRECTIONS, AND THE POSITIVE ONE IS NOT AN OVERSIGHT. Canon's P4
     /// lands recognized yield "in the VFE *as headroom*: `E_U' = E_U + y`, `S_U' = S_U + y`,
     /// hence `C_U' = C_U + y`" (`:427`) -- a credit to the CONVERGENCE PURSE, which is what pays
     /// for repricing (Definition 6's subsidy, `:236`). A closed venue has no repricing left to
-    /// fund and its
-    /// Vault share has already collapsed through the hub to the float (`:848`), so the credit
-    /// would land on a purse no door can reach: `convertExcessHeadroom` refuses, `pullFromHub`
-    /// refuses, and the `C_U` stage below could not spend it back out either. Its escrow sits
-    /// in exactly the position `A_U` already sits in -- custody backing a claim, with no purse
-    /// of its own to refill -- and canon gives `A_U` no P4 row for the same reason.
+    /// fund and its Vault share has already collapsed through the hub to the float (`:848`), so
+    /// the credit would land on a purse no door can reach: `convertExcessHeadroom` refuses,
+    /// `pullFromHub` refuses, and the `C_U` stage below could not spend it back out either. Its
+    /// escrow sits in exactly the position `A_U` already sits in -- custody backing a claim,
+    /// with no purse of its own to refill -- and canon gives `A_U` no P4 row for the same reason.
     /// @dev AND IT IS NOT A LOCAL JUDGEMENT CALL: `univifi` reached the identical rule
     /// independently and audited it -- "pooled allocation reads the LIVE eligibility set only --
     /// terminated books' escrow and pots are static (Thm 2 Step 3)" (`univifi/AUDIT.md:159`,
     /// LIFECYCLE #79). Canon plus prior art, both directions, one sum.
-    /// @dev UNBOUNDED ENUMERATION, exactly `_escrowTotal`'s and `navL()`'s. Recorded there.
-    function _liveEscrowTotal() internal view returns (uint256 total) {
+    /// @dev UNBOUNDED ENUMERATION, exactly `navL()`'s: the registry has no cap, so this grows
+    /// with every currency registered. Recorded there rather than restated here.
+    function _escrowTotal(bool liveOnly) internal view returns (uint256 total) {
         uint256 n = currencyIds.length;
         for (uint256 i = 0; i < n; i++) {
             Currency storage c = currencies[currencyIds[i]];
-            if (c.terminated) continue;
+            if (liveOnly && c.terminated) continue;
             total += _escrow(c);
         }
     }
@@ -2494,7 +2579,7 @@ contract MetaVifi is IMetaVifi {
     function _absorbStage(uint256 need, VaultStage stage) internal returns (uint256 taken) {
         uint256 n = currencyIds.length;
         if (need == 0 || n == 0) return 0;
-        uint256 eTotal = _liveEscrowTotal();
+        uint256 eTotal = _escrowTotal({liveOnly: true});
         if (eTotal == 0) return 0;
 
         uint256 remaining = need;
@@ -2665,7 +2750,7 @@ contract MetaVifi is IMetaVifi {
         uint256 live = aycValue();
         if (live < marked) {
             uint256 backing = usdc.balanceOf(address(this)) + live;
-            uint256 booked = aU + _escrowTotal();
+            uint256 booked = aU + _escrowTotal({liveOnly: false});
             // STAGE 1. Canon's singleton bound at the fallen valuation: while the backing still
             // covers every booked dollar the loss sat entirely in the slack, so nothing books
             // and the watermark stays where it is.
@@ -2696,7 +2781,7 @@ contract MetaVifi is IMetaVifi {
         // E_U totalled first, in its own pass: a split that divided by a running total would
         // apportion each currency against the currencies before it rather than against all
         // of them, and the shares would depend on registration order.
-        uint256 eTotal = _liveEscrowTotal();
+        uint256 eTotal = _escrowTotal({liveOnly: true});
         if (eTotal == 0) return 0;
 
         for (uint256 i = 0; i < n; i++) {
@@ -2812,16 +2897,16 @@ contract MetaVifi is IMetaVifi {
 
     function _marks(bytes32 id) internal view returns (uint256 position, uint256 parked) {
         Currency storage c = _currency(id);
-        (int24 lower, int24 upper) = _fullRange(c.vpammKey.tickSpacing);
-        PoolId pid = c.vpammKey.toId();
-        (uint160 sqrtPriceX96,,,) = poolManager.getSlot0(pid);
-        (uint128 liq, uint256 fg0Last, uint256 fg1Last) =
-            poolManager.getPositionInfo(pid, address(positionManager), lower, upper, bytes32(c.tokenId));
-        (uint256 amt0, uint256 amt1) = LiquidityAmounts.getAmountsForLiquidity(
-            sqrtPriceX96, TickMath.getSqrtPriceAtTick(lower), TickMath.getSqrtPriceAtTick(upper), liq
-        );
-        (uint256 owed0, uint256 owed1) = _feesOwed(pid, lower, upper, liq, fg0Last, fg1Last);
-        (uint256 ftAmt, uint256 rtAmt) = c.ftIsCurrency0 ? (amt0 + owed0, amt1 + owed1) : (amt1 + owed1, amt0 + owed0);
+        (uint256 xR, uint256 yF, PoolId pid, int24 lower, int24 upper, uint128 liq, uint256 f0, uint256 f1) =
+            _positionAmounts(c);
+        (uint256 owed0, uint256 owed1) = _feesOwed(pid, lower, upper, liq, f0, f1);
+        // The fees are oriented and then added, where this used to add and then orient the sum
+        // in one ternary. Identical by construction rather than by luck: the orientation is a
+        // permutation of the pair and addition is componentwise, so it distributes over it.
+        // `_positionAmounts` hands the principal back already oriented, which is why only the
+        // fee leg is left to swizzle here.
+        (uint256 ftOwed, uint256 rtOwed) = c.ftIsCurrency0 ? (owed0, owed1) : (owed1, owed0);
+        (uint256 ftAmt, uint256 rtAmt) = (yF + ftOwed, xR + rtOwed);
         uint256 r = rho(id);
         uint256 d = dMark(id);
         position = Math.mulDiv(rtAmt, r, d) + Math.mulDiv(ftAmt, 1e18, d);

@@ -10,7 +10,7 @@ import {MetaVifi} from "./MetaVifi.sol";
 /// surface we IMPLEMENT, not one we call: if the shape were wrong the vault would simply
 /// never drive us correctly, and nothing would revert to say so.
 contract MetaVifiFloatStrategy is BaseStrategy {
-    MetaVifi public immutable core;
+    MetaVifi internal immutable core;
 
     constructor(MetaVifi core_) BaseStrategy(address(core_.usdc()), "ViFi Core Float") {
         core = core_;
