@@ -1048,6 +1048,7 @@ contract MetaVifi is IMetaVifi {
         onlyDeployer
         returns (uint256 rExercised, uint256 usdcToHub)
     {
+        if (msg.sender != deployer) revert NotDeployer();
         return _removeDepth(id, rOut);
     }
 
@@ -2437,7 +2438,7 @@ contract MetaVifi is IMetaVifi {
     /// there rather than a revert.
     function _impairmentResidual() internal view returns (uint256 residual, uint256 vaultClaim) {
         uint256 backing = usdc.balanceOf(address(this)) + aycValue();
-        uint256 booked = aU + _escrowTotal({liveOnly: false});
+        uint256 booked = aU + _escrowTotal();
         residual = booked > backing ? booked - backing : 0;
         vaultClaim = aU + _vaultClaimTotal();
     }
