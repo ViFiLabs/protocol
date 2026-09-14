@@ -99,6 +99,16 @@ contract TerminationTest is ForkFixture {
     uint256 internal constant ZETA_HALF = 0.5e18;
     uint256 internal constant ZETA_NONE = 0;
 
+    /// @dev The margin past the WHOLE live registry's gauge that every multi-currency fixture
+    /// below impairs to, and it is not decoration. Canon's stage-3b predicate compares each VFE's
+    /// APPORTIONED share against its own capacity, and the apportionment is proportional to that
+    /// same capacity -- so one unit past a single entry's gauge opens nothing once siblings share
+    /// the registry, and the demand has to exceed what all of them together could raise. Sized to
+    /// `Realization.t.sol`'s SHORTFALL, and CLEAR OF the margin `mulDiv`'s floor opens: a demand
+    /// only just past `total` can leave a small entry's share floored back onto its own cap while
+    /// a large sibling is past its, so the registry-wide reading holds in R but not in Z.
+    uint256 internal constant SHORTFALL = 5_000e6;
+
     /// @dev I_R at the pinned block, derived off-chain from the feed's raw answer exactly as
     /// every other suite derives it: O_R = 1e26 / 75018, I_R = O_R / 20.
     uint256 internal constant PREMIUM = 66650670505745287797;
@@ -312,11 +322,29 @@ contract TerminationTest is ForkFixture {
         }
     }
 
-    /// @dev Canon's `z* + r*` gauge (`:429`) as `terminate` reads it: the removable pool depth
-    /// plus the parked book, both at Definition 3's nominal par (`:67`), rounded UP into 6 dp
-    /// because over-stating what the VFE could still raise is what refuses a marginal
-    /// termination rather than authorizing one.
+    /// @dev Canon's effective gauge `z* + r*` (`:774`) as `terminate` now reads it -- the view
+    /// the contract publishes, not a second copy of its arithmetic. `Realization.t.sol` proves
+    /// the formula term by term against a hand-derived literal; here it is the number that sizes
+    /// an impairment, and asking the contract for it is what stops this suite's door and that
+    /// suite's gauge drifting apart.
     function _capacity(bytes32 id) internal view returns (uint256) {
+        return meta.liquidCapacity(id);
+    }
+
+    /// @dev The SAME gauge over the whole live registry, which is what the pro-rata predicate
+    /// actually turns on: while `unmet` stays under this total no entry is asked past its own
+    /// capacity, so a residual one unit past a SINGLE entry's gauge opens no door once that entry
+    /// has live siblings. That is why the multi-currency fixtures below size their impairment off
+    /// this and the one-currency ones off `_capacity`.
+    function _capacityTotal() internal view returns (uint256) {
+        return meta.liquidCapacityTotal();
+    }
+
+    /// @dev M7's capacity, `ceil((S^res_R + Z_R)/1e12)`, kept for the ONE test that pins the
+    /// boundary this door used to refuse at. It over-states canon's gauge on two counts -- `r*`
+    /// is the parked-fiat budget and not Definition 8's `S^res_R`, and this division ceils where
+    /// the gauge floors -- so it is the figure a termination canon requires was refused at.
+    function _capacityM7(bytes32 id) internal view returns (uint256) {
         return Math.ceilDiv(meta.residualDepth(id) + meta.currency(id).zR, 1e12);
     }
 
@@ -371,7 +399,7 @@ contract TerminationTest is ForkFixture {
         live = _fundedCurrency(ZETA_HALF, "vGHS", MINT_IN_2);
         meta.deployIdle(_idle());
         bytes32[] memory ids = _ids(dead, live);
-        _impairTo(_vaultClaim(ids) + _capacity(dead) + 1, ids);
+        _impairTo(_vaultClaim(ids) + _capacityTotal() + SHORTFALL, ids);
         meta.terminate(dead);
     }
 
@@ -386,7 +414,7 @@ contract TerminationTest is ForkFixture {
         liveB = _fundedCurrency(ZETA_HALF, "vKES", MINT_IN_3);
         meta.deployIdle(_idle());
         bytes32[] memory ids = _ids(dead, liveA, liveB);
-        _impairTo(_vaultClaim(ids) + _capacity(dead) + 1, ids);
+        _impairTo(_vaultClaim(ids) + _capacityTotal() + SHORTFALL, ids);
         meta.terminate(dead);
     }
 
@@ -414,12 +442,20 @@ contract TerminationTest is ForkFixture {
 
     /// @dev Half two, at ITS exact boundary, and the same cross-check in the opposite direction:
     /// at `residual = claim + capacity` the ladder is genuinely exhausted -- `markYield` refuses
-    /// by name with both numbers in the payload -- but the VFE can still raise the whole unmet
-    /// remainder through P8 without touching the `Delta^max_R` reserve, so it is still "a
-    /// functioning venue" (`:429`) and termination is the wrong instrument.
+    /// by name with both numbers in the payload -- but stage 3a asks this VFE for exactly what
+    /// canon's gauge says it can raise, so it never dips into the `Delta^max_R` reserve, is still
+    /// "a functioning venue" (`:429`), and `realizeForLoss` is the instrument.
+    /// @dev ALONE IN THE REGISTRY THE SHARE IS THE WHOLE DEMAND, which is what makes this an
+    /// exact boundary rather than a coincidence: `liquidCapacityTotal()` is this entry's own
+    /// gauge, so `mulDiv(unmet, capacity, total)` is `unmet` to the unit and the predicate
+    /// reduces to `unmet > capacity`. The middle assertion measures that rather than assuming it,
+    /// and the registry-wide form of the same statement is pinned separately below.
     /// @dev THE TWO PAYLOADS ARE ARITHMETICALLY LINKED, which is the point of asserting both:
     /// `markYield` reports `(claim + capacity, claim)` and `terminate` reports
-    /// `(capacity, capacity)` -- its `unmet` is exactly the difference of the other two.
+    /// `(capacity, capacity)` -- the share it names is exactly the difference of the other two.
+    /// @dev Killed by: `<` in place of `<=` in the predicate, which opens the door on a demand the
+    /// gauge covers exactly; by restoring M7's ceiled `residualDepth + Z_R`, which puts the
+    /// payload one whole formula away from this one.
     function test_terminate_refusesWhileTheLiquidCapacityCoversTheResidual() public {
         bytes32 id = _terminable();
         uint256 claim = _vaultClaim(id);
@@ -430,13 +466,60 @@ contract TerminationTest is ForkFixture {
         vm.expectRevert(abi.encodeWithSelector(MetaVifi.ForcedRealizationRequired.selector, claim + capacity, claim));
         meta.markYield();
 
+        assertEq(meta.realizationShare(id), capacity, "alone in the registry, the share IS the whole demand");
         vm.expectRevert(abi.encodeWithSelector(MetaVifi.LiquidCapacityCovers.selector, capacity, capacity));
         meta.terminate(id);
         assertFalse(meta.currency(id).terminated, "the refusal left the flag alone");
     }
 
+    /// @dev THE M7 BOUNDARY, PINNED BY NAME: the exact residual the OLD guard refused at, which
+    /// this one admits. M7 weighed the whole `unmet` against `ceil((S^res_R + Z_R)/1e12)`, and
+    /// that figure over-states canon's gauge on two counts -- `r*` is the parked-fiat budget and
+    /// not Definition 8's bound, and the division ceils where the gauge floors. So at
+    /// `residual = claim + _capacityM7(id)` the old predicate read "covered" and refused a
+    /// termination canon requires: the VFE cannot raise the last 1,168.60 dollars of that demand
+    /// without dipping into the `Delta^max_R` reserve, which is canon's trigger (`:429`).
+    /// @dev IT IS A CORRECTION AND NOT MERELY A LOOSENING, and the first two assertions are what
+    /// say so. The gap is not a rounding unit but the whole distance between two different
+    /// formulae, and a `removeDepth` sized off the M7 figure is one `liquidCapacity` has proved
+    /// infeasible -- `Realization.t.sol:test_liquidCapacity_stopsWhereM7sCapacityWouldHaveOverdrawn`
+    /// is where that is measured against P8 itself.
+    /// @dev BOTH VERDICTS ARE COMPUTED FROM LIVE NUMBERS rather than asserted from the docblock:
+    /// the first is M7's own predicate `capacity >= unmet` evaluated on its own capacity, the
+    /// second is this one's. They disagree, and the call that follows settles which is in force.
+    /// @dev KILLED BY THE WHOLE M7 PREDICATE AND BY NEITHER HALF OF IT ALONE, MEASURED -- which is
+    /// itself worth recording. Restoring BOTH `Math.ceilDiv(residualDepth(id) + c.zR,
+    /// USDC_TO_WAD)` as the capacity AND the whole `unmet` as the demand reverts this call with
+    /// `LiquidCapacityCovers(50085966322, 50085966322)`, M7's verdict verbatim (29 kills across
+    /// the suite). Restoring only the CAPACITY does not, because `_realizationShare` takes that
+    /// capacity as its argument -- an inflated capacity inflates the share with it and the
+    /// comparison survives (5 kills, none of them this). Restoring only the DEMAND does not
+    /// either: canon's gauge still fails to cover `unmet` here, which is the whole claim being
+    /// made (2 kills). The two errors were independent, so undoing one leaves the verdict right.
+    /// @dev AND NOT KILLED BY SWAPPING THE GAUGE FOR DEFINITION 8's BOUND ALONE.
+    /// `residualDepth(id) / USDC_TO_WAD` reads 40,115.966321 against a demand this test sizes at
+    /// 50,085.966322, so that mutation admits the termination too (MEASURED, 28 kills elsewhere).
+    /// The margin this test lives in is the PARKED arm `z*`, which M7 added to a bound that
+    /// already excludes it.
+    function test_terminate_admitsTheTerminationM7sOverstatedCapacityRefused() public {
+        bytes32 id = _terminable();
+        uint256 claim = _vaultClaim(id);
+        uint256 m7 = _capacityM7(id);
+        _impairByResidual(claim + m7);
+        uint256 capacity = _capacity(id);
+        uint256 share = meta.realizationShare(id);
+
+        assertGe(m7, share, "M7's predicate read this demand as covered, and refused");
+        assertGt(share, capacity, "canon's gauge does not cover the same demand, so the venue must close");
+
+        uint256 take = meta.terminate(id);
+
+        assertTrue(meta.currency(id).terminated, "and the door M7 held shut is open");
+        assertGt(take, 0, "with the Vault's share really collapsing to the float");
+    }
+
     /// @dev One raw unit past that boundary and the door opens. Sized at exactly `+1` so the
-    /// strict inequality in `capacity >= unmet` is pinned rather than a loss large enough to
+    /// strict inequality in `share <= capacity` is pinned rather than a loss large enough to
     /// pass any reading of it.
     function test_terminate_opensOneUnitPastTheLiquidCapacity() public {
         bytes32 id = _atTheDoor();
@@ -890,9 +973,86 @@ contract TerminationTest is ForkFixture {
         uint256 unmet = _mU(drained) - _valueAum() - _vaultClaim(drained);
         assertEq(unmet, meta.currency(drained).rt.totalSupply() / 1e12, "unmet is bounded by this VFE's own S_R");
         assertGe(capacity, unmet, "and its capacity covers that, because x(W_F) has collapsed to nothing");
+        assertEq(meta.realizationShare(drained), unmet, "alone in the registry, the split asks it for all of it");
 
         vm.expectRevert(abi.encodeWithSelector(MetaVifi.LiquidCapacityCovers.selector, capacity, unmet));
         meta.terminate(drained);
+    }
+
+    /// @dev THE PREDICATE IS PER-VFE THOUGH ITS CONDITION IS ALL BUT REGISTRY-WIDE, and this is
+    /// one of the two shapes that separate them. Over the reals `share_i > capacity_i` iff
+    /// `unmet > liquidCapacityTotal()` for every funded entry at once; in integers `mulDiv`'s floor
+    /// can pull a SMALL entry's share back onto its own cap while a large sibling is past its --
+    /// caps `[100, 1]` at `unmet = 152` give shares `[150, 1]`. This fixture is not that margin,
+    /// which `SHORTFALL` is sized clear of. It is the OTHER shape: an entry already at its
+    /// `Delta^max_R` floor, which stage 3a apportions nothing, and nothing is not past a zero
+    /// capacity. One short registry, two verdicts.
+    /// @dev IT IS THE CASE M7's GUARD COULD NOT EXPRESS AT ALL. `residualDepth + Z_R` stays
+    /// positive on a drained entry -- Task 1 measured 2,471.44 R where canon's gauge reads zero
+    /// -- so the old form weighed a registry-wide `unmet` against a capacity `removeDepth` would
+    /// answer `ParkedFiatShortfall` to, and the verdict it reached there was an accident of how
+    /// big the loss happened to be.
+    /// @dev Killed by, MEASURED, in both directions: `share = unmet` with the gauge left alone
+    /// closes `vNGN` too and the refusal never comes (2 kills); `min(share, capacity)` spares
+    /// `vGHS` instead and the second `terminate` reverts (37 kills). It is the ONLY test the
+    /// first of those two reaches besides `readsTheSameBookedTotal`.
+    function test_terminate_sparesTheEntryStage3aAsksForNothing() public {
+        bytes32 drained = _fundedCurrency(ZETA_HALF, "vNGN", MINT_IN);
+        bytes32 funded = _fundedCurrency(ZETA_HALF, "vGHS", MINT_IN_2);
+        meta.deployIdle(_idle());
+        meta.removeDepth(drained, _capacity(drained) * 1e12);
+        bytes32[] memory ids = _ids(drained, funded);
+        _impairTo(_vaultClaim(ids) + _capacityTotal() + SHORTFALL, ids);
+
+        assertEq(_capacity(drained), 0, "vNGN is at its floor, so the split apportions it nothing");
+        assertGt(meta.residualDepth(drained), 0, "not vacuous: M7's form still reports depth on it");
+        assertEq(meta.realizationShare(drained), 0, "and its share really is zero, not merely small");
+        assertGt(meta.realizationShare(funded), _capacity(funded), "while vGHS is asked past its own gauge");
+
+        vm.expectRevert(abi.encodeWithSelector(MetaVifi.LiquidCapacityCovers.selector, 0, 0));
+        meta.terminate(drained);
+
+        meta.terminate(funded);
+        assertTrue(meta.currency(funded).terminated, "the venue that must dip past its capacity closes");
+        assertFalse(meta.currency(drained).terminated, "and the one stage 3a asks for nothing does not");
+    }
+
+    /// @dev THE STATE STAGE 3a LEAVES BEHIND, AND THE DOOR THAT WOULD OTHERWISE SHUT ON IT.
+    /// Past `liquidCapacityTotal()` the driver drains every live gauge flat, so afterwards the
+    /// apportionment has a ZERO denominator and `realizationShare` answers `NoLiquidCapacity`
+    /// rather than a share. Canon's sequence is exactly this one -- `realizeForLoss()`, then
+    /// `terminate(id)` for what 3a left capped (`:429`) -- so forwarding that revert would strand
+    /// every VFE the stage had just exhausted: `markYield` refuses, `realizeForLoss` refuses, and
+    /// there is no other door onto the residual.
+    /// @dev THE SECOND TERMINATION RESTATES THE IMPAIRMENT rather than inheriting it. Closing
+    /// `vNGN` collapses its Vault share through the hub to the float, which GROWS `A_U` and with
+    /// it the claim the FIRST guard half measures against -- so the sibling's door is re-opened
+    /// deliberately instead of assumed to have survived.
+    /// @dev Killed by: dropping the `capacity == 0` arm, which forwards `NoLiquidCapacity` and
+    /// reverts both terminations; by reading the demand there as zero, which refuses both with
+    /// `LiquidCapacityCovers(0, 0)`.
+    function test_terminate_closesTheVfesStage3aDrainedFlat() public {
+        bytes32 a = _fundedCurrency(ZETA_HALF, "vNGN", MINT_IN);
+        bytes32 b = _fundedCurrency(ZETA_HALF, "vGHS", MINT_IN_2);
+        meta.deployIdle(_idle());
+        bytes32[] memory ids = _ids(a, b);
+        _impairTo(_vaultClaim(ids) + _capacityTotal() + SHORTFALL, ids);
+
+        (, uint256 unrealized) = meta.realizeForLoss();
+        assertGt(unrealized, 0, "not vacuous: 3a left a residual the whole registry could not carry");
+        assertEq(_capacityTotal(), 0, "and every live gauge is flat, so there is no denominator left");
+        assertGt(meta.residualDepth(a), 0, "not vacuous: Definition 8's bound still reports depth");
+
+        uint256 unmet = _mU(ids) - _idle() - meta.aycValue() - _vaultClaim(ids);
+        vm.expectRevert(abi.encodeWithSelector(MetaVifi.NoLiquidCapacity.selector, unmet));
+        meta.realizationShare(a);
+
+        meta.terminate(a);
+        assertTrue(meta.currency(a).terminated, "the door 3a's own answer would have shut is open");
+
+        _impairTo(_vaultClaim(ids) + SHORTFALL, ids);
+        meta.terminate(b);
+        assertTrue(meta.currency(b).terminated, "and so is the sibling 3a drained alongside it");
     }
 
     /*  the refusals: a terminated VFE is not a venue  */
@@ -1185,18 +1345,26 @@ contract TerminationTest is ForkFixture {
     /// measuring the test's arithmetic rather than the contract's. `terminate` reads
     /// `aU + _escrowTotal()` as `booked` and refuses on it, so pointing the refusal's payload at
     /// the same figure the helper computes is what ties them together.
+    /// @dev THE PAYLOAD IS THE SHARE NOW, SO THE TIE RUNS THROUGH THE APPORTIONMENT, and the
+    /// second assertion is what keeps it a tie rather than a tautology: the share the contract
+    /// reverts with is reconstructed here from the HELPER's `residual` and `claim`, so a `booked`
+    /// that disagreed with `BackingBound.mU` by one unit would move the reconstructed share off
+    /// the reverted one. The registry is re-impaired to HALF its own gauge first, because the
+    /// fixture left it past the whole of it and every live entry would otherwise be terminable.
     function test_terminate_readsTheSameBookedTotalTheHelperDoes() public {
         (bytes32 dead, bytes32 liveA, bytes32 liveB) = _terminatedAmongTwoLive();
         bytes32[] memory ids = _ids(dead, liveA, liveB);
+        _impairTo(_vaultClaim(ids) + _capacityTotal() / 2, ids);
         uint256 residual = _mU(ids) - _idle() - meta.aycValue();
         uint256 claim = _vaultClaim(ids);
         assertGt(residual, claim, "not vacuous: the door is still open on the live entries too");
 
-        // The live sibling's own door: the guard reports the residual `M_U - value(AUM)` the
+        uint256 share = Math.mulDiv(residual - claim, _capacity(liveA), _capacityTotal());
+        assertEq(share, meta.realizationShare(liveA), "the helper's booked total forms the contract's own share");
+
+        // The live sibling's own door: the guard apportions the residual `M_U - value(AUM)` the
         // helper computes, which is what pins the two definitions of `booked` to each other.
-        vm.expectRevert(
-            abi.encodeWithSelector(MetaVifi.LiquidCapacityCovers.selector, _capacity(liveA), residual - claim)
-        );
+        vm.expectRevert(abi.encodeWithSelector(MetaVifi.LiquidCapacityCovers.selector, _capacity(liveA), share));
         meta.terminate(liveA);
     }
 }
