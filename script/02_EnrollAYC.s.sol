@@ -35,22 +35,22 @@ import {Deploy} from "script/helpers/Deploy.sol";
 /// # What this does, in order
 ///
 /// 1. Guards the free inputs, all four before the broadcast: the configured sender, the
-///    `max_gain_bps` config value, the operator-supplied `core` (`BaseAYCAdapter`'s
+///    `max_gain_bps` config value, the operator-supplied `metaVifi` (`BaseAYCAdapter`'s
 ///    constructor only zero-checks it, `BaseAYCAdapter.sol:50`, so a typo'd-but-nonzero
 ///    address binds an adapter to nothing and nothing can re-point it) and the venue itself
 ///    (a rented Base-mainnet constant, where the chain is the free input — Base Sepolia has
 ///    no MetaMorpho vault layer at all, `docs/sepolia-recon.md` §4).
-/// 2. `new ERC4626Adapter(core, maxGainBps, Addresses.MORPHO_PRIME_USDC)`. The vault is a
+/// 2. `new ERC4626Adapter(metaVifi, maxGainBps, Addresses.MORPHO_PRIME_USDC)`. The vault is a
 ///    constructor argument by design — one adapter type serves Moonwell, Euler or a second
 ///    Morpho vault with no new contract — and the constructor already refuses a vault whose
 ///    `asset()` is not USDC (`AssetMismatch`), so that is not re-checked here.
-/// 3. `MetaVifi(core).setAdapter(address(adapter))`, inside the same broadcast, for the same
+/// 3. `MetaVifi(metaVifi).setAdapter(address(adapter))`, inside the same broadcast, for the same
 ///    one-shot / `onlyDeployer` reason `01_Router` gives for `setRouter`.
 /// 4. Prints the adapter and writes the `output/` run report.
 ///
 /// # No post-deploy readback
 ///
-/// `core`, `maxGainBps` and `vault` are constructor-set immutables, and `setAdapter` reverts
+/// `metaVifi`, `maxGainBps` and `vault` are constructor-set immutables, and `setAdapter` reverts
 /// rather than no-ops, so nothing a readback could catch is left. The free inputs are the
 /// four guarded in step 1.
 ///
@@ -80,7 +80,7 @@ import {Deploy} from "script/helpers/Deploy.sol";
 contract EnrollAYC is Script {
     struct Deployment {
         ERC4626Adapter adapter;
-        address core;
+        address metaVifi;
         address vault;
         uint256 chainId;
     }
@@ -88,7 +88,7 @@ contract EnrollAYC is Script {
     string internal constant CONFIG_PATH = "config.toml";
     string internal constant OUTPUT_DIR = "output/deployments/";
 
-    function run(address core) public returns (Deployment memory deployment) {
+    function run(address metaVifi) public returns (Deployment memory deployment) {
         string memory config = vm.readFile(CONFIG_PATH);
         address owner = Deploy.resolveOwner(config);
         uint256 maxGainBps = Deploy.resolveMaxGainBps(config);
@@ -100,28 +100,29 @@ contract EnrollAYC is Script {
         // The seam guard AGENTS section 7 asks for, and the reason the core chains in as an
         // argument rather than being re-derived: it is operator-supplied, and the constructor
         // downstream only zero-checks it.
-        require(core.code.length > 0, "core");
+        require(metaVifi.code.length > 0, "metavifi");
         require(Addresses.MORPHO_PRIME_USDC.code.length > 0, "vault");
 
         console.log("chain:            %s", block.chainid);
         console.log("owner / deployer: %s", owner);
-        console.log("MetaVifi:         %s", core);
+        console.log("MetaVifi:         %s", metaVifi);
         console.log("venue (4626):     %s", Addresses.MORPHO_PRIME_USDC);
         console.log("maxGainBps:       %s", maxGainBps);
 
         vm.startBroadcast(owner);
-        ERC4626Adapter adapter = Deploy.aycAdapter(MetaVifi(core), maxGainBps);
-        Deploy.bindAdapter(MetaVifi(core), adapter);
+        ERC4626Adapter adapter = Deploy.aycAdapter(MetaVifi(metaVifi), maxGainBps);
+        Deploy.bindAdapter(MetaVifi(metaVifi), adapter);
         vm.stopBroadcast();
 
         console.log("ERC4626Adapter:   %s", address(adapter));
         console.log("  code size:      %s bytes", address(adapter).code.length);
         console.log("  bound to core:  setAdapter called in this broadcast - ONE venue, forever");
 
-        _writeRunReport(core, address(adapter));
+        _writeRunReport(metaVifi, address(adapter));
 
-        deployment =
-            Deployment({adapter: adapter, core: core, vault: Addresses.MORPHO_PRIME_USDC, chainId: block.chainid});
+        deployment = Deployment({
+            adapter: adapter, metaVifi: metaVifi, vault: Addresses.MORPHO_PRIME_USDC, chainId: block.chainid
+        });
     }
 
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
@@ -131,10 +132,10 @@ contract EnrollAYC is Script {
     /// @dev Disposable log of the last run for this chain, written unconditionally: `output/`
     /// is gitignored, so a dry-run or failed-send address recorded here misleads nobody.
     /// Deployed addresses are read from the committed `broadcast/` artifact, never from here.
-    function _writeRunReport(address core, address adapter) internal {
+    function _writeRunReport(address metaVifi, address adapter) internal {
         vm.createDir(OUTPUT_DIR, true);
         string memory path = string.concat(OUTPUT_DIR, "ayc.chain_", vm.toString(block.chainid), ".json");
-        vm.serializeAddress("report", "meta_vifi", core);
+        vm.serializeAddress("report", "meta_vifi", metaVifi);
         vm.serializeAddress("report", "venue", Addresses.MORPHO_PRIME_USDC);
         vm.writeJson(vm.serializeAddress("report", "ayc_adapter", adapter), path);
         console.log("report:           %s", path);

@@ -31,10 +31,9 @@ library Addresses {
     // 24,010 bytes; owner() answers
     address internal constant POOL_MANAGER = 0x498581fF718922c3f8e6A244956aF099B2652b2b;
     // name()="Uniswap v4 Positions NFT"; poolManager() == POOL_MANAGER
-    // Asserted AND called: D9's "the core mints its own position" is superseded by
-    // DESIGN-custody.md D21, and since M2b `MetaVifi._mintVpamm` mints through this contract,
-    // holding the resulting ERC-721 itself. The assertion also proves the fork is the Base v4
-    // deployment we mean.
+    // Asserted AND called: `MetaVifi._mintVpamm` mints the vpAMM position through this
+    // contract rather than opening one directly on the PoolManager, and holds the resulting
+    // ERC-721 itself. The assertion also proves the fork is the Base v4 deployment we mean.
     address internal constant POSITION_MANAGER = 0x7C5f5A4bBd8fD63184577525326123B519429bDc;
     // name()="Yearn v3.0.4 Vault Factory"
     address internal constant YEARN_FACTORY = 0x770D0d1Fb036483Ed4AbB6d53c1C88fb277D812F;
@@ -55,7 +54,7 @@ library Addresses {
     // The canonical deterministic-deployment proxy, byte-identical on every chain that has
     // it: 69 bytes of runtime that CREATE2s `calldata[32:]` under `calldata[:32]` as the salt
     // and returns the deployed address. What `forge script` uses for `new X{salt: ...}`, and
-    // therefore what `msg.sender` is inside a mined hook's constructor (D28). Pinned by its
+    // therefore what `msg.sender` is inside a mined hook's constructor. Pinned by its
     // exact runtime bytecode in `test/Addresses.t.sol`, not by name.
     address internal constant CREATE2_PROXY = 0x4e59b44847b379578588920cA78FbF26c0B4956C;
 

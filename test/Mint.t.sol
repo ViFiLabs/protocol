@@ -18,15 +18,14 @@ import {HookMiner} from "v4-periphery/test/shared/HookMiner.sol";
 
 /// @notice The VARQ mint leg (`MetaVifi._mint`) against a registered currency, driven
 /// through `MetaVifiHarness.exposed_mint` rather than a public entry point -- `split`, the
-/// milestone-1/2 function that used to expose it, is gone now that `expansion` supersedes it
-/// (M2d task 6); the harness keeps the bare leg reachable so its parked-book marking
-/// convention (D26b) still has a test, since `expansion` immediately swaps the minted R
-/// forward and can never leave it parked. Milestone 1 drove this on the singleton `ft`/`rt`
-/// and handed both legs to a caller-chosen address; it is now currency-scoped and mints into
-/// the parked books, so nothing leaves the protocol (CM section 1, `core-maths.md:87`).
+/// function that used to expose it, is gone now that `expansion` supersedes it; the harness
+/// keeps the bare leg reachable so its parked-book marking convention still has a test, since
+/// `expansion` immediately swaps the minted R forward and can never leave it parked. The mint
+/// is currency-scoped and mints into the parked books, so nothing leaves the protocol
+/// (CM section 1, `core-maths.md:87`).
 /// @dev The fixture grew a factory and a hook because the mint leg is no longer callable
 /// without a registered currency. The `O_R` tests below therefore read `oR(id)` off the
-/// entry's own rate source rather than the singleton `oR()`, which M2b Task 3 deleted -- same
+/// entry's own rate source rather than a singleton `oR()`, which no longer exists -- same
 /// `ChainlinkRateSource`, reached through the surface that survives.
 contract MintTest is ForkFixture {
     MetaVifiHarness internal meta;
@@ -69,7 +68,7 @@ contract MintTest is ForkFixture {
     // O_R = 1e26 / 75018 = 1333013410114905755951 and I_R = O_R / 20.
     uint256 internal constant PREMIUM = 66650670505745287797;
 
-    // Registration-fixed per DESIGN-createCurrency.md D17.
+    // Registration-fixed at construction.
     uint256 internal constant SSAMM_A = 1_000;
     uint256 internal constant SSAMM_FEE = 0;
     uint24 internal constant VPAMM_FEE = 0;
@@ -88,7 +87,7 @@ contract MintTest is ForkFixture {
     }
 
     /// @dev The hook's permissions are the bottom 14 bits of its address, so it can only be
-    /// deployed at a mined CREATE2 salt (D28) -- the same routine `Genesis.t.sol` uses.
+    /// deployed at a mined CREATE2 salt -- the same routine `Genesis.t.sol` uses.
     /// @dev A fresh, unbound core -- what the pointer guards below need, since setUp's bind
     /// is once-only. Mirrors `Float.t.sol`'s `_deployCore`.
     function _deployCore() internal returns (MetaVifi) {
@@ -213,12 +212,11 @@ contract MintTest is ForkFixture {
         meta.oR(id);
     }
 
-    /// @dev The two returned amounts, unchanged from milestone 1 in VALUE and changed in
-    /// LOCATION: fiat at the entry's own O_R, redemption tokens 1:1 with the dollars in
-    /// (Definition 3 nominal par at lambda = 1), and both minted to the core rather than to
-    /// a caller-chosen address. Its milestone-1 predecessor asserted the same two formulas
-    /// and then that `lp` held both legs; the balance assertions now name the core, which
-    /// is the whole content of this task.
+    /// @dev The two returned amounts: fiat at the entry's own O_R, redemption tokens 1:1 with
+    /// the dollars in (Definition 3 nominal par at lambda = 1), and both minted to the core
+    /// rather than to a caller-chosen address. The balance assertions name the core, which is
+    /// where a mint's output has to land for the parked books to be the only R location
+    /// besides the pool.
     function test_mint_mintsFtAtTheRate() public {
         bytes32 id = _createNgn();
         MetaVifi.Currency memory c = meta.currency(id);
@@ -268,7 +266,7 @@ contract MintTest is ForkFixture {
     }
 
     /// @dev The parked books are LEDGERS, not balances. A donation of FT or RT straight to
-    /// the core must not move either one -- Task 4 marks them into navL, and a book that
+    /// the core must not move either one -- `navL()` marks them, and a book that
     /// tracked `balanceOf` would let anyone inflate the vault's reported assets by sending
     /// the core tokens it never minted.
     function test_mint_parkedBooksAreLedgersNotBalances() public {
@@ -296,8 +294,7 @@ contract MintTest is ForkFixture {
     }
 
     /// @dev A mint moves the LOCATION of dollars, not their amount, so `navL()` must rise
-    /// by exactly the dollars it takes in and by not one unit more. This is the property
-    /// Task 2 could not state, because the marks it needs did not exist yet.
+    /// by exactly the dollars it takes in and by not one unit more.
     ///
     /// It is also what makes `V_R(Z_R)` load-bearing. The pair a bare mint produces
     /// realizes par exactly under Definition 4 -- `V_R(z) + V_F(z*P_R) = z*(rho + P_R)/D = z`
@@ -381,7 +378,7 @@ contract MintTest is ForkFixture {
     /// @dev The dollars in are booked as this currency's escrow (`S_U`), NOT as float.
     /// `A_U` is the undeployed pot `drawFloat` is bounded by, so crediting the mint's escrow
     /// there would let the Yearn strategy withdraw the dollars standing behind newly minted
-    /// R -- and Task 4's navL would count them twice, once raw and once through the marks
+    /// R -- and `navL()` would count them twice, once raw and once through the marks
     /// on the R and F they back. Canon keeps them apart for the same reason:
     /// `M_U = A_U + Sum E_U(i)` (`core-maths.md:153`).
     function test_mint_booksTheDollarsAsEscrowNotFloat() public {
@@ -512,7 +509,7 @@ contract MintTest is ForkFixture {
         assertEq(c.rt.balanceOf(issuer), 0, string.concat("the Issuer holds no R ", when));
         assertEq(c.rt.balanceOf(address(factory)), 0, string.concat("the factory holds no R ", when));
         assertEq(c.rt.balanceOf(address(hook)), 0, string.concat("the hook holds no R ", when));
-        // The vpAMM position is minted through v4's `PositionManager` (D21), which is the
+        // The vpAMM position is minted through v4's `PositionManager`, which is the
         // one address this invariant did not have to name before: a route that overpaid the
         // periphery and left the change there would open exactly the third R location the
         // partition has no term for.

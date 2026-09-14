@@ -12,34 +12,35 @@ import {PoolKey} from "v4-core/src/types/PoolKey.sol";
 import {SwapParams} from "v4-core/src/types/PoolOperation.sol";
 import {SsammMath} from "./SsammMath.sol";
 
-/// @notice The ssAMM as a Uniswap v4 custom curve (DESIGN-custody.md D19-D22, D35), derived
+/// @notice The ssAMM as a Uniswap v4 custom curve, derived
 /// from OpenZeppelin's `BaseCustomCurve`. The pool carries NO tick liquidity: the hook
 /// custodies both reserves itself, inside the PoolManager as ERC-6909 claims, and prices
 /// swaps against them.
-/// @dev ONE hook serves ONE pool, which REVERSES D30. `BaseCustomAccounting` stores a single
+/// @dev ONE hook serves ONE POOL, and the base decides that. `BaseCustomAccounting` stores a single
 /// `PoolKey` (`BaseCustomAccounting.sol:105`) and binds it one-shot in `_beforeInitialize`
 /// (`:318-326`), so the topology is the base's, not a choice made here. Capital efficiency is
 /// unaffected: every ssAMM pairs currency *i*'s FT against its own rwaFiat, so no two pools
 /// ever shared a token and no cross-pool netting was available to lose. The cost is one
 /// off-chain CREATE2 mine per currency, since a hook's permissions live in its address bits
-/// (D28) and a contract cannot mine at runtime.
+/// and a contract cannot mine at runtime.
 /// @dev `A^ss` is a constructor immutable, and the decimal SCALES cannot be. They derive from
 /// the two legs' `decimals()`, and the FT does not exist until `createCurrency` runs -- while
 /// the caller must mine this hook's address BEFORE that, so every constructor argument has to
 /// be computable ahead of the currency. The scales are therefore read in `_beforeInitialize`,
 /// which is handed the `PoolKey`.
-/// @dev The Issuer's G-book claim `S_G` is the `shares` row (D22, reversing D13). With the
+/// @dev The Issuer's G-book claim `S_G` is the `shares` row. With the
 /// reserves inside the hook there is no LP token to hand over, so the claim has to be recorded
 /// where the reserves are.
 /// @dev The reserves are an INTERNAL LEDGER, never `poolManager.balanceOf(address(this), ...)`.
 /// ERC-6909 claims are freely transferable, so anyone may send this hook a claim on either
 /// leg; a hook that priced off its claim balance would let that donation move the curve. The
 /// ledger only ever moves by a deposit, a withdrawal or a swap this contract itself priced.
-/// @dev **Competing-`PoolKey` trust assumption (D36 Part B), written down rather than guarded
+/// @dev **Competing-`PoolKey` trust assumption, written down rather than guarded
 /// because no hook can guard it.** `PoolManager.initialize` is permissionless, so anyone may
 /// stand up a rival v4 pool over the same two token addresses with a different hook, or with
 /// none at all -- v4 keys a pool by the FULL `PoolKey`, so that rival pool is a wholly
-/// separate object. Against a single-pool hook this is now STRONGER than it was under D30: a
+/// separate object. Against a single-pool hook the assumption is STRONGER than it would be
+/// against one hook serving every currency: a
 /// rival key naming THIS hook cannot even be initialized, because `_beforeInitialize` reverts
 /// `AlreadyInitialized` on the second binding, so the rival must name a different hook and
 /// therefore cannot reach these reserves, these shares or this price at all. The residual risk
@@ -89,7 +90,7 @@ contract SSAMMHook is BaseCustomCurve {
     /// drives, and `InvariantNotRestored` is unreached at it -- see `_solveReserve`.
     uint256 internal constant MAX_RESERVE_CORRECTION = 3;
 
-    /// @notice Shares permanently locked out of the pool's first deposit (D36), sized on
+    /// @notice Shares permanently locked out of the pool's first deposit, sized on
     /// UniswapV2Pair's own `MINIMUM_LIQUIDITY`.
     /// @dev This is NOT a defence against the classic first-depositor donation/inflation
     /// attack -- that attack works by moving the share PRICE, and this pool's price is read
@@ -104,7 +105,7 @@ contract SSAMMHook is BaseCustomCurve {
     /// would have to keep enforcing.
     uint256 public constant MINIMUM_LIQUIDITY = 1000;
 
-    /// @notice `A^ss` for this pool, registration-fixed (D17).
+    /// @notice `A^ss` for this pool, registration-fixed.
     uint256 public immutable amplification;
 
     /// @dev `10 ** (18 - decimals)` per leg, frozen when the pool bound itself.
@@ -119,7 +120,7 @@ contract SSAMMHook is BaseCustomCurve {
     /// @notice The G-book's total claim on the pool, `S_G` summed over its holders.
     uint256 public totalShares;
 
-    /// @notice One account's claim. The Issuer's row is `S_G` (D22).
+    /// @notice One account's claim. The Issuer's row is `S_G`.
     mapping(address => uint256) public shares;
 
     /// @dev `BaseHook`'s own constructor runs first and validates that this contract's address
@@ -171,7 +172,7 @@ contract SSAMMHook is BaseCustomCurve {
     /// `_modifyLiquidity` (which pulls both legs), then `_mint`. Effects that must not be
     /// observable as half-applied by a hostile leg's `transferFrom` therefore have to land
     /// before the pull, not after it.
-    /// @dev The first deposit is additionally short `MINIMUM_LIQUIDITY` (D36; see the
+    /// @dev The first deposit is additionally short `MINIMUM_LIQUIDITY` (see the
     /// constant's own NatSpec for what that does and does not defend against). `totalShares`
     /// still ends up at `dAfter` -- the lock is a split of the first mint, not a reduction of
     /// it.
@@ -210,7 +211,7 @@ contract SSAMMHook is BaseCustomCurve {
     /// (`v4-core/src/PoolManager.sol:105`), so a hostile leg cannot re-enter `addLiquidity` or
     /// `removeLiquidity` from inside the transfer this is waiting on.
     /// @dev The caller always PAYS; the recipient is `userInputSalt`. The two come apart in
-    /// `seedCurrency`, where the factory holds the Issuer's `W_F` for the length of one call
+    /// `seedCurrencyStableLeg`, where the factory holds the Issuer's `W_F` for the length of one call
     /// and the Issuer must end up holding `S_G` -- and this ledger has no transfer and no admin
     /// move, so a claim credited to the wrong address is stranded for good.
     function _mint(AddLiquidityParams memory params, BalanceDelta, BalanceDelta, uint256 sharesMinted)
@@ -290,7 +291,7 @@ contract SSAMMHook is BaseCustomCurve {
         return params.amountSpecified < 0 ? amountOut : amountIn;
     }
 
-    /// @dev `f^ss` is fixed at zero (D17), so the hook charges the curve's price and nothing
+    /// @dev `f^ss` is fixed at zero, so the hook charges the curve's price and nothing
     /// on top of it.
     function _getSwapFeeAmount(SwapParams calldata, uint256) internal pure override returns (uint256) {
         return 0;

@@ -26,10 +26,10 @@ import {TickMath} from "v4-core/src/libraries/TickMath.sol";
 import {IERC721} from "@openzeppelin/contracts/token/ERC721/IERC721.sol";
 
 /// @dev A controllable O_R, for two things the pinned Chainlink feed cannot express. The
-/// first is `test_seedCurrency_refusesARwaLegThatFloorsToZero`: the real NGN/USD feed on the
+/// first is `test_seedCurrencyStableLeg_refusesARwaLegThatFloorsToZero`: the real NGN/USD feed on the
 /// pinned block reports O_R ~= 1333, far too large for the floor-to-zero input to reproduce,
 /// since W_F scales with O_R and the smallest nonzero provision still clears 1e12 of rwaFiat
-/// at that rate. The second is the rate MOVING between `createCurrency` and `seedCurrency`,
+/// at that rate. The second is the rate MOVING between `createCurrency` and `seedCurrencyStableLeg`,
 /// which the feed cannot do at a pinned block at all — hence the setter.
 contract ControlledRateSource is IRateSource {
     uint256 internal r;
@@ -89,11 +89,10 @@ contract TwoFacedFiat is ERC20 {
     }
 }
 
-/// @notice `ViFiFactory.createCurrency` against the rented stack (DESIGN-createCurrency.md
-/// D15/D16). The headline property is CM section 5.8 Definition 10's seeding rule — the
-/// vpAMM opens at the PARALLEL price `rho = I_R`, not at `O_R` — which milestone 1 got
-/// wrong and which every assertion in `test_createCurrency_opensTheVpammAtTheParallelPrice`
-/// exists to pin.
+/// @notice `ViFiFactory.createCurrency` against the rented stack. The headline property is
+/// CM section 5.8 Definition 10's seeding rule — the vpAMM opens at the PARALLEL price
+/// `rho = I_R`, not at `O_R` — which every assertion in
+/// `test_createCurrency_opensTheVpammAtTheParallelPrice` exists to pin.
 /// @dev v4-core's `Currency` is aliased to `V4Currency` here for the same reason it is in
 /// `MetaVifi.sol`: `MetaVifi.Currency` is the registry entry and both types appear below.
 contract FactoryTest is ForkFixture {
@@ -131,7 +130,7 @@ contract FactoryTest is ForkFixture {
     // parameter, not the size of the genesis.
     uint256 internal constant SMALL_PROVISION = 1_000e6;
 
-    // Registration-fixed per DESIGN-createCurrency.md D17.
+    // Registration-fixed at construction.
     uint256 internal constant SSAMM_A = 1_000;
     uint256 internal constant SSAMM_FEE = 0;
     uint24 internal constant VPAMM_FEE = 0;
@@ -233,8 +232,8 @@ contract FactoryTest is ForkFixture {
     /// @dev The liquidity in a currency's vpAMM position, read out of the PoolManager under
     /// the key a `PositionManager` mint uses: owner `PositionManager`, salt
     /// `bytes32(tokenId)`. Read through v4's OWN accounting rather than through the
-    /// periphery's `getPositionLiquidity`, so the two are still independent when Task 6
-    /// points `navLP` at the token and asserts they agree.
+    /// periphery's `getPositionLiquidity`, so the two stay independent where `navLP` points at
+    /// the token and asserts they agree.
     function _vpammLiquidity(bytes32 id) internal view returns (uint128 liquidity) {
         (liquidity,,) = StateLibrary.getPositionInfo(
             IPoolManager(Addresses.POOL_MANAGER),
@@ -287,7 +286,7 @@ contract FactoryTest is ForkFixture {
     }
 
     /// @dev A currency built against a rate source the test controls, so `O_R` can be moved
-    /// between `createCurrency` and `seedCurrency` — which the pinned Chainlink feed cannot
+    /// between `createCurrency` and `seedCurrencyStableLeg` — which the pinned Chainlink feed cannot
     /// do. `PREMIUM` is not reused: `I_R` has to sit under Proposition 7(iii)'s ceiling
     /// against THIS `O_R`, so both are passed together.
     function _createWithRate(string memory symbol, address rateSource_, uint256 premium) internal returns (bytes32) {
@@ -394,11 +393,11 @@ contract FactoryTest is ForkFixture {
         });
     }
 
-    /// @dev The whole point of the redesign. `rho == I_R` is Definition 10's seeding rule
+    /// @dev THE HEADLINE PROPERTY. `rho == I_R` is Definition 10's seeding rule
     /// `Y_F = I_R * X_R` read back out of Uniswap; `P_R == O_R` is the supply ratio
-    /// `S_F/S_R` falling out of the mint; `D == FMR` is the two together. Milestone 1
-    /// seeded at `O_R`, which makes the first assertion read ~1333 against ~66.65 and the
-    /// third read `2*O_R` against `FMR` — see the mutation record in the task report.
+    /// `S_F/S_R` falling out of the mint; `D == FMR` is the two together. Seeding at `O_R`
+    /// instead makes the first assertion read ~1333 against ~66.65 and the third read
+    /// `2*O_R` against `FMR`, measured by mutation.
     function test_createCurrency_opensTheVpammAtTheParallelPrice() public {
         bytes32 id = _createNgn();
         assertApproxEqRel(meta.rho(id), PREMIUM, 1e15, "rho == I_R, not O_R");
@@ -467,15 +466,15 @@ contract FactoryTest is ForkFixture {
         // is exactly the pool's own and BOTH legs are consumed whole. Seed the same amounts
         // into a pool opened at O_R instead and the reserve leg comes back ~20x oversized,
         // stranded on the core — which is what makes this assertion, not just the price
-        // one, fail under the milestone-1 defect.
+        // one, fail against a pool seeded at O_R.
         assertApproxEqRel(
             c.rt.balanceOf(Addresses.POOL_MANAGER), g.xR, 1e6, "X_R is consumed whole, not stranded on the core"
         );
     }
 
-    /// @dev The position is the core's, not a periphery NFT's — D9, and the reason the POC
-    /// can claim custody at all. D21 moves the minting through v4's `PositionManager` in
-    /// M2b; the position stays `MetaVifi`'s either way, which is the half this asserts.
+    /// @dev The position is the core's, not a periphery NFT's, which is the reason the POC
+    /// can claim custody at all. The minting runs through v4's `PositionManager`; the
+    /// position stays `MetaVifi`'s either way, which is the half this asserts.
     /// @dev Also pins the float accounting: aU falls by exactly the `(1-zeta)` draw while the
     /// USDC itself never moves. `navL()` now books what that draw bought —
     /// `test_navL_sumsEveryRegisteredCurrency` here and
@@ -499,7 +498,7 @@ contract FactoryTest is ForkFixture {
         assertEq(meta.currency(id).rt.totalSupply(), g.xR, "X_R = S_R, all of it minted");
     }
 
-    /// @dev D21: the position is minted through v4's `PositionManager`, so custody is now an
+    /// @dev The position is minted through v4's `PositionManager`, so custody is an
     /// ERC-721 that `MetaVifi` holds rather than a v4 position keyed directly to `MetaVifi`.
     /// Both halves are asserted, because either alone is satisfiable by an implementation
     /// that lost the other — a `tokenId` recorded against a token somebody else owns, or a
@@ -631,7 +630,7 @@ contract FactoryTest is ForkFixture {
             + g.cU / 1e12;
     }
 
-    /// @dev The headline of this change (D19): the G-book's venue is a Uniswap v4 pool
+    /// @dev The G-book's venue is a Uniswap v4 pool
     /// carried by the ssAMM hook, not a Curve pool, so both of a currency's pools now live
     /// on one PoolManager and a single router can chain a swap across them.
     /// @dev The pool opens EMPTY — the hook custodies the reserves and nothing has
@@ -645,7 +644,7 @@ contract FactoryTest is ForkFixture {
         MetaVifi.Currency memory c = meta.currency(id);
         SSAMMHook h = _hookOf(id);
         (uint256 r0, uint256 r1) = h.reserves();
-        assertEq(r0 + r1, 0, "opened empty -- seedCurrency funds it");
+        assertEq(r0 + r1, 0, "opened empty -- seedCurrencyStableLeg funds it");
         assertEq(h.amplification(), SSAMM_A, "A^ss is this hook's own immutable");
         assertEq(
             PoolId.unwrap(PoolIdLibrary.toId(h.poolKey())),
@@ -655,7 +654,7 @@ contract FactoryTest is ForkFixture {
         assertEq(h.totalShares(), 0, "and with no G-book claim outstanding");
     }
 
-    /// @dev The ssAMM leg `seedCurrency` deposits into. The registry stores the whole key,
+    /// @dev The ssAMM leg `seedCurrencyStableLeg` deposits into. The registry stores the whole key,
     /// so this compares `PoolId`s — the hash of every field at once, which is stronger than
     /// the `coins(0)`/`coins(1)` read-back it replaces, because the one equality pins the
     /// coin order, the hook and both key constants together. Transposed, the Issuer's seed
@@ -796,7 +795,7 @@ contract FactoryTest is ForkFixture {
         _createWithA("vBIG", SSAMM_A_CEILING, h);
     }
 
-    /// @dev `f^ss` is registration-fixed at zero (D17) and the hook that replaced Curve
+    /// @dev `f^ss` is registration-fixed at zero and the hook that replaced Curve
     /// prices with no fee term at all. Curve used to charge whatever was registered; the
     /// hook cannot, so a nonzero `ssammFee` would register a currency whose declared fee is
     /// silently never taken. Refused at the door instead.
@@ -825,8 +824,8 @@ contract FactoryTest is ForkFixture {
         );
     }
 
-    /// @dev The mirror of `test_createCurrency_refusesANonZeroSsammFee`, and the reason M5
-    /// exists: a fee inside the vpAMM pool invalidates canon's Definition 7 root outright.
+    /// @dev The mirror of `test_createCurrency_refusesANonZeroSsammFee`, and the reason the
+    /// refusal exists: a fee inside the vpAMM pool invalidates canon's Definition 7 root outright.
     /// `ExitMath.optimalR` (`ExitMath.sol:46`) solves the exit quadratic against a FEE-FREE
     /// constant product -- no fee term appears anywhere in its discriminant -- so a
     /// fee-bearing pool makes the exercise leg come up short of what the root predicted.
@@ -863,7 +862,7 @@ contract FactoryTest is ForkFixture {
     }
 
     /// @dev The check that replaces the trust the factory-wide immutable used to carry, and
-    /// the reason taking the hook from the caller is safe (D30 reversed). A v4 hook declares
+    /// the reason taking the hook from the caller is safe. A v4 hook declares
     /// nothing: its permissions ARE the bottom 14 bits of its address, so the factory reads
     /// the address exactly as v4 will and refuses anything but `BaseCustomCurve`'s five bits.
     /// @dev Both wrong addresses are a REAL mined hook with ONE bit moved, not random ones.
@@ -948,9 +947,9 @@ contract FactoryTest is ForkFixture {
         _createOnHook("vTKN", address(taken));
     }
 
-    /// @dev The registry's own bookkeeping: the id is enumerable (what Task 6's navL() walks)
-    /// and the three registration parameters read back, since Task 5 re-derives W_F from
-    /// them rather than from stored ledger state (D13).
+    /// @dev The registry's own bookkeeping: the id is enumerable (what `navL()` walks) and the
+    /// three registration parameters read back, since `seedCurrencyStableLeg` re-derives `W_F` from
+    /// them rather than from stored ledger state.
     function test_createCurrency_recordsTheRegistrationParameters() public {
         bytes32 id = _createNgn();
         assertEq(meta.currencyIds(0), id, "the id is enumerable");
@@ -987,7 +986,7 @@ contract FactoryTest is ForkFixture {
         _create(PROVISION, 0, BUFFER, h);
     }
 
-    /// @dev Construction is a configuration act, not a public one (D15) — it draws real
+    /// @dev Construction is a configuration act, not a public one — it draws real
     /// USDC out of the float and hands `W_F` to an address of the caller's choosing.
     function test_createCurrency_revertsIfNotDeployer() public {
         SSAMMHook h = _deployHookFor(SSAMM_A);
@@ -997,7 +996,7 @@ contract FactoryTest is ForkFixture {
     }
 
     /// @dev A second registration at the same id would orphan the first currency's two pools
-    /// and push the id into `currencyIds` twice, which Task 6's navL() then double-counts.
+    /// and push the id into `currencyIds` twice, which `navL()` would then double-count.
     /// The float is deliberately still large enough to fund the second draw, so this reaches
     /// the existence check rather than tripping DrawExceedsMax on the way.
     function test_createCurrency_refusesADuplicateId() public {
@@ -1022,7 +1021,7 @@ contract FactoryTest is ForkFixture {
         _create(400_000e6, PREMIUM, BUFFER, h);
     }
 
-    /// @dev The gate Task 3 added the modifier for and could not yet exercise: only the
+    /// @dev THE ONLY-FACTORY GATE: only the
     /// bound factory may write the registry, because registerCurrency moves the float and
     /// mints both legs.
     function test_registerCurrency_revertsForAnyoneButTheFactory() public {
@@ -1160,7 +1159,7 @@ contract FactoryTest is ForkFixture {
     /// @dev `ZeroPremium` refuses `I_R == 0`, but `Y_F = I_R * X_R / 1e18` floors, so a
     /// premium of 1 wei against a dust provision seeds `Y_F = 0` through a different door —
     /// canon's Errata E-10 condition reached without a zero premium. `GenesisMath.ZeroPoolLeg`
-    /// (task 5's second deliverable) closes that door, refusing at `construct` before
+    /// closes that door, refusing at `construct` before
     /// `createCurrency` deploys anything.
     ///
     /// Before that guard existed this input passed both refusals, deployed FT, RT, the ssAMM
@@ -1174,10 +1173,10 @@ contract FactoryTest is ForkFixture {
 
     /// @dev CM section 5.7: "the Issuer's 10% leg seeds the SSAMM — their genesis W_F paired
     /// 1:1 with their rwaFiat". `S_G > 0` from birth is what closes the first-depositor
-    /// inflation surface, and it is now the hook's `shares` ROW rather than an LP balance
-    /// (D22): the hook custodies both reserves, so there is no token for the Issuer to hold.
+    /// inflation surface, and it is the hook's `shares` ROW rather than an LP balance: the
+    /// hook custodies both reserves, so there is no token for the Issuer to hold.
     /// @dev Approves `address(factory)`, not the hook and not the PoolManager.
-    /// `seedCurrency` pulls the Issuer's two legs into itself first (the same pull idiom
+    /// `seedCurrencyStableLeg` pulls the Issuer's two legs into itself first (the same pull idiom
     /// `MetaVifi._mint` uses) and only then calls `addLiquidity`, so the allowance actually
     /// spent is `factory -> hook`: `CurrencySettler.settle` runs `transferFrom` from inside
     /// the HOOK's `unlockCallback`, charging `addLiquidity`'s caller, which is the factory
@@ -1189,7 +1188,7 @@ contract FactoryTest is ForkFixture {
     /// first, `DidNotConverge()` out of the D solve, because the transposed pair is skewed
     /// by the whole 1e12 decimal gap once scaled. The FT-side equality below is the
     /// statement of intent — it names the leg rather than leaving the curve to notice.
-    function test_seedCurrency_givesTheIssuerGenesisGuarantorShares() public {
+    function test_seedCurrencyStableLeg_givesTheIssuerGenesisGuarantorShares() public {
         bytes32 id = _createNgn();
         MetaVifi.Currency memory c = meta.currency(id);
         uint256 wF = c.ft.balanceOf(issuer);
@@ -1198,7 +1197,7 @@ contract FactoryTest is ForkFixture {
         vm.startPrank(issuer);
         c.ft.approve(address(factory), wF);
         IERC20(Addresses.CNGN).approve(address(factory), wF / 1e12);
-        factory.seedCurrency(id);
+        factory.seedCurrencyStableLeg(id);
         vm.stopPrank();
 
         SSAMMHook hook = _hookOf(id);
@@ -1210,7 +1209,7 @@ contract FactoryTest is ForkFixture {
         // is the one moment this is guaranteed rather than merely observed: `addLiquidity` is
         // permissionless, but a registered currency's FT exists only as the vpAMM position,
         // the Issuer's `W_F` and the core's `Z_F`, so no third party has a leg to deposit
-        // with. The one gap this leaves is D36's `MINIMUM_LIQUIDITY` lock on `address(0)`,
+        // with. The one gap this leaves is the `MINIMUM_LIQUIDITY` lock on `address(0)`,
         // which is not a third party — nothing can ever call as the zero address — so it is
         // subtracted out here rather than left to fail the equality.
         assertEq(sG, hook.totalShares() - hook.MINIMUM_LIQUIDITY(), "the Issuer holds the whole spendable G-book");
@@ -1274,7 +1273,7 @@ contract FactoryTest is ForkFixture {
         vm.startPrank(issuer);
         c.ft.approve(address(factory), wF);
         fiat.approve(address(factory), type(uint256).max);
-        factory.seedCurrency(id);
+        factory.seedCurrencyStableLeg(id);
         vm.stopPrank();
 
         (uint256 r0, uint256 r1) = hook.reserves();
@@ -1285,14 +1284,14 @@ contract FactoryTest is ForkFixture {
 
     /// @dev The rate FALLS between the two transactions. `createCurrency` minted the Issuer
     /// `W_F` at the genesis `O_R` and nothing can change that number afterwards, so a
-    /// `seedCurrency` that re-derived `W_F` from the live rate would pull less than the
+    /// `seedCurrencyStableLeg` that re-derived `W_F` from the live rate would pull less than the
     /// Issuer holds and leave the remainder stranded — silently, with no revert and no
     /// second call able to place it. The genesis rate is recorded at registration and the
     /// whole construction is reconstructed from it.
     /// @dev `O_R = 1000` and `I_R = 50` rather than the fixture's numbers because
     /// Proposition 7(iii) bounds `I_R` against `O_R`, and this test needs a rate it can move
     /// in both directions while both endpoints stay feasible.
-    function test_seedCurrency_seedsTheGenesisLegAfterTheRateFalls() public {
+    function test_seedCurrencyStableLeg_seedsTheGenesisLegAfterTheRateFalls() public {
         ControlledRateSource src = new ControlledRateSource(1_000e18);
         bytes32 id = _createWithRate("vDOWN", address(src), 50e18);
         MetaVifi.Currency memory c = meta.currency(id);
@@ -1304,7 +1303,7 @@ contract FactoryTest is ForkFixture {
         vm.startPrank(issuer);
         c.ft.approve(address(factory), wF);
         IERC20(Addresses.CNGN).approve(address(factory), wF / 1e12);
-        factory.seedCurrency(id);
+        factory.seedCurrencyStableLeg(id);
         vm.stopPrank();
 
         (uint256 r0, uint256 r1) = _hookOf(id).reserves();
@@ -1317,7 +1316,7 @@ contract FactoryTest is ForkFixture {
     /// re-derived from a RISEN rate is larger than the Issuer was ever minted, so the pull
     /// reverts on their balance and the currency can never be seeded at all. Same fix, and
     /// this is the half that shows the fix is not merely rounding.
-    function test_seedCurrency_seedsTheGenesisLegAfterTheRateRises() public {
+    function test_seedCurrencyStableLeg_seedsTheGenesisLegAfterTheRateRises() public {
         ControlledRateSource src = new ControlledRateSource(1_000e18);
         bytes32 id = _createWithRate("vUP", address(src), 50e18);
         MetaVifi.Currency memory c = meta.currency(id);
@@ -1329,7 +1328,7 @@ contract FactoryTest is ForkFixture {
         vm.startPrank(issuer);
         c.ft.approve(address(factory), wF);
         IERC20(Addresses.CNGN).approve(address(factory), wF / 1e12);
-        factory.seedCurrency(id);
+        factory.seedCurrencyStableLeg(id);
         vm.stopPrank();
 
         (uint256 r0, uint256 r1) = _hookOf(id).reserves();
@@ -1343,8 +1342,8 @@ contract FactoryTest is ForkFixture {
     /// indistinguishable from the general form — with an 18-dp counter leg the gap closes and
     /// value parity IS unit parity, so the correct fiat leg is `W_F` itself. `_openSsamm` and
     /// `_ssammParityPriceX96` already read this token's `decimals()`; before this change
-    /// `seedCurrency` was the one step on the construction path that did not.
-    function test_seedCurrency_scalesTheFiatLegToTheCounterLegsDecimals() public {
+    /// `seedCurrencyStableLeg` was the one step on the construction path that did not.
+    function test_seedCurrencyStableLeg_scalesTheFiatLegToTheCounterLegsDecimals() public {
         address fiat18 = address(new Fiat18());
         bytes32 id = _createWithFiat("vF18", fiat18);
         MetaVifi.Currency memory c = meta.currency(id);
@@ -1354,7 +1353,7 @@ contract FactoryTest is ForkFixture {
         vm.startPrank(issuer);
         c.ft.approve(address(factory), wF);
         IERC20(fiat18).approve(address(factory), wF);
-        factory.seedCurrency(id);
+        factory.seedCurrencyStableLeg(id);
         vm.stopPrank();
 
         (uint256 r0, uint256 r1) = _hookOf(id).reserves();
@@ -1363,7 +1362,7 @@ contract FactoryTest is ForkFixture {
         assertEq(ftReserve, wF, "the whole W_F");
         assertEq(fiatReserve, wF, "an 18-dp counter leg pairs by UNITS: the fiat leg is W_F, not W_F/1e12");
         assertEq(IERC20(fiat18).balanceOf(issuer), 0, "the Issuer's whole fiat leg went in");
-        // D36's MINIMUM_LIQUIDITY lock sits on address(0), not on any spendable holder, so it
+        // The MINIMUM_LIQUIDITY lock sits on address(0), not on any spendable holder, so it
         // is subtracted out here the same way as in the sibling genesis test above.
         SSAMMHook hook = _hookOf(id);
         assertEq(
@@ -1374,10 +1373,10 @@ contract FactoryTest is ForkFixture {
         assertGt(hook.shares(issuer), 0, "S_G > 0 from birth in this ordering too");
     }
 
-    function test_seedCurrency_revertsForAnyoneButTheIssuer() public {
+    function test_seedCurrencyStableLeg_revertsForAnyoneButTheIssuer() public {
         bytes32 id = _createNgn();
         vm.expectRevert(ViFiFactory.NotIssuer.selector);
-        factory.seedCurrency(id);
+        factory.seedCurrencyStableLeg(id);
     }
 
     /// @dev `GenesisMath.ZeroPoolLeg` guards `Y_F` floor-to-zero, but `rwaAmount = W_F /
@@ -1388,7 +1387,7 @@ contract FactoryTest is ForkFixture {
     /// O_R ~= 1333e18 and never floors this leg): `Y_F = 1` (nonzero, clears ZeroPoolLeg) but
     /// `W_F = 1e11 < 1e12`, so `rwaAmount` floors to 0 and `SSAMMHook.addLiquidity` would be
     /// asked to run with one leg empty.
-    function test_seedCurrency_refusesARwaLegThatFloorsToZero() public {
+    function test_seedCurrencyStableLeg_refusesARwaLegThatFloorsToZero() public {
         address flatRate = address(new ControlledRateSource(1e18));
         bytes32 id = factory.createCurrency(
             ViFiFactory.CurrencyParams({
@@ -1416,7 +1415,7 @@ contract FactoryTest is ForkFixture {
         vm.startPrank(issuer);
         meta.currency(id).ft.approve(address(factory), g.wF);
         vm.expectRevert(ViFiFactory.ZeroRwaLeg.selector);
-        factory.seedCurrency(id);
+        factory.seedCurrencyStableLeg(id);
         vm.stopPrank();
     }
 }

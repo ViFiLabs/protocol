@@ -10,9 +10,9 @@ import {SplitLeg} from "src/base/SplitLeg.sol";
 contract FT is SplitLeg {
     error NotMetaVifi();
 
-    constructor(string memory name_, string memory symbol_, address core_) SplitLeg(name_, symbol_, core_) {}
+    constructor(string memory name_, string memory symbol_, address metaVifi_) SplitLeg(name_, symbol_, metaVifi_) {}
 
-    function _onlyCore() internal view override {
-        if (msg.sender != core) revert NotMetaVifi();
+    function _onlyMetaVifi() internal view override {
+        if (msg.sender != metaVifi) revert NotMetaVifi();
     }
 }

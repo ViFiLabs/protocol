@@ -10,19 +10,19 @@ import {MetaVifi} from "./MetaVifi.sol";
 /// surface we IMPLEMENT, not one we call: if the shape were wrong the vault would simply
 /// never drive us correctly, and nothing would revert to say so.
 contract MetaVifiFloatStrategy is BaseStrategy {
-    MetaVifi internal immutable core;
+    MetaVifi internal immutable metaVifi;
 
-    constructor(MetaVifi core_) BaseStrategy(address(core_.usdc()), "ViFi Core Float") {
-        core = core_;
-        asset.approve(address(core_), type(uint256).max);
+    constructor(MetaVifi metaVifi_) BaseStrategy(address(metaVifi_.usdc()), "ViFi Core Float") {
+        metaVifi = metaVifi_;
+        asset.approve(address(metaVifi_), type(uint256).max);
     }
 
     function _deployFunds(uint256 amount) internal override {
-        core.putFloat(amount);
+        metaVifi.putFloat(amount);
     }
 
     function _freeFunds(uint256 amount) internal override {
-        core.drawFloat(amount);
+        metaVifi.drawFloat(amount);
     }
 
     /// @dev The core's whole NAV, not just the float: `registerCurrency` moves value out of
@@ -38,8 +38,8 @@ contract MetaVifiFloatStrategy is BaseStrategy {
     /// here, and that loss is now exactly `V_F(W_F)` -- a tenth of the provision, in
     /// dollars. `test_report_marksTheStrategyAtCoreNav` measures it.
     /// @dev What is still NOT in the report is the G-book: `S_G` is the Issuer's row on the
-    /// ssAMM hook, valued by `navG` (D26), and it is owed to Guarantors rather than to this
-    /// strategy's depositors. That side is M2c work; the L-book side is closed.
+    /// ssAMM hook, valued by `navG`, and it is owed to Guarantors rather than to this
+    /// strategy's depositors. Only the L-book is this strategy's claim.
     /// @dev PRECONDITION: `navL()` is the WHOLE L-book and is taken here as THIS strategy's
     /// claim, which holds only while this strategy is the core's sole funder of it. Today it
     /// is: `setFloatStrategy` binds one address once, A_U has no other source, and every
@@ -49,7 +49,7 @@ contract MetaVifiFloatStrategy is BaseStrategy {
     /// navL term funded from anywhere but the float, would make this over-mark the strategy
     /// by the other funder's share. Revisit before adding either.
     function _harvestAndReport() internal view override returns (uint256) {
-        return core.navL() + asset.balanceOf(address(this));
+        return metaVifi.navL() + asset.balanceOf(address(this));
     }
 
     /// @dev The load-bearing override. Yearn's allocator consults this before withdrawing;
@@ -58,6 +58,6 @@ contract MetaVifiFloatStrategy is BaseStrategy {
     /// the TokenizedStrategy singleton and is `external` — it cannot be overridden, so this
     /// is the only place the ceiling can be expressed.
     function availableWithdrawLimit(address) public view override returns (uint256) {
-        return core.maxDraw() + asset.balanceOf(address(this));
+        return metaVifi.maxDraw() + asset.balanceOf(address(this));
     }
 }

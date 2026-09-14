@@ -6,6 +6,7 @@ import {stdToml} from "@forge-std/StdToml.sol";
 import {Addresses} from "src/Addresses.sol";
 import {ChainlinkRateSource} from "src/ChainlinkRateSource.sol";
 import {ERC4626Adapter} from "src/ERC4626Adapter.sol";
+import {SUSDS_MAX_PREMIUM_BPS} from "src/SusdsAdapter.sol";
 import {MetaVifi} from "src/MetaVifi.sol";
 import {MetaVifiFloatStrategy} from "src/MetaVifiFloatStrategy.sol";
 import {SSAMMHook} from "src/SSAMMHook.sol";
@@ -77,6 +78,23 @@ library Deploy {
         require(maxGainBps != 0 && maxGainBps <= 10_000, "max_gain_bps");
     }
 
+    /// @dev `SusdsAdapter.maxPremiumBps`, how far above par sUSDS may be priced before a
+    /// deploy into that venue refuses, bps. Section 8's second bucket for `max_gain_bps`'s
+    /// reason: a ViFi risk decision an operator retunes per deployment, with the immutable
+    /// outer range left in Solidity as `SUSDS_MAX_PREMIUM_BPS` — canon's "inside the
+    /// deploy-time ranges" split (`core-maths.md:427`, the G-48 pattern).
+    /// @dev GUARDED HERE BECAUSE ONE END DOES NOT REVERT AND THE OTHER REVERTS TOO LATE. Zero
+    /// is what a missing or misspelled key parses to, and `SusdsAdapter`'s constructor accepts
+    /// it happily — the floor then sits at par, which no honest rate can clear, so every
+    /// deploy into the venue refuses and the failure surfaces on the first `deployIdle` rather
+    /// than at the deploy that caused it. The upper end DOES revert in the constructor
+    /// (`PremiumBoundTooLoose`), but reading it off config first keeps the two ends refused in
+    /// one place and names the key in the failure.
+    function resolveSusdsMaxPremiumBps(string memory toml) internal pure returns (uint256 bps) {
+        bps = _tolerantUint(toml, ".ayc.susds_max_premium_bps");
+        require(bps != 0 && bps <= SUSDS_MAX_PREMIUM_BPS, "susds_max_premium_bps");
+    }
+
     /// @notice One VFE's registration parameters, assembled from its per-currency TOML plus
     /// the two addresses a deploy produces rather than reads.
     /// @dev `rateSource` and `ssammHook` ARE ARGUMENTS, NOT KEYS, and that is section 8's
@@ -115,7 +133,7 @@ library Deploy {
         p.vpammTickSpacing = int24(toml.readInt(".currency.vpamm.tick_spacing"));
 
         // The issuer is the only free input here that nothing downstream refuses: it
-        // receives `W_F` and is the sole address that may ever call `seedCurrency`, and
+        // receives `W_F` and is the sole address that may ever call `seedCurrencyStableLeg`, and
         // `createCurrency` will hand the mint to the zero address without complaint.
         require(p.issuer != address(0), "issuer");
     }
@@ -176,7 +194,7 @@ library Deploy {
     }
 
     /// @notice The Yearn `TokenizedStrategy` singleton the float strategy delegatecalls.
-    /// @dev THE ONE GUARD THAT TURNS D67's SILENT FAILURE INTO A REFUSAL.
+    /// @dev THE ONE GUARD THAT TURNS THIS SILENT FAILURE INTO A REFUSAL.
     /// `MetaVifiFloatStrategy` extends Yearn's `BaseStrategy`, which holds no logic of its
     /// own: every vault-facing entry point — `deposit`, `withdraw`, `report`, `maxWithdraw`,
     /// the ERC-20 share surface — arrives through its fallback and is `DELEGATECALL`ed to a
@@ -186,7 +204,7 @@ library Deploy {
     /// forever with no revert anywhere to say so.
     /// @dev IT GUARDS THE CHAIN, NOT THE PIN, and the split is worth stating. The chain is a
     /// free input (`--chain-id` / `--rpc-url`) and this is where it is checked. The OTHER
-    /// half of D67 — a `forge update` or careless re-pin moving `lib/tokenized-strategy` off
+    /// half of the hazard — a `forge update` or careless re-pin moving `lib/tokenized-strategy` off
     /// the `v3.0.4` tag onto Yearn's master, whose `BaseStrategy` carries a Foundry test
     /// placeholder instead — cannot be caught from here, because this constant would still
     /// hold code while the strategy pointed elsewhere. That one is `test/FloatStrategy.t.sol`
@@ -231,7 +249,7 @@ library Deploy {
     /// `deployer`, the only address that may ever call `setFloatStrategy`, `setFactory`,
     /// `setRouter` or `setAdapter`, each exactly once. Inside a broadcast that is the
     /// `--account` keystore; `resolveOwner` is what holds it to the configured one.
-    function core(uint256 rrMax) internal returns (MetaVifi) {
+    function metaVifi(uint256 rrMax) internal returns (MetaVifi) {
         return new MetaVifi(Addresses.USDC, Addresses.POOL_MANAGER, Addresses.POSITION_MANAGER, rrMax);
     }
 
@@ -268,12 +286,12 @@ library Deploy {
     /// @notice The float vault: a Yearn tokenized strategy whose deposit is
     /// `MetaVifi.putFloat` and whose withdrawal is `drawFloat`, marked at `navL()`.
     /// @dev THIS CONTRACT IS THE `vifiUSDC` SLOT, and there is no second one to wait for.
-    /// D25 keeps the LP-facing vault RENTED — a Yearn ERC-4626 rather than a first-party
-    /// ERC-7540 async vault, "the one component nobody deploys for us" — so the whole
+    /// The LP-facing vault stays RENTED — a Yearn ERC-4626 rather than a first-party
+    /// ERC-7540 async vault, the one component nobody deploys for us — so the whole
     /// first-party half of vifiUSDC is this strategy, and Yearn's `TokenizedStrategy`
     /// singleton supplies every vault-facing entry point through its fallback. An LP
     /// deposits into the address this returns.
-    /// @dev NO POST-DEPLOY READBACK. `core` and `asset` are constructor-set immutables and
+    /// @dev NO POST-DEPLOY READBACK. `metaVifi` and `asset` are constructor-set immutables and
     /// the max approval to the core is unconditional. The free input is the CHAIN, and
     /// `checkYearnSingleton` is what refuses it, one frame before the broadcast.
     /// @dev THE YEARN ROLES ARE NOT CONFIG KEYS, and this is where that is settled.
@@ -369,8 +387,8 @@ library Deploy {
     /// @notice Searches for a CREATE2 salt at which `SSAMMHook(poolManager, a)` lands on an
     /// address whose bottom 14 bits are exactly `SSAMM_HOOK_FLAGS`.
     /// @dev THE ONE SOURCE OF TRUTH FOR THE MINE, shared by `script/03_CreateCurrency.s.sol`
-    /// and by `test/ForkFixture._deployHookFor`. A v4 hook's permissions ARE its address bits
-    /// (D28), so the hook exists only at a salt found by search — and since
+    /// and by `test/ForkFixture._deployHookFor`. A v4 hook's permissions ARE its address bits,
+    /// so the hook exists only at a salt found by search — and since
     /// `BaseCustomAccounting` binds ONE `PoolKey` one-shot, every currency needs its own.
     /// @dev `deployer` IS THE TRAP THIS SIGNATURE EXISTS TO MAKE VISIBLE. CREATE2 hashes the
     /// deployer's address, so the caller must mine against whoever really sends the create:

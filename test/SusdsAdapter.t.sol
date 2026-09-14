@@ -7,9 +7,16 @@ import {BaseAYCAdapter} from "src/BaseAYCAdapter.sol";
 import {Addresses} from "src/Addresses.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {IPSM3} from "@spark/interfaces/IPSM3.sol";
+import {Deploy} from "script/helpers/Deploy.sol";
 
-/// @notice The AYC yield venue in isolation. `core` here is a bare `makeAddr` actor, not
-/// `MetaVifi` -- the venue is gated to whatever address deployed it as `core`, and knows
+/// @notice The one thing PSM3 prices sUSDS with. Declared inline rather than imported: the
+/// tests below mock it, so they need the selector and nothing else.
+interface IRateProvider {
+    function getConversionRate() external view returns (uint256);
+}
+
+/// @notice The AYC yield venue in isolation. `metaVifi` here is a bare `makeAddr` actor, not
+/// `MetaVifi` -- the venue is gated to whatever address deployed it as `metaVifi`, and knows
 /// nothing else about the protocol, so a stand-in actor exercises the whole contract.
 contract SusdsAdapterTest is ForkFixture {
     /// @dev The venue's plausibility ceiling: a gain may not exceed 20% over the cost
@@ -18,21 +25,26 @@ contract SusdsAdapterTest is ForkFixture {
     /// went in is clamped to the basis plus this.
     uint256 internal constant MAX_GAIN_BPS = 2_000;
 
+    // How far above par sUSDS may be priced before `_deploy` refuses. Mirrors
+    // `config.toml`'s `[ayc].susds_max_premium_bps`, which is the deployed policy;
+    // `test_config_carriesAPremiumBoundTheLiveRateClears` is what keeps the two in step.
+    uint256 internal constant MAX_PREMIUM_BPS = 2_000;
+
     IERC20 internal constant USDC = IERC20(Addresses.USDC);
     IERC20 internal constant SUSDS = IERC20(Addresses.SUSDS);
     IPSM3 internal constant PSM = IPSM3(Addresses.PSM3);
 
     SusdsAdapter internal adapter;
-    address internal core = makeAddr("core");
+    address internal metaVifi = makeAddr("metaVifi");
 
     function setUp() public override {
         super.setUp();
-        adapter = new SusdsAdapter(core, MAX_GAIN_BPS);
+        adapter = new SusdsAdapter(metaVifi, MAX_GAIN_BPS, MAX_PREMIUM_BPS);
     }
 
     function _deposit(uint256 usdcIn) internal {
-        fundUSDC(core, usdcIn);
-        vm.startPrank(core);
+        fundUSDC(metaVifi, usdcIn);
+        vm.startPrank(metaVifi);
         USDC.approve(address(adapter), usdcIn);
         adapter.deposit(usdcIn);
         vm.stopPrank();
@@ -51,10 +63,10 @@ contract SusdsAdapterTest is ForkFixture {
         _deposit(usdcIn);
 
         uint256 recoverable = adapter.valuationInUSDC();
-        vm.prank(core);
-        adapter.withdrawExact(recoverable, core);
+        vm.prank(metaVifi);
+        adapter.withdrawExact(recoverable, metaVifi);
 
-        assertEq(USDC.balanceOf(core), recoverable, "the core received exactly what it asked to withdraw");
+        assertEq(USDC.balanceOf(metaVifi), recoverable, "the core received exactly what it asked to withdraw");
         assertEq(
             usdcIn - recoverable,
             2,
@@ -95,24 +107,24 @@ contract SusdsAdapterTest is ForkFixture {
         fundUSDC(address(this), 1_000e6);
         USDC.approve(address(adapter), 1_000e6);
 
-        vm.expectRevert(BaseAYCAdapter.NotCore.selector);
+        vm.expectRevert(BaseAYCAdapter.NotMetaVifi.selector);
         adapter.deposit(1_000e6);
     }
 
     function test_withdrawExact_revertsForAnyoneButTheCore() public {
         _deposit(1_000e6);
 
-        vm.expectRevert(BaseAYCAdapter.NotCore.selector);
+        vm.expectRevert(BaseAYCAdapter.NotMetaVifi.selector);
         adapter.withdrawExact(1, address(this));
     }
 
-    /// @dev The constructor's own guard, exercised because `ZeroCore` is declared on the
-    /// produced interface and a zero `core` would leave the venue permanently ungated
-    /// (`onlyCore` would then admit only address(0), which is unreachable as a `msg.sender`
+    /// @dev The constructor's own guard, exercised because `ZeroMetaVifi` is declared on the
+    /// produced interface and a zero `metaVifi` would leave the venue permanently ungated
+    /// (`onlyMetaVifi` would then admit only address(0), which is unreachable as a `msg.sender`
     /// but also unfixable -- there is no setter).
-    function test_constructor_revertsForZeroCore() public {
-        vm.expectRevert(BaseAYCAdapter.ZeroCore.selector);
-        new SusdsAdapter(address(0), MAX_GAIN_BPS);
+    function test_constructor_revertsForZeroMetaVifi() public {
+        vm.expectRevert(BaseAYCAdapter.ZeroMetaVifi.selector);
+        new SusdsAdapter(address(0), MAX_GAIN_BPS, MAX_PREMIUM_BPS);
     }
 
     /// @dev THE VALUATION IS BALANCE-FED, AND THIS IS WHAT BOUNDS IT. Every ledger in
@@ -143,12 +155,112 @@ contract SusdsAdapterTest is ForkFixture {
         _deposit(10_000e6);
         assertEq(adapter.principal(), 10_000e6, "up by the deposit");
 
-        vm.prank(core);
-        adapter.withdrawExact(4_000e6, core);
+        vm.prank(metaVifi);
+        adapter.withdrawExact(4_000e6, metaVifi);
         assertEq(adapter.principal(), 6_000e6, "and down by the withdrawal");
     }
 
-    /// @dev D24 requires every AYC venue to settle a withdrawal in the same transaction.
+    /*  the par-anchored swap bounds  */
+
+    /// @dev THE DEPLOY FLOOR BINDS ON THE LIVE RATE, WITH NO MOCK AT ALL, which is what
+    /// separates it from the bound it replaced. The old `_deploy` passed
+    /// `PSM.previewSwapExactIn(...)` as `minAmountOut`, and `previewSwapExactIn` and
+    /// `swapExactIn` both resolve through `PSM3._getSwapQuote` against the same
+    /// `getConversionRate()` read -- so no rate, real or mocked, could ever make
+    /// `require(amountOut >= minAmountOut)` fire. The floor is par discounted by
+    /// `maxPremiumBps` instead, so an adapter built with a premium bound under the live
+    /// premium refuses its own first deposit.
+    /// @dev 1_000 BPS IS ONE BOUND UNDER THE LIVE FIGURE, not an arbitrary tight number: the
+    /// premium is asserted here off the rate provider itself, so the choice is anchored to
+    /// measured state rather than to a literal that a rate change would quietly invalidate.
+    function test_deploy_refusesAPremiumPastTheBound() public {
+        uint256 rate = IRateProvider(PSM.rateProvider()).getConversionRate();
+        uint256 livePremiumBps = (rate * 10_000) / 1e27 - 10_000;
+        assertGt(livePremiumBps, 1_000, "not vacuous: the live premium really is past the tight bound");
+        assertLt(livePremiumBps, MAX_PREMIUM_BPS, "and inside the one the fixture ships");
+
+        SusdsAdapter tight = new SusdsAdapter(metaVifi, MAX_GAIN_BPS, 1_000);
+        fundUSDC(metaVifi, 1_000e6);
+        vm.startPrank(metaVifi);
+        USDC.approve(address(tight), 1_000e6);
+        vm.expectRevert(bytes("PSM3/amountOut-too-low"));
+        tight.deposit(1_000e6);
+        vm.stopPrank();
+    }
+
+    /// @dev THE THREAT THE FLOOR EXISTS FOR: a rate provider reporting sUSDS far above its
+    /// true value makes `usdcAmount` dollars buy proportionally less of it, so the adapter
+    /// hands over real money for a position that cannot buy it back. PSM3 reads the rate
+    /// live and unconditionally (`PSM3._convertToSUsds`), so the venue itself offers nothing
+    /// against this; the par anchor is the only reference that does not move with the rate.
+    /// @dev Mocking the rate provider is the point rather than a shortcut. It is an external
+    /// dependency this adapter cannot verify and which genuinely can report a wrong number,
+    /// so this is the state the guard is for -- not a value PSM3's own constructor rejects.
+    function test_deploy_refusesARateProviderReportingSusdsFarAbovePar() public {
+        vm.mockCall(PSM.rateProvider(), abi.encodeWithSignature("getConversionRate()"), abi.encode(uint256(2e27)));
+
+        fundUSDC(metaVifi, 1_000e6);
+        vm.startPrank(metaVifi);
+        USDC.approve(address(adapter), 1_000e6);
+        vm.expectRevert(bytes("PSM3/amountOut-too-low"));
+        adapter.deposit(1_000e6);
+        vm.stopPrank();
+    }
+
+    /// @dev THE WITHDRAW CEILING IS PAR AND IT NEEDS NO TOLERANCE, because a savings vault's
+    /// conversion rate is at or above `1e27` by construction: buying `usdcAmount` USDC costs
+    /// `usdcAmount * 1e12 * 1e27 / rate` sUSDS wei, which is par or less at any honest rate.
+    /// A rate BELOW par inverts that, and the bound it replaced -- `SUSDS.balanceOf(this)`,
+    /// "spend whatever it takes" -- would have paid it out of the whole position.
+    /// @dev THE POSITION IS DELIBERATELY AMPLE, so the refusal is the ceiling and not a
+    /// failed transfer: 10,000 USDC in buys ~9,024e18 sUSDS, and 100 USDC out at the mocked
+    /// rate costs ~111e18, far inside the balance. `require(amountIn <= maxAmountIn)` is what
+    /// fires (`PSM3.sol:148`), which the revert string pins.
+    function test_withdrawExact_refusesPayingMoreThanParForTheDollarsOut() public {
+        _deposit(10_000e6);
+        uint256 held = SUSDS.balanceOf(address(adapter));
+
+        vm.mockCall(PSM.rateProvider(), abi.encodeWithSignature("getConversionRate()"), abi.encode(uint256(0.9e27)));
+        assertGt(held, PSM.previewSwapExactOut(Addresses.SUSDS, Addresses.USDC, 100e6), "the position can pay it");
+        assertGt(
+            PSM.previewSwapExactOut(Addresses.SUSDS, Addresses.USDC, 100e6),
+            100e6 * 1e12,
+            "and the sub-par rate really does put the cost past par"
+        );
+
+        vm.prank(metaVifi);
+        vm.expectRevert(bytes("PSM3/amountIn-too-high"));
+        adapter.withdrawExact(100e6, metaVifi);
+    }
+
+    /// @dev The constructor's guard on the one free numeric input it takes. A premium bound
+    /// this wide admits a rate of 1.5 USDS per sUSDS, which is not a bound on anything the
+    /// savings rate will reach in this venue's life, so the value is a typo rather than a
+    /// policy and the deploy is refused with the figure in the payload.
+    function test_constructor_refusesAPremiumBoundThatIsNotABound() public {
+        vm.expectRevert(abi.encodeWithSelector(SusdsAdapter.PremiumBoundTooLoose.selector, 5_001));
+        new SusdsAdapter(metaVifi, MAX_GAIN_BPS, 5_001);
+    }
+
+    /// @notice THE DEPLOYED POLICY IS THE CONFIG VALUE, NOT THIS FILE'S LITERAL, so the two
+    /// are asserted equal and the config one is asserted to actually clear the live rate. A
+    /// key renamed or mistyped parses to zero and `Deploy.resolveSusdsMaxPremiumBps` refuses
+    /// it here rather than at a deploy; a value under the live premium would refuse every
+    /// `deployIdle` after a green deployment, which is the failure this catches early.
+    /// @dev It reads the COMMITTED `config.toml` rather than a fixture string, which is the
+    /// point: the number an operator ships is the number under test. The margin is only
+    /// asserted to be positive, not to be any particular size -- the size is a risk appetite
+    /// and the file says so, while "it must clear the live rate at all" is arithmetic.
+    function test_config_carriesAPremiumBoundTheLiveRateClears() public view {
+        uint256 configured = Deploy.resolveSusdsMaxPremiumBps(vm.readFile("config.toml"));
+        assertEq(configured, MAX_PREMIUM_BPS, "the fixture tracks the deployed policy");
+
+        uint256 rate = IRateProvider(PSM.rateProvider()).getConversionRate();
+        uint256 livePremiumBps = (rate * 10_000) / 1e27 - 10_000;
+        assertGt(configured, livePremiumBps, "and the bound clears the live premium, so a deploy can land");
+    }
+
+    /// @dev Every AYC venue must settle a withdrawal in the same transaction.
     /// Making it queryable is what lets a queued-redemption venue be refused at admission
     /// rather than at the first swap that cannot settle.
     function test_isSynchronous_saysSo() public view {

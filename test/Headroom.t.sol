@@ -19,8 +19,7 @@ import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 /// where `maxDraw()` handed it to the float strategy — so `GenesisMath:52`'s `g.cU` had no
 /// consumer, `RR = S_U/S_R` could not be computed, and the yield mark had nowhere
 /// canon-shaped to land. All three close here.
-/// @dev THERE IS NO `Currency.cU` FIELD AND THAT IS THE MILESTONE'S ONE DELIBERATE
-/// DEPARTURE FROM ITS OWN PLAN. Canon defines `C_U = S_U - S_R` as an IDENTITY
+/// @dev THERE IS NO `Currency.cU` FIELD AND THAT IS DELIBERATE. Canon defines `C_U = S_U - S_R` as an IDENTITY
 /// (`core-maths.md:72`, `:100`, `:149`) and leaves it out of the four-term escrow
 /// `E_U = S_U + Q_U + B_U + H_U` — Theorem 1 prints `Delta C_U` after the bar for exactly
 /// that reason (`:596`). A stored fifth bucket would have four sites to drift from the
@@ -79,20 +78,20 @@ contract HeadroomTest is ForkFixture {
     /// @dev A core and its factory at a chosen `RR^max`. Taken as a parameter because the
     /// cap is a constructor immutable, so the at-the-cap boundary below cannot be reached by
     /// moving the state — it needs a differently-capped core.
-    function _deployAt(uint256 cap) internal returns (MetaVifi core, ViFiFactory f) {
-        core = new MetaVifi(Addresses.USDC, Addresses.POOL_MANAGER, Addresses.POSITION_MANAGER, cap);
+    function _deployAt(uint256 cap) internal returns (MetaVifi metaVifi, ViFiFactory f) {
+        metaVifi = new MetaVifi(Addresses.USDC, Addresses.POOL_MANAGER, Addresses.POSITION_MANAGER, cap);
         // `lp` stands in for the Task-9 float strategy, as every other suite binds it: the
         // float pair is gated, so `_fillFloat` reverts `NotFloatStrategy` without this.
-        core.setFloatStrategy(lp);
-        f = new ViFiFactory(core);
-        core.setFactory(address(f));
+        metaVifi.setFloatStrategy(lp);
+        f = new ViFiFactory(metaVifi);
+        metaVifi.setFactory(address(f));
     }
 
-    function _fillFloat(MetaVifi core, uint256 amount) internal {
+    function _fillFloat(MetaVifi metaVifi, uint256 amount) internal {
         fundUSDC(lp, amount);
         vm.startPrank(lp);
-        IERC20(Addresses.USDC).approve(address(core), amount);
-        core.putFloat(amount);
+        IERC20(Addresses.USDC).approve(address(metaVifi), amount);
+        metaVifi.putFloat(amount);
         vm.stopPrank();
     }
 
@@ -253,7 +252,7 @@ contract HeadroomTest is ForkFixture {
 
     /// @dev Canon's actor for P6 is GOVERNANCE — the deploy is "a *spend* of the capital
     /// owners' money in defense of a strengthening currency, gated accordingly" (`:420`) —
-    /// and with RBAC out of this milestone that is the deployer here, as it is for
+    /// and with no RBAC in this POC that is the deployer here, as it is for
     /// `pushToHub` and `addDepth`. Pinned by selector: a bare `expectRevert` would pass with
     /// the gate deleted, because `_currency` reverts on the line after it.
     /// @dev The prank is spent on `deployHubToHeadroom` and nothing before it — no view call
@@ -359,14 +358,14 @@ contract HeadroomTest is ForkFixture {
     /// — so the boundary itself does not harvest. That is the sharpest available statement of
     /// the comparison: an implementation using `>=` passes every other test in this file.
     function test_convertExcessHeadroom_refusesAtAndBelowTheCap() public {
-        (MetaVifi core, ViFiFactory f) = _deployAt(GENESIS_RR);
-        _fillFloat(core, GENESIS_FLOAT);
+        (MetaVifi metaVifi, ViFiFactory f) = _deployAt(GENESIS_RR);
+        _fillFloat(metaVifi, GENESIS_FLOAT);
         bytes32 id = _createCurrency(f, "vCAP", PROVISION);
 
-        assertEq(core.rr(id), GENESIS_RR, "the genesis state sits exactly on this core's cap");
+        assertEq(metaVifi.rr(id), GENESIS_RR, "the genesis state sits exactly on this core's cap");
 
         vm.expectRevert(abi.encodeWithSelector(MetaVifi.HeadroomWithinCap.selector, GENESIS_RR, GENESIS_RR));
-        core.convertExcessHeadroom(id);
+        metaVifi.convertExcessHeadroom(id);
     }
 
     /// @dev THE RETAINED LEG ROUNDS UP, and this is the only test that can see it: at
@@ -379,8 +378,8 @@ contract HeadroomTest is ForkFixture {
     /// harvest the purse a unit BELOW the cap on every call that does not divide exactly.
     function test_convertExcessHeadroom_roundsTheRetainedLegUp() public {
         uint256 cap = 1e18 + 1;
-        (MetaVifi core, ViFiFactory f) = _deployAt(cap);
-        _fillFloat(core, GENESIS_FLOAT);
+        (MetaVifi metaVifi, ViFiFactory f) = _deployAt(cap);
+        _fillFloat(metaVifi, GENESIS_FLOAT);
         bytes32 id = _createCurrency(f, "vRND", PROVISION);
 
         // The two roundings, written out rather than named, so the assertion is arithmetic
@@ -389,11 +388,11 @@ contract HeadroomTest is ForkFixture {
         uint256 retainedCeiled = retainedFloored + 1;
         assertEq(retainedFloored, GENESIS_SR, "the cap is a hair over par, so the floor loses the hair");
 
-        uint256 e = core.convertExcessHeadroom(id);
+        uint256 e = metaVifi.convertExcessHeadroom(id);
 
         assertEq(e, PROVISION - retainedCeiled, "the harvest is against the CEILED retention");
         assertEq(e, PROVISION - retainedFloored - 1, "one raw unit less than a floor would have taken");
-        assertGe(core.cU(id), (cap - 1e18) * GENESIS_SR / 1e18, "so C_U is left at or above the cap, never under");
+        assertGe(metaVifi.cU(id), (cap - 1e18) * GENESIS_SR / 1e18, "so C_U is left at or above the cap, never under");
     }
 
     function test_convertExcessHeadroom_revertsForAnUnknownCurrency() public {

@@ -13,18 +13,18 @@ import {Addresses} from "./Addresses.sol";
 /// paid in; everything a subclass adds speaks the venue's own asset. `SusdsAdapter` needs
 /// its own subclass precisely because sUSDS's asset is USDS rather than USDC, so its hooks
 /// carry a PSM3 conversion. A venue whose `asset()` is already USDC is three one-line hooks.
-/// @dev The shape is `univifi`'s `BaseAYCAdapter`, adopted rather than lifted (D20). What is
+/// @dev The shape is `univifi`'s `BaseAYCAdapter`, adopted rather than lifted. What is
 /// deliberately NOT here yet, because one venue cannot exercise it: per-adapter exposure
 /// caps, the Curator admission role, haircuts, and `nonReentrant`. Those arrive with the
 /// second venue, along with the core-side registry.
 abstract contract BaseAYCAdapter {
     using SafeERC20 for IERC20;
 
-    error NotCore();
-    error ZeroCore();
+    error NotMetaVifi();
+    error ZeroMetaVifi();
 
     /// @notice The only address that may move this venue's money.
-    address internal immutable core;
+    address internal immutable metaVifi;
 
     /// @notice The plausibility ceiling on a gain, in basis points over the cost basis.
     /// @dev Fixed at construction rather than Curator-settable: this POC has no Curator
@@ -41,19 +41,19 @@ abstract contract BaseAYCAdapter {
 
     IERC20 internal constant USDC = IERC20(Addresses.USDC);
 
-    modifier onlyCore() {
-        if (msg.sender != core) revert NotCore();
+    modifier onlyMetaVifi() {
+        if (msg.sender != metaVifi) revert NotMetaVifi();
         _;
     }
 
-    constructor(address core_, uint256 maxGainBps_) {
-        if (core_ == address(0)) revert ZeroCore();
-        core = core_;
+    constructor(address metaVifi_, uint256 maxGainBps_) {
+        if (metaVifi_ == address(0)) revert ZeroMetaVifi();
+        metaVifi = metaVifi_;
         maxGainBps = maxGainBps_;
     }
 
     /// @notice Takes `usdcIn` from the core and puts it to work in the venue.
-    function deposit(uint256 usdcIn) external onlyCore {
+    function deposit(uint256 usdcIn) external onlyMetaVifi {
         USDC.safeTransferFrom(msg.sender, address(this), usdcIn);
         _deploy(usdcIn);
         principal += usdcIn;
@@ -63,13 +63,13 @@ abstract contract BaseAYCAdapter {
     /// @dev EXACT-OUT IS THE PRIMITIVE, not a convenience. The core must be able to pay a
     /// precise number of dollars — a swap leg, a Yearn `freeFunds` — so the venue's rounding
     /// has to land on the venue rather than leave the core a unit short of paying someone.
-    /// It is also why ERC-5115 was declined as this surface (D34): its `redeem` is
+    /// It is also why ERC-5115 was declined as this surface: its `redeem` is
     /// exact-shares-in, with no exact-token-out form.
     /// @dev The basis floors at zero rather than underflowing. Withdrawals consume marginally
     /// more of the position than they deliver, so over many round trips the basis drifts
     /// above the true figure — which loosens the ceiling rather than tightening it, and a
     /// loose ceiling refuses nothing honest.
-    function withdrawExact(uint256 usdcOut, address to) external onlyCore {
+    function withdrawExact(uint256 usdcOut, address to) external onlyMetaVifi {
         _withdraw(usdcOut, to);
         principal = usdcOut > principal ? 0 : principal - usdcOut;
     }
@@ -94,7 +94,8 @@ abstract contract BaseAYCAdapter {
     }
 
     /// @notice Whether a withdrawal settles in the same transaction.
-    /// @dev Deliberately unimplemented here. D24 requires it of every venue, and forcing
+    /// @dev Deliberately unimplemented here. Every AYC venue must settle a withdrawal in the
+    /// same transaction that asks for it, and forcing
     /// each subclass to answer means a queued-redemption venue is refused at admission
     /// rather than at the first swap that cannot settle. A default of `true` would let a
     /// new venue inherit the claim without anyone deciding it.

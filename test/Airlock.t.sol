@@ -28,7 +28,7 @@ import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 /// the wrong place.
 /// @dev THE SPLIT IS NAV-NEUTRAL AND THAT IS THE HARD PART. The dollars change LEDGER, not
 /// LOCATION, so `navL()` may not move by a single unit — which is exactly why the collapse
-/// survived four milestones: nothing arithmetic was ever wrong, only access control was.
+/// went unnoticed: nothing arithmetic was ever wrong, only access control was.
 /// `test_split_doesNotMoveNavL` is the headline, pinned against a value measured on the
 /// pre-split build.
 contract AirlockTest is ForkFixture {
@@ -130,7 +130,7 @@ contract AirlockTest is ForkFixture {
     /*             The headline: the split moves no value          */
     /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
 
-    /// @dev THE ONE PROPERTY THE WHOLE MILESTONE RESTS ON. `navL()` after the split must be
+    /// @dev THE ONE PROPERTY THE WHOLE SPLIT RESTS ON. `navL()` after the split must be
     /// bit-identical to `navL()` before it, because the buffer's dollars changed which
     /// ledger names them and not where they are. A `navL()` that fell has destroyed
     /// `zeta*Delta^gen_U` of vault equity per currency; one that rose has invented it.
@@ -138,7 +138,7 @@ contract AirlockTest is ForkFixture {
     /// is an integer in the same USDC 6-dp domain — `aU -= hub`, then `hU`/`sU` against each
     /// other — and `navL()` adds `H_U` and `C_U` at par, outside the WAD truncation the two
     /// marks share. There is no rounding anywhere on the path for a tolerance to absorb.
-    /// @dev IT SURVIVED THE SECOND HALF OF THE MILESTONE UNCHANGED, which is the sharper
+    /// @dev IT SURVIVED THE GENESIS COMPOSITION UNCHANGED, which is the sharper
     /// claim. When this was written the buffer stopped in `c.hU`; genesis now composes the
     /// float leg with P6 and it ends in `C_U` instead. The golden value did not move, because
     /// `navL()` reads both terms at par and the dollars only changed which of the two names
@@ -268,7 +268,7 @@ contract AirlockTest is ForkFixture {
     /*                  Genesis, and its known gap                 */
     /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
 
-    /// @dev `GenesisMath.g.cU` had no consumer for four milestones; this is the assertion
+    /// @dev `GenesisMath.g.cU` once had no consumer; this is the assertion
     /// that it has one, and that it lands where the library's name says it does.
     /// @dev THE KNOWN INTERMEDIATE IS CLOSED, and this is where it closes. Canon's Definition
     /// 10 (`core-maths.md:566`) says the genesis state is `S_U = E_U = Delta^gen_U`,
@@ -319,7 +319,7 @@ contract AirlockTest is ForkFixture {
     }
 
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
-    /*                 The singleton bound, D31                    */
+    /*                     The singleton bound                     */
     /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
 
     /// @dev Adding a bucket must not break canon's singleton bound
@@ -354,7 +354,7 @@ contract AirlockTest is ForkFixture {
     /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
 
     /// @dev The float leg is gated, and to the deployer rather than to the strategy — RBAC
-    /// is out of scope for this milestone, so canon's Allocator is the deployer here. Pinned
+    /// is out of scope for this POC, so canon's Allocator is the deployer here. Pinned
     /// by selector: a bare `expectRevert` passes with the guard deleted, because `_currency`
     /// would revert on the unknown id a line later.
     function test_pushToHub_revertsForAnyoneButTheDeployer() public {

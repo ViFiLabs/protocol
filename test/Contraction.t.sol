@@ -22,7 +22,7 @@ import {LiquidityAmounts} from "v4-core/test/utils/LiquidityAmounts.sol";
 import {Hooks} from "v4-core/src/libraries/Hooks.sol";
 import {HookMiner} from "v4-periphery/test/shared/HookMiner.sol";
 
-/// @notice `MetaVifi.contraction`, canon's P2 exit (task 3; `core-maths.md:294` Definition 7,
+/// @notice `MetaVifi.contraction`, canon's P2 exit (`core-maths.md:294` Definition 7,
 /// `:345-351`) -- the mirror of `Expansion.t.sol`'s entry: a holder buys back R from the vpAMM
 /// with part of their committed fiat, exercises it against the rest at `P_R`, and is paid
 /// the redeemed dollars.
@@ -199,7 +199,7 @@ contract ContractionTest is ForkFixture {
     /// canon's own correction against `vfe-maths` §4.2 (`:355`), which double-counts the
     /// swap leg because `Delta^swap_F` lands inside `Y_F`, still part of `S_F`.
     /// @dev Production change this catches: burning `exitF - refund` (or `exitF`) instead
-    /// of `Delta^opt_R * P_R` alone -- proven by mutation in Step 5 of the task report.
+    /// of `Delta^opt_R * P_R` alone -- proven by mutation.
     function test_contraction_burnsOnlyTheExercisedFiat() public {
         bytes32 id = _createNgn();
         address holder = makeAddr("holder");
@@ -259,7 +259,7 @@ contract ContractionTest is ForkFixture {
 
     /// @notice The R-location invariant, `S_R = X_R + Z_R` (`core-maths.md:150`), asserted
     /// over REAL balances -- `contraction` is the second, opposite-direction operation that
-    /// moves R between its two locations (ledger ruling D1), mirroring
+    /// moves R between its two locations, mirroring
     /// `test_expansion_holdsTheRLocationInvariant` exactly.
     function test_contraction_holdsTheRLocationInvariant() public {
         bytes32 id = _createNgn();
@@ -272,11 +272,11 @@ contract ContractionTest is ForkFixture {
         uint256 pooled = c.rt.balanceOf(Addresses.POOL_MANAGER);
         assertEq(c.rt.totalSupply(), pooled + c.zR, "S_R = X_R + Z_R over real balances");
         assertEq(c.rt.balanceOf(address(meta)), c.zR, "the core holds exactly Z_R");
-        assertEq(c.rt.balanceOf(address(router)), 0, "the router holds no R at rest (D5)");
+        assertEq(c.rt.balanceOf(address(router)), 0, "the router holds no R at rest");
     }
 
     /// @notice A contraction succeeds, and pays correctly, while the float is sitting in
-    /// sUSDS (M2c) -- ruling D2. The friction the venue round trip keeps lands on `aU`,
+    /// sUSDS. The friction the venue round trip keeps lands on `aU`,
     /// never on the currency's own escrow.
     /// @dev Deploys `_idle()`, the LIVE idle balance, rather than a fixed literal: a fixed
     /// amount under the true idle balance would leave idle USDC behind and make `_fund` a
@@ -331,16 +331,16 @@ contract ContractionTest is ForkFixture {
 
     /// @dev A currency with `provision = 1e6` (1 USDC) lands its vpAMM position at
     /// `L ~= sqrt(X_R*Y_F) ~ 4.08e18` -- verified below -- comfortably under the
-    /// `L ~ 9.2e18` threshold task 4a's review derived (`review-4a-report.md`): the sqrt-price
+    /// `L ~ 9.2e18` threshold: the sqrt-price
     /// step needed to exhaust `int128` on `amountCalculated` only reaches
     /// `sqrtPriceLimitX96` (a genuine short fill) below that line; above it,
     /// `SafeCastOverflow` fires first and `IncompleteFill` is unreachable, which is exactly
-    /// what task 4a's own fixture (`L ~ 4.1e23`) proved.
+    /// what the standard fixture (`L ~ 4.1e23`) proves.
     uint256 internal constant PARTIAL_FILL_PROVISION = 1e6;
 
     /// @dev The exit fiat that drives `ExitMath.optimalR` to within single-digit wei of
-    /// `xR` on THIS pool -- measured, not guessed (see the task report's Decisions
-    /// section for the sweep). `Y_F*x/(X_R-x)` diverges so fast approaching the pole that
+    /// `xR` on THIS pool -- measured by a sweep, not guessed. `Y_F*x/(X_R-x)` diverges so fast
+    /// approaching the pole that
     /// getting within a few wei of a ~5e17-wei `X_R` costs on the order of 1e37-1e38 of
     /// committed fiat, dwarfing anything a real `expansion` could fund without an even larger
     /// forward swap on the SAME thin pool tripping its own `IncompleteFill` first.
@@ -398,11 +398,11 @@ contract ContractionTest is ForkFixture {
         vm.revertToState(snap);
     }
 
-    /// @notice `ViFiRouter.IncompleteFill` -- the guard task 4a's review proved real but
-    /// could not reach at the standard fixture's liquidity (`L ~ 4.1e23`, where
+    /// @notice `ViFiRouter.IncompleteFill` -- a guard that is real but unreachable at the
+    /// standard fixture's liquidity (`L ~ 4.1e23`, where
     /// `SafeCastOverflow` fires first). It IS reachable below `L ~ 9.2e18`, which a
-    /// small-`provision` currency genuinely produces (review-4a-report.md's own estimate:
-    /// "a currency provisioned at ~1 USDC lands at L ~= 4e18").
+    /// small-`provision` currency genuinely produces: a currency provisioned at ~1 USDC
+    /// lands at `L ~= 4e18`.
     /// @dev The MECHANISM is genuine: this is the same `swapFForRExactOut` executed against
     /// the same real pool a direct router call would hit, and `contraction`'s own `optR`
     /// selection is what lands `rOut` in the short-fill window -- nothing about the swap
@@ -444,7 +444,7 @@ contract ContractionTest is ForkFixture {
     /// lock-step with the FT it mints (`Delta_F/Delta_R = O_R`, the genesis ratio itself),
     /// so the reachable fraction of `X_R` converges to a fixed ceiling well short of what
     /// `IncompleteFill` needs regardless of round count (measured: six escalating rounds
-    /// converged near 99%, never closer -- see the task report's Decisions section).
+    /// converged near 99%, never closer).
     /// @dev `_mint` (via the harness), NOT a bare `ft.mint`, is what supplies the FT
     /// `_fundCoreWithFt` parks: a bare `ft.mint` raises `ft.totalSupply()` without
     /// `rt.totalSupply()`, corrupting `pR(id)` and making `contraction`'s own `optR`

@@ -7,14 +7,14 @@ import {MetaVifi} from "src/MetaVifi.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 
 contract FloatTest is ForkFixture {
-    MetaVifi internal core;
+    MetaVifi internal metaVifi;
 
     function setUp() public override {
         super.setUp();
-        core = _deployCore();
+        metaVifi = _deployCore();
         // lp stands in for the Task-9 float strategy: only the bound address may call
         // putFloat/drawFloat, so every happy-path test below binds it up front.
-        core.setFloatStrategy(lp);
+        metaVifi.setFloatStrategy(lp);
     }
 
     /// @dev Deploys a fresh, unbound MetaVifi, for the tests that need to observe behavior
@@ -36,14 +36,14 @@ contract FloatTest is ForkFixture {
     function test_putFloat_increasesAu() public {
         fundUSDC(lp, 500e6);
         vm.startPrank(lp);
-        IERC20(Addresses.USDC).approve(address(core), 500e6);
-        core.putFloat(200e6);
-        assertEq(core.aU(), 200e6, "float after the first deposit");
-        core.putFloat(300e6);
+        IERC20(Addresses.USDC).approve(address(metaVifi), 500e6);
+        metaVifi.putFloat(200e6);
+        assertEq(metaVifi.aU(), 200e6, "float after the first deposit");
+        metaVifi.putFloat(300e6);
         vm.stopPrank();
 
-        assertEq(core.aU(), 500e6, "float accumulates across deposits");
-        assertEq(IERC20(Addresses.USDC).balanceOf(address(core)), 500e6, "core custodied the USDC");
+        assertEq(metaVifi.aU(), 500e6, "float accumulates across deposits");
+        assertEq(IERC20(Addresses.USDC).balanceOf(address(metaVifi)), 500e6, "core custodied the USDC");
         assertEq(IERC20(Addresses.USDC).balanceOf(lp), 0, "caller's USDC actually left");
     }
 
@@ -53,14 +53,14 @@ contract FloatTest is ForkFixture {
     function test_drawFloat_returnsUsdc() public {
         fundUSDC(lp, 500e6);
         vm.startPrank(lp);
-        IERC20(Addresses.USDC).approve(address(core), 500e6);
-        core.putFloat(500e6);
-        core.drawFloat(200e6);
+        IERC20(Addresses.USDC).approve(address(metaVifi), 500e6);
+        metaVifi.putFloat(500e6);
+        metaVifi.drawFloat(200e6);
         vm.stopPrank();
 
-        assertEq(core.aU(), 300e6, "float after draw");
+        assertEq(metaVifi.aU(), 300e6, "float after draw");
         assertEq(IERC20(Addresses.USDC).balanceOf(lp), 200e6, "returned");
-        assertEq(IERC20(Addresses.USDC).balanceOf(address(core)), 300e6, "core balance fell by the draw");
+        assertEq(IERC20(Addresses.USDC).balanceOf(address(metaVifi)), 300e6, "core balance fell by the draw");
     }
 
     /// @dev Asserts the exact custom error and its arguments, not a bare revert — a bare
@@ -69,10 +69,10 @@ contract FloatTest is ForkFixture {
     function test_drawFloat_revertsAboveMaxDraw() public {
         fundUSDC(lp, 500e6);
         vm.startPrank(lp);
-        IERC20(Addresses.USDC).approve(address(core), 500e6);
-        core.putFloat(500e6);
+        IERC20(Addresses.USDC).approve(address(metaVifi), 500e6);
+        metaVifi.putFloat(500e6);
         vm.expectRevert(abi.encodeWithSelector(MetaVifi.DrawExceedsMax.selector, 600e6, 500e6));
-        core.drawFloat(600e6);
+        metaVifi.drawFloat(600e6);
         vm.stopPrank();
     }
 
@@ -104,9 +104,9 @@ contract FloatTest is ForkFixture {
     function test_putFloat_revertsIfCallerNotStrategy() public {
         fundUSDC(issuer, 500e6);
         vm.startPrank(issuer);
-        IERC20(Addresses.USDC).approve(address(core), 500e6);
+        IERC20(Addresses.USDC).approve(address(metaVifi), 500e6);
         vm.expectRevert(MetaVifi.NotFloatStrategy.selector);
-        core.putFloat(500e6);
+        metaVifi.putFloat(500e6);
         vm.stopPrank();
     }
 
@@ -115,20 +115,20 @@ contract FloatTest is ForkFixture {
     function test_drawFloat_revertsIfCallerNotStrategy() public {
         fundUSDC(lp, 500e6);
         vm.startPrank(lp);
-        IERC20(Addresses.USDC).approve(address(core), 500e6);
-        core.putFloat(500e6);
+        IERC20(Addresses.USDC).approve(address(metaVifi), 500e6);
+        metaVifi.putFloat(500e6);
         vm.stopPrank();
 
         vm.prank(issuer);
         vm.expectRevert(MetaVifi.NotFloatStrategy.selector);
-        core.drawFloat(100e6);
+        metaVifi.drawFloat(100e6);
     }
 
     /// @dev setUp already bound floatStrategy to lp once; a second bind, even to a
     /// different address and even from the deployer itself, must be refused.
     function test_setFloatStrategy_revertsIfAlreadyBound() public {
         vm.expectRevert(MetaVifi.FloatStrategyAlreadySet.selector);
-        core.setFloatStrategy(makeAddr("otherStrategy"));
+        metaVifi.setFloatStrategy(makeAddr("otherStrategy"));
     }
 
     /// @dev Only the address that deployed the core (this test contract, via setUp's

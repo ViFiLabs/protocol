@@ -11,7 +11,7 @@ import {Addresses} from "src/Addresses.sol";
 /// nonzero `vpammFee` (`VpammFeeUnsupported`) before either pool opens, so the round trip this
 /// file used to drive through a fee-bearing vpAMM can no longer be constructed. The two
 /// fee-bearing tests below assert that refusal directly and keep the measured figures in their
-/// docblocks as the reason M5 exists.
+/// docblocks as the reason the refusal exists.
 /// @dev WHAT CANON SPECIFIES, so the divergence has something to be measured against. There is
 /// ONE fee rate `gamma`, and `alpha + beta = 1` splits its proceeds between two CLAIMANTS
 /// (`:107`): `Q_U` takes the `alpha` share as the vault LPs' income and sits inside `NAV_LP`
@@ -51,7 +51,7 @@ contract FeeParityTest is RouteTest {
         assertEq(ROUTE_IN - back, 1, "fee-free: the user loses one raw unit to rounding");
         // MEASURED, and my first guess of 0 was wrong: the user's rounding loss becomes the
         // vault's gain. Conservation, not leakage -- the unit the floored exit declines to pay
-        // out stays in the marks, which is what M3 made navL able to see.
+        // out stays in the marks, which is what navL can see.
         assertEq(navDelta, 1, "the vault keeps exactly the unit the user lost");
     }
 
@@ -64,14 +64,14 @@ contract FeeParityTest is RouteTest {
     /// `ExerciseShortfall(available 666311282503255743027200, required
     /// 666411489669750130889467)`, a ~100.21 fiat-unit gap against the fee-free baseline's
     /// single-raw-unit rounding loss (`test_parity_baselineChargesNothing`). That measurement
-    /// is `PLAN-M5.md`'s reason to exist: the factory now refuses the configuration outright,
+    /// is the refusal's reason to exist: the factory refuses the configuration outright,
     /// before either pool opens, so the round trip this test used to drive is no longer
     /// reachable at all -- what it asserts now is that refusal, with the fee that was measured
     /// pinned in the payload.
     /// @dev Inlines `RouteTest._createNgnWith` rather than calling it, and funds/deploys the
     /// hook BEFORE arming `vm.expectRevert` -- calling the helper directly would arm the
     /// expectation against `_fillFloat`'s first external call (a fixture step that funds and
-    /// approves), not against `createCurrency`, exactly the gotcha `PLAN-M5.md` warns about.
+    /// approves), not against `createCurrency`.
     function test_parity_venueFeeBreaksTheExitQuadratic() public {
         _fillFloat(GENESIS_FLOAT);
         hook = _deployHookFor(SSAMM_A);

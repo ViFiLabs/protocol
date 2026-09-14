@@ -21,10 +21,10 @@ import {MetaVifi, USDC_TO_WAD} from "src/MetaVifi.sol";
 /// into every caller: `MetaVifi` gets a machine copy, each library gets its own, and nobody pays a
 /// call. Duplicated MACHINE code is unavoidable and costs the libraries bytes they have in
 /// abundance; duplicated SOURCE is what drifts, and there is now none of it.
-/// @dev IT REPLACES TWELVE COPIES THE M10 EXTRACTION HAD CREATED. Each library carried its own
+/// @dev IT REPLACES TWELVE COPIES THE LIBRARY EXTRACTION HAD CREATED. Each library carried its own
 /// `_headroom`, `_priceFrame`, `_reserves`, `residualDepth` and the rest, with nothing enforcing
-/// the copies agree -- and M9 had just spent a milestone REMOVING duplication of exactly this kind
-/// (the drift `_escrow` closed at `00e1ef7`). Collapsing them to one source measured at +1 byte on
+/// the copies agree, which is the class of duplication the extraction was supposed to remove.
+/// Collapsing them to one source measured at +1 byte on
 /// `MetaVifi`, which is a better price than a test that could only DETECT a drift after it landed.
 /// @dev THE IMMUTABLES ARRIVE AS ARGUMENTS, WHICH IS WHY THIS FILE EXISTS AT ALL rather than the
 /// helpers simply staying on `MetaVifi`. A delegatecalled library cannot read `poolManager`,
@@ -38,7 +38,7 @@ library CoreLib {
     using PoolIdLibrary for PoolKey;
     using StateLibrary for IPoolManager;
 
-    /// @dev Reverts UnknownCurrency for an id registerCurrency (Task 4) has never written.
+    /// @dev Reverts UnknownCurrency for an id registerCurrency has never written.
     /// ft is the sentinel: registration always deploys a fresh FT, so an entry's ft is zero
     /// if and only if nothing has been registered at that id.
     function currency(mapping(bytes32 => MetaVifi.Currency) storage currencies, bytes32 id)
@@ -113,7 +113,7 @@ library CoreLib {
     /// of the WHOLE held position, rounded down, not a cost basis — an over-report here is a
     /// share price that pays departing holders with money that is not there.
     /// @dev Zero rather than a revert when unbound, because that is the true answer: a core
-    /// with no venue holds no AYC, and the bound above is then M2b's `M_U <= value(USDC)`
+    /// with no venue holds no AYC, and the bound above is then `M_U <= value(USDC)`
     /// with the second term absent rather than a question that cannot be asked.
     function aycValue(BaseAYCAdapter adapter) internal view returns (uint256) {
         if (address(adapter) == address(0)) return 0;

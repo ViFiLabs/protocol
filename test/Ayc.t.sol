@@ -24,14 +24,18 @@ import {HookMiner} from "v4-periphery/test/shared/HookMiner.sol";
 /// registered currencies -- plus the venue, because the invariant under test is a statement
 /// about `A_U` AND every `S_U(i)` at once and cannot be posed against a core with no
 /// registry. `meta` is a `MetaVifiHarness` so the mint helper below can drive `_mint`
-/// directly, the same reason `Mint.t.sol` needs one -- `split`, the milestone-1/2 function
-/// this fixture used to call, is gone now that `expansion` supersedes it (M2d task 6).
+/// directly, the same reason `Mint.t.sol` needs one -- `split`, the function this fixture
+/// used to call, is gone now that `expansion` supersedes it.
 contract AycTest is ForkFixture {
     /// @dev The venue's plausibility ceiling: a gain may not exceed 20% over the cost
     /// basis. Far above anything sUSDS earns on these horizons -- 30 days is ~0.5% --
     /// so it never binds on honest yield, while a venue claiming a multiple of what
     /// went in is clamped to the basis plus this.
     uint256 internal constant MAX_GAIN_BPS = 2_000;
+
+    // How far above par sUSDS may be priced before a deploy refuses; see
+    // `SusdsAdapter.maxPremiumBps`. 2,000 bps admits the live rate at `FORK_BLOCK`.
+    uint256 internal constant MAX_PREMIUM_BPS = 2_000;
 
     MetaVifiHarness internal meta;
     SusdsAdapter internal adapter;
@@ -78,7 +82,7 @@ contract AycTest is ForkFixture {
         // `lp` stands in for the Task-9 float strategy, as `Genesis.t.sol` binds it.
         meta.setFloatStrategy(lp);
         meta.setRouter(router);
-        adapter = new SusdsAdapter(address(meta), MAX_GAIN_BPS);
+        adapter = new SusdsAdapter(address(meta), MAX_GAIN_BPS, MAX_PREMIUM_BPS);
         meta.setAdapter(address(adapter));
         factory = new ViFiFactory(meta);
         meta.setFactory(address(factory));
@@ -163,7 +167,7 @@ contract AycTest is ForkFixture {
     /// `M_U = A_U + Sum E_U(i) <= value(USDC) + value(AYC)`, with `E_U` the FULL four-term
     /// escrow `S_U + Q_U + B_U + H_U` (`:147`). Asserted on every path below that moves money,
     /// the way `Mint.t.sol`'s `_assertParkedBooksAreCovered` is.
-    /// @dev THE `qU`/`bU` TERMS ARE M5'S, AND THE BOUND WAS UNDERSTATED WITHOUT THEM. This read
+    /// @dev THE `qU`/`bU` TERMS ARE THE FEE'S, AND THE BOUND WAS UNDERSTATED WITHOUT THEM. This read
     /// `aU + Sum (sU + hU)` while the protocol charged nothing — the same number only because
     /// `Q_U = B_U = 0`. Canon's P1 row books `+alpha*Delta^in_U*gamma` and
     /// `+beta*Delta^in_U*gamma` into those two buckets (`:597`) against an `E_U` rising by the
@@ -182,12 +186,12 @@ contract AycTest is ForkFixture {
     /// the buffer out of `A_U` into the currency's hub, so a Sigma that summed `sU` alone
     /// would under-report `M_U` by `zeta*Delta^gen_U` per currency and pass this bound for
     /// the one reason it must never pass for: a bucket dropped on the left-hand side.
-    /// @dev AN INEQUALITY, WHERE M2b ASSERTED AN EQUALITY, and the generalisation is the
+    /// @dev AN INEQUALITY, WHERE AN IDLE-ASSET BUILD COULD ASSERT AN EQUALITY, and the generalisation is the
     /// point. `aU + Sum sU == usdc.balanceOf(core)` was true only while the assets sat idle;
     /// once they earn, the asset side may exceed the buckets and the equality has to go. The
     /// direction that survives is the one that matters: buckets ABOVE backing is the protocol
     /// owing more than it holds, and backing above buckets is unrecognised yield, which is
-    /// safe and is what the mark in the next task turns into headroom.
+    /// safe and is what `markYield` turns into headroom.
     /// @dev The Sigma is taken over ids the caller names rather than off `currencyIds`,
     /// which exposes no length -- and passing them explicitly is what lets the two-currency
     /// journey below assert a real sum rather than a read of the first element.
@@ -211,7 +215,7 @@ contract AycTest is ForkFixture {
 
     function test_setAdapter_bindsTheVenue() public {
         MetaVifi fresh = _deployCore();
-        SusdsAdapter venue = new SusdsAdapter(address(fresh), MAX_GAIN_BPS);
+        SusdsAdapter venue = new SusdsAdapter(address(fresh), MAX_GAIN_BPS, MAX_PREMIUM_BPS);
         assertEq(address(fresh.adapter()), address(0), "unbound until set");
         fresh.setAdapter(address(venue));
         assertEq(address(fresh.adapter()), address(venue), "bound");
@@ -222,7 +226,7 @@ contract AycTest is ForkFixture {
     /// deployed dollar at the old venue.
     function test_setAdapter_revertsForAnyoneButTheDeployer() public {
         MetaVifi fresh = _deployCore();
-        SusdsAdapter venue = new SusdsAdapter(address(fresh), MAX_GAIN_BPS);
+        SusdsAdapter venue = new SusdsAdapter(address(fresh), MAX_GAIN_BPS, MAX_PREMIUM_BPS);
         vm.prank(lp);
         vm.expectRevert(MetaVifi.NotDeployer.selector);
         fresh.setAdapter(address(venue));
@@ -232,7 +236,7 @@ contract AycTest is ForkFixture {
     /// swapped into sUSDS unreachable, since `aycValue` and `_fund` both read only the
     /// current pointer.
     function test_setAdapter_revertsWhenAlreadySet() public {
-        SusdsAdapter second = new SusdsAdapter(address(meta), MAX_GAIN_BPS);
+        SusdsAdapter second = new SusdsAdapter(address(meta), MAX_GAIN_BPS, MAX_PREMIUM_BPS);
         vm.expectRevert(MetaVifi.AdapterAlreadySet.selector);
         meta.setAdapter(address(second));
     }
@@ -249,7 +253,7 @@ contract AycTest is ForkFixture {
     /*  the valuation  */
 
     /// @dev Zero rather than a revert, because zero is the true answer: a core with no venue
-    /// holds no AYC, and canon's bound is then M2b's `M_U <= value(USDC)` with the second
+    /// holds no AYC, and canon's bound is then `M_U <= value(USDC)` with the second
     /// term absent rather than a question that cannot be asked.
     function test_aycValue_isZeroWhenNoVenueIsBound() public {
         MetaVifi fresh = _deployCore();
@@ -291,7 +295,7 @@ contract AycTest is ForkFixture {
 
     /// @dev The guard buys a MESSAGE, not a safety property, and the distinction is worth
     /// stating: without it the call still refuses, but as `ERC20: approve to the zero
-    /// address` out of USDC (measured -- mutation M9 in the task-2 report), which reads as an
+    /// address` out of USDC (measured by mutation), which reads as an
     /// unrelated token failure rather than as "this core has no venue bound".
     function test_deployIdle_revertsWhenNoVenueIsBound() public {
         MetaVifi fresh = _deployCore();
@@ -299,10 +303,10 @@ contract AycTest is ForkFixture {
         fresh.deployIdle(1e6);
     }
 
-    /// @dev THE BUCKETS DO NOT MOVE (D23a, canon `:89`). Deploying reclassifies nothing:
+    /// @dev THE BUCKETS DO NOT MOVE (canon `:89`). Deploying reclassifies nothing:
     /// every `S_U` is untouched, and `A_U` moves only by the venue's rounding friction --
-    /// not by the amount deployed. D23 as originally written said `A_U` BECOMES the AYC
-    /// balance; this test is what that correction looks like as an assertion.
+    /// not by the amount deployed. `A_U` is USDC DEPLOYED INTO A VENUE, not an idle balance,
+    /// so deploying it does not make the bucket become the venue's balance.
     function test_deployIdle_leavesEveryBucketWhereItWas() public {
         bytes32 a = _createNgn();
         bytes32 b = _createCurrency("vGHS", PROVISION_2);
@@ -359,7 +363,7 @@ contract AycTest is ForkFixture {
 
     /*  paying out of the venue  */
 
-    /// @dev RULING C2. `maxDraw` reports the LEDGER and never the idle balance: the bucket
+    /// @dev `maxDraw` REPORTS THE LEDGER AND NEVER THE IDLE BALANCE: the bucket
     /// says what is allocatable, and where the assets sit is the venue's problem. A
     /// balance-fed `maxDraw` would answer zero here and refuse a draw the float is entirely
     /// entitled to make.
@@ -372,7 +376,7 @@ contract AycTest is ForkFixture {
         assertGt(meta.maxDraw(), 0, "which still says dollars are allocatable");
     }
 
-    /// @dev The other half of C2: the draw the ledger permits actually pays, out of the
+    /// @dev The other half of that: the draw the ledger permits actually pays, out of the
     /// venue, in exact dollars. Both sides checked -- the strategy receives precisely what
     /// it asked for and the venue's position falls by it.
     function test_drawFloat_paysOutOfTheVenueWhenIdleIsShort() public {
@@ -446,8 +450,8 @@ contract AycTest is ForkFixture {
 
     /*  canon's singleton bound  */
 
-    /// @dev core-maths.md:154 -- `M_U = A_U + Sum E_U(i) <= value(USDC + AYC)`. M2b asserted
-    /// the EQUALITY against an idle balance; once the assets earn, the asset side may exceed
+    /// @dev core-maths.md:154 -- `M_U = A_U + Sum E_U(i) <= value(USDC + AYC)`. An idle-asset
+    /// build could assert the EQUALITY; once the assets earn, the asset side may exceed
     /// the buckets and only the inequality holds. The direction is the whole point: buckets
     /// above backing is the protocol owing more than it holds.
     function test_backing_coversEveryBucket() public {
@@ -596,15 +600,15 @@ contract AycTest is ForkFixture {
 
     /// @dev Canon's `y < 0` branch is a five-stage seniority waterfall — slack, then the
     /// Vault claim `A_U -> H_U -> Q_U -> C_U`, then forced realization of position equity,
-    /// then Beta, then Fiat. Stages 1 and 2 are built (M6), so a loss no longer refuses: with
+    /// then Beta, then Fiat. Stages 1 and 2 are built, so a loss no longer refuses: with
     /// the books tight there is no slack for stage 1, and the Vault claim takes it off its
     /// first stage, the float. Forced here by making the venue report less than the watermark,
     /// which sUSDS itself will not do.
     /// @dev THIS ASSERTS THE SEAM, NOT THE WATERFALL. `test/Impairment.t.sol` owns the stage
     /// order, the per-VFE spread and the exhaustion refusal, on the ERC-4626 venue whose share
     /// price can genuinely fall; what belongs here is only that the AYC seam's own mark reaches
-    /// the branch and books it. It asserted a blanket `YieldImpairment` before stage 2 existed —
-    /// the posture M6 replaces — and is rewritten rather than deleted because the state it
+    /// the branch and books it. It used to assert that an impairment of ANY size refused —
+    /// the pre-waterfall posture — and is rewritten rather than deleted because the state it
     /// drives, one raw unit of loss against tight books, is still worth pinning at this seam.
     function test_markYield_absorbsAnImpairmentAgainstTheVaultClaim() public {
         _createNgn();
