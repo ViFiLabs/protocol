@@ -1981,6 +1981,22 @@ contract MetaVifi is IMetaVifi {
     /// @dev The two sides of canon's stage-3 door (`core-maths.md:429`), read together because
     /// they are only meaningful against each other -- `WaterfallLib.impairmentResidual` holds the
     /// body and the derivation of both.
+    /// @dev WHAT THE TWO NUMBERS ARE. `residual` is the unbooked LOSS: how far the protocol's
+    /// booked claims have drifted above what custody can actually cover since the last mark.
+    /// `vaultClaim` is what the Vault can put in front of that loss before stage 3 is reached
+    /// at all. Neither is a verdict on its own -- a residual is a trigger only relative to the
+    /// claim standing against it, which is why one call returns both.
+    /// @dev THE TERMS, NAMED. `booked` is canon's `M_U = A_U + Sum_i E_U(i)` (`:154`) over the
+    /// WHOLE registry, terminated entries included, because a closed VFE's claims are still
+    /// owed. The LIVE value it is measured against is the core's own idle USDC balance plus
+    /// `aycValue()` -- and that second term is a realizable MARK, not a USDC balance: the AYC
+    /// position is held in the venue's own asset and priced back through the venue that would
+    /// pay it. `residual` is `booked - live` floored at zero, so it is exactly the amount by
+    /// which canon's singleton bound `M_U <= value(USDC + AYC)` (`:154`) is violated, and zero
+    /// whenever it holds. `vaultClaim` is `A_U + Sum_i (H_U + Q_U + C_U)`: the float singleton
+    /// plus the three per-VFE buckets of canon's `A_U -> H_U -> Q_U -> C_U` ladder (`:429`).
+    /// `B_U` is deliberately outside it -- Beta is stage 4, strictly past forced realization --
+    /// which `WaterfallLib._vaultClaimTotal` argues at the body.
     /// @dev IT STAYS A NAMED READ BECAUSE TWO DOORS ASK THE SAME QUESTION. `terminate` (stage 3b)
     /// and `_realizationNeed` (stage 3a) both refuse with `ForcedRealizationNotRequired` on the
     /// same boundary and carry the same two numbers in the payload; reaching the library twice
