@@ -38,6 +38,17 @@ library Addresses {
     address internal constant POSITION_MANAGER = 0x7C5f5A4bBd8fD63184577525326123B519429bDc;
     // name()="Yearn v3.0.4 Vault Factory"
     address internal constant YEARN_FACTORY = 0x770D0d1Fb036483Ed4AbB6d53c1C88fb277D812F;
+    // apiVersion()="3.0.4"; FACTORY() == YEARN_FACTORY. The TokenizedStrategy singleton every
+    // strategy built on Yearn's `BaseStrategy` delegatecalls: `BaseStrategy` carries no logic
+    // of its own, so this address IS the strategy's implementation. It is not ours to deploy
+    // -- Yearn deployed and maintains it -- and `lib/tokenized-strategy` is pinned to the
+    // v3.0.4 TAG precisely because that tag's `BaseStrategy` hardcodes this address. Yearn's
+    // master branch instead carries a Foundry TEST placeholder
+    // (0x2e234DAe75C793f67A35089C9d99245E1C58470b, which holds no code on Base), so a pin to a
+    // branch commit rather than a release tag builds a strategy whose every delegatecall
+    // silently no-ops. `FloatStrategy.t.sol` asserts the deployed strategy's own constant
+    // against this one, which is what makes that regression fail loudly.
+    address internal constant YEARN_TOKENIZED_STRATEGY = 0xD377919FA87120584B21279a491F82D5265A139c;
     // description()="NGN / USD", decimals()=8
     address internal constant NGN_USD_FEED = 0xdfbb5Cbc88E382de007bfe6CE99C388176ED80aD;
 
