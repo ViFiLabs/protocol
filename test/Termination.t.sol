@@ -1150,6 +1150,42 @@ contract TerminationTest is ForkFixture {
         meta.convertExcessHeadroom(id);
     }
 
+    /// @dev CLOSURE IS ANSWERED BEFORE AUTHORISATION, AND THE ORDER IS THE WHOLE ASSERTION. Five
+    /// of the doors above carry a SECOND gate, `onlyDeployer`, and until M9 both checks were
+    /// written inline at the top of the body -- one function, two `if`s, authored together, with
+    /// no order to get wrong. Collapsing the deployer check into a modifier CREATED one:
+    /// modifiers run left to right, so `notTerminated(id) onlyDeployer` reproduces where the
+    /// inlined check stood and `onlyDeployer notTerminated(id)` does not. The second form would
+    /// answer `NotDeployer` to a stranger at a CLOSED venue's door, hiding the older and more
+    /// important fact behind the newer one.
+    /// @dev NO OTHER TEST CAN SEE THE SWAP, which is why this one is here. Every refusal test
+    /// above calls as the deployer, so `onlyDeployer` never fires for them; every deployer-gate
+    /// test in `Airlock` calls on a LIVE currency, so `notTerminated` never fires for those.
+    /// Only a stranger at a terminated door has both gates armed at once, and the two orderings
+    /// disagree on exactly that intersection. Pinned selector-and-payload for the reason the
+    /// section head gives: a bare `expectRevert` cannot tell the two errors apart.
+    function test_terminationIsAnsweredBeforeTheDeployerGate() public {
+        bytes32 id = _terminated();
+        bytes memory closed = abi.encodeWithSelector(MetaVifi.CurrencyTerminated.selector, id);
+
+        vm.startPrank(lp);
+        vm.expectRevert(closed);
+        meta.pushToHub(id, 1e6);
+
+        vm.expectRevert(closed);
+        meta.pullFromHub(id, HUB_PUSH);
+
+        vm.expectRevert(closed);
+        meta.addDepth(id, 1e6);
+
+        vm.expectRevert(closed);
+        meta.removeDepth(id, 1e18);
+
+        vm.expectRevert(closed);
+        meta.deployHubToHeadroom(id, 1e6);
+        vm.stopPrank();
+    }
+
     /// @dev THE REFUSAL IS ADDRESSED TO THE ENTRY, NOT TO THE REGISTRY, and the eight tests above
     /// cannot tell the difference on their own: a gate that refused whenever ANY
     /// currency was terminated would pass every one of them -- the modifier takes the `id`, and

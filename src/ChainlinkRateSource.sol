@@ -12,8 +12,8 @@ contract ChainlinkRateSource is IRateSource {
     error StaleRate();
     error BadRate();
 
-    AggregatorV3Interface public immutable feed;
-    uint256 public immutable maxAge;
+    AggregatorV3Interface internal immutable feed;
+    uint256 internal immutable maxAge;
 
     constructor(address feed_) {
         feed = AggregatorV3Interface(feed_);
