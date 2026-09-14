@@ -249,7 +249,7 @@ library Deploy {
     /// `deployer`, the only address that may ever call `setFloatStrategy`, `setFactory`,
     /// `setRouter` or `setAdapter`, each exactly once. Inside a broadcast that is the
     /// `--account` keystore; `resolveOwner` is what holds it to the configured one.
-    function core(uint256 rrMax) internal returns (MetaVifi) {
+    function metaVifi(uint256 rrMax) internal returns (MetaVifi) {
         return new MetaVifi(Addresses.USDC, Addresses.POOL_MANAGER, Addresses.POSITION_MANAGER, rrMax);
     }
 
@@ -291,7 +291,7 @@ library Deploy {
     /// first-party half of vifiUSDC is this strategy, and Yearn's `TokenizedStrategy`
     /// singleton supplies every vault-facing entry point through its fallback. An LP
     /// deposits into the address this returns.
-    /// @dev NO POST-DEPLOY READBACK. `core` and `asset` are constructor-set immutables and
+    /// @dev NO POST-DEPLOY READBACK. `metaVifi` and `asset` are constructor-set immutables and
     /// the max approval to the core is unconditional. The free input is the CHAIN, and
     /// `checkYearnSingleton` is what refuses it, one frame before the broadcast.
     /// @dev THE YEARN ROLES ARE NOT CONFIG KEYS, and this is where that is settled.

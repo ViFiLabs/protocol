@@ -504,7 +504,7 @@ contract RouteTest is ForkFixture {
     function _assertRouterHoldsNothing(MetaVifi.Currency memory c) internal view {
         // RT never transits the router's balance on EITHER current route -- it moves only
         // core<->PoolManager, inside expansion/contraction's own gated vpAMM swaps, via
-        // `_take(leg, core)`. This arm cannot fail against today's two routes; it is a guard
+        // `_take(leg, metaVifi)`. This arm cannot fail against today's two routes; it is a guard
         // against a future one that does hand the router RT, kept live (checked by forcing a
         // stray unit onto the router in a throwaway probe -- it fires) rather than dropped.
         assertEq(c.rt.balanceOf(address(router)), 0, "no RT left behind");

@@ -183,7 +183,7 @@ contract RouterTest is ForkFixture {
     }
 
     /// @notice Exact-output delivers exactly `rOut`, not approximately -- checked on the
-    /// core's own balance, since `_take` pays `core` directly rather than routing the
+    /// core's own balance, since `_take` pays `metaVifi` directly rather than routing the
     /// proceeds back through this contract.
     function test_swapFForRExactOut_deliversExactlyTheRequestedR() public {
         bytes32 id = _createNgn();
@@ -232,7 +232,7 @@ contract RouterTest is ForkFixture {
         assertEq(fIn, realCost, "maxFIn is inclusive: a route costing exactly the bound is accepted");
     }
 
-    /// @notice `onlyCore` refuses a caller that is not the bound `MetaVifi`, by the named
+    /// @notice `onlyMetaVifi` refuses a caller that is not the bound `MetaVifi`, by the named
     /// selector -- the router's mirror of `MetaVifi.onlyRouter`.
     function test_swapRForF_refusesANonCoreCaller() public {
         bytes32 id = _createNgn();
@@ -241,11 +241,11 @@ contract RouterTest is ForkFixture {
         uint256 rIn = 1_000e18;
         _approveR(c, rIn);
 
-        vm.expectRevert(ViFiRouter.NotCore.selector);
+        vm.expectRevert(ViFiRouter.NotMetaVifi.selector);
         router.swapRForF(id, rIn);
     }
 
-    /// @notice The same gate on the exact-output executor -- `onlyCore` is applied
+    /// @notice The same gate on the exact-output executor -- `onlyMetaVifi` is applied
     /// independently to each function, so each earns its own coverage rather than trusting
     /// the sibling test above to stand in for it.
     function test_swapFForRExactOut_refusesANonCoreCaller() public {
@@ -254,7 +254,7 @@ contract RouterTest is ForkFixture {
         MetaVifi.Currency memory c = meta.currency(id);
         _approveF(c, type(uint256).max);
 
-        vm.expectRevert(ViFiRouter.NotCore.selector);
+        vm.expectRevert(ViFiRouter.NotMetaVifi.selector);
         router.swapFForRExactOut(id, 500e18, type(uint256).max);
     }
 
@@ -267,11 +267,11 @@ contract RouterTest is ForkFixture {
         router.unlockCallback("");
     }
 
-    /// @notice Only the deploying router may bind `core`, and only away from the zero
-    /// address -- `core` is immutable and privilege-gating, so a zero binding would
-    /// permanently brick `onlyCore` (mirrors `BaseAYCAdapter`'s own `core_` guard).
-    function test_constructor_revertsOnZeroCore() public {
-        vm.expectRevert(ViFiRouter.ZeroCore.selector);
+    /// @notice Only the deploying router may bind `metaVifi`, and only away from the zero
+    /// address -- `metaVifi` is immutable and privilege-gating, so a zero binding would
+    /// permanently brick `onlyMetaVifi` (mirrors `BaseAYCAdapter`'s own `metaVifi_` guard).
+    function test_constructor_revertsOnZeroMetaVifi() public {
+        vm.expectRevert(ViFiRouter.ZeroMetaVifi.selector);
         new ViFiRouter(Addresses.POOL_MANAGER, address(0));
     }
 }

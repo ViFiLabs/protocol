@@ -20,29 +20,29 @@ import {ERC20} from "@openzeppelin/contracts/token/ERC20/ERC20.sol";
 /// declared here is solc **9582**, "member not found ... in type(contract FT)" -- and the name
 /// cannot be re-declared on the leg to bring it back (solc **9097**). Since `FT.NotMetaVifi`
 /// and `RT.NotMetaVifi` are the names the suite reverts against, the declaration stays where
-/// callers can see it and the base reaches it through `_onlyCore`. Both legs revert the same
+/// callers can see it and the base reaches it through `_onlyMetaVifi`. Both legs revert the same
 /// `NotMetaVifi()` selector they always did.
 abstract contract SplitLeg is ERC20 {
-    address internal immutable core;
+    address internal immutable metaVifi;
 
-    constructor(string memory name_, string memory symbol_, address core_) ERC20(name_, symbol_) {
-        core = core_;
+    constructor(string memory name_, string memory symbol_, address metaVifi_) ERC20(name_, symbol_) {
+        metaVifi = metaVifi_;
     }
 
     /// @dev Implemented by each leg, so that each leg owns the error it names. See the contract
     /// docblock: this is a compiler constraint on error scoping, not a policy difference.
-    function _onlyCore() internal view virtual;
+    function _onlyMetaVifi() internal view virtual;
 
-    modifier onlyCore() {
-        _onlyCore();
+    modifier onlyMetaVifi() {
+        _onlyMetaVifi();
         _;
     }
 
-    function mint(address to, uint256 amount) external onlyCore {
+    function mint(address to, uint256 amount) external onlyMetaVifi {
         _mint(to, amount);
     }
 
-    function burn(address from, uint256 amount) external onlyCore {
+    function burn(address from, uint256 amount) external onlyMetaVifi {
         _burn(from, amount);
     }
 }

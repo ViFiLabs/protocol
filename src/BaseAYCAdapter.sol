@@ -20,11 +20,11 @@ import {Addresses} from "./Addresses.sol";
 abstract contract BaseAYCAdapter {
     using SafeERC20 for IERC20;
 
-    error NotCore();
-    error ZeroCore();
+    error NotMetaVifi();
+    error ZeroMetaVifi();
 
     /// @notice The only address that may move this venue's money.
-    address internal immutable core;
+    address internal immutable metaVifi;
 
     /// @notice The plausibility ceiling on a gain, in basis points over the cost basis.
     /// @dev Fixed at construction rather than Curator-settable: this POC has no Curator
@@ -41,19 +41,19 @@ abstract contract BaseAYCAdapter {
 
     IERC20 internal constant USDC = IERC20(Addresses.USDC);
 
-    modifier onlyCore() {
-        if (msg.sender != core) revert NotCore();
+    modifier onlyMetaVifi() {
+        if (msg.sender != metaVifi) revert NotMetaVifi();
         _;
     }
 
-    constructor(address core_, uint256 maxGainBps_) {
-        if (core_ == address(0)) revert ZeroCore();
-        core = core_;
+    constructor(address metaVifi_, uint256 maxGainBps_) {
+        if (metaVifi_ == address(0)) revert ZeroMetaVifi();
+        metaVifi = metaVifi_;
         maxGainBps = maxGainBps_;
     }
 
     /// @notice Takes `usdcIn` from the core and puts it to work in the venue.
-    function deposit(uint256 usdcIn) external onlyCore {
+    function deposit(uint256 usdcIn) external onlyMetaVifi {
         USDC.safeTransferFrom(msg.sender, address(this), usdcIn);
         _deploy(usdcIn);
         principal += usdcIn;
@@ -69,7 +69,7 @@ abstract contract BaseAYCAdapter {
     /// more of the position than they deliver, so over many round trips the basis drifts
     /// above the true figure — which loosens the ceiling rather than tightening it, and a
     /// loose ceiling refuses nothing honest.
-    function withdrawExact(uint256 usdcOut, address to) external onlyCore {
+    function withdrawExact(uint256 usdcOut, address to) external onlyMetaVifi {
         _withdraw(usdcOut, to);
         principal = usdcOut > principal ? 0 : principal - usdcOut;
     }

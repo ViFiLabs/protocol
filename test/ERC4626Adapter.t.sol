@@ -30,16 +30,16 @@ contract ERC4626AdapterTest is ForkFixture {
     uint256 internal constant BEYOND_PSM3 = 1_800_000e6;
 
     ERC4626Adapter internal adapter;
-    address internal core = makeAddr("core");
+    address internal metaVifi = makeAddr("metaVifi");
 
     function setUp() public override {
         super.setUp();
-        adapter = new ERC4626Adapter(core, MAX_GAIN_BPS, Addresses.MORPHO_PRIME_USDC);
+        adapter = new ERC4626Adapter(metaVifi, MAX_GAIN_BPS, Addresses.MORPHO_PRIME_USDC);
     }
 
     function _deposit(uint256 amount) internal {
-        fundUSDC(core, amount);
-        vm.startPrank(core);
+        fundUSDC(metaVifi, amount);
+        vm.startPrank(metaVifi);
         IERC20(Addresses.USDC).approve(address(adapter), amount);
         adapter.deposit(amount);
         vm.stopPrank();
@@ -61,7 +61,7 @@ contract ERC4626AdapterTest is ForkFixture {
     function test_withdrawExact_returnsTheAmountAsked() public {
         _deposit(BEYOND_PSM3);
         address to = makeAddr("payee");
-        vm.prank(core);
+        vm.prank(metaVifi);
         adapter.withdrawExact(500_000e6, to);
         assertEq(IERC20(Addresses.USDC).balanceOf(to), 500_000e6, "the payee got exactly what was asked");
     }
@@ -72,7 +72,7 @@ contract ERC4626AdapterTest is ForkFixture {
         _deposit(BEYOND_PSM3);
         address to = makeAddr("payee");
         uint256 all = adapter.valuationInUSDC();
-        vm.prank(core);
+        vm.prank(metaVifi);
         adapter.withdrawExact(all, to);
         assertLe(IERC20(Addresses.USDC).balanceOf(to), BEYOND_PSM3, "the round trip never returns more than went in");
         assertApproxEqAbs(IERC20(Addresses.USDC).balanceOf(to), BEYOND_PSM3, 5, "and loses only rounding");
@@ -83,13 +83,13 @@ contract ERC4626AdapterTest is ForkFixture {
     function test_deposit_refusesANonCoreCaller() public {
         fundUSDC(address(this), 1_000e6);
         IERC20(Addresses.USDC).approve(address(adapter), 1_000e6);
-        vm.expectRevert(BaseAYCAdapter.NotCore.selector);
+        vm.expectRevert(BaseAYCAdapter.NotMetaVifi.selector);
         adapter.deposit(1_000e6);
     }
 
     function test_withdrawExact_refusesANonCoreCaller() public {
         _deposit(1_000e6);
-        vm.expectRevert(BaseAYCAdapter.NotCore.selector);
+        vm.expectRevert(BaseAYCAdapter.NotMetaVifi.selector);
         adapter.withdrawExact(1e6, address(this));
     }
 
@@ -104,17 +104,17 @@ contract ERC4626AdapterTest is ForkFixture {
     function test_constructor_refusesAVaultThatIsNotUsdcDenominated() public {
         address wrong = address(new AssetStub(Addresses.CNGN));
         vm.expectRevert(abi.encodeWithSelector(ERC4626Adapter.AssetMismatch.selector, Addresses.USDC, Addresses.CNGN));
-        new ERC4626Adapter(core, MAX_GAIN_BPS, wrong);
+        new ERC4626Adapter(metaVifi, MAX_GAIN_BPS, wrong);
     }
 
     /// @dev The plausibility ceiling `BaseAYCAdapter` applies over the tracked cost basis. The
     /// mark is balance-fed and must be, so anyone may donate shares to inflate it; the ceiling
     /// is what bounds that. Driven with a real donation rather than a mocked valuation.
     function test_valuation_clampsAtTheCeiling() public {
-        ERC4626Adapter tight = new ERC4626Adapter(core, 100, Addresses.MORPHO_PRIME_USDC); // 1%
+        ERC4626Adapter tight = new ERC4626Adapter(metaVifi, 100, Addresses.MORPHO_PRIME_USDC); // 1%
         uint256 principal = 100_000e6;
-        fundUSDC(core, principal);
-        vm.startPrank(core);
+        fundUSDC(metaVifi, principal);
+        vm.startPrank(metaVifi);
         IERC20(Addresses.USDC).approve(address(tight), principal);
         tight.deposit(principal);
         vm.stopPrank();
@@ -144,7 +144,7 @@ contract ERC4626AdapterTest is ForkFixture {
     function test_withdrawableNow_readsZeroOnThisVaultDespiteBeingWithdrawable() public {
         _deposit(BEYOND_PSM3);
         assertEq(adapter.withdrawableNow(), 0, "Vaults V2 reports no withdrawable amount");
-        vm.prank(core);
+        vm.prank(metaVifi);
         adapter.withdrawExact(500_000e6, makeAddr("payee"));
         assertGt(adapter.valuationInUSDC(), 0, "yet the withdrawal succeeded, so the zero was not a liquidity bound");
     }

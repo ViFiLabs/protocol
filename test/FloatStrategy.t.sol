@@ -17,7 +17,7 @@ import {HookMiner} from "v4-periphery/test/shared/HookMiner.sol";
 import {IStrategy} from "@yearn/interfaces/IStrategy.sol";
 
 contract FloatStrategyTest is ForkFixture {
-    MetaVifi internal core;
+    MetaVifi internal metaVifi;
     MetaVifiFloatStrategy internal impl;
     /// @dev The vault-facing surface. Everything a Yearn allocator drives — deposit,
     /// withdraw, maxWithdraw, report — lives on the TokenizedStrategy singleton and reaches
@@ -48,14 +48,14 @@ contract FloatStrategyTest is ForkFixture {
     function setUp() public override {
         super.setUp();
         rateSource = address(new ChainlinkRateSource(Addresses.NGN_USD_FEED));
-        core = new MetaVifi(Addresses.USDC, Addresses.POOL_MANAGER, Addresses.POSITION_MANAGER, RR_MAX);
-        impl = new MetaVifiFloatStrategy(core);
+        metaVifi = new MetaVifi(Addresses.USDC, Addresses.POOL_MANAGER, Addresses.POSITION_MANAGER, RR_MAX);
+        impl = new MetaVifiFloatStrategy(metaVifi);
         strategy = IStrategy(address(impl));
         // putFloat/drawFloat are onlyFloatStrategy, so without this bind every test below
         // reverts NotFloatStrategy and the adversarial test proves nothing.
-        core.setFloatStrategy(address(impl));
-        factory = new ViFiFactory(core);
-        core.setFactory(address(factory));
+        metaVifi.setFloatStrategy(address(impl));
+        factory = new ViFiFactory(metaVifi);
+        metaVifi.setFactory(address(factory));
     }
 
     /// @dev Deposits `amount` of LP money through the vault surface, which is the only
@@ -100,11 +100,11 @@ contract FloatStrategyTest is ForkFixture {
     /// The FORMULA is written out here rather than called on the core: `MetaVifi` exposes no
     /// id-taking `vF`, and a test that asked the contract for the formula it is checking would
     /// agree with it however wrong it was. The independence is partial and worth stating: `D`
-    /// itself still comes from `core.dMark(id)` below, so this helper checks the shape of the
+    /// itself still comes from `metaVifi.dMark(id)` below, so this helper checks the shape of the
     /// mark, not the denominator. `dMark`'s own correctness is pinned separately against
     /// reconstructed genesis numbers, which is what stops the two agreeing vacuously.
     function _markFiat(bytes32 id, uint256 fiat) internal view returns (uint256) {
-        return Math.mulDiv(fiat, 1e18, core.dMark(id)) / 1e12;
+        return Math.mulDiv(fiat, 1e18, metaVifi.dMark(id)) / 1e12;
     }
 
     /// @dev `V_F(W_F)`, USDC 6 dp: the Issuer's genesis leg, value that genuinely leaves
@@ -112,7 +112,7 @@ contract FloatStrategyTest is ForkFixture {
     /// the FROZEN `genesisOr` the registry recorded, not a live re-read -- the same input
     /// `createCurrency` used.
     function _issuerLeg(bytes32 id) internal view returns (uint256) {
-        MetaVifi.Currency memory c = core.currency(id);
+        MetaVifi.Currency memory c = metaVifi.currency(id);
         GenesisMath.Genesis memory g = GenesisMath.construct(c.provision * 1e12, c.genesisOr, c.premium, c.buffer);
         return _markFiat(id, g.wF);
     }
@@ -153,8 +153,8 @@ contract FloatStrategyTest is ForkFixture {
     function test_deposit_putsTheMoneyIntoTheFloat() public {
         _deposit(100_000e6);
 
-        assertEq(core.aU(), 100_000e6, "the float booked the deposit");
-        assertEq(IERC20(Addresses.USDC).balanceOf(address(core)), 100_000e6, "the core custodies the USDC");
+        assertEq(metaVifi.aU(), 100_000e6, "the float booked the deposit");
+        assertEq(IERC20(Addresses.USDC).balanceOf(address(metaVifi)), 100_000e6, "the core custodies the USDC");
         assertEq(IERC20(Addresses.USDC).balanceOf(address(strategy)), 0, "nothing was left idle on the strategy");
         assertEq(strategy.balanceOf(lp), 100_000e6, "shares minted 1:1 into an empty strategy");
     }
@@ -171,7 +171,7 @@ contract FloatStrategyTest is ForkFixture {
         vm.prank(lp);
         strategy.withdraw(100_000e6, lp, lp);
 
-        assertEq(core.aU(), 0, "the draw emptied the float");
+        assertEq(metaVifi.aU(), 0, "the draw emptied the float");
         assertEq(IERC20(Addresses.USDC).balanceOf(lp), 100_000e6, "the LP got the whole deposit back");
         assertEq(strategy.balanceOf(lp), 0, "and burned every share for it");
     }
@@ -188,7 +188,7 @@ contract FloatStrategyTest is ForkFixture {
         _deposit(100_000e6);
         _createCurrency("vNGN", 80_000e6); // zeta = 0.5: 40k to escrow, 40k to the hub, 80k committed
 
-        assertEq(core.aU(), 20_000e6, "the commitment left the float");
+        assertEq(metaVifi.aU(), 20_000e6, "the commitment left the float");
         assertEq(strategy.maxWithdraw(lp), 20_000e6, "only the uncommitted float is withdrawable");
         // The LP's claim is untouched — the shares are still worth the full deposit. The
         // ceiling makes that claim illiquid, it does not write it down.
@@ -209,7 +209,7 @@ contract FloatStrategyTest is ForkFixture {
         vm.prank(lp);
         strategy.withdraw(20_000e6, lp, lp);
 
-        assertEq(core.aU(), 0, "the draw took the float down to the committed floor");
+        assertEq(metaVifi.aU(), 0, "the draw took the float down to the committed floor");
         assertEq(IERC20(Addresses.USDC).balanceOf(lp), 20_000e6, "the LP received the uncommitted float");
         assertEq(strategy.maxWithdraw(lp), 0, "and nothing further is withdrawable");
 
@@ -228,7 +228,7 @@ contract FloatStrategyTest is ForkFixture {
     function test_availableWithdrawLimit_addsLooseAssetToTheCeiling() public {
         _deposit(100_000e6);
         _createCurrency("vNGN", 80_000e6); // zeta = 0.5: 40k to escrow, 40k to the hub, 80k committed
-        fundUSDC(address(strategy), 5_000e6); // an airdrop, outside the core's books
+        fundUSDC(address(strategy), 5_000e6); // an airdrop, outside the metaVifi's books
 
         // maxWithdraw is min(the LP's 100k claim, the ceiling), so serving 25k is already a
         // statement that the hook returned 25k — asserting the hook directly as well adds
@@ -239,7 +239,7 @@ contract FloatStrategyTest is ForkFixture {
         strategy.withdraw(25_000e6, lp, lp);
 
         assertEq(IERC20(Addresses.USDC).balanceOf(lp), 25_000e6, "the LP received both parts");
-        assertEq(core.aU(), 0, "the core was asked only for the 20k it could give");
+        assertEq(metaVifi.aU(), 0, "the core was asked only for the 20k it could give");
         assertEq(IERC20(Addresses.USDC).balanceOf(address(strategy)), 0, "the loose balance went out first");
     }
 
@@ -261,12 +261,12 @@ contract FloatStrategyTest is ForkFixture {
 
         (uint256 profit, uint256 loss) = strategy.report();
 
-        emit log_named_uint("navL() after the construction", core.navL());
+        emit log_named_uint("navL() after the construction", metaVifi.navL());
         emit log_named_uint("reported loss", loss);
         emit log_named_uint("V_F(W_F), value that really left", _issuerLeg(id));
 
         assertEq(profit, 0, "a construction is not a profit");
-        assertEq(strategy.totalAssets(), core.navL(), "the strategy is marked at the core's NAV");
+        assertEq(strategy.totalAssets(), metaVifi.navL(), "the strategy is marked at the core's NAV");
         // Floors to 6 dp on both sides, so 2 units is the exact cost of the integer
         // arithmetic and not a slack tolerance.
         assertApproxEqAbs(loss, _issuerLeg(id), 2, "the loss is exactly the value navL() stops counting");
@@ -289,12 +289,12 @@ contract FloatStrategyTest is ForkFixture {
     function test_report_booksLooseAssetOnTopOfTheNav() public {
         _deposit(100_000e6);
         bytes32 id = _createCurrency("vNGN", 80_000e6); // zeta = 0.5, so the whole 80k is committed
-        fundUSDC(address(strategy), 5_000e6); // an airdrop, outside the core's books
+        fundUSDC(address(strategy), 5_000e6); // an airdrop, outside the metaVifi's books
 
         (uint256 profit, uint256 loss) = strategy.report();
 
         assertEq(profit, 0, "the construction still dominates, so there is no profit to book");
-        assertEq(strategy.totalAssets(), core.navL() + 5_000e6, "NAV plus what is idle here");
+        assertEq(strategy.totalAssets(), metaVifi.navL() + 5_000e6, "NAV plus what is idle here");
         assertApproxEqAbs(
             loss + 5_000e6, _issuerLeg(id), 2, "the loose balance is booked: it shrinks the loss by its own size"
         );
@@ -317,8 +317,8 @@ contract FloatStrategyTest is ForkFixture {
         _deposit(100_000e6);
         bytes32 first = _createCurrency("vNGN", 20_000e6);
         bytes32 second = _createCurrency("vNGN2", 40_000e6);
-        MetaVifi.Currency memory c1 = core.currency(first);
-        MetaVifi.Currency memory c2 = core.currency(second);
+        MetaVifi.Currency memory c1 = metaVifi.currency(first);
+        MetaVifi.Currency memory c2 = metaVifi.currency(second);
 
         // The premise the sum rests on, stated rather than assumed: two disjoint pools
         // over disjoint FT/RT pairs, so adding their marks cannot double-count.
@@ -327,7 +327,7 @@ contract FloatStrategyTest is ForkFixture {
 
         GenesisMath.Genesis memory g2 = GenesisMath.construct(40_000e6 * 1e12, c2.genesisOr, PREMIUM, BUFFER);
         uint256 expectedMark2 = Math.mulDiv(2 * g2.yF, 1e18, c2.genesisOr + PREMIUM) / 1e12;
-        assertApproxEqAbs(core.navLP(second), expectedMark2, 1, "the second position is marked at 2*Y_F/FMR");
+        assertApproxEqAbs(metaVifi.navLP(second), expectedMark2, 1, "the second position is marked at 2*Y_F/FMR");
 
         uint256 unbooked = _issuerLeg(first) + _issuerLeg(second);
         // Unequal, by construction: the two provisions differ, so the sum below cannot be
@@ -338,7 +338,7 @@ contract FloatStrategyTest is ForkFixture {
         assertEq(profit, 0, "two constructions are not a profit");
         assertApproxEqAbs(loss, unbooked, 4, "the loss is the unbooked fiat of BOTH currencies, never either position");
         assertEq(
-            strategy.totalAssets(), core.navL(), "the strategy is marked at the core's whole NAV, summed over both"
+            strategy.totalAssets(), metaVifi.navL(), "the strategy is marked at the core's whole NAV, summed over both"
         );
     }
 }

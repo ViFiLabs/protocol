@@ -10,19 +10,19 @@ import {MetaVifi} from "./MetaVifi.sol";
 /// surface we IMPLEMENT, not one we call: if the shape were wrong the vault would simply
 /// never drive us correctly, and nothing would revert to say so.
 contract MetaVifiFloatStrategy is BaseStrategy {
-    MetaVifi internal immutable core;
+    MetaVifi internal immutable metaVifi;
 
-    constructor(MetaVifi core_) BaseStrategy(address(core_.usdc()), "ViFi Core Float") {
-        core = core_;
-        asset.approve(address(core_), type(uint256).max);
+    constructor(MetaVifi metaVifi_) BaseStrategy(address(metaVifi_.usdc()), "ViFi Core Float") {
+        metaVifi = metaVifi_;
+        asset.approve(address(metaVifi_), type(uint256).max);
     }
 
     function _deployFunds(uint256 amount) internal override {
-        core.putFloat(amount);
+        metaVifi.putFloat(amount);
     }
 
     function _freeFunds(uint256 amount) internal override {
-        core.drawFloat(amount);
+        metaVifi.drawFloat(amount);
     }
 
     /// @dev The core's whole NAV, not just the float: `registerCurrency` moves value out of
@@ -49,7 +49,7 @@ contract MetaVifiFloatStrategy is BaseStrategy {
     /// navL term funded from anywhere but the float, would make this over-mark the strategy
     /// by the other funder's share. Revisit before adding either.
     function _harvestAndReport() internal view override returns (uint256) {
-        return core.navL() + asset.balanceOf(address(this));
+        return metaVifi.navL() + asset.balanceOf(address(this));
     }
 
     /// @dev The load-bearing override. Yearn's allocator consults this before withdrawing;
@@ -58,6 +58,6 @@ contract MetaVifiFloatStrategy is BaseStrategy {
     /// the TokenizedStrategy singleton and is `external` — it cannot be overridden, so this
     /// is the only place the ceiling can be expressed.
     function availableWithdrawLimit(address) public view override returns (uint256) {
-        return core.maxDraw() + asset.balanceOf(address(this));
+        return metaVifi.maxDraw() + asset.balanceOf(address(this));
     }
 }

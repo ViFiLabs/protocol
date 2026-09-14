@@ -124,7 +124,7 @@ import {Deploy} from "script/helpers/Deploy.sol";
 contract DeployVifi is Script {
     /// @notice What the deploy produced. Returned rich so a test can assert on it.
     struct Deployment {
-        MetaVifi core;
+        MetaVifi metaVifi;
         ViFiFactory factory;
         /// @notice The vifiUSDC vault slot, and it is FILLED — see `_logFloatStrategy`. An
         /// LP deposits into this address; the core sees `putFloat` / `drawFloat`.
@@ -172,27 +172,27 @@ contract DeployVifi is Script {
 
         // Explicit sender: the keystore account passed via `--account`, never a raw key.
         vm.startBroadcast(owner);
-        MetaVifi core = Deploy.core(rrMax);
-        ViFiFactory factory = Deploy.factory(core);
-        Deploy.bindFactory(core, factory);
+        MetaVifi metaVifi = Deploy.metaVifi(rrMax);
+        ViFiFactory factory = Deploy.factory(metaVifi);
+        Deploy.bindFactory(metaVifi, factory);
         // The float layer, in the same broadcast for the same reason the factory binding is:
         // `setFloatStrategy` is `onlyDeployer` and one-shot, and the strategy cannot be a
         // constructor argument to the core because its own constructor takes the core.
-        MetaVifiFloatStrategy floatStrategy = Deploy.floatStrategy(core);
-        Deploy.bindFloatStrategy(core, floatStrategy);
+        MetaVifiFloatStrategy floatStrategy = Deploy.floatStrategy(metaVifi);
+        Deploy.bindFloatStrategy(metaVifi, floatStrategy);
         vm.stopBroadcast();
 
-        console.log("MetaVifi:         %s", address(core));
-        console.log("  code size:      %s bytes", address(core).code.length);
-        console.log("  EIP-170 margin: %s bytes", EIP170_LIMIT - address(core).code.length);
+        console.log("MetaVifi:         %s", address(metaVifi));
+        console.log("  code size:      %s bytes", address(metaVifi).code.length);
+        console.log("  EIP-170 margin: %s bytes", EIP170_LIMIT - address(metaVifi).code.length);
         console.log("ViFiFactory:      %s", address(factory));
         console.log("  code size:      %s bytes", address(factory).code.length);
         _logFloatStrategy(floatStrategy);
 
-        _writeRunReport(address(core), address(factory), address(floatStrategy));
+        _writeRunReport(address(metaVifi), address(factory), address(floatStrategy));
 
         deployment = Deployment({
-            core: core, factory: factory, floatStrategy: floatStrategy, owner: owner, chainId: block.chainid
+            metaVifi: metaVifi, factory: factory, floatStrategy: floatStrategy, owner: owner, chainId: block.chainid
         });
     }
 
@@ -268,10 +268,10 @@ contract DeployVifi is Script {
     /// @dev Disposable log of the last run for this chain, written unconditionally: `output/`
     /// is gitignored, so a dry-run or failed-send address recorded here misleads nobody.
     /// Deployed addresses are read from the committed `broadcast/` artifact, never from here.
-    function _writeRunReport(address core, address factory, address floatStrategy) internal {
+    function _writeRunReport(address metaVifi, address factory, address floatStrategy) internal {
         vm.createDir(OUTPUT_DIR, true);
         string memory path = string.concat(OUTPUT_DIR, "vifi.chain_", vm.toString(block.chainid), ".json");
-        vm.serializeAddress("report", "meta_vifi", core);
+        vm.serializeAddress("report", "meta_vifi", metaVifi);
         vm.serializeAddress("report", "vifi_factory", factory);
         vm.serializeAddress("report", "airlock_lib", Deploy.airlockLib());
         vm.serializeAddress("report", "waterfall_lib", Deploy.waterfallLib());

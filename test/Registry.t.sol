@@ -10,11 +10,11 @@ import {MetaVifi} from "src/MetaVifi.sol";
 /// mutator to exercise a wrong-caller test against; that guard belongs with
 /// `registerCurrency`'s own tests.
 contract RegistryTest is ForkFixture {
-    MetaVifi internal core;
+    MetaVifi internal metaVifi;
 
     function setUp() public override {
         super.setUp();
-        core = _deployCore();
+        metaVifi = _deployCore();
     }
 
     /// @dev Fresh, unbound MetaVifi — mirrors Float.t.sol's `_deployCore`.
@@ -27,7 +27,7 @@ contract RegistryTest is ForkFixture {
     function test_setFactory_revertsIfNotDeployer() public {
         vm.prank(lp);
         vm.expectRevert(MetaVifi.NotDeployer.selector);
-        core.setFactory(lp);
+        metaVifi.setFactory(lp);
     }
 
     /// @dev Binding to the zero address would leave `factory` indistinguishable from
@@ -35,23 +35,23 @@ contract RegistryTest is ForkFixture {
     /// an address(this) default, this address is operator-supplied.
     function test_setFactory_revertsOnZeroAddress() public {
         vm.expectRevert(MetaVifi.ZeroFactory.selector);
-        core.setFactory(address(0));
+        metaVifi.setFactory(address(0));
     }
 
     /// @dev A second bind, even to a different address and even from the deployer itself,
     /// must be refused — registerCurrency will move real USDC out of the float once bound.
     function test_setFactory_revertsIfAlreadyBound() public {
-        core.setFactory(makeAddr("factory"));
+        metaVifi.setFactory(makeAddr("factory"));
         vm.expectRevert(MetaVifi.FactoryAlreadySet.selector);
-        core.setFactory(makeAddr("otherFactory"));
+        metaVifi.setFactory(makeAddr("otherFactory"));
     }
 
     /// @dev The happy path the three guards above protect: the deployer binds once, and the
     /// pointer reads back.
     function test_setFactory_bindsOnce() public {
         address factory = makeAddr("factory");
-        core.setFactory(factory);
-        assertEq(core.factory(), factory, "factory pointer bound");
+        metaVifi.setFactory(factory);
+        assertEq(metaVifi.factory(), factory, "factory pointer bound");
     }
 
     /// @dev No currency has ever been registered at this id, so `currency()` must revert
@@ -60,7 +60,7 @@ contract RegistryTest is ForkFixture {
     function test_currency_revertsForUnregisteredId() public {
         bytes32 id = keccak256("NGN");
         vm.expectRevert(abi.encodeWithSelector(MetaVifi.UnknownCurrency.selector, id));
-        core.currency(id);
+        metaVifi.currency(id);
     }
 
     /// @dev Same guard, exercised through each id-taking view rather than only the raw
@@ -75,22 +75,22 @@ contract RegistryTest is ForkFixture {
         bytes32 id = keccak256("NGN");
 
         vm.expectRevert(abi.encodeWithSelector(MetaVifi.UnknownCurrency.selector, id));
-        core.pR(id);
+        metaVifi.pR(id);
 
         vm.expectRevert(abi.encodeWithSelector(MetaVifi.UnknownCurrency.selector, id));
-        core.rho(id);
+        metaVifi.rho(id);
 
         vm.expectRevert(abi.encodeWithSelector(MetaVifi.UnknownCurrency.selector, id));
-        core.dMark(id);
+        metaVifi.dMark(id);
 
         vm.expectRevert(abi.encodeWithSelector(MetaVifi.UnknownCurrency.selector, id));
-        core.oR(id);
+        metaVifi.oR(id);
     }
 
     /// @dev A fresh core's registry is empty, not just "empty at some id" — currencyIds
     /// starts at length zero, which is what navL() enumerates.
     function test_currencyIds_startsEmpty() public {
         vm.expectRevert();
-        core.currencyIds(0);
+        metaVifi.currencyIds(0);
     }
 }
