@@ -81,7 +81,7 @@ contract SusdsAdapter is BaseAYCAdapter {
     /// the adapter paying.
     uint256 internal immutable maxPremiumBps;
 
-    constructor(address core_, uint256 maxGainBps_, uint256 maxPremiumBps_) BaseAYCAdapter(core_, maxGainBps_) {
+    constructor(address metaVifi_, uint256 maxGainBps_, uint256 maxPremiumBps_) BaseAYCAdapter(metaVifi_, maxGainBps_) {
         if (maxPremiumBps_ > SUSDS_MAX_PREMIUM_BPS) revert PremiumBoundTooLoose(maxPremiumBps_);
         maxPremiumBps = maxPremiumBps_;
         USDC.approve(Addresses.PSM3, type(uint256).max);

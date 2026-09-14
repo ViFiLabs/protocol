@@ -8,19 +8,19 @@ import {RT} from "src/RT.sol";
 contract TokensTest is Test {
     FT internal ft;
     RT internal rt;
-    address internal core = makeAddr("core");
+    address internal metaVifi = makeAddr("metaVifi");
     address internal user = makeAddr("user");
 
     function setUp() public {
-        ft = new FT("ViFi NGN", "vNGN", core);
-        rt = new RT("ViFi Reserve", "vRT", core);
+        ft = new FT("ViFi NGN", "vNGN", metaVifi);
+        rt = new RT("ViFi Reserve", "vRT", metaVifi);
     }
 
     function test_coreCanMintAndBurn() public {
-        vm.prank(core);
+        vm.prank(metaVifi);
         ft.mint(user, 1e18);
         assertEq(ft.balanceOf(user), 1e18, "minted");
-        vm.prank(core);
+        vm.prank(metaVifi);
         ft.burn(user, 4e17);
         assertEq(ft.balanceOf(user), 6e17, "burned");
     }
@@ -32,7 +32,7 @@ contract TokensTest is Test {
     }
 
     function test_burn_revertsForNonCore() public {
-        vm.prank(core);
+        vm.prank(metaVifi);
         ft.mint(user, 1e18);
         vm.expectRevert(FT.NotMetaVifi.selector);
         vm.prank(user);
@@ -40,10 +40,10 @@ contract TokensTest is Test {
     }
 
     function test_rt_coreCanMintAndBurn() public {
-        vm.prank(core);
+        vm.prank(metaVifi);
         rt.mint(user, 1e18);
         assertEq(rt.balanceOf(user), 1e18, "minted");
-        vm.prank(core);
+        vm.prank(metaVifi);
         rt.burn(user, 4e17);
         assertEq(rt.balanceOf(user), 6e17, "burned");
     }
@@ -55,7 +55,7 @@ contract TokensTest is Test {
     }
 
     function test_rt_burn_revertsForNonCore() public {
-        vm.prank(core);
+        vm.prank(metaVifi);
         rt.mint(user, 1e18);
         vm.expectRevert(RT.NotMetaVifi.selector);
         vm.prank(user);

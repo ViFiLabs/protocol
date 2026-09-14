@@ -15,8 +15,8 @@ interface IRateProvider {
     function getConversionRate() external view returns (uint256);
 }
 
-/// @notice The AYC yield venue in isolation. `core` here is a bare `makeAddr` actor, not
-/// `MetaVifi` -- the venue is gated to whatever address deployed it as `core`, and knows
+/// @notice The AYC yield venue in isolation. `metaVifi` here is a bare `makeAddr` actor, not
+/// `MetaVifi` -- the venue is gated to whatever address deployed it as `metaVifi`, and knows
 /// nothing else about the protocol, so a stand-in actor exercises the whole contract.
 contract SusdsAdapterTest is ForkFixture {
     /// @dev The venue's plausibility ceiling: a gain may not exceed 20% over the cost
@@ -35,16 +35,16 @@ contract SusdsAdapterTest is ForkFixture {
     IPSM3 internal constant PSM = IPSM3(Addresses.PSM3);
 
     SusdsAdapter internal adapter;
-    address internal core = makeAddr("core");
+    address internal metaVifi = makeAddr("metaVifi");
 
     function setUp() public override {
         super.setUp();
-        adapter = new SusdsAdapter(core, MAX_GAIN_BPS, MAX_PREMIUM_BPS);
+        adapter = new SusdsAdapter(metaVifi, MAX_GAIN_BPS, MAX_PREMIUM_BPS);
     }
 
     function _deposit(uint256 usdcIn) internal {
-        fundUSDC(core, usdcIn);
-        vm.startPrank(core);
+        fundUSDC(metaVifi, usdcIn);
+        vm.startPrank(metaVifi);
         USDC.approve(address(adapter), usdcIn);
         adapter.deposit(usdcIn);
         vm.stopPrank();
@@ -63,10 +63,10 @@ contract SusdsAdapterTest is ForkFixture {
         _deposit(usdcIn);
 
         uint256 recoverable = adapter.valuationInUSDC();
-        vm.prank(core);
-        adapter.withdrawExact(recoverable, core);
+        vm.prank(metaVifi);
+        adapter.withdrawExact(recoverable, metaVifi);
 
-        assertEq(USDC.balanceOf(core), recoverable, "the core received exactly what it asked to withdraw");
+        assertEq(USDC.balanceOf(metaVifi), recoverable, "the core received exactly what it asked to withdraw");
         assertEq(
             usdcIn - recoverable,
             2,
@@ -107,23 +107,23 @@ contract SusdsAdapterTest is ForkFixture {
         fundUSDC(address(this), 1_000e6);
         USDC.approve(address(adapter), 1_000e6);
 
-        vm.expectRevert(BaseAYCAdapter.NotCore.selector);
+        vm.expectRevert(BaseAYCAdapter.NotMetaVifi.selector);
         adapter.deposit(1_000e6);
     }
 
     function test_withdrawExact_revertsForAnyoneButTheCore() public {
         _deposit(1_000e6);
 
-        vm.expectRevert(BaseAYCAdapter.NotCore.selector);
+        vm.expectRevert(BaseAYCAdapter.NotMetaVifi.selector);
         adapter.withdrawExact(1, address(this));
     }
 
-    /// @dev The constructor's own guard, exercised because `ZeroCore` is declared on the
-    /// produced interface and a zero `core` would leave the venue permanently ungated
-    /// (`onlyCore` would then admit only address(0), which is unreachable as a `msg.sender`
+    /// @dev The constructor's own guard, exercised because `ZeroMetaVifi` is declared on the
+    /// produced interface and a zero `metaVifi` would leave the venue permanently ungated
+    /// (`onlyMetaVifi` would then admit only address(0), which is unreachable as a `msg.sender`
     /// but also unfixable -- there is no setter).
-    function test_constructor_revertsForZeroCore() public {
-        vm.expectRevert(BaseAYCAdapter.ZeroCore.selector);
+    function test_constructor_revertsForZeroMetaVifi() public {
+        vm.expectRevert(BaseAYCAdapter.ZeroMetaVifi.selector);
         new SusdsAdapter(address(0), MAX_GAIN_BPS, MAX_PREMIUM_BPS);
     }
 
@@ -155,8 +155,8 @@ contract SusdsAdapterTest is ForkFixture {
         _deposit(10_000e6);
         assertEq(adapter.principal(), 10_000e6, "up by the deposit");
 
-        vm.prank(core);
-        adapter.withdrawExact(4_000e6, core);
+        vm.prank(metaVifi);
+        adapter.withdrawExact(4_000e6, metaVifi);
         assertEq(adapter.principal(), 6_000e6, "and down by the withdrawal");
     }
 
@@ -179,9 +179,9 @@ contract SusdsAdapterTest is ForkFixture {
         assertGt(livePremiumBps, 1_000, "not vacuous: the live premium really is past the tight bound");
         assertLt(livePremiumBps, MAX_PREMIUM_BPS, "and inside the one the fixture ships");
 
-        SusdsAdapter tight = new SusdsAdapter(core, MAX_GAIN_BPS, 1_000);
-        fundUSDC(core, 1_000e6);
-        vm.startPrank(core);
+        SusdsAdapter tight = new SusdsAdapter(metaVifi, MAX_GAIN_BPS, 1_000);
+        fundUSDC(metaVifi, 1_000e6);
+        vm.startPrank(metaVifi);
         USDC.approve(address(tight), 1_000e6);
         vm.expectRevert(bytes("PSM3/amountOut-too-low"));
         tight.deposit(1_000e6);
@@ -199,8 +199,8 @@ contract SusdsAdapterTest is ForkFixture {
     function test_deploy_refusesARateProviderReportingSusdsFarAbovePar() public {
         vm.mockCall(PSM.rateProvider(), abi.encodeWithSignature("getConversionRate()"), abi.encode(uint256(2e27)));
 
-        fundUSDC(core, 1_000e6);
-        vm.startPrank(core);
+        fundUSDC(metaVifi, 1_000e6);
+        vm.startPrank(metaVifi);
         USDC.approve(address(adapter), 1_000e6);
         vm.expectRevert(bytes("PSM3/amountOut-too-low"));
         adapter.deposit(1_000e6);
@@ -228,9 +228,9 @@ contract SusdsAdapterTest is ForkFixture {
             "and the sub-par rate really does put the cost past par"
         );
 
-        vm.prank(core);
+        vm.prank(metaVifi);
         vm.expectRevert(bytes("PSM3/amountIn-too-high"));
-        adapter.withdrawExact(100e6, core);
+        adapter.withdrawExact(100e6, metaVifi);
     }
 
     /// @dev The constructor's guard on the one free numeric input it takes. A premium bound
@@ -239,7 +239,7 @@ contract SusdsAdapterTest is ForkFixture {
     /// policy and the deploy is refused with the figure in the payload.
     function test_constructor_refusesAPremiumBoundThatIsNotABound() public {
         vm.expectRevert(abi.encodeWithSelector(SusdsAdapter.PremiumBoundTooLoose.selector, 5_001));
-        new SusdsAdapter(core, MAX_GAIN_BPS, 5_001);
+        new SusdsAdapter(metaVifi, MAX_GAIN_BPS, 5_001);
     }
 
     /// @notice THE DEPLOYED POLICY IS THE CONFIG VALUE, NOT THIS FILE'S LITERAL, so the two

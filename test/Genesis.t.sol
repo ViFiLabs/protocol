@@ -27,7 +27,7 @@ import {IPositionManager} from "v4-periphery/src/interfaces/IPositionManager.sol
 /// @dev v4-core's `Currency` is aliased to `V4Currency` for the same reason it is in
 /// `MetaVifi.sol`: `MetaVifi.Currency` is the registry entry, and both types appear below.
 contract GenesisTest is ForkFixture {
-    MetaVifi internal core;
+    MetaVifi internal metaVifi;
     ViFiFactory internal factory;
     SSAMMHook internal hook;
     address internal rateSource;
@@ -76,12 +76,12 @@ contract GenesisTest is ForkFixture {
     function setUp() public override {
         super.setUp();
         rateSource = address(new ChainlinkRateSource(Addresses.NGN_USD_FEED));
-        core = _deployCore();
+        metaVifi = _deployCore();
         // lp stands in for the Task-9 float strategy, exactly as FloatTest binds it:
         // the provision is drawn out of the float, so the float has to be fillable.
-        core.setFloatStrategy(lp);
-        factory = new ViFiFactory(core);
-        core.setFactory(address(factory));
+        metaVifi.setFloatStrategy(lp);
+        factory = new ViFiFactory(metaVifi);
+        metaVifi.setFactory(address(factory));
     }
 
     /// @dev Fills the float to `amount` through the bound strategy, which is the only
@@ -89,8 +89,8 @@ contract GenesisTest is ForkFixture {
     function _fillFloat(uint256 amount) internal {
         fundUSDC(lp, amount);
         vm.startPrank(lp);
-        IERC20(Addresses.USDC).approve(address(core), amount);
-        core.putFloat(amount);
+        IERC20(Addresses.USDC).approve(address(metaVifi), amount);
+        metaVifi.putFloat(amount);
         vm.stopPrank();
     }
 
@@ -132,7 +132,7 @@ contract GenesisTest is ForkFixture {
     /// parameters and the FROZEN `genesisOr` the registry recorded -- the same inputs
     /// `createCurrency` used, not a live re-read.
     function _genesisOf(bytes32 id) internal view returns (GenesisMath.Genesis memory) {
-        MetaVifi.Currency memory c = core.currency(id);
+        MetaVifi.Currency memory c = metaVifi.currency(id);
         return GenesisMath.construct(c.provision * 1e12, c.genesisOr, c.premium, c.buffer);
     }
 
@@ -142,11 +142,11 @@ contract GenesisTest is ForkFixture {
     /// test that asked the contract for the formula it is checking would agree with it
     /// however wrong it was.
     function _vF(bytes32 id, uint256 fAmt) internal view returns (uint256) {
-        return Math.mulDiv(fAmt, 1e18, core.dMark(id));
+        return Math.mulDiv(fAmt, 1e18, metaVifi.dMark(id));
     }
 
     function _vR(bytes32 id, uint256 rAmt) internal view returns (uint256) {
-        return Math.mulDiv(rAmt, core.rho(id), core.dMark(id));
+        return Math.mulDiv(rAmt, metaVifi.rho(id), metaVifi.dMark(id));
     }
 
     /// @dev `_vF` floored to USDC's 6 dp, for the navL()-conservation checks below -- navL()
@@ -269,7 +269,7 @@ contract GenesisTest is ForkFixture {
         bool haveRtFirst;
         for (uint256 i = 0; i < 16 && !(haveFtFirst && haveRtFirst); i++) {
             bytes32 id = factory.createCurrency(_params(string.concat("vP", vm.toString(i)), PROBE_PROVISION));
-            if (core.currency(id).ftIsCurrency0) {
+            if (metaVifi.currency(id).ftIsCurrency0) {
                 if (!haveFtFirst) (ftFirstId, haveFtFirst) = (id, true);
             } else {
                 if (!haveRtFirst) (rtFirstId, haveRtFirst) = (id, true);
@@ -283,13 +283,13 @@ contract GenesisTest is ForkFixture {
         // Same provision, same premium, same rate: the ordering must not change what the
         // position is worth -- the two differ only in how v4 rounds the two legs, well
         // under navLP()'s floor to USDC's 6 dp.
-        assertEq(core.navLP(ftFirstId), core.navLP(rtFirstId), "the position marks the same either way up");
+        assertEq(metaVifi.navLP(ftFirstId), metaVifi.navLP(rtFirstId), "the position marks the same either way up");
     }
 
     /// @dev The per-ordering half of the assertion above, so both branches are checked by
     /// the same code rather than by two hand-written copies that could drift.
     function _assertOpensAtTheParallelPrice(bytes32 id, bool ftFirst) internal {
-        MetaVifi.Currency memory c = core.currency(id);
+        MetaVifi.Currency memory c = metaVifi.currency(id);
         // Ordering read off the two token contracts themselves, never off the stored flag.
         assertEq(c.ftIsCurrency0, address(c.ft) < address(c.rt), "currency0 discovered, not assumed");
         assertEq(
@@ -302,7 +302,7 @@ contract GenesisTest is ForkFixture {
             StateLibrary.getSlot0(IPoolManager(Addresses.POOL_MANAGER), PoolIdLibrary.toId(c.vpammKey));
         emit log_named_uint("sqrtPriceX96", sqrtPriceX96);
         emit log_named_int("tick", tick);
-        emit log_named_uint("rho(id)", core.rho(id));
+        emit log_named_uint("rho(id)", metaVifi.rho(id));
 
         assertEq(
             sqrtPriceX96,
@@ -318,10 +318,10 @@ contract GenesisTest is ForkFixture {
         } else {
             assertGt(tick, 0, "RT as currency0 quotes NGN per USD at the premium, so the tick is positive");
         }
-        assertApproxEqRel(core.rho(id), PREMIUM, 1e15, "rho = I_R through this ordering's read");
+        assertApproxEqRel(metaVifi.rho(id), PREMIUM, 1e15, "rho = I_R through this ordering's read");
     }
 
-    /// @dev Invariant III on its own, driven directly against `core` rather than through
+    /// @dev Invariant III on its own, driven directly against `metaVifi` rather than through
     /// the vault: navL() is readable before any currency exists (the sum over an empty
     /// registry is the float alone), the float falls by exactly the (1-zeta) draw, and
     /// what the draw bought is still marked -- as the position and the parked books,
@@ -332,29 +332,29 @@ contract GenesisTest is ForkFixture {
     /// as a total short of what the construction should leave behind.
     function test_genesis_navAcrossAConstruction() public {
         _fillFloat(GENESIS_FLOAT);
-        assertEq(core.navL(), GENESIS_FLOAT, "nav is the float alone before any currency exists");
+        assertEq(metaVifi.navL(), GENESIS_FLOAT, "nav is the float alone before any currency exists");
 
         bytes32 id = _createNgn();
         GenesisMath.Genesis memory g = _genesisOf(id);
         uint256 issuerLeg = _markFiat(id, g.wF);
 
-        emit log_named_uint("A_U after the construction", core.aU());
-        emit log_named_uint("navLP(id)", core.navLP(id));
-        emit log_named_uint("navL()", core.navL());
+        emit log_named_uint("A_U after the construction", metaVifi.aU());
+        emit log_named_uint("navLP(id)", metaVifi.navLP(id));
+        emit log_named_uint("navL()", metaVifi.navL());
         emit log_named_uint("V_F(W_F), the Issuer's leg", issuerLeg);
 
         assertEq(
-            core.aU(),
+            metaVifi.aU(),
             GENESIS_FLOAT - (g.xR + g.cU) / 1e12,
             "the float fell by the WHOLE provision: the (1-zeta) mint leg plus the zeta buffer"
         );
-        assertEq(core.cU(id), g.cU / 1e12, "the buffer left A_U for the purse rather than staying in it");
-        assertEq(core.currency(id).hU, 0, "and passed through the hub without resting there (Definition 10)");
-        assertGt(core.navLP(id), 0, "the draw reappears as a marked position");
+        assertEq(metaVifi.cU(id), g.cU / 1e12, "the buffer left A_U for the purse rather than staying in it");
+        assertEq(metaVifi.currency(id).hU, 0, "and passed through the hub without resting there (Definition 10)");
+        assertGt(metaVifi.navLP(id), 0, "the draw reappears as a marked position");
         assertApproxEqAbs(
-            core.navL() + issuerLeg, GENESIS_FLOAT, 3, "III: navL() plus the Issuer's leg conserves the float"
+            metaVifi.navL() + issuerLeg, GENESIS_FLOAT, 3, "III: navL() plus the Issuer's leg conserves the float"
         );
-        assertLe(core.navL() + issuerLeg, GENESIS_FLOAT, "III: and rounding never invents value");
+        assertLe(metaVifi.navL() + issuerLeg, GENESIS_FLOAT, "III: and rounding never invents value");
     }
 
     /// @dev Definition 4's own stated requirement, pinned against a registry currency: the
@@ -376,7 +376,7 @@ contract GenesisTest is ForkFixture {
     function test_marksExhaustTheBaseAndSplitTheSliceEvenly() public {
         _fillFloat(GENESIS_FLOAT);
         bytes32 id = _createNgn();
-        MetaVifi.Currency memory c = core.currency(id);
+        MetaVifi.Currency memory c = metaVifi.currency(id);
         GenesisMath.Genesis memory g = _genesisOf(id);
 
         uint256 sF = c.ft.totalSupply();
@@ -395,7 +395,7 @@ contract GenesisTest is ForkFixture {
         emit log_named_uint("V_R(X_R)", _vR(id, g.xR));
         emit log_named_uint("V_F(Y_F)", _vF(id, g.yF));
         assertApproxEqRel(_vR(id, g.xR), _vF(id, g.yF), 1e9, "Lemma 1: the two legs mark equal");
-        assertApproxEqRel(2 * _vR(id, g.xR), core.navLP(id) * 1e12, 1e9, "navLP(id) is twice either leg's mark");
+        assertApproxEqRel(2 * _vR(id, g.xR), metaVifi.navLP(id) * 1e12, 1e9, "navLP(id) is twice either leg's mark");
     }
 
     /// @dev The position has TWO independent accountings and they must agree: the periphery's
@@ -407,7 +407,7 @@ contract GenesisTest is ForkFixture {
     function test_position_agreesThroughBothAccountings() public {
         _fillFloat(GENESIS_FLOAT);
         bytes32 id = _createNgn();
-        MetaVifi.Currency memory c = core.currency(id);
+        MetaVifi.Currency memory c = metaVifi.currency(id);
 
         uint128 viaPeriphery = IPositionManager(Addresses.POSITION_MANAGER).getPositionLiquidity(c.tokenId);
         (int24 lower, int24 upper) =
@@ -426,6 +426,6 @@ contract GenesisTest is ForkFixture {
         // Ties the convention to the core's OWN read: the two assertions above would still hold
         // if `_marks` looked the position up under the wrong salt, because they never go through
         // it. Under that mutation `navLP(id)` marks a live position at nothing.
-        assertGt(core.navLP(id), 0, "and the core prices that same position rather than a phantom");
+        assertGt(metaVifi.navLP(id), 0, "and the core prices that same position rather than a phantom");
     }
 }

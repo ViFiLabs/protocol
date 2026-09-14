@@ -28,7 +28,7 @@ contract ERC4626Adapter is BaseAYCAdapter {
 
     IERC4626 public immutable vault;
 
-    constructor(address core_, uint256 maxGainBps_, address vault_) BaseAYCAdapter(core_, maxGainBps_) {
+    constructor(address metaVifi_, uint256 maxGainBps_, address vault_) BaseAYCAdapter(metaVifi_, maxGainBps_) {
         address a = IERC4626(vault_).asset();
         if (a != Addresses.USDC) revert AssetMismatch(Addresses.USDC, a);
         vault = IERC4626(vault_);

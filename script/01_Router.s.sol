@@ -10,9 +10,9 @@ import {ViFiRouter} from "src/ViFiRouter.sol";
 ///
 /// # What this will do, in order
 ///
-/// 1. Guard the operator-supplied `core`: `require(core.code.length > 0, "core")`.
-///    `ViFiRouter`'s constructor only zero-checks its `core_` argument (`ViFiRouter.sol:98`,
-///    `ZeroCore`), so a typo'd-but-nonzero address binds a router to nothing and the router
+/// 1. Guard the operator-supplied `metaVifi`: `require(core.code.length > 0, "core")`.
+///    `ViFiRouter`'s constructor only zero-checks its `metaVifi_` argument (`ViFiRouter.sol:98`,
+///    `ZeroMetaVifi`), so a typo'd-but-nonzero address binds a router to nothing and the router
 ///    is not re-pointable. This is the seam guard AGENTS section 7 asks for, and the reason
 ///    the core chains in as an argument rather than being re-derived.
 /// 2. `new ViFiRouter(Addresses.POOL_MANAGER, core)`. The PoolManager is the rented constant,
@@ -31,8 +31,8 @@ import {ViFiRouter} from "src/ViFiRouter.sol";
 ///
 /// # No post-deploy readback
 ///
-/// `poolManager` and `core` are constructor-set immutables and `setRouter` reverts rather
-/// than no-ops, so there is nothing a readback could catch. The free inputs are `core`
+/// `poolManager` and `metaVifi` are constructor-set immutables and `setRouter` reverts rather
+/// than no-ops, so there is nothing a readback could catch. The free inputs are `metaVifi`
 /// (guarded in step 1) and the sender (guarded against config).
 ///
 /// # Config keys and arguments
@@ -54,12 +54,12 @@ contract DeployRouter is Script {
 
     struct Deployment {
         ViFiRouter router;
-        address core;
+        address metaVifi;
         uint256 chainId;
     }
 
-    function run(address core) public pure returns (Deployment memory) {
-        console.log("01_Router: not implemented (core %s)", core);
+    function run(address metaVifi) public pure returns (Deployment memory) {
+        console.log("01_Router: not implemented (core %s)", metaVifi);
         revert NotImplemented();
     }
 }
