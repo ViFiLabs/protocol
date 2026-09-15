@@ -12,6 +12,7 @@ SHELL := bash
 # recipe does not inherit (WSL puts it at ~/.foundry/bin).
 FOUNDRY_BIN ?= $(HOME)/.foundry/bin
 FORGE ?= $(if $(wildcard $(FOUNDRY_BIN)/forge),$(FOUNDRY_BIN)/forge,forge)
+CAST ?= $(if $(wildcard $(FOUNDRY_BIN)/cast),$(FOUNDRY_BIN)/cast,cast)
 
 # Chain binding — the single home for it. Deploy recipes take the target chain
 # as `CHAIN_ID=<id>` (default Base Sepolia) and pin --chain-id, which forge
@@ -33,6 +34,13 @@ RPC_URL = $(RPC_URL_$(CHAIN_ID))
 # Script knobs. VFE_SCRIPT_MODE is threaded onto individual deploy recipes.
 VFE_PROPOSER_ACCOUNT ?= vifi
 
+# The script's own `msg.sender` comes from --sender; --account only signs, and without --sender
+# forge runs the script as its default sender, which the script's guard refuses. The address is
+# read from the account itself so the two cannot drift. Kept recursive and password-guarded on
+# purpose: it is expanded only when a script recipe uses it, and never calls cast with an empty
+# password, which would block on a prompt while make parses.
+VFE_SENDER = $(if $(PASSWORD),$(shell $(CAST) wallet address --account $(VFE_PROPOSER_ACCOUNT) --password "$(PASSWORD)" 2>/dev/null),)
+
 # The three addresses only the testnet supplies. A mainnet run passes none: 02 and 03 resolve
 # their own constants on 8453 and refuse a nonzero value there. Deployed by `deploy-mocks`.
 VAULT ?= 0
@@ -48,11 +56,11 @@ COVERAGE_MIN ?= 95
 .PHONY: deploy-mocks deploy-mocks-simulate
 .PHONY: deploy-vifi deploy-vifi-simulate deploy-router deploy-router-simulate
 .PHONY: enroll-ayc enroll-ayc-simulate create-currency create-currency-simulate
-.PHONY: check-password check-rpc check-core check-factory
+.PHONY: check-password check-sender check-rpc check-core check-factory
 
 # Flags shared by every `forge script` invocation. Keystore account auth, never
 # a raw private key.
-FORGE_SCRIPT_FLAGS ?= --account $(VFE_PROPOSER_ACCOUNT) --password $(PASSWORD) \
+FORGE_SCRIPT_FLAGS ?= --account $(VFE_PROPOSER_ACCOUNT) --sender $(VFE_SENDER) --password $(PASSWORD) \
 	--disable-block-gas-limit --slow --delay 100
 
 # One-command bootstrap for a fresh clone. Run once after `git clone`.
@@ -163,18 +171,23 @@ check-rpc:
 check-password:
 	@test -n "$(PASSWORD)" || { echo "error: PASSWORD is unset - export the keystore password for --account $(VFE_PROPOSER_ACCOUNT) in this shell"; exit 1; }
 
+# Refuse a sender that could not be read off the account. An empty --sender makes forge run the
+# script as its default sender, which the script's guard refuses with a less direct message.
+check-sender:
+	@test -n "$(VFE_SENDER)" || { echo "error: could not read the address of --account $(VFE_PROPOSER_ACCOUNT) - check the keystore and PASSWORD"; exit 1; }
+
 # Step 0, BASE SEPOLIA ONLY: the fiat leg, the NGN/USD feed and the AYC venue as mocks — the
 # three dependencies the chain does not have. The addresses it prints are the VAULT=, FIAT= and
 # FEED= arguments for the steps below, also in the committed broadcast artifact.
 #   make deploy-mocks            CHAIN_ID=84532
-deploy-mocks-simulate: check-password check-rpc
+deploy-mocks-simulate: check-password check-sender check-rpc
 	@$(FORGE) script script/00_SepoliaMocks.s.sol:DeploySepoliaMocks \
 		$(FORGE_SCRIPT_FLAGS) \
 		--rpc-url $(RPC_URL) --chain-id $(CHAIN_ID) \
 		--account vifi --password $(PASSWORD)
 
 
-deploy-mocks: check-password check-rpc
+deploy-mocks: check-password check-sender check-rpc
 	@$(FORGE) script script/00_SepoliaMocks.s.sol:DeploySepoliaMocks \
 		$(FORGE_SCRIPT_FLAGS) \
 		--rpc-url $(RPC_URL) --chain-id $(CHAIN_ID) \
@@ -209,12 +222,12 @@ deploy-mocks: check-password check-rpc
 # For a local anvil: start it forked from Base with `--chain-id 8453` and point RPC_BASE at it.
 # A default 31337 anvil is refused `UnsupportedChain`: the rented-address views resolve on
 # `block.chainid`, and 31337 says nothing about which chain was forked.
-deploy-vifi-simulate: check-password check-rpc
+deploy-vifi-simulate: check-password check-sender check-rpc
 	@$(FORGE) script script/DeployVifi.s.sol:DeployVifi \
 		$(FORGE_SCRIPT_FLAGS) \
 		--rpc-url $(RPC_URL) --chain-id $(CHAIN_ID)
 
-deploy-vifi: check-password check-rpc
+deploy-vifi: check-password check-sender check-rpc
 	@$(FORGE) script script/DeployVifi.s.sol:DeployVifi \
 		$(FORGE_SCRIPT_FLAGS) \
 		--rpc-url $(RPC_URL) --chain-id $(CHAIN_ID) \
@@ -243,13 +256,13 @@ check-factory:
 
 # ViFiRouter, plus the one-shot MetaVifi.setRouter in the same broadcast.
 #   make deploy-router CORE=0x... CHAIN_ID=8453
-deploy-router-simulate: check-password check-rpc check-core
+deploy-router-simulate: check-password check-sender check-rpc check-core
 	@$(FORGE) script script/01_Router.s.sol:DeployRouter \
 		$(FORGE_SCRIPT_FLAGS) \
 		--sig "run(address)" $(CORE) \
 		--rpc-url $(RPC_URL) --chain-id $(CHAIN_ID)
 
-deploy-router: check-password check-rpc check-core
+deploy-router: check-password check-sender check-rpc check-core
 	@$(FORGE) script script/01_Router.s.sol:DeployRouter \
 		$(FORGE_SCRIPT_FLAGS) \
 		--sig "run(address)" $(CORE) \
@@ -266,13 +279,13 @@ deploy-router: check-password check-rpc check-core
 # while 84532 requires VAULT=<MockERC4626 from deploy-mocks>.
 #   make enroll-ayc CORE=0x... CHAIN_ID=8453
 #   make enroll-ayc CORE=0x... CHAIN_ID=84532 VAULT=0x...
-enroll-ayc-simulate: check-password check-rpc check-core
+enroll-ayc-simulate: check-password check-sender check-rpc check-core
 	@$(FORGE) script script/02_EnrollAYC.s.sol:EnrollAYC \
 		$(FORGE_SCRIPT_FLAGS) \
 		--sig "run(address,address)" $(CORE) $(VAULT) \
 		--rpc-url $(RPC_URL) --chain-id $(CHAIN_ID)
 
-enroll-ayc: check-password check-rpc check-core
+enroll-ayc: check-password check-sender check-rpc check-core
 	@$(FORGE) script script/02_EnrollAYC.s.sol:EnrollAYC \
 		$(FORGE_SCRIPT_FLAGS) \
 		--sig "run(address,address)" $(CORE) $(VAULT) \
@@ -294,13 +307,13 @@ enroll-ayc: check-password check-rpc check-core
 # Addresses.NGN_USD_FEED and refuses FIAT/FEED, while 84532 requires the mocks.
 #   make create-currency FACTORY=0x... CHAIN_ID=8453
 #   make create-currency FACTORY=0x... CHAIN_ID=84532 FIAT=0x... FEED=0x...
-create-currency-simulate: check-password check-rpc check-factory
+create-currency-simulate: check-password check-sender check-rpc check-factory
 	@$(FORGE) script script/03_CreateCurrency.s.sol:CreateCurrency \
 		$(FORGE_SCRIPT_FLAGS) \
 		--sig "run(address,address,address)" $(FACTORY) $(FIAT) $(FEED) \
 		--rpc-url $(RPC_URL) --chain-id $(CHAIN_ID)
 
-create-currency: check-password check-rpc check-factory
+create-currency: check-password check-sender check-rpc check-factory
 	@$(FORGE) script script/03_CreateCurrency.s.sol:CreateCurrency \
 		$(FORGE_SCRIPT_FLAGS) \
 		--sig "run(address,address,address)" $(FACTORY) $(FIAT) $(FEED) \
