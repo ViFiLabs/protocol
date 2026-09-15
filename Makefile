@@ -43,9 +43,11 @@ VFE_SENDER = $(if $(PASSWORD),$(shell $(CAST) wallet address --account $(VFE_PRO
 
 # The three addresses only the testnet supplies. A mainnet run passes none: 02 and 03 resolve
 # their own constants on 8453 and refuse a nonzero value there. Deployed by `deploy-mocks`.
-VAULT ?= 0
-FIAT ?= 0
-FEED ?= 0
+# They default to the canonical zero ADDRESS, not a bare `0`: forge ABI-decodes the script
+# arguments, and `0` is not a valid `address` literal ("odd number of digits").
+VAULT ?= 0x0000000000000000000000000000000000000000
+FIAT ?= 0x0000000000000000000000000000000000000000
+FEED ?= 0x0000000000000000000000000000000000000000
 
 # Minimum line coverage of src/, enforced by `coverage` locally and in CI.
 COVERAGE_MIN ?= 95
