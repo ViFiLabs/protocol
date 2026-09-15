@@ -126,7 +126,7 @@ contract CreateCurrency is Script {
         string memory currencyToml = vm.readFile(Deploy.currencyConfigPath());
         (address rwaFiat, address feed) = Deploy.currencyLegs(rwaFiat_, feed_);
 
-        require(msg.sender == owner, "sender");
+        require(msg.sender == owner, "script broadcaster is not owner");
         require(factory.code.length > 0, "factory");
         require(rwaFiat.code.length > 0, "rwa_fiat");
         require(feed.code.length > 0, "feed");

@@ -97,7 +97,7 @@ contract EnrollAYC is Script {
         // `setAdapter` is `onlyMetaVifi` on whichever key signed `new MetaVifi`, so a run
         // signed by anyone else deploys an adapter that can never be bound and cannot be
         // re-pointed either. Refused before the first transaction.
-        require(msg.sender == owner, "sender");
+        require(msg.sender == owner, "script broadcaster is not owner");
         // The seam guard AGENTS section 7 asks for, and the reason the core chains in as an
         // argument rather than being re-derived: it is operator-supplied, and the constructor
         // downstream only zero-checks it.

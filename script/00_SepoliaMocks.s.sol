@@ -56,26 +56,27 @@ contract DeploySepoliaMocks is Script {
         // The one chain gate in the repo that refuses rather than resolves: these contracts
         // are mocks, so there is no other chain they are correct on.
         require(block.chainid == Addresses.BASE_SEPOLIA, "sepolia only");
-        require(msg.sender == owner, "sender");
+        require(msg.sender == owner, "script broadcaster is not owner");
 
         console.log("chain:            %s", block.chainid);
         console.log("owner / deployer: %s", owner);
         console.log("USDC (sepolia):   %s", Addresses.usdc());
 
         vm.startBroadcast(owner);
+
         MockFiat fiat = new MockFiat("cNGN", "cNGN", FIAT_DECIMALS);
         MockAggregator feed = new MockAggregator(8, NGN_USD_OPEN, true);
         MockERC4626 vault = new MockERC4626(IERC20(Addresses.usdc()), "Mock Yield USDC", "myUSDC");
         fiat.mint(owner, FIAT_STARTER);
         vm.stopBroadcast();
 
-        console.log("MockFiat (cNGN):  %s", address(fiat));
+        console.log("MockFIAT (cNGN):  %s", address(fiat));
         console.log("  decimals:       %s", fiat.decimals());
         console.log("  deployer holds: %s", fiat.balanceOf(owner));
-        console.log("MockAggregator:   %s", address(feed));
+        console.log("MockFEED:         %s", address(feed));
         (, int256 answer,,,) = feed.latestRoundData();
         console.log("  answer (8dp):   %s", answer);
-        console.log("MockERC4626:      %s", address(vault));
+        console.log("MockVAULT:        %s", address(vault));
         console.log("  asset:          %s", vault.asset());
         console.log("");
         console.log("Next:");

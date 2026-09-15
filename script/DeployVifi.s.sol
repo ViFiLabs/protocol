@@ -156,7 +156,7 @@ contract DeployVifi is Script {
         // signed by the wrong keystore account produces a protocol nobody can finish wiring
         // and nothing can re-point, so it is refused here rather than discovered at
         // `02_EnrollAYC`.
-        require(msg.sender == owner, "sender");
+        require(msg.sender == owner, "script broadcaster is not owner");
         Deploy.checkRentedInfra();
         Deploy.checkYearnSingleton();
         Deploy.checkLibraryLinks();
