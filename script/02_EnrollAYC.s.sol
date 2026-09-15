@@ -36,14 +36,16 @@ import {Deploy} from "script/helpers/Deploy.sol";
 ///
 /// 1. Guards the free inputs, all four before the broadcast: the configured sender, the
 ///    `max_gain_bps` config value, the operator-supplied `metaVifi` (`BaseAYCAdapter`'s
-///    constructor only zero-checks it, `BaseAYCAdapter.sol:50`, so a typo'd-but-nonzero
-///    address binds an adapter to nothing and nothing can re-point it) and the venue itself
-///    (a rented Base-mainnet constant, where the chain is the free input — Base Sepolia has
-///    no MetaMorpho vault layer at all, `docs/sepolia-recon.md` §4).
-/// 2. `new ERC4626Adapter(metaVifi, maxGainBps, Addresses.MORPHO_PRIME_USDC)`. The vault is a
+///    constructor only zero-checks it, so a typo'd-but-nonzero address binds an adapter to
+///    nothing and nothing can re-point it) and the venue. The venue is resolved per chain by
+///    `_resolveVault`: Base mainnet uses `Addresses.MORPHO_PRIME_USDC` and refuses a supplied
+///    address; Base Sepolia has no MetaMorpho vault layer at all (`docs/sepolia-recon.md` §4)
+///    and requires the `MockERC4626` that `00_SepoliaMocks` deployed.
+/// 2. `new ERC4626Adapter(metaVifi, metaVifi.usdc(), maxGainBps, vault)`. The vault is a
 ///    constructor argument by design — one adapter type serves Moonwell, Euler or a second
-///    Morpho vault with no new contract — and the constructor already refuses a vault whose
-///    `asset()` is not USDC (`AssetMismatch`), so that is not re-checked here.
+///    Morpho vault with no new contract — and the adapter's asset is read off the core rather
+///    than passed separately, so the two cannot disagree. The constructor refuses a vault
+///    whose `asset()` is not that USDC (`AssetMismatch`), so it is not re-checked here.
 /// 3. `MetaVifi(metaVifi).setAdapter(address(adapter))`, inside the same broadcast, for the same
 ///    one-shot / `onlyDeployer` reason `01_Router` gives for `setRouter`.
 /// 4. Prints the adapter and writes the `output/` run report.
@@ -75,6 +77,10 @@ import {Deploy} from "script/helpers/Deploy.sol";
 ///   make enroll-ayc-simulate CORE=0x... CHAIN_ID=8453
 ///   make enroll-ayc          CORE=0x... CHAIN_ID=8453
 ///
+/// On Base Sepolia the venue is passed (the mainnet run refuses one instead of ignoring it):
+///
+///   make enroll-ayc CORE=0x... CHAIN_ID=84532 VAULT=0x...   # the MockERC4626 00_SepoliaMocks printed
+///
 /// Libraries: `ERC4626Adapter` links against nothing, and this script does not embed
 /// `MetaVifi`'s creation code, so forge deploys no libraries for it.
 contract EnrollAYC is Script {
@@ -88,12 +94,13 @@ contract EnrollAYC is Script {
     string internal constant CONFIG_PATH = "config.toml";
     string internal constant OUTPUT_DIR = "output/deployments/";
 
-    function run(address metaVifi) public returns (Deployment memory deployment) {
+    function run(address metaVifi, address vault_) public returns (Deployment memory deployment) {
         string memory config = vm.readFile(CONFIG_PATH);
         address owner = Deploy.resolveOwner(config);
         uint256 maxGainBps = Deploy.resolveMaxGainBps(config);
+        address vault = _resolveVault(vault_);
 
-        // `setAdapter` is `onlyDeployer` on whichever key signed `new MetaVifi`, so a run
+        // `setAdapter` is `onlyMetaVifi` on whichever key signed `new MetaVifi`, so a run
         // signed by anyone else deploys an adapter that can never be bound and cannot be
         // re-pointed either. Refused before the first transaction.
         require(msg.sender == owner, "sender");
@@ -101,16 +108,16 @@ contract EnrollAYC is Script {
         // argument rather than being re-derived: it is operator-supplied, and the constructor
         // downstream only zero-checks it.
         require(metaVifi.code.length > 0, "metavifi");
-        require(Addresses.MORPHO_PRIME_USDC.code.length > 0, "vault");
+        require(vault.code.length > 0, "vault");
 
         console.log("chain:            %s", block.chainid);
         console.log("owner / deployer: %s", owner);
         console.log("MetaVifi:         %s", metaVifi);
-        console.log("venue (4626):     %s", Addresses.MORPHO_PRIME_USDC);
+        console.log("venue (4626):     %s", vault);
         console.log("maxGainBps:       %s", maxGainBps);
 
         vm.startBroadcast(owner);
-        ERC4626Adapter adapter = Deploy.aycAdapter(MetaVifi(metaVifi), maxGainBps);
+        ERC4626Adapter adapter = Deploy.aycAdapter(MetaVifi(metaVifi), maxGainBps, vault);
         Deploy.bindAdapter(MetaVifi(metaVifi), adapter);
         vm.stopBroadcast();
 
@@ -118,11 +125,23 @@ contract EnrollAYC is Script {
         console.log("  code size:      %s bytes", address(adapter).code.length);
         console.log("  bound to core:  setAdapter called in this broadcast - ONE venue, forever");
 
-        _writeRunReport(metaVifi, address(adapter));
+        _writeRunReport(metaVifi, address(adapter), vault);
 
-        deployment = Deployment({
-            adapter: adapter, metaVifi: metaVifi, vault: Addresses.MORPHO_PRIME_USDC, chainId: block.chainid
-        });
+        deployment = Deployment({adapter: adapter, metaVifi: metaVifi, vault: vault, chainId: block.chainid});
+    }
+
+    /// @dev THE VENUE IS RESOLVED PER CHAIN, because no single address is right on both. Base
+    /// mainnet has the curated Morpho vault; Base Sepolia has no MetaMorpho layer at all
+    /// (`docs/sepolia-recon.md` §4), so the testnet passes the `MockERC4626` that
+    /// `00_SepoliaMocks` deployed. A MAINNET RUN REFUSES A SUPPLIED VAULT rather than ignoring
+    /// it: an argument that is silently dropped is an argument whose value nobody can predict.
+    function _resolveVault(address vault_) internal view returns (address) {
+        if (block.chainid == Addresses.BASE) {
+            require(vault_ == address(0), "vault arg is testnet-only");
+            return Addresses.MORPHO_PRIME_USDC;
+        }
+        require(vault_ != address(0), "vault");
+        return vault_;
     }
 
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
@@ -132,11 +151,11 @@ contract EnrollAYC is Script {
     /// @dev Disposable log of the last run for this chain, written unconditionally: `output/`
     /// is gitignored, so a dry-run or failed-send address recorded here misleads nobody.
     /// Deployed addresses are read from the committed `broadcast/` artifact, never from here.
-    function _writeRunReport(address metaVifi, address adapter) internal {
+    function _writeRunReport(address metaVifi, address adapter, address vault) internal {
         vm.createDir(OUTPUT_DIR, true);
         string memory path = string.concat(OUTPUT_DIR, "ayc.chain_", vm.toString(block.chainid), ".json");
         vm.serializeAddress("report", "meta_vifi", metaVifi);
-        vm.serializeAddress("report", "venue", Addresses.MORPHO_PRIME_USDC);
+        vm.serializeAddress("report", "venue", vault);
         vm.writeJson(vm.serializeAddress("report", "ayc_adapter", adapter), path);
         console.log("report:           %s", path);
     }

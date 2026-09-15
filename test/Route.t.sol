@@ -78,7 +78,7 @@ contract RouteTest is ForkFixture {
         meta.setRouter(address(router));
         factory = new ViFiFactory(meta);
         meta.setFactory(address(factory));
-        adapter = new ERC4626Adapter(address(meta), MAX_GAIN_BPS, Addresses.MORPHO_PRIME_USDC);
+        adapter = new ERC4626Adapter(address(meta), Addresses.USDC, MAX_GAIN_BPS, Addresses.MORPHO_PRIME_USDC);
         meta.setAdapter(address(adapter));
     }
 

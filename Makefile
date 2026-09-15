@@ -30,12 +30,21 @@ RPC_URL = $(RPC_URL_$(CHAIN_ID))
 # Script knobs. VFE_SCRIPT_MODE is threaded onto individual deploy recipes.
 VFE_PROPOSER_ACCOUNT ?= vifi
 
+# The three per-venue / per-currency addresses only the testnet supplies. A mainnet run
+# passes none of them: 02_EnrollAYC and 03_CreateCurrency resolve their own constants for
+# 8453 and REFUSE a nonzero value there, and REQUIRE one on 84532. The mocks they point at
+# are deployed by `deploy-mocks`, step 0. See docs/sepolia-recon.md.
+VAULT ?= 0
+FIAT ?= 0
+FEED ?= 0
+
 # Minimum line coverage of src/, enforced by `coverage` locally and in CI.
 COVERAGE_MIN ?= 95
 
 .PHONY: install hooks hooks-run hooks-uninstall
 .PHONY: build fmt fmt-check lint-events test test-pr test-ci coverage snapshot clean
 .PHONY: poc-test check-rpc-base
+.PHONY: deploy-mocks deploy-mocks-simulate
 .PHONY: deploy-vifi deploy-vifi-simulate deploy-router deploy-router-simulate
 .PHONY: enroll-ayc enroll-ayc-simulate create-currency create-currency-simulate
 .PHONY: check-rpc check-core check-factory
@@ -147,6 +156,24 @@ clean:
 check-rpc:
 	@test -n "$(RPC_URL)" || { echo "error: no RPC for chain id $(CHAIN_ID) — set RPC_URL_$(CHAIN_ID) (or the matching RPC_<CHAIN> var in .env)"; exit 1; }
 
+# Step 0, BASE SEPOLIA ONLY: the three dependencies that chain does not have — the fiat leg,
+# the NGN/USD feed and the AYC venue — as mocks. DeployVifi, 02 and 03 are chain-agnostic and
+# rent real infrastructure on both chains; this is the one step with no mainnet counterpart,
+# and its script refuses any chain but 84532. The addresses it prints are the VAULT=, FIAT=
+# and FEED= arguments the next steps take; they are also in the committed
+# broadcast/00_SepoliaMocks.s.sol/84532/run-latest.json.
+#   make deploy-mocks            CHAIN_ID=84532
+deploy-mocks-simulate: check-rpc
+	@$(FORGE) script script/00_SepoliaMocks.s.sol:DeploySepoliaMocks \
+		$(FORGE_SCRIPT_FLAGS) \
+		--rpc-url $(RPC_URL) --chain-id $(CHAIN_ID)
+
+deploy-mocks: check-rpc
+	@$(FORGE) script script/00_SepoliaMocks.s.sol:DeploySepoliaMocks \
+		$(FORGE_SCRIPT_FLAGS) \
+		--rpc-url $(RPC_URL) --chain-id $(CHAIN_ID) \
+		--broadcast
+
 # Deploy the ViFi genesis set to $(CHAIN_ID), default Base Sepolia: the three
 # delegatecalled libraries, MetaVifi, the ViFiFactory bound to it, and the
 # MetaVifiFloatStrategy (vifiUSDC) bound to it. The -simulate twin differs only
@@ -228,17 +255,21 @@ deploy-router: check-rpc check-core
 # It also reads [ayc].max_gain_bps from config.toml: the adapter's plausibility
 # ceiling on venue gain over its cost basis, refused at both ends (0 and > 100%)
 # before the broadcast.
+# The venue is resolved per chain: 8453 uses Addresses.MORPHO_PRIME_USDC and refuses
+# VAULT, while 84532 requires VAULT=<MockERC4626 from deploy-mocks>. The adapter's asset
+# is read off the core, so the vault is the only free address.
 #   make enroll-ayc CORE=0x... CHAIN_ID=8453
+#   make enroll-ayc CORE=0x... CHAIN_ID=84532 VAULT=0x...
 enroll-ayc-simulate: check-rpc check-core
 	@$(FORGE) script script/02_EnrollAYC.s.sol:EnrollAYC \
 		$(FORGE_SCRIPT_FLAGS) \
-		--sig "run(address)" $(CORE) \
+		--sig "run(address,address)" $(CORE) $(VAULT) \
 		--rpc-url $(RPC_URL) --chain-id $(CHAIN_ID)
 
 enroll-ayc: check-rpc check-core
 	@$(FORGE) script script/02_EnrollAYC.s.sol:EnrollAYC \
 		$(FORGE_SCRIPT_FLAGS) \
-		--sig "run(address)" $(CORE) \
+		--sig "run(address,address)" $(CORE) $(VAULT) \
 		--rpc-url $(RPC_URL) --chain-id $(CHAIN_ID) \
 		--broadcast
 
@@ -252,16 +283,21 @@ enroll-ayc: check-rpc check-core
 # The -simulate twin doubles as the currency-config validator: it echoes every
 # resolved TOML value and runs GenesisMath's feasibility refusals without
 # sending anything.
+#
+# The fiat leg and the feed are resolved per chain: 8453 uses Addresses.CNGN and
+# Addresses.NGN_USD_FEED and refuses FIAT/FEED, while 84532 requires the MockFiat and
+# MockAggregator from deploy-mocks.
 #   make create-currency FACTORY=0x... CHAIN_ID=8453
+#   make create-currency FACTORY=0x... CHAIN_ID=84532 FIAT=0x... FEED=0x...
 create-currency-simulate: check-rpc check-factory
 	@$(FORGE) script script/03_CreateCurrency.s.sol:CreateCurrency \
 		$(FORGE_SCRIPT_FLAGS) \
-		--sig "run(address)" $(FACTORY) \
+		--sig "run(address,address,address)" $(FACTORY) $(FIAT) $(FEED) \
 		--rpc-url $(RPC_URL) --chain-id $(CHAIN_ID)
 
 create-currency: check-rpc check-factory
 	@$(FORGE) script script/03_CreateCurrency.s.sol:CreateCurrency \
 		$(FORGE_SCRIPT_FLAGS) \
-		--sig "run(address)" $(FACTORY) \
+		--sig "run(address,address,address)" $(FACTORY) $(FIAT) $(FEED) \
 		--rpc-url $(RPC_URL) --chain-id $(CHAIN_ID) \
 		--broadcast

@@ -96,29 +96,29 @@ library Deploy {
     }
 
     /// @notice One VFE's registration parameters, assembled from its per-currency TOML plus
-    /// the two addresses a deploy produces rather than reads.
-    /// @dev `rateSource` and `ssammHook` ARE ARGUMENTS, NOT KEYS, and that is section 8's
+    /// the three addresses a deploy produces or resolves rather than reads from the TOML.
+    /// @dev `rateSource` AND `ssammHook` ARE ARGUMENTS, NOT KEYS, and that is section 8's
     /// third bucket stated in the signature: both are produced by a deploy (the rate source
     /// is constructed over a Chainlink aggregator; the hook is CREATE2-mined, because a v4
     /// hook's permissions are the bottom 14 bits of its own address and no contract can mine
     /// at runtime). Taking them as arguments is what stops a caller returning a struct with
     /// two silently-zero address fields.
-    /// @dev `rwaFiat` IS A COMPILE-TIME CONSTANT AND DOES NOT APPEAR IN THE TOML. Which
-    /// fiat a VFE pairs against is ViFi's decision, but the ADDRESS of that fiat is a third
-    /// party's fact — section 8's first bucket — so it lives in `src/Addresses.sol`, where
-    /// solc checksums it and `test/Addresses.t.sol` pins it against the chain. A
-    /// `rwa_fiat_symbol = "CNGN"` key resolved through a Solidity name table is the shape
-    /// section 8 rules out in as many words: a typo has to be a build error, not a lookup
-    /// miss. The cost is that this resolver is per-currency rather than generic, which is
-    /// why the currency scripts are numbered — see `script/03_CreateCurrency.s.sol`.
-    function resolveNgnCurrency(string memory toml, address rateSource, address ssammHook)
+    /// @dev `rwaFiat` IS AN ARGUMENT TOO, AND THE TOML STILL CARRIES NO ADDRESS. Which fiat a
+    /// VFE pairs against is ViFi's decision, but the ADDRESS of that fiat is a third party's
+    /// fact — section 8's first bucket — so it is resolved in Solidity, where solc checksums
+    /// it, rather than through a `rwa_fiat_symbol = "CNGN"` key: section 8 rules that shape out
+    /// in as many words, because a typo has to be a build error and not a lookup miss. Base
+    /// mainnet passes `Addresses.CNGN`, the checksummed constant; Base Sepolia passes the
+    /// deployed `MockFiat`, because the real token exists there but cannot be minted
+    /// (`docs/sepolia-recon.md` §2).
+    function resolveNgnCurrency(string memory toml, address rwaFiat, address rateSource, address ssammHook)
         internal
         pure
         returns (ViFiFactory.CurrencyParams memory p)
     {
         p.name = toml.readString(".currency.name");
         p.symbol = toml.readString(".currency.symbol");
-        p.rwaFiat = Addresses.CNGN;
+        p.rwaFiat = rwaFiat;
         p.rateSource = rateSource;
         p.issuer = toml.readAddress(".currency.issuer");
         p.provision = _tolerantUint(toml, ".currency.genesis.provision");
@@ -324,22 +324,25 @@ library Deploy {
     /*                        AYC adapter                         */
     /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
 
-    /// @notice The yielding-collateral venue, as an ERC-4626 adapter over
-    /// `Addresses.MORPHO_PRIME_USDC`.
+    /// @notice The yielding-collateral venue, as an ERC-4626 adapter over `vault`.
     /// @dev NO POST-DEPLOY READBACK, AND ONE CHECK DELIBERATELY NOT REPEATED: the
-    /// constructor already reads `vault_.asset()` and reverts `AssetMismatch` on anything
-    /// but USDC, so the venue's denomination is proven by the construction itself. The free
+    /// constructor reads `vault.asset()` and reverts `AssetMismatch` when it is not the core's
+    /// own `usdc`, so the venue's denomination is proven by the construction itself. The free
     /// inputs are `maxGainBps` (guarded in `resolveMaxGainBps`), the core (a `code.length`
-    /// guard at the script's seam, since `BaseAYCAdapter` only zero-checks it) and the chain
-    /// (a `code.length` guard on the vault, which has no MetaMorpho layer to point at
-    /// outside Base mainnet).
-    /// @dev THE VENUE IS A COMPILE-TIME CONSTANT HERE WHILE `ERC4626Adapter` TAKES IT AS AN
-    /// ARGUMENT, and both are right. The contract is named for an interface, so one
-    /// deployment shape serves Moonwell, Euler or a second Morpho vault with no new code;
-    /// this function is a deploy recipe, and which vault ViFi rents is section 8's first
-    /// bucket — a third party's address, checksummed by solc rather than looked up.
-    function aycAdapter(MetaVifi meta, uint256 maxGainBps) internal returns (ERC4626Adapter) {
-        return new ERC4626Adapter(address(meta), maxGainBps, Addresses.MORPHO_PRIME_USDC);
+    /// guard at the script's seam, since `BaseAYCAdapter` only zero-checks it) and the vault
+    /// (a `code.length` guard in the calling script, because only the caller knows which chain
+    /// it is on: the vault is `Addresses.MORPHO_PRIME_USDC` on Base mainnet and the deployed
+    /// `MockERC4626` on Base Sepolia).
+    /// @dev THE ADAPTER'S ASSET IS READ OFF THE CORE, NOT PASSED IN, so this recipe cannot
+    /// disagree with the contract that will fund it: `MetaVifi.usdc` is the authority, and the
+    /// adapter's `AssetMismatch` check is what refuses a vault built over anything else.
+    /// @dev THE VENUE IS A PARAMETER HERE, WHERE IT USED TO BE THE MORPHO CONSTANT, and the
+    /// contract's own design is why: `ERC4626Adapter` is named for an interface, so one
+    /// deployment shape serves Moonwell, Euler, a second Morpho vault or a testnet mock with
+    /// no new code. Which vault ViFi rents is section 8's first bucket — a third party's
+    /// address on mainnet, ours on the testnet — and the calling script resolves it per chain.
+    function aycAdapter(MetaVifi meta, uint256 maxGainBps, address vault) internal returns (ERC4626Adapter) {
+        return new ERC4626Adapter(address(meta), address(meta.usdc()), maxGainBps, vault);
     }
 
     /// @notice Binds the adapter to the core as THE approved venue, one-shot and permanently.

@@ -34,7 +34,7 @@ contract ERC4626AdapterTest is ForkFixture {
 
     function setUp() public override {
         super.setUp();
-        adapter = new ERC4626Adapter(metaVifi, MAX_GAIN_BPS, Addresses.MORPHO_PRIME_USDC);
+        adapter = new ERC4626Adapter(metaVifi, Addresses.USDC, MAX_GAIN_BPS, Addresses.MORPHO_PRIME_USDC);
     }
 
     function _deposit(uint256 amount) internal {
@@ -104,14 +104,14 @@ contract ERC4626AdapterTest is ForkFixture {
     function test_constructor_refusesAVaultThatIsNotUsdcDenominated() public {
         address wrong = address(new AssetStub(Addresses.CNGN));
         vm.expectRevert(abi.encodeWithSelector(ERC4626Adapter.AssetMismatch.selector, Addresses.USDC, Addresses.CNGN));
-        new ERC4626Adapter(metaVifi, MAX_GAIN_BPS, wrong);
+        new ERC4626Adapter(metaVifi, Addresses.USDC, MAX_GAIN_BPS, wrong);
     }
 
     /// @dev The plausibility ceiling `BaseAYCAdapter` applies over the tracked cost basis. The
     /// mark is balance-fed and must be, so anyone may donate shares to inflate it; the ceiling
     /// is what bounds that. Driven with a real donation rather than a mocked valuation.
     function test_valuation_clampsAtTheCeiling() public {
-        ERC4626Adapter tight = new ERC4626Adapter(metaVifi, 100, Addresses.MORPHO_PRIME_USDC); // 1%
+        ERC4626Adapter tight = new ERC4626Adapter(metaVifi, Addresses.USDC, 100, Addresses.MORPHO_PRIME_USDC); // 1%
         uint256 principal = 100_000e6;
         fundUSDC(metaVifi, principal);
         vm.startPrank(metaVifi);

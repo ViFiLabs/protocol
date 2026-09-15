@@ -1,0 +1,255 @@
+// SPDX-License-Identifier: MIT
+pragma solidity 0.8.30;
+
+import {Test} from "@forge-std/Test.sol";
+import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
+import {IERC4626} from "@openzeppelin/contracts/interfaces/IERC4626.sol";
+import {Addresses} from "src/Addresses.sol";
+import {ChainlinkRateSource} from "src/ChainlinkRateSource.sol";
+import {ERC4626Adapter} from "src/ERC4626Adapter.sol";
+import {GenesisMath} from "src/GenesisMath.sol";
+import {MetaVifi} from "src/MetaVifi.sol";
+import {MetaVifiFloatStrategy} from "src/MetaVifiFloatStrategy.sol";
+import {SSAMMHook} from "src/SSAMMHook.sol";
+import {ViFiFactory} from "src/ViFiFactory.sol";
+import {MockAggregator} from "src/mocks/MockAggregator.sol";
+import {MockERC4626} from "src/mocks/MockERC4626.sol";
+import {MockFiat} from "src/mocks/MockFiat.sol";
+import {Deploy} from "script/helpers/Deploy.sol";
+
+interface IERC20Meta {
+    function symbol() external view returns (string memory);
+    function decimals() external view returns (uint8);
+}
+
+interface IPosm {
+    function poolManager() external view returns (address);
+    function name() external view returns (string memory);
+}
+
+interface ISingleton {
+    function apiVersion() external view returns (string memory);
+    function FACTORY() external view returns (address);
+}
+
+/// @notice The Base Sepolia rows, against the live chain. The mainnet twin of this file is
+/// `Addresses.t.sol`, which pins the 8453 table at a fixed block; this one proves the 84532
+/// rows resolve to addresses that exist and identify themselves.
+/// @dev NO BLOCK PIN. The rented addresses here are long-lived and the suite only creates new
+/// state, so there is nothing block-dependent to freeze. A pinned Sepolia block would also be
+/// the first thing a public endpoint refuses to serve.
+contract SepoliaAddressesTest is Test {
+    function setUp() public {
+        vm.createSelectFork(vm.envString("RPC_BASE_SEPOLIA"));
+    }
+
+    function _eq(string memory a, string memory b) internal pure returns (bool) {
+        return keccak256(bytes(a)) == keccak256(bytes(b));
+    }
+
+    function test_sepolia_rowsAreLiveAndNamed() public view {
+        assertEq(block.chainid, Addresses.BASE_SEPOLIA, "chain");
+        assertEq(Addresses.usdc(), Addresses.USDC_BASE_SEPOLIA, "usdc view resolves");
+        assertEq(Addresses.poolManager(), Addresses.POOL_MANAGER_BASE_SEPOLIA, "poolmanager view resolves");
+        assertEq(Addresses.positionManager(), Addresses.POSITION_MANAGER_BASE_SEPOLIA, "positionmanager view resolves");
+
+        assertTrue(_eq(IERC20Meta(Addresses.USDC_BASE_SEPOLIA).symbol(), "USDC"), "usdc symbol");
+        assertEq(IERC20Meta(Addresses.USDC_BASE_SEPOLIA).decimals(), 6, "usdc dp");
+
+        assertGt(Addresses.POOL_MANAGER_BASE_SEPOLIA.code.length, 0, "poolmanager code");
+        assertTrue(
+            _eq(IPosm(Addresses.POSITION_MANAGER_BASE_SEPOLIA).name(), "Uniswap v4 Positions NFT"), "posm name"
+        );
+        assertEq(
+            IPosm(Addresses.POSITION_MANAGER_BASE_SEPOLIA).poolManager(),
+            Addresses.POOL_MANAGER_BASE_SEPOLIA,
+            "posm binds the sepolia poolmanager"
+        );
+
+        assertTrue(_eq(ISingleton(Addresses.YEARN_TOKENIZED_STRATEGY).apiVersion(), "3.0.4"), "singleton apiVersion");
+        assertEq(
+            ISingleton(Addresses.YEARN_TOKENIZED_STRATEGY).FACTORY(),
+            Addresses.YEARN_FACTORY,
+            "singleton and factory are one Yearn deployment"
+        );
+    }
+}
+
+/// @notice The testnet deployment end to end, on a Base Sepolia fork: the real rented
+/// infrastructure (Uniswap v4 PoolManager and PositionManager, Yearn's v3.0.4 factory and
+/// TokenizedStrategy singleton, Sepolia USDC) and mocks ONLY where the chain has nothing:
+/// the NGN/USD feed, the fiat leg and the AYC vault (`docs/sepolia-recon.md`).
+/// @dev THE POINT IS THAT ONLY THREE THINGS ARE MOCKED. Every construction below goes through
+/// `script/helpers/Deploy.sol`, the same library the deploy scripts call, so this suite is the
+/// rehearsal for `00_SepoliaMocks` -> `DeployVifi` -> `02_EnrollAYC` -> `03_CreateCurrency`
+/// with the broadcast replaced by a fork.
+contract SepoliaDeploymentTest is Test {
+    uint256 internal constant RR_MAX = 1.5e18;
+    uint256 internal constant FLOAT = 500_000e6;
+    uint256 internal constant PROVISION = 100_000e6;
+    uint256 internal constant BUFFER = 0.5e18;
+    uint256 internal constant SSAMM_A = 1_000;
+    int24 internal constant TICK_SPACING = 60;
+    int256 internal constant NGN_USD_OPEN = 75_576;
+    uint256 internal constant MAX_GAIN_BPS = 2_000;
+    uint256 internal constant VENUE_DEPOSIT = 100_000e6;
+    uint256 internal constant YIELD = 1_000e6;
+    uint256 internal constant WITHDRAW = 100_000e6;
+
+    MetaVifi internal meta;
+    ViFiFactory internal factory;
+    MetaVifiFloatStrategy internal strategy;
+    ERC4626Adapter internal adapter;
+    ChainlinkRateSource internal rateSource;
+    MockFiat internal fiat;
+    MockAggregator internal feed;
+    MockERC4626 internal vault;
+    SSAMMHook internal hook;
+
+    bytes32 internal id;
+    uint256 internal oR;
+    uint256 internal premium;
+    GenesisMath.Genesis internal g;
+    uint256 internal hookSalt;
+
+    address internal lp = makeAddr("lp");
+    address internal issuer = makeAddr("issuer");
+
+    function setUp() public {
+        vm.createSelectFork(vm.envString("RPC_BASE_SEPOLIA"));
+
+        // 1. Genesis, through the Deploy library the script uses.
+        Deploy.checkRentedInfra();
+        Deploy.checkYearnSingleton();
+        meta = Deploy.metaVifi(RR_MAX);
+        factory = Deploy.factory(meta);
+        Deploy.bindFactory(meta, factory);
+        strategy = Deploy.floatStrategy(meta);
+        Deploy.bindFloatStrategy(meta, strategy);
+
+        // 2. The float, funded the way an LP funds it, through the real Yearn singleton.
+        deal(Addresses.usdc(), lp, FLOAT, true);
+        vm.startPrank(lp);
+        IERC20(Addresses.usdc()).approve(address(strategy), FLOAT);
+        IERC4626(address(strategy)).deposit(FLOAT, lp);
+        vm.stopPrank();
+
+        // 3. The three mocks, and the AYC venue over the vault one.
+        fiat = new MockFiat("cNGN", "cNGN", 6);
+        feed = new MockAggregator(8, NGN_USD_OPEN, true);
+        vault = new MockERC4626(IERC20(Addresses.usdc()), "Mock Yield USDC", "myUSDC");
+        adapter = Deploy.aycAdapter(meta, MAX_GAIN_BPS, address(vault));
+        Deploy.bindAdapter(meta, adapter);
+
+        // 4. The currency: rate source over the mock feed, per-currency hook mined and
+        //    deployed, then the registration that draws the provision.
+        rateSource = Deploy.rateSource(address(feed));
+        oR = rateSource.rate();
+        premium = oR / 20;
+        g = GenesisMath.construct(PROVISION * 1e12, oR, premium, BUFFER);
+        hook = _deployHookFor(SSAMM_A);
+        id = factory.createCurrency(
+            ViFiFactory.CurrencyParams({
+                name: "ViFi NGN",
+                symbol: "vNGN",
+                rwaFiat: address(fiat),
+                rateSource: address(rateSource),
+                issuer: issuer,
+                provision: PROVISION,
+                premium: premium,
+                buffer: BUFFER,
+                gamma: 0,
+                alphaBps: 10_000,
+                ssammA: SSAMM_A,
+                ssammFee: 0,
+                ssammHook: address(hook),
+                vpammFee: 0,
+                vpammTickSpacing: TICK_SPACING
+            })
+        );
+    }
+
+    /// @dev One mined hook per currency, against this test contract because under `forge test`
+    /// the create really is sent by it — the script path mines against `CREATE2_PROXY`
+    /// instead, and `Deploy.mineSsammHook` takes the deployer as an argument for exactly that
+    /// reason.
+    function _deployHookFor(uint256 a) internal returns (SSAMMHook fresh) {
+        (address candidate, uint256 salt) = Deploy.mineSsammHook(address(this), a, hookSalt);
+        hookSalt = salt + 1;
+        fresh = Deploy.ssammHook(a, bytes32(salt));
+        assertEq(address(fresh), candidate, "the hook deployed at the mined salt");
+    }
+
+    function test_sepolia_genesis_registersPricesAndBooks() public view {
+        assertEq(meta.currency(id).provision, PROVISION, "provision recorded");
+        assertEq(meta.currency(id).genesisOr, oR, "genesis O_R recorded");
+        assertGt(meta.currency(id).tokenId, 0, "vpAMM position minted as an ERC-721");
+        assertEq(meta.maxDraw(), FLOAT - PROVISION, "the whole provision left the float");
+
+        // The books Definition 10 says genesis produces, to the unit: P0's mint leg plus the
+        // float leg plus P6, so `S_U = E_U = Delta`, `H_U = 0` and `C_U = zeta*Delta`.
+        assertEq(meta.currency(id).sU, PROVISION, "sU is the whole provision");
+        assertEq(meta.currency(id).hU, 0, "H_U is empty: P6 moved the buffer into C_U");
+        assertEq(meta.cU(id), g.cU / 1e12, "C_U is the genesis buffer");
+
+        // Genesis enters equilibrium: P_R = O_R exactly, and the pool opens at the parallel price.
+        assertApproxEqAbs(meta.pR(id), oR, 1, "P_R == O_R at genesis");
+        assertApproxEqRel(meta.rho(id), premium, 1e12, "rho == I_R at genesis");
+        assertGt(meta.navL(), 0, "the L-book is valued");
+    }
+
+    function test_sepolia_stableLeg_seedsFromTheIssuer() public {
+        MetaVifi.Currency memory c = meta.currency(id);
+        assertEq(hook.totalShares(), 0, "the G-book is empty before the seed");
+
+        // The Issuer holds W_F already (createCurrency sent it); mint the matching fiat leg,
+        // which on the real cNGN is the step that is gated behind the operator's whitelist.
+        uint256 rwaAmount = g.wF / 1e12;
+        fiat.mint(issuer, rwaAmount);
+        vm.startPrank(issuer);
+        IERC20(address(c.ft)).approve(address(factory), g.wF);
+        fiat.approve(address(factory), rwaAmount);
+        factory.seedCurrencyStableLeg(id);
+        vm.stopPrank();
+
+        assertGt(hook.totalShares(), 0, "S_G > 0 from birth");
+        assertEq(hook.shares(address(0)), hook.MINIMUM_LIQUIDITY(), "the locked minimum is reserved");
+        assertEq(
+            hook.shares(issuer) + hook.shares(address(0)),
+            hook.totalShares(),
+            "the Issuer holds everything but the locked minimum"
+        );
+    }
+
+    function test_sepolia_aycVenue_depositEarnsAndPaysOut() public {
+        uint256 cUBefore = meta.cU(id);
+
+        // 1. The core deploys idle USDC into the vault through the adapter.
+        meta.deployIdle(VENUE_DEPOSIT);
+        assertEq(adapter.principal(), VENUE_DEPOSIT, "the basis is the dollars in");
+        assertGt(vault.balanceOf(address(adapter)), 0, "the vault holds the position");
+        assertEq(meta.aycValue(), VENUE_DEPOSIT, "marked at basis");
+
+        // 2. Yield arrives as a donation: the mock vault has no strategy.
+        uint256 vaultBal = IERC20(Addresses.usdc()).balanceOf(address(vault));
+        deal(Addresses.usdc(), address(vault), vaultBal + YIELD, true);
+
+        // 3. The mark recognizes it, `∝ E_U` across the live registry, into the purse. The one
+        //    wei of slack is the vault's `previewRedeem` floor, not a split error.
+        uint256 gain = meta.markYield();
+        assertApproxEqAbs(gain, YIELD, 1, "the gain is recognized to the unit");
+        assertEq(meta.cU(id) - cUBefore, gain, "and lands in C_U in full");
+
+        // 4. Deploy the rest of the idle balance, so a withdrawal MUST come out of the venue.
+        meta.deployIdle(IERC20(Addresses.usdc()).balanceOf(address(meta)));
+
+        // 5. The LP exits through the strategy; the core sources the dollars from the venue.
+        uint256 lpBefore = IERC20(Addresses.usdc()).balanceOf(lp);
+        uint256 vaultBefore = IERC20(Addresses.usdc()).balanceOf(address(vault));
+        vm.prank(lp);
+        IERC4626(address(strategy)).withdraw(WITHDRAW, lp, lp);
+        assertEq(IERC20(Addresses.usdc()).balanceOf(lp) - lpBefore, WITHDRAW, "the LP was paid in full");
+        assertEq(vaultBefore - IERC20(Addresses.usdc()).balanceOf(address(vault)), WITHDRAW, "and the venue paid it");
+        assertEq(adapter.principal(), FLOAT - WITHDRAW, "the basis followed the withdrawal down");
+    }
+}
