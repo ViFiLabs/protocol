@@ -14,8 +14,10 @@ symbol = "vNGN"
 issuer = "0x217dfcc83d0a1f691f6deb4ea159f1460cecb9e6"
 
 [currency.genesis]
-# 1,000 USDC, not 100,000: the float must hold this plus the buffer.
-provision = 1_000_000_000
+# 20 USDC: one Circle faucet claim, and the float must hold it plus the buffer. The mainnet
+# sibling provisions 100,000, and the premium below stays valid at any size because feasibility
+# is a ratio.
+provision = 20_000_000
 
 # `I_R`, WAD. Derived from the mock feed's opening answer, so it is deterministic: 75,576 (8 dp)
 # gives `O_R = 1e26/75576 = 1323171377156769344765`, and this is `O_R / 20`. If the operator

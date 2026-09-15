@@ -35,7 +35,8 @@ the testnet.
 3. ETH for gas on the target chain. Measured on Sepolia: about 0.0002 ETH for steps 0 and 1
    together.
 4. On testnet, USDC for the float from `faucet.circle.com`, at least the provision plus the
-   `zeta` buffer (1,000 USDC with the committed `config/ngn.sepolia.config.toml`).
+   `zeta` buffer (20 USDC with the committed `config/ngn.sepolia.config.toml`, one Circle faucet
+claim).
 
 ## Step 0, mocks (Base Sepolia only)
 
@@ -121,7 +122,7 @@ it first. A float short of the provision reverts `DrawExceedsMax` here, in simul
 Both the fiat leg and the feed are resolved per chain: the mainnet constants refuse supplied
 addresses, the testnet requires the mocks. The currency file is resolved per chain too:
 `config/ngn.config.toml` (100,000 USDC provision) on 8453, `config/ngn.sepolia.config.toml`
-(1,000) on 84532.
+(20) on 84532.
 
 ## Step 5, the Issuer's leg
 

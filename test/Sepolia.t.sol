@@ -220,7 +220,7 @@ contract SepoliaDeploymentTest is Test {
         ViFiFactory.CurrencyParams memory p =
             Deploy.resolveNgnCurrency(toml, address(fiat), address(rateSource), address(hook));
         assertEq(p.rwaFiat, address(fiat), "fiat is the mock");
-        assertEq(p.provision, 1_000_000_000, "provision is faucet-sized");
+        assertEq(p.provision, 20_000_000, "provision is one faucet claim");
         assertEq(p.buffer, BUFFER, "zeta");
         assertEq(p.ssammA, SSAMM_A, "A");
         assertTrue(p.issuer != address(0), "issuer placeholder is set");
