@@ -135,13 +135,20 @@ contract EnrollAYC is Script {
     /// (`docs/sepolia-recon.md` §4), so the testnet passes the `MockERC4626` that
     /// `00_SepoliaMocks` deployed. A MAINNET RUN REFUSES A SUPPLIED VAULT rather than ignoring
     /// it: an argument that is silently dropped is an argument whose value nobody can predict.
+    /// @dev AN UNCOVERED CHAIN IS REFUSED BY NAME, not folded into the testnet arm. Without
+    /// this the `else` would accept mock arguments on any chain at all — a 31337 anvil, or a
+    /// chain the address table does not name — and deploy an adapter bound to whatever the
+    /// operator passed. The branch is the same refusal `Addresses`' views make.
     function _resolveVault(address vault_) internal view returns (address) {
         if (block.chainid == Addresses.BASE) {
             require(vault_ == address(0), "vault arg is testnet-only");
             return Addresses.MORPHO_PRIME_USDC;
         }
-        require(vault_ != address(0), "vault");
-        return vault_;
+        if (block.chainid == Addresses.BASE_SEPOLIA) {
+            require(vault_ != address(0), "vault");
+            return vault_;
+        }
+        revert Addresses.UnsupportedChain(block.chainid);
     }
 
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/

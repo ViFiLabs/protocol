@@ -57,9 +57,7 @@ contract SepoliaAddressesTest is Test {
         assertEq(IERC20Meta(Addresses.USDC_BASE_SEPOLIA).decimals(), 6, "usdc dp");
 
         assertGt(Addresses.POOL_MANAGER_BASE_SEPOLIA.code.length, 0, "poolmanager code");
-        assertTrue(
-            _eq(IPosm(Addresses.POSITION_MANAGER_BASE_SEPOLIA).name(), "Uniswap v4 Positions NFT"), "posm name"
-        );
+        assertTrue(_eq(IPosm(Addresses.POSITION_MANAGER_BASE_SEPOLIA).name(), "Uniswap v4 Positions NFT"), "posm name");
         assertEq(
             IPosm(Addresses.POSITION_MANAGER_BASE_SEPOLIA).poolManager(),
             Addresses.POOL_MANAGER_BASE_SEPOLIA,
@@ -219,6 +217,21 @@ contract SepoliaDeploymentTest is Test {
             hook.totalShares(),
             "the Issuer holds everything but the locked minimum"
         );
+    }
+
+    function test_sepolia_currencyConfig_parsesAndIsFeasible() public view {
+        string memory toml = vm.readFile("config/ngn.sepolia.config.toml");
+        ViFiFactory.CurrencyParams memory p =
+            Deploy.resolveNgnCurrency(toml, address(fiat), address(rateSource), address(hook));
+        assertEq(p.rwaFiat, address(fiat), "fiat is the mock");
+        assertEq(p.provision, 1_000_000_000, "provision is faucet-sized");
+        assertEq(p.buffer, BUFFER, "zeta");
+        assertEq(p.ssammA, SSAMM_A, "A");
+        assertTrue(p.issuer != address(0), "issuer placeholder is set");
+        assertEq(p.premium, oR / 20, "premium is derived from the mock's opening answer");
+        // GenesisMath reverts `Infeasible` past (2/3)*O_R at this zeta, so the construction IS
+        // the feasibility check `create-currency-simulate` performs before a broadcast.
+        GenesisMath.construct(p.provision * 1e12, oR, p.premium, p.buffer);
     }
 
     function test_sepolia_aycVenue_depositEarnsAndPaysOut() public {
