@@ -220,7 +220,7 @@ contract SepoliaDeploymentTest is Test {
     }
 
     function test_sepolia_currencyConfig_parsesAndIsFeasible() public view {
-        string memory toml = vm.readFile("config/ngn.sepolia.config.toml");
+        string memory toml = vm.readFile(Deploy.chainInfra(block.chainid).ngnCurrencyFile);
         ViFiFactory.CurrencyParams memory p =
             Deploy.resolveNgnCurrency(toml, address(fiat), address(rateSource), address(hook));
         assertEq(p.rwaFiat, address(fiat), "fiat is the mock");

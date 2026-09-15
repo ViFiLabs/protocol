@@ -18,13 +18,14 @@ import {Deploy} from "script/helpers/Deploy.sol";
 ///
 /// # What this does, in order
 ///
-/// 1. Resolves the per-chain currency file through `Deploy.currencyConfigPath` — the mainnet
-///    file on 8453, the testnet sibling on 84532 — and echoes every value, so a
-///    hand-edited file is validated (key names, quoting, feasibility) before anything deploys.
+/// 1. Reads this chain's currency file, named by its `Deploy.chainInfra` row, and echoes every
+///    value, so a hand-edited file is validated (key names, quoting, feasibility) before
+///    anything deploys.
 /// 2. Guards the free inputs before the broadcast: `msg.sender` against `[owner].address`
 ///    (`createCurrency` is `NotDeployer`-gated on whichever key signed `new ViFiFactory`), the
-///    operator-supplied `factory`, and the two per-currency addresses. `Deploy.currencyLegs`
-///    resolves those per chain: the mainnet constants, or the `00_SepoliaMocks` pair.
+///    operator-supplied `factory`, and the two per-currency addresses. `Deploy.resolve` takes
+///    each from the row where the chain rents it (cNGN and the Chainlink feed on Base mainnet)
+///    and from `RWA_FIAT=` / `FEED=` where it does not (the `00_SepoliaMocks` pair).
 /// 3. Mines the ssAMM hook's CREATE2 salt (below), before the broadcast because the search is
 ///    a `view` loop and nothing about it needs to be a transaction.
 /// 4. `new ChainlinkRateSource(feed)` — this is where `p.rateSource` comes from, and why it
@@ -92,15 +93,15 @@ import {Deploy} from "script/helpers/Deploy.sol";
 /// # Why the currency scripts are NUMBERED rather than parameterized by path
 ///
 /// The fiat leg and the feed are third-party addresses, so section 8 requires them to resolve
-/// in Solidity rather than from a TOML key: `Deploy.currencyLegs` picks the mainnet constants or
-/// the testnet mocks. A second currency is a sibling `04_CreateXxx.s.sol`, not a flag here.
+/// in Solidity rather than from a TOML key: the `Deploy.chainInfra` row names them where the
+/// chain rents them. A second currency is a sibling `04_CreateXxx.s.sol`, not a flag here.
 ///
 /// # What an operator types
 ///
 ///   make create-currency-simulate FACTORY=0x... CHAIN_ID=8453
 ///   make create-currency          FACTORY=0x... CHAIN_ID=8453
 ///
-/// On Base Sepolia the two mocks are passed (the mainnet run refuses them instead of ignoring):
+/// On a chain whose row maps neither, the two are passed (a chain that maps them refuses them):
 ///
 ///   make create-currency FACTORY=0x... CHAIN_ID=84532 RWA_FIAT=0x... FEED=0x...
 ///
@@ -123,13 +124,14 @@ contract CreateCurrency is Script {
 
     function run(address factory, address rwaFiat_, address feed_) public returns (Deployment memory deployment) {
         address owner = Deploy.resolveOwner(vm.readFile(CONFIG_PATH));
-        string memory currencyToml = vm.readFile(Deploy.currencyConfigPath());
-        (address rwaFiat, address feed) = Deploy.currencyLegs(rwaFiat_, feed_);
+        Deploy.ChainInfra memory infra = Deploy.chainInfra(block.chainid);
+        require(bytes(infra.ngnCurrencyFile).length > 0, "currency file");
+        string memory currencyToml = vm.readFile(infra.ngnCurrencyFile);
+        address rwaFiat = Deploy.resolve(infra.cngn, rwaFiat_, "rwa_fiat");
+        address feed = Deploy.resolve(infra.ngnUsdFeed, feed_, "feed");
 
         require(msg.sender == owner, "script broadcaster is not owner");
         require(factory.code.length > 0, "factory");
-        require(rwaFiat.code.length > 0, "rwa_fiat");
-        require(feed.code.length > 0, "feed");
 
         // Read once for the echo and for `A^ss`, which the mine needs before either address
         // exists. The two zeros are discarded with this struct: the registration below uses a
@@ -137,7 +139,7 @@ contract CreateCurrency is Script {
         // rate source or hook silently stayed zero.
         ViFiFactory.CurrencyParams memory preview =
             Deploy.resolveNgnCurrency(currencyToml, rwaFiat, address(0), address(0));
-        _logCurrency(preview, owner, factory, feed);
+        _logCurrency(preview, owner, factory, feed, infra.ngnCurrencyFile);
 
         (address minedHook, uint256 salt) = Deploy.mineSsammHook(Addresses.CREATE2_PROXY, preview.ssammA, 0);
         console.log("--- mined ssAMM hook ---");
@@ -168,14 +170,17 @@ contract CreateCurrency is Script {
     /// @dev Every value the registration will carry, printed before a transaction is sent.
     /// This is what makes `create-currency-simulate` a config validator: a mistyped key, a
     /// WAD that was not quoted, or a premium canon refuses all show up here.
-    function _logCurrency(ViFiFactory.CurrencyParams memory p, address owner, address factory, address feed)
-        internal
-        view
-    {
+    function _logCurrency(
+        ViFiFactory.CurrencyParams memory p,
+        address owner,
+        address factory,
+        address feed,
+        string memory currencyFile
+    ) internal view {
         console.log("chain:           %s", block.chainid);
         console.log("owner / sender:  %s", owner);
         console.log("factory:         %s", factory);
-        console.log("--- resolved from %s ---", Deploy.currencyConfigPath());
+        console.log("--- resolved from %s ---", currencyFile);
         console.log("name:            %s", p.name);
         console.log("symbol:          %s", p.symbol);
         console.log("issuer:          %s", p.issuer);

@@ -19,15 +19,14 @@ import {Deploy} from "script/helpers/Deploy.sol";
 /// the disposable run report.
 ///
 /// Chain binding lives at the invocation layer: the Makefile recipe pins `--chain-id`, which
-/// forge checks against the RPC before running. The script keeps no chain registry and reads
-/// `block.chainid` only to name the run report: the rented addresses come from
-/// `src/Addresses.sol`'s chain-resolved views, which cover Base mainnet (8453) and Base
-/// Sepolia (84532) and refuse every other chain, and `Deploy.checkRentedInfra` refuses a
-/// covered chain where an address holds no code.
+/// forge checks against the RPC before running. The rented addresses are this chain's row in
+/// `Deploy.chainInfra`, and `Deploy.checkRentedInfra` refuses a chain whose PoolManager or
+/// PositionManager holds no code, which includes a chain with no row at all.
 ///
-/// The escrow asset is the one address a testnet may override: `run(address usdc)` takes the
-/// zero address to mean the rented USDC, and a real address to mean the mock `00_SepoliaMocks`
-/// deploys. A mainnet run refuses the override, since the escrow asset there is Circle's.
+/// The escrow asset goes through `Deploy.resolve`, the rule every chain-varying address
+/// follows: where the row maps USDC (Base mainnet) `run(address usdc)` must be passed zero,
+/// and where it does not (Base Sepolia, whose float runs over `00_SepoliaMocks`'s
+/// `MockUSDC`) it must be passed the asset. Neither side falls back to the other.
 ///
 /// ---
 ///
@@ -151,7 +150,8 @@ contract DeployVifi is Script {
         string memory config = vm.readFile(CONFIG_PATH);
         address owner = Deploy.resolveOwner(config);
         uint256 rrMax = Deploy.resolveRrMax(config);
-        address escrow = Deploy.usdc(usdc_);
+        Deploy.ChainInfra memory infra = Deploy.chainInfra(block.chainid);
+        address usdc = Deploy.resolve(infra.usdc, usdc_, "usdc");
 
         // Every guard runs BEFORE the broadcast, because every one of them guards an input
         // that is free at the invocation layer rather than one a constructor rejects.
@@ -170,15 +170,15 @@ contract DeployVifi is Script {
         console.log("chain:            %s", block.chainid);
         console.log("owner / deployer: %s", owner);
         console.log("RR^max (WAD):     %s", rrMax);
-        console.log("USDC:             %s", escrow);
-        console.log("PoolManager:      %s", Addresses.poolManager());
-        console.log("PositionManager:  %s", Addresses.positionManager());
+        console.log("USDC:             %s", usdc);
+        console.log("PoolManager:      %s", infra.poolManager);
+        console.log("PositionManager:  %s", infra.positionManager);
         console.log("Yearn singleton:  %s", Addresses.YEARN_TOKENIZED_STRATEGY);
         _logLibraries();
 
         // Explicit sender: the keystore account passed via `--account`, never a raw key.
         vm.startBroadcast(owner);
-        MetaVifi metaVifi = Deploy.metaVifi(rrMax, usdc_);
+        MetaVifi metaVifi = Deploy.metaVifi(rrMax, usdc);
         ViFiFactory factory = Deploy.factory(metaVifi);
         Deploy.bindFactory(metaVifi, factory);
         // The float layer, in the same broadcast for the same reason the factory binding is:

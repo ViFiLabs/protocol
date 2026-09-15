@@ -35,6 +35,18 @@ import {HookMiner} from "v4-periphery/test/shared/HookMiner.sol";
 library Deploy {
     using stdToml for string;
 
+    /// @notice What one chain rents: every chain-varying address a deploy binds, zero where the
+    /// chain has none, plus the currency file sized for that chain. Read through `chainInfra`.
+    struct ChainInfra {
+        address usdc;
+        address poolManager;
+        address positionManager;
+        address aycVault;
+        address cngn;
+        address ngnUsdFeed;
+        string ngnCurrencyFile;
+    }
+
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
     /*                       Configuration                        */
     /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
@@ -99,9 +111,9 @@ library Deploy {
     /// @notice One VFE's registration parameters, assembled from its per-currency TOML plus
     /// the three addresses a deploy produces or resolves rather than reads from the TOML.
     /// @dev `rwaFiat`, `rateSource` and `ssammHook` are ARGUMENTS because none is a TOML value:
-    /// the fiat is a third party's address (a checksummed constant on mainnet, the testnet
-    /// mock otherwise), and the rate source and hook are produced by the deploy itself. The
-    /// caller resolves the fiat per chain through `currencyLegs`.
+    /// the fiat is a third party's address (a checksummed constant where the chain has one, the
+    /// operator's mock otherwise), and the rate source and hook are produced by the deploy
+    /// itself. The caller resolves the fiat through `resolve`.
     function resolveNgnCurrency(string memory toml, address rwaFiat, address rateSource_, address ssammHook_)
         internal
         pure
@@ -143,17 +155,65 @@ library Deploy {
     }
 
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
+    /*                      Chain resolution                      */
+    /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
+
+    /// @notice The row for `chainId`. A chain with no row gets an empty one rather than a
+    /// revert, so every dependency there is the operator's to supply.
+    /// @dev THE ONE PLACE A CHAIN ID SELECTS AN ADDRESS; adding a chain is one more branch
+    /// here and nothing else. The addresses are `src/Addresses.sol`'s evidence-carrying
+    /// constants, only selected here. A zero field is not a gap: it is the dependency the
+    /// chain does not rent, which `resolve` then requires as an argument.
+    /// @dev BASE SEPOLIA LEAVES USDC UNMAPPED ON PURPOSE, though Circle deploys it there: its
+    /// faucet cannot fund a mainnet-sized provision, so the testnet runs over the
+    /// `00_SepoliaMocks` `MockUSDC` and a run that forgets `USDC=` is refused, not rebound.
+    function chainInfra(uint256 chainId) internal pure returns (ChainInfra memory infra) {
+        if (chainId == Addresses.BASE) {
+            infra = ChainInfra({
+                usdc: Addresses.USDC,
+                poolManager: Addresses.POOL_MANAGER,
+                positionManager: Addresses.POSITION_MANAGER,
+                aycVault: Addresses.MORPHO_PRIME_USDC,
+                cngn: Addresses.CNGN,
+                ngnUsdFeed: Addresses.NGN_USD_FEED,
+                ngnCurrencyFile: "config/ngn.config.toml"
+            });
+        } else if (chainId == Addresses.BASE_SEPOLIA) {
+            infra.poolManager = Addresses.POOL_MANAGER_BASE_SEPOLIA;
+            infra.positionManager = Addresses.POSITION_MANAGER_BASE_SEPOLIA;
+            infra.ngnCurrencyFile = "config/ngn.sepolia.config.toml";
+        }
+    }
+
+    /// @notice One chain-varying dependency, resolved by the same rule on every chain: the
+    /// row's address where the chain rents one, the operator's argument where it does not.
+    /// @dev BOTH MISMATCHES REFUSE rather than pick a side. A supplied address over a mapped
+    /// one is refused, so a mainnet run cannot be pointed at a mock; a missing address over an
+    /// unmapped one is refused, so a testnet run cannot fall back to a token it never meant.
+    /// The result must hold code because every constructor downstream only zero-checks it.
+    function resolve(address mapped, address supplied, string memory name) internal view returns (address resolved) {
+        if (mapped != address(0)) {
+            require(supplied == address(0), string.concat(name, ": mapped on this chain, drop the argument"));
+            resolved = mapped;
+        } else {
+            require(supplied != address(0), string.concat(name, ": unmapped on this chain, pass it"));
+            resolved = supplied;
+        }
+        require(resolved.code.length > 0, name);
+    }
+
+    /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
     /*                   Pre-broadcast guards                     */
     /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
 
-    /// @notice The three rented contracts `MetaVifi`'s constructor stores without calling.
-    /// @dev The reads are chain-resolved; this refuses a COVERED chain where the address holds
-    /// no code, a wrong RPC or a stale edit, which would otherwise surface on a user's first
-    /// swap rather than here.
+    /// @notice The two rented contracts `MetaVifi`'s constructor stores without calling.
+    /// @dev Refuses a chain with no row as readily as a wrong RPC or a stale edit: a zero
+    /// address holds no code either, and both would otherwise surface on a user's first swap
+    /// rather than here. The escrow asset is not here because `resolve` already checks it.
     function checkRentedInfra() internal view {
-        require(Addresses.usdc().code.length > 0, "usdc");
-        require(Addresses.poolManager().code.length > 0, "poolmanager");
-        require(Addresses.positionManager().code.length > 0, "positionmanager");
+        ChainInfra memory infra = chainInfra(block.chainid);
+        require(infra.poolManager.code.length > 0, "poolmanager");
+        require(infra.positionManager.code.length > 0, "positionmanager");
     }
 
     /// @notice The three delegatecalled libraries `MetaVifi`'s bytecode carries a link-time
@@ -226,34 +286,22 @@ library Deploy {
     /*                          MetaVifi                          */
     /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
 
-    /// @notice The escrow asset for this deployment: a supplied address on a testnet, the
-    /// rented USDC otherwise. A mainnet run REFUSES a supplied asset, and a supplied one is
-    /// checked for code because the core's constructor only zero-checks it.
-    /// @dev A MOCK ASSET IS A TESTNET CHOICE, and it changes nothing about the pools: USDC is
-    /// the escrow asset, never a pool leg, so the PoolManager never holds it. The AYC vault
-    /// must be built over whatever this returns, and `ERC4626Adapter` is what enforces that.
-    function usdc(address usdc_) internal view returns (address) {
-        if (Addresses.isMainnet()) {
-            require(usdc_ == address(0), "usdc arg is testnet-only");
-            return Addresses.usdc();
-        }
-        address picked = usdc_ == address(0) ? Addresses.usdc() : usdc_;
-        require(picked.code.length > 0, "usdc");
-        return picked;
-    }
-
-    /// @notice The singleton core, bound to the rented Base infra and to canon's `RR^max`.
+    /// @notice The singleton core, bound to this chain's rented v4 infra, to the escrow asset
+    /// `usdc`, and to canon's `RR^max`.
     /// @dev NO POST-DEPLOY READBACK, the v4-periphery `01_PoolManager` shape: `usdc`,
     /// `poolManager`, `positionManager` and `rrMax` are all constructor-set immutables, so
-    /// re-reading any of them can only ever agree. The free inputs are the three rented
-    /// addresses, `usdc_` and `rrMax`, guarded by `checkRentedInfra`, `usdc` and by the
-    /// constructor's own `RrMaxBelowPar` respectively — all before a transaction is sent.
+    /// re-reading any of them can only ever agree. The free inputs are the two rented
+    /// addresses, `usdc` and `rrMax`, guarded by `checkRentedInfra`, by the caller's `resolve`
+    /// and by the constructor's own `RrMaxBelowPar` respectively — all before a transaction is
+    /// sent. USDC is the escrow asset, never a pool leg, so a mock one changes nothing about the
+    /// pools; the AYC vault must be built over the same address, which `ERC4626Adapter` enforces.
     /// @dev THE CALLER'S IDENTITY IS THE REAL ARGUMENT. `msg.sender` here becomes the core's
     /// `deployer`, the only address that may ever call `setFloatStrategy`, `setFactory`,
     /// `setRouter` or `setAdapter`, each exactly once. Inside a broadcast that is the
     /// `--account` keystore; `resolveOwner` is what holds it to the configured one.
-    function metaVifi(uint256 rrMax, address usdc_) internal returns (MetaVifi) {
-        return new MetaVifi(usdc(usdc_), Addresses.poolManager(), Addresses.positionManager(), rrMax);
+    function metaVifi(uint256 rrMax, address usdc) internal returns (MetaVifi) {
+        ChainInfra memory infra = chainInfra(block.chainid);
+        return new MetaVifi(usdc, infra.poolManager, infra.positionManager, rrMax);
     }
 
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
@@ -356,18 +404,6 @@ library Deploy {
     /*                        AYC adapter                         */
     /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
 
-    /// @notice The AYC venue for this chain: the rented Morpho vault on Base mainnet, or the
-    /// operator-supplied mock vault on Base Sepolia. A mainnet run REFUSES a supplied vault
-    /// rather than dropping it, and an uncovered chain is refused by name.
-    function venue(address vault_) internal view returns (address) {
-        if (Addresses.isMainnet()) {
-            require(vault_ == address(0), "vault arg is testnet-only");
-            return Addresses.MORPHO_PRIME_USDC;
-        }
-        require(vault_ != address(0), "vault");
-        return vault_;
-    }
-
     /// @notice The yielding-collateral venue, as an ERC-4626 adapter over `vault`.
     /// @dev The adapter's asset is read off the core, so this recipe cannot disagree with the
     /// contract that funds it: `AssetMismatch` is what refuses a vault built over anything else.
@@ -387,31 +423,11 @@ library Deploy {
     /*                     Currency ( a VFE )                     */
     /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
 
-    /// @notice The per-currency addresses for this chain: the rwaFiat leg (the rented cNGN) and the
-    /// Chainlink NGN/USD feed on Base mainnet, or the operator-supplied mocks on Base Sepolia. A
-    /// mainnet run REFUSES supplied addresses rather than dropping them.
-    function currencyLegs(address rwaFiat_, address feed_) internal view returns (address rwaFiat, address feed) {
-        if (Addresses.isMainnet()) {
-            require(rwaFiat_ == address(0) && feed_ == address(0), "mock args are testnet-only");
-            return (Addresses.CNGN, Addresses.NGN_USD_FEED);
-        }
-        require(rwaFiat_ != address(0) && feed_ != address(0), "testnet addresses");
-        return (rwaFiat_, feed_);
-    }
-
-    /// @notice The per-currency TOML for this chain: the mainnet file, or the testnet sibling
-    /// that carries the same figures over the mock USDC. Hand-edited and read-only to scripts
-    /// either way.
-    function currencyConfigPath() internal view returns (string memory) {
-        return Addresses.isMainnet() ? "config/ngn.config.toml" : "config/ngn.sepolia.config.toml";
-    }
-
     /// @notice `O_R` for one currency, as a `ChainlinkRateSource` over its aggregator.
     /// @dev The feed is an argument rather than `Addresses.NGN_USD_FEED` inlined: the
-    /// contract is per-currency and the constant that names WHICH currency belongs in the
-    /// numbered script, alongside the matching `Addresses.CNGN` — see
-    /// `script/03_CreateCurrency.s.sol` for why a `feed = "0x..."` TOML key is the shape
-    /// section 8 rules out.
+    /// contract is per-currency, and the numbered script resolves WHICH feed through
+    /// `chainInfra` and `resolve` — see `script/03_CreateCurrency.s.sol` for why a
+    /// `feed = "0x..."` TOML key is the shape section 8 rules out.
     /// @dev The constructor stores the feed WITHOUT CALLING IT (`maxAge` is a literal), so a
     /// codeless aggregator deploys clean here and reverts on the first `rate()` — which is
     /// `createCurrency`'s own first read. Hence the `code.length` guard at the script's seam.
@@ -467,7 +483,7 @@ library Deploy {
         view
         returns (address hook, uint256 salt)
     {
-        bytes memory initcode = abi.encodePacked(type(SSAMMHook).creationCode, abi.encode(Addresses.poolManager(), a));
+        bytes memory initcode = abi.encodePacked(type(SSAMMHook).creationCode, abi.encode(_poolManager(), a));
         for (uint256 i = 0; i < HOOK_MINE_LIMIT; i++) {
             salt = startSalt + i;
             hook = HookMiner.computeAddress(deployer, salt, initcode);
@@ -484,6 +500,13 @@ library Deploy {
     /// caller. Nothing asserts the two agree, because nothing needs to: `BaseHook`'s
     /// constructor validates the address it landed on before this function can return.
     function ssammHook(uint256 a, bytes32 salt) internal returns (SSAMMHook) {
-        return new SSAMMHook{salt: salt}(IPoolManager(Addresses.poolManager()), a);
+        return new SSAMMHook{salt: salt}(IPoolManager(_poolManager()), a);
+    }
+
+    /// @dev The PoolManager a hook binds, refused on a chain with no row: a hook mined against
+    /// the zero address would deploy clean and fail only at the pool's initialization.
+    function _poolManager() private view returns (address pm) {
+        pm = chainInfra(block.chainid).poolManager;
+        require(pm != address(0), "poolmanager");
     }
 }

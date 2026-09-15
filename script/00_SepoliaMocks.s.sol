@@ -4,7 +4,6 @@ pragma solidity 0.8.30;
 import {Script} from "@forge-std/Script.sol";
 import {console} from "@forge-std/console.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
-import {Addresses} from "src/Addresses.sol";
 import {MockAggregator} from "src/mocks/MockAggregator.sol";
 import {MockERC4626} from "src/mocks/MockERC4626.sol";
 import {MockFiat} from "src/mocks/MockFiat.sol";
@@ -14,8 +13,9 @@ import {Deploy} from "script/helpers/Deploy.sol";
 /// @notice Step 0 on Base Sepolia: the four dependencies that chain does not have — the escrow
 /// asset, the fiat leg, the NGN/USD feed and the AYC venue — so the rest of the sequence has
 /// something real to bind. Everything else it rents is live on 84532 (`docs/sepolia-recon.md`).
-/// @dev TESTNET-ONLY BY CONSTRUCTION: the chain gate refuses anything but 84532, every mint is
-/// open, and the feed's `autoRefresh` keeps it from ever going stale. The vault holds no
+/// @dev TESTNET-ONLY BY CONSTRUCTION: it refuses any chain whose `Deploy.chainInfra` row maps a
+/// real version of what it mocks, every mint is open, and the feed's `autoRefresh` keeps it
+/// from ever going stale. The vault holds no
 /// strategy, so its yield is donated USDC. It mints starter balances to the deployer: USDC so
 /// the float can be funded at the mainnet-sized provision, and cNGN so the Issuer leg can be
 /// seeded.
@@ -60,14 +60,18 @@ contract DeploySepoliaMocks is Script {
     function run() public returns (Deployment memory deployment) {
         address owner = Deploy.resolveOwner(vm.readFile(CONFIG_PATH));
 
-        // The one chain gate in the repo that refuses rather than resolves: these contracts
-        // are mocks, so there is no other chain they are correct on.
-        require(block.chainid == Addresses.BASE_SEPOLIA, "sepolia only");
+        // Mocks stand in only where the row leaves a dependency to the operator: a chain that
+        // rents any of the four real ones is refused rather than handed an open-mint double.
+        Deploy.ChainInfra memory infra = Deploy.chainInfra(block.chainid);
+        require(
+            infra.usdc == address(0) && infra.cngn == address(0) && infra.ngnUsdFeed == address(0)
+                && infra.aycVault == address(0),
+            "chain rents the real dependencies"
+        );
         require(msg.sender == owner, "script broadcaster is not owner");
 
         console.log("chain:            %s", block.chainid);
         console.log("owner / deployer: %s", owner);
-        console.log("USDC (sepolia):   %s", Addresses.usdc());
 
         vm.startBroadcast(owner);
 

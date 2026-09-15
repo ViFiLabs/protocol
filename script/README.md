@@ -8,13 +8,33 @@ Chain binding lives here, not in Solidity. Every recipe takes `CHAIN_ID=<id>`, r
 from the `RPC_URL_<id>` table, and passes `--chain-id`, which forge checks against the RPC.
 `CHAIN_ID` defaults to Base Sepolia. Env vars hold RPC URLs, the keystore password, and nothing
 else; operator parameters come from `config.toml`; third-party addresses are Solidity constants
-in `src/Addresses.sol` (see `docs/sepolia-recon.md` for how each was verified).
+in `src/Addresses.sol` (see `docs/sepolia-recon.md` for how each was verified), selected per chain
+by one table (see "Per-chain addresses" below).
+
+## Per-chain addresses
+
+Every address that differs between chains resolves by one rule, in `script/helpers/Deploy.sol`.
+`Deploy.chainInfra(chainId)` is the table: one row per chain, naming the USDC, PoolManager,
+PositionManager, AYC vault, cNGN, NGN/USD feed and currency file that chain rents, with zero where
+it rents none. `Deploy.resolve` then applies the same rule to each argument a step takes:
+
+| The row... | The argument (`USDC=`, `VAULT=`, `RWA_FIAT=`, `FEED=`) must be | Resolves to |
+|---|---|---|
+| maps the dependency | unset | the row's address |
+| leaves it zero | set | the argument |
+
+Either mismatch is refused before a transaction is sent, and the result must hold code. Base
+mainnet maps everything, so it takes no arguments. Base Sepolia maps only the v4 PoolManager and
+PositionManager (and its currency file), so it takes all four, which are the step 0 mocks.
+Circle's Sepolia USDC is deliberately unmapped: its faucet cannot fund the provision. A chain with
+no row at all gets an empty one and is refused at the PoolManager check. Adding a chain is one
+more row.
 
 ## At a glance
 
 | # | Step | Script | Chain | Leaves behind |
 |---|---|---|---|---|
-| 0 | Mocks | `00_SepoliaMocks.s.sol` | 84532 only | mock USDC, feed, rwaFiat leg, AYC vault |
+| 0 | Mocks | `00_SepoliaMocks.s.sol` | chains renting none of the four (84532) | mock USDC, feed, rwaFiat leg, AYC vault |
 | 1 | Genesis | `DeployVifi.s.sol` | both | libraries, `MetaVifi`, `ViFiFactory`, `vifiUSDC` |
 | 2 | Fund the float | Makefile `fund-float` (two `cast` sends) | both | USDC in `A_U`, callable by the core |
 | 3 | Enrol AYC | `02_EnrollAYC.s.sol` | both | `ERC4626Adapter`, bound once and permanently |
@@ -52,7 +72,8 @@ million to the deployer), `MockAggregator` for the NGN/USD feed (8 dp, opens at 
 a starter balance to the deployer), and `MockERC4626`, a plain OpenZeppelin vault over the mock USDC
 as the AYC venue.
 
-Refuses any chain but `84532` and any sender but `[owner].address`. Prints `USDC=`, `VAULT=`,
+Refuses a chain whose row maps a real USDC, cNGN, feed or AYC vault (so Base mainnet), and any
+sender but `[owner].address`. Prints `USDC=`, `VAULT=`,
 `RWA_FIAT=` and `FEED=`, which are steps 1's, 3's and 4's arguments. The mocks are testnet-only by
 construction: the open mints and the settable answer are exactly what makes them unusable
 elsewhere.
@@ -68,10 +89,10 @@ Deploys, in one broadcast: the three delegatecalled libraries, `MetaVifi` (the s
 `ViFiFactory` bound to it, and `MetaVifiFloatStrategy`, which is the `vifiUSDC` an LP deposits
 into, bound to the core.
 
-`USDC=` is the escrow asset and the one address a testnet overrides: leave it unset to use the
-chain's rented USDC, pass step 0's `MockUSDC` to fund a mainnet-sized provision. USDC is the
-escrow asset and never a pool leg, so the pools are unaffected either way. A mainnet run refuses
-a supplied asset.
+`USDC=` is the escrow asset, resolved by the per-chain rule: unset on Base mainnet (Circle's USDC),
+step 0's `MockUSDC` on Base Sepolia, which is what lets the testnet fund a mainnet-sized provision.
+A Sepolia run without it is refused rather than bound to Circle's testnet USDC. USDC is the escrow
+asset and never a pool leg, so the pools are unaffected either way.
 
 The libraries come first and need no flag. `MetaVifi` carries eleven link-time placeholders, so
 it cannot be deployed unlinked; forge predeploys the libraries by CREATE2 through the
@@ -79,8 +100,8 @@ deterministic-deployment proxy and patches the addresses in, which is why no `--
 appears anywhere. A redeploy reuses the same addresses. Pinning a wrong address via `--libraries`
 is refused by `Deploy.checkLibraryLinks`.
 
-Guards, all before the first transaction: sender equals `[owner].address`; the escrow asset, the
-PoolManager and the PositionManager hold code on the resolved chain; Yearn's TokenizedStrategy
+Guards, all before the first transaction: sender equals `[owner].address`; the escrow asset
+resolves and holds code; the row's PoolManager and PositionManager hold code; Yearn's TokenizedStrategy
 singleton holds code; the three libraries are linked. Reads `[owner].address` and `[core].rr_max`.
 
 ## Step 2, fund the float
@@ -114,8 +135,8 @@ make enroll-ayc CORE=<MetaVifi> CHAIN_ID=84532 VAULT=<MockERC4626>
 
 Deploys `ERC4626Adapter` over the venue and binds it with `setAdapter` in the same broadcast.
 
-Venue resolution is per chain: Base mainnet uses `Addresses.MORPHO_PRIME_USDC` and refuses a
-supplied `VAULT=`; Base Sepolia requires the mock from step 0. The adapter's asset is read off
+`VAULT=` follows the per-chain rule: unset on Base mainnet (`Addresses.MORPHO_PRIME_USDC`), the
+step 0 mock on Base Sepolia. The adapter's asset is read off
 the core, and its constructor refuses a vault whose `asset()` is not that USDC, so a mismatched
 vault fails at construction rather than at the first deposit.
 
@@ -139,8 +160,8 @@ The `-simulate` twin is the currency-file validator: it echoes every resolved va
 `GenesisMath`'s refusals (a zero premium, an infeasible premium) before anything is deployed. Run
 it first. A float short of the provision reverts `DrawExceedsMax` here, in simulation.
 
-Both the rwaFiat leg and the feed are resolved per chain: the mainnet constants refuse supplied
-addresses, the testnet requires the mocks. The currency file is resolved per chain too:
+`RWA_FIAT=` and `FEED=` follow the per-chain rule: unset on Base mainnet (cNGN and Chainlink's
+`NGN / USD`), the step 0 mocks on Base Sepolia. The currency file is the row's:
 `config/ngn.config.toml` on 8453 and `config/ngn.sepolia.config.toml` on 84532, and both
 provision 100,000 USDC; the testnet float holds the mock, so it carries the mainnet figure.
 

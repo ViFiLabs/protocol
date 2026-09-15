@@ -35,9 +35,10 @@ import {Deploy} from "script/helpers/Deploy.sol";
 ///
 /// 1. Guards the free inputs before the broadcast: the configured sender, `max_gain_bps`, and
 ///    the operator-supplied `metaVifi` (`BaseAYCAdapter` only zero-checks it, so a typo'd
-///    nonzero address binds an adapter to nothing and nothing can re-point it). The venue is
-///    resolved per chain by `Deploy.venue`: the Morpho vault on Base mainnet, the
-///    `MockERC4626` that `00_SepoliaMocks` deployed on Base Sepolia.
+///    nonzero address binds an adapter to nothing and nothing can re-point it). The venue goes
+///    through `Deploy.resolve`: the row's Morpho vault where `Deploy.chainInfra` maps one (Base
+///    mainnet), the operator's `VAULT=` where it does not (Base Sepolia, `00_SepoliaMocks`'s
+///    `MockERC4626`), with a code check either way.
 /// 2. `new ERC4626Adapter(metaVifi, metaVifi.usdc(), maxGainBps, vault)`. The adapter's asset
 ///    is read off the core, and the constructor refuses a vault built over anything else.
 /// 3. `MetaVifi(metaVifi).setAdapter(address(adapter))`, inside the same broadcast, for the same
@@ -71,7 +72,7 @@ import {Deploy} from "script/helpers/Deploy.sol";
 ///   make enroll-ayc-simulate CORE=0x... CHAIN_ID=8453
 ///   make enroll-ayc          CORE=0x... CHAIN_ID=8453
 ///
-/// On Base Sepolia the venue is passed (the mainnet run refuses one instead of ignoring it):
+/// On a chain whose row maps no venue, it is passed (a chain that maps one refuses it instead):
 ///
 ///   make enroll-ayc CORE=0x... CHAIN_ID=84532 VAULT=0x...   # the MockERC4626 00_SepoliaMocks printed
 ///
@@ -92,7 +93,7 @@ contract EnrollAYC is Script {
         string memory config = vm.readFile(CONFIG_PATH);
         address owner = Deploy.resolveOwner(config);
         uint256 maxGainBps = Deploy.resolveMaxGainBps(config);
-        address vault = Deploy.venue(vault_);
+        address vault = Deploy.resolve(Deploy.chainInfra(block.chainid).aycVault, vault_, "vault");
 
         // `setAdapter` is `onlyMetaVifi` on whichever key signed `new MetaVifi`, so a run
         // signed by anyone else deploys an adapter that can never be bound and cannot be
@@ -102,7 +103,6 @@ contract EnrollAYC is Script {
         // argument rather than being re-derived: it is operator-supplied, and the constructor
         // downstream only zero-checks it.
         require(metaVifi.code.length > 0, "metavifi");
-        require(vault.code.length > 0, "vault");
 
         console.log("chain:            %s", block.chainid);
         console.log("owner / deployer: %s", owner);
