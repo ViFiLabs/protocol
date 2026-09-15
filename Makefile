@@ -97,6 +97,13 @@ COVERAGE_MIN ?= 95
 .PHONY: mint-rwa-fiat seed-ssamm-leg seed-ssamm-leg-simulate
 .PHONY: check-password check-sender check-rpc check-core check-factory check-strategy check-currency check-rwa-fiat
 
+# Every recipe that runs `forge script` builds first, and `compile` says why. The list is the
+# scripts' targets, not a pattern, so a new script target joins it explicitly.
+FORGE_SCRIPT_TARGETS = deploy-mocks deploy-mocks-simulate deploy-vifi deploy-vifi-simulate \
+	deploy-router deploy-router-simulate enroll-ayc enroll-ayc-simulate \
+	create-currency create-currency-simulate
+$(FORGE_SCRIPT_TARGETS): compile
+
 # Flags shared by every `forge script` invocation. Keystore account auth, never
 # a raw private key.
 FORGE_SCRIPT_FLAGS ?= --account $(VFE_PROPOSER_ACCOUNT) --sender $(VFE_SENDER) --password $(PASSWORD) \
@@ -132,6 +139,15 @@ hooks-uninstall:
 # gate is enforced by the committed size snapshots, not by this target).
 build:
 	@$(FORGE) build --sizes
+
+# The prerequisite every `forge script` target carries. `forge script` resolves its target
+# BEFORE its own incremental build has finished writing artifacts, so the FIRST run after a
+# source change dies with "Could not find target contract" and the very next run succeeds
+# (measured, forge 1.5.1). Building separately first makes the script's own build a no-op, so
+# the lookup always sees a finished one. Without this, an operator who edits a contract and
+# immediately runs a target gets that error and nothing is sent.
+compile:
+	@$(FORGE) build
 
 # Apply / check formatting. `fmt-check` is what the pre-commit hook and CI run.
 fmt:
