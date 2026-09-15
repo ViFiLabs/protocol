@@ -17,7 +17,8 @@ import {Deploy} from "script/helpers/Deploy.sol";
 /// @dev TESTNET-ONLY BY CONSTRUCTION: the chain gate refuses anything but 84532, every mint is
 /// open, and the feed's `autoRefresh` keeps it from ever going stale. The vault holds no
 /// strategy, so its yield is donated USDC. It mints starter balances to the deployer: USDC so
-/// the float can be funded past Circle's faucet cap, and cNGN so the Issuer leg can be seeded.
+/// the float can be funded at the mainnet-sized provision, and cNGN so the Issuer leg can be
+/// seeded.
 ///
 ///   make deploy-mocks-simulate CHAIN_ID=84532
 ///   make deploy-mocks          CHAIN_ID=84532
@@ -53,8 +54,7 @@ contract DeploySepoliaMocks is Script {
     uint256 internal constant FIAT_STARTER = 1_000_000e6;
 
     /// @dev One million USDC to the deployer, so the float can be funded at the mainnet-sized
-    /// provision instead of Circle's 20 USDC faucet cap. Open mint, so this is a convenience
-    /// and not a cap.
+    /// provision. Open mint, so this is a convenience and not a cap.
     uint256 internal constant USDC_STARTER = 1_000_000e6;
 
     function run() public returns (Deployment memory deployment) {

@@ -19,7 +19,7 @@ import {Deploy} from "script/helpers/Deploy.sol";
 /// # What this does, in order
 ///
 /// 1. Resolves the per-chain currency file through `Deploy.currencyConfigPath` — the mainnet
-///    file on 8453, the faucet-sized sibling on 84532 — and echoes every value, so a
+///    file on 8453, the testnet sibling on 84532 — and echoes every value, so a
 ///    hand-edited file is validated (key names, quoting, feasibility) before anything deploys.
 /// 2. Guards the free inputs before the broadcast: `msg.sender` against `[owner].address`
 ///    (`createCurrency` is `NotDeployer`-gated on whichever key signed `new ViFiFactory`), the

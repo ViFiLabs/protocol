@@ -36,7 +36,7 @@ inputs are the addresses the scripts resolve themselves, plus `USDC=`, `VAULT=`,
    together.
 4. On mainnet, USDC for the float, at least the provision plus the `zeta` buffer (100,000 USDC
    with the committed `config/ngn.config.toml`). On testnet no USDC is needed: step 0 mints a
-   million to the deployer, which is what removes Circle's 20 USDC faucet cap from the sequence.
+   million to the deployer.
 
 ## Step 0, mocks (Base Sepolia only)
 
@@ -68,9 +68,9 @@ Deploys, in one broadcast: the three delegatecalled libraries, `MetaVifi` (the s
 into, bound to the core.
 
 `USDC=` is the escrow asset and the one address a testnet overrides: leave it unset to use the
-chain's rented USDC, pass step 0's `MockUSDC` to fund a mainnet-sized provision without the
-faucet. USDC is the escrow asset and never a pool leg, so the pools are unaffected either way. A
-mainnet run refuses a supplied asset.
+chain's rented USDC, pass step 0's `MockUSDC` to fund a mainnet-sized provision. USDC is the
+escrow asset and never a pool leg, so the pools are unaffected either way. A mainnet run refuses
+a supplied asset.
 
 The libraries come first and need no flag. `MetaVifi` carries eleven link-time placeholders, so
 it cannot be deployed unlinked; forge predeploys the libraries by CREATE2 through the
@@ -147,7 +147,7 @@ need the router, so the sequence above stands without it.
 
 | Dependency | Base mainnet (8453) | Base Sepolia (84532) |
 |---|---|---|
-| USDC | Circle USDC | `MockUSDC` from step 0: Circle's faucet caps at 20, and the float holds 100,000 |
+| USDC | Circle USDC | `MockUSDC` from step 0, so the float holds 100,000 |
 | Uniswap v4 PoolManager, PositionManager | rented | rented |
 | Yearn vault factory, TokenizedStrategy singleton | rented | rented, same addresses |
 | Deterministic-deployment proxy (CREATE2) | canonical | canonical, same address |

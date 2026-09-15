@@ -48,7 +48,7 @@ VFE_SENDER = $(if $(PASSWORD),$(shell $(CAST) wallet address --account $(VFE_PRO
 #
 # USDC is the escrow asset, and the one address `deploy-vifi` consumes. Zero means the chain's
 # rented USDC; a nonzero value means the mock `00_SepoliaMocks` deploys, which is how the testnet
-# funds a mainnet-sized provision past Circle's 20 USDC faucet cap. A mainnet run refuses it.
+# funds a mainnet-sized provision. A mainnet run refuses it.
 USDC ?= 0x0000000000000000000000000000000000000000
 VAULT ?= 0x0000000000000000000000000000000000000000
 FIAT ?= 0x0000000000000000000000000000000000000000

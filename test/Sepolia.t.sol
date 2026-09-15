@@ -115,8 +115,7 @@ contract SepoliaDeploymentTest is Test {
         vm.createSelectFork(vm.envString("RPC_BASE_SEPOLIA"));
 
         // 1. Genesis, through the Deploy library the script uses. The escrow asset is the mock
-        //    from `00_SepoliaMocks`, which is what makes the mainnet-sized provision possible:
-        //    Circle's faucet caps at 20 USDC.
+        //    from `00_SepoliaMocks`, which is what makes the mainnet-sized provision possible.
         Deploy.checkRentedInfra();
         Deploy.checkYearnSingleton();
         usdc = new MockUSDC();
@@ -225,7 +224,7 @@ contract SepoliaDeploymentTest is Test {
         ViFiFactory.CurrencyParams memory p =
             Deploy.resolveNgnCurrency(toml, address(fiat), address(rateSource), address(hook));
         assertEq(p.rwaFiat, address(fiat), "fiat is the mock");
-        assertEq(p.provision, PROVISION, "provision is funded by the mock, not the faucet");
+        assertEq(p.provision, PROVISION, "provision is the mainnet figure");
         assertEq(p.buffer, BUFFER, "zeta");
         assertEq(p.ssammA, SSAMM_A, "A");
         assertTrue(p.issuer != address(0), "issuer placeholder is set");

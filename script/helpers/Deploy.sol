@@ -368,8 +368,9 @@ library Deploy {
         return (fiat_, feed_);
     }
 
-    /// @notice The per-currency TOML for this chain: the mainnet file, or the faucet-sized
-    /// testnet sibling. Hand-edited and read-only to scripts either way.
+    /// @notice The per-currency TOML for this chain: the mainnet file, or the testnet sibling
+    /// that carries the same figures over the mock USDC. Hand-edited and read-only to scripts
+    /// either way.
     function currencyConfigPath() internal view returns (string memory) {
         return Addresses.isMainnet() ? "config/ngn.config.toml" : "config/ngn.sepolia.config.toml";
     }

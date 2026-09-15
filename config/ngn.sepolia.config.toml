@@ -6,7 +6,7 @@
 # addresses it needs beyond these keys are the mocks, passed as `FIAT=` and `FEED=`.
 #
 # The float is funded in the MOCK USDC that `00_SepoliaMocks` deploys and mints, so this
-# provision is free of Circle's 20 USDC faucet cap and stays the mainnet figure.
+# provision stays the mainnet figure.
 
 [currency]
 name = "ViFi NGN"
