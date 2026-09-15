@@ -71,7 +71,7 @@ FLOAT_ASSET = $(shell $(CAST) call $(STRATEGY) "asset()(address)" --rpc-url $(RP
 
 # Step 5's other knob: the currency id step 4 printed. The seed reads both of that currency's legs
 # off the core's own record, so no leg address is an operator input there, and `RWA_FIAT_AMOUNT` is
-# the raw amount `seed-leg-simulate` prints for `mint-rwa-fiat`.
+# the raw amount `seed-ssamm-leg-simulate` prints for `mint-rwa-fiat`.
 ID ?= 0x0000000000000000000000000000000000000000000000000000000000000000
 RWA_FIAT_AMOUNT ?= 0
 
@@ -94,7 +94,7 @@ COVERAGE_MIN ?= 95
 .PHONY: deploy-vifi deploy-vifi-simulate deploy-router deploy-router-simulate
 .PHONY: fund-float fund-float-simulate
 .PHONY: enroll-ayc enroll-ayc-simulate create-currency create-currency-simulate
-.PHONY: mint-rwa-fiat seed-leg seed-leg-simulate
+.PHONY: mint-rwa-fiat seed-ssamm-leg seed-ssamm-leg-simulate
 .PHONY: check-password check-sender check-rpc check-core check-factory check-strategy check-currency check-rwa-fiat
 
 # Flags shared by every `forge script` invocation. Keystore account auth, never
@@ -344,7 +344,7 @@ check-currency:
 
 check-rwa-fiat:
 	@test "$(RWA_FIAT)" != "0x0000000000000000000000000000000000000000" || { echo "error: RWA_FIAT unset - pass RWA_FIAT=<the currency's rwaFiat leg, the mock on testnet>"; exit 1; }
-	@test "$(RWA_FIAT_AMOUNT)" != "0" || { echo "error: RWA_FIAT_AMOUNT unset - pass the raw amount seed-leg-simulate printed"; exit 1; }
+	@test "$(RWA_FIAT_AMOUNT)" != "0" || { echo "error: RWA_FIAT_AMOUNT unset - pass the raw amount seed-ssamm-leg-simulate printed"; exit 1; }
 
 # ViFiRouter, plus the one-shot MetaVifi.setRouter in the same broadcast.
 #   make deploy-router CORE=0x... CHAIN_ID=8453
@@ -414,7 +414,7 @@ create-currency: check-password check-sender check-rpc check-factory
 
 # Step 5, TESTNET ONLY: top the Issuer's rwaFiat up from the mock's open mint. The G-book seed
 # pulls the Issuer's `W_F` of vFiat, the core's own FT, plus the value-matched amount of rwaFiat,
-# and step 0's starter does not cover that at a mainnet-sized provision, so `seed-leg-simulate`
+# and step 0's starter does not cover that at a mainnet-sized provision, so `seed-ssamm-leg-simulate`
 # prints the exact `RWA_FIAT_AMOUNT` this takes.
 #   make mint-rwa-fiat CHAIN_ID=84532 RWA_FIAT=0x... RWA_FIAT_AMOUNT=13893299460146
 mint-rwa-fiat: check-password check-sender check-rpc check-rwa-fiat
@@ -427,8 +427,8 @@ mint-rwa-fiat: check-password check-sender check-rpc check-rwa-fiat
 # rehearsal of the seed in between so its exact refusal surfaces before that send. Both legs are
 # read off the core's own `currency(id)` record, so the approved tokens are the id's own and the
 # amounts are the factory's (`W_F` of vFiat plus its value match in rwaFiat), never a guess.
-#   make seed-leg CHAIN_ID=84532 CORE=0x... FACTORY=0x... ID=0x...
-seed-leg: check-password check-sender check-rpc check-core check-factory check-currency
+#   make seed-ssamm-leg CHAIN_ID=84532 CORE=0x... FACTORY=0x... ID=0x...
+seed-ssamm-leg: check-password check-sender check-rpc check-core check-factory check-currency
 	@set -euo pipefail; \
 	record=$$($(CAST) call $(CORE) "currency(bytes32)$(CURRENCY_PREFIX)" $(ID) --rpc-url $(RPC_URL)); \
 	vFiat=$$(echo "$$record" | sed -n '1p'); \
@@ -455,7 +455,7 @@ seed-leg: check-password check-sender check-rpc check-core check-factory check-c
 # rwaFiat amount the seed will pull. That amount is computed the way the factory computes it, the
 # `W_F` vFiat scaled by the two legs' decimals, with python3 taking the big-integer division bash
 # cannot.
-seed-leg-simulate: check-password check-sender check-rpc check-core check-factory check-currency
+seed-ssamm-leg-simulate: check-password check-sender check-rpc check-core check-factory check-currency
 	@set -euo pipefail; \
 	record=$$($(CAST) call $(CORE) "currency(bytes32)$(CURRENCY_PREFIX)" $(ID) --rpc-url $(RPC_URL)); \
 	vFiat=$$(echo "$$record" | sed -n '1p'); \

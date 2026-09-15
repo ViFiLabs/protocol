@@ -19,7 +19,7 @@ in `src/Addresses.sol` (see `docs/sepolia-recon.md` for how each was verified).
 | 2 | Fund the float | Makefile `fund-float` (two `cast` sends) | both | USDC in `A_U`, callable by the core |
 | 3 | Enrol AYC | `02_EnrollAYC.s.sol` | both | `ERC4626Adapter`, bound once and permanently |
 | 4 | Create currency | `03_CreateCurrency.s.sol` | both | FT, RT, both pools, vpAMM position, Issuer `W_F` |
-| 5 | Issuer leg | Makefile `seed-leg` (cast sends) | both | genesis Guarantor shares |
+| 5 | Issuer leg | Makefile `seed-ssamm-leg` (cast sends) | both | genesis Guarantor shares |
 
 Step 0 has no mainnet counterpart. Steps 1 to 5 run on both chains; the only per-chain inputs are
 the addresses resolved from the chain or the committed records, plus the testnet overrides each
@@ -146,17 +146,20 @@ provision 100,000 USDC; the testnet float holds the mock, so it carries the main
 ## Step 5, the Issuer's leg
 
 ```
-make seed-leg-simulate CHAIN_ID=84532 CORE=<MetaVifi> FACTORY=<ViFiFactory> ID=<currency id>
-make seed-leg          CHAIN_ID=84532 CORE=<MetaVifi> FACTORY=<ViFiFactory> ID=<currency id>
+make seed-ssamm-leg-simulate CHAIN_ID=84532 CORE=<MetaVifi> FACTORY=<ViFiFactory> ID=<currency id>
+make seed-ssamm-leg          CHAIN_ID=84532 CORE=<MetaVifi> FACTORY=<ViFiFactory> ID=<currency id>
 ```
 
 `ViFiFactory.seedCurrencyStableLeg(id)` is `onlyIssuer`: it pulls the Issuer's `W_F` of vFiat (the
 FT the core minted to them at genesis) plus the value-matched amount of rwaFiat (the fiat the Issuer
-mints), and deposits both as the genesis Guarantor shares. The target must be signed by the
-currency's issuer, reads both legs off the core's own `currency(id)` record (so the approved tokens
-are the id's own), MAX-approves each, and rehearses the seed with `cast call` between the approvals
-and the seed send, so its exact refusal surfaces before a transaction does. The amounts are the
-factory's to compute, never an operator guess.
+mints), and deposits both as the genesis Guarantor shares. Only the ssAMM leg needs this: the vpAMM
+is opened at the parallel price by `createCurrency` and its position is minted to the core in the
+same call, so the vpAMM is funded by the provision rather than by the Issuer.
+
+The target must be signed by the currency's issuer, reads both legs off the core's own
+`currency(id)` record (so the approved tokens are the id's own), MAX-approves each, and rehearses
+the seed with `cast call` between the approvals and the seed send, so its exact refusal surfaces
+before a transaction does. The amounts are the factory's to compute, never an operator guess.
 
 The `-simulate` twin sends nothing: it resolves the legs, refuses a signer that is not the issuer or
 an id whose G-book is already seeded, and prints the balances, the G-book size, and the exact
