@@ -1,27 +1,16 @@
 // SPDX-License-Identifier: MIT
 pragma solidity 0.8.30;
 
-/// @notice Rented addresses, keyed by the chain the deploy runs on. Each carries the evidence
-/// that identified it; evidence is the contract's own answer to a call, never documentation.
-/// @dev THE TABLE COVERS TWO CHAINS AND THE VIEWS BELOW ARE HOW A CALLER PICKS. A plain
-/// constant cannot switch on `block.chainid`, so anything that must work on both chains reads
-/// through `usdc()`, `poolManager()` or `positionManager()`, which resolve against `BASE` and
-/// `BASE_SEPOLIA` and REFUSE every other chain. The bare constants stay for the code and tests
-/// whose domain is already one chain, and the mainnet names keep their historical spelling.
-/// @dev WHAT THE SEPOLIA ROWS ARE AND ARE NOT, per `docs/sepolia-recon.md`: the v4 pair, USDC
-/// and the Yearn pair are rented on both chains; USDS, sUSDS, PSM3, the Morpho vault and the
-/// NGN/USD feed exist on MAINNET ONLY, so their constants must not be consumed on 84532. The
-/// per-currency rows get a mock there (slice 2 of the testnet deployment), not these values.
+/// @notice Rented addresses, keyed by chain. Evidence is each contract's own answer to a call.
+/// @dev USDS, sUSDS, PSM3, the Morpho vault and the NGN/USD feed are Base mainnet only
+/// (`docs/sepolia-recon.md`). A constant cannot switch on `block.chainid`, so anything that
+/// must work on both chains reads the views below.
 library Addresses {
-    /// @notice The two chains this table covers. Every view below resolves against exactly
-    /// these; anything else reverts `UnsupportedChain` rather than being served a Base address
-    /// that holds no code on the target chain.
     uint256 internal constant BASE = 8453;
     uint256 internal constant BASE_SEPOLIA = 84532;
 
-    /// @dev Raised by the chain-resolved views for a chain with no row. A revert rather than a
-    /// zero: a silent zero would deploy clean and then revert on a user's first call, which is
-    /// the failure mode `Deploy.checkRentedInfra` exists to make a refusal.
+    /// @dev Refused by every view for a chain with no row, rather than served a Base address
+    /// that holds no code there.
     error UnsupportedChain(uint256 chainId);
 
     // ======================================= Base mainnet (8453) =======================================
@@ -82,38 +71,36 @@ library Addresses {
 
     // ======================================= Base Sepolia (84532) =======================================
 
-    // symbol()="USDC", decimals()=6, 1,798 bytes. Balances come from Circle's faucet.
+    // symbol()="USDC", decimals()=6. Balances come from Circle's faucet.
     // https://sepolia.basescan.org/address/0x036CbD53842c5426634e7929541eC2318f3dCF7e
     address internal constant USDC_BASE_SEPOLIA = 0x036CbD53842c5426634e7929541eC2318f3dCF7e;
-    // 24,009 bytes; owner() answers. The v4 deployment `POSITION_MANAGER_BASE_SEPOLIA` binds.
+    // 24,009 bytes; owner() answers.
     // https://sepolia.basescan.org/address/0x05E73354cFDd6745C338b50BcFDfA3Aa6fA03408
     address internal constant POOL_MANAGER_BASE_SEPOLIA = 0x05E73354cFDd6745C338b50BcFDfA3Aa6fA03408;
-    // 23,877 bytes; name()="Uniswap v4 Positions NFT", symbol()="UNI-V4-POSM",
-    // poolManager() == POOL_MANAGER_BASE_SEPOLIA, permit2() == 0x000000000022D473030F116dDEE9F6B43aC78BA3.
+    // name()="Uniswap v4 Positions NFT", poolManager() == POOL_MANAGER_BASE_SEPOLIA.
     // https://sepolia.basescan.org/address/0x4B2C77d209D3405F41a037Ec6c77F7F5b8e2ca80
     address internal constant POSITION_MANAGER_BASE_SEPOLIA = 0x4B2C77d209D3405F41a037Ec6c77F7F5b8e2ca80;
 
     // ======================================= Chain-resolved views =======================================
 
-    /// @notice The escrow asset on the running chain, USDC on both covered chains.
+    /// @notice True on Base mainnet, false on Base Sepolia, refused on any other chain. The one
+    /// chain gate: the views below and the scripts' per-chain resolvers both reach it.
+    function onBase() internal view returns (bool) {
+        if (block.chainid == BASE) return true;
+        if (block.chainid == BASE_SEPOLIA) return false;
+        revert UnsupportedChain(block.chainid);
+    }
+
     function usdc() internal view returns (address) {
-        if (block.chainid == BASE) return USDC;
-        if (block.chainid == BASE_SEPOLIA) return USDC_BASE_SEPOLIA;
-        revert UnsupportedChain(block.chainid);
+        return onBase() ? USDC : USDC_BASE_SEPOLIA;
     }
 
-    /// @notice The Uniswap v4 `PoolManager` on the running chain.
     function poolManager() internal view returns (address) {
-        if (block.chainid == BASE) return POOL_MANAGER;
-        if (block.chainid == BASE_SEPOLIA) return POOL_MANAGER_BASE_SEPOLIA;
-        revert UnsupportedChain(block.chainid);
+        return onBase() ? POOL_MANAGER : POOL_MANAGER_BASE_SEPOLIA;
     }
 
-    /// @notice The Uniswap v4 `PositionManager` on the running chain.
     function positionManager() internal view returns (address) {
-        if (block.chainid == BASE) return POSITION_MANAGER;
-        if (block.chainid == BASE_SEPOLIA) return POSITION_MANAGER_BASE_SEPOLIA;
-        revert UnsupportedChain(block.chainid);
+        return onBase() ? POSITION_MANAGER : POSITION_MANAGER_BASE_SEPOLIA;
     }
 
     uint256 internal constant FORK_BLOCK = 50753601;

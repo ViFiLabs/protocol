@@ -1,38 +1,29 @@
 # NGN on Base Sepolia — the same VFE as `config/ngn.config.toml`, sized for a faucet.
 #
-# WHY A SIBLING FILE AND NOT A FLAG. The provision is drawn from the float, and a Sepolia
-# deployer funds that float from Circle's faucet, so the mainnet file's 100,000 USDC is not
-# reachable there. The two files carry the same statement of the currency; only the numbers a
-# testnet makes impractical differ.
-#
-# Read by `script/03_CreateCurrency.s.sol`, which resolves this path on chain 84532 and the
-# mainnet file on 8453. The two addresses the script needs beyond these keys are the mocks
-# `00_SepoliaMocks` deployed, passed as `FIAT=` and `FEED=`. Every other rule the mainnet
-# file states — quoted WADs, `f^ss = 0`, `vpAMM fee = 0` — applies here unchanged.
+# WHY A SIBLING FILE: the provision is drawn from the float, and a Sepolia deployer funds that
+# float from Circle's faucet, so the mainnet file's 100,000 USDC is not reachable there. Read by
+# `03_CreateCurrency`, which resolves this path on 84532 and the mainnet file on 8453; the two
+# addresses it needs beyond these keys are the mocks, passed as `FIAT=` and `FEED=`.
 
 [currency]
 name = "ViFi NGN"
 symbol = "vNGN"
 
-# The Issuer (canon's `W_F` recipient). Placeholder is the deployer's own address so a
-# testnet run works out of the box; replace it before a broadcast that matters.
+# The Issuer (canon's `W_F` recipient). Placeholder is the deployer, so a testnet run works out
+# of the box; replace it before a broadcast that matters.
 issuer = "0x217dfcc83d0a1f691f6deb4ea159f1460cecb9e6"
 
 [currency.genesis]
-# 1,000 USDC, not 100,000: the float must hold this plus the `zeta` buffer, and Sepolia USDC
-# comes from a faucet (faucet.circle.com). `registerCurrency` draws the whole provision.
+# 1,000 USDC, not 100,000: the float must hold this plus the buffer.
 provision = 1_000_000_000
 
-# `I_R`, the parallel premium, WAD. DERIVED FROM THE MOCK FEED'S OPENING ANSWER, so it is
-# deterministic: `MockAggregator` opens at 75,576 (8 dp), `O_R = 1e26/75576 =
-# 1323171377156769344765`, and this is `O_R / 20` — a 5% premium. `GenesisMath.Infeasible`
-# refuses anything past `(2/3)*O_R` at this `zeta`, so the headroom is by design. If the
-# operator retunes the mock with `setAnswer` before `createCurrency`, re-derive this against
-# the new answer: a stale premium is a mispriced genesis, not an error anything catches.
+# `I_R`, WAD. Derived from the mock feed's opening answer, so it is deterministic: 75,576 (8 dp)
+# gives `O_R = 1e26/75576 = 1323171377156769344765`, and this is `O_R / 20`. If the operator
+# retunes the mock before `createCurrency`, re-derive it: a stale premium is a mispriced
+# genesis, not an error anything catches.
 premium = "66158568857838467238"
 
-# `zeta`, WAD in [0, 1). Same 0.5 as mainnet: genesis opens at `RR = 1/(1-zeta) = 2`, above the
-# `[core].rr_max` of 1.5, which gives P5 real excess to harvest from birth.
+# `zeta`, WAD. Same 0.5 as mainnet: genesis opens at `RR = 2`, above the `[core].rr_max` of 1.5.
 buffer = "500000000000000000"
 
 [currency.fee]

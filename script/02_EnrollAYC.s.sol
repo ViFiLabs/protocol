@@ -3,7 +3,6 @@ pragma solidity 0.8.30;
 
 import {Script} from "@forge-std/Script.sol";
 import {console} from "@forge-std/console.sol";
-import {Addresses} from "src/Addresses.sol";
 import {ERC4626Adapter} from "src/ERC4626Adapter.sol";
 import {MetaVifi} from "src/MetaVifi.sol";
 import {Deploy} from "script/helpers/Deploy.sol";
@@ -34,18 +33,13 @@ import {Deploy} from "script/helpers/Deploy.sol";
 ///
 /// # What this does, in order
 ///
-/// 1. Guards the free inputs, all four before the broadcast: the configured sender, the
-///    `max_gain_bps` config value, the operator-supplied `metaVifi` (`BaseAYCAdapter`'s
-///    constructor only zero-checks it, so a typo'd-but-nonzero address binds an adapter to
-///    nothing and nothing can re-point it) and the venue. The venue is resolved per chain by
-///    `_resolveVault`: Base mainnet uses `Addresses.MORPHO_PRIME_USDC` and refuses a supplied
-///    address; Base Sepolia has no MetaMorpho vault layer at all (`docs/sepolia-recon.md` §4)
-///    and requires the `MockERC4626` that `00_SepoliaMocks` deployed.
-/// 2. `new ERC4626Adapter(metaVifi, metaVifi.usdc(), maxGainBps, vault)`. The vault is a
-///    constructor argument by design — one adapter type serves Moonwell, Euler or a second
-///    Morpho vault with no new contract — and the adapter's asset is read off the core rather
-///    than passed separately, so the two cannot disagree. The constructor refuses a vault
-///    whose `asset()` is not that USDC (`AssetMismatch`), so it is not re-checked here.
+/// 1. Guards the free inputs before the broadcast: the configured sender, `max_gain_bps`, and
+///    the operator-supplied `metaVifi` (`BaseAYCAdapter` only zero-checks it, so a typo'd
+///    nonzero address binds an adapter to nothing and nothing can re-point it). The venue is
+///    resolved per chain by `Deploy.venue`: the Morpho vault on Base mainnet, the
+///    `MockERC4626` that `00_SepoliaMocks` deployed on Base Sepolia.
+/// 2. `new ERC4626Adapter(metaVifi, metaVifi.usdc(), maxGainBps, vault)`. The adapter's asset
+///    is read off the core, and the constructor refuses a vault built over anything else.
 /// 3. `MetaVifi(metaVifi).setAdapter(address(adapter))`, inside the same broadcast, for the same
 ///    one-shot / `onlyDeployer` reason `01_Router` gives for `setRouter`.
 /// 4. Prints the adapter and writes the `output/` run report.
@@ -98,7 +92,7 @@ contract EnrollAYC is Script {
         string memory config = vm.readFile(CONFIG_PATH);
         address owner = Deploy.resolveOwner(config);
         uint256 maxGainBps = Deploy.resolveMaxGainBps(config);
-        address vault = _resolveVault(vault_);
+        address vault = Deploy.venue(vault_);
 
         // `setAdapter` is `onlyMetaVifi` on whichever key signed `new MetaVifi`, so a run
         // signed by anyone else deploys an adapter that can never be bound and cannot be
@@ -128,27 +122,6 @@ contract EnrollAYC is Script {
         _writeRunReport(metaVifi, address(adapter), vault);
 
         deployment = Deployment({adapter: adapter, metaVifi: metaVifi, vault: vault, chainId: block.chainid});
-    }
-
-    /// @dev THE VENUE IS RESOLVED PER CHAIN, because no single address is right on both. Base
-    /// mainnet has the curated Morpho vault; Base Sepolia has no MetaMorpho layer at all
-    /// (`docs/sepolia-recon.md` §4), so the testnet passes the `MockERC4626` that
-    /// `00_SepoliaMocks` deployed. A MAINNET RUN REFUSES A SUPPLIED VAULT rather than ignoring
-    /// it: an argument that is silently dropped is an argument whose value nobody can predict.
-    /// @dev AN UNCOVERED CHAIN IS REFUSED BY NAME, not folded into the testnet arm. Without
-    /// this the `else` would accept mock arguments on any chain at all — a 31337 anvil, or a
-    /// chain the address table does not name — and deploy an adapter bound to whatever the
-    /// operator passed. The branch is the same refusal `Addresses`' views make.
-    function _resolveVault(address vault_) internal view returns (address) {
-        if (block.chainid == Addresses.BASE) {
-            require(vault_ == address(0), "vault arg is testnet-only");
-            return Addresses.MORPHO_PRIME_USDC;
-        }
-        if (block.chainid == Addresses.BASE_SEPOLIA) {
-            require(vault_ != address(0), "vault");
-            return vault_;
-        }
-        revert Addresses.UnsupportedChain(block.chainid);
     }
 
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/

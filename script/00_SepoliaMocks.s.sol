@@ -10,48 +10,19 @@ import {MockERC4626} from "src/mocks/MockERC4626.sol";
 import {MockFiat} from "src/mocks/MockFiat.sol";
 import {Deploy} from "script/helpers/Deploy.sol";
 
-/// @notice The three dependencies Base Sepolia does not have, deployed so the rest of the
-/// sequence has something real to bind: the fiat leg, the NGN/USD feed, and the AYC venue.
-/// Step 0, before `DeployVifi`.
-/// @dev WHY THIS EXISTS RATHER THAN `Addresses` ROWS. The testnet is meant to be the mainnet
-/// sequence against rented infrastructure, and the recon (`docs/sepolia-recon.md`) found that
-/// is possible for the v4 pair, USDC and the Yearn pair, which is why they stay constants.
-/// These three are the exceptions, each for a stated reason: the real cNGN exists on 84532 but
-/// its mint is permissioned and refuses even its own `owner()` (§2); Chainlink publishes nine
-/// feeds there and NGN is not among them (§1); and there is Morpho Blue but no MetaMorpho
-/// factory, so no curated vault to rent (§4). Everything downstream treats these exactly as
-/// the mainnet rows: `ChainlinkRateSource`, `ERC4626Adapter` and `createCurrency` take all
-/// three as ordinary constructor or registration arguments.
-/// @dev TESTNET-ONLY BY CONSTRUCTION. The script refuses any chain but Base Sepolia, and the
-/// mocks themselves are marked non-production in their own headers. The two properties that
-/// make them unusable on a real chain are the open `mint` on the fiat leg and the settable
-/// feed answer, both of which are what an unattended testnet needs.
-///
-/// # What this leaves the operator
-///
-/// - **The fiat mock has an open `mint`.** The script mints a starter balance to the deployer
-///   so the Issuer leg can be seeded; anyone can mint more, which is the point of a testnet
-///   faucet token.
-/// - **The feed never goes stale.** `autoRefresh` is true, so `latestRoundData` stamps
-///   `block.timestamp` and the 2-day `maxAge` in `ChainlinkRateSource` cannot fire. `setAnswer`
-///   retunes the rate; the mainnet-shaped (stale-able) deployment is `autoRefresh = false`,
-///   used by tests that need to drive `StaleRate`.
-/// - **The vault holds no strategy.** Its yield is USDC someone transfers to it, which is
-///   enough to drive `markYield` and the `maxGainBps` ceiling. Its `maxWithdraw` is honest,
-///   unlike the mainnet Morpho vault's measured zero.
-///
-/// # What an operator types
+/// @notice Step 0 on Base Sepolia: the three dependencies that chain does not have — the fiat
+/// leg, the NGN/USD feed and the AYC venue — so the rest of the sequence has something real to
+/// bind. Everything else it rents is live on 84532 (`docs/sepolia-recon.md`).
+/// @dev TESTNET-ONLY BY CONSTRUCTION: the chain gate refuses anything but 84532, the fiat mint
+/// is open, and the feed's `autoRefresh` keeps it from ever going stale. The vault holds no
+/// strategy, so its yield is donated USDC. The script mints a starter fiat balance to the
+/// deployer so the Issuer leg can be seeded without a second transaction.
 ///
 ///   make deploy-mocks-simulate CHAIN_ID=84532
 ///   make deploy-mocks          CHAIN_ID=84532
 ///
-/// then passes the three printed addresses to steps 2 and 3:
-///
-///   make enroll-ayc      CORE=0x... CHAIN_ID=84532 VAULT=0x...
-///   make create-currency FACTORY=0x... CHAIN_ID=84532 FIAT=0x... FEED=0x...
-///
-/// Libraries: none of the three mocks links against anything, and this script embeds no
-/// first-party creation code, so forge deploys no libraries for it.
+/// then pass the printed addresses to `enroll-ayc` (`VAULT=`) and `create-currency` (`FIAT=`,
+/// `FEED=`).
 contract DeploySepoliaMocks is Script {
     struct Deployment {
         MockFiat fiat;

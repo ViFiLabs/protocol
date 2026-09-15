@@ -97,21 +97,11 @@ library Deploy {
 
     /// @notice One VFE's registration parameters, assembled from its per-currency TOML plus
     /// the three addresses a deploy produces or resolves rather than reads from the TOML.
-    /// @dev `rateSource` AND `ssammHook` ARE ARGUMENTS, NOT KEYS, and that is section 8's
-    /// third bucket stated in the signature: both are produced by a deploy (the rate source
-    /// is constructed over a Chainlink aggregator; the hook is CREATE2-mined, because a v4
-    /// hook's permissions are the bottom 14 bits of its own address and no contract can mine
-    /// at runtime). Taking them as arguments is what stops a caller returning a struct with
-    /// two silently-zero address fields.
-    /// @dev `rwaFiat` IS AN ARGUMENT TOO, AND THE TOML STILL CARRIES NO ADDRESS. Which fiat a
-    /// VFE pairs against is ViFi's decision, but the ADDRESS of that fiat is a third party's
-    /// fact — section 8's first bucket — so it is resolved in Solidity, where solc checksums
-    /// it, rather than through a `rwa_fiat_symbol = "CNGN"` key: section 8 rules that shape out
-    /// in as many words, because a typo has to be a build error and not a lookup miss. Base
-    /// mainnet passes `Addresses.CNGN`, the checksummed constant; Base Sepolia passes the
-    /// deployed `MockFiat`, because the real token exists there but cannot be minted
-    /// (`docs/sepolia-recon.md` §2).
-    function resolveNgnCurrency(string memory toml, address rwaFiat, address rateSource, address ssammHook)
+    /// @dev `rwaFiat`, `rateSource` and `ssammHook` are ARGUMENTS because none is a TOML value:
+    /// the fiat is a third party's address (a checksummed constant on mainnet, the testnet
+    /// mock otherwise), and the rate source and hook are produced by the deploy itself. The
+    /// caller resolves the fiat per chain through `currencyLegs`.
+    function resolveNgnCurrency(string memory toml, address rwaFiat, address rateSource_, address ssammHook_)
         internal
         pure
         returns (ViFiFactory.CurrencyParams memory p)
@@ -119,7 +109,7 @@ library Deploy {
         p.name = toml.readString(".currency.name");
         p.symbol = toml.readString(".currency.symbol");
         p.rwaFiat = rwaFiat;
-        p.rateSource = rateSource;
+        p.rateSource = rateSource_;
         p.issuer = toml.readAddress(".currency.issuer");
         p.provision = _tolerantUint(toml, ".currency.genesis.provision");
         p.premium = _tolerantUint(toml, ".currency.genesis.premium");
@@ -128,7 +118,7 @@ library Deploy {
         p.alphaBps = _tolerantUint(toml, ".currency.fee.alpha_bps");
         p.ssammA = _tolerantUint(toml, ".currency.ssamm.amplification");
         p.ssammFee = _tolerantUint(toml, ".currency.ssamm.fee");
-        p.ssammHook = ssammHook;
+        p.ssammHook = ssammHook_;
         p.vpammFee = uint24(_tolerantUint(toml, ".currency.vpamm.fee"));
         p.vpammTickSpacing = int24(toml.readInt(".currency.vpamm.tick_spacing"));
 
@@ -156,14 +146,9 @@ library Deploy {
     /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
 
     /// @notice The three rented contracts `MetaVifi`'s constructor stores without calling.
-    /// @dev THE READS ARE CHAIN-RESOLVED AND THE EXISTENCE CHECK STILL EARNS ITS PLACE. The
-    /// views in `src/Addresses.sol` pick the row for `block.chainid` and revert
-    /// `UnsupportedChain` on a chain the table does not name, so the free input left here is a
-    /// COVERED chain whose address holds no code — a wrong RPC, a chain that later redeploys,
-    /// or a table edit that was never verified. `MetaVifi`'s constructor stores all three
-    /// without a single call, so nothing downstream notices until a user's first swap.
-    /// Checked here, one frame before the broadcast, where it costs a refusal instead of a
-    /// dead deployment.
+    /// @dev The reads are chain-resolved; this refuses a COVERED chain where the address holds
+    /// no code, a wrong RPC or a stale edit, which would otherwise surface on a user's first
+    /// swap rather than here.
     function checkRentedInfra() internal view {
         require(Addresses.usdc().code.length > 0, "usdc");
         require(Addresses.poolManager().code.length > 0, "poolmanager");
@@ -324,23 +309,21 @@ library Deploy {
     /*                        AYC adapter                         */
     /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
 
+    /// @notice The AYC venue for this chain: the rented Morpho vault on Base mainnet, or the
+    /// operator-supplied mock vault on Base Sepolia. A mainnet run REFUSES a supplied vault
+    /// rather than dropping it, and an uncovered chain is refused by name.
+    function venue(address vault_) internal view returns (address) {
+        if (Addresses.onBase()) {
+            require(vault_ == address(0), "vault arg is testnet-only");
+            return Addresses.MORPHO_PRIME_USDC;
+        }
+        require(vault_ != address(0), "vault");
+        return vault_;
+    }
+
     /// @notice The yielding-collateral venue, as an ERC-4626 adapter over `vault`.
-    /// @dev NO POST-DEPLOY READBACK, AND ONE CHECK DELIBERATELY NOT REPEATED: the
-    /// constructor reads `vault.asset()` and reverts `AssetMismatch` when it is not the core's
-    /// own `usdc`, so the venue's denomination is proven by the construction itself. The free
-    /// inputs are `maxGainBps` (guarded in `resolveMaxGainBps`), the core (a `code.length`
-    /// guard at the script's seam, since `BaseAYCAdapter` only zero-checks it) and the vault
-    /// (a `code.length` guard in the calling script, because only the caller knows which chain
-    /// it is on: the vault is `Addresses.MORPHO_PRIME_USDC` on Base mainnet and the deployed
-    /// `MockERC4626` on Base Sepolia).
-    /// @dev THE ADAPTER'S ASSET IS READ OFF THE CORE, NOT PASSED IN, so this recipe cannot
-    /// disagree with the contract that will fund it: `MetaVifi.usdc` is the authority, and the
-    /// adapter's `AssetMismatch` check is what refuses a vault built over anything else.
-    /// @dev THE VENUE IS A PARAMETER HERE, WHERE IT USED TO BE THE MORPHO CONSTANT, and the
-    /// contract's own design is why: `ERC4626Adapter` is named for an interface, so one
-    /// deployment shape serves Moonwell, Euler, a second Morpho vault or a testnet mock with
-    /// no new code. Which vault ViFi rents is section 8's first bucket — a third party's
-    /// address on mainnet, ours on the testnet — and the calling script resolves it per chain.
+    /// @dev The adapter's asset is read off the core, so this recipe cannot disagree with the
+    /// contract that funds it: `AssetMismatch` is what refuses a vault built over anything else.
     function aycAdapter(MetaVifi meta, uint256 maxGainBps, address vault) internal returns (ERC4626Adapter) {
         return new ERC4626Adapter(address(meta), address(meta.usdc()), maxGainBps, vault);
     }
@@ -356,6 +339,24 @@ library Deploy {
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
     /*                     Currency ( a VFE )                     */
     /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
+
+    /// @notice The per-currency addresses for this chain: the rented cNGN and Chainlink NGN/USD
+    /// feed on Base mainnet, or the operator-supplied mocks on Base Sepolia. A mainnet run
+    /// REFUSES supplied addresses rather than dropping them.
+    function currencyLegs(address fiat_, address feed_) internal view returns (address fiat, address feed) {
+        if (Addresses.onBase()) {
+            require(fiat_ == address(0) && feed_ == address(0), "mock args are testnet-only");
+            return (Addresses.CNGN, Addresses.NGN_USD_FEED);
+        }
+        require(fiat_ != address(0) && feed_ != address(0), "testnet addresses");
+        return (fiat_, feed_);
+    }
+
+    /// @notice The per-currency TOML for this chain: the mainnet file, or the faucet-sized
+    /// testnet sibling. Hand-edited and read-only to scripts either way.
+    function currencyConfigPath() internal view returns (string memory) {
+        return Addresses.onBase() ? "config/ngn.config.toml" : "config/ngn.sepolia.config.toml";
+    }
 
     /// @notice `O_R` for one currency, as a `ChainlinkRateSource` over its aggregator.
     /// @dev The feed is an argument rather than `Addresses.NGN_USD_FEED` inlined: the

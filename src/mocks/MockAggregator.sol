@@ -3,18 +3,11 @@ pragma solidity 0.8.30;
 
 import {AggregatorV3Interface} from "@chainlink/v0.8/shared/interfaces/AggregatorV3Interface.sol";
 
-/// @notice A settable Chainlink aggregator for a chain that has no such feed. TESTNET ONLY.
-/// Base Sepolia runs nine feeds and NGN/USD is not one of them (`docs/sepolia-recon.md` §1),
-/// so the testnet VFE needs a feed it can write. Never deploy this to a production chain.
-/// @dev ONLY THE TWO MEMBERS `ChainlinkRateSource` CALLS MATTER, and they are the two that
-/// have to differ from a real feed. `decimals()` is fixed at construction. `latestRoundData`
-/// returns the stored answer, and `autoRefresh` decides what `updatedAt` says: true returns
-/// `block.timestamp`, so the feed can never go stale and an unattended testnet keeps quoting;
-/// false returns the stored timestamp, which is the shape a real feed has and the one a test
-/// needs to drive `StaleRate`. A real feed is the false shape; true is the deliberate
-/// testnet-only deviation.
-/// @dev `answer` is USD per unit of local currency at `decimals_` dp, the same direction as
-/// the mainnet `NGN / USD` feed. `ChainlinkRateSource` inverts it.
+/// @notice A settable Chainlink aggregator for a chain that has no such feed. TESTNET ONLY:
+/// Base Sepolia publishes nine feeds and NGN/USD is not one of them.
+/// @dev `autoRefresh` is the one deviation from a real feed: true returns `updatedAt =
+/// block.timestamp`, so an unattended testnet never trips `ChainlinkRateSource`'s 2-day
+/// `maxAge`; false keeps the stored timestamp, which is what a staleness test drives.
 contract MockAggregator is AggregatorV3Interface {
     error NotOwner();
     error NonPositiveAnswer();
@@ -38,7 +31,8 @@ contract MockAggregator is AggregatorV3Interface {
         _;
     }
 
-    /// @notice Replaces the published answer and stamps the update at `block.timestamp`.
+    /// @notice Replaces the answer, stamped at `block.timestamp`. Direction and scale match the
+    /// mainnet `NGN / USD` feed: USD per unit of local currency at `decimals_` dp.
     function setAnswer(int256 answer) external onlyOwner {
         _set(answer);
     }

@@ -3,16 +3,11 @@ pragma solidity 0.8.30;
 
 import {ERC20} from "@openzeppelin/contracts/token/ERC20/ERC20.sol";
 
-/// @notice A plain fiat-leg ERC-20 with an OPEN `mint`. TESTNET ONLY.
-/// @dev WHY THIS EXISTS. The real cNGN IS deployed on Base Sepolia, but its mint is gated by a
-/// separate admin contract and refuses even the token's own `owner()` (`docs/sepolia-recon.md`
-/// §2), and `deal`-style impersonation does not exist off a fork. The POC calls nothing on the
-/// fiat leg but ERC-20 members (`balanceOf`, `transfer`, `transferFrom`, `approve`,
-/// `decimals`), so a plain ERC-20 is a complete functional substitute for the one thing the
-/// real token cannot do there: hand a deployer a balance.
-/// @dev `decimals_` MUST MATCH THE TOKEN IT STANDS IN FOR. The fiat leg is scaled by
-/// `10 ** (18 - decimals)` in `SSAMMHook.initializePool`, and the real cNGN is 6 dp; a mock at
-/// another width silently seeds the stable pool at the wrong price.
+/// @notice A plain fiat-leg ERC-20 with an open `mint`. TESTNET ONLY: the real cNGN exists on
+/// Base Sepolia but its mint is permissioned and refuses even the token's own `owner()`.
+/// @dev `decimals_` must match the token it stands in for: the fiat leg is scaled by
+/// `10 ** (18 - decimals)` in `SSAMMHook`, so a mock at the wrong width seeds the stable pool
+/// at the wrong price. The protocol touches no cNGN-specific member, only ERC-20 ones.
 contract MockFiat is ERC20 {
     uint8 private immutable _decimals;
 
@@ -24,7 +19,6 @@ contract MockFiat is ERC20 {
         return _decimals;
     }
 
-    /// @notice Open mint, which is this contract's faucet and the reason it is testnet-only.
     function mint(address to, uint256 amount) external {
         _mint(to, amount);
     }

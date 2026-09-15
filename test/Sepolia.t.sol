@@ -32,12 +32,10 @@ interface ISingleton {
     function FACTORY() external view returns (address);
 }
 
-/// @notice The Base Sepolia rows, against the live chain. The mainnet twin of this file is
-/// `Addresses.t.sol`, which pins the 8453 table at a fixed block; this one proves the 84532
-/// rows resolve to addresses that exist and identify themselves.
-/// @dev NO BLOCK PIN. The rented addresses here are long-lived and the suite only creates new
-/// state, so there is nothing block-dependent to freeze. A pinned Sepolia block would also be
-/// the first thing a public endpoint refuses to serve.
+/// @notice The Base Sepolia rows, against the live chain. `Addresses.t.sol` is the mainnet
+/// twin; this proves the 84532 rows resolve to addresses that exist and identify themselves.
+/// @dev No block pin: the rented addresses are long-lived and the suite creates only new state,
+/// and a pinned Sepolia block is the first thing a public endpoint refuses to serve.
 contract SepoliaAddressesTest is Test {
     function setUp() public {
         vm.createSelectFork(vm.envString("RPC_BASE_SEPOLIA"));
@@ -73,13 +71,11 @@ contract SepoliaAddressesTest is Test {
     }
 }
 
-/// @notice The testnet deployment end to end, on a Base Sepolia fork: the real rented
-/// infrastructure (Uniswap v4 PoolManager and PositionManager, Yearn's v3.0.4 factory and
-/// TokenizedStrategy singleton, Sepolia USDC) and mocks ONLY where the chain has nothing:
-/// the NGN/USD feed, the fiat leg and the AYC vault (`docs/sepolia-recon.md`).
-/// @dev THE POINT IS THAT ONLY THREE THINGS ARE MOCKED. Every construction below goes through
-/// `script/helpers/Deploy.sol`, the same library the deploy scripts call, so this suite is the
-/// rehearsal for `00_SepoliaMocks` -> `DeployVifi` -> `02_EnrollAYC` -> `03_CreateCurrency`
+/// @notice The testnet deployment end to end on a Base Sepolia fork: the real rented
+/// infrastructure (v4 PoolManager and PositionManager, Yearn's v3.0.4 singleton, Sepolia
+/// USDC) with mocks only for the NGN/USD feed, the fiat leg and the AYC vault.
+/// @dev Every construction goes through `script/helpers/Deploy.sol`, the same library the
+/// scripts call, so this is the rehearsal for `00_SepoliaMocks` through `03_CreateCurrency`
 /// with the broadcast replaced by a fork.
 contract SepoliaDeploymentTest is Test {
     uint256 internal constant RR_MAX = 1.5e18;

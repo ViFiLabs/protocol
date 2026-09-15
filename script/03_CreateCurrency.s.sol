@@ -18,21 +18,13 @@ import {Deploy} from "script/helpers/Deploy.sol";
 ///
 /// # What this does, in order
 ///
-/// 1. Resolves the per-chain currency file — `config/ngn.config.toml` on 8453,
-///    `config/ngn.sepolia.config.toml` on 84532, chosen by `_currencyConfigPath` — via
-///    `Deploy.resolveNgnCurrency` and echoes every
-///    value, so a hand-edited currency file is validated — key names, quoting, feasibility of
-///    the numbers — before anything is deployed. `create-currency-simulate` is that check.
+/// 1. Resolves the per-chain currency file through `Deploy.currencyConfigPath` — the mainnet
+///    file on 8453, the faucet-sized sibling on 84532 — and echoes every value, so a
+///    hand-edited file is validated (key names, quoting, feasibility) before anything deploys.
 /// 2. Guards the free inputs before the broadcast: `msg.sender` against `[owner].address`
-///    (`createCurrency` is `NotDeployer`-gated on whichever key signed `new ViFiFactory`),
-///    the operator-supplied `factory`, and the two per-currency addresses. Those two are
-///    resolved by `_resolvePerCurrency`: Base mainnet uses `Addresses.CNGN` and
-///    `Addresses.NGN_USD_FEED` and refuses supplied addresses, while Base Sepolia requires the
-///    `MockFiat` and `MockAggregator` that `00_SepoliaMocks` deployed, because the real token
-///    cannot be minted there and Chainlink publishes no NGN pair (`docs/sepolia-recon.md`
-///    §1-2). The feed is the sharp one: a constant copied across chains "would compile,
-///    deploy, and then revert on first read", so an address with no code is refused here
-///    rather than inside `createCurrency`, one frame from the money.
+///    (`createCurrency` is `NotDeployer`-gated on whichever key signed `new ViFiFactory`), the
+///    operator-supplied `factory`, and the two per-currency addresses. `Deploy.currencyLegs`
+///    resolves those per chain: the mainnet constants, or the `00_SepoliaMocks` pair.
 /// 3. Mines the ssAMM hook's CREATE2 salt (below), before the broadcast because the search is
 ///    a `view` loop and nothing about it needs to be a transaction.
 /// 4. `new ChainlinkRateSource(feed)` — this is where `p.rateSource` comes from, and why it
@@ -99,14 +91,9 @@ import {Deploy} from "script/helpers/Deploy.sol";
 ///
 /// # Why the currency scripts are NUMBERED rather than parameterized by path
 ///
-/// Two of `CurrencyParams`' fields are third-party addresses — the fiat leg and the oracle
-/// behind the rate source. Section 8 requires those to resolve in Solidity, where solc
-/// checksums them and a typo is a build error; a `rwa_fiat = "0x..."` key in the TOML, or a
-/// `symbol -> address` lookup table, is exactly the silent-miss shape it rules out. So the
-/// per-currency file carries only what ViFi tunes, and the two addresses are resolved per
-/// chain by `_resolvePerCurrency` — the mainnet constants, or the testnet mocks. A second
-/// currency is a sibling `04_CreateXxx.s.sol` whose config path and resolution differ, not a
-/// flag on this one.
+/// The fiat leg and the feed are third-party addresses, so section 8 requires them to resolve
+/// in Solidity rather than from a TOML key: `Deploy.currencyLegs` picks the mainnet constants or
+/// the testnet mocks. A second currency is a sibling `04_CreateXxx.s.sol`, not a flag here.
 ///
 /// # What an operator types
 ///
@@ -136,8 +123,8 @@ contract CreateCurrency is Script {
 
     function run(address factory, address rwaFiat_, address feed_) public returns (Deployment memory deployment) {
         address owner = Deploy.resolveOwner(vm.readFile(CONFIG_PATH));
-        string memory currencyToml = vm.readFile(_currencyConfigPath());
-        (address rwaFiat, address feed) = _resolvePerCurrency(rwaFiat_, feed_);
+        string memory currencyToml = vm.readFile(Deploy.currencyConfigPath());
+        (address rwaFiat, address feed) = Deploy.currencyLegs(rwaFiat_, feed_);
 
         require(msg.sender == owner, "sender");
         require(factory.code.length > 0, "factory");
@@ -178,39 +165,6 @@ contract CreateCurrency is Script {
             Deployment({id: id, rateSource: address(rateSource), ssammHook: address(hook), chainId: block.chainid});
     }
 
-    /// @dev THE TWO PER-CURRENCY ADDRESSES ARE RESOLVED PER CHAIN. Both are third parties'
-    /// facts on Base mainnet — the real cNGN and the Chainlink NGN/USD feed — and neither is
-    /// usable on Base Sepolia, where the token exists but cannot be minted and Chainlink
-    /// publishes no NGN pair (`docs/sepolia-recon.md` §1-2). There the caller passes the
-    /// `MockFiat` and `MockAggregator` that `00_SepoliaMocks` deployed. A MAINNET RUN REFUSES
-    /// SUPPLIED ADDRESSES rather than ignoring them, so an argument can never be silently wrong
-    /// about which chain it belongs to.
-    /// @dev AN UNCOVERED CHAIN IS REFUSED BY NAME, not folded into the testnet arm: otherwise
-    /// any chain at all could register a currency against operator-supplied tokens, which is
-    /// the same refusal `Addresses`' views make and the reason this is not an `else`.
-    function _resolvePerCurrency(address rwaFiat_, address feed_) internal view returns (address, address) {
-        if (block.chainid == Addresses.BASE) {
-            require(rwaFiat_ == address(0) && feed_ == address(0), "mock args are testnet-only");
-            return (Addresses.CNGN, Addresses.NGN_USD_FEED);
-        }
-        if (block.chainid == Addresses.BASE_SEPOLIA) {
-            require(rwaFiat_ != address(0), "rwa_fiat");
-            require(feed_ != address(0), "feed");
-            return (rwaFiat_, feed_);
-        }
-        revert Addresses.UnsupportedChain(block.chainid);
-    }
-
-    /// @dev The per-currency file is resolved per chain, like the addresses are. The mainnet
-    /// file provisions at 100,000 USDC — the figure the fork fixtures register at — while the
-    /// testnet runs a faucet-sized one, because the float must hold the provision and Sepolia
-    /// USDC comes from Circle. Everything else in the two files is the same statement of the
-    /// currency, and both are hand-edited and read-only to scripts.
-    function _currencyConfigPath() internal view returns (string memory) {
-        if (block.chainid == Addresses.BASE_SEPOLIA) return "config/ngn.sepolia.config.toml";
-        return "config/ngn.config.toml";
-    }
-
     /// @dev Every value the registration will carry, printed before a transaction is sent.
     /// This is what makes `create-currency-simulate` a config validator: a mistyped key, a
     /// WAD that was not quoted, or a premium canon refuses all show up here.
@@ -221,7 +175,7 @@ contract CreateCurrency is Script {
         console.log("chain:           %s", block.chainid);
         console.log("owner / sender:  %s", owner);
         console.log("factory:         %s", factory);
-        console.log("--- resolved from %s ---", _currencyConfigPath());
+        console.log("--- resolved from %s ---", Deploy.currencyConfigPath());
         console.log("name:            %s", p.name);
         console.log("symbol:          %s", p.symbol);
         console.log("issuer:          %s", p.issuer);

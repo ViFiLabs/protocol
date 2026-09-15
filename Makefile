@@ -30,10 +30,8 @@ RPC_URL = $(RPC_URL_$(CHAIN_ID))
 # Script knobs. VFE_SCRIPT_MODE is threaded onto individual deploy recipes.
 VFE_PROPOSER_ACCOUNT ?= vifi
 
-# The three per-venue / per-currency addresses only the testnet supplies. A mainnet run
-# passes none of them: 02_EnrollAYC and 03_CreateCurrency resolve their own constants for
-# 8453 and REFUSE a nonzero value there, and REQUIRE one on 84532. The mocks they point at
-# are deployed by `deploy-mocks`, step 0. See docs/sepolia-recon.md.
+# The three addresses only the testnet supplies. A mainnet run passes none: 02 and 03 resolve
+# their own constants on 8453 and refuse a nonzero value there. Deployed by `deploy-mocks`.
 VAULT ?= 0
 FIAT ?= 0
 FEED ?= 0
@@ -156,12 +154,9 @@ clean:
 check-rpc:
 	@test -n "$(RPC_URL)" || { echo "error: no RPC for chain id $(CHAIN_ID) — set RPC_URL_$(CHAIN_ID) (or the matching RPC_<CHAIN> var in .env)"; exit 1; }
 
-# Step 0, BASE SEPOLIA ONLY: the three dependencies that chain does not have — the fiat leg,
-# the NGN/USD feed and the AYC venue — as mocks. DeployVifi, 02 and 03 are chain-agnostic and
-# rent real infrastructure on both chains; this is the one step with no mainnet counterpart,
-# and its script refuses any chain but 84532. The addresses it prints are the VAULT=, FIAT=
-# and FEED= arguments the next steps take; they are also in the committed
-# broadcast/00_SepoliaMocks.s.sol/84532/run-latest.json.
+# Step 0, BASE SEPOLIA ONLY: the fiat leg, the NGN/USD feed and the AYC venue as mocks — the
+# three dependencies the chain does not have. The addresses it prints are the VAULT=, FIAT= and
+# FEED= arguments for the steps below, also in the committed broadcast artifact.
 #   make deploy-mocks            CHAIN_ID=84532
 deploy-mocks-simulate: check-rpc
 	@$(FORGE) script script/00_SepoliaMocks.s.sol:DeploySepoliaMocks \
@@ -255,9 +250,8 @@ deploy-router: check-rpc check-core
 # It also reads [ayc].max_gain_bps from config.toml: the adapter's plausibility
 # ceiling on venue gain over its cost basis, refused at both ends (0 and > 100%)
 # before the broadcast.
-# The venue is resolved per chain: 8453 uses Addresses.MORPHO_PRIME_USDC and refuses
-# VAULT, while 84532 requires VAULT=<MockERC4626 from deploy-mocks>. The adapter's asset
-# is read off the core, so the vault is the only free address.
+# The venue is resolved per chain: 8453 uses Addresses.MORPHO_PRIME_USDC and refuses VAULT,
+# while 84532 requires VAULT=<MockERC4626 from deploy-mocks>.
 #   make enroll-ayc CORE=0x... CHAIN_ID=8453
 #   make enroll-ayc CORE=0x... CHAIN_ID=84532 VAULT=0x...
 enroll-ayc-simulate: check-rpc check-core
@@ -285,8 +279,7 @@ enroll-ayc: check-rpc check-core
 # sending anything.
 #
 # The fiat leg and the feed are resolved per chain: 8453 uses Addresses.CNGN and
-# Addresses.NGN_USD_FEED and refuses FIAT/FEED, while 84532 requires the MockFiat and
-# MockAggregator from deploy-mocks.
+# Addresses.NGN_USD_FEED and refuses FIAT/FEED, while 84532 requires the mocks.
 #   make create-currency FACTORY=0x... CHAIN_ID=8453
 #   make create-currency FACTORY=0x... CHAIN_ID=84532 FIAT=0x... FEED=0x...
 create-currency-simulate: check-rpc check-factory

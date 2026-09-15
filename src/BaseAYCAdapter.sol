@@ -46,11 +46,8 @@ abstract contract BaseAYCAdapter {
         _;
     }
 
-    /// @dev `usdc_` IS A CONSTRUCTOR ARGUMENT RATHER THAN A COMPILE-TIME CONSTANT, and that is
-    /// what lets one adapter bytecode serve Base mainnet and Base Sepolia, whose USDC
-    /// deployments differ. The core's own `usdc` is the authority on which one is correct, and
-    /// the concrete adapter is where the match is proven: `ERC4626Adapter` refuses a vault
-    /// whose `asset()` is not this address. A constant could not switch on `block.chainid`.
+    /// @dev An argument rather than a constant, so one adapter bytecode serves Base mainnet and
+    /// Base Sepolia, whose USDC deployments differ. `ERC4626Adapter` proves it matches the vault.
     constructor(address metaVifi_, address usdc_, uint256 maxGainBps_) {
         if (metaVifi_ == address(0)) revert ZeroMetaVifi();
         if (usdc_ == address(0)) revert ZeroUsdc();

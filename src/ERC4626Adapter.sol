@@ -20,10 +20,8 @@ import {BaseAYCAdapter} from "./BaseAYCAdapter.sol";
 /// whole point is that one deployment shape serves many vaults — so the address is an argument,
 /// and the constructor checks it rather than trusting it.
 contract ERC4626Adapter is BaseAYCAdapter {
-    /// @dev The vault's `asset()` is not the asset this adapter was built for, so this
-    /// adapter's core surface would be denominated in one asset while the vault settled in
-    /// another — every valuation silently wrong by an exchange rate nobody applied. Checked at
-    /// construction because it is immutable thereafter.
+    /// @dev The vault settles in a different asset than the core does, so every valuation would
+    /// silently carry an exchange rate nobody applied. Checked at construction; immutable after.
     error AssetMismatch(address expected, address actual);
 
     IERC4626 public immutable vault;
