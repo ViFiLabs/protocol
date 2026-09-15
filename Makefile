@@ -41,10 +41,15 @@ VFE_PROPOSER_ACCOUNT ?= vifi
 # password, which would block on a prompt while make parses.
 VFE_SENDER = $(if $(PASSWORD),$(shell $(CAST) wallet address --account $(VFE_PROPOSER_ACCOUNT) --password "$(PASSWORD)" 2>/dev/null),)
 
-# The three addresses only the testnet supplies. A mainnet run passes none: 02 and 03 resolve
-# their own constants on 8453 and refuse a nonzero value there. Deployed by `deploy-mocks`.
+# The addresses only the testnet supplies. A mainnet run passes none: 02 and 03 resolve their own
+# constants on 8453 and refuse a nonzero value there. Deployed by `deploy-mocks`.
 # They default to the canonical zero ADDRESS, not a bare `0`: forge ABI-decodes the script
 # arguments, and `0` is not a valid `address` literal ("odd number of digits").
+#
+# USDC is the escrow asset, and the one address `deploy-vifi` consumes. Zero means the chain's
+# rented USDC; a nonzero value means the mock `00_SepoliaMocks` deploys, which is how the testnet
+# funds a mainnet-sized provision past Circle's 20 USDC faucet cap. A mainnet run refuses it.
+USDC ?= 0x0000000000000000000000000000000000000000
 VAULT ?= 0x0000000000000000000000000000000000000000
 FIAT ?= 0x0000000000000000000000000000000000000000
 FEED ?= 0x0000000000000000000000000000000000000000
@@ -199,7 +204,8 @@ deploy-mocks: check-password check-sender check-rpc
 # Deploy the ViFi genesis set to $(CHAIN_ID), default Base Sepolia: the three
 # delegatecalled libraries, MetaVifi, the ViFiFactory bound to it, and the
 # MetaVifiFloatStrategy (vifiUSDC) bound to it. The -simulate twin differs only
-# by omitting --broadcast; run it first.
+# by omitting --broadcast; run it first. The core's escrow asset is $(USDC):
+# zero resolves to the chain's rented USDC.
 #
 # NO --libraries FLAG, ON PURPOSE, ON EVERY RUN. MetaVifi's bytecode carries
 # eleven link-time placeholders (AirlockLib, WaterfallLib, TerminationLib) and
@@ -218,19 +224,21 @@ deploy-mocks: check-password check-sender check-rpc
 # to anyone else. The same key also becomes the float strategy's Yearn
 # management / keeper / performance-fee recipient, since BaseStrategy's
 # constructor initializes all three to its deployer.
-#   make deploy-vifi                    # Base Sepolia
-#   make deploy-vifi CHAIN_ID=8453      # Base mainnet
+#   make deploy-vifi                    # Base Sepolia, over the mock USDC from deploy-mocks
+#   make deploy-vifi CHAIN_ID=8453      # Base mainnet, over Circle's USDC
 #
 # For a local anvil: start it forked from Base with `--chain-id 8453` and point RPC_BASE at it.
 # A default 31337 anvil is refused `UnsupportedChain`: the rented-address views resolve on
 # `block.chainid`, and 31337 says nothing about which chain was forked.
 deploy-vifi-simulate: check-password check-sender check-rpc
 	@$(FORGE) script script/DeployVifi.s.sol:DeployVifi \
+		--sig "run(address)" $(USDC) \
 		$(FORGE_SCRIPT_FLAGS) \
 		--rpc-url $(RPC_URL) --chain-id $(CHAIN_ID)
 
 deploy-vifi: check-password check-sender check-rpc
 	@$(FORGE) script script/DeployVifi.s.sol:DeployVifi \
+		--sig "run(address)" $(USDC) \
 		$(FORGE_SCRIPT_FLAGS) \
 		--rpc-url $(RPC_URL) --chain-id $(CHAIN_ID) \
 		--broadcast

@@ -225,18 +225,34 @@ library Deploy {
     /*                          MetaVifi                          */
     /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
 
+    /// @notice The escrow asset for this deployment: a supplied address on a testnet, the
+    /// rented USDC otherwise. A mainnet run REFUSES a supplied asset, and a supplied one is
+    /// checked for code because the core's constructor only zero-checks it.
+    /// @dev A MOCK ASSET IS A TESTNET CHOICE, and it changes nothing about the pools: USDC is
+    /// the escrow asset, never a pool leg, so the PoolManager never holds it. The AYC vault
+    /// must be built over whatever this returns, and `ERC4626Adapter` is what enforces that.
+    function usdc(address usdc_) internal view returns (address) {
+        if (Addresses.isMainnet()) {
+            require(usdc_ == address(0), "usdc arg is testnet-only");
+            return Addresses.usdc();
+        }
+        address picked = usdc_ == address(0) ? Addresses.usdc() : usdc_;
+        require(picked.code.length > 0, "usdc");
+        return picked;
+    }
+
     /// @notice The singleton core, bound to the rented Base infra and to canon's `RR^max`.
     /// @dev NO POST-DEPLOY READBACK, the v4-periphery `01_PoolManager` shape: `usdc`,
     /// `poolManager`, `positionManager` and `rrMax` are all constructor-set immutables, so
     /// re-reading any of them can only ever agree. The free inputs are the three rented
-    /// addresses and `rrMax`, guarded by `checkRentedInfra` and by the constructor's own
-    /// `RrMaxBelowPar` respectively — both before a transaction is sent.
+    /// addresses, `usdc_` and `rrMax`, guarded by `checkRentedInfra`, `usdc` and by the
+    /// constructor's own `RrMaxBelowPar` respectively — all before a transaction is sent.
     /// @dev THE CALLER'S IDENTITY IS THE REAL ARGUMENT. `msg.sender` here becomes the core's
     /// `deployer`, the only address that may ever call `setFloatStrategy`, `setFactory`,
     /// `setRouter` or `setAdapter`, each exactly once. Inside a broadcast that is the
     /// `--account` keystore; `resolveOwner` is what holds it to the configured one.
-    function metaVifi(uint256 rrMax) internal returns (MetaVifi) {
-        return new MetaVifi(Addresses.usdc(), Addresses.poolManager(), Addresses.positionManager(), rrMax);
+    function metaVifi(uint256 rrMax, address usdc_) internal returns (MetaVifi) {
+        return new MetaVifi(usdc(usdc_), Addresses.poolManager(), Addresses.positionManager(), rrMax);
     }
 
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/

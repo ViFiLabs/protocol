@@ -15,6 +15,7 @@ import {ViFiFactory} from "src/ViFiFactory.sol";
 import {MockAggregator} from "src/mocks/MockAggregator.sol";
 import {MockERC4626} from "src/mocks/MockERC4626.sol";
 import {MockFiat} from "src/mocks/MockFiat.sol";
+import {MockUSDC} from "src/mocks/MockUSDC.sol";
 import {Deploy} from "script/helpers/Deploy.sol";
 
 interface IERC20Meta {
@@ -72,8 +73,8 @@ contract SepoliaAddressesTest is Test {
 }
 
 /// @notice The testnet deployment end to end on a Base Sepolia fork: the real rented
-/// infrastructure (v4 PoolManager and PositionManager, Yearn's v3.0.4 singleton, Sepolia
-/// USDC) with mocks only for the NGN/USD feed, the fiat leg and the AYC vault.
+/// infrastructure (v4 PoolManager and PositionManager, Yearn's v3.0.4 singleton) with mocks
+/// for the escrow asset, the NGN/USD feed, the fiat leg and the AYC vault.
 /// @dev Every construction goes through `script/helpers/Deploy.sol`, the same library the
 /// scripts call, so this is the rehearsal for `00_SepoliaMocks` through `03_CreateCurrency`
 /// with the broadcast replaced by a fork.
@@ -95,6 +96,7 @@ contract SepoliaDeploymentTest is Test {
     MetaVifiFloatStrategy internal strategy;
     ERC4626Adapter internal adapter;
     ChainlinkRateSource internal rateSource;
+    MockUSDC internal usdc;
     MockFiat internal fiat;
     MockAggregator internal feed;
     MockERC4626 internal vault;
@@ -112,26 +114,29 @@ contract SepoliaDeploymentTest is Test {
     function setUp() public {
         vm.createSelectFork(vm.envString("RPC_BASE_SEPOLIA"));
 
-        // 1. Genesis, through the Deploy library the script uses.
+        // 1. Genesis, through the Deploy library the script uses. The escrow asset is the mock
+        //    from `00_SepoliaMocks`, which is what makes the mainnet-sized provision possible:
+        //    Circle's faucet caps at 20 USDC.
         Deploy.checkRentedInfra();
         Deploy.checkYearnSingleton();
-        meta = Deploy.metaVifi(RR_MAX);
+        usdc = new MockUSDC();
+        meta = Deploy.metaVifi(RR_MAX, address(usdc));
         factory = Deploy.factory(meta);
         Deploy.bindFactory(meta, factory);
         strategy = Deploy.floatStrategy(meta);
         Deploy.bindFloatStrategy(meta, strategy);
 
         // 2. The float, funded the way an LP funds it, through the real Yearn singleton.
-        deal(Addresses.usdc(), lp, FLOAT, true);
+        usdc.mint(lp, FLOAT);
         vm.startPrank(lp);
-        IERC20(Addresses.usdc()).approve(address(strategy), FLOAT);
+        IERC20(address(usdc)).approve(address(strategy), FLOAT);
         IERC4626(address(strategy)).deposit(FLOAT, lp);
         vm.stopPrank();
 
         // 3. The three mocks, and the AYC venue over the vault one.
         fiat = new MockFiat("cNGN", "cNGN", 6);
         feed = new MockAggregator(8, NGN_USD_OPEN, true);
-        vault = new MockERC4626(IERC20(Addresses.usdc()), "Mock Yield USDC", "myUSDC");
+        vault = new MockERC4626(IERC20(address(usdc)), "Mock Yield USDC", "myUSDC");
         adapter = Deploy.aycAdapter(meta, MAX_GAIN_BPS, address(vault));
         Deploy.bindAdapter(meta, adapter);
 
@@ -220,7 +225,7 @@ contract SepoliaDeploymentTest is Test {
         ViFiFactory.CurrencyParams memory p =
             Deploy.resolveNgnCurrency(toml, address(fiat), address(rateSource), address(hook));
         assertEq(p.rwaFiat, address(fiat), "fiat is the mock");
-        assertEq(p.provision, 20_000_000, "provision is one faucet claim");
+        assertEq(p.provision, PROVISION, "provision is funded by the mock, not the faucet");
         assertEq(p.buffer, BUFFER, "zeta");
         assertEq(p.ssammA, SSAMM_A, "A");
         assertTrue(p.issuer != address(0), "issuer placeholder is set");
@@ -240,8 +245,8 @@ contract SepoliaDeploymentTest is Test {
         assertEq(meta.aycValue(), VENUE_DEPOSIT, "marked at basis");
 
         // 2. Yield arrives as a donation: the mock vault has no strategy.
-        uint256 vaultBal = IERC20(Addresses.usdc()).balanceOf(address(vault));
-        deal(Addresses.usdc(), address(vault), vaultBal + YIELD, true);
+        uint256 vaultBal = IERC20(address(usdc)).balanceOf(address(vault));
+        deal(address(usdc), address(vault), vaultBal + YIELD, true);
 
         // 3. The mark recognizes it, `∝ E_U` across the live registry, into the purse. The one
         //    wei of slack is the vault's `previewRedeem` floor, not a split error.
@@ -250,15 +255,15 @@ contract SepoliaDeploymentTest is Test {
         assertEq(meta.cU(id) - cUBefore, gain, "and lands in C_U in full");
 
         // 4. Deploy the rest of the idle balance, so a withdrawal MUST come out of the venue.
-        meta.deployIdle(IERC20(Addresses.usdc()).balanceOf(address(meta)));
+        meta.deployIdle(IERC20(address(usdc)).balanceOf(address(meta)));
 
         // 5. The LP exits through the strategy; the core sources the dollars from the venue.
-        uint256 lpBefore = IERC20(Addresses.usdc()).balanceOf(lp);
-        uint256 vaultBefore = IERC20(Addresses.usdc()).balanceOf(address(vault));
+        uint256 lpBefore = IERC20(address(usdc)).balanceOf(lp);
+        uint256 vaultBefore = IERC20(address(usdc)).balanceOf(address(vault));
         vm.prank(lp);
         IERC4626(address(strategy)).withdraw(WITHDRAW, lp, lp);
-        assertEq(IERC20(Addresses.usdc()).balanceOf(lp) - lpBefore, WITHDRAW, "the LP was paid in full");
-        assertEq(vaultBefore - IERC20(Addresses.usdc()).balanceOf(address(vault)), WITHDRAW, "and the venue paid it");
+        assertEq(IERC20(address(usdc)).balanceOf(lp) - lpBefore, WITHDRAW, "the LP was paid in full");
+        assertEq(vaultBefore - IERC20(address(usdc)).balanceOf(address(vault)), WITHDRAW, "and the venue paid it");
         assertEq(adapter.principal(), FLOAT - WITHDRAW, "the basis followed the withdrawal down");
     }
 }

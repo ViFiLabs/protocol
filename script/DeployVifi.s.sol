@@ -25,6 +25,10 @@ import {Deploy} from "script/helpers/Deploy.sol";
 /// Sepolia (84532) and refuse every other chain, and `Deploy.checkRentedInfra` refuses a
 /// covered chain where an address holds no code.
 ///
+/// The escrow asset is the one address a testnet may override: `run(address usdc)` takes the
+/// zero address to mean the rented USDC, and a real address to mean the mock `00_SepoliaMocks`
+/// deploys. A mainnet run refuses the override, since the escrow asset there is Circle's.
+///
 /// ---
 ///
 /// # LINKED LIBRARIES: THE MECHANISM, AND WHY IT IS THIS ONE
@@ -106,12 +110,13 @@ import {Deploy} from "script/helpers/Deploy.sol";
 ///
 /// ## What an operator types
 ///
-///   make deploy-vifi-simulate CHAIN_ID=8453    # dry run, no transactions sent
-///   make deploy-vifi          CHAIN_ID=8453    # broadcast
+///   make deploy-vifi-simulate CHAIN_ID=8453              # dry run, no transactions sent
+///   make deploy-vifi          CHAIN_ID=8453              # broadcast
+///   make deploy-vifi          CHAIN_ID=84532 USDC=0x...  # testnet, over the mock USDC
 ///
 /// which expands to a plain `forge script` with no library flag of any kind:
 ///
-///   forge script script/DeployVifi.s.sol:DeployVifi \
+///   forge script script/DeployVifi.s.sol:DeployVifi --sig "run(address)" 0x... \
 ///     --account vifi --password $PASSWORD --disable-block-gas-limit --slow --delay 100 \
 ///     --rpc-url $RPC_BASE --chain-id 8453 --broadcast
 ///
@@ -142,10 +147,11 @@ contract DeployVifi is Script {
     /// bytecode-size snapshots are the real gate (AGENTS section 11).
     uint256 internal constant EIP170_LIMIT = 24_576;
 
-    function run() public returns (Deployment memory deployment) {
+    function run(address usdc_) public returns (Deployment memory deployment) {
         string memory config = vm.readFile(CONFIG_PATH);
         address owner = Deploy.resolveOwner(config);
         uint256 rrMax = Deploy.resolveRrMax(config);
+        address escrow = Deploy.usdc(usdc_);
 
         // Every guard runs BEFORE the broadcast, because every one of them guards an input
         // that is free at the invocation layer rather than one a constructor rejects.
@@ -164,7 +170,7 @@ contract DeployVifi is Script {
         console.log("chain:            %s", block.chainid);
         console.log("owner / deployer: %s", owner);
         console.log("RR^max (WAD):     %s", rrMax);
-        console.log("USDC:             %s", Addresses.usdc());
+        console.log("USDC:             %s", escrow);
         console.log("PoolManager:      %s", Addresses.poolManager());
         console.log("PositionManager:  %s", Addresses.positionManager());
         console.log("Yearn singleton:  %s", Addresses.YEARN_TOKENIZED_STRATEGY);
@@ -172,7 +178,7 @@ contract DeployVifi is Script {
 
         // Explicit sender: the keystore account passed via `--account`, never a raw key.
         vm.startBroadcast(owner);
-        MetaVifi metaVifi = Deploy.metaVifi(rrMax);
+        MetaVifi metaVifi = Deploy.metaVifi(rrMax, usdc_);
         ViFiFactory factory = Deploy.factory(metaVifi);
         Deploy.bindFactory(metaVifi, factory);
         // The float layer, in the same broadcast for the same reason the factory binding is:

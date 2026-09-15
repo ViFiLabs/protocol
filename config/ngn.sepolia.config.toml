@@ -1,9 +1,12 @@
-# NGN on Base Sepolia — the same VFE as `config/ngn.config.toml`, sized for a faucet.
+# NGN on Base Sepolia: the same VFE as `config/ngn.config.toml`, at the same size.
 #
-# WHY A SIBLING FILE: the provision is drawn from the float, and a Sepolia deployer funds that
-# float from Circle's faucet, so the mainnet file's 100,000 USDC is not reachable there. Read by
+# WHY A SIBLING FILE: the provision is drawn from the float, and the only address that differs
+# between the two chains is the escrow asset the float is denominated in. Read by
 # `03_CreateCurrency`, which resolves this path on 84532 and the mainnet file on 8453; the two
 # addresses it needs beyond these keys are the mocks, passed as `FIAT=` and `FEED=`.
+#
+# The float is funded in the MOCK USDC that `00_SepoliaMocks` deploys and mints, so this
+# provision is free of Circle's 20 USDC faucet cap and stays the mainnet figure.
 
 [currency]
 name = "ViFi NGN"
@@ -14,10 +17,9 @@ symbol = "vNGN"
 issuer = "0x217dfcc83d0a1f691f6deb4ea159f1460cecb9e6"
 
 [currency.genesis]
-# 20 USDC: one Circle faucet claim, and the float must hold it plus the buffer. The mainnet
-# sibling provisions 100,000, and the premium below stays valid at any size because feasibility
-# is a ratio.
-provision = 20_000_000
+# 100,000 USDC, the same as the mainnet sibling: the float must hold it plus the buffer. The
+# premium below stays valid at any size because feasibility is a ratio.
+provision = 100_000_000_000
 
 # `I_R`, WAD. Derived from the mock feed's opening answer, so it is deterministic: 75,576 (8 dp)
 # gives `O_R = 1e26/75576 = 1323171377156769344765`, and this is `O_R / 20`. If the operator
