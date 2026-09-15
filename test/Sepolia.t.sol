@@ -220,10 +220,14 @@ contract SepoliaDeploymentTest is Test {
     }
 
     function test_sepolia_currencyConfig_parsesAndIsFeasible() public view {
-        string memory toml = vm.readFile(Deploy.chainInfra(block.chainid).ngnCurrencyFile);
+        string memory toml = vm.readFile("config/ngn.config.toml");
         ViFiFactory.CurrencyParams memory p =
-            Deploy.resolveNgnCurrency(toml, address(fiat), address(rateSource), address(hook));
-        assertEq(p.rwaFiat, address(fiat), "fiat is the mock");
+            Deploy.resolveCurrency(toml, block.chainid, address(rateSource), address(hook));
+        // The chain table names the live `00_SepoliaMocks` pair, not this fixture's fresh mocks.
+        assertEq(IERC20Meta(p.rwaFiat).decimals(), 6, "rwa is live and 6 dp");
+        assertEq(
+            MockAggregator(Deploy.resolveCurrencyOracle(toml, block.chainid)).decimals(), 8, "oracle is live and 8 dp"
+        );
         assertEq(p.provision, PROVISION, "provision is the mainnet figure");
         assertEq(p.buffer, BUFFER, "zeta");
         assertEq(p.ssammA, SSAMM_A, "A");

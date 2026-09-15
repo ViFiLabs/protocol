@@ -41,22 +41,23 @@ VFE_PROPOSER_ACCOUNT ?= vifi
 # password, which would block on a prompt while make parses.
 VFE_SENDER = $(if $(PASSWORD),$(shell $(CAST) wallet address --account $(VFE_PROPOSER_ACCOUNT) --password "$(PASSWORD)" 2>/dev/null),)
 
-# The addresses only the testnet supplies. A mainnet run passes none: 02 and 03 resolve their own
-# constants on 8453 and refuse a nonzero value there. Deployed by `deploy-mocks`.
-# They default to the canonical zero ADDRESS, not a bare `0`: forge ABI-decodes the script
-# arguments, and `0` is not a valid `address` literal ("odd number of digits").
+# The protocol addresses a network may not rent, resolved by `Deploy.resolve` against
+# `Deploy.networkConfig`: pass one where the network maps none (Base Sepolia, the
+# `deploy-mocks` output), leave it unset where the network maps one (Base mainnet). Either
+# mismatch is refused before a transaction is sent. They default to the canonical zero ADDRESS,
+# not a bare `0`: forge ABI-decodes the script arguments, and `0` is not a valid `address`
+# literal ("odd number of digits").
 #
-# USDC is the escrow asset, and the one address `deploy-vifi` consumes. Zero means the chain's
-# rented USDC; a nonzero value means the mock `00_SepoliaMocks` deploys, which is how the testnet
-# funds a mainnet-sized provision. A mainnet run refuses it.
+# USDC is the escrow asset `deploy-vifi` binds; VAULT is the AYC venue `enroll-ayc` binds. What
+# a currency pairs against (rwa, oracle) is not an argument: it is keyed by chain id in
+# config/ngn.config.toml.
 #
 # RWA_FIAT is the rwaFiat leg: canon's name for the fiat the Issuer mints, against vFiat, the FT the
-# core mints at genesis. It is `create-currency`'s fiat argument and the token `mint-rwa-fiat` tops
-# up; on testnet both are `00_SepoliaMocks`'s MockFiat.
+# core mints at genesis. It is only the token `mint-rwa-fiat` tops up; on testnet that is
+# `00_SepoliaMocks`'s MockFiat, the `rwa` of config/ngn.config.toml's [currency.84532].
 USDC ?= 0x0000000000000000000000000000000000000000
 VAULT ?= 0x0000000000000000000000000000000000000000
 RWA_FIAT ?= 0x0000000000000000000000000000000000000000
-FEED ?= 0x0000000000000000000000000000000000000000
 
 # Step 2's inputs: the float strategy (`vifiUSDC`) from this chain's committed deploy record, and
 # the deposit size as a raw 6-dp integer, 100,000 USDC by default, which is the NGN currency's
@@ -232,9 +233,9 @@ check-sender:
 	@test -n "$(VFE_SENDER)" || { echo "error: could not read the address of --account $(VFE_PROPOSER_ACCOUNT) - check the keystore and PASSWORD"; exit 1; }
 
 # Step 0, BASE SEPOLIA ONLY. The escrow asset, the rwaFiat leg, the NGN/USD feed and the AYC venue
-# are the four dependencies the chain does not have, and this deploys a mock for each. The
-# addresses it prints are the USDC=, VAULT=, RWA_FIAT= and FEED= arguments for the steps below, also
-# in the committed broadcast artifact.
+# are the four dependencies the chain does not have, and this deploys a mock for each. It prints
+# the USDC= and VAULT= arguments for the steps below, and the rwa / oracle pair for
+# config/ngn.config.toml's [currency.84532]; all four are also in the committed broadcast artifact.
 #   make deploy-mocks            CHAIN_ID=84532
 deploy-mocks-simulate: check-password check-sender check-rpc
 	@$(FORGE) script script/00_SepoliaMocks.s.sol:DeploySepoliaMocks \
@@ -254,7 +255,7 @@ deploy-mocks: check-password check-sender check-rpc
 # delegatecalled libraries, MetaVifi, the ViFiFactory bound to it, and the
 # MetaVifiFloatStrategy (vifiUSDC) bound to it. The -simulate twin differs only
 # by omitting --broadcast; run it first. The core's escrow asset is $(USDC):
-# zero resolves to the chain's rented USDC.
+# required where the network maps no USDC (Base Sepolia), refused where it does.
 #
 # NO --libraries FLAG, ON PURPOSE, ON EVERY RUN. MetaVifi's bytecode carries
 # eleven link-time placeholders (AirlockLib, WaterfallLib, TerminationLib) and
@@ -273,7 +274,7 @@ deploy-mocks: check-password check-sender check-rpc
 # to anyone else. The same key also becomes the float strategy's Yearn
 # management / keeper / performance-fee recipient, since BaseStrategy's
 # constructor initializes all three to its deployer.
-#   make deploy-vifi                    # Base Sepolia, over the mock USDC from deploy-mocks
+#   make deploy-vifi USDC=0x...         # Base Sepolia, over the mock USDC from deploy-mocks
 #   make deploy-vifi CHAIN_ID=8453      # Base mainnet, over Circle's USDC
 #
 # For a local anvil: start it forked from Base with `--chain-id 8453` and point RPC_BASE at it.
@@ -387,8 +388,8 @@ deploy-router: check-password check-sender check-rpc check-core
 # It also reads [ayc].max_gain_bps from config.toml: the adapter's plausibility
 # ceiling on venue gain over its cost basis, refused at both ends (0 and > 100%)
 # before the broadcast.
-# The venue is resolved per chain: 8453 uses Addresses.MORPHO_PRIME_USDC and refuses VAULT,
-# while 84532 requires VAULT=<MockERC4626 from deploy-mocks>.
+# VAULT follows the same rule as USDC: 8453 maps Addresses.MORPHO_PRIME_USDC and refuses VAULT,
+# while 84532 maps none and requires VAULT=<MockERC4626 from deploy-mocks>.
 #   make enroll-ayc CORE=0x... CHAIN_ID=8453
 #   make enroll-ayc CORE=0x... CHAIN_ID=84532 VAULT=0x...
 enroll-ayc-simulate: check-password check-sender check-rpc check-core
@@ -415,20 +416,21 @@ enroll-ayc: check-password check-sender check-rpc check-core
 # resolved TOML value and runs GenesisMath's feasibility refusals without
 # sending anything.
 #
-# The rwaFiat leg and the feed are resolved per chain: 8453 uses Addresses.CNGN and
-# Addresses.NGN_USD_FEED and refuses RWA_FIAT/FEED, while 84532 requires the mocks.
+# What the currency pairs against on this chain -- the rwaFiat leg, its oracle and the premium
+# derived from it -- is the [currency.$(CHAIN_ID)] table of config/ngn.config.toml, so FACTORY is
+# the only argument. A chain with no table is refused before anything deploys.
 #   make create-currency FACTORY=0x... CHAIN_ID=8453
-#   make create-currency FACTORY=0x... CHAIN_ID=84532 RWA_FIAT=0x... FEED=0x...
+#   make create-currency FACTORY=0x... CHAIN_ID=84532
 create-currency-simulate: check-password check-sender check-rpc check-factory
 	@$(FORGE) script script/03_CreateCurrency.s.sol:CreateCurrency \
 		$(FORGE_SCRIPT_FLAGS) \
-		--sig "run(address,address,address)" $(FACTORY) $(RWA_FIAT) $(FEED) \
+		--sig "run(address)" $(FACTORY) \
 		--rpc-url $(RPC_URL) --chain-id $(CHAIN_ID)
 
 create-currency: check-password check-sender check-rpc check-factory
 	@$(FORGE) script script/03_CreateCurrency.s.sol:CreateCurrency \
 		$(FORGE_SCRIPT_FLAGS) \
-		--sig "run(address,address,address)" $(FACTORY) $(RWA_FIAT) $(FEED) \
+		--sig "run(address)" $(FACTORY) \
 		--rpc-url $(RPC_URL) --chain-id $(CHAIN_ID) \
 		--broadcast
 

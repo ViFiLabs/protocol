@@ -18,17 +18,17 @@ import {Deploy} from "script/helpers/Deploy.sol";
 ///
 /// # What this does, in order
 ///
-/// 1. Reads this chain's currency file, named by its `Deploy.chainInfra` row, and echoes every
-///    value, so a hand-edited file is validated (key names, quoting, feasibility) before
-///    anything deploys.
+/// 1. Resolves `config/ngn.config.toml` for `block.chainid` and echoes every value, so a
+///    hand-edited file is validated (key names, quoting, feasibility) before anything deploys.
+///    The shared keys are the currency; the `[currency.<chainId>]` table is what it pairs
+///    against on this chain (`rwa`, `oracle`, `premium`), and a chain with no table is refused.
 /// 2. Guards the free inputs before the broadcast: `msg.sender` against `[owner].address`
 ///    (`createCurrency` is `NotDeployer`-gated on whichever key signed `new ViFiFactory`), the
-///    operator-supplied `factory`, and the two per-currency addresses. `Deploy.resolve` takes
-///    each from the row where the chain rents it (cNGN and the Chainlink feed on Base mainnet)
-///    and from `RWA_FIAT=` / `FEED=` where it does not (the `00_SepoliaMocks` pair).
+///    operator-supplied `factory`, and the chain table's `rwa` and `oracle`, which no compiler
+///    checksums and no constructor downstream calls.
 /// 3. Mines the ssAMM hook's CREATE2 salt (below), before the broadcast because the search is
 ///    a `view` loop and nothing about it needs to be a transaction.
-/// 4. `new ChainlinkRateSource(feed)` — this is where `p.rateSource` comes from, and why it
+/// 4. `new ChainlinkRateSource(oracle)` — this is where `p.rateSource` comes from, and why it
 ///    is an argument to the resolver rather than a TOML key.
 /// 5. `new SSAMMHook{salt: ...}(POOL_MANAGER, A^ss)` at the mined salt.
 /// 6. `factory.createCurrency(p)`, and prints the returned `id = keccak256(symbol)`.
@@ -92,18 +92,15 @@ import {Deploy} from "script/helpers/Deploy.sol";
 ///
 /// # Why the currency scripts are NUMBERED rather than parameterized by path
 ///
-/// The fiat leg and the feed are third-party addresses, so section 8 requires them to resolve
-/// in Solidity rather than from a TOML key: the `Deploy.chainInfra` row names them where the
-/// chain rents them. A second currency is a sibling `04_CreateXxx.s.sol`, not a flag here.
+/// One currency is one TOML. `Deploy.resolveCurrency` and `Deploy.resolveCurrencyOracle` read
+/// any currency file, so the only NGN-specific line here is `CURRENCY_CONFIG_PATH`: a second
+/// currency is a sibling `config/<xxx>.config.toml` plus a sibling `04_CreateXxx.s.sol` that
+/// names it, not a flag here. The chain is not a parameter either: it is a key inside the file.
 ///
 /// # What an operator types
 ///
 ///   make create-currency-simulate FACTORY=0x... CHAIN_ID=8453
-///   make create-currency          FACTORY=0x... CHAIN_ID=8453
-///
-/// On a chain whose row maps neither, the two are passed (a chain that maps them refuses them):
-///
-///   make create-currency FACTORY=0x... CHAIN_ID=84532 RWA_FIAT=0x... FEED=0x...
+///   make create-currency          FACTORY=0x... CHAIN_ID=84532
 ///
 /// # Libraries
 ///
@@ -120,26 +117,30 @@ contract CreateCurrency is Script {
     }
 
     string internal constant CONFIG_PATH = "config.toml";
+    string internal constant CURRENCY_CONFIG_PATH = "config/ngn.config.toml";
     string internal constant OUTPUT_DIR = "output/deployments/";
 
-    function run(address factory, address rwaFiat_, address feed_) public returns (Deployment memory deployment) {
+    function run(address factory) public returns (Deployment memory deployment) {
         address owner = Deploy.resolveOwner(vm.readFile(CONFIG_PATH));
-        Deploy.ChainInfra memory infra = Deploy.chainInfra(block.chainid);
-        require(bytes(infra.ngnCurrencyFile).length > 0, "currency file");
-        string memory currencyToml = vm.readFile(infra.ngnCurrencyFile);
-        address rwaFiat = Deploy.resolve(infra.cngn, rwaFiat_, "rwa_fiat");
-        address feed = Deploy.resolve(infra.ngnUsdFeed, feed_, "feed");
-
-        require(msg.sender == owner, "script broadcaster is not owner");
-        require(factory.code.length > 0, "factory");
+        string memory currencyToml = vm.readFile(CURRENCY_CONFIG_PATH);
+        address oracle = Deploy.resolveCurrencyOracle(currencyToml, block.chainid);
 
         // Read once for the echo and for `A^ss`, which the mine needs before either address
         // exists. The two zeros are discarded with this struct: the registration below uses a
         // second resolution carrying the real ones, so nothing can register a currency whose
         // rate source or hook silently stayed zero.
         ViFiFactory.CurrencyParams memory preview =
-            Deploy.resolveNgnCurrency(currencyToml, rwaFiat, address(0), address(0));
-        _logCurrency(preview, owner, factory, feed, infra.ngnCurrencyFile);
+            Deploy.resolveCurrency(currencyToml, block.chainid, address(0), address(0));
+
+        require(msg.sender == owner, "script broadcaster is not owner");
+        require(factory.code.length > 0, "factory");
+        // TOML addresses carry no compiler checksum, and neither is called before the broadcast:
+        // the rate source stores its oracle without reading it, and the rwaFiat leg is first
+        // touched inside `createCurrency`.
+        require(preview.rwaFiat.code.length > 0, "rwa");
+        require(oracle.code.length > 0, "oracle");
+
+        _logCurrency(preview, owner, factory, oracle);
 
         (address minedHook, uint256 salt) = Deploy.mineSsammHook(Addresses.CREATE2_PROXY, preview.ssammA, 0);
         console.log("--- mined ssAMM hook ---");
@@ -148,10 +149,10 @@ contract CreateCurrency is Script {
         console.log("address:            %s", minedHook);
 
         vm.startBroadcast(owner);
-        ChainlinkRateSource rateSource = Deploy.rateSource(feed);
+        ChainlinkRateSource rateSource = Deploy.rateSource(oracle);
         SSAMMHook hook = Deploy.ssammHook(preview.ssammA, bytes32(salt));
         ViFiFactory.CurrencyParams memory p =
-            Deploy.resolveNgnCurrency(currencyToml, rwaFiat, address(rateSource), address(hook));
+            Deploy.resolveCurrency(currencyToml, block.chainid, address(rateSource), address(hook));
         bytes32 id = ViFiFactory(factory).createCurrency(p);
         vm.stopBroadcast();
 
@@ -161,7 +162,7 @@ contract CreateCurrency is Script {
         console.log("currency id:         %s", vm.toString(id));
         console.log("  FT / RT / tokenId: see broadcast/.../run-latest.json additionalContracts");
 
-        _writeRunReport(id, address(rateSource), address(hook), rwaFiat, feed);
+        _writeRunReport(id, address(rateSource), address(hook), p.rwaFiat, oracle);
 
         deployment =
             Deployment({id: id, rateSource: address(rateSource), ssammHook: address(hook), chainId: block.chainid});
@@ -170,22 +171,19 @@ contract CreateCurrency is Script {
     /// @dev Every value the registration will carry, printed before a transaction is sent.
     /// This is what makes `create-currency-simulate` a config validator: a mistyped key, a
     /// WAD that was not quoted, or a premium canon refuses all show up here.
-    function _logCurrency(
-        ViFiFactory.CurrencyParams memory p,
-        address owner,
-        address factory,
-        address feed,
-        string memory currencyFile
-    ) internal view {
+    function _logCurrency(ViFiFactory.CurrencyParams memory p, address owner, address factory, address oracle)
+        internal
+        view
+    {
         console.log("chain:           %s", block.chainid);
         console.log("owner / sender:  %s", owner);
         console.log("factory:         %s", factory);
-        console.log("--- resolved from %s ---", currencyFile);
+        console.log("--- resolved from %s ---", CURRENCY_CONFIG_PATH);
         console.log("name:            %s", p.name);
         console.log("symbol:          %s", p.symbol);
         console.log("issuer:          %s", p.issuer);
-        console.log("rwaFiat:         %s", p.rwaFiat);
-        console.log("feed:            %s", feed);
+        console.log("rwa:             %s", p.rwaFiat);
+        console.log("oracle:          %s", oracle);
         console.log("provision (6dp): %s", p.provision);
         console.log("premium I_R:     %s", p.premium);
         console.log("buffer zeta:     %s", p.buffer);
@@ -204,16 +202,14 @@ contract CreateCurrency is Script {
     /// @dev Disposable log of the last run for this chain, written unconditionally: `output/`
     /// is gitignored, so a dry-run or failed-send address recorded here misleads nobody.
     /// Deployed addresses are read from the committed `broadcast/` artifact, never from here.
-    function _writeRunReport(bytes32 id, address rateSource, address ssammHook, address rwaFiat, address feed)
-        internal
-    {
+    function _writeRunReport(bytes32 id, address rateSource, address ssammHook, address rwa, address oracle) internal {
         vm.createDir(OUTPUT_DIR, true);
         string memory path = string.concat(OUTPUT_DIR, "ngn.chain_", vm.toString(block.chainid), ".json");
         vm.serializeBytes32("report", "currency_id", id);
         vm.serializeAddress("report", "rate_source", rateSource);
-        vm.serializeAddress("report", "rwa_fiat", rwaFiat);
+        vm.serializeAddress("report", "rwa", rwa);
+        vm.serializeAddress("report", "oracle", oracle);
         vm.writeJson(vm.serializeAddress("report", "ssamm_hook", ssammHook), path);
         console.log("report:           %s", path);
-        console.log("feed:             %s", feed);
     }
 }

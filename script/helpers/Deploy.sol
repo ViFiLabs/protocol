@@ -35,16 +35,15 @@ import {HookMiner} from "v4-periphery/test/shared/HookMiner.sol";
 library Deploy {
     using stdToml for string;
 
-    /// @notice What one chain rents: every chain-varying address a deploy binds, zero where the
-    /// chain has none, plus the currency file sized for that chain. Read through `chainInfra`.
-    struct ChainInfra {
+    /// @notice What one network rents for the protocol itself: every chain-varying address a
+    /// deploy binds, zero where the network has none. Read through `networkConfig`. What a
+    /// CURRENCY pairs against per chain is not here; it is keyed by chain id in that currency's
+    /// own TOML (`resolveCurrency`).
+    struct NetworkConfig {
         address usdc;
         address poolManager;
         address positionManager;
         address aycVault;
-        address cngn;
-        address ngnUsdFeed;
-        string ngnCurrencyFile;
     }
 
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
@@ -108,24 +107,27 @@ library Deploy {
         require(bps != 0 && bps <= SUSDS_MAX_PREMIUM_BPS, "susds_max_premium_bps");
     }
 
-    /// @notice One VFE's registration parameters, assembled from its per-currency TOML plus
-    /// the three addresses a deploy produces or resolves rather than reads from the TOML.
-    /// @dev `rwaFiat`, `rateSource` and `ssammHook` are ARGUMENTS because none is a TOML value:
-    /// the fiat is a third party's address (a checksummed constant where the chain has one, the
-    /// operator's mock otherwise), and the rate source and hook are produced by the deploy
-    /// itself. The caller resolves the fiat through `resolve`.
-    function resolveNgnCurrency(string memory toml, address rwaFiat, address rateSource_, address ssammHook_)
+    /// @notice The registration parameters on `chainId` of whichever VFE `toml` describes, plus
+    /// the two addresses a deploy produces rather than reads.
+    /// @dev CURRENCY-AGNOSTIC: every currency file shares one schema (`[currency]` and its
+    /// subtables), so one resolver serves NGN and any sibling `config/<xxx>.config.toml`.
+    /// @dev `rateSource` and `ssammHook` are ARGUMENTS because the deploy produces both (the
+    /// rate source over `resolveCurrencyOracle`'s aggregator, the hook at a mined salt). The
+    /// rwaFiat leg and the premium come from the `[currency.<chainId>]` table, the part of a
+    /// currency that differs by chain; everything else is shared across chains.
+    function resolveCurrency(string memory toml, uint256 chainId, address rateSource_, address ssammHook_)
         internal
-        pure
+        view
         returns (ViFiFactory.CurrencyParams memory p)
     {
+        string memory chain = _currencyChainTable(toml, chainId);
         p.name = toml.readString(".currency.name");
         p.symbol = toml.readString(".currency.symbol");
-        p.rwaFiat = rwaFiat;
+        p.rwaFiat = toml.readAddress(string.concat(chain, ".rwa"));
         p.rateSource = rateSource_;
         p.issuer = toml.readAddress(".currency.issuer");
         p.provision = _tolerantUint(toml, ".currency.genesis.provision");
-        p.premium = _tolerantUint(toml, ".currency.genesis.premium");
+        p.premium = _tolerantUint(toml, string.concat(chain, ".premium"));
         p.buffer = _tolerantUint(toml, ".currency.genesis.buffer");
         p.gamma = _tolerantUint(toml, ".currency.fee.gamma");
         p.alphaBps = _tolerantUint(toml, ".currency.fee.alpha_bps");
@@ -139,6 +141,21 @@ library Deploy {
         // receives `W_F` and is the sole address that may ever call `seedCurrencyStableLeg`, and
         // `createCurrency` will hand the mint to the zero address without complaint.
         require(p.issuer != address(0), "issuer");
+    }
+
+    /// @notice The aggregator the `ChainlinkRateSource` of whichever VFE `toml` describes is built
+    /// over on `chainId`, from its `[currency.<chainId>].oracle`.
+    /// @dev Separate from `resolveCurrency` because the rate source must exist before the
+    /// registration parameters can name it.
+    function resolveCurrencyOracle(string memory toml, uint256 chainId) internal view returns (address) {
+        return toml.readAddress(string.concat(_currencyChainTable(toml, chainId), ".oracle"));
+    }
+
+    /// @dev The `[currency.<chainId>]` table's key path, refused by name when the currency has
+    /// no table for this chain rather than surfacing as a parse error on its first key.
+    function _currencyChainTable(string memory toml, uint256 chainId) private view returns (string memory chain) {
+        chain = string.concat(".currency.", StdConstants.VM.toString(chainId));
+        require(StdConstants.VM.keyExistsToml(toml, chain), "currency: no table for this chain");
     }
 
     /// @dev TOML's integer range cannot hold a WAD (`i64` tops out near 9.22e18), so the
@@ -155,38 +172,34 @@ library Deploy {
     }
 
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
-    /*                      Chain resolution                      */
+    /*                     Network resolution                     */
     /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
 
-    /// @notice The row for `chainId`. A chain with no row gets an empty one rather than a
-    /// revert, so every dependency there is the operator's to supply.
-    /// @dev THE ONE PLACE A CHAIN ID SELECTS AN ADDRESS; adding a chain is one more branch
-    /// here and nothing else. The addresses are `src/Addresses.sol`'s evidence-carrying
+    /// @notice The network config for `chainId`. A chain with none gets an empty one rather
+    /// than a revert, so every dependency there is the operator's to supply.
+    /// @dev THE ONE PLACE A CHAIN ID SELECTS A PROTOCOL ADDRESS; adding a network is one more
+    /// branch here and nothing else. The addresses are `src/Addresses.sol`'s evidence-carrying
     /// constants, only selected here. A zero field is not a gap: it is the dependency the
-    /// chain does not rent, which `resolve` then requires as an argument.
+    /// network does not rent, which `resolve` then requires as an argument.
     /// @dev BASE SEPOLIA LEAVES USDC UNMAPPED ON PURPOSE, though Circle deploys it there: its
     /// faucet cannot fund a mainnet-sized provision, so the testnet runs over the
     /// `00_SepoliaMocks` `MockUSDC` and a run that forgets `USDC=` is refused, not rebound.
-    function chainInfra(uint256 chainId) internal pure returns (ChainInfra memory infra) {
+    function networkConfig(uint256 chainId) internal pure returns (NetworkConfig memory network) {
         if (chainId == Addresses.BASE) {
-            infra = ChainInfra({
+            network = NetworkConfig({
                 usdc: Addresses.USDC,
                 poolManager: Addresses.POOL_MANAGER,
                 positionManager: Addresses.POSITION_MANAGER,
-                aycVault: Addresses.MORPHO_PRIME_USDC,
-                cngn: Addresses.CNGN,
-                ngnUsdFeed: Addresses.NGN_USD_FEED,
-                ngnCurrencyFile: "config/ngn.config.toml"
+                aycVault: Addresses.MORPHO_PRIME_USDC
             });
         } else if (chainId == Addresses.BASE_SEPOLIA) {
-            infra.poolManager = Addresses.POOL_MANAGER_BASE_SEPOLIA;
-            infra.positionManager = Addresses.POSITION_MANAGER_BASE_SEPOLIA;
-            infra.ngnCurrencyFile = "config/ngn.sepolia.config.toml";
+            network.poolManager = Addresses.POOL_MANAGER_BASE_SEPOLIA;
+            network.positionManager = Addresses.POSITION_MANAGER_BASE_SEPOLIA;
         }
     }
 
     /// @notice One chain-varying dependency, resolved by the same rule on every chain: the
-    /// row's address where the chain rents one, the operator's argument where it does not.
+    /// network's address where it rents one, the operator's argument where it does not.
     /// @dev BOTH MISMATCHES REFUSE rather than pick a side. A supplied address over a mapped
     /// one is refused, so a mainnet run cannot be pointed at a mock; a missing address over an
     /// unmapped one is refused, so a testnet run cannot fall back to a token it never meant.
@@ -207,13 +220,13 @@ library Deploy {
     /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
 
     /// @notice The two rented contracts `MetaVifi`'s constructor stores without calling.
-    /// @dev Refuses a chain with no row as readily as a wrong RPC or a stale edit: a zero
-    /// address holds no code either, and both would otherwise surface on a user's first swap
-    /// rather than here. The escrow asset is not here because `resolve` already checks it.
+    /// @dev Refuses a chain with no network config as readily as a wrong RPC or a stale edit: a
+    /// zero address holds no code either, and both would otherwise surface on a user's first
+    /// swap rather than here. The escrow asset is not here because `resolve` already checks it.
     function checkRentedInfra() internal view {
-        ChainInfra memory infra = chainInfra(block.chainid);
-        require(infra.poolManager.code.length > 0, "poolmanager");
-        require(infra.positionManager.code.length > 0, "positionmanager");
+        NetworkConfig memory network = networkConfig(block.chainid);
+        require(network.poolManager.code.length > 0, "poolmanager");
+        require(network.positionManager.code.length > 0, "positionmanager");
     }
 
     /// @notice The three delegatecalled libraries `MetaVifi`'s bytecode carries a link-time
@@ -300,8 +313,8 @@ library Deploy {
     /// `setRouter` or `setAdapter`, each exactly once. Inside a broadcast that is the
     /// `--account` keystore; `resolveOwner` is what holds it to the configured one.
     function metaVifi(uint256 rrMax, address usdc) internal returns (MetaVifi) {
-        ChainInfra memory infra = chainInfra(block.chainid);
-        return new MetaVifi(usdc, infra.poolManager, infra.positionManager, rrMax);
+        NetworkConfig memory network = networkConfig(block.chainid);
+        return new MetaVifi(usdc, network.poolManager, network.positionManager, rrMax);
     }
 
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
@@ -424,10 +437,9 @@ library Deploy {
     /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
 
     /// @notice `O_R` for one currency, as a `ChainlinkRateSource` over its aggregator.
-    /// @dev The feed is an argument rather than `Addresses.NGN_USD_FEED` inlined: the
-    /// contract is per-currency, and the numbered script resolves WHICH feed through
-    /// `chainInfra` and `resolve` — see `script/03_CreateCurrency.s.sol` for why a
-    /// `feed = "0x..."` TOML key is the shape section 8 rules out.
+    /// @dev The feed is an argument rather than inlined: the contract is per-currency, and the
+    /// numbered script reads WHICH feed from the currency TOML's chain table
+    /// (`resolveCurrencyOracle`).
     /// @dev The constructor stores the feed WITHOUT CALLING IT (`maxAge` is a literal), so a
     /// codeless aggregator deploys clean here and reverts on the first `rate()` — which is
     /// `createCurrency`'s own first read. Hence the `code.length` guard at the script's seam.
@@ -503,10 +515,10 @@ library Deploy {
         return new SSAMMHook{salt: salt}(IPoolManager(_poolManager()), a);
     }
 
-    /// @dev The PoolManager a hook binds, refused on a chain with no row: a hook mined against
+    /// @dev The PoolManager a hook binds, refused on a chain with none: a hook mined against
     /// the zero address would deploy clean and fail only at the pool's initialization.
     function _poolManager() private view returns (address pm) {
-        pm = chainInfra(block.chainid).poolManager;
+        pm = networkConfig(block.chainid).poolManager;
         require(pm != address(0), "poolmanager");
     }
 }

@@ -13,18 +13,18 @@ import {Deploy} from "script/helpers/Deploy.sol";
 /// @notice Step 0 on Base Sepolia: the four dependencies that chain does not have — the escrow
 /// asset, the fiat leg, the NGN/USD feed and the AYC venue — so the rest of the sequence has
 /// something real to bind. Everything else it rents is live on 84532 (`docs/sepolia-recon.md`).
-/// @dev TESTNET-ONLY BY CONSTRUCTION: it refuses any chain whose `Deploy.chainInfra` row maps a
-/// real version of what it mocks, every mint is open, and the feed's `autoRefresh` keeps it
-/// from ever going stale. The vault holds no
-/// strategy, so its yield is donated USDC. It mints starter balances to the deployer: USDC so
-/// the float can be funded at the mainnet-sized provision, and cNGN so the Issuer leg can be
-/// seeded.
+/// @dev TESTNET-ONLY BY CONSTRUCTION: it refuses any chain whose `Deploy.networkConfig` rents a
+/// real USDC or AYC vault, every mint is open, and the feed's `autoRefresh` keeps it from ever
+/// going stale. The vault holds no strategy, so its yield is donated USDC. It mints starter
+/// balances to the deployer: USDC so the float can be funded at the mainnet-sized provision,
+/// and cNGN so the Issuer leg can be seeded.
 ///
 ///   make deploy-mocks-simulate CHAIN_ID=84532
 ///   make deploy-mocks          CHAIN_ID=84532
 ///
-/// then pass the printed addresses to `deploy-vifi` (`USDC=`), `enroll-ayc` (`VAULT=`) and
-/// `create-currency` (`RWA_FIAT=`, `FEED=`).
+/// then pass the printed USDC and vault to `deploy-vifi` (`USDC=`) and `enroll-ayc` (`VAULT=`),
+/// and record the fiat and feed as `rwa` / `oracle` in `config/ngn.config.toml`'s
+/// `[currency.<chainId>]` table, which `create-currency` reads.
 contract DeploySepoliaMocks is Script {
     struct Deployment {
         MockUSDC usdc;
@@ -60,14 +60,11 @@ contract DeploySepoliaMocks is Script {
     function run() public returns (Deployment memory deployment) {
         address owner = Deploy.resolveOwner(vm.readFile(CONFIG_PATH));
 
-        // Mocks stand in only where the row leaves a dependency to the operator: a chain that
-        // rents any of the four real ones is refused rather than handed an open-mint double.
-        Deploy.ChainInfra memory infra = Deploy.chainInfra(block.chainid);
-        require(
-            infra.usdc == address(0) && infra.cngn == address(0) && infra.ngnUsdFeed == address(0)
-                && infra.aycVault == address(0),
-            "chain rents the real dependencies"
-        );
+        // Mocks stand in only where the network config leaves a dependency to the operator: a
+        // chain that rents a real USDC or AYC vault is refused rather than handed an open-mint
+        // double.
+        Deploy.NetworkConfig memory network = Deploy.networkConfig(block.chainid);
+        require(network.usdc == address(0) && network.aycVault == address(0), "chain rents the real dependencies");
         require(msg.sender == owner, "script broadcaster is not owner");
 
         console.log("chain:            %s", block.chainid);
@@ -98,11 +95,10 @@ contract DeploySepoliaMocks is Script {
         console.log("Next:");
         console.log("  make deploy-vifi     CHAIN_ID=84532 USDC=%s", address(usdc));
         console.log("  make enroll-ayc      CORE=<MetaVifi> CHAIN_ID=84532 VAULT=%s", address(vault));
-        console.log(
-            "  make create-currency FACTORY=<ViFiFactory> CHAIN_ID=84532 RWA_FIAT=%s FEED=%s",
-            address(fiat),
-            address(feed)
-        );
+        console.log("  config/ngn.config.toml [currency.%s]:", block.chainid);
+        console.log("    rwa    = \"%s\"", address(fiat));
+        console.log("    oracle = \"%s\"", address(feed));
+        console.log("  make create-currency FACTORY=<ViFiFactory> CHAIN_ID=84532");
 
         _writeRunReport(address(usdc), address(fiat), address(feed), address(vault));
 

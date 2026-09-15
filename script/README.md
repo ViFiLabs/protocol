@@ -7,28 +7,35 @@ it deploys, what it reads, and what it refuses.
 Chain binding lives here, not in Solidity. Every recipe takes `CHAIN_ID=<id>`, resolves the RPC
 from the `RPC_URL_<id>` table, and passes `--chain-id`, which forge checks against the RPC.
 `CHAIN_ID` defaults to Base Sepolia. Env vars hold RPC URLs, the keystore password, and nothing
-else; operator parameters come from `config.toml`; third-party addresses are Solidity constants
-in `src/Addresses.sol` (see `docs/sepolia-recon.md` for how each was verified), selected per chain
-by one table (see "Per-chain addresses" below).
+else; operator parameters come from `config.toml`; the protocol's third-party addresses are
+Solidity constants in `src/Addresses.sol` (see `docs/sepolia-recon.md` for how each was verified),
+selected per network (see "Per-chain addresses" below); what a currency pairs against is keyed by
+chain id in that currency's TOML.
 
 ## Per-chain addresses
 
-Every address that differs between chains resolves by one rule, in `script/helpers/Deploy.sol`.
-`Deploy.chainInfra(chainId)` is the table: one row per chain, naming the USDC, PoolManager,
-PositionManager, AYC vault, cNGN, NGN/USD feed and currency file that chain rents, with zero where
-it rents none. `Deploy.resolve` then applies the same rule to each argument a step takes:
+Two kinds of address differ between chains, and each has one home.
 
-| The row... | The argument (`USDC=`, `VAULT=`, `RWA_FIAT=`, `FEED=`) must be | Resolves to |
+**The protocol's**, in `script/helpers/Deploy.sol`. `Deploy.networkConfig(chainId)` names the USDC,
+PoolManager, PositionManager and AYC vault a network rents, with zero where it rents none, and
+`Deploy.resolve` applies one rule to each argument a step takes:
+
+| The network config... | The argument (`USDC=`, `VAULT=`) must be | Resolves to |
 |---|---|---|
-| maps the dependency | unset | the row's address |
+| maps the dependency | unset | the network's address |
 | leaves it zero | set | the argument |
 
 Either mismatch is refused before a transaction is sent, and the result must hold code. Base
 mainnet maps everything, so it takes no arguments. Base Sepolia maps only the v4 PoolManager and
-PositionManager (and its currency file), so it takes all four, which are the step 0 mocks.
-Circle's Sepolia USDC is deliberately unmapped: its faucet cannot fund the provision. A chain with
-no row at all gets an empty one and is refused at the PoolManager check. Adding a chain is one
-more row.
+PositionManager, so it takes both, which are step 0 mocks. Circle's Sepolia USDC is deliberately
+unmapped: its faucet cannot fund the provision. A chain with no network config gets an empty one
+and is refused at the PoolManager check. Adding a network is one more branch in `networkConfig`.
+
+**The currency's**, in `config/ngn.config.toml`. A `[currency.<chainId>]` table carries what the
+currency pairs against on that chain: `rwa` (the rwaFiat leg), `oracle` (the NGN/USD aggregator)
+and the `premium` derived from that oracle. Everything outside those tables is the same currency
+on every chain. A chain with no table is refused before anything deploys. Adding a chain is one
+more table.
 
 ## At a glance
 
@@ -72,9 +79,10 @@ million to the deployer), `MockAggregator` for the NGN/USD feed (8 dp, opens at 
 a starter balance to the deployer), and `MockERC4626`, a plain OpenZeppelin vault over the mock USDC
 as the AYC venue.
 
-Refuses a chain whose row maps a real USDC, cNGN, feed or AYC vault (so Base mainnet), and any
-sender but `[owner].address`. Prints `USDC=`, `VAULT=`,
-`RWA_FIAT=` and `FEED=`, which are steps 1's, 3's and 4's arguments. The mocks are testnet-only by
+Refuses a chain whose network config maps a real USDC or AYC vault (so Base mainnet), and any
+sender but `[owner].address`. Prints `USDC=` and `VAULT=`, which are steps 1's and 3's arguments,
+and the `rwa` / `oracle` pair to record in `config/ngn.config.toml`'s `[currency.<chainId>]` table,
+which step 4 reads. The mocks are testnet-only by
 construction: the open mints and the settable answer are exactly what makes them unusable
 elsewhere.
 
@@ -101,7 +109,7 @@ appears anywhere. A redeploy reuses the same addresses. Pinning a wrong address 
 is refused by `Deploy.checkLibraryLinks`.
 
 Guards, all before the first transaction: sender equals `[owner].address`; the escrow asset
-resolves and holds code; the row's PoolManager and PositionManager hold code; Yearn's TokenizedStrategy
+resolves and holds code; the network's PoolManager and PositionManager hold code; Yearn's TokenizedStrategy
 singleton holds code; the three libraries are linked. Reads `[owner].address` and `[core].rr_max`.
 
 ## Step 2, fund the float
@@ -148,10 +156,10 @@ vault fails at construction rather than at the first deposit.
 ```
 make create-currency-simulate FACTORY=<ViFiFactory> CHAIN_ID=8453
 make create-currency          FACTORY=<ViFiFactory> CHAIN_ID=8453
-make create-currency          FACTORY=<ViFiFactory> CHAIN_ID=84532 RWA_FIAT=<MockFiat> FEED=<MockAggregator>
+make create-currency          FACTORY=<ViFiFactory> CHAIN_ID=84532
 ```
 
-Deploys `ChainlinkRateSource` over the feed and `SSAMMHook` at its mined CREATE2 salt, then calls
+Deploys `ChainlinkRateSource` over the chain's `oracle` and `SSAMMHook` at its mined CREATE2 salt, then calls
 `factory.createCurrency`. That call deploys the vFiat (the FT) and the RT, opens both pools, mints
 the vpAMM position through the PositionManager, sends the Issuer their `W_F` of vFiat and draws the
 provision from the float.
@@ -160,10 +168,12 @@ The `-simulate` twin is the currency-file validator: it echoes every resolved va
 `GenesisMath`'s refusals (a zero premium, an infeasible premium) before anything is deployed. Run
 it first. A float short of the provision reverts `DrawExceedsMax` here, in simulation.
 
-`RWA_FIAT=` and `FEED=` follow the per-chain rule: unset on Base mainnet (cNGN and Chainlink's
-`NGN / USD`), the step 0 mocks on Base Sepolia. The currency file is the row's:
-`config/ngn.config.toml` on 8453 and `config/ngn.sepolia.config.toml` on 84532, and both
-provision 100,000 USDC; the testnet float holds the mock, so it carries the mainnet figure.
+`FACTORY` is the only argument. `config/ngn.config.toml` is the currency on every chain, and its
+`[currency.<chainId>]` table is what it pairs against here: on Base mainnet cNGN and Chainlink's
+`NGN / USD`, on Base Sepolia the step 0 `MockFiat` and `MockAggregator`, each with the premium
+derived from that oracle. Both chains provision 100,000 USDC; the testnet float holds the mock, so
+it carries the mainnet figure. Both table addresses must hold code, which is checked before the
+broadcast since no compiler checksums a TOML value.
 
 ## Step 5, the Issuer's leg
 
@@ -247,8 +257,8 @@ the position's `tokenId`.
 | `config.toml` | `[core].rr_max` | step 1 | canon's `RR^max`, WAD; `convertExcessHeadroom` harvests above it |
 | `config.toml` | `[ayc].max_gain_bps` | step 3 | ceiling on a venue's reported gain over its cost basis |
 | `config.toml` | `[ayc].susds_max_premium_bps` | nothing here | belongs to `SusdsAdapter`, which no script deploys |
-| `config/ngn.config.toml` | whole file | step 4 on 8453 | the NGN currency, mainnet-sized |
-| `config/ngn.sepolia.config.toml` | whole file | step 4 on 84532 | the same currency, over the mock USDC |
+| `config/ngn.config.toml` | shared keys | step 4 | the NGN currency, the same on every chain |
+| `config/ngn.config.toml` | `[currency.<chainId>]` `rwa`, `oracle`, `premium` | step 4 | what it pairs against on that chain |
 | `.env` | `RPC_BASE`, `RPC_BASE_SEPOLIA`, `PASSWORD` | recipes | infra and secrets only |
 
 `config.toml` and the currency files are hand-edited and read-only to scripts: `vm.writeToml`

@@ -19,12 +19,12 @@ import {Deploy} from "script/helpers/Deploy.sol";
 /// the disposable run report.
 ///
 /// Chain binding lives at the invocation layer: the Makefile recipe pins `--chain-id`, which
-/// forge checks against the RPC before running. The rented addresses are this chain's row in
-/// `Deploy.chainInfra`, and `Deploy.checkRentedInfra` refuses a chain whose PoolManager or
-/// PositionManager holds no code, which includes a chain with no row at all.
+/// forge checks against the RPC before running. The rented addresses are this chain's
+/// `Deploy.networkConfig`, and `Deploy.checkRentedInfra` refuses a chain whose PoolManager or
+/// PositionManager holds no code, which includes a chain with no network config at all.
 ///
 /// The escrow asset goes through `Deploy.resolve`, the rule every chain-varying address
-/// follows: where the row maps USDC (Base mainnet) `run(address usdc)` must be passed zero,
+/// follows: where the network maps USDC (Base mainnet) `run(address usdc)` must be passed zero,
 /// and where it does not (Base Sepolia, whose float runs over `00_SepoliaMocks`'s
 /// `MockUSDC`) it must be passed the asset. Neither side falls back to the other.
 ///
@@ -150,8 +150,8 @@ contract DeployVifi is Script {
         string memory config = vm.readFile(CONFIG_PATH);
         address owner = Deploy.resolveOwner(config);
         uint256 rrMax = Deploy.resolveRrMax(config);
-        Deploy.ChainInfra memory infra = Deploy.chainInfra(block.chainid);
-        address usdc = Deploy.resolve(infra.usdc, usdc_, "usdc");
+        Deploy.NetworkConfig memory network = Deploy.networkConfig(block.chainid);
+        address usdc = Deploy.resolve(network.usdc, usdc_, "usdc");
 
         // Every guard runs BEFORE the broadcast, because every one of them guards an input
         // that is free at the invocation layer rather than one a constructor rejects.
@@ -171,8 +171,8 @@ contract DeployVifi is Script {
         console.log("owner / deployer: %s", owner);
         console.log("RR^max (WAD):     %s", rrMax);
         console.log("USDC:             %s", usdc);
-        console.log("PoolManager:      %s", infra.poolManager);
-        console.log("PositionManager:  %s", infra.positionManager);
+        console.log("PoolManager:      %s", network.poolManager);
+        console.log("PositionManager:  %s", network.positionManager);
         console.log("Yearn singleton:  %s", Addresses.YEARN_TOKENIZED_STRATEGY);
         _logLibraries();
 
