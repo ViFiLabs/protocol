@@ -356,16 +356,16 @@ library Deploy {
     /*                     Currency ( a VFE )                     */
     /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
 
-    /// @notice The per-currency addresses for this chain: the rented cNGN and Chainlink NGN/USD
-    /// feed on Base mainnet, or the operator-supplied mocks on Base Sepolia. A mainnet run
-    /// REFUSES supplied addresses rather than dropping them.
-    function currencyLegs(address fiat_, address feed_) internal view returns (address fiat, address feed) {
+    /// @notice The per-currency addresses for this chain: the rwaFiat leg (the rented cNGN) and the
+    /// Chainlink NGN/USD feed on Base mainnet, or the operator-supplied mocks on Base Sepolia. A
+    /// mainnet run REFUSES supplied addresses rather than dropping them.
+    function currencyLegs(address rwaFiat_, address feed_) internal view returns (address rwaFiat, address feed) {
         if (Addresses.isMainnet()) {
-            require(fiat_ == address(0) && feed_ == address(0), "mock args are testnet-only");
+            require(rwaFiat_ == address(0) && feed_ == address(0), "mock args are testnet-only");
             return (Addresses.CNGN, Addresses.NGN_USD_FEED);
         }
-        require(fiat_ != address(0) && feed_ != address(0), "testnet addresses");
-        return (fiat_, feed_);
+        require(rwaFiat_ != address(0) && feed_ != address(0), "testnet addresses");
+        return (rwaFiat_, feed_);
     }
 
     /// @notice The per-currency TOML for this chain: the mainnet file, or the testnet sibling

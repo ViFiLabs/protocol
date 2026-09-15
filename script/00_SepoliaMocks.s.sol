@@ -24,7 +24,7 @@ import {Deploy} from "script/helpers/Deploy.sol";
 ///   make deploy-mocks          CHAIN_ID=84532
 ///
 /// then pass the printed addresses to `deploy-vifi` (`USDC=`), `enroll-ayc` (`VAULT=`) and
-/// `create-currency` (`FIAT=`, `FEED=`).
+/// `create-currency` (`RWA_FIAT=`, `FEED=`).
 contract DeploySepoliaMocks is Script {
     struct Deployment {
         MockUSDC usdc;
@@ -95,7 +95,9 @@ contract DeploySepoliaMocks is Script {
         console.log("  make deploy-vifi     CHAIN_ID=84532 USDC=%s", address(usdc));
         console.log("  make enroll-ayc      CORE=<MetaVifi> CHAIN_ID=84532 VAULT=%s", address(vault));
         console.log(
-            "  make create-currency FACTORY=<ViFiFactory> CHAIN_ID=84532 FIAT=%s FEED=%s", address(fiat), address(feed)
+            "  make create-currency FACTORY=<ViFiFactory> CHAIN_ID=84532 RWA_FIAT=%s FEED=%s",
+            address(fiat),
+            address(feed)
         );
 
         _writeRunReport(address(usdc), address(fiat), address(feed), address(vault));

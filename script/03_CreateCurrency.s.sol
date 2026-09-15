@@ -102,7 +102,7 @@ import {Deploy} from "script/helpers/Deploy.sol";
 ///
 /// On Base Sepolia the two mocks are passed (the mainnet run refuses them instead of ignoring):
 ///
-///   make create-currency FACTORY=0x... CHAIN_ID=84532 FIAT=0x... FEED=0x...
+///   make create-currency FACTORY=0x... CHAIN_ID=84532 RWA_FIAT=0x... FEED=0x...
 ///
 /// # Libraries
 ///

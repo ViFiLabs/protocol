@@ -49,10 +49,40 @@ VFE_SENDER = $(if $(PASSWORD),$(shell $(CAST) wallet address --account $(VFE_PRO
 # USDC is the escrow asset, and the one address `deploy-vifi` consumes. Zero means the chain's
 # rented USDC; a nonzero value means the mock `00_SepoliaMocks` deploys, which is how the testnet
 # funds a mainnet-sized provision. A mainnet run refuses it.
+#
+# RWA_FIAT is the rwaFiat leg: canon's name for the fiat the Issuer mints, against vFiat, the FT the
+# core mints at genesis. It is `create-currency`'s fiat argument and the token `mint-rwa-fiat` tops
+# up; on testnet both are `00_SepoliaMocks`'s MockFiat.
 USDC ?= 0x0000000000000000000000000000000000000000
 VAULT ?= 0x0000000000000000000000000000000000000000
-FIAT ?= 0x0000000000000000000000000000000000000000
+RWA_FIAT ?= 0x0000000000000000000000000000000000000000
 FEED ?= 0x0000000000000000000000000000000000000000
+
+# Step 2's inputs: the float strategy (`vifiUSDC`) from this chain's committed deploy record, and
+# the deposit size as a raw 6-dp integer, 100,000 USDC by default, which is the NGN currency's
+# whole provision.
+STRATEGY ?= 0x0000000000000000000000000000000000000000
+FLOAT_AMOUNT ?= 100000000000
+
+# The vault's own asset, read off the strategy itself instead of a chain map: the approve in
+# `fund-float` cannot name another token, and the recipe stays chain-agnostic. Empty when the
+# strategy holds no code or answers nothing, which is what `check-strategy` refuses.
+FLOAT_ASSET = $(shell $(CAST) call $(STRATEGY) "asset()(address)" --rpc-url $(RPC_URL) 2>/dev/null)
+
+# Step 5's other knob: the currency id step 4 printed. The seed reads both of that currency's legs
+# off the core's own record, so no leg address is an operator input there, and `RWA_FIAT_AMOUNT` is
+# the raw amount `seed-leg-simulate` prints for `mint-rwa-fiat`.
+ID ?= 0x0000000000000000000000000000000000000000000000000000000000000000
+RWA_FIAT_AMOUNT ?= 0
+
+# The `MetaVifi.Currency` prefix the step 5 recipes read through: FT, RT, rateSource, the vpAMM key,
+# `ftIsCurrency0`, the ssAMM key, rwaFiat, issuer. A prefix is all they need, and the struct is
+# append-only, so the shorter signature stays valid as fields are added.
+CURRENCY_PREFIX = (address,address,address,(address,address,uint24,int24,address),bool,(address,address,uint24,int24,address),address,address)
+
+# `type(uint256).max`, for the two seed approvals: the amounts are the factory's to compute, so a
+# bound chosen here could only be too small.
+MAX_UINT256 = 0xffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff
 
 # Minimum line coverage of src/, enforced by `coverage` locally and in CI.
 COVERAGE_MIN ?= 95
@@ -62,8 +92,10 @@ COVERAGE_MIN ?= 95
 .PHONY: poc-test check-rpc-base
 .PHONY: deploy-mocks deploy-mocks-simulate
 .PHONY: deploy-vifi deploy-vifi-simulate deploy-router deploy-router-simulate
+.PHONY: fund-float fund-float-simulate
 .PHONY: enroll-ayc enroll-ayc-simulate create-currency create-currency-simulate
-.PHONY: check-password check-sender check-rpc check-core check-factory
+.PHONY: mint-rwa-fiat seed-leg seed-leg-simulate
+.PHONY: check-password check-sender check-rpc check-core check-factory check-strategy check-currency check-rwa-fiat
 
 # Flags shared by every `forge script` invocation. Keystore account auth, never
 # a raw private key.
@@ -183,9 +215,10 @@ check-password:
 check-sender:
 	@test -n "$(VFE_SENDER)" || { echo "error: could not read the address of --account $(VFE_PROPOSER_ACCOUNT) - check the keystore and PASSWORD"; exit 1; }
 
-# Step 0, BASE SEPOLIA ONLY: the fiat leg, the NGN/USD feed and the AYC venue as mocks — the
-# three dependencies the chain does not have. The addresses it prints are the VAULT=, FIAT= and
-# FEED= arguments for the steps below, also in the committed broadcast artifact.
+# Step 0, BASE SEPOLIA ONLY. The escrow asset, the rwaFiat leg, the NGN/USD feed and the AYC venue
+# are the four dependencies the chain does not have, and this deploys a mock for each. The
+# addresses it prints are the USDC=, VAULT=, RWA_FIAT= and FEED= arguments for the steps below, also
+# in the committed broadcast artifact.
 #   make deploy-mocks            CHAIN_ID=84532
 deploy-mocks-simulate: check-password check-sender check-rpc
 	@$(FORGE) script script/00_SepoliaMocks.s.sol:DeploySepoliaMocks \
@@ -243,6 +276,43 @@ deploy-vifi: check-password check-sender check-rpc
 		--rpc-url $(RPC_URL) --chain-id $(CHAIN_ID) \
 		--broadcast
 
+# Step 2: fund the float, the whole door into A_U. Two `cast send`s, because the ERC-4626 deposit
+# moves the asset with `transferFrom`: an approve for the strategy, then `deposit(assets, receiver)`.
+# The asset is read off the strategy (`asset()`), so the approve cannot target another token, and
+# the shares go to the signing account, which must hold the USDC. `FLOAT_AMOUNT` is raw 6 dp.
+# STRATEGY is the `vifiUSDC` `deploy-vifi` printed, from this chain's committed broadcast record.
+#   make fund-float CHAIN_ID=84532 STRATEGY=0x...
+#   make fund-float CHAIN_ID=8453  STRATEGY=0x...
+fund-float: check-password check-sender check-rpc check-strategy
+	@set -euo pipefail; \
+	echo "asset:    $(FLOAT_ASSET)"; \
+	echo "strategy: $(STRATEGY)"; \
+	echo "amount:   $(FLOAT_AMOUNT) [6 dp]"; \
+	$(CAST) send $(FLOAT_ASSET) "approve(address,uint256)" $(STRATEGY) $(FLOAT_AMOUNT) \
+		--account $(VFE_PROPOSER_ACCOUNT) --password "$(PASSWORD)" --rpc-url $(RPC_URL); \
+	$(CAST) send $(STRATEGY) "deposit(uint256,address)" $(FLOAT_AMOUNT) $(VFE_SENDER) \
+		--account $(VFE_PROPOSER_ACCOUNT) --password "$(PASSWORD)" --rpc-url $(RPC_URL)
+
+# The -simulate twin sends nothing: it reads the asset, the sender's balance, the current allowance
+# and the vault's cap, prints the shares the deposit would mint, and refuses a deposit the wallet or
+# the vault cannot take. `cast` decorates a uint with a human-readable tail (`100000000000 [1e11]`),
+# so every read takes its first field, and the comparisons run in awk, where a `maxDeposit` of
+# 2**256-1 stays a double instead of overflowing a bash integer.
+fund-float-simulate: check-password check-sender check-rpc check-strategy
+	@set -euo pipefail; \
+	balance=$$($(CAST) call $(FLOAT_ASSET) "balanceOf(address)(uint256)" $(VFE_SENDER) --rpc-url $(RPC_URL) | cut -d' ' -f1); \
+	allowance=$$($(CAST) call $(FLOAT_ASSET) "allowance(address,address)(uint256)" $(VFE_SENDER) $(STRATEGY) --rpc-url $(RPC_URL) | cut -d' ' -f1); \
+	limit=$$($(CAST) call $(STRATEGY) "maxDeposit(address)(uint256)" $(VFE_SENDER) --rpc-url $(RPC_URL) | cut -d' ' -f1); \
+	shares=$$($(CAST) call $(STRATEGY) "previewDeposit(uint256)(uint256)" $(FLOAT_AMOUNT) --rpc-url $(RPC_URL) | cut -d' ' -f1); \
+	echo "chain:     $(CHAIN_ID)"; \
+	echo "asset:     $(FLOAT_ASSET)"; \
+	echo "strategy:  $(STRATEGY)"; \
+	echo "sender:    $(VFE_SENDER)"; \
+	echo "amount:    $(FLOAT_AMOUNT) [6 dp], mints $$shares shares"; \
+	echo "balance:   $$balance, allowance: $$allowance, maxDeposit: $$limit"; \
+	awk -v b="$$balance" -v m="$(FLOAT_AMOUNT)" 'BEGIN { if (b+0 < m+0) { print "error: sender holds " b ", less than the deposit " m > "/dev/stderr"; exit 1 } }'; \
+	awk -v l="$$limit" -v m="$(FLOAT_AMOUNT)" 'BEGIN { if (l+0 < m+0) { print "error: maxDeposit is " l ", less than the deposit " m > "/dev/stderr"; exit 1 } }'
+
 # The three steps that chain off an existing core, in order. Each takes the
 # upstream address as a run() argument -- v4-periphery's product-deploy shape --
 # read from the chain or from this chain's committed
@@ -256,13 +326,25 @@ deploy-vifi: check-password check-sender check-rpc
 # 03 NEEDS A FUNDED FLOAT AND DOES NOT FUND IT. registerCurrency draws the whole
 # provision out of A_U, and the only way in is putFloat, which is
 # onlyFloatStrategy -- i.e. an LP depositing USDC into the MetaVifiFloatStrategy
-# DeployVifi printed as `vifiUSDC`. Run 03 against an unfunded float and it
-# reverts DrawExceedsMax in simulation, before anything is sent.
+# DeployVifi printed as `vifiUSDC`, which is exactly what `fund-float` above does.
+# Run 03 against an unfunded float and it reverts DrawExceedsMax in simulation,
+# before anything is sent.
 check-core:
 	@test -n "$(CORE)" || { echo "error: CORE unset - pass CORE=<MetaVifi address> (this chain's record: broadcast/DeployVifi.s.sol/$(CHAIN_ID)/run-latest.json)"; exit 1; }
 
 check-factory:
 	@test -n "$(FACTORY)" || { echo "error: FACTORY unset - pass FACTORY=<ViFiFactory address> (this chain's record: broadcast/DeployVifi.s.sol/$(CHAIN_ID)/run-latest.json)"; exit 1; }
+
+check-strategy:
+	@test "$(STRATEGY)" != "0x0000000000000000000000000000000000000000" || { echo "error: STRATEGY unset - pass STRATEGY=<MetaVifiFloatStrategy address> (this chain's record: broadcast/DeployVifi.s.sol/$(CHAIN_ID)/run-latest.json)"; exit 1; }
+	@test -n "$(FLOAT_ASSET)" || { echo "error: no asset() at STRATEGY=$(STRATEGY) on chain $(CHAIN_ID) - wrong address, or no code there"; exit 1; }
+
+check-currency:
+	@test "$(ID)" != "0x0000000000000000000000000000000000000000000000000000000000000000" || { echo "error: ID unset - pass ID=<currency id> (step 4 printed it, and it is keccak256(bytes(symbol)))"; exit 1; }
+
+check-rwa-fiat:
+	@test "$(RWA_FIAT)" != "0x0000000000000000000000000000000000000000" || { echo "error: RWA_FIAT unset - pass RWA_FIAT=<the currency's rwaFiat leg, the mock on testnet>"; exit 1; }
+	@test "$(RWA_FIAT_AMOUNT)" != "0" || { echo "error: RWA_FIAT_AMOUNT unset - pass the raw amount seed-leg-simulate printed"; exit 1; }
 
 # ViFiRouter, plus the one-shot MetaVifi.setRouter in the same broadcast.
 #   make deploy-router CORE=0x... CHAIN_ID=8453
@@ -313,19 +395,92 @@ enroll-ayc: check-password check-sender check-rpc check-core
 # resolved TOML value and runs GenesisMath's feasibility refusals without
 # sending anything.
 #
-# The fiat leg and the feed are resolved per chain: 8453 uses Addresses.CNGN and
-# Addresses.NGN_USD_FEED and refuses FIAT/FEED, while 84532 requires the mocks.
+# The rwaFiat leg and the feed are resolved per chain: 8453 uses Addresses.CNGN and
+# Addresses.NGN_USD_FEED and refuses RWA_FIAT/FEED, while 84532 requires the mocks.
 #   make create-currency FACTORY=0x... CHAIN_ID=8453
-#   make create-currency FACTORY=0x... CHAIN_ID=84532 FIAT=0x... FEED=0x...
+#   make create-currency FACTORY=0x... CHAIN_ID=84532 RWA_FIAT=0x... FEED=0x...
 create-currency-simulate: check-password check-sender check-rpc check-factory
 	@$(FORGE) script script/03_CreateCurrency.s.sol:CreateCurrency \
 		$(FORGE_SCRIPT_FLAGS) \
-		--sig "run(address,address,address)" $(FACTORY) $(FIAT) $(FEED) \
+		--sig "run(address,address,address)" $(FACTORY) $(RWA_FIAT) $(FEED) \
 		--rpc-url $(RPC_URL) --chain-id $(CHAIN_ID)
 
 create-currency: check-password check-sender check-rpc check-factory
 	@$(FORGE) script script/03_CreateCurrency.s.sol:CreateCurrency \
 		$(FORGE_SCRIPT_FLAGS) \
-		--sig "run(address,address,address)" $(FACTORY) $(FIAT) $(FEED) \
+		--sig "run(address,address,address)" $(FACTORY) $(RWA_FIAT) $(FEED) \
 		--rpc-url $(RPC_URL) --chain-id $(CHAIN_ID) \
 		--broadcast
+
+# Step 5, TESTNET ONLY: top the Issuer's rwaFiat up from the mock's open mint. The G-book seed
+# pulls the Issuer's `W_F` of vFiat, the core's own FT, plus the value-matched amount of rwaFiat,
+# and step 0's starter does not cover that at a mainnet-sized provision, so `seed-leg-simulate`
+# prints the exact `RWA_FIAT_AMOUNT` this takes.
+#   make mint-rwa-fiat CHAIN_ID=84532 RWA_FIAT=0x... RWA_FIAT_AMOUNT=13893299460146
+mint-rwa-fiat: check-password check-sender check-rpc check-rwa-fiat
+	@$(CAST) send $(RWA_FIAT) "mint(address,uint256)" $(VFE_SENDER) $(RWA_FIAT_AMOUNT) \
+		--account $(VFE_PROPOSER_ACCOUNT) --password "$(PASSWORD)" --rpc-url $(RPC_URL)
+
+# Step 5: the Issuer seeds the G-book, `ViFiFactory.seedCurrencyStableLeg(id)`. Three cast sends
+# from the currency's issuer: MAX approvals for the vFiat (the core's FT, held by the Issuer as
+# `W_F`) and for the rwaFiat (the fiat the Issuer mints), then the seed, with a `cast call`
+# rehearsal of the seed in between so its exact refusal surfaces before that send. Both legs are
+# read off the core's own `currency(id)` record, so the approved tokens are the id's own and the
+# amounts are the factory's (`W_F` of vFiat plus its value match in rwaFiat), never a guess.
+#   make seed-leg CHAIN_ID=84532 CORE=0x... FACTORY=0x... ID=0x...
+seed-leg: check-password check-sender check-rpc check-core check-factory check-currency
+	@set -euo pipefail; \
+	record=$$($(CAST) call $(CORE) "currency(bytes32)$(CURRENCY_PREFIX)" $(ID) --rpc-url $(RPC_URL)); \
+	vFiat=$$(echo "$$record" | sed -n '1p'); \
+	rwaFiat=$$(echo "$$record" | sed -n '7p'); \
+	issuer=$$(echo "$$record" | sed -n '8p'); \
+	hook=$$(echo "$$record" | sed -n '6p' | cut -d, -f5 | tr -d ' )'); \
+	shares=$$($(CAST) call $$hook "totalShares()(uint256)" --rpc-url $(RPC_URL) | cut -d' ' -f1); \
+	test "$$(echo "$$issuer" | tr 'A-F' 'a-f')" = "$$(echo "$(VFE_SENDER)" | tr 'A-F' 'a-f')" || { echo "error: the signing account is not the currency's issuer: $(VFE_SENDER) vs $$issuer"; exit 1; }; \
+	test "$$shares" = "0" || { echo "error: the G-book already holds $$shares shares - this id is seeded"; exit 1; }; \
+	echo "vFiat (FT): $$vFiat"; \
+	echo "rwaFiat:    $$rwaFiat"; \
+	echo "issuer:     $$issuer (the signer)"; \
+	$(CAST) send $$vFiat "approve(address,uint256)" $(FACTORY) $(MAX_UINT256) \
+		--account $(VFE_PROPOSER_ACCOUNT) --password "$(PASSWORD)" --rpc-url $(RPC_URL); \
+	$(CAST) send $$rwaFiat "approve(address,uint256)" $(FACTORY) $(MAX_UINT256) \
+		--account $(VFE_PROPOSER_ACCOUNT) --password "$(PASSWORD)" --rpc-url $(RPC_URL); \
+	echo "rehearsing the seed over the live approvals..."; \
+	$(CAST) call $(FACTORY) "seedCurrencyStableLeg(bytes32)" $(ID) --from $(VFE_SENDER) --rpc-url $(RPC_URL); \
+	$(CAST) send $(FACTORY) "seedCurrencyStableLeg(bytes32)" $(ID) \
+		--account $(VFE_PROPOSER_ACCOUNT) --password "$(PASSWORD)" --rpc-url $(RPC_URL)
+
+# The -simulate twin sends nothing: it resolves both legs, refuses a signer that is not the issuer
+# or an id whose G-book is already seeded, and prints the balances, the G-book size and the exact
+# rwaFiat amount the seed will pull. That amount is computed the way the factory computes it, the
+# `W_F` vFiat scaled by the two legs' decimals, with python3 taking the big-integer division bash
+# cannot.
+seed-leg-simulate: check-password check-sender check-rpc check-core check-factory check-currency
+	@set -euo pipefail; \
+	record=$$($(CAST) call $(CORE) "currency(bytes32)$(CURRENCY_PREFIX)" $(ID) --rpc-url $(RPC_URL)); \
+	vFiat=$$(echo "$$record" | sed -n '1p'); \
+	rwaFiat=$$(echo "$$record" | sed -n '7p'); \
+	issuer=$$(echo "$$record" | sed -n '8p'); \
+	hook=$$(echo "$$record" | sed -n '6p' | cut -d, -f5 | tr -d ' )'); \
+	test "$$(echo "$$issuer" | tr 'A-F' 'a-f')" = "$$(echo "$(VFE_SENDER)" | tr 'A-F' 'a-f')" || { echo "error: the signing account is not the currency's issuer: $(VFE_SENDER) vs $$issuer"; exit 1; }; \
+	vFiatBal=$$($(CAST) call $$vFiat "balanceOf(address)(uint256)" $(VFE_SENDER) --rpc-url $(RPC_URL) | cut -d' ' -f1); \
+	rwaFiatBal=$$($(CAST) call $$rwaFiat "balanceOf(address)(uint256)" $(VFE_SENDER) --rpc-url $(RPC_URL) | cut -d' ' -f1); \
+	vFiatDp=$$($(CAST) call $$vFiat "decimals()(uint8)" --rpc-url $(RPC_URL) | cut -d' ' -f1); \
+	rwaFiatDp=$$($(CAST) call $$rwaFiat "decimals()(uint8)" --rpc-url $(RPC_URL) | cut -d' ' -f1); \
+	shares=$$($(CAST) call $$hook "totalShares()(uint256)" --rpc-url $(RPC_URL) | cut -d' ' -f1); \
+	rwaFiatNeed=$$(python3 -c "print($$vFiatBal * 10**$$rwaFiatDp // 10**$$vFiatDp)"); \
+	echo "chain:        $(CHAIN_ID)"; \
+	echo "core:         $(CORE)"; \
+	echo "factory:      $(FACTORY)"; \
+	echo "currency:     $(ID)"; \
+	echo "vFiat (FT):   $$vFiat ($$vFiatDp dp)"; \
+	echo "rwaFiat:      $$rwaFiat ($$rwaFiatDp dp)"; \
+	echo "hook:         $$hook"; \
+	echo "issuer:       $$issuer (the signer)"; \
+	echo "W_F held:     $$vFiatBal [vFiat units]"; \
+	echo "rwaFiat held: $$rwaFiatBal, needed: $$rwaFiatNeed"; \
+	echo "G-book now:   $$shares shares"; \
+	test "$$shares" = "0" || { echo "error: the G-book already holds $$shares shares - this id is seeded"; exit 1; }; \
+	test "$$vFiatBal" != "0" || { echo "error: the issuer holds no vFiat - W_F moved, or the seed already ran"; exit 1; }; \
+	awk -v b="$$rwaFiatBal" -v m="$$rwaFiatNeed" 'BEGIN { if (b+0 < m+0) { print "error: the issuer holds " b " rwaFiat, less than the " m " the seed pulls - top it up first (testnet: make mint-rwa-fiat)" > "/dev/stderr"; exit 1 } }'; \
+	echo "ready: the seed would pull $$vFiatBal vFiat and $$rwaFiatNeed rwaFiat"

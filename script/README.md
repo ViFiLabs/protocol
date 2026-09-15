@@ -14,16 +14,16 @@ in `src/Addresses.sol` (see `docs/sepolia-recon.md` for how each was verified).
 
 | # | Step | Script | Chain | Leaves behind |
 |---|---|---|---|---|
-| 0 | Mocks | `00_SepoliaMocks.s.sol` | 84532 only | mock USDC, feed, fiat leg, AYC vault |
+| 0 | Mocks | `00_SepoliaMocks.s.sol` | 84532 only | mock USDC, feed, rwaFiat leg, AYC vault |
 | 1 | Genesis | `DeployVifi.s.sol` | both | libraries, `MetaVifi`, `ViFiFactory`, `vifiUSDC` |
-| 2 | Fund the float | none (LP deposit) | both | USDC in `A_U`, callable by the core |
+| 2 | Fund the float | Makefile `fund-float` (two `cast` sends) | both | USDC in `A_U`, callable by the core |
 | 3 | Enrol AYC | `02_EnrollAYC.s.sol` | both | `ERC4626Adapter`, bound once and permanently |
 | 4 | Create currency | `03_CreateCurrency.s.sol` | both | FT, RT, both pools, vpAMM position, Issuer `W_F` |
-| 5 | Issuer leg | none (Issuer calls `seedCurrencyStableLeg`) | both | genesis Guarantor shares |
+| 5 | Issuer leg | Makefile `seed-leg` (cast sends) | both | genesis Guarantor shares |
 
-Step 0 has no mainnet counterpart. Steps 1 and 3 to 5 run on both chains; the only per-chain
-inputs are the addresses the scripts resolve themselves, plus `USDC=`, `VAULT=`, `FIAT=` and
-`FEED=` on the testnet.
+Step 0 has no mainnet counterpart. Steps 1 to 5 run on both chains; the only per-chain inputs are
+the addresses resolved from the chain or the committed records, plus the testnet overrides each
+step lists.
 
 ## Prerequisites
 
@@ -47,12 +47,12 @@ make deploy-mocks          CHAIN_ID=84532
 
 Deploys the four dependencies Base Sepolia does not have: `MockUSDC` (6 dp, open mint, mints a
 million to the deployer), `MockAggregator` for the NGN/USD feed (8 dp, opens at 75,576,
-`autoRefresh` so it never goes stale), `MockFiat` for the fiat leg (cNGN, 6 dp, open mint, mints a
-starter balance to the deployer), and `MockERC4626`, a plain OpenZeppelin vault over the mock USDC
+`autoRefresh` so it never goes stale), `MockFiat` for the rwaFiat leg (cNGN, 6 dp, open mint, mints
+a starter balance to the deployer), and `MockERC4626`, a plain OpenZeppelin vault over the mock USDC
 as the AYC venue.
 
 Refuses any chain but `84532` and any sender but `[owner].address`. Prints `USDC=`, `VAULT=`,
-`FIAT=` and `FEED=`, which are steps 1's, 3's and 4's arguments. The mocks are testnet-only by
+`RWA_FIAT=` and `FEED=`, which are steps 1's, 3's and 4's arguments. The mocks are testnet-only by
 construction: the open mints and the settable answer are exactly what makes them unusable
 elsewhere.
 
@@ -84,9 +84,21 @@ singleton holds code; the three libraries are linked. Reads `[owner].address` an
 
 ## Step 2, fund the float
 
-No script, because this is an LP's transaction and the deployer has no reason to hold the
-capital. The only door into `A_U` is `putFloat`, which is `onlyFloatStrategy`, so the deposit is
-`deposit(assets, receiver)` on the strategy step 1 printed as `vifiUSDC`.
+```
+make fund-float-simulate CHAIN_ID=84532 STRATEGY=<vifiUSDC>
+make fund-float          CHAIN_ID=84532 STRATEGY=<vifiUSDC>
+```
+
+Two `cast send`s, because the ERC-4626 deposit moves the asset with `transferFrom`: an approve
+for the strategy, then `deposit(assets, receiver)`. The asset is read off the strategy itself
+(`asset()`), so the approve cannot target another token, and the shares go to the signing account,
+which must hold the USDC. `STRATEGY` is the `vifiUSDC` address step 1 printed, from this chain's
+committed broadcast record. `FLOAT_AMOUNT` defaults to 100,000 USDC and takes a raw 6-dp integer
+(`100000000000`).
+
+The `-simulate` twin sends nothing: it reads the asset, the sender's balance, the current
+allowance and the vault's `maxDeposit`, prints the shares the deposit would mint, and refuses a
+deposit the wallet or the vault cannot take.
 
 Required before step 4: `createCurrency` draws the whole provision out of the float. Not required
 before step 3. On testnet the USDC is the mock step 0 minted to the deployer; on mainnet, from
@@ -114,29 +126,50 @@ vault fails at construction rather than at the first deposit.
 ```
 make create-currency-simulate FACTORY=<ViFiFactory> CHAIN_ID=8453
 make create-currency          FACTORY=<ViFiFactory> CHAIN_ID=8453
-make create-currency          FACTORY=<ViFiFactory> CHAIN_ID=84532 FIAT=<MockFiat> FEED=<MockAggregator>
+make create-currency          FACTORY=<ViFiFactory> CHAIN_ID=84532 RWA_FIAT=<MockFiat> FEED=<MockAggregator>
 ```
 
 Deploys `ChainlinkRateSource` over the feed and `SSAMMHook` at its mined CREATE2 salt, then calls
-`factory.createCurrency`. That call deploys the FT and the RT, opens both pools, mints the vpAMM
-position through the PositionManager, sends the Issuer their `W_F` and draws the provision from
-the float.
+`factory.createCurrency`. That call deploys the vFiat (the FT) and the RT, opens both pools, mints
+the vpAMM position through the PositionManager, sends the Issuer their `W_F` of vFiat and draws the
+provision from the float.
 
 The `-simulate` twin is the currency-file validator: it echoes every resolved value and runs
 `GenesisMath`'s refusals (a zero premium, an infeasible premium) before anything is deployed. Run
 it first. A float short of the provision reverts `DrawExceedsMax` here, in simulation.
 
-Both the fiat leg and the feed are resolved per chain: the mainnet constants refuse supplied
+Both the rwaFiat leg and the feed are resolved per chain: the mainnet constants refuse supplied
 addresses, the testnet requires the mocks. The currency file is resolved per chain too:
 `config/ngn.config.toml` on 8453 and `config/ngn.sepolia.config.toml` on 84532, and both
 provision 100,000 USDC; the testnet float holds the mock, so it carries the mainnet figure.
 
 ## Step 5, the Issuer's leg
 
-`ViFiFactory.seedCurrencyStableLeg(id)` is `onlyIssuer`: it pulls the Issuer's `W_F` and an
-equal-value amount of the fiat leg, and deposits both as the genesis Guarantor shares. No deploy
-script runs it, because the Issuer pays it and the deployer does not hold their tokens. On
-testnet the Issuer needs cNGN from the mock's open `mint`; on mainnet they need the real token.
+```
+make seed-leg-simulate CHAIN_ID=84532 CORE=<MetaVifi> FACTORY=<ViFiFactory> ID=<currency id>
+make seed-leg          CHAIN_ID=84532 CORE=<MetaVifi> FACTORY=<ViFiFactory> ID=<currency id>
+```
+
+`ViFiFactory.seedCurrencyStableLeg(id)` is `onlyIssuer`: it pulls the Issuer's `W_F` of vFiat (the
+FT the core minted to them at genesis) plus the value-matched amount of rwaFiat (the fiat the Issuer
+mints), and deposits both as the genesis Guarantor shares. The target must be signed by the
+currency's issuer, reads both legs off the core's own `currency(id)` record (so the approved tokens
+are the id's own), MAX-approves each, and rehearses the seed with `cast call` between the approvals
+and the seed send, so its exact refusal surfaces before a transaction does. The amounts are the
+factory's to compute, never an operator guess.
+
+The `-simulate` twin sends nothing: it resolves the legs, refuses a signer that is not the issuer or
+an id whose G-book is already seeded, and prints the balances, the G-book size, and the exact
+rwaFiat amount the seed will pull. The Issuer pays this leg, and the step 0 starter mint does not
+cover it at a mainnet-sized provision, so the twin also refuses a short rwaFiat balance and points
+at `mint-rwa-fiat`:
+
+```
+make mint-rwa-fiat CHAIN_ID=84532 RWA_FIAT=<MockFiat> RWA_FIAT_AMOUNT=<the amount the twin printed>
+```
+
+`mint-rwa-fiat` is testnet-only: it calls the mock's open `mint`. On mainnet the Issuer funds the
+leg from their own cNGN balance, and no target mints for them.
 
 ## The router
 
@@ -151,7 +184,7 @@ need the router, so the sequence above stands without it.
 | Uniswap v4 PoolManager, PositionManager | rented | rented |
 | Yearn vault factory, TokenizedStrategy singleton | rented | rented, same addresses |
 | Deterministic-deployment proxy (CREATE2) | canonical | canonical, same address |
-| cNGN, the fiat leg | the real token | `MockFiat` |
+| cNGN, the rwaFiat leg | the real token | `MockFiat` |
 | NGN/USD feed | Chainlink `NGN / USD` | `MockAggregator` |
 | AYC venue | Morpho Steakhouse Prime USDC | `MockERC4626` over the mock USDC |
 | USDS, sUSDS, PSM3 | live, used by `SusdsAdapter` (no script deploys it) | absent, dropped |
