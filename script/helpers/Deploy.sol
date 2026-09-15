@@ -313,7 +313,7 @@ library Deploy {
     /// operator-supplied mock vault on Base Sepolia. A mainnet run REFUSES a supplied vault
     /// rather than dropping it, and an uncovered chain is refused by name.
     function venue(address vault_) internal view returns (address) {
-        if (Addresses.onBase()) {
+        if (Addresses.isMainnet()) {
             require(vault_ == address(0), "vault arg is testnet-only");
             return Addresses.MORPHO_PRIME_USDC;
         }
@@ -344,7 +344,7 @@ library Deploy {
     /// feed on Base mainnet, or the operator-supplied mocks on Base Sepolia. A mainnet run
     /// REFUSES supplied addresses rather than dropping them.
     function currencyLegs(address fiat_, address feed_) internal view returns (address fiat, address feed) {
-        if (Addresses.onBase()) {
+        if (Addresses.isMainnet()) {
             require(fiat_ == address(0) && feed_ == address(0), "mock args are testnet-only");
             return (Addresses.CNGN, Addresses.NGN_USD_FEED);
         }
@@ -355,7 +355,7 @@ library Deploy {
     /// @notice The per-currency TOML for this chain: the mainnet file, or the faucet-sized
     /// testnet sibling. Hand-edited and read-only to scripts either way.
     function currencyConfigPath() internal view returns (string memory) {
-        return Addresses.onBase() ? "config/ngn.config.toml" : "config/ngn.sepolia.config.toml";
+        return Addresses.isMainnet() ? "config/ngn.config.toml" : "config/ngn.sepolia.config.toml";
     }
 
     /// @notice `O_R` for one currency, as a `ChainlinkRateSource` over its aggregator.

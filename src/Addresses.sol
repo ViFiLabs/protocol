@@ -83,24 +83,24 @@ library Addresses {
 
     // ======================================= Chain-resolved views =======================================
 
-    /// @notice True on Base mainnet, false on Base Sepolia, refused on any other chain. The one
+    /// @notice True on Base mainnet, false on Base Sepolia. Any other chain is refused. The one
     /// chain gate: the views below and the scripts' per-chain resolvers both reach it.
-    function onBase() internal view returns (bool) {
+    function isMainnet() internal view returns (bool) {
         if (block.chainid == BASE) return true;
         if (block.chainid == BASE_SEPOLIA) return false;
         revert UnsupportedChain(block.chainid);
     }
 
     function usdc() internal view returns (address) {
-        return onBase() ? USDC : USDC_BASE_SEPOLIA;
+        return isMainnet() ? USDC : USDC_BASE_SEPOLIA;
     }
 
     function poolManager() internal view returns (address) {
-        return onBase() ? POOL_MANAGER : POOL_MANAGER_BASE_SEPOLIA;
+        return isMainnet() ? POOL_MANAGER : POOL_MANAGER_BASE_SEPOLIA;
     }
 
     function positionManager() internal view returns (address) {
-        return onBase() ? POSITION_MANAGER : POSITION_MANAGER_BASE_SEPOLIA;
+        return isMainnet() ? POSITION_MANAGER : POSITION_MANAGER_BASE_SEPOLIA;
     }
 
     uint256 internal constant FORK_BLOCK = 50753601;
