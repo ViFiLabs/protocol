@@ -11,6 +11,7 @@ import {MetaVifi} from "src/MetaVifi.sol";
 import {MetaVifiFloatStrategy} from "src/MetaVifiFloatStrategy.sol";
 import {SSAMMHook} from "src/SSAMMHook.sol";
 import {ViFiFactory} from "src/ViFiFactory.sol";
+import {ViFiRouter} from "src/ViFiRouter.sol";
 import {AirlockLib} from "src/lib/AirlockLib.sol";
 import {TerminationLib} from "src/lib/TerminationLib.sol";
 import {WaterfallLib} from "src/lib/WaterfallLib.sol";
@@ -319,6 +320,36 @@ library Deploy {
     /// so a successful call has already proven the write.
     function bindFloatStrategy(MetaVifi meta, MetaVifiFloatStrategy strategy) internal {
         meta.setFloatStrategy(address(strategy));
+    }
+
+    /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
+    /*                          ViFiRouter                        */
+    /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
+
+    /// @notice The permissionless entry layer, bound to `meta`.
+    /// @dev THE CORE SUPPLIES THE POOLMANAGER, NOT THIS RECIPE. It is what the router unlocks,
+    /// and `MetaVifi`'s own immutable holds the same address, so reading it here is the one
+    /// source of truth rather than a second chain-resolved view that could disagree.
+    /// @dev NO `code.length` GUARD ON `meta`, for `factory`'s reason: the constructor calls
+    /// `meta.poolManager()` and reverts on a codeless contract. The guard belongs at the script
+    /// seam, where the argument is free.
+    function router(MetaVifi meta) internal returns (ViFiRouter) {
+        return new ViFiRouter(address(meta.poolManager()), address(meta));
+    }
+
+    /// @notice Binds the router to the core, one-shot and permanently.
+    /// @dev A SEPARATE FUNCTION FROM `router` FOR `bindFactory`'S REASON: a second transaction
+    /// that must be in the same broadcast, because `setRouter` is `onlyDeployer`. A run that
+    /// deploys the router and stops has left the core unable to mint or exit, since
+    /// `expansion` and `contraction` are `onlyRouter`.
+    /// @dev NO PER-CURRENCY WIRING FOLLOWS IT, which is a property of the core rather than of
+    /// this recipe: `expansion` and `contraction` approve the router per call
+    /// (`src/MetaVifi.sol:650`, `:774`), so a currency created before the router existed works
+    /// the moment this binding lands.
+    /// @dev No readback of `meta.router()`: `setRouter` reverts `RouterAlreadySet` on a second
+    /// call and `ZeroRouter` on the empty one, so a successful call has already proven the write.
+    function bindRouter(MetaVifi meta, ViFiRouter router_) internal {
+        meta.setRouter(address(router_));
     }
 
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/

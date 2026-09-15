@@ -318,10 +318,11 @@ fund-float-simulate: check-password check-sender check-rpc check-strategy
 # read from the chain or from this chain's committed
 # broadcast/DeployVifi.s.sol/$(CHAIN_ID)/run-latest.json. Never from output/.
 #
-# 02 AND 03 ARE LIVE. 01 IS STILL A SKELETON THAT REVERTS `NotImplemented`: its
-# target exists so the invocation is settled and reviewable before the body
-# lands. Nothing downstream depends on it -- createCurrency needs no router --
-# so the sequence DeployVifi -> 02 -> 03 stands on its own.
+# 01, 02 AND 03 ARE LIVE. 01 binds the router, the only address that may mint
+# or exit (`expansion`/`contraction` are `onlyRouter`), so it is what the user
+# routes need and what `createCurrency` does not: the user flows are blocked
+# until it runs, and a currency created before it works once it does, since the
+# core approves the router per call.
 #
 # 03 NEEDS A FUNDED FLOAT AND DOES NOT FUND IT. registerCurrency draws the whole
 # provision out of A_U, and the only way in is putFloat, which is
@@ -346,7 +347,10 @@ check-rwa-fiat:
 	@test "$(RWA_FIAT)" != "0x0000000000000000000000000000000000000000" || { echo "error: RWA_FIAT unset - pass RWA_FIAT=<the currency's rwaFiat leg, the mock on testnet>"; exit 1; }
 	@test "$(RWA_FIAT_AMOUNT)" != "0" || { echo "error: RWA_FIAT_AMOUNT unset - pass the raw amount seed-ssamm-leg-simulate printed"; exit 1; }
 
-# ViFiRouter, plus the one-shot MetaVifi.setRouter in the same broadcast.
+# ViFiRouter, plus the one-shot MetaVifi.setRouter in the same broadcast. The
+# router is the only door that mints or exits, so `usdcToFiat`/`fiatToUsdc` and
+# every user-level flow are blocked until this runs; `createCurrency` does not
+# depend on it.
 #   make deploy-router CORE=0x... CHAIN_ID=8453
 deploy-router-simulate: check-password check-sender check-rpc check-core
 	@$(FORGE) script script/01_Router.s.sol:DeployRouter \

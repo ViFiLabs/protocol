@@ -20,8 +20,9 @@ in `src/Addresses.sol` (see `docs/sepolia-recon.md` for how each was verified).
 | 3 | Enrol AYC | `02_EnrollAYC.s.sol` | both | `ERC4626Adapter`, bound once and permanently |
 | 4 | Create currency | `03_CreateCurrency.s.sol` | both | FT, RT, both pools, vpAMM position, Issuer `W_F` |
 | 5 | Issuer leg | Makefile `seed-ssamm-leg` (cast sends) | both | genesis Guarantor shares |
+| 6 | The router | `01_Router.s.sol` | both | `ViFiRouter`, bound one-shot; unlocks the user routes |
 
-Step 0 has no mainnet counterpart. Steps 1 to 5 run on both chains; the only per-chain inputs are
+Step 0 has no mainnet counterpart. Steps 1 to 6 run on both chains; the only per-chain inputs are
 the addresses resolved from the chain or the committed records, plus the testnet overrides each
 step lists.
 
@@ -145,6 +146,13 @@ provision 100,000 USDC; the testnet float holds the mock, so it carries the main
 
 ## Step 5, the Issuer's leg
 
+mint 18 decimals based rwa fiat amount equal to genesis minted to issuer i.e 1million which is 1000000 but in 18 decimals that is `1000000000000000000000000`
+
+```
+make mint-rwa-fiat CHAIN_ID=84532 RWA_FIAT=<MockFiat> RWA_FIAT_AMOUNT=<the amount the twin printed>
+```
+
+then do the seed leg
 ```
 make seed-ssamm-leg-simulate CHAIN_ID=84532 CORE=<MetaVifi> FACTORY=<ViFiFactory> ID=<currency id>
 make seed-ssamm-leg          CHAIN_ID=84532 CORE=<MetaVifi> FACTORY=<ViFiFactory> ID=<currency id>
@@ -165,19 +173,27 @@ The `-simulate` twin sends nothing: it resolves the legs, refuses a signer that 
 an id whose G-book is already seeded, and prints the balances, the G-book size, and the exact
 rwaFiat amount the seed will pull. The Issuer pays this leg, and the step 0 starter mint does not
 cover it at a mainnet-sized provision, so the twin also refuses a short rwaFiat balance and points
-at `mint-rwa-fiat`:
-
-```
-make mint-rwa-fiat CHAIN_ID=84532 RWA_FIAT=<MockFiat> RWA_FIAT_AMOUNT=<the amount the twin printed>
-```
+at the `mint-rwa-fiat` step above.
 
 `mint-rwa-fiat` is testnet-only: it calls the mock's open `mint`. On mainnet the Issuer funds the
 leg from their own cNGN balance, and no target mints for them.
 
-## The router
+## Step 6, the router
 
-`01_Router.s.sol` is a skeleton whose `run()` reverts `NotImplemented`. `createCurrency` does not
-need the router, so the sequence above stands without it.
+```
+make deploy-router-simulate CORE=<MetaVifi> CHAIN_ID=84532
+make deploy-router          CORE=<MetaVifi> CHAIN_ID=84532
+```
+
+Deploys `ViFiRouter` and calls the one-shot `MetaVifi.setRouter` in the same broadcast. It can run
+any time after step 1 and is independent of steps 2 to 5, but it is the only door for user flows:
+`expansion` and `contraction` are `onlyRouter`, so until it is bound nothing can mint or exit and
+`usdcToFiat` / `fiatToUsdc` are unreachable.
+
+No per-currency wiring follows it. The core approves the router inside each `expansion` and
+`contraction` (`src/MetaVifi.sol:650`, `:774`), so a currency created before the router existed
+works as soon as the binding lands. The routes themselves are permissionless: a test round trip is
+one `cast send` each way, with `minFiatOut` / `minUsdcOut` as the only caller-chosen bounds.
 
 ## Rented against mocked
 
