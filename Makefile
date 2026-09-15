@@ -171,7 +171,10 @@ check-rpc:
 # constructor initializes all three to its deployer.
 #   make deploy-vifi                    # Base Sepolia
 #   make deploy-vifi CHAIN_ID=8453      # Base mainnet
-#   make deploy-vifi CHAIN_ID=31337     # local anvil
+#
+# For a local anvil: start it forked from Base with `--chain-id 8453` and point RPC_BASE at it.
+# A default 31337 anvil is refused `UnsupportedChain`: the rented-address views resolve on
+# `block.chainid`, and 31337 says nothing about which chain was forked.
 deploy-vifi-simulate: check-rpc
 	@$(FORGE) script script/DeployVifi.s.sol:DeployVifi \
 		$(FORGE_SCRIPT_FLAGS) \

@@ -19,11 +19,11 @@ import {Deploy} from "script/helpers/Deploy.sol";
 /// the disposable run report.
 ///
 /// Chain binding lives at the invocation layer: the Makefile recipe pins `--chain-id`, which
-/// forge checks against the RPC before running. The script is chain-agnostic and reads
-/// `block.chainid` only to name the run report. The rented addresses it deploys against are
-/// a Base MAINNET table (`src/Addresses.sol`), and `Deploy.checkRentedInfra` is what refuses
-/// any chain where they hold no code rather than letting the deploy succeed and the protocol
-/// revert on a user's first swap.
+/// forge checks against the RPC before running. The script keeps no chain registry and reads
+/// `block.chainid` only to name the run report: the rented addresses come from
+/// `src/Addresses.sol`'s chain-resolved views, which cover Base mainnet (8453) and Base
+/// Sepolia (84532) and refuse every other chain, and `Deploy.checkRentedInfra` refuses a
+/// covered chain where an address holds no code.
 ///
 /// ---
 ///
@@ -164,9 +164,9 @@ contract DeployVifi is Script {
         console.log("chain:            %s", block.chainid);
         console.log("owner / deployer: %s", owner);
         console.log("RR^max (WAD):     %s", rrMax);
-        console.log("USDC:             %s", Addresses.USDC);
-        console.log("PoolManager:      %s", Addresses.POOL_MANAGER);
-        console.log("PositionManager:  %s", Addresses.POSITION_MANAGER);
+        console.log("USDC:             %s", Addresses.usdc());
+        console.log("PoolManager:      %s", Addresses.poolManager());
+        console.log("PositionManager:  %s", Addresses.positionManager());
         console.log("Yearn singleton:  %s", Addresses.YEARN_TOKENIZED_STRATEGY);
         _logLibraries();
 

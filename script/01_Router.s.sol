@@ -15,8 +15,8 @@ import {ViFiRouter} from "src/ViFiRouter.sol";
 ///    `ZeroMetaVifi`), so a typo'd-but-nonzero address binds a router to nothing and the router
 ///    is not re-pointable. This is the seam guard AGENTS section 7 asks for, and the reason
 ///    the core chains in as an argument rather than being re-derived.
-/// 2. `new ViFiRouter(Addresses.POOL_MANAGER, metaVifi)`. The PoolManager is the rented constant,
-///    the same one `MetaVifi` holds — `checkRentedInfra` covers it.
+/// 2. `new ViFiRouter(Addresses.poolManager(), metaVifi)`. The PoolManager is the rented
+///    chain-resolved view, the same one `MetaVifi` holds — `checkRentedInfra` covers it.
 /// 3. `MetaVifi(metaVifi).setRouter(address(router))`, inside the same broadcast.
 /// 4. Print both addresses and write the `output/` run report.
 ///

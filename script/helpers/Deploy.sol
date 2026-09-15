@@ -156,17 +156,18 @@ library Deploy {
     /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
 
     /// @notice The three rented contracts `MetaVifi`'s constructor stores without calling.
-    /// @dev THIS IS THE GUARD `docs/sepolia-recon.md` EXISTS TO MOTIVATE. `src/Addresses.sol`
-    /// is a Base MAINNET table and the chain is a free input (`--chain-id` / `--rpc-url`), so
-    /// on any other chain these constants "would compile, deploy, and then revert on first
-    /// read" — of the eleven addresses in that table, five have no code at all on Base
-    /// Sepolia. `MetaVifi`'s constructor stores all three without a single call, so nothing
-    /// downstream notices until a user's first swap. Checked here, one frame before the
-    /// broadcast, where it costs a refusal instead of a dead deployment.
+    /// @dev THE READS ARE CHAIN-RESOLVED AND THE EXISTENCE CHECK STILL EARNS ITS PLACE. The
+    /// views in `src/Addresses.sol` pick the row for `block.chainid` and revert
+    /// `UnsupportedChain` on a chain the table does not name, so the free input left here is a
+    /// COVERED chain whose address holds no code — a wrong RPC, a chain that later redeploys,
+    /// or a table edit that was never verified. `MetaVifi`'s constructor stores all three
+    /// without a single call, so nothing downstream notices until a user's first swap.
+    /// Checked here, one frame before the broadcast, where it costs a refusal instead of a
+    /// dead deployment.
     function checkRentedInfra() internal view {
-        require(Addresses.USDC.code.length > 0, "usdc");
-        require(Addresses.POOL_MANAGER.code.length > 0, "poolmanager");
-        require(Addresses.POSITION_MANAGER.code.length > 0, "positionmanager");
+        require(Addresses.usdc().code.length > 0, "usdc");
+        require(Addresses.poolManager().code.length > 0, "poolmanager");
+        require(Addresses.positionManager().code.length > 0, "positionmanager");
     }
 
     /// @notice The three delegatecalled libraries `MetaVifi`'s bytecode carries a link-time
@@ -250,7 +251,7 @@ library Deploy {
     /// `setRouter` or `setAdapter`, each exactly once. Inside a broadcast that is the
     /// `--account` keystore; `resolveOwner` is what holds it to the configured one.
     function metaVifi(uint256 rrMax) internal returns (MetaVifi) {
-        return new MetaVifi(Addresses.USDC, Addresses.POOL_MANAGER, Addresses.POSITION_MANAGER, rrMax);
+        return new MetaVifi(Addresses.usdc(), Addresses.poolManager(), Addresses.positionManager(), rrMax);
     }
 
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
@@ -414,7 +415,7 @@ library Deploy {
         view
         returns (address hook, uint256 salt)
     {
-        bytes memory initcode = abi.encodePacked(type(SSAMMHook).creationCode, abi.encode(Addresses.POOL_MANAGER, a));
+        bytes memory initcode = abi.encodePacked(type(SSAMMHook).creationCode, abi.encode(Addresses.poolManager(), a));
         for (uint256 i = 0; i < HOOK_MINE_LIMIT; i++) {
             salt = startSalt + i;
             hook = HookMiner.computeAddress(deployer, salt, initcode);
@@ -431,6 +432,6 @@ library Deploy {
     /// caller. Nothing asserts the two agree, because nothing needs to: `BaseHook`'s
     /// constructor validates the address it landed on before this function can return.
     function ssammHook(uint256 a, bytes32 salt) internal returns (SSAMMHook) {
-        return new SSAMMHook{salt: salt}(IPoolManager(Addresses.POOL_MANAGER), a);
+        return new SSAMMHook{salt: salt}(IPoolManager(Addresses.poolManager()), a);
     }
 }
