@@ -30,9 +30,14 @@ skip NatSpec, or pre-emptively extract to save bytes. If the layer somehow does 
 move into a linked library — the M10 lever, applied where the gas cost lands on rare governance
 calls instead of a hot path. Never raise `optimizer_runs` to solve it.
 
-**440 tests across 30 suites still pass**, and the gas snapshot diff on `expansion` and
-`contraction` is reported so the pause SLOAD's cost on the hot path is measured rather than
-assumed.
+**452 tests across 31 suites still pass** (verified green at HEAD; the "440 / 30" in
+`docs/extraction-spike.md` is that spike's baseline, like the byte figure above).
+
+The suite needs an archive RPC: `test/ForkFixture.sol:57` reads `RPC_BASE` and reverts rather
+than skipping, by design, so a bare `forge test` reports failing setUps that are a missing fork
+and not a regression. There is no `snapshots/` directory — the Makefile says the POC commits no
+gas snapshots — so the `expansion` / `contraction` cost is measured directly, before and after,
+rather than diffed against a committed baseline.
 
 ## Tasks
 
