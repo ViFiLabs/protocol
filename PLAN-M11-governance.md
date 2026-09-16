@@ -5,7 +5,7 @@
 **Goal:** Replace the single `deployer` gate with canon's five-role access model, renting the
 machinery from OpenZeppelin's `AccessManager` and writing only what no library can hold.
 
-**Spec:** [`DESIGN-governance.md`](DESIGN-governance.md), decisions D68–D80.
+**Spec:** [`DESIGN-governance.md`](DESIGN-governance.md), decisions D68–D81.
 
 ## Why, and why now
 
@@ -95,7 +95,16 @@ Closes #120.
   **not** expire (D76).
 - `terminate` keeps its collateral guard unchanged and permissionless. When that guard does not
   hold, the call must be the Curator with a co-sign already recorded (D74, D75).
-- The guard belongs in `TerminationLib` beside the effect it gates, per that file's own header.
+- **The co-sign guard stays in `MetaVifi.terminate`, beside the collateral guard.** An earlier
+  draft of this bullet said the opposite and misread `src/lib/TerminationLib.sol:33-39`, which
+  says guards stay with the door and the library holds only the effect: "`MetaVifi.terminate`
+  keeps its guard and calls this; a second door adds its own guard and calls the same function."
+  Moving it would also put a DELEGATECALL on *every* `terminate`, including the permissionless
+  collateral door canon calls "mandatory and unvetoable" — ~2,500 gas on the unvetoable path to
+  house a guard only the governance arm uses.
+- Check the governance arm first and short-circuit, so the collateral path pays one extra SLOAD
+  and no external call unless a co-sign exists. Every existing termination error keeps its exact
+  shape.
 
 A co-signed call from a non-Curator must revert, and the collateral arm must stay reachable by
 anyone throughout — both are tests, not comments.

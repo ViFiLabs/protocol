@@ -2,6 +2,7 @@
 pragma solidity 0.8.30;
 
 import {AccessManager} from "@openzeppelin/contracts/access/manager/AccessManager.sol";
+import {IVifiGovernance} from "src/interfaces/IVifiGovernance.sol";
 import {MetaVifi} from "src/MetaVifi.sol";
 import {ViFiFactory} from "src/ViFiFactory.sol";
 
@@ -26,7 +27,7 @@ import {ViFiFactory} from "src/ViFiFactory.sol";
 /// returns `immediate = true` when the caller is the manager itself mid-`execute`
 /// (`AccessManager.sol:147-150`), so a consumer's plain `require(immediate)` honours both the
 /// instant path and a scheduled execution delay without a `consumeScheduledOp` round trip.
-contract VifiGovernance is AccessManager {
+contract VifiGovernance is AccessManager, IVifiGovernance {
     /// @notice The four role holders a deployment appoints, canon's role set less the Keeper.
     /// @dev THERE IS NO KEEPER ROLE AND THAT IS DELIBERATE. Canon's Keeper is the ABSENCE of a
     /// gate -- `markYield`, `realizeForLoss` and `convertExcessHeadroom` are permissionless

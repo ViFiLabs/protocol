@@ -36,6 +36,7 @@ merits, not a move forced by the wall — an in-core layer would fit today. The 
 | D71 | The **pause flag stays in `MetaVifi` storage**, and is the one thing not rented | `AccessManager.setTargetClosed` is per-contract, so it cannot express canon's per-VFE scope, and it never auto-expires. Renting it also puts an external read on every user operation — measured at +1,211 gas, +3.1% on `expansion`. Role checks run on rare governance calls and can afford a cross-contract read; `whenNotPaused` cannot. This was never a bytecode argument and is unaffected by the margin correction above |
 | D72 | Canon's **admission delay and Guardian veto window collapse into one number**: the Curator's execution delay | They are two rows in canon (`vificore` §7.4, both class Gov) because canon assumed an in-core pending store with an explicit veto window. With the queue rented, `cancel()` is available for the whole scheduled period, so the delay *is* the veto window. One config value, not two |
 | D73 | The **1-day execution window is `expiration()` overridden**, not a pending-row store | `AccessManager.expiration()` is `public view virtual`, defaulting to 1 week. Overriding it gives canon's `validAt..validAt+1d` (#149) for free. This is the single largest piece of avoided construction: the whole `submitAction` / pending-row / staleness design becomes a constructor argument |
+| D81 | The **Owner cannot act at a Curator or Allocator door without first granting itself that role** | Not a design choice but `AccessManager`'s behaviour, verified: `hasRole` is plain membership with no admin fallthrough, so `ADMIN_ROLE` is the power to appoint, not to act. It matches canon exactly — the governance spec says the Owner is "the root of the appointment tree; holds no operational power" — and it is better than a silent super-user path, because self-appointment is a transaction and an event a monitor can alert on. Pinned in both directions by test |
 | D74 | Canon's **`onlyCuratorWithGuardianCosign` is two calls on existing surfaces**, not a sixth role | Canon's role set is five and contains no "terminator" (zero corpus hits). The co-sign is a gate, not a principal: `modifier onlyCuratorWithGuardianCosign(bytes32 ccy)` (`vificore:159`). The Guardian records a co-sign; the Curator then calls `terminate`. Modelling it as one 2-of-2 Safe would invent a principal canon does not name and hide *which* two roles acted |
 | D75 | The **governance door reuses `terminate`**, as a second arm beside the collateral door | `TerminationLib`'s own header states the shape: "`MetaVifi.terminate` keeps its guard and calls this; a second door adds its own guard and calls the same function, which is what stops the terminal effect from being written twice." The collateral arm stays permissionless and pause-exempt — canon calls it "mandatory and unvetoable" |
 | D76 | A recorded co-sign **does not expire** | User ruling, 2026-09-16. The hazard it accepts — a co-sign recorded today spent a year later by a key compromised in between — is filed as an open question on docs PR #111 rather than resolved here |
@@ -80,8 +81,11 @@ makes canon's veto literally `cancel()`.
 pause timestamps, the co-sign record and the defend accumulator. The ten `onlyDeployer` sites
 become that one check.
 
-**`TerminationLib`** grows the governance door's guard. Its header already reserves the space:
-"THIS FILE IS SIZED FOR WHAT IS COMING", with ~15 KB of headroom against `MetaVifi`'s 4,806 B.
+**`TerminationLib`** is unchanged by this milestone. Its header draws the boundary the co-sign
+must respect: guards stay with their door, the library holds only the effect the doors share.
+So the co-sign guard sits in `MetaVifi.terminate` beside the collateral guard, and the library
+keeps one terminal effect that neither door rewrites. Housing the guard in the library would
+also put a DELEGATECALL on every `terminate`, including the permissionless collateral door.
 
 ## Role-to-selector mapping
 

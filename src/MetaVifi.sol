@@ -216,6 +216,7 @@ contract MetaVifi is IMetaVifi {
         bool terminated; // Theorem 2 has run on this entry; the venue is closed
         uint256 lockedD; // the terminal rate-lock, canon's `D = P_R + rho` at that moment, WAD
         uint256 pausedUntil; // the Guardian's per-VFE stop; live again at this timestamp
+        uint256 cosignedAt; // the Guardian's co-sign for the governance termination door; never expires
     }
 
     error DrawExceedsMax(uint256 requested, uint256 max);
@@ -265,6 +266,16 @@ contract MetaVifi is IMetaVifi {
     /// `pause(..., 0)` -- a protocol with no emergency stop that reads from the outside as
     /// though it had one.
     error PauseMaxOutOfRange(uint256 pauseMax);
+
+    /// @notice `terminate` was called at a VFE whose collateral door is shut, by a caller who is
+    /// not the Curator or on a currency the Guardian has not co-signed.
+    /// @notice IT IS A SECOND DOOR'S REFUSAL AND NOT A REPLACEMENT FOR THE FIRST'S. A caller who
+    /// is neither sees the COLLATERAL door's own refusal instead -- `ForcedRealizationNotRequired`
+    /// or `LiquidCapacityCovers` -- because the governance arm is checked first and falls through
+    /// silently when it does not apply. That ordering is what keeps every pre-M11 termination
+    /// test measuring exactly what it measured: a keeper at a solvent protocol is still told
+    /// about the collateral condition, not about a role it was never trying to use.
+    error GovernanceDoorShut(bytes32 id, bool cosigned, bool isCurator);
 
     /// @notice The `governance_` constructor argument carries no code.
     /// @notice IT IS CHECKED BECAUSE NOTHING ELSE EVER WILL BE. `i_governance` is immutable and
