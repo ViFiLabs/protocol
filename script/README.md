@@ -48,8 +48,9 @@ more table.
 | 4 | Create currency | `03_CreateCurrency.s.sol` | both | FT, RT, both pools, vpAMM position, Issuer `W_F` |
 | 5 | Issuer leg | Makefile `seed-ssamm-leg` (cast sends) | both | genesis Guarantor shares |
 | 6 | The router | `01_Router.s.sol` | both | `ViFiRouter`, bound one-shot; unlocks the user routes |
+| 7 | The lens | `04_Lens.s.sol` | both | `ViFiLens`, the named read layer over the live core |
 
-Step 0 has no mainnet counterpart. Steps 1 to 6 run on both chains; the only per-chain inputs are
+Step 0 has no mainnet counterpart. Steps 1 to 7 run on both chains; the only per-chain inputs are
 the addresses resolved from the chain or the committed records, plus the testnet overrides each
 step lists.
 
@@ -225,6 +226,22 @@ No per-currency wiring follows it. The core approves the router inside each `exp
 `contraction` (`src/MetaVifi.sol:650`, `:774`), so a currency created before the router existed
 works as soon as the binding lands. The routes themselves are permissionless: a test round trip is
 one `cast send` each way, with `minFiatOut` / `minUsdcOut` as the only caller-chosen bounds.
+
+## Step 7, the read lens
+
+```
+make deploy-lens-simulate CORE=<MetaVifi> CHAIN_ID=84532
+make deploy-lens          CORE=<MetaVifi> CHAIN_ID=84532
+```
+
+Deploys `ViFiLens` over the live core: the named read layer the frontend and the tests consume
+(the spec's StateView pattern). Every getter is a live read over the core's own public surface -
+`aU()`, `currency(id)` - so the lens assumes no storage layout and writes nothing to the core.
+
+No core-side binding and no owner gate: the lens is unprivileged, stateless and replaceable, so
+any account may deploy it and a redeploy supersedes the old one with no core change. Consumers
+pin it by address. `CORE` is the only input, refused (codeless) before the broadcast; the one
+live read the script makes through the lens is the self-test that can fire.
 
 ## Rented against mocked
 

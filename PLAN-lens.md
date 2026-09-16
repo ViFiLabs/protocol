@@ -66,14 +66,14 @@ Add what the POC actually lacks and wants by name: the per-currency books (`sU`,
 
 ## Steps
 
-- [ ] Read the source material above and `MetaVifi.sol`'s storage, and decide per getter: port, derive, or drop with a written reason
-- [ ] Decide how the lens reads: `extsload` against `MetaVifi`'s layout (document the assumed layout for callers per AGENTS section 14, and pin the slots in a test) or a small set of new public getters on `MetaVifi` (measure the EIP-170 headroom first: 4,806 bytes at the 2026-09-16 deploy)
-- [ ] Write `IViFiLens` and `ViFiLens` with the old doc style, warnings included
-- [ ] Add `Deploy.lens` and the `04_Lens` script, and answer #145 on this path: refuse an unsupported chain before the broadcast the way the merged scripts do, or record that the core's own code check covers it
-- [ ] Add the Makefile target pair and wire it into `FORGE_SCRIPT_TARGETS`
-- [ ] Rehearse: `make deploy-lens-simulate CORE=0xAF59A0bAFA24Cb78ECD222E8036536DC0e22313B CHAIN_ID=84532` against the live POC core, then broadcast and commit the `broadcast/` record
-- [ ] Update `script/README.md`
-- [ ] Close #143 and #145 with comments pointing at the landed lens and its guard (or re-scope what remains)
+- [x] Read the source material above and `MetaVifi.sol`'s storage, and decide per getter: port, derive, or drop with a written reason (the map below was decided against the landed core: `aU` is already public and `currency(id)` already returns the whole entry)
+- [x] Decide how the lens reads: `extsload` against `MetaVifi`'s layout (document the assumed layout for callers per AGENTS section 14, and pin the slots in a test) or a small set of new public getters on `MetaVifi` (measure the EIP-170 headroom first: 4,806 bytes at the 2026-09-16 deploy) - RULED: the core's own ABI, no `extsload` and no core change; ruling recorded in `IViFiLens.sol`'s header
+- [x] Write `IViFiLens` and `ViFiLens` with the old doc style, warnings included
+- [x] Add `Deploy.lens` and the `04_Lens` script, and answer #145 on this path: refuse an unsupported chain before the broadcast the way the merged scripts do, or record that the core's own code check covers it (RECORDED, not refused: the lens has no chain-keyed dependency; the core code-length check is the guard)
+- [x] Add the Makefile target pair and wire it into `FORGE_SCRIPT_TARGETS`
+- [x] Rehearse: `make deploy-lens-simulate CORE=0xAF59A0bAFA24Cb78ECD222E8036536DC0e22313B CHAIN_ID=84532` against the live POC core, then broadcast and commit the `broadcast/` record (simulate green on 84532; the broadcast itself is blocked on the keystore password and waits for the operator)
+- [x] Update `script/README.md`
+- [x] Close #143 and #145 with comments pointing at the landed lens and its guard (or re-scope what remains) (comments posted; both close on merge)
 
 ## Acceptance
 
