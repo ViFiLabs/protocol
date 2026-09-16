@@ -20,18 +20,20 @@ timelock is its execution delay; canon's Guardian veto is its `cancel()`; canon'
 execution window is its `expiration()`, overridable. What remains ours is the part no library
 can hold: the per-VFE pause, the state-relative Allocator cap, and the cap clamps.
 
-The constraint that shapes everything: **`MetaVifi` has 192 bytes of margin**
-(`docs/extraction-spike.md:5`), after M10 already spent the extraction lever to buy 4,614 B
-back. A governance layer written in-core does not fit. One rented externally does.
+A note on the byte budget, because an earlier draft of this document got it wrong. M10 bought
+back 4,614 B, leaving `MetaVifi` at **19,770 B with 4,806 B of margin** (measured, `forge build
+--sizes`, `[profile.default]`). The "+192 B" in `docs/extraction-spike.md:5` is that spike's
+*pre-extraction* baseline at `a07d4bd` and is not current state. So renting is a choice on its
+merits, not a move forced by the wall — an in-core layer would fit today. The merits are below.
 
 ## Decisions
 
 | # | Decision | Why |
 |---|---|---|
-| D68 | Governance is a **separate contract, `VifiGovernance`**, not a module inside `MetaVifi` | 192 B of margin cannot hold a role store, an appointment surface and a queue. Canon anticipates this exact move: the vifiUSDC spec discussion names "a future vifiRole contract if EIP-170 forces it", and the governance spec calls relocating the role store "an EIP-170 (bytecode-size) trade" and "the escape hatch if the core approaches the 24,576-byte limit" |
+| D68 | Governance is a **separate contract, `VifiGovernance`**, not a module inside `MetaVifi` | Not a size necessity — there are 4,806 B of margin and an in-core layer would fit. It is a rent-over-build choice: the machinery is audited and unmodified, the first-party audit surface stays small, and one role store serves both `MetaVifi` and a future vault without a second appointment path to keep in sync. Canon sanctions the shape: the vifiUSDC spec discussion names "a future vifiRole contract if EIP-170 forces it", and the governance spec calls relocating the role store "an EIP-170 (bytecode-size) trade" and "the escape hatch if the core approaches the 24,576-byte limit". We are taking the hatch early, while it is cheap, rather than under duress later. The price is a cross-contract read on each governed call — rare by construction, and never on a user path (D71) |
 | D69 | `VifiGovernance` **is** OZ `AccessManager` (inherits it), with a named-role veneer | The rent-don't-build thesis applied to governance. `AccessManager` holds the machinery canon describes — `schedule`/`execute`/`cancel`, per-role execution delays, grant delays, role guardians — audited and unmodified. The veneer is five `uint64` constants and named views so `MetaVifi` and a future vault read `curator()` rather than a role id |
 | D70 | `MetaVifi` is **NOT** `AccessManaged`. It holds an immutable `i_governance` and calls `canCall` | Verified in `AccessManager.sol:146-149`: when the caller is the manager mid-`execute`, `canCall` returns `immediate = true`. So a plain `require(immediate)` handles both the instant path and the scheduled-delay path, with no `consumeScheduledOp` handshake. Critically it also avoids `AccessManaged.setAuthority`, which would let an admin repoint the whole governance layer — an upgrade-shaped power that contradicts D-J |
-| D71 | The **pause flag stays in `MetaVifi` storage**, and is the one thing not rented | `AccessManager.setTargetClosed` is per-contract, so it cannot express canon's per-VFE scope, and it never auto-expires. Renting it also puts an external read on every user operation — measured at +1,211 gas, +3.1% on `expansion`. Role checks run on rare governance calls and can afford a cross-contract read; `whenNotPaused` cannot |
+| D71 | The **pause flag stays in `MetaVifi` storage**, and is the one thing not rented | `AccessManager.setTargetClosed` is per-contract, so it cannot express canon's per-VFE scope, and it never auto-expires. Renting it also puts an external read on every user operation — measured at +1,211 gas, +3.1% on `expansion`. Role checks run on rare governance calls and can afford a cross-contract read; `whenNotPaused` cannot. This was never a bytecode argument and is unaffected by the margin correction above |
 | D72 | Canon's **admission delay and Guardian veto window collapse into one number**: the Curator's execution delay | They are two rows in canon (`vificore` §7.4, both class Gov) because canon assumed an in-core pending store with an explicit veto window. With the queue rented, `cancel()` is available for the whole scheduled period, so the delay *is* the veto window. One config value, not two |
 | D73 | The **1-day execution window is `expiration()` overridden**, not a pending-row store | `AccessManager.expiration()` is `public view virtual`, defaulting to 1 week. Overriding it gives canon's `validAt..validAt+1d` (#149) for free. This is the single largest piece of avoided construction: the whole `submitAction` / pending-row / staleness design becomes a constructor argument |
 | D74 | Canon's **`onlyCuratorWithGuardianCosign` is two calls on existing surfaces**, not a sixth role | Canon's role set is five and contains no "terminator" (zero corpus hits). The co-sign is a gate, not a principal: `modifier onlyCuratorWithGuardianCosign(bytes32 ccy)` (`vificore:159`). The Guardian records a co-sign; the Curator then calls `terminate`. Modelling it as one 2-of-2 Safe would invent a principal canon does not name and hide *which* two roles acted |
@@ -79,7 +81,7 @@ pause timestamps, the co-sign record and the defend accumulator. The ten `onlyDe
 become that one check.
 
 **`TerminationLib`** grows the governance door's guard. Its header already reserves the space:
-"THIS FILE IS SIZED FOR WHAT IS COMING", with ~15 KB of headroom against `MetaVifi`'s 192 B.
+"THIS FILE IS SIZED FOR WHAT IS COMING", with ~15 KB of headroom against `MetaVifi`'s 4,806 B.
 
 ## Role-to-selector mapping
 

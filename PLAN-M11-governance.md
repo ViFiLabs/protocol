@@ -20,10 +20,15 @@ protect: the governance surface starts empty, which is the cheapest moment to re
 
 ## THE GATE
 
-**`MetaVifi` stays under 24,576 B, and the delta is reported.** Margin at HEAD is **+192 bytes**
-(`docs/extraction-spike.md:5`). This is a pass/fail gate, not a footnote. If the layer breaches
-it, writers move into a linked library before anything else is tried — the M10 lever, applied
-where the gas cost lands on rare governance calls instead of a hot path.
+**`MetaVifi` stays under 24,576 B, and the delta is reported.** Measured margin at HEAD is
+**4,806 bytes** (`MetaVifi` 19,770 B; `MetaVifiHarness` 19,885 B, which hits the wall first).
+Note that `docs/extraction-spike.md:5`'s "+192 B" is that spike's pre-extraction baseline at
+`a07d4bd`, not current state — M10 bought back 4,614 B after it was written.
+
+So this is a gate with real room behind it. Report the delta, but do not contort the design,
+skip NatSpec, or pre-emptively extract to save bytes. If the layer somehow does breach, writers
+move into a linked library — the M10 lever, applied where the gas cost lands on rare governance
+calls instead of a hot path. Never raise `optimizer_runs` to solve it.
 
 **440 tests across 30 suites still pass**, and the gas snapshot diff on `expansion` and
 `contraction` is reported so the pause SLOAD's cost on the hot path is measured rather than
