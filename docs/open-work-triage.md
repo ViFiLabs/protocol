@@ -1,8 +1,9 @@
 # Open-work triage, 2026-09-16
 
 A triage of the open work against `main` at `194d881`, the merge of #168: 43 issues and 4 pull
-requests at the time of writing, one of which (#147) was closed by its author the same day. Use it
-to decide what still describes work worth doing.
+requests at the time of writing. Two of those PRs are now closed (#146 by this triage, #147 by its
+author the same day) and issue #51 is rewritten to the target named below. Use it to decide what
+still describes work worth doing.
 
 Method: for each item, the artifacts it names were probed across `src/`, `script/`, `test/`,
 `tooling/`, `buildspecs/` and `docs/`, and cross-checked against the merged history and the
@@ -32,7 +33,7 @@ missing.
 | PR | What it is | Verdict | Why |
 |---|---|---|---|
 | [#142](https://github.com/ViFiLabs/protocol/pull/142) | build: chain core, router, and lens deploy targets | superseded, close | Its targets name `DeployViFiSystem`, `DeployViFiCore` and `DeployViFiLens`, none of which exist on `main`; it conflicts against the whole chain-aware deploy surface, which landed through #168 and the network-config refactor; the `--sender` fix it carries landed as `VIFI_SENDER`; and the Lens it deploys has no contract on `main`. One piece is unique and still wanted, see below |
-| [#146](https://github.com/ViFiLabs/protocol/pull/146) | feat(ayc): reallocate batch over the airlock passages (Resolves #51) | branch superseded, close; feature still owed | **The branch is dead**: all 37 files live in the pre-rewrite tree (`src/ViFiCore.sol`, `src/libraries/Airlock.sol`, `src/libraries/CoreSlots.sol`, `test/utils/LockHarness.sol`, `test/ViFiCoreReallocate.t.sol`, 16 stale snapshot files), none exist on `main`, and the PR is `CONFLICTING`, so no rebase is mechanical. **The feature is not superseded**: `reallocate` has 0 hits on `main`, and the passages the PR composes landed renamed (`markYield`, `pushToHub`, `pullFromHub`, `deployHubToHeadroom`, `convertExcessHeadroom`, `addDepth`/`removeDepth`). The missing slice is the internal `_reallocate(passage, ccy, amount)` edge over them plus the Allocator-gated external batch, which is what issue #51 should now ask for |
+| [#146](https://github.com/ViFiLabs/protocol/pull/146) | feat(ayc): reallocate batch over the airlock passages (Resolves #51) | branch superseded, closed 2026-09-16; feature still owed | **The branch is dead**: all 37 files live in the pre-rewrite tree (`src/ViFiCore.sol`, `src/libraries/Airlock.sol`, `src/libraries/CoreSlots.sol`, `test/utils/LockHarness.sol`, `test/ViFiCoreReallocate.t.sol`, 16 stale snapshot files), none exist on `main`, and the PR was `CONFLICTING`, so no rebase is mechanical. **The feature is not superseded**: `reallocate` has 0 hits on `main`, and the passages the PR composes landed renamed (`markYield`, `pushToHub`, `pullFromHub`, `deployHubToHeadroom`, `convertExcessHeadroom`, `addDepth`/`removeDepth`). The missing slice is the internal `_reallocate(passage, ccy, amount)` edge over them plus the Allocator-gated external batch, which is what issue #51 now asks for |
 | [#147](https://github.com/ViFiLabs/protocol/pull/147) | feat(core): registerCurrency genesis (Resolves #36) | superseded, and already closed by its author on 2026-09-16 | The intent landed in the rewrite: `MetaVifi.registerCurrency` with `GenesisMath` and `ViFiFactory.createCurrency`, exercised by `test/Genesis.t.sol` and live on Base Sepolia. Recorded here so nobody reopens it: issue #36 is done |
 
 **Salvage from #142**: the frontend ABI and address manifest. `tooling/` holds only
