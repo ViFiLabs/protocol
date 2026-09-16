@@ -31,15 +31,20 @@ RPC_URL_8453 ?= $(RPC_BASE)
 RPC_URL_31337 ?= http://127.0.0.1:8545
 RPC_URL = $(RPC_URL_$(CHAIN_ID))
 
-# Script knobs. VFE_SCRIPT_MODE is threaded onto individual deploy recipes.
-VFE_PROPOSER_ACCOUNT ?= vifi
+# The keystore flags every signing call takes: the account's name, and the password. The ONE
+# place the account's name appears, so `VIFI_SENDER`'s derivation and the signatures cannot
+# disagree about which keystore is in use.
+VIFI_ACCOUNT_FLAGS = --account vifi --password "$(PASSWORD)"
 
-# The script's own `msg.sender` comes from --sender; --account only signs, and without --sender
-# forge runs the script as its default sender, which the script's guard refuses. The address is
-# read from the account itself so the two cannot drift. Kept recursive and password-guarded on
-# purpose: it is expanded only when a script recipe uses it, and never calls cast with an empty
-# password, which would block on a prompt while make parses.
-VFE_SENDER = $(if $(PASSWORD),$(shell $(CAST) wallet address --account $(VFE_PROPOSER_ACCOUNT) --password "$(PASSWORD)" 2>/dev/null),)
+# The signer, under one name: the address that keystore resolves to. It is what `--sender` takes,
+# what every guard compares against, and where `fund-float` and `mint-rwa-fiat` deliver. The
+# address is read OFF THE ACCOUNT rather than configured, so it cannot drift from the key that
+# signs; `VIFI_SENDER=0x...` overrides it outright. Kept recursive and password-guarded on
+# purpose: it is expanded only when a recipe uses it, and never calls cast with an empty password,
+# which would block on a prompt while make parses. `--sender` itself is not optional: `--account`
+# only signs, and without `--sender` forge runs a script as its own default sender, which the
+# scripts' guards refuse.
+VIFI_SENDER ?= $(if $(PASSWORD),$(shell $(CAST) wallet address $(VIFI_ACCOUNT_FLAGS) 2>/dev/null),)
 
 # The protocol addresses a network may not rent, resolved by `Deploy.resolve` against
 # `Deploy.networkConfig`: pass one where the network maps none (Base Sepolia, the
@@ -109,7 +114,7 @@ $(FORGE_SCRIPT_TARGETS): compile
 
 # Flags shared by every `forge script` invocation. Keystore account auth, never
 # a raw private key.
-FORGE_SCRIPT_FLAGS ?= --account $(VFE_PROPOSER_ACCOUNT) --sender $(VFE_SENDER) --password $(PASSWORD) \
+FORGE_SCRIPT_FLAGS ?= $(VIFI_ACCOUNT_FLAGS) --sender $(VIFI_SENDER) \
 	--disable-block-gas-limit --slow --delay 100
 
 # One-command bootstrap for a fresh clone. Run once after `git clone`.
@@ -227,12 +232,12 @@ check-rpc:
 # makes forge take the next flag as the password, so the failure is a keystore error that does
 # not name the cause. The account is the keystore this deploy must be signed with.
 check-password:
-	@test -n "$(PASSWORD)" || { echo "error: PASSWORD is unset - export the keystore password for --account $(VFE_PROPOSER_ACCOUNT) in this shell"; exit 1; }
+	@test -n "$(PASSWORD)" || { echo "error: PASSWORD is unset - export the keystore password for the signing account in this shell"; exit 1; }
 
 # Refuse a sender that could not be read off the account. An empty --sender makes forge run the
 # script as its default sender, which the script's guard refuses with a less direct message.
 check-sender:
-	@test -n "$(VFE_SENDER)" || { echo "error: could not read the address of --account $(VFE_PROPOSER_ACCOUNT) - check the keystore and PASSWORD"; exit 1; }
+	@test -n "$(VIFI_SENDER)" || { echo "error: could not read the sender address off the keystore - check VIFI_ACCOUNT_FLAGS and PASSWORD"; exit 1; }
 
 # Step 0, BASE SEPOLIA ONLY. The escrow asset, the rwaFiat leg, the NGN/USD feed and the AYC venue
 # are the four dependencies the chain does not have, and this deploys a mock for each. It prints
@@ -306,9 +311,9 @@ fund-float: check-password check-sender check-rpc check-strategy
 	echo "strategy: $(STRATEGY)"; \
 	echo "amount:   $(FLOAT_AMOUNT) [6 dp]"; \
 	$(CAST) send $(FLOAT_ASSET) "approve(address,uint256)" $(STRATEGY) $(FLOAT_AMOUNT) \
-		--account $(VFE_PROPOSER_ACCOUNT) --password "$(PASSWORD)" --rpc-url $(RPC_URL); \
-	$(CAST) send $(STRATEGY) "deposit(uint256,address)" $(FLOAT_AMOUNT) $(VFE_SENDER) \
-		--account $(VFE_PROPOSER_ACCOUNT) --password "$(PASSWORD)" --rpc-url $(RPC_URL)
+		$(VIFI_ACCOUNT_FLAGS) --rpc-url $(RPC_URL); \
+	$(CAST) send $(STRATEGY) "deposit(uint256,address)" $(FLOAT_AMOUNT) $(VIFI_SENDER) \
+		$(VIFI_ACCOUNT_FLAGS) --rpc-url $(RPC_URL)
 
 # The -simulate twin sends nothing: it reads the asset, the sender's balance, the current allowance
 # and the vault's cap, prints the shares the deposit would mint, and refuses a deposit the wallet or
@@ -317,14 +322,14 @@ fund-float: check-password check-sender check-rpc check-strategy
 # 2**256-1 stays a double instead of overflowing a bash integer.
 fund-float-simulate: check-password check-sender check-rpc check-strategy
 	@set -euo pipefail; \
-	balance=$$($(CAST) call $(FLOAT_ASSET) "balanceOf(address)(uint256)" $(VFE_SENDER) --rpc-url $(RPC_URL) | cut -d' ' -f1); \
-	allowance=$$($(CAST) call $(FLOAT_ASSET) "allowance(address,address)(uint256)" $(VFE_SENDER) $(STRATEGY) --rpc-url $(RPC_URL) | cut -d' ' -f1); \
-	limit=$$($(CAST) call $(STRATEGY) "maxDeposit(address)(uint256)" $(VFE_SENDER) --rpc-url $(RPC_URL) | cut -d' ' -f1); \
+	balance=$$($(CAST) call $(FLOAT_ASSET) "balanceOf(address)(uint256)" $(VIFI_SENDER) --rpc-url $(RPC_URL) | cut -d' ' -f1); \
+	allowance=$$($(CAST) call $(FLOAT_ASSET) "allowance(address,address)(uint256)" $(VIFI_SENDER) $(STRATEGY) --rpc-url $(RPC_URL) | cut -d' ' -f1); \
+	limit=$$($(CAST) call $(STRATEGY) "maxDeposit(address)(uint256)" $(VIFI_SENDER) --rpc-url $(RPC_URL) | cut -d' ' -f1); \
 	shares=$$($(CAST) call $(STRATEGY) "previewDeposit(uint256)(uint256)" $(FLOAT_AMOUNT) --rpc-url $(RPC_URL) | cut -d' ' -f1); \
 	echo "chain:     $(CHAIN_ID)"; \
 	echo "asset:     $(FLOAT_ASSET)"; \
 	echo "strategy:  $(STRATEGY)"; \
-	echo "sender:    $(VFE_SENDER)"; \
+	echo "sender:    $(VIFI_SENDER)"; \
 	echo "amount:    $(FLOAT_AMOUNT) [6 dp], mints $$shares shares"; \
 	echo "balance:   $$balance, allowance: $$allowance, maxDeposit: $$limit"; \
 	awk -v b="$$balance" -v m="$(FLOAT_AMOUNT)" 'BEGIN { if (b+0 < m+0) { print "error: sender holds " b ", less than the deposit " m > "/dev/stderr"; exit 1 } }'; \
@@ -447,8 +452,8 @@ create-currency: check-password check-sender check-rpc check-factory
 # prints the exact `RWA_FIAT_AMOUNT` this takes.
 #   make mint-rwa-fiat CHAIN_ID=84532 RWA_FIAT=0x... RWA_FIAT_AMOUNT=13893299460146
 mint-rwa-fiat: check-password check-sender check-rpc check-rwa-fiat
-	@$(CAST) send $(RWA_FIAT) "mint(address,uint256)" $(VFE_SENDER) $(RWA_FIAT_AMOUNT) \
-		--account $(VFE_PROPOSER_ACCOUNT) --password "$(PASSWORD)" --rpc-url $(RPC_URL)
+	@$(CAST) send $(RWA_FIAT) "mint(address,uint256)" $(VIFI_SENDER) $(RWA_FIAT_AMOUNT) \
+		$(VIFI_ACCOUNT_FLAGS) --rpc-url $(RPC_URL)
 
 # Step 5: the Issuer seeds the G-book, `ViFiFactory.seedCurrencyStableLeg(id)`. Three cast sends
 # from the currency's issuer: MAX approvals for the vFiat (the core's FT, held by the Issuer as
@@ -465,19 +470,19 @@ seed-ssamm-leg: check-password check-sender check-rpc check-core check-factory c
 	issuer=$$(echo "$$record" | sed -n '8p'); \
 	hook=$$(echo "$$record" | sed -n '6p' | cut -d, -f5 | tr -d ' )'); \
 	shares=$$($(CAST) call $$hook "totalShares()(uint256)" --rpc-url $(RPC_URL) | cut -d' ' -f1); \
-	test "$$(echo "$$issuer" | tr 'A-F' 'a-f')" = "$$(echo "$(VFE_SENDER)" | tr 'A-F' 'a-f')" || { echo "error: the signing account is not the currency's issuer: $(VFE_SENDER) vs $$issuer"; exit 1; }; \
+	test "$$(echo "$$issuer" | tr 'A-F' 'a-f')" = "$$(echo "$(VIFI_SENDER)" | tr 'A-F' 'a-f')" || { echo "error: the signing account is not the currency's issuer: $(VIFI_SENDER) vs $$issuer"; exit 1; }; \
 	test "$$shares" = "0" || { echo "error: the G-book already holds $$shares shares - this id is seeded"; exit 1; }; \
 	echo "vFiat (FT): $$vFiat"; \
 	echo "rwaFiat:    $$rwaFiat"; \
 	echo "issuer:     $$issuer (the signer)"; \
 	$(CAST) send $$vFiat "approve(address,uint256)" $(FACTORY) $(MAX_UINT256) \
-		--account $(VFE_PROPOSER_ACCOUNT) --password "$(PASSWORD)" --rpc-url $(RPC_URL); \
+		$(VIFI_ACCOUNT_FLAGS) --rpc-url $(RPC_URL); \
 	$(CAST) send $$rwaFiat "approve(address,uint256)" $(FACTORY) $(MAX_UINT256) \
-		--account $(VFE_PROPOSER_ACCOUNT) --password "$(PASSWORD)" --rpc-url $(RPC_URL); \
+		$(VIFI_ACCOUNT_FLAGS) --rpc-url $(RPC_URL); \
 	echo "rehearsing the seed over the live approvals..."; \
-	$(CAST) call $(FACTORY) "seedCurrencyStableLeg(bytes32)" $(ID) --from $(VFE_SENDER) --rpc-url $(RPC_URL); \
+	$(CAST) call $(FACTORY) "seedCurrencyStableLeg(bytes32)" $(ID) --from $(VIFI_SENDER) --rpc-url $(RPC_URL); \
 	$(CAST) send $(FACTORY) "seedCurrencyStableLeg(bytes32)" $(ID) \
-		--account $(VFE_PROPOSER_ACCOUNT) --password "$(PASSWORD)" --rpc-url $(RPC_URL)
+		$(VIFI_ACCOUNT_FLAGS) --rpc-url $(RPC_URL)
 
 # The -simulate twin sends nothing: it resolves both legs, refuses a signer that is not the issuer
 # or an id whose G-book is already seeded, and prints the G-book size, the `W_F` the seed pulls and
@@ -501,9 +506,9 @@ seed-ssamm-leg-simulate: check-password check-sender check-rpc check-core check-
 	rwaFiatDp=$$($(CAST) call $$rwaFiat "decimals()(uint8)" --rpc-url $(RPC_URL) | cut -d' ' -f1); \
 	wF=$$(python3 -c "a = 10**17 * $$provision * 10**12 // 10**18; print(a * ($$genesisOr + $$premium) // 10**18)"); \
 	rwaFiatNeed=$$(python3 -c "print($$wF // 10**(18 - $$rwaFiatDp))"); \
-	test "$$(echo "$$issuer" | tr 'A-F' 'a-f')" = "$$(echo "$(VFE_SENDER)" | tr 'A-F' 'a-f')" || { echo "error: the signing account is not the currency's issuer: $(VFE_SENDER) vs $$issuer"; exit 1; }; \
-	vFiatBal=$$($(CAST) call $$vFiat "balanceOf(address)(uint256)" $(VFE_SENDER) --rpc-url $(RPC_URL) | cut -d' ' -f1); \
-	rwaFiatBal=$$($(CAST) call $$rwaFiat "balanceOf(address)(uint256)" $(VFE_SENDER) --rpc-url $(RPC_URL) | cut -d' ' -f1); \
+	test "$$(echo "$$issuer" | tr 'A-F' 'a-f')" = "$$(echo "$(VIFI_SENDER)" | tr 'A-F' 'a-f')" || { echo "error: the signing account is not the currency's issuer: $(VIFI_SENDER) vs $$issuer"; exit 1; }; \
+	vFiatBal=$$($(CAST) call $$vFiat "balanceOf(address)(uint256)" $(VIFI_SENDER) --rpc-url $(RPC_URL) | cut -d' ' -f1); \
+	rwaFiatBal=$$($(CAST) call $$rwaFiat "balanceOf(address)(uint256)" $(VIFI_SENDER) --rpc-url $(RPC_URL) | cut -d' ' -f1); \
 	shares=$$($(CAST) call $$hook "totalShares()(uint256)" --rpc-url $(RPC_URL) | cut -d' ' -f1); \
 	echo "chain:          $(CHAIN_ID)"; \
 	echo "core:           $(CORE)"; \
