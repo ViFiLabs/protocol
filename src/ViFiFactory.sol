@@ -281,20 +281,7 @@ contract ViFiFactory {
                 qU: 0,
                 bU: 0,
                 terminated: false,
-                lockedD: 0,
-                // A newborn currency is not a paused one, and the factory could not usefully
-                // say otherwise: `MetaVifi.pause` is the only writer, Guardian-gated, and it
-                // refuses an id the registry does not hold yet. Named here only because
-                // Solidity's struct literal requires every field. `cosignedAt` joins it for the
-                // same reason: `cosignTermination` is its only writer and is Guardian-gated.
-                pausedUntil: 0,
-                cosignedAt: 0,
-                // The Allocator's defend budget opens empty and its window opens unstarted, which
-                // `_chargeDefendBudget` reads as "the window has elapsed" on the first spend --
-                // so the first P6 on a newborn currency opens a fresh window rather than
-                // inheriting one.
-                defendSpent: 0,
-                defendWindowStart: 0
+                lockedD: 0
             }),
             g
         );

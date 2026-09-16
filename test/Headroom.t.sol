@@ -486,7 +486,7 @@ contract HeadroomTest is ForkFixture {
         vm.prank(allocator);
         meta.deployHubToHeadroom(id, DEPLOY);
 
-        assertEq(meta.currency(id).defendSpent, DEPLOY, "the spend accumulated");
+        assertEq(meta.defendSpentOf(id), DEPLOY, "the spend accumulated");
     }
 
     /// @dev And past it, it is refused. The second spend alone is legal; it is the SUM that
@@ -514,7 +514,7 @@ contract HeadroomTest is ForkFixture {
 
         vm.startPrank(allocator);
         meta.deployHubToHeadroom(id, cap);
-        assertEq(meta.currency(id).defendSpent, cap, "exactly the cap is spendable");
+        assertEq(meta.defendSpentOf(id), cap, "exactly the cap is spendable");
         vm.expectPartialRevert(MetaVifi.DefendCapExceeded.selector);
         meta.deployHubToHeadroom(id, 1);
         vm.stopPrank();
@@ -535,7 +535,7 @@ contract HeadroomTest is ForkFixture {
 
         vm.prank(allocator);
         meta.deployHubToHeadroom(id, 1);
-        assertEq(meta.currency(id).defendSpent, 1, "a fresh window starts from zero");
+        assertEq(meta.defendSpentOf(id), 1, "a fresh window starts from zero");
     }
 
     /// @dev And it does NOT roll early. One second before the window closes the accumulator is
@@ -584,7 +584,7 @@ contract HeadroomTest is ForkFixture {
 
         vm.prank(curator);
         meta.deployHubToHeadroom(id, DEPLOY);
-        assertEq(meta.currency(id).defendSpent, 0, "the Curator spent none of the Allocator's budget");
+        assertEq(meta.defendSpentOf(id), 0, "the Curator spent none of the Allocator's budget");
 
         // And the Allocator's own budget is whole: it spends next and the accumulator starts from
         // zero rather than from what the Curator moved. Both spends are sized under the cap
@@ -592,7 +592,7 @@ contract HeadroomTest is ForkFixture {
         // here would leave this one asserting the hub's balance instead of the accumulator.
         vm.prank(allocator);
         meta.deployHubToHeadroom(id, DEPLOY);
-        assertEq(meta.currency(id).defendSpent, DEPLOY, "the Allocator's budget started from zero");
+        assertEq(meta.defendSpentOf(id), DEPLOY, "the Allocator's budget started from zero");
     }
 
     /*  defend-cap fixture  */

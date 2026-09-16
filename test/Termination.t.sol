@@ -1577,10 +1577,10 @@ contract TerminationTest is ForkFixture {
         bytes32 id = _terminable();
         address guardian = _appointGuardian();
 
-        assertEq(meta.currency(id).cosignedAt, 0, "a fresh currency carries no authorisation");
+        assertEq(meta.cosignedAtOf(id), 0, "a fresh currency carries no authorisation");
         vm.prank(guardian);
         meta.cosignTermination(id);
-        assertEq(meta.currency(id).cosignedAt, block.timestamp, "and the co-sign is dated");
+        assertEq(meta.cosignedAtOf(id), block.timestamp, "and the co-sign is dated");
     }
 
     /*  governance-door fixture  */

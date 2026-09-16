@@ -216,10 +216,6 @@ contract MetaVifi is IMetaVifi {
         uint256 bU; // B_U, the beta-share as rent owed to the Guarantor, USDC 6 dp
         bool terminated; // Theorem 2 has run on this entry; the venue is closed
         uint256 lockedD; // the terminal rate-lock, canon's `D = P_R + rho` at that moment, WAD
-        uint256 pausedUntil; // the Guardian's per-VFE stop; live again at this timestamp
-        uint256 cosignedAt; // the Guardian's co-sign for the governance termination door; never expires
-        uint256 defendSpent; // P6 spent by the Allocator inside the current window, USDC 6 dp
-        uint256 defendWindowStart; // when that window opened; the accumulator resets past it
     }
 
     error DrawExceedsMax(uint256 requested, uint256 max);
@@ -598,6 +594,35 @@ contract MetaVifi is IMetaVifi {
     /// reads with.
     uint256 public pausedUntil;
 
+    /// @notice The Guardian's per-VFE stop: this currency is live again at this timestamp.
+    /// @notice THESE FOUR ARE MAPPINGS AND NOT `Currency` FIELDS, AND THAT IS A MEASUREMENT
+    /// RATHER THAN A PREFERENCE. `expansion` delegates its swap leg SYNCHRONOUSLY to the bound
+    /// router (`IRouterSwap.swapRForF`), and `ViFiRouter` opens that call with
+    /// `MetaVifi.Currency memory c = currency(id)` -- a full struct copy, reached from INSIDE
+    /// `expansion`'s own execution rather than by its caller. `contraction` does the same through
+    /// `swapFForRExactOut`. So every field appended to `Currency` is paid for by a cold SLOAD
+    /// plus its ABI encode and decode on EVERY issuance and EVERY exit, whether or not the swap
+    /// path reads it.
+    /// @notice MEASURED, AND IT IS NOT SMALL. Carrying these four as struct fields cost 6,744 gas
+    /// on `expansion` and 6,678 on `contraction` -- about 2,200 per field, bisected one commit at
+    /// a time against a ~271,000 baseline. As mappings that cost is zero, because no swap path
+    /// reads any of them: the pause is read by `whenNotPaused`, the co-sign by `terminate`, and
+    /// the two defend ledgers by `deployHubToHeadroom`.
+    /// @notice SO THE RULE FOR ANYONE ADDING PER-VFE STATE: if a swap path does not read it, it
+    /// does not belong in `Currency`. That struct is not a namespace for everything keyed by
+    /// currency -- it is a payload the router copies twice per user operation.
+    mapping(bytes32 => uint256) public pausedUntilOf;
+
+    /// @notice The Guardian's co-sign for the governance termination door, as a timestamp. Zero
+    /// means none recorded. It never expires (D76) -- see `cosignTermination`.
+    mapping(bytes32 => uint256) public cosignedAtOf;
+
+    /// @notice P6 spent by the Allocator inside the current defend window, USDC 6 dp.
+    mapping(bytes32 => uint256) public defendSpentOf;
+
+    /// @notice When that window opened. The accumulator resets on the first spend past it.
+    mapping(bytes32 => uint256) public defendWindowStartOf;
+
     modifier onlyFloatStrategy() {
         if (msg.sender != floatStrategy) revert NotFloatStrategy();
         _;
@@ -737,7 +762,7 @@ contract MetaVifi is IMetaVifi {
     /// measured reason -- this one hangs on nine doors.
     function _whenNotPaused(bytes32 id) internal view {
         _whenNotPausedGlobally();
-        uint256 until = currencies[id].pausedUntil;
+        uint256 until = pausedUntilOf[id];
         if (block.timestamp < until) revert CurrencyPaused(id, until);
     }
 
@@ -810,7 +835,10 @@ contract MetaVifi is IMetaVifi {
             if (ccy != bytes32(0)) revert PauseScopeMismatch(ccy);
             pausedUntil = until;
         } else {
-            _currency(ccy).pausedUntil = until;
+            // `_currency` for the existence check alone -- the write lands in the mapping beside
+            // the registry rather than in the entry, for the reason `pausedUntilOf` states.
+            _currency(ccy);
+            pausedUntilOf[ccy] = until;
         }
 
         emit IMetaVifi.PauseSet(isGlobal, ccy, until);
@@ -837,8 +865,8 @@ contract MetaVifi is IMetaVifi {
     /// surface for a job the first already does, and canon prints neither.
     /// @param id The VFE whose governance termination door this opens.
     function cosignTermination(bytes32 id) external onlyGovernance {
-        Currency storage c = _currency(id);
-        c.cosignedAt = block.timestamp;
+        _currency(id); // existence, and nothing else -- the record is not a registry field
+        cosignedAtOf[id] = block.timestamp;
         emit IMetaVifi.TerminationCosigned(id, block.timestamp);
     }
 
@@ -1379,7 +1407,7 @@ contract MetaVifi is IMetaVifi {
         // Canon's "Allocator within cap, Curator above it". The Curator is skipped WHOLE -- no
         // check and no accumulation -- so an escalation cannot quietly spend the Allocator's own
         // budget and disarm it for the rest of the window.
-        if (!IVifiGovernance(i_governance).isCurator(msg.sender)) _chargeDefendBudget(c, d);
+        if (!IVifiGovernance(i_governance).isCurator(msg.sender)) _chargeDefendBudget(id, c, d);
         AirlockLib.deployHubToHeadroom(c, d);
     }
 
@@ -1395,16 +1423,16 @@ contract MetaVifi is IMetaVifi {
     /// `S_U` alone. `C_U` is deliberately absent: canon defines it as the derived
     /// over-collateralization `S_U - S_R` and leaves it OUT of the identity, so adding it would
     /// count the same dollars twice and inflate the budget by the purse.
-    function _chargeDefendBudget(Currency storage c, uint256 d) internal {
-        uint256 spent = c.defendSpent;
-        if (block.timestamp >= c.defendWindowStart + i_defendWindow) {
-            c.defendWindowStart = block.timestamp;
+    function _chargeDefendBudget(bytes32 id, Currency storage c, uint256 d) internal {
+        uint256 spent = defendSpentOf[id];
+        if (block.timestamp >= defendWindowStartOf[id] + i_defendWindow) {
+            defendWindowStartOf[id] = block.timestamp;
             spent = 0;
         }
 
         uint256 cap = ((c.sU + c.qU + c.bU + c.hU) * ALLOCATOR_DEFEND_CAP_BPS) / BPS;
         if (spent + d > cap) revert DefendCapExceeded(d, spent, cap);
-        c.defendSpent = spent + d;
+        defendSpentOf[id] = spent + d;
     }
 
     /// @notice Canon's P5 (`core-maths.md:419`), the airlock's convert leg `C_U -> H_U`:
@@ -2028,7 +2056,7 @@ contract MetaVifi is IMetaVifi {
         // calls this; a second door adds its own guard and calls the same function". The library
         // holds the shared EFFECT; each door holds its own guard. Moving it there would also put
         // a DELEGATECALL on the unvetoable arm, which is the one call that must be cheapest.
-        bool governanceDoorOpen = c.cosignedAt != 0 && IVifiGovernance(i_governance).isCurator(msg.sender);
+        bool governanceDoorOpen = cosignedAtOf[id] != 0 && IVifiGovernance(i_governance).isCurator(msg.sender);
 
         if (!governanceDoorOpen) {
             // === REQUIREMENTS: canon's stage-3 door, both halves named separately.
@@ -3032,7 +3060,7 @@ contract MetaVifi is IMetaVifi {
     /// question and one more failure to handle. `pause` itself DOES refuse an unknown id,
     /// which is where that guard belongs -- at the write.
     function isPaused(bytes32 id) external view returns (bool) {
-        return block.timestamp < pausedUntil || block.timestamp < currencies[id].pausedUntil;
+        return block.timestamp < pausedUntil || block.timestamp < pausedUntilOf[id];
     }
 
     /// @notice The configured ceiling on one `pause` call's duration, seconds.
