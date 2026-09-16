@@ -32,6 +32,9 @@ uint256 constant SUSDS_MAX_PREMIUM_BPS = 5_000;
 /// — it reads its addresses off `Addresses.sol` rather than taking them as constructor
 /// arguments. A contract named `SusdsAdapter` whose venue is configurable is a
 /// misconfiguration surface with no use: swapping venues means writing a new adapter.
+/// @dev MAINNET ONLY: Sky has no Base Sepolia deployment — USDS, sUSDS and PSM3 all hold no
+/// code there — so this adapter is never enrolled on 84532 and reads the mainnet constants.
+/// That is also why the base's `usdc` argument is the mainnet one here.
 /// @dev BOTH SWAP BOUNDS ARE ANCHORED ON PAR, NOT ON A LIVE QUOTE, and that is the whole
 /// point of `maxPremiumBps` and its `SUSDS_MAX_PREMIUM_BPS` range. PSM3 prices sUSDS off
 /// `IRateProviderLike(rateProvider).getConversionRate()` (`PSM3.sol:360`, `:373`), and it
@@ -81,10 +84,12 @@ contract SusdsAdapter is BaseAYCAdapter {
     /// the adapter paying.
     uint256 internal immutable maxPremiumBps;
 
-    constructor(address metaVifi_, uint256 maxGainBps_, uint256 maxPremiumBps_) BaseAYCAdapter(metaVifi_, maxGainBps_) {
+    constructor(address metaVifi_, uint256 maxGainBps_, uint256 maxPremiumBps_)
+        BaseAYCAdapter(metaVifi_, Addresses.USDC, maxGainBps_)
+    {
         if (maxPremiumBps_ > SUSDS_MAX_PREMIUM_BPS) revert PremiumBoundTooLoose(maxPremiumBps_);
         maxPremiumBps = maxPremiumBps_;
-        USDC.approve(Addresses.PSM3, type(uint256).max);
+        usdc.approve(Addresses.PSM3, type(uint256).max);
         SUSDS.approve(Addresses.PSM3, type(uint256).max);
     }
 

@@ -19,11 +19,14 @@ import {Deploy} from "script/helpers/Deploy.sol";
 /// the disposable run report.
 ///
 /// Chain binding lives at the invocation layer: the Makefile recipe pins `--chain-id`, which
-/// forge checks against the RPC before running. The script is chain-agnostic and reads
-/// `block.chainid` only to name the run report. The rented addresses it deploys against are
-/// a Base MAINNET table (`src/Addresses.sol`), and `Deploy.checkRentedInfra` is what refuses
-/// any chain where they hold no code rather than letting the deploy succeed and the protocol
-/// revert on a user's first swap.
+/// forge checks against the RPC before running. The rented addresses are this chain's
+/// `Deploy.networkConfig`, and `Deploy.checkRentedInfra` refuses a chain whose PoolManager or
+/// PositionManager holds no code, which includes a chain with no network config at all.
+///
+/// The escrow asset goes through `Deploy.resolve`, the rule every chain-varying address
+/// follows: where the network maps USDC (Base mainnet) `run(address usdc)` must be passed zero,
+/// and where it does not (Base Sepolia, whose float runs over `00_SepoliaMocks`'s
+/// `MockUSDC`) it must be passed the asset. Neither side falls back to the other.
 ///
 /// ---
 ///
@@ -106,12 +109,13 @@ import {Deploy} from "script/helpers/Deploy.sol";
 ///
 /// ## What an operator types
 ///
-///   make deploy-vifi-simulate CHAIN_ID=8453    # dry run, no transactions sent
-///   make deploy-vifi          CHAIN_ID=8453    # broadcast
+///   make deploy-vifi-simulate CHAIN_ID=8453              # dry run, no transactions sent
+///   make deploy-vifi          CHAIN_ID=8453              # broadcast
+///   make deploy-vifi          CHAIN_ID=84532 USDC=0x...  # testnet, over the mock USDC
 ///
 /// which expands to a plain `forge script` with no library flag of any kind:
 ///
-///   forge script script/DeployVifi.s.sol:DeployVifi \
+///   forge script script/DeployVifi.s.sol:DeployVifi --sig "run(address)" 0x... \
 ///     --account vifi --password $PASSWORD --disable-block-gas-limit --slow --delay 100 \
 ///     --rpc-url $RPC_BASE --chain-id 8453 --broadcast
 ///
@@ -142,10 +146,12 @@ contract DeployVifi is Script {
     /// bytecode-size snapshots are the real gate (AGENTS section 11).
     uint256 internal constant EIP170_LIMIT = 24_576;
 
-    function run() public returns (Deployment memory deployment) {
+    function run(address usdc_) public returns (Deployment memory deployment) {
         string memory config = vm.readFile(CONFIG_PATH);
         address owner = Deploy.resolveOwner(config);
         uint256 rrMax = Deploy.resolveRrMax(config);
+        Deploy.NetworkConfig memory network = Deploy.networkConfig(block.chainid);
+        address usdc = Deploy.resolve(network.usdc, usdc_, "usdc");
 
         // Every guard runs BEFORE the broadcast, because every one of them guards an input
         // that is free at the invocation layer rather than one a constructor rejects.
@@ -156,7 +162,7 @@ contract DeployVifi is Script {
         // signed by the wrong keystore account produces a protocol nobody can finish wiring
         // and nothing can re-point, so it is refused here rather than discovered at
         // `02_EnrollAYC`.
-        require(msg.sender == owner, "sender");
+        require(msg.sender == owner, "script broadcaster is not owner");
         Deploy.checkRentedInfra();
         Deploy.checkYearnSingleton();
         Deploy.checkLibraryLinks();
@@ -164,15 +170,15 @@ contract DeployVifi is Script {
         console.log("chain:            %s", block.chainid);
         console.log("owner / deployer: %s", owner);
         console.log("RR^max (WAD):     %s", rrMax);
-        console.log("USDC:             %s", Addresses.USDC);
-        console.log("PoolManager:      %s", Addresses.POOL_MANAGER);
-        console.log("PositionManager:  %s", Addresses.POSITION_MANAGER);
+        console.log("USDC:             %s", usdc);
+        console.log("PoolManager:      %s", network.poolManager);
+        console.log("PositionManager:  %s", network.positionManager);
         console.log("Yearn singleton:  %s", Addresses.YEARN_TOKENIZED_STRATEGY);
         _logLibraries();
 
         // Explicit sender: the keystore account passed via `--account`, never a raw key.
         vm.startBroadcast(owner);
-        MetaVifi metaVifi = Deploy.metaVifi(rrMax);
+        MetaVifi metaVifi = Deploy.metaVifi(rrMax, usdc);
         ViFiFactory factory = Deploy.factory(metaVifi);
         Deploy.bindFactory(metaVifi, factory);
         // The float layer, in the same broadcast for the same reason the factory binding is:

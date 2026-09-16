@@ -3,7 +3,6 @@ pragma solidity 0.8.30;
 
 import {Script} from "@forge-std/Script.sol";
 import {console} from "@forge-std/console.sol";
-import {Addresses} from "src/Addresses.sol";
 import {ERC4626Adapter} from "src/ERC4626Adapter.sol";
 import {MetaVifi} from "src/MetaVifi.sol";
 import {Deploy} from "script/helpers/Deploy.sol";
@@ -34,16 +33,14 @@ import {Deploy} from "script/helpers/Deploy.sol";
 ///
 /// # What this does, in order
 ///
-/// 1. Guards the free inputs, all four before the broadcast: the configured sender, the
-///    `max_gain_bps` config value, the operator-supplied `metaVifi` (`BaseAYCAdapter`'s
-///    constructor only zero-checks it, `BaseAYCAdapter.sol:50`, so a typo'd-but-nonzero
-///    address binds an adapter to nothing and nothing can re-point it) and the venue itself
-///    (a rented Base-mainnet constant, where the chain is the free input — Base Sepolia has
-///    no MetaMorpho vault layer at all, `docs/sepolia-recon.md` §4).
-/// 2. `new ERC4626Adapter(metaVifi, maxGainBps, Addresses.MORPHO_PRIME_USDC)`. The vault is a
-///    constructor argument by design — one adapter type serves Moonwell, Euler or a second
-///    Morpho vault with no new contract — and the constructor already refuses a vault whose
-///    `asset()` is not USDC (`AssetMismatch`), so that is not re-checked here.
+/// 1. Guards the free inputs before the broadcast: the configured sender, `max_gain_bps`, and
+///    the operator-supplied `metaVifi` (`BaseAYCAdapter` only zero-checks it, so a typo'd
+///    nonzero address binds an adapter to nothing and nothing can re-point it). The venue goes
+///    through `Deploy.resolve`: the Morpho vault where `Deploy.networkConfig` maps one (Base
+///    mainnet), the operator's `VAULT=` where it does not (Base Sepolia, `00_SepoliaMocks`'s
+///    `MockERC4626`), with a code check either way.
+/// 2. `new ERC4626Adapter(metaVifi, metaVifi.usdc(), maxGainBps, vault)`. The adapter's asset
+///    is read off the core, and the constructor refuses a vault built over anything else.
 /// 3. `MetaVifi(metaVifi).setAdapter(address(adapter))`, inside the same broadcast, for the same
 ///    one-shot / `onlyDeployer` reason `01_Router` gives for `setRouter`.
 /// 4. Prints the adapter and writes the `output/` run report.
@@ -75,6 +72,10 @@ import {Deploy} from "script/helpers/Deploy.sol";
 ///   make enroll-ayc-simulate CORE=0x... CHAIN_ID=8453
 ///   make enroll-ayc          CORE=0x... CHAIN_ID=8453
 ///
+/// On a network that maps no venue it is passed (one that maps a venue refuses it instead):
+///
+///   make enroll-ayc CORE=0x... CHAIN_ID=84532 VAULT=0x...   # the MockERC4626 00_SepoliaMocks printed
+///
 /// Libraries: `ERC4626Adapter` links against nothing, and this script does not embed
 /// `MetaVifi`'s creation code, so forge deploys no libraries for it.
 contract EnrollAYC is Script {
@@ -88,29 +89,29 @@ contract EnrollAYC is Script {
     string internal constant CONFIG_PATH = "config.toml";
     string internal constant OUTPUT_DIR = "output/deployments/";
 
-    function run(address metaVifi) public returns (Deployment memory deployment) {
+    function run(address metaVifi, address vault_) public returns (Deployment memory deployment) {
         string memory config = vm.readFile(CONFIG_PATH);
         address owner = Deploy.resolveOwner(config);
         uint256 maxGainBps = Deploy.resolveMaxGainBps(config);
+        address vault = Deploy.resolve(Deploy.networkConfig(block.chainid).aycVault, vault_, "vault");
 
-        // `setAdapter` is `onlyDeployer` on whichever key signed `new MetaVifi`, so a run
+        // `setAdapter` is `onlyMetaVifi` on whichever key signed `new MetaVifi`, so a run
         // signed by anyone else deploys an adapter that can never be bound and cannot be
         // re-pointed either. Refused before the first transaction.
-        require(msg.sender == owner, "sender");
+        require(msg.sender == owner, "script broadcaster is not owner");
         // The seam guard AGENTS section 7 asks for, and the reason the core chains in as an
         // argument rather than being re-derived: it is operator-supplied, and the constructor
         // downstream only zero-checks it.
         require(metaVifi.code.length > 0, "metavifi");
-        require(Addresses.MORPHO_PRIME_USDC.code.length > 0, "vault");
 
         console.log("chain:            %s", block.chainid);
         console.log("owner / deployer: %s", owner);
         console.log("MetaVifi:         %s", metaVifi);
-        console.log("venue (4626):     %s", Addresses.MORPHO_PRIME_USDC);
+        console.log("venue (4626):     %s", vault);
         console.log("maxGainBps:       %s", maxGainBps);
 
         vm.startBroadcast(owner);
-        ERC4626Adapter adapter = Deploy.aycAdapter(MetaVifi(metaVifi), maxGainBps);
+        ERC4626Adapter adapter = Deploy.aycAdapter(MetaVifi(metaVifi), maxGainBps, vault);
         Deploy.bindAdapter(MetaVifi(metaVifi), adapter);
         vm.stopBroadcast();
 
@@ -118,11 +119,9 @@ contract EnrollAYC is Script {
         console.log("  code size:      %s bytes", address(adapter).code.length);
         console.log("  bound to core:  setAdapter called in this broadcast - ONE venue, forever");
 
-        _writeRunReport(metaVifi, address(adapter));
+        _writeRunReport(metaVifi, address(adapter), vault);
 
-        deployment = Deployment({
-            adapter: adapter, metaVifi: metaVifi, vault: Addresses.MORPHO_PRIME_USDC, chainId: block.chainid
-        });
+        deployment = Deployment({adapter: adapter, metaVifi: metaVifi, vault: vault, chainId: block.chainid});
     }
 
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
@@ -132,11 +131,11 @@ contract EnrollAYC is Script {
     /// @dev Disposable log of the last run for this chain, written unconditionally: `output/`
     /// is gitignored, so a dry-run or failed-send address recorded here misleads nobody.
     /// Deployed addresses are read from the committed `broadcast/` artifact, never from here.
-    function _writeRunReport(address metaVifi, address adapter) internal {
+    function _writeRunReport(address metaVifi, address adapter, address vault) internal {
         vm.createDir(OUTPUT_DIR, true);
         string memory path = string.concat(OUTPUT_DIR, "ayc.chain_", vm.toString(block.chainid), ".json");
         vm.serializeAddress("report", "meta_vifi", metaVifi);
-        vm.serializeAddress("report", "venue", Addresses.MORPHO_PRIME_USDC);
+        vm.serializeAddress("report", "venue", vault);
         vm.writeJson(vm.serializeAddress("report", "ayc_adapter", adapter), path);
         console.log("report:           %s", path);
     }

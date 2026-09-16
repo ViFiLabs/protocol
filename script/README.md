@@ -1,0 +1,265 @@
+# Deployment runbook
+
+How the system is deployed, component by component, on Base mainnet (`8453`) and Base Sepolia
+(`84532`). The steps are numbered in the order they must run. Each section briefs one step: what
+it deploys, what it reads, and what it refuses.
+
+Chain binding lives here, not in Solidity. Every recipe takes `CHAIN_ID=<id>`, resolves the RPC
+from the `RPC_URL_<id>` table, and passes `--chain-id`, which forge checks against the RPC.
+`CHAIN_ID` defaults to Base Sepolia. Env vars hold RPC URLs, the keystore password, and nothing
+else; operator parameters come from `config.toml`; the protocol's third-party addresses are
+Solidity constants in `src/Addresses.sol` (see `docs/sepolia-recon.md` for how each was verified),
+selected per network (see "Per-chain addresses" below); what a currency pairs against is keyed by
+chain id in that currency's TOML.
+
+## Per-chain addresses
+
+Two kinds of address differ between chains, and each has one home.
+
+**The protocol's**, in `script/helpers/Deploy.sol`. `Deploy.networkConfig(chainId)` names the USDC,
+PoolManager, PositionManager and AYC vault a network rents, with zero where it rents none, and
+`Deploy.resolve` applies one rule to each argument a step takes:
+
+| The network config... | The argument (`USDC=`, `VAULT=`) must be | Resolves to |
+|---|---|---|
+| maps the dependency | unset | the network's address |
+| leaves it zero | set | the argument |
+
+Either mismatch is refused before a transaction is sent, and the result must hold code. Base
+mainnet maps everything, so it takes no arguments. Base Sepolia maps only the v4 PoolManager and
+PositionManager, so it takes both, which are step 0 mocks. Circle's Sepolia USDC is deliberately
+unmapped: its faucet cannot fund the provision. A chain with no network config gets an empty one
+and is refused at the PoolManager check. Adding a network is one more branch in `networkConfig`.
+
+**The currency's**, in `config/ngn.config.toml`. A `[currency.<chainId>]` table carries what the
+currency pairs against on that chain: `rwa` (the rwaFiat leg), `oracle` (the NGN/USD aggregator)
+and the `premium` derived from that oracle. Everything outside those tables is the same currency
+on every chain. A chain with no table is refused before anything deploys. Adding a chain is one
+more table.
+
+## At a glance
+
+| # | Step | Script | Chain | Leaves behind |
+|---|---|---|---|---|
+| 0 | Mocks | `00_SepoliaMocks.s.sol` | chains renting none of the four (84532) | mock USDC, feed, rwaFiat leg, AYC vault |
+| 1 | Genesis | `DeployVifi.s.sol` | both | libraries, `MetaVifi`, `ViFiFactory`, `vifiUSDC` |
+| 2 | Fund the float | Makefile `fund-float` (two `cast` sends) | both | USDC in `A_U`, callable by the core |
+| 3 | Enrol AYC | `02_EnrollAYC.s.sol` | both | `ERC4626Adapter`, bound once and permanently |
+| 4 | Create currency | `03_CreateCurrency.s.sol` | both | FT, RT, both pools, vpAMM position, Issuer `W_F` |
+| 5 | Issuer leg | Makefile `seed-ssamm-leg` (cast sends) | both | genesis Guarantor shares |
+| 6 | The router | `01_Router.s.sol` | both | `ViFiRouter`, bound one-shot; unlocks the user routes |
+
+Step 0 has no mainnet counterpart. Steps 1 to 6 run on both chains; the only per-chain inputs are
+the addresses resolved from the chain or the committed records, plus the testnet overrides each
+step lists.
+
+## Prerequisites
+
+1. Foundry at the pinned version, and `git submodule update --init --recursive`.
+2. A keystore account (`--account vifi`, password in `PASSWORD`) whose address equals
+   `config.toml`'s `[owner].address`. That key becomes the core's permanent `deployer`: every
+   one-shot binder (`setFactory`, `setFloatStrategy`, `setRouter`, `setAdapter`) is gated on it,
+   and the scripts refuse (`"sender"`) before broadcasting anything if it does not match.
+3. ETH for gas on the target chain. Measured on Sepolia: about 0.0002 ETH for steps 0 and 1
+   together.
+4. On mainnet, USDC for the float, at least the provision plus the `zeta` buffer (100,000 USDC
+   with the committed `config/ngn.config.toml`). On testnet no USDC is needed: step 0 mints a
+   million to the deployer.
+
+## Step 0, mocks (Base Sepolia only)
+
+```
+make deploy-mocks-simulate CHAIN_ID=84532
+make deploy-mocks          CHAIN_ID=84532
+```
+
+Deploys the four dependencies Base Sepolia does not have: `MockUSDC` (6 dp, open mint, mints a
+million to the deployer), `MockAggregator` for the NGN/USD feed (8 dp, opens at 75,576,
+`autoRefresh` so it never goes stale), `MockFiat` for the rwaFiat leg (cNGN, 6 dp, open mint, mints
+a starter balance to the deployer), and `MockERC4626`, a plain OpenZeppelin vault over the mock USDC
+as the AYC venue.
+
+Refuses a chain whose network config maps a real USDC or AYC vault (so Base mainnet), and any
+sender but `[owner].address`. Prints `USDC=` and `VAULT=`, which are steps 1's and 3's arguments,
+and the `rwa` / `oracle` pair to record in `config/ngn.config.toml`'s `[currency.<chainId>]` table,
+which step 4 reads. The mocks are testnet-only by
+construction: the open mints and the settable answer are exactly what makes them unusable
+elsewhere.
+
+## Step 1, genesis
+
+```
+make deploy-vifi-simulate CHAIN_ID=84532 USDC=<MockUSDC>   # or 8453
+make deploy-vifi          CHAIN_ID=84532 USDC=<MockUSDC>
+```
+
+Deploys, in one broadcast: the three delegatecalled libraries, `MetaVifi` (the singleton core),
+`ViFiFactory` bound to it, and `MetaVifiFloatStrategy`, which is the `vifiUSDC` an LP deposits
+into, bound to the core.
+
+`USDC=` is the escrow asset, resolved by the per-chain rule: unset on Base mainnet (Circle's USDC),
+step 0's `MockUSDC` on Base Sepolia, which is what lets the testnet fund a mainnet-sized provision.
+A Sepolia run without it is refused rather than bound to Circle's testnet USDC. USDC is the escrow
+asset and never a pool leg, so the pools are unaffected either way.
+
+The libraries come first and need no flag. `MetaVifi` carries eleven link-time placeholders, so
+it cannot be deployed unlinked; forge predeploys the libraries by CREATE2 through the
+deterministic-deployment proxy and patches the addresses in, which is why no `--libraries` flag
+appears anywhere. A redeploy reuses the same addresses. Pinning a wrong address via `--libraries`
+is refused by `Deploy.checkLibraryLinks`.
+
+Guards, all before the first transaction: sender equals `[owner].address`; the escrow asset
+resolves and holds code; the network's PoolManager and PositionManager hold code; Yearn's TokenizedStrategy
+singleton holds code; the three libraries are linked. Reads `[owner].address` and `[core].rr_max`.
+
+## Step 2, fund the float
+
+```
+make fund-float-simulate CHAIN_ID=84532 STRATEGY=<vifiUSDC>
+make fund-float          CHAIN_ID=84532 STRATEGY=<vifiUSDC>
+```
+
+Two `cast send`s, because the ERC-4626 deposit moves the asset with `transferFrom`: an approve
+for the strategy, then `deposit(assets, receiver)`. The asset is read off the strategy itself
+(`asset()`), so the approve cannot target another token, and the shares go to the signing account,
+which must hold the USDC. `STRATEGY` is the `vifiUSDC` address step 1 printed, from this chain's
+committed broadcast record. `FLOAT_AMOUNT` defaults to 100,000 USDC and takes a raw 6-dp integer
+(`100000000000`).
+
+The `-simulate` twin sends nothing: it reads the asset, the sender's balance, the current
+allowance and the vault's `maxDeposit`, prints the shares the deposit would mint, and refuses a
+deposit the wallet or the vault cannot take.
+
+Required before step 4: `createCurrency` draws the whole provision out of the float. Not required
+before step 3. On testnet the USDC is the mock step 0 minted to the deployer; on mainnet, from
+wherever the LP holds it.
+
+## Step 3, enrol the AYC venue
+
+```
+make enroll-ayc CORE=<MetaVifi> CHAIN_ID=8453
+make enroll-ayc CORE=<MetaVifi> CHAIN_ID=84532 VAULT=<MockERC4626>
+```
+
+Deploys `ERC4626Adapter` over the venue and binds it with `setAdapter` in the same broadcast.
+
+`VAULT=` follows the per-chain rule: unset on Base mainnet (`Addresses.MORPHO_PRIME_USDC`), the
+step 0 mock on Base Sepolia. The adapter's asset is read off
+the core, and its constructor refuses a vault whose `asset()` is not that USDC, so a mismatched
+vault fails at construction rather than at the first deposit.
+
+`setAdapter` is one-shot: a second call reverts and there is no re-point. Reads
+`[owner].address` and `[ayc].max_gain_bps`.
+
+## Step 4, create the currency
+
+```
+make create-currency-simulate FACTORY=<ViFiFactory> CHAIN_ID=8453
+make create-currency          FACTORY=<ViFiFactory> CHAIN_ID=8453
+make create-currency          FACTORY=<ViFiFactory> CHAIN_ID=84532
+```
+
+Deploys `ChainlinkRateSource` over the chain's `oracle` and `SSAMMHook` at its mined CREATE2 salt, then calls
+`factory.createCurrency`. That call deploys the vFiat (the FT) and the RT, opens both pools, mints
+the vpAMM position through the PositionManager, sends the Issuer their `W_F` of vFiat and draws the
+provision from the float.
+
+The `-simulate` twin is the currency-file validator: it echoes every resolved value and runs
+`GenesisMath`'s refusals (a zero premium, an infeasible premium) before anything is deployed. Run
+it first. A float short of the provision reverts `DrawExceedsMax` here, in simulation.
+
+`FACTORY` is the only argument. `config/ngn.config.toml` is the currency on every chain, and its
+`[currency.<chainId>]` table is what it pairs against here: on Base mainnet cNGN and Chainlink's
+`NGN / USD`, on Base Sepolia the step 0 `MockFiat` and `MockAggregator`, each with the premium
+derived from that oracle. Both chains provision 100,000 USDC; the testnet float holds the mock, so
+it carries the mainnet figure. Both table addresses must hold code, which is checked before the
+broadcast since no compiler checksums a TOML value.
+
+## Step 5, the Issuer's leg
+
+mint 18 decimals based rwa fiat amount equal to genesis minted to issuer i.e 1million which is 1000000 but in 18 decimals that is `1000000000000000000000000`
+
+```
+make mint-rwa-fiat CHAIN_ID=84532 RWA_FIAT=<MockFiat> RWA_FIAT_AMOUNT=<the amount the twin printed>
+```
+
+then do the seed leg
+```
+make seed-ssamm-leg-simulate CHAIN_ID=84532 CORE=<MetaVifi> FACTORY=<ViFiFactory> ID=<currency id>
+make seed-ssamm-leg          CHAIN_ID=84532 CORE=<MetaVifi> FACTORY=<ViFiFactory> ID=<currency id>
+```
+
+`ViFiFactory.seedCurrencyStableLeg(id)` is `onlyIssuer`: it pulls the Issuer's `W_F` of vFiat (the
+FT the core minted to them at genesis) plus the value-matched amount of rwaFiat (the fiat the Issuer
+mints), and deposits both as the genesis Guarantor shares. Only the ssAMM leg needs this: the vpAMM
+is opened at the parallel price by `createCurrency` and its position is minted to the core in the
+same call, so the vpAMM is funded by the provision rather than by the Issuer.
+
+The target must be signed by the currency's issuer, reads both legs off the core's own
+`currency(id)` record (so the approved tokens are the id's own), MAX-approves each, and rehearses
+the seed with `cast call` between the approvals and the seed send, so its exact refusal surfaces
+before a transaction does. The amounts are the factory's to compute, never an operator guess.
+
+The `-simulate` twin sends nothing: it resolves the legs, refuses a signer that is not the issuer or
+an id whose G-book is already seeded, and prints the balances, the G-book size, and the exact
+rwaFiat amount the seed will pull. The Issuer pays this leg, and the step 0 starter mint does not
+cover it at a mainnet-sized provision, so the twin also refuses a short rwaFiat balance and points
+at the `mint-rwa-fiat` step above.
+
+`mint-rwa-fiat` is testnet-only: it calls the mock's open `mint`. On mainnet the Issuer funds the
+leg from their own cNGN balance, and no target mints for them.
+
+## Step 6, the router
+
+```
+make deploy-router-simulate CORE=<MetaVifi> CHAIN_ID=84532
+make deploy-router          CORE=<MetaVifi> CHAIN_ID=84532
+```
+
+Deploys `ViFiRouter` and calls the one-shot `MetaVifi.setRouter` in the same broadcast. It can run
+any time after step 1 and is independent of steps 2 to 5, but it is the only door for user flows:
+`expansion` and `contraction` are `onlyRouter`, so until it is bound nothing can mint or exit and
+`usdcToFiat` / `fiatToUsdc` are unreachable.
+
+No per-currency wiring follows it. The core approves the router inside each `expansion` and
+`contraction` (`src/MetaVifi.sol:650`, `:774`), so a currency created before the router existed
+works as soon as the binding lands. The routes themselves are permissionless: a test round trip is
+one `cast send` each way, with `minFiatOut` / `minUsdcOut` as the only caller-chosen bounds.
+
+## Rented against mocked
+
+| Dependency | Base mainnet (8453) | Base Sepolia (84532) |
+|---|---|---|
+| USDC | Circle USDC | `MockUSDC` from step 0, so the float holds 100,000 |
+| Uniswap v4 PoolManager, PositionManager | rented | rented |
+| Yearn vault factory, TokenizedStrategy singleton | rented | rented, same addresses |
+| Deterministic-deployment proxy (CREATE2) | canonical | canonical, same address |
+| cNGN, the rwaFiat leg | the real token | `MockFiat` |
+| NGN/USD feed | Chainlink `NGN / USD` | `MockAggregator` |
+| AYC venue | Morpho Steakhouse Prime USDC | `MockERC4626` over the mock USDC |
+| USDS, sUSDS, PSM3 | live, used by `SusdsAdapter` (no script deploys it) | absent, dropped |
+
+`docs/sepolia-recon.md` records the evidence for every row and the reasons for each substitution.
+
+## Where a deployed address lives
+
+The committed record is `broadcast/<Script>.s.sol/<chainId>/run-latest.json`: what was deployed,
+with what calldata, in what order. Read upstream addresses (`CORE=`, `FACTORY=`) from there or
+from the chain. Reports under `output/` are disposable logs of the last run and are never a
+source of truth. On-chain, `MetaVifi.currency(id)` answers the whole registry entry, including
+the position's `tokenId`.
+
+## Config keys
+
+| File | Key | Read by | Meaning |
+|---|---|---|---|
+| `config.toml` | `[owner].address` | every step | the signing key, and the core's permanent `deployer` |
+| `config.toml` | `[core].rr_max` | step 1 | canon's `RR^max`, WAD; `convertExcessHeadroom` harvests above it |
+| `config.toml` | `[ayc].max_gain_bps` | step 3 | ceiling on a venue's reported gain over its cost basis |
+| `config.toml` | `[ayc].susds_max_premium_bps` | nothing here | belongs to `SusdsAdapter`, which no script deploys |
+| `config/ngn.config.toml` | shared keys | step 4 | the NGN currency, the same on every chain |
+| `config/ngn.config.toml` | `[currency.<chainId>]` `rwa`, `oracle`, `premium` | step 4 | what it pairs against on that chain |
+| `.env` | `RPC_BASE`, `RPC_BASE_SEPOLIA`, `PASSWORD` | recipes | infra and secrets only |
+
+`config.toml` and the currency files are hand-edited and read-only to scripts: `vm.writeToml`
+would strip every comment in them, so no script writes them.

@@ -3,7 +3,6 @@ pragma solidity 0.8.30;
 
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {SafeERC20} from "@openzeppelin/contracts/token/ERC20/utils/SafeERC20.sol";
-import {Addresses} from "./Addresses.sol";
 
 /// @notice What every AYC venue shares: the core gate, the cost basis, the plausibility
 /// ceiling, and the USDC-denominated surface the core actually calls. A venue supplies
@@ -22,6 +21,7 @@ abstract contract BaseAYCAdapter {
 
     error NotMetaVifi();
     error ZeroMetaVifi();
+    error ZeroUsdc();
 
     /// @notice The only address that may move this venue's money.
     address internal immutable metaVifi;
@@ -39,22 +39,26 @@ abstract contract BaseAYCAdapter {
     /// not come from the venue being bounded.
     uint256 public principal;
 
-    IERC20 internal constant USDC = IERC20(Addresses.USDC);
+    IERC20 public immutable usdc;
 
     modifier onlyMetaVifi() {
         if (msg.sender != metaVifi) revert NotMetaVifi();
         _;
     }
 
-    constructor(address metaVifi_, uint256 maxGainBps_) {
+    /// @dev An argument rather than a constant, so one adapter bytecode serves Base mainnet and
+    /// Base Sepolia, whose USDC deployments differ. `ERC4626Adapter` proves it matches the vault.
+    constructor(address metaVifi_, address usdc_, uint256 maxGainBps_) {
         if (metaVifi_ == address(0)) revert ZeroMetaVifi();
+        if (usdc_ == address(0)) revert ZeroUsdc();
         metaVifi = metaVifi_;
+        usdc = IERC20(usdc_);
         maxGainBps = maxGainBps_;
     }
 
     /// @notice Takes `usdcIn` from the core and puts it to work in the venue.
     function deposit(uint256 usdcIn) external onlyMetaVifi {
-        USDC.safeTransferFrom(msg.sender, address(this), usdcIn);
+        usdc.safeTransferFrom(msg.sender, address(this), usdcIn);
         _deploy(usdcIn);
         principal += usdcIn;
     }

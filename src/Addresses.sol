@@ -1,9 +1,20 @@
 // SPDX-License-Identifier: MIT
 pragma solidity 0.8.30;
 
-/// @notice Rented Base mainnet addresses. Each carries the evidence that identified it;
-/// evidence is the contract's own answer to a call, never documentation.
+/// @notice Rented addresses, keyed by chain. Evidence is each contract's own answer to a call.
+/// @dev USDS, sUSDS, PSM3, the Morpho vault and the NGN/USD feed are Base mainnet only
+/// (`docs/sepolia-recon.md`). A constant cannot switch on `block.chainid`, so anything that
+/// must work on both chains reads the views below.
 library Addresses {
+    uint256 internal constant BASE = 8453;
+    uint256 internal constant BASE_SEPOLIA = 84532;
+
+    /// @dev Refused by every view for a chain with no row, rather than served a Base address
+    /// that holds no code there.
+    error UnsupportedChain(uint256 chainId);
+
+    // ======================================= Base mainnet (8453) =======================================
+
     // symbol()="USDC", decimals()=6
     address internal constant USDC = 0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913;
     // symbol()="cNGN", decimals()=6
@@ -57,6 +68,40 @@ library Addresses {
     // therefore what `msg.sender` is inside a mined hook's constructor. Pinned by its
     // exact runtime bytecode in `test/Addresses.t.sol`, not by name.
     address internal constant CREATE2_PROXY = 0x4e59b44847b379578588920cA78FbF26c0B4956C;
+
+    // ======================================= Base Sepolia (84532) =======================================
+
+    // symbol()="USDC", decimals()=6. Balances come from Circle's faucet.
+    // https://sepolia.basescan.org/address/0x036CbD53842c5426634e7929541eC2318f3dCF7e
+    address internal constant USDC_BASE_SEPOLIA = 0x036CbD53842c5426634e7929541eC2318f3dCF7e;
+    // 24,009 bytes; owner() answers.
+    // https://sepolia.basescan.org/address/0x05E73354cFDd6745C338b50BcFDfA3Aa6fA03408
+    address internal constant POOL_MANAGER_BASE_SEPOLIA = 0x05E73354cFDd6745C338b50BcFDfA3Aa6fA03408;
+    // name()="Uniswap v4 Positions NFT", poolManager() == POOL_MANAGER_BASE_SEPOLIA.
+    // https://sepolia.basescan.org/address/0x4B2C77d209D3405F41a037Ec6c77F7F5b8e2ca80
+    address internal constant POSITION_MANAGER_BASE_SEPOLIA = 0x4B2C77d209D3405F41a037Ec6c77F7F5b8e2ca80;
+
+    // ======================================= Chain-resolved views =======================================
+
+    /// @notice True on Base mainnet, false on Base Sepolia. Any other chain is refused. The one
+    /// chain gate: the views below and the scripts' per-chain resolvers both reach it.
+    function isMainnet() internal view returns (bool) {
+        if (block.chainid == BASE) return true;
+        if (block.chainid == BASE_SEPOLIA) return false;
+        revert UnsupportedChain(block.chainid);
+    }
+
+    function usdc() internal view returns (address) {
+        return isMainnet() ? USDC : USDC_BASE_SEPOLIA;
+    }
+
+    function poolManager() internal view returns (address) {
+        return isMainnet() ? POOL_MANAGER : POOL_MANAGER_BASE_SEPOLIA;
+    }
+
+    function positionManager() internal view returns (address) {
+        return isMainnet() ? POSITION_MANAGER : POSITION_MANAGER_BASE_SEPOLIA;
+    }
 
     uint256 internal constant FORK_BLOCK = 50753601;
 }

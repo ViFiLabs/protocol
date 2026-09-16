@@ -11,6 +11,7 @@ import {MetaVifi} from "src/MetaVifi.sol";
 import {MetaVifiFloatStrategy} from "src/MetaVifiFloatStrategy.sol";
 import {SSAMMHook} from "src/SSAMMHook.sol";
 import {ViFiFactory} from "src/ViFiFactory.sol";
+import {ViFiRouter} from "src/ViFiRouter.sol";
 import {AirlockLib} from "src/lib/AirlockLib.sol";
 import {TerminationLib} from "src/lib/TerminationLib.sol";
 import {WaterfallLib} from "src/lib/WaterfallLib.sol";
@@ -33,6 +34,17 @@ import {HookMiner} from "v4-periphery/test/shared/HookMiner.sol";
 /// convention `src/` uses.
 library Deploy {
     using stdToml for string;
+
+    /// @notice What one network rents for the protocol itself: every chain-varying address a
+    /// deploy binds, zero where the network has none. Read through `networkConfig`. What a
+    /// CURRENCY pairs against per chain is not here; it is keyed by chain id in that currency's
+    /// own TOML (`resolveCurrency`).
+    struct NetworkConfig {
+        address usdc;
+        address poolManager;
+        address positionManager;
+        address aycVault;
+    }
 
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
     /*                       Configuration                        */
@@ -95,40 +107,33 @@ library Deploy {
         require(bps != 0 && bps <= SUSDS_MAX_PREMIUM_BPS, "susds_max_premium_bps");
     }
 
-    /// @notice One VFE's registration parameters, assembled from its per-currency TOML plus
+    /// @notice The registration parameters on `chainId` of whichever VFE `toml` describes, plus
     /// the two addresses a deploy produces rather than reads.
-    /// @dev `rateSource` and `ssammHook` ARE ARGUMENTS, NOT KEYS, and that is section 8's
-    /// third bucket stated in the signature: both are produced by a deploy (the rate source
-    /// is constructed over a Chainlink aggregator; the hook is CREATE2-mined, because a v4
-    /// hook's permissions are the bottom 14 bits of its own address and no contract can mine
-    /// at runtime). Taking them as arguments is what stops a caller returning a struct with
-    /// two silently-zero address fields.
-    /// @dev `rwaFiat` IS A COMPILE-TIME CONSTANT AND DOES NOT APPEAR IN THE TOML. Which
-    /// fiat a VFE pairs against is ViFi's decision, but the ADDRESS of that fiat is a third
-    /// party's fact — section 8's first bucket — so it lives in `src/Addresses.sol`, where
-    /// solc checksums it and `test/Addresses.t.sol` pins it against the chain. A
-    /// `rwa_fiat_symbol = "CNGN"` key resolved through a Solidity name table is the shape
-    /// section 8 rules out in as many words: a typo has to be a build error, not a lookup
-    /// miss. The cost is that this resolver is per-currency rather than generic, which is
-    /// why the currency scripts are numbered — see `script/03_CreateCurrency.s.sol`.
-    function resolveNgnCurrency(string memory toml, address rateSource, address ssammHook)
+    /// @dev CURRENCY-AGNOSTIC: every currency file shares one schema (`[currency]` and its
+    /// subtables), so one resolver serves NGN and any sibling `config/<xxx>.config.toml`.
+    /// @dev `rateSource` and `ssammHook` are ARGUMENTS because the deploy produces both (the
+    /// rate source over `resolveCurrencyOracle`'s aggregator, the hook at a mined salt). The
+    /// rwaFiat leg and the premium come from the `[currency.<chainId>]` table, the part of a
+    /// currency that differs by chain; everything else is shared across chains.
+    function resolveCurrency(string memory toml, uint256 chainId, address rateSource_, address ssammHook_)
         internal
-        pure
+        view
         returns (ViFiFactory.CurrencyParams memory p)
     {
+        string memory chain = _currencyChainTable(toml, chainId);
         p.name = toml.readString(".currency.name");
         p.symbol = toml.readString(".currency.symbol");
-        p.rwaFiat = Addresses.CNGN;
-        p.rateSource = rateSource;
+        p.rwaFiat = toml.readAddress(string.concat(chain, ".rwa"));
+        p.rateSource = rateSource_;
         p.issuer = toml.readAddress(".currency.issuer");
         p.provision = _tolerantUint(toml, ".currency.genesis.provision");
-        p.premium = _tolerantUint(toml, ".currency.genesis.premium");
+        p.premium = _tolerantUint(toml, string.concat(chain, ".premium"));
         p.buffer = _tolerantUint(toml, ".currency.genesis.buffer");
         p.gamma = _tolerantUint(toml, ".currency.fee.gamma");
         p.alphaBps = _tolerantUint(toml, ".currency.fee.alpha_bps");
         p.ssammA = _tolerantUint(toml, ".currency.ssamm.amplification");
         p.ssammFee = _tolerantUint(toml, ".currency.ssamm.fee");
-        p.ssammHook = ssammHook;
+        p.ssammHook = ssammHook_;
         p.vpammFee = uint24(_tolerantUint(toml, ".currency.vpamm.fee"));
         p.vpammTickSpacing = int24(toml.readInt(".currency.vpamm.tick_spacing"));
 
@@ -136,6 +141,21 @@ library Deploy {
         // receives `W_F` and is the sole address that may ever call `seedCurrencyStableLeg`, and
         // `createCurrency` will hand the mint to the zero address without complaint.
         require(p.issuer != address(0), "issuer");
+    }
+
+    /// @notice The aggregator the `ChainlinkRateSource` of whichever VFE `toml` describes is built
+    /// over on `chainId`, from its `[currency.<chainId>].oracle`.
+    /// @dev Separate from `resolveCurrency` because the rate source must exist before the
+    /// registration parameters can name it.
+    function resolveCurrencyOracle(string memory toml, uint256 chainId) internal view returns (address) {
+        return toml.readAddress(string.concat(_currencyChainTable(toml, chainId), ".oracle"));
+    }
+
+    /// @dev The `[currency.<chainId>]` table's key path, refused by name when the currency has
+    /// no table for this chain rather than surfacing as a parse error on its first key.
+    function _currencyChainTable(string memory toml, uint256 chainId) private view returns (string memory chain) {
+        chain = string.concat(".currency.", StdConstants.VM.toString(chainId));
+        require(StdConstants.VM.keyExistsToml(toml, chain), "currency: no table for this chain");
     }
 
     /// @dev TOML's integer range cannot hold a WAD (`i64` tops out near 9.22e18), so the
@@ -152,21 +172,61 @@ library Deploy {
     }
 
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
+    /*                     Network resolution                     */
+    /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
+
+    /// @notice The network config for `chainId`. A chain with none gets an empty one rather
+    /// than a revert, so every dependency there is the operator's to supply.
+    /// @dev THE ONE PLACE A CHAIN ID SELECTS A PROTOCOL ADDRESS; adding a network is one more
+    /// branch here and nothing else. The addresses are `src/Addresses.sol`'s evidence-carrying
+    /// constants, only selected here. A zero field is not a gap: it is the dependency the
+    /// network does not rent, which `resolve` then requires as an argument.
+    /// @dev BASE SEPOLIA LEAVES USDC UNMAPPED ON PURPOSE, though Circle deploys it there: its
+    /// faucet cannot fund a mainnet-sized provision, so the testnet runs over the
+    /// `00_SepoliaMocks` `MockUSDC` and a run that forgets `USDC=` is refused, not rebound.
+    function networkConfig(uint256 chainId) internal pure returns (NetworkConfig memory network) {
+        if (chainId == Addresses.BASE) {
+            network = NetworkConfig({
+                usdc: Addresses.USDC,
+                poolManager: Addresses.POOL_MANAGER,
+                positionManager: Addresses.POSITION_MANAGER,
+                aycVault: Addresses.MORPHO_PRIME_USDC
+            });
+        } else if (chainId == Addresses.BASE_SEPOLIA) {
+            network.poolManager = Addresses.POOL_MANAGER_BASE_SEPOLIA;
+            network.positionManager = Addresses.POSITION_MANAGER_BASE_SEPOLIA;
+        }
+    }
+
+    /// @notice One chain-varying dependency, resolved by the same rule on every chain: the
+    /// network's address where it rents one, the operator's argument where it does not.
+    /// @dev BOTH MISMATCHES REFUSE rather than pick a side. A supplied address over a mapped
+    /// one is refused, so a mainnet run cannot be pointed at a mock; a missing address over an
+    /// unmapped one is refused, so a testnet run cannot fall back to a token it never meant.
+    /// The result must hold code because every constructor downstream only zero-checks it.
+    function resolve(address mapped, address supplied, string memory name) internal view returns (address resolved) {
+        if (mapped != address(0)) {
+            require(supplied == address(0), string.concat(name, ": mapped on this chain, drop the argument"));
+            resolved = mapped;
+        } else {
+            require(supplied != address(0), string.concat(name, ": unmapped on this chain, pass it"));
+            resolved = supplied;
+        }
+        require(resolved.code.length > 0, name);
+    }
+
+    /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
     /*                   Pre-broadcast guards                     */
     /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
 
-    /// @notice The three rented contracts `MetaVifi`'s constructor stores without calling.
-    /// @dev THIS IS THE GUARD `docs/sepolia-recon.md` EXISTS TO MOTIVATE. `src/Addresses.sol`
-    /// is a Base MAINNET table and the chain is a free input (`--chain-id` / `--rpc-url`), so
-    /// on any other chain these constants "would compile, deploy, and then revert on first
-    /// read" — of the eleven addresses in that table, five have no code at all on Base
-    /// Sepolia. `MetaVifi`'s constructor stores all three without a single call, so nothing
-    /// downstream notices until a user's first swap. Checked here, one frame before the
-    /// broadcast, where it costs a refusal instead of a dead deployment.
+    /// @notice The two rented contracts `MetaVifi`'s constructor stores without calling.
+    /// @dev Refuses a chain with no network config as readily as a wrong RPC or a stale edit: a
+    /// zero address holds no code either, and both would otherwise surface on a user's first
+    /// swap rather than here. The escrow asset is not here because `resolve` already checks it.
     function checkRentedInfra() internal view {
-        require(Addresses.USDC.code.length > 0, "usdc");
-        require(Addresses.POOL_MANAGER.code.length > 0, "poolmanager");
-        require(Addresses.POSITION_MANAGER.code.length > 0, "positionmanager");
+        NetworkConfig memory network = networkConfig(block.chainid);
+        require(network.poolManager.code.length > 0, "poolmanager");
+        require(network.positionManager.code.length > 0, "positionmanager");
     }
 
     /// @notice The three delegatecalled libraries `MetaVifi`'s bytecode carries a link-time
@@ -239,18 +299,22 @@ library Deploy {
     /*                          MetaVifi                          */
     /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
 
-    /// @notice The singleton core, bound to the rented Base infra and to canon's `RR^max`.
+    /// @notice The singleton core, bound to this chain's rented v4 infra, to the escrow asset
+    /// `usdc`, and to canon's `RR^max`.
     /// @dev NO POST-DEPLOY READBACK, the v4-periphery `01_PoolManager` shape: `usdc`,
     /// `poolManager`, `positionManager` and `rrMax` are all constructor-set immutables, so
-    /// re-reading any of them can only ever agree. The free inputs are the three rented
-    /// addresses and `rrMax`, guarded by `checkRentedInfra` and by the constructor's own
-    /// `RrMaxBelowPar` respectively — both before a transaction is sent.
+    /// re-reading any of them can only ever agree. The free inputs are the two rented
+    /// addresses, `usdc` and `rrMax`, guarded by `checkRentedInfra`, by the caller's `resolve`
+    /// and by the constructor's own `RrMaxBelowPar` respectively — all before a transaction is
+    /// sent. USDC is the escrow asset, never a pool leg, so a mock one changes nothing about the
+    /// pools; the AYC vault must be built over the same address, which `ERC4626Adapter` enforces.
     /// @dev THE CALLER'S IDENTITY IS THE REAL ARGUMENT. `msg.sender` here becomes the core's
     /// `deployer`, the only address that may ever call `setFloatStrategy`, `setFactory`,
     /// `setRouter` or `setAdapter`, each exactly once. Inside a broadcast that is the
     /// `--account` keystore; `resolveOwner` is what holds it to the configured one.
-    function metaVifi(uint256 rrMax) internal returns (MetaVifi) {
-        return new MetaVifi(Addresses.USDC, Addresses.POOL_MANAGER, Addresses.POSITION_MANAGER, rrMax);
+    function metaVifi(uint256 rrMax, address usdc) internal returns (MetaVifi) {
+        NetworkConfig memory network = networkConfig(block.chainid);
+        return new MetaVifi(usdc, network.poolManager, network.positionManager, rrMax);
     }
 
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
@@ -320,25 +384,44 @@ library Deploy {
     }
 
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
+    /*                          ViFiRouter                        */
+    /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
+
+    /// @notice The permissionless entry layer, bound to `meta`.
+    /// @dev THE CORE SUPPLIES THE POOLMANAGER, NOT THIS RECIPE. It is what the router unlocks,
+    /// and `MetaVifi`'s own immutable holds the same address, so reading it here is the one
+    /// source of truth rather than a second chain-resolved view that could disagree.
+    /// @dev NO `code.length` GUARD ON `meta`, for `factory`'s reason: the constructor calls
+    /// `meta.poolManager()` and reverts on a codeless contract. The guard belongs at the script
+    /// seam, where the argument is free.
+    function router(MetaVifi meta) internal returns (ViFiRouter) {
+        return new ViFiRouter(address(meta.poolManager()), address(meta));
+    }
+
+    /// @notice Binds the router to the core, one-shot and permanently.
+    /// @dev A SEPARATE FUNCTION FROM `router` FOR `bindFactory`'S REASON: a second transaction
+    /// that must be in the same broadcast, because `setRouter` is `onlyDeployer`. A run that
+    /// deploys the router and stops has left the core unable to mint or exit, since
+    /// `expansion` and `contraction` are `onlyRouter`.
+    /// @dev NO PER-CURRENCY WIRING FOLLOWS IT, which is a property of the core rather than of
+    /// this recipe: `expansion` and `contraction` approve the router per call
+    /// (`src/MetaVifi.sol:650`, `:774`), so a currency created before the router existed works
+    /// the moment this binding lands.
+    /// @dev No readback of `meta.router()`: `setRouter` reverts `RouterAlreadySet` on a second
+    /// call and `ZeroRouter` on the empty one, so a successful call has already proven the write.
+    function bindRouter(MetaVifi meta, ViFiRouter router_) internal {
+        meta.setRouter(address(router_));
+    }
+
+    /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
     /*                        AYC adapter                         */
     /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
 
-    /// @notice The yielding-collateral venue, as an ERC-4626 adapter over
-    /// `Addresses.MORPHO_PRIME_USDC`.
-    /// @dev NO POST-DEPLOY READBACK, AND ONE CHECK DELIBERATELY NOT REPEATED: the
-    /// constructor already reads `vault_.asset()` and reverts `AssetMismatch` on anything
-    /// but USDC, so the venue's denomination is proven by the construction itself. The free
-    /// inputs are `maxGainBps` (guarded in `resolveMaxGainBps`), the core (a `code.length`
-    /// guard at the script's seam, since `BaseAYCAdapter` only zero-checks it) and the chain
-    /// (a `code.length` guard on the vault, which has no MetaMorpho layer to point at
-    /// outside Base mainnet).
-    /// @dev THE VENUE IS A COMPILE-TIME CONSTANT HERE WHILE `ERC4626Adapter` TAKES IT AS AN
-    /// ARGUMENT, and both are right. The contract is named for an interface, so one
-    /// deployment shape serves Moonwell, Euler or a second Morpho vault with no new code;
-    /// this function is a deploy recipe, and which vault ViFi rents is section 8's first
-    /// bucket — a third party's address, checksummed by solc rather than looked up.
-    function aycAdapter(MetaVifi meta, uint256 maxGainBps) internal returns (ERC4626Adapter) {
-        return new ERC4626Adapter(address(meta), maxGainBps, Addresses.MORPHO_PRIME_USDC);
+    /// @notice The yielding-collateral venue, as an ERC-4626 adapter over `vault`.
+    /// @dev The adapter's asset is read off the core, so this recipe cannot disagree with the
+    /// contract that funds it: `AssetMismatch` is what refuses a vault built over anything else.
+    function aycAdapter(MetaVifi meta, uint256 maxGainBps, address vault) internal returns (ERC4626Adapter) {
+        return new ERC4626Adapter(address(meta), address(meta.usdc()), maxGainBps, vault);
     }
 
     /// @notice Binds the adapter to the core as THE approved venue, one-shot and permanently.
@@ -354,11 +437,9 @@ library Deploy {
     /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
 
     /// @notice `O_R` for one currency, as a `ChainlinkRateSource` over its aggregator.
-    /// @dev The feed is an argument rather than `Addresses.NGN_USD_FEED` inlined: the
-    /// contract is per-currency and the constant that names WHICH currency belongs in the
-    /// numbered script, alongside the matching `Addresses.CNGN` — see
-    /// `script/03_CreateCurrency.s.sol` for why a `feed = "0x..."` TOML key is the shape
-    /// section 8 rules out.
+    /// @dev The feed is an argument rather than inlined: the contract is per-currency, and the
+    /// numbered script reads WHICH feed from the currency TOML's chain table
+    /// (`resolveCurrencyOracle`).
     /// @dev The constructor stores the feed WITHOUT CALLING IT (`maxAge` is a literal), so a
     /// codeless aggregator deploys clean here and reverts on the first `rate()` — which is
     /// `createCurrency`'s own first read. Hence the `code.length` guard at the script's seam.
@@ -414,7 +495,7 @@ library Deploy {
         view
         returns (address hook, uint256 salt)
     {
-        bytes memory initcode = abi.encodePacked(type(SSAMMHook).creationCode, abi.encode(Addresses.POOL_MANAGER, a));
+        bytes memory initcode = abi.encodePacked(type(SSAMMHook).creationCode, abi.encode(_poolManager(), a));
         for (uint256 i = 0; i < HOOK_MINE_LIMIT; i++) {
             salt = startSalt + i;
             hook = HookMiner.computeAddress(deployer, salt, initcode);
@@ -431,6 +512,13 @@ library Deploy {
     /// caller. Nothing asserts the two agree, because nothing needs to: `BaseHook`'s
     /// constructor validates the address it landed on before this function can return.
     function ssammHook(uint256 a, bytes32 salt) internal returns (SSAMMHook) {
-        return new SSAMMHook{salt: salt}(IPoolManager(Addresses.POOL_MANAGER), a);
+        return new SSAMMHook{salt: salt}(IPoolManager(_poolManager()), a);
+    }
+
+    /// @dev The PoolManager a hook binds, refused on a chain with none: a hook mined against
+    /// the zero address would deploy clean and fail only at the pool's initialization.
+    function _poolManager() private view returns (address pm) {
+        pm = networkConfig(block.chainid).poolManager;
+        require(pm != address(0), "poolmanager");
     }
 }

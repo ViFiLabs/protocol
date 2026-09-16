@@ -4,7 +4,6 @@ pragma solidity 0.8.30;
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {IERC4626} from "@openzeppelin/contracts/interfaces/IERC4626.sol";
 import {BaseAYCAdapter} from "./BaseAYCAdapter.sol";
-import {Addresses} from "./Addresses.sol";
 
 /// @notice Any ERC-4626 vault whose `asset()` is already USDC, reached as an AYC venue. The
 /// default venue is Morpho's Steakhouse Prime USDC (`Addresses.MORPHO_PRIME_USDC`), but nothing
@@ -21,18 +20,19 @@ import {Addresses} from "./Addresses.sol";
 /// whole point is that one deployment shape serves many vaults — so the address is an argument,
 /// and the constructor checks it rather than trusting it.
 contract ERC4626Adapter is BaseAYCAdapter {
-    /// @dev The venue does not speak USDC, so this adapter's core surface would be denominated
-    /// in one asset while the vault settled in another — every valuation silently wrong by an
-    /// exchange rate nobody applied. Checked at construction because it is immutable thereafter.
+    /// @dev The vault settles in a different asset than the core does, so every valuation would
+    /// silently carry an exchange rate nobody applied. Checked at construction; immutable after.
     error AssetMismatch(address expected, address actual);
 
     IERC4626 public immutable vault;
 
-    constructor(address metaVifi_, uint256 maxGainBps_, address vault_) BaseAYCAdapter(metaVifi_, maxGainBps_) {
+    constructor(address metaVifi_, address usdc_, uint256 maxGainBps_, address vault_)
+        BaseAYCAdapter(metaVifi_, usdc_, maxGainBps_)
+    {
         address a = IERC4626(vault_).asset();
-        if (a != Addresses.USDC) revert AssetMismatch(Addresses.USDC, a);
+        if (a != usdc_) revert AssetMismatch(usdc_, a);
         vault = IERC4626(vault_);
-        USDC.approve(vault_, type(uint256).max);
+        usdc.approve(vault_, type(uint256).max);
     }
 
     /// @dev A 4626 `withdraw` settles in the transaction that asks for it — no queue, no epoch,
