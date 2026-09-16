@@ -1,0 +1,206 @@
+# Governance — the rented access layer
+
+*Extends [`DESIGN.md`](DESIGN.md). Decisions continue at D68.*
+
+## Why
+
+Every privileged action on `MetaVifi` is gated on one immutable `deployer` address
+(`MetaVifi.sol:348`), and its own NatSpec says so plainly: "IT IS `deployer`, AN IMMUTABLE, AND
+NOT AN OWNER ROLE" (`:514`). That was deliberate — RBAC was deferred POC-wide — but it leaves
+ten privileged entry points behind a single key, no emergency stop, and no bound on what a
+compromised key may set.
+
+Canon's answer is five roles, one timelock-and-veto shape, and a cap table compiled into the
+contract (`architecture-map.md` D-I/D-J/G-48, `mechanism-mechanics/governance.md`). The
+question this milestone answers is how much of that we write.
+
+**The answer is: almost none of it.** OpenZeppelin's `AccessManager` already implements
+scheduling, per-role execution delays, cancellation and role guardians. Canon's admission
+timelock is its execution delay; canon's Guardian veto is its `cancel()`; canon's 1-day
+execution window is its `expiration()`, overridable. What remains ours is the part no library
+can hold: the per-VFE pause, the state-relative Allocator cap, and the cap clamps.
+
+The constraint that shapes everything: **`MetaVifi` has 192 bytes of margin**
+(`docs/extraction-spike.md:5`), after M10 already spent the extraction lever to buy 4,614 B
+back. A governance layer written in-core does not fit. One rented externally does.
+
+## Decisions
+
+| # | Decision | Why |
+|---|---|---|
+| D68 | Governance is a **separate contract, `VifiGovernance`**, not a module inside `MetaVifi` | 192 B of margin cannot hold a role store, an appointment surface and a queue. Canon anticipates this exact move: the vifiUSDC spec discussion names "a future vifiRole contract if EIP-170 forces it", and the governance spec calls relocating the role store "an EIP-170 (bytecode-size) trade" and "the escape hatch if the core approaches the 24,576-byte limit" |
+| D69 | `VifiGovernance` **is** OZ `AccessManager` (inherits it), with a named-role veneer | The rent-don't-build thesis applied to governance. `AccessManager` holds the machinery canon describes — `schedule`/`execute`/`cancel`, per-role execution delays, grant delays, role guardians — audited and unmodified. The veneer is five `uint64` constants and named views so `MetaVifi` and a future vault read `curator()` rather than a role id |
+| D70 | `MetaVifi` is **NOT** `AccessManaged`. It holds an immutable `i_governance` and calls `canCall` | Verified in `AccessManager.sol:146-149`: when the caller is the manager mid-`execute`, `canCall` returns `immediate = true`. So a plain `require(immediate)` handles both the instant path and the scheduled-delay path, with no `consumeScheduledOp` handshake. Critically it also avoids `AccessManaged.setAuthority`, which would let an admin repoint the whole governance layer — an upgrade-shaped power that contradicts D-J |
+| D71 | The **pause flag stays in `MetaVifi` storage**, and is the one thing not rented | `AccessManager.setTargetClosed` is per-contract, so it cannot express canon's per-VFE scope, and it never auto-expires. Renting it also puts an external read on every user operation — measured at +1,211 gas, +3.1% on `expansion`. Role checks run on rare governance calls and can afford a cross-contract read; `whenNotPaused` cannot |
+| D72 | Canon's **admission delay and Guardian veto window collapse into one number**: the Curator's execution delay | They are two rows in canon (`vificore` §7.4, both class Gov) because canon assumed an in-core pending store with an explicit veto window. With the queue rented, `cancel()` is available for the whole scheduled period, so the delay *is* the veto window. One config value, not two |
+| D73 | The **1-day execution window is `expiration()` overridden**, not a pending-row store | `AccessManager.expiration()` is `public view virtual`, defaulting to 1 week. Overriding it gives canon's `validAt..validAt+1d` (#149) for free. This is the single largest piece of avoided construction: the whole `submitAction` / pending-row / staleness design becomes a constructor argument |
+| D74 | Canon's **`onlyCuratorWithGuardianCosign` is two calls on existing surfaces**, not a sixth role | Canon's role set is five and contains no "terminator" (zero corpus hits). The co-sign is a gate, not a principal: `modifier onlyCuratorWithGuardianCosign(bytes32 ccy)` (`vificore:159`). The Guardian records a co-sign; the Curator then calls `terminate`. Modelling it as one 2-of-2 Safe would invent a principal canon does not name and hide *which* two roles acted |
+| D75 | The **governance door reuses `terminate`**, as a second arm beside the collateral door | `TerminationLib`'s own header states the shape: "`MetaVifi.terminate` keeps its guard and calls this; a second door adds its own guard and calls the same function, which is what stops the terminal effect from being written twice." The collateral arm stays permissionless and pause-exempt — canon calls it "mandatory and unvetoable" |
+| D76 | A recorded co-sign **does not expire** | User ruling, 2026-09-16. The hazard it accepts — a co-sign recorded today spent a year later by a key compromised in between — is filed as an open question on docs PR #111 rather than resolved here |
+| D77 | Every governance time value is **config inside a compiled range**, not a compiled constant | Canon classes several of these Dpt (recompile to change), but that classification assumed an in-core store. The repo already has the better pattern: `susds_max_premium_bps` is a config value inside a compiled `SUSDS_MAX_PREMIUM_BPS` outer range. Config may tighten, never loosen, which preserves canon's "over-cap configurations are unrepresentable" without forcing a recompile to retune a testnet |
+| D78 | `MAX_GAMMA` tightens from **1e18 to 5e16** (5%) | Canon's γ_max is 5% (G-48, ratified 2026-07-04). Today's 1e18 is an *arithmetic* guard, not a policy one — its NatSpec says both bounds "GUARD AN UNDERFLOW RATHER THAN A POLICY". The policy bound subsumes the arithmetic one, and the NatSpec must keep both rationales so a later reader cannot relax it back toward 1e18 without realising what else they are holding |
+| D79 | `ChainlinkRateSource.maxAge` moves to config, **default 72h**, compiled range [24h, 14d] | It is canon's `τ_stale`, class Rnt. Today's hardcoded `2 days` is a latent bug: NGN is non-G12 and the forex market closes ~49 hours each weekend, so a legitimately stale-but-correct feed breaches 48h every weekend. Canon's 72h default clears it |
+| D80 | Where canon contradicts itself, **the latest ruling wins**, regardless of which document holds it | User ruling, 2026-09-16, refining an earlier "map over tech-spec" instruction. Applied per-conflict in the table below |
+
+## Canon conflicts, and which ruling this milestone follows
+
+Canon disagrees with itself on six governance points. Each is resolved by recency (D80), not by
+document precedence. Recorded here because the PR implements one side of each.
+
+| Conflict | Sides | Latest ruling | Built |
+|---|---|---|---|
+| Curator defend cap | `architecture-map.md:244` + `overview:522` (25% binds all governance defend spend) vs `vificore:644`/`:1840` (Allocator budget only) | #98 batch, 2026-08-24 | Allocator-only. **0xumarkhatab's A2 objection on #111 (2026-09-01) argues this breaks D-J and "needs to be decided rather than assumed" — it is a review comment, not a ruling, so it is flagged, not implemented** |
+| Curator parameter changes vetoable | `architecture-map.md:332` (vetoable during timelock) vs `vificore:1717` (`setCurrencyParams`, no timelock) | OQ-20 2026-07-21 + #149 2026-08-25 | Instant and clamped; revoke covers admissions only |
+| θ exit-depth door | `core-maths.md:540` (Curator-executed, Guardian co-signed, window from forecast) vs `vificore:1546` (permissionless `foreclose`, window from measured breach) | R4, 2026-07-28 | Permissionless. `core-maths` was never updated; that staleness is reported, not corrected here |
+| γ cap | G-48 5% vs `ViFiFactory.MAX_GAMMA = 1e18` | G-48, 2026-07-04 | 5% (D78) |
+| Pause class vs signature | `vificore:1628` (Rnt [0,7d], implying a runtime duration) vs `:1752` (`pause(bool,bytes32)`, no duration) | OQ-4 table, 2026-08-22 — later than the 07-30 signature ruling | Runtime duration argument |
+| Buffer-floor setter | `architecture-map.md:374` (Curator sets, rate-limited, Guardian-vetoable) vs neither component spec printing a setter | docs#139, still open | Out of scope — no vault on main to hold it |
+
+## The split
+
+```
+  Owner ──appoints──▶ VifiGovernance (is AccessManager)
+                        │  roles, delays, schedule/execute/cancel, expiration()
+                        │
+   Curator ──schedule──▶│──execute──▶ MetaVifi ──▶ TerminationLib
+   Guardian ──cancel()──▶│             i_governance (immutable)
+                                       pausedUntil  (local, hot path)
+                                       defendSpent  (state-relative cap)
+```
+
+**`VifiGovernance`** holds every role, every delay, and the queue. Five named `uint64`
+constants: Owner maps to `ADMIN_ROLE`, plus Curator, Allocator and Guardian; Keeper is the
+absence of a gate, not a role. `expiration()` and `minSetback()` are overridden to return
+constructor immutables (D77). The Guardian is wired as AccessManager's *role guardian*, which
+makes canon's veto literally `cancel()`.
+
+**`MetaVifi`** holds one immutable `i_governance`, one internal `_requireCanCall(msg.sig)`, the
+pause timestamps, the co-sign record and the defend accumulator. The ten `onlyDeployer` sites
+become that one check.
+
+**`TerminationLib`** grows the governance door's guard. Its header already reserves the space:
+"THIS FILE IS SIZED FOR WHAT IS COMING", with ~15 KB of headroom against `MetaVifi`'s 192 B.
+
+## Role-to-selector mapping
+
+| Function | Today | Role | `whenNotPaused` |
+|---|---|---|---|
+| `setFloatStrategy`, `setFactory`, `setRouter` | `onlyDeployer` | Owner, one-shot clause kept | n/a |
+| `setAdapter` | `onlyDeployer` | Curator, delayed (`vificore:1595`, `listAdapter`) | n/a |
+| `pushToHub`, `pullFromHub`, `addDepth`, `removeDepth`, `deployIdle` | `onlyDeployer` | Allocator | yes |
+| `deployHubToHeadroom` | `onlyDeployer` | Allocator within cap, Curator above | yes |
+| `registerCurrency` / `ViFiFactory.createCurrency` | `onlyFactory` / `onlyDeployer` | Curator, delayed | yes |
+| `expansion`, `contraction` | `onlyRouter` | unchanged | yes |
+| `putFloat`, `drawFloat` | `onlyFloatStrategy` | unchanged | yes — G-49 puts exits inside the pause |
+| `pause`, `isPaused` | — | Guardian (new) | n/a |
+| `cosignTermination` | — | Guardian (new) | n/a |
+| `terminate` — governance arm | — | Curator + recorded co-sign | n/a |
+| `terminate` — collateral arm | permissionless | unchanged | exempt |
+| `realizeForLoss`, `markYield`, `convertExcessHeadroom` | permissionless | unchanged | exempt |
+
+The exemptions follow canon: the marks and the mandatory collateral door keep running during a
+pause, or a pause would block the wind-down it exists to permit.
+
+**`deployHubToHeadroom` is the one non-uniform gate.** `AccessManager` maps one selector to one
+role id, but canon wants Allocator-within-cap *or* Curator-without. The selector takes the
+Allocator role, the Curator is granted that role too, and `MetaVifi` skips the cap check when
+`msg.sender == governance.curator()`. The cap is state-relative (25% of `E_U`), which no
+external authority can evaluate, so it stays in-core.
+
+## Pause
+
+```solidity
+function pause(bool isGlobal, bytes32 ccy, uint256 duration) external;  // Guardian
+function isPaused() external view returns (bool);
+function isPaused(bytes32 ccy) external view returns (bool);
+```
+
+Two `pausedUntil` timestamps, one singleton-level and one per-VFE. Expiry is computed at read
+time, so no keeper is needed to lift a pause. `duration` clamps to the configured `pause_max`,
+itself inside a compiled 7-day ceiling (G-49).
+
+**No separate unpause function.** Canon's range is `[0, 7d]`, and the zero end gives early
+release for free: `pause(…, 0)` writes `pausedUntil = block.timestamp`. One function, both
+directions, inside canon's stated range rather than a surface canon never printed.
+
+**Naming hazard:** `MetaVifi:2275` already uses "PAUSE" for I2's funding-rule clamp, canon's
+s4. It is unrelated to the Guardian pause and the NatSpec must say so at both sites.
+
+## Config
+
+Every value below is operator-set inside a compiled range it can only tighten (D77).
+
+```toml
+[governance]
+owner     = "0x..."   # ADMIN_ROLE; DAO timelock or Safe
+curator   = "0x..."
+allocator = "0x..."
+guardian  = "0x..."   # pause + veto (AccessManager role guardian)
+
+[governance.delays]        # seconds
+curator   = 0              # admission timelock AND the Guardian veto window (D72)
+allocator = 0
+guardian  = 0              # must act instantly
+owner     = 0              # the DAO's own delay is external
+grant     = 0              # before a role grant takes effect
+
+[governance.windows]
+admission_execution = 86400    # expiration(); compiled max 7d
+min_setback         = 432000   # minSetback()
+pause_max           = 604800   # compiled ceiling 7d (G-49)
+defend_window       = 86400    # ALLOCATOR_DEFEND_WINDOW_LENGTH
+
+[fees]
+max_gamma = "50000000000000000"   # 5% WAD (D78); compiled ceiling 5e16
+
+[oracle]
+max_age = 259200   # 72h (D79); compiled range [24h, 14d]
+```
+
+`gamma` is WAD because it is a rate, not an amount — `MetaVifi:309`: "THE FEE SHARE IS IN BPS
+WHILE THE FEE RATE `gamma` IS IN WAD, on purpose rather than by accident."
+
+### `[governance.todo]` — settings governance will own once their subsystem lands
+
+Listed in config so it is the single index of what governance controls.
+
+```
+# tau_o, tau_m, tau_stale per currency   -> #40 (OracleGate), #115
+# guarantor_tau                          -> #44, #47
+# deploy_epoch_cap                       -> #51
+# funding_n                              -> #82
+# admission_ramp / exposure_cap          -> #113
+# tau_rng, tau_res (Def 9b)              -> no protocol issue
+# buffer_floor                           -> no protocol issue (docs#139)
+# kappa, delta, reallocation_rate_limit  -> no protocol issue (docs#111 §4.3)
+# vault cooldown, epoch length           -> no vault on main; #122/#127 closed
+```
+
+## What this does NOT deliver
+
+Stated because the rented shape is only half-real until the role addresses are contracts rather
+than keys.
+
+**The delay is rented but not yet installed.** `AccessManager` enforces an execution delay on a
+role *it* knows about. Point the Curator role at an EOA with `curator_delay = 0` and there is no
+delay at all. The delay becomes real in one of two ways: a non-zero `curator` delay in
+`[governance.delays]`, which makes the Curator schedule then execute; or the Curator address
+becoming a Safe behind a **Zodiac Delay modifier**, which enforces cooldown and expiry on the
+Safe's own transactions before they ever reach us.
+
+Zodiac's `Delay.sol` carries both `txCooldown` and `txExpiration`, which reproduce canon's
+`validAt` and its 1-day execution window on the *caller* side. That matters because it is the
+only shape in which a compromised Curator key hits a delay it cannot shorten: `AccessManager`'s
+own delay is administered by the Owner, so an Owner-level compromise can reduce it (bounded by
+`minSetback`), whereas a Delay modifier owned by a *separate* Safe cannot be shortened by the
+Curator at all.
+
+Until the Safes and the Delay modifier are deployed and the addresses in `[governance]` point at
+them, this milestone delivers the *enforcement surface* — the gates, the cap clamps, the pause,
+the co-sign — with the delays set to whatever the config says, which for a testnet is zero. That
+is feature-complete against canon's modifier surface and **not** feature-parity with canon's
+threat model. The follow-up that closes it is deploy wiring, not Solidity.
+
+Also out of scope, each for want of a subsystem on main rather than a decision: the θ door's
+grace-window tolling (no `foreclose`), the admission ramp (no adapter admission flow —
+`setAdapter` is a one-shot binder), and everything in `[governance.todo]`.
