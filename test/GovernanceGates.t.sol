@@ -35,9 +35,15 @@ contract GovernanceGatesTest is ForkFixture {
             5 days
         );
         metaVifi = new MetaVifi(
-            Addresses.USDC, Addresses.POOL_MANAGER, Addresses.POSITION_MANAGER, RR_MAX, address(governance), PAUSE_MAX
+            Addresses.USDC,
+            Addresses.POOL_MANAGER,
+            Addresses.POSITION_MANAGER,
+            RR_MAX,
+            address(governance),
+            PAUSE_MAX,
+            DEFEND_WINDOW
         );
-        factory = new ViFiFactory(metaVifi);
+        factory = new ViFiFactory(metaVifi, MAX_GAMMA);
 
         vm.startPrank(owner);
         governance.bindMetaVifi(address(metaVifi));
@@ -359,7 +365,13 @@ contract GovernanceGatesTest is ForkFixture {
         address notAContract = makeAddr("notAContract");
         vm.expectRevert(abi.encodeWithSelector(MetaVifi.GovernanceHasNoCode.selector, notAContract));
         new MetaVifi(
-            Addresses.USDC, Addresses.POOL_MANAGER, Addresses.POSITION_MANAGER, RR_MAX, notAContract, PAUSE_MAX
+            Addresses.USDC,
+            Addresses.POOL_MANAGER,
+            Addresses.POSITION_MANAGER,
+            RR_MAX,
+            notAContract,
+            PAUSE_MAX,
+            DEFEND_WINDOW
         );
     }
 

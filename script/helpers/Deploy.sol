@@ -152,6 +152,25 @@ library Deploy {
         return SafeCast.toUint32(_tolerantUint(toml, ".governance.windows.min_setback"));
     }
 
+    /// @dev The Allocator defend window, seconds. `MetaVifi`'s constructor refuses anything
+    /// below the compiled floor by name (`DefendWindowTooShort`), which catches the zero a
+    /// missing key parses to, so this reads and does not guard.
+    function resolveDefendWindow(string memory toml) internal pure returns (uint256) {
+        return _tolerantUint(toml, ".governance.windows.defend_window");
+    }
+
+    /// @dev Canon's `gamma_max` (G-48), WAD. `ViFiFactory`'s constructor refuses zero and
+    /// anything past the compiled `MAX_GAMMA` by name (`FeeCeilingOutOfRange`).
+    function resolveMaxGamma(string memory toml) internal pure returns (uint256) {
+        return _tolerantUint(toml, ".fees.max_gamma");
+    }
+
+    /// @dev Canon's `tau_stale`, seconds. `ChainlinkRateSource`'s constructor refuses anything
+    /// outside its compiled `[24h, 14d]` by name (`MaxAgeOutOfRange`).
+    function resolveOracleMaxAge(string memory toml) internal pure returns (uint256) {
+        return _tolerantUint(toml, ".oracle.max_age");
+    }
+
     /// @dev The Guardian pause ceiling, seconds. `MetaVifi`'s constructor refuses zero — what a
     /// missing key parses to — and anything past the compiled `MAX_PAUSE_DURATION` by name
     /// (`PauseMaxOutOfRange`), so this reads and does not guard, the `rr_max` split again.
@@ -402,9 +421,13 @@ library Deploy {
     /// immutable and there is no `setAuthority` (D70), so a codeless address would produce a core
     /// whose whole privileged surface is bricked with no way back -- `GovernanceHasNoCode` is
     /// that refusal, and forge runs it in simulation before broadcasting anything.
-    function metaVifi(uint256 rrMax, address usdc, address governance, uint256 pauseMax) internal returns (MetaVifi) {
+    function metaVifi(uint256 rrMax, address usdc, address governance, uint256 pauseMax, uint256 defendWindow)
+        internal
+        returns (MetaVifi)
+    {
         NetworkConfig memory network = networkConfig(block.chainid);
-        return new MetaVifi(usdc, network.poolManager, network.positionManager, rrMax, governance, pauseMax);
+        return
+            new MetaVifi(usdc, network.poolManager, network.positionManager, rrMax, governance, pauseMax, defendWindow);
     }
 
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
@@ -416,8 +439,8 @@ library Deploy {
     /// constructor CALLS `meta_.poolManager()` to read the core's PoolManager rather than
     /// taking one of its own, so a codeless or wrong-shaped core reverts the construction
     /// on its own. The guard would be unreachable.
-    function factory(MetaVifi meta) internal returns (ViFiFactory) {
-        return new ViFiFactory(meta);
+    function factory(MetaVifi meta, uint256 maxGamma) internal returns (ViFiFactory) {
+        return new ViFiFactory(meta, maxGamma);
     }
 
     /// @notice Binds the factory to the core, one-shot and permanently.
@@ -530,11 +553,16 @@ library Deploy {
     /// @dev The feed is an argument rather than inlined: the contract is per-currency, and the
     /// numbered script reads WHICH feed from the currency TOML's chain table
     /// (`resolveCurrencyOracle`).
-    /// @dev The constructor stores the feed WITHOUT CALLING IT (`maxAge` is a literal), so a
-    /// codeless aggregator deploys clean here and reverts on the first `rate()` — which is
-    /// `createCurrency`'s own first read. Hence the `code.length` guard at the script's seam.
-    function rateSource(address feed) internal returns (ChainlinkRateSource) {
-        return new ChainlinkRateSource(feed);
+    /// @dev The constructor stores the feed WITHOUT CALLING IT, so a codeless aggregator
+    /// deploys clean here and reverts on the first `rate()` — which is `createCurrency`'s own
+    /// first read. Hence the `code.length` guard at the script's seam.
+    /// @dev `maxAge` IS AN ARGUMENT SINCE M11 (D79), resolved from `[oracle].max_age`. It is
+    /// canon's `tau_stale`, and its value is load-bearing rather than incidental: the previous
+    /// hardcoded 48 hours is breached every weekend by a correctly-functioning feed, because
+    /// NGN is not a G12 currency and the forex market closes for about 49 hours. Not guarded
+    /// here — the constructor refuses anything outside its compiled `[24h, 14d]` by name.
+    function rateSource(address feed, uint256 maxAge) internal returns (ChainlinkRateSource) {
+        return new ChainlinkRateSource(feed, maxAge);
     }
 
     /// @notice The five permission bits a `BaseCustomCurve` hook must encode in its own

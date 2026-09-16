@@ -12,12 +12,36 @@ contract ChainlinkRateSource is IRateSource {
     error StaleRate();
     error BadRate();
 
+    /// @notice `maxAge_` outside the compiled range `[MIN_MAX_AGE, MAX_MAX_AGE]`.
+    error MaxAgeOutOfRange(uint256 maxAge);
+
+    /// @notice The compiled floor under canon's `tau_stale`.
+    /// @dev BELOW A DAY THE BOUND IS TIGHTER THAN THE FEED'S OWN CADENCE. This feed tracks the
+    /// CBN NFEM window but lags the print by about a day, so a staleness bound under 24h would
+    /// reject a feed that is behaving exactly as designed, on an ordinary weekday.
+    uint256 internal constant MIN_MAX_AGE = 24 hours;
+
+    /// @notice The compiled ceiling over it.
+    /// @dev PAST A FORTNIGHT THE CHECK STOPS BEING A STALENESS CHECK. `O_R` prices every mint and
+    /// every exit; a two-week-old print of a managed-float currency is not a price, and a bound
+    /// that admitted one would be a guard in name only.
+    uint256 internal constant MAX_MAX_AGE = 14 days;
+
     AggregatorV3Interface internal immutable feed;
     uint256 internal immutable maxAge;
 
-    constructor(address feed_) {
+    /// @dev `maxAge` IS CANON'S `tau_stale` AND IT IS 72 HOURS BY DEFAULT, NOT 48 (D79). The
+    /// hardcoded `2 days` this replaces was a latent bug rather than a conservative choice: NGN
+    /// is not a G12 currency and the forex market closes for roughly 49 HOURS every weekend, so
+    /// a feed that is legitimately stale-but-correct breaches a 48-hour bound every single
+    /// Sunday. Every mint and every exit reads `O_R`, so that is a weekly protocol outage
+    /// produced by a correctly-functioning oracle. 72 hours clears the closure with a day in
+    /// hand; it is the reason the parameter has the value it has, which is why it is written
+    /// here and not only in config.
+    constructor(address feed_, uint256 maxAge_) {
+        if (maxAge_ < MIN_MAX_AGE || maxAge_ > MAX_MAX_AGE) revert MaxAgeOutOfRange(maxAge_);
         feed = AggregatorV3Interface(feed_);
-        maxAge = 2 days; // the feed lags the CBN print by ~1 day; 2 days is one print of slack
+        maxAge = maxAge_;
     }
 
     function rate() external view returns (uint256) {

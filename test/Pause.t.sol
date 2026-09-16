@@ -47,12 +47,12 @@ contract PauseTest is ForkFixture {
 
     function setUp() public override {
         super.setUp();
-        rateSource = address(new ChainlinkRateSource(Addresses.NGN_USD_FEED));
+        rateSource = address(new ChainlinkRateSource(Addresses.NGN_USD_FEED, ORACLE_MAX_AGE));
         meta = _deployGovernedCore(RR_MAX, SUITE_PAUSE_MAX);
         router = new ViFiRouter(Addresses.POOL_MANAGER, address(meta));
         meta.setFloatStrategy(lp);
         meta.setRouter(address(router));
-        factory = new ViFiFactory(meta);
+        factory = new ViFiFactory(meta, MAX_GAMMA);
         meta.setFactory(address(factory));
 
         // The shared fixture appoints this test contract to all four roles. The Guardian is
@@ -399,7 +399,9 @@ contract PauseTest is ForkFixture {
         address gov = address(_deployGovernance(address(this)));
         uint256 tooLong = 7 days + 1;
         vm.expectRevert(abi.encodeWithSelector(MetaVifi.PauseMaxOutOfRange.selector, tooLong));
-        new MetaVifi(Addresses.USDC, Addresses.POOL_MANAGER, Addresses.POSITION_MANAGER, RR_MAX, gov, tooLong);
+        new MetaVifi(
+            Addresses.USDC, Addresses.POOL_MANAGER, Addresses.POSITION_MANAGER, RR_MAX, gov, tooLong, DEFEND_WINDOW
+        );
     }
 
     /// @dev Zero is what a missing or misspelled `pause_max` key parses to, and nothing
@@ -409,7 +411,7 @@ contract PauseTest is ForkFixture {
     function test_constructor_refusesAZeroPauseMax() public {
         address gov = address(_deployGovernance(address(this)));
         vm.expectRevert(abi.encodeWithSelector(MetaVifi.PauseMaxOutOfRange.selector, uint256(0)));
-        new MetaVifi(Addresses.USDC, Addresses.POOL_MANAGER, Addresses.POSITION_MANAGER, RR_MAX, gov, 0);
+        new MetaVifi(Addresses.USDC, Addresses.POOL_MANAGER, Addresses.POSITION_MANAGER, RR_MAX, gov, 0, DEFEND_WINDOW);
     }
 
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/

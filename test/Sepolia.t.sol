@@ -82,6 +82,9 @@ contract SepoliaAddressesTest is Test {
 contract SepoliaDeploymentTest is Test {
     uint256 internal constant RR_MAX = 1.5e18;
     uint256 internal constant PAUSE_MAX = 7 days; // canon's G-49 ceiling, and config.toml's pause_max
+    uint256 internal constant DEFEND_WINDOW = 1 days; // canon's defend window, and its compiled floor
+    uint256 internal constant MAX_GAMMA = 5e16; // canon's G-48 5%
+    uint256 internal constant ORACLE_MAX_AGE = 72 hours; // canon's tau_stale (D79)
     uint256 internal constant FLOAT = 500_000e6;
     uint256 internal constant PROVISION = 100_000e6;
     uint256 internal constant BUFFER = 0.5e18;
@@ -132,8 +135,8 @@ contract SepoliaDeploymentTest is Test {
             1 days,
             5 days
         );
-        meta = Deploy.metaVifi(RR_MAX, address(usdc), address(governance), PAUSE_MAX);
-        factory = Deploy.factory(meta);
+        meta = Deploy.metaVifi(RR_MAX, address(usdc), address(governance), PAUSE_MAX, DEFEND_WINDOW);
+        factory = Deploy.factory(meta, MAX_GAMMA);
         Deploy.bindGovernance(governance, meta, factory);
         Deploy.bindFactory(meta, factory);
         strategy = Deploy.floatStrategy(meta);
@@ -155,7 +158,7 @@ contract SepoliaDeploymentTest is Test {
 
         // 4. The currency: rate source over the mock feed, per-currency hook mined and
         //    deployed, then the registration that draws the provision.
-        rateSource = Deploy.rateSource(address(feed));
+        rateSource = Deploy.rateSource(address(feed), ORACLE_MAX_AGE);
         oR = rateSource.rate();
         premium = oR / 20;
         g = GenesisMath.construct(PROVISION * 1e12, oR, premium, BUFFER);

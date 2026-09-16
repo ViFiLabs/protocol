@@ -29,8 +29,9 @@ import {Deploy} from "script/helpers/Deploy.sol";
 ///    `oracle`, which no compiler checksums and no constructor downstream calls.
 /// 3. Mines the ssAMM hook's CREATE2 salt (below), before the broadcast because the search is
 ///    a `view` loop and nothing about it needs to be a transaction.
-/// 4. `new ChainlinkRateSource(oracle)` — this is where `p.rateSource` comes from, and why it
-///    is an argument to the resolver rather than a TOML key.
+/// 4. `new ChainlinkRateSource(oracle, maxAge)` — this is where `p.rateSource` comes from, and
+///    why it is an argument to the resolver rather than a TOML key. `maxAge` is canon's
+///    `tau_stale` out of `[oracle]`, 72h by default (D79).
 /// 5. `new SSAMMHook{salt: ...}(POOL_MANAGER, A^ss)` at the mined salt.
 /// 6. `factory.createCurrency(p)`, and prints the returned `id = keccak256(symbol)`.
 ///
@@ -122,7 +123,9 @@ contract CreateCurrency is Script {
     string internal constant OUTPUT_DIR = "output/deployments/";
 
     function run(address factory) public returns (Deployment memory deployment) {
-        address owner = Deploy.resolveOwner(vm.readFile(CONFIG_PATH));
+        string memory config = vm.readFile(CONFIG_PATH);
+        address owner = Deploy.resolveOwner(config);
+        uint256 oracleMaxAge = Deploy.resolveOracleMaxAge(config);
         string memory currencyToml = vm.readFile(CURRENCY_CONFIG_PATH);
         address oracle = Deploy.resolveCurrencyOracle(currencyToml, block.chainid);
 
@@ -150,7 +153,7 @@ contract CreateCurrency is Script {
         console.log("address:            %s", minedHook);
 
         vm.startBroadcast(owner);
-        ChainlinkRateSource rateSource = Deploy.rateSource(oracle);
+        ChainlinkRateSource rateSource = Deploy.rateSource(oracle, oracleMaxAge);
         SSAMMHook hook = Deploy.ssammHook(preview.ssammA, bytes32(salt));
         ViFiFactory.CurrencyParams memory p =
             Deploy.resolveCurrency(currencyToml, block.chainid, address(rateSource), address(hook));

@@ -71,7 +71,7 @@ contract HeadroomTest is ForkFixture {
 
     function setUp() public override {
         super.setUp();
-        rateSource = address(new ChainlinkRateSource(Addresses.NGN_USD_FEED));
+        rateSource = address(new ChainlinkRateSource(Addresses.NGN_USD_FEED, ORACLE_MAX_AGE));
         (meta, factory) = _deployAt(RR_MAX);
     }
 
@@ -83,7 +83,7 @@ contract HeadroomTest is ForkFixture {
         // `lp` stands in for the Task-9 float strategy, as every other suite binds it: the
         // float pair is gated, so `_fillFloat` reverts `NotFloatStrategy` without this.
         metaVifi.setFloatStrategy(lp);
-        f = new ViFiFactory(metaVifi);
+        f = new ViFiFactory(metaVifi, MAX_GAMMA);
         metaVifi.setFactory(address(f));
     }
 
@@ -175,7 +175,9 @@ contract HeadroomTest is ForkFixture {
     function test_constructor_refusesARrMaxBelowPar() public {
         address gov = address(_deployGovernance(address(this)));
         vm.expectRevert(abi.encodeWithSelector(MetaVifi.RrMaxBelowPar.selector, 1e18 - 1));
-        new MetaVifi(Addresses.USDC, Addresses.POOL_MANAGER, Addresses.POSITION_MANAGER, 1e18 - 1, gov, PAUSE_MAX);
+        new MetaVifi(
+            Addresses.USDC, Addresses.POOL_MANAGER, Addresses.POSITION_MANAGER, 1e18 - 1, gov, PAUSE_MAX, DEFEND_WINDOW
+        );
     }
 
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
@@ -459,5 +461,164 @@ contract HeadroomTest is ForkFixture {
         assertEq(meta.cU(first), purseBefore + HUB_FUNDING, "the composite raised the purse by the whole push");
         assertEq(meta.currency(first).hU, 0, "leaving the hub empty, exactly as genesis does");
         assertEq(meta.cU(second), g.cU / 1e12, "and the other currency's purse is still its own");
+    }
+
+    /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
+    /*              P6's defend cap: 25% of `E_U` per window         */
+    /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
+
+    /// @dev Canon gates P6 on **governance** because the deploy is "a *spend* of the capital
+    /// owners' money in defense of a strengthening currency, gated accordingly" (`:420`). The cap
+    /// is what turns "gated" into a bound: the Allocator may spend up to a quarter of `E_U` per
+    /// window on its own authority, and the Curator may go past it.
+    /// @dev THE CAP IS STATE-RELATIVE, WHICH IS WHY IT CANNOT BE RENTED. `AccessManager` can say
+    /// who may call a selector; it cannot evaluate 25% of a number that moves with every
+    /// issuance and every exit. That read is the reason this one clamp stayed in the core.
+
+    /// @dev The Allocator inside its budget: one spend under the cap goes through untouched, and
+    /// the accumulator records it. Without this the refusals below could pass on a gate that
+    /// refused everything.
+    function test_deployHubToHeadroom_allocatorSpendsInsideTheCap() public {
+        bytes32 id = _genesis();
+        meta.pushToHub(id, HUB_FUNDING);
+        address allocator = _appointAllocator();
+
+        vm.prank(allocator);
+        meta.deployHubToHeadroom(id, DEPLOY);
+
+        assertEq(meta.currency(id).defendSpent, DEPLOY, "the spend accumulated");
+    }
+
+    /// @dev And past it, it is refused. The second spend alone is legal; it is the SUM that
+    /// breaches, which is what makes this an accumulator rather than a per-call bound.
+    function test_deployHubToHeadroom_allocatorIsRefusedPastTheCap() public {
+        bytes32 id = _genesis();
+        meta.pushToHub(id, HUB_FUNDING);
+        address allocator = _appointAllocator();
+        uint256 cap = _defendCap(id);
+
+        vm.startPrank(allocator);
+        meta.deployHubToHeadroom(id, cap - 1);
+        vm.expectPartialRevert(MetaVifi.DefendCapExceeded.selector);
+        meta.deployHubToHeadroom(id, 2);
+        vm.stopPrank();
+    }
+
+    /// @dev The boundary is inclusive: a spend that lands exactly on the cap is legal, and the
+    /// very next raw unit is not.
+    function test_deployHubToHeadroom_theCapIsInclusive() public {
+        bytes32 id = _genesis();
+        meta.pushToHub(id, HUB_FUNDING);
+        address allocator = _appointAllocator();
+        uint256 cap = _defendCap(id);
+
+        vm.startPrank(allocator);
+        meta.deployHubToHeadroom(id, cap);
+        assertEq(meta.currency(id).defendSpent, cap, "exactly the cap is spendable");
+        vm.expectPartialRevert(MetaVifi.DefendCapExceeded.selector);
+        meta.deployHubToHeadroom(id, 1);
+        vm.stopPrank();
+    }
+
+    /// @dev The window rolls: once it has elapsed the accumulator resets at the next spend, so
+    /// the cap is a RATE and not a lifetime budget. Canon's Allocator defends continuously.
+    function test_deployHubToHeadroom_theWindowResetsTheAccumulator() public {
+        bytes32 id = _genesis();
+        meta.pushToHub(id, HUB_FUNDING);
+        address allocator = _appointAllocator();
+        uint256 cap = _defendCap(id);
+
+        vm.prank(allocator);
+        meta.deployHubToHeadroom(id, cap);
+
+        vm.warp(block.timestamp + DEFEND_WINDOW);
+
+        vm.prank(allocator);
+        meta.deployHubToHeadroom(id, 1);
+        assertEq(meta.currency(id).defendSpent, 1, "a fresh window starts from zero");
+    }
+
+    /// @dev And it does NOT roll early. One second before the window closes the accumulator is
+    /// still standing, which is the half of the boundary an off-by-one would silently widen.
+    function test_deployHubToHeadroom_theWindowDoesNotResetEarly() public {
+        bytes32 id = _genesis();
+        meta.pushToHub(id, HUB_FUNDING);
+        address allocator = _appointAllocator();
+        uint256 cap = _defendCap(id);
+
+        vm.prank(allocator);
+        meta.deployHubToHeadroom(id, cap);
+
+        vm.warp(block.timestamp + DEFEND_WINDOW - 1);
+
+        vm.prank(allocator);
+        vm.expectPartialRevert(MetaVifi.DefendCapExceeded.selector);
+        meta.deployHubToHeadroom(id, 1);
+    }
+
+    /// @dev THE CURATOR'S ESCALATION: past the cap, on its own authority. This is canon's
+    /// "Allocator within cap, Curator above" expressed the only way `AccessManager` allows --
+    /// one selector, one role id, with the core skipping its own clamp for a caller `isCurator`
+    /// admits.
+    function test_deployHubToHeadroom_theCuratorPassesTheCap() public {
+        bytes32 id = _genesis();
+        meta.pushToHub(id, HUB_FUNDING);
+        address curator = _appointCuratorOnly();
+        uint256 cap = _defendCap(id);
+
+        vm.prank(curator);
+        meta.deployHubToHeadroom(id, cap + 1);
+
+        assertGt(meta.currency(id).hU, 0, "the escalated spend went through");
+    }
+
+    /// @dev AND IT DOES NOT CONSUME THE ACCUMULATOR, which is the load-bearing half. If the
+    /// Curator's escalation spent the Allocator's budget, a single Curator action would silently
+    /// disarm the Allocator for the rest of the window -- turning an escalation into a denial of
+    /// the very role it is escalating over.
+    function test_deployHubToHeadroom_theCuratorsEscalationLeavesTheAccumulatorUntouched() public {
+        bytes32 id = _genesis();
+        meta.pushToHub(id, HUB_FUNDING);
+        address curator = _appointCuratorOnly();
+        address allocator = _appointAllocator();
+
+        vm.prank(curator);
+        meta.deployHubToHeadroom(id, DEPLOY);
+        assertEq(meta.currency(id).defendSpent, 0, "the Curator spent none of the Allocator's budget");
+
+        // And the Allocator's own budget is whole: it spends next and the accumulator starts from
+        // zero rather than from what the Curator moved. Both spends are sized under the cap
+        // deliberately -- the escalation PAST the cap is its own test above, and mixing the two
+        // here would leave this one asserting the hub's balance instead of the accumulator.
+        vm.prank(allocator);
+        meta.deployHubToHeadroom(id, DEPLOY);
+        assertEq(meta.currency(id).defendSpent, DEPLOY, "the Allocator's budget started from zero");
+    }
+
+    /*  defend-cap fixture  */
+
+    /// @dev Canon's 25% of `E_U`, computed off the FOUR-TERM escrow the identity names
+    /// (`core-maths.md:147`) and written out here rather than read off a core getter, so a core
+    /// that dropped a term cannot agree with it.
+    function _defendCap(bytes32 id) internal view returns (uint256) {
+        MetaVifi.Currency memory c = meta.currency(id);
+        return (c.sU + c.qU + c.bU + c.hU) / 4;
+    }
+
+    /// @dev A DISTINCT Allocator. The shared fixture appoints this test contract to all four
+    /// roles, and a test driven from it would take the Curator's escalation on every call and
+    /// never reach the cap at all.
+    function _appointAllocator() internal returns (address allocator) {
+        allocator = makeAddr("allocator");
+        governance.grantRole(governance.ALLOCATOR_ROLE(), allocator, 0);
+    }
+
+    /// @dev A Curator, which carries `ALLOCATOR_ROLE` with it by construction -- that pairing is
+    /// exactly how one selector serves two mandates. Named `...Only` because the address holds
+    /// no OTHER role: it is not this test contract, which holds all four.
+    function _appointCuratorOnly() internal returns (address curator) {
+        curator = makeAddr("curator");
+        governance.grantRole(governance.CURATOR_ROLE(), curator, 0);
+        governance.grantRole(governance.ALLOCATOR_ROLE(), curator, 0);
     }
 }

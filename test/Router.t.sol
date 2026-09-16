@@ -44,12 +44,12 @@ contract RouterTest is ForkFixture {
 
     function setUp() public override {
         super.setUp();
-        rateSource = address(new ChainlinkRateSource(Addresses.NGN_USD_FEED));
+        rateSource = address(new ChainlinkRateSource(Addresses.NGN_USD_FEED, ORACLE_MAX_AGE));
         meta = _deployGovernedHarness(RR_MAX);
         router = new ViFiRouter(Addresses.POOL_MANAGER, address(meta));
         meta.setFloatStrategy(lp);
         meta.setRouter(address(router));
-        factory = new ViFiFactory(meta);
+        factory = new ViFiFactory(meta, MAX_GAMMA);
         meta.setFactory(address(factory));
     }
 

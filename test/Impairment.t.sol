@@ -118,12 +118,12 @@ contract ImpairmentTest is ForkFixture {
     /// `_mint` directly without standing up a router this suite has no other use for.
     function setUp() public override {
         super.setUp();
-        rateSource = address(new ChainlinkRateSource(Addresses.NGN_USD_FEED));
+        rateSource = address(new ChainlinkRateSource(Addresses.NGN_USD_FEED, ORACLE_MAX_AGE));
         meta = _deployGovernedHarness(RR_MAX);
         meta.setFloatStrategy(lp);
         adapter = new ERC4626Adapter(address(meta), Addresses.USDC, MAX_GAIN_BPS, Addresses.MORPHO_PRIME_USDC);
         meta.setAdapter(address(adapter));
-        factory = new ViFiFactory(meta);
+        factory = new ViFiFactory(meta, MAX_GAMMA);
         meta.setFactory(address(factory));
     }
 

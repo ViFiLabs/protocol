@@ -62,6 +62,14 @@ contract ViFiFactory {
     error SsammFeeUnsupported(uint256 fee);
     error VpammFeeUnsupported(uint24 fee);
     error FeeRateOutOfRange(uint256 gamma);
+
+    /// @notice The `maxGamma_` constructor argument is zero or past the compiled `MAX_GAMMA`.
+    /// @notice ZERO IS REFUSED THOUGH `gamma = 0` IS NOT, and the two are different statements.
+    /// A currency registered at `gamma = 0` charges no fee, which is legal and is what most of
+    /// this suite does. A FACTORY at `maxGamma = 0` can never admit a fee-bearing currency at
+    /// all -- and zero is what a missing or misspelled `[fees].max_gamma` key parses to, so the
+    /// deployment would silently be one that can never charge.
+    error FeeCeilingOutOfRange(uint256 maxGamma);
     error AlphaShareOutOfRange(uint256 alphaBps);
 
     uint256 internal constant Q192 = 1 << 192;
@@ -83,13 +91,21 @@ contract ViFiFactory {
     // anything a genesis drawn from the float can mint.
     uint256 internal constant MAX_SSAMM_A = 1_000_000;
 
-    // Canon's `gamma` is a fraction of the entry, so WAD is `gamma = 1` -- the whole input
-    // taken as fee. The bound is inclusive because the degenerate end is merely useless
-    // rather than broken (nothing mints, the buckets take everything), whereas one wei past
-    // it makes `Delta_U = Delta^in_U(1-gamma)` negative and `MetaVifi._mint`'s
-    // `usdcIn - fee` underflows into an anonymous arithmetic panic on EVERY expansion --
-    // a currency bricked at registration, by a parameter nothing else would ever check.
-    uint256 internal constant MAX_GAMMA = 1e18;
+    // Canon's gamma_max is 5% (G-48, ratified 2026-07-04), and this is that POLICY bound.
+    //
+    // IT SUBSUMES AN ARITHMETIC ONE AND BOTH RATIONALES HAVE TO SURVIVE HERE, because a later
+    // reader who relaxes this back toward WAD needs to see what else they are holding. The
+    // ARITHMETIC bound was 1e18: canon's `gamma` is a fraction of the entry, so WAD is
+    // `gamma = 1`, the whole input taken as fee. That end is merely useless rather than broken
+    // (nothing mints, the buckets take everything), while one wei PAST it makes
+    // `Delta_U = Delta^in_U(1-gamma)` negative and `MetaVifi._mint`'s `usdcIn - fee` underflows
+    // into an anonymous arithmetic panic on EVERY expansion -- a currency bricked at
+    // registration, by a parameter nothing else would ever check.
+    //
+    // 5e16 is two orders of magnitude inside that wall, so the underflow is unreachable while
+    // this stands. Anyone raising it is re-entering the region where the arithmetic bound is the
+    // only thing left, and must put the 1e18 clause back before passing it.
+    uint256 internal constant MAX_GAMMA = 5e16;
 
     // `alpha + beta = 1` (`core-maths.md:107`), and `alpha` is quoted in bps, so this is
     // `alpha = 1`: the whole fee to the vault. `MetaVifi` stores `alphaBps` and takes `beta`
@@ -134,6 +150,13 @@ contract ViFiFactory {
     /// impossible to disagree, and costs the constructor one call it was already making.
     address internal immutable i_governance;
 
+    /// @notice The fee-rate ceiling this deployment admits at registration, WAD, at or under the
+    /// compiled `MAX_GAMMA`. Config may tighten canon's 5% and never loosen it (D77).
+    /// @dev IT IS A CONSTRUCTOR IMMUTABLE AND NOT A SETTER. Retuning it means a new factory,
+    /// which is cheap -- the factory holds no custody and no state a redeploy would strand -- and
+    /// a setter would be the governed parameter surface this milestone deliberately did not open.
+    uint256 internal immutable i_maxGamma;
+
     /// @dev The PoolManager is read off `MetaVifi` rather than passed in again, so the
     /// factory cannot be pointed at one the core does not use — a pool opened on a
     /// different PoolManager would be invisible to navL().
@@ -144,10 +167,12 @@ contract ViFiFactory {
     /// off-chain because a hook's permissions live in its address bits and no contract
     /// can mine at runtime. What a factory-wide immutable would have provided — the assurance
     /// that the address really is a hook of the right shape — is `_checkHookPermissions`.
-    constructor(MetaVifi meta_) {
+    constructor(MetaVifi meta_, uint256 maxGamma_) {
+        if (maxGamma_ == 0 || maxGamma_ > MAX_GAMMA) revert FeeCeilingOutOfRange(maxGamma_);
         meta = meta_;
         poolManager = meta_.poolManager();
         i_governance = meta_.governance();
+        i_maxGamma = maxGamma_;
     }
 
     /// @notice Constructs one currency per CM section 5.8 Definition 10 and registers it.
@@ -207,7 +232,7 @@ contract ViFiFactory {
         if (p.ssammA == 0 || p.ssammA >= MAX_SSAMM_A) revert AmplificationOutOfRange(p.ssammA);
         if (p.ssammFee != 0) revert SsammFeeUnsupported(p.ssammFee);
         if (p.vpammFee != 0) revert VpammFeeUnsupported(p.vpammFee);
-        if (p.gamma > MAX_GAMMA) revert FeeRateOutOfRange(p.gamma);
+        if (p.gamma > i_maxGamma) revert FeeRateOutOfRange(p.gamma);
         if (p.alphaBps > MAX_ALPHA_BPS) revert AlphaShareOutOfRange(p.alphaBps);
         _checkHookPermissions(p.ssammHook);
 
@@ -263,7 +288,13 @@ contract ViFiFactory {
                 // Solidity's struct literal requires every field. `cosignedAt` joins it for the
                 // same reason: `cosignTermination` is its only writer and is Guardian-gated.
                 pausedUntil: 0,
-                cosignedAt: 0
+                cosignedAt: 0,
+                // The Allocator's defend budget opens empty and its window opens unstarted, which
+                // `_chargeDefendBudget` reads as "the window has elapsed" on the first spend --
+                // so the first P6 on a newborn currency opens a fresh window rather than
+                // inheriting one.
+                defendSpent: 0,
+                defendWindowStart: 0
             }),
             g
         );

@@ -54,6 +54,19 @@ abstract contract ForkFixture is Test {
     /// which is what lets it tell the configured bound and the compiled one apart.
     uint256 internal constant PAUSE_MAX = 7 days;
 
+    /// @dev The Allocator defend window every core the suite constructs is built with, seconds:
+    /// canon's own value, which is also the compiled floor. `Headroom.t.sol` is where the cap it
+    /// measures is actually exercised.
+    uint256 internal constant DEFEND_WINDOW = 1 days;
+
+    /// @dev Canon's `gamma_max` (G-48), WAD, for every `ViFiFactory` the suite constructs: the
+    /// compiled ceiling itself, so a suite that registers at the fixture's `GAMMA = 0` is never
+    /// constrained by it and `Fees.t.sol` can drive the boundary directly.
+    uint256 internal constant MAX_GAMMA = 5e16;
+
+    /// @dev Canon's `tau_stale` (D79), seconds, for every rate source the suite constructs.
+    uint256 internal constant ORACLE_MAX_AGE = 72 hours;
+
     address internal issuer = makeAddr("issuer");
     address internal lp = makeAddr("lp");
 
@@ -96,7 +109,13 @@ abstract contract ForkFixture is Test {
     function _deployGovernedCore(uint256 rrMax, uint256 pauseMax) internal returns (MetaVifi core) {
         governance = _deployGovernance(address(this));
         core = new MetaVifi(
-            Addresses.USDC, Addresses.POOL_MANAGER, Addresses.POSITION_MANAGER, rrMax, address(governance), pauseMax
+            Addresses.USDC,
+            Addresses.POOL_MANAGER,
+            Addresses.POSITION_MANAGER,
+            rrMax,
+            address(governance),
+            pauseMax,
+            DEFEND_WINDOW
         );
         governance.bindMetaVifi(address(core));
     }
@@ -106,7 +125,13 @@ abstract contract ForkFixture is Test {
     function _deployGovernedHarness(uint256 rrMax) internal returns (MetaVifiHarness core) {
         governance = _deployGovernance(address(this));
         core = new MetaVifiHarness(
-            Addresses.USDC, Addresses.POOL_MANAGER, Addresses.POSITION_MANAGER, rrMax, address(governance), PAUSE_MAX
+            Addresses.USDC,
+            Addresses.POOL_MANAGER,
+            Addresses.POSITION_MANAGER,
+            rrMax,
+            address(governance),
+            PAUSE_MAX,
+            DEFEND_WINDOW
         );
         governance.bindMetaVifi(address(core));
     }

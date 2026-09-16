@@ -72,12 +72,12 @@ contract AirlockTest is ForkFixture {
 
     function setUp() public override {
         super.setUp();
-        rateSource = address(new ChainlinkRateSource(Addresses.NGN_USD_FEED));
+        rateSource = address(new ChainlinkRateSource(Addresses.NGN_USD_FEED, ORACLE_MAX_AGE));
         meta = _deployGovernedCore(RR_MAX);
         // `lp` stands in for the Task-9 float strategy, as `Genesis.t.sol` binds it: the
         // defect is reproduced through `drawFloat`, which is gated on the bound strategy.
         meta.setFloatStrategy(lp);
-        factory = new ViFiFactory(meta);
+        factory = new ViFiFactory(meta, MAX_GAMMA);
         meta.setFactory(address(factory));
     }
 

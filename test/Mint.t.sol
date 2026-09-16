@@ -76,13 +76,13 @@ contract MintTest is ForkFixture {
 
     function setUp() public override {
         super.setUp();
-        rateSource = address(new ChainlinkRateSource(Addresses.NGN_USD_FEED));
+        rateSource = address(new ChainlinkRateSource(Addresses.NGN_USD_FEED, ORACLE_MAX_AGE));
         meta = _deployGovernedHarness(RR_MAX);
         // `lp` stands in for the Task-9 float strategy, as `Genesis.t.sol` binds it: the
         // provision is drawn out of the float, so the float has to be fillable.
         meta.setFloatStrategy(lp);
         meta.setRouter(router);
-        factory = new ViFiFactory(meta);
+        factory = new ViFiFactory(meta, MAX_GAMMA);
         meta.setFactory(address(factory));
     }
 
@@ -189,7 +189,11 @@ contract MintTest is ForkFixture {
     function test_oR_revertsIfStale() public {
         bytes32 id = _createNgn();
         (, int256 answer,,,) = AggregatorV3Interface(Addresses.NGN_USD_FEED).latestRoundData();
-        uint256 staleUpdatedAt = block.timestamp - 2 days - 1; // 1 second past maxAge
+        // 1 second past `maxAge`, which is the suite's `ORACLE_MAX_AGE` rather than a literal:
+        // canon's `tau_stale` is config since M11 (D79) and moved from 48h to 72h, so a
+        // hardcoded span here would either stop straddling the boundary or start asserting a
+        // bound this deployment does not carry.
+        uint256 staleUpdatedAt = block.timestamp - ORACLE_MAX_AGE - 1;
         vm.mockCall(
             Addresses.NGN_USD_FEED,
             abi.encodeWithSelector(AggregatorV3Interface.latestRoundData.selector),

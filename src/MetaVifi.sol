@@ -218,6 +218,8 @@ contract MetaVifi is IMetaVifi {
         uint256 lockedD; // the terminal rate-lock, canon's `D = P_R + rho` at that moment, WAD
         uint256 pausedUntil; // the Guardian's per-VFE stop; live again at this timestamp
         uint256 cosignedAt; // the Guardian's co-sign for the governance termination door; never expires
+        uint256 defendSpent; // P6 spent by the Allocator inside the current window, USDC 6 dp
+        uint256 defendWindowStart; // when that window opened; the accumulator resets past it
     }
 
     error DrawExceedsMax(uint256 requested, uint256 max);
@@ -267,6 +269,28 @@ contract MetaVifi is IMetaVifi {
     /// `pause(..., 0)` -- a protocol with no emergency stop that reads from the outside as
     /// though it had one.
     error PauseMaxOutOfRange(uint256 pauseMax);
+
+    /// @notice The Allocator's P6 spend would take it past canon's defend cap for this window.
+    /// @notice THE CURATOR DOES NOT MEET THIS ERROR, and that is the gate rather than an
+    /// exemption: canon wants "Allocator within cap, Curator above it" (`architecture-map:244`),
+    /// and `AccessManager` maps one selector to exactly one role id. So the selector takes the
+    /// Allocator's role, the Curator holds that role too, and the core skips this clamp entirely
+    /// for a caller `isCurator` admits -- including the accumulation, so an escalation cannot
+    /// silently spend the Allocator's own budget.
+    /// @notice THE CAP IS STATE-RELATIVE, WHICH IS WHY IT COULD NOT BE RENTED. `AccessManager`
+    /// answers who may call a selector; it cannot evaluate a quarter of `E_U`, a number that
+    /// moves with every issuance and every exit. That read is the whole reason this clamp stayed
+    /// in the core when the role store left it.
+    error DefendCapExceeded(uint256 requested, uint256 spent, uint256 cap);
+
+    /// @notice The `defendWindow_` constructor argument is below the compiled floor.
+    /// @notice IT IS A FLOOR AND NOT A CEILING, which is the opposite of every other window here
+    /// and follows from what the number does. A SHORTER window resets the accumulator more often,
+    /// so it admits more total spend: shortening LOOSENS the cap. D77 lets config tighten and
+    /// never loosen, so the compiled bound is the minimum. Zero is caught by the same clause --
+    /// it would reset the accumulator on every call and the cap would never bind at all, which is
+    /// exactly what a missing key would produce.
+    error DefendWindowTooShort(uint256 defendWindow);
 
     /// @notice The `governance_` constructor argument carries no code.
     /// @notice IT IS CHECKED BECAUSE NOTHING ELSE EVER WILL BE. `i_governance` is immutable and
@@ -421,6 +445,10 @@ contract MetaVifi is IMetaVifi {
     /// tightening of the upper end (D77).
     uint256 internal immutable i_pauseMax;
 
+    /// @notice The window canon's Allocator defend cap is measured over, seconds, at or above
+    /// the compiled `MIN_DEFEND_WINDOW`.
+    uint256 internal immutable i_defendWindow;
+
     /// @notice The compiled ceiling the configured `pause_max` must sit inside, canon's G-49.
     /// @dev SEVEN DAYS IS A BOUND ON HOW LONG A COMPROMISED GUARDIAN CAN HOLD THE PROTOCOL SHUT,
     /// which is the whole reason it is compiled rather than configured. The Guardian is the one
@@ -428,6 +456,28 @@ contract MetaVifi is IMetaVifi {
     /// so the duration bound is the only thing standing between "emergency stop" and
     /// "indefinite freeze", and an operator must not be able to widen it without a recompile.
     uint256 internal constant MAX_PAUSE_DURATION = 7 days;
+
+    /// @notice Canon's Allocator defend cap as a share of `E_U`, bps (`architecture-map.md:244`,
+    /// `overview:522`): a quarter of the escrow per window, on the Allocator's own authority.
+    /// @dev COMPILED, NOT CONFIGURED, unlike the window it is measured over. The window is a
+    /// deployment's tempo; the fraction is canon's policy number, and D77's "config may tighten,
+    /// never loosen" has nothing to tighten here -- an operator who wants a smaller effective
+    /// budget lengthens the window.
+    /// @dev IT IS THE ALLOCATOR'S CAP AND NOT ALL GOVERNANCE DEFEND SPEND, which is a live
+    /// disagreement inside canon rather than a settled reading. `architecture-map.md:244` and
+    /// `overview:522` make 25% bind every governance defend; `vificore:644`/`:1840` make it the
+    /// Allocator's budget alone. The later ruling (#98 batch, 2026-08-24) is Allocator-only and
+    /// is what is built. 0xumarkhatab's A2 objection on docs#111 (2026-09-01) argues that this
+    /// breaks D-J and "needs to be decided rather than assumed" -- it is a review comment and not
+    /// a ruling, so it is flagged here rather than implemented, and it remains open.
+    uint256 internal constant ALLOCATOR_DEFEND_CAP_BPS = 2_500;
+
+    /// @notice The compiled FLOOR under the configured defend window. See `DefendWindowTooShort`
+    /// for why this bound is a floor where every other window's is a ceiling.
+    /// @dev ONE DAY IS CANON'S OWN VALUE, which makes the floor exactly D77's rule rather than a
+    /// number chosen to look round: config may set the window at canon's length or longer (which
+    /// tightens the cap) and never shorter (which would loosen it).
+    uint256 internal constant MIN_DEFEND_WINDOW = 1 days;
 
     /// @notice Canon's `RR^max` (`core-maths.md:419`), WAD: the reserve ratio `RR = S_U/S_R`
     /// above which `convertExcessHeadroom` (P5) harvests the excess back to the hub.
@@ -718,16 +768,19 @@ contract MetaVifi is IMetaVifi {
         address positionManager_,
         uint256 rrMax_,
         address governance_,
-        uint256 pauseMax_
+        uint256 pauseMax_,
+        uint256 defendWindow_
     ) {
         if (rrMax_ < 1e18) revert RrMaxBelowPar(rrMax_);
         if (governance_.code.length == 0) revert GovernanceHasNoCode(governance_);
         if (pauseMax_ == 0 || pauseMax_ > MAX_PAUSE_DURATION) revert PauseMaxOutOfRange(pauseMax_);
+        if (defendWindow_ < MIN_DEFEND_WINDOW) revert DefendWindowTooShort(defendWindow_);
         usdc = IERC20(usdc_);
         poolManager = IPoolManager(poolManager_);
         positionManager = IPositionManager(positionManager_);
         i_governance = governance_;
         i_pauseMax = pauseMax_;
+        i_defendWindow = defendWindow_;
         rrMax = rrMax_;
     }
 
@@ -1322,7 +1375,36 @@ contract MetaVifi is IMetaVifi {
     /// @dev THE BODY IS `AirlockLib.deployHubToHeadroom`, DELEGATECALLED. No `aU` here: P6 moves
     /// two buckets of the same VFE and never touches the float.
     function deployHubToHeadroom(bytes32 id, uint256 d) external notTerminated(id) whenNotPaused(id) onlyGovernance {
-        AirlockLib.deployHubToHeadroom(_currency(id), d);
+        Currency storage c = _currency(id);
+        // Canon's "Allocator within cap, Curator above it". The Curator is skipped WHOLE -- no
+        // check and no accumulation -- so an escalation cannot quietly spend the Allocator's own
+        // budget and disarm it for the rest of the window.
+        if (!IVifiGovernance(i_governance).isCurator(msg.sender)) _chargeDefendBudget(c, d);
+        AirlockLib.deployHubToHeadroom(c, d);
+    }
+
+    /// @dev The Allocator's rolling budget: 25% of `E_U` per window, accumulated per VFE.
+    /// @dev THE WINDOW ROLLS RATHER THAN THE BUDGET BEING A LIFETIME ONE, because canon's
+    /// Allocator defends continuously. A lifetime cap would leave a currency permanently
+    /// undefendable by the role whose job is defending it.
+    /// @dev THE CAP IS READ AT SPEND TIME AND NOT SNAPSHOTTED AT THE WINDOW'S START. `E_U` moves
+    /// with issuance and exit, and the quantity canon bounds is a share of the escrow that
+    /// actually stands behind the claims NOW -- a cap frozen at a richer moment would authorise a
+    /// spend the shrunken book can no longer carry.
+    /// @dev `E_U` IS THE FOUR-TERM ESCROW `S_U + Q_U + B_U + H_U` (`core-maths.md:147`) and not
+    /// `S_U` alone. `C_U` is deliberately absent: canon defines it as the derived
+    /// over-collateralization `S_U - S_R` and leaves it OUT of the identity, so adding it would
+    /// count the same dollars twice and inflate the budget by the purse.
+    function _chargeDefendBudget(Currency storage c, uint256 d) internal {
+        uint256 spent = c.defendSpent;
+        if (block.timestamp >= c.defendWindowStart + i_defendWindow) {
+            c.defendWindowStart = block.timestamp;
+            spent = 0;
+        }
+
+        uint256 cap = ((c.sU + c.qU + c.bU + c.hU) * ALLOCATOR_DEFEND_CAP_BPS) / BPS;
+        if (spent + d > cap) revert DefendCapExceeded(d, spent, cap);
+        c.defendSpent = spent + d;
     }
 
     /// @notice Canon's P5 (`core-maths.md:419`), the airlock's convert leg `C_U -> H_U`:

@@ -47,14 +47,14 @@ contract FloatStrategyTest is ForkFixture {
 
     function setUp() public override {
         super.setUp();
-        rateSource = address(new ChainlinkRateSource(Addresses.NGN_USD_FEED));
+        rateSource = address(new ChainlinkRateSource(Addresses.NGN_USD_FEED, ORACLE_MAX_AGE));
         metaVifi = _deployGovernedCore(RR_MAX);
         impl = new MetaVifiFloatStrategy(metaVifi);
         strategy = IStrategy(address(impl));
         // putFloat/drawFloat are onlyFloatStrategy, so without this bind every test below
         // reverts NotFloatStrategy and the adversarial test proves nothing.
         metaVifi.setFloatStrategy(address(impl));
-        factory = new ViFiFactory(metaVifi);
+        factory = new ViFiFactory(metaVifi, MAX_GAMMA);
         metaVifi.setFactory(address(factory));
     }
 
