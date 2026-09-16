@@ -107,51 +107,46 @@ contract GovernanceGatesTest is ForkFixture {
         }
     }
 
-    /// @dev The companion to the matrix, and the half that actually catches a NEW door: every
-    /// state-changing external on the core is either in the gated table or in the ungated set
-    /// named here, and the two are asserted to be disjoint and exhaustive against the compiled
-    /// role table. A newly added external belongs to neither list, so whichever list a future
-    /// author forgets, this fails.
+    /// @dev THE HALF THAT ACTUALLY CATCHES A NEW DOOR, and the half a hand-kept array cannot
+    /// be: the list of state-changing externals is read OFF THE COMPILED ABI over FFI, not
+    /// written down here. Adding an external to `MetaVifi` therefore fails this test until the
+    /// new door is either mapped to a role or named below as deliberately ungated. That is #39's
+    /// acceptance criterion in as many words -- "a new ungated external should fail this test by
+    /// construction" -- and it is the one property the matrix above cannot supply, because a
+    /// selector nobody added to `_gatedSelectors` is simply never iterated.
+    /// @dev VIEWS ARE FILTERED OUT BY THE SCRIPT, not by this test. They carry no authority, so
+    /// a new one is not a governance change and must not fail a governance test.
     /// @dev THE UNGATED SET IS CANON'S, NOT A CONVENIENCE. `markYield`, `realizeForLoss` and
     /// `convertExcessHeadroom` are keeper mechanics -- "mechanical, a cap not a judgment"
     /// (`core-maths.md:419`). `terminate` is the collateral door, "mandatory and unvetoable"
-    /// (`:429`). `expansion`/`contraction`, the float pair and `registerCurrency` carry POINTER
-    /// gates (`onlyRouter`, `onlyFloatStrategy`, `onlyFactory`), which are bindings rather than
-    /// roles and are deliberately not in the role table at all.
-    function test_roleMatrix_everyUngatedDoorIsLeftAtTheAdminDefault() public view {
-        bytes4[9] memory ungated = [
-            MetaVifi.expansion.selector,
-            MetaVifi.contraction.selector,
-            MetaVifi.putFloat.selector,
-            MetaVifi.drawFloat.selector,
-            MetaVifi.registerCurrency.selector,
-            MetaVifi.terminate.selector,
-            MetaVifi.realizeForLoss.selector,
-            MetaVifi.markYield.selector,
-            MetaVifi.convertExcessHeadroom.selector
-        ];
+    /// (`:429`), and carries its governance arm's guard internally rather than in the role table.
+    /// `expansion`/`contraction`, the float pair and `registerCurrency` carry POINTER gates
+    /// (`onlyRouter`, `onlyFloatStrategy`, `onlyFactory`), which are bindings rather than roles.
+    function test_roleMatrix_everyStateChangingExternalIsClassified() public {
+        string[] memory signatures = _stateChangingExternals();
+        assertGt(signatures.length, 0, "the ABI read produced something");
 
-        for (uint256 i = 0; i < ungated.length; i++) {
-            assertEq(
-                governance.getTargetFunctionRole(address(metaVifi), ungated[i]),
-                governance.ADMIN_ROLE(),
-                "an ungated door is never mapped"
-            );
+        uint64 admin = governance.ADMIN_ROLE();
+        uint256 gatedSeen;
+
+        for (uint256 i = 0; i < signatures.length; i++) {
+            bytes4 selector = bytes4(keccak256(bytes(signatures[i])));
+            uint64 role = governance.getTargetFunctionRole(address(metaVifi), selector);
+
+            if (_isDeliberatelyUngated(selector)) {
+                // An ungated door must ALSO be unmapped, or the two statements disagree and a
+                // reader cannot tell which one the protocol enforces.
+                assertEq(role, admin, string.concat("ungated but mapped: ", signatures[i]));
+                continue;
+            }
+
+            // Everything else must appear in the gated table, which is what makes a NEW external
+            // fail: it is neither ungated nor listed, so this is the line it lands on.
+            assertTrue(_isGated(selector), string.concat("unclassified external: ", signatures[i]));
+            gatedSeen++;
         }
 
-        // And the gated ones really are mapped AWAY from that default, which is what makes the
-        // assertion above discriminating rather than vacuous. `setFloatStrategy`, `setFactory`
-        // and `setRouter` are the deliberate exception: they map TO `OWNER_ROLE`, which IS the
-        // admin default, so they are excluded and covered by the matrix's equality instead.
-        bytes4[12] memory gated = _gatedSelectors();
-        uint64[12] memory expected = _expectedRoles();
-        for (uint256 i = 0; i < gated.length; i++) {
-            if (expected[i] == governance.OWNER_ROLE()) continue;
-            assertTrue(
-                governance.getTargetFunctionRole(address(metaVifi), gated[i]) != governance.ADMIN_ROLE(),
-                "a gated door is mapped off the default"
-            );
-        }
+        assertEq(gatedSeen, _gatedSelectors().length, "every gated selector was reached from the ABI");
     }
 
     /// @dev Canon's admission sits on the factory, not the core, and takes a role table of its
@@ -408,6 +403,38 @@ contract GovernanceGatesTest is ForkFixture {
             MetaVifi.pause.selector,
             MetaVifi.cosignTermination.selector
         ];
+    }
+
+    /// @dev The compiled ABI's state-changing externals, read over FFI. `ffi = true` is already
+    /// set for the differential-oracle layer (AGENTS 13), and `tooling/` already holds a
+    /// python check the build gates run, so neither the cheatcode nor the interpreter is a new
+    /// dependency here.
+    /// @dev IT READS THE ARTIFACT, WHICH MEANS IT READS WHAT WAS ACTUALLY COMPILED. A signature
+    /// list maintained in Solidity describes what its author believed the contract had; this
+    /// describes what `forge build` produced a moment ago.
+    function _stateChangingExternals() internal returns (string[] memory) {
+        string[] memory cmd = new string[](3);
+        cmd[0] = "python3";
+        cmd[1] = "tooling/state_changing_abi.py";
+        cmd[2] = "out/MetaVifi.sol/MetaVifi.json";
+        return vm.split(string(vm.ffi(cmd)), ";");
+    }
+
+    /// @dev Canon's permissionless and pointer-gated doors: the set that is ungated ON PURPOSE.
+    function _isDeliberatelyUngated(bytes4 selector) internal pure returns (bool) {
+        return selector == MetaVifi.expansion.selector || selector == MetaVifi.contraction.selector
+            || selector == MetaVifi.putFloat.selector || selector == MetaVifi.drawFloat.selector
+            || selector == MetaVifi.registerCurrency.selector || selector == MetaVifi.terminate.selector
+            || selector == MetaVifi.realizeForLoss.selector || selector == MetaVifi.markYield.selector
+            || selector == MetaVifi.convertExcessHeadroom.selector;
+    }
+
+    function _isGated(bytes4 selector) internal pure returns (bool) {
+        bytes4[12] memory gated = _gatedSelectors();
+        for (uint256 i = 0; i < gated.length; i++) {
+            if (gated[i] == selector) return true;
+        }
+        return false;
     }
 
     function _expectedRoles() internal view returns (uint64[12] memory) {
