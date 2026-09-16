@@ -91,7 +91,7 @@ contract AycTest is ForkFixture {
     /// @dev A fresh core with no venue and no strategy -- what the pointer guards below
     /// need, since setUp's bind is once-only. Mirrors `Float.t.sol`'s `_deployCore`.
     function _deployCore() internal returns (MetaVifiHarness) {
-        return new MetaVifiHarness(Addresses.USDC, Addresses.POOL_MANAGER, Addresses.POSITION_MANAGER, RR_MAX);
+        return _deployGovernedHarness(RR_MAX);
     }
 
     function _fillFloat(uint256 amount) internal {
@@ -224,11 +224,11 @@ contract AycTest is ForkFixture {
     /// @dev The venue custodies real dollars, so the pointer takes the same deployer gate
     /// `setFactory` and `setRouter` take: an address that can re-point it can strand every
     /// deployed dollar at the old venue.
-    function test_setAdapter_revertsForAnyoneButTheDeployer() public {
+    function test_setAdapter_revertsForAnUnappointedCaller() public {
         MetaVifi fresh = _deployCore();
         SusdsAdapter venue = new SusdsAdapter(address(fresh), MAX_GAIN_BPS, MAX_PREMIUM_BPS);
         vm.prank(lp);
-        vm.expectRevert(MetaVifi.NotDeployer.selector);
+        vm.expectRevert(abi.encodeWithSelector(MetaVifi.NotAuthorized.selector, lp, MetaVifi.setAdapter.selector));
         fresh.setAdapter(address(venue));
     }
 
@@ -286,10 +286,10 @@ contract AycTest is ForkFixture {
         assertApproxEqAbs(meta.aycValue(), 25_000e6, 1, "the venue holds them, realizable to within its own rounding");
     }
 
-    function test_deployIdle_revertsForAnyoneButTheDeployer() public {
+    function test_deployIdle_revertsForAnUnappointedCaller() public {
         _createNgn();
         vm.prank(lp);
-        vm.expectRevert(MetaVifi.NotDeployer.selector);
+        vm.expectRevert(abi.encodeWithSelector(MetaVifi.NotAuthorized.selector, lp, MetaVifi.deployIdle.selector));
         meta.deployIdle(25_000e6);
     }
 

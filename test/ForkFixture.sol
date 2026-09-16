@@ -3,7 +3,10 @@ pragma solidity 0.8.30;
 
 import {Test} from "@forge-std/Test.sol";
 import {Addresses} from "src/Addresses.sol";
+import {MetaVifi} from "src/MetaVifi.sol";
+import {MetaVifiHarness} from "./MetaVifiHarness.sol";
 import {SSAMMHook} from "src/SSAMMHook.sol";
+import {VifiGovernance} from "src/VifiGovernance.sol";
 import {Deploy} from "script/helpers/Deploy.sol";
 import {Hooks} from "v4-core/src/libraries/Hooks.sol";
 
@@ -51,8 +54,51 @@ abstract contract ForkFixture is Test {
     /// @dev Where the next hook mine resumes. See `_deployHookFor` for why it is not reset.
     uint256 internal hookSalt;
 
+    /// @notice The governance layer of the most recently deployed core, for a test that needs to
+    /// prank a role or read the role table. A suite that never mentions governance can ignore it.
+    VifiGovernance internal governance;
+
     function setUp() public virtual {
         vm.createSelectFork(vm.envString("RPC_BASE"), Addresses.FORK_BLOCK);
+    }
+
+    /// @notice A `VifiGovernance` appointing one address to all four roles.
+    /// @dev THE SINGLE-HOLDER SHAPE IS WHAT KEEPS THE SUITE ABOUT WHAT IT IS ABOUT. Before M11
+    /// every privileged door took one `deployer` key, and every suite drove them from the test
+    /// contract. Appointing that same address to all four roles preserves exactly that, so a
+    /// test about the impairment waterfall does not acquire an opinion about role separation.
+    /// The role BOUNDARIES are asserted in `test/GovernanceGates.t.sol`, against a deployment
+    /// that holds four distinct addresses -- which is the only place they belong.
+    /// @dev A FRESH ONE PER CORE, because `bindMetaVifi` is write-once: a suite that deploys two
+    /// cores needs two role tables, and sharing one would silently leave the second core's
+    /// selectors at the `ADMIN_ROLE` default.
+    function _deployGovernance(address holder) internal returns (VifiGovernance) {
+        return new VifiGovernance(
+            VifiGovernance.Appointment({owner: holder, curator: holder, allocator: holder, guardian: holder}),
+            VifiGovernance.Delays({curator: 0, allocator: 0, guardian: 0, owner: 0, grant: 0}),
+            1 days,
+            5 days
+        );
+    }
+
+    /// @notice A fresh core with its governance deployed, wired and bound, driven by this test
+    /// contract. The rung every suite that used to call `new MetaVifi(...)` now stands on.
+    function _deployGovernedCore(uint256 rrMax) internal returns (MetaVifi core) {
+        governance = _deployGovernance(address(this));
+        core = new MetaVifi(
+            Addresses.USDC, Addresses.POOL_MANAGER, Addresses.POSITION_MANAGER, rrMax, address(governance)
+        );
+        governance.bindMetaVifi(address(core));
+    }
+
+    /// @notice The same rung for the suites that drive `MetaVifiHarness`. Identical wiring; the
+    /// harness only adds test-only reads of internals the production surface does not expose.
+    function _deployGovernedHarness(uint256 rrMax) internal returns (MetaVifiHarness core) {
+        governance = _deployGovernance(address(this));
+        core = new MetaVifiHarness(
+            Addresses.USDC, Addresses.POOL_MANAGER, Addresses.POSITION_MANAGER, rrMax, address(governance)
+        );
+        governance.bindMetaVifi(address(core));
     }
 
     /// @dev `deal` writes the balance slot directly; the `true` flag also adjusts

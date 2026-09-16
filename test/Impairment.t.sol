@@ -119,7 +119,7 @@ contract ImpairmentTest is ForkFixture {
     function setUp() public override {
         super.setUp();
         rateSource = address(new ChainlinkRateSource(Addresses.NGN_USD_FEED));
-        meta = new MetaVifiHarness(Addresses.USDC, Addresses.POOL_MANAGER, Addresses.POSITION_MANAGER, RR_MAX);
+        meta = _deployGovernedHarness(RR_MAX);
         meta.setFloatStrategy(lp);
         adapter = new ERC4626Adapter(address(meta), Addresses.USDC, MAX_GAIN_BPS, Addresses.MORPHO_PRIME_USDC);
         meta.setAdapter(address(adapter));

@@ -95,7 +95,7 @@ contract GenesisTest is ForkFixture {
     }
 
     function _deployCore() internal returns (MetaVifi) {
-        return new MetaVifi(Addresses.USDC, Addresses.POOL_MANAGER, Addresses.POSITION_MANAGER, RR_MAX);
+        return _deployGovernedCore(RR_MAX);
     }
 
     /// @dev One mined hook per currency: `BaseCustomCurve` binds a single `PoolKey`, so the

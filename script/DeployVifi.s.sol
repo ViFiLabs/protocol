@@ -7,6 +7,7 @@ import {Addresses} from "src/Addresses.sol";
 import {MetaVifi} from "src/MetaVifi.sol";
 import {MetaVifiFloatStrategy} from "src/MetaVifiFloatStrategy.sol";
 import {ViFiFactory} from "src/ViFiFactory.sol";
+import {VifiGovernance} from "src/VifiGovernance.sol";
 import {Deploy} from "script/helpers/Deploy.sol";
 
 /// @notice Genesis of a ViFi deployment: the three delegatecalled libraries, the `MetaVifi`
@@ -152,17 +153,28 @@ contract DeployVifi is Script {
         uint256 rrMax = Deploy.resolveRrMax(config);
         Deploy.NetworkConfig memory network = Deploy.networkConfig(block.chainid);
         address usdc = Deploy.resolve(network.usdc, usdc_, "usdc");
+        VifiGovernance.Appointment memory appointment = Deploy.resolveGovernance(config);
+        VifiGovernance.Delays memory delays = Deploy.resolveDelays(config);
+        uint32 executionWindow = Deploy.resolveExecutionWindow(config);
+        uint32 minSetback = Deploy.resolveMinSetback(config);
 
         // Every guard runs BEFORE the broadcast, because every one of them guards an input
         // that is free at the invocation layer rather than one a constructor rejects.
         //
-        // The sender check is the load-bearing one. `msg.sender` becomes the core's
-        // `deployer`, which is the sole address that may ever call setFloatStrategy /
-        // setFactory / setRouter / setAdapter — each of them once, permanently. A deploy
-        // signed by the wrong keystore account produces a protocol nobody can finish wiring
-        // and nothing can re-point, so it is refused here rather than discovered at
-        // `02_EnrollAYC`.
+        // The sender check is the load-bearing one, and M11 made it MORE load-bearing rather
+        // than less. The signer no longer becomes the core's `deployer` — the core asks
+        // `VifiGovernance` instead — but every wiring call this script sends is the Owner's:
+        // `bindMetaVifi`, `bindFactory` and the three one-shot pointer binders. Each is
+        // once-only. A deploy signed by the wrong keystore account therefore produces a
+        // protocol nobody can finish wiring and nothing can re-point, exactly as before.
         require(msg.sender == owner, "script broadcaster is not owner");
+
+        // And the signer must be the address the role table calls Owner, not merely the
+        // address `[owner]` names. They are two keys in two sections and nothing but this line
+        // holds them together: an appointment that named a Safe while the deploy ran from an
+        // operator EOA would broadcast, deploy, and then revert on the first binder — after
+        // `new MetaVifi` had already burned the governance address into an immutable.
+        require(msg.sender == appointment.owner, "script broadcaster is not governance owner");
         Deploy.checkRentedInfra();
         Deploy.checkYearnSingleton();
         Deploy.checkLibraryLinks();
@@ -178,8 +190,15 @@ contract DeployVifi is Script {
 
         // Explicit sender: the keystore account passed via `--account`, never a raw key.
         vm.startBroadcast(owner);
-        MetaVifi metaVifi = Deploy.metaVifi(rrMax, usdc);
+        // Governance first: the core takes its address as a constructor immutable and there is
+        // no `setAuthority`, so the order is a constraint rather than a preference.
+        VifiGovernance governance = Deploy.governance(appointment, delays, executionWindow, minSetback);
+        MetaVifi metaVifi = Deploy.metaVifi(rrMax, usdc, address(governance));
         ViFiFactory factory = Deploy.factory(metaVifi);
+        // The role table, before any gated call. Until it is written every gated selector sits
+        // at AccessManager's `ADMIN_ROLE` default, so the three binders below would still work
+        // (the signer IS the Owner) but the Curator, Allocator and Guardian would reach nothing.
+        Deploy.bindGovernance(governance, metaVifi, factory);
         Deploy.bindFactory(metaVifi, factory);
         // The float layer, in the same broadcast for the same reason the factory binding is:
         // `setFloatStrategy` is `onlyDeployer` and one-shot, and the strategy cannot be a

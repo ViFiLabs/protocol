@@ -61,7 +61,7 @@ contract ContractionTest is ForkFixture {
     function setUp() public override {
         super.setUp();
         rateSource = address(new ChainlinkRateSource(Addresses.NGN_USD_FEED));
-        meta = new MetaVifiHarness(Addresses.USDC, Addresses.POOL_MANAGER, Addresses.POSITION_MANAGER, RR_MAX);
+        meta = _deployGovernedHarness(RR_MAX);
         router = new ViFiRouter(Addresses.POOL_MANAGER, address(meta));
         meta.setFloatStrategy(lp);
         meta.setRouter(address(router));

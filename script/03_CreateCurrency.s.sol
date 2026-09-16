@@ -23,9 +23,10 @@ import {Deploy} from "script/helpers/Deploy.sol";
 ///    The shared keys are the currency; the `[currency.<chainId>]` table is what it pairs
 ///    against on this chain (`rwa`, `oracle`, `premium`), and a chain with no table is refused.
 /// 2. Guards the free inputs before the broadcast: `msg.sender` against `[owner].address`
-///    (`createCurrency` is `NotDeployer`-gated on whichever key signed `new ViFiFactory`), the
-///    operator-supplied `factory`, and the chain table's `rwa` and `oracle`, which no compiler
-///    checksums and no constructor downstream calls.
+///    (`createCurrency` is canon's admission and is gated on the CURATOR role in
+///    `VifiGovernance`, so the signing key must hold that role rather than merely have
+///    deployed the factory), the operator-supplied `factory`, and the chain table's `rwa` and
+///    `oracle`, which no compiler checksums and no constructor downstream calls.
 /// 3. Mines the ssAMM hook's CREATE2 salt (below), before the broadcast because the search is
 ///    a `view` loop and nothing about it needs to be a transaction.
 /// 4. `new ChainlinkRateSource(oracle)` — this is where `p.rateSource` comes from, and why it

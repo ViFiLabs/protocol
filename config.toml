@@ -18,14 +18,91 @@
 # fallback.
 
 # The address every deploy script must be SIGNED BY, not merely a recorded owner.
-# MetaVifi and ViFiFactory each record msg.sender as their `deployer` and gate
-# every one-shot binder on it (setFloatStrategy, setFactory, setRouter,
-# setAdapter, createCurrency), so the key that runs DeployVifi owns the protocol
-# permanently. Pinning it here turns "signed with the wrong keystore account"
-# from an unrecoverable misdeployment into a refusal before the first
-# transaction.
+# Since M11 the core no longer records msg.sender as a `deployer` - it records
+# VifiGovernance and asks it - but every wiring call DeployVifi sends is the
+# Owner's and each is once-only: bindMetaVifi, bindFactory, setFloatStrategy,
+# setFactory, setRouter. So the key that runs DeployVifi still finishes the
+# protocol permanently, and it must equal [governance].owner below. Pinning it
+# here turns "signed with the wrong keystore account" from an unrecoverable
+# misdeployment into a refusal before the first transaction.
 [owner]
 address = "0x217dfcc83d0a1f691f6deb4ea159f1460cecb9e6"
+
+# Canon's role holders (architecture-map D-I/D-J, mechanism-mechanics/governance).
+# Four roles, not five: canon's Keeper is the ABSENCE of a gate - markYield,
+# realizeForLoss and convertExcessHeadroom are permissionless because they are
+# "mechanical, a cap not a judgment" (core-maths.md:419) - so minting a role for
+# it would invert canon.
+#
+# owner maps to AccessManager's ADMIN_ROLE and appoints everyone else. It MUST
+# equal [owner].address above: DeployVifi sends every binder as this address and
+# refuses before broadcasting if the two disagree, because by the time the first
+# binder reverts `new MetaVifi` has already burned the governance address into an
+# immutable with no setAuthority to repoint it (D70).
+#
+# Every one of the four is a free operator input that nothing downstream tolerates
+# at zero: VifiGovernance's constructor answers ZeroAppointment for three of them
+# and AccessManager's own answers AccessManagerInvalidInitialAdmin for the Owner,
+# which is what a missing or misspelled key parses to.
+#
+# THESE ARE EOAs TODAY AND THAT IS THE GAP, NOT THE DESIGN. The delay machinery
+# below is rented and real, but an EOA Curator with curator = 0 has no delay at
+# all. See DESIGN-governance.md's closing section: the enforcement surface is
+# feature-complete against canon's modifier surface and is NOT feature-parity with
+# canon's threat model until these point at Safes behind a Zodiac Delay modifier.
+[governance]
+owner     = "0x217dfcc83d0a1f691f6deb4ea159f1460cecb9e6"
+curator   = "0x217dfcc83d0a1f691f6deb4ea159f1460cecb9e6"
+allocator = "0x217dfcc83d0a1f691f6deb4ea159f1460cecb9e6"
+guardian  = "0x217dfcc83d0a1f691f6deb4ea159f1460cecb9e6"
+
+# Per-role execution delays, seconds. ZERO IS LEGITIMATE HERE, unlike every window
+# below, which is why Deploy.resolveDelays guards neither end: a zero delay says
+# the role acts instantly. That is correct for the Guardian by construction, and
+# it is the honest testnet posture for the rest - a guard refusing zero would make
+# the deployment that actually exists unrepresentable.
+#
+# curator is ONE number doing TWO of canon's jobs (D72). Canon prints an admission
+# timelock and a Guardian veto window separately because it assumed an in-core
+# pending store. With the queue rented, cancel() is available for the whole
+# scheduled period, so the delay IS the veto window.
+#
+# owner is the DAO's own delay and is expected to stay zero even in production:
+# the Owner is meant to BE a timelock, so a second delay inside AccessManager
+# would double-count it.
+#
+# grant applies before a NEW holder's appointment takes effect. Note that it does
+# not take effect at deployment: AccessManager schedules every delay change,
+# including the first one off zero, to land minSetback later (Time.sol:109). At
+# zero that is inert, which is the only reason it is not a footgun here.
+[governance.delays]
+curator   = 0
+allocator = 0
+guardian  = 0
+owner     = 0
+grant     = 0
+
+# Canon's windows, seconds. Each sits inside a range compiled into
+# VifiGovernance, which config may TIGHTEN and never loosen (D77) - the same
+# shape susds_max_premium_bps takes against SUSDS_MAX_PREMIUM_BPS, and canon's
+# own "inside the deploy-time ranges" split (core-maths.md:427, the G-48
+# pattern).
+#
+# admission_execution is expiration(): how long a scheduled operation stays
+# executable once it becomes valid, canon's validAt..validAt+1d (#149). Compiled
+# range (0, 7d]; a missing key parses to zero, which would expire every operation
+# in the block it became valid and is refused by name.
+#
+# min_setback is minSetback(): the floor on how fast ANY delay change takes
+# effect. Compiled range [1d, 7d], and it is two-sided on purpose. The floor is
+# the only bound on an Owner-level compromise collapsing the Curator's timelock,
+# so zero makes that bound vacuous. The ceiling is there because Time.withUpdate
+# applies the setback to delay INCREASES too, so a large value delays the
+# defensive retune exactly as long as the dangerous one. 432000 (5 days) is
+# OpenZeppelin's own default.
+[governance.windows]
+admission_execution = 86400
+min_setback         = 432000
 
 # Canon's RR^max (core-maths.md:419), WAD: the reserve ratio RR = S_U/S_R above
 # which P5's convertExcessHeadroom harvests the excess back to the hub. A

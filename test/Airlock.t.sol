@@ -73,7 +73,7 @@ contract AirlockTest is ForkFixture {
     function setUp() public override {
         super.setUp();
         rateSource = address(new ChainlinkRateSource(Addresses.NGN_USD_FEED));
-        meta = new MetaVifi(Addresses.USDC, Addresses.POOL_MANAGER, Addresses.POSITION_MANAGER, RR_MAX);
+        meta = _deployGovernedCore(RR_MAX);
         // `lp` stands in for the Task-9 float strategy, as `Genesis.t.sol` binds it: the
         // defect is reproduced through `drawFloat`, which is gated on the bound strategy.
         meta.setFloatStrategy(lp);
@@ -357,16 +357,16 @@ contract AirlockTest is ForkFixture {
     /// is out of scope for this POC, so canon's Allocator is the deployer here. Pinned
     /// by selector: a bare `expectRevert` passes with the guard deleted, because `_currency`
     /// would revert on the unknown id a line later.
-    function test_pushToHub_revertsForAnyoneButTheDeployer() public {
+    function test_pushToHub_revertsForAnUnappointedCaller() public {
         bytes32 id = _genesis();
-        vm.expectRevert(MetaVifi.NotDeployer.selector);
+        vm.expectRevert(abi.encodeWithSelector(MetaVifi.NotAuthorized.selector, lp, MetaVifi.pushToHub.selector));
         vm.prank(lp);
         meta.pushToHub(id, 1e6);
     }
 
-    function test_pullFromHub_revertsForAnyoneButTheDeployer() public {
+    function test_pullFromHub_revertsForAnUnappointedCaller() public {
         bytes32 id = _genesis();
-        vm.expectRevert(MetaVifi.NotDeployer.selector);
+        vm.expectRevert(abi.encodeWithSelector(MetaVifi.NotAuthorized.selector, lp, MetaVifi.pullFromHub.selector));
         vm.prank(lp);
         meta.pullFromHub(id, 1e6);
     }

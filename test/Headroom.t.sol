@@ -79,7 +79,7 @@ contract HeadroomTest is ForkFixture {
     /// cap is a constructor immutable, so the at-the-cap boundary below cannot be reached by
     /// moving the state — it needs a differently-capped core.
     function _deployAt(uint256 cap) internal returns (MetaVifi metaVifi, ViFiFactory f) {
-        metaVifi = new MetaVifi(Addresses.USDC, Addresses.POOL_MANAGER, Addresses.POSITION_MANAGER, cap);
+        metaVifi = _deployGovernedCore(cap);
         // `lp` stands in for the Task-9 float strategy, as every other suite binds it: the
         // float pair is gated, so `_fillFloat` reverts `NotFloatStrategy` without this.
         metaVifi.setFloatStrategy(lp);
@@ -167,9 +167,15 @@ contract HeadroomTest is ForkFixture {
     /// band ("the pause cannot re-arm below RR = 1", `core-maths.md:236`), so a sub-par cap
     /// is refused at construction: below par P5 would harvest the purse past empty and into
     /// the escrow standing behind live claims. Pinned by selector with the offending value.
+    /// @dev Constructed directly rather than through `_deployGovernedCore`, and that is not
+    /// stylistic: the helper deploys a `VifiGovernance` FIRST, which would consume the
+    /// `expectRevert` on a construction that is supposed to succeed and leave the assertion
+    /// measuring nothing. A test that pins a constructor's own refusal has to call that
+    /// constructor as the very next call.
     function test_constructor_refusesARrMaxBelowPar() public {
+        address gov = address(_deployGovernance(address(this)));
         vm.expectRevert(abi.encodeWithSelector(MetaVifi.RrMaxBelowPar.selector, 1e18 - 1));
-        new MetaVifi(Addresses.USDC, Addresses.POOL_MANAGER, Addresses.POSITION_MANAGER, 1e18 - 1);
+        new MetaVifi(Addresses.USDC, Addresses.POOL_MANAGER, Addresses.POSITION_MANAGER, 1e18 - 1, gov);
     }
 
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
@@ -257,11 +263,13 @@ contract HeadroomTest is ForkFixture {
     /// the gate deleted, because `_currency` reverts on the line after it.
     /// @dev The prank is spent on `deployHubToHeadroom` and nothing before it — no view call
     /// stands between them, which is what `Airlock.t.sol` learned the hard way.
-    function test_deployHubToHeadroom_revertsForAnyoneButTheDeployer() public {
+    function test_deployHubToHeadroom_revertsForAnUnappointedCaller() public {
         bytes32 id = _genesis();
         meta.pushToHub(id, HUB_FUNDING);
 
-        vm.expectRevert(MetaVifi.NotDeployer.selector);
+        vm.expectRevert(
+            abi.encodeWithSelector(MetaVifi.NotAuthorized.selector, lp, MetaVifi.deployHubToHeadroom.selector)
+        );
         vm.prank(lp);
         meta.deployHubToHeadroom(id, DEPLOY);
     }

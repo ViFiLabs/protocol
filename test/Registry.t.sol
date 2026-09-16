@@ -19,14 +19,14 @@ contract RegistryTest is ForkFixture {
 
     /// @dev Fresh, unbound MetaVifi — mirrors Float.t.sol's `_deployCore`.
     function _deployCore() internal returns (MetaVifi) {
-        return new MetaVifi(Addresses.USDC, Addresses.POOL_MANAGER, Addresses.POSITION_MANAGER, RR_MAX);
+        return _deployGovernedCore(RR_MAX);
     }
 
     /// @dev Only the address that deployed the core (this test contract, via `_deployCore`'s
     /// `new MetaVifi(...)`) may bind the factory — not an arbitrary caller.
-    function test_setFactory_revertsIfNotDeployer() public {
+    function test_setFactory_revertsForAnUnappointedCaller() public {
         vm.prank(lp);
-        vm.expectRevert(MetaVifi.NotDeployer.selector);
+        vm.expectRevert(abi.encodeWithSelector(MetaVifi.NotAuthorized.selector, lp, MetaVifi.setFactory.selector));
         metaVifi.setFactory(lp);
     }
 

@@ -72,7 +72,7 @@ contract DepthTest is ForkFixture {
     function setUp() public override {
         super.setUp();
         rateSource = address(new ChainlinkRateSource(Addresses.NGN_USD_FEED));
-        meta = new MetaVifiHarness(Addresses.USDC, Addresses.POOL_MANAGER, Addresses.POSITION_MANAGER, RR_MAX);
+        meta = _deployGovernedHarness(RR_MAX);
         meta.setFloatStrategy(lp);
         meta.setRouter(router);
         factory = new ViFiFactory(meta);
@@ -306,9 +306,9 @@ contract DepthTest is ForkFixture {
 
     /// @dev Pinned by selector: a bare `expectRevert` passes with the gate DELETED, because
     /// `_currency` reverts a line later on an id this fixture never registered.
-    function test_addDepth_revertsForAnyoneButTheDeployer() public {
+    function test_addDepth_revertsForAnUnappointedCaller() public {
         bytes32 id = _genesis();
-        vm.expectRevert(MetaVifi.NotDeployer.selector);
+        vm.expectRevert(abi.encodeWithSelector(MetaVifi.NotAuthorized.selector, lp, MetaVifi.addDepth.selector));
         vm.prank(lp);
         meta.addDepth(id, 1e6);
     }
@@ -460,9 +460,9 @@ contract DepthTest is ForkFixture {
         meta.removeDepth(id, zR + residual);
     }
 
-    function test_removeDepth_revertsForAnyoneButTheDeployer() public {
+    function test_removeDepth_revertsForAnUnappointedCaller() public {
         bytes32 id = _genesis();
-        vm.expectRevert(MetaVifi.NotDeployer.selector);
+        vm.expectRevert(abi.encodeWithSelector(MetaVifi.NotAuthorized.selector, lp, MetaVifi.removeDepth.selector));
         vm.prank(lp);
         meta.removeDepth(id, 1e18);
     }

@@ -12,6 +12,7 @@ import {MetaVifi} from "src/MetaVifi.sol";
 import {MetaVifiFloatStrategy} from "src/MetaVifiFloatStrategy.sol";
 import {SSAMMHook} from "src/SSAMMHook.sol";
 import {ViFiFactory} from "src/ViFiFactory.sol";
+import {VifiGovernance} from "src/VifiGovernance.sol";
 import {MockAggregator} from "src/mocks/MockAggregator.sol";
 import {MockERC4626} from "src/mocks/MockERC4626.sol";
 import {MockFiat} from "src/mocks/MockFiat.sol";
@@ -119,8 +120,20 @@ contract SepoliaDeploymentTest is Test {
         Deploy.checkRentedInfra();
         Deploy.checkYearnSingleton();
         usdc = new MockUSDC();
-        meta = Deploy.metaVifi(RR_MAX, address(usdc));
+        // Governance first, as `DeployVifi` does: the core takes its address as an immutable.
+        // This test contract holds every role, so the wiring below needs no pranks -- the role
+        // boundaries themselves are asserted in `GovernanceGates.t.sol`, not in a deploy rehearsal.
+        VifiGovernance governance = Deploy.governance(
+            VifiGovernance.Appointment({
+                owner: address(this), curator: address(this), allocator: address(this), guardian: address(this)
+            }),
+            VifiGovernance.Delays({curator: 0, allocator: 0, guardian: 0, owner: 0, grant: 0}),
+            1 days,
+            5 days
+        );
+        meta = Deploy.metaVifi(RR_MAX, address(usdc), address(governance));
         factory = Deploy.factory(meta);
+        Deploy.bindGovernance(governance, meta, factory);
         Deploy.bindFactory(meta, factory);
         strategy = Deploy.floatStrategy(meta);
         Deploy.bindFloatStrategy(meta, strategy);

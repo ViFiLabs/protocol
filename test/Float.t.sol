@@ -20,7 +20,7 @@ contract FloatTest is ForkFixture {
     /// @dev Deploys a fresh, unbound MetaVifi, for the tests that need to observe behavior
     /// before setFloatStrategy has ever been called.
     function _deployCore() internal returns (MetaVifi) {
-        return new MetaVifi(Addresses.USDC, Addresses.POOL_MANAGER, Addresses.POSITION_MANAGER, RR_MAX);
+        return _deployGovernedCore(RR_MAX);
     }
 
     /// @dev Checks both sides: aU must move, and the USDC must actually have left the
@@ -133,10 +133,10 @@ contract FloatTest is ForkFixture {
 
     /// @dev Only the address that deployed the core (this test contract, via setUp's
     /// `new MetaVifi(...)`) may bind the strategy — not an arbitrary caller.
-    function test_setFloatStrategy_revertsIfNotDeployer() public {
+    function test_setFloatStrategy_revertsForAnUnappointedCaller() public {
         MetaVifi unbound = _deployCore();
         vm.prank(lp);
-        vm.expectRevert(MetaVifi.NotDeployer.selector);
+        vm.expectRevert(abi.encodeWithSelector(MetaVifi.NotAuthorized.selector, lp, MetaVifi.setFloatStrategy.selector));
         unbound.setFloatStrategy(lp);
     }
 

@@ -5,6 +5,7 @@ import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {SafeERC20} from "@openzeppelin/contracts/token/ERC20/utils/SafeERC20.sol";
 import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
 import {SafeCast} from "@openzeppelin/contracts/utils/math/SafeCast.sol";
+import {IAccessManager} from "@openzeppelin/contracts/access/manager/IAccessManager.sol";
 import {IPoolManager} from "v4-core/src/interfaces/IPoolManager.sol";
 import {PoolKey} from "v4-core/src/types/PoolKey.sol";
 import {PoolId, PoolIdLibrary} from "v4-core/src/types/PoolId.sol";
@@ -217,7 +218,27 @@ contract MetaVifi is IMetaVifi {
     }
 
     error DrawExceedsMax(uint256 requested, uint256 max);
-    error NotDeployer();
+    /// @notice The governance gate's refusal: `VifiGovernance` does not admit `caller` at
+    /// `selector`, either because the caller holds no role mapped to that door or because the
+    /// role it holds carries an execution delay it has not yet waited out.
+    /// @notice IT CARRIES THE SELECTOR AS WELL AS THE CALLER, unlike the `NotDeployer` it
+    /// replaces. One gate now stands in front of ten doors that used to share one immutable key,
+    /// so "you are not authorized" without naming WHICH door cannot distinguish a wrong signer
+    /// from a selector the role table never mapped -- the two misconfigurations a fresh
+    /// deployment is most likely to have.
+    /// @notice A DELAYED ROLE IS REFUSED BY THIS SAME ERROR RATHER THAN A SECOND ONE.
+    /// `AccessManager.canCall` reports `immediate = false` both for "you may not" and for "you
+    /// may, but only through `schedule` then `execute`", and the core deliberately does not
+    /// distinguish them: it holds no queue of its own, so the instruction in both cases is the
+    /// same -- go to `VifiGovernance`. The delay itself is readable there via `hasRole`.
+    error NotAuthorized(address caller, bytes4 selector);
+    /// @notice The `governance_` constructor argument carries no code.
+    /// @notice IT IS CHECKED BECAUSE NOTHING ELSE EVER WILL BE. `i_governance` is immutable and
+    /// every gated door routes through it, so an EOA or a typo'd address here produces a core
+    /// whose entire privileged surface reverts forever with no way to repoint it -- `setAuthority`
+    /// is deliberately absent (D70). A zero-address check alone would not catch it; the failure
+    /// mode that matters is an address that looks plausible and holds no `canCall`.
+    error GovernanceHasNoCode(address governance);
     error FloatStrategyAlreadySet();
     error ZeroFloatStrategy();
     error NotFloatStrategy();
@@ -345,7 +366,19 @@ contract MetaVifi is IMetaVifi {
     /// an oversight: nothing in `src/` or `test/` ever read this through its getter.
     IPositionManager internal immutable positionManager;
 
-    address internal immutable deployer;
+    /// @notice `VifiGovernance`, canon's role store, and the authority behind every gated door
+    /// on this contract. It replaces the single `deployer` immutable the POC ran on.
+    /// @dev IT IS AN IMMUTABLE POINTER AND THERE IS NO `setAuthority` (D70). This contract is
+    /// deliberately NOT `AccessManaged`: that base carries a repointing setter, which is an
+    /// upgrade-shaped power over a protocol whose every other pointer is write-once. What
+    /// rotates here is the HOLDER of a role, inside `VifiGovernance`; what never moves is which
+    /// contract answers the question.
+    /// @dev IT IS READ CROSS-CONTRACT ON EVERY GATED CALL, WHICH IS AFFORDABLE ONLY BECAUSE OF
+    /// WHERE THOSE CALLS SIT. Every door behind this gate is a rare governance operation. The
+    /// pause flag deliberately does NOT live here for the same reason inverted -- it is read on
+    /// `expansion` and `contraction`, and an external read there was measured at +1,211 gas
+    /// (+3.1%) per user operation, which is why `pausedUntil` is local storage (D71).
+    address internal immutable i_governance;
 
     /// @notice Canon's `RR^max` (`core-maths.md:419`), WAD: the reserve ratio `RR = S_U/S_R`
     /// above which `convertExcessHeadroom` (P5) harvests the excess back to the hub.
@@ -497,10 +530,23 @@ contract MetaVifi is IMetaVifi {
     /// @notice AN UNKNOWN ID FALLS THROUGH IT DELIBERATELY. An unregistered entry reads
     /// `terminated == false`, so the body's own `_currency(id)` still answers `UnknownCurrency`
     /// and this gate never claims a currency that does not exist has been closed.
-    /// @dev The deployer gate, as a modifier rather than ten hand-written copies of
-    /// `if (msg.sender != deployer) revert NotDeployer();`. It is the most-used gate in this
-    /// file and was the only one of the four not written as one, which is the whole of the
-    /// finding.
+    /// @dev The governance gate, as a modifier rather than ten hand-written copies of the
+    /// `canCall` round trip. It is the most-used gate in this file.
+    /// @dev THE WHOLE GATE IS ONE QUESTION AND THE ANSWER LIVES ELSEWHERE, which is what
+    /// replacing `deployer` bought. This contract stores no role, no delay and no queue: it asks
+    /// `VifiGovernance` whether this caller may run this selector right now, and does what it is
+    /// told. Adding a role, retuning a timelock or vetoing a scheduled call are all operations on
+    /// the other contract, none of which touch a byte of this one.
+    /// @dev `msg.sig` IS THE DOOR'S OWN IDENTITY AND IS WHY ONE MODIFIER SERVES ALL TEN. A
+    /// modifier reads the selector of the function it is hanging on, so the gate does not need a
+    /// per-door argument and cannot be given the wrong one -- a hand-passed selector would be a
+    /// silent authority bug the first time a door was copied.
+    /// @dev IT REQUIRES `immediate` AND DOES NO `consumeScheduledOp` HANDSHAKE (D70). Verified in
+    /// `AccessManager.sol:147-150`: when the caller is the manager itself, mid-`execute`,
+    /// `canCall` returns `immediate = true` after checking the execution identifier it set. So
+    /// one `require(immediate)` honours BOTH the instant path and canon's scheduled admission
+    /// delay, and the scheduled path needs nothing here at all. The alternative -- inheriting
+    /// `AccessManaged` -- was rejected because it carries `setAuthority`.
     /// @dev The body is delegated out of the modifier for the reason `_notTerminated` states
     /// below and measures: AGENTS.md section 6 prescribes it "to shrink bytecode", and an
     /// inlined modifier body is emitted once per door it hangs on. Ten doors is more than the
@@ -508,22 +554,19 @@ contract MetaVifi is IMetaVifi {
     /// @dev ON THE SIX DOORS THAT ALSO TAKE `notTerminated`, THIS MODIFIER COMES SECOND, and
     /// the order is load-bearing rather than stylistic: modifiers run left to right, and the
     /// ten sites this replaces all wrote the deployer check as the first statement of the
-    /// BODY -- which runs after every modifier. Listing `onlyDeployer` first would make a
-    /// terminated currency report `NotDeployer` to a non-deployer where it reports
+    /// BODY -- which runs after every modifier. Listing `onlyGovernance` first would make a
+    /// terminated currency report `NotAuthorized` to an unappointed caller where it reports
     /// `CurrencyTerminated` today.
-    /// @dev IT IS `deployer`, AN IMMUTABLE, AND NOT AN OWNER ROLE. Nothing transfers it and
-    /// nothing renounces it; every door it gates is either a one-shot binding or an operation
-    /// the deploying address drives, which is why this file carries no `Ownable` and no
-    /// two-step handover to go with it.
-    modifier onlyDeployer() {
-        _onlyDeployer();
+    modifier onlyGovernance() {
+        _onlyGovernance();
         _;
     }
 
     /// @dev The gate's body, delegated out of the modifier -- see the modifier's docblock, and
     /// `_notTerminated` below for the measurement the delegation rests on.
-    function _onlyDeployer() internal view {
-        if (msg.sender != deployer) revert NotDeployer();
+    function _onlyGovernance() internal view {
+        (bool immediate,) = IAccessManager(i_governance).canCall(msg.sender, address(this), msg.sig);
+        if (!immediate) revert NotAuthorized(msg.sender, msg.sig);
     }
 
     /// @notice IT GATES THE DOORS AND NOT THE ROWS. `_mint`, `_mintLegs`, `_deployToHeadroom` and
@@ -548,20 +591,29 @@ contract MetaVifi is IMetaVifi {
         if (currencies[id].terminated) revert CurrencyTerminated(id);
     }
 
-    constructor(address usdc_, address poolManager_, address positionManager_, uint256 rrMax_) {
+    constructor(address usdc_, address poolManager_, address positionManager_, uint256 rrMax_, address governance_) {
         if (rrMax_ < 1e18) revert RrMaxBelowPar(rrMax_);
+        if (governance_.code.length == 0) revert GovernanceHasNoCode(governance_);
         usdc = IERC20(usdc_);
         poolManager = IPoolManager(poolManager_);
         positionManager = IPositionManager(positionManager_);
-        deployer = msg.sender;
+        i_governance = governance_;
         rrMax = rrMax_;
+    }
+
+    /// @notice `VifiGovernance`, this core's authority. Public so `ViFiFactory` can read it off
+    /// the core it is built against rather than taking one of its own -- the same construction,
+    /// and for the same reason, as `poolManager` above: a factory pointed at a governance layer
+    /// the core does not answer to would gate admissions against the wrong role table.
+    function governance() external view returns (address) {
+        return i_governance;
     }
 
     /// @notice One-time binding of the float strategy. The core is constructed before
     /// the strategy exists (the strategy's constructor takes the core), so this can't be
     /// a constructor argument. Callable only by the deploying address, and only once —
     /// the float custodies real USDC, so nothing may re-point it afterward.
-    function setFloatStrategy(address strategy) external onlyDeployer {
+    function setFloatStrategy(address strategy) external onlyGovernance {
         if (floatStrategy != address(0)) revert FloatStrategyAlreadySet();
         if (strategy == address(0)) revert ZeroFloatStrategy();
         floatStrategy = strategy;
@@ -570,7 +622,7 @@ contract MetaVifi is IMetaVifi {
     /// @notice One-time binding of the currency factory. Mirrors setFloatStrategy exactly:
     /// callable only by the deploying address, and only once — registerCurrency
     /// moves real USDC out of the float, so nothing may re-point it afterward.
-    function setFactory(address factory_) external onlyDeployer {
+    function setFactory(address factory_) external onlyGovernance {
         if (factory != address(0)) revert FactoryAlreadySet();
         if (factory_ == address(0)) revert ZeroFactory();
         factory = factory_;
@@ -579,7 +631,7 @@ contract MetaVifi is IMetaVifi {
     /// @notice One-time binding of the router. Mirrors setFactory and setFloatStrategy
     /// exactly: callable only by the deploying address, and only once — the router is the
     /// only address that may mint claims against escrow, so nothing may re-point it.
-    function setRouter(address router_) external onlyDeployer {
+    function setRouter(address router_) external onlyGovernance {
         if (router != address(0)) revert RouterAlreadySet();
         if (router_ == address(0)) revert ZeroRouter();
         router = router_;
@@ -589,7 +641,7 @@ contract MetaVifi is IMetaVifi {
     /// callable only by the deploying address, and only once — the venue custodies real
     /// dollars the core must be able to pay back out, so nothing may re-point it and strand
     /// them at the old one.
-    function setAdapter(address adapter_) external onlyDeployer {
+    function setAdapter(address adapter_) external onlyGovernance {
         if (address(adapter) != address(0)) revert AdapterAlreadySet();
         if (adapter_ == address(0)) revert ZeroAdapter();
         adapter = BaseAYCAdapter(adapter_);
@@ -867,7 +919,7 @@ contract MetaVifi is IMetaVifi {
     /// @dev THE BODY IS `AirlockLib.pushToHub`, DELEGATECALLED, and the float comes back as a
     /// return value because Solidity takes a storage pointer only to a reference type -- `aU` is
     /// a bare `uint256`, so this line is what writes it. Dropping the assignment compiles.
-    function pushToHub(bytes32 id, uint256 amount) external notTerminated(id) onlyDeployer {
+    function pushToHub(bytes32 id, uint256 amount) external notTerminated(id) onlyGovernance {
         aU = AirlockLib.pushToHub(_currency(id), aU, amount);
     }
 
@@ -889,7 +941,7 @@ contract MetaVifi is IMetaVifi {
     /// no rounding anywhere on the path.
     /// @dev THE BODY IS `AirlockLib.pullFromHub`, DELEGATECALLED, with the `aU` write-back
     /// `pushToHub` describes -- the same hazard with the sign reversed.
-    function pullFromHub(bytes32 id, uint256 amount) external notTerminated(id) onlyDeployer {
+    function pullFromHub(bytes32 id, uint256 amount) external notTerminated(id) onlyGovernance {
         aU = AirlockLib.pullFromHub(_currency(id), aU, amount);
     }
 
@@ -963,7 +1015,7 @@ contract MetaVifi is IMetaVifi {
     function addDepth(bytes32 id, uint256 usdcFromHub)
         external
         notTerminated(id)
-        onlyDeployer
+        onlyGovernance
         returns (uint256 rPooled, uint256 fPooled)
     {
         Currency storage c = _currency(id);
@@ -1043,7 +1095,7 @@ contract MetaVifi is IMetaVifi {
     function removeDepth(bytes32 id, uint256 rOut)
         external
         notTerminated(id)
-        onlyDeployer
+        onlyGovernance
         returns (uint256 rExercised, uint256 usdcToHub)
     {
         return AirlockLib.removeDepth(currencies, poolManager, positionManager, id, rOut);
@@ -1077,7 +1129,7 @@ contract MetaVifi is IMetaVifi {
     /// they share it rather than a near-duplicate.
     /// @dev THE BODY IS `AirlockLib.deployHubToHeadroom`, DELEGATECALLED. No `aU` here: P6 moves
     /// two buckets of the same VFE and never touches the float.
-    function deployHubToHeadroom(bytes32 id, uint256 d) external notTerminated(id) onlyDeployer {
+    function deployHubToHeadroom(bytes32 id, uint256 d) external notTerminated(id) onlyGovernance {
         AirlockLib.deployHubToHeadroom(_currency(id), d);
     }
 
@@ -1142,7 +1194,7 @@ contract MetaVifi is IMetaVifi {
     /// @dev This is the FRE-PI P step, not an effect: the deposit happens, and then the
     /// ledger is corrected to whatever the venue actually realized. It cannot be computed
     /// first — `realized` is what PSM3 did, not what it was asked to do.
-    function deployIdle(uint256 amount) external onlyDeployer {
+    function deployIdle(uint256 amount) external onlyGovernance {
         if (address(adapter) == address(0)) revert NoAdapter();
 
         uint256 before = aycValue();

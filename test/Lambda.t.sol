@@ -92,7 +92,7 @@ contract LambdaTest is ForkFixture {
     function setUp() public override {
         super.setUp();
         src = new ControlledRateSource(INIT_RATE);
-        meta = new MetaVifiHarness(Addresses.USDC, Addresses.POOL_MANAGER, Addresses.POSITION_MANAGER, RR_MAX);
+        meta = _deployGovernedHarness(RR_MAX);
         router = new ViFiRouter(Addresses.POOL_MANAGER, address(meta));
         meta.setFloatStrategy(lp);
         meta.setRouter(address(router));

@@ -8,7 +8,7 @@ import {ViFiFactory} from "src/ViFiFactory.sol";
 /// @notice Canon's five-role access model, rented. This contract IS OpenZeppelin's
 /// `AccessManager` (D69) plus the smallest veneer that lets the protocol read canon's roles
 /// instead of role ids: four `uint64` constants, four membership predicates, two overridden
-/// getters and one write-once binder.
+/// getters and two write-once binders.
 /// @dev THE POINT IS HOW LITTLE IS HERE. Canon describes an admission timelock, a Guardian veto,
 /// a 1-day execution window, per-role delays and a cancellation path. Every one of those is
 /// `AccessManager` state already: the timelock is a role's execution delay, the veto is
@@ -49,14 +49,6 @@ contract VifiGovernance is AccessManager {
     /// instantly, which is exactly right for the Guardian and is the honest testnet posture for
     /// the rest. What it does NOT do is deliver canon's threat model -- see the contract header
     /// of `script/helpers/Deploy.sol` and `DESIGN-governance.md`'s closing section.
-    struct Delays {
-        uint32 curator;
-        uint32 allocator;
-        uint32 guardian;
-        uint32 owner;
-        uint32 grant; // applies to every role, before a NEW holder's appointment takes effect
-    }
-
     /// @dev `grant` DOES NOT TAKE EFFECT AT DEPLOYMENT, AND THAT IS THE RENTED MACHINERY, NOT A
     /// BUG HERE. `_setGrantDelay` routes through `Time.withUpdate`, which schedules EVERY delay
     /// change -- including the first one, off zero -- to land `minSetback()` in the future
@@ -67,6 +59,13 @@ contract VifiGovernance is AccessManager {
     /// contract D69 rents precisely because it is audited and unmodified. The configured value
     /// is zero, which makes this inert for the deployment that exists; a deployment that wants a
     /// real grant delay from block one must wait out that window before relying on it.
+    struct Delays {
+        uint32 curator;
+        uint32 allocator;
+        uint32 guardian;
+        uint32 owner;
+        uint32 grant; // applies to every role, before a NEW holder's appointment takes effect
+    }
 
     /// @notice `expiration()` outside the compiled range `(0, MAX_EXECUTION_WINDOW]`.
     /// @dev ZERO IS THE VALUE A MISSING OR MISSPELLED TOML KEY PARSES TO, and it is the one that
@@ -88,10 +87,10 @@ contract VifiGovernance is AccessManager {
     /// section 11's rule, which says to delete such a guard rather than reach it.
     error ZeroAppointment();
 
-    /// @notice `bindProtocol` called a second time.
-    error ProtocolAlreadyBound();
+    /// @notice A binder called a second time for the same target class.
+    error AlreadyBound();
 
-    /// @notice A target handed to `bindProtocol` carries no code.
+    /// @notice A target handed to one of the binders carries no code.
     error TargetHasNoCode(address target);
 
     /// @notice Canon's Owner. It IS `AccessManager.ADMIN_ROLE` rather than a fifth role beside
@@ -126,8 +125,11 @@ contract VifiGovernance is AccessManager {
     uint32 internal immutable i_executionWindow;
     uint32 internal immutable i_minSetback;
 
-    /// @notice Whether `bindProtocol` has run. The selector table is write-once.
-    bool public protocolBound;
+    /// @notice Whether `bindMetaVifi` has run. The selector table is write-once.
+    bool public metaVifiBound;
+
+    /// @notice Whether `bindFactory` has run.
+    bool public factoryBound;
 
     /// @dev The appointment, the delays and the two windows, all at construction. `AccessManager`
     /// grants `ADMIN_ROLE` to `a.owner` for us; the other three grants and the veto wiring are
@@ -176,7 +178,7 @@ contract VifiGovernance is AccessManager {
         _setGrantDelay(GUARDIAN_ROLE, d.grant);
     }
 
-    /// @notice Writes canon's role-to-selector mapping onto the two gated deployments, once.
+    /// @notice Writes canon's role-to-selector mapping onto the core, once.
     /// @dev THE TABLE IS COMPILED RATHER THAN PASSED IN, and that is AGENTS.md section 8's rule
     /// applied to a permission map: a selector list assembled in a deploy script is a lookup that
     /// drifts silently when a signature changes, while `MetaVifi.pushToHub.selector` is a build
@@ -192,13 +194,15 @@ contract VifiGovernance is AccessManager {
     /// closed. `terminate` is the deliberate exception and appears in no list: its collateral
     /// arm is canon's "mandatory and unvetoable" (`core-maths.md:429`) and must stay
     /// permissionless, so the core carries that door's two-armed guard itself.
-    /// @param metaVifi The core, which holds custody and the eight gated operations.
-    /// @param factory  The currency factory, whose `createCurrency` is canon's admission.
-    function bindProtocol(address metaVifi, address factory) external onlyAuthorized {
-        if (protocolBound) revert ProtocolAlreadyBound();
+    /// @dev IT IS TWO BINDERS AND NOT ONE, because the two targets are deployed and gated
+    /// independently: `MetaVifi` exists and is governed before a `ViFiFactory` is constructed
+    /// against it, and a deployment may hold a core with no factory bound at all. One call taking
+    /// both would force a factory address to exist before the core could be governed.
+    /// @param metaVifi The core, which holds custody and the gated operations.
+    function bindMetaVifi(address metaVifi) external onlyAuthorized {
+        if (metaVifiBound) revert AlreadyBound();
         if (metaVifi.code.length == 0) revert TargetHasNoCode(metaVifi);
-        if (factory.code.length == 0) revert TargetHasNoCode(factory);
-        protocolBound = true;
+        metaVifiBound = true;
 
         // The three write-once pointer binders. Owner-gated AND still once-only in the core, so
         // not even the Owner may rotate a bound pointer -- #119's write-once binding.
@@ -224,10 +228,18 @@ contract VifiGovernance is AccessManager {
         allocatorSelectors[4] = MetaVifi.deployIdle.selector;
         allocatorSelectors[5] = MetaVifi.deployHubToHeadroom.selector;
         _bind(metaVifi, allocatorSelectors, ALLOCATOR_ROLE);
+    }
 
-        // Canon's admission. `MetaVifi.registerCurrency` keeps its own `onlyFactory` gate and is
-        // NOT mapped here: it is reached only through this door, and mapping it would put a
-        // second, contradictory answer on the same admission.
+    /// @notice Writes canon's admission onto the currency factory, once.
+    /// @dev `MetaVifi.registerCurrency` keeps its own `onlyFactory` gate and is deliberately NOT
+    /// mapped: it is reachable only through this door, and mapping it too would put a second,
+    /// separately-rotatable answer on the same admission.
+    /// @param factory The currency factory, whose `createCurrency` is canon's admission.
+    function bindFactory(address factory) external onlyAuthorized {
+        if (factoryBound) revert AlreadyBound();
+        if (factory.code.length == 0) revert TargetHasNoCode(factory);
+        factoryBound = true;
+
         bytes4[] memory admissionSelectors = new bytes4[](1);
         admissionSelectors[0] = ViFiFactory.createCurrency.selector;
         _bind(factory, admissionSelectors, CURATOR_ROLE);
@@ -285,7 +297,7 @@ contract VifiGovernance is AccessManager {
     }
 
     /// @dev `_setTargetFunctionRole` rather than the public `setTargetFunctionRole`, because the
-    /// caller has already passed `onlyAuthorized` at `bindProtocol` and the public form would
+    /// caller has already passed `onlyAuthorized` at the binder and the public form would
     /// re-run it per call.
     function _bind(address target, bytes4[] memory selectors, uint64 roleId) internal {
         for (uint256 i = 0; i < selectors.length; i++) {

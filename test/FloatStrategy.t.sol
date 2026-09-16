@@ -48,7 +48,7 @@ contract FloatStrategyTest is ForkFixture {
     function setUp() public override {
         super.setUp();
         rateSource = address(new ChainlinkRateSource(Addresses.NGN_USD_FEED));
-        metaVifi = new MetaVifi(Addresses.USDC, Addresses.POOL_MANAGER, Addresses.POSITION_MANAGER, RR_MAX);
+        metaVifi = _deployGovernedCore(RR_MAX);
         impl = new MetaVifiFloatStrategy(metaVifi);
         strategy = IStrategy(address(impl));
         // putFloat/drawFloat are onlyFloatStrategy, so without this bind every test below

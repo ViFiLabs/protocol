@@ -77,7 +77,7 @@ contract MintTest is ForkFixture {
     function setUp() public override {
         super.setUp();
         rateSource = address(new ChainlinkRateSource(Addresses.NGN_USD_FEED));
-        meta = new MetaVifiHarness(Addresses.USDC, Addresses.POOL_MANAGER, Addresses.POSITION_MANAGER, RR_MAX);
+        meta = _deployGovernedHarness(RR_MAX);
         // `lp` stands in for the Task-9 float strategy, as `Genesis.t.sol` binds it: the
         // provision is drawn out of the float, so the float has to be fillable.
         meta.setFloatStrategy(lp);
@@ -91,7 +91,7 @@ contract MintTest is ForkFixture {
     /// @dev A fresh, unbound core -- what the pointer guards below need, since setUp's bind
     /// is once-only. Mirrors `Float.t.sol`'s `_deployCore`.
     function _deployCore() internal returns (MetaVifi) {
-        return new MetaVifi(Addresses.USDC, Addresses.POOL_MANAGER, Addresses.POSITION_MANAGER, RR_MAX);
+        return _deployGovernedCore(RR_MAX);
     }
 
     /// @dev Fills the float through the bound strategy, the only route into aU.
@@ -546,10 +546,10 @@ contract MintTest is ForkFixture {
 
     /// @dev Only the address that deployed the core may bind the router -- not an arbitrary
     /// caller. Mirrors `setFactory`/`setFloatStrategy` exactly.
-    function test_setRouter_revertsIfNotDeployer() public {
+    function test_setRouter_revertsForAnUnappointedCaller() public {
         MetaVifi unbound = _deployCore();
         vm.prank(lp);
-        vm.expectRevert(MetaVifi.NotDeployer.selector);
+        vm.expectRevert(abi.encodeWithSelector(MetaVifi.NotAuthorized.selector, lp, MetaVifi.setRouter.selector));
         unbound.setRouter(router);
     }
 

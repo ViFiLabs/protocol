@@ -3,6 +3,7 @@ pragma solidity 0.8.30;
 
 import {StdConstants} from "@forge-std/StdConstants.sol";
 import {stdToml} from "@forge-std/StdToml.sol";
+import {SafeCast} from "@openzeppelin/contracts/utils/math/SafeCast.sol";
 import {Addresses} from "src/Addresses.sol";
 import {ChainlinkRateSource} from "src/ChainlinkRateSource.sol";
 import {ERC4626Adapter} from "src/ERC4626Adapter.sol";
@@ -12,6 +13,7 @@ import {MetaVifiFloatStrategy} from "src/MetaVifiFloatStrategy.sol";
 import {SSAMMHook} from "src/SSAMMHook.sol";
 import {ViFiFactory} from "src/ViFiFactory.sol";
 import {ViFiRouter} from "src/ViFiRouter.sol";
+import {VifiGovernance} from "src/VifiGovernance.sol";
 import {AirlockLib} from "src/lib/AirlockLib.sol";
 import {TerminationLib} from "src/lib/TerminationLib.sol";
 import {WaterfallLib} from "src/lib/WaterfallLib.sol";
@@ -51,11 +53,13 @@ library Deploy {
     /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
 
     /// @dev The address the deploy must be signed by, and the ONLY thing `[owner].address`
-    /// is for. `MetaVifi` and `ViFiFactory` both record `msg.sender` as their `deployer` and
-    /// gate every one-shot binder on it (`setFactory`, `setRouter`, `setAdapter`,
-    /// `createCurrency`), so the key that runs this deploy is the key that owns the protocol
-    /// forever. Pinning it in config turns "signed with the wrong keystore account" from a
-    /// permanent, unrecoverable misdeployment into a refusal before the first transaction.
+    /// is for. Since M11 neither contract records `msg.sender` as a `deployer` — both hold an
+    /// immutable `VifiGovernance` and ask it — but every wiring call this deploy sends is the
+    /// OWNER's and each is once-only: `bindMetaVifi`, `bindFactory`, `setFactory`, `setRouter`,
+    /// `setFloatStrategy`. So the key that runs this deploy still finishes the protocol
+    /// permanently, and it must equal `[governance].owner`. Pinning it in config turns "signed
+    /// with the wrong keystore account" from a permanent, unrecoverable misdeployment into a
+    /// refusal before the first transaction.
     function resolveOwner(string memory toml) internal pure returns (address owner) {
         owner = toml.readAddress(".owner.address");
         require(owner != address(0), "owner");
@@ -105,6 +109,47 @@ library Deploy {
     function resolveSusdsMaxPremiumBps(string memory toml) internal pure returns (uint256 bps) {
         bps = _tolerantUint(toml, ".ayc.susds_max_premium_bps");
         require(bps != 0 && bps <= SUSDS_MAX_PREMIUM_BPS, "susds_max_premium_bps");
+    }
+
+    /// @dev Canon's four role holders, `[governance]`. Every one is a free operator input that
+    /// `VifiGovernance`'s constructor refuses at zero (`ZeroAppointment`, and
+    /// `AccessManagerInvalidInitialAdmin` for the Owner), which is what a missing or misspelled
+    /// key parses to — so there is no `require` here restating a check one frame later with a
+    /// worse message, the same split `resolveRrMax` makes.
+    function resolveGovernance(string memory toml) internal pure returns (VifiGovernance.Appointment memory a) {
+        a.owner = toml.readAddress(".governance.owner");
+        a.curator = toml.readAddress(".governance.curator");
+        a.allocator = toml.readAddress(".governance.allocator");
+        a.guardian = toml.readAddress(".governance.guardian");
+    }
+
+    /// @dev `[governance.delays]`, seconds. NOT guarded at either end, and that is the one
+    /// governance value where zero is a legitimate setting rather than a missing key: a zero
+    /// execution delay says the role acts instantly, which is correct for the Guardian by
+    /// construction and is the honest testnet posture for the rest. A guard refusing zero would
+    /// make the testnet deployment the spec's closing section describes unrepresentable.
+    /// @dev THE CEILING IS `uint32` AND IT IS ENOUGH. `AccessManager` stores every delay as a
+    /// `uint32`, so a value past ~136 years does not fit; `SafeCast` reverts on the overflow
+    /// rather than truncating a century-long timelock into a short one.
+    function resolveDelays(string memory toml) internal pure returns (VifiGovernance.Delays memory d) {
+        d.curator = SafeCast.toUint32(_tolerantUint(toml, ".governance.delays.curator"));
+        d.allocator = SafeCast.toUint32(_tolerantUint(toml, ".governance.delays.allocator"));
+        d.guardian = SafeCast.toUint32(_tolerantUint(toml, ".governance.delays.guardian"));
+        d.owner = SafeCast.toUint32(_tolerantUint(toml, ".governance.delays.owner"));
+        d.grant = SafeCast.toUint32(_tolerantUint(toml, ".governance.delays.grant"));
+    }
+
+    /// @dev Canon's execution window (#149), `expiration()`. Not guarded here: the constructor
+    /// refuses both zero and anything past its compiled 7-day ceiling by name
+    /// (`ExpirationOutOfRange`), and forge runs that constructor in simulation before it
+    /// broadcasts. The same reasoning as `rr_max`.
+    function resolveExecutionWindow(string memory toml) internal pure returns (uint32) {
+        return SafeCast.toUint32(_tolerantUint(toml, ".governance.windows.admission_execution"));
+    }
+
+    /// @dev `minSetback()`, refused by the constructor outside `[1d, 7d]`.
+    function resolveMinSetback(string memory toml) internal pure returns (uint32) {
+        return SafeCast.toUint32(_tolerantUint(toml, ".governance.windows.min_setback"));
     }
 
     /// @notice The registration parameters on `chainId` of whichever VFE `toml` describes, plus
@@ -296,6 +341,38 @@ library Deploy {
     }
 
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
+    /*                      VifiGovernance                        */
+    /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
+
+    /// @notice Canon's role store, and the FIRST contract a deployment creates: the core takes
+    /// its address as a constructor immutable, so it cannot be deployed after.
+    /// @dev NO POST-DEPLOY READBACK, for `metaVifi`'s reason: the appointment, the two windows
+    /// and every delay are constructor-set, and the constructor refuses each out-of-range value
+    /// by name before a transaction is broadcast.
+    function governance(
+        VifiGovernance.Appointment memory a,
+        VifiGovernance.Delays memory d,
+        uint32 window,
+        uint32 setback
+    ) internal returns (VifiGovernance) {
+        return new VifiGovernance(a, d, window, setback);
+    }
+
+    /// @notice Writes canon's role-to-selector table onto the two gated deployments.
+    /// @dev A SEPARATE FUNCTION FROM `governance` BECAUSE IT IS A SEPARATE TRANSACTION, and one
+    /// that must be in the same broadcast: both binders are `onlyAuthorized` and write-once, so
+    /// a deploy that ends before they run leaves every gated selector at `AccessManager`'s
+    /// `ADMIN_ROLE` default — a protocol where the Curator, Allocator and Guardian can do
+    /// nothing at all and only the Owner functions. Split so a test can drive the halves apart.
+    /// @dev THE SIGNING KEY MUST BE `[governance].owner`. Both calls are the Owner's, and there
+    /// is no second chance: `bindMetaVifi` and `bindFactory` each refuse a second run.
+    /// `resolveOwner` is what holds the broadcast to that key before anything is sent.
+    function bindGovernance(VifiGovernance gov, MetaVifi meta, ViFiFactory factory) internal {
+        gov.bindMetaVifi(address(meta));
+        gov.bindFactory(address(factory));
+    }
+
+    /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
     /*                          MetaVifi                          */
     /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
 
@@ -308,13 +385,19 @@ library Deploy {
     /// and by the constructor's own `RrMaxBelowPar` respectively — all before a transaction is
     /// sent. USDC is the escrow asset, never a pool leg, so a mock one changes nothing about the
     /// pools; the AYC vault must be built over the same address, which `ERC4626Adapter` enforces.
-    /// @dev THE CALLER'S IDENTITY IS THE REAL ARGUMENT. `msg.sender` here becomes the core's
-    /// `deployer`, the only address that may ever call `setFloatStrategy`, `setFactory`,
-    /// `setRouter` or `setAdapter`, each exactly once. Inside a broadcast that is the
-    /// `--account` keystore; `resolveOwner` is what holds it to the configured one.
-    function metaVifi(uint256 rrMax, address usdc) internal returns (MetaVifi) {
+    /// @dev THE CALLER'S IDENTITY IS NO LONGER THE REAL ARGUMENT -- `governance` IS. Before M11
+    /// `msg.sender` became the core's `deployer` and owned every privileged door forever. Now the
+    /// core records `governance` and asks it, so the signing key matters only for the wiring
+    /// transactions a deploy still has to send as the Owner. `resolveOwner` continues to hold the
+    /// signer to the configured address, because that key must be `[governance].owner` for
+    /// `bindMetaVifi` and the one-shot binders to be callable at all within the broadcast.
+    /// @dev `governance.code.length` IS GUARDED BY THE CONSTRUCTOR, not here. `i_governance` is
+    /// immutable and there is no `setAuthority` (D70), so a codeless address would produce a core
+    /// whose whole privileged surface is bricked with no way back -- `GovernanceHasNoCode` is
+    /// that refusal, and forge runs it in simulation before broadcasting anything.
+    function metaVifi(uint256 rrMax, address usdc, address governance) internal returns (MetaVifi) {
         NetworkConfig memory network = networkConfig(block.chainid);
-        return new MetaVifi(usdc, network.poolManager, network.positionManager, rrMax);
+        return new MetaVifi(usdc, network.poolManager, network.positionManager, rrMax, governance);
     }
 
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
