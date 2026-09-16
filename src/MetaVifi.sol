@@ -6,6 +6,7 @@ import {SafeERC20} from "@openzeppelin/contracts/token/ERC20/utils/SafeERC20.sol
 import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
 import {SafeCast} from "@openzeppelin/contracts/utils/math/SafeCast.sol";
 import {IAccessManager} from "@openzeppelin/contracts/access/manager/IAccessManager.sol";
+import {IVifiGovernance} from "src/interfaces/IVifiGovernance.sol";
 import {IPoolManager} from "v4-core/src/interfaces/IPoolManager.sol";
 import {PoolKey} from "v4-core/src/types/PoolKey.sol";
 import {PoolId, PoolIdLibrary} from "v4-core/src/types/PoolId.sol";
@@ -266,16 +267,6 @@ contract MetaVifi is IMetaVifi {
     /// `pause(..., 0)` -- a protocol with no emergency stop that reads from the outside as
     /// though it had one.
     error PauseMaxOutOfRange(uint256 pauseMax);
-
-    /// @notice `terminate` was called at a VFE whose collateral door is shut, by a caller who is
-    /// not the Curator or on a currency the Guardian has not co-signed.
-    /// @notice IT IS A SECOND DOOR'S REFUSAL AND NOT A REPLACEMENT FOR THE FIRST'S. A caller who
-    /// is neither sees the COLLATERAL door's own refusal instead -- `ForcedRealizationNotRequired`
-    /// or `LiquidCapacityCovers` -- because the governance arm is checked first and falls through
-    /// silently when it does not apply. That ordering is what keeps every pre-M11 termination
-    /// test measuring exactly what it measured: a keeper at a solvent protocol is still told
-    /// about the collateral condition, not about a role it was never trying to use.
-    error GovernanceDoorShut(bytes32 id, bool cosigned, bool isCurator);
 
     /// @notice The `governance_` constructor argument carries no code.
     /// @notice IT IS CHECKED BECAUSE NOTHING ELSE EVER WILL BE. `i_governance` is immutable and
@@ -770,6 +761,32 @@ contract MetaVifi is IMetaVifi {
         }
 
         emit IMetaVifi.PauseSet(isGlobal, ccy, until);
+    }
+
+    /// @notice Records the Guardian's co-sign on `id`, which is the second half of canon's
+    /// `onlyCuratorWithGuardianCosign` (`vificore:159`) and opens the governance arm of
+    /// `terminate` to the Curator.
+    /// @dev IT IS TWO CALLS ON TWO EXISTING SURFACES, NOT A SIXTH ROLE (D74). Canon's role set is
+    /// five and contains no "terminator"; the co-sign is a GATE, not a principal. Modelling it as
+    /// one 2-of-2 Safe would invent a principal canon does not name and, worse, would hide WHICH
+    /// two roles acted -- the whole point of requiring two is that they are different roles with
+    /// different mandates, which a single multisig address erases from the trace.
+    /// @dev IT DOES NOT EXPIRE (D76), and that is a ruling rather than an oversight. The hazard it
+    /// accepts is real and is recorded rather than mitigated: a co-sign written today can be spent
+    /// a year later by a Curator key compromised in between, with no second Guardian act in
+    /// between. The alternative -- a validity window -- was not chosen here, and the question is
+    /// filed as an open one on docs#111.
+    /// @dev IT IS A TIMESTAMP AND NOT A BOOLEAN, which costs nothing and buys the trace. The
+    /// non-expiry above is exactly why: a reader of a terminated VFE can see how old the
+    /// authorisation was, which is the number that makes the hazard visible after the fact.
+    /// @dev THERE IS NO REVOCATION, AND THE PAUSE IS WHY. A Guardian that changes its mind holds
+    /// a stop it can apply instantly and repeatedly; adding a `revokeCosign` would be a second
+    /// surface for a job the first already does, and canon prints neither.
+    /// @param id The VFE whose governance termination door this opens.
+    function cosignTermination(bytes32 id) external onlyGovernance {
+        Currency storage c = _currency(id);
+        c.cosignedAt = block.timestamp;
+        emit IMetaVifi.TerminationCosigned(id, block.timestamp);
     }
 
     /// @notice `VifiGovernance`, this core's authority. Public so `ViFiFactory` can read it off
@@ -1907,32 +1924,62 @@ contract MetaVifi is IMetaVifi {
         Currency storage c = _currency(id);
         if (c.terminated) revert AlreadyTerminated(id);
 
-        // === REQUIREMENTS: canon's stage-3 door, both halves named separately.
+        // === THE SECOND DOOR (D75), checked first and falling through when it does not apply.
         //
-        // The share is READ, never re-derived. `_realizationShare` holds the one `mulDiv` the
-        // public view publishes and `realizeForLoss`'s pass 0 holds the single deliberate copy of
-        // it; a third here would leave the test that pins those two together holding nothing. The
-        // zero-capacity arm is not a copy either -- `mulDiv(need, 0, total)` IS zero -- and it
-        // exists because the OTHER factor, `total`, is zero too in exactly the state stage 3a
-        // leaves behind, where the share cannot be published at all. See the docblock.
-        uint256 capacity = liquidCapacity(id);
-        uint256 share;
-        if (capacity == 0) {
-            // The first guard half, which the other arm gets from `_realizationNeed` instead. It
-            // is stated here rather than before the branch so `_impairmentResidual` runs ONCE.
-            (uint256 residual, uint256 vaultClaim) = _impairmentResidual();
-            if (residual <= vaultClaim) revert ForcedRealizationNotRequired(residual, vaultClaim);
-            share = liquidCapacityTotal() == 0 ? residual - vaultClaim : 0;
-        } else {
-            // A positive capacity is itself the witness that the denominator is positive, so this
-            // cannot answer `NoLiquidCapacity`; it does answer the first half, by the same name.
-            share = _realizationShare(capacity);
+        // Canon puts three doors into Theorem 2 and this is the governance one: the Curator
+        // executing against a Guardian co-sign already on record. The COLLATERAL door below is
+        // untouched by it -- still permissionless, still pause-exempt, still refusing by its own
+        // three errors -- because canon calls that arm "mandatory and unvetoable"
+        // (`core-maths.md:429`) and a role gate in front of it would make it neither.
+        //
+        // THE ORDER IS WHAT KEEPS THE OLD REFUSALS EXACT. Checking the governance arm first and
+        // skipping the collateral guard only when it holds means a caller who is not a co-signed
+        // Curator meets precisely the refusal they met before M11. The reverse order would have
+        // to re-throw a captured revert to achieve the same thing.
+        //
+        // THE SHORT-CIRCUIT IS DELIBERATE AND IS WHAT THE PERMISSIONLESS PATH PAYS. `cosignedAt`
+        // is one SLOAD; `isCurator` is a cross-contract call that only runs once a co-sign
+        // exists, so an ordinary keeper calling the collateral door never makes it.
+        //
+        // THE GUARD LIVES HERE AND NOT IN `TerminationLib`, per that file's own header: "THE
+        // DOOR'S REQUIREMENTS STAY WITH THE DOOR ... `MetaVifi.terminate` keeps its guard and
+        // calls this; a second door adds its own guard and calls the same function". The library
+        // holds the shared EFFECT; each door holds its own guard. Moving it there would also put
+        // a DELEGATECALL on the unvetoable arm, which is the one call that must be cheapest.
+        bool governanceDoorOpen = c.cosignedAt != 0 && IVifiGovernance(i_governance).isCurator(msg.sender);
+
+        if (!governanceDoorOpen) {
+            // === REQUIREMENTS: canon's stage-3 door, both halves named separately.
+            //
+            // The share is READ, never re-derived. `_realizationShare` holds the one `mulDiv` the
+            // public view publishes and `realizeForLoss`'s pass 0 holds the single deliberate copy
+            // of it; a third here would leave the test that pins those two together holding
+            // nothing. The zero-capacity arm is not a copy either -- `mulDiv(need, 0, total)` IS
+            // zero -- and it exists because the OTHER factor, `total`, is zero too in exactly the
+            // state stage 3a leaves behind, where the share cannot be published at all. See the
+            // docblock.
+            uint256 capacity = liquidCapacity(id);
+            uint256 share;
+            if (capacity == 0) {
+                // The first guard half, which the other arm gets from `_realizationNeed` instead.
+                // It is stated here rather than before the branch so `_impairmentResidual` runs
+                // ONCE.
+                (uint256 residual, uint256 vaultClaim) = _impairmentResidual();
+                if (residual <= vaultClaim) revert ForcedRealizationNotRequired(residual, vaultClaim);
+                share = liquidCapacityTotal() == 0 ? residual - vaultClaim : 0;
+            } else {
+                // A positive capacity is itself the witness that the denominator is positive, so
+                // this cannot answer `NoLiquidCapacity`; it does answer the first half, by the
+                // same name.
+                share = _realizationShare(capacity);
+            }
+            if (share <= capacity) revert LiquidCapacityCovers(capacity, share);
         }
-        if (share <= capacity) revert LiquidCapacityCovers(capacity, share);
 
         // === THE EFFECT, WHOLE, IN `TerminationLib`. Canon puts three doors into Theorem 2 and
-        // the guard above is one of them; the unwind, the exercise and §10's partition are common
-        // to all three, so they live where the other two doors will be built. `dMark(id)` is read
+        // TWO of them are now built above; the unwind, the exercise and §10's partition are common
+        // to both and to the theta door still to come, so they live in one place and are written
+        // exactly once however many guards reach them. `dMark(id)` is read
         // HERE because `pR` and `rho` are this contract's ABI, and the float comes back as a
         // return value because `aU` cannot be passed as a storage pointer -- dropping that
         // assignment would compile and strand the entire vault take.

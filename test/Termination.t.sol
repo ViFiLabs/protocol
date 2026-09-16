@@ -1403,4 +1403,203 @@ contract TerminationTest is ForkFixture {
         vm.expectRevert(abi.encodeWithSelector(MetaVifi.LiquidCapacityCovers.selector, _capacity(liveA), share));
         meta.terminate(liveA);
     }
+
+    /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
+    /*        The governance door: Curator + Guardian co-sign       */
+    /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
+
+    /// @dev Canon's second door into Theorem 2 (D74, D75): the Curator executing against a
+    /// Guardian co-sign already on record. It is TWO CALLS ON TWO EXISTING SURFACES and not a
+    /// sixth role -- canon's role set is five and contains no "terminator" -- so what is asserted
+    /// below is a gate, never a principal.
+    /// @dev EVERY TEST HERE STARTS AT `_terminable()`, WHERE THE COLLATERAL DOOR IS SHUT. That is
+    /// the whole point: a healthy, fully-funded currency that stage 3 refuses to close. If the
+    /// governance arm worked only where the collateral arm already did, it would be untestable
+    /// and useless.
+
+    /// @dev The Curator alone is not enough. Without a co-sign the governance arm never opens, so
+    /// the caller falls through to the COLLATERAL door's own refusal -- which is the ordering
+    /// this suite's other 40 tests depend on continuing to hold.
+    function test_terminate_refusesTheCuratorWithoutACosign() public {
+        bytes32 id = _terminable();
+        address curator = _appointCurator();
+
+        vm.prank(curator);
+        vm.expectPartialRevert(MetaVifi.ForcedRealizationNotRequired.selector);
+        meta.terminate(id);
+    }
+
+    /// @dev And the co-sign alone is not enough either: recorded, but spent by someone who is not
+    /// the Curator. The pair is the gate; neither half is.
+    function test_terminate_refusesACosignedNonCurator() public {
+        bytes32 id = _terminable();
+        _cosign(id);
+
+        vm.prank(makeAddr("stranger"));
+        vm.expectPartialRevert(MetaVifi.ForcedRealizationNotRequired.selector);
+        meta.terminate(id);
+    }
+
+    /// @dev The door itself: Guardian co-signs, Curator executes, and a currency whose collateral
+    /// door is shut closes anyway. Canon's s4 governance option -- "Termination is a governance
+    /// option there, never a forced outcome" (`core-maths.md:612`).
+    function test_terminate_opensForACosignedCurator() public {
+        bytes32 id = _terminable();
+        address curator = _appointCurator();
+        _cosign(id);
+
+        assertFalse(meta.currency(id).terminated, "live before");
+        vm.prank(curator);
+        meta.terminate(id);
+        assertTrue(meta.currency(id).terminated, "the governance door closed it");
+    }
+
+    /// @dev The governance arm runs the SAME effect as the collateral one, which is what
+    /// `TerminationLib` exists to guarantee: the rate is locked and the Vault's share collapses
+    /// to the float exactly as it does through the other door. A second door that wrote a
+    /// different terminal state would be a second Theorem 2.
+    function test_terminate_governanceDoorWritesTheSameTerminalState() public {
+        bytes32 id = _terminable();
+        address curator = _appointCurator();
+        _cosign(id);
+
+        uint256 expectedD = meta.dMark(id);
+        uint256 floatBefore = meta.aU();
+
+        vm.prank(curator);
+        uint256 vaultTake = meta.terminate(id);
+
+        MetaVifi.Currency memory c = meta.currency(id);
+        assertEq(c.lockedD, expectedD, "the rate lock is `D` at the moment of the call");
+        assertEq(c.qU, 0, "the Vault's fee share collapsed");
+        assertEq(c.hU, 0, "and so did the hub");
+        assertEq(meta.aU(), floatBefore + vaultTake, "the take landed in the float");
+    }
+
+    /// @dev A second pass is refused by the terminal edge itself, whichever door opened the
+    /// first. `AlreadyTerminated` outranks both guards because it is read before either.
+    function test_terminate_governanceDoorIsStillAOneWayEdge() public {
+        bytes32 id = _terminable();
+        address curator = _appointCurator();
+        _cosign(id);
+
+        vm.prank(curator);
+        meta.terminate(id);
+
+        vm.prank(curator);
+        vm.expectRevert(abi.encodeWithSelector(MetaVifi.AlreadyTerminated.selector, id));
+        meta.terminate(id);
+    }
+
+    /// @dev THE COLLATERAL ARM STAYS PERMISSIONLESS THROUGHOUT, which is the property the second
+    /// door most easily breaks. Canon calls that arm "mandatory and unvetoable"
+    /// (`core-maths.md:429`), so it is driven here by an address holding no role at all -- both
+    /// with a co-sign standing and without one, because the co-sign must not become a
+    /// precondition for the door that never needed it.
+    function test_terminate_collateralArmStaysPermissionlessWithACosignStanding() public {
+        bytes32 id = _atTheDoor();
+        _cosign(id);
+
+        vm.prank(makeAddr("nobody"));
+        meta.terminate(id);
+        assertTrue(meta.currency(id).terminated, "anyone may still open the collateral door");
+    }
+
+    function test_terminate_collateralArmStaysPermissionlessWithoutACosign() public {
+        bytes32 id = _atTheDoor();
+
+        vm.prank(makeAddr("nobody"));
+        meta.terminate(id);
+        assertTrue(meta.currency(id).terminated, "and the co-sign was never a precondition");
+    }
+
+    /// @dev The collateral arm is EXEMPT FROM THE PAUSE, and this is the test that says so at the
+    /// terminal edge rather than in a comment. A Guardian that could stop this door could stop
+    /// the wind-down canon calls mandatory by pausing the venue being wound down -- which would
+    /// make the Guardian's stop strictly more powerful than canon allows.
+    function test_terminate_collateralArmRunsWhileTheCurrencyIsPaused() public {
+        bytes32 id = _atTheDoor();
+        address guardian = _appointGuardian();
+
+        vm.prank(guardian);
+        meta.pause(false, id, 1 days);
+        assertTrue(meta.isPaused(id), "the venue is stopped");
+
+        vm.prank(makeAddr("nobody"));
+        meta.terminate(id);
+        assertTrue(meta.currency(id).terminated, "and the unvetoable door ran anyway");
+    }
+
+    /// @dev The co-sign is the Guardian's alone -- it is one half of a two-role gate, so a
+    /// Curator able to write it would hold both halves and the gate would be one role wide.
+    function test_cosignTermination_refusesAnyoneButTheGuardian() public {
+        bytes32 id = _terminable();
+        address curator = _appointCurator();
+
+        vm.prank(curator);
+        vm.expectRevert(
+            abi.encodeWithSelector(MetaVifi.NotAuthorized.selector, curator, MetaVifi.cosignTermination.selector)
+        );
+        meta.cosignTermination(id);
+    }
+
+    /// @dev An unregistered id must be refused by name rather than writing an authorisation into
+    /// a zero entry, which would read back as a co-signed currency that does not exist.
+    function test_cosignTermination_refusesAnUnknownCurrency() public {
+        bytes32 id = keccak256("vNOPE");
+        address guardian = _appointGuardian();
+
+        vm.prank(guardian);
+        vm.expectRevert(abi.encodeWithSelector(MetaVifi.UnknownCurrency.selector, id));
+        meta.cosignTermination(id);
+    }
+
+    /// @dev D76, and it is the hazard rather than the convenience that this pins: a co-sign
+    /// written today is still spendable a year later, by a Curator key that may have been
+    /// compromised in between. The ruling is deliberate and the open question is filed on
+    /// docs#111; the test exists so that nobody can change the behaviour believing it was an
+    /// accident, and so that a future validity window fails here first.
+    function test_cosignTermination_doesNotExpire() public {
+        bytes32 id = _terminable();
+        address curator = _appointCurator();
+        _cosign(id);
+
+        vm.warp(block.timestamp + 365 days);
+
+        vm.prank(curator);
+        meta.terminate(id);
+        assertTrue(meta.currency(id).terminated, "a year-old co-sign still opens the door");
+    }
+
+    /// @dev Stored as a TIME and not a flag, which is what makes the non-expiry above auditable:
+    /// a reader of a terminated VFE can see how old the authorisation it was closed on was.
+    function test_cosignTermination_recordsTheTimestamp() public {
+        bytes32 id = _terminable();
+        address guardian = _appointGuardian();
+
+        assertEq(meta.currency(id).cosignedAt, 0, "a fresh currency carries no authorisation");
+        vm.prank(guardian);
+        meta.cosignTermination(id);
+        assertEq(meta.currency(id).cosignedAt, block.timestamp, "and the co-sign is dated");
+    }
+
+    /*  governance-door fixture  */
+
+    /// @dev This suite's core appoints the test contract to every role. A DISTINCT address is
+    /// granted per role here so the two halves of the gate are held by two addresses -- a test
+    /// where one contract co-signed and then executed would pass with the gate deleted.
+    function _appointCurator() internal returns (address curator) {
+        curator = makeAddr("curator");
+        governance.grantRole(governance.CURATOR_ROLE(), curator, 0);
+    }
+
+    function _appointGuardian() internal returns (address guardian) {
+        guardian = makeAddr("guardian");
+        governance.grantRole(governance.GUARDIAN_ROLE(), guardian, 0);
+    }
+
+    function _cosign(bytes32 id) internal {
+        vm.prank(_appointGuardian());
+        meta.cosignTermination(id);
+    }
 }

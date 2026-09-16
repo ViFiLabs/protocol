@@ -60,8 +60,8 @@ contract GovernanceGatesTest is ForkFixture {
     /// on `canCall` asserts exactly the predicate production consults -- and it can cover doors
     /// whose bodies need a whole funded protocol to reach, which a call-driven matrix could not.
     function test_roleMatrix_exactlyTheMappedRoleReachesEachGatedSelector() public view {
-        bytes4[11] memory selectors = _gatedSelectors();
-        uint64[11] memory expected = _expectedRoles();
+        bytes4[12] memory selectors = _gatedSelectors();
+        uint64[12] memory expected = _expectedRoles();
         address[4] memory holders = [owner, curator, allocator, guardian];
         uint64[4] memory roles = [
             governance.OWNER_ROLE(), governance.CURATOR_ROLE(), governance.ALLOCATOR_ROLE(), governance.GUARDIAN_ROLE()
@@ -137,8 +137,8 @@ contract GovernanceGatesTest is ForkFixture {
         // assertion above discriminating rather than vacuous. `setFloatStrategy`, `setFactory`
         // and `setRouter` are the deliberate exception: they map TO `OWNER_ROLE`, which IS the
         // admin default, so they are excluded and covered by the matrix's equality instead.
-        bytes4[11] memory gated = _gatedSelectors();
-        uint64[11] memory expected = _expectedRoles();
+        bytes4[12] memory gated = _gatedSelectors();
+        uint64[12] memory expected = _expectedRoles();
         for (uint256 i = 0; i < gated.length; i++) {
             if (expected[i] == governance.OWNER_ROLE()) continue;
             assertTrue(
@@ -381,7 +381,7 @@ contract GovernanceGatesTest is ForkFixture {
 
     /// @dev Canon's gated surface on the core, in the spec's own table order. A hand-kept mirror
     /// of `VifiGovernance.bindMetaVifi`, deliberately -- see the matrix's docblock.
-    function _gatedSelectors() internal pure returns (bytes4[11] memory) {
+    function _gatedSelectors() internal pure returns (bytes4[12] memory) {
         return [
             MetaVifi.setFloatStrategy.selector,
             MetaVifi.setFactory.selector,
@@ -393,15 +393,16 @@ contract GovernanceGatesTest is ForkFixture {
             MetaVifi.removeDepth.selector,
             MetaVifi.deployIdle.selector,
             MetaVifi.deployHubToHeadroom.selector,
-            MetaVifi.pause.selector
+            MetaVifi.pause.selector,
+            MetaVifi.cosignTermination.selector
         ];
     }
 
-    function _expectedRoles() internal view returns (uint64[11] memory) {
+    function _expectedRoles() internal view returns (uint64[12] memory) {
         uint64 o = governance.OWNER_ROLE();
         uint64 c = governance.CURATOR_ROLE();
         uint64 a = governance.ALLOCATOR_ROLE();
         uint64 g = governance.GUARDIAN_ROLE();
-        return [o, o, o, c, a, a, a, a, a, a, g];
+        return [o, o, o, c, a, a, a, a, a, a, g, g];
     }
 }

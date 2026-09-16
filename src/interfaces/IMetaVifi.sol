@@ -91,4 +91,27 @@ interface IMetaVifi {
      *                  Equal to the emitting block's timestamp for an early release.
      */
     event PauseSet(bool isGlobal, bytes32 indexed ccy, uint256 until);
+
+    /**
+     * @notice Announces the Guardian's co-sign on `ccy`, the half of canon's
+     *         `onlyCuratorWithGuardianCosign` (`vificore:159`) that opens the governance arm of
+     *         `MetaVifi.terminate` to the Curator.
+     * @dev    IT IS AN AUTHORISATION, NOT AN OUTCOME. A co-signed currency is not a terminated
+     *         one and may never become one: the Curator still has to call `terminate`, and it
+     *         may simply never do so. A consumer that treated this as a wind-down signal would
+     *         announce closures that never happen.
+     * @dev    THE CO-SIGN DOES NOT EXPIRE (D76) AND THERE IS NO REVOCATION EVENT, so this is the
+     *         only record of when the authorisation was granted. That matters more than it
+     *         would under a validity window: the hazard the non-expiry accepts is a co-sign
+     *         spent long after it was written, and the gap between this event and the
+     *         `Terminated` that follows is what makes that visible after the fact. A Guardian
+     *         that changes its mind uses `pause`, which is instant and repeatable.
+     * @dev    RE-EMITTED ON EVERY CALL, and each one overwrites the stored timestamp. A second
+     *         co-sign is therefore a refresh rather than a no-op, and the LATEST event is the
+     *         one that describes the record.
+     * @param  ccy       The VFE, as `keccak256(bytes(symbol))`.
+     * @param  cosignedAt The block timestamp written to `Currency.cosignedAt`. Stored as a time
+     *                   rather than a flag precisely so the age of an authorisation can be read.
+     */
+    event TerminationCosigned(bytes32 indexed ccy, uint256 cosignedAt);
 }

@@ -232,8 +232,9 @@ contract VifiGovernance is AccessManager, IVifiGovernance {
 
         // The emergency stop. The Guardian is the one role canon gives no execution delay, and
         // this is why: a stop that had to be scheduled would arrive after the emergency.
-        bytes4[] memory guardianSelectors = new bytes4[](1);
+        bytes4[] memory guardianSelectors = new bytes4[](2);
         guardianSelectors[0] = MetaVifi.pause.selector;
+        guardianSelectors[1] = MetaVifi.cosignTermination.selector;
         _bind(metaVifi, guardianSelectors, GUARDIAN_ROLE);
     }
 

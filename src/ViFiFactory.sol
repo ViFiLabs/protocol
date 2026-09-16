@@ -260,8 +260,10 @@ contract ViFiFactory {
                 // A newborn currency is not a paused one, and the factory could not usefully
                 // say otherwise: `MetaVifi.pause` is the only writer, Guardian-gated, and it
                 // refuses an id the registry does not hold yet. Named here only because
-                // Solidity's struct literal requires every field.
-                pausedUntil: 0
+                // Solidity's struct literal requires every field. `cosignedAt` joins it for the
+                // same reason: `cosignTermination` is its only writer and is Guardian-gated.
+                pausedUntil: 0,
+                cosignedAt: 0
             }),
             g
         );
