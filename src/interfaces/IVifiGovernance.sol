@@ -14,10 +14,14 @@ pragma solidity 0.8.30;
 /// through `IAccessManager`; this carries only the named veneer, which is ViFi's.
 interface IVifiGovernance {
     /// @notice Whether `account` holds canon's Owner role, `AccessManager.ADMIN_ROLE`.
-    /// @dev THE OWNER MAY APPOINT, NOT ACT. `AccessManager.hasRole` is plain membership with no
-    /// admin fallthrough, so an address this reports true for is NOT thereby admitted at a
-    /// Curator-gated or Allocator-gated door — it must grant itself that role first, which is a
+    /// @dev THE OWNER MAY APPOINT, NOT ACT (D81). `AccessManager.hasRole` is plain membership
+    /// with no admin fallthrough, so an address this reports true for is NOT thereby admitted at
+    /// a Curator-gated or Allocator-gated door — it must grant itself that role first, which is a
     /// transaction and an event rather than a silent path through every gate.
+    /// @dev THAT IS CANON RATHER THAN A LIMITATION. The governance spec's Owner row reads "the
+    /// root of the appointment tree; holds no operational power", so a consumer reading this
+    /// predicate must NOT treat a true answer as authority over anything but the appointment
+    /// surface.
     function isOwner(address account) external view returns (bool);
 
     /// @notice Whether `account` holds canon's Curator role: parameters, admissions, the

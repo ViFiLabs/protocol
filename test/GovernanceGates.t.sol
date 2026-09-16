@@ -89,14 +89,15 @@ contract GovernanceGatesTest is ForkFixture {
                 //    non-uniform gate: the Curator holds ALLOCATOR_ROLE by construction and the
                 //    core skips its state-relative cap for it.
                 //
-                // THE OWNER IS NOT A THIRD WAY, AND THAT SURPRISED THIS TEST BEFORE IT PINNED IT.
-                // `AccessManager.hasRole` reads plain membership with no admin fallthrough
-                // (`AccessManager.sol`, `hasRole` -> `getAccess`), so holding `ADMIN_ROLE` does
-                // NOT admit the Owner at a Curator-mapped or Allocator-mapped door. The Owner
-                // can still get there, but only by granting itself the role first -- which is a
-                // transaction, an event, and a state a monitor can see, rather than a silent
-                // super-user path. That is strictly the better property and it is canon's
-                // separation of duties honoured more exactly than "the Owner may do anything".
+                // THE OWNER IS NOT A THIRD WAY (D81), AND THAT SURPRISED THIS TEST BEFORE IT
+                // PINNED IT. `AccessManager.hasRole` reads plain membership with no admin
+                // fallthrough (`AccessManager.sol`, `hasRole` -> `getAccess`), so holding
+                // `ADMIN_ROLE` does NOT admit the Owner at a Curator-mapped or Allocator-mapped
+                // door. It is CONFORMANCE rather than a quirk we tolerate: canon's own Owner row
+                // reads "the root of the appointment tree; holds no operational power", which is
+                // exactly what no-fallthrough produces. The Owner still gets there by granting
+                // itself the role -- a transaction, an event and a state a monitor can alert on,
+                // rather than a silent super-user path through every gate in the protocol.
                 bool shouldPass = roles[r] == expected[s]
                     || (expected[s] == governance.ALLOCATOR_ROLE() && roles[r] == governance.CURATOR_ROLE());
                 assertEq(immediate, shouldPass, "exactly the admitted roles pass");
@@ -193,13 +194,16 @@ contract GovernanceGatesTest is ForkFixture {
         metaVifi.setFloatStrategy(makeAddr("strategy"));
     }
 
-    /// @dev THE OWNER IS REFUSED AT A CURATOR DOOR, which is the direction nobody expects and is
-    /// worth a test of its own. `AccessManager.hasRole` is plain membership with no admin
+    /// @dev THE OWNER IS REFUSED AT A CURATOR DOOR (D81), which is the direction nobody expects
+    /// and is worth a test of its own. `AccessManager.hasRole` is plain membership with no admin
     /// fallthrough, so `ADMIN_ROLE` is the power to APPOINT rather than the power to ACT.
-    /// @dev IT IS A FEATURE AND THE FOLLOWING LINES PROVE IT IS NOT A LOCKOUT. The Owner reaches
-    /// the door by granting itself the role -- a transaction, an event, and an on-chain state a
-    /// monitor can alert on -- instead of holding a silent super-user path through every gate in
-    /// the protocol. Canon's separation of duties is honoured more exactly this way.
+    /// @dev IT IS CANON, NOT A CONCESSION TO THE LIBRARY. The governance spec's own Owner row
+    /// reads "the root of the appointment tree; holds no operational power", so `AccessManager`'s
+    /// behaviour puts this protocol IN conformance rather than out of it -- which is why D81
+    /// records it as a verified fact rather than as a deviation.
+    /// @dev AND THE FOLLOWING LINES PROVE IT IS NOT A LOCKOUT. The Owner reaches the door by
+    /// granting itself the role -- a transaction, an event, and an on-chain state a monitor can
+    /// alert on -- instead of holding a silent super-user path through every gate.
     function test_gate_refusesTheOwnerAtACuratorDoorUntilItAppointsItself() public {
         vm.prank(owner);
         vm.expectRevert(abi.encodeWithSelector(MetaVifi.NotAuthorized.selector, owner, MetaVifi.setAdapter.selector));
