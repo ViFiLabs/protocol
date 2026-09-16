@@ -1433,11 +1433,34 @@ contract MetaVifi is IMetaVifi {
         // Canon's "Allocator within cap, Curator above it". The Curator is skipped WHOLE -- no
         // check and no accumulation -- so an escalation cannot quietly spend the Allocator's own
         // budget and disarm it for the rest of the window.
-        if (!IVifiGovernance(i_governance).isCurator(msg.sender)) _chargeDefendBudget(id, c, d);
+        //
+        // THE SKIP IS HERE AND NOT IN THE CALLEE, which is why the callee is named for the
+        // Allocator: a reader who met `_chargeAllocatorDefendBudget` on its own would otherwise
+        // have to guess whether the Curator passes through it. It does not run for the Curator
+        // at all.
+        if (!IVifiGovernance(i_governance).isCurator(msg.sender)) _chargeAllocatorDefendBudget(id, c, d);
         AirlockLib.deployHubToHeadroom(c, d);
     }
 
-    /// @dev The Allocator's rolling budget: 25% of `E_U` per window, accumulated per VFE.
+    /// @dev The ALLOCATOR's rolling budget: `defend_cap_bps` of `E_U` per window, accumulated
+    /// per VFE. It both checks and accrues -- it debits the budget and reverts when the balance
+    /// will not cover the draw.
+    /// @dev THE CURATOR NEVER REACHES THIS FUNCTION, AND THAT IS THE MOST IMPORTANT THING ABOUT
+    /// IT. The name says `Allocator` because the exemption is invisible from in here: the skip
+    /// lives at the ONE call site (`deployHubToHeadroom`), which asks `isCurator` and does not
+    /// call this at all when the answer is yes. So this is not "a check that stops the Curator
+    /// deploying too much" -- it is the opposite, a budget the Curator is deliberately outside.
+    /// Reading the body alone would give no hint of that, which is why it is stated here.
+    /// @dev THE ESCALATION IS THE POINT, NOT A LOOPHOLE. Canon's 2026-08-24 ruling (the #98
+    /// batch) counts the window cap against ALLOCATOR spend only; a defend too large for the
+    /// routine budget is meant to escalate to the Curator precisely BECAUSE it exceeds it. A
+    /// Curator that consumed this accumulator would disarm the Allocator for the rest of the
+    /// window as a side effect of escalating over it.
+    /// @dev THE CONTESTED PART IS THE SCOPE OF THE CAP, NOT THIS ACCOUNTING. Whether 25% binds
+    /// all governance defend spend or the Allocator's alone is a live disagreement inside canon
+    /// -- see `ALLOCATOR_DEFEND_CAP_BPS`, which carries the two sides and 0xumarkhatab's open A2
+    /// objection on docs#111. This function implements the latest ruling; if A2 prevails, the
+    /// change is at the call site's `isCurator` skip and not in here.
     /// @dev THE WINDOW ROLLS RATHER THAN THE BUDGET BEING A LIFETIME ONE, because canon's
     /// Allocator defends continuously. A lifetime cap would leave a currency permanently
     /// undefendable by the role whose job is defending it.
@@ -1449,7 +1472,7 @@ contract MetaVifi is IMetaVifi {
     /// `S_U` alone. `C_U` is deliberately absent: canon defines it as the derived
     /// over-collateralization `S_U - S_R` and leaves it OUT of the identity, so adding it would
     /// count the same dollars twice and inflate the budget by the purse.
-    function _chargeDefendBudget(bytes32 id, Currency storage c, uint256 d) internal {
+    function _chargeAllocatorDefendBudget(bytes32 id, Currency storage c, uint256 d) internal {
         uint256 spent = defendSpentOf[id];
         if (block.timestamp >= defendWindowStartOf[id] + i_defendWindow) {
             defendWindowStartOf[id] = block.timestamp;
