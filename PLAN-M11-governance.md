@@ -5,7 +5,7 @@
 **Goal:** Replace the single `deployer` gate with canon's five-role access model, renting the
 machinery from OpenZeppelin's `AccessManager` and writing only what no library can hold.
 
-**Spec:** [`DESIGN-governance.md`](DESIGN-governance.md), decisions D68–D81.
+**Spec:** [`DESIGN-governance.md`](DESIGN-governance.md), decisions D68–D82.
 
 ## Why, and why now
 
