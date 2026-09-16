@@ -228,6 +228,12 @@ contract VifiGovernance is AccessManager {
         allocatorSelectors[4] = MetaVifi.deployIdle.selector;
         allocatorSelectors[5] = MetaVifi.deployHubToHeadroom.selector;
         _bind(metaVifi, allocatorSelectors, ALLOCATOR_ROLE);
+
+        // The emergency stop. The Guardian is the one role canon gives no execution delay, and
+        // this is why: a stop that had to be scheduled would arrive after the emergency.
+        bytes4[] memory guardianSelectors = new bytes4[](1);
+        guardianSelectors[0] = MetaVifi.pause.selector;
+        _bind(metaVifi, guardianSelectors, GUARDIAN_ROLE);
     }
 
     /// @notice Writes canon's admission onto the currency factory, once.

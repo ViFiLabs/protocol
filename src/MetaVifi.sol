@@ -215,6 +215,7 @@ contract MetaVifi is IMetaVifi {
         uint256 bU; // B_U, the beta-share as rent owed to the Guarantor, USDC 6 dp
         bool terminated; // Theorem 2 has run on this entry; the venue is closed
         uint256 lockedD; // the terminal rate-lock, canon's `D = P_R + rho` at that moment, WAD
+        uint256 pausedUntil; // the Guardian's per-VFE stop; live again at this timestamp
     }
 
     error DrawExceedsMax(uint256 requested, uint256 max);
@@ -232,6 +233,39 @@ contract MetaVifi is IMetaVifi {
     /// distinguish them: it holds no queue of its own, so the instruction in both cases is the
     /// same -- go to `VifiGovernance`. The delay itself is readable there via `hasRole`.
     error NotAuthorized(address caller, bytes4 selector);
+    /// @notice The Guardian has stopped the whole singleton until `until`.
+    /// @notice IT IS NOT I2's PAUSE AND THE TWO SHARE NOTHING BUT A WORD. Canon's s4, at
+    /// `MetaVifi:2275`, is a FUNDING-RULE clamp: when the convergence purse is spent, `lambda`
+    /// stops crediting new issuance and the state canon calls PAUSE arms itself out of
+    /// arithmetic, with no role, no duration and no operator. This one is a role-held emergency
+    /// stop with a deadline. A reader who conflates them will look for a Guardian behind an s4
+    /// transition and find nobody.
+    error ProtocolPaused(uint256 until);
+
+    /// @notice The Guardian has stopped this one VFE until `until`. The singleton and the rest
+    /// of the registry are unaffected -- the scope no rented primitive could express, which is
+    /// why the flag is local rather than `AccessManager.setTargetClosed` (D71).
+    error CurrencyPaused(bytes32 id, uint256 until);
+
+    /// @notice `pause` asked for longer than the configured `pause_max`.
+    /// @notice IT REFUSES RATHER THAN CLAMPING. A clamp would tell a Guardian it had stopped the
+    /// protocol for the month it asked for while stopping it for three days, and the Guardian
+    /// would find out when the protocol restarted by itself in the middle of an incident.
+    error PauseDurationExceedsMax(uint256 duration, uint256 max);
+
+    /// @notice `pause` was called with `isGlobal` true AND a currency named.
+    /// @notice THE ARGUMENT IS REFUSED RATHER THAN IGNORED because ignoring it fails in the
+    /// most expensive direction available to this function: an operator who believed they were
+    /// stopping one venue would have stopped every one of them.
+    error PauseScopeMismatch(bytes32 id);
+
+    /// @notice The `pauseMax_` constructor argument is zero or past the compiled ceiling.
+    /// @notice ZERO IS WHAT A MISSING OR MISSPELLED `pause_max` KEY PARSES TO, and nothing
+    /// downstream refuses it: the core would deploy with a Guardian whose only legal call is
+    /// `pause(..., 0)` -- a protocol with no emergency stop that reads from the outside as
+    /// though it had one.
+    error PauseMaxOutOfRange(uint256 pauseMax);
+
     /// @notice The `governance_` constructor argument carries no code.
     /// @notice IT IS CHECKED BECAUSE NOTHING ELSE EVER WILL BE. `i_governance` is immutable and
     /// every gated door routes through it, so an EOA or a typo'd address here produces a core
@@ -380,6 +414,19 @@ contract MetaVifi is IMetaVifi {
     /// (+3.1%) per user operation, which is why `pausedUntil` is local storage (D71).
     address internal immutable i_governance;
 
+    /// @notice The configured ceiling on a single `pause` call's duration, seconds, inside the
+    /// compiled `MAX_PAUSE_DURATION`. Canon's G-49 range is `[0, 7d]`; this is the operator's
+    /// tightening of the upper end (D77).
+    uint256 internal immutable i_pauseMax;
+
+    /// @notice The compiled ceiling the configured `pause_max` must sit inside, canon's G-49.
+    /// @dev SEVEN DAYS IS A BOUND ON HOW LONG A COMPROMISED GUARDIAN CAN HOLD THE PROTOCOL SHUT,
+    /// which is the whole reason it is compiled rather than configured. The Guardian is the one
+    /// role with no execution delay -- it must act instantly to be an emergency stop at all --
+    /// so the duration bound is the only thing standing between "emergency stop" and
+    /// "indefinite freeze", and an operator must not be able to widen it without a recompile.
+    uint256 internal constant MAX_PAUSE_DURATION = 7 days;
+
     /// @notice Canon's `RR^max` (`core-maths.md:419`), WAD: the reserve ratio `RR = S_U/S_R`
     /// above which `convertExcessHeadroom` (P5) harvests the excess back to the hub.
     /// @dev IT IS A PROFIT-HARVEST THRESHOLD, NOT A SAFETY PARAMETER, and canon says so in
@@ -481,6 +528,24 @@ contract MetaVifi is IMetaVifi {
     /// reason, and reaches the same `ImpairmentLadderTODO` refusal this contract does.
     mapping(address => uint256) public aycMarked;
 
+    /// @notice The Guardian's singleton stop: the protocol is live again at this timestamp.
+    /// Zero, or any past timestamp, means live.
+    /// @dev IT IS A DEADLINE AND NOT A FLAG, which is what removes the keeper. Expiry is
+    /// computed at READ time, so a Guardian that goes dark after pausing cannot leave the
+    /// protocol stopped: the deadline passes and every gate opens by itself. A boolean would
+    /// have needed someone to come back and clear it, and "someone" is the role most likely to
+    /// be unavailable during the incident that set it.
+    /// @dev IT IS LOCAL STORAGE AND IT IS THE ONE THING M11 DID NOT RENT (D71). `AccessManager`
+    /// can express a stop -- `setTargetClosed` -- but only per CONTRACT, so it cannot say "this
+    /// VFE and no other", and it never expires. Renting it would also put an external call on
+    /// `expansion` and `contraction`, measured at +1,211 gas and +3.1% per user operation. The
+    /// role checks sit on rare governance calls and can afford a cross-contract read; this
+    /// sits on every issuance and every exit and cannot.
+    /// @dev APPENDED AFTER EVERY EXISTING DECLARATION, per AGENTS.md section 2: storage here is
+    /// append-only, so a new variable goes at the end rather than beside the immutables it
+    /// reads with.
+    uint256 public pausedUntil;
+
     modifier onlyFloatStrategy() {
         if (msg.sender != floatStrategy) revert NotFloatStrategy();
         _;
@@ -578,6 +643,60 @@ contract MetaVifi is IMetaVifi {
         _;
     }
 
+    /// @notice Refuses every DISCRETIONARY door onto a VFE the Guardian has stopped, at either
+    /// scope: the singleton deadline and this entry's own. Applied to issuance and exit, to the
+    /// whole Allocator surface, and to admission.
+    /// @notice IT IS A SUBJECT GATE, LIKE `notTerminated`, AND SITS BESIDE IT. Both test the
+    /// thing the call names rather than who called; both therefore run before `onlyGovernance`
+    /// on the doors that carry all three, so a stopped venue answers about its state rather
+    /// than about the caller's role. Nothing is leaked by that ordering -- `isPaused` is a
+    /// public view, so an unappointed caller learns nothing it could not already read.
+    /// @notice TERMINATION OUTRANKS IT, and the order says why: closure is permanent and a
+    /// pause is not, so a caller at a closed venue must hear `CurrencyTerminated` rather than
+    /// be told to come back in three days.
+    /// @notice WHAT IT DOES NOT GATE IS THE LOAD-BEARING PART. `markYield`, `realizeForLoss`,
+    /// `convertExcessHeadroom` and `terminate` all stay callable while paused, because a stop
+    /// that also froze them would pause the WIND-DOWN rather than the venue: the mark is the
+    /// protocol's view of its own impairment, stage 3a raises what the stages past it are owed,
+    /// P5 is an `E_U`-neutral keeper cap, and canon calls the collateral door "mandatory and
+    /// unvetoable" (`core-maths.md:429`). A Guardian must not be able to stop a wind-down by
+    /// stopping the venue it is winding down.
+    /// @notice USER TOKEN TRANSFERS ARE UNTOUCHED. A pause stops the PROTOCOL's discretionary
+    /// movement of custodied dollars; canon never gave the Guardian power over a holder's own
+    /// FT or RT balance, and `SplitLeg` carries no gate for it to reach through.
+    modifier whenNotPaused(bytes32 id) {
+        _whenNotPaused(id);
+        _;
+    }
+
+    /// @notice The singleton-scope-only twin, for the doors that name no currency: the float
+    /// pair, `deployIdle`, and admission.
+    /// @dev IT IS A SECOND MODIFIER RATHER THAN `whenNotPaused(bytes32(0))`, and the reason is
+    /// one cold SLOAD. The paired form reads `currencies[id].pausedUntil`, which at the zero id
+    /// is a slot that is always empty and always cold -- 2,100 gas to learn nothing, on every
+    /// `putFloat`, `drawFloat` and `deployIdle`. Splitting the gate buys that back at the cost
+    /// of a few bytes, which is the trade this contract has margin for and gas budget against.
+    modifier whenNotPausedGlobally() {
+        _whenNotPausedGlobally();
+        _;
+    }
+
+    /// @dev Both deadlines, singleton first. Delegated out of the modifier for `_notTerminated`'s
+    /// measured reason -- this one hangs on nine doors.
+    function _whenNotPaused(bytes32 id) internal view {
+        _whenNotPausedGlobally();
+        uint256 until = currencies[id].pausedUntil;
+        if (block.timestamp < until) revert CurrencyPaused(id, until);
+    }
+
+    /// @dev EXCLUSIVE AT THE DEADLINE: `pausedUntil` is the first instant the protocol is live,
+    /// not the last instant it is stopped. That is what makes `pause(..., 0)` an early release
+    /// rather than a one-block pause -- it writes `block.timestamp`, which this reads as live.
+    function _whenNotPausedGlobally() internal view {
+        uint256 until = pausedUntil;
+        if (block.timestamp < until) revert ProtocolPaused(until);
+    }
+
     /// @dev The gate's body, delegated out of the modifier rather than inlined into it, which is
     /// the ONE place this file departs from its three `only*` neighbours. AGENTS.md section 6
     /// prescribes exactly this "to shrink bytecode", and here the rule bites where it does not on
@@ -591,14 +710,55 @@ contract MetaVifi is IMetaVifi {
         if (currencies[id].terminated) revert CurrencyTerminated(id);
     }
 
-    constructor(address usdc_, address poolManager_, address positionManager_, uint256 rrMax_, address governance_) {
+    constructor(
+        address usdc_,
+        address poolManager_,
+        address positionManager_,
+        uint256 rrMax_,
+        address governance_,
+        uint256 pauseMax_
+    ) {
         if (rrMax_ < 1e18) revert RrMaxBelowPar(rrMax_);
         if (governance_.code.length == 0) revert GovernanceHasNoCode(governance_);
+        if (pauseMax_ == 0 || pauseMax_ > MAX_PAUSE_DURATION) revert PauseMaxOutOfRange(pauseMax_);
         usdc = IERC20(usdc_);
         poolManager = IPoolManager(poolManager_);
         positionManager = IPositionManager(positionManager_);
         i_governance = governance_;
+        i_pauseMax = pauseMax_;
         rrMax = rrMax_;
+    }
+
+    /// @notice Canon's emergency stop, the Guardian's alone: writes a deadline at one of two
+    /// scopes, after which the protocol is live again with nobody having to lift it.
+    /// @dev ONE FUNCTION, BOTH DIRECTIONS, AND NO `unpause`. Canon's range is `[0, 7d]`, and
+    /// the zero end IS early release: `pause(..., 0)` writes `block.timestamp`, which every
+    /// reader treats as live because the comparison is strict. Adding an `unpause` would be a
+    /// surface canon never printed, doing what the stated range already does.
+    /// @dev THE DURATION IS REFUSED PAST THE CAP RATHER THAN CLAMPED -- see
+    /// `PauseDurationExceedsMax`.
+    /// @dev AN UNREGISTERED ID IS REFUSED, and that guard is not decoration: without it the
+    /// write would land in a zero entry that `navL()` never walks, so the Guardian would be
+    /// told it had stopped a venue and nothing would have stopped.
+    /// @dev IT IS GUARDIAN-GATED THROUGH THE SAME `onlyGovernance` AS EVERY OTHER DOOR, mapped
+    /// to `GUARDIAN_ROLE` in `VifiGovernance.bindMetaVifi`. Canon gives the Guardian no
+    /// execution delay, which is the point: a stop that had to be scheduled would arrive after
+    /// the emergency.
+    /// @param isGlobal True to stop the whole singleton, false to stop one VFE.
+    /// @param ccy      The VFE to stop. MUST be zero when `isGlobal` -- see `PauseScopeMismatch`.
+    /// @param duration Seconds from now, in `[0, pause_max]`. Zero releases immediately.
+    function pause(bool isGlobal, bytes32 ccy, uint256 duration) external onlyGovernance {
+        if (duration > i_pauseMax) revert PauseDurationExceedsMax(duration, i_pauseMax);
+
+        uint256 until = block.timestamp + duration;
+        if (isGlobal) {
+            if (ccy != bytes32(0)) revert PauseScopeMismatch(ccy);
+            pausedUntil = until;
+        } else {
+            _currency(ccy).pausedUntil = until;
+        }
+
+        emit IMetaVifi.PauseSet(isGlobal, ccy, until);
     }
 
     /// @notice `VifiGovernance`, this core's authority. Public so `ViFiFactory` can read it off
@@ -695,6 +855,7 @@ contract MetaVifi is IMetaVifi {
         external
         onlyRouter
         notTerminated(id)
+        whenNotPaused(id)
         returns (uint256 ftOut)
     {
         (uint256 mintedF, uint256 mintedR, Currency storage c) = _mint(id, usdcIn);
@@ -798,6 +959,7 @@ contract MetaVifi is IMetaVifi {
         external
         onlyRouter
         notTerminated(id)
+        whenNotPaused(id)
         returns (uint256 usdcOut)
     {
         Currency storage c = _currency(id);
@@ -851,7 +1013,7 @@ contract MetaVifi is IMetaVifi {
     }
 
     /// @notice Pulls USDC from the float strategy into the float.
-    function putFloat(uint256 amount) external onlyFloatStrategy {
+    function putFloat(uint256 amount) external onlyFloatStrategy whenNotPausedGlobally {
         aU += amount;
         usdc.safeTransferFrom(msg.sender, address(this), amount);
     }
@@ -878,7 +1040,7 @@ contract MetaVifi is IMetaVifi {
     /// to go but a currency's escrow -- canon's impairment waterfall, which this path
     /// deliberately does not reach into. The float can draw `maxDraw()` when nothing is
     /// deployed, and `maxDraw() - 1` when everything is.
-    function drawFloat(uint256 amount) external onlyFloatStrategy {
+    function drawFloat(uint256 amount) external onlyFloatStrategy whenNotPausedGlobally {
         uint256 max = maxDraw();
         if (amount > max) revert DrawExceedsMax(amount, max);
 
@@ -919,7 +1081,7 @@ contract MetaVifi is IMetaVifi {
     /// @dev THE BODY IS `AirlockLib.pushToHub`, DELEGATECALLED, and the float comes back as a
     /// return value because Solidity takes a storage pointer only to a reference type -- `aU` is
     /// a bare `uint256`, so this line is what writes it. Dropping the assignment compiles.
-    function pushToHub(bytes32 id, uint256 amount) external notTerminated(id) onlyGovernance {
+    function pushToHub(bytes32 id, uint256 amount) external notTerminated(id) whenNotPaused(id) onlyGovernance {
         aU = AirlockLib.pushToHub(_currency(id), aU, amount);
     }
 
@@ -941,7 +1103,7 @@ contract MetaVifi is IMetaVifi {
     /// no rounding anywhere on the path.
     /// @dev THE BODY IS `AirlockLib.pullFromHub`, DELEGATECALLED, with the `aU` write-back
     /// `pushToHub` describes -- the same hazard with the sign reversed.
-    function pullFromHub(bytes32 id, uint256 amount) external notTerminated(id) onlyGovernance {
+    function pullFromHub(bytes32 id, uint256 amount) external notTerminated(id) whenNotPaused(id) onlyGovernance {
         aU = AirlockLib.pullFromHub(_currency(id), aU, amount);
     }
 
@@ -1015,6 +1177,7 @@ contract MetaVifi is IMetaVifi {
     function addDepth(bytes32 id, uint256 usdcFromHub)
         external
         notTerminated(id)
+        whenNotPaused(id)
         onlyGovernance
         returns (uint256 rPooled, uint256 fPooled)
     {
@@ -1095,6 +1258,7 @@ contract MetaVifi is IMetaVifi {
     function removeDepth(bytes32 id, uint256 rOut)
         external
         notTerminated(id)
+        whenNotPaused(id)
         onlyGovernance
         returns (uint256 rExercised, uint256 usdcToHub)
     {
@@ -1129,7 +1293,7 @@ contract MetaVifi is IMetaVifi {
     /// they share it rather than a near-duplicate.
     /// @dev THE BODY IS `AirlockLib.deployHubToHeadroom`, DELEGATECALLED. No `aU` here: P6 moves
     /// two buckets of the same VFE and never touches the float.
-    function deployHubToHeadroom(bytes32 id, uint256 d) external notTerminated(id) onlyGovernance {
+    function deployHubToHeadroom(bytes32 id, uint256 d) external notTerminated(id) whenNotPaused(id) onlyGovernance {
         AirlockLib.deployHubToHeadroom(_currency(id), d);
     }
 
@@ -1194,7 +1358,7 @@ contract MetaVifi is IMetaVifi {
     /// @dev This is the FRE-PI P step, not an effect: the deposit happens, and then the
     /// ledger is corrected to whatever the venue actually realized. It cannot be computed
     /// first — `realized` is what PSM3 did, not what it was asked to do.
-    function deployIdle(uint256 amount) external onlyGovernance {
+    function deployIdle(uint256 amount) external whenNotPausedGlobally onlyGovernance {
         if (address(adapter) == address(0)) revert NoAdapter();
 
         uint256 before = aycValue();
@@ -1243,7 +1407,11 @@ contract MetaVifi is IMetaVifi {
     /// @dev THE `USDC_TO_WAD` FLOOR IS TAKEN ON EACH LEG SEPARATELY, not on the sum, so the
     /// two are booked at the same granularity every other 6-dp bucket in this contract uses.
     /// Both residues stay in `aU`, which is where the `g.xR` residue already went.
-    function registerCurrency(bytes32 id, Currency memory c, GenesisMath.Genesis memory g) external onlyFactory {
+    function registerCurrency(bytes32 id, Currency memory c, GenesisMath.Genesis memory g)
+        external
+        onlyFactory
+        whenNotPausedGlobally
+    {
         // Not `_currency(id)`: this is the inverse test, and re-registering would orphan the
         // first entry's two pools and push `id` into `currencyIds` a second time, which
         // navL() would then double-count.
@@ -2705,6 +2873,31 @@ contract MetaVifi is IMetaVifi {
     /// @notice The full registry entry for `id`.
     function currency(bytes32 id) external view returns (Currency memory) {
         return _currency(id);
+    }
+
+    /// @notice Whether the Guardian has stopped the whole singleton right now.
+    /// @dev COMPUTED, NOT STORED. There is no boolean anywhere -- the answer is the deadline
+    /// against the clock, which is what lets a pause lift itself.
+    function isPaused() external view returns (bool) {
+        return block.timestamp < pausedUntil;
+    }
+
+    /// @notice Whether `id` is stopped right now, at EITHER scope.
+    /// @dev IT ORs THE TWO DEADLINES, so a global pause reads through every VFE and a caller
+    /// never has to check both. The reverse is not true: `isPaused()` reports only the
+    /// singleton, because a single stopped venue is not a stopped protocol.
+    /// @dev IT DOES NOT REVERT FOR AN UNKNOWN ID, deliberately, and reads `false`. This is a
+    /// view a front end calls before deciding whether to offer a button; making it throw where
+    /// `currency(id)` already throws would give the caller a second way to ask the same
+    /// question and one more failure to handle. `pause` itself DOES refuse an unknown id,
+    /// which is where that guard belongs -- at the write.
+    function isPaused(bytes32 id) external view returns (bool) {
+        return block.timestamp < pausedUntil || block.timestamp < currencies[id].pausedUntil;
+    }
+
+    /// @notice The configured ceiling on one `pause` call's duration, seconds.
+    function pauseMax() external view returns (uint256) {
+        return i_pauseMax;
     }
 
     /// @notice P_R for a registered currency: the supply ratio S_F/S_R, WAD.

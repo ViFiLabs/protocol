@@ -152,6 +152,13 @@ library Deploy {
         return SafeCast.toUint32(_tolerantUint(toml, ".governance.windows.min_setback"));
     }
 
+    /// @dev The Guardian pause ceiling, seconds. `MetaVifi`'s constructor refuses zero — what a
+    /// missing key parses to — and anything past the compiled `MAX_PAUSE_DURATION` by name
+    /// (`PauseMaxOutOfRange`), so this reads and does not guard, the `rr_max` split again.
+    function resolvePauseMax(string memory toml) internal pure returns (uint256) {
+        return _tolerantUint(toml, ".governance.windows.pause_max");
+    }
+
     /// @notice The registration parameters on `chainId` of whichever VFE `toml` describes, plus
     /// the two addresses a deploy produces rather than reads.
     /// @dev CURRENCY-AGNOSTIC: every currency file shares one schema (`[currency]` and its
@@ -395,9 +402,9 @@ library Deploy {
     /// immutable and there is no `setAuthority` (D70), so a codeless address would produce a core
     /// whose whole privileged surface is bricked with no way back -- `GovernanceHasNoCode` is
     /// that refusal, and forge runs it in simulation before broadcasting anything.
-    function metaVifi(uint256 rrMax, address usdc, address governance) internal returns (MetaVifi) {
+    function metaVifi(uint256 rrMax, address usdc, address governance, uint256 pauseMax) internal returns (MetaVifi) {
         NetworkConfig memory network = networkConfig(block.chainid);
-        return new MetaVifi(usdc, network.poolManager, network.positionManager, rrMax, governance);
+        return new MetaVifi(usdc, network.poolManager, network.positionManager, rrMax, governance, pauseMax);
     }
 
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/

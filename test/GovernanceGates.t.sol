@@ -35,7 +35,7 @@ contract GovernanceGatesTest is ForkFixture {
             5 days
         );
         metaVifi = new MetaVifi(
-            Addresses.USDC, Addresses.POOL_MANAGER, Addresses.POSITION_MANAGER, RR_MAX, address(governance)
+            Addresses.USDC, Addresses.POOL_MANAGER, Addresses.POSITION_MANAGER, RR_MAX, address(governance), PAUSE_MAX
         );
         factory = new ViFiFactory(metaVifi);
 
@@ -60,8 +60,8 @@ contract GovernanceGatesTest is ForkFixture {
     /// on `canCall` asserts exactly the predicate production consults -- and it can cover doors
     /// whose bodies need a whole funded protocol to reach, which a call-driven matrix could not.
     function test_roleMatrix_exactlyTheMappedRoleReachesEachGatedSelector() public view {
-        bytes4[10] memory selectors = _gatedSelectors();
-        uint64[10] memory expected = _expectedRoles();
+        bytes4[11] memory selectors = _gatedSelectors();
+        uint64[11] memory expected = _expectedRoles();
         address[4] memory holders = [owner, curator, allocator, guardian];
         uint64[4] memory roles = [
             governance.OWNER_ROLE(), governance.CURATOR_ROLE(), governance.ALLOCATOR_ROLE(), governance.GUARDIAN_ROLE()
@@ -137,8 +137,8 @@ contract GovernanceGatesTest is ForkFixture {
         // assertion above discriminating rather than vacuous. `setFloatStrategy`, `setFactory`
         // and `setRouter` are the deliberate exception: they map TO `OWNER_ROLE`, which IS the
         // admin default, so they are excluded and covered by the matrix's equality instead.
-        bytes4[10] memory gated = _gatedSelectors();
-        uint64[10] memory expected = _expectedRoles();
+        bytes4[11] memory gated = _gatedSelectors();
+        uint64[11] memory expected = _expectedRoles();
         for (uint256 i = 0; i < gated.length; i++) {
             if (expected[i] == governance.OWNER_ROLE()) continue;
             assertTrue(
@@ -358,7 +358,9 @@ contract GovernanceGatesTest is ForkFixture {
     function test_constructor_refusesAGovernanceWithNoCode() public {
         address notAContract = makeAddr("notAContract");
         vm.expectRevert(abi.encodeWithSelector(MetaVifi.GovernanceHasNoCode.selector, notAContract));
-        new MetaVifi(Addresses.USDC, Addresses.POOL_MANAGER, Addresses.POSITION_MANAGER, RR_MAX, notAContract);
+        new MetaVifi(
+            Addresses.USDC, Addresses.POOL_MANAGER, Addresses.POSITION_MANAGER, RR_MAX, notAContract, PAUSE_MAX
+        );
     }
 
     /// @dev The factory reads its authority off the core rather than taking one of its own, the
@@ -379,7 +381,7 @@ contract GovernanceGatesTest is ForkFixture {
 
     /// @dev Canon's gated surface on the core, in the spec's own table order. A hand-kept mirror
     /// of `VifiGovernance.bindMetaVifi`, deliberately -- see the matrix's docblock.
-    function _gatedSelectors() internal pure returns (bytes4[10] memory) {
+    function _gatedSelectors() internal pure returns (bytes4[11] memory) {
         return [
             MetaVifi.setFloatStrategy.selector,
             MetaVifi.setFactory.selector,
@@ -390,14 +392,16 @@ contract GovernanceGatesTest is ForkFixture {
             MetaVifi.addDepth.selector,
             MetaVifi.removeDepth.selector,
             MetaVifi.deployIdle.selector,
-            MetaVifi.deployHubToHeadroom.selector
+            MetaVifi.deployHubToHeadroom.selector,
+            MetaVifi.pause.selector
         ];
     }
 
-    function _expectedRoles() internal view returns (uint64[10] memory) {
+    function _expectedRoles() internal view returns (uint64[11] memory) {
         uint64 o = governance.OWNER_ROLE();
         uint64 c = governance.CURATOR_ROLE();
         uint64 a = governance.ALLOCATOR_ROLE();
-        return [o, o, o, c, a, a, a, a, a, a];
+        uint64 g = governance.GUARDIAN_ROLE();
+        return [o, o, o, c, a, a, a, a, a, a, g];
     }
 }

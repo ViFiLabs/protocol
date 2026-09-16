@@ -100,9 +100,20 @@ grant     = 0
 # applies the setback to delay INCREASES too, so a large value delays the
 # defensive retune exactly as long as the dangerous one. 432000 (5 days) is
 # OpenZeppelin's own default.
+#
+# pause_max is the longest a single Guardian pause call may last, seconds. Compiled
+# ceiling 7d (canon's G-49 range is [0, 7d]) and zero is refused: zero would leave
+# a Guardian whose only legal call is pause(..., 0), which is a protocol with no
+# emergency stop that reads from the outside as though it had one. It is a bound
+# on how long a COMPROMISED Guardian can hold the protocol shut, which is why the
+# outer bound is compiled - the Guardian is the one role with no execution delay,
+# so this is the only thing between "emergency stop" and "indefinite freeze".
+# There is no unpause key because there is no unpause function: the zero end of
+# the range is early release.
 [governance.windows]
 admission_execution = 86400
 min_setback         = 432000
+pause_max           = 604800
 
 # Canon's RR^max (core-maths.md:419), WAD: the reserve ratio RR = S_U/S_R above
 # which P5's convertExcessHeadroom harvests the excess back to the hub. A

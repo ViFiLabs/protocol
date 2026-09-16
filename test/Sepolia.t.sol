@@ -81,6 +81,7 @@ contract SepoliaAddressesTest is Test {
 /// with the broadcast replaced by a fork.
 contract SepoliaDeploymentTest is Test {
     uint256 internal constant RR_MAX = 1.5e18;
+    uint256 internal constant PAUSE_MAX = 7 days; // canon's G-49 ceiling, and config.toml's pause_max
     uint256 internal constant FLOAT = 500_000e6;
     uint256 internal constant PROVISION = 100_000e6;
     uint256 internal constant BUFFER = 0.5e18;
@@ -131,7 +132,7 @@ contract SepoliaDeploymentTest is Test {
             1 days,
             5 days
         );
-        meta = Deploy.metaVifi(RR_MAX, address(usdc), address(governance));
+        meta = Deploy.metaVifi(RR_MAX, address(usdc), address(governance), PAUSE_MAX);
         factory = Deploy.factory(meta);
         Deploy.bindGovernance(governance, meta, factory);
         Deploy.bindFactory(meta, factory);

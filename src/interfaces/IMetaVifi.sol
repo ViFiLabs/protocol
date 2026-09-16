@@ -66,4 +66,29 @@ interface IMetaVifi {
      *                    signal that at least one VFE is no longer a functioning venue.
      */
     event Realized(uint256 residual, uint256 realized, uint256 unrealized);
+
+    /**
+     * @notice Announces that the Guardian has set a stop deadline, at one of the two scopes.
+     * @dev    Emitted on EVERY `MetaVifi.pause` call, including the release. There is no
+     *         separate `Unpaused`: canon's duration range is `[0, 7d]` and the zero end IS
+     *         early release, so a release is this event carrying `until == block.timestamp`.
+     *         A consumer distinguishes the two by comparing `until` to the block, exactly as
+     *         `isPaused` does, rather than by which event arrived.
+     * @dev    NOT RELATED TO I2's PAUSE. `MetaVifi`'s funding rule has a state canon calls s4,
+     *         also named "PAUSE", which clamps issuance when the convergence purse is spent
+     *         (`MetaVifi:2275`). That one is arithmetic on `lambda`: it arms and disarms
+     *         itself, has no duration, no scope and no actor, and emits nothing. An indexer
+     *         that treated this event as an s4 transition would report a Guardian action every
+     *         time the purse moved, and would miss every real s4 transition.
+     * @param  isGlobal True when the singleton was stopped, false when one VFE was.
+     *                  Deliberately NOT indexed: there are two values, so an index would buy a
+     *                  filter that a consumer can apply in one comparison off the decoded log.
+     * @param  ccy      The VFE, as `keccak256(bytes(symbol))`, or zero for the singleton scope.
+     *                  `pause` refuses a non-zero `ccy` under `isGlobal`, so the zero here is a
+     *                  guaranteed sentinel rather than an ignored argument.
+     * @param  until    The timestamp the scope is live again at, EXCLUSIVE: the protocol is
+     *                  stopped while `block.timestamp < until` and live at `until` itself.
+     *                  Equal to the emitting block's timestamp for an early release.
+     */
+    event PauseSet(bool isGlobal, bytes32 indexed ccy, uint256 until);
 }

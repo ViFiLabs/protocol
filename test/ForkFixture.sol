@@ -48,6 +48,12 @@ abstract contract ForkFixture is Test {
     /// reads as the parameter it is. `Fees.t.sol` is where the split is actually exercised.
     uint256 internal constant ALPHA_BPS = 10_000;
 
+    /// @dev The Guardian pause ceiling every core the suite constructs is built with, seconds.
+    /// Canon's G-49 range is `[0, 7d]` and this is its top, so a suite that never mentions the
+    /// pause is never constrained by it. `Pause.t.sol` builds its own core at a TIGHTER value,
+    /// which is what lets it tell the configured bound and the compiled one apart.
+    uint256 internal constant PAUSE_MAX = 7 days;
+
     address internal issuer = makeAddr("issuer");
     address internal lp = makeAddr("lp");
 
@@ -84,9 +90,13 @@ abstract contract ForkFixture is Test {
     /// @notice A fresh core with its governance deployed, wired and bound, driven by this test
     /// contract. The rung every suite that used to call `new MetaVifi(...)` now stands on.
     function _deployGovernedCore(uint256 rrMax) internal returns (MetaVifi core) {
+        return _deployGovernedCore(rrMax, PAUSE_MAX);
+    }
+
+    function _deployGovernedCore(uint256 rrMax, uint256 pauseMax) internal returns (MetaVifi core) {
         governance = _deployGovernance(address(this));
         core = new MetaVifi(
-            Addresses.USDC, Addresses.POOL_MANAGER, Addresses.POSITION_MANAGER, rrMax, address(governance)
+            Addresses.USDC, Addresses.POOL_MANAGER, Addresses.POSITION_MANAGER, rrMax, address(governance), pauseMax
         );
         governance.bindMetaVifi(address(core));
     }
@@ -96,7 +106,7 @@ abstract contract ForkFixture is Test {
     function _deployGovernedHarness(uint256 rrMax) internal returns (MetaVifiHarness core) {
         governance = _deployGovernance(address(this));
         core = new MetaVifiHarness(
-            Addresses.USDC, Addresses.POOL_MANAGER, Addresses.POSITION_MANAGER, rrMax, address(governance)
+            Addresses.USDC, Addresses.POOL_MANAGER, Addresses.POSITION_MANAGER, rrMax, address(governance), PAUSE_MAX
         );
         governance.bindMetaVifi(address(core));
     }
