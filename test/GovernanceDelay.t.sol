@@ -1,0 +1,267 @@
+// SPDX-License-Identifier: MIT
+pragma solidity 0.8.30;
+
+import {ForkFixture} from "./ForkFixture.sol";
+import {Addresses} from "src/Addresses.sol";
+import {MetaVifi} from "src/MetaVifi.sol";
+import {VifiGovernance} from "src/VifiGovernance.sol";
+import {IAccessManager} from "@openzeppelin/contracts/access/manager/IAccessManager.sol";
+
+/// @notice Canon's admission timelock and Guardian veto, driven end to end against a real core:
+/// schedule, refuse early, execute late, expire, and cancel mid-window.
+/// @dev THIS SUITE EXISTS TO PROVE D70, WHICH IS THE LOAD-BEARING CLAIM OF THE WHOLE MILESTONE.
+/// `MetaVifi` is not `AccessManaged` and performs no `consumeScheduledOp` handshake -- its gate
+/// is one `require(immediate)`. The reason that is sufficient is `AccessManager.canCall`
+/// returning `immediate = true` when the caller is the manager itself mid-`execute`
+/// (`AccessManager.sol:147-150`). If that reading were wrong, every scheduled governance action
+/// in the protocol would revert, and NOTHING ELSE IN THE SUITE WOULD NOTICE: every other test
+/// runs at a zero delay, where the instant path is the only path.
+/// @dev IT IS THE ONLY SUITE WITH A NON-ZERO EXECUTION DELAY. `ForkFixture` builds every other
+/// core at zero, which is what `config.toml` says and what a testnet deploys -- see
+/// `DESIGN-governance.md`'s closing section on why that is an enforcement surface rather than a
+/// threat model. Here the delay is real, so the queue is real.
+contract GovernanceDelayTest is ForkFixture {
+    MetaVifi internal meta;
+
+    address internal owner = makeAddr("owner");
+    address internal curator = makeAddr("curator");
+    address internal allocator = makeAddr("allocator");
+    address internal guardian = makeAddr("guardian");
+
+    /// @dev Canon's admission timelock AND its Guardian veto window, which are one number (D72):
+    /// with the queue rented, `cancel()` is available for the whole scheduled period.
+    uint32 internal constant CURATOR_DELAY = 2 days;
+
+    /// @dev Canon's execution window (#149): how long a valid operation stays executable.
+    uint32 internal constant EXECUTION_WINDOW = 1 days;
+
+    function setUp() public override {
+        super.setUp();
+
+        governance = new VifiGovernance(
+            VifiGovernance.Appointment({owner: owner, curator: curator, allocator: allocator, guardian: guardian}),
+            VifiGovernance.Delays({curator: CURATOR_DELAY, allocator: 0, guardian: 0, owner: 0, grant: 0}),
+            EXECUTION_WINDOW,
+            5 days
+        );
+        meta = new MetaVifi(
+            Addresses.USDC,
+            Addresses.POOL_MANAGER,
+            Addresses.POSITION_MANAGER,
+            RR_MAX,
+            address(governance),
+            PAUSE_MAX,
+            DEFEND_WINDOW
+        );
+
+        vm.prank(owner);
+        governance.bindMetaVifi(address(meta));
+    }
+
+    /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
+    /*                    The delay, enforced                     */
+    /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
+
+    /// @dev A delayed role cannot act directly, and the core says so with the same error it uses
+    /// for an unappointed caller. That collapse is deliberate: `canCall` reports
+    /// `immediate = false` for both "you may not" and "you may, but only through the queue", and
+    /// the core holds no queue of its own, so the instruction in either case is the same.
+    function test_delayedCurator_cannotCallDirectly() public {
+        vm.prank(curator);
+        vm.expectRevert(abi.encodeWithSelector(MetaVifi.NotAuthorized.selector, curator, MetaVifi.setAdapter.selector));
+        meta.setAdapter(makeAddr("adapter"));
+    }
+
+    /// @dev Executing before the delay has elapsed is refused by the QUEUE, not by the core --
+    /// the call never reaches `MetaVifi` at all.
+    function test_schedule_executeIsRefusedBeforeTheDelayElapses() public {
+        bytes memory data = _setAdapterCall(makeAddr("adapter"));
+
+        vm.prank(curator);
+        governance.schedule(address(meta), data, 0);
+
+        vm.prank(curator);
+        vm.expectRevert();
+        governance.execute(address(meta), data);
+    }
+
+    /// @dev THE ONE THAT PROVES D70. After the delay, `execute` reaches the core, the core asks
+    /// `canCall` with `msg.sender == address(governance)`, and gets `immediate = true` because
+    /// the manager is mid-`execute` and the execution identifier matches. No handshake, no
+    /// `AccessManaged`, no `setAuthority`. The adapter really is bound at the end.
+    function test_schedule_executesAfterTheDelayAndReachesTheCore() public {
+        address adapter = makeAddr("adapter");
+        bytes memory data = _setAdapterCall(adapter);
+
+        vm.prank(curator);
+        governance.schedule(address(meta), data, 0);
+
+        vm.warp(block.timestamp + CURATOR_DELAY);
+
+        vm.prank(curator);
+        governance.execute(address(meta), data);
+
+        assertEq(address(meta.adapter()), adapter, "the scheduled call landed on the core");
+    }
+
+    /// @dev The boundary: one second early still fails, which is what proves the test above
+    /// measured the delay rather than the warp.
+    function test_schedule_isRefusedOneSecondEarly() public {
+        bytes memory data = _setAdapterCall(makeAddr("adapter"));
+
+        vm.prank(curator);
+        governance.schedule(address(meta), data, 0);
+
+        vm.warp(block.timestamp + CURATOR_DELAY - 1);
+
+        vm.prank(curator);
+        vm.expectRevert();
+        governance.execute(address(meta), data);
+    }
+
+    /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
+    /*             The execution window, and the veto             */
+    /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
+
+    /// @dev D73: canon's `validAt..validAt+1d` window is `expiration()` overridden, and here it
+    /// is that override doing the work. Past the window the operation is stale and cannot be
+    /// executed -- which is the whole `submitAction`/pending-row/staleness design canon printed,
+    /// obtained by returning a constructor immutable from one `view`.
+    function test_schedule_expiresPastTheExecutionWindow() public {
+        bytes memory data = _setAdapterCall(makeAddr("adapter"));
+
+        vm.prank(curator);
+        governance.schedule(address(meta), data, 0);
+
+        // Valid at `CURATOR_DELAY`, executable for `EXECUTION_WINDOW` after that, and stale from
+        // the instant the window closes.
+        vm.warp(block.timestamp + CURATOR_DELAY + EXECUTION_WINDOW);
+
+        vm.prank(curator);
+        vm.expectRevert();
+        governance.execute(address(meta), data);
+
+        assertEq(address(meta.adapter()), address(0), "nothing reached the core");
+    }
+
+    /// @dev And it IS executable inside the window rather than only at its first instant, which
+    /// is what makes the expiry above a window and not an appointment.
+    function test_schedule_executesAnywhereInsideTheWindow() public {
+        address adapter = makeAddr("adapter");
+        bytes memory data = _setAdapterCall(adapter);
+
+        vm.prank(curator);
+        governance.schedule(address(meta), data, 0);
+
+        vm.warp(block.timestamp + CURATOR_DELAY + EXECUTION_WINDOW - 1);
+
+        vm.prank(curator);
+        governance.execute(address(meta), data);
+        assertEq(address(meta.adapter()), adapter, "still executable one second before expiry");
+    }
+
+    /// @dev CANON'S VETO, AND IT IS LITERALLY `cancel()`. The Guardian is wired as
+    /// `AccessManager`'s role guardian over the Curator, so it may cancel anything the Curator
+    /// has queued, for the whole scheduled period. That is why D72 collapses canon's admission
+    /// timelock and its veto window into one number: with the queue rented, the delay IS the
+    /// window in which the veto is available.
+    function test_cancel_theGuardianVetoesAScheduledCall() public {
+        bytes memory data = _setAdapterCall(makeAddr("adapter"));
+
+        vm.prank(curator);
+        governance.schedule(address(meta), data, 0);
+
+        vm.prank(guardian);
+        governance.cancel(curator, address(meta), data);
+
+        vm.warp(block.timestamp + CURATOR_DELAY);
+
+        vm.prank(curator);
+        vm.expectRevert();
+        governance.execute(address(meta), data);
+
+        assertEq(address(meta.adapter()), address(0), "the veto held");
+    }
+
+    /// @dev The veto is available MID-WINDOW and not only at the moment of scheduling, which is
+    /// the property that makes the delay a review period rather than a formality.
+    function test_cancel_worksPartWayThroughTheDelay() public {
+        bytes memory data = _setAdapterCall(makeAddr("adapter"));
+
+        vm.prank(curator);
+        governance.schedule(address(meta), data, 0);
+
+        vm.warp(block.timestamp + CURATOR_DELAY / 2);
+
+        vm.prank(guardian);
+        governance.cancel(curator, address(meta), data);
+
+        vm.warp(block.timestamp + CURATOR_DELAY);
+
+        vm.prank(curator);
+        vm.expectRevert();
+        governance.execute(address(meta), data);
+    }
+
+    /// @dev And the veto is not open to just anyone. An unappointed address cannot cancel the
+    /// Curator's queue -- a cancellable-by-anybody queue would be a denial of service on every
+    /// governance action the protocol has.
+    function test_cancel_refusesAnUnappointedCaller() public {
+        address adapter = makeAddr("adapter");
+        bytes memory data = _setAdapterCall(adapter);
+
+        vm.prank(curator);
+        governance.schedule(address(meta), data, 0);
+
+        vm.prank(makeAddr("stranger"));
+        vm.expectRevert();
+        governance.cancel(curator, address(meta), data);
+
+        // And the operation survives the attempt, which is what proves the refusal was the
+        // cancellation and not the schedule.
+        vm.warp(block.timestamp + CURATOR_DELAY);
+        vm.prank(curator);
+        governance.execute(address(meta), data);
+        assertEq(address(meta.adapter()), adapter, "the queue survived");
+    }
+
+    /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
+    /*                   Scope of the delay                       */
+    /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
+
+    /// @dev The delay is per ROLE HOLDER, not per selector, so a zero-delay role at a different
+    /// door is unaffected by the Curator's timelock. Asserted because a gate that read one
+    /// global delay would pass every test above and stop the Guardian acting in an emergency.
+    function test_delay_doesNotReachTheZeroDelayGuardian() public {
+        vm.prank(guardian);
+        meta.pause(true, bytes32(0), 1 days);
+        assertTrue(meta.isPaused(), "the Guardian still acts instantly");
+    }
+
+    /// @dev Same for the Allocator, which this deployment gives no delay: canon's defend is a
+    /// response to a move in the market and cannot wait out an admission timelock.
+    function test_delay_doesNotReachTheZeroDelayAllocator() public {
+        (bool immediate,) = governance.canCall(allocator, address(meta), MetaVifi.pushToHub.selector);
+        assertTrue(immediate, "the Allocator acts instantly");
+
+        (bool curatorImmediate,) = governance.canCall(curator, address(meta), MetaVifi.setAdapter.selector);
+        assertFalse(curatorImmediate, "while the Curator is queued");
+    }
+
+    /// @dev The delay reported by `hasRole` is the one the queue enforces. Read rather than
+    /// assumed, so a constructor that silently dropped the configured delay fails here.
+    function test_delay_isTheConfiguredOne() public view {
+        (bool isMember, uint32 delay) = governance.hasRole(governance.CURATOR_ROLE(), curator);
+        assertTrue(isMember, "appointed");
+        assertEq(delay, CURATOR_DELAY, "and delayed by exactly the configured span");
+    }
+
+    /*  fixture  */
+
+    /// @dev The calldata the queue carries. `setAdapter` is the Curator door chosen because its
+    /// effect is one readable pointer -- `meta.adapter()` -- so every test above can assert
+    /// whether the scheduled call actually landed rather than only whether it reverted.
+    function _setAdapterCall(address adapter) internal pure returns (bytes memory) {
+        return abi.encodeCall(MetaVifi.setAdapter, (adapter));
+    }
+}

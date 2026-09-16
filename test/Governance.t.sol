@@ -4,6 +4,7 @@ pragma solidity 0.8.30;
 import {Test} from "@forge-std/Test.sol";
 import {IAccessManager} from "@openzeppelin/contracts/access/manager/IAccessManager.sol";
 import {VifiGovernance} from "src/VifiGovernance.sol";
+import {Deploy} from "script/helpers/Deploy.sol";
 
 /// @notice `VifiGovernance` on its own: the constructor's compiled ranges, the role veneer, and
 /// the two overrides that turn canon's execution window and setback floor into config (D73, D77).
@@ -271,5 +272,85 @@ contract VifiGovernanceTest is Test {
 
         assertTrue(governance.isCurator(newCurator), "the new Curator is appointed");
         assertFalse(governance.isCurator(curator), "the old Curator is not");
+    }
+
+    /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
+    /*             The committed config, actually parsed          */
+    /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
+
+    /// @dev THE DEPLOYED POLICY IS THE CONFIG FILE, NOT THIS SUITE'S LITERALS, so the file is
+    /// read and constructed against rather than described. This is `SusdsAdapter.t.sol`'s
+    /// `test_config_carriesAPremiumBound...` shape applied to `[governance]`: every key is a free
+    /// operator input, a renamed or mistyped one parses to ZERO, and zero is a legal-looking
+    /// value for most of them.
+    /// @dev IT CONSTRUCTS RATHER THAN COMPARING. A test that asserted
+    /// `resolveExecutionWindow(config) == 86400` would pass on a file whose value was outside
+    /// every compiled range, because the ranges live in a constructor this suite would never
+    /// have run. Building the real contract from the real file is what makes the compiled bounds
+    /// part of the assertion.
+    function test_config_governanceSectionBuildsARealDeployment() public {
+        string memory config = vm.readFile("config.toml");
+
+        VifiGovernance g = new VifiGovernance(
+            Deploy.resolveGovernance(config),
+            Deploy.resolveDelays(config),
+            Deploy.resolveExecutionWindow(config),
+            Deploy.resolveMinSetback(config)
+        );
+
+        assertEq(g.expiration(), Deploy.resolveExecutionWindow(config), "the file's window is the deployed one");
+        assertEq(g.minSetback(), Deploy.resolveMinSetback(config), "and so is its setback");
+    }
+
+    /// @dev `[governance].owner` MUST equal `[owner].address`, and nothing but this holds them
+    /// together at rest. `DeployVifi` refuses a mismatch before broadcasting, but by then the
+    /// operator has already edited two sections of one file and believes they agree; catching it
+    /// in CI is the cheaper place. The hazard is specific: `new MetaVifi` burns the governance
+    /// address into an immutable with no `setAuthority` (D70), so the first binder reverting is
+    /// already too late.
+    function test_config_theSignerIsTheGovernanceOwner() public view {
+        string memory config = vm.readFile("config.toml");
+        assertEq(
+            Deploy.resolveGovernance(config).owner,
+            Deploy.resolveOwner(config),
+            "[governance].owner and [owner].address are the same key twice"
+        );
+    }
+
+    /// @dev The three remaining governance numbers, each asserted to build the contract that
+    /// carries its compiled range. `pause_max` and `defend_window` reach `MetaVifi` and
+    /// `max_gamma` reaches `ViFiFactory`, so they cannot be checked by constructing
+    /// `VifiGovernance`; the bounds are restated here against the same file instead.
+    /// @dev THE BOUNDS ARE WRITTEN OUT RATHER THAN READ OFF THE CONTRACTS, deliberately. Both
+    /// constants are `internal`, and a test that asked the contract under test for the bound it
+    /// is being held to would agree with it however wrong it was.
+    function test_config_theRemainingWindowsSitInsideTheirCompiledRanges() public view {
+        string memory config = vm.readFile("config.toml");
+
+        uint256 pauseMax = Deploy.resolvePauseMax(config);
+        assertGt(pauseMax, 0, "a zero pause_max is a protocol with no emergency stop");
+        assertLe(pauseMax, 7 days, "canon's G-49 ceiling");
+
+        // A FLOOR, not a ceiling -- a shorter window resets the accumulator more often and so
+        // LOOSENS the Allocator's cap. See `MetaVifi.DefendWindowTooShort`.
+        assertGe(Deploy.resolveDefendWindow(config), 1 days, "canon's defend window, and the floor under it");
+
+        uint256 maxGamma = Deploy.resolveMaxGamma(config);
+        assertGt(maxGamma, 0, "a zero ceiling admits no fee-bearing currency at all");
+        assertLe(maxGamma, 5e16, "canon's G-48 5%");
+
+        uint256 maxAge = Deploy.resolveOracleMaxAge(config);
+        assertGe(maxAge, 24 hours, "tighter than the feed's own cadence would refuse a healthy print");
+        assertLe(maxAge, 14 days, "and a fortnight-old print of a managed float is not a price");
+    }
+
+    /// @dev The weekend, which is the whole reason `max_age` has the value it has (D79). NGN is
+    /// not a G12 currency and the forex market closes for about 49 hours, so a bound at or under
+    /// that span is breached every Sunday by a feed behaving exactly as designed -- and every
+    /// mint and every exit reads `O_R`. Asserted against the closure rather than against 72h so
+    /// that the test states the requirement and not the answer.
+    function test_config_theOracleBoundClearsTheWeekendClosure() public view {
+        uint256 maxAge = Deploy.resolveOracleMaxAge(vm.readFile("config.toml"));
+        assertGt(maxAge, 49 hours, "a weekend-closed feed must not read as stale");
     }
 }
