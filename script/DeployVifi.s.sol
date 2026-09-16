@@ -159,6 +159,7 @@ contract DeployVifi is Script {
         uint32 minSetback = Deploy.resolveMinSetback(config);
         uint256 pauseMax = Deploy.resolvePauseMax(config);
         uint256 defendWindow = Deploy.resolveDefendWindow(config);
+        uint256 defendCapBps = Deploy.resolveDefendCapBps(config);
         uint256 maxGamma = Deploy.resolveMaxGamma(config);
 
         // Every guard runs BEFORE the broadcast, because every one of them guards an input
@@ -196,7 +197,7 @@ contract DeployVifi is Script {
         // Governance first: the core takes its address as a constructor immutable and there is
         // no `setAuthority`, so the order is a constraint rather than a preference.
         VifiGovernance governance = Deploy.governance(appointment, delays, executionWindow, minSetback);
-        MetaVifi metaVifi = Deploy.metaVifi(rrMax, usdc, address(governance), pauseMax, defendWindow);
+        MetaVifi metaVifi = Deploy.metaVifi(rrMax, usdc, address(governance), pauseMax, defendWindow, defendCapBps);
         ViFiFactory factory = Deploy.factory(metaVifi, maxGamma);
         // The role table, before any gated call. Until it is written every gated selector sits
         // at AccessManager's `ADMIN_ROLE` default, so the three binders below would still work

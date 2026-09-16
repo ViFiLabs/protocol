@@ -176,7 +176,14 @@ contract HeadroomTest is ForkFixture {
         address gov = address(_deployGovernance(address(this)));
         vm.expectRevert(abi.encodeWithSelector(MetaVifi.RrMaxBelowPar.selector, 1e18 - 1));
         new MetaVifi(
-            Addresses.USDC, Addresses.POOL_MANAGER, Addresses.POSITION_MANAGER, 1e18 - 1, gov, PAUSE_MAX, DEFEND_WINDOW
+            Addresses.USDC,
+            Addresses.POOL_MANAGER,
+            Addresses.POSITION_MANAGER,
+            1e18 - 1,
+            gov,
+            PAUSE_MAX,
+            DEFEND_WINDOW,
+            DEFEND_CAP_BPS
         );
     }
 
@@ -620,5 +627,115 @@ contract HeadroomTest is ForkFixture {
         curator = makeAddr("curator");
         governance.grantRole(governance.CURATOR_ROLE(), curator, 0);
         governance.grantRole(governance.ALLOCATOR_ROLE(), curator, 0);
+    }
+
+    /*  the cap as a configured value inside its compiled ceiling  */
+
+    /// @dev Zero is what a missing or misspelled `defend_cap_bps` key parses to, and nothing
+    /// downstream refuses it: the cap would be zero, every Allocator defend would revert, and
+    /// canon's continuous defence would stop entirely on a deployment that reads as fully wired.
+    function test_constructor_refusesAZeroDefendCap() public {
+        address gov = address(_deployGovernance(address(this)));
+        vm.expectRevert(abi.encodeWithSelector(MetaVifi.DefendCapBpsOutOfRange.selector, uint256(0)));
+        _coreAtDefendCap(gov, 0);
+    }
+
+    /// @dev Config may tighten canon's 25% and never loosen it (D77). The ceiling is compiled
+    /// because it bounds a RUNTIME actor against a DEPLOY-TIME mistake, and those are different
+    /// parties -- a fat finger here would hand the Allocator the whole escrow per window.
+    function test_constructor_refusesADefendCapPastTheCompiledCeiling() public {
+        address gov = address(_deployGovernance(address(this)));
+        uint256 tooLarge = DEFEND_CAP_BPS + 1;
+        vm.expectRevert(abi.encodeWithSelector(MetaVifi.DefendCapBpsOutOfRange.selector, tooLarge));
+        _coreAtDefendCap(gov, tooLarge);
+    }
+
+    /// @dev The ceiling itself is admitted, so canon's own 25% is a legal deployment and not one
+    /// wei under it.
+    function test_constructor_admitsTheCompiledCeiling() public {
+        MetaVifi core = _coreAtDefendCap(address(_deployGovernance(address(this))), DEFEND_CAP_BPS);
+        assertEq(core.defendCapBps(), DEFEND_CAP_BPS, "canon's 25% is deployable");
+    }
+
+    /// @dev AND THE TIGHTENED VALUE ACTUALLY BINDS, which is the whole point of the knob: a core
+    /// built at half canon's cap refuses the Allocator at half the spend. Asserted by driving a
+    /// real P6 rather than by reading the getter back, because a constructor that stored the
+    /// value and never read it would pass a getter test.
+    function test_deployHubToHeadroom_aTightenedCapBindsSooner() public {
+        (MetaVifi tight, ViFiFactory tightFactory) = _deployAtDefendCap(DEFEND_CAP_BPS / 2);
+        bytes32 id = _genesisOn(tight, tightFactory);
+        tight.pushToHub(id, HUB_FUNDING);
+
+        address allocator = makeAddr("tightAllocator");
+        governance.grantRole(governance.ALLOCATOR_ROLE(), allocator, 0);
+
+        // The tightened cap really is half of canon's, computed off THIS core's own `E_U` --
+        // `_defendCap` reads the suite's default core, which never held this currency.
+        MetaVifi.Currency memory c = tight.currency(id);
+        uint256 eU = c.sU + c.qU + c.bU + c.hU;
+        uint256 halfCap = _defendCapOn(tight, id);
+        assertEq(tight.defendCapBps(), DEFEND_CAP_BPS / 2, "the core carries the tightened value");
+        assertEq(halfCap, (eU * (DEFEND_CAP_BPS / 2)) / 10_000, "and the cap is that share of E_U");
+        assertLt(halfCap, (eU * DEFEND_CAP_BPS) / 10_000, "strictly under what canon's 25% would allow");
+
+        vm.startPrank(allocator);
+        tight.deployHubToHeadroom(id, halfCap);
+        vm.expectPartialRevert(MetaVifi.DefendCapExceeded.selector);
+        tight.deployHubToHeadroom(id, 1);
+        vm.stopPrank();
+    }
+
+    /// @dev And the Curator's escalation is unaffected by the tightening: it passes the tightened
+    /// cap exactly as it passes the default one, and still consumes none of the accumulator. A
+    /// config knob that quietly began binding the Curator would invert canon's escalation.
+    function test_deployHubToHeadroom_theCuratorStillPassesATightenedCap() public {
+        (MetaVifi tight, ViFiFactory tightFactory) = _deployAtDefendCap(DEFEND_CAP_BPS / 2);
+        bytes32 id = _genesisOn(tight, tightFactory);
+        tight.pushToHub(id, HUB_FUNDING);
+
+        address curator = makeAddr("tightCurator");
+        governance.grantRole(governance.CURATOR_ROLE(), curator, 0);
+        governance.grantRole(governance.ALLOCATOR_ROLE(), curator, 0);
+
+        vm.prank(curator);
+        tight.deployHubToHeadroom(id, _defendCapOn(tight, id) + 1);
+
+        assertEq(tight.defendSpentOf(id), 0, "the escalation consumed none of the Allocator's budget");
+    }
+
+    /// @dev One core at a chosen defend cap. Taken as a parameter for `_deployAt`'s reason: the
+    /// cap is a constructor immutable, so a tightened one cannot be reached by moving state.
+    function _coreAtDefendCap(address gov, uint256 capBps) internal returns (MetaVifi) {
+        return new MetaVifi(
+            Addresses.USDC,
+            Addresses.POOL_MANAGER,
+            Addresses.POSITION_MANAGER,
+            RR_MAX,
+            gov,
+            PAUSE_MAX,
+            DEFEND_WINDOW,
+            capBps
+        );
+    }
+
+    /// @dev A whole protocol at a chosen defend cap: core, governance, float strategy, factory.
+    function _deployAtDefendCap(uint256 capBps) internal returns (MetaVifi core, ViFiFactory f) {
+        governance = _deployGovernance(address(this));
+        core = _coreAtDefendCap(address(governance), capBps);
+        governance.bindMetaVifi(address(core));
+        core.setFloatStrategy(lp);
+        f = new ViFiFactory(core, MAX_GAMMA);
+        core.setFactory(address(f));
+    }
+
+    function _genesisOn(MetaVifi core, ViFiFactory f) internal returns (bytes32 id) {
+        _fillFloat(core, GENESIS_FLOAT);
+        id = _createCurrency(f, "vNGN", PROVISION);
+    }
+
+    /// @dev The cap on a NAMED core, since the tightened one is not `meta`.
+    function _defendCapOn(MetaVifi core, bytes32 id) internal view returns (uint256) {
+        MetaVifi.Currency memory c = core.currency(id);
+        return ((c.sU + c.qU + c.bU + c.hU) * core.defendCapBps()) / 10_000;
     }
 }

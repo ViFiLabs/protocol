@@ -59,6 +59,11 @@ abstract contract ForkFixture is Test {
     /// measures is actually exercised.
     uint256 internal constant DEFEND_WINDOW = 1 days;
 
+    /// @dev Canon's Allocator defend cap, bps, for every core the suite constructs: the compiled
+    /// ceiling itself, so a suite that never mentions the cap measures canon's own 25%.
+    /// `Headroom.t.sol` builds a core at a TIGHTER value where it needs to prove config binds.
+    uint256 internal constant DEFEND_CAP_BPS = 2_500;
+
     /// @dev Canon's `gamma_max` (G-48), WAD, for every `ViFiFactory` the suite constructs: the
     /// compiled ceiling itself, so a suite that registers at the fixture's `GAMMA = 0` is never
     /// constrained by it and `Fees.t.sol` can drive the boundary directly.
@@ -115,7 +120,8 @@ abstract contract ForkFixture is Test {
             rrMax,
             address(governance),
             pauseMax,
-            DEFEND_WINDOW
+            DEFEND_WINDOW,
+            DEFEND_CAP_BPS
         );
         governance.bindMetaVifi(address(core));
     }
@@ -131,7 +137,8 @@ abstract contract ForkFixture is Test {
             rrMax,
             address(governance),
             PAUSE_MAX,
-            DEFEND_WINDOW
+            DEFEND_WINDOW,
+            DEFEND_CAP_BPS
         );
         governance.bindMetaVifi(address(core));
     }

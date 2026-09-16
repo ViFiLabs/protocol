@@ -335,6 +335,12 @@ contract VifiGovernanceTest is Test {
         // LOOSENS the Allocator's cap. See `MetaVifi.DefendWindowTooShort`.
         assertGe(Deploy.resolveDefendWindow(config), 1 days, "canon's defend window, and the floor under it");
 
+        // A RATIO, not a window, which is why it reads from `[governance.caps]`. Bounded above
+        // by canon's G-48 25% and refused at zero, where the Allocator's defend would be frozen.
+        uint256 defendCapBps = Deploy.resolveDefendCapBps(config);
+        assertGt(defendCapBps, 0, "a zero cap freezes the Allocator's defend entirely");
+        assertLe(defendCapBps, 2_500, "canon's 25%, ratified by G-48");
+
         uint256 maxGamma = Deploy.resolveMaxGamma(config);
         assertGt(maxGamma, 0, "a zero ceiling admits no fee-bearing currency at all");
         assertLe(maxGamma, 5e16, "canon's G-48 5%");

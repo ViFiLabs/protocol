@@ -400,7 +400,14 @@ contract PauseTest is ForkFixture {
         uint256 tooLong = 7 days + 1;
         vm.expectRevert(abi.encodeWithSelector(MetaVifi.PauseMaxOutOfRange.selector, tooLong));
         new MetaVifi(
-            Addresses.USDC, Addresses.POOL_MANAGER, Addresses.POSITION_MANAGER, RR_MAX, gov, tooLong, DEFEND_WINDOW
+            Addresses.USDC,
+            Addresses.POOL_MANAGER,
+            Addresses.POSITION_MANAGER,
+            RR_MAX,
+            gov,
+            tooLong,
+            DEFEND_WINDOW,
+            DEFEND_CAP_BPS
         );
     }
 
@@ -411,7 +418,16 @@ contract PauseTest is ForkFixture {
     function test_constructor_refusesAZeroPauseMax() public {
         address gov = address(_deployGovernance(address(this)));
         vm.expectRevert(abi.encodeWithSelector(MetaVifi.PauseMaxOutOfRange.selector, uint256(0)));
-        new MetaVifi(Addresses.USDC, Addresses.POOL_MANAGER, Addresses.POSITION_MANAGER, RR_MAX, gov, 0, DEFEND_WINDOW);
+        new MetaVifi(
+            Addresses.USDC,
+            Addresses.POOL_MANAGER,
+            Addresses.POSITION_MANAGER,
+            RR_MAX,
+            gov,
+            0,
+            DEFEND_WINDOW,
+            DEFEND_CAP_BPS
+        );
     }
 
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/

@@ -279,6 +279,13 @@ contract MetaVifi is IMetaVifi {
     /// in the core when the role store left it.
     error DefendCapExceeded(uint256 requested, uint256 spent, uint256 cap);
 
+    /// @notice The `defendCapBps_` constructor argument is zero or past the compiled ceiling.
+    /// @notice ZERO IS REFUSED AND IT IS NOT A DEGENERATE-BUT-HARMLESS SETTING. At zero the cap
+    /// is zero, every Allocator defend reverts, and canon's continuous defence stops entirely --
+    /// on a deployment that reads as fully wired. It is also exactly what a missing or misspelled
+    /// key parses to, so the most likely way to reach it is a typo rather than a decision.
+    error DefendCapBpsOutOfRange(uint256 defendCapBps);
+
     /// @notice The `defendWindow_` constructor argument is below the compiled floor.
     /// @notice IT IS A FLOOR AND NOT A CEILING, which is the opposite of every other window here
     /// and follows from what the number does. A SHORTER window resets the accumulator more often,
@@ -445,6 +452,10 @@ contract MetaVifi is IMetaVifi {
     /// the compiled `MIN_DEFEND_WINDOW`.
     uint256 internal immutable i_defendWindow;
 
+    /// @notice The live Allocator defend cap as a share of `E_U`, bps, at or under the compiled
+    /// `ALLOCATOR_DEFEND_CAP_BPS`.
+    uint256 internal immutable i_defendCapBps;
+
     /// @notice The compiled ceiling the configured `pause_max` must sit inside, canon's G-49.
     /// @dev SEVEN DAYS IS A BOUND ON HOW LONG A COMPROMISED GUARDIAN CAN HOLD THE PROTOCOL SHUT,
     /// which is the whole reason it is compiled rather than configured. The Guardian is the one
@@ -453,12 +464,22 @@ contract MetaVifi is IMetaVifi {
     /// "indefinite freeze", and an operator must not be able to widen it without a recompile.
     uint256 internal constant MAX_PAUSE_DURATION = 7 days;
 
-    /// @notice Canon's Allocator defend cap as a share of `E_U`, bps (`architecture-map.md:244`,
-    /// `overview:522`): a quarter of the escrow per window, on the Allocator's own authority.
-    /// @dev COMPILED, NOT CONFIGURED, unlike the window it is measured over. The window is a
-    /// deployment's tempo; the fraction is canon's policy number, and D77's "config may tighten,
-    /// never loosen" has nothing to tighten here -- an operator who wants a smaller effective
-    /// budget lengthens the window.
+    /// @notice The compiled CEILING on canon's Allocator defend cap, bps (`architecture-map.md:244`,
+    /// `overview:522`): a quarter of the escrow per window is the most the Allocator may ever
+    /// spend on its own authority. `[governance.caps].defend_cap_bps` sets the live value at or
+    /// under it (D77) -- the `max_gamma` shape, and for the same reason.
+    /// @dev THE CEILING STAYS COMPILED WHILE THE VALUE IS CONFIG, AND THE ASYMMETRY IS THE POINT.
+    /// It bounds a RUNTIME actor against a DEPLOY-TIME mistake, and those are two different
+    /// parties: the Allocator does not choose this number, the deployer does. With no compiled
+    /// ceiling a mistyped `defend_cap_bps` -- 25_000 for 2_500, a fat finger on one key -- would
+    /// hand the Allocator 100% of `E_U` per window and then clamp at nothing, which is a power
+    /// canon never granted, created by someone who is not its holder and discovered by nobody
+    /// until it was used. G-48 ratified the cap table as policy, so the ceiling is not the
+    /// operator's to move; the tightening inside it is.
+    /// @dev AN EARLIER REVISION OF THIS FILE ARGUED THE OPPOSITE AND WAS WRONG. It said an
+    /// operator wanting a smaller budget should lengthen the window instead. That does shrink the
+    /// spend RATE, but it also changes the tempo -- how often the Allocator may act at all -- so
+    /// it cannot express "same cadence, smaller ticket". The two knobs are not substitutes.
     /// @dev IT IS THE ALLOCATOR'S CAP AND NOT ALL GOVERNANCE DEFEND SPEND, which is a live
     /// disagreement inside canon rather than a settled reading. `architecture-map.md:244` and
     /// `overview:522` make 25% bind every governance defend; `vificore:644`/`:1840` make it the
@@ -794,18 +815,23 @@ contract MetaVifi is IMetaVifi {
         uint256 rrMax_,
         address governance_,
         uint256 pauseMax_,
-        uint256 defendWindow_
+        uint256 defendWindow_,
+        uint256 defendCapBps_
     ) {
         if (rrMax_ < 1e18) revert RrMaxBelowPar(rrMax_);
         if (governance_.code.length == 0) revert GovernanceHasNoCode(governance_);
         if (pauseMax_ == 0 || pauseMax_ > MAX_PAUSE_DURATION) revert PauseMaxOutOfRange(pauseMax_);
         if (defendWindow_ < MIN_DEFEND_WINDOW) revert DefendWindowTooShort(defendWindow_);
+        if (defendCapBps_ == 0 || defendCapBps_ > ALLOCATOR_DEFEND_CAP_BPS) {
+            revert DefendCapBpsOutOfRange(defendCapBps_);
+        }
         usdc = IERC20(usdc_);
         poolManager = IPoolManager(poolManager_);
         positionManager = IPositionManager(positionManager_);
         i_governance = governance_;
         i_pauseMax = pauseMax_;
         i_defendWindow = defendWindow_;
+        i_defendCapBps = defendCapBps_;
         rrMax = rrMax_;
     }
 
@@ -1430,7 +1456,7 @@ contract MetaVifi is IMetaVifi {
             spent = 0;
         }
 
-        uint256 cap = ((c.sU + c.qU + c.bU + c.hU) * ALLOCATOR_DEFEND_CAP_BPS) / BPS;
+        uint256 cap = ((c.sU + c.qU + c.bU + c.hU) * i_defendCapBps) / BPS;
         if (spent + d > cap) revert DefendCapExceeded(d, spent, cap);
         defendSpentOf[id] = spent + d;
     }
@@ -3066,6 +3092,16 @@ contract MetaVifi is IMetaVifi {
     /// @notice The configured ceiling on one `pause` call's duration, seconds.
     function pauseMax() external view returns (uint256) {
         return i_pauseMax;
+    }
+
+    /// @notice The live Allocator defend cap as a share of `E_U`, bps. At or under canon's 25%.
+    function defendCapBps() external view returns (uint256) {
+        return i_defendCapBps;
+    }
+
+    /// @notice The window that cap is measured over, seconds.
+    function defendWindow() external view returns (uint256) {
+        return i_defendWindow;
     }
 
     /// @notice P_R for a registered currency: the supply ratio S_F/S_R, WAD.

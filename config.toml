@@ -129,6 +129,34 @@ min_setback         = 432000
 pause_max           = 604800
 defend_window       = 86400
 
+# Canon's cap table: the RATIOS governance is bounded by, as opposed to the
+# durations above. A separate block because [governance.windows] is a duration
+# set - every key in it is seconds - and a bps ratio measured OVER one of those
+# windows reads as a window itself if it sits among them. They are also bounded
+# in opposite directions: the windows below their floor, this below its ceiling.
+#
+# defend_cap_bps is the share of E_U the Allocator may spend per defend_window on
+# its own authority (architecture-map.md:244, overview:522). The compiled ceiling
+# in MetaVifi.ALLOCATOR_DEFEND_CAP_BPS is canon's 25%, ratified by G-48, so
+# config may only tighten it (D77).
+#
+# THE CEILING STAYS COMPILED WHILE THIS VALUE IS CONFIG, and the asymmetry is
+# deliberate: it bounds a RUNTIME actor against a DEPLOY-TIME mistake, and those
+# are two different parties. The Allocator does not choose this number; the
+# deployer does. Without the compiled ceiling, typing 25_000 for 2_500 here would
+# hand the Allocator the whole escrow per window - a power canon never granted,
+# created by someone who is not its holder, and noticed by nobody until spent.
+#
+# MetaVifi's constructor refuses zero and anything past the ceiling by name
+# (DefendCapBpsOutOfRange). Zero is what a missing or misspelled key parses to,
+# and it would freeze the Allocator's defend entirely on a deployment that reads
+# as fully wired.
+#
+# The Curator is not bound by this at all - it passes the cap by design and does
+# not consume the accumulator. That is the escalation, not an exemption.
+[governance.caps]
+defend_cap_bps = 2_500
+
 # Canon's RR^max (core-maths.md:419), WAD: the reserve ratio RR = S_U/S_R above
 # which P5's convertExcessHeadroom harvests the excess back to the hub. A
 # PROFIT-HARVEST THRESHOLD, NOT A SAFETY PARAMETER, and canon says so in those

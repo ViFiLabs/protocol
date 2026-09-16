@@ -159,6 +159,19 @@ library Deploy {
         return _tolerantUint(toml, ".governance.windows.defend_window");
     }
 
+    /// @dev Canon's Allocator defend cap, bps: the share of `E_U` the Allocator may spend per
+    /// window on its own authority. `MetaVifi`'s constructor refuses zero — what a missing or
+    /// misspelled key parses to, and which would freeze the defend entirely — and anything past
+    /// the compiled `ALLOCATOR_DEFEND_CAP_BPS` by name (`DefendCapBpsOutOfRange`).
+    /// @dev NOT GUARDED HERE, WHICH IS THE `max_gamma` SPLIT AND NOT AN OMISSION. This library's
+    /// header admits a `require` only for a free input NO constructor already rejects; both ends
+    /// of this one are rejected by name one frame later, and forge runs that constructor in
+    /// simulation before it broadcasts anything. A guard here would be the same check with a
+    /// worse message, which is the shape `resolveRrMax` and `resolveMaxGamma` already decline.
+    function resolveDefendCapBps(string memory toml) internal pure returns (uint256) {
+        return _tolerantUint(toml, ".governance.caps.defend_cap_bps");
+    }
+
     /// @dev Canon's `gamma_max` (G-48), WAD. `ViFiFactory`'s constructor refuses zero and
     /// anything past the compiled `MAX_GAMMA` by name (`FeeCeilingOutOfRange`).
     function resolveMaxGamma(string memory toml) internal pure returns (uint256) {
@@ -421,13 +434,18 @@ library Deploy {
     /// immutable and there is no `setAuthority` (D70), so a codeless address would produce a core
     /// whose whole privileged surface is bricked with no way back -- `GovernanceHasNoCode` is
     /// that refusal, and forge runs it in simulation before broadcasting anything.
-    function metaVifi(uint256 rrMax, address usdc, address governance, uint256 pauseMax, uint256 defendWindow)
-        internal
-        returns (MetaVifi)
-    {
+    function metaVifi(
+        uint256 rrMax,
+        address usdc,
+        address governance,
+        uint256 pauseMax,
+        uint256 defendWindow,
+        uint256 defendCapBps
+    ) internal returns (MetaVifi) {
         NetworkConfig memory network = networkConfig(block.chainid);
-        return
-            new MetaVifi(usdc, network.poolManager, network.positionManager, rrMax, governance, pauseMax, defendWindow);
+        return new MetaVifi(
+            usdc, network.poolManager, network.positionManager, rrMax, governance, pauseMax, defendWindow, defendCapBps
+        );
     }
 
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
