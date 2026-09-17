@@ -24,7 +24,7 @@ import {Deploy} from "script/helpers/Deploy.sol";
 /// THE ACCOUNTING, NOTABLY, WAS BUILT FOR SEVERAL, and that asymmetry is the thing to know
 /// before anyone reaches for this file to widen it. `MetaVifi.aycMarked` is a
 /// `mapping(address => uint256)` keyed by the venue rather than a single watermark
-/// (`src/MetaVifi.sol:600`), and `_fund` / `deployIdle` / `markYield` all index it
+/// (`src/MetaVifi.sol:598`), and `_fund` / `deployIdle` / `markYield` all index it
 /// by `address(adapter)` — so per-venue marks already have somewhere to live and the mark
 /// arithmetic already reads as if there were many. ONLY THE BINDING IS SINGULAR. Widening
 /// therefore needs a change in `src/`, not here: `setAdapter` would have to become an
@@ -108,7 +108,7 @@ contract EnrollAYC is Script {
         require(metaVifi.code.length > 0, "metavifi");
 
         console.log("chain:            %s", block.chainid);
-        console.log("owner / deployer: %s", owner);
+        console.log("signer:           %s", owner);
         console.log("MetaVifi:         %s", metaVifi);
         console.log("venue (4626):     %s", vault);
         console.log("maxGainBps:       %s", maxGainBps);

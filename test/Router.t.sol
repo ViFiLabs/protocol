@@ -123,7 +123,7 @@ contract RouterTest is ForkFixture {
     /// seeds the ssAMM, which would also hold FT against `rwaFiat`
     /// (`ViFiFactory.sol:277-283`) -- if a future fixture seeds both pools, this read would
     /// need to switch to the vpAMM position's own accounting the way `MetaVifi._marks` does
-    /// (`src/MetaVifi.sol:801-807`). This is still the assertion that distinguishes a working
+    /// (`src/MetaVifi.sol:2724-2740`). This is still the assertion that distinguishes a working
     /// swap from one that returns zero, or one that quietly used the wrong reserve.
     /// @dev NOT an exact match, and that is v4, not this contract. `Pool.swap` prices through
     /// `SqrtPriceMath` -- deriving a new sqrt price from the input, then the output from the

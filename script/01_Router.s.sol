@@ -24,7 +24,7 @@ import {Deploy} from "script/helpers/Deploy.sol";
 /// # NOTHING ELSE IS WIRED, AND THAT IS THE CORE'S OWN SHAPE
 ///
 /// `expansion` and `contraction` approve the router inside each call
-/// (`src/MetaVifi.sol:1001`, `:1126`), one currency at a time, so no per-currency setup follows
+/// (`src/MetaVifi.sol:1056`, `:1181`), one currency at a time, so no per-currency setup follows
 /// this script and a currency created before the router existed works immediately.
 ///
 /// # No post-deploy readback
@@ -65,7 +65,7 @@ contract DeployRouter is Script {
         require(metaVifi.code.length > 0, "metavifi");
 
         console.log("chain:            %s", block.chainid);
-        console.log("owner / deployer: %s", owner);
+        console.log("signer:           %s", owner);
         console.log("MetaVifi:         %s", metaVifi);
         console.log("PoolManager:      %s", address(MetaVifi(metaVifi).poolManager()));
 

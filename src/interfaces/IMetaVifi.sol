@@ -76,7 +76,7 @@ interface IMetaVifi {
      *         `isPaused` does, rather than by which event arrived.
      * @dev    NOT RELATED TO I2's PAUSE. `MetaVifi`'s funding rule has a state canon calls s4,
      *         also named "PAUSE", which clamps issuance when the convergence purse is spent
-     *         (`MetaVifi:2738`). That one is arithmetic on `lambda`: it arms and disarms
+     *         (`MetaVifi:2768`). That one is arithmetic on `lambda`: it arms and disarms
      *         itself, has no duration, no scope and no actor, and emits nothing. An indexer
      *         that treated this event as an s4 transition would report a Guardian action every
      *         time the purse moved, and would miss every real s4 transition.
@@ -100,12 +100,16 @@ interface IMetaVifi {
      *         one and may never become one: the Curator still has to call `terminate`, and it
      *         may simply never do so. A consumer that treated this as a wind-down signal would
      *         announce closures that never happen.
-     * @dev    THE CO-SIGN DOES NOT EXPIRE (D76) AND THERE IS NO REVOCATION EVENT, so this is the
-     *         only record of when the authorisation was granted. That matters more than it
-     *         would under a validity window: the hazard the non-expiry accepts is a co-sign
-     *         spent long after it was written, and the gap between this event and the
-     *         `Terminated` that follows is what makes that visible after the fact. A Guardian
-     *         that changes its mind uses `pause`, which is instant and repeatable.
+     * @dev    THE CO-SIGN DOES NOT EXPIRE (D76) AND CANNOT BE WITHDRAWN, so there is no revocation
+     *         event and this is the only record of when the authorisation was granted. That
+     *         matters more than it would under a validity window: the hazard the non-expiry
+     *         accepts is a co-sign spent long after it was written, possibly by a later Curator,
+     *         and the gap between this event and the `Terminated` that follows is what makes that
+     *         visible after the fact. A consumer should read an announced co-sign as standing
+     *         until the currency terminates.
+     * @dev    A GUARDIAN THAT CHANGES ITS MIND HAS NO WAY BACK. `pause` does not stop the
+     *         governance arm of `terminate`, and a repeat co-sign only refreshes the timestamp.
+     *         See `MetaVifi.cosignTermination` for the full caveat.
      * @dev    RE-EMITTED ON EVERY CALL, and each one overwrites the stored timestamp. A second
      *         co-sign is therefore a refresh rather than a no-op, and the LATEST event is the
      *         one that describes the record.

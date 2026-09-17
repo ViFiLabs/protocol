@@ -235,7 +235,7 @@ contract MetaVifi is IMetaVifi {
     error NotAuthorized(address caller, bytes4 selector);
     /// @notice The Guardian has stopped the whole singleton until `until`.
     /// @notice IT IS NOT I2's PAUSE AND THE TWO SHARE NOTHING BUT A WORD. Canon's s4, at
-    /// `MetaVifi:2738`, is a FUNDING-RULE clamp: when the convergence purse is spent, `lambda`
+    /// `MetaVifi:2768`, is a FUNDING-RULE clamp: when the convergence purse is spent, `lambda`
     /// stops crediting new issuance and the state canon calls PAUSE arms itself out of
     /// arithmetic, with no role, no duration and no operator. This one is a role-held emergency
     /// stop with a deadline. A reader who conflates them will look for a Guardian behind an s4
@@ -635,7 +635,7 @@ contract MetaVifi is IMetaVifi {
     mapping(bytes32 => uint256) public pausedUntilOf;
 
     /// @notice The Guardian's co-sign for the governance termination door, as a timestamp. Zero
-    /// means none recorded. It never expires (D76) -- see `cosignTermination`.
+    /// means none recorded. It never expires (D76) and nothing clears it -- see `cosignTermination`.
     mapping(bytes32 => uint256) public cosignedAtOf;
 
     /// @notice P6 spent by the Allocator inside the current defend window, USDC 6 dp.
@@ -929,9 +929,23 @@ contract MetaVifi is IMetaVifi {
     /// @dev IT IS A TIMESTAMP AND NOT A BOOLEAN, which costs nothing and buys the trace. The
     /// non-expiry above is exactly why: a reader of a terminated VFE can see how old the
     /// authorisation was, which is the number that makes the hazard visible after the fact.
-    /// @dev THERE IS NO REVOCATION, AND THE PAUSE IS WHY. A Guardian that changes its mind holds
-    /// a stop it can apply instantly and repeatedly; adding a `revokeCosign` would be a second
-    /// surface for a job the first already does, and canon prints neither.
+    /// @dev A CO-SIGN CANNOT BE WITHDRAWN, and that is a recorded caveat rather than a mechanism
+    /// (user ruling). Nothing clears `cosignedAtOf[id]` once written; with D76's non-expiry, a
+    /// co-sign is a STANDING CONSENT until the currency terminates. Consequences, all accepted:
+    /// - It OUTLIVES THE SITUATION that prompted it. The Curator may terminate at any later
+    ///   point with no fresh Guardian agreement.
+    /// - It PASSES TO WHOEVER HOLDS THE ROLES LATER. A newly appointed or compromised Curator can
+    ///   spend it, and a newly appointed Guardian cannot retract its predecessor's consent.
+    /// - A co-sign on the WRONG CURRENCY ID cannot be undone.
+    /// - A repeat call only refreshes the timestamp; it never clears the record.
+    /// The rejected alternative is a Guardian-callable function that clears the record. It is
+    /// filed as an open question on docs#111, beside expiry.
+    /// @dev THE PAUSE IS NOT A WAY BACK. An earlier revision of this docblock said a Guardian that
+    /// changed its mind could pause instead. That was false: `terminate` carries no
+    /// `whenNotPaused` on either arm, so a co-signed Curator terminates through a per-VFE or a
+    /// global pause alike. MEASURED against `Termination.t.sol`'s `_terminable()` fixture. Once a
+    /// co-sign is written, the only brake is the Owner revoking the Curator, and the next Curator
+    /// inherits the same co-sign.
     /// @param id The VFE whose governance termination door this opens.
     function cosignTermination(bytes32 id) external onlyGovernance {
         _currency(id); // existence, and nothing else -- the record is not a registry field

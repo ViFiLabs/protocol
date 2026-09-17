@@ -257,7 +257,7 @@ susds_max_premium_bps = 2_000
 # ViFiFactory.MAX_GAMMA is the same 5%, so config can only tighten it (D77).
 #
 # gamma IS IN WAD WHILE THE alpha/beta SHARE IS IN BPS, on purpose rather than by
-# accident (MetaVifi:395): gamma is a RATE applied to an amount, alpha is a share
+# accident (MetaVifi:393): gamma is a RATE applied to an amount, alpha is a share
 # of the resulting fee.
 #
 # Deploy.resolveMaxGamma does not guard either end - ViFiFactory's constructor

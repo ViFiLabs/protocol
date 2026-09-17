@@ -251,7 +251,7 @@ and is independent of steps 2 to 5, but it is the only door for user flows: `exp
 `fiatToUsdc` are unreachable.
 
 No per-currency wiring follows it. The core approves the router inside each `expansion` and
-`contraction` (`src/MetaVifi.sol:1001`, `:1126`), so a currency created before the router existed
+`contraction` (`src/MetaVifi.sol:1056`, `:1181`), so a currency created before the router existed
 works as soon as the binding lands. The routes themselves are permissionless: a test round trip is
 one `cast send` each way, with `minFiatOut` / `minUsdcOut` as the only caller-chosen bounds.
 

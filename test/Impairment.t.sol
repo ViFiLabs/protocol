@@ -50,7 +50,7 @@ import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
 /// state, which is the fabrication the house rule refuses.
 /// @dev THE SLACK IS SUPPLIED BY A BARE USDC DONATION TO THE CORE, AND IT HAS TO BE.
 /// `M_U == idle USDC + aycMarked` holds across every path in `MetaVifi` (the pre-AYC half of it
-/// is written up at `src/MetaVifi.sol:280`), so `slack == aycValue() - aycMarked` -- which is
+/// is written up at `src/MetaVifi.sol:523`), so `slack == aycValue() - aycMarked` -- which is
 /// negative exactly when the impairment branch is entered.
 /// `test_slack_isTheUnrecognizedGainWhileTheBooksAreTight` pins that identity. A donation is the
 /// one thing in reach that raises the asset side without booking a bucket: it is permissionless
@@ -89,7 +89,7 @@ contract ImpairmentTest is ForkFixture {
     /// while their escrows are deliberately unequal: a spread `∝ E_U` and a spread `∝ H_U` then
     /// give different answers, so the per-VFE proportionality test can tell them apart. Genesis
     /// leaves `H_U = 0` -- `registerCurrency` ends by deploying the whole buffer to headroom
-    /// (`src/MetaVifi.sol:1220`, canon's P6) -- so without this push the `H_U` stage is vacuous.
+    /// (`src/MetaVifi.sol:1820`, canon's P6) -- so without this push the `H_U` stage is vacuous.
     uint256 internal constant HUB_PUSH = 4_000e6;
 
     /// @dev The unbooked backing every absorption test spends, USDC 6 dp. Comfortably above 1,
@@ -257,7 +257,7 @@ contract ImpairmentTest is ForkFixture {
     /// on top -- the state every absorption test below starts from. There is no warp: the venue
     /// does not accrue on this fork, so every dollar of slack here is the donation.
     /// @dev THE `pushToHub` LEG IS WHAT GIVES THE `H_U` ASSERTIONS TEETH, and without it they
-    /// assert nothing. `registerCurrency` ends on `_deployToHeadroom` (`src/MetaVifi.sol:1220`),
+    /// assert nothing. `registerCurrency` ends on `_deployToHeadroom` (`src/MetaVifi.sol:1820`),
     /// so canon's published genesis state is `S_U = E_U = Delta^gen_U` with **`H_U = 0`** (`:566`)
     /// -- and "H_U unmoved" against a hub that was empty to begin with is 0 == 0. Canon's `H_U`
     /// stage is the SECOND stage of the Vault claim, so a suite that could not tell an untouched
@@ -451,7 +451,7 @@ contract ImpairmentTest is ForkFixture {
     /// @dev THE IDENTITY THAT MAKES STAGE 1 A NO-OP ON ITS OWN, asserted rather than asserted
     /// about. `M_U == idle USDC + aycMarked` holds across genesis, `deployIdle` and the mark
     /// itself -- the AYC generalisation of the pre-AYC equality documented at
-    /// `src/MetaVifi.sol:280`, and it survives because every path that moves the asset side books
+    /// `src/MetaVifi.sol:523`, and it survives because every path that moves the asset side books
     /// the bucket that answers for it, `deployIdle`'s venue friction included.
     /// @dev SUBTRACT IT AND `slack == aycValue() - aycMarked`, which is what the middle of this
     /// test shows: with the books tight the slack is exactly the unrecognized gain, so it is
@@ -571,7 +571,7 @@ contract ImpairmentTest is ForkFixture {
     /// `HUB_PUSH` gives them the same `H_U`. A spread `∝ E_U` and a spread `∝ H_U` therefore
     /// disagree, and the proportionality test can tell which one the contract implements.
     /// @dev THE GUARANTOR BOOK IS SEEDED BEFORE THE FEE-BEARING ENTRIES, AND IT HAS TO BE.
-    /// `_splitFee` folds `beta` into `alpha` while `totalShares() == 0` (`src/MetaVifi.sol:1318`),
+    /// `_splitFee` folds `beta` into `alpha` while `totalShares() == 0` (`src/MetaVifi.sol:2296`),
     /// which is canon's own domain guard -- "defined only for `S_G > 0`" (`:546`) -- so an
     /// unseeded currency sends the WHOLE fee to `Q_U` and leaves `B_U` empty no matter what
     /// `alphaBps` says. Seeding first is what gives the "B_U untouched" assertions something to

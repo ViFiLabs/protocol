@@ -5,7 +5,7 @@ import {ForkFixture} from "./ForkFixture.sol";
 import {Addresses} from "src/Addresses.sol";
 import {MetaVifi} from "src/MetaVifi.sol";
 
-/// @notice Guards for the once-only deployer-gated `factory` pointer, plus the registry's own
+/// @notice Guards for the once-only Admin-gated `factory` pointer, plus the registry's own
 /// not-found behavior. No currency is ever registered here, so there is no onlyFactory-gated
 /// mutator to exercise a wrong-caller test against; that guard belongs with
 /// `registerCurrency`'s own tests.

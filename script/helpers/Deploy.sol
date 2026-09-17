@@ -531,7 +531,7 @@ library Deploy {
     /// `expansion` and `contraction` are `onlyRouter`.
     /// @dev NO PER-CURRENCY WIRING FOLLOWS IT, which is a property of the core rather than of
     /// this recipe: `expansion` and `contraction` approve the router per call
-    /// (`src/MetaVifi.sol:1001`, `:1126`), so a currency created before the router existed works
+    /// (`src/MetaVifi.sol:1056`, `:1181`), so a currency created before the router existed works
     /// the moment this binding lands.
     /// @dev No readback of `meta.router()`: `setRouter` reverts `RouterAlreadySet` on a second
     /// call and `ZeroRouter` on the empty one, so a successful call has already proven the write.

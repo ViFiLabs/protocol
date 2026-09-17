@@ -183,7 +183,7 @@ contract DeployVifi is Script {
         Deploy.checkLibraryLinks();
 
         console.log("chain:            %s", block.chainid);
-        console.log("owner / deployer: %s", owner);
+        console.log("signer:           %s", owner);
         console.log("RR^max (WAD):     %s", rrMax);
         console.log("USDC:             %s", usdc);
         console.log("PoolManager:      %s", network.poolManager);
