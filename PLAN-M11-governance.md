@@ -10,9 +10,10 @@ machinery from OpenZeppelin's `AccessManager` and writing only what no library c
 > **Superseded in part.** Task 1 below describes the first cut: the Owner as `ADMIN_ROLE`, a
 > `minSetback()` override, four named predicates and a five-field `Delays`. A reassessment on
 > 2026-09-16 replaced that shape — see D83 (separate Admin), D84 (`minSetback` inherited), D85
-> (`Delays` is `{curator, grant}`), D86 (levers unsealed), D87 (`isCurator` only) and D88 (the
-> Curator's `ALLOCATOR_ROLE` as a caveat). Where this plan and the design disagree, the design is
-> current. The plan is kept as the record of what was first built.
+> (`Delays` is `{curator, grant}`), D86 (levers unsealed) and D87 (`isCurator` only). A review on
+> 2026-09-17 then replaced the Curator's forced `ALLOCATOR_ROLE` with canon's
+> `onlyAllocatorWithinCapOrCurator` gate on the defend — see D88. Where this plan and the design
+> disagree, the design is current. The plan is kept as the record of what was first built.
 
 ## Why, and why now
 

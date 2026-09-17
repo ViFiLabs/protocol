@@ -48,8 +48,8 @@ merits, not a move forced by the wall — an in-core layer would fit today. The 
 | D84 | **`minSetback` is not overridden.** It inherits OpenZeppelin's `5 days` | It has no canon basis, and the configured value was identical to the default. An earlier draft also documented it as the bound on an Owner cutting the Curator's delay, which was **false**: `minSetback()` is read only by `_setGrantDelay` and `_setTargetAdminDelay`, and an execution-delay update passes a setback of 0 (`_grantRole`: `withUpdate(executionDelay, 0)`). Its real job is narrow — bounding how fast the Admin can change a grant delay — and OpenZeppelin's default does that job. Dropping the override removes a config key, an override, an immutable, two compiled constants and an error |
 | D85 | **`Delays` shrinks to `{curator, grant}`.** The Guardian, Allocator, Owner and Admin carry no execution delay. `grant` applies to all five role ids | User ruling, 2026-09-16: those roles are not timelocked, so a delay field for them had no correct value. A Guardian delay in particular had only harmful values — it would postpone the emergency stop. `grant` is kept and widened to the Admin and Owner roles because an appointment to either is the fastest takeover path. `_setGrantDelay` refuses only `PUBLIC_ROLE`, so the Admin role is allowed |
 | D86 | **The Admin's levers are not sealed** | User ruling, 2026-09-16. Consequence, stated because an earlier draft claimed the opposite: **nothing in the role table is write-once.** The binders refuse a second run, but the Admin can still remap any selector with `setTargetFunctionRole`, close any target, or unwire the Guardian's veto, and instantly, because every target admin delay is 0. The Guardian cannot cancel any of it (see Caveats) |
-| D87 | **The veneer shrinks to `isCurator`** | User ruling, 2026-09-16. `isOwner`, `isAllocator` and `isGuardian` had no production consumer; off-chain readers call `hasRole`. `isCurator` has two, both in `MetaVifi`: the defend-cap skip and the governance arm of `terminate` |
-| D88 | **The Curator keeps `ALLOCATOR_ROLE`**, and the widening that causes is a documented caveat rather than a fix | User ruling, 2026-09-16: a fix that needs purpose-built code is recorded, not built. The grant exists so the Curator can escalate on `deployHubToHeadroom`, but a role opens every door mapped to it, so the Curator can call all six Allocator functions — not only the defend canon gives it. The fix would be a bespoke `canCall \|\| isCurator` gate on one function in `MetaVifi` |
+| D87 | **The veneer shrinks to `isCurator`** | User ruling, 2026-09-16. `isOwner`, `isAllocator` and `isGuardian` had no production consumer; off-chain readers call `hasRole`. `isCurator` has two, both in `MetaVifi`: the defend gate and the governance arm of `terminate` |
+| D88 | **`deployHubToHeadroom` carries canon's `onlyAllocatorWithinCapOrCurator`, literally**, and the Curator is not granted `ALLOCATOR_ROLE` | User ruling, 2026-09-17, after Umar's review on #172. Canon: "Allocator within the per-defend-window cap, Curator above it" (`vificore:153-155`, `:636`); a Curator escalation "does not consume this budget" (`:644`); and the escalation is not in the timelocked set, which is "registration, admission, cap step" (`:1754`). `AccessManager` maps one selector to one role, so this one function gets a purpose-built gate: **Curator first** — `isCurator(msg.sender)` passes uncapped and uncharged; otherwise the caller must hold the Allocator role and is charged against the cap. Consequences: a principal holding both roles takes the Curator path; the escalation is never timelocked, because `isCurator` ignores execution delay and a Curator cannot `schedule` an Allocator-mapped selector; a scheduled call always arrives from `VifiGovernance` and so always takes the capped Allocator path. **This row replaces two earlier states.** The first forced every Curator to hold `ALLOCATOR_ROLE`, which opened all six Allocator doors to it, and also silently capped the escalation whenever the Curator carried a delay, since the grant inherited that delay. The second recorded that forced grant as a caveat, misreading the ruling: the intent was that nothing *prevents* one principal holding both roles, never that the system *forces* it. The alternative weighed and declined was splitting the door into an Allocator selector and a Curator selector, which fits `AccessManager` natively but would have timelocked the escalation alongside admissions |
 | D82 | **Nothing keyed by currency goes in the `Currency` struct unless a swap path reads it** | `MetaVifi.currency(id)` returns `Currency memory`, and `ViFiRouter.swapRForF` / `swapFForRExactOut` each copy that struct — and `expansion` and `contraction` call *into* the router, so the copy is inside the measured path, twice per user operation. The first cut of M11 put `pausedUntil`, `cosignedAt`, `defendSpent` and `defendWindowStart` in the struct and paid ~2,200 gas per field on every swap: +11,565 (+4.27%) on `expansion`, of which only the pause read was the feature. Moving all four to their own mappings recovered 6,744 gas for 91 bytes of extra getter. Bisection pinned the mechanism exactly — the role-gate commit, which adds no field, costs +320. The struct is a payload the router copies, not a namespace for everything keyed by currency |
 
 ## Canon conflicts, and which ruling this milestone follows
@@ -117,15 +117,13 @@ also put a DELEGATECALL on every `terminate`, including the permissionless colla
 The exemptions follow canon: the marks and the mandatory collateral door keep running during a
 pause, or a pause would block the wind-down it exists to permit.
 
-**`deployHubToHeadroom` is the one non-uniform gate.** `AccessManager` maps one selector to one
-role id, but canon wants Allocator-within-cap *or* Curator-without. The selector takes the
-Allocator role, the Curator is granted that role too, and `MetaVifi` skips the cap charge when
-`isCurator(msg.sender)`. The cap is state-relative (a share of `E_U`), which no external
-authority can evaluate, so it stays in-core.
-
-**That grant widens the Curator beyond the defend (D88).** A role opens every door mapped to it,
-so the Curator can also call `pushToHub`, `pullFromHub`, `addDepth`, `removeDepth` and
-`deployIdle`. Canon gives the Curator only the escalated defend. Recorded rather than fixed.
+**`deployHubToHeadroom` is the one non-uniform gate (D88).** `AccessManager` maps one selector
+to one role id, but canon wants Allocator-within-cap *or* Curator-above-it. So this door alone
+carries a purpose-built modifier, `onlyAllocatorWithinCapOrCurator`: a Curator passes uncapped and
+uncharged; otherwise the caller must hold the Allocator role and is charged against the cap. The
+selector stays mapped to the Allocator role. The Curator holds no Allocator membership, so it
+cannot reach the other five Allocator doors. The cap is state-relative (a share of `E_U`), which
+no external authority can evaluate, so it stays in-core.
 
 ## Pause
 
@@ -256,11 +254,28 @@ the ruling (2026-09-16) is that such fixes are recorded, not built. Every one is
    target or unwire the Guardian's veto instantly. OpenZeppelin's own way to slow that down,
    without sealing, is a non-zero `setTargetAdminDelay` on `MetaVifi` and `ViFiFactory`; that
    would buy time and visibility but still no veto.
-6. **The Curator can call all six Allocator functions (D88)**, not only the escalated defend canon
-   gives it.
+6. **The Curator's defend escalation is uncapped and instant (D88).** That is canon's reading —
+   the escalation sits above the cap and outside the timelocked set — but it means a compromised
+   Curator key can move a currency's whole hub into headroom in one call, with no delay the
+   Guardian could cancel. Umar's A2 objection on docs#111, that an unbounded Curator breaks D-J,
+   is about exactly this and remains open.
 7. **The numbered deploy scripts assume one holder for several roles.** They check the signer
    against `[owner].address`, but the doors they call belong to three roles: `setRouter` is the
    Admin's, `setAdapter` and `createCurrency` the Curator's. They work today only because
    `config.toml` appoints one address to all five, and the `[owner]` key's name is now misleading
    for the same reason. Documented at each check, not refactored — it becomes work the day the
-   holders diverge.
+   holders diverge. They also call the Curator's doors directly and never `schedule`, so they
+   require a Curator delay of 0; with the non-zero delay D72 expects in production they are
+   refused. The numbered scripts are testnet tooling as they stand.
+8. **A termination co-sign cannot be withdrawn, and the pause is no brake on it.** User ruling,
+   2026-09-17. Nothing clears `cosignedAtOf[id]`, and with no expiry (D76) a co-sign is a
+   standing consent until the currency terminates. It outlives the situation that prompted it,
+   and it passes to whoever holds the roles later: a newly appointed or compromised Curator can
+   spend it, and a new Guardian cannot retract its predecessor's consent. A co-sign on the wrong
+   currency cannot be undone. **Nor can the Guardian stop it by pausing**: `terminate` carries no
+   pause gate, which matches canon — `vificore:1552` declares the governance door without one,
+   and only the θ rule door is pause-gated (`:1546`). Measured, not inferred: co-sign, pause
+   (per-VFE or global), then the Curator's `terminate` succeeds. An earlier revision of the
+   `cosignTermination` NatSpec claimed the pause was the Guardian's answer; that was false. The
+   only stop is the Owner revoking the Curator, and the successor inherits the same co-sign.
+   The rejected alternative, a Guardian-callable withdrawal, is filed on docs#111 beside expiry.
