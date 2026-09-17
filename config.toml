@@ -64,18 +64,20 @@ address = "0x217dfcc83d0a1f691f6deb4ea159f1460cecb9e6"
 # - NO ROLE IS FORCED ON ANOTHER'S HOLDER: the curator is not made an
 #   allocator. AccessManager still lets one principal hold several roles, and
 #   nothing prevents the owner appointing a curator as an allocator too.
-# - canon's DEFEND ESCALATION EXISTS ONLY FOR SUCH A DUAL APPOINTMENT. A
-#   principal holding both roles reaches all six allocator doors (pushToHub,
-#   pullFromHub, addDepth, removeDepth, deployIdle, deployHubToHeadroom) and, on
-#   deployHubToHeadroom, skips the defend cap without spending the allocator's
-#   budget. A curator-only principal cannot reach those doors; an
-#   allocator-only principal stays capped.
-# - THE ESCALATION WORKS ONLY ON A DIRECT CALL, so only while that principal's
-#   allocator grant carries zero execution delay. Through schedule/execute the
-#   core sees VifiGovernance as the caller, which is not a curator, and charges
-#   the cap as normal. The escalation is immediate or absent, never timelocked.
+# - A DUAL APPOINTMENT OPENS THE OTHER ALLOCATOR DOORS, NOT THE ESCALATION. A
+#   principal holding both roles reaches pushToHub, pullFromHub, addDepth,
+#   removeDepth and deployIdle as an allocator. A curator-only principal
+#   reaches none of those five.
+# - canon's DEFEND ESCALATION BELONGS TO EVERY CURATOR. deployHubToHeadroom
+#   carries canon's onlyAllocatorWithinCapOrCurator gate: any curator passes
+#   above the defend cap and spends none of the allocator's budget; anyone else
+#   must be an allocator and is capped. A dual-appointed principal takes the
+#   curator branch.
+# - THE ESCALATION IS NEVER TIMELOCKED, as canon intends: it ignores the
+#   curator delay below, and a curator cannot schedule it. A scheduled
+#   deployHubToHeadroom always arrives as an allocator spend and is capped.
 # - THIS FILE APPOINTS ONE ADDRESS TO ALL FIVE ROLES, so as committed that
-#   address is dual-appointed and the escalation is live and immediate.
+#   address holds every door, and its defends are uncapped.
 # - NOTHING IN THE ROLE TABLE IS WRITE-ONCE. The binders run once, but the admin
 #   can remap any selector, close any target or unwire the veto, instantly.
 #
@@ -177,10 +179,9 @@ defend_window       = 86400
 # and it would freeze the Allocator's defend entirely on a deployment that reads
 # as fully wired.
 #
-# A curator-only principal never meets this cap: it cannot reach
-# deployHubToHeadroom at all. A principal the owner has appointed to BOTH roles
-# passes it on a direct call and does not consume the accumulator. That is the
-# escalation, not an exemption; see the [governance] caveats above.
+# The curator never meets this cap: canon's gate passes any curator above it,
+# and that spend does not consume the accumulator. That is the escalation, not an
+# exemption; see the [governance] caveats above.
 [governance.caps]
 defend_cap_bps = 2_500
 

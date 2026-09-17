@@ -9,6 +9,7 @@ import {SSAMMHook} from "src/SSAMMHook.sol";
 import {GenesisMath} from "src/GenesisMath.sol";
 import {ChainlinkRateSource} from "src/ChainlinkRateSource.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
+import {IAccessManager} from "@openzeppelin/contracts/access/manager/IAccessManager.sol";
 
 /// @notice The airlock's third boundary, canon `core-maths.md` §5.4: `H_U <-> C_U`, the
 /// deploy and convert legs — **P6** `(+d, 0, 0, 0, -d | +d, 0)` and **P5**
@@ -267,9 +268,9 @@ contract HeadroomTest is ForkFixture {
 
     /// @dev Canon's actor for P6 is GOVERNANCE — the deploy is "a *spend* of the capital
     /// owners' money in defense of a strengthening currency, gated accordingly" (`:420`) —
-    /// and with no RBAC in this POC that is the deployer here, as it is for
-    /// `pushToHub` and `addDepth`. Pinned by selector: a bare `expectRevert` would pass with
-    /// the gate deleted, because `_currency` reverts on the line after it.
+    /// and canon's gate for it is `onlyAllocatorWithinCapOrCurator`. A caller holding neither
+    /// role is refused with the error every other role gate uses. Pinned by selector: a bare
+    /// `expectRevert` would pass with the gate deleted, because the body reverts after it.
     /// @dev The prank is spent on `deployHubToHeadroom` and nothing before it — no view call
     /// stands between them, which is what `Airlock.t.sol` learned the hard way.
     function test_deployHubToHeadroom_revertsForAnUnappointedCaller() public {
@@ -475,10 +476,11 @@ contract HeadroomTest is ForkFixture {
     /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
 
     /// @dev Canon gates P6 on **governance** because the deploy is "a *spend* of the capital
-    /// owners' money in defense of a strengthening currency, gated accordingly" (`:420`). The cap
-    /// is what turns "gated" into a bound: the Allocator may spend up to a quarter of `E_U` per
-    /// window on its own authority, and a principal the Owner has appointed to BOTH the Allocator
-    /// and Curator roles may go past it. No Curator is an Allocator by construction.
+    /// owners' money in defense of a strengthening currency, gated accordingly" (`:420`), and names
+    /// the gate `onlyAllocatorWithinCapOrCurator` (`vificore:153-155`): "Allocator within the
+    /// per-defend-window cap, Curator above it". The cap is what turns "gated" into a bound: the
+    /// Allocator may spend up to a quarter of `E_U` per window on its own authority, and any
+    /// Curator may go past it without spending that budget (`vificore:644`).
     /// @dev THE CAP IS STATE-RELATIVE, WHICH IS WHY IT CANNOT BE RENTED. `AccessManager` can say
     /// who may call a selector; it cannot evaluate 25% of a number that moves with every
     /// issuance and every exit. That read is the reason this one clamp stayed in the core.
@@ -500,7 +502,7 @@ contract HeadroomTest is ForkFixture {
     /// @dev And past it, it is refused. The second spend alone is legal; it is the SUM that
     /// breaches, which is what makes this an accumulator rather than a per-call bound.
     /// @dev THE PRINCIPAL HERE HOLDS THE ALLOCATOR ROLE ALONE, which is what keeps it capped: the
-    /// escalation needs the Curator role as well, and an Allocator-only principal does not hold it.
+    /// gate asks `isCurator` first, and only a Curator takes the uncapped branch.
     function test_deployHubToHeadroom_allocatorIsRefusedPastTheCap() public {
         bytes32 id = _genesis();
         meta.pushToHub(id, HUB_FUNDING);
@@ -566,12 +568,28 @@ contract HeadroomTest is ForkFixture {
         meta.deployHubToHeadroom(id, 1);
     }
 
-    /// @dev THE ESCALATION: past the cap, for a principal the Owner has appointed to BOTH roles. This
-    /// is canon's "Allocator within cap, Curator above" expressed the only way `AccessManager`
-    /// allows -- one selector, one role id, the core skipping its own clamp for a caller that is
-    /// also a Curator. It is a deliberate appointment, not a default: a Curator-only principal
-    /// cannot reach this door at all (`GovernanceGates.t.sol`).
-    function test_deployHubToHeadroom_aDualAppointedPrincipalPassesTheCap() public {
+    /// @dev THE ESCALATION: past the cap, for a CURATOR-ONLY principal. This is canon's gate taken
+    /// literally -- the Curator holds no `ALLOCATOR_ROLE` and needs none, because
+    /// `onlyAllocatorWithinCapOrCurator` asks `isCurator` before the role table. The spend lands in
+    /// full and the accumulator stays at zero.
+    function test_deployHubToHeadroom_aCuratorOnlyPrincipalPassesTheCap() public {
+        bytes32 id = _genesis();
+        meta.pushToHub(id, HUB_FUNDING);
+        address curator = _appointCurator();
+        uint256 cap = _defendCap(id);
+        (bool isAllocator,) = governance.hasRole(governance.ALLOCATOR_ROLE(), curator);
+        assertFalse(isAllocator, "the principal holds the Curator role alone");
+
+        vm.prank(curator);
+        meta.deployHubToHeadroom(id, cap + 1);
+
+        assertEq(meta.currency(id).hU, HUB_FUNDING - (cap + 1), "the escalated spend went through in full");
+        assertEq(meta.defendSpentOf(id), 0, "and charged none of the Allocator's budget");
+    }
+
+    /// @dev A PRINCIPAL APPOINTED TO BOTH ROLES TAKES THE CURATOR BRANCH. The gate asks `isCurator`
+    /// first, so holding the Allocator role as well changes nothing here: uncapped, uncharged.
+    function test_deployHubToHeadroom_aDualAppointedPrincipalTakesTheCuratorBranch() public {
         bytes32 id = _genesis();
         meta.pushToHub(id, HUB_FUNDING);
         address curator = _appointCuratorAsAllocatorToo();
@@ -580,7 +598,8 @@ contract HeadroomTest is ForkFixture {
         vm.prank(curator);
         meta.deployHubToHeadroom(id, cap + 1);
 
-        assertGt(meta.currency(id).hU, 0, "the escalated spend went through");
+        assertEq(meta.currency(id).hU, HUB_FUNDING - (cap + 1), "the spend past the cap went through");
+        assertEq(meta.defendSpentOf(id), 0, "and was not charged as an Allocator spend");
     }
 
     /// @dev AND IT DOES NOT CONSUME THE ACCUMULATOR, which is the load-bearing half. If the
@@ -590,7 +609,7 @@ contract HeadroomTest is ForkFixture {
     function test_deployHubToHeadroom_theEscalationLeavesTheAccumulatorUntouched() public {
         bytes32 id = _genesis();
         meta.pushToHub(id, HUB_FUNDING);
-        address curator = _appointCuratorAsAllocatorToo();
+        address curator = _appointCurator();
         address allocator = _appointAllocator();
 
         vm.prank(curator);
@@ -604,6 +623,105 @@ contract HeadroomTest is ForkFixture {
         vm.prank(allocator);
         meta.deployHubToHeadroom(id, DEPLOY);
         assertEq(meta.defendSpentOf(id), DEPLOY, "the Allocator's budget started from zero");
+    }
+
+    /// @dev A SCHEDULED CALL IS ALWAYS AN ALLOCATOR SPEND, CAPPED AND CHARGED. An Allocator whose
+    /// grant carries an execution delay is refused a direct call, so it schedules; `execute` then
+    /// reaches the core with `msg.sender == VifiGovernance`, which is not a Curator, and `canCall`
+    /// admits it mid-`execute`. The spend is charged like a direct one, and a scheduled spend past
+    /// the cap is refused by `DefendCapExceeded` just as a direct one is.
+    function test_deployHubToHeadroom_aScheduledAllocatorSpendIsCappedAndCharged() public {
+        bytes32 id = _genesis();
+        meta.pushToHub(id, HUB_FUNDING);
+        uint32 delay = 1 hours;
+        address allocator = makeAddr("delayedAllocator");
+        governance.grantRole(governance.ALLOCATOR_ROLE(), allocator, delay);
+        uint256 cap = _defendCap(id);
+
+        // The delay is real: the direct call is refused, so the path below is the only one open.
+        vm.prank(allocator);
+        vm.expectRevert(
+            abi.encodeWithSelector(MetaVifi.NotAuthorized.selector, allocator, MetaVifi.deployHubToHeadroom.selector)
+        );
+        meta.deployHubToHeadroom(id, DEPLOY);
+
+        bytes memory within = abi.encodeCall(MetaVifi.deployHubToHeadroom, (id, DEPLOY));
+        vm.prank(allocator);
+        governance.schedule(address(meta), within, 0);
+        vm.warp(block.timestamp + delay);
+        vm.prank(allocator);
+        governance.execute(address(meta), within);
+        assertEq(meta.defendSpentOf(id), DEPLOY, "the scheduled spend was charged to the Allocator's budget");
+
+        bytes memory past = abi.encodeCall(MetaVifi.deployHubToHeadroom, (id, cap - DEPLOY + 1));
+        vm.prank(allocator);
+        governance.schedule(address(meta), past, 0);
+        vm.warp(block.timestamp + delay);
+        vm.prank(allocator);
+        vm.expectPartialRevert(MetaVifi.DefendCapExceeded.selector);
+        governance.execute(address(meta), past);
+    }
+
+    /// @dev A CURATOR CANNOT PUT THE DEFEND IN THE SCHEDULE. The selector is mapped to the Allocator
+    /// and the Curator holds no `ALLOCATOR_ROLE`, so `AccessManager.schedule` refuses it by name. The
+    /// escalation therefore has exactly one path, the direct call, and it is immediate.
+    function test_deployHubToHeadroom_aCuratorCannotScheduleTheDefend() public {
+        bytes32 id = _genesis();
+        address curator = _appointCurator();
+        bytes memory data = abi.encodeCall(MetaVifi.deployHubToHeadroom, (id, DEPLOY));
+
+        vm.prank(curator);
+        vm.expectRevert(
+            abi.encodeWithSelector(
+                IAccessManager.AccessManagerUnauthorizedCall.selector,
+                curator,
+                address(meta),
+                MetaVifi.deployHubToHeadroom.selector
+            )
+        );
+        governance.schedule(address(meta), data, 0);
+    }
+
+    /// @dev THE ESCALATION IS NEVER TIMELOCKED, EVEN FOR A CURATOR WHOSE ADMISSIONS ARE. Canon's
+    /// timelocked set is "registration, admission, cap step" (`vificore:1754`) and a defend is not in
+    /// it. `isCurator` is membership and ignores execution delay, so this Curator's `setAdapter`
+    /// waits its delay while its defend past the cap lands in the same block.
+    function test_deployHubToHeadroom_aDelayedCuratorStillEscalatesAtOnce() public {
+        bytes32 id = _genesis();
+        meta.pushToHub(id, HUB_FUNDING);
+        uint32 curatorDelay = 2 days;
+        address curator = makeAddr("delayedCurator");
+        governance.grantRole(governance.CURATOR_ROLE(), curator, curatorDelay);
+        uint256 cap = _defendCap(id);
+
+        (bool immediate, uint32 delay) = governance.canCall(curator, address(meta), MetaVifi.setAdapter.selector);
+        assertFalse(immediate, "the Curator's admissions are timelocked");
+        assertEq(delay, curatorDelay, "by its own delay");
+
+        vm.prank(curator);
+        meta.deployHubToHeadroom(id, cap + 1);
+
+        assertEq(meta.currency(id).hU, HUB_FUNDING - (cap + 1), "and its defend past the cap landed at once");
+        assertEq(meta.defendSpentOf(id), 0, "uncharged");
+    }
+
+    /// @dev THE PAUSE BLOCKS BOTH BRANCHES. `whenNotPaused` runs before the defend gate, so a stopped
+    /// venue refuses the Curator's escalation exactly as it refuses the Allocator's routine spend.
+    function test_deployHubToHeadroom_thePauseBlocksBothBranches() public {
+        bytes32 id = _genesis();
+        meta.pushToHub(id, HUB_FUNDING);
+        address curator = _appointCurator();
+        address allocator = _appointAllocator();
+
+        meta.pause(false, id, 1 days);
+
+        vm.prank(curator);
+        vm.expectPartialRevert(MetaVifi.CurrencyPaused.selector);
+        meta.deployHubToHeadroom(id, DEPLOY);
+
+        vm.prank(allocator);
+        vm.expectPartialRevert(MetaVifi.CurrencyPaused.selector);
+        meta.deployHubToHeadroom(id, DEPLOY);
     }
 
     /*  defend-cap fixture  */
@@ -624,9 +742,16 @@ contract HeadroomTest is ForkFixture {
         governance.grantRole(governance.ALLOCATOR_ROLE(), allocator, 0);
     }
 
-    /// @dev A Curator the Owner has DELIBERATELY also appointed an Allocator -- the dual appointment
-    /// the escalation needs. Both grants are written out because the constructor forces neither:
-    /// a Curator is not an Allocator unless someone makes it one.
+    /// @dev A DISTINCT, CURATOR-ONLY principal: the one canon's escalation is for. It holds no
+    /// `ALLOCATOR_ROLE`, so every pass it makes at the defend door is the gate's Curator branch.
+    function _appointCurator() internal returns (address curator) {
+        curator = makeAddr("curator");
+        governance.grantRole(governance.CURATOR_ROLE(), curator, 0);
+    }
+
+    /// @dev A Curator the Owner has DELIBERATELY also appointed an Allocator. Both grants are
+    /// written out because the constructor forces neither: a Curator is not an Allocator unless
+    /// someone makes it one.
     function _appointCuratorAsAllocatorToo() internal returns (address curator) {
         curator = makeAddr("curator");
         governance.grantRole(governance.CURATOR_ROLE(), curator, 0);
@@ -689,9 +814,9 @@ contract HeadroomTest is ForkFixture {
         vm.stopPrank();
     }
 
-    /// @dev And the escalation is unaffected by the tightening: a principal appointed to both roles
-    /// passes the tightened cap exactly as it passes the default one, and still consumes none of the
-    /// accumulator. A config knob that quietly began binding the escalation would invert canon's.
+    /// @dev And the escalation is unaffected by the tightening: a Curator passes the tightened cap
+    /// exactly as it passes the default one, and still consumes none of the accumulator. A config
+    /// knob that quietly began binding the escalation would invert canon's.
     function test_deployHubToHeadroom_theCuratorStillPassesATightenedCap() public {
         (MetaVifi tight, ViFiFactory tightFactory) = _deployAtDefendCap(DEFEND_CAP_BPS / 2);
         bytes32 id = _genesisOn(tight, tightFactory);
@@ -699,7 +824,6 @@ contract HeadroomTest is ForkFixture {
 
         address curator = makeAddr("tightCurator");
         governance.grantRole(governance.CURATOR_ROLE(), curator, 0);
-        governance.grantRole(governance.ALLOCATOR_ROLE(), curator, 0);
 
         vm.prank(curator);
         tight.deployHubToHeadroom(id, _defendCapOn(tight, id) + 1);

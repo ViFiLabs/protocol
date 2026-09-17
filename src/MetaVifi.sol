@@ -267,14 +267,12 @@ contract MetaVifi is IMetaVifi {
     error PauseMaxOutOfRange(uint256 pauseMax);
 
     /// @notice The Allocator's P6 spend would take it past canon's defend cap for this window.
-    /// @notice A PRINCIPAL HOLDING BOTH THE ALLOCATOR AND CURATOR ROLES DOES NOT MEET THIS ERROR on
-    /// a direct call. Canon wants "Allocator within cap, Curator above it" (`architecture-map:244`),
-    /// and `AccessManager` maps one selector to exactly one role id, so the selector is Allocator-
-    /// gated and the core skips this clamp entirely -- including the accumulation -- for a caller
-    /// `isCurator` also admits. The Curator is NOT an Allocator by construction: the escalation
-    /// exists only where the Owner has deliberately appointed one principal to both roles. A
-    /// Curator-only principal never reaches the door, and an Allocator-only principal meets this
-    /// error as normal.
+    /// @notice A CURATOR NEVER MEETS THIS ERROR. Canon's gate is "Allocator within the
+    /// per-defend-window cap, Curator above it" (`vificore:153-155`), and
+    /// `onlyAllocatorWithinCapOrCurator` asks the Curator question first: a caller `isCurator`
+    /// admits passes uncapped and is not charged, whether or not it also holds the Allocator role.
+    /// Every other admitted caller is the Allocator and is charged, so this error is the
+    /// Allocator's alone.
     /// @notice THE CAP IS STATE-RELATIVE, WHICH IS WHY IT COULD NOT BE RENTED. `AccessManager`
     /// answers who may call a selector; it cannot evaluate a quarter of `E_U`, a number that
     /// moves with every issuance and every exit. That read is the whole reason this clamp stayed
@@ -716,7 +714,7 @@ contract MetaVifi is IMetaVifi {
     /// below and measures: AGENTS.md section 6 prescribes it "to shrink bytecode", and an
     /// inlined modifier body is emitted once per door it hangs on. Ten doors is more than the
     /// eight that bought 160 bytes there.
-    /// @dev ON THE SIX DOORS THAT ALSO TAKE `notTerminated`, THIS MODIFIER COMES SECOND, and
+    /// @dev ON THE DOORS THAT ALSO TAKE `notTerminated`, THIS MODIFIER COMES AFTER IT, and
     /// the order is load-bearing rather than stylistic: modifiers run left to right, and the
     /// ten sites this replaces all wrote the deployer check as the first statement of the
     /// BODY -- which runs after every modifier. Listing `onlyGovernance` first would make a
@@ -734,6 +732,48 @@ contract MetaVifi is IMetaVifi {
         if (!immediate) revert NotAuthorized(msg.sender, msg.sig);
     }
 
+    /// @notice Canon's defend gate, `onlyAllocatorWithinCapOrCurator` (`vificore:153-155`): "Gates
+    /// the HubToHeadroom passage of reallocate: Allocator within the per-defend-window cap,
+    /// Curator above it." It hangs on `deployHubToHeadroom` alone.
+    /// @dev IT IS A GATE OF ITS OWN BECAUSE TWO ROLES PASS ON DIFFERENT TERMS, which no row in
+    /// `VifiGovernance`'s table can express: `AccessManager` maps one selector to one role id, and
+    /// the Allocator's term is a cap on a number that moves with every issuance and exit.
+    /// @dev THE CURATOR IS ASKED FIRST, AND PASSES UNCAPPED WITHOUT TOUCHING THE ACCUMULATOR.
+    /// Canon `vificore:644`: "A Curator escalation above the cap does not consume this budget; the
+    /// accumulator counts Allocator spend only". A principal the Owner has appointed to BOTH roles
+    /// therefore takes this branch too, and is never charged on a direct call.
+    /// @dev EVERY OTHER CALLER MUST PASS THE ALLOCATOR'S ROLE GATE, AND IS CHARGED. The selector
+    /// stays mapped to `ALLOCATOR_ROLE`, so `_onlyGovernance` answers here exactly as on the other
+    /// five Allocator doors -- the same `canCall` and the same `NotAuthorized` for anyone it does not
+    /// admit -- and a caller it admits pays `_chargeAllocatorDefendBudget`, which refuses past the cap.
+    /// @dev THE ESCALATION IS NEVER TIMELOCKED, AND THAT IS CANON'S. `isCurator` is membership, not
+    /// `canCall`, so it ignores execution delay: a Curator whose admissions wait a delay still
+    /// escalates here at once. Canon's timelocked set is "registration, admission, cap step"
+    /// (`vificore:1754`), and a defend is not in it.
+    /// @dev A SCHEDULED CALL ALWAYS TAKES THE ALLOCATOR BRANCH. Through `AccessManager.execute`,
+    /// `msg.sender` here is `VifiGovernance`, which is not a Curator, and `canCall` admits it because
+    /// it is mid-`execute`. So a delayed Allocator's defend is capped and charged exactly like a
+    /// direct one. A Curator cannot put this selector in the schedule at all: it holds no
+    /// `ALLOCATOR_ROLE`, so `schedule` refuses it.
+    /// @dev IT RUNS AFTER `notTerminated` AND `whenNotPaused`, for `onlyGovernance`'s reason: a
+    /// closed or stopped venue answers about its state before the caller's role, and a pause blocks
+    /// both branches.
+    modifier onlyAllocatorWithinCapOrCurator(bytes32 id, uint256 amount) {
+        _onlyAllocatorWithinCapOrCurator(id, amount);
+        _;
+    }
+
+    /// @dev The gate's body, delegated out of the modifier in AGENTS.md section 6's shape. Not
+    /// `view`: the Allocator branch debits the accumulator, the gate's own effect, before the door's.
+    /// @dev THE ALLOCATOR BRANCH RESOLVES THE ENTRY WITH `_currency`, WHICH KEEPS `UnknownCurrency`
+    /// EXACT. The budget reads `E_U` off the entry, so an unregistered id handed to it raw would
+    /// read a zero cap and refuse with `DefendCapExceeded` -- true, and about the wrong question.
+    function _onlyAllocatorWithinCapOrCurator(bytes32 id, uint256 amount) internal {
+        if (IVifiGovernance(i_governance).isCurator(msg.sender)) return;
+        _onlyGovernance();
+        _chargeAllocatorDefendBudget(id, _currency(id), amount);
+    }
+
     /// @notice IT GATES THE DOORS AND NOT THE ROWS. `_mint`, `_mintLegs`, `_deployToHeadroom` and
     /// `CoreLib.burn` carry no check of their own -- `terminate` composes two of them internally and
     /// must not be refused by its own rule -- so a NEW external caller of any internal row has to
@@ -747,10 +787,11 @@ contract MetaVifi is IMetaVifi {
     /// scope: the singleton deadline and this entry's own. Applied to issuance and exit, to the
     /// whole Allocator surface, and to admission.
     /// @notice IT IS A SUBJECT GATE, LIKE `notTerminated`, AND SITS BESIDE IT. Both test the
-    /// thing the call names rather than who called; both therefore run before `onlyGovernance`
-    /// on the doors that carry all three, so a stopped venue answers about its state rather
-    /// than about the caller's role. Nothing is leaked by that ordering -- `isPaused` is a
-    /// public view, so an unappointed caller learns nothing it could not already read.
+    /// thing the call names rather than who called; both therefore run before the role gate
+    /// (`onlyGovernance`, or `onlyAllocatorWithinCapOrCurator` on the defend door) on the doors
+    /// that carry all three, so a stopped venue answers about its state rather than about the
+    /// caller's role. Nothing is leaked by that ordering -- `isPaused` is a public view, so an
+    /// unappointed caller learns nothing it could not already read.
     /// @notice TERMINATION OUTRANKS IT, and the order says why: closure is permanent and a
     /// pause is not, so a caller at a closed venue must hear `CurrencyTerminated` rather than
     /// be told to come back in three days.
@@ -1420,70 +1461,45 @@ contract MetaVifi is IMetaVifi {
     /// swapped: `navL()` adds `hU` and `C_U` per currency, both at par and both outside the
     /// `USDC_TO_WAD` truncation the two marks share, so `-d` on the first and `+d` on the
     /// second cancel exactly with no rounding anywhere on the path.
-    /// @dev ALLOCATOR-GATED, unlike `convertExcessHeadroom` below, and canon draws that line
-    /// itself. P6's actor column is **governance** (`:602`) because the deploy is "a *spend*
-    /// of the capital owners' money in defense of a strengthening currency, gated
-    /// accordingly" (`:420`); P5's is a keeper. `VifiGovernance.bindMetaVifi` maps this door to
-    /// the Allocator, as it maps `pushToHub` and `addDepth`, and the body adds the defend cap and
-    /// the one principal that passes it.
+    /// @dev GATED, unlike `convertExcessHeadroom` below, and canon draws that line itself. P6's
+    /// actor column is **governance** (`:602`) because the deploy is "a *spend* of the capital
+    /// owners' money in defense of a strengthening currency, gated accordingly" (`:420`); P5's is
+    /// a keeper. The gate is canon's own `onlyAllocatorWithinCapOrCurator`: the Allocator within
+    /// the defend cap, the Curator above it. The selector stays mapped to the Allocator in
+    /// `VifiGovernance.bindMetaVifi`; the Curator's pass lives in the modifier.
     /// @dev BOUNDED BY `c.hU` AND REVERTING `PullExceedsHub`, the third claim on the one hub
     /// ledger after `pullFromHub` and `addDepth`, and reusing their error for the same reason
     /// they share it rather than a near-duplicate.
     /// @dev THE BODY IS `AirlockLib.deployHubToHeadroom`, DELEGATECALLED. No `aU` here: P6 moves
     /// two buckets of the same VFE and never touches the float.
-    function deployHubToHeadroom(bytes32 id, uint256 d) external notTerminated(id) whenNotPaused(id) onlyGovernance {
-        Currency storage c = _currency(id);
-        // Canon's "Allocator within cap, Curator above it". This door is ALLOCATOR-gated, so only an
-        // Allocator gets here. A Curator does so only if the Owner has ALSO appointed that principal
-        // an Allocator -- the constructor forces no such grant -- and for that dual-appointed
-        // principal the budget is skipped WHOLE: no check and no accumulation, so a large defend
-        // escalates past the cap without spending the Allocator's own budget. An Allocator-only
-        // principal is charged and capped as normal.
-        //
-        // THE SKIP READS `msg.sender`, SO IT HOLDS ONLY ON A DIRECT CALL. A dual principal whose
-        // Allocator grant carries an execution delay must go through `schedule`/`execute`, where
-        // `msg.sender` here is `VifiGovernance` itself -- which is not a Curator -- so that spend is
-        // capped and charged like any Allocator's. The escalation is therefore available only to a
-        // dual principal the Owner appointed Allocator with ZERO delay, which makes it immediate
-        // and outside any timelock. Documented rather than rebuilt; see the budget's docblock.
-        //
-        // THE SKIP IS HERE AND NOT IN THE CALLEE, which is why the callee is named for the
-        // Allocator: a reader who met `_chargeAllocatorDefendBudget` on its own would otherwise have
-        // to guess who passes through it.
-        if (!IVifiGovernance(i_governance).isCurator(msg.sender)) _chargeAllocatorDefendBudget(id, c, d);
-        AirlockLib.deployHubToHeadroom(c, d);
+    function deployHubToHeadroom(bytes32 id, uint256 d)
+        external
+        notTerminated(id)
+        whenNotPaused(id)
+        onlyAllocatorWithinCapOrCurator(id, d)
+    {
+        AirlockLib.deployHubToHeadroom(_currency(id), d);
     }
 
     /// @dev The ALLOCATOR's rolling budget: `defend_cap_bps` of `E_U` per window, accumulated
     /// per VFE. It both checks and accrues -- it debits the budget and reverts when the balance
     /// will not cover the draw.
-    /// @dev WHO REACHES THIS FUNCTION, AND WHO DOES NOT, IS DECIDED AT THE CALL SITE. The one caller
-    /// (`deployHubToHeadroom`) is Allocator-gated and skips this budget for a caller that also
-    /// holds the Curator role. So this is not "a check that stops the Curator deploying too much":
-    /// a Curator-only principal cannot reach the door at all, an Allocator-only principal is always
-    /// charged here, and a principal the Owner has appointed to BOTH roles is charged here only
-    /// when it calls through the manager. Reading the body alone would give no hint of any of
-    /// that, which is why it is stated here.
-    /// @dev THE ESCALATION IS CANON'S, PRESERVED AS AN OWNER'S APPOINTMENT RATHER THAN A DEFAULT.
-    /// Canon's 2026-08-24 ruling (the #98 batch) counts the window cap against ALLOCATOR spend
-    /// only; a defend too large for the routine budget escalates to the Curator precisely BECAUSE
-    /// it exceeds it, and must not consume this accumulator or it would disarm the Allocator for
-    /// the rest of the window. Here that escalation exists only for a principal the Owner
-    /// deliberately appointed to both roles -- no Curator is made an Allocator by construction.
-    /// @dev THE ESCALATION DOES NOT SURVIVE A DELAY. The call site reads `isCurator(msg.sender)`. A
-    /// dual principal whose Allocator grant carries an execution delay reaches the door via
-    /// `AccessManager.execute`, so `msg.sender` is `VifiGovernance` and this budget IS charged --
-    /// the escalation silently becomes an ordinary capped Allocator spend. MEASURED: the same
-    /// 15,000-dollar defend leaves the accumulator at zero on a direct call and at 15,000 through
-    /// `schedule`/`execute`. The escalation is therefore immediate or it is absent; it is never
-    /// timelocked. Not rebuilt: keeping the real principal as `msg.sender` on a delayed call would
-    /// need the `consumeScheduledOp` handshake D70 chose not to use, and the rule for this layer is
-    /// to document such a gap rather than build around it.
+    /// @dev WHO REACHES THIS FUNCTION IS DECIDED BY ITS ONE CALLER, `onlyAllocatorWithinCapOrCurator`,
+    /// which is why it is named for the Allocator. A caller `isCurator` admits never gets here --
+    /// Curator-only or also appointed an Allocator. Every caller that does get here has passed the
+    /// Allocator's role gate, and that includes every scheduled call, which arrives from
+    /// `VifiGovernance` mid-`execute`. So this is not "a check that stops the Curator deploying too
+    /// much", and reading the body alone would give no hint of that.
+    /// @dev THE CURATOR'S ESCALATION MUST NOT CONSUME THIS ACCUMULATOR. Canon `vificore:644`: "A
+    /// Curator escalation above the cap does not consume this budget; the accumulator counts
+    /// Allocator spend only". A defend too large for the routine budget escalates to the Curator
+    /// precisely BECAUSE it exceeds it; charging it here would disarm the Allocator for the rest of
+    /// the window.
     /// @dev THE CONTESTED PART IS THE SCOPE OF THE CAP, NOT THIS ACCOUNTING. Whether 25% binds
     /// all governance defend spend or the Allocator's alone is a live disagreement inside canon
     /// -- see `ALLOCATOR_DEFEND_CAP_BPS`, which carries the two sides and 0xumarkhatab's open A2
     /// objection on docs#111. This function implements the latest ruling; if A2 prevails, the
-    /// change is at the call site's `isCurator` skip and not in here.
+    /// change is the modifier's Curator branch and not in here.
     /// @dev THE WINDOW ROLLS RATHER THAN THE BUDGET BEING A LIFETIME ONE, because canon's
     /// Allocator defends continuously. A lifetime cap would leave a currency permanently
     /// undefendable by the role whose job is defending it.

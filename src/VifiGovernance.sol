@@ -81,7 +81,7 @@ import {ViFiFactory} from "src/ViFiFactory.sol";
 ///
 /// NO ROLE IS FORCED ON ANOTHER'S HOLDER. `AccessManager` lets one principal hold several roles,
 /// and nothing here prevents the Owner appointing a Curator as an Allocator -- but nothing here
-/// does it either. See the constructor for what such a dual appointment unlocks.
+/// does it either. See the constructor for what such a dual appointment does and does not change.
 contract VifiGovernance is AccessManager, IVifiGovernance {
     /// @notice The five role holders a deployment appoints.
     /// @dev THERE IS NO KEEPER ROLE AND THAT IS DELIBERATE. Canon's Keeper is the ABSENCE of a
@@ -168,12 +168,11 @@ contract VifiGovernance is AccessManager, IVifiGovernance {
     /// the Owner administers both the Curator and the Allocator role, so it may appoint a Curator
     /// as an Allocator too. Nothing here stops that; stopping it would need purpose-built code in
     /// `_grantRole`, which is the machinery D69 rents unmodified.
-    /// @dev CANON'S DEFEND ESCALATION EXISTS ONLY FOR SUCH A DUAL APPOINTMENT. `deployHubToHeadroom`
-    /// is Allocator-gated, and `MetaVifi` skips its state-relative cap for a caller that also holds
-    /// the Curator role. So a large defend escalates past the cap only for a principal the Owner
-    /// has deliberately appointed to both roles; a Curator-only principal cannot reach the door, and
-    /// an Allocator-only principal stays capped. The escalation runs at the delay of that
-    /// principal's ALLOCATOR grant, which the Owner chooses -- not at the Curator's delay.
+    /// @dev CANON'S DEFEND ESCALATION NEEDS NO DUAL APPOINTMENT. `deployHubToHeadroom` is mapped to
+    /// the Allocator here, but `MetaVifi` gates it with canon's own
+    /// `onlyAllocatorWithinCapOrCurator`, which passes any Curator above the cap without a grant
+    /// from this table and without waiting the Curator's delay. What a dual appointment adds is the
+    /// other five Allocator doors; at the defend door that principal takes the Curator branch.
     /// @dev THE ROLE ADMINS ARE WRITTEN OUT IN FULL, INCLUDING THE TWO THAT EQUAL `AccessManager`'s
     /// DEFAULT. `OWNER_ROLE` and `GUARDIAN_ROLE` would be administered by `ADMIN_ROLE` without a
     /// call; stating them emits `RoleAdminChanged` for each, so the whole tree is readable from
@@ -251,8 +250,9 @@ contract VifiGovernance is AccessManager, IVifiGovernance {
         curatorSelectors[0] = MetaVifi.setAdapter.selector;
         _bind(metaVifi, curatorSelectors, CURATOR_ROLE);
 
-        // The deploy/withdraw surface. Only an Allocator reaches these six; a Curator does so only
-        // if the Owner has also appointed it an Allocator -- see the constructor.
+        // The deploy/withdraw surface. Only an Allocator passes these six through this table. The
+        // Curator's above-cap pass on `deployHubToHeadroom` is not a row here: `MetaVifi`'s
+        // `onlyAllocatorWithinCapOrCurator` grants it, because one selector maps to one role id.
         bytes4[] memory allocatorSelectors = new bytes4[](6);
         allocatorSelectors[0] = MetaVifi.pushToHub.selector;
         allocatorSelectors[1] = MetaVifi.pullFromHub.selector;

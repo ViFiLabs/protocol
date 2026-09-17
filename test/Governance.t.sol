@@ -182,8 +182,8 @@ contract VifiGovernanceTest is Test {
 
     /// @dev NO ROLE IS FORCED ON ANOTHER'S HOLDER: the Curator is NOT made an Allocator. Forcing it
     /// would hand every Curator all six Allocator doors whether or not anyone meant it to. The
-    /// consequence at the gate -- a Curator-only principal refused at those doors -- is asserted in
-    /// `GovernanceGates.t.sol`.
+    /// consequence at the gate -- a Curator-only principal refused at the five routine doors, and
+    /// admitted at the defend door only by canon's own gate -- is asserted in `GovernanceGates.t.sol`.
     function test_constructor_doesNotMakeTheCuratorAnAllocator() public view {
         assertFalse(_isMember(governance.ALLOCATOR_ROLE(), curator), "the Curator does not hold ALLOCATOR_ROLE");
         assertTrue(_isMember(governance.ALLOCATOR_ROLE(), allocator), "the appointed Allocator does");
@@ -191,7 +191,8 @@ contract VifiGovernanceTest is Test {
 
     /// @dev AND NOTHING PREVENTS A DUAL APPOINTMENT. `AccessManager` lets one principal hold several
     /// roles, and the Owner administers both, so it may appoint the Curator as an Allocator too.
-    /// That deliberate appointment -- not a default -- is what canon's defend escalation needs.
+    /// It opens the five routine Allocator doors to that principal; canon's defend escalation does
+    /// not depend on it, since `MetaVifi`'s defend gate admits every Curator.
     function test_owner_mayAppointTheCuratorAsAnAllocatorToo() public {
         uint64 allocatorRole = governance.ALLOCATOR_ROLE();
         vm.prank(owner);

@@ -26,8 +26,8 @@ interface IVifiGovernance {
     /// @dev A `true` ANSWER IS MEMBERSHIP, NOT A PERMISSION CHECK. It says nothing about any other
     /// role the same principal holds, and whether a holder may call a given door right now is
     /// `canCall`'s question -- which also accounts for execution delay, where this does not.
-    /// @dev `MetaVifi` READS IT TO LIFT THE DEFEND CAP, and only on an Allocator-gated door. A
-    /// Curator is not an Allocator by construction, so that exemption applies only to a principal
-    /// the Owner has appointed to both roles.
+    /// @dev `MetaVifi` READS IT FOR CANON'S DEFEND ESCALATION: `onlyAllocatorWithinCapOrCurator`
+    /// passes a caller it admits above the cap without charging the Allocator's budget. Because it
+    /// ignores execution delay, that escalation is immediate for every Curator.
     function isCurator(address account) external view returns (bool);
 }
