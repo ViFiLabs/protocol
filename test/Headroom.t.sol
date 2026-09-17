@@ -477,7 +477,8 @@ contract HeadroomTest is ForkFixture {
     /// @dev Canon gates P6 on **governance** because the deploy is "a *spend* of the capital
     /// owners' money in defense of a strengthening currency, gated accordingly" (`:420`). The cap
     /// is what turns "gated" into a bound: the Allocator may spend up to a quarter of `E_U` per
-    /// window on its own authority, and the Curator may go past it.
+    /// window on its own authority, and a principal the Owner has appointed to BOTH the Allocator
+    /// and Curator roles may go past it. No Curator is an Allocator by construction.
     /// @dev THE CAP IS STATE-RELATIVE, WHICH IS WHY IT CANNOT BE RENTED. `AccessManager` can say
     /// who may call a selector; it cannot evaluate 25% of a number that moves with every
     /// issuance and every exit. That read is the reason this one clamp stayed in the core.
@@ -498,6 +499,8 @@ contract HeadroomTest is ForkFixture {
 
     /// @dev And past it, it is refused. The second spend alone is legal; it is the SUM that
     /// breaches, which is what makes this an accumulator rather than a per-call bound.
+    /// @dev THE PRINCIPAL HERE HOLDS THE ALLOCATOR ROLE ALONE, which is what keeps it capped: the
+    /// escalation needs the Curator role as well, and an Allocator-only principal does not hold it.
     function test_deployHubToHeadroom_allocatorIsRefusedPastTheCap() public {
         bytes32 id = _genesis();
         meta.pushToHub(id, HUB_FUNDING);
@@ -563,14 +566,15 @@ contract HeadroomTest is ForkFixture {
         meta.deployHubToHeadroom(id, 1);
     }
 
-    /// @dev THE CURATOR'S ESCALATION: past the cap, on its own authority. This is canon's
-    /// "Allocator within cap, Curator above" expressed the only way `AccessManager` allows --
-    /// one selector, one role id, with the core skipping its own clamp for a caller `isCurator`
-    /// admits.
-    function test_deployHubToHeadroom_theCuratorPassesTheCap() public {
+    /// @dev THE ESCALATION: past the cap, for a principal the Owner has appointed to BOTH roles. This
+    /// is canon's "Allocator within cap, Curator above" expressed the only way `AccessManager`
+    /// allows -- one selector, one role id, the core skipping its own clamp for a caller that is
+    /// also a Curator. It is a deliberate appointment, not a default: a Curator-only principal
+    /// cannot reach this door at all (`GovernanceGates.t.sol`).
+    function test_deployHubToHeadroom_aDualAppointedPrincipalPassesTheCap() public {
         bytes32 id = _genesis();
         meta.pushToHub(id, HUB_FUNDING);
-        address curator = _appointCuratorOnly();
+        address curator = _appointCuratorAsAllocatorToo();
         uint256 cap = _defendCap(id);
 
         vm.prank(curator);
@@ -580,13 +584,13 @@ contract HeadroomTest is ForkFixture {
     }
 
     /// @dev AND IT DOES NOT CONSUME THE ACCUMULATOR, which is the load-bearing half. If the
-    /// Curator's escalation spent the Allocator's budget, a single Curator action would silently
-    /// disarm the Allocator for the rest of the window -- turning an escalation into a denial of
-    /// the very role it is escalating over.
-    function test_deployHubToHeadroom_theCuratorsEscalationLeavesTheAccumulatorUntouched() public {
+    /// escalation spent the Allocator's budget, a single escalated defend would silently disarm the
+    /// Allocator for the rest of the window -- turning an escalation into a denial of the very role
+    /// it is escalating over.
+    function test_deployHubToHeadroom_theEscalationLeavesTheAccumulatorUntouched() public {
         bytes32 id = _genesis();
         meta.pushToHub(id, HUB_FUNDING);
-        address curator = _appointCuratorOnly();
+        address curator = _appointCuratorAsAllocatorToo();
         address allocator = _appointAllocator();
 
         vm.prank(curator);
@@ -612,18 +616,18 @@ contract HeadroomTest is ForkFixture {
         return (c.sU + c.qU + c.bU + c.hU) / 4;
     }
 
-    /// @dev A DISTINCT Allocator. The shared fixture appoints this test contract to all four
-    /// roles, and a test driven from it would take the Curator's escalation on every call and
-    /// never reach the cap at all.
+    /// @dev A DISTINCT, ALLOCATOR-ONLY principal. The shared fixture appoints this test contract to
+    /// all five roles -- Curator and Allocator both -- so a test driven from it would take the
+    /// escalation on every call and never reach the cap at all.
     function _appointAllocator() internal returns (address allocator) {
         allocator = makeAddr("allocator");
         governance.grantRole(governance.ALLOCATOR_ROLE(), allocator, 0);
     }
 
-    /// @dev A Curator, which carries `ALLOCATOR_ROLE` with it by construction -- that pairing is
-    /// exactly how one selector serves two mandates. Named `...Only` because the address holds
-    /// no OTHER role: it is not this test contract, which holds all four.
-    function _appointCuratorOnly() internal returns (address curator) {
+    /// @dev A Curator the Owner has DELIBERATELY also appointed an Allocator -- the dual appointment
+    /// the escalation needs. Both grants are written out because the constructor forces neither:
+    /// a Curator is not an Allocator unless someone makes it one.
+    function _appointCuratorAsAllocatorToo() internal returns (address curator) {
         curator = makeAddr("curator");
         governance.grantRole(governance.CURATOR_ROLE(), curator, 0);
         governance.grantRole(governance.ALLOCATOR_ROLE(), curator, 0);
@@ -685,9 +689,9 @@ contract HeadroomTest is ForkFixture {
         vm.stopPrank();
     }
 
-    /// @dev And the Curator's escalation is unaffected by the tightening: it passes the tightened
-    /// cap exactly as it passes the default one, and still consumes none of the accumulator. A
-    /// config knob that quietly began binding the Curator would invert canon's escalation.
+    /// @dev And the escalation is unaffected by the tightening: a principal appointed to both roles
+    /// passes the tightened cap exactly as it passes the default one, and still consumes none of the
+    /// accumulator. A config knob that quietly began binding the escalation would invert canon's.
     function test_deployHubToHeadroom_theCuratorStillPassesATightenedCap() public {
         (MetaVifi tight, ViFiFactory tightFactory) = _deployAtDefendCap(DEFEND_CAP_BPS / 2);
         bytes32 id = _genesisOn(tight, tightFactory);

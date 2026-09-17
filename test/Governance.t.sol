@@ -180,12 +180,25 @@ contract VifiGovernanceTest is Test {
         assertFalse(_isMember(governance.OWNER_ROLE(), admin), "and the Admin is not the Owner");
     }
 
-    /// @dev The one deliberate overlap: the Curator holds `ALLOCATOR_ROLE`, which is how
-    /// `deployHubToHeadroom` serves two mandates through one selector. Its consequence -- the
-    /// Curator can call all six Allocator doors -- is documented rather than gated, and is
-    /// asserted from the gate side in `GovernanceGates.t.sol`.
-    function test_curator_alsoHoldsTheAllocatorRole() public view {
-        assertTrue(_isMember(governance.ALLOCATOR_ROLE(), curator), "the Curator holds ALLOCATOR_ROLE");
+    /// @dev NO ROLE IS FORCED ON ANOTHER'S HOLDER: the Curator is NOT made an Allocator. Forcing it
+    /// would hand every Curator all six Allocator doors whether or not anyone meant it to. The
+    /// consequence at the gate -- a Curator-only principal refused at those doors -- is asserted in
+    /// `GovernanceGates.t.sol`.
+    function test_constructor_doesNotMakeTheCuratorAnAllocator() public view {
+        assertFalse(_isMember(governance.ALLOCATOR_ROLE(), curator), "the Curator does not hold ALLOCATOR_ROLE");
+        assertTrue(_isMember(governance.ALLOCATOR_ROLE(), allocator), "the appointed Allocator does");
+    }
+
+    /// @dev AND NOTHING PREVENTS A DUAL APPOINTMENT. `AccessManager` lets one principal hold several
+    /// roles, and the Owner administers both, so it may appoint the Curator as an Allocator too.
+    /// That deliberate appointment -- not a default -- is what canon's defend escalation needs.
+    function test_owner_mayAppointTheCuratorAsAnAllocatorToo() public {
+        uint64 allocatorRole = governance.ALLOCATOR_ROLE();
+        vm.prank(owner);
+        governance.grantRole(allocatorRole, curator, 0);
+
+        assertTrue(_isMember(allocatorRole, curator), "the Owner made the Curator an Allocator as well");
+        assertTrue(governance.isCurator(curator), "and it is still the Curator");
     }
 
     /// @dev `isCurator` is membership of `CURATOR_ROLE` and nothing wider: holding the Allocator
@@ -210,17 +223,14 @@ contract VifiGovernanceTest is Test {
         );
     }
 
-    /// @dev Only the Curator is delayed, and its delay rides on BOTH of its grants -- so the
-    /// Curator is not faster at an Allocator door than at its own.
+    /// @dev Only the Curator is delayed, and it holds only the one grant that delay rides on.
     function test_constructor_delaysOnlyTheCurator() public {
         VifiGovernance.Delays memory d = _delays();
         d.curator = 2 days;
         VifiGovernance g = _deploy(_appointment(), d, EXPIRATION);
 
         (, uint32 asCurator) = g.hasRole(g.CURATOR_ROLE(), curator);
-        (, uint32 asAllocator) = g.hasRole(g.ALLOCATOR_ROLE(), curator);
         assertEq(asCurator, 2 days, "the Curator's own delay");
-        assertEq(asAllocator, 2 days, "carried onto its Allocator grant");
 
         (, uint32 adminDelay) = g.hasRole(g.ADMIN_ROLE(), admin);
         (, uint32 ownerDelay) = g.hasRole(g.OWNER_ROLE(), owner);

@@ -92,22 +92,20 @@ contract GovernanceGatesTest is ForkFixture {
             for (uint256 r = 0; r < holders.length; r++) {
                 (bool immediate,) = governance.canCall(holders[r], address(metaVifi), selectors[s]);
 
-                // Two ways a holder legitimately passes, and no third.
-                //  - it holds the mapped role;
-                //  - it is the Curator at an Allocator door. The Curator holds ALLOCATOR_ROLE so
-                //    `deployHubToHeadroom` can serve two mandates through one selector, and a role
-                //    opens EVERY door mapped to it -- so the Curator passes all six Allocator doors
-                //    here (`pushToHub`, `pullFromHub`, `addDepth`, `removeDepth`, `deployIdle`,
-                //    `deployHubToHeadroom`), not only the escalation canon gives it. That breadth is
-                //    a documented caveat rather than a gated one, and this row is where it is pinned.
+                // ONE way a holder passes: it holds the mapped role.
                 //
-                // NEITHER TIER ABOVE IS A THIRD WAY (D81). `AccessManager.hasRole` is plain
+                // THE CURATOR IS NOT A SECOND WAY. It is not made an Allocator by construction, so it
+                // is refused at all six Allocator doors here -- `pushToHub`, `pullFromHub`,
+                // `addDepth`, `removeDepth`, `deployIdle`, `deployHubToHeadroom`. It reaches them
+                // only if the Owner also appoints it an Allocator, which is asserted separately below
+                // as a deliberate dual appointment rather than read off this default table.
+                //
+                // NEITHER TIER ABOVE IS A WAY EITHER (D81). `AccessManager.hasRole` is plain
                 // membership with no admin fallthrough, so the Admin passes only its own three
                 // pointer doors and the Owner passes NONE -- the Owner's whole power is appointing
                 // the Curator and the Allocator. Either reaches a Curator or Allocator door only
                 // by being granted that role, which waits the grant delay and emits an event.
-                bool shouldPass = roles[r] == expected[s]
-                    || (expected[s] == governance.ALLOCATOR_ROLE() && roles[r] == governance.CURATOR_ROLE());
+                bool shouldPass = roles[r] == expected[s];
                 assertEq(immediate, shouldPass, "exactly the admitted roles pass");
             }
 
@@ -251,6 +249,59 @@ contract GovernanceGatesTest is ForkFixture {
         vm.prank(admin);
         vm.expectRevert(MetaVifi.FactoryAlreadySet.selector);
         metaVifi.setFactory(makeAddr("otherFactory"));
+    }
+
+    /// @dev A CURATOR-ONLY PRINCIPAL IS REFUSED AT EVERY ALLOCATOR DOOR, BY THE ROLE GATE. The
+    /// constructor does not make the Curator an Allocator, so none of the six opens to it. Driven
+    /// as real calls against an unregistered id: `notTerminated` and `whenNotPaused` both pass for
+    /// an id the registry does not hold, so the refusal each call meets is `onlyGovernance`'s own,
+    /// named with the door it was refused at -- not a downstream arithmetic error that would pass
+    /// whether or not the gate existed.
+    function test_gate_refusesACuratorOnlyPrincipalAtEveryAllocatorDoor() public {
+        bytes32 id = keccak256("NGN");
+        vm.startPrank(curator);
+
+        vm.expectRevert(abi.encodeWithSelector(MetaVifi.NotAuthorized.selector, curator, MetaVifi.pushToHub.selector));
+        metaVifi.pushToHub(id, 1);
+        vm.expectRevert(abi.encodeWithSelector(MetaVifi.NotAuthorized.selector, curator, MetaVifi.pullFromHub.selector));
+        metaVifi.pullFromHub(id, 1);
+        vm.expectRevert(abi.encodeWithSelector(MetaVifi.NotAuthorized.selector, curator, MetaVifi.addDepth.selector));
+        metaVifi.addDepth(id, 1);
+        vm.expectRevert(abi.encodeWithSelector(MetaVifi.NotAuthorized.selector, curator, MetaVifi.removeDepth.selector));
+        metaVifi.removeDepth(id, 1);
+        vm.expectRevert(abi.encodeWithSelector(MetaVifi.NotAuthorized.selector, curator, MetaVifi.deployIdle.selector));
+        metaVifi.deployIdle(1);
+        vm.expectRevert(
+            abi.encodeWithSelector(MetaVifi.NotAuthorized.selector, curator, MetaVifi.deployHubToHeadroom.selector)
+        );
+        metaVifi.deployHubToHeadroom(id, 1);
+
+        vm.stopPrank();
+    }
+
+    /// @dev AND A PRINCIPAL THE OWNER APPOINTS TO BOTH ROLES PASSES ALL SIX. `AccessManager` lets one
+    /// principal hold several roles and nothing here prevents it -- this is the deliberate
+    /// appointment canon's defend escalation needs, rather than a default every Curator carries.
+    /// Asserted through `canCall`, the predicate the gate reads, because the doors' bodies need a
+    /// funded protocol; the uncapped escalation itself is driven for real in `Headroom.t.sol`.
+    function test_gate_admitsADualAppointedPrincipalAtEveryAllocatorDoor() public {
+        uint64 allocatorRole = governance.ALLOCATOR_ROLE();
+        vm.prank(owner);
+        governance.grantRole(allocatorRole, curator, 0);
+
+        bytes4[6] memory doors = [
+            MetaVifi.pushToHub.selector,
+            MetaVifi.pullFromHub.selector,
+            MetaVifi.addDepth.selector,
+            MetaVifi.removeDepth.selector,
+            MetaVifi.deployIdle.selector,
+            MetaVifi.deployHubToHeadroom.selector
+        ];
+        for (uint256 i = 0; i < doors.length; i++) {
+            (bool immediate,) = governance.canCall(curator, address(metaVifi), doors[i]);
+            assertTrue(immediate, "the dual-appointed principal passes the Allocator door");
+        }
+        assertTrue(governance.isCurator(curator), "and is still the Curator the defend skip reads");
     }
 
     /// @dev Canon puts the adapter admission with the Curator (`vificore:1595`, `listAdapter`):

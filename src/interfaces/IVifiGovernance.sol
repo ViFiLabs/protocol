@@ -16,15 +16,18 @@ pragma solidity 0.8.30;
 /// predicates were removed when nothing read them; a predicate nothing calls is ABI surface a
 /// reviewer has to reason about for no protocol benefit. Add one back when a contract needs it.
 interface IVifiGovernance {
-    /// @notice Whether `account` holds canon's Curator role: parameters, admissions, the
-    /// escalated defend, and the governance arm of `terminate`.
+    /// @notice Whether `account` holds canon's Curator role: parameters, admissions, and the
+    /// governance arm of `terminate`.
     /// @dev IT IS A PREDICATE AND NOT AN ADDRESS GETTER, deliberately. `AccessManager` stores a
     /// role as a SET — the Owner may appoint two Curators, or none, at any moment — so a
     /// `curator()` returning one address would be a register maintained beside that set, and a
     /// lie the moment a second holder existed. Reading membership cannot disagree with the store
     /// and follows a rotation in the same transaction.
-    /// @dev A `true` ANSWER IS MEMBERSHIP, NOT A PERMISSION CHECK. The Curator also holds
-    /// `ALLOCATOR_ROLE`, and whether any holder may call a given door right now is `canCall`'s
-    /// question -- which also accounts for execution delay, where this does not.
+    /// @dev A `true` ANSWER IS MEMBERSHIP, NOT A PERMISSION CHECK. It says nothing about any other
+    /// role the same principal holds, and whether a holder may call a given door right now is
+    /// `canCall`'s question -- which also accounts for execution delay, where this does not.
+    /// @dev `MetaVifi` READS IT TO LIFT THE DEFEND CAP, and only on an Allocator-gated door. A
+    /// Curator is not an Allocator by construction, so that exemption applies only to a principal
+    /// the Owner has appointed to both roles.
     function isCurator(address account) external view returns (bool);
 }

@@ -61,10 +61,21 @@ address = "0x217dfcc83d0a1f691f6deb4ea159f1460cecb9e6"
 #   nothing checks. Both act with zero execution delay, so an EOA holder acts
 #   instantly - and the Guardian cannot cancel it, because its veto covers only
 #   the Curator and the Allocator.
-# - the curator CAN CALL ALL SIX ALLOCATOR DOORS (pushToHub, pullFromHub,
-#   addDepth, removeDepth, deployIdle, deployHubToHeadroom), not only the defend
-#   escalation canon gives it. It holds ALLOCATOR_ROLE so the escalation can
-#   share a selector, and a role opens every door mapped to it.
+# - NO ROLE IS FORCED ON ANOTHER'S HOLDER: the curator is not made an
+#   allocator. AccessManager still lets one principal hold several roles, and
+#   nothing prevents the owner appointing a curator as an allocator too.
+# - canon's DEFEND ESCALATION EXISTS ONLY FOR SUCH A DUAL APPOINTMENT. A
+#   principal holding both roles reaches all six allocator doors (pushToHub,
+#   pullFromHub, addDepth, removeDepth, deployIdle, deployHubToHeadroom) and, on
+#   deployHubToHeadroom, skips the defend cap without spending the allocator's
+#   budget. A curator-only principal cannot reach those doors; an
+#   allocator-only principal stays capped.
+# - THE ESCALATION WORKS ONLY ON A DIRECT CALL, so only while that principal's
+#   allocator grant carries zero execution delay. Through schedule/execute the
+#   core sees VifiGovernance as the caller, which is not a curator, and charges
+#   the cap as normal. The escalation is immediate or absent, never timelocked.
+# - THIS FILE APPOINTS ONE ADDRESS TO ALL FIVE ROLES, so as committed that
+#   address is dual-appointed and the escalation is live and immediate.
 # - NOTHING IN THE ROLE TABLE IS WRITE-ONCE. The binders run once, but the admin
 #   can remap any selector, close any target or unwire the veto, instantly.
 #
