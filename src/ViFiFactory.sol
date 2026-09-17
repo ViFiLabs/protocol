@@ -178,8 +178,9 @@ contract ViFiFactory {
     /// @notice Constructs one currency per CM section 5.8 Definition 10 and registers it.
     /// @dev Curator-gated: canon's admission, mapped by `VifiGovernance.bindFactory`. Construction
     /// draws real USDC out of the float and hands `W_F` to an address of the caller's choosing,
-    /// so it is a configuration act, not a public one. It is deliberately NOT once-only: the registry holds many currencies, and
-    /// re-use of an id is refused by `MetaVifi.registerCurrency` instead.
+    /// so it is a configuration act, not a public one. It is deliberately NOT once-only: the
+    /// registry holds many currencies, and re-use of an id is refused by
+    /// `MetaVifi.registerCurrency` instead.
     /// @dev The order below is load-bearing. The three fee/amplification parameters are
     /// checked before anything is read or deployed, and `GenesisMath.construct` runs next —
     /// so a premium canon refuses (`ZeroPremium`, `Infeasible`) reverts before a token or
@@ -547,8 +548,9 @@ contract ViFiFactory {
     /// Curator (`createCurrency` is Curator-gated), so a hostile hook here is a hostile Curator.
     /// What answers that is governance, not this check: a non-zero Curator delay puts the
     /// admission in the schedule, where the Guardian can cancel it. At a zero delay nothing
-    /// does. The bits are what a MISTAKE gets wrong, and the mistake is what this refuses. `MetaVifi.registerCurrency` then makes the hook certify the key
-    /// it is bound to, which is the second half of the same question.
+    /// does. The bits are what a MISTAKE gets wrong, and the mistake is what this refuses.
+    /// `MetaVifi.registerCurrency` then makes the hook certify the key it is bound to, which is
+    /// the second half of the same question.
     /// @dev Canon's admission gate, the twin of `MetaVifi._onlyGovernance` -- read that docblock
     /// for why `immediate` alone is the whole check and why there is no `consumeScheduledOp`
     /// handshake. It is duplicated rather than shared because the two contracts are gated

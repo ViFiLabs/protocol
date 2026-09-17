@@ -42,7 +42,7 @@ more table.
 | # | Step | Script | Chain | Leaves behind |
 |---|---|---|---|---|
 | 0 | Mocks | `00_SepoliaMocks.s.sol` | chains renting none of the four (84532) | mock USDC, feed, rwaFiat leg, AYC vault |
-| 1 | Genesis | `DeployVifi.s.sol` | both | libraries, `MetaVifi`, `ViFiFactory`, `vifiUSDC` |
+| 1 | Genesis | `DeployVifi.s.sol` | both | libraries, `VifiGovernance`, `MetaVifi`, `ViFiFactory`, `vifiUSDC` |
 | 2 | Fund the float | Makefile `fund-float` (two `cast` sends) | both | USDC in `A_U`, callable by the core |
 | 3 | Enrol AYC | `02_EnrollAYC.s.sol` | both | `ERC4626Adapter`, bound once and permanently |
 | 4 | Create currency | `03_CreateCurrency.s.sol` | both | FT, RT, both pools, vpAMM position, Issuer `W_F` |
@@ -57,14 +57,31 @@ step lists.
 
 1. Foundry at the pinned version, and `git submodule update --init --recursive`.
 2. A keystore account (`--account vifi`, password in `PASSWORD`) whose address equals
-   `config.toml`'s `[owner].address`. That key becomes the core's permanent `deployer`: every
-   one-shot binder (`setFactory`, `setFloatStrategy`, `setRouter`, `setAdapter`) is gated on it,
-   and the scripts refuse (`"sender"`) before broadcasting anything if it does not match.
-3. ETH for gas on the target chain. Measured on Sepolia: about 0.0002 ETH for steps 0 and 1
+   `config.toml`'s `[owner].address`. Every numbered script refuses any other sender before
+   broadcasting (`"script broadcaster is not owner"`).
+3. **The signer must be the configured Admin, `[governance].admin`.** The core records no
+   deployer: every gated door asks `VifiGovernance`, which step 1 deploys. Step 1's calls after
+   that (`bindMetaVifi`, `bindFactory`, `setFactory`, `setFloatStrategy`) are all the Admin's and
+   all once-only, and it refuses any other signer before broadcasting
+   (`"script broadcaster is not governance admin"`).
+
+   The later steps call doors that belong to other roles but check the signer only against
+   `[owner].address`: `setAdapter` (step 3) and `createCurrency` (step 4) are the Curator's, and
+   `setRouter` (step 6) is the Admin's. They work only because the committed `config.toml`
+   appoints one address to every role (caveat 7 in `DESIGN-governance.md`). They also call the
+   Curator's doors directly, so they need `[governance.delays].curator = 0`. A Curator with a
+   delay is refused (`NotAuthorized`) and has to `schedule` then `execute` through
+   `VifiGovernance`, which no script does.
+4. **Testnet appoints one address to every role; production does not.** The committed
+   `config.toml` names one EOA as Admin, Owner, Curator, Allocator and Guardian. Production expects
+   separate holders, with the Admin and Owner as timelock or multisig contracts (caveat 1 in
+   `DESIGN-governance.md`), and nothing on-chain checks either. An EOA Admin or Owner acts
+   instantly, and the Guardian cannot cancel what it does.
+5. ETH for gas on the target chain. Measured on Sepolia: about 0.0002 ETH for steps 0 and 1
    together.
-4. On mainnet, USDC for the float, at least the provision plus the `zeta` buffer (100,000 USDC
+6. On mainnet, USDC for the float, at least the provision plus the `zeta` buffer (100,000 USDC
    with the committed `config/ngn.config.toml`). On testnet no USDC is needed: step 0 mints a
-   million to the deployer.
+   million to the signing account.
 
 ## Step 0, mocks (Base Sepolia only)
 
@@ -74,10 +91,10 @@ make deploy-mocks          CHAIN_ID=84532
 ```
 
 Deploys the four dependencies Base Sepolia does not have: `MockUSDC` (6 dp, open mint, mints a
-million to the deployer), `MockAggregator` for the NGN/USD feed (8 dp, opens at 75,576,
+million to the signing account), `MockAggregator` for the NGN/USD feed (8 dp, opens at 75,576,
 `autoRefresh` so it never goes stale), `MockFiat` for the rwaFiat leg (cNGN, 6 dp, open mint, mints
-a starter balance to the deployer), and `MockERC4626`, a plain OpenZeppelin vault over the mock USDC
-as the AYC venue.
+a starter balance to the signing account), and `MockERC4626`, a plain OpenZeppelin vault over the
+mock USDC as the AYC venue.
 
 Refuses a chain whose network config maps a real USDC or AYC vault (so Base mainnet), and any
 sender but `[owner].address`. Prints `USDC=` and `VAULT=`, which are steps 1's and 3's arguments,
@@ -93,9 +110,13 @@ make deploy-vifi-simulate CHAIN_ID=84532 USDC=<MockUSDC>   # or 8453
 make deploy-vifi          CHAIN_ID=84532 USDC=<MockUSDC>
 ```
 
-Deploys, in one broadcast: the three delegatecalled libraries, `MetaVifi` (the singleton core),
-`ViFiFactory` bound to it, and `MetaVifiFloatStrategy`, which is the `vifiUSDC` an LP deposits
-into, bound to the core.
+Deploys, in one broadcast: the three delegatecalled libraries, `VifiGovernance` (the role table),
+`MetaVifi` (the singleton core), `ViFiFactory` bound to it, and `MetaVifiFloatStrategy`, which is
+the `vifiUSDC` an LP deposits into, bound to the core.
+
+`VifiGovernance` comes first because the core takes its address as a constructor immutable and
+cannot be re-pointed. Its constructor appoints the five holders from `[governance]`, and
+`bindMetaVifi` and `bindFactory` then write the role-to-selector table before any gated call.
 
 `USDC=` is the escrow asset, resolved by the per-chain rule: unset on Base mainnet (Circle's USDC),
 step 0's `MockUSDC` on Base Sepolia, which is what lets the testnet fund a mainnet-sized provision.
@@ -108,9 +129,11 @@ deterministic-deployment proxy and patches the addresses in, which is why no `--
 appears anywhere. A redeploy reuses the same addresses. Pinning a wrong address via `--libraries`
 is refused by `Deploy.checkLibraryLinks`.
 
-Guards, all before the first transaction: sender equals `[owner].address`; the escrow asset
-resolves and holds code; the network's PoolManager and PositionManager hold code; Yearn's TokenizedStrategy
-singleton holds code; the three libraries are linked. Reads `[owner].address` and `[core].rr_max`.
+Guards, all before the first transaction: sender equals `[owner].address` and
+`[governance].admin`; the escrow asset resolves and holds code; the network's PoolManager and
+PositionManager hold code; Yearn's TokenizedStrategy singleton holds code; the three libraries are
+linked. Reads `[owner].address`, `[governance]`, `[governance.delays]`, `[governance.windows]`,
+`[governance.caps]`, `[core].rr_max` and `[fees].max_gamma`.
 
 ## Step 2, fund the float
 
@@ -131,8 +154,8 @@ allowance and the vault's `maxDeposit`, prints the shares the deposit would mint
 deposit the wallet or the vault cannot take.
 
 Required before step 4: `createCurrency` draws the whole provision out of the float. Not required
-before step 3. On testnet the USDC is the mock step 0 minted to the deployer; on mainnet, from
-wherever the LP holds it.
+before step 3. On testnet the USDC is the mock step 0 minted to the signing account; on mainnet,
+from wherever the LP holds it.
 
 ## Step 3, enrol the AYC venue
 
@@ -148,7 +171,8 @@ step 0 mock on Base Sepolia. The adapter's asset is read off
 the core, and its constructor refuses a vault whose `asset()` is not that USDC, so a mismatched
 vault fails at construction rather than at the first deposit.
 
-`setAdapter` is one-shot: a second call reverts and there is no re-point. Reads
+`setAdapter` is one-shot: a second call reverts and there is no re-point. It is the Curator's
+door, so the signer must hold the Curator role with no execution delay (see Prerequisites). Reads
 `[owner].address` and `[ayc].max_gain_bps`.
 
 ## Step 4, create the currency
@@ -163,6 +187,10 @@ Deploys `ChainlinkRateSource` over the chain's `oracle` and `SSAMMHook` at its m
 `factory.createCurrency`. That call deploys the vFiat (the FT) and the RT, opens both pools, mints
 the vpAMM position through the PositionManager, sends the Issuer their `W_F` of vFiat and draws the
 provision from the float.
+
+`createCurrency` is the Curator's door, so the signer must hold the Curator role with no execution
+delay (see Prerequisites). Reads `[owner].address` and `[oracle].max_age`, the rate source's
+staleness bound, from `config.toml`.
 
 The `-simulate` twin is the currency-file validator: it echoes every resolved value and runs
 `GenesisMath`'s refusals (a zero premium, an infeasible premium) before anything is deployed. Run
@@ -216,13 +244,14 @@ make deploy-router-simulate CORE=<MetaVifi> CHAIN_ID=84532
 make deploy-router          CORE=<MetaVifi> CHAIN_ID=84532
 ```
 
-Deploys `ViFiRouter` and calls the one-shot `MetaVifi.setRouter` in the same broadcast. It can run
-any time after step 1 and is independent of steps 2 to 5, but it is the only door for user flows:
-`expansion` and `contraction` are `onlyRouter`, so until it is bound nothing can mint or exit and
-`usdcToFiat` / `fiatToUsdc` are unreachable.
+Deploys `ViFiRouter` and calls the one-shot, Admin-gated `MetaVifi.setRouter` in the same
+broadcast, so the signer must be the Admin (see Prerequisites). It can run any time after step 1
+and is independent of steps 2 to 5, but it is the only door for user flows: `expansion` and
+`contraction` are `onlyRouter`, so until it is bound nothing can mint or exit and `usdcToFiat` /
+`fiatToUsdc` are unreachable.
 
 No per-currency wiring follows it. The core approves the router inside each `expansion` and
-`contraction` (`src/MetaVifi.sol:650`, `:774`), so a currency created before the router existed
+`contraction` (`src/MetaVifi.sol:1001`, `:1126`), so a currency created before the router existed
 works as soon as the binding lands. The routes themselves are permissionless: a test round trip is
 one `cast send` each way, with `minFiatOut` / `minUsdcOut` as the only caller-chosen bounds.
 
@@ -253,7 +282,14 @@ the position's `tokenId`.
 
 | File | Key | Read by | Meaning |
 |---|---|---|---|
-| `config.toml` | `[owner].address` | every step | the signing key, and the core's permanent `deployer` |
+| `config.toml` | `[owner].address` | every step | the signing key every script checks; must equal `[governance].admin` |
+| `config.toml` | `[governance]` `admin`, `owner`, `curator`, `allocator`, `guardian` | step 1 | the five role holders; the committed file names one address for all five |
+| `config.toml` | `[governance.delays]` `curator`, `grant` | step 1 | the Curator's execution delay; the delay before any new appointment takes effect |
+| `config.toml` | `[governance.windows]` `admission_execution`, `pause_max`, `defend_window` | step 1 | how long a scheduled call stays executable; the longest single Guardian pause; the period the Allocator's defend cap is measured over |
+| `config.toml` | `[governance.caps].defend_cap_bps` | step 1 | the share of `E_U` the Allocator may spend on defends per window |
+| `config.toml` | `[governance.todo]` | nothing | an index of settings governance will own, with their issues; not configuration |
+| `config.toml` | `[fees].max_gamma` | step 1 | the factory's ceiling on a currency's fee rate `gamma`, WAD |
+| `config.toml` | `[oracle].max_age` | step 4 | canon's `tau_stale`: how old a rate print may be before the rate source refuses it |
 | `config.toml` | `[core].rr_max` | step 1 | canon's `RR^max`, WAD; `convertExcessHeadroom` harvests above it |
 | `config.toml` | `[ayc].max_gain_bps` | step 3 | ceiling on a venue's reported gain over its cost basis |
 | `config.toml` | `[ayc].susds_max_premium_bps` | nothing here | belongs to `SusdsAdapter`, which no script deploys |

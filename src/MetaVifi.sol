@@ -235,7 +235,7 @@ contract MetaVifi is IMetaVifi {
     error NotAuthorized(address caller, bytes4 selector);
     /// @notice The Guardian has stopped the whole singleton until `until`.
     /// @notice IT IS NOT I2's PAUSE AND THE TWO SHARE NOTHING BUT A WORD. Canon's s4, at
-    /// `MetaVifi:2275`, is a FUNDING-RULE clamp: when the convergence purse is spent, `lambda`
+    /// `MetaVifi:2738`, is a FUNDING-RULE clamp: when the convergence purse is spent, `lambda`
     /// stops crediting new issuance and the state canon calls PAUSE arms itself out of
     /// arithmetic, with no role, no duration and no operator. This one is a role-held emergency
     /// stop with a deadline. A reader who conflates them will look for a Guardian behind an s4
@@ -2728,7 +2728,8 @@ contract MetaVifi is IMetaVifi {
     /// @dev `n` IS FIXED AT 1 AND NOT CURATOR-SET, AND THAT IS THE GAP. Canon makes the
     /// calculation a designated policy surface, configurable per currency within deploy-time
     /// caps (`:236`); no governed setter for `n` exists yet (`funding_n`, #82, in
-    /// `[governance.todo]`), so the standard rule is hardcoded here and the configurability is what a production core owes on top.
+    /// `[governance.todo]`), so the standard rule is hardcoded here and the configurability is
+    /// what a production core owes on top.
     /// @dev I1 (`:229`) IS SATISFIED IDENTICALLY RATHER THAN CLAMPED. The invariant is
     /// `(lambda - 1)(FR - 1) >= 0` with `lambda = 1` exactly at `FR = 1`; at `lambda = FR`
     /// both factors are the same number, so the product is a square and the equality case is

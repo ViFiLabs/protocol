@@ -177,8 +177,10 @@ defend_window       = 86400
 # and it would freeze the Allocator's defend entirely on a deployment that reads
 # as fully wired.
 #
-# The Curator is not bound by this at all - it passes the cap by design and does
-# not consume the accumulator. That is the escalation, not an exemption.
+# A curator-only principal never meets this cap: it cannot reach
+# deployHubToHeadroom at all. A principal the owner has appointed to BOTH roles
+# passes it on a direct call and does not consume the accumulator. That is the
+# escalation, not an exemption; see the [governance] caveats above.
 [governance.caps]
 defend_cap_bps = 2_500
 
@@ -254,7 +256,7 @@ susds_max_premium_bps = 2_000
 # ViFiFactory.MAX_GAMMA is the same 5%, so config can only tighten it (D77).
 #
 # gamma IS IN WAD WHILE THE alpha/beta SHARE IS IN BPS, on purpose rather than by
-# accident (MetaVifi:309): gamma is a RATE applied to an amount, alpha is a share
+# accident (MetaVifi:395): gamma is a RATE applied to an amount, alpha is a share
 # of the resulting fee.
 #
 # Deploy.resolveMaxGamma does not guard either end - ViFiFactory's constructor

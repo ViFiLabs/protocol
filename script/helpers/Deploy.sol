@@ -460,8 +460,8 @@ library Deploy {
     /// @notice Binds the factory to the core, one-shot and permanently.
     /// @dev A SEPARATE FUNCTION FROM `factory` BECAUSE IT IS A SEPARATE TRANSACTION, and one
     /// that must be in the same broadcast: `setFactory` is Admin-gated and one-shot, so if the
-    /// deploy ends before it runs, only the Admin can ever bind a factory. Split so a test can drive the two halves apart and prove the
-    /// binder's own refusals.
+    /// deploy ends before it runs, only the Admin can ever bind a factory. Split so a test can
+    /// drive the two halves apart and prove the binder's own refusals.
     /// @dev No readback of `meta.factory()`: `setFactory` reverts `FactoryAlreadySet` on a
     /// second call and `ZeroFactory` on the empty one, so a successful call has already
     /// proven the write.
@@ -531,7 +531,7 @@ library Deploy {
     /// `expansion` and `contraction` are `onlyRouter`.
     /// @dev NO PER-CURRENCY WIRING FOLLOWS IT, which is a property of the core rather than of
     /// this recipe: `expansion` and `contraction` approve the router per call
-    /// (`src/MetaVifi.sol:650`, `:774`), so a currency created before the router existed works
+    /// (`src/MetaVifi.sol:1001`, `:1126`), so a currency created before the router existed works
     /// the moment this binding lands.
     /// @dev No readback of `meta.router()`: `setRouter` reverts `RouterAlreadySet` on a second
     /// call and `ZeroRouter` on the empty one, so a successful call has already proven the write.

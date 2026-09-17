@@ -76,7 +76,7 @@ interface IMetaVifi {
      *         `isPaused` does, rather than by which event arrived.
      * @dev    NOT RELATED TO I2's PAUSE. `MetaVifi`'s funding rule has a state canon calls s4,
      *         also named "PAUSE", which clamps issuance when the convergence purse is spent
-     *         (`MetaVifi:2275`). That one is arithmetic on `lambda`: it arms and disarms
+     *         (`MetaVifi:2738`). That one is arithmetic on `lambda`: it arms and disarms
      *         itself, has no duration, no scope and no actor, and emits nothing. An indexer
      *         that treated this event as an s4 transition would report a Guardian action every
      *         time the purse moved, and would miss every real s4 transition.
