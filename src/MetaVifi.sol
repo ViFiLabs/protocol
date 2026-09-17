@@ -511,9 +511,9 @@ contract MetaVifi is IMetaVifi {
     /// @dev A CONSTRUCTOR IMMUTABLE RATHER THAN A GOVERNED SETTER, and that is the scope
     /// boundary rather than a claim about canon. Canon calls the convert leg "keeper —
     /// mechanical, a cap not a judgment" (`core-maths.md:419`), which makes `RR^max` the
-    /// judgment: a Curator parameter inside deploy-time bounds (Definition 6). RBAC is
-    /// deliberately out of scope here, so the parameter is frozen at construction — a
-    /// setter would be inventing the governance role this POC declined to build.
+    /// judgment: a Curator parameter inside deploy-time bounds (Definition 6). The governance
+    /// layer gates doors but adds no parameter setter, so the parameter is still frozen at
+    /// construction; a Curator-gated setter for it is not built.
     /// @dev FLOORED AT WAD BY THE CONSTRUCTOR. Canon's I2 makes `RR = 1` a floor and not a
     /// band ("the pause cannot re-arm below `RR = 1`", `core-maths.md:236`), so a cap under
     /// par would have P5 harvest the convergence purse past empty and into the escrow
@@ -908,8 +908,8 @@ contract MetaVifi is IMetaVifi {
 
     /// @notice One-time binding of the float strategy. The core is constructed before
     /// the strategy exists (the strategy's constructor takes the core), so this can't be
-    /// a constructor argument. Callable only by the deploying address, and only once —
-    /// the float custodies real USDC, so nothing may re-point it afterward.
+    /// a constructor argument. Admin-gated, and callable only once — the float custodies
+    /// real USDC, so nothing may re-point it afterward, the Admin included.
     function setFloatStrategy(address strategy) external onlyGovernance {
         if (floatStrategy != address(0)) revert FloatStrategyAlreadySet();
         if (strategy == address(0)) revert ZeroFloatStrategy();
@@ -917,7 +917,7 @@ contract MetaVifi is IMetaVifi {
     }
 
     /// @notice One-time binding of the currency factory. Mirrors setFloatStrategy exactly:
-    /// callable only by the deploying address, and only once — registerCurrency
+    /// Admin-gated, and callable only once — registerCurrency
     /// moves real USDC out of the float, so nothing may re-point it afterward.
     function setFactory(address factory_) external onlyGovernance {
         if (factory != address(0)) revert FactoryAlreadySet();
@@ -926,7 +926,7 @@ contract MetaVifi is IMetaVifi {
     }
 
     /// @notice One-time binding of the router. Mirrors setFactory and setFloatStrategy
-    /// exactly: callable only by the deploying address, and only once — the router is the
+    /// exactly: Admin-gated, and callable only once — the router is the
     /// only address that may mint claims against escrow, so nothing may re-point it.
     function setRouter(address router_) external onlyGovernance {
         if (router != address(0)) revert RouterAlreadySet();
@@ -934,8 +934,9 @@ contract MetaVifi is IMetaVifi {
         router = router_;
     }
 
-    /// @notice One-time binding of the AYC venue. Mirrors setFactory and setRouter exactly:
-    /// callable only by the deploying address, and only once — the venue custodies real
+    /// @notice One-time binding of the AYC venue. Once-only like setFactory and setRouter, but
+    /// Curator-gated rather than Admin-gated: canon lists an adapter as a Curator admission
+    /// (`listAdapter`, `vificore:1595`). Callable only once — the venue custodies real
     /// dollars the core must be able to pay back out, so nothing may re-point it and strand
     /// them at the old one.
     function setAdapter(address adapter_) external onlyGovernance {
@@ -1208,10 +1209,9 @@ contract MetaVifi is IMetaVifi {
     /// `registerCurrency`. No `_fund` call and no friction line, because no dollars leave —
     /// `_fund` exists to make the ASSETS follow a bucket out of the contract, and nothing
     /// here goes out.
-    /// @dev DEPLOYER-GATED, NOT `onlyFloatStrategy`. Canon's actor for this row is the
-    /// Allocator (`core-maths.md:605`), which this POC does not have — it carries no RBAC at
-    /// all. Of the gates that exist, the deployer's is the one this belongs to: `deployIdle`
-    /// already takes it as an OPERATION rather than a pointer, so this is not once-only either.
+    /// @dev ALLOCATOR-GATED, NOT `onlyFloatStrategy`. Canon's actor for this row is the
+    /// Allocator (`core-maths.md:605`), and `VifiGovernance.bindMetaVifi` maps this door to that
+    /// role. It is an OPERATION rather than a pointer, as `deployIdle` is, so it is not once-only.
     /// `onlyFloatStrategy` would be the wrong reading — that gate
     /// exists to make the Yearn vault the only thing that can move float IN AND OUT of the
     /// protocol, and this moves float neither in nor out.
@@ -1304,9 +1304,9 @@ contract MetaVifi is IMetaVifi {
     /// a mint above the protocol rate dilutes the circulating claim `V_F(W_F)` and the
     /// difference accrues to the vault — and calling that a defect would be calling canon's
     /// funding rule one.
-    /// @dev DEPLOYER-GATED, for `pushToHub`'s reasons and no others: canon's actor is the
-    /// Allocator (`:603`, the P7 row's actor column), this POC has no RBAC, and of the gates that exist the deployer's
-    /// is the one an operation rather than a pointer takes.
+    /// @dev ALLOCATOR-GATED, for `pushToHub`'s reasons and no others: canon's actor is the
+    /// Allocator (`:603`, the P7 row's actor column), and this is an operation rather than a
+    /// pointer, so it is repeatable.
     /// @dev BOUNDED BY `c.hU` AND REVERTING WITH `PullExceedsHub`, the same error
     /// `pullFromHub` carries, rather than a near-duplicate: this is a second claim on the one
     /// hub ledger, exactly as `pushToHub` is a third claim on the one float ledger and
@@ -1420,11 +1420,12 @@ contract MetaVifi is IMetaVifi {
     /// swapped: `navL()` adds `hU` and `C_U` per currency, both at par and both outside the
     /// `USDC_TO_WAD` truncation the two marks share, so `-d` on the first and `+d` on the
     /// second cancel exactly with no rounding anywhere on the path.
-    /// @dev DEPLOYER-GATED, unlike `convertExcessHeadroom` below, and canon draws that line
+    /// @dev ALLOCATOR-GATED, unlike `convertExcessHeadroom` below, and canon draws that line
     /// itself. P6's actor column is **governance** (`:602`) because the deploy is "a *spend*
     /// of the capital owners' money in defense of a strengthening currency, gated
-    /// accordingly" (`:420`); P5's is a keeper. This POC has no RBAC, so the spend takes the
-    /// deployer gate `pushToHub` and `addDepth` take — an operation rather than a pointer.
+    /// accordingly" (`:420`); P5's is a keeper. `VifiGovernance.bindMetaVifi` maps this door to
+    /// the Allocator, as it maps `pushToHub` and `addDepth`, and the body adds the defend cap and
+    /// the one principal that passes it.
     /// @dev BOUNDED BY `c.hU` AND REVERTING `PullExceedsHub`, the third claim on the one hub
     /// ledger after `pullFromHub` and `addDepth`, and reusing their error for the same reason
     /// they share it rather than a near-duplicate.
@@ -1543,8 +1544,8 @@ contract MetaVifi is IMetaVifi {
     }
 
     /// @notice Moves idle USDC out of the core and into the AYC venue, where it earns.
-    /// @dev Deployer-gated and repeatable — an OPERATION, not a pointer, so it takes the
-    /// deployer gate without the once-only clause, the same shape as `seedVpamm`.
+    /// @dev Allocator-gated and repeatable — an OPERATION, not a pointer, so it carries no
+    /// once-only clause, the same shape as `pushToHub` and `addDepth`.
     /// @dev NOT bounded by `aU`. Canon `core-maths.md:89` makes the asset side a POOLED mix
     /// every bucket holds a pro-rata claim on, so the dollars standing behind `sU` are as
     /// deployable as the float's — bounding this at the float would leave every currency's
@@ -1733,9 +1734,9 @@ contract MetaVifi is IMetaVifi {
         // What this does NOT change is the `CurrencyExists` window: the check is at the top
         // and the publish is now after the unlock, so a re-entrant `registerCurrency` at the
         // same id would still push `id` into `currencyIds` twice and make nav double-count.
-        // That needs the bound factory, which is itself deployer-gated and once-only, and
-        // the old ordering was no safer under that assumption — it produced the same double
-        // push. Closing it properly is a guard, not an ordering.
+        // That needs the bound factory, which the Admin binds once and whose one door is
+        // Curator-gated, and the old ordering was no safer under that assumption — it
+        // produced the same double push. Closing it properly is a guard, not an ordering.
         //
         // `sU` is Theorem 1's P0 mint-leg row, `Delta S_U = +(1-zeta)*Delta^gen_U`
         // (`core-maths.md:596`) — exactly the mint leg's draw, and the buffer is not in it
@@ -1881,9 +1882,9 @@ contract MetaVifi is IMetaVifi {
     /// `residual > vaultClaim`: an unbooked impairment past the WHOLE protocol-wide Vault claim,
     /// driven by `aycValue()`, an ERC-4626 share price a donation only pushes UP and a withdrawal
     /// leaves flat. So this escalates an existing solvency event into the wrong VFEs bearing it;
-    /// it cannot manufacture one. Closing it properly means RBAC on this entrypoint (deferred
-    /// POC-wide) or a vpAMM hook -- a decision above this contract, and the same
-    /// decision `terminate` is waiting on.
+    /// it cannot manufacture one. Closing it properly means a role gate on this entrypoint, which
+    /// `VifiGovernance` could hold but `bindMetaVifi` does not map, or a vpAMM hook -- a decision
+    /// above this contract, and the same decision `terminate` is waiting on.
     /// @dev ITS COST IS LINEAR IN THE REGISTRY AND THE CONSTANT IS A NEWTON SOLVE. `liquidCapacity`
     /// calls `residualDepth`, which runs `ExitMath.optimalR`; the denominator pass pays one per
     /// VFE, pass 0 pays a second, the sweep a third when it runs, and each `AirlockLib.removeDepth` a
@@ -1941,11 +1942,12 @@ contract MetaVifi is IMetaVifi {
     /// circulating fiat falls to zero retains no `W_F`-service reserve" (`:406`) — a venue that
     /// has stopped quoting has stopped needing one either. The senior claim is not abandoned
     /// with it; it moves off the pool and onto the escrow at the locked rate (Step 2, `:862`).
-    /// @dev PERMISSIONLESS, and canon is the reason rather than this POC's RBAC gap.
-    /// `:429`: execution of this stage is "**mandatory and unvetoable** (keeper/Allocator
+    /// @dev THE COLLATERAL ARM IS PERMISSIONLESS, and canon is the reason rather than a missing
+    /// gate. `:429`: execution of this stage is "**mandatory and unvetoable** (keeper/Allocator
     /// mechanics): the stage exists to protect senior claimants, and seniority is not
-    /// discretionary". A deployer gate here would make the protection revocable by the one
-    /// party whose junior claim it is spent on. What keeps it safe is the guard, not a role:
+    /// discretionary". A role gate on this arm would make the protection revocable by that
+    /// role's holder. The governance arm the body checks first is a second door beside this
+    /// one, not a gate in front of it. What keeps this arm safe is the guard, not a role:
     /// nothing below can be reached while the VFE is still a functioning venue.
     /// @dev THE GUARD IS CANON'S PRO-RATA PREDICATE, AND NOTHING WEAKER. Canon's trigger is a
     /// VFE that "must dip past its liquid
@@ -2032,8 +2034,9 @@ contract MetaVifi is IMetaVifi {
     /// unbooked impairment past the WHOLE protocol-wide Vault claim; `residual` is driven by
     /// `aycValue()`, an ERC-4626 share price, which a donation only pushes UP and a withdrawal
     /// leaves flat. So this escalates an existing solvency event into the wrong VFE being
-    /// closed; it cannot manufacture one. Closing it properly means RBAC on this entrypoint
-    /// (deferred POC-wide) or a vpAMM hook — a decision above this contract.
+    /// closed; it cannot manufacture one. Closing it properly means a role gate on this
+    /// entrypoint, which `VifiGovernance` could hold but `bindMetaVifi` does not map, or a vpAMM
+    /// hook — a decision above this contract.
     /// @dev THE VAULT TAKES `C_U`, AND THAT IS CANON RATHER THAN A LIBERTY WITH IT. `C_U` is a
     /// term of `NAV_LP` — `NAV_LP = Q_U + C_U + H_U + V_R(X_R) + V_F(Y_F) + V_F(Z_F) + V_R(Z_R)`
     /// (`core-maths.md:853`, restated at `:661`) — and `NAV_LP` is the Vault's junior claim in
@@ -2724,8 +2727,8 @@ contract MetaVifi is IMetaVifi {
     /// oracles, which is precisely the drift `FR` exists to measure.
     /// @dev `n` IS FIXED AT 1 AND NOT CURATOR-SET, AND THAT IS THE GAP. Canon makes the
     /// calculation a designated policy surface, configurable per currency within deploy-time
-    /// caps (`:236`); this POC has no RBAC, so the standard rule is
-    /// hardcoded here and the configurability is what a production core owes on top.
+    /// caps (`:236`); no governed setter for `n` exists yet (`funding_n`, #82, in
+    /// `[governance.todo]`), so the standard rule is hardcoded here and the configurability is what a production core owes on top.
     /// @dev I1 (`:229`) IS SATISFIED IDENTICALLY RATHER THAN CLAMPED. The invariant is
     /// `(lambda - 1)(FR - 1) >= 0` with `lambda = 1` exactly at `FR = 1`; at `lambda = FR`
     /// both factors are the same number, so the product is a square and the equality case is
