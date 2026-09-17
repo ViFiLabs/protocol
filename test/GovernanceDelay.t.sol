@@ -23,6 +23,7 @@ import {IAccessManager} from "@openzeppelin/contracts/access/manager/IAccessMana
 contract GovernanceDelayTest is ForkFixture {
     MetaVifi internal meta;
 
+    address internal admin = makeAddr("admin");
     address internal owner = makeAddr("owner");
     address internal curator = makeAddr("curator");
     address internal allocator = makeAddr("allocator");
@@ -39,10 +40,11 @@ contract GovernanceDelayTest is ForkFixture {
         super.setUp();
 
         governance = new VifiGovernance(
-            VifiGovernance.Appointment({owner: owner, curator: curator, allocator: allocator, guardian: guardian}),
-            VifiGovernance.Delays({curator: CURATOR_DELAY, allocator: 0, guardian: 0, owner: 0, grant: 0}),
-            EXECUTION_WINDOW,
-            5 days
+            VifiGovernance.Appointment({
+                admin: admin, owner: owner, curator: curator, allocator: allocator, guardian: guardian
+            }),
+            VifiGovernance.Delays({curator: CURATOR_DELAY, grant: CURATOR_DELAY}),
+            EXECUTION_WINDOW
         );
         meta = new MetaVifi(
             Addresses.USDC,
@@ -55,7 +57,7 @@ contract GovernanceDelayTest is ForkFixture {
             DEFEND_CAP_BPS
         );
 
-        vm.prank(owner);
+        vm.prank(admin);
         governance.bindMetaVifi(address(meta));
     }
 

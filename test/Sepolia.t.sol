@@ -130,11 +130,14 @@ contract SepoliaDeploymentTest is Test {
         // boundaries themselves are asserted in `GovernanceGates.t.sol`, not in a deploy rehearsal.
         VifiGovernance governance = Deploy.governance(
             VifiGovernance.Appointment({
-                owner: address(this), curator: address(this), allocator: address(this), guardian: address(this)
+                admin: address(this),
+                owner: address(this),
+                curator: address(this),
+                allocator: address(this),
+                guardian: address(this)
             }),
-            VifiGovernance.Delays({curator: 0, allocator: 0, guardian: 0, owner: 0, grant: 0}),
-            1 days,
-            5 days
+            VifiGovernance.Delays({curator: 0, grant: 0}),
+            1 days
         );
         meta = Deploy.metaVifi(RR_MAX, address(usdc), address(governance), PAUSE_MAX, DEFEND_WINDOW, DEFEND_CAP_BPS);
         factory = Deploy.factory(meta, MAX_GAMMA);

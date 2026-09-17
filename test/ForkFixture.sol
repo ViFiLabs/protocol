@@ -86,22 +86,23 @@ abstract contract ForkFixture is Test {
         vm.createSelectFork(vm.envString("RPC_BASE"), Addresses.FORK_BLOCK);
     }
 
-    /// @notice A `VifiGovernance` appointing one address to all four roles.
+    /// @notice A `VifiGovernance` appointing one address to all five roles.
     /// @dev THE SINGLE-HOLDER SHAPE IS WHAT KEEPS THE SUITE ABOUT WHAT IT IS ABOUT. Before M11
     /// every privileged door took one `deployer` key, and every suite drove them from the test
-    /// contract. Appointing that same address to all four roles preserves exactly that, so a
+    /// contract. Appointing that same address to all five roles preserves exactly that, so a
     /// test about the impairment waterfall does not acquire an opinion about role separation.
     /// The role BOUNDARIES are asserted in `test/GovernanceGates.t.sol`, against a deployment
-    /// that holds four distinct addresses -- which is the only place they belong.
+    /// that holds five distinct addresses -- which is the only place they belong.
     /// @dev A FRESH ONE PER CORE, because `bindMetaVifi` is write-once: a suite that deploys two
     /// cores needs two role tables, and sharing one would silently leave the second core's
     /// selectors at the `ADMIN_ROLE` default.
     function _deployGovernance(address holder) internal returns (VifiGovernance) {
         return new VifiGovernance(
-            VifiGovernance.Appointment({owner: holder, curator: holder, allocator: holder, guardian: holder}),
-            VifiGovernance.Delays({curator: 0, allocator: 0, guardian: 0, owner: 0, grant: 0}),
-            1 days,
-            5 days
+            VifiGovernance.Appointment({
+                admin: holder, owner: holder, curator: holder, allocator: holder, guardian: holder
+            }),
+            VifiGovernance.Delays({curator: 0, grant: 0}),
+            1 days
         );
     }
 

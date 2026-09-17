@@ -12,18 +12,10 @@ pragma solidity 0.8.30;
 /// escalation would quietly stop working. Declaring the inheritance makes that a build error.
 /// @dev THE ROLE CHECKS ARE NOT HERE. `canCall` is `AccessManager`'s own ABI and the gates read it
 /// through `IAccessManager`; this carries only the named veneer, which is ViFi's.
+/// @dev IT CARRIES ONE PREDICATE BECAUSE ONE HAS CONSUMERS. The Owner, Allocator and Guardian
+/// predicates were removed when nothing read them; a predicate nothing calls is ABI surface a
+/// reviewer has to reason about for no protocol benefit. Add one back when a contract needs it.
 interface IVifiGovernance {
-    /// @notice Whether `account` holds canon's Owner role, `AccessManager.ADMIN_ROLE`.
-    /// @dev THE OWNER MAY APPOINT, NOT ACT (D81). `AccessManager.hasRole` is plain membership
-    /// with no admin fallthrough, so an address this reports true for is NOT thereby admitted at
-    /// a Curator-gated or Allocator-gated door — it must grant itself that role first, which is a
-    /// transaction and an event rather than a silent path through every gate.
-    /// @dev THAT IS CANON RATHER THAN A LIMITATION. The governance spec's Owner row reads "the
-    /// root of the appointment tree; holds no operational power", so a consumer reading this
-    /// predicate must NOT treat a true answer as authority over anything but the appointment
-    /// surface.
-    function isOwner(address account) external view returns (bool);
-
     /// @notice Whether `account` holds canon's Curator role: parameters, admissions, the
     /// escalated defend, and the governance arm of `terminate`.
     /// @dev IT IS A PREDICATE AND NOT AN ADDRESS GETTER, deliberately. `AccessManager` stores a
@@ -31,16 +23,8 @@ interface IVifiGovernance {
     /// `curator()` returning one address would be a register maintained beside that set, and a
     /// lie the moment a second holder existed. Reading membership cannot disagree with the store
     /// and follows a rotation in the same transaction.
+    /// @dev A `true` ANSWER IS MEMBERSHIP, NOT A PERMISSION CHECK. The Curator also holds
+    /// `ALLOCATOR_ROLE`, and whether any holder may call a given door right now is `canCall`'s
+    /// question -- which also accounts for execution delay, where this does not.
     function isCurator(address account) external view returns (bool);
-
-    /// @notice Whether `account` holds canon's Allocator role: the deploy and withdraw surface.
-    /// @dev THE CURATOR HOLDS IT TOO, by construction rather than by accident. `AccessManager`
-    /// maps one selector to exactly one role id, while canon wants `deployHubToHeadroom` open to
-    /// the Allocator within its cap and to the Curator above it; the selector takes the
-    /// Allocator's role and the core skips its cap for a caller `isCurator` admits.
-    function isAllocator(address account) external view returns (bool);
-
-    /// @notice Whether `account` holds canon's Guardian role: the pause, the co-sign, and the
-    /// veto (`AccessManager.cancel`, reached through `setRoleGuardian`).
-    function isGuardian(address account) external view returns (bool);
 }

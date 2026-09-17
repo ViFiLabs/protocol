@@ -156,7 +156,6 @@ contract DeployVifi is Script {
         VifiGovernance.Appointment memory appointment = Deploy.resolveGovernance(config);
         VifiGovernance.Delays memory delays = Deploy.resolveDelays(config);
         uint32 executionWindow = Deploy.resolveExecutionWindow(config);
-        uint32 minSetback = Deploy.resolveMinSetback(config);
         uint256 pauseMax = Deploy.resolvePauseMax(config);
         uint256 defendWindow = Deploy.resolveDefendWindow(config);
         uint256 defendCapBps = Deploy.resolveDefendCapBps(config);
@@ -165,20 +164,20 @@ contract DeployVifi is Script {
         // Every guard runs BEFORE the broadcast, because every one of them guards an input
         // that is free at the invocation layer rather than one a constructor rejects.
         //
-        // The sender check is the load-bearing one, and M11 made it MORE load-bearing rather
-        // than less. The signer no longer becomes the core's `deployer` — the core asks
-        // `VifiGovernance` instead — but every wiring call this script sends is the Owner's:
-        // `bindMetaVifi`, `bindFactory` and the three one-shot pointer binders. Each is
-        // once-only. A deploy signed by the wrong keystore account therefore produces a
-        // protocol nobody can finish wiring and nothing can re-point, exactly as before.
+        // The sender check is the load-bearing one. The signer no longer becomes the core's
+        // `deployer` — the core asks `VifiGovernance` instead — but every wiring call this script
+        // sends is STRUCTURAL and once-only: `bindMetaVifi`, `bindFactory`, `setFactory` and
+        // `setFloatStrategy`. A deploy signed by the wrong keystore account therefore produces a
+        // protocol nobody can finish wiring and nothing can re-point.
         require(msg.sender == owner, "script broadcaster is not owner");
 
-        // And the signer must be the address the role table calls Owner, not merely the
-        // address `[owner]` names. They are two keys in two sections and nothing but this line
-        // holds them together: an appointment that named a Safe while the deploy ran from an
-        // operator EOA would broadcast, deploy, and then revert on the first binder — after
-        // `new MetaVifi` had already burned the governance address into an immutable.
-        require(msg.sender == appointment.owner, "script broadcaster is not governance owner");
+        // And the signer must be the address the role table calls ADMIN — not the Owner. Every
+        // call above is the Admin's; the Owner holds no door on the core. They are two keys in two
+        // sections and nothing but this line holds them together: an appointment that named a
+        // Safe while the deploy ran from an operator EOA would broadcast, deploy, and then revert
+        // on the first binder — after `new MetaVifi` had already burned the governance address
+        // into an immutable with no `setAuthority` to repoint it.
+        require(msg.sender == appointment.admin, "script broadcaster is not governance admin");
         Deploy.checkRentedInfra();
         Deploy.checkYearnSingleton();
         Deploy.checkLibraryLinks();
@@ -196,16 +195,16 @@ contract DeployVifi is Script {
         vm.startBroadcast(owner);
         // Governance first: the core takes its address as a constructor immutable and there is
         // no `setAuthority`, so the order is a constraint rather than a preference.
-        VifiGovernance governance = Deploy.governance(appointment, delays, executionWindow, minSetback);
+        VifiGovernance governance = Deploy.governance(appointment, delays, executionWindow);
         MetaVifi metaVifi = Deploy.metaVifi(rrMax, usdc, address(governance), pauseMax, defendWindow, defendCapBps);
         ViFiFactory factory = Deploy.factory(metaVifi, maxGamma);
         // The role table, before any gated call. Until it is written every gated selector sits
-        // at AccessManager's `ADMIN_ROLE` default, so the three binders below would still work
-        // (the signer IS the Owner) but the Curator, Allocator and Guardian would reach nothing.
+        // at AccessManager's `ADMIN_ROLE` default, so the binders below would still work (the
+        // signer IS the Admin) but the Curator, Allocator and Guardian would reach nothing.
         Deploy.bindGovernance(governance, metaVifi, factory);
         Deploy.bindFactory(metaVifi, factory);
         // The float layer, in the same broadcast for the same reason the factory binding is:
-        // `setFloatStrategy` is `onlyDeployer` and one-shot, and the strategy cannot be a
+        // `setFloatStrategy` is Admin-gated and one-shot, and the strategy cannot be a
         // constructor argument to the core because its own constructor takes the core.
         MetaVifiFloatStrategy floatStrategy = Deploy.floatStrategy(metaVifi);
         Deploy.bindFloatStrategy(metaVifi, floatStrategy);

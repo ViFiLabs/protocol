@@ -6,66 +6,106 @@ import {IVifiGovernance} from "src/interfaces/IVifiGovernance.sol";
 import {MetaVifi} from "src/MetaVifi.sol";
 import {ViFiFactory} from "src/ViFiFactory.sol";
 
-/// @notice Canon's five-role access model, rented. This contract IS OpenZeppelin's
-/// `AccessManager` (D69) plus the smallest veneer that lets the protocol read canon's roles
-/// instead of role ids: four `uint64` constants, four membership predicates, two overridden
-/// getters and two write-once binders.
+/// @notice The protocol's access model, rented. This contract IS OpenZeppelin's `AccessManager`
+/// (D69) plus the smallest veneer that lets the protocol read its roles by name: four `uint64`
+/// role ids, one membership predicate, one overridden getter and two binders.
 /// @dev THE POINT IS HOW LITTLE IS HERE. Canon describes an admission timelock, a Guardian veto,
-/// a 1-day execution window, per-role delays and a cancellation path. Every one of those is
-/// `AccessManager` state already: the timelock is a role's execution delay, the veto is
-/// `cancel()` reached through `setRoleGuardian`, the window is `expiration()`, and the queue is
-/// `schedule`/`execute`. What this file adds is naming and two numbers.
-/// @dev IT IS A SEPARATE DEPLOYMENT AND NOT A MODULE INSIDE `MetaVifi` (D68). The role store,
-/// the appointment surface and the queue do not fit in the core's EIP-170 margin, and canon
-/// anticipates the move -- the governance spec calls relocating the role store "an EIP-170
-/// (bytecode-size) trade" and "the escape hatch if the core approaches the 24,576-byte limit".
+/// a 1-day execution window and a cancellation path. Every one of those is `AccessManager` state
+/// already: the timelock is a role's execution delay, the veto is `cancel()` reached through
+/// `setRoleGuardian`, the window is `expiration()`, and the queue is `schedule`/`execute`.
+/// @dev IT IS A SEPARATE DEPLOYMENT AND NOT A MODULE INSIDE `MetaVifi` (D68) -- a rent-over-build
+/// choice for audited machinery and one role store a future vault can share, not a move forced
+/// by the byte wall.
 /// @dev `MetaVifi` DOES NOT INHERIT `AccessManaged` AND MUST NOT (D70). `AccessManaged` carries
-/// `setAuthority`, which lets an admin repoint a contract's whole governance layer at a manager
-/// of its choosing -- an upgrade-shaped power over a protocol that is otherwise immutable. The
-/// consumers here hold an immutable pointer at this contract and ask `canCall` instead.
+/// `setAuthority`, which lets an admin repoint a contract's whole governance layer. The consumers
+/// here hold an immutable pointer at this contract and ask `canCall` instead -- which also makes
+/// `updateAuthority` inert against them: the Admin holds that lever, and it reverts, because
+/// `MetaVifi` and `ViFiFactory` have no `setAuthority` for it to call.
 /// @dev THE SCHEDULED PATH NEEDS NO HANDSHAKE ON THE CONSUMER SIDE. `AccessManager.canCall`
-/// returns `immediate = true` when the caller is the manager itself mid-`execute`
-/// (`AccessManager.sol:147-150`), so a consumer's plain `require(immediate)` honours both the
-/// instant path and a scheduled execution delay without a `consumeScheduledOp` round trip.
+/// returns `immediate = true` when the caller is the manager itself mid-`execute`, so a
+/// consumer's plain `require(immediate)` honours both the instant path and a scheduled delay.
+///
+/// # THE TOPOLOGY
+///
+/// Five roles, two tiers of appointment:
+///
+///   ADMIN_ROLE (0) ─┬─ administers ─▶ OWNER_ROLE ─┬─ administers ─▶ CURATOR_ROLE
+///                   │                             └─ administers ─▶ ALLOCATOR_ROLE
+///                   └─ administers ─▶ GUARDIAN_ROLE
+///
+/// The ADMIN holds STRUCTURE: every lever `AccessManager` restricts to `ADMIN_ROLE` by default
+/// (`setRoleAdmin`, `setRoleGuardian`, `setTargetFunctionRole`, `setTargetClosed`,
+/// `setTargetAdminDelay`, `updateAuthority`, `setGrantDelay`, `labelRole`), both binders, and the
+/// three one-shot pointer doors on `MetaVifi`. None of those levers is sealed or overridden here.
+///
+/// The OWNER holds APPOINTMENT and nothing else: it grants and revokes the Curator and the
+/// Allocator. It has no door on `MetaVifi` at all.
+///
+/// THE GUARDIAN IS ADMINISTERED BY THE ADMIN, NOT THE OWNER, and that is the load-bearing edge in
+/// the diagram. Revocation in `AccessManager` is instant. If the Owner administered the Guardian, a
+/// compromised Owner could remove the pause and the veto in the same transaction as whatever it
+/// meant to do next -- the stop would be revocable by the party it exists to stop.
+///
+/// D81, RESTATED FOR THIS TOPOLOGY. Holding `ADMIN_ROLE` or `OWNER_ROLE` is the power to appoint,
+/// not to act: `AccessManager.hasRole` is plain membership with no admin fallthrough. Neither the
+/// Admin nor the Owner passes a Curator- or Allocator-gated door without first being granted that
+/// role, and that grant waits the grant delay. The Admin cannot even appoint a Curator directly:
+/// `CURATOR_ROLE` is administered by the Owner, so the Admin would first have to grant itself
+/// `OWNER_ROLE`.
+///
+/// # CAVEATS, DOCUMENTED RATHER THAN ENFORCED
+///
+/// None of the following has enforcing code. Each would need purpose-built machinery, and the
+/// rule for this layer is that such a gap is documented rather than built.
+///
+/// NO CONTRACT REQUIREMENT ON THE OWNER OR THE ADMIN. Both are expected to be timelock or multisig
+/// contracts, and nothing checks. Both roles carry zero execution delay, so an EOA holder acts
+/// instantly -- and nobody can cancel it, because `cancel` resolves the manager's own functions to
+/// `ADMIN_ROLE`'s guardian, which the Guardian is not. The Guardian's veto covers the Curator and
+/// the Allocator and does not reach either tier above them.
+///
+/// THE EFFECTIVE CURATOR TIMELOCK IS AT MOST THE GRANT DELAY. The Owner may revoke the Curator and
+/// re-grant the same address as a NEW member with any execution delay it likes, waiting only the
+/// grant delay -- `AccessManager._grantRole`'s own comment says as much. So `grant` must be at
+/// least `curator` for the configured Curator delay to mean more than a starting value.
+///
+/// GRANT DELAYS LAND FIVE DAYS AFTER DEPLOYMENT. `_setGrantDelay` goes through `Time.withUpdate`,
+/// which applies `minSetback()` -- OpenZeppelin's `5 days`, not overridden here -- to every change,
+/// including the constructor's own first one off zero. Every grant delay therefore reads zero for
+/// the first five days whatever the config says.
+///
+/// NOTHING IN THE ROLE TABLE IS WRITE-ONCE. The binders refuse a second run, but that freezes only
+/// the binder. The Admin can remap any selector, close any target, or unwire the Guardian's veto
+/// with `setTargetFunctionRole`, `setTargetClosed` and `setRoleGuardian` -- instantly, because
+/// every target admin delay is zero.
+///
+/// THE CURATOR CAN CALL EVERY ALLOCATOR DOOR. See the constructor.
 contract VifiGovernance is AccessManager, IVifiGovernance {
-    /// @notice The four role holders a deployment appoints, canon's role set less the Keeper.
+    /// @notice The five role holders a deployment appoints.
     /// @dev THERE IS NO KEEPER ROLE AND THAT IS DELIBERATE. Canon's Keeper is the ABSENCE of a
     /// gate -- `markYield`, `realizeForLoss` and `convertExcessHeadroom` are permissionless
     /// because they are "mechanical, a cap not a judgment" (`core-maths.md:419`). Minting a role
     /// for it would turn a permissionless entry point into a gated one and invert canon.
     struct Appointment {
-        address owner; // ADMIN_ROLE; the DAO timelock or Safe that appoints everyone else
+        address admin; // ADMIN_ROLE: structure -- the levers, the binders, the pointer doors
+        address owner; // OWNER_ROLE: appoints and revokes the Curator and the Allocator, nothing else
         address curator; // parameters, admissions, the escalated defend and the termination door
         address allocator; // the deploy/withdraw surface, inside its own state-relative cap
-        address guardian; // the pause and the veto; acts instantly by construction
+        address guardian; // the pause and the veto; administered by the Admin, not the Owner
     }
 
-    /// @notice Per-role execution delays plus the one grant delay, seconds.
-    /// @dev THE CURATOR'S DELAY IS TWO CANON ROWS COLLAPSED INTO ONE NUMBER (D72). Canon prints
-    /// an admission timelock and a Guardian veto window separately because it assumed an in-core
-    /// pending store with an explicit veto period. With the queue rented, `cancel()` is available
-    /// for the whole scheduled period, so the delay IS the veto window -- one value, not two.
-    /// @dev ZERO IS A LEGITIMATE VALUE HERE AND IS WHAT A TESTNET SETS, unlike every window in
-    /// the constructor below. A zero delay does not misconfigure anything; it says the role acts
-    /// instantly, which is exactly right for the Guardian and is the honest testnet posture for
-    /// the rest. What it does NOT do is deliver canon's threat model -- see the contract header
-    /// of `script/helpers/Deploy.sol` and `DESIGN-governance.md`'s closing section.
-    /// @dev `grant` DOES NOT TAKE EFFECT AT DEPLOYMENT, AND THAT IS THE RENTED MACHINERY, NOT A
-    /// BUG HERE. `_setGrantDelay` routes through `Time.withUpdate`, which schedules EVERY delay
-    /// change -- including the first one, off zero -- to land `minSetback()` in the future
-    /// (`Time.sol:109`). So a deployment that configures a non-zero grant delay runs with NO
-    /// grant delay for the first `minSetback` seconds, and `getRoleGrantDelay` reports zero until
-    /// then. There is no path around it: the field is `private` in `AccessManager` and
-    /// `_setGrantDelay` is its only writer, so avoiding the setback would mean forking the
-    /// contract D69 rents precisely because it is audited and unmodified. The configured value
-    /// is zero, which makes this inert for the deployment that exists; a deployment that wants a
-    /// real grant delay from block one must wait out that window before relying on it.
+    /// @notice The Curator's execution delay and the grant delay every role shares, seconds.
+    /// @dev ONLY THE CURATOR IS DELAYED. The Admin, Owner, Allocator and Guardian all act with
+    /// zero execution delay: the Guardian because a stop that had to be scheduled would arrive
+    /// after the emergency, the Allocator because canon's defend responds to a market move, and
+    /// the Admin and Owner because each is expected to BE a timelock contract rather than to sit
+    /// behind one here -- see the contract header's caveat on what happens when one is not.
+    /// @dev THE CURATOR'S DELAY IS TWO CANON ROWS COLLAPSED INTO ONE NUMBER (D72). With the queue
+    /// rented, `cancel()` is available for the whole scheduled period, so the delay IS the veto
+    /// window. It is bounded above by `grant` in practice -- see the contract header.
     struct Delays {
         uint32 curator;
-        uint32 allocator;
-        uint32 guardian;
-        uint32 owner;
-        uint32 grant; // applies to every role, before a NEW holder's appointment takes effect
+        uint32 grant; // before a NEW holder of any of the five roles takes effect; lands 5 days after deploy
     }
 
     /// @notice `expiration()` outside the compiled range `(0, MAX_EXECUTION_WINDOW]`.
@@ -75,17 +115,15 @@ contract VifiGovernance is AccessManager, IVifiGovernance {
     /// `AccessManager` reads `expiration()` as a plain number.
     error ExpirationOutOfRange(uint32 expiration);
 
-    /// @notice `minSetback()` outside the compiled range `[MIN_SETBACK_FLOOR, MIN_SETBACK_CEILING]`.
-    error MinSetbackOutOfRange(uint32 minSetback);
-
-    /// @notice One of the three appointed roles is the zero address.
-    /// @dev NOTHING DOWNSTREAM REFUSES THESE THREE. `AccessManager` grants a role to `address(0)`
-    /// without complaint, so a zero Guardian deploys as a protocol with no pause and no veto
-    /// that reads as fully wired.
-    /// @dev THE OWNER IS NOT CHECKED HERE AND A GUARD FOR IT WOULD BE DEAD CODE. `AccessManager`'s
-    /// own constructor runs BEFORE this body and already refuses a zero initial admin with
-    /// `AccessManagerInvalidInitialAdmin`, so a fourth clause could never fire -- AGENTS.md
-    /// section 11's rule, which says to delete such a guard rather than reach it.
+    /// @notice One of the four roles below the Admin is appointed to the zero address.
+    /// @dev NOTHING DOWNSTREAM REFUSES THESE FOUR. `AccessManager` grants a role to `address(0)`
+    /// without complaint, so a zero Guardian deploys as a protocol with no pause and no veto, and
+    /// a zero Owner as one where nobody can ever appoint a Curator -- both reading as fully wired.
+    /// @dev THE ADMIN IS NOT CHECKED HERE, AND A GUARD FOR IT WOULD BE DEAD CODE. `AccessManager`'s
+    /// own constructor runs BEFORE this body and refuses a zero initial admin with
+    /// `AccessManagerInvalidInitialAdmin` -- AGENTS.md section 11's rule, which says to delete a
+    /// guard that cannot fire rather than reach it. The Owner used to be that initial admin and is
+    /// not any more, which is exactly why it now needs a clause of its own.
     error ZeroAppointment();
 
     /// @notice A binder called a second time for the same target class.
@@ -94,10 +132,12 @@ contract VifiGovernance is AccessManager, IVifiGovernance {
     /// @notice A target handed to one of the binders carries no code.
     error TargetHasNoCode(address target);
 
-    /// @notice Canon's Owner. It IS `AccessManager.ADMIN_ROLE` rather than a fifth role beside
-    /// it, which is what makes the rented `onlyAuthorized` appointment surface mean "the Owner"
-    /// with nothing written here.
-    uint64 public constant OWNER_ROLE = ADMIN_ROLE;
+    /// @notice Canon's Owner: appoints and revokes the Curator and the Allocator. It is NOT
+    /// `ADMIN_ROLE`; the Admin is a separate tier above it.
+    /// @dev ID 4, APPENDED, RATHER THAN RENUMBERING THE ROLES BELOW. The Owner used to BE role 0;
+    /// taking a fresh id at the end keeps the Curator, Allocator and Guardian at the ids they have
+    /// always had, so no id silently changes meaning between revisions -- AGENTS.md section 12.
+    uint64 public constant OWNER_ROLE = 4;
     uint64 public constant CURATOR_ROLE = 1;
     uint64 public constant ALLOCATOR_ROLE = 2;
     uint64 public constant GUARDIAN_ROLE = 3;
@@ -107,120 +147,106 @@ contract VifiGovernance is AccessManager, IVifiGovernance {
     /// the configured value is canon's 1 day (#149).
     uint32 internal constant MAX_EXECUTION_WINDOW = 7 days;
 
-    /// @notice The compiled floor under `minSetback()`.
-    /// @dev IT IS THE ONLY BOUND ON AN OWNER-LEVEL COMPROMISE SHORTENING THE CURATOR'S DELAY.
-    /// `AccessManager` administers every execution delay from `ADMIN_ROLE`, so a compromised
-    /// Owner can reduce the Curator's timelock -- but only after `minSetback()` has elapsed. At
-    /// zero that bound is vacuous and the timelock can be collapsed in the same transaction as
-    /// the compromise. A day is the shortest span in which a Guardian can plausibly notice.
-    uint32 internal constant MIN_SETBACK_FLOOR = 1 days;
-
-    /// @notice The compiled ceiling over `minSetback()`, and it is NOT symmetry for its own sake.
-    /// @dev `Time.withUpdate` sets the setback to `max(minSetback, decrease)` (`Time.sol:109`),
-    /// so the floor applies to delay INCREASES exactly as it does to decreases. A large value
-    /// therefore delays the defensive retune -- lengthening a timelock after a scare -- just as
-    /// long as it delays the dangerous one, which makes an unbounded setback a hazard rather
-    /// than a safety margin.
-    uint32 internal constant MIN_SETBACK_CEILING = 7 days;
-
     uint32 internal immutable i_executionWindow;
-    uint32 internal immutable i_minSetback;
 
-    /// @notice Whether `bindMetaVifi` has run. The selector table is write-once.
+    /// @notice Whether `bindMetaVifi` has run. It freezes the BINDER, not the mapping.
     bool public metaVifiBound;
 
     /// @notice Whether `bindFactory` has run.
     bool public factoryBound;
 
-    /// @dev The appointment, the delays and the two windows, all at construction. `AccessManager`
-    /// grants `ADMIN_ROLE` to `a.owner` for us; the other three grants and the veto wiring are
-    /// the whole of what is added.
-    /// @dev THE CURATOR IS GRANTED THE ALLOCATOR ROLE TOO, and that is `deployHubToHeadroom`'s
-    /// non-uniform gate rather than a widening by accident. `AccessManager` maps one selector to
-    /// exactly one role id, while canon wants Allocator-within-cap OR Curator-without. The
-    /// selector takes `ALLOCATOR_ROLE`, the Curator holds that role, and `MetaVifi` skips its
-    /// state-relative cap for a caller `isCurator` reports true for. The cap is 25% of `E_U`,
-    /// which no external authority can evaluate, so it cannot move out of the core.
-    constructor(Appointment memory a, Delays memory d, uint32 executionWindow_, uint32 minSetback_)
-        AccessManager(a.owner)
-    {
-        // `a.owner` is absent deliberately -- see `ZeroAppointment`. The base constructor above
-        // has already refused a zero admin by the time this line runs.
-        if (a.curator == address(0) || a.allocator == address(0) || a.guardian == address(0)) {
+    /// @dev The appointment, the role tree, the veto wiring and the grant delays, all at
+    /// construction. `AccessManager` grants `ADMIN_ROLE` to `a.admin` itself.
+    /// @dev THE CURATOR IS GRANTED THE ALLOCATOR ROLE, and the consequence is wider than the
+    /// reason. The reason is `deployHubToHeadroom`: `AccessManager` maps one selector to exactly
+    /// one role id, while canon wants Allocator-within-cap OR Curator-above-it, so the selector
+    /// takes `ALLOCATOR_ROLE`, the Curator holds that role, and `MetaVifi` skips its cap for a
+    /// caller `isCurator` admits. THE CONSEQUENCE is that a role opens EVERY door mapped to it:
+    /// the Curator can call all six Allocator functions -- `pushToHub`, `pullFromHub`,
+    /// `addDepth`, `removeDepth`, `deployIdle` and `deployHubToHeadroom` -- not only the defend
+    /// escalation canon gives it. That is not enforced against; it is stated here.
+    /// @dev THE CURATOR'S ALLOCATOR GRANT CARRIES THE CURATOR'S DELAY, so the Curator is not
+    /// faster at an Allocator door than at its own.
+    /// @dev THE ROLE ADMINS ARE WRITTEN OUT IN FULL, INCLUDING THE TWO THAT EQUAL `AccessManager`'s
+    /// DEFAULT. `OWNER_ROLE` and `GUARDIAN_ROLE` would be administered by `ADMIN_ROLE` without a
+    /// call; stating them emits `RoleAdminChanged` for each, so the whole tree is readable from
+    /// the deployment's own event log rather than half of it being implicit.
+    constructor(Appointment memory a, Delays memory d, uint32 executionWindow_) AccessManager(a.admin) {
+        // `a.admin` is absent deliberately -- see `ZeroAppointment`.
+        if (a.owner == address(0) || a.curator == address(0) || a.allocator == address(0) || a.guardian == address(0)) {
             revert ZeroAppointment();
         }
         if (executionWindow_ == 0 || executionWindow_ > MAX_EXECUTION_WINDOW) {
             revert ExpirationOutOfRange(executionWindow_);
         }
-        if (minSetback_ < MIN_SETBACK_FLOOR || minSetback_ > MIN_SETBACK_CEILING) {
-            revert MinSetbackOutOfRange(minSetback_);
-        }
 
         i_executionWindow = executionWindow_;
-        i_minSetback = minSetback_;
 
-        // The Owner is already a member (AccessManager's constructor), so this second grant only
-        // carries its execution delay. `_grantRole` updates a sitting member's delay in place.
-        _grantRole(OWNER_ROLE, a.owner, 0, d.owner);
+        _grantRole(OWNER_ROLE, a.owner, 0, 0);
         _grantRole(CURATOR_ROLE, a.curator, 0, d.curator);
-        _grantRole(ALLOCATOR_ROLE, a.allocator, 0, d.allocator);
-        _grantRole(GUARDIAN_ROLE, a.guardian, 0, d.guardian);
+        _grantRole(ALLOCATOR_ROLE, a.allocator, 0, 0);
+        _grantRole(GUARDIAN_ROLE, a.guardian, 0, 0);
         _grantRole(ALLOCATOR_ROLE, a.curator, 0, d.curator);
 
-        // Canon's veto, wired literally: the Guardian may `cancel()` anything the two scheduling
-        // roles have queued. The Guardian is deliberately given no role guardian of its own --
-        // it keeps `ADMIN_ROLE` -- because an emergency stop whose own appointment a peer could
-        // veto is not an emergency stop.
+        _setRoleAdmin(OWNER_ROLE, ADMIN_ROLE);
+        _setRoleAdmin(CURATOR_ROLE, OWNER_ROLE);
+        _setRoleAdmin(ALLOCATOR_ROLE, OWNER_ROLE);
+        _setRoleAdmin(GUARDIAN_ROLE, ADMIN_ROLE);
+
+        // Canon's veto, wired literally: the Guardian may `cancel()` anything the Curator or the
+        // Allocator has queued. It reaches neither tier above them -- see the contract header.
         _setRoleGuardian(CURATOR_ROLE, GUARDIAN_ROLE);
         _setRoleGuardian(ALLOCATOR_ROLE, GUARDIAN_ROLE);
 
+        _setGrantDelay(ADMIN_ROLE, d.grant);
+        _setGrantDelay(OWNER_ROLE, d.grant);
         _setGrantDelay(CURATOR_ROLE, d.grant);
         _setGrantDelay(ALLOCATOR_ROLE, d.grant);
         _setGrantDelay(GUARDIAN_ROLE, d.grant);
     }
 
-    /// @notice Writes canon's role-to-selector mapping onto the core, once.
+    /// @notice Writes the role-to-selector mapping onto the core. The binder runs once; the
+    /// mapping it writes does not stay frozen.
     /// @dev THE TABLE IS COMPILED RATHER THAN PASSED IN, and that is AGENTS.md section 8's rule
-    /// applied to a permission map: a selector list assembled in a deploy script is a lookup that
-    /// drifts silently when a signature changes, while `MetaVifi.pushToHub.selector` is a build
-    /// error the moment the function it names stops existing. It also means the role matrix is a
-    /// property of this contract that a test can assert against, rather than a property of
-    /// whichever script last ran.
-    /// @dev WRITE-ONCE, LIKE THE CORE'S OWN BINDERS. Re-mapping a selector to a different role is
-    /// the one governance change no timelock protects, because it changes who the timelock
-    /// applies to. Rotating a HOLDER stays available through `grantRole` -- what is frozen is
-    /// which role opens which door.
-    /// @dev SELECTORS NOT NAMED HERE KEEP `AccessManager`'s DEFAULT, WHICH IS `ADMIN_ROLE`.
-    /// A newly added external function is therefore Owner-only until it is mapped, which fails
-    /// closed. `terminate` is the deliberate exception and appears in no list: its collateral
-    /// arm is canon's "mandatory and unvetoable" (`core-maths.md:429`) and must stay
-    /// permissionless, so the core carries that door's two-armed guard itself.
-    /// @dev IT IS TWO BINDERS AND NOT ONE, because the two targets are deployed and gated
-    /// independently: `MetaVifi` exists and is governed before a `ViFiFactory` is constructed
-    /// against it, and a deployment may hold a core with no factory bound at all. One call taking
-    /// both would force a factory address to exist before the core could be governed.
+    /// applied to a permission map: a selector list assembled in a deploy script drifts silently
+    /// when a signature changes, while `MetaVifi.pushToHub.selector` is a build error the moment
+    /// the function it names stops existing. It also makes the initial role matrix a property of
+    /// this contract that a test can assert against.
+    /// @dev "RUNS ONCE" IS NOT "WRITE-ONCE". Refusing a second call stops this binder from being
+    /// re-run; it does not stop the Admin changing what it wrote. `setTargetFunctionRole` remaps
+    /// any selector, `setTargetClosed` shuts the target, and both take effect instantly because
+    /// the target admin delay is zero. An earlier revision of this docblock said "what is frozen
+    /// is which role opens which door". That was false.
+    /// @dev SELECTORS NOT NAMED HERE KEEP `AccessManager`'s DEFAULT, WHICH IS `ADMIN_ROLE`, so a
+    /// newly added external function is Admin-only until it is mapped -- fail-closed. `terminate`
+    /// is the deliberate exception and appears in no list: its collateral arm is canon's
+    /// "mandatory and unvetoable" (`core-maths.md:429`), so the core carries that door's two-armed
+    /// guard itself.
+    /// @dev IT IS TWO BINDERS AND NOT ONE because a core exists and is governed before a factory
+    /// is constructed against it, and a deployment may hold a core with no factory at all.
     /// @param metaVifi The core, which holds custody and the gated operations.
     function bindMetaVifi(address metaVifi) external onlyAuthorized {
         if (metaVifiBound) revert AlreadyBound();
         if (metaVifi.code.length == 0) revert TargetHasNoCode(metaVifi);
         metaVifiBound = true;
 
-        // The three write-once pointer binders. Owner-gated AND still once-only in the core, so
-        // not even the Owner may rotate a bound pointer -- #119's write-once binding.
-        bytes4[] memory ownerSelectors = new bytes4[](3);
-        ownerSelectors[0] = MetaVifi.setFloatStrategy.selector;
-        ownerSelectors[1] = MetaVifi.setFactory.selector;
-        ownerSelectors[2] = MetaVifi.setRouter.selector;
-        _bind(metaVifi, ownerSelectors, OWNER_ROLE);
+        // The three one-shot pointer doors are STRUCTURAL WIRING, so they are the Admin's, not the
+        // Owner's -- which leaves the Owner no door on the core at all. They stay once-only in the
+        // core itself, so not even the Admin may rotate a bound pointer (#119). Mapping them to
+        // `ADMIN_ROLE` equals the default; it is written anyway so the event log states it.
+        bytes4[] memory adminSelectors = new bytes4[](3);
+        adminSelectors[0] = MetaVifi.setFloatStrategy.selector;
+        adminSelectors[1] = MetaVifi.setFactory.selector;
+        adminSelectors[2] = MetaVifi.setRouter.selector;
+        _bind(metaVifi, adminSelectors, ADMIN_ROLE);
 
         // `setAdapter` is canon's `listAdapter` (`vificore:1595`), a Curator admission.
         bytes4[] memory curatorSelectors = new bytes4[](1);
         curatorSelectors[0] = MetaVifi.setAdapter.selector;
         _bind(metaVifi, curatorSelectors, CURATOR_ROLE);
 
-        // The deploy/withdraw surface. `deployHubToHeadroom` is here rather than under the
-        // Curator for the reason the constructor states: one selector, one role id, and the
-        // escalation arm is a cap the core skips rather than a second mapping.
+        // The deploy/withdraw surface. The Curator reaches all six, not only the escalation -- see
+        // the constructor.
         bytes4[] memory allocatorSelectors = new bytes4[](6);
         allocatorSelectors[0] = MetaVifi.pushToHub.selector;
         allocatorSelectors[1] = MetaVifi.pullFromHub.selector;
@@ -230,15 +256,16 @@ contract VifiGovernance is AccessManager, IVifiGovernance {
         allocatorSelectors[5] = MetaVifi.deployHubToHeadroom.selector;
         _bind(metaVifi, allocatorSelectors, ALLOCATOR_ROLE);
 
-        // The emergency stop. The Guardian is the one role canon gives no execution delay, and
-        // this is why: a stop that had to be scheduled would arrive after the emergency.
+        // The emergency stop and the co-sign. The Guardian carries no execution delay, because a
+        // stop that had to be scheduled would arrive after the emergency.
         bytes4[] memory guardianSelectors = new bytes4[](2);
         guardianSelectors[0] = MetaVifi.pause.selector;
         guardianSelectors[1] = MetaVifi.cosignTermination.selector;
         _bind(metaVifi, guardianSelectors, GUARDIAN_ROLE);
     }
 
-    /// @notice Writes canon's admission onto the currency factory, once.
+    /// @notice Writes canon's admission onto the currency factory. Runs once; see `bindMetaVifi`
+    /// for why that does not freeze the mapping.
     /// @dev `MetaVifi.registerCurrency` keeps its own `onlyFactory` gate and is deliberately NOT
     /// mapped: it is reachable only through this door, and mapping it too would put a second,
     /// separately-rotatable answer on the same admission.
@@ -253,60 +280,32 @@ contract VifiGovernance is AccessManager, IVifiGovernance {
         _bind(factory, admissionSelectors, CURATOR_ROLE);
     }
 
-    /// @notice Whether `account` holds canon's Owner role.
-    /// @dev THE VENEER IS A PREDICATE AND NOT AN ADDRESS GETTER, which is a deliberate departure
-    /// from the spec's `governance.curator()` shape. `AccessManager` stores a role as a SET: the
-    /// Owner may appoint two Curators, or none, at any time. A single-address getter would have
-    /// to be a register this contract maintained alongside the set -- which means overriding
-    /// `_grantRole`/`_revokeRole` and modifying the machinery D69 rents precisely because it is
-    /// audited and unmodified -- and it would be a silent lie the moment a second holder existed.
-    /// A predicate reads the rented state directly, so it cannot disagree with it and it follows
-    /// a rotation in the same transaction.
-    function isOwner(address account) external view returns (bool) {
-        return _isMember(OWNER_ROLE, account);
-    }
-
-    /// @notice Whether `account` holds canon's Curator role. This is the predicate `MetaVifi`
-    /// reads for the defend-cap escalation.
+    /// @inheritdoc IVifiGovernance
+    /// @dev THE ONE PREDICATE, because it is the one with consumers: `MetaVifi` reads it for the
+    /// defend-cap escalation and for the governance arm of `terminate`. The Owner, Allocator and
+    /// Guardian predicates this contract used to carry had none and were removed.
     function isCurator(address account) external view returns (bool) {
-        return _isMember(CURATOR_ROLE, account);
-    }
-
-    /// @notice Whether `account` holds canon's Allocator role. The Curator holds it too, by
-    /// construction -- see the constructor's note on `deployHubToHeadroom`.
-    function isAllocator(address account) external view returns (bool) {
-        return _isMember(ALLOCATOR_ROLE, account);
-    }
-
-    /// @notice Whether `account` holds canon's Guardian role.
-    function isGuardian(address account) external view returns (bool) {
-        return _isMember(GUARDIAN_ROLE, account);
+        (bool isMember,) = hasRole(CURATOR_ROLE, account);
+        return isMember;
     }
 
     /// @inheritdoc AccessManager
     /// @dev D73: canon's `validAt..validAt+1d` execution window, which `AccessManager` already
     /// implements as the staleness bound on a scheduled operation. Overriding one `view` is the
     /// whole of what canon's `submitAction`/pending-row/expiry design costs here.
+    /// @dev `minSetback()` IS NOT OVERRIDDEN, and an earlier revision that did was wrong about what
+    /// it bounded. It claimed to be the only bound on an Owner-level compromise shortening the
+    /// Curator's delay. `minSetback()` is read only by `_setGrantDelay` and
+    /// `_setTargetAdminDelay`; an execution-delay update passes a setback of zero
+    /// (`_grantRole`, `withUpdate(executionDelay, 0)`), and revoke-then-grant resets the delay
+    /// outright. OpenZeppelin's `5 days` is inherited.
     function expiration() public view override returns (uint32) {
         return i_executionWindow;
     }
 
-    /// @inheritdoc AccessManager
-    function minSetback() public view override returns (uint32) {
-        return i_minSetback;
-    }
-
-    /// @dev Membership without the execution delay `hasRole` also returns. Every caller here
-    /// wants the boolean alone, and dropping the delay on the floor at four call sites is what
-    /// keeps the predicates one line each.
-    function _isMember(uint64 roleId, address account) internal view returns (bool) {
-        (bool isMember,) = hasRole(roleId, account);
-        return isMember;
-    }
-
     /// @dev `_setTargetFunctionRole` rather than the public `setTargetFunctionRole`, because the
-    /// caller has already passed `onlyAuthorized` at the binder and the public form would
-    /// re-run it per call.
+    /// caller has already passed `onlyAuthorized` at the binder and the public form would re-run
+    /// it per call.
     function _bind(address target, bytes4[] memory selectors, uint64 roleId) internal {
         for (uint256 i = 0; i < selectors.length; i++) {
             _setTargetFunctionRole(target, selectors[i], roleId);
