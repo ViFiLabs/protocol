@@ -940,12 +940,12 @@ contract MetaVifi is IMetaVifi {
     /// - A repeat call only refreshes the timestamp; it never clears the record.
     /// The rejected alternative is a Guardian-callable function that clears the record. It is
     /// filed as an open question on docs#111, beside expiry.
-    /// @dev THE PAUSE IS NOT A WAY BACK. An earlier revision of this docblock said a Guardian that
-    /// changed its mind could pause instead. That was false: `terminate` carries no
-    /// `whenNotPaused` on either arm, so a co-signed Curator terminates through a per-VFE or a
-    /// global pause alike. MEASURED against `Termination.t.sol`'s `_terminable()` fixture. Once a
-    /// co-sign is written, the only brake is the Owner revoking the Curator, and the next Curator
-    /// inherits the same co-sign.
+    /// @dev THE PAUSE IS NOT A WAY BACK, AND CANON NEVER MADE IT ONE. An earlier revision said a
+    /// Guardian that changed its mind could pause instead; that was false. Canon's governance door
+    /// carries no `whenNotPaused` (`vificore:1552`), and canon pause-gates only the theta rule door
+    /// `foreclose` (`vificore:1546`), which this core does not have. MEASURED: a co-signed Curator
+    /// terminates through a per-VFE or a global pause (`Termination.t.sol`'s `_terminable()`). The
+    /// only brake is the Owner revoking the Curator, and the next Curator inherits the co-sign.
     /// @param id The VFE whose governance termination door this opens.
     function cosignTermination(bytes32 id) external onlyGovernance {
         _currency(id); // existence, and nothing else -- the record is not a registry field

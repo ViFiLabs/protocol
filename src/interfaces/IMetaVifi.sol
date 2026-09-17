@@ -108,8 +108,8 @@ interface IMetaVifi {
      *         visible after the fact. A consumer should read an announced co-sign as standing
      *         until the currency terminates.
      * @dev    A GUARDIAN THAT CHANGES ITS MIND HAS NO WAY BACK. `pause` does not stop the
-     *         governance arm of `terminate`, and a repeat co-sign only refreshes the timestamp.
-     *         See `MetaVifi.cosignTermination` for the full caveat.
+     *         governance arm of `terminate`, which canon leaves unpaused (`vificore:1552`), and a
+     *         repeat co-sign only refreshes the timestamp. See `MetaVifi.cosignTermination`.
      * @dev    RE-EMITTED ON EVERY CALL, and each one overwrites the stored timestamp. A second
      *         co-sign is therefore a refresh rather than a no-op, and the LATEST event is the
      *         one that describes the record.
