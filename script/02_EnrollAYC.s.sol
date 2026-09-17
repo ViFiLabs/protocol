@@ -15,8 +15,8 @@ import {Deploy} from "script/helpers/Deploy.sol";
 /// # ONE VENUE, BOUND ONCE, PERMANENTLY — THIS SCRIPT CANNOT ENROL SEVERAL
 ///
 /// The name says "enrol one or more venues". **It cannot, and no revision of this file will
-/// make it.** `MetaVifi.setAdapter` (`src/MetaVifi.sol:600`) is `onlyDeployer`, takes a
-/// single address, and reverts `AdapterAlreadySet` on any second call. There is no unset, no
+/// make it.** `MetaVifi.setAdapter` is Curator-gated, takes a single address, and reverts
+/// `AdapterAlreadySet` on any second call. There is no unset, no
 /// re-point and no list: one adapter, bound once, for the life of the deployment. The core's
 /// reason is in its own docblock — the venue custodies real dollars the core must be able to
 /// pay back out, and re-pointing would strand them at the old one.
@@ -42,7 +42,8 @@ import {Deploy} from "script/helpers/Deploy.sol";
 /// 2. `new ERC4626Adapter(metaVifi, metaVifi.usdc(), maxGainBps, vault)`. The adapter's asset
 ///    is read off the core, and the constructor refuses a vault built over anything else.
 /// 3. `MetaVifi(metaVifi).setAdapter(address(adapter))`, inside the same broadcast, for the same
-///    one-shot / `onlyDeployer` reason `01_Router` gives for `setRouter`.
+///    one-shot reason `01_Router` gives for `setRouter` — though `setAdapter` is the CURATOR's
+///    door, not the Admin's.
 /// 4. Prints the adapter and writes the `output/` run report.
 ///
 /// # No post-deploy readback
@@ -95,9 +96,11 @@ contract EnrollAYC is Script {
         uint256 maxGainBps = Deploy.resolveMaxGainBps(config);
         address vault = Deploy.resolve(Deploy.networkConfig(block.chainid).aycVault, vault_, "vault");
 
-        // `setAdapter` is `onlyMetaVifi` on whichever key signed `new MetaVifi`, so a run
-        // signed by anyone else deploys an adapter that can never be bound and cannot be
-        // re-pointed either. Refused before the first transaction.
+        // `setAdapter` is the Curator's door, so a run signed by a key that does not hold
+        // `CURATOR_ROLE` deploys an adapter that can never be bound. This checks the signer
+        // against `[owner].address`, which only holds the Curator role because `[governance]`
+        // appoints one address to every role today — a stricter check against the Curator is
+        // the follow-up once those diverge. Refused before the first transaction.
         require(msg.sender == owner, "script broadcaster is not owner");
         // The seam guard AGENTS section 7 asks for, and the reason the core chains in as an
         // argument rather than being re-derived: it is operator-supplied, and the constructor

@@ -459,9 +459,8 @@ library Deploy {
 
     /// @notice Binds the factory to the core, one-shot and permanently.
     /// @dev A SEPARATE FUNCTION FROM `factory` BECAUSE IT IS A SEPARATE TRANSACTION, and one
-    /// that must be in the same broadcast: `setFactory` is `onlyDeployer`, so if the deploy
-    /// ends before it runs, the only key that can ever bind a factory is whichever key
-    /// signed `new MetaVifi`. Split so a test can drive the two halves apart and prove the
+    /// that must be in the same broadcast: `setFactory` is Admin-gated and one-shot, so if the
+    /// deploy ends before it runs, only the Admin can ever bind a factory. Split so a test can drive the two halves apart and prove the
     /// binder's own refusals.
     /// @dev No readback of `meta.factory()`: `setFactory` reverts `FactoryAlreadySet` on a
     /// second call and `ZeroFactory` on the empty one, so a successful call has already
@@ -500,9 +499,9 @@ library Deploy {
     /// @notice Binds the float strategy to the core, one-shot and permanently.
     /// @dev A SEPARATE FUNCTION FROM `floatStrategy` FOR THE SAME REASON `bindFactory` IS
     /// SEPARATE FROM `factory`: it is a second transaction, and one that must be in the same
-    /// broadcast. `setFloatStrategy` is `onlyDeployer`, so a deploy that ends before it runs
-    /// leaves `putFloat` callable by nobody — and since it is also one-shot, nothing can
-    /// repair it later except the key that signed `new MetaVifi`.
+    /// broadcast. `setFloatStrategy` is Admin-gated, so a deploy that ends before it runs
+    /// leaves `putFloat` callable by nobody until the Admin binds it — and since it is also
+    /// one-shot, the first strategy the Admin binds is the only one there will ever be.
     /// @dev No readback of `meta.floatStrategy()`: the binder reverts
     /// `FloatStrategyAlreadySet` on a second call and `ZeroFloatStrategy` on the empty one,
     /// so a successful call has already proven the write.
@@ -527,7 +526,7 @@ library Deploy {
 
     /// @notice Binds the router to the core, one-shot and permanently.
     /// @dev A SEPARATE FUNCTION FROM `router` FOR `bindFactory`'S REASON: a second transaction
-    /// that must be in the same broadcast, because `setRouter` is `onlyDeployer`. A run that
+    /// that must be in the same broadcast, because `setRouter` is Admin-gated and one-shot. A run that
     /// deploys the router and stops has left the core unable to mint or exit, since
     /// `expansion` and `contraction` are `onlyRouter`.
     /// @dev NO PER-CURRENCY WIRING FOLLOWS IT, which is a property of the core rather than of

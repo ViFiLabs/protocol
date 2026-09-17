@@ -1151,20 +1151,22 @@ contract TerminationTest is ForkFixture {
     }
 
     /// @dev CLOSURE IS ANSWERED BEFORE AUTHORISATION, AND THE ORDER IS THE WHOLE ASSERTION. Five
-    /// of the doors above carry a SECOND gate, `onlyDeployer`, and both checks used to be
-    /// written inline at the top of the body -- one function, two `if`s, authored together, with
-    /// no order to get wrong. Collapsing the deployer check into a modifier CREATED one:
-    /// modifiers run left to right, so `notTerminated(id) onlyDeployer` reproduces where the
-    /// inlined check stood and `onlyDeployer notTerminated(id)` does not. The second form would
-    /// answer `NotDeployer` to a stranger at a CLOSED venue's door, hiding the older and more
-    /// important fact behind the newer one.
+    /// of the doors above carry the authorisation gate `onlyGovernance` as well, and these checks
+    /// used to be written inline at the top of the body -- one function, two `if`s, authored
+    /// together, with no order to get wrong. Collapsing them into modifiers CREATED one: modifiers
+    /// run left to right, so `notTerminated(id) whenNotPaused(id) onlyGovernance` answers closure
+    /// first, and any order putting `onlyGovernance` ahead would answer `NotAuthorized` to a
+    /// stranger at a CLOSED venue's door, hiding the older and more important fact behind the
+    /// newer one. The pause gate sits between them and termination outranks it too: a closed
+    /// venue is closed for good, a paused one only for now.
     /// @dev NO OTHER TEST CAN SEE THE SWAP, which is why this one is here. Every refusal test
-    /// above calls as the deployer, so `onlyDeployer` never fires for them; every deployer-gate
-    /// test in `Airlock` calls on a LIVE currency, so `notTerminated` never fires for those.
+    /// above calls with every role held, so `onlyGovernance` never fires for them; every
+    /// authorisation test in `Airlock` calls on a LIVE currency, so `notTerminated` never fires
+    /// for those.
     /// Only a stranger at a terminated door has both gates armed at once, and the two orderings
     /// disagree on exactly that intersection. Pinned selector-and-payload for the reason the
     /// section head gives: a bare `expectRevert` cannot tell the two errors apart.
-    function test_terminationIsAnsweredBeforeTheDeployerGate() public {
+    function test_terminationIsAnsweredBeforeTheGovernanceGate() public {
         bytes32 id = _terminated();
         bytes memory closed = abi.encodeWithSelector(MetaVifi.CurrencyTerminated.selector, id);
 
