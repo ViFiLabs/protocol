@@ -1740,6 +1740,13 @@ contract MetaVifi is IMetaVifi {
         // has to fit: a genesis that could fund the mint but not the buffer must be refused
         // outright rather than half-executed.
         uint256 committed = draw + hub;
+        // AND THE CEILING IS NOW CUSTODY-BOUNDED, WHICH REFUSES A GENESIS THE FLOAT LEDGER ALONE
+        // WOULD HAVE ADMITTED. `maxDraw()` subtracts the unbooked residual `M_U - value(AUM)`, so
+        // while the protocol is carrying a loss it has not written down, an admission that would
+        // draw against the float is refused by name. That is deliberate and it is not this door's
+        // own policy: opening a venue on dollars custody cannot cover would book a fresh claim
+        // senior to nothing, and the same clamp is what stops the vault withdrawing them. It clears
+        // itself the moment `markYield` or a raise books the loss.
         uint256 max = maxDraw();
         if (committed > max) revert DrawExceedsMax(committed, max);
 
@@ -1940,14 +1947,34 @@ contract MetaVifi is IMetaVifi {
     /// fourth. That is accepted rather than optimized away: the alternative is a gauge that
     /// differs from canon's. Measured in `test/Realization.t.sol`.
     function realizeForLoss() external returns (uint256 realized, uint256 unrealized) {
-        (uint256 need, uint256 total, uint256 residual) = _realizationNeed();
+        // === THE DEMAND, WITHOUT `_realizationNeed`'s SECOND REVERT. A flat registry -- every live
+        // gauge already drained -- is a state this function must still RUN in, because the door it
+        // fires below is now the only way to close a VFE (D93). Forwarding `NoLiquidCapacity` here
+        // would leave an impairment that deepens after stage 3a has exhausted every gauge with no
+        // door at all: the raise would refuse, the declared door needs a co-sign and a mark that
+        // refuses too, and the collateral door has no external entry to call instead. The old
+        // external door could always be called in that state, so forwarding it would be a
+        // regression the split introduced rather than a rule it inherited.
+        //
+        // THE FIRST REFUSAL STAYS, because nothing being due is not the same statement as nothing
+        // being raisable: `ForcedRealizationNotRequired` says the Vault claim still covers the
+        // residual, and in that state there is nothing for the doors below to do either.
+        // `realizationShare` keeps `NoLiquidCapacity`, where a `view` caller asking for a share
+        // that cannot be published must hear so rather than read a zero.
+        (uint256 residual, uint256 vaultClaim) = _impairmentResidual();
+        if (residual <= vaultClaim) revert ForcedRealizationNotRequired(residual, vaultClaim);
+        uint256 need = residual - vaultClaim;
+        uint256 total = liquidCapacityTotal();
 
         uint256 n = currencyIds.length;
         uint256 remaining = need;
         // Pass 0 asks each VFE for its pro-rata share, capped at its own capacity. Pass 1 sweeps
         // what the caps and the floors left behind, in registration order. `WaterfallLib.absorbStage`'s
         // shape, and its docblock carries the argument for both passes.
-        for (uint256 pass = 0; pass < 2; pass++) {
+        // `total == 0` SKIPS THE PASSES RATHER THAN REFUSING THEM. There is nothing to apportion
+        // and the pass-0 `mulDiv` would divide by zero; the closes below are the whole of what this
+        // call can still do.
+        for (uint256 pass = 0; pass < 2 && total != 0; pass++) {
             for (uint256 i = 0; i < n && remaining > 0; i++) {
                 bytes32 id = currencyIds[i];
                 uint256 capacity = liquidCapacity(id);

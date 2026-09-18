@@ -930,7 +930,14 @@ contract RealizationTest is ForkFixture {
     /// exactly the distinction the effective gauge draws.
     /// @dev Killed by: dropping the zero-gauge refusal, which divides by zero in the pass-0
     /// `mulDiv`; by refusing on `residualDepth` instead, which is still positive here.
-    function test_realizeForLoss_refusesWhenTheWholeLiveRegistryIsAtItsFloor() public {
+    /// @dev THE REFUSAL MOVED TO THE VIEW, AND THE DRIVER NOW RUNS HERE ANYWAY. `realizationShare`
+    /// still answers `NoLiquidCapacity` -- a caller asking for a share that cannot be published
+    /// must hear so rather than read a zero -- but `realizeForLoss` skips the passes instead of
+    /// forwarding it, because the collateral door it fires is the only way to close a VFE now
+    /// (D93). Forwarding would leave an impairment that deepens after stage 3a exhausted every
+    /// gauge with no door at all. So the raise raises nothing, reports the whole demand as
+    /// unrealized, and closes what canon says is no longer a functioning venue.
+    function test_realizeForLoss_skipsTheSweepWhenTheWholeLiveRegistryIsAtItsFloor() public {
         (bytes32 a, bytes32 b, bytes32[] memory ids) = _twoLive();
         meta.removeDepth(a, meta.liquidCapacity(a) * USDC_TO_WAD_T);
         meta.removeDepth(b, meta.liquidCapacity(b) * USDC_TO_WAD_T);
@@ -940,8 +947,15 @@ contract RealizationTest is ForkFixture {
         assertGt(meta.residualDepth(b), 0, "and on vGHS");
 
         _impairTo(_vaultClaim(ids) + SHORTFALL, ids);
+
         vm.expectRevert(abi.encodeWithSelector(MetaVifi.NoLiquidCapacity.selector, SHORTFALL));
-        meta.realizeForLoss();
+        meta.realizationShare(a);
+
+        (uint256 realized, uint256 unrealized) = meta.realizeForLoss();
+        assertEq(realized, 0, "there was nothing to raise");
+        assertEq(unrealized, SHORTFALL, "and the whole demand is reported as unmet");
+        assertTrue(meta.currency(a).terminated, "but the door still opened on vNGN");
+        assertTrue(meta.currency(b).terminated, "and on vGHS");
     }
 
     /// @dev THE VIEW AND THE DRIVER MUST NOT DRIFT, AND THIS IS WHAT HOLDS THEM TOGETHER --

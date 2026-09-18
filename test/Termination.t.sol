@@ -706,7 +706,7 @@ contract TerminationTest is ForkFixture {
     /// this block -- so a solvent protocol is unaffected and an impaired one is clamped by the
     /// shortfall rather than by some safety margin.
     function test_maxDraw_isTheFloatLessTheUnbookedResidual() public {
-        bytes32 id = _terminable();
+        _terminable();
         assertEq(meta.maxDraw(), meta.aU(), "a solvent protocol draws its whole float, as before");
 
         uint256 float = meta.aU();
@@ -715,6 +715,36 @@ contract TerminationTest is ForkFixture {
         _impairByResidual(residual);
 
         assertEq(meta.maxDraw(), float - residual, "and an impaired one is clamped by the shortfall");
+    }
+
+    /// @dev THE HOLE THE SPLIT WOULD OTHERWISE HAVE LEFT, ACROSS TWO CALLS. Stage 3a exhausts every
+    /// live gauge without closing anything -- the residual it leaves is one the Vault claim still
+    /// covers -- and THEN the impairment deepens. The collateral door has no external entry any
+    /// more, so if the raise refused `NoLiquidCapacity` at its first statement there would be no
+    /// door at all: the declared door needs a co-sign and a mark that refuses in this very state.
+    /// The raise skips the sweep it cannot run and fires the door regardless.
+    /// @dev Killed by: restoring `_realizationNeed`'s zero-total revert in `realizeForLoss`, which
+    /// reverts this call and strands the VFE open forever.
+    function test_realizeForLoss_closesAVfeImpairedAfterTheGaugesWereDrainedFlat() public {
+        bytes32 a = _fundedCurrency(ZETA_HALF, "vNGN", MINT_IN);
+        bytes32 b = _fundedCurrency(ZETA_HALF, "vGHS", MINT_IN_2);
+        meta.deployIdle(_idle());
+        bytes32[] memory ids = _ids(a, b);
+
+        // Exactly the registry's whole capacity past the claim: the sweep drains every gauge and
+        // leaves nothing due, so the door skips both entries.
+        _impairTo(_vaultClaim(ids) + _capacityTotal(), ids);
+        meta.realizeForLoss();
+        assertEq(_capacityTotal(), 0, "every live gauge is flat");
+        assertFalse(meta.currency(a).terminated, "and nothing closed: the claim still covered what was left");
+        assertFalse(meta.currency(b).terminated, "on either entry");
+
+        // Now the loss deepens, with nothing left anywhere to raise against it.
+        _impairTo(_vaultClaim(ids) + SHORTFALL, ids);
+
+        meta.realizeForLoss();
+        assertTrue(meta.currency(a).terminated, "the second raise closed what nothing could cover");
+        assertTrue(meta.currency(b).terminated, "and its sibling, at the same flat denominator");
     }
 
     /*  the rate lock  */
@@ -1121,7 +1151,7 @@ contract TerminationTest is ForkFixture {
     /// closes `vNGN` too and the refusal never comes (2 kills); `min(share, capacity)` spares
     /// `vGHS` instead and the second `terminate` reverts (37 kills). It is the ONLY test the
     /// first of those two reaches besides `readsTheSameBookedTotal`.
-    function test_terminate_sparesTheEntryStage3aAsksForNothing() public {
+    function test_terminate_closesEvenTheEntryStage3aAsksNothingOf() public {
         bytes32 drained = _fundedCurrency(ZETA_HALF, "vNGN", MINT_IN);
         bytes32 funded = _fundedCurrency(ZETA_HALF, "vGHS", MINT_IN_2);
         meta.deployIdle(_idle());
@@ -1136,6 +1166,12 @@ contract TerminationTest is ForkFixture {
         assertGt(_capacityTotal(), 0, "and a denominator exists, which is what makes the split meaningful");
 
         // AND THE RAISE CLOSES BOTH, WHICH IS A BEHAVIOUR CHANGE D93 CARRIES RATHER THAN A BUG.
+        // IT IS NOT OVER-TERMINATION, AND THE FIXTURE IS WHAT PROVES IT: the denominator only goes
+        // flat when the sweep needed EVERY live gauge, and the impairment here is sized past
+        // `vaultClaim + capacityTotal` -- so by the time the predicate runs the registry really is
+        // exhausted everywhere, which is the state canon's zero-capacity arm was written for. An
+        // entry spared in that state would be a venue with no capacity left, carrying a residual
+        // nothing can raise: not a functioning venue by any reading.
         // The verdicts above are the state BEFORE the sweep: `drained` is asked for nothing, so the
         // old external door refused it by name. The door now runs after the sweep, and the sweep
         // drains `funded`'s gauge flat -- so by the time the predicate is evaluated the denominator
