@@ -3185,10 +3185,23 @@ contract MetaVifi is IMetaVifi {
         // undefined is only the rate they would have been divided by.
         //
         // THE CHOICE #187 ASKS FOR, RECORDED: the callers stop asking rather than `pR` inventing an
-        // answer. A rate of zero would make `dMark` read `rho` and quietly stop equalling the lock;
-        // a rate of "infinity" would flow into `dMark`, which is a DIVISOR. Both put a fabricated
-        // number where the honest one is "this currency has no supply to have a ratio of", so `pR`
-        // and `dMark` keep reverting there and what a settled currency was worth is `lockedDOf(id)`.
+        // answer, and `CoreLib.rr`'s `type(uint256).max` sentinel does NOT transfer here. `rr` gets
+        // away with it because its one consumer never divides by it -- `convertExcessHeadroom`
+        // compares `S_U` against `RR^max * S_R`, well defined at zero. Every consumer of `pR` does
+        // arithmetic with it, and the first settles it: `dMark` is `pR + rho`, so the sentinel
+        // OVERFLOWS. It would not avoid the revert, it would turn panic `0x12` into panic `0x11` and
+        // move the failure a frame further from its cause. A rate of zero is no better in the other
+        // direction: `dMark` would read `rho`, quietly stop equalling the lock, and `liquidCapacity`
+        // would return zero where it should have shouted. So the honest answer -- "this currency has
+        // no supply to have a ratio of" -- stays, `pR` and `dMark` keep reverting there, and what a
+        // settled currency was worth is its own `lockedD`.
+        //
+        // DO NOT SAVE THESE BYTES. This branch is 121 B and it is the best-value 121 B in the claim
+        // path: without it one fully-claimed currency panics `navL()` for the entire registry, and
+        // `navL()` is what `MetaVifiFloatStrategy._harvestAndReport` returns -- the vifiUSDC
+        // strategy's reported share price, for every currency at once, permanently. Nor is the
+        // neighbouring `dMark(id)` call worth inlining to reuse the supply this line reads: MEASURED
+        // at +125 B under viaIR, because the optimizer shares the getter better than a copy.
         if (c.rt.totalSupply() == 0) return (0, 0);
         uint256 _rho = rho(id);
         uint256 D = dMark(id);

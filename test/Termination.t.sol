@@ -880,6 +880,17 @@ contract TerminationTest is ForkFixture {
         // the last claim, which is why the floor stays and the assertion carries the wei instead.
         assertApproxEqAbs(meta.pR(id), rateBefore, 1, "the burn moved P_R, so arrival order now prices");
         assertApproxEqAbs(meta.dMark(id), lockedD, 1, "dMark walked away from the lock");
+
+        // THE ROUNDING DIRECTION, PINNED, AND IT IS NOT A LOCAL PROPERTY. An inexact burn that left
+        // `sU < S_R` makes `CoreLib.headroom` throw `HeadroomNegative`, and `_vaultClaimTotal` calls
+        // it on EVERY entry -- so `impairmentResidual`, `markYield`, `realizeForLoss`, the
+        // termination guards and `navL()` would all revert protocol-wide off this one currency.
+        // Both floors here favour the protocol: the payout floors DOWN to 6 dp, so `sU` falls by
+        // less than the claim's exact value, and the R burn floors down too, by at most a wei
+        // against a structural surplus of `d_F * rho / (P_R * D)`.
+        MetaVifi.Currency memory c = meta.currency(id);
+        assertGe(c.sU, c.rt.totalSupply() / 1e12, "a claim left sU under S_R: headroom is now negative");
+        assertGt(meta.cU(id), 0, "and the surfaced headroom is what the claim was supposed to release");
     }
 
     /// @dev AND THE R REALLY IS CANCELLED, which is the half an assertion on `navL` alone would let
@@ -992,6 +1003,10 @@ contract TerminationTest is ForkFixture {
         assertLt(c.rt.totalSupply(), 1e3, "and it is dust");
         assertGt(c.sU, 0, "the Vault's residual surfaced as dollars and stands in the escrow");
 
+        // The same protocol-wide bound at the other end of the collection: `cU(id)` reads rather
+        // than reverting, so `headroom` is non-negative on a currency that has been claimed flat.
+        assertGe(c.sU, c.rt.totalSupply() / 1e12, "the last claim left sU under S_R");
+        assertGt(meta.cU(id), 0, "the Vault's residual is what stands at the end");
         assertGt(meta.navL(), 0, "navL still answers for the registry");
         assertGt(meta.navLP(live), 0, "and the live sibling still marks");
     }
