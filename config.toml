@@ -303,8 +303,10 @@ max_age = 259200
 # but never consumes the cure period". 7 days. Compiled range [1 day, 30 days].
 #
 # THE CLOCK STARTS AT A MEASURED BREACH, NOT A FORECAST ONE (R4, 2026-07-28):
-# someone calls checkpointTheta, which is permissionless, and a backfill that
-# lifts theta clears the record outright rather than pausing it.
+# the first enforceTermination call to see theta under the floor writes the
+# breach down and returns; it takes a second call, past the window, to close
+# anything. The door is permissionless, and a backfill that lifts theta clears
+# the record outright rather than pausing it.
 [termination]
 theta_min = "50000000000000000"
 grace_window = 604800

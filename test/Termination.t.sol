@@ -816,28 +816,38 @@ contract TerminationTest is ForkFixture {
         assertApproxEqRel(meta.theta(id), 0.2e18, 1e12, "a book a fifth as deep is a promise a fifth as good");
     }
 
-    /// @dev THE DOOR TURNS ON A RECORDED BREACH, NEVER ON A LIVE READ (R4, 2026-07-28). Theta is
-    /// zero here and the venue is plainly in breach, and the door still refuses: the cure window
-    /// runs from the moment someone MEASURED it, so a venue nobody has measured has not started its
-    /// clock.
-    function test_enforceTermination_refusesWithoutACheckpoint() public {
+    /// @dev THE DOOR STILL TURNS ON A RECORDED BREACH, NEVER ON A LIVE READ (R4, 2026-07-28) -- it
+    /// just records it itself now. The venue is plainly broken here and the door does NOT close it:
+    /// the cure window runs from a measurement, so the first call writes one down and returns
+    /// `Checkpointed`. What changed with the fold is that the measuring call commits instead of
+    /// reverting; what did not change is that closing takes a breach that has already stood.
+    function test_enforceTermination_checkpointsRatherThanClosingOnTheFirstCall() public {
         bytes32 id = _terminable();
         _thinTheBook(id, THETA_MIN / 2);
         assertLt(meta.theta(id), THETA_MIN, "not vacuous: the promise really is broken");
 
-        vm.expectRevert(abi.encodeWithSelector(MetaVifi.NotBreached.selector, id));
-        meta.enforceTermination(id);
+        (MetaVifi.ThetaOutcome outcome, uint256 take) = meta.enforceTermination(id);
+
+        assertEq(uint256(outcome), uint256(MetaVifi.ThetaOutcome.Checkpointed), "the clock started");
+        assertEq(take, 0, "and nothing closed");
+        assertEq(meta.thetaBreachedAtOf(id), block.timestamp, "the record is the measurement's own block");
+        assertFalse(meta.currency(id).terminated, "the venue is live, with its cure period ahead of it");
     }
 
-    /// @dev And inside the window it refuses by the other name, so a caller can tell "nobody has
-    /// measured this" from "the issuer still has time to fix it".
-    function test_enforceTermination_refusesBeforeTheGraceWindow() public {
+    /// @dev And inside the window it answers `Curing` rather than reverting, so a caller can still
+    /// tell "nobody has measured this" from "the issuer has time left" -- from the return value now,
+    /// not from which error came back. The window is the ISSUER's, so refusing the caller was never
+    /// the honest shape: nothing about the call is wrong.
+    function test_enforceTermination_reportsCuringInsideTheGraceWindow() public {
         bytes32 id = _belowTheta();
+        uint256 breachedAt = meta.thetaBreachedAtOf(id);
 
         vm.warp(block.timestamp + GRACE_WINDOW - 1);
+        (MetaVifi.ThetaOutcome outcome,) = meta.enforceTermination(id);
 
-        vm.expectRevert(abi.encodeWithSelector(MetaVifi.GraceWindowOpen.selector, id));
-        meta.enforceTermination(id);
+        assertEq(uint256(outcome), uint256(MetaVifi.ThetaOutcome.Curing), "still inside the cure period");
+        assertFalse(meta.currency(id).terminated, "so nothing closed");
+        assertEq(meta.thetaBreachedAtOf(id), breachedAt, "and polling did not restart the clock");
     }
 
     /// @dev PERMISSIONLESS ONCE DUE, and canon's reason is that enforcing a rule that has already
@@ -854,22 +864,25 @@ contract TerminationTest is ForkFixture {
         assertTrue(meta.currency(id).terminated, "the rule door closed it");
     }
 
-    /// @dev BACKFILL CANCELS IT, AND CANCELS IT OUTRIGHT. The Issuer seeds the book, theta recovers,
-    /// the checkpoint clears -- and a month later the door answers `NotBreached` rather than opening
-    /// on a clock that kept running underneath the cure.
+    /// @dev BACKFILL CANCELS IT, AND CANCELS IT OUTRIGHT -- through the door itself, which is the
+    /// arm that makes the fold safe. A caller who opens the door on a cured venue clears the record
+    /// rather than closing it, so a month later there is no clock left to have run.
     function test_enforceTermination_backfillCancelsIt() public {
         bytes32 id = _belowTheta();
 
         // The backfill: the book is deep again, which is what clearing the fixture's mock means.
         vm.clearMockedCalls();
         assertGt(meta.theta(id), THETA_MIN, "not vacuous: the cure really lifted theta");
-        meta.checkpointTheta(id);
-        assertEq(meta.thetaBreachedAtOf(id), 0, "the cure cleared the record");
+
+        (MetaVifi.ThetaOutcome cured,) = meta.enforceTermination(id);
+        assertEq(uint256(cured), uint256(MetaVifi.ThetaOutcome.Sound), "the cure is the door's own answer");
+        assertEq(meta.thetaBreachedAtOf(id), 0, "and it cleared the record");
 
         vm.warp(block.timestamp + 30 days);
 
-        vm.expectRevert(abi.encodeWithSelector(MetaVifi.NotBreached.selector, id));
-        meta.enforceTermination(id);
+        (MetaVifi.ThetaOutcome outcome,) = meta.enforceTermination(id);
+        assertEq(uint256(outcome), uint256(MetaVifi.ThetaOutcome.Sound), "a month later there is still nothing due");
+        assertFalse(meta.currency(id).terminated, "the venue stayed open");
     }
 
     /// @dev PAUSED TIME TOLLS THE WINDOW: canon's pause "delays but never consumes the cure period".
@@ -882,8 +895,9 @@ contract TerminationTest is ForkFixture {
         meta.pause(false, id, 5 days);
         vm.warp(block.timestamp + GRACE_WINDOW + 1);
 
-        vm.expectRevert(abi.encodeWithSelector(MetaVifi.GraceWindowOpen.selector, id));
-        meta.enforceTermination(id);
+        (MetaVifi.ThetaOutcome outcome,) = meta.enforceTermination(id);
+        assertEq(uint256(outcome), uint256(MetaVifi.ThetaOutcome.Curing), "two days of cure are still owed");
+        assertFalse(meta.currency(id).terminated, "so the venue is still open");
     }
 
     /// @dev AND THE TOLLED WINDOW DOES RUN OUT, which is the half that stops the toll becoming an
@@ -917,22 +931,26 @@ contract TerminationTest is ForkFixture {
         assertLe(meta.maxDraw(), _valueAum(), "and it locked a rate over books the mark had already squared");
     }
 
-    /// @dev The checkpoint is a measurement and nothing else: permissionless, idempotent while the
-    /// state holds, and it keeps the FIRST timestamp rather than refreshing it -- a breach that has
-    /// stood for six days must not be reset to zero by a passer-by re-measuring it.
-    function test_checkpointTheta_keepsTheFirstBreachRatherThanRefreshingIt() public {
+    /// @dev THE DOOR IS IDEMPOTENT, WHICH IS WHAT MAKES IT SAFE TO POLL. It keeps the FIRST
+    /// timestamp rather than refreshing it -- a breach that has stood for six days must not be reset
+    /// to zero by a passer-by opening the door again -- and it is permissionless, so the passer-by
+    /// here holds no role at all. Without this the fold would be a denial of service: anyone could
+    /// hold the cure window open forever by calling once a day.
+    function test_enforceTermination_keepsTheFirstBreachRatherThanRefreshingIt() public {
         bytes32 id = _terminable();
         _thinTheBook(id, THETA_MIN / 2);
 
         vm.prank(address(0xBEEF));
-        meta.checkpointTheta(id);
+        meta.enforceTermination(id);
         uint256 first = meta.thetaBreachedAtOf(id);
         assertEq(first, block.timestamp, "the clock starts at the measurement");
 
         vm.warp(block.timestamp + 6 days);
-        meta.checkpointTheta(id);
+        vm.prank(address(0xBEEF));
+        (MetaVifi.ThetaOutcome outcome,) = meta.enforceTermination(id);
 
-        assertEq(meta.thetaBreachedAtOf(id), first, "and a second measurement does not restart it");
+        assertEq(uint256(outcome), uint256(MetaVifi.ThetaOutcome.Curing), "the second call is a poll, not a restart");
+        assertEq(meta.thetaBreachedAtOf(id), first, "and the record is the first measurement's");
     }
 
     /*  the rate lock  */
@@ -1985,13 +2003,16 @@ contract TerminationTest is ForkFixture {
     }
 
     /// @dev A currency in MEASURED breach: the G-book was never seeded, so the rwa leg is empty and
-    /// theta is zero against a live circulating claim. The checkpoint is what starts the clock (R4),
-    /// and it is permissionless, so the fixture takes it as anyone would.
+    /// theta is zero against a live circulating claim. The FIRST call at the door is what starts the
+    /// clock (R4) -- it measures and commits rather than refusing -- so the fixture opens the door
+    /// once, as any caller would, and the second call is the one under test.
     function _belowTheta() internal returns (bytes32 id) {
         id = _terminable();
         _thinTheBook(id, THETA_MIN / 2);
         assertLt(meta.theta(id), THETA_MIN, "the fixture really is in breach");
-        meta.checkpointTheta(id);
+
+        (MetaVifi.ThetaOutcome outcome,) = meta.enforceTermination(id);
+        assertEq(uint256(outcome), uint256(MetaVifi.ThetaOutcome.Checkpointed), "the first call starts the clock");
         assertEq(meta.thetaBreachedAtOf(id), block.timestamp, "and the breach is on record");
     }
 

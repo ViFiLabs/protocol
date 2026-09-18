@@ -354,16 +354,6 @@ contract MetaVifi is IMetaVifi {
     /// Curator meeting this one knows the door is un-armed and that the Guardian has to act; a
     /// caller meeting `NotAuthorized` knows the door is armed and they are the wrong principal.
     error NotCosigned(bytes32 id);
-    /// @notice `enforceTermination` was called on a currency whose theta is not on record as
-    /// breached. The rule door turns on a MEASURED breach (R4, 2026-07-28), so a caller who
-    /// believes the promise is broken checkpoints it first and comes back when the window has run.
-    error NotBreached(bytes32 id);
-    /// @notice The breach is on record but its cure window has not run out yet, net of paused time.
-    /// @notice IT IS THE CURE PERIOD, NOT A COOLDOWN ON THE CALLER. Canon gives the issuer a window
-    /// to backfill the book, and a backfill that lifts theta clears the checkpoint outright -- so
-    /// this error is the door saying the promise may yet be kept, never that the caller must wait
-    /// their turn.
-    error GraceWindowOpen(bytes32 id);
     /// @notice The `thetaMin_` constructor argument is outside the compiled range.
     /// @notice THE VALUE IS PROVISIONAL AND THE RANGE IS NOT. Canon's theta_min is an unratified
     /// addendum awaiting the contracts sitting (`core-maths.md:540`), so config carries the number
@@ -670,7 +660,8 @@ contract MetaVifi is IMetaVifi {
     mapping(bytes32 => uint256) public defendWindowStartOf;
 
     /// @notice When this VFE's theta was first MEASURED below the floor, as a timestamp. Zero means
-    /// no breach is on record. Written and cleared by `checkpointTheta`, never by a read.
+    /// no breach is on record. Written and cleared by `enforceTermination`, which measures on its
+    /// way in, and never by a read.
     mapping(bytes32 => uint256) public thetaBreachedAtOf;
 
     /// @notice Paused seconds already settled against the current breach, which the grace window is
@@ -2147,61 +2138,67 @@ contract MetaVifi is IMetaVifi {
     /// promise has been measurably broken for its whole cure window. Permissionless -- a rule coming
     /// due needs no identity, canon's keeper principle -- and pause-gated, which is canon's own
     /// hardening on this door alone (`vificore:1546`).
-    /// @dev THE BREACH IS READ OFF THE CHECKPOINT AND NEVER MEASURED HERE, which is R4
-    /// (2026-07-28) superseding `core-maths`'s forecast form: the clock starts at a breach somebody
-    /// MEASURED, not at one this call discovers. A door that measured theta itself would close a
-    /// venue on a number nobody had had a chance to cure.
-    /// @dev IT MARKS FIRST, LIKE THE DECLARED DOOR AND FOR THE SAME REASON (D98). This door turns
-    /// on the book's depth rather than on an impairment, so the protocol is ordinarily solvent when
-    /// it opens and the mark can run; where it cannot, the mark's refusal is the right answer,
-    /// because a rate locked over unbooked losses pays claims at a price the books do not support.
-    /// @dev THE WINDOW IS NET OF PAUSED TIME. Canon: a pause "delays but never consumes the cure
-    /// period". The settle runs first so a window that ended since the last `pause` call is counted
-    /// before the comparison -- and it can only ever be a FINISHED window here, since
-    /// `whenNotPaused` refuses the call outright while one is running.
+    /// @dev IT IS ONE FUNCTION AND IT USED TO BE TWO, AND THE JOIN IS #180's CORRECTION APPLIED
+    /// AGAIN. The measurement lived in a separate `checkpointTheta` for one reason: the clock has to
+    /// start at a MEASURED breach (R4, 2026-07-28), and a door that measured and then REVERTED would
+    /// unwind the checkpoint it had just taken. That is the same mistake `markYield` made -- a
+    /// refusal where a report belonged. This door reports instead, so the measuring call commits and
+    /// R4 is satisfied by one function rather than two. The eighth function was also a fourth
+    /// category in a taxonomy set at three: not a door, not the process, not a claim.
+    /// @dev THE THREE ARMS, NONE OF WHICH REVERTS. Theta at or above the floor clears any standing
+    /// checkpoint -- canon's backfill cancelling a pending foreclosure -- and returns `Sound`. A
+    /// breach with nothing on record starts the clock and returns `Checkpointed`. A breach whose
+    /// record has aged past the grace window, net of paused time, closes the venue. In between it
+    /// returns `Curing`, which is the issuer's window and not a refusal of the caller.
+    /// @dev IDEMPOTENT ON EVERY ARM, which is what makes it safe to poll. A second call inside the
+    /// window re-reads theta and changes nothing; a second call after the close is refused by
+    /// `notTerminated`, like every other door.
+    /// @dev THE OUTCOME IS A RETURN VALUE AND NOT AN EVENT, and the trade is deliberate. An event
+    /// costs a declaration in the admitted surface plus emit sites, against a margin the claims
+    /// still have to fit inside; the terminal arm already emits `Terminated`, and the other three
+    /// are readable from `thetaBreachedAtOf(id)`, a public getter, at any block. So what is missing
+    /// is a log of the MOMENT rather than the fact -- the same gap #186 tracks for the shortfall,
+    /// and it belongs there rather than being solved twice in two different shapes.
+    /// @dev IT MARKS FIRST ON THE TERMINAL ARM, through `_runTermination` (D98).
     /// @param id The VFE whose promise came due.
-    /// @return vaultTake The dollars the Vault's share collapsed to the float, USDC 6 dp.
-    function enforceTermination(bytes32 id) external notTerminated(id) whenNotPaused(id) returns (uint256 vaultTake) {
+    /// @return outcome Which arm ran: `Sound`, `Checkpointed`, `Curing` or `Closed`.
+    /// @return vaultTake The dollars the Vault's share collapsed to the float on `Closed`, else zero.
+    function enforceTermination(bytes32 id)
+        external
+        notTerminated(id)
+        whenNotPaused(id)
+        returns (ThetaOutcome outcome, uint256 vaultTake)
+    {
         uint256 breachedAt = thetaBreachedAtOf[id];
-        if (breachedAt == 0) revert NotBreached(id);
 
-        _settlePause(id);
-        if (block.timestamp - breachedAt - pausedForOf[id] < i_graceWindow) revert GraceWindowOpen(id);
+        // ARM 1: the promise holds. A standing record is cleared outright, toll included -- a cure
+        // ends the window rather than pausing it, so the next breach starts a fresh one.
+        if (theta(id) >= i_thetaMin) {
+            if (breachedAt != 0) {
+                thetaBreachedAtOf[id] = 0;
+                pausedForOf[id] = 0;
+                pauseStartedAtOf[id] = 0;
+            }
+            return (ThetaOutcome.Sound, 0);
+        }
 
-        return _runTermination(id);
-    }
-
-    /// @notice Records, or clears, this VFE's theta breach. Permissionless: it decides nothing and
-    /// asserts nothing about the caller -- it writes down what `theta(id)` says right now.
-    /// @dev IT IS A SEPARATE CALL BECAUSE A REVERT CANNOT WRITE. The grace clock has to start at a
-    /// measured breach, and a door that measured and refused in one call would unwind the very
-    /// checkpoint it had just taken. So the measurement is its own transaction, and anyone may send
-    /// it -- including the issuer, who has the most reason to watch the number.
-    /// @dev A RECOVERY CLEARS THE RECORD OUTRIGHT, INCLUDING THE TOLL. Canon: backfill cancels a
-    /// pending foreclosure. A cure is not a pause of the clock, it is the end of it, so the next
-    /// breach starts a fresh window rather than resuming a spent one.
-    /// @dev THE FIRST BREACH RESETS THE TOLL AND ADOPTS A RUNNING PAUSE. Paused time before the
-    /// breach tolls nothing -- there was no cure period for it to delay -- so the accumulator
-    /// starts at zero, and a pause already running is re-based to now so the part of it that
-    /// overlaps this window still counts.
-    /// @param id The VFE to measure.
-    /// @return breachedAt The timestamp now on record, or zero if theta is at or above the floor.
-    function checkpointTheta(bytes32 id) external notTerminated(id) returns (uint256 breachedAt) {
-        breachedAt = thetaBreachedAtOf[id];
-        bool breached = theta(id) < i_thetaMin;
-
-        if (breached && breachedAt == 0) {
+        // ARM 2: broken, and nobody has said so yet. The clock starts HERE, at a measurement this
+        // call commits. A pause already running is re-based to now, so the part of it that overlaps
+        // this window tolls while the time before the breach does not.
+        if (breachedAt == 0) {
             thetaBreachedAtOf[id] = block.timestamp;
             pausedForOf[id] = 0;
             pauseStartedAtOf[id] = block.timestamp < pausedUntilOf[id] ? block.timestamp : 0;
-            return block.timestamp;
+            return (ThetaOutcome.Checkpointed, 0);
         }
-        if (!breached && breachedAt != 0) {
-            thetaBreachedAtOf[id] = 0;
-            pausedForOf[id] = 0;
-            pauseStartedAtOf[id] = 0;
-            return 0;
-        }
+
+        // ARM 3: broken, on record, and still inside the cure period. The settle runs first so a
+        // pause window that ended since the last one is counted before the comparison -- and it can
+        // only be a FINISHED window, since `whenNotPaused` refuses this call while one is running.
+        _settlePause(id);
+        if (block.timestamp - breachedAt - pausedForOf[id] < i_graceWindow) return (ThetaOutcome.Curing, 0);
+
+        return (ThetaOutcome.Closed, _runTermination(id));
     }
 
     /// @notice Canon's collateral door, which has no entry point of its own (D93): the
@@ -2863,6 +2860,20 @@ contract MetaVifi is IMetaVifi {
     /// two of them -- the drift `_escrow` closed for the mark's denominator at `00e1ef7`.
     /// Solidity has no storage pointer to a value type, so the field is selected by this enum
     /// rather than handed to the loop.
+    /// @notice Which arm of `enforceTermination` ran, returned rather than logged -- see that
+    /// function for why. `Sound` is theta at or above the floor, with any standing record cleared;
+    /// `Checkpointed` started the clock; `Curing` is a breach still inside its window; `Closed` ran
+    /// the touch.
+    /// @dev IT IS AN OUTCOME AND NOT A STATUS. A caller reading `Curing` learns what THIS call did,
+    /// not what the venue is: the venue's state is `thetaBreachedAtOf(id)` and `theta(id)`, both
+    /// public and both readable without sending anything.
+    enum ThetaOutcome {
+        Sound,
+        Checkpointed,
+        Curing,
+        Closed
+    }
+
     enum VaultStage {
         HubUsd, // H_U -- canon's row `(0,0,0,0,-y | 0,-y)`
         AlphaFees, // Q_U -- canon's row `(0,0,-y,0,0 | 0,-y)`
@@ -2907,7 +2918,7 @@ contract MetaVifi is IMetaVifi {
 
     /// @notice Canon's theta for one currency, WAD: the rwa depth an exiting holder can actually
     /// reach, over the claim that may come at it. Below `theta_min` the convertibility promise is
-    /// broken and `checkpointTheta` starts the cure window.
+    /// broken, and the first `enforceTermination` call to see that starts the cure window.
     /// @dev THE BODY IS `TerminationLib.theta`, DELEGATECALLED, and the whole derivation -- which
     /// leg is the numerator, why `W_F` and not the supply, and why a currency with nothing
     /// circulating answers with the maximum -- is there with it. It moved for EIP-170 headroom, the

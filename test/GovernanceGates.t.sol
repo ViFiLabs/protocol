@@ -552,12 +552,11 @@ contract GovernanceGatesTest is ForkFixture {
     }
 
     /// @dev Canon's permissionless and pointer-gated doors: the set that is ungated ON PURPOSE.
-    /// @dev THE RULE DOOR AND ITS MEASUREMENT ARE UNGATED BY CANON'S OWN DESIGN. `enforceTermination`
-    /// enforces a rule that has already come due, and "enforcing a due transition needs no identity"
-    /// is canon's keeper principle -- a role gate would make a breach of the convertibility promise
-    /// something a role holder could decline to act on. `checkpointTheta` decides nothing at all: it
-    /// writes down what the book says, and gating a measurement would let a role holder stop the
-    /// clock by declining to start it.
+    /// @dev THE RULE DOOR IS UNGATED BY CANON'S OWN DESIGN. `enforceTermination` enforces a rule
+    /// that has already come due, and "enforcing a due transition needs no identity" is canon's
+    /// keeper principle -- a role gate would make a breach of the convertibility promise something a
+    /// role holder could decline to act on. It is also the call that MEASURES the breach, and gating
+    /// a measurement would let a role holder stop the clock by declining to start it.
     /// @dev `declareTermination` IS IN IT WHILE BEING ROLE-GATED, the same shape
     /// `deployHubToHeadroom` has: its gate is `onlyCuratorWithGuardianCosign`, a two-party
     /// predicate `AccessManager` cannot express, since the table maps one selector to one role and
@@ -568,8 +567,7 @@ contract GovernanceGatesTest is ForkFixture {
             || selector == MetaVifi.putFloat.selector || selector == MetaVifi.drawFloat.selector
             || selector == MetaVifi.registerCurrency.selector || selector == MetaVifi.declareTermination.selector
             || selector == MetaVifi.realizeForLoss.selector || selector == MetaVifi.markYield.selector
-            || selector == MetaVifi.convertExcessHeadroom.selector || selector == MetaVifi.enforceTermination.selector
-            || selector == MetaVifi.checkpointTheta.selector;
+            || selector == MetaVifi.convertExcessHeadroom.selector || selector == MetaVifi.enforceTermination.selector;
     }
 
     function _isGated(bytes4 selector) internal pure returns (bool) {
