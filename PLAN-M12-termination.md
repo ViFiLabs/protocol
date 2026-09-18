@@ -7,8 +7,9 @@
 that dies can also be collected from.
 
 **Architecture:** Doors decide, the process executes, claims pay. Each door carries only its own
-guard and funnels into one internal entry, `_runTermination`, which marks first and then calls
-`TerminationLib.terminate`. Claim bodies live in `TerminationLib` (15 KB headroom) with thin
+guard and funnels into one internal entry, `_runTermination`, which calls `TerminationLib.terminate`.
+The mark sits on the two doors that fire while the protocol is solvent, never in the shared entry
+(D98). Claim bodies live in `TerminationLib` (15 KB headroom) with thin
 externals on `MetaVifi`, because the core has 2,799 B of margin.
 
 **Spec:** [`DESIGN-termination.md`](DESIGN-termination.md), decisions D89–D98. Read it first; the
@@ -45,7 +46,7 @@ plan argues from it.
 
 ---
 
-### Task 1: `_runTermination`, and the final mark
+### Task 1: `_runTermination`, the shared entry
 
 Extracts the touch behind one internal entry (D92). **No mark here** — see D98 as corrected: the
 collateral door's precondition is the mark's refusal condition, so a mark inside the shared entry
@@ -72,7 +73,7 @@ function test_runTermination_writesBackTheVaultTake() public {
 }
 ```
 
-- [ ] **Step 2: Run it and watch it fail.** `RPC_BASE=... forge test --match-test test_runTermination_marksBeforeLocking -vv`. Expect the `maxDraw` assertion to fail: today the take lands in `aU` unbooked.
+- [ ] **Step 2: Run it and watch it pass, then break it deliberately.** `RPC_BASE=... forge test --match-test test_runTermination_writesBackTheVaultTake -vv`. This one passes against today's code, because it pins behaviour the extraction must preserve. Drop the `aU =` write-back in your working copy, watch it fail, restore it. That is the regression it exists to catch.
 
 - [ ] **Step 3: Implement.** Extract the body into `_runTermination`, with no mark:
 
