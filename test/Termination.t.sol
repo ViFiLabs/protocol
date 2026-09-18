@@ -747,6 +747,137 @@ contract TerminationTest is ForkFixture {
         assertTrue(meta.currency(b).terminated, "and its sibling, at the same flat denominator");
     }
 
+    /*  the rule door: a measured breach through its grace window  */
+
+    /// @dev Canon's theta: the rwa depth an exiting holder can reach, over the claim that may come
+    /// at it. Both ends measured against the fixture rather than against the contract's own
+    /// arithmetic -- an unseeded G-book is a promise of nothing, and the Issuer's genesis seed is
+    /// `W_F` of rwa against `W_F` of circulating claim, which is a promise of exactly one.
+    function test_theta_isTheRwaDepthOverTheCirculatingClaim() public {
+        bytes32 id = _terminable();
+        assertApproxEqRel(meta.theta(id), 1e18, 1e12, "the genesis seed covers the whole claim");
+
+        _thinTheBook(id, 0.2e18);
+
+        assertApproxEqRel(meta.theta(id), 0.2e18, 1e12, "a book a fifth as deep is a promise a fifth as good");
+    }
+
+    /// @dev THE DOOR TURNS ON A RECORDED BREACH, NEVER ON A LIVE READ (R4, 2026-07-28). Theta is
+    /// zero here and the venue is plainly in breach, and the door still refuses: the cure window
+    /// runs from the moment someone MEASURED it, so a venue nobody has measured has not started its
+    /// clock.
+    function test_enforceTermination_refusesWithoutACheckpoint() public {
+        bytes32 id = _terminable();
+        _thinTheBook(id, THETA_MIN / 2);
+        assertLt(meta.theta(id), THETA_MIN, "not vacuous: the promise really is broken");
+
+        vm.expectRevert(abi.encodeWithSelector(MetaVifi.NotBreached.selector, id));
+        meta.enforceTermination(id);
+    }
+
+    /// @dev And inside the window it refuses by the other name, so a caller can tell "nobody has
+    /// measured this" from "the issuer still has time to fix it".
+    function test_enforceTermination_refusesBeforeTheGraceWindow() public {
+        bytes32 id = _belowTheta();
+
+        vm.warp(block.timestamp + GRACE_WINDOW - 1);
+
+        vm.expectRevert(abi.encodeWithSelector(MetaVifi.GraceWindowOpen.selector, id));
+        meta.enforceTermination(id);
+    }
+
+    /// @dev PERMISSIONLESS ONCE DUE, and canon's reason is that enforcing a rule that has already
+    /// come due needs no identity -- the keeper principle. Driven from an address holding no role
+    /// at all, which is what would fail if anyone quietly gated it.
+    function test_enforceTermination_isPermissionlessOnceDue() public {
+        bytes32 id = _belowTheta();
+
+        vm.warp(block.timestamp + GRACE_WINDOW + 1);
+
+        vm.prank(address(0xBEEF));
+        meta.enforceTermination(id);
+
+        assertTrue(meta.currency(id).terminated, "the rule door closed it");
+    }
+
+    /// @dev BACKFILL CANCELS IT, AND CANCELS IT OUTRIGHT. The Issuer seeds the book, theta recovers,
+    /// the checkpoint clears -- and a month later the door answers `NotBreached` rather than opening
+    /// on a clock that kept running underneath the cure.
+    function test_enforceTermination_backfillCancelsIt() public {
+        bytes32 id = _belowTheta();
+
+        // The backfill: the book is deep again, which is what clearing the fixture's mock means.
+        vm.clearMockedCalls();
+        assertGt(meta.theta(id), THETA_MIN, "not vacuous: the cure really lifted theta");
+        meta.checkpointTheta(id);
+        assertEq(meta.thetaBreachedAtOf(id), 0, "the cure cleared the record");
+
+        vm.warp(block.timestamp + 30 days);
+
+        vm.expectRevert(abi.encodeWithSelector(MetaVifi.NotBreached.selector, id));
+        meta.enforceTermination(id);
+    }
+
+    /// @dev PAUSED TIME TOLLS THE WINDOW: canon's pause "delays but never consumes the cure period".
+    /// Five of the seven days are spent stopped, so at seven days and one second the issuer still
+    /// has two days of cure left and the door is shut.
+    function test_enforceTermination_pausedTimeTollsTheWindow() public {
+        bytes32 id = _belowTheta();
+
+        vm.prank(_appointGuardian());
+        meta.pause(false, id, 5 days);
+        vm.warp(block.timestamp + GRACE_WINDOW + 1);
+
+        vm.expectRevert(abi.encodeWithSelector(MetaVifi.GraceWindowOpen.selector, id));
+        meta.enforceTermination(id);
+    }
+
+    /// @dev AND THE TOLLED WINDOW DOES RUN OUT, which is the half that stops the toll becoming an
+    /// indefinite stay: the same breach, the same pause, five days further on, and the door opens.
+    function test_enforceTermination_opensOnceTheTolledWindowHasRun() public {
+        bytes32 id = _belowTheta();
+
+        vm.prank(_appointGuardian());
+        meta.pause(false, id, 5 days);
+        vm.warp(block.timestamp + GRACE_WINDOW + 5 days + 1);
+
+        meta.enforceTermination(id);
+
+        assertTrue(meta.currency(id).terminated, "the cure period was delayed, not extended forever");
+    }
+
+    /// @dev IT MARKS FIRST, LIKE THE DECLARED DOOR (D98). A protocol carrying a loss it cannot book
+    /// cannot honestly lock a rate and pay claims against it, so the mark's refusal is this door's
+    /// refusal too -- and the caller's recourse is `realizeForLoss`, which is where an unbookable
+    /// loss belongs.
+    function test_enforceTermination_refusesWhileTheMarkCannotRun() public {
+        bytes32 id = _belowTheta();
+        _impairByResidual(_vaultClaim(id) + _capacity(id) + 1);
+
+        vm.warp(block.timestamp + GRACE_WINDOW + 1);
+
+        vm.expectPartialRevert(MetaVifi.ForcedRealizationRequired.selector);
+        meta.enforceTermination(id);
+    }
+
+    /// @dev The checkpoint is a measurement and nothing else: permissionless, idempotent while the
+    /// state holds, and it keeps the FIRST timestamp rather than refreshing it -- a breach that has
+    /// stood for six days must not be reset to zero by a passer-by re-measuring it.
+    function test_checkpointTheta_keepsTheFirstBreachRatherThanRefreshingIt() public {
+        bytes32 id = _terminable();
+        _thinTheBook(id, THETA_MIN / 2);
+
+        vm.prank(address(0xBEEF));
+        meta.checkpointTheta(id);
+        uint256 first = meta.thetaBreachedAtOf(id);
+        assertEq(first, block.timestamp, "the clock starts at the measurement");
+
+        vm.warp(block.timestamp + 6 days);
+        meta.checkpointTheta(id);
+
+        assertEq(meta.thetaBreachedAtOf(id), first, "and a second measurement does not restart it");
+    }
+
     /*  the rate lock  */
 
     /// @dev The lock is `D = P_R + rho` (Definition 4, `:170`), not the oracle print. Canon's
@@ -1794,6 +1925,37 @@ contract TerminationTest is ForkFixture {
             (,, take) = abi.decode(logs[i].data, (uint256, uint256, uint256));
         }
         assertTrue(meta.currency(id).terminated, "the raise closed what it could not cover");
+    }
+
+    /// @dev A currency in MEASURED breach: the G-book was never seeded, so the rwa leg is empty and
+    /// theta is zero against a live circulating claim. The checkpoint is what starts the clock (R4),
+    /// and it is permissionless, so the fixture takes it as anyone would.
+    function _belowTheta() internal returns (bytes32 id) {
+        id = _terminable();
+        _thinTheBook(id, THETA_MIN / 2);
+        assertLt(meta.theta(id), THETA_MIN, "the fixture really is in breach");
+        meta.checkpointTheta(id);
+        assertEq(meta.thetaBreachedAtOf(id), block.timestamp, "and the breach is on record");
+    }
+
+    /// @dev Thins the G-book to a chosen theta, by mocking the hook's own reserve read -- the shape
+    /// `_repriceVenue` already uses for the venue's valuation, and for the same reason: the door
+    /// under test turns on a NUMBER, and driving that number through a swap would make these tests
+    /// about the ssAMM's price impact instead.
+    /// @dev IT SCALES THE EXISTING LEGS RATHER THAN NAMING AN AMOUNT, because theta is linear in the
+    /// rwa reserve: the multiplier is the ratio of the theta wanted to the theta standing, so the
+    /// fixture never has to know which leg is which or what the token's decimals are. Genesis seeds
+    /// the book at theta = 1, so this is the venue whose depth has drained away under it.
+    function _thinTheBook(bytes32 id, uint256 thetaWad) internal {
+        SSAMMHook hook = SSAMMHook(address(meta.currency(id).ssammKey.hooks));
+        (uint256 r0, uint256 r1) = hook.reserves();
+        uint256 standing = meta.theta(id);
+
+        vm.mockCall(
+            address(hook),
+            abi.encodeWithSelector(SSAMMHook.reserves.selector),
+            abi.encode(Math.mulDiv(r0, thetaWad, standing), Math.mulDiv(r1, thetaWad, standing))
+        );
     }
 
     /// @dev Canon's governance door, armed and spent by two DISTINCT addresses, which is what stops

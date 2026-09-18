@@ -58,14 +58,19 @@ interface IMetaVifi {
      *                    is what `M_U` fell by across the call, and it can be a raw unit or
      *                    two under the amount asked for: v4 rounds a balanced removal DOWN,
      *                    so a pull can deliver a wei less than the gauge promised.
-     * @param  unrealized The part of the post-claim residual no live VFE could carry without
+     * @param  unmet      The part of the post-claim residual no live VFE could carry without
      *                    dipping into its `Delta^max_R` reserve, USDC 6 dp. Zero means the
      *                    impairment is covered once a following `markYield` books the Vault
-     *                    claim; non-zero is what canon's stage 3b -- `terminate(id)`, the
-     *                    collateral-driven door -- must make up, and its presence is the
+     *                    claim; non-zero is what canon's stage 3b -- the collateral door the
+     *                    raise now fires itself -- must make up, and its presence is the
      *                    signal that at least one VFE is no longer a functioning venue.
+     * @dev    IT IS NOT THE UNBOOKED LOSS, WHICH IS WHY IT IS NO LONGER CALLED `unrealized`. The
+     *         call books what it RAISED and nothing else: the Vault claim's own absorption belongs
+     *         to `markYield`, and the collateral door does not mark. A consumer wanting the gap
+     *         still standing after this call subtracts -- `residual - realized` -- and both are
+     *         here. Measured once: `unmet` of 2 raw units reported beside 51,018.00 of gap.
      */
-    event Realized(uint256 residual, uint256 realized, uint256 unrealized);
+    event Realized(uint256 residual, uint256 realized, uint256 unmet);
 
     /**
      * @notice Announces that the Guardian has set a stop deadline, at one of the two scopes.

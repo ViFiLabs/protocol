@@ -407,7 +407,9 @@ contract PauseTest is ForkFixture {
             gov,
             tooLong,
             DEFEND_WINDOW,
-            DEFEND_CAP_BPS
+            DEFEND_CAP_BPS,
+            THETA_MIN,
+            GRACE_WINDOW
         );
     }
 
@@ -426,7 +428,9 @@ contract PauseTest is ForkFixture {
             gov,
             0,
             DEFEND_WINDOW,
-            DEFEND_CAP_BPS
+            DEFEND_CAP_BPS,
+            THETA_MIN,
+            GRACE_WINDOW
         );
     }
 

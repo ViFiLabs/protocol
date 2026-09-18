@@ -44,6 +44,8 @@ import {WaterfallLib} from "src/lib/WaterfallLib.sol";
 interface ISsammHook {
     function poolKey() external view returns (PoolKey memory);
     function totalShares() external view returns (uint256);
+    function reserves() external view returns (uint256 r0, uint256 r1);
+    function wadScales() external view returns (uint256 s0, uint256 s1);
 }
 
 /// @notice The one thing the core needs from the bound router: the forward vpAMM swap
@@ -325,7 +327,7 @@ contract MetaVifi is IMetaVifi {
     /// no longer a functioning venue and terminates" (`:429`). So the sequence a keeper runs on
     /// this refusal is `realizeForLoss()`, then `markYield()` again -- which now books stages 1
     /// and 2 against a residual 3a has already shrunk -- and `terminate(id)` only for a VFE 3a
-    /// left capped, which `realizeForLoss`'s `unrealized` names in aggregate and
+    /// left capped, which `realizeForLoss`'s `unmet` names in aggregate and
     /// `realizationShare(id)` against `liquidCapacity(id)` names individually.
     /// @notice THE MARK STILL REFUSES RATHER THAN RUNNING 3a ITSELF, which is canon's own
     /// division of labour: stage 3 is "keeper/Allocator mechanics" (`:429`) while this is a
@@ -365,6 +367,24 @@ contract MetaVifi is IMetaVifi {
     /// Curator meeting this one knows the door is un-armed and that the Guardian has to act; a
     /// caller meeting `NotAuthorized` knows the door is armed and they are the wrong principal.
     error NotCosigned(bytes32 id);
+    /// @notice `enforceTermination` was called on a currency whose theta is not on record as
+    /// breached. The rule door turns on a MEASURED breach (R4, 2026-07-28), so a caller who
+    /// believes the promise is broken checkpoints it first and comes back when the window has run.
+    error NotBreached(bytes32 id);
+    /// @notice The breach is on record but its cure window has not run out yet, net of paused time.
+    /// @notice IT IS THE CURE PERIOD, NOT A COOLDOWN ON THE CALLER. Canon gives the issuer a window
+    /// to backfill the book, and a backfill that lifts theta clears the checkpoint outright -- so
+    /// this error is the door saying the promise may yet be kept, never that the caller must wait
+    /// their turn.
+    error GraceWindowOpen(bytes32 id);
+    /// @notice The `thetaMin_` constructor argument is outside the compiled range.
+    /// @notice THE VALUE IS PROVISIONAL AND THE RANGE IS NOT. Canon's theta_min is an unratified
+    /// addendum awaiting the contracts sitting (`core-maths.md:540`), so config carries the number
+    /// while the bounds carry what a deployment may not do with it.
+    error ThetaMinOutOfRange(uint256 thetaMin);
+    /// @notice The `graceWindow_` constructor argument is outside the compiled range. Provisional
+    /// in the same way `thetaMin_` is (`overview:534`).
+    error GraceWindowOutOfRange(uint256 graceWindow);
     /// @notice Every OPERATING door onto a terminated VFE, refused by name from the one place
     /// that throws it, the `notTerminated` modifier below. Canon closes the
     /// venue outright -- a VFE past the collateral-driven stage "is no longer a functioning
@@ -450,6 +470,29 @@ contract MetaVifi is IMetaVifi {
     /// @notice The live Allocator defend cap as a share of `E_U`, bps, at or under the compiled
     /// `ALLOCATOR_DEFEND_CAP_BPS`.
     uint256 internal immutable i_defendCapBps;
+
+    /// @notice Canon's theta_min: the floor under the rwa depth a live venue must keep against its
+    /// circulating claim, WAD. Below it the convertibility promise is broken and the cure window
+    /// starts. PROVISIONAL -- an unratified addendum (`core-maths.md:540`) awaiting the contracts
+    /// sitting -- so it is config inside a compiled range rather than a constant.
+    uint256 internal immutable i_thetaMin;
+
+    /// @notice How long a breach may stand before `enforceTermination` opens, seconds, net of
+    /// paused time. PROVISIONAL for theta_min's reason (`overview:534`).
+    uint256 internal immutable i_graceWindow;
+
+    /// @notice The compiled range the configured `theta_min` must sit inside. The floor keeps a
+    /// deployment from setting a promise so shallow that nothing ever breaches it; the ceiling
+    /// keeps one from setting a promise no venue can hold, which would make the rule door a
+    /// standing eviction notice on every currency in the registry.
+    uint256 internal constant MIN_THETA_MIN = 0.01e18;
+    uint256 internal constant MAX_THETA_MIN = 0.5e18;
+
+    /// @notice The compiled range the configured `grace_window` must sit inside. A window under a
+    /// day is not a cure period -- the issuer cannot be expected to source depth inside one -- and
+    /// one past a month leaves a venue quoting a promise it has already failed for a month.
+    uint256 internal constant MIN_GRACE_WINDOW = 1 days;
+    uint256 internal constant MAX_GRACE_WINDOW = 30 days;
 
     /// @notice The compiled ceiling the configured `pause_max` must sit inside, canon's G-49.
     /// @dev SEVEN DAYS IS A BOUND ON HOW LONG A COMPROMISED GUARDIAN CAN HOLD THE PROTOCOL SHUT,
@@ -638,6 +681,23 @@ contract MetaVifi is IMetaVifi {
 
     /// @notice When that window opened. The accumulator resets on the first spend past it.
     mapping(bytes32 => uint256) public defendWindowStartOf;
+
+    /// @notice When this VFE's theta was first MEASURED below the floor, as a timestamp. Zero means
+    /// no breach is on record. Written and cleared by `checkpointTheta`, never by a read.
+    mapping(bytes32 => uint256) public thetaBreachedAtOf;
+
+    /// @notice Paused seconds already settled against the current breach, which the grace window is
+    /// measured net of: canon's pause "delays but never consumes the cure period".
+    /// @dev INTERNAL, UNLIKE THE BREACH ITSELF, and the asymmetry is what each number is for. The
+    /// checkpoint is the protocol's public statement that a promise is broken and when; these two
+    /// are the bookkeeping behind one comparison, and a getter apiece is EIP-170 headroom spent on
+    /// state a caller cannot act on. What they decide is observable where it matters -- the door
+    /// opens or answers `GraceWindowOpen`.
+    mapping(bytes32 => uint256) internal pausedForOf;
+
+    /// @notice The start of a per-VFE pause window not yet settled into `pausedForOf`. Zero when
+    /// there is nothing outstanding to settle.
+    mapping(bytes32 => uint256) internal pauseStartedAtOf;
 
     modifier onlyFloatStrategy() {
         if (msg.sender != floatStrategy) revert NotFloatStrategy();
@@ -878,7 +938,9 @@ contract MetaVifi is IMetaVifi {
         address governance_,
         uint256 pauseMax_,
         uint256 defendWindow_,
-        uint256 defendCapBps_
+        uint256 defendCapBps_,
+        uint256 thetaMin_,
+        uint256 graceWindow_
     ) {
         if (rrMax_ < 1e18) revert RrMaxBelowPar(rrMax_);
         if (governance_.code.length == 0) revert GovernanceHasNoCode(governance_);
@@ -887,6 +949,10 @@ contract MetaVifi is IMetaVifi {
         if (defendCapBps_ == 0 || defendCapBps_ > ALLOCATOR_DEFEND_CAP_BPS) {
             revert DefendCapBpsOutOfRange(defendCapBps_);
         }
+        if (thetaMin_ < MIN_THETA_MIN || thetaMin_ > MAX_THETA_MIN) revert ThetaMinOutOfRange(thetaMin_);
+        if (graceWindow_ < MIN_GRACE_WINDOW || graceWindow_ > MAX_GRACE_WINDOW) {
+            revert GraceWindowOutOfRange(graceWindow_);
+        }
         usdc = IERC20(usdc_);
         poolManager = IPoolManager(poolManager_);
         positionManager = IPositionManager(positionManager_);
@@ -894,7 +960,25 @@ contract MetaVifi is IMetaVifi {
         i_pauseMax = pauseMax_;
         i_defendWindow = defendWindow_;
         i_defendCapBps = defendCapBps_;
+        i_thetaMin = thetaMin_;
+        i_graceWindow = graceWindow_;
         rrMax = rrMax_;
+    }
+
+    /// @dev Settles the per-VFE pause window that has finished into `pausedForOf`, so the grace
+    /// window can be measured net of it. Called where a window ENDS or is replaced -- never on a
+    /// read -- so each window is counted exactly once and `pauseStartedAtOf` is the outstanding one.
+    /// @dev IT CLIPS TO `pausedUntilOf` RATHER THAN TO NOW, because a pause tolls the cure period
+    /// for as long as it ran and not for the time since: settling after the deadline must not credit
+    /// the issuer with hours nobody was stopped.
+    function _settlePause(bytes32 id) internal {
+        uint256 startedAt = pauseStartedAtOf[id];
+        if (startedAt == 0) return;
+
+        uint256 until = pausedUntilOf[id];
+        uint256 end = block.timestamp < until ? block.timestamp : until;
+        if (end > startedAt) pausedForOf[id] += end - startedAt;
+        pauseStartedAtOf[id] = 0;
     }
 
     /// @notice Canon's emergency stop, the Guardian's alone: writes a deadline at one of two
@@ -926,7 +1010,13 @@ contract MetaVifi is IMetaVifi {
             // `_currency` for the existence check alone -- the write lands in the mapping beside
             // the registry rather than in the entry, for the reason `pausedUntilOf` states.
             _currency(ccy);
+            // THE PREVIOUS WINDOW IS SETTLED BEFORE THIS ONE REPLACES IT, so a Guardian that
+            // re-pauses, extends or releases early tolls exactly the time it actually stopped. The
+            // new window then starts here, and `duration == 0` -- canon's early release -- starts
+            // nothing, because `until` is now and there is no time left in it to toll.
+            _settlePause(ccy);
             pausedUntilOf[ccy] = until;
+            pauseStartedAtOf[ccy] = duration == 0 ? 0 : block.timestamp;
         }
 
         emit IMetaVifi.PauseSet(isGlobal, ccy, until);
@@ -1893,10 +1983,17 @@ contract MetaVifi is IMetaVifi {
     /// there -- `Delta^max_R` is the depth the whole circulating supply would redeem against --
     /// so the cap holds and `terminate(id)` is the door. `realizationShare(id)` against
     /// `liquidCapacity(id)` is the predicate that names WHICH VFE, in a view, before this runs.
-    /// @dev `unrealized` IS THAT ANSWER IN AGGREGATE: the post-claim residual net of what the
-    /// whole live registry could raise. Zero means the impairment is fully absorbed once
-    /// `markYield` books the Vault claim; non-zero is the number a terminating door has to make
-    /// up, and it is the reason `Realized` carries three fields rather than one.
+    /// @dev `unmet` IS THAT ANSWER IN AGGREGATE: the post-claim residual net of what the whole live
+    /// registry could raise. Zero means the impairment is fully absorbed once `markYield` books the
+    /// Vault claim; non-zero is the number a terminating door has to make up.
+    /// @dev IT IS NOT THE LOSS LEFT UNBOOKED, AND THE NAME IT USED TO CARRY SAID OTHERWISE. It was
+    /// `unrealized`, which reads as "the part of the impairment still standing" -- it is not. This
+    /// call books only what it RAISED; the Vault claim's own absorption is `markYield`'s, and the
+    /// collateral door does not mark. MEASURED on the audited state: a gap of 99,935.37 before the
+    /// call, `unmet` of 2 raw units after it, and 51,018.00 of the gap still unbooked -- the whole
+    /// Vault claim, untouched. The unbooked gap after this call is `residual - realized`, both of
+    /// which `Realized` carries, so the number was always reportable and only the name was wrong.
+    /// Making the CLAIM absorb inside the raise is #180, and is not this rename.
     /// @dev IT EMITS, AND IT IS THE ONLY WAY THIS STAGE IS VISIBLE OFF-CHAIN. `terminate` has
     /// `Terminated` and this is its sibling door: permissionless, mandatory, and moving real
     /// money across every VFE in the registry. `Realized` is declared in `IMetaVifi`, the one
@@ -1946,7 +2043,7 @@ contract MetaVifi is IMetaVifi {
     /// VFE, pass 0 pays a second, the sweep a third when it runs, and each `AirlockLib.removeDepth` a
     /// fourth. That is accepted rather than optimized away: the alternative is a gauge that
     /// differs from canon's. Measured in `test/Realization.t.sol`.
-    function realizeForLoss() external returns (uint256 realized, uint256 unrealized) {
+    function realizeForLoss() external returns (uint256 realized, uint256 unmet) {
         // === THE DEMAND, WITHOUT `_realizationNeed`'s SECOND REVERT. A flat registry -- every live
         // gauge already drained -- is a state this function must still RUN in, because the door it
         // fires below is now the only way to close a VFE (D93). Forwarding `NoLiquidCapacity` here
@@ -2001,9 +2098,9 @@ contract MetaVifi is IMetaVifi {
         WaterfallLib.absorbStage(currencies, currencyIds, realized, VaultStage.HubUsd);
         // `remaining` IS `need - realized` by the line above, and is the cheaper of the two
         // spellings on a contract past EIP-170. It is what the passes could not place.
-        unrealized = remaining;
+        unmet = remaining;
 
-        emit Realized(residual, realized, unrealized);
+        emit Realized(residual, realized, unmet);
 
         // === AND THE STAGE FINISHES ITS OWN JOB (D93). Canon gives the collateral door no entry
         // point: it IS "the forced-realization stage of `mark`'s negative branch" (`vificore:1546`),
@@ -2052,6 +2149,68 @@ contract MetaVifi is IMetaVifi {
         // mark can run, and a mark that cannot is a door that must not lock a rate.
         (, aU) = WaterfallLib.markYield(currencies, currencyIds, aycMarked, aU, usdc, adapter);
         return _runTermination(id);
+    }
+
+    /// @notice Canon's rule door (D90, canon's `foreclose`): closes a currency whose convertibility
+    /// promise has been measurably broken for its whole cure window. Permissionless -- a rule coming
+    /// due needs no identity, canon's keeper principle -- and pause-gated, which is canon's own
+    /// hardening on this door alone (`vificore:1546`).
+    /// @dev THE BREACH IS READ OFF THE CHECKPOINT AND NEVER MEASURED HERE, which is R4
+    /// (2026-07-28) superseding `core-maths`'s forecast form: the clock starts at a breach somebody
+    /// MEASURED, not at one this call discovers. A door that measured theta itself would close a
+    /// venue on a number nobody had had a chance to cure.
+    /// @dev IT MARKS FIRST, LIKE THE DECLARED DOOR AND FOR THE SAME REASON (D98). This door turns
+    /// on the book's depth rather than on an impairment, so the protocol is ordinarily solvent when
+    /// it opens and the mark can run; where it cannot, the mark's refusal is the right answer,
+    /// because a rate locked over unbooked losses pays claims at a price the books do not support.
+    /// @dev THE WINDOW IS NET OF PAUSED TIME. Canon: a pause "delays but never consumes the cure
+    /// period". The settle runs first so a window that ended since the last `pause` call is counted
+    /// before the comparison -- and it can only ever be a FINISHED window here, since
+    /// `whenNotPaused` refuses the call outright while one is running.
+    /// @param id The VFE whose promise came due.
+    /// @return vaultTake The dollars the Vault's share collapsed to the float, USDC 6 dp.
+    function enforceTermination(bytes32 id) external notTerminated(id) whenNotPaused(id) returns (uint256 vaultTake) {
+        uint256 breachedAt = thetaBreachedAtOf[id];
+        if (breachedAt == 0) revert NotBreached(id);
+
+        _settlePause(id);
+        if (block.timestamp - breachedAt - pausedForOf[id] < i_graceWindow) revert GraceWindowOpen(id);
+
+        (, aU) = WaterfallLib.markYield(currencies, currencyIds, aycMarked, aU, usdc, adapter);
+        return _runTermination(id);
+    }
+
+    /// @notice Records, or clears, this VFE's theta breach. Permissionless: it decides nothing and
+    /// asserts nothing about the caller -- it writes down what `theta(id)` says right now.
+    /// @dev IT IS A SEPARATE CALL BECAUSE A REVERT CANNOT WRITE. The grace clock has to start at a
+    /// measured breach, and a door that measured and refused in one call would unwind the very
+    /// checkpoint it had just taken. So the measurement is its own transaction, and anyone may send
+    /// it -- including the issuer, who has the most reason to watch the number.
+    /// @dev A RECOVERY CLEARS THE RECORD OUTRIGHT, INCLUDING THE TOLL. Canon: backfill cancels a
+    /// pending foreclosure. A cure is not a pause of the clock, it is the end of it, so the next
+    /// breach starts a fresh window rather than resuming a spent one.
+    /// @dev THE FIRST BREACH RESETS THE TOLL AND ADOPTS A RUNNING PAUSE. Paused time before the
+    /// breach tolls nothing -- there was no cure period for it to delay -- so the accumulator
+    /// starts at zero, and a pause already running is re-based to now so the part of it that
+    /// overlaps this window still counts.
+    /// @param id The VFE to measure.
+    /// @return breachedAt The timestamp now on record, or zero if theta is at or above the floor.
+    function checkpointTheta(bytes32 id) external notTerminated(id) returns (uint256 breachedAt) {
+        breachedAt = thetaBreachedAtOf[id];
+        bool breached = theta(id) < i_thetaMin;
+
+        if (breached && breachedAt == 0) {
+            thetaBreachedAtOf[id] = block.timestamp;
+            pausedForOf[id] = 0;
+            pauseStartedAtOf[id] = block.timestamp < pausedUntilOf[id] ? block.timestamp : 0;
+            return block.timestamp;
+        }
+        if (!breached && breachedAt != 0) {
+            thetaBreachedAtOf[id] = 0;
+            pausedForOf[id] = 0;
+            pauseStartedAtOf[id] = 0;
+            return 0;
+        }
     }
 
     /// @notice Canon's collateral door, which has no entry point of its own (D93): the
@@ -2718,6 +2877,18 @@ contract MetaVifi is IMetaVifi {
     /// residual.
     function markYield() external returns (uint256 y) {
         (y, aU) = WaterfallLib.markYield(currencies, currencyIds, aycMarked, aU, usdc, adapter);
+    }
+
+    /// @notice Canon's theta for one currency, WAD: the rwa depth an exiting holder can actually
+    /// reach, over the claim that may come at it. Below `theta_min` the convertibility promise is
+    /// broken and `checkpointTheta` starts the cure window.
+    /// @dev THE BODY IS `TerminationLib.theta`, DELEGATECALLED, and the whole derivation -- which
+    /// leg is the numerator, why `W_F` and not the supply, and why a currency with nothing
+    /// circulating answers with the maximum -- is there with it. It moved for EIP-170 headroom, the
+    /// lever this milestone's plan names for exactly this: measured at 291 bytes of `MetaVifi`,
+    /// against a margin the claim paths still have to fit inside.
+    function theta(bytes32 id) public view returns (uint256) {
+        return TerminationLib.theta(currencies, poolManager, positionManager, id);
     }
 
     /// @notice What the core's AYC position is realizably worth, USDC 6 dp -- zero when no venue

@@ -184,7 +184,9 @@ contract HeadroomTest is ForkFixture {
             gov,
             PAUSE_MAX,
             DEFEND_WINDOW,
-            DEFEND_CAP_BPS
+            DEFEND_CAP_BPS,
+            THETA_MIN,
+            GRACE_WINDOW
         );
     }
 
@@ -842,7 +844,9 @@ contract HeadroomTest is ForkFixture {
             gov,
             PAUSE_MAX,
             DEFEND_WINDOW,
-            capBps
+            capBps,
+            THETA_MIN,
+            GRACE_WINDOW
         );
     }
 

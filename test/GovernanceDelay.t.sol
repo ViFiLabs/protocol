@@ -54,7 +54,9 @@ contract GovernanceDelayTest is ForkFixture {
             address(governance),
             PAUSE_MAX,
             DEFEND_WINDOW,
-            DEFEND_CAP_BPS
+            DEFEND_CAP_BPS,
+            THETA_MIN,
+            GRACE_WINDOW
         );
 
         vm.prank(admin);

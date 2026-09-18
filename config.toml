@@ -282,6 +282,33 @@ max_gamma = "50000000000000000"
 [oracle]
 max_age = 259200
 
+# Canon's theta door: the convertibility promise, and how long a broken one may
+# stand before anyone may close the venue.
+#
+# BOTH VALUES ARE PROVISIONAL AND ARE RECORDED AS PROVISIONAL. theta_min and the
+# grace window are unratified addenda awaiting the contracts sitting
+# (core-maths.md:540, overview:534). The MECHANISM is value-agnostic - only the
+# numbers are pending - so they enter as config inside compiled ranges, the D77
+# pattern, and a ratified figure is a config edit rather than a recompile.
+#
+# theta_min is the floor under the ssAMM book's rwa depth measured against the
+# circulating claim W_F, WAD. 0.05e18 is 5%, the figure the sim exercises.
+# Compiled range [0.01e18, 0.5e18] in MetaVifi: the floor stops a deployment
+# setting a promise so shallow nothing ever breaches it, the ceiling stops one
+# setting a promise no venue can hold, which would make the rule door a standing
+# eviction notice on the whole registry.
+#
+# grace_window is how long a MEASURED breach may stand before
+# enforceTermination opens, seconds, net of paused time - canon's pause "delays
+# but never consumes the cure period". 7 days. Compiled range [1 day, 30 days].
+#
+# THE CLOCK STARTS AT A MEASURED BREACH, NOT A FORECAST ONE (R4, 2026-07-28):
+# someone calls checkpointTheta, which is permissionless, and a backfill that
+# lifts theta clears the record outright rather than pausing it.
+[termination]
+theta_min = "50000000000000000"
+grace_window = 604800
+
 # Settings governance will own once their subsystem lands. Listed here so this
 # file is the single index of what governance controls, with the issue that will
 # deliver each one. NONE of these is read by any script today - they are a

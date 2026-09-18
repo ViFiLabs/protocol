@@ -64,6 +64,12 @@ abstract contract ForkFixture is Test {
     /// `Headroom.t.sol` builds a core at a TIGHTER value where it needs to prove config binds.
     uint256 internal constant DEFEND_CAP_BPS = 2_500;
 
+    /// @dev Canon's PROVISIONAL theta floor and cure window, the figures `config.toml` carries while
+    /// the addenda await the contracts sitting (`core-maths.md:540`, `overview:534`). The suite runs
+    /// at the committed values so a test that trips the rule door trips the deployed one.
+    uint256 internal constant THETA_MIN = 0.05e18;
+    uint256 internal constant GRACE_WINDOW = 7 days;
+
     /// @dev Canon's `gamma_max` (G-48), WAD, for every `ViFiFactory` the suite constructs: the
     /// compiled ceiling itself, so a suite that registers at the fixture's `GAMMA = 0` is never
     /// constrained by it and `Fees.t.sol` can drive the boundary directly.
@@ -122,7 +128,9 @@ abstract contract ForkFixture is Test {
             address(governance),
             pauseMax,
             DEFEND_WINDOW,
-            DEFEND_CAP_BPS
+            DEFEND_CAP_BPS,
+            THETA_MIN,
+            GRACE_WINDOW
         );
         governance.bindMetaVifi(address(core));
     }
@@ -139,7 +147,9 @@ abstract contract ForkFixture is Test {
             address(governance),
             PAUSE_MAX,
             DEFEND_WINDOW,
-            DEFEND_CAP_BPS
+            DEFEND_CAP_BPS,
+            THETA_MIN,
+            GRACE_WINDOW
         );
         governance.bindMetaVifi(address(core));
     }

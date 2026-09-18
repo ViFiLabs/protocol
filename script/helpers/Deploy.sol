@@ -174,6 +174,22 @@ library Deploy {
 
     /// @dev Canon's `gamma_max` (G-48), WAD. `ViFiFactory`'s constructor refuses zero and
     /// anything past the compiled `MAX_GAMMA` by name (`FeeCeilingOutOfRange`).
+    /// @notice Canon's theta_min out of `[termination]`, WAD. PROVISIONAL: an unratified addendum
+    /// (`core-maths.md:540`) awaiting the contracts sitting, so the number is config and the range
+    /// it must sit in is compiled into `MetaVifi`.
+    /// @dev Unguarded here for `resolveMaxGamma`'s reason: `MetaVifi`'s constructor refuses zero and
+    /// anything outside `[MIN_THETA_MIN, MAX_THETA_MIN]` by name, and forge runs that constructor in
+    /// simulation before broadcasting.
+    function resolveThetaMin(string memory toml) internal pure returns (uint256) {
+        return _tolerantUint(toml, ".termination.theta_min");
+    }
+
+    /// @notice The cure window a measured theta breach stands for before `enforceTermination` opens,
+    /// seconds, out of `[termination]`. PROVISIONAL in the same way (`overview:534`).
+    function resolveGraceWindow(string memory toml) internal pure returns (uint256) {
+        return _tolerantUint(toml, ".termination.grace_window");
+    }
+
     function resolveMaxGamma(string memory toml) internal pure returns (uint256) {
         return _tolerantUint(toml, ".fees.max_gamma");
     }
@@ -436,11 +452,22 @@ library Deploy {
         address governance,
         uint256 pauseMax,
         uint256 defendWindow,
-        uint256 defendCapBps
+        uint256 defendCapBps,
+        uint256 thetaMin,
+        uint256 graceWindow
     ) internal returns (MetaVifi) {
         NetworkConfig memory network = networkConfig(block.chainid);
         return new MetaVifi(
-            usdc, network.poolManager, network.positionManager, rrMax, governance, pauseMax, defendWindow, defendCapBps
+            usdc,
+            network.poolManager,
+            network.positionManager,
+            rrMax,
+            governance,
+            pauseMax,
+            defendWindow,
+            defendCapBps,
+            thetaMin,
+            graceWindow
         );
     }
 

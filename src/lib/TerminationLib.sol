@@ -7,7 +7,8 @@ import {IPositionManager} from "v4-periphery/src/interfaces/IPositionManager.sol
 import {IMetaVifi} from "src/interfaces/IMetaVifi.sol";
 import {AirlockLib} from "src/lib/AirlockLib.sol";
 import {CoreLib} from "src/lib/CoreLib.sol";
-import {MetaVifi, USDC_TO_WAD} from "src/MetaVifi.sol";
+import {Currency as V4Currency} from "v4-core/src/types/Currency.sol";
+import {MetaVifi, USDC_TO_WAD, ISsammHook} from "src/MetaVifi.sol";
 
 /// @notice CANON'S THEOREM 2 (`core-maths.md:848`), the terminal edge and everything that hangs
 /// off it, moved out of `MetaVifi` and reached by `DELEGATECALL`.
@@ -41,6 +42,41 @@ import {MetaVifi, USDC_TO_WAD} from "src/MetaVifi.sol";
 /// so the float comes back as a return value for `MetaVifi` to write. A dropped return compiles,
 /// type-checks, and silently strands the whole vault take.
 library TerminationLib {
+    /// @dev CANON'S THETA FOR ONE CURRENCY, WAD: the rwa depth an exiting holder can actually reach,
+    /// over the claim that may come at it. `MetaVifi.theta` is the door a reader meets; this is the
+    /// arithmetic.
+    /// @dev THE NUMERATOR IS THE SSAMM BOOK'S RWA LEG AND NOTHING ELSE. That is the leg an exit
+    /// swaps INTO: the FT leg is what a holder brings, and counting it would have a venue passing
+    /// the test on the very claims it cannot serve. Read in token units off the hook and scaled by
+    /// the hook's OWN frozen `wadScales`, never by a live `decimals()` -- `ViFiFactory`'s seed leg
+    /// takes the same number from the same place, so the two cannot disagree about what a unit is.
+    /// @dev THE DENOMINATOR IS `W_F`, THE CIRCULATING CLAIM, `S_F - Y_F - Z_F` (`core-maths.md:148`)
+    /// -- supply less what the pool holds and less what the protocol parked. Neither of those can
+    /// ask the book for anything: the pooled leg is the venue's own inventory and the parked leg is
+    /// protocol-held, cancelled in the final partition. Counting them would report a promise broken
+    /// on claims that do not exist.
+    /// @dev A CURRENCY WITH NOTHING CIRCULATING HAS AN UNBREAKABLE PROMISE, and that is the honest
+    /// answer rather than a guard against division by zero. There is no holder to serve, so no depth
+    /// fails to serve them; `type(uint256).max` is above every floor a deployment may configure.
+    function theta(
+        mapping(bytes32 => MetaVifi.Currency) storage currencies,
+        IPoolManager poolManager,
+        IPositionManager positionManager,
+        bytes32 id
+    ) external view returns (uint256) {
+        MetaVifi.Currency storage c = CoreLib.currency(currencies, id);
+        (, uint256 yF) = CoreLib.reserves(poolManager, positionManager, c);
+        uint256 wF = c.ft.totalSupply() - yF - c.zF;
+        if (wF == 0) return type(uint256).max;
+
+        ISsammHook hook = ISsammHook(address(c.ssammKey.hooks));
+        (uint256 r0, uint256 r1) = hook.reserves();
+        (uint256 s0, uint256 s1) = hook.wadScales();
+        bool ftIsCurrency0 = V4Currency.unwrap(c.ssammKey.currency0) == address(c.ft);
+
+        return Math.mulDiv(ftIsCurrency0 ? r1 * s1 : r0 * s0, 1e18, wF);
+    }
+
     /// @dev CANON'S THEOREM 2 EFFECT, whole: the rate lock, the unbounded pull, the
     /// exercise-from-parked, and §10's partition. The reasoning for each -- why `lockedD` is `D`
     /// and not the oracle print, why it is snapshotted for what comes AFTER rather than because
