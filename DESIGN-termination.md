@@ -125,6 +125,23 @@ swaps, silent about the touch, which moves `aU` by the whole take. Bounding the 
 against custody is a change to the vault seam rather than to termination, so it is named here
 and not built here.
 
+**Measured, and the reason #180 is a correctness blocker rather than tidying.** The forced door
+closes with about half the loss still unbooked. At the audited state the gap `M_U - value(AUM)`
+is 99,935.37 before the raise; the raise realizes 48,917.37 and leaves 51,018.00. The raise books
+only what it *raised* — the Vault claim's own absorption, the float and the escrow buckets, belongs
+to `markYield`, which the forced path never calls and which would refuse. Two consequences follow.
+`unrealized` under-reports it badly, returning 2 raw units against that 51,018.00 gap, because it
+measures the remainder past the Vault claim rather than the whole gap. And the custody bound
+carries the consequence alone: after the close the float ledger stood at 51,570.63 against custody
+of 11,064.63, and `maxDraw()` would have returned all of it. It now returns 552.63.
+
+**Two behaviour changes the split carries, both deliberate.** A VFE the apportionment asks nothing
+of now closes alongside one asked past its gauge, because the door runs after the sweep and the
+sweep flattens the denominator — but only when the raise needed everything, which is canon's
+zero-capacity arm rather than over-termination. And `registerCurrency` now refuses a genesis while
+an unbooked impairment exceeds the float, which is outside this module's brief but is the right
+refusal: do not open a venue while insolvent.
+
 **Still open:** whether `markYield` should escalate rather than reverting, which is what canon's
 "fires inside `mark`'s negative branch" actually asks for; and door precedence when two are due
 at once, which canon nowhere specifies and `vificore:1583` defers to a spec never written.
