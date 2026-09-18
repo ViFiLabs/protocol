@@ -1,0 +1,48 @@
+# Cuts releases from Conventional Commits. On every push to `main`, release-please
+# collects the releasable commits since the last release and opens (or updates) a
+# release PR that bumps the version and rolls those commits into CHANGELOG.md.
+# Merging that PR tags the commit `vX.Y.Z` and publishes the GitHub release.
+#
+# Because this repo merges (never squashes), every commit on a merged branch reaches
+# `main` and is read on its own, so the changelog is commit-granular: one entry per
+# releasable commit, not one per PR. That is why commit subjects carry the same
+# Conventional Commit grammar as PR titles (`.pre-commit-config.yaml`).
+#
+# Version and changelog are manifest-driven: `release-please-config.json` holds the
+# settings, `.release-please-manifest.json` the current version, and `version.txt`
+# mirrors it as a plain-text file for anything that needs to read the version without
+# parsing JSON. Pre-1.0 the config keeps breaking changes at a minor bump.
+#
+# This is a minor script rather than a heavy gate, so it belongs in Actions under the
+# protocol#5 split (see AGENTS.md, CI). Token: the default GITHUB_TOKEN, which needs
+# the repo setting "Allow GitHub Actions to create and approve pull requests" ON. The
+# CodeBuild gates are webhook-driven and still run on the release PR; `checks.yml`
+# does not, because events raised by GITHUB_TOKEN do not trigger Actions workflows.
+# The release PR title is a valid Conventional Commit regardless.
+name: release-please
+
+on:
+  push:
+    branches: [main]
+
+# The repo default for a workflow token is read-only, so state the writes we need.
+permissions:
+  contents: write # tag the release, publish the release notes, push the release branch
+  pull-requests: write # open / update the release PR
+
+# One release run at a time; a newer push waits rather than racing the release PR.
+concurrency:
+  group: ${{ github.workflow }}
+  cancel-in-progress: false
+
+jobs:
+  release-please:
+    name: release pr / github release
+    runs-on: ubuntu-latest
+    steps:
+      - uses: googleapis/release-please-action@v4
+        with:
+          token: ${{ secrets.GITHUB_TOKEN }}
+          config-file: release-please-config.json
+          manifest-file: .release-please-manifest.json
+          target-branch: main
