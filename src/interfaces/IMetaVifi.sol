@@ -46,7 +46,7 @@ interface IMetaVifi {
      *         `MetaVifi.realizationShare` view against `MetaVifi.liquidCapacity`, per entry.
      * @param  residual   The GROSS unbooked impairment at the call, `M_U - value(AUM)`
      *                    (`:154`), USDC 6 dp -- the same quantity `markYield`'s
-     *                    `ForcedRealizationRequired` and `terminate`'s
+     *                    shortfall report and the collateral door's
      *                    `ForcedRealizationNotRequired` report, so the three read on one
      *                    scale. Stage 3a is sized by what sits PAST the Vault claim, which is
      *                    `realized + unrealized`; this is that sum plus the Vault claim, so it

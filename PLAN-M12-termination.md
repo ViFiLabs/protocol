@@ -4,7 +4,7 @@
 > checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** Deliver termination whole — three doors, one process, three claims — so that a currency
-that dies can also be collected from.
+that dies can also be collected from. #180 joined the milestone as Task 3b; see that task for why.
 
 **Architecture:** Doors decide, the process executes, claims pay. Each door carries only its own
 guard and funnels into one internal entry, `_runTermination`, which calls `TerminationLib.terminate`.
@@ -300,6 +300,40 @@ function enforceTermination(bytes32 id)
 git add src/MetaVifi.sol config.toml script/helpers/Deploy.sol test/Termination.t.sol test/GovernanceGates.t.sol
 git commit -m "feat(core): the enforced door, on a measured breach through its grace window"
 ```
+
+---
+
+### Task 3b: #180, the mark escalates instead of refusing
+
+Pulled into this milestone after the plan was written, because the surface turned out small once
+the refusal was read correctly and because the tests it inverts live in the two files Task 2
+rewrote. `WaterfallLib.markYield`'s negative branch was never detecting a fault: it absorbs float,
+`H_U`, `Q_U`, `S_U`, and when the buckets run out it hands off. The handler is `realizeForLoss`.
+The choreography was mark-refuses, raise-unwinds, mark-books — three transactions with the
+impairment unbooked in between.
+
+**Files:**
+- Modify: `src/lib/WaterfallLib.sol` — `markYield` returns `(y, newAU, shortfall)`
+- Modify: `src/MetaVifi.sol` — `_raise` extracted, `markYield` escalates, `_runTermination` marks
+- Modify: `DESIGN-termination.md` — D98
+- Test: `test/Impairment.t.sol`, `test/Realization.t.sol`, `test/Termination.t.sol`
+
+- [x] **The library reports and books what it took.** The watermark advances by what was actually
+  absorbed, `marked - (residual - need)`, which is the old `marked - residual` generalized: the two
+  agree wherever the stages covered the loss.
+- [x] **The seam is in `MetaVifi`.** `realizeForLoss`'s body becomes an internal `_raise`, shared by
+  the permissionless door and the escalating mark. The library does not call back into its caller:
+  it is delegatecalled, so that would be a library re-entering its caller's surface.
+- [x] **Past the raise it reports rather than reverts.** What no stage can absorb is past the whole
+  Vault claim, which is canon's stage 4 (Beta) and stage 5 (the fiat write-down), neither built
+  (#184). Reported through `Realized`'s `unmet` and the open gap.
+- [x] **The mark moves into `_runTermination`**, ahead of the rate lock at all three doors (D98
+  amended). It is the library call, not `markYield`, so a close inside a running raise cannot
+  re-enter it.
+- [x] **The refusal tests are inverted, not deleted**, each renamed to the behaviour it asserts.
+  `ForcedRealizationRequired` is retired: nothing throws it.
+- [x] **Case A and case B are pinned** — one call leaves the books square to a raw unit, and an
+  impairment past the whole Vault claim reports 3,894.74 forever instead of reverting forever.
 
 ---
 

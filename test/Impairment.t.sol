@@ -771,31 +771,28 @@ contract ImpairmentTest is ForkFixture {
         _assertBackingCoversBuckets(ids, "at the bottom of the Vault claim");
     }
 
-    /// @dev One raw unit past the claim and the waterfall stops BY NAME, with the residual and
-    /// what could be absorbed both in the payload. THE PAYLOAD IS THE CONTRAST WITH THE REFUSAL
-    /// THIS REPLACED, which fired on a loss of ANY size and reported nothing about where the
-    /// ladder ran out -- so it could not tell a loss stage 1 absorbs from one that has exhausted
-    /// the whole Vault claim, which is the only distinction a caller can act on. What comes next
-    /// is canon's stage 3, forced realization of vault POSITION equity through Theorem 2, whose
-    /// doors are `realizeForLoss()` and `terminate(id)`.
-    /// @dev THE STATE UNWINDS WITH THE REVERT, and that is asserted rather than assumed: the stages
-    /// really are debited before the shortfall is measured, so a reader could reasonably wonder
-    /// whether a refused mark leaves the buckets half-spent.
-    function test_markYield_refusesForcedRealizationOnePastTheVaultClaim() public {
+    /// @dev One raw unit past the claim and the waterfall no longer stops: it books what the ladder
+    /// can take, reports the rest, and runs stage 3 itself (#180).
+    /// @dev THE STAGES KEEP WHAT THEY TOOK, AND THAT IS THE INVERSION. This test used to assert the
+    /// opposite -- that a refused mark unwound every debit -- which was true and was the defect: the
+    /// absorption was thrown away with the revert, and the loss sat unbooked while a caller went to
+    /// find the handler. One call now leaves the Vault claim SPENT rather than intact, and the
+    /// backing bound restored inside the same transaction.
+    function test_markYield_escalatesOnePastTheVaultClaimRatherThanRefusing() public {
         (bytes32 a, bytes32 b) = _fixtureWithEveryStageFunded();
         bytes32[] memory ids = _ids(a, b);
         Claim memory was = _claim(ids);
         uint256 claim = _vaultClaim(was);
 
         _impairByResidual(claim + 1);
-        vm.expectRevert(abi.encodeWithSelector(MetaVifi.ForcedRealizationRequired.selector, claim + 1, claim));
         meta.markYield();
 
         Claim memory now_ = _claim(ids);
-        assertEq(now_.float, was.float, "A_U unwound with the revert");
-        assertEq(now_.hub, was.hub, "H_U unwound");
-        assertEq(now_.fees, was.fees, "Q_U unwound");
-        assertEq(now_.purse, was.purse, "C_U unwound");
+        assertEq(now_.float, 0, "A_U was spent, not unwound");
+        assertEq(now_.hub, 0, "H_U spent");
+        assertEq(now_.fees, 0, "Q_U spent");
+        assertEq(now_.purse, 0, "C_U spent");
+        assertLe(_mU(ids), _valueAum(), "and the bound is restored inside the one call");
     }
 
     /// @dev Stage 1 runs FIRST and stage 2 only gets what is left, which is the whole reason the

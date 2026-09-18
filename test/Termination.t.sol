@@ -473,9 +473,9 @@ contract TerminationTest is ForkFixture {
         assertGt(capacity, 0, "not vacuous: there is removable depth for the guard to weigh");
         _impairByResidual(claim + capacity);
 
-        vm.expectRevert(abi.encodeWithSelector(MetaVifi.ForcedRealizationRequired.selector, claim + capacity, claim));
-        meta.markYield();
-
+        // The mark used to refuse here and name both numbers; it escalates instead (#180), so the
+        // boundary is read off the views the door itself reads, one line down. The impairment is
+        // restated afterwards because the escalation books it.
         assertEq(meta.realizationShare(id), capacity, "alone in the registry, the share IS the whole demand");
         // THE REFUSAL IS A SKIP NOW, AND THE BOUNDARY IS ASSERTED THROUGH THE VIEWS THE DOOR READS.
         // `LiquidCapacityCovers` had one thrower, the old external door, and an internal door that
@@ -687,18 +687,33 @@ contract TerminationTest is ForkFixture {
         assertTrue(meta.currency(live).terminated, "and the sibling the flattened denominator closed with it");
     }
 
-    /// @dev PLAN TASK 2, STEP 6: THE FLOAT MAY NOT LEAVE WITH WHAT THE BOOKS HAVE NOT WRITTEN DOWN.
-    /// The touch ends `aU += vaultTake`, and the raise books only what it RAISED -- so without this
-    /// bound the float came out of a forced close at 51,570.63 against custody of 11,064.63, and
-    /// whoever withdrew first took the lot. `maxDraw()` is the only ceiling `drawFloat` and the
-    /// strategy's `availableWithdrawLimit` consult, so the bound belongs there.
-    function test_maxDraw_neverExceedsCustody() public {
+    /// @dev CASE A, PINNED: ONE CALL LEAVES THE BOOKS SQUARE AFTER A FORCED CLOSE. This is the
+    /// property the PR body rests on, and it rests on a measurement, so it is asserted here to the
+    /// raw unit rather than described. Before #180 it took three transactions -- raise, then mark --
+    /// and the gap stood at 51,018.00 in between with the float holding 51,570.63 against custody of
+    /// 11,064.63. The mark inside the shared entry closes that window: the raise books what it
+    /// raises, the close marks ahead of the lock, and the junior float absorbs the rest.
+    /// @dev THE FOLLOW-UP MARK IS ASSERTED TO BE A NO-OP, which is the other half of the claim: if
+    /// anything were left unbooked, the next mark would find it.
+    function test_realizeForLoss_leavesTheBooksSquareAfterAForcedClose() public {
         bytes32 id = _atTheDoor();
-        meta.realizeForLoss();
-        assertTrue(meta.currency(id).terminated, "not vacuous: the close really happened");
-        assertGt(meta.aU(), _valueAum(), "not vacuous: the float ledger alone exceeds custody here");
+        assertEq(_mU(id) - _valueAum(), 99935368421, "the gap the fixture opens");
 
-        assertLe(meta.maxDraw(), _valueAum(), "float may exceed custody");
+        meta.realizeForLoss();
+
+        assertTrue(meta.currency(id).terminated, "the raise closed what it could not cover");
+        assertEq(_mU(id) - _valueAum(), 1, "one call takes the gap from 99,935.37 to a single raw unit");
+        assertEq(meta.aU(), 552631580, "the float absorbed the rest, junior-first");
+        assertEq(meta.navL(), 1052631579, "and the vault's share price fell to what the junior claim is worth");
+        assertEq(meta.maxDraw(), 552631579, "the custody bound withholds the unbooked unit");
+
+        // THE LAST UNIT IS THE EXERCISE'S OWN 6-dp RESIDUE, not an unbooked loss: the touch floors
+        // a WAD exercise into 6-dp dollars and `C_U` carries the documented upward bias of under one
+        // raw unit. The next mark books it, and finds nothing else.
+        assertEq(meta.markYield(), 0, "and a follow-up mark finds no gain to recognize");
+        assertEq(_mU(id), _valueAum(), "the books are square to the unit");
+        assertEq(meta.aU(), 552631579, "the float paid that unit too");
+        assertEq(meta.maxDraw(), meta.aU(), "so the bound is slack: nothing is unbooked");
     }
 
     /// @dev AND IT IS THE MARK'S OWN ARITHMETIC, NOT A BLANKET CAP. The ceiling is the float less
@@ -745,6 +760,42 @@ contract TerminationTest is ForkFixture {
         meta.realizeForLoss();
         assertTrue(meta.currency(a).terminated, "the second raise closed what nothing could cover");
         assertTrue(meta.currency(b).terminated, "and its sibling, at the same flat denominator");
+    }
+
+    /// @dev CASE B, PINNED AS A LIMITATION: AN IMPAIRMENT PAST THE WHOLE VAULT CLAIM STAYS
+    /// UNBOOKED, and no ordering of the mark and the raise changes that. The Vault claim is the
+    /// float plus every escrow stage; past it canon hands the residual to stage 4 (Beta, `B_U`) and
+    /// then stage 5 (the fiat write-down, "a payment rule, not a bucket decrement"), and this build
+    /// has neither. Filed as #184.
+    /// @dev BEFORE #180 THIS STATE REVERTED FOREVER; IT NOW REPORTS FOREVER, which is the whole of
+    /// what the escalation changes here. The books stay open by exactly what nothing can absorb, the
+    /// custody bound refuses the float outright, and the venues are closed -- which is the honest
+    /// shape of insolvency past the junior claim, rather than a mark that cannot be called.
+    function test_markYield_reportsWhatNothingCanAbsorbRatherThanReverting() public {
+        bytes32 a = _fundedCurrency(ZETA_HALF, "vNGN", MINT_IN);
+        bytes32 b = _fundedCurrency(ZETA_HALF, "vGHS", MINT_IN_2);
+        meta.deployIdle(_idle());
+        bytes32[] memory ids = _ids(a, b);
+        _impairTo(_vaultClaim(ids) + _capacityTotal() + SHORTFALL, ids);
+
+        meta.markYield();
+
+        assertTrue(meta.currency(a).terminated, "the escalation closed what it could not cover");
+        assertTrue(meta.currency(b).terminated, "on both entries");
+        assertEq(_mU(ids) - _valueAum(), 4447368420, "and it booked everything it could reach");
+        assertEq(meta.maxDraw(), 0, "the custody bound refuses the float outright while that stands");
+
+        // A second mark takes the float itself, and then the floor is reached: what is left is past
+        // every bucket canon gives stage 3. The figure is the same one the three-transaction shape
+        // reached before #180, which is the point -- the escalation changed the choreography, not
+        // the solvency.
+        meta.markYield();
+        assertEq(meta.aU(), 0, "the float is spent to the unit");
+        assertEq(_mU(ids) - _valueAum(), 3894736840, "and 3,894.74 stands, for stage 4 and stage 5 (#184)");
+
+        // And it stays there: a third mark is a no-op, not a revert.
+        meta.markYield();
+        assertEq(_mU(ids) - _valueAum(), 3894736840, "nothing in this build can absorb it");
     }
 
     /*  the rule door: a measured breach through its grace window  */
@@ -846,18 +897,21 @@ contract TerminationTest is ForkFixture {
         assertTrue(meta.currency(id).terminated, "the cure period was delayed, not extended forever");
     }
 
-    /// @dev IT MARKS FIRST, LIKE THE DECLARED DOOR (D98). A protocol carrying a loss it cannot book
-    /// cannot honestly lock a rate and pay claims against it, so the mark's refusal is this door's
-    /// refusal too -- and the caller's recourse is `realizeForLoss`, which is where an unbookable
-    /// loss belongs.
-    function test_enforceTermination_refusesWhileTheMarkCannotRun() public {
+    /// @dev IT MARKS FIRST AND THE MARK NO LONGER REFUSES (D98 as amended by #180). The door used to
+    /// inherit the mark's revert, so a protocol carrying an unbookable loss could not close a venue
+    /// whose promise was already broken -- the two facts are unrelated, and tying them meant the
+    /// rule door depended on the solvency of the whole registry. The mark books what the ladder can
+    /// take, escalates into the raise, and the door then locks a rate over booked losses.
+    function test_enforceTermination_booksTheLossItMarksAndStillCloses() public {
         bytes32 id = _belowTheta();
         _impairByResidual(_vaultClaim(id) + _capacity(id) + 1);
 
         vm.warp(block.timestamp + GRACE_WINDOW + 1);
 
-        vm.expectPartialRevert(MetaVifi.ForcedRealizationRequired.selector);
         meta.enforceTermination(id);
+
+        assertTrue(meta.currency(id).terminated, "the rule door closed it");
+        assertLe(meta.maxDraw(), _valueAum(), "and it locked a rate over books the mark had already squared");
     }
 
     /// @dev The checkpoint is a measurement and nothing else: permissionless, idempotent while the

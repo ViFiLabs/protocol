@@ -836,25 +836,33 @@ contract RealizationTest is ForkFixture {
     /// PAST that claim; the second mark then books the claim itself. `M_U <= value(AUM)` (`:154`)
     /// is what the pair is for, and canon says the bound "is maintained through *both* directions
     /// of the mark".
-    /// @dev THE REFUSAL IS PINNED WITH ITS FULL PAYLOAD, and both fields are predictable here
-    /// because the fixture SIZED the impairment: `residual` is the Vault claim plus `UNMET` by
-    /// construction, and the second field is what stage 2 absorbed, which is the whole claim.
-    /// @dev Killed by: under-realizing by any amount, which leaves the second `markYield` still
-    /// reverting; by realizing without absorbing, same; and by the driver taking from a stage
-    /// other than `H_U`, which double-spends a bucket stage 2 is about to need.
-    function test_realizeForLoss_restoresTheBackingBoundOnceTheMarkBooksTheVaultClaim() public {
+    /// @dev THE THREE-TRANSACTION DANCE IS NOW ONE CALL (#180), AND THIS TEST IS WHERE IT SHOWS.
+    /// It used to pin the refusal with its full payload and then run the recovery by hand -- mark,
+    /// raise, mark -- which was the defect written down as a procedure: between the first two the
+    /// bound stayed violated with nothing booked. The mark books what the ladder can take, reports
+    /// the shortfall and runs the raise itself, so the bound is restored inside the first call.
+    /// @dev THE HAND-RUN SEQUENCE IS STILL ASSERTED TO BE A NO-OP AFTERWARDS, because a keeper who
+    /// runs it out of habit must not move anything: the raise finds nothing due and the mark finds
+    /// the books square.
+    /// @dev Killed by: dropping the escalation, which leaves the bound violated after the first
+    /// call; by the driver taking from a stage other than `H_U`, which double-spends a bucket
+    /// stage 2 is about to need.
+    function test_markYield_restoresTheBackingBoundInOneCall() public {
         (,, bytes32[] memory ids) = _twoLive();
         uint256 claim = _vaultClaim(ids);
         _impairTo(claim + UNMET, ids);
 
         assertGt(BackingBound.mU(meta, ids), BackingBound.valueAum(meta), "not vacuous: the bound really is violated");
-        vm.expectRevert(abi.encodeWithSelector(MetaVifi.ForcedRealizationRequired.selector, claim + UNMET, claim));
-        meta.markYield();
-
-        meta.realizeForLoss();
         meta.markYield();
 
         assertLe(BackingBound.mU(meta, ids), BackingBound.valueAum(meta), "M_U <= value(AUM), both directions closed");
+
+        // The old sequence, run by hand afterwards, has nothing left to do: the raise refuses
+        // BY NAME because nothing is due -- the payload's `residual` is zero -- and the mark is a
+        // no-op. That refusal is the raise's own door speaking, not the mark's old one.
+        vm.expectPartialRevert(MetaVifi.ForcedRealizationNotRequired.selector);
+        meta.realizeForLoss();
+        assertEq(meta.markYield(), 0, "and the mark finds the books square");
     }
 
     /// @dev WHAT STAGE 3a CANNOT RAISE IS NAMED RATHER THAN SWALLOWED, because it is the number
@@ -863,8 +871,10 @@ contract RealizationTest is ForkFixture {
     /// which is canon's own trigger -- a VFE that "must dip past its liquid capacity into the
     /// `Delta^max_R` reserve ... is no longer a functioning venue and terminates" (`:429`) -- and
     /// `unrealized` is what `terminate` then has to make up.
-    /// @dev AND THE MARK STILL REFUSES AFTERWARDS, which is the operational form of the same
-    /// claim: the ladder has not finished, so the door past 3a is still the one to take.
+    /// @dev AND THE MARK STILL CANNOT BOOK IT AFTERWARDS, which is the operational form of the same
+    /// claim -- but it says so by leaving the bound violated rather than by reverting (#180). Past
+    /// stage 3 the residual belongs to canon's stage 4 (Beta) and stage 5 (the fiat write-down),
+    /// neither of which exists here (#184).
     /// @dev IT IS ALSO WHERE THE SHORT REGIME'S PER-VFE DEMAND IS PINNED, since
     /// `test_realizationShare_isWhatTheDriverDemandsToTheUnit` can only reach the covering one --
     /// see the comment on the assertions below for why the two regimes need different forms of
@@ -895,8 +905,12 @@ contract RealizationTest is ForkFixture {
         assertGe(realized, total - 2, "less at most the one wei each pool leg's floor cost");
         assertEq(unrealized, SHORTFALL + (total - realized), "so the shortfall is the residual net of that");
 
-        vm.expectPartialRevert(MetaVifi.ForcedRealizationRequired.selector);
         meta.markYield();
+        assertGt(
+            BackingBound.mU(meta, ids),
+            BackingBound.valueAum(meta),
+            "the mark cannot close a gap past the whole Vault claim, and reports it by leaving it open"
+        );
     }
 
     /// @dev THE DOOR IS SHUT WHILE THE VAULT CLAIM STILL COVERS, AND THE BOUNDARY IS EXACT.

@@ -317,23 +317,6 @@ contract MetaVifi is IMetaVifi {
     error ZeroAdapter();
     error NoAdapter();
     error FrictionExceedsFloat(uint256 friction, uint256 float);
-    /// @notice Canon's stage 3 (`core-maths.md:429`), reached: the Vault claim
-    /// `A_U -> H_U -> Q_U -> C_U` is exhausted at `vaultClaim` and the `residual` loss can only
-    /// be met by FORCED REALIZATION of vault POSITION equity -- pool legs and parked books, which
-    /// are coverage-identity terms and decrementable only by realizing them.
-    /// @notice THE DOOR IS `realizeForLoss()`, AND `terminate(id)` ONLY PAST IT. Canon splits
-    /// stage 3: 3a apportions the residual across every VFE's liquid realizable capacity, and
-    /// only a VFE that "must dip past its liquid capacity into the `Delta^max_R` reserve ... is
-    /// no longer a functioning venue and terminates" (`:429`). So the sequence a keeper runs on
-    /// this refusal is `realizeForLoss()`, then `markYield()` again -- which now books stages 1
-    /// and 2 against a residual 3a has already shrunk -- and `terminate(id)` only for a VFE 3a
-    /// left capped, which `realizeForLoss`'s `unmet` names in aggregate and
-    /// `realizationShare(id)` against `liquidCapacity(id)` names individually.
-    /// @notice THE MARK STILL REFUSES RATHER THAN RUNNING 3a ITSELF, which is canon's own
-    /// division of labour: stage 3 is "keeper/Allocator mechanics" (`:429`) while this is a
-    /// permissionless mark that must stay gas-bounded, and 3a enumerates the registry with a
-    /// Newton solve and a pool call per VFE.
-    error ForcedRealizationRequired(uint256 residual, uint256 vaultClaim);
     error UnknownCurrency(bytes32 id);
     error CurrencyExists(bytes32 id);
     error KeyMismatch(bytes32 id);
@@ -347,10 +330,14 @@ contract MetaVifi is IMetaVifi {
     error HeadroomWithinCap(uint256 rr, uint256 rrMax);
     error HeadroomNegative(uint256 sU, uint256 sR);
     error ReferenceRateZero();
-    /// @notice `terminate`'s first refusal: canon's stages 1 and 2 are NOT exhausted, so the
-    /// collateral-driven door (`core-maths.md:429`) is shut. It is the exact complement of
-    /// `ForcedRealizationRequired` above and carries the same two numbers, so a caller can see
-    /// which side of the boundary the protocol is on from either error.
+    /// @notice The raise's first refusal: canon's stages 1 and 2 are NOT exhausted, so stage 3 --
+    /// forced realization of vault POSITION equity (`core-maths.md:429`) -- is shut, and so is the
+    /// collateral door behind it. It carries both sides of the boundary, so a caller can see how far
+    /// the loss is from reaching the stage.
+    /// @notice ITS OPPOSITE NUMBER USED TO BE AN ERROR AND IS NOW A RETURN VALUE (#180).
+    /// `markYield` threw `ForcedRealizationRequired` past the Vault claim, which unwound the very
+    /// absorption it had just done; it reports the shortfall and escalates into the raise instead,
+    /// so the only refusal left on that boundary is this one, from the raise's own door.
     error ForcedRealizationNotRequired(uint256 residual, uint256 vaultClaim);
     /// @notice `realizeForLoss`'s second refusal: the residual is past the whole Vault claim,
     /// but canon's effective gauge `z* + r*` (`core-maths.md:774`) sums to ZERO over the live
@@ -2044,6 +2031,18 @@ contract MetaVifi is IMetaVifi {
     /// fourth. That is accepted rather than optimized away: the alternative is a gauge that
     /// differs from canon's. Measured in `test/Realization.t.sol`.
     function realizeForLoss() external returns (uint256 realized, uint256 unmet) {
+        return _raise();
+    }
+
+    /// @dev Canon's stage 3, shared by its two callers: the permissionless door above, and the mark
+    /// that escalates into it when the ledger cannot carry the loss (#180). One body, so the sweep,
+    /// the write-down and the closes cannot drift between the two entries.
+    /// @dev IT IS INTERNAL AND THE ESCALATION SEAM IS HERE, IN `MetaVifi`, NOT IN `WaterfallLib`.
+    /// The mark is a library function, delegatecalled; having it reach back into this contract's
+    /// raise would be a library re-entering its caller's surface, which inverts the dependency and
+    /// is the shape an audit files a finding about. So the library REPORTS and the contract that
+    /// owns both the ledger and the position path decides what to do about it.
+    function _raise() internal returns (uint256 realized, uint256 unmet) {
         // === THE DEMAND, WITHOUT `_realizationNeed`'s SECOND REVERT. A flat registry -- every live
         // gauge already drained -- is a state this function must still RUN in, because the door it
         // fires below is now the only way to close a VFE (D93). Forwarding `NoLiquidCapacity` here
@@ -2141,13 +2140,6 @@ contract MetaVifi is IMetaVifi {
         onlyCuratorWithGuardianCosign(id)
         returns (uint256 vaultTake)
     {
-        // === CANON'S FINAL MARK, AHEAD OF THE LOCK (`core-maths.md:859`), AND ONLY HERE. `markYield`
-        // refuses with `ForcedRealizationRequired` when the residual outruns the Vault claim, which
-        // is the COLLATERAL door's own precondition -- so a mark in the shared entry would revert
-        // that door whenever it is open (D98 as corrected; measured at 39 of 53 failing). This door
-        // asserts a fact outside the books on a protocol that is otherwise solvent, so here the
-        // mark can run, and a mark that cannot is a door that must not lock a rate.
-        (, aU) = WaterfallLib.markYield(currencies, currencyIds, aycMarked, aU, usdc, adapter);
         return _runTermination(id);
     }
 
@@ -2176,7 +2168,6 @@ contract MetaVifi is IMetaVifi {
         _settlePause(id);
         if (block.timestamp - breachedAt - pausedForOf[id] < i_graceWindow) revert GraceWindowOpen(id);
 
-        (, aU) = WaterfallLib.markYield(currencies, currencyIds, aycMarked, aU, usdc, adapter);
         return _runTermination(id);
     }
 
@@ -2300,8 +2291,8 @@ contract MetaVifi is IMetaVifi {
     /// two sides drift, so the door takes the gauge's whole.
     /// @dev THE TWO HALVES ANSWER SEPARATELY, AND NEITHER ANSWERS WITH A REVERT ANY MORE. The
     /// first is the raise's own refusal, `ForcedRealizationNotRequired`, the exact complement of
-    /// `markYield`'s `ForcedRealizationRequired` -- same `residual`, same `vaultClaim`, opposite
-    /// side of the same boundary. The second, "still a functioning venue", is now a skip: it had
+    /// `markYield`'s reported shortfall -- same `residual`, same `vaultClaim`, opposite side of the
+    /// same boundary. The second, "still a functioning venue", is now a skip: it had
     /// one thrower, the retired external door, and an internal door inside a registry sweep cannot
     /// carry an error without unwinding the raise for every other entry. What it said is readable
     /// in `realizationShare(id)` against `liquidCapacity(id)`, which is where the tests now assert
@@ -2361,14 +2352,12 @@ contract MetaVifi is IMetaVifi {
     /// arguments and returns two, and that call site is emitted once rather than per door.
     /// @dev IT DOES NOT MARK, AND THE REASON IS THE COLLATERAL DOOR (D98 as corrected). Canon puts
     /// a final mark ahead of the rate lock (`core-maths.md:859`), but `markYield` REFUSES with
-    /// `ForcedRealizationRequired` whenever the residual outruns the Vault claim -- and that
-    /// inequality is precisely the collateral door's own precondition, since both read
-    /// `WaterfallLib.impairmentResidual`. MEASURED: a mark placed here takes `test/Termination.t.sol`
-    /// to 14 passed and 39 failed, every failure that refusal, while the governance-door tests keep
-    /// passing. So the mark belongs on the doors the protocol is solvent at, not in the shared
-    /// entry; it lands with the door split, and the forced door goes unmarked because the raise it
-    /// fires from has already written the impairment down as it raised. Canon's own resolution --
-    /// a mark that escalates instead of reverting -- is #180 and is not in this milestone.
+    /// a shortfall whenever the residual outruns the Vault claim, and escalates into the raise
+    /// rather than refusing (#180). That is what lets the mark sit ahead of the lock at EVERY door,
+    /// including the collateral one: before it, a mark here reverted exactly when that door was
+    /// open -- measured at the time, 14 passed and 39 failed in `test/Termination.t.sol`, every
+    /// failure that refusal -- because the door's precondition and the mark's refusal were the same
+    /// inequality read from the same `WaterfallLib.impairmentResidual`.
     /// @dev `dMark(id)` IS READ HERE because `pR` and `rho` are this contract's ABI, not the
     /// library's.
     /// @param id The VFE the calling door decided to close.
@@ -2453,6 +2442,13 @@ contract MetaVifi is IMetaVifi {
     /// the pull, because the pull is what tops `Z_F` up; the pull is an external call and the
     /// exercise's effects follow it. Same shape, same reason, and a revert unwinds both.
     function _runTermination(bytes32 id) internal returns (uint256 vaultTake) {
+        // === CANON'S FINAL MARK, AHEAD OF THE LOCK (`core-maths.md:859`), AT EVERY DOOR (D98 as
+        // amended by #180). It is the LIBRARY call and not `markYield`: the ledger absorbs what it
+        // can and reports the rest, and the report is dropped here on purpose. Stage 3 is either
+        // already running -- the collateral door fires from inside the raise -- or it is the
+        // caller's next move; escalating from here would re-enter the raise that is closing this
+        // very entry.
+        (, aU,) = WaterfallLib.markYield(currencies, currencyIds, aycMarked, aU, usdc, adapter);
         Currency storage c = _currency(id);
         (vaultTake, aU) = TerminationLib.terminate(poolManager, positionManager, c, id, aU, dMark(id));
     }
@@ -2807,14 +2803,13 @@ contract MetaVifi is IMetaVifi {
     /// @dev `need` IS THE POST-CLAIM REMAINDER AND NOT THE GROSS RESIDUAL, which is `terminate`'s
     /// reading of the same sentence and settled there: the ledger stages run first and "the
     /// residual therefore realizes vault position equity" is what is left for stage 3 to raise.
-    /// `markYield` REVERTS at stage 3 rather than running it, so the stage-2 debits are unwound
-    /// by the time this is asked -- the claim is intact and must be subtracted, not assumed
-    /// spent. That is also why `M_U <= value(AUM)` is restored by this function FOLLOWED BY a
-    /// `markYield`, and not by this function alone.
+    /// THE CLAIM IS INTACT WHEN THE RAISE IS THE ENTRY AND SPENT WHEN THE MARK IS (#180). Called
+    /// directly, nothing has absorbed yet and the claim must be subtracted. Reached by escalation,
+    /// the mark has already drained the ledger stages, so `vaultClaim` reads near zero and the
+    /// demand IS the residual -- the same arithmetic answering a state the mark just changed.
     /// @dev IT REVERTS RATHER THAN RETURNING ZERO, AND THE TWO NAMES ARE THE TWO ENDS OF THE
-    /// STAGE. `ForcedRealizationNotRequired` is `terminate`'s first half verbatim and
-    /// `markYield`'s `ForcedRealizationRequired` inverted -- stages 1 and 2 still cover the loss,
-    /// so stage 3 is shut. `NoLiquidCapacity` is the far end: every live VFE is at its
+    /// STAGE. `ForcedRealizationNotRequired` is the collateral door's first half verbatim, and the
+    /// inverse of the mark's shortfall -- stages 1 and 2 still cover the loss, so stage 3 is shut. `NoLiquidCapacity` is the far end: every live VFE is at its
     /// `Delta^max_R` floor and there is nothing left for a pro-rata split to reach.
     /// @dev IT SHARES `terminate`'s FIRST GUARD HALF THROUGH `_impairmentResidual`, AND
     /// `terminate` REACHES THE REST OF IT ONLY THROUGH `realizationShare`. The two doors agree on
@@ -2875,8 +2870,28 @@ contract MetaVifi is IMetaVifi {
     /// the second return would compile and type-check while silently stopping stage 2's float
     /// write-down, which is why `Impairment.t.sol` asserts the decrement rather than only the
     /// residual.
+    /// @dev IT MAY NOW UNWIND POSITION DEPTH, SO A KEEPER CANNOT ASSUME A CHEAP CALL (#180). When
+    /// the ledger stages cannot carry the loss this escalates into the raise, which enumerates the
+    /// registry with a Newton solve and a pool call per VFE, and can close currencies. It creates no
+    /// new authority -- `realizeForLoss` is permissionless and already unwinds, so anyone could do
+    /// exactly this in one more transaction -- and canon calls the stage "mandatory and unvetoable
+    /// (keeper/Allocator mechanics)" (`core-maths.md:429`). What changed is the COST of a call that
+    /// used to touch ledgers only, and the state it can leave behind.
+    /// @dev A NON-ZERO REMAINDER PAST STAGE 3 IS A SOLVENCY STATEMENT, NOT A TRANSIENT. When the
+    /// raise cannot cover the shortfall either, what is left is past the whole Vault claim and past
+    /// every gauge the registry can raise: canon hands it to stage 4 (Beta, `B_U`) and then stage 5
+    /// (the fiat write-down), neither of which this build has (#184). So it is reported -- through
+    /// `Realized`'s `unmet` and the gap `M_U - value(AUM)` that stays open -- and calling this again
+    /// will not move it. The float is already refused by `maxDraw`'s custody bound while it stands.
     function markYield() external returns (uint256 y) {
-        (y, aU) = WaterfallLib.markYield(currencies, currencyIds, aycMarked, aU, usdc, adapter);
+        uint256 shortfall;
+        (y, aU, shortfall) = WaterfallLib.markYield(currencies, currencyIds, aycMarked, aU, usdc, adapter);
+        // === AND STAGE 3 RUNS HERE, IN THE SAME TRANSACTION (#180). The library has taken what the
+        // ledger could take and told us what it could not; the raise is the handler, and it is one
+        // internal call away. What used to happen instead was a revert, which threw the absorption
+        // away and left the impairment unbooked until a keeper found `realizeForLoss` and then came
+        // back to mark again.
+        if (shortfall != 0) _raise();
     }
 
     /// @notice Canon's theta for one currency, WAD: the rwa depth an exiting holder can actually
