@@ -47,8 +47,10 @@ plan argues from it.
 
 ### Task 1: `_runTermination`, and the final mark
 
-Extracts the touch behind one internal entry and puts canon's final mark ahead of the rate lock
-(D92, D98). No door changes yet.
+Extracts the touch behind one internal entry (D92). **No mark here** — see D98 as corrected: the
+collateral door's precondition is the mark's refusal condition, so a mark inside the shared entry
+would revert the forced door whenever it is open. The mark goes to the two solvent doors in Task 2.
+No door changes yet.
 
 **Files:**
 - Modify: `src/MetaVifi.sol` — `terminate` body (~`:2137`), add `_runTermination`
@@ -58,27 +60,24 @@ Extracts the touch behind one internal entry and puts canon's final mark ahead o
 - Consumes: `TerminationLib.terminate(poolManager, positionManager, c, id, aU, dMark(id))` returning `(vaultTake, newAU)`; `WaterfallLib.markYield(currencies, currencyIds, aycMarked, aU, usdc, adapter)` returning `(y, newAU)`
 - Produces: `MetaVifi._runTermination(bytes32 id) internal returns (uint256 vaultTake)` — every door calls this and nothing else
 
-- [ ] **Step 1: Write the failing test.** It pins the ordering defect measured in D98: the vault must absorb regardless of who calls first.
+- [ ] **Step 1: Write the failing test.** It pins the extraction only: one entry, and the write-back that must not be dropped.
 
 ```solidity
-function test_runTermination_marksBeforeLockingSoTheVaultAbsorbs() public {
-    bytes32 id = _atTheDoor();              // existing fixture: one unit past the collateral guard
-    uint256 navBefore = metaVifi.navL();
-    metaVifi.terminate(id);
-    // The mark now happens inside the touch, so the junior claim has already absorbed
-    // (Theorem 2 step 3, core-maths:875) and the float cannot carry the whole take.
-    assertLt(metaVifi.navL(), navBefore / 10, "vault did not absorb");
-    assertLe(metaVifi.maxDraw(), metaVifi.valueAum(), "float exceeds custody");
+function test_runTermination_writesBackTheVaultTake() public {
+    bytes32 id = _atTheDoor();
+    uint256 floatBefore = metaVifi.aU();
+    uint256 take = metaVifi.terminate(id);
+    assertGt(take, 0, "no take reported");
+    assertEq(metaVifi.aU(), floatBefore + take, "the take was dropped");
 }
 ```
 
 - [ ] **Step 2: Run it and watch it fail.** `RPC_BASE=... forge test --match-test test_runTermination_marksBeforeLocking -vv`. Expect the `maxDraw` assertion to fail: today the take lands in `aU` unbooked.
 
-- [ ] **Step 3: Implement.** Extract the body into `_runTermination`, marking first:
+- [ ] **Step 3: Implement.** Extract the body into `_runTermination`, with no mark:
 
 ```solidity
 function _runTermination(bytes32 id) internal returns (uint256 vaultTake) {
-    (, aU) = WaterfallLib.markYield(currencies, currencyIds, aycMarked, aU, usdc, adapter);
     Currency storage c = _currency(id);
     (vaultTake, aU) = TerminationLib.terminate(poolManager, positionManager, c, id, aU, dMark(id));
 }
@@ -88,13 +87,13 @@ function _runTermination(bytes32 id) internal returns (uint256 vaultTake) {
 guard. **The `aU` write-back is the hazard `TerminationLib`'s header names — a dropped return
 silently strands the whole vault take. It appears exactly once, here.**
 
-- [ ] **Step 4: Run the test, then the whole suite.** Expect the new test to pass and 596 others to stay green. `markYield` reverts `ForcedRealizationRequired` when the buckets cannot absorb — if that fires inside a door, the door reverts, which is correct and is the behaviour to note in NatSpec.
+- [ ] **Step 4: Run the test, then the whole suite.** This is a pure extraction: expect 597 green, with no behaviour change at all. If any assertion moves, stop — something was not a pure move.
 
 - [ ] **Step 5: Report size**, then commit.
 
 ```bash
 git add src/MetaVifi.sol test/Termination.t.sol
-git commit -m "feat(core): one entry for the touch, and the mark it was missing"
+git commit -m "refactor(core): one entry for the touch, shared by every door"
 ```
 
 ---
@@ -102,7 +101,8 @@ git commit -m "feat(core): one entry for the touch, and the mark it was missing"
 ### Task 2: split the doors — `declareTermination` and `_forceTermination`
 
 The two-armed external becomes one governance door plus one internal collateral door fired from
-the raise (D90, D93).
+the raise (D90, D93). It also places the mark (D98, option 1) and bounds the float against custody
+(option 3), because the two together are what close the seniority race.
 
 **Files:**
 - Modify: `src/MetaVifi.sol` — rename `terminate`, add `onlyCuratorWithGuardianCosign`, add `_forceTermination`, call it from `realizeForLoss` (~`:1923`)
@@ -185,11 +185,32 @@ would make it schedulable behind the Curator's execution delay. Same reasoning a
 
 - [ ] **Step 4: Register the new externals with the role matrix.** `declareTermination` is gated by a modifier rather than the role table, so it joins the ungated set with a comment saying why — the same treatment `deployHubToHeadroom` already has. Without this the matrix fails, which is the test working.
 
-- [ ] **Step 5: Run the suite.** Every existing caller of `terminate` moves to `declareTermination` or to the raise; expect edits across `Termination.t.sol` and `Realization.t.sol`. Report size, then commit.
+- [ ] **Step 5: Place the mark on the two solvent doors.** `declareTermination` and (in Task 3) `enforceTermination` mark before calling `_runTermination`; `_forceTermination` does not, because `realizeForLoss` has already written the impairment down through `absorbStage(..., HubUsd)` as it raised. Under this split every governance-door test passes, which is the measured signal that the mark belongs where the protocol is solvent.
+
+```solidity
+function declareTermination(bytes32 id) external notTerminated(id) onlyCuratorWithGuardianCosign(id) returns (uint256 vaultTake) {
+    (, aU) = WaterfallLib.markYield(currencies, currencyIds, aycMarked, aU, usdc, adapter);
+    return _runTermination(id);
+}
+```
+
+- [ ] **Step 6: Bound `maxDraw()` by custody.** The race D98 was reaching for is that the touch moves `aU` by the whole take while `maxDraw()` returns `aU` outright, so the float can leave with an unbooked take — post-touch it overstated `value(AUM)` roughly ninefold in the audited state. Bound it, and pin it:
+
+```solidity
+function test_maxDraw_neverExceedsCustody() public {
+    bytes32 id = _atTheDoor();
+    metaVifi.terminate(id);
+    assertLe(metaVifi.maxDraw(), metaVifi.valueAum(), "float may exceed custody");
+}
+```
+
+`DESIGN.md:948` records the old reassurance — "`availableWithdrawLimit` is bounded by `maxDraw() = aU`, and no swap moves `aU`" — true about swaps, silent about the touch. Update that line in the same commit, and expect the float strategy's suite to move with it.
+
+- [ ] **Step 7: Run the suite.** Every existing caller of `terminate` moves to `declareTermination` or to the raise; expect edits across `Termination.t.sol`, `Realization.t.sol` and the float strategy tests. Report size, then commit.
 
 ```bash
 git add src/MetaVifi.sol test/Termination.t.sol test/Realization.t.sol test/GovernanceGates.t.sol
-git commit -m "feat(core)!: the forced and declared doors, each with its own guard"
+git commit -m "feat(core)!: the forced and declared doors, the mark, and a float bounded by custody"
 ```
 
 ---
@@ -208,6 +229,8 @@ time tolls the grace window.
 **Interfaces:**
 - Consumes: `MetaVifi._runTermination(bytes32)`; the SSAMM book's rwa leg; `c.ft.totalSupply()` less the parked and pooled legs for `W_F`
 - Produces: `MetaVifi.theta(bytes32 id) public view returns (uint256)`; `MetaVifi.enforceTermination(bytes32 id) external returns (uint256 vaultTake)`; `thetaBreachedAtOf[id]`
+
+**The mark applies here too** (D98, option 1): `enforceTermination` marks before `_runTermination`, like the declared door.
 
 **Provisional values, recorded as provisional.** θ_min and the grace window are unratified ⚑
 addenda (`core-maths.md:540`, `overview:534`). Use `theta_min = 0.05e18`, the figure the sim
