@@ -1,0 +1,119 @@
+# Termination — the doors, the process, the claims
+
+*Extends [`DESIGN.md`](DESIGN.md) and stacks on [`DESIGN-governance.md`](DESIGN-governance.md).
+Decisions continue at D89.*
+
+## Why
+
+A currency can die on `main` and nobody can collect afterwards. `TerminationLib.terminate` runs
+canon's Theorem 2 — final mark, rate lock, balanced unwind, the vault's collapse to the float —
+and then two of the three claims sit in the closed VFE with no function to pull them. The
+library's own header says as much: one door built of canon's three, stages 4 and 5 and the claim
+paths still owed.
+
+This milestone delivers the module whole: the three doors canon defines, one process behind
+them, and the three claims that follow.
+
+## The shape, in canon's own terms
+
+Canon splits termination in two, and the split is the design: **"One exit, three doors."** The
+doors decide *whether* to terminate. The exit freezes the mechanics and pays the claims.
+
+Within the exit, two things behave differently and must not be conflated. The **close** is
+atomic and protocol-driven — canon calls it "a final touch" — and if any part fails the whole
+thing reverts. The **claim window** is indefinite and holder-driven: the rent and fiat claims sit
+static, with no deadline, no decay and no re-pricing, until someone pulls them. A broken close
+reverts, which is loud and safe. A missing claim path strands value silently in a currency that
+is already closed, which is `main` today.
+
+## Decisions
+
+| # | Decision | Why |
+|---|---|---|
+| D89 | **`terminate` names the process, not a door.** `TerminationLib.terminate` is the marking, freezing and unwinding. Nothing else in the protocol is called `terminate` | User ruling, 2026-09-18. The name was carrying three meanings at once — the governance door, the shared effect, and the lifecycle event — which is what made the original two-armed function hard to read. Canon prints `terminate` as the governance door's name (`vificore:1552`); this milestone departs from that deliberately, for the same reason |
+| D90 | **Doors are contextual verbs upon Termination**: `_forceTermination`, `declareTermination`, `enforceTermination` | User ruling, 2026-09-18. Read together the three names carry the governance story without opening them: *forced* (nobody chose it, nothing can stop it), *declared* (two roles chose it), *enforced* (a rule came due, anyone may push it through). `cosignTermination` already followed this convention, so the grammar was half-established. It also replaces canon's `foreclose` for the θ door |
+| D91 | **Claims are `claim` plus what is claimed**: `claimFiat`, `claimRent`, `claimBook` | User ruling, 2026-09-18. Doors read *why termination happened*, claims read *what is being claimed*, so each family mirrors the other's grammar. This drops canon's spec names, `claimLocked` (`vificore:1572`) and `collect` (`:1783`). `claimFiat` loses the hint that it settles at the locked rate, so that fact moves into its NatSpec |
+| D92 | **The three doors funnel through one internal entry, `_runTermination`** | `TerminationLib.terminate` takes six arguments and returns two, and `aU` is returned rather than written because Solidity cannot pass a storage reference to a value type. The library's header states the hazard: "A dropped return compiles, type-checks, and silently strands the whole vault take." Three call sites would be three copies of that write-back, each able to lose the vault's whole share without reverting, plus three copies of a six-argument external call against 2,799 B of margin. One internal entry is also the repo's own `onlyX` → `_onlyX` convention (AGENTS.md §6) |
+| D93 | **The collateral door has no external entry.** `_forceTermination` is internal and fires from `realizeForLoss`, skipping rather than reverting | Canon gives that door no entry point: it "has no entry point at all: the forced-realization stage of `mark`'s negative branch" (`vificore:1546`), and the stage is "mandatory and unvetoable". Today it is an external arm anyone may call, and `realizeForLoss` records a shortfall without closing anything, so an operator must notice and call again per currency. Moving it inside the raise matches canon and removes a permissionless external — which matters, because the `rho`-skew finding below is atomic only while a permissionless door can be called in the same transaction as a swap. As an internal door its preconditions become conditions: a door that reverted would revert the whole sweep |
+| D94 | **`claimFiat` is a direct call, not a lock-plan operation** | Canon makes it a "lock-only delta primitive… the one lock-plan operation live on a terminated currency" (`vificore:1562`). `main` has no flash accounting at all — no `unlock`, no `unlockCallback`, no transient storage — so the canonical shape has nothing to attach to. It settles USDC directly and returns the amount. Recorded as a divergence, not an omission |
+| D95 | **`claimRent` needs accounting that does not exist yet, and it spans two contracts** | `bU` accrues per currency (`MetaVifi.sol:1176`), but canon's rent claim is `claimable_i = g_i·a_B − d_i` (`core-maths.md:545`), and neither the accumulator `a_B` nor the per-holder debt `d_i` exists. The shares `g_i` live in `SSAMMHook`, not the core. So the claim needs new state in `MetaVifi` and a read of the hook's share ledger |
+| D96 | **`claimRent` carries no lifecycle gate** | Canon makes rent status-invariant: live rent while active, residual rent after termination, because the fee accrual freezes at the flip and `bU` survives the unwind, excluded from the vault's take (`vificore:473-481`). So it sits in the claim family by grammar while not being an exit function. It is pause-gated, because it is a USDC outflow |
+| D97 | **`claimBook` wraps a path that already works** | The Guarantor's in-kind claim is not missing on `main`: `SSAMMHook`'s removal path is gated only on the caller's own share balance, with no status read and no core coupling, so a Guarantor can already burn shares for their pro-rata slice of both reserves at any time, including after termination. Canon's gap — its release branch sits behind `whenActive` — does not transfer, because our book lives in the hook rather than the core. `claimBook` gives that path a name of our own; it adds no capability |
+
+## The seven functions
+
+```
+DOORS
+
+  MetaVifi.realizeForLoss()                      permissionless, pause-exempt (unchanged)
+    ├─ AirlockLib.removeDepth(...)               the raise, stage 3a
+    ├─ WaterfallLib.absorbStage(..., HubUsd)
+    └─ MetaVifi._forceTermination(id)            NEW · internal · no modifiers
+         └─ skips unless share > liquidCapacity(id)
+              └─ MetaVifi._runTermination(id)
+
+  MetaVifi.declareTermination(id)                RENAMED from terminate
+    modifiers: onlyCuratorWithGuardianCosign(id) NEW · notTerminated(id)
+    precondition: cosignedAtOf[id] != 0
+    └─ MetaVifi._runTermination(id)
+
+  MetaVifi.enforceTermination(id)                NEW door (canon: foreclose)
+    modifiers: notTerminated(id) · whenNotPaused(id) · no role gate
+    precondition: thetaBreachedAt != 0 and grace elapsed net of paused time
+    └─ MetaVifi._runTermination(id)
+
+  MetaVifi.cosignTermination(id)                 exists · Guardian · arms the declared door
+
+THE PROCESS
+
+  MetaVifi._runTermination(id)                   NEW · internal · no modifiers
+    └─ TerminationLib.terminate(poolManager, positionManager, c, id, aU, dMark(id))
+         └─ CoreLib.assertRLocation(poolManager, c)
+
+CLAIMS
+
+  MetaVifi.claimFiat(id, fiatAmount)             NEW · whenTerminated(id) NEW modifier · no pause gate
+  MetaVifi.claimRent(id, holder)                 NEW · whenNotPaused(id) · no lifecycle gate
+  SSAMMHook.claimBook(...)                       NEW name over an existing path
+```
+
+Two new modifiers: `whenTerminated(id)` and `onlyCuratorWithGuardianCosign(id)`.
+
+## What each door asserts
+
+| Door | Assertion | Who decides | What can stop it |
+|---|---|---|---|
+| `_forceTermination` | The reserve is gone and the raise could not cover it | No one; it follows from the mark | Nothing — canon's mandatory, unvetoable stage |
+| `declareTermination` | A fact outside the books ended the corridor | Curator, on a recorded Guardian co-sign | The co-sign itself |
+| `enforceTermination` | The convertibility promise is broken and stayed broken | A rule: measured breach through the grace window | Backfill that cures it; a pause, which tolls rather than consumes the window |
+
+## Dependencies and open rulings
+
+**The rate lock does not block the claims.** `claimFiat` divides by the `lockedD` the process
+already stored, so it is correct by construction whatever that value is. Canon's three-way
+contradiction over what should be locked — the protocol rate, the last accepted oracle rate, or
+`D = P_R + ρ` — bears on the *process*, which is already built and already locks `D`. It still
+needs a ruling, and canon needs the same-commit amendment, but it does not gate this work.
+
+**`enforceTermination` cannot compile without two values.** θ_min and the grace-window length are
+unratified ⚑ addenda awaiting the contracts sitting (`core-maths.md:540`, `overview:534`). They
+enter as config inside compiled bounds, the pattern D77 established, with provisional values
+recorded as provisional. The mechanism is value-agnostic; only the numbers are pending.
+
+**The grace clock starts at the measured breach.** R4, 2026-07-28, superseding `core-maths`'s
+forecast form, which was never amended. Pending cooldowns are never consulted, and backfill
+cancels a pending foreclosure. Paused time tolls the window.
+
+**The security dependency, which is the real one.** `lockedD` is `dMark(id)` = `pR + rho`, read
+at the moment of the touch. `rho` is a spot price on a hookless public pool, and an audit of this
+branch showed it is movable by a swap settled through v4's `mint` path — which moves no tokens,
+so `CoreLib.assertRLocation` does not fire. Measured on one state: `rho` 4.2×, `lockedD` +15.25%
+written once and forever, the vault underpaid by $15,110 left stranded in `sU` backing R the
+protocol does not hold. Every claim then divides by that denominator. **This exists on `main`
+and predates both this milestone and #172.** Building claim paths over a manipulable lock is
+building on sand, so the module's claim half should not land before the mark is sound. The fix's
+shape — derive the mark from the position rather than spot, or gate the pool — is being costed.
+
+**Still open:** whether `markYield` should escalate rather than reverting, which is what canon's
+"fires inside `mark`'s negative branch" actually asks for; and door precedence when two are due
+at once, which canon nowhere specifies and `vificore:1583` defers to a spec never written.
