@@ -73,6 +73,28 @@ interface IMetaVifi {
     event Realized(uint256 residual, uint256 realized, uint256 unmet);
 
     /**
+     * @notice Announces canon's senior claim: a holder burnt `fiat` of a terminated currency's
+     *         vFiat and collected `usdcOut` at the rate the touch locked.
+     * @dev    IT CARRIES THE R LEG BECAUSE THE R LEG IS WHAT KEEPS THE RATE STILL. The claim burns
+     *         `rBurnt` of the protocol's parked R alongside the holder's fiat, at the frozen
+     *         `P_R` -- exactly rate-neutral, so `P_R` never moves and the hundredth claimant is
+     *         priced in the same frame as the first. Canon forbids the alternative outright
+     *         (`core-maths.md:407`): "`Z_R` leaves only by exercise-with-fiat (neutral) or
+     *         termination cancellation -- no naked burn exists; a burn without exercise would
+     *         reprice." A consumer watching only `fiat` and `usdcOut` would see a claim that
+     *         looks like a redemption at a rate, and miss that the escrow's other leg moved too.
+     * @dev    `usdcOut` IS FLOORED TO 6 DECIMALS AND THE RESIDUE STAYS PROTOCOL-SIDE, which is the
+     *         same convention every other USDC leg in this contract takes. Over a full collection
+     *         those residues are what is left standing in `S_U` beside the surfaced headroom.
+     * @param  ccy     The terminated VFE, as `keccak256(bytes(symbol))`.
+     * @param  holder  The address whose fiat was burnt and whose USDC this paid.
+     * @param  fiat    The vFiat burnt, WAD.
+     * @param  rBurnt  The protocol's own parked R cancelled against it, WAD.
+     * @param  usdcOut The dollars paid out of `S_U`, USDC 6 dp.
+     */
+    event Claimed(bytes32 indexed ccy, address indexed holder, uint256 fiat, uint256 rBurnt, uint256 usdcOut);
+
+    /**
      * @notice Announces that the Guardian has set a stop deadline, at one of the two scopes.
      * @dev    Emitted on EVERY `MetaVifi.pause` call, including the release. There is no
      *         separate `Unpaused`: canon's duration range is `[0, 7d]` and the zero end IS

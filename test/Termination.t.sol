@@ -215,6 +215,32 @@ contract TerminationTest is ForkFixture {
         );
     }
 
+    /// @dev `Contraction.t.sol`'s `_expansion`: drives the mint as the bound router would, so a
+    /// HOLDER ends up with vFiat in their own hands. The claim tests need that and nothing else in
+    /// this suite produces it -- `_seed` hands the Issuer's whole `W_F` to the G-book, and
+    /// `_mintWithFee` mints into the PARKED books, which are the protocol's own.
+    function _expansion(bytes32 id, uint256 usdcIn, address to) internal returns (uint256 ftOut) {
+        fundUSDC(address(router), usdcIn);
+        vm.startPrank(address(router));
+        IERC20(Addresses.USDC).approve(address(meta), usdcIn);
+        ftOut = meta.expansion(id, usdcIn, to);
+        vm.stopPrank();
+    }
+
+    /// @dev A CLOSED currency with a real holder standing outside it, which is the only state a
+    /// senior claim means anything in. The mint happens while the venue is live -- that is the only
+    /// door that issues fiat to anyone -- and the close follows, so the holder's position is exactly
+    /// what canon leaves "static awaiting collection".
+    function _terminatedWithHolder() internal returns (bytes32 id, address holder, uint256 fiat) {
+        holder = makeAddr("holder");
+        id = _terminable();
+        fiat = _expansion(id, MINT_IN, holder);
+        assertGt(fiat, 0, "not vacuous: the holder really is owed something");
+
+        _declare(id);
+        assertTrue(meta.currency(id).terminated, "and the venue it is owed by is closed");
+    }
+
     /// @dev `Contraction.t.sol`'s `_contraction`: drives the exit as the bound router would,
     /// funding the router with the holder's fiat and approving the core exactly as production's
     /// `fiatToUsdc` leg does.
@@ -807,6 +833,167 @@ contract TerminationTest is ForkFixture {
         // And it stays there: a third mark is a no-op, not a revert.
         meta.markYield();
         assertEq(_mU(ids) - _valueAum(), 3894736840, "nothing in this build can absorb it");
+    }
+
+    /*  the senior claim  */
+
+    /// @dev Canon's senior claim at the rate the touch locked: `d_U = d_F / lockedD`, floored to 6
+    /// dp with the residue protocol-side. The expectation is computed from the LOCK rather than from
+    /// anything live, which is what makes this a statement about the lock rather than about the pool.
+    function test_claimFiat_paysAtTheLockedRate() public {
+        (bytes32 id, address holder, uint256 fiat) = _terminatedWithHolder();
+        uint256 lockedD = meta.currency(id).lockedD;
+        uint256 expected = Math.mulDiv(fiat, 1e18, lockedD) / 1e12;
+        assertGt(expected, 0, "not vacuous: there are dollars to collect");
+
+        vm.prank(holder);
+        uint256 out = meta.claimFiat(id, fiat);
+
+        assertEq(out, expected, "not the locked rate");
+        assertEq(IERC20(Addresses.USDC).balanceOf(holder), out, "and the holder is who received it");
+        assertEq(meta.currency(id).ft.balanceOf(holder), 0, "the fiat burnt");
+    }
+
+    /// @dev THE PROPERTY THE WHOLE BURN RULE EXISTS TO PROTECT. The claim cancels `d_F / P_R` of the
+    /// protocol's parked R against the holder's fiat, which is exactly rate-neutral: `P_R` does not
+    /// move, so `dMark` stays equal to the lock and the hundredth claimant is priced in the same
+    /// frame as the first. And what it surfaces as fresh headroom, `V_R(d_R)`, is exactly what the
+    /// parked mark loses, so `navL` is flat across the call.
+    /// @dev Killed by: burning at `lockedD` instead of `P_R`, which leaves headroom pinned at zero
+    /// and leaks `navL` on every claim; by not burning R at all, which drops `sU` under `S_R` and
+    /// makes `CoreLib.headroom` revert -- taking `navL`, `cU(id)` and the loss ladder with it.
+    function test_claimFiat_conservesNavLAndDoesNotMoveTheRate() public {
+        (bytes32 id, address holder, uint256 fiat) = _terminatedWithHolder();
+        uint256 navBefore = meta.navL();
+        uint256 rateBefore = meta.pR(id);
+        uint256 lockedD = meta.currency(id).lockedD;
+        assertEq(meta.dMark(id), lockedD, "not vacuous: the mark starts on the lock");
+
+        vm.prank(holder);
+        meta.claimFiat(id, fiat / 2);
+
+        assertApproxEqAbs(meta.navL(), navBefore, 1, "navL leaked on a claim");
+        // TO THE FLOOR'S OWN RESOLUTION, NOT TO THE WEI, AND THE DIRECTION IS THE SAFE ONE. The R
+        // burn is `mulDiv(d_F, 1e18, P_R)` FLOORED, so a claim cancels a hair less R than exact and
+        // `P_R` drifts UP by up to one wei per claim -- 7e-19 relative here. Rounding the other way
+        // would cancel more R than the holder's fiat covers and walk `Z_R` toward an underflow at
+        // the last claim, which is why the floor stays and the assertion carries the wei instead.
+        assertApproxEqAbs(meta.pR(id), rateBefore, 1, "the burn moved P_R, so arrival order now prices");
+        assertApproxEqAbs(meta.dMark(id), lockedD, 1, "dMark walked away from the lock");
+    }
+
+    /// @dev AND THE R REALLY IS CANCELLED, which is the half an assertion on `navL` alone would let
+    /// through. The parked book falls by `d_F / P_R` and the supply with it, so the coverage the
+    /// partition left -- `Z_R = W_F / P_R` -- still holds after the claim as it did before.
+    function test_claimFiat_cancelsTheParkedRAgainstTheFiat() public {
+        (bytes32 id, address holder, uint256 fiat) = _terminatedWithHolder();
+        uint256 parkedBefore = meta.currency(id).zR;
+        // The supply is snapshotted as a NUMBER, not read off a `Currency memory` afterwards: that
+        // struct holds the token's ADDRESS, so `before.rt.totalSupply()` is a live call and would
+        // report the post-claim figure on both sides of the subtraction.
+        uint256 supplyBefore = meta.currency(id).rt.totalSupply();
+        uint256 rExpected = Math.mulDiv(fiat / 2, 1e18, meta.pR(id));
+        assertGt(rExpected, 0, "not vacuous: there is R to cancel");
+
+        vm.prank(holder);
+        meta.claimFiat(id, fiat / 2);
+
+        MetaVifi.Currency memory c = meta.currency(id);
+        assertEq(parkedBefore - c.zR, rExpected, "the parked book did not fall by the R the rule names");
+        assertEq(supplyBefore - c.rt.totalSupply(), rExpected, "and the supply fell with it");
+    }
+
+    /// @dev A live currency has no lock to settle against, so the claim is refused by name. Its
+    /// holder's door is `contraction`, at the live price and through the pool.
+    function test_claimFiat_refusesWhileActive() public {
+        bytes32 id = _terminable();
+
+        vm.expectRevert(abi.encodeWithSelector(MetaVifi.NotTerminated.selector, id));
+        meta.claimFiat(id, 1e18);
+    }
+
+    /// @dev NOT PAUSE-GATED, and canon is the reason: the claims sit "static awaiting collection"
+    /// (`core-maths.md:848`) with no deadline and no re-pricing. The Guardian's stop is on the
+    /// protocol's own discretionary movement of custodied dollars, not a power to withhold a settled
+    /// claim from the holder it already belongs to. Driven under a GLOBAL pause, the widest scope
+    /// there is.
+    function test_claimFiat_isNotPauseGated() public {
+        (bytes32 id, address holder, uint256 fiat) = _terminatedWithHolder();
+
+        vm.prank(_appointGuardian());
+        meta.pause(true, bytes32(0), 7 days);
+        assertTrue(meta.isPaused(), "not vacuous: the protocol really is stopped");
+
+        vm.prank(holder);
+        assertGt(meta.claimFiat(id, fiat), 0, "the claim was withheld by a pause");
+    }
+
+    /// @dev It cannot drain past what the holder holds, which is the first bound a token gives it,
+    /// and `ClaimExceedsEscrow` stands behind that for a state where the two disagree.
+    function test_claimFiat_cannotDrainPastTheEscrow() public {
+        (bytes32 id, address holder,) = _terminatedWithHolder();
+
+        vm.prank(holder);
+        vm.expectRevert();
+        meta.claimFiat(id, type(uint256).max);
+    }
+
+    /// @dev #187, END TO END: a currency collected all the way down still answers `navL()`. This is
+    /// the NORMAL terminal state of a fully-claimed VFE, not an edge case, and before the guard in
+    /// `_marks` it took the whole registry down -- `pR` divides by `S_R`, OZ's `mulDiv` panics on a
+    /// zero denominator, and `navL()` enumerates every currency with no skip. `navL()` is what
+    /// `MetaVifiFloatStrategy._harvestAndReport` returns, so the panic would have been the vifiUSDC
+    /// strategy's reported share price, permanently, for every currency at once.
+    /// @dev THE EMPTIED ENTRY CONTRIBUTES ITS SURFACED HEADROOM AND NOTHING ELSE. Each claim turns
+    /// `V_R` of the R it cancelled into fresh headroom, so what stands at the end is the Vault's own
+    /// residual in dollars -- real equity, which is why the entry is skipped in the MARKS and not
+    /// dropped from `navL` altogether.
+    /// @dev A LIVE SIBLING IS IN THE REGISTRY THROUGHOUT, which is what makes this a statement about
+    /// the registry rather than about one entry: an implementation that answered by returning zero
+    /// for everything would pass a single-currency version of this test.
+    function test_claimFiat_leavesNavLAnsweringOnceTheLastHolderHasCollected() public {
+        // THE BOOK IS DELIBERATELY UNSEEDED HERE, which is what makes the end state reachable at
+        // all. A seeded genesis puts the Issuer's whole `W_F` inside the ssAMM, where only the
+        // Guarantor can reach it -- through `claimBook`, which is Task 6 -- so circulating fiat
+        // never falls to zero however much a holder claims. Unseeded, the Issuer holds its own `W_F`
+        // and the two of them between them hold all of it.
+        bytes32 id = _openCurrency(ZETA_HALF, "vNGN");
+        address holder = makeAddr("holder");
+        uint256 fiat = _expansion(id, MINT_IN, holder);
+        _declare(id);
+
+        bytes32 live = _openCurrency(ZETA_HALF, "vGHS");
+        assertGt(meta.navL(), 0, "not vacuous: there is a share price before the collection");
+
+        MetaVifi.Currency memory entry = meta.currency(id);
+        uint256 issuerFiat = entry.ft.balanceOf(issuer);
+        // What the two of them hold is everything CLAIMABLE. The remainder is the protocol's own
+        // dust: the parked `Z_F` the touch's exercise floored, plus the wei the unwind left in the
+        // core's own balance. Nobody has a door onto it, so the collection ends there.
+        assertGt(entry.ft.totalSupply(), fiat + issuerFiat, "not vacuous: the protocol holds dust of its own");
+        assertLt(entry.ft.totalSupply() - (fiat + issuerFiat), 1e3, "and it really is dust, not a holder");
+
+        vm.prank(holder);
+        meta.claimFiat(id, fiat);
+        vm.prank(issuer);
+        meta.claimFiat(id, issuerFiat);
+
+        MetaVifi.Currency memory c = meta.currency(id);
+        assertEq(c.ft.balanceOf(holder), 0, "the holder collected all of it");
+        assertEq(c.ft.balanceOf(issuer), 0, "and so did the issuer");
+        assertEq(c.zR, 0, "the parked R book is cleared to the unit, which is what the final clamp does");
+
+        // MEASURED, AND IT IS THE HONEST ANSWER TO #187's PREMISE: the supplies do NOT land on zero.
+        // 219 wei of fiat and 2 of R survive as protocol-held dust, so `pR` still has a denominator
+        // and `navL()` would answer even without the guard in `_marks`. The guard stands as the
+        // liveness bound `navL()` needs -- it is the vifiUSDC strategy's reported share price -- but
+        // this measurement is what says the panic is not reachable down this path today.
+        assertGt(c.rt.totalSupply(), 0, "R dust survives the last claim");
+        assertLt(c.rt.totalSupply(), 1e3, "and it is dust");
+        assertGt(c.sU, 0, "the Vault's residual surfaced as dollars and stands in the escrow");
+
+        assertGt(meta.navL(), 0, "navL still answers for the registry");
+        assertGt(meta.navLP(live), 0, "and the live sibling still marks");
     }
 
     /*  the rule door: a measured breach through its grace window  */

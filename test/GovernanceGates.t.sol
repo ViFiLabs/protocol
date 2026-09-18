@@ -558,6 +558,11 @@ contract GovernanceGatesTest is ForkFixture {
     }
 
     /// @dev Canon's permissionless and pointer-gated doors: the set that is ungated ON PURPOSE.
+    /// @dev THE CLAIMS ARE UNGATED BECAUSE THEY ARE THE HOLDER'S OWN MONEY. `claimFiat` burns the
+    /// caller's fiat and pays the caller; a role gate would be a role holder standing between a
+    /// settled claim and the person it already belongs to. Canon holds the claims "static awaiting
+    /// collection" with no deadline and no re-pricing, which is the same statement from the other
+    /// side. Its precondition is a lifecycle one, `whenTerminated`, and lifecycle is not identity.
     /// @dev THE RULE DOOR IS UNGATED BY CANON'S OWN DESIGN. `enforceTermination` enforces a rule
     /// that has already come due, and "enforcing a due transition needs no identity" is canon's
     /// keeper principle -- a role gate would make a breach of the convertibility promise something a
@@ -573,7 +578,8 @@ contract GovernanceGatesTest is ForkFixture {
             || selector == MetaVifi.putFloat.selector || selector == MetaVifi.drawFloat.selector
             || selector == MetaVifi.registerCurrency.selector || selector == MetaVifi.declareTermination.selector
             || selector == MetaVifi.realizeForLoss.selector || selector == MetaVifi.markYield.selector
-            || selector == MetaVifi.convertExcessHeadroom.selector || selector == MetaVifi.enforceTermination.selector;
+            || selector == MetaVifi.convertExcessHeadroom.selector || selector == MetaVifi.enforceTermination.selector
+            || selector == MetaVifi.claimFiat.selector;
     }
 
     function _isGated(bytes4 selector) internal pure returns (bool) {

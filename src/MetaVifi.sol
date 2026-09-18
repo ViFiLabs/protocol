@@ -354,6 +354,16 @@ contract MetaVifi is IMetaVifi {
     /// Curator meeting this one knows the door is un-armed and that the Guardian has to act; a
     /// caller meeting `NotAuthorized` knows the door is armed and they are the wrong principal.
     error NotCosigned(bytes32 id);
+    /// @notice A claim door was pointed at a currency Theorem 2 has not run on. The senior claim
+    /// settles at a rate the TOUCH locked, so there is nothing to settle against while the venue is
+    /// still quoting: a live currency's exit is `contraction`, at the live price.
+    error NotTerminated(bytes32 id);
+    /// @notice The dollars a claim asks for are past what is left of this currency's escrow.
+    /// @notice IT IS THE SENIOR CLAIM'S OWN BOUND AND NOT A SOLVENCY CHECK. `S_U` after the touch is
+    /// what stands behind the circulating fiat, so a claim that outran it would be paying one holder
+    /// out of another's backing. Reachable only by rounding or by a state that has already broken
+    /// the partition, which is why it names both numbers.
+    error ClaimExceedsEscrow(uint256 requested, uint256 available);
     /// @notice A currency was registered with a theta floor outside `[theta_min_floor,
     /// theta_min_ceiling]`. The floor is PER-VFE, because theta is not scale-invariant and growth
     /// dynamics are a property of one currency (`core-maths.md:540`).
@@ -864,6 +874,25 @@ contract MetaVifi is IMetaVifi {
     /// take this modifier with it.
     modifier notTerminated(bytes32 id) {
         _notTerminated(id);
+        _;
+    }
+
+    /// @notice The inverse gate, on the doors that exist only AFTER Theorem 2 has run: the claims.
+    /// @notice IT IS NOT `notTerminated` SPELLED BACKWARDS, AND THE ASYMMETRY IS CANON'S. A live
+    /// currency refuses a claim because the thing a claim settles against -- `lockedD`, written once
+    /// by the touch -- does not exist yet; a live holder's exit is `contraction`, at the live price
+    /// and through the pool. So this gate is not "the venue is closed, refuse", it is "the venue is
+    /// closed, and that is the precondition".
+    /// @notice IT CARRIES NO PAUSE GATE, deliberately. Canon holds the rent and fiat claims "static
+    /// awaiting collection" (`core-maths.md:848`) with no deadline and no re-pricing, and the
+    /// Guardian's stop is a stop on the protocol's own DISCRETIONARY movement of custodied dollars
+    /// -- not a power to withhold a settled claim from the holder it already belongs to.
+    /// @dev THE BODY IS INLINE, UNLIKE ITS NEIGHBOURS, AND THE RULE IS THE SAME ONE. AGENTS.md
+    /// section 6 delegates a modifier's body so it is emitted once rather than per door; this hangs
+    /// on ONE door, so delegating it would add a function and save nothing. `_currency` first, so an
+    /// unknown id answers `UnknownCurrency` rather than being reported as a live currency it is not.
+    modifier whenTerminated(bytes32 id) {
+        if (!_currency(id).terminated) revert NotTerminated(id);
         _;
     }
 
@@ -2185,6 +2214,35 @@ contract MetaVifi is IMetaVifi {
         return _runTermination(id);
     }
 
+    /// @notice Canon's SENIOR claim (D91, D94): burns `fiatAmount` of a terminated currency's vFiat
+    /// and pays the holder out of that currency's escrow at the rate the touch locked. Returns the
+    /// dollars paid, USDC 6 dp.
+    /// @dev THE BODY IS `TerminationLib.claimFiat`, DELEGATECALLED, and the burn rule and its whole
+    /// derivation are there with it -- why the claim cancels R as well as fiat, why at the frozen
+    /// `P_R` rather than at `lockedD`, and what each of those does to `navL`. This is the door.
+    /// @dev THE RATE IS `pR`'s QUANTITY, THE LIVE SUPPLY RATIO `S_F/S_R`: no swap can move it, and
+    /// the burn provably holds it constant, so a claim is priced in the same frame whatever order it
+    /// arrives in. The other spelling of the same number, `lockedD - rho(id)`, is equal at the touch
+    /// and needs a live `slot0` read -- the surface #178 exists for -- so this path does not take it.
+    /// The library reads that ratio off the entry it already holds rather than calling `pR(id)` back
+    /// through this contract, which is the same arithmetic without a second lookup on a core that is
+    /// 800 bytes from EIP-170.
+    /// @dev IT IS A DIRECT CALL AND NOT A LOCK-PLAN OPERATION (D94). Canon makes the claim "the one
+    /// lock-plan operation live on a terminated currency" (`vificore:1562`); this stack has no flash
+    /// accounting at all -- no `unlock`, no callback, no transient storage -- so there is nothing
+    /// for that shape to attach to. Recorded as a divergence rather than an omission.
+    /// @param id The terminated VFE to claim against.
+    /// @param fiatAmount The vFiat to burn, WAD.
+    /// @return usdcOut The dollars paid, USDC 6 dp, floored with the residue protocol-side.
+    function claimFiat(bytes32 id, uint256 fiatAmount) external whenTerminated(id) returns (uint256 usdcOut) {
+        usdcOut = TerminationLib.claimFiat(currencies, id, fiatAmount);
+        // The dollars may be at the venue rather than idle, so the payout is funded the way
+        // `drawFloat` funds its own: top up out of the AYC position and book the round-trip friction
+        // against the float, which is canon's first stage and the only bucket outside `E_U`.
+        _bookFriction(_fund(usdcOut));
+        usdc.safeTransfer(msg.sender, usdcOut);
+    }
+
     /// @notice Canon's rule door (D90, canon's `foreclose`): closes a currency whose convertibility
     /// promise has been measurably broken for its whole cure window. Permissionless -- a rule coming
     /// due needs no identity, canon's keeper principle -- and pause-gated, which is canon's own
@@ -3115,6 +3173,23 @@ contract MetaVifi is IMetaVifi {
         // fee leg is left to swizzle here.
         (uint256 ftOwed, uint256 rtOwed) = c.ftIsCurrency0 ? (owed0, owed1) : (owed1, owed0);
         (uint256 ftAmt, uint256 rtAmt) = (yF + ftOwed, xR + rtOwed);
+        // === A FULLY-CLAIMED ENTRY CONTRIBUTES ZERO, RATHER THAN TAKING THE REGISTRY DOWN (#187).
+        // The senior claim burns R against fiat until both reach zero together, which is the NORMAL
+        // terminal state of a collected VFE rather than an edge case. `pR` is `S_F/S_R` and OZ's
+        // `mulDiv` panics on a zero denominator, so without this line one emptied currency panics
+        // `navL()` for the whole registry -- and `navL()` is what the vifiUSDC strategy reports as
+        // its share price.
+        //
+        // THE ANSWER IS ZERO BY CONSTRUCTION AND NOT BY LUCK. With no R in existence the pool holds
+        // none and the parked book is empty, so every numerator below is already zero; what is
+        // undefined is only the rate they would have been divided by.
+        //
+        // THE CHOICE #187 ASKS FOR, RECORDED: the callers stop asking rather than `pR` inventing an
+        // answer. A rate of zero would make `dMark` read `rho` and quietly stop equalling the lock;
+        // a rate of "infinity" would flow into `dMark`, which is a DIVISOR. Both put a fabricated
+        // number where the honest one is "this currency has no supply to have a ratio of", so `pR`
+        // and `dMark` keep reverting there and what a settled currency was worth is `lockedDOf(id)`.
+        if (c.rt.totalSupply() == 0) return (0, 0);
         uint256 _rho = rho(id);
         uint256 D = dMark(id);
         position = Math.mulDiv(rtAmt, _rho, D) + Math.mulDiv(ftAmt, 1e18, D);
