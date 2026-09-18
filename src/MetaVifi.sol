@@ -3202,6 +3202,16 @@ contract MetaVifi is IMetaVifi {
         // strategy's reported share price, for every currency at once, permanently. Nor is the
         // neighbouring `dMark(id)` call worth inlining to reuse the supply this line reads: MEASURED
         // at +125 B under viaIR, because the optimizer shares the getter better than a copy.
+        //
+        // AND THE MEASUREMENT DOES NOT RETIRE IT, WHICH IS THE PART TO READ BEFORE TOUCHING THIS.
+        // Driving a currency to full collection -- unseeded book, holder and issuer both claiming
+        // everything they hold -- bottoms out at 219 wei of fiat and 2 of R left as protocol-held
+        // dust, so `pR` still has a denominator and this branch is not entered. That shows the panic
+        // is unreachable DOWN THAT PATH; it is not a proof that `S_R` cannot reach zero, and what
+        // saves it is arithmetic residue rather than a designed floor. AGENTS.md section 11 admits a
+        // guard where a call can plausibly succeed while violating it, and the burden here sits with
+        // the blast radius: removing this needs a PROOF that `S_R` cannot reach zero, not the
+        // absence of a measurement showing that it can.
         if (c.rt.totalSupply() == 0) return (0, 0);
         uint256 _rho = rho(id);
         uint256 D = dMark(id);

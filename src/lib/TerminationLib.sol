@@ -99,10 +99,17 @@ library TerminationLib {
         // exceed the parked book by a few units. MEASURED: claiming the last of a currency's fiat
         // underflowed `c.zR` by dust, which would have stranded the final holder permanently.
         //
-        // CLAMPING IS RIGHT AND REVERTING WOULD NOT BE. A revert here is a holder who can never
-        // collect, which is the one outcome the senior claim exists to prevent; the clamp pays them
-        // in full and cancels every R that is left. The rate moves by the dust on that last call,
-        // after which there is nobody left to price -- the alternative prices nobody at all.
+        // CLAMPING IS RIGHT AND REVERTING WOULD NOT BE, AND THE REASON IS A PRIORITY ORDERING RATHER
+        // THAN A CONVENIENCE. The senior claim must always be collectible: that is what SENIOR means
+        // here, and it is the whole purpose this function exists to serve. A revert on the final
+        // claim is a holder who can never collect, permanently, because no later call changes the
+        // arithmetic that refused them. The clamp pays them in full, cancels every R that is left,
+        // and moves the rate by dust on a call after which there is nobody left to price. One of
+        // those harms is bounded by a few wei and the other is total.
+        //
+        // SO DO NOT "FIX" THIS INTO A REVERT. A silent clamp on a money path is the right thing to
+        // be suspicious of, which is why the reason is written here rather than in a commit message:
+        // the check it looks like it should be would strand the last holder of every currency.
         //
         // IT ALSO LANDS `Z_R` ON EXACTLY ZERO, which is the state #187 is about: the `_marks` guard
         // in `MetaVifi` is what keeps `navL()` answering once it does.
