@@ -185,6 +185,7 @@ contract RealizationTest is ForkFixture {
                 premium: PREMIUM,
                 buffer: buffer,
                 gamma: GAMMA_30BPS,
+                thetaMin: THETA_MIN,
                 alphaBps: ALPHA_60PCT,
                 ssammA: SSAMM_A,
                 ssammFee: 0,

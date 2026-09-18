@@ -167,6 +167,7 @@ contract ImpairmentTest is ForkFixture {
                 premium: PREMIUM,
                 buffer: BUFFER,
                 gamma: gamma_,
+                thetaMin: THETA_MIN,
                 alphaBps: alphaBps_,
                 ssammA: SSAMM_A,
                 ssammFee: SSAMM_FEE,

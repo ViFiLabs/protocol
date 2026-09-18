@@ -184,6 +184,13 @@ contract TerminationTest is ForkFixture {
     /// because one test below has to keep `W_F` with the Issuer so it can be exited through
     /// `contraction`, and `_seed` moves it into the ssAMM.
     function _openCurrency(uint256 buffer, string memory symbol) internal returns (bytes32 id) {
+        return _openCurrency(buffer, symbol, THETA_MIN);
+    }
+
+    /// @dev The same, at a chosen theta floor. Parameterised because the floor is PER-VFE: two
+    /// currencies in one registry may hold different promises, and a helper that hard-coded one
+    /// could not express the thing this milestone moved out of the contract.
+    function _openCurrency(uint256 buffer, string memory symbol, uint256 thetaMin) internal returns (bytes32 id) {
         _fillFloat(PROVISION + PAD);
         hook = _deployHookFor(SSAMM_A);
         id = factory.createCurrency(
@@ -197,6 +204,7 @@ contract TerminationTest is ForkFixture {
                 premium: PREMIUM,
                 buffer: buffer,
                 gamma: GAMMA_30BPS,
+                thetaMin: thetaMin,
                 alphaBps: ALPHA_60PCT,
                 ssammA: SSAMM_A,
                 ssammFee: 0,
@@ -951,6 +959,84 @@ contract TerminationTest is ForkFixture {
 
         assertEq(uint256(outcome), uint256(MetaVifi.ThetaOutcome.Curing), "the second call is a poll, not a restart");
         assertEq(meta.thetaBreachedAtOf(id), first, "and the record is the first measurement's");
+    }
+
+    /// @dev THE FLOOR IS PER-VFE, WHICH IS THE WHOLE OF WHY IT LEFT THE CONTRACT. Canon's scaling
+    /// remark: theta is not scale-invariant, genesis reads 1 by construction, one reference-scale
+    /// expansion takes it to about 0.16, and the floor "must be chosen against growth dynamics --
+    /// small, single-digit-percent scale -- never against the genesis reading of 1"
+    /// (`core-maths.md:540`). Two currencies in one registry, two floors, and the SAME book depth
+    /// breaches one while the other is sound -- which a registry-wide immutable could not express
+    /// however it was tuned.
+    function test_theta_theFloorIsPerCurrencyAndNotPerRegistry() public {
+        bytes32 strict = _openCurrency(ZETA_HALF, "vNGN", 0.08e18);
+        bytes32 lax = _openCurrency(ZETA_HALF, "vGHS", 0.02e18);
+        _seed(strict);
+        _seed(lax);
+        assertEq(meta.thetaMinOf(strict), 0.08e18, "each currency carries its own floor");
+        assertEq(meta.thetaMinOf(lax), 0.02e18, "and they are different numbers");
+
+        // One depth, read against two promises: 5% is under the strict floor and over the lax one.
+        _thinTheBook(strict, 0.05e18);
+        _thinTheBook(lax, 0.05e18);
+
+        (MetaVifi.ThetaOutcome strictOutcome,) = meta.enforceTermination(strict);
+        (MetaVifi.ThetaOutcome laxOutcome,) = meta.enforceTermination(lax);
+
+        assertEq(uint256(strictOutcome), uint256(MetaVifi.ThetaOutcome.Checkpointed), "the strict promise broke");
+        assertEq(uint256(laxOutcome), uint256(MetaVifi.ThetaOutcome.Sound), "the lax one held, on the same depth");
+    }
+
+    /// @dev AND THE BAND IS CONFIG, SO THE REFUSAL IS THE CONTRACT'S LAST WORD ON IT. A currency
+    /// admitted above the ceiling would breach after its first expansion -- a standing eviction
+    /// notice -- and one below the floor would hold a promise nothing can break. The payload names
+    /// the bounds as well as the value, because both are operator settings now and a caller reading
+    /// only the rejected number cannot tell which end it missed.
+    function test_registerCurrency_refusesAThetaFloorOutsideTheBand() public {
+        // The float and the hook are prepared first, so the armed revert belongs to the admission
+        // itself rather than to whatever the fixture does on its way there.
+        _fillFloat(PROVISION + PAD);
+        hook = _deployHookFor(SSAMM_A);
+
+        vm.expectRevert(
+            abi.encodeWithSelector(
+                MetaVifi.ThetaMinOutOfRange.selector, THETA_MIN_CEILING + 1, THETA_MIN_FLOOR, THETA_MIN_CEILING
+            )
+        );
+        factory.createCurrency(
+            ViFiFactory.CurrencyParams({
+                name: "ViFi NGN",
+                symbol: "vNGN",
+                rwaFiat: Addresses.CNGN,
+                rateSource: rateSource,
+                issuer: issuer,
+                provision: PROVISION,
+                premium: PREMIUM,
+                buffer: ZETA_HALF,
+                gamma: GAMMA_30BPS,
+                thetaMin: THETA_MIN_CEILING + 1,
+                alphaBps: ALPHA_60PCT,
+                ssammA: SSAMM_A,
+                ssammFee: 0,
+                ssammHook: address(hook),
+                vpammFee: 0,
+                vpammTickSpacing: VPAMM_TICK_SPACING
+            })
+        );
+    }
+
+    /// @dev The bounds themselves are checked for being a RANGE, which is all the contract can still
+    /// say once the numbers are the operator's. A zero floor is what a missing or misspelled key
+    /// parses to, and it would admit a theta floor of zero: a promise nothing can break, on a door
+    /// that then never opens.
+    function test_constructor_refusesThetaBoundsThatAreNotARange() public {
+        address gov = address(_deployGovernance(address(this)));
+
+        vm.expectRevert(abi.encodeWithSelector(MetaVifi.ThetaMinBoundsOutOfRange.selector, uint256(0), THETA_MIN));
+        _coreWithThetaBounds(gov, 0, THETA_MIN);
+
+        vm.expectRevert(abi.encodeWithSelector(MetaVifi.ThetaMinBoundsOutOfRange.selector, THETA_MIN, THETA_MIN_FLOOR));
+        _coreWithThetaBounds(gov, THETA_MIN, THETA_MIN_FLOOR);
     }
 
     /*  the rate lock  */
@@ -2014,6 +2100,26 @@ contract TerminationTest is ForkFixture {
         (MetaVifi.ThetaOutcome outcome,) = meta.enforceTermination(id);
         assertEq(uint256(outcome), uint256(MetaVifi.ThetaOutcome.Checkpointed), "the first call starts the clock");
         assertEq(meta.thetaBreachedAtOf(id), block.timestamp, "and the breach is on record");
+    }
+
+    /// @dev A core at chosen theta bounds, for the constructor's own refusals. Everything else is
+    /// the suite's default, so a failure here is about the two numbers under test.
+    function _coreWithThetaBounds(address gov, uint256 floor, uint256 ceiling) internal returns (MetaVifi) {
+        return new MetaVifi(
+            Addresses.USDC,
+            Addresses.POOL_MANAGER,
+            Addresses.POSITION_MANAGER,
+            RR_MAX,
+            gov,
+            PAUSE_MAX,
+            DEFEND_WINDOW,
+            DEFEND_CAP_BPS,
+            floor,
+            ceiling,
+            GRACE_WINDOW,
+            GRACE_WINDOW_FLOOR,
+            GRACE_WINDOW_CEILING
+        );
     }
 
     /// @dev Thins the G-book to a chosen theta, by mocking the hook's own reserve read -- the shape

@@ -211,6 +211,7 @@ contract FactoryTest is ForkFixture {
                 premium: premium,
                 buffer: buffer,
                 gamma: GAMMA,
+                thetaMin: THETA_MIN,
                 alphaBps: ALPHA_BPS,
                 ssammA: SSAMM_A,
                 ssammFee: SSAMM_FEE,
@@ -275,6 +276,7 @@ contract FactoryTest is ForkFixture {
                 premium: PREMIUM,
                 buffer: BUFFER,
                 gamma: GAMMA,
+                thetaMin: THETA_MIN,
                 alphaBps: ALPHA_BPS,
                 ssammA: a,
                 ssammFee: SSAMM_FEE,
@@ -301,6 +303,7 @@ contract FactoryTest is ForkFixture {
                 premium: premium,
                 buffer: BUFFER,
                 gamma: GAMMA,
+                thetaMin: THETA_MIN,
                 alphaBps: ALPHA_BPS,
                 ssammA: SSAMM_A,
                 ssammFee: SSAMM_FEE,
@@ -334,6 +337,7 @@ contract FactoryTest is ForkFixture {
                 premium: PREMIUM,
                 buffer: BUFFER,
                 gamma: GAMMA,
+                thetaMin: THETA_MIN,
                 alphaBps: ALPHA_BPS,
                 ssammA: SSAMM_A,
                 ssammFee: SSAMM_FEE,
@@ -359,6 +363,7 @@ contract FactoryTest is ForkFixture {
                 premium: PREMIUM,
                 buffer: BUFFER,
                 gamma: GAMMA,
+                thetaMin: THETA_MIN,
                 alphaBps: ALPHA_BPS,
                 ssammA: SSAMM_A,
                 ssammFee: SSAMM_FEE,
@@ -814,6 +819,7 @@ contract FactoryTest is ForkFixture {
                 premium: PREMIUM,
                 buffer: BUFFER,
                 gamma: GAMMA,
+                thetaMin: THETA_MIN,
                 alphaBps: ALPHA_BPS,
                 ssammA: SSAMM_A,
                 ssammFee: fee,
@@ -851,6 +857,7 @@ contract FactoryTest is ForkFixture {
                 premium: PREMIUM,
                 buffer: BUFFER,
                 gamma: GAMMA,
+                thetaMin: THETA_MIN,
                 alphaBps: ALPHA_BPS,
                 ssammA: SSAMM_A,
                 ssammFee: SSAMM_FEE,
@@ -1031,7 +1038,7 @@ contract FactoryTest is ForkFixture {
         GenesisMath.Genesis memory g;
         vm.prank(issuer);
         vm.expectRevert(MetaVifi.NotFactory.selector);
-        meta.registerCurrency(keccak256("vNGN"), c, g);
+        meta.registerCurrency(keccak256("vNGN"), c, g, THETA_MIN);
     }
 
     /// @dev `registerCurrency` is handed `ft`, `rt`, `vpammKey` and `ftIsCurrency0` as four
@@ -1065,7 +1072,7 @@ contract FactoryTest is ForkFixture {
         bytes32 other = keccak256("vGHS");
         vm.prank(address(factory));
         vm.expectRevert(abi.encodeWithSelector(MetaVifi.KeyMismatch.selector, other));
-        meta.registerCurrency(other, c, g);
+        meta.registerCurrency(other, c, g, THETA_MIN);
     }
 
     /// @dev The orientation flag on its own, with the key left correct. `ftIsCurrency0` is
@@ -1084,7 +1091,7 @@ contract FactoryTest is ForkFixture {
         bytes32 other = keccak256("vGHS");
         vm.prank(address(factory));
         vm.expectRevert(abi.encodeWithSelector(MetaVifi.KeyMismatch.selector, other));
-        meta.registerCurrency(other, c, g);
+        meta.registerCurrency(other, c, g, THETA_MIN);
     }
 
     /// @dev The ssAMM key's turn, and the defect that storing a bare `PoolId` created: a
@@ -1113,7 +1120,7 @@ contract FactoryTest is ForkFixture {
         bytes32 other = keccak256("vGHS");
         vm.prank(address(factory));
         vm.expectRevert(abi.encodeWithSelector(MetaVifi.KeyMismatch.selector, other));
-        meta.registerCurrency(other, c, g);
+        meta.registerCurrency(other, c, g, THETA_MIN);
     }
 
     /// @dev The hook field on its own, with the pair left correct. `address(0)` in a
@@ -1131,7 +1138,7 @@ contract FactoryTest is ForkFixture {
         bytes32 other = keccak256("vGHS");
         vm.prank(address(factory));
         vm.expectRevert(abi.encodeWithSelector(MetaVifi.KeyMismatch.selector, other));
-        meta.registerCurrency(other, c, g);
+        meta.registerCurrency(other, c, g, THETA_MIN);
     }
 
     /// @dev The two fields the pair-and-hooks clauses leave free. `fee` and `tickSpacing`
@@ -1149,13 +1156,13 @@ contract FactoryTest is ForkFixture {
         c.ssammKey.tickSpacing = SSAMM_TICK_SPACING + 1;
         vm.prank(address(factory));
         vm.expectRevert(abi.encodeWithSelector(MetaVifi.KeyMismatch.selector, other));
-        meta.registerCurrency(other, c, g);
+        meta.registerCurrency(other, c, g, THETA_MIN);
 
         c.ssammKey.tickSpacing = SSAMM_TICK_SPACING;
         c.ssammKey.fee = SSAMM_POOL_FEE + 1;
         vm.prank(address(factory));
         vm.expectRevert(abi.encodeWithSelector(MetaVifi.KeyMismatch.selector, other));
-        meta.registerCurrency(other, c, g);
+        meta.registerCurrency(other, c, g, THETA_MIN);
     }
 
     /// @dev `ZeroPremium` refuses `I_R == 0`, but `Y_F = I_R * X_R / 1e18` floors, so a
@@ -1402,6 +1409,7 @@ contract FactoryTest is ForkFixture {
                 premium: 1e6,
                 buffer: 0,
                 gamma: GAMMA,
+                thetaMin: THETA_MIN,
                 alphaBps: ALPHA_BPS,
                 ssammA: SSAMM_A,
                 ssammFee: SSAMM_FEE,

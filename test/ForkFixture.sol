@@ -68,7 +68,11 @@ abstract contract ForkFixture is Test {
     /// the addenda await the contracts sitting (`core-maths.md:540`, `overview:534`). The suite runs
     /// at the committed values so a test that trips the rule door trips the deployed one.
     uint256 internal constant THETA_MIN = 0.05e18;
+    uint256 internal constant THETA_MIN_FLOOR = 0.01e18;
+    uint256 internal constant THETA_MIN_CEILING = 0.1e18;
     uint256 internal constant GRACE_WINDOW = 7 days;
+    uint256 internal constant GRACE_WINDOW_FLOOR = 1 days;
+    uint256 internal constant GRACE_WINDOW_CEILING = 30 days;
 
     /// @dev Canon's `gamma_max` (G-48), WAD, for every `ViFiFactory` the suite constructs: the
     /// compiled ceiling itself, so a suite that registers at the fixture's `GAMMA = 0` is never
@@ -129,8 +133,11 @@ abstract contract ForkFixture is Test {
             pauseMax,
             DEFEND_WINDOW,
             DEFEND_CAP_BPS,
-            THETA_MIN,
-            GRACE_WINDOW
+            THETA_MIN_FLOOR,
+            THETA_MIN_CEILING,
+            GRACE_WINDOW,
+            GRACE_WINDOW_FLOOR,
+            GRACE_WINDOW_CEILING
         );
         governance.bindMetaVifi(address(core));
     }
@@ -148,8 +155,11 @@ abstract contract ForkFixture is Test {
             PAUSE_MAX,
             DEFEND_WINDOW,
             DEFEND_CAP_BPS,
-            THETA_MIN,
-            GRACE_WINDOW
+            THETA_MIN_FLOOR,
+            THETA_MIN_CEILING,
+            GRACE_WINDOW,
+            GRACE_WINDOW_FLOOR,
+            GRACE_WINDOW_CEILING
         );
         governance.bindMetaVifi(address(core));
     }

@@ -174,20 +174,35 @@ library Deploy {
 
     /// @dev Canon's `gamma_max` (G-48), WAD. `ViFiFactory`'s constructor refuses zero and
     /// anything past the compiled `MAX_GAMMA` by name (`FeeCeilingOutOfRange`).
-    /// @notice Canon's theta_min out of `[termination]`, WAD. PROVISIONAL: an unratified addendum
-    /// (`core-maths.md:540`) awaiting the contracts sitting, so the number is config and the range
-    /// it must sit in is compiled into `MetaVifi`.
-    /// @dev Unguarded here for `resolveMaxGamma`'s reason: `MetaVifi`'s constructor refuses zero and
-    /// anything outside `[MIN_THETA_MIN, MAX_THETA_MIN]` by name, and forge runs that constructor in
-    /// simulation before broadcasting.
-    function resolveThetaMin(string memory toml) internal pure returns (uint256) {
-        return _tolerantUint(toml, ".termination.theta_min");
+    /// @notice `[termination]`'s protocol-level settings: the cure window, and the ranges a
+    /// deployment's theta floors and cure window must sit inside.
+    /// @dev IT IS A STRUCT BECAUSE THEY ARE ONE BLOCK AND ONE ARGUMENT LIST. Five loose `uint256`s
+    /// through two call layers is five chances to transpose a floor and a ceiling, and the compiler
+    /// cannot tell them apart -- they are the same type. Named fields make a swap a build error at
+    /// the literal instead of a bound nobody notices until a currency is refused.
+    /// @dev `theta_min` ITSELF IS NOT HERE. It is per-VFE and lives in the currency's own file
+    /// beside `gamma`: theta is not scale-invariant, so the floor has to be chosen against one
+    /// currency's growth dynamics (`core-maths.md:540`).
+    struct TerminationBounds {
+        uint256 thetaMinFloor;
+        uint256 thetaMinCeiling;
+        uint256 graceWindow;
+        uint256 graceWindowFloor;
+        uint256 graceWindowCeiling;
     }
 
-    /// @notice The cure window a measured theta breach stands for before `enforceTermination` opens,
-    /// seconds, out of `[termination]`. PROVISIONAL in the same way (`overview:534`).
-    function resolveGraceWindow(string memory toml) internal pure returns (uint256) {
-        return _tolerantUint(toml, ".termination.grace_window");
+    /// @notice Reads that block. PROVISIONAL values, recorded as provisional in the file itself:
+    /// the theta floor's band and the cure window are unratified addenda awaiting the contracts
+    /// sitting (`core-maths.md:540`, `overview:534`).
+    /// @dev Unguarded here for `resolveMaxGamma`'s reason: `MetaVifi`'s constructor refuses a
+    /// non-range and a window outside it by name, and forge runs that constructor in simulation
+    /// before broadcasting.
+    function resolveTermination(string memory toml) internal pure returns (TerminationBounds memory b) {
+        b.thetaMinFloor = _tolerantUint(toml, ".termination.theta_min_floor");
+        b.thetaMinCeiling = _tolerantUint(toml, ".termination.theta_min_ceiling");
+        b.graceWindow = _tolerantUint(toml, ".termination.grace_window");
+        b.graceWindowFloor = _tolerantUint(toml, ".termination.grace_window_floor");
+        b.graceWindowCeiling = _tolerantUint(toml, ".termination.grace_window_ceiling");
     }
 
     function resolveMaxGamma(string memory toml) internal pure returns (uint256) {
@@ -230,6 +245,13 @@ library Deploy {
         p.premium = _tolerantUint(toml, string.concat(chain, ".premium"));
         p.buffer = _tolerantUint(toml, ".currency.genesis.buffer");
         p.gamma = _tolerantUint(toml, ".currency.fee.gamma");
+        // PER-VFE, BESIDE `gamma`, BECAUSE THETA IS NOT SCALE-INVARIANT. Canon: genesis sits at
+        // `theta = 1` by construction, one reference-scale expansion already takes it to about 0.16,
+        // and the floor "must be chosen against growth dynamics -- small, single-digit-percent scale
+        // -- never against the genesis reading of 1" (`core-maths.md:540`). Growth dynamics belong
+        // to one currency, so the number does too. `MetaVifi.registerCurrency` refuses one outside
+        // `[termination]`'s band by name.
+        p.thetaMin = _tolerantUint(toml, ".currency.theta_min");
         p.alphaBps = _tolerantUint(toml, ".currency.fee.alpha_bps");
         p.ssammA = _tolerantUint(toml, ".currency.ssamm.amplification");
         p.ssammFee = _tolerantUint(toml, ".currency.ssamm.fee");
@@ -453,8 +475,7 @@ library Deploy {
         uint256 pauseMax,
         uint256 defendWindow,
         uint256 defendCapBps,
-        uint256 thetaMin,
-        uint256 graceWindow
+        TerminationBounds memory termination
     ) internal returns (MetaVifi) {
         NetworkConfig memory network = networkConfig(block.chainid);
         return new MetaVifi(
@@ -466,8 +487,11 @@ library Deploy {
             pauseMax,
             defendWindow,
             defendCapBps,
-            thetaMin,
-            graceWindow
+            termination.thetaMinFloor,
+            termination.thetaMinCeiling,
+            termination.graceWindow,
+            termination.graceWindowFloor,
+            termination.graceWindowCeiling
         );
     }
 

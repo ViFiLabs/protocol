@@ -39,6 +39,7 @@ contract ViFiFactory {
         uint256 premium; // I_R, WAD, strictly > 0
         uint256 buffer; // zeta, WAD fraction in [0, 1)
         uint256 gamma; // the fee rate, WAD fraction in [0, 1]
+        uint256 thetaMin; // this currency's own exit-depth floor, WAD; bounded by [termination]
         uint256 alphaBps; // alpha, the vault's share of the fee, bps; beta = 1 - alpha
         uint256 ssammA; // A^ss
         uint256 ssammFee; // f^ss
@@ -284,7 +285,8 @@ contract ViFiFactory {
                 terminated: false,
                 lockedD: 0
             }),
-            g
+            g,
+            p.thetaMin
         );
     }
 

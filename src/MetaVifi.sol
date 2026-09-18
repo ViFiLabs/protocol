@@ -354,14 +354,23 @@ contract MetaVifi is IMetaVifi {
     /// Curator meeting this one knows the door is un-armed and that the Guardian has to act; a
     /// caller meeting `NotAuthorized` knows the door is armed and they are the wrong principal.
     error NotCosigned(bytes32 id);
-    /// @notice The `thetaMin_` constructor argument is outside the compiled range.
-    /// @notice THE VALUE IS PROVISIONAL AND THE RANGE IS NOT. Canon's theta_min is an unratified
-    /// addendum awaiting the contracts sitting (`core-maths.md:540`), so config carries the number
-    /// while the bounds carry what a deployment may not do with it.
-    error ThetaMinOutOfRange(uint256 thetaMin);
-    /// @notice The `graceWindow_` constructor argument is outside the compiled range. Provisional
-    /// in the same way `thetaMin_` is (`overview:534`).
+    /// @notice A currency was registered with a theta floor outside `[theta_min_floor,
+    /// theta_min_ceiling]`. The floor is PER-VFE, because theta is not scale-invariant and growth
+    /// dynamics are a property of one currency (`core-maths.md:540`).
+    /// @notice IT NAMES THE BOUNDS AS WELL AS THE VALUE, because both are operator settings now and
+    /// a caller reading only the rejected number cannot tell which end it missed, nor whether the
+    /// bounds themselves are what was misconfigured.
+    error ThetaMinOutOfRange(uint256 thetaMin, uint256 floor, uint256 ceiling);
+    /// @notice `[termination]`'s theta bounds are not a range: the floor is zero, or the ceiling is
+    /// under the floor. Zero is what a missing or misspelled key parses to, and it would admit a
+    /// theta floor of zero -- a promise nothing can break, on a door that then never opens.
+    error ThetaMinBoundsOutOfRange(uint256 floor, uint256 ceiling);
+    /// @notice The configured `grace_window` is outside `[grace_window_floor, grace_window_ceiling]`.
+    /// PROVISIONAL, like the theta floor (`overview:534`).
     error GraceWindowOutOfRange(uint256 graceWindow);
+    /// @notice `[termination]`'s grace bounds are not a range, for `ThetaMinBoundsOutOfRange`'s
+    /// reason and with the same zero-key hazard behind it.
+    error GraceWindowBoundsOutOfRange(uint256 floor, uint256 ceiling);
     /// @notice Every OPERATING door onto a terminated VFE, refused by name from the one place
     /// that throws it, the `notTerminated` modifier below. Canon closes the
     /// venue outright -- a VFE past the collateral-driven stage "is no longer a functioning
@@ -448,28 +457,35 @@ contract MetaVifi is IMetaVifi {
     /// `ALLOCATOR_DEFEND_CAP_BPS`.
     uint256 internal immutable i_defendCapBps;
 
-    /// @notice Canon's theta_min: the floor under the rwa depth a live venue must keep against its
-    /// circulating claim, WAD. Below it the convertibility promise is broken and the cure window
-    /// starts. PROVISIONAL -- an unratified addendum (`core-maths.md:540`) awaiting the contracts
-    /// sitting -- so it is config inside a compiled range rather than a constant.
-    uint256 internal immutable i_thetaMin;
+    /// @notice The range a currency's own `theta_min` must sit inside, WAD, from `[termination]`.
+    /// @dev THE FLOOR IS PER-VFE AND SO THE VALUE CANNOT LIVE HERE. Canon's scaling remark is
+    /// explicit that theta is not scale-invariant: genesis sits at `theta = 1` by construction, one
+    /// reference-scale expansion already takes it to about 0.16, and the floor "must be chosen
+    /// against growth dynamics -- small, single-digit-percent scale -- never against the genesis
+    /// reading of 1". Growth dynamics are a property of one currency, so one registry-wide immutable
+    /// would be the wrong shape however it was tuned.
+    /// @dev AND THE BOUNDS THEMSELVES ARE CONFIG, WHICH REVERSES D77's PATTERN HERE DELIBERATELY
+    /// (user ruling). A ceiling compiled into the contract sits a long way from the setting it
+    /// bounds, and the one this replaced was not doing its stated job: at 0.5 a deployment could set
+    /// a promise every currency breaches after a single expansion, which is the standing eviction
+    /// notice its own comment said the ceiling prevented. The reasoning now lives beside the numbers
+    /// in `config.toml`, and what the contract still enforces is that the two are ordered and that
+    /// every currency's floor lands between them.
+    uint256 internal immutable i_thetaMinFloor;
+    uint256 internal immutable i_thetaMinCeiling;
 
     /// @notice How long a breach may stand before `enforceTermination` opens, seconds, net of
-    /// paused time. PROVISIONAL for theta_min's reason (`overview:534`).
+    /// paused time. PROVISIONAL (`overview:534`), and PROTOCOL-LEVEL rather than per-VFE: a cure
+    /// period is a fairness policy about how long anyone's broken promise may stand, not a property
+    /// of one currency's growth curve.
     uint256 internal immutable i_graceWindow;
 
-    /// @notice The compiled range the configured `theta_min` must sit inside. The floor keeps a
-    /// deployment from setting a promise so shallow that nothing ever breaches it; the ceiling
-    /// keeps one from setting a promise no venue can hold, which would make the rule door a
-    /// standing eviction notice on every currency in the registry.
-    uint256 internal constant MIN_THETA_MIN = 0.01e18;
-    uint256 internal constant MAX_THETA_MIN = 0.5e18;
-
-    /// @notice The compiled range the configured `grace_window` must sit inside. A window under a
-    /// day is not a cure period -- the issuer cannot be expected to source depth inside one -- and
-    /// one past a month leaves a venue quoting a promise it has already failed for a month.
-    uint256 internal constant MIN_GRACE_WINDOW = 1 days;
-    uint256 internal constant MAX_GRACE_WINDOW = 30 days;
+    /// @notice The range it must sit inside, seconds, from `[termination]` -- same treatment as the
+    /// theta bounds, and for the same reason. A window under a day is not a cure period, and one
+    /// past a month leaves a venue quoting a promise it has already failed for a month; both of
+    /// those are operator statements, so they sit beside the setting rather than inside the code.
+    uint256 internal immutable i_graceWindowFloor;
+    uint256 internal immutable i_graceWindowCeiling;
 
     /// @notice The compiled ceiling the configured `pause_max` must sit inside, canon's G-49.
     /// @dev SEVEN DAYS IS A BOUND ON HOW LONG A COMPROMISED GUARDIAN CAN HOLD THE PROTOCOL SHUT,
@@ -658,6 +674,17 @@ contract MetaVifi is IMetaVifi {
 
     /// @notice When that window opened. The accumulator resets on the first spend past it.
     mapping(bytes32 => uint256) public defendWindowStartOf;
+
+    /// @notice This VFE's own theta floor, WAD, taken from its currency file at registration.
+    /// @dev IT IS A MAPPING AND NOT A `Currency` FIELD (D82). `MetaVifi.currency(id)` returns the
+    /// struct by value and `ViFiRouter` copies it on both swap legs, so a field costs every swap
+    /// about 2,200 gas whether or not the swap reads it -- and no swap path reads theta. The rule
+    /// that follows is the one D82 states: if a swap path does not read it, it does not belong in
+    /// that struct.
+    /// @dev ZERO IS NOT REACHABLE FOR A REGISTERED CURRENCY. `registerCurrency` refuses a floor
+    /// outside `[i_thetaMinFloor, i_thetaMinCeiling]`, and the floor is positive, so a zero here
+    /// means an id nothing was ever registered at -- which `_currency` answers first.
+    mapping(bytes32 => uint256) public thetaMinOf;
 
     /// @notice When this VFE's theta was first MEASURED below the floor, as a timestamp. Zero means
     /// no breach is on record. Written and cleared by `enforceTermination`, which measures on its
@@ -917,8 +944,11 @@ contract MetaVifi is IMetaVifi {
         uint256 pauseMax_,
         uint256 defendWindow_,
         uint256 defendCapBps_,
-        uint256 thetaMin_,
-        uint256 graceWindow_
+        uint256 thetaMinFloor_,
+        uint256 thetaMinCeiling_,
+        uint256 graceWindow_,
+        uint256 graceWindowFloor_,
+        uint256 graceWindowCeiling_
     ) {
         if (rrMax_ < 1e18) revert RrMaxBelowPar(rrMax_);
         if (governance_.code.length == 0) revert GovernanceHasNoCode(governance_);
@@ -927,8 +957,17 @@ contract MetaVifi is IMetaVifi {
         if (defendCapBps_ == 0 || defendCapBps_ > ALLOCATOR_DEFEND_CAP_BPS) {
             revert DefendCapBpsOutOfRange(defendCapBps_);
         }
-        if (thetaMin_ < MIN_THETA_MIN || thetaMin_ > MAX_THETA_MIN) revert ThetaMinOutOfRange(thetaMin_);
-        if (graceWindow_ < MIN_GRACE_WINDOW || graceWindow_ > MAX_GRACE_WINDOW) {
+        // The bounds are config now, so what is checked here is that they are a RANGE -- ordered,
+        // and positive at the floor. A zero floor is what a missing or misspelled key parses to, and
+        // it would admit a theta floor of zero: a promise nothing can break, on a door that then
+        // never opens.
+        if (thetaMinFloor_ == 0 || thetaMinCeiling_ < thetaMinFloor_) {
+            revert ThetaMinBoundsOutOfRange(thetaMinFloor_, thetaMinCeiling_);
+        }
+        if (graceWindowFloor_ == 0 || graceWindowCeiling_ < graceWindowFloor_) {
+            revert GraceWindowBoundsOutOfRange(graceWindowFloor_, graceWindowCeiling_);
+        }
+        if (graceWindow_ < graceWindowFloor_ || graceWindow_ > graceWindowCeiling_) {
             revert GraceWindowOutOfRange(graceWindow_);
         }
         usdc = IERC20(usdc_);
@@ -938,8 +977,11 @@ contract MetaVifi is IMetaVifi {
         i_pauseMax = pauseMax_;
         i_defendWindow = defendWindow_;
         i_defendCapBps = defendCapBps_;
-        i_thetaMin = thetaMin_;
+        i_thetaMinFloor = thetaMinFloor_;
+        i_thetaMinCeiling = thetaMinCeiling_;
         i_graceWindow = graceWindow_;
+        i_graceWindowFloor = graceWindowFloor_;
+        i_graceWindowCeiling = graceWindowCeiling_;
         rrMax = rrMax_;
     }
 
@@ -1734,7 +1776,7 @@ contract MetaVifi is IMetaVifi {
     /// @dev THE `USDC_TO_WAD` FLOOR IS TAKEN ON EACH LEG SEPARATELY, not on the sum, so the
     /// two are booked at the same granularity every other 6-dp bucket in this contract uses.
     /// Both residues stay in `aU`, which is where the `g.xR` residue already went.
-    function registerCurrency(bytes32 id, Currency memory c, GenesisMath.Genesis memory g)
+    function registerCurrency(bytes32 id, Currency memory c, GenesisMath.Genesis memory g, uint256 thetaMin)
         external
         onlyFactory
         whenNotPausedGlobally
@@ -1743,6 +1785,15 @@ contract MetaVifi is IMetaVifi {
         // first entry's two pools and push `id` into `currencyIds` a second time, which
         // navL() would then double-count.
         if (address(currencies[id].ft) != address(0)) revert CurrencyExists(id);
+        // THE THETA FLOOR ARRIVES AS AN ARGUMENT RATHER THAN A `Currency` FIELD (D82): the struct is
+        // copied on every swap leg and no swap reads theta, so it lands in its own mapping. It is
+        // checked HERE because this is where it becomes the protocol's, and a currency admitted with
+        // a floor outside the configured range is one whose rule door is either dead or standing
+        // open from birth.
+        if (thetaMin < i_thetaMinFloor || thetaMin > i_thetaMinCeiling) {
+            revert ThetaMinOutOfRange(thetaMin, i_thetaMinFloor, i_thetaMinCeiling);
+        }
+        thetaMinOf[id] = thetaMin;
         // `ft`, `rt`, `vpammKey` and `ftIsCurrency0` arrive as four independent facts and
         // this function moves money against all four, so they are checked against each
         // other rather than trusted. A key naming some other pair would have `AirlockLib.mintVpamm`
@@ -2173,7 +2224,7 @@ contract MetaVifi is IMetaVifi {
 
         // ARM 1: the promise holds. A standing record is cleared outright, toll included -- a cure
         // ends the window rather than pausing it, so the next breach starts a fresh one.
-        if (theta(id) >= i_thetaMin) {
+        if (theta(id) >= thetaMinOf[id]) {
             if (breachedAt != 0) {
                 thetaBreachedAtOf[id] = 0;
                 pausedForOf[id] = 0;
