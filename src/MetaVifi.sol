@@ -2190,13 +2190,39 @@ contract MetaVifi is IMetaVifi {
             if (share <= capacity) revert LiquidCapacityCovers(capacity, share);
         }
 
-        // === THE EFFECT, WHOLE, IN `TerminationLib`. Canon puts three doors into Theorem 2 and
-        // TWO of them are now built above; the unwind, the exercise and §10's partition are common
-        // to both and to the theta door still to come, so they live in one place and are written
-        // exactly once however many guards reach them. `dMark(id)` is read
-        // HERE because `pR` and `rho` are this contract's ABI, and the float comes back as a
-        // return value because `aU` cannot be passed as a storage pointer -- dropping that
-        // assignment would compile and strand the entire vault take.
+        // === THE EFFECT, WHOLE, BEHIND ONE INTERNAL ENTRY. Both arms above reach the same touch,
+        // and the theta door still to come will reach it too, so the call lives in `_runTermination`
+        // and this door holds only its guard.
+        return _runTermination(id);
+    }
+
+    /// @notice Canon's Theorem 2 touch, behind the one entry every door funnels through (D92).
+    /// @dev THE DOORS DECIDE, THIS EXECUTES, AND THE SPLIT IS WHAT KEEPS THE WRITE-BACK SINGULAR.
+    /// `TerminationLib.terminate` returns the new float rather than writing it -- Solidity takes a
+    /// storage pointer only to a reference type, so `aU`, a bare `uint256`, cannot be passed as
+    /// one -- and the library's own header names the failure mode: "a dropped return compiles,
+    /// type-checks, and silently strands the whole vault take." Three doors calling the library
+    /// directly would be three copies of that assignment, each able to lose the Vault's entire
+    /// share without reverting. Here it is written exactly once, and
+    /// `test_runTermination_writesBackTheVaultTake` fails the moment it is dropped.
+    /// @dev IT ALSO BUYS BYTES, which matters against 2,799 of margin: the library call takes six
+    /// arguments and returns two, and that call site is emitted once rather than per door.
+    /// @dev IT DOES NOT MARK, AND THE REASON IS THE COLLATERAL DOOR (D98 as corrected). Canon puts
+    /// a final mark ahead of the rate lock (`core-maths.md:859`), but `markYield` REFUSES with
+    /// `ForcedRealizationRequired` whenever the residual outruns the Vault claim -- and that
+    /// inequality is precisely the collateral door's own precondition, since both read
+    /// `WaterfallLib.impairmentResidual`. MEASURED: a mark placed here takes `test/Termination.t.sol`
+    /// to 14 passed and 39 failed, every failure that refusal, while the governance-door tests keep
+    /// passing. So the mark belongs on the doors the protocol is solvent at, not in the shared
+    /// entry; it lands with the door split, and the forced door goes unmarked because the raise it
+    /// fires from has already written the impairment down as it raised. Canon's own resolution --
+    /// a mark that escalates instead of reverting -- is #180 and is not in this milestone.
+    /// @dev `dMark(id)` IS READ HERE because `pR` and `rho` are this contract's ABI, not the
+    /// library's.
+    /// @param id The VFE the calling door decided to close.
+    /// @return vaultTake The dollars the Vault's share collapsed to the float, USDC 6 dp.
+    function _runTermination(bytes32 id) internal returns (uint256 vaultTake) {
+        Currency storage c = _currency(id);
         (vaultTake, aU) = TerminationLib.terminate(poolManager, positionManager, c, id, aU, dMark(id));
     }
 

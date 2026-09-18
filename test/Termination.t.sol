@@ -813,6 +813,27 @@ contract TerminationTest is ForkFixture {
         assertApproxEqAbs(sR - userClaim, parked, 1, "the surplus IS V_R(Z_R), held for the claims to release");
     }
 
+    /*  the shared entry  */
+
+    /// @dev THE ONE HAZARD THE SHARED ENTRY CARRIES, pinned before the entry exists so the
+    /// extraction cannot lose it. `TerminationLib.terminate` returns the new float rather than
+    /// writing it, because Solidity takes a storage pointer only to a reference type -- so the
+    /// library's header names the failure mode: "a dropped return compiles, type-checks, and
+    /// silently strands the whole vault take." Nothing reverts; the take simply never lands.
+    /// @dev IT ASSERTS THE WRITE-BACK AND NOT AN ORDERING. The take is read off the return value
+    /// and the float off the getter, so the two can only agree if the assignment ran. MEASURED as
+    /// a regression: deleting the `aU =` half of the assignment fails this and nothing else in the
+    /// suite catches it at this door.
+    function test_runTermination_writesBackTheVaultTake() public {
+        bytes32 id = _atTheDoor();
+        uint256 floatBefore = meta.aU();
+
+        uint256 take = meta.terminate(id);
+
+        assertGt(take, 0, "no take reported");
+        assertEq(meta.aU(), floatBefore + take, "the take was dropped");
+    }
+
     /*  what termination must not move  */
 
     /// @dev Step 2 (`:862`) measured: "proportional pool removal preserves `k` and the price
