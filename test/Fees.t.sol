@@ -97,13 +97,12 @@ contract FeesTest is RouteTest {
     /// the same currency every other suite registers apart from the fee it charges.
     /// @dev Does NOT seed the ssAMM. `_seed` is called explicitly by the tests that need
     /// `S_G > 0`, because whether it ran is the observable in the fold test.
-    function _createFeeNgn(string memory symbol, uint256 gamma, uint256 alphaBps) internal returns (bytes32 id) {
+    function _createFeeNgn(string memory code, uint256 gamma, uint256 alphaBps) internal returns (bytes32 id) {
         _fillFloat(GENESIS_FLOAT);
         hook = _deployHookFor(SSAMM_A);
         id = factory.createCurrency(
             ViFiFactory.CurrencyParams({
-                name: string.concat("ViFi ", symbol),
-                symbol: symbol,
+                code: code,
                 rwaFiat: Addresses.CNGN,
                 rateSource: rateSource,
                 issuer: issuer,
@@ -186,7 +185,7 @@ contract FeesTest is RouteTest {
     /// claimant only while `S_G > 0` (`:546`), so an unseeded arm could only observe the folded
     /// branch.
     function _runExitArm(uint256 gamma, uint256 alphaBps, uint256 usdcIn) internal returns (ExitArm memory arm) {
-        bytes32 id = _createFeeNgn("vNGN", gamma, alphaBps);
+        bytes32 id = _createFeeNgn("NGN", gamma, alphaBps);
         _seed(id);
         arm = _runExit(id, usdcIn);
     }
@@ -208,7 +207,7 @@ contract FeesTest is RouteTest {
     /// 29,910,000 and fails the escrow line below; swapping the two credits fails the two
     /// bucket lines.
     function test_fees_splitsTheEntryFeeIntoQuAndBu() public {
-        bytes32 id = _createFeeNgn("vNGN", GAMMA_30BPS, ALPHA_60PCT);
+        bytes32 id = _createFeeNgn("NGN", GAMMA_30BPS, ALPHA_60PCT);
         _seed(id);
         assertGt(hook.totalShares(), 0, "the Guarantor book is live, so beta has a claimant");
 
@@ -243,7 +242,7 @@ contract FeesTest is RouteTest {
     /// @dev Production change this catches: leaving `qU`/`bU` to arrive from the factory's
     /// struct literal rather than zeroing them in `registerCurrency`.
     function test_fees_genesisBooksNothingIntoEitherBucket() public {
-        bytes32 id = _createFeeNgn("vNGN", GAMMA_30BPS, ALPHA_60PCT);
+        bytes32 id = _createFeeNgn("NGN", GAMMA_30BPS, ALPHA_60PCT);
         MetaVifi.Currency memory c = meta.currency(id);
         assertEq(c.gamma, GAMMA_30BPS, "the entry really does carry a live fee rate");
         assertEq(c.qU, 0, "Q_U opens empty");
@@ -269,11 +268,11 @@ contract FeesTest is RouteTest {
         assertEq(fee, 30e6, "the fee this equivalence is stated across");
 
         uint256 snap = vm.snapshotState();
-        bytes32 charged = _createFeeNgn("vNGN", GAMMA_30BPS, ALPHA_60PCT);
+        bytes32 charged = _createFeeNgn("NGN", GAMMA_30BPS, ALPHA_60PCT);
         uint256 grossOut = _expansion(charged, FEE_IN, user);
 
         vm.revertToState(snap);
-        bytes32 free = _createFeeNgn("vNGN", 0, ALPHA_60PCT);
+        bytes32 free = _createFeeNgn("NGN", 0, ALPHA_60PCT);
         uint256 netOut = _expansion(free, FEE_IN - fee, user);
 
         emit log_named_uint("gamma arm  ftOut (18dp)     ", grossOut);
@@ -289,7 +288,7 @@ contract FeesTest is RouteTest {
     /// @dev One arm of the differential: register at `alphaBps`, seed the Guarantor book, take
     /// `navL()` either side of one entry, and report the buckets it filled.
     function _runNavArm(uint256 alphaBps) internal returns (FeeArm memory arm) {
-        bytes32 id = _createFeeNgn("vNGN", GAMMA_30BPS, alphaBps);
+        bytes32 id = _createFeeNgn("NGN", GAMMA_30BPS, alphaBps);
         _seed(id);
         arm.sG = hook.totalShares();
 
@@ -373,14 +372,14 @@ contract FeesTest is RouteTest {
     function test_fees_betaFoldsToAlphaWhenTheGuarantorBookIsEmpty() public {
         uint256 fee = _expectedFee(FEE_IN, GAMMA_30BPS);
 
-        bytes32 empty = _createFeeNgn("vNGN", GAMMA_30BPS, ALPHA_60PCT);
+        bytes32 empty = _createFeeNgn("NGN", GAMMA_30BPS, ALPHA_60PCT);
         assertEq(hook.totalShares(), 0, "the ssAMM was never seeded: S_G = 0");
         _expansion(empty, FEE_IN, makeAddr("user"));
         MetaVifi.Currency memory unseeded = meta.currency(empty);
         assertEq(unseeded.qU, fee, "the whole fee folded into the vault's share");
         assertEq(unseeded.bU, 0, "no rent accrued to a book with no holder");
 
-        bytes32 live = _createFeeNgn("vGHS", GAMMA_30BPS, ALPHA_60PCT);
+        bytes32 live = _createFeeNgn("GHS", GAMMA_30BPS, ALPHA_60PCT);
         _seed(live);
         assertGt(hook.totalShares(), 0, "the second currency's Guarantor book is live");
         _expansion(live, FEE_IN, makeAddr("user"));
@@ -402,7 +401,7 @@ contract FeesTest is RouteTest {
     /// passes" is evidence about a run and not a statement in the code. `Delta_U = Delta^in_U`
     /// at `gamma = 0` is canon's own degenerate case of `:303`.
     function test_fees_gammaZeroBooksTheWholeInputAsEscrow() public {
-        bytes32 id = _createFeeNgn("vNGN", 0, ALPHA_60PCT);
+        bytes32 id = _createFeeNgn("NGN", 0, ALPHA_60PCT);
         _seed(id);
         uint256 sUBefore = meta.currency(id).sU;
 
@@ -435,7 +434,7 @@ contract FeesTest is RouteTest {
     /// vacuously zero. `RouteTest.test_fiatToUsdc_paysByLiquidatingTheVenue` hits the same wall
     /// and sizes around it the other way, by shrinking the provision.
     function test_fees_backingBoundCoversBothFeeBuckets() public {
-        bytes32 id = _createFeeNgn("vNGN", GAMMA_30BPS, ALPHA_60PCT);
+        bytes32 id = _createFeeNgn("NGN", GAMMA_30BPS, ALPHA_60PCT);
         _seed(id);
         _fillFloat(GENESIS_FLOAT);
         meta.deployIdle(meta.aU() / 2);
@@ -472,8 +471,7 @@ contract FeesTest is RouteTest {
         vm.expectRevert(abi.encodeWithSelector(ViFiFactory.AlphaShareOutOfRange.selector, tooLarge));
         factory.createCurrency(
             ViFiFactory.CurrencyParams({
-                name: "ViFi vNGN",
-                symbol: "vNGN",
+                code: "NGN",
                 rwaFiat: Addresses.CNGN,
                 rateSource: rateSource,
                 issuer: issuer,
@@ -509,8 +507,7 @@ contract FeesTest is RouteTest {
         vm.expectRevert(abi.encodeWithSelector(ViFiFactory.FeeRateOutOfRange.selector, tooLarge));
         factory.createCurrency(
             ViFiFactory.CurrencyParams({
-                name: "ViFi vNGN",
-                symbol: "vNGN",
+                code: "NGN",
                 rwaFiat: Addresses.CNGN,
                 rateSource: rateSource,
                 issuer: issuer,
@@ -540,7 +537,7 @@ contract FeesTest is RouteTest {
     /// @dev Registers rather than merely not-reverting -- the currency is read back, so this
     /// asserts a working entry at the boundary and not just the absence of a revert.
     function test_createCurrency_acceptsTheCeilingFeeAndTheWholeAlphaShare() public {
-        bytes32 id = _createFeeNgn("vNGN", MAX_GAMMA, ALL_ALPHA);
+        bytes32 id = _createFeeNgn("NGN", MAX_GAMMA, ALL_ALPHA);
         MetaVifi.Currency memory c = meta.currency(id);
         assertEq(c.gamma, MAX_GAMMA, "gamma at canon's 5% ceiling is a legal registration");
         assertEq(c.alphaBps, ALL_ALPHA, "and so is alpha = 1");
@@ -653,7 +650,7 @@ contract FeesTest is RouteTest {
     /// @dev The unseeded currency exits perfectly well -- `contraction` touches the vpAMM only,
     /// so an ssAMM with no shares is not an obstacle to it, which is what makes this observable.
     function test_fees_theExitFeeFoldsToTheVaultWhenTheGuarantorBookIsEmpty() public {
-        bytes32 empty = _createFeeNgn("vNGN", GAMMA_30BPS, ALPHA_60PCT);
+        bytes32 empty = _createFeeNgn("NGN", GAMMA_30BPS, ALPHA_60PCT);
         assertEq(hook.totalShares(), 0, "the ssAMM was never seeded: S_G = 0");
         ExitArm memory unseeded = _runExit(empty, FEE_IN);
 
@@ -661,7 +658,7 @@ contract FeesTest is RouteTest {
         assertEq(unseeded.bU, 0, "no rent accrued to a book with no holder");
         assertEq(unseeded.qU, Math.mulDiv(unseeded.rBurned / 1e12, GAMMA_30BPS, 1e18), "and it is the whole skim");
 
-        bytes32 live = _createFeeNgn("vGHS", GAMMA_30BPS, ALPHA_60PCT);
+        bytes32 live = _createFeeNgn("GHS", GAMMA_30BPS, ALPHA_60PCT);
         _seed(live);
         assertGt(hook.totalShares(), 0, "the second currency's Guarantor book is live");
         ExitArm memory seeded = _runExit(live, FEE_IN);
@@ -677,7 +674,7 @@ contract FeesTest is RouteTest {
     /// book, take `navL()` either side of an entry AND the exit that undoes it, and report what
     /// each leg charged.
     function _runRoundTripArm(uint256 alphaBps) internal returns (RoundTrip memory t) {
-        bytes32 id = _createFeeNgn("vNGN", GAMMA_30BPS, alphaBps);
+        bytes32 id = _createFeeNgn("NGN", GAMMA_30BPS, alphaBps);
         _seed(id);
         t.sG = hook.totalShares();
 

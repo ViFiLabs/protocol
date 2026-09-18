@@ -97,12 +97,11 @@ contract HeadroomTest is ForkFixture {
     }
 
     /// @dev One mined hook per currency: `BaseCustomCurve` binds a single `PoolKey`.
-    function _createCurrency(ViFiFactory f, string memory symbol, uint256 provision) internal returns (bytes32) {
+    function _createCurrency(ViFiFactory f, string memory code, uint256 provision) internal returns (bytes32) {
         hook = _deployHookFor(SSAMM_A);
         return f.createCurrency(
             ViFiFactory.CurrencyParams({
-                name: string.concat("ViFi ", symbol),
-                symbol: symbol,
+                code: code,
                 rwaFiat: Addresses.CNGN,
                 rateSource: rateSource,
                 issuer: issuer,
@@ -123,7 +122,7 @@ contract HeadroomTest is ForkFixture {
 
     function _genesis() internal returns (bytes32 id) {
         _fillFloat(meta, GENESIS_FLOAT);
-        id = _createCurrency(factory, "vNGN", PROVISION);
+        id = _createCurrency(factory, "NGN", PROVISION);
     }
 
     /// @dev Canon's four-term escrow `E_U = S_U + Q_U + B_U + H_U` (`core-maths.md:147`),
@@ -294,7 +293,7 @@ contract HeadroomTest is ForkFixture {
     /// zero entry `navL()` never walks — the same guard both float-leg passages carry.
     function test_deployHubToHeadroom_revertsForAnUnknownCurrency() public {
         _genesis();
-        bytes32 id = keccak256("vNOPE");
+        bytes32 id = keccak256("NOPE");
         vm.expectRevert(abi.encodeWithSelector(MetaVifi.UnknownCurrency.selector, id));
         meta.deployHubToHeadroom(id, 1e6);
     }
@@ -384,7 +383,7 @@ contract HeadroomTest is ForkFixture {
     function test_convertExcessHeadroom_refusesAtAndBelowTheCap() public {
         (MetaVifi metaVifi, ViFiFactory f) = _deployAt(GENESIS_RR);
         _fillFloat(metaVifi, GENESIS_FLOAT);
-        bytes32 id = _createCurrency(f, "vCAP", PROVISION);
+        bytes32 id = _createCurrency(f, "CAP", PROVISION);
 
         assertEq(_rr(metaVifi, id), GENESIS_RR, "the genesis state sits exactly on this core's cap");
 
@@ -404,7 +403,7 @@ contract HeadroomTest is ForkFixture {
         uint256 cap = 1e18 + 1;
         (MetaVifi metaVifi, ViFiFactory f) = _deployAt(cap);
         _fillFloat(metaVifi, GENESIS_FLOAT);
-        bytes32 id = _createCurrency(f, "vRND", PROVISION);
+        bytes32 id = _createCurrency(f, "RND", PROVISION);
 
         // The two roundings, written out rather than named, so the assertion is arithmetic
         // this test did rather than a call into the code under test.
@@ -421,7 +420,7 @@ contract HeadroomTest is ForkFixture {
 
     function test_convertExcessHeadroom_revertsForAnUnknownCurrency() public {
         _genesis();
-        bytes32 id = keccak256("vNOPE");
+        bytes32 id = keccak256("NOPE");
         vm.expectRevert(abi.encodeWithSelector(MetaVifi.UnknownCurrency.selector, id));
         meta.convertExcessHeadroom(id);
     }
@@ -458,7 +457,7 @@ contract HeadroomTest is ForkFixture {
     /// singleton wearing a mapping.
     function test_theGenesisCompositeIsTheTwoLivePassages() public {
         bytes32 first = _genesis();
-        bytes32 second = _createCurrency(factory, "vGHS", 40_000e6);
+        bytes32 second = _createCurrency(factory, "GHS", 40_000e6);
 
         // Definition 10 for the second currency, straight off the library.
         GenesisMath.Genesis memory g =
@@ -869,7 +868,7 @@ contract HeadroomTest is ForkFixture {
 
     function _genesisOn(MetaVifi core, ViFiFactory f) internal returns (bytes32 id) {
         _fillFloat(core, GENESIS_FLOAT);
-        id = _createCurrency(f, "vNGN", PROVISION);
+        id = _createCurrency(f, "NGN", PROVISION);
     }
 
     /// @dev The cap on a NAMED core, since the tightened one is not `meta`.

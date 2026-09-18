@@ -34,10 +34,17 @@
 # fit is safe.
 
 [currency]
-# The FT's ERC-20 metadata. The RT's is derived, not configured:
-# `createCurrency` names it `"<name> Reserve"` / `"r<symbol>"`.
-name = "ViFi NGN"
-symbol = "vNGN"
+# The fiat code, and the whole of the currency's identity. BOTH LEGS' ERC-20
+# METADATA IS DERIVED FROM IT AND NEITHER LEG IS NAMED HERE: `createCurrency`
+# names the fiat leg `"FT-<code>"` / `"<code>V"` and the reserve leg
+# `"RT-<code>"` / `"r<code>V"`, so `"NGN"` below deploys FT-NGN/NGNV against
+# RT-NGN/rNGNV.
+#
+# IT IS ALSO THE REGISTRY KEY: the id every core call takes is
+# `keccak256(bytes(code))`, and `MetaVifi.registerCurrency` refuses a second
+# currency at the same one. Two currencies over the same fiat therefore need two
+# codes, not one code and two symbols.
+code = "NGN"
 
 # The Issuer (canon's `W_F` recipient, D15). Receives a tenth of the provision
 # as fiat at genesis and is the ONLY address that may ever call

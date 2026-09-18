@@ -62,8 +62,7 @@ contract ViFiLensTest is ForkFixture {
 
         hook = _deployHookFor(SSAMM_A);
         ViFiFactory.CurrencyParams memory p = ViFiFactory.CurrencyParams({
-            name: "ViFi vNGN",
-            symbol: "vNGN",
+            code: "NGN",
             rwaFiat: Addresses.CNGN,
             rateSource: rateSource,
             issuer: issuer,

@@ -90,12 +90,11 @@ contract AirlockTest is ForkFixture {
     }
 
     /// @dev One mined hook per currency: `BaseCustomCurve` binds a single `PoolKey`.
-    function _createCurrency(string memory symbol, uint256 provision) internal returns (bytes32) {
+    function _createCurrency(string memory code, uint256 provision) internal returns (bytes32) {
         hook = _deployHookFor(SSAMM_A);
         return factory.createCurrency(
             ViFiFactory.CurrencyParams({
-                name: string.concat("ViFi ", symbol),
-                symbol: symbol,
+                code: code,
                 rwaFiat: Addresses.CNGN,
                 rateSource: rateSource,
                 issuer: issuer,
@@ -116,7 +115,7 @@ contract AirlockTest is ForkFixture {
 
     function _genesis() internal returns (bytes32 id) {
         _fillFloat(GENESIS_FLOAT);
-        id = _createCurrency("vNGN", PROVISION);
+        id = _createCurrency("NGN", PROVISION);
     }
 
     /// @dev Canon's singleton bound `M_U = A_U + Sum E_U(i)` (`core-maths.md:153`), with
@@ -300,8 +299,7 @@ contract AirlockTest is ForkFixture {
         vm.expectRevert(abi.encodeWithSelector(MetaVifi.DrawExceedsMax.selector, GENESIS_FLOAT + 2, GENESIS_FLOAT));
         factory.createCurrency(
             ViFiFactory.CurrencyParams({
-                name: "ViFi vBIG",
-                symbol: "vBIG",
+                code: "BIG",
                 rwaFiat: Addresses.CNGN,
                 rateSource: rateSource,
                 issuer: issuer,
@@ -400,8 +398,8 @@ contract AirlockTest is ForkFixture {
     /// a pull against the drained one is then refused while the other still holds 50,000.
     function test_hubIsPerCurrency() public {
         _fillFloat(GENESIS_FLOAT);
-        bytes32 first = _createCurrency("vNGN", PROVISION);
-        bytes32 second = _createCurrency("vGHS", 40_000e6);
+        bytes32 first = _createCurrency("NGN", PROVISION);
+        bytes32 second = _createCurrency("GHS", 40_000e6);
 
         // Both hubs open empty now, so both are filled by the float leg. 30,000 and 20,000
         // against the 60,000 the two provisions left free.
@@ -425,13 +423,13 @@ contract AirlockTest is ForkFixture {
     /// walks and destroy the dollars outright.
     function test_pushToHub_revertsForAnUnknownCurrency() public {
         _fillFloat(GENESIS_FLOAT);
-        bytes32 id = keccak256("vNOPE");
+        bytes32 id = keccak256("NOPE");
         vm.expectRevert(abi.encodeWithSelector(MetaVifi.UnknownCurrency.selector, id));
         meta.pushToHub(id, 1e6);
     }
 
     function test_pullFromHub_revertsForAnUnknownCurrency() public {
-        bytes32 id = keccak256("vNOPE");
+        bytes32 id = keccak256("NOPE");
         vm.expectRevert(abi.encodeWithSelector(MetaVifi.UnknownCurrency.selector, id));
         meta.pullFromHub(id, 1e6);
     }

@@ -124,7 +124,7 @@ contract RealizationTest is ForkFixture {
     /// registry's capacity, and what the zero-gauge refusal reports, USD 6 dp.
     uint256 internal constant SHORTFALL = 5_000e6;
 
-    /// @dev The third VFE's gauge, `_threeLive`'s `vKES`. The header's derivation again, with the
+    /// @dev The third VFE's gauge, `_threeLive`'s `KES`. The header's derivation again, with the
     /// mint changed: `MINT_IN_3` nets `24,925` R into the parked book (the `0.3%` entry fee, as
     /// on the other two), against the same `37,000/0.95` of fiat-budgeted pool leg.
     uint256 internal constant GAUGE_C = 63_872_368_421;
@@ -171,13 +171,12 @@ contract RealizationTest is ForkFixture {
         vm.stopPrank();
     }
 
-    function _openCurrency(uint256 buffer, string memory symbol) internal returns (bytes32 id) {
+    function _openCurrency(uint256 buffer, string memory code) internal returns (bytes32 id) {
         _fillFloat(PROVISION + PAD);
         hook = _deployHookFor(SSAMM_A);
         id = factory.createCurrency(
             ViFiFactory.CurrencyParams({
-                name: string.concat("ViFi ", symbol),
-                symbol: symbol,
+                code: code,
                 rwaFiat: Addresses.CNGN,
                 rateSource: rateSource,
                 issuer: issuer,
@@ -217,8 +216,8 @@ contract RealizationTest is ForkFixture {
         meta.exposed_mint(id, usdcIn);
     }
 
-    function _fundedCurrency(uint256 buffer, string memory symbol, uint256 mintIn) internal returns (bytes32 id) {
-        id = _openCurrency(buffer, symbol);
+    function _fundedCurrency(uint256 buffer, string memory code, uint256 mintIn) internal returns (bytes32 id) {
+        id = _openCurrency(buffer, code);
         _seed(id);
         _mintWithFee(id, mintIn);
         meta.pushToHub(id, HUB_PUSH);
@@ -227,7 +226,7 @@ contract RealizationTest is ForkFixture {
     /// @dev One funded currency with every idle dollar in the venue, which is the state the hand
     /// derivation in the file header is taken at.
     function _funded() internal returns (bytes32 id) {
-        id = _fundedCurrency(ZETA_HALF, "vNGN", MINT_IN);
+        id = _fundedCurrency(ZETA_HALF, "NGN", MINT_IN);
         meta.deployIdle(_idle());
     }
 
@@ -294,9 +293,9 @@ contract RealizationTest is ForkFixture {
     }
 
     function _terminatedAmongTwoLive() internal returns (bytes32 dead, bytes32 liveA, bytes32 liveB) {
-        dead = _fundedCurrency(ZETA_HALF, "vNGN", MINT_IN);
-        liveA = _fundedCurrency(ZETA_HALF, "vGHS", MINT_IN_2);
-        liveB = _fundedCurrency(ZETA_HALF, "vKES", MINT_IN_3);
+        dead = _fundedCurrency(ZETA_HALF, "NGN", MINT_IN);
+        liveA = _fundedCurrency(ZETA_HALF, "GHS", MINT_IN_2);
+        liveB = _fundedCurrency(ZETA_HALF, "KES", MINT_IN_3);
         meta.deployIdle(_idle());
         // THE DECLARED DOOR, NOT THE COLLATERAL ONE, AND THE ORDER IS WHY. The collateral door is
         // internal now and fires from the raise over the WHOLE registry (D93), so an impairment
@@ -616,7 +615,7 @@ contract RealizationTest is ForkFixture {
 
         // And the extreme: an UNSEEDED genesis keeps `W_F` with the Issuer, so one ordinary exit
         // through `contraction` takes the circulating supply to wei. `Termination.t.sol`'s state.
-        bytes32 drained = _openCurrency(ZETA_HALF, "vWFX");
+        bytes32 drained = _openCurrency(ZETA_HALF, "WFX");
         MetaVifi.Currency memory a = meta.currency(drained);
         _contraction(drained, issuer, a.ft.balanceOf(issuer), issuer);
         assertLt(a.ft.balanceOf(issuer), 1e6, "not vacuous: W_F really is wei now, not the 1.4e25 it started at");
@@ -646,12 +645,12 @@ contract RealizationTest is ForkFixture {
         }
     }
 
-    /// @dev Two funded VFEs with DELIBERATELY unequal gauges, registered in this order. `vNGN`
-    /// takes `MINT_IN` and `vGHS` `MINT_IN_2`, and the mint lands in the parked books, so the two
+    /// @dev Two funded VFEs with DELIBERATELY unequal gauges, registered in this order. `NGN`
+    /// takes `MINT_IN` and `GHS` `MINT_IN_2`, and the mint lands in the parked books, so the two
     /// differ by exactly `10,000 - 4,000` USD of `Z_R` and by nothing else -- see `GAUGE_B`.
     function _twoLive() internal returns (bytes32 a, bytes32 b, bytes32[] memory ids) {
-        a = _fundedCurrency(ZETA_HALF, "vNGN", MINT_IN);
-        b = _fundedCurrency(ZETA_HALF, "vGHS", MINT_IN_2);
+        a = _fundedCurrency(ZETA_HALF, "NGN", MINT_IN);
+        b = _fundedCurrency(ZETA_HALF, "GHS", MINT_IN_2);
         meta.deployIdle(_idle());
         ids = new bytes32[](2);
         ids[0] = a;
@@ -659,18 +658,18 @@ contract RealizationTest is ForkFixture {
     }
 
     /// @dev Three funded VFEs, the same recipe with a third mint. Registration order is
-    /// `vNGN, vGHS, vKES`, which matters: the sweep places what pass 0's floors left in exactly
+    /// `NGN, GHS, KES`, which matters: the sweep places what pass 0's floors left in exactly
     /// that order, so the FIRST entry carries it and the other two do not.
     function _threeLive() internal returns (bytes32 a, bytes32 b, bytes32 c, bytes32[] memory ids) {
-        a = _fundedCurrency(ZETA_HALF, "vNGN", MINT_IN);
-        b = _fundedCurrency(ZETA_HALF, "vGHS", MINT_IN_2);
-        c = _fundedCurrency(ZETA_HALF, "vKES", MINT_IN_3);
+        a = _fundedCurrency(ZETA_HALF, "NGN", MINT_IN);
+        b = _fundedCurrency(ZETA_HALF, "GHS", MINT_IN_2);
+        c = _fundedCurrency(ZETA_HALF, "KES", MINT_IN_3);
         meta.deployIdle(_idle());
         ids = _ids(a, b, c);
     }
 
     /// @dev THE PRIMARY TEST, AND EVERY NUMBER IN IT IS DERIVED BEFORE IT IS ASSERTED. The two
-    /// gauges come off the file header's derivation with one input changed -- `vGHS` is minted
+    /// gauges come off the file header's derivation with one input changed -- `GHS` is minted
     /// `MINT_IN_2` instead of `MINT_IN`, so its parked book is `3,988` R against `9,970`, while
     /// the surplus parked fiat is the SAME `37,000` R on both (it comes from the genesis
     /// provision, which is `PROVISION` for both). So `GAUGE_B = 3,988 + 37,000/0.95` on the
@@ -678,15 +677,15 @@ contract RealizationTest is ForkFixture {
     /// sized to leave EXACTLY `UNMET` past the whole Vault claim, and the two shares are
     /// `UNMET * gauge_i / total` floored -- computed by hand, asserted as literals.
     /// @dev THE DRAWS ARE ASSERTED EXACTLY, INCLUDING THE ROUNDING, RATHER THAN WITHIN A BAND.
-    /// `vGHS`'s share is larger than its parked book, so its pull reaches the pool and v4 rounds
+    /// `GHS`'s share is larger than its parked book, so its pull reaches the pool and v4 rounds
     /// a removal DOWN: it raises one wei under the request, which floors to one 6-dp unit less,
     /// hence `SHARE_B - 1`. Pass 0 therefore ends one unit short of that plus the one unit the
-    /// two floored shares already left, and the sweep places BOTH on `vNGN`, first in
+    /// two floored shares already left, and the sweep places BOTH on `NGN`, first in
     /// registration order, hence `SHARE_A + 2`. Every term of that is a named mechanism, so it
     /// is written as an equality; a tolerance here would be a two-unit hole in the one assertion
     /// that says the driver demanded what the view published.
-    /// @dev Killed by: swapping pass 0 for a first-come drain, which gives `vNGN` the whole
-    /// `10,000` and `vGHS` nothing; by weighting on anything but the gauge; and by any change to
+    /// @dev Killed by: swapping pass 0 for a first-come drain, which gives `NGN` the whole
+    /// `10,000` and `GHS` nothing; by weighting on anything but the gauge; and by any change to
     /// `liquidCapacity` itself, which moves the two anchored literals.
     function test_realizeForLoss_splitsTheResidualProRataAcrossUnequalCapacities() public {
         (bytes32 a, bytes32 b, bytes32[] memory ids) = _twoLive();
@@ -695,10 +694,12 @@ contract RealizationTest is ForkFixture {
         // first: a parked book of 3,988 R against parked fiat that exercises 40,988 R, so the
         // surplus is the same 37,000 R and only `z*` differs.
         MetaVifi.Currency memory cb = meta.currency(b);
-        assertApproxEqAbs(cb.zR, 3_988e18, 1e6, "vGHS's Z_R is 3,988 R");
-        assertApproxEqAbs(Math.mulDiv(cb.zF, 1e18, _pR(meta, b)), 40_988e18, 1e6, "and its Z_F exercises 40,988 R at P_R");
-        assertEq(meta.liquidCapacity(a), GAUGE, "so vNGN's gauge is the header's 9,970 + 37,000/0.95");
-        assertEq(meta.liquidCapacity(b), GAUGE_B, "and vGHS's is 3,988 + the same 37,000/0.95");
+        assertApproxEqAbs(cb.zR, 3_988e18, 1e6, "GHS's Z_R is 3,988 R");
+        assertApproxEqAbs(
+            Math.mulDiv(cb.zF, 1e18, _pR(meta, b)), 40_988e18, 1e6, "and its Z_F exercises 40,988 R at P_R"
+        );
+        assertEq(meta.liquidCapacity(a), GAUGE, "so NGN's gauge is the header's 9,970 + 37,000/0.95");
+        assertEq(meta.liquidCapacity(b), GAUGE_B, "and GHS's is 3,988 + the same 37,000/0.95");
         assertEq(meta.liquidCapacityTotal(), GAUGE + GAUGE_B, "and the denominator is their sum");
 
         _impairTo(_vaultClaim(ids) + UNMET, ids);
@@ -714,10 +715,10 @@ contract RealizationTest is ForkFixture {
         uint256 tookA = (sA - _sR(a)) / USDC_TO_WAD_T;
         uint256 tookB = (sB - _sR(b)) / USDC_TO_WAD_T;
         assertEq(tookA + tookB, UNMET, "the two draws are the residual exactly, summed");
-        assertEq(tookB, SHARE_B - 1, "vGHS: its share, less the one unit v4's floor cost its pool leg");
-        assertEq(tookA, SHARE_A + 2, "vNGN: its share, plus the two units the sweep placed on it");
-        _assertRLocation(a, "vNGN");
-        _assertRLocation(b, "vGHS");
+        assertEq(tookB, SHARE_B - 1, "GHS: its share, less the one unit v4's floor cost its pool leg");
+        assertEq(tookA, SHARE_A + 2, "NGN: its share, plus the two units the sweep placed on it");
+        _assertRLocation(a, "NGN");
+        _assertRLocation(b, "GHS");
     }
 
     /// @dev CANON'S R-LOCATION INVARIANT `S_R = X_R + Z_R` (`:150`), asserted from OUTSIDE the
@@ -790,16 +791,16 @@ contract RealizationTest is ForkFixture {
         assertApproxEqAbs(
             meta.liquidCapacityTotal(), totalBefore - realized, 4, "so the capacity spent is the capacity needed"
         );
-        assertGt(meta.liquidCapacity(a), 38_000e6, "vNGN is still a deep venue");
-        assertGt(meta.liquidCapacity(b), 38_000e6, "and so is vGHS");
+        assertGt(meta.liquidCapacity(a), 38_000e6, "NGN is still a deep venue");
+        assertGt(meta.liquidCapacity(b), 38_000e6, "and so is GHS");
     }
 
     /// @dev THE STAGE IS THE ONE THAT SPARES VENUES, SO A VFE WITH NOTHING LEFT MUST BE ASKED FOR
-    /// NOTHING. `vGHS` is taken to its `Delta^max_R` floor first, through the one door that can do
+    /// NOTHING. `GHS` is taken to its `Delta^max_R` floor first, through the one door that can do
     /// it -- a maximal `removeDepth`, the maximal-pull state -- and the impairment then
-    /// arrives. Its share is zero because the DENOMINATOR already excludes it, and `vNGN` carries
+    /// arrives. Its share is zero because the DENOMINATOR already excludes it, and `NGN` carries
     /// the whole need in consequence.
-    /// @dev THE SHARP CLAIM IS THAT `vGHS` IS UNTOUCHED TO THE WEI, and it is sharp because
+    /// @dev THE SHARP CLAIM IS THAT `GHS` IS UNTOUCHED TO THE WEI, and it is sharp because
     /// Definition 8's bound still reports real depth there: `residualDepth` reads over 2,400 R
     /// (measured) while the gauge reads zero. A driver weighted on the superseded
     /// `residualDepth + Z_R` would apportion a share to it and `_removeDepth` would answer
@@ -811,9 +812,9 @@ contract RealizationTest is ForkFixture {
         (bytes32 a, bytes32 b, bytes32[] memory ids) = _twoLive();
         meta.removeDepth(b, meta.liquidCapacity(b) * USDC_TO_WAD_T);
 
-        assertEq(meta.liquidCapacity(b), 0, "vGHS can raise nothing more");
+        assertEq(meta.liquidCapacity(b), 0, "GHS can raise nothing more");
         assertGt(meta.residualDepth(b), 2_400e18, "while Definition 8's bound still admits over 2,400 R");
-        assertGt(meta.liquidCapacity(a), 0, "not vacuous: vNGN can still carry the whole need");
+        assertGt(meta.liquidCapacity(a), 0, "not vacuous: NGN can still carry the whole need");
 
         _impairTo(_vaultClaim(ids) + UNMET, ids);
         assertEq(meta.realizationShare(b), 0, "so stage 3a asks the spent venue for nothing");
@@ -824,9 +825,9 @@ contract RealizationTest is ForkFixture {
         uint256 sA = _sR(a);
         (uint256 realized,) = meta.realizeForLoss();
 
-        assertEq(_sR(b), sB, "vGHS's redemption supply did not move by a wei");
+        assertEq(_sR(b), sB, "GHS's redemption supply did not move by a wei");
         assertEq(meta.currency(b).zR, zB, "nor did its parked book");
-        assertApproxEqAbs((sA - _sR(a)) / USDC_TO_WAD_T, UNMET, 1, "vNGN raised the whole residual alone");
+        assertApproxEqAbs((sA - _sR(a)) / USDC_TO_WAD_T, UNMET, 1, "NGN raised the whole residual alone");
         assertApproxEqAbs(realized, UNMET, 1, "which is what the driver reports");
     }
 
@@ -895,13 +896,13 @@ contract RealizationTest is ForkFixture {
         // demanded is therefore "all of it", and the exact form of that claim is that no
         // capacity is left behind. The draws themselves cannot be exact here: draining a VFE
         // flat necessarily reaches its pool, and v4 floors that removal by a wei.
-        assertGt(meta.realizationShare(a), meta.liquidCapacity(a), "vNGN is asked past its capacity");
-        assertGt(meta.realizationShare(b), meta.liquidCapacity(b), "and so is vGHS");
+        assertGt(meta.realizationShare(a), meta.liquidCapacity(a), "NGN is asked past its capacity");
+        assertGt(meta.realizationShare(b), meta.liquidCapacity(b), "and so is GHS");
 
         (uint256 realized, uint256 unrealized) = meta.realizeForLoss();
 
-        assertEq(meta.liquidCapacity(a), 0, "vNGN was drained flat: the driver demanded the whole cap");
-        assertEq(meta.liquidCapacity(b), 0, "and so was vGHS");
+        assertEq(meta.liquidCapacity(a), 0, "NGN was drained flat: the driver demanded the whole cap");
+        assertEq(meta.liquidCapacity(b), 0, "and so was GHS");
         assertLe(realized, total, "and never more than the registry could raise");
         assertGe(realized, total - 2, "less at most the one wei each pool leg's floor cost");
         assertEq(unrealized, SHORTFALL + (total - realized), "so the shortfall is the residual net of that");
@@ -958,8 +959,8 @@ contract RealizationTest is ForkFixture {
         meta.removeDepth(b, meta.liquidCapacity(b) * USDC_TO_WAD_T);
 
         assertEq(meta.liquidCapacityTotal(), 0, "the registry can raise nothing");
-        assertGt(meta.residualDepth(a), 0, "not vacuous: Definition 8's bound still reports depth on vNGN");
-        assertGt(meta.residualDepth(b), 0, "and on vGHS");
+        assertGt(meta.residualDepth(a), 0, "not vacuous: Definition 8's bound still reports depth on NGN");
+        assertGt(meta.residualDepth(b), 0, "and on GHS");
 
         _impairTo(_vaultClaim(ids) + SHORTFALL, ids);
 
@@ -969,8 +970,8 @@ contract RealizationTest is ForkFixture {
         (uint256 realized, uint256 unrealized) = meta.realizeForLoss();
         assertEq(realized, 0, "there was nothing to raise");
         assertEq(unrealized, SHORTFALL, "and the whole demand is reported as unmet");
-        assertTrue(meta.currency(a).terminated, "but the door still opened on vNGN");
-        assertTrue(meta.currency(b).terminated, "and on vGHS");
+        assertTrue(meta.currency(a).terminated, "but the door still opened on NGN");
+        assertTrue(meta.currency(b).terminated, "and on GHS");
     }
 
     /// @dev THE VIEW AND THE DRIVER MUST NOT DRIFT, AND THIS IS WHAT HOLDS THEM TOGETHER --
@@ -984,18 +985,18 @@ contract RealizationTest is ForkFixture {
     /// @dev THE FIXTURE IS BUILT SO THAT EXACTNESS IS REACHABLE, AND THE TWO OBSTACLES ARE NAMED.
     /// (1) v4 rounds a pool removal DOWN, so any pull that reaches the pool raises a wei less
     /// than it demanded and the outcome stops equalling the demand. `UNMET_3` is sized so every
-    /// share stays under its own parked book -- `vGHS` binds first at `3,309 < 3,988` -- and a
+    /// share stays under its own parked book -- `GHS` binds first at `3,309 < 3,988` -- and a
     /// parked-only pull exercises the request exactly, with `_pullVpamm` never called.
     /// (2) The sweep adds pass 0's flooring remainder to ONE VFE, and `_absorbStage`'s rule puts
-    /// it on the first in registration order. So `vNGN`'s draw is its share PLUS that remainder,
+    /// it on the first in registration order. So `NGN`'s draw is its share PLUS that remainder,
     /// and the remainder is computed here from the view's own three figures rather than
-    /// tolerated -- while `vGHS` and `vKES`, which the sweep never reaches, are equalities on
+    /// tolerated -- while `GHS` and `KES`, which the sweep never reaches, are equalities on
     /// the bare share.
     /// @dev THREE VFEs AND NOT TWO, WHICH IS LOAD-BEARING RATHER THAN THOROUGHNESS. With two, a
     /// driver rounding UP has its second demand clamped by `remaining` back onto the floored
     /// value -- `need - ceil(A) == floor(B)` when the pair leaves exactly one unit -- and the
     /// mutation passes. A third entry puts a whole share between the clamp and the assertion, so
-    /// `vGHS` and `vKES` are measured on what the driver asked for and not on what was left.
+    /// `GHS` and `KES` are measured on what the driver asked for and not on what was left.
     /// @dev Killed by, MEASURED at zero tolerance: `ceilDiv` in place of the driver's `mulDiv`;
     /// `+1` and `+2` on the driver's `want`; any change to the view's rounding; a `need` or a
     /// denominator that is not the same one.
@@ -1011,9 +1012,9 @@ contract RealizationTest is ForkFixture {
 
         // The parked-only precondition, asserted rather than assumed: with every share inside
         // its own parked book no pull reaches the pool, so no v4 rounding enters the numbers.
-        assertLt(shareA * USDC_TO_WAD_T, meta.currency(a).zR, "vNGN's pull is parked-only");
-        assertLt(shareB * USDC_TO_WAD_T, meta.currency(b).zR, "vGHS's too");
-        assertLt(shareC * USDC_TO_WAD_T, meta.currency(c).zR, "and vKES's");
+        assertLt(shareA * USDC_TO_WAD_T, meta.currency(a).zR, "NGN's pull is parked-only");
+        assertLt(shareB * USDC_TO_WAD_T, meta.currency(b).zR, "GHS's too");
+        assertLt(shareC * USDC_TO_WAD_T, meta.currency(c).zR, "and KES's");
 
         // What pass 0's three floors leave for the sweep -- derived from the view, not tolerated.
         uint256 sweep = UNMET_3 - shareA - shareB - shareC;
@@ -1026,9 +1027,9 @@ contract RealizationTest is ForkFixture {
 
         assertEq(realized, UNMET_3, "the residual, exactly");
         assertEq(unrealized, 0, "with nothing the registry could not place");
-        assertEq((sB - _sR(b)) / USDC_TO_WAD_T, shareB, "vGHS was asked for its published share, to the unit");
-        assertEq((sC - _sR(c)) / USDC_TO_WAD_T, shareC, "and vKES likewise, to the unit");
-        assertEq((sA - _sR(a)) / USDC_TO_WAD_T, shareA + sweep, "and vNGN for its share plus the whole of the sweep");
+        assertEq((sB - _sR(b)) / USDC_TO_WAD_T, shareB, "GHS was asked for its published share, to the unit");
+        assertEq((sC - _sR(c)) / USDC_TO_WAD_T, shareC, "and KES likewise, to the unit");
+        assertEq((sA - _sR(a)) / USDC_TO_WAD_T, shareA + sweep, "and NGN for its share plus the whole of the sweep");
     }
 
     /// @dev A CLOSED VENUE IS NOT A SHARE OF STAGE 3a IN EITHER DIRECTION, which is
@@ -1080,11 +1081,11 @@ contract RealizationTest is ForkFixture {
     /// pass-0 share exceeds its own capacity, so every VFE is clamped to `liquidCapacity(id)`
     /// and the apportionment plays no part -- `test_realizeForLoss_namesTheResidualNoLiveVfeCanCarry`
     /// is where that regime's demand is pinned.
-    /// @dev Killed by: any running-total denominator, which would hand `vGHS` -- now first --
+    /// @dev Killed by: any running-total denominator, which would hand `GHS` -- now first --
     /// `mulDiv(need, GAUGE_B, GAUGE_B)`, the entire residual.
     function test_realizeForLoss_isIndependentOfRegistrationOrder() public {
-        bytes32 b = _fundedCurrency(ZETA_HALF, "vGHS", MINT_IN_2);
-        bytes32 a = _fundedCurrency(ZETA_HALF, "vNGN", MINT_IN);
+        bytes32 b = _fundedCurrency(ZETA_HALF, "GHS", MINT_IN_2);
+        bytes32 a = _fundedCurrency(ZETA_HALF, "NGN", MINT_IN);
         meta.deployIdle(_idle());
         bytes32[] memory ids = new bytes32[](2);
         ids[0] = b;
@@ -1094,8 +1095,8 @@ contract RealizationTest is ForkFixture {
         assertEq(meta.liquidCapacity(b), GAUGE_B, "for both entries");
 
         _impairTo(_vaultClaim(ids) + UNMET, ids);
-        assertEq(meta.realizationShare(b), SHARE_B, "vGHS registered FIRST still takes its proportional share");
-        assertEq(meta.realizationShare(a), SHARE_A, "and vNGN registered second takes the larger one");
+        assertEq(meta.realizationShare(b), SHARE_B, "GHS registered FIRST still takes its proportional share");
+        assertEq(meta.realizationShare(a), SHARE_A, "and NGN registered second takes the larger one");
 
         uint256 sA = _sR(a);
         uint256 sB = _sR(b);
@@ -1104,11 +1105,11 @@ contract RealizationTest is ForkFixture {
         assertEq(realized, UNMET, "the residual, whichever order the registry holds");
         // The SHARES above are the order-independent part and were asserted as the same two
         // literals. These are the DRAWS, and they differ from the forward-order run by exactly
-        // the sweep's placement: there it put both leftover units on `vNGN` (`SHARE_A + 2`,
-        // `SHARE_B - 1`), here `vGHS` is first and takes the two -- losing one to v4's floor on
-        // the way, since its book is now pool-only -- leaving one for `vNGN`.
-        assertEq((sB - _sR(b)) / USDC_TO_WAD_T, SHARE_B + 1, "vGHS: its share, plus what the sweep put on it first");
-        assertEq((sA - _sR(a)) / USDC_TO_WAD_T, SHARE_A + 1, "vNGN: its share, plus the unit the sweep had left");
+        // the sweep's placement: there it put both leftover units on `NGN` (`SHARE_A + 2`,
+        // `SHARE_B - 1`), here `GHS` is first and takes the two -- losing one to v4's floor on
+        // the way, since its book is now pool-only -- leaving one for `NGN`.
+        assertEq((sB - _sR(b)) / USDC_TO_WAD_T, SHARE_B + 1, "GHS: its share, plus what the sweep put on it first");
+        assertEq((sA - _sR(a)) / USDC_TO_WAD_T, SHARE_A + 1, "NGN: its share, plus the unit the sweep had left");
     }
 
     /// @dev THE PREDICATE CANON'S STAGE 3b TURNS ON, IN BOTH OF ITS REGIMES -- and the reason
@@ -1131,17 +1132,17 @@ contract RealizationTest is ForkFixture {
 
         // Short: the residual past the Vault claim is the whole registry's capacity and more.
         _impairTo(_vaultClaim(ids) + total + SHORTFALL, ids);
-        assertGt(meta.realizationShare(a), meta.liquidCapacity(a), "vNGN must dip past its reserve");
-        assertGt(meta.realizationShare(b), meta.liquidCapacity(b), "and so must vGHS");
+        assertGt(meta.realizationShare(a), meta.liquidCapacity(a), "NGN must dip past its reserve");
+        assertGt(meta.realizationShare(b), meta.liquidCapacity(b), "and so must GHS");
 
         // Covered: the same registry against a residual it can carry between them.
         _impairTo(_vaultClaim(ids) + UNMET, ids);
-        assertLt(meta.realizationShare(a), meta.liquidCapacity(a), "under a residual it covers, vNGN need not");
-        assertLt(meta.realizationShare(b), meta.liquidCapacity(b), "nor vGHS");
+        assertLt(meta.realizationShare(a), meta.liquidCapacity(a), "under a residual it covers, NGN need not");
+        assertLt(meta.realizationShare(b), meta.liquidCapacity(b), "nor GHS");
     }
 
     function test_liquidCapacity_revertsForAnUnknownCurrency() public {
-        bytes32 id = keccak256("vNOPE");
+        bytes32 id = keccak256("NOPE");
         vm.expectRevert(abi.encodeWithSelector(MetaVifi.UnknownCurrency.selector, id));
         meta.liquidCapacity(id);
     }

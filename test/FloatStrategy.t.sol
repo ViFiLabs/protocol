@@ -72,12 +72,11 @@ contract FloatStrategyTest is ForkFixture {
     /// `(1-zeta)` of it is the draw `registerCurrency` takes.
     /// @dev One mined hook per currency: `BaseCustomCurve` binds a single `PoolKey`, so a
     /// second currency cannot reuse the first's. `hook` keeps the most recent.
-    function _createCurrency(string memory symbol, uint256 provision) internal returns (bytes32) {
+    function _createCurrency(string memory code, uint256 provision) internal returns (bytes32) {
         hook = _deployHookFor(SSAMM_A);
         return factory.createCurrency(
             ViFiFactory.CurrencyParams({
-                name: "ViFi NGN",
-                symbol: symbol,
+                code: code,
                 rwaFiat: Addresses.CNGN,
                 rateSource: rateSource,
                 issuer: issuer,
@@ -187,7 +186,7 @@ contract FloatStrategyTest is ForkFixture {
     /// `DrawExceedsMax(100000000000, 20000000000)` instead.
     function test_allocatorCannotDrawCommittedFloat() public {
         _deposit(100_000e6);
-        _createCurrency("vNGN", 80_000e6); // zeta = 0.5: 40k to escrow, 40k to the hub, 80k committed
+        _createCurrency("NGN", 80_000e6); // zeta = 0.5: 40k to escrow, 40k to the hub, 80k committed
 
         assertEq(metaVifi.aU(), 20_000e6, "the commitment left the float");
         assertEq(strategy.maxWithdraw(lp), 20_000e6, "only the uncommitted float is withdrawable");
@@ -205,7 +204,7 @@ contract FloatStrategyTest is ForkFixture {
     /// this one; a ceiling that errs high would fail the second.
     function test_withdraw_clearsTheCeilingExactlyAndRefusesOneUnitAbove() public {
         _deposit(100_000e6);
-        _createCurrency("vNGN", 80_000e6); // zeta = 0.5: 40k to escrow, 40k to the hub, 80k committed
+        _createCurrency("NGN", 80_000e6); // zeta = 0.5: 40k to escrow, 40k to the hub, 80k committed
 
         vm.prank(lp);
         strategy.withdraw(20_000e6, lp, lp);
@@ -228,7 +227,7 @@ contract FloatStrategyTest is ForkFixture {
     /// the core even if it tried — `drawFloat` bounds that independently.
     function test_availableWithdrawLimit_addsLooseAssetToTheCeiling() public {
         _deposit(100_000e6);
-        _createCurrency("vNGN", 80_000e6); // zeta = 0.5: 40k to escrow, 40k to the hub, 80k committed
+        _createCurrency("NGN", 80_000e6); // zeta = 0.5: 40k to escrow, 40k to the hub, 80k committed
         fundUSDC(address(strategy), 5_000e6); // an airdrop, outside the metaVifi's books
 
         // maxWithdraw is min(the LP's 100k claim, the ceiling), so serving 25k is already a
@@ -258,7 +257,7 @@ contract FloatStrategyTest is ForkFixture {
     /// this fixture's provision to keep `A_U` at the 20,000 the suite is written against).
     function test_report_marksTheStrategyAtCoreNav() public {
         _deposit(100_000e6);
-        bytes32 id = _createCurrency("vNGN", 80_000e6); // zeta = 0.5, so the whole 80k is committed
+        bytes32 id = _createCurrency("NGN", 80_000e6); // zeta = 0.5, so the whole 80k is committed
 
         (uint256 profit, uint256 loss) = strategy.report();
 
@@ -289,7 +288,7 @@ contract FloatStrategyTest is ForkFixture {
     /// loss would then be 5k larger.
     function test_report_booksLooseAssetOnTopOfTheNav() public {
         _deposit(100_000e6);
-        bytes32 id = _createCurrency("vNGN", 80_000e6); // zeta = 0.5, so the whole 80k is committed
+        bytes32 id = _createCurrency("NGN", 80_000e6); // zeta = 0.5, so the whole 80k is committed
         fundUSDC(address(strategy), 5_000e6); // an airdrop, outside the metaVifi's books
 
         (uint256 profit, uint256 loss) = strategy.report();
@@ -316,8 +315,8 @@ contract FloatStrategyTest is ForkFixture {
     /// loss over two constructions is the two Issuer legs and nothing else.
     function test_report_booksEveryRegisteredCurrency() public {
         _deposit(100_000e6);
-        bytes32 first = _createCurrency("vNGN", 20_000e6);
-        bytes32 second = _createCurrency("vNGN2", 40_000e6);
+        bytes32 first = _createCurrency("NGN", 20_000e6);
+        bytes32 second = _createCurrency("NGN2", 40_000e6);
         MetaVifi.Currency memory c1 = metaVifi.currency(first);
         MetaVifi.Currency memory c2 = metaVifi.currency(second);
 

@@ -71,8 +71,7 @@ contract RouterTest is ForkFixture {
         hook = _deployHookFor(SSAMM_A);
         return factory.createCurrency(
             ViFiFactory.CurrencyParams({
-                name: "ViFi vNGN",
-                symbol: "vNGN",
+                code: "NGN",
                 rwaFiat: Addresses.CNGN,
                 rateSource: rateSource,
                 issuer: issuer,

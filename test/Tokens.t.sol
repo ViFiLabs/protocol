@@ -12,8 +12,8 @@ contract TokensTest is Test {
     address internal user = makeAddr("user");
 
     function setUp() public {
-        ft = new FT("ViFi NGN", "vNGN", metaVifi);
-        rt = new RT("ViFi Reserve", "vRT", metaVifi);
+        ft = new FT("FT-NGN", "NGNV", metaVifi);
+        rt = new RT("RT-NGN", "rNGNV", metaVifi);
     }
 
     function test_coreCanMintAndBurn() public {

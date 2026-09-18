@@ -265,8 +265,8 @@ contract TerminationTest is ForkFixture {
     /// alone and the books are TIGHT -- `M_U == aycMarked`, which is what makes an impairment's
     /// residual and its loss the same number. `Impairment.t.sol`'s `_fixtureWithEveryStageFunded`
     /// establishes the same posture for the same reason.
-    function _genesis(uint256 buffer, string memory symbol) internal returns (bytes32 id) {
-        id = _fundedCurrency(buffer, symbol, MINT_IN);
+    function _genesis(uint256 buffer, string memory code) internal returns (bytes32 id) {
+        id = _fundedCurrency(buffer, code, MINT_IN);
         meta.deployIdle(IERC20(Addresses.USDC).balanceOf(address(meta)));
 
         MetaVifi.Currency memory c = meta.currency(id);
@@ -283,8 +283,8 @@ contract TerminationTest is ForkFixture {
     /// registry of two or three is assembled from the same four calls the one-currency fixture
     /// makes rather than from a second recipe. The deploy is the caller's because it is the step
     /// that has to happen ONCE, after the last currency, or the books are not tight.
-    function _fundedCurrency(uint256 buffer, string memory symbol, uint256 mintIn) internal returns (bytes32 id) {
-        id = _openCurrency(buffer, symbol);
+    function _fundedCurrency(uint256 buffer, string memory code, uint256 mintIn) internal returns (bytes32 id) {
+        id = _openCurrency(buffer, code);
         _seed(id); // S_G > 0, without which `_splitFee` folds beta into alpha
         _mintWithFee(id, mintIn); // and only now do Q_U and B_U carry anything
         meta.pushToHub(id, HUB_PUSH); // canon's float leg; genesis leaves H_U at zero
@@ -293,20 +293,19 @@ contract TerminationTest is ForkFixture {
     /// @dev Genesis alone -- no Guarantor seed, no fee-bearing entry, no hub push. Split out
     /// because one test below has to keep `W_F` with the Issuer so it can be exited through
     /// `contraction`, and `_seed` moves it into the ssAMM.
-    function _openCurrency(uint256 buffer, string memory symbol) internal returns (bytes32 id) {
-        return _openCurrency(buffer, symbol, THETA_MIN);
+    function _openCurrency(uint256 buffer, string memory code) internal returns (bytes32 id) {
+        return _openCurrency(buffer, code, THETA_MIN);
     }
 
     /// @dev The same, at a chosen theta floor. Parameterised because the floor is PER-VFE: two
     /// currencies in one registry may hold different promises, and a helper that hard-coded one
     /// could not express the thing this milestone moved out of the contract.
-    function _openCurrency(uint256 buffer, string memory symbol, uint256 thetaMin) internal returns (bytes32 id) {
+    function _openCurrency(uint256 buffer, string memory code, uint256 thetaMin) internal returns (bytes32 id) {
         _fillFloat(PROVISION + PAD);
         hook = _deployHookFor(SSAMM_A);
         id = factory.createCurrency(
             ViFiFactory.CurrencyParams({
-                name: string.concat("ViFi ", symbol),
-                symbol: symbol,
+                code: code,
                 rwaFiat: Addresses.CNGN,
                 rateSource: rateSource,
                 issuer: issuer,
@@ -443,7 +442,7 @@ contract TerminationTest is ForkFixture {
     /// moves the whole buffer to headroom. The purse being non-empty is what gives every
     /// partition assertion below something that can fail.
     function _terminable() internal returns (bytes32 id) {
-        id = _genesis(ZETA_HALF, "vNGN");
+        id = _genesis(ZETA_HALF, "NGN");
         assertEq(_cU(meta, id), PROVISION / 2, "Definition 10: C_U = zeta * Delta^gen_U at genesis");
         assertGt(meta.currency(id).hU, 0, "and the hub carries the float leg the fixture pushed");
     }
@@ -586,8 +585,8 @@ contract TerminationTest is ForkFixture {
     /// refusals a statement about the entry rather than about the registry: an implementation
     /// that refused whenever ANY currency was terminated would pass all eight refusal tests.
     function _terminatedAndOneLive() internal returns (bytes32 dead, bytes32 live) {
-        dead = _fundedCurrency(ZETA_HALF, "vNGN", MINT_IN);
-        live = _fundedCurrency(ZETA_HALF, "vGHS", MINT_IN_2);
+        dead = _fundedCurrency(ZETA_HALF, "NGN", MINT_IN);
+        live = _fundedCurrency(ZETA_HALF, "GHS", MINT_IN_2);
         meta.deployIdle(_idle());
         // THE DECLARED DOOR, AND THE ORDER IS WHY. The collateral door is internal now and fires
         // from the raise across the WHOLE registry (D93), so an impairment big enough to open it
@@ -604,9 +603,9 @@ contract TerminationTest is ForkFixture {
     /// state is identical. It takes a second live VFE for the shares to be distinguishable from
     /// what a registration-order sweep produces.
     function _terminatedAmongTwoLive() internal returns (bytes32 dead, bytes32 liveA, bytes32 liveB) {
-        dead = _fundedCurrency(ZETA_HALF, "vNGN", MINT_IN);
-        liveA = _fundedCurrency(ZETA_HALF, "vGHS", MINT_IN_2);
-        liveB = _fundedCurrency(ZETA_HALF, "vKES", MINT_IN_3);
+        dead = _fundedCurrency(ZETA_HALF, "NGN", MINT_IN);
+        liveA = _fundedCurrency(ZETA_HALF, "GHS", MINT_IN_2);
+        liveB = _fundedCurrency(ZETA_HALF, "KES", MINT_IN_3);
         meta.deployIdle(_idle());
         // THE DECLARED DOOR, AND THE ORDER IS WHY. The collateral door is internal now and fires
         // from the raise across the WHOLE registry (D93), so an impairment big enough to open it
@@ -767,7 +766,7 @@ contract TerminationTest is ForkFixture {
     /// `C_U` lands on zero rather than below it. Together with the test above this is what makes
     /// "headroom-agnostic" a measured claim rather than a comment.
     function test_terminate_alsoClosesAVfeWhosePurseIsAlreadyEmpty() public {
-        bytes32 id = _genesis(ZETA_NONE, "vKES");
+        bytes32 id = _genesis(ZETA_NONE, "KES");
         assertEq(_cU(meta, id), 0, "a zeta = 0 genesis opens at RR = 1, so there is no purse");
         MetaVifi.Currency memory before = meta.currency(id);
         uint256 sRBefore = before.rt.totalSupply() / 1e12;
@@ -812,7 +811,7 @@ contract TerminationTest is ForkFixture {
     /// moved to the governance door and its arming call. The co-sign resolves the entry and answers
     /// by name; the door itself never gets that far, because an un-armed door is the first refusal.
     function test_declareTermination_refusesAnUnknownCurrency() public {
-        bytes32 ghost = keccak256("vZZZ");
+        bytes32 ghost = keccak256("ZZZ");
 
         address guardian = _appointGuardian();
         address curator = _appointCurator();
@@ -866,8 +865,8 @@ contract TerminationTest is ForkFixture {
     /// is due anywhere -- is unchanged and pinned by
     /// `test_terminate_refusesOnAHealthyProtocol`: that one belongs to the RAISE, not to the door.
     function test_forceTermination_skipsTheEntryThatIsNotDueRatherThanReverting() public {
-        bytes32 dead = _fundedCurrency(ZETA_HALF, "vNGN", MINT_IN);
-        bytes32 live = _fundedCurrency(ZETA_HALF, "vGHS", MINT_IN_2);
+        bytes32 dead = _fundedCurrency(ZETA_HALF, "NGN", MINT_IN);
+        bytes32 live = _fundedCurrency(ZETA_HALF, "GHS", MINT_IN_2);
         meta.deployIdle(_idle());
         bytes32[] memory ids = _ids(dead, live);
         _impairTo(_vaultClaim(ids) + _capacityTotal() + SHORTFALL, ids);
@@ -932,8 +931,8 @@ contract TerminationTest is ForkFixture {
     /// @dev Killed by: restoring `_realizationNeed`'s zero-total revert in `realizeForLoss`, which
     /// reverts this call and strands the VFE open forever.
     function test_realizeForLoss_closesAVfeImpairedAfterTheGaugesWereDrainedFlat() public {
-        bytes32 a = _fundedCurrency(ZETA_HALF, "vNGN", MINT_IN);
-        bytes32 b = _fundedCurrency(ZETA_HALF, "vGHS", MINT_IN_2);
+        bytes32 a = _fundedCurrency(ZETA_HALF, "NGN", MINT_IN);
+        bytes32 b = _fundedCurrency(ZETA_HALF, "GHS", MINT_IN_2);
         meta.deployIdle(_idle());
         bytes32[] memory ids = _ids(a, b);
 
@@ -966,8 +965,8 @@ contract TerminationTest is ForkFixture {
     /// custody bound refuses the float outright, and the venues are closed -- which is the honest
     /// shape of insolvency past the junior claim, rather than a mark that cannot be called.
     function test_markYield_reportsWhatNothingCanAbsorbRatherThanReverting() public {
-        bytes32 a = _fundedCurrency(ZETA_HALF, "vNGN", MINT_IN);
-        bytes32 b = _fundedCurrency(ZETA_HALF, "vGHS", MINT_IN_2);
+        bytes32 a = _fundedCurrency(ZETA_HALF, "NGN", MINT_IN);
+        bytes32 b = _fundedCurrency(ZETA_HALF, "GHS", MINT_IN_2);
         meta.deployIdle(_idle());
         bytes32[] memory ids = _ids(a, b);
         _impairTo(_vaultClaim(ids) + _capacityTotal() + SHORTFALL, ids);
@@ -1357,12 +1356,12 @@ contract TerminationTest is ForkFixture {
         // Guarantor can reach it -- through `claimBook`, which is Task 6 -- so circulating fiat
         // never falls to zero however much a holder claims. Unseeded, the Issuer holds its own `W_F`
         // and the two of them between them hold all of it.
-        bytes32 id = _openCurrency(ZETA_HALF, "vNGN");
+        bytes32 id = _openCurrency(ZETA_HALF, "NGN");
         address holder = makeAddr("holder");
         uint256 fiat = _expansion(id, MINT_IN, holder);
         _declare(id);
 
-        bytes32 live = _openCurrency(ZETA_HALF, "vGHS");
+        bytes32 live = _openCurrency(ZETA_HALF, "GHS");
         assertGt(meta.navL(), 0, "not vacuous: there is a share price before the collection");
 
         MetaVifi.Currency memory entry = meta.currency(id);
@@ -1594,8 +1593,8 @@ contract TerminationTest is ForkFixture {
     /// breaches one while the other is sound -- which a registry-wide immutable could not express
     /// however it was tuned.
     function test_theta_theFloorIsPerCurrencyAndNotPerRegistry() public {
-        bytes32 strict = _openCurrency(ZETA_HALF, "vNGN", 0.08e18);
-        bytes32 lax = _openCurrency(ZETA_HALF, "vGHS", 0.02e18);
+        bytes32 strict = _openCurrency(ZETA_HALF, "NGN", 0.08e18);
+        bytes32 lax = _openCurrency(ZETA_HALF, "GHS", 0.02e18);
         _seed(strict);
         _seed(lax);
         assertEq(meta.thetaMinOf(strict), 0.08e18, "each currency carries its own floor");
@@ -1630,8 +1629,7 @@ contract TerminationTest is ForkFixture {
         );
         factory.createCurrency(
             ViFiFactory.CurrencyParams({
-                name: "ViFi NGN",
-                symbol: "vNGN",
+                code: "NGN",
                 rwaFiat: Addresses.CNGN,
                 rateSource: rateSource,
                 issuer: issuer,
@@ -1999,7 +1997,7 @@ contract TerminationTest is ForkFixture {
     /// arithmetic -- see `test_terminate_refusesADrainedVfeThatIsAloneInTheRegistry` for the
     /// other half of the same measurement.
     function test_terminate_closesACurrencyWhoseCirculatingFiatIsAllButGone() public {
-        bytes32 drained = _openCurrency(ZETA_HALF, "vWFX");
+        bytes32 drained = _openCurrency(ZETA_HALF, "WFX");
         MetaVifi.Currency memory a = meta.currency(drained);
         uint256 reserveAtGenesis = Math.mulDiv(a.ft.balanceOf(issuer), 1e18, _pR(meta, drained));
         assertGt(reserveAtGenesis, 1e22, "not vacuous: the senior reserve starts at W_F/P_R, ten thousand R");
@@ -2010,7 +2008,7 @@ contract TerminationTest is ForkFixture {
         assertGt(wF, 0, "and it is a real state, not a contrived zero");
 
         // The second VFE is what lets `unmet` outgrow a drained currency's whole capacity.
-        bytes32 healthy = _openCurrency(ZETA_HALF, "vNGN");
+        bytes32 healthy = _openCurrency(ZETA_HALF, "NGN");
         _seed(healthy);
         _mintWithFee(healthy, MINT_IN);
         meta.deployIdle(IERC20(Addresses.USDC).balanceOf(address(meta)));
@@ -2035,7 +2033,7 @@ contract TerminationTest is ForkFixture {
     /// That is canon's own boundary doing the right thing -- "P8 drains `X_R` flat" (`:406`), so
     /// `removeDepth` can raise everything termination would and the venue is not the instrument.
     function test_terminate_refusesADrainedVfeThatIsAloneInTheRegistry() public {
-        bytes32 drained = _openCurrency(ZETA_HALF, "vWFX");
+        bytes32 drained = _openCurrency(ZETA_HALF, "WFX");
         MetaVifi.Currency memory a = meta.currency(drained);
         _contraction(drained, issuer, a.ft.balanceOf(issuer), issuer);
         meta.deployIdle(IERC20(Addresses.USDC).balanceOf(address(meta)));
@@ -2065,21 +2063,21 @@ contract TerminationTest is ForkFixture {
     /// answer `ParkedFiatShortfall` to, and the verdict it reached there was an accident of how
     /// big the loss happened to be.
     /// @dev Killed by, MEASURED, in both directions: `share = unmet` with the gauge left alone
-    /// closes `vNGN` too and the refusal never comes (2 kills); `min(share, capacity)` spares
-    /// `vGHS` instead and the second `terminate` reverts (37 kills). It is the ONLY test the
+    /// closes `NGN` too and the refusal never comes (2 kills); `min(share, capacity)` spares
+    /// `GHS` instead and the second `terminate` reverts (37 kills). It is the ONLY test the
     /// first of those two reaches besides `readsTheSameBookedTotal`.
     function test_terminate_closesEvenTheEntryStage3aAsksNothingOf() public {
-        bytes32 drained = _fundedCurrency(ZETA_HALF, "vNGN", MINT_IN);
-        bytes32 funded = _fundedCurrency(ZETA_HALF, "vGHS", MINT_IN_2);
+        bytes32 drained = _fundedCurrency(ZETA_HALF, "NGN", MINT_IN);
+        bytes32 funded = _fundedCurrency(ZETA_HALF, "GHS", MINT_IN_2);
         meta.deployIdle(_idle());
         meta.removeDepth(drained, _capacity(drained) * 1e12);
         bytes32[] memory ids = _ids(drained, funded);
         _impairTo(_vaultClaim(ids) + _capacityTotal() + SHORTFALL, ids);
 
-        assertEq(_capacity(drained), 0, "vNGN is at its floor, so the split apportions it nothing");
+        assertEq(_capacity(drained), 0, "NGN is at its floor, so the split apportions it nothing");
         assertGt(meta.residualDepth(drained), 0, "not vacuous: the old form still reports depth on it");
         assertEq(meta.realizationShare(drained), 0, "and its share really is zero, not merely small");
-        assertGt(meta.realizationShare(funded), _capacity(funded), "while vGHS is asked past its own gauge");
+        assertGt(meta.realizationShare(funded), _capacity(funded), "while GHS is asked past its own gauge");
         assertGt(_capacityTotal(), 0, "and a denominator exists, which is what makes the split meaningful");
 
         // AND THE RAISE CLOSES BOTH, WHICH IS A BEHAVIOUR CHANGE D93 CARRIES RATHER THAN A BUG.
@@ -2109,15 +2107,15 @@ contract TerminationTest is ForkFixture {
     /// every VFE the stage had just exhausted: `markYield` refuses, `realizeForLoss` refuses, and
     /// there is no other door onto the residual.
     /// @dev THE SECOND TERMINATION RESTATES THE IMPAIRMENT rather than inheriting it. Closing
-    /// `vNGN` collapses its Vault share through the hub to the float, which GROWS `A_U` and with
+    /// `NGN` collapses its Vault share through the hub to the float, which GROWS `A_U` and with
     /// it the claim the FIRST guard half measures against -- so the sibling's door is re-opened
     /// deliberately instead of assumed to have survived.
     /// @dev Killed by: dropping the `capacity == 0` arm, which forwards `NoLiquidCapacity` and
     /// reverts both terminations; by reading the demand there as zero, which refuses both with
     /// `LiquidCapacityCovers(0, 0)`.
     function test_terminate_closesTheVfesStage3aDrainedFlat() public {
-        bytes32 a = _fundedCurrency(ZETA_HALF, "vNGN", MINT_IN);
-        bytes32 b = _fundedCurrency(ZETA_HALF, "vGHS", MINT_IN_2);
+        bytes32 a = _fundedCurrency(ZETA_HALF, "NGN", MINT_IN);
+        bytes32 b = _fundedCurrency(ZETA_HALF, "GHS", MINT_IN_2);
         meta.deployIdle(_idle());
         bytes32[] memory ids = _ids(a, b);
         _impairTo(_vaultClaim(ids) + _capacityTotal() + SHORTFALL, ids);
@@ -2374,8 +2372,8 @@ contract TerminationTest is ForkFixture {
         uint256 tookA = hubA - meta.currency(liveA).hU;
         uint256 tookB = hubB - meta.currency(liveB).hU;
         assertEq(tookA + tookB, HUB_PUSH, "the stage absorbed exactly what the float left it");
-        assertApproxEqAbs(tookA, Math.mulDiv(HUB_PUSH, eA, eA + eB), 1, "vGHS paid its share of the LIVE escrow");
-        assertApproxEqAbs(tookB, Math.mulDiv(HUB_PUSH, eB, eA + eB), 1, "vKES paid its own, against the same total");
+        assertApproxEqAbs(tookA, Math.mulDiv(HUB_PUSH, eA, eA + eB), 1, "GHS paid its share of the LIVE escrow");
+        assertApproxEqAbs(tookB, Math.mulDiv(HUB_PUSH, eB, eA + eB), 1, "KES paid its own, against the same total");
         assertEq(navBefore - meta.navL(), residual, "navL reads across the closed entry and fell by the absorption");
     }
 

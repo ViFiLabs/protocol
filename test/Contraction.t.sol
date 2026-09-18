@@ -82,17 +82,16 @@ contract ContractionTest is ForkFixture {
 
     function _createNgn() internal returns (bytes32) {
         _fillFloat(GENESIS_FLOAT);
-        return _createCurrency("vNGN", PROVISION);
+        return _createCurrency("NGN", PROVISION);
     }
 
     /// @dev One mined hook per currency: `BaseCustomCurve` binds a single `PoolKey`, so a
     /// second currency cannot reuse the first's. `hook` keeps the most recent.
-    function _createCurrency(string memory symbol, uint256 provision) internal returns (bytes32) {
+    function _createCurrency(string memory code, uint256 provision) internal returns (bytes32) {
         hook = _deployHookFor(SSAMM_A);
         return factory.createCurrency(
             ViFiFactory.CurrencyParams({
-                name: string.concat("ViFi ", symbol),
-                symbol: symbol,
+                code: code,
                 rwaFiat: Addresses.CNGN,
                 rateSource: rateSource,
                 issuer: issuer,
@@ -349,7 +348,7 @@ contract ContractionTest is ForkFixture {
 
     function _createPartialFillCurrency() internal returns (bytes32) {
         _fillFloat(GENESIS_FLOAT);
-        return _createCurrency("vGHS", PARTIAL_FILL_PROVISION); // standard PREMIUM/BUFFER
+        return _createCurrency("GHS", PARTIAL_FILL_PROVISION); // standard PREMIUM/BUFFER
     }
 
     /// @dev A big bare mint via the test harness (never touches the pool) parks at least

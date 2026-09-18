@@ -105,19 +105,18 @@ contract MintTest is ForkFixture {
 
     function _createNgn() internal returns (bytes32) {
         _fillFloat(GENESIS_FLOAT);
-        return _createCurrency("vNGN", PROVISION);
+        return _createCurrency("NGN", PROVISION);
     }
 
     /// @dev Constructs one currency against an already-filled float, so a test that wants
     /// two of them does not refill between the pair.
     /// @dev One mined hook per currency: `BaseCustomCurve` binds a single `PoolKey`, so a
     /// second currency cannot reuse the first's. `hook` keeps the most recent.
-    function _createCurrency(string memory symbol, uint256 provision) internal returns (bytes32) {
+    function _createCurrency(string memory code, uint256 provision) internal returns (bytes32) {
         hook = _deployHookFor(SSAMM_A);
         return factory.createCurrency(
             ViFiFactory.CurrencyParams({
-                name: string.concat("ViFi ", symbol),
-                symbol: symbol,
+                code: code,
                 rwaFiat: Addresses.CNGN,
                 rateSource: rateSource,
                 issuer: issuer,
@@ -363,8 +362,8 @@ contract MintTest is ForkFixture {
     /// the wrong entry's denominator lands on a different number here.
     function test_mint_raisesNavLForEveryCurrencySeparately() public {
         _fillFloat(GENESIS_FLOAT);
-        bytes32 a = _createCurrency("vNGN", PROVISION);
-        bytes32 b = _createCurrency("vGHS", PROVISION_2);
+        bytes32 a = _createCurrency("NGN", PROVISION);
+        bytes32 b = _createCurrency("GHS", PROVISION_2);
         uint256 navBefore = meta.navL();
 
         _mint(a, MINT_IN);
@@ -372,8 +371,8 @@ contract MintTest is ForkFixture {
         assertApproxEqAbs(navMid - navBefore, MINT_IN, 2, "the first currency's mint is booked");
 
         _mint(b, MINT_IN_2);
-        emit log_named_uint("navL rise on vNGN (10k in)", navMid - navBefore);
-        emit log_named_uint("navL rise on vGHS (4k in) ", meta.navL() - navMid);
+        emit log_named_uint("navL rise on NGN (10k in)", navMid - navBefore);
+        emit log_named_uint("navL rise on GHS (4k in) ", meta.navL() - navMid);
         assertApproxEqAbs(meta.navL() - navMid, MINT_IN_2, 2, "and the second's, against its own entry and its own D");
         assertApproxEqAbs(
             meta.navL() - navBefore, MINT_IN + MINT_IN_2, 3, "the whole rise is the sum, not twice either term"
@@ -418,21 +417,21 @@ contract MintTest is ForkFixture {
     /// the right answer either.
     function test_mint_booksEveryCurrencysEscrowSeparately() public {
         _fillFloat(GENESIS_FLOAT);
-        bytes32 a = _createCurrency("vNGN", PROVISION);
-        bytes32 b = _createCurrency("vGHS", PROVISION_2);
+        bytes32 a = _createCurrency("NGN", PROVISION);
+        bytes32 b = _createCurrency("GHS", PROVISION_2);
         _mint(a, MINT_IN);
         _mint(b, MINT_IN_2);
 
         uint256 sA = meta.currency(a).sU;
         uint256 sB = meta.currency(b).sU;
-        emit log_named_uint("S_U(vNGN)", sA);
-        emit log_named_uint("S_U(vGHS)", sB);
+        emit log_named_uint("S_U(NGN)", sA);
+        emit log_named_uint("S_U(GHS)", sB);
         emit log_named_uint("A_U      ", meta.aU());
 
         // Each entry books its OWN dollars: its whole provision (mint leg plus the buffer
         // P6 deploys into its purse) plus its own mint, and nothing of the other's.
-        assertEq(sA, PROVISION + MINT_IN, "vNGN's escrow is its whole provision plus its own mint");
-        assertEq(sB, PROVISION_2 + MINT_IN_2, "vGHS's escrow is its whole provision plus its own mint");
+        assertEq(sA, PROVISION + MINT_IN, "NGN's escrow is its whole provision plus its own mint");
+        assertEq(sB, PROVISION_2 + MINT_IN_2, "GHS's escrow is its whole provision plus its own mint");
         assertTrue(sA != sB, "the two terms are unequal, so neither can stand in for the sum");
 
         // The registry holds two entries, not one written twice -- which is also what makes
@@ -525,7 +524,7 @@ contract MintTest is ForkFixture {
     /// fail cleanly rather than mint a second currency's legs or read a zeroed entry and
     /// call into a zero-address rate source.
     function test_mint_revertsForUnregisteredId() public {
-        bytes32 id = keccak256("NGN");
+        bytes32 id = keccak256("NOPE");
         fundUSDC(router, MINT_IN);
         vm.startPrank(router);
         IERC20(Addresses.USDC).approve(address(meta), MINT_IN);
@@ -546,7 +545,7 @@ contract MintTest is ForkFixture {
         MetaVifi unbound = _deployCore();
         assertEq(unbound.router(), address(0), "no router bound yet");
         vm.expectRevert(MetaVifi.NotRouter.selector);
-        unbound.expansion(keccak256("vNGN"), MINT_IN, address(this));
+        unbound.expansion(keccak256("NGN"), MINT_IN, address(this));
     }
 
     /// @dev Only the address that deployed the core may bind the router -- not an arbitrary

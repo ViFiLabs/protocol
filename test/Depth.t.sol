@@ -88,15 +88,14 @@ contract DepthTest is ForkFixture {
     }
 
     /// @dev One mined hook per currency: `BaseCustomCurve` binds a single `PoolKey`.
-    function _createCurrency(string memory symbol, uint256 provision, address src, uint256 premium)
+    function _createCurrency(string memory code, uint256 provision, address src, uint256 premium)
         internal
         returns (bytes32)
     {
         hook = _deployHookFor(SSAMM_A);
         return factory.createCurrency(
             ViFiFactory.CurrencyParams({
-                name: string.concat("ViFi ", symbol),
-                symbol: symbol,
+                code: code,
                 rwaFiat: Addresses.CNGN,
                 rateSource: src,
                 issuer: issuer,
@@ -117,7 +116,7 @@ contract DepthTest is ForkFixture {
 
     function _genesis() internal returns (bytes32 id) {
         _fillFloat(GENESIS_FLOAT);
-        id = _createCurrency("vNGN", PROVISION, rateSource, PREMIUM);
+        id = _createCurrency("NGN", PROVISION, rateSource, PREMIUM);
         // The float leg, because genesis no longer leaves anything here to spend: the buffer
         // now completes its journey to `C_U` inside `registerCurrency` (the P6 half of canon's
         // Definition 10 composite), so a hub-funded passage has to be funded.
@@ -275,7 +274,7 @@ contract DepthTest is ForkFixture {
     function test_addDepth_movesNavLByTheDilutionOfTheCirculatingClaimWhenTheRateHasMoved() public {
         ControlledRateSource src = new ControlledRateSource(1_000e18);
         _fillFloat(GENESIS_FLOAT);
-        bytes32 id = _createCurrency("vCTL", PROVISION, address(src), 50e18);
+        bytes32 id = _createCurrency("CTL", PROVISION, address(src), 50e18);
         meta.pushToHub(id, GENESIS_HUB); // the float leg, for `_genesis`'s reason
 
         src.setRate(2_000e18); // O_R now above P_R: the currency has devalued
@@ -316,7 +315,7 @@ contract DepthTest is ForkFixture {
 
     function test_addDepth_revertsForAnUnknownCurrency() public {
         _fillFloat(GENESIS_FLOAT);
-        bytes32 id = keccak256("vNOPE");
+        bytes32 id = keccak256("NOPE");
         vm.expectRevert(abi.encodeWithSelector(MetaVifi.UnknownCurrency.selector, id));
         meta.addDepth(id, 1e6);
     }
@@ -469,7 +468,7 @@ contract DepthTest is ForkFixture {
     }
 
     function test_removeDepth_revertsForAnUnknownCurrency() public {
-        bytes32 id = keccak256("vNOPE");
+        bytes32 id = keccak256("NOPE");
         vm.expectRevert(abi.encodeWithSelector(MetaVifi.UnknownCurrency.selector, id));
         meta.removeDepth(id, 1e18);
     }

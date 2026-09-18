@@ -75,7 +75,7 @@ interface IMetaVifi {
      * @dev    Emitted exactly once per currency. `MetaVifi.terminate` is the only writer of the
      *         `terminated` flag and refuses a second pass, so this event is the terminal edge of
      *         a currency's lifecycle rather than a state that can be re-entered.
-     * @param  id        The currency, as `keccak256(bytes(symbol))`.
+     * @param  id        The currency, as `keccak256(bytes(code))` over its fiat code.
      * @param  lockedD   The terminal rate-lock, canon's valuation denominator `D = P_R + rho`
      *                   (Definition 4, `:170`), WAD. It is `D` and NOT the oracle print `O_R`:
      *                   the claim it settles is `V_F(W_F) = W_F/D`, and `O_R` appears in no
