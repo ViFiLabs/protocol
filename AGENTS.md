@@ -1,6 +1,6 @@
 # AGENTS.md - ViFi
 
-> Working guide for this repository, for humans and AI agents alike: how we build here. It currently covers code style, testing, deployment, and tooling, plus issue, commit, and pull-request hygiene; Resources, Technical Docs, and Specs are stubbed at the end and filled in as the project grows.
+> Working guide for this repository, for humans and AI agents alike: how we build here. It currently covers code style, testing, releases, deployment, and tooling, plus issue, commit, and pull-request hygiene; Resources, Technical Docs, and Specs are stubbed at the end and filled in as the project grows.
 
 ---
 
@@ -319,7 +319,20 @@ Layout - three subfolders, load-bearing `.s.sol` vs `.sol` distinction:
 - `protocol-merge-gate` (`buildspecs/merge.yml`) - push to `main`: the same build, format and event-surface checks, plus the heavy `ci` fuzz/invariant profile.
 - `protocol-coverage` (`buildspecs/coverage.yml`) - every PR: `forge coverage` with a hard 90% line floor over `src/` (`test/` and `script/` filtered out).
 - `checks` (`.github/workflows/checks.yml`) - every PR: the conventional PR-title check, same scopes as the commit-lint hook.
-- Deferred pending GitHub write-back (protocol#5 decision): the coverage PR comment, release-please (protocol#10). Releases are manual until then.
+- `release-please` (`.github/workflows/release-please.yml`) - push to `main`: opens or updates the release PR, and publishes the release when that PR merges (see **Releases** below).
+- Deferred pending GitHub write-back (protocol#5 decision): the coverage PR comment.
+
+---
+
+## Releases
+
+> How a version gets cut. Releases are derived from the commit history, never hand-written: the same Conventional Commit grammar that gates commits and PR titles decides the version bump and the changelog entry.
+
+- **release-please owns versions and the changelog.** Every push to `main` re-computes the pending release. The result is a standing release PR titled `chore: release X.Y.Z` that bumps `.release-please-manifest.json` and `version.txt` and writes the entries into `CHANGELOG.md`. Merging it tags the merge commit `vX.Y.Z` and publishes the GitHub release; nothing else creates a tag.
+- **The changelog is commit-granular.** We merge rather than squash, so each releasable commit on a merged branch becomes its own entry. `feat` (Features), `fix` (Bug Fixes), `perf` (Performance) and `revert` (Reverts) are published; the remaining types are hidden from the changelog but still released against. Breaking changes (`!` or a `BREAKING CHANGE:` footer) always appear.
+- **Pre-1.0, a breaking change bumps the minor.** `bump-minor-pre-major` holds the major at 0 while the protocol is unaudited, so `feat(vfe)!:` moves `0.1.0` to `0.2.0`, not `1.0.0`. Removing that setting is the deliberate act of declaring a 1.0 line.
+- **Settings live in `release-please-config.json`**, the current version in `.release-please-manifest.json`, mirrored in `version.txt` for readers that want the bare string. Edit the config, never the version files by hand.
+- **Deploy only from a version-tagged commit.** A deployment MUST target a commit carrying a release tag (`vX.Y.Z`), which is the changelog-backed record of exactly what shipped. Check the tag out (`git checkout vX.Y.Z`) and deploy from there; never deploy an untagged `main` commit, a feature branch, or an arbitrary hash.
 
 ---
 
