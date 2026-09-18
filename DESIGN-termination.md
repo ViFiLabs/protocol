@@ -125,15 +125,32 @@ swaps, silent about the touch, which moves `aU` by the whole take. Bounding the 
 against custody is a change to the vault seam rather than to termination, so it is named here
 and not built here.
 
-**Measured, and the reason #180 is a correctness blocker rather than tidying.** The forced door
-closes with about half the loss still unbooked. At the audited state the gap `M_U - value(AUM)`
-is 99,935.37 before the raise; the raise realizes 48,917.37 and leaves 51,018.00. The raise books
-only what it *raised* — the Vault claim's own absorption, the float and the escrow buckets, belongs
-to `markYield`, which the forced path never calls and which would refuse. Two consequences follow.
-`unrealized` under-reports it badly, returning 2 raw units against that 51,018.00 gap, because it
-measures the remainder past the Vault claim rather than the whole gap. And the custody bound
-carries the consequence alone: after the close the float ledger stood at 51,570.63 against custody
-of 11,064.63, and `maxDraw()` would have returned all of it. It now returns 552.63.
+**Measured wrong the first time, and the error is worth keeping.** This paragraph used to read
+"the forced door closes with about half the loss still unbooked", and called #180 a correctness
+blocker on that basis. The measurement behind it stopped one transaction too early: it read the gap
+immediately after the raise and never asked what the next `markYield` does with it.
+
+It books it, exactly. At the audited state the gap `M_U - value(AUM)` is 99,935.37 before the
+raise; the raise realizes 48,917.37 and leaves 51,018.00 — and then a single `markYield` absorbs
+that whole remainder junior-first, taking the float from 51,570.63 to 552.63, landing `M_U` on
+`value(AUM)` to the unit and `navL` at 1,052.63, which is canon's junior-first ordering. The
+residual was unbooked for exactly one transaction, and `maxDraw()`'s custody bound already reported
+the post-mark float, 552.63, *during* that window — so the window was never a window in which the
+float could leave. The `unrealized` under-reporting claim fell with the same measurement: the
+number reports the remainder past the Vault claim, and the float covers that remainder here.
+
+**What the error was, since a doc that quietly loses a wrong claim teaches nobody.** A revert
+between two permissionless steps is a HANDOFF, not a fault detection. `markYield`'s refusal was
+saying "I cannot cover this from the ledger, go raise it", and reading it as a dead end is what
+produced the over-claim. Reading it correctly is also what shrank #180 enough to land here: see
+Task 3b in the plan.
+
+**The state that genuinely does not book is a different one, and #180 does not close it either.**
+An impairment past the whole Vault claim — every venue closed, every gauge flat, the float and all
+three escrow stages spent — leaves 3,894.74 that nothing in this build can absorb. Before #180 that
+state reverted forever; it now reports forever. It belongs to canon's stage 4 (Beta, `B_U`) and
+stage 5 (the fiat write-down), neither of which exists here: **#184**, whose entry point is the
+case B limitation test in `test/Termination.t.sol`, written to be inverted once those stages land.
 
 **Two behaviour changes the split carries, both deliberate.** A VFE the apportionment asks nothing
 of now closes alongside one asked past its gauge, because the door runs after the sweep and the

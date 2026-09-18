@@ -762,8 +762,11 @@ contract TerminationTest is ForkFixture {
         assertTrue(meta.currency(b).terminated, "and its sibling, at the same flat denominator");
     }
 
-    /// @dev CASE B, PINNED AS A LIMITATION: AN IMPAIRMENT PAST THE WHOLE VAULT CLAIM STAYS
-    /// UNBOOKED, and no ordering of the mark and the raise changes that. The Vault claim is the
+    /// @dev CASE B, PINNED AS A LIMITATION #184 INVERTS: AN IMPAIRMENT PAST THE WHOLE VAULT CLAIM
+    /// STAYS UNBOOKED, and no ordering of the mark and the raise changes that. This test asserts
+    /// today's floor, not a right answer -- when canon's stage 4 and stage 5 land, the 3,894.74
+    /// below becomes zero and every assertion here flips. It is #184's entry point: start by
+    /// inverting this, and the figures are the state that motivated the issue. The Vault claim is the
     /// float plus every escrow stage; past it canon hands the residual to stage 4 (Beta, `B_U`) and
     /// then stage 5 (the fiat write-down, "a payment rule, not a bucket decrement"), and this build
     /// has neither. Filed as #184.
