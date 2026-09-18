@@ -2448,6 +2448,17 @@ contract MetaVifi is IMetaVifi {
         // already running -- the collateral door fires from inside the raise -- or it is the
         // caller's next move; escalating from here would re-enter the raise that is closing this
         // very entry.
+        //
+        // THE DROPPED REPORT LEAVES NO LOG, WHICH IS #186. The FACT survives: `maxDraw() < aU` is
+        // exactly `residual > 0`, and `M_U - value(AUM)` reads off public getters at any block. What
+        // is missing is a record of the MOMENT a door closed over a known shortfall, and the field
+        // does not belong on `Terminated` -- that event is per-currency while the number is
+        // registry-wide, so one sweep would emit the same fact once per closed entry.
+        //
+        // AND THE MARK IS PER ENTRY, WHICH IS QUADRATIC IN THE REGISTRY (#185): a sweep closing `n`
+        // currencies runs `n` marks, each enumerating every VFE through a Newton solve and a pool
+        // read. Not reachable at this registry's size, and hoisting it changes what this function
+        // guarantees on its own, so it is scoped there rather than folded in here.
         (, aU,) = WaterfallLib.markYield(currencies, currencyIds, aycMarked, aU, usdc, adapter);
         Currency storage c = _currency(id);
         (vaultTake, aU) = TerminationLib.terminate(poolManager, positionManager, c, id, aU, dMark(id));
