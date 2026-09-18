@@ -341,9 +341,10 @@ contract MetaVifi is IMetaVifi {
     /// @notice v4's `PositionManager`. Every vpAMM position is minted through it and
     /// held by this contract as the ERC-721 it hands back, so this is the periphery the
     /// core's custody now runs through rather than a contract it merely knows about.
-    /// @dev INTERNAL, unlike `poolManager` above, and the asymmetry is measured rather than
-    /// an oversight: nothing in `src/` or `test/` ever read this through its getter.
-    IPositionManager internal immutable positionManager;
+    /// @dev PUBLIC, like `poolManager` above, because `RT` reads both off this contract in its
+    /// own constructor to build the custody set its transfer rule enforces (`RT.sol:47`). The
+    /// getter was internal while nothing in `src/` or `test/` read it; the reserve leg does.
+    IPositionManager public immutable positionManager;
 
     address internal immutable deployer;
 

@@ -54,7 +54,11 @@ library CoreLib {
     /// USDC 6 dp. `S_R` is the redemption supply, which the R-location invariant
     /// `S_R = X_R + Z_R` (`:150`) makes exactly `rt.totalSupply()` — asserted after every
     /// operation that moves R, so this reads a number the contract already guards rather
-    /// than a balance a donation could move (RT mints and burns are core-only, `RT.sol:19`).
+    /// than a balance a donation could move. What makes that true is `RT`'s custody rule
+    /// (`RT.sol:_update`): only the core, the `PoolManager` and the `PositionManager` may hold
+    /// the reserve leg, so no outsider can move `balanceOf(poolManager)`. Gating mint and burn
+    /// alone would NOT have been enough — it fixes the supply, while the assertion's other term
+    /// is a balance, and transfers move balances.
     /// @dev IT IS DERIVED, NOT STORED, AND THAT IS CANON RATHER THAN A SHORTCUT. `C_U` is not
     /// one of the four escrow terms — the identity is `E_U = S_U + Q_U + B_U + H_U` (`:147`)
     /// and Theorem 1 prints `Delta C_U` AFTER the bar for exactly that reason (`:596`). Every
