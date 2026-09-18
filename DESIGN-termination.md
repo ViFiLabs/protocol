@@ -38,6 +38,7 @@ is already closed, which is `main` today.
 | D94 | **`claimFiat` is a direct call, not a lock-plan operation** | Canon makes it a "lock-only delta primitive… the one lock-plan operation live on a terminated currency" (`vificore:1562`). `main` has no flash accounting at all — no `unlock`, no `unlockCallback`, no transient storage — so the canonical shape has nothing to attach to. It settles USDC directly and returns the amount. Recorded as a divergence, not an omission |
 | D95 | **`claimRent` needs accounting that does not exist yet, and it spans two contracts** | `bU` accrues per currency (`MetaVifi.sol:1176`), but canon's rent claim is `claimable_i = g_i·a_B − d_i` (`core-maths.md:545`), and neither the accumulator `a_B` nor the per-holder debt `d_i` exists. The shares `g_i` live in `SSAMMHook`, not the core. So the claim needs new state in `MetaVifi` and a read of the hook's share ledger |
 | D96 | **`claimRent` carries no lifecycle gate** | Canon makes rent status-invariant: live rent while active, residual rent after termination, because the fee accrual freezes at the flip and `bU` survives the unwind, excluded from the vault's take (`vificore:473-481`). So it sits in the claim family by grammar while not being an exit function. It is pause-gated, because it is a USDC outflow |
+| D98 | **`_runTermination` performs canon's final mark first, before the rate lock** | Audited on this branch: nothing on the termination path marks. `MetaVifi.terminate`'s body is three statements — read the flag, evaluate a guard, call the library — and neither it nor `TerminationLib.terminate` calls `markYield`. Three independent canon sources put the mark first: `core-maths.md:859` ("accrued yield is marked (P4), the vFiat rate is **locked**"), `termination.md:127-128` (① accrual mark, then ② rate-lock), and `vificore:1546` ("a final mark, `lockedRate = pR`, balanced unwind"). **The omission decides who eats the loss.** The touch ends `aU += vaultTake`, `maxDraw()` returns `aU` outright, and `drawFloat` bounds itself on `maxDraw()` alone, consulting neither `value(AUM)` nor `M_U`. Measured from one state, two orderings: mark first and the Vault absorbs, `navL` falling from ~$100,988 to ~$1,052, which is Theorem 2 Step 3's junior-first ordering (`core-maths.md:875`); draw first and the Vault leaves with ~$100,488, after which the mark finds nothing to book. Same state, same two calls, opposite seniority outcome, decided by which keeper transaction lands first. Marking inside the process removes the race |
 | D97 | **`claimBook` wraps a path that already works** | The Guarantor's in-kind claim is not missing on `main`: `SSAMMHook`'s removal path is gated only on the caller's own share balance, with no status read and no core coupling, so a Guarantor can already burn shares for their pro-rata slice of both reserves at any time, including after termination. Canon's gap — its release branch sits behind `whenActive` — does not transfer, because our book lives in the hook rather than the core. `claimBook` gives that path a name of our own; it adds no capability |
 
 ## The seven functions
@@ -67,6 +68,7 @@ DOORS
 THE PROCESS
 
   MetaVifi._runTermination(id)                   NEW · internal · no modifiers
+    ├─ WaterfallLib.markYield(...)               the final mark, FIRST (D98)
     └─ TerminationLib.terminate(poolManager, positionManager, c, id, aU, dMark(id))
          └─ CoreLib.assertRLocation(poolManager, c)
 
@@ -113,6 +115,15 @@ protocol does not hold. Every claim then divides by that denominator. **This exi
 and predates both this milestone and #172.** Building claim paths over a manipulable lock is
 building on sand, so the module's claim half should not land before the mark is sound. The fix's
 shape — derive the mark from the position rather than spot, or gate the pool — is being costed.
+
+**A second defect the mark's placement does not close.** Marking inside the process removes the
+ordering race, but `maxDraw()` still returns `aU` outright and `drawFloat` still consults no
+custody bound. Post-touch that read overstated `value(AUM)` roughly ninefold in the audited
+state, with the senior escrow standing behind it. `DESIGN.md:948` records the reassurance that
+"`availableWithdrawLimit` is bounded by `maxDraw() = aU`, and no swap moves `aU`" — true about
+swaps, silent about the touch, which moves `aU` by the whole take. Bounding the float boundary
+against custody is a change to the vault seam rather than to termination, so it is named here
+and not built here.
 
 **Still open:** whether `markYield` should escalate rather than reverting, which is what canon's
 "fires inside `mark`'s negative branch" actually asks for; and door precedence when two are due
