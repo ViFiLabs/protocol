@@ -548,10 +548,15 @@ contract GovernanceGatesTest is ForkFixture {
     }
 
     /// @dev Canon's permissionless and pointer-gated doors: the set that is ungated ON PURPOSE.
+    /// @dev `declareTermination` IS IN IT WHILE BEING ROLE-GATED, the same shape
+    /// `deployHubToHeadroom` has: its gate is `onlyCuratorWithGuardianCosign`, a two-party
+    /// predicate `AccessManager` cannot express, since the table maps one selector to one role and
+    /// says nothing about a co-sign. Mapping it as well would put a second, separately-rotatable
+    /// answer on the same door -- and one that ignored the Guardian's half.
     function _isDeliberatelyUngated(bytes4 selector) internal pure returns (bool) {
         return selector == MetaVifi.expansion.selector || selector == MetaVifi.contraction.selector
             || selector == MetaVifi.putFloat.selector || selector == MetaVifi.drawFloat.selector
-            || selector == MetaVifi.registerCurrency.selector || selector == MetaVifi.terminate.selector
+            || selector == MetaVifi.registerCurrency.selector || selector == MetaVifi.declareTermination.selector
             || selector == MetaVifi.realizeForLoss.selector || selector == MetaVifi.markYield.selector
             || selector == MetaVifi.convertExcessHeadroom.selector;
     }

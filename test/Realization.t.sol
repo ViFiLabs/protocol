@@ -278,14 +278,36 @@ contract RealizationTest is ForkFixture {
     /// the pro-rata predicate is registry-wide, so the impairment has to exceed what ALL THREE
     /// entries together could raise before any one of them is asked past its own capacity. There
     /// is deliberately no second way to set the flag.
+    /// @dev The governance door's two halves, held by two DISTINCT addresses so a fixture cannot
+    /// pass with the gate deleted. `Termination.t.sol` carries the same pair.
+    function _cosign(bytes32 id) internal {
+        address guardian = makeAddr("guardian");
+        governance.grantRole(governance.GUARDIAN_ROLE(), guardian, 0);
+        vm.prank(guardian);
+        meta.cosignTermination(id);
+    }
+
+    function _appointCurator() internal returns (address curator) {
+        curator = makeAddr("curator");
+        governance.grantRole(governance.CURATOR_ROLE(), curator, 0);
+    }
+
     function _terminatedAmongTwoLive() internal returns (bytes32 dead, bytes32 liveA, bytes32 liveB) {
         dead = _fundedCurrency(ZETA_HALF, "vNGN", MINT_IN);
         liveA = _fundedCurrency(ZETA_HALF, "vGHS", MINT_IN_2);
         liveB = _fundedCurrency(ZETA_HALF, "vKES", MINT_IN_3);
         meta.deployIdle(_idle());
+        // THE DECLARED DOOR, NOT THE COLLATERAL ONE, AND THE ORDER IS WHY. The collateral door is
+        // internal now and fires from the raise over the WHOLE registry (D93), so an impairment
+        // large enough to open it for `dead` closes its siblings in the same call -- and this
+        // fixture exists to leave two of them live. So the closure is declared first, on a solvent
+        // protocol, and the impairment follows it. The terminal state is identical either way: the
+        // doors differ in their guards and share one process.
+        _cosign(dead);
+        vm.prank(_appointCurator());
+        meta.declareTermination(dead);
         bytes32[] memory ids = _ids(dead, liveA, liveB);
         _impairTo(_vaultClaim(ids) + meta.liquidCapacityTotal() + SHORTFALL, ids);
-        meta.terminate(dead);
     }
 
     /*  the gauge  */

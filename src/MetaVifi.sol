@@ -350,38 +350,33 @@ contract MetaVifi is IMetaVifi {
     /// `ForcedRealizationRequired` above and carries the same two numbers, so a caller can see
     /// which side of the boundary the protocol is on from either error.
     error ForcedRealizationNotRequired(uint256 residual, uint256 vaultClaim);
-    /// @notice `terminate`'s second refusal: stage 3a's pro-rata split asks this VFE for `share`
-    /// and its liquid capacity `z* + r*` covers it, so it can raise what it is asked for through
-    /// P8 without dipping into the `Delta^max_R` reserve — still "a functioning venue"
-    /// (`core-maths.md:429`), and `realizeForLoss` is the instrument, not termination.
-    /// @notice `share` IS THE APPORTIONED DEMAND AND NOT THE WHOLE UNMET RESIDUAL.
-    /// `realizationShare(id)` publishes the same number in a `view`, and
-    /// `capacity` is `liquidCapacity(id)`; a caller reading `(0, 0)` is being told this entry has
-    /// no capacity AND is being asked for nothing, because the registry covers the loss elsewhere.
-    error LiquidCapacityCovers(uint256 capacity, uint256 share);
     /// @notice `realizeForLoss`'s second refusal: the residual is past the whole Vault claim,
     /// but canon's effective gauge `z* + r*` (`core-maths.md:774`) sums to ZERO over the live
     /// registry, so there is no liquid position equity for a pro-rata split to apportion. It is
-    /// not the same statement as `LiquidCapacityCovers`, which says one VFE can still cover its
-    /// own share; this says the whole of stage 3a is spent, and what is left of `unmet` belongs
-    /// to the doors past it -- `terminate` per VFE, then canon's stages 4 and 5.
+    /// not the same statement as the skip inside `_forceTermination`, which says one VFE can still
+    /// cover its own share; this says the whole of stage 3a is spent, and what is left of `unmet`
+    /// belongs to the doors past it -- the collateral door the raise fires itself, then canon's
+    /// stages 4 and 5.
     error NoLiquidCapacity(uint256 unmet);
-    /// @notice `terminate` is a one-way edge: it is the only writer of `Currency.terminated` and
-    /// there is no un-terminate. A second pass would re-snapshot `lockedD` against a `D` the
-    /// first pass fixed, re-emit, and sweep whatever headroom had accrued since -- none of which
-    /// canon has a row for.
-    error AlreadyTerminated(bytes32 id);
+    /// @notice `declareTermination` was called on a currency no Guardian has co-signed. Canon's
+    /// governance door is two-party (`vificore:159`), and the co-sign is the half that is missing
+    /// rather than the caller.
+    /// @notice IT IS A DISTINCT ERROR FROM `NotAuthorized` SO THE TWO HALVES ARE TELLABLE APART. A
+    /// Curator meeting this one knows the door is un-armed and that the Guardian has to act; a
+    /// caller meeting `NotAuthorized` knows the door is armed and they are the wrong principal.
+    error NotCosigned(bytes32 id);
     /// @notice Every OPERATING door onto a terminated VFE, refused by name from the one place
     /// that throws it, the `notTerminated` modifier below. Canon closes the
     /// venue outright -- a VFE past the collateral-driven stage "is no longer a functioning
     /// venue and terminates" (`core-maths.md:429`) -- and Theorem 2 holds what is left "static
     /// awaiting collection" (`:848`), so there is no row left for an issuance, an exit, a hub
     /// move or a depth change to book against.
-    /// @notice IT IS A SECOND ERROR RATHER THAN `AlreadyTerminated` ABOVE, AND THE TWO SAY
-    /// DIFFERENT THINGS. `AlreadyTerminated` is idempotency on the terminal edge itself: the
-    /// caller asked to close a venue that is already closed. This one is the operating surface
-    /// answering that the venue it was pointed at is gone. Collapsing them would make
-    /// `terminate`'s own refusal indistinguishable from `expansion`'s.
+    /// @notice IT NOW ALSO ANSWERS THE TERMINAL EDGE ITSELF, which is what retired the separate
+    /// `AlreadyTerminated`. Termination is one-way -- `_runTermination` is the only writer of
+    /// `Currency.terminated` and a second pass would re-snapshot `lockedD` against a `D` the first
+    /// pass fixed -- and the doors state that through `notTerminated(id)`, the same modifier the
+    /// operating surface carries. The collateral door does not answer at all: it SKIPS a closed
+    /// entry, because it runs inside a registry-wide sweep.
     error CurrencyTerminated(bytes32 id);
 
     IERC20 public immutable usdc;
@@ -772,6 +767,30 @@ contract MetaVifi is IMetaVifi {
         if (IVifiGovernance(i_governance).isCurator(msg.sender)) return;
         _onlyGovernance();
         _chargeAllocatorDefendBudget(id, _currency(id), amount);
+    }
+
+    /// @notice Canon's `onlyCuratorWithGuardianCosign` (`vificore:159`, `:1552`), the two-party gate
+    /// on the governance door: a Guardian co-sign already on record, spent by the Curator.
+    /// @dev THE CO-SIGN IS CHECKED FIRST AND IT IS ONE SLOAD, so a caller holding no role at all is
+    /// refused without the cross-contract read. It also makes the refusals distinguishable: an
+    /// un-armed door answers `NotCosigned`, a wrong caller answers `NotAuthorized` with the door's
+    /// own selector, which is the error every other gate on this contract uses.
+    /// @dev `isCurator` RATHER THAN `canCall`, deliberately, and for the defend gate's reason:
+    /// canon does not put termination in its timelocked set -- "registration, admission, cap step"
+    /// (`vificore:1754`) -- so reading `canCall` would make this door schedulable behind the
+    /// Curator's execution delay and unreachable without one. Membership ignores that delay.
+    /// @dev THE CO-SIGN IS NOT CONSUMED HERE, and cannot be: nothing clears `cosignedAtOf`. See
+    /// `cosignTermination` for the caveat that follows -- a co-sign is standing consent until the
+    /// currency terminates, which this door is what finally spends.
+    modifier onlyCuratorWithGuardianCosign(bytes32 id) {
+        _onlyCuratorWithGuardianCosign(id);
+        _;
+    }
+
+    /// @dev The gate's body, delegated out of the modifier in AGENTS.md section 6's shape.
+    function _onlyCuratorWithGuardianCosign(bytes32 id) internal view {
+        if (cosignedAtOf[id] == 0) revert NotCosigned(id);
+        if (!IVifiGovernance(i_governance).isCurator(msg.sender)) revert NotAuthorized(msg.sender, msg.sig);
     }
 
     /// @notice IT GATES THE DOORS AND NOT THE ROWS. `_mint`, `_mintLegs`, `_deployToHeadroom` and
@@ -1958,20 +1977,78 @@ contract MetaVifi is IMetaVifi {
         unrealized = remaining;
 
         emit Realized(residual, realized, unrealized);
+
+        // === AND THE STAGE FINISHES ITS OWN JOB (D93). Canon gives the collateral door no entry
+        // point: it IS "the forced-realization stage of `mark`'s negative branch" (`vificore:1546`),
+        // so what the raise could not cover closes here rather than waiting for an operator to
+        // notice and call a permissionless external per currency.
+        //
+        // AFTER THE WRITE-DOWN, NOT DURING THE PASSES. Closing mid-sweep would unwind a position the
+        // loop still means to pull from, and would move `liquidCapacityTotal()` under the
+        // apportionment the later entries are being sized by.
+        //
+        // EACH ENTRY IS ASKED SEPARATELY AND EVERY ANSWER IS A SKIP. `_forceTermination` reverts for
+        // no reason at all, which is what makes a registry-wide loop safe to put a door inside.
+        for (uint256 i = 0; i < n; i++) {
+            _forceTermination(currencyIds[i]);
+        }
     }
 
-    /// @notice Canon's Theorem 2 (`core-maths.md:856`) through the third of its three doors:
-    /// closes `id` for good — locks the rate, unwinds the whole vpAMM position balanced,
-    /// exercises the protocol's own parked fiat, and partitions the escrow into its three
-    /// claims. Returns the dollars the Vault's share collapsed to the float.
-    /// @dev IT IS `removeDepth`'s UNBOUNDED SIBLING AND REUSES ITS SHAPE. P8 pulls a slice
-    /// bounded by `S^res_R` (Definition 8, `:379`) and exercises it; this pulls the WHOLE
-    /// position and exercises everything the parked fiat can pay for. Termination IS the
-    /// authorization to go past `Delta^max_R`: the reserve exists to keep a LIVE venue able to
-    /// serve `W_F` through the pool, and canon's own boundary note is that "a currency whose
-    /// circulating fiat falls to zero retains no `W_F`-service reserve" (`:406`) — a venue that
-    /// has stopped quoting has stopped needing one either. The senior claim is not abandoned
-    /// with it; it moves off the pool and onto the escrow at the locked rate (Step 2, `:862`).
+    /// @notice Canon's governance door (D90): the Curator closing a currency against a Guardian
+    /// co-sign already on record. It asserts a fact outside the books -- the corridor has ended --
+    /// and nothing in the ledgers has to agree with it. Returns the dollars the Vault's share
+    /// collapsed to the float.
+    /// @dev IT IS TWO CALLS ON TWO EXISTING SURFACES, NOT A SIXTH ROLE (D74). Canon's role set is
+    /// five and contains no "terminator"; the co-sign is a GATE, not a principal. Both halves and
+    /// their refusals live in `onlyCuratorWithGuardianCosign`.
+    /// @dev IT IS THE ONE DOOR THAT MARKS. `markYield` refuses exactly where the COLLATERAL door
+    /// opens, so the mark can only sit on a door that does not turn on an impairment -- see
+    /// `_runTermination` for the measurement. Here a refusal is the right answer: a protocol that
+    /// cannot book its own losses must not lock a rate and pay claims against it, and the
+    /// Curator's recourse is `realizeForLoss` first.
+    /// @dev IT CARRIES NO `whenNotPaused`, for canon's reason: canon pause-gates only the theta
+    /// rule door (`vificore:1546`), and prints this door's own signature without it
+    /// (`vificore:1552`).
+    /// @param id The VFE to close.
+    /// @return vaultTake The dollars the Vault's share collapsed to the float, USDC 6 dp.
+    function declareTermination(bytes32 id)
+        external
+        notTerminated(id)
+        onlyCuratorWithGuardianCosign(id)
+        returns (uint256 vaultTake)
+    {
+        // === CANON'S FINAL MARK, AHEAD OF THE LOCK (`core-maths.md:859`), AND ONLY HERE. `markYield`
+        // refuses with `ForcedRealizationRequired` when the residual outruns the Vault claim, which
+        // is the COLLATERAL door's own precondition -- so a mark in the shared entry would revert
+        // that door whenever it is open (D98 as corrected; measured at 39 of 53 failing). This door
+        // asserts a fact outside the books on a protocol that is otherwise solvent, so here the
+        // mark can run, and a mark that cannot is a door that must not lock a rate.
+        (, aU) = WaterfallLib.markYield(currencies, currencyIds, aycMarked, aU, usdc, adapter);
+        return _runTermination(id);
+    }
+
+    /// @notice Canon's collateral door, which has no entry point of its own (D93): the
+    /// forced-realization stage of the mark's negative branch closes a VFE the raise could not
+    /// cover. Fired from `realizeForLoss`, once per entry, after the sweep.
+    /// @dev IT SKIPS, IT NEVER REVERTS, and that is the whole reason it is shaped as conditions
+    /// rather than guards. It runs inside a registry-wide sweep: a door that reverted because ONE
+    /// entry was not due would unwind the raise for every other. So each half of the old external
+    /// guard becomes a `return`.
+    /// @dev IT READS `_impairmentResidual` DIRECTLY AND NEVER `_realizationNeed`, which is the
+    /// same arithmetic with two reverts in it (`ForcedRealizationNotRequired`, `NoLiquidCapacity`).
+    /// Both fire in states this is called from -- the sweep moves the very inequality they test --
+    /// so calling `_realizationShare` here, as an earlier draft of the plan did, would revert the
+    /// whole raise at exactly the boundary the door exists for.
+    /// @dev BOTH ARMS OF CANON'S PREDICATE SURVIVE THE MOVE. A VFE closes when its pro-rata share
+    /// of the post-claim residual exceeds its own liquid capacity -- "must dip past its liquid
+    /// capacity into the `Delta^max_R` reserve" (`:429`) -- and, separately, when the whole live
+    /// registry is drained flat, where no share can be published at all and the old door's
+    /// zero-capacity arm answered instead.
+    /// @dev IT DOES NOT MARK. The raise it fires from has already written down what it realized
+    /// through `absorbStage(..., HubUsd)`, and a mark here would refuse for the reason
+    /// `declareTermination`'s docblock gives. What the raise does NOT book is the rest of the
+    /// impairment; see `maxDraw`, which is what stops the float leaving with it.
+    /// @param id The VFE the raise has just been unable to cover.
     /// @dev THE COLLATERAL ARM IS PERMISSIONLESS, and canon is the reason rather than a missing
     /// gate. `:429`: execution of this stage is "**mandatory and unvetoable** (keeper/Allocator
     /// mechanics): the stage exists to protect senior claimants, and seniority is not
@@ -2035,10 +2112,14 @@ contract MetaVifi is IMetaVifi {
     /// over-stating it asks a VFE for dollars P8 cannot deliver — and `realizationShare` floors
     /// the share off the same figures. Two rounding conventions inside one comparison is how the
     /// two sides drift, so the door takes the gauge's whole.
-    /// @dev THE TWO HALVES REFUSE SEPARATELY, so a refusal says which one failed.
-    /// `ForcedRealizationNotRequired` is the exact complement of `markYield`'s
-    /// `ForcedRealizationRequired` — same `residual`, same `vaultClaim`, opposite side of the
-    /// same boundary — and `LiquidCapacityCovers` is the "still a functioning venue" half.
+    /// @dev THE TWO HALVES ANSWER SEPARATELY, AND NEITHER ANSWERS WITH A REVERT ANY MORE. The
+    /// first is the raise's own refusal, `ForcedRealizationNotRequired`, the exact complement of
+    /// `markYield`'s `ForcedRealizationRequired` -- same `residual`, same `vaultClaim`, opposite
+    /// side of the same boundary. The second, "still a functioning venue", is now a skip: it had
+    /// one thrower, the retired external door, and an internal door inside a registry sweep cannot
+    /// carry an error without unwinding the raise for every other entry. What it said is readable
+    /// in `realizationShare(id)` against `liquidCapacity(id)`, which is where the tests now assert
+    /// the boundary.
     /// @dev THE DEMAND IS THE POST-CLAIM REMAINDER, NOT THE GROSS RESIDUAL, and canon's sentence
     /// order settles it: the ledger stages run first and "the residual therefore realizes vault
     /// position equity" (`:429`) is what is left for stage 3 to raise. `_realizationNeed` reads
@@ -2067,6 +2148,57 @@ contract MetaVifi is IMetaVifi {
     /// closed; it cannot manufacture one. Closing it properly means a role gate on this
     /// entrypoint, which `VifiGovernance` could hold but `bindMetaVifi` does not map, or a vpAMM
     /// hook — a decision above this contract.
+    function _forceTermination(bytes32 id) internal {
+        if (currencies[id].terminated) return;
+
+        (uint256 residual, uint256 vaultClaim) = _impairmentResidual();
+        if (residual <= vaultClaim) return;
+
+        uint256 capacity = liquidCapacity(id);
+        uint256 total = liquidCapacityTotal();
+        // Drained flat: the denominator is gone, so canon's predicate is true everywhere at once.
+        if (total != 0 && Math.mulDiv(residual - vaultClaim, capacity, total) <= capacity) return;
+
+        _runTermination(id);
+    }
+
+    /// @notice Canon's Theorem 2 touch, behind the one entry every door funnels through (D92).
+    /// @dev THE DOORS DECIDE, THIS EXECUTES, AND THE SPLIT IS WHAT KEEPS THE WRITE-BACK SINGULAR.
+    /// `TerminationLib.terminate` returns the new float rather than writing it -- Solidity takes a
+    /// storage pointer only to a reference type, so `aU`, a bare `uint256`, cannot be passed as
+    /// one -- and the library's own header names the failure mode: "a dropped return compiles,
+    /// type-checks, and silently strands the whole vault take." Three doors calling the library
+    /// directly would be three copies of that assignment, each able to lose the Vault's entire
+    /// share without reverting. Here it is written exactly once, and
+    /// `test_runTermination_writesBackTheVaultTake` fails the moment it is dropped.
+    /// @dev IT ALSO BUYS BYTES, which matters against 2,799 of margin: the library call takes six
+    /// arguments and returns two, and that call site is emitted once rather than per door.
+    /// @dev IT DOES NOT MARK, AND THE REASON IS THE COLLATERAL DOOR (D98 as corrected). Canon puts
+    /// a final mark ahead of the rate lock (`core-maths.md:859`), but `markYield` REFUSES with
+    /// `ForcedRealizationRequired` whenever the residual outruns the Vault claim -- and that
+    /// inequality is precisely the collateral door's own precondition, since both read
+    /// `WaterfallLib.impairmentResidual`. MEASURED: a mark placed here takes `test/Termination.t.sol`
+    /// to 14 passed and 39 failed, every failure that refusal, while the governance-door tests keep
+    /// passing. So the mark belongs on the doors the protocol is solvent at, not in the shared
+    /// entry; it lands with the door split, and the forced door goes unmarked because the raise it
+    /// fires from has already written the impairment down as it raised. Canon's own resolution --
+    /// a mark that escalates instead of reverting -- is #180 and is not in this milestone.
+    /// @dev `dMark(id)` IS READ HERE because `pR` and `rho` are this contract's ABI, not the
+    /// library's.
+    /// @param id The VFE the calling door decided to close.
+    /// @return vaultTake The dollars the Vault's share collapsed to the float, USDC 6 dp.
+    /// @notice Canon's Theorem 2 (`core-maths.md:856`) through the third of its three doors:
+    /// closes `id` for good — locks the rate, unwinds the whole vpAMM position balanced,
+    /// exercises the protocol's own parked fiat, and partitions the escrow into its three
+    /// claims. Returns the dollars the Vault's share collapsed to the float.
+    /// @dev IT IS `removeDepth`'s UNBOUNDED SIBLING AND REUSES ITS SHAPE. P8 pulls a slice
+    /// bounded by `S^res_R` (Definition 8, `:379`) and exercises it; this pulls the WHOLE
+    /// position and exercises everything the parked fiat can pay for. Termination IS the
+    /// authorization to go past `Delta^max_R`: the reserve exists to keep a LIVE venue able to
+    /// serve `W_F` through the pool, and canon's own boundary note is that "a currency whose
+    /// circulating fiat falls to zero retains no `W_F`-service reserve" (`:406`) — a venue that
+    /// has stopped quoting has stopped needing one either. The senior claim is not abandoned
+    /// with it; it moves off the pool and onto the escrow at the locked rate (Step 2, `:862`).
     /// @dev THE VAULT TAKES `C_U`, AND THAT IS CANON RATHER THAN A LIBERTY WITH IT. `C_U` is a
     /// term of `NAV_LP` — `NAV_LP = Q_U + C_U + H_U + V_R(X_R) + V_F(Y_F) + V_F(Z_F) + V_R(Z_R)`
     /// (`core-maths.md:853`, restated at `:661`) — and `NAV_LP` is the Vault's junior claim in
@@ -2134,93 +2266,6 @@ contract MetaVifi is IMetaVifi {
     /// @dev THE FRE-PI BEND IS `removeDepth`'s, KNOWINGLY. The exercise cannot be sized before
     /// the pull, because the pull is what tops `Z_F` up; the pull is an external call and the
     /// exercise's effects follow it. Same shape, same reason, and a revert unwinds both.
-    function terminate(bytes32 id) external returns (uint256 vaultTake) {
-        Currency storage c = _currency(id);
-        if (c.terminated) revert AlreadyTerminated(id);
-
-        // === THE SECOND DOOR (D75), checked first and falling through when it does not apply.
-        //
-        // Canon puts three doors into Theorem 2 and this is the governance one: the Curator
-        // executing against a Guardian co-sign already on record. The COLLATERAL door below is
-        // untouched by it -- still permissionless, still pause-exempt, still refusing by its own
-        // three errors -- because canon calls that arm "mandatory and unvetoable"
-        // (`core-maths.md:429`) and a role gate in front of it would make it neither.
-        //
-        // THE ORDER IS WHAT KEEPS THE OLD REFUSALS EXACT. Checking the governance arm first and
-        // skipping the collateral guard only when it holds means a caller who is not a co-signed
-        // Curator meets precisely the refusal they met before M11. The reverse order would have
-        // to re-throw a captured revert to achieve the same thing.
-        //
-        // THE SHORT-CIRCUIT IS DELIBERATE AND IS WHAT THE PERMISSIONLESS PATH PAYS. `cosignedAt`
-        // is one SLOAD; `isCurator` is a cross-contract call that only runs once a co-sign
-        // exists, so an ordinary keeper calling the collateral door never makes it.
-        //
-        // THE GUARD LIVES HERE AND NOT IN `TerminationLib`, per that file's own header: "THE
-        // DOOR'S REQUIREMENTS STAY WITH THE DOOR ... `MetaVifi.terminate` keeps its guard and
-        // calls this; a second door adds its own guard and calls the same function". The library
-        // holds the shared EFFECT; each door holds its own guard. Moving it there would also put
-        // a DELEGATECALL on the unvetoable arm, which is the one call that must be cheapest.
-        bool governanceDoorOpen = cosignedAtOf[id] != 0 && IVifiGovernance(i_governance).isCurator(msg.sender);
-
-        if (!governanceDoorOpen) {
-            // === REQUIREMENTS: canon's stage-3 door, both halves named separately.
-            //
-            // The share is READ, never re-derived. `_realizationShare` holds the one `mulDiv` the
-            // public view publishes and `realizeForLoss`'s pass 0 holds the single deliberate copy
-            // of it; a third here would leave the test that pins those two together holding
-            // nothing. The zero-capacity arm is not a copy either -- `mulDiv(need, 0, total)` IS
-            // zero -- and it exists because the OTHER factor, `total`, is zero too in exactly the
-            // state stage 3a leaves behind, where the share cannot be published at all. See the
-            // docblock.
-            uint256 capacity = liquidCapacity(id);
-            uint256 share;
-            if (capacity == 0) {
-                // The first guard half, which the other arm gets from `_realizationNeed` instead.
-                // It is stated here rather than before the branch so `_impairmentResidual` runs
-                // ONCE.
-                (uint256 residual, uint256 vaultClaim) = _impairmentResidual();
-                if (residual <= vaultClaim) revert ForcedRealizationNotRequired(residual, vaultClaim);
-                share = liquidCapacityTotal() == 0 ? residual - vaultClaim : 0;
-            } else {
-                // A positive capacity is itself the witness that the denominator is positive, so
-                // this cannot answer `NoLiquidCapacity`; it does answer the first half, by the
-                // same name.
-                share = _realizationShare(capacity);
-            }
-            if (share <= capacity) revert LiquidCapacityCovers(capacity, share);
-        }
-
-        // === THE EFFECT, WHOLE, BEHIND ONE INTERNAL ENTRY. Both arms above reach the same touch,
-        // and the theta door still to come will reach it too, so the call lives in `_runTermination`
-        // and this door holds only its guard.
-        return _runTermination(id);
-    }
-
-    /// @notice Canon's Theorem 2 touch, behind the one entry every door funnels through (D92).
-    /// @dev THE DOORS DECIDE, THIS EXECUTES, AND THE SPLIT IS WHAT KEEPS THE WRITE-BACK SINGULAR.
-    /// `TerminationLib.terminate` returns the new float rather than writing it -- Solidity takes a
-    /// storage pointer only to a reference type, so `aU`, a bare `uint256`, cannot be passed as
-    /// one -- and the library's own header names the failure mode: "a dropped return compiles,
-    /// type-checks, and silently strands the whole vault take." Three doors calling the library
-    /// directly would be three copies of that assignment, each able to lose the Vault's entire
-    /// share without reverting. Here it is written exactly once, and
-    /// `test_runTermination_writesBackTheVaultTake` fails the moment it is dropped.
-    /// @dev IT ALSO BUYS BYTES, which matters against 2,799 of margin: the library call takes six
-    /// arguments and returns two, and that call site is emitted once rather than per door.
-    /// @dev IT DOES NOT MARK, AND THE REASON IS THE COLLATERAL DOOR (D98 as corrected). Canon puts
-    /// a final mark ahead of the rate lock (`core-maths.md:859`), but `markYield` REFUSES with
-    /// `ForcedRealizationRequired` whenever the residual outruns the Vault claim -- and that
-    /// inequality is precisely the collateral door's own precondition, since both read
-    /// `WaterfallLib.impairmentResidual`. MEASURED: a mark placed here takes `test/Termination.t.sol`
-    /// to 14 passed and 39 failed, every failure that refusal, while the governance-door tests keep
-    /// passing. So the mark belongs on the doors the protocol is solvent at, not in the shared
-    /// entry; it lands with the door split, and the forced door goes unmarked because the raise it
-    /// fires from has already written the impairment down as it raised. Canon's own resolution --
-    /// a mark that escalates instead of reverting -- is #180 and is not in this milestone.
-    /// @dev `dMark(id)` IS READ HERE because `pR` and `rho` are this contract's ABI, not the
-    /// library's.
-    /// @param id The VFE the calling door decided to close.
-    /// @return vaultTake The dollars the Vault's share collapsed to the float, USDC 6 dp.
     function _runTermination(bytes32 id) internal returns (uint256 vaultTake) {
         Currency storage c = _currency(id);
         (vaultTake, aU) = TerminationLib.terminate(poolManager, positionManager, c, id, aU, dMark(id));
@@ -2492,8 +2537,33 @@ contract MetaVifi is IMetaVifi {
     /// float solely via `H_U -> A_U` — makes `pullFromHub` the only way back. The ceiling
     /// became correct by the bucket leaving, which is the argument for fixing a ledger
     /// rather than a getter.
+    /// @dev AND IT IS NOW BOUNDED BY CUSTODY, WHICH IS THE HALF `aU` ALONE COULD NOT SAY. The float
+    /// is a ledger; whether the dollars behind it are still there is not a ledger question. Canon's
+    /// singleton bound is `M_U <= value(AUM)` (`core-maths.md:154`), and when it is violated the
+    /// shortfall belongs to the junior claim FIRST -- `A_U` is stage 1 of the Vault claim
+    /// (`:429`), ahead of every escrow bucket. So the ceiling is the float less the unbooked
+    /// residual: exactly what `markYield`'s stage 2 would take off `aU` if it ran in this block.
+    /// @dev IT IS A READ-TIME CLAMP AND NOT A WRITE, which is what makes it safe to apply before
+    /// the mark rather than instead of it. `markYield` still writes the float down permanently;
+    /// this only refuses to hand out dollars the mark has not caught up with yet. A venue that
+    /// recovers lifts the ceiling again by itself, where a write would have destroyed the float.
+    /// @dev THE RACE IT CLOSES IS TERMINATION'S, AND IT IS MEASURED (D98). The touch ends
+    /// `aU += vaultTake` while the impairment that opened the collateral door is still unbooked --
+    /// the raise writes down only what it RAISED, and `markYield` refuses past the Vault claim. In
+    /// the audited state the float came out of the close at 51,570.63 against custody of 11,064.63,
+    /// so an LP withdrawing first took every dollar and left the senior escrow standing behind
+    /// nothing. Same state, same two calls, opposite seniority outcome, decided by transaction
+    /// order. With this bound the ceiling is 552.63 whichever lands first.
+    /// @dev IT SWEEPS THE REGISTRY, so `drawFloat` and `registerCurrency` now pay a linear read
+    /// where they paid an SLOAD. Both are rare and both are the paths that must not over-hand the
+    /// float; the swap paths do not call it.
+    /// @dev WHAT IT IS NOT IS A SOLVENCY CHECK ON THE WHOLE PROTOCOL. It bounds the FLOAT against
+    /// the shortfall, not the escrow: past `aU` the same residual is the escrow's to absorb through
+    /// the stages, and this getter has nothing to say about that.
     function maxDraw() public view returns (uint256) {
-        return aU;
+        uint256 float = aU;
+        (uint256 residual,) = _impairmentResidual();
+        return residual >= float ? 0 : float - residual;
     }
 
     /// @dev The two sides of canon's stage-3 door (`core-maths.md:429`), read together because
