@@ -174,6 +174,14 @@ and the two were never in conflict. The claims are no longer gated on it.
 `vificore:1583` defers to a spec never written. And **#178**, now the sole correctness gate on the
 claims: Def 9b's "never the latest print" is a manipulation-resistance property independent of
 which quantity is locked, and `rho` is a one-block spot read on a hookless public vpAMM that an
-outsider can skew before the touch. Measured, `lockedD` +15.25% written once and forever, the
-vault underpaid by $15,110 stranded. The claims can now be *written*; #178 is what makes the
-number they divide by trustworthy.
+outsider can skew before the touch. **The exposure is unbounded upward and its published figure is
+not a ceiling.** The audit measured one state: `rho` pushed 4.2x, giving `lockedD` +15.25% and the
+vault underpaid by $15,110. That 15.25% is a consequence of that one push, not a property of the
+attack: since `D = P_R + rho`, a `k`-fold skew on `rho` moves `D` by `(k-1) * rho/D`, and `rho/D`
+is only about 1/21, so the pass-through is damped but the input is not bounded. A constant-product
+pool with no hook admits any `rho` an attacker can fund, and the ERC-6909 `mint` route lets them
+keep the claim and unwind afterwards. Worked on a 250,000 genesis: `rho` at 4.2x pays the senior
+claimant 21,694 of 25,000; at 10x, 17,500; at 100x, 4,375. **Downward is bounded and that bound is
+Proposition 1**: `rho >= 0` gives `D >= P_R`, so the claim can never exceed `W_F/P_R`, which is
+exactly `S_R` -- the over-collateralization is the defence, and there is no matching one on the
+upside. The claims can now be *written*; #178 is what makes the number they divide by trustworthy.
