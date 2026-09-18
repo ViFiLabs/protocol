@@ -15,6 +15,8 @@ import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {IERC4626} from "@openzeppelin/contracts/interfaces/IERC4626.sol";
 import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
 import {Vm} from "@forge-std/Vm.sol";
+import {BaseCustomAccounting} from "@uniswap-hooks/src/base/BaseCustomAccounting.sol";
+import {Currency as V4Currency} from "v4-core/src/types/Currency.sol";
 
 /// @notice Canon's Theorem 2 (`core-maths.md:856`) through the third of its three doors, the
 /// mandatory collateral-driven stage of the loss ladder (`:429`). `terminate` locks the rate at
@@ -213,6 +215,53 @@ contract TerminationTest is ForkFixture {
                 vpammTickSpacing: VPAMM_TICK_SPACING
             })
         );
+    }
+
+    /// @dev A SECOND GUARANTOR, deposited straight through the hook the way a real one would --
+    /// `SsammHook.t.sol`'s `_add`, which is the same path v4's `PositionManager` takes. The Issuer
+    /// is the first Guarantor by construction (`_seed` gives it the whole genesis book), so this is
+    /// what makes a share SET rather than a single holder, which is the only shape a per-share
+    /// accumulator can be wrong in.
+    uint256 internal lastAddGas;
+
+    function _addGuarantor(bytes32 id, address who, uint256 ftAmount) internal returns (uint256 minted) {
+        MetaVifi.Currency memory c = meta.currency(id);
+        uint256 fiatAmount = ftAmount / 1e12;
+
+        deal(address(c.ft), who, ftAmount);
+        fundCNGN(who, fiatAmount);
+        uint256 held = SSAMMHook(address(c.ssammKey.hooks)).shares(who);
+
+        vm.startPrank(who);
+        IERC20(address(c.ft)).approve(address(c.ssammKey.hooks), ftAmount);
+        IERC20(Addresses.CNGN).approve(address(c.ssammKey.hooks), fiatAmount);
+        (uint256 a0, uint256 a1) =
+            V4Currency.unwrap(c.ssammKey.currency0) == address(c.ft) ? (ftAmount, fiatAmount) : (fiatAmount, ftAmount);
+        uint256 gasBefore = gasleft();
+        SSAMMHook(address(c.ssammKey.hooks))
+            .addLiquidity(
+                BaseCustomAccounting.AddLiquidityParams({
+                    amount0Desired: a0,
+                    amount1Desired: a1,
+                    amount0Min: 0,
+                    amount1Min: 0,
+                    deadline: block.timestamp,
+                    tickLower: 0,
+                    tickUpper: 0,
+                    userInputSalt: bytes32(0)
+                })
+            );
+        lastAddGas = gasBefore - gasleft();
+        vm.stopPrank();
+
+        minted = SSAMMHook(address(c.ssammKey.hooks)).shares(who) - held;
+        assertGt(minted, 0, "the deposit minted no shares");
+    }
+
+    /// @dev Rent, accrued the only way the protocol accrues it: a fee-bearing mint, whose beta share
+    /// books to `B_U` and to the accumulator in the same statement.
+    function _accrueRent(bytes32 id, uint256 usdcIn) internal {
+        _expansion(id, usdcIn, makeAddr("feePayer"));
     }
 
     /// @dev `Contraction.t.sol`'s `_expansion`: drives the mint as the bound router would, so a
@@ -833,6 +882,178 @@ contract TerminationTest is ForkFixture {
         // And it stays there: a third mark is a no-op, not a revert.
         meta.markYield();
         assertEq(_mU(ids) - _valueAum(), 3894736840, "nothing in this build can absorb it");
+    }
+
+    /*  the rent claim  */
+
+    /// @dev Canon's `claimable_i = g_i * a_B - d_i` (`core-maths.md:545`), pro-rata over a share SET
+    /// rather than a single holder: the Issuer's genesis book and a second Guarantor who deposited
+    /// the same again, so the split is one to one and an implementation that paid the whole bucket
+    /// to whoever asked first would fail it.
+    function test_claimRent_paysProRataOfAccruedRent() public {
+        bytes32 id = _terminable();
+        SSAMMHook hookOf = SSAMMHook(address(meta.currency(id).ssammKey.hooks));
+        address second = makeAddr("guarantor2");
+        uint256 secondShares = _addGuarantor(id, second, 1e24);
+        uint256 issuerShares = hookOf.shares(issuer);
+
+        // BOTH ARE DRAINED FIRST, and the fixture is why: `_fundedCurrency` accrues a fee before the
+        // second Guarantor exists, so the Issuer is already owed rent that is correctly NOT shared.
+        // Claiming both to zero makes what follows a statement about ONE accrual over a known share
+        // set, rather than about the fixture's history.
+        meta.claimRent(id, issuer);
+        meta.claimRent(id, second);
+
+        _accrueRent(id, MINT_IN);
+
+        uint256 toIssuer = meta.claimRent(id, issuer);
+        uint256 toSecond = meta.claimRent(id, second);
+
+        assertGt(toIssuer, 0, "not vacuous: rent accrued");
+        assertGt(toSecond, 0, "and the second Guarantor earned some of it");
+        // The two rents stand in the ratio of the two share rows, to the rounding of one `mulDiv`
+        // over 6-dp dollars.
+        assertApproxEqRel(
+            Math.mulDiv(toIssuer, secondShares, issuerShares), toSecond, 1e15, "rent is not pro-rata on shares"
+        );
+    }
+
+    /// @dev THE ACCUMULATOR'S WHOLE REASON: a Guarantor who joins AFTER rent accrued collects none of
+    /// it. Without the debt checkpoint at the share change, `g_i * a_B` would hand the late joiner a
+    /// pro-rata slice of rent that accrued while they held nothing -- which is the Issuer's money.
+    /// @dev Killed by: dropping the `rentDebtOf` re-base in `SSAMMHook._mint`, which is the shape a
+    /// reader reaching for fewer storage writes will try.
+    function test_claimRent_paysALateJoinerNothingForRentAccruedBeforeThem() public {
+        bytes32 id = _terminable();
+        _accrueRent(id, MINT_IN);
+
+        address late = makeAddr("lateGuarantor");
+        _addGuarantor(id, late, 1e24);
+
+        assertEq(meta.claimRent(id, late), 0, "a late joiner was paid rent that accrued before them");
+        assertGt(meta.claimRent(id, issuer), 0, "and the Guarantor who was there still has it");
+    }
+
+    /// @dev AND RENT SURVIVES THE POSITION (D96). A Guarantor who burns their whole book position
+    /// before claiming keeps every dollar already earned: the checkpoint CREDITS pending rather than
+    /// merely re-basing the debt, so `g_i * a_B - d_i` going to zero shares does not take the rent
+    /// with it. Canon makes rent status-invariant, and this is the state that tests it -- the
+    /// position is gone and the claim is not.
+    /// @dev Killed by: re-basing the debt without crediting pending, which is the cheaper checkpoint
+    /// and silently destroys the rent of everyone who exits before they collect.
+    function test_claimRent_survivesTheGuarantorBurningOutFirst() public {
+        bytes32 id = _terminable();
+        address g = makeAddr("exitingGuarantor");
+        uint256 minted = _addGuarantor(id, g, 1e24);
+        _accrueRent(id, MINT_IN);
+
+        SSAMMHook hookOf = SSAMMHook(address(meta.currency(id).ssammKey.hooks));
+        uint256 owed = hookOf.claimableRent(g);
+        assertGt(owed, 0, "not vacuous: the exiting Guarantor had earned rent");
+
+        vm.prank(g);
+        hookOf.removeLiquidity(
+            BaseCustomAccounting.RemoveLiquidityParams({
+                liquidity: minted,
+                amount0Min: 0,
+                amount1Min: 0,
+                deadline: block.timestamp,
+                tickLower: 0,
+                tickUpper: 0,
+                userInputSalt: bytes32(0)
+            })
+        );
+        assertEq(hookOf.shares(g), 0, "the position is gone");
+
+        assertEq(meta.claimRent(id, g), owed, "the rent went with the position");
+    }
+
+    /// @dev Permissionless, and it pays the HOLDER rather than the caller: a keeper can collect on a
+    /// Guarantor's behalf without being able to redirect a cent.
+    function test_claimRent_isPermissionlessAndCreditsTheHolder() public {
+        bytes32 id = _terminable();
+        _accrueRent(id, MINT_IN);
+
+        vm.prank(address(0xBEEF));
+        uint256 out = meta.claimRent(id, issuer);
+
+        assertGt(out, 0, "nothing was paid");
+        assertEq(IERC20(Addresses.USDC).balanceOf(issuer), out, "the payout was redirected");
+    }
+
+    /// @dev It does not pay twice: the settlement zeroes the pending balance and re-bases the debt,
+    /// so a second call in the same state owes nothing.
+    function test_claimRent_doesNotPayTwice() public {
+        bytes32 id = _terminable();
+        _accrueRent(id, MINT_IN);
+
+        assertGt(meta.claimRent(id, issuer), 0, "not vacuous: the first claim paid");
+        assertEq(meta.claimRent(id, issuer), 0, "double paid");
+    }
+
+    /// @dev AND IT WORKS AFTER TERMINATION, which is D96's own statement: the accrual freezes at the
+    /// touch and `B_U` survives the unwind -- the partition leaves it out of the Vault's take -- so
+    /// residual rent is collectable on a closed venue with no lifecycle gate in the way.
+    function test_claimRent_worksAfterTermination() public {
+        bytes32 id = _terminable();
+        _accrueRent(id, MINT_IN);
+        _declare(id);
+
+        assertTrue(meta.currency(id).terminated, "not vacuous: the venue is closed");
+        assertGt(meta.claimRent(id, issuer), 0, "residual rent unreachable");
+    }
+
+    /// @dev THE RENT CHECKPOINT'S COST ON THE LIQUIDITY PATH, MEASURED RATHER THAN ESTIMATED. Every
+    /// share change now staticcalls the core for `a_B` and writes the holder's debt, which is the
+    /// one write no correct accumulator can avoid -- the cheaper shapes are the ones that
+    /// misattribute. This is a user-facing path, so the number is pinned here and a regression in it
+    /// fails a test rather than being discovered in a gas report nobody reads.
+    /// @dev THE BOUND IS DELIBERATELY LOOSE AND ONE-SIDED. It is not asserting today's figure to the
+    /// gas -- that would fail on any v4 or fork change and teach nothing -- it is asserting that the
+    /// checkpoint stays a fraction of the deposit it rides on.
+    /// @dev THE A/B IS NOT IN THIS TEST AND CANNOT BE, because the counterfactual is a DIFFERENT
+    /// BUILD -- one with `_checkpointRent` and the debt write removed from `SSAMMHook._mint` and
+    /// `_burn`. Run in a scratch worktree against this same fork, `--isolate`, on a currency whose
+    /// accumulator has already moved:
+    ///
+    ///                         with the seam   without it     the seam costs
+    ///   add, holder's first     224,356         194,601        +29,755  (13.3%)
+    ///   add, same holder again  190,166         177,509        +12,657  ( 6.7%)
+    ///   remove                  211,954         198,911        +13,043  ( 6.2%)
+    ///
+    /// The cold add is dominated by ONE term, the 20k zero-to-non-zero SSTORE of the holder's debt
+    /// row, which is paid once per holder per pool and is the write no correct accumulator can
+    /// avoid. The steady-state figures are the two below it. The remaining ~7k on the cold path is
+    /// the two binder slots, the cold account access to the core and its `rentPerShare` read.
+    function test_addLiquidity_theRentCheckpointStaysAFractionOfTheDeposit() public {
+        bytes32 id = _terminable();
+
+        // A deposit while the accumulator is still at zero: the checkpoint runs in full -- staticcall,
+        // read, and a debt write of zero over zero -- but banks nothing.
+        _addGuarantor(id, makeAddr("beforeRent"), 1e24);
+        uint256 quiet = lastAddGas;
+
+        // And one after rent has accrued, where the debt write lands on a cold slot with a real
+        // value in it. The difference is what the accumulator costs a depositor.
+        _accrueRent(id, MINT_IN);
+        _addGuarantor(id, makeAddr("afterRent"), 1e24);
+        uint256 loaded = lastAddGas;
+
+        // And the same holder depositing a second time, where the debt slot and the core's account
+        // are both warm: the difference from their first deposit is the checkpoint's COLD premium,
+        // which is the part a depositor pays once.
+        _addGuarantor(id, makeAddr("afterRent"), 1e24);
+        uint256 warm = lastAddGas;
+
+        emit log_named_uint("addLiquidity, quiet accumulator (gas) ", quiet);
+        emit log_named_uint("addLiquidity, accrued accumulator (gas)", loaded);
+        emit log_named_uint("addLiquidity, same holder again (gas)  ", warm);
+        emit log_named_uint("the accumulator's marginal cost (gas)  ", loaded - quiet);
+        emit log_named_uint("the checkpoint's cold premium (gas)    ", loaded - warm);
+
+        // A bound rather than a fixture: what must hold is that the checkpoint stays a small
+        // fraction of the v4 deposit it rides on, not that today's figure never moves.
+        assertLt(loaded - quiet, 30_000, "the accumulator's cost on the deposit path has grown");
     }
 
     /*  the senior claim  */

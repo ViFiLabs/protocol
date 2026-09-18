@@ -46,6 +46,34 @@ import {MetaVifi, USDC_TO_WAD, ISsammHook} from "src/MetaVifi.sol";
 library TerminationLib {
     using SafeERC20 for IERC20;
 
+    /// @dev CANON'S RENT CLAIM, THE BODY (D91, D95, D96): pays a Guarantor the beta-share fees their
+    /// position has earned, out of `B_U`.
+    /// @dev THE ACCOUNTING IS THE HOOK'S AND THE MONEY IS THE CORE'S, which is the seam this claim
+    /// is built on. `settleRent` credits what the holder's shares have earned, zeroes their pending
+    /// balance and re-bases their debt, all in the contract where a share balance changes; this
+    /// debits `B_U` and the door pays. Canon's `claimable_i = g_i * a_B - d_i` (`core-maths.md:545`)
+    /// is evaluated there, over `g_i` the hook owns and `a_B` the core keeps.
+    /// @dev IT IS BOUNDED BY `B_U` AND THE BOUND IS NOT DECORATION. The rent a holder is owed and
+    /// the dollars booked to the bucket are computed from different places -- an index over share
+    /// balances, against a running sum of beta shares -- so a rounding residue can leave the two a
+    /// unit apart. `B_U` is what was actually collected, so it wins, and the residue stays with the
+    /// bucket rather than being paid out of another Guarantor's rent.
+    /// @dev NO LIFECYCLE GATE (D96). Canon makes rent status-invariant: live rent while the venue
+    /// quotes, residual rent after it closes, because the accrual freezes at the touch and `B_U`
+    /// survives the unwind -- the partition leaves it out of the Vault's take.
+    function claimRent(mapping(bytes32 => MetaVifi.Currency) storage currencies, bytes32 id, address holder)
+        external
+        returns (uint256 usdcOut)
+    {
+        MetaVifi.Currency storage c = CoreLib.currency(currencies, id);
+
+        usdcOut = ISsammHook(address(c.ssammKey.hooks)).settleRent(holder);
+        if (usdcOut > c.bU) usdcOut = c.bU;
+        c.bU -= usdcOut;
+
+        emit IMetaVifi.RentClaimed(id, holder, usdcOut);
+    }
+
     /// @dev CANON'S SENIOR CLAIM, THE BODY (D91, D94): a holder burns `fiatAmount` of a terminated
     /// currency's vFiat and collects it out of `S_U` at the rate the touch locked.
     /// @dev IT BURNS R AS WELL AS FIAT, AND THAT IS THE WHOLE OF WHY IT IS NOT A ONE-LINE PAYOUT.

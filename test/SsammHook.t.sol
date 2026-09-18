@@ -196,6 +196,15 @@ contract SsammHookTest is ForkFixture {
     using PoolIdLibrary for PoolKey;
     using CurrencyLibrary for V4Currency;
 
+    /// @dev EVERY HOOK IN THIS SUITE IS DRIVEN WITHOUT A CORE, so each one is bound to the
+    /// fixture's stand-in as it is deployed. The hook asks the core for the rent accumulator on
+    /// every share change (`SSAMMHook.rentDebtOf`) and refuses while it has nobody to ask; the
+    /// stand-in answers zero, which is the truth for a pool with no fee history.
+    function _deployHookFor(uint256 a) internal override returns (SSAMMHook fresh) {
+        fresh = super._deployHookFor(a);
+        _bindToRentStub(fresh);
+    }
+
     SSAMMHook internal hook;
     FT internal ft;
     PoolKey internal key;

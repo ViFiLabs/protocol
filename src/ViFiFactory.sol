@@ -250,6 +250,13 @@ contract ViFiFactory {
         (PoolKey memory vpammKey, bool ftIsCurrency0) = _openVpamm(p, address(ft), address(rt));
 
         id = keccak256(bytes(p.symbol));
+        // THE HOOK LEARNS ITS CORE AND ITS ID HERE, BEFORE ANY SHARE CAN MOVE. It holds canon's
+        // per-holder rent debt `d_i` and checkpoints it whenever a balance changes, which it can
+        // only do against the core's accumulator -- so a hook that is deployed but unbound refuses
+        // a share change outright rather than skipping a checkpoint it cannot take. Binding here
+        // rather than through a constructor argument keeps the hook's mined CREATE2 address a
+        // function of `A^ss` alone.
+        SSAMMHook(address(p.ssammHook)).bindCurrency(address(meta), id);
         meta.registerCurrency(
             id,
             MetaVifi.Currency({

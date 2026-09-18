@@ -44,6 +44,8 @@ import {WaterfallLib} from "src/lib/WaterfallLib.sol";
 interface ISsammHook {
     function poolKey() external view returns (PoolKey memory);
     function totalShares() external view returns (uint256);
+    function bindCurrency(address core, bytes32 id) external;
+    function settleRent(address holder) external returns (uint256 owed);
     function reserves() external view returns (uint256 r0, uint256 r1);
     function wadScales() external view returns (uint256 s0, uint256 s1);
 }
@@ -684,6 +686,17 @@ contract MetaVifi is IMetaVifi {
 
     /// @notice When that window opened. The accumulator resets on the first spend past it.
     mapping(bytes32 => uint256) public defendWindowStartOf;
+
+    /// @notice Canon's rent accumulator `a_B` for one currency (`core-maths.md:545`): beta-share
+    /// fees per unit of `S_G`, scaled by 1e18. The per-holder halves of that formula -- the debt
+    /// `d_i` and the shares `g_i` -- live in `SSAMMHook`, which is where a share balance changes.
+    /// @dev IT IS A MAPPING AND NOT A `Currency` FIELD (D82), like every other per-VFE addition.
+    /// @dev WHY THE INDEX IS HERE AND THE DEBTS ARE NOT. Each write lands where that contract is
+    /// already writing: this one moves on the fee path, which is the core's, and `d_i` moves when a
+    /// share balance moves, which is the hook's. Putting the debts here instead would mean the hook
+    /// calling the core on every mint and burn, the writes landing in this contract's storage, and
+    /// this contract carrying a hook-to-id reverse mapping it does not have.
+    mapping(bytes32 => uint256) internal rentPerShare;
 
     /// @notice This VFE's own theta floor, WAD, taken from its currency file at registration.
     /// @dev IT IS A MAPPING AND NOT A `Currency` FIELD (D82). `MetaVifi.currency(id)` returns the
@@ -1329,9 +1342,10 @@ contract MetaVifi is IMetaVifi {
         // behind four interactions the way they did before (FRE-PI).
         c.sU -= redeemed; // S_U' = S_U - Delta_U, the supply leg, on the GROSS
         {
-            (uint256 alphaShare, uint256 betaShare) = _splitFee(c, fee);
+            (uint256 alphaShare, uint256 betaShare, uint256 shareSupply) = _splitFee(c, fee);
             c.qU += alphaShare; // Q_U' = Q_U + alpha*Delta_U*gamma
             c.bU += betaShare; // B_U' = B_U + beta*Delta_U*gamma
+            _accrueRent(id, betaShare, shareSupply); // and the same dollars, per unit of S_G
         }
 
         IERC20(address(c.ft)).safeTransferFrom(msg.sender, address(this), exitF);
@@ -2243,6 +2257,27 @@ contract MetaVifi is IMetaVifi {
         usdc.safeTransfer(msg.sender, usdcOut);
     }
 
+    /// @notice Canon's RENT claim (D91, D95, D96): pays `holder` the beta-share fees their G-book
+    /// position has earned, out of this currency's `B_U`. Returns the dollars paid, USDC 6 dp.
+    /// @dev PERMISSIONLESS AND IT PAYS THE HOLDER, NOT THE CALLER, so a keeper can collect on a
+    /// Guarantor's behalf without being able to redirect a cent of it.
+    /// @dev PAUSE-GATED AND WITH NO LIFECYCLE GATE (D96), which is the opposite pairing to
+    /// `claimFiat` and deliberate in both halves. It is pause-gated because it is a USDC outflow and
+    /// the Guardian's stop is exactly a stop on the protocol moving custodied dollars. It carries no
+    /// `whenTerminated` and no `notTerminated` because canon makes rent status-invariant: live rent
+    /// while the venue quotes, residual rent after it closes.
+    /// @dev THE BODY IS `TerminationLib.claimRent`, DELEGATECALLED, and the per-holder arithmetic is
+    /// `SSAMMHook.settleRent`'s -- the seam is documented at `rentPerShare` above and at the hook's
+    /// own `rentDebtOf`.
+    /// @param id The currency whose G-book the rent accrued in.
+    /// @param holder The Guarantor to pay.
+    /// @return usdcOut The dollars paid, USDC 6 dp.
+    function claimRent(bytes32 id, address holder) external whenNotPaused(id) returns (uint256 usdcOut) {
+        usdcOut = TerminationLib.claimRent(currencies, id, holder);
+        _bookFriction(_fund(usdcOut));
+        usdc.safeTransfer(holder, usdcOut);
+    }
+
     /// @notice Canon's rule door (D90, canon's `foreclose`): closes a currency whose convertibility
     /// promise has been measurably broken for its whole cure window. Permissionless -- a rule coming
     /// due needs no identity, canon's keeper principle -- and pause-gated, which is canon's own
@@ -2634,10 +2669,11 @@ contract MetaVifi is IMetaVifi {
     function _mint(bytes32 id, uint256 usdcIn) internal returns (uint256 ftOut, uint256 rtOut, Currency storage c) {
         c = _currency(id);
         uint256 fee = Math.mulDiv(usdcIn, c.gamma, 1e18); // Delta^in_U * gamma
-        (uint256 alphaShare, uint256 betaShare) = _splitFee(c, fee);
+        (uint256 alphaShare, uint256 betaShare, uint256 shareSupply) = _splitFee(c, fee);
 
         c.qU += alphaShare; // Q_U' = Q_U + alpha*Delta^in_U*gamma
         c.bU += betaShare; // B_U' = B_U + beta*Delta^in_U*gamma
+        _accrueRent(id, betaShare, shareSupply); // and the same dollars, per unit of S_G
 
         (ftOut, rtOut) = _mintLegs(c, usdcIn - fee); // Delta_U = Delta^in_U(1-gamma) mints
         usdc.safeTransferFrom(msg.sender, address(this), usdcIn); // E_U' = E_U + Delta^in_U
@@ -2662,10 +2698,54 @@ contract MetaVifi is IMetaVifi {
     /// trusted input: `registerCurrency` refuses a key whose hook does not certify itself as
     /// the one pricing that exact pool, and refuses a zero hook by name, so by the time an
     /// entry exists this call reaches a bound `SSAMMHook` and nothing else.
-    function _splitFee(Currency storage c, uint256 fee) internal view returns (uint256 alphaShare, uint256 betaShare) {
-        uint256 shareBps = ISsammHook(address(c.ssammKey.hooks)).totalShares() == 0 ? BPS : c.alphaBps;
+    function _splitFee(Currency storage c, uint256 fee)
+        internal
+        view
+        returns (uint256 alphaShare, uint256 betaShare, uint256 shareSupply)
+    {
+        shareSupply = ISsammHook(address(c.ssammKey.hooks)).totalShares();
+        uint256 shareBps = shareSupply == 0 ? BPS : c.alphaBps;
         alphaShare = Math.mulDiv(fee, shareBps, BPS);
         betaShare = fee - alphaShare; // beta = 1 - alpha, derived rather than stored
+    }
+
+    /// @dev Canon's rent accrual (`core-maths.md:545`): the beta-share this fee just booked to `B_U`
+    /// becomes rent per unit of `S_G`, so a Guarantor's claim is `g_i * a_B - d_i` whatever order
+    /// they joined in.
+    /// @dev IT COSTS ONE SSTORE AND NO NEW EXTERNAL CALL, because `_splitFee` already reads
+    /// `totalShares()` on this path to decide whether beta folds into alpha, and hands the figure
+    /// over rather than making this read it again.
+    /// @dev `shareSupply` CANNOT BE ZERO WHERE THIS RUNS, and the implication is `_splitFee`'s: at
+    /// zero shares the whole fee is alpha, so `betaShare` is zero and the caller does not get here.
+    /// @dev THE LAZY SHAPE IS CHEAPER AND WRONG, AND IT IS THE ONE A LATER READER WILL REACH FOR.
+    /// It is tempting to drop this write, leave `bU` to accrue alone, and catch the accumulator up
+    /// at CLAIM time from `bU` and a checkpoint -- which costs nothing on the fee path at all. It
+    /// misattributes: rent that accrued before a share change would be split across the share set
+    /// AFTER it, so a Guarantor who minted late collects from one who was there, and one who burnt
+    /// early pays for it. The accumulator exists precisely because `S_G` moves between accruals.
+    /// @dev IT ACCUMULATES IN **WAD DOLLARS** PER SHARE, AND THE SCALE IS NOT DECORATION. `betaShare`
+    /// is USDC 6 dp -- single-digit millions of raw units for an ordinary fee -- while `S_G` is a
+    /// WAD-scale share count, around 2.8e25 in the suite's genesis book. MEASURED: at `1e18` the
+    /// quotient `betaShare * 1e18 / shareSupply` floored to ZERO for a 24-dollar fee, so the
+    /// accumulator never moved and every claim paid nothing. Widening the numerator to WAD dollars
+    /// first buys the twelve digits that makes the ratio representable.
+    /// @dev THE DENOMINATOR INCLUDES THE DEAD ROW, AND THAT IS A KNOWN, BOUNDED LEAK. `totalShares`
+    /// carries the 1000 wei-shares `SSAMMHook._mint` locks at `address(0)` on the first deposit (its
+    /// `MINIMUM_LIQUIDITY`), and nobody can ever claim that row — `claimRent(id, address(0))` cannot
+    /// pay it, since USDC itself refuses a transfer to the zero address — so its slice of every
+    /// accrual stays in `B_U` rather than reaching a Guarantor. The slice is `betaShare * 1000 /
+    /// S_G` raw units, which reaches even ONE raw unit only where a single fee exceeds a thousandth
+    /// of the share supply: at the suite's genesis book (`S_G` ~2.8e25) that is a fee of ~2.8e22
+    /// USDC, and the leak on a real fee there is 3.6e-23 of it. IT IS A SMALL BOOK THAT WOULD MAKE
+    /// IT BITE, not a large one — a book of 2000 wei-shares would strand half the rent — and the
+    /// reason that state does not arise is that the first deposit is the Issuer's genesis seeding
+    /// through `createCurrency`, sized by governance, not a dust pool anyone can open. THE FIX, if a
+    /// deployment ever seeds small enough to care: subtract `MINIMUM_LIQUIDITY` from `shareSupply`
+    /// here once the book is seeded, which costs one subtraction on this path and nothing anywhere
+    /// else, because the dead row is the only holder the accumulator is not accruing FOR.
+    function _accrueRent(bytes32 id, uint256 betaShare, uint256 shareSupply) internal {
+        if (betaShare == 0) return;
+        rentPerShare[id] += Math.mulDiv(betaShare * USDC_TO_WAD, 1e18, shareSupply);
     }
 
     /// @dev The VARQ mint leg's arithmetic and effects, with no funding attached: `usdcIn`
@@ -3023,6 +3103,15 @@ contract MetaVifi is IMetaVifi {
         // away and left the impairment unbooked until a keeper found `realizeForLoss` and then came
         // back to mark again.
         if (shortfall != 0) _raise();
+    }
+
+    /// @notice Canon's rent accumulator `a_B` for `id`, which `SSAMMHook` reads before it moves a
+    /// share balance. Zero for a currency that has never accrued beta-share fees.
+    /// @dev THE ONLY THING THE HOOK ASKS THIS CONTRACT FOR, and a `view`: the writes it drives are
+    /// all in the hook's own storage, so the liquidity path pays one staticcall and no cross-contract
+    /// write.
+    function rentIndex(bytes32 id) external view returns (uint256) {
+        return rentPerShare[id];
     }
 
     /// @notice Canon's theta for one currency, WAD: the rwa depth an exiting holder can actually

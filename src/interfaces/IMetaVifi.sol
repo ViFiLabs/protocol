@@ -95,6 +95,22 @@ interface IMetaVifi {
     event Claimed(bytes32 indexed ccy, address indexed holder, uint256 fiat, uint256 rBurnt, uint256 usdcOut);
 
     /**
+     * @notice Announces canon's rent claim: a Guarantor collected `usdcOut` of accrued beta-share
+     *         fees against their position in `ccy`'s G-book.
+     * @dev    IT IS NOT AN EXIT. The shares are untouched -- rent is income on a position the holder
+     *         still has, and canon makes it status-invariant, so this fires on a live currency and
+     *         on a closed one alike. The in-kind claim on the book itself is a separate event on
+     *         `SSAMMHook`.
+     * @dev    `holder` IS THE PAYEE AND NOT NECESSARILY THE CALLER. The claim is permissionless so a
+     *         keeper can collect on a Guarantor's behalf, and it always pays the holder, never the
+     *         sender -- a consumer reading the sender would attribute the rent to the wrong address.
+     * @param  ccy     The currency whose G-book the rent accrued in.
+     * @param  holder  The Guarantor paid.
+     * @param  usdcOut The dollars paid out of `B_U`, USDC 6 dp.
+     */
+    event RentClaimed(bytes32 indexed ccy, address indexed holder, uint256 usdcOut);
+
+    /**
      * @notice Announces that the Guardian has set a stop deadline, at one of the two scopes.
      * @dev    Emitted on EVERY `MetaVifi.pause` call, including the release. There is no
      *         separate `Unpaused`: canon's duration range is `[0, 7d]` and the zero end IS

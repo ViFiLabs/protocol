@@ -12,6 +12,13 @@ import {PoolKey} from "v4-core/src/types/PoolKey.sol";
 import {SwapParams} from "v4-core/src/types/PoolOperation.sol";
 import {SsammMath} from "./SsammMath.sol";
 
+/// @notice The one thing the hook needs from the core: canon's rent-per-share accumulator `a_B`
+/// for the currency this pool belongs to. Declared inline rather than importing `MetaVifi`, which
+/// imports this file back.
+interface IRentIndex {
+    function rentIndex(bytes32 id) external view returns (uint256);
+}
+
 /// @notice The ssAMM as a Uniswap v4 custom curve, derived
 /// from OpenZeppelin's `BaseCustomCurve`. The pool carries NO tick liquidity: the hook
 /// custodies both reserves itself, inside the PoolManager as ERC-6909 claims, and prices
@@ -58,6 +65,19 @@ contract SSAMMHook is BaseCustomCurve {
     error NoLiquidityToAdd();
     error InsufficientShares();
     error UnsupportedDecimals(address token, uint8 tokenDecimals);
+    /// @notice A share balance was about to move on a hook that has not been bound to a core.
+    /// @notice IT IS A REACHABLE STATE AND NOT DEFENSIVE PADDING. The hook is deployed at a mined
+    /// address BEFORE `createCurrency` binds it, so there is a real window in which it exists and
+    /// its `currencyId` is zero -- and a share change inside that window would skip its rent
+    /// checkpoint silently, corrupting `a_B`'s accounting for every holder afterwards. Refusing is
+    /// the only answer that cannot be wrong later.
+    error NotBound();
+    /// @notice `bindCurrency` was called a second time, or by anyone but the factory that deployed
+    /// this hook's currency. One core, one id, once.
+    error AlreadyBound();
+    /// @notice The rent claim's settlement is the core's to call, and nobody else's: it zeroes the
+    /// holder's pending balance against a payment only the core can make.
+    error NotCore();
     error InsufficientReserves();
     error SwapAmountTooLarge();
     error SwapAmountTooSmall();
@@ -105,6 +125,11 @@ contract SSAMMHook is BaseCustomCurve {
     /// would have to keep enforcing.
     uint256 public constant MINIMUM_LIQUIDITY = 1000;
 
+    /// @dev The gap between USDC's 6 decimals and WAD, which the rent accounting carries because
+    /// `MetaVifi`'s accumulator is in WAD dollars per share. Declared rather than imported: the core
+    /// imports this file, so this file cannot import it back.
+    uint256 internal constant USDC_TO_WAD = 1e12;
+
     /// @notice `A^ss` for this pool, registration-fixed.
     uint256 public immutable amplification;
 
@@ -122,6 +147,36 @@ contract SSAMMHook is BaseCustomCurve {
 
     /// @notice One account's claim. The Issuer's row is `S_G`.
     mapping(address => uint256) public shares;
+
+    /// @notice The core this hook reports rent to, and the currency it is the G-book of. Written
+    /// once by `bindCurrency`, during `createCurrency`.
+    /// @dev A BINDER AND NOT A CONSTRUCTOR ARGUMENT, deliberately. `A^ss` is part of the initcode
+    /// the CREATE2 miner hashes, so a constructor argument would move the mined address and with it
+    /// `Deploy.mineSsammHook`, `03_CreateCurrency` and the factory's own hook check -- a lot of
+    /// surface disturbed for a property the binder gives too.
+    address public core;
+    bytes32 public currencyId;
+
+    /// @notice Canon's per-holder rent debt `d_i` and the rent already earned but not yet paid, both
+    /// in WAD DOLLARS -- the accumulator's own unit, since a 6-dp numerator over a WAD-scale share
+    /// count floors to zero. The conversion to USDC happens once, at the payout.
+    /// @dev THE DEBT LIVES HERE AND THE ACCUMULATOR LIVES IN THE CORE, and each write is where that
+    /// contract is already writing: `a_B` moves on the fee path, which is the core's, and `d_i`
+    /// moves when a share balance moves, which is this contract's. The alternative -- the core
+    /// holding `d_i` and this hook calling it on both paths -- puts the writes in the core's storage
+    /// and makes the core carry a hook-to-id reverse mapping it does not have.
+    /// @dev THE CHECKPOINT IS IN `_mint` AND `_burn` AND NOT IN `MetaVifi.claimBook`, AND THAT IS
+    /// NOT ARBITRARY: v4's `PositionManager` is a second route to the same share change, so a
+    /// checkpoint on the claim path would be optional in practice and the accounting would drift
+    /// for anyone who took the other route. These two functions are the only chokepoint both
+    /// routes traverse.
+    /// @dev PENDING IS CREDITED RATHER THAN THE DEBT MERELY RE-BASED, and D96 is why. Canon makes
+    /// rent status-invariant -- live rent while active, residual rent after termination -- and a
+    /// Guarantor who burns their whole position through `claimBook` before claiming would otherwise
+    /// lose every unclaimed dollar of it: at zero shares `g_i * a_B - d_i` is zero at best. The
+    /// pending balance is what makes the rent survive the position.
+    mapping(address => uint256) public rentDebtOf;
+    mapping(address => uint256) public rentPendingOf;
 
     /// @dev `BaseHook`'s own constructor runs first and validates that this contract's address
     /// really does encode `getHookPermissions`, so `ZeroAmplification` fires only at a mined
@@ -218,13 +273,89 @@ contract SSAMMHook is BaseCustomCurve {
         internal
         override
     {
+        address to = _shareRecipient(params.userInputSalt);
+        uint256 index = _checkpointRent(to);
+
         uint256 supply = totalShares;
         if (supply == 0) {
             shares[address(0)] = MINIMUM_LIQUIDITY;
             supply = MINIMUM_LIQUIDITY;
         }
         totalShares = supply + sharesMinted;
-        shares[_shareRecipient(params.userInputSalt)] += sharesMinted;
+        shares[to] += sharesMinted;
+
+        // AND THE DEBT IS RE-BASED ON THE NEW BALANCE, which is what stops a Guarantor who mints
+        // after an accrual collecting rent that accrued before they held anything -- other
+        // Guarantors' money. `_checkpointRent` above has already banked what the OLD balance earned.
+        rentDebtOf[to] = Math.mulDiv(shares[to], index, 1e18);
+    }
+
+    /// @notice Binds this hook to the core it reports rent to and the currency it is the G-book of.
+    /// Called once, by the factory, inside `createCurrency`.
+    /// @dev ONE-SHOT AND CALLER-ANCHORED: the first caller is the factory that is registering the
+    /// currency, and a second call is refused whoever makes it. There is no re-binding, for
+    /// `MetaVifi`'s own pointer reason -- a hook that could be re-pointed could have its rent
+    /// accounting redirected to a core that knows nothing about the shares it holds.
+    /// @param core_ The `MetaVifi` this pool's currency lives in.
+    /// @param id The currency id, `keccak256(bytes(symbol))`.
+    function bindCurrency(address core_, bytes32 id) external {
+        if (core != address(0)) revert AlreadyBound();
+        core = core_;
+        currencyId = id;
+    }
+
+    /// @notice Settles one holder's rent: credits what their shares have earned, zeroes the pending
+    /// balance and re-bases the debt. Returns what the core owes them.
+    /// @dev THE CORE'S TO CALL AND NOBODY ELSE'S, because it zeroes a balance against a payment only
+    /// the core can make. A permissionless version would let anyone throw away a holder's rent.
+    /// @param holder The Guarantor being paid.
+    /// @return owed The dollars the core owes them, USDC 6 dp.
+    function settleRent(address holder) external returns (uint256 owed) {
+        if (msg.sender != core) revert NotCore();
+
+        uint256 index = _rentIndex();
+        uint256 owedWad = rentPendingOf[holder] + _earnedSince(holder, index);
+
+        // THE PAYOUT FLOORS TO 6 dp AND THE REMAINDER STAYS WITH THE HOLDER, rather than being
+        // dropped into the bucket. The accumulator carries WAD dollars because a 6-dp numerator over
+        // a WAD-scale share count floors to zero, so every claim would otherwise round away up to a
+        // cent of somebody's rent -- and the rent is a stream, so that residue recurs.
+        owed = owedWad / USDC_TO_WAD;
+        rentPendingOf[holder] = owedWad - owed * USDC_TO_WAD;
+        rentDebtOf[holder] = Math.mulDiv(shares[holder], index, 1e18);
+    }
+
+    /// @notice What `holder` could claim right now, without moving anything.
+    function claimableRent(address holder) external view returns (uint256) {
+        if (core == address(0)) return 0;
+        return (rentPendingOf[holder] + _earnedSince(holder, _rentIndex())) / USDC_TO_WAD;
+    }
+
+    /// @dev The accumulator, read from the core. It is the only thing this hook asks the core for,
+    /// and it is a `view` -- the writes it drives are all local.
+    function _rentIndex() internal view returns (uint256) {
+        return IRentIndex(core).rentIndex(currencyId);
+    }
+
+    /// @dev Canon's `g_i * a_B - d_i` for one holder at a given index: what their CURRENT shares
+    /// have earned since their debt was last re-based. Clamped at zero rather than subtracting into
+    /// a panic, because a re-base after a burn can leave the debt above the earned figure by the
+    /// rounding of one `mulDiv`.
+    function _earnedSince(address holder, uint256 index) internal view returns (uint256) {
+        uint256 earned = Math.mulDiv(shares[holder], index, 1e18);
+        uint256 debt = rentDebtOf[holder];
+        return earned > debt ? earned - debt : 0;
+    }
+
+    /// @dev The checkpoint, run IMMEDIATELY BEFORE a balance moves: everything the old balance has
+    /// earned becomes pending, so the change cannot reprice it. The caller re-bases the debt after
+    /// the move with the same index, which is why the index is returned rather than read twice.
+    function _checkpointRent(address holder) internal returns (uint256 index) {
+        if (core == address(0)) revert NotBound();
+
+        index = _rentIndex();
+        uint256 earned = _earnedSince(holder, index);
+        if (earned != 0) rentPendingOf[holder] += earned;
     }
 
     /// @dev The balanced unwind, and deliberately not a curve computation: a pro-rata claim on
@@ -250,8 +381,14 @@ contract SSAMMHook is BaseCustomCurve {
     /// @dev The counterpart to `_mint`; `_getAmountOut` has already refused a burn larger than
     /// the holder's row, so neither subtraction can underflow.
     function _burn(RemoveLiquidityParams memory, BalanceDelta, BalanceDelta, uint256 sharesBurnt) internal override {
+        uint256 index = _checkpointRent(msg.sender);
+
         totalShares -= sharesBurnt;
         shares[msg.sender] -= sharesBurnt;
+
+        // The burn does not take the rent with it: what the burnt shares earned is already pending,
+        // and the debt re-bases onto whatever is left -- zero included (D96).
+        rentDebtOf[msg.sender] = Math.mulDiv(shares[msg.sender], index, 1e18);
     }
 
     /// @notice The custom curve: prices one swap against this pool's own reserves. The base
