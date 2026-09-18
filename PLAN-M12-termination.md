@@ -359,8 +359,24 @@ The senior claim (D91, D94).
 - Test: `test/Termination.t.sol`
 
 **Interfaces:**
-- Consumes: `c.lockedD`, `c.sU`, `c.ft`
+- Consumes: `c.lockedD`, `c.sU`, `c.ft`, **`c.rt`, `c.zR`**
 - Produces: `MetaVifi.claimFiat(bytes32 id, uint256 fiatAmount) external returns (uint256 usdcOut)`; modifier `whenTerminated(bytes32 id)`
+
+> **THE CLAIM BURNS R AS WELL AS FIAT, AND THE RATE IS NOT `lockedD`. Read this before Step 1.**
+>
+> An earlier version of this task said only "burn the caller's vFiat, pay `fiatAmount / lockedD`". That is wrong and it bricks the protocol on the first claim: dropping `sU` while `S_R` stands leaves `sU < S_R`, and `CoreLib.headroom` reverts `HeadroomNegative` — taking `navL()`, `cU(id)` and `WaterfallLib._absorbStage` with it, so the vault's share price and the whole loss ladder die together.
+>
+> **The rule.** A claim of `d_F` fiat pays `d_U = d_F / lockedD` dollars out of `sU` and MUST burn `d_R = d_F / P_R` of R, where `P_R` is the frozen protocol rate, equal to `lockedD - rho` at the touch.
+>
+> **Why, in one identity.** Post-touch `X_R = 0`, so `Z_R = S_R`, `S_F = W_F`, `sU == S_R`, and the entry's whole contribution to `navL` is `V_R(Z_R) = S_R * rho/D`. Burning at `P_R` is exactly rate-neutral — `(W_F - d_F) / (Z_R - d_F/P_R) = P_R` — so `P_R` never moves, `dMark` stays equal to `lockedD` forever, and the hundredth claimant is priced in the same frame as the first. Headroom, zero at the touch, becomes `d_F * (1/P_R - 1/D) = V_R(d_R)`: **each claim surfaces, as fresh headroom, exactly the `V_R` of the R it cancelled**, while the parked term falls by the same amount, so `navL` is constant claim by claim. At `W_F -> 0` the cumulative burn is `W_F/P_R = Z_R`, so R and fiat reach zero together and the Vault's whole residual has surfaced as dollars.
+>
+> **What burning at `lockedD` would do instead.** `sU` and `S_R` fall by the same amount, headroom stays pinned at zero and nothing ever surfaces; `navL` leaks on every claim; `P_R` drifts, so equal holders are paid unequally by order of arrival, which is what a write-once locked rate exists to prevent; and at the end `Z_R` is left over with no fiat to exercise against, stranded permanently, since canon admits only two doors for parked R and both are shut. Canon forbids the move directly, `core-maths.md:407`: "`Z_R` leaves only by exercise-with-fiat (neutral) or termination cancellation — no naked burn exists; a burn without exercise would reprice."
+>
+> **Which expression to use for `P_R`, and the open choice.** `pR(id)` is the live supply ratio `S_F/S_R`, is not manipulable by a swap, and is provably constant under the correct burn, so it is self-consistent. `lockedD - rho(id)` needs a live `slot0` read, which is exactly the surface #178 is about. **Prefer `pR(id)`** unless the implementer finds a reason not to, and record the reason either way.
+>
+> **The endpoint is #187.** The correct burn drives `S_R` to exactly zero on the last claim, and `pR` divides by `rt.totalSupply()`, so `navL()` panics protocol-wide there. #187 must land before or with this task; it is not an edge case, it is the normal terminal state of every fully-collected VFE.
+>
+> Derived and measured by `term-audit` against `3d9de52`.
 
 - [ ] **Step 1: Write the failing tests.**
 
@@ -372,6 +388,19 @@ function test_claimFiat_paysAtTheLockedRate() public {
     uint256 out = metaVifi.claimFiat(id, fiat);
     assertEq(out, expected, "not the locked rate");
     assertEq(usdc.balanceOf(holder), out);
+}
+
+function test_claimFiat_conservesNavLAndDoesNotMoveTheRate() public {
+    (bytes32 id, address holder, uint256 fiat) = _terminatedWithHolder();
+    uint256 navBefore = metaVifi.navL();
+    uint256 rateBefore = metaVifi.pR(id);
+    vm.prank(holder);
+    metaVifi.claimFiat(id, fiat / 2);
+    // The claim surfaces V_R of the R it cancelled as headroom and drops the parked
+    // mark by the same, so navL is flat. Off-by-a-raw-unit is the 6-dp floor, not drift.
+    assertApproxEqAbs(metaVifi.navL(), navBefore, 1, "navL leaked on a claim");
+    assertEq(metaVifi.pR(id), rateBefore, "the burn moved P_R, so arrival order now prices");
+    assertEq(metaVifi.dMark(id), metaVifi.lockedDOf(id), "dMark walked away from the lock");
 }
 
 function test_claimFiat_refusesWhileActive() public {
@@ -398,7 +427,7 @@ function test_claimFiat_cannotDrainPastTheEscrow() public {
 
 - [ ] **Step 2: Run them and watch them fail.**
 
-- [ ] **Step 3: Implement.** Burn the caller's vFiat, pay `fiatAmount / lockedD` in USDC floored to 6 decimals with the residue protocol-side, bounded by the remaining escrow. Body in `TerminationLib`; the external is a thin `whenTerminated` wrapper.
+- [ ] **Step 3: Implement.** Burn the caller's vFiat AND `fiatAmount / pR(id)` of R (see the box above — burning fiat alone bricks `navL` on the first claim), pay `fiatAmount / lockedD` in USDC floored to 6 decimals with the residue protocol-side, bounded by the remaining escrow. Decrement `c.zR` by the R burnt. Body in `TerminationLib`; the external is a thin `whenTerminated` wrapper.
 
 - [ ] **Step 4: Run the suite, register as ungated in the matrix, report size, commit.**
 
