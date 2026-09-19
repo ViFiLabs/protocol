@@ -1056,6 +1056,66 @@ contract TerminationTest is ForkFixture {
         assertLt(loaded - quiet, 30_000, "the accumulator's cost on the deposit path has grown");
     }
 
+    /*  the Guarantor's in-kind claim  */
+
+    /// @notice D97 and D96 together, against a REAL core rather than the hook suite's stand-in: the
+    /// in-kind claim carries no status read, so a closed currency pays it exactly as a live one
+    /// does. Canon's own release branch sits behind `whenActive`; that gate does not transfer,
+    /// because our G-book lives in the hook rather than in the core.
+    /// @dev WHAT COMES BACK IS THE CORPSE, and deliberately. The fiat leg of a terminated currency
+    /// is a token whose venue is shut; the Guarantor receives it as it stands, and its worth is
+    /// whatever `claimFiat` settles it at, not something this path converts or makes whole.
+    function test_claimBook_isNotStatusGatedAndPaysAfterTheClose() public {
+        bytes32 id = _terminable();
+        address g = makeAddr("bookClaimant");
+        uint256 minted = _addGuarantor(id, g, 1e24);
+        _declare(id);
+
+        MetaVifi.Currency memory c = meta.currency(id);
+        assertTrue(c.terminated, "not vacuous: the venue really is closed");
+        SSAMMHook hookOf = SSAMMHook(address(c.ssammKey.hooks));
+        uint256 ftBefore = IERC20(address(c.ft)).balanceOf(g);
+        uint256 fiatBefore = IERC20(Addresses.CNGN).balanceOf(g);
+
+        vm.prank(g);
+        (uint256 a0, uint256 a1) = hookOf.claimBook(minted);
+
+        (uint256 ftOut, uint256 fiatOut) =
+            V4Currency.unwrap(c.ssammKey.currency0) == address(c.ft) ? (a0, a1) : (a1, a0);
+        assertGt(ftOut, 0, "the fiat leg came back in kind");
+        assertGt(fiatOut, 0, "and so did the stable leg");
+        assertEq(IERC20(address(c.ft)).balanceOf(g) - ftBefore, ftOut, "the vFiat reached the Guarantor");
+        assertEq(IERC20(Addresses.CNGN).balanceOf(g) - fiatBefore, fiatOut, "and the cNGN with it");
+        assertEq(hookOf.shares(g), 0, "the whole position is gone");
+    }
+
+    /// @notice THE D96 CASE THE PENDING BALANCE EXISTS FOR, driven through the named door: a
+    /// Guarantor who claims their WHOLE book and only then claims rent is paid the rent their
+    /// shares earned before the burn. `claimBook` runs through `_burn`, so `_checkpointRent` banks
+    /// what those shares earned before the row moves.
+    /// @dev Killed by: re-basing the debt without crediting pending. At zero shares
+    /// `g_i * a_B - d_i` is zero at best, so the cheaper checkpoint would silently destroy the rent
+    /// of everyone who takes their book before collecting -- and this is the door that makes that
+    /// ORDER the natural one, since a Guarantor leaving the protocol reaches for the book first.
+    function test_claimBook_leavesTheRentStandingForTheGuarantorToCollect() public {
+        bytes32 id = _terminable();
+        address g = makeAddr("bookThenRent");
+        uint256 minted = _addGuarantor(id, g, 1e24);
+        _accrueRent(id, MINT_IN);
+
+        SSAMMHook hookOf = SSAMMHook(address(meta.currency(id).ssammKey.hooks));
+        uint256 owed = hookOf.claimableRent(g);
+        assertGt(owed, 0, "not vacuous: the shares had earned rent before the claim");
+
+        vm.prank(g);
+        hookOf.claimBook(minted);
+        assertEq(hookOf.shares(g), 0, "the book is gone");
+
+        assertEq(hookOf.claimableRent(g), owed, "and the rent did not go with it");
+        assertEq(meta.claimRent(id, g), owed, "it is still collectable, to the unit");
+        assertEq(IERC20(Addresses.USDC).balanceOf(g), owed, "and the dollars reached the Guarantor");
+    }
+
     /*  the senior claim  */
 
     /// @dev Canon's senior claim at the rate the touch locked: `d_U = d_F / lockedD`, floored to 6

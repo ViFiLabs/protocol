@@ -391,6 +391,61 @@ contract SSAMMHook is BaseCustomCurve {
         rentDebtOf[msg.sender] = Math.mulDiv(shares[msg.sender], index, 1e18);
     }
 
+    /// @notice The Guarantor's in-kind claim on the G-book: burns `sharesBurnt` of the caller's
+    /// `S_G` and pays them their pro-rata slice of BOTH reserves, as the reserves stand.
+    /// @dev IT ADDS NO CAPABILITY (D97). `removeLiquidity` already does exactly this and is gated
+    /// on nothing but the caller's own share row, so the same claim is reachable through it and
+    /// through v4's `PositionManager`. What this adds is canon's NAME for the claim (D91) and a
+    /// signature a Guarantor can read -- shares in, two legs out, no parameters to get wrong.
+    /// @dev THE RWA LEG IS DELIVERED AS IT STANDS: no conversion, no make-whole, and no valuation
+    /// of it by the protocol. A share is a pro-rata claim on the reserves, whatever the reserves
+    /// have become, so if the fiat leg is a corpse token the Guarantor receives the corpse. Pricing
+    /// the exit instead would move the pool off its own invariant and pay the leaver out of the
+    /// holders who stayed.
+    /// @dev IT CARRIES NO STATUS READ, DELIBERATELY, so it answers on a terminated currency exactly
+    /// as on a live one. The hook has no view of the core's lifecycle and needs none: these
+    /// reserves are the G-book's own property and no part of the escrow partition, and the
+    /// surrounding claims are status-invariant (D96). Canon's release branch sits behind
+    /// `whenActive` (`vificore:1783`); that gate does not transfer, because our book lives here
+    /// rather than in the core.
+    /// @dev THE RENT SURVIVES THE CLAIM. This runs through `_burn`, so `_checkpointRent` banks what
+    /// the burnt shares earned into `rentPendingOf` before the row moves, and a Guarantor who takes
+    /// their whole book still collects it afterwards through `MetaVifi.claimRent` (D96).
+    /// @dev THE BASE'S THREE REMOVAL CHECKS ARE ABSENT, EACH FOR ITS OWN REASON. No deadline, since
+    /// the caller names no price and so has nothing to be held hostage over; no slippage bound,
+    /// since a pro-rata claim on current reserves is not a quote and a minimum would only let a
+    /// Guarantor refuse their own book; and no `PoolNotInitialized` read, since a share can only
+    /// exist on a pool that was initialized, so that guard could never fire and `InsufficientShares`
+    /// is what actually answers a caller with nothing.
+    /// @dev THE ORDER IS THE BASE'S OWN -- reserves, payout, ledger -- which is not textbook CEI.
+    /// It is safe for the reason `_mint` gives: the payout happens inside `poolManager.unlock`, and
+    /// a second `unlock` reverts `AlreadyUnlocked`, so a hostile leg cannot re-enter this function
+    /// from inside the transfer it is waiting on.
+    /// @param sharesBurnt The amount of `S_G` to burn, at most the caller's own row.
+    /// @return amount0 The `currency0` leg paid to the caller, floored.
+    /// @return amount1 The `currency1` leg paid to the caller, floored.
+    function claimBook(uint256 sharesBurnt) external returns (uint256 amount0, uint256 amount1) {
+        RemoveLiquidityParams memory params = RemoveLiquidityParams({
+            liquidity: sharesBurnt,
+            amount0Min: 0,
+            amount1Min: 0,
+            deadline: block.timestamp,
+            tickLower: 0,
+            tickUpper: 0,
+            userInputSalt: bytes32(0)
+        });
+
+        (bytes memory modifyParams, uint256 burnt) = _getRemoveLiquidity(params);
+        (BalanceDelta callerDelta, BalanceDelta feesAccrued) = _modifyLiquidity(modifyParams);
+        _burn(params, callerDelta, feesAccrued, burnt);
+
+        // `callerDelta` IS the principal here, with no subtraction of `feesAccrued` to do: a custom
+        // curve carries no v4 range fees, and `BaseCustomCurve.unlockCallback` returns
+        // `ZERO_DELTA` for them by construction (`BaseCustomCurve.sol:230`).
+        amount0 = uint256(uint128(callerDelta.amount0()));
+        amount1 = uint256(uint128(callerDelta.amount1()));
+    }
+
     /// @notice The custom curve: prices one swap against this pool's own reserves. The base
     /// pays it out of them and assembles the `BeforeSwapDelta` that REPLACES v4's pricing
     /// rather than adjusting it (`BaseCustomCurve.sol:86-149`), which it has to -- the pool
