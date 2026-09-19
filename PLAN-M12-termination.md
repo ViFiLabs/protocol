@@ -543,6 +543,28 @@ git commit -m "feat(ssamm): name the Guarantor's in-kind claim on the book"
 ## Reporting
 
 The PR body states: the size delta against 24,576 B, test counts before and after, which canon
-ruling each contested line follows, and the three items this module does **not** close — the
-spot-read mark, `maxDraw()`'s missing custody bound, and whether `markYield` should escalate
-rather than revert.
+ruling each contested line follows, and what this module does **not** close.
+
+Two of the three originally listed here are now closed and the list is corrected rather than
+deleted, so the record shows what moved: `maxDraw()`'s custody bound landed in `93f467f`, and
+`markYield` escalates instead of reverting as of `1d28a93` (#180, Task 3b).
+
+**What the module still does not close**, all filed:
+
+- **#178** — the spot-read mark. `rho` is a one-block read on a hookless public vpAMM, and the
+  exposure is unbounded upward: `D = P_R + rho`, so a `k`-fold skew moves `D` by `(k-1)*rho/D`.
+  Predates this milestone and #172.
+- **#189** — a momentary price wipes a standing θ breach, for about 212 wei. Live on this branch.
+- **#184** — canon's absorption stages 4 (Beta) and 5 (the fiat write-down) do not exist, so an
+  impairment past the whole Vault claim stays unbooked.
+- **#190** — `claimFiat` is a fourth `_burn` site, so `WaterfallLib`'s proof that terminated
+  entries are inert to the loss ladder is stale; the skip returns with the claims.
+- **#187** landed with Task 4; **#185**, **#186** and **#191** are follow-ons that do not gate it.
+
+**Byte budget, deferred by ruling.** `MetaVifi` is at 24,010 with 566 B spare and the harness at
+448. The module's own libraries are nearly empty — `TerminationLib` has 18,043 B and
+`WaterfallLib` 21,269 — while `_raise` (33 lines) and `enforceTermination` (29) still sit in the
+core. Both are cold paths, so D82 does not bite and a library extraction costs nothing where it
+matters. The shape is the #180 seam again: the library decides, the core effects, since a
+delegatecalled library can read neither the core's immutables nor its internals. Deferred
+deliberately, not overlooked; it is what #178's and #189's fixes will need room from.
