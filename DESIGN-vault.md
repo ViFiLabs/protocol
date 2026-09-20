@@ -490,7 +490,9 @@ the PR gate, where `forge build --sizes` is a hard CI check.
 | OPEN-7 / fees (§4) | `accrueManagerFee` at core deploy? | **RULED 2026-09-20** — fees in, `config.toml` values, compiled ceiling, no floor |
 | Build shape (§1) | inherit or implement? | **RULED 2026-09-20** — implement Definition 12's shape; no code adopted; Centrifuge `BatchRequestManager` as conformance oracle; no licence grant sought |
 | docs#139 / OPEN-14 | does `paid` bind the core? | **open** — recommended: yes, reserved scalar (§5). Gates **fulfilment and claim only**; carries the Definition 16 consequence |
-| docs#145 / OPEN-19 | which mark may a share operation observe? | **open** — does **not** gate development (§6). Blocks deploy; #178 is the clearance |
+| docs#145 / OPEN-19 | which mark may a share operation observe? | **RULED 2026-09-20** — per surface (docs#156), then superseded for this build by the settled-NAV ruling (§11) |
+| Observation gate (§11) | freshness gate, or a settled NAV? | **RULED 2026-09-20** — core-side settled NAV; replaces #197's degradation arm and #201's postponement gate |
+| Fulfilment's read (§11.1) | settled or live at `fulfillEpoch`? | **open** — built on live, because settled contradicts Definition 12's corrected truth. Needs a ruling |
 
 **What is buildable now:** the ERC-20 share layer, the request queue and its state,
 `requestRedeem`, the epoch roll and cutoff, the fee configuration surface, and every view. None of
@@ -499,7 +501,57 @@ unwritten until OPEN-14 lands.
 
 ---
 
-## 11. The issue set
+## 11. The settled NAV, and the one conflict it leaves
+
+**RULED (Matthew, 2026-09-20): a core-side settled NAV.** The core keeps a stored figure that only
+a privileged resync moves, with the delta glided in over `navUnlockPeriod`; share operations price
+against that rather than against the live sum. This replaces #197's degradation arm and #201's
+postponement gate, both of which are now unnecessary.
+
+**Why it meets the no-regression bar where a freshness gate does not.** The bar is that this build
+must not ship less protection than the `MetaVifiFloatStrategy` it replaces, whose defence is that a
+deposit credits a *stored* total by exactly the assets taken — deposit-time manipulation is
+impossible, not merely guarded. The settled NAV reproduces that directly: `putFloat`, `drawFloat`
+and `accrueManagerFee` move it by exactly the dollars that moved, so **there is no live read in the
+minting path to bracket**. A same-block cleanliness gate, by contrast, permits a live read the
+moment marks look clean, and is bypassed by moving marks in block `N−1` and depositing in block `N`.
+
+Marks reach the figure only through `resyncNav`, which is privileged and glided — so a manipulated
+resync moves the price by a bounded slice before the next one corrects it, and a correct resync
+still cannot step it. That is Yearn's `profitMaxUnlockTime` shape, kept deliberately.
+
+### 11.1 The conflict: fulfilment cannot use it
+
+Canon [Definition 12](https://github.com/ViFiLabs/protocol_design_docs/blob/main/research/mathdocs/core-maths.md)
+is explicit that the settlement price is *"computed **after** all realization-correcting marks from
+the epoch's own assembly (a Tier-1 redemption realizing off its mark re-marks the position before
+settlement — **prices are always the corrected truth**)"*.
+
+A smoothed NAV lags exactly those marks. If an AYC realizes below its mark during assembly, a
+glided figure carries only part of that correction into `pE`, and the uncarried remainder lands on
+the holders who stayed — **which is the failure mode Definition 12's realization correction exists
+to prevent**. So `fulfillEpoch` is built against the live netted NAV, not the settled one, and the
+ruling's "fulfil → navSettled(), no postponement needed" is not implementable as stated without
+amending canon.
+
+**This leaves two reads, and the seam between them is real.** Deposits price against the settled
+figure, fulfilment against the live one. Where settled sits below live, a depositor mints cheap and
+redeems at the higher live price — profiting at the holders' expense. The window is bounded by the
+cooldown (at least one day, and the keeper's resync closes the gap inside it), so it is not
+unbounded, but it is not nothing either, and it is a seam the single-ratio design did not have.
+
+**The two cannot both be fixed by choosing one read:**
+
+| | fulfil on settled | fulfil on live (built) |
+|---|---|---|
+| Definition 12's corrected truth | **violated** — the gap lands on stayers | upheld |
+| settled/live arbitrage | none — one ratio | present, bounded by the cooldown |
+| INV15's "every share-ratio read uses `N_live`" | holds, against the settled base | two bases |
+
+Raised for a ruling rather than resolved here, per the workspace rule on findings that contradict a
+source of truth. What is built is the branch that keeps canon intact.
+
+## 12. The issue set
 
 Filed 2026-09-20, one per vertical, with the dependency graph wired as GitHub `blocked-by` edges.
 

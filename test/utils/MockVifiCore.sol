@@ -40,6 +40,11 @@ contract MockVifiCore {
     uint256 public deliverableCap;
     bool public capActive;
 
+    uint256 public navAnchor;
+    uint256 public navTarget;
+    uint256 public settleTime;
+    uint256 public unlockPeriod;
+
     constructor(IERC20 _usdc) {
         usdc = _usdc;
     }
@@ -48,6 +53,41 @@ contract MockVifiCore {
 
     function nav() external view returns (uint256) {
         return (aU + bookValue) * 1e12;
+    }
+
+    /// @notice The settled NAV. Flows move it exactly; marks reach it only through `resyncNav`.
+    /// @dev THE DEFAULT IS AN INSTANT GLIDE (`unlockPeriod == 0`), so a test that does not care
+    /// about smoothing sees the settled figure track a resync exactly and can ignore the
+    /// machinery. A test that does care sets the period and drives the clock.
+    function navSettled() external view returns (uint256) {
+        if (unlockPeriod == 0) return navTarget;
+        uint256 elapsed = block.timestamp - settleTime;
+        if (elapsed >= unlockPeriod) return navTarget;
+        if (navTarget >= navAnchor) return navAnchor + ((navTarget - navAnchor) * elapsed) / unlockPeriod;
+        return navAnchor - ((navAnchor - navTarget) * elapsed) / unlockPeriod;
+    }
+
+    function resyncNav() external {
+        navAnchor = this.navSettled();
+        navTarget = (aU + bookValue) * 1e12;
+        settleTime = block.timestamp;
+    }
+
+    function setUnlockPeriod(uint256 period) external {
+        unlockPeriod = period;
+    }
+
+    /// @dev A flow moves the settled figure by exactly the dollars that moved, which is what
+    /// removes the live read from the minting path entirely.
+    function _settleFlow(uint256 amount, bool inward) internal {
+        uint256 delta = amount * 1e12;
+        if (inward) {
+            navAnchor += delta;
+            navTarget += delta;
+        } else {
+            navAnchor = delta > navAnchor ? 0 : navAnchor - delta;
+            navTarget = delta > navTarget ? 0 : navTarget - delta;
+        }
     }
 
     function isPaused() external view returns (bool) {
@@ -61,12 +101,14 @@ contract MockVifiCore {
 
     function putFloat(uint256 amount) external {
         aU += amount;
+        _settleFlow(amount, true);
         usdc.safeTransferFrom(msg.sender, address(this), amount);
     }
 
     function drawFloat(uint256 amount) external {
         require(amount <= aU, "MockVifiCore: draw exceeds float");
         aU -= amount;
+        _settleFlow(amount, false);
         usdc.safeTransfer(msg.sender, amount);
     }
 
@@ -77,6 +119,7 @@ contract MockVifiCore {
         require(amount <= aU, "MockVifiCore: fee exceeds float");
         aU -= amount;
         purse += amount;
+        _settleFlow(amount, false);
     }
 
     /*····································· test hooks ··································*/

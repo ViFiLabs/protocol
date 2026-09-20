@@ -581,7 +581,8 @@ contract GovernanceGatesTest is ForkFixture {
             || selector == MetaVifi.registerCurrency.selector || selector == MetaVifi.declareTermination.selector
             || selector == MetaVifi.realizeForLoss.selector || selector == MetaVifi.markYield.selector
             || selector == MetaVifi.convertExcessHeadroom.selector || selector == MetaVifi.enforceTermination.selector
-            || selector == MetaVifi.claimFiat.selector || selector == MetaVifi.claimRent.selector;
+            || selector == MetaVifi.claimFiat.selector || selector == MetaVifi.claimRent.selector
+            || selector == MetaVifi.accrueManagerFee.selector;
     }
 
     function _isGated(bytes4 selector) internal pure returns (bool) {

@@ -178,6 +178,7 @@ library WaterfallLib {
         bytes32[] storage currencyIds,
         mapping(address => uint256) storage aycMarked,
         uint256 aU,
+        uint256 tU,
         IERC20 usdc,
         BaseAYCAdapter adapter
     ) external returns (uint256 y, uint256 newAU, uint256 shortfall) {
@@ -187,7 +188,14 @@ library WaterfallLib {
         newAU = aU;
         if (live < marked) {
             uint256 backing = usdc.balanceOf(address(this)) + live;
-            uint256 booked = newAU + _escrowTotal({currencies: currencies, currencyIds: currencyIds, liveOnly: false});
+            // `tU` IS IN THE AGGREGATE BECAUSE CANON'S IS. With the purse live the bound is
+            // `M_U = A_U + T_U + Sum_i E_U(i)` (Definition 14), collapsing to Proposition 9's
+            // three-term form only while `T_U` is zero -- which is how the protocol ships, and
+            // why leaving it out was invisible until a fee could be switched on. Omit it and an
+            // accrued fee is a booked dollar nothing counts, so the mark would call a real
+            // impairment slack by exactly the purse's balance.
+            uint256 booked =
+                newAU + tU + _escrowTotal({currencies: currencies, currencyIds: currencyIds, liveOnly: false});
             // STAGE 1. Canon's singleton bound at the fallen valuation: while the backing still
             // covers every booked dollar the loss sat entirely in the slack, so nothing books
             // and the watermark stays where it is.
@@ -361,11 +369,16 @@ library WaterfallLib {
         mapping(bytes32 => MetaVifi.Currency) storage currencies,
         bytes32[] storage currencyIds,
         uint256 aU,
+        uint256 tU,
         IERC20 usdc,
         BaseAYCAdapter adapter
     ) external view returns (uint256 residual, uint256 vaultClaim) {
         uint256 backing = usdc.balanceOf(address(this)) + CoreLib.aycValue(adapter);
-        uint256 booked = aU + _escrowTotal({currencies: currencies, currencyIds: currencyIds, liveOnly: false});
+        // Same aggregate as `markYield`'s, and it has to be the same or the two would disagree
+        // about whether a residual exists at all. `tU` is senior: canon's impairment order is
+        // Vault -> Beta -> Fiat and names no purse stage, so the purse raises what the Vault
+        // claim must absorb and is never itself absorbed.
+        uint256 booked = aU + tU + _escrowTotal({currencies: currencies, currencyIds: currencyIds, liveOnly: false});
         residual = booked > backing ? booked - backing : 0;
         vaultClaim = aU + _vaultClaimTotal(currencies, currencyIds);
     }
