@@ -246,11 +246,19 @@ library AirlockLib {
     /// @dev CANON'S FLOAT LEG `A_U -> H_U` (`core-maths.md:417`), the first of the three
     /// boundaries. The row, the `M_U`-neutrality, and why the gate is the Allocator's rather than
     /// the float strategy's are on `MetaVifi.pushToHub`, which is the door a caller meets; this is
-    /// the effect alone. `maxDraw()` is not called -- it returns `aU`, which is the argument.
+    /// the effect alone. The ceiling here is `A_U - A^res_U`, the unreserved float, and both
+    /// terms arrive as arguments because neither can be a storage pointer.
     /// @dev THE FLOAT IS RETURNED, NOT WRITTEN. See the file header: `aU` cannot be a storage
     /// pointer, so the caller writes back what this hands it.
-    function pushToHub(MetaVifi.Currency storage c, uint256 aU, uint256 amount) external returns (uint256 newAU) {
-        uint256 max = aU;
+    function pushToHub(MetaVifi.Currency storage c, uint256 aU, uint256 aResU, uint256 amount)
+        external
+        returns (uint256 newAU)
+    {
+        // THE UNRESERVED FLOAT, NOT THE FLOAT. This passage is the one the reservation exists to
+        // stop: its own precondition is a net-inflow DIRECTION condition that knows nothing about
+        // the redemption queue, so without this bound it would happily move dollars `vifiUSDC`
+        // has already published as claimable and leave a redeemer's `drawFloat` reverting.
+        uint256 max = aU - aResU;
         if (amount > max) revert MetaVifi.DrawExceedsMax(amount, max);
 
         newAU = aU - amount;

@@ -378,9 +378,33 @@ contract AirlockTest is ForkFixture {
     /// error rather than by an underflow.
     function test_pushToHub_refusesMoreThanTheFloat() public {
         bytes32 id = _genesis();
-        uint256 max = meta.maxDraw();
+        // `deployableFloat()` AND NOT `maxDraw()`. The two agree only while nothing is reserved,
+        // so asserting against `maxDraw()` here would pass for the wrong reason and stop being
+        // true the moment a redemption was funded.
+        uint256 max = meta.deployableFloat();
         vm.expectRevert(abi.encodeWithSelector(MetaVifi.DrawExceedsMax.selector, max + 1, max));
         meta.pushToHub(id, max + 1);
+    }
+
+    /// @dev THE RESERVATION BITING, on the passage it exists to stop. This is the assertion a
+    /// uniform bound would fail: the airlock's own precondition is a net-inflow DIRECTION
+    /// condition that knows nothing about the redemption queue, so without the narrower ceiling
+    /// it would move dollars `vifiUSDC` has already published as claimable and leave a redeemer's
+    /// `drawFloat` reverting.
+    function test_pushToHub_cannotMoveFloatCommittedToRedemptions() public {
+        bytes32 id = _genesis();
+        uint256 free = meta.deployableFloat();
+        require(free > 2, "fixture left no float to reserve");
+
+        uint256 reserved = free / 2;
+        vm.prank(lp);
+        meta.reserveFloat(reserved);
+
+        assertEq(meta.deployableFloat(), free - reserved, "the reservation narrowed the ceiling");
+
+        // The amount that WAS pushable a moment ago is now refused, and the float has not moved.
+        vm.expectRevert(abi.encodeWithSelector(MetaVifi.DrawExceedsMax.selector, free, free - reserved));
+        meta.pushToHub(id, free);
     }
 
     /// @dev The pull is bounded by THIS currency's hub and nothing else — not by the float,

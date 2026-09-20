@@ -54,9 +54,25 @@ contract MockMetaVifi {
         return paused;
     }
 
-    function maxDraw() external view returns (uint256) {
-        if (capActive && deliverableCap < aU) return deliverableCap;
-        return aU;
+    /// @notice Canon's `A^res_U`: float committed to fulfilled-but-uncollected redemptions.
+    uint256 public aResU;
+
+    /// @notice Ceiling-shaped, like the real one: it answers with what it could actually hold
+    /// back, and a short float answers with less rather than reverting.
+    /// @dev `deliverableCap` NARROWS WHAT CAN BE RESERVED, not what exists. That is the
+    /// distinction the delay rule turns on -- a float can be large and still undeliverable while
+    /// the dollars sit in a venue nobody has unwound yet, and that is exactly the state a short
+    /// epoch is in.
+    function reserveFloat(uint256 ceiling) external returns (uint256 reserved) {
+        uint256 free = aU - aResU;
+        if (capActive && deliverableCap < free) free = deliverableCap;
+        reserved = ceiling < free ? ceiling : free;
+        aResU += reserved;
+    }
+
+    /// @notice What a non-vault consumer may take: the unreserved float.
+    function deployableFloat() external view returns (uint256) {
+        return aU - aResU;
     }
 
     function putFloat(uint256 amount) external {
@@ -67,6 +83,9 @@ contract MockMetaVifi {
     function drawFloat(uint256 amount) external {
         require(amount <= aU, "MockMetaVifi: draw exceeds float");
         aU -= amount;
+        // The one consumer that may reach into the reserve, because the reserve is for it.
+        uint256 release = amount < aResU ? amount : aResU;
+        aResU -= release;
         usdc.safeTransfer(msg.sender, amount);
     }
 
@@ -74,7 +93,7 @@ contract MockMetaVifi {
     /// MOVE and not a mint: `N` falls by exactly what the purse gains, so holders pay the fee
     /// through the price rather than through dilution.
     function accrueManagerFee(uint256 amount) external {
-        require(amount <= aU, "MockMetaVifi: fee exceeds float");
+        require(amount <= aU - aResU, "MockMetaVifi: fee exceeds unreserved float");
         aU -= amount;
         purse += amount;
     }
