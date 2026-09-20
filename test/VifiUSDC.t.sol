@@ -1,17 +1,20 @@
 // SPDX-License-Identifier: MIT
 pragma solidity 0.8.30;
 
-import {Test} from "@forge-std/Test.sol";
+import {Test, console} from "@forge-std/Test.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
+import {IERC165} from "@openzeppelin/contracts/utils/introspection/IERC165.sol";
+import {IERC4626} from "@openzeppelin/contracts/interfaces/IERC4626.sol";
+import {IERC7540Operator, IERC7540Redeem} from "src/interfaces/erc7540/IERC7540.sol";
 import {VifiUSDC} from "src/VifiUSDC.sol";
 import {VifiUSDCStorage} from "src/VifiUSDCStorage.sol";
 import {MockUSDC} from "src/mocks/MockUSDC.sol";
-import {MockVifiCore} from "test/utils/MockVifiCore.sol";
+import {MockMetaVifi} from "test/utils/MockMetaVifi.sol";
 
 /// @notice The shared rig: a core, an asset, a vault bound to both, and funded actors.
 abstract contract VifiUSDCFixture is Test {
     MockUSDC internal usdc;
-    MockVifiCore internal core;
+    MockMetaVifi internal metaVifi;
     VifiUSDC internal vault;
 
     address internal alice = address(0xA11CE);
@@ -25,8 +28,8 @@ abstract contract VifiUSDCFixture is Test {
 
     function setUp() public virtual {
         usdc = new MockUSDC();
-        core = new MockVifiCore(IERC20(address(usdc)));
-        vault = new VifiUSDC(address(core), address(usdc), COOLDOWN, EPOCH_LENGTH);
+        metaVifi = new MockMetaVifi(IERC20(address(usdc)));
+        vault = new VifiUSDC(address(metaVifi), address(usdc), COOLDOWN, EPOCH_LENGTH);
 
         _fund(alice, 1_000_000 * ONE_USDC);
         _fund(bob, 1_000_000 * ONE_USDC);
@@ -71,7 +74,7 @@ contract VifiUSDCDepositTest is VifiUSDCFixture {
         uint256 shares = _deposit(alice, 1000 * ONE_USDC);
         assertGt(shares, 0, "minted nothing");
         assertEq(vault.balanceOf(alice), shares, "shares not delivered");
-        assertEq(core.aU(), 1000 * ONE_USDC, "assets did not reach the float");
+        assertEq(metaVifi.aU(), 1000 * ONE_USDC, "assets did not reach the float");
         assertEq(usdc.balanceOf(address(vault)), 0, "INV3: vault retained USDC");
     }
 
@@ -82,7 +85,7 @@ contract VifiUSDCDepositTest is VifiUSDCFixture {
     }
 
     function test_deposit_revertsWhilePaused() public {
-        core.setPaused(true);
+        metaVifi.setPaused(true);
         vm.prank(alice);
         vm.expectRevert(VifiUSDC.ProtocolPaused.selector);
         vault.deposit(1000 * ONE_USDC, alice);
@@ -94,7 +97,7 @@ contract VifiUSDCDepositTest is VifiUSDCFixture {
         vault.deposit(0, alice);
     }
 
-    /// @dev INV9. NAV is read off the core's booked ledgers rather than a token balance, so a
+    /// @dev INV9. NAV is read off `MetaVifi`'s booked ledgers rather than a token balance, so a
     /// donation to either address is inert -- which is what kills the classic 4626 inflation
     /// vector at the root rather than merely bounding it.
     function test_donation_movesNeitherNavNorPrice() public {
@@ -104,7 +107,7 @@ contract VifiUSDCDepositTest is VifiUSDCFixture {
 
         usdc.mint(address(this), 500_000 * ONE_USDC);
         assertTrue(usdc.transfer(address(vault), 250_000 * ONE_USDC));
-        assertTrue(usdc.transfer(address(core), 250_000 * ONE_USDC));
+        assertTrue(usdc.transfer(address(metaVifi), 250_000 * ONE_USDC));
 
         assertEq(vault.liveNav(), navBefore, "INV9: donation moved NAV");
         assertEq(vault.sharePrice(), priceBefore, "INV9: donation moved the price");
@@ -114,7 +117,7 @@ contract VifiUSDCDepositTest is VifiUSDCFixture {
     function test_inflationAttempt_isBoundedByTheOffset() public {
         _deposit(alice, ONE_USDC); // the smallest legal seed
         usdc.mint(address(this), 100_000 * ONE_USDC);
-        assertTrue(usdc.transfer(address(core), 100_000 * ONE_USDC)); // inert, but try anyway
+        assertTrue(usdc.transfer(address(metaVifi), 100_000 * ONE_USDC)); // inert, but try anyway
 
         uint256 victimShares = _deposit(bob, 10_000 * ONE_USDC);
         assertGt(victimShares, 0, "victim rounded to zero: inflation succeeded");
@@ -141,7 +144,7 @@ contract VifiUSDCDepositTest is VifiUSDCFixture {
     /// fell. There is no honest price to mint against, and recovery is a governance matter.
     function test_deposit_revertsWhenEquityIsWipedOut() public {
         _deposit(alice, 1000 * ONE_USDC);
-        core.writeDownVaultClaim(core.aU() + core.bookValue());
+        metaVifi.writeDownVaultClaim(metaVifi.aU() + metaVifi.bookValue());
         assertEq(vault.liveNav(), 0, "fixture did not reach the degenerate state");
 
         vm.prank(bob);
@@ -282,7 +285,7 @@ contract VifiUSDCFulfilmentTest is VifiUSDCFixture {
         _request(bob, vault.balanceOf(bob));
 
         // Only a third of the float can actually be delivered when the epoch strikes.
-        core.setDeliverableCap(core.aU() / 3, true);
+        metaVifi.setDeliverableCap(metaVifi.aU() / 3, true);
         _fulfilNext();
 
         (,,,, uint256 obligation, uint256 paid) = _epochView(1);
@@ -294,7 +297,7 @@ contract VifiUSDCFulfilmentTest is VifiUSDCFixture {
 
         // The price does not move as the rest arrives.
         (,,, uint256 priceBefore,,) = _epochView(1);
-        core.setDeliverableCap(0, false);
+        metaVifi.setDeliverableCap(0, false);
         vm.prank(keeper);
         vault.fund();
         (,,, uint256 priceAfter,, uint256 paidAfter) = _epochView(1);
@@ -307,7 +310,7 @@ contract VifiUSDCFulfilmentTest is VifiUSDCFixture {
         _deposit(alice, 10_000 * ONE_USDC);
         _request(alice, vault.balanceOf(alice));
 
-        core.setDeliverableCap(1, true);
+        metaVifi.setDeliverableCap(1, true);
         _fulfilNext();
         assertEq(vault.settlementEpochIndex(), 1, "settlement advanced past a short epoch");
 
@@ -403,7 +406,7 @@ contract VifiUSDCClaimTest is VifiUSDCFixture {
         _request(alice, vault.balanceOf(alice));
 
         // Strike the batch while the Vault claim is worth nothing: R_E > 0, obligation == 0.
-        core.writeDownVaultClaim(core.aU() + core.bookValue());
+        metaVifi.writeDownVaultClaim(metaVifi.aU() + metaVifi.bookValue());
         _fulfilNext();
 
         (,,,, uint256 obligation,) = _epochView(1);
@@ -464,7 +467,7 @@ contract VifiUSDCClaimTest is VifiUSDCFixture {
         _request(alice, vault.balanceOf(alice));
         _fulfilNext();
 
-        core.setPaused(true);
+        metaVifi.setPaused(true);
         vm.prank(alice);
         vm.expectRevert(VifiUSDC.ProtocolPaused.selector);
         vault.redeem(1, alice, alice);
@@ -486,7 +489,7 @@ contract VifiUSDCViewTest is VifiUSDCFixture {
         _deposit(bob, 50_000 * ONE_USDC);
         _request(alice, vault.balanceOf(alice));
 
-        core.setDeliverableCap(core.aU() / 4, true);
+        metaVifi.setDeliverableCap(metaVifi.aU() / 4, true);
         _fulfilNext();
 
         assertGt(vault.outstandingObligationTotal(), 0, "fixture left no queue");
@@ -500,7 +503,7 @@ contract VifiUSDCViewTest is VifiUSDCFixture {
         uint256 exiting = vault.balanceOf(alice);
         _request(alice, exiting);
 
-        core.setDeliverableCap(core.aU() / 2, true);
+        metaVifi.setDeliverableCap(metaVifi.aU() / 2, true);
         _fulfilNext();
 
         uint256 pending = vault.pendingRedeemRequest(1, alice);
@@ -529,7 +532,7 @@ contract VifiUSDCFeeTest is VifiUSDCFixture {
         vm.prank(alice);
         vault.redeem(claim, alice, alice);
 
-        assertEq(core.purse(), 0, "INV8: a dormant configuration credited the purse");
+        assertEq(metaVifi.purse(), 0, "INV8: a dormant configuration credited the purse");
     }
 
     function test_feeSetters_refuseAboveTheCapAndAcceptZero() public {
@@ -567,7 +570,41 @@ contract VifiUSDCFeeTest is VifiUSDCFixture {
         _deposit(alice, assets);
 
         uint256 expectedFee = assets / 100;
-        assertEq(core.purse(), expectedFee, "entry fee did not reach the purse");
-        assertEq(core.aU(), assets - expectedFee, "float did not receive the net");
+        assertEq(metaVifi.purse(), expectedFee, "entry fee did not reach the purse");
+        assertEq(metaVifi.aU(), assets - expectedFee, "float did not receive the net");
+    }
+}
+
+contract VifiUSDCIntrospectionTest is VifiUSDCFixture {
+    /// @dev ERC-7540 requires ERC-165, and an integrator BRANCHES on the answer: a true from the
+    /// redeem id sends it down the asynchronous path. So this asserts the published ids against
+    /// the surface rather than against a constant -- the interfaces are bases of the contract, so
+    /// a signature that drifted would fail to compile before it could fail here.
+    function test_supportsInterface_answersForEveryStandardItImplements() public view {
+        assertTrue(vault.supportsInterface(type(IERC165).interfaceId), "ERC-165 not claimed");
+        assertTrue(vault.supportsInterface(type(IERC4626).interfaceId), "ERC-4626 not claimed");
+        assertTrue(vault.supportsInterface(type(IERC7540Operator).interfaceId), "7540 operator not claimed");
+        assertTrue(vault.supportsInterface(type(IERC7540Redeem).interfaceId), "7540 async redeem not claimed");
+    }
+
+    /// @dev A surface the vault does not implement must answer false. ERC-7575 is the live case:
+    /// `share()` answers the part of it this vault needs, and claiming the whole id on that basis
+    /// would route an integrator into a surface that is not there.
+    function test_supportsInterface_refusesWhatIsNotImplemented() public view {
+        assertFalse(vault.supportsInterface(0xffffffff), "claimed the ERC-165 invalid sentinel");
+        assertFalse(vault.supportsInterface(bytes4(0)), "claimed the zero id");
+    }
+
+    function test_share_isTheVaultItself() public view {
+        assertEq(vault.share(), address(vault), "share token is not this contract");
+    }
+
+    /// @dev The ids are worth printing once: they are what an integrator hardcodes, and nothing
+    /// else in the suite would show them changing.
+    function test_interfaceIds_areRecorded() public pure {
+        console.log("IERC165        ", vm.toString(type(IERC165).interfaceId));
+        console.log("IERC4626       ", vm.toString(type(IERC4626).interfaceId));
+        console.log("IERC7540Operator", vm.toString(type(IERC7540Operator).interfaceId));
+        console.log("IERC7540Redeem ", vm.toString(type(IERC7540Redeem).interfaceId));
     }
 }
