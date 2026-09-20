@@ -99,18 +99,70 @@ and the choice decides the rounding:
 — and share-denomination is the right side here because `pE` is struck once per epoch, so
 converting last keeps one price at one site.
 
-**The rounding asymmetry.** Centrifuge reduces `pending` rounding **up** while paying assets
-rounding **down**, costing a claimant up to 1 wei per claim to stop unbounded drift in
-`sum(user.pending) <= pendingTotal`. **Our spec already has the same property, expressed as the
-complement** — and it is worth stating plainly because nobody reading §7.6 would notice:
+**The rounding asymmetry.** Centrifuge computes the *same ratio twice with opposite rounding*: a
+**ceiling** value discharges `userOrder.pending`, a **floor** value becomes the payout, and the
+asset conversion floors a second time. Three roundings, deliberately asymmetric, costing a
+claimant up to 1 wei per claim to stop unbounded drift in `sum(user.pending) <= pendingTotal`.
 
-- `claimable` floors ⟹ its complement `pending = requested − funded` ceilings. Same asymmetry.
-- Flooring each controller's claim is also what bounds the epoch: `Σ_c floor(requested_c · paid / obligation) ≤ R_E · paid / obligation`, since a sum of floors never exceeds the floor of the sum. So the epoch can never owe out more shares than it funded, by construction rather than by a check.
-- `assets = mulDiv(shares, pE, 1e30)` floors again, so the residue stays protocol-side — `AGENTS.md` §3's favour-the-protocol rule and the spec's INV10.
+**Direction rule: round to protect the MetaVifi senior claimant.** The vault draws from `A_U`, and
+`M_U = A_U + Σ E_U` sits under the backing bound `M_U ≤ value(AUM)`. Flooring what leaves means
+the vault draws *less* than its exact entitlement and the residue stays in `A_U`, so rounding can
+never erode the backing behind the Beta and Fiat claims. Over-drawing is the failure mode; a floor
+makes it unreachable. This is `AGENTS.md` §3's favour-the-protocol rule, sharpened — and the
+reason belongs in a comment at the site, because a future reader will see a claimant lose a wei
+and want to "fix" it.
 
-Both roundings therefore go **down on what the claimant receives**, never down on what the
-protocol retains. Rounding both the same way breaks the accounting in one direction or the other;
-this is the detail to carry into the code comments.
+**Where our design differs structurally, and why the ceiling has no attachment point.** Centrifuge
+carries `userOrder.pending` as mutable per-user state decremented on each claim, *alongside* a
+separate `pendingTotal`. Two independently-mutated aggregates is precisely what drifts, and the
+ceiling is the guard. Our spec derives claimability lazily from `(requested, paid, obligation,
+claimed)` and stores no per-user pending aggregate (§3, §7.6), so that drift class is structurally
+absent rather than defended against. What we do keep is the ceiling on the *discharge* side where
+it exists: `withdraw` computes `shares = mulDivUp(assets, 1e30, pE)`, burning more shares per
+asset. **Do not port Centrifuge's double-ratio mechanically** — port the direction rule, and pin
+the structural difference with a test.
+
+### 1.2 Finding: §7.6 over-delivers by exactly the exit fee
+
+Checking the above surfaced a live defect in the spec's own claim path, latent only because fees
+ship at zero — and Matthew has now ruled fees in, so it becomes reachable.
+
+§7.4 strikes `gross = R_E·pE`, books `exitFee` through `accrueManagerFee`, and sets
+`obligation = gross − exitFee` — **net**. `paid` therefore tracks funding against the *net*
+payable. But §7.6 converts a claim at the **gross** price: `assets = mulDiv(shares, pE, 1e30)`.
+
+Worked at the G-48 cap (1% exit fee, `R_E` = 1e6 shares, `pE` ≈ 1.05, fully funded):
+
+```
+gross            1,050,000,000,000
+exitFee             10,500,000,000
+obligation       1,039,500,000,000   <- what fund() supplies; paid maxes here
+assets delivered 1,049,999,999,999
+overdraw            10,499,999,999   <- exactly the exit fee
+```
+
+INV13 ("Σ delivered never exceeds `paid`") fails by the fee, on every epoch, for any nonzero
+`exitFeeBps`. The fee is paid twice: once to `psi_U` at fulfilment and again to redeemers at claim.
+
+**Canon is not the problem and needs no amendment.** [core-maths Proposition 12](https://github.com/ViFiLabs/protocol_design_docs/blob/main/research/mathdocs/core-maths.md)'s
+exit row is consistent and complete: `A_U -= R·p_E`, delivered `(1−f_ex)·R·p_E`,
+`T_U += f_ex·R·p_E`. The inconsistency is *internal to the component spec*, between §7.4's net
+`obligation` and §7.6's gross conversion.
+
+**Minimal fix: convert at the epoch's net realized rate, not at `pE`.**
+
+```solidity
+assets = mulDiv(shares, epochs[E].obligation, epochs[E].sharesRequested);   // floor
+```
+
+`obligation / R_E` *is* the net per-share payout. This is also intrinsically funded-bounded:
+`Σ_c floor(claimable_c · obligation/R_E) ≤ (R_E · paid/obligation) · (obligation/R_E) = paid`, so
+INV13 holds by construction rather than by a check. `pE` stays canon's true settlement price
+`N(t_f)/s(t_f)`, still stored and emitted; only the payout uses the net rate. At `f_ex = 0` the two
+coincide exactly, which is why this has never shown up.
+
+This is the vifiUSDC spec's to fix and **that document is another author's** — recorded here and on
+#201/#202, not edited.
 
 ---
 
