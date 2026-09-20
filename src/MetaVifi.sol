@@ -3584,18 +3584,20 @@ contract MetaVifi is IMetaVifi {
     /// (21,854 at the fixture's construction) and floors away; after a bare mint it is the
     /// whole R leg of the mint, and a bare mint raising navL by exactly the dollars it took
     /// in is the property that pins it.
-    /// @dev ONE FLOOR PER CURRENCY, over that currency's whole contribution rather than one
-    /// floor per mark. The marks are summed in WAD and truncated once, so this is NOT
-    /// bit-identical to `A_U + Sum navLP(id) + Sum floor(parked)` -- it is up to one 6-dp
-    /// unit per currency larger, because that decomposition discards each term's remainder
-    /// separately. Fewer floors is the more faithful number and the direction is still down.
+    /// @dev THE SUM IS TAKEN IN WAD AND FLOORED ONCE, BY `navL()`, where this used to floor each
+    /// currency's contribution as it went. The old note here argued for exactly that -- "fewer
+    /// floors is the more faithful number and the direction is still down" -- and it is now true
+    /// rather than aspirational, because the WAD sum is the thing that exists and both public
+    /// views are projections of it. The four USD buckets are 6 dp and widen by `USDC_TO_WAD`
+    /// EXACTLY, so nothing is given up by summing here instead of in the narrow domain, while
+    /// `_marks` already returns WAD and is added untouched.
     /// @dev UNBOUNDED ENUMERATION. The registry has no cap, so this loop's cost grows with
-    /// every currency registered and there is a count past which `navL()` cannot be called at
-    /// all. That is `Valuations.nav`'s own growth problem, and out
+    /// every currency registered and there is a count past which the NAV views cannot be called
+    /// at all. That is `Valuations.nav`'s own growth problem, and out
     /// of scope for the POC -- recorded here because the float strategy calls this on every
     /// Yearn report, which makes the ceiling a liveness bound and not merely a view's.
-    function navL() public view returns (uint256) {
-        uint256 total = aU;
+    function _navWad() internal view returns (uint256) {
+        uint256 total = aU * USDC_TO_WAD;
         uint256 n = currencyIds.length;
         for (uint256 i = 0; i < n; i++) {
             bytes32 id = currencyIds[i];
@@ -3603,9 +3605,45 @@ contract MetaVifi is IMetaVifi {
             Currency storage c = currencies[id];
             // `c.qU` and NOT `c.bU`: the alpha-share is the LPs' income, the beta-share is the
             // Guarantor's rent and belongs to Proposition 9's separate claimant. See above.
-            total += c.qU + c.hU + _headroom(c) + (position + parked) / USDC_TO_WAD;
+            total += (c.qU + c.hU + _headroom(c)) * USDC_TO_WAD + position + parked;
         }
         return total;
+    }
+
+    /// @dev ONE FLOOR OVER THE WHOLE SUM, where this used to floor each currency's marks
+    /// separately. The old docblock argued for exactly this -- "Fewer floors is the more faithful
+    /// number and the direction is still down" -- and deriving from `_navWad()` is what finally
+    /// makes it true, because the WAD sum is now the thing that exists and this is its
+    /// projection. The two differ by at most one 6-dp unit per registered currency, always in
+    /// this direction, and `MetaVifiFloatStrategy._harvestAndReport` returns this view, so the
+    /// Yearn share price moves by that much once at the cutover and never again.
+    function navL() public view returns (uint256) {
+        return _navWad() / USDC_TO_WAD;
+    }
+
+    /// @notice Canon's vault NAV `N = A_U + Sum_i NAV_LP(i)` (Definition 11, `core-maths.md:700`),
+    /// 18 dp WAD. The quantity `vifiUSDC` prices every deposit and strikes every epoch settlement
+    /// against.
+    /// @dev IT IS `navL()`'s SUM, NOT A SECOND ONE. Definition 11's `N` and the L-book this
+    /// contract has always summed are the same quantity, term for term:
+    /// `NAV_LP = Q_U + C_U + H_U + V_R(X_R) + V_F(Y_F) + V_F(Z_F) + V_R(Z_R)` (`:661`) against
+    /// `c.qU`, `_headroom(c)`, `c.hU`, and the two halves `_marks` returns. `B_U` is outside it by
+    /// Proposition 9, which is the `c.qU`-not-`c.bU` line in `_navWad`. So this view adds a
+    /// DOMAIN, not an enumeration, and the two answers can never disagree about composition.
+    /// @dev WAD IS THE PRIMARY FORM AND THE 6-dp ONE IS DERIVED, which is fixed upstream rather
+    /// than chosen here: "Named views do not scale ... `nav()` returns 18d WAD. There is no
+    /// outgoing delta and therefore no sub-scale residue to keep protocol-side, and the residue's
+    /// direction would not be well-defined in any case: flooring `N` understates it, which on the
+    /// deposit path mints more shares and so rounds toward the depositor, against the policy"
+    /// (vificore section 6.6). `vifiUSDC` prices `shares = d * s / N`, so a pre-floored `N` mints
+    /// MORE shares for the same dollars: the floor would round against the holders it exists to
+    /// protect. Returning exact WAD transports no rounding at all and lets each use site round in
+    /// its own direction.
+    /// @dev NO ADAPTER CALL, AND NO AYC SUMMAND. Adapter value is already booked into these
+    /// buckets at haircut by the signed mark (`:429`), so a heavy or reverting adapter cannot
+    /// stall this read; the unrecognized slack `value(AUM) - M_U` stays outside `N` by design.
+    function nav() external view returns (uint256) {
+        return _navWad();
     }
 
     /// @notice Canon's removal bound `S^res_R` for one registered currency, WAD: what a P8 may take
