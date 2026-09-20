@@ -444,3 +444,23 @@ the PR gate, where `forge build --sizes` is a hard CI check.
 `requestRedeem`, the epoch roll and cutoff, the fee configuration surface, and every view. None of
 these depend on where committed cash sits. The `fulfillEpoch`, `fund` and claim **bodies** stay
 unwritten until OPEN-14 lands.
+
+---
+
+## 11. The issue set
+
+Filed 2026-09-20, one per vertical, with the dependency graph wired as GitHub `blocked-by` edges.
+
+| # | Issue | Blocked by |
+|---|---|---|
+| #196 | `feat(vault)`: the VifiUSDC skeleton and share ledger | #118 |
+| #197 | `feat(vault)`: synchronous deposit at live NAV | #196, #203, #119, #120 |
+| #198 | `feat(vault)`: the epoch machine — request, roll and cutoff | #196, #120 |
+| #199 | `feat(vault)`: the ERC-4626 and ERC-7540 read surface | #196, #203 |
+| #200 | `feat(vault)`: fee configuration and accrual call sites | #196 |
+| #201 | `feat(vault)`: fulfilment and the delay rule | #198, #203, #120 · **docs#139** |
+| #202 | `feat(vault)`: claim — redeem, withdraw and the head epoch | #201, #119, #120 |
+| #203 | `feat(core)`: `nav()` as an 18-decimal WAD read | #187 |
+
+#201 and #202 are the two that OPEN-14 gates; both say so in their **Out of scope**. Everything
+else is blocked only on core-side work that already has a ticket.
