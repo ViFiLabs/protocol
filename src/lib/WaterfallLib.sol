@@ -517,16 +517,17 @@ library WaterfallLib {
     /*                    The L-book's mark                       */
     /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
 
-    /// @dev `MetaVifi.navL()`'s body, moved here with `_marks` so the core fits
-    /// under EIP-170 once the Guarantor doors landed. The reasoning for every term is on
-    /// `MetaVifi.navL`, where a reader meets it. `aU` arrives by value, as in `markYield`.
-    function navL(
+    /// @dev The body of `MetaVifi`'s NAV sum, moved here with `_marks` so the core fits under
+    /// EIP-170 once the Guarantor doors landed. WAD, unfloored: `MetaVifi.nav()` returns it and
+    /// `MetaVifi.navL()` floors it once. The reasoning for every term is on `MetaVifi.navL`,
+    /// where a reader meets it. `aU` arrives by value, as in `markYield`.
+    function navWad(
         mapping(bytes32 => MetaVifi.Currency) storage currencies,
         bytes32[] storage currencyIds,
         uint256 aU,
         IPoolManager poolManager
     ) external view returns (uint256 total) {
-        total = aU;
+        total = aU * USDC_TO_WAD;
         uint256 n = currencyIds.length;
         for (uint256 i = 0; i < n; i++) {
             bytes32 id = currencyIds[i];
@@ -534,7 +535,7 @@ library WaterfallLib {
             MetaVifi.Currency storage c = currencies[id];
             // `c.qU` and NOT `c.bU`: the alpha-share is the LPs' income, the beta-share is the
             // Guarantor's rent and belongs to Proposition 9's separate claimant.
-            total += c.qU + c.hU + CoreLib.headroom(c) + (position + parked) / USDC_TO_WAD;
+            total += (c.qU + c.hU + CoreLib.headroom(c)) * USDC_TO_WAD + position + parked;
         }
     }
 
