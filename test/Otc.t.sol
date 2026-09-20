@@ -48,7 +48,7 @@ contract OtcTest is ForkFixture {
         rateSource = address(new ChainlinkRateSource(Addresses.NGN_USD_FEED, ORACLE_MAX_AGE));
         meta = _deployGovernedCore(RR_MAX);
         router = new ViFiRouter(Addresses.POOL_MANAGER, address(meta));
-        meta.setFloatStrategy(lp);
+        meta.setVault(lp);
         meta.setRouter(address(router));
         factory = new ViFiFactory(meta, MAX_GAMMA);
         meta.setFactory(address(factory));

@@ -80,7 +80,7 @@ contract AycTest is ForkFixture {
         rateSource = address(new ChainlinkRateSource(Addresses.NGN_USD_FEED, ORACLE_MAX_AGE));
         meta = _deployCore();
         // `lp` stands in for the Task-9 float strategy, as `Genesis.t.sol` binds it.
-        meta.setFloatStrategy(lp);
+        meta.setVault(lp);
         meta.setRouter(router);
         adapter = new SusdsAdapter(address(meta), MAX_GAIN_BPS, MAX_PREMIUM_BPS);
         meta.setAdapter(address(adapter));

@@ -48,7 +48,7 @@ contract ViFiLensTest is ForkFixture {
         super.setUp();
         address rateSource = address(new ChainlinkRateSource(Addresses.NGN_USD_FEED, ORACLE_MAX_AGE));
         metaVifi = _deployGovernedCore(RR_MAX);
-        metaVifi.setFloatStrategy(lp);
+        metaVifi.setVault(lp);
         factory = new ViFiFactory(metaVifi, MAX_GAMMA);
         metaVifi.setFactory(address(factory));
 
@@ -95,7 +95,7 @@ contract ViFiLensTest is ForkFixture {
         IViFiLens freshLens = new ViFiLens(fresh);
         assertEq(freshLens.float(), 0, "fresh core reads zero");
 
-        fresh.setFloatStrategy(lp);
+        fresh.setVault(lp);
         fundUSDC(lp, 1_000e6);
         vm.startPrank(lp);
         IERC20(Addresses.USDC).approve(address(fresh), 1_000e6);

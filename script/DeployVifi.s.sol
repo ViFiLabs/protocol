@@ -5,7 +5,7 @@ import {Script} from "@forge-std/Script.sol";
 import {console} from "@forge-std/console.sol";
 import {Addresses} from "src/Addresses.sol";
 import {MetaVifi} from "src/MetaVifi.sol";
-import {MetaVifiFloatStrategy} from "src/MetaVifiFloatStrategy.sol";
+import {VifiUSDC} from "src/VifiUSDC.sol";
 import {ViFiFactory} from "src/ViFiFactory.sol";
 import {VifiGovernance} from "src/VifiGovernance.sol";
 import {Deploy} from "script/helpers/Deploy.sol";
@@ -131,9 +131,9 @@ contract DeployVifi is Script {
     struct Deployment {
         MetaVifi metaVifi;
         ViFiFactory factory;
-        /// @notice The vifiUSDC vault slot, and it is FILLED — see `_logFloatStrategy`. An
-        /// LP deposits into this address; the core sees `putFloat` / `drawFloat`.
-        MetaVifiFloatStrategy floatStrategy;
+        /// @notice `vifiUSDC`. An LP deposits into this address; MetaVifi sees `putFloat`,
+        /// `drawFloat` and `accrueManagerFee`, and nothing else.
+        VifiUSDC vault;
         address owner;
         uint256 chainId;
     }
@@ -151,6 +151,8 @@ contract DeployVifi is Script {
         string memory config = vm.readFile(CONFIG_PATH);
         address owner = Deploy.resolveOwner(config);
         uint256 rrMax = Deploy.resolveRrMax(config);
+        (uint64 cooldown, uint64 epochLength) = Deploy.vaultEpochs(config);
+        (uint16 entryBps, uint16 exitBps, uint16 mgmtBps, uint16 perfBps) = Deploy.vaultFees(config);
         Deploy.NetworkConfig memory network = Deploy.networkConfig(block.chainid);
         address usdc = Deploy.resolve(network.usdc, usdc_, "usdc");
         VifiGovernance.Appointment memory appointment = Deploy.resolveGovernance(config);
@@ -168,7 +170,7 @@ contract DeployVifi is Script {
         // The sender check is the load-bearing one. The signer no longer becomes the core's
         // `deployer` — the core asks `VifiGovernance` instead — but every wiring call this script
         // sends is STRUCTURAL and once-only: `bindMetaVifi`, `bindFactory`, `setFactory` and
-        // `setFloatStrategy`. A deploy signed by the wrong keystore account therefore produces a
+        // `setVault`. A deploy signed by the wrong keystore account therefore produces a
         // protocol nobody can finish wiring and nothing can re-point.
         require(msg.sender == owner, "script broadcaster is not owner");
 
@@ -180,7 +182,6 @@ contract DeployVifi is Script {
         // into an immutable with no `setAuthority` to repoint it.
         require(msg.sender == appointment.admin, "script broadcaster is not governance admin");
         Deploy.checkRentedInfra();
-        Deploy.checkYearnSingleton();
         Deploy.checkLibraryLinks();
 
         console.log("chain:            %s", block.chainid);
@@ -189,7 +190,6 @@ contract DeployVifi is Script {
         console.log("USDC:             %s", usdc);
         console.log("PoolManager:      %s", network.poolManager);
         console.log("PositionManager:  %s", network.positionManager);
-        console.log("Yearn singleton:  %s", Addresses.YEARN_TOKENIZED_STRATEGY);
         _logLibraries();
 
         // Explicit sender: the keystore account passed via `--account`, never a raw key.
@@ -208,11 +208,14 @@ contract DeployVifi is Script {
         // signer IS the Admin) but the Curator, Allocator and Guardian would reach nothing.
         Deploy.bindGovernance(governance, metaVifi, factory);
         Deploy.bindFactory(metaVifi, factory);
-        // The float layer, in the same broadcast for the same reason the factory binding is:
-        // `setFloatStrategy` is Admin-gated and one-shot, and the strategy cannot be a
-        // constructor argument to the core because its own constructor takes the core.
-        MetaVifiFloatStrategy floatStrategy = Deploy.floatStrategy(metaVifi);
-        Deploy.bindFloatStrategy(metaVifi, floatStrategy);
+        // The vault, in the same broadcast for the same reason the factory binding is:
+        // `setVault` is Admin-gated and one-shot, so it has to land before the sweep below, and the vault cannot be a constructor
+        // argument to the core because its own constructor takes the core.
+        VifiUSDC vault = Deploy.vault(metaVifi, cooldown, epochLength);
+        Deploy.bindVault(metaVifi, vault);
+        // Fees last, and only if the config asks for any: a `setFees` at all-zero would put a
+        // no-op in the broadcast record that is supposed to record what actually changed.
+        Deploy.applyVaultFees(vault, entryBps, exitBps, mgmtBps, perfBps);
         // LAST, and inside the same broadcast. Everything above is Admin-gated, so the handoff
         // cannot run earlier; and it must not run later, because a deploy that ended with the
         // signing key still seated would leave a single EOA holding Admin over the protocol.
@@ -224,13 +227,12 @@ contract DeployVifi is Script {
         console.log("  EIP-170 margin: %s bytes", EIP170_LIMIT - address(metaVifi).code.length);
         console.log("ViFiFactory:      %s", address(factory));
         console.log("  code size:      %s bytes", address(factory).code.length);
-        _logFloatStrategy(floatStrategy);
+        _logVault(vault);
 
-        _writeRunReport(address(metaVifi), address(factory), address(floatStrategy));
+        _writeRunReport(address(metaVifi), address(factory), address(vault));
 
-        deployment = Deployment({
-            metaVifi: metaVifi, factory: factory, floatStrategy: floatStrategy, owner: owner, chainId: block.chainid
-        });
+        deployment =
+            Deployment({metaVifi: metaVifi, factory: factory, vault: vault, owner: owner, chainId: block.chainid});
     }
 
     /// @dev The three library addresses forge resolved, read back off this script's own
@@ -252,50 +254,33 @@ contract DeployVifi is Script {
     /*                vifiUSDC - the float vault                  */
     /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
 
-    /// @notice The LP-facing vault, deployed and bound above. **This function used to report
-    /// its absence; the layer is no longer absent.**
-    /// @dev `MetaVifiFloatStrategy` IS `vifiUSDC`. There is no separate vault contract still
-    /// to come and none is missing: the LP-facing vault is deliberately
-    /// **rented from Yearn** rather than built as a first-party ERC-7540 — an async vault is
-    /// the one component nobody deploys for us — so the whole first-party half is this strategy, a
-    /// Yearn `BaseStrategy` whose deposit is `MetaVifi.putFloat`, whose withdrawal is
-    /// `drawFloat` and whose report is `navL()`. Every vault-facing entry point an LP
-    /// or an allocator touches — `deposit`, `withdraw`, `maxWithdraw`, `report`, the ERC-20
-    /// share surface — reaches it through its fallback, `DELEGATECALL`ed to Yearn's
-    /// `TokenizedStrategy` singleton, so it is not on this contract's own ABI. The address
-    /// printed here is the one an LP deposits into.
-    /// @dev WHAT UNBLOCKED IT WAS A PIN, NOT A PATCH. `BaseStrategy` carries no logic
-    /// of its own and delegatecalls a HARDCODED `tokenizedStrategyAddress`, so that address
-    /// IS the strategy's implementation — a `constant` compiled into the bytecode, settable
-    /// by no constructor, setter or override. This repo pinned `lib/tokenized-strategy` to a
-    /// commit on Yearn's MASTER branch, where the constant is a Foundry test placeholder
-    /// (`0x2e234DAe75C793f67A35089C9d99245E1C58470b`, which holds no code on Base), and a
-    /// delegatecall to a codeless address SUCCEEDS with empty returndata — so a strategy
-    /// built from that pin would have deployed, bound, passed `setFloatStrategy` and then
-    /// answered nothing forever with no revert to say so. Yearn's RELEASE TAGS bake in the
-    /// singleton deployed for that release; the submodule is pinned to `v3.0.4`, whose
-    /// `BaseStrategy.sol:100` hardcodes `Addresses.YEARN_TOKENIZED_STRATEGY` —
-    /// `apiVersion()` "3.0.4", `FACTORY()` == `Addresses.YEARN_FACTORY`, the same Yearn
-    /// deployment on Base. Nothing is etched and nothing of Yearn's is ours to maintain.
-    /// @dev THE THREE GUARDS THAT PIN IT, and which failure each one owns.
-    /// `Deploy.checkYearnSingleton` refuses a CHAIN where that singleton holds no code, one
-    /// frame before the broadcast. `test/FloatStrategy.t.sol` reads
-    /// `tokenizedStrategyAddress()` off the DEPLOYED strategy and compares it to the same
-    /// constant, which is what fires on a careless re-pin regardless of chain state. And the
-    /// tag itself is what makes the pin durable: `v3.0.4` is correct upstream, so there is
-    /// no local edit for `git submodule update` to revert.
-    /// @dev THE YEARN ROLES NEEDED NO CONFIG KEYS, which is the one open item from this
-    /// function's previous text that resolved by inspection rather than by work.
-    /// `BaseStrategy`'s constructor initializes management, keeper and the performance-fee
-    /// recipient to `msg.sender` — inside this broadcast, `[owner].address` — so they are
-    /// already the key that owns every one-shot binder on the core. Re-pointing them is a
-    /// management call on the deployed strategy, an interaction rather than a deploy input.
-    function _logFloatStrategy(MetaVifiFloatStrategy strategy) internal view {
-        console.log("vifiUSDC:         %s", address(strategy));
-        console.log("  (MetaVifiFloatStrategy - the 4626 an LP deposits into)");
-        console.log("  code size:      %s bytes", address(strategy).code.length);
-        console.log("  singleton:      %s", Addresses.YEARN_TOKENIZED_STRATEGY);
-        console.log("  bound to core:  setFloatStrategy called in this broadcast");
+    /// @notice The LP-facing vault, deployed and bound above.
+    /// @dev `vifiUSDC` IS A FIRST-PARTY CONTRACT NOW, and this block used to say the opposite.
+    /// The LP vault was rented from Yearn -- a `BaseStrategy` whose deposit was
+    /// `MetaVifi.putFloat`, whose withdrawal was `drawFloat` and whose report was `navL()`,
+    /// with the whole ERC-4626 share surface reached by `DELEGATECALL` to Yearn's
+    /// `TokenizedStrategy` singleton and therefore absent from its own ABI. An asynchronous
+    /// vault was the one component nobody deploys for us, so the rented one stood in until it
+    /// was built.
+    /// @dev WHAT CHANGED IS THE REDEMPTION LEG, and it is why the rental could not simply
+    /// continue. Yearn's vault withdraws SYNCHRONOUSLY, bounded by whatever float happens to be
+    /// deliverable; canon's Definition 12 batches redemptions into epochs, fixes the quantity at
+    /// a cutoff, and discovers the price at fulfilment. That is not a configuration of the
+    /// rented shape, it is a different machine -- and a request-time price is precisely the
+    /// bank-run subsidy the epoch machine exists to prevent.
+    /// @dev WHAT THE MIGRATION GAVE UP, recorded because it is easy to lose: Yearn's stored
+    /// `totalAssets` made deposit-time mark manipulation impossible rather than merely guarded,
+    /// and its keeper-gated report with a ten-day profit unlock meant no single observation
+    /// could step the share price. `vifiUSDC` reads NAV live, so that protection is now owed by
+    /// the observation gate (#197, #201) rather than by construction. The address printed here
+    /// is the one an LP deposits into.
+
+    function _logVault(VifiUSDC vifiUsdc) internal view {
+        console.log("vifiUSDC:         %s", address(vifiUsdc));
+        console.log("  (the ERC-7540 share vault an LP deposits into)");
+        console.log("  code size:      %s bytes", address(vifiUsdc).code.length);
+        console.log("  EIP-170 margin: %s bytes", EIP170_LIMIT - address(vifiUsdc).code.length);
+        console.log("  bound to core:  setVault called in this broadcast");
     }
 
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/

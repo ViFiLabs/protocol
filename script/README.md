@@ -133,9 +133,8 @@ is refused by `Deploy.checkLibraryLinks`.
 
 Guards, all before the first transaction: sender equals `[owner].address` and
 `[governance].admin`; the escrow asset resolves and holds code; the network's PoolManager and
-PositionManager hold code; Yearn's TokenizedStrategy singleton holds code; the three libraries are
-linked. Reads `[owner].address`, `[governance]`, `[governance.delays]`, `[governance.windows]`,
-`[governance.caps]`, `[core].rr_max` and `[fees].max_gamma`.
+PositionManager hold code; the three libraries are linked. Reads `[owner].address`, `[governance]`, `[governance.delays]`, `[governance.windows]`,
+`[governance.caps]`, `[core].rr_max`, `[fees].max_gamma`, `[vault_fees]` and `[vault_epochs]`.
 
 ## Step 2, fund the float
 
@@ -339,7 +338,7 @@ approvals (its `rwaFiat`, and the FT is pulled by the core, not the router).
 |---|---|---|
 | USDC | Circle USDC | `MockUSDC` from step 0, so the float holds 100,000 |
 | Uniswap v4 PoolManager, PositionManager | rented | rented |
-| Yearn vault factory, TokenizedStrategy singleton | rented | rented, same addresses |
+| (none) | — | vifiUSDC is first-party; the LP vault is no longer rented |
 | Deterministic-deployment proxy (CREATE2) | canonical | canonical, same address |
 | cNGN, the rwaFiat leg | the real token | `MockFiat` |
 | NGN/USD feed | Chainlink `NGN / USD` | `MockAggregator` |

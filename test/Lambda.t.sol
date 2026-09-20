@@ -94,7 +94,7 @@ contract LambdaTest is ForkFixture {
         src = new ControlledRateSource(INIT_RATE);
         meta = _deployGovernedHarness(RR_MAX);
         router = new ViFiRouter(Addresses.POOL_MANAGER, address(meta));
-        meta.setFloatStrategy(lp);
+        meta.setVault(lp);
         meta.setRouter(address(router));
         factory = new ViFiFactory(meta, MAX_GAMMA);
         meta.setFactory(address(factory));

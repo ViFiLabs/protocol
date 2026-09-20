@@ -152,7 +152,7 @@ contract RealizationTest is ForkFixture {
         super.setUp();
         rateSource = address(new ChainlinkRateSource(Addresses.NGN_USD_FEED, ORACLE_MAX_AGE));
         meta = _deployGovernedHarness(RR_MAX);
-        meta.setFloatStrategy(lp);
+        meta.setVault(lp);
         adapter = new ERC4626Adapter(address(meta), Addresses.USDC, MAX_GAIN_BPS, Addresses.MORPHO_PRIME_USDC);
         meta.setAdapter(address(adapter));
         factory = new ViFiFactory(meta, MAX_GAMMA);

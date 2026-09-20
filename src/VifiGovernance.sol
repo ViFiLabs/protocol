@@ -240,7 +240,7 @@ contract VifiGovernance is AccessManager, IVifiGovernance {
         // core itself, so not even the Admin may rotate a bound pointer (#119). Mapping them to
         // `ADMIN_ROLE` equals the default; it is written anyway so the event log states it.
         bytes4[] memory adminSelectors = new bytes4[](3);
-        adminSelectors[0] = MetaVifi.setFloatStrategy.selector;
+        adminSelectors[0] = MetaVifi.setVault.selector;
         adminSelectors[1] = MetaVifi.setFactory.selector;
         adminSelectors[2] = MetaVifi.setRouter.selector;
         _bind(metaVifi, adminSelectors, ADMIN_ROLE);

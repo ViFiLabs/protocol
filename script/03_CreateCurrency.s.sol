@@ -68,7 +68,7 @@ import {Deploy} from "script/helpers/Deploy.sol";
 /// currency's `H_U` — and refuses `DrawExceedsMax(committed, maxDraw())` if the float is
 /// short. The only way dollars enter `A_U` is `putFloat`, which is `onlyFloatStrategy`, so
 /// the float is funded by an LP depositing USDC into the `MetaVifiFloatStrategy` that
-/// `DeployVifi` deploys and binds — an ERC-4626 `deposit` through Yearn's TokenizedStrategy
+/// `DeployVifi` deploys and binds — an ERC-4626 `deposit` through `vifiUSDC`'s TokenizedStrategy
 /// singleton, whose `_deployFunds` is `putFloat`.
 ///
 /// That deposit is an LP's transaction and belongs in `script/interactions/`, not here: this

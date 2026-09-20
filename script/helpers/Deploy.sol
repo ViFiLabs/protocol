@@ -9,7 +9,7 @@ import {ChainlinkRateSource} from "src/ChainlinkRateSource.sol";
 import {ERC4626Adapter} from "src/ERC4626Adapter.sol";
 import {SUSDS_MAX_PREMIUM_BPS} from "src/SusdsAdapter.sol";
 import {MetaVifi} from "src/MetaVifi.sol";
-import {MetaVifiFloatStrategy} from "src/MetaVifiFloatStrategy.sol";
+import {VifiUSDC} from "src/VifiUSDC.sol";
 import {SSAMMHook} from "src/SSAMMHook.sol";
 import {ViFiFactory} from "src/ViFiFactory.sol";
 import {ViFiLens} from "src/ViFiLens.sol";
@@ -406,29 +406,6 @@ library Deploy {
         require(address(TerminationLib).code.length > 0, "terminationlib");
     }
 
-    /// @notice The Yearn `TokenizedStrategy` singleton the float strategy delegatecalls.
-    /// @dev THE ONE GUARD THAT TURNS THIS SILENT FAILURE INTO A REFUSAL.
-    /// `MetaVifiFloatStrategy` extends Yearn's `BaseStrategy`, which holds no logic of its
-    /// own: every vault-facing entry point — `deposit`, `withdraw`, `report`, `maxWithdraw`,
-    /// the ERC-20 share surface — arrives through its fallback and is `DELEGATECALL`ed to a
-    /// hardcoded `tokenizedStrategyAddress`. A delegatecall to a codeless address SUCCEEDS
-    /// with empty returndata, so on a chain where Yearn has not deployed that singleton the
-    /// strategy constructs, binds, passes `setFloatStrategy`, and then answers nothing
-    /// forever with no revert anywhere to say so.
-    /// @dev IT GUARDS THE CHAIN, NOT THE PIN, and the split is worth stating. The chain is a
-    /// free input (`--chain-id` / `--rpc-url`) and this is where it is checked. The OTHER
-    /// half of the hazard — a `forge update` or careless re-pin moving `lib/tokenized-strategy` off
-    /// the `v3.0.4` tag onto Yearn's master, whose `BaseStrategy` carries a Foundry test
-    /// placeholder instead — cannot be caught from here, because this constant would still
-    /// hold code while the strategy pointed elsewhere. That one is `test/FloatStrategy.t.sol`
-    /// reading `tokenizedStrategyAddress()` off the DEPLOYED strategy and comparing it to
-    /// this same constant: a comparison of compiled constants, so it fires on any re-pin
-    /// regardless of chain state, and CI is what blocks it. If it fails, re-pin — do not
-    /// edit the constant and do not relax the assertion.
-    function checkYearnSingleton() internal view {
-        require(Addresses.YEARN_TOKENIZED_STRATEGY.code.length > 0, "tokenizedstrategy");
-    }
-
     /// @notice The link-time address of each delegatecalled library, read back off the
     /// linked bytecode rather than recomputed.
     /// @dev `address(SomeLibrary)` is the ONLY way to observe this. The value is patched into
@@ -608,27 +585,21 @@ library Deploy {
     /*                Float strategy ( vifiUSDC )                 */
     /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
 
-    /// @notice The float vault: a Yearn tokenized strategy whose deposit is
-    /// `MetaVifi.putFloat` and whose withdrawal is `drawFloat`, marked at `navL()`.
-    /// @dev THIS CONTRACT IS THE `vifiUSDC` SLOT, and there is no second one to wait for.
-    /// The LP-facing vault stays RENTED — a Yearn ERC-4626 rather than a first-party
-    /// ERC-7540 async vault, the one component nobody deploys for us — so the whole
-    /// first-party half of vifiUSDC is this strategy, and Yearn's `TokenizedStrategy`
-    /// singleton supplies every vault-facing entry point through its fallback. An LP
-    /// deposits into the address this returns.
-    /// @dev NO POST-DEPLOY READBACK. `metaVifi` and `asset` are constructor-set immutables and
-    /// the max approval to the core is unconditional. The free input is the CHAIN, and
-    /// `checkYearnSingleton` is what refuses it, one frame before the broadcast.
-    /// @dev THE YEARN ROLES ARE NOT CONFIG KEYS, and this is where that is settled.
-    /// `BaseStrategy`'s constructor initializes management, keeper and the performance-fee
-    /// recipient to `msg.sender` in one `initialize` delegatecall — inside the broadcast,
-    /// the configured `[owner].address` — so the key that owns every one-shot binder on the
-    /// core owns the vault too. A `[float].management` key would only ever restate
-    /// `[owner].address`, and re-pointing any of the three afterwards is a management call
-    /// on the deployed strategy (`setPendingManagement`, `setKeeper`): an interaction, not a
-    /// deploy input.
-    function floatStrategy(MetaVifi meta) internal returns (MetaVifiFloatStrategy) {
-        return new MetaVifiFloatStrategy(meta);
+    /// @notice `vifiUSDC`, the LP-facing ERC-7540 share vault. An LP deposits into the address
+    /// this returns.
+    /// @dev THE TIMINGS COME FROM CONFIG AND THE BOUNDS ARE COMPILED. `cooldown` and
+    /// `epochLength` are Curator parameters, so they belong in `config.toml`; the [1 day, 30 day]
+    /// range and the `cooldown <= epochLength` ordering are bounded in `VifiUSDCStorage`, where
+    /// an operator cannot retune them. The cooldown's structural floor -- at or above the slowest
+    /// admitted AYC's redemption latency -- is the one bound neither place can check, because
+    /// neither can see the admitted set.
+    /// @dev NO POST-DEPLOY READBACK. `metaVifi`, `usdc` and the epoch genesis are all
+    /// constructor-set, and the constructor refuses a zero address or an out-of-range timing by
+    /// name. Re-asserting what `new` already guaranteed is dead weight that reads as a real
+    /// threat model.
+
+    function vault(MetaVifi meta, uint64 cooldown, uint64 epochLength) internal returns (VifiUSDC) {
+        return new VifiUSDC(address(meta), address(meta.usdc()), cooldown, epochLength);
     }
 
     /// @notice Binds the float strategy to the core, one-shot and permanently.
@@ -640,8 +611,42 @@ library Deploy {
     /// @dev No readback of `meta.floatStrategy()`: the binder reverts
     /// `FloatStrategyAlreadySet` on a second call and `ZeroFloatStrategy` on the empty one,
     /// so a successful call has already proven the write.
-    function bindFloatStrategy(MetaVifi meta, MetaVifiFloatStrategy strategy) internal {
-        meta.setFloatStrategy(address(strategy));
+    function bindVault(MetaVifi meta, VifiUSDC vifiUsdc) internal {
+        meta.setVault(address(vifiUsdc));
+    }
+
+    /// @notice The epoch machine's two Curator timings from `config.toml`, seconds.
+    function vaultEpochs(string memory toml) internal pure returns (uint64 cooldown, uint64 epochLength) {
+        cooldown = uint64(_tolerantUint(toml, ".vault_epochs.cooldown_seconds"));
+        epochLength = uint64(_tolerantUint(toml, ".vault_epochs.epoch_length_seconds"));
+    }
+
+    /// @notice The four G-50 fee rows from `config.toml`, basis points.
+    /// @dev READ EVEN WHEN EVERY ONE IS ZERO, which is how the protocol ships. A deploy that
+    /// skipped the read when the table was all zeros would silently accept a mistyped key, and
+    /// the first anyone would know is a fee that never fired. The compiled ceilings in
+    /// `VifiUSDCStorage` bound these; there is deliberately no floor, so zero stays legal.
+    function vaultFees(string memory toml)
+        internal
+        pure
+        returns (uint16 entryBps, uint16 exitBps, uint16 mgmtBps, uint16 perfBps)
+    {
+        entryBps = uint16(_tolerantUint(toml, ".vault_fees.entry_bps"));
+        exitBps = uint16(_tolerantUint(toml, ".vault_fees.exit_bps"));
+        mgmtBps = uint16(_tolerantUint(toml, ".vault_fees.management_bps"));
+        perfBps = uint16(_tolerantUint(toml, ".vault_fees.performance_bps"));
+    }
+
+    /// @notice Apply the configured fees, and only when at least one is nonzero.
+    /// @dev THE ZERO CASE SENDS NO TRANSACTION. `setFees(0,0,0,0)` is a no-op against a contract
+    /// that already ships at zero, so firing it would put a meaningless entry in every
+    /// deployment's broadcast record -- the committed artifact that is supposed to be the record
+    /// of what actually changed.
+    function applyVaultFees(VifiUSDC vifiUsdc, uint16 entryBps, uint16 exitBps, uint16 mgmtBps, uint16 perfBps)
+        internal
+    {
+        if (entryBps | exitBps | mgmtBps | perfBps == 0) return;
+        vifiUsdc.setFees(entryBps, exitBps, mgmtBps, perfBps);
     }
 
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/

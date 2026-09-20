@@ -78,8 +78,8 @@ contract Donor is IUnlockCallback {
 /// units of tokens delivered, not the weaker claim that no overflow could be constructed.
 ///
 /// @dev THE HAZARD THIS RULES OUT is the `unchecked` block in `MetaVifi._feesOwed` reporting a
-/// figure larger than the position really earned, which `navL()` would then hand the Yearn
-/// vault as assets. Three further arguments close the arithmetic, each measured below:
+/// figure larger than the position really earned, which `navL()` would then publish as the
+/// vault's assets. Three further arguments close the arithmetic, each measured below:
 ///
 ///   1. **The multiply cannot overflow, by TYPE.** `FullMath.mulDiv(a, b, Q128)` reverts on a
 ///      result past `2^256` through `require(denominator > prod1)` (`FullMath.sol:31`), and on
@@ -135,7 +135,7 @@ contract PositionFeesTest is ForkFixture {
         meta = _deployGovernedCore(RR_MAX);
         router = new ViFiRouter(Addresses.POOL_MANAGER, address(meta));
         donor = new Donor(IPoolManager(Addresses.POOL_MANAGER));
-        meta.setFloatStrategy(lp);
+        meta.setVault(lp);
         meta.setRouter(address(router));
         factory = new ViFiFactory(meta, MAX_GAMMA);
         meta.setFactory(address(factory));

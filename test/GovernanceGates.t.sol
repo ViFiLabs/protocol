@@ -214,9 +214,9 @@ contract GovernanceGatesTest is ForkFixture {
     function test_gate_refusesTheCuratorAtAnAdminDoor() public {
         vm.prank(curator);
         vm.expectRevert(
-            abi.encodeWithSelector(MetaVifi.NotAuthorized.selector, curator, MetaVifi.setFloatStrategy.selector)
+            abi.encodeWithSelector(MetaVifi.NotAuthorized.selector, curator, MetaVifi.setVault.selector)
         );
-        metaVifi.setFloatStrategy(makeAddr("strategy"));
+        metaVifi.setVault(makeAddr("strategy"));
     }
 
     /// @dev THE OWNER HAS NO DOOR ON THE CORE AT ALL. Its whole power is appointing and revoking
@@ -527,7 +527,7 @@ contract GovernanceGatesTest is ForkFixture {
     /// of `VifiGovernance.bindMetaVifi`, deliberately -- see the matrix's docblock.
     function _gatedSelectors() internal pure returns (bytes4[14] memory) {
         return [
-            MetaVifi.setFloatStrategy.selector,
+            MetaVifi.setVault.selector,
             MetaVifi.setFactory.selector,
             MetaVifi.setRouter.selector,
             MetaVifi.setAdapter.selector,
