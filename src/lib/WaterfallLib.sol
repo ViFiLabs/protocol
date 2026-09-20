@@ -575,7 +575,7 @@ library WaterfallLib {
     /// second `D`.
     /// @dev The parked marks are taken off the entry's LEDGERS, `c.zF` and `c.zR`, never
     /// off `ft.balanceOf(address(this))`. A balance-fed mark is one donation away from
-    /// inflating what the Yearn vault reports as its assets, which is the whole reason the
+    /// inflating what `vifiUSDC` reports as its assets, which is the whole reason the
     /// position above is priced out of the PoolManager's accounting too. The cost is that
     /// WHATEVER MOVES EITHER PARKED BOOK MUST MOVE ITS LEDGER, or the mark here goes stale
     /// -- `registerCurrency`, `expansion`, the two depth passages `addDepth`/`removeDepth` and
@@ -619,8 +619,8 @@ library WaterfallLib {
         //
         // DO NOT SAVE THESE BYTES. This branch is 121 B and it is the best-value 121 B in the claim
         // path: without it one fully-claimed currency panics `navL()` for the entire registry, and
-        // `navL()` is what `MetaVifiFloatStrategy._harvestAndReport` returns -- the vifiUSDC
-        // strategy's reported share price, for every currency at once, permanently. Nor is the
+        // `navL()` is the sum `nav()` projects and vifiUSDC prices every share against -- for every
+        // currency at once, permanently. Nor is the
         // neighbouring `dMark(id)` call worth inlining to reuse the supply this line reads: MEASURED
         // at +125 B under viaIR while this lived on `MetaVifi`, because the optimizer shares the
         // getter better than a copy.

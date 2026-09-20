@@ -38,7 +38,7 @@ contract VifiKeeperTest is ForkFixture {
         super.setUp();
         rateSource = _gateFor("NGN");
         core = _deployGovernedCore(RR_MAX);
-        core.setFloatStrategy(lp);
+        core.setVault(lp);
         factory = _deployFactory(core);
         core.setFactory(address(factory));
         _deployKeeper(core, factory);

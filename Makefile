@@ -280,9 +280,8 @@ deploy-mocks: check-password check-sender check-rpc
 # The deploy must be signed by config.toml's [owner].address: MetaVifi and
 # ViFiFactory both record msg.sender as their permanent `deployer`, and the
 # script refuses ("sender") before broadcasting anything if --account resolves
-# to anyone else. The same key also becomes the float strategy's Yearn
-# management / keeper / performance-fee recipient, since BaseStrategy's
-# constructor initializes all three to its deployer.
+# to anyone else. The same key is also vifiUSDC's Owner and Curator, since the
+# vault records its deployer the same way the core does.
 #   make deploy-vifi USDC=0x...         # Base Sepolia, over the mock USDC from deploy-mocks
 #   make deploy-vifi CHAIN_ID=8453      # Base mainnet, over Circle's USDC
 #

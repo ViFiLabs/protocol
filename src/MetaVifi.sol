@@ -317,9 +317,9 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
     /// mode that matters is an address that looks plausible and holds no `canCall`.
     error GovernanceHasNoCode(address governance);
     error FeeExceedsFloat(uint256 requested, uint256 float);
-    error FloatStrategyAlreadySet();
-    error ZeroFloatStrategy();
-    error NotFloatStrategy();
+    error VaultAlreadySet();
+    error ZeroVault();
+    error NotVault();
     error NotFactory();
     error FactoryAlreadySet();
     error ZeroFactory();
@@ -625,9 +625,14 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
     /// a loss falls on the remaining holders rather than being shared with it.
     uint256 public tU;
 
-    /// @notice The Yearn float strategy, the only address allowed to call
-    /// putFloat/drawFloat. Zero until setFloatStrategy binds it.
-    address internal floatStrategy;
+    /// @notice `vifiUSDC`, the only address allowed to call putFloat/drawFloat and
+    /// accrueManagerFee. Zero until setVault binds it.
+    /// @dev IT IS THE ACCESS INVARIANT AS A SINGLE SLOT. Canon requires that the share ledger
+    /// reach `A_U` and nothing else (`core-maths.md` section 5.4); one write-once address on the
+    /// three value-moving crossings is what makes that enforceable rather than a convention. The
+    /// slot is deliberately NOT rotatable: the float custodies real USDC, so nothing may
+    /// re-point it once bound.
+    address internal vault;
 
     /// @notice The registry: one MetaVifi custodies many
     /// currencies. Empty until ViFiFactory.registerCurrency writes one.
@@ -793,13 +798,13 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
     /// @dev Appended last, per AGENTS.md section 2.
     address public keeper;
 
-    modifier onlyFloatStrategy() {
-        if (msg.sender != floatStrategy) revert NotFloatStrategy();
+    modifier onlyVault() {
+        if (msg.sender != vault) revert NotVault();
         _;
     }
 
     /// @notice Gates registerCurrency to the bound ViFiFactory, the same way
-    /// onlyFloatStrategy gates the float pair to the bound strategy.
+    /// onlyVault gates the float pair to the bound vault.
     modifier onlyFactory() {
         if (msg.sender != factory) revert NotFactory();
         _;
@@ -1209,17 +1214,17 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
         return i_governance;
     }
 
-    /// @notice One-time binding of the float strategy. The core is constructed before
-    /// the strategy exists (the strategy's constructor takes the core), so this can't be
-    /// a constructor argument. Admin-gated, and callable only once — the float custodies
-    /// real USDC, so nothing may re-point it afterward, the Admin included.
-    function setFloatStrategy(address strategy) external onlyGovernance {
-        if (floatStrategy != address(0)) revert FloatStrategyAlreadySet();
-        if (strategy == address(0)) revert ZeroFloatStrategy();
-        floatStrategy = strategy;
+    /// @notice One-time binding of vifiUSDC, the only address that may move float in or out.
+    /// MetaVifi is constructed before vifiUSDC exists (vifiUSDC's constructor takes MetaVifi), so
+    /// this cannot be a constructor argument. Admin-gated, and callable only once: the float
+    /// custodies real USDC, so nothing may re-point it afterward, the Admin included.
+    function setVault(address vault_) external onlyGovernance {
+        if (vault != address(0)) revert VaultAlreadySet();
+        if (vault_ == address(0)) revert ZeroVault();
+        vault = vault_;
     }
 
-    /// @notice One-time binding of the currency factory. Mirrors setFloatStrategy exactly:
+    /// @notice One-time binding of the currency factory. Mirrors setVault exactly:
     /// Admin-gated, and callable only once — registerCurrency
     /// moves real USDC out of the float, so nothing may re-point it afterward.
     function setFactory(address factory_) external onlyGovernance {
@@ -1393,7 +1398,7 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
     /// (D105). A swap's payment check reads the core's own balance around `varqCallback`, so a
     /// callback that deposited into the float strategy would raise that balance through here and
     /// pay for the swap with dollars booked to `aU`. The shared transient guard refuses it.
-    function putFloat(uint256 amount) external nonReentrant onlyFloatStrategy whenNotPausedGlobally {
+    function putFloat(uint256 amount) external nonReentrant onlyVault whenNotPausedGlobally {
         aU += amount;
         usdc.safeTransferFrom(msg.sender, address(this), amount);
     }
@@ -1420,7 +1425,7 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
     /// to go but a currency's escrow -- canon's impairment waterfall, which this path
     /// deliberately does not reach into. The float can draw `maxDraw()` when nothing is
     /// deployed, and `maxDraw() - 1` when everything is.
-    function drawFloat(uint256 amount) external nonReentrant onlyFloatStrategy whenNotPausedGlobally {
+    function drawFloat(uint256 amount) external nonReentrant onlyVault whenNotPausedGlobally {
         uint256 max = maxDraw();
         if (amount > max) revert DrawExceedsMax(amount, max);
 
@@ -1444,7 +1449,7 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
     /// that are supposed to be there; silently booking less would make `T_U` disagree with what
     /// was actually charged and leave the difference in no bucket at all. The caller is the one
     /// holding the arithmetic that produced the figure, so the refusal belongs to it.
-    function accrueManagerFee(uint256 amount) external onlyFloatStrategy {
+    function accrueManagerFee(uint256 amount) external onlyVault {
         if (amount > aU) revert FeeExceedsFloat(amount, aU);
         aU -= amount;
         tU += amount;
@@ -1471,11 +1476,11 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
     /// `registerCurrency`. No `_fund` call and no friction line, because no dollars leave —
     /// `_fund` exists to make the ASSETS follow a bucket out of the contract, and nothing
     /// here goes out.
-    /// @dev ALLOCATOR-GATED, NOT `onlyFloatStrategy`. Canon's actor for this row is the
+    /// @dev ALLOCATOR-GATED, NOT `onlyVault`. Canon's actor for this row is the
     /// Allocator (`core-maths.md:605`), and `VifiGovernance.bindMetaVifi` maps this door to that
     /// role. It is an OPERATION rather than a pointer, as `deployIdle` is, so it is not once-only.
-    /// `onlyFloatStrategy` would be the wrong reading — that gate
-    /// exists to make the Yearn vault the only thing that can move float IN AND OUT of the
+    /// `onlyVault` would be the wrong reading — that gate
+    /// exists to make `vifiUSDC` the only thing that can move float IN AND OUT of the
     /// protocol, and this moves float neither in nor out.
     /// @dev THE BODY IS `AirlockLib.pushToHub`, DELEGATECALLED, and the float comes back as a
     /// return value because Solidity takes a storage pointer only to a reference type -- `aU` is
@@ -3430,7 +3435,7 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
     /// beside `NAV_LP` rather than inside it, and Proposition 9 (`:671`) makes it a separate
     /// claimant `pi_U` — "fixed USD rent, paid in USDC" — with `:686` blunt that "`B_U`
     /// accrues only to `S_G`". A `navL()` that summed both would report the vault's share
-    /// price as including money owed to somebody else, and `MetaVifiFloatStrategy` would mint
+    /// price as including money owed to somebody else, and `vifiUSDC` would mint
     /// and burn L against it.
     /// @dev IT IS EXCLUDED THE SAME WAY `V_F(W_F)` AND THE G-BOOK ARE, not on a different
     /// principle: this function is the L-book alone, and every claim that is not the vault's
@@ -3488,7 +3493,7 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
     /// every currency registered and there is a count past which the NAV views cannot be called
     /// at all. That is `Valuations.nav`'s own growth problem, and out
     /// of scope for the POC -- recorded here because the float strategy calls this on every
-    /// Yearn report, which makes the ceiling a liveness bound and not merely a view's.
+    /// share-price read, which makes the ceiling a liveness bound and not merely a view's.
     /// @dev THE BODY IS `WaterfallLib.navWad`, DELEGATECALLED, with `_marks` beside it (for
     /// EIP-170). Its reasoning moved with it.
     function _navWad() internal view returns (uint256) {
@@ -3500,8 +3505,8 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
     /// number and the direction is still down" -- and deriving from `_navWad()` is what finally
     /// makes it true, because the WAD sum is now the thing that exists and this is its
     /// projection. The two differ by at most one 6-dp unit per registered currency, always in
-    /// this direction, and `MetaVifiFloatStrategy._harvestAndReport` returns this view, so the
-    /// Yearn share price moves by that much once at the cutover and never again.
+    /// this direction, and `vifiUSDC` prices against the WAD form, so the
+    /// published share price moves by that much once at the cutover and never again.
     function navL() public view returns (uint256) {
         return _navWad() / USDC_TO_WAD;
     }

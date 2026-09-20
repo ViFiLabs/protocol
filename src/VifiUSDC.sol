@@ -3,6 +3,7 @@ pragma solidity 0.8.30;
 
 import {ERC20} from "@openzeppelin/contracts/token/ERC20/ERC20.sol";
 import {ERC4626} from "@openzeppelin/contracts/token/ERC20/extensions/ERC4626.sol";
+import {ERC20Permit} from "@openzeppelin/contracts/token/ERC20/extensions/ERC20Permit.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {SafeERC20} from "@openzeppelin/contracts/token/ERC20/utils/SafeERC20.sol";
 import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
@@ -75,11 +76,19 @@ interface IMetaVifiFloat {
 /// @dev THE ASYNC HALF IS OURS AND OVERRIDES CLEANLY. `withdraw` and `redeem` keep their 4626
 /// selectors and take ERC-7540's `controller` semantics, the two async previews revert by design,
 /// and `maxWithdraw`/`maxRedeem` answer from the claimant's head epoch instead of its balance.
-contract VifiUSDC is ERC4626, VifiUSDCStorage, IVifiUSDC, IERC165, IERC7540Operator, IERC7540Redeem {
+/// @dev THE SHARE CARRIES ERC-2612 PERMIT, and the reason is that this contract is immutable.
+/// Permit buys nothing for `vifiUSDC`'s own flows -- ERC-7540's operator model already covers
+/// delegation, and covers it better -- so its value is entirely external: the vifiUSDC-USDC
+/// secondary pool, routers and aggregators that want to pull shares in one transaction. That
+/// makes the decision asymmetric rather than balanced. Adding it costs a few hundred bytes
+/// against thirteen kilobytes of margin; omitting it is permanent for this deployment, and
+/// undoing that omission means redeploying and migrating every share.
+contract VifiUSDC is ERC4626, ERC20Permit, VifiUSDCStorage, IVifiUSDC, IERC165, IERC7540Operator, IERC7540Redeem {
     using SafeERC20 for IERC20;
 
     constructor(address _metaVifi, address _usdc, uint64 _cooldown, uint64 _epochLength)
         ERC20("ViFi USDC", "vifiUSDC")
+        ERC20Permit("ViFi USDC")
         ERC4626(IERC20(_usdc))
         VifiUSDCStorage(_metaVifi, _usdc, _cooldown, _epochLength)
     {}
@@ -266,6 +275,15 @@ contract VifiUSDC is ERC4626, VifiUSDCStorage, IVifiUSDC, IERC165, IERC7540Opera
     /// ERC-4626 attack is already dead here -- `nav()` reads MetaVifi's booked ledgers and not a
     /// token balance, so sending USDC to either contract moves nothing (INV9) -- but the
     /// share-side rounding on a tiny supply is a separate problem, and this is what closes it.
+    /// @notice 18, being the 6-decimal asset plus the 12-decimal offset.
+    /// @dev THE OVERRIDE IS A LINEARIZATION REQUIREMENT, NOT A BEHAVIOUR CHANGE. Adding
+    /// `ERC20Permit` gives this contract a second inheritance path to `ERC20`, so solc can no
+    /// longer pick `ERC4626`'s answer on its own and demands the choice be stated. The answer is
+    /// `ERC4626`'s, unchanged.
+    function decimals() public view override(ERC4626, ERC20) returns (uint8) {
+        return ERC4626.decimals();
+    }
+
     /// @dev Twelve, so `decimals()` answers 18 over a 6-dp asset and the virtual share side is
     /// `10**12`. Paired with `_virtualAssets()`'s `1e12` WAD, the ratio is one share per dollar,
     /// which is canon's Definition 11 opening price.

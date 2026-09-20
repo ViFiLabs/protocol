@@ -93,7 +93,7 @@ contract PositionFeesTest is ForkFixture {
         meta = _deployGovernedCore(RR_MAX);
         router = new TestSwapper(Addresses.POOL_MANAGER, address(meta));
         donor = new Donor(IPoolManager(Addresses.POOL_MANAGER));
-        meta.setFloatStrategy(lp);
+        meta.setVault(lp);
         factory = _deployFactory(meta);
         meta.setFactory(address(factory));
         _deployKeeper(meta, factory);

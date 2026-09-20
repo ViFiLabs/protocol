@@ -84,8 +84,8 @@ contract HeadroomTest is ForkFixture {
     function _deployAt(uint256 cap) internal returns (MetaVifi metaVifi, ViFiFactory f) {
         metaVifi = _deployGovernedCore(cap);
         // `lp` stands in for the Task-9 float strategy, as every other suite binds it: the
-        // float pair is gated, so `_fillFloat` reverts `NotFloatStrategy` without this.
-        metaVifi.setFloatStrategy(lp);
+        // float pair is gated, so `_fillFloat` reverts `NotVault` without this.
+        metaVifi.setVault(lp);
         f = _deployFactory(metaVifi);
         metaVifi.setFactory(address(f));
         keeperOf[address(f)] = _deployKeeper(metaVifi, f);
@@ -850,7 +850,7 @@ contract HeadroomTest is ForkFixture {
         governance = _deployGovernance(address(this));
         core = _coreAtDefendCap(address(governance), capBps);
         governance.bindMetaVifi(address(core));
-        core.setFloatStrategy(lp);
+        core.setVault(lp);
         f = _deployFactory(core);
         core.setFactory(address(f));
         keeperOf[address(f)] = _deployKeeper(core, f);

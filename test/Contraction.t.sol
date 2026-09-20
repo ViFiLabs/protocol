@@ -63,7 +63,7 @@ contract ContractionTest is ForkFixture {
         rateSource = _gateFor("NGN");
         meta = _deployGovernedHarness(RR_MAX);
         router = new TestSwapper(Addresses.POOL_MANAGER, address(meta));
-        meta.setFloatStrategy(lp);
+        meta.setVault(lp);
         adapter = new ERC4626Adapter(address(meta), Addresses.USDC, MAX_GAIN_BPS, Addresses.MORPHO_PRIME_USDC);
         meta.setAdapter(address(adapter));
         factory = _deployFactory(meta);

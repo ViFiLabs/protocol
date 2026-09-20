@@ -3,17 +3,11 @@ pragma solidity 0.8.30;
 
 import {ForkFixture} from "./ForkFixture.sol";
 import {Addresses} from "src/utils/Addresses.sol";
-import {IYearnFactory} from "src/interfaces/IYearnFactory.sol";
 import {IPSM3} from "@spark/interfaces/IPSM3.sol";
 
 interface IERC20Meta {
     function symbol() external view returns (string memory);
     function decimals() external view returns (uint8);
-}
-
-interface ITokenizedStrategySingleton {
-    function apiVersion() external view returns (string memory);
-    function FACTORY() external view returns (address);
 }
 
 /// @dev The rented-address table is only as good as the chain agrees. This suite is
@@ -41,28 +35,6 @@ contract AddressesTest is ForkFixture {
         assertEq(address(IPSM3(Addresses.PSM3).usdc()), Addresses.USDC, "psm usdc");
         assertEq(address(IPSM3(Addresses.PSM3).usds()), Addresses.USDS, "psm usds");
         assertEq(address(IPSM3(Addresses.PSM3).susds()), Addresses.SUSDS, "psm susds");
-    }
-
-    function test_yearnFactoryIdentity() public view {
-        assertTrue(_eq(IYearnFactory(Addresses.YEARN_FACTORY).name(), "Yearn v3.0.4 Vault Factory"), "yearn name");
-        assertTrue(_eq(IYearnFactory(Addresses.YEARN_FACTORY).apiVersion(), "3.0.4"), "yearn apiVersion");
-    }
-
-    /// @dev The singleton is the one rented address that is not merely CALLED but
-    /// DELEGATECALLED, by every strategy built on Yearn's `BaseStrategy` — so it supplies
-    /// `MetaVifiFloatStrategy`'s entire ERC-4626 surface and runs in that strategy's own
-    /// storage. `code.length` is asserted first and separately because a delegatecall to a
-    /// codeless address SUCCEEDS with empty returndata: without this, a wrong constant shows
-    /// up as a vault that silently answers nothing rather than as a revert.
-    /// @dev `FACTORY()` is the cross-check that matters. It proves the singleton and
-    /// `YEARN_FACTORY` are halves of ONE Yearn 3.0.4 deployment, which is what makes it
-    /// sound for `Genesis.t.sol` to drive a vault from that factory against a strategy
-    /// implemented by this singleton.
-    function test_yearnTokenizedStrategySingletonIdentity() public view {
-        assertGt(Addresses.YEARN_TOKENIZED_STRATEGY.code.length, 0, "singleton is deployed on this fork");
-        ITokenizedStrategySingleton singleton = ITokenizedStrategySingleton(Addresses.YEARN_TOKENIZED_STRATEGY);
-        assertTrue(_eq(singleton.apiVersion(), "3.0.4"), "singleton apiVersion");
-        assertEq(singleton.FACTORY(), Addresses.YEARN_FACTORY, "singleton and vault factory are one deployment");
     }
 
     /// @dev The deterministic-deployment proxy answers no call at all, so identity here is

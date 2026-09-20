@@ -249,7 +249,7 @@ contract VifiGovernance is AccessManager, IVifiGovernance {
         // and a selector left unmapped here would fall to `ADMIN_ROLE`, but the core never asks
         // governance about them.
         bytes4[] memory adminSelectors = new bytes4[](3);
-        adminSelectors[0] = MetaVifi.setFloatStrategy.selector;
+        adminSelectors[0] = MetaVifi.setVault.selector;
         adminSelectors[1] = MetaVifi.setFactory.selector;
         adminSelectors[2] = MetaVifi.setKeeper.selector;
         _bind(metaVifi, adminSelectors, ADMIN_ROLE);

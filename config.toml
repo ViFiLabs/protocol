@@ -19,7 +19,7 @@
 
 # The address every deploy script must be SIGNED BY, not merely a recorded owner.
 # DeployVifi sends only STRUCTURAL calls - bindMetaVifi, bindKeeper,
-# setFactory, setKeeper, setFloatStrategy - and every one of them is the ADMIN's
+# setFactory, setKeeper, setVault - and every one of them is the ADMIN's
 # and once-only. So this must equal [governance].admin below (NOT [governance].owner,
 # which holds no door on the core at all). Pinning it turns "signed with the
 # wrong keystore account" from an unrecoverable misdeployment into a refusal
@@ -345,3 +345,41 @@ grace_window_ceiling = 2592000
 # kappa, delta, reallocation_rate_limit  -> no protocol issue (docs#111 4.3)
 # vault cooldown, epoch length           -> no vault on main; #122/#127 closed
 [governance.todo]
+
+# The four vifiUSDC fee rows (canon's G-50; Definition 14 / Proposition 12), in basis
+# points. Every one of them ships at ZERO and that is a product choice rather than a
+# technical limit: the accrual path exists at deploy so a fee can be switched on later,
+# because both contracts are immutable and a core deployed without it could never book one.
+#
+# Each is bounded by a COMPILED CEILING in VifiUSDCStorage (the ratified G-48 caps: 1%
+# entry, 1% exit, 2%/yr management, 20% performance) and by deliberately NO compiled floor.
+# Zero has to stay a legal setting forever, so a fee can be switched off exactly as easily
+# as it was switched on; a floor would make "off" unreachable.
+#
+# All four book through one crossing, `accrueManagerFee`, into canon's manager purse `T_U`.
+# That is a RECLASSIFICATION and never a mint: `A_U` falls by what the purse gains, `M_U` is
+# unchanged, and holders pay through the price rather than through dilution. No share is
+# ever issued to a fee recipient.
+#
+# They live here rather than as Solidity constants because they are ours to retune per
+# deployment - the placement rule at the top of this file - while the ceilings that bound
+# them are not, and stay compiled.
+[vault_fees]
+entry_bps = 0
+exit_bps = 0
+management_bps = 0
+performance_bps = 0
+
+# The epoch machine's two Curator timings, in seconds. Both are bounded in
+# VifiUSDCStorage to [1 day, 30 days] and ordered cooldown <= epoch_length, so one
+# epoch's cooldown cannot spill past the next cutoff and leave two batches contending
+# for one assembly.
+#
+# The cooldown also carries a STRUCTURAL FLOOR the contract cannot check: canon sizes it
+# at or above the slowest admitted AYC's redemption latency, and the contract cannot see
+# the admitted set. That one is a Curator obligation, and it is the whole reason the
+# cooldown exists - it is what lets a T+N venue back the vault without backing instant
+# exits.
+[vault_epochs]
+cooldown_seconds = 604800     # 7 days
+epoch_length_seconds = 1209600 # 14 days

@@ -13,9 +13,9 @@ import {ssAMMHook} from "src/hooks/ssAMMHook.sol";
 import {ERC4626Adapter} from "src/ayc/ERC4626Adapter.sol";
 import {GenesisMath} from "src/math/GenesisMath.sol";
 import {VARQLib} from "src/lib/VARQLib.sol";
-import {MetaVifiFloatStrategy} from "src/vault/MetaVifiFloatStrategy.sol";
+import {VifiUSDC} from "src/VifiUSDC.sol";
 import {IRateSource} from "src/interfaces/IRateSource.sol";
-import {IStrategy} from "@yearn/interfaces/IStrategy.sol";
+import {IERC4626} from "@openzeppelin/contracts/interfaces/IERC4626.sol";
 import {Vm} from "@forge-std/Vm.sol";
 import {IUnlockCallback} from "v4-core/src/interfaces/callback/IUnlockCallback.sol";
 import {PoolKey} from "v4-core/src/types/PoolKey.sol";
@@ -77,13 +77,13 @@ contract KeeperCaller is CoreCaller {
     }
 }
 
-/// @notice Pays the core by depositing into the float strategy instead of transferring: the
-/// strategy's `putFloat` would raise the core's USDC balance by exactly what is owed, while
-/// booking those dollars to `aU` behind the payer's vault shares. The guard must refuse it.
+/// @notice Pays the core by depositing into vifiUSDC instead of transferring: the vault's
+/// `putFloat` would raise the core's USDC balance by exactly what is owed, while booking those
+/// dollars to `aU` behind the payer's vault shares. The guard must refuse it.
 contract DepositPayer is CoreCaller {
-    IStrategy internal strat;
+    IERC4626 internal strat;
 
-    constructor(address poolManager_, address core_, IStrategy strat_) CoreCaller(poolManager_, core_) {
+    constructor(address poolManager_, address core_, IERC4626 strat_) CoreCaller(poolManager_, core_) {
         strat = strat_;
     }
 
@@ -158,7 +158,7 @@ contract VARQTest is ForkFixture {
         super.setUp();
         rateSource = _gateFor("NGN");
         core = _deployGovernedCore(RR_MAX);
-        core.setFloatStrategy(lp);
+        core.setVault(lp);
         adapter = new ERC4626Adapter(address(core), Addresses.USDC, MAX_GAIN_BPS, Addresses.MORPHO_PRIME_USDC);
         core.setAdapter(address(adapter));
         factory = _deployFactory(core);
@@ -764,20 +764,20 @@ contract VARQTest is ForkFixture {
 }
 
 /// @notice D105's payment check cannot be satisfied by routing the payment into the float:
-/// `putFloat` shares the swap's transient reentrancy guard, so a callback that deposits into the
-/// float strategy reverts instead of buying FT with dollars booked to `aU`.
+/// `putFloat` shares the swap's transient reentrancy guard, so a callback that deposits into
+/// vifiUSDC reverts instead of buying FT with dollars booked to `aU`.
 contract VARQFloatReentryTest is ForkFixture {
     MetaVifi internal core;
     ViFiFactory internal factory;
-    IStrategy internal strategy;
+    IERC4626 internal strategy;
     bytes32 internal id;
 
     function setUp() public override {
         super.setUp();
         address rs = _gateFor("NGN");
         core = _deployGovernedCore(RR_MAX);
-        strategy = IStrategy(address(new MetaVifiFloatStrategy(core)));
-        core.setFloatStrategy(address(strategy));
+        strategy = IERC4626(address(new VifiUSDC(address(core), Addresses.USDC, 7 days, 14 days)));
+        core.setVault(address(strategy));
         factory = _deployFactory(core);
         core.setFactory(address(factory));
         _deployKeeper(core, factory);

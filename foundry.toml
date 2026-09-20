@@ -133,23 +133,16 @@ remappings = [
     "ds-test/=lib/forge-std/lib/ds-test/src/",
     "solmate/=lib/v4-core/lib/solmate/",
     # Vendor interfaces for the rented protocols. Submoduled rather than
-    # hand-written: for a surface we IMPLEMENT (Yearn's BaseStrategy) a
-    # signature mismatch is silent, and for PSM3 a transposed assetIn/assetOut
-    # compiles and swaps the wrong way. Curve is Vyper-only, so its interfaces
-    # stay hand-written under src/interfaces/ and are pinned by fork assertions.
-    "@yearn/=lib/tokenized-strategy/src/",
+    # hand-written, because for a surface we CALL a signature mismatch is silent
+    # and for PSM3 a transposed assetIn/assetOut compiles and swaps the wrong
+    # way. Curve is Vyper-only, so its interfaces stay hand-written under
+    # src/interfaces/ and are pinned by fork assertions.
     "@spark/=lib/spark-psm/src/",
     # spark-psm's IPSM3 imports IERC20 from this; used only as a return type.
     "erc20-helpers/=lib/erc20-helpers/src/",
     # Reclaim verifier sources from the earlier MVP, pinned by this repository.
     # Proof types terminate at OracleZk; the gate imports only IOracleZk.
     "@reclaim/=lib/reclaim-contracts/",
-    # Yearn's tokenized-strategy is written against OpenZeppelin v4 (`Math.Rounding.Down`,
-    # renamed to `.Floor` in v5), while first-party code is on v5.6.1. This is a
-    # CONTEXT remapping — it applies only to files under lib/tokenized-strategy/, so
-    # Yearn's sources see their own pinned v4.9.5 and ours still see v5. CI already runs
-    # `git submodule update --init --recursive`, which is what populates that nested lib.
-    "lib/tokenized-strategy/:@openzeppelin/=lib/tokenized-strategy/lib/openzeppelin-contracts/",
 ]
 
 # The seed is fixed and shared by every profile (mirrored in .env as

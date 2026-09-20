@@ -78,7 +78,7 @@ contract AycTest is ForkFixture {
         rateSource = _gateFor("NGN");
         meta = _deployCore();
         // `lp` stands in for the Task-9 float strategy, as `Genesis.t.sol` binds it.
-        meta.setFloatStrategy(lp);
+        meta.setVault(lp);
         adapter = new SusdsAdapter(address(meta), MAX_GAIN_BPS, MAX_PREMIUM_BPS);
         meta.setAdapter(address(adapter));
         factory = _deployFactory(meta);

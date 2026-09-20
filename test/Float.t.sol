@@ -14,11 +14,11 @@ contract FloatTest is ForkFixture {
         metaVifi = _deployCore();
         // lp stands in for the Task-9 float strategy: only the bound address may call
         // putFloat/drawFloat, so every happy-path test below binds it up front.
-        metaVifi.setFloatStrategy(lp);
+        metaVifi.setVault(lp);
     }
 
     /// @dev Deploys a fresh, unbound MetaVifi, for the tests that need to observe behavior
-    /// before setFloatStrategy has ever been called.
+    /// before setVault has ever been called.
     function _deployCore() internal returns (MetaVifi) {
         return _deployGovernedCore(RR_MAX);
     }
@@ -76,7 +76,7 @@ contract FloatTest is ForkFixture {
         vm.stopPrank();
     }
 
-    /// @dev Before setFloatStrategy is ever called, floatStrategy is the zero address,
+    /// @dev Before setVault is ever called, floatStrategy is the zero address,
     /// so no real caller (never address(0) here) can pass the gate. Guards against a
     /// version that lets putFloat through until a strategy happens to be bound.
     function test_putFloat_revertsIfStrategyNotBound() public {
@@ -84,7 +84,7 @@ contract FloatTest is ForkFixture {
         fundUSDC(lp, 500e6);
         vm.startPrank(lp);
         IERC20(Addresses.USDC).approve(address(unbound), 500e6);
-        vm.expectRevert(MetaVifi.NotFloatStrategy.selector);
+        vm.expectRevert(MetaVifi.NotVault.selector);
         unbound.putFloat(500e6);
         vm.stopPrank();
     }
@@ -94,7 +94,7 @@ contract FloatTest is ForkFixture {
     function test_drawFloat_revertsIfStrategyNotBound() public {
         MetaVifi unbound = _deployCore();
         vm.prank(lp);
-        vm.expectRevert(MetaVifi.NotFloatStrategy.selector);
+        vm.expectRevert(MetaVifi.NotVault.selector);
         unbound.drawFloat(0);
     }
 
@@ -105,7 +105,7 @@ contract FloatTest is ForkFixture {
         fundUSDC(issuer, 500e6);
         vm.startPrank(issuer);
         IERC20(Addresses.USDC).approve(address(metaVifi), 500e6);
-        vm.expectRevert(MetaVifi.NotFloatStrategy.selector);
+        vm.expectRevert(MetaVifi.NotVault.selector);
         metaVifi.putFloat(500e6);
         vm.stopPrank();
     }
@@ -120,15 +120,15 @@ contract FloatTest is ForkFixture {
         vm.stopPrank();
 
         vm.prank(issuer);
-        vm.expectRevert(MetaVifi.NotFloatStrategy.selector);
+        vm.expectRevert(MetaVifi.NotVault.selector);
         metaVifi.drawFloat(100e6);
     }
 
     /// @dev setUp already bound floatStrategy to lp once; a second bind, even to a
     /// different address and even from the deployer itself, must be refused.
     function test_setFloatStrategy_revertsIfAlreadyBound() public {
-        vm.expectRevert(MetaVifi.FloatStrategyAlreadySet.selector);
-        metaVifi.setFloatStrategy(makeAddr("otherStrategy"));
+        vm.expectRevert(MetaVifi.VaultAlreadySet.selector);
+        metaVifi.setVault(makeAddr("otherStrategy"));
     }
 
     /// @dev Only the address that deployed the core (this test contract, via setUp's
@@ -136,8 +136,8 @@ contract FloatTest is ForkFixture {
     function test_setFloatStrategy_revertsForAnUnappointedCaller() public {
         MetaVifi unbound = _deployCore();
         vm.prank(lp);
-        vm.expectRevert(abi.encodeWithSelector(MetaVifi.NotAuthorized.selector, lp, MetaVifi.setFloatStrategy.selector));
-        unbound.setFloatStrategy(lp);
+        vm.expectRevert(abi.encodeWithSelector(MetaVifi.NotAuthorized.selector, lp, MetaVifi.setVault.selector));
+        unbound.setVault(lp);
     }
 
     /// @dev Binding to the zero address would leave floatStrategy indistinguishable from
@@ -145,7 +145,7 @@ contract FloatTest is ForkFixture {
     /// address(this) default, this address is operator-supplied.
     function test_setFloatStrategy_revertsOnZeroAddress() public {
         MetaVifi unbound = _deployCore();
-        vm.expectRevert(MetaVifi.ZeroFloatStrategy.selector);
-        unbound.setFloatStrategy(address(0));
+        vm.expectRevert(MetaVifi.ZeroVault.selector);
+        unbound.setVault(address(0));
     }
 }

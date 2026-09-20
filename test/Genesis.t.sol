@@ -4,12 +4,9 @@ pragma solidity 0.8.30;
 import {ForkFixture} from "./ForkFixture.sol";
 import {Addresses} from "src/utils/Addresses.sol";
 import {MetaVifi} from "src/MetaVifi.sol";
-import {MetaVifiFloatStrategy} from "src/vault/MetaVifiFloatStrategy.sol";
 import {ViFiFactory} from "src/ViFiFactory.sol";
 import {ssAMMHook} from "src/hooks/ssAMMHook.sol";
 import {GenesisMath} from "src/math/GenesisMath.sol";
-import {IYearnFactory} from "src/interfaces/IYearnFactory.sol";
-import {IYearnVault} from "src/interfaces/IYearnVault.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
 import {IPoolManager} from "v4-core/src/interfaces/IPoolManager.sol";
@@ -56,11 +53,6 @@ contract GenesisTest is ForkFixture {
     // I_R = O_R / 20.
     uint256 internal constant PREMIUM = 66650670505745287797;
 
-    // Every bit of Yearn v3.0.4's `Roles` flag -- 14 members, so 2**14 - 1. The factory
-    // records a role manager but grants it nothing, so genesis has to take the roles it
-    // needs (add_strategy, max debt, debt, deposit limit) before the vault can be driven.
-    uint256 internal constant ALL_VAULT_ROLES = 16383;
-
     // The vpAMM opens at the PARALLEL price, so these are computed off-chain from PREMIUM
     // alone -- not from O_R -- independently
     // (Python's math.isqrt over the same mulDiv-then-sqrt shape), not through the
@@ -77,7 +69,7 @@ contract GenesisTest is ForkFixture {
         metaVifi = _deployCore();
         // lp stands in for the Task-9 float strategy, exactly as FloatTest binds it:
         // the provision is drawn out of the float, so the float has to be fillable.
-        metaVifi.setFloatStrategy(lp);
+        metaVifi.setVault(lp);
         factory = _deployFactory(metaVifi);
         metaVifi.setFactory(address(factory));
         _deployKeeper(metaVifi, factory);
@@ -158,112 +150,6 @@ contract GenesisTest is ForkFixture {
         return _vF(id, fAmt) / 1e12;
     }
 
-    /// @dev The whole genesis sequence, driven end to end against the real rented stack:
-    /// Yearn's v3.0.4 factory and vault, Uniswap v4's PoolManager, the NGN oracle gate
-    /// and the ssAMM hook. The Issuer's guarantor seed runs inside `createCurrency` (D116) but is
-    /// deliberately not asserted here: `Factory.t.sol`'s `test_createCurrency_givesTheIssuerGenesisGuarantorShares`
-    /// already proves S_G > 0 from birth and reserve value parity on that path, and
-    /// standing up the same factory and hook here only to re-run it against a vault-funded
-    /// float would test the same claim twice. This test's own subject is the vault-driven
-    /// float and the vpAMM construction, so it ends on the two invariants that are
-    /// actually its own.
-    ///
-    /// Both invariants below are stated against the factory path, which is the only one that
-    /// constructs a currency. `createCurrency` seeds the vpAMM at the PARALLEL price I_R
-    /// (pinned in full by `Factory.t.sol`'s
-    /// `test_createCurrency_opensThevpAMMAtTheParallelPrice`), so invariant I reads against
-    /// I_R and NOT against O_R. `createCurrency` also hands the Issuer `W_F`, which genuinely
-    /// leaves the L-book, so invariant II cannot read `navL() == GENESIS_FLOAT`: it is
-    /// conservation INCLUDING that one leg -- and ONLY that one. The `Z_F` this construction
-    /// parks is inside `navL()`, where it belongs, so a navL that dropped it would leave this
-    /// short by `V_F(Z_F)` (35,238.095237 USDC at this fixture). Same identity as
-    /// `test_genesis_navAcrossAConstruction` and `FloatStrategy.t.sol`'s report tests.
-    function test_genesis_endToEnd() public {
-        // 1: the core, its ssAMM hook and its factory, bound to each other and to the
-        // NGN oracle gate. A fresh core, not setUp's: setUp binds `lp` as the float
-        // strategy and that binding is once-only.
-        MetaVifi genesisCore = _deployCore();
-        ViFiFactory genesisFactory = _deployFactory(genesisCore);
-
-        // 2: the vault, the strategy, and the three binds. The float bind must land here,
-        // between the strategy existing and the first update_debt -- the float pair is
-        // gated, so without it step 4 reverts NotFloatStrategy.
-        IYearnVault vault = IYearnVault(
-            IYearnFactory(Addresses.YEARN_FACTORY)
-                .deploy_new_vault(Addresses.USDC, "POC USDC", "pocUSDC", address(this), 7 days)
-        );
-        MetaVifiFloatStrategy strategy = new MetaVifiFloatStrategy(genesisCore);
-        genesisCore.setFloatStrategy(address(strategy));
-        genesisCore.setFactory(address(genesisFactory));
-        _deployKeeper(genesisCore, genesisFactory);
-        // The factory records a role manager but grants it nothing, and a fresh vault caps
-        // deposits at zero. Both are Yearn's own defaults, not POC scaffolding: this is the
-        // sequence an operator runs before a v3 vault can take a cent.
-        vault.set_role(address(this), ALL_VAULT_ROLES);
-        vault.set_deposit_limit(GENESIS_FLOAT);
-        vault.add_strategy(address(strategy));
-        vault.update_max_debt_for_strategy(address(strategy), GENESIS_FLOAT);
-
-        // 3: LPs deposit USDC into the vault and receive shares.
-        fundUSDC(lp, GENESIS_FLOAT);
-        vm.startPrank(lp);
-        IERC20(Addresses.USDC).approve(address(vault), GENESIS_FLOAT);
-        vault.deposit(GENESIS_FLOAT, lp);
-        vm.stopPrank();
-        assertEq(vault.balanceOf(lp), GENESIS_FLOAT, "the LP, not the operator, holds the vault's claim");
-
-        // 4: the allocator pushes the vault's idle USDC into the strategy, which is putFloat.
-        vault.update_debt(address(strategy), GENESIS_FLOAT);
-        assertEq(genesisCore.aU(), GENESIS_FLOAT, "A_U funded through the rented vault");
-        // Both sides, because A_U is a counter: a core that booked the float without pulling
-        // the money would pass the line above and fail this one: the core, not
-        // the vault, custodies the dollars.
-        assertEq(IERC20(Addresses.USDC).balanceOf(address(genesisCore)), GENESIS_FLOAT, "the core custodies the USDC");
-
-        // 5: the protocol's construction. Deploys both legs, opens both pools at the
-        // parallel price, and draws (1-zeta) of the provision out of the vault-funded
-        // float to seed the vpAMM position.
-        bytes32 id = keeper.createCurrency(_params("NGN", PROVISION));
-        MetaVifi.Currency memory c = genesisCore.currency(id);
-        GenesisMath.Genesis memory g = GenesisMath.construct(PROVISION_WAD, c.genesisOr, PREMIUM, BUFFER);
-        uint256 issuerLeg = Math.mulDiv(g.wF, 1e18, _dMark(genesisCore, id)) / 1e12;
-
-        // 6: the invariants.
-        emit log_named_uint("I(a) rho(id) (NGN per USD, WAD)", _rho(genesisCore, id));
-        emit log_named_uint("I(a) I_R", PREMIUM);
-        emit log_named_uint("I(b) P_R", _pR(genesisCore, id));
-        emit log_named_uint("I(b) O_R", _oR(genesisCore, id));
-        emit log_named_uint("II  navL() (USDC 6dp)", genesisCore.navL());
-        emit log_named_uint("II    A_U", genesisCore.aU());
-        emit log_named_uint("II    navLP(id)", genesisCore.navLP(id));
-        emit log_named_uint("II    V_F(W_F), the Issuer's leg, the only fiat navL drops", issuerLeg);
-
-        // I is two assertions, and neither implies the other: rho == I_R is the pool's own
-        // price read back out of Uniswap, P_R == O_R is the supply ratio falling out of the
-        // mint. A single `rho ~= O_R` assertion would pass only on a pool seeded at O_R,
-        // which is the seeding Definition 10 rules out.
-        assertApproxEqRel(_rho(genesisCore, id), PREMIUM, 1e15, "I(a): rho == I_R, the parallel premium");
-        assertApproxEqRel(_pR(genesisCore, id), _oR(genesisCore, id), 1e15, "I(b): P_R == O_R from the token supplies");
-
-        // II, restated: navL() plus the Issuer's leg conserves the float exactly, up to
-        // floor rounding -- NOT navL() == GENESIS_FLOAT, which held only because seedvpAMM
-        // moved nothing out of the protocol. createCurrency genuinely hands W_F away, and
-        // that is now the whole of the difference: Definition 4 exhausts S_R, so
-        // V_R(X_R) + V_F(Y_F) + V_F(Z_F) + V_R(Z_R) + V_F(W_F) = X_R, and navL books the
-        // first four.
-        assertApproxEqAbs(
-            genesisCore.navL() + issuerLeg, GENESIS_FLOAT, 3, "II: navL() plus the Issuer's leg conserves the float"
-        );
-        assertLe(genesisCore.navL() + issuerLeg, GENESIS_FLOAT, "II: and rounding never invents value");
-    }
-
-    /// @dev The other half of the ordering logic that `Factory.t.sol` does not reach for
-    /// the vpAMM: which token becomes currency0 is a property of the FACTORY's own
-    /// deployment nonce now that it CREATEs the pair, so a fixed fixture reaches only one
-    /// ordering and an error in the other branch (the reciprocal sqrt price, rho()'s
-    /// 1e36/raw inversion) would be invisible. Rather than name a fixed side, this
-    /// constructs currencies until it has seen one of each ordering -- currency ordering is
-    /// precisely where a wrong pool is indistinguishable from a right one at a glance.
     function test_genesis_vpammOpensAtTheParallelPriceInBothOrderings() public {
         _fillFloat(GENESIS_FLOAT);
 

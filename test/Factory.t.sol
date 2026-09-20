@@ -190,7 +190,7 @@ contract FactoryTest is ForkFixture {
         factory = _deployFactory(meta);
         // `lp` stands in for the Task-9 float strategy, exactly as Genesis.t.sol does: the
         // vpAMM leg is drawn out of the float, so the float has to be fillable.
-        meta.setFloatStrategy(lp);
+        meta.setVault(lp);
         meta.setFactory(address(factory));
         _deployKeeper(meta, factory);
         _fillFloat(GENESIS_FLOAT);
