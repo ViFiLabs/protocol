@@ -38,11 +38,21 @@ abstract contract VifiUSDCStorage {
     uint64 internal constant MIN_EPOCH_PARAM = 1 days;
     uint64 internal constant MAX_EPOCH_PARAM = 30 days;
 
-    /// @notice The virtual-share offset of the OZ inflation mitigation, and the floor on the first
-    /// deposit. The donation half of the classic attack is already dead here -- NAV is read off
-    /// the core's booked ledgers, not off a token balance, so sending USDC anywhere changes
-    /// nothing (INV9) -- but the share-side rounding is not, and these close it.
-    uint256 internal constant VIRTUAL_SHARES = 1e3;
+    /// @notice The virtual share/asset pair of the OZ inflation mitigation, and the floor on the
+    /// first deposit.
+    /// @dev THEY ARE EQUAL, AND THAT IS WHAT KEEPS THE FIRST DEPOSIT 1:1. The pair's RATIO is the
+    /// price the vault opens at, and canon's Definition 11 fixes that at one share per dollar.
+    /// Both sides of every conversion here are already in the 18-dp domain -- assets are widened
+    /// by `USDC_TO_WAD` before dividing -- so an offset applied to the share side alone would not
+    /// be absorbed by a decimal gap the way OZ's is over a 6-dp asset; it would simply open at
+    /// `VIRTUAL_SHARES` shares per dollar. Their MAGNITUDE is what damps the tiny-supply rounding.
+    /// @dev THE DONATION HALF OF THE ATTACK IS ALREADY DEAD, independently of these. NAV is read
+    /// off the core's booked ledgers rather than a token balance, so sending USDC to either
+    /// address moves nothing (INV9). What is left is share-side rounding against a dust supply,
+    /// which the pair damps and `MIN_FIRST_DEPOSIT` -- a full dollar, twelve orders above the
+    /// virtual pair -- makes unreachable in practice.
+    uint256 internal constant VIRTUAL_SHARES = 1e6;
+    uint256 internal constant VIRTUAL_ASSETS = 1e6;
     uint256 internal constant MIN_FIRST_DEPOSIT = 1e6; // 1 USDC
 
     /// @notice The core. Every crossing goes through this address and no other.

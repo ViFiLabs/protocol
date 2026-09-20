@@ -316,6 +316,7 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
     /// is deliberately absent (D70). A zero-address check alone would not catch it; the failure
     /// mode that matters is an address that looks plausible and holds no `canCall`.
     error GovernanceHasNoCode(address governance);
+    error FeeExceedsFloat(uint256 requested, uint256 float);
     error FloatStrategyAlreadySet();
     error ZeroFloatStrategy();
     error NotFloatStrategy();
@@ -601,6 +602,58 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
     /// lives INSIDE `S_U` as `S_U - S_R`, which is why the airlock's two headroom passages
     /// move `sU` against `hU` and leave this sum alone.
     uint256 public aU; // the float, USDC 6 dp
+
+    /// @notice Canon's manager purse `T_U` (Definition 14, `core-maths.md:729`), USDC 6 dp: what
+    /// the four vifiUSDC fee rows have accrued and governance has not yet spent.
+    /// @dev IT IS THE ROMAN BUCKET, NOT THE GREEK CLAIMANT. Canon's layer discipline is "greek
+    /// names claimants, roman names buckets", with `psi_U = T_U` the way `pi_U = Sum B_U`. `psi_U`
+    /// is the name of the CLAIM over this bucket and appears in the partition
+    /// `nu_U + pi_U + phi_U + psi_U = M_U`; it is never a slot, which is why this is `tU`.
+    /// @dev IT IS SINGLETON-LEVEL AND NOT PER-VFE. The fees are charged on the vault's whole NAV
+    /// and its whole flow, not on any one currency's book, so there is no VFE to key it by. It
+    /// also lives on THIS contract rather than on `vifiUSDC`: the share ledger custodies nothing,
+    /// and its only contact with the purse is the `accrueManagerFee` crossing.
+    /// @dev IT ENTERS THE SOLVENCY AGGREGATE AND THAT IS THE PART THAT REACHES OTHER CODE. With
+    /// the purse live canon's bound is `M_U = A_U + T_U + Sum_i E_U(i)`, which collapses to
+    /// Proposition 9's three-term form only while this is zero. `WaterfallLib` therefore adds it
+    /// to `booked` at both sites: leaving it out would under-count what the protocol owes the
+    /// moment a fee is switched on, and the signed mark would call an impairment slack that is
+    /// not.
+    /// @dev NOTHING ABSORBS AGAINST IT. Canon's impairment order is Vault -> Beta -> Fiat
+    /// (`:429`) and names no purse stage, so an accrued fee is senior to the Vault claim it was
+    /// charged to. The consequence is real and worth stating: while the purse holds a balance,
+    /// a loss falls on the remaining holders rather than being shared with it.
+    uint256 public tU;
+
+    /// @notice The settled NAV's glide: where it was at the last resync, where it is heading, and
+    /// when that resync happened. WAD.
+    /// @dev THIS EXISTS BECAUSE A LIVE MARK IS MOVABLE AND A SHARE PRICE MUST NOT BE. `navL()`
+    /// reads each vpAMM's ratio `rho = Y_F/X_R` at the instant it is called, and on a hookless
+    /// permissionless pool an outsider can move that for the cost of a round trip. Canon's
+    /// Remark 10a gives the closed form `V_P(rho) = 2*sqrt(k*rho)/(P_R + rho)`: capped a few
+    /// percent above the equilibrium and open all the way to zero below it. Since a deposit mints
+    /// `d*s/N`, the DOWN direction is the one that over-issues, and it is the unbounded one.
+    /// @dev THE FLOW LEGS CREDIT IT DIRECTLY, WHICH IS WHAT MAKES DEPOSITS UNMANIPULABLE RATHER
+    /// THAN MERELY GUARDED. `putFloat`, `drawFloat` and `accrueManagerFee` move this by exactly
+    /// the dollars that moved, so a deposit's own effect on the settled figure is arithmetic on
+    /// what it paid rather than an observation of a market. There is no read for an attacker to
+    /// bracket, so a same-block swap changes nothing about what they mint -- which is a stronger
+    /// property than any freshness gate, and it is the one the rented Yearn strategy already
+    /// provides at `TokenizedStrategy.sol:972`.
+    /// @dev THE MARKS REACH IT ONLY THROUGH A PRIVILEGED RESYNC, GLIDED. `resyncNav` re-anchors to
+    /// the live sum and the difference is taken in linearly over `navUnlockPeriod`, so even a
+    /// correct resync cannot step the price and a manipulated one moves it by a bounded slice
+    /// before the next resync corrects it. That is Yearn's `profitMaxUnlockTime` shape, kept
+    /// because this build REPLACES that strategy as the LP-facing surface and must not ship less
+    /// protection than the thing it replaces.
+    uint256 internal navAnchor;
+    uint256 internal navTarget;
+    uint64 internal navSettleTime;
+
+    /// @notice How long a resync's delta takes to come in fully, seconds. Zero makes the settled
+    /// NAV track the live sum exactly at each resync, which is the right setting for a test and
+    /// the wrong one for a deployment.
+    uint64 internal navUnlockPeriod;
 
     /// @notice The Yearn float strategy, the only address allowed to call
     /// putFloat/drawFloat. Zero until setFloatStrategy binds it.
@@ -1372,6 +1425,9 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
     /// pay for the swap with dollars booked to `aU`. The shared transient guard refuses it.
     function putFloat(uint256 amount) external nonReentrant onlyFloatStrategy whenNotPausedGlobally {
         aU += amount;
+        // The settled NAV moves by exactly the dollars received. This is what makes a deposit
+        // unmanipulable rather than merely guarded: the minting path reads no market.
+        _settleFlow(amount, true);
         usdc.safeTransferFrom(msg.sender, address(this), amount);
     }
 
@@ -1402,9 +1458,32 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
         if (amount > max) revert DrawExceedsMax(amount, max);
 
         aU -= amount;
+        _settleFlow(amount, false);
         _bookFriction(_fund(amount));
 
         usdc.safeTransfer(msg.sender, amount);
+    }
+
+    /// @notice Books a vifiUSDC fee accrual as canon's `A_U -> T_U` reclassification
+    /// (Definition 14 / Proposition 12, `core-maths.md:729`).
+    /// @dev IT IS A MOVE AND NOT A MINT, which is the whole shape of the fee design. No share is
+    /// issued to anyone: `M_U` is unchanged across this call, the float falls by exactly what the
+    /// purse gains, and the holders pay through the price rather than through dilution. The
+    /// entry-fee row reaches the same end state in two steps -- `putFloat` takes the gross into
+    /// `A_U`, then this reclassifies the fee out of it -- because `putFloat` is the only way in.
+    /// @dev IT IS GATED LIKE THE FLOAT PAIR because it is one: a vault-to-core crossing that
+    /// moves a singleton bucket. And while every fee is zero `vifiUSDC` never calls it, which is
+    /// what makes the dormant configuration provably inert rather than merely unused.
+    /// @dev IT REFUSES RATHER THAN CLAMPING WHEN THE FLOAT IS THIN. A fee is a claim on dollars
+    /// that are supposed to be there; silently booking less would make `T_U` disagree with what
+    /// was actually charged and leave the difference in no bucket at all. The caller is the one
+    /// holding the arithmetic that produced the figure, so the refusal belongs to it.
+    function accrueManagerFee(uint256 amount) external onlyFloatStrategy {
+        if (amount > aU) revert FeeExceedsFloat(amount, aU);
+        aU -= amount;
+        tU += amount;
+        // The purse is outside the Vault claim, so a fee accrual lowers `N` by what it took.
+        _settleFlow(amount, false);
     }
 
     /// @notice Canon's float leg `A_U -> H_U` (`core-maths.md:417`): commits float to one
@@ -2746,7 +2825,7 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
         // currencies runs `n` marks, each enumerating every VFE through a Newton solve and a pool
         // read. Not reachable at this registry's size, and hoisting it changes what this function
         // guarantees on its own, so it is scoped there rather than folded in here.
-        (, aU,) = WaterfallLib.markYield(currencies, currencyIds, aycMarked, aU, usdc, adapter);
+        (, aU,) = WaterfallLib.markYield(currencies, currencyIds, aycMarked, aU, tU, usdc, adapter);
         Currency storage c = _currency(id);
         (vaultTake, aU) = TerminationLib.terminate(poolManager, c, id, aU, CoreLib.pR(c) + CoreLib.rho(poolManager, c));
     }
@@ -3089,7 +3168,7 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
     /// @dev `markYield` DOES NOT CALL IT, AND THAT IS NOT A DRIFT -- the reason is recorded with
     /// the body, in the library.
     function _impairmentResidual() internal view returns (uint256 residual, uint256 vaultClaim) {
-        return WaterfallLib.impairmentResidual(currencies, currencyIds, aU, usdc, adapter);
+        return WaterfallLib.impairmentResidual(currencies, currencyIds, aU, tU, usdc, adapter);
     }
 
     /// @dev THE APPORTIONMENT ITSELF, WRITTEN ONCE, so that `realizationShare(id)` and
@@ -3216,7 +3295,7 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
     /// `VifiKeeper.markYield` stays permissionless and opens a fresh lock for it (D114).
     function markYield() external nonReentrant onlyKeeper returns (uint256 y) {
         uint256 shortfall;
-        (y, aU, shortfall) = WaterfallLib.markYield(currencies, currencyIds, aycMarked, aU, usdc, adapter);
+        (y, aU, shortfall) = WaterfallLib.markYield(currencies, currencyIds, aycMarked, aU, tU, usdc, adapter);
         // === AND STAGE 3 RUNS HERE, IN THE SAME TRANSACTION (#180). The library has taken what the
         // ledger could take and told us what it could not; the raise is the handler, and it is one
         // internal call away. What used to happen instead was a revert, which threw the absorption
@@ -3486,6 +3565,64 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
     /// stall this read; the unrecognized slack `value(AUM) - M_U` stays outside `N` by design.
     function nav() external view returns (uint256) {
         return _navWad();
+    }
+
+    /// @notice The settled vault NAV, 18 dp WAD: the figure a share operation prices against.
+    /// @dev IT IS `nav()`'s VALUE REACHED ON A SCHEDULE RATHER THAN ON DEMAND. Flows move it the
+    /// instant they happen, because a flow's effect is known exactly from the dollars that moved.
+    /// Marks move it only through `resyncNav`, glided in over `navUnlockPeriod`, because a mark
+    /// is an observation of a price an outsider can push. The two halves are what make this
+    /// unmanipulable at deposit time rather than merely defended: there is no live read in the
+    /// minting path to bracket.
+    /// @dev IT CAN DISAGREE WITH `nav()` AND THAT IS THE POINT, not drift to be corrected. The
+    /// gap is the unrecognized mark movement between resyncs; `resyncNav` is what closes it, and
+    /// a keeper that stops calling leaves the price stale rather than wrong-in-a-direction --
+    /// which is the trade the rented strategy already makes and this preserves.
+    function navSettled() public view returns (uint256) {
+        uint256 period = navUnlockPeriod;
+        uint256 elapsed = block.timestamp - navSettleTime;
+        if (period == 0 || elapsed >= period) return navTarget;
+
+        // Linear in both directions. A gain glides up and an impairment glides down at the same
+        // rate, deliberately: a smoothing that took losses instantly and gains slowly would be a
+        // different claim about the protocol at every moment in between.
+        if (navTarget >= navAnchor) {
+            return navAnchor + Math.mulDiv(navTarget - navAnchor, elapsed, period);
+        }
+        return navAnchor - Math.mulDiv(navAnchor - navTarget, elapsed, period);
+    }
+
+    /// @notice Re-anchor the settled NAV on the live sum and start the glide.
+    /// @dev PRIVILEGED, AND THAT IS THE PROTECTION RATHER THAN AN INCONVENIENCE. If an
+    /// unprivileged caller could resync, they could move a mark and pull it into the settled
+    /// figure in the same transaction, which is the whole attack this exists to stop. It sits on
+    /// the deployer gate for the same reason the rest of this contract's privileged operations do
+    /// -- the POC has no RBAC -- and it is the keeper's in the role table.
+    /// @dev IT ANCHORS ON THE CURRENT GLIDE POSITION, NOT ON THE OLD TARGET, so a resync partway
+    /// through a previous one continues from where the price actually is. Anchoring on the target
+    /// would jump the published figure forward to a value it had not reached yet.
+    function resyncNav() external onlyGovernance {
+        navAnchor = navSettled();
+        navTarget = _navWad();
+        navSettleTime = uint64(block.timestamp);
+    }
+
+    /// @notice Set how long a resync's delta takes to come in. Deployer-only.
+    function setNavUnlockPeriod(uint64 period) external onlyGovernance {
+        navUnlockPeriod = period;
+    }
+
+    /// @dev Move the settled NAV by a flow whose size is known exactly, in the 6-dp domain the
+    /// flow legs speak. Both ends move together so a resync mid-glide is not disturbed by it.
+    function _settleFlow(uint256 assets6, bool inward) internal {
+        uint256 delta = assets6 * USDC_TO_WAD;
+        if (inward) {
+            navAnchor += delta;
+            navTarget += delta;
+        } else {
+            navAnchor = delta > navAnchor ? 0 : navAnchor - delta;
+            navTarget = delta > navTarget ? 0 : navTarget - delta;
+        }
     }
 
     /// @notice Canon's removal bound `S^res_R` for one registered currency, WAD: what a P8 may take

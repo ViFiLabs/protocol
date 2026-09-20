@@ -18,8 +18,15 @@ import {VifiUSDCStorage, USDC_TO_WAD, SHARE_PRICE_TO_USDC} from "src/VifiUSDCSto
 /// else, and no other function that moves value is declared. A path that does not exist cannot be
 /// taken by mistake.
 interface IVifiCore {
-    /// @dev Canon's `N = A_U + Sum_i NAV_LP(i)` (Definition 11), 18 dp WAD, unfloored.
+    /// @dev Canon's `N = A_U + Sum_i NAV_LP(i)` (Definition 11), 18 dp WAD, unfloored, read
+    /// live. Movable within a block by anyone who can move a vpAMM ratio, so it is read only
+    /// where canon requires the corrected truth and never where a share is issued.
     function nav() external view returns (uint256);
+
+    /// @dev The same quantity reached on a schedule: flows move it by exactly the dollars that
+    /// moved, marks only through a privileged resync glided over time. This is what a share
+    /// operation prices against.
+    function navSettled() external view returns (uint256);
 
     /// @dev The protocol-wide Guardian pause. Per-VFE pauses deliberately do NOT gate this
     /// contract: one impaired VFE is a sourcing problem for the keeper, not a reason to freeze a
@@ -176,6 +183,19 @@ contract VifiUSDC is ERC20, VifiUSDCStorage, IVifiUSDC {
 
     /*····································· pricing ·····································*/
 
+    /// @dev The netted SETTLED NAV: what every published price and every mint divides by.
+    /// @dev IT IS THE SETTLED READ AND NOT THE LIVE ONE, and the reason is that this figure sizes
+    /// a share issuance. `navL()` reads each vpAMM's live ratio, which an outsider can move for
+    /// the cost of a round trip -- canon's Remark 10a bounds the upside a few percent above the
+    /// equilibrium and leaves the downside open to zero, and since a deposit mints `d*s/N` the
+    /// open direction is the one that over-issues. The settled figure has no live read in it at
+    /// all, so there is nothing in the minting path to bracket.
+    function _settledNav() internal view returns (uint256) {
+        uint256 booked = IVifiCore(core).navSettled();
+        uint256 senior = outstandingObligation * USDC_TO_WAD;
+        return booked > senior ? booked - senior : 0;
+    }
+
     /// @inheritdoc IVifiUSDC
     function liveNav() public view returns (uint256) {
         uint256 booked = IVifiCore(core).nav();
@@ -194,7 +214,7 @@ contract VifiUSDC is ERC20, VifiUSDCStorage, IVifiUSDC {
     /// floor to 6 dp and then widen back -- throwing away twelve digits of a number nothing
     /// settles against and everything reads.
     function sharePrice() public view returns (uint256) {
-        return Math.mulDiv(liveNav() + 1, 1e18, totalSupply() + _decimalsOffset());
+        return Math.mulDiv(_settledNav() + _virtualAssets(), 1e18, totalSupply() + _decimalsOffset());
     }
 
     /*······································· fees ······································*/
@@ -221,14 +241,14 @@ contract VifiUSDC is ERC20, VifiUSDCStorage, IVifiUSDC {
         lastFeeAccrual = present;
         if ((mgmt == 0 && perf == 0) || supply == 0) return;
 
-        uint256 booked = liveNav();
+        uint256 booked = _settledNav();
         uint256 owed; // WAD
 
         if (mgmt != 0) {
             owed = Math.mulDiv(booked, uint256(mgmt) * (present - last), uint256(BPS) * 365 days);
         }
         if (perf != 0) {
-            uint256 price = Math.mulDiv(booked + 1, 1e18, supply + _decimalsOffset());
+            uint256 price = Math.mulDiv(booked + _virtualAssets(), 1e18, supply + _decimalsOffset());
             if (price > highWaterMark) {
                 owed += Math.mulDiv(Math.mulDiv(price - highWaterMark, supply, 1e18), perf, BPS);
                 highWaterMark = price;
@@ -250,16 +270,25 @@ contract VifiUSDC is ERC20, VifiUSDCStorage, IVifiUSDC {
         return VIRTUAL_SHARES;
     }
 
+    /// @dev The virtual assets standing opposite `_decimalsOffset()`'s virtual shares. Equal to
+    /// it, so the opening price is one share per dollar.
+    function _virtualAssets() internal pure returns (uint256) {
+        return VIRTUAL_ASSETS;
+    }
+
     /// @dev Shares from assets at the live netted ratio, both terms WAD. `assets` arrives as
     /// USDC-6 and is widened exactly; the virtual offset is added to both sides so a supply of
     /// zero is not a special case in the arithmetic.
     function _convertToShares(uint256 assets, Math.Rounding rounding) internal view returns (uint256) {
-        return Math.mulDiv(assets * USDC_TO_WAD, totalSupply() + _decimalsOffset(), liveNav() + 1, rounding);
+        return Math.mulDiv(
+            assets * USDC_TO_WAD, totalSupply() + _decimalsOffset(), _settledNav() + _virtualAssets(), rounding
+        );
     }
 
     /// @dev Assets from shares at the same ratio, returning USDC-6.
     function _convertToAssets(uint256 shares, Math.Rounding rounding) internal view returns (uint256) {
-        return Math.mulDiv(shares, liveNav() + 1, totalSupply() + _decimalsOffset(), rounding) / USDC_TO_WAD;
+        return Math.mulDiv(shares, _settledNav() + _virtualAssets(), totalSupply() + _decimalsOffset(), rounding)
+            / USDC_TO_WAD;
     }
 
     /*···································· deposit leg ··································*/
@@ -284,7 +313,7 @@ contract VifiUSDC is ERC20, VifiUSDCStorage, IVifiUSDC {
         // mint against, and recovery is a governance matter rather than an arithmetic one.
         if (supply == 0) {
             if (assets < MIN_FIRST_DEPOSIT) revert FirstDepositTooSmall(assets, MIN_FIRST_DEPOSIT);
-        } else if (liveNav() == 0) {
+        } else if (_settledNav() == 0) {
             revert PriceUndefined();
         }
 
@@ -387,7 +416,7 @@ contract VifiUSDC is ERC20, VifiUSDCStorage, IVifiUSDC {
         // makes Proposition 10 come out: with `p = N_live/s`, burning `R` and netting `R*p`
         // leaves `(N_live - R*p)/(s - R) = p` exactly. Gross would over-price this batch by the
         // unclaimed remainder of the last one.
-        uint256 price = Math.mulDiv(liveNav() + 1, 1e18, supply + _decimalsOffset());
+        uint256 price = Math.mulDiv(liveNav() + _virtualAssets(), 1e18, supply + _decimalsOffset());
 
         uint256 gross = Math.mulDiv(batch, price, SHARE_PRICE_TO_USDC);
         uint256 fee = Math.mulDiv(gross, exitFeeBps, BPS);
@@ -560,7 +589,7 @@ contract VifiUSDC is ERC20, VifiUSDCStorage, IVifiUSDC {
     /// burned and backs no outstanding holder, so counting it would publish a price above the one
     /// every conversion here uses, in precisely the window when the protocol is least liquid.
     function totalAssets() external view returns (uint256) {
-        return liveNav() / USDC_TO_WAD;
+        return _settledNav() / USDC_TO_WAD;
     }
 
     /// @notice Shares for assets at the live ratio. A non-binding estimate.
@@ -585,12 +614,12 @@ contract VifiUSDC is ERC20, VifiUSDCStorage, IVifiUSDC {
 
     /// @notice Unused; deposits are capped only by the degenerate-state gate.
     function maxDeposit(address) external view returns (uint256) {
-        return (totalSupply() != 0 && liveNav() == 0) ? 0 : type(uint256).max;
+        return (totalSupply() != 0 && _settledNav() == 0) ? 0 : type(uint256).max;
     }
 
     /// @notice Unused; see `maxDeposit`.
     function maxMint(address) external view returns (uint256) {
-        return (totalSupply() != 0 && liveNav() == 0) ? 0 : type(uint256).max;
+        return (totalSupply() != 0 && _settledNav() == 0) ? 0 : type(uint256).max;
     }
 
     /// @notice Always reverts, per ERC-7540 for an asynchronous flow.
