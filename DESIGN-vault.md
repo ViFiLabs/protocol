@@ -491,8 +491,8 @@ the PR gate, where `forge build --sizes` is a hard CI check.
 | Build shape (§1) | inherit or implement? | **RULED 2026-09-20** — implement Definition 12's shape; no code adopted; Centrifuge `BatchRequestManager` as conformance oracle; no licence grant sought |
 | docs#139 / OPEN-14 | does `paid` bind the core? | **open** — recommended: yes, reserved scalar (§5). Gates **fulfilment and claim only**; carries the Definition 16 consequence |
 | docs#145 / OPEN-19 | which mark may a share operation observe? | **RULED 2026-09-20** — per surface (docs#156), then superseded for this build by the settled-NAV ruling (§11) |
-| Observation gate (§11) | freshness gate, or a settled NAV? | **RULED 2026-09-20** — core-side settled NAV; replaces #197's degradation arm and #201's postponement gate |
-| Fulfilment's read (§11.1) | settled or live at `fulfillEpoch`? | **RULED 2026-09-20** — live, canon intact; the settled/live seam is accepted and bounded by the cooldown |
+| Observation gate (§11) | freshness gate, or a settled NAV? | **RULED then WITHDRAWN 2026-09-20** — settled NAV is stale by construction; the gate + degrade-to-request arm stands |
+| Fulfilment's read | settled or live at `fulfillEpoch`? | **moot** — one ratio again; everything reads live `nav()` |
 
 **What is buildable now:** the ERC-20 share layer, the request queue and its state,
 `requestRedeem`, the epoch roll and cutoff, the fee configuration surface, and every view. None of
@@ -501,79 +501,36 @@ unwritten until OPEN-14 lands.
 
 ---
 
-## 11. The settled NAV, and the one conflict it leaves
+## 11. The settled NAV, proposed and withdrawn
 
-**RULED (Matthew, 2026-09-20): a core-side settled NAV.** The core keeps a stored figure that only
-a privileged resync moves, with the delta glided in over `navUnlockPeriod`; share operations price
-against that rather than against the live sum. This replaces #197's degradation arm and #201's
-postponement gate, both of which are now unnecessary.
+A core-side settled NAV was ruled on 2026-09-20 and **withdrawn the same day**. It is recorded
+here because the reasoning that killed it is the reasoning that governs what replaces it.
 
-**Why it meets the no-regression bar where a freshness gate does not.** The bar is that this build
-must not ship less protection than the `MetaVifiFloatStrategy` it replaces, whose defence is that a
-deposit credits a *stored* total by exactly the assets taken — deposit-time manipulation is
-impossible, not merely guarded. The settled NAV reproduces that directly: `putFloat`, `drawFloat`
-and `accrueManagerFee` move it by exactly the dollars that moved, so **there is no live read in the
-minting path to bracket**. A same-block cleanliness gate, by contrast, permits a live read the
-moment marks look clean, and is bypassed by moving marks in block `N−1` and depositing in block `N`.
+The shape was: a stored figure moved by flows exactly and by marks only through a privileged,
+glided `resyncNav`, with share operations pricing against it. It met the no-regression bar by
+construction — no live read in the minting path means nothing to bracket.
 
-Marks reach the figure only through `resyncNav`, which is privileged and glided — so a manipulated
-resync moves the price by a bounded slice before the next one corrects it, and a correct resync
-still cannot step it. That is Yearn's `profitMaxUnlockTime` shape, kept deliberately.
+**Why it was withdrawn.** Building it forced fulfilment onto a separate live read, because canon's
+Definition 12 requires `p_E` struck *after* the epoch's own realization-correcting marks and a
+glided figure lags exactly those. That objection generalises: **a settled NAV is stale by
+construction, and the argument against gliding at fulfilment is an argument against gliding
+anywhere.** The observation gate is not stale — it reads the live, fully-corrected value and
+changes only *when* the read may happen, never *what* is read. So the gate is compatible with
+Definition 12 where a glided figure is not, and the gate is what stands.
 
-### 11.1 The conflict: fulfilment cannot use it
+The two-read seam the settled design created — deposits on settled, fulfilment on live, with a
+depositor able to mint cheap and redeem at the higher price — disappears with it. There is one
+ratio again.
 
-Canon [Definition 12](https://github.com/ViFiLabs/protocol_design_docs/blob/main/research/mathdocs/core-maths.md)
-is explicit that the settlement price is *"computed **after** all realization-correcting marks from
-the epoch's own assembly (a Tier-1 redemption realizing off its mark re-marks the position before
-settlement — **prices are always the corrected truth**)"*.
+**What this leaves to build** (#197, #201): the live read plus CM Remark 8a's observation gate,
+with a **degrade-to-request arm** on deposit (fall to the next epoch's price rather than revert —
+refusal was rejected, since on a hookless permissionless vpAMM a one-wei swap would otherwise deny
+every deposit in the block) and **postponement** at fulfilment. Both need a core read of whether an
+*unprivileged* caller moved a contributing mark in this block, which does not exist yet.
 
-A smoothed NAV lags exactly those marks. If an AYC realizes below its mark during assembly, a
-glided figure carries only part of that correction into `pE`, and the uncarried remainder lands on
-the holders who stayed — **which is the failure mode Definition 12's realization correction exists
-to prevent**. So `fulfillEpoch` is built against the live netted NAV, not the settled one, and the
-ruling's "fulfil → navSettled(), no postponement needed" is not implementable as stated without
-amending canon.
-
-**This leaves two reads, and the seam between them is real.** Deposits price against the settled
-figure, fulfilment against the live one. Where settled sits below live, a depositor mints cheap and
-redeems at the higher live price — profiting at the holders' expense. The window is bounded by the
-cooldown (at least one day, and the keeper's resync closes the gap inside it), so it is not
-unbounded, but it is not nothing either, and it is a seam the single-ratio design did not have.
-
-**The two cannot both be fixed by choosing one read:**
-
-| | fulfil on settled | fulfil on live (built) |
-|---|---|---|
-| Definition 12's corrected truth | **violated** — the gap lands on stayers | upheld |
-| settled/live arbitrage | none — one ratio | present, bounded by the cooldown |
-| INV15's "every share-ratio read uses `N_live`" | holds, against the settled base | two bases |
-
-**RULED (Matthew, 2026-09-20): keep the live read at fulfilment.** Canon stays intact and the
-settled/live seam is accepted as a known, bounded exposure. What bounds it, concretely:
-
-- **A deposit cannot exit inside the gap.** Redemption is asynchronous, so the earliest exit is the
-  next epoch's fulfilment — at least one cooldown away, and the cooldown's own floor is the slowest
-  admitted AYC's redemption latency. There is no same-transaction or same-block round trip.
-- **A resync closes it outright.** After `resyncNav` the settled figure equals the live sum, so the
-  seam is zero until the marks next move. Keeping it small is therefore a keeper cadence question,
-  not a protocol one.
-- **It is one-directional and self-limiting.** It only pays while settled sits *below* live, which
-  is the state a resync is for; a keeper that resyncs on any material mark movement leaves nothing
-  to ride.
-
-**A second residual, distinct from the seam and not closed by the settled NAV.** Keeping the live
-read at fulfilment keeps a live mark there, so an outsider can move `rho` in the block a strike
-lands. The settled figure does not help, because fulfilment deliberately does not read it. This is
-narrower than the deposit surface was — a strike is keeper-timed, so an attacker positions around
-it rather than choosing the moment — but it is open, and it is the part of OPEN-19 that survives on
-the fulfilment side. [protocol#205](https://github.com/ViFiLabs/protocol/issues/205) closes it with
-a `beforeSwap` hook stamping a `poolId`-keyed top-of-block price and shutting the vpAMM to
-non-MetaVifi swaps. Until it lands this is disclosed rather than defended, and no vault-side change
-would fix it — a clamp here would be the stored price layer 0 forbids.
-
-The other residual risk is a keeper that stops resyncing while marks drift upward. That is the same
-liveness dependency the rented strategy already carries — its `report()` is what moves its stored
-total — so the migration does not introduce it.
+protocol#205's pool door goes *beneath* those rules rather than instead of them: a single door is
+a single point of failure for every surface at once, it requires re-creating every vpAMM since
+`PoolId` hashes the `hooks` field, and #170 could change the venue underneath it.
 
 ## 12. The issue set
 

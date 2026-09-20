@@ -120,59 +120,6 @@ contract VifiUSDCDepositTest is VifiUSDCFixture {
         assertGt(victimShares, 0, "victim rounded to zero: inflation succeeded");
     }
 
-    /// @dev The no-regression bar, stated as a test. `MetaVifiFloatStrategy` is the LP surface
-    /// this replaces, and its protection is that a deposit credits a STORED total by exactly the
-    /// assets taken, so deposit-time manipulation is impossible rather than merely guarded. The
-    /// same property has to hold here: moving a mark by any amount, in either direction, must not
-    /// change what a depositor mints in that block.
-    function testFuzz_markMovement_cannotChangeWhatADepositMints(int256 shove) public {
-        shove = bound(shove, -900_000e6, 900_000e6);
-
-        _deposit(alice, 100_000 * ONE_USDC);
-        core.seedBook(1_000_000 * ONE_USDC);
-        core.resyncNav();
-
-        uint256 quoted = vault.previewDeposit(10_000 * ONE_USDC);
-
-        // The attacker moves the live marks arbitrarily, in whichever direction pays.
-        core.markNav(shove);
-        assertEq(vault.previewDeposit(10_000 * ONE_USDC), quoted, "a mark move changed the quote");
-
-        uint256 minted = _deposit(bob, 10_000 * ONE_USDC);
-        assertEq(minted, quoted, "a mark move changed what was minted");
-    }
-
-    /// @dev And the other half: the marks DO reach the price, just on the keeper's schedule and
-    /// glided, so a resync cannot step it either.
-    function test_resync_glidesTheMarkInRatherThanSteppingIt() public {
-        _deposit(alice, 100_000 * ONE_USDC);
-        core.setUnlockPeriod(10 days);
-        core.resyncNav();
-
-        uint256 before = vault.sharePrice();
-        core.seedBook(100_000 * ONE_USDC); // a real, correct gain
-        core.resyncNav();
-
-        assertEq(vault.sharePrice(), before, "the resync stepped the price");
-
-        // Absolute offsets from one captured start, NOT `block.timestamp + delta` twice. Under
-        // `via_ir` the optimizer treats TIMESTAMP as loop-invariant and shares the read across
-        // the `vm.warp` cheatcode between them, so the second warp silently re-targets the same
-        // instant and the test passes on a clock that never moved.
-        uint256 start = block.timestamp;
-
-        vm.warp(start + 5 days);
-        uint256 half = vault.sharePrice();
-        assertGt(half, before, "nothing unlocked");
-
-        vm.warp(start + 10 days);
-        uint256 complete = vault.sharePrice();
-        assertGt(complete, half, "the glide did not complete");
-
-        vm.warp(start + 30 days);
-        assertEq(vault.sharePrice(), complete, "the price kept moving past the unlock window");
-    }
-
     /// @dev INV1, the property the whole synchronous leg rests on: a deposit is price-invariant
     /// to the rounding, and the rounding is the holders' way.
     function testFuzz_deposit_leavesPriceUnchanged(uint256 seed, uint256 follow) public {
@@ -195,9 +142,6 @@ contract VifiUSDCDepositTest is VifiUSDCFixture {
     function test_deposit_revertsWhenEquityIsWipedOut() public {
         _deposit(alice, 1000 * ONE_USDC);
         core.writeDownVaultClaim(core.aU() + core.bookValue());
-        // A write-down is a MARK, not a flow, so it reaches the settled figure only through a
-        // resync -- which is the whole protection and is why it has to be done explicitly here.
-        core.resyncNav();
         assertEq(vault.liveNav(), 0, "fixture did not reach the degenerate state");
 
         vm.prank(bob);
@@ -282,23 +226,6 @@ contract VifiUSDCEpochTest is VifiUSDCFixture {
 }
 
 contract VifiUSDCFulfilmentTest is VifiUSDCFixture {
-    /// @dev The settled/live seam, pinned as accepted behaviour rather than left implicit. The
-    /// deposit path prices on the settled figure and fulfilment on the live one, so the two can
-    /// disagree -- and a resync is what closes the gap. Both halves are asserted here so that a
-    /// change to either read shows up as a failing test rather than as a silent widening.
-    function test_settledLiveSeam_closesOnResync() public {
-        _deposit(alice, 100_000 * ONE_USDC);
-        core.resyncNav();
-        assertEq(vault.liveNav(), vault.totalAssets() * 1e12, "a fresh resync left a gap");
-
-        // Marks move; the settled figure deliberately does not follow until a resync.
-        core.seedBook(50_000 * ONE_USDC);
-        assertGt(vault.liveNav(), vault.totalAssets() * 1e12, "the settled read tracked a mark");
-
-        core.resyncNav();
-        assertEq(vault.liveNav(), vault.totalAssets() * 1e12, "the resync did not close the gap");
-    }
-
     /// @dev INV2. Burning the whole batch and netting its obligation leaves the remaining
     /// holders' price exactly where it was -- Proposition 10's fulfilment algebra.
     function testFuzz_fulfilment_leavesPriceUnchanged(uint256 deposited, uint256 fraction) public {
