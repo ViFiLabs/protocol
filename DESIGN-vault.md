@@ -64,17 +64,53 @@ rather than inheriting an implementation of them.
   canon rejects. Shape 3 (price pushed in by the fulfiller — Centrifuge's
   `fulfillRedeemRequest(..., assets, shares)`) puts the price in a caller's hands with no on-chain
   computation, which we cannot have. Neither may creep in.
-- **Requirements 4 and 5 together are the filter, and nothing in production passes both.** Every
-  shipped system either snapshots the price at request, charges the exiter (Lagoon's exit fee,
-  Morpho's 2% `forceDeallocate`, Lido's `min()`), or stalls the whole batch rather than paying
-  pro-rata (Lagoon pays nobody on a short epoch; Cove hands shares back). "No exiter haircut, and a
-  short epoch pays pro-rata at the marks" is genuinely unusual. That is the part we are building
-  rather than renting, and it is where the audit budget should go.
+- **Requirements 4 and 5 together are a narrow filter — but not an empty one.** Most shipped
+  systems fail it: they snapshot the price at request, charge the exiter (Lagoon's exit fee,
+  Morpho's 2% `forceDeallocate`, Lido's `min()`), or stall the whole batch rather than paying
+  pro-rata (Lagoon pays nobody on a short epoch; Cove hands shares back). **Centrifuge Protocol v3
+  passes both**, in `SyncDepositVault` + `BatchRequestManager` on the hub — not the `AsyncVault` /
+  `AsyncRequestManager` spoke pair an earlier read looked at. It is BUSL-1.1, so the blocker is the
+  licence and not the mechanism. Amphor is the one MIT-*and*-audited async vault found (Sherlock,
+  March 2024) but fails four of the seven requirements and has been dormant since 2024.
 
-Maple's cyclical manager is Definition 12 built and audited (BUSL, so unusable) and Goldfinch's
+**So `BatchRequestManager` — not OZ — is our best conformance oracle.** It encodes canon's
+decisions: epoch-batched, share-denominated approval, pro-rata claim, remainder queued, price
+supplied separately. Reading BUSL is unrestricted, so this use costs nothing; we take no code, and
+we do not seek a grant (it is a 17.7k-line hub-and-spoke system with its own accounting plane that
+would duplicate MetaVifi's ledger — inheriting is not on offer and forking is not wanted).
+
+Maple's cyclical manager is Definition 12 built and audited (BUSL, read-only) and Goldfinch's
 `SeniorPool` is the closest permissive epoch/pro-rata algorithm — both are reference reading.
 Heed Maple's own warning: they restrict their FIFO queue to permissioned pools "to avoid denial of
 service attacks". Canon already chose epoch/pro-rata; that is the failure it avoids.
+
+### 1.1 Pro-rata denomination and the rounding asymmetry
+
+The same pro-rata rule appears in both reference implementations, in **different denominations**,
+and the choice decides the rounding:
+
+- **Centrifuge** computes the user's **share** payment:
+  `pending.mulDiv(approvedShareAmount, pendingShareAmount)`.
+- **Goldfinch** computes the user's **asset** payout:
+  `epoch.usdcAllocated * wr.fiduRequested / epoch.fiduRequested`.
+
+**We are share-denominated, following Centrifuge.** The spec already picked this at §7.6 —
+`claimable = requested * paid / obligation − claimed` in shares, then `assets = mulDiv(shares, pE, 1e30)`
+— and share-denomination is the right side here because `pE` is struck once per epoch, so
+converting last keeps one price at one site.
+
+**The rounding asymmetry.** Centrifuge reduces `pending` rounding **up** while paying assets
+rounding **down**, costing a claimant up to 1 wei per claim to stop unbounded drift in
+`sum(user.pending) <= pendingTotal`. **Our spec already has the same property, expressed as the
+complement** — and it is worth stating plainly because nobody reading §7.6 would notice:
+
+- `claimable` floors ⟹ its complement `pending = requested − funded` ceilings. Same asymmetry.
+- Flooring each controller's claim is also what bounds the epoch: `Σ_c floor(requested_c · paid / obligation) ≤ R_E · paid / obligation`, since a sum of floors never exceeds the floor of the sum. So the epoch can never owe out more shares than it funded, by construction rather than by a check.
+- `assets = mulDiv(shares, pE, 1e30)` floors again, so the residue stays protocol-side — `AGENTS.md` §3's favour-the-protocol rule and the spec's INV10.
+
+Both roundings therefore go **down on what the claimant receives**, never down on what the
+protocol retains. Rounding both the same way breaks the accounting in one direction or the other;
+this is the detail to carry into the code comments.
 
 ---
 
@@ -170,9 +206,24 @@ deploys without `accrueManagerFee` and is immutable, then no Owner can ever acti
 deployment: the first activation reverts at the first accrual, permanently.
 
 **OPEN-7 is therefore not "before fee activation". It is before core deploy**, or the team accepts
-fees-never on this deployment and the vault ships without the four params (which is smaller and
-simpler). This is a third decision, cheap now and impossible later, and I am flagging it rather
-than choosing.
+fees-never on this deployment and the vault ships without the four params.
+
+**RULED (Matthew, 2026-09-20): fees are in, and `accrueManagerFee` goes into the core at deploy.**
+The deployment is intended to be the lasting one, so closing that door permanently is not
+acceptable. Shape:
+
+- **values in `config.toml`, default 0** (per `AGENTS.md` §8 — a ViFi decision an operator retunes
+  per deployment is config, not a Solidity constant);
+- **a compiled ceiling, and deliberately no compiled floor** — zero must remain a legal setting, so
+  a floor would be wrong;
+- ceilings are G-48's, already in `mechanism-mechanics/vault.md`'s parameter table:
+  `entryFee_max` / `exitFee_max` **1% / 1%**, `mgmtFee_max` **2%/yr**, `perfFee_max` **20%**.
+
+**A distinction to carry into the code comments,** because the next reader will hit the apparent
+contradiction: CM §7.1 forbids an **exiter-specific haircut** — a *price* that differs for the
+person leaving, like Lido's `min(rate_at_request, rate_at_finalisation)`. A disclosed, symmetric,
+capped fee is a different object, and canon explicitly provides for one (Definition 14, G-50).
+**No haircut on the price; a permitted capped fee on top.**
 
 ---
 
@@ -380,11 +431,16 @@ the PR gate, where `forge build --sizes` is a hard CI check.
 - Does not pre-empt the docs#145 canon ruling or the docs#139 core-team ruling. It recommends on
   both and names what changes under each answer.
 
-## 10. Open, for decision
+## 10. Decision status
 
-1. **docs#139 / OPEN-14** — does `paid` bind the core? Recommended: yes, reserved scalar. Needs the
-   core team, and carries the Definition 16 consequence in §5.
-2. **docs#145 / OPEN-19** — which mark may a share operation observe? Needs canon. Not blocking
-   development; blocking deploy, and #178 is the real clearance.
-3. **OPEN-7 / fees (§4)** — `accrueManagerFee` before core deploy, or fees-never on this
-   deployment? Not previously on the blocker list; immutability makes it one.
+| # | Item | Status |
+|---|---|---|
+| OPEN-7 / fees (§4) | `accrueManagerFee` at core deploy? | **RULED 2026-09-20** — fees in, `config.toml` values, compiled ceiling, no floor |
+| Build shape (§1) | inherit or implement? | **RULED 2026-09-20** — implement Definition 12's shape; no code adopted; Centrifuge `BatchRequestManager` as conformance oracle; no licence grant sought |
+| docs#139 / OPEN-14 | does `paid` bind the core? | **open** — recommended: yes, reserved scalar (§5). Gates **fulfilment and claim only**; carries the Definition 16 consequence |
+| docs#145 / OPEN-19 | which mark may a share operation observe? | **open** — does **not** gate development (§6). Blocks deploy; #178 is the clearance |
+
+**What is buildable now:** the ERC-20 share layer, the request queue and its state,
+`requestRedeem`, the epoch roll and cutoff, the fee configuration surface, and every view. None of
+these depend on where committed cash sits. The `fulfillEpoch`, `fund` and claim **bodies** stay
+unwritten until OPEN-14 lands.
