@@ -36,9 +36,10 @@ interface IMetaVifiFloat {
     /// share ledger that spans all of them.
     function isPaused() external view returns (bool);
 
-    /// @dev What `drawFloat` would currently permit, USDC-6. The float ledger, not the idle token
-    /// balance -- where the dollars behind it happen to sit is the venue's problem.
-    function maxDraw() external view returns (uint256);
+    /// @dev Reserve up to `ceiling` of the unreserved float against this vault's fulfilled
+    /// obligations, returning what was actually held back. Ceiling-shaped, so a short float
+    /// answers with less rather than reverting -- which is the delay rule, not a failure.
+    function reserveFloat(uint256 ceiling) external returns (uint256 reserved);
 
     /// @dev Deposited USDC into `A_U`. MetaVifi PULLS, so the caller approves first.
     function putFloat(uint256 amount) external;
@@ -482,21 +483,23 @@ contract VifiUSDC is ERC4626, ERC20Permit, VifiUSDCStorage, IVifiUSDC, IERC165, 
     /// sourcing: Tier-0 netting, Tier-1 AYC redemption, Tier-2 depth reallocation and the Tier-3
     /// recall are entirely core-side and keeper-driven. This contract's whole view of that
     /// machinery is one number -- what the float can currently deliver.
-    /// @dev THE AMOUNT IS READ, NEVER SUPPLIED [OPEN-14]. A caller-supplied amount would let
-    /// anyone mark an epoch claimable against cash that is not there, turning
-    /// `claimableRedeemRequest` into a promise `drawFloat` then refuses to keep. Reading
-    /// `maxDraw()` is the shape available against today's core; if docs#139 rules that
-    /// `epochs[E].paid` BINDS `MetaVifi`, this becomes a ceiling passed to a core-side reserve that
-    /// returns what it actually held back, and the read disappears. That ruling changes this
-    /// function and nothing else.
+    /// @dev THE AMOUNT IS NEITHER SUPPLIED NOR READ. A caller-supplied amount would let anyone
+    /// mark an epoch claimable against cash that is not there, turning `claimableRedeemRequest`
+    /// into a promise `drawFloat` then refuses to keep. But this does not read the float either:
+    /// it passes what the epoch still owes as a CEILING and takes back what the core actually
+    /// held aside, so the float never crosses this boundary as a number and section 4's crossing
+    /// table gains no read.
+    /// @dev `epochs[E].paid` THEREFORE BINDS THE CORE, which is docs#139's ruling. A reservation
+    /// is not a relocation: the dollars stay fungible in `A_U` where later deposits keep
+    /// replenishing them, and what changes is only that every NON-vault consumer now queues
+    /// behind cash this contract has already published as claimable.
     function _fund(uint64 epoch) internal returns (uint256 assets) {
         Epoch storage current = epochs[epoch];
         if (!current.fulfilled) return 0;
 
         uint256 need = current.obligation - current.paid;
         if (need != 0) {
-            uint256 available = IMetaVifiFloat(metaVifi).maxDraw();
-            assets = available < need ? available : need;
+            assets = IMetaVifiFloat(metaVifi).reserveFloat(need);
             if (assets != 0) {
                 current.paid += assets;
                 emit EpochFunded(epoch, assets, current.paid);

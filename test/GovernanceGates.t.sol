@@ -213,9 +213,7 @@ contract GovernanceGatesTest is ForkFixture {
     /// claims against escrow and binding the strategy is the power to move the float.
     function test_gate_refusesTheCuratorAtAnAdminDoor() public {
         vm.prank(curator);
-        vm.expectRevert(
-            abi.encodeWithSelector(MetaVifi.NotAuthorized.selector, curator, MetaVifi.setVault.selector)
-        );
+        vm.expectRevert(abi.encodeWithSelector(MetaVifi.NotAuthorized.selector, curator, MetaVifi.setVault.selector));
         metaVifi.setVault(makeAddr("strategy"));
     }
 
@@ -582,7 +580,7 @@ contract GovernanceGatesTest is ForkFixture {
             || selector == MetaVifi.realizeForLoss.selector || selector == MetaVifi.markYield.selector
             || selector == MetaVifi.convertExcessHeadroom.selector || selector == MetaVifi.enforceTermination.selector
             || selector == MetaVifi.claimFiat.selector || selector == MetaVifi.claimRent.selector
-            || selector == MetaVifi.accrueManagerFee.selector;
+            || selector == MetaVifi.accrueManagerFee.selector || selector == MetaVifi.reserveFloat.selector;
     }
 
     function _isGated(bytes4 selector) internal pure returns (bool) {
