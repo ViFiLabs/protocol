@@ -301,9 +301,15 @@ contract VifiUSDC is ERC20, VifiUSDCStorage, IVifiUSDC {
 
         _mint(receiver, shares);
 
+        // THE WHOLE DEPOSIT GOES TO THE FLOAT AND THE FEE IS RECLASSIFIED OUT OF IT, rather than
+        // the fee being held back here. `accrueManagerFee` is an `A_U -> psi_U` move, so the
+        // dollars have to be in `A_U` before it can move them: sending only the net would credit
+        // the purse against money that never arrived, and strand the fee in this contract in
+        // breach of INV3. Net effect is canon's deposit row exactly -- `A_U += d - f_en*d`,
+        // `psi_U += f_en*d` -- reached in two steps instead of one.
         IERC20(usdc).safeTransferFrom(msg.sender, address(this), assets);
-        IERC20(usdc).forceApprove(core, net);
-        IVifiCore(core).putFloat(net);
+        IERC20(usdc).forceApprove(core, assets);
+        IVifiCore(core).putFloat(assets);
         if (fee != 0) IVifiCore(core).accrueManagerFee(fee);
 
         emit Deposit(msg.sender, receiver, net, shares);
@@ -458,10 +464,18 @@ contract VifiUSDC is ERC20, VifiUSDCStorage, IVifiUSDC {
         _authorized(controller);
 
         uint64 epoch = _headEpoch(controller);
+
+        // A ZERO OBLIGATION IS A REAL STATE, not a defensive guard, and it is the divisor here.
+        // Two paths reach it: an empty batch, and a fulfilment struck while `nav()` was zero with
+        // shares still outstanding. Both owe nothing, so any `assets` above zero is unsatisfiable
+        // and says so by name rather than panicking on the division.
+        uint256 obligation = epochs[epoch].obligation;
+        if (obligation == 0) revert ExceedsClaimable(assets, 0);
+
         // Rounded UP: the claimant gives up the extra share-dust rather than the epoch paying out
         // more than its funded share. This is the discharge side of the rounding, and it points
         // the opposite way to the payout side on purpose.
-        shares = Math.mulDiv(assets, epochs[epoch].sharesRequested, epochs[epoch].obligation, Math.Rounding.Ceil);
+        shares = Math.mulDiv(assets, epochs[epoch].sharesRequested, obligation, Math.Rounding.Ceil);
 
         uint256 available = _claimable(epoch, controller);
         if (shares > available) revert ExceedsClaimable(shares, available);
@@ -651,6 +665,57 @@ contract VifiUSDC is ERC20, VifiUSDCStorage, IVifiUSDC {
             }
         }
         return (0, false);
+    }
+
+    /*·································· state getters ··································*/
+
+    /// @notice The epoch requests currently join.
+    function openEpochIndex() external view returns (uint64) {
+        return epochIndex;
+    }
+
+    /// @notice The earliest epoch not yet fully funded.
+    function settlementEpochIndex() external view returns (uint64) {
+        return settlementEpoch;
+    }
+
+    /// @notice The senior claim on the float from fulfilled-but-unpaid epochs, USDC-6.
+    function outstandingObligationTotal() external view returns (uint256) {
+        return outstandingObligation;
+    }
+
+    /// @notice One epoch's whole record.
+    function epochAt(uint64 index)
+        external
+        view
+        returns (
+            uint64 cutoffTime,
+            uint64 eligibleTime,
+            uint256 sharesRequested,
+            uint256 pE,
+            uint256 obligation,
+            uint256 paid
+        )
+    {
+        Epoch storage current = epochs[index];
+        return (
+            current.cutoffTime,
+            current.eligibleTime,
+            current.sharesRequested,
+            current.pE,
+            current.obligation,
+            current.paid
+        );
+    }
+
+    /// @notice Canon's `tau_cd` and the batch cadence, seconds.
+    function epochTiming() external view returns (uint64, uint64) {
+        return (cooldown, epochLength);
+    }
+
+    /// @notice The four G-50 fee rows, basis points.
+    function fees() external view returns (uint16, uint16, uint16, uint16) {
+        return (entryFeeBps, exitFeeBps, mgmtFeeBps, perfFeeBps);
     }
 
     /*······································ errors ·····································*/
