@@ -1,0 +1,390 @@
+# vifiUSDC — the ERC-7540 share vault
+
+> Design note, written before any code, against `origin/main` @ `26e3794`. It answers five
+> questions: rent or build, OPEN-14, OPEN-19, the core-side additions the vault needs, and the
+> bytecode budget. It does not re-specify the vault — `tech-spec/vifiusdc-tech-spec.md` is the
+> implementation contract and `mechanism-mechanics/vault.md` is the engineering decomposition.
+> Neither is edited by this work.
+
+---
+
+## Why
+
+The spec is complete and the requirements are written. What is not settled is (a) what we can
+inherit, (b) two open decisions the spec itself marks as blocking, and (c) what the core has to
+grow before the vault can call it. This note settles (a), recommends on (b), and prices (c).
+
+Three findings below were not in the brief and change the shape of the work: `navL()` already
+*is* canon's `N`; the float gate is a single slot that the Yearn strategy currently holds; and
+fees on an immutable pair are a deploy-time decision, not an activation-time one.
+
+---
+
+## 1. Rent or build
+
+**Recommendation: implement ERC-7540 directly against our spec. Use the OpenZeppelin
+community-contracts base as a conformance reference, not a dependency.**
+
+The scan is right that nothing is rentable as a deployable contract — Centrifuge V3 is BUSL-1.1
+with an Additional Use Grant whose domain does not resolve, V2 is AGPL, and Maple, Lido, Veda,
+Aave, Origin and EigenLayer are each licence-blocked. The live question is narrower: inherit the
+MIT OZ community-contracts `ERC7540` base, or implement the interface ourselves?
+
+**Inherit-the-base loses on four counts.**
+
+1. **The audit argument is void.** The usual reason to inherit OZ is that the code is
+   battle-tested. This base is not: OZ call it "a candidate for a future audited release". We own
+   the audit either way — so inheritance buys no assurance, and it *adds* audit surface (the base,
+   our overrides, and the interaction between them) rather than reducing it.
+2. **The two mix-ins we would want encode the opposite decisions to canon.** `ERC7540DelayRedeem`
+   sets `timepoint = clock() + redeemDelay(controller)` — a *per-request rolling cooldown*. Ours
+   is a *fixed-cadence epoch with a shared cutoff* (OPEN-15): τ_cd attaches to the epoch, not to
+   the request. And the claim path is first-claimant-drains where ours is pro-rata at the marks.
+   These are not missing features we extend; they are a competing state machine we would have to
+   disable. Overriding a base's central decisions is how you get a contract nobody can reason
+   about — and the reasoning is the deliverable here, since the delay rule is the whole point.
+3. **The repo's dependency posture already leans against it.** `AGENTS.md` §0: "OpenZeppelin
+   utilities plus the Uniswap v4 stack the spec builds on… do NOT add Solady or a new math
+   library, and implement protocol math in-house." community-contracts is a separate,
+   explicitly-experimental repo — a new submodule, not the vendored `lib/openzeppelin-contracts`.
+4. **What we actually want from OZ is already vendored and audited**: `ERC20`, `Math.mulDiv`,
+   `SafeERC20`, and the `ERC4626` virtual-offset pattern for the inflation guard (§11.1 / OPEN-4).
+
+**What we give up, and the mitigation.** Inheriting would have handed us the ERC-7540 conformance
+surface for free — the operator model, the `(requestId, controller)` accounting, the reverting
+previews, the 4626 read surface. That is real and fiddly. Mitigation: lift the *interface*
+declarations (they are the EIP's), and use both the OZ base and `ERC4626-Alliance/ERC-7540-Reference`
+as a **conformance test oracle** — differential-test our surface against the standard's expectations
+rather than inheriting an implementation of them.
+
+**Two things the scan establishes that belong in the note.**
+
+- We are building shape 2 of three: *price at fulfilment, computed on-chain*. Shape 1 (price at
+  request — `TimelockedAsyncRedeem`, Veda, Ethena) is exactly map OQ-3 option C, the run subsidy
+  canon rejects. Shape 3 (price pushed in by the fulfiller — Centrifuge's
+  `fulfillRedeemRequest(..., assets, shares)`) puts the price in a caller's hands with no on-chain
+  computation, which we cannot have. Neither may creep in.
+- **Requirements 4 and 5 together are the filter, and nothing in production passes both.** Every
+  shipped system either snapshots the price at request, charges the exiter (Lagoon's exit fee,
+  Morpho's 2% `forceDeallocate`, Lido's `min()`), or stalls the whole batch rather than paying
+  pro-rata (Lagoon pays nobody on a short epoch; Cove hands shares back). "No exiter haircut, and a
+  short epoch pays pro-rata at the marks" is genuinely unusual. That is the part we are building
+  rather than renting, and it is where the audit budget should go.
+
+Maple's cyclical manager is Definition 12 built and audited (BUSL, so unusable) and Goldfinch's
+`SeniorPool` is the closest permissive epoch/pro-rata algorithm — both are reference reading.
+Heed Maple's own warning: they restrict their FIFO queue to permissioned pools "to avoid denial of
+service attacks". Canon already chose epoch/pro-rata; that is the failure it avoids.
+
+---
+
+## 2. Finding: `navL()` already *is* canon's `N`
+
+The brief says `core.nav()` is absent and `navL()` "is not the same quantity". The first half is
+right; the second is not, and the difference matters because it shrinks the core ask from new
+logic to a decimal domain.
+
+Canon (`core-maths.md:661`, Definition 11):
+
+```
+NAV_LP = Q_U + C_U + H_U + V_R(X_R) + V_F(Y_F) + V_F(Z_F) + V_R(Z_R)
+N      = A_U + Σ_i NAV_LP(i)
+```
+
+Code (`src/MetaVifi.sol:2416`):
+
+```solidity
+function navL() public view returns (uint256) {
+    uint256 total = aU;
+    for (...) {
+        (uint256 position, uint256 parked) = _marks(id);
+        total += c.qU + c.hU + _headroom(c) + (position + parked) / USDC_TO_WAD;
+    }
+    return total;
+}
+```
+
+Term for term:
+
+| canon | code | where |
+|---|---|---|
+| `A_U` | `aU` | `MetaVifi.sol:404` |
+| `Q_U` | `c.qU` | — |
+| `H_U` | `c.hU` | — |
+| `C_U` | `_headroom(c)` = `c.sU - S_R` | `CoreLib.headroom` |
+| `V_R(X_R) + V_F(Y_F)` (= `V_P`) | `position` | `MetaVifi._marks` |
+| `V_F(Z_F) + V_R(Z_R)` | `parked` | `MetaVifi._marks` |
+
+It is canon's `N`, exactly, and `B_U` is correctly excluded (the docblock argues it: "`c.qU` and
+NOT `c.bU`"). Two gaps remain, neither of them composition:
+
+1. **Decimal domain.** `navL()` returns USDC-6; the vault needs 18d WAD (vifiusdc §2.2; vificore
+   §6.6 "Named views do not scale… `nav()` returns 18d WAD").
+2. **Rounding direction.** `navL()` floors the marks per currency. vificore already rules against
+   that for this read: *"flooring `N` understates it, which on the deposit path mints more shares
+   and so rounds toward the depositor, against the policy."* A vault pricing off today's `navL()`
+   would break INV1 by construction.
+
+**So `nav()` is a decimal-domain sibling of a working, canon-faithful sum.** Recommended shape —
+compute once in WAD, floor once for the existing consumer:
+
+```solidity
+function _navWad() internal view returns (uint256);   // canon N, 18d WAD, unfloored
+function nav()  external view returns (uint256) { return _navWad(); }
+function navL() public   view returns (uint256) { return _navWad() / USDC_TO_WAD; }
+```
+
+**One caveat to carry into the PR.** Today `navL()` floors *per currency*; `_navWad() / 1e12`
+floors *once over the whole sum*. They differ by up to `(nCurrencies − 1)` 6dp units.
+`navL()`'s own docblock already prefers one floor ("Fewer floors is the more faithful number and
+the direction is still down"), so the change moves the way that docblock argues — but it is an
+observable change, and `MetaVifiFloatStrategy._harvestAndReport` returns `navL()`, so the Yearn
+share price moves by those few units at the cutover. Name it rather than let it surface as a
+snapshot diff.
+
+---
+
+## 3. Finding: the float gate is one slot, and Yearn holds it
+
+`putFloat`/`drawFloat` are gated `onlyFloatStrategy` against `address internal floatStrategy`
+(`MetaVifi.sol:408`), bound once by `setFloatStrategy` and never re-pointable
+(`MetaVifi.sol:564`). Issue #119 wants a non-rotatable **vault** binding on the same pair.
+
+These are the same slot. If both `MetaVifiFloatStrategy` and `VifiUSDC` must draw from `A_U`,
+either the gate admits two addresses — which breaks INV4 and the access invariant, since two
+addresses then reach the float — or the Yearn seam goes first.
+
+**So removing `MetaVifiFloatStrategy` is a correctness precondition for the vault, not cleanup.**
+Per instruction I am scoping it, not doing it: it is a core-side change and belongs with #119.
+
+---
+
+## 4. Finding: fees on an immutable pair are a deploy-time decision
+
+§8 ships the four fee params frozen at 0 and Owner-activatable within the G-48 caps, and OPEN-7
+files `core.accrueManagerFee` as "before fee activation, not MVP". But D-J/D-K make **both**
+contracts immutable.
+
+The vault can ship with the call site — it never fires at `f = 0`. The core cannot. If the core
+deploys without `accrueManagerFee` and is immutable, then no Owner can ever activate a fee on that
+deployment: the first activation reverts at the first accrual, permanently.
+
+**OPEN-7 is therefore not "before fee activation". It is before core deploy**, or the team accepts
+fees-never on this deployment and the vault ships without the four params (which is smaller and
+simpler). This is a third decision, cheap now and impossible later, and I am flagging it rather
+than choosing.
+
+---
+
+## 5. OPEN-14 — funded-cash custody
+
+**The custody half is already determined, and docs#139 does the work.** Four canon arguments:
+Definition 14 / Proposition 12 close the partition, and a core-side escrow of funded-but-unclaimed
+cash is a new asset location with no claimant (the shares owed it burned at fulfilment);
+Definition 16 measures `D_E = max(0, Ô_E − A_U)` against the whole float; Definition 12 needs the
+pot fungible so stakes fund unstakes; Proposition 12's exit row is the *completed* exit. Net: the
+vault draws nothing at fulfilment; `A_U` is debited only at claim, by `drawFloat`, for exactly the
+delivered amount. The spec's two candidates were never two custody models — the escrow branch is
+not available.
+
+The live question is the narrow one #139 isolates:
+
+> **Does `epochs[E].paid` bind the core?**
+
+**Recommendation: yes — a reserved scalar (#139's answer A).**
+
+- **It adds no asset location.** The cash stays in `A_U`; the reserve is a constraint on one
+  passage, not a bucket. That is precisely the property whose absence killed the escrow branch.
+- **It is the only answer that makes `claimableRedeemRequest` executable.** Under "nothing", the
+  Allocator's `FloatToHub` gate is a *direction* condition (net inflow, core-maths §5.4) that
+  knows nothing about the queue, so it can move float the vault has already published as
+  claimable. ERC-7540 integrators — and the Morpho listing §11.2 names — treat `maxRedeem` and
+  `claimableRedeemRequest` as executable. A view that reverts on execution is a composability
+  break, and it is the one thing the delay rule does *not* license: the rule permits paying late,
+  not publishing a claim the contract cannot honour.
+- **The buffer floor (answer B) is the wrong instrument.** It is a statistical backstop sized off
+  an outflow quantile with a 1%-of-NAV minimum; an `outstandingObligation` routinely exceeds 1% of
+  NAV. To cover a struck obligation it would have to be resized to
+  `max(z_q·dist, outstandingObligation)` — a reserved scalar with extra steps, plus a coupling to
+  #110, which is itself still asking how the floor should be keyed.
+- **Cost is one scalar.** The core learns one number about the queue, never the queue.
+
+Shape, ceiling-first per the P8 R3 ruling #139 cites:
+
+```solidity
+uint256 public reservedForVault;                        // committed, undelivered
+function reserveFloat(uint256 ceiling) external onlyVault returns (uint256 reserved);
+```
+
+- `reserveFloat` takes `min(ceiling, aU − reservedForVault)` and returns what it actually took.
+  `fund(E)` passes `obligation − paid` and sets `paid += reserved`.
+- `drawFloat` decrements `reservedForVault` alongside `aU`.
+- the airlock's `FloatToHub` bound becomes `aU − reservedForVault`.
+
+**This also closes an internal inconsistency in the spec.** §7.4 step 2 computes
+`avail = min(deliverable A_U, obligation − paid)`, but §4's crossing table — "anything not listed
+here does not exist" — has no call for reading `A_U`. Under the ceiling shape the vault never reads
+the float at all, and the step dissolves.
+
+**The trade, named.** A reserve makes a committed slice undeployable, so it costs yield for as long
+as redeemers leave claims uncollected — an unbounded window, because claiming is pull-based. That
+is the price of an honest `claimableRedeemRequest`. There is no mechanism that avoids it; the only
+bound is behavioural (claims arrive after fulfilment, and the cooldown is where assembly happens).
+
+**One canon consequence to surface, not to resolve.** Definition 16's `D_E = max(0, Ô_E − A_U)`
+measures the recall need against the whole float. With a reserve live, `A_U` there must mean the
+*unreserved* float, or the recall planner over-counts deliverable cash by exactly the reserved
+amount. Under strict serialization (INV7) that window is real: epoch `E` can be fully funded but
+not fully claimed while `E+1` assembles. Adopting answer A therefore needs either a Definition 16
+amendment or an explicit statement that the assembly target reads the unreserved float. This is a
+consequence of a decision canon has not yet made, not a contradiction of one — flagged per the
+workspace rule, and for the core team to rule on with the rest of #139.
+
+---
+
+## 6. OPEN-19 — spot-mark share pricing, after #178
+
+**One correction to the brief: the exposure is bounded *upward* and effectively unbounded
+*downward*, and it is the downward direction that hurts the vault.**
+
+`D = P_R + rho` does give `ΔD/D = (k−1)·rho/D` for a k-fold skew on `rho`. But `D` is a denominator
+shared by numerators that move on the same swap, so the mark does not follow `D`. With the pool on
+a constant product `k = X_R·Y_F`, Lemma 1's two equal-valued legs give
+
+```
+position(rho) = 2·√(k·rho) / (P_R + rho)
+```
+
+which is maximised at **rho = P_R** and falls to zero in both limits. On canon's own reference VFE
+(Example 1 / Example 5 s0: `X_R = 100, Y_F = 1000, P_R = 18, rho = 10, D = 28, position = 71.43`):
+
+| rho | X_R | Y_F | position | vs base |
+|---|---|---|---|---|
+| 1 | 316.2 | 316.2 | 33.29 | −53.4% |
+| 5 | 141.4 | 707.1 | 61.49 | −13.9% |
+| **10** (base) | 100.0 | 1000.0 | **71.43** | — |
+| 18 (= `P_R`, max) | 74.5 | 1341.6 | 74.54 | **+4.3%** |
+| 100 | 31.6 | 3162.3 | 53.60 | −25.0% |
+
+The parked book behaves the same way: `parked = (Z_R·rho + Z_F)/D` is bounded between `Z_F/P_R`
+and `Z_R`.
+
+So the ceiling on NAV-*up* manipulation is small and structural (+4.3% at this geometry, capped at
+`rho = P_R`). The floor on NAV-*down* is ~0 — the entire marked position and parked value can be
+walked toward zero. **The vault's exploitable direction is exactly the unbounded one:**
+`shares = net·s / N_live`, so a depressed `N_live` mints more shares. Pushing `rho` 10 → 1 on this
+VFE costs roughly $4 of round-trip fee at 30 bps and moves $38 of mark. That is #178's "movable for
+a few dollars", and against a synchronous deposit it is a dilution lever, not a rounding artifact.
+
+**But it is not the vault's bug, and the vault must not fix it.**
+
+1. **A vault-side clamp would be the first stored price in the contract.** TWAP, deviation band,
+   last-good-NAV — each stores a price, contradicting layer 0 commitment 2 ("nothing stores a
+   price; every mint and burn computes it at execution time") and the boundary rule ("the vault
+   stores quantities (shares), never prices"). The mechanism's own foundation excludes it.
+2. **The manipulable quantity is a core mark**, and #178 already states the fix at the right layer:
+   "a pool operation initiated by an outsider, including the ERC-6909 take route, cannot change
+   what `navL()` reports."
+
+**Recommendation: treat OPEN-19 as a precondition on the interface, not a blocker on the code.**
+The vault declares what it requires of `nav()` — *not movable by an unprivileged same-transaction
+action* — and tests that requirement against a mock core whose NAV an attacker actor tries to move
+inside a `deposit`. Deposit code can be written now: its shape is one read from the core either way.
+
+What the docs#145 ruling can still change is *which* read (live `nav()` versus a settlement or
+lagged mark). That is a one-line change at one call site, or at most one extra row in §4's crossing
+table — not a redesign. **So OPEN-19 blocks deploy, not development, and #178 is the thing that
+actually clears it.**
+
+---
+
+## 7. Core-side additions — the exact list
+
+Nothing here is built by this work. Each row is a signature and a semantic the vault needs, for
+scheduling.
+
+| # | Addition | Signature | Semantics | Issue | Blocking |
+|---|---|---|---|---|---|
+| 1 | NAV read | `function nav() external view returns (uint256)` | canon `N = A_U + Σ NAV_LP(i)`, **18d WAD, unfloored**. Same sum `navL()` already computes; see §2 for the `_navWad()` shape | new (relates #37) | **yes** — deposit + fulfilment |
+| 2 | `navL` zero-supply fix | — | `pR` must answer at `S_R == 0` instead of panicking `DIVISION_BY_ZERO`, so a fully-claimed currency contributes zero rather than taking the whole registry's view down | **#187** | **yes** — liveness bound on every vault path |
+| 3 | Protocol pause read | `function isPaused() external view returns (bool)` | `block.timestamp < pausedUntil` on the **singleton** only; per-VFE pauses do not gate the vault (INV14) | **#120** | **yes** — every mutating entry |
+| 4 | Non-rotatable vault binding | `setVault(address)` once; `putFloat`/`drawFloat` become `onlyVault` | replaces the `floatStrategy` slot. See §3: the Yearn seam must go first or two addresses reach `A_U` | **#119** (+ seam removal) | **yes** — the whole asset path |
+| 5 | Reserve scalar *(if OPEN-14 lands on answer A)* | `uint256 public reservedForVault;`<br>`function reserveFloat(uint256 ceiling) external onlyVault returns (uint256 reserved)` | ceiling-shaped; `drawFloat` decrements it; `FloatToHub` bounds on `aU − reservedForVault` | docs#139 | **yes** — `fund()` and claim |
+| 6 | Manager-fee accrual | `function accrueManagerFee(uint256 assets6) external onlyVault` | books an `A_U → ψ_U` reclassification (R-2) | OPEN-7 | **see §4** — before *core deploy*, not before activation |
+| 7 | Mark manipulability | — | `nav()` must not be movable by an unprivileged same-transaction action | **#178** | blocks **deploy**, not development |
+| 8 | Event-surface gate | — | admit `src/interfaces/IVifiUSDC.sol` as a second declaration site, or the first vault commit fails the hook | **#118** | **yes** — literally the first commit |
+
+Explicitly **not** requested by this work: the buffer floor (OQ-4 — it bounds core-side deployment,
+not the vault, and nothing implements it today); any `assembleEpoch`-style sourcing hook (the vault
+never decides or triggers sourcing); the settlement divest reaching `drawFloat` (it hooks the take
+leg; recorded in docs#140).
+
+**Filing gap.** #118 and #120 both refer to "the vault skeleton issue" / "the vifiUSDC pause issue",
+and no such issue exists on the repo. The vifiUSDC issue set has not been filed.
+
+---
+
+## 8. Bytecode
+
+Measured on this worktree, `forge build --sizes` at `origin/main` @ `26e3794`
+(`optimizer_runs = 200`, `via_ir = true`):
+
+| contract | runtime | EIP-170 spare |
+|---|---|---|
+| `MetaVifi` | **19,770 B** | **4,806 B** |
+| `ViFiRouter` | 4,888 B | 19,688 B |
+| `MetaVifiFloatStrategy` | 1,482 B | 23,094 B |
+| `AirlockLib` | 9,091 B | (library) |
+| `TerminationLib` | 4,176 B | (library) |
+| `WaterfallLib` | 3,317 B | (library) |
+
+**The 566 B figure in the brief is the `feat/termination-module` branch, not `main`.** Measured
+there, `MetaVifi` is 24,010 B with 566 B spare — so the termination module costs 4,240 B of
+headroom. This matters for scheduling: the core additions above land on **4,806 B of room if they
+go before #181, and on ~566 B if they go after.**
+
+**The vault's own size is not the constraint.** `VifiUSDC` is a fresh contract with the full
+24,576 B. Estimate by part: ERC-20 share ledger ~2.5 KB; ERC-7540 operator model and request/claim
+views ~1.5 KB; the epoch machine (`rollOpenEpoch`, `requestRedeem`, `fulfillEpoch`, `fund`,
+`redeem`, `withdraw`, `claimHead`) ~4 KB; the ERC-4626 read surface ~2 KB; fee scaffolding ~1 KB;
+virtual-offset guard ~0.3 KB. **~11–13 KB, roughly half the limit.** Comfortable, and it stays
+comfortable because the vault holds no math library and no asset handling.
+
+**The core delta is the constraint.** Rough marginal cost of rows 1–5:
+
+| addition | estimate |
+|---|---|
+| `nav()` via the `_navWad()` refactor | **~0 to −150 B** (one loop replaces one loop; `navL()` becomes a division) |
+| #187 `pR` zero-supply guard | ~50–100 B |
+| `isPaused()` + singleton `pausedUntil` + Guardian setter | ~400–600 B |
+| vault binding (#119), net of the `floatStrategy` slot it replaces | ~0–100 B |
+| `reserveFloat` + `reservedForVault` + the `FloatToHub` bound | ~150–250 B |
+| **total** | **~600 B – 1.1 KB** |
+
+That fits `main` with room to spare and does **not** fit the termination branch's 566 B. If the
+additions land after #181, the extraction lever is required — the same one that bought 4,614 B in
+M10 (`WaterfallLib`/`AirlockLib`/`TerminationLib` as `external` library functions, i.e.
+DELEGATECALLs rather than inlined copies). Moving the pause state and the reserve accounting into a
+small `VaultBoundaryLib` is the obvious shape, and it is cheaper to decide now than to discover at
+the PR gate, where `forge build --sizes` is a hard CI check.
+
+---
+
+## 9. What this note does not do
+
+- Does not edit `tech-spec/vifiusdc-tech-spec.md` or `mechanism-mechanics/vault.md`.
+- Does not implement any core-side crossing, or remove the Yearn seam.
+- Does not implement the buffer floor (OQ-4).
+- Does not relitigate the in-spec decisions: 18-decimal shares (OPEN-1), strict serialization
+  (OPEN-3), `requestId` = epoch index (OPEN-13), fixed epoch cadence (OPEN-15).
+- Does not pre-empt the docs#145 canon ruling or the docs#139 core-team ruling. It recommends on
+  both and names what changes under each answer.
+
+## 10. Open, for decision
+
+1. **docs#139 / OPEN-14** — does `paid` bind the core? Recommended: yes, reserved scalar. Needs the
+   core team, and carries the Definition 16 consequence in §5.
+2. **docs#145 / OPEN-19** — which mark may a share operation observe? Needs canon. Not blocking
+   development; blocking deploy, and #178 is the real clearance.
+3. **OPEN-7 / fees (§4)** — `accrueManagerFee` before core deploy, or fees-never on this
+   deployment? Not previously on the blocker list; immutability makes it one.
