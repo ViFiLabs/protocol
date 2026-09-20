@@ -561,7 +561,17 @@ settled/live seam is accepted as a known, bounded exposure. What bounds it, conc
   is the state a resync is for; a keeper that resyncs on any material mark movement leaves nothing
   to ride.
 
-The residual risk is a keeper that stops resyncing while marks drift upward. That is the same
+**A second residual, distinct from the seam and not closed by the settled NAV.** Keeping the live
+read at fulfilment keeps a live mark there, so an outsider can move `rho` in the block a strike
+lands. The settled figure does not help, because fulfilment deliberately does not read it. This is
+narrower than the deposit surface was — a strike is keeper-timed, so an attacker positions around
+it rather than choosing the moment — but it is open, and it is the part of OPEN-19 that survives on
+the fulfilment side. [protocol#205](https://github.com/ViFiLabs/protocol/issues/205) closes it with
+a `beforeSwap` hook stamping a `poolId`-keyed top-of-block price and shutting the vpAMM to
+non-MetaVifi swaps. Until it lands this is disclosed rather than defended, and no vault-side change
+would fix it — a clamp here would be the stored price layer 0 forbids.
+
+The other residual risk is a keeper that stops resyncing while marks drift upward. That is the same
 liveness dependency the rented strategy already carries — its `report()` is what moves its stored
 total — so the migration does not introduce it.
 
