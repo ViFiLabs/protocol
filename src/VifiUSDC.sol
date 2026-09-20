@@ -415,7 +415,16 @@ contract VifiUSDC is ERC20, VifiUSDCStorage, IVifiUSDC {
         // correction exists to prevent, so fulfilment reads live and deliberately diverges from
         // the minting path here.
         //
-        // THE COST IS A KNOWN, BOUNDED SEAM (ruled 2026-09-20). Where the settled figure sits
+        // AND THE LIVE READ IS ITSELF MOVABLE UNTIL THE VPAMM IS CLOSED (#205). Keeping canon's
+        // corrected truth here means keeping a live mark, and an outsider can move `rho` in the
+        // block a strike lands. It is a narrower surface than the deposit path's was -- a strike
+        // is keeper-timed rather than caller-chosen, so an attacker positions around it instead
+        // of choosing the moment -- but it is not closed, and the settled NAV does not close it
+        // because fulfilment deliberately does not read the settled NAV. #205's top-of-block
+        // stamp is what closes it; until then this is a disclosed residual rather than a
+        // defended one.
+        //
+        // THE OTHER COST IS A KNOWN, BOUNDED SEAM (ruled 2026-09-20). Where the settled figure sits
         // below the live one, a depositor mints cheap and redeems at the higher price. It is not
         // reachable in a transaction or a block: redemption is asynchronous, so the earliest exit
         // is the next epoch's fulfilment, at least one cooldown away. A resync closes the gap
