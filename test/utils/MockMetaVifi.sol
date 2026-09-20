@@ -4,17 +4,17 @@ pragma solidity 0.8.30;
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {SafeERC20} from "@openzeppelin/contracts/token/ERC20/utils/SafeERC20.sol";
 
-/// @notice The core, as `vifiUSDC` sees it: five selectors and a float.
-/// @dev IT IS THE WHOLE FAR SIDE OF THE BOUNDARY, which is the point. `vifiUSDC` reaches the core
+/// @notice `MetaVifi`, as `vifiUSDC` sees it: five selectors and a float.
+/// @dev IT IS THE WHOLE FAR SIDE OF THE BOUNDARY, which is the point. `vifiUSDC` reaches `MetaVifi`
 /// through `nav`, `isPaused`, `maxDraw`, `putFloat`, `drawFloat` and `accrueManagerFee` and
-/// nothing else, so a stand-in implementing exactly those is not an approximation of the core --
-/// it is a complete one, for every question the vault can ask. The real core's own guarantees
+/// nothing else, so a stand-in implementing exactly those is not an approximation of `MetaVifi` --
+/// it is a complete one, for every question the vault can ask. The real MetaVifi's own guarantees
 /// (the caller gate, reconciliation, the I1-I7 post-hook) live in its suite.
 /// @dev THE MARK INJECTOR IS THE REASON THIS IS NOT JUST A LEDGER. NAV in production moves
 /// through two channels that no vault action triggers -- dealer P&L and the signed collateral
 /// mark -- and the vault's invariants are all claims about what happens WHILE that number moves
 /// underneath it. `markNav` is how a test moves it, in both directions.
-contract MockVifiCore {
+contract MockMetaVifi {
     using SafeERC20 for IERC20;
 
     IERC20 public immutable usdc;
@@ -65,7 +65,7 @@ contract MockVifiCore {
     }
 
     function drawFloat(uint256 amount) external {
-        require(amount <= aU, "MockVifiCore: draw exceeds float");
+        require(amount <= aU, "MockMetaVifi: draw exceeds float");
         aU -= amount;
         usdc.safeTransfer(msg.sender, amount);
     }
@@ -74,7 +74,7 @@ contract MockVifiCore {
     /// MOVE and not a mint: `N` falls by exactly what the purse gains, so holders pay the fee
     /// through the price rather than through dilution.
     function accrueManagerFee(uint256 amount) external {
-        require(amount <= aU, "MockVifiCore: fee exceeds float");
+        require(amount <= aU, "MockMetaVifi: fee exceeds float");
         aU -= amount;
         purse += amount;
     }

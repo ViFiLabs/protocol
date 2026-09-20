@@ -6,14 +6,17 @@ import {ERC4626} from "@openzeppelin/contracts/token/ERC20/extensions/ERC4626.so
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {SafeERC20} from "@openzeppelin/contracts/token/ERC20/utils/SafeERC20.sol";
 import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
+import {IERC165} from "@openzeppelin/contracts/utils/introspection/IERC165.sol";
+import {IERC4626} from "@openzeppelin/contracts/interfaces/IERC4626.sol";
 import {IVifiUSDC} from "src/interfaces/IVifiUSDC.sol";
+import {IERC7540Operator, IERC7540Redeem} from "src/interfaces/erc7540/IERC7540.sol";
 import {VifiUSDCStorage, USDC_TO_WAD, SHARE_PRICE_TO_USDC} from "src/VifiUSDCStorage.sol";
 
 /// @notice The whole of `MetaVifi`'s surface that `vifiUSDC` reaches, and the whole of the
 /// coupling between the two contracts. Declared inline rather than imported from `MetaVifi`, which
 /// would drag the entire v4 stack into a contract that touches none of it.
 /// @dev NAMED FOR THE SURFACE, NOT THE CONTRACT. `src/interfaces/IMetaVifi.sol` already exists and
-/// is the core's event declaration site; this is the float-facing slice the vault consumes, which
+/// is `MetaVifi`'s event declaration site; this is the float-facing slice the vault consumes, which
 /// is a different and much smaller thing. Calling it `IVifiCore` was wrong twice over -- the core
 /// is `MetaVifi`, and this was never the whole of it.
 /// @dev THIS LIST IS THE ACCESS INVARIANT, ENFORCED BY TOPOLOGY RATHER THAN BY DISCIPLINE. Canon
@@ -36,7 +39,7 @@ interface IMetaVifiFloat {
     /// balance -- where the dollars behind it happen to sit is the venue's problem.
     function maxDraw() external view returns (uint256);
 
-    /// @dev Deposited USDC into `A_U`. The core PULLS, so the caller approves first.
+    /// @dev Deposited USDC into `A_U`. MetaVifi PULLS, so the caller approves first.
     function putFloat(uint256 amount) external;
 
     /// @dev USDC out of `A_U`, to pay a claim. The one privileged asset-moving call on this
@@ -48,7 +51,7 @@ interface IMetaVifiFloat {
     function accrueManagerFee(uint256 amount) external;
 }
 
-/// @notice `vifiUSDC`: the assetless ERC-7540 share ledger over the core's float.
+/// @notice `vifiUSDC`: the assetless ERC-7540 share ledger over `MetaVifi`'s float.
 /// @dev DEPOSITS ARE SYNCHRONOUS AND REDEMPTIONS ARE NOT, and the asymmetry is structural rather
 /// than incidental: an inflow needs no sourcing and an outflow does. A deposit mints at the live
 /// price; a redemption joins an epoch, waits out a cooldown sized to the slowest admitted AYC's
@@ -72,13 +75,13 @@ interface IMetaVifiFloat {
 /// @dev THE ASYNC HALF IS OURS AND OVERRIDES CLEANLY. `withdraw` and `redeem` keep their 4626
 /// selectors and take ERC-7540's `controller` semantics, the two async previews revert by design,
 /// and `maxWithdraw`/`maxRedeem` answer from the claimant's head epoch instead of its balance.
-contract VifiUSDC is ERC4626, VifiUSDCStorage, IVifiUSDC {
+contract VifiUSDC is ERC4626, VifiUSDCStorage, IVifiUSDC, IERC165, IERC7540Operator, IERC7540Redeem {
     using SafeERC20 for IERC20;
 
-    constructor(address _core, address _usdc, uint64 _cooldown, uint64 _epochLength)
+    constructor(address _metaVifi, address _usdc, uint64 _cooldown, uint64 _epochLength)
         ERC20("ViFi USDC", "vifiUSDC")
         ERC4626(IERC20(_usdc))
-        VifiUSDCStorage(_core, _usdc, _cooldown, _epochLength)
+        VifiUSDCStorage(_metaVifi, _usdc, _cooldown, _epochLength)
     {}
 
     /*·································· access gates ···································*/
@@ -100,7 +103,7 @@ contract VifiUSDC is ERC4626, VifiUSDCStorage, IVifiUSDC {
     /// claim checkable: there is no path that inherited a stale answer. That exits freeze under a
     /// pause is a real cost to disclose, and the auto-expiry core-side is its counterweight.
     function _requireNotPaused() internal view {
-        if (IMetaVifiFloat(core).isPaused()) revert ProtocolPaused();
+        if (IMetaVifiFloat(metaVifi).isPaused()) revert ProtocolPaused();
     }
 
     /*································ the epoch machine ································*/
@@ -171,7 +174,7 @@ contract VifiUSDC is ERC4626, VifiUSDCStorage, IVifiUSDC {
     /*································ ERC-7540 operators ································*/
 
     /// @notice Grant or revoke `operator`'s authority over the caller's requests and claims.
-    function setOperator(address operator, bool approved) external returns (bool) {
+    function setOperator(address operator, bool approved) external override returns (bool) {
         if (operator == msg.sender) revert SelfOperator();
         operators[msg.sender][operator] = approved;
         emit OperatorSet(msg.sender, operator, approved);
@@ -179,7 +182,7 @@ contract VifiUSDC is ERC4626, VifiUSDCStorage, IVifiUSDC {
     }
 
     /// @notice Whether `operator` may act for `controller`.
-    function isOperator(address controller, address operator) external view returns (bool) {
+    function isOperator(address controller, address operator) external view override returns (bool) {
         return operators[controller][operator];
     }
 
@@ -195,7 +198,7 @@ contract VifiUSDC is ERC4626, VifiUSDCStorage, IVifiUSDC {
 
     /// @inheritdoc IVifiUSDC
     function liveNav() public view returns (uint256) {
-        uint256 booked = IMetaVifiFloat(core).nav();
+        uint256 booked = IMetaVifiFloat(metaVifi).nav();
         uint256 senior = outstandingObligation * USDC_TO_WAD; // widening is exact
         // SATURATES RATHER THAN REVERTING, and the distinction matters more than it looks. An
         // obligation is struck once, at one moment's price, while `nav()` keeps moving
@@ -256,11 +259,11 @@ contract VifiUSDC is ERC4626, VifiUSDCStorage, IVifiUSDC {
         // `A_U`, the same float redemptions draw from, so this also rounds in the direction that
         // keeps the backing behind the senior claims intact.
         uint256 owedAssets = owed / USDC_TO_WAD;
-        if (owedAssets != 0) IMetaVifiFloat(core).accrueManagerFee(owedAssets);
+        if (owedAssets != 0) IMetaVifiFloat(metaVifi).accrueManagerFee(owedAssets);
     }
 
     /// @dev The virtual offset of the OZ inflation mitigation. The donation half of the classic
-    /// ERC-4626 attack is already dead here -- `nav()` reads the core's booked ledgers and not a
+    /// ERC-4626 attack is already dead here -- `nav()` reads MetaVifi's booked ledgers and not a
     /// token balance, so sending USDC to either contract moves nothing (INV9) -- but the
     /// share-side rounding on a tiny supply is a separate problem, and this is what closes it.
     /// @dev Twelve, so `decimals()` answers 18 over a 6-dp asset and the virtual share side is
@@ -349,9 +352,9 @@ contract VifiUSDC is ERC4626, VifiUSDCStorage, IVifiUSDC {
         // breach of INV3. Net effect is canon's deposit row exactly -- `A_U += d - f_en*d`,
         // `psi_U += f_en*d` -- reached in two steps instead of one.
         IERC20(usdc).safeTransferFrom(msg.sender, address(this), assets);
-        IERC20(usdc).forceApprove(core, assets);
-        IMetaVifiFloat(core).putFloat(assets);
-        if (fee != 0) IMetaVifiFloat(core).accrueManagerFee(fee);
+        IERC20(usdc).forceApprove(metaVifi, assets);
+        IMetaVifiFloat(metaVifi).putFloat(assets);
+        if (fee != 0) IMetaVifiFloat(metaVifi).accrueManagerFee(fee);
 
         emit Deposit(msg.sender, receiver, net, shares);
     }
@@ -381,7 +384,11 @@ contract VifiUSDC is ERC4626, VifiUSDCStorage, IVifiUSDC {
     /// rule in code. Escrowed shares stay in `totalSupply()`, so a pending redeemer keeps bearing
     /// NAV movement exactly as a holder who stayed does, right up until the price is struck.
     /// Burning at request would freeze their claim and hand them a stale-price exit.
-    function requestRedeem(uint256 shares, address controller, address owner) external returns (uint256 requestId) {
+    function requestRedeem(uint256 shares, address controller, address owner)
+        external
+        override
+        returns (uint256 requestId)
+    {
         _requireNotPaused();
         if (shares == 0) revert ZeroShares();
         if (owner != msg.sender && !operators[owner][msg.sender]) revert NotAuthorized(owner);
@@ -442,7 +449,7 @@ contract VifiUSDC is ERC4626, VifiUSDCStorage, IVifiUSDC {
 
         emit EpochFulfilled(epoch, price, batch, current.obligation);
 
-        if (fee != 0) IMetaVifiFloat(core).accrueManagerFee(fee);
+        if (fee != 0) IMetaVifiFloat(metaVifi).accrueManagerFee(fee);
 
         _fund(epoch);
     }
@@ -461,7 +468,7 @@ contract VifiUSDC is ERC4626, VifiUSDCStorage, IVifiUSDC {
     /// anyone mark an epoch claimable against cash that is not there, turning
     /// `claimableRedeemRequest` into a promise `drawFloat` then refuses to keep. Reading
     /// `maxDraw()` is the shape available against today's core; if docs#139 rules that
-    /// `epochs[E].paid` BINDS the core, this becomes a ceiling passed to a core-side reserve that
+    /// `epochs[E].paid` BINDS `MetaVifi`, this becomes a ceiling passed to a core-side reserve that
     /// returns what it actually held back, and the read disappears. That ruling changes this
     /// function and nothing else.
     function _fund(uint64 epoch) internal returns (uint256 assets) {
@@ -470,7 +477,7 @@ contract VifiUSDC is ERC4626, VifiUSDCStorage, IVifiUSDC {
 
         uint256 need = current.obligation - current.paid;
         if (need != 0) {
-            uint256 available = IMetaVifiFloat(core).maxDraw();
+            uint256 available = IMetaVifiFloat(metaVifi).maxDraw();
             assets = available < need ? available : need;
             if (assets != 0) {
                 current.paid += assets;
@@ -548,7 +555,7 @@ contract VifiUSDC is ERC4626, VifiUSDCStorage, IVifiUSDC {
         claimed[epoch][controller] += shares;
         outstandingObligation -= assets;
 
-        IMetaVifiFloat(core).drawFloat(assets);
+        IMetaVifiFloat(metaVifi).drawFloat(assets);
         IERC20(usdc).safeTransfer(receiver, assets);
 
         emit Withdraw(msg.sender, receiver, controller, assets, shares);
@@ -654,7 +661,7 @@ contract VifiUSDC is ERC4626, VifiUSDCStorage, IVifiUSDC {
     /// @notice Shares of `controller`'s request in `requestId` still awaiting funding.
     /// @dev SHARE-DENOMINATED, as the standard requires. On a partial fill only the funded
     /// pro-rata slice leaves Pending, so this reaches zero only when the epoch is whole.
-    function pendingRedeemRequest(uint256 requestId, address controller) external view returns (uint256) {
+    function pendingRedeemRequest(uint256 requestId, address controller) external view override returns (uint256) {
         (uint64 epoch, bool valid) = _epochOf(requestId);
         if (!valid) return 0;
 
@@ -666,7 +673,7 @@ contract VifiUSDC is ERC4626, VifiUSDCStorage, IVifiUSDC {
     }
 
     /// @notice Shares of `controller`'s request in `requestId` funded and not yet claimed.
-    function claimableRedeemRequest(uint256 requestId, address controller) external view returns (uint256) {
+    function claimableRedeemRequest(uint256 requestId, address controller) external view override returns (uint256) {
         (uint64 epoch, bool valid) = _epochOf(requestId);
         return valid ? _claimable(epoch, controller) : 0;
     }
@@ -694,6 +701,33 @@ contract VifiUSDC is ERC4626, VifiUSDCStorage, IVifiUSDC {
             }
         }
         return (0, false);
+    }
+
+    /*······························· ERC-165 introspection ····························*/
+
+    /// @notice Whether this contract implements `interfaceId`.
+    /// @dev ERC-7540 requires this, and it is not decoration: an integrator BRANCHES on it,
+    /// taking the asynchronous path when the redeem id answers true. A wrong id is therefore
+    /// worse than a missing one -- it routes a caller down a path the vault does not implement.
+    /// @dev EVERY ID IS COMPUTED FROM AN INTERFACE THIS CONTRACT INHERITS, never pasted as a
+    /// 4-byte constant. `VifiUSDC` lists `IERC7540Operator` and `IERC7540Redeem` among its bases,
+    /// so the compiler refuses to build if a signature here drifts from the one whose selector
+    /// feeds `type(...).interfaceId`. The published id and the implemented surface cannot
+    /// disagree, which a hardcoded constant cannot promise.
+    /// @dev ERC-7575's id is deliberately NOT claimed. `share()` below answers the part of that
+    /// standard this vault needs, but the rest of its surface is not implemented, and claiming an
+    /// id for a surface that is only partly there is the same failure as publishing a wrong one.
+    function supportsInterface(bytes4 interfaceId) public pure override returns (bool) {
+        return interfaceId == type(IERC165).interfaceId || interfaceId == type(IERC4626).interfaceId
+            || interfaceId == type(IERC7540Operator).interfaceId || interfaceId == type(IERC7540Redeem).interfaceId;
+    }
+
+    /// @notice The share token, which for a single-asset vault is this contract.
+    /// @dev ERC-7575 splits the share token from the vault so one share can front several assets.
+    /// `vifiUSDC` has exactly one, USDC, so the two collapse into one address -- and answering
+    /// that explicitly is cheaper for an integrator than inferring it.
+    function share() external view returns (address) {
+        return address(this);
     }
 
     /*·································· state getters ··································*/

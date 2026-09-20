@@ -187,7 +187,7 @@ interface IVifiUSDC {
     function sharePrice() external view returns (uint256);
 
     /**
-     * @notice Canon's `N_live`: the core's NAV less the senior claim of fulfilled-but-unpaid
+     * @notice Canon's `N_live`: `MetaVifi`'s NAV less the senior claim of fulfilled-but-unpaid
      *         epochs, 18 dp WAD, saturating at zero.
      * @dev    It saturates rather than reverting because an obligation is struck once while
      *         `nav()` keeps moving, so `nav()` can fall below it with no write-down at all. An

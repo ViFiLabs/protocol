@@ -2,8 +2,8 @@
 pragma solidity 0.8.30;
 
 // The 6-dp USDC escrow domain against the 18-dp domain shares and every canon quantity live in.
-// Declared here rather than imported from `MetaVifi.sol`, which would drag the whole core and its
-// v4 stack into a contract that deliberately depends on neither: `vifiUSDC` reaches the core
+// Declared here rather than imported from `MetaVifi.sol`, which would drag the whole of `MetaVifi` and its
+// v4 stack into a contract that deliberately depends on neither: `vifiUSDC` reaches `MetaVifi`
 // through an address and five function selectors, and that is the entire coupling.
 uint256 constant USDC_TO_WAD = 1e12; // 6 dp -> 18 dp
 
@@ -16,9 +16,9 @@ uint256 constant SHARE_PRICE_TO_USDC = 1e30;
 /// @dev DECLARATIONS ARE APPEND-ONLY. New variables go at the end; existing ones are never
 /// reordered or removed.
 /// @dev THERE IS NO USDC BALANCE, NO NAV, AND NO PER-VFE ANYTHING IN HERE, and the absence is the
-/// design rather than an omission. `vifiUSDC` custodies nothing: deposits settle through the core
+/// design rather than an omission. `vifiUSDC` custodies nothing: deposits settle through `MetaVifi`
 /// into `A_U` and claims draw back out of it, so the contract's USDC balance is zero outside a
-/// transient settlement (INV3). NAV is read live from the core and never cached. The only prices
+/// transient settlement (INV3). NAV is read live from `MetaVifi` and never cached. The only prices
 /// stored anywhere below are `pE` and the obligation struck from it, each written exactly once
 /// per epoch, at fulfilment.
 abstract contract VifiUSDCStorage {
@@ -47,7 +47,7 @@ abstract contract VifiUSDCStorage {
     /// be absorbed by a decimal gap the way OZ's is over a 6-dp asset; it would simply open at
     /// `VIRTUAL_SHARES` shares per dollar. Their MAGNITUDE is what damps the tiny-supply rounding.
     /// @dev THE DONATION HALF OF THE ATTACK IS ALREADY DEAD, independently of these. NAV is read
-    /// off the core's booked ledgers rather than a token balance, so sending USDC to either
+    /// off `MetaVifi`'s booked ledgers rather than a token balance, so sending USDC to either
     /// address moves nothing (INV9). What is left is share-side rounding against a dust supply,
     /// which the pair damps and `MIN_FIRST_DEPOSIT` -- a full dollar, twelve orders above the
     /// virtual pair -- makes unreachable in practice.
@@ -55,8 +55,8 @@ abstract contract VifiUSDCStorage {
     uint256 internal constant VIRTUAL_ASSETS = 1e6;
     uint256 internal constant MIN_FIRST_DEPOSIT = 1e6; // 1 USDC
 
-    /// @notice The core. Every crossing goes through this address and no other.
-    address internal immutable core;
+    /// @notice `MetaVifi`. Every crossing goes through this address and no other.
+    address internal immutable metaVifi;
 
     /// @notice The asset. 6 dp, and the only token this contract ever moves.
     address internal immutable usdc;
@@ -67,7 +67,7 @@ abstract contract VifiUSDCStorage {
     /// timelock over the fees, the Curator a multisig over the epoch timing -- and the split
     /// lands with the governance layer. `MetaVifi` made the same call for the same reason and
     /// parks its gates on `deployer`; this mirrors it so both contracts have one story, and the
-    /// Guardian is absent entirely because the pause it operates is read from the core.
+    /// Guardian is absent entirely because the pause it operates is read from `MetaVifi`.
     address internal immutable deployer;
 
     // Canon's `s` -- the share supply -- is the inherited ERC-20's `totalSupply()` and has no
@@ -96,7 +96,7 @@ abstract contract VifiUSDCStorage {
     /// fulfilled epochs of `obligation - delivered`.
     /// @dev IT IS NETTED OUT OF NAV FOR EVERY SHARE-RATIO READ (INV15), and that is the whole
     /// reason it exists as a running total rather than being recomputed. Between an under-funded
-    /// fulfilment and its final top-up, the core's `nav()` still counts float that physically sits
+    /// fulfilment and its final top-up, `MetaVifi`'s `nav()` still counts float that physically sits
     /// in `A_U` but is already owed to redeemers whose shares have burned. Publishing a price off
     /// the gross number would quote high by exactly the unpaid queue, in the window when the
     /// protocol is least able to honour it.
@@ -155,17 +155,17 @@ abstract contract VifiUSDCStorage {
     /// @dev The constructor lives here because this is where the immutables are declared, and
     /// Solidity only lets the declaring contract assign them. The input validation comes with it:
     /// a `require` left in the derived constructor would run AFTER these were already written.
-    /// @param _core        The core. Every crossing goes through it.
+    /// @param _metaVifi    `MetaVifi`. Every crossing goes through it.
     /// @param _usdc        The 6-dp asset.
     /// @param _cooldown    Canon's `tau_cd`, seconds, within [1 day, 30 days].
     /// @param _epochLength The batch cadence, seconds, within the same bounds and at least
     ///                     `_cooldown`.
-    constructor(address _core, address _usdc, uint64 _cooldown, uint64 _epochLength) {
-        if (_core == address(0)) revert ZeroCore();
+    constructor(address _metaVifi, address _usdc, uint64 _cooldown, uint64 _epochLength) {
+        if (_metaVifi == address(0)) revert ZeroMetaVifi();
         if (_usdc == address(0)) revert ZeroAsset();
         _checkEpochTiming(_cooldown, _epochLength);
 
-        core = _core;
+        metaVifi = _metaVifi;
         usdc = _usdc;
         deployer = msg.sender;
         cooldown = _cooldown;
@@ -194,7 +194,7 @@ abstract contract VifiUSDCStorage {
         if (_cooldown > _epochLength) revert CooldownExceedsEpochLength(_cooldown, _epochLength);
     }
 
-    error ZeroCore();
+    error ZeroMetaVifi();
     error ZeroAsset();
     error CooldownOutOfRange(uint64 cooldown);
     error EpochLengthOutOfRange(uint64 epochLength);
