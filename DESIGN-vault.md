@@ -492,7 +492,7 @@ the PR gate, where `forge build --sizes` is a hard CI check.
 | docs#139 / OPEN-14 | does `paid` bind the core? | **open** — recommended: yes, reserved scalar (§5). Gates **fulfilment and claim only**; carries the Definition 16 consequence |
 | docs#145 / OPEN-19 | which mark may a share operation observe? | **RULED 2026-09-20** — per surface (docs#156), then superseded for this build by the settled-NAV ruling (§11) |
 | Observation gate (§11) | freshness gate, or a settled NAV? | **RULED 2026-09-20** — core-side settled NAV; replaces #197's degradation arm and #201's postponement gate |
-| Fulfilment's read (§11.1) | settled or live at `fulfillEpoch`? | **open** — built on live, because settled contradicts Definition 12's corrected truth. Needs a ruling |
+| Fulfilment's read (§11.1) | settled or live at `fulfillEpoch`? | **RULED 2026-09-20** — live, canon intact; the settled/live seam is accepted and bounded by the cooldown |
 
 **What is buildable now:** the ERC-20 share layer, the request queue and its state,
 `requestRedeem`, the epoch roll and cutoff, the fee configuration surface, and every view. None of
@@ -548,8 +548,22 @@ unbounded, but it is not nothing either, and it is a seam the single-ratio desig
 | settled/live arbitrage | none — one ratio | present, bounded by the cooldown |
 | INV15's "every share-ratio read uses `N_live`" | holds, against the settled base | two bases |
 
-Raised for a ruling rather than resolved here, per the workspace rule on findings that contradict a
-source of truth. What is built is the branch that keeps canon intact.
+**RULED (Matthew, 2026-09-20): keep the live read at fulfilment.** Canon stays intact and the
+settled/live seam is accepted as a known, bounded exposure. What bounds it, concretely:
+
+- **A deposit cannot exit inside the gap.** Redemption is asynchronous, so the earliest exit is the
+  next epoch's fulfilment — at least one cooldown away, and the cooldown's own floor is the slowest
+  admitted AYC's redemption latency. There is no same-transaction or same-block round trip.
+- **A resync closes it outright.** After `resyncNav` the settled figure equals the live sum, so the
+  seam is zero until the marks next move. Keeping it small is therefore a keeper cadence question,
+  not a protocol one.
+- **It is one-directional and self-limiting.** It only pays while settled sits *below* live, which
+  is the state a resync is for; a keeper that resyncs on any material mark movement leaves nothing
+  to ride.
+
+The residual risk is a keeper that stops resyncing while marks drift upward. That is the same
+liveness dependency the rented strategy already carries — its `report()` is what moves its stored
+total — so the migration does not introduce it.
 
 ## 12. The issue set
 
