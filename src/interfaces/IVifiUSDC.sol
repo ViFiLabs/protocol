@@ -17,17 +17,14 @@ pragma solidity 0.8.30;
 interface IVifiUSDC {
     /*························ ERC-4626 / ERC-7540 lifecycle ··························*/
 
-    /**
-     * @notice A synchronous deposit: `assets` settled into the core float and `shares` minted at
-     *         the live price.
-     * @dev    Canon's Definition 11 mint (`core-maths.md:700`). Price-invariant by Proposition
-     *         10, so this event never accompanies a share-price move.
-     * @param  sender   Who paid the USDC.
-     * @param  owner    Who received the shares.
-     * @param  assets   USDC-6 pulled from `sender`, NET of any entry fee.
-     * @param  shares   18-dp shares minted, rounded DOWN.
-     */
-    event Deposit(address indexed sender, address indexed owner, uint256 assets, uint256 shares);
+    // `Deposit` and `Withdraw` are NOT declared here. They are `IERC4626`'s, and `VifiUSDC`
+    // inherits them by extending `ERC4626` -- redeclaring them would be a second definition of
+    // the same signature, and the event-surface gate only governs FIRST-PARTY declarations under
+    // `src/`, so inheriting them from a dependency is outside its remit by construction.
+    //
+    // `RedeemRequest` below IS declared here, and the asymmetry is the whole shape of this build:
+    // ERC-7540 is ERC-4626 plus an async request layer, we have an audited 4626 base and no 7540
+    // base, so the synchronous half is inherited and the asynchronous half is ours.
 
     /**
      * @notice A redemption request joined epoch `requestId`, escrowing `shares`.
@@ -42,21 +39,6 @@ interface IVifiUSDC {
      */
     event RedeemRequest(
         address indexed controller, address indexed owner, uint256 indexed requestId, address sender, uint256 shares
-    );
-
-    /**
-     * @notice A claim against a fulfilled epoch: `shares` burned from escrow, `assets` delivered.
-     * @dev    Named `Withdraw` because ERC-4626 names it that, and ERC-7540 keeps the name for
-     *         the claim leg. The shares were already burned at fulfilment; what this records is
-     *         DELIVERY against the senior claim, not a second burn.
-     * @param  sender     Who initiated, which is `controller` or an approved operator.
-     * @param  receiver   Who received the USDC.
-     * @param  owner      The controller whose claim was consumed.
-     * @param  assets     USDC-6 delivered, rounded DOWN.
-     * @param  shares     18-dp shares of the claim consumed.
-     */
-    event Withdraw(
-        address indexed sender, address indexed receiver, address indexed owner, uint256 assets, uint256 shares
     );
 
     /*································ the epoch machine ································*/

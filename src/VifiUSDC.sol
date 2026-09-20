@@ -2,6 +2,7 @@
 pragma solidity 0.8.30;
 
 import {ERC20} from "@openzeppelin/contracts/token/ERC20/ERC20.sol";
+import {ERC4626} from "@openzeppelin/contracts/token/ERC20/extensions/ERC4626.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {SafeERC20} from "@openzeppelin/contracts/token/ERC20/utils/SafeERC20.sol";
 import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
@@ -61,11 +62,22 @@ interface IMetaVifiFloat {
 /// that does and does not forbid: canon rules out a PRICE that differs for the person leaving,
 /// not a disclosed, symmetric, capped fee, which Definition 14 provides for and which ships here
 /// at zero.
-contract VifiUSDC is ERC20, VifiUSDCStorage, IVifiUSDC {
+/// @dev IT EXTENDS OZ's `ERC4626` RATHER THAN RESTATING IT. The synchronous half of this vault is
+/// an ordinary 4626 vault whose assets happen to live on another contract, and `ERC4626` is
+/// already vendored and audited. Inheriting it takes the `asset`/`decimals` plumbing, the
+/// deposit/mint entry points, the max/preview surface and the `IERC4626` events off this file, and
+/// -- the reason that matters -- it takes the virtual-offset conversion SHAPE off it too. The
+/// hand-rolled version of that arithmetic opened this vault at a thousand shares per dollar until
+/// it was caught.
+/// @dev THE ASYNC HALF IS OURS AND OVERRIDES CLEANLY. `withdraw` and `redeem` keep their 4626
+/// selectors and take ERC-7540's `controller` semantics, the two async previews revert by design,
+/// and `maxWithdraw`/`maxRedeem` answer from the claimant's head epoch instead of its balance.
+contract VifiUSDC is ERC4626, VifiUSDCStorage, IVifiUSDC {
     using SafeERC20 for IERC20;
 
     constructor(address _core, address _usdc, uint64 _cooldown, uint64 _epochLength)
         ERC20("ViFi USDC", "vifiUSDC")
+        ERC4626(IERC20(_usdc))
         VifiUSDCStorage(_core, _usdc, _cooldown, _epochLength)
     {}
 
@@ -199,7 +211,7 @@ contract VifiUSDC is ERC20, VifiUSDCStorage, IVifiUSDC {
     /// floor to 6 dp and then widen back -- throwing away twelve digits of a number nothing
     /// settles against and everything reads.
     function sharePrice() public view returns (uint256) {
-        return Math.mulDiv(liveNav() + _virtualAssets(), 1e18, totalSupply() + _decimalsOffset());
+        return Math.mulDiv(liveNav() + _virtualAssets(), 1e18, totalSupply() + 10 ** _decimalsOffset());
     }
 
     /*······································· fees ······································*/
@@ -233,7 +245,7 @@ contract VifiUSDC is ERC20, VifiUSDCStorage, IVifiUSDC {
             owed = Math.mulDiv(booked, uint256(mgmt) * (present - last), uint256(BPS) * 365 days);
         }
         if (perf != 0) {
-            uint256 price = Math.mulDiv(booked + _virtualAssets(), 1e18, supply + _decimalsOffset());
+            uint256 price = Math.mulDiv(booked + _virtualAssets(), 1e18, supply + 10 ** _decimalsOffset());
             if (price > highWaterMark) {
                 owed += Math.mulDiv(Math.mulDiv(price - highWaterMark, supply, 1e18), perf, BPS);
                 highWaterMark = price;
@@ -251,28 +263,44 @@ contract VifiUSDC is ERC20, VifiUSDCStorage, IVifiUSDC {
     /// ERC-4626 attack is already dead here -- `nav()` reads the core's booked ledgers and not a
     /// token balance, so sending USDC to either contract moves nothing (INV9) -- but the
     /// share-side rounding on a tiny supply is a separate problem, and this is what closes it.
-    function _decimalsOffset() internal pure returns (uint256) {
-        return VIRTUAL_SHARES;
+    /// @dev Twelve, so `decimals()` answers 18 over a 6-dp asset and the virtual share side is
+    /// `10**12`. Paired with `_virtualAssets()`'s `1e12` WAD, the ratio is one share per dollar,
+    /// which is canon's Definition 11 opening price.
+    function _decimalsOffset() internal pure override returns (uint8) {
+        return 12;
     }
 
-    /// @dev The virtual assets standing opposite `_decimalsOffset()`'s virtual shares. Equal to
-    /// it, so the opening price is one share per dollar.
+    /// @dev The virtual assets standing opposite the virtual shares, in WAD.
+    /// @dev IT IS `1e12` AND NOT OZ's `1`, because the denominator here is WAD rather than the
+    /// 6-dp `totalAssets()` OZ divides by. One 6-dp asset unit IS `1e12` WAD, so this is the same
+    /// virtual asset expressed in the domain the override works in, and the pair's ratio -- which
+    /// is what sets the opening price -- is unchanged.
     function _virtualAssets() internal pure returns (uint256) {
-        return VIRTUAL_ASSETS;
+        return USDC_TO_WAD;
     }
 
     /// @dev Shares from assets at the live netted ratio, both terms WAD. `assets` arrives as
     /// USDC-6 and is widened exactly; the virtual offset is added to both sides so a supply of
     /// zero is not a special case in the arithmetic.
-    function _convertToShares(uint256 assets, Math.Rounding rounding) internal view returns (uint256) {
-        return
-            Math.mulDiv(assets * USDC_TO_WAD, totalSupply() + _decimalsOffset(), liveNav() + _virtualAssets(), rounding);
+    /// @dev OZ's conversion, moved into the WAD domain. The shape is theirs -- `totalSupply()`
+    /// plus the virtual shares over the assets plus the virtual assets -- and only the denominator
+    /// changes: it divides by the UNFLOORED WAD nav rather than by the 6-dp `totalAssets()`.
+    /// @dev THAT IS NOT A PREFERENCE, IT IS THE POLICY. vificore section 6.6 rules on it directly:
+    /// "flooring `N` understates it, which on the deposit path mints more shares and so rounds
+    /// toward the depositor, against the policy". `totalAssets()` must return asset units to
+    /// satisfy ERC-4626, so using it as the divisor would reintroduce exactly the floor that
+    /// `nav()` exists to avoid.
+    function _convertToShares(uint256 assets, Math.Rounding rounding) internal view override returns (uint256) {
+        return Math.mulDiv(
+            assets * USDC_TO_WAD, totalSupply() + 10 ** _decimalsOffset(), liveNav() + _virtualAssets(), rounding
+        );
     }
 
     /// @dev Assets from shares at the same ratio, returning USDC-6.
-    function _convertToAssets(uint256 shares, Math.Rounding rounding) internal view returns (uint256) {
-        return
-            Math.mulDiv(shares, liveNav() + _virtualAssets(), totalSupply() + _decimalsOffset(), rounding) / USDC_TO_WAD;
+    /// @dev The inverse, in the same domain and with the same pair.
+    function _convertToAssets(uint256 shares, Math.Rounding rounding) internal view override returns (uint256) {
+        return Math.mulDiv(shares, liveNav() + _virtualAssets(), totalSupply() + 10 ** _decimalsOffset(), rounding)
+            / USDC_TO_WAD;
     }
 
     /*···································· deposit leg ··································*/
@@ -285,7 +313,7 @@ contract VifiUSDC is ERC20, VifiUSDCStorage, IVifiUSDC {
     /// @dev THE ASSETS KEEP LANDING IN `A_U` THROUGHOUT AN EPOCH'S COOLDOWN, which is what makes
     /// Tier-0 netting work: stakes fund unstakes, and only the NET shortfall ever walks the
     /// sourcing ladder.
-    function deposit(uint256 assets, address receiver) external returns (uint256 shares) {
+    function deposit(uint256 assets, address receiver) public override returns (uint256 shares) {
         _requireNotPaused();
         if (assets == 0) revert ZeroAssets();
         rollOpenEpoch();
@@ -329,7 +357,7 @@ contract VifiUSDC is ERC20, VifiUSDCStorage, IVifiUSDC {
     }
 
     /// @notice Mint exactly `shares`, paying whatever they cost at the live price.
-    function mint(uint256 shares, address receiver) external returns (uint256 assets) {
+    function mint(uint256 shares, address receiver) public override returns (uint256 assets) {
         // Rounded UP: the buyer covers the residue rather than the holders subsidising it.
         assets = _convertToAssets(shares, Math.Rounding.Ceil);
         if (assets == 0) revert ZeroAssets();
@@ -337,7 +365,7 @@ contract VifiUSDC is ERC20, VifiUSDCStorage, IVifiUSDC {
         // count it computes can differ from `shares` by the rounding, and it is the authority --
         // quoting one number and minting another is how 4626 wrappers drift from their own
         // previews.
-        return this.deposit(assets, receiver) == 0 ? 0 : assets;
+        return deposit(assets, receiver) == 0 ? 0 : assets;
     }
 
     /*·································· redemption leg ··································*/
@@ -400,7 +428,7 @@ contract VifiUSDC is ERC20, VifiUSDCStorage, IVifiUSDC {
         // makes Proposition 10 come out: with `p = N_live/s`, burning `R` and netting `R*p`
         // leaves `(N_live - R*p)/(s - R) = p` exactly. Gross would over-price this batch by the
         // unclaimed remainder of the last one.
-        uint256 price = Math.mulDiv(liveNav() + _virtualAssets(), 1e18, supply + _decimalsOffset());
+        uint256 price = Math.mulDiv(liveNav() + _virtualAssets(), 1e18, supply + 10 ** _decimalsOffset());
 
         uint256 gross = Math.mulDiv(batch, price, SHARE_PRICE_TO_USDC);
         uint256 fee = Math.mulDiv(gross, exitFeeBps, BPS);
@@ -459,7 +487,7 @@ contract VifiUSDC is ERC20, VifiUSDCStorage, IVifiUSDC {
     /*····································· claim leg ····································*/
 
     /// @notice Claim up to `shares` of the caller's head epoch, delivering USDC to `receiver`.
-    function redeem(uint256 shares, address receiver, address controller) external returns (uint256 assets) {
+    function redeem(uint256 shares, address receiver, address controller) public override returns (uint256 assets) {
         _requireNotPaused();
         _authorized(controller);
 
@@ -472,7 +500,7 @@ contract VifiUSDC is ERC20, VifiUSDCStorage, IVifiUSDC {
     }
 
     /// @notice Claim exactly `assets` USDC from the caller's head epoch.
-    function withdraw(uint256 assets, address receiver, address controller) external returns (uint256 shares) {
+    function withdraw(uint256 assets, address receiver, address controller) public override returns (uint256 shares) {
         _requireNotPaused();
         _authorized(controller);
 
@@ -561,48 +589,36 @@ contract VifiUSDC is ERC20, VifiUSDCStorage, IVifiUSDC {
 
     /*································ ERC-4626 read surface ·····························*/
 
-    /// @notice The underlying asset.
-    function asset() external view returns (address) {
-        return usdc;
-    }
-
     /// @notice The netted NAV, in the 6-dp unit ERC-4626 expects.
     /// @dev NETTED, NOT GROSS, and this is the read most integrators actually compute with --
     /// `totalAssets() / totalSupply()` rather than `convertToAssets`. Netting is also what keeps
     /// the ERC-4626 identity true: an unpaid obligation is owed to shares that have already
     /// burned and backs no outstanding holder, so counting it would publish a price above the one
     /// every conversion here uses, in precisely the window when the protocol is least liquid.
-    function totalAssets() external view returns (uint256) {
+    /// @dev IT IS FLOORED AND THE CONVERSIONS DELIBERATELY DO NOT USE IT. ERC-4626 requires this
+    /// in asset units, so it cannot carry the sub-unit remainder; `_convertToShares` divides by
+    /// the unfloored WAD `nav()` instead, per vificore section 6.6.
+    function totalAssets() public view override returns (uint256) {
         return liveNav() / USDC_TO_WAD;
     }
 
-    /// @notice Shares for assets at the live ratio. A non-binding estimate.
-    function convertToShares(uint256 assets) external view returns (uint256) {
-        return _convertToShares(assets, Math.Rounding.Floor);
-    }
-
-    /// @notice Assets for shares at the live ratio. A non-binding estimate.
-    function convertToAssets(uint256 shares) external view returns (uint256) {
-        return _convertToAssets(shares, Math.Rounding.Floor);
-    }
-
     /// @notice What `deposit` would mint right now.
-    function previewDeposit(uint256 assets) external view returns (uint256) {
+    function previewDeposit(uint256 assets) public view override returns (uint256) {
         return _convertToShares(assets - Math.mulDiv(assets, entryFeeBps, BPS), Math.Rounding.Floor);
     }
 
     /// @notice What `mint` would cost right now.
-    function previewMint(uint256 shares) external view returns (uint256) {
+    function previewMint(uint256 shares) public view override returns (uint256) {
         return _convertToAssets(shares, Math.Rounding.Ceil);
     }
 
     /// @notice Unused; deposits are capped only by the degenerate-state gate.
-    function maxDeposit(address) external view returns (uint256) {
+    function maxDeposit(address) public view override returns (uint256) {
         return (totalSupply() != 0 && liveNav() == 0) ? 0 : type(uint256).max;
     }
 
     /// @notice Unused; see `maxDeposit`.
-    function maxMint(address) external view returns (uint256) {
+    function maxMint(address) public view override returns (uint256) {
         return (totalSupply() != 0 && liveNav() == 0) ? 0 : type(uint256).max;
     }
 
@@ -612,23 +628,23 @@ contract VifiUSDC is ERC20, VifiUSDCStorage, IVifiUSDC {
     /// unknowability is the anti-bank-run property this design is built on, not a gap in it. An
     /// integrator who wants a number will reach for `convertToAssets`; the revert here is what
     /// tells them it is an estimate rather than a quote.
-    function previewRedeem(uint256) external pure returns (uint256) {
+    function previewRedeem(uint256) public pure override returns (uint256) {
         revert AsyncFlowHasNoPreview();
     }
 
     /// @notice Always reverts, per ERC-7540 for an asynchronous flow.
-    function previewWithdraw(uint256) external pure returns (uint256) {
+    function previewWithdraw(uint256) public pure override returns (uint256) {
         revert AsyncFlowHasNoPreview();
     }
 
     /// @notice Shares `controller` can claim right now, from its head epoch only.
-    function maxRedeem(address controller) external view returns (uint256) {
+    function maxRedeem(address controller) public view override returns (uint256) {
         (uint64 epoch, bool found) = _peekHead(controller);
         return found ? _claimable(epoch, controller) : 0;
     }
 
     /// @notice Assets `controller` can claim right now, from its head epoch only.
-    function maxWithdraw(address controller) external view returns (uint256) {
+    function maxWithdraw(address controller) public view override returns (uint256) {
         (uint64 epoch, bool found) = _peekHead(controller);
         return found ? _settlementAssets(epoch, _claimable(epoch, controller)) : 0;
     }
