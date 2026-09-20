@@ -1,8 +1,8 @@
 # vifiUSDC — the ERC-7540 share vault
 
 > Design note, written before any code, against `origin/main` @ `26e3794`. It answers five
-> questions: rent or build, OPEN-14, OPEN-19, the core-side additions the vault needs, and the
-> bytecode budget. It does not re-specify the vault — `tech-spec/vifiusdc-tech-spec.md` is the
+> questions: rent or build, OPEN-14, OPEN-19, the core-side additions vifiUSDC needs, and the
+> bytecode budget. It does not re-specify vifiUSDC — `tech-spec/vifiusdc-tech-spec.md` is the
 > implementation contract and `mechanism-mechanics/vault.md` is the engineering decomposition.
 > Neither is edited by this work.
 
@@ -12,7 +12,7 @@
 
 The spec is complete and the requirements are written. What is not settled is (a) what we can
 inherit, (b) two open decisions the spec itself marks as blocking, and (c) what the core has to
-grow before the vault can call it. This note settles (a), recommends on (b), and prices (c).
+grow before vifiUSDC can call it. This note settles (a), recommends on (b), and prices (c).
 
 Three findings below were not in the brief and change the shape of the work: `navL()` already
 *is* canon's `N`; the float gate is a single slot that the Yearn strategy currently holds; and
@@ -104,9 +104,9 @@ converting last keeps one price at one site.
 asset conversion floors a second time. Three roundings, deliberately asymmetric, costing a
 claimant up to 1 wei per claim to stop unbounded drift in `sum(user.pending) <= pendingTotal`.
 
-**Direction rule: round to protect the MetaVifi senior claimant.** The vault draws from `A_U`, and
+**Direction rule: round to protect the MetaVifi senior claimant.** vifiUSDC draws from `A_U`, and
 `M_U = A_U + Σ E_U` sits under the backing bound `M_U ≤ value(AUM)`. Flooring what leaves means
-the vault draws *less* than its exact entitlement and the residue stays in `A_U`, so rounding can
+vifiUSDC draws *less* than its exact entitlement and the residue stays in `A_U`, so rounding can
 never erode the backing behind the Beta and Fiat claims. Over-drawing is the failure mode; a floor
 makes it unreachable. This is `AGENTS.md` §3's favour-the-protocol rule, sharpened — and the
 reason belongs in a comment at the site, because a future reader will see a claimant lose a wei
@@ -206,11 +206,11 @@ Term for term:
 It is canon's `N`, exactly, and `B_U` is correctly excluded (the docblock argues it: "`c.qU` and
 NOT `c.bU`"). Two gaps remain, neither of them composition:
 
-1. **Decimal domain.** `navL()` returns USDC-6; the vault needs 18d WAD (vifiusdc §2.2; vificore
+1. **Decimal domain.** `navL()` returns USDC-6; vifiUSDC needs 18d WAD (vifiusdc §2.2; vificore
    §6.6 "Named views do not scale… `nav()` returns 18d WAD").
 2. **Rounding direction.** `navL()` floors the marks per currency. vificore already rules against
    that for this read: *"flooring `N` understates it, which on the deposit path mints more shares
-   and so rounds toward the depositor, against the policy."* A vault pricing off today's `navL()`
+   and so rounds toward the depositor, against the policy."* vifiUSDC pricing off today's `navL()`
    would break INV1 by construction.
 
 **So `nav()` is a decimal-domain sibling of a working, canon-faithful sum.** Recommended shape —
@@ -242,7 +242,7 @@ These are the same slot. If both `MetaVifiFloatStrategy` and `VifiUSDC` must dra
 either the gate admits two addresses — which breaks INV4 and the access invariant, since two
 addresses then reach the float — or the Yearn seam goes first.
 
-**So removing `MetaVifiFloatStrategy` is a correctness precondition for the vault, not cleanup.**
+**So removing `MetaVifiFloatStrategy` is a correctness precondition for vifiUSDC, not cleanup.**
 Per instruction I am scoping it, not doing it: it is a core-side change and belongs with #119.
 
 ---
@@ -253,12 +253,12 @@ Per instruction I am scoping it, not doing it: it is a core-side change and belo
 files `core.accrueManagerFee` as "before fee activation, not MVP". But D-J/D-K make **both**
 contracts immutable.
 
-The vault can ship with the call site — it never fires at `f = 0`. The core cannot. If the core
+vifiUSDC can ship with the call site — it never fires at `f = 0`. The core cannot. If the core
 deploys without `accrueManagerFee` and is immutable, then no Owner can ever activate a fee on that
 deployment: the first activation reverts at the first accrual, permanently.
 
 **OPEN-7 is therefore not "before fee activation". It is before core deploy**, or the team accepts
-fees-never on this deployment and the vault ships without the four params.
+fees-never on this deployment and vifiUSDC ships without the four params.
 
 **RULED (Matthew, 2026-09-20): fees are in, and `accrueManagerFee` goes into the core at deploy.**
 The deployment is intended to be the lasting one, so closing that door permanently is not
@@ -285,8 +285,8 @@ capped fee is a different object, and canon explicitly provides for one (Definit
 Definition 14 / Proposition 12 close the partition, and a core-side escrow of funded-but-unclaimed
 cash is a new asset location with no claimant (the shares owed it burned at fulfilment);
 Definition 16 measures `D_E = max(0, Ô_E − A_U)` against the whole float; Definition 12 needs the
-pot fungible so stakes fund unstakes; Proposition 12's exit row is the *completed* exit. Net: the
-vault draws nothing at fulfilment; `A_U` is debited only at claim, by `drawFloat`, for exactly the
+pot fungible so stakes fund unstakes; Proposition 12's exit row is the *completed* exit. Net: vifiUSDC
+draws nothing at fulfilment; `A_U` is debited only at claim, by `drawFloat`, for exactly the
 delivered amount. The spec's two candidates were never two custody models — the escrow branch is
 not available.
 
@@ -300,7 +300,7 @@ The live question is the narrow one #139 isolates:
   passage, not a bucket. That is precisely the property whose absence killed the escrow branch.
 - **It is the only answer that makes `claimableRedeemRequest` executable.** Under "nothing", the
   Allocator's `FloatToHub` gate is a *direction* condition (net inflow, core-maths §5.4) that
-  knows nothing about the queue, so it can move float the vault has already published as
+  knows nothing about the queue, so it can move float vifiUSDC has already published as
   claimable. ERC-7540 integrators — and the Morpho listing §11.2 names — treat `maxRedeem` and
   `claimableRedeemRequest` as executable. A view that reverts on execution is a composability
   break, and it is the one thing the delay rule does *not* license: the rule permits paying late,
@@ -326,7 +326,7 @@ function reserveFloat(uint256 ceiling) external onlyVault returns (uint256 reser
 
 **This also closes an internal inconsistency in the spec.** §7.4 step 2 computes
 `avail = min(deliverable A_U, obligation − paid)`, but §4's crossing table — "anything not listed
-here does not exist" — has no call for reading `A_U`. Under the ceiling shape the vault never reads
+here does not exist" — has no call for reading `A_U`. Under the ceiling shape vifiUSDC never reads
 the float at all, and the step dissolves.
 
 **The trade, named.** A reserve makes a committed slice undeployable, so it costs yield for as long
@@ -348,7 +348,7 @@ workspace rule, and for the core team to rule on with the rest of #139.
 ## 6. OPEN-19 — spot-mark share pricing, after #178
 
 **One correction to the brief: the exposure is bounded *upward* and effectively unbounded
-*downward*, and it is the downward direction that hurts the vault.**
+*downward*, and it is the downward direction that hurts vifiUSDC.**
 
 `D = P_R + rho` does give `ΔD/D = (k−1)·rho/D` for a k-fold skew on `rho`. But `D` is a denominator
 shared by numerators that move on the same swap, so the mark does not follow `D`. With the pool on
@@ -374,23 +374,23 @@ and `Z_R`.
 
 So the ceiling on NAV-*up* manipulation is small and structural (+4.3% at this geometry, capped at
 `rho = P_R`). The floor on NAV-*down* is ~0 — the entire marked position and parked value can be
-walked toward zero. **The vault's exploitable direction is exactly the unbounded one:**
+walked toward zero. **vifiUSDC's exploitable direction is exactly the unbounded one:**
 `shares = net·s / N_live`, so a depressed `N_live` mints more shares. Pushing `rho` 10 → 1 on this
 VFE costs roughly $4 of round-trip fee at 30 bps and moves $38 of mark. That is #178's "movable for
 a few dollars", and against a synchronous deposit it is a dilution lever, not a rounding artifact.
 
-**But it is not the vault's bug, and the vault must not fix it.**
+**But it is not vifiUSDC's bug, and vifiUSDC must not fix it.**
 
 1. **A vault-side clamp would be the first stored price in the contract.** TWAP, deviation band,
    last-good-NAV — each stores a price, contradicting layer 0 commitment 2 ("nothing stores a
-   price; every mint and burn computes it at execution time") and the boundary rule ("the vault
+   price; every mint and burn computes it at execution time") and the boundary rule ("vifiUSDC
    stores quantities (shares), never prices"). The mechanism's own foundation excludes it.
 2. **The manipulable quantity is a core mark**, and #178 already states the fix at the right layer:
    "a pool operation initiated by an outsider, including the ERC-6909 take route, cannot change
    what `navL()` reports."
 
 **Recommendation: treat OPEN-19 as a precondition on the interface, not a blocker on the code.**
-The vault declares what it requires of `nav()` — *not movable by an unprivileged same-transaction
+vifiUSDC declares what it requires of `nav()` — *not movable by an unprivileged same-transaction
 action* — and tests that requirement against a mock core whose NAV an attacker actor tries to move
 inside a `deposit`. Deposit code can be written now: its shape is one read from the core either way.
 
@@ -403,14 +403,14 @@ actually clears it.**
 
 ## 7. Core-side additions — the exact list
 
-Nothing here is built by this work. Each row is a signature and a semantic the vault needs, for
+Nothing here is built by this work. Each row is a signature and a semantic vifiUSDC needs, for
 scheduling.
 
 | # | Addition | Signature | Semantics | Issue | Blocking |
 |---|---|---|---|---|---|
 | 1 | NAV read | `function nav() external view returns (uint256)` | canon `N = A_U + Σ NAV_LP(i)`, **18d WAD, unfloored**. Same sum `navL()` already computes; see §2 for the `_navWad()` shape | new (relates #37) | **yes** — deposit + fulfilment |
 | 2 | `navL` zero-supply fix | — | `pR` must answer at `S_R == 0` instead of panicking `DIVISION_BY_ZERO`, so a fully-claimed currency contributes zero rather than taking the whole registry's view down | **#187** | **yes** — liveness bound on every vault path |
-| 3 | Protocol pause read | `function isPaused() external view returns (bool)` | `block.timestamp < pausedUntil` on the **singleton** only; per-VFE pauses do not gate the vault (INV14) | **#120** | **yes** — every mutating entry |
+| 3 | Protocol pause read | `function isPaused() external view returns (bool)` | `block.timestamp < pausedUntil` on the **singleton** only; per-VFE pauses do not gate vifiUSDC (INV14) | **#120** | **yes** — every mutating entry |
 | 4 | Non-rotatable vault binding | `setVault(address)` once; `putFloat`/`drawFloat` become `onlyVault` | replaces the `floatStrategy` slot. See §3: the Yearn seam must go first or two addresses reach `A_U` | **#119** (+ seam removal) | **yes** — the whole asset path |
 | 5 | Reserve scalar *(if OPEN-14 lands on answer A)* | `uint256 public reservedForVault;`<br>`function reserveFloat(uint256 ceiling) external onlyVault returns (uint256 reserved)` | ceiling-shaped; `drawFloat` decrements it; `FloatToHub` bounds on `aU − reservedForVault` | docs#139 | **yes** — `fund()` and claim |
 | 6 | Manager-fee accrual | `function accrueManagerFee(uint256 assets6) external onlyVault` | books an `A_U → ψ_U` reclassification (R-2) | OPEN-7 | **see §4** — before *core deploy*, not before activation |
@@ -418,11 +418,11 @@ scheduling.
 | 8 | Event-surface gate | — | admit `src/interfaces/IVifiUSDC.sol` as a second declaration site, or the first vault commit fails the hook | **#118** | **yes** — literally the first commit |
 
 Explicitly **not** requested by this work: the buffer floor (OQ-4 — it bounds core-side deployment,
-not the vault, and nothing implements it today); any `assembleEpoch`-style sourcing hook (the vault
+not vifiUSDC, and nothing implements it today); any `assembleEpoch`-style sourcing hook (vifiUSDC
 never decides or triggers sourcing); the settlement divest reaching `drawFloat` (it hooks the take
 leg; recorded in docs#140).
 
-**Filing gap.** #118 and #120 both refer to "the vault skeleton issue" / "the vifiUSDC pause issue",
+**Filing gap.** #118 and #120 both refer to "vifiUSDC skeleton issue" / "the vifiUSDC pause issue",
 and no such issue exists on the repo. The vifiUSDC issue set has not been filed.
 
 ---
@@ -446,12 +446,12 @@ there, `MetaVifi` is 24,010 B with 566 B spare — so the termination module cos
 headroom. This matters for scheduling: the core additions above land on **4,806 B of room if they
 go before #181, and on ~566 B if they go after.**
 
-**The vault's own size is not the constraint.** `VifiUSDC` is a fresh contract with the full
+**vifiUSDC's own size is not the constraint.** `VifiUSDC` is a fresh contract with the full
 24,576 B. Estimate by part: ERC-20 share ledger ~2.5 KB; ERC-7540 operator model and request/claim
 views ~1.5 KB; the epoch machine (`rollOpenEpoch`, `requestRedeem`, `fulfillEpoch`, `fund`,
 `redeem`, `withdraw`, `claimHead`) ~4 KB; the ERC-4626 read surface ~2 KB; fee scaffolding ~1 KB;
 virtual-offset guard ~0.3 KB. **~11–13 KB, roughly half the limit.** Comfortable, and it stays
-comfortable because the vault holds no math library and no asset handling.
+comfortable because vifiUSDC holds no math library and no asset handling.
 
 **The core delta is the constraint.** Rough marginal cost of rows 1–5:
 
