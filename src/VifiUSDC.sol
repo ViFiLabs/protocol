@@ -407,6 +407,20 @@ contract VifiUSDC is ERC20, VifiUSDCStorage, IVifiUSDC {
         // shares: they are still outstanding at the instant the price is struck, which is the
         // arithmetic behind Proposition 10's invariance.
         //
+        // AND IT IS THE LIVE READ, NOT THE SETTLED ONE THE DEPOSIT PATH USES. Canon's Definition
+        // 12 requires this price to be computed AFTER the epoch's own realization-correcting
+        // marks -- "prices are always the corrected truth" -- and the settled figure reaches
+        // those only on the keeper's resync, glided. An AYC realizing below its mark would leave
+        // the uncarried remainder with the holders who stayed, which is the exact failure the
+        // correction exists to prevent, so fulfilment reads live and deliberately diverges from
+        // the minting path here.
+        //
+        // THE COST IS A KNOWN, BOUNDED SEAM (ruled 2026-09-20). Where the settled figure sits
+        // below the live one, a depositor mints cheap and redeems at the higher price. It is not
+        // reachable in a transaction or a block: redemption is asynchronous, so the earliest exit
+        // is the next epoch's fulfilment, at least one cooldown away. A resync closes the gap
+        // outright, so keeping it small is a keeper-cadence question rather than a protocol one.
+        //
         // AND AGAINST THE NETTED NAV, not the gross one. The spec's section 7.4 annotates this
         // line "strict serialization means outstandingObligation is zero here, so gross nav is
         // the right numerator", and that is not so: `settlementEpoch` advances when an epoch is

@@ -282,6 +282,23 @@ contract VifiUSDCEpochTest is VifiUSDCFixture {
 }
 
 contract VifiUSDCFulfilmentTest is VifiUSDCFixture {
+    /// @dev The settled/live seam, pinned as accepted behaviour rather than left implicit. The
+    /// deposit path prices on the settled figure and fulfilment on the live one, so the two can
+    /// disagree -- and a resync is what closes the gap. Both halves are asserted here so that a
+    /// change to either read shows up as a failing test rather than as a silent widening.
+    function test_settledLiveSeam_closesOnResync() public {
+        _deposit(alice, 100_000 * ONE_USDC);
+        core.resyncNav();
+        assertEq(vault.liveNav(), vault.totalAssets() * 1e12, "a fresh resync left a gap");
+
+        // Marks move; the settled figure deliberately does not follow until a resync.
+        core.seedBook(50_000 * ONE_USDC);
+        assertGt(vault.liveNav(), vault.totalAssets() * 1e12, "the settled read tracked a mark");
+
+        core.resyncNav();
+        assertEq(vault.liveNav(), vault.totalAssets() * 1e12, "the resync did not close the gap");
+    }
+
     /// @dev INV2. Burning the whole batch and netting its obligation leaves the remaining
     /// holders' price exactly where it was -- Proposition 10's fulfilment algebra.
     function testFuzz_fulfilment_leavesPriceUnchanged(uint256 deposited, uint256 fraction) public {
