@@ -50,6 +50,20 @@ contract MockMetaVifi {
         return (aU + bookValue) * 1e12;
     }
 
+    /// @notice Whether the mock reports every contributing mark clean. Starts TRUE, which is the
+    /// state of a fully migrated deployment, so the existing suite keeps exercising the
+    /// synchronous path it was written against.
+    bool public dirty;
+
+    /// @notice Test lever: flip the observation gate.
+    function setMarksDirty(bool dirty_) external {
+        dirty = dirty_;
+    }
+
+    function marksClean() external view returns (bool) {
+        return !dirty;
+    }
+
     /// @notice Canon's `A^res_U`: float committed to fulfilled-but-uncollected redemptions.
     uint256 public aResU;
 

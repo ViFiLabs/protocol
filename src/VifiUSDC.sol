@@ -53,6 +53,11 @@ interface IMetaVifiFloat {
     /// @dev Books a fee as an `A_U -> psi_U` reclassification. Never called while every fee is
     /// zero, which is how this contract ships.
     function accrueManagerFee(uint256 amount) external;
+
+    /// @dev Canon Remark 8a's observation gate over every term `nav()` sums: true only when no
+    /// contributing mark can be moved by an outsider. The seventh boundary crossing, and a read
+    /// rather than a move -- the deposit degrades on it, it does not revert on it.
+    function marksClean() external view returns (bool);
 }
 
 /// @notice `vifiUSDC`: the assetless ERC-7540 share ledger over `MetaVifi`'s float.

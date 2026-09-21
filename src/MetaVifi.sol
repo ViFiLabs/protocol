@@ -3323,6 +3323,32 @@ contract MetaVifi is IMetaVifi {
         return userMovedAt[id] != block.number;
     }
 
+    /// @notice The same gate over every registered currency: are ALL of the marks `nav()` sums
+    /// behind the vpAMM door?
+    /// @dev THE VAULT'S READ, AND THE REASON IT EXISTS ALONGSIDE THE PER-CURRENCY ONE. `vifiUSDC`
+    /// holds no currency ids and enumerates nothing -- it prices against `nav()`, a single sum
+    /// over every registered currency -- so a per-currency gate is not something it can call.
+    /// A deposit is exposed to every term of that sum, so the question it needs answered is
+    /// whether any one of them could be moved by an outsider, which is this conjunction.
+    /// @dev TERMINATED CURRENCIES ARE SKIPPED, because they no longer contribute a live mark: a
+    /// terminated entry's price is locked at `lockedD` and `navL` reads that, not `slot0`. A
+    /// currency that has left the sum cannot dirty it.
+    /// @dev EMPTY IS CLEAN. With no currency registered, `nav()` is the float alone and the float
+    /// has no pool to move. Answering false there would degrade every deposit into a fresh
+    /// deployment's first epoch for no reason.
+    /// @dev IT LOOPS THE REGISTRY, like `liquidCapacityTotal`, and inherits that function's
+    /// bound: gas scales with registered currencies, which Curator registration bounds.
+    function marksClean() external view returns (bool) {
+        address bound = vpammHook;
+        uint256 n = currencyIds.length;
+        for (uint256 i = 0; i < n; i++) {
+            Currency storage c = currencies[currencyIds[i]];
+            if (c.terminated) continue;
+            if (bound == address(0) || address(c.vpammKey.hooks) != bound) return false;
+        }
+        return true;
+    }
+
     function deployableFloat() public view returns (uint256) {
         uint256 free = unreservedFloat();
         uint256 floor_ = bufferFloor();
