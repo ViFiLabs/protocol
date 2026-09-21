@@ -200,7 +200,12 @@ contract TerminationTest is ForkFixture {
     /// float (`MetaVifi._bookFriction`) and reverts `FrictionExceedsFloat` at `A_U = 0`; and
     /// `A_U` is the first stage of the Vault claim, so a guard tested against an empty float
     /// could not tell "the claim was exceeded" from "there was no claim".
-    uint256 internal constant PAD = 1_000e6;
+    /// @dev THE PAD ALSO HAS TO CLEAR THE BUFFER FLOOR. `deployableFloat()` holds back
+    /// `navL() / 100`, and at genesis `navL()` is `PROVISION + PAD`, so a pad under
+    /// `PROVISION / 99` leaves the genesis short of its own provision by a hair and it reverts
+    /// `DrawExceedsMax`. `PROVISION / 50` is twice the floor: comfortably clear, still small
+    /// enough that `A_U` after genesis stays a rounding-scale number rather than a second float.
+    uint256 internal constant PAD = PROVISION / 50;
 
     /// @dev Canon's `zeta`. `HALF` is `Impairment.t.sol`'s and every other suite's, and the
     /// genesis this suite is built on -- a real currency carries a buffer, so the purse the
@@ -887,12 +892,12 @@ contract TerminationTest is ForkFixture {
     /// anything were left unbooked, the next mark would find it.
     function test_realizeForLoss_leavesTheBooksSquareAfterAForcedClose() public {
         bytes32 id = _atTheDoor();
-        assertEq(_mU(id) - _valueAum(), 99935368421, "the gap the fixture opens");
+        assertEq(_mU(id) - _valueAum(), 100935368421, "the gap the fixture opens");
 
         meta.realizeForLoss();
 
         assertTrue(meta.currency(id).terminated, "the raise closed what it could not cover");
-        assertEq(_mU(id) - _valueAum(), 1, "one call takes the gap from 99,935.37 to a single raw unit");
+        assertEq(_mU(id) - _valueAum(), 1, "one call takes the gap from 100,935.37 to a single raw unit");
         assertEq(meta.aU(), 552631580, "the float absorbed the rest, junior-first");
         assertEq(meta.navL(), 1052631579, "and the vault's share price fell to what the junior claim is worth");
         assertEq(meta.maxDraw(), 552631579, "the custody bound withholds the unbooked unit");

@@ -33,7 +33,9 @@ contract ViFiLensTest is ForkFixture {
     uint256 internal constant SSAMM_A = 1_000;
     uint256 internal constant SSAMM_FEE = 0;
 
-    uint256 internal constant FLOAT_SIZE = 101_000e6;
+    /// @dev 2,000 over the provision, clearing the buffer floor (`navL() / 100`, 1,020 here) that
+    /// `deployableFloat()` holds back at genesis. 1,000 over did not.
+    uint256 internal constant FLOAT_SIZE = 102_000e6;
     uint256 internal constant PROVISION = 100_000e6;
     uint256 internal constant BUFFER = 0.5e18;
 

@@ -664,6 +664,11 @@ contract MetaVifi is IMetaVifi {
     /// publishing a claim the protocol cannot honour.
     uint256 public aResU;
 
+    /// @notice `navL() / 100`: canon's hardcoded buffer-floor minimum of 1% of vault NAV (OQ-4).
+    /// @dev A DIVISOR RATHER THAN BASIS POINTS because it is a compiled constant and not a
+    /// parameter. Canon fixes this number; the Curator's settable floor sits above it.
+    uint256 internal constant BUFFER_FLOOR_DIVISOR = 100;
+
     /// @notice `vifiUSDC`, the only address allowed to call putFloat/drawFloat and
     /// accrueManagerFee. Zero until setVault binds it.
     /// @dev IT IS THE ACCESS INVARIANT AS A SINGLE SLOT. Canon requires that the share ledger
@@ -1577,7 +1582,7 @@ contract MetaVifi is IMetaVifi {
         // call; it does not say the call is the collection. A fee accrual is the manager's claim
         // and must not be paid out of dollars already committed to a redeemer whose shares have
         // burned, so it queues behind them like every other non-collection consumer.
-        uint256 free = aU - aResU;
+        uint256 free = unreservedFloat();
         if (amount > free) revert FeeExceedsFloat(amount, free);
         aU -= amount;
         tU += amount;
@@ -1596,7 +1601,7 @@ contract MetaVifi is IMetaVifi {
     /// crossing table at the five calls it already had and leaves the core the only thing that
     /// knows how much float there is.
     function reserveFloat(uint256 ceiling) external onlyVault returns (uint256 reserved) {
-        uint256 free = aU - aResU;
+        uint256 free = unreservedFloat();
         reserved = ceiling < free ? ceiling : free;
         if (reserved != 0) aResU += reserved;
     }
@@ -1632,7 +1637,7 @@ contract MetaVifi is IMetaVifi {
     /// return value because Solidity takes a storage pointer only to a reference type -- `aU` is
     /// a bare `uint256`, so this line is what writes it. Dropping the assignment compiles.
     function pushToHub(bytes32 id, uint256 amount) external notTerminated(id) whenNotPaused(id) onlyGovernance {
-        aU = AirlockLib.pushToHub(_currency(id), aU, aResU, amount);
+        aU = AirlockLib.pushToHub(_currency(id), aU, deployableFloat(), amount);
     }
 
     /// @notice Canon's float leg in the other direction, `H_U -> A_U` (`core-maths.md:417`):
@@ -3097,7 +3102,7 @@ contract MetaVifi is IMetaVifi {
     /// with no free float behind it is refused by name rather than quietly eating the queue's.
     function _bookFriction(uint256 friction) internal {
         if (friction == 0) return;
-        uint256 free = aU - aResU;
+        uint256 free = unreservedFloat();
         if (friction > free) revert FrictionExceedsFloat(friction, free);
         aU -= friction;
     }
@@ -3184,15 +3189,61 @@ contract MetaVifi is IMetaVifi {
     /// @notice What a NON-VAULT consumer may take out of the float: `A_U - A^res_U`, USDC 6 dp.
     /// @dev THIS IS THE ONE `maxDraw()` IS NOT. `maxDraw()` is `vifiUSDC`'s ceiling and is the
     /// whole float on purpose, because the reserved slice is reserved FOR it. Everything else --
-    /// the airlock's float leg, a genesis provision, friction -- bounds here instead. Two views
-    /// rather than one because there are genuinely two ceilings, and collapsing them is exactly
-    /// the mistake that would leave the reservation looking implemented while doing nothing.
+    /// booked friction, a manager fee accrual, a fresh reservation -- bounds here instead.
     /// @dev IT IS ALSO DEFINITION 16's FLOAT TERM. Canon measures the recall need as
     /// `D_E = max(0, Ohat_E - A_U)`; with a reservation live that `A_U` is this number, or the
     /// planner counts dollars that are already owed to a burned share as available to source
     /// against.
-    function deployableFloat() public view returns (uint256) {
+    function unreservedFloat() public view returns (uint256) {
         return aU - aResU;
+    }
+
+    /// @notice The buffer floor, USDC 6 dp: the slice of the float no DEPLOYMENT may take.
+    /// @dev CANON MAKES THE FLOOR A FUNCTION AND THIS IS ONLY ITS HARDCODED MINIMUM.
+    /// `mechanism-mechanics/vault.md` sizes the real floor as `z_q * (net-outflow distribution
+    /// over tau_ayc)`, a demand-side quantile the Curator computes OFF-CHAIN, and is explicit
+    /// about the split: "the sizing math is a Curator-side (off-chain) computation; the chain
+    /// enforces only the hardcoded minimum and the decrease limit". The minimum is 1% of vault
+    /// NAV (`vault.md:109`, `governance.md:142`, OQ-4).
+    /// @dev THE SETTABLE CURATOR FLOOR AND ITS 25%-PER-EPOCH DECREASE LIMIT ARE NOT HERE. Both
+    /// are Curator-gated and this POC has no RBAC, so a setter would be an unowned lever rather
+    /// than a control. What ships is the half that needs no role: the guarantee that no
+    /// deployment can take the float below the hardcoded minimum whatever the Curator later
+    /// sets. When the role arrives the shape is `max(curatorFloor, navL() / 100)`, which keeps
+    /// this guarantee underneath it rather than replacing it.
+    /// @dev IT READS `navL()`, SO IT INHERITS TWO KNOWN BOUNDS AND THAT IS STATED RATHER THAN
+    /// HIDDEN. `navL()` reaches every registered currency's vpAMM mark, so (a) it carries the
+    /// #178 spot-price surface -- an outsider who moves a pool moves this floor, in the
+    /// direction that lets slightly more deploy or blocks a deploy outright, which #205's door
+    /// closes along with every other `navL()` reader; and (b) it panics for a fully-claimed
+    /// currency (#187), which now bounds the liveness of the genesis and airlock paths too. The
+    /// floor is a backstop and not a solvency check, so neither is a reason to hold it back, but
+    /// both are reasons it reads `navL()` rather than a cached figure.
+    function bufferFloor() public view returns (uint256) {
+        return navL() / BUFFER_FLOOR_DIVISOR;
+    }
+
+    /// @notice What a DEPLOYMENT may take out of the float: `A_U - A^res_U - floor`, USDC 6 dp.
+    /// @dev CANON'S OWN SENTENCE, IMPLEMENTED LITERALLY: "The floor is one comparison at deploy
+    /// time (`A_U - floor` is the deployable float)" (`vault.md`, Layer 2). The reservation is
+    /// subtracted as well because the two guard different things and both bind: `A^res_U` is
+    /// cash already owed to a burned share, the floor is cash not yet owed to anyone and
+    /// deliberately kept that way.
+    /// @dev IT SATURATES RATHER THAN REVERTING. A float already under its floor is the ordinary
+    /// consequence of redemptions being paid -- `drawFloat` bounds on `maxDraw()` and is
+    /// SUPPOSED to be able to empty the float -- so "nothing may deploy right now" is the
+    /// correct answer and not an error. Reverting here would turn a routine drawdown into a
+    /// bricked genesis path.
+    /// @dev THE FLOOR IS NOT ON `maxDraw()` AND THAT DIRECTION IS THE WHOLE POINT. The floor
+    /// exists to keep the redemption promise deliverable; applying it to the redemption path
+    /// itself would use the guarantee to block what it guarantees. Fees, friction and
+    /// reservations bound on `unreservedFloat()` for the same reason -- none of them is a
+    /// deployment, and bricking a swap's friction booking on a low float would be a liveness
+    /// bug bought for nothing.
+    function deployableFloat() public view returns (uint256) {
+        uint256 free = unreservedFloat();
+        uint256 floor_ = bufferFloor();
+        return free > floor_ ? free - floor_ : 0;
     }
 
     /// @dev The two sides of canon's stage-3 door (`core-maths.md:429`), read together because

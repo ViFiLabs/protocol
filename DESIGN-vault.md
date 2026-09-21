@@ -417,10 +417,26 @@ scheduling.
 | 7 | Mark manipulability | — | `nav()` must not be movable by an unprivileged same-transaction action | **#178** | blocks **deploy**, not development |
 | 8 | Event-surface gate | — | admit `src/interfaces/IVifiUSDC.sol` as a second declaration site, or the first vault commit fails the hook | **#118** | **yes** — literally the first commit |
 
-Explicitly **not** requested by this work: the buffer floor (OQ-4 — it bounds core-side deployment,
-not vifiUSDC, and nothing implements it today); any `assembleEpoch`-style sourcing hook (vifiUSDC
-never decides or triggers sourcing); the settlement divest reaching `drawFloat` (it hooks the take
-leg; recorded in docs#140).
+| 9 | Buffer floor *(added after the note was written — see below)* | `function bufferFloor() external view returns (uint256)`; `deployableFloat()` subtracts it | canon's OQ-4 hardcoded minimum of **1% of vault NAV**; bounds **deployment** only, never `maxDraw()` | OQ-4 | no — but it is the guarantee the epoch machine's deliverability rests on |
+
+Explicitly **not** requested by this work: any `assembleEpoch`-style sourcing hook (vifiUSDC never
+decides or triggers sourcing); the settlement divest reaching `drawFloat` (it hooks the take leg;
+recorded in docs#140).
+
+**Row 9 reverses what this note originally said**, which was that the buffer floor was out of scope
+because "it bounds core-side deployment, not vifiUSDC, and nothing implements it today". The second
+half was the finding and it was correct: no floor existed anywhere in `src/`, and a genesis could
+draw `A_U` to zero. The first half does not follow from it. vifiUSDC's whole promise is that an
+epoch's obligation is deliverable, and a float that deployment may legally empty is exactly the
+condition under which it is not. Canon puts the guarantee on the deployment side precisely so the
+redemption side never has to check for it, which makes it this PR's business rather than someone
+else's.
+
+What ships is only the half that needs no role: the hardcoded 1%-of-NAV minimum. The Curator's
+settable floor (a `z_q` quantile of net outflows over the slowest admitted AYC latency) and its
+25%-per-epoch decrease limit are governance work, and `mechanism-mechanics/vault.md` already draws
+the line in the same place — "the sizing math is a Curator-side (off-chain) computation; the chain
+enforces only the hardcoded minimum and the decrease limit."
 
 **Filing gap.** #118 and #120 both refer to "vifiUSDC skeleton issue" / "the vifiUSDC pause issue",
 and no such issue exists on the repo. The vifiUSDC issue set has not been filed.

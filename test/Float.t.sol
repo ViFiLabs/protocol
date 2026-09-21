@@ -193,14 +193,14 @@ contract FloatReservationTest is ForkFixture {
         metaVifi.reserveFloat(800e6);
 
         assertEq(metaVifi.aU(), 1_000e6, "the dollars have not moved");
-        assertEq(metaVifi.deployableFloat(), 200e6, "but only the unreserved slice is deployable");
+        assertEq(metaVifi.unreservedFloat(), 200e6, "but only the unreserved slice is free");
 
         // The two ceilings have genuinely diverged, which is the property a uniform bound would
         // destroy: `maxDraw()` is still the whole float because the reserve is FOR the vault,
         // while everything else sees only what is free. The airlock's own refusal against a
         // registered currency is in `Airlock.t.sol`, where the genesis machinery already lives.
         assertEq(metaVifi.maxDraw(), 1_000e6, "the vault's ceiling is still the whole float");
-        assertLt(metaVifi.deployableFloat(), metaVifi.maxDraw(), "every other ceiling is lower");
+        assertLt(metaVifi.unreservedFloat(), metaVifi.maxDraw(), "every other ceiling is lower");
     }
 
     /// @dev And the other half: `drawFloat` alone may reach into the reserve, because the
@@ -214,7 +214,7 @@ contract FloatReservationTest is ForkFixture {
 
         assertEq(metaVifi.aU(), 500e6, "the float fell by the draw");
         assertEq(metaVifi.aResU(), 300e6, "and the reservation fell with it");
-        assertEq(metaVifi.deployableFloat(), 200e6, "leaving the unreserved slice untouched");
+        assertEq(metaVifi.unreservedFloat(), 200e6, "leaving the unreserved slice untouched");
     }
 
     /// @dev A draw larger than the reservation is legitimate when the float is long, and the
@@ -245,11 +245,102 @@ contract FloatReservationTest is ForkFixture {
         assertEq(metaVifi.tU(), 100e6, "the unreserved slice still pays");
     }
 
-    function testFuzz_deployableFloat_neverExceedsTheFloat(uint256 ceiling) public {
+    function testFuzz_unreservedFloat_neverExceedsTheFloat(uint256 ceiling) public {
         ceiling = bound(ceiling, 0, 2_000e6);
         vm.prank(lp);
         metaVifi.reserveFloat(ceiling);
         assertLe(metaVifi.aResU(), metaVifi.aU(), "the reservation never exceeds the float");
-        assertEq(metaVifi.deployableFloat(), metaVifi.aU() - metaVifi.aResU(), "and the view agrees");
+        assertEq(metaVifi.unreservedFloat(), metaVifi.aU() - metaVifi.aResU(), "and the view agrees");
+    }
+}
+
+/// @notice Canon's OQ-4 buffer floor, or the half of it the chain owns.
+/// @dev NO CURRENCIES ARE REGISTERED HERE AND THAT IS THE POINT. With an empty registry
+/// `navL()` is exactly `aU`, so the floor is a number this file can predict without rebuilding
+/// the genesis marks. `Airlock.t.sol` and `Genesis.t.sol` carry the cases where the floor has to
+/// be read off a real NAV, because that is where the currencies already exist.
+contract BufferFloorTest is ForkFixture {
+    MetaVifi internal metaVifi;
+
+    function setUp() public override {
+        super.setUp();
+        metaVifi = _deployGovernedCore(RR_MAX);
+        metaVifi.setVault(lp);
+        fundUSDC(lp, 10_000e6);
+        vm.startPrank(lp);
+        IERC20(Addresses.USDC).approve(address(metaVifi), type(uint256).max);
+        metaVifi.putFloat(1_000e6);
+        vm.stopPrank();
+    }
+
+    function test_bufferFloor_isOnePercentOfNav() public view {
+        assertEq(metaVifi.navL(), 1_000e6, "an empty registry makes NAV the float exactly");
+        assertEq(metaVifi.bufferFloor(), 10e6, "and the floor is 1% of it");
+        assertEq(metaVifi.deployableFloat(), 990e6, "so a deployment may take everything above it");
+    }
+
+    /// @dev IT TRACKS NAV RATHER THAN THE FLOAT. A float-keyed floor would be indistinguishable
+    /// here while an empty registry makes the two equal, which is why the fixtures that matter
+    /// for this distinction are the ones with currencies in them.
+    function test_bufferFloor_movesWithNav() public {
+        vm.prank(lp);
+        metaVifi.putFloat(4_000e6);
+
+        assertEq(metaVifi.navL(), 5_000e6, "NAV grew with the deposit");
+        assertEq(metaVifi.bufferFloor(), 50e6, "and the floor grew with NAV");
+        assertEq(metaVifi.deployableFloat(), 4_950e6, "deployable is NAV less the floor");
+    }
+
+    /// @dev A float under its own floor is ORDINARY, not an error: `drawFloat` is supposed to be
+    /// able to empty the float, so "nothing may deploy right now" has to be an answer rather than
+    /// a revert. This is the assertion a bare subtraction would fail by panicking.
+    function test_deployableFloat_saturatesUnderTheFloorRatherThanReverting() public {
+        vm.prank(lp);
+        metaVifi.reserveFloat(995e6);
+
+        assertEq(metaVifi.unreservedFloat(), 5e6, "less is free than the floor requires");
+        assertGt(metaVifi.bufferFloor(), metaVifi.unreservedFloat(), "the floor is genuinely above it");
+        assertEq(metaVifi.deployableFloat(), 0, "so nothing is deployable, and nothing reverts");
+    }
+
+    /// @dev THE DIRECTION THAT MATTERS. The floor exists to keep the redemption promise
+    /// deliverable; if it bound `maxDraw()` it would use the guarantee to block the thing it
+    /// guarantees. A redeemer takes the whole float, floor included.
+    function test_bufferFloor_doesNotBindTheRedemptionPath() public {
+        assertEq(metaVifi.maxDraw(), 1_000e6, "the vault's ceiling is the whole float, floor included");
+
+        vm.prank(lp);
+        metaVifi.drawFloat(1_000e6);
+
+        assertEq(metaVifi.aU(), 0, "and the redemption path can empty it");
+        assertEq(metaVifi.deployableFloat(), 0, "leaving nothing deployable, which is the point");
+    }
+
+    /// @dev Fees and friction are not deployments. Bricking a swap's friction booking because the
+    /// float sat near its floor would be a liveness bug bought for nothing, so both bound on
+    /// `unreservedFloat()` and reach past the floor by design.
+    function test_bufferFloor_doesNotBindFeesOrFriction() public {
+        vm.prank(lp);
+        metaVifi.accrueManagerFee(995e6);
+
+        assertEq(metaVifi.tU(), 995e6, "the fee was booked through the floor");
+        assertEq(metaVifi.aU(), 5e6, "and the float is now under it");
+    }
+
+    /// @dev The guarantee stated as the property rather than as a number: whatever is reserved, a
+    /// deployment never leaves the unreserved float below the floor. The `> 0` guard is the
+    /// saturating case above, where the floor is unreachable and deployable is correctly zero.
+    function testFuzz_deployableFloat_neverLeavesLessThanTheFloor(uint256 ceiling) public {
+        ceiling = bound(ceiling, 0, 2_000e6);
+        vm.prank(lp);
+        metaVifi.reserveFloat(ceiling);
+
+        uint256 deployable = metaVifi.deployableFloat();
+        if (deployable > 0) {
+            assertGe(
+                metaVifi.unreservedFloat() - deployable, metaVifi.bufferFloor(), "the floor survives any deployment"
+            );
+        }
+        assertLe(deployable, metaVifi.unreservedFloat(), "and deployable never exceeds what is free");
     }
 }
