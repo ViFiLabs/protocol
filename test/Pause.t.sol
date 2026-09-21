@@ -30,9 +30,12 @@ contract PauseTest is ForkFixture {
     address internal guardian = makeAddr("guardian");
     address internal stranger = makeAddr("stranger");
 
-    // The fixture sizing every other suite uses, reused rather than re-derived.
-    uint256 internal constant GENESIS_FLOAT = 100_000e6;
+    // The fixture sizing every other suite uses, reused rather than re-derived. The float sits
+    // above the provision by the buffer floor: before any currency exists `navL()` IS the float,
+    // so `deployableFloat()` holds back a hundredth of it and `p + p / 99` is the smallest seed
+    // whose genesis clears.
     uint256 internal constant PROVISION = 100_000e6;
+    uint256 internal constant GENESIS_FLOAT = PROVISION + PROVISION / 99;
     uint256 internal constant BUFFER = 0.5e18;
     uint256 internal constant EXPAND_IN = 10_000e6;
     uint256 internal constant PREMIUM = 66650670505745287797;

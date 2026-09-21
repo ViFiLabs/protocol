@@ -62,7 +62,12 @@ contract RealizationTest is ForkFixture {
     uint256 internal constant MINT_IN_3 = 25_000e6;
 
     uint256 internal constant HUB_PUSH = 400e6;
-    uint256 internal constant PAD = 1_000e6;
+    /// @dev THE PAD ALSO HAS TO CLEAR THE BUFFER FLOOR. `deployableFloat()` holds back
+    /// `navL() / 100`, and at genesis `navL()` is `PROVISION + PAD`, so a pad under
+    /// `PROVISION / 99` leaves the genesis short of its own provision by a hair and it reverts
+    /// `DrawExceedsMax`. `PROVISION / 50` is twice the floor: comfortably clear, still small
+    /// enough that `A_U` after genesis stays a rounding-scale number rather than a second float.
+    uint256 internal constant PAD = PROVISION / 50;
     uint256 internal constant ZETA_HALF = 0.5e18;
 
     /// @dev HOW FAR THE CORE'S `rho` CAN SIT FROM THE POSITION'S OWN `Y_F/X_R`, in WAD-units of

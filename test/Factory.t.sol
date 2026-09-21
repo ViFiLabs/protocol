@@ -1126,9 +1126,15 @@ contract FactoryTest is ForkFixture {
     /// let through; the buffer that made up the difference simply stayed in `A_U`, where
     /// `maxDraw()` went on offering it. The commitment is `Delta^gen_U` and the refusal
     /// says so.
+    /// @dev AND THE CEILING IS `deployableFloat()`, NOT THE FLOAT. Canon's OQ-4 buffer floor
+    /// holds back `navL() / 100`, so the number this refusal names is strictly below the float
+    /// the fixture seeded. It is read off the contract rather than restated, because the
+    /// ceiling is the thing under test.
     function test_createCurrency_refusesAProvisionLargerThanTheFloat() public {
         ssAMMHook h = _deployHookFor(SSAMM_A);
-        vm.expectRevert(abi.encodeWithSelector(MetaVifi.DrawExceedsMax.selector, 400_000e6, GENESIS_FLOAT));
+        uint256 ceiling = meta.deployableFloat();
+        assertLt(ceiling, GENESIS_FLOAT, "the floor is what makes this ceiling lower than the float");
+        vm.expectRevert(abi.encodeWithSelector(MetaVifi.DrawExceedsMax.selector, 400_000e6, ceiling));
         _create(400_000e6, PREMIUM, BUFFER, h);
     }
 
