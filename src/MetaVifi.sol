@@ -320,6 +320,8 @@ contract MetaVifi is IMetaVifi {
     error GovernanceHasNoCode(address governance);
     error FeeExceedsFloat(uint256 requested, uint256 float);
     error VaultAlreadySet();
+    error VpammHookAlreadySet();
+    error ZeroVpammHook();
     error ZeroVault();
     error NotVault();
     error NotFactory();
@@ -682,6 +684,11 @@ contract MetaVifi is IMetaVifi {
 
     /// @notice Namespace for the per-pool transient vpAMM swap window. See `_vpammWindowSlot`.
     bytes32 internal constant VPAMM_WINDOW_NAMESPACE = keccak256("vifi.vpamm.window");
+
+    /// @notice `VpammHook`, the one hook this core will believe about vpAMM movement. Zero
+    /// until setVpammHook binds it, and `marksClean` answers false for every currency while it
+    /// is -- an unbound core has no door, which is the honest reading and not a failure.
+    address public vpammHook;
 
     /// @notice `vifiUSDC`, the only address allowed to call putFloat/drawFloat and
     /// accrueManagerFee. Zero until setVault binds it.
@@ -1283,6 +1290,26 @@ contract MetaVifi is IMetaVifi {
         if (factory != address(0)) revert FactoryAlreadySet();
         if (factory_ == address(0)) revert ZeroFactory();
         factory = factory_;
+    }
+
+    /// @notice One-time binding of the vpAMM door. Mirrors setFactory, setRouter and setVault:
+    /// Admin-gated, and callable only once.
+    /// @dev IT TURNS A TRUST ASSUMPTION INTO A CHECK, which is the whole reason it exists.
+    /// `marksClean` reaches the hook named in a currency's own `vpammKey`, and that address is
+    /// written by the factory. Without this binding the core would be CALLING an address it
+    /// only ever stored, and a wrong or hostile one could answer "clean" forever -- the gate
+    /// would look implemented while reporting whatever it was pointed at. With it the core
+    /// compares the registry entry against the one hook it was told about and refuses anything
+    /// else, so a currency opened against a different hook reads as unprotected rather than as
+    /// protected by something unknown.
+    /// @dev IT IS A SINGLETON BINDING BECAUSE THE HOOK IS A SINGLETON. One `VpammHook` serves
+    /// every vpAMM -- unlike `SSAMMHook`, which the base makes one-per-pool -- so there is one
+    /// address to bind rather than one per currency, and a per-currency binding would only
+    /// duplicate what `vpammKey` already carries.
+    function setVpammHook(address vpammHook_) external onlyGovernance {
+        if (vpammHook != address(0)) revert VpammHookAlreadySet();
+        if (vpammHook_ == address(0)) revert ZeroVpammHook();
+        vpammHook = vpammHook_;
     }
 
     /// @notice One-time binding of the router. Mirrors setFactory and setVault
@@ -3283,16 +3310,19 @@ contract MetaVifi is IMetaVifi {
     /// at migration, has nothing in front of it and must answer false. The door is only as
     /// complete as the migration, and this is what makes an incomplete migration safe rather
     /// than silently unprotected.
-    /// @dev THE HOOK ADDRESS COMES OFF THE REGISTRY ENTRY, so it is as trustworthy as the bound
-    /// factory that wrote it -- `registerCurrency` is `onlyFactory` and `setFactory` is
-    /// one-shot and `onlyGovernance`. That is the same trust the rest of the entry already
-    /// carries; it is stated here because this function calls the address rather than only
-    /// storing it.
+    /// @dev THE REGISTRY ENTRY IS CHECKED AGAINST THE BOUND HOOK, NOT TRUSTED. `vpammKey.hooks`
+    /// is written by the factory, and this function CALLS that address rather than only storing
+    /// it -- so an entry naming anything other than the bound `VpammHook` answers false rather
+    /// than being asked. Equality is the whole test: a hook is either the one this core was
+    /// told about or it is not a door this core will believe.
     function marksClean(bytes32 id) external view returns (bool) {
+        address bound = vpammHook;
+        if (bound == address(0)) return false;
+
         Currency storage c = _currency(id);
-        address hook = address(c.vpammKey.hooks);
-        if (hook == address(0)) return false;
-        return !IVpammMoveRecord(hook).movedThisBlock(c.vpammKey.toId());
+        if (address(c.vpammKey.hooks) != bound) return false;
+
+        return !IVpammMoveRecord(bound).movedThisBlock(c.vpammKey.toId());
     }
 
     /// @dev One transient slot per pool, namespaced so it can never collide with anything else

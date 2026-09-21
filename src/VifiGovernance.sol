@@ -36,7 +36,7 @@ import {ViFiFactory} from "src/ViFiFactory.sol";
 /// The ADMIN holds STRUCTURE: every lever `AccessManager` restricts to `ADMIN_ROLE` by default
 /// (`setRoleAdmin`, `setRoleGuardian`, `setTargetFunctionRole`, `setTargetClosed`,
 /// `setTargetAdminDelay`, `updateAuthority`, `setGrantDelay`, `labelRole`), both binders, and the
-/// three one-shot pointer doors on `MetaVifi`. None of those levers is sealed or overridden here.
+/// four one-shot pointer doors on `MetaVifi`. None of those levers is sealed or overridden here.
 ///
 /// The OWNER holds APPOINTMENT and nothing else: it grants and revokes the Curator and the
 /// Allocator. It has no door on `MetaVifi` at all.
@@ -235,14 +235,15 @@ contract VifiGovernance is AccessManager, IVifiGovernance {
         if (metaVifi.code.length == 0) revert TargetHasNoCode(metaVifi);
         metaVifiBound = true;
 
-        // The three one-shot pointer doors are STRUCTURAL WIRING, so they are the Admin's, not the
+        // The four one-shot pointer doors are STRUCTURAL WIRING, so they are the Admin's, not the
         // Owner's -- which leaves the Owner no door on the core at all. They stay once-only in the
         // core itself, so not even the Admin may rotate a bound pointer (#119). Mapping them to
         // `ADMIN_ROLE` equals the default; it is written anyway so the event log states it.
-        bytes4[] memory adminSelectors = new bytes4[](3);
+        bytes4[] memory adminSelectors = new bytes4[](4);
         adminSelectors[0] = MetaVifi.setVault.selector;
         adminSelectors[1] = MetaVifi.setFactory.selector;
         adminSelectors[2] = MetaVifi.setRouter.selector;
+        adminSelectors[3] = MetaVifi.setVpammHook.selector;
         _bind(metaVifi, adminSelectors, ADMIN_ROLE);
 
         // `setAdapter` is canon's `listAdapter` (`vificore:1595`), a Curator admission.
