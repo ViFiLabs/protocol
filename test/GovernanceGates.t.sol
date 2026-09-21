@@ -574,6 +574,9 @@ contract GovernanceGatesTest is ForkFixture {
     /// predicate `AccessManager` cannot express, since the table maps one selector to one role and
     /// says nothing about a co-sign. Mapping it as well would put a second, separately-rotatable
     /// answer on the same door -- and one that ignored the Guardian's half.
+    /// @dev `unlockCallback` IS POINTER-GATED, NOT ROLE-GATED: it refuses any caller but the
+    /// PoolManager, and v4 calls it only on the address that called `unlock`, so no role holder
+    /// could ever be the right caller.
     function _isDeliberatelyUngated(bytes4 selector) internal pure returns (bool) {
         return selector == MetaVifi.expansion.selector || selector == MetaVifi.contraction.selector
             || selector == MetaVifi.putFloat.selector || selector == MetaVifi.drawFloat.selector
@@ -581,7 +584,8 @@ contract GovernanceGatesTest is ForkFixture {
             || selector == MetaVifi.realizeForLoss.selector || selector == MetaVifi.markYield.selector
             || selector == MetaVifi.convertExcessHeadroom.selector || selector == MetaVifi.enforceTermination.selector
             || selector == MetaVifi.claimFiat.selector || selector == MetaVifi.claimRent.selector
-            || selector == MetaVifi.accrueManagerFee.selector || selector == MetaVifi.reserveFloat.selector;
+            || selector == MetaVifi.accrueManagerFee.selector || selector == MetaVifi.reserveFloat.selector
+            || selector == MetaVifi.unlockCallback.selector;
     }
 
     function _isGated(bytes4 selector) internal pure returns (bool) {

@@ -27,6 +27,7 @@ import {BaseAYCAdapter} from "./BaseAYCAdapter.sol";
 import {IRateSource} from "./interfaces/IRateSource.sol";
 import {IMetaVifi} from "./interfaces/IMetaVifi.sol";
 import {AirlockLib} from "src/lib/AirlockLib.sol";
+import {VpammSwapLib} from "src/lib/VpammSwapLib.sol";
 import {CoreLib} from "src/lib/CoreLib.sol";
 import {OtcLib} from "src/lib/OtcLib.sol";
 import {TerminationLib} from "src/lib/TerminationLib.sol";
@@ -49,31 +50,6 @@ interface ISsammHook {
     function settleRent(address holder) external returns (uint256 owed);
     function reserves() external view returns (uint256 r0, uint256 r1);
     function wadScales() external view returns (uint256 s0, uint256 s1);
-}
-
-/// @notice The one thing the core needs from the bound router: the forward vpAMM swap
-/// `expansion` delegates its swap leg to, synchronously. Declared inline rather than
-/// importing `ViFiRouter`, which already imports this file.
-interface IRouterSwap {
-    function swapRForF(bytes32 id, uint256 rIn) external returns (uint256 fOut);
-}
-
-/// @notice The one thing the core needs from the bound router for the opposite leg: the
-/// reverse vpAMM swap `contraction` delegates its swap leg to, synchronously — the
-/// mirror of `IRouterSwap` for the exit side. Declared inline for the same reason.
-interface IRouterSwapExactOut {
-    function swapFForRExactOut(bytes32 id, uint256 rOut, uint256 maxFIn) external returns (uint256 fIn);
-}
-
-/// @notice The one thing the core needs from the vpAMM door: whether an unprivileged caller
-/// moved a pool's price in this block. Declared inline for the same reason as the two above.
-/// @dev THE HOOK READS THE CORE AND THE CORE READS THE HOOK, AND THE CYCLE IS BROKEN BY THE
-/// REGISTRY RATHER THAN BY A SECOND BINDING. `VpammHook` takes the core as a constructor
-/// immutable; the core finds the hook at `c.vpammKey.hooks`, which the bound factory wrote when
-/// it opened the pool. So neither contract needs a setter pointing at the other, and a currency
-/// whose pool predates the hook carries `address(0)` there and answers for itself.
-interface IVpammMoveRecord {
-    function movedThisBlock(PoolId id) external view returns (bool);
 }
 
 // USDC's 6-dp escrow domain against the 18-dp domain both token legs and every canon quantity
@@ -320,6 +296,8 @@ contract MetaVifi is IMetaVifi {
     error GovernanceHasNoCode(address governance);
     error FeeExceedsFloat(uint256 requested, uint256 float);
     error VaultAlreadySet();
+    error NotPoolManager();
+    error MaxFInExceeded(uint256 fIn, uint256 maxFIn);
     error VpammHookAlreadySet();
     error ZeroVpammHook();
     error ZeroVault();
@@ -681,9 +659,6 @@ contract MetaVifi is IMetaVifi {
     /// @dev A DIVISOR RATHER THAN BASIS POINTS because it is a compiled constant and not a
     /// parameter. Canon fixes this number; the Curator's settable floor sits above it.
     uint256 internal constant BUFFER_FLOOR_DIVISOR = 100;
-
-    /// @notice Namespace for the per-pool transient vpAMM swap window. See `_vpammWindowSlot`.
-    bytes32 internal constant VPAMM_WINDOW_NAMESPACE = keccak256("vifi.vpamm.window");
 
     /// @notice `VpammHook`, the one hook this core will believe about vpAMM movement. Zero
     /// until setVpammHook binds it, and `marksClean` answers false for every currency while it
@@ -1395,14 +1370,12 @@ contract MetaVifi is IMetaVifi {
 
         (uint256 mintedF, uint256 mintedR, Currency storage c) = _mint(id, usdcIn);
 
-        IERC20(address(c.rt)).forceApprove(router, mintedR);
-        // THE WINDOW IS OPENED AROUND THE CALL AND CLOSED IMMEDIATELY AFTER IT. `VpammHook`
-        // refuses any swap on this pool outside it, and authorization therefore travels with
-        // this call rather than with the identity of whoever holds v4's lock -- which is the
-        // whole point, since `ViFiRouter` is permissionless and carries no trust.
-        _setVpammWindow(c.vpammKey.toId(), true);
-        uint256 swapF = IRouterSwap(router).swapRForF(id, mintedR);
-        _setVpammWindow(c.vpammKey.toId(), false);
+        // NO APPROVAL, BECAUSE THE CORE SETTLES OUT OF ITS OWN BALANCE. The router needed one;
+        // holding the lock itself means the payer is `address(this)` and the allowance goes.
+        // Giving R, taking F: R is the input leg, so `zeroForOne` names R's own side of the
+        // pair -- true when RT is currency0, i.e. exactly when FT is not.
+        // forge-lint: disable-next-line(unsafe-typecast) , mintedR is an 18-dp token amount, orders of magnitude under type(int256).max
+        (, uint256 swapF) = VpammSwapLib.swapExactly(poolManager, c.vpammKey, !c.ftIsCurrency0, -int256(mintedR));
 
         c.zR -= mintedR; // Delta_R leaves the parked book for the pool
         c.zF += swapF; // Delta^swap_F arrives from Y_F
@@ -1539,12 +1512,11 @@ contract MetaVifi is IMetaVifi {
 
         IERC20(address(c.ft)).safeTransferFrom(msg.sender, address(this), exitF);
 
-        IERC20(address(c.ft)).forceApprove(router, type(uint256).max);
-        // The exit leg's window, on the same argument as `expansion`'s above.
-        _setVpammWindow(c.vpammKey.toId(), true);
-        uint256 fIn = IRouterSwapExactOut(router).swapFForRExactOut(id, optR, exitF);
-        _setVpammWindow(c.vpammKey.toId(), false);
-        IERC20(address(c.ft)).forceApprove(router, 0);
+        // Giving F, taking R, exact output: F is the input leg, so `zeroForOne` is
+        // `ftIsCurrency0`. `maxFIn` was the router's own check and is `exitF` below instead.
+        // forge-lint: disable-next-line(unsafe-typecast) , optR is an 18-dp token amount, orders of magnitude under type(int256).max
+        (uint256 fIn,) = VpammSwapLib.swapExactly(poolManager, c.vpammKey, c.ftIsCurrency0, int256(optR));
+        if (fIn > exitF) revert MaxFInExceeded(fIn, exitF);
 
         uint256 available = exitF - fIn; // Delta_F*; exitF >= fIn is the router's own MaxFInExceeded
         uint256 required = Math.mulDiv(optR, rate, 1e18); // Delta^opt_R * P_R, the exercise leg
@@ -3290,52 +3262,39 @@ contract MetaVifi is IMetaVifi {
     /// reservations bound on `unreservedFloat()` for the same reason -- none of them is a
     /// deployment, and bricking a swap's friction booking on a low float would be a liveness
     /// bug bought for nothing.
-    /// @notice Is a swap on `id`'s vpAMM authorized right now? `VpammHook`'s gate reads this.
-    /// @dev TRANSIENT (EIP-1153) AND KEYED BY POOL. It must not survive the transaction that
-    /// opened it, which is what makes a forgotten close a failed swap rather than a permanently
-    /// open door; and it must be per-pool, or one authorized leg would carry an unrelated
-    /// second pool's swap through the door inside the same transaction.
-    function vpammSwapAuthorized(PoolId id) external view returns (bool open) {
-        bytes32 slot = _vpammWindowSlot(id);
-        assembly ("memory-safe") {
-            open := tload(slot)
-        }
+    /// @notice v4's settlement callback: runs the one vpAMM swap this core queued.
+    /// @dev THE CORE HOLDS THE LOCK AGAIN, AND THAT IS WHAT MAKES `VpammHook` CHEAP. A hook is
+    /// handed only the UNLOCKER's address, so with the router unlocking, the hook either trusted
+    /// the router's own gate or the core had to assert authorization out of band. Unlocking here
+    /// makes the unlocker the core, so the door's whole test is `sender == metaVifi`.
+    /// @dev THE `msg.sender` CHECK IS THE ONLY GUARD THIS NEEDS. v4 calls `unlockCallback` only
+    /// on the address that itself called `unlock`, so the decoded params only ever arrive with
+    /// values this contract chose.
+    function unlockCallback(bytes calldata data) external returns (bytes memory) {
+        if (msg.sender != address(poolManager)) revert NotPoolManager();
+        return VpammSwapLib.settleSwap(poolManager, data);
     }
 
-    /// @notice Canon Remark 8a's observation gate, per currency: may this currency's marks be
-    /// read as clean in this block?
-    /// @dev FALSE FOR A POOL THAT IS NOT BEHIND THE DOOR, which is the case that makes this a
-    /// real question rather than a constant. `VpammHook` refuses every unprivileged swap, so on
-    /// a hooked pool no unprivileged move can land; a vpAMM created before the hook, or missed
-    /// at migration, has nothing in front of it and must answer false. The door is only as
-    /// complete as the migration, and this is what makes an incomplete migration safe rather
-    /// than silently unprotected.
-    /// @dev THE REGISTRY ENTRY IS CHECKED AGAINST THE BOUND HOOK, NOT TRUSTED. `vpammKey.hooks`
-    /// is written by the factory, and this function CALLS that address rather than only storing
-    /// it -- so an entry naming anything other than the bound `VpammHook` answers false rather
-    /// than being asked. Equality is the whole test: a hook is either the one this core was
-    /// told about or it is not a door this core will believe.
+    /// @notice Canon Remark 8a's observation gate, per currency: are this currency's marks
+    /// behind the vpAMM door?
+    /// @dev IT ANSWERS MIGRATION-COMPLETENESS AND NOTHING ELSE, which is the whole truth about
+    /// it and is stated here rather than implied. `VpammHook` REFUSES every unprivileged swap,
+    /// so on a pool behind the door no unprivileged move can land and there is nothing to
+    /// detect; the only way a currency's marks can be moved by an outsider is for its vpAMM not
+    /// to be behind the door at all -- created before the hook, or missed at migration.
+    /// @dev THERE IS NO CALL OUT TO THE HOOK AND THERE IS NOTHING FOR ONE TO ASK. An earlier
+    /// build stamped a top-of-block price and a per-pool "an outsider moved this" marker, both
+    /// on the hook. Nothing could ever write the marker -- the door reverts an unauthorized
+    /// swap, and a revert unwinds the write on the way to it -- so the read was constant and
+    /// the stamp was never compared against anything. Both are gone. A detector that let the
+    /// swap land and recorded it instead would need them back, and would reopen the surface
+    /// this door closes.
+    /// @dev THE ENTRY IS CHECKED AGAINST THE BOUND HOOK, NOT TRUSTED. `vpammKey.hooks` is
+    /// written by the factory; equality against `vpammHook` is what turns that into a check.
     function marksClean(bytes32 id) external view returns (bool) {
         address bound = vpammHook;
         if (bound == address(0)) return false;
-
-        Currency storage c = _currency(id);
-        if (address(c.vpammKey.hooks) != bound) return false;
-
-        return !IVpammMoveRecord(bound).movedThisBlock(c.vpammKey.toId());
-    }
-
-    /// @dev One transient slot per pool, namespaced so it can never collide with anything else
-    /// this contract may later put in transient storage.
-    function _vpammWindowSlot(PoolId id) private pure returns (bytes32) {
-        return keccak256(abi.encode(VPAMM_WINDOW_NAMESPACE, id));
-    }
-
-    function _setVpammWindow(PoolId id, bool open) private {
-        bytes32 slot = _vpammWindowSlot(id);
-        assembly ("memory-safe") {
-            tstore(slot, open)
-        }
+        return address(_currency(id).vpammKey.hooks) == bound;
     }
 
     function deployableFloat() public view returns (uint256) {
