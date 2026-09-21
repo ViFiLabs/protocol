@@ -41,6 +41,31 @@ interface IVifiUSDC {
         address indexed controller, address indexed owner, uint256 indexed requestId, address sender, uint256 shares
     );
 
+    /**
+     * @notice ERC-7540's deposit request: `assets` of USDC taken now, shares minted at the next
+     *         epoch's strike.
+     * @dev    Declared here rather than inherited, for the same reason as `RedeemRequest`: there
+     *         is no ERC-7540 base in the dependency tree to inherit it from. `assets` is the
+     *         NET amount queued; the entry fee is booked to the manager at request time, so a
+     *         requested deposit and a synchronous one pay the same fee.
+     * @param  controller Who may claim the shares.
+     * @param  owner      Whose USDC was taken.
+     * @param  requestId  The open epoch at the time of the request, never zero.
+     * @param  sender     Who initiated, which is `owner` or an approved operator.
+     * @param  assets     6-dp USDC queued, net of the entry fee.
+     */
+    event DepositRequest(
+        address indexed controller, address indexed owner, uint256 indexed requestId, address sender, uint256 assets
+    );
+
+    /**
+     * @notice Epoch `epoch`'s deposit batch struck at the same `pE` as its redemption batch.
+     * @param  epoch  The fulfilled epoch.
+     * @param  assets 6-dp USDC the batch released from `pendingDepositAssets`.
+     * @param  shares Shares minted into escrow for the batch, claimable by its controllers.
+     */
+    event DepositBatchFulfilled(uint64 indexed epoch, uint256 assets, uint256 shares);
+
     /*································ the epoch machine ································*/
 
     /**

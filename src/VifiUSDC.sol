@@ -216,7 +216,10 @@ contract VifiUSDC is ERC4626, ERC20Permit, VifiUSDCStorage, IVifiUSDC, IERC165, 
     /// @inheritdoc IVifiUSDC
     function liveNav() public view returns (uint256) {
         uint256 booked = IMetaVifiFloat(metaVifi).nav();
-        uint256 senior = outstandingObligation * USDC_TO_WAD; // widening is exact
+        // Two things `nav()` counts that no outstanding share is backed by: cash owed to
+        // redeemers whose shares have burned, and cash deposited by requesters whose shares do
+        // not exist yet. Both are netted, and for the same reason -- see `pendingDepositAssets`.
+        uint256 senior = (outstandingObligation + pendingDepositAssets) * USDC_TO_WAD; // widening is exact
         // SATURATES RATHER THAN REVERTING, and the distinction matters more than it looks. An
         // obligation is struck once, at one moment's price, while `nav()` keeps moving
         // underneath it -- so `nav()` can fall below it with no write-down anywhere. An
@@ -345,6 +348,14 @@ contract VifiUSDC is ERC4626, ERC20Permit, VifiUSDCStorage, IVifiUSDC, IERC165, 
     function deposit(uint256 assets, address receiver) public override returns (uint256 shares) {
         _requireNotPaused();
         if (assets == 0) revert ZeroAssets();
+        // THE OBSERVATION GATE (Definition 11, amended 2026-09-21, docs#159). It REVERTS rather
+        // than degrading the call in place: a synchronous deposit returns the shares it mints
+        // (ERC-4626), and a degraded call would mint none, so it would report an outcome it did
+        // not produce. The deposit still has a way in -- `requestDeposit`, at the next epoch's
+        // strike -- and the error names it. The earlier degrade-in-place rule existed to stop a
+        // one-wei swap denying every deposit in a block; protocol#205's door removed that
+        // premise, so an unclean mark here means a venue not yet behind the door.
+        if (!IMetaVifiFloat(metaVifi).marksClean()) revert MarksNotClean();
         rollOpenEpoch();
 
         uint256 supply = totalSupply();
@@ -433,6 +444,47 @@ contract VifiUSDC is ERC4626, ERC20Permit, VifiUSDCStorage, IVifiUSDC, IERC165, 
         return epoch;
     }
 
+    /// @notice ERC-7540's deposit request: take `assets` now, mint shares at the next epoch's
+    /// strike. The way in while `deposit` is refusing on an unclean mark, and available always.
+    /// @dev THE DOLLARS REACH THE FLOAT AT REQUEST TIME, the shares at the strike. Stakes fund
+    /// unstakes, and this contract holds no USDC outside a settlement (INV3), so the cash goes
+    /// to `A_U` now exactly as a synchronous deposit's does. What waits is the share count, and
+    /// `pendingDepositAssets` is what keeps the gap from being a gift to existing holders.
+    /// @dev THE ENTRY FEE IS BOOKED NOW, at the same rate as the synchronous path. A deposit
+    /// that had to be requested pays what it would have paid had the marks been clean; the fee
+    /// is not a function of which door the depositor came through.
+    /// @dev NO MARKS CHECK, and that is the point. This path prices at the strike, which
+    /// Definition 12 gates on its own terms; it is the entry that works when the synchronous one
+    /// cannot.
+    function requestDeposit(uint256 assets, address controller, address owner) external returns (uint256 requestId) {
+        _requireNotPaused();
+        if (assets == 0) revert ZeroAssets();
+        if (owner != msg.sender && !operators[owner][msg.sender]) revert NotAuthorized(owner);
+        if (totalSupply() == 0 && assets < MIN_FIRST_DEPOSIT) revert FirstDepositTooSmall(assets, MIN_FIRST_DEPOSIT);
+
+        uint64 epoch = rollOpenEpoch();
+        _accrueTimeFees();
+
+        uint256 fee = Math.mulDiv(assets, entryFeeBps, BPS);
+        uint256 net = assets - fee;
+
+        if (!depositQueued[epoch][controller]) {
+            depositQueued[epoch][controller] = true;
+            depositEpochs[controller].push(epoch);
+        }
+        depositRequested[epoch][controller] += net;
+        epochs[epoch].assetsRequested += net;
+        pendingDepositAssets += net;
+
+        IERC20(usdc).safeTransferFrom(owner, address(this), assets);
+        IERC20(usdc).forceApprove(metaVifi, assets);
+        IMetaVifiFloat(metaVifi).putFloat(assets);
+        if (fee != 0) IMetaVifiFloat(metaVifi).accrueManagerFee(fee);
+
+        emit DepositRequest(controller, owner, epoch, msg.sender, net);
+        return epoch;
+    }
+
     /// @inheritdoc IVifiUSDC
     function fulfillEpoch() external {
         _requireNotPaused();
@@ -461,7 +513,11 @@ contract VifiUSDC is ERC4626, ERC20Permit, VifiUSDCStorage, IVifiUSDC, IERC165, 
         // makes Proposition 10 come out: with `p = N_live/s`, burning `R` and netting `R*p`
         // leaves `(N_live - R*p)/(s - R) = p` exactly. Gross would over-price this batch by the
         // unclaimed remainder of the last one.
-        uint256 price = Math.mulDiv(liveNav() + _virtualAssets(), 1e18, supply + 10 ** _decimalsOffset());
+        // The two numbers the price is struck from, kept so the deposit batch below can mint off
+        // EXACTLY them rather than off a price that was already floored once.
+        uint256 navAtStrike = liveNav() + _virtualAssets();
+        uint256 supplyAtStrike = supply + 10 ** _decimalsOffset();
+        uint256 price = Math.mulDiv(navAtStrike, 1e18, supplyAtStrike);
 
         uint256 gross = Math.mulDiv(batch, price, SHARE_PRICE_TO_USDC);
         uint256 fee = Math.mulDiv(gross, exitFeeBps, BPS);
@@ -472,6 +528,25 @@ contract VifiUSDC is ERC4626, ERC20Permit, VifiUSDCStorage, IVifiUSDC, IERC165, 
         outstandingObligation += current.obligation;
 
         if (batch != 0) _burn(address(this), batch);
+
+        // THE DEPOSIT BATCH STRIKES AT THE SAME MOMENT AS THE REDEMPTION BATCH, off the same two
+        // numbers. `_convertToShares` at this instant is `assets * 1e12 * supplyAtStrike /
+        // navAtStrike`, so this is what a synchronous deposit would have minted here -- Definition
+        // 11's "a synchronous deposit and a requested one price off the same N", literally. Both
+        // batches preserve `p` on their own (Proposition 10), so their order does not matter.
+        // Minted into escrow and claimed out of it, like the redemption side's shares.
+        // @dev IT NEVER REVERTS, deliberately: a batch that rounded to zero shares would otherwise
+        // block `fulfillEpoch`, and with it every redemption, on the strength of a dust request.
+        // At any realistic price the floor cannot reach zero; if it ever did, the dust accrues to
+        // the holders, which is the direction every rounding here already runs.
+        uint256 depositAssets = current.assetsRequested;
+        if (depositAssets != 0) {
+            uint256 minted = Math.mulDiv(depositAssets * USDC_TO_WAD, supplyAtStrike, navAtStrike);
+            current.depositShares = minted;
+            pendingDepositAssets -= depositAssets;
+            if (minted != 0) _mint(address(this), minted);
+            emit DepositBatchFulfilled(epoch, depositAssets, minted);
+        }
 
         emit EpochFulfilled(epoch, price, batch, current.obligation);
 
@@ -569,6 +644,78 @@ contract VifiUSDC is ERC4626, ERC20Permit, VifiUSDCStorage, IVifiUSDC, IERC165, 
     /// hold by construction rather than by a check: summing the floored claims over an epoch's
     /// controllers gives at most `(R_E * paid/obligation) * (obligation/R_E) = paid`. With the
     /// fee at zero the two rates coincide exactly, which is why this has never surfaced.
+    /// @notice ERC-7540's deposit claim: take `shares` out of a fulfilled deposit batch.
+    /// @dev THE THREE-ARGUMENT OVERLOADS ARE THE CLAIM, the two-argument ones are the synchronous
+    /// deposit, and that split is the whole reason this contract does not advertise
+    /// `IERC7540Deposit` through ERC-165. That interface says a vault's `deposit`/`mint` claim
+    /// ASYNCHRONOUS requests; here the two-argument forms mint synchronously. Claiming the id
+    /// would publish a surface this contract only half has -- the same reason ERC-7575's id is
+    /// not claimed.
+    function mint(uint256 shares, address receiver, address controller) external returns (uint256 assets) {
+        _requireNotPaused();
+        _authorized(controller);
+        uint64 epoch = _depositHeadEpoch(controller);
+        uint256 available = _depositClaimable(epoch, controller);
+        if (shares == 0 || shares > available) revert ExceedsClaimable(shares, available);
+        Epoch storage current = epochs[epoch];
+        assets = Math.mulDiv(shares, current.assetsRequested, current.depositShares);
+        _claimDeposit(epoch, controller, receiver, shares, assets);
+    }
+
+    /// @notice ERC-7540's deposit claim, denominated in the assets originally requested.
+    /// @dev Rounded DOWN to shares, so a claim never takes more of the batch than the assets it
+    /// names paid for.
+    function deposit(uint256 assets, address receiver, address controller) external returns (uint256 shares) {
+        _requireNotPaused();
+        _authorized(controller);
+        uint64 epoch = _depositHeadEpoch(controller);
+        Epoch storage current = epochs[epoch];
+        if (current.assetsRequested == 0) revert ExceedsClaimable(assets, 0);
+        shares = Math.mulDiv(assets, current.depositShares, current.assetsRequested);
+        uint256 available = _depositClaimable(epoch, controller);
+        if (shares == 0 || shares > available) revert ExceedsClaimable(shares, available);
+        _claimDeposit(epoch, controller, receiver, shares, assets);
+    }
+
+    function _claimDeposit(uint64 epoch, address controller, address receiver, uint256 shares, uint256 assets)
+        internal
+    {
+        depositClaimed[epoch][controller] += shares;
+        _transfer(address(this), receiver, shares);
+        emit Deposit(msg.sender, receiver, assets, shares);
+    }
+
+    /// @dev The deposit side's `_headEpoch`: the oldest epoch this controller still has
+    /// something unclaimed in, with the head advanced past everything fully claimed so a claim
+    /// never re-scans settled history.
+    function _depositHeadEpoch(address controller) internal returns (uint64) {
+        uint64[] storage list = depositEpochs[controller];
+        uint256 index = depositClaimHead[controller];
+        uint256 length = list.length;
+        while (index < length) {
+            uint64 epoch = list[index];
+            if (!epochs[epoch].fulfilled || depositClaimed[epoch][controller] < _depositShareOf(epoch, controller)) {
+                if (index != depositClaimHead[controller]) depositClaimHead[controller] = index;
+                return epoch;
+            }
+            index += 1;
+        }
+        depositClaimHead[controller] = index;
+        revert NothingToClaim();
+    }
+
+    /// @dev A controller's slice of a fulfilled batch, pro rata to the net assets it requested.
+    /// Floored, so the slices never sum past the batch.
+    function _depositShareOf(uint64 epoch, address controller) internal view returns (uint256) {
+        Epoch storage current = epochs[epoch];
+        if (!current.fulfilled || current.assetsRequested == 0) return 0;
+        return Math.mulDiv(depositRequested[epoch][controller], current.depositShares, current.assetsRequested);
+    }
+
+    function _depositClaimable(uint64 epoch, address controller) internal view returns (uint256) {
+        return _depositShareOf(epoch, controller) - depositClaimed[epoch][controller];
+    }
+
     function _settlementAssets(uint64 epoch, uint256 shares) internal view returns (uint256) {
         Epoch storage current = epochs[epoch];
         return Math.mulDiv(shares, current.obligation, current.sharesRequested);
@@ -648,13 +795,27 @@ contract VifiUSDC is ERC4626, ERC20Permit, VifiUSDCStorage, IVifiUSDC, IERC165, 
     }
 
     /// @notice Unused; deposits are capped only by the degenerate-state gate.
+    /// @dev ERC-4626 REQUIRES ZERO WHENEVER `deposit` WOULD REVERT, "even temporarily", and
+    /// before this it answered the maximum through a pause and through an unclean mark, both of
+    /// which `deposit` refuses. An integrator that sizes a deposit off this must never be told
+    /// it may deposit into a call that will revert.
     function maxDeposit(address) public view override returns (uint256) {
-        return (totalSupply() != 0 && liveNav() == 0) ? 0 : type(uint256).max;
+        return _depositOpen() ? type(uint256).max : 0;
     }
 
-    /// @notice Unused; see `maxDeposit`.
+    /// @notice See `maxDeposit`; `mint` re-enters `deposit`, so they close together.
     function maxMint(address) public view override returns (uint256) {
-        return (totalSupply() != 0 && liveNav() == 0) ? 0 : type(uint256).max;
+        return _depositOpen() ? type(uint256).max : 0;
+    }
+
+    /// @dev The synchronous deposit's three refusals as one predicate, in the order `deposit`
+    /// checks them. `MIN_FIRST_DEPOSIT` is a per-call amount floor rather than a closure, so it
+    /// is not here: `maxDeposit` answers whether ANY deposit may enter, not whether this one is
+    /// large enough.
+    function _depositOpen() internal view returns (bool) {
+        IMetaVifiFloat core = IMetaVifiFloat(metaVifi);
+        if (block.timestamp < core.pausedUntil() || !core.marksClean()) return false;
+        return !(totalSupply() != 0 && liveNav() == 0);
     }
 
     /// @notice Always reverts, per ERC-7540 for an asynchronous flow.
@@ -704,6 +865,24 @@ contract VifiUSDC is ERC4626, ERC20Permit, VifiUSDCStorage, IVifiUSDC, IERC165, 
     function claimableRedeemRequest(uint256 requestId, address controller) external view override returns (uint256) {
         (uint64 epoch, bool valid) = _epochOf(requestId);
         return valid ? _claimable(epoch, controller) : 0;
+    }
+
+    /// @notice ERC-7540: net USDC-6 a controller has requested in `requestId` that has not yet
+    /// been struck into shares.
+    function pendingDepositRequest(uint256 requestId, address controller) external view returns (uint256) {
+        (uint64 epoch, bool valid) = _epochOf(requestId);
+        if (!valid || epochs[epoch].fulfilled) return 0;
+        return depositRequested[epoch][controller];
+    }
+
+    /// @notice ERC-7540: the assets a controller can still claim out of `requestId`'s struck
+    /// batch, expressed in the USDC-6 it requested.
+    function claimableDepositRequest(uint256 requestId, address controller) external view returns (uint256) {
+        (uint64 epoch, bool valid) = _epochOf(requestId);
+        if (!valid) return 0;
+        Epoch storage current = epochs[epoch];
+        if (!current.fulfilled || current.depositShares == 0) return 0;
+        return Math.mulDiv(_depositClaimable(epoch, controller), current.assetsRequested, current.depositShares);
     }
 
     /// @dev The standard hands `requestId` in as a `uint256` and epochs are `uint64`, so the
@@ -819,6 +998,7 @@ contract VifiUSDC is ERC4626, ERC20Permit, VifiUSDCStorage, IVifiUSDC, IERC165, 
     error ZeroAssets();
     error ZeroShares();
     error PriceUndefined();
+    error MarksNotClean();
     error FirstDepositTooSmall(uint256 given, uint256 floor);
     error AlreadyFulfilled(uint64 epoch);
     error EpochNotEligible(uint64 epoch, uint64 eligibleTime);

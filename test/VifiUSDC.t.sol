@@ -625,5 +625,211 @@ contract VifiUSDCBoundaryTest is Test {
         assertEq(IMetaVifiFloat.putFloat.selector, MetaVifi.putFloat.selector, "putFloat");
         assertEq(IMetaVifiFloat.drawFloat.selector, MetaVifi.drawFloat.selector, "drawFloat");
         assertEq(IMetaVifiFloat.accrueManagerFee.selector, MetaVifi.accrueManagerFee.selector, "accrueManagerFee");
+        // `marksClean()` is NOT covered: `MetaVifi` overloads it (per currency and aggregate), and
+        // Solidity cannot name one overload's selector off the contract type.
+    }
+}
+
+/// @notice The deposit side when the marks are not clean: the synchronous call refuses, and the
+/// deposit enters through its own ERC-7540 request (Definition 11, amended 2026-09-21, docs#159).
+/// @dev THE MOCK STARTS CLEAN, which is why every suite above this one runs unchanged. Each test
+/// here dirties it explicitly with `setMarksDirty(true)`, the state of a deployment with a venue
+/// not yet behind protocol#205's door.
+contract VifiUSDCDepositRequestTest is VifiUSDCFixture {
+    function _requestDeposit(address who, uint256 assets) internal returns (uint256 requestId) {
+        vm.prank(who);
+        return vault.requestDeposit(assets, who, who);
+    }
+
+    /// @dev Seeds the vault with a live holder so a price exists, then dirties the marks.
+    function _seedThenDirty() internal {
+        _deposit(alice, 100_000 * ONE_USDC);
+        metaVifi.setMarksDirty(true);
+    }
+
+    /*···························· the synchronous call refuses ··························*/
+
+    function test_deposit_revertsWhileMarksAreNotClean() public {
+        _seedThenDirty();
+        vm.prank(bob);
+        vm.expectRevert(VifiUSDC.MarksNotClean.selector);
+        vault.deposit(10_000 * ONE_USDC, bob);
+    }
+
+    /// @dev `mint` re-enters `deposit`, so it closes with it rather than slipping past.
+    function test_mint_revertsWhileMarksAreNotClean() public {
+        _seedThenDirty();
+        vm.prank(bob);
+        vm.expectRevert(VifiUSDC.MarksNotClean.selector);
+        vault.mint(1e18, bob);
+    }
+
+    /// @dev ERC-4626 requires zero whenever `deposit` would revert, "even temporarily". An
+    /// integrator that sized a deposit off `maxDeposit` must never be told it may deposit into a
+    /// call that will revert.
+    function test_maxDepositAndMaxMint_areZeroWhileMarksAreNotClean() public {
+        _seedThenDirty();
+        assertEq(vault.maxDeposit(bob), 0, "maxDeposit closes with the gate");
+        assertEq(vault.maxMint(bob), 0, "and maxMint with it");
+
+        metaVifi.setMarksDirty(false);
+        assertEq(vault.maxDeposit(bob), type(uint256).max, "and both reopen when the marks clear");
+    }
+
+    /// @dev THE PRE-EXISTING GAP OF THE SAME KIND. `deposit` already reverted while paused but
+    /// `maxDeposit` still answered the maximum; the same ERC-4626 clause covers it.
+    function test_maxDeposit_isZeroWhilePaused() public {
+        _deposit(alice, 100_000 * ONE_USDC);
+        metaVifi.setPaused(true);
+        assertEq(vault.maxDeposit(bob), 0, "a paused deposit is a closed one");
+        assertEq(vault.maxMint(bob), 0, "and so is a paused mint");
+    }
+
+    /*································ the request is the way in ···························*/
+
+    function test_requestDeposit_worksWhileMarksAreNotClean() public {
+        _seedThenDirty();
+        uint256 requestId = _requestDeposit(bob, 10_000 * ONE_USDC);
+        assertEq(vault.pendingDepositRequest(requestId, bob), 10_000 * ONE_USDC, "queued, net of a zero fee");
+        assertEq(vault.balanceOf(bob), 0, "and no shares yet: they are minted at the strike");
+    }
+
+    /// @dev INV3 holds on this path too: the cash reaches the float at request time, and the
+    /// vault holds none of it.
+    function test_requestDeposit_sendsTheCashToTheFloatAndHoldsNone() public {
+        _seedThenDirty();
+        uint256 floatBefore = metaVifi.aU();
+        _requestDeposit(bob, 10_000 * ONE_USDC);
+        assertEq(metaVifi.aU() - floatBefore, 10_000 * ONE_USDC, "stakes fund unstakes: it is in A_U now");
+        assertEq(usdc.balanceOf(address(vault)), 0, "and the vault retains none (INV3)");
+    }
+
+    /// @dev THE NETTING, AND THE TEST THAT FAILS WITHOUT IT. The request's dollars are in `nav()`
+    /// from the moment it lands, but no share backs them until the strike. Priced off the gross
+    /// number, the existing holder would capture them; `pendingDepositAssets` is what stops that.
+    /// Proven to have teeth by mutation: dropping it from `liveNav` moves this price up by the
+    /// whole request.
+    function test_requestDeposit_doesNotMoveThePriceBeforeTheStrike() public {
+        _seedThenDirty();
+        uint256 before = vault.sharePrice();
+        _requestDeposit(bob, 50_000 * ONE_USDC);
+        assertEq(vault.sharePrice(), before, "a pending deposit is not the existing holders' to keep");
+    }
+
+    /*································ the strike and the claim ····························*/
+
+    /// @dev PROPOSITION 10 FOR THE BATCH: releasing the pending dollars and minting their shares
+    /// at the same moment leaves `p` where it was, to rounding in the vault's favour.
+    function test_fulfilEpoch_depositBatchLeavesThePriceUnchanged() public {
+        _seedThenDirty();
+        _requestDeposit(bob, 50_000 * ONE_USDC);
+        uint256 before = vault.sharePrice();
+
+        _fulfilNext();
+
+        assertApproxEqAbs(vault.sharePrice(), before, 1, "the strike mints at p and leaves p alone");
+    }
+
+    /// @dev "A synchronous deposit and a requested one price off the same N", literally. The
+    /// expected count is the synchronous path's OWN preview at the strike's state, rather than a
+    /// restatement of its formula: restating it is how this test first disagreed with the
+    /// contract, over a virtual-offset constant it had copied wrong. `previewDeposit` is ungated
+    /// arithmetic, so it answers even while the synchronous call itself would refuse.
+    /// @dev Read after the request and before the strike, which is the state the strike prices
+    /// off: the request is already netted out of `N_live`, no redemption batch is queued, and
+    /// every fee is zero, so nothing moves between this read and `fulfillEpoch`.
+    function test_requestedDeposit_mintsWhatASynchronousOneWouldAtTheStrike() public {
+        _seedThenDirty();
+        uint256 requestId = _requestDeposit(bob, 50_000 * ONE_USDC);
+
+        uint256 expected = vault.previewDeposit(50_000 * ONE_USDC);
+
+        _fulfilNext();
+
+        vm.prank(bob);
+        vault.mint(expected, bob, bob);
+        assertEq(vault.balanceOf(bob), expected, "the whole slice, at the synchronous path's own count");
+        assertEq(vault.claimableDepositRequest(requestId, bob), 0, "and nothing left over");
+    }
+
+    function test_claim_refusesBeforeTheStrike() public {
+        _seedThenDirty();
+        _requestDeposit(bob, 10_000 * ONE_USDC);
+        vm.prank(bob);
+        vm.expectRevert(abi.encodeWithSelector(VifiUSDC.ExceedsClaimable.selector, uint256(1), uint256(0)));
+        vault.mint(1, bob, bob);
+    }
+
+    /// @dev Two controllers in one batch each get their own slice, pro rata to what they put in,
+    /// and the views move from pending to claimable to empty.
+    function test_claim_splitsTheBatchProRataAndTheViewsFollow() public {
+        _seedThenDirty();
+        uint256 requestId = _requestDeposit(bob, 30_000 * ONE_USDC);
+        _requestDeposit(carol, 10_000 * ONE_USDC);
+
+        _fulfilNext();
+
+        assertEq(vault.pendingDepositRequest(requestId, bob), 0, "struck: nothing pending");
+        uint256 bobClaimable = vault.claimableDepositRequest(requestId, bob);
+        uint256 carolClaimable = vault.claimableDepositRequest(requestId, carol);
+        assertApproxEqAbs(bobClaimable, 30_000 * ONE_USDC, 1, "bob can claim what he requested");
+        assertApproxEqAbs(carolClaimable, 10_000 * ONE_USDC, 1, "and carol hers");
+
+        vm.prank(bob);
+        uint256 bobShares = vault.deposit(bobClaimable, bob, bob);
+        vm.prank(carol);
+        uint256 carolShares = vault.deposit(carolClaimable, carol, carol);
+        assertApproxEqRel(bobShares, carolShares * 3, 1e12, "three times the assets, three times the shares");
+    }
+
+    /// @dev An operator the controller approved may claim on its behalf; a stranger may not.
+    function test_claim_isTheControllersOrItsOperators() public {
+        _seedThenDirty();
+        _requestDeposit(bob, 10_000 * ONE_USDC);
+        _fulfilNext();
+
+        vm.prank(carol);
+        vm.expectRevert(abi.encodeWithSelector(VifiUSDC.NotAuthorized.selector, bob));
+        vault.mint(1e18, carol, bob);
+    }
+
+    /*·········································· ERC-165 ·········································*/
+
+    /// @dev NOT CLAIMED, AND DELIBERATELY. `IERC7540Deposit` says a vault's `deposit`/`mint`
+    /// claim asynchronous requests; here the two-argument forms mint synchronously and only the
+    /// three-argument overloads claim. Advertising the id would publish a surface this contract
+    /// only half has -- the same call made for ERC-7575.
+    function test_supportsInterface_doesNotClaimAsyncDeposit() public view {
+        // Derived rather than written down, the same way every id this contract DOES claim is:
+        // the XOR of the interface's five selectors. It comes out at 0xce3bbe50, ERC-7540's
+        // published IERC7540Deposit constant, so the derivation and the standard agree.
+        bytes4 asyncDeposit = bytes4(keccak256("requestDeposit(uint256,address,address)"))
+            ^ bytes4(keccak256("pendingDepositRequest(uint256,address)"))
+            ^ bytes4(keccak256("claimableDepositRequest(uint256,address)"))
+            ^ bytes4(keccak256("deposit(uint256,address,address)")) ^ bytes4(keccak256("mint(uint256,address,address)"));
+        assertEq(asyncDeposit, bytes4(0xce3bbe50), "the derivation matches the standard");
+        assertFalse(vault.supportsInterface(asyncDeposit), "and the async-deposit id is not advertised");
+    }
+
+    /*············································ fuzz ···········································*/
+
+    /// @dev The netting, over any request size and any NAV move between seed and request: a
+    /// pending deposit never moves the price, and the strike never moves it past rounding.
+    function testFuzz_requestAndStrikeNeverMoveThePrice(uint256 seed, uint256 request, int256 move) public {
+        seed = bound(seed, 1_000 * ONE_USDC, 500_000 * ONE_USDC);
+        request = bound(request, ONE_USDC, 500_000 * ONE_USDC);
+        // USDC-6, the unit `markNav` books in: NAV may fall by up to half or rise by up to 100%.
+        move = bound(move, -int256(seed / 2), int256(seed));
+
+        _deposit(alice, seed);
+        metaVifi.markNav(move);
+        metaVifi.setMarksDirty(true);
+
+        uint256 before = vault.sharePrice();
+        _requestDeposit(bob, request);
+        assertEq(vault.sharePrice(), before, "pending is netted out exactly");
+
+        _fulfilNext();
+        assertApproxEqAbs(vault.sharePrice(), before, 1, "and the strike mints at p");
     }
 }

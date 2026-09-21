@@ -113,6 +113,10 @@ abstract contract VifiUSDCStorage {
         uint256 pE; // WAD USDC/share, canon's p_E = N(t_f)/s(t_f)
         uint256 obligation; // USDC-6 NET payable, struck once
         uint256 paid; // USDC-6 cumulatively committed to this epoch
+        // The deposit batch. Appended, not interleaved: the redemption fields above keep their
+        // positions, and a fresh deployment is the only one this layout has ever had.
+        uint256 assetsRequested; // USDC-6 NET of entry fee, requested in this epoch's window
+        uint256 depositShares; // shares minted for the whole deposit batch, struck once
     }
 
     mapping(uint64 => Epoch) internal epochs;
@@ -151,6 +155,29 @@ abstract contract VifiUSDCStorage {
     /// nonzero, but written whenever either time-based fee is, so switching one on cannot bill
     /// for the dormant stretch behind it.
     uint64 internal lastFeeAccrual;
+
+    /// @notice USDC-6 already in `A_U` for deposit requests whose shares do not exist yet.
+    /// @dev THE MIRROR OF `outstandingObligation`, AND NETTED OUT OF `N_live` FOR THE SAME
+    /// REASON. A requested deposit's dollars reach the float at request time -- stakes fund
+    /// unstakes, and this contract holds no USDC outside a settlement (INV3) -- but its shares
+    /// are minted only at the next epoch's strike. Between the two, `nav()` counts dollars no
+    /// share is backed by; pricing off the gross number would hand them to the existing holders.
+    /// Netting them out is what makes the strike's mint leave `p` unchanged:
+    /// `(N_live + D)/(s + D/p) = p`.
+    uint256 internal pendingDepositAssets;
+
+    /// @notice `(epoch, controller) => net USDC-6 requested`.
+    mapping(uint64 => mapping(address => uint256)) internal depositRequested;
+
+    /// @notice `(epoch, controller) => shares already claimed out of that batch`.
+    mapping(uint64 => mapping(address => uint256)) internal depositClaimed;
+
+    /// @notice Per controller, the epochs it has deposit requests in, oldest first.
+    /// @dev The deposit side's own copy of the redeem side's `controllerEpochs`/`claimHead`
+    /// pair, so a claim never loops over controllers and never re-scans a settled epoch.
+    mapping(address => uint64[]) internal depositEpochs;
+    mapping(address => uint256) internal depositClaimHead;
+    mapping(uint64 => mapping(address => bool)) internal depositQueued;
 
     /// @dev The constructor lives here because this is where the immutables are declared, and
     /// Solidity only lets the declaring contract assign them. The input validation comes with it:
