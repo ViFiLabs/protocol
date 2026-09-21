@@ -65,6 +65,17 @@ interface IRouterSwapExactOut {
     function swapFForRExactOut(bytes32 id, uint256 rOut, uint256 maxFIn) external returns (uint256 fIn);
 }
 
+/// @notice The one thing the core needs from the vpAMM door: whether an unprivileged caller
+/// moved a pool's price in this block. Declared inline for the same reason as the two above.
+/// @dev THE HOOK READS THE CORE AND THE CORE READS THE HOOK, AND THE CYCLE IS BROKEN BY THE
+/// REGISTRY RATHER THAN BY A SECOND BINDING. `VpammHook` takes the core as a constructor
+/// immutable; the core finds the hook at `c.vpammKey.hooks`, which the bound factory wrote when
+/// it opened the pool. So neither contract needs a setter pointing at the other, and a currency
+/// whose pool predates the hook carries `address(0)` there and answers for itself.
+interface IVpammMoveRecord {
+    function movedThisBlock(PoolId id) external view returns (bool);
+}
+
 // USDC's 6-dp escrow domain against the 18-dp domain both token legs and every canon quantity
 // live in. This file holds the number because it is the file the domain belongs to -- every
 // floor and every widening in the contract below is taken against it.
@@ -668,6 +679,9 @@ contract MetaVifi is IMetaVifi {
     /// @dev A DIVISOR RATHER THAN BASIS POINTS because it is a compiled constant and not a
     /// parameter. Canon fixes this number; the Curator's settable floor sits above it.
     uint256 internal constant BUFFER_FLOOR_DIVISOR = 100;
+
+    /// @notice Namespace for the per-pool transient vpAMM swap window. See `_vpammWindowSlot`.
+    bytes32 internal constant VPAMM_WINDOW_NAMESPACE = keccak256("vifi.vpamm.window");
 
     /// @notice `vifiUSDC`, the only address allowed to call putFloat/drawFloat and
     /// accrueManagerFee. Zero until setVault binds it.
@@ -1355,7 +1369,13 @@ contract MetaVifi is IMetaVifi {
         (uint256 mintedF, uint256 mintedR, Currency storage c) = _mint(id, usdcIn);
 
         IERC20(address(c.rt)).forceApprove(router, mintedR);
+        // THE WINDOW IS OPENED AROUND THE CALL AND CLOSED IMMEDIATELY AFTER IT. `VpammHook`
+        // refuses any swap on this pool outside it, and authorization therefore travels with
+        // this call rather than with the identity of whoever holds v4's lock -- which is the
+        // whole point, since `ViFiRouter` is permissionless and carries no trust.
+        _setVpammWindow(c.vpammKey.toId(), true);
         uint256 swapF = IRouterSwap(router).swapRForF(id, mintedR);
+        _setVpammWindow(c.vpammKey.toId(), false);
 
         c.zR -= mintedR; // Delta_R leaves the parked book for the pool
         c.zF += swapF; // Delta^swap_F arrives from Y_F
@@ -1493,7 +1513,10 @@ contract MetaVifi is IMetaVifi {
         IERC20(address(c.ft)).safeTransferFrom(msg.sender, address(this), exitF);
 
         IERC20(address(c.ft)).forceApprove(router, type(uint256).max);
+        // The exit leg's window, on the same argument as `expansion`'s above.
+        _setVpammWindow(c.vpammKey.toId(), true);
         uint256 fIn = IRouterSwapExactOut(router).swapFForRExactOut(id, optR, exitF);
+        _setVpammWindow(c.vpammKey.toId(), false);
         IERC20(address(c.ft)).forceApprove(router, 0);
 
         uint256 available = exitF - fIn; // Delta_F*; exitF >= fIn is the router's own MaxFInExceeded
@@ -3240,6 +3263,51 @@ contract MetaVifi is IMetaVifi {
     /// reservations bound on `unreservedFloat()` for the same reason -- none of them is a
     /// deployment, and bricking a swap's friction booking on a low float would be a liveness
     /// bug bought for nothing.
+    /// @notice Is a swap on `id`'s vpAMM authorized right now? `VpammHook`'s gate reads this.
+    /// @dev TRANSIENT (EIP-1153) AND KEYED BY POOL. It must not survive the transaction that
+    /// opened it, which is what makes a forgotten close a failed swap rather than a permanently
+    /// open door; and it must be per-pool, or one authorized leg would carry an unrelated
+    /// second pool's swap through the door inside the same transaction.
+    function vpammSwapAuthorized(PoolId id) external view returns (bool open) {
+        bytes32 slot = _vpammWindowSlot(id);
+        assembly ("memory-safe") {
+            open := tload(slot)
+        }
+    }
+
+    /// @notice Canon Remark 8a's observation gate, per currency: may this currency's marks be
+    /// read as clean in this block?
+    /// @dev FALSE FOR A POOL THAT IS NOT BEHIND THE DOOR, which is the case that makes this a
+    /// real question rather than a constant. `VpammHook` refuses every unprivileged swap, so on
+    /// a hooked pool no unprivileged move can land; a vpAMM created before the hook, or missed
+    /// at migration, has nothing in front of it and must answer false. The door is only as
+    /// complete as the migration, and this is what makes an incomplete migration safe rather
+    /// than silently unprotected.
+    /// @dev THE HOOK ADDRESS COMES OFF THE REGISTRY ENTRY, so it is as trustworthy as the bound
+    /// factory that wrote it -- `registerCurrency` is `onlyFactory` and `setFactory` is
+    /// one-shot and `onlyGovernance`. That is the same trust the rest of the entry already
+    /// carries; it is stated here because this function calls the address rather than only
+    /// storing it.
+    function marksClean(bytes32 id) external view returns (bool) {
+        Currency storage c = _currency(id);
+        address hook = address(c.vpammKey.hooks);
+        if (hook == address(0)) return false;
+        return !IVpammMoveRecord(hook).movedThisBlock(c.vpammKey.toId());
+    }
+
+    /// @dev One transient slot per pool, namespaced so it can never collide with anything else
+    /// this contract may later put in transient storage.
+    function _vpammWindowSlot(PoolId id) private pure returns (bytes32) {
+        return keccak256(abi.encode(VPAMM_WINDOW_NAMESPACE, id));
+    }
+
+    function _setVpammWindow(PoolId id, bool open) private {
+        bytes32 slot = _vpammWindowSlot(id);
+        assembly ("memory-safe") {
+            tstore(slot, open)
+        }
+    }
+
     function deployableFloat() public view returns (uint256) {
         uint256 free = unreservedFloat();
         uint256 floor_ = bufferFloor();
