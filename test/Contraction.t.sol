@@ -4,6 +4,7 @@ pragma solidity 0.8.30;
 import {ForkFixture} from "./ForkFixture.sol";
 import {Addresses} from "src/Addresses.sol";
 import {MetaVifi} from "src/MetaVifi.sol";
+import {VpammSwapLib} from "src/lib/VpammSwapLib.sol";
 import {MetaVifiHarness} from "./MetaVifiHarness.sol";
 import {ViFiFactory} from "src/ViFiFactory.sol";
 import {ViFiRouter} from "src/ViFiRouter.sol";
@@ -365,12 +366,14 @@ contract ContractionTest is ForkFixture {
         vm.stopPrank();
     }
 
-    /// @dev Reads the router's OWN short-fill numbers off a throwaway snapshot, the same
-    /// "probe the pool, then replay for real" shape `Router.t.sol`'s
-    /// `test_swapFForRExactOut_refusesAboveMaxFIn` uses for `MaxFInExceeded` -- the
+    /// @dev Reads the swap leg's OWN short-fill numbers off a throwaway snapshot -- the
     /// alternative to hardcoding a v4-internal number nothing else in this file computes.
     /// Reverts the probe's own state before returning, so the caller replays from a clean
     /// pool.
+    /// @dev IT PROBES THE CORE'S OWN LEG, not the router's. `contraction` swaps through
+    /// `VpammSwapLib` now, so the error the probe has to catch is that library's
+    /// `IncompleteFill` and the caller has to be the core -- which the harness's
+    /// `exposed_swapVpamm` is, since a delegatecalled library runs as `address(this)`.
     function _probeIncompleteFill(bytes32 id, uint256 rOut) internal returns (uint256 filled, uint256 requested) {
         uint256 snap = vm.snapshotState();
         // `contraction` would hold this much FT by the time it calls the swap (it pulls
@@ -378,11 +381,9 @@ contract ContractionTest is ForkFixture {
         // SAME failure, not `ERC20InsufficientBalance` on the way there.
         _fundCoreWithFt(id, PARTIAL_FILL_EXIT_F);
         MetaVifi.Currency memory c = meta.currency(id);
-        vm.prank(address(meta));
-        IERC20(address(c.ft)).approve(address(router), type(uint256).max);
 
-        vm.prank(address(meta));
-        try router.swapFForRExactOut(id, rOut, type(uint256).max) returns (uint256) {
+        // forge-lint: disable-next-line(unsafe-typecast) , rOut is an 18-dp token amount
+        try meta.exposed_swapVpamm(id, c.ftIsCurrency0, int256(rOut)) returns (uint256, uint256) {
             revert("probe: expected a partial fill, the swap filled completely");
         } catch (bytes memory reason) {
             bytes4 selector;
@@ -393,7 +394,7 @@ contract ContractionTest is ForkFixture {
                 filled := mload(add(reason, 0x24))
                 requested := mload(add(reason, 0x44))
             }
-            require(selector == ViFiRouter.IncompleteFill.selector, "probe: reverted for a different reason");
+            require(selector == VpammSwapLib.IncompleteFill.selector, "probe: reverted for a different reason");
         }
         vm.revertToState(snap);
     }

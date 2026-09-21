@@ -63,9 +63,7 @@ contract ViFiRouter is IUnlockCallback {
         address swapper;
     }
 
-    error NotMetaVifi();
     error NotPoolManager();
-    error MaxFInExceeded(uint256 fIn, uint256 maxFIn);
     error IncompleteFill(uint256 filled, uint256 requested);
     error ZeroMetaVifi();
     error SlippageExceeded(uint256 out, uint256 minOut);
@@ -78,19 +76,10 @@ contract ViFiRouter is IUnlockCallback {
     /// only address they ever pay a swap's cost to or deliver its proceeds to.
     address internal immutable metaVifi;
 
-    /// @notice Gates both swap executors to the bound core, mirroring `MetaVifi.onlyRouter`
-    /// exactly — checked before the body, so a call from anywhere else answers `NotMetaVifi`
-    /// rather than whatever `MetaVifi.currency` would have said about an id it never looked
-    /// up.
-    modifier onlyMetaVifi() {
-        if (msg.sender != metaVifi) revert NotMetaVifi();
-        _;
-    }
-
     /// @dev `metaVifi_` is guarded and `poolManager_` is not, and the difference is what each
-    /// address does here. `metaVifi_` is immutable and privilege-gating — `onlyMetaVifi` can never be
-    /// satisfied again if it started at zero, permanently bricking the contract — the same
-    /// reasoning `BaseAYCAdapter` guards its own `metaVifi_` on. `poolManager_` gates nothing; a
+    /// address does here. `metaVifi_` is immutable and is what every route calls into; a zero
+    /// address would permanently brick the contract — the same reasoning `BaseAYCAdapter`
+    /// guards its own `metaVifi_` on. `poolManager_` gates nothing; a
     /// wrong value fails loudly the first time any executor tries to unlock it, the same
     /// posture `MetaVifi`'s own constructor already takes on the rented infra it stores.
     constructor(address poolManager_, address metaVifi_) {
@@ -102,9 +91,7 @@ contract ViFiRouter is IUnlockCallback {
     /// @notice The whole round trip's entry leg: USDC in, `id`'s fiat (`rwaFiat`) out to `to`.
     /// Canon's P1 entry (`expansion`) mints and forward-swaps to FT, then this hop sells that
     /// FT into the ssAMM for `rwaFiat`. Permissionless — anyone may call this for anyone.
-    /// @dev PULLS `usdcIn` FROM THE CALLER FIRST, unlike `swapRForF`/`swapFForRExactOut`
-    /// below. Those two run gated `onlyMetaVifi`, so `metaVifi` has already moved the money into
-    /// place before calling either; this function is `expansion`'s CALLER, and `expansion`'s own
+    /// @dev PULLS `usdcIn` FROM THE CALLER FIRST. This function is `expansion`'s CALLER, and `expansion`'s own
     /// `_mint` pulls its `usdcIn` off `msg.sender` (`MetaVifi._mint`), which from inside
     /// `MetaVifi` is this contract, not the end user. So this contract must hold `usdcIn`
     /// and have approved `metaVifi` for it before ever calling `expansion` — read off `MetaVifi
@@ -116,14 +103,14 @@ contract ViFiRouter is IUnlockCallback {
     /// checked against the FINAL output, never an intermediate leg.
     /// @dev THE SSAMM LEG REUSES `_swapExactly`/`_settle`/`_take` UNCHANGED IN SHAPE,
     /// on `c.ssammKey` instead of `c.vpammKey` and with `address(this)` as the `swapper`
-    /// instead of `metaVifi` — mechanically the same `poolManager.swap` `swapRForF` below runs
+    /// instead of `metaVifi` — mechanically the same `poolManager.swap` `VpammSwapLib` runs
     /// (`SSAMMHook.beforeSwap` prices it via `beforeSwapReturnDelta` against the hook's own
     /// reserves rather than tick liquidity, but that is `Pool.swap`'s concern, not this
     /// contract's). `zeroForOne` is computed from the two addresses directly — unlike
     /// `vpammKey`, the registry stores no `ftIsCurrency0` twin for `ssammKey`
     /// (`MetaVifi.registerCurrency` does the same comparison at registration to check the
     /// key).
-    /// @dev ASSERTS THE SSAMM LEG FILLED EXACTLY, the same defensive posture `swapRForF`
+    /// @dev ASSERTS THE SSAMM LEG FILLED EXACTLY, the same defensive posture `VpammSwapLib`
     /// takes on the vpAMM leg — `SSAMMHook.beforeSwap` returns the specified delta as exactly
     /// `-amountSpecified` (`SSAMMHook.sol:409-412`), so a short fill is not a documented
     /// possibility here the way `Pool.swap`'s price-limit early exit is, but `expansion` swaps
@@ -137,8 +124,8 @@ contract ViFiRouter is IUnlockCallback {
     /// front, rather than left to whatever downstream call happens to catch them today.
     /// Verified rather than assumed (measured on this fixture, guards removed): a zero
     /// `usdcIn` does NOT succeed as a no-op — `expansion`'s own `_mint` mints and moves nothing
-    /// and returns successfully, but `expansion`'s OWN internal vpAMM leg then calls
-    /// `swapRForF(id, 0)`, and `PoolManager.swap` itself refuses any zero-amount swap
+    /// and returns successfully, but `expansion`'s OWN internal vpAMM leg then swaps zero,
+    /// and `PoolManager.swap` itself refuses any zero-amount swap
     /// (`SwapAmountCannotBeZero`, `lib/v4-core/src/PoolManager.sol:191`) before either pool's
     /// hook ever runs — so it already reverts, just LATE, after the whole pull-and-approve
     /// dance above has run, and with v4's own generic selector rather than a router-level
@@ -176,7 +163,7 @@ contract ViFiRouter is IUnlockCallback {
     /// FT, so `zeroForOne` is true exactly when `rwaFiat` sorts first.
     /// @dev The FT the ssAMM hop returns is approved to `metaVifi` for EXACTLY `ftIn`, never
     /// `type(uint256).max` — unlike `contraction`'s own approval of this contract (which caps
-    /// at the swap's real cost by a NAMED error, `MaxFInExceeded`), `contraction` pulls the
+    /// at the swap's real cost by a NAMED error, `MetaVifi.MaxFInExceeded`), `contraction` pulls the
     /// whole of its `exitF` argument unconditionally (`MetaVifi.contraction`), so there is no
     /// later check here an unlimited approval would be protecting against.
     /// @dev FRE-PI's R step, the mirror of `usdcToFiat`'s: `fiatIn == 0` and
@@ -203,55 +190,6 @@ contract ViFiRouter is IUnlockCallback {
         if (usdcOut < minUsdcOut) revert SlippageExceeded(usdcOut, minUsdcOut);
     }
 
-    /// @notice Exact-input. Swaps `rIn` of the currency's RT forward through the vpAMM for FT.
-    /// Canon's P1 swap leg: `Delta^swap_F = Y_F * Delta_R / (X_R + Delta_R)`.
-    /// @dev Pulls `rIn` from `metaVifi` inside `_settle`, not up front — `metaVifi` must have
-    /// approved this contract for at least `rIn` before calling, the same shape `usdcToFiat`
-    /// approves `metaVifi` for the USDC behind `expansion`.
-    /// @dev ASSERTS THE FILL RATHER THAN TRUSTING IT. `Pool.swap` can return short of an
-    /// exact-input amount: it exits its loop the moment price reaches `sqrtPriceLimitX96`
-    /// (`lib/v4-core/src/libraries/Pool.sol:344`) and books
-    /// `amountSpecified - amountSpecifiedRemaining` rather than reverting
-    /// (`lib/v4-core/src/libraries/Pool.sol:451-458`) — reachable on a small-liquidity pool
-    /// even with `_priceLimit`'s MIN/MAX bound. `expansion` swaps ALL the R it just
-    /// minted, so a short fill would leave unswapped R sitting on `metaVifi` with no signal;
-    /// `IncompleteFill` makes that a revert instead of a silently smaller `fOut`.
-    function swapRForF(bytes32 id, uint256 rIn) external onlyMetaVifi returns (uint256 fOut) {
-        MetaVifi.Currency memory c = MetaVifi(metaVifi).currency(id);
-        // Giving R, taking F: R is the input leg, so zeroForOne names R's own side of the
-        // pair — true when RT is currency0, i.e. exactly when FT is not.
-        bool zeroForOne = !c.ftIsCurrency0;
-        // forge-lint: disable-next-line(unsafe-typecast) , rIn is an 18-dp token amount, orders of magnitude under type(int256).max
-        (, fOut) = _swapExactly(c.vpammKey, zeroForOne, -int256(rIn), metaVifi);
-    }
-
-    /// @notice Exact-output. Buys exactly `rOut` of the currency's RT from the vpAMM,
-    /// spending at most `maxFIn` of FT. Canon's P2 swap leg, where `ExitMath.optimalR` (task
-    /// 3) has already fixed the R the exit needs to exercise.
-    /// @dev `maxFIn` cannot be checked before the swap runs — the whole point of an
-    /// exact-output route is that the input is what falls out of it — so this is a Protocol
-    /// invariant assertion at the END of the call (FRE-PI's P step), not a Requirement at the
-    /// top of it. `metaVifi` must have approved this contract for at least `maxFIn` of FT before
-    /// calling; `_settle` pulls only the real cost, never the whole allowance.
-    /// @dev ASSERTS THE FILL BEFORE CHECKING THE COST. `Pool.swap` can deliver less than
-    /// `rOut`: it exits its loop the moment price reaches `sqrtPriceLimitX96`
-    /// (`lib/v4-core/src/libraries/Pool.sol:344`) and books the specified side short rather
-    /// than reverting (`:451-458`). `_priceLimit`'s MIN/MAX bound does not prevent this on a
-    /// small enough pool — it is only out of reach at THIS fixture's liquidity because
-    /// `amountCalculated.toInt128()` overflows first. A short fill would still pass `fIn <=
-    /// maxFIn` (less R costs less F), so `IncompleteFill` is the guard that actually catches
-    /// it; `contraction` needs the real `rOut` or its VARQ redemption books the wrong
-    /// `Delta_U`.
-    function swapFForRExactOut(bytes32 id, uint256 rOut, uint256 maxFIn) external onlyMetaVifi returns (uint256 fIn) {
-        MetaVifi.Currency memory c = MetaVifi(metaVifi).currency(id);
-        // Giving F, taking R: F is the input leg, so zeroForOne names F's own side of the
-        // pair — true exactly when FT is currency0.
-        bool zeroForOne = c.ftIsCurrency0;
-        // forge-lint: disable-next-line(unsafe-typecast) , rOut is an 18-dp token amount, orders of magnitude under type(int256).max
-        (fIn,) = _swapExactly(c.vpammKey, zeroForOne, int256(rOut), metaVifi);
-        if (fIn > maxFIn) revert MaxFInExceeded(fIn, maxFIn);
-    }
-
     /// @notice v4's settlement callback: runs the one swap the unlocking function queued and
     /// squares up both legs of the pool.
     /// @dev Only the PoolManager may call this, and only ever inside a lock it has already
@@ -272,13 +210,13 @@ contract ViFiRouter is IUnlockCallback {
     /// `zeroForOne` and the sign the caller already applied to `amountSpecified`, the price
     /// bounded by `_priceLimit`, the swap run through the lock, and the SPECIFIED leg asserted
     /// to have filled exactly. Each site keeps only the checks that are genuinely its own —
-    /// `usdcToFiat`'s `SlippageExceeded`, `swapFForRExactOut`'s `MaxFInExceeded` — and both
-    /// still run AFTER this, in the order they did when the block was written out four times.
+    /// `usdcToFiat`'s `SlippageExceeded`, `contraction`'s `MaxFInExceeded` — and both
+    /// still run AFTER this.
     /// @dev THE FILL ASSERT IS ONE PREDICATE, NOT FOUR. On an exact-input swap (negative
     /// `amountSpecified`) the specified leg is what was `paid`; on an exact-output swap
     /// (positive) it is what was `received`. Both say "the specified leg filled exactly" and
     /// both revert the same `IncompleteFill(filled, requested)`, which is the whole of what the
-    /// four sites were writing out. See `swapRForF`'s and `swapFForRExactOut`'s own docblocks
+    /// sites were writing out. See `VpammSwapLib.swapExactly`'s own docblock
     /// for WHY the assert is needed at all — `Pool.swap` books a short fill rather than
     /// reverting when price reaches the limit — and `usdcToFiat`'s for why it is cheap
     /// insurance rather than a restated risk on the ssAMM leg.
@@ -371,7 +309,7 @@ contract ViFiRouter is IUnlockCallback {
     /// (`lib/v4-core/src/libraries/Pool.sol`), which is concrete proof this argument is not a
     /// guarantee a caller can lean on — a route that trusted it for protection would have NO
     /// slippage protection at all. The real bound on the vpAMM legs is
-    /// `maxFIn` (`swapFForRExactOut`); on the ssAMM leg it is not even reached (`SSAMMHook`'s
+    /// `maxFIn` (`MetaVifi.contraction`); on the ssAMM leg it is not even reached (`SSAMMHook`'s
     /// own docblock on `beforeSwap`, `SSAMMHook.sol:363-365`); the composed route's real
     /// bound is `usdcToFiat`/`fiatToUsdc`'s own `minFiatOut`/`minUsdcOut`.
     function _priceLimit(bool zeroForOne) internal pure returns (uint160) {

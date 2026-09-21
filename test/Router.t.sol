@@ -15,8 +15,12 @@ import {IPoolManager} from "v4-core/src/interfaces/IPoolManager.sol";
 import {Hooks} from "v4-core/src/libraries/Hooks.sol";
 import {HookMiner} from "v4-periphery/test/shared/HookMiner.sol";
 
-/// @notice `ViFiRouter`'s two core-gated vpAMM swap executors -- the acyclic half of the router
-/// `expansion`/`contraction` will call.
+/// @notice `ViFiRouter`'s construction and its lock discipline.
+/// @dev THE TWO vpAMM EXECUTORS ARE GONE AND SO ARE THEIR TESTS. `swapRForF` and
+/// `swapFForRExactOut` were the router's core-gated executors; the core holds v4's lock for its
+/// own vpAMM legs now, which is what lets `VpammHook`'s door be a comparison against an
+/// immutable rather than a trust assumption in this permissionless contract. The behaviour they
+/// pinned moved to `VpammSwapLib.t.sol`; what stays here is the router's own.
 /// @dev The fixture is `Mint.t.sol`'s, with one change: a REAL `ViFiRouter` is bound where
 /// that fixture uses `makeAddr("router")`. `expansion`/`contraction` do not exist yet, so every
 /// test below drives the executors the way custody eventually will -- `vm.prank(address(meta))`
@@ -94,174 +98,6 @@ contract RouterTest is ForkFixture {
                 vpammTickSpacing: VPAMM_TICK_SPACING
             })
         );
-    }
-
-    /// @dev The real mint leg, router-gated and driven as the bound router -- exactly how
-    /// `expansion` will get R and F onto the core's own balance before ever calling the swap
-    /// executors below. Parks `usdcIn * O_R` of FT and `usdcIn` (scaled to WAD) of RT
-    /// directly onto `address(meta)`.
-    function _mintOntoCore(bytes32 id, uint256 usdcIn) internal {
-        fundUSDC(address(router), usdcIn);
-        vm.startPrank(address(router));
-        IERC20(Addresses.USDC).approve(address(meta), usdcIn);
-        meta.exposed_mint(id, usdcIn);
-        vm.stopPrank();
-    }
-
-    /// @dev The token move the core would make before calling `swapRForF`: approve the
-    /// router for the R it is about to offer. Split into its own helper because both the
-    /// happy path and the non-core revert test need the approval to exist -- the guard under
-    /// test is the caller check, not a missing allowance.
-    function _approveR(MetaVifi.Currency memory c, uint256 amount) internal {
-        vm.prank(address(meta));
-        c.rt.approve(address(router), amount);
-    }
-
-    function _approveF(MetaVifi.Currency memory c, uint256 amount) internal {
-        vm.prank(address(meta));
-        c.ft.approve(address(router), amount);
-    }
-
-    /// @notice The swap agrees with the constant-product formula read off the pool's own
-    /// live reserves, not off the parked ledgers -- `X_R`/`Y_F` are read as `RT`/`FT`
-    /// balances of the `PoolManager`. RT is exact by construction (the ssAMM never touches
-    /// RT); the FT read is a proxy that happens to be exact HERE because this fixture never
-    /// seeds the ssAMM, which would also hold FT against `rwaFiat`
-    /// (`ViFiFactory.sol:277-283`) -- if a future fixture seeds both pools, this read would
-    /// need to switch to the vpAMM position's own accounting the way `MetaVifi._marks` does
-    /// (`src/MetaVifi.sol:2724-2740`). This is still the assertion that distinguishes a working
-    /// swap from one that returns zero, or one that quietly used the wrong reserve.
-    /// @dev NOT an exact match, and that is v4, not this contract. `Pool.swap` prices through
-    /// `SqrtPriceMath` -- deriving a new sqrt price from the input, then the output from the
-    /// sqrt-price delta -- which is mathematically equivalent to `y*dx/(x+dx)` only in the
-    /// continuous limit; the Q96 fixed-point rounding at each of those two steps leaves a
-    /// small residue a literal integer division does not carry. Measured on this fixture:
-    /// 27,992 wei short of the naive formula on a ~6.53e22 result, a relative error of
-    /// ~4.3e-19, short, consistent with rounding favoring the pool. The bound below (1e8) is
-    /// still over 3,500x that residue -- enough to survive a change in genesis sizing without
-    /// being wide enough to hide a wrong formula (a 1-pip fee alone would miss by 6.5e16, and
-    /// reading the wrong reserve or the wrong direction misses by orders of magnitude more).
-    function test_swapRForF_returnsTheConstantProductAmount() public {
-        bytes32 id = _createNgn();
-        _mintOntoCore(id, MINT_IN);
-        MetaVifi.Currency memory c = meta.currency(id);
-
-        uint256 rIn = 1_000e18;
-        uint256 xR = c.rt.balanceOf(Addresses.POOL_MANAGER);
-        uint256 yF = c.ft.balanceOf(Addresses.POOL_MANAGER);
-        uint256 expectedFOut = Math.mulDiv(yF, rIn, xR + rIn);
-
-        _approveR(c, rIn);
-        vm.prank(address(meta));
-        uint256 fOut = router.swapRForF(id, rIn);
-
-        assertGt(fOut, 0, "the swap actually moved F, not a zero-value no-op");
-        assertApproxEqAbs(
-            fOut,
-            expectedFOut,
-            1e8,
-            "fOut matches Y_F * rIn / (X_R + rIn) off the live reserves, up to v4's own sqrt-price rounding"
-        );
-    }
-
-    /// @notice THE ROUTER HOLDS NOTHING AT REST, over real balances: the router ends the call
-    /// holding neither leg of the pair it just swapped. Proven to have teeth by mutation:
-    /// forwarding one wei less of F than the pool credited fails this assertion.
-    /// @dev A zero balance on the router is necessary but not sufficient -- `_take` paying a
-    /// wrong third party would also leave the router at zero, so the core's own balance is
-    /// asserted too, closing the gap `test_swapFForRExactOut_deliversExactlyTheRequestedR`
-    /// leaves open on the other direction.
-    function test_swapRForF_holdsNothingAtRest() public {
-        bytes32 id = _createNgn();
-        _mintOntoCore(id, MINT_IN);
-        MetaVifi.Currency memory c = meta.currency(id);
-
-        uint256 rIn = 1_000e18;
-        _approveR(c, rIn);
-        uint256 fBefore = c.ft.balanceOf(address(meta));
-
-        vm.prank(address(meta));
-        uint256 fOut = router.swapRForF(id, rIn);
-
-        assertEq(c.rt.balanceOf(address(router)), 0, "no R left behind");
-        assertEq(c.ft.balanceOf(address(router)), 0, "no F left behind");
-        assertEq(c.ft.balanceOf(address(meta)) - fBefore, fOut, "the core received every unit the swap returned");
-    }
-
-    /// @notice Exact-output delivers exactly `rOut`, not approximately -- checked on the
-    /// core's own balance, since `_take` pays `metaVifi` directly rather than routing the
-    /// proceeds back through this contract.
-    function test_swapFForRExactOut_deliversExactlyTheRequestedR() public {
-        bytes32 id = _createNgn();
-        _mintOntoCore(id, MINT_IN);
-        MetaVifi.Currency memory c = meta.currency(id);
-
-        uint256 rOut = 500e18;
-        _approveF(c, type(uint256).max);
-        uint256 rBefore = c.rt.balanceOf(address(meta));
-
-        vm.prank(address(meta));
-        uint256 fIn = router.swapFForRExactOut(id, rOut, type(uint256).max);
-
-        assertGt(fIn, 0, "the swap actually charged F, not a zero-cost no-op");
-        assertEq(c.rt.balanceOf(address(meta)) - rBefore, rOut, "the core received exactly rOut, not approximately");
-    }
-
-    /// @notice Setting `maxFIn` one unit under the route's real cost refuses the swap by the
-    /// named selector, with the exact cost pinned in the error -- never a bare
-    /// `vm.expectRevert()`. `maxFIn` is INCLUSIVE: a route costing exactly the bound succeeds
-    /// -- the boundary a bare `tooLow` case does not pin, since `>` and `>=` both refuse one
-    /// unit under the real cost.
-    /// @dev The real cost is discovered by executing the swap once against a snapshot and
-    /// reverting the state, then replaying it for real against bounds pinned to that cost.
-    /// Hardcoding an assumed cost would test this contract's arithmetic against itself;
-    /// probing the pool is what makes this the pool's own number.
-    function test_swapFForRExactOut_refusesAboveMaxFIn() public {
-        bytes32 id = _createNgn();
-        _mintOntoCore(id, MINT_IN);
-        MetaVifi.Currency memory c = meta.currency(id);
-        uint256 rOut = 500e18;
-        _approveF(c, type(uint256).max);
-
-        uint256 snapshot = vm.snapshotState();
-        vm.prank(address(meta));
-        uint256 realCost = router.swapFForRExactOut(id, rOut, type(uint256).max);
-        vm.revertToState(snapshot);
-
-        uint256 tooLow = realCost - 1;
-        vm.prank(address(meta));
-        vm.expectRevert(abi.encodeWithSelector(ViFiRouter.MaxFInExceeded.selector, realCost, tooLow));
-        router.swapFForRExactOut(id, rOut, tooLow);
-
-        vm.prank(address(meta));
-        uint256 fIn = router.swapFForRExactOut(id, rOut, realCost);
-        assertEq(fIn, realCost, "maxFIn is inclusive: a route costing exactly the bound is accepted");
-    }
-
-    /// @notice `onlyMetaVifi` refuses a caller that is not the bound `MetaVifi`, by the named
-    /// selector -- the router's mirror of `MetaVifi.onlyRouter`.
-    function test_swapRForF_refusesANonCoreCaller() public {
-        bytes32 id = _createNgn();
-        _mintOntoCore(id, MINT_IN);
-        MetaVifi.Currency memory c = meta.currency(id);
-        uint256 rIn = 1_000e18;
-        _approveR(c, rIn);
-
-        vm.expectRevert(ViFiRouter.NotMetaVifi.selector);
-        router.swapRForF(id, rIn);
-    }
-
-    /// @notice The same gate on the exact-output executor -- `onlyMetaVifi` is applied
-    /// independently to each function, so each earns its own coverage rather than trusting
-    /// the sibling test above to stand in for it.
-    function test_swapFForRExactOut_refusesANonCoreCaller() public {
-        bytes32 id = _createNgn();
-        _mintOntoCore(id, MINT_IN);
-        MetaVifi.Currency memory c = meta.currency(id);
-        _approveF(c, type(uint256).max);
-
-        vm.expectRevert(ViFiRouter.NotMetaVifi.selector);
-        router.swapFForRExactOut(id, 500e18, type(uint256).max);
     }
 
     /// @notice `unlockCallback` is external, so a direct call from anywhere but the bound
