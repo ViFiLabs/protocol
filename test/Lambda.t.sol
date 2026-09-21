@@ -40,7 +40,7 @@ import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
 /// both views, so nothing on the issuance path ever asserted it: while the rule was
 /// unbudgeted, an expansion one raw USDC unit past `C_U/(lambda-1)` COMMITTED, left
 /// `S_R > S_U`, and reverted `HeadroomNegative` out of both views permanently -- `navL()`
-/// included, which is what `MetaVifiFloatStrategy._harvestAndReport` returns, so the vifiUSDC
+/// included, and `nav()` with it, which is what `VifiUSDC` prices against, so the vifiUSDC
 /// valuation bricked with it and no un-mint existed. The budget tests below are written as
 /// LIVENESS tests for that reason: each one reads `navL()` after the trade it makes.
 contract LambdaTest is ForkFixture {
@@ -536,8 +536,8 @@ contract LambdaTest is ForkFixture {
     /// `navL()` and `cU(id)` down with `HeadroomNegative` for good.
     /// @dev `navL()` IS READ FIRST, BEFORE `cU(id)`, and the order is the whole design of
     /// this test. Both views reach `_headroom`, so either would die under the mutation; only
-    /// this order makes the failure name the number `MetaVifiFloatStrategy._harvestAndReport`
-    /// returns, which is where the bug would actually have been felt.
+    /// this order makes the failure name the number `VifiUSDC` prices every share against,
+    /// which is where the bug would actually have been felt.
     /// @dev THREE TIMES THE CAP, not one unit past it. One unit past is the minimum that
     /// breaks the unguarded build and would be the sharper regression test if the split were
     /// merely inexact; what is being defended here is that arbitrarily large trades are safe,

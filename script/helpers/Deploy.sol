@@ -710,7 +710,7 @@ library Deploy {
     /// SEPARATE FROM `factory`: it is a second transaction, and one that must be in the same
     /// broadcast. `setVault` is Admin-gated, so a deploy that ends before it runs
     /// leaves `putFloat` callable by nobody until the Admin binds it — and since it is also
-    /// one-shot, the first strategy the Admin binds is the only one there will ever be.
+    /// one-shot, the first vifiUSDC the Admin binds is the only one there will ever be.
     /// @dev No readback of `meta.vault()`: the binder reverts
     /// `VaultAlreadySet` on a second call and `ZeroVault` on the empty one,
     /// so a successful call has already proven the write.

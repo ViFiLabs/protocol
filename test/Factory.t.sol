@@ -562,10 +562,11 @@ contract FactoryTest is ForkFixture {
     /// can claim custody at all.
     /// @dev Also pins the float accounting: aU falls by exactly the `(1-zeta)` draw while the
     /// USDC itself never moves. `navL()` now books what that draw bought —
-    /// `test_navL_sumsEveryRegisteredCurrency` here and
-    /// `test_report_booksEveryRegisteredCurrency` in `FloatStrategy.t.sol`
-    /// are where the sum over `currencyIds` is pinned, and the second is where the residual
-    /// that `navL()` still does not book is measured.
+    /// `test_navL_sumsEveryRegisteredCurrency` here is where the sum over `currencyIds` is
+    /// pinned. The residual that `navL()` does not book was measured in
+    /// `FloatStrategy.t.sol`, which went with the Yearn strategy; `B_U` is outside `N` by
+    /// Proposition 9, so what is left to assert is that both public reads project from the
+    /// same internal sum, which the test below now also pins.
     function test_createCurrency_mintsThevpAMMPositionToMetaVifi() public {
         uint256 aUBefore = meta.aU();
         bytes32 id = _createNgn();
@@ -663,6 +664,7 @@ contract FactoryTest is ForkFixture {
         uint256 expected =
             meta.aU() + _expectedBook(first, PROVISION_WAD) + _expectedBook(second, SMALL_PROVISION * 1e12);
         assertApproxEqAbs(meta.navL(), expected, 2, "navL is the float plus every registry currency's whole L-book");
+        assertEq(meta.nav() / 1e12, meta.navL(), "and nav() is the same sum, projected, over more than one entry");
         assertGt(meta.navLP(second), 0, "and the smaller currency's position is marked, not skipped");
         assertTrue(
             _expectedBook(first, PROVISION_WAD) != _expectedBook(second, SMALL_PROVISION * 1e12),

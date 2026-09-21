@@ -262,7 +262,7 @@ deploy-mocks: check-password check-sender check-rpc
 
 # Deploy the ViFi genesis set to $(CHAIN_ID), default Base Sepolia: the six
 # delegatecalled libraries, MetaVifi, the mined vpAMM door, the ViFiFactory bound to
-# it, VifiKeeper bound to the core by address (setKeeper), and the MetaVifiFloatStrategy (vifiUSDC) bound to it. The -simulate twin differs only
+# it, VifiKeeper bound to the core by address (setKeeper), and the VifiUSDC bound to it. The -simulate twin differs only
 # by omitting --broadcast; run it first. The core's escrow asset is $(USDC):
 # required where the network maps no USDC (Base Sepolia), refused where it does.
 #
@@ -348,7 +348,7 @@ fund-float-simulate: check-password check-sender check-rpc check-strategy
 #
 # 03 NEEDS A FUNDED FLOAT AND DOES NOT FUND IT. registerCurrency draws the whole
 # provision out of A_U, and the only way in is putFloat, which is
-# onlyFloatStrategy -- i.e. an LP depositing USDC into the MetaVifiFloatStrategy
+# onlyVault -- i.e. an LP depositing USDC into the VifiUSDC
 # DeployVifi printed as `vifiUSDC`, which is exactly what `fund-float` above does.
 # Run 03 against an unfunded float and it reverts DrawExceedsMax in simulation,
 # before anything is sent.
@@ -367,7 +367,7 @@ check-keeper:
 	@test -n "$$($(CAST) code $(KEEPER) --rpc-url $(RPC_URL) 2>/dev/null | sed 's/^0x//')" || { echo "error: no code at KEEPER=$(KEEPER) on chain $(CHAIN_ID) - an EOA would answer every registration call as a no-op"; exit 1; }
 
 check-strategy:
-	@test "$(STRATEGY)" != "0x0000000000000000000000000000000000000000" || { echo "error: STRATEGY unset - pass STRATEGY=<MetaVifiFloatStrategy address> (this chain's record: broadcast/DeployVifi.s.sol/$(CHAIN_ID)/run-latest.json)"; exit 1; }
+	@test "$(STRATEGY)" != "0x0000000000000000000000000000000000000000" || { echo "error: STRATEGY unset - pass STRATEGY=<VifiUSDC address> (this chain's record: broadcast/DeployVifi.s.sol/$(CHAIN_ID)/run-latest.json)"; exit 1; }
 	@test -n "$(FLOAT_ASSET)" || { echo "error: no asset() at STRATEGY=$(STRATEGY) on chain $(CHAIN_ID) - wrong address, or no code there"; exit 1; }
 
 check-rwa-fiat:

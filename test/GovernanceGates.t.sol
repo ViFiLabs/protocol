@@ -149,7 +149,7 @@ contract GovernanceGatesTest is ForkFixture {
     /// carries its governance arm's guard internally rather than in the role table.
     /// `expansion`/`contraction` are permissionless (D105): v4's lock and the callback's payment
     /// check are their guards. The float pair, `registerCurrency` and the ten keeper doors carry
-    /// POINTER gates (`onlyFloatStrategy`, `onlyFactory`, `onlyKeeper`), which are bindings rather
+    /// POINTER gates (`onlyVault`, `onlyFactory`, `onlyKeeper`), which are bindings rather
     /// than roles, so each must also be unmapped in the table (D112).
     function test_roleMatrix_everyStateChangingExternalIsClassified() public {
         string[] memory signatures = _stateChangingExternals();

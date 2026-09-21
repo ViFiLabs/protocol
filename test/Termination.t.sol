@@ -1304,9 +1304,9 @@ contract TerminationTest is ForkFixture {
     /// @dev #187, END TO END: a currency collected all the way down still answers `navL()`. This is
     /// the NORMAL terminal state of a fully-claimed VFE, not an edge case, and before the guard in
     /// `_marks` it took the whole registry down -- `pR` divides by `S_R`, OZ's `mulDiv` panics on a
-    /// zero denominator, and `navL()` enumerates every currency with no skip. `navL()` is what
-    /// `MetaVifiFloatStrategy._harvestAndReport` returns, so the panic would have been the vifiUSDC
-    /// strategy's reported share price, permanently, for every currency at once.
+    /// zero denominator, and `navL()` enumerates every currency with no skip. `navL()` is the sum
+    /// vifiUSDC prices every share against, so the panic would have been vifiUSDC's share price,
+    /// permanently, for every currency at once.
     /// @dev THE EMPTIED ENTRY CONTRIBUTES ITS SURFACED HEADROOM AND NOTHING ELSE. Each claim turns
     /// `V_R` of the R it cancelled into fresh headroom, so what stands at the end is the Vault's own
     /// residual in dollars -- real equity, which is why the entry is skipped in the MARKS and not
