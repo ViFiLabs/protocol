@@ -471,6 +471,12 @@ contract ViFiFactory {
     /// the PARALLEL price. Definition 10 seeds `Y_F = I_R * X_R`, so `rho = Y_F/X_R = I_R`
     /// and the pool must be initialised at `I_R` — not at `O_R`, which would make `D` read
     /// `2*O_R` instead of `FMR`.
+    /// @dev AN UNBOUND CORE OPENS AN UNDOORED POOL, DELIBERATELY. `vpammHook` is zero until
+    /// `setVpammHook` binds it, and a zero `hooks` field is exactly the pool shape every
+    /// currency had before the door existed. Refusing here would make the hook a hard
+    /// precondition of registering any currency at all; instead the pool is created without
+    /// one and `marksClean` reports it as unprotected, which is the honest answer and the
+    /// thing that makes an incomplete migration visible rather than silent.
     function _openVpamm(CurrencyParams calldata p, address ft, address rt)
         internal
         returns (PoolKey memory key, bool ftIsCurrency0)
@@ -484,7 +490,16 @@ contract ViFiFactory {
             rt < ft ? (V4Currency.wrap(rt), V4Currency.wrap(ft)) : (V4Currency.wrap(ft), V4Currency.wrap(rt));
         ftIsCurrency0 = V4Currency.unwrap(c0) == ft;
         key = PoolKey({
-            currency0: c0, currency1: c1, fee: p.vpammFee, tickSpacing: p.vpammTickSpacing, hooks: IHooks(address(0))
+            currency0: c0,
+            currency1: c1,
+            fee: p.vpammFee,
+            tickSpacing: p.vpammTickSpacing,
+            // THE HOOK IS READ OFF THE CORE, NOT TAKEN AS A PARAMETER OR HELD HERE. `PoolId`
+            // hashes this field, and `MetaVifi.marksClean` answers false for any entry naming
+            // anything other than the hook the core itself is bound to -- so a factory that
+            // carried its own copy could open a pool the core would then refuse to believe in.
+            // One source, and the two cannot disagree.
+            hooks: IHooks(meta.vpammHook())
         });
         poolManager.initialize(key, _sqrtPriceX96(p.premium, ftIsCurrency0));
     }

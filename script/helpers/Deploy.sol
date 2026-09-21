@@ -21,6 +21,7 @@ import {WaterfallLib} from "src/lib/WaterfallLib.sol";
 import {IPoolManager} from "v4-core/src/interfaces/IPoolManager.sol";
 import {Hooks} from "v4-core/src/libraries/Hooks.sol";
 import {HookMiner} from "v4-periphery/test/shared/HookMiner.sol";
+import {VpammHook} from "src/VpammHook.sol";
 
 /// @notice Shared deploy library: configuration resolution, construction, and the
 /// pre-broadcast guards for every ViFi deployable, one section per concern.
@@ -748,6 +749,17 @@ library Deploy {
             | Hooks.BEFORE_SWAP_FLAG | Hooks.BEFORE_SWAP_RETURNS_DELTA_FLAG
     );
 
+    /// @notice The one permission bit `VpammHook` must encode in its own address.
+    /// @dev ONE BIT, AND THE SHORTNESS IS THE POINT. `BEFORE_SWAP` and nothing else: no
+    /// `BEFORE_SWAP_RETURNS_DELTA` and no dynamic fee, so the hook can refuse a swap and can
+    /// never reprice one. A restatement rather than a read, for the same reason
+    /// `SSAMM_HOOK_FLAGS` is one -- and equally not silent if it drifts, since `BaseHook`'s
+    /// constructor validates the deployed address against `getHookPermissions`.
+    /// @dev ONE BIT ALSO MEANS THE MINE IS CHEAP. A match is one address in 2^1 at the masked
+    /// bit but must miss all thirteen others, so the expected cost is the same 2^14 as the
+    /// ssAMM's -- the limit below is shared for that reason.
+    uint160 internal constant VPAMM_HOOK_FLAGS = uint160(Hooks.BEFORE_SWAP_FLAG);
+
     /// @dev Iterations one `mineSsammHook` call may spend before giving up. Ten times the
     /// 2^14 expected cost of a single match, so an honest mine never reaches it and a search
     /// that has genuinely gone wrong still terminates.
@@ -805,6 +817,43 @@ library Deploy {
             }
         }
         revert("no hook salt in HOOK_MINE_LIMIT");
+    }
+
+    /// @notice Searches for a CREATE2 salt at which `VpammHook(poolManager, core)` lands on an
+    /// address whose bottom 14 bits are exactly `VPAMM_HOOK_FLAGS`.
+    /// @dev ONE MINE FOR THE WHOLE PROTOCOL, unlike `mineSsammHook`. `VpammHook` is a singleton
+    /// serving every vpAMM -- it holds no per-pool state and binds no `PoolKey` -- so there is
+    /// no `startSalt` cursor here and no per-currency rescan to make linear. The ssAMM needs one
+    /// hook per currency only because `BaseCustomAccounting` binds a single key one-shot.
+    /// @dev `core` IS PART OF THE INITCODE THE MINER HASHES, so a salt found against one
+    /// `MetaVifi` is worthless against another. That is the desired coupling: the hook's whole
+    /// gate is `sender == i_core`, so a hook mined for a different core would admit nobody.
+    /// @dev `deployer` IS THE SAME TRAP `mineSsammHook` documents: CREATE2 hashes the sender, so
+    /// mine against the test contract under `forge test` and `Addresses.CREATE2_PROXY` inside a
+    /// broadcast. Get it wrong and `BaseHook`'s constructor refuses the address outright.
+    function mineVpammHook(address deployer, address core) internal view returns (address hook, uint256 salt) {
+        bytes memory initcode = abi.encodePacked(type(VpammHook).creationCode, abi.encode(_poolManager(), core));
+        // Rewinds the free-memory pointer each try, for the reason `mineSsammHook` gives.
+        uint256 scratch;
+        assembly ("memory-safe") {
+            scratch := mload(0x40)
+        }
+        for (uint256 i = 0; i < HOOK_MINE_LIMIT; i++) {
+            assembly ("memory-safe") {
+                mstore(0x40, scratch)
+            }
+            salt = i;
+            hook = HookMiner.computeAddress(deployer, salt, initcode);
+            if (uint160(hook) & Hooks.ALL_HOOK_MASK == VPAMM_HOOK_FLAGS && hook.code.length == 0) {
+                return (hook, salt);
+            }
+        }
+        revert("no vpamm hook salt in HOOK_MINE_LIMIT");
+    }
+
+    /// @notice Deploys `VpammHook` at a mined salt.
+    function vpammHook(address core, bytes32 salt) internal returns (VpammHook) {
+        return new VpammHook{salt: salt}(IPoolManager(_poolManager()), core);
     }
 
     /// @notice Deploys the ssAMM hook at a mined salt.

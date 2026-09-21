@@ -11,6 +11,7 @@ import {StateLibrary} from "v4-core/src/libraries/StateLibrary.sol";
 import {MetaVifiHarness} from "./MetaVifiHarness.sol";
 import {SSAMMHook} from "src/SSAMMHook.sol";
 import {VifiGovernance} from "src/VifiGovernance.sol";
+import {VpammHook} from "src/VpammHook.sol";
 import {Deploy} from "script/helpers/Deploy.sol";
 import {Hooks} from "v4-core/src/libraries/Hooks.sol";
 
@@ -270,6 +271,19 @@ abstract contract ForkFixture is Test {
 
     /// @dev The stand-in, for hooks a fixture drives without a core behind them.
     RentIndexStub internal rentStub;
+
+    /// @dev Mines and deploys the singleton vpAMM door for `core`. No resume cursor, unlike
+    /// `_deployHookFor`: `VpammHook` binds no `PoolKey` and holds no per-pool state, so a
+    /// deployment needs exactly one of them however many currencies it opens.
+    /// @dev THE CORE IS IN THE INITCODE, so this must be called with the very `MetaVifi` the
+    /// hook will guard. A hook mined against a different core would admit nobody, which is the
+    /// coupling the gate wants: its whole test is `sender == i_core`.
+    function _deployVpammHook(address core) internal returns (VpammHook fresh) {
+        (address candidate, uint256 salt) = Deploy.mineVpammHook(address(this), core);
+        fresh = Deploy.vpammHook(core, bytes32(salt));
+        assertEq(address(fresh), candidate, "the vpamm hook deployed at the mined salt");
+        assertEq(uint160(address(fresh)) & Hooks.ALL_HOOK_MASK, uint160(Hooks.BEFORE_SWAP_FLAG), "BEFORE_SWAP only");
+    }
 
     /// @dev The five bits `BaseCustomCurve` declares (`BaseCustomCurve.sol:293-310`), restated
     /// here rather than read off `ViFiFactory.SSAMM_HOOK_FLAGS`: a fixture that asked the
