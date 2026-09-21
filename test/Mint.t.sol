@@ -549,7 +549,7 @@ contract MintTest is ForkFixture {
     }
 
     /// @dev Only the address that deployed the core may bind the router -- not an arbitrary
-    /// caller. Mirrors `setFactory`/`setFloatStrategy` exactly.
+    /// caller. Mirrors `setFactory`/`setVault` exactly.
     function test_setRouter_revertsForAnUnappointedCaller() public {
         MetaVifi unbound = _deployCore();
         vm.prank(lp);

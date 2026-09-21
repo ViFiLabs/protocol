@@ -273,7 +273,7 @@ deploy-mocks: check-password check-sender check-rpc
 
 # Deploy the ViFi genesis set to $(CHAIN_ID), default Base Sepolia: the three
 # delegatecalled libraries, MetaVifi, the ViFiFactory bound to it, and the
-# MetaVifiFloatStrategy (vifiUSDC) bound to it. The -simulate twin differs only
+# VifiUSDC bound to it. The -simulate twin differs only
 # by omitting --broadcast; run it first. The core's escrow asset is $(USDC):
 # required where the network maps no USDC (Base Sepolia), refused where it does.
 #
@@ -362,7 +362,7 @@ fund-float-simulate: check-password check-sender check-rpc check-strategy
 #
 # 03 NEEDS A FUNDED FLOAT AND DOES NOT FUND IT. registerCurrency draws the whole
 # provision out of A_U, and the only way in is putFloat, which is
-# onlyFloatStrategy -- i.e. an LP depositing USDC into the MetaVifiFloatStrategy
+# onlyVault -- i.e. an LP depositing USDC into the VifiUSDC
 # DeployVifi printed as `vifiUSDC`, which is exactly what `fund-float` above does.
 # Run 03 against an unfunded float and it reverts DrawExceedsMax in simulation,
 # before anything is sent.
@@ -380,7 +380,7 @@ check-factory-on-core: check-rpc
 	@test "$$($(CAST) call $(CORE) 'factory()(address)' --rpc-url $(RPC_URL) 2>/dev/null | tr 'A-F' 'a-f')" = "$$(echo '$(FACTORY)' | tr 'A-F' 'a-f')" || { echo "error: FACTORY=$(FACTORY) is not the factory bound to CORE=$(CORE)"; exit 1; }
 
 check-strategy:
-	@test "$(STRATEGY)" != "0x0000000000000000000000000000000000000000" || { echo "error: STRATEGY unset - pass STRATEGY=<MetaVifiFloatStrategy address> (this chain's record: broadcast/DeployVifi.s.sol/$(CHAIN_ID)/run-latest.json)"; exit 1; }
+	@test "$(STRATEGY)" != "0x0000000000000000000000000000000000000000" || { echo "error: STRATEGY unset - pass STRATEGY=<VifiUSDC address> (this chain's record: broadcast/DeployVifi.s.sol/$(CHAIN_ID)/run-latest.json)"; exit 1; }
 	@test -n "$(FLOAT_ASSET)" || { echo "error: no asset() at STRATEGY=$(STRATEGY) on chain $(CHAIN_ID) - wrong address, or no code there"; exit 1; }
 
 check-currency:

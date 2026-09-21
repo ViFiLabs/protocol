@@ -147,7 +147,7 @@ contract GovernanceGatesTest is ForkFixture {
     /// (`core-maths.md:419`). `terminate` is the collateral door, "mandatory and unvetoable"
     /// (`:429`), and carries its governance arm's guard internally rather than in the role table.
     /// `expansion`/`contraction`, the float pair and `registerCurrency` carry POINTER gates
-    /// (`onlyRouter`, `onlyFloatStrategy`, `onlyFactory`), which are bindings rather than roles.
+    /// (`onlyRouter`, `onlyVault`, `onlyFactory`), which are bindings rather than roles.
     function test_roleMatrix_everyStateChangingExternalIsClassified() public {
         string[] memory signatures = _stateChangingExternals();
         assertGt(signatures.length, 0, "the ABI read produced something");

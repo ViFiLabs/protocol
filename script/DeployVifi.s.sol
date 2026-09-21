@@ -11,8 +11,7 @@ import {VifiGovernance} from "src/VifiGovernance.sol";
 import {Deploy} from "script/helpers/Deploy.sol";
 
 /// @notice Genesis of a ViFi deployment: the three delegatecalled libraries, the `MetaVifi`
-/// singleton, the `ViFiFactory` bound to it, and the `MetaVifiFloatStrategy` that is the
-/// vifiUSDC vault. Everything else chains off the core this prints — `01_Router`,
+/// singleton, the `ViFiFactory` bound to it, and the `VifiUSDC` share vault bound to it. Everything else chains off the core this prints — `01_Router`,
 /// `02_EnrollAYC`, `03_CreateCurrency`, in that order.
 /// @dev Thin, untested shell: configuration resolution, the pre-broadcast guards and both
 /// constructions live in `script/helpers/Deploy.sol`, which the test suite can exercise
@@ -66,7 +65,7 @@ import {Deploy} from "script/helpers/Deploy.sol";
 /// MEASURED, forge 1.5.1, against anvil forked from Base mainnet, `--broadcast`. First run:
 /// EIGHT transactions — `CREATE2` `AirlockLib`, `CREATE2` `WaterfallLib`, `CREATE2`
 /// `TerminationLib`, then `CREATE` `MetaVifi`, `CREATE` `ViFiFactory`, `CALL setFactory`,
-/// `CREATE` `MetaVifiFloatStrategy`, `CALL setFloatStrategy`. All eleven placeholders in
+/// `CREATE` `VifiUSDC`, `CALL setVault`. All eleven placeholders in
 /// `MetaVifi`'s deployed runtime hold the three real addresses at exactly the offsets its
 /// artifact's `linkReferences` name, `TerminationLib`'s own runtime holds `AirlockLib`'s
 /// address at its one offset, and no `__$` placeholder survives anywhere in either.
@@ -290,7 +289,7 @@ contract DeployVifi is Script {
     /// @dev Disposable log of the last run for this chain, written unconditionally: `output/`
     /// is gitignored, so a dry-run or failed-send address recorded here misleads nobody.
     /// Deployed addresses are read from the committed `broadcast/` artifact, never from here.
-    function _writeRunReport(address metaVifi, address factory, address floatStrategy) internal {
+    function _writeRunReport(address metaVifi, address factory, address vault) internal {
         vm.createDir(OUTPUT_DIR, true);
         string memory path = string.concat(OUTPUT_DIR, "vifi.chain_", vm.toString(block.chainid), ".json");
         vm.serializeAddress("report", "meta_vifi", metaVifi);
@@ -298,7 +297,7 @@ contract DeployVifi is Script {
         vm.serializeAddress("report", "airlock_lib", Deploy.airlockLib());
         vm.serializeAddress("report", "waterfall_lib", Deploy.waterfallLib());
         vm.serializeAddress("report", "termination_lib", Deploy.terminationLib());
-        vm.writeJson(vm.serializeAddress("report", "vifi_usdc", floatStrategy), path);
+        vm.writeJson(vm.serializeAddress("report", "vifi_usdc", vault), path);
         console.log("report:           %s", path);
     }
 }

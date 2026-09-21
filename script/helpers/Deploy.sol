@@ -56,7 +56,7 @@ library Deploy {
     /// @dev The address the deploy must be signed by, and the ONLY thing `[owner].address`
     /// is for. Neither contract records `msg.sender` as a `deployer` — both hold an immutable
     /// `VifiGovernance` and ask it — but every wiring call `DeployVifi` sends is STRUCTURAL and
-    /// once-only: `bindMetaVifi`, `bindFactory`, `setFactory`, `setFloatStrategy`. All of those
+    /// once-only: `bindMetaVifi`, `bindFactory`, `setFactory`, `setVault`. All of those
     /// are the ADMIN's, so this must equal `[governance].admin` — not `[governance].owner`, which
     /// holds no door on the core at all. Pinning it in config turns "signed with the wrong
     /// keystore account" from a permanent, unrecoverable misdeployment into a refusal before the
@@ -603,13 +603,13 @@ library Deploy {
     }
 
     /// @notice Binds the float strategy to the core, one-shot and permanently.
-    /// @dev A SEPARATE FUNCTION FROM `floatStrategy` FOR THE SAME REASON `bindFactory` IS
+    /// @dev A SEPARATE FUNCTION FROM `vault` FOR THE SAME REASON `bindFactory` IS
     /// SEPARATE FROM `factory`: it is a second transaction, and one that must be in the same
-    /// broadcast. `setFloatStrategy` is Admin-gated, so a deploy that ends before it runs
+    /// broadcast. `setVault` is Admin-gated, so a deploy that ends before it runs
     /// leaves `putFloat` callable by nobody until the Admin binds it — and since it is also
-    /// one-shot, the first strategy the Admin binds is the only one there will ever be.
-    /// @dev No readback of `meta.floatStrategy()`: the binder reverts
-    /// `FloatStrategyAlreadySet` on a second call and `ZeroFloatStrategy` on the empty one,
+    /// one-shot, the first vifiUSDC the Admin binds is the only one there will ever be.
+    /// @dev No readback of `meta.vault()`: the binder reverts
+    /// `VaultAlreadySet` on a second call and `ZeroVault` on the empty one,
     /// so a successful call has already proven the write.
     function bindVault(MetaVifi meta, VifiUSDC vifiUsdc) internal {
         meta.setVault(address(vifiUsdc));

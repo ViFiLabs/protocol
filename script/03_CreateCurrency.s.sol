@@ -66,10 +66,9 @@ import {Deploy} from "script/helpers/Deploy.sol";
 /// `MetaVifi.registerCurrency` draws the WHOLE provision out of `A_U` as one claim —
 /// `g.xR + g.cU = Delta^gen_U`, the mint's `X_R` plus the `zeta` buffer that becomes the
 /// currency's `H_U` — and refuses `DrawExceedsMax(committed, maxDraw())` if the float is
-/// short. The only way dollars enter `A_U` is `putFloat`, which is `onlyFloatStrategy`, so
-/// the float is funded by an LP depositing USDC into the `MetaVifiFloatStrategy` that
-/// `DeployVifi` deploys and binds — an ERC-4626 `deposit` through `vifiUSDC`'s TokenizedStrategy
-/// singleton, whose `_deployFunds` is `putFloat`.
+/// short. The only way dollars enter `A_U` is `putFloat`, which is `onlyVault`, so the float
+/// is funded by an LP depositing USDC into the `VifiUSDC` that `DeployVifi` deploys and binds
+/// — an ERC-4626 `deposit` whose whole gross is forwarded to `putFloat`.
 ///
 /// That deposit is an LP's transaction and belongs in `script/interactions/`, not here: this
 /// script is signed by the deployer, who has no reason to hold the provision. Run it against

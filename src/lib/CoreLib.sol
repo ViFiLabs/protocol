@@ -82,8 +82,8 @@ library CoreLib {
     /// headroom — this function is reached only from `navL()` and `cU(id)`, both views — so
     /// while the funding rule was unbudgeted, an expansion one raw unit past
     /// `C_U/(lambda-1)` COMMITTED, left `S_R > S_U`, and bricked both views permanently,
-    /// `navL()` included, which is the number `MetaVifiFloatStrategy._harvestAndReport`
-    /// returns. The budget is enforced where the R is minted for exactly that reason: there
+    /// `navL()` included, and `nav()` with it, which is the number `VifiUSDC` prices every
+    /// deposit and every fulfilment against. The budget is enforced where the R is minted for exactly that reason: there
     /// is no un-minting it afterwards.
     function headroom(MetaVifi.Currency storage c) internal view returns (uint256) {
         uint256 sR = c.rt.totalSupply() / USDC_TO_WAD;

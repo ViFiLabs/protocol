@@ -63,7 +63,7 @@ step lists.
    broadcasting (`"script broadcaster is not owner"`).
 3. **The signer must be the configured Admin, `[governance].admin`.** The core records no
    deployer: every gated door asks `VifiGovernance`, which step 1 deploys. Step 1's calls after
-   that (`bindMetaVifi`, `bindFactory`, `setFactory`, `setFloatStrategy`) are all the Admin's and
+   that (`bindMetaVifi`, `bindFactory`, `setFactory`, `setVault`) are all the Admin's and
    all once-only, and it refuses any other signer before broadcasting
    (`"script broadcaster is not governance admin"`).
 
@@ -113,8 +113,8 @@ make deploy-vifi          CHAIN_ID=84532 USDC=<MockUSDC>
 ```
 
 Deploys, in one broadcast: the three delegatecalled libraries, `VifiGovernance` (the role table),
-`MetaVifi` (the singleton core), `ViFiFactory` bound to it, and `MetaVifiFloatStrategy`, which is
-the `vifiUSDC` an LP deposits into, bound to the core.
+`MetaVifi` (the singleton core), `ViFiFactory` bound to it, and `VifiUSDC`, the ERC-7540 share ledger an LP deposits into,
+bound to the core.
 
 `VifiGovernance` comes first because the core takes its address as a constructor immutable and
 cannot be re-pointed. Its constructor appoints the five holders from `[governance]`, and

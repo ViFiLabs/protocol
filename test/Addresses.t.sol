@@ -15,11 +15,6 @@ interface IFeed {
     function decimals() external view returns (uint8);
 }
 
-interface ITokenizedStrategySingleton {
-    function apiVersion() external view returns (string memory);
-    function FACTORY() external view returns (address);
-}
-
 interface IPosm {
     function poolManager() external view returns (address);
     function name() external view returns (string memory);

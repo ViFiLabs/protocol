@@ -18,7 +18,7 @@ contract FloatTest is ForkFixture {
     }
 
     /// @dev Deploys a fresh, unbound MetaVifi, for the tests that need to observe behavior
-    /// before setFloatStrategy has ever been called.
+    /// before setVault has ever been called.
     function _deployCore() internal returns (MetaVifi) {
         return _deployGovernedCore(RR_MAX);
     }
@@ -76,10 +76,10 @@ contract FloatTest is ForkFixture {
         vm.stopPrank();
     }
 
-    /// @dev Before setFloatStrategy is ever called, floatStrategy is the zero address,
-    /// so no real caller (never address(0) here) can pass the gate. Guards against a
-    /// version that lets putFloat through until a strategy happens to be bound.
-    function test_putFloat_revertsIfStrategyNotBound() public {
+    /// @dev Before setVault is ever called, vault is the zero address, so no real caller
+    /// (never address(0) here) can pass the gate. Guards against a version that lets
+    /// putFloat through until a vault happens to be bound.
+    function test_putFloat_revertsIfVaultNotBound() public {
         MetaVifi unbound = _deployCore();
         fundUSDC(lp, 500e6);
         vm.startPrank(lp);
@@ -124,26 +124,26 @@ contract FloatTest is ForkFixture {
         metaVifi.drawFloat(100e6);
     }
 
-    /// @dev setUp already bound floatStrategy to lp once; a second bind, even to a
+    /// @dev setUp already bound the vault to lp once; a second bind, even to a
     /// different address and even from the deployer itself, must be refused.
-    function test_setFloatStrategy_revertsIfAlreadyBound() public {
+    function test_setVault_revertsIfAlreadyBound() public {
         vm.expectRevert(MetaVifi.VaultAlreadySet.selector);
-        metaVifi.setVault(makeAddr("otherStrategy"));
+        metaVifi.setVault(makeAddr("otherVault"));
     }
 
     /// @dev Only the address that deployed the core (this test contract, via setUp's
-    /// `new MetaVifi(...)`) may bind the strategy — not an arbitrary caller.
-    function test_setFloatStrategy_revertsForAnUnappointedCaller() public {
+    /// `new MetaVifi(...)`) may bind vifiUSDC — not an arbitrary caller.
+    function test_setVault_revertsForAnUnappointedCaller() public {
         MetaVifi unbound = _deployCore();
         vm.prank(lp);
         vm.expectRevert(abi.encodeWithSelector(MetaVifi.NotAuthorized.selector, lp, MetaVifi.setVault.selector));
         unbound.setVault(lp);
     }
 
-    /// @dev Binding to the zero address would leave floatStrategy indistinguishable from
+    /// @dev Binding to the zero address would leave vault indistinguishable from
     /// "never bound", permanently disabling the float — worth a guard because, unlike an
     /// address(this) default, this address is operator-supplied.
-    function test_setFloatStrategy_revertsOnZeroAddress() public {
+    function test_setVault_revertsOnZeroAddress() public {
         MetaVifi unbound = _deployCore();
         vm.expectRevert(MetaVifi.ZeroVault.selector);
         unbound.setVault(address(0));
