@@ -3323,8 +3323,9 @@ contract MetaVifi is IMetaVifi {
         return userMovedAt[id] != block.number;
     }
 
-    /// @notice The same gate over every registered currency: are ALL of the marks `nav()` sums
-    /// behind the vpAMM door?
+    /// @notice The same gate over every registered currency: is EVERY mark `nav()` sums clean,
+    /// in the per-currency sense -- behind the vpAMM door and unmoved by a user-routed leg this
+    /// block?
     /// @dev THE VAULT'S READ, AND THE REASON IT EXISTS ALONGSIDE THE PER-CURRENCY ONE. `vifiUSDC`
     /// holds no currency ids and enumerates nothing -- it prices against `nav()`, a single sum
     /// over every registered currency -- so a per-currency gate is not something it can call.
@@ -3342,9 +3343,12 @@ contract MetaVifi is IMetaVifi {
         address bound = vpammHook;
         uint256 n = currencyIds.length;
         for (uint256 i = 0; i < n; i++) {
-            Currency storage c = currencies[currencyIds[i]];
+            bytes32 id = currencyIds[i];
+            Currency storage c = currencies[id];
             if (c.terminated) continue;
             if (bound == address(0) || address(c.vpammKey.hooks) != bound) return false;
+            // The half the door cannot see, on the same terms as `marksClean(id)`.
+            if (userMovedAt[id] == block.number) return false;
         }
         return true;
     }

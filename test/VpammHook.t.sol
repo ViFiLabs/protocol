@@ -242,6 +242,48 @@ contract VpammHookTest is ForkFixture {
         assertFalse(meta.marksClean(undoored), "and binding the door later does not retroactively protect the first");
     }
 
+    /// @dev THE VAULT'S READ. `vifiUSDC` prices against `nav()`, one sum over every currency,
+    /// so a single unmigrated currency is enough to dirty every deposit -- which is the
+    /// conjunction this pair pins, and the reason an unmigrated deployment degrades ALL deposits
+    /// rather than some.
+    function test_marksCleanAggregate_isFalseIfAnyContributingPoolIsUndoored() public {
+        bytes32 undoored = _createNgn("OLD");
+        _createNgnBehindTheDoor("NEW");
+
+        assertTrue(meta.marksClean(meta.currencyIds(1)), "the doored currency is clean on its own");
+        assertFalse(meta.marksClean(undoored), "the undoored one is not");
+        assertFalse(meta.marksClean(), "so the sum the vault prices against is not");
+    }
+
+    /// @dev THE BRACKET, AT THE READ THE VAULT ACTUALLY CALLS. vifiUSDC's deposit gate is this
+    /// aggregate, so a user's expansion on any one currency has to dirty it for the block --
+    /// otherwise expansion, deposit, contraction in one transaction passes the gate.
+    function test_marksCleanAggregate_isFalseInTheBlockOfAUserRoutedMoveOnAnyCurrency() public {
+        door = _deployVpammHook(address(meta));
+        meta.setVpammHook(address(door));
+        bytes32 moved = _createNgn("MOV");
+        _createNgn("STL");
+        assertTrue(meta.marksClean(), "both behind the door, untouched");
+
+        _userExpansion(moved, MINT_IN);
+        assertFalse(meta.marksClean(), "one user-routed move dirties the sum the vault prices off");
+
+        vm.roll(block.number + 1);
+        assertTrue(meta.marksClean(), "and the next block reads clean again");
+    }
+
+    function test_marksCleanAggregate_isTrueWhenEveryPoolIsDoored() public {
+        _createNgnBehindTheDoor("ONE");
+        assertTrue(meta.marksClean(), "one currency, behind the door");
+    }
+
+    /// @dev With nothing registered `nav()` is the float alone, and the float has no pool to
+    /// move. False here would degrade every deposit into a fresh deployment's first epoch.
+    function test_marksCleanAggregate_isTrueForAnEmptyRegistry() public view {
+        assertEq(meta.vpammHook(), address(0), "not even bound");
+        assertTrue(meta.marksClean(), "an empty sum cannot be dirtied");
+    }
+
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
     /*          The half the door cannot see: user-routed legs      */
     /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
@@ -295,8 +337,8 @@ contract VpammHookTest is ForkFixture {
     function test_marksClean_isPerCurrency() public {
         door = _deployVpammHook(address(meta));
         meta.setVpammHook(address(door));
-        bytes32 moved = _createNgn("vMOV");
-        bytes32 still = _createNgn("vSTL");
+        bytes32 moved = _createNgn("MOV");
+        bytes32 still = _createNgn("STL");
 
         _userExpansion(moved, MINT_IN);
 
@@ -311,31 +353,6 @@ contract VpammHookTest is ForkFixture {
         bytes32 id = _createNgnBehindTheDoor();
         meta.removeDepth(id, 1e18);
         assertTrue(meta.marksClean(id), "the protocol's own leg leaves the marks clean");
-    }
-
-    /// @dev THE VAULT'S READ. `vifiUSDC` prices against `nav()`, one sum over every currency,
-    /// so a single unmigrated currency is enough to dirty every deposit -- which is the
-    /// conjunction this pair pins, and the reason an unmigrated deployment degrades ALL deposits
-    /// rather than some.
-    function test_marksCleanAggregate_isFalseIfAnyContributingPoolIsUndoored() public {
-        bytes32 undoored = _createNgn("OLD");
-        _createNgnBehindTheDoor("NEW");
-
-        assertTrue(meta.marksClean(meta.currencyIds(1)), "the doored currency is clean on its own");
-        assertFalse(meta.marksClean(undoored), "the undoored one is not");
-        assertFalse(meta.marksClean(), "so the sum the vault prices against is not");
-    }
-
-    function test_marksCleanAggregate_isTrueWhenEveryPoolIsDoored() public {
-        _createNgnBehindTheDoor("ONE");
-        assertTrue(meta.marksClean(), "one currency, behind the door");
-    }
-
-    /// @dev With nothing registered `nav()` is the float alone, and the float has no pool to
-    /// move. False here would degrade every deposit into a fresh deployment's first epoch.
-    function test_marksCleanAggregate_isTrueForAnEmptyRegistry() public view {
-        assertEq(meta.vpammHook(), address(0), "not even bound");
-        assertTrue(meta.marksClean(), "an empty sum cannot be dirtied");
     }
 
     /// @dev An unbound core answers false for everything, which is the honest reading of a

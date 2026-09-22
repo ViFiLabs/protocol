@@ -54,9 +54,10 @@ interface IMetaVifiFloat {
     /// zero, which is how this contract ships.
     function accrueManagerFee(uint256 amount) external;
 
-    /// @dev Canon Remark 8a's observation gate over every term `nav()` sums: true only when no
-    /// contributing mark can be moved by an outsider. The seventh boundary crossing, and a read
-    /// rather than a move -- the deposit degrades on it, it does not revert on it.
+    /// @dev Canon Remark 8a's observation gate over every term `nav()` sums: true only when every
+    /// contributing mark is behind the vpAMM door AND unmoved by a user-routed leg this block
+    /// (ruled 2026-09-22). The seventh boundary crossing, and a read rather than a move: the
+    /// synchronous deposit reverts on it, and `requestDeposit` is the way in while it is false.
     function marksClean() external view returns (bool);
 }
 
@@ -352,9 +353,11 @@ contract VifiUSDC is ERC4626, ERC20Permit, VifiUSDCStorage, IVifiUSDC, IERC165, 
         // than degrading the call in place: a synchronous deposit returns the shares it mints
         // (ERC-4626), and a degraded call would mint none, so it would report an outcome it did
         // not produce. The deposit still has a way in -- `requestDeposit`, at the next epoch's
-        // strike -- and the error names it. The earlier degrade-in-place rule existed to stop a
-        // one-wei swap denying every deposit in a block; protocol#205's door removed that
-        // premise, so an unclean mark here means a venue not yet behind the door.
+        // strike -- and the error names it, so the revert is a delay rather than a denial.
+        // THE COST, STATED RATHER THAN HIDDEN: an unclean mark is not only an unmigrated venue.
+        // A user's expansion through the permissionless router moves a pool as the core's own
+        // leg, so anyone can make this revert for a block at the price of an expansion's fees,
+        // and a contract depositing inside a larger transaction fails for that block.
         if (!IMetaVifiFloat(metaVifi).marksClean()) revert MarksNotClean();
         rollOpenEpoch();
 
