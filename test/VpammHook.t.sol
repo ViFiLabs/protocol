@@ -242,6 +242,77 @@ contract VpammHookTest is ForkFixture {
         assertFalse(meta.marksClean(undoored), "and binding the door later does not retroactively protect the first");
     }
 
+    /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
+    /*          The half the door cannot see: user-routed legs      */
+    /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
+
+    /// @dev A user's expansion through the permissionless router, as this fixture's bound router.
+    function _userExpansion(bytes32 id, uint256 usdcIn) internal returns (uint256 ftOut) {
+        fundUSDC(address(this), usdcIn);
+        IERC20(Addresses.USDC).approve(address(meta), usdcIn);
+        return meta.expansion(id, usdcIn, address(this));
+    }
+
+    /// @dev THE BRACKET THE DOOR ALONE MISSED. The expansion passes the hook as the core's own
+    /// swap, so a door-only gate answered clean straight through it; this is the assertion that
+    /// build would have failed.
+    function test_marksClean_isFalseInTheBlockOfAUserRoutedExpansion() public {
+        bytes32 id = _createNgnBehindTheDoor();
+        assertTrue(meta.marksClean(id), "behind the door and untouched: clean");
+
+        _userExpansion(id, MINT_IN);
+
+        assertFalse(meta.marksClean(id), "a user moved it this block, through the door");
+    }
+
+    /// @dev Per block, not per transaction and not forever: the gate is canon's "in the same
+    /// block", so the next block reads clean again.
+    function test_marksClean_clearsInTheNextBlock() public {
+        bytes32 id = _createNgnBehindTheDoor();
+        _userExpansion(id, MINT_IN);
+        assertFalse(meta.marksClean(id), "dirty in the block of the move");
+
+        vm.roll(block.number + 1);
+        assertTrue(meta.marksClean(id), "and clean in the next");
+    }
+
+    /// @dev The exit leg is user-chosen too, so it records on the same terms as the entry leg.
+    function test_marksClean_isFalseInTheBlockOfAUserRoutedContraction() public {
+        bytes32 id = _createNgnBehindTheDoor();
+        uint256 ftOut = _userExpansion(id, MINT_IN);
+        vm.roll(block.number + 1);
+        assertTrue(meta.marksClean(id), "clean again before the exit");
+
+        uint256 exitF = ftOut / 2;
+        IERC20(address(meta.currency(id).ft)).approve(address(meta), exitF);
+        meta.contraction(id, exitF, address(this));
+
+        assertFalse(meta.marksClean(id), "the exit dirtied it for this block");
+    }
+
+    /// @dev PER CURRENCY: a user moving one pool says nothing about another's marks. The vault's
+    /// aggregate read is where that becomes "any", not here.
+    function test_marksClean_isPerCurrency() public {
+        door = _deployVpammHook(address(meta));
+        meta.setVpammHook(address(door));
+        bytes32 moved = _createNgn("vMOV");
+        bytes32 still = _createNgn("vSTL");
+
+        _userExpansion(moved, MINT_IN);
+
+        assertFalse(meta.marksClean(moved), "the pool a user moved is dirty");
+        assertTrue(meta.marksClean(still), "the one nobody touched is not");
+    }
+
+    /// @dev A PROTOCOL LEG DOES NOT RECORD. `removeDepth` is Allocator-gated and moves the pool by
+    /// design; a gate that tripped on the protocol's own legs would trip on the very corrections
+    /// Definition 12 requires a price to be struck after.
+    function test_marksClean_isNotDirtiedByAProtocolLeg() public {
+        bytes32 id = _createNgnBehindTheDoor();
+        meta.removeDepth(id, 1e18);
+        assertTrue(meta.marksClean(id), "the protocol's own leg leaves the marks clean");
+    }
+
     /// @dev An unbound core answers false for everything, which is the honest reading of a
     /// deployment with no door rather than a failure.
     function test_marksClean_isFalseWhileTheCoreIsUnbound() public {

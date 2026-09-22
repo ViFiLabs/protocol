@@ -17,11 +17,12 @@ import {SwapParams} from "v4-core/src/types/PoolOperation.sol";
 /// MANIPULATION SURFACE, RECORDED RATHER THAN FIXED" and named the fix as "a role gate on this
 /// entrypoint ... or a vpAMM hook -- a decision above this contract". The decision is made: the
 /// vpAMM is not meant to be permissionlessly tradeable, so this REFUSES rather than detects.
-/// @dev IT REFUSES, WHICH IS WHY IT HOLDS NO STATE AND CANNOT BE GRIEFED. A detector would have
-/// to let the swap land, record it, and have every downstream reader degrade -- and an attacker
-/// could then move every mark for one wei a block, which is a denial surface bought in exchange
-/// for nothing. A door has no such surface: the swap does not happen, so there is nothing to
-/// record, nothing to stamp, and nothing for a downstream gate to branch on.
+/// @dev IT REFUSES RAW OUTSIDER SWAPS, AND THAT IS ALL IT DOES. It does NOT stop a user moving a
+/// pool: `ViFiRouter.usdcToFiat` and `fiatToUsdc` are permissionless and reach
+/// `MetaVifi.expansion` and `contraction`, which swap the vpAMM as the core, so they pass this
+/// gate like any other first-party leg. Those moves are recorded by the core, which knows which
+/// entrypoint ran, and `MetaVifi.marksClean` requires that none landed this block. This hook is
+/// a layer beneath that gate, never a replacement for it (canon Remark 8a).
 /// @dev THE GATE IS `sender == i_core`, AND THE CORE HOLDING THE LOCK IS WHAT MAKES THAT SOUND.
 /// v4 hands a hook the UNLOCKER's address. `MetaVifi.expansion` and `contraction` unlock v4
 /// themselves through `VpammSwapLib`, so `sender` is the core for a first-party leg and the
@@ -97,9 +98,10 @@ contract VpammHook is BaseHook {
     /// contract for a direct `poolManager.swap` on a registered key. `ViFiRouter` never appears
     /// here for a vpAMM, which is deliberate: it is a PERMISSIONLESS contract and a gate that
     /// named it would authorize anyone who could get it to swap.
-    /// @dev THE HOOK HOLDS NO STATE. There is nothing to stamp and nothing to detect: a swap is
-    /// the core's or it does not happen, so a marker recording "an outsider moved this" could
-    /// never be written, and a top-of-block price would never be compared against anything.
+    /// @dev THE HOOK HOLDS NO STATE, AND THE RECORD IT WOULD NEED LIVES IN THE CORE INSTEAD. Every
+    /// swap that passes here has `sender == i_core`, whether a user routed it or the protocol
+    /// initiated it, so this contract cannot tell the two apart. `MetaVifi` can, because it
+    /// knows whether `expansion` or `removeDepth` ran, which is why `userMovedAt` is there.
     function _beforeSwap(address sender, PoolKey calldata key, SwapParams calldata, bytes calldata)
         internal
         view

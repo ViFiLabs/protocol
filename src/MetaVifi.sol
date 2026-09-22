@@ -665,6 +665,26 @@ contract MetaVifi is IMetaVifi {
     /// is -- an unbound core has no door, which is the honest reading and not a failure.
     address public vpammHook;
 
+    /// @notice Per currency, the block a USER-ROUTED leg last moved its vpAMM. Zero if never.
+    /// @dev IT EXISTS BECAUSE THE DOOR DOES NOT STOP EVERYTHING, and assuming it did was a
+    /// mistake. `VpammHook` refuses a raw outsider swap, but `ViFiRouter.usdcToFiat` and
+    /// `fiatToUsdc` are permissionless and reach `expansion` and `contraction`, which swap the
+    /// vpAMM as this contract -- so the hook, which sees `sender == i_core` either way, cannot
+    /// tell a user's move from the protocol's. This contract can, because it knows which
+    /// entrypoint ran. Ruled 2026-09-22: a clean mark is behind the door AND unmoved by a
+    /// user-routed leg this block.
+    /// @dev WHAT RECORDS AND WHAT DOES NOT IS ONE LINE: MOVEMENT WHOSE SIZE AND TIMING A USER
+    /// CHOOSES. That is `expansion` and `contraction`, and nothing else. `removeDepth` is
+    /// Allocator-gated. `realizeForLoss`, `terminate` and `markYield` are callable by anyone,
+    /// but the protocol sets whether and how far they move anything, and what they move a mark
+    /// TO is the honest corrected value -- Definition 12 requires a price struck after exactly
+    /// those corrections, so a gate that tripped on them would defeat the correction it sits
+    /// beside. `convertExcessHeadroom` touches no pool.
+    /// @dev A BLOCK NUMBER, NOT A TRANSIENT FLAG. Canon's gate is per block, and a transient
+    /// flag would clear between the transactions of a bundle that expands in one and deposits
+    /// in the next.
+    mapping(bytes32 => uint256) internal userMovedAt;
+
     /// @notice `vifiUSDC`, the only address allowed to call putFloat/drawFloat and
     /// accrueManagerFee. Zero until setVault binds it.
     /// @dev IT IS THE ACCESS INVARIANT AS A SINGLE SLOT. Canon requires that the share ledger
@@ -1376,6 +1396,9 @@ contract MetaVifi is IMetaVifi {
         // pair -- true when RT is currency0, i.e. exactly when FT is not.
         // forge-lint: disable-next-line(unsafe-typecast) , mintedR is an 18-dp token amount, orders of magnitude under type(int256).max
         (, uint256 swapF) = VpammSwapLib.swapExactly(poolManager, c.vpammKey, !c.ftIsCurrency0, -int256(mintedR));
+        // A USER CHOSE THIS MOVE, through the permissionless router, so it dirties this
+        // currency's marks for the rest of the block. See `userMovedAt`.
+        userMovedAt[id] = block.number;
 
         c.zR -= mintedR; // Delta_R leaves the parked book for the pool
         c.zF += swapF; // Delta^swap_F arrives from Y_F
@@ -1516,6 +1539,8 @@ contract MetaVifi is IMetaVifi {
         // `ftIsCurrency0`. `maxFIn` was the router's own check and is `exitF` below instead.
         // forge-lint: disable-next-line(unsafe-typecast) , optR is an 18-dp token amount, orders of magnitude under type(int256).max
         (uint256 fIn,) = VpammSwapLib.swapExactly(poolManager, c.vpammKey, c.ftIsCurrency0, int256(optR));
+        // The exit leg is user-chosen too, on the same argument as `expansion`'s.
+        userMovedAt[id] = block.number;
         if (fIn > exitF) revert MaxFInExceeded(fIn, exitF);
 
         uint256 available = exitF - fIn; // Delta_F*; exitF >= fIn is the router's own MaxFInExceeded
@@ -3275,26 +3300,25 @@ contract MetaVifi is IMetaVifi {
         return VpammSwapLib.settleSwap(poolManager, data);
     }
 
-    /// @notice Canon Remark 8a's observation gate, per currency: are this currency's marks
-    /// behind the vpAMM door?
-    /// @dev IT ANSWERS MIGRATION-COMPLETENESS AND NOTHING ELSE, which is the whole truth about
-    /// it and is stated here rather than implied. `VpammHook` REFUSES every unprivileged swap,
-    /// so on a pool behind the door no unprivileged move can land and there is nothing to
-    /// detect; the only way a currency's marks can be moved by an outsider is for its vpAMM not
-    /// to be behind the door at all -- created before the hook, or missed at migration.
-    /// @dev THERE IS NO CALL OUT TO THE HOOK AND THERE IS NOTHING FOR ONE TO ASK. An earlier
-    /// build stamped a top-of-block price and a per-pool "an outsider moved this" marker, both
-    /// on the hook. Nothing could ever write the marker -- the door reverts an unauthorized
-    /// swap, and a revert unwinds the write on the way to it -- so the read was constant and
-    /// the stamp was never compared against anything. Both are gone. A detector that let the
-    /// swap land and recorded it instead would need them back, and would reopen the surface
-    /// this door closes.
+    /// @notice Canon Remark 8a's observation gate, per currency: may this currency's marks be
+    /// read as clean in this block?
+    /// @dev TWO HALVES, BOTH REQUIRED (ruled 2026-09-22). The pool is behind the bound door,
+    /// which removes raw outsider swaps entirely; AND no user-routed leg moved it this block,
+    /// which the door cannot see, because `expansion` and `contraction` reach the pool as this
+    /// contract's own swap. An earlier build answered the first half alone, on the premise that
+    /// with the door up no unprivileged move could land. That premise was false -- a user's
+    /// `usdcToFiat` moves the pool through the door -- and a door-only gate let a deposit be
+    /// bracketed by an expansion and a contraction in one transaction.
+    /// @dev THE DOOR IS A LAYER BENEATH THIS GATE, NOT A SUBSTITUTE FOR IT, which canon had
+    /// already ruled (Remark 8a). What the door buys is that the second half needs no state on
+    /// the hook: every vpAMM swap now runs through this contract, so the record can live here.
     /// @dev THE ENTRY IS CHECKED AGAINST THE BOUND HOOK, NOT TRUSTED. `vpammKey.hooks` is
     /// written by the factory; equality against `vpammHook` is what turns that into a check.
     function marksClean(bytes32 id) external view returns (bool) {
         address bound = vpammHook;
         if (bound == address(0)) return false;
-        return address(_currency(id).vpammKey.hooks) == bound;
+        if (address(_currency(id).vpammKey.hooks) != bound) return false;
+        return userMovedAt[id] != block.number;
     }
 
     function deployableFloat() public view returns (uint256) {
