@@ -195,7 +195,10 @@ contract DeployVifi is Script {
         vm.startBroadcast(owner);
         // Governance first: the core takes its address as a constructor immutable and there is
         // no `setAuthority`, so the order is a constraint rather than a preference.
-        VifiGovernance governance = Deploy.governance(appointment, delays, executionWindow);
+        // Seated with the signing key in all five roles, not with `appointment`. Every binder
+        // below is the Admin's, so the deploy key must hold `ADMIN_ROLE` while the script runs;
+        // `sweepRoles` at the end of the broadcast moves the whole table to `appointment`.
+        VifiGovernance governance = Deploy.governance(Deploy.soloAppointment(owner), delays, executionWindow);
         MetaVifi metaVifi = Deploy.metaVifi(rrMax, usdc, address(governance), pauseMax, defendWindow, defendCapBps);
         ViFiFactory factory = Deploy.factory(metaVifi, maxGamma);
         // The role table, before any gated call. Until it is written every gated selector sits
@@ -208,6 +211,10 @@ contract DeployVifi is Script {
         // constructor argument to the core because its own constructor takes the core.
         MetaVifiFloatStrategy floatStrategy = Deploy.floatStrategy(metaVifi);
         Deploy.bindFloatStrategy(metaVifi, floatStrategy);
+        // LAST, and inside the same broadcast. Everything above is Admin-gated, so the handoff
+        // cannot run earlier; and it must not run later, because a deploy that ended with the
+        // signing key still seated would leave a single EOA holding Admin over the protocol.
+        Deploy.sweepRoles(governance, appointment, delays, owner);
         vm.stopBroadcast();
 
         console.log("MetaVifi:         %s", address(metaVifi));
