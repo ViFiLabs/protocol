@@ -486,7 +486,7 @@ contract MetaVifi is IMetaVifi {
     uint256 internal immutable i_thetaMinFloor;
     uint256 internal immutable i_thetaMinCeiling;
 
-    /// @notice How long a breach may stand before `enforceTermination` opens, seconds, net of
+    /// @notice How long a theta breach may stand before `enforceTermination` opens, seconds, net of
     /// paused time. PROVISIONAL (`overview:534`), and PROTOCOL-LEVEL rather than per-VFE: a cure
     /// period is a fairness policy about how long anyone's broken promise may stand, not a property
     /// of one currency's growth curve.
@@ -714,8 +714,23 @@ contract MetaVifi is IMetaVifi {
     /// way in, and never by a read.
     mapping(bytes32 => uint256) public thetaBreachedAtOf;
 
-    /// @notice Paused seconds already settled against the current breach, which the grace window is
-    /// measured net of: canon's pause "delays but never consumes the cure period".
+    /// @notice Paused seconds already settled against the current theta breach, which the grace
+    /// window is measured net of.
+    /// @dev WHAT IT IS FOR. A theta breach starts a fixed cure window -- `i_graceWindow`, 7 days as
+    /// configured -- in which the Issuer may fix the breach before `enforceTermination` opens. A
+    /// Guardian pause suspends the currency, so for its duration nobody may act on it at all.
+    /// Without this counter a three-day pause inside an open breach would burn three of the
+    /// Issuer's seven days: they would be charged for time in which fixing was not permitted.
+    /// @dev WHAT IT DOES. It accumulates those paused seconds and the grace test subtracts them,
+    /// so the comparison is `block.timestamp - breachedAt - pausedForOf[id] < i_graceWindow`
+    /// rather than the elapsed time alone. A seven-day window with three days of pause inside it
+    /// still leaves the Issuer seven usable days. It is zeroed both when a breach clears and when
+    /// a new one opens, because it is scoped to one breach and not to the currency's lifetime.
+    /// @dev WHY IT EXISTS RATHER THAN THE CLOCK SIMPLY STOPPING. Canon's rule is that a pause
+    /// "delays but never consumes the cure period", and a settled counter states that directly:
+    /// the breach timestamp stays the honest record of when the promise broke, and the paused
+    /// time is subtracted at the comparison instead of being written back into it. Only finished
+    /// windows land here; one still open is held in `pauseStartedAtOf` until it settles.
     /// @dev INTERNAL, UNLIKE THE BREACH ITSELF, and the asymmetry is what each number is for. The
     /// checkpoint is the protocol's public statement that a promise is broken and when; these two
     /// are the bookkeeping behind one comparison, and a getter apiece is EIP-170 headroom spent on
@@ -725,6 +740,13 @@ contract MetaVifi is IMetaVifi {
 
     /// @notice The start of a per-VFE pause window not yet settled into `pausedForOf`. Zero when
     /// there is nothing outstanding to settle.
+    /// @dev WHAT IT IS FOR. `pausedForOf` can only be credited once a pause window has an end, so
+    /// something has to hold the start while the pause is still running. This is that slot, and
+    /// the pair is a stopwatch: this one is the running hand, `pausedForOf` the accumulated total.
+    /// @dev WHAT IT DOES. It is written when a pause begins and read when one ends, at which point
+    /// the elapsed seconds move into `pausedForOf` and this returns to zero. Zero therefore means
+    /// "not currently paused" rather than "never paused", which is why the grace test reads the
+    /// total and not this.
     mapping(bytes32 => uint256) internal pauseStartedAtOf;
 
     modifier onlyFloatStrategy() {
