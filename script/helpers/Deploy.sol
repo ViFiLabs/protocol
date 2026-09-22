@@ -237,7 +237,7 @@ library Deploy {
         returns (ViFiFactory.CurrencyParams memory p)
     {
         string memory chain = _currencyChainTable(toml, chainId);
-        p.code = toml.readString(".currency.code");
+        p.code = toml.readString(".currency.currency_name");
         p.rwaFiat = toml.readAddress(string.concat(chain, ".rwa"));
         p.rateSource = rateSource_;
         p.issuer = toml.readAddress(".currency.issuer");

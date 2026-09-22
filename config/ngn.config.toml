@@ -41,10 +41,10 @@
 # RT-NGN/rNGNV.
 #
 # IT IS ALSO THE REGISTRY KEY: the id every core call takes is
-# `keccak256(bytes(code))`, and `MetaVifi.registerCurrency` refuses a second
-# currency at the same one. Two currencies over the same fiat therefore need two
-# codes, not one code and two symbols.
-code = "NGN"
+# `keccak256(bytes(currency_name))`, and `MetaVifi.registerCurrency` refuses a
+# second currency at the same one. Two currencies over the same fiat therefore
+# need two codes, not one code and two symbols.
+currency_name = "NGN"
 
 # The Issuer (canon's `W_F` recipient, D15). Receives a tenth of the provision
 # as fiat at genesis and is the ONLY address that may ever call
