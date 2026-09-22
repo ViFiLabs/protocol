@@ -9,7 +9,7 @@ import {PoolId, PoolIdLibrary} from "v4-core/src/types/PoolId.sol";
 import {PoolKey} from "v4-core/src/types/PoolKey.sol";
 import {SwapParams} from "v4-core/src/types/PoolOperation.sol";
 
-/// @notice The door on every vpAMM: a swap runs only when the core itself is holding v4's lock.
+/// @notice The door on every vpAMM: a swap runs only when `MetaVifi` itself calls `poolManager.swap`.
 /// @dev THE SURFACE THIS CLOSES. `MetaVifi.rho(id)` reads live `slot0` off a pool opened with
 /// `hooks: IHooks(address(0))`, so any outsider could move every mark that depends on it --
 /// `dMark`, `navLP`, `navL`, `liquidCapacity`, and since the buffer floor landed, the floor as
@@ -23,13 +23,22 @@ import {SwapParams} from "v4-core/src/types/PoolOperation.sol";
 /// gate like any other first-party leg. Those moves are recorded by the core, which knows which
 /// entrypoint ran, and `MetaVifi.marksClean` requires that none landed this block. This hook is
 /// a layer beneath that gate, never a replacement for it (canon Remark 8a).
-/// @dev THE GATE IS `sender == i_core`, AND THE CORE HOLDING THE LOCK IS WHAT MAKES THAT SOUND.
-/// v4 hands a hook the UNLOCKER's address. `MetaVifi.expansion` and `contraction` unlock v4
-/// themselves through `VpammSwapLib`, so `sender` is the core for a first-party leg and the
-/// attacker's own contract for a direct `poolManager.swap` on a registered key. `ViFiRouter`
-/// never appears here for a vpAMM, and that is deliberate: it is a PERMISSIONLESS contract, so a
-/// gate naming it would authorize anyone who could get it to swap. "Was this swap ours" is
-/// therefore a fact about who holds the lock, not a claim someone asserts and clears.
+/// @dev THE GATE IS `sender == i_core`, AND `MetaVifi` MAKING THE CALL IS WHAT MAKES THAT SOUND.
+/// v4 hands a hook the address that CALLED `poolManager.swap` -- `Hooks.beforeSwap` encodes
+/// `msg.sender` (`Hooks.sol:256`) and `Hooks` is an internal library inlined into the
+/// PoolManager's frame, so it is the swap's caller and NOT the unlocker. The two coincide today
+/// because `MetaVifi.expansion` and `contraction` both unlock and swap through `VpammSwapLib`,
+/// but the gate rests on the call, not the lock. `sender` is the core for a first-party leg and
+/// the attacker's own contract for a direct `poolManager.swap` on a registered key.
+/// `ViFiRouter` never appears here for a vpAMM, and that is deliberate: it is a PERMISSIONLESS
+/// contract, so a gate naming it would authorize anyone who could get it to swap.
+/// @dev THE DISTINCTION IS LOAD-BEARING FOR ANYTHING THAT WRAPS A LEG IN ANOTHER LOCK. A route
+/// whose first hop is someone else's v4 pool takes the lock before the core is reached, and
+/// `PoolManager.unlock` reverts `AlreadyUnlocked` on a second attempt
+/// (`v4-core/src/PoolManager.sol:104`), so the core could not unlock even if it wanted to. It
+/// does not need to: `sender == i_core` holds as long as the core makes the `swap` call itself,
+/// whoever opened the lock. Read as "the core must be the unlocker", this door would look like
+/// it forbade such a route. It does not.
 /// @dev ONE HOOK SERVES EVERY vpAMM, unlike `SSAMMHook`, whose base binds it to a single
 /// `PoolKey`. Nothing here is per-pool at all, so the protocol pays one CREATE2 mine instead of
 /// one per currency.
@@ -52,14 +61,14 @@ import {SwapParams} from "v4-core/src/types/PoolOperation.sol";
 contract VpammHook is BaseHook {
     using PoolIdLibrary for PoolKey;
 
-    error UnauthorizedVpammSwap(PoolId id, address unlocker);
+    error UnauthorizedVpammSwap(PoolId id, address swapCaller);
     error ZeroCore();
 
     /// @notice `MetaVifi`. The only address that may swap a vpAMM.
-    /// @dev AN IMMUTABLE COMPARISON IS THE ENTIRE DOOR, and that is the point of the core
-    /// holding v4's lock. v4 hands a hook the UNLOCKER's address, so when the core unlocks for
-    /// itself, "was this swap ours" is a fact about who holds the lock rather than a claim
-    /// anyone has to assert, maintain or remember to clear.
+    /// @dev AN IMMUTABLE COMPARISON IS THE ENTIRE DOOR, and that is the point of the core making
+    /// its own `poolManager.swap` calls. v4 hands a hook the swap caller's address, so "was this
+    /// swap ours" is a fact about who made the call rather than a claim anyone has to assert,
+    /// maintain or remember to clear.
     address public immutable i_core;
 
     /// @dev `BaseHook`'s constructor calls `_validateHookAddress`, which reverts
@@ -92,12 +101,11 @@ contract VpammHook is BaseHook {
         });
     }
 
-    /// @dev `sender` IS THE UNLOCKER, NOT THE ORIGINAL CALLER, and that distinction is what
-    /// makes this safe. `MetaVifi.expansion` and `contraction` unlock v4 themselves through
-    /// `VpammSwapLib`, so `sender` is the core for a first-party leg and is the attacker's own
-    /// contract for a direct `poolManager.swap` on a registered key. `ViFiRouter` never appears
-    /// here for a vpAMM, which is deliberate: it is a PERMISSIONLESS contract and a gate that
-    /// named it would authorize anyone who could get it to swap.
+    /// @dev `sender` IS WHOEVER CALLED `poolManager.swap`, not the end user and not the unlocker.
+    /// `MetaVifi` makes that call itself through `VpammSwapLib`, so `sender` is the core for a
+    /// first-party leg and the attacker's own contract for a direct swap on a registered key.
+    /// `ViFiRouter` never appears here for a vpAMM, which is deliberate: it is a PERMISSIONLESS
+    /// contract and a gate that named it would authorize anyone who could get it to swap.
     /// @dev THE HOOK HOLDS NO STATE, AND THE RECORD IT WOULD NEED LIVES IN THE CORE INSTEAD. Every
     /// swap that passes here has `sender == i_core`, whether a user routed it or the protocol
     /// initiated it, so this contract cannot tell the two apart. `MetaVifi` can, because it

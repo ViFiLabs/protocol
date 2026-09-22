@@ -42,7 +42,7 @@ via_ir = true
 #
 # `VpammSwapLib` is the newest and is what lets the core hold v4's lock for its
 # own vpAMM legs again. That matters beyond bytecode: v4 hands a hook the
-# UNLOCKER's address, so the core unlocking is what makes `VpammHook`'s gate a
+# swap CALLER's address, so the core making that call is what makes `VpammHook`'s gate a
 # single comparison against an immutable instead of a trust assumption in the
 # permissionless `ViFiRouter`. Every `address(this)` inside the library is
 # `MetaVifi`, so the lock, the deltas and the token custody are all the core's.

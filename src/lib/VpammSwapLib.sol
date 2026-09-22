@@ -10,15 +10,19 @@ import {Currency as V4Currency} from "v4-core/src/types/Currency.sol";
 import {PoolKey} from "v4-core/src/types/PoolKey.sol";
 import {SwapParams} from "v4-core/src/types/PoolOperation.sol";
 
-/// @notice The vpAMM swap leg, as `MetaVifi`'s own lock rather than the router's.
+/// @notice The vpAMM swap leg, as `MetaVifi`'s own call rather than the router's.
 /// @dev IT MOVED BACK, AND THE REASON IS THE DOOR. `ViFiRouter` held this machinery (recoverable
 /// at `70ea3d6` in its first home, then on the router); `VpammHook` has to tell the core's own
-/// swap apart from an outsider's, and v4 hands a hook only the UNLOCKER's address. With the
+/// swap apart from an outsider's, and v4 hands a hook the address that CALLED
+/// `poolManager.swap` (`Hooks.sol:256`, in the PoolManager's own frame). With the
 /// router unlocking, that address was the router -- a PERMISSIONLESS contract -- so the hook
 /// either trusted the router's own `onlyMetaVifi` gate or the core had to assert authorization
-/// out of band through a transient flag. With the core unlocking, the unlocker IS the core and
-/// the hook's whole gate is one comparison against an immutable. The classification stops being
-/// something a caller asserts and becomes a fact about who holds the lock.
+/// out of band through a transient flag. With the core making the call itself, `sender` IS the
+/// core and the hook's whole gate is one comparison against an immutable. The classification
+/// stops being something a caller asserts and becomes a fact about who made the call.
+/// @dev THE CORE UNLOCKS HERE, BUT THE GATE DOES NOT DEPEND ON THAT. A route whose earlier hop
+/// already took v4's lock would make `unlock` revert `AlreadyUnlocked`; the core would then swap
+/// inside someone else's lock and `sender == i_core` would still hold.
 /// @dev EXTERNAL, SO IT IS A DELEGATECALL AND NOT AN INLINE COPY -- the same EIP-170 lever
 /// `WaterfallLib`, `AirlockLib` and `TerminationLib` use, and the reason `MetaVifi` can take this
 /// back at all. Every `address(this)` below is `MetaVifi`, so the lock, the deltas and the token

@@ -14,7 +14,7 @@ import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
 /// @notice The core's own vpAMM swap leg, `VpammSwapLib`, driven through the harness.
 /// @dev THESE TESTS MOVED RATHER THAN APPEARED. They were `Router.t.sol`'s
 /// `test_swapRForF_*` and `test_swapFForRExactOut_*`, against the router's two core-gated
-/// executors. Those executors are gone: the core holds v4's lock for its own vpAMM legs now,
+/// executors. Those executors are gone: the core makes its own vpAMM swap calls now,
 /// which is what lets `VpammHook`'s door be `sender == i_core` instead of a trust assumption in
 /// the permissionless router. The behaviour they pinned did not move with them -- the
 /// constant-product fill, the no-residue settlement, the exact-output guarantee -- so it is

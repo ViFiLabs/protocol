@@ -3288,10 +3288,12 @@ contract MetaVifi is IMetaVifi {
     /// deployment, and bricking a swap's friction booking on a low float would be a liveness
     /// bug bought for nothing.
     /// @notice v4's settlement callback: runs the one vpAMM swap this core queued.
-    /// @dev THE CORE HOLDS THE LOCK AGAIN, AND THAT IS WHAT MAKES `VpammHook` CHEAP. A hook is
-    /// handed only the UNLOCKER's address, so with the router unlocking, the hook either trusted
-    /// the router's own gate or the core had to assert authorization out of band. Unlocking here
-    /// makes the unlocker the core, so the door's whole test is `sender == metaVifi`.
+    /// @dev THE CORE MAKES ITS OWN SWAP CALLS AGAIN, AND THAT IS WHAT MAKES `VpammHook` CHEAP. A
+    /// hook is handed the address that called `poolManager.swap`, so with the router swapping,
+    /// the hook either trusted the router's own gate or the core had to assert authorization out
+    /// of band. Swapping here makes that address the core, so the door's whole test is
+    /// `sender == metaVifi`. The core also unlocks, which this callback exists for, but the door
+    /// rests on the call rather than the lock.
     /// @dev THE `msg.sender` CHECK IS THE ONLY GUARD THIS NEEDS. v4 calls `unlockCallback` only
     /// on the address that itself called `unlock`, so the decoded params only ever arrive with
     /// values this contract chose.

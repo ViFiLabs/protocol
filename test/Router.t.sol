@@ -17,8 +17,8 @@ import {HookMiner} from "v4-periphery/test/shared/HookMiner.sol";
 
 /// @notice `ViFiRouter`'s construction and its lock discipline.
 /// @dev THE TWO vpAMM EXECUTORS ARE GONE AND SO ARE THEIR TESTS. `swapRForF` and
-/// `swapFForRExactOut` were the router's core-gated executors; the core holds v4's lock for its
-/// own vpAMM legs now, which is what lets `VpammHook`'s door be a comparison against an
+/// `swapFForRExactOut` were the router's core-gated executors; the core makes its own vpAMM
+/// swap calls now, which is what lets `VpammHook`'s door be a comparison against an
 /// immutable rather than a trust assumption in this permissionless contract. The behaviour they
 /// pinned moved to `VpammSwapLib.t.sol`; what stays here is the router's own.
 /// @dev The fixture is `Mint.t.sol`'s, with one change: a REAL `ViFiRouter` is bound where
