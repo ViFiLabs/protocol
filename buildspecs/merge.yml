@@ -12,7 +12,7 @@ env:
   variables:
     # Pinned in lockstep with pr.yml — gas snapshots are meaningless if the
     # toolchain drifts.
-    FOUNDRY_VERSION: v1.5.1
+    FOUNDRY_VERSION: v1.8.1
     FOUNDRY_PROFILE: ci
     FORGE_SNAPSHOT_CHECK: "true"
     # Public endpoints (protocol#5 decision): read by the script layer via

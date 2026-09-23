@@ -9,14 +9,14 @@
 #
 # The filter drops test/ and script/ records from the lcov report so the floor
 # measures src/ only. Implemented in python3 (in the build image) rather than
-# the lcov tool, which the AL2023 image does not ship.
+# the lcov tool, which the build image does not ship.
 
 version: 0.2
 
 env:
   variables:
     # Pinned in lockstep with pr.yml/merge.yml.
-    FOUNDRY_VERSION: v1.5.1
+    FOUNDRY_VERSION: v1.8.1
     COVERAGE_FLOOR: "90"
     # Public endpoints (protocol#5 decision): read by the script layer via
     # vm.envString; nothing forks in tests today.
