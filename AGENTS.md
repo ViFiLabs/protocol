@@ -318,6 +318,7 @@ Layout - three subfolders, load-bearing `.s.sol` vs `.sol` distinction:
 - `protocol-pr-gate` (`buildspecs/pr.yml`) - every PR: pinned Foundry, `forge build --sizes`, `forge fmt --check`, the event-surface check, and `pr`-profile tests with `FORGE_SNAPSHOT_CHECK`.
 - `protocol-merge-gate` (`buildspecs/merge.yml`) - push to `main`: the same build, format and event-surface checks, plus the heavy `ci` fuzz/invariant profile.
 - `protocol-coverage` (`buildspecs/coverage.yml`) - every PR: `forge coverage` with a hard 90% line floor over `src/` (`test/` and `script/` filtered out).
+- The three CodeBuild projects run on `aws/codebuild/standard:7.0` (Ubuntu 22.04). Foundry's `anvil` needs glibc 2.35, and `foundryup` fails the install when `anvil -V` cannot run, so the image must ship glibc 2.35 or newer; Amazon Linux 2023 ships 2.34. The image is set on each project in AWS, not in this repo.
 - `checks` (`.github/workflows/checks.yml`) - every PR: the conventional PR-title check, same scopes as the commit-lint hook.
 - `release-please` (`.github/workflows/release-please.yml`) - push to `main`: opens or updates the release PR, and publishes the release when that PR merges (see **Releases** below).
 - Deferred pending GitHub write-back (protocol#5 decision): the coverage PR comment.
