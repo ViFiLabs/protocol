@@ -446,6 +446,59 @@ library Deploy {
         gov.bindFactory(address(factory));
     }
 
+    /// @notice The deploy-time role table: the signing key in all five seats.
+    /// @dev WHAT IT IS FOR. The binders above are the Admin's and the deploy needs them in one
+    /// broadcast, so the signing key has to hold `ADMIN_ROLE` while the script runs. Appointing
+    /// the configured holders directly makes that a coincidence -- it works only while
+    /// `[governance].admin` happens to equal `[owner].address`, which is exactly the limitation
+    /// #172 records and what `sweepRoles` below removes. Seating the deploy key everywhere makes
+    /// the binders work by construction and leaves the configured table to the sweep.
+    function soloAppointment(address deployer) internal pure returns (VifiGovernance.Appointment memory a) {
+        a.admin = deployer;
+        a.owner = deployer;
+        a.curator = deployer;
+        a.allocator = deployer;
+        a.guardian = deployer;
+    }
+
+    /// @notice Hands every role from the deploy key to its configured holder, in the last calls of
+    /// the deploy broadcast.
+    /// @dev WHAT IT DOES. Grants first, then revocations, then `ADMIN_ROLE` last. The order is
+    /// forced by the role tree rather than chosen: `OWNER_ROLE` administers the Curator and the
+    /// Allocator and `ADMIN_ROLE` administers the Owner and the Guardian, so `deployer` has to
+    /// keep each administering role alive until after the last call that needs it. Dropping Admin
+    /// first would strand every revocation below it and leave the deploy key seated forever.
+    /// @dev WHY NO GRANT-DELAY GUARD. A grant that had to wait would be a lock-out: the new holder
+    /// would not be live when the deploy key stood down. It cannot happen here. `_setGrantDelay`
+    /// goes through `Time.withUpdate`, which applies OpenZeppelin's `minSetback()` of 5 days to
+    /// every change including the constructor's own, so every grant delay reads **zero** for the
+    /// first five days whatever `[governance.delays].grant` says (`VifiGovernance`'s header). The
+    /// sweep runs inside the deploy transaction, which is always inside that window.
+    /// @dev THE CURATOR'S EXECUTION DELAY IS CARRIED, not reset. It is a property of the member
+    /// rather than of the role, so re-granting without `d.curator` would silently hand the
+    /// configured Curator an instant one.
+    /// @dev EACH REVOCATION IS SKIPPED WHERE THE HOLDER IS ALREADY THE DEPLOY KEY, which is the
+    /// single-signer testnet posture. Revoking there would empty the seat rather than move it.
+    function sweepRoles(
+        VifiGovernance gov,
+        VifiGovernance.Appointment memory to,
+        VifiGovernance.Delays memory d,
+        address deployer
+    ) internal {
+        gov.grantRole(gov.CURATOR_ROLE(), to.curator, d.curator);
+        gov.grantRole(gov.ALLOCATOR_ROLE(), to.allocator, 0);
+        gov.grantRole(gov.GUARDIAN_ROLE(), to.guardian, 0);
+        gov.grantRole(gov.OWNER_ROLE(), to.owner, 0);
+
+        if (to.curator != deployer) gov.revokeRole(gov.CURATOR_ROLE(), deployer);
+        if (to.allocator != deployer) gov.revokeRole(gov.ALLOCATOR_ROLE(), deployer);
+        if (to.guardian != deployer) gov.revokeRole(gov.GUARDIAN_ROLE(), deployer);
+        if (to.owner != deployer) gov.revokeRole(gov.OWNER_ROLE(), deployer);
+
+        gov.grantRole(gov.ADMIN_ROLE(), to.admin, 0);
+        if (to.admin != deployer) gov.revokeRole(gov.ADMIN_ROLE(), deployer);
+    }
+
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
     /*                          MetaVifi                          */
     /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/

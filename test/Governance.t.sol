@@ -610,4 +610,68 @@ contract VifiGovernanceTest is Test {
     function _isMember(uint64 roleId, address account) internal view returns (bool isMember) {
         (isMember,) = governance.hasRole(roleId, account);
     }
+
+    /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
+    /*                    The deploy role sweep                   */
+    /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
+
+    /// @dev The #172 limitation and its fix in one test: a deploy seats the signing key in all
+    /// five roles so the Admin-gated binders work, then hands the whole table over. The
+    /// assertion that matters is the second half -- the deploy key holds NOTHING afterwards,
+    /// including Admin. A sweep that granted correctly and forgot to stand down would leave a
+    /// single EOA with Admin over the protocol and would pass a grants-only test.
+    function test_sweepRoles_movesEveryRoleOffTheDeployKey() public {
+        address deployer = makeAddr("deployer");
+        VifiGovernance gov = _deploy(Deploy.soloAppointment(deployer), _delays(), EXPIRATION);
+
+        vm.startPrank(deployer);
+        Deploy.sweepRoles(gov, _appointment(), _delays(), deployer);
+        vm.stopPrank();
+
+        _assertSeated(gov, gov.ADMIN_ROLE(), admin, deployer);
+        _assertSeated(gov, gov.OWNER_ROLE(), owner, deployer);
+        _assertSeated(gov, gov.CURATOR_ROLE(), curator, deployer);
+        _assertSeated(gov, gov.ALLOCATOR_ROLE(), allocator, deployer);
+        _assertSeated(gov, gov.GUARDIAN_ROLE(), guardian, deployer);
+    }
+
+    /// @dev The Curator's execution delay is a property of the member, not of the role, so a
+    /// re-grant that dropped it would hand the configured Curator an instant door and no test
+    /// keyed on membership alone would notice.
+    function test_sweepRoles_carriesTheCuratorExecutionDelay() public {
+        address deployer = makeAddr("deployer");
+        VifiGovernance.Delays memory d = VifiGovernance.Delays({curator: 2 days, grant: 0});
+        VifiGovernance gov = _deploy(Deploy.soloAppointment(deployer), d, EXPIRATION);
+
+        vm.startPrank(deployer);
+        Deploy.sweepRoles(gov, _appointment(), d, deployer);
+        vm.stopPrank();
+
+        (bool isMember, uint32 executionDelay) = gov.hasRole(gov.CURATOR_ROLE(), curator);
+        assertTrue(isMember, "curator seated");
+        assertEq(executionDelay, 2 days, "curator execution delay carried");
+    }
+
+    /// @dev The single-signer testnet posture, where `[governance]` names the deploy key in every
+    /// seat. Each revocation is skipped rather than emptying the seat it just filled.
+    function test_sweepRoles_keepsTheDeployKeySeatedWhenItIsTheConfiguredHolder() public {
+        address deployer = makeAddr("deployer");
+        VifiGovernance gov = _deploy(Deploy.soloAppointment(deployer), _delays(), EXPIRATION);
+
+        vm.startPrank(deployer);
+        Deploy.sweepRoles(gov, Deploy.soloAppointment(deployer), _delays(), deployer);
+        vm.stopPrank();
+
+        (bool isAdmin,) = gov.hasRole(gov.ADMIN_ROLE(), deployer);
+        (bool isOwner,) = gov.hasRole(gov.OWNER_ROLE(), deployer);
+        (bool isCurator,) = gov.hasRole(gov.CURATOR_ROLE(), deployer);
+        assertTrue(isAdmin && isOwner && isCurator, "deploy key keeps every seat it configures");
+    }
+
+    function _assertSeated(VifiGovernance gov, uint64 role, address holder, address deployer) internal view {
+        (bool holderSeated,) = gov.hasRole(role, holder);
+        (bool deployerSeated,) = gov.hasRole(role, deployer);
+        assertTrue(holderSeated, "configured holder seated");
+        assertFalse(deployerSeated, "deploy key stood down");
+    }
 }
