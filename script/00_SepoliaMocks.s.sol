@@ -68,7 +68,7 @@ contract DeploySepoliaMocks is Script {
         require(msg.sender == owner, "script broadcaster is not owner");
 
         console.log("chain:            %s", block.chainid);
-        console.log("owner / deployer: %s", owner);
+        console.log("signer:           %s", owner);
 
         vm.startBroadcast(owner);
 

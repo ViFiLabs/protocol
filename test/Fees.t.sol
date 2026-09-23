@@ -490,15 +490,18 @@ contract FeesTest is RouteTest {
         );
     }
 
-    /// @notice `gamma` past 1 is refused by name, for the mirror reason: `Delta_U =
-    /// Delta^in_U(1-gamma)` (`:303`) is negative past the whole, so `_mint`'s `usdcIn - fee`
-    /// underflows on every expansion the currency would ever see.
-    /// @dev `gamma = 1` ITSELF IS ACCEPTED, which is why the payload here is one wei past it
-    /// rather than at it. The degenerate end is merely useless -- the buckets take everything
-    /// and nothing mints -- not broken, and a bound drawn tighter than the arithmetic requires
-    /// would be a policy this POC has no RBAC to set.
-    function test_createCurrency_revertsForAFeeRateAboveOne() public {
-        uint256 tooLarge = 1e18 + 1;
+    /// @notice `gamma` past canon's `gamma_max` is refused by name. Since M11 that bound is a
+    /// POLICY one -- G-48's 5%, ratified 2026-07-04 (D78) -- rather than the arithmetic 1e18
+    /// this test was written against.
+    /// @dev THE ARITHMETIC BOUND IS STILL THERE, TWO ORDERS OF MAGNITUDE OUT, and it is why the
+    /// policy one is safe to relax only deliberately: past 1e18 the net entry
+    /// `Delta_U = Delta^in_U(1-gamma)` (`:303`) is negative and `_mint`'s `usdcIn - fee`
+    /// underflows on every expansion the currency would ever see. At 5e16 that wall is
+    /// unreachable, so what this pins is the policy.
+    /// @dev THE PAYLOAD IS ONE WEI PAST THE CEILING, not a round number past it, so the test
+    /// straddles the boundary rather than sitting a long way outside it.
+    function test_createCurrency_revertsForAFeeRateAboveTheCeiling() public {
+        uint256 tooLarge = MAX_GAMMA + 1;
         _fillFloat(GENESIS_FLOAT);
         hook = _deployHookFor(SSAMM_A);
         vm.expectRevert(abi.encodeWithSelector(ViFiFactory.FeeRateOutOfRange.selector, tooLarge));
@@ -523,15 +526,20 @@ contract FeesTest is RouteTest {
         );
     }
 
-    /// @notice And the boundary is inclusive on both parameters: `alpha = 1` and `gamma = 1` are
-    /// legal values, not merely unrejected ones. `alpha = 1` is what canon's own domain guard
-    /// collapses to when `S_G = 0` (`:546`), so it could not be an error.
+    /// @notice And the boundary is inclusive on both parameters: `gamma` AT canon's 5% ceiling
+    /// and `alpha = 1` are legal values, not merely unrejected ones. `alpha = 1` is what canon's
+    /// own domain guard collapses to when `S_G = 0` (`:546`), so it could not be an error.
+    /// @dev THE FEE ARM MOVED FROM `gamma = 1` TO `gamma = gamma_max` WITH D78, and the change is
+    /// a tightening of policy rather than a correction: `gamma = 1` was legal under the old
+    /// ARITHMETIC bound because the degenerate end is useless rather than broken. G-48 makes 5%
+    /// the policy ceiling, so the whole-fee registration this used to assert is now
+    /// unrepresentable by design.
     /// @dev Registers rather than merely not-reverting -- the currency is read back, so this
     /// asserts a working entry at the boundary and not just the absence of a revert.
-    function test_createCurrency_acceptsTheWholeFeeAndTheWholeAlphaShare() public {
-        bytes32 id = _createFeeNgn("vNGN", 1e18, ALL_ALPHA);
+    function test_createCurrency_acceptsTheCeilingFeeAndTheWholeAlphaShare() public {
+        bytes32 id = _createFeeNgn("vNGN", MAX_GAMMA, ALL_ALPHA);
         MetaVifi.Currency memory c = meta.currency(id);
-        assertEq(c.gamma, 1e18, "gamma = 1 is a legal registration");
+        assertEq(c.gamma, MAX_GAMMA, "gamma at canon's 5% ceiling is a legal registration");
         assertEq(c.alphaBps, ALL_ALPHA, "and so is alpha = 1");
     }
 

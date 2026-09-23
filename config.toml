@@ -18,14 +18,172 @@
 # fallback.
 
 # The address every deploy script must be SIGNED BY, not merely a recorded owner.
-# MetaVifi and ViFiFactory each record msg.sender as their `deployer` and gate
-# every one-shot binder on it (setFloatStrategy, setFactory, setRouter,
-# setAdapter, createCurrency), so the key that runs DeployVifi owns the protocol
-# permanently. Pinning it here turns "signed with the wrong keystore account"
-# from an unrecoverable misdeployment into a refusal before the first
-# transaction.
+# DeployVifi sends only STRUCTURAL calls - bindMetaVifi, bindFactory,
+# setFactory, setFloatStrategy - and every one of them is the ADMIN's and
+# once-only. So this must equal [governance].admin below (NOT [governance].owner,
+# which holds no door on the core at all). Pinning it turns "signed with the
+# wrong keystore account" from an unrecoverable misdeployment into a refusal
+# before the first transaction.
+#
+# THE KEY IS NAMED [owner] FOR HISTORY, NOT FOR THE ROLE. It predates the
+# role split, and the later scripts check the same key against doors held by
+# different roles: 01_Router calls setRouter (Admin), 02_EnrollAYC calls
+# setAdapter (Curator), 03_CreateCurrency calls createCurrency (Curator). They
+# all work today only because [governance] appoints one address to every role.
 [owner]
 address = "0x217dfcc83d0a1f691f6deb4ea159f1460cecb9e6"
+
+# The five role holders. Canon's Keeper is not one of them: it is the ABSENCE of
+# a gate - markYield, realizeForLoss and convertExcessHeadroom are permissionless
+# because they are "mechanical, a cap not a judgment" (core-maths.md:419).
+#
+# The tree, as VifiGovernance wires it:
+#
+#   admin ─┬─ appoints ─▶ owner ─┬─ appoints ─▶ curator
+#          │                     └─ appoints ─▶ allocator
+#          └─ appoints ─▶ guardian
+#
+# admin is AccessManager's ADMIN_ROLE and holds STRUCTURE: every lever that
+# remaps, closes or rewires the role table, both binders, and the three one-shot
+# pointer doors. It must equal [owner].address above.
+#
+# owner holds APPOINTMENT and nothing else: it grants and revokes the Curator and
+# the Allocator, and has no door on the core. Neither admin nor owner passes a
+# Curator- or Allocator-gated door without first being granted that role (D81).
+#
+# guardian is appointed by the ADMIN, not the owner, deliberately. Revocation is
+# instant, so if the owner appointed the Guardian a compromised owner could strip
+# the pause and the veto in one transaction.
+#
+# CAVEATS, NONE OF THEM ENFORCED:
+#
+# - admin and owner are expected to be TIMELOCK OR MULTISIG CONTRACTS, and
+#   nothing checks. Both act with zero execution delay, so an EOA holder acts
+#   instantly - and the Guardian cannot cancel it, because its veto covers only
+#   the Curator and the Allocator.
+# - NO ROLE IS FORCED ON ANOTHER'S HOLDER: the curator is not made an
+#   allocator. AccessManager still lets one principal hold several roles, and
+#   nothing prevents the owner appointing a curator as an allocator too.
+# - A DUAL APPOINTMENT OPENS THE OTHER ALLOCATOR DOORS, NOT THE ESCALATION. A
+#   principal holding both roles reaches pushToHub, pullFromHub, addDepth,
+#   removeDepth and deployIdle as an allocator. A curator-only principal
+#   reaches none of those five.
+# - canon's DEFEND ESCALATION BELONGS TO EVERY CURATOR. deployHubToHeadroom
+#   carries canon's onlyAllocatorWithinCapOrCurator gate: any curator passes
+#   above the defend cap and spends none of the allocator's budget; anyone else
+#   must be an allocator and is capped. A dual-appointed principal takes the
+#   curator branch.
+# - THE ESCALATION IS NEVER TIMELOCKED, as canon intends: it ignores the
+#   curator delay below, and a curator cannot schedule it. A scheduled
+#   deployHubToHeadroom always arrives as an allocator spend and is capped.
+# - THIS FILE APPOINTS ONE ADDRESS TO ALL FIVE ROLES, so as committed that
+#   address holds every door, and its defends are uncapped.
+# - NOTHING IN THE ROLE TABLE IS WRITE-ONCE. The binders run once, but the admin
+#   can remap any selector, close any target or unwire the veto, instantly.
+#
+# Every one of the five is refused at zero, which is what a missing or
+# misspelled key parses to: VifiGovernance answers ZeroAppointment for four of
+# them and AccessManager's own constructor AccessManagerInvalidInitialAdmin for
+# the admin.
+#
+# THESE ARE EOAs TODAY AND THAT IS THE GAP, NOT THE DESIGN. See
+# DESIGN-governance.md's closing section: the enforcement surface is
+# feature-complete against canon's modifier surface and is NOT feature-parity
+# with canon's threat model until these point at Safes behind a Zodiac Delay.
+[governance]
+admin     = "0x217dfcc83d0a1f691f6deb4ea159f1460cecb9e6"
+owner     = "0x217dfcc83d0a1f691f6deb4ea159f1460cecb9e6"
+curator   = "0x217dfcc83d0a1f691f6deb4ea159f1460cecb9e6"
+allocator = "0x217dfcc83d0a1f691f6deb4ea159f1460cecb9e6"
+guardian  = "0x217dfcc83d0a1f691f6deb4ea159f1460cecb9e6"
+
+# Delays, seconds. Deploy.resolveDelays guards neither end: zero is a legitimate
+# value here, and a guard refusing it would make the testnet deployment that
+# actually exists unrepresentable.
+#
+# ONLY THE CURATOR HAS AN EXECUTION DELAY. admin, owner, allocator and guardian
+# all act with zero: the Guardian because a scheduled stop arrives after the
+# emergency, the Allocator because canon's defend answers a market move, and the
+# admin and owner because each is expected to BE a timelock contract.
+#
+# curator is ONE number doing TWO of canon's jobs (D72): the admission timelock
+# and the Guardian's veto window, since cancel() is available for the whole
+# scheduled period.
+#
+# grant is the delay before a NEW holder of any of the five roles takes effect.
+# Two caveats, both from OpenZeppelin and neither enforced:
+#
+# - THE EFFECTIVE CURATOR TIMELOCK IS AT MOST grant. The owner can revoke the
+#   Curator and re-grant the same address with any execution delay, waiting only
+#   grant. So grant should be >= curator, or curator is only a starting value.
+# - grant LANDS FIVE DAYS AFTER DEPLOYMENT. Setting it goes through
+#   Time.withUpdate, which applies AccessManager's 5-day minSetback even to the
+#   first change off zero, so every grant delay reads zero for the first five
+#   days whatever this says.
+[governance.delays]
+curator = 0
+grant   = 0
+
+# Canon's windows, seconds. Each sits inside a range compiled into Solidity,
+# which config may TIGHTEN and never loosen (D77) - the same shape
+# susds_max_premium_bps takes against SUSDS_MAX_PREMIUM_BPS, and canon's own
+# "inside the deploy-time ranges" split (core-maths.md:427, the G-48 pattern).
+#
+# admission_execution is expiration(): how long a scheduled operation stays
+# executable once it becomes valid, canon's validAt..validAt+1d (#149). Compiled
+# range (0, 7d]; a missing key parses to zero, which would expire every operation
+# in the block it became valid and is refused by name.
+#
+# pause_max is the longest a single Guardian pause call may last, seconds.
+# Compiled ceiling 7d (canon's G-49 range is [0, 7d]) and zero is refused: zero
+# would leave a Guardian whose only legal call is pause(..., 0), a protocol with
+# no emergency stop that reads as though it had one. The Guardian acts with no
+# execution delay and its own appointment sits with the admin, so this bound is
+# what stands between an emergency stop and an indefinite freeze by a compromised
+# Guardian. There is no unpause key because there is no unpause function: the
+# zero end of the range is early release.
+#
+# defend_window is the window the Allocator defend cap ([governance.caps]
+# below) is measured over, seconds. ITS COMPILED BOUND IS A FLOOR, not a
+# ceiling, and that follows from what the number does: a SHORTER window resets
+# the accumulator more often and so admits more total spend, meaning shortening
+# LOOSENS the cap. D77 lets config tighten and never loosen, so the compiled
+# bound is the minimum - 1 day, canon's own value. Zero falls under the same
+# clause: it would reset the accumulator on every call and the cap would never
+# bind, which is exactly what a missing key would produce.
+[governance.windows]
+admission_execution = 86400
+pause_max           = 604800
+defend_window       = 86400
+
+# Canon's cap table: the RATIOS governance is bounded by, as opposed to the
+# durations above. A separate block because [governance.windows] is a duration
+# set - every key in it is seconds - and a bps ratio measured OVER one of those
+# windows reads as a window itself if it sits among them. They are also bounded
+# in opposite directions: the windows below their floor, this below its ceiling.
+#
+# defend_cap_bps is the share of E_U the Allocator may spend per defend_window on
+# its own authority (architecture-map.md:244, overview:522). The compiled ceiling
+# in MetaVifi.ALLOCATOR_DEFEND_CAP_BPS is canon's 25%, ratified by G-48, so
+# config may only tighten it (D77).
+#
+# THE CEILING STAYS COMPILED WHILE THIS VALUE IS CONFIG, and the asymmetry is
+# deliberate: it bounds a RUNTIME actor against a DEPLOY-TIME mistake, and those
+# are two different parties. The Allocator does not choose this number; the
+# deployer does. Without the compiled ceiling, typing 25_000 for 2_500 here would
+# hand the Allocator the whole escrow per window - a power canon never granted,
+# created by someone who is not its holder, and noticed by nobody until spent.
+#
+# MetaVifi's constructor refuses zero and anything past the ceiling by name
+# (DefendCapBpsOutOfRange). Zero is what a missing or misspelled key parses to,
+# and it would freeze the Allocator's defend entirely on a deployment that reads
+# as fully wired.
+#
+# The curator never meets this cap: canon's gate passes any curator above it,
+# and that spend does not consume the accumulator. That is the escalation, not an
+# exemption; see the [governance] caveats above.
+[governance.caps]
+defend_cap_bps = 2_500
 
 # Canon's RR^max (core-maths.md:419), WAD: the reserve ratio RR = S_U/S_R above
 # which P5's convertExcessHeadroom harvests the excess back to the hub. A
@@ -93,3 +251,49 @@ susds_max_premium_bps = 2_000
 # shapes for backward compat.
 # [treasury_adapter.84532]
 # address = "0x..."
+
+# Canon's gamma_max (G-48, ratified 2026-07-04): the fee-rate ceiling a currency
+# may be registered at, WAD. 5e16 is 5%. The compiled ceiling in
+# ViFiFactory.MAX_GAMMA is the same 5%, so config can only tighten it (D77).
+#
+# gamma IS IN WAD WHILE THE alpha/beta SHARE IS IN BPS, on purpose rather than by
+# accident (MetaVifi:393): gamma is a RATE applied to an amount, alpha is a share
+# of the resulting fee.
+#
+# Deploy.resolveMaxGamma does not guard either end - ViFiFactory's constructor
+# refuses zero and anything past the compiled ceiling by name
+# (FeeCeilingOutOfRange), and forge runs that constructor in simulation before
+# broadcasting. Zero is what a missing or misspelled key parses to, and it would
+# produce a factory that can never admit a fee-bearing currency at all. Note that
+# a CURRENCY at gamma = 0 is legal and is what most of the test suite registers;
+# it is the FACTORY ceiling that may not be zero.
+[fees]
+max_gamma = "50000000000000000"
+
+# Canon's tau_stale for the Chainlink rate source, seconds: how old a print may
+# be before `rate()` refuses. Compiled range [24h, 14d] in ChainlinkRateSource.
+#
+# 259200 IS 72 HOURS AND THE PREVIOUS HARDCODED 48 WAS A LATENT BUG (D79). NGN is
+# not a G12 currency and the forex market closes for roughly 49 hours every
+# weekend, so a feed that is legitimately stale-but-correct breaches a 48-hour
+# bound every Sunday. Every mint and every exit reads O_R, so that is a weekly
+# protocol outage produced by an oracle behaving exactly as designed. 72 hours
+# clears the closure with a day in hand.
+[oracle]
+max_age = 259200
+
+# Settings governance will own once their subsystem lands. Listed here so this
+# file is the single index of what governance controls, with the issue that will
+# deliver each one. NONE of these is read by any script today - they are a
+# roadmap, not configuration, and adding a key here does not wire anything.
+#
+# tau_o, tau_m, tau_stale per currency   -> #40 (OracleGate), #115
+# guarantor_tau                          -> #44, #47
+# deploy_epoch_cap                       -> #51
+# funding_n                              -> #82
+# admission_ramp / exposure_cap          -> #113
+# tau_rng, tau_res (Def 9b)              -> no protocol issue
+# buffer_floor                           -> no protocol issue (docs#139)
+# kappa, delta, reallocation_rate_limit  -> no protocol issue (docs#111 4.3)
+# vault cooldown, epoch length           -> no vault on main; #122/#127 closed
+[governance.todo]

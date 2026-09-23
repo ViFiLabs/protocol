@@ -66,4 +66,56 @@ interface IMetaVifi {
      *                    signal that at least one VFE is no longer a functioning venue.
      */
     event Realized(uint256 residual, uint256 realized, uint256 unrealized);
+
+    /**
+     * @notice Announces that the Guardian has set a stop deadline, at one of the two scopes.
+     * @dev    Emitted on EVERY `MetaVifi.pause` call, including the release. There is no
+     *         separate `Unpaused`: canon's duration range is `[0, 7d]` and the zero end IS
+     *         early release, so a release is this event carrying `until == block.timestamp`.
+     *         A consumer distinguishes the two by comparing `until` to the block, exactly as
+     *         `isPaused` does, rather than by which event arrived.
+     * @dev    NOT RELATED TO I2's PAUSE. `MetaVifi`'s funding rule has a state canon calls s4,
+     *         also named "PAUSE", which clamps issuance when the convergence purse is spent
+     *         (`MetaVifi:2768`). That one is arithmetic on `lambda`: it arms and disarms
+     *         itself, has no duration, no scope and no actor, and emits nothing. An indexer
+     *         that treated this event as an s4 transition would report a Guardian action every
+     *         time the purse moved, and would miss every real s4 transition.
+     * @param  isGlobal True when the singleton was stopped, false when one VFE was.
+     *                  Deliberately NOT indexed: there are two values, so an index would buy a
+     *                  filter that a consumer can apply in one comparison off the decoded log.
+     * @param  ccy      The VFE, as `keccak256(bytes(symbol))`, or zero for the singleton scope.
+     *                  `pause` refuses a non-zero `ccy` under `isGlobal`, so the zero here is a
+     *                  guaranteed sentinel rather than an ignored argument.
+     * @param  until    The timestamp the scope is live again at, EXCLUSIVE: the protocol is
+     *                  stopped while `block.timestamp < until` and live at `until` itself.
+     *                  Equal to the emitting block's timestamp for an early release.
+     */
+    event PauseSet(bool isGlobal, bytes32 indexed ccy, uint256 until);
+
+    /**
+     * @notice Announces the Guardian's co-sign on `ccy`, the half of canon's
+     *         `onlyCuratorWithGuardianCosign` (`vificore:159`) that opens the governance arm of
+     *         `MetaVifi.terminate` to the Curator.
+     * @dev    IT IS AN AUTHORISATION, NOT AN OUTCOME. A co-signed currency is not a terminated
+     *         one and may never become one: the Curator still has to call `terminate`, and it
+     *         may simply never do so. A consumer that treated this as a wind-down signal would
+     *         announce closures that never happen.
+     * @dev    THE CO-SIGN DOES NOT EXPIRE (D76) AND CANNOT BE WITHDRAWN, so there is no revocation
+     *         event and this is the only record of when the authorisation was granted. That
+     *         matters more than it would under a validity window: the hazard the non-expiry
+     *         accepts is a co-sign spent long after it was written, possibly by a later Curator,
+     *         and the gap between this event and the `Terminated` that follows is what makes that
+     *         visible after the fact. A consumer should read an announced co-sign as standing
+     *         until the currency terminates.
+     * @dev    A GUARDIAN THAT CHANGES ITS MIND HAS NO WAY BACK. `pause` does not stop the
+     *         governance arm of `terminate`, which canon leaves unpaused (`vificore:1552`), and a
+     *         repeat co-sign only refreshes the timestamp. See `MetaVifi.cosignTermination`.
+     * @dev    RE-EMITTED ON EVERY CALL, and each one overwrites the stored timestamp. A second
+     *         co-sign is therefore a refresh rather than a no-op, and the LATEST event is the
+     *         one that describes the record.
+     * @param  ccy       The VFE, as `keccak256(bytes(symbol))`.
+     * @param  cosignedAt The block timestamp written to `Currency.cosignedAt`. Stored as a time
+     *                   rather than a flag precisely so the age of an authorisation can be read.
+     */
+    event TerminationCosigned(bytes32 indexed ccy, uint256 cosignedAt);
 }

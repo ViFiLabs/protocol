@@ -3,7 +3,10 @@ pragma solidity 0.8.30;
 
 import {Test} from "@forge-std/Test.sol";
 import {Addresses} from "src/Addresses.sol";
+import {MetaVifi} from "src/MetaVifi.sol";
+import {MetaVifiHarness} from "./MetaVifiHarness.sol";
 import {SSAMMHook} from "src/SSAMMHook.sol";
+import {VifiGovernance} from "src/VifiGovernance.sol";
 import {Deploy} from "script/helpers/Deploy.sol";
 import {Hooks} from "v4-core/src/libraries/Hooks.sol";
 
@@ -45,14 +48,100 @@ abstract contract ForkFixture is Test {
     /// reads as the parameter it is. `Fees.t.sol` is where the split is actually exercised.
     uint256 internal constant ALPHA_BPS = 10_000;
 
+    /// @dev The Guardian pause ceiling every core the suite constructs is built with, seconds.
+    /// Canon's G-49 range is `[0, 7d]` and this is its top, so a suite that never mentions the
+    /// pause is never constrained by it. `Pause.t.sol` builds its own core at a TIGHTER value,
+    /// which is what lets it tell the configured bound and the compiled one apart.
+    uint256 internal constant PAUSE_MAX = 7 days;
+
+    /// @dev The Allocator defend window every core the suite constructs is built with, seconds:
+    /// canon's own value, which is also the compiled floor. `Headroom.t.sol` is where the cap it
+    /// measures is actually exercised.
+    uint256 internal constant DEFEND_WINDOW = 1 days;
+
+    /// @dev Canon's Allocator defend cap, bps, for every core the suite constructs: the compiled
+    /// ceiling itself, so a suite that never mentions the cap measures canon's own 25%.
+    /// `Headroom.t.sol` builds a core at a TIGHTER value where it needs to prove config binds.
+    uint256 internal constant DEFEND_CAP_BPS = 2_500;
+
+    /// @dev Canon's `gamma_max` (G-48), WAD, for every `ViFiFactory` the suite constructs: the
+    /// compiled ceiling itself, so a suite that registers at the fixture's `GAMMA = 0` is never
+    /// constrained by it and `Fees.t.sol` can drive the boundary directly.
+    uint256 internal constant MAX_GAMMA = 5e16;
+
+    /// @dev Canon's `tau_stale` (D79), seconds, for every rate source the suite constructs.
+    uint256 internal constant ORACLE_MAX_AGE = 72 hours;
+
     address internal issuer = makeAddr("issuer");
     address internal lp = makeAddr("lp");
 
     /// @dev Where the next hook mine resumes. See `_deployHookFor` for why it is not reset.
     uint256 internal hookSalt;
 
+    /// @notice The governance layer of the most recently deployed core, for a test that needs to
+    /// prank a role or read the role table. A suite that never mentions governance can ignore it.
+    VifiGovernance internal governance;
+
     function setUp() public virtual {
         vm.createSelectFork(vm.envString("RPC_BASE"), Addresses.FORK_BLOCK);
+    }
+
+    /// @notice A `VifiGovernance` appointing one address to all five roles.
+    /// @dev THE SINGLE-HOLDER SHAPE IS WHAT KEEPS THE SUITE ABOUT WHAT IT IS ABOUT. Before M11
+    /// every privileged door took one `deployer` key, and every suite drove them from the test
+    /// contract. Appointing that same address to all five roles preserves exactly that, so a
+    /// test about the impairment waterfall does not acquire an opinion about role separation.
+    /// The role BOUNDARIES are asserted in `test/GovernanceGates.t.sol`, against a deployment
+    /// that holds five distinct addresses -- which is the only place they belong.
+    /// @dev A FRESH ONE PER CORE, because `bindMetaVifi` is write-once: a suite that deploys two
+    /// cores needs two role tables, and sharing one would silently leave the second core's
+    /// selectors at the `ADMIN_ROLE` default.
+    function _deployGovernance(address holder) internal returns (VifiGovernance) {
+        return new VifiGovernance(
+            VifiGovernance.Appointment({
+                admin: holder, owner: holder, curator: holder, allocator: holder, guardian: holder
+            }),
+            VifiGovernance.Delays({curator: 0, grant: 0}),
+            1 days
+        );
+    }
+
+    /// @notice A fresh core with its governance deployed, wired and bound, driven by this test
+    /// contract. The rung every suite that used to call `new MetaVifi(...)` now stands on.
+    function _deployGovernedCore(uint256 rrMax) internal returns (MetaVifi core) {
+        return _deployGovernedCore(rrMax, PAUSE_MAX);
+    }
+
+    function _deployGovernedCore(uint256 rrMax, uint256 pauseMax) internal returns (MetaVifi core) {
+        governance = _deployGovernance(address(this));
+        core = new MetaVifi(
+            Addresses.USDC,
+            Addresses.POOL_MANAGER,
+            Addresses.POSITION_MANAGER,
+            rrMax,
+            address(governance),
+            pauseMax,
+            DEFEND_WINDOW,
+            DEFEND_CAP_BPS
+        );
+        governance.bindMetaVifi(address(core));
+    }
+
+    /// @notice The same rung for the suites that drive `MetaVifiHarness`. Identical wiring; the
+    /// harness only adds test-only reads of internals the production surface does not expose.
+    function _deployGovernedHarness(uint256 rrMax) internal returns (MetaVifiHarness core) {
+        governance = _deployGovernance(address(this));
+        core = new MetaVifiHarness(
+            Addresses.USDC,
+            Addresses.POOL_MANAGER,
+            Addresses.POSITION_MANAGER,
+            rrMax,
+            address(governance),
+            PAUSE_MAX,
+            DEFEND_WINDOW,
+            DEFEND_CAP_BPS
+        );
+        governance.bindMetaVifi(address(core));
     }
 
     /// @dev `deal` writes the balance slot directly; the `true` flag also adjusts

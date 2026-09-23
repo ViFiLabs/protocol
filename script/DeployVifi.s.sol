@@ -7,6 +7,7 @@ import {Addresses} from "src/Addresses.sol";
 import {MetaVifi} from "src/MetaVifi.sol";
 import {MetaVifiFloatStrategy} from "src/MetaVifiFloatStrategy.sol";
 import {ViFiFactory} from "src/ViFiFactory.sol";
+import {VifiGovernance} from "src/VifiGovernance.sol";
 import {Deploy} from "script/helpers/Deploy.sol";
 
 /// @notice Genesis of a ViFi deployment: the three delegatecalled libraries, the `MetaVifi`
@@ -152,23 +153,37 @@ contract DeployVifi is Script {
         uint256 rrMax = Deploy.resolveRrMax(config);
         Deploy.NetworkConfig memory network = Deploy.networkConfig(block.chainid);
         address usdc = Deploy.resolve(network.usdc, usdc_, "usdc");
+        VifiGovernance.Appointment memory appointment = Deploy.resolveGovernance(config);
+        VifiGovernance.Delays memory delays = Deploy.resolveDelays(config);
+        uint32 executionWindow = Deploy.resolveExecutionWindow(config);
+        uint256 pauseMax = Deploy.resolvePauseMax(config);
+        uint256 defendWindow = Deploy.resolveDefendWindow(config);
+        uint256 defendCapBps = Deploy.resolveDefendCapBps(config);
+        uint256 maxGamma = Deploy.resolveMaxGamma(config);
 
         // Every guard runs BEFORE the broadcast, because every one of them guards an input
         // that is free at the invocation layer rather than one a constructor rejects.
         //
-        // The sender check is the load-bearing one. `msg.sender` becomes the core's
-        // `deployer`, which is the sole address that may ever call setFloatStrategy /
-        // setFactory / setRouter / setAdapter — each of them once, permanently. A deploy
-        // signed by the wrong keystore account produces a protocol nobody can finish wiring
-        // and nothing can re-point, so it is refused here rather than discovered at
-        // `02_EnrollAYC`.
+        // The sender check is the load-bearing one. The signer no longer becomes the core's
+        // `deployer` — the core asks `VifiGovernance` instead — but every wiring call this script
+        // sends is STRUCTURAL and once-only: `bindMetaVifi`, `bindFactory`, `setFactory` and
+        // `setFloatStrategy`. A deploy signed by the wrong keystore account therefore produces a
+        // protocol nobody can finish wiring and nothing can re-point.
         require(msg.sender == owner, "script broadcaster is not owner");
+
+        // And the signer must be the address the role table calls ADMIN — not the Owner. Every
+        // call above is the Admin's; the Owner holds no door on the core. They are two keys in two
+        // sections and nothing but this line holds them together: an appointment that named a
+        // Safe while the deploy ran from an operator EOA would broadcast, deploy, and then revert
+        // on the first binder — after `new MetaVifi` had already burned the governance address
+        // into an immutable with no `setAuthority` to repoint it.
+        require(msg.sender == appointment.admin, "script broadcaster is not governance admin");
         Deploy.checkRentedInfra();
         Deploy.checkYearnSingleton();
         Deploy.checkLibraryLinks();
 
         console.log("chain:            %s", block.chainid);
-        console.log("owner / deployer: %s", owner);
+        console.log("signer:           %s", owner);
         console.log("RR^max (WAD):     %s", rrMax);
         console.log("USDC:             %s", usdc);
         console.log("PoolManager:      %s", network.poolManager);
@@ -178,14 +193,28 @@ contract DeployVifi is Script {
 
         // Explicit sender: the keystore account passed via `--account`, never a raw key.
         vm.startBroadcast(owner);
-        MetaVifi metaVifi = Deploy.metaVifi(rrMax, usdc);
-        ViFiFactory factory = Deploy.factory(metaVifi);
+        // Governance first: the core takes its address as a constructor immutable and there is
+        // no `setAuthority`, so the order is a constraint rather than a preference.
+        // Seated with the signing key in all five roles, not with `appointment`. Every binder
+        // below is the Admin's, so the deploy key must hold `ADMIN_ROLE` while the script runs;
+        // `sweepRoles` at the end of the broadcast moves the whole table to `appointment`.
+        VifiGovernance governance = Deploy.governance(Deploy.soloAppointment(owner), delays, executionWindow);
+        MetaVifi metaVifi = Deploy.metaVifi(rrMax, usdc, address(governance), pauseMax, defendWindow, defendCapBps);
+        ViFiFactory factory = Deploy.factory(metaVifi, maxGamma);
+        // The role table, before any gated call. Until it is written every gated selector sits
+        // at AccessManager's `ADMIN_ROLE` default, so the binders below would still work (the
+        // signer IS the Admin) but the Curator, Allocator and Guardian would reach nothing.
+        Deploy.bindGovernance(governance, metaVifi, factory);
         Deploy.bindFactory(metaVifi, factory);
         // The float layer, in the same broadcast for the same reason the factory binding is:
-        // `setFloatStrategy` is `onlyDeployer` and one-shot, and the strategy cannot be a
+        // `setFloatStrategy` is Admin-gated and one-shot, and the strategy cannot be a
         // constructor argument to the core because its own constructor takes the core.
         MetaVifiFloatStrategy floatStrategy = Deploy.floatStrategy(metaVifi);
         Deploy.bindFloatStrategy(metaVifi, floatStrategy);
+        // LAST, and inside the same broadcast. Everything above is Admin-gated, so the handoff
+        // cannot run earlier; and it must not run later, because a deploy that ended with the
+        // signing key still seated would leave a single EOA holding Admin over the protocol.
+        Deploy.sweepRoles(governance, appointment, delays, owner);
         vm.stopBroadcast();
 
         console.log("MetaVifi:         %s", address(metaVifi));

@@ -1,0 +1,575 @@
+// SPDX-License-Identifier: MIT
+pragma solidity 0.8.30;
+
+import {ForkFixture} from "./ForkFixture.sol";
+import {Addresses} from "src/Addresses.sol";
+import {MetaVifi} from "src/MetaVifi.sol";
+import {ViFiFactory} from "src/ViFiFactory.sol";
+import {VifiGovernance} from "src/VifiGovernance.sol";
+import {IAccessManager} from "@openzeppelin/contracts/access/manager/IAccessManager.sol";
+
+/// @notice The gates `VifiGovernance` opens on a real core and factory: which role reaches which
+/// selector, what an unauthorized caller is told, and the ordering that decides WHICH refusal a
+/// caller meets when more than one applies. `test/Governance.t.sol` covers the governance
+/// contract on its own; nothing here re-tests that.
+/// @dev THIS IS THE ONE SUITE THAT HOLDS FIVE DISTINCT ROLE HOLDERS. Every other suite runs
+/// through `ForkFixture._deployGovernedCore`, which appoints the test contract to all five roles
+/// so that a test about the impairment waterfall does not acquire an opinion about role
+/// separation. The separation itself is asserted only here.
+contract GovernanceGatesTest is ForkFixture {
+    MetaVifi internal metaVifi;
+    ViFiFactory internal factory;
+
+    address internal admin = makeAddr("admin");
+    address internal owner = makeAddr("owner");
+    address internal curator = makeAddr("curator");
+    address internal allocator = makeAddr("allocator");
+    address internal guardian = makeAddr("guardian");
+    address internal stranger = makeAddr("stranger");
+
+    function setUp() public override {
+        super.setUp();
+
+        governance = new VifiGovernance(
+            VifiGovernance.Appointment({
+                admin: admin, owner: owner, curator: curator, allocator: allocator, guardian: guardian
+            }),
+            VifiGovernance.Delays({curator: 0, grant: 0}),
+            1 days
+        );
+        metaVifi = new MetaVifi(
+            Addresses.USDC,
+            Addresses.POOL_MANAGER,
+            Addresses.POSITION_MANAGER,
+            RR_MAX,
+            address(governance),
+            PAUSE_MAX,
+            DEFEND_WINDOW,
+            DEFEND_CAP_BPS
+        );
+        factory = new ViFiFactory(metaVifi, MAX_GAMMA);
+
+        // The binders are the ADMIN's: structure, not appointment.
+        vm.startPrank(admin);
+        governance.bindMetaVifi(address(metaVifi));
+        governance.bindFactory(address(factory));
+        vm.stopPrank();
+    }
+
+    /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
+    /*                  The role matrix, generated                */
+    /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
+
+    /// @dev #39's acceptance criterion: every gated external against every role, asserting that
+    /// exactly the mapped role reaches it. The table below is the only place a selector's
+    /// expected role is written on the test side, and it is a hand-kept mirror of the compiled
+    /// one in `VifiGovernance.bindMetaVifi` -- two independently written statements of canon's
+    /// mapping table, which is what makes disagreement between them a failure rather than a
+    /// tautology.
+    /// @dev IT IS DRIVEN OFF `canCall`, WHICH IS THE ORACLE THE CORE ITSELF READS.
+    /// `MetaVifi._onlyGovernance` reverts unless `canCall` reports `immediate`, so a matrix built
+    /// on `canCall` asserts exactly the predicate production consults -- and it can cover doors
+    /// whose bodies need a whole funded protocol to reach, which a call-driven matrix could not.
+    function test_roleMatrix_exactlyTheMappedRoleReachesEachGatedSelector() public view {
+        bytes4[12] memory selectors = _gatedSelectors();
+        uint64[12] memory expected = _expectedRoles();
+        address[5] memory holders = [admin, owner, curator, allocator, guardian];
+        uint64[5] memory roles = [
+            governance.ADMIN_ROLE(),
+            governance.OWNER_ROLE(),
+            governance.CURATOR_ROLE(),
+            governance.ALLOCATOR_ROLE(),
+            governance.GUARDIAN_ROLE()
+        ];
+        bytes4 defendDoor = MetaVifi.deployHubToHeadroom.selector;
+
+        for (uint256 s = 0; s < selectors.length; s++) {
+            assertEq(
+                governance.getTargetFunctionRole(address(metaVifi), selectors[s]),
+                expected[s],
+                "selector maps to its canon role"
+            );
+
+            for (uint256 r = 0; r < holders.length; r++) {
+                (bool immediate,) = governance.canCall(holders[r], address(metaVifi), selectors[s]);
+
+                // ONE way a holder passes THE TABLE: it holds the mapped role.
+                //
+                // THE CURATOR IS NOT A SECOND WAY THROUGH IT. It is not made an Allocator by
+                // construction, so the table refuses it at all six Allocator selectors -- including
+                // `deployHubToHeadroom`, which stays mapped to the Allocator alone.
+                //
+                // NEITHER TIER ABOVE IS A WAY EITHER (D81). `AccessManager.hasRole` is plain
+                // membership with no admin fallthrough, so the Admin passes only its own three
+                // pointer doors and the Owner passes NONE -- the Owner's whole power is appointing
+                // the Curator and the Allocator. Either reaches a Curator or Allocator door only
+                // by being granted that role, which waits the grant delay and emits an event.
+                bool shouldPass = roles[r] == expected[s];
+                assertEq(immediate, shouldPass, "the table admits exactly the mapped role");
+
+                // THE ONE NAMED EXCEPTION IS AT A DOOR, NOT IN THE TABLE. `deployHubToHeadroom` carries
+                // canon's `onlyAllocatorWithinCapOrCurator` (`vificore:153-155`), which admits a Curator
+                // ahead of the table, uncapped. So for that selector ALONE the door's own predicate --
+                // `isCurator`, or else the table -- is asserted to admit the Curator as well. Every other
+                // door is held to the mapped role above, with no second way in.
+                bool doorPasses = immediate || (selectors[s] == defendDoor && governance.isCurator(holders[r]));
+                bool doorShouldPass = shouldPass || (selectors[s] == defendDoor && holders[r] == curator);
+                assertEq(doorPasses, doorShouldPass, "the defend door alone also admits the Curator");
+            }
+
+            (bool strangerPasses,) = governance.canCall(stranger, address(metaVifi), selectors[s]);
+            assertFalse(strangerPasses, "no unappointed address reaches a gated selector");
+            assertFalse(governance.isCurator(stranger), "nor through the defend door's Curator branch");
+        }
+    }
+
+    /// @dev THE HALF THAT ACTUALLY CATCHES A NEW DOOR, and the half a hand-kept array cannot
+    /// be: the list of state-changing externals is read OFF THE COMPILED ABI over FFI, not
+    /// written down here. Adding an external to `MetaVifi` therefore fails this test until the
+    /// new door is either mapped to a role or named below as deliberately ungated. That is #39's
+    /// acceptance criterion in as many words -- "a new ungated external should fail this test by
+    /// construction" -- and it is the one property the matrix above cannot supply, because a
+    /// selector nobody added to `_gatedSelectors` is simply never iterated.
+    /// @dev VIEWS ARE FILTERED OUT BY THE SCRIPT, not by this test. They carry no authority, so
+    /// a new one is not a governance change and must not fail a governance test.
+    /// @dev THE ROLE TABLE ALONE CANNOT TELL AN ADMIN DOOR FROM AN UNGATED ONE, which is why this
+    /// classifies against the hand-kept lists rather than by role. The three pointer doors map to
+    /// `ADMIN_ROLE`, which is also `AccessManager`'s default for every unmapped selector -- so
+    /// `setRouter` and `terminate` read identically in the table. What separates them is that the
+    /// core runs `onlyGovernance` on one and not the other.
+    /// @dev THE UNGATED SET IS CANON'S, NOT A CONVENIENCE. `markYield`, `realizeForLoss` and
+    /// `convertExcessHeadroom` are keeper mechanics -- "mechanical, a cap not a judgment"
+    /// (`core-maths.md:419`). `terminate` is the collateral door, "mandatory and unvetoable"
+    /// (`:429`), and carries its governance arm's guard internally rather than in the role table.
+    /// `expansion`/`contraction`, the float pair and `registerCurrency` carry POINTER gates
+    /// (`onlyRouter`, `onlyFloatStrategy`, `onlyFactory`), which are bindings rather than roles.
+    function test_roleMatrix_everyStateChangingExternalIsClassified() public {
+        string[] memory signatures = _stateChangingExternals();
+        assertGt(signatures.length, 0, "the ABI read produced something");
+
+        uint64 adminRole = governance.ADMIN_ROLE();
+        uint256 gatedSeen;
+
+        for (uint256 i = 0; i < signatures.length; i++) {
+            bytes4 selector = bytes4(keccak256(bytes(signatures[i])));
+            uint64 role = governance.getTargetFunctionRole(address(metaVifi), selector);
+
+            if (_isDeliberatelyUngated(selector)) {
+                // An ungated door must ALSO be unmapped, or the two statements disagree and a
+                // reader cannot tell which one the protocol enforces.
+                assertEq(role, adminRole, string.concat("ungated but mapped: ", signatures[i]));
+                continue;
+            }
+
+            // Everything else must appear in the gated table, which is what makes a NEW external
+            // fail: it is neither ungated nor listed, so this is the line it lands on.
+            assertTrue(_isGated(selector), string.concat("unclassified external: ", signatures[i]));
+            gatedSeen++;
+        }
+
+        assertEq(gatedSeen, _gatedSelectors().length, "every gated selector was reached from the ABI");
+    }
+
+    /// @dev Canon's admission sits on the factory, not the core, and takes a role table of its
+    /// own -- `bindFactory` writes it, and a deployment may bind one target without the other.
+    function test_roleMatrix_theFactoryAdmissionIsTheCurators() public view {
+        assertEq(
+            governance.getTargetFunctionRole(address(factory), ViFiFactory.createCurrency.selector),
+            governance.CURATOR_ROLE(),
+            "createCurrency is canon's Curator admission"
+        );
+    }
+
+    /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
+    /*                    The gate, exercised                     */
+    /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
+
+    /// @dev The refusal names the caller AND the door, unlike the bare `NotDeployer` it replaces.
+    /// With ten doors behind one gate, "you are not authorized" without the selector cannot
+    /// distinguish a wrong signer from a selector the role table never mapped -- the two
+    /// misconfigurations a fresh deployment is most likely to carry.
+    function test_gate_refusesAnUnappointedCaller() public {
+        vm.prank(stranger);
+        vm.expectRevert(abi.encodeWithSelector(MetaVifi.NotAuthorized.selector, stranger, MetaVifi.setFactory.selector));
+        metaVifi.setFactory(makeAddr("factory"));
+    }
+
+    /// @dev The Allocator holds the deploy surface and nothing else. It is refused at an Admin
+    /// door by the same gate that admits it at its own, which is the whole of role separation.
+    function test_gate_refusesTheAllocatorAtAnAdminDoor() public {
+        vm.prank(allocator);
+        vm.expectRevert(abi.encodeWithSelector(MetaVifi.NotAuthorized.selector, allocator, MetaVifi.setRouter.selector));
+        metaVifi.setRouter(makeAddr("router"));
+    }
+
+    /// @dev And the Curator is refused at an Admin door too, despite outranking the Allocator
+    /// everywhere else. Canon's Curator runs parameters and admissions; the one-shot pointer
+    /// bindings are STRUCTURE and the Admin's, because binding the router is the power to mint
+    /// claims against escrow and binding the strategy is the power to move the float.
+    function test_gate_refusesTheCuratorAtAnAdminDoor() public {
+        vm.prank(curator);
+        vm.expectRevert(
+            abi.encodeWithSelector(MetaVifi.NotAuthorized.selector, curator, MetaVifi.setFloatStrategy.selector)
+        );
+        metaVifi.setFloatStrategy(makeAddr("strategy"));
+    }
+
+    /// @dev THE OWNER HAS NO DOOR ON THE CORE AT ALL. Its whole power is appointing and revoking
+    /// the Curator and the Allocator, so even the structural pointer doors refuse it -- those are
+    /// the Admin's.
+    function test_gate_refusesTheOwnerAtAnAdminDoor() public {
+        vm.prank(owner);
+        vm.expectRevert(abi.encodeWithSelector(MetaVifi.NotAuthorized.selector, owner, MetaVifi.setRouter.selector));
+        metaVifi.setRouter(makeAddr("router"));
+    }
+
+    /// @dev THE OWNER IS REFUSED AT A CURATOR DOOR (D81). `AccessManager.hasRole` is plain
+    /// membership with no admin fallthrough, so administering a role is the power to APPOINT it,
+    /// not the power to ACT as it.
+    /// @dev AND THE FOLLOWING LINES PROVE IT IS NOT A LOCKOUT. The Owner administers the Curator
+    /// role, so it reaches the door by granting itself that role -- a transaction, an event, and
+    /// an on-chain state a monitor can alert on -- instead of holding a silent super-user path.
+    /// Under a live grant delay that self-appointment also waits the delay.
+    function test_gate_refusesTheOwnerAtACuratorDoorUntilItAppointsItself() public {
+        vm.prank(owner);
+        vm.expectRevert(abi.encodeWithSelector(MetaVifi.NotAuthorized.selector, owner, MetaVifi.setAdapter.selector));
+        metaVifi.setAdapter(makeAddr("adapter"));
+
+        address listed = makeAddr("adapterAfterSelfAppointment");
+        vm.startPrank(owner);
+        governance.grantRole(governance.CURATOR_ROLE(), owner, 0);
+        metaVifi.setAdapter(listed);
+        vm.stopPrank();
+
+        assertEq(address(metaVifi.adapter()), listed, "the Owner appointed itself, then acted");
+    }
+
+    /// @dev The happy path each refusal above protects, plus the clause that survived the move
+    /// off `onlyDeployer`: the Admin binds once and cannot rebind. That is #119 -- the pointer
+    /// stays once-only in the CORE, so not even the Admin may rotate a bound pointer, whatever it
+    /// can do to the role table.
+    function test_gate_admitsTheAdminAndKeepsTheOneShotClause() public {
+        address bound = makeAddr("factoryPointer");
+
+        vm.prank(admin);
+        metaVifi.setFactory(bound);
+        assertEq(metaVifi.factory(), bound, "the Admin bound the factory");
+
+        vm.prank(admin);
+        vm.expectRevert(MetaVifi.FactoryAlreadySet.selector);
+        metaVifi.setFactory(makeAddr("otherFactory"));
+    }
+
+    /// @dev A CURATOR-ONLY PRINCIPAL IS REFUSED AT THE FIVE ROUTINE ALLOCATOR DOORS, BY THE ROLE GATE.
+    /// The constructor does not make the Curator an Allocator, so none of them opens to it. Driven
+    /// as real calls against an unregistered id: `notTerminated` and `whenNotPaused` both pass for
+    /// an id the registry does not hold, so the refusal each call meets is `onlyGovernance`'s own,
+    /// named with the door it was refused at -- not a downstream arithmetic error that would pass
+    /// whether or not the gate existed. The sixth Allocator door, the defend, is the test below.
+    function test_gate_refusesACuratorOnlyPrincipalAtTheFiveRoutineAllocatorDoors() public {
+        bytes32 id = keccak256("NGN");
+        vm.startPrank(curator);
+
+        vm.expectRevert(abi.encodeWithSelector(MetaVifi.NotAuthorized.selector, curator, MetaVifi.pushToHub.selector));
+        metaVifi.pushToHub(id, 1);
+        vm.expectRevert(abi.encodeWithSelector(MetaVifi.NotAuthorized.selector, curator, MetaVifi.pullFromHub.selector));
+        metaVifi.pullFromHub(id, 1);
+        vm.expectRevert(abi.encodeWithSelector(MetaVifi.NotAuthorized.selector, curator, MetaVifi.addDepth.selector));
+        metaVifi.addDepth(id, 1);
+        vm.expectRevert(abi.encodeWithSelector(MetaVifi.NotAuthorized.selector, curator, MetaVifi.removeDepth.selector));
+        metaVifi.removeDepth(id, 1);
+        vm.expectRevert(abi.encodeWithSelector(MetaVifi.NotAuthorized.selector, curator, MetaVifi.deployIdle.selector));
+        metaVifi.deployIdle(1);
+
+        vm.stopPrank();
+    }
+
+    /// @dev THE DEFEND DOOR IS THE EXCEPTION: CANON'S `onlyAllocatorWithinCapOrCurator` ADMITS THE
+    /// CURATOR AND THE ALLOCATOR, AND NOBODY ELSE. Driven against an unregistered id so no funded
+    /// protocol is needed: a caller the gate admits goes on to meet `UnknownCurrency`, while a
+    /// caller it refuses meets `NotAuthorized` naming the door. The Curator's branch and the
+    /// Allocator's resolve the entry at different points -- the body for one, the budget for the
+    /// other -- and both must still answer `UnknownCurrency` rather than something about a cap.
+    /// The uncapped spend itself is driven for real in `Headroom.t.sol`.
+    function test_gate_theDefendDoorAdmitsTheCuratorAndTheAllocatorOnly() public {
+        bytes32 id = keccak256("NGN");
+        bytes4 door = MetaVifi.deployHubToHeadroom.selector;
+
+        vm.prank(curator);
+        vm.expectRevert(abi.encodeWithSelector(MetaVifi.UnknownCurrency.selector, id));
+        metaVifi.deployHubToHeadroom(id, 1);
+
+        vm.prank(allocator);
+        vm.expectRevert(abi.encodeWithSelector(MetaVifi.UnknownCurrency.selector, id));
+        metaVifi.deployHubToHeadroom(id, 1);
+
+        address[4] memory refused = [admin, owner, guardian, stranger];
+        for (uint256 i = 0; i < refused.length; i++) {
+            vm.prank(refused[i]);
+            vm.expectRevert(abi.encodeWithSelector(MetaVifi.NotAuthorized.selector, refused[i], door));
+            metaVifi.deployHubToHeadroom(id, 1);
+        }
+    }
+
+    /// @dev AND A PRINCIPAL THE OWNER APPOINTS TO BOTH ROLES PASSES ALL SIX THROUGH THE TABLE.
+    /// `AccessManager` lets one principal hold several roles and nothing here prevents it. Canon's
+    /// defend escalation does not need it -- every Curator has that at the defend door -- so what the
+    /// appointment adds is the other five doors. Asserted through `canCall`, the predicate the gate
+    /// reads, because the doors' bodies need a funded protocol; at the defend door such a principal
+    /// takes the Curator branch, driven for real in `Headroom.t.sol`.
+    function test_gate_admitsADualAppointedPrincipalAtEveryAllocatorDoor() public {
+        uint64 allocatorRole = governance.ALLOCATOR_ROLE();
+        vm.prank(owner);
+        governance.grantRole(allocatorRole, curator, 0);
+
+        bytes4[6] memory doors = [
+            MetaVifi.pushToHub.selector,
+            MetaVifi.pullFromHub.selector,
+            MetaVifi.addDepth.selector,
+            MetaVifi.removeDepth.selector,
+            MetaVifi.deployIdle.selector,
+            MetaVifi.deployHubToHeadroom.selector
+        ];
+        for (uint256 i = 0; i < doors.length; i++) {
+            (bool immediate,) = governance.canCall(curator, address(metaVifi), doors[i]);
+            assertTrue(immediate, "the dual-appointed principal passes the Allocator door");
+        }
+        assertTrue(governance.isCurator(curator), "and is still the Curator the defend gate asks first");
+    }
+
+    /// @dev Canon puts the adapter admission with the Curator (`vificore:1595`, `listAdapter`):
+    /// it is a listing decision, not a custody pointer.
+    function test_gate_admitsTheCuratorAtTheAdapterDoor() public {
+        address adapter = makeAddr("adapter");
+        vm.prank(curator);
+        metaVifi.setAdapter(adapter);
+        assertEq(address(metaVifi.adapter()), adapter, "the Curator listed the adapter");
+    }
+
+    /// @dev Canon's admission, refused on the factory's own table rather than the core's. The
+    /// two errors are deliberately distinct types so a caller can tell a factory
+    /// misconfiguration from a core one.
+    function test_gate_refusesAnUnappointedCallerAtTheFactoryAdmission() public {
+        ViFiFactory.CurrencyParams memory p;
+        vm.prank(stranger);
+        vm.expectRevert(
+            abi.encodeWithSelector(ViFiFactory.NotAuthorized.selector, stranger, ViFiFactory.createCurrency.selector)
+        );
+        factory.createCurrency(p);
+    }
+
+    /// @dev The caller gate outranks every parameter refusal below it in `createCurrency`: an
+    /// unappointed caller handing in a deliberately invalid amplification still learns about the
+    /// role, not the parameter. That ordering is canon's -- who is asking comes before what they
+    /// asked for -- and an empty `CurrencyParams` is exactly the input that would otherwise trip
+    /// `AmplificationOutOfRange` first.
+    function test_gate_answersAuthorityBeforeParameterValidity() public {
+        ViFiFactory.CurrencyParams memory p; // ssammA == 0, which `createCurrency` refuses
+        vm.prank(stranger);
+        vm.expectRevert(
+            abi.encodeWithSelector(ViFiFactory.NotAuthorized.selector, stranger, ViFiFactory.createCurrency.selector)
+        );
+        factory.createCurrency(p);
+    }
+
+    /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
+    /*                        Rotation                            */
+    /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
+
+    /// @dev The old holder loses every power in the same transaction as the revoke. Nothing in
+    /// the core caches an appointment, because the core holds a pointer at the role STORE and
+    /// never at a role HOLDER -- which is the property the predicate veneer exists to preserve.
+    function test_rotation_stripsTheOldHolderImmediately() public {
+        address newCurator = makeAddr("newCurator");
+        uint64 curatorRole = governance.CURATOR_ROLE();
+
+        vm.startPrank(owner);
+        governance.grantRole(curatorRole, newCurator, 0);
+        governance.revokeRole(curatorRole, curator);
+        vm.stopPrank();
+
+        vm.prank(curator);
+        vm.expectRevert(abi.encodeWithSelector(MetaVifi.NotAuthorized.selector, curator, MetaVifi.setAdapter.selector));
+        metaVifi.setAdapter(makeAddr("adapter"));
+
+        address listed = makeAddr("adapter2");
+        vm.prank(newCurator);
+        metaVifi.setAdapter(listed);
+        assertEq(address(metaVifi.adapter()), listed, "the new Curator holds the door");
+    }
+
+    /// @dev Fuzzed over the rotation target, because the property is about the STORE and not
+    /// about any particular address: whoever holds the role reaches the door and whoever does
+    /// not is refused, for every address that is not already appointed.
+    function test_fuzz_rotation_movesAuthorityWholesale(address newCurator) public {
+        vm.assume(newCurator != curator && newCurator != owner && newCurator != admin && newCurator != address(0));
+        vm.assume(newCurator != allocator && newCurator != guardian);
+        uint64 curatorRole = governance.CURATOR_ROLE();
+
+        vm.startPrank(owner);
+        governance.grantRole(curatorRole, newCurator, 0);
+        governance.revokeRole(curatorRole, curator);
+        vm.stopPrank();
+
+        assertTrue(governance.isCurator(newCurator), "authority moved");
+        assertFalse(governance.isCurator(curator), "and did not stay");
+
+        (bool oldStillPasses,) = governance.canCall(curator, address(metaVifi), MetaVifi.setAdapter.selector);
+        assertFalse(oldStillPasses, "the old Curator reaches nothing");
+    }
+
+    /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
+    /*                        The binders                         */
+    /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
+
+    /// @dev The binder runs once. That is ALL it freezes: the Admin can still remap what it wrote
+    /// through `setTargetFunctionRole` (pinned in `Governance.t.sol`), so this is a guard against
+    /// a re-run clobbering the table, not a seal on the table.
+    function test_bindMetaVifi_refusesASecondBind() public {
+        vm.prank(admin);
+        vm.expectRevert(VifiGovernance.AlreadyBound.selector);
+        governance.bindMetaVifi(address(metaVifi));
+    }
+
+    function test_bindFactory_refusesASecondBind() public {
+        vm.prank(admin);
+        vm.expectRevert(VifiGovernance.AlreadyBound.selector);
+        governance.bindFactory(address(factory));
+    }
+
+    /// @dev A target with no code is an operator typo that would otherwise produce a governance
+    /// layer wired to nothing, with every real selector silently left at the ADMIN default and
+    /// the run-once flag already spent.
+    function test_bindMetaVifi_refusesATargetWithNoCode() public {
+        VifiGovernance fresh = _deployGovernance(admin);
+        address notAContract = makeAddr("notAContract");
+
+        vm.prank(admin);
+        vm.expectRevert(abi.encodeWithSelector(VifiGovernance.TargetHasNoCode.selector, notAContract));
+        fresh.bindMetaVifi(notAContract);
+    }
+
+    /// @dev The binders are the Admin's -- and specifically NOT the Owner's, which is the case that
+    /// changed. Pinned against the Owner by name, with the refusal naming `ADMIN_ROLE` as the role
+    /// that would have passed. The authorisation check runs before the body, so the Owner meets it
+    /// even though this binder has already run.
+    function test_bindFactory_refusesTheOwner() public {
+        uint64 adminRole = governance.ADMIN_ROLE();
+        vm.prank(owner);
+        vm.expectRevert(
+            abi.encodeWithSelector(IAccessManager.AccessManagerUnauthorizedAccount.selector, owner, adminRole)
+        );
+        governance.bindFactory(address(factory));
+    }
+
+    /// @dev D70, from the Admin's side. The Admin holds `updateAuthority`, the one lever that could
+    /// repoint a contract's whole governance layer -- and against the core it does nothing, because
+    /// `MetaVifi` is not `AccessManaged` and has no `setAuthority` to call. The authority the core
+    /// answers to is an immutable, and this is the test that it stays one.
+    function test_updateAuthority_isInertAgainstTheCore() public {
+        address elsewhere = makeAddr("elsewhere");
+        vm.prank(admin);
+        vm.expectRevert();
+        governance.updateAuthority(address(metaVifi), elsewhere);
+
+        assertEq(metaVifi.governance(), address(governance), "the core's authority did not move");
+    }
+
+    /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
+    /*                     The core's pointer                     */
+    /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
+
+    /// @dev `i_governance` is immutable and there is no `setAuthority` (D70), so a codeless
+    /// address would brick the whole privileged surface with no way back. Nothing downstream
+    /// refuses it: `canCall` on an EOA returns empty returndata rather than reverting cleanly.
+    function test_constructor_refusesAGovernanceWithNoCode() public {
+        address notAContract = makeAddr("notAContract");
+        vm.expectRevert(abi.encodeWithSelector(MetaVifi.GovernanceHasNoCode.selector, notAContract));
+        new MetaVifi(
+            Addresses.USDC,
+            Addresses.POOL_MANAGER,
+            Addresses.POSITION_MANAGER,
+            RR_MAX,
+            notAContract,
+            PAUSE_MAX,
+            DEFEND_WINDOW,
+            DEFEND_CAP_BPS
+        );
+    }
+
+    /// @dev The factory reads its authority off the core rather than taking one of its own, the
+    /// same construction `poolManager` takes and for the same reason: the two cannot be pointed
+    /// at different role tables.
+    function test_factory_inheritsTheCoresGovernance() public view {
+        assertEq(metaVifi.governance(), address(governance), "the core names its authority");
+        assertEq(
+            governance.getTargetFunctionRole(address(factory), ViFiFactory.createCurrency.selector),
+            governance.CURATOR_ROLE(),
+            "and the factory was bound on that same authority"
+        );
+    }
+
+    /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
+    /*                         Fixtures                           */
+    /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
+
+    /// @dev Canon's gated surface on the core, in the spec's own table order. A hand-kept mirror
+    /// of `VifiGovernance.bindMetaVifi`, deliberately -- see the matrix's docblock.
+    function _gatedSelectors() internal pure returns (bytes4[12] memory) {
+        return [
+            MetaVifi.setFloatStrategy.selector,
+            MetaVifi.setFactory.selector,
+            MetaVifi.setRouter.selector,
+            MetaVifi.setAdapter.selector,
+            MetaVifi.pushToHub.selector,
+            MetaVifi.pullFromHub.selector,
+            MetaVifi.addDepth.selector,
+            MetaVifi.removeDepth.selector,
+            MetaVifi.deployIdle.selector,
+            MetaVifi.deployHubToHeadroom.selector,
+            MetaVifi.pause.selector,
+            MetaVifi.cosignTermination.selector
+        ];
+    }
+
+    /// @dev The compiled ABI's state-changing externals, read over FFI. `ffi = true` is already
+    /// set for the differential-oracle layer (AGENTS 13), and `tooling/` already holds a
+    /// python check the build gates run, so neither the cheatcode nor the interpreter is a new
+    /// dependency here.
+    /// @dev IT READS THE ARTIFACT, WHICH MEANS IT READS WHAT WAS ACTUALLY COMPILED. A signature
+    /// list maintained in Solidity describes what its author believed the contract had; this
+    /// describes what `forge build` produced a moment ago.
+    function _stateChangingExternals() internal returns (string[] memory) {
+        string[] memory cmd = new string[](3);
+        cmd[0] = "python3";
+        cmd[1] = "tooling/state_changing_abi.py";
+        cmd[2] = "out/MetaVifi.sol/MetaVifi.json";
+        return vm.split(string(vm.ffi(cmd)), ";");
+    }
+
+    /// @dev Canon's permissionless and pointer-gated doors: the set that is ungated ON PURPOSE.
+    function _isDeliberatelyUngated(bytes4 selector) internal pure returns (bool) {
+        return selector == MetaVifi.expansion.selector || selector == MetaVifi.contraction.selector
+            || selector == MetaVifi.putFloat.selector || selector == MetaVifi.drawFloat.selector
+            || selector == MetaVifi.registerCurrency.selector || selector == MetaVifi.terminate.selector
+            || selector == MetaVifi.realizeForLoss.selector || selector == MetaVifi.markYield.selector
+            || selector == MetaVifi.convertExcessHeadroom.selector;
+    }
+
+    function _isGated(bytes4 selector) internal pure returns (bool) {
+        bytes4[12] memory gated = _gatedSelectors();
+        for (uint256 i = 0; i < gated.length; i++) {
+            if (gated[i] == selector) return true;
+        }
+        return false;
+    }
+
+    /// @dev The three pointer doors map to `ADMIN_ROLE`: structural wiring, not appointment.
+    function _expectedRoles() internal view returns (uint64[12] memory) {
+        uint64 ad = governance.ADMIN_ROLE();
+        uint64 c = governance.CURATOR_ROLE();
+        uint64 a = governance.ALLOCATOR_ROLE();
+        uint64 g = governance.GUARDIAN_ROLE();
+        return [ad, ad, ad, c, a, a, a, a, a, a, g, g];
+    }
+}
