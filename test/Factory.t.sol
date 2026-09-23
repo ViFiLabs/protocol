@@ -401,8 +401,8 @@ contract FactoryTest is ForkFixture {
     function test_createCurrency_opensTheVpammAtTheParallelPrice() public {
         bytes32 id = _createNgn();
         assertApproxEqRel(meta.rho(id), PREMIUM, 1e15, "rho == I_R, not O_R");
-        assertApproxEqRel(meta.pR(id), meta.oR(id), 1e15, "P_R == O_R from the token supplies");
-        assertApproxEqRel(meta.dMark(id), meta.oR(id) + PREMIUM, 1e15, "D == FMR");
+        assertApproxEqRel(meta.pR(id), _oR(meta, id), 1e15, "P_R == O_R from the token supplies");
+        assertApproxEqRel(meta.dMark(id), _oR(meta, id) + PREMIUM, 1e15, "D == FMR");
     }
 
     /// @dev `rho == I_R` alone does NOT pin the pool's orientation: `_sqrtPriceX96` and
@@ -446,7 +446,7 @@ contract FactoryTest is ForkFixture {
     /// still parked, so nothing is lost; only the split point moves.
     function test_createCurrency_sendsTheIssuerLegAndParksTheRest() public {
         bytes32 id = _createNgn();
-        GenesisMath.Genesis memory g = GenesisMath.construct(PROVISION_WAD, meta.oR(id), PREMIUM, BUFFER);
+        GenesisMath.Genesis memory g = GenesisMath.construct(PROVISION_WAD, _oR(meta, id), PREMIUM, BUFFER);
         MetaVifi.Currency memory c = meta.currency(id);
 
         // v4 is a singleton that custodies every pool's tokens, and this FT was deployed by
@@ -484,7 +484,7 @@ contract FactoryTest is ForkFixture {
     function test_createCurrency_mintsTheVpammPositionToMetaVifi() public {
         uint256 aUBefore = meta.aU();
         bytes32 id = _createNgn();
-        GenesisMath.Genesis memory g = GenesisMath.construct(PROVISION_WAD, meta.oR(id), PREMIUM, BUFFER);
+        GenesisMath.Genesis memory g = GenesisMath.construct(PROVISION_WAD, _oR(meta, id), PREMIUM, BUFFER);
 
         assertGt(_vpammLiquidity(id), 0, "MetaVifi owns the full-range position");
 
@@ -493,7 +493,7 @@ contract FactoryTest is ForkFixture {
             (g.xR + g.cU) / 1e12,
             "aU falls by the WHOLE provision: the (1-zeta) mint leg plus the zeta buffer"
         );
-        assertEq(meta.cU(id), g.cU / 1e12, "and the buffer half of it is the convergence purse, not the mint leg");
+        assertEq(_cU(meta, id), g.cU / 1e12, "and the buffer half of it is the convergence purse, not the mint leg");
         assertEq(IERC20(Addresses.USDC).balanceOf(address(meta)), GENESIS_FLOAT, "the USDC itself never moved");
         assertEq(meta.currency(id).rt.totalSupply(), g.xR, "X_R = S_R, all of it minted");
     }
@@ -1048,7 +1048,7 @@ contract FactoryTest is ForkFixture {
     function test_registerCurrency_refusesAKeyThatNamesOtherTokens() public {
         bytes32 id = _createNgn();
         MetaVifi.Currency memory c = meta.currency(id);
-        GenesisMath.Genesis memory g = GenesisMath.construct(PROVISION_WAD, meta.oR(id), PREMIUM, BUFFER);
+        GenesisMath.Genesis memory g = GenesisMath.construct(PROVISION_WAD, _oR(meta, id), PREMIUM, BUFFER);
 
         // cNGN < USDC by address, so this is a properly sorted, live v4 key in every respect
         // except that neither leg is this currency's.
@@ -1077,7 +1077,7 @@ contract FactoryTest is ForkFixture {
     function test_registerCurrency_refusesAnInvertedCurrencyOrdering() public {
         bytes32 id = _createNgn();
         MetaVifi.Currency memory c = meta.currency(id);
-        GenesisMath.Genesis memory g = GenesisMath.construct(PROVISION_WAD, meta.oR(id), PREMIUM, BUFFER);
+        GenesisMath.Genesis memory g = GenesisMath.construct(PROVISION_WAD, _oR(meta, id), PREMIUM, BUFFER);
 
         c.ftIsCurrency0 = !c.ftIsCurrency0;
 
@@ -1100,7 +1100,7 @@ contract FactoryTest is ForkFixture {
     function test_registerCurrency_refusesAnSsammKeyThatNamesOtherTokens() public {
         bytes32 id = _createNgn();
         MetaVifi.Currency memory c = meta.currency(id);
-        GenesisMath.Genesis memory g = GenesisMath.construct(PROVISION_WAD, meta.oR(id), PREMIUM, BUFFER);
+        GenesisMath.Genesis memory g = GenesisMath.construct(PROVISION_WAD, _oR(meta, id), PREMIUM, BUFFER);
 
         c.ssammKey = PoolKey({
             currency0: V4Currency.wrap(Addresses.CNGN),
@@ -1124,7 +1124,7 @@ contract FactoryTest is ForkFixture {
     function test_registerCurrency_refusesAnSsammKeyWithoutTheHook() public {
         bytes32 id = _createNgn();
         MetaVifi.Currency memory c = meta.currency(id);
-        GenesisMath.Genesis memory g = GenesisMath.construct(PROVISION_WAD, meta.oR(id), PREMIUM, BUFFER);
+        GenesisMath.Genesis memory g = GenesisMath.construct(PROVISION_WAD, _oR(meta, id), PREMIUM, BUFFER);
 
         c.ssammKey.hooks = IHooks(address(0));
 
@@ -1143,7 +1143,7 @@ contract FactoryTest is ForkFixture {
     function test_registerCurrency_refusesAnSsammKeyWithTheWrongPoolConstants() public {
         bytes32 id = _createNgn();
         MetaVifi.Currency memory c = meta.currency(id);
-        GenesisMath.Genesis memory g = GenesisMath.construct(PROVISION_WAD, meta.oR(id), PREMIUM, BUFFER);
+        GenesisMath.Genesis memory g = GenesisMath.construct(PROVISION_WAD, _oR(meta, id), PREMIUM, BUFFER);
         bytes32 other = keccak256("vGHS");
 
         c.ssammKey.tickSpacing = SSAMM_TICK_SPACING + 1;

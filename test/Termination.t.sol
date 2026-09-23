@@ -253,7 +253,7 @@ contract TerminationTest is ForkFixture {
     /// partition assertion below something that can fail.
     function _terminable() internal returns (bytes32 id) {
         id = _genesis(ZETA_HALF, "vNGN");
-        assertEq(meta.cU(id), PROVISION / 2, "Definition 10: C_U = zeta * Delta^gen_U at genesis");
+        assertEq(_cU(meta, id), PROVISION / 2, "Definition 10: C_U = zeta * Delta^gen_U at genesis");
         assertGt(meta.currency(id).hU, 0, "and the hub carries the float leg the fixture pushed");
     }
 
@@ -318,7 +318,7 @@ contract TerminationTest is ForkFixture {
         total = meta.aU();
         for (uint256 i = 0; i < ids.length; i++) {
             MetaVifi.Currency memory c = meta.currency(ids[i]);
-            total += c.hU + c.qU + meta.cU(ids[i]);
+            total += c.hU + c.qU + _cU(meta, ids[i]);
         }
     }
 
@@ -544,7 +544,7 @@ contract TerminationTest is ForkFixture {
     function test_terminate_sweepsTheWholePurseIntoTheVaultsTake() public {
         bytes32 id = _atTheDoor();
         MetaVifi.Currency memory before = meta.currency(id);
-        uint256 purse = meta.cU(id);
+        uint256 purse = _cU(meta, id);
         uint256 sRBefore = before.rt.totalSupply() / 1e12;
         assertEq(purse, PROVISION / 2, "not vacuous: there is a real purse for the partition to sweep");
 
@@ -553,7 +553,7 @@ contract TerminationTest is ForkFixture {
         uint256 exercised = sRBefore - meta.currency(id).rt.totalSupply() / 1e12;
         assertGt(take, purse, "the take carries the exercise as well as the purse");
         assertEq(take, before.qU + before.hU + purse + exercised, "and it is exactly Q_U + H_U + C_U + the exercise");
-        assertEq(meta.cU(id), 0, "the purse is spent, and cU(id) reads rather than reverting");
+        assertEq(_cU(meta, id), 0, "the purse is spent, and cU(id) reads rather than reverting");
         assertEq(meta.currency(id).sU, meta.currency(id).rt.totalSupply() / 1e12, "because S_U was left holding S_R");
     }
 
@@ -563,7 +563,7 @@ contract TerminationTest is ForkFixture {
     /// "headroom-agnostic" a measured claim rather than a comment.
     function test_terminate_alsoClosesAVfeWhosePurseIsAlreadyEmpty() public {
         bytes32 id = _genesis(ZETA_NONE, "vKES");
-        assertEq(meta.cU(id), 0, "a zeta = 0 genesis opens at RR = 1, so there is no purse");
+        assertEq(_cU(meta, id), 0, "a zeta = 0 genesis opens at RR = 1, so there is no purse");
         _impairByResidual(_vaultClaim(id) + _capacity(id) + 1);
         MetaVifi.Currency memory before = meta.currency(id);
         uint256 sRBefore = before.rt.totalSupply() / 1e12;
@@ -573,7 +573,7 @@ contract TerminationTest is ForkFixture {
         MetaVifi.Currency memory c = meta.currency(id);
         uint256 exercised = sRBefore - c.rt.totalSupply() / 1e12;
         assertEq(take, before.qU + before.hU + exercised, "with no purse the take is the exercise alone");
-        assertEq(meta.cU(id), 0, "and the headroom lands on zero, not below it");
+        assertEq(_cU(meta, id), 0, "and the headroom lands on zero, not below it");
         assertEq(
             take + c.bU + c.sU,
             before.sU + before.qU + before.bU + before.hU,
@@ -628,7 +628,7 @@ contract TerminationTest is ForkFixture {
     function test_terminate_locksDAndNotTheOraclePrint() public {
         bytes32 id = _atTheDoor();
         uint256 d = meta.dMark(id);
-        uint256 print = meta.oR(id);
+        uint256 print = _oR(meta, id);
         assertEq(d, meta.pR(id) + meta.rho(id), "not vacuous: D is the sum Definition 4 defines");
         assertTrue(d != print, "not vacuous: the print and the denominator really differ here");
 
@@ -697,7 +697,7 @@ contract TerminationTest is ForkFixture {
         uint256 sRBefore = before.rt.totalSupply();
         uint256 hubBefore = before.hU;
         uint256 sUBefore = before.sU;
-        uint256 purseBefore = meta.cU(id);
+        uint256 purseBefore = _cU(meta, id);
 
         meta.terminate(id);
 
@@ -783,7 +783,7 @@ contract TerminationTest is ForkFixture {
         assertEq(c.qU, 0, "Q_U collapsed");
         assertEq(c.hU, 0, "H_U collapsed: the hub is the corridor, not a resting place");
         assertEq(c.bU, betaBefore, "B_U held static -- the rent awaits collection");
-        assertEq(meta.cU(id), 0, "and the purse is empty, which is what S_U keeping S_R means");
+        assertEq(_cU(meta, id), 0, "and the purse is empty, which is what S_U keeping S_R means");
     }
 
     /// @dev `sU` KEEPS `S_R` AND IS NOT SET TO `V_F(W_F)`, which is the quantity canon corrected
@@ -873,7 +873,7 @@ contract TerminationTest is ForkFixture {
         assertEq(meta.rho(id), rhoBefore, "rho still reads, off slot0, unchanged by the removal");
         assertGt(meta.pR(id), 0, "P_R still reads: S_R did not go to zero");
         assertEq(meta.dMark(id), meta.pR(id) + meta.rho(id), "D still reads");
-        assertEq(meta.cU(id), 0, "cU(id) does not revert: the headroom landed at zero, not below it");
+        assertEq(_cU(meta, id), 0, "cU(id) does not revert: the headroom landed at zero, not below it");
         assertGt(meta.navL(), 0, "and navL() enumerates the terminated entry without reverting");
     }
 
@@ -952,7 +952,7 @@ contract TerminationTest is ForkFixture {
         assertLt(c.zF, 1e6, "and the parked fiat is spent to wei, which is the fiat leg binding");
         assertGt(c.rt.totalSupply(), 0, "S_R is not zero, so pR(id) still reads rather than dividing by it");
         assertEq(c.sU, c.rt.totalSupply() / 1e12, "S_U keeps S_R, so cU(id) reads rather than reverting");
-        assertEq(meta.cU(drained), 0, "and the purse landed on zero");
+        assertEq(_cU(meta, drained), 0, "and the purse landed on zero");
         assertGt(meta.navL(), 0, "navL() still enumerates the terminated entry");
         assertGt(meta.dMark(drained), 0, "and D still reads on both supplies");
     }
@@ -1204,7 +1204,7 @@ contract TerminationTest is ForkFixture {
         assertTrue(meta.currency(dead).terminated, "not vacuous: there really is a closed entry present");
         assertFalse(meta.currency(live).terminated, "and the sibling really is live");
         uint256 hubBefore = meta.currency(live).hU;
-        uint256 purseBefore = meta.cU(live);
+        uint256 purseBefore = _cU(meta, live);
 
         meta.pushToHub(live, 1e6); // A_U -> H_U
         meta.deployHubToHeadroom(live, 1e6); // P6, H_U -> C_U
@@ -1212,7 +1212,9 @@ contract TerminationTest is ForkFixture {
         meta.pullFromHub(live, harvested); // H_U -> A_U
 
         assertGt(harvested, 0, "not vacuous: P5 really had excess to harvest, so the call did work");
-        assertEq(meta.cU(live), purseBefore + 1e6 - harvested, "the purse took P6's deploy and gave back P5's harvest");
+        assertEq(
+            _cU(meta, live), purseBefore + 1e6 - harvested, "the purse took P6's deploy and gave back P5's harvest"
+        );
         assertEq(meta.currency(live).hU, hubBefore, "and the hub closed where it opened, all four legs having run");
         assertEq(meta.currency(dead).hU, 0, "the closed entry was never touched by any of it");
     }
@@ -1243,14 +1245,14 @@ contract TerminationTest is ForkFixture {
         MetaVifi.Currency memory deadBefore = meta.currency(dead);
         uint256 liveBefore = meta.currency(live).sU;
         assertGt(_escrowOf(dead), 0, "not vacuous: the closed entry carries escrow a split could credit");
-        assertEq(meta.cU(dead), 0, "and its purse is exactly zero, which is what terminate left");
+        assertEq(_cU(meta, dead), 0, "and its purse is exactly zero, which is what terminate left");
 
         uint256 y = meta.markYield();
 
         assertEq(y, gain, "the mark ran at all: one live VFE takes the whole recognition");
         assertEq(meta.currency(dead).sU, deadBefore.sU, "the closed entry took none of it -- held static (`:848`)");
         assertEq(meta.currency(live).sU - liveBefore, gain, "and the live one took all of it, not a fraction");
-        assertEq(meta.cU(dead), 0, "so the closed purse is still zero and no door is needed to drain it");
+        assertEq(_cU(meta, dead), 0, "so the closed purse is still zero and no door is needed to drain it");
     }
 
     /// @dev THE IMPAIRMENT SPREAD READS THE LIVE SET ALONE (`:429` spreads the per-VFE stages
@@ -1323,13 +1325,13 @@ contract TerminationTest is ForkFixture {
         MetaVifi.Currency memory deadBefore = meta.currency(dead);
         uint256 betaA = meta.currency(liveA).bU;
         uint256 betaB = meta.currency(liveB).bU;
-        uint256 purseA = meta.cU(liveA);
-        uint256 purseB = meta.cU(liveB);
+        uint256 purseA = _cU(meta, liveA);
+        uint256 purseB = _cU(meta, liveB);
         assertGt(deadBefore.sU, 0, "not vacuous: the closed entry holds real escrow a bad cap could take");
         assertGt(betaA + betaB, 0, "not vacuous: there is live rent a mis-wired Purse arm could take");
         assertGt(purseA, 0, "not vacuous: the live purses can actually pay the stage");
         assertGt(purseB, 0, "and both of them, so the C_U stage has a real spread to make");
-        assertEq(meta.cU(dead), 0, "while the closed entry's own purse is zero, as terminate left it");
+        assertEq(_cU(meta, dead), 0, "while the closed entry's own purse is zero, as terminate left it");
 
         // Everything ahead of the `C_U` stage, drained to the unit, plus a bite of the purses.
         uint256 fromPurse = (purseA < purseB ? purseA : purseB) / 4;
@@ -1342,14 +1344,14 @@ contract TerminationTest is ForkFixture {
         // Asserted FIRST so a Purse-cap regression reports itself by name rather than surfacing
         // as a shortfall in the live-side arithmetic three lines further down.
         assertEq(meta.currency(dead).sU, deadBefore.sU, "the closed entry paid nothing: its C_U is zero, not its S_U");
-        assertEq(meta.cU(dead), 0, "so its purse is still exactly zero and _headroom cannot revert");
+        assertEq(_cU(meta, dead), 0, "so its purse is still exactly zero and _headroom cannot revert");
         assertEq(meta.currency(liveA).hU, 0, "the H_U stage drained the first live hub");
         assertEq(meta.currency(liveB).hU, 0, "and the second, so the C_U stage is genuinely reached");
         assertEq(meta.currency(liveA).qU, 0, "the Q_U stage drained the first live fee bucket");
         assertEq(meta.currency(liveB).qU, 0, "and the second");
-        assertEq(purseA - meta.cU(liveA) + purseB - meta.cU(liveB), fromPurse, "and the C_U stage took its bite");
-        assertLt(meta.cU(liveA), purseA, "from BOTH live purses, so the stage really spread");
-        assertLt(meta.cU(liveB), purseB, "rather than draining one of them");
+        assertEq(purseA - _cU(meta, liveA) + purseB - _cU(meta, liveB), fromPurse, "and the C_U stage took its bite");
+        assertLt(_cU(meta, liveA), purseA, "from BOTH live purses, so the stage really spread");
+        assertLt(_cU(meta, liveB), purseB, "rather than draining one of them");
         assertEq(meta.currency(liveA).bU, betaA, "and it came out of S_U, not the first Guarantor's rent");
         assertEq(meta.currency(liveB).bU, betaB, "nor the second's");
     }

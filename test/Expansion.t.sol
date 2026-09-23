@@ -103,7 +103,7 @@ contract ExpansionTest is ForkFixture {
     /// `MetaVifi` -- `MintTest`'s own derivation of the value `_mint` produces before any
     /// swap runs.
     function _deltaF(bytes32 id, uint256 usdcIn) internal view returns (uint256) {
-        return Math.mulDiv(usdcIn * 1e12, meta.oR(id), 1e18);
+        return Math.mulDiv(usdcIn * 1e12, _oR(meta, id), 1e18);
     }
 
     /// @notice The user receives everything `expansion` produced, and it is strictly more

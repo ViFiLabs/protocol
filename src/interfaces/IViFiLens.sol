@@ -31,6 +31,15 @@ import {MetaVifi} from "src/MetaVifi.sol";
 ///   through `poolManager.currencyDelta` (`src/ViFiRouter.sol:339`) and
 ///   meaningful only inside a lock. The core exposes no transient surface a
 ///   lens could read through.
+/// @dev DEFERRED FROM THIS PASS, NOT DROPPED, AND WHY:
+/// - `navL`, `navLP`: they reach the core's internal marks (`_marks`, `_lambda`,
+///   `_realizationShare`). Re-deriving them here would be a second implementation of protocol
+///   maths that can drift from the core's own, so they stay on the core's ABI until a lens can
+///   call them without restating the formula.
+/// - `rr`, `pR`, `rho`, `dMark`: derived ratios the core already publishes. A later lens pass
+///   can add them; `rho` needs a PoolManager `slot0` read this lens does not make today.
+/// - `maxDraw`: not a separate quantity. It returns `aU` under a second selector, and the lens
+///   already publishes `aU` as `float()`.
 interface IViFiLens {
     /**
      * @notice The core this lens decodes.
@@ -54,67 +63,52 @@ interface IViFiLens {
     function float() external view returns (uint256 aU);
 
     /**
-     * @notice S_U, the escrowed dollars behind one currency's claims.
-     * @dev Live booked value, USDC 6 dp. Canon's `S_U`
-     * (`core-maths.md:72`); the escrow identity's first term.
+     * @notice The six raw per-currency books in one call: `S_U`, `H_U`, `Q_U`, `B_U`, `Z_F`, `Z_R`.
+     * @dev ONE FETCH, NOT SIX. The core publishes the whole registry entry through
+     * `currency(id)`, so a single read here returns every raw book; a per-field getter would
+     * re-fetch the same struct once per field. The four USD books are 6 dp, the two parked books
+     * are WAD, and all six are live reads with the same caveat as every getter here.
      * @param id The versioned currency id.
-     * @return sU Escrowed dollars. // USDC 6 dp
+     * @return sU Escrowed dollars (`core-maths.md:72`). // USDC 6 dp
+     * @return hU Hub dollars, allocated but not yet deployed. // USDC 6 dp
+     * @return qU Vault income: the alpha-share of fees. // USDC 6 dp
+     * @return bU Guarantor rent owed: the beta-share (Proposition 9). // USDC 6 dp
+     * @return zF Parked fiat, marked through `_marks`. // WAD
+     * @return zR Parked redemption, marked at `rho/D`, never at par. // WAD
      */
-    function sU(bytes32 id) external view returns (uint256 sU);
-
-    /**
-     * @notice H_U, one currency's dollars allocated but not yet deployed.
-     * @dev Live booked value, USDC 6 dp. Moves through the airlock's
-     * headroom passages (`deployHubToHeadroom`, `pullFromHub`).
-     * @param id The versioned currency id.
-     * @return hU Hub dollars. // USDC 6 dp
-     */
-    function hU(bytes32 id) external view returns (uint256 hU);
-
-    /**
-     * @notice Q_U, one currency's alpha-share of fees: the vault LPs' income.
-     * @dev Live booked value, USDC 6 dp. Inert while `gamma` is zero.
-     * @param id The versioned currency id.
-     * @return qU Vault income. // USDC 6 dp
-     */
-    function qU(bytes32 id) external view returns (uint256 qU);
-
-    /**
-     * @notice B_U, one currency's beta-share of fees: the rent owed to the
-     * Guarantor (Proposition 9, `core-maths.md:671`).
-     * @dev Live booked value, USDC 6 dp. A claimant's figure, not the
-     * vault's: outside the Vault claim ladder by design.
-     * @param id The versioned currency id.
-     * @return bU Guarantor rent owed. // USDC 6 dp
-     */
-    function bU(bytes32 id) external view returns (uint256 bU);
+    function books(bytes32 id)
+        external
+        view
+        returns (uint256 sU, uint256 hU, uint256 qU, uint256 bU, uint256 zF, uint256 zR);
 
     /**
      * @notice E_U, the four-term escrow sum for one currency:
      * `S_U + Q_U + B_U + H_U` (`core-maths.md:147`).
      * @dev Live booked value, USDC 6 dp. The denominator the booked-claims
-     * bound `M_U` is measured against. The sum of the four getters above.
+     * bound `M_U` is measured against. The sum of the four USD books `books(id)` returns.
      * @param id The versioned currency id.
      * @return eU Escrowed dollars plus every fee bucket. // USDC 6 dp
      */
     function eU(bytes32 id) external view returns (uint256 eU);
 
     /**
-     * @notice Z_F, one currency's parked fiat book.
-     * @dev Live booked value, WAD. Marked through `_marks` at
-     * `V_F(Z_F)`, never through a token balance: a donation moves neither.
+     * @notice C_U, one currency's convergence purse `S_U - S_R` (`core-maths.md:72`), USDC 6 dp.
+     * @dev Live booked value. This is the over-collateralization that funds repricing: canonical
+     * issuance spends it at `lambda > 1` and fills it at `lambda < 1`. It reverts
+     * `MetaVifi.HeadroomNegative` when `S_U < S_R`, which canon reads as insolvency rather than
+     * dust, so zero is a valid answer and a revert is a real one.
      * @param id The versioned currency id.
-     * @return zF Parked fiat. // WAD
+     * @return cU The purse. // USDC 6 dp
      */
-    function zF(bytes32 id) external view returns (uint256 zF);
+    function cU(bytes32 id) external view returns (uint256 cU);
 
     /**
-     * @notice Z_R, one currency's parked redemption book.
-     * @dev Live booked value, WAD. Marked at `rho/D`, never at par: the
-     * pair realizes par exactly across both legs, so a par mark would
-     * double-count the fiat leg (`MetaVifi._marks`).
+     * @notice O_R, the oracle rate one currency's own source publishes, WAD (NGN per USD).
+     * @dev MANIPULATION SURFACE: this is the price every mint and every exit reads. It is a live
+     * read of the entry's bound `rateSource`, so a stale or bad feed reverts in the source and
+     * not here. Never a settlement price on its own.
      * @param id The versioned currency id.
-     * @return zR Parked redemption. // WAD
+     * @return oR Oracle rate. // WAD
      */
-    function zR(bytes32 id) external view returns (uint256 zR);
+    function oR(bytes32 id) external view returns (uint256 oR);
 }

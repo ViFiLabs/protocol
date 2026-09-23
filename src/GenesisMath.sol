@@ -45,8 +45,8 @@ library GenesisMath {
     /// Definition 10 (`core-maths.md:566`) describes: "the buffer arrives by the float-leg
     /// and P6 rows". The float leg books it to `H_U`, P6 moves it on, and `registerCurrency`
     /// runs both in one transaction — so the published genesis state is
-    /// `S_U = E_U = Delta^gen_U`, `H_U = 0`, `C_U = zeta*Delta^gen_U`, and
-    /// `MetaVifi.cU(id) == g.cU / 1e12` to the unit. `C_U` is read rather than stored there:
+    /// `S_U = E_U = Delta^gen_U`, `H_U = 0`, `C_U = zeta*Delta^gen_U`, and the read layer
+    /// publishes `cU(id) == g.cU / 1e12` to the unit. `C_U` is read rather than stored there:
     /// canon defines it as `S_U - S_R` (`:72`), outside the four-term escrow.
 
     function construct(uint256 provisionWad, uint256 oR, uint256 iR, uint256 zeta)

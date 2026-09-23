@@ -2,7 +2,7 @@
 pragma solidity 0.8.30;
 
 import {IViFiLens} from "src/interfaces/IViFiLens.sol";
-import {MetaVifi} from "src/MetaVifi.sol";
+import {MetaVifi, USDC_TO_WAD} from "src/MetaVifi.sol";
 import {ViFiLensStorage} from "src/ViFiLensStorage.sol";
 
 /*
@@ -39,23 +39,13 @@ contract ViFiLens is ViFiLensStorage, IViFiLens {
     }
 
     /// @inheritdoc IViFiLens
-    function sU(bytes32 id) external view returns (uint256) {
-        return i_core.currency(id).sU;
-    }
-
-    /// @inheritdoc IViFiLens
-    function hU(bytes32 id) external view returns (uint256) {
-        return i_core.currency(id).hU;
-    }
-
-    /// @inheritdoc IViFiLens
-    function qU(bytes32 id) external view returns (uint256) {
-        return i_core.currency(id).qU;
-    }
-
-    /// @inheritdoc IViFiLens
-    function bU(bytes32 id) external view returns (uint256) {
-        return i_core.currency(id).bU;
+    function books(bytes32 id)
+        external
+        view
+        returns (uint256 sU, uint256 hU, uint256 qU, uint256 bU, uint256 zF, uint256 zR)
+    {
+        MetaVifi.Currency memory c = i_core.currency(id);
+        return (c.sU, c.hU, c.qU, c.bU, c.zF, c.zR);
     }
 
     /// @inheritdoc IViFiLens
@@ -65,12 +55,15 @@ contract ViFiLens is ViFiLensStorage, IViFiLens {
     }
 
     /// @inheritdoc IViFiLens
-    function zF(bytes32 id) external view returns (uint256) {
-        return i_core.currency(id).zF;
+    function cU(bytes32 id) external view returns (uint256) {
+        MetaVifi.Currency memory c = i_core.currency(id);
+        uint256 sR = c.rt.totalSupply() / USDC_TO_WAD;
+        if (c.sU < sR) revert MetaVifi.HeadroomNegative(c.sU, sR);
+        return c.sU - sR;
     }
 
     /// @inheritdoc IViFiLens
-    function zR(bytes32 id) external view returns (uint256) {
-        return i_core.currency(id).zR;
+    function oR(bytes32 id) external view returns (uint256) {
+        return i_core.currency(id).rateSource.rate();
     }
 }

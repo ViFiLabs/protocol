@@ -46,10 +46,10 @@ contract ViFiLensTest is ForkFixture {
 
     function setUp() public override {
         super.setUp();
-        address rateSource = address(new ChainlinkRateSource(Addresses.NGN_USD_FEED));
-        metaVifi = new MetaVifi(Addresses.USDC, Addresses.POOL_MANAGER, Addresses.POSITION_MANAGER, RR_MAX);
+        address rateSource = address(new ChainlinkRateSource(Addresses.NGN_USD_FEED, ORACLE_MAX_AGE));
+        metaVifi = _deployGovernedCore(RR_MAX);
         metaVifi.setFloatStrategy(lp);
-        factory = new ViFiFactory(metaVifi);
+        factory = new ViFiFactory(metaVifi, MAX_GAMMA);
         metaVifi.setFactory(address(factory));
 
         // The whole provision is drawn out of the float at genesis, so the
@@ -91,7 +91,7 @@ contract ViFiLensTest is ForkFixture {
     }
 
     function test_float_zeroOnFreshCoreAndMatchesAUEverywhere() public {
-        MetaVifi fresh = new MetaVifi(Addresses.USDC, Addresses.POOL_MANAGER, Addresses.POOL_MANAGER, RR_MAX);
+        MetaVifi fresh = _deployGovernedCore(RR_MAX);
         IViFiLens freshLens = new ViFiLens(fresh);
         assertEq(freshLens.float(), 0, "fresh core reads zero");
 
@@ -114,36 +114,58 @@ contract ViFiLensTest is ForkFixture {
 
     function test_books_matchTheRegistryEntry() public view {
         MetaVifi.Currency memory c = metaVifi.currency(ccy);
-        assertEq(lens.sU(ccy), c.sU, "sU");
-        assertEq(lens.hU(ccy), c.hU, "hU");
-        assertEq(lens.qU(ccy), c.qU, "qU");
-        assertEq(lens.bU(ccy), c.bU, "bU");
-        assertEq(lens.zF(ccy), c.zF, "zF");
-        assertEq(lens.zR(ccy), c.zR, "zR");
+        (uint256 sU, uint256 hU, uint256 qU, uint256 bU, uint256 zF, uint256 zR) = lens.books(ccy);
+        assertEq(sU, c.sU, "sU");
+        assertEq(hU, c.hU, "hU");
+        assertEq(qU, c.qU, "qU");
+        assertEq(bU, c.bU, "bU");
+        assertEq(zF, c.zF, "zF");
+        assertEq(zR, c.zR, "zR");
     }
 
     function test_books_areAliveAfterAGenesis() public view {
         // Definition 10's published state: the buffer arrives on the float leg
         // and the P6 deploy moves it straight to headroom, so H_U is ZERO
-        // after a genesis and the hub getter is alive only through later
+        // after a genesis and the hub book is alive only through later
         // airlock passages. Q_U and B_U are empty at gamma = 0.
-        assertGt(lens.sU(ccy), 0, "sU");
-        assertEq(lens.hU(ccy), 0, "hU: Definition 10 leaves the buffer deployed");
-        assertGt(lens.zF(ccy), 0, "zF");
-        assertEq(lens.qU(ccy), 0, "qU: no fee at gamma = 0");
+        (uint256 sU, uint256 hU, uint256 qU,, uint256 zF,) = lens.books(ccy);
+        assertGt(sU, 0, "sU");
+        assertEq(hU, 0, "hU: Definition 10 leaves the buffer deployed");
+        assertGt(zF, 0, "zF");
+        assertEq(qU, 0, "qU: no fee at gamma = 0");
     }
 
     function test_eU_isTheFourTermSum() public view {
-        assertEq(lens.eU(ccy), lens.sU(ccy) + lens.qU(ccy) + lens.bU(ccy) + lens.hU(ccy), "the escrow identity's terms");
+        MetaVifi.Currency memory c = metaVifi.currency(ccy);
+        assertEq(lens.eU(ccy), c.sU + c.qU + c.bU + c.hU, "the escrow identity's terms");
         // Genesis books S_U = E_U = Delta^gen_U with H_U, Q_U and B_U empty,
         // so the escrow holds the whole provision after the P6 deploy.
         assertEq(lens.eU(ccy), PROVISION, "the escrow holds the provision");
     }
 
-    function test_lens_revertsThroughTheCoreOnAnUnknownCurrency() public {
+    function test_cU_isThePurseIdentity() public view {
+        MetaVifi.Currency memory c = metaVifi.currency(ccy);
+        uint256 sR = c.rt.totalSupply() / 1e12;
+        assertEq(lens.cU(ccy), c.sU - sR, "C_U = S_U - S_R, off the supply itself");
+        assertEq(lens.cU(ccy), PROVISION / 2, "which at this genesis is zeta*Delta^gen_U");
+    }
+
+    function test_oR_isTheBoundSource() public view {
+        assertEq(lens.oR(ccy), metaVifi.currency(ccy).rateSource.rate(), "O_R is the entry's own source");
+    }
+
+    function test_books_revertThroughTheCoreOnAnUnknownCurrency() public {
         bytes32 unknown = keccak256("UNKNOWN.v1");
         vm.expectRevert(abi.encodeWithSelector(MetaVifi.UnknownCurrency.selector, unknown));
-        lens.sU(unknown);
+        lens.books(unknown);
+    }
+
+    function test_derivedGetters_revertThroughTheLensOnAnUnknownCurrency() public {
+        bytes32 unknown = keccak256("UNKNOWN.v1");
+        vm.expectRevert(abi.encodeWithSelector(MetaVifi.UnknownCurrency.selector, unknown));
+        lens.cU(unknown);
+        vm.expectRevert(abi.encodeWithSelector(MetaVifi.UnknownCurrency.selector, unknown));
+        lens.oR(unknown);
     }
 
     function test_lens_zeroCoreRefusesAtConstruction() public {
@@ -154,12 +176,14 @@ contract ViFiLensTest is ForkFixture {
     function test_getters_gas() public {
         lens.float();
         vm.snapshotGasLastCall("ViFiLens.float");
-        lens.sU(ccy);
-        vm.snapshotGasLastCall("ViFiLens.sU");
+        lens.books(ccy);
+        vm.snapshotGasLastCall("ViFiLens.books");
         lens.eU(ccy);
         vm.snapshotGasLastCall("ViFiLens.eU");
-        lens.zF(ccy);
-        vm.snapshotGasLastCall("ViFiLens.zF");
+        lens.cU(ccy);
+        vm.snapshotGasLastCall("ViFiLens.cU");
+        lens.oR(ccy);
+        vm.snapshotGasLastCall("ViFiLens.oR");
         vm.snapshotValue("ViFiLens bytecode size", address(lens).code.length);
     }
 }

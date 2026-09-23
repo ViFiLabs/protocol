@@ -307,7 +307,7 @@ contract ImpairmentTest is ForkFixture {
             l.hU[i] = c.hU;
             l.qU[i] = c.qU;
             l.bU[i] = c.bU;
-            l.cU[i] = meta.cU(ids[i]);
+            l.cU[i] = _cU(meta, ids[i]);
         }
     }
 
@@ -321,7 +321,7 @@ contract ImpairmentTest is ForkFixture {
             assertEq(c.hU, was.hU[i], string.concat("H_U unmoved ", when));
             assertEq(c.qU, was.qU[i], string.concat("Q_U unmoved ", when));
             assertEq(c.bU, was.bU[i], string.concat("B_U unmoved ", when));
-            assertEq(meta.cU(ids[i]), was.cU[i], string.concat("C_U unmoved ", when));
+            assertEq(_cU(meta, ids[i]), was.cU[i], string.concat("C_U unmoved ", when));
         }
     }
 
@@ -415,7 +415,7 @@ contract ImpairmentTest is ForkFixture {
         assertEq(meta.currency(id).hU, was.hU[0], "H_U untouched while the float still covers");
         assertEq(meta.currency(id).qU, was.qU[0], "Q_U untouched");
         assertEq(meta.currency(id).bU, was.bU[0], "B_U untouched: Beta is canon's stage 4");
-        assertEq(meta.cU(id), was.cU[0], "C_U untouched -- the last resort is not the first");
+        assertEq(_cU(meta, id), was.cU[0], "C_U untouched -- the last resort is not the first");
         assertEq(meta.aycMarked(address(adapter)), marked - 1, "the watermark fell by the residual");
         _assertBackingCoversBuckets(ids, "after the float took the first unit");
     }
@@ -440,10 +440,10 @@ contract ImpairmentTest is ForkFixture {
         assertEq(meta.aycMarked(address(adapter)), marked, "the watermark never went down");
         assertEq(meta.markYield(), 0, "so the round trip recognizes nothing at all");
 
-        uint256 purseBefore = meta.cU(id);
+        uint256 purseBefore = _cU(meta, id);
         _repriceVenue(preLoss + 500e6); // and only value ABOVE the old mark is a gain again
         assertEq(meta.markYield(), 500e6, "the further rise is the whole recognition");
-        assertEq(meta.cU(id) - purseBefore, 500e6, "and it is the only thing that reached the purse");
+        assertEq(_cU(meta, id) - purseBefore, 500e6, "and it is the only thing that reached the purse");
     }
 
     /*  why stage 1 needs unbooked backing at all  */
@@ -547,7 +547,7 @@ contract ImpairmentTest is ForkFixture {
             k.hub += c.hU;
             k.fees += c.qU;
             k.beta += c.bU;
-            k.purse += meta.cU(ids[i]);
+            k.purse += _cU(meta, ids[i]);
         }
     }
 
@@ -840,7 +840,7 @@ contract ImpairmentTest is ForkFixture {
         uint256 preLoss = meta.aycValue();
         uint256 marked = meta.aycMarked(address(adapter));
         uint256 residual = meta.aU() / 2;
-        uint256 purseBefore = meta.cU(id);
+        uint256 purseBefore = _cU(meta, id);
 
         _impairByResidual(residual);
         assertEq(meta.markYield(), 0, "the fall books no yield");
@@ -848,7 +848,7 @@ contract ImpairmentTest is ForkFixture {
 
         _repriceVenue(preLoss); // the venue recovers to exactly where it was
         assertEq(meta.markYield(), residual, "so the recovery recognizes exactly the residual");
-        assertEq(meta.cU(id) - purseBefore, residual, "and canon's P4 row lands the whole of it in the purse");
+        assertEq(_cU(meta, id) - purseBefore, residual, "and canon's P4 row lands the whole of it in the purse");
         assertEq(_mU(ids), meta.aycMarked(address(adapter)), "the books are tight again on the far side");
     }
 }
