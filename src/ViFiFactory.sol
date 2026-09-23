@@ -4,6 +4,7 @@ pragma solidity 0.8.30;
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {SafeERC20} from "@openzeppelin/contracts/token/ERC20/utils/SafeERC20.sol";
 import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
+import {IAccessManager} from "@openzeppelin/contracts/access/manager/IAccessManager.sol";
 import {IPoolManager} from "v4-core/src/interfaces/IPoolManager.sol";
 import {IHooks} from "v4-core/src/interfaces/IHooks.sol";
 import {Hooks} from "v4-core/src/libraries/Hooks.sol";
@@ -46,7 +47,14 @@ contract ViFiFactory {
         int24 vpammTickSpacing;
     }
 
-    error NotDeployer();
+    /// @notice `VifiGovernance` does not admit `caller` at `selector`. Canon puts admission with
+    /// the Curator; this is its refusal.
+    /// @dev THE SHAPE IS `MetaVifi.NotAuthorized`'s AND THE TWO ARE DELIBERATELY SEPARATE ERRORS.
+    /// They are thrown by different contracts about different role mappings, and a caller that
+    /// caught one selector for both would be unable to tell a factory misconfiguration from a
+    /// core one -- the factory's table is bound by `bindFactory`, the core's by `bindMetaVifi`,
+    /// and either can be wired without the other.
+    error NotAuthorized(address caller, bytes4 selector);
     error NotIssuer();
     error ZeroRwaLeg();
     error HookPermissionsMismatch(address hook, uint160 flags, uint160 expected);
@@ -54,6 +62,14 @@ contract ViFiFactory {
     error SsammFeeUnsupported(uint256 fee);
     error VpammFeeUnsupported(uint24 fee);
     error FeeRateOutOfRange(uint256 gamma);
+
+    /// @notice The `maxGamma_` constructor argument is zero or past the compiled `MAX_GAMMA`.
+    /// @notice ZERO IS REFUSED THOUGH `gamma = 0` IS NOT, and the two are different statements.
+    /// A currency registered at `gamma = 0` charges no fee, which is legal and is what most of
+    /// this suite does. A FACTORY at `maxGamma = 0` can never admit a fee-bearing currency at
+    /// all -- and zero is what a missing or misspelled `[fees].max_gamma` key parses to, so the
+    /// deployment would silently be one that can never charge.
+    error FeeCeilingOutOfRange(uint256 maxGamma);
     error AlphaShareOutOfRange(uint256 alphaBps);
 
     uint256 internal constant Q192 = 1 << 192;
@@ -75,13 +91,21 @@ contract ViFiFactory {
     // anything a genesis drawn from the float can mint.
     uint256 internal constant MAX_SSAMM_A = 1_000_000;
 
-    // Canon's `gamma` is a fraction of the entry, so WAD is `gamma = 1` -- the whole input
-    // taken as fee. The bound is inclusive because the degenerate end is merely useless
-    // rather than broken (nothing mints, the buckets take everything), whereas one wei past
-    // it makes `Delta_U = Delta^in_U(1-gamma)` negative and `MetaVifi._mint`'s
-    // `usdcIn - fee` underflows into an anonymous arithmetic panic on EVERY expansion --
-    // a currency bricked at registration, by a parameter nothing else would ever check.
-    uint256 internal constant MAX_GAMMA = 1e18;
+    // Canon's gamma_max is 5% (G-48, ratified 2026-07-04), and this is that POLICY bound.
+    //
+    // IT SUBSUMES AN ARITHMETIC ONE AND BOTH RATIONALES HAVE TO SURVIVE HERE, because a later
+    // reader who relaxes this back toward WAD needs to see what else they are holding. The
+    // ARITHMETIC bound was 1e18: canon's `gamma` is a fraction of the entry, so WAD is
+    // `gamma = 1`, the whole input taken as fee. That end is merely useless rather than broken
+    // (nothing mints, the buckets take everything), while one wei PAST it makes
+    // `Delta_U = Delta^in_U(1-gamma)` negative and `MetaVifi._mint`'s `usdcIn - fee` underflows
+    // into an anonymous arithmetic panic on EVERY expansion -- a currency bricked at
+    // registration, by a parameter nothing else would ever check.
+    //
+    // 5e16 is two orders of magnitude inside that wall, so the underflow is unreachable while
+    // this stands. Anyone raising it is re-entering the region where the arithmetic bound is the
+    // only thing left, and must put the 1e18 clause back before passing it.
+    uint256 internal constant MAX_GAMMA = 5e16;
 
     // `alpha + beta = 1` (`core-maths.md:107`), and `alpha` is quoted in bps, so this is
     // `alpha = 1`: the whole fee to the vault. `MetaVifi` stores `alphaBps` and takes `beta`
@@ -117,7 +141,21 @@ contract ViFiFactory {
 
     MetaVifi internal immutable meta;
     IPoolManager internal immutable poolManager;
-    address internal immutable deployer;
+
+    /// @notice `VifiGovernance`, read off the core rather than taken as an argument of its own.
+    /// @dev SAME CONSTRUCTION, AND SAME REASON, AS `poolManager` DIRECTLY ABOVE. A factory
+    /// pointed at a governance layer the core does not answer to would gate canon's admission
+    /// against a role table nothing else in the protocol reads -- an admission the core would
+    /// then honour through `onlyFactory` regardless. Reading it off `meta_` makes the two
+    /// impossible to disagree, and costs the constructor one call it was already making.
+    address internal immutable i_governance;
+
+    /// @notice The fee-rate ceiling this deployment admits at registration, WAD, at or under the
+    /// compiled `MAX_GAMMA`. Config may tighten canon's 5% and never loosen it (D77).
+    /// @dev IT IS A CONSTRUCTOR IMMUTABLE AND NOT A SETTER. Retuning it means a new factory,
+    /// which is cheap -- the factory holds no custody and no state a redeploy would strand -- and
+    /// a setter would be the governed parameter surface this milestone deliberately did not open.
+    uint256 internal immutable i_maxGamma;
 
     /// @dev The PoolManager is read off `MetaVifi` rather than passed in again, so the
     /// factory cannot be pointed at one the core does not use — a pool opened on a
@@ -129,17 +167,20 @@ contract ViFiFactory {
     /// off-chain because a hook's permissions live in its address bits and no contract
     /// can mine at runtime. What a factory-wide immutable would have provided — the assurance
     /// that the address really is a hook of the right shape — is `_checkHookPermissions`.
-    constructor(MetaVifi meta_) {
+    constructor(MetaVifi meta_, uint256 maxGamma_) {
+        if (maxGamma_ == 0 || maxGamma_ > MAX_GAMMA) revert FeeCeilingOutOfRange(maxGamma_);
         meta = meta_;
         poolManager = meta_.poolManager();
-        deployer = msg.sender;
+        i_governance = meta_.governance();
+        i_maxGamma = maxGamma_;
     }
 
     /// @notice Constructs one currency per CM section 5.8 Definition 10 and registers it.
-    /// @dev Deployer-gated. Construction draws real USDC out of the float and hands
-    /// `W_F` to an address of the caller's choosing, so it is a configuration act, not a
-    /// public one. It is deliberately NOT once-only: the registry holds many currencies, and
-    /// re-use of an id is refused by `MetaVifi.registerCurrency` instead.
+    /// @dev Curator-gated: canon's admission, mapped by `VifiGovernance.bindFactory`. Construction
+    /// draws real USDC out of the float and hands `W_F` to an address of the caller's choosing,
+    /// so it is a configuration act, not a public one. It is deliberately NOT once-only: the
+    /// registry holds many currencies, and re-use of an id is refused by
+    /// `MetaVifi.registerCurrency` instead.
     /// @dev The order below is load-bearing. The three fee/amplification parameters are
     /// checked before anything is read or deployed, and `GenesisMath.construct` runs next —
     /// so a premium canon refuses (`ZeroPremium`, `Infeasible`) reverts before a token or
@@ -188,11 +229,11 @@ contract ViFiFactory {
     /// safety of taking it from the caller rests on this one line. See
     /// `_checkHookPermissions`.
     function createCurrency(CurrencyParams calldata p) external returns (bytes32 id) {
-        if (msg.sender != deployer) revert NotDeployer();
+        _onlyGovernance();
         if (p.ssammA == 0 || p.ssammA >= MAX_SSAMM_A) revert AmplificationOutOfRange(p.ssammA);
         if (p.ssammFee != 0) revert SsammFeeUnsupported(p.ssammFee);
         if (p.vpammFee != 0) revert VpammFeeUnsupported(p.vpammFee);
-        if (p.gamma > MAX_GAMMA) revert FeeRateOutOfRange(p.gamma);
+        if (p.gamma > i_maxGamma) revert FeeRateOutOfRange(p.gamma);
         if (p.alphaBps > MAX_ALPHA_BPS) revert AlphaShareOutOfRange(p.alphaBps);
         _checkHookPermissions(p.ssammHook);
 
@@ -504,10 +545,26 @@ contract ViFiFactory {
     /// `shares` row to hold `S_G`.
     /// @dev What this does NOT prove is that the address is an `SSAMMHook` rather than some
     /// other contract mined to the same bits. Nothing at this boundary can: the caller is the
-    /// deployer (`createCurrency` is deployer-gated), so a hostile hook here is the deployer
-    /// attacking their own protocol. The bits are what a MISTAKE gets wrong, and the mistake
-    /// is what this refuses. `MetaVifi.registerCurrency` then makes the hook certify the key
-    /// it is bound to, which is the second half of the same question.
+    /// Curator (`createCurrency` is Curator-gated), so a hostile hook here is a hostile Curator.
+    /// What answers that is governance, not this check: a non-zero Curator delay puts the
+    /// admission in the schedule, where the Guardian can cancel it. At a zero delay nothing
+    /// does. The bits are what a MISTAKE gets wrong, and the mistake is what this refuses.
+    /// `MetaVifi.registerCurrency` then makes the hook certify the key it is bound to, which is
+    /// the second half of the same question.
+    /// @dev Canon's admission gate, the twin of `MetaVifi._onlyGovernance` -- read that docblock
+    /// for why `immediate` alone is the whole check and why there is no `consumeScheduledOp`
+    /// handshake. It is duplicated rather than shared because the two contracts are gated
+    /// independently: they are separate `AccessManager` targets with separate selector tables,
+    /// and a shared helper would suggest one mapping where there are two.
+    /// @dev IT IS A BODY STATEMENT, NOT A LEADING MODIFIER, WHICH KEEPS `createCurrency`'s ORDER.
+    /// The refusals below it are about the parameters; this one is about the caller, and canon
+    /// puts the caller first. Written inline at the top of the body so the ordering is visible in
+    /// the function rather than in a modifier list.
+    function _onlyGovernance() internal view {
+        (bool immediate,) = IAccessManager(i_governance).canCall(msg.sender, address(this), msg.sig);
+        if (!immediate) revert NotAuthorized(msg.sender, msg.sig);
+    }
+
     function _checkHookPermissions(address hook) internal pure {
         uint160 flags = uint160(hook) & Hooks.ALL_HOOK_MASK;
         if (flags != SSAMM_HOOK_FLAGS) revert HookPermissionsMismatch(hook, flags, SSAMM_HOOK_FLAGS);

@@ -12,6 +12,7 @@ import {MetaVifi} from "src/MetaVifi.sol";
 import {MetaVifiFloatStrategy} from "src/MetaVifiFloatStrategy.sol";
 import {SSAMMHook} from "src/SSAMMHook.sol";
 import {ViFiFactory} from "src/ViFiFactory.sol";
+import {VifiGovernance} from "src/VifiGovernance.sol";
 import {MockAggregator} from "src/mocks/MockAggregator.sol";
 import {MockERC4626} from "src/mocks/MockERC4626.sol";
 import {MockFiat} from "src/mocks/MockFiat.sol";
@@ -80,6 +81,11 @@ contract SepoliaAddressesTest is Test {
 /// with the broadcast replaced by a fork.
 contract SepoliaDeploymentTest is Test {
     uint256 internal constant RR_MAX = 1.5e18;
+    uint256 internal constant PAUSE_MAX = 7 days; // canon's G-49 ceiling, and config.toml's pause_max
+    uint256 internal constant DEFEND_WINDOW = 1 days; // canon's defend window, and its compiled floor
+    uint256 internal constant DEFEND_CAP_BPS = 2_500; // canon's 25%, and its compiled ceiling
+    uint256 internal constant MAX_GAMMA = 5e16; // canon's G-48 5%
+    uint256 internal constant ORACLE_MAX_AGE = 72 hours; // canon's tau_stale (D79)
     uint256 internal constant FLOAT = 500_000e6;
     uint256 internal constant PROVISION = 100_000e6;
     uint256 internal constant BUFFER = 0.5e18;
@@ -119,8 +125,23 @@ contract SepoliaDeploymentTest is Test {
         Deploy.checkRentedInfra();
         Deploy.checkYearnSingleton();
         usdc = new MockUSDC();
-        meta = Deploy.metaVifi(RR_MAX, address(usdc));
-        factory = Deploy.factory(meta);
+        // Governance first, as `DeployVifi` does: the core takes its address as an immutable.
+        // This test contract holds every role, so the wiring below needs no pranks -- the role
+        // boundaries themselves are asserted in `GovernanceGates.t.sol`, not in a deploy rehearsal.
+        VifiGovernance governance = Deploy.governance(
+            VifiGovernance.Appointment({
+                admin: address(this),
+                owner: address(this),
+                curator: address(this),
+                allocator: address(this),
+                guardian: address(this)
+            }),
+            VifiGovernance.Delays({curator: 0, grant: 0}),
+            1 days
+        );
+        meta = Deploy.metaVifi(RR_MAX, address(usdc), address(governance), PAUSE_MAX, DEFEND_WINDOW, DEFEND_CAP_BPS);
+        factory = Deploy.factory(meta, MAX_GAMMA);
+        Deploy.bindGovernance(governance, meta, factory);
         Deploy.bindFactory(meta, factory);
         strategy = Deploy.floatStrategy(meta);
         Deploy.bindFloatStrategy(meta, strategy);
@@ -141,7 +162,7 @@ contract SepoliaDeploymentTest is Test {
 
         // 4. The currency: rate source over the mock feed, per-currency hook mined and
         //    deployed, then the registration that draws the provision.
-        rateSource = Deploy.rateSource(address(feed));
+        rateSource = Deploy.rateSource(address(feed), ORACLE_MAX_AGE);
         oR = rateSource.rate();
         premium = oR / 20;
         g = GenesisMath.construct(PROVISION * 1e12, oR, premium, BUFFER);

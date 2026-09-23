@@ -1,0 +1,495 @@
+// SPDX-License-Identifier: MIT
+pragma solidity 0.8.30;
+
+import {ForkFixture} from "./ForkFixture.sol";
+import {Addresses} from "src/Addresses.sol";
+import {MetaVifi} from "src/MetaVifi.sol";
+import {ViFiFactory} from "src/ViFiFactory.sol";
+import {ViFiRouter} from "src/ViFiRouter.sol";
+import {SSAMMHook} from "src/SSAMMHook.sol";
+import {ChainlinkRateSource} from "src/ChainlinkRateSource.sol";
+import {IMetaVifi} from "src/interfaces/IMetaVifi.sol";
+import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
+
+/// @notice The Guardian's emergency stop: its two scopes, its read-time expiry, the exemption
+/// set that must keep running underneath it, and the caps on how long it may last.
+/// @dev THE EXEMPTION SET IS THE LOAD-BEARING HALF OF THIS SUITE. A pause that also stopped
+/// `markYield`, `realizeForLoss`, `convertExcessHeadroom` or `terminate`'s collateral arm would
+/// block the wind-down it exists to permit -- canon calls that arm "mandatory and unvetoable"
+/// (`core-maths.md:429`). Every one of those is asserted callable WHILE paused.
+/// @dev NOT TO BE CONFUSED WITH I2's PAUSE. `MetaVifi`'s funding rule has a state canon calls
+/// s4, also named "PAUSE", which clamps issuance when the convergence purse is spent. It is
+/// unrelated to this one: it is arithmetic on `lambda`, it arms and disarms itself, and no role
+/// touches it. See the NatSpec at both sites.
+contract PauseTest is ForkFixture {
+    MetaVifi internal meta;
+    ViFiFactory internal factory;
+    SSAMMHook internal hook;
+    ViFiRouter internal router;
+    address internal rateSource;
+
+    address internal guardian = makeAddr("guardian");
+    address internal stranger = makeAddr("stranger");
+
+    // The fixture sizing every other suite uses, reused rather than re-derived.
+    uint256 internal constant GENESIS_FLOAT = 100_000e6;
+    uint256 internal constant PROVISION = 100_000e6;
+    uint256 internal constant BUFFER = 0.5e18;
+    uint256 internal constant EXPAND_IN = 10_000e6;
+    uint256 internal constant PREMIUM = 66650670505745287797;
+    uint256 internal constant SSAMM_A = 1_000;
+    int24 internal constant VPAMM_TICK_SPACING = 60;
+
+    /// @dev The configured ceiling this suite's core is built with, inside the compiled 7-day
+    /// one. Deliberately shorter than the compiled max so the two bounds are distinguishable:
+    /// a test that refused at 7 days could not tell which of them fired.
+    uint256 internal constant SUITE_PAUSE_MAX = 3 days;
+
+    function setUp() public override {
+        super.setUp();
+        rateSource = address(new ChainlinkRateSource(Addresses.NGN_USD_FEED, ORACLE_MAX_AGE));
+        meta = _deployGovernedCore(RR_MAX, SUITE_PAUSE_MAX);
+        router = new ViFiRouter(Addresses.POOL_MANAGER, address(meta));
+        meta.setFloatStrategy(lp);
+        meta.setRouter(address(router));
+        factory = new ViFiFactory(meta, MAX_GAMMA);
+        meta.setFactory(address(factory));
+
+        // The shared fixture appoints this test contract to all four roles. The Guardian is
+        // regranted to a DISTINCT address here so every pause below is driven by the role canon
+        // names rather than by the contract that happens to own everything -- a test that
+        // paused as `address(this)` would still pass if `pause` were mapped to the Owner.
+        governance.grantRole(governance.GUARDIAN_ROLE(), guardian, 0);
+    }
+
+    /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
+    /*                      The two scopes                        */
+    /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
+
+    /// @dev A fresh core is not paused at either scope, which is what makes every assertion
+    /// below a change rather than a coincidence.
+    function test_isPaused_startsFalseAtBothScopes() public {
+        bytes32 id = _createNgn();
+        assertFalse(meta.isPaused(), "singleton starts live");
+        assertFalse(meta.isPaused(id), "and so does the VFE");
+    }
+
+    /// @dev The singleton scope stops every VFE at once. `AccessManager.setTargetClosed` could
+    /// not express this alongside the per-VFE scope below, which is why the flag is ours (D71).
+    function test_pause_globalStopsEveryCurrency() public {
+        bytes32 id = _createNgn();
+
+        vm.prank(guardian);
+        meta.pause(true, bytes32(0), 1 days);
+
+        assertTrue(meta.isPaused(), "singleton paused");
+        assertTrue(meta.isPaused(id), "and the VFE reads paused through it");
+    }
+
+    /// @dev The per-VFE scope, which is the half canon needs and no rented primitive has: one
+    /// currency stopped while the rest of the protocol keeps running.
+    function test_pause_perCurrencyLeavesTheSingletonLive() public {
+        bytes32 id = _createNgn();
+
+        vm.prank(guardian);
+        meta.pause(false, id, 1 days);
+
+        assertTrue(meta.isPaused(id), "the VFE is paused");
+        assertFalse(meta.isPaused(), "the singleton is not");
+    }
+
+    /// @dev And it really is per-VFE: a second currency is untouched by the first's pause.
+    function test_pause_perCurrencyDoesNotReachASibling() public {
+        bytes32 first = _createNgn();
+        bytes32 second = _createSecondCurrency();
+
+        vm.prank(guardian);
+        meta.pause(false, first, 1 days);
+
+        assertTrue(meta.isPaused(first), "the paused VFE");
+        assertFalse(meta.isPaused(second), "its sibling is untouched");
+    }
+
+    /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
+    /*                   Expiry and early release                 */
+    /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
+
+    /// @dev Expiry is computed at READ time, so no keeper is needed to lift a pause and a
+    /// Guardian that goes dark cannot leave the protocol stopped forever.
+    function test_isPaused_expiresWithoutAnyoneLiftingIt() public {
+        bytes32 id = _createNgn();
+
+        vm.prank(guardian);
+        meta.pause(false, id, 1 days);
+        assertTrue(meta.isPaused(id), "paused");
+
+        vm.warp(block.timestamp + 1 days);
+        assertFalse(meta.isPaused(id), "and live again at the deadline, with no call in between");
+    }
+
+    /// @dev The boundary is exclusive at the deadline: `pausedUntil` is the first instant the
+    /// protocol is live, not the last instant it is stopped. Pinned because the off-by-one is
+    /// invisible in any test that warps past the deadline by a day.
+    function test_isPaused_isExclusiveAtTheDeadline() public {
+        bytes32 id = _createNgn();
+        uint256 start = block.timestamp;
+
+        vm.prank(guardian);
+        meta.pause(false, id, 1 days);
+
+        vm.warp(start + 1 days - 1);
+        assertTrue(meta.isPaused(id), "still paused one second before");
+        vm.warp(start + 1 days);
+        assertFalse(meta.isPaused(id), "live exactly at the deadline");
+    }
+
+    /// @dev Canon's range is `[0, 7d]` and the zero end is early release, which is why there is
+    /// no `unpause` function: one door, both directions, inside a range canon already printed.
+    function test_pause_zeroDurationIsEarlyRelease() public {
+        bytes32 id = _createNgn();
+
+        vm.startPrank(guardian);
+        meta.pause(false, id, 1 days);
+        assertTrue(meta.isPaused(id), "paused");
+        meta.pause(false, id, 0);
+        vm.stopPrank();
+
+        assertFalse(meta.isPaused(id), "and released in the same block");
+    }
+
+    function test_pause_zeroDurationReleasesTheSingletonToo() public {
+        vm.startPrank(guardian);
+        meta.pause(true, bytes32(0), 1 days);
+        assertTrue(meta.isPaused(), "paused");
+        meta.pause(true, bytes32(0), 0);
+        vm.stopPrank();
+
+        assertFalse(meta.isPaused(), "released");
+    }
+
+    /// @dev A second pause overwrites rather than extends, in both directions. That is what
+    /// makes early release work at all, and it means a Guardian shortening a pause does not
+    /// have to wait out the original.
+    function test_pause_overwritesTheDeadlineInBothDirections() public {
+        bytes32 id = _createNgn();
+        uint256 start = block.timestamp;
+
+        vm.startPrank(guardian);
+        meta.pause(false, id, 2 days);
+        meta.pause(false, id, 1 hours);
+        vm.stopPrank();
+
+        vm.warp(start + 1 hours);
+        assertFalse(meta.isPaused(id), "the shorter deadline won");
+    }
+
+    /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
+    /*                    Who may pause, and how long             */
+    /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
+
+    /// @dev The stop is the Guardian's alone. Canon gives it no execution delay for the same
+    /// reason: an emergency stop that had to be scheduled would arrive after the emergency.
+    function test_pause_refusesAnUnappointedCaller() public {
+        vm.prank(stranger);
+        vm.expectRevert(abi.encodeWithSelector(MetaVifi.NotAuthorized.selector, stranger, MetaVifi.pause.selector));
+        meta.pause(true, bytes32(0), 1 days);
+    }
+
+    /// @dev Refused, not clamped. A silent clamp would tell a Guardian it had stopped the
+    /// protocol for a month when it had stopped it for three days.
+    function test_pause_refusesADurationPastTheConfiguredMax() public {
+        vm.prank(guardian);
+        vm.expectRevert(
+            abi.encodeWithSelector(MetaVifi.PauseDurationExceedsMax.selector, SUITE_PAUSE_MAX + 1, SUITE_PAUSE_MAX)
+        );
+        meta.pause(true, bytes32(0), SUITE_PAUSE_MAX + 1);
+    }
+
+    /// @dev The configured ceiling itself is admitted -- the bound is inclusive.
+    function test_pause_admitsADurationAtTheConfiguredMax() public {
+        vm.prank(guardian);
+        meta.pause(true, bytes32(0), SUITE_PAUSE_MAX);
+        assertTrue(meta.isPaused(), "paused for exactly the ceiling");
+    }
+
+    /// @dev An unregistered id must be refused by name rather than writing a deadline into a
+    /// zero entry that `navL()` never walks and nothing can ever read back.
+    function test_pause_refusesAnUnknownCurrency() public {
+        bytes32 id = keccak256("vNOPE");
+        vm.prank(guardian);
+        vm.expectRevert(abi.encodeWithSelector(MetaVifi.UnknownCurrency.selector, id));
+        meta.pause(false, id, 1 days);
+    }
+
+    /// @dev A global pause naming a currency is an operator who meant one scope and selected the
+    /// other. Ignoring the argument would stop the WHOLE protocol for someone who believed they
+    /// had stopped one venue, which is the most expensive way to be wrong with this function.
+    function test_pause_refusesAGlobalScopeThatAlsoNamesACurrency() public {
+        bytes32 id = _createNgn();
+        vm.prank(guardian);
+        vm.expectRevert(abi.encodeWithSelector(MetaVifi.PauseScopeMismatch.selector, id));
+        meta.pause(true, id, 1 days);
+    }
+
+    /// @dev The announcement, because a stop nobody can see is not an emergency control.
+    function test_pause_emitsTheScopeAndTheDeadline() public {
+        bytes32 id = _createNgn();
+        vm.expectEmit(true, true, true, true, address(meta));
+        emit IMetaVifi.PauseSet(false, id, block.timestamp + 1 days);
+        vm.prank(guardian);
+        meta.pause(false, id, 1 days);
+    }
+
+    /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
+    /*                    What a pause stops                      */
+    /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
+
+    /// @dev The user-facing entry, stopped at the VFE scope.
+    function test_expansion_refusedWhileTheCurrencyIsPaused() public {
+        bytes32 id = _createNgn();
+        _pauseCurrency(id, 1 days);
+
+        fundUSDC(address(router), EXPAND_IN);
+        vm.startPrank(address(router));
+        IERC20(Addresses.USDC).approve(address(meta), EXPAND_IN);
+        vm.expectRevert(abi.encodeWithSelector(MetaVifi.CurrencyPaused.selector, id, block.timestamp + 1 days));
+        meta.expansion(id, EXPAND_IN, makeAddr("user"));
+        vm.stopPrank();
+    }
+
+    /// @dev And the exit, which canon's G-49 deliberately puts INSIDE the pause rather than
+    /// outside it: a stop that let exits continue would drain the venue it was protecting.
+    function test_contraction_refusedWhileTheCurrencyIsPaused() public {
+        bytes32 id = _createNgn();
+        _expansion(id, EXPAND_IN, address(this));
+        _pauseCurrency(id, 1 days);
+
+        vm.prank(address(router));
+        vm.expectRevert(abi.encodeWithSelector(MetaVifi.CurrencyPaused.selector, id, block.timestamp + 1 days));
+        meta.contraction(id, 1e18, address(this));
+    }
+
+    /// @dev A global pause reaches the same door, through the singleton deadline instead.
+    function test_expansion_refusedWhileTheProtocolIsPaused() public {
+        bytes32 id = _createNgn();
+        vm.prank(guardian);
+        meta.pause(true, bytes32(0), 1 days);
+
+        fundUSDC(address(router), EXPAND_IN);
+        vm.startPrank(address(router));
+        IERC20(Addresses.USDC).approve(address(meta), EXPAND_IN);
+        vm.expectRevert(abi.encodeWithSelector(MetaVifi.ProtocolPaused.selector, block.timestamp + 1 days));
+        meta.expansion(id, EXPAND_IN, makeAddr("user"));
+        vm.stopPrank();
+    }
+
+    /// @dev The float pair is singleton-scoped: it moves dollars that belong to no VFE, so a
+    /// per-VFE pause must not touch it and a global one must.
+    function test_floatPair_refusedOnlyByTheGlobalPause() public {
+        bytes32 id = _createNgn();
+
+        _pauseCurrency(id, 1 days);
+        fundUSDC(lp, 1_000e6);
+        vm.startPrank(lp);
+        IERC20(Addresses.USDC).approve(address(meta), 1_000e6);
+        meta.putFloat(1_000e6); // a VFE pause does not reach the float
+        vm.stopPrank();
+
+        vm.prank(guardian);
+        meta.pause(true, bytes32(0), 1 days);
+
+        vm.prank(lp);
+        vm.expectRevert(abi.encodeWithSelector(MetaVifi.ProtocolPaused.selector, block.timestamp + 1 days));
+        meta.drawFloat(1);
+    }
+
+    /// @dev The Allocator surface stops too: a pause is a stop on discretionary movement of
+    /// custodied dollars, which is exactly what these are.
+    function test_allocatorSurface_refusedWhilePaused() public {
+        bytes32 id = _createNgn();
+        _pauseCurrency(id, 1 days);
+        bytes memory expected = abi.encodeWithSelector(MetaVifi.CurrencyPaused.selector, id, block.timestamp + 1 days);
+
+        vm.expectRevert(expected);
+        meta.pushToHub(id, 1e6);
+
+        vm.expectRevert(expected);
+        meta.pullFromHub(id, 1e6);
+
+        vm.expectRevert(expected);
+        meta.addDepth(id, 1e6);
+
+        vm.expectRevert(expected);
+        meta.deployHubToHeadroom(id, 1e6);
+    }
+
+    /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
+    /*             What a pause must NOT stop (canon)             */
+    /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
+
+    /// @dev `markYield` is the mark. A pause that stopped it would freeze the protocol's view
+    /// of its own impairment at whatever it happened to be when the Guardian acted, which is
+    /// the one number a wind-down depends on being current.
+    /// @dev ASSERTED UNDER A GLOBAL PAUSE, the widest one, so the exemption cannot be an
+    /// artefact of the narrower scope.
+    function test_markYield_staysCallableWhilePaused() public {
+        _createNgn();
+        vm.prank(guardian);
+        meta.pause(true, bytes32(0), 1 days);
+
+        meta.markYield(); // must not revert
+    }
+
+    /// @dev Canon's stage 3a. It raises the money the stages past it are owed; stopping it
+    /// would pause the wind-down rather than the venue.
+    function test_realizeForLoss_staysCallableWhilePaused() public {
+        _createNgn();
+        vm.prank(guardian);
+        meta.pause(true, bytes32(0), 1 days);
+
+        // A solvent protocol makes stage 3a refuse on its own terms, so this asserts WHICH
+        // refusal rather than that there is none: the door's own arithmetic, never the pause.
+        // A low-level call because the point is to inspect the selector, not to expect one.
+        (bool ok, bytes memory err) = address(meta).call(abi.encodeCall(MetaVifi.realizeForLoss, ()));
+        if (!ok) {
+            assertTrue(bytes4(err) != MetaVifi.ProtocolPaused.selector, "not refused by the singleton pause");
+            assertTrue(bytes4(err) != MetaVifi.CurrencyPaused.selector, "nor by a VFE pause");
+        }
+    }
+
+    /// @dev P5 is a keeper cap, "mechanical, a cap not a judgment" (`core-maths.md:419`). It is
+    /// `E_U`-neutral and `navL()`-neutral, so there is nothing a pause would be protecting.
+    function test_convertExcessHeadroom_staysCallableWhilePaused() public {
+        bytes32 id = _createNgn();
+        vm.prank(guardian);
+        meta.pause(true, bytes32(0), 1 days);
+
+        // The genesis opens above `RR^max`, so P5 has real excess to harvest.
+        uint256 harvested = meta.convertExcessHeadroom(id);
+        assertGt(harvested, 0, "P5 ran, and ran under a global pause");
+    }
+
+    /// @dev The tokens themselves are not the protocol. A holder's FT and RT stay transferable
+    /// under a pause, because a pause stops the PROTOCOL's discretionary movements and canon
+    /// never gave it the power to freeze a user's own balance.
+    function test_tokenTransfers_areUnaffectedByAPause() public {
+        bytes32 id = _createNgn();
+        address user = makeAddr("user");
+        _expansion(id, EXPAND_IN, user);
+
+        MetaVifi.Currency memory c = meta.currency(id);
+        uint256 balance = c.ft.balanceOf(user);
+        assertGt(balance, 0, "the user holds fiat");
+
+        vm.prank(guardian);
+        meta.pause(true, bytes32(0), 1 days);
+
+        address recipient = makeAddr("recipient");
+        vm.prank(user);
+        c.ft.transfer(recipient, balance);
+        assertEq(c.ft.balanceOf(recipient), balance, "FT moved under a global pause");
+    }
+
+    /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
+    /*                     The compiled ceiling                   */
+    /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
+
+    /// @dev Config may tighten the compiled 7-day ceiling and never loosen it (D77, G-49).
+    function test_constructor_refusesAPauseMaxPastTheCompiledCeiling() public {
+        address gov = address(_deployGovernance(address(this)));
+        uint256 tooLong = 7 days + 1;
+        vm.expectRevert(abi.encodeWithSelector(MetaVifi.PauseMaxOutOfRange.selector, tooLong));
+        new MetaVifi(
+            Addresses.USDC,
+            Addresses.POOL_MANAGER,
+            Addresses.POSITION_MANAGER,
+            RR_MAX,
+            gov,
+            tooLong,
+            DEFEND_WINDOW,
+            DEFEND_CAP_BPS
+        );
+    }
+
+    /// @dev Zero is what a missing or misspelled `pause_max` key parses to, and nothing
+    /// downstream refuses it: the core would deploy with a Guardian that can only ever call
+    /// `pause(..., 0)`, which is to say a protocol with no emergency stop that reads as if it
+    /// had one.
+    function test_constructor_refusesAZeroPauseMax() public {
+        address gov = address(_deployGovernance(address(this)));
+        vm.expectRevert(abi.encodeWithSelector(MetaVifi.PauseMaxOutOfRange.selector, uint256(0)));
+        new MetaVifi(
+            Addresses.USDC,
+            Addresses.POOL_MANAGER,
+            Addresses.POSITION_MANAGER,
+            RR_MAX,
+            gov,
+            0,
+            DEFEND_WINDOW,
+            DEFEND_CAP_BPS
+        );
+    }
+
+    /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
+    /*                         Fixtures                           */
+    /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
+
+    /// @dev This suite's core appoints the test contract to every role (the shared fixture), so
+    /// the Guardian is granted separately where a test needs the role to be a distinct address.
+    function _pauseCurrency(bytes32 id, uint256 duration) internal {
+        vm.prank(guardian);
+        meta.pause(false, id, duration);
+    }
+
+    function _fillFloat(uint256 amount) internal {
+        fundUSDC(lp, amount);
+        vm.startPrank(lp);
+        IERC20(Addresses.USDC).approve(address(meta), amount);
+        meta.putFloat(amount);
+        vm.stopPrank();
+    }
+
+    function _createNgn() internal returns (bytes32) {
+        _fillFloat(GENESIS_FLOAT);
+        hook = _deployHookFor(SSAMM_A);
+        return factory.createCurrency(_params("ViFi vNGN", "vNGN"));
+    }
+
+    function _createSecondCurrency() internal returns (bytes32) {
+        _fillFloat(GENESIS_FLOAT);
+        hook = _deployHookFor(SSAMM_A);
+        return factory.createCurrency(_params("ViFi vNGN2", "vNGN2"));
+    }
+
+    function _params(string memory name, string memory symbol)
+        internal
+        view
+        returns (ViFiFactory.CurrencyParams memory)
+    {
+        return ViFiFactory.CurrencyParams({
+            name: name,
+            symbol: symbol,
+            rwaFiat: Addresses.CNGN,
+            rateSource: rateSource,
+            issuer: issuer,
+            provision: PROVISION,
+            premium: PREMIUM,
+            buffer: BUFFER,
+            gamma: GAMMA,
+            alphaBps: ALPHA_BPS,
+            ssammA: SSAMM_A,
+            ssammFee: 0,
+            ssammHook: address(hook),
+            vpammFee: 0,
+            vpammTickSpacing: VPAMM_TICK_SPACING
+        });
+    }
+
+    function _expansion(bytes32 id, uint256 usdcIn, address to) internal returns (uint256 ftOut) {
+        fundUSDC(address(router), usdcIn);
+        vm.startPrank(address(router));
+        IERC20(Addresses.USDC).approve(address(meta), usdcIn);
+        ftOut = meta.expansion(id, usdcIn, to);
+        vm.stopPrank();
+    }
+}

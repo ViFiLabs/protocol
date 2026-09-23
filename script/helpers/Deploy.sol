@@ -3,6 +3,7 @@ pragma solidity 0.8.30;
 
 import {StdConstants} from "@forge-std/StdConstants.sol";
 import {stdToml} from "@forge-std/StdToml.sol";
+import {SafeCast} from "@openzeppelin/contracts/utils/math/SafeCast.sol";
 import {Addresses} from "src/Addresses.sol";
 import {ChainlinkRateSource} from "src/ChainlinkRateSource.sol";
 import {ERC4626Adapter} from "src/ERC4626Adapter.sol";
@@ -13,6 +14,7 @@ import {SSAMMHook} from "src/SSAMMHook.sol";
 import {ViFiFactory} from "src/ViFiFactory.sol";
 import {ViFiLens} from "src/ViFiLens.sol";
 import {ViFiRouter} from "src/ViFiRouter.sol";
+import {VifiGovernance} from "src/VifiGovernance.sol";
 import {AirlockLib} from "src/lib/AirlockLib.sol";
 import {TerminationLib} from "src/lib/TerminationLib.sol";
 import {WaterfallLib} from "src/lib/WaterfallLib.sol";
@@ -52,11 +54,16 @@ library Deploy {
     /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
 
     /// @dev The address the deploy must be signed by, and the ONLY thing `[owner].address`
-    /// is for. `MetaVifi` and `ViFiFactory` both record `msg.sender` as their `deployer` and
-    /// gate every one-shot binder on it (`setFactory`, `setRouter`, `setAdapter`,
-    /// `createCurrency`), so the key that runs this deploy is the key that owns the protocol
-    /// forever. Pinning it in config turns "signed with the wrong keystore account" from a
-    /// permanent, unrecoverable misdeployment into a refusal before the first transaction.
+    /// is for. Neither contract records `msg.sender` as a `deployer` — both hold an immutable
+    /// `VifiGovernance` and ask it — but every wiring call `DeployVifi` sends is STRUCTURAL and
+    /// once-only: `bindMetaVifi`, `bindFactory`, `setFactory`, `setFloatStrategy`. All of those
+    /// are the ADMIN's, so this must equal `[governance].admin` — not `[governance].owner`, which
+    /// holds no door on the core at all. Pinning it in config turns "signed with the wrong
+    /// keystore account" from a permanent, unrecoverable misdeployment into a refusal before the
+    /// first transaction.
+    /// @dev THE KEY IS NAMED FOR HISTORY, NOT FOR THE ROLE. The numbered scripts check this same
+    /// key against doors held by different roles — `setRouter` is the Admin's, `setAdapter` and
+    /// `createCurrency` the Curator's — and they work only while one address holds all of them.
     function resolveOwner(string memory toml) internal pure returns (address owner) {
         owner = toml.readAddress(".owner.address");
         require(owner != address(0), "owner");
@@ -106,6 +113,83 @@ library Deploy {
     function resolveSusdsMaxPremiumBps(string memory toml) internal pure returns (uint256 bps) {
         bps = _tolerantUint(toml, ".ayc.susds_max_premium_bps");
         require(bps != 0 && bps <= SUSDS_MAX_PREMIUM_BPS, "susds_max_premium_bps");
+    }
+
+    /// @dev The five role holders, `[governance]`. Every one is a free operator input that
+    /// `VifiGovernance`'s constructor refuses at zero (`ZeroAppointment` for four of them, and
+    /// `AccessManagerInvalidInitialAdmin` for the Admin), which is what a missing or misspelled
+    /// key parses to — so there is no `require` here restating a check one frame later with a
+    /// worse message, the same split `resolveRrMax` makes.
+    function resolveGovernance(string memory toml) internal pure returns (VifiGovernance.Appointment memory a) {
+        a.admin = toml.readAddress(".governance.admin");
+        a.owner = toml.readAddress(".governance.owner");
+        a.curator = toml.readAddress(".governance.curator");
+        a.allocator = toml.readAddress(".governance.allocator");
+        a.guardian = toml.readAddress(".governance.guardian");
+    }
+
+    /// @dev `[governance.delays]`, seconds: the Curator's execution delay and the grant delay
+    /// every role shares. The other four roles carry no execution delay and have no key. NOT
+    /// guarded at either end, and that is the one governance value where zero is a legitimate
+    /// setting rather than a missing key: a zero delay says the role acts instantly, which is the
+    /// honest testnet posture. A guard refusing zero would make that deployment unrepresentable.
+    /// @dev `grant` SHOULD BE AT LEAST `curator`, AND NOTHING HERE CHECKS IT. The Owner can revoke
+    /// the Curator and re-grant it with any execution delay, waiting only the grant delay, so a
+    /// Curator delay longer than the grant delay is a starting value rather than a floor. See
+    /// `VifiGovernance`'s header; the rule for this layer is to document such a gap, not build it.
+    /// @dev THE CEILING IS `uint32` AND IT IS ENOUGH. `AccessManager` stores every delay as a
+    /// `uint32`, so a value past ~136 years does not fit; `SafeCast` reverts on the overflow
+    /// rather than truncating a century-long timelock into a short one.
+    function resolveDelays(string memory toml) internal pure returns (VifiGovernance.Delays memory d) {
+        d.curator = SafeCast.toUint32(_tolerantUint(toml, ".governance.delays.curator"));
+        d.grant = SafeCast.toUint32(_tolerantUint(toml, ".governance.delays.grant"));
+    }
+
+    /// @dev Canon's execution window (#149), `expiration()`. Not guarded here: the constructor
+    /// refuses both zero and anything past its compiled 7-day ceiling by name
+    /// (`ExpirationOutOfRange`), and forge runs that constructor in simulation before it
+    /// broadcasts. The same reasoning as `rr_max`.
+    function resolveExecutionWindow(string memory toml) internal pure returns (uint32) {
+        return SafeCast.toUint32(_tolerantUint(toml, ".governance.windows.admission_execution"));
+    }
+
+    /// @dev The Allocator defend window, seconds. `MetaVifi`'s constructor refuses anything
+    /// below the compiled floor by name (`DefendWindowTooShort`), which catches the zero a
+    /// missing key parses to, so this reads and does not guard.
+    function resolveDefendWindow(string memory toml) internal pure returns (uint256) {
+        return _tolerantUint(toml, ".governance.windows.defend_window");
+    }
+
+    /// @dev Canon's Allocator defend cap, bps: the share of `E_U` the Allocator may spend per
+    /// window on its own authority. `MetaVifi`'s constructor refuses zero — what a missing or
+    /// misspelled key parses to, and which would freeze the defend entirely — and anything past
+    /// the compiled `ALLOCATOR_DEFEND_CAP_BPS` by name (`DefendCapBpsOutOfRange`).
+    /// @dev NOT GUARDED HERE, WHICH IS THE `max_gamma` SPLIT AND NOT AN OMISSION. This library's
+    /// header admits a `require` only for a free input NO constructor already rejects; both ends
+    /// of this one are rejected by name one frame later, and forge runs that constructor in
+    /// simulation before it broadcasts anything. A guard here would be the same check with a
+    /// worse message, which is the shape `resolveRrMax` and `resolveMaxGamma` already decline.
+    function resolveDefendCapBps(string memory toml) internal pure returns (uint256) {
+        return _tolerantUint(toml, ".governance.caps.defend_cap_bps");
+    }
+
+    /// @dev Canon's `gamma_max` (G-48), WAD. `ViFiFactory`'s constructor refuses zero and
+    /// anything past the compiled `MAX_GAMMA` by name (`FeeCeilingOutOfRange`).
+    function resolveMaxGamma(string memory toml) internal pure returns (uint256) {
+        return _tolerantUint(toml, ".fees.max_gamma");
+    }
+
+    /// @dev Canon's `tau_stale`, seconds. `ChainlinkRateSource`'s constructor refuses anything
+    /// outside its compiled `[24h, 14d]` by name (`MaxAgeOutOfRange`).
+    function resolveOracleMaxAge(string memory toml) internal pure returns (uint256) {
+        return _tolerantUint(toml, ".oracle.max_age");
+    }
+
+    /// @dev The Guardian pause ceiling, seconds. `MetaVifi`'s constructor refuses zero — what a
+    /// missing key parses to — and anything past the compiled `MAX_PAUSE_DURATION` by name
+    /// (`PauseMaxOutOfRange`), so this reads and does not guard, the `rr_max` split again.
+    function resolvePauseMax(string memory toml) internal pure returns (uint256) {
+        return _tolerantUint(toml, ".governance.windows.pause_max");
     }
 
     /// @notice The registration parameters on `chainId` of whichever VFE `toml` describes, plus
@@ -297,6 +381,88 @@ library Deploy {
     }
 
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
+    /*                      VifiGovernance                        */
+    /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
+
+    /// @notice Canon's role store, and the FIRST contract a deployment creates: the core takes
+    /// its address as a constructor immutable, so it cannot be deployed after.
+    /// @dev NO POST-DEPLOY READBACK, for `metaVifi`'s reason: the appointment, the execution
+    /// window and both delays are constructor-set, and the constructor refuses each
+    /// out-of-range value by name before a transaction is broadcast.
+    function governance(VifiGovernance.Appointment memory a, VifiGovernance.Delays memory d, uint32 window)
+        internal
+        returns (VifiGovernance)
+    {
+        return new VifiGovernance(a, d, window);
+    }
+
+    /// @notice Writes canon's role-to-selector table onto the two gated deployments.
+    /// @dev A SEPARATE FUNCTION FROM `governance` BECAUSE IT IS A SEPARATE TRANSACTION, and one
+    /// that must be in the same broadcast: both binders are `onlyAuthorized` and run once, so a
+    /// deploy that ends before they run leaves every gated selector at `AccessManager`'s
+    /// `ADMIN_ROLE` default — a protocol where the Curator, Allocator and Guardian can do nothing
+    /// at all and only the Admin functions. Split so a test can drive the halves apart.
+    /// @dev THE SIGNING KEY MUST BE `[governance].admin`. Both binders are the Admin's, and each
+    /// refuses a second run. `DeployVifi` holds the broadcast to that key before anything is sent.
+    function bindGovernance(VifiGovernance gov, MetaVifi meta, ViFiFactory factory) internal {
+        gov.bindMetaVifi(address(meta));
+        gov.bindFactory(address(factory));
+    }
+
+    /// @notice The deploy-time role table: the signing key in all five seats.
+    /// @dev WHAT IT IS FOR. The binders above are the Admin's and the deploy needs them in one
+    /// broadcast, so the signing key has to hold `ADMIN_ROLE` while the script runs. Appointing
+    /// the configured holders directly makes that a coincidence -- it works only while
+    /// `[governance].admin` happens to equal `[owner].address`, which is exactly the limitation
+    /// #172 records and what `sweepRoles` below removes. Seating the deploy key everywhere makes
+    /// the binders work by construction and leaves the configured table to the sweep.
+    function soloAppointment(address deployer) internal pure returns (VifiGovernance.Appointment memory a) {
+        a.admin = deployer;
+        a.owner = deployer;
+        a.curator = deployer;
+        a.allocator = deployer;
+        a.guardian = deployer;
+    }
+
+    /// @notice Hands every role from the deploy key to its configured holder, in the last calls of
+    /// the deploy broadcast.
+    /// @dev WHAT IT DOES. Grants first, then revocations, then `ADMIN_ROLE` last. The order is
+    /// forced by the role tree rather than chosen: `OWNER_ROLE` administers the Curator and the
+    /// Allocator and `ADMIN_ROLE` administers the Owner and the Guardian, so `deployer` has to
+    /// keep each administering role alive until after the last call that needs it. Dropping Admin
+    /// first would strand every revocation below it and leave the deploy key seated forever.
+    /// @dev WHY NO GRANT-DELAY GUARD. A grant that had to wait would be a lock-out: the new holder
+    /// would not be live when the deploy key stood down. It cannot happen here. `_setGrantDelay`
+    /// goes through `Time.withUpdate`, which applies OpenZeppelin's `minSetback()` of 5 days to
+    /// every change including the constructor's own, so every grant delay reads **zero** for the
+    /// first five days whatever `[governance.delays].grant` says (`VifiGovernance`'s header). The
+    /// sweep runs inside the deploy transaction, which is always inside that window.
+    /// @dev THE CURATOR'S EXECUTION DELAY IS CARRIED, not reset. It is a property of the member
+    /// rather than of the role, so re-granting without `d.curator` would silently hand the
+    /// configured Curator an instant one.
+    /// @dev EACH REVOCATION IS SKIPPED WHERE THE HOLDER IS ALREADY THE DEPLOY KEY, which is the
+    /// single-signer testnet posture. Revoking there would empty the seat rather than move it.
+    function sweepRoles(
+        VifiGovernance gov,
+        VifiGovernance.Appointment memory to,
+        VifiGovernance.Delays memory d,
+        address deployer
+    ) internal {
+        gov.grantRole(gov.CURATOR_ROLE(), to.curator, d.curator);
+        gov.grantRole(gov.ALLOCATOR_ROLE(), to.allocator, 0);
+        gov.grantRole(gov.GUARDIAN_ROLE(), to.guardian, 0);
+        gov.grantRole(gov.OWNER_ROLE(), to.owner, 0);
+
+        if (to.curator != deployer) gov.revokeRole(gov.CURATOR_ROLE(), deployer);
+        if (to.allocator != deployer) gov.revokeRole(gov.ALLOCATOR_ROLE(), deployer);
+        if (to.guardian != deployer) gov.revokeRole(gov.GUARDIAN_ROLE(), deployer);
+        if (to.owner != deployer) gov.revokeRole(gov.OWNER_ROLE(), deployer);
+
+        gov.grantRole(gov.ADMIN_ROLE(), to.admin, 0);
+        if (to.admin != deployer) gov.revokeRole(gov.ADMIN_ROLE(), deployer);
+    }
+
+    /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
     /*                          MetaVifi                          */
     /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
 
@@ -309,13 +475,27 @@ library Deploy {
     /// and by the constructor's own `RrMaxBelowPar` respectively — all before a transaction is
     /// sent. USDC is the escrow asset, never a pool leg, so a mock one changes nothing about the
     /// pools; the AYC vault must be built over the same address, which `ERC4626Adapter` enforces.
-    /// @dev THE CALLER'S IDENTITY IS THE REAL ARGUMENT. `msg.sender` here becomes the core's
-    /// `deployer`, the only address that may ever call `setFloatStrategy`, `setFactory`,
-    /// `setRouter` or `setAdapter`, each exactly once. Inside a broadcast that is the
-    /// `--account` keystore; `resolveOwner` is what holds it to the configured one.
-    function metaVifi(uint256 rrMax, address usdc) internal returns (MetaVifi) {
+    /// @dev THE CALLER'S IDENTITY IS NO LONGER THE REAL ARGUMENT -- `governance` IS. Before M11
+    /// `msg.sender` became the core's `deployer` and owned every privileged door forever. Now the
+    /// core records `governance` and asks it, so the signing key matters only for the structural
+    /// wiring a deploy still has to send. That wiring is the Admin's, so the key must be
+    /// `[governance].admin` for `bindMetaVifi` and the one-shot binders to be callable at all.
+    /// @dev `governance.code.length` IS GUARDED BY THE CONSTRUCTOR, not here. `i_governance` is
+    /// immutable and there is no `setAuthority` (D70), so a codeless address would produce a core
+    /// whose whole privileged surface is bricked with no way back -- `GovernanceHasNoCode` is
+    /// that refusal, and forge runs it in simulation before broadcasting anything.
+    function metaVifi(
+        uint256 rrMax,
+        address usdc,
+        address governance,
+        uint256 pauseMax,
+        uint256 defendWindow,
+        uint256 defendCapBps
+    ) internal returns (MetaVifi) {
         NetworkConfig memory network = networkConfig(block.chainid);
-        return new MetaVifi(usdc, network.poolManager, network.positionManager, rrMax);
+        return new MetaVifi(
+            usdc, network.poolManager, network.positionManager, rrMax, governance, pauseMax, defendWindow, defendCapBps
+        );
     }
 
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
@@ -327,16 +507,15 @@ library Deploy {
     /// constructor CALLS `meta_.poolManager()` to read the core's PoolManager rather than
     /// taking one of its own, so a codeless or wrong-shaped core reverts the construction
     /// on its own. The guard would be unreachable.
-    function factory(MetaVifi meta) internal returns (ViFiFactory) {
-        return new ViFiFactory(meta);
+    function factory(MetaVifi meta, uint256 maxGamma) internal returns (ViFiFactory) {
+        return new ViFiFactory(meta, maxGamma);
     }
 
     /// @notice Binds the factory to the core, one-shot and permanently.
     /// @dev A SEPARATE FUNCTION FROM `factory` BECAUSE IT IS A SEPARATE TRANSACTION, and one
-    /// that must be in the same broadcast: `setFactory` is `onlyDeployer`, so if the deploy
-    /// ends before it runs, the only key that can ever bind a factory is whichever key
-    /// signed `new MetaVifi`. Split so a test can drive the two halves apart and prove the
-    /// binder's own refusals.
+    /// that must be in the same broadcast: `setFactory` is Admin-gated and one-shot, so if the
+    /// deploy ends before it runs, only the Admin can ever bind a factory. Split so a test can
+    /// drive the two halves apart and prove the binder's own refusals.
     /// @dev No readback of `meta.factory()`: `setFactory` reverts `FactoryAlreadySet` on a
     /// second call and `ZeroFactory` on the empty one, so a successful call has already
     /// proven the write.
@@ -374,9 +553,9 @@ library Deploy {
     /// @notice Binds the float strategy to the core, one-shot and permanently.
     /// @dev A SEPARATE FUNCTION FROM `floatStrategy` FOR THE SAME REASON `bindFactory` IS
     /// SEPARATE FROM `factory`: it is a second transaction, and one that must be in the same
-    /// broadcast. `setFloatStrategy` is `onlyDeployer`, so a deploy that ends before it runs
-    /// leaves `putFloat` callable by nobody — and since it is also one-shot, nothing can
-    /// repair it later except the key that signed `new MetaVifi`.
+    /// broadcast. `setFloatStrategy` is Admin-gated, so a deploy that ends before it runs
+    /// leaves `putFloat` callable by nobody until the Admin binds it — and since it is also
+    /// one-shot, the first strategy the Admin binds is the only one there will ever be.
     /// @dev No readback of `meta.floatStrategy()`: the binder reverts
     /// `FloatStrategyAlreadySet` on a second call and `ZeroFloatStrategy` on the empty one,
     /// so a successful call has already proven the write.
@@ -401,12 +580,12 @@ library Deploy {
 
     /// @notice Binds the router to the core, one-shot and permanently.
     /// @dev A SEPARATE FUNCTION FROM `router` FOR `bindFactory`'S REASON: a second transaction
-    /// that must be in the same broadcast, because `setRouter` is `onlyDeployer`. A run that
+    /// that must be in the same broadcast, because `setRouter` is Admin-gated and one-shot. A run that
     /// deploys the router and stops has left the core unable to mint or exit, since
     /// `expansion` and `contraction` are `onlyRouter`.
     /// @dev NO PER-CURRENCY WIRING FOLLOWS IT, which is a property of the core rather than of
     /// this recipe: `expansion` and `contraction` approve the router per call
-    /// (`src/MetaVifi.sol:650`, `:774`), so a currency created before the router existed works
+    /// (`src/MetaVifi.sol:1056`, `:1181`), so a currency created before the router existed works
     /// the moment this binding lands.
     /// @dev No readback of `meta.router()`: `setRouter` reverts `RouterAlreadySet` on a second
     /// call and `ZeroRouter` on the empty one, so a successful call has already proven the write.
@@ -458,11 +637,16 @@ library Deploy {
     /// @dev The feed is an argument rather than inlined: the contract is per-currency, and the
     /// numbered script reads WHICH feed from the currency TOML's chain table
     /// (`resolveCurrencyOracle`).
-    /// @dev The constructor stores the feed WITHOUT CALLING IT (`maxAge` is a literal), so a
-    /// codeless aggregator deploys clean here and reverts on the first `rate()` — which is
-    /// `createCurrency`'s own first read. Hence the `code.length` guard at the script's seam.
-    function rateSource(address feed) internal returns (ChainlinkRateSource) {
-        return new ChainlinkRateSource(feed);
+    /// @dev The constructor stores the feed WITHOUT CALLING IT, so a codeless aggregator
+    /// deploys clean here and reverts on the first `rate()` — which is `createCurrency`'s own
+    /// first read. Hence the `code.length` guard at the script's seam.
+    /// @dev `maxAge` IS AN ARGUMENT SINCE M11 (D79), resolved from `[oracle].max_age`. It is
+    /// canon's `tau_stale`, and its value is load-bearing rather than incidental: the previous
+    /// hardcoded 48 hours is breached every weekend by a correctly-functioning feed, because
+    /// NGN is not a G12 currency and the forex market closes for about 49 hours. Not guarded
+    /// here — the constructor refuses anything outside its compiled `[24h, 14d]` by name.
+    function rateSource(address feed, uint256 maxAge) internal returns (ChainlinkRateSource) {
+        return new ChainlinkRateSource(feed, maxAge);
     }
 
     /// @notice The five permission bits a `BaseCustomCurve` hook must encode in its own

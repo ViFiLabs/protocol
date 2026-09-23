@@ -5,6 +5,8 @@ import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {SafeERC20} from "@openzeppelin/contracts/token/ERC20/utils/SafeERC20.sol";
 import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
 import {SafeCast} from "@openzeppelin/contracts/utils/math/SafeCast.sol";
+import {IAccessManager} from "@openzeppelin/contracts/access/manager/IAccessManager.sol";
+import {IVifiGovernance} from "src/interfaces/IVifiGovernance.sol";
 import {IPoolManager} from "v4-core/src/interfaces/IPoolManager.sol";
 import {PoolKey} from "v4-core/src/types/PoolKey.sol";
 import {PoolId, PoolIdLibrary} from "v4-core/src/types/PoolId.sol";
@@ -217,7 +219,89 @@ contract MetaVifi is IMetaVifi {
     }
 
     error DrawExceedsMax(uint256 requested, uint256 max);
-    error NotDeployer();
+    /// @notice The governance gate's refusal: `VifiGovernance` does not admit `caller` at
+    /// `selector`, either because the caller holds no role mapped to that door or because the
+    /// role it holds carries an execution delay it has not yet waited out.
+    /// @notice IT CARRIES THE SELECTOR AS WELL AS THE CALLER, unlike the `NotDeployer` it
+    /// replaces. One gate now stands in front of ten doors that used to share one immutable key,
+    /// so "you are not authorized" without naming WHICH door cannot distinguish a wrong signer
+    /// from a selector the role table never mapped -- the two misconfigurations a fresh
+    /// deployment is most likely to have.
+    /// @notice A DELAYED ROLE IS REFUSED BY THIS SAME ERROR RATHER THAN A SECOND ONE.
+    /// `AccessManager.canCall` reports `immediate = false` both for "you may not" and for "you
+    /// may, but only through `schedule` then `execute`", and the core deliberately does not
+    /// distinguish them: it holds no queue of its own, so the instruction in both cases is the
+    /// same -- go to `VifiGovernance`. The delay itself is readable there via `hasRole`.
+    error NotAuthorized(address caller, bytes4 selector);
+    /// @notice The Guardian has stopped the whole singleton until `until`.
+    /// @notice IT IS NOT I2's PAUSE AND THE TWO SHARE NOTHING BUT A WORD. Canon's s4, at
+    /// `MetaVifi:2768`, is a FUNDING-RULE clamp: when the convergence purse is spent, `lambda`
+    /// stops crediting new issuance and the state canon calls PAUSE arms itself out of
+    /// arithmetic, with no role, no duration and no operator. This one is a role-held emergency
+    /// stop with a deadline. A reader who conflates them will look for a Guardian behind an s4
+    /// transition and find nobody.
+    error ProtocolPaused(uint256 until);
+
+    /// @notice The Guardian has stopped this one VFE until `until`. The singleton and the rest
+    /// of the registry are unaffected -- the scope no rented primitive could express, which is
+    /// why the flag is local rather than `AccessManager.setTargetClosed` (D71).
+    error CurrencyPaused(bytes32 id, uint256 until);
+
+    /// @notice `pause` asked for longer than the configured `pause_max`.
+    /// @notice IT REFUSES RATHER THAN CLAMPING. A clamp would tell a Guardian it had stopped the
+    /// protocol for the month it asked for while stopping it for three days, and the Guardian
+    /// would find out when the protocol restarted by itself in the middle of an incident.
+    error PauseDurationExceedsMax(uint256 duration, uint256 max);
+
+    /// @notice `pause` was called with `isGlobal` true AND a currency named.
+    /// @notice THE ARGUMENT IS REFUSED RATHER THAN IGNORED because ignoring it fails in the
+    /// most expensive direction available to this function: an operator who believed they were
+    /// stopping one venue would have stopped every one of them.
+    error PauseScopeMismatch(bytes32 id);
+
+    /// @notice The `pauseMax_` constructor argument is zero or past the compiled ceiling.
+    /// @notice ZERO IS WHAT A MISSING OR MISSPELLED `pause_max` KEY PARSES TO, and nothing
+    /// downstream refuses it: the core would deploy with a Guardian whose only legal call is
+    /// `pause(..., 0)` -- a protocol with no emergency stop that reads from the outside as
+    /// though it had one.
+    error PauseMaxOutOfRange(uint256 pauseMax);
+
+    /// @notice The Allocator's P6 spend would take it past canon's defend cap for this window.
+    /// @notice A CURATOR NEVER MEETS THIS ERROR. Canon's gate is "Allocator within the
+    /// per-defend-window cap, Curator above it" (`vificore:153-155`), and
+    /// `onlyAllocatorWithinCapOrCurator` asks the Curator question first: a caller `isCurator`
+    /// admits passes uncapped and is not charged, whether or not it also holds the Allocator role.
+    /// Every other admitted caller is the Allocator and is charged, so this error is the
+    /// Allocator's alone.
+    /// @notice THE CAP IS STATE-RELATIVE, WHICH IS WHY IT COULD NOT BE RENTED. `AccessManager`
+    /// answers who may call a selector; it cannot evaluate a quarter of `E_U`, a number that
+    /// moves with every issuance and every exit. That read is the whole reason this clamp stayed
+    /// in the core when the role store left it.
+    error DefendCapExceeded(uint256 requested, uint256 spent, uint256 cap);
+
+    /// @notice The `defendCapBps_` constructor argument is zero or past the compiled ceiling.
+    /// @notice ZERO IS REFUSED AND IT IS NOT A DEGENERATE-BUT-HARMLESS SETTING. At zero the cap
+    /// is zero, every Allocator defend reverts, and canon's continuous defence stops entirely --
+    /// on a deployment that reads as fully wired. It is also exactly what a missing or misspelled
+    /// key parses to, so the most likely way to reach it is a typo rather than a decision.
+    error DefendCapBpsOutOfRange(uint256 defendCapBps);
+
+    /// @notice The `defendWindow_` constructor argument is below the compiled floor.
+    /// @notice IT IS A FLOOR AND NOT A CEILING, which is the opposite of every other window here
+    /// and follows from what the number does. A SHORTER window resets the accumulator more often,
+    /// so it admits more total spend: shortening LOOSENS the cap. D77 lets config tighten and
+    /// never loosen, so the compiled bound is the minimum. Zero is caught by the same clause --
+    /// it would reset the accumulator on every call and the cap would never bind at all, which is
+    /// exactly what a missing key would produce.
+    error DefendWindowTooShort(uint256 defendWindow);
+
+    /// @notice The `governance_` constructor argument carries no code.
+    /// @notice IT IS CHECKED BECAUSE NOTHING ELSE EVER WILL BE. `i_governance` is immutable and
+    /// every gated door routes through it, so an EOA or a typo'd address here produces a core
+    /// whose entire privileged surface reverts forever with no way to repoint it -- `setAuthority`
+    /// is deliberately absent (D70). A zero-address check alone would not catch it; the failure
+    /// mode that matters is an address that looks plausible and holds no `canCall`.
+    error GovernanceHasNoCode(address governance);
     error FloatStrategyAlreadySet();
     error ZeroFloatStrategy();
     error NotFloatStrategy();
@@ -345,7 +429,72 @@ contract MetaVifi is IMetaVifi {
     /// an oversight: nothing in `src/` or `test/` ever read this through its getter.
     IPositionManager internal immutable positionManager;
 
-    address internal immutable deployer;
+    /// @notice `VifiGovernance`, canon's role store, and the authority behind every gated door
+    /// on this contract. It replaces the single `deployer` immutable the POC ran on.
+    /// @dev IT IS AN IMMUTABLE POINTER AND THERE IS NO `setAuthority` (D70). This contract is
+    /// deliberately NOT `AccessManaged`: that base carries a repointing setter, which is an
+    /// upgrade-shaped power over a protocol whose every other pointer is write-once. What
+    /// rotates here is the HOLDER of a role, inside `VifiGovernance`; what never moves is which
+    /// contract answers the question.
+    /// @dev IT IS READ CROSS-CONTRACT ON EVERY GATED CALL, WHICH IS AFFORDABLE ONLY BECAUSE OF
+    /// WHERE THOSE CALLS SIT. Every door behind this gate is a rare governance operation. The
+    /// pause flag deliberately does NOT live here for the same reason inverted -- it is read on
+    /// `expansion` and `contraction`, and an external read there was measured at +1,211 gas
+    /// (+3.1%) per user operation, which is why `pausedUntil` is local storage (D71).
+    address internal immutable i_governance;
+
+    /// @notice The configured ceiling on a single `pause` call's duration, seconds, inside the
+    /// compiled `MAX_PAUSE_DURATION`. Canon's G-49 range is `[0, 7d]`; this is the operator's
+    /// tightening of the upper end (D77).
+    uint256 internal immutable i_pauseMax;
+
+    /// @notice The window canon's Allocator defend cap is measured over, seconds, at or above
+    /// the compiled `MIN_DEFEND_WINDOW`.
+    uint256 internal immutable i_defendWindow;
+
+    /// @notice The live Allocator defend cap as a share of `E_U`, bps, at or under the compiled
+    /// `ALLOCATOR_DEFEND_CAP_BPS`.
+    uint256 internal immutable i_defendCapBps;
+
+    /// @notice The compiled ceiling the configured `pause_max` must sit inside, canon's G-49.
+    /// @dev SEVEN DAYS IS A BOUND ON HOW LONG A COMPROMISED GUARDIAN CAN HOLD THE PROTOCOL SHUT,
+    /// which is the whole reason it is compiled rather than configured. The Guardian is the one
+    /// role with no execution delay -- it must act instantly to be an emergency stop at all --
+    /// so the duration bound is the only thing standing between "emergency stop" and
+    /// "indefinite freeze", and an operator must not be able to widen it without a recompile.
+    uint256 internal constant MAX_PAUSE_DURATION = 7 days;
+
+    /// @notice The compiled CEILING on canon's Allocator defend cap, bps (`architecture-map.md:244`,
+    /// `overview:522`): a quarter of the escrow per window is the most the Allocator may ever
+    /// spend on its own authority. `[governance.caps].defend_cap_bps` sets the live value at or
+    /// under it (D77) -- the `max_gamma` shape, and for the same reason.
+    /// @dev THE CEILING STAYS COMPILED WHILE THE VALUE IS CONFIG, AND THE ASYMMETRY IS THE POINT.
+    /// It bounds a RUNTIME actor against a DEPLOY-TIME mistake, and those are two different
+    /// parties: the Allocator does not choose this number, the deployer does. With no compiled
+    /// ceiling a mistyped `defend_cap_bps` -- 25_000 for 2_500, a fat finger on one key -- would
+    /// hand the Allocator 100% of `E_U` per window and then clamp at nothing, which is a power
+    /// canon never granted, created by someone who is not its holder and discovered by nobody
+    /// until it was used. G-48 ratified the cap table as policy, so the ceiling is not the
+    /// operator's to move; the tightening inside it is.
+    /// @dev AN EARLIER REVISION OF THIS FILE ARGUED THE OPPOSITE AND WAS WRONG. It said an
+    /// operator wanting a smaller budget should lengthen the window instead. That does shrink the
+    /// spend RATE, but it also changes the tempo -- how often the Allocator may act at all -- so
+    /// it cannot express "same cadence, smaller ticket". The two knobs are not substitutes.
+    /// @dev IT IS THE ALLOCATOR'S CAP AND NOT ALL GOVERNANCE DEFEND SPEND, which is a live
+    /// disagreement inside canon rather than a settled reading. `architecture-map.md:244` and
+    /// `overview:522` make 25% bind every governance defend; `vificore:644`/`:1840` make it the
+    /// Allocator's budget alone. The later ruling (#98 batch, 2026-08-24) is Allocator-only and
+    /// is what is built. 0xumarkhatab's A2 objection on docs#111 (2026-09-01) argues that this
+    /// breaks D-J and "needs to be decided rather than assumed" -- it is a review comment and not
+    /// a ruling, so it is flagged here rather than implemented, and it remains open.
+    uint256 internal constant ALLOCATOR_DEFEND_CAP_BPS = 2_500;
+
+    /// @notice The compiled FLOOR under the configured defend window. See `DefendWindowTooShort`
+    /// for why this bound is a floor where every other window's is a ceiling.
+    /// @dev ONE DAY IS CANON'S OWN VALUE, which makes the floor exactly D77's rule rather than a
+    /// number chosen to look round: config may set the window at canon's length or longer (which
+    /// tightens the cap) and never shorter (which would loosen it).
+    uint256 internal constant MIN_DEFEND_WINDOW = 1 days;
 
     /// @notice Canon's `RR^max` (`core-maths.md:419`), WAD: the reserve ratio `RR = S_U/S_R`
     /// above which `convertExcessHeadroom` (P5) harvests the excess back to the hub.
@@ -360,9 +509,9 @@ contract MetaVifi is IMetaVifi {
     /// @dev A CONSTRUCTOR IMMUTABLE RATHER THAN A GOVERNED SETTER, and that is the scope
     /// boundary rather than a claim about canon. Canon calls the convert leg "keeper —
     /// mechanical, a cap not a judgment" (`core-maths.md:419`), which makes `RR^max` the
-    /// judgment: a Curator parameter inside deploy-time bounds (Definition 6). RBAC is
-    /// deliberately out of scope here, so the parameter is frozen at construction — a
-    /// setter would be inventing the governance role this POC declined to build.
+    /// judgment: a Curator parameter inside deploy-time bounds (Definition 6). The governance
+    /// layer gates doors but adds no parameter setter, so the parameter is still frozen at
+    /// construction; a Curator-gated setter for it is not built.
     /// @dev FLOORED AT WAD BY THE CONSTRUCTOR. Canon's I2 makes `RR = 1` a floor and not a
     /// band ("the pause cannot re-arm below `RR = 1`", `core-maths.md:236`), so a cap under
     /// par would have P5 harvest the convergence purse past empty and into the escrow
@@ -448,6 +597,53 @@ contract MetaVifi is IMetaVifi {
     /// reason, and reaches the same `ImpairmentLadderTODO` refusal this contract does.
     mapping(address => uint256) public aycMarked;
 
+    /// @notice The Guardian's singleton stop: the protocol is live again at this timestamp.
+    /// Zero, or any past timestamp, means live.
+    /// @dev IT IS A DEADLINE AND NOT A FLAG, which is what removes the keeper. Expiry is
+    /// computed at READ time, so a Guardian that goes dark after pausing cannot leave the
+    /// protocol stopped: the deadline passes and every gate opens by itself. A boolean would
+    /// have needed someone to come back and clear it, and "someone" is the role most likely to
+    /// be unavailable during the incident that set it.
+    /// @dev IT IS LOCAL STORAGE AND IT IS THE ONE THING M11 DID NOT RENT (D71). `AccessManager`
+    /// can express a stop -- `setTargetClosed` -- but only per CONTRACT, so it cannot say "this
+    /// VFE and no other", and it never expires. Renting it would also put an external call on
+    /// `expansion` and `contraction`, measured at +1,211 gas and +3.1% per user operation. The
+    /// role checks sit on rare governance calls and can afford a cross-contract read; this
+    /// sits on every issuance and every exit and cannot.
+    /// @dev APPENDED AFTER EVERY EXISTING DECLARATION, per AGENTS.md section 2: storage here is
+    /// append-only, so a new variable goes at the end rather than beside the immutables it
+    /// reads with.
+    uint256 public pausedUntil;
+
+    /// @notice The Guardian's per-VFE stop: this currency is live again at this timestamp.
+    /// @notice THESE FOUR ARE MAPPINGS AND NOT `Currency` FIELDS, AND THAT IS A MEASUREMENT
+    /// RATHER THAN A PREFERENCE. `expansion` delegates its swap leg SYNCHRONOUSLY to the bound
+    /// router (`IRouterSwap.swapRForF`), and `ViFiRouter` opens that call with
+    /// `MetaVifi.Currency memory c = currency(id)` -- a full struct copy, reached from INSIDE
+    /// `expansion`'s own execution rather than by its caller. `contraction` does the same through
+    /// `swapFForRExactOut`. So every field appended to `Currency` is paid for by a cold SLOAD
+    /// plus its ABI encode and decode on EVERY issuance and EVERY exit, whether or not the swap
+    /// path reads it.
+    /// @notice MEASURED, AND IT IS NOT SMALL. Carrying these four as struct fields cost 6,744 gas
+    /// on `expansion` and 6,678 on `contraction` -- about 2,200 per field, bisected one commit at
+    /// a time against a ~271,000 baseline. As mappings that cost is zero, because no swap path
+    /// reads any of them: the pause is read by `whenNotPaused`, the co-sign by `terminate`, and
+    /// the two defend ledgers by `deployHubToHeadroom`.
+    /// @notice SO THE RULE FOR ANYONE ADDING PER-VFE STATE: if a swap path does not read it, it
+    /// does not belong in `Currency`. That struct is not a namespace for everything keyed by
+    /// currency -- it is a payload the router copies twice per user operation.
+    mapping(bytes32 => uint256) public pausedUntilOf;
+
+    /// @notice The Guardian's co-sign for the governance termination door, as a timestamp. Zero
+    /// means none recorded. It never expires (D76) and nothing clears it -- see `cosignTermination`.
+    mapping(bytes32 => uint256) public cosignedAtOf;
+
+    /// @notice P6 spent by the Allocator inside the current defend window, USDC 6 dp.
+    mapping(bytes32 => uint256) public defendSpentOf;
+
+    /// @notice When that window opened. The accumulator resets on the first spend past it.
+    mapping(bytes32 => uint256) public defendWindowStartOf;
+
     modifier onlyFloatStrategy() {
         if (msg.sender != floatStrategy) revert NotFloatStrategy();
         _;
@@ -497,33 +693,85 @@ contract MetaVifi is IMetaVifi {
     /// @notice AN UNKNOWN ID FALLS THROUGH IT DELIBERATELY. An unregistered entry reads
     /// `terminated == false`, so the body's own `_currency(id)` still answers `UnknownCurrency`
     /// and this gate never claims a currency that does not exist has been closed.
-    /// @dev The deployer gate, as a modifier rather than ten hand-written copies of
-    /// `if (msg.sender != deployer) revert NotDeployer();`. It is the most-used gate in this
-    /// file and was the only one of the four not written as one, which is the whole of the
-    /// finding.
+    /// @dev The governance gate, as a modifier rather than ten hand-written copies of the
+    /// `canCall` round trip. It is the most-used gate in this file.
+    /// @dev THE WHOLE GATE IS ONE QUESTION AND THE ANSWER LIVES ELSEWHERE, which is what
+    /// replacing `deployer` bought. This contract stores no role, no delay and no queue: it asks
+    /// `VifiGovernance` whether this caller may run this selector right now, and does what it is
+    /// told. Adding a role, retuning a timelock or vetoing a scheduled call are all operations on
+    /// the other contract, none of which touch a byte of this one.
+    /// @dev `msg.sig` IS THE DOOR'S OWN IDENTITY AND IS WHY ONE MODIFIER SERVES ALL TEN. A
+    /// modifier reads the selector of the function it is hanging on, so the gate does not need a
+    /// per-door argument and cannot be given the wrong one -- a hand-passed selector would be a
+    /// silent authority bug the first time a door was copied.
+    /// @dev IT REQUIRES `immediate` AND DOES NO `consumeScheduledOp` HANDSHAKE (D70). Verified in
+    /// `AccessManager.sol:147-150`: when the caller is the manager itself, mid-`execute`,
+    /// `canCall` returns `immediate = true` after checking the execution identifier it set. So
+    /// one `require(immediate)` honours BOTH the instant path and canon's scheduled admission
+    /// delay, and the scheduled path needs nothing here at all. The alternative -- inheriting
+    /// `AccessManaged` -- was rejected because it carries `setAuthority`.
     /// @dev The body is delegated out of the modifier for the reason `_notTerminated` states
     /// below and measures: AGENTS.md section 6 prescribes it "to shrink bytecode", and an
     /// inlined modifier body is emitted once per door it hangs on. Ten doors is more than the
     /// eight that bought 160 bytes there.
-    /// @dev ON THE SIX DOORS THAT ALSO TAKE `notTerminated`, THIS MODIFIER COMES SECOND, and
+    /// @dev ON THE DOORS THAT ALSO TAKE `notTerminated`, THIS MODIFIER COMES AFTER IT, and
     /// the order is load-bearing rather than stylistic: modifiers run left to right, and the
     /// ten sites this replaces all wrote the deployer check as the first statement of the
-    /// BODY -- which runs after every modifier. Listing `onlyDeployer` first would make a
-    /// terminated currency report `NotDeployer` to a non-deployer where it reports
+    /// BODY -- which runs after every modifier. Listing `onlyGovernance` first would make a
+    /// terminated currency report `NotAuthorized` to an unappointed caller where it reports
     /// `CurrencyTerminated` today.
-    /// @dev IT IS `deployer`, AN IMMUTABLE, AND NOT AN OWNER ROLE. Nothing transfers it and
-    /// nothing renounces it; every door it gates is either a one-shot binding or an operation
-    /// the deploying address drives, which is why this file carries no `Ownable` and no
-    /// two-step handover to go with it.
-    modifier onlyDeployer() {
-        _onlyDeployer();
+    modifier onlyGovernance() {
+        _onlyGovernance();
         _;
     }
 
     /// @dev The gate's body, delegated out of the modifier -- see the modifier's docblock, and
     /// `_notTerminated` below for the measurement the delegation rests on.
-    function _onlyDeployer() internal view {
-        if (msg.sender != deployer) revert NotDeployer();
+    function _onlyGovernance() internal view {
+        (bool immediate,) = IAccessManager(i_governance).canCall(msg.sender, address(this), msg.sig);
+        if (!immediate) revert NotAuthorized(msg.sender, msg.sig);
+    }
+
+    /// @notice Canon's defend gate, `onlyAllocatorWithinCapOrCurator` (`vificore:153-155`): "Gates
+    /// the HubToHeadroom passage of reallocate: Allocator within the per-defend-window cap,
+    /// Curator above it." It hangs on `deployHubToHeadroom` alone.
+    /// @dev IT IS A GATE OF ITS OWN BECAUSE TWO ROLES PASS ON DIFFERENT TERMS, which no row in
+    /// `VifiGovernance`'s table can express: `AccessManager` maps one selector to one role id, and
+    /// the Allocator's term is a cap on a number that moves with every issuance and exit.
+    /// @dev THE CURATOR IS ASKED FIRST, AND PASSES UNCAPPED WITHOUT TOUCHING THE ACCUMULATOR.
+    /// Canon `vificore:644`: "A Curator escalation above the cap does not consume this budget; the
+    /// accumulator counts Allocator spend only". A principal the Owner has appointed to BOTH roles
+    /// therefore takes this branch too, and is never charged on a direct call.
+    /// @dev EVERY OTHER CALLER MUST PASS THE ALLOCATOR'S ROLE GATE, AND IS CHARGED. The selector
+    /// stays mapped to `ALLOCATOR_ROLE`, so `_onlyGovernance` answers here exactly as on the other
+    /// five Allocator doors -- the same `canCall` and the same `NotAuthorized` for anyone it does not
+    /// admit -- and a caller it admits pays `_chargeAllocatorDefendBudget`, which refuses past the cap.
+    /// @dev THE ESCALATION IS NEVER TIMELOCKED, AND THAT IS CANON'S. `isCurator` is membership, not
+    /// `canCall`, so it ignores execution delay: a Curator whose admissions wait a delay still
+    /// escalates here at once. Canon's timelocked set is "registration, admission, cap step"
+    /// (`vificore:1754`), and a defend is not in it.
+    /// @dev A SCHEDULED CALL ALWAYS TAKES THE ALLOCATOR BRANCH. Through `AccessManager.execute`,
+    /// `msg.sender` here is `VifiGovernance`, which is not a Curator, and `canCall` admits it because
+    /// it is mid-`execute`. So a delayed Allocator's defend is capped and charged exactly like a
+    /// direct one. A Curator cannot put this selector in the schedule at all: it holds no
+    /// `ALLOCATOR_ROLE`, so `schedule` refuses it.
+    /// @dev IT RUNS AFTER `notTerminated` AND `whenNotPaused`, for `onlyGovernance`'s reason: a
+    /// closed or stopped venue answers about its state before the caller's role, and a pause blocks
+    /// both branches.
+    modifier onlyAllocatorWithinCapOrCurator(bytes32 id, uint256 amount) {
+        _onlyAllocatorWithinCapOrCurator(id, amount);
+        _;
+    }
+
+    /// @dev The gate's body, delegated out of the modifier in AGENTS.md section 6's shape. Not
+    /// `view`: the Allocator branch debits the accumulator, the gate's own effect, before the door's.
+    /// @dev THE ALLOCATOR BRANCH RESOLVES THE ENTRY WITH `_currency`, WHICH KEEPS `UnknownCurrency`
+    /// EXACT. The budget reads `E_U` off the entry, so an unregistered id handed to it raw would
+    /// read a zero cap and refuse with `DefendCapExceeded` -- true, and about the wrong question.
+    function _onlyAllocatorWithinCapOrCurator(bytes32 id, uint256 amount) internal {
+        if (IVifiGovernance(i_governance).isCurator(msg.sender)) return;
+        _onlyGovernance();
+        _chargeAllocatorDefendBudget(id, _currency(id), amount);
     }
 
     /// @notice IT GATES THE DOORS AND NOT THE ROWS. `_mint`, `_mintLegs`, `_deployToHeadroom` and
@@ -533,6 +781,61 @@ contract MetaVifi is IMetaVifi {
     modifier notTerminated(bytes32 id) {
         _notTerminated(id);
         _;
+    }
+
+    /// @notice Refuses every DISCRETIONARY door onto a VFE the Guardian has stopped, at either
+    /// scope: the singleton deadline and this entry's own. Applied to issuance and exit, to the
+    /// whole Allocator surface, and to admission.
+    /// @notice IT IS A SUBJECT GATE, LIKE `notTerminated`, AND SITS BESIDE IT. Both test the
+    /// thing the call names rather than who called; both therefore run before the role gate
+    /// (`onlyGovernance`, or `onlyAllocatorWithinCapOrCurator` on the defend door) on the doors
+    /// that carry all three, so a stopped venue answers about its state rather than about the
+    /// caller's role. Nothing is leaked by that ordering -- `isPaused` is a public view, so an
+    /// unappointed caller learns nothing it could not already read.
+    /// @notice TERMINATION OUTRANKS IT, and the order says why: closure is permanent and a
+    /// pause is not, so a caller at a closed venue must hear `CurrencyTerminated` rather than
+    /// be told to come back in three days.
+    /// @notice WHAT IT DOES NOT GATE IS THE LOAD-BEARING PART. `markYield`, `realizeForLoss`,
+    /// `convertExcessHeadroom` and `terminate` all stay callable while paused, because a stop
+    /// that also froze them would pause the WIND-DOWN rather than the venue: the mark is the
+    /// protocol's view of its own impairment, stage 3a raises what the stages past it are owed,
+    /// P5 is an `E_U`-neutral keeper cap, and canon calls the collateral door "mandatory and
+    /// unvetoable" (`core-maths.md:429`). A Guardian must not be able to stop a wind-down by
+    /// stopping the venue it is winding down.
+    /// @notice USER TOKEN TRANSFERS ARE UNTOUCHED. A pause stops the PROTOCOL's discretionary
+    /// movement of custodied dollars; canon never gave the Guardian power over a holder's own
+    /// FT or RT balance, and `SplitLeg` carries no gate for it to reach through.
+    modifier whenNotPaused(bytes32 id) {
+        _whenNotPaused(id);
+        _;
+    }
+
+    /// @notice The singleton-scope-only twin, for the doors that name no currency: the float
+    /// pair, `deployIdle`, and admission.
+    /// @dev IT IS A SECOND MODIFIER RATHER THAN `whenNotPaused(bytes32(0))`, and the reason is
+    /// one cold SLOAD. The paired form reads `currencies[id].pausedUntil`, which at the zero id
+    /// is a slot that is always empty and always cold -- 2,100 gas to learn nothing, on every
+    /// `putFloat`, `drawFloat` and `deployIdle`. Splitting the gate buys that back at the cost
+    /// of a few bytes, which is the trade this contract has margin for and gas budget against.
+    modifier whenNotPausedGlobally() {
+        _whenNotPausedGlobally();
+        _;
+    }
+
+    /// @dev Both deadlines, singleton first. Delegated out of the modifier for `_notTerminated`'s
+    /// measured reason -- this one hangs on nine doors.
+    function _whenNotPaused(bytes32 id) internal view {
+        _whenNotPausedGlobally();
+        uint256 until = pausedUntilOf[id];
+        if (block.timestamp < until) revert CurrencyPaused(id, until);
+    }
+
+    /// @dev EXCLUSIVE AT THE DEADLINE: `pausedUntil` is the first instant the protocol is live,
+    /// not the last instant it is stopped. That is what makes `pause(..., 0)` an early release
+    /// rather than a one-block pause -- it writes `block.timestamp`, which this reads as live.
+    function _whenNotPausedGlobally() internal view {
+        uint256 until = pausedUntil;
+        if (block.timestamp < until) revert ProtocolPaused(until);
     }
 
     /// @dev The gate's body, delegated out of the modifier rather than inlined into it, which is
@@ -548,48 +851,150 @@ contract MetaVifi is IMetaVifi {
         if (currencies[id].terminated) revert CurrencyTerminated(id);
     }
 
-    constructor(address usdc_, address poolManager_, address positionManager_, uint256 rrMax_) {
+    constructor(
+        address usdc_,
+        address poolManager_,
+        address positionManager_,
+        uint256 rrMax_,
+        address governance_,
+        uint256 pauseMax_,
+        uint256 defendWindow_,
+        uint256 defendCapBps_
+    ) {
         if (rrMax_ < 1e18) revert RrMaxBelowPar(rrMax_);
+        if (governance_.code.length == 0) revert GovernanceHasNoCode(governance_);
+        if (pauseMax_ == 0 || pauseMax_ > MAX_PAUSE_DURATION) revert PauseMaxOutOfRange(pauseMax_);
+        if (defendWindow_ < MIN_DEFEND_WINDOW) revert DefendWindowTooShort(defendWindow_);
+        if (defendCapBps_ == 0 || defendCapBps_ > ALLOCATOR_DEFEND_CAP_BPS) {
+            revert DefendCapBpsOutOfRange(defendCapBps_);
+        }
         usdc = IERC20(usdc_);
         poolManager = IPoolManager(poolManager_);
         positionManager = IPositionManager(positionManager_);
-        deployer = msg.sender;
+        i_governance = governance_;
+        i_pauseMax = pauseMax_;
+        i_defendWindow = defendWindow_;
+        i_defendCapBps = defendCapBps_;
         rrMax = rrMax_;
+    }
+
+    /// @notice Canon's emergency stop, the Guardian's alone: writes a deadline at one of two
+    /// scopes, after which the protocol is live again with nobody having to lift it.
+    /// @dev ONE FUNCTION, BOTH DIRECTIONS, AND NO `unpause`. Canon's range is `[0, 7d]`, and
+    /// the zero end IS early release: `pause(..., 0)` writes `block.timestamp`, which every
+    /// reader treats as live because the comparison is strict. Adding an `unpause` would be a
+    /// surface canon never printed, doing what the stated range already does.
+    /// @dev THE DURATION IS REFUSED PAST THE CAP RATHER THAN CLAMPED -- see
+    /// `PauseDurationExceedsMax`.
+    /// @dev AN UNREGISTERED ID IS REFUSED, and that guard is not decoration: without it the
+    /// write would land in a zero entry that `navL()` never walks, so the Guardian would be
+    /// told it had stopped a venue and nothing would have stopped.
+    /// @dev IT IS GUARDIAN-GATED THROUGH THE SAME `onlyGovernance` AS EVERY OTHER DOOR, mapped
+    /// to `GUARDIAN_ROLE` in `VifiGovernance.bindMetaVifi`. Canon gives the Guardian no
+    /// execution delay, which is the point: a stop that had to be scheduled would arrive after
+    /// the emergency.
+    /// @param isGlobal True to stop the whole singleton, false to stop one VFE.
+    /// @param ccy      The VFE to stop. MUST be zero when `isGlobal` -- see `PauseScopeMismatch`.
+    /// @param duration Seconds from now, in `[0, pause_max]`. Zero releases immediately.
+    function pause(bool isGlobal, bytes32 ccy, uint256 duration) external onlyGovernance {
+        if (duration > i_pauseMax) revert PauseDurationExceedsMax(duration, i_pauseMax);
+
+        uint256 until = block.timestamp + duration;
+        if (isGlobal) {
+            if (ccy != bytes32(0)) revert PauseScopeMismatch(ccy);
+            pausedUntil = until;
+        } else {
+            // `_currency` for the existence check alone -- the write lands in the mapping beside
+            // the registry rather than in the entry, for the reason `pausedUntilOf` states.
+            _currency(ccy);
+            pausedUntilOf[ccy] = until;
+        }
+
+        emit IMetaVifi.PauseSet(isGlobal, ccy, until);
+    }
+
+    /// @notice Records the Guardian's co-sign on `id`, which is the second half of canon's
+    /// `onlyCuratorWithGuardianCosign` (`vificore:159`) and opens the governance arm of
+    /// `terminate` to the Curator.
+    /// @dev IT IS TWO CALLS ON TWO EXISTING SURFACES, NOT A SIXTH ROLE (D74). Canon's role set is
+    /// five and contains no "terminator"; the co-sign is a GATE, not a principal. Modelling it as
+    /// one 2-of-2 Safe would invent a principal canon does not name and, worse, would hide WHICH
+    /// two roles acted -- the whole point of requiring two is that they are different roles with
+    /// different mandates, which a single multisig address erases from the trace.
+    /// @dev IT DOES NOT EXPIRE (D76), and that is a ruling rather than an oversight. The hazard it
+    /// accepts is real and is recorded rather than mitigated: a co-sign written today can be spent
+    /// a year later by a Curator key compromised in between, with no second Guardian act in
+    /// between. The alternative -- a validity window -- was not chosen here, and the question is
+    /// filed as an open one on docs#111.
+    /// @dev IT IS A TIMESTAMP AND NOT A BOOLEAN, which costs nothing and buys the trace. The
+    /// non-expiry above is exactly why: a reader of a terminated VFE can see how old the
+    /// authorisation was, which is the number that makes the hazard visible after the fact.
+    /// @dev A CO-SIGN CANNOT BE WITHDRAWN, and that is a recorded caveat rather than a mechanism
+    /// (user ruling). Nothing clears `cosignedAtOf[id]` once written; with D76's non-expiry, a
+    /// co-sign is a STANDING CONSENT until the currency terminates. Consequences, all accepted:
+    /// - It OUTLIVES THE SITUATION that prompted it. The Curator may terminate at any later
+    ///   point with no fresh Guardian agreement.
+    /// - It PASSES TO WHOEVER HOLDS THE ROLES LATER. A newly appointed or compromised Curator can
+    ///   spend it, and a newly appointed Guardian cannot retract its predecessor's consent.
+    /// - A co-sign on the WRONG CURRENCY ID cannot be undone.
+    /// - A repeat call only refreshes the timestamp; it never clears the record.
+    /// The rejected alternative is a Guardian-callable function that clears the record. It is
+    /// filed as an open question on docs#111, beside expiry.
+    /// @dev THE PAUSE IS NOT A WAY BACK, AND CANON NEVER MADE IT ONE. An earlier revision said a
+    /// Guardian that changed its mind could pause instead; that was false. Canon's governance door
+    /// carries no `whenNotPaused` (`vificore:1552`), and canon pause-gates only the theta rule door
+    /// `foreclose` (`vificore:1546`), which this core does not have. MEASURED: a co-signed Curator
+    /// terminates through a per-VFE or a global pause (`Termination.t.sol`'s `_terminable()`). The
+    /// only brake is the Owner revoking the Curator, and the next Curator inherits the co-sign.
+    /// @param id The VFE whose governance termination door this opens.
+    function cosignTermination(bytes32 id) external onlyGovernance {
+        _currency(id); // existence, and nothing else -- the record is not a registry field
+        cosignedAtOf[id] = block.timestamp;
+        emit IMetaVifi.TerminationCosigned(id, block.timestamp);
+    }
+
+    /// @notice `VifiGovernance`, this core's authority. Public so `ViFiFactory` can read it off
+    /// the core it is built against rather than taking one of its own -- the same construction,
+    /// and for the same reason, as `poolManager` above: a factory pointed at a governance layer
+    /// the core does not answer to would gate admissions against the wrong role table.
+    function governance() external view returns (address) {
+        return i_governance;
     }
 
     /// @notice One-time binding of the float strategy. The core is constructed before
     /// the strategy exists (the strategy's constructor takes the core), so this can't be
-    /// a constructor argument. Callable only by the deploying address, and only once —
-    /// the float custodies real USDC, so nothing may re-point it afterward.
-    function setFloatStrategy(address strategy) external onlyDeployer {
+    /// a constructor argument. Admin-gated, and callable only once — the float custodies
+    /// real USDC, so nothing may re-point it afterward, the Admin included.
+    function setFloatStrategy(address strategy) external onlyGovernance {
         if (floatStrategy != address(0)) revert FloatStrategyAlreadySet();
         if (strategy == address(0)) revert ZeroFloatStrategy();
         floatStrategy = strategy;
     }
 
     /// @notice One-time binding of the currency factory. Mirrors setFloatStrategy exactly:
-    /// callable only by the deploying address, and only once — registerCurrency
+    /// Admin-gated, and callable only once — registerCurrency
     /// moves real USDC out of the float, so nothing may re-point it afterward.
-    function setFactory(address factory_) external onlyDeployer {
+    function setFactory(address factory_) external onlyGovernance {
         if (factory != address(0)) revert FactoryAlreadySet();
         if (factory_ == address(0)) revert ZeroFactory();
         factory = factory_;
     }
 
     /// @notice One-time binding of the router. Mirrors setFactory and setFloatStrategy
-    /// exactly: callable only by the deploying address, and only once — the router is the
+    /// exactly: Admin-gated, and callable only once — the router is the
     /// only address that may mint claims against escrow, so nothing may re-point it.
-    function setRouter(address router_) external onlyDeployer {
+    function setRouter(address router_) external onlyGovernance {
         if (router != address(0)) revert RouterAlreadySet();
         if (router_ == address(0)) revert ZeroRouter();
         router = router_;
     }
 
-    /// @notice One-time binding of the AYC venue. Mirrors setFactory and setRouter exactly:
-    /// callable only by the deploying address, and only once — the venue custodies real
+    /// @notice One-time binding of the AYC venue. Once-only like setFactory and setRouter, but
+    /// Curator-gated rather than Admin-gated: canon lists an adapter as a Curator admission
+    /// (`listAdapter`, `vificore:1595`). Callable only once — the venue custodies real
     /// dollars the core must be able to pay back out, so nothing may re-point it and strand
     /// them at the old one.
-    function setAdapter(address adapter_) external onlyDeployer {
+    function setAdapter(address adapter_) external onlyGovernance {
         if (address(adapter) != address(0)) revert AdapterAlreadySet();
         if (adapter_ == address(0)) revert ZeroAdapter();
         adapter = BaseAYCAdapter(adapter_);
@@ -643,6 +1048,7 @@ contract MetaVifi is IMetaVifi {
         external
         onlyRouter
         notTerminated(id)
+        whenNotPaused(id)
         returns (uint256 ftOut)
     {
         (uint256 mintedF, uint256 mintedR, Currency storage c) = _mint(id, usdcIn);
@@ -746,6 +1152,7 @@ contract MetaVifi is IMetaVifi {
         external
         onlyRouter
         notTerminated(id)
+        whenNotPaused(id)
         returns (uint256 usdcOut)
     {
         Currency storage c = _currency(id);
@@ -799,7 +1206,7 @@ contract MetaVifi is IMetaVifi {
     }
 
     /// @notice Pulls USDC from the float strategy into the float.
-    function putFloat(uint256 amount) external onlyFloatStrategy {
+    function putFloat(uint256 amount) external onlyFloatStrategy whenNotPausedGlobally {
         aU += amount;
         usdc.safeTransferFrom(msg.sender, address(this), amount);
     }
@@ -826,7 +1233,7 @@ contract MetaVifi is IMetaVifi {
     /// to go but a currency's escrow -- canon's impairment waterfall, which this path
     /// deliberately does not reach into. The float can draw `maxDraw()` when nothing is
     /// deployed, and `maxDraw() - 1` when everything is.
-    function drawFloat(uint256 amount) external onlyFloatStrategy {
+    function drawFloat(uint256 amount) external onlyFloatStrategy whenNotPausedGlobally {
         uint256 max = maxDraw();
         if (amount > max) revert DrawExceedsMax(amount, max);
 
@@ -857,17 +1264,16 @@ contract MetaVifi is IMetaVifi {
     /// `registerCurrency`. No `_fund` call and no friction line, because no dollars leave —
     /// `_fund` exists to make the ASSETS follow a bucket out of the contract, and nothing
     /// here goes out.
-    /// @dev DEPLOYER-GATED, NOT `onlyFloatStrategy`. Canon's actor for this row is the
-    /// Allocator (`core-maths.md:605`), which this POC does not have — it carries no RBAC at
-    /// all. Of the gates that exist, the deployer's is the one this belongs to: `deployIdle`
-    /// already takes it as an OPERATION rather than a pointer, so this is not once-only either.
+    /// @dev ALLOCATOR-GATED, NOT `onlyFloatStrategy`. Canon's actor for this row is the
+    /// Allocator (`core-maths.md:605`), and `VifiGovernance.bindMetaVifi` maps this door to that
+    /// role. It is an OPERATION rather than a pointer, as `deployIdle` is, so it is not once-only.
     /// `onlyFloatStrategy` would be the wrong reading — that gate
     /// exists to make the Yearn vault the only thing that can move float IN AND OUT of the
     /// protocol, and this moves float neither in nor out.
     /// @dev THE BODY IS `AirlockLib.pushToHub`, DELEGATECALLED, and the float comes back as a
     /// return value because Solidity takes a storage pointer only to a reference type -- `aU` is
     /// a bare `uint256`, so this line is what writes it. Dropping the assignment compiles.
-    function pushToHub(bytes32 id, uint256 amount) external notTerminated(id) onlyDeployer {
+    function pushToHub(bytes32 id, uint256 amount) external notTerminated(id) whenNotPaused(id) onlyGovernance {
         aU = AirlockLib.pushToHub(_currency(id), aU, amount);
     }
 
@@ -889,7 +1295,7 @@ contract MetaVifi is IMetaVifi {
     /// no rounding anywhere on the path.
     /// @dev THE BODY IS `AirlockLib.pullFromHub`, DELEGATECALLED, with the `aU` write-back
     /// `pushToHub` describes -- the same hazard with the sign reversed.
-    function pullFromHub(bytes32 id, uint256 amount) external notTerminated(id) onlyDeployer {
+    function pullFromHub(bytes32 id, uint256 amount) external notTerminated(id) whenNotPaused(id) onlyGovernance {
         aU = AirlockLib.pullFromHub(_currency(id), aU, amount);
     }
 
@@ -953,9 +1359,9 @@ contract MetaVifi is IMetaVifi {
     /// a mint above the protocol rate dilutes the circulating claim `V_F(W_F)` and the
     /// difference accrues to the vault — and calling that a defect would be calling canon's
     /// funding rule one.
-    /// @dev DEPLOYER-GATED, for `pushToHub`'s reasons and no others: canon's actor is the
-    /// Allocator (`:603`, the P7 row's actor column), this POC has no RBAC, and of the gates that exist the deployer's
-    /// is the one an operation rather than a pointer takes.
+    /// @dev ALLOCATOR-GATED, for `pushToHub`'s reasons and no others: canon's actor is the
+    /// Allocator (`:603`, the P7 row's actor column), and this is an operation rather than a
+    /// pointer, so it is repeatable.
     /// @dev BOUNDED BY `c.hU` AND REVERTING WITH `PullExceedsHub`, the same error
     /// `pullFromHub` carries, rather than a near-duplicate: this is a second claim on the one
     /// hub ledger, exactly as `pushToHub` is a third claim on the one float ledger and
@@ -963,7 +1369,8 @@ contract MetaVifi is IMetaVifi {
     function addDepth(bytes32 id, uint256 usdcFromHub)
         external
         notTerminated(id)
-        onlyDeployer
+        whenNotPaused(id)
+        onlyGovernance
         returns (uint256 rPooled, uint256 fPooled)
     {
         Currency storage c = _currency(id);
@@ -1043,7 +1450,8 @@ contract MetaVifi is IMetaVifi {
     function removeDepth(bytes32 id, uint256 rOut)
         external
         notTerminated(id)
-        onlyDeployer
+        whenNotPaused(id)
+        onlyGovernance
         returns (uint256 rExercised, uint256 usdcToHub)
     {
         return AirlockLib.removeDepth(currencies, poolManager, positionManager, id, rOut);
@@ -1067,18 +1475,66 @@ contract MetaVifi is IMetaVifi {
     /// swapped: `navL()` adds `hU` and `C_U` per currency, both at par and both outside the
     /// `USDC_TO_WAD` truncation the two marks share, so `-d` on the first and `+d` on the
     /// second cancel exactly with no rounding anywhere on the path.
-    /// @dev DEPLOYER-GATED, unlike `convertExcessHeadroom` below, and canon draws that line
-    /// itself. P6's actor column is **governance** (`:602`) because the deploy is "a *spend*
-    /// of the capital owners' money in defense of a strengthening currency, gated
-    /// accordingly" (`:420`); P5's is a keeper. This POC has no RBAC, so the spend takes the
-    /// deployer gate `pushToHub` and `addDepth` take — an operation rather than a pointer.
+    /// @dev GATED, unlike `convertExcessHeadroom` below, and canon draws that line itself. P6's
+    /// actor column is **governance** (`:602`) because the deploy is "a *spend* of the capital
+    /// owners' money in defense of a strengthening currency, gated accordingly" (`:420`); P5's is
+    /// a keeper. The gate is canon's own `onlyAllocatorWithinCapOrCurator`: the Allocator within
+    /// the defend cap, the Curator above it. The selector stays mapped to the Allocator in
+    /// `VifiGovernance.bindMetaVifi`; the Curator's pass lives in the modifier.
     /// @dev BOUNDED BY `c.hU` AND REVERTING `PullExceedsHub`, the third claim on the one hub
     /// ledger after `pullFromHub` and `addDepth`, and reusing their error for the same reason
     /// they share it rather than a near-duplicate.
     /// @dev THE BODY IS `AirlockLib.deployHubToHeadroom`, DELEGATECALLED. No `aU` here: P6 moves
     /// two buckets of the same VFE and never touches the float.
-    function deployHubToHeadroom(bytes32 id, uint256 d) external notTerminated(id) onlyDeployer {
+    function deployHubToHeadroom(bytes32 id, uint256 d)
+        external
+        notTerminated(id)
+        whenNotPaused(id)
+        onlyAllocatorWithinCapOrCurator(id, d)
+    {
         AirlockLib.deployHubToHeadroom(_currency(id), d);
+    }
+
+    /// @dev The ALLOCATOR's rolling budget: `defend_cap_bps` of `E_U` per window, accumulated
+    /// per VFE. It both checks and accrues -- it debits the budget and reverts when the balance
+    /// will not cover the draw.
+    /// @dev WHO REACHES THIS FUNCTION IS DECIDED BY ITS ONE CALLER, `onlyAllocatorWithinCapOrCurator`,
+    /// which is why it is named for the Allocator. A caller `isCurator` admits never gets here --
+    /// Curator-only or also appointed an Allocator. Every caller that does get here has passed the
+    /// Allocator's role gate, and that includes every scheduled call, which arrives from
+    /// `VifiGovernance` mid-`execute`. So this is not "a check that stops the Curator deploying too
+    /// much", and reading the body alone would give no hint of that.
+    /// @dev THE CURATOR'S ESCALATION MUST NOT CONSUME THIS ACCUMULATOR. Canon `vificore:644`: "A
+    /// Curator escalation above the cap does not consume this budget; the accumulator counts
+    /// Allocator spend only". A defend too large for the routine budget escalates to the Curator
+    /// precisely BECAUSE it exceeds it; charging it here would disarm the Allocator for the rest of
+    /// the window.
+    /// @dev THE CONTESTED PART IS THE SCOPE OF THE CAP, NOT THIS ACCOUNTING. Whether 25% binds
+    /// all governance defend spend or the Allocator's alone is a live disagreement inside canon
+    /// -- see `ALLOCATOR_DEFEND_CAP_BPS`, which carries the two sides and 0xumarkhatab's open A2
+    /// objection on docs#111. This function implements the latest ruling; if A2 prevails, the
+    /// change is the modifier's Curator branch and not in here.
+    /// @dev THE WINDOW ROLLS RATHER THAN THE BUDGET BEING A LIFETIME ONE, because canon's
+    /// Allocator defends continuously. A lifetime cap would leave a currency permanently
+    /// undefendable by the role whose job is defending it.
+    /// @dev THE CAP IS READ AT SPEND TIME AND NOT SNAPSHOTTED AT THE WINDOW'S START. `E_U` moves
+    /// with issuance and exit, and the quantity canon bounds is a share of the escrow that
+    /// actually stands behind the claims NOW -- a cap frozen at a richer moment would authorise a
+    /// spend the shrunken book can no longer carry.
+    /// @dev `E_U` IS THE FOUR-TERM ESCROW `S_U + Q_U + B_U + H_U` (`core-maths.md:147`) and not
+    /// `S_U` alone. `C_U` is deliberately absent: canon defines it as the derived
+    /// over-collateralization `S_U - S_R` and leaves it OUT of the identity, so adding it would
+    /// count the same dollars twice and inflate the budget by the purse.
+    function _chargeAllocatorDefendBudget(bytes32 id, Currency storage c, uint256 d) internal {
+        uint256 spent = defendSpentOf[id];
+        if (block.timestamp >= defendWindowStartOf[id] + i_defendWindow) {
+            defendWindowStartOf[id] = block.timestamp;
+            spent = 0;
+        }
+
+        uint256 cap = ((c.sU + c.qU + c.bU + c.hU) * i_defendCapBps) / BPS;
+        if (spent + d > cap) revert DefendCapExceeded(d, spent, cap);
+        defendSpentOf[id] = spent + d;
     }
 
     /// @notice Canon's P5 (`core-maths.md:419`), the airlock's convert leg `C_U -> H_U`:
@@ -1118,8 +1574,8 @@ contract MetaVifi is IMetaVifi {
     }
 
     /// @notice Moves idle USDC out of the core and into the AYC venue, where it earns.
-    /// @dev Deployer-gated and repeatable — an OPERATION, not a pointer, so it takes the
-    /// deployer gate without the once-only clause, the same shape as `seedVpamm`.
+    /// @dev Allocator-gated and repeatable — an OPERATION, not a pointer, so it carries no
+    /// once-only clause, the same shape as `pushToHub` and `addDepth`.
     /// @dev NOT bounded by `aU`. Canon `core-maths.md:89` makes the asset side a POOLED mix
     /// every bucket holds a pro-rata claim on, so the dollars standing behind `sU` are as
     /// deployable as the float's — bounding this at the float would leave every currency's
@@ -1142,7 +1598,7 @@ contract MetaVifi is IMetaVifi {
     /// @dev This is the FRE-PI P step, not an effect: the deposit happens, and then the
     /// ledger is corrected to whatever the venue actually realized. It cannot be computed
     /// first — `realized` is what PSM3 did, not what it was asked to do.
-    function deployIdle(uint256 amount) external onlyDeployer {
+    function deployIdle(uint256 amount) external whenNotPausedGlobally onlyGovernance {
         if (address(adapter) == address(0)) revert NoAdapter();
 
         uint256 before = aycValue();
@@ -1191,7 +1647,11 @@ contract MetaVifi is IMetaVifi {
     /// @dev THE `USDC_TO_WAD` FLOOR IS TAKEN ON EACH LEG SEPARATELY, not on the sum, so the
     /// two are booked at the same granularity every other 6-dp bucket in this contract uses.
     /// Both residues stay in `aU`, which is where the `g.xR` residue already went.
-    function registerCurrency(bytes32 id, Currency memory c, GenesisMath.Genesis memory g) external onlyFactory {
+    function registerCurrency(bytes32 id, Currency memory c, GenesisMath.Genesis memory g)
+        external
+        onlyFactory
+        whenNotPausedGlobally
+    {
         // Not `_currency(id)`: this is the inverse test, and re-registering would orphan the
         // first entry's two pools and push `id` into `currencyIds` a second time, which
         // navL() would then double-count.
@@ -1304,9 +1764,9 @@ contract MetaVifi is IMetaVifi {
         // What this does NOT change is the `CurrencyExists` window: the check is at the top
         // and the publish is now after the unlock, so a re-entrant `registerCurrency` at the
         // same id would still push `id` into `currencyIds` twice and make nav double-count.
-        // That needs the bound factory, which is itself deployer-gated and once-only, and
-        // the old ordering was no safer under that assumption — it produced the same double
-        // push. Closing it properly is a guard, not an ordering.
+        // That needs the bound factory, which the Admin binds once and whose one door is
+        // Curator-gated, and the old ordering was no safer under that assumption — it
+        // produced the same double push. Closing it properly is a guard, not an ordering.
         //
         // `sU` is Theorem 1's P0 mint-leg row, `Delta S_U = +(1-zeta)*Delta^gen_U`
         // (`core-maths.md:596`) — exactly the mint leg's draw, and the buffer is not in it
@@ -1452,9 +1912,9 @@ contract MetaVifi is IMetaVifi {
     /// `residual > vaultClaim`: an unbooked impairment past the WHOLE protocol-wide Vault claim,
     /// driven by `aycValue()`, an ERC-4626 share price a donation only pushes UP and a withdrawal
     /// leaves flat. So this escalates an existing solvency event into the wrong VFEs bearing it;
-    /// it cannot manufacture one. Closing it properly means RBAC on this entrypoint (deferred
-    /// POC-wide) or a vpAMM hook -- a decision above this contract, and the same
-    /// decision `terminate` is waiting on.
+    /// it cannot manufacture one. Closing it properly means a role gate on this entrypoint, which
+    /// `VifiGovernance` could hold but `bindMetaVifi` does not map, or a vpAMM hook -- a decision
+    /// above this contract, and the same decision `terminate` is waiting on.
     /// @dev ITS COST IS LINEAR IN THE REGISTRY AND THE CONSTANT IS A NEWTON SOLVE. `liquidCapacity`
     /// calls `residualDepth`, which runs `ExitMath.optimalR`; the denominator pass pays one per
     /// VFE, pass 0 pays a second, the sweep a third when it runs, and each `AirlockLib.removeDepth` a
@@ -1512,11 +1972,12 @@ contract MetaVifi is IMetaVifi {
     /// circulating fiat falls to zero retains no `W_F`-service reserve" (`:406`) — a venue that
     /// has stopped quoting has stopped needing one either. The senior claim is not abandoned
     /// with it; it moves off the pool and onto the escrow at the locked rate (Step 2, `:862`).
-    /// @dev PERMISSIONLESS, and canon is the reason rather than this POC's RBAC gap.
-    /// `:429`: execution of this stage is "**mandatory and unvetoable** (keeper/Allocator
+    /// @dev THE COLLATERAL ARM IS PERMISSIONLESS, and canon is the reason rather than a missing
+    /// gate. `:429`: execution of this stage is "**mandatory and unvetoable** (keeper/Allocator
     /// mechanics): the stage exists to protect senior claimants, and seniority is not
-    /// discretionary". A deployer gate here would make the protection revocable by the one
-    /// party whose junior claim it is spent on. What keeps it safe is the guard, not a role:
+    /// discretionary". A role gate on this arm would make the protection revocable by that
+    /// role's holder. The governance arm the body checks first is a second door beside this
+    /// one, not a gate in front of it. What keeps this arm safe is the guard, not a role:
     /// nothing below can be reached while the VFE is still a functioning venue.
     /// @dev THE GUARD IS CANON'S PRO-RATA PREDICATE, AND NOTHING WEAKER. Canon's trigger is a
     /// VFE that "must dip past its liquid
@@ -1603,8 +2064,9 @@ contract MetaVifi is IMetaVifi {
     /// unbooked impairment past the WHOLE protocol-wide Vault claim; `residual` is driven by
     /// `aycValue()`, an ERC-4626 share price, which a donation only pushes UP and a withdrawal
     /// leaves flat. So this escalates an existing solvency event into the wrong VFE being
-    /// closed; it cannot manufacture one. Closing it properly means RBAC on this entrypoint
-    /// (deferred POC-wide) or a vpAMM hook — a decision above this contract.
+    /// closed; it cannot manufacture one. Closing it properly means a role gate on this
+    /// entrypoint, which `VifiGovernance` could hold but `bindMetaVifi` does not map, or a vpAMM
+    /// hook — a decision above this contract.
     /// @dev THE VAULT TAKES `C_U`, AND THAT IS CANON RATHER THAN A LIBERTY WITH IT. `C_U` is a
     /// term of `NAV_LP` — `NAV_LP = Q_U + C_U + H_U + V_R(X_R) + V_F(Y_F) + V_F(Z_F) + V_R(Z_R)`
     /// (`core-maths.md:853`, restated at `:661`) — and `NAV_LP` is the Vault's junior claim in
@@ -1676,32 +2138,62 @@ contract MetaVifi is IMetaVifi {
         Currency storage c = _currency(id);
         if (c.terminated) revert AlreadyTerminated(id);
 
-        // === REQUIREMENTS: canon's stage-3 door, both halves named separately.
+        // === THE SECOND DOOR (D75), checked first and falling through when it does not apply.
         //
-        // The share is READ, never re-derived. `_realizationShare` holds the one `mulDiv` the
-        // public view publishes and `realizeForLoss`'s pass 0 holds the single deliberate copy of
-        // it; a third here would leave the test that pins those two together holding nothing. The
-        // zero-capacity arm is not a copy either -- `mulDiv(need, 0, total)` IS zero -- and it
-        // exists because the OTHER factor, `total`, is zero too in exactly the state stage 3a
-        // leaves behind, where the share cannot be published at all. See the docblock.
-        uint256 capacity = liquidCapacity(id);
-        uint256 share;
-        if (capacity == 0) {
-            // The first guard half, which the other arm gets from `_realizationNeed` instead. It
-            // is stated here rather than before the branch so `_impairmentResidual` runs ONCE.
-            (uint256 residual, uint256 vaultClaim) = _impairmentResidual();
-            if (residual <= vaultClaim) revert ForcedRealizationNotRequired(residual, vaultClaim);
-            share = liquidCapacityTotal() == 0 ? residual - vaultClaim : 0;
-        } else {
-            // A positive capacity is itself the witness that the denominator is positive, so this
-            // cannot answer `NoLiquidCapacity`; it does answer the first half, by the same name.
-            share = _realizationShare(capacity);
+        // Canon puts three doors into Theorem 2 and this is the governance one: the Curator
+        // executing against a Guardian co-sign already on record. The COLLATERAL door below is
+        // untouched by it -- still permissionless, still pause-exempt, still refusing by its own
+        // three errors -- because canon calls that arm "mandatory and unvetoable"
+        // (`core-maths.md:429`) and a role gate in front of it would make it neither.
+        //
+        // THE ORDER IS WHAT KEEPS THE OLD REFUSALS EXACT. Checking the governance arm first and
+        // skipping the collateral guard only when it holds means a caller who is not a co-signed
+        // Curator meets precisely the refusal they met before M11. The reverse order would have
+        // to re-throw a captured revert to achieve the same thing.
+        //
+        // THE SHORT-CIRCUIT IS DELIBERATE AND IS WHAT THE PERMISSIONLESS PATH PAYS. `cosignedAt`
+        // is one SLOAD; `isCurator` is a cross-contract call that only runs once a co-sign
+        // exists, so an ordinary keeper calling the collateral door never makes it.
+        //
+        // THE GUARD LIVES HERE AND NOT IN `TerminationLib`, per that file's own header: "THE
+        // DOOR'S REQUIREMENTS STAY WITH THE DOOR ... `MetaVifi.terminate` keeps its guard and
+        // calls this; a second door adds its own guard and calls the same function". The library
+        // holds the shared EFFECT; each door holds its own guard. Moving it there would also put
+        // a DELEGATECALL on the unvetoable arm, which is the one call that must be cheapest.
+        bool governanceDoorOpen = cosignedAtOf[id] != 0 && IVifiGovernance(i_governance).isCurator(msg.sender);
+
+        if (!governanceDoorOpen) {
+            // === REQUIREMENTS: canon's stage-3 door, both halves named separately.
+            //
+            // The share is READ, never re-derived. `_realizationShare` holds the one `mulDiv` the
+            // public view publishes and `realizeForLoss`'s pass 0 holds the single deliberate copy
+            // of it; a third here would leave the test that pins those two together holding
+            // nothing. The zero-capacity arm is not a copy either -- `mulDiv(need, 0, total)` IS
+            // zero -- and it exists because the OTHER factor, `total`, is zero too in exactly the
+            // state stage 3a leaves behind, where the share cannot be published at all. See the
+            // docblock.
+            uint256 capacity = liquidCapacity(id);
+            uint256 share;
+            if (capacity == 0) {
+                // The first guard half, which the other arm gets from `_realizationNeed` instead.
+                // It is stated here rather than before the branch so `_impairmentResidual` runs
+                // ONCE.
+                (uint256 residual, uint256 vaultClaim) = _impairmentResidual();
+                if (residual <= vaultClaim) revert ForcedRealizationNotRequired(residual, vaultClaim);
+                share = liquidCapacityTotal() == 0 ? residual - vaultClaim : 0;
+            } else {
+                // A positive capacity is itself the witness that the denominator is positive, so
+                // this cannot answer `NoLiquidCapacity`; it does answer the first half, by the
+                // same name.
+                share = _realizationShare(capacity);
+            }
+            if (share <= capacity) revert LiquidCapacityCovers(capacity, share);
         }
-        if (share <= capacity) revert LiquidCapacityCovers(capacity, share);
 
         // === THE EFFECT, WHOLE, IN `TerminationLib`. Canon puts three doors into Theorem 2 and
-        // the guard above is one of them; the unwind, the exercise and §10's partition are common
-        // to all three, so they live where the other two doors will be built. `dMark(id)` is read
+        // TWO of them are now built above; the unwind, the exercise and §10's partition are common
+        // to both and to the theta door still to come, so they live in one place and are written
+        // exactly once however many guards reach them. `dMark(id)` is read
         // HERE because `pR` and `rho` are this contract's ABI, and the float comes back as a
         // return value because `aU` cannot be passed as a storage pointer -- dropping that
         // assignment would compile and strand the entire vault take.
@@ -2265,8 +2757,9 @@ contract MetaVifi is IMetaVifi {
     /// oracles, which is precisely the drift `FR` exists to measure.
     /// @dev `n` IS FIXED AT 1 AND NOT CURATOR-SET, AND THAT IS THE GAP. Canon makes the
     /// calculation a designated policy surface, configurable per currency within deploy-time
-    /// caps (`:236`); this POC has no RBAC, so the standard rule is
-    /// hardcoded here and the configurability is what a production core owes on top.
+    /// caps (`:236`); no governed setter for `n` exists yet (`funding_n`, #82, in
+    /// `[governance.todo]`), so the standard rule is hardcoded here and the configurability is
+    /// what a production core owes on top.
     /// @dev I1 (`:229`) IS SATISFIED IDENTICALLY RATHER THAN CLAMPED. The invariant is
     /// `(lambda - 1)(FR - 1) >= 0` with `lambda = 1` exactly at `FR = 1`; at `lambda = FR`
     /// both factors are the same number, so the product is a square and the equality case is
@@ -2653,6 +3146,41 @@ contract MetaVifi is IMetaVifi {
     /// @notice The full registry entry for `id`.
     function currency(bytes32 id) external view returns (Currency memory) {
         return _currency(id);
+    }
+
+    /// @notice Whether the Guardian has stopped the whole singleton right now.
+    /// @dev COMPUTED, NOT STORED. There is no boolean anywhere -- the answer is the deadline
+    /// against the clock, which is what lets a pause lift itself.
+    function isPaused() external view returns (bool) {
+        return block.timestamp < pausedUntil;
+    }
+
+    /// @notice Whether `id` is stopped right now, at EITHER scope.
+    /// @dev IT ORs THE TWO DEADLINES, so a global pause reads through every VFE and a caller
+    /// never has to check both. The reverse is not true: `isPaused()` reports only the
+    /// singleton, because a single stopped venue is not a stopped protocol.
+    /// @dev IT DOES NOT REVERT FOR AN UNKNOWN ID, deliberately, and reads `false`. This is a
+    /// view a front end calls before deciding whether to offer a button; making it throw where
+    /// `currency(id)` already throws would give the caller a second way to ask the same
+    /// question and one more failure to handle. `pause` itself DOES refuse an unknown id,
+    /// which is where that guard belongs -- at the write.
+    function isPaused(bytes32 id) external view returns (bool) {
+        return block.timestamp < pausedUntil || block.timestamp < pausedUntilOf[id];
+    }
+
+    /// @notice The configured ceiling on one `pause` call's duration, seconds.
+    function pauseMax() external view returns (uint256) {
+        return i_pauseMax;
+    }
+
+    /// @notice The live Allocator defend cap as a share of `E_U`, bps. At or under canon's 25%.
+    function defendCapBps() external view returns (uint256) {
+        return i_defendCapBps;
+    }
+
+    /// @notice The window that cap is measured over, seconds.
+    function defendWindow() external view returns (uint256) {
+        return i_defendWindow;
     }
 
     /// @notice P_R for a registered currency: the supply ratio S_F/S_R, WAD.

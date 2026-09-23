@@ -255,7 +255,7 @@ library AirlockLib {
     }
 
     /// @dev CANON'S FLOAT LEG `A_U -> H_U` (`core-maths.md:417`), the first of the three
-    /// boundaries. The row, the `M_U`-neutrality, and why the gate is the deployer's rather than
+    /// boundaries. The row, the `M_U`-neutrality, and why the gate is the Allocator's rather than
     /// the float strategy's are on `MetaVifi.pushToHub`, which is the door a caller meets; this is
     /// the effect alone. `maxDraw()` is not called -- it returns `aU`, which is the argument.
     /// @dev THE FLOAT IS RETURNED, NOT WRITTEN. See the file header: `aU` cannot be a storage
@@ -310,7 +310,7 @@ library AirlockLib {
     /// @dev CANON'S P8 (`core-maths.md:407`), the de-risk half of the third boundary
     /// `H_U <-> XYZ`: `XYZ -> H_U` = *balanced pull* o *exercise-from-parked*. The row, the
     /// parked-drains-first routing discipline, the no-naked-burn guard and the removal bound are
-    /// all on `MetaVifi.removeDepth`, the door a deployer meets.
+    /// all on `MetaVifi.removeDepth`, the door an Allocator meets.
     /// @dev IT IS THE DOOR FOR BOTH CALLERS, WITH NO GATE OF ITS OWN, which is the rule
     /// `notTerminated`'s own docblock states -- "IT GATES THE DOORS AND NOT THE ROWS".
     /// `MetaVifi.removeDepth` takes the gate. `realizeForLoss` cannot be refused by it (it is

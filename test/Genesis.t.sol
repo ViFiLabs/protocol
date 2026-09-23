@@ -75,12 +75,12 @@ contract GenesisTest is ForkFixture {
 
     function setUp() public override {
         super.setUp();
-        rateSource = address(new ChainlinkRateSource(Addresses.NGN_USD_FEED));
+        rateSource = address(new ChainlinkRateSource(Addresses.NGN_USD_FEED, ORACLE_MAX_AGE));
         metaVifi = _deployCore();
         // lp stands in for the Task-9 float strategy, exactly as FloatTest binds it:
         // the provision is drawn out of the float, so the float has to be fillable.
         metaVifi.setFloatStrategy(lp);
-        factory = new ViFiFactory(metaVifi);
+        factory = new ViFiFactory(metaVifi, MAX_GAMMA);
         metaVifi.setFactory(address(factory));
     }
 
@@ -95,7 +95,7 @@ contract GenesisTest is ForkFixture {
     }
 
     function _deployCore() internal returns (MetaVifi) {
-        return new MetaVifi(Addresses.USDC, Addresses.POOL_MANAGER, Addresses.POSITION_MANAGER, RR_MAX);
+        return _deployGovernedCore(RR_MAX);
     }
 
     /// @dev One mined hook per currency: `BaseCustomCurve` binds a single `PoolKey`, so the
@@ -180,7 +180,7 @@ contract GenesisTest is ForkFixture {
         // Chainlink feed. A fresh core, not setUp's: setUp binds `lp` as the float
         // strategy and that binding is once-only.
         MetaVifi genesisCore = _deployCore();
-        ViFiFactory genesisFactory = new ViFiFactory(genesisCore);
+        ViFiFactory genesisFactory = new ViFiFactory(genesisCore, MAX_GAMMA);
 
         // 2: the vault, the strategy, and the three binds. The float bind must land here,
         // between the strategy existing and the first update_debt -- the float pair is

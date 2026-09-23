@@ -14,17 +14,17 @@ import {Deploy} from "script/helpers/Deploy.sol";
 ///
 /// # WHY `setRouter` IS IN THIS SCRIPT AND NOT A FOLLOW-UP
 ///
-/// It is `onlyDeployer` and one-shot (`src/MetaVifi.sol:582`, `RouterAlreadySet` /
-/// `ZeroRouter`), and the deployer is whichever key signed `new MetaVifi` in `DeployVifi`. The
-/// same `--account` therefore has to run this script, and `require(msg.sender == owner)`
-/// against `config.toml` is what holds it to that. The router is the ONLY address that may
+/// It is Admin-gated and one-shot (`RouterAlreadySet` / `ZeroRouter`): `VifiGovernance` maps
+/// `setRouter` to `ADMIN_ROLE`, so the signer must hold that role, and
+/// `require(msg.sender == owner)` against `config.toml`'s `[owner].address` is what holds it to
+/// that — a key that must equal `[governance].admin`. The router is the ONLY address that may
 /// mint or exit, since `expansion` and `contraction` are `onlyRouter`, so a run that deploys
 /// the router and stops has left the protocol with no door.
 ///
 /// # NOTHING ELSE IS WIRED, AND THAT IS THE CORE'S OWN SHAPE
 ///
 /// `expansion` and `contraction` approve the router inside each call
-/// (`src/MetaVifi.sol:650`, `:774`), one currency at a time, so no per-currency setup follows
+/// (`src/MetaVifi.sol:1056`, `:1181`), one currency at a time, so no per-currency setup follows
 /// this script and a currency created before the router existed works immediately.
 ///
 /// # No post-deploy readback
@@ -56,8 +56,8 @@ contract DeployRouter is Script {
     function run(address metaVifi) public returns (Deployment memory deployment) {
         address owner = Deploy.resolveOwner(vm.readFile(CONFIG_PATH));
 
-        // `setRouter` is `onlyDeployer` on whichever key signed `new MetaVifi`, so a run signed
-        // by anyone else deploys a router that can never be bound, and the router is not
+        // `setRouter` is the Admin's door, so a run signed by a key that does not hold
+        // `ADMIN_ROLE` deploys a router that can never be bound, and the router is not
         // re-pointable either. Refused before the first transaction.
         require(msg.sender == owner, "script broadcaster is not owner");
         // The seam guard AGENTS section 7 asks for: the core is operator-supplied, and
@@ -65,7 +65,7 @@ contract DeployRouter is Script {
         require(metaVifi.code.length > 0, "metavifi");
 
         console.log("chain:            %s", block.chainid);
-        console.log("owner / deployer: %s", owner);
+        console.log("signer:           %s", owner);
         console.log("MetaVifi:         %s", metaVifi);
         console.log("PoolManager:      %s", address(MetaVifi(metaVifi).poolManager()));
 
