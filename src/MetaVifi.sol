@@ -132,7 +132,7 @@ contract MetaVifi is IMetaVifi {
     /// @dev THERE IS NO `cU` FIELD BESIDE IT AND THAT IS DELIBERATE. Canon's fourth USD
     /// bucket `C_U` is the derived over-collateralization `S_U - S_R` (`core-maths.md:72`),
     /// not a ledger — the four-term escrow is `E_U = S_U + Q_U + B_U + H_U` and `C_U` is
-    /// outside it. It is read through `cU(id)`, and the reasoning is in `_headroom`.
+    /// outside it. It is read through the lens's `cU(id)`, and the reasoning is in `_headroom`.
     /// @dev `qU` AND `bU` ARE STORED WHERE `C_U` IS DERIVED, AND THAT ASYMMETRY IS THE CORRECT
     /// ONE RATHER THAN AN INCONSISTENCY. `C_U` has an identity to fall out of: it is `S_U - S_R`
     /// by definition (`:149`), two supplies this contract already keeps, so a stored copy would
@@ -3087,22 +3087,6 @@ contract MetaVifi is IMetaVifi {
         return _realizationShare(liquidCapacity(id));
     }
 
-    /// @notice Canon's convergence purse `C_U = S_U - S_R` (`core-maths.md:72`) for one
-    /// registered currency, USDC 6 dp: the over-collateralization that pays for repricing.
-    /// @dev THERE IS NO `cU` FIELD AND THERE DELIBERATELY IS NOT ONE. Canon makes `C_U` a
-    /// derived identity rather than a bucket — it is absent from the four-term escrow
-    /// `E_U = S_U + Q_U + B_U + H_U` (`:147`) and printed after the bar in Theorem 1 (`:596`)
-    /// — and every consequence of that is load-bearing here rather than tidy: see `_headroom`.
-    /// A stored `Currency.cU` field is the obvious shape and is deliberately not taken; the
-    /// identity is recomputed instead, so there is nothing to drift.
-    /// @dev WHAT `GenesisMath.g.cU` MEANS, given the above. It is the genesis TARGET
-    /// `zeta*Delta^gen_U`, and `registerCurrency` reaches it by composing the float leg with
-    /// P6 exactly as Definition 10 says (`:566`) — so `cU(id) == g.cU / 1e12` after a
-    /// genesis, and the field that once had no consumer now has two.
-    function cU(bytes32 id) public view returns (uint256) {
-        return _headroom(_currency(id));
-    }
-
     /// @notice Canon's funding rate `lambda` for one registered currency (Definition 6,
     /// `core-maths.md:236`), WAD: the factor issuance scales its R leg by, `lambda = FR`.
     /// @dev BELOW WAD IS A DEVALUATION AND ABOVE IT A STRENGTHENING, and the two are not
@@ -3214,10 +3198,5 @@ contract MetaVifi is IMetaVifi {
     /// parked outside the pool, moves one without moving the other.
     function dMark(bytes32 id) public view returns (uint256) {
         return pR(id) + rho(id);
-    }
-
-    /// @notice O_R for a registered currency, sourced from its own bound rate source.
-    function oR(bytes32 id) public view returns (uint256) {
-        return _currency(id).rateSource.rate();
     }
 }

@@ -3,7 +3,7 @@ pragma solidity 0.8.30;
 
 import {Test} from "@forge-std/Test.sol";
 import {Addresses} from "src/Addresses.sol";
-import {MetaVifi} from "src/MetaVifi.sol";
+import {MetaVifi, USDC_TO_WAD} from "src/MetaVifi.sol";
 import {MetaVifiHarness} from "./MetaVifiHarness.sol";
 import {SSAMMHook} from "src/SSAMMHook.sol";
 import {VifiGovernance} from "src/VifiGovernance.sol";
@@ -152,6 +152,23 @@ abstract contract ForkFixture is Test {
 
     function fundCNGN(address to, uint256 amount) internal {
         deal(Addresses.CNGN, to, amount, true);
+    }
+
+    /// @notice C_U, the convergence purse `S_U - S_R`, USDC 6 dp. The core no longer exposes
+    /// `cU(id)`; the read layer owns it, so the suite restates the identity here.
+    /// @dev THE IDENTITY IS RESTATED DELIBERATELY, as a differential: a test that read the value
+    /// back through the lens could agree with a wrong lens. The literal expectations in the
+    /// suites (`GENESIS_BUFFER`, `PROVISION / 2`, ...) are what pin this to canon.
+    function _cU(MetaVifi core, bytes32 id) internal view returns (uint256) {
+        MetaVifi.Currency memory c = core.currency(id);
+        uint256 sR = c.rt.totalSupply() / USDC_TO_WAD;
+        if (c.sU < sR) revert MetaVifi.HeadroomNegative(c.sU, sR);
+        return c.sU - sR;
+    }
+
+    /// @notice O_R, the rate one entry's own source publishes, WAD. The read layer owns `oR(id)`.
+    function _oR(MetaVifi core, bytes32 id) internal view returns (uint256) {
+        return core.currency(id).rateSource.rate();
     }
 
     /// @dev One mined hook for one pool, through the same `Deploy` library

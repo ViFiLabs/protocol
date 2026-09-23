@@ -147,8 +147,8 @@ contract HeadroomTest is ForkFixture {
         bytes32 id = _genesis();
         MetaVifi.Currency memory c = meta.currency(id);
 
-        assertEq(meta.cU(id), c.sU - c.rt.totalSupply() / 1e12, "C_U = S_U - S_R, off the supply itself");
-        assertEq(meta.cU(id), GENESIS_PURSE, "which at this genesis is zeta*Delta^gen_U");
+        assertEq(_cU(meta, id), c.sU - c.rt.totalSupply() / 1e12, "C_U = S_U - S_R, off the supply itself");
+        assertEq(_cU(meta, id), GENESIS_PURSE, "which at this genesis is zeta*Delta^gen_U");
         assertEq(c.rt.totalSupply() / 1e12, GENESIS_SR, "against the (1-zeta) mint leg as S_R");
     }
 
@@ -201,7 +201,7 @@ contract HeadroomTest is ForkFixture {
         meta.pushToHub(id, HUB_FUNDING);
 
         MetaVifi.Currency memory before = meta.currency(id);
-        uint256 purseBefore = meta.cU(id);
+        uint256 purseBefore = _cU(meta, id);
         uint256 supplyBefore = before.rt.totalSupply();
 
         meta.deployHubToHeadroom(id, DEPLOY);
@@ -209,7 +209,7 @@ contract HeadroomTest is ForkFixture {
         MetaVifi.Currency memory c = meta.currency(id);
         assertEq(c.hU, before.hU - DEPLOY, "H_U fell by exactly d");
         assertEq(c.sU, before.sU + DEPLOY, "S_U rose by exactly d");
-        assertEq(meta.cU(id), purseBefore + DEPLOY, "and the purse gained it: Delta C_U = +d");
+        assertEq(_cU(meta, id), purseBefore + DEPLOY, "and the purse gained it: Delta C_U = +d");
         assertEq(c.rt.totalSupply(), supplyBefore, "Delta S_R = 0, so nothing was minted to fund it");
         assertEq(c.zR, before.zR, "and neither parked book moved");
         assertEq(c.zF, before.zF, "");
@@ -226,14 +226,14 @@ contract HeadroomTest is ForkFixture {
         meta.pushToHub(id, HUB_FUNDING);
 
         uint256 eBefore = _eU(id);
-        uint256 threeTermBefore = eBefore + meta.cU(id);
+        uint256 threeTermBefore = eBefore + _cU(meta, id);
         uint256 floatBefore = meta.aU();
         uint256 custodied = IERC20(Addresses.USDC).balanceOf(address(meta));
 
         meta.deployHubToHeadroom(id, DEPLOY);
 
         assertEq(_eU(id), eBefore, "E_U = S_U + H_U is invariant: canon's P6 row closes at zero");
-        assertEq(_eU(id) + meta.cU(id), threeTermBefore + DEPLOY, "and sU + hU + cU is not, by exactly d");
+        assertEq(_eU(id) + _cU(meta, id), threeTermBefore + DEPLOY, "and sU + hU + cU is not, by exactly d");
         assertEq(meta.aU(), floatBefore, "the float is not this passage's to spend");
         assertEq(IERC20(Addresses.USDC).balanceOf(address(meta)), custodied, "and no dollar left the contract");
     }
@@ -315,7 +315,7 @@ contract HeadroomTest is ForkFixture {
         assertEq(e, before.sU - RR_MAX * GENESIS_SR / 1e18, "and the collapse the source computes");
         assertEq(c.hU, before.hU + e, "H_U rose by exactly e");
         assertEq(c.sU, before.sU - e, "S_U fell by exactly e");
-        assertEq(meta.cU(id), GENESIS_PURSE - e, "and the purse gave up exactly it");
+        assertEq(_cU(meta, id), GENESIS_PURSE - e, "and the purse gave up exactly it");
         assertEq(c.rt.totalSupply(), before.rt.totalSupply(), "Delta S_R = 0: no claim was burned to raise it");
     }
 
@@ -326,7 +326,7 @@ contract HeadroomTest is ForkFixture {
         meta.convertExcessHeadroom(id);
 
         assertEq(meta.rr(id), RR_MAX, "RR is the cap exactly, not under it");
-        assertEq(meta.cU(id), (RR_MAX - 1e18) * GENESIS_SR / 1e18, "so C_U is the (RR^max - 1) S_R canon retains");
+        assertEq(_cU(meta, id), (RR_MAX - 1e18) * GENESIS_SR / 1e18, "so C_U is the (RR^max - 1) S_R canon retains");
 
         vm.expectRevert(abi.encodeWithSelector(MetaVifi.HeadroomWithinCap.selector, RR_MAX, RR_MAX));
         meta.convertExcessHeadroom(id);
@@ -339,7 +339,7 @@ contract HeadroomTest is ForkFixture {
     function test_convertExcessHeadroom_isEuNeutralAndMovesNoValue() public {
         bytes32 id = _genesis();
         uint256 eBefore = _eU(id);
-        uint256 threeTermBefore = eBefore + meta.cU(id);
+        uint256 threeTermBefore = eBefore + _cU(meta, id);
         uint256 nav = meta.navL();
         uint256 floatBefore = meta.aU();
         uint256 custodied = IERC20(Addresses.USDC).balanceOf(address(meta));
@@ -347,7 +347,7 @@ contract HeadroomTest is ForkFixture {
         uint256 e = meta.convertExcessHeadroom(id);
 
         assertEq(_eU(id), eBefore, "E_U = S_U + H_U is invariant: canon's P5 row closes at zero");
-        assertEq(_eU(id) + meta.cU(id), threeTermBefore - e, "and sU + hU + cU is not, by exactly e");
+        assertEq(_eU(id) + _cU(meta, id), threeTermBefore - e, "and sU + hU + cU is not, by exactly e");
         assertEq(meta.navL(), nav, "P5 moved no value: navL is bit-identical");
         assertEq(meta.aU(), floatBefore, "the float did not gain it: that needs the separate H_U -> A_U row");
         assertEq(IERC20(Addresses.USDC).balanceOf(address(meta)), custodied, "and no dollar left the contract");
@@ -410,7 +410,7 @@ contract HeadroomTest is ForkFixture {
 
         assertEq(e, PROVISION - retainedCeiled, "the harvest is against the CEILED retention");
         assertEq(e, PROVISION - retainedFloored - 1, "one raw unit less than a floor would have taken");
-        assertGe(metaVifi.cU(id), (cap - 1e18) * GENESIS_SR / 1e18, "so C_U is left at or above the cap, never under");
+        assertGe(_cU(metaVifi, id), (cap - 1e18) * GENESIS_SR / 1e18, "so C_U is left at or above the cap, never under");
     }
 
     function test_convertExcessHeadroom_revertsForAnUnknownCurrency() public {
@@ -431,7 +431,7 @@ contract HeadroomTest is ForkFixture {
     function test_convertThenDeploy_returnsToTheStart() public {
         bytes32 id = _genesis();
         MetaVifi.Currency memory before = meta.currency(id);
-        uint256 purseBefore = meta.cU(id);
+        uint256 purseBefore = _cU(meta, id);
         uint256 nav = meta.navL();
 
         uint256 e = meta.convertExcessHeadroom(id);
@@ -441,7 +441,7 @@ contract HeadroomTest is ForkFixture {
         MetaVifi.Currency memory c = meta.currency(id);
         assertEq(c.sU, before.sU, "S_U is exactly where it started");
         assertEq(c.hU, before.hU, "as is H_U");
-        assertEq(meta.cU(id), purseBefore, "and the purse");
+        assertEq(_cU(meta, id), purseBefore, "and the purse");
         assertEq(meta.navL(), nav, "and navL never moved at either leg");
     }
 
@@ -457,18 +457,18 @@ contract HeadroomTest is ForkFixture {
         // Definition 10 for the second currency, straight off the library.
         GenesisMath.Genesis memory g =
             GenesisMath.construct(40_000e6 * 1e12, meta.currency(second).genesisOr, PREMIUM, BUFFER);
-        assertEq(meta.cU(second), g.cU / 1e12, "the second currency's purse is its OWN zeta share");
-        assertEq(meta.cU(first), GENESIS_PURSE, "and the first's is untouched by it");
+        assertEq(_cU(meta, second), g.cU / 1e12, "the second currency's purse is its OWN zeta share");
+        assertEq(_cU(meta, first), GENESIS_PURSE, "and the first's is untouched by it");
         assertEq(meta.currency(second).hU, 0, "both hubs opened empty");
 
         // The same two rows by hand, on top of the first currency: float leg, then P6.
-        uint256 purseBefore = meta.cU(first);
+        uint256 purseBefore = _cU(meta, first);
         meta.pushToHub(first, HUB_FUNDING);
         meta.deployHubToHeadroom(first, HUB_FUNDING);
 
-        assertEq(meta.cU(first), purseBefore + HUB_FUNDING, "the composite raised the purse by the whole push");
+        assertEq(_cU(meta, first), purseBefore + HUB_FUNDING, "the composite raised the purse by the whole push");
         assertEq(meta.currency(first).hU, 0, "leaving the hub empty, exactly as genesis does");
-        assertEq(meta.cU(second), g.cU / 1e12, "and the other currency's purse is still its own");
+        assertEq(_cU(meta, second), g.cU / 1e12, "and the other currency's purse is still its own");
     }
 
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/

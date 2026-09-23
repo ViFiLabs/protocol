@@ -12,6 +12,7 @@ import {MetaVifi} from "src/MetaVifi.sol";
 import {MetaVifiFloatStrategy} from "src/MetaVifiFloatStrategy.sol";
 import {SSAMMHook} from "src/SSAMMHook.sol";
 import {ViFiFactory} from "src/ViFiFactory.sol";
+import {ViFiLens} from "src/ViFiLens.sol";
 import {ViFiRouter} from "src/ViFiRouter.sol";
 import {VifiGovernance} from "src/VifiGovernance.sol";
 import {AirlockLib} from "src/lib/AirlockLib.sol";
@@ -590,6 +591,23 @@ library Deploy {
     /// call and `ZeroRouter` on the empty one, so a successful call has already proven the write.
     function bindRouter(MetaVifi meta, ViFiRouter router_) internal {
         meta.setRouter(address(router_));
+    }
+
+    /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
+    /*                          ViFiLens                          */
+    /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
+
+    /// @notice The read lens, bound to `meta`.
+    /// @dev NO `code.length` GUARD AND NO CORE-SIDE BINDING, and both are
+    /// properties of the lens rather than omissions. The lens is
+    /// unprivileged, stateless and replaceable: it holds no allowance, takes
+    /// no core role, and no `setLens` binder exists on `MetaVifi`, so there
+    /// is no one-shot transaction to pair with the deploy and no permission a
+    /// wrong core address could spend. The only free input is the core
+    /// address, which the script refuses before the broadcast: a zero one at
+    /// the constructor, a codeless one at the script's seam.
+    function lens(MetaVifi meta) internal returns (ViFiLens) {
+        return new ViFiLens(meta);
     }
 
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/

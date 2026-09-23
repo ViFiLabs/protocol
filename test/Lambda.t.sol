@@ -150,7 +150,7 @@ contract LambdaTest is ForkFixture {
     /// below compares against this rather than against a second copy of `lambda`'s own
     /// arithmetic, so the tests cross two code paths instead of restating one.
     function _fr(bytes32 id) internal view returns (uint256) {
-        return Math.mulDiv(meta.pR(id), 1e18, meta.oR(id));
+        return Math.mulDiv(meta.pR(id), 1e18, _oR(meta, id));
     }
 
     /// @dev Canon's `Delta^cap_U = C_U/(lambda-1)` (`core-maths.md:231`), the trade size at
@@ -159,7 +159,7 @@ contract LambdaTest is ForkFixture {
     /// paths rather than restating one. Undefined (and reverting) at `lambda = 1`, which is
     /// the s4 state and where there is nothing left to cap.
     function _cap(bytes32 id) internal view returns (uint256) {
-        return Math.mulDiv(meta.cU(id), 1e18, meta.lambda(id) - 1e18);
+        return Math.mulDiv(_cU(meta, id), 1e18, meta.lambda(id) - 1e18);
     }
 
     /// @dev The purse at which I2's pause arms, in raw USDC units: `epsilon*S_R`, read off
@@ -184,7 +184,7 @@ contract LambdaTest is ForkFixture {
         bytes32 id = _genesis();
 
         assertEq(meta.pR(id), INIT_RATE, "genesis opens the protocol rate exactly on the oracle");
-        assertEq(meta.oR(id), INIT_RATE, "and the oracle has not moved");
+        assertEq(_oR(meta, id), INIT_RATE, "and the oracle has not moved");
         assertEq(_fr(id), 1e18, "so FR is exactly one");
         assertEq(meta.lambda(id), 1e18, "and lambda with it (I1's equality case)");
     }
@@ -198,7 +198,7 @@ contract LambdaTest is ForkFixture {
         bytes32 id = _genesis();
         src.setRate(DEVALUED_RATE);
 
-        assertGt(meta.oR(id), meta.pR(id), "the fixture is devaluing: the oracle is above the protocol rate");
+        assertGt(_oR(meta, id), meta.pR(id), "the fixture is devaluing: the oracle is above the protocol rate");
         assertEq(meta.lambda(id), 0.5e18, "lambda is FR = P_R/O_R = 1/2");
         assertEq(meta.lambda(id), _fr(id), "and it is FR, computed off the two views independently");
     }
@@ -215,7 +215,7 @@ contract LambdaTest is ForkFixture {
         bytes32 id = _genesis();
         src.setRate(STRENGTHENED_RATE);
 
-        assertLt(meta.oR(id), meta.pR(id), "the fixture is strengthening: the oracle is below the protocol rate");
+        assertLt(_oR(meta, id), meta.pR(id), "the fixture is strengthening: the oracle is below the protocol rate");
         assertEq(meta.lambda(id), 2e18, "lambda is FR = P_R/O_R = 2");
         assertEq(meta.lambda(id), _fr(id), "and it is FR, computed off the two views independently");
     }
@@ -305,18 +305,18 @@ contract LambdaTest is ForkFixture {
         bytes32 id = _genesis();
         src.setRate(DEVALUED_RATE);
         uint256 lam = meta.lambda(id);
-        uint256 purseBefore = meta.cU(id);
+        uint256 purseBefore = _cU(meta, id);
 
         _expansion(id, EXPAND_IN, makeAddr("user"));
 
         uint256 predicted = EXPAND_IN - Math.mulDiv(EXPAND_IN, lam, 1e18); // Delta_U(1 - lambda)
         emit log_named_uint("lambda                 ", lam);
         emit log_named_uint("C_U before             ", purseBefore);
-        emit log_named_uint("C_U after              ", meta.cU(id));
+        emit log_named_uint("C_U after              ", _cU(meta, id));
         emit log_named_uint("canon's Delta_U(1-lambda)", predicted);
 
-        assertGt(meta.cU(id), purseBefore, "a devaluation GROWS the purse (I1's whole point)");
-        assertApproxEqAbs(meta.cU(id) - purseBefore, predicted, 1, "P1's C_U column, to the 6dp floor");
+        assertGt(_cU(meta, id), purseBefore, "a devaluation GROWS the purse (I1's whole point)");
+        assertApproxEqAbs(_cU(meta, id) - purseBefore, predicted, 1, "P1's C_U column, to the 6dp floor");
     }
 
     /// @notice The pinned build as a special case of the live one: at `FR = 1` the premium
@@ -330,11 +330,11 @@ contract LambdaTest is ForkFixture {
     function test_expansion_leavesTheConvergencePurseUnmovedAtParity() public {
         bytes32 id = _genesis();
         assertEq(meta.lambda(id), 1e18, "the fixture is at parity");
-        uint256 purseBefore = meta.cU(id);
+        uint256 purseBefore = _cU(meta, id);
 
         _expansion(id, EXPAND_IN, makeAddr("user"));
 
-        assertEq(meta.cU(id), purseBefore, "Delta_U(1 - 1) = 0, exactly");
+        assertEq(_cU(meta, id), purseBefore, "Delta_U(1 - 1) = 0, exactly");
     }
 
     /// @notice Canon's P7 row (`core-maths.md:603`) carries the SAME `C_U` term as P1, and
@@ -350,12 +350,12 @@ contract LambdaTest is ForkFixture {
         bytes32 id = _genesis();
         src.setRate(DEVALUED_RATE);
         uint256 lam = meta.lambda(id);
-        uint256 purseBefore = meta.cU(id);
+        uint256 purseBefore = _cU(meta, id);
 
         meta.addDepth(id, ADD);
 
         uint256 predicted = ADD - Math.mulDiv(ADD, lam, 1e18); // u(1 - lambda)
-        assertApproxEqAbs(meta.cU(id) - purseBefore, predicted, 1, "P7's C_U column, to the 6dp floor");
+        assertApproxEqAbs(_cU(meta, id) - purseBefore, predicted, 1, "P7's C_U column, to the 6dp floor");
     }
 
     /// @notice Every expansion moves `P_R` toward `O_R` -- Proposition 2's convergence
@@ -380,7 +380,7 @@ contract LambdaTest is ForkFixture {
         _expansion(id, EXPAND_IN, makeAddr("user"));
 
         assertGt(meta.pR(id), before, "P_R rose toward the oracle");
-        assertLt(meta.pR(id), meta.oR(id), "and did not overshoot it");
+        assertLt(meta.pR(id), _oR(meta, id), "and did not overshoot it");
         assertLt(meta.lambda(id), 1e18, "lambda is still below par, having only partly closed the gap");
         assertGt(meta.lambda(id), 0.5e18, "but nearer to it than the 1/2 it started at");
     }
@@ -477,13 +477,13 @@ contract LambdaTest is ForkFixture {
         src.setRate(SUBSIDY_RATE);
         assertEq(meta.lambda(id), 5e18, "the fixture subsidizes five R per dollar");
 
-        uint256 purseBefore = meta.cU(id);
+        uint256 purseBefore = _cU(meta, id);
         uint256 cap = _cap(id);
         assertEq(cap, purseBefore / 4, "Delta^cap_U = C_U/(lambda-1) is a quarter of the purse at lambda = 5");
 
         _expansion(id, cap, makeAddr("user"));
 
-        assertEq(meta.cU(id), 0, "canon's cap spends C_U to exactly zero, not to a residue");
+        assertEq(_cU(meta, id), 0, "canon's cap spends C_U to exactly zero, not to a residue");
         assertGt(meta.navL(), 0, "and the valuation the float strategy reports still reads");
     }
 
@@ -514,7 +514,7 @@ contract LambdaTest is ForkFixture {
         uint256 twoLegs = Math.mulDiv(capDeltaU, lam, 1e18) + (deltaU - capDeltaU); // frozen lambda, then par
         assertEq(rtOut, twoLegs, "canon's split, leg for leg");
         assertLt(rtOut, Math.mulDiv(deltaU, lam, 1e18), "and strictly under what the unbudgeted rule would have minted");
-        assertEq(meta.cU(id), 0, "the first leg spent the purse to exactly zero");
+        assertEq(_cU(meta, id), 0, "the first leg spent the purse to exactly zero");
     }
 
     /// @notice THE LIVENESS TEST, and the one the mutation kills: an over-budget issuance
@@ -544,7 +544,7 @@ contract LambdaTest is ForkFixture {
         meta.exposed_mint(id, usdcIn);
 
         assertGt(meta.navL(), 0, "navL() still answers after an over-budget issuance");
-        assertEq(meta.cU(id), 0, "and the purse is spent, not overdrawn");
+        assertEq(_cU(meta, id), 0, "and the purse is spent, not overdrawn");
     }
 
     /// @notice Canon's `:236`, "the split governs all lambda-paying issuance -- P1 expansions
@@ -568,7 +568,7 @@ contract LambdaTest is ForkFixture {
         meta.addDepth(id, cap * 2);
 
         assertGt(meta.navL(), 0, "the P7 deploy left the valuation readable");
-        assertEq(meta.cU(id), 0, "and spent the purse to exactly zero, the same as a P1 would");
+        assertEq(_cU(meta, id), 0, "and spent the purse to exactly zero, the same as a P1 would");
     }
 
     /// @notice The PROPERTY, fuzzed across the boundary rather than sampled at it: `C_U`
@@ -596,14 +596,14 @@ contract LambdaTest is ForkFixture {
         bytes32 id = _genesis();
         src.setRate(SUBSIDY_RATE);
         uint256 cap = _cap(id);
-        uint256 purseBefore = meta.cU(id);
+        uint256 purseBefore = _cU(meta, id);
         usdcIn = bound(usdcIn, 1, cap * 3);
 
         fundUSDC(address(this), usdcIn);
         IERC20(Addresses.USDC).approve(address(meta), usdcIn);
         meta.exposed_mint(id, usdcIn);
 
-        uint256 purseAfter = meta.cU(id); // reverts HeadroomNegative if the subsidy overdrew
+        uint256 purseAfter = _cU(meta, id); // reverts HeadroomNegative if the subsidy overdrew
         assertGt(meta.navL(), 0, "the valuation still reads at every size");
         assertLe(purseAfter, purseBefore, "a strengthening spends the purse and never fills it");
         assertEq(purseAfter == 0, usdcIn >= cap, "empty exactly at and past canon's Delta^cap_U");
@@ -629,7 +629,7 @@ contract LambdaTest is ForkFixture {
         IERC20(Addresses.USDC).approve(address(meta), usdcIn);
         meta.exposed_mint(id, usdcIn);
 
-        assertEq(meta.cU(id), 0, "the purse is spent");
+        assertEq(_cU(meta, id), 0, "the purse is spent");
         assertGt(_fr(id), 1e18, "and the currency is still strengthening, so this is s4 and not parity");
         assertEq(meta.lambda(id), 1e18, "I2: lambda = 1 whenever FR > 1 and C_U <= epsilon*S_R");
     }
@@ -668,7 +668,7 @@ contract LambdaTest is ForkFixture {
         fundUSDC(address(this), spend);
         IERC20(Addresses.USDC).approve(address(meta), spend);
         meta.exposed_mint(id, spend);
-        assertEq(meta.cU(id), 0, "s4 reached through the split, not constructed");
+        assertEq(_cU(meta, id), 0, "s4 reached through the split, not constructed");
 
         uint256 threshold = _pauseAt(id); // epsilon*S_R, in raw USDC units
         assertGt(threshold, 4, "the fixture's book is large enough for the boundary to have room either side");
@@ -677,15 +677,15 @@ contract LambdaTest is ForkFixture {
         src.setRate(meta.pR(id) * 2);
         _refill(id, threshold); // -> C_U ~ threshold/2, under the boundary
         src.setRate(SUBSIDY_RATE);
-        assertGt(meta.cU(id), 0, "the purse is no longer empty");
-        assertLe(meta.cU(id), threshold, "but it is still inside the rounding tolerance");
+        assertGt(_cU(meta, id), 0, "the purse is no longer empty");
+        assertLe(_cU(meta, id), threshold, "but it is still inside the rounding tolerance");
         assertEq(meta.lambda(id), 1e18, "so the pause is still armed -- a tolerance, not a trigger");
 
         // And a real one, four times the boundary.
         src.setRate(meta.pR(id) * 2);
         _refill(id, threshold * 8);
         src.setRate(SUBSIDY_RATE);
-        assertGt(meta.cU(id), threshold, "the purse is funded again");
+        assertGt(_cU(meta, id), threshold, "the purse is funded again");
         assertGt(meta.lambda(id), 1e18, "and the subsidy is quoted again");
     }
 

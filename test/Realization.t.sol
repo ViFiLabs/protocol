@@ -262,7 +262,7 @@ contract RealizationTest is ForkFixture {
         total = meta.aU();
         for (uint256 i = 0; i < ids.length; i++) {
             MetaVifi.Currency memory c = meta.currency(ids[i]);
-            total += c.hU + c.qU + meta.cU(ids[i]);
+            total += c.hU + c.qU + _cU(meta, ids[i]);
         }
     }
 
@@ -619,7 +619,7 @@ contract RealizationTest is ForkFixture {
     function _hubAndPurse(bytes32[] memory ids) internal view returns (uint256 hub, uint256 purse) {
         for (uint256 i = 0; i < ids.length; i++) {
             hub += meta.currency(ids[i]).hU;
-            purse += meta.cU(ids[i]);
+            purse += _cU(meta, ids[i]);
         }
     }
 

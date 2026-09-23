@@ -100,6 +100,7 @@ COVERAGE_MIN ?= 95
 .PHONY: poc-test check-rpc-base
 .PHONY: deploy-mocks deploy-mocks-simulate
 .PHONY: deploy-vifi deploy-vifi-simulate deploy-router deploy-router-simulate
+.PHONY: deploy-lens deploy-lens-simulate
 .PHONY: fund-float fund-float-simulate
 .PHONY: enroll-ayc enroll-ayc-simulate create-currency create-currency-simulate
 .PHONY: mint-rwa-fiat seed-ssamm-leg seed-ssamm-leg-simulate
@@ -108,7 +109,8 @@ COVERAGE_MIN ?= 95
 # Every recipe that runs `forge script` builds first, and `compile` says why. The list is the
 # scripts' targets, not a pattern, so a new script target joins it explicitly.
 FORGE_SCRIPT_TARGETS = deploy-mocks deploy-mocks-simulate deploy-vifi deploy-vifi-simulate \
-	deploy-router deploy-router-simulate enroll-ayc enroll-ayc-simulate \
+	deploy-router deploy-router-simulate deploy-lens deploy-lens-simulate \
+	enroll-ayc enroll-ayc-simulate \
 	create-currency create-currency-simulate
 $(FORGE_SCRIPT_TARGETS): compile
 
@@ -389,6 +391,25 @@ deploy-router-simulate: check-password check-sender check-rpc check-core
 
 deploy-router: check-password check-sender check-rpc check-core
 	@$(FORGE) script script/01_Router.s.sol:DeployRouter \
+		$(FORGE_SCRIPT_FLAGS) \
+		--sig "run(address)" $(CORE) \
+		--rpc-url $(RPC_URL) --chain-id $(CHAIN_ID) \
+		--broadcast
+
+# Step 7: the read lens, bound to the live core. No core-side binding and no
+# owner gate: the lens is unprivileged, stateless and replaceable, so any key
+# may deploy it and a redeploy supersedes it. The one free input is CORE,
+# which the script refuses (codeless) before the broadcast.
+#   make deploy-lens-simulate CORE=0x... CHAIN_ID=84532
+#   make deploy-lens          CORE=0x... CHAIN_ID=84532
+deploy-lens-simulate: check-password check-sender check-rpc check-core
+	@$(FORGE) script script/04_Lens.s.sol:DeployLens \
+		$(FORGE_SCRIPT_FLAGS) \
+		--sig "run(address)" $(CORE) \
+		--rpc-url $(RPC_URL) --chain-id $(CHAIN_ID)
+
+deploy-lens: check-password check-sender check-rpc check-core
+	@$(FORGE) script script/04_Lens.s.sol:DeployLens \
 		$(FORGE_SCRIPT_FLAGS) \
 		--sig "run(address)" $(CORE) \
 		--rpc-url $(RPC_URL) --chain-id $(CHAIN_ID) \

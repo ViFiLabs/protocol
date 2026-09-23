@@ -442,7 +442,7 @@ contract AycTest is ForkFixture {
         bytes32 id = _createCurrency("vNGN", PROVISION);
 
         assertEq(meta.currency(id).sU, PROVISION, "the whole provision was booked as escrow, Definition 10");
-        assertEq(meta.cU(id), PROVISION / 2, "of which the zeta buffer is the purse, out of the same deployed float");
+        assertEq(_cU(meta, id), PROVISION / 2, "of which the zeta buffer is the purse, out of the same deployed float");
         assertEq(meta.currency(id).hU, 0, "and the hub is empty, having only been passed through");
         assertEq(_idle(), 0, "and no USDC moved to do it");
         _assertBackingCoversBuckets(_ids(id), "after a genesis funded entirely out of AYC");
@@ -534,7 +534,7 @@ contract AycTest is ForkFixture {
 
         uint256 navBefore = meta.navL();
         uint256 floatBefore = meta.aU();
-        uint256 purseBefore = meta.cU(id);
+        uint256 purseBefore = _cU(meta, id);
 
         // Real appreciation from the real venue, not a mock: sUSDS accrues per second.
         vm.warp(block.timestamp + 30 days);
@@ -545,7 +545,7 @@ contract AycTest is ForkFixture {
 
         uint256 y = meta.markYield();
         assertEq(y, unrecognized, "the mark recognizes exactly the unrecognized gain");
-        assertEq(meta.cU(id) - purseBefore, y, "which lands in the convergence purse, canon's P4 row");
+        assertEq(_cU(meta, id) - purseBefore, y, "which lands in the convergence purse, canon's P4 row");
         assertEq(meta.aU(), floatBefore, "and not in the float, where it used to be immediately drawable");
         assertEq(meta.currency(id).hU, 0, "P4 carries Delta H_U = 0, so the hub is untouched");
         assertEq(meta.navL() - navBefore, y, "navL rises by exactly that and no more");
@@ -681,16 +681,16 @@ contract AycTest is ForkFixture {
         uint256 eB = meta.currency(b).sU + meta.currency(b).hU;
         assertTrue(eA != eB, "not a vacuous split: the two escrows are unequal");
 
-        uint256 purseA = meta.cU(a);
-        uint256 purseB = meta.cU(b);
+        uint256 purseA = _cU(meta, a);
+        uint256 purseB = _cU(meta, b);
         uint256 markedBefore = meta.aycMarked(address(adapter));
         uint256 gain = meta.aycValue() - markedBefore;
 
         uint256 y = meta.markYield();
 
-        assertEq(meta.cU(a) - purseA, Math.mulDiv(gain, eA, eA + eB), "vNGN took its E_U share");
-        assertEq(meta.cU(b) - purseB, Math.mulDiv(gain, eB, eA + eB), "vGHS took its own, not the same one");
-        assertEq((meta.cU(a) - purseA) + (meta.cU(b) - purseB), y, "and the two shares are the whole recognition");
+        assertEq(_cU(meta, a) - purseA, Math.mulDiv(gain, eA, eA + eB), "vNGN took its E_U share");
+        assertEq(_cU(meta, b) - purseB, Math.mulDiv(gain, eB, eA + eB), "vGHS took its own, not the same one");
+        assertEq((_cU(meta, a) - purseA) + (_cU(meta, b) - purseB), y, "and the two shares are the whole recognition");
         assertEq(meta.aycMarked(address(adapter)), markedBefore + y, "the watermark advanced by what was booked");
         assertEq(meta.aycValue() - meta.aycMarked(address(adapter)), gain - y, "the floored remainder is still slack");
         _assertBackingCoversBuckets(_ids(a, b), "after a split mark");
@@ -731,14 +731,14 @@ contract AycTest is ForkFixture {
         meta.deployIdle(_idle());
         vm.warp(block.timestamp + 30 days);
         uint256 gain = meta.aycValue() - meta.aycMarked(address(adapter));
-        uint256 purseA = meta.cU(a);
+        uint256 purseA = _cU(meta, a);
 
         meta.markYield();
 
         uint256 fourTerm = Math.mulDiv(gain, eA, eA + eB);
         uint256 twoTerm = Math.mulDiv(gain, twoTermA, twoTermA + twoTermB);
         assertTrue(fourTerm != twoTerm, "the two weightings must disagree, or this proves nothing");
-        assertEq(meta.cU(a) - purseA, fourTerm, "the share follows the four-term escrow");
+        assertEq(_cU(meta, a) - purseA, fourTerm, "the share follows the four-term escrow");
     }
 
     function test_markYield_recognizesNothingWithNoCurrencyRegistered() public {

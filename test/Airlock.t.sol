@@ -154,10 +154,10 @@ contract AirlockTest is ForkFixture {
         emit log_named_uint("navL() after                                            ", meta.navL());
         emit log_named_uint("  of which A_U", meta.aU());
         emit log_named_uint("  of which H_U", c.hU);
-        emit log_named_uint("  of which C_U", meta.cU(id));
+        emit log_named_uint("  of which C_U", _cU(meta, id));
 
         assertEq(meta.navL(), NAV_L_BEFORE_THE_SPLIT, "the split moved no value: navL is bit-identical");
-        assertEq(meta.cU(id), GENESIS_BUFFER, "and the buffer really did leave the float");
+        assertEq(_cU(meta, id), GENESIS_BUFFER, "and the buffer really did leave the float");
         assertEq(c.hU, 0, "passing through the hub without resting there");
         assertEq(meta.aU(), MAX_DRAW_AFTER_THE_SPLIT, "which is the whole of what came out of A_U");
     }
@@ -203,7 +203,7 @@ contract AirlockTest is ForkFixture {
 
         emit log_named_uint("maxDraw() before the split", MAX_DRAW_BEFORE_THE_SPLIT);
         emit log_named_uint("maxDraw() after           ", meta.maxDraw());
-        emit log_named_uint("C_U, the committed buffer ", meta.cU(id));
+        emit log_named_uint("C_U, the committed buffer ", _cU(meta, id));
 
         assertEq(meta.maxDraw(), MAX_DRAW_AFTER_THE_SPLIT, "the ceiling is the free float alone");
         assertEq(
@@ -215,7 +215,7 @@ contract AirlockTest is ForkFixture {
         meta.drawFloat(drawable);
 
         assertEq(meta.aU(), 0, "the strategy took the whole free float");
-        assertEq(meta.cU(id), GENESIS_BUFFER, "and the committed buffer is untouched by it");
+        assertEq(_cU(meta, id), GENESIS_BUFFER, "and the committed buffer is untouched by it");
         assertEq(meta.maxDraw(), 0, "with nothing further offered");
     }
 
@@ -260,7 +260,7 @@ contract AirlockTest is ForkFixture {
             meta.maxDraw(), MAX_DRAW_AFTER_THE_SPLIT + harvested, "and is drawable once it has come back through H_U"
         );
         assertEq(meta.currency(id).hU, 0, "the hub is empty again");
-        assertEq(meta.cU(id), GENESIS_BUFFER - harvested, "the purse kept exactly the capped remainder");
+        assertEq(_cU(meta, id), GENESIS_BUFFER - harvested, "the purse kept exactly the capped remainder");
         assertEq(IERC20(Addresses.USDC).balanceOf(address(meta)), custodied, "no dollar moved to make any of it true");
     }
 
@@ -281,7 +281,7 @@ contract AirlockTest is ForkFixture {
         MetaVifi.Currency memory c = meta.currency(id);
         GenesisMath.Genesis memory g = GenesisMath.construct(PROVISION * 1e12, c.genesisOr, PREMIUM, BUFFER);
 
-        assertEq(meta.cU(id), g.cU / 1e12, "C_U is GenesisMath's own buffer, floored to 6 dp");
+        assertEq(_cU(meta, id), g.cU / 1e12, "C_U is GenesisMath's own buffer, floored to 6 dp");
         assertEq(c.hU, 0, "H_U = 0: the hub was a corridor, not a destination");
         assertEq(c.sU, PROVISION, "S_U = E_U = Delta^gen_U, the whole provision");
         assertEq(c.sU, g.xR / 1e12 + g.cU / 1e12, "which is the mint leg and the buffer, both rows");
