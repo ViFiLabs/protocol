@@ -55,6 +55,37 @@ library AirlockLib {
     using PoolIdLibrary for PoolKey;
     using StateLibrary for IPoolManager;
 
+    /// @dev The three `PositionManager.modifyLiquidities` batches, each grouped into a struct so
+    /// the helper that builds and encodes it runs in a two-slot frame (`positionManager` and this
+    /// pointer). The ABI encoder for the batch is inline assembly in the optimizer-off, `viaIR`-off
+    /// build `forge coverage` compiles with, and it needs stack headroom its caller does not have
+    /// when the operands are separate arguments.
+    struct MintCall {
+        PoolKey key;
+        int24 lower;
+        int24 upper;
+        uint256 tokenId;
+        uint128 liq;
+        uint256 paid0;
+        uint256 paid1;
+    }
+
+    struct IncreaseCall {
+        PoolKey key;
+        uint256 tokenId;
+        uint128 liq;
+        uint256 paid0;
+        uint256 paid1;
+    }
+
+    struct DecreaseCall {
+        PoolKey key;
+        uint256 tokenId;
+        uint128 liq;
+        uint256 got0;
+        uint256 got1;
+    }
+
     /// @dev Mints one full-range position through v4's `PositionManager` and returns
     /// the ERC-721 it came back as, the liquidity it holds, and what each leg ACTUALLY cost.
     /// `registerCurrency` sizes the parked books off those last two, so they are the point of
@@ -107,7 +138,15 @@ library AirlockLib {
         // reading it here does not depend on nothing else having minted in between.
         tokenId = positionManager.nextTokenId();
 
-        _mintPosition(positionManager, key, lower, upper, tokenId, liq, paid0, paid1);
+        MintCall memory mc;
+        mc.key = key;
+        mc.lower = lower;
+        mc.upper = upper;
+        mc.tokenId = tokenId;
+        mc.liq = liq;
+        mc.paid0 = paid0;
+        mc.paid1 = paid1;
+        _mintPosition(positionManager, mc);
     }
 
     /// @dev The liquidity and per-leg cost of the genesis mint, sized off one `slot0` read. Split
@@ -135,27 +174,18 @@ library AirlockLib {
 
     /// @dev Builds and sends `mintVpamm`'s `MINT_POSITION` batch. Split out for the reason
     /// `_increaseVpamm` is: the caller keeps no batch locals in its frame.
-    function _mintPosition(
-        IPositionManager positionManager,
-        PoolKey memory key,
-        int24 lower,
-        int24 upper,
-        uint256 tokenId,
-        uint128 liq,
-        uint256 paid0,
-        uint256 paid1
-    ) private {
-        IERC20(V4Currency.unwrap(key.currency0)).safeTransfer(address(positionManager), paid0);
-        IERC20(V4Currency.unwrap(key.currency1)).safeTransfer(address(positionManager), paid1);
+    function _mintPosition(IPositionManager positionManager, MintCall memory mc) private {
+        IERC20(V4Currency.unwrap(mc.key.currency0)).safeTransfer(address(positionManager), mc.paid0);
+        IERC20(V4Currency.unwrap(mc.key.currency1)).safeTransfer(address(positionManager), mc.paid1);
 
         bytes memory actions =
             abi.encodePacked(uint8(Actions.MINT_POSITION), uint8(Actions.SETTLE), uint8(Actions.SETTLE));
         bytes[] memory params = new bytes[](3);
         params[0] = abi.encode(
-            key, lower, upper, liq, SafeCast.toUint128(paid0), SafeCast.toUint128(paid1), address(this), bytes("")
+            mc.key, mc.lower, mc.upper, mc.liq, SafeCast.toUint128(mc.paid0), SafeCast.toUint128(mc.paid1), address(this), bytes("")
         );
-        params[1] = abi.encode(key.currency0, paid0, false);
-        params[2] = abi.encode(key.currency1, paid1, false);
+        params[1] = abi.encode(mc.key.currency0, mc.paid0, false);
+        params[2] = abi.encode(mc.key.currency1, mc.paid1, false);
         positionManager.modifyLiquidities(abi.encode(actions, params), block.timestamp);
     }
 
@@ -207,7 +237,13 @@ library AirlockLib {
         (uint128 liq, uint256 paid0, uint256 paid1) = _pushAmounts(poolManager, key, c.ftIsCurrency0, rIn, fIn);
         if (liq == 0) return (0, 0);
 
-        _increaseVpamm(positionManager, key, c.tokenId, liq, paid0, paid1);
+        IncreaseCall memory ic;
+        ic.key = key;
+        ic.tokenId = c.tokenId;
+        ic.liq = liq;
+        ic.paid0 = paid0;
+        ic.paid1 = paid1;
+        _increaseVpamm(positionManager, ic);
 
         (fPaid, rPaid) = c.ftIsCurrency0 ? (paid0, paid1) : (paid1, paid0);
     }
@@ -235,23 +271,16 @@ library AirlockLib {
 
     /// @dev Builds and sends `pushVpamm`'s `INCREASE_LIQUIDITY` batch. Split out so the caller
     /// keeps no batch locals in its frame.
-    function _increaseVpamm(
-        IPositionManager positionManager,
-        PoolKey memory key,
-        uint256 tokenId,
-        uint128 liq,
-        uint256 paid0,
-        uint256 paid1
-    ) private {
-        IERC20(V4Currency.unwrap(key.currency0)).safeTransfer(address(positionManager), paid0);
-        IERC20(V4Currency.unwrap(key.currency1)).safeTransfer(address(positionManager), paid1);
+    function _increaseVpamm(IPositionManager positionManager, IncreaseCall memory ic) private {
+        IERC20(V4Currency.unwrap(ic.key.currency0)).safeTransfer(address(positionManager), ic.paid0);
+        IERC20(V4Currency.unwrap(ic.key.currency1)).safeTransfer(address(positionManager), ic.paid1);
 
         bytes memory actions =
             abi.encodePacked(uint8(Actions.INCREASE_LIQUIDITY), uint8(Actions.SETTLE), uint8(Actions.SETTLE));
         bytes[] memory params = new bytes[](3);
-        params[0] = abi.encode(tokenId, liq, SafeCast.toUint128(paid0), SafeCast.toUint128(paid1), bytes(""));
-        params[1] = abi.encode(key.currency0, paid0, false);
-        params[2] = abi.encode(key.currency1, paid1, false);
+        params[0] = abi.encode(ic.tokenId, ic.liq, SafeCast.toUint128(ic.paid0), SafeCast.toUint128(ic.paid1), bytes(""));
+        params[1] = abi.encode(ic.key.currency0, ic.paid0, false);
+        params[2] = abi.encode(ic.key.currency1, ic.paid1, false);
         positionManager.modifyLiquidities(abi.encode(actions, params), block.timestamp);
     }
 
@@ -295,7 +324,13 @@ library AirlockLib {
         (uint128 liq, uint256 got0, uint256 got1) = _pullAmounts(poolManager, key, c.ftIsCurrency0, rWanted);
         if (liq == 0) return (0, 0);
 
-        _decreaseVpamm(positionManager, key, c.tokenId, liq, got0, got1);
+        DecreaseCall memory dc;
+        dc.key = key;
+        dc.tokenId = c.tokenId;
+        dc.liq = liq;
+        dc.got0 = got0;
+        dc.got1 = got1;
+        _decreaseVpamm(positionManager, dc);
 
         (fGot, rGot) = c.ftIsCurrency0 ? (got0, got1) : (got1, got0);
     }
@@ -324,20 +359,13 @@ library AirlockLib {
 
     /// @dev Builds and sends `_pullVpamm`'s `DECREASE_LIQUIDITY` and two `TAKE`s. Split out so the
     /// caller keeps no batch locals in its frame.
-    function _decreaseVpamm(
-        IPositionManager positionManager,
-        PoolKey memory key,
-        uint256 tokenId,
-        uint128 liq,
-        uint256 got0,
-        uint256 got1
-    ) private {
+    function _decreaseVpamm(IPositionManager positionManager, DecreaseCall memory dc) private {
         bytes memory actions =
             abi.encodePacked(uint8(Actions.DECREASE_LIQUIDITY), uint8(Actions.TAKE), uint8(Actions.TAKE));
         bytes[] memory params = new bytes[](3);
-        params[0] = abi.encode(tokenId, liq, SafeCast.toUint128(got0), SafeCast.toUint128(got1), bytes(""));
-        params[1] = abi.encode(key.currency0, address(this), got0);
-        params[2] = abi.encode(key.currency1, address(this), got1);
+        params[0] = abi.encode(dc.tokenId, dc.liq, SafeCast.toUint128(dc.got0), SafeCast.toUint128(dc.got1), bytes(""));
+        params[1] = abi.encode(dc.key.currency0, address(this), dc.got0);
+        params[2] = abi.encode(dc.key.currency1, address(this), dc.got1);
         positionManager.modifyLiquidities(abi.encode(actions, params), block.timestamp);
     }
 
