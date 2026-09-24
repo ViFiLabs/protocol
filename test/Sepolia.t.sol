@@ -210,8 +210,7 @@ contract SepoliaDeploymentTest is Test {
         hook = _deployHookFor(SSAMM_A);
         id = factory.createCurrency(
             ViFiFactory.CurrencyParams({
-                name: "ViFi NGN",
-                symbol: "vNGN",
+                code: "NGN",
                 rwaFiat: address(fiat),
                 rateSource: address(rateSource),
                 issuer: issuer,

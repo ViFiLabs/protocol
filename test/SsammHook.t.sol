@@ -269,7 +269,7 @@ contract SsammHookTest is ForkFixture {
 
         // The real FT, not a mock: its 18 decimals are the left half of the decimal gap the
         // hook has to cross, and `metaVifi` is this test so the legs can be minted.
-        ft = new FT("ViFi NGN", "vNGN", address(this));
+        ft = new FT("FT-NGN", "NGNV", address(this));
         (key, ftIsCurrency0) = _keyFor(hook, address(ft), Addresses.CNGN, TICK_SPACING);
         id = key.toId();
         // The hook binds itself here, through its own `beforeInitialize`. There is no separate

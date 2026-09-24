@@ -59,7 +59,7 @@ contract RegistryTest is ForkFixture {
     /// rather than hand back a struct of zero addresses that would silently pass through as
     /// a real, empty currency.
     function test_currency_revertsForUnregisteredId() public {
-        bytes32 id = keccak256("NGN");
+        bytes32 id = keccak256("NOPE");
         vm.expectRevert(abi.encodeWithSelector(MetaVifi.UnknownCurrency.selector, id));
         metaVifi.currency(id);
     }
@@ -73,7 +73,7 @@ contract RegistryTest is ForkFixture {
     /// reads slot0 through `extsload`, which does not revert for an uninitialised pool and
     /// would hand back a silent zero. Only the explicit guard makes all four fail alike.
     function test_idViews_revertForUnregisteredId() public {
-        bytes32 id = keccak256("NGN");
+        bytes32 id = keccak256("NOPE");
 
         // The ratios live on the lens now, so the refusals are the lens's to make: it reads the
         // entry, and an unregistered id reverts out of `_currency` before any arithmetic.

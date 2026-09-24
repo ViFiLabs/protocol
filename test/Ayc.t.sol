@@ -104,25 +104,24 @@ contract AycTest is ForkFixture {
 
     function _createNgn() internal returns (bytes32) {
         _fillFloat(GENESIS_FLOAT);
-        return _createCurrency("vNGN", PROVISION);
+        return _createCurrency("NGN", PROVISION);
     }
 
     /// @dev One mined hook per currency: `BaseCustomCurve` binds a single `PoolKey`, so the
     /// second currency here cannot reuse the first's. `hook` keeps the most recent, which is
     /// all this suite ever reads it for.
-    function _createCurrency(string memory symbol, uint256 provision) internal returns (bytes32) {
-        return _createCurrency(symbol, provision, GAMMA);
+    function _createCurrency(string memory code, uint256 provision) internal returns (bytes32) {
+        return _createCurrency(code, provision, GAMMA);
     }
 
     /// @dev Fee-bearing variant. The two-term/four-term `E_U` split below is invisible at
     /// `GAMMA = 0`, so a test that can tell them apart needs a currency that actually accrues
     /// `Q_U`/`B_U`.
-    function _createCurrency(string memory symbol, uint256 provision, uint256 gamma_) internal returns (bytes32) {
+    function _createCurrency(string memory code, uint256 provision, uint256 gamma_) internal returns (bytes32) {
         hook = _deployHookFor(SSAMM_A);
         return factory.createCurrency(
             ViFiFactory.CurrencyParams({
-                name: string.concat("ViFi ", symbol),
-                symbol: symbol,
+                code: code,
                 rwaFiat: Addresses.CNGN,
                 rateSource: rateSource,
                 issuer: issuer,
@@ -310,15 +309,15 @@ contract AycTest is ForkFixture {
     /// so deploying it does not make the bucket become the venue's balance.
     function test_deployIdle_leavesEveryBucketWhereItWas() public {
         bytes32 a = _createNgn();
-        bytes32 b = _createCurrency("vGHS", PROVISION_2);
+        bytes32 b = _createCurrency("GHS", PROVISION_2);
         uint256 sABefore = meta.currency(a).sU;
         uint256 sBBefore = meta.currency(b).sU;
         uint256 floatBefore = meta.aU();
 
         meta.deployIdle(_idle());
 
-        assertEq(meta.currency(a).sU, sABefore, "vNGN's escrow is untouched");
-        assertEq(meta.currency(b).sU, sBBefore, "vGHS's escrow is untouched");
+        assertEq(meta.currency(a).sU, sABefore, "NGN's escrow is untouched");
+        assertEq(meta.currency(b).sU, sBBefore, "GHS's escrow is untouched");
         assertApproxEqAbs(meta.aU(), floatBefore, 2, "the float moves only by the venue's rounding, not by the amount");
         assertEq(_idle(), 0, "and yet every idle dollar really did leave");
     }
@@ -440,7 +439,7 @@ contract AycTest is ForkFixture {
         meta.deployIdle(_idle());
         assertEq(_idle(), 0, "every dollar is in the venue before the currency exists");
 
-        bytes32 id = _createCurrency("vNGN", PROVISION);
+        bytes32 id = _createCurrency("NGN", PROVISION);
 
         assertEq(meta.currency(id).sU, PROVISION, "the whole provision was booked as escrow, Definition 10");
         assertEq(_cU(meta, id), PROVISION / 2, "of which the zeta buffer is the purse, out of the same deployed float");
@@ -497,7 +496,7 @@ contract AycTest is ForkFixture {
         meta.deployIdle(_idle() / 2);
         _assertBackingCoversBuckets(_ids(a), "after deployIdle");
 
-        bytes32 b = _createCurrency("vGHS", PROVISION_2);
+        bytes32 b = _createCurrency("GHS", PROVISION_2);
         _assertBackingCoversBuckets(_ids(a, b), "after a second genesis");
 
         _mint(b, MINT_IN_2);
@@ -674,7 +673,7 @@ contract AycTest is ForkFixture {
     /// remainder rather than zero.
     function test_markYield_splitsAcrossCurrenciesInProportionToEu() public {
         bytes32 a = _createNgn();
-        bytes32 b = _createCurrency("vGHS", PROVISION_2);
+        bytes32 b = _createCurrency("GHS", PROVISION_2);
         meta.deployIdle(25_000e6);
         vm.warp(block.timestamp + 30 days);
 
@@ -689,8 +688,8 @@ contract AycTest is ForkFixture {
 
         uint256 y = meta.markYield();
 
-        assertEq(_cU(meta, a) - purseA, Math.mulDiv(gain, eA, eA + eB), "vNGN took its E_U share");
-        assertEq(_cU(meta, b) - purseB, Math.mulDiv(gain, eB, eA + eB), "vGHS took its own, not the same one");
+        assertEq(_cU(meta, a) - purseA, Math.mulDiv(gain, eA, eA + eB), "NGN took its E_U share");
+        assertEq(_cU(meta, b) - purseB, Math.mulDiv(gain, eB, eA + eB), "GHS took its own, not the same one");
         assertEq((_cU(meta, a) - purseA) + (_cU(meta, b) - purseB), y, "and the two shares are the whole recognition");
         assertEq(meta.aycMarked(address(adapter)), markedBefore + y, "the watermark advanced by what was booked");
         assertEq(meta.aycValue() - meta.aycMarked(address(adapter)), gain - y, "the floored remainder is still slack");
@@ -715,8 +714,8 @@ contract AycTest is ForkFixture {
     /// diverge -- with equal volume the bias cancels and this test would pass either way.
     function test_markYield_splitsByTheFourTermEscrowNotTheTwoTermOne() public {
         _fillFloat(GENESIS_FLOAT);
-        bytes32 a = _createCurrency("vFEE", PROVISION, 0.003e18); // gamma = 30bps
-        bytes32 b = _createCurrency("vGHS", PROVISION_2, 0.003e18);
+        bytes32 a = _createCurrency("FEE", PROVISION, 0.003e18); // gamma = 30bps
+        bytes32 b = _createCurrency("GHS", PROVISION_2, 0.003e18);
         _mint(a, 40_000e6); // deliberately lopsided, so Q_U/B_U diverge
         _mint(b, 4_000e6);
 

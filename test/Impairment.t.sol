@@ -139,11 +139,11 @@ contract ImpairmentTest is ForkFixture {
 
     function _createNgn() internal returns (bytes32) {
         _fillFloat(GENESIS_FLOAT);
-        return _createCurrency("vNGN", PROVISION, GAMMA);
+        return _createCurrency("NGN", PROVISION, GAMMA);
     }
 
-    function _createCurrency(string memory symbol, uint256 provision, uint256 gamma_) internal returns (bytes32) {
-        return _createCurrency(symbol, provision, gamma_, ALPHA_BPS);
+    function _createCurrency(string memory code, uint256 provision, uint256 gamma_) internal returns (bytes32) {
+        return _createCurrency(code, provision, gamma_, ALPHA_BPS);
     }
 
     /// @dev One mined hook per currency: `BaseCustomCurve` binds a single `PoolKey`, so a second
@@ -151,15 +151,14 @@ contract ImpairmentTest is ForkFixture {
     /// invisible at the fixture default of zero; `alphaBps` is one because `B_U` is empty at the
     /// fixture default of `alpha = 1`, and the Vault claim has to be shown stepping OVER a
     /// non-empty `B_U` rather than over an absent one.
-    function _createCurrency(string memory symbol, uint256 provision, uint256 gamma_, uint256 alphaBps_)
+    function _createCurrency(string memory code, uint256 provision, uint256 gamma_, uint256 alphaBps_)
         internal
         returns (bytes32)
     {
         hook = _deployHookFor(SSAMM_A);
         return factory.createCurrency(
             ViFiFactory.CurrencyParams({
-                name: string.concat("ViFi ", symbol),
-                symbol: symbol,
+                code: code,
                 rwaFiat: Addresses.CNGN,
                 rateSource: rateSource,
                 issuer: issuer,
@@ -341,7 +340,7 @@ contract ImpairmentTest is ForkFixture {
     /// side of that is mocked.
     function test_markYield_slackAbsorbsALossInsideItAndBooksNothing() public {
         bytes32 a = _createNgn();
-        bytes32 b = _createCurrency("vGHS", PROVISION_2, GAMMA);
+        bytes32 b = _createCurrency("GHS", PROVISION_2, GAMMA);
         bytes32[] memory ids = _ids(a, b);
         _fixtureWithSlack(ids);
 
@@ -396,7 +395,7 @@ contract ImpairmentTest is ForkFixture {
     /// are not the ones that catch it.
     function test_markYield_sendsTheFirstUnitPastTheSlackToTheFloat() public {
         _fillFloat(GENESIS_FLOAT);
-        bytes32 id = _createCurrency("vFEE", PROVISION, GAMMA_30BPS);
+        bytes32 id = _createCurrency("FEE", PROVISION, GAMMA_30BPS);
         bytes32[] memory ids = _ids(id);
         _mint(id, MINT_IN);
         MetaVifi.Currency memory c = meta.currency(id);
@@ -501,7 +500,7 @@ contract ImpairmentTest is ForkFixture {
     /// the same blind spot the four-term escrow fix at `00e1ef7` closed.
     function test_theBooksStayTightAcrossEveryPathThatMovesMoney() public {
         _fillFloat(GENESIS_FLOAT);
-        bytes32 id = _createCurrency("vFEE", PROVISION, 0.003e18); // gamma = 30bps
+        bytes32 id = _createCurrency("FEE", PROVISION, 0.003e18); // gamma = 30bps
         bytes32[] memory ids = _ids(id);
         address venue = address(adapter);
         assertEq(_mU(ids), _idle() + meta.aycMarked(venue), "tight after a fee-bearing genesis");
@@ -579,8 +578,8 @@ contract ImpairmentTest is ForkFixture {
     /// be untouched.
     function _fixtureWithEveryStageFunded() internal returns (bytes32 a, bytes32 b) {
         _fillFloat(GENESIS_FLOAT);
-        a = _createCurrency("vNGN", PROVISION, GAMMA_30BPS, ALPHA_60PCT);
-        b = _createCurrency("vGHS", PROVISION_2, GAMMA_30BPS, ALPHA_60PCT);
+        a = _createCurrency("NGN", PROVISION, GAMMA_30BPS, ALPHA_60PCT);
+        b = _createCurrency("GHS", PROVISION_2, GAMMA_30BPS, ALPHA_60PCT);
         _seed(a);
         _seed(b);
         _mint(a, MINT_IN); // the fee legs: Q_U and B_U
@@ -742,8 +741,8 @@ contract ImpairmentTest is ForkFixture {
         uint256 tookA = hubA - meta.currency(a).hU;
         uint256 tookB = hubB - meta.currency(b).hU;
         assertEq(tookA + tookB, fromHub, "the stage absorbed exactly what it was handed");
-        assertApproxEqAbs(tookA, Math.mulDiv(fromHub, eA, eA + eB), 1, "vNGN paid its E_U share");
-        assertApproxEqAbs(tookB, Math.mulDiv(fromHub, eB, eA + eB), 1, "vGHS paid its E_U share");
+        assertApproxEqAbs(tookA, Math.mulDiv(fromHub, eA, eA + eB), 1, "NGN paid its E_U share");
+        assertApproxEqAbs(tookB, Math.mulDiv(fromHub, eB, eA + eB), 1, "GHS paid its E_U share");
         assertGt(tookA, tookB, "the larger escrow carried more of the loss");
         assertTrue(tookA != fromHub / 2, "and NOT a 50/50, which is what a hub-weighted split would be");
     }
@@ -830,7 +829,7 @@ contract ImpairmentTest is ForkFixture {
     /// distinguish "booked back exactly" from "booked back nearly".
     function test_markYield_marksTheWatermarkDownSoTheRecoveryIsIncomeAgain() public {
         _fillFloat(GENESIS_FLOAT);
-        bytes32 id = _createCurrency("vNGN", PROVISION, GAMMA_30BPS, ALPHA_60PCT);
+        bytes32 id = _createCurrency("NGN", PROVISION, GAMMA_30BPS, ALPHA_60PCT);
         bytes32[] memory ids = _ids(id);
         meta.deployIdle(_idle());
         assertEq(_mU(ids), meta.aycMarked(address(adapter)), "tight books, so the loss is the residual");

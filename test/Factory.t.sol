@@ -202,8 +202,7 @@ contract FactoryTest is ForkFixture {
     function _create(uint256 provision, uint256 premium, uint256 buffer, SSAMMHook h) internal returns (bytes32) {
         return factory.createCurrency(
             ViFiFactory.CurrencyParams({
-                name: "ViFi NGN",
-                symbol: "vNGN",
+                code: "NGN",
                 rwaFiat: Addresses.CNGN,
                 rateSource: rateSource,
                 issuer: issuer,
@@ -252,23 +251,22 @@ contract FactoryTest is ForkFixture {
         return PoolIdLibrary.toId(c.ssammKey);
     }
 
-    /// @dev A currency that differs from `_createNgn`'s only in its symbol and its A^ss.
-    /// The registry id is `keccak256(symbol)`, so a second currency needs its own; the
+    /// @dev A currency that differs from `_createNgn`'s only in its code and its A^ss.
+    /// The registry id is `keccak256(code)`, so a second currency needs its own; the
     /// provision is the small one because these tests are about the parameter, not the
     /// genesis, and several have to fit inside one float.
-    function _createWithA(string memory symbol, uint256 a) internal returns (bytes32) {
-        return _createWithA(symbol, a, _deployHookFor(a));
+    function _createWithA(string memory code, uint256 a) internal returns (bytes32) {
+        return _createWithA(code, a, _deployHookFor(a));
     }
 
     /// @dev The A^ss the FACTORY is handed and the A^ss the hook was MINED at are separate
     /// arguments here, and the refusal tests need them to differ: `_deployHookFor(0)` cannot
     /// mine at all -- `SSAMMHook`'s own constructor refuses a zero amplification -- so a test
     /// of the factory's range check has to hand a valid hook and an invalid parameter.
-    function _createWithA(string memory symbol, uint256 a, SSAMMHook h) internal returns (bytes32) {
+    function _createWithA(string memory code, uint256 a, SSAMMHook h) internal returns (bytes32) {
         return factory.createCurrency(
             ViFiFactory.CurrencyParams({
-                name: "ViFi Other",
-                symbol: symbol,
+                code: code,
                 rwaFiat: Addresses.CNGN,
                 rateSource: rateSource,
                 issuer: issuer,
@@ -291,11 +289,10 @@ contract FactoryTest is ForkFixture {
     /// between `createCurrency` and `seedCurrencyStableLeg` — which the pinned Chainlink feed cannot
     /// do. `PREMIUM` is not reused: `I_R` has to sit under Proposition 7(iii)'s ceiling
     /// against THIS `O_R`, so both are passed together.
-    function _createWithRate(string memory symbol, address rateSource_, uint256 premium) internal returns (bytes32) {
+    function _createWithRate(string memory code, address rateSource_, uint256 premium) internal returns (bytes32) {
         return factory.createCurrency(
             ViFiFactory.CurrencyParams({
-                name: "ViFi Other",
-                symbol: symbol,
+                code: code,
                 rwaFiat: Addresses.CNGN,
                 rateSource: rateSource_,
                 issuer: issuer,
@@ -317,19 +314,18 @@ contract FactoryTest is ForkFixture {
     /// @dev A currency whose ssAMM counter leg is something other than cNGN. Only the
     /// decimal-gap tests use it; `createCurrency` never moves a unit of `rwaFiat`, so the
     /// leg needs no balance and no minting.
-    function _createWithFiat(string memory symbol, address rwaFiat) internal returns (bytes32) {
-        return _createWithFiat(symbol, rwaFiat, _deployHookFor(SSAMM_A));
+    function _createWithFiat(string memory code, address rwaFiat) internal returns (bytes32) {
+        return _createWithFiat(code, rwaFiat, _deployHookFor(SSAMM_A));
     }
 
     /// @dev The same currency on a hook the caller already holds. Only
     /// `test_createCurrency_pricesAndSeedsOnTheScaleTheHookFroze` needs it: its fiat leg
     /// answers `decimals()` differently to the hook than to anyone else, so the leg cannot be
     /// constructed until the hook it must recognise exists.
-    function _createWithFiat(string memory symbol, address rwaFiat, SSAMMHook h) internal returns (bytes32) {
+    function _createWithFiat(string memory code, address rwaFiat, SSAMMHook h) internal returns (bytes32) {
         return factory.createCurrency(
             ViFiFactory.CurrencyParams({
-                name: "ViFi Other",
-                symbol: symbol,
+                code: code,
                 rwaFiat: rwaFiat,
                 rateSource: rateSource,
                 issuer: issuer,
@@ -351,11 +347,10 @@ contract FactoryTest is ForkFixture {
     /// @dev A currency on a hook the caller names outright, valid or not. The permission-bit
     /// and already-bound refusals are the only tests that want one: every other builder mines
     /// its own and there is no way to reach those two branches through them.
-    function _createOnHook(string memory symbol, address ssammHook) internal returns (bytes32) {
+    function _createOnHook(string memory code, address ssammHook) internal returns (bytes32) {
         return factory.createCurrency(
             ViFiFactory.CurrencyParams({
-                name: "ViFi Other",
-                symbol: symbol,
+                code: code,
                 rwaFiat: Addresses.CNGN,
                 rateSource: rateSource,
                 issuer: issuer,
@@ -589,7 +584,7 @@ contract FactoryTest is ForkFixture {
     /// so that no such confusion produces the right total by accident.
     function test_navL_sumsEveryRegisteredCurrency() public {
         bytes32 first = _createNgn();
-        bytes32 second = _createWithA("vNGN2", SSAMM_A);
+        bytes32 second = _createWithA("NGN2", SSAMM_A);
 
         assertEq(meta.currencyIds(0), first, "both ids are enumerable");
         assertEq(meta.currencyIds(1), second, "in registration order");
@@ -722,7 +717,7 @@ contract FactoryTest is ForkFixture {
         bool fixtureFtFirst = address(meta.currency(_createNgn()).ft) < Addresses.CNGN;
 
         for (uint256 i = 0; i < 32; i++) {
-            MetaVifi.Currency memory c = meta.currency(_createWithA(string.concat("vMIRROR", vm.toString(i)), SSAMM_A));
+            MetaVifi.Currency memory c = meta.currency(_createWithA(string.concat("MIRROR", vm.toString(i)), SSAMM_A));
             bool ftFirst = address(c.ft) < Addresses.CNGN;
             if (ftFirst == fixtureFtFirst) continue;
 
@@ -751,7 +746,7 @@ contract FactoryTest is ForkFixture {
     /// sort. A factory that hard-coded the 6-dp correction opens this pool twelve orders out.
     function test_createCurrency_opensTheSsammAtUnitParityWhenTheLegsShareDecimals() public {
         address fiat18 = address(new Fiat18());
-        MetaVifi.Currency memory c = meta.currency(_createWithFiat("vF18", fiat18));
+        MetaVifi.Currency memory c = meta.currency(_createWithFiat("F18", fiat18));
 
         (uint160 sqrtPriceX96, int24 tick,,) = StateLibrary.getSlot0(IPoolManager(Addresses.POOL_MANAGER), _ssammId(c));
         assertEq(sqrtPriceX96, SQRT_PRICE_1_TO_1, "no decimal gap: value parity is unit parity");
@@ -766,7 +761,7 @@ contract FactoryTest is ForkFixture {
         SSAMMHook h = _deployHookFor(SSAMM_A);
         address fiat24 = address(new Token24());
         vm.expectRevert(abi.encodeWithSelector(SSAMMHook.UnsupportedDecimals.selector, fiat24, uint8(24)));
-        _createWithFiat("vF24", fiat24, h);
+        _createWithFiat("F24", fiat24, h);
     }
 
     /// @dev A^ss is operator-supplied and now enters a curve nothing else bounds. Curve's
@@ -778,8 +773,8 @@ contract FactoryTest is ForkFixture {
     /// @dev Both edges are exercised for real, not just refused: an off-by-one bound that
     /// rejected A = 1 or A = 999_999 would be invisible to the refusal tests alone.
     function test_createCurrency_acceptsBothEdgesOfTheAmplificationRange() public {
-        bytes32 low = _createWithA("vLOW", SSAMM_A_MIN);
-        bytes32 high = _createWithA("vHIG", SSAMM_A_MAX);
+        bytes32 low = _createWithA("LOW", SSAMM_A_MIN);
+        bytes32 high = _createWithA("HIG", SSAMM_A_MAX);
         assertEq(_hookOf(low).amplification(), SSAMM_A_MIN, "A = 1 is admitted");
         assertEq(_hookOf(high).amplification(), SSAMM_A_MAX, "A = 999_999 is admitted");
     }
@@ -791,13 +786,13 @@ contract FactoryTest is ForkFixture {
     function test_createCurrency_refusesAZeroAmplification() public {
         SSAMMHook h = _deployHookFor(SSAMM_A);
         vm.expectRevert(abi.encodeWithSelector(ViFiFactory.AmplificationOutOfRange.selector, uint256(0)));
-        _createWithA("vZER", 0, h);
+        _createWithA("ZER", 0, h);
     }
 
     function test_createCurrency_refusesAnAmplificationAtCurvesCeiling() public {
         SSAMMHook h = _deployHookFor(SSAMM_A);
         vm.expectRevert(abi.encodeWithSelector(ViFiFactory.AmplificationOutOfRange.selector, SSAMM_A_CEILING));
-        _createWithA("vBIG", SSAMM_A_CEILING, h);
+        _createWithA("BIG", SSAMM_A_CEILING, h);
     }
 
     /// @dev `f^ss` is registration-fixed at zero and the hook that replaced Curve
@@ -810,8 +805,7 @@ contract FactoryTest is ForkFixture {
         vm.expectRevert(abi.encodeWithSelector(ViFiFactory.SsammFeeUnsupported.selector, fee));
         factory.createCurrency(
             ViFiFactory.CurrencyParams({
-                name: "ViFi Fee",
-                symbol: "vFEE",
+                code: "FEE",
                 rwaFiat: Addresses.CNGN,
                 rateSource: rateSource,
                 issuer: issuer,
@@ -848,8 +842,7 @@ contract FactoryTest is ForkFixture {
         vm.expectRevert(abi.encodeWithSelector(ViFiFactory.VpammFeeUnsupported.selector, fee));
         factory.createCurrency(
             ViFiFactory.CurrencyParams({
-                name: "ViFi VPAMM Fee",
-                symbol: "vVPF",
+                code: "VPF",
                 rwaFiat: Addresses.CNGN,
                 rateSource: rateSource,
                 issuer: issuer,
@@ -892,7 +885,7 @@ contract FactoryTest is ForkFixture {
                 _ssammHookFlags()
             )
         );
-        _createOnHook("vBIT", cleared);
+        _createOnHook("BIT", cleared);
 
         address added = address(uint160(mined) | uint160(Hooks.AFTER_SWAP_FLAG));
         vm.expectRevert(
@@ -903,7 +896,7 @@ contract FactoryTest is ForkFixture {
                 _ssammHookFlags()
             )
         );
-        _createOnHook("vBI2", added);
+        _createOnHook("BI2", added);
     }
 
     /// @dev Zero is the same refusal and the one that most needs naming: `address(0)` in a
@@ -916,7 +909,7 @@ contract FactoryTest is ForkFixture {
                 ViFiFactory.HookPermissionsMismatch.selector, address(0), uint160(0), _ssammHookFlags()
             )
         );
-        _createOnHook("vNIL", address(0));
+        _createOnHook("NIL", address(0));
     }
 
     /// @dev A hook serves ONE pool. `BaseCustomAccounting` binds its `PoolKey` one-shot and
@@ -951,7 +944,7 @@ contract FactoryTest is ForkFixture {
                 abi.encodeWithSelector(Hooks.HookCallFailed.selector)
             )
         );
-        _createOnHook("vTKN", address(taken));
+        _createOnHook("TKN", address(taken));
     }
 
     /// @dev The registry's own bookkeeping: the id is enumerable (what `navL()` walks) and the
@@ -965,6 +958,24 @@ contract FactoryTest is ForkFixture {
         assertEq(c.premium, PREMIUM, "I_R recorded");
         assertEq(c.buffer, BUFFER, "zeta recorded");
         assertEq(address(c.rateSource), rateSource, "the currency's own rate source");
+    }
+
+    /// @dev ONE INPUT PRODUCES BOTH LEGS' METADATA AND THE REGISTRY ID, so this asserts the
+    /// whole derivation in one place: `code = "NGN"` deploys `FT-NGN`/`NGNV` against
+    /// `RT-NGN`/`rNGNV` and keys the registry at `keccak256("NGN")`.
+    /// @dev IT IS THE ONLY TEST THAT READS THE ERC-20 METADATA AT ALL, and it is worth a test
+    /// because the pair is the only part of a currency a holder or a block explorer ever sees
+    /// by name. A leg named after the other one, an `r` prefix or a `V` suffix dropped from
+    /// one side, or an id that stopped tracking the code would leave every other assertion in
+    /// this suite green -- they all address a currency by the `bytes32` the factory hands back.
+    function test_createCurrency_namesBothLegsFromTheCode() public {
+        bytes32 id = _createNgn();
+        assertEq(id, keccak256("NGN"), "the id is the code, hashed");
+        MetaVifi.Currency memory c = meta.currency(id);
+        assertEq(c.ft.name(), "FT-NGN", "FT name");
+        assertEq(c.ft.symbol(), "NGNV", "FT symbol");
+        assertEq(c.rt.name(), "RT-NGN", "RT name");
+        assertEq(c.rt.symbol(), "rNGNV", "RT symbol");
     }
 
     /// @dev Proposition 7(iii) / Remark 6: "a premium so large that the parallel market
@@ -1038,7 +1049,7 @@ contract FactoryTest is ForkFixture {
         GenesisMath.Genesis memory g;
         vm.prank(issuer);
         vm.expectRevert(MetaVifi.NotFactory.selector);
-        meta.registerCurrency(keccak256("vNGN"), c, g, THETA_MIN);
+        meta.registerCurrency(keccak256("NGN"), c, g, THETA_MIN);
     }
 
     /// @dev `registerCurrency` is handed `ft`, `rt`, `vpammKey` and `ftIsCurrency0` as four
@@ -1069,7 +1080,7 @@ contract FactoryTest is ForkFixture {
         IPoolManager(Addresses.POOL_MANAGER).initialize(decoy, SQRT_PRICE_1_TO_1);
         c.vpammKey = decoy;
 
-        bytes32 other = keccak256("vGHS");
+        bytes32 other = keccak256("GHS");
         vm.prank(address(factory));
         vm.expectRevert(abi.encodeWithSelector(MetaVifi.KeyMismatch.selector, other));
         meta.registerCurrency(other, c, g, THETA_MIN);
@@ -1088,7 +1099,7 @@ contract FactoryTest is ForkFixture {
 
         c.ftIsCurrency0 = !c.ftIsCurrency0;
 
-        bytes32 other = keccak256("vGHS");
+        bytes32 other = keccak256("GHS");
         vm.prank(address(factory));
         vm.expectRevert(abi.encodeWithSelector(MetaVifi.KeyMismatch.selector, other));
         meta.registerCurrency(other, c, g, THETA_MIN);
@@ -1117,7 +1128,7 @@ contract FactoryTest is ForkFixture {
             hooks: IHooks(address(_hookOf(id)))
         });
 
-        bytes32 other = keccak256("vGHS");
+        bytes32 other = keccak256("GHS");
         vm.prank(address(factory));
         vm.expectRevert(abi.encodeWithSelector(MetaVifi.KeyMismatch.selector, other));
         meta.registerCurrency(other, c, g, THETA_MIN);
@@ -1135,7 +1146,7 @@ contract FactoryTest is ForkFixture {
 
         c.ssammKey.hooks = IHooks(address(0));
 
-        bytes32 other = keccak256("vGHS");
+        bytes32 other = keccak256("GHS");
         vm.prank(address(factory));
         vm.expectRevert(abi.encodeWithSelector(MetaVifi.KeyMismatch.selector, other));
         meta.registerCurrency(other, c, g, THETA_MIN);
@@ -1151,7 +1162,7 @@ contract FactoryTest is ForkFixture {
         bytes32 id = _createNgn();
         MetaVifi.Currency memory c = meta.currency(id);
         GenesisMath.Genesis memory g = GenesisMath.construct(PROVISION_WAD, _oR(meta, id), PREMIUM, BUFFER);
-        bytes32 other = keccak256("vGHS");
+        bytes32 other = keccak256("GHS");
 
         c.ssammKey.tickSpacing = SSAMM_TICK_SPACING + 1;
         vm.prank(address(factory));
@@ -1255,7 +1266,7 @@ contract FactoryTest is ForkFixture {
         // answer, and one hook serves one pool, so it cannot be a fixture-wide address.
         SSAMMHook hook = _deployHookFor(SSAMM_A);
         TwoFacedFiat fiat = new TwoFacedFiat(address(hook));
-        bytes32 id = _createWithFiat("vFROZE", address(fiat), hook);
+        bytes32 id = _createWithFiat("FROZE", address(fiat), hook);
         MetaVifi.Currency memory c = meta.currency(id);
         PoolId ssammId = _ssammId(c);
         bool ftFirst = address(c.ft) < address(fiat);
@@ -1302,7 +1313,7 @@ contract FactoryTest is ForkFixture {
     /// in both directions while both endpoints stay feasible.
     function test_seedCurrencyStableLeg_seedsTheGenesisLegAfterTheRateFalls() public {
         ControlledRateSource src = new ControlledRateSource(1_000e18);
-        bytes32 id = _createWithRate("vDOWN", address(src), 50e18);
+        bytes32 id = _createWithRate("DOWN", address(src), 50e18);
         MetaVifi.Currency memory c = meta.currency(id);
         uint256 wF = c.ft.balanceOf(issuer);
         fundCNGN(issuer, wF / 1e12);
@@ -1327,7 +1338,7 @@ contract FactoryTest is ForkFixture {
     /// this is the half that shows the fix is not merely rounding.
     function test_seedCurrencyStableLeg_seedsTheGenesisLegAfterTheRateRises() public {
         ControlledRateSource src = new ControlledRateSource(1_000e18);
-        bytes32 id = _createWithRate("vUP", address(src), 50e18);
+        bytes32 id = _createWithRate("UP", address(src), 50e18);
         MetaVifi.Currency memory c = meta.currency(id);
         uint256 wF = c.ft.balanceOf(issuer);
         fundCNGN(issuer, wF / 1e12);
@@ -1354,7 +1365,7 @@ contract FactoryTest is ForkFixture {
     /// `seedCurrencyStableLeg` was the one step on the construction path that did not.
     function test_seedCurrencyStableLeg_scalesTheFiatLegToTheCounterLegsDecimals() public {
         address fiat18 = address(new Fiat18());
-        bytes32 id = _createWithFiat("vF18", fiat18);
+        bytes32 id = _createWithFiat("F18", fiat18);
         MetaVifi.Currency memory c = meta.currency(id);
         uint256 wF = c.ft.balanceOf(issuer);
         deal(fiat18, issuer, wF, true);
@@ -1400,8 +1411,7 @@ contract FactoryTest is ForkFixture {
         address flatRate = address(new ControlledRateSource(1e18));
         bytes32 id = factory.createCurrency(
             ViFiFactory.CurrencyParams({
-                name: "ViFi ZZZ",
-                symbol: "vZZZ",
+                code: "ZZZ",
                 rwaFiat: Addresses.CNGN,
                 rateSource: flatRate,
                 issuer: issuer,

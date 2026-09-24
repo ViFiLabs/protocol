@@ -28,7 +28,7 @@ import {HookMiner} from "v4-periphery/test/shared/HookMiner.sol";
 /// the genesis `W_F` paired against `rwaFiat`.
 /// @dev `ROUTE_IN` is deliberately far under `EXPAND_IN` (the vpAMM-only fixtures' 10,000
 /// USDC): the genesis ssAMM seed here is worth only the Issuer's 10% leg
-/// (`GenesisMath.Genesis.wF`, ~251,939,534 vNGN paired 1:1 against ~251,939,534 cNGN -- roughly
+/// (`GenesisMath.Genesis.wF`, ~251,939,534 NGN paired 1:1 against ~251,939,534 cNGN -- roughly
 /// $189,000 a side at the genesis rate, measured off `hook.reserves`), and `usdcToFiat` sells
 /// the WHOLE of `expansion`'s output into it in one exact-input trade. Measured on this fixture
 /// by bisection: 7,519,531 USDC still prices, 7,539,062 does not --
@@ -93,7 +93,7 @@ contract RouteTest is ForkFixture {
         vm.stopPrank();
     }
 
-    /// @dev Registers vNGN AND seeds its ssAMM -- unlike the vpAMM-only fixtures this one is
+    /// @dev Registers NGN AND seeds its ssAMM -- unlike the vpAMM-only fixtures this one is
     /// based on, every test here drives a real ssAMM hop, so a currency with an unpriceable
     /// (empty) ssAMM is not a fixture any test below could use.
     /// @dev One mined hook per currency: `BaseCustomCurve` binds a single `PoolKey`, so a
@@ -110,8 +110,7 @@ contract RouteTest is ForkFixture {
         hook = _deployHookFor(SSAMM_A);
         id = factory.createCurrency(
             ViFiFactory.CurrencyParams({
-                name: "ViFi vNGN",
-                symbol: "vNGN",
+                code: "NGN",
                 rwaFiat: Addresses.CNGN,
                 rateSource: rateSource,
                 issuer: issuer,
@@ -284,7 +283,7 @@ contract RouteTest is ForkFixture {
     /// the principal, not a few thousand raw units.
     /// @dev MEASURES THE USDC LEG ONLY, not the user's whole position. `contraction` also
     /// refunds `Delta^ref_F` (`MetaVifi.sol:1191`) straight to `to` -- measured on this
-    /// fixture: 15,510 wei of vNGN (~1e-14 USD), economically nil, but real value this
+    /// fixture: 15,510 wei of NGN (~1e-14 USD), economically nil, but real value this
     /// assertion does not count. The test's conclusion ("the user ends with LESS") still
     /// holds regardless, since 15,510 wei of FT is not going to reverse a 1-raw-unit USDC
     /// shortfall, but the claim is over one asset, not the whole round trip.

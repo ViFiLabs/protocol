@@ -103,11 +103,10 @@ contract GenesisTest is ForkFixture {
     /// builder is what keeps every call site -- including the 16-deep ordering probe below --
     /// correct without repeating the mine at each of them. NOT `view` any more, because a mine
     /// deploys.
-    function _params(string memory symbol, uint256 provision) internal returns (ViFiFactory.CurrencyParams memory) {
+    function _params(string memory code, uint256 provision) internal returns (ViFiFactory.CurrencyParams memory) {
         hook = _deployHookFor(SSAMM_A);
         return ViFiFactory.CurrencyParams({
-            name: string.concat("ViFi ", symbol),
-            symbol: symbol,
+            code: code,
             rwaFiat: Addresses.CNGN,
             rateSource: rateSource,
             issuer: issuer,
@@ -126,7 +125,7 @@ contract GenesisTest is ForkFixture {
     }
 
     function _createNgn() internal returns (bytes32) {
-        return factory.createCurrency(_params("vNGN", PROVISION));
+        return factory.createCurrency(_params("NGN", PROVISION));
     }
 
     /// @dev Definition 10's construction for `id`, recomputed from the registered
@@ -220,7 +219,7 @@ contract GenesisTest is ForkFixture {
         // 5: the protocol's construction. Deploys both legs, opens both pools at the
         // parallel price, and draws (1-zeta) of the provision out of the vault-funded
         // float to seed the vpAMM position.
-        bytes32 id = genesisFactory.createCurrency(_params("vNGN", PROVISION));
+        bytes32 id = genesisFactory.createCurrency(_params("NGN", PROVISION));
         MetaVifi.Currency memory c = genesisCore.currency(id);
         GenesisMath.Genesis memory g = GenesisMath.construct(PROVISION_WAD, c.genesisOr, PREMIUM, BUFFER);
         uint256 issuerLeg = Math.mulDiv(g.wF, 1e18, _dMark(genesisCore, id)) / 1e12;
@@ -269,7 +268,7 @@ contract GenesisTest is ForkFixture {
         bool haveFtFirst;
         bool haveRtFirst;
         for (uint256 i = 0; i < 16 && !(haveFtFirst && haveRtFirst); i++) {
-            bytes32 id = factory.createCurrency(_params(string.concat("vP", vm.toString(i)), PROBE_PROVISION));
+            bytes32 id = factory.createCurrency(_params(string.concat("P", vm.toString(i)), PROBE_PROVISION));
             if (metaVifi.currency(id).ftIsCurrency0) {
                 if (!haveFtFirst) (ftFirstId, haveFtFirst) = (id, true);
             } else {

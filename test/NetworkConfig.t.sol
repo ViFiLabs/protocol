@@ -133,7 +133,8 @@ contract NetworkConfigTest is Test {
     function test_resolveCurrency_sharedKeysAgreeAcrossChains() public view {
         ViFiFactory.CurrencyParams memory base = wrapper.resolveCurrency(currencyToml, Addresses.BASE);
         ViFiFactory.CurrencyParams memory sepolia = wrapper.resolveCurrency(currencyToml, Addresses.BASE_SEPOLIA);
-        assertEq(base.symbol, sepolia.symbol, "symbol");
+        assertEq(base.code, "NGN", "the code both legs and the id are derived from");
+        assertEq(base.code, sepolia.code, "code");
         assertEq(base.issuer, sepolia.issuer, "issuer");
         assertEq(base.provision, sepolia.provision, "provision");
         assertEq(base.buffer, sepolia.buffer, "buffer");

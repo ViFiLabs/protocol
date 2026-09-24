@@ -33,7 +33,7 @@ import {Deploy} from "script/helpers/Deploy.sol";
 ///    why it is an argument to the resolver rather than a TOML key. `maxAge` is canon's
 ///    `tau_stale` out of `[oracle]`, 72h by default (D79).
 /// 5. `new SSAMMHook{salt: ...}(POOL_MANAGER, A^ss)` at the mined salt.
-/// 6. `factory.createCurrency(p)`, and prints the returned `id = keccak256(symbol)`.
+/// 6. `factory.createCurrency(p)`, and prints the returned `id = keccak256(code)`.
 ///
 /// # THE HOOK: WHY IT IS MINED, AND THE DEPLOYER-IDENTITY TRAP
 ///
@@ -183,8 +183,9 @@ contract CreateCurrency is Script {
         console.log("owner / sender:  %s", owner);
         console.log("factory:         %s", factory);
         console.log("--- resolved from %s ---", CURRENCY_CONFIG_PATH);
-        console.log("name:            %s", p.name);
-        console.log("symbol:          %s", p.symbol);
+        console.log("code:            %s", p.code);
+        console.log("  FT (name/sym): FT-%s / %sV", p.code, p.code);
+        console.log("  RT (name/sym): RT-%s / r%sV", p.code, p.code);
         console.log("issuer:          %s", p.issuer);
         console.log("rwa:             %s", p.rwaFiat);
         console.log("oracle:          %s", oracle);

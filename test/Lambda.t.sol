@@ -116,8 +116,7 @@ contract LambdaTest is ForkFixture {
         hook = _deployHookFor(SSAMM_A);
         id = factory.createCurrency(
             ViFiFactory.CurrencyParams({
-                name: "ViFi vCTL",
-                symbol: "vCTL",
+                code: "CTL",
                 rwaFiat: Addresses.CNGN,
                 rateSource: address(src),
                 issuer: issuer,
@@ -431,7 +430,7 @@ contract LambdaTest is ForkFixture {
     /// deleted, since `lambda` would then divide by a zero supply and panic instead.
     function test_lambda_revertsForAnUnknownCurrency() public {
         _genesis();
-        bytes32 id = keccak256("vNOPE");
+        bytes32 id = keccak256("NOPE");
         vm.expectRevert(abi.encodeWithSelector(MetaVifi.UnknownCurrency.selector, id));
         meta.lambda(id);
     }

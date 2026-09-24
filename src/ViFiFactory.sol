@@ -30,8 +30,7 @@ contract ViFiFactory {
     /// @notice Genesis' three degrees of freedom (`Delta^gen_U`, `I_R`, `zeta`) plus the
     /// per-currency wiring. `iota = 0.1` is canon's and lives in `GenesisMath`.
     struct CurrencyParams {
-        string name; // "ViFi NGN"
-        string symbol; // "vNGN"
+        string code; // "NGN" -- the fiat code, and the whole of both legs' identity
         address rwaFiat; // the ssAMM's counter leg
         address rateSource; // supplies O_R
         address issuer; // receives W_F; the only address that may call seedCurrencyStableLeg
@@ -182,6 +181,22 @@ contract ViFiFactory {
     /// so it is a configuration act, not a public one. It is deliberately NOT once-only: the
     /// registry holds many currencies, and re-use of an id is refused by
     /// `MetaVifi.registerCurrency` instead.
+    /// @dev BOTH LEGS' ERC-20 METADATA IS DERIVED FROM `p.code` AND NONE OF IT IS CONFIGURED.
+    /// For `code = "NGN"` the fiat leg is `FT-NGN` / `NGNV` and the reserve leg is `RT-NGN` /
+    /// `rNGNV`, so the pair a holder sees names its currency and its leg and nothing else.
+    /// A free-form name and symbol per leg is what this replaces, and the reason is that the
+    /// two legs are one instrument split in half: `MetaVifi` pairs them through thirty-odd
+    /// `ftIsCurrency0` ternaries and canon's claims are stated over the pair, so metadata that
+    /// could disagree between them — `ViFi NGN` against `vNGN Reserve`, or a second currency
+    /// registered at a symbol that reads like the first's — is a way for a deployment to be
+    /// wrong that no on-chain check can catch. One input cannot disagree with itself.
+    /// @dev THE REGISTRY ID IS `keccak256(bytes(p.code))`, the same one string. It was the
+    /// FT's symbol, which made the id an artefact of one leg's metadata rather than of the
+    /// currency; keying it on the code says what the id has always meant. Nothing else
+    /// changes: the id is still an opaque `bytes32` to every caller, still unique per
+    /// currency, and still refused on re-use by `MetaVifi.registerCurrency` - so two
+    /// currencies over the same fiat (a retired NGN and its successor) need two codes, as
+    /// they always needed two symbols.
     /// @dev The order below is load-bearing. The three fee/amplification parameters are
     /// checked before anything is read or deployed, and `GenesisMath.construct` runs next —
     /// so a premium canon refuses (`ZeroPremium`, `Infeasible`) reverts before a token or
@@ -243,13 +258,13 @@ contract ViFiFactory {
 
         // Minting is gated to MetaVifi, not to this factory: the core is what mints F_0 and
         // X_R, and the factory is finished with both tokens the moment they exist.
-        FT ft = new FT(p.name, p.symbol, address(meta));
-        RT rt = new RT(string.concat(p.name, " Reserve"), string.concat("r", p.symbol), address(meta));
+        FT ft = new FT(string.concat("FT-", p.code), string.concat(p.code, "V"), address(meta));
+        RT rt = new RT(string.concat("RT-", p.code), string.concat("r", p.code, "V"), address(meta));
 
         PoolKey memory ssammKey = _openSsamm(p, address(ft));
         (PoolKey memory vpammKey, bool ftIsCurrency0) = _openVpamm(p, address(ft), address(rt));
 
-        id = keccak256(bytes(p.symbol));
+        id = keccak256(bytes(p.code));
         // THE HOOK LEARNS ITS CORE AND ITS ID HERE, BEFORE ANY SHARE CAN MOVE. It holds canon's
         // per-holder rent debt `d_i` and checkpoints it whenever a balance changes, which it can
         // only do against the core's accumulator -- so a hook that is deployed but unbound refuses
