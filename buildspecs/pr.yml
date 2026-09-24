@@ -15,7 +15,7 @@ env:
     # Pinned, never `stable`: gas snapshots are meaningless if the toolchain
     # drifts underneath them. Bump deliberately, in its own PR, in lockstep
     # with merge.yml.
-    FOUNDRY_VERSION: v1.5.1
+    FOUNDRY_VERSION: v1.8.1
     FOUNDRY_PROFILE: pr
     # Enforces the committed snapshots/*.json — any gas or bytecode-size drift
     # fails here, so a regression is a review artifact rather than a
