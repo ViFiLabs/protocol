@@ -17,6 +17,13 @@ import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
 import {Vm} from "@forge-std/Vm.sol";
 import {BaseCustomAccounting} from "@uniswap-hooks/src/base/BaseCustomAccounting.sol";
 import {Currency as V4Currency} from "v4-core/src/types/Currency.sol";
+import {PoolKey} from "v4-core/src/types/PoolKey.sol";
+import {SwapParams} from "v4-core/src/types/PoolOperation.sol";
+import {TickMath} from "v4-core/src/libraries/TickMath.sol";
+import {TransientStateLibrary} from "v4-core/src/libraries/TransientStateLibrary.sol";
+import {IUnlockCallback} from "v4-core/src/interfaces/callback/IUnlockCallback.sol";
+import {IPoolManager} from "v4-core/src/interfaces/IPoolManager.sol";
+import {SafeERC20} from "@openzeppelin/contracts/token/ERC20/utils/SafeERC20.sol";
 
 /// @notice Canon's Theorem 2 (`core-maths.md:856`) through the third of its three doors, the
 /// mandatory collateral-driven stage of the loss ladder (`:429`). `terminate` locks the rate at
@@ -48,6 +55,107 @@ import {Currency as V4Currency} from "v4-core/src/types/Currency.sol";
 /// headroom-agnostic -- it takes exactly `_headroom(c)` and leaves `sU == S_R` -- so both ends of
 /// that range are worth one test each: with a purse, and with none. Definition 10 admits the
 /// second, `S_R = (1-zeta)Delta^gen_U` at `zeta = 0` giving `RR = 1` and `C_U = 0` from birth.
+/// @notice The #189 attack harness: one v4 lock, a large fiat sale into the vpAMM, the theta door
+/// called from INSIDE that lock, and the unwind - all before the lock closes. Holds no role and
+/// needs almost no capital, because flash accounting means the notional is borrowed and returned
+/// inside the transaction; the attacker pays only the curve's spread on the round trip.
+/// @dev The momentary read is the whole attack. The sale lifts theta for the length of the
+/// transaction (it shrinks `W_F`, which is theta's denominator), the door used to see a clean read
+/// and clear a standing breach record, and the unwind restored the price afterwards.
+contract ThetaLockProbe is IUnlockCallback {
+    using SafeERC20 for IERC20;
+    using TransientStateLibrary for IPoolManager;
+
+    IPoolManager internal immutable poolManager;
+    MetaVifi internal immutable meta;
+    bytes32 internal immutable ccy;
+
+    uint256 internal thetaUnderLock;
+    bool internal doorRefused;
+
+    constructor(MetaVifi meta_, bytes32 ccy_) {
+        meta = meta_;
+        ccy = ccy_;
+        poolManager = IPoolManager(address(meta_.poolManager()));
+    }
+
+    /// @param notional Fiat sold in before the read. The unwind returns it, so this is size rather
+    /// than capital.
+    /// @return theta The theta the door would have read, skewed by the sale.
+    /// @return refused True when the door refused the mid-lock call.
+    function run(uint256 notional) external returns (uint256 theta, bool refused) {
+        poolManager.unlock(abi.encode(notional));
+        return (thetaUnderLock, doorRefused);
+    }
+
+    function unlockCallback(bytes calldata data) external returns (bytes memory) {
+        require(msg.sender == address(poolManager));
+        uint256 notional = abi.decode(data, (uint256));
+
+        MetaVifi.Currency memory c = meta.currency(ccy);
+        PoolKey memory key = c.vpammKey;
+
+        // 1. THE PUSH. Selling fiat in raises the pool's fiat leg, which shrinks the circulating
+        //    claim theta divides by.
+        poolManager.swap(
+            key,
+            SwapParams({
+                zeroForOne: c.ftIsCurrency0,
+                amountSpecified: -int256(notional),
+                sqrtPriceLimitX96: c.ftIsCurrency0 ? TickMath.MIN_SQRT_PRICE + 1 : TickMath.MAX_SQRT_PRICE - 1
+            }),
+            ""
+        );
+        uint256 redeemed = uint256(poolManager.currencyDelta(address(this), _rtLeg(key, c.ftIsCurrency0)));
+
+        // 2. THE READ AND THE DOOR, mid-lock, which is what the guard refuses.
+        thetaUnderLock = meta.theta(ccy);
+        try meta.enforceTermination(ccy) returns (MetaVifi.ThetaOutcome, uint256) {
+            doorRefused = false;
+        } catch {
+            doorRefused = true;
+        }
+
+        // 3. THE UNWIND, before the lock closes: the notional goes back and only the spread is paid.
+        poolManager.swap(
+            key,
+            SwapParams({
+                zeroForOne: !c.ftIsCurrency0,
+                amountSpecified: -int256(redeemed),
+                sqrtPriceLimitX96: !c.ftIsCurrency0 ? TickMath.MIN_SQRT_PRICE + 1 : TickMath.MAX_SQRT_PRICE - 1
+            }),
+            ""
+        );
+
+        _settle(key.currency0);
+        _settle(key.currency1);
+        _take(key.currency0);
+        _take(key.currency1);
+        return "";
+    }
+
+    function _rtLeg(PoolKey memory key, bool ftIsCurrency0) private pure returns (V4Currency) {
+        return ftIsCurrency0 ? key.currency1 : key.currency0;
+    }
+
+    function _settle(V4Currency leg) internal {
+        int256 owed = poolManager.currencyDelta(address(this), leg);
+        if (owed >= 0) return;
+        // forge-lint: disable-next-line(unsafe-typecast) , the early return leaves owed strictly negative
+        uint256 amt = uint256(-owed);
+        poolManager.sync(leg);
+        IERC20(V4Currency.unwrap(leg)).safeTransfer(address(poolManager), amt);
+        poolManager.settle();
+    }
+
+    function _take(V4Currency leg) internal {
+        int256 owed = poolManager.currencyDelta(address(this), leg);
+        if (owed <= 0) return;
+        // forge-lint: disable-next-line(unsafe-typecast) , the early return leaves owed strictly positive
+        poolManager.take(leg, address(this), uint256(owed));
+    }
+}
+
 contract TerminationTest is ForkFixture {
     /// @dev The venue's plausibility ceiling, 20% over the cost basis -- `Impairment.t.sol`'s and
     /// `Ayc.t.sol`'s. Only gains are clamped, so no impairment below is shaped by it.
@@ -1442,6 +1550,40 @@ contract TerminationTest is ForkFixture {
 
         assertEq(uint256(outcome), uint256(MetaVifi.ThetaOutcome.Curing), "the second call is a poll, not a restart");
         assertEq(meta.thetaBreachedAtOf(id), first, "and the record is the first measurement's");
+    }
+
+    /// @dev THE FLASH READ (#189). The venue is genuinely broken and its breach is already on
+    /// record; an unappointed attacker then sells fiat into the vpAMM inside one v4 lock, which
+    /// lifts theta over the floor for the length of that transaction, and calls the door from
+    /// inside the lock. The skewed read is real -- the test asserts it clears the floor -- and the
+    /// door must still refuse it, because a cure has to outlive the call that saw it. Before the
+    /// guard this call returned `Sound` and wiped the record, so the rule door could be kept from
+    /// ever firing for about the cost of one flash swap.
+    function test_enforceTermination_refusesTheFlashReadUnderAV4Lock() public {
+        // A venue a hair under its floor: the fixture's pool holds only a few percent of the
+        // claim, so that is how much a swap can move theta, and the breach is set inside it. The
+        // point is not the size of the margin, it is that a manufactured read crosses it at all.
+        bytes32 id = _terminable();
+        _thinTheBook(id, THETA_MIN - THETA_MIN / 200);
+        (MetaVifi.ThetaOutcome opened,) = meta.enforceTermination(id);
+        assertEq(uint256(opened), uint256(MetaVifi.ThetaOutcome.Checkpointed), "the breach is on record");
+        uint256 breachedAt = meta.thetaBreachedAtOf(id);
+        assertLt(meta.theta(id), THETA_MIN, "not vacuous: the venue is broken before the attack");
+
+        ThetaLockProbe probe = new ThetaLockProbe(meta, id);
+        // The attacker's capital is only the round trip's spread: the notional itself is borrowed
+        // and returned inside the lock. A whole fiat unit is far more than the spread needs.
+        deal(address(meta.currency(id).ft), address(probe), 1e18);
+
+        // A few times the pool's own fiat leg is enough to take this breach reading over the
+        // floor, and the probe's swap is the only thing that moved.
+        (uint256 thetaUnderLock, bool refused) = probe.run(3 * PROVISION * 1e12);
+
+        assertGe(thetaUnderLock, THETA_MIN, "not vacuous: the mid-lock read really is above the floor");
+        assertTrue(refused, "the door refuses a read taken inside the lock");
+        assertEq(meta.thetaBreachedAtOf(id), breachedAt, "and the breach record survives the attempt");
+        assertFalse(meta.currency(id).terminated, "nothing closed either");
+        assertLt(meta.theta(id), THETA_MIN, "and the venue is still broken once the lock is gone");
     }
 
     /// @dev THE FLOOR IS PER-VFE, WHICH IS THE WHOLE OF WHY IT LEFT THE CONTRACT. Canon's scaling

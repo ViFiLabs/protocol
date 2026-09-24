@@ -396,6 +396,11 @@ contract MetaVifi is IMetaVifi {
     /// operating surface carries. The collateral door does not answer at all: it SKIPS a closed
     /// entry, because it runs inside a registry-wide sweep.
     error CurrencyTerminated(bytes32 id);
+    /// @notice A mark-reading door was called while the PoolManager's lock was open. The marks
+    /// behind the theta door are read off a live pool price, so a swap inside a lock can lift
+    /// theta for the length of that transaction and clear a standing breach record a moment
+    /// before it unwinds. A cure has to outlive the call that saw it.
+    error ReadUnderLock();
 
     IERC20 public immutable usdc;
 
@@ -538,6 +543,11 @@ contract MetaVifi is IMetaVifi {
     /// number chosen to look round: config may set the window at canon's length or longer (which
     /// tightens the cap) and never shorter (which would loosen it).
     uint256 internal constant MIN_DEFEND_WINDOW = 1 days;
+
+    /// @notice The PoolManager's transient lock flag, taken from v4's own `Lock` library: v4
+    /// exposes no view for it. Pinned with the dependency, and read through `exttload`, which the
+    /// PoolManager carries on its public ABI.
+    bytes32 internal constant V4_LOCK_SLOT = 0xc090fc4683624cfc3884e9d8de5eca132f2d0ec062aff75d43c0465d5ceeab23;
 
     /// @notice Canon's `RR^max` (`core-maths.md:419`), WAD: the reserve ratio `RR = S_U/S_R`
     /// above which `convertExcessHeadroom` (P5) harvests the excess back to the hub.
@@ -965,6 +975,17 @@ contract MetaVifi is IMetaVifi {
     /// is a slot that is always empty and always cold -- 2,100 gas to learn nothing, on every
     /// `putFloat`, `drawFloat` and `deployIdle`. Splitting the gate buys that back at the cost
     /// of a few bytes, which is the trade this contract has margin for and gas budget against.
+    /// @dev Refuses a door whose reads are priced off a live pool while the PoolManager's lock is
+    /// open. It hangs on the theta door alone today; the other mark readers are #178's ruling.
+    modifier notMidLock() {
+        _notMidLock();
+        _;
+    }
+
+    function _notMidLock() internal view {
+        if (poolManager.exttload(V4_LOCK_SLOT) != bytes32(0)) revert ReadUnderLock();
+    }
+
     modifier whenNotPausedGlobally() {
         _whenNotPausedGlobally();
         _;
@@ -2325,6 +2346,12 @@ contract MetaVifi is IMetaVifi {
     /// are readable from `thetaBreachedAtOf(id)`, a public getter, at any block. So what is missing
     /// is a log of the MOMENT rather than the fact -- the same gap #186 tracks for the shortfall,
     /// and it belongs there rather than being solved twice in two different shapes.
+    /// @dev IT REFUSES A CALL TAKEN INSIDE A v4 LOCK, which is the one hole the door had: theta's
+    /// denominator reads `Y_F` off the vpAMM's live price, so a swap inside a lock lifts theta for
+    /// the length of that transaction, and a momentary read cleared a standing record a moment
+    /// before it unwound. Outside a lock a holder who really moved fiat into the pool keeps it
+    /// there, which IS the improvement theta measures, so the cure arm keeps its canon shape (R4)
+    /// and only the flash read is refused.
     /// @dev IT MARKS FIRST ON THE TERMINAL ARM, through `_runTermination` (D98).
     /// @param id The VFE whose promise came due.
     /// @return outcome Which arm ran: `Sound`, `Checkpointed`, `Curing` or `Closed`.
@@ -2333,6 +2360,7 @@ contract MetaVifi is IMetaVifi {
         external
         notTerminated(id)
         whenNotPaused(id)
+        notMidLock
         returns (ThetaOutcome outcome, uint256 vaultTake)
     {
         uint256 breachedAt = thetaBreachedAtOf[id];
