@@ -294,10 +294,13 @@ contract SepoliaDeploymentTest is Test {
         assertEq(p.buffer, BUFFER, "zeta");
         assertEq(p.ssammA, SSAMM_A, "A");
         assertTrue(p.issuer != address(0), "issuer placeholder is set");
-        assertEq(p.premium, oR / 20, "premium is derived from the mock's opening answer");
+        // `premium` and `oracle_open` are per chain, keys in `[currency.<chainId>]`, so consistency
+        // is checked against that chain's own opening answer, not this fixture's fresh feed.
+        uint256 oCfg = (1e18 * 1e8) / uint256(Deploy.resolveOracleOpen(toml, block.chainid));
+        assertEq(p.premium, oCfg / 20, "premium is O_R / 20 off the chain's oracle_open");
         // GenesisMath reverts `Infeasible` past (2/3)*O_R at this zeta, so the construction IS
         // the feasibility check `create-currency-simulate` performs before a broadcast.
-        GenesisMath.construct(p.provision * 1e12, oR, p.premium, p.buffer);
+        GenesisMath.construct(p.provision * 1e12, oCfg, p.premium, p.buffer);
     }
 
     function test_sepolia_aycVenue_depositEarnsAndPaysOut() public {

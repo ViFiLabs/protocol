@@ -64,6 +64,13 @@ USDC ?= 0x0000000000000000000000000000000000000000
 VAULT ?= 0x0000000000000000000000000000000000000000
 RWA_FIAT ?= 0x0000000000000000000000000000000000000000
 
+# The currency every step 0 / 0b / 4 recipe acts on: a NAME, not a path. `CURRENCY=cop` reads
+# `config/cop.config.toml`, `CURRENCY=ngn` (the default) reads `config/ngn.config.toml`. The file
+# carries everything the recipe needs, from the fiat metadata to the opening rate, so no other
+# knob is required.
+CURRENCY ?= ngn
+CURRENCY_CONFIG = config/$(CURRENCY).config.toml
+
 # Step 2's inputs: the float strategy (`vifiUSDC`) from this chain's committed deploy record, and
 # the deposit size as a raw 6-dp integer, 100,000 USDC by default, which is the NGN currency's
 # whole provision.
@@ -99,6 +106,7 @@ COVERAGE_MIN ?= 95
 .PHONY: build fmt fmt-check lint-events test test-pr test-ci coverage snapshot clean
 .PHONY: poc-test check-rpc-base
 .PHONY: deploy-mocks deploy-mocks-simulate
+.PHONY: deploy-currency-mocks deploy-currency-mocks-simulate
 .PHONY: deploy-vifi deploy-vifi-simulate deploy-router deploy-router-simulate
 .PHONY: deploy-lens deploy-lens-simulate
 .PHONY: fund-float fund-float-simulate
@@ -108,7 +116,9 @@ COVERAGE_MIN ?= 95
 
 # Every recipe that runs `forge script` builds first, and `compile` says why. The list is the
 # scripts' targets, not a pattern, so a new script target joins it explicitly.
-FORGE_SCRIPT_TARGETS = deploy-mocks deploy-mocks-simulate deploy-vifi deploy-vifi-simulate \
+FORGE_SCRIPT_TARGETS = deploy-mocks deploy-mocks-simulate \
+	deploy-currency-mocks deploy-currency-mocks-simulate \
+	deploy-vifi deploy-vifi-simulate \
 	deploy-router deploy-router-simulate deploy-lens deploy-lens-simulate \
 	enroll-ayc enroll-ayc-simulate \
 	create-currency create-currency-simulate
@@ -241,20 +251,23 @@ check-password:
 check-sender:
 	@test -n "$(VIFI_SENDER)" || { echo "error: could not read the sender address off the keystore - check VIFI_ACCOUNT_FLAGS and PASSWORD"; exit 1; }
 
-# Step 0, BASE SEPOLIA ONLY. The escrow asset, the rwaFiat leg, the NGN/USD feed and the AYC venue
-# are the four dependencies the chain does not have, and this deploys a mock for each. It prints
-# the USDC= and VAULT= arguments for the steps below, and the rwa / oracle pair for
-# config/ngn.config.toml's [currency.84532]; all four are also in the committed broadcast artifact.
-#   make deploy-mocks            CHAIN_ID=84532
+# Step 0, BASE SEPOLIA ONLY. The escrow asset, the rwaFiat leg, the USD feed and the AYC venue
+# are the four dependencies the chain does not have, and this deploys a mock for each. The fiat
+# and the feed come from the CURRENCY file's [currency] and [currency.fiat] tables. It prints
+# the USDC= and VAULT= arguments for the steps below, and the rwa / oracle pair for that file's
+# [currency.$(CHAIN_ID)] table; all four are also in the committed broadcast artifact.
+#   make deploy-mocks            CHAIN_ID=84532 CURRENCY=ngn
 deploy-mocks-simulate: check-password check-sender check-rpc
 	@$(FORGE) script script/00_SepoliaMocks.s.sol:DeploySepoliaMocks \
 		$(FORGE_SCRIPT_FLAGS) \
+		--sig "run(string)" $(CURRENCY_CONFIG) \
 		--rpc-url $(RPC_URL) --chain-id $(CHAIN_ID)
 
 
 deploy-mocks: check-password check-sender check-rpc
 	@$(FORGE) script script/00_SepoliaMocks.s.sol:DeploySepoliaMocks \
 		$(FORGE_SCRIPT_FLAGS) \
+		--sig "run(string)" $(CURRENCY_CONFIG) \
 		--rpc-url $(RPC_URL) --chain-id $(CHAIN_ID) \
 		--broadcast
 
@@ -438,32 +451,54 @@ enroll-ayc: check-password check-sender check-rpc check-core
 		--rpc-url $(RPC_URL) --chain-id $(CHAIN_ID) \
 		--broadcast
 
-# One VFE (NGN) through the bound factory, from config/ngn.config.toml: a
-# ChainlinkRateSource over the NGN/USD feed, a CREATE2-MINED SSAMMHook (a v4
-# hook's permissions are its address bits, and the mine runs inside the script
-# against the CREATE2 proxy, which is who really sends the create in a
-# broadcast), then createCurrency. A second currency is a sibling config file
-# plus a sibling 04_Create<Xxx>.s.sol and its own target pair, not a flag here.
+# Step 0b, BASE SEPOLIA ONLY: the fiat leg and feed a SECOND currency pairs against.
+# `00_SepoliaMocks` deploys the first currency's pair; every further currency needs its own,
+# because rwa and oracle are per currency in its file. The fiat metadata, the opening rate and
+# everything else come from the CURRENCY file, and the script prints the two addresses to paste
+# back into that file's [currency.<chainId>] table, which create-currency then reads.
+#   make deploy-currency-mocks-simulate CHAIN_ID=84532 CURRENCY=cop
+#   make deploy-currency-mocks          CHAIN_ID=84532 CURRENCY=cop
+deploy-currency-mocks-simulate: check-password check-sender check-rpc
+	@$(FORGE) script script/00_SepoliaFiat.s.sol:DeploySepoliaFiat \
+		$(FORGE_SCRIPT_FLAGS) \
+		--sig "run(string)" $(CURRENCY_CONFIG) \
+		--rpc-url $(RPC_URL) --chain-id $(CHAIN_ID)
+
+deploy-currency-mocks: check-password check-sender check-rpc
+	@$(FORGE) script script/00_SepoliaFiat.s.sol:DeploySepoliaFiat \
+		$(FORGE_SCRIPT_FLAGS) \
+		--sig "run(string)" $(CURRENCY_CONFIG) \
+		--rpc-url $(RPC_URL) --chain-id $(CHAIN_ID) \
+		--broadcast
+
+# One VFE through the bound factory, from $(CURRENCY_CONFIG): a ChainlinkRateSource over the
+# chain's oracle, a CREATE2-MINED SSAMMHook (a v4 hook's permissions are its address bits, and
+# the mine runs inside the script against the CREATE2 proxy, which is who really sends the
+# create in a broadcast), then createCurrency. The currency is the CURRENCY argument, so a
+# second currency is a sibling config/<name>.config.toml read by `CURRENCY=<name>`, never a new
+# script.
 #
 # The -simulate twin doubles as the currency-config validator: it echoes every
 # resolved TOML value and runs GenesisMath's feasibility refusals without
 # sending anything.
 #
-# What the currency pairs against on this chain -- the rwaFiat leg, its oracle and the premium
-# derived from it -- is the [currency.$(CHAIN_ID)] table of config/ngn.config.toml, so FACTORY is
-# the only argument. A chain with no table is refused before anything deploys.
+# What the currency pairs against on this chain -- the rwaFiat leg and its oracle -- is the
+# [currency.$(CHAIN_ID)] table of $(CURRENCY_CONFIG), so FACTORY is the only other argument. The
+# currency-global oracle_open and premium sit in [currency], not the chain table. A chain with no
+# table is refused before anything deploys.
 #   make create-currency FACTORY=0x... CHAIN_ID=8453
 #   make create-currency FACTORY=0x... CHAIN_ID=84532
+#   make create-currency CURRENCY=cop FACTORY=0x... CHAIN_ID=84532
 create-currency-simulate: check-password check-sender check-rpc check-factory
 	@$(FORGE) script script/03_CreateCurrency.s.sol:CreateCurrency \
 		$(FORGE_SCRIPT_FLAGS) \
-		--sig "run(address)" $(FACTORY) \
+		--sig "run(address,string)" $(FACTORY) $(CURRENCY_CONFIG) \
 		--rpc-url $(RPC_URL) --chain-id $(CHAIN_ID)
 
 create-currency: check-password check-sender check-rpc check-factory
 	@$(FORGE) script script/03_CreateCurrency.s.sol:CreateCurrency \
 		$(FORGE_SCRIPT_FLAGS) \
-		--sig "run(address)" $(FACTORY) \
+		--sig "run(address,string)" $(FACTORY) $(CURRENCY_CONFIG) \
 		--rpc-url $(RPC_URL) --chain-id $(CHAIN_ID) \
 		--broadcast
 

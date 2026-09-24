@@ -19,11 +19,11 @@ import {Deploy} from "script/helpers/Deploy.sol";
 /// balances to the deployer: USDC so the float can be funded at the mainnet-sized provision,
 /// and cNGN so the Issuer leg can be seeded.
 ///
-///   make deploy-mocks-simulate CHAIN_ID=84532
-///   make deploy-mocks          CHAIN_ID=84532
+///   make deploy-mocks-simulate CHAIN_ID=84532 CURRENCY=ngn
+///   make deploy-mocks          CHAIN_ID=84532 CURRENCY=ngn
 ///
 /// then pass the printed USDC and vault to `deploy-vifi` (`USDC=`) and `enroll-ayc` (`VAULT=`),
-/// and record the fiat and feed as `rwa` / `oracle` in `config/ngn.config.toml`'s
+/// and record the fiat and feed as `rwa` / `oracle` in that currency file's
 /// `[currency.<chainId>]` table, which `create-currency` reads.
 contract DeploySepoliaMocks is Script {
     struct Deployment {
@@ -37,16 +37,11 @@ contract DeploySepoliaMocks is Script {
     string internal constant CONFIG_PATH = "config.toml";
     string internal constant OUTPUT_DIR = "output/deployments/";
 
-    /// @dev The answer the mock opens at, 8 dp, in the same direction as the mainnet feed:
-    /// USD per NGN. 75,576 is what the mainnet `NGN / USD` aggregator answered when the recon
-    /// probed it (≈1,323 NGN/USD), so a fresh testnet opens at the rate the POC's own fixtures
-    /// were built around. `setAnswer` retunes it afterwards.
-    int256 internal constant NGN_USD_OPEN = 75_576;
-
-    /// @dev The real cNGN is 6 dp, and `SSAMMHook` scales the fiat leg by `10 ** (18 - dp)`.
-    /// A mock at another width seeds the stable pool at the wrong price and the failure is a
-    /// wrong number rather than a revert.
-    uint8 internal constant FIAT_DECIMALS = 6;
+    /// @dev The feed's decimals, 8, in the same direction as the mainnet feeds (USD per fiat
+    /// unit). The ANSWER it opens at is a config value, not a constant here: the currency file's
+    /// `[currency.<chainId>].oracle_open`, read through `Deploy.resolveOracleOpen`. `setAnswer`
+    /// retunes it afterwards.
+    uint8 internal constant FEED_DECIMALS = 8;
 
     /// @dev One million whole fiat units to the deployer, so the Issuer leg has a balance to
     /// seed with without a second transaction. The mint is open, so this is a convenience and
@@ -57,8 +52,12 @@ contract DeploySepoliaMocks is Script {
     /// provision. Open mint, so this is a convenience and not a cap.
     uint256 internal constant USDC_STARTER = 1_000_000e6;
 
-    function run() public returns (Deployment memory deployment) {
+    function run(string memory currencyConfigPath) public returns (Deployment memory deployment) {
         address owner = Deploy.resolveOwner(vm.readFile(CONFIG_PATH));
+        require(vm.exists(currencyConfigPath), "currency config");
+        string memory currencyToml = vm.readFile(currencyConfigPath);
+        int256 open = Deploy.resolveOracleOpen(currencyToml, block.chainid);
+        (string memory name, string memory symbol, uint8 decimals) = Deploy.resolveRwaFiatMeta(currencyToml);
 
         // Mocks stand in only where the network config leaves a dependency to the operator: a
         // chain that rents a real USDC or AYC vault is refused rather than handed an open-mint
@@ -68,13 +67,14 @@ contract DeploySepoliaMocks is Script {
         require(msg.sender == owner, "script broadcaster is not owner");
 
         console.log("chain:            %s", block.chainid);
-        console.log("signer:           %s", owner);
+        console.log("owner / deployer: %s", owner);
+        console.log("currency file:    %s", currencyConfigPath);
 
         vm.startBroadcast(owner);
 
         MockUSDC usdc = new MockUSDC();
-        MockFiat fiat = new MockFiat("cNGN", "cNGN", FIAT_DECIMALS);
-        MockAggregator feed = new MockAggregator(8, NGN_USD_OPEN, true);
+        MockFiat fiat = new MockFiat(name, symbol, decimals);
+        MockAggregator feed = new MockAggregator(FEED_DECIMALS, open, true);
         MockERC4626 vault = new MockERC4626(IERC20(address(usdc)), "Mock Yield USDC", "myUSDC");
         usdc.mint(owner, USDC_STARTER);
         fiat.mint(owner, FIAT_STARTER);
@@ -95,10 +95,12 @@ contract DeploySepoliaMocks is Script {
         console.log("Next:");
         console.log("  make deploy-vifi     CHAIN_ID=84532 USDC=%s", address(usdc));
         console.log("  make enroll-ayc      CORE=<MetaVifi> CHAIN_ID=84532 VAULT=%s", address(vault));
-        console.log("  config/ngn.config.toml [currency.%s]:", block.chainid);
+        console.log("  %s [currency.%s]:", currencyConfigPath, block.chainid);
         console.log("    rwa    = \"%s\"", address(fiat));
         console.log("    oracle = \"%s\"", address(feed));
-        console.log("  make create-currency FACTORY=<ViFiFactory> CHAIN_ID=84532");
+        console.log("    oracle_open = %s", uint256(open));
+        console.log("    premium = O_R / 20, O_R = 1e26 / %s", uint256(open));
+        console.log("  make create-currency CURRENCY=<name> FACTORY=<ViFiFactory> CHAIN_ID=84532");
 
         _writeRunReport(address(usdc), address(fiat), address(feed), address(vault));
 

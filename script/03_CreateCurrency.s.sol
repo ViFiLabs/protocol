@@ -9,7 +9,7 @@ import {SSAMMHook} from "src/SSAMMHook.sol";
 import {ViFiFactory} from "src/ViFiFactory.sol";
 import {Deploy} from "script/helpers/Deploy.sol";
 
-/// @notice Constructs one VFE (NGN) through the bound `ViFiFactory`, step 3 of 3 after
+/// @notice Constructs one VFE through the bound `ViFiFactory`, step 3 of 3 after
 /// `DeployVifi`: the rate source, the CREATE2-mined ssAMM hook, and the registration that
 /// draws the genesis provision out of the float.
 /// @dev Thin, untested shell: the config resolution, the hook mine and every construction
@@ -18,10 +18,11 @@ import {Deploy} from "script/helpers/Deploy.sol";
 ///
 /// # What this does, in order
 ///
-/// 1. Resolves `config/ngn.config.toml` for `block.chainid` and echoes every value, so a
+/// 1. Resolves the currency file for `block.chainid` and echoes every value, so a
 ///    hand-edited file is validated (key names, quoting, feasibility) before anything deploys.
-///    The shared keys are the currency; the `[currency.<chainId>]` table is what it pairs
-///    against on this chain (`rwa`, `oracle`, `premium`), and a chain with no table is refused.
+///    The shared keys are the currency, including the currency-global `oracle_open` and
+///    `premium`; the `[currency.<chainId>]` table is what it pairs against on this chain
+///    (`rwa`, `oracle`), and a chain with no table is refused.
 /// 2. Guards the free inputs before the broadcast: `msg.sender` against `[owner].address`
 ///    (`createCurrency` is canon's admission and is gated on the CURATOR role in
 ///    `VifiGovernance`, so the signing key must hold that role rather than merely have
@@ -92,17 +93,19 @@ import {Deploy} from "script/helpers/Deploy.sol";
 /// place AGENTS section 7 says to read a deployed address from. `MetaVifi.currency(id)`
 /// answers the same question on-chain.
 ///
-/// # Why the currency scripts are NUMBERED rather than parameterized by path
+/// # One script, N currencies
 ///
-/// One currency is one TOML. `Deploy.resolveCurrency` and `Deploy.resolveCurrencyOracle` read
-/// any currency file, so the only NGN-specific line here is `CURRENCY_CONFIG_PATH`: a second
-/// currency is a sibling `config/<xxx>.config.toml` plus a sibling `04_CreateXxx.s.sol` that
-/// names it, not a flag here. The chain is not a parameter either: it is a key inside the file.
+/// The currency is an ARGUMENT, not a compiled constant: `run(address,string)` takes the path of
+/// any `config/<name>.config.toml`, and they all share one schema (`Deploy.resolveCurrency`).
+/// Adding a currency is one TOML plus its `[currency.<chainId>]` table, never a new script. The
+/// chain is not an argument either: it is a key inside the file, and a chain with no table is
+/// refused before anything deploys.
 ///
 /// # What an operator types
 ///
-///   make create-currency-simulate FACTORY=0x... CHAIN_ID=8453
+///   make create-currency-simulate FACTORY=0x... CHAIN_ID=8453               # CURRENCY defaults to ngn
 ///   make create-currency          FACTORY=0x... CHAIN_ID=84532
+///   make create-currency CURRENCY=cop FACTORY=0x... CHAIN_ID=84532
 ///
 /// # Libraries
 ///
@@ -119,14 +122,19 @@ contract CreateCurrency is Script {
     }
 
     string internal constant CONFIG_PATH = "config.toml";
-    string internal constant CURRENCY_CONFIG_PATH = "config/ngn.config.toml";
     string internal constant OUTPUT_DIR = "output/deployments/";
 
-    function run(address factory) public returns (Deployment memory deployment) {
+    /// @notice Registers whichever VFE `currencyConfigPath` describes, against the bound factory.
+    /// @dev The currency is an ARGUMENT, not a compiled constant: every `config/<name>.config.toml`
+    /// shares one schema, so one script registers NGN, COP or any sibling. The Makefile passes
+    /// `config/<CURRENCY>.config.toml` here, where `CURRENCY` defaults to `ngn`.
+    function run(address factory, string memory currencyConfigPath) public returns (Deployment memory deployment) {
         string memory config = vm.readFile(CONFIG_PATH);
         address owner = Deploy.resolveOwner(config);
         uint256 oracleMaxAge = Deploy.resolveOracleMaxAge(config);
-        string memory currencyToml = vm.readFile(CURRENCY_CONFIG_PATH);
+        // A missing or mistyped path is a named refusal here rather than a bare cheatcode revert.
+        require(vm.exists(currencyConfigPath), "currency config");
+        string memory currencyToml = vm.readFile(currencyConfigPath);
         address oracle = Deploy.resolveCurrencyOracle(currencyToml, block.chainid);
 
         // Read once for the echo and for `A^ss`, which the mine needs before either address
@@ -144,7 +152,7 @@ contract CreateCurrency is Script {
         require(preview.rwaFiat.code.length > 0, "rwa");
         require(oracle.code.length > 0, "oracle");
 
-        _logCurrency(preview, owner, factory, oracle);
+        _logCurrency(preview, owner, factory, oracle, currencyConfigPath);
 
         (address minedHook, uint256 salt) = Deploy.mineSsammHook(Addresses.CREATE2_PROXY, preview.ssammA, 0);
         console.log("--- mined ssAMM hook ---");
@@ -166,7 +174,7 @@ contract CreateCurrency is Script {
         console.log("currency id:         %s", vm.toString(id));
         console.log("  FT / RT / tokenId: see broadcast/.../run-latest.json additionalContracts");
 
-        _writeRunReport(id, address(rateSource), address(hook), p.rwaFiat, oracle);
+        _writeRunReport(id, address(rateSource), address(hook), p.rwaFiat, oracle, p.code);
 
         deployment =
             Deployment({id: id, rateSource: address(rateSource), ssammHook: address(hook), chainId: block.chainid});
@@ -175,14 +183,17 @@ contract CreateCurrency is Script {
     /// @dev Every value the registration will carry, printed before a transaction is sent.
     /// This is what makes `create-currency-simulate` a config validator: a mistyped key, a
     /// WAD that was not quoted, or a premium canon refuses all show up here.
-    function _logCurrency(ViFiFactory.CurrencyParams memory p, address owner, address factory, address oracle)
-        internal
-        view
-    {
+    function _logCurrency(
+        ViFiFactory.CurrencyParams memory p,
+        address owner,
+        address factory,
+        address oracle,
+        string memory currencyConfigPath
+    ) internal view {
         console.log("chain:           %s", block.chainid);
         console.log("owner / sender:  %s", owner);
         console.log("factory:         %s", factory);
-        console.log("--- resolved from %s ---", CURRENCY_CONFIG_PATH);
+        console.log("--- resolved from %s ---", currencyConfigPath);
         console.log("code:            %s", p.code);
         console.log("  FT (name/sym): FT-%s / %sV", p.code, p.code);
         console.log("  RT (name/sym): RT-%s / r%sV", p.code, p.code);
@@ -207,9 +218,16 @@ contract CreateCurrency is Script {
     /// @dev Disposable log of the last run for this chain, written unconditionally: `output/`
     /// is gitignored, so a dry-run or failed-send address recorded here misleads nobody.
     /// Deployed addresses are read from the committed `broadcast/` artifact, never from here.
-    function _writeRunReport(bytes32 id, address rateSource, address ssammHook, address rwa, address oracle) internal {
+    function _writeRunReport(
+        bytes32 id,
+        address rateSource,
+        address ssammHook,
+        address rwa,
+        address oracle,
+        string memory code
+    ) internal {
         vm.createDir(OUTPUT_DIR, true);
-        string memory path = string.concat(OUTPUT_DIR, "ngn.chain_", vm.toString(block.chainid), ".json");
+        string memory path = string.concat(OUTPUT_DIR, code, ".chain_", vm.toString(block.chainid), ".json");
         vm.serializeBytes32("report", "currency_id", id);
         vm.serializeAddress("report", "rate_source", rateSource);
         vm.serializeAddress("report", "rwa", rwa);
