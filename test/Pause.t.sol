@@ -70,8 +70,8 @@ contract PauseTest is ForkFixture {
     /// below a change rather than a coincidence.
     function test_isPaused_startsFalseAtBothScopes() public {
         bytes32 id = _createNgn();
-        assertFalse(meta.isPaused(), "singleton starts live");
-        assertFalse(meta.isPaused(id), "and so does the VFE");
+        assertFalse(_isPausedGlobal(meta), "singleton starts live");
+        assertFalse(_isPaused(meta, id), "and so does the VFE");
     }
 
     /// @dev The singleton scope stops every VFE at once. `AccessManager.setTargetClosed` could
@@ -82,8 +82,8 @@ contract PauseTest is ForkFixture {
         vm.prank(guardian);
         meta.pause(true, bytes32(0), 1 days);
 
-        assertTrue(meta.isPaused(), "singleton paused");
-        assertTrue(meta.isPaused(id), "and the VFE reads paused through it");
+        assertTrue(_isPausedGlobal(meta), "singleton paused");
+        assertTrue(_isPaused(meta, id), "and the VFE reads paused through it");
     }
 
     /// @dev The per-VFE scope, which is the half canon needs and no rented primitive has: one
@@ -94,8 +94,8 @@ contract PauseTest is ForkFixture {
         vm.prank(guardian);
         meta.pause(false, id, 1 days);
 
-        assertTrue(meta.isPaused(id), "the VFE is paused");
-        assertFalse(meta.isPaused(), "the singleton is not");
+        assertTrue(_isPaused(meta, id), "the VFE is paused");
+        assertFalse(_isPausedGlobal(meta), "the singleton is not");
     }
 
     /// @dev And it really is per-VFE: a second currency is untouched by the first's pause.
@@ -106,8 +106,8 @@ contract PauseTest is ForkFixture {
         vm.prank(guardian);
         meta.pause(false, first, 1 days);
 
-        assertTrue(meta.isPaused(first), "the paused VFE");
-        assertFalse(meta.isPaused(second), "its sibling is untouched");
+        assertTrue(_isPaused(meta, first), "the paused VFE");
+        assertFalse(_isPaused(meta, second), "its sibling is untouched");
     }
 
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
@@ -121,10 +121,10 @@ contract PauseTest is ForkFixture {
 
         vm.prank(guardian);
         meta.pause(false, id, 1 days);
-        assertTrue(meta.isPaused(id), "paused");
+        assertTrue(_isPaused(meta, id), "paused");
 
         vm.warp(block.timestamp + 1 days);
-        assertFalse(meta.isPaused(id), "and live again at the deadline, with no call in between");
+        assertFalse(_isPaused(meta, id), "and live again at the deadline, with no call in between");
     }
 
     /// @dev The boundary is exclusive at the deadline: `pausedUntil` is the first instant the
@@ -138,9 +138,9 @@ contract PauseTest is ForkFixture {
         meta.pause(false, id, 1 days);
 
         vm.warp(start + 1 days - 1);
-        assertTrue(meta.isPaused(id), "still paused one second before");
+        assertTrue(_isPaused(meta, id), "still paused one second before");
         vm.warp(start + 1 days);
-        assertFalse(meta.isPaused(id), "live exactly at the deadline");
+        assertFalse(_isPaused(meta, id), "live exactly at the deadline");
     }
 
     /// @dev Canon's range is `[0, 7d]` and the zero end is early release, which is why there is
@@ -150,21 +150,21 @@ contract PauseTest is ForkFixture {
 
         vm.startPrank(guardian);
         meta.pause(false, id, 1 days);
-        assertTrue(meta.isPaused(id), "paused");
+        assertTrue(_isPaused(meta, id), "paused");
         meta.pause(false, id, 0);
         vm.stopPrank();
 
-        assertFalse(meta.isPaused(id), "and released in the same block");
+        assertFalse(_isPaused(meta, id), "and released in the same block");
     }
 
     function test_pause_zeroDurationReleasesTheSingletonToo() public {
         vm.startPrank(guardian);
         meta.pause(true, bytes32(0), 1 days);
-        assertTrue(meta.isPaused(), "paused");
+        assertTrue(_isPausedGlobal(meta), "paused");
         meta.pause(true, bytes32(0), 0);
         vm.stopPrank();
 
-        assertFalse(meta.isPaused(), "released");
+        assertFalse(_isPausedGlobal(meta), "released");
     }
 
     /// @dev A second pause overwrites rather than extends, in both directions. That is what
@@ -180,7 +180,7 @@ contract PauseTest is ForkFixture {
         vm.stopPrank();
 
         vm.warp(start + 1 hours);
-        assertFalse(meta.isPaused(id), "the shorter deadline won");
+        assertFalse(_isPaused(meta, id), "the shorter deadline won");
     }
 
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
@@ -209,7 +209,7 @@ contract PauseTest is ForkFixture {
     function test_pause_admitsADurationAtTheConfiguredMax() public {
         vm.prank(guardian);
         meta.pause(true, bytes32(0), SUITE_PAUSE_MAX);
-        assertTrue(meta.isPaused(), "paused for exactly the ceiling");
+        assertTrue(_isPausedGlobal(meta), "paused for exactly the ceiling");
     }
 
     /// @dev An unregistered id must be refused by name rather than writing a deadline into a

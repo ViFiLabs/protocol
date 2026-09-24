@@ -111,4 +111,49 @@ interface IViFiLens {
      * @return oR Oracle rate. // WAD
      */
     function oR(bytes32 id) external view returns (uint256 oR);
+    /**
+     * @notice P_R for one currency, WAD: the supply ratio S_F/S_R.
+     * @dev Moved off the core with `rho`, `dMark` and `rr`: a derived ratio a reader can compute
+     * from the entry, so it cost the core a dispatch and a decoder and bought nothing.
+     * @param id The versioned currency id.
+     * @return rate S_F/S_R, WAD.
+     */
+    function pR(bytes32 id) external view returns (uint256 rate);
+
+    /**
+     * @notice rho for one currency, WAD: the vpAMM's own ratio Y_F/X_R, from the live `slot0`.
+     * @dev A live read, and one a swap can move inside a block: never a settlement price.
+     * @param id The versioned currency id.
+     * @return rate Y_F/X_R, WAD.
+     */
+    function rho(bytes32 id) external view returns (uint256 rate);
+
+    /**
+     * @notice D for one currency, WAD: `pR(id) + rho(id)`, the marks' valuation denominator.
+     * @param id The versioned currency id.
+     * @return d The denominator, WAD.
+     */
+    function dMark(bytes32 id) external view returns (uint256 d);
+
+    /**
+     * @notice The reserve ratio RR = S_U/S_R for one currency, WAD.
+     * @dev `type(uint256).max` when nothing is circulating: escrow over no claims is unbounded, and
+     * the one caller compares rather than divides.
+     * @param id The versioned currency id.
+     * @return ratio S_U/S_R, WAD.
+     */
+    function rr(bytes32 id) external view returns (uint256 ratio);
+
+    /**
+     * @notice True while the Guardian's singleton stop is in force.
+     * @return paused True while `block.timestamp < pausedUntil`.
+     */
+    function isPausedGlobal() external view returns (bool paused);
+
+    /**
+     * @notice True while this VFE is stopped, at either scope.
+     * @param id The versioned currency id.
+     * @return paused True while the singleton or the VFE stop is in force.
+     */
+    function isPaused(bytes32 id) external view returns (bool paused);
 }

@@ -243,7 +243,7 @@ contract GovernanceDelayTest is ForkFixture {
     function test_delay_doesNotReachTheZeroDelayGuardian() public {
         vm.prank(guardian);
         meta.pause(true, bytes32(0), 1 days);
-        assertTrue(meta.isPaused(), "the Guardian still acts instantly");
+        assertTrue(_isPausedGlobal(meta), "the Guardian still acts instantly");
     }
 
     /// @dev Same for the Allocator, which this deployment gives no delay: canon's defend is a

@@ -170,7 +170,7 @@ contract ContractionTest is ForkFixture {
     /// (separately, differentially tested) math library.
     function _optR(bytes32 id, uint256 exitF) internal view returns (uint256) {
         (uint256 xR, uint256 yF) = _reserves(id);
-        return ExitMath.optimalR(exitF, xR, yF, meta.pR(id));
+        return ExitMath.optimalR(exitF, xR, yF, _pR(meta, id));
     }
 
     /// @notice `usdcOut` equals `Delta^opt_R` converted to 6dp with no fee, and the
@@ -208,7 +208,7 @@ contract ContractionTest is ForkFixture {
         uint256 exitF = ftOut / 2;
 
         uint256 expectedOptR = _optR(id, exitF);
-        uint256 rate = meta.pR(id);
+        uint256 rate = _pR(meta, id);
         uint256 expectedBurn = Math.mulDiv(expectedOptR, rate, 1e18);
         MetaVifi.Currency memory c = meta.currency(id);
         uint256 supplyBefore = c.ft.totalSupply();
@@ -312,11 +312,11 @@ contract ContractionTest is ForkFixture {
         bytes32 id = _createNgn();
         address holder = makeAddr("holder");
         uint256 ftOut = _expansion(id, EXPAND_IN, holder);
-        uint256 pRBefore = meta.pR(id);
+        uint256 pRBefore = _pR(meta, id);
 
         _contraction(id, holder, ftOut / 2, holder);
 
-        assertApproxEqAbs(meta.pR(id), pRBefore, 2, "P_R' = P_R, within fixed-point rounding");
+        assertApproxEqAbs(_pR(meta, id), pRBefore, 2, "P_R' = P_R, within fixed-point rounding");
     }
 
     /// @notice `onlyRouter` refuses a caller that is not the bound router, by the named
@@ -456,7 +456,7 @@ contract ContractionTest is ForkFixture {
     function test_contraction_refusesAPartialFill() public {
         bytes32 id = _createPartialFillCurrency();
         (uint256 xR, uint256 yF) = _reserves(id);
-        uint256 optR = ExitMath.optimalR(PARTIAL_FILL_EXIT_F, xR, yF, meta.pR(id));
+        uint256 optR = ExitMath.optimalR(PARTIAL_FILL_EXIT_F, xR, yF, _pR(meta, id));
         assertLt(
             Math.sqrt(xR * yF), 9.2e18, "this pool's own L sits under the threshold that makes IncompleteFill reachable"
         );

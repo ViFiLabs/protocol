@@ -1,8 +1,14 @@
 {
-  "ViFiLens bytecode size": "2097",
-  "ViFiLens.books": "63888",
-  "ViFiLens.cU": "15072",
-  "ViFiLens.eU": "10084",
-  "ViFiLens.float": "5971",
-  "ViFiLens.oR": "33310"
+  "ViFiLens bytecode size": "4690",
+  "ViFiLens.books": "66366",
+  "ViFiLens.cU": "71616",
+  "ViFiLens.dMark": "84801",
+  "ViFiLens.eU": "66627",
+  "ViFiLens.float": "6019",
+  "ViFiLens.isPaused": "9898",
+  "ViFiLens.isPausedGlobal": "6552",
+  "ViFiLens.oR": "89854",
+  "ViFiLens.pR": "76794",
+  "ViFiLens.rho": "74239",
+  "ViFiLens.rr": "71700"
 }

@@ -238,7 +238,7 @@ contract PositionFeesTest is ForkFixture {
         bytes32 id = _createNgn();
         uint256 donation = _fundDonorWithFt(id, EXPAND_IN);
         uint256 markBefore = meta.navLP(id);
-        uint256 donatedValue = Math.mulDiv(donation, 1e18, meta.dMark(id)) / 1e12;
+        uint256 donatedValue = Math.mulDiv(donation, 1e18, _dMark(meta, id)) / 1e12;
 
         MetaVifi.Currency memory c = meta.currency(id);
         (uint256 a0, uint256 a1) = c.ftIsCurrency0 ? (donation, uint256(0)) : (uint256(0), donation);

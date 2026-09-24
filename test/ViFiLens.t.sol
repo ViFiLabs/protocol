@@ -169,6 +169,18 @@ contract ViFiLensTest is ForkFixture {
         lens.oR(unknown);
     }
 
+    /// @dev The ratios and pause reads the core used to expose. The lens restates them and
+    /// `ForkFixture` restates them independently, so this is the differential that keeps the two
+    /// honest.
+    function test_derivedGetters_matchTheFixturesRestatement() public view {
+        assertEq(lens.pR(ccy), _pR(metaVifi, ccy), "pR");
+        assertEq(lens.rho(ccy), _rho(metaVifi, ccy), "rho");
+        assertEq(lens.dMark(ccy), _dMark(metaVifi, ccy), "dMark");
+        assertEq(lens.rr(ccy), _rr(metaVifi, ccy), "rr");
+        assertFalse(lens.isPausedGlobal(), "the singleton is not stopped");
+        assertFalse(lens.isPaused(ccy), "and neither is the VFE");
+    }
+
     function test_lens_zeroCoreRefusesAtConstruction() public {
         vm.expectRevert(ViFiLensStorage.ZeroCore.selector);
         new ViFiLens(MetaVifi(address(0)));
@@ -185,6 +197,18 @@ contract ViFiLensTest is ForkFixture {
         vm.snapshotGasLastCall("ViFiLens.cU");
         lens.oR(ccy);
         vm.snapshotGasLastCall("ViFiLens.oR");
+        lens.pR(ccy);
+        vm.snapshotGasLastCall("ViFiLens.pR");
+        lens.rho(ccy);
+        vm.snapshotGasLastCall("ViFiLens.rho");
+        lens.dMark(ccy);
+        vm.snapshotGasLastCall("ViFiLens.dMark");
+        lens.rr(ccy);
+        vm.snapshotGasLastCall("ViFiLens.rr");
+        lens.isPausedGlobal();
+        vm.snapshotGasLastCall("ViFiLens.isPausedGlobal");
+        lens.isPaused(ccy);
+        vm.snapshotGasLastCall("ViFiLens.isPaused");
         vm.snapshotValue("ViFiLens bytecode size", address(lens).code.length);
     }
 }

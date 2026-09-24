@@ -143,11 +143,11 @@ contract GenesisTest is ForkFixture {
     /// test that asked the contract for the formula it is checking would agree with it
     /// however wrong it was.
     function _vF(bytes32 id, uint256 fAmt) internal view returns (uint256) {
-        return Math.mulDiv(fAmt, 1e18, metaVifi.dMark(id));
+        return Math.mulDiv(fAmt, 1e18, _dMark(metaVifi, id));
     }
 
     function _vR(bytes32 id, uint256 rAmt) internal view returns (uint256) {
-        return Math.mulDiv(rAmt, metaVifi.rho(id), metaVifi.dMark(id));
+        return Math.mulDiv(rAmt, _rho(metaVifi, id), _dMark(metaVifi, id));
     }
 
     /// @dev `_vF` floored to USDC's 6 dp, for the navL()-conservation checks below -- navL()
@@ -223,12 +223,12 @@ contract GenesisTest is ForkFixture {
         bytes32 id = genesisFactory.createCurrency(_params("vNGN", PROVISION));
         MetaVifi.Currency memory c = genesisCore.currency(id);
         GenesisMath.Genesis memory g = GenesisMath.construct(PROVISION_WAD, c.genesisOr, PREMIUM, BUFFER);
-        uint256 issuerLeg = Math.mulDiv(g.wF, 1e18, genesisCore.dMark(id)) / 1e12;
+        uint256 issuerLeg = Math.mulDiv(g.wF, 1e18, _dMark(genesisCore, id)) / 1e12;
 
         // 6: the invariants.
-        emit log_named_uint("I(a) rho(id) (NGN per USD, WAD)", genesisCore.rho(id));
+        emit log_named_uint("I(a) rho(id) (NGN per USD, WAD)", _rho(genesisCore, id));
         emit log_named_uint("I(a) I_R", PREMIUM);
-        emit log_named_uint("I(b) P_R", genesisCore.pR(id));
+        emit log_named_uint("I(b) P_R", _pR(genesisCore, id));
         emit log_named_uint("I(b) O_R", _oR(genesisCore, id));
         emit log_named_uint("II  navL() (USDC 6dp)", genesisCore.navL());
         emit log_named_uint("II    A_U", genesisCore.aU());
@@ -239,8 +239,8 @@ contract GenesisTest is ForkFixture {
         // price read back out of Uniswap, P_R == O_R is the supply ratio falling out of the
         // mint. A single `rho ~= O_R` assertion would pass only on a pool seeded at O_R,
         // which is the seeding Definition 10 rules out.
-        assertApproxEqRel(genesisCore.rho(id), PREMIUM, 1e15, "I(a): rho == I_R, the parallel premium");
-        assertApproxEqRel(genesisCore.pR(id), _oR(genesisCore, id), 1e15, "I(b): P_R == O_R from the token supplies");
+        assertApproxEqRel(_rho(genesisCore, id), PREMIUM, 1e15, "I(a): rho == I_R, the parallel premium");
+        assertApproxEqRel(_pR(genesisCore, id), _oR(genesisCore, id), 1e15, "I(b): P_R == O_R from the token supplies");
 
         // II, restated: navL() plus the Issuer's leg conserves the float exactly, up to
         // floor rounding -- NOT navL() == GENESIS_FLOAT, which held only because seedVpamm
@@ -303,7 +303,7 @@ contract GenesisTest is ForkFixture {
             StateLibrary.getSlot0(IPoolManager(Addresses.POOL_MANAGER), PoolIdLibrary.toId(c.vpammKey));
         emit log_named_uint("sqrtPriceX96", sqrtPriceX96);
         emit log_named_int("tick", tick);
-        emit log_named_uint("rho(id)", metaVifi.rho(id));
+        emit log_named_uint("rho(id)", _rho(metaVifi, id));
 
         assertEq(
             sqrtPriceX96,
@@ -319,7 +319,7 @@ contract GenesisTest is ForkFixture {
         } else {
             assertGt(tick, 0, "RT as currency0 quotes NGN per USD at the premium, so the tick is positive");
         }
-        assertApproxEqRel(metaVifi.rho(id), PREMIUM, 1e15, "rho = I_R through this ordering's read");
+        assertApproxEqRel(_rho(metaVifi, id), PREMIUM, 1e15, "rho = I_R through this ordering's read");
     }
 
     /// @dev Invariant III on its own, driven directly against `metaVifi` rather than through

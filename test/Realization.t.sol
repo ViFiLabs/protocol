@@ -325,13 +325,13 @@ contract RealizationTest is ForkFixture {
     function test_liquidCapacity_isCanonsEffectiveGaugeToTheUnit() public {
         bytes32 id = _funded();
         MetaVifi.Currency memory c = meta.currency(id);
-        uint256 rate = meta.pR(id);
+        uint256 rate = _pR(meta, id);
 
         assertApproxEqAbs(c.zR, PARKED_R, 1e6, "the derivation's first input: Z_R is 9,970 R");
         assertApproxEqAbs(
             Math.mulDiv(c.zF, 1e18, rate), PARKED_F_IN_R, 1e6, "its second: Z_F exercises 46,970 R at P_R"
         );
-        assertApproxEqAbs(meta.rho(id) * 20, rate, 1e3, "its third: genesis prices the vpAMM at rho = P_R/20");
+        assertApproxEqAbs(_rho(meta, id) * 20, rate, 1e3, "its third: genesis prices the vpAMM at rho = P_R/20");
 
         assertEq(meta.liquidCapacity(id), GAUGE, "9,970 + 37,000/0.95, floored to 6 dp");
 
@@ -492,15 +492,15 @@ contract RealizationTest is ForkFixture {
     /// and `_assertBudgetArmBinds` is what pins which one it takes.
     function _budgetArm(bytes32 id) internal view returns (uint256) {
         MetaVifi.Currency memory c = meta.currency(id);
-        uint256 pr = meta.pR(id);
+        uint256 pr = _pR(meta, id);
         uint256 zStar = Math.min(c.zR, Math.mulDiv(c.zF, 1e18, pr));
-        return Math.mulDiv(c.zF - Math.mulDiv(zStar, pr, 1e18), 1e18, pr - meta.rho(id));
+        return Math.mulDiv(c.zF - Math.mulDiv(zStar, pr, 1e18), 1e18, pr - _rho(meta, id));
     }
 
     /// @dev `z*`, the parked arm both ceilings share.
     function _zStar(bytes32 id) internal view returns (uint256) {
         MetaVifi.Currency memory c = meta.currency(id);
-        return Math.min(c.zR, Math.mulDiv(c.zF, 1e18, meta.pR(id)));
+        return Math.min(c.zR, Math.mulDiv(c.zF, 1e18, _pR(meta, id)));
     }
 
     /// @dev HOW FINELY THE BUDGET ARM CAN BE READ AT ALL, in wei, and it is the number that
@@ -515,7 +515,7 @@ contract RealizationTest is ForkFixture {
     function _armResolutionWei(bytes32 id) internal view returns (uint256) {
         MetaVifi.Currency memory c = meta.currency(id);
         uint256 xR = c.rt.balanceOf(Addresses.POOL_MANAGER);
-        return Math.mulDiv(xR, RHO_ULP_WAD, meta.pR(id) - meta.rho(id));
+        return Math.mulDiv(xR, RHO_ULP_WAD, _pR(meta, id) - _rho(meta, id));
     }
 
     /// @dev The two claims that together say the `min` took the budget arm and did not merely tie:
@@ -696,7 +696,7 @@ contract RealizationTest is ForkFixture {
         // surplus is the same 37,000 R and only `z*` differs.
         MetaVifi.Currency memory cb = meta.currency(b);
         assertApproxEqAbs(cb.zR, 3_988e18, 1e6, "vGHS's Z_R is 3,988 R");
-        assertApproxEqAbs(Math.mulDiv(cb.zF, 1e18, meta.pR(b)), 40_988e18, 1e6, "and its Z_F exercises 40,988 R at P_R");
+        assertApproxEqAbs(Math.mulDiv(cb.zF, 1e18, _pR(meta, b)), 40_988e18, 1e6, "and its Z_F exercises 40,988 R at P_R");
         assertEq(meta.liquidCapacity(a), GAUGE, "so vNGN's gauge is the header's 9,970 + 37,000/0.95");
         assertEq(meta.liquidCapacity(b), GAUGE_B, "and vGHS's is 3,988 + the same 37,000/0.95");
         assertEq(meta.liquidCapacityTotal(), GAUGE + GAUGE_B, "and the denominator is their sum");

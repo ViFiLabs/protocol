@@ -28,6 +28,7 @@ import {IRateSource} from "./interfaces/IRateSource.sol";
 import {IMetaVifi} from "./interfaces/IMetaVifi.sol";
 import {AirlockLib} from "src/lib/AirlockLib.sol";
 import {CoreLib} from "src/lib/CoreLib.sol";
+import {OtcLib} from "src/lib/OtcLib.sol";
 import {TerminationLib} from "src/lib/TerminationLib.sol";
 import {WaterfallLib} from "src/lib/WaterfallLib.sol";
 
@@ -401,6 +402,20 @@ contract MetaVifi is IMetaVifi {
     /// theta for the length of that transaction and clear a standing breach record a moment
     /// before it unwinds. A cure has to outlive the call that saw it.
     error ReadUnderLock();
+    /// @notice `setOtcPremiumLimit` was passed zero. Canon's one hard limit on the parameter: a
+    /// zero premium would route on `O_R` alone, handing the market the oracle rate.
+    error OtcPremiumNotPositive();
+    /// @notice The premium limit does not fit the packed `OtcState` slot.
+    error OtcPremiumTooLarge(uint256 premiumLimit);
+    /// @notice `setOtcFloors` was passed a retention share above the compiled ceiling.
+    error OtcFloorTooHigh(uint256 floor, uint256 max);
+    /// @notice The post-operation floor invariant: an OTC fill that would have taken `Z_F` or the
+    /// R book below its floor must not route. The pre-check is what normally keeps this from
+    /// firing; it is asserted again at the end because canon pins the no-breach as an invariant
+    /// rather than a precondition.
+    error OtcFloorsViolated(bytes32 ccy);
+    /// @notice A fill minted or burned fiat, or moved a different amount of it than the row says.
+    error OtcFiatLocationInvariantViolated(bytes32 ccy);
 
     IERC20 public immutable usdc;
 
@@ -695,7 +710,15 @@ contract MetaVifi is IMetaVifi {
     mapping(bytes32 => uint256) public defendSpentOf;
 
     /// @notice When that window opened. The accumulator resets on the first spend past it.
-    mapping(bytes32 => uint256) public defendWindowStartOf;
+    /// @dev Internal: the accumulator keeps it and no external reader does, so the auto-getter's
+    /// dispatch and decoder are bytes nothing spends.
+    mapping(bytes32 => uint256) internal defendWindowStartOf;
+
+    /// @notice One currency's OTC routing state: the Allocator's premium limit and the Curator's
+    /// two parked-book floors (canon `otc.md` section 5).
+    /// @dev A mapping and not `Currency` fields, by the rule the block above states: no swap path
+    /// reads it. The three fields pack into one slot.
+    mapping(bytes32 => IMetaVifi.OtcState) internal otcOf;
 
     /// @notice Canon's rent accumulator `a_B` for one currency (`core-maths.md:545`): beta-share
     /// fees per unit of `S_G`, scaled by 1e18. The per-holder halves of that formula -- the debt
@@ -1265,6 +1288,16 @@ contract MetaVifi is IMetaVifi {
         whenNotPaused(id)
         returns (uint256 ftOut)
     {
+        // === THE OTC BRANCH (canon `otc.md` section 5, call 2026-09-23): when the Allocator's FMR
+        // is strictly above `P_R` and the floors admit, the vault serves the same intent out of the
+        // parked book instead of minting, which leaves the pool and its marks untouched. The
+        // branch is internal; the user never chooses the door, and a false return is the normal
+        // path's.
+        {
+            (bool routed, uint256 otcOut) = OtcLib.tryForward(otcOf, rentPerShare, currencies, id, usdc, usdcIn, to);
+            if (routed) return otcOut;
+        }
+
         (uint256 mintedF, uint256 mintedR, Currency storage c) = _mint(id, usdcIn);
 
         IERC20(address(c.rt)).forceApprove(router, mintedR);
@@ -1369,6 +1402,18 @@ contract MetaVifi is IMetaVifi {
         whenNotPaused(id)
         returns (uint256 usdcOut)
     {
+        // === THE OTC BRANCH, mirrored: a fiat seller is served out of the parked book when the
+        // FMR is strictly BELOW `P_R`, and the normal buy-back runs otherwise. The USD leg stays
+        // here because the payout may need the venue.
+        {
+            (bool routed, uint256 otcOut,) = OtcLib.tryReverse(otcOf, rentPerShare, currencies, id, exitF);
+            if (routed) {
+                _bookFriction(_fund(otcOut));
+                usdc.safeTransfer(to, otcOut);
+                return otcOut;
+            }
+        }
+
         Currency storage c = _currency(id);
         // P_R inlined rather than `pR(id)`, which would repeat the `_currency` lookup and
         // its `UnknownCurrency` check this line already paid for -- the same collapse
@@ -1786,6 +1831,32 @@ contract MetaVifi is IMetaVifi {
     /// lookup this door has already paid for.
     function convertExcessHeadroom(bytes32 id) external notTerminated(id) returns (uint256 e) {
         return AirlockLib.convertExcessHeadroom(_currency(id), rrMax);
+    }
+
+    /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
+    /*                    OTC routing ( P9/P10 )                  */
+    /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
+
+    /// @notice Sets the Allocator's OTC premium limit for one currency: the premium over `O_R`
+    /// that the effective FMR is derived from, and the rate a routed fill executes at.
+    /// @dev The whole surface is in `OtcLib`; the core keeps the gate and a forwarder.
+    function setOtcPremiumLimit(bytes32 ccy, uint256 premiumLimit) external notTerminated(ccy) onlyGovernance {
+        OtcLib.setLimit(otcOf, currencies, ccy, premiumLimit);
+    }
+
+    /// @notice Sets the Curator's parked-book floors for one currency, as fractions of the
+    /// corridor's genesis book.
+    /// @dev The Curator's column, not the Allocator's: the premium limit is a market view, the
+    /// floors are risk parameters (owner follow-up, 2026-09-23).
+    function setOtcFloors(bytes32 ccy, uint256 floorZF, uint256 floorZR) external notTerminated(ccy) onlyGovernance {
+        OtcLib.setFloors(otcOf, currencies, ccy, floorZF, floorZR);
+    }
+
+    /// @notice One currency's OTC routing state.
+    /// @dev The core exposes no quote view: the lens reads this and derives the fillable size from
+    /// the books.
+    function otc(bytes32 ccy) public view returns (IMetaVifi.OtcState memory) {
+        return otcOf[ccy];
     }
 
     /// @notice Moves idle USDC out of the core and into the AYC venue, where it earns.
@@ -2652,7 +2723,9 @@ contract MetaVifi is IMetaVifi {
         // guarantees on its own, so it is scoped there rather than folded in here.
         (, aU,) = WaterfallLib.markYield(currencies, currencyIds, aycMarked, aU, usdc, adapter);
         Currency storage c = _currency(id);
-        (vaultTake, aU) = TerminationLib.terminate(poolManager, positionManager, c, id, aU, dMark(id));
+        (vaultTake, aU) = TerminationLib.terminate(
+            poolManager, positionManager, c, id, aU, CoreLib.pR(c) + CoreLib.rho(poolManager, c)
+        );
     }
 
     /// @dev The VARQ mint leg's own math: `usdcIn` dollars mint
@@ -2753,10 +2826,7 @@ contract MetaVifi is IMetaVifi {
         view
         returns (uint256 alphaShare, uint256 betaShare, uint256 shareSupply)
     {
-        shareSupply = ISsammHook(address(c.ssammKey.hooks)).totalShares();
-        uint256 shareBps = shareSupply == 0 ? BPS : c.alphaBps;
-        alphaShare = Math.mulDiv(fee, shareBps, BPS);
-        betaShare = fee - alphaShare; // beta = 1 - alpha, derived rather than stored
+        return CoreLib.splitFee(c, fee);
     }
 
     /// @dev Canon's rent accrual (`core-maths.md:545`): the beta-share this fee just booked to `B_U`
@@ -2794,8 +2864,7 @@ contract MetaVifi is IMetaVifi {
     /// here once the book is seeded, which costs one subtraction on this path and nothing anywhere
     /// else, because the dead row is the only holder the accumulator is not accruing FOR.
     function _accrueRent(bytes32 id, uint256 betaShare, uint256 shareSupply) internal {
-        if (betaShare == 0) return;
-        rentPerShare[id] += Math.mulDiv(betaShare * USDC_TO_WAD, 1e18, shareSupply);
+        CoreLib.accrueRent(rentPerShare, id, betaShare, shareSupply);
     }
 
     /// @dev The VARQ mint leg's arithmetic and effects, with no funding attached: `usdcIn`
@@ -3352,8 +3421,8 @@ contract MetaVifi is IMetaVifi {
         // the blast radius: removing this needs a PROOF that `S_R` cannot reach zero, not the
         // absence of a measurement showing that it can.
         if (c.rt.totalSupply() == 0) return (0, 0);
-        uint256 _rho = rho(id);
-        uint256 D = dMark(id);
+        uint256 _rho = CoreLib.rho(poolManager, c);
+        uint256 D = CoreLib.pR(c) + _rho;
         position = Math.mulDiv(rtAmt, _rho, D) + Math.mulDiv(ftAmt, 1e18, D);
         parked = Math.mulDiv(c.zR, _rho, D) + Math.mulDiv(c.zF, 1e18, D);
     }
@@ -3640,10 +3709,10 @@ contract MetaVifi is IMetaVifi {
         // saving, because the two lines below pay the same lookup through `residualDepth(id)` and
         // `rho(id)` anyway. Calling the getter is 216 bytes cheaper on a contract that is over
         // EIP-170, which outweighs a lookup the function does not avoid either way.
-        uint256 rate = pR(id);
+        uint256 rate = CoreLib.pR(c);
         uint256 zStar = Math.min(c.zR, Math.mulDiv(c.zF, 1e18, rate)); // min(Z_R, Z_F/P_R)
         uint256 sRes = residualDepth(id); // S^res_R, Definition 8 (`:379`)
-        uint256 poolRate = rho(id);
+        uint256 poolRate = CoreLib.rho(poolManager, c);
 
         uint256 rStar;
         if (rate > poolRate) {
@@ -3734,9 +3803,6 @@ contract MetaVifi is IMetaVifi {
     /// @notice The reserve ratio `RR = S_U/S_R` for a registered currency, WAD.
     /// @dev Body in `CoreLib.rr`, shared with `AirlockLib`, which reads it for
     /// `convertExcessHeadroom`'s refusal payload off an entry this door has already resolved.
-    function rr(bytes32 id) public view returns (uint256) {
-        return CoreLib.rr(_currency(id));
-    }
 
     /// @dev Reverts `UnknownCurrency` for an id `registerCurrency` has never written.
     /// The body, and the reasoning behind the `ft` sentinel, are `CoreLib.currency`: `MetaVifi` and
@@ -3754,9 +3820,6 @@ contract MetaVifi is IMetaVifi {
     /// @notice Whether the Guardian has stopped the whole singleton right now.
     /// @dev COMPUTED, NOT STORED. There is no boolean anywhere -- the answer is the deadline
     /// against the clock, which is what lets a pause lift itself.
-    function isPaused() external view returns (bool) {
-        return block.timestamp < pausedUntil;
-    }
 
     /// @notice Whether `id` is stopped right now, at EITHER scope.
     /// @dev IT ORs THE TWO DEADLINES, so a global pause reads through every VFE and a caller
@@ -3767,9 +3830,6 @@ contract MetaVifi is IMetaVifi {
     /// `currency(id)` already throws would give the caller a second way to ask the same
     /// question and one more failure to handle. `pause` itself DOES refuse an unknown id,
     /// which is where that guard belongs -- at the write.
-    function isPaused(bytes32 id) external view returns (bool) {
-        return block.timestamp < pausedUntil || block.timestamp < pausedUntilOf[id];
-    }
 
     /// @notice The configured ceiling on one `pause` call's duration, seconds.
     function pauseMax() external view returns (uint256) {
@@ -3788,10 +3848,6 @@ contract MetaVifi is IMetaVifi {
 
     /// @notice P_R for a registered currency: the supply ratio S_F/S_R, WAD.
     /// @dev NOT rho(id) — see rho(id)'s @dev for why the two diverge.
-    function pR(bytes32 id) public view returns (uint256) {
-        Currency storage c = _currency(id);
-        return Math.mulDiv(c.ft.totalSupply(), 1e18, c.rt.totalSupply());
-    }
 
     /// @notice rho for a registered currency: the vpAMM's own ratio Y_F/X_R, WAD.
     /// @dev NOT canon's P_R, which is the supply ratio S_F/S_R — that one is pR(id). The
@@ -3801,13 +3857,6 @@ contract MetaVifi is IMetaVifi {
     /// plausible number, no revert.
     /// @dev sqrtPriceX96^2 is up to 2^320, so the squaring goes through mulDiv rather than
     /// a plain multiply; the two Q96 divisions leave price * 1e18.
-    function rho(bytes32 id) public view returns (uint256) {
-        Currency storage c = _currency(id);
-        (uint160 sqrtPriceX96,,,) = poolManager.getSlot0(c.vpammKey.toId());
-        uint256 priceX96 = Math.mulDiv(sqrtPriceX96, sqrtPriceX96, Q96);
-        uint256 raw = Math.mulDiv(priceX96, 1e18, Q96); // amount1 per amount0, WAD
-        return c.ftIsCurrency0 ? (1e36 / raw) : raw;
-    }
 
     /// @notice D for a registered currency: pR(id) + rho(id), WAD -- core-maths section 3
     /// Definition 4's `S_F/S_R + Y_F/X_R`, the denominator both marks divide by.
@@ -3815,7 +3864,4 @@ contract MetaVifi is IMetaVifi {
     /// is a supply ratio over the whole currency, rho(id) is the pool's own ratio, and
     /// they coincide only while every token minted sits in the pool. A swap, or anything
     /// parked outside the pool, moves one without moving the other.
-    function dMark(bytes32 id) public view returns (uint256) {
-        return pR(id) + rho(id);
-    }
 }

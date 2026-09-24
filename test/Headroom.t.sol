@@ -161,8 +161,8 @@ contract HeadroomTest is ForkFixture {
     /// for P5 to harvest.
     function test_rr_atGenesisIsOneOverOneMinusZeta() public {
         bytes32 id = _genesis();
-        assertEq(meta.rr(id), GENESIS_RR, "RR = S_U/S_R = 1/(1-zeta)");
-        assertGt(meta.rr(id), meta.rrMax(), "and the genesis state opens above the cap");
+        assertEq(_rr(meta, id), GENESIS_RR, "RR = S_U/S_R = 1/(1-zeta)");
+        assertGt(_rr(meta, id), meta.rrMax(), "and the genesis state opens above the cap");
     }
 
     /// @dev The cap is a constructor immutable and canon makes `RR = 1` a floor rather than a
@@ -331,7 +331,7 @@ contract HeadroomTest is ForkFixture {
         bytes32 id = _genesis();
         meta.convertExcessHeadroom(id);
 
-        assertEq(meta.rr(id), RR_MAX, "RR is the cap exactly, not under it");
+        assertEq(_rr(meta, id), RR_MAX, "RR is the cap exactly, not under it");
         assertEq(_cU(meta, id), (RR_MAX - 1e18) * GENESIS_SR / 1e18, "so C_U is the (RR^max - 1) S_R canon retains");
 
         vm.expectRevert(abi.encodeWithSelector(MetaVifi.HeadroomWithinCap.selector, RR_MAX, RR_MAX));
@@ -386,7 +386,7 @@ contract HeadroomTest is ForkFixture {
         _fillFloat(metaVifi, GENESIS_FLOAT);
         bytes32 id = _createCurrency(f, "vCAP", PROVISION);
 
-        assertEq(metaVifi.rr(id), GENESIS_RR, "the genesis state sits exactly on this core's cap");
+        assertEq(_rr(metaVifi, id), GENESIS_RR, "the genesis state sits exactly on this core's cap");
 
         vm.expectRevert(abi.encodeWithSelector(MetaVifi.HeadroomWithinCap.selector, GENESIS_RR, GENESIS_RR));
         metaVifi.convertExcessHeadroom(id);

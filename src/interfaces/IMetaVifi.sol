@@ -8,6 +8,66 @@ pragma solidity 0.8.30;
 /// configured contract with no second implementation, so an ABI interface would be a copy to
 /// keep in step rather than a contract between two parties.
 interface IMetaVifi {
+    /// @notice One currency's OTC routing state: the Allocator's premium limit and the two
+    ///         parked-book floor dials the Curator sets.
+    /// @dev    Three fields, one family. The effective FMR is `O_R + premiumLimit` and is both the
+    ///         routing reference and the fill price, so storing the premium rather than a rate
+    ///         keeps it tracking the oracle. The floors are fractions of the corridor's genesis
+    ///         book (`floor x genesis`), measured there rather than against the fill-time book.
+    struct OtcState {
+        uint128 premiumLimit; // fiat per USD, WAD, above O_R; zero means no facility
+        uint128 floorZF; // fraction of genesis Z_F the forward may not sell below, WAD
+        uint128 floorZR; // fraction of the genesis R book the operation may not take Z_R below, WAD
+    }
+
+    /**
+     * @notice Announces the Allocator's OTC premium limit for one currency.
+     * @dev    Strictly positive: the hard limit canon pins (`otc.md` section 5.1). The effective
+     *         FMR is `O_R + premiumLimit`, so the derived rate tracks the oracle instead of
+     *         drifting stale.
+     * @param  ccy          The VFE, as `keccak256(bytes(symbol))`.
+     * @param  premiumLimit The premium over `O_R`, fiat per USD WAD, the same unit as `I_R`.
+     */
+    event OtcPremiumLimitSet(bytes32 indexed ccy, uint256 premiumLimit);
+
+    /**
+     * @notice Announces the Curator's parked-book floors for one currency.
+     * @dev    Both are fractions of the corridor's genesis book: a forward fill may not take
+     *         `Z_F` below `floorZF x genesis Z_F`, and no OTC operation may take `Z_R` below
+     *         `floorZR x genesis R`. The E30/S09 arms are F00/F25/F50 on the `Z_F` dial.
+     * @param  ccy      The VFE, as `keccak256(bytes(symbol))`.
+     * @param  floorZF  The `Z_F` retention fraction, WAD.
+     * @param  floorZR  The R-book retention fraction, WAD.
+     */
+    event OtcFloorsSet(bytes32 indexed ccy, uint256 floorZF, uint256 floorZR);
+
+    /**
+     * @notice Announces that the shared entry routed a user's flow through OTC instead of the
+     *         normal path: an inventory swap that leaves `S_F`, `S_U`, `S_R`, `X_R` and `Z_R`
+     *         untouched, so `P_R`, `FR` and `lambda` do not move.
+     * @dev    Emitted only when the branch fires, so OTC volume is never read as expansion or
+     *         contraction volume. `filled < amountIn` is the partial-fill signal and the remainder
+     *         was refunded in the same call.
+     * @param  ccy         The VFE, as `keccak256(bytes(symbol))`.
+     * @param  forward     True for a forward fill (USD in, parked fiat out), false for a reverse.
+     * @param  caller      The flow-door caller, permissionless: the branch chooses, not the user.
+     * @param  fmr         The effective FMR the fill executed at, fiat per USD, WAD.
+     * @param  amountIn    The request: USDC 6 dp forward, fiat WAD reverse.
+     * @param  filled      The part of the request the bounds admitted, same units.
+     * @param  moved       The other leg: fiat WAD out on a forward, USDC 6 dp out on a reverse.
+     * @param  fee         The fee leg, USDC 6 dp, the shared swap fee `gamma` of the gross.
+     */
+    event OtcFilled(
+        bytes32 indexed ccy,
+        bool indexed forward,
+        address indexed caller,
+        uint256 fmr,
+        uint256 amountIn,
+        uint256 filled,
+        uint256 moved,
+        uint256 fee
+    );
+
     /**
      * @notice Announces that canon's Theorem 2 (`core-maths.md:856`) has run on `id` through the
      *         collateral-driven door (`:429`): the vpAMM position is unwound, the rate is locked,

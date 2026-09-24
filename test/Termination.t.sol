@@ -1254,9 +1254,9 @@ contract TerminationTest is ForkFixture {
     function test_claimFiat_conservesNavLAndDoesNotMoveTheRate() public {
         (bytes32 id, address holder, uint256 fiat) = _terminatedWithHolder();
         uint256 navBefore = meta.navL();
-        uint256 rateBefore = meta.pR(id);
+        uint256 rateBefore = _pR(meta, id);
         uint256 lockedD = meta.currency(id).lockedD;
-        assertEq(meta.dMark(id), lockedD, "not vacuous: the mark starts on the lock");
+        assertEq(_dMark(meta, id), lockedD, "not vacuous: the mark starts on the lock");
 
         vm.prank(holder);
         meta.claimFiat(id, fiat / 2);
@@ -1267,8 +1267,8 @@ contract TerminationTest is ForkFixture {
         // `P_R` drifts UP by up to one wei per claim -- 7e-19 relative here. Rounding the other way
         // would cancel more R than the holder's fiat covers and walk `Z_R` toward an underflow at
         // the last claim, which is why the floor stays and the assertion carries the wei instead.
-        assertApproxEqAbs(meta.pR(id), rateBefore, 1, "the burn moved P_R, so arrival order now prices");
-        assertApproxEqAbs(meta.dMark(id), lockedD, 1, "dMark walked away from the lock");
+        assertApproxEqAbs(_pR(meta, id), rateBefore, 1, "the burn moved P_R, so arrival order now prices");
+        assertApproxEqAbs(_dMark(meta, id), lockedD, 1, "dMark walked away from the lock");
 
         // THE ROUNDING DIRECTION, PINNED, AND IT IS NOT A LOCAL PROPERTY. An inexact burn that left
         // `sU < S_R` makes `CoreLib.headroom` throw `HeadroomNegative`, and `_vaultClaimTotal` calls
@@ -1292,7 +1292,7 @@ contract TerminationTest is ForkFixture {
         // struct holds the token's ADDRESS, so `before.rt.totalSupply()` is a live call and would
         // report the post-claim figure on both sides of the subtraction.
         uint256 supplyBefore = meta.currency(id).rt.totalSupply();
-        uint256 rExpected = Math.mulDiv(fiat / 2, 1e18, meta.pR(id));
+        uint256 rExpected = Math.mulDiv(fiat / 2, 1e18, _pR(meta, id));
         assertGt(rExpected, 0, "not vacuous: there is R to cancel");
 
         vm.prank(holder);
@@ -1322,7 +1322,7 @@ contract TerminationTest is ForkFixture {
 
         vm.prank(_appointGuardian());
         meta.pause(true, bytes32(0), 7 days);
-        assertTrue(meta.isPaused(), "not vacuous: the protocol really is stopped");
+        assertTrue(_isPausedGlobal(meta), "not vacuous: the protocol really is stopped");
 
         vm.prank(holder);
         assertGt(meta.claimFiat(id, fiat), 0, "the claim was withheld by a pause");
@@ -1674,9 +1674,9 @@ contract TerminationTest is ForkFixture {
     /// print would fail it.
     function test_terminate_locksDAndNotTheOraclePrint() public {
         bytes32 id = _terminable();
-        uint256 d = meta.dMark(id);
+        uint256 d = _dMark(meta, id);
         uint256 print = _oR(meta, id);
-        assertEq(d, meta.pR(id) + meta.rho(id), "not vacuous: D is the sum Definition 4 defines");
+        assertEq(d, _pR(meta, id) + _rho(meta, id), "not vacuous: D is the sum Definition 4 defines");
         assertTrue(d != print, "not vacuous: the print and the denominator really differ here");
 
         _declare(id);
@@ -1697,13 +1697,13 @@ contract TerminationTest is ForkFixture {
     /// at is fixed at termination and cannot be walked by anything that happens afterwards.
     function test_terminate_locksARateThatSurvivesTheCallUnchanged() public {
         bytes32 id = _terminable();
-        uint256 rhoBefore = meta.rho(id);
-        uint256 dBefore = meta.dMark(id);
+        uint256 rhoBefore = _rho(meta, id);
+        uint256 dBefore = _dMark(meta, id);
 
         _declare(id);
 
-        assertEq(meta.rho(id), rhoBefore, "the balanced pull preserved the price bit-identically");
-        assertEq(meta.dMark(id), dBefore, "and the exercise preserved P_R, so D is unmoved");
+        assertEq(_rho(meta, id), rhoBefore, "the balanced pull preserved the price bit-identically");
+        assertEq(_dMark(meta, id), dBefore, "and the exercise preserved P_R, so D is unmoved");
         assertEq(meta.currency(id).lockedD, dBefore, "the lock is that same D, now fixed against every later burn");
     }
 
@@ -1740,7 +1740,7 @@ contract TerminationTest is ForkFixture {
     function test_terminate_exercisesOnlyTheProtocolsOwnParkedFiat() public {
         bytes32 id = _terminable();
         MetaVifi.Currency memory before = meta.currency(id);
-        uint256 pRBefore = meta.pR(id);
+        uint256 pRBefore = _pR(meta, id);
         uint256 sRBefore = before.rt.totalSupply();
         uint256 hubBefore = before.hU;
         uint256 sUBefore = before.sU;
@@ -1776,11 +1776,11 @@ contract TerminationTest is ForkFixture {
     /// is not repriced on the way out.
     function test_terminate_doesNotRepriceTheRemainingHolders() public {
         bytes32 id = _terminable();
-        uint256 pRBefore = meta.pR(id);
+        uint256 pRBefore = _pR(meta, id);
 
         _declare(id);
 
-        assertApproxEqRel(meta.pR(id), pRBefore, 1e6, "P_R survives the exercise: the burn was not naked");
+        assertApproxEqRel(_pR(meta, id), pRBefore, 1e6, "P_R survives the exercise: the burn was not naked");
     }
 
     /*  the partition  */
@@ -1855,8 +1855,8 @@ contract TerminationTest is ForkFixture {
         assertLt(userClaim, sR, "V_F(W_F) < S_R because D > P_R: the obvious write would have gone negative");
 
         // V_R(Z_R) + V_F(Z_F), the parked mark, computed the way `_marks` computes it.
-        uint256 d = meta.dMark(id);
-        uint256 parked = (Math.mulDiv(c.zR, meta.rho(id), d) + Math.mulDiv(c.zF, 1e18, d)) / 1e12;
+        uint256 d = _dMark(meta, id);
+        uint256 parked = (Math.mulDiv(c.zR, _rho(meta, id), d) + Math.mulDiv(c.zF, 1e18, d)) / 1e12;
         assertApproxEqAbs(sR - userClaim, parked, 1, "the surplus IS V_R(Z_R), held for the claims to release");
     }
 
@@ -1938,13 +1938,13 @@ contract TerminationTest is ForkFixture {
     /// touch it -- so the price survives the pool emptying. Pinned rather than assumed.
     function test_terminate_leavesEveryMarkReadableOnAnEmptiedPool() public {
         bytes32 id = _terminable();
-        uint256 rhoBefore = meta.rho(id);
+        uint256 rhoBefore = _rho(meta, id);
 
         _declare(id);
 
-        assertEq(meta.rho(id), rhoBefore, "rho still reads, off slot0, unchanged by the removal");
-        assertGt(meta.pR(id), 0, "P_R still reads: S_R did not go to zero");
-        assertEq(meta.dMark(id), meta.pR(id) + meta.rho(id), "D still reads");
+        assertEq(_rho(meta, id), rhoBefore, "rho still reads, off slot0, unchanged by the removal");
+        assertGt(_pR(meta, id), 0, "P_R still reads: S_R did not go to zero");
+        assertEq(_dMark(meta, id), _pR(meta, id) + _rho(meta, id), "D still reads");
         assertEq(_cU(meta, id), 0, "cU(id) does not revert: the headroom landed at zero, not below it");
         assertGt(meta.navL(), 0, "and navL() enumerates the terminated entry without reverting");
     }
@@ -1961,7 +1961,7 @@ contract TerminationTest is ForkFixture {
     /// `ft.totalSupply()` rather than off a stored field.
     function test_terminate_emitsTheTerminationWithTheLockAndTheTake() public {
         bytes32 id = _terminable();
-        uint256 d = meta.dMark(id);
+        uint256 d = _dMark(meta, id);
 
         vm.recordLogs();
         uint256 take = _declare(id);
@@ -2001,12 +2001,12 @@ contract TerminationTest is ForkFixture {
     function test_terminate_closesACurrencyWhoseCirculatingFiatIsAllButGone() public {
         bytes32 drained = _openCurrency(ZETA_HALF, "vWFX");
         MetaVifi.Currency memory a = meta.currency(drained);
-        uint256 reserveAtGenesis = Math.mulDiv(a.ft.balanceOf(issuer), 1e18, meta.pR(drained));
+        uint256 reserveAtGenesis = Math.mulDiv(a.ft.balanceOf(issuer), 1e18, _pR(meta, drained));
         assertGt(reserveAtGenesis, 1e22, "not vacuous: the senior reserve starts at W_F/P_R, ten thousand R");
 
         _contraction(drained, issuer, a.ft.balanceOf(issuer), issuer);
         uint256 wF = a.ft.balanceOf(issuer);
-        assertLt(wF, 2 * meta.pR(drained), "one ordinary exit put W_F under the pool dust's own worth in fiat");
+        assertLt(wF, 2 * _pR(meta, drained), "one ordinary exit put W_F under the pool dust's own worth in fiat");
         assertGt(wF, 0, "and it is a real state, not a contrived zero");
 
         // The second VFE is what lets `unmet` outgrow a drained currency's whole capacity.
@@ -2026,7 +2026,7 @@ contract TerminationTest is ForkFixture {
         assertEq(c.sU, c.rt.totalSupply() / 1e12, "S_U keeps S_R, so cU(id) reads rather than reverting");
         assertEq(_cU(meta, drained), 0, "and the purse landed on zero");
         assertGt(meta.navL(), 0, "navL() still enumerates the terminated entry");
-        assertGt(meta.dMark(drained), 0, "and D still reads on both supplies");
+        assertGt(_dMark(meta, drained), 0, "and D still reads on both supplies");
     }
 
     /// @dev The one-currency half of the measurement above, asserted rather than asserted-about:
@@ -2552,7 +2552,7 @@ contract TerminationTest is ForkFixture {
         address curator = _appointCurator();
         _cosign(id);
 
-        uint256 expectedD = meta.dMark(id);
+        uint256 expectedD = _dMark(meta, id);
         uint256 floatBefore = meta.aU();
 
         vm.prank(curator);
@@ -2614,7 +2614,7 @@ contract TerminationTest is ForkFixture {
 
         vm.prank(guardian);
         meta.pause(false, id, 1 days);
-        assertTrue(meta.isPaused(id), "the venue is stopped");
+        assertTrue(_isPaused(meta, id), "the venue is stopped");
 
         vm.prank(makeAddr("nobody"));
         _close(id);
