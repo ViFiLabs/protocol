@@ -2953,13 +2953,9 @@ contract MetaVifi is IMetaVifi {
     }
 
     /// @dev THE POSITION'S OWN READ. Body in `CoreLib.positionAmounts`, shared with `AirlockLib`;
-    /// the account of the eight returns, and of why the read is always off LIQUIDITY and never off
+    /// the account of the returned struct, and of why the read is always off LIQUIDITY and never off
     /// a token balance, is there with it.
-    function _positionAmounts(Currency storage c)
-        internal
-        view
-        returns (uint256 xR, uint256 yF, PoolId pid, int24 lower, int24 upper, uint128 liq, uint256 f0, uint256 f1)
-    {
+    function _positionAmounts(Currency storage c) internal view returns (CoreLib.PositionAmounts memory) {
         return CoreLib.positionAmounts(poolManager, positionManager, c);
     }
 
@@ -3371,16 +3367,15 @@ contract MetaVifi is IMetaVifi {
 
     function _marks(bytes32 id) internal view returns (uint256 position, uint256 parked) {
         Currency storage c = _currency(id);
-        (uint256 xR, uint256 yF, PoolId pid, int24 lower, int24 upper, uint128 liq, uint256 f0, uint256 f1) =
-            _positionAmounts(c);
-        (uint256 owed0, uint256 owed1) = _feesOwed(pid, lower, upper, liq, f0, f1);
+        CoreLib.PositionAmounts memory pa = _positionAmounts(c);
+        (uint256 owed0, uint256 owed1) = _feesOwed(pa.pid, pa.lower, pa.upper, pa.liq, pa.f0, pa.f1);
         // The fees are oriented and then added, where this used to add and then orient the sum
         // in one ternary. Identical by construction rather than by luck: the orientation is a
         // permutation of the pair and addition is componentwise, so it distributes over it.
         // `_positionAmounts` hands the principal back already oriented, which is why only the
         // fee leg is left to swizzle here.
         (uint256 ftOwed, uint256 rtOwed) = c.ftIsCurrency0 ? (owed0, owed1) : (owed1, owed0);
-        (uint256 ftAmt, uint256 rtAmt) = (yF + ftOwed, xR + rtOwed);
+        (uint256 ftAmt, uint256 rtAmt) = (pa.yF + ftOwed, pa.xR + rtOwed);
         // === A FULLY-CLAIMED ENTRY CONTRIBUTES ZERO, RATHER THAN TAKING THE REGISTRY DOWN (#187).
         // The senior claim burns R against fiat until both reach zero together, which is the NORMAL
         // terminal state of a collected VFE rather than an edge case. `pR` is `S_F/S_R` and OZ's

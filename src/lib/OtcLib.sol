@@ -73,6 +73,42 @@ library OtcLib {
     /*                     The routing branch                     */
     /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
 
+    /// @dev `tryForward`'s working scalars, grouped so both halves keep them in memory rather
+    /// than on the stack: the fee split, the ledger operands and the checkpoints together are
+    /// more slots than the EVM exposes, and the optimizer-off, `viaIR`-off build `forge coverage`
+    /// compiles with cannot spill them for us.
+    struct ForwardFill {
+        uint256 p;
+        uint256 filled;
+        uint256 usdIn;
+        uint256 floorZFL;
+        uint256 floorZRL;
+        uint256 fee;
+        uint256 alphaShare;
+        uint256 betaShare;
+        uint256 shareSupply;
+        uint256 ftOut;
+        uint256 supplyBefore;
+        uint256 heldBefore;
+    }
+
+    /// @dev `tryReverse`'s working scalars, grouped for the reason `ForwardFill` is.
+    struct ReverseFill {
+        uint256 p;
+        uint256 filled;
+        uint256 fiatIn;
+        uint256 floorZFL;
+        uint256 floorZRL;
+        uint256 gross;
+        uint256 fee;
+        uint256 alphaShare;
+        uint256 betaShare;
+        uint256 shareSupply;
+        uint256 usdcOut;
+        uint256 supplyBefore;
+        uint256 heldBefore;
+    }
+
     /// @notice The branch `expansion` takes: route a USD-in request through the parked fiat book
     /// when the conditions hold, else let the caller mint as usual.
     /// @dev THE TRIGGER IS STRICT AND DIRECTIONAL. A forward fill sells fiat to a fiat buyer, so it
@@ -89,45 +125,81 @@ library OtcLib {
         uint256 usdIn,
         address to
     ) external returns (bool routed, uint256 ftOut) {
-        IMetaVifi.OtcState memory o = otcOf[ccy];
-        if (o.premiumLimit == 0) return (false, 0);
+        MetaVifi.Currency storage c;
+        ForwardFill memory f;
+        // The trigger and the cap are scoped: `o` and the cap local die here, so the frame at the
+        // settle call carries only `c` and `f`. That is the one slot the optimizer-off, `viaIR`-off
+        // build `forge coverage` compiles with does not have to spare.
+        {
+            IMetaVifi.OtcState memory o = otcOf[ccy];
+            if (o.premiumLimit == 0) return (false, 0);
+            c = CoreLib.currency(currencies, ccy);
+            f.p = c.rateSource.rate() + o.premiumLimit;
+            if (f.p <= CoreLib.pR(c)) return (false, 0);
 
-        MetaVifi.Currency storage c = CoreLib.currency(currencies, ccy);
-        uint256 p = c.rateSource.rate() + o.premiumLimit;
-        if (p <= CoreLib.pR(c)) return (false, 0);
+            uint256 cap;
+            (f.floorZFL, f.floorZRL, cap) = _floorsAndCap(c, o, f.p);
+            f.filled = usdIn < cap ? usdIn : cap;
+        }
+        if (f.filled == 0) return (false, 0);
 
-        (uint256 floorZFL, uint256 floorZRL) = _floors(c, o);
+        f.usdIn = usdIn;
+
+        return (true, _settleForward(c, rentPerShare, ccy, f, to, usdc));
+    }
+
+    /// @dev `tryForward`'s post-`filled` half: the fee split, the four ledger writes, the pull of
+    /// `usdIn` and the push of `ftOut`, the fiat-location check, the floor check and the event.
+    /// Split out so `tryForward`'s frame is only the trigger and the cap, and this one carries its
+    /// inputs as a `ForwardFill` pointer rather than as five stack slots - the tighter of the two
+    /// frames is the one the optimizer-off, `viaIR`-off build `forge coverage` compiles with.
+    function _settleForward(
+        MetaVifi.Currency storage c,
+        mapping(bytes32 => uint256) storage rentPerShare,
+        bytes32 ccy,
+        ForwardFill memory f,
+        address to,
+        IERC20 usdc
+    ) private returns (uint256 ftOut) {
+        f.fee = Math.mulDiv(f.filled, c.gamma, 1e18);
+        (f.alphaShare, f.betaShare, f.shareSupply) = CoreLib.splitFee(c, f.fee);
+        f.ftOut = Math.mulDiv((f.filled - f.fee) * USDC_TO_WAD, f.p, 1e18);
+
+        f.supplyBefore = c.ft.totalSupply();
+        f.heldBefore = c.ft.balanceOf(address(this));
+        c.hU += f.filled - f.fee;
+        c.qU += f.alphaShare;
+        c.bU += f.betaShare;
+        c.zF -= f.ftOut;
+        CoreLib.accrueRent(rentPerShare, ccy, f.betaShare, f.shareSupply);
+
+        usdc.safeTransferFrom(msg.sender, address(this), f.usdIn);
+        if (f.usdIn > f.filled) usdc.safeTransfer(msg.sender, f.usdIn - f.filled);
+        IERC20(address(c.ft)).safeTransfer(to, f.ftOut);
+
+        _assertFiatLocation(c, ccy, f.supplyBefore, f.heldBefore, f.ftOut, false);
+        if (c.zF < f.floorZFL || c.zR < f.floorZRL) revert MetaVifi.OtcFloorsViolated(ccy);
+
+        emit IMetaVifi.OtcFilled(ccy, true, msg.sender, f.p, f.usdIn, f.filled, f.ftOut, f.fee);
+        return f.ftOut;
+    }
+
+    /// @dev This chain's floors and the forward fill's per-trade cap, in one place. The cap is the
+    /// `Z_F` above its floor, less one raw USDC unit's worth of fiat: the fee's own floor leaves a
+    /// residue of up to one raw unit, which multiplies through `p` and could land the leg past the
+    /// floor. Grouped here so `tryForward`'s frame does not carry the two throwaway locals
+    /// (`backed`, `slack`), which is the one slot too deep for the optimizer-off, `viaIR`-off build
+    /// `forge coverage` compiles with.
+    function _floorsAndCap(MetaVifi.Currency storage c, IMetaVifi.OtcState memory o, uint256 p)
+        private
+        view
+        returns (uint256 floorZFL, uint256 floorZRL, uint256 cap)
+    {
+        (floorZFL, floorZRL) = _floors(c, o);
         uint256 backed = c.zF > floorZFL ? c.zF - floorZFL : 0;
-        // One raw USDC unit's worth of fiat is held back: the fee's own floor leaves a residue of
-        // up to one raw unit, which multiplies through `p` and could land the leg past the floor.
         uint256 slack = p / 1e6;
         backed = backed > slack ? backed - slack : 0;
-        uint256 cap = Math.mulDiv(Math.mulDiv(backed, 1e18, p), 1e18, 1e18 - c.gamma) / USDC_TO_WAD;
-
-        uint256 filled = usdIn < cap ? usdIn : cap;
-        if (filled == 0) return (false, 0);
-
-        uint256 fee = Math.mulDiv(filled, c.gamma, 1e18);
-        (uint256 alphaShare, uint256 betaShare, uint256 shareSupply) = CoreLib.splitFee(c, fee);
-        ftOut = Math.mulDiv((filled - fee) * USDC_TO_WAD, p, 1e18);
-
-        uint256 supplyBefore = c.ft.totalSupply();
-        uint256 heldBefore = c.ft.balanceOf(address(this));
-        c.hU += filled - fee;
-        c.qU += alphaShare;
-        c.bU += betaShare;
-        c.zF -= ftOut;
-        CoreLib.accrueRent(rentPerShare, ccy, betaShare, shareSupply);
-
-        usdc.safeTransferFrom(msg.sender, address(this), usdIn);
-        if (usdIn > filled) usdc.safeTransfer(msg.sender, usdIn - filled);
-        IERC20(address(c.ft)).safeTransfer(to, ftOut);
-
-        _assertFiatLocation(c, ccy, supplyBefore, heldBefore, ftOut, false);
-        if (c.zF < floorZFL || c.zR < floorZRL) revert MetaVifi.OtcFloorsViolated(ccy);
-
-        emit IMetaVifi.OtcFilled(ccy, true, msg.sender, p, usdIn, filled, ftOut, fee);
-        return (true, ftOut);
+        cap = Math.mulDiv(Math.mulDiv(backed, 1e18, p), 1e18, 1e18 - c.gamma) / USDC_TO_WAD;
     }
 
     /// @notice The branch `contraction` takes: route a fiat-in request through the parked book when
@@ -141,40 +213,59 @@ library OtcLib {
         bytes32 ccy,
         uint256 fiatIn
     ) external returns (bool routed, uint256 usdcOut, uint256 fee) {
-        IMetaVifi.OtcState memory o = otcOf[ccy];
-        if (o.premiumLimit == 0) return (false, 0, 0);
+        MetaVifi.Currency storage c;
+        ReverseFill memory f;
+        // The trigger and the cap are scoped for the reason `tryForward`'s are.
+        {
+            IMetaVifi.OtcState memory o = otcOf[ccy];
+            if (o.premiumLimit == 0) return (false, 0, 0);
+            c = CoreLib.currency(currencies, ccy);
+            f.p = c.rateSource.rate() + o.premiumLimit;
+            if (f.p >= CoreLib.pR(c)) return (false, 0, 0);
 
-        MetaVifi.Currency storage c = CoreLib.currency(currencies, ccy);
-        uint256 p = c.rateSource.rate() + o.premiumLimit;
-        if (p >= CoreLib.pR(c)) return (false, 0, 0);
+            (f.floorZFL, f.floorZRL) = _floors(c, o);
+            // `x <= p*hU`: the Hub pays the gross, so its cash is the bound.
+            uint256 cap = Math.mulDiv(f.p, c.hU, 1e6);
+            f.filled = fiatIn < cap ? fiatIn : cap;
+        }
+        if (f.filled == 0) return (false, 0, 0);
 
-        (uint256 floorZFL, uint256 floorZRL) = _floors(c, o);
-        // `x <= p*hU`: the Hub pays the gross, so its cash is the bound.
-        uint256 cap = Math.mulDiv(p, c.hU, 1e6);
-        uint256 filled = fiatIn < cap ? fiatIn : cap;
-        if (filled == 0) return (false, 0, 0);
+        f.fiatIn = fiatIn;
 
-        uint256 gross = Math.mulDiv(filled, 1e18, p) / USDC_TO_WAD;
-        fee = Math.mulDiv(gross, c.gamma, 1e18);
-        (uint256 alphaShare, uint256 betaShare, uint256 shareSupply) = CoreLib.splitFee(c, fee);
-        usdcOut = gross - fee;
-
-        uint256 supplyBefore = c.ft.totalSupply();
-        uint256 heldBefore = c.ft.balanceOf(address(this));
-        c.zF += filled;
-        c.hU -= gross;
-        c.qU += alphaShare;
-        c.bU += betaShare;
-        CoreLib.accrueRent(rentPerShare, ccy, betaShare, shareSupply);
-
-        IERC20(address(c.ft)).safeTransferFrom(msg.sender, address(this), fiatIn);
-        if (fiatIn > filled) IERC20(address(c.ft)).safeTransfer(msg.sender, fiatIn - filled);
-
-        _assertFiatLocation(c, ccy, supplyBefore, heldBefore, filled, true);
-        if (c.zF < floorZFL || c.zR < floorZRL) revert MetaVifi.OtcFloorsViolated(ccy);
-
-        emit IMetaVifi.OtcFilled(ccy, false, msg.sender, p, fiatIn, filled, usdcOut, fee);
+        (usdcOut, fee) = _settleReverse(c, rentPerShare, ccy, f);
         return (true, usdcOut, fee);
+    }
+
+    /// @dev `tryReverse`'s post-`filled` half: the gross and fee, the four ledger writes, the pull
+    /// of `fiatIn` and the refund of any surplus, the fiat-location check, the floor check and the
+    /// event. Split out for the reason `_settleForward` is, with its inputs in a `ReverseFill`.
+    function _settleReverse(
+        MetaVifi.Currency storage c,
+        mapping(bytes32 => uint256) storage rentPerShare,
+        bytes32 ccy,
+        ReverseFill memory f
+    ) private returns (uint256 usdcOut, uint256 fee) {
+        f.gross = Math.mulDiv(f.filled, 1e18, f.p) / USDC_TO_WAD;
+        f.fee = Math.mulDiv(f.gross, c.gamma, 1e18);
+        (f.alphaShare, f.betaShare, f.shareSupply) = CoreLib.splitFee(c, f.fee);
+        f.usdcOut = f.gross - f.fee;
+
+        f.supplyBefore = c.ft.totalSupply();
+        f.heldBefore = c.ft.balanceOf(address(this));
+        c.zF += f.filled;
+        c.hU -= f.gross;
+        c.qU += f.alphaShare;
+        c.bU += f.betaShare;
+        CoreLib.accrueRent(rentPerShare, ccy, f.betaShare, f.shareSupply);
+
+        IERC20(address(c.ft)).safeTransferFrom(msg.sender, address(this), f.fiatIn);
+        if (f.fiatIn > f.filled) IERC20(address(c.ft)).safeTransfer(msg.sender, f.fiatIn - f.filled);
+
+        _assertFiatLocation(c, ccy, f.supplyBefore, f.heldBefore, f.filled, true);
+        if (c.zF < f.floorZFL || c.zR < f.floorZRL) revert MetaVifi.OtcFloorsViolated(ccy);
+
+        emit IMetaVifi.OtcFilled(ccy, false, msg.sender, f.p, f.fiatIn, f.filled, f.usdcOut, f.fee);
+        (usdcOut, fee) = (f.usdcOut, f.fee);
     }
 
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/

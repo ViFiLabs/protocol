@@ -98,19 +98,53 @@ library AirlockLib {
         uint256 ftLeg,
         uint256 rtLeg
     ) external returns (uint256 tokenId, uint128 liq, uint256 paid0, uint256 paid1) {
-        (, int24 lower, int24 upper, uint160 sqrtLower, uint160 sqrtUpper, uint160 sqrtPriceX96) =
-            CoreLib.priceFrame(poolManager, key);
-
-        (uint256 offer0, uint256 offer1) = ftIsCurrency0 ? (ftLeg, rtLeg) : (rtLeg, ftLeg);
-        liq = LiquidityAmounts.getLiquidityForAmounts(sqrtPriceX96, sqrtLower, sqrtUpper, offer0, offer1);
-        paid0 = SqrtPriceMath.getAmount0Delta(sqrtPriceX96, sqrtUpper, liq, true);
-        paid1 = SqrtPriceMath.getAmount1Delta(sqrtLower, sqrtPriceX96, liq, true);
+        int24 lower;
+        int24 upper;
+        (lower, upper, liq, paid0, paid1) = _mintAmounts(poolManager, key, ftIsCurrency0, ftLeg, rtLeg);
 
         // Read before the mint rather than `nextTokenId() - 1` after it: `MINT_POSITION` is
         // the first action in the batch, so the id it will take is the one standing now, and
         // reading it here does not depend on nothing else having minted in between.
         tokenId = positionManager.nextTokenId();
 
+        _mintPosition(positionManager, key, lower, upper, tokenId, liq, paid0, paid1);
+    }
+
+    /// @dev The liquidity and per-leg cost of the genesis mint, sized off one `slot0` read. Split
+    /// from `mintVpamm` so its frame carries only the result: the price frame and the two offers
+    /// do not need to survive into `modifyLiquidities`, and holding them there overflows the
+    /// stack in the optimizer-off, `viaIR`-off build `forge coverage` compiles with.
+    function _mintAmounts(
+        IPoolManager poolManager,
+        PoolKey memory key,
+        bool ftIsCurrency0,
+        uint256 ftLeg,
+        uint256 rtLeg
+    ) private view returns (int24 lower, int24 upper, uint128 liq, uint256 paid0, uint256 paid1) {
+        uint160 sqrtLower;
+        uint160 sqrtUpper;
+        uint160 sqrtPriceX96;
+        (, lower, upper, sqrtLower, sqrtUpper, sqrtPriceX96) = CoreLib.priceFrame(poolManager, key);
+        {
+            (uint256 offer0, uint256 offer1) = ftIsCurrency0 ? (ftLeg, rtLeg) : (rtLeg, ftLeg);
+            liq = LiquidityAmounts.getLiquidityForAmounts(sqrtPriceX96, sqrtLower, sqrtUpper, offer0, offer1);
+        }
+        paid0 = SqrtPriceMath.getAmount0Delta(sqrtPriceX96, sqrtUpper, liq, true);
+        paid1 = SqrtPriceMath.getAmount1Delta(sqrtLower, sqrtPriceX96, liq, true);
+    }
+
+    /// @dev Builds and sends `mintVpamm`'s `MINT_POSITION` batch. Split out for the reason
+    /// `_increaseVpamm` is: the caller keeps no batch locals in its frame.
+    function _mintPosition(
+        IPositionManager positionManager,
+        PoolKey memory key,
+        int24 lower,
+        int24 upper,
+        uint256 tokenId,
+        uint128 liq,
+        uint256 paid0,
+        uint256 paid1
+    ) private {
         IERC20(V4Currency.unwrap(key.currency0)).safeTransfer(address(positionManager), paid0);
         IERC20(V4Currency.unwrap(key.currency1)).safeTransfer(address(positionManager), paid1);
 
@@ -170,27 +204,55 @@ library AirlockLib {
         uint256 fIn
     ) external returns (uint256 rPaid, uint256 fPaid) {
         PoolKey memory key = c.vpammKey;
-        (,,, uint160 sqrtLower, uint160 sqrtUpper, uint160 sqrtPriceX96) = CoreLib.priceFrame(poolManager, key);
-
-        (uint256 offer0, uint256 offer1) = c.ftIsCurrency0 ? (fIn, rIn) : (rIn, fIn);
-        uint128 liq = LiquidityAmounts.getLiquidityForAmounts(sqrtPriceX96, sqrtLower, sqrtUpper, offer0, offer1);
+        (uint128 liq, uint256 paid0, uint256 paid1) = _pushAmounts(poolManager, key, c.ftIsCurrency0, rIn, fIn);
         if (liq == 0) return (0, 0);
 
-        uint256 paid0 = SqrtPriceMath.getAmount0Delta(sqrtPriceX96, sqrtUpper, liq, true);
-        uint256 paid1 = SqrtPriceMath.getAmount1Delta(sqrtLower, sqrtPriceX96, liq, true);
+        _increaseVpamm(positionManager, key, c.tokenId, liq, paid0, paid1);
 
+        (fPaid, rPaid) = c.ftIsCurrency0 ? (paid0, paid1) : (paid1, paid0);
+    }
+
+    /// @dev The liquidity and per-leg cost of the balanced push, sized off one `slot0` read. Split
+    /// from `pushVpamm` for the reason `_mintAmounts` is split from `mintVpamm`: the caller's frame
+    /// carries only the result, not the price frame and the two offers.
+    function _pushAmounts(
+        IPoolManager poolManager,
+        PoolKey memory key,
+        bool ftIsCurrency0,
+        uint256 rIn,
+        uint256 fIn
+    ) private view returns (uint128 liq, uint256 paid0, uint256 paid1) {
+        (,,, uint160 sqrtLower, uint160 sqrtUpper, uint160 sqrtPriceX96) = CoreLib.priceFrame(poolManager, key);
+        {
+            (uint256 offer0, uint256 offer1) = ftIsCurrency0 ? (fIn, rIn) : (rIn, fIn);
+            liq = LiquidityAmounts.getLiquidityForAmounts(sqrtPriceX96, sqrtLower, sqrtUpper, offer0, offer1);
+        }
+        if (liq == 0) return (0, 0, 0);
+
+        paid0 = SqrtPriceMath.getAmount0Delta(sqrtPriceX96, sqrtUpper, liq, true);
+        paid1 = SqrtPriceMath.getAmount1Delta(sqrtLower, sqrtPriceX96, liq, true);
+    }
+
+    /// @dev Builds and sends `pushVpamm`'s `INCREASE_LIQUIDITY` batch. Split out so the caller
+    /// keeps no batch locals in its frame.
+    function _increaseVpamm(
+        IPositionManager positionManager,
+        PoolKey memory key,
+        uint256 tokenId,
+        uint128 liq,
+        uint256 paid0,
+        uint256 paid1
+    ) private {
         IERC20(V4Currency.unwrap(key.currency0)).safeTransfer(address(positionManager), paid0);
         IERC20(V4Currency.unwrap(key.currency1)).safeTransfer(address(positionManager), paid1);
 
         bytes memory actions =
             abi.encodePacked(uint8(Actions.INCREASE_LIQUIDITY), uint8(Actions.SETTLE), uint8(Actions.SETTLE));
         bytes[] memory params = new bytes[](3);
-        params[0] = abi.encode(c.tokenId, liq, SafeCast.toUint128(paid0), SafeCast.toUint128(paid1), bytes(""));
+        params[0] = abi.encode(tokenId, liq, SafeCast.toUint128(paid0), SafeCast.toUint128(paid1), bytes(""));
         params[1] = abi.encode(key.currency0, paid0, false);
         params[2] = abi.encode(key.currency1, paid1, false);
         positionManager.modifyLiquidities(abi.encode(actions, params), block.timestamp);
-
-        (fPaid, rPaid) = c.ftIsCurrency0 ? (paid0, paid1) : (paid1, paid0);
     }
 
     /// @dev The external door onto the balanced pull, for `MetaVifi.terminate`. `_removeDepth`
@@ -230,28 +292,53 @@ library AirlockLib {
         uint256 rWanted
     ) private returns (uint256 rGot, uint256 fGot) {
         PoolKey memory key = c.vpammKey;
+        (uint128 liq, uint256 got0, uint256 got1) = _pullAmounts(poolManager, key, c.ftIsCurrency0, rWanted);
+        if (liq == 0) return (0, 0);
+
+        _decreaseVpamm(positionManager, key, c.tokenId, liq, got0, got1);
+
+        (fGot, rGot) = c.ftIsCurrency0 ? (got0, got1) : (got1, got0);
+    }
+
+    /// @dev The liquidity and both legs of the balanced pull, sized off one `slot0` read. Split
+    /// from `_pullVpamm` for the reason `_pushAmounts` is split from `pushVpamm`.
+    function _pullAmounts(
+        IPoolManager poolManager,
+        PoolKey memory key,
+        bool ftIsCurrency0,
+        uint256 rWanted
+    ) private view returns (uint128 liq, uint256 got0, uint256 got1) {
         (,,, uint160 sqrtLower, uint160 sqrtUpper, uint160 sqrtPriceX96) = CoreLib.priceFrame(poolManager, key);
 
         // R is currency1 exactly when FT is currency0, so the leg that prices it is
         // `amount1` over `[sqrtLower, sqrtPrice]` and otherwise `amount0` over
         // `[sqrtPrice, sqrtUpper]` -- the two halves `getAmountsForLiquidity` reads back.
-        uint128 liq = c.ftIsCurrency0
+        liq = ftIsCurrency0
             ? LiquidityAmounts.getLiquidityForAmount1(sqrtLower, sqrtPriceX96, rWanted)
             : LiquidityAmounts.getLiquidityForAmount0(sqrtPriceX96, sqrtUpper, rWanted);
-        if (liq == 0) return (0, 0);
+        if (liq == 0) return (0, 0, 0);
 
-        uint256 got0 = SqrtPriceMath.getAmount0Delta(sqrtPriceX96, sqrtUpper, liq, false);
-        uint256 got1 = SqrtPriceMath.getAmount1Delta(sqrtLower, sqrtPriceX96, liq, false);
+        got0 = SqrtPriceMath.getAmount0Delta(sqrtPriceX96, sqrtUpper, liq, false);
+        got1 = SqrtPriceMath.getAmount1Delta(sqrtLower, sqrtPriceX96, liq, false);
+    }
 
+    /// @dev Builds and sends `_pullVpamm`'s `DECREASE_LIQUIDITY` and two `TAKE`s. Split out so the
+    /// caller keeps no batch locals in its frame.
+    function _decreaseVpamm(
+        IPositionManager positionManager,
+        PoolKey memory key,
+        uint256 tokenId,
+        uint128 liq,
+        uint256 got0,
+        uint256 got1
+    ) private {
         bytes memory actions =
             abi.encodePacked(uint8(Actions.DECREASE_LIQUIDITY), uint8(Actions.TAKE), uint8(Actions.TAKE));
         bytes[] memory params = new bytes[](3);
-        params[0] = abi.encode(c.tokenId, liq, SafeCast.toUint128(got0), SafeCast.toUint128(got1), bytes(""));
+        params[0] = abi.encode(tokenId, liq, SafeCast.toUint128(got0), SafeCast.toUint128(got1), bytes(""));
         params[1] = abi.encode(key.currency0, address(this), got0);
         params[2] = abi.encode(key.currency1, address(this), got1);
         positionManager.modifyLiquidities(abi.encode(actions, params), block.timestamp);
-
-        (fGot, rGot) = c.ftIsCurrency0 ? (got0, got1) : (got1, got0);
     }
 
     /// @dev CANON'S FLOAT LEG `A_U -> H_U` (`core-maths.md:417`), the first of the three

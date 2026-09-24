@@ -40,6 +40,34 @@ library CoreLib {
 
     uint256 private constant Q96 = 1 << 96;
 
+    /// @dev The six values `priceFrame` returns, held in memory. `positionAmounts` sits one frame
+    /// from the stack limit without it: six live price locals alongside its eight named returns
+    /// overflow the optimizer-off, `viaIR`-off build `forge coverage` compiles with, and a memory
+    /// struct is one stack slot for the six.
+    struct PositionFrame {
+        PoolId pid;
+        int24 lower;
+        int24 upper;
+        uint160 sqrtLower;
+        uint160 sqrtUpper;
+        uint160 sqrtPriceX96;
+    }
+
+    /// @dev What `positionAmounts` reads in one call, returned as a struct rather than as eight
+    /// values. Eight returns reserve eight stack slots and the tuple at the `return` needs eight
+    /// more, which overflows in the optimizer-off, `viaIR`-off build `forge coverage` compiles
+    /// with; a struct is one slot in the callee and one pointer out.
+    struct PositionAmounts {
+        uint256 xR;
+        uint256 yF;
+        PoolId pid;
+        int24 lower;
+        int24 upper;
+        uint128 liq;
+        uint256 f0;
+        uint256 f1;
+    }
+
     /// @dev Reverts UnknownCurrency for an id registerCurrency has never written.
     /// ft is the sentinel: registration always deploys a fresh FT, so an entry's ft is zero
     /// if and only if nothing has been registered at that id.
@@ -299,7 +327,8 @@ library CoreLib {
         view
         returns (uint256 xR, uint256 yF)
     {
-        (xR, yF,,,,,,) = positionAmounts(poolManager, positionManager, c);
+        PositionAmounts memory a = positionAmounts(poolManager, positionManager, c);
+        (xR, yF) = (a.xR, a.yF);
     }
 
     /// @dev THE POSITION'S OWN READ, in one place: what the vpAMM holds for a registered
@@ -323,15 +352,18 @@ library CoreLib {
     function positionAmounts(IPoolManager poolManager, IPositionManager positionManager, MetaVifi.Currency storage c)
         internal
         view
-        returns (uint256 xR, uint256 yF, PoolId pid, int24 lower, int24 upper, uint128 liq, uint256 f0, uint256 f1)
+        returns (PositionAmounts memory a)
     {
-        uint160 sqrtLower;
-        uint160 sqrtUpper;
-        uint160 sqrtPriceX96;
-        (pid, lower, upper, sqrtLower, sqrtUpper, sqrtPriceX96) = priceFrame(poolManager, c.vpammKey);
-        (liq, f0, f1) = poolManager.getPositionInfo(pid, address(positionManager), lower, upper, bytes32(c.tokenId));
-        (uint256 amt0, uint256 amt1) = LiquidityAmounts.getAmountsForLiquidity(sqrtPriceX96, sqrtLower, sqrtUpper, liq);
-        (yF, xR) = c.ftIsCurrency0 ? (amt0, amt1) : (amt1, amt0);
+        PositionFrame memory f;
+        (f.pid, f.lower, f.upper, f.sqrtLower, f.sqrtUpper, f.sqrtPriceX96) = priceFrame(poolManager, c.vpammKey);
+        (a.liq, a.f0, a.f1) =
+            poolManager.getPositionInfo(f.pid, address(positionManager), f.lower, f.upper, bytes32(c.tokenId));
+        (uint256 amt0, uint256 amt1) =
+            LiquidityAmounts.getAmountsForLiquidity(f.sqrtPriceX96, f.sqrtLower, f.sqrtUpper, a.liq);
+        (a.xR, a.yF) = c.ftIsCurrency0 ? (amt1, amt0) : (amt0, amt1);
+        a.pid = f.pid;
+        a.lower = f.lower;
+        a.upper = f.upper;
     }
 
     /// @dev THE POSITION'S PRICE FRAME, in one place: the full-range ticks the position spans,
