@@ -246,20 +246,24 @@ contract VifiGovernance is AccessManager, IVifiGovernance {
         _bind(metaVifi, adminSelectors, ADMIN_ROLE);
 
         // `setAdapter` is canon's `listAdapter` (`vificore:1595`), a Curator admission.
-        bytes4[] memory curatorSelectors = new bytes4[](1);
+        bytes4[] memory curatorSelectors = new bytes4[](2);
         curatorSelectors[0] = MetaVifi.setAdapter.selector;
+        // The parked-book floors are risk parameters, which is the Curator's column (owner
+        // follow-up, 2026-09-23); the premium limit below is the Allocator's market view.
+        curatorSelectors[1] = MetaVifi.setOtcFloors.selector;
         _bind(metaVifi, curatorSelectors, CURATOR_ROLE);
 
         // The deploy/withdraw surface. Only an Allocator passes these six through this table. The
         // Curator's above-cap pass on `deployHubToHeadroom` is not a row here: `MetaVifi`'s
         // `onlyAllocatorWithinCapOrCurator` grants it, because one selector maps to one role id.
-        bytes4[] memory allocatorSelectors = new bytes4[](6);
+        bytes4[] memory allocatorSelectors = new bytes4[](7);
         allocatorSelectors[0] = MetaVifi.pushToHub.selector;
         allocatorSelectors[1] = MetaVifi.pullFromHub.selector;
         allocatorSelectors[2] = MetaVifi.addDepth.selector;
         allocatorSelectors[3] = MetaVifi.removeDepth.selector;
         allocatorSelectors[4] = MetaVifi.deployIdle.selector;
         allocatorSelectors[5] = MetaVifi.deployHubToHeadroom.selector;
+        allocatorSelectors[6] = MetaVifi.setOtcPremiumLimit.selector;
         _bind(metaVifi, allocatorSelectors, ALLOCATOR_ROLE);
 
         // The emergency stop and the co-sign. The Guardian carries no execution delay, because a

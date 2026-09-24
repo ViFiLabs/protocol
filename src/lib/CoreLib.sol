@@ -11,7 +11,7 @@ import {LiquidityAmounts} from "v4-core/test/utils/LiquidityAmounts.sol";
 import {IPositionManager} from "v4-periphery/src/interfaces/IPositionManager.sol";
 import {BaseAYCAdapter} from "src/BaseAYCAdapter.sol";
 import {ExitMath} from "src/ExitMath.sol";
-import {MetaVifi, USDC_TO_WAD} from "src/MetaVifi.sol";
+import {MetaVifi, USDC_TO_WAD, ISsammHook} from "src/MetaVifi.sol";
 
 /// @notice The reads and two-line effects that `MetaVifi` and its delegatecalled libraries BOTH
 /// need -- declared ONCE here, so extraction cannot fork them.
@@ -37,6 +37,8 @@ import {MetaVifi, USDC_TO_WAD} from "src/MetaVifi.sol";
 library CoreLib {
     using PoolIdLibrary for PoolKey;
     using StateLibrary for IPoolManager;
+
+    uint256 private constant Q96 = 1 << 96;
 
     /// @dev Reverts UnknownCurrency for an id registerCurrency has never written.
     /// ft is the sentinel: registration always deploys a fresh FT, so an entry's ft is zero
@@ -120,7 +122,55 @@ library CoreLib {
         return adapter.valuationInUSDC();
     }
 
-    /// @dev The VARQ redeem leg's own effect, mirroring `_mint`: canon calls this leg "VARQ
+    /// @notice Canon's fee split, `alpha`/`beta` of one skimmed fee, plus the share supply the
+    /// rent accrual needs.
+    /// @dev One source for the core's fee legs (`_mint`/`contraction`/the OTC fills, all through
+    /// `MetaVifi._splitFee`) and for the OTC fills, whose delegatecalled body cannot call an
+    /// `internal` on the core.
+    /// @dev `beta` folds to `alpha` at `S_G == 0`, canon's domain guard: the rent is
+    /// `a_B' = a_B + beta*U*gamma/S_G`, defined only for `S_G > 0` (`:546`).
+    function splitFee(MetaVifi.Currency storage c, uint256 fee)
+        internal
+        view
+        returns (uint256 alphaShare, uint256 betaShare, uint256 shareSupply)
+    {
+        shareSupply = ISsammHook(address(c.ssammKey.hooks)).totalShares();
+        uint256 shareBps = shareSupply == 0 ? 10_000 : c.alphaBps;
+        alphaShare = Math.mulDiv(fee, shareBps, 10_000);
+        betaShare = fee - alphaShare; // beta = 1 - alpha, derived rather than stored
+    }
+
+    /// @dev Canon's rent accrual (`core-maths.md:545`): the beta-share a fee just booked to `B_U`
+    /// becomes rent per unit of `S_G`, so a Guarantor's claim is `g_i * a_B - d_i` whatever order
+    /// they joined in. Accumulated in WAD dollars, because a 6-dp numerator over a WAD-scale share
+    /// count floors to zero.
+    function accrueRent(
+        mapping(bytes32 => uint256) storage rentPerShare,
+        bytes32 id,
+        uint256 betaShare,
+        uint256 shareSupply
+    ) internal {
+        if (betaShare == 0) return;
+        rentPerShare[id] += Math.mulDiv(betaShare * USDC_TO_WAD, 1e18, shareSupply);
+    }
+
+    /// @notice P_R for one currency, WAD: the supply ratio S_F/S_R.
+    /// @dev Not rho: the two diverge once anything is parked outside the pool.
+    function pR(MetaVifi.Currency storage c) internal view returns (uint256) {
+        return Math.mulDiv(c.ft.totalSupply(), 1e18, c.rt.totalSupply());
+    }
+
+    /// @notice rho for one currency, WAD: the vpAMM's own ratio Y_F/X_R.
+    /// @dev `sqrtPriceX96^2` is up to 2^320, so the squaring goes through `mulDiv` rather than a
+    /// plain multiply.
+    function rho(IPoolManager poolManager, MetaVifi.Currency storage c) internal view returns (uint256) {
+        (uint160 sqrtPriceX96,,,) = poolManager.getSlot0(c.vpammKey.toId());
+        uint256 priceX96 = Math.mulDiv(sqrtPriceX96, sqrtPriceX96, Q96);
+        uint256 raw = Math.mulDiv(priceX96, 1e18, Q96); // amount1 per amount0, WAD
+        return c.ftIsCurrency0 ? (1e36 / raw) : raw;
+    }
+
+    /// @dev The VARQ redeem leg's own effect, mirroring `_mint`: canon calls this leg "VARQ"
     /// redeem" (`core-maths.md:347`), exactly as `_mint` implements canon's "VARQ mint"
     /// (`:299`). Burns exactly the exercised leg of both tokens off this currency's own
     /// ledgers -- `contraction`'s own math (`optR`, `required`) sizes the amounts, so this
