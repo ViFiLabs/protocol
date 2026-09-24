@@ -45,7 +45,12 @@ contract GovernanceGatesTest is ForkFixture {
             address(governance),
             PAUSE_MAX,
             DEFEND_WINDOW,
-            DEFEND_CAP_BPS
+            DEFEND_CAP_BPS,
+            THETA_MIN_FLOOR,
+            THETA_MIN_CEILING,
+            GRACE_WINDOW,
+            GRACE_WINDOW_FLOOR,
+            GRACE_WINDOW_CEILING
         );
         factory = new ViFiFactory(metaVifi, MAX_GAMMA);
 
@@ -493,7 +498,12 @@ contract GovernanceGatesTest is ForkFixture {
             notAContract,
             PAUSE_MAX,
             DEFEND_WINDOW,
-            DEFEND_CAP_BPS
+            DEFEND_CAP_BPS,
+            THETA_MIN_FLOOR,
+            THETA_MIN_CEILING,
+            GRACE_WINDOW,
+            GRACE_WINDOW_FLOOR,
+            GRACE_WINDOW_CEILING
         );
     }
 
@@ -548,12 +558,28 @@ contract GovernanceGatesTest is ForkFixture {
     }
 
     /// @dev Canon's permissionless and pointer-gated doors: the set that is ungated ON PURPOSE.
+    /// @dev THE CLAIMS ARE UNGATED BECAUSE THEY ARE THE HOLDER'S OWN MONEY. `claimFiat` burns the
+    /// caller's fiat and pays the caller; a role gate would be a role holder standing between a
+    /// settled claim and the person it already belongs to. Canon holds the claims "static awaiting
+    /// collection" with no deadline and no re-pricing, which is the same statement from the other
+    /// side. Its precondition is a lifecycle one, `whenTerminated`, and lifecycle is not identity.
+    /// @dev THE RULE DOOR IS UNGATED BY CANON'S OWN DESIGN. `enforceTermination` enforces a rule
+    /// that has already come due, and "enforcing a due transition needs no identity" is canon's
+    /// keeper principle -- a role gate would make a breach of the convertibility promise something a
+    /// role holder could decline to act on. It is also the call that MEASURES the breach, and gating
+    /// a measurement would let a role holder stop the clock by declining to start it.
+    /// @dev `declareTermination` IS IN IT WHILE BEING ROLE-GATED, the same shape
+    /// `deployHubToHeadroom` has: its gate is `onlyCuratorWithGuardianCosign`, a two-party
+    /// predicate `AccessManager` cannot express, since the table maps one selector to one role and
+    /// says nothing about a co-sign. Mapping it as well would put a second, separately-rotatable
+    /// answer on the same door -- and one that ignored the Guardian's half.
     function _isDeliberatelyUngated(bytes4 selector) internal pure returns (bool) {
         return selector == MetaVifi.expansion.selector || selector == MetaVifi.contraction.selector
             || selector == MetaVifi.putFloat.selector || selector == MetaVifi.drawFloat.selector
-            || selector == MetaVifi.registerCurrency.selector || selector == MetaVifi.terminate.selector
+            || selector == MetaVifi.registerCurrency.selector || selector == MetaVifi.declareTermination.selector
             || selector == MetaVifi.realizeForLoss.selector || selector == MetaVifi.markYield.selector
-            || selector == MetaVifi.convertExcessHeadroom.selector;
+            || selector == MetaVifi.convertExcessHeadroom.selector || selector == MetaVifi.enforceTermination.selector
+            || selector == MetaVifi.claimFiat.selector || selector == MetaVifi.claimRent.selector;
     }
 
     function _isGated(bytes4 selector) internal pure returns (bool) {

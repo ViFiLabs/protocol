@@ -50,6 +50,24 @@ symbol = "vNGN"
 # out of the box. Replace it with the real Issuer before any broadcast.
 issuer = "0x217dfcc83d0a1f691f6deb4ea159f1460cecb9e6"
 
+# `theta_min`, THIS currency's exit-depth floor, WAD: the rwa depth its ssAMM
+# book must keep against its circulating claim `W_F` before the promise counts as
+# broken. `MetaVifi.enforceTermination` reads it per VFE.
+#
+# IT IS PER-CURRENCY BECAUSE THETA IS NOT SCALE-INVARIANT. Canon's scaling remark:
+# genesis sits at `theta = 1` by construction, one reference-scale expansion
+# already takes it to about 0.16, and the floor "must be chosen against growth
+# dynamics - small, single-digit-percent scale - never against the genesis
+# reading of 1" (core-maths.md:540). A currency that grows fast and one that
+# barely moves cannot share a number, which is why this is not in config.toml.
+#
+# 0.05e18 is 5%, the figure the sim exercises, and it is PROVISIONAL: the
+# addendum is unratified pending the contracts sitting. It must sit inside
+# `[termination]`'s `theta_min_floor`/`theta_min_ceiling` in config.toml, and
+# `registerCurrency` refuses it by name otherwise - a currency admitted outside
+# the band is one whose rule door is either dead or standing open from birth.
+theta_min = "50000000000000000"
+
 [currency.genesis]
 # `Delta^gen_U`, USDC 6 dp. Drawn in full out of `MetaVifi`'s float by
 # `registerCurrency`, so the float must already hold at least this much plus the

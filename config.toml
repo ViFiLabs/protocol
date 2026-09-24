@@ -282,6 +282,64 @@ max_gamma = "50000000000000000"
 [oracle]
 max_age = 259200
 
+# Canon's theta door: how long a broken convertibility promise may stand before
+# anyone may close the venue, and the band a currency's own floor must sit in.
+#
+# THE FLOOR ITSELF IS NOT HERE. theta_min is PER-VFE and lives in the currency's
+# own file beside gamma, because theta is not scale-invariant: canon's scaling
+# remark says genesis sits at theta = 1 by construction, a single
+# reference-scale expansion already takes it to about 0.16, and the floor "must
+# be chosen against growth dynamics - small, single-digit-percent scale - never
+# against the genesis reading of 1" (core-maths.md:540). Growth dynamics are a
+# property of one currency, so a registry-wide number would be wrong however it
+# was tuned - too high for the currency that grew, too low for the one that did
+# not.
+#
+# EVERY VALUE BELOW IS PROVISIONAL AND IS RECORDED AS PROVISIONAL. The theta band
+# and the cure window are unratified addenda awaiting the contracts sitting
+# (core-maths.md:540, overview:534). The MECHANISM is value-agnostic - only the
+# numbers are pending - so a ratified figure is a config edit, not a recompile.
+#
+# THE BOUNDS ARE CONFIG RATHER THAN COMPILED, WHICH REVERSES D77's PATTERN HERE
+# ON PURPOSE. D77 puts a ceiling in Solidity and lets config tighten it; that is
+# right where the ceiling is canon's own ratified figure, and wrong here, where
+# it is an operator's judgement about growth. It also put the bound a long way
+# from the setting it bounds. What MetaVifi still enforces is that these are a
+# RANGE - floor non-zero, ceiling at or above it - and that every currency's
+# floor lands inside it.
+#
+# theta_min_ceiling IS 0.10e18 AND WAS 0.5e18, WHICH DID NOT DO ITS JOB. At 0.5 a
+# deployment could set a floor three times the post-first-expansion reading and
+# five times canon's band, so every currency would breach after one expansion:
+# the standing eviction notice the old comment claimed the ceiling prevented.
+# 10% leaves room above canon's single-digit band without admitting a promise no
+# venue can hold.
+#
+# theta_min_floor stays 0.01e18. Canon names no floor; 1% is the smallest value
+# that still means anything, and zero would admit a promise nothing can break on
+# a door that then never opens.
+#
+# grace_window is how long a MEASURED breach may stand before
+# enforceTermination closes the venue, seconds, net of paused time - canon's
+# pause "delays but never consumes the cure period". It stays PROTOCOL-LEVEL: a
+# cure period is a fairness policy about how long anyone's broken promise may
+# stand, not a property of one currency's growth curve. Its own bounds follow the
+# theta band out of the contract for the same reason. Under a day is not a cure
+# period - an issuer cannot source depth inside one - and past a month leaves a
+# venue quoting a promise it has already failed for a month.
+#
+# THE CLOCK STARTS AT A MEASURED BREACH, NOT A FORECAST ONE (R4, 2026-07-28):
+# the first enforceTermination call to see theta under the floor writes the
+# breach down and returns; it takes a second call, past the window, to close
+# anything. The door is permissionless, and a backfill that lifts theta clears
+# the record outright rather than pausing it.
+[termination]
+theta_min_floor = "10000000000000000"
+theta_min_ceiling = "100000000000000000"
+grace_window = 604800
+grace_window_floor = 86400
+grace_window_ceiling = 2592000
+
 # Settings governance will own once their subsystem lands. Listed here so this
 # file is the single index of what governance controls, with the issue that will
 # deliver each one. NONE of these is read by any script today - they are a

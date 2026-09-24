@@ -15,6 +15,15 @@ import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {IERC4626} from "@openzeppelin/contracts/interfaces/IERC4626.sol";
 import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
 import {Vm} from "@forge-std/Vm.sol";
+import {BaseCustomAccounting} from "@uniswap-hooks/src/base/BaseCustomAccounting.sol";
+import {Currency as V4Currency} from "v4-core/src/types/Currency.sol";
+import {PoolKey} from "v4-core/src/types/PoolKey.sol";
+import {SwapParams} from "v4-core/src/types/PoolOperation.sol";
+import {TickMath} from "v4-core/src/libraries/TickMath.sol";
+import {TransientStateLibrary} from "v4-core/src/libraries/TransientStateLibrary.sol";
+import {IUnlockCallback} from "v4-core/src/interfaces/callback/IUnlockCallback.sol";
+import {IPoolManager} from "v4-core/src/interfaces/IPoolManager.sol";
+import {SafeERC20} from "@openzeppelin/contracts/token/ERC20/utils/SafeERC20.sol";
 
 /// @notice Canon's Theorem 2 (`core-maths.md:856`) through the third of its three doors, the
 /// mandatory collateral-driven stage of the loss ladder (`:429`). `terminate` locks the rate at
@@ -46,6 +55,107 @@ import {Vm} from "@forge-std/Vm.sol";
 /// headroom-agnostic -- it takes exactly `_headroom(c)` and leaves `sU == S_R` -- so both ends of
 /// that range are worth one test each: with a purse, and with none. Definition 10 admits the
 /// second, `S_R = (1-zeta)Delta^gen_U` at `zeta = 0` giving `RR = 1` and `C_U = 0` from birth.
+/// @notice The #189 attack harness: one v4 lock, a large fiat sale into the vpAMM, the theta door
+/// called from INSIDE that lock, and the unwind - all before the lock closes. Holds no role and
+/// needs almost no capital, because flash accounting means the notional is borrowed and returned
+/// inside the transaction; the attacker pays only the curve's spread on the round trip.
+/// @dev The momentary read is the whole attack. The sale lifts theta for the length of the
+/// transaction (it shrinks `W_F`, which is theta's denominator), the door used to see a clean read
+/// and clear a standing breach record, and the unwind restored the price afterwards.
+contract ThetaLockProbe is IUnlockCallback {
+    using SafeERC20 for IERC20;
+    using TransientStateLibrary for IPoolManager;
+
+    IPoolManager internal immutable poolManager;
+    MetaVifi internal immutable meta;
+    bytes32 internal immutable ccy;
+
+    uint256 internal thetaUnderLock;
+    bool internal doorRefused;
+
+    constructor(MetaVifi meta_, bytes32 ccy_) {
+        meta = meta_;
+        ccy = ccy_;
+        poolManager = IPoolManager(address(meta_.poolManager()));
+    }
+
+    /// @param notional Fiat sold in before the read. The unwind returns it, so this is size rather
+    /// than capital.
+    /// @return theta The theta the door would have read, skewed by the sale.
+    /// @return refused True when the door refused the mid-lock call.
+    function run(uint256 notional) external returns (uint256 theta, bool refused) {
+        poolManager.unlock(abi.encode(notional));
+        return (thetaUnderLock, doorRefused);
+    }
+
+    function unlockCallback(bytes calldata data) external returns (bytes memory) {
+        require(msg.sender == address(poolManager));
+        uint256 notional = abi.decode(data, (uint256));
+
+        MetaVifi.Currency memory c = meta.currency(ccy);
+        PoolKey memory key = c.vpammKey;
+
+        // 1. THE PUSH. Selling fiat in raises the pool's fiat leg, which shrinks the circulating
+        //    claim theta divides by.
+        poolManager.swap(
+            key,
+            SwapParams({
+                zeroForOne: c.ftIsCurrency0,
+                amountSpecified: -int256(notional),
+                sqrtPriceLimitX96: c.ftIsCurrency0 ? TickMath.MIN_SQRT_PRICE + 1 : TickMath.MAX_SQRT_PRICE - 1
+            }),
+            ""
+        );
+        uint256 redeemed = uint256(poolManager.currencyDelta(address(this), _rtLeg(key, c.ftIsCurrency0)));
+
+        // 2. THE READ AND THE DOOR, mid-lock, which is what the guard refuses.
+        thetaUnderLock = meta.theta(ccy);
+        try meta.enforceTermination(ccy) returns (MetaVifi.ThetaOutcome, uint256) {
+            doorRefused = false;
+        } catch {
+            doorRefused = true;
+        }
+
+        // 3. THE UNWIND, before the lock closes: the notional goes back and only the spread is paid.
+        poolManager.swap(
+            key,
+            SwapParams({
+                zeroForOne: !c.ftIsCurrency0,
+                amountSpecified: -int256(redeemed),
+                sqrtPriceLimitX96: !c.ftIsCurrency0 ? TickMath.MIN_SQRT_PRICE + 1 : TickMath.MAX_SQRT_PRICE - 1
+            }),
+            ""
+        );
+
+        _settle(key.currency0);
+        _settle(key.currency1);
+        _take(key.currency0);
+        _take(key.currency1);
+        return "";
+    }
+
+    function _rtLeg(PoolKey memory key, bool ftIsCurrency0) private pure returns (V4Currency) {
+        return ftIsCurrency0 ? key.currency1 : key.currency0;
+    }
+
+    function _settle(V4Currency leg) internal {
+        int256 owed = poolManager.currencyDelta(address(this), leg);
+        if (owed >= 0) return;
+        // forge-lint: disable-next-line(unsafe-typecast) , the early return leaves owed strictly negative
+        uint256 amt = uint256(-owed);
+        poolManager.sync(leg);
+        IERC20(V4Currency.unwrap(leg)).safeTransfer(address(poolManager), amt);
+        poolManager.settle();
+    }
+
+    function _take(V4Currency leg) internal {
+        int256 owed = poolManager.currencyDelta(address(this), leg);
+        if (owed <= 0) return;
+        // forge-lint: disable-next-line(unsafe-typecast) , the early return leaves owed strictly positive
+        poolManager.take(leg, address(this), uint256(owed));
+    }
+}
+
 contract TerminationTest is ForkFixture {
     /// @dev The venue's plausibility ceiling, 20% over the cost basis -- `Impairment.t.sol`'s and
     /// `Ayc.t.sol`'s. Only gains are clamped, so no impairment below is shaped by it.
@@ -184,6 +294,13 @@ contract TerminationTest is ForkFixture {
     /// because one test below has to keep `W_F` with the Issuer so it can be exited through
     /// `contraction`, and `_seed` moves it into the ssAMM.
     function _openCurrency(uint256 buffer, string memory symbol) internal returns (bytes32 id) {
+        return _openCurrency(buffer, symbol, THETA_MIN);
+    }
+
+    /// @dev The same, at a chosen theta floor. Parameterised because the floor is PER-VFE: two
+    /// currencies in one registry may hold different promises, and a helper that hard-coded one
+    /// could not express the thing this milestone moved out of the contract.
+    function _openCurrency(uint256 buffer, string memory symbol, uint256 thetaMin) internal returns (bytes32 id) {
         _fillFloat(PROVISION + PAD);
         hook = _deployHookFor(SSAMM_A);
         id = factory.createCurrency(
@@ -197,6 +314,7 @@ contract TerminationTest is ForkFixture {
                 premium: PREMIUM,
                 buffer: buffer,
                 gamma: GAMMA_30BPS,
+                thetaMin: thetaMin,
                 alphaBps: ALPHA_60PCT,
                 ssammA: SSAMM_A,
                 ssammFee: 0,
@@ -205,6 +323,79 @@ contract TerminationTest is ForkFixture {
                 vpammTickSpacing: VPAMM_TICK_SPACING
             })
         );
+    }
+
+    /// @dev A SECOND GUARANTOR, deposited straight through the hook the way a real one would --
+    /// `SsammHook.t.sol`'s `_add`, which is the same path v4's `PositionManager` takes. The Issuer
+    /// is the first Guarantor by construction (`_seed` gives it the whole genesis book), so this is
+    /// what makes a share SET rather than a single holder, which is the only shape a per-share
+    /// accumulator can be wrong in.
+    uint256 internal lastAddGas;
+
+    function _addGuarantor(bytes32 id, address who, uint256 ftAmount) internal returns (uint256 minted) {
+        MetaVifi.Currency memory c = meta.currency(id);
+        uint256 fiatAmount = ftAmount / 1e12;
+
+        deal(address(c.ft), who, ftAmount);
+        fundCNGN(who, fiatAmount);
+        uint256 held = SSAMMHook(address(c.ssammKey.hooks)).shares(who);
+
+        vm.startPrank(who);
+        IERC20(address(c.ft)).approve(address(c.ssammKey.hooks), ftAmount);
+        IERC20(Addresses.CNGN).approve(address(c.ssammKey.hooks), fiatAmount);
+        (uint256 a0, uint256 a1) =
+            V4Currency.unwrap(c.ssammKey.currency0) == address(c.ft) ? (ftAmount, fiatAmount) : (fiatAmount, ftAmount);
+        uint256 gasBefore = gasleft();
+        SSAMMHook(address(c.ssammKey.hooks))
+            .addLiquidity(
+                BaseCustomAccounting.AddLiquidityParams({
+                    amount0Desired: a0,
+                    amount1Desired: a1,
+                    amount0Min: 0,
+                    amount1Min: 0,
+                    deadline: block.timestamp,
+                    tickLower: 0,
+                    tickUpper: 0,
+                    userInputSalt: bytes32(0)
+                })
+            );
+        lastAddGas = gasBefore - gasleft();
+        vm.stopPrank();
+
+        minted = SSAMMHook(address(c.ssammKey.hooks)).shares(who) - held;
+        assertGt(minted, 0, "the deposit minted no shares");
+    }
+
+    /// @dev Rent, accrued the only way the protocol accrues it: a fee-bearing mint, whose beta share
+    /// books to `B_U` and to the accumulator in the same statement.
+    function _accrueRent(bytes32 id, uint256 usdcIn) internal {
+        _expansion(id, usdcIn, makeAddr("feePayer"));
+    }
+
+    /// @dev `Contraction.t.sol`'s `_expansion`: drives the mint as the bound router would, so a
+    /// HOLDER ends up with vFiat in their own hands. The claim tests need that and nothing else in
+    /// this suite produces it -- `_seed` hands the Issuer's whole `W_F` to the G-book, and
+    /// `_mintWithFee` mints into the PARKED books, which are the protocol's own.
+    function _expansion(bytes32 id, uint256 usdcIn, address to) internal returns (uint256 ftOut) {
+        fundUSDC(address(router), usdcIn);
+        vm.startPrank(address(router));
+        IERC20(Addresses.USDC).approve(address(meta), usdcIn);
+        ftOut = meta.expansion(id, usdcIn, to);
+        vm.stopPrank();
+    }
+
+    /// @dev A CLOSED currency with a real holder standing outside it, which is the only state a
+    /// senior claim means anything in. The mint happens while the venue is live -- that is the only
+    /// door that issues fiat to anyone -- and the close follows, so the holder's position is exactly
+    /// what canon leaves "static awaiting collection".
+    function _terminatedWithHolder() internal returns (bytes32 id, address holder, uint256 fiat) {
+        holder = makeAddr("holder");
+        id = _terminable();
+        fiat = _expansion(id, MINT_IN, holder);
+        assertGt(fiat, 0, "not vacuous: the holder really is owed something");
+
+        _declare(id);
+        assertTrue(meta.currency(id).terminated, "and the venue it is owed by is closed");
     }
 
     /// @dev `Contraction.t.sol`'s `_contraction`: drives the exit as the bound router would,
@@ -388,7 +579,7 @@ contract TerminationTest is ForkFixture {
     /// cannot be in.
     function _terminated() internal returns (bytes32 id) {
         id = _atTheDoor();
-        meta.terminate(id);
+        _close(id);
     }
 
     /// @dev A registry with one CLOSED entry and one live one. The live sibling is what makes the
@@ -398,9 +589,13 @@ contract TerminationTest is ForkFixture {
         dead = _fundedCurrency(ZETA_HALF, "vNGN", MINT_IN);
         live = _fundedCurrency(ZETA_HALF, "vGHS", MINT_IN_2);
         meta.deployIdle(_idle());
+        // THE DECLARED DOOR, AND THE ORDER IS WHY. The collateral door is internal now and fires
+        // from the raise across the WHOLE registry (D93), so an impairment big enough to open it
+        // here would close the siblings this fixture exists to keep live. Declaring first, on a
+        // solvent protocol, reaches the same terminal state: the doors differ only in their guards.
+        _declare(dead);
         bytes32[] memory ids = _ids(dead, live);
         _impairTo(_vaultClaim(ids) + _capacityTotal() + SHORTFALL, ids);
-        meta.terminate(dead);
     }
 
     /// @dev One closed entry and TWO live ones, which is the smallest registry in which the skip
@@ -413,9 +608,13 @@ contract TerminationTest is ForkFixture {
         liveA = _fundedCurrency(ZETA_HALF, "vGHS", MINT_IN_2);
         liveB = _fundedCurrency(ZETA_HALF, "vKES", MINT_IN_3);
         meta.deployIdle(_idle());
+        // THE DECLARED DOOR, AND THE ORDER IS WHY. The collateral door is internal now and fires
+        // from the raise across the WHOLE registry (D93), so an impairment big enough to open it
+        // here would close the siblings this fixture exists to keep live. Declaring first, on a
+        // solvent protocol, reaches the same terminal state: the doors differ only in their guards.
+        _declare(dead);
         bytes32[] memory ids = _ids(dead, liveA, liveB);
         _impairTo(_vaultClaim(ids) + _capacityTotal() + SHORTFALL, ids);
-        meta.terminate(dead);
     }
 
     /*  the guard, both halves, at their boundaries  */
@@ -432,8 +631,10 @@ contract TerminationTest is ForkFixture {
         uint256 claim = _vaultClaim(id);
         _impairByResidual(claim);
 
+        // THE REFUSAL IS THE RAISE'S NOW: the collateral door fires from inside it (D93), so a
+        // residual the Vault claim still covers is answered one step earlier, with the same payload.
         vm.expectRevert(abi.encodeWithSelector(MetaVifi.ForcedRealizationNotRequired.selector, claim, claim));
-        meta.terminate(id);
+        meta.realizeForLoss();
 
         assertEq(meta.markYield(), 0, "and the ladder really does absorb it, which is why the door is shut");
         assertEq(_vaultClaim(id), 0, "every stage spent to zero: the boundary is exact on both sides");
@@ -463,13 +664,17 @@ contract TerminationTest is ForkFixture {
         assertGt(capacity, 0, "not vacuous: there is removable depth for the guard to weigh");
         _impairByResidual(claim + capacity);
 
-        vm.expectRevert(abi.encodeWithSelector(MetaVifi.ForcedRealizationRequired.selector, claim + capacity, claim));
-        meta.markYield();
-
+        // The mark used to refuse here and name both numbers; it escalates instead (#180), so the
+        // boundary is read off the views the door itself reads, one line down. The impairment is
+        // restated afterwards because the escalation books it.
         assertEq(meta.realizationShare(id), capacity, "alone in the registry, the share IS the whole demand");
-        vm.expectRevert(abi.encodeWithSelector(MetaVifi.LiquidCapacityCovers.selector, capacity, capacity));
-        meta.terminate(id);
-        assertFalse(meta.currency(id).terminated, "the refusal left the flag alone");
+        // THE REFUSAL IS A SKIP NOW, AND THE BOUNDARY IS ASSERTED THROUGH THE VIEWS THE DOOR READS.
+        // `LiquidCapacityCovers` had one thrower, the old external door, and an internal door that
+        // must never revert inside a registry sweep cannot carry it. What the error said --
+        // `share <= capacity`, so this VFE is still a functioning venue -- is the line above, and
+        // what it protected is the line below.
+        meta.realizeForLoss();
+        assertFalse(meta.currency(id).terminated, "the raise left a venue that covers its share open");
     }
 
     /// @dev THE OLD BOUNDARY, PINNED BY NAME: the exact residual the OLD guard refused at, which
@@ -512,7 +717,7 @@ contract TerminationTest is ForkFixture {
         assertGe(overstated, share, "the old predicate read this demand as covered, and refused");
         assertGt(share, capacity, "canon's gauge does not cover the same demand, so the venue must close");
 
-        uint256 take = meta.terminate(id);
+        uint256 take = _close(id);
 
         assertTrue(meta.currency(id).terminated, "and the door the old guard held shut is open");
         assertGt(take, 0, "with the Vault's share really collapsing to the float");
@@ -525,7 +730,7 @@ contract TerminationTest is ForkFixture {
         bytes32 id = _atTheDoor();
         assertFalse(meta.currency(id).terminated, "not vacuous: the flag is unset before the call");
 
-        uint256 take = meta.terminate(id);
+        uint256 take = _close(id);
 
         assertTrue(meta.currency(id).terminated, "the flag is set, and only here");
         assertGt(take, 0, "and the Vault's share really collapsed to the float");
@@ -542,13 +747,13 @@ contract TerminationTest is ForkFixture {
     /// `take = Q_U + H_U + C_U + (S_R before - S_R after)` with the floored dollar leg gone from
     /// the statement entirely. So this is asserted to the raw unit, not to a tolerance.
     function test_terminate_sweepsTheWholePurseIntoTheVaultsTake() public {
-        bytes32 id = _atTheDoor();
+        bytes32 id = _terminable();
         MetaVifi.Currency memory before = meta.currency(id);
         uint256 purse = _cU(meta, id);
         uint256 sRBefore = before.rt.totalSupply() / 1e12;
         assertEq(purse, PROVISION / 2, "not vacuous: there is a real purse for the partition to sweep");
 
-        uint256 take = meta.terminate(id);
+        uint256 take = _declare(id);
 
         uint256 exercised = sRBefore - meta.currency(id).rt.totalSupply() / 1e12;
         assertGt(take, purse, "the take carries the exercise as well as the purse");
@@ -564,11 +769,10 @@ contract TerminationTest is ForkFixture {
     function test_terminate_alsoClosesAVfeWhosePurseIsAlreadyEmpty() public {
         bytes32 id = _genesis(ZETA_NONE, "vKES");
         assertEq(_cU(meta, id), 0, "a zeta = 0 genesis opens at RR = 1, so there is no purse");
-        _impairByResidual(_vaultClaim(id) + _capacity(id) + 1);
         MetaVifi.Currency memory before = meta.currency(id);
         uint256 sRBefore = before.rt.totalSupply() / 1e12;
 
-        uint256 take = meta.terminate(id);
+        uint256 take = _declare(id);
 
         MetaVifi.Currency memory c = meta.currency(id);
         uint256 exercised = sRBefore - c.rt.totalSupply() / 1e12;
@@ -595,26 +799,869 @@ contract TerminationTest is ForkFixture {
         uint256 claim = _vaultClaim(id);
         assertGt(claim, 0, "not vacuous: there is a Vault claim to report in the payload");
 
+        // THE REFUSAL MOVED TO THE RAISE, WHICH IS THE DOOR'S ONLY CALLER NOW (D93). The payload is
+        // unchanged -- `ForcedRealizationNotRequired` carries the same two numbers, from the same
+        // `_impairmentResidual` -- so what is asserted is still that a solvent protocol cannot
+        // reach the collateral door, only one step earlier in the call chain.
         vm.expectRevert(abi.encodeWithSelector(MetaVifi.ForcedRealizationNotRequired.selector, 0, claim));
-        meta.terminate(id);
+        meta.realizeForLoss();
     }
 
-    function test_terminate_revertsForAnUnknownCurrency() public {
+    /// @dev AN UNKNOWN ID IS REFUSED AT THE PAIR OF DOORS THAT STILL TAKE ONE. The collateral door
+    /// takes no id from any caller now -- it iterates the registry -- so the unknown-currency case
+    /// moved to the governance door and its arming call. The co-sign resolves the entry and answers
+    /// by name; the door itself never gets that far, because an un-armed door is the first refusal.
+    function test_declareTermination_refusesAnUnknownCurrency() public {
         bytes32 ghost = keccak256("vZZZ");
+
+        address guardian = _appointGuardian();
+        address curator = _appointCurator();
+
+        vm.prank(guardian);
         vm.expectRevert(abi.encodeWithSelector(MetaVifi.UnknownCurrency.selector, ghost));
-        meta.terminate(ghost);
+        meta.cosignTermination(ghost);
+
+        vm.prank(curator);
+        vm.expectRevert(abi.encodeWithSelector(MetaVifi.NotCosigned.selector, ghost));
+        meta.declareTermination(ghost);
     }
 
     /// @dev Idempotency is a refusal, not a no-op. A second pass would re-snapshot `lockedD`
     /// against a `D` the first pass moved, re-emit, and sweep whatever headroom had accrued --
     /// none of which canon has a row for. The flag is checked before every other requirement so
     /// the answer does not depend on what the ladder is doing at the time.
-    function test_terminate_refusesASecondTermination() public {
+    /// @dev THE ERROR IS NOW `CurrencyTerminated`, FROM THE `notTerminated` MODIFIER the operating
+    /// surface already carries, which is what retired the separate `AlreadyTerminated`: with the
+    /// collateral door internal and skipping, the only door left to answer is a gated external, and
+    /// it answers the same way `expansion` does. The raise's own skip is pinned in
+    /// `Realization.t.sol`.
+    function test_declareTermination_refusesASecondTermination() public {
         bytes32 id = _atTheDoor();
-        meta.terminate(id);
+        _close(id);
 
-        vm.expectRevert(abi.encodeWithSelector(MetaVifi.AlreadyTerminated.selector, id));
-        meta.terminate(id);
+        _cosign(id);
+        address curator = _appointCurator();
+
+        vm.prank(curator);
+        vm.expectRevert(abi.encodeWithSelector(MetaVifi.CurrencyTerminated.selector, id));
+        meta.declareTermination(id);
+    }
+
+    /// @dev PLAN TASK 2: THE RAISE FINISHES ITS OWN JOB. Canon gives the collateral door no entry
+    /// point -- it IS the forced-realization stage of the mark's negative branch (`vificore:1546`) --
+    /// so a VFE the raise cannot cover is closed inside the same call rather than left open for an
+    /// operator to notice and close by hand, per currency, from a permissionless external.
+    function test_realizeForLoss_closesWhatItCannotCover() public {
+        bytes32 id = _atTheDoor();
+        assertFalse(meta.currency(id).terminated, "live before the raise");
+
+        meta.realizeForLoss();
+
+        assertTrue(meta.currency(id).terminated, "raise left a currency it could not cover open");
+    }
+
+    /// @dev AND THE DOOR INSIDE IT NEVER REVERTS, WHICH IS WHAT MAKES A REGISTRY SWEEP SAFE (D93).
+    /// One entry is due and its sibling is not; a door that refused by name for the second would
+    /// unwind the raise for the first. The refusal `realizeForLoss` itself still carries -- nothing
+    /// is due anywhere -- is unchanged and pinned by
+    /// `test_terminate_refusesOnAHealthyProtocol`: that one belongs to the RAISE, not to the door.
+    function test_forceTermination_skipsTheEntryThatIsNotDueRatherThanReverting() public {
+        bytes32 dead = _fundedCurrency(ZETA_HALF, "vNGN", MINT_IN);
+        bytes32 live = _fundedCurrency(ZETA_HALF, "vGHS", MINT_IN_2);
+        meta.deployIdle(_idle());
+        bytes32[] memory ids = _ids(dead, live);
+        _impairTo(_vaultClaim(ids) + _capacityTotal() + SHORTFALL, ids);
+
+        meta.realizeForLoss();
+
+        assertTrue(meta.currency(dead).terminated, "the entry the raise could not cover closed");
+        assertTrue(meta.currency(live).terminated, "and the sibling the flattened denominator closed with it");
+    }
+
+    /// @dev CASE A, PINNED: ONE CALL LEAVES THE BOOKS SQUARE AFTER A FORCED CLOSE. This is the
+    /// property the PR body rests on, and it rests on a measurement, so it is asserted here to the
+    /// raw unit rather than described. Before #180 it took three transactions -- raise, then mark --
+    /// and the gap stood at 51,018.00 in between with the float holding 51,570.63 against custody of
+    /// 11,064.63. The mark inside the shared entry closes that window: the raise books what it
+    /// raises, the close marks ahead of the lock, and the junior float absorbs the rest.
+    /// @dev THE FOLLOW-UP MARK IS ASSERTED TO BE A NO-OP, which is the other half of the claim: if
+    /// anything were left unbooked, the next mark would find it.
+    function test_realizeForLoss_leavesTheBooksSquareAfterAForcedClose() public {
+        bytes32 id = _atTheDoor();
+        assertEq(_mU(id) - _valueAum(), 99935368421, "the gap the fixture opens");
+
+        meta.realizeForLoss();
+
+        assertTrue(meta.currency(id).terminated, "the raise closed what it could not cover");
+        assertEq(_mU(id) - _valueAum(), 1, "one call takes the gap from 99,935.37 to a single raw unit");
+        assertEq(meta.aU(), 552631580, "the float absorbed the rest, junior-first");
+        assertEq(meta.navL(), 1052631579, "and the vault's share price fell to what the junior claim is worth");
+        assertEq(meta.maxDraw(), 552631579, "the custody bound withholds the unbooked unit");
+
+        // THE LAST UNIT IS THE EXERCISE'S OWN 6-dp RESIDUE, not an unbooked loss: the touch floors
+        // a WAD exercise into 6-dp dollars and `C_U` carries the documented upward bias of under one
+        // raw unit. The next mark books it, and finds nothing else.
+        assertEq(meta.markYield(), 0, "and a follow-up mark finds no gain to recognize");
+        assertEq(_mU(id), _valueAum(), "the books are square to the unit");
+        assertEq(meta.aU(), 552631579, "the float paid that unit too");
+        assertEq(meta.maxDraw(), meta.aU(), "so the bound is slack: nothing is unbooked");
+    }
+
+    /// @dev AND IT IS THE MARK'S OWN ARITHMETIC, NOT A BLANKET CAP. The ceiling is the float less
+    /// the unbooked residual -- exactly what `markYield`'s stage 2 would take off `aU` if it ran in
+    /// this block -- so a solvent protocol is unaffected and an impaired one is clamped by the
+    /// shortfall rather than by some safety margin.
+    function test_maxDraw_isTheFloatLessTheUnbookedResidual() public {
+        _terminable();
+        assertEq(meta.maxDraw(), meta.aU(), "a solvent protocol draws its whole float, as before");
+
+        uint256 float = meta.aU();
+        assertGt(float, 0, "not vacuous: there is a float to clamp");
+        uint256 residual = float / 2;
+        _impairByResidual(residual);
+
+        assertEq(meta.maxDraw(), float - residual, "and an impaired one is clamped by the shortfall");
+    }
+
+    /// @dev THE HOLE THE SPLIT WOULD OTHERWISE HAVE LEFT, ACROSS TWO CALLS. Stage 3a exhausts every
+    /// live gauge without closing anything -- the residual it leaves is one the Vault claim still
+    /// covers -- and THEN the impairment deepens. The collateral door has no external entry any
+    /// more, so if the raise refused `NoLiquidCapacity` at its first statement there would be no
+    /// door at all: the declared door needs a co-sign and a mark that refuses in this very state.
+    /// The raise skips the sweep it cannot run and fires the door regardless.
+    /// @dev Killed by: restoring `_realizationNeed`'s zero-total revert in `realizeForLoss`, which
+    /// reverts this call and strands the VFE open forever.
+    function test_realizeForLoss_closesAVfeImpairedAfterTheGaugesWereDrainedFlat() public {
+        bytes32 a = _fundedCurrency(ZETA_HALF, "vNGN", MINT_IN);
+        bytes32 b = _fundedCurrency(ZETA_HALF, "vGHS", MINT_IN_2);
+        meta.deployIdle(_idle());
+        bytes32[] memory ids = _ids(a, b);
+
+        // Exactly the registry's whole capacity past the claim: the sweep drains every gauge and
+        // leaves nothing due, so the door skips both entries.
+        _impairTo(_vaultClaim(ids) + _capacityTotal(), ids);
+        meta.realizeForLoss();
+        assertEq(_capacityTotal(), 0, "every live gauge is flat");
+        assertFalse(meta.currency(a).terminated, "and nothing closed: the claim still covered what was left");
+        assertFalse(meta.currency(b).terminated, "on either entry");
+
+        // Now the loss deepens, with nothing left anywhere to raise against it.
+        _impairTo(_vaultClaim(ids) + SHORTFALL, ids);
+
+        meta.realizeForLoss();
+        assertTrue(meta.currency(a).terminated, "the second raise closed what nothing could cover");
+        assertTrue(meta.currency(b).terminated, "and its sibling, at the same flat denominator");
+    }
+
+    /// @dev CASE B, PINNED AS A LIMITATION #184 INVERTS: AN IMPAIRMENT PAST THE WHOLE VAULT CLAIM
+    /// STAYS UNBOOKED, and no ordering of the mark and the raise changes that. This test asserts
+    /// today's floor, not a right answer -- when canon's stage 4 and stage 5 land, the 3,894.74
+    /// below becomes zero and every assertion here flips. It is #184's entry point: start by
+    /// inverting this, and the figures are the state that motivated the issue. The Vault claim is the
+    /// float plus every escrow stage; past it canon hands the residual to stage 4 (Beta, `B_U`) and
+    /// then stage 5 (the fiat write-down, "a payment rule, not a bucket decrement"), and this build
+    /// has neither. Filed as #184.
+    /// @dev BEFORE #180 THIS STATE REVERTED FOREVER; IT NOW REPORTS FOREVER, which is the whole of
+    /// what the escalation changes here. The books stay open by exactly what nothing can absorb, the
+    /// custody bound refuses the float outright, and the venues are closed -- which is the honest
+    /// shape of insolvency past the junior claim, rather than a mark that cannot be called.
+    function test_markYield_reportsWhatNothingCanAbsorbRatherThanReverting() public {
+        bytes32 a = _fundedCurrency(ZETA_HALF, "vNGN", MINT_IN);
+        bytes32 b = _fundedCurrency(ZETA_HALF, "vGHS", MINT_IN_2);
+        meta.deployIdle(_idle());
+        bytes32[] memory ids = _ids(a, b);
+        _impairTo(_vaultClaim(ids) + _capacityTotal() + SHORTFALL, ids);
+
+        meta.markYield();
+
+        assertTrue(meta.currency(a).terminated, "the escalation closed what it could not cover");
+        assertTrue(meta.currency(b).terminated, "on both entries");
+        assertEq(_mU(ids) - _valueAum(), 4447368420, "and it booked everything it could reach");
+        assertEq(meta.maxDraw(), 0, "the custody bound refuses the float outright while that stands");
+
+        // A second mark takes the float itself, and then the floor is reached: what is left is past
+        // every bucket canon gives stage 3. The figure is the same one the three-transaction shape
+        // reached before #180, which is the point -- the escalation changed the choreography, not
+        // the solvency.
+        meta.markYield();
+        assertEq(meta.aU(), 0, "the float is spent to the unit");
+        assertEq(_mU(ids) - _valueAum(), 3894736840, "and 3,894.74 stands, for stage 4 and stage 5 (#184)");
+
+        // And it stays there: a third mark is a no-op, not a revert.
+        meta.markYield();
+        assertEq(_mU(ids) - _valueAum(), 3894736840, "nothing in this build can absorb it");
+    }
+
+    /*  the rent claim  */
+
+    /// @dev Canon's `claimable_i = g_i * a_B - d_i` (`core-maths.md:545`), pro-rata over a share SET
+    /// rather than a single holder: the Issuer's genesis book and a second Guarantor who deposited
+    /// the same again, so the split is one to one and an implementation that paid the whole bucket
+    /// to whoever asked first would fail it.
+    function test_claimRent_paysProRataOfAccruedRent() public {
+        bytes32 id = _terminable();
+        SSAMMHook hookOf = SSAMMHook(address(meta.currency(id).ssammKey.hooks));
+        address second = makeAddr("guarantor2");
+        uint256 secondShares = _addGuarantor(id, second, 1e24);
+        uint256 issuerShares = hookOf.shares(issuer);
+
+        // BOTH ARE DRAINED FIRST, and the fixture is why: `_fundedCurrency` accrues a fee before the
+        // second Guarantor exists, so the Issuer is already owed rent that is correctly NOT shared.
+        // Claiming both to zero makes what follows a statement about ONE accrual over a known share
+        // set, rather than about the fixture's history.
+        meta.claimRent(id, issuer);
+        meta.claimRent(id, second);
+
+        _accrueRent(id, MINT_IN);
+
+        uint256 toIssuer = meta.claimRent(id, issuer);
+        uint256 toSecond = meta.claimRent(id, second);
+
+        assertGt(toIssuer, 0, "not vacuous: rent accrued");
+        assertGt(toSecond, 0, "and the second Guarantor earned some of it");
+        // The two rents stand in the ratio of the two share rows, to the rounding of one `mulDiv`
+        // over 6-dp dollars.
+        assertApproxEqRel(
+            Math.mulDiv(toIssuer, secondShares, issuerShares), toSecond, 1e15, "rent is not pro-rata on shares"
+        );
+    }
+
+    /// @dev THE ACCUMULATOR'S WHOLE REASON: a Guarantor who joins AFTER rent accrued collects none of
+    /// it. Without the debt checkpoint at the share change, `g_i * a_B` would hand the late joiner a
+    /// pro-rata slice of rent that accrued while they held nothing -- which is the Issuer's money.
+    /// @dev Killed by: dropping the `rentDebtOf` re-base in `SSAMMHook._mint`, which is the shape a
+    /// reader reaching for fewer storage writes will try.
+    function test_claimRent_paysALateJoinerNothingForRentAccruedBeforeThem() public {
+        bytes32 id = _terminable();
+        _accrueRent(id, MINT_IN);
+
+        address late = makeAddr("lateGuarantor");
+        _addGuarantor(id, late, 1e24);
+
+        assertEq(meta.claimRent(id, late), 0, "a late joiner was paid rent that accrued before them");
+        assertGt(meta.claimRent(id, issuer), 0, "and the Guarantor who was there still has it");
+    }
+
+    /// @dev AND RENT SURVIVES THE POSITION (D96). A Guarantor who burns their whole book position
+    /// before claiming keeps every dollar already earned: the checkpoint CREDITS pending rather than
+    /// merely re-basing the debt, so `g_i * a_B - d_i` going to zero shares does not take the rent
+    /// with it. Canon makes rent status-invariant, and this is the state that tests it -- the
+    /// position is gone and the claim is not.
+    /// @dev Killed by: re-basing the debt without crediting pending, which is the cheaper checkpoint
+    /// and silently destroys the rent of everyone who exits before they collect.
+    function test_claimRent_survivesTheGuarantorBurningOutFirst() public {
+        bytes32 id = _terminable();
+        address g = makeAddr("exitingGuarantor");
+        uint256 minted = _addGuarantor(id, g, 1e24);
+        _accrueRent(id, MINT_IN);
+
+        SSAMMHook hookOf = SSAMMHook(address(meta.currency(id).ssammKey.hooks));
+        uint256 owed = hookOf.claimableRent(g);
+        assertGt(owed, 0, "not vacuous: the exiting Guarantor had earned rent");
+
+        vm.prank(g);
+        hookOf.removeLiquidity(
+            BaseCustomAccounting.RemoveLiquidityParams({
+                liquidity: minted,
+                amount0Min: 0,
+                amount1Min: 0,
+                deadline: block.timestamp,
+                tickLower: 0,
+                tickUpper: 0,
+                userInputSalt: bytes32(0)
+            })
+        );
+        assertEq(hookOf.shares(g), 0, "the position is gone");
+
+        assertEq(meta.claimRent(id, g), owed, "the rent went with the position");
+    }
+
+    /// @dev Permissionless, and it pays the HOLDER rather than the caller: a keeper can collect on a
+    /// Guarantor's behalf without being able to redirect a cent.
+    function test_claimRent_isPermissionlessAndCreditsTheHolder() public {
+        bytes32 id = _terminable();
+        _accrueRent(id, MINT_IN);
+
+        vm.prank(address(0xBEEF));
+        uint256 out = meta.claimRent(id, issuer);
+
+        assertGt(out, 0, "nothing was paid");
+        assertEq(IERC20(Addresses.USDC).balanceOf(issuer), out, "the payout was redirected");
+    }
+
+    /// @dev It does not pay twice: the settlement zeroes the pending balance and re-bases the debt,
+    /// so a second call in the same state owes nothing.
+    function test_claimRent_doesNotPayTwice() public {
+        bytes32 id = _terminable();
+        _accrueRent(id, MINT_IN);
+
+        assertGt(meta.claimRent(id, issuer), 0, "not vacuous: the first claim paid");
+        assertEq(meta.claimRent(id, issuer), 0, "double paid");
+    }
+
+    /// @dev AND IT WORKS AFTER TERMINATION, which is D96's own statement: the accrual freezes at the
+    /// touch and `B_U` survives the unwind -- the partition leaves it out of the Vault's take -- so
+    /// residual rent is collectable on a closed venue with no lifecycle gate in the way.
+    function test_claimRent_worksAfterTermination() public {
+        bytes32 id = _terminable();
+        _accrueRent(id, MINT_IN);
+        _declare(id);
+
+        assertTrue(meta.currency(id).terminated, "not vacuous: the venue is closed");
+        assertGt(meta.claimRent(id, issuer), 0, "residual rent unreachable");
+    }
+
+    /// @dev THE RENT CHECKPOINT'S COST ON THE LIQUIDITY PATH, MEASURED RATHER THAN ESTIMATED. Every
+    /// share change now staticcalls the core for `a_B` and writes the holder's debt, which is the
+    /// one write no correct accumulator can avoid -- the cheaper shapes are the ones that
+    /// misattribute. This is a user-facing path, so the number is pinned here and a regression in it
+    /// fails a test rather than being discovered in a gas report nobody reads.
+    /// @dev THE BOUND IS DELIBERATELY LOOSE AND ONE-SIDED. It is not asserting today's figure to the
+    /// gas -- that would fail on any v4 or fork change and teach nothing -- it is asserting that the
+    /// checkpoint stays a fraction of the deposit it rides on.
+    /// @dev THE A/B IS NOT IN THIS TEST AND CANNOT BE, because the counterfactual is a DIFFERENT
+    /// BUILD -- one with `_checkpointRent` and the debt write removed from `SSAMMHook._mint` and
+    /// `_burn`. Run in a scratch worktree against this same fork, `--isolate`, on a currency whose
+    /// accumulator has already moved:
+    ///
+    ///                         with the seam   without it     the seam costs
+    ///   add, holder's first     224,356         194,601        +29,755  (13.3%)
+    ///   add, same holder again  190,166         177,509        +12,657  ( 6.7%)
+    ///   remove                  211,954         198,911        +13,043  ( 6.2%)
+    ///
+    /// The cold add is dominated by ONE term, the 20k zero-to-non-zero SSTORE of the holder's debt
+    /// row, which is paid once per holder per pool and is the write no correct accumulator can
+    /// avoid. The steady-state figures are the two below it. The remaining ~7k on the cold path is
+    /// the two binder slots, the cold account access to the core and its `rentPerShare` read.
+    function test_addLiquidity_theRentCheckpointStaysAFractionOfTheDeposit() public {
+        bytes32 id = _terminable();
+
+        // A deposit while the accumulator is still at zero: the checkpoint runs in full -- staticcall,
+        // read, and a debt write of zero over zero -- but banks nothing.
+        _addGuarantor(id, makeAddr("beforeRent"), 1e24);
+        uint256 quiet = lastAddGas;
+
+        // And one after rent has accrued, where the debt write lands on a cold slot with a real
+        // value in it. The difference is what the accumulator costs a depositor.
+        _accrueRent(id, MINT_IN);
+        _addGuarantor(id, makeAddr("afterRent"), 1e24);
+        uint256 loaded = lastAddGas;
+
+        // And the same holder depositing a second time, where the debt slot and the core's account
+        // are both warm: the difference from their first deposit is the checkpoint's COLD premium,
+        // which is the part a depositor pays once.
+        _addGuarantor(id, makeAddr("afterRent"), 1e24);
+        uint256 warm = lastAddGas;
+
+        emit log_named_uint("addLiquidity, quiet accumulator (gas) ", quiet);
+        emit log_named_uint("addLiquidity, accrued accumulator (gas)", loaded);
+        emit log_named_uint("addLiquidity, same holder again (gas)  ", warm);
+        emit log_named_uint("the accumulator's marginal cost (gas)  ", loaded - quiet);
+        emit log_named_uint("the checkpoint's cold premium (gas)    ", loaded - warm);
+
+        // A bound rather than a fixture: what must hold is that the checkpoint stays a small
+        // fraction of the v4 deposit it rides on, not that today's figure never moves.
+        assertLt(loaded - quiet, 30_000, "the accumulator's cost on the deposit path has grown");
+    }
+
+    /*  the Guarantor's in-kind claim  */
+
+    /// @notice D97 and D96 together, against a REAL core rather than the hook suite's stand-in: the
+    /// in-kind claim carries no status read, so a closed currency pays it exactly as a live one
+    /// does. Canon's own release branch sits behind `whenActive`; that gate does not transfer,
+    /// because our G-book lives in the hook rather than in the core.
+    /// @dev WHAT COMES BACK IS THE CORPSE, and deliberately. The fiat leg of a terminated currency
+    /// is a token whose venue is shut; the Guarantor receives it as it stands, and its worth is
+    /// whatever `claimFiat` settles it at, not something this path converts or makes whole.
+    function test_claimBook_isNotStatusGatedAndPaysAfterTheClose() public {
+        bytes32 id = _terminable();
+        address g = makeAddr("bookClaimant");
+        uint256 minted = _addGuarantor(id, g, 1e24);
+        _declare(id);
+
+        MetaVifi.Currency memory c = meta.currency(id);
+        assertTrue(c.terminated, "not vacuous: the venue really is closed");
+        SSAMMHook hookOf = SSAMMHook(address(c.ssammKey.hooks));
+        uint256 ftBefore = IERC20(address(c.ft)).balanceOf(g);
+        uint256 fiatBefore = IERC20(Addresses.CNGN).balanceOf(g);
+
+        vm.prank(g);
+        (uint256 a0, uint256 a1) = hookOf.claimBook(minted);
+
+        (uint256 ftOut, uint256 fiatOut) =
+            V4Currency.unwrap(c.ssammKey.currency0) == address(c.ft) ? (a0, a1) : (a1, a0);
+        assertGt(ftOut, 0, "the fiat leg came back in kind");
+        assertGt(fiatOut, 0, "and so did the stable leg");
+        assertEq(IERC20(address(c.ft)).balanceOf(g) - ftBefore, ftOut, "the vFiat reached the Guarantor");
+        assertEq(IERC20(Addresses.CNGN).balanceOf(g) - fiatBefore, fiatOut, "and the cNGN with it");
+        assertEq(hookOf.shares(g), 0, "the whole position is gone");
+    }
+
+    /// @notice THE D96 CASE THE PENDING BALANCE EXISTS FOR, driven through the named door: a
+    /// Guarantor who claims their WHOLE book and only then claims rent is paid the rent their
+    /// shares earned before the burn. `claimBook` runs through `_burn`, so `_checkpointRent` banks
+    /// what those shares earned before the row moves.
+    /// @dev Killed by: re-basing the debt without crediting pending. At zero shares
+    /// `g_i * a_B - d_i` is zero at best, so the cheaper checkpoint would silently destroy the rent
+    /// of everyone who takes their book before collecting -- and this is the door that makes that
+    /// ORDER the natural one, since a Guarantor leaving the protocol reaches for the book first.
+    function test_claimBook_leavesTheRentStandingForTheGuarantorToCollect() public {
+        bytes32 id = _terminable();
+        address g = makeAddr("bookThenRent");
+        uint256 minted = _addGuarantor(id, g, 1e24);
+        _accrueRent(id, MINT_IN);
+
+        SSAMMHook hookOf = SSAMMHook(address(meta.currency(id).ssammKey.hooks));
+        uint256 owed = hookOf.claimableRent(g);
+        assertGt(owed, 0, "not vacuous: the shares had earned rent before the claim");
+
+        vm.prank(g);
+        hookOf.claimBook(minted);
+        assertEq(hookOf.shares(g), 0, "the book is gone");
+
+        assertEq(hookOf.claimableRent(g), owed, "and the rent did not go with it");
+        assertEq(meta.claimRent(id, g), owed, "it is still collectable, to the unit");
+        assertEq(IERC20(Addresses.USDC).balanceOf(g), owed, "and the dollars reached the Guarantor");
+    }
+
+    /*  the senior claim  */
+
+    /// @dev Canon's senior claim at the rate the touch locked: `d_U = d_F / lockedD`, floored to 6
+    /// dp with the residue protocol-side. The expectation is computed from the LOCK rather than from
+    /// anything live, which is what makes this a statement about the lock rather than about the pool.
+    function test_claimFiat_paysAtTheLockedRate() public {
+        (bytes32 id, address holder, uint256 fiat) = _terminatedWithHolder();
+        uint256 lockedD = meta.currency(id).lockedD;
+        uint256 expected = Math.mulDiv(fiat, 1e18, lockedD) / 1e12;
+        assertGt(expected, 0, "not vacuous: there are dollars to collect");
+
+        vm.prank(holder);
+        uint256 out = meta.claimFiat(id, fiat);
+
+        assertEq(out, expected, "not the locked rate");
+        assertEq(IERC20(Addresses.USDC).balanceOf(holder), out, "and the holder is who received it");
+        assertEq(meta.currency(id).ft.balanceOf(holder), 0, "the fiat burnt");
+    }
+
+    /// @dev THE PROPERTY THE WHOLE BURN RULE EXISTS TO PROTECT. The claim cancels `d_F / P_R` of the
+    /// protocol's parked R against the holder's fiat, which is exactly rate-neutral: `P_R` does not
+    /// move, so `dMark` stays equal to the lock and the hundredth claimant is priced in the same
+    /// frame as the first. And what it surfaces as fresh headroom, `V_R(d_R)`, is exactly what the
+    /// parked mark loses, so `navL` is flat across the call.
+    /// @dev Killed by: burning at `lockedD` instead of `P_R`, which leaves headroom pinned at zero
+    /// and leaks `navL` on every claim; by not burning R at all, which drops `sU` under `S_R` and
+    /// makes `CoreLib.headroom` revert -- taking `navL`, `cU(id)` and the loss ladder with it.
+    function test_claimFiat_conservesNavLAndDoesNotMoveTheRate() public {
+        (bytes32 id, address holder, uint256 fiat) = _terminatedWithHolder();
+        uint256 navBefore = meta.navL();
+        uint256 rateBefore = meta.pR(id);
+        uint256 lockedD = meta.currency(id).lockedD;
+        assertEq(meta.dMark(id), lockedD, "not vacuous: the mark starts on the lock");
+
+        vm.prank(holder);
+        meta.claimFiat(id, fiat / 2);
+
+        assertApproxEqAbs(meta.navL(), navBefore, 1, "navL leaked on a claim");
+        // TO THE FLOOR'S OWN RESOLUTION, NOT TO THE WEI, AND THE DIRECTION IS THE SAFE ONE. The R
+        // burn is `mulDiv(d_F, 1e18, P_R)` FLOORED, so a claim cancels a hair less R than exact and
+        // `P_R` drifts UP by up to one wei per claim -- 7e-19 relative here. Rounding the other way
+        // would cancel more R than the holder's fiat covers and walk `Z_R` toward an underflow at
+        // the last claim, which is why the floor stays and the assertion carries the wei instead.
+        assertApproxEqAbs(meta.pR(id), rateBefore, 1, "the burn moved P_R, so arrival order now prices");
+        assertApproxEqAbs(meta.dMark(id), lockedD, 1, "dMark walked away from the lock");
+
+        // THE ROUNDING DIRECTION, PINNED, AND IT IS NOT A LOCAL PROPERTY. An inexact burn that left
+        // `sU < S_R` makes `CoreLib.headroom` throw `HeadroomNegative`, and `_vaultClaimTotal` calls
+        // it on EVERY entry -- so `impairmentResidual`, `markYield`, `realizeForLoss`, the
+        // termination guards and `navL()` would all revert protocol-wide off this one currency.
+        // Both floors here favour the protocol: the payout floors DOWN to 6 dp, so `sU` falls by
+        // less than the claim's exact value, and the R burn floors down too, by at most a wei
+        // against a structural surplus of `d_F * rho / (P_R * D)`.
+        MetaVifi.Currency memory c = meta.currency(id);
+        assertGe(c.sU, c.rt.totalSupply() / 1e12, "a claim left sU under S_R: headroom is now negative");
+        assertGt(_cU(meta, id), 0, "and the surfaced headroom is what the claim was supposed to release");
+    }
+
+    /// @dev AND THE R REALLY IS CANCELLED, which is the half an assertion on `navL` alone would let
+    /// through. The parked book falls by `d_F / P_R` and the supply with it, so the coverage the
+    /// partition left -- `Z_R = W_F / P_R` -- still holds after the claim as it did before.
+    function test_claimFiat_cancelsTheParkedRAgainstTheFiat() public {
+        (bytes32 id, address holder, uint256 fiat) = _terminatedWithHolder();
+        uint256 parkedBefore = meta.currency(id).zR;
+        // The supply is snapshotted as a NUMBER, not read off a `Currency memory` afterwards: that
+        // struct holds the token's ADDRESS, so `before.rt.totalSupply()` is a live call and would
+        // report the post-claim figure on both sides of the subtraction.
+        uint256 supplyBefore = meta.currency(id).rt.totalSupply();
+        uint256 rExpected = Math.mulDiv(fiat / 2, 1e18, meta.pR(id));
+        assertGt(rExpected, 0, "not vacuous: there is R to cancel");
+
+        vm.prank(holder);
+        meta.claimFiat(id, fiat / 2);
+
+        MetaVifi.Currency memory c = meta.currency(id);
+        assertEq(parkedBefore - c.zR, rExpected, "the parked book did not fall by the R the rule names");
+        assertEq(supplyBefore - c.rt.totalSupply(), rExpected, "and the supply fell with it");
+    }
+
+    /// @dev A live currency has no lock to settle against, so the claim is refused by name. Its
+    /// holder's door is `contraction`, at the live price and through the pool.
+    function test_claimFiat_refusesWhileActive() public {
+        bytes32 id = _terminable();
+
+        vm.expectRevert(abi.encodeWithSelector(MetaVifi.NotTerminated.selector, id));
+        meta.claimFiat(id, 1e18);
+    }
+
+    /// @dev NOT PAUSE-GATED, and canon is the reason: the claims sit "static awaiting collection"
+    /// (`core-maths.md:848`) with no deadline and no re-pricing. The Guardian's stop is on the
+    /// protocol's own discretionary movement of custodied dollars, not a power to withhold a settled
+    /// claim from the holder it already belongs to. Driven under a GLOBAL pause, the widest scope
+    /// there is.
+    function test_claimFiat_isNotPauseGated() public {
+        (bytes32 id, address holder, uint256 fiat) = _terminatedWithHolder();
+
+        vm.prank(_appointGuardian());
+        meta.pause(true, bytes32(0), 7 days);
+        assertTrue(meta.isPaused(), "not vacuous: the protocol really is stopped");
+
+        vm.prank(holder);
+        assertGt(meta.claimFiat(id, fiat), 0, "the claim was withheld by a pause");
+    }
+
+    /// @dev It cannot drain past what the holder holds, which is the first bound a token gives it,
+    /// and `ClaimExceedsEscrow` stands behind that for a state where the two disagree.
+    function test_claimFiat_cannotDrainPastTheEscrow() public {
+        (bytes32 id, address holder,) = _terminatedWithHolder();
+
+        vm.prank(holder);
+        vm.expectRevert();
+        meta.claimFiat(id, type(uint256).max);
+    }
+
+    /// @dev #187, END TO END: a currency collected all the way down still answers `navL()`. This is
+    /// the NORMAL terminal state of a fully-claimed VFE, not an edge case, and before the guard in
+    /// `_marks` it took the whole registry down -- `pR` divides by `S_R`, OZ's `mulDiv` panics on a
+    /// zero denominator, and `navL()` enumerates every currency with no skip. `navL()` is what
+    /// `MetaVifiFloatStrategy._harvestAndReport` returns, so the panic would have been the vifiUSDC
+    /// strategy's reported share price, permanently, for every currency at once.
+    /// @dev THE EMPTIED ENTRY CONTRIBUTES ITS SURFACED HEADROOM AND NOTHING ELSE. Each claim turns
+    /// `V_R` of the R it cancelled into fresh headroom, so what stands at the end is the Vault's own
+    /// residual in dollars -- real equity, which is why the entry is skipped in the MARKS and not
+    /// dropped from `navL` altogether.
+    /// @dev A LIVE SIBLING IS IN THE REGISTRY THROUGHOUT, which is what makes this a statement about
+    /// the registry rather than about one entry: an implementation that answered by returning zero
+    /// for everything would pass a single-currency version of this test.
+    function test_claimFiat_leavesNavLAnsweringOnceTheLastHolderHasCollected() public {
+        // THE BOOK IS DELIBERATELY UNSEEDED HERE, which is what makes the end state reachable at
+        // all. A seeded genesis puts the Issuer's whole `W_F` inside the ssAMM, where only the
+        // Guarantor can reach it -- through `claimBook`, which is Task 6 -- so circulating fiat
+        // never falls to zero however much a holder claims. Unseeded, the Issuer holds its own `W_F`
+        // and the two of them between them hold all of it.
+        bytes32 id = _openCurrency(ZETA_HALF, "vNGN");
+        address holder = makeAddr("holder");
+        uint256 fiat = _expansion(id, MINT_IN, holder);
+        _declare(id);
+
+        bytes32 live = _openCurrency(ZETA_HALF, "vGHS");
+        assertGt(meta.navL(), 0, "not vacuous: there is a share price before the collection");
+
+        MetaVifi.Currency memory entry = meta.currency(id);
+        uint256 issuerFiat = entry.ft.balanceOf(issuer);
+        // What the two of them hold is everything CLAIMABLE. The remainder is the protocol's own
+        // dust: the parked `Z_F` the touch's exercise floored, plus the wei the unwind left in the
+        // core's own balance. Nobody has a door onto it, so the collection ends there.
+        assertGt(entry.ft.totalSupply(), fiat + issuerFiat, "not vacuous: the protocol holds dust of its own");
+        assertLt(entry.ft.totalSupply() - (fiat + issuerFiat), 1e3, "and it really is dust, not a holder");
+
+        vm.prank(holder);
+        meta.claimFiat(id, fiat);
+        vm.prank(issuer);
+        meta.claimFiat(id, issuerFiat);
+
+        MetaVifi.Currency memory c = meta.currency(id);
+        assertEq(c.ft.balanceOf(holder), 0, "the holder collected all of it");
+        assertEq(c.ft.balanceOf(issuer), 0, "and so did the issuer");
+        assertEq(c.zR, 0, "the parked R book is cleared to the unit, which is what the final clamp does");
+
+        // MEASURED, AND IT IS THE HONEST ANSWER TO #187's PREMISE: the supplies do NOT land on zero.
+        // 219 wei of fiat and 2 of R survive as protocol-held dust, so `pR` still has a denominator
+        // and `navL()` would answer even without the guard in `_marks`. The guard stands as the
+        // liveness bound `navL()` needs -- it is the vifiUSDC strategy's reported share price -- but
+        // this measurement is what says the panic is not reachable down this path today.
+        assertGt(c.rt.totalSupply(), 0, "R dust survives the last claim");
+        assertLt(c.rt.totalSupply(), 1e3, "and it is dust");
+        assertGt(c.sU, 0, "the Vault's residual surfaced as dollars and stands in the escrow");
+
+        // The same protocol-wide bound at the other end of the collection: `cU(id)` reads rather
+        // than reverting, so `headroom` is non-negative on a currency that has been claimed flat.
+        assertGe(c.sU, c.rt.totalSupply() / 1e12, "the last claim left sU under S_R");
+        assertGt(_cU(meta, id), 0, "the Vault's residual is what stands at the end");
+        assertGt(meta.navL(), 0, "navL still answers for the registry");
+        assertGt(meta.navLP(live), 0, "and the live sibling still marks");
+    }
+
+    /*  the rule door: a measured breach through its grace window  */
+
+    /// @dev Canon's theta: the rwa depth an exiting holder can reach, over the claim that may come
+    /// at it. Both ends measured against the fixture rather than against the contract's own
+    /// arithmetic -- an unseeded G-book is a promise of nothing, and the Issuer's genesis seed is
+    /// `W_F` of rwa against `W_F` of circulating claim, which is a promise of exactly one.
+    function test_theta_isTheRwaDepthOverTheCirculatingClaim() public {
+        bytes32 id = _terminable();
+        assertApproxEqRel(meta.theta(id), 1e18, 1e12, "the genesis seed covers the whole claim");
+
+        _thinTheBook(id, 0.2e18);
+
+        assertApproxEqRel(meta.theta(id), 0.2e18, 1e12, "a book a fifth as deep is a promise a fifth as good");
+    }
+
+    /// @dev THE DOOR STILL TURNS ON A RECORDED BREACH, NEVER ON A LIVE READ (R4, 2026-07-28) -- it
+    /// just records it itself now. The venue is plainly broken here and the door does NOT close it:
+    /// the cure window runs from a measurement, so the first call writes one down and returns
+    /// `Checkpointed`. What changed with the fold is that the measuring call commits instead of
+    /// reverting; what did not change is that closing takes a breach that has already stood.
+    function test_enforceTermination_checkpointsRatherThanClosingOnTheFirstCall() public {
+        bytes32 id = _terminable();
+        _thinTheBook(id, THETA_MIN / 2);
+        assertLt(meta.theta(id), THETA_MIN, "not vacuous: the promise really is broken");
+
+        (MetaVifi.ThetaOutcome outcome, uint256 take) = meta.enforceTermination(id);
+
+        assertEq(uint256(outcome), uint256(MetaVifi.ThetaOutcome.Checkpointed), "the clock started");
+        assertEq(take, 0, "and nothing closed");
+        assertEq(meta.thetaBreachedAtOf(id), block.timestamp, "the record is the measurement's own block");
+        assertFalse(meta.currency(id).terminated, "the venue is live, with its cure period ahead of it");
+    }
+
+    /// @dev And inside the window it answers `Curing` rather than reverting, so a caller can still
+    /// tell "nobody has measured this" from "the issuer has time left" -- from the return value now,
+    /// not from which error came back. The window is the ISSUER's, so refusing the caller was never
+    /// the honest shape: nothing about the call is wrong.
+    function test_enforceTermination_reportsCuringInsideTheGraceWindow() public {
+        bytes32 id = _belowTheta();
+        uint256 breachedAt = meta.thetaBreachedAtOf(id);
+
+        vm.warp(block.timestamp + GRACE_WINDOW - 1);
+        (MetaVifi.ThetaOutcome outcome,) = meta.enforceTermination(id);
+
+        assertEq(uint256(outcome), uint256(MetaVifi.ThetaOutcome.Curing), "still inside the cure period");
+        assertFalse(meta.currency(id).terminated, "so nothing closed");
+        assertEq(meta.thetaBreachedAtOf(id), breachedAt, "and polling did not restart the clock");
+    }
+
+    /// @dev PERMISSIONLESS ONCE DUE, and canon's reason is that enforcing a rule that has already
+    /// come due needs no identity -- the keeper principle. Driven from an address holding no role
+    /// at all, which is what would fail if anyone quietly gated it.
+    function test_enforceTermination_isPermissionlessOnceDue() public {
+        bytes32 id = _belowTheta();
+
+        vm.warp(block.timestamp + GRACE_WINDOW + 1);
+
+        vm.prank(address(0xBEEF));
+        meta.enforceTermination(id);
+
+        assertTrue(meta.currency(id).terminated, "the rule door closed it");
+    }
+
+    /// @dev BACKFILL CANCELS IT, AND CANCELS IT OUTRIGHT -- through the door itself, which is the
+    /// arm that makes the fold safe. A caller who opens the door on a cured venue clears the record
+    /// rather than closing it, so a month later there is no clock left to have run.
+    function test_enforceTermination_backfillCancelsIt() public {
+        bytes32 id = _belowTheta();
+
+        // The backfill: the book is deep again, which is what clearing the fixture's mock means.
+        vm.clearMockedCalls();
+        assertGt(meta.theta(id), THETA_MIN, "not vacuous: the cure really lifted theta");
+
+        (MetaVifi.ThetaOutcome cured,) = meta.enforceTermination(id);
+        assertEq(uint256(cured), uint256(MetaVifi.ThetaOutcome.Sound), "the cure is the door's own answer");
+        assertEq(meta.thetaBreachedAtOf(id), 0, "and it cleared the record");
+
+        vm.warp(block.timestamp + 30 days);
+
+        (MetaVifi.ThetaOutcome outcome,) = meta.enforceTermination(id);
+        assertEq(uint256(outcome), uint256(MetaVifi.ThetaOutcome.Sound), "a month later there is still nothing due");
+        assertFalse(meta.currency(id).terminated, "the venue stayed open");
+    }
+
+    /// @dev PAUSED TIME TOLLS THE WINDOW: canon's pause "delays but never consumes the cure period".
+    /// Five of the seven days are spent stopped, so at seven days and one second the issuer still
+    /// has two days of cure left and the door is shut.
+    function test_enforceTermination_pausedTimeTollsTheWindow() public {
+        bytes32 id = _belowTheta();
+
+        vm.prank(_appointGuardian());
+        meta.pause(false, id, 5 days);
+        vm.warp(block.timestamp + GRACE_WINDOW + 1);
+
+        (MetaVifi.ThetaOutcome outcome,) = meta.enforceTermination(id);
+        assertEq(uint256(outcome), uint256(MetaVifi.ThetaOutcome.Curing), "two days of cure are still owed");
+        assertFalse(meta.currency(id).terminated, "so the venue is still open");
+    }
+
+    /// @dev AND THE TOLLED WINDOW DOES RUN OUT, which is the half that stops the toll becoming an
+    /// indefinite stay: the same breach, the same pause, five days further on, and the door opens.
+    function test_enforceTermination_opensOnceTheTolledWindowHasRun() public {
+        bytes32 id = _belowTheta();
+
+        vm.prank(_appointGuardian());
+        meta.pause(false, id, 5 days);
+        vm.warp(block.timestamp + GRACE_WINDOW + 5 days + 1);
+
+        meta.enforceTermination(id);
+
+        assertTrue(meta.currency(id).terminated, "the cure period was delayed, not extended forever");
+    }
+
+    /// @dev IT MARKS FIRST AND THE MARK NO LONGER REFUSES (D98 as amended by #180). The door used to
+    /// inherit the mark's revert, so a protocol carrying an unbookable loss could not close a venue
+    /// whose promise was already broken -- the two facts are unrelated, and tying them meant the
+    /// rule door depended on the solvency of the whole registry. The mark books what the ladder can
+    /// take, escalates into the raise, and the door then locks a rate over booked losses.
+    function test_enforceTermination_booksTheLossItMarksAndStillCloses() public {
+        bytes32 id = _belowTheta();
+        _impairByResidual(_vaultClaim(id) + _capacity(id) + 1);
+
+        vm.warp(block.timestamp + GRACE_WINDOW + 1);
+
+        meta.enforceTermination(id);
+
+        assertTrue(meta.currency(id).terminated, "the rule door closed it");
+        assertLe(meta.maxDraw(), _valueAum(), "and it locked a rate over books the mark had already squared");
+    }
+
+    /// @dev THE DOOR IS IDEMPOTENT, WHICH IS WHAT MAKES IT SAFE TO POLL. It keeps the FIRST
+    /// timestamp rather than refreshing it -- a breach that has stood for six days must not be reset
+    /// to zero by a passer-by opening the door again -- and it is permissionless, so the passer-by
+    /// here holds no role at all. Without this the fold would be a denial of service: anyone could
+    /// hold the cure window open forever by calling once a day.
+    function test_enforceTermination_keepsTheFirstBreachRatherThanRefreshingIt() public {
+        bytes32 id = _terminable();
+        _thinTheBook(id, THETA_MIN / 2);
+
+        vm.prank(address(0xBEEF));
+        meta.enforceTermination(id);
+        uint256 first = meta.thetaBreachedAtOf(id);
+        assertEq(first, block.timestamp, "the clock starts at the measurement");
+
+        vm.warp(block.timestamp + 6 days);
+        vm.prank(address(0xBEEF));
+        (MetaVifi.ThetaOutcome outcome,) = meta.enforceTermination(id);
+
+        assertEq(uint256(outcome), uint256(MetaVifi.ThetaOutcome.Curing), "the second call is a poll, not a restart");
+        assertEq(meta.thetaBreachedAtOf(id), first, "and the record is the first measurement's");
+    }
+
+    /// @dev THE FLASH READ (#189). The venue is genuinely broken and its breach is already on
+    /// record; an unappointed attacker then sells fiat into the vpAMM inside one v4 lock, which
+    /// lifts theta over the floor for the length of that transaction, and calls the door from
+    /// inside the lock. The skewed read is real -- the test asserts it clears the floor -- and the
+    /// door must still refuse it, because a cure has to outlive the call that saw it. Before the
+    /// guard this call returned `Sound` and wiped the record, so the rule door could be kept from
+    /// ever firing for about the cost of one flash swap.
+    function test_enforceTermination_refusesTheFlashReadUnderAV4Lock() public {
+        // A venue a hair under its floor: the fixture's pool holds only a few percent of the
+        // claim, so that is how much a swap can move theta, and the breach is set inside it. The
+        // point is not the size of the margin, it is that a manufactured read crosses it at all.
+        bytes32 id = _terminable();
+        _thinTheBook(id, THETA_MIN - THETA_MIN / 200);
+        (MetaVifi.ThetaOutcome opened,) = meta.enforceTermination(id);
+        assertEq(uint256(opened), uint256(MetaVifi.ThetaOutcome.Checkpointed), "the breach is on record");
+        uint256 breachedAt = meta.thetaBreachedAtOf(id);
+        assertLt(meta.theta(id), THETA_MIN, "not vacuous: the venue is broken before the attack");
+
+        ThetaLockProbe probe = new ThetaLockProbe(meta, id);
+        // The attacker's capital is only the round trip's spread: the notional itself is borrowed
+        // and returned inside the lock. A whole fiat unit is far more than the spread needs.
+        deal(address(meta.currency(id).ft), address(probe), 1e18);
+
+        // A few times the pool's own fiat leg is enough to take this breach reading over the
+        // floor, and the probe's swap is the only thing that moved.
+        (uint256 thetaUnderLock, bool refused) = probe.run(3 * PROVISION * 1e12);
+
+        assertGe(thetaUnderLock, THETA_MIN, "not vacuous: the mid-lock read really is above the floor");
+        assertTrue(refused, "the door refuses a read taken inside the lock");
+        assertEq(meta.thetaBreachedAtOf(id), breachedAt, "and the breach record survives the attempt");
+        assertFalse(meta.currency(id).terminated, "nothing closed either");
+        assertLt(meta.theta(id), THETA_MIN, "and the venue is still broken once the lock is gone");
+    }
+
+    /// @dev THE FLOOR IS PER-VFE, WHICH IS THE WHOLE OF WHY IT LEFT THE CONTRACT. Canon's scaling
+    /// remark: theta is not scale-invariant, genesis reads 1 by construction, one reference-scale
+    /// expansion takes it to about 0.16, and the floor "must be chosen against growth dynamics --
+    /// small, single-digit-percent scale -- never against the genesis reading of 1"
+    /// (`core-maths.md:540`). Two currencies in one registry, two floors, and the SAME book depth
+    /// breaches one while the other is sound -- which a registry-wide immutable could not express
+    /// however it was tuned.
+    function test_theta_theFloorIsPerCurrencyAndNotPerRegistry() public {
+        bytes32 strict = _openCurrency(ZETA_HALF, "vNGN", 0.08e18);
+        bytes32 lax = _openCurrency(ZETA_HALF, "vGHS", 0.02e18);
+        _seed(strict);
+        _seed(lax);
+        assertEq(meta.thetaMinOf(strict), 0.08e18, "each currency carries its own floor");
+        assertEq(meta.thetaMinOf(lax), 0.02e18, "and they are different numbers");
+
+        // One depth, read against two promises: 5% is under the strict floor and over the lax one.
+        _thinTheBook(strict, 0.05e18);
+        _thinTheBook(lax, 0.05e18);
+
+        (MetaVifi.ThetaOutcome strictOutcome,) = meta.enforceTermination(strict);
+        (MetaVifi.ThetaOutcome laxOutcome,) = meta.enforceTermination(lax);
+
+        assertEq(uint256(strictOutcome), uint256(MetaVifi.ThetaOutcome.Checkpointed), "the strict promise broke");
+        assertEq(uint256(laxOutcome), uint256(MetaVifi.ThetaOutcome.Sound), "the lax one held, on the same depth");
+    }
+
+    /// @dev AND THE BAND IS CONFIG, SO THE REFUSAL IS THE CONTRACT'S LAST WORD ON IT. A currency
+    /// admitted above the ceiling would breach after its first expansion -- a standing eviction
+    /// notice -- and one below the floor would hold a promise nothing can break. The payload names
+    /// the bounds as well as the value, because both are operator settings now and a caller reading
+    /// only the rejected number cannot tell which end it missed.
+    function test_registerCurrency_refusesAThetaFloorOutsideTheBand() public {
+        // The float and the hook are prepared first, so the armed revert belongs to the admission
+        // itself rather than to whatever the fixture does on its way there.
+        _fillFloat(PROVISION + PAD);
+        hook = _deployHookFor(SSAMM_A);
+
+        vm.expectRevert(
+            abi.encodeWithSelector(
+                MetaVifi.ThetaMinOutOfRange.selector, THETA_MIN_CEILING + 1, THETA_MIN_FLOOR, THETA_MIN_CEILING
+            )
+        );
+        factory.createCurrency(
+            ViFiFactory.CurrencyParams({
+                name: "ViFi NGN",
+                symbol: "vNGN",
+                rwaFiat: Addresses.CNGN,
+                rateSource: rateSource,
+                issuer: issuer,
+                provision: PROVISION,
+                premium: PREMIUM,
+                buffer: ZETA_HALF,
+                gamma: GAMMA_30BPS,
+                thetaMin: THETA_MIN_CEILING + 1,
+                alphaBps: ALPHA_60PCT,
+                ssammA: SSAMM_A,
+                ssammFee: 0,
+                ssammHook: address(hook),
+                vpammFee: 0,
+                vpammTickSpacing: VPAMM_TICK_SPACING
+            })
+        );
+    }
+
+    /// @dev The bounds themselves are checked for being a RANGE, which is all the contract can still
+    /// say once the numbers are the operator's. A zero floor is what a missing or misspelled key
+    /// parses to, and it would admit a theta floor of zero: a promise nothing can break, on a door
+    /// that then never opens.
+    function test_constructor_refusesThetaBoundsThatAreNotARange() public {
+        address gov = address(_deployGovernance(address(this)));
+
+        vm.expectRevert(abi.encodeWithSelector(MetaVifi.ThetaMinBoundsOutOfRange.selector, uint256(0), THETA_MIN));
+        _coreWithThetaBounds(gov, 0, THETA_MIN);
+
+        vm.expectRevert(abi.encodeWithSelector(MetaVifi.ThetaMinBoundsOutOfRange.selector, THETA_MIN, THETA_MIN_FLOOR));
+        _coreWithThetaBounds(gov, THETA_MIN, THETA_MIN_FLOOR);
     }
 
     /*  the rate lock  */
@@ -626,13 +1673,13 @@ contract TerminationTest is ForkFixture {
     /// preference: `O_R` and `D` are different numbers here, so an implementation that locked the
     /// print would fail it.
     function test_terminate_locksDAndNotTheOraclePrint() public {
-        bytes32 id = _atTheDoor();
+        bytes32 id = _terminable();
         uint256 d = meta.dMark(id);
         uint256 print = _oR(meta, id);
         assertEq(d, meta.pR(id) + meta.rho(id), "not vacuous: D is the sum Definition 4 defines");
         assertTrue(d != print, "not vacuous: the print and the denominator really differ here");
 
-        meta.terminate(id);
+        _declare(id);
 
         assertEq(meta.currency(id).lockedD, d, "the lock is D, snapshotted before anything moved");
     }
@@ -649,11 +1696,11 @@ contract TerminationTest is ForkFixture {
     /// protects users even under total wrapper failure" (`:848`) -- so the rate a holder is paid
     /// at is fixed at termination and cannot be walked by anything that happens afterwards.
     function test_terminate_locksARateThatSurvivesTheCallUnchanged() public {
-        bytes32 id = _atTheDoor();
+        bytes32 id = _terminable();
         uint256 rhoBefore = meta.rho(id);
         uint256 dBefore = meta.dMark(id);
 
-        meta.terminate(id);
+        _declare(id);
 
         assertEq(meta.rho(id), rhoBefore, "the balanced pull preserved the price bit-identically");
         assertEq(meta.dMark(id), dBefore, "and the exercise preserved P_R, so D is unmoved");
@@ -672,10 +1719,10 @@ contract TerminationTest is ForkFixture {
     /// 6-dp unit of 1e12 wei -- twelve orders below anything a bucket can represent, and still
     /// inside `Z_R`'s own term rather than a third R location.
     function test_terminate_emptiesThePositionAndKeepsTheRLocationInvariant() public {
-        bytes32 id = _atTheDoor();
+        bytes32 id = _terminable();
         assertGt(meta.navLP(id), 0, "not vacuous: there is a position to unwind");
 
-        meta.terminate(id);
+        _declare(id);
 
         MetaVifi.Currency memory c = meta.currency(id);
         uint256 pooled = c.rt.balanceOf(Addresses.POOL_MANAGER);
@@ -691,7 +1738,7 @@ contract TerminationTest is ForkFixture {
     /// `Z_F/P_R`, `requiredF` is `Z_F` to the wei, and the `W_F/P_R` of R left standing is the
     /// reserve against the senior claim.
     function test_terminate_exercisesOnlyTheProtocolsOwnParkedFiat() public {
-        bytes32 id = _atTheDoor();
+        bytes32 id = _terminable();
         MetaVifi.Currency memory before = meta.currency(id);
         uint256 pRBefore = meta.pR(id);
         uint256 sRBefore = before.rt.totalSupply();
@@ -699,7 +1746,7 @@ contract TerminationTest is ForkFixture {
         uint256 sUBefore = before.sU;
         uint256 purseBefore = _cU(meta, id);
 
-        meta.terminate(id);
+        _declare(id);
 
         MetaVifi.Currency memory c = meta.currency(id);
         assertLt(c.zF, 1e12, "Z_F is spent to under one raw unit: the fiat leg is what bound the exercise");
@@ -728,10 +1775,10 @@ contract TerminationTest is ForkFixture {
     /// F, so `(S_F - r P_R)/(S_R - r) = P_R` -- Proposition 5, and the reason a departing holder
     /// is not repriced on the way out.
     function test_terminate_doesNotRepriceTheRemainingHolders() public {
-        bytes32 id = _atTheDoor();
+        bytes32 id = _terminable();
         uint256 pRBefore = meta.pR(id);
 
-        meta.terminate(id);
+        _declare(id);
 
         assertApproxEqRel(meta.pR(id), pRBefore, 1e6, "P_R survives the exercise: the burn was not naked");
     }
@@ -750,12 +1797,12 @@ contract TerminationTest is ForkFixture {
     /// `sU = V_F(W_F)` passes it, because the take is computed before the write. Reading the
     /// escrow the contract actually holds and THEN pinning it to `S_R` is what refuses that.
     function test_terminate_conservesTheEscrowIntoTheThreeClaims() public {
-        bytes32 id = _atTheDoor();
+        bytes32 id = _terminable();
         MetaVifi.Currency memory before = meta.currency(id);
         uint256 eBefore = before.sU + before.qU + before.bU + before.hU;
         uint256 floatBefore = meta.aU();
 
-        uint256 take = meta.terminate(id);
+        uint256 take = _declare(id);
 
         MetaVifi.Currency memory c = meta.currency(id);
         assertEq(meta.aU() - floatBefore, take, "the vault's take is what reached the float");
@@ -770,14 +1817,14 @@ contract TerminationTest is ForkFixture {
     /// the one that matters most: confiscating the rent into the vault's take inverts canon's
     /// Vault -> Beta -> Fiat seniority (`:429`), and it is the quietest thing this code could do.
     function test_terminate_collapsesTheVaultShareAndHoldsTheOthersStatic() public {
-        bytes32 id = _atTheDoor();
+        bytes32 id = _terminable();
         MetaVifi.Currency memory before = meta.currency(id);
         uint256 betaBefore = before.bU;
         assertGt(before.qU, 0, "not vacuous: there is alpha-share income to collapse");
         assertGt(before.hU, 0, "not vacuous: there is a hub to collapse");
         assertGt(betaBefore, 0, "not vacuous: there is rent that CAN be confiscated, so refusing it is a claim");
 
-        meta.terminate(id);
+        _declare(id);
 
         MetaVifi.Currency memory c = meta.currency(id);
         assertEq(c.qU, 0, "Q_U collapsed");
@@ -796,9 +1843,9 @@ contract TerminationTest is ForkFixture {
     /// final partition" (`:862`) -- it releases as the user claims burn the R behind them. The
     /// last assertion is that identity, read off two independent computations.
     function test_terminate_leavesTheSurplusStandingAsTheParkedMark() public {
-        bytes32 id = _atTheDoor();
+        bytes32 id = _terminable();
 
-        meta.terminate(id);
+        _declare(id);
 
         MetaVifi.Currency memory c = meta.currency(id);
         uint256 sR = c.rt.totalSupply() / 1e12;
@@ -811,6 +1858,27 @@ contract TerminationTest is ForkFixture {
         uint256 d = meta.dMark(id);
         uint256 parked = (Math.mulDiv(c.zR, meta.rho(id), d) + Math.mulDiv(c.zF, 1e18, d)) / 1e12;
         assertApproxEqAbs(sR - userClaim, parked, 1, "the surplus IS V_R(Z_R), held for the claims to release");
+    }
+
+    /*  the shared entry  */
+
+    /// @dev THE ONE HAZARD THE SHARED ENTRY CARRIES, pinned before the entry exists so the
+    /// extraction cannot lose it. `TerminationLib.terminate` returns the new float rather than
+    /// writing it, because Solidity takes a storage pointer only to a reference type -- so the
+    /// library's header names the failure mode: "a dropped return compiles, type-checks, and
+    /// silently strands the whole vault take." Nothing reverts; the take simply never lands.
+    /// @dev IT ASSERTS THE WRITE-BACK AND NOT AN ORDERING. The take is read off the return value
+    /// and the float off the getter, so the two can only agree if the assignment ran. MEASURED as
+    /// a regression: deleting the `aU =` half of the assignment fails this and nothing else in the
+    /// suite catches it at this door.
+    function test_runTermination_writesBackTheVaultTake() public {
+        bytes32 id = _terminable();
+        uint256 floatBefore = meta.aU();
+
+        uint256 take = _declare(id);
+
+        assertGt(take, 0, "no take reported");
+        assertEq(meta.aU(), floatBefore + take, "the take was dropped");
     }
 
     /*  what termination must not move  */
@@ -828,11 +1896,11 @@ contract TerminationTest is ForkFixture {
     /// equality: a mark that FELL would be value realized below its mark, which is the failure
     /// Step 2 exists to rule out.
     function test_terminate_doesNotMoveTheVaultsSharePriceBeyondTheRounding() public {
-        bytes32 id = _atTheDoor();
+        bytes32 id = _terminable();
         uint256 navBefore = meta.navL();
         assertGt(navBefore, 0, "not vacuous: there is a share price to preserve");
 
-        meta.terminate(id);
+        _declare(id);
 
         assertGe(meta.navL(), navBefore, "navL never falls: the unwind realized AT mark, not below it");
         assertLe(meta.navL() - navBefore, 1, "and never rises past the one unit the 6-dp exercise floors");
@@ -844,20 +1912,24 @@ contract TerminationTest is ForkFixture {
     /// opened the door has not been booked: `markYield` refuses, and a refusal unwinds. What
     /// termination owes is that it moves neither side, and that is what is asserted. The bound
     /// itself is asserted where it does hold, on the un-impaired state.
+    /// @dev IT IS DRIVEN ON A SOLVENT PROTOCOL NOW, AND THE REASON IS THE MARK. The old form
+    /// reached the touch with an impairment standing, because the collateral door needed one and
+    /// nothing on that path marked. The declared door marks first, so an unbooked impairment is a
+    /// refusal rather than a starting state -- and the collateral path books what it raises before
+    /// it closes anything. What the property was always about survives unchanged: the touch itself
+    /// moves neither side of the bound, because it relocates buckets and moves no dollars.
     function test_terminate_doesNotMoveEitherSideOfTheBackingBound() public {
         bytes32 id = _terminable();
-        assertLe(_mU(id), _valueAum(), "M_U <= value(USDC) + value(AYC) before the impairment");
-
-        _impairByResidual(_vaultClaim(id) + _capacity(id) + 1);
         uint256 mBefore = _mU(id);
         uint256 valueBefore = _valueAum();
-        assertGt(mBefore, valueBefore, "not vacuous: the unbooked impairment really has opened a gap");
+        assertEq(mBefore, valueBefore, "the books are tight: backing covers booked exactly");
+        assertGt(mBefore, 0, "not vacuous: there is a bound with something in it");
 
-        meta.terminate(id);
+        _declare(id);
 
         assertEq(_mU(id), mBefore, "M_U is unmoved: the float gained exactly what the escrows lost");
         assertEq(_valueAum(), valueBefore, "and value(AUM) is unmoved: nothing left the venue");
-        assertEq(_mU(id) - _valueAum(), mBefore - valueBefore, "so the shortfall is neither widened nor closed");
+        assertLe(_mU(id), _valueAum(), "so canon's singleton bound still holds across the touch");
     }
 
     /// @dev `_marks` and `navL()` read `rho(id)` and `dMark(id)` on EVERY registered currency, so
@@ -865,10 +1937,10 @@ contract TerminationTest is ForkFixture {
     /// v4 keeps `sqrtPriceX96` in `slot0` after liquidity leaves -- `modifyLiquidity` does not
     /// touch it -- so the price survives the pool emptying. Pinned rather than assumed.
     function test_terminate_leavesEveryMarkReadableOnAnEmptiedPool() public {
-        bytes32 id = _atTheDoor();
+        bytes32 id = _terminable();
         uint256 rhoBefore = meta.rho(id);
 
-        meta.terminate(id);
+        _declare(id);
 
         assertEq(meta.rho(id), rhoBefore, "rho still reads, off slot0, unchanged by the removal");
         assertGt(meta.pR(id), 0, "P_R still reads: S_R did not go to zero");
@@ -888,11 +1960,11 @@ contract TerminationTest is ForkFixture {
     /// That is the property that makes it safe for a later task to read `W_F` off
     /// `ft.totalSupply()` rather than off a stored field.
     function test_terminate_emitsTheTerminationWithTheLockAndTheTake() public {
-        bytes32 id = _atTheDoor();
+        bytes32 id = _terminable();
         uint256 d = meta.dMark(id);
 
         vm.recordLogs();
-        uint256 take = meta.terminate(id);
+        uint256 take = _declare(id);
         Vm.Log[] memory logs = vm.getRecordedLogs();
 
         bool seen;
@@ -944,7 +2016,7 @@ contract TerminationTest is ForkFixture {
         meta.deployIdle(IERC20(Addresses.USDC).balanceOf(address(meta)));
         _repriceVenue(0); // the venue is a total loss, so backing is nothing at all
 
-        meta.terminate(drained);
+        _close(drained);
 
         MetaVifi.Currency memory c = meta.currency(drained);
         assertGt(c.zR, 0, "the fiat leg still binds -- the min branch is NOT reached even here");
@@ -975,8 +2047,8 @@ contract TerminationTest is ForkFixture {
         assertGe(capacity, unmet, "and its capacity covers that, because x(W_F) has collapsed to nothing");
         assertEq(meta.realizationShare(drained), unmet, "alone in the registry, the split asks it for all of it");
 
-        vm.expectRevert(abi.encodeWithSelector(MetaVifi.LiquidCapacityCovers.selector, capacity, unmet));
-        meta.terminate(drained);
+        meta.realizeForLoss();
+        assertFalse(meta.currency(drained).terminated, "the raise spared a VFE whose own gauge covers it");
     }
 
     /// @dev THE PREDICATE IS PER-VFE THOUGH ITS CONDITION IS ALL BUT REGISTRY-WIDE, and this is
@@ -996,7 +2068,7 @@ contract TerminationTest is ForkFixture {
     /// closes `vNGN` too and the refusal never comes (2 kills); `min(share, capacity)` spares
     /// `vGHS` instead and the second `terminate` reverts (37 kills). It is the ONLY test the
     /// first of those two reaches besides `readsTheSameBookedTotal`.
-    function test_terminate_sparesTheEntryStage3aAsksForNothing() public {
+    function test_terminate_closesEvenTheEntryStage3aAsksNothingOf() public {
         bytes32 drained = _fundedCurrency(ZETA_HALF, "vNGN", MINT_IN);
         bytes32 funded = _fundedCurrency(ZETA_HALF, "vGHS", MINT_IN_2);
         meta.deployIdle(_idle());
@@ -1008,13 +2080,25 @@ contract TerminationTest is ForkFixture {
         assertGt(meta.residualDepth(drained), 0, "not vacuous: the old form still reports depth on it");
         assertEq(meta.realizationShare(drained), 0, "and its share really is zero, not merely small");
         assertGt(meta.realizationShare(funded), _capacity(funded), "while vGHS is asked past its own gauge");
+        assertGt(_capacityTotal(), 0, "and a denominator exists, which is what makes the split meaningful");
 
-        vm.expectRevert(abi.encodeWithSelector(MetaVifi.LiquidCapacityCovers.selector, 0, 0));
-        meta.terminate(drained);
-
-        meta.terminate(funded);
+        // AND THE RAISE CLOSES BOTH, WHICH IS A BEHAVIOUR CHANGE D93 CARRIES RATHER THAN A BUG.
+        // IT IS NOT OVER-TERMINATION, AND THE FIXTURE IS WHAT PROVES IT: the denominator only goes
+        // flat when the sweep needed EVERY live gauge, and the impairment here is sized past
+        // `vaultClaim + capacityTotal` -- so by the time the predicate runs the registry really is
+        // exhausted everywhere, which is the state canon's zero-capacity arm was written for. An
+        // entry spared in that state would be a venue with no capacity left, carrying a residual
+        // nothing can raise: not a functioning venue by any reading.
+        // The verdicts above are the state BEFORE the sweep: `drained` is asked for nothing, so the
+        // old external door refused it by name. The door now runs after the sweep, and the sweep
+        // drains `funded`'s gauge flat -- so by the time the predicate is evaluated the denominator
+        // is zero, which is canon's "none anywhere means every live VFE does" (the zero-capacity arm
+        // the old door carried too). A VFE the split asked nothing of therefore closes alongside the
+        // one that was asked past its gauge, in the same transaction.
+        meta.realizeForLoss();
+        assertEq(_capacityTotal(), 0, "the sweep flattened every live gauge, denominator included");
         assertTrue(meta.currency(funded).terminated, "the venue that must dip past its capacity closes");
-        assertFalse(meta.currency(drained).terminated, "and the one stage 3a asks for nothing does not");
+        assertTrue(meta.currency(drained).terminated, "and so does the one the split asked nothing of");
     }
 
     /// @dev THE STATE STAGE 3a LEAVES BEHIND, AND THE DOOR THAT WOULD OTHERWISE SHUT ON IT.
@@ -1038,21 +2122,15 @@ contract TerminationTest is ForkFixture {
         bytes32[] memory ids = _ids(a, b);
         _impairTo(_vaultClaim(ids) + _capacityTotal() + SHORTFALL, ids);
 
+        // ONE CALL DOES BOTH HALVES NOW: the raise drains every live gauge flat and then closes
+        // what it could not cover, in the same transaction. That is the whole of D93 -- the state
+        // where `realizationShare` can no longer publish a share is reached and left in one pass,
+        // where before it needed an operator to notice and call a separate external per VFE.
         (, uint256 unrealized) = meta.realizeForLoss();
         assertGt(unrealized, 0, "not vacuous: 3a left a residual the whole registry could not carry");
-        assertEq(_capacityTotal(), 0, "and every live gauge is flat, so there is no denominator left");
-        assertGt(meta.residualDepth(a), 0, "not vacuous: Definition 8's bound still reports depth");
 
-        uint256 unmet = _mU(ids) - _idle() - meta.aycValue() - _vaultClaim(ids);
-        vm.expectRevert(abi.encodeWithSelector(MetaVifi.NoLiquidCapacity.selector, unmet));
-        meta.realizationShare(a);
-
-        meta.terminate(a);
-        assertTrue(meta.currency(a).terminated, "the door 3a's own answer would have shut is open");
-
-        _impairTo(_vaultClaim(ids) + SHORTFALL, ids);
-        meta.terminate(b);
-        assertTrue(meta.currency(b).terminated, "and so is the sibling 3a drained alongside it");
+        assertTrue(meta.currency(a).terminated, "the entry 3a's own answer would have shut the door on");
+        assertTrue(meta.currency(b).terminated, "and the sibling drained alongside it");
     }
 
     /*  the refusals: a terminated VFE is not a venue  */
@@ -1402,10 +2480,13 @@ contract TerminationTest is ForkFixture {
         uint256 share = Math.mulDiv(residual - claim, _capacity(liveA), _capacityTotal());
         assertEq(share, meta.realizationShare(liveA), "the helper's booked total forms the contract's own share");
 
-        // The live sibling's own door: the guard apportions the residual `M_U - value(AUM)` the
-        // helper computes, which is what pins the two definitions of `booked` to each other.
-        vm.expectRevert(abi.encodeWithSelector(MetaVifi.LiquidCapacityCovers.selector, _capacity(liveA), share));
-        meta.terminate(liveA);
+        // The live sibling's own door: the door apportions the residual `M_U - value(AUM)` the
+        // helper computes, which is what pins the two definitions of `booked` to each other. With
+        // the door internal the verdict is read off the state it leaves rather than off a revert --
+        // the share does not exceed the capacity, so the raise spares it.
+        assertLe(share, _capacity(liveA), "the share the helper's total produces is one liveA covers");
+        meta.realizeForLoss();
+        assertFalse(meta.currency(liveA).terminated, "so the raise left it open");
     }
 
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
@@ -1421,40 +2502,44 @@ contract TerminationTest is ForkFixture {
     /// governance arm worked only where the collateral arm already did, it would be untestable
     /// and useless.
 
-    /// @dev The Curator alone is not enough. Without a co-sign the governance arm never opens, so
-    /// the caller falls through to the COLLATERAL door's own refusal -- which is the ordering
-    /// this suite's other 40 tests depend on continuing to hold.
-    function test_terminate_refusesTheCuratorWithoutACosign() public {
+    /// @dev The Curator alone is not enough, and the refusal is now the door's OWN rather than a
+    /// fall-through: the two arms are two functions, so an un-armed door answers `NotCosigned`
+    /// instead of meeting the collateral guard behind it.
+    function test_declareTermination_refusesTheCuratorWithoutACosign() public {
         bytes32 id = _terminable();
         address curator = _appointCurator();
 
         vm.prank(curator);
-        vm.expectPartialRevert(MetaVifi.ForcedRealizationNotRequired.selector);
-        meta.terminate(id);
+        vm.expectRevert(abi.encodeWithSelector(MetaVifi.NotCosigned.selector, id));
+        meta.declareTermination(id);
     }
 
     /// @dev And the co-sign alone is not enough either: recorded, but spent by someone who is not
-    /// the Curator. The pair is the gate; neither half is.
-    function test_terminate_refusesACosignedNonCurator() public {
+    /// the Curator. The pair is the gate; neither half is. The refusal names the caller and the
+    /// door, which is the shape every other role gate on this contract uses.
+    function test_declareTermination_refusesACosignedNonCurator() public {
         bytes32 id = _terminable();
         _cosign(id);
+        address stranger = makeAddr("stranger");
 
-        vm.prank(makeAddr("stranger"));
-        vm.expectPartialRevert(MetaVifi.ForcedRealizationNotRequired.selector);
-        meta.terminate(id);
+        vm.prank(stranger);
+        vm.expectRevert(
+            abi.encodeWithSelector(MetaVifi.NotAuthorized.selector, stranger, MetaVifi.declareTermination.selector)
+        );
+        meta.declareTermination(id);
     }
 
     /// @dev The door itself: Guardian co-signs, Curator executes, and a currency whose collateral
     /// door is shut closes anyway. Canon's s4 governance option -- "Termination is a governance
     /// option there, never a forced outcome" (`core-maths.md:612`).
-    function test_terminate_opensForACosignedCurator() public {
+    function test_declareTermination_opensForACosignedCurator() public {
         bytes32 id = _terminable();
         address curator = _appointCurator();
         _cosign(id);
 
         assertFalse(meta.currency(id).terminated, "live before");
         vm.prank(curator);
-        meta.terminate(id);
+        meta.declareTermination(id);
         assertTrue(meta.currency(id).terminated, "the governance door closed it");
     }
 
@@ -1462,7 +2547,7 @@ contract TerminationTest is ForkFixture {
     /// `TerminationLib` exists to guarantee: the rate is locked and the Vault's share collapses
     /// to the float exactly as it does through the other door. A second door that wrote a
     /// different terminal state would be a second Theorem 2.
-    function test_terminate_governanceDoorWritesTheSameTerminalState() public {
+    function test_declareTermination_writesTheSameTerminalState() public {
         bytes32 id = _terminable();
         address curator = _appointCurator();
         _cosign(id);
@@ -1471,7 +2556,7 @@ contract TerminationTest is ForkFixture {
         uint256 floatBefore = meta.aU();
 
         vm.prank(curator);
-        uint256 vaultTake = meta.terminate(id);
+        uint256 vaultTake = meta.declareTermination(id);
 
         MetaVifi.Currency memory c = meta.currency(id);
         assertEq(c.lockedD, expectedD, "the rate lock is `D` at the moment of the call");
@@ -1480,19 +2565,21 @@ contract TerminationTest is ForkFixture {
         assertEq(meta.aU(), floatBefore + vaultTake, "the take landed in the float");
     }
 
-    /// @dev A second pass is refused by the terminal edge itself, whichever door opened the
-    /// first. `AlreadyTerminated` outranks both guards because it is read before either.
-    function test_terminate_governanceDoorIsStillAOneWayEdge() public {
+    /// @dev A second pass is refused by the terminal edge itself, whichever door opened the first.
+    /// `notTerminated` is the leading modifier, so it outranks the door's own gate: a closed entry
+    /// answers `CurrencyTerminated` rather than `NotCosigned`, even though the co-sign is still
+    /// standing and always will be -- nothing clears it.
+    function test_declareTermination_isStillAOneWayEdge() public {
         bytes32 id = _terminable();
         address curator = _appointCurator();
         _cosign(id);
 
         vm.prank(curator);
-        meta.terminate(id);
+        meta.declareTermination(id);
 
         vm.prank(curator);
-        vm.expectRevert(abi.encodeWithSelector(MetaVifi.AlreadyTerminated.selector, id));
-        meta.terminate(id);
+        vm.expectRevert(abi.encodeWithSelector(MetaVifi.CurrencyTerminated.selector, id));
+        meta.declareTermination(id);
     }
 
     /// @dev THE COLLATERAL ARM STAYS PERMISSIONLESS THROUGHOUT, which is the property the second
@@ -1500,20 +2587,20 @@ contract TerminationTest is ForkFixture {
     /// (`core-maths.md:429`), so it is driven here by an address holding no role at all -- both
     /// with a co-sign standing and without one, because the co-sign must not become a
     /// precondition for the door that never needed it.
-    function test_terminate_collateralArmStaysPermissionlessWithACosignStanding() public {
+    function test_forceTermination_staysPermissionlessWithACosignStanding() public {
         bytes32 id = _atTheDoor();
         _cosign(id);
 
         vm.prank(makeAddr("nobody"));
-        meta.terminate(id);
-        assertTrue(meta.currency(id).terminated, "anyone may still open the collateral door");
+        _close(id);
+        assertTrue(meta.currency(id).terminated, "anyone may still drive the collateral door");
     }
 
-    function test_terminate_collateralArmStaysPermissionlessWithoutACosign() public {
+    function test_forceTermination_staysPermissionlessWithoutACosign() public {
         bytes32 id = _atTheDoor();
 
         vm.prank(makeAddr("nobody"));
-        meta.terminate(id);
+        _close(id);
         assertTrue(meta.currency(id).terminated, "and the co-sign was never a precondition");
     }
 
@@ -1530,7 +2617,7 @@ contract TerminationTest is ForkFixture {
         assertTrue(meta.isPaused(id), "the venue is stopped");
 
         vm.prank(makeAddr("nobody"));
-        meta.terminate(id);
+        _close(id);
         assertTrue(meta.currency(id).terminated, "and the unvetoable door ran anyway");
     }
 
@@ -1571,7 +2658,7 @@ contract TerminationTest is ForkFixture {
         vm.warp(block.timestamp + 365 days);
 
         vm.prank(curator);
-        meta.terminate(id);
+        meta.declareTermination(id);
         assertTrue(meta.currency(id).terminated, "a year-old co-sign still opens the door");
     }
 
@@ -1605,5 +2692,88 @@ contract TerminationTest is ForkFixture {
     function _cosign(bytes32 id) internal {
         vm.prank(_appointGuardian());
         meta.cosignTermination(id);
+    }
+
+    /// @dev CANON'S COLLATERAL DOOR, DRIVEN THE ONLY WAY IT CAN BE DRIVEN NOW (D93). It has no entry
+    /// point of its own -- it IS the forced-realization stage of the mark's negative branch
+    /// (`vificore:1546`) -- so the raise is the caller, and every test that used to call the old
+    /// two-armed external goes through this.
+    /// @dev THE TAKE COMES OFF THE EVENT, because an internal door returns nothing to a test. That
+    /// is a real loss of directness and it is worth naming: the assertions that used to compare a
+    /// return value now compare the number the protocol ANNOUNCED, which is the same number only
+    /// because `Terminated` is emitted from inside the one process that computes it.
+    function _close(bytes32 id) internal returns (uint256 take) {
+        vm.recordLogs();
+        meta.realizeForLoss();
+        Vm.Log[] memory logs = vm.getRecordedLogs();
+
+        for (uint256 i = 0; i < logs.length; i++) {
+            if (logs[i].emitter != address(meta) || logs[i].topics[0] != TERMINATED_TOPIC) continue;
+            if (logs[i].topics[1] != id) continue;
+            (,, take) = abi.decode(logs[i].data, (uint256, uint256, uint256));
+        }
+        assertTrue(meta.currency(id).terminated, "the raise closed what it could not cover");
+    }
+
+    /// @dev A currency in MEASURED breach: the G-book was never seeded, so the rwa leg is empty and
+    /// theta is zero against a live circulating claim. The FIRST call at the door is what starts the
+    /// clock (R4) -- it measures and commits rather than refusing -- so the fixture opens the door
+    /// once, as any caller would, and the second call is the one under test.
+    function _belowTheta() internal returns (bytes32 id) {
+        id = _terminable();
+        _thinTheBook(id, THETA_MIN / 2);
+        assertLt(meta.theta(id), THETA_MIN, "the fixture really is in breach");
+
+        (MetaVifi.ThetaOutcome outcome,) = meta.enforceTermination(id);
+        assertEq(uint256(outcome), uint256(MetaVifi.ThetaOutcome.Checkpointed), "the first call starts the clock");
+        assertEq(meta.thetaBreachedAtOf(id), block.timestamp, "and the breach is on record");
+    }
+
+    /// @dev A core at chosen theta bounds, for the constructor's own refusals. Everything else is
+    /// the suite's default, so a failure here is about the two numbers under test.
+    function _coreWithThetaBounds(address gov, uint256 floor, uint256 ceiling) internal returns (MetaVifi) {
+        return new MetaVifi(
+            Addresses.USDC,
+            Addresses.POOL_MANAGER,
+            Addresses.POSITION_MANAGER,
+            RR_MAX,
+            gov,
+            PAUSE_MAX,
+            DEFEND_WINDOW,
+            DEFEND_CAP_BPS,
+            floor,
+            ceiling,
+            GRACE_WINDOW,
+            GRACE_WINDOW_FLOOR,
+            GRACE_WINDOW_CEILING
+        );
+    }
+
+    /// @dev Thins the G-book to a chosen theta, by mocking the hook's own reserve read -- the shape
+    /// `_repriceVenue` already uses for the venue's valuation, and for the same reason: the door
+    /// under test turns on a NUMBER, and driving that number through a swap would make these tests
+    /// about the ssAMM's price impact instead.
+    /// @dev IT SCALES THE EXISTING LEGS RATHER THAN NAMING AN AMOUNT, because theta is linear in the
+    /// rwa reserve: the multiplier is the ratio of the theta wanted to the theta standing, so the
+    /// fixture never has to know which leg is which or what the token's decimals are. Genesis seeds
+    /// the book at theta = 1, so this is the venue whose depth has drained away under it.
+    function _thinTheBook(bytes32 id, uint256 thetaWad) internal {
+        SSAMMHook hook = SSAMMHook(address(meta.currency(id).ssammKey.hooks));
+        (uint256 r0, uint256 r1) = hook.reserves();
+        uint256 standing = meta.theta(id);
+
+        vm.mockCall(
+            address(hook),
+            abi.encodeWithSelector(SSAMMHook.reserves.selector),
+            abi.encode(Math.mulDiv(r0, thetaWad, standing), Math.mulDiv(r1, thetaWad, standing))
+        );
+    }
+
+    /// @dev Canon's governance door, armed and spent by two DISTINCT addresses, which is what stops
+    /// a test passing with the gate deleted.
+    function _declare(bytes32 id) internal returns (uint256 take) {
+        _cosign(id);
+        vm.prank(_appointCurator());
+        take = meta.declareTermination(id);
     }
 }

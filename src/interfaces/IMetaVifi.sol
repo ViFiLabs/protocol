@@ -46,7 +46,7 @@ interface IMetaVifi {
      *         `MetaVifi.realizationShare` view against `MetaVifi.liquidCapacity`, per entry.
      * @param  residual   The GROSS unbooked impairment at the call, `M_U - value(AUM)`
      *                    (`:154`), USDC 6 dp -- the same quantity `markYield`'s
-     *                    `ForcedRealizationRequired` and `terminate`'s
+     *                    shortfall report and the collateral door's
      *                    `ForcedRealizationNotRequired` report, so the three read on one
      *                    scale. Stage 3a is sized by what sits PAST the Vault claim, which is
      *                    `realized + unrealized`; this is that sum plus the Vault claim, so it
@@ -58,14 +58,57 @@ interface IMetaVifi {
      *                    is what `M_U` fell by across the call, and it can be a raw unit or
      *                    two under the amount asked for: v4 rounds a balanced removal DOWN,
      *                    so a pull can deliver a wei less than the gauge promised.
-     * @param  unrealized The part of the post-claim residual no live VFE could carry without
+     * @param  unmet      The part of the post-claim residual no live VFE could carry without
      *                    dipping into its `Delta^max_R` reserve, USDC 6 dp. Zero means the
      *                    impairment is covered once a following `markYield` books the Vault
-     *                    claim; non-zero is what canon's stage 3b -- `terminate(id)`, the
-     *                    collateral-driven door -- must make up, and its presence is the
+     *                    claim; non-zero is what canon's stage 3b -- the collateral door the
+     *                    raise now fires itself -- must make up, and its presence is the
      *                    signal that at least one VFE is no longer a functioning venue.
+     * @dev    IT IS NOT THE UNBOOKED LOSS, WHICH IS WHY IT IS NO LONGER CALLED `unrealized`. The
+     *         call books what it RAISED and nothing else: the Vault claim's own absorption belongs
+     *         to `markYield`, and the collateral door does not mark. A consumer wanting the gap
+     *         still standing after this call subtracts -- `residual - realized` -- and both are
+     *         here. Measured once: `unmet` of 2 raw units reported beside 51,018.00 of gap.
      */
-    event Realized(uint256 residual, uint256 realized, uint256 unrealized);
+    event Realized(uint256 residual, uint256 realized, uint256 unmet);
+
+    /**
+     * @notice Announces canon's senior claim: a holder burnt `fiat` of a terminated currency's
+     *         vFiat and collected `usdcOut` at the rate the touch locked.
+     * @dev    IT CARRIES THE R LEG BECAUSE THE R LEG IS WHAT KEEPS THE RATE STILL. The claim burns
+     *         `rBurnt` of the protocol's parked R alongside the holder's fiat, at the frozen
+     *         `P_R` -- exactly rate-neutral, so `P_R` never moves and the hundredth claimant is
+     *         priced in the same frame as the first. Canon forbids the alternative outright
+     *         (`core-maths.md:407`): "`Z_R` leaves only by exercise-with-fiat (neutral) or
+     *         termination cancellation -- no naked burn exists; a burn without exercise would
+     *         reprice." A consumer watching only `fiat` and `usdcOut` would see a claim that
+     *         looks like a redemption at a rate, and miss that the escrow's other leg moved too.
+     * @dev    `usdcOut` IS FLOORED TO 6 DECIMALS AND THE RESIDUE STAYS PROTOCOL-SIDE, which is the
+     *         same convention every other USDC leg in this contract takes. Over a full collection
+     *         those residues are what is left standing in `S_U` beside the surfaced headroom.
+     * @param  ccy     The terminated VFE, as `keccak256(bytes(symbol))`.
+     * @param  holder  The address whose fiat was burnt and whose USDC this paid.
+     * @param  fiat    The vFiat burnt, WAD.
+     * @param  rBurnt  The protocol's own parked R cancelled against it, WAD.
+     * @param  usdcOut The dollars paid out of `S_U`, USDC 6 dp.
+     */
+    event Claimed(bytes32 indexed ccy, address indexed holder, uint256 fiat, uint256 rBurnt, uint256 usdcOut);
+
+    /**
+     * @notice Announces canon's rent claim: a Guarantor collected `usdcOut` of accrued beta-share
+     *         fees against their position in `ccy`'s G-book.
+     * @dev    IT IS NOT AN EXIT. The shares are untouched -- rent is income on a position the holder
+     *         still has, and canon makes it status-invariant, so this fires on a live currency and
+     *         on a closed one alike. The in-kind claim on the book itself is a separate event on
+     *         `SSAMMHook`.
+     * @dev    `holder` IS THE PAYEE AND NOT NECESSARILY THE CALLER. The claim is permissionless so a
+     *         keeper can collect on a Guarantor's behalf, and it always pays the holder, never the
+     *         sender -- a consumer reading the sender would attribute the rent to the wrong address.
+     * @param  ccy     The currency whose G-book the rent accrued in.
+     * @param  holder  The Guarantor paid.
+     * @param  usdcOut The dollars paid out of `B_U`, USDC 6 dp.
+     */
+    event RentClaimed(bytes32 indexed ccy, address indexed holder, uint256 usdcOut);
 
     /**
      * @notice Announces that the Guardian has set a stop deadline, at one of the two scopes.

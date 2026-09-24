@@ -64,6 +64,16 @@ abstract contract ForkFixture is Test {
     /// `Headroom.t.sol` builds a core at a TIGHTER value where it needs to prove config binds.
     uint256 internal constant DEFEND_CAP_BPS = 2_500;
 
+    /// @dev Canon's PROVISIONAL theta floor and cure window, the figures `config.toml` carries while
+    /// the addenda await the contracts sitting (`core-maths.md:540`, `overview:534`). The suite runs
+    /// at the committed values so a test that trips the rule door trips the deployed one.
+    uint256 internal constant THETA_MIN = 0.05e18;
+    uint256 internal constant THETA_MIN_FLOOR = 0.01e18;
+    uint256 internal constant THETA_MIN_CEILING = 0.1e18;
+    uint256 internal constant GRACE_WINDOW = 7 days;
+    uint256 internal constant GRACE_WINDOW_FLOOR = 1 days;
+    uint256 internal constant GRACE_WINDOW_CEILING = 30 days;
+
     /// @dev Canon's `gamma_max` (G-48), WAD, for every `ViFiFactory` the suite constructs: the
     /// compiled ceiling itself, so a suite that registers at the fixture's `GAMMA = 0` is never
     /// constrained by it and `Fees.t.sol` can drive the boundary directly.
@@ -122,7 +132,12 @@ abstract contract ForkFixture is Test {
             address(governance),
             pauseMax,
             DEFEND_WINDOW,
-            DEFEND_CAP_BPS
+            DEFEND_CAP_BPS,
+            THETA_MIN_FLOOR,
+            THETA_MIN_CEILING,
+            GRACE_WINDOW,
+            GRACE_WINDOW_FLOOR,
+            GRACE_WINDOW_CEILING
         );
         governance.bindMetaVifi(address(core));
     }
@@ -139,7 +154,12 @@ abstract contract ForkFixture is Test {
             address(governance),
             PAUSE_MAX,
             DEFEND_WINDOW,
-            DEFEND_CAP_BPS
+            DEFEND_CAP_BPS,
+            THETA_MIN_FLOOR,
+            THETA_MIN_CEILING,
+            GRACE_WINDOW,
+            GRACE_WINDOW_FLOOR,
+            GRACE_WINDOW_CEILING
         );
         governance.bindMetaVifi(address(core));
     }
@@ -188,12 +208,28 @@ abstract contract ForkFixture is Test {
     /// a hard wall at k = 9 that `Genesis.t.sol`'s 16-currency ordering probe really hits.
     /// Carrying the cursor forward makes it linear; the `assertEq` below is what proves the
     /// address was mined rather than assumed.
-    function _deployHookFor(uint256 a) internal returns (SSAMMHook fresh) {
+    /// @dev IT LEAVES THE HOOK UNBOUND, which is what every caller that goes on to call
+    /// `createCurrency` needs: the factory binds the hook itself, and a second binding reverts
+    /// `AlreadyBound`. A suite that drives a hook with NO core behind it overrides this and calls
+    /// `_bindToRentStub` — the hook refuses a share change while unbound, deliberately.
+    function _deployHookFor(uint256 a) internal virtual returns (SSAMMHook fresh) {
         (address candidate, uint256 salt) = Deploy.mineSsammHook(address(this), a, hookSalt);
         hookSalt = salt + 1;
         fresh = Deploy.ssammHook(a, bytes32(salt));
         assertEq(address(fresh), candidate, "the hook deployed at the mined salt");
     }
+
+    /// @dev Binds a hook the test drives in ISOLATION to a stand-in core, because the hook
+    /// checkpoints canon's per-holder rent debt against the core's accumulator on every mint and
+    /// burn and reverts `NotBound` rather than skip a checkpoint it cannot take. Production binds
+    /// inside `createCurrency`; a fixture with no core has to say who to ask.
+    function _bindToRentStub(SSAMMHook fresh) internal {
+        if (address(rentStub) == address(0)) rentStub = new RentIndexStub();
+        fresh.bindCurrency(address(rentStub), bytes32(0));
+    }
+
+    /// @dev The stand-in, for hooks a fixture drives without a core behind them.
+    RentIndexStub internal rentStub;
 
     /// @dev The five bits `BaseCustomCurve` declares (`BaseCustomCurve.sol:293-310`), restated
     /// here rather than read off `ViFiFactory.SSAMM_HOOK_FLAGS`: a fixture that asked the
@@ -204,5 +240,14 @@ abstract contract ForkFixture is Test {
             Hooks.BEFORE_INITIALIZE_FLAG | Hooks.BEFORE_ADD_LIQUIDITY_FLAG | Hooks.BEFORE_REMOVE_LIQUIDITY_FLAG
                 | Hooks.BEFORE_SWAP_FLAG | Hooks.BEFORE_SWAP_RETURNS_DELTA_FLAG
         );
+    }
+}
+
+/// @notice A core that has never accrued rent, for hook fixtures that have no core at all. It
+/// answers the one question `SSAMMHook` asks of `MetaVifi`, and answers it honestly: a pool with no
+/// fee history has an accumulator of zero.
+contract RentIndexStub {
+    function rentIndex(bytes32) external pure returns (uint256) {
+        return 0;
     }
 }

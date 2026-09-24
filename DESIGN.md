@@ -946,9 +946,18 @@ is the direct cost of renting a public AMM for the price rather than writing a h
 could restrict who trades against it, and it is the bill for D4.
 
 **Solvency survives it**, and the reason is worth stating precisely.
-`availableWithdrawLimit` is bounded by `maxDraw() = aU`, and no swap moves `aU`: a
+`availableWithdrawLimit` is bounded by `maxDraw()`, and no swap moves `aU`: a
 manipulated mark cannot make the core release one dollar more USDC than the float actually
-holds — that is the ceiling `test_allocatorCannotDrawCommittedFloat` pins. What a moved mark
+holds — that is the ceiling `test_allocatorCannotDrawCommittedFloat` pins.
+**That bound used to read `maxDraw() = aU`, which was true about swaps and silent about the
+touch.** Termination ends `aU += vaultTake` while the impairment that opened the collateral
+door is still unbooked — the raise writes down only what it raised, and `markYield` refuses
+past the Vault claim — so the float ledger could stand well above custody with nothing in
+this getter to say so: measured at 51,570.63 against `value(AUM)` of 11,064.63, where
+whoever withdrew first took the lot. `maxDraw()` is now the float less the unbooked residual
+`M_U - value(AUM)`, which is exactly the write-down `markYield`'s stage 2 would apply to
+`aU`, applied at read time. `A_U` is stage 1 of the Vault claim (`core-maths.md:429`), so
+the junior float absorbing first is canon's ordering rather than a new rule. What a moved mark
 does reach is the *share price*, which is a value-transfer surface between LPs rather than a
 drain. Neither is exercised at milestone 1: no test swaps against the vpAMM, so `rho` never
 leaves the price `openVpammPool` opened it at, and the two `report()` tests mark against an

@@ -196,6 +196,15 @@ contract SsammHookTest is ForkFixture {
     using PoolIdLibrary for PoolKey;
     using CurrencyLibrary for V4Currency;
 
+    /// @dev EVERY HOOK IN THIS SUITE IS DRIVEN WITHOUT A CORE, so each one is bound to the
+    /// fixture's stand-in as it is deployed. The hook asks the core for the rent accumulator on
+    /// every share change (`SSAMMHook.rentDebtOf`) and refuses while it has nobody to ask; the
+    /// stand-in answers zero, which is the truth for a pool with no fee history.
+    function _deployHookFor(uint256 a) internal override returns (SSAMMHook fresh) {
+        fresh = super._deployHookFor(a);
+        _bindToRentStub(fresh);
+    }
+
     SSAMMHook internal hook;
     FT internal ft;
     PoolKey internal key;
@@ -731,6 +740,85 @@ contract SsammHookTest is ForkFixture {
         vm.prank(lp);
         vm.expectRevert(SSAMMHook.InsufficientShares.selector);
         hook.removeLiquidity(_removeParams(0));
+    }
+
+    /*  the Guarantor's named claim  */
+
+    /// @notice D97's claim, by its own name: `claimBook` burns the caller's row and hands back
+    /// their pro-rata slice of BOTH reserves in kind. Exact numbers, on the same 1_000e18 /
+    /// 1_000e6 pool the removal tests use, so a conflated scale between the legs shows up here too.
+    /// @dev IN KIND IS THE POINT, not an implementation detail: what comes back is whatever the
+    /// reserves are made of, with no conversion, no make-whole, and no valuation of either leg by
+    /// the protocol.
+    function test_claimBook_paysBothLegsProRataInKind() public {
+        uint256 minted = _deposit(lp, FT_LEG, FIAT_LEG);
+        (uint256 r0, uint256 r1) = hook.reserves();
+        uint256 total = hook.totalShares();
+        uint256 ftBefore = ft.balanceOf(lp);
+        uint256 fiatBefore = IERC20(Addresses.CNGN).balanceOf(lp);
+
+        vm.prank(lp);
+        (uint256 a0, uint256 a1) = hook.claimBook(minted);
+
+        assertEq(a0, Math.mulDiv(r0, minted, total), "leg0 is the pro-rata slice of reserve0");
+        assertEq(a1, Math.mulDiv(r1, minted, total), "and leg1 the slice of reserve1");
+
+        (uint256 ftOut, uint256 fiatOut) = ftIsCurrency0 ? (a0, a1) : (a1, a0);
+        assertEq(ft.balanceOf(lp) - ftBefore, ftOut, "the FT leg reached the claimant");
+        assertEq(IERC20(Addresses.CNGN).balanceOf(lp) - fiatBefore, fiatOut, "and so did the fiat leg");
+
+        assertEq(hook.shares(lp), 0, "the position is gone");
+        assertEq(hook.totalShares(), hook.MINIMUM_LIQUIDITY(), "and the lock is what is left standing");
+    }
+
+    /// @notice D97 stated as an assertion: `claimBook` is a NAME over a path that already works,
+    /// not a new power. Two holders with identical rows, one leaving through the base's
+    /// `removeLiquidity` and one through `claimBook`, collect the same two legs.
+    /// @dev THE TOLERANCE IS ONE WEI AND IT HAS A DIRECTION. A pro-rata burn leaves
+    /// reserves-per-share unchanged in exact arithmetic, so the second claimant should receive
+    /// exactly what the first did; the floor on the first burn leaves its residue with the pool,
+    /// which can only make the second claim richer by a wei, never poorer. Going second is never
+    /// punished, which is the property worth pinning.
+    function test_claimBook_isTheSameClaimAsTheRemovalPath() public {
+        _deposit(lp, FT_LEG, FIAT_LEG);
+        (uint256 a0, uint256 a1) = _legs(FT_LEG, FIAT_LEG);
+        _add(hook, issuer, address(0), a0, a1);
+
+        // The first depositor's row is the one both burns are sized to: it is `D` minus the lock,
+        // where the second depositor's is the whole pro-rata `D`, so it is the smaller of the two.
+        uint256 row = hook.shares(lp);
+        assertGt(row, 0, "not vacuous: there is a row to burn");
+        assertGe(hook.shares(issuer), row, "and the second holder can match it");
+
+        vm.prank(lp);
+        BalanceDelta delta = hook.removeLiquidity(_removeParams(row));
+        (uint256 base0, uint256 base1) = (uint256(uint128(delta.amount0())), uint256(uint128(delta.amount1())));
+
+        vm.prank(issuer);
+        (uint256 named0, uint256 named1) = hook.claimBook(row);
+
+        assertApproxEqAbs(named0, base0, 1, "the named door pays leg0 what the base door pays");
+        assertApproxEqAbs(named1, base1, 1, "and the same on leg1");
+        assertGe(named0, base0, "and the flooring favours whoever goes second, never the reverse");
+        assertGe(named1, base1, "on both legs");
+    }
+
+    /// @dev The same refusal the base path gives, for the same reason: the claim is bounded by the
+    /// caller's OWN row, so the lock at `address(0)` and everyone else's shares are out of reach.
+    function test_claimBook_refusesWhatTheCallerDoesNotHold() public {
+        uint256 minted = _deposit(lp, FT_LEG, FIAT_LEG);
+
+        vm.prank(issuer);
+        vm.expectRevert(SSAMMHook.InsufficientShares.selector);
+        hook.claimBook(1);
+
+        vm.prank(lp);
+        vm.expectRevert(SSAMMHook.InsufficientShares.selector);
+        hook.claimBook(minted + 1);
+
+        vm.prank(lp);
+        vm.expectRevert(SSAMMHook.InsufficientShares.selector);
+        hook.claimBook(0);
     }
 
     /*  swaps  */

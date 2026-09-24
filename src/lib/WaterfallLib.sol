@@ -87,11 +87,13 @@ library WaterfallLib {
     /// THAN BY OVERSIGHT. Canon's `y < 0` path (`core-maths.md:429`) is five stages: slack,
     /// then the Vault claim in the order `A_U -> H_U -> Q_U -> C_U`, then forced realization
     /// of vault POSITION equity, then Beta, then Fiat. The first two are implemented below.
-    /// Past them this reverts `ForcedRealizationRequired`, which is a POINTER and no longer a
-    /// dead end: stage 3a is `realizeForLoss()` and stage 3b is `terminate(id)`, both separate
-    /// doors because canon calls the stage "keeper/Allocator mechanics" while this mark is
-    /// permissionless and must stay gas-bounded. The error's own docblock carries the order a
-    /// keeper runs them in. Stages 4 and 5 are still unbuilt.
+    /// Past them this REPORTS a shortfall to its caller and books what it took (#180). It used to
+    /// revert instead, which threw the absorption away and left the caller to find the handler: the
+    /// mark refused, `realizeForLoss` raised, the mark ran again, three transactions with the
+    /// impairment unbooked in between. The handler is `MetaVifi`, which owns the raise -- stage 3a
+    /// is position equity through `AirlockLib.removeDepth` and stage 3b is the collateral door the
+    /// raise fires itself -- and it now runs in the same transaction as the mark that asked for it.
+    /// Stages 4 and 5 are still unbuilt (#184).
     /// @dev STAGE 4 CANNOT BE BUILT BEFORE STAGE 3, AND THE REASON IS SENIORITY RATHER THAN
     /// EFFORT. Canon: "only past ALL REALIZED VAULT EQUITY the residual reaches Beta" (`:429`),
     /// and realized vault equity IS stage 3's output. Taking `B_U` while vault positions stand
@@ -135,12 +137,12 @@ library WaterfallLib {
     /// stage 1's strict inequality becomes the equality the bound is written to allow. The
     /// backing invariant is "maintained through BOTH directions of the mark" — canon's words —
     /// and this is the direction that has to work for it to be true.
-    /// @dev THE REFUSAL IS MEASURED RATHER THAN PRE-CHECKED, WHICH BENDS FRE-PI KNOWINGLY. A
-    /// capacity check hoisted above the effects would have to enumerate the registry a second
-    /// time and could disagree with what the stages actually take; running them and reading
-    /// what is left cannot. The writes unwind with the revert, so the state consequence is
-    /// identical and the payload is exact: `vaultClaim` is what the Vault claim could really
-    /// absorb, not an estimate of it.
+    /// @dev THE SHORTFALL IS MEASURED RATHER THAN PRE-CHECKED, WHICH IS WHY IT IS EXACT. A capacity
+    /// check hoisted above the effects would have to enumerate the registry a second time and could
+    /// disagree with what the stages actually take; running them and reading what is left cannot.
+    /// The number returned is therefore what the Vault claim really failed to absorb, not an
+    /// estimate of it -- and now that the stages KEEP what they took, the reading and the state
+    /// agree by construction rather than by both being discarded together.
     /// @dev AND THE WATERMARK DOES FALL ON STAGE 2, BY EXACTLY WHAT WAS BOOKED OUT — the
     /// opposite of stage 1 and for the same reason. Value that was written off the buckets must
     /// be bookable back onto them when it returns, or a venue that fell and recovered would
@@ -178,7 +180,7 @@ library WaterfallLib {
         uint256 aU,
         IERC20 usdc,
         BaseAYCAdapter adapter
-    ) external returns (uint256 y, uint256 newAU) {
+    ) external returns (uint256 y, uint256 newAU, uint256 shortfall) {
         address venue = address(adapter);
         uint256 marked = aycMarked[venue];
         uint256 live = CoreLib.aycValue(adapter);
@@ -189,7 +191,7 @@ library WaterfallLib {
             // STAGE 1. Canon's singleton bound at the fallen valuation: while the backing still
             // covers every booked dollar the loss sat entirely in the slack, so nothing books
             // and the watermark stays where it is.
-            if (backing >= booked) return (0, newAU);
+            if (backing >= booked) return (0, newAU, 0);
 
             // STAGE 2, the Vault claim, on canon's residual `M_U - value(AUM)` -- "the portion
             // that would push value(AUM) below M_U". `A_U` first and alone until the float is
@@ -202,13 +204,22 @@ library WaterfallLib {
             need -= _absorbStage(currencies, currencyIds, need, MetaVifi.VaultStage.HubUsd);
             need -= _absorbStage(currencies, currencyIds, need, MetaVifi.VaultStage.AlphaFees);
             need -= _absorbStage(currencies, currencyIds, need, MetaVifi.VaultStage.Purse);
-            // STAGE 3, which is a separate door. Past the Vault claim the loss can only be met
-            // by realizing vault POSITION equity: `realizeForLoss()` first, then this mark
-            // again, then `terminate(id)` for whatever 3a left capped.
-            if (need > 0) revert MetaVifi.ForcedRealizationRequired(residual, residual - need);
+            // STAGE 3 IS NOT THIS FUNCTION'S, AND SAYING SO IS NOT THE SAME AS REFUSING (#180).
+            // Past the Vault claim the loss can only be met by realizing vault POSITION equity,
+            // which needs the pool managers and the airlock -- neither of which belongs in the
+            // impairment ledger. So the shortfall is REPORTED to the caller, which is `MetaVifi`,
+            // which owns the raise. What it must not do is throw the ledger absorption away: a
+            // revert here unwound every stage above it, which is why the impairment used to sit
+            // unbooked across three transactions while the caller went and found the handler.
+            shortfall = need;
 
-            aycMarked[venue] = marked - residual;
-            return (0, newAU);
+            // THE WATERMARK ADVANCES BY WHAT WAS ACTUALLY BOOKED, NOT BY THE WHOLE RESIDUAL, which
+            // is the same statement `residual` made when the stages could cover it: `need` was zero
+            // then, so this is the old line generalized rather than a second rule. Advancing it by
+            // the residual would credit the books with an absorption that did not happen, and a
+            // later recovery would then recognize a gain against dollars nobody wrote down.
+            aycMarked[venue] = marked - (residual - need);
+            return (0, newAU, shortfall);
         }
 
         uint256 gain = live - marked;
@@ -217,7 +228,7 @@ library WaterfallLib {
         // apportion each currency against the currencies before it rather than against all
         // of them, and the shares would depend on registration order.
         uint256 eTotal = _escrowTotal({currencies: currencies, currencyIds: currencyIds, liveOnly: true});
-        if (eTotal == 0) return (0, newAU);
+        if (eTotal == 0) return (0, newAU, 0);
 
         for (uint256 i = 0; i < n; i++) {
             MetaVifi.Currency storage c = currencies[currencyIds[i]];
@@ -276,8 +287,8 @@ library WaterfallLib {
     /// LEFT TO BE REDISCOVERED. A terminated entry's three stage buckets are provably empty:
     /// `terminate` zeroes `H_U` and `Q_U` and leaves `S_U == S_R`; `S_R` is frozen because the
     /// three `_burn` call sites are `contraction` and `removeDepth`, both behind `notTerminated`,
-    /// and `terminate`'s own exercise, which is NOT gated but is one-shot -- a second pass
-    /// reverts `AlreadyTerminated` before reaching it; and nothing refills the three, since the
+    /// and the touch's own exercise, which is NOT gated but is one-shot -- a second pass is refused
+    /// by `notTerminated` at every door before reaching it; and nothing refills the three, since the
     /// eight doors are gated and `markYield`'s gain branch steps over the entry. So `have == 0`,
     /// the cap takes `want` to zero, and a `continue` here would be a no-op branch rather than a
     /// guard -- which AGENTS.md section 11 says to delete rather than keep.

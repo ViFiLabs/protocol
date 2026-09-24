@@ -83,7 +83,16 @@ contract SepoliaDeploymentTest is Test {
     uint256 internal constant RR_MAX = 1.5e18;
     uint256 internal constant PAUSE_MAX = 7 days; // canon's G-49 ceiling, and config.toml's pause_max
     uint256 internal constant DEFEND_WINDOW = 1 days; // canon's defend window, and its compiled floor
-    uint256 internal constant DEFEND_CAP_BPS = 2_500; // canon's 25%, and its compiled ceiling
+    uint256 internal constant DEFEND_CAP_BPS = 2_500;
+
+    /// @dev The committed `[termination]` figures, PROVISIONAL while the addenda await the
+    /// contracts sitting -- this suite deploys what `config.toml` deploys.
+    uint256 internal constant THETA_MIN = 0.05e18;
+    uint256 internal constant THETA_MIN_FLOOR = 0.01e18;
+    uint256 internal constant THETA_MIN_CEILING = 0.1e18;
+    uint256 internal constant GRACE_WINDOW = 7 days;
+    uint256 internal constant GRACE_WINDOW_FLOOR = 1 days;
+    uint256 internal constant GRACE_WINDOW_CEILING = 30 days; // canon's 25%, and its compiled ceiling
     uint256 internal constant MAX_GAMMA = 5e16; // canon's G-48 5%
     uint256 internal constant ORACLE_MAX_AGE = 72 hours; // canon's tau_stale (D79)
     uint256 internal constant FLOAT = 500_000e6;
@@ -139,7 +148,21 @@ contract SepoliaDeploymentTest is Test {
             VifiGovernance.Delays({curator: 0, grant: 0}),
             1 days
         );
-        meta = Deploy.metaVifi(RR_MAX, address(usdc), address(governance), PAUSE_MAX, DEFEND_WINDOW, DEFEND_CAP_BPS);
+        meta = Deploy.metaVifi(
+            RR_MAX,
+            address(usdc),
+            address(governance),
+            PAUSE_MAX,
+            DEFEND_WINDOW,
+            DEFEND_CAP_BPS,
+            Deploy.TerminationBounds({
+                thetaMinFloor: THETA_MIN_FLOOR,
+                thetaMinCeiling: THETA_MIN_CEILING,
+                graceWindow: GRACE_WINDOW,
+                graceWindowFloor: GRACE_WINDOW_FLOOR,
+                graceWindowCeiling: GRACE_WINDOW_CEILING
+            })
+        );
         factory = Deploy.factory(meta, MAX_GAMMA);
         Deploy.bindGovernance(governance, meta, factory);
         Deploy.bindFactory(meta, factory);
@@ -178,6 +201,7 @@ contract SepoliaDeploymentTest is Test {
                 premium: premium,
                 buffer: BUFFER,
                 gamma: 0,
+                thetaMin: THETA_MIN,
                 alphaBps: 10_000,
                 ssammA: SSAMM_A,
                 ssammFee: 0,

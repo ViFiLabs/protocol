@@ -125,6 +125,7 @@ contract MintTest is ForkFixture {
                 premium: PREMIUM,
                 buffer: BUFFER,
                 gamma: GAMMA,
+                thetaMin: THETA_MIN,
                 alphaBps: ALPHA_BPS,
                 ssammA: SSAMM_A,
                 ssammFee: SSAMM_FEE,

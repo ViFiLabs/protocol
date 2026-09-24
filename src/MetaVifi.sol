@@ -44,6 +44,10 @@ import {WaterfallLib} from "src/lib/WaterfallLib.sol";
 interface ISsammHook {
     function poolKey() external view returns (PoolKey memory);
     function totalShares() external view returns (uint256);
+    function bindCurrency(address core, bytes32 id) external;
+    function settleRent(address holder) external returns (uint256 owed);
+    function reserves() external view returns (uint256 r0, uint256 r1);
+    function wadScales() external view returns (uint256 s0, uint256 s1);
 }
 
 /// @notice The one thing the core needs from the bound router: the forward vpAMM swap
@@ -315,23 +319,6 @@ contract MetaVifi is IMetaVifi {
     error ZeroAdapter();
     error NoAdapter();
     error FrictionExceedsFloat(uint256 friction, uint256 float);
-    /// @notice Canon's stage 3 (`core-maths.md:429`), reached: the Vault claim
-    /// `A_U -> H_U -> Q_U -> C_U` is exhausted at `vaultClaim` and the `residual` loss can only
-    /// be met by FORCED REALIZATION of vault POSITION equity -- pool legs and parked books, which
-    /// are coverage-identity terms and decrementable only by realizing them.
-    /// @notice THE DOOR IS `realizeForLoss()`, AND `terminate(id)` ONLY PAST IT. Canon splits
-    /// stage 3: 3a apportions the residual across every VFE's liquid realizable capacity, and
-    /// only a VFE that "must dip past its liquid capacity into the `Delta^max_R` reserve ... is
-    /// no longer a functioning venue and terminates" (`:429`). So the sequence a keeper runs on
-    /// this refusal is `realizeForLoss()`, then `markYield()` again -- which now books stages 1
-    /// and 2 against a residual 3a has already shrunk -- and `terminate(id)` only for a VFE 3a
-    /// left capped, which `realizeForLoss`'s `unrealized` names in aggregate and
-    /// `realizationShare(id)` against `liquidCapacity(id)` names individually.
-    /// @notice THE MARK STILL REFUSES RATHER THAN RUNNING 3a ITSELF, which is canon's own
-    /// division of labour: stage 3 is "keeper/Allocator mechanics" (`:429`) while this is a
-    /// permissionless mark that must stay gas-bounded, and 3a enumerates the registry with a
-    /// Newton solve and a pool call per VFE.
-    error ForcedRealizationRequired(uint256 residual, uint256 vaultClaim);
     error UnknownCurrency(bytes32 id);
     error CurrencyExists(bytes32 id);
     error KeyMismatch(bytes32 id);
@@ -345,44 +332,75 @@ contract MetaVifi is IMetaVifi {
     error HeadroomWithinCap(uint256 rr, uint256 rrMax);
     error HeadroomNegative(uint256 sU, uint256 sR);
     error ReferenceRateZero();
-    /// @notice `terminate`'s first refusal: canon's stages 1 and 2 are NOT exhausted, so the
-    /// collateral-driven door (`core-maths.md:429`) is shut. It is the exact complement of
-    /// `ForcedRealizationRequired` above and carries the same two numbers, so a caller can see
-    /// which side of the boundary the protocol is on from either error.
+    /// @notice The raise's first refusal: canon's stages 1 and 2 are NOT exhausted, so stage 3 --
+    /// forced realization of vault POSITION equity (`core-maths.md:429`) -- is shut, and so is the
+    /// collateral door behind it. It carries both sides of the boundary, so a caller can see how far
+    /// the loss is from reaching the stage.
+    /// @notice ITS OPPOSITE NUMBER USED TO BE AN ERROR AND IS NOW A RETURN VALUE (#180).
+    /// `markYield` threw `ForcedRealizationRequired` past the Vault claim, which unwound the very
+    /// absorption it had just done; it reports the shortfall and escalates into the raise instead,
+    /// so the only refusal left on that boundary is this one, from the raise's own door.
     error ForcedRealizationNotRequired(uint256 residual, uint256 vaultClaim);
-    /// @notice `terminate`'s second refusal: stage 3a's pro-rata split asks this VFE for `share`
-    /// and its liquid capacity `z* + r*` covers it, so it can raise what it is asked for through
-    /// P8 without dipping into the `Delta^max_R` reserve — still "a functioning venue"
-    /// (`core-maths.md:429`), and `realizeForLoss` is the instrument, not termination.
-    /// @notice `share` IS THE APPORTIONED DEMAND AND NOT THE WHOLE UNMET RESIDUAL.
-    /// `realizationShare(id)` publishes the same number in a `view`, and
-    /// `capacity` is `liquidCapacity(id)`; a caller reading `(0, 0)` is being told this entry has
-    /// no capacity AND is being asked for nothing, because the registry covers the loss elsewhere.
-    error LiquidCapacityCovers(uint256 capacity, uint256 share);
     /// @notice `realizeForLoss`'s second refusal: the residual is past the whole Vault claim,
     /// but canon's effective gauge `z* + r*` (`core-maths.md:774`) sums to ZERO over the live
     /// registry, so there is no liquid position equity for a pro-rata split to apportion. It is
-    /// not the same statement as `LiquidCapacityCovers`, which says one VFE can still cover its
-    /// own share; this says the whole of stage 3a is spent, and what is left of `unmet` belongs
-    /// to the doors past it -- `terminate` per VFE, then canon's stages 4 and 5.
+    /// not the same statement as the skip inside `_forceTermination`, which says one VFE can still
+    /// cover its own share; this says the whole of stage 3a is spent, and what is left of `unmet`
+    /// belongs to the doors past it -- the collateral door the raise fires itself, then canon's
+    /// stages 4 and 5.
     error NoLiquidCapacity(uint256 unmet);
-    /// @notice `terminate` is a one-way edge: it is the only writer of `Currency.terminated` and
-    /// there is no un-terminate. A second pass would re-snapshot `lockedD` against a `D` the
-    /// first pass fixed, re-emit, and sweep whatever headroom had accrued since -- none of which
-    /// canon has a row for.
-    error AlreadyTerminated(bytes32 id);
+    /// @notice `declareTermination` was called on a currency no Guardian has co-signed. Canon's
+    /// governance door is two-party (`vificore:159`), and the co-sign is the half that is missing
+    /// rather than the caller.
+    /// @notice IT IS A DISTINCT ERROR FROM `NotAuthorized` SO THE TWO HALVES ARE TELLABLE APART. A
+    /// Curator meeting this one knows the door is un-armed and that the Guardian has to act; a
+    /// caller meeting `NotAuthorized` knows the door is armed and they are the wrong principal.
+    error NotCosigned(bytes32 id);
+    /// @notice A claim door was pointed at a currency Theorem 2 has not run on. The senior claim
+    /// settles at a rate the TOUCH locked, so there is nothing to settle against while the venue is
+    /// still quoting: a live currency's exit is `contraction`, at the live price.
+    error NotTerminated(bytes32 id);
+    /// @notice The dollars a claim asks for are past what is left of this currency's escrow.
+    /// @notice IT IS THE SENIOR CLAIM'S OWN BOUND AND NOT A SOLVENCY CHECK. `S_U` after the touch is
+    /// what stands behind the circulating fiat, so a claim that outran it would be paying one holder
+    /// out of another's backing. Reachable only by rounding or by a state that has already broken
+    /// the partition, which is why it names both numbers.
+    error ClaimExceedsEscrow(uint256 requested, uint256 available);
+    /// @notice A currency was registered with a theta floor outside `[theta_min_floor,
+    /// theta_min_ceiling]`. The floor is PER-VFE, because theta is not scale-invariant and growth
+    /// dynamics are a property of one currency (`core-maths.md:540`).
+    /// @notice IT NAMES THE BOUNDS AS WELL AS THE VALUE, because both are operator settings now and
+    /// a caller reading only the rejected number cannot tell which end it missed, nor whether the
+    /// bounds themselves are what was misconfigured.
+    error ThetaMinOutOfRange(uint256 thetaMin, uint256 floor, uint256 ceiling);
+    /// @notice `[termination]`'s theta bounds are not a range: the floor is zero, or the ceiling is
+    /// under the floor. Zero is what a missing or misspelled key parses to, and it would admit a
+    /// theta floor of zero -- a promise nothing can break, on a door that then never opens.
+    error ThetaMinBoundsOutOfRange(uint256 floor, uint256 ceiling);
+    /// @notice The configured `grace_window` is outside `[grace_window_floor, grace_window_ceiling]`.
+    /// PROVISIONAL, like the theta floor (`overview:534`).
+    error GraceWindowOutOfRange(uint256 graceWindow);
+    /// @notice `[termination]`'s grace bounds are not a range, for `ThetaMinBoundsOutOfRange`'s
+    /// reason and with the same zero-key hazard behind it.
+    error GraceWindowBoundsOutOfRange(uint256 floor, uint256 ceiling);
     /// @notice Every OPERATING door onto a terminated VFE, refused by name from the one place
     /// that throws it, the `notTerminated` modifier below. Canon closes the
     /// venue outright -- a VFE past the collateral-driven stage "is no longer a functioning
     /// venue and terminates" (`core-maths.md:429`) -- and Theorem 2 holds what is left "static
     /// awaiting collection" (`:848`), so there is no row left for an issuance, an exit, a hub
     /// move or a depth change to book against.
-    /// @notice IT IS A SECOND ERROR RATHER THAN `AlreadyTerminated` ABOVE, AND THE TWO SAY
-    /// DIFFERENT THINGS. `AlreadyTerminated` is idempotency on the terminal edge itself: the
-    /// caller asked to close a venue that is already closed. This one is the operating surface
-    /// answering that the venue it was pointed at is gone. Collapsing them would make
-    /// `terminate`'s own refusal indistinguishable from `expansion`'s.
+    /// @notice IT NOW ALSO ANSWERS THE TERMINAL EDGE ITSELF, which is what retired the separate
+    /// `AlreadyTerminated`. Termination is one-way -- `_runTermination` is the only writer of
+    /// `Currency.terminated` and a second pass would re-snapshot `lockedD` against a `D` the first
+    /// pass fixed -- and the doors state that through `notTerminated(id)`, the same modifier the
+    /// operating surface carries. The collateral door does not answer at all: it SKIPS a closed
+    /// entry, because it runs inside a registry-wide sweep.
     error CurrencyTerminated(bytes32 id);
+    /// @notice A mark-reading door was called while the PoolManager's lock was open. The marks
+    /// behind the theta door are read off a live pool price, so a swap inside a lock can lift
+    /// theta for the length of that transaction and clear a standing breach record a moment
+    /// before it unwinds. A cure has to outlive the call that saw it.
+    error ReadUnderLock();
 
     IERC20 public immutable usdc;
 
@@ -456,6 +474,36 @@ contract MetaVifi is IMetaVifi {
     /// `ALLOCATOR_DEFEND_CAP_BPS`.
     uint256 internal immutable i_defendCapBps;
 
+    /// @notice The range a currency's own `theta_min` must sit inside, WAD, from `[termination]`.
+    /// @dev THE FLOOR IS PER-VFE AND SO THE VALUE CANNOT LIVE HERE. Canon's scaling remark is
+    /// explicit that theta is not scale-invariant: genesis sits at `theta = 1` by construction, one
+    /// reference-scale expansion already takes it to about 0.16, and the floor "must be chosen
+    /// against growth dynamics -- small, single-digit-percent scale -- never against the genesis
+    /// reading of 1". Growth dynamics are a property of one currency, so one registry-wide immutable
+    /// would be the wrong shape however it was tuned.
+    /// @dev AND THE BOUNDS THEMSELVES ARE CONFIG, WHICH REVERSES D77's PATTERN HERE DELIBERATELY
+    /// (user ruling). A ceiling compiled into the contract sits a long way from the setting it
+    /// bounds, and the one this replaced was not doing its stated job: at 0.5 a deployment could set
+    /// a promise every currency breaches after a single expansion, which is the standing eviction
+    /// notice its own comment said the ceiling prevented. The reasoning now lives beside the numbers
+    /// in `config.toml`, and what the contract still enforces is that the two are ordered and that
+    /// every currency's floor lands between them.
+    uint256 internal immutable i_thetaMinFloor;
+    uint256 internal immutable i_thetaMinCeiling;
+
+    /// @notice How long a theta breach may stand before `enforceTermination` opens, seconds, net of
+    /// paused time. PROVISIONAL (`overview:534`), and PROTOCOL-LEVEL rather than per-VFE: a cure
+    /// period is a fairness policy about how long anyone's broken promise may stand, not a property
+    /// of one currency's growth curve.
+    uint256 internal immutable i_graceWindow;
+
+    /// @notice The range it must sit inside, seconds, from `[termination]` -- same treatment as the
+    /// theta bounds, and for the same reason. A window under a day is not a cure period, and one
+    /// past a month leaves a venue quoting a promise it has already failed for a month; both of
+    /// those are operator statements, so they sit beside the setting rather than inside the code.
+    uint256 internal immutable i_graceWindowFloor;
+    uint256 internal immutable i_graceWindowCeiling;
+
     /// @notice The compiled ceiling the configured `pause_max` must sit inside, canon's G-49.
     /// @dev SEVEN DAYS IS A BOUND ON HOW LONG A COMPROMISED GUARDIAN CAN HOLD THE PROTOCOL SHUT,
     /// which is the whole reason it is compiled rather than configured. The Guardian is the one
@@ -495,6 +543,11 @@ contract MetaVifi is IMetaVifi {
     /// number chosen to look round: config may set the window at canon's length or longer (which
     /// tightens the cap) and never shorter (which would loosen it).
     uint256 internal constant MIN_DEFEND_WINDOW = 1 days;
+
+    /// @notice The PoolManager's transient lock flag, taken from v4's own `Lock` library: v4
+    /// exposes no view for it. Pinned with the dependency, and read through `exttload`, which the
+    /// PoolManager carries on its public ABI.
+    bytes32 internal constant V4_LOCK_SLOT = 0xc090fc4683624cfc3884e9d8de5eca132f2d0ec062aff75d43c0465d5ceeab23;
 
     /// @notice Canon's `RR^max` (`core-maths.md:419`), WAD: the reserve ratio `RR = S_U/S_R`
     /// above which `convertExcessHeadroom` (P5) harvests the excess back to the hub.
@@ -644,6 +697,68 @@ contract MetaVifi is IMetaVifi {
     /// @notice When that window opened. The accumulator resets on the first spend past it.
     mapping(bytes32 => uint256) public defendWindowStartOf;
 
+    /// @notice Canon's rent accumulator `a_B` for one currency (`core-maths.md:545`): beta-share
+    /// fees per unit of `S_G`, scaled by 1e18. The per-holder halves of that formula -- the debt
+    /// `d_i` and the shares `g_i` -- live in `SSAMMHook`, which is where a share balance changes.
+    /// @dev IT IS A MAPPING AND NOT A `Currency` FIELD (D82), like every other per-VFE addition.
+    /// @dev WHY THE INDEX IS HERE AND THE DEBTS ARE NOT. Each write lands where that contract is
+    /// already writing: this one moves on the fee path, which is the core's, and `d_i` moves when a
+    /// share balance moves, which is the hook's. Putting the debts here instead would mean the hook
+    /// calling the core on every mint and burn, the writes landing in this contract's storage, and
+    /// this contract carrying a hook-to-id reverse mapping it does not have.
+    mapping(bytes32 => uint256) internal rentPerShare;
+
+    /// @notice This VFE's own theta floor, WAD, taken from its currency file at registration.
+    /// @dev IT IS A MAPPING AND NOT A `Currency` FIELD (D82). `MetaVifi.currency(id)` returns the
+    /// struct by value and `ViFiRouter` copies it on both swap legs, so a field costs every swap
+    /// about 2,200 gas whether or not the swap reads it -- and no swap path reads theta. The rule
+    /// that follows is the one D82 states: if a swap path does not read it, it does not belong in
+    /// that struct.
+    /// @dev ZERO IS NOT REACHABLE FOR A REGISTERED CURRENCY. `registerCurrency` refuses a floor
+    /// outside `[i_thetaMinFloor, i_thetaMinCeiling]`, and the floor is positive, so a zero here
+    /// means an id nothing was ever registered at -- which `_currency` answers first.
+    mapping(bytes32 => uint256) public thetaMinOf;
+
+    /// @notice When this VFE's theta was first MEASURED below the floor, as a timestamp. Zero means
+    /// no breach is on record. Written and cleared by `enforceTermination`, which measures on its
+    /// way in, and never by a read.
+    mapping(bytes32 => uint256) public thetaBreachedAtOf;
+
+    /// @notice Paused seconds already settled against the current theta breach, which the grace
+    /// window is measured net of.
+    /// @dev WHAT IT IS FOR. A theta breach starts a fixed cure window -- `i_graceWindow`, 7 days as
+    /// configured -- in which the Issuer may fix the breach before `enforceTermination` opens. A
+    /// Guardian pause suspends the currency, so for its duration nobody may act on it at all.
+    /// Without this counter a three-day pause inside an open breach would burn three of the
+    /// Issuer's seven days: they would be charged for time in which fixing was not permitted.
+    /// @dev WHAT IT DOES. It accumulates those paused seconds and the grace test subtracts them,
+    /// so the comparison is `block.timestamp - breachedAt - pausedForOf[id] < i_graceWindow`
+    /// rather than the elapsed time alone. A seven-day window with three days of pause inside it
+    /// still leaves the Issuer seven usable days. It is zeroed both when a breach clears and when
+    /// a new one opens, because it is scoped to one breach and not to the currency's lifetime.
+    /// @dev WHY IT EXISTS RATHER THAN THE CLOCK SIMPLY STOPPING. Canon's rule is that a pause
+    /// "delays but never consumes the cure period", and a settled counter states that directly:
+    /// the breach timestamp stays the honest record of when the promise broke, and the paused
+    /// time is subtracted at the comparison instead of being written back into it. Only finished
+    /// windows land here; one still open is held in `pauseStartedAtOf` until it settles.
+    /// @dev INTERNAL, UNLIKE THE BREACH ITSELF, and the asymmetry is what each number is for. The
+    /// checkpoint is the protocol's public statement that a promise is broken and when; these two
+    /// are the bookkeeping behind one comparison, and a getter apiece is EIP-170 headroom spent on
+    /// state a caller cannot act on. What they decide is observable where it matters -- the door
+    /// opens or answers `GraceWindowOpen`.
+    mapping(bytes32 => uint256) internal pausedForOf;
+
+    /// @notice The start of a per-VFE pause window not yet settled into `pausedForOf`. Zero when
+    /// there is nothing outstanding to settle.
+    /// @dev WHAT IT IS FOR. `pausedForOf` can only be credited once a pause window has an end, so
+    /// something has to hold the start while the pause is still running. This is that slot, and
+    /// the pair is a stopwatch: this one is the running hand, `pausedForOf` the accumulated total.
+    /// @dev WHAT IT DOES. It is written when a pause begins and read when one ends, at which point
+    /// the elapsed seconds move into `pausedForOf` and this returns to zero. Zero therefore means
+    /// "not currently paused" rather than "never paused", which is why the grace test reads the
+    /// total and not this.
+    mapping(bytes32 => uint256) internal pauseStartedAtOf;
+
     modifier onlyFloatStrategy() {
         if (msg.sender != floatStrategy) revert NotFloatStrategy();
         _;
@@ -774,12 +889,55 @@ contract MetaVifi is IMetaVifi {
         _chargeAllocatorDefendBudget(id, _currency(id), amount);
     }
 
+    /// @notice Canon's `onlyCuratorWithGuardianCosign` (`vificore:159`, `:1552`), the two-party gate
+    /// on the governance door: a Guardian co-sign already on record, spent by the Curator.
+    /// @dev THE CO-SIGN IS CHECKED FIRST AND IT IS ONE SLOAD, so a caller holding no role at all is
+    /// refused without the cross-contract read. It also makes the refusals distinguishable: an
+    /// un-armed door answers `NotCosigned`, a wrong caller answers `NotAuthorized` with the door's
+    /// own selector, which is the error every other gate on this contract uses.
+    /// @dev `isCurator` RATHER THAN `canCall`, deliberately, and for the defend gate's reason:
+    /// canon does not put termination in its timelocked set -- "registration, admission, cap step"
+    /// (`vificore:1754`) -- so reading `canCall` would make this door schedulable behind the
+    /// Curator's execution delay and unreachable without one. Membership ignores that delay.
+    /// @dev THE CO-SIGN IS NOT CONSUMED HERE, and cannot be: nothing clears `cosignedAtOf`. See
+    /// `cosignTermination` for the caveat that follows -- a co-sign is standing consent until the
+    /// currency terminates, which this door is what finally spends.
+    modifier onlyCuratorWithGuardianCosign(bytes32 id) {
+        _onlyCuratorWithGuardianCosign(id);
+        _;
+    }
+
+    /// @dev The gate's body, delegated out of the modifier in AGENTS.md section 6's shape.
+    function _onlyCuratorWithGuardianCosign(bytes32 id) internal view {
+        if (cosignedAtOf[id] == 0) revert NotCosigned(id);
+        if (!IVifiGovernance(i_governance).isCurator(msg.sender)) revert NotAuthorized(msg.sender, msg.sig);
+    }
+
     /// @notice IT GATES THE DOORS AND NOT THE ROWS. `_mint`, `_mintLegs`, `_deployToHeadroom` and
     /// `CoreLib.burn` carry no check of their own -- `terminate` composes two of them internally and
     /// must not be refused by its own rule -- so a NEW external caller of any internal row has to
     /// take this modifier with it.
     modifier notTerminated(bytes32 id) {
         _notTerminated(id);
+        _;
+    }
+
+    /// @notice The inverse gate, on the doors that exist only AFTER Theorem 2 has run: the claims.
+    /// @notice IT IS NOT `notTerminated` SPELLED BACKWARDS, AND THE ASYMMETRY IS CANON'S. A live
+    /// currency refuses a claim because the thing a claim settles against -- `lockedD`, written once
+    /// by the touch -- does not exist yet; a live holder's exit is `contraction`, at the live price
+    /// and through the pool. So this gate is not "the venue is closed, refuse", it is "the venue is
+    /// closed, and that is the precondition".
+    /// @notice IT CARRIES NO PAUSE GATE, deliberately. Canon holds the rent and fiat claims "static
+    /// awaiting collection" (`core-maths.md:848`) with no deadline and no re-pricing, and the
+    /// Guardian's stop is a stop on the protocol's own DISCRETIONARY movement of custodied dollars
+    /// -- not a power to withhold a settled claim from the holder it already belongs to.
+    /// @dev THE BODY IS INLINE, UNLIKE ITS NEIGHBOURS, AND THE RULE IS THE SAME ONE. AGENTS.md
+    /// section 6 delegates a modifier's body so it is emitted once rather than per door; this hangs
+    /// on ONE door, so delegating it would add a function and save nothing. `_currency` first, so an
+    /// unknown id answers `UnknownCurrency` rather than being reported as a live currency it is not.
+    modifier whenTerminated(bytes32 id) {
+        if (!_currency(id).terminated) revert NotTerminated(id);
         _;
     }
 
@@ -817,6 +975,17 @@ contract MetaVifi is IMetaVifi {
     /// is a slot that is always empty and always cold -- 2,100 gas to learn nothing, on every
     /// `putFloat`, `drawFloat` and `deployIdle`. Splitting the gate buys that back at the cost
     /// of a few bytes, which is the trade this contract has margin for and gas budget against.
+    /// @dev Refuses a door whose reads are priced off a live pool while the PoolManager's lock is
+    /// open. It hangs on the theta door alone today; the other mark readers are #178's ruling.
+    modifier notMidLock() {
+        _notMidLock();
+        _;
+    }
+
+    function _notMidLock() internal view {
+        if (poolManager.exttload(V4_LOCK_SLOT) != bytes32(0)) revert ReadUnderLock();
+    }
+
     modifier whenNotPausedGlobally() {
         _whenNotPausedGlobally();
         _;
@@ -859,7 +1028,12 @@ contract MetaVifi is IMetaVifi {
         address governance_,
         uint256 pauseMax_,
         uint256 defendWindow_,
-        uint256 defendCapBps_
+        uint256 defendCapBps_,
+        uint256 thetaMinFloor_,
+        uint256 thetaMinCeiling_,
+        uint256 graceWindow_,
+        uint256 graceWindowFloor_,
+        uint256 graceWindowCeiling_
     ) {
         if (rrMax_ < 1e18) revert RrMaxBelowPar(rrMax_);
         if (governance_.code.length == 0) revert GovernanceHasNoCode(governance_);
@@ -868,6 +1042,19 @@ contract MetaVifi is IMetaVifi {
         if (defendCapBps_ == 0 || defendCapBps_ > ALLOCATOR_DEFEND_CAP_BPS) {
             revert DefendCapBpsOutOfRange(defendCapBps_);
         }
+        // The bounds are config now, so what is checked here is that they are a RANGE -- ordered,
+        // and positive at the floor. A zero floor is what a missing or misspelled key parses to, and
+        // it would admit a theta floor of zero: a promise nothing can break, on a door that then
+        // never opens.
+        if (thetaMinFloor_ == 0 || thetaMinCeiling_ < thetaMinFloor_) {
+            revert ThetaMinBoundsOutOfRange(thetaMinFloor_, thetaMinCeiling_);
+        }
+        if (graceWindowFloor_ == 0 || graceWindowCeiling_ < graceWindowFloor_) {
+            revert GraceWindowBoundsOutOfRange(graceWindowFloor_, graceWindowCeiling_);
+        }
+        if (graceWindow_ < graceWindowFloor_ || graceWindow_ > graceWindowCeiling_) {
+            revert GraceWindowOutOfRange(graceWindow_);
+        }
         usdc = IERC20(usdc_);
         poolManager = IPoolManager(poolManager_);
         positionManager = IPositionManager(positionManager_);
@@ -875,7 +1062,28 @@ contract MetaVifi is IMetaVifi {
         i_pauseMax = pauseMax_;
         i_defendWindow = defendWindow_;
         i_defendCapBps = defendCapBps_;
+        i_thetaMinFloor = thetaMinFloor_;
+        i_thetaMinCeiling = thetaMinCeiling_;
+        i_graceWindow = graceWindow_;
+        i_graceWindowFloor = graceWindowFloor_;
+        i_graceWindowCeiling = graceWindowCeiling_;
         rrMax = rrMax_;
+    }
+
+    /// @dev Settles the per-VFE pause window that has finished into `pausedForOf`, so the grace
+    /// window can be measured net of it. Called where a window ENDS or is replaced -- never on a
+    /// read -- so each window is counted exactly once and `pauseStartedAtOf` is the outstanding one.
+    /// @dev IT CLIPS TO `pausedUntilOf` RATHER THAN TO NOW, because a pause tolls the cure period
+    /// for as long as it ran and not for the time since: settling after the deadline must not credit
+    /// the issuer with hours nobody was stopped.
+    function _settlePause(bytes32 id) internal {
+        uint256 startedAt = pauseStartedAtOf[id];
+        if (startedAt == 0) return;
+
+        uint256 until = pausedUntilOf[id];
+        uint256 end = block.timestamp < until ? block.timestamp : until;
+        if (end > startedAt) pausedForOf[id] += end - startedAt;
+        pauseStartedAtOf[id] = 0;
     }
 
     /// @notice Canon's emergency stop, the Guardian's alone: writes a deadline at one of two
@@ -907,7 +1115,13 @@ contract MetaVifi is IMetaVifi {
             // `_currency` for the existence check alone -- the write lands in the mapping beside
             // the registry rather than in the entry, for the reason `pausedUntilOf` states.
             _currency(ccy);
+            // THE PREVIOUS WINDOW IS SETTLED BEFORE THIS ONE REPLACES IT, so a Guardian that
+            // re-pauses, extends or releases early tolls exactly the time it actually stopped. The
+            // new window then starts here, and `duration == 0` -- canon's early release -- starts
+            // nothing, because `until` is now and there is no time left in it to toll.
+            _settlePause(ccy);
             pausedUntilOf[ccy] = until;
+            pauseStartedAtOf[ccy] = duration == 0 ? 0 : block.timestamp;
         }
 
         emit IMetaVifi.PauseSet(isGlobal, ccy, until);
@@ -1171,9 +1385,10 @@ contract MetaVifi is IMetaVifi {
         // behind four interactions the way they did before (FRE-PI).
         c.sU -= redeemed; // S_U' = S_U - Delta_U, the supply leg, on the GROSS
         {
-            (uint256 alphaShare, uint256 betaShare) = _splitFee(c, fee);
+            (uint256 alphaShare, uint256 betaShare, uint256 shareSupply) = _splitFee(c, fee);
             c.qU += alphaShare; // Q_U' = Q_U + alpha*Delta_U*gamma
             c.bU += betaShare; // B_U' = B_U + beta*Delta_U*gamma
+            _accrueRent(id, betaShare, shareSupply); // and the same dollars, per unit of S_G
         }
 
         IERC20(address(c.ft)).safeTransferFrom(msg.sender, address(this), exitF);
@@ -1647,7 +1862,7 @@ contract MetaVifi is IMetaVifi {
     /// @dev THE `USDC_TO_WAD` FLOOR IS TAKEN ON EACH LEG SEPARATELY, not on the sum, so the
     /// two are booked at the same granularity every other 6-dp bucket in this contract uses.
     /// Both residues stay in `aU`, which is where the `g.xR` residue already went.
-    function registerCurrency(bytes32 id, Currency memory c, GenesisMath.Genesis memory g)
+    function registerCurrency(bytes32 id, Currency memory c, GenesisMath.Genesis memory g, uint256 thetaMin)
         external
         onlyFactory
         whenNotPausedGlobally
@@ -1656,6 +1871,15 @@ contract MetaVifi is IMetaVifi {
         // first entry's two pools and push `id` into `currencyIds` a second time, which
         // navL() would then double-count.
         if (address(currencies[id].ft) != address(0)) revert CurrencyExists(id);
+        // THE THETA FLOOR ARRIVES AS AN ARGUMENT RATHER THAN A `Currency` FIELD (D82): the struct is
+        // copied on every swap leg and no swap reads theta, so it lands in its own mapping. It is
+        // checked HERE because this is where it becomes the protocol's, and a currency admitted with
+        // a floor outside the configured range is one whose rule door is either dead or standing
+        // open from birth.
+        if (thetaMin < i_thetaMinFloor || thetaMin > i_thetaMinCeiling) {
+            revert ThetaMinOutOfRange(thetaMin, i_thetaMinFloor, i_thetaMinCeiling);
+        }
+        thetaMinOf[id] = thetaMin;
         // `ft`, `rt`, `vpammKey` and `ftIsCurrency0` arrive as four independent facts and
         // this function moves money against all four, so they are checked against each
         // other rather than trusted. A key naming some other pair would have `AirlockLib.mintVpamm`
@@ -1721,6 +1945,13 @@ contract MetaVifi is IMetaVifi {
         // has to fit: a genesis that could fund the mint but not the buffer must be refused
         // outright rather than half-executed.
         uint256 committed = draw + hub;
+        // AND THE CEILING IS NOW CUSTODY-BOUNDED, WHICH REFUSES A GENESIS THE FLOAT LEDGER ALONE
+        // WOULD HAVE ADMITTED. `maxDraw()` subtracts the unbooked residual `M_U - value(AUM)`, so
+        // while the protocol is carrying a loss it has not written down, an admission that would
+        // draw against the float is refused by name. That is deliberate and it is not this door's
+        // own policy: opening a venue on dollars custody cannot cover would book a fresh claim
+        // senior to nothing, and the same clamp is what stops the vault withdrawing them. It clears
+        // itself the moment `markYield` or a raise books the loss.
         uint256 max = maxDraw();
         if (committed > max) revert DrawExceedsMax(committed, max);
 
@@ -1867,10 +2098,17 @@ contract MetaVifi is IMetaVifi {
     /// there -- `Delta^max_R` is the depth the whole circulating supply would redeem against --
     /// so the cap holds and `terminate(id)` is the door. `realizationShare(id)` against
     /// `liquidCapacity(id)` is the predicate that names WHICH VFE, in a view, before this runs.
-    /// @dev `unrealized` IS THAT ANSWER IN AGGREGATE: the post-claim residual net of what the
-    /// whole live registry could raise. Zero means the impairment is fully absorbed once
-    /// `markYield` books the Vault claim; non-zero is the number a terminating door has to make
-    /// up, and it is the reason `Realized` carries three fields rather than one.
+    /// @dev `unmet` IS THAT ANSWER IN AGGREGATE: the post-claim residual net of what the whole live
+    /// registry could raise. Zero means the impairment is fully absorbed once `markYield` books the
+    /// Vault claim; non-zero is the number a terminating door has to make up.
+    /// @dev IT IS NOT THE LOSS LEFT UNBOOKED, AND THE NAME IT USED TO CARRY SAID OTHERWISE. It was
+    /// `unrealized`, which reads as "the part of the impairment still standing" -- it is not. This
+    /// call books only what it RAISED; the Vault claim's own absorption is `markYield`'s, and the
+    /// collateral door does not mark. MEASURED on the audited state: a gap of 99,935.37 before the
+    /// call, `unmet` of 2 raw units after it, and 51,018.00 of the gap still unbooked -- the whole
+    /// Vault claim, untouched. The unbooked gap after this call is `residual - realized`, both of
+    /// which `Realized` carries, so the number was always reportable and only the name was wrong.
+    /// Making the CLAIM absorb inside the raise is #180, and is not this rename.
     /// @dev IT EMITS, AND IT IS THE ONLY WAY THIS STAGE IS VISIBLE OFF-CHAIN. `terminate` has
     /// `Terminated` and this is its sibling door: permissionless, mandatory, and moving real
     /// money across every VFE in the registry. `Realized` is declared in `IMetaVifi`, the one
@@ -1920,15 +2158,47 @@ contract MetaVifi is IMetaVifi {
     /// VFE, pass 0 pays a second, the sweep a third when it runs, and each `AirlockLib.removeDepth` a
     /// fourth. That is accepted rather than optimized away: the alternative is a gauge that
     /// differs from canon's. Measured in `test/Realization.t.sol`.
-    function realizeForLoss() external returns (uint256 realized, uint256 unrealized) {
-        (uint256 need, uint256 total, uint256 residual) = _realizationNeed();
+    function realizeForLoss() external returns (uint256 realized, uint256 unmet) {
+        return _raise();
+    }
+
+    /// @dev Canon's stage 3, shared by its two callers: the permissionless door above, and the mark
+    /// that escalates into it when the ledger cannot carry the loss (#180). One body, so the sweep,
+    /// the write-down and the closes cannot drift between the two entries.
+    /// @dev IT IS INTERNAL AND THE ESCALATION SEAM IS HERE, IN `MetaVifi`, NOT IN `WaterfallLib`.
+    /// The mark is a library function, delegatecalled; having it reach back into this contract's
+    /// raise would be a library re-entering its caller's surface, which inverts the dependency and
+    /// is the shape an audit files a finding about. So the library REPORTS and the contract that
+    /// owns both the ledger and the position path decides what to do about it.
+    function _raise() internal returns (uint256 realized, uint256 unmet) {
+        // === THE DEMAND, WITHOUT `_realizationNeed`'s SECOND REVERT. A flat registry -- every live
+        // gauge already drained -- is a state this function must still RUN in, because the door it
+        // fires below is now the only way to close a VFE (D93). Forwarding `NoLiquidCapacity` here
+        // would leave an impairment that deepens after stage 3a has exhausted every gauge with no
+        // door at all: the raise would refuse, the declared door needs a co-sign and a mark that
+        // refuses too, and the collateral door has no external entry to call instead. The old
+        // external door could always be called in that state, so forwarding it would be a
+        // regression the split introduced rather than a rule it inherited.
+        //
+        // THE FIRST REFUSAL STAYS, because nothing being due is not the same statement as nothing
+        // being raisable: `ForcedRealizationNotRequired` says the Vault claim still covers the
+        // residual, and in that state there is nothing for the doors below to do either.
+        // `realizationShare` keeps `NoLiquidCapacity`, where a `view` caller asking for a share
+        // that cannot be published must hear so rather than read a zero.
+        (uint256 residual, uint256 vaultClaim) = _impairmentResidual();
+        if (residual <= vaultClaim) revert ForcedRealizationNotRequired(residual, vaultClaim);
+        uint256 need = residual - vaultClaim;
+        uint256 total = liquidCapacityTotal();
 
         uint256 n = currencyIds.length;
         uint256 remaining = need;
         // Pass 0 asks each VFE for its pro-rata share, capped at its own capacity. Pass 1 sweeps
         // what the caps and the floors left behind, in registration order. `WaterfallLib.absorbStage`'s
         // shape, and its docblock carries the argument for both passes.
-        for (uint256 pass = 0; pass < 2; pass++) {
+        // `total == 0` SKIPS THE PASSES RATHER THAN REFUSING THEM. There is nothing to apportion
+        // and the pass-0 `mulDiv` would divide by zero; the closes below are the whole of what this
+        // call can still do.
+        for (uint256 pass = 0; pass < 2 && total != 0; pass++) {
             for (uint256 i = 0; i < n && remaining > 0; i++) {
                 bytes32 id = currencyIds[i];
                 uint256 capacity = liquidCapacity(id);
@@ -1955,23 +2225,198 @@ contract MetaVifi is IMetaVifi {
         WaterfallLib.absorbStage(currencies, currencyIds, realized, VaultStage.HubUsd);
         // `remaining` IS `need - realized` by the line above, and is the cheaper of the two
         // spellings on a contract past EIP-170. It is what the passes could not place.
-        unrealized = remaining;
+        unmet = remaining;
 
-        emit Realized(residual, realized, unrealized);
+        emit Realized(residual, realized, unmet);
+
+        // === AND THE STAGE FINISHES ITS OWN JOB (D93). Canon gives the collateral door no entry
+        // point: it IS "the forced-realization stage of `mark`'s negative branch" (`vificore:1546`),
+        // so what the raise could not cover closes here rather than waiting for an operator to
+        // notice and call a permissionless external per currency.
+        //
+        // AFTER THE WRITE-DOWN, NOT DURING THE PASSES. Closing mid-sweep would unwind a position the
+        // loop still means to pull from, and would move `liquidCapacityTotal()` under the
+        // apportionment the later entries are being sized by.
+        //
+        // EACH ENTRY IS ASKED SEPARATELY AND EVERY ANSWER IS A SKIP. `_forceTermination` reverts for
+        // no reason at all, which is what makes a registry-wide loop safe to put a door inside.
+        for (uint256 i = 0; i < n; i++) {
+            _forceTermination(currencyIds[i]);
+        }
     }
 
-    /// @notice Canon's Theorem 2 (`core-maths.md:856`) through the third of its three doors:
-    /// closes `id` for good — locks the rate, unwinds the whole vpAMM position balanced,
-    /// exercises the protocol's own parked fiat, and partitions the escrow into its three
-    /// claims. Returns the dollars the Vault's share collapsed to the float.
-    /// @dev IT IS `removeDepth`'s UNBOUNDED SIBLING AND REUSES ITS SHAPE. P8 pulls a slice
-    /// bounded by `S^res_R` (Definition 8, `:379`) and exercises it; this pulls the WHOLE
-    /// position and exercises everything the parked fiat can pay for. Termination IS the
-    /// authorization to go past `Delta^max_R`: the reserve exists to keep a LIVE venue able to
-    /// serve `W_F` through the pool, and canon's own boundary note is that "a currency whose
-    /// circulating fiat falls to zero retains no `W_F`-service reserve" (`:406`) — a venue that
-    /// has stopped quoting has stopped needing one either. The senior claim is not abandoned
-    /// with it; it moves off the pool and onto the escrow at the locked rate (Step 2, `:862`).
+    /// @notice Canon's governance door (D90): the Curator closing a currency against a Guardian
+    /// co-sign already on record. It asserts a fact outside the books -- the corridor has ended --
+    /// and nothing in the ledgers has to agree with it. Returns the dollars the Vault's share
+    /// collapsed to the float.
+    /// @dev IT IS TWO CALLS ON TWO EXISTING SURFACES, NOT A SIXTH ROLE (D74). Canon's role set is
+    /// five and contains no "terminator"; the co-sign is a GATE, not a principal. Both halves and
+    /// their refusals live in `onlyCuratorWithGuardianCosign`.
+    /// @dev IT IS THE ONE DOOR THAT MARKS. `markYield` refuses exactly where the COLLATERAL door
+    /// opens, so the mark can only sit on a door that does not turn on an impairment -- see
+    /// `_runTermination` for the measurement. Here a refusal is the right answer: a protocol that
+    /// cannot book its own losses must not lock a rate and pay claims against it, and the
+    /// Curator's recourse is `realizeForLoss` first.
+    /// @dev IT CARRIES NO `whenNotPaused`, for canon's reason: canon pause-gates only the theta
+    /// rule door (`vificore:1546`), and prints this door's own signature without it
+    /// (`vificore:1552`).
+    /// @param id The VFE to close.
+    /// @return vaultTake The dollars the Vault's share collapsed to the float, USDC 6 dp.
+    function declareTermination(bytes32 id)
+        external
+        notTerminated(id)
+        onlyCuratorWithGuardianCosign(id)
+        returns (uint256 vaultTake)
+    {
+        return _runTermination(id);
+    }
+
+    /// @notice Canon's SENIOR claim (D91, D94): burns `fiatAmount` of a terminated currency's vFiat
+    /// and pays the holder out of that currency's escrow at the rate the touch locked. Returns the
+    /// dollars paid, USDC 6 dp.
+    /// @dev THE BODY IS `TerminationLib.claimFiat`, DELEGATECALLED, and the burn rule and its whole
+    /// derivation are there with it -- why the claim cancels R as well as fiat, why at the frozen
+    /// `P_R` rather than at `lockedD`, and what each of those does to `navL`. This is the door.
+    /// @dev THE RATE IS `pR`'s QUANTITY, THE LIVE SUPPLY RATIO `S_F/S_R`: no swap can move it, and
+    /// the burn provably holds it constant, so a claim is priced in the same frame whatever order it
+    /// arrives in. The other spelling of the same number, `lockedD - rho(id)`, is equal at the touch
+    /// and needs a live `slot0` read -- the surface #178 exists for -- so this path does not take it.
+    /// The library reads that ratio off the entry it already holds rather than calling `pR(id)` back
+    /// through this contract, which is the same arithmetic without a second lookup on a core that is
+    /// 800 bytes from EIP-170.
+    /// @dev IT IS A DIRECT CALL AND NOT A LOCK-PLAN OPERATION (D94). Canon makes the claim "the one
+    /// lock-plan operation live on a terminated currency" (`vificore:1562`); this stack has no flash
+    /// accounting at all -- no `unlock`, no callback, no transient storage -- so there is nothing
+    /// for that shape to attach to. Recorded as a divergence rather than an omission.
+    /// @param id The terminated VFE to claim against.
+    /// @param fiatAmount The vFiat to burn, WAD.
+    /// @return usdcOut The dollars paid, USDC 6 dp, floored with the residue protocol-side.
+    function claimFiat(bytes32 id, uint256 fiatAmount) external whenTerminated(id) returns (uint256 usdcOut) {
+        usdcOut = TerminationLib.claimFiat(currencies, id, fiatAmount);
+        // The dollars may be at the venue rather than idle, so the payout is funded the way
+        // `drawFloat` funds its own: top up out of the AYC position and book the round-trip friction
+        // against the float, which is canon's first stage and the only bucket outside `E_U`.
+        _bookFriction(_fund(usdcOut));
+        usdc.safeTransfer(msg.sender, usdcOut);
+    }
+
+    /// @notice Canon's RENT claim (D91, D95, D96): pays `holder` the beta-share fees their G-book
+    /// position has earned, out of this currency's `B_U`. Returns the dollars paid, USDC 6 dp.
+    /// @dev PERMISSIONLESS AND IT PAYS THE HOLDER, NOT THE CALLER, so a keeper can collect on a
+    /// Guarantor's behalf without being able to redirect a cent of it.
+    /// @dev PAUSE-GATED AND WITH NO LIFECYCLE GATE (D96), which is the opposite pairing to
+    /// `claimFiat` and deliberate in both halves. It is pause-gated because it is a USDC outflow and
+    /// the Guardian's stop is exactly a stop on the protocol moving custodied dollars. It carries no
+    /// `whenTerminated` and no `notTerminated` because canon makes rent status-invariant: live rent
+    /// while the venue quotes, residual rent after it closes.
+    /// @dev THE BODY IS `TerminationLib.claimRent`, DELEGATECALLED, and the per-holder arithmetic is
+    /// `SSAMMHook.settleRent`'s -- the seam is documented at `rentPerShare` above and at the hook's
+    /// own `rentDebtOf`.
+    /// @param id The currency whose G-book the rent accrued in.
+    /// @param holder The Guarantor to pay.
+    /// @return usdcOut The dollars paid, USDC 6 dp.
+    function claimRent(bytes32 id, address holder) external whenNotPaused(id) returns (uint256 usdcOut) {
+        usdcOut = TerminationLib.claimRent(currencies, id, holder);
+        _bookFriction(_fund(usdcOut));
+        usdc.safeTransfer(holder, usdcOut);
+    }
+
+    /// @notice Canon's rule door (D90, canon's `foreclose`): closes a currency whose convertibility
+    /// promise has been measurably broken for its whole cure window. Permissionless -- a rule coming
+    /// due needs no identity, canon's keeper principle -- and pause-gated, which is canon's own
+    /// hardening on this door alone (`vificore:1546`).
+    /// @dev IT IS ONE FUNCTION AND IT USED TO BE TWO, AND THE JOIN IS #180's CORRECTION APPLIED
+    /// AGAIN. The measurement lived in a separate `checkpointTheta` for one reason: the clock has to
+    /// start at a MEASURED breach (R4, 2026-07-28), and a door that measured and then REVERTED would
+    /// unwind the checkpoint it had just taken. That is the same mistake `markYield` made -- a
+    /// refusal where a report belonged. This door reports instead, so the measuring call commits and
+    /// R4 is satisfied by one function rather than two. The eighth function was also a fourth
+    /// category in a taxonomy set at three: not a door, not the process, not a claim.
+    /// @dev THE THREE ARMS, NONE OF WHICH REVERTS. Theta at or above the floor clears any standing
+    /// checkpoint -- canon's backfill cancelling a pending foreclosure -- and returns `Sound`. A
+    /// breach with nothing on record starts the clock and returns `Checkpointed`. A breach whose
+    /// record has aged past the grace window, net of paused time, closes the venue. In between it
+    /// returns `Curing`, which is the issuer's window and not a refusal of the caller.
+    /// @dev IDEMPOTENT ON EVERY ARM, which is what makes it safe to poll. A second call inside the
+    /// window re-reads theta and changes nothing; a second call after the close is refused by
+    /// `notTerminated`, like every other door.
+    /// @dev THE OUTCOME IS A RETURN VALUE AND NOT AN EVENT, and the trade is deliberate. An event
+    /// costs a declaration in the admitted surface plus emit sites, against a margin the claims
+    /// still have to fit inside; the terminal arm already emits `Terminated`, and the other three
+    /// are readable from `thetaBreachedAtOf(id)`, a public getter, at any block. So what is missing
+    /// is a log of the MOMENT rather than the fact -- the same gap #186 tracks for the shortfall,
+    /// and it belongs there rather than being solved twice in two different shapes.
+    /// @dev IT REFUSES A CALL TAKEN INSIDE A v4 LOCK, which is the one hole the door had: theta's
+    /// denominator reads `Y_F` off the vpAMM's live price, so a swap inside a lock lifts theta for
+    /// the length of that transaction, and a momentary read cleared a standing record a moment
+    /// before it unwound. Outside a lock a holder who really moved fiat into the pool keeps it
+    /// there, which IS the improvement theta measures, so the cure arm keeps its canon shape (R4)
+    /// and only the flash read is refused.
+    /// @dev IT MARKS FIRST ON THE TERMINAL ARM, through `_runTermination` (D98).
+    /// @param id The VFE whose promise came due.
+    /// @return outcome Which arm ran: `Sound`, `Checkpointed`, `Curing` or `Closed`.
+    /// @return vaultTake The dollars the Vault's share collapsed to the float on `Closed`, else zero.
+    function enforceTermination(bytes32 id)
+        external
+        notTerminated(id)
+        whenNotPaused(id)
+        notMidLock
+        returns (ThetaOutcome outcome, uint256 vaultTake)
+    {
+        uint256 breachedAt = thetaBreachedAtOf[id];
+
+        // ARM 1: the promise holds. A standing record is cleared outright, toll included -- a cure
+        // ends the window rather than pausing it, so the next breach starts a fresh one.
+        if (theta(id) >= thetaMinOf[id]) {
+            if (breachedAt != 0) {
+                thetaBreachedAtOf[id] = 0;
+                pausedForOf[id] = 0;
+                pauseStartedAtOf[id] = 0;
+            }
+            return (ThetaOutcome.Sound, 0);
+        }
+
+        // ARM 2: broken, and nobody has said so yet. The clock starts HERE, at a measurement this
+        // call commits. A pause already running is re-based to now, so the part of it that overlaps
+        // this window tolls while the time before the breach does not.
+        if (breachedAt == 0) {
+            thetaBreachedAtOf[id] = block.timestamp;
+            pausedForOf[id] = 0;
+            pauseStartedAtOf[id] = block.timestamp < pausedUntilOf[id] ? block.timestamp : 0;
+            return (ThetaOutcome.Checkpointed, 0);
+        }
+
+        // ARM 3: broken, on record, and still inside the cure period. The settle runs first so a
+        // pause window that ended since the last one is counted before the comparison -- and it can
+        // only be a FINISHED window, since `whenNotPaused` refuses this call while one is running.
+        _settlePause(id);
+        if (block.timestamp - breachedAt - pausedForOf[id] < i_graceWindow) return (ThetaOutcome.Curing, 0);
+
+        return (ThetaOutcome.Closed, _runTermination(id));
+    }
+
+    /// @notice Canon's collateral door, which has no entry point of its own (D93): the
+    /// forced-realization stage of the mark's negative branch closes a VFE the raise could not
+    /// cover. Fired from `realizeForLoss`, once per entry, after the sweep.
+    /// @dev IT SKIPS, IT NEVER REVERTS, and that is the whole reason it is shaped as conditions
+    /// rather than guards. It runs inside a registry-wide sweep: a door that reverted because ONE
+    /// entry was not due would unwind the raise for every other. So each half of the old external
+    /// guard becomes a `return`.
+    /// @dev IT READS `_impairmentResidual` DIRECTLY AND NEVER `_realizationNeed`, which is the
+    /// same arithmetic with two reverts in it (`ForcedRealizationNotRequired`, `NoLiquidCapacity`).
+    /// Both fire in states this is called from -- the sweep moves the very inequality they test --
+    /// so calling `_realizationShare` here, as an earlier draft of the plan did, would revert the
+    /// whole raise at exactly the boundary the door exists for.
+    /// @dev BOTH ARMS OF CANON'S PREDICATE SURVIVE THE MOVE. A VFE closes when its pro-rata share
+    /// of the post-claim residual exceeds its own liquid capacity -- "must dip past its liquid
+    /// capacity into the `Delta^max_R` reserve" (`:429`) -- and, separately, when the whole live
+    /// registry is drained flat, where no share can be published at all and the old door's
+    /// zero-capacity arm answered instead.
+    /// @dev IT DOES NOT MARK. The raise it fires from has already written down what it realized
+    /// through `absorbStage(..., HubUsd)`, and a mark here would refuse for the reason
+    /// `declareTermination`'s docblock gives. What the raise does NOT book is the rest of the
+    /// impairment; see `maxDraw`, which is what stops the float leaving with it.
+    /// @param id The VFE the raise has just been unable to cover.
     /// @dev THE COLLATERAL ARM IS PERMISSIONLESS, and canon is the reason rather than a missing
     /// gate. `:429`: execution of this stage is "**mandatory and unvetoable** (keeper/Allocator
     /// mechanics): the stage exists to protect senior claimants, and seniority is not
@@ -2035,10 +2480,14 @@ contract MetaVifi is IMetaVifi {
     /// over-stating it asks a VFE for dollars P8 cannot deliver — and `realizationShare` floors
     /// the share off the same figures. Two rounding conventions inside one comparison is how the
     /// two sides drift, so the door takes the gauge's whole.
-    /// @dev THE TWO HALVES REFUSE SEPARATELY, so a refusal says which one failed.
-    /// `ForcedRealizationNotRequired` is the exact complement of `markYield`'s
-    /// `ForcedRealizationRequired` — same `residual`, same `vaultClaim`, opposite side of the
-    /// same boundary — and `LiquidCapacityCovers` is the "still a functioning venue" half.
+    /// @dev THE TWO HALVES ANSWER SEPARATELY, AND NEITHER ANSWERS WITH A REVERT ANY MORE. The
+    /// first is the raise's own refusal, `ForcedRealizationNotRequired`, the exact complement of
+    /// `markYield`'s reported shortfall -- same `residual`, same `vaultClaim`, opposite side of the
+    /// same boundary. The second, "still a functioning venue", is now a skip: it had
+    /// one thrower, the retired external door, and an internal door inside a registry sweep cannot
+    /// carry an error without unwinding the raise for every other entry. What it said is readable
+    /// in `realizationShare(id)` against `liquidCapacity(id)`, which is where the tests now assert
+    /// the boundary.
     /// @dev THE DEMAND IS THE POST-CLAIM REMAINDER, NOT THE GROSS RESIDUAL, and canon's sentence
     /// order settles it: the ledger stages run first and "the residual therefore realizes vault
     /// position equity" (`:429`) is what is left for stage 3 to raise. `_realizationNeed` reads
@@ -2067,6 +2516,55 @@ contract MetaVifi is IMetaVifi {
     /// closed; it cannot manufacture one. Closing it properly means a role gate on this
     /// entrypoint, which `VifiGovernance` could hold but `bindMetaVifi` does not map, or a vpAMM
     /// hook — a decision above this contract.
+    function _forceTermination(bytes32 id) internal {
+        if (currencies[id].terminated) return;
+
+        (uint256 residual, uint256 vaultClaim) = _impairmentResidual();
+        if (residual <= vaultClaim) return;
+
+        uint256 capacity = liquidCapacity(id);
+        uint256 total = liquidCapacityTotal();
+        // Drained flat: the denominator is gone, so canon's predicate is true everywhere at once.
+        if (total != 0 && Math.mulDiv(residual - vaultClaim, capacity, total) <= capacity) return;
+
+        _runTermination(id);
+    }
+
+    /// @notice Canon's Theorem 2 touch, behind the one entry every door funnels through (D92).
+    /// @dev THE DOORS DECIDE, THIS EXECUTES, AND THE SPLIT IS WHAT KEEPS THE WRITE-BACK SINGULAR.
+    /// `TerminationLib.terminate` returns the new float rather than writing it -- Solidity takes a
+    /// storage pointer only to a reference type, so `aU`, a bare `uint256`, cannot be passed as
+    /// one -- and the library's own header names the failure mode: "a dropped return compiles,
+    /// type-checks, and silently strands the whole vault take." Three doors calling the library
+    /// directly would be three copies of that assignment, each able to lose the Vault's entire
+    /// share without reverting. Here it is written exactly once, and
+    /// `test_runTermination_writesBackTheVaultTake` fails the moment it is dropped.
+    /// @dev IT ALSO BUYS BYTES, which matters against 2,799 of margin: the library call takes six
+    /// arguments and returns two, and that call site is emitted once rather than per door.
+    /// @dev IT DOES NOT MARK, AND THE REASON IS THE COLLATERAL DOOR (D98 as corrected). Canon puts
+    /// a final mark ahead of the rate lock (`core-maths.md:859`), but `markYield` REFUSES with
+    /// a shortfall whenever the residual outruns the Vault claim, and escalates into the raise
+    /// rather than refusing (#180). That is what lets the mark sit ahead of the lock at EVERY door,
+    /// including the collateral one: before it, a mark here reverted exactly when that door was
+    /// open -- measured at the time, 14 passed and 39 failed in `test/Termination.t.sol`, every
+    /// failure that refusal -- because the door's precondition and the mark's refusal were the same
+    /// inequality read from the same `WaterfallLib.impairmentResidual`.
+    /// @dev `dMark(id)` IS READ HERE because `pR` and `rho` are this contract's ABI, not the
+    /// library's.
+    /// @param id The VFE the calling door decided to close.
+    /// @return vaultTake The dollars the Vault's share collapsed to the float, USDC 6 dp.
+    /// @notice Canon's Theorem 2 (`core-maths.md:856`) through the third of its three doors:
+    /// closes `id` for good — locks the rate, unwinds the whole vpAMM position balanced,
+    /// exercises the protocol's own parked fiat, and partitions the escrow into its three
+    /// claims. Returns the dollars the Vault's share collapsed to the float.
+    /// @dev IT IS `removeDepth`'s UNBOUNDED SIBLING AND REUSES ITS SHAPE. P8 pulls a slice
+    /// bounded by `S^res_R` (Definition 8, `:379`) and exercises it; this pulls the WHOLE
+    /// position and exercises everything the parked fiat can pay for. Termination IS the
+    /// authorization to go past `Delta^max_R`: the reserve exists to keep a LIVE venue able to
+    /// serve `W_F` through the pool, and canon's own boundary note is that "a currency whose
+    /// circulating fiat falls to zero retains no `W_F`-service reserve" (`:406`) — a venue that
+    /// has stopped quoting has stopped needing one either. The senior claim is not abandoned
+    /// with it; it moves off the pool and onto the escrow at the locked rate (Step 2, `:862`).
     /// @dev THE VAULT TAKES `C_U`, AND THAT IS CANON RATHER THAN A LIBERTY WITH IT. `C_U` is a
     /// term of `NAV_LP` — `NAV_LP = Q_U + C_U + H_U + V_R(X_R) + V_F(Y_F) + V_F(Z_F) + V_R(Z_R)`
     /// (`core-maths.md:853`, restated at `:661`) — and `NAV_LP` is the Vault's junior claim in
@@ -2134,69 +2632,26 @@ contract MetaVifi is IMetaVifi {
     /// @dev THE FRE-PI BEND IS `removeDepth`'s, KNOWINGLY. The exercise cannot be sized before
     /// the pull, because the pull is what tops `Z_F` up; the pull is an external call and the
     /// exercise's effects follow it. Same shape, same reason, and a revert unwinds both.
-    function terminate(bytes32 id) external returns (uint256 vaultTake) {
+    function _runTermination(bytes32 id) internal returns (uint256 vaultTake) {
+        // === CANON'S FINAL MARK, AHEAD OF THE LOCK (`core-maths.md:859`), AT EVERY DOOR (D98 as
+        // amended by #180). It is the LIBRARY call and not `markYield`: the ledger absorbs what it
+        // can and reports the rest, and the report is dropped here on purpose. Stage 3 is either
+        // already running -- the collateral door fires from inside the raise -- or it is the
+        // caller's next move; escalating from here would re-enter the raise that is closing this
+        // very entry.
+        //
+        // THE DROPPED REPORT LEAVES NO LOG, WHICH IS #186. The FACT survives: `maxDraw() < aU` is
+        // exactly `residual > 0`, and `M_U - value(AUM)` reads off public getters at any block. What
+        // is missing is a record of the MOMENT a door closed over a known shortfall, and the field
+        // does not belong on `Terminated` -- that event is per-currency while the number is
+        // registry-wide, so one sweep would emit the same fact once per closed entry.
+        //
+        // AND THE MARK IS PER ENTRY, WHICH IS QUADRATIC IN THE REGISTRY (#185): a sweep closing `n`
+        // currencies runs `n` marks, each enumerating every VFE through a Newton solve and a pool
+        // read. Not reachable at this registry's size, and hoisting it changes what this function
+        // guarantees on its own, so it is scoped there rather than folded in here.
+        (, aU,) = WaterfallLib.markYield(currencies, currencyIds, aycMarked, aU, usdc, adapter);
         Currency storage c = _currency(id);
-        if (c.terminated) revert AlreadyTerminated(id);
-
-        // === THE SECOND DOOR (D75), checked first and falling through when it does not apply.
-        //
-        // Canon puts three doors into Theorem 2 and this is the governance one: the Curator
-        // executing against a Guardian co-sign already on record. The COLLATERAL door below is
-        // untouched by it -- still permissionless, still pause-exempt, still refusing by its own
-        // three errors -- because canon calls that arm "mandatory and unvetoable"
-        // (`core-maths.md:429`) and a role gate in front of it would make it neither.
-        //
-        // THE ORDER IS WHAT KEEPS THE OLD REFUSALS EXACT. Checking the governance arm first and
-        // skipping the collateral guard only when it holds means a caller who is not a co-signed
-        // Curator meets precisely the refusal they met before M11. The reverse order would have
-        // to re-throw a captured revert to achieve the same thing.
-        //
-        // THE SHORT-CIRCUIT IS DELIBERATE AND IS WHAT THE PERMISSIONLESS PATH PAYS. `cosignedAt`
-        // is one SLOAD; `isCurator` is a cross-contract call that only runs once a co-sign
-        // exists, so an ordinary keeper calling the collateral door never makes it.
-        //
-        // THE GUARD LIVES HERE AND NOT IN `TerminationLib`, per that file's own header: "THE
-        // DOOR'S REQUIREMENTS STAY WITH THE DOOR ... `MetaVifi.terminate` keeps its guard and
-        // calls this; a second door adds its own guard and calls the same function". The library
-        // holds the shared EFFECT; each door holds its own guard. Moving it there would also put
-        // a DELEGATECALL on the unvetoable arm, which is the one call that must be cheapest.
-        bool governanceDoorOpen = cosignedAtOf[id] != 0 && IVifiGovernance(i_governance).isCurator(msg.sender);
-
-        if (!governanceDoorOpen) {
-            // === REQUIREMENTS: canon's stage-3 door, both halves named separately.
-            //
-            // The share is READ, never re-derived. `_realizationShare` holds the one `mulDiv` the
-            // public view publishes and `realizeForLoss`'s pass 0 holds the single deliberate copy
-            // of it; a third here would leave the test that pins those two together holding
-            // nothing. The zero-capacity arm is not a copy either -- `mulDiv(need, 0, total)` IS
-            // zero -- and it exists because the OTHER factor, `total`, is zero too in exactly the
-            // state stage 3a leaves behind, where the share cannot be published at all. See the
-            // docblock.
-            uint256 capacity = liquidCapacity(id);
-            uint256 share;
-            if (capacity == 0) {
-                // The first guard half, which the other arm gets from `_realizationNeed` instead.
-                // It is stated here rather than before the branch so `_impairmentResidual` runs
-                // ONCE.
-                (uint256 residual, uint256 vaultClaim) = _impairmentResidual();
-                if (residual <= vaultClaim) revert ForcedRealizationNotRequired(residual, vaultClaim);
-                share = liquidCapacityTotal() == 0 ? residual - vaultClaim : 0;
-            } else {
-                // A positive capacity is itself the witness that the denominator is positive, so
-                // this cannot answer `NoLiquidCapacity`; it does answer the first half, by the
-                // same name.
-                share = _realizationShare(capacity);
-            }
-            if (share <= capacity) revert LiquidCapacityCovers(capacity, share);
-        }
-
-        // === THE EFFECT, WHOLE, IN `TerminationLib`. Canon puts three doors into Theorem 2 and
-        // TWO of them are now built above; the unwind, the exercise and §10's partition are common
-        // to both and to the theta door still to come, so they live in one place and are written
-        // exactly once however many guards reach them. `dMark(id)` is read
-        // HERE because `pR` and `rho` are this contract's ABI, and the float comes back as a
-        // return value because `aU` cannot be passed as a storage pointer -- dropping that
-        // assignment would compile and strand the entire vault take.
         (vaultTake, aU) = TerminationLib.terminate(poolManager, positionManager, c, id, aU, dMark(id));
     }
 
@@ -2264,10 +2719,11 @@ contract MetaVifi is IMetaVifi {
     function _mint(bytes32 id, uint256 usdcIn) internal returns (uint256 ftOut, uint256 rtOut, Currency storage c) {
         c = _currency(id);
         uint256 fee = Math.mulDiv(usdcIn, c.gamma, 1e18); // Delta^in_U * gamma
-        (uint256 alphaShare, uint256 betaShare) = _splitFee(c, fee);
+        (uint256 alphaShare, uint256 betaShare, uint256 shareSupply) = _splitFee(c, fee);
 
         c.qU += alphaShare; // Q_U' = Q_U + alpha*Delta^in_U*gamma
         c.bU += betaShare; // B_U' = B_U + beta*Delta^in_U*gamma
+        _accrueRent(id, betaShare, shareSupply); // and the same dollars, per unit of S_G
 
         (ftOut, rtOut) = _mintLegs(c, usdcIn - fee); // Delta_U = Delta^in_U(1-gamma) mints
         usdc.safeTransferFrom(msg.sender, address(this), usdcIn); // E_U' = E_U + Delta^in_U
@@ -2292,10 +2748,54 @@ contract MetaVifi is IMetaVifi {
     /// trusted input: `registerCurrency` refuses a key whose hook does not certify itself as
     /// the one pricing that exact pool, and refuses a zero hook by name, so by the time an
     /// entry exists this call reaches a bound `SSAMMHook` and nothing else.
-    function _splitFee(Currency storage c, uint256 fee) internal view returns (uint256 alphaShare, uint256 betaShare) {
-        uint256 shareBps = ISsammHook(address(c.ssammKey.hooks)).totalShares() == 0 ? BPS : c.alphaBps;
+    function _splitFee(Currency storage c, uint256 fee)
+        internal
+        view
+        returns (uint256 alphaShare, uint256 betaShare, uint256 shareSupply)
+    {
+        shareSupply = ISsammHook(address(c.ssammKey.hooks)).totalShares();
+        uint256 shareBps = shareSupply == 0 ? BPS : c.alphaBps;
         alphaShare = Math.mulDiv(fee, shareBps, BPS);
         betaShare = fee - alphaShare; // beta = 1 - alpha, derived rather than stored
+    }
+
+    /// @dev Canon's rent accrual (`core-maths.md:545`): the beta-share this fee just booked to `B_U`
+    /// becomes rent per unit of `S_G`, so a Guarantor's claim is `g_i * a_B - d_i` whatever order
+    /// they joined in.
+    /// @dev IT COSTS ONE SSTORE AND NO NEW EXTERNAL CALL, because `_splitFee` already reads
+    /// `totalShares()` on this path to decide whether beta folds into alpha, and hands the figure
+    /// over rather than making this read it again.
+    /// @dev `shareSupply` CANNOT BE ZERO WHERE THIS RUNS, and the implication is `_splitFee`'s: at
+    /// zero shares the whole fee is alpha, so `betaShare` is zero and the caller does not get here.
+    /// @dev THE LAZY SHAPE IS CHEAPER AND WRONG, AND IT IS THE ONE A LATER READER WILL REACH FOR.
+    /// It is tempting to drop this write, leave `bU` to accrue alone, and catch the accumulator up
+    /// at CLAIM time from `bU` and a checkpoint -- which costs nothing on the fee path at all. It
+    /// misattributes: rent that accrued before a share change would be split across the share set
+    /// AFTER it, so a Guarantor who minted late collects from one who was there, and one who burnt
+    /// early pays for it. The accumulator exists precisely because `S_G` moves between accruals.
+    /// @dev IT ACCUMULATES IN **WAD DOLLARS** PER SHARE, AND THE SCALE IS NOT DECORATION. `betaShare`
+    /// is USDC 6 dp -- single-digit millions of raw units for an ordinary fee -- while `S_G` is a
+    /// WAD-scale share count, around 2.8e25 in the suite's genesis book. MEASURED: at `1e18` the
+    /// quotient `betaShare * 1e18 / shareSupply` floored to ZERO for a 24-dollar fee, so the
+    /// accumulator never moved and every claim paid nothing. Widening the numerator to WAD dollars
+    /// first buys the twelve digits that makes the ratio representable.
+    /// @dev THE DENOMINATOR INCLUDES THE DEAD ROW, AND THAT IS A KNOWN, BOUNDED LEAK. `totalShares`
+    /// carries the 1000 wei-shares `SSAMMHook._mint` locks at `address(0)` on the first deposit (its
+    /// `MINIMUM_LIQUIDITY`), and nobody can ever claim that row — `claimRent(id, address(0))` cannot
+    /// pay it, since USDC itself refuses a transfer to the zero address — so its slice of every
+    /// accrual stays in `B_U` rather than reaching a Guarantor. The slice is `betaShare * 1000 /
+    /// S_G` raw units, which reaches even ONE raw unit only where a single fee exceeds a thousandth
+    /// of the share supply: at the suite's genesis book (`S_G` ~2.8e25) that is a fee of ~2.8e22
+    /// USDC, and the leak on a real fee there is 3.6e-23 of it. IT IS A SMALL BOOK THAT WOULD MAKE
+    /// IT BITE, not a large one — a book of 2000 wei-shares would strand half the rent — and the
+    /// reason that state does not arise is that the first deposit is the Issuer's genesis seeding
+    /// through `createCurrency`, sized by governance, not a dust pool anyone can open. THE FIX, if a
+    /// deployment ever seeds small enough to care: subtract `MINIMUM_LIQUIDITY` from `shareSupply`
+    /// here once the book is seeded, which costs one subtraction on this path and nothing anywhere
+    /// else, because the dead row is the only holder the accumulator is not accruing FOR.
+    function _accrueRent(bytes32 id, uint256 betaShare, uint256 shareSupply) internal {
+        if (betaShare == 0) return;
+        rentPerShare[id] += Math.mulDiv(betaShare * USDC_TO_WAD, 1e18, shareSupply);
     }
 
     /// @dev The VARQ mint leg's arithmetic and effects, with no funding attached: `usdcIn`
@@ -2466,8 +2966,33 @@ contract MetaVifi is IMetaVifi {
     /// float solely via `H_U -> A_U` — makes `pullFromHub` the only way back. The ceiling
     /// became correct by the bucket leaving, which is the argument for fixing a ledger
     /// rather than a getter.
+    /// @dev AND IT IS NOW BOUNDED BY CUSTODY, WHICH IS THE HALF `aU` ALONE COULD NOT SAY. The float
+    /// is a ledger; whether the dollars behind it are still there is not a ledger question. Canon's
+    /// singleton bound is `M_U <= value(AUM)` (`core-maths.md:154`), and when it is violated the
+    /// shortfall belongs to the junior claim FIRST -- `A_U` is stage 1 of the Vault claim
+    /// (`:429`), ahead of every escrow bucket. So the ceiling is the float less the unbooked
+    /// residual: exactly what `markYield`'s stage 2 would take off `aU` if it ran in this block.
+    /// @dev IT IS A READ-TIME CLAMP AND NOT A WRITE, which is what makes it safe to apply before
+    /// the mark rather than instead of it. `markYield` still writes the float down permanently;
+    /// this only refuses to hand out dollars the mark has not caught up with yet. A venue that
+    /// recovers lifts the ceiling again by itself, where a write would have destroyed the float.
+    /// @dev THE RACE IT CLOSES IS TERMINATION'S, AND IT IS MEASURED (D98). The touch ends
+    /// `aU += vaultTake` while the impairment that opened the collateral door is still unbooked --
+    /// the raise writes down only what it RAISED, and `markYield` refuses past the Vault claim. In
+    /// the audited state the float came out of the close at 51,570.63 against custody of 11,064.63,
+    /// so an LP withdrawing first took every dollar and left the senior escrow standing behind
+    /// nothing. Same state, same two calls, opposite seniority outcome, decided by transaction
+    /// order. With this bound the ceiling is 552.63 whichever lands first.
+    /// @dev IT SWEEPS THE REGISTRY, so `drawFloat` and `registerCurrency` now pay a linear read
+    /// where they paid an SLOAD. Both are rare and both are the paths that must not over-hand the
+    /// float; the swap paths do not call it.
+    /// @dev WHAT IT IS NOT IS A SOLVENCY CHECK ON THE WHOLE PROTOCOL. It bounds the FLOAT against
+    /// the shortfall, not the escrow: past `aU` the same residual is the escrow's to absorb through
+    /// the stages, and this getter has nothing to say about that.
     function maxDraw() public view returns (uint256) {
-        return aU;
+        uint256 float = aU;
+        (uint256 residual,) = _impairmentResidual();
+        return residual >= float ? 0 : float - residual;
     }
 
     /// @dev The two sides of canon's stage-3 door (`core-maths.md:429`), read together because
@@ -2525,14 +3050,13 @@ contract MetaVifi is IMetaVifi {
     /// @dev `need` IS THE POST-CLAIM REMAINDER AND NOT THE GROSS RESIDUAL, which is `terminate`'s
     /// reading of the same sentence and settled there: the ledger stages run first and "the
     /// residual therefore realizes vault position equity" is what is left for stage 3 to raise.
-    /// `markYield` REVERTS at stage 3 rather than running it, so the stage-2 debits are unwound
-    /// by the time this is asked -- the claim is intact and must be subtracted, not assumed
-    /// spent. That is also why `M_U <= value(AUM)` is restored by this function FOLLOWED BY a
-    /// `markYield`, and not by this function alone.
+    /// THE CLAIM IS INTACT WHEN THE RAISE IS THE ENTRY AND SPENT WHEN THE MARK IS (#180). Called
+    /// directly, nothing has absorbed yet and the claim must be subtracted. Reached by escalation,
+    /// the mark has already drained the ledger stages, so `vaultClaim` reads near zero and the
+    /// demand IS the residual -- the same arithmetic answering a state the mark just changed.
     /// @dev IT REVERTS RATHER THAN RETURNING ZERO, AND THE TWO NAMES ARE THE TWO ENDS OF THE
-    /// STAGE. `ForcedRealizationNotRequired` is `terminate`'s first half verbatim and
-    /// `markYield`'s `ForcedRealizationRequired` inverted -- stages 1 and 2 still cover the loss,
-    /// so stage 3 is shut. `NoLiquidCapacity` is the far end: every live VFE is at its
+    /// STAGE. `ForcedRealizationNotRequired` is the collateral door's first half verbatim, and the
+    /// inverse of the mark's shortfall -- stages 1 and 2 still cover the loss, so stage 3 is shut. `NoLiquidCapacity` is the far end: every live VFE is at its
     /// `Delta^max_R` floor and there is nothing left for a pro-rata split to reach.
     /// @dev IT SHARES `terminate`'s FIRST GUARD HALF THROUGH `_impairmentResidual`, AND
     /// `terminate` REACHES THE REST OF IT ONLY THROUGH `realizationShare`. The two doors agree on
@@ -2575,6 +3099,20 @@ contract MetaVifi is IMetaVifi {
     /// two of them -- the drift `_escrow` closed for the mark's denominator at `00e1ef7`.
     /// Solidity has no storage pointer to a value type, so the field is selected by this enum
     /// rather than handed to the loop.
+    /// @notice Which arm of `enforceTermination` ran, returned rather than logged -- see that
+    /// function for why. `Sound` is theta at or above the floor, with any standing record cleared;
+    /// `Checkpointed` started the clock; `Curing` is a breach still inside its window; `Closed` ran
+    /// the touch.
+    /// @dev IT IS AN OUTCOME AND NOT A STATUS. A caller reading `Curing` learns what THIS call did,
+    /// not what the venue is: the venue's state is `thetaBreachedAtOf(id)` and `theta(id)`, both
+    /// public and both readable without sending anything.
+    enum ThetaOutcome {
+        Sound,
+        Checkpointed,
+        Curing,
+        Closed
+    }
+
     enum VaultStage {
         HubUsd, // H_U -- canon's row `(0,0,0,0,-y | 0,-y)`
         AlphaFees, // Q_U -- canon's row `(0,0,-y,0,0 | 0,-y)`
@@ -2593,8 +3131,49 @@ contract MetaVifi is IMetaVifi {
     /// the second return would compile and type-check while silently stopping stage 2's float
     /// write-down, which is why `Impairment.t.sol` asserts the decrement rather than only the
     /// residual.
+    /// @dev IT MAY NOW UNWIND POSITION DEPTH, SO A KEEPER CANNOT ASSUME A CHEAP CALL (#180). When
+    /// the ledger stages cannot carry the loss this escalates into the raise, which enumerates the
+    /// registry with a Newton solve and a pool call per VFE, and can close currencies. It creates no
+    /// new authority -- `realizeForLoss` is permissionless and already unwinds, so anyone could do
+    /// exactly this in one more transaction -- and canon calls the stage "mandatory and unvetoable
+    /// (keeper/Allocator mechanics)" (`core-maths.md:429`). What changed is the COST of a call that
+    /// used to touch ledgers only, and the state it can leave behind.
+    /// @dev A NON-ZERO REMAINDER PAST STAGE 3 IS A SOLVENCY STATEMENT, NOT A TRANSIENT. When the
+    /// raise cannot cover the shortfall either, what is left is past the whole Vault claim and past
+    /// every gauge the registry can raise: canon hands it to stage 4 (Beta, `B_U`) and then stage 5
+    /// (the fiat write-down), neither of which this build has (#184). So it is reported -- through
+    /// `Realized`'s `unmet` and the gap `M_U - value(AUM)` that stays open -- and calling this again
+    /// will not move it. The float is already refused by `maxDraw`'s custody bound while it stands.
     function markYield() external returns (uint256 y) {
-        (y, aU) = WaterfallLib.markYield(currencies, currencyIds, aycMarked, aU, usdc, adapter);
+        uint256 shortfall;
+        (y, aU, shortfall) = WaterfallLib.markYield(currencies, currencyIds, aycMarked, aU, usdc, adapter);
+        // === AND STAGE 3 RUNS HERE, IN THE SAME TRANSACTION (#180). The library has taken what the
+        // ledger could take and told us what it could not; the raise is the handler, and it is one
+        // internal call away. What used to happen instead was a revert, which threw the absorption
+        // away and left the impairment unbooked until a keeper found `realizeForLoss` and then came
+        // back to mark again.
+        if (shortfall != 0) _raise();
+    }
+
+    /// @notice Canon's rent accumulator `a_B` for `id`, which `SSAMMHook` reads before it moves a
+    /// share balance. Zero for a currency that has never accrued beta-share fees.
+    /// @dev THE ONLY THING THE HOOK ASKS THIS CONTRACT FOR, and a `view`: the writes it drives are
+    /// all in the hook's own storage, so the liquidity path pays one staticcall and no cross-contract
+    /// write.
+    function rentIndex(bytes32 id) external view returns (uint256) {
+        return rentPerShare[id];
+    }
+
+    /// @notice Canon's theta for one currency, WAD: the rwa depth an exiting holder can actually
+    /// reach, over the claim that may come at it. Below `theta_min` the convertibility promise is
+    /// broken, and the first `enforceTermination` call to see that starts the cure window.
+    /// @dev THE BODY IS `TerminationLib.theta`, DELEGATECALLED, and the whole derivation -- which
+    /// leg is the numerator, why `W_F` and not the supply, and why a currency with nothing
+    /// circulating answers with the maximum -- is there with it. It moved for EIP-170 headroom, the
+    /// lever this milestone's plan names for exactly this: measured at 291 bytes of `MetaVifi`,
+    /// against a margin the claim paths still have to fit inside.
+    function theta(bytes32 id) public view returns (uint256) {
+        return TerminationLib.theta(currencies, poolManager, positionManager, id);
     }
 
     /// @notice What the core's AYC position is realizably worth, USDC 6 dp -- zero when no venue
@@ -2733,6 +3312,46 @@ contract MetaVifi is IMetaVifi {
         // fee leg is left to swizzle here.
         (uint256 ftOwed, uint256 rtOwed) = c.ftIsCurrency0 ? (owed0, owed1) : (owed1, owed0);
         (uint256 ftAmt, uint256 rtAmt) = (yF + ftOwed, xR + rtOwed);
+        // === A FULLY-CLAIMED ENTRY CONTRIBUTES ZERO, RATHER THAN TAKING THE REGISTRY DOWN (#187).
+        // The senior claim burns R against fiat until both reach zero together, which is the NORMAL
+        // terminal state of a collected VFE rather than an edge case. `pR` is `S_F/S_R` and OZ's
+        // `mulDiv` panics on a zero denominator, so without this line one emptied currency panics
+        // `navL()` for the whole registry -- and `navL()` is what the vifiUSDC strategy reports as
+        // its share price.
+        //
+        // THE ANSWER IS ZERO BY CONSTRUCTION AND NOT BY LUCK. With no R in existence the pool holds
+        // none and the parked book is empty, so every numerator below is already zero; what is
+        // undefined is only the rate they would have been divided by.
+        //
+        // THE CHOICE #187 ASKS FOR, RECORDED: the callers stop asking rather than `pR` inventing an
+        // answer, and `CoreLib.rr`'s `type(uint256).max` sentinel does NOT transfer here. `rr` gets
+        // away with it because its one consumer never divides by it -- `convertExcessHeadroom`
+        // compares `S_U` against `RR^max * S_R`, well defined at zero. Every consumer of `pR` does
+        // arithmetic with it, and the first settles it: `dMark` is `pR + rho`, so the sentinel
+        // OVERFLOWS. It would not avoid the revert, it would turn panic `0x12` into panic `0x11` and
+        // move the failure a frame further from its cause. A rate of zero is no better in the other
+        // direction: `dMark` would read `rho`, quietly stop equalling the lock, and `liquidCapacity`
+        // would return zero where it should have shouted. So the honest answer -- "this currency has
+        // no supply to have a ratio of" -- stays, `pR` and `dMark` keep reverting there, and what a
+        // settled currency was worth is its own `lockedD`.
+        //
+        // DO NOT SAVE THESE BYTES. This branch is 121 B and it is the best-value 121 B in the claim
+        // path: without it one fully-claimed currency panics `navL()` for the entire registry, and
+        // `navL()` is what `MetaVifiFloatStrategy._harvestAndReport` returns -- the vifiUSDC
+        // strategy's reported share price, for every currency at once, permanently. Nor is the
+        // neighbouring `dMark(id)` call worth inlining to reuse the supply this line reads: MEASURED
+        // at +125 B under viaIR, because the optimizer shares the getter better than a copy.
+        //
+        // AND THE MEASUREMENT DOES NOT RETIRE IT, WHICH IS THE PART TO READ BEFORE TOUCHING THIS.
+        // Driving a currency to full collection -- unseeded book, holder and issuer both claiming
+        // everything they hold -- bottoms out at 219 wei of fiat and 2 of R left as protocol-held
+        // dust, so `pR` still has a denominator and this branch is not entered. That shows the panic
+        // is unreachable DOWN THAT PATH; it is not a proof that `S_R` cannot reach zero, and what
+        // saves it is arithmetic residue rather than a designed floor. AGENTS.md section 11 admits a
+        // guard where a call can plausibly succeed while violating it, and the burden here sits with
+        // the blast radius: removing this needs a PROOF that `S_R` cannot reach zero, not the
+        // absence of a measurement showing that it can.
+        if (c.rt.totalSupply() == 0) return (0, 0);
         uint256 _rho = rho(id);
         uint256 D = dMark(id);
         position = Math.mulDiv(rtAmt, _rho, D) + Math.mulDiv(ftAmt, 1e18, D);
