@@ -710,7 +710,9 @@ contract MetaVifi is IMetaVifi {
     mapping(bytes32 => uint256) public defendSpentOf;
 
     /// @notice When that window opened. The accumulator resets on the first spend past it.
-    mapping(bytes32 => uint256) public defendWindowStartOf;
+    /// @dev Internal: the accumulator keeps it and no external reader does, so the auto-getter's
+    /// dispatch and decoder are bytes nothing spends.
+    mapping(bytes32 => uint256) internal defendWindowStartOf;
 
     /// @notice One currency's OTC routing state: the Allocator's premium limit and the Curator's
     /// two parked-book floors (canon `otc.md` section 5).
@@ -1846,11 +1848,7 @@ contract MetaVifi is IMetaVifi {
     /// corridor's genesis book.
     /// @dev The Curator's column, not the Allocator's: the premium limit is a market view, the
     /// floors are risk parameters (owner follow-up, 2026-09-23).
-    function setOtcFloors(bytes32 ccy, uint256 floorZF, uint256 floorZR)
-        external
-        notTerminated(ccy)
-        onlyGovernance
-    {
+    function setOtcFloors(bytes32 ccy, uint256 floorZF, uint256 floorZR) external notTerminated(ccy) onlyGovernance {
         OtcLib.setFloors(otcOf, currencies, ccy, floorZF, floorZR);
     }
 
@@ -2725,7 +2723,9 @@ contract MetaVifi is IMetaVifi {
         // guarantees on its own, so it is scoped there rather than folded in here.
         (, aU,) = WaterfallLib.markYield(currencies, currencyIds, aycMarked, aU, usdc, adapter);
         Currency storage c = _currency(id);
-        (vaultTake, aU) = TerminationLib.terminate(poolManager, positionManager, c, id, aU, CoreLib.pR(c) + CoreLib.rho(poolManager, c));
+        (vaultTake, aU) = TerminationLib.terminate(
+            poolManager, positionManager, c, id, aU, CoreLib.pR(c) + CoreLib.rho(poolManager, c)
+        );
     }
 
     /// @dev The VARQ mint leg's own math: `usdcIn` dollars mint
