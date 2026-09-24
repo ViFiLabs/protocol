@@ -32,10 +32,11 @@ unmapped: its faucet cannot fund the provision. A chain with no network config g
 and is refused at the PoolManager check. Adding a network is one more branch in `networkConfig`.
 
 **The currency's**, in `config/ngn.config.toml`. A `[currency.<chainId>]` table carries what the
-currency pairs against on that chain: `rwa` (the rwaFiat leg), `oracle` (the NGN/USD aggregator)
-and the `premium` derived from that oracle. Everything outside those tables is the same currency
-on every chain. A chain with no table is refused before anything deploys. Adding a chain is one
-more table.
+currency pairs against on that chain and the rate assumptions stated against it: `rwa` (the rwaFiat
+leg), `oracle` (the NGN/USD aggregator), and `premium` / `oracle_open`. The currency-global
+`[currency]` table carries the rest, including `currency_name`, which both legs' metadata and the
+registry id derive from. A chain with no table is refused before anything deploys. Adding a chain is
+one more table.
 
 ## At a glance
 
@@ -87,8 +88,8 @@ step lists.
 ## Step 0, mocks (Base Sepolia only)
 
 ```
-make deploy-mocks-simulate CHAIN_ID=84532
-make deploy-mocks          CHAIN_ID=84532
+make deploy-mocks-simulate CHAIN_ID=84532 CURRENCY=ngn
+make deploy-mocks          CHAIN_ID=84532 CURRENCY=ngn
 ```
 
 Deploys the four dependencies Base Sepolia does not have: `MockUSDC` (6 dp, open mint, mints a
@@ -197,24 +198,27 @@ The `-simulate` twin is the currency-file validator: it echoes every resolved va
 `GenesisMath`'s refusals (a zero premium, an infeasible premium) before anything is deployed. Run
 it first. A float short of the provision reverts `DrawExceedsMax` here, in simulation.
 
-`FACTORY` is the only argument. `config/ngn.config.toml` is the currency on every chain, and its
+`FACTORY` is the only other argument: the currency is `CURRENCY`, a name selecting
+`config/<CURRENCY>.config.toml` with the shared schema, defaulting to `ngn`.
+`config/ngn.config.toml` is the currency on every chain, and its
 `[currency.<chainId>]` table is what it pairs against here: on Base mainnet cNGN and Chainlink's
-`NGN / USD`, on Base Sepolia the step 0 `MockFiat` and `MockAggregator`, each with the premium
-derived from that oracle. Both chains provision 100,000 USDC; the testnet float holds the mock, so
-it carries the mainnet figure. Both table addresses must hold code, which is checked before the
-broadcast since no compiler checksums a TOML value.
+`NGN / USD`, on Base Sepolia the step 0 `MockFiat` and `MockAggregator`. Both chains provision
+100,000 USDC; the testnet float holds the mock, so it carries the mainnet figure. Both table
+addresses must hold code, which is checked before the broadcast since no compiler checksums a TOML
+value.
 
 ## Step 5, the Issuer's leg
 
-mint 18 decimals based rwa fiat amount equal to genesis minted to issuer i.e 1million which is 1000000 but in 18 decimals that is `1000000000000000000000000`
+The seed pulls two legs from the Issuer: `W_F` of vFiat (the FT `createCurrency` minted to them at
+genesis) and the value-matched rwaFiat, `W_F / 10^(18 - decimals)`. `W_F` is about a tenth of the
+provision priced at the parallel rate (`iota * provision * (O_R + I_R) / 1e18`), so it is 13.89M
+cNGN for NGN and 33.28M cCOP for COP, NOT the 100,000 USDC provision (that is the escrow leg,
+`Delta^gen_U`). The step 0 starter mint does not cover it, so read the exact amount off the twin,
+mint it, then seed:
 
-```
-make mint-rwa-fiat CHAIN_ID=84532 RWA_FIAT=<MockFiat> RWA_FIAT_AMOUNT=<the amount the twin printed>
-```
-
-then do the seed leg
 ```
 make seed-ssamm-leg-simulate CHAIN_ID=84532 CORE=<MetaVifi> FACTORY=<ViFiFactory> ID=<currency id>
+make mint-rwa-fiat CHAIN_ID=84532 RWA_FIAT=<MockFiat> RWA_FIAT_AMOUNT=<the amount the twin printed>
 make seed-ssamm-leg          CHAIN_ID=84532 CORE=<MetaVifi> FACTORY=<ViFiFactory> ID=<currency id>
 ```
 
@@ -272,6 +276,63 @@ any account may deploy it and a redeploy supersedes the old one with no core cha
 pin it by address. `CORE` is the only input, refused (codeless) before the broadcast; the one
 live read the script makes through the lens is the self-test that can fire.
 
+## Adding a currency (a second VFE)
+
+The live system takes further currencies without a redeploy. A currency is one TOML plus one
+registration call against the already-bound factory; the core appends it to its registry and
+nothing else is rewired.
+
+1. **Deploy the fiat leg and feed** (Base Sepolia only; a real chain already has them). The NGN
+   mocks are per currency, so a second currency needs its own pair:
+
+   ```
+   make deploy-currency-mocks-simulate CHAIN_ID=84532 CURRENCY=cop
+   make deploy-currency-mocks          CHAIN_ID=84532 CURRENCY=cop
+   ```
+
+   The fiat name, symbol and decimals, and the feed's opening answer, all come from the currency
+   file; the script prints the two addresses to copy into the `[currency.84532]` `rwa` / `oracle`
+   keys.
+
+2. **Fund the float** for the new provision, the way step 2 does. `createCurrency` draws the whole
+   provision from `A_U`, so the float must hold it first.
+
+3. **Register**, with the currency's TOML:
+
+   ```
+   make create-currency-simulate CURRENCY=cop FACTORY=<ViFiFactory> CHAIN_ID=84532
+   make create-currency          CURRENCY=cop FACTORY=<ViFiFactory> CHAIN_ID=84532
+   ```
+
+4. **Seed the Issuer leg**, step 5, with `ID=keccak256(bytes(code))` (for COP, `keccak256("COP")`).
+
+`CURRENCY` defaults to `ngn`, so the existing targets are unchanged, and one name selects the
+whole file: `config/<CURRENCY>.config.toml`. `test/AddCurrency.t.sol` rehearses the whole flow
+against the deployed Sepolia system on a fork.
+
+## Post-deployment smoke test
+
+After a currency's book is seeded, exercise both routes once with a small amount and record the
+result in `deployments/<chainId>.md`'s round-trip table. It proves the router, the vpAMM and the
+ssAMM are wired for that currency, end to end.
+
+```
+RPC=<rpc-url>; OWNER=<signer>; ROUTER=<ViFiRouter>
+USDC=<the escrow asset>; RWA=<the currency's rwaFiat>; ID=<currency id>
+MAX=0xffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff
+
+cast send $USDC  "approve(address,uint256)" $ROUTER $MAX --account vifi --rpc-url $RPC
+cast call $ROUTER "usdcToFiat(bytes32,uint256,uint256,address)(uint256)" $ID 500000000 0 $OWNER --from $OWNER --rpc-url $RPC   # reads fiatOut
+cast send $ROUTER "usdcToFiat(bytes32,uint256,uint256,address)" $ID 500000000 0 $OWNER --account vifi --rpc-url $RPC
+cast send $RWA   "approve(address,uint256)" $ROUTER $MAX --account vifi --rpc-url $RPC
+cast send $ROUTER "fiatToUsdc(bytes32,uint256,uint256,address)" $ID <fiatOut> 0 $OWNER --account vifi --rpc-url $RPC
+```
+
+`500000000` is 500 USDC at 6 dp and `0` is the output floor, which a real run replaces with a
+bound. The exit returns `500000000` less the ssAMM's and the exit's own rounding, one raw unit on
+the deployments here. The USDC approve is once per chain; each currency needs its own two
+approvals (its `rwaFiat`, and the FT is pulled by the core, not the router).
+
 ## Rented against mocked
 
 | Dependency | Base mainnet (8453) | Base Sepolia (84532) |
@@ -295,6 +356,13 @@ from the chain. Reports under `output/` are disposable logs of the last run and 
 source of truth. On-chain, `MetaVifi.currency(id)` answers the whole registry entry, including
 the position's `tokenId`.
 
+### Per-chain deployed index
+
+`deployments/<chainId>.md` carries the human-readable index for a chain (`deployments/84532.md`
+for Base Sepolia): every core contract, and for each supported currency its currency id and its
+per-currency contracts (rwaFiat, oracle, rate source, hook, FT, RT). It is an index only;
+`broadcast/` above stays the authority.
+
 ## Config keys
 
 | File | Key | Read by | Meaning |
@@ -310,8 +378,10 @@ the position's `tokenId`.
 | `config.toml` | `[core].rr_max` | step 1 | canon's `RR^max`, WAD; `convertExcessHeadroom` harvests above it |
 | `config.toml` | `[ayc].max_gain_bps` | step 3 | ceiling on a venue's reported gain over its cost basis |
 | `config.toml` | `[ayc].susds_max_premium_bps` | nothing here | belongs to `SusdsAdapter`, which no script deploys |
-| `config/ngn.config.toml` | shared keys | step 4 | the NGN currency, the same on every chain |
-| `config/ngn.config.toml` | `[currency.<chainId>]` `rwa`, `oracle`, `premium` | step 4 | what it pairs against on that chain |
+| `config/ngn.config.toml` | `[currency]` `currency_name` | step 4 | the NGN code, which both legs' metadata and the registry id derive from |
+| `config/ngn.config.toml` | `[currency]` `issuer`, `theta_min`, `genesis`, `fee`, `ssamm`, `vpamm` | step 4 | the currency, the same on every chain |
+| `config/ngn.config.toml` | `[currency.rwaFiat]` `name`, `symbol`, `decimals` | steps 0, 0b | the rwaFiat leg's metadata, for the testnet mock deploy |
+| `config/ngn.config.toml` | `[currency.<chainId>]` `rwa`, `oracle`, `premium`, `oracle_open` | steps 0, 0b, 4 | what it pairs against and its rate assumptions on that chain |
 | `.env` | `RPC_BASE`, `RPC_BASE_SEPOLIA`, `PASSWORD` | recipes | infra and secrets only |
 
 `config.toml` and the currency files are hand-edited and read-only to scripts: `vm.writeToml`
