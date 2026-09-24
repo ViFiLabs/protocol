@@ -233,7 +233,7 @@ contract SepoliaDeploymentTest is Test {
         // float leg plus P6, so `S_U = E_U = Delta`, `H_U = 0` and `C_U = zeta*Delta`.
         assertEq(meta.currency(id).sU, PROVISION, "sU is the whole provision");
         assertEq(meta.currency(id).hU, 0, "H_U is empty: P6 moved the buffer into C_U");
-        assertEq(meta.cU(id), g.cU / 1e12, "C_U is the genesis buffer");
+        assertEq(_cU(meta, id), g.cU / 1e12, "C_U is the genesis buffer");
 
         // Genesis enters equilibrium: P_R = O_R exactly, and the pool opens at the parallel price.
         assertApproxEqAbs(meta.pR(id), oR, 1, "P_R == O_R at genesis");
@@ -284,7 +284,7 @@ contract SepoliaDeploymentTest is Test {
     }
 
     function test_sepolia_aycVenue_depositEarnsAndPaysOut() public {
-        uint256 cUBefore = meta.cU(id);
+        uint256 cUBefore = _cU(meta, id);
 
         // 1. The core deploys idle USDC into the vault through the adapter.
         meta.deployIdle(VENUE_DEPOSIT);
@@ -300,7 +300,7 @@ contract SepoliaDeploymentTest is Test {
         //    wei of slack is the vault's `previewRedeem` floor, not a split error.
         uint256 gain = meta.markYield();
         assertApproxEqAbs(gain, YIELD, 1, "the gain is recognized to the unit");
-        assertEq(meta.cU(id) - cUBefore, gain, "and lands in C_U in full");
+        assertEq(_cU(meta, id) - cUBefore, gain, "and lands in C_U in full");
 
         // 4. Deploy the rest of the idle balance, so a withdrawal MUST come out of the venue.
         meta.deployIdle(IERC20(address(usdc)).balanceOf(address(meta)));
@@ -313,5 +313,15 @@ contract SepoliaDeploymentTest is Test {
         assertEq(IERC20(address(usdc)).balanceOf(lp) - lpBefore, WITHDRAW, "the LP was paid in full");
         assertEq(vaultBefore - IERC20(address(usdc)).balanceOf(address(vault)), WITHDRAW, "and the venue paid it");
         assertEq(adapter.principal(), FLOAT - WITHDRAW, "the basis followed the withdrawal down");
+    }
+
+    /// @dev C_U = S_U - S_R, USDC 6 dp. The core no longer exposes `cU(id)`; the read layer owns
+    /// it, so this standalone suite restates the identity. `ForkFixture` carries the same helper
+    /// for the fork suites.
+    function _cU(MetaVifi core, bytes32 id_) internal view returns (uint256) {
+        MetaVifi.Currency memory c = core.currency(id_);
+        uint256 sR = c.rt.totalSupply() / 1e12;
+        if (c.sU < sR) revert MetaVifi.HeadroomNegative(c.sU, sR);
+        return c.sU - sR;
     }
 }

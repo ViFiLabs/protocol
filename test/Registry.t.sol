@@ -84,7 +84,7 @@ contract RegistryTest is ForkFixture {
         metaVifi.dMark(id);
 
         vm.expectRevert(abi.encodeWithSelector(MetaVifi.UnknownCurrency.selector, id));
-        metaVifi.oR(id);
+        metaVifi.currency(id);
     }
 
     /// @dev A fresh core's registry is empty, not just "empty at some id" — currencyIds

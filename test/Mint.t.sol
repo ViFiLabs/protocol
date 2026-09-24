@@ -168,7 +168,7 @@ contract MintTest is ForkFixture {
     /// O_R is 1e26/75018 ~= 1.333e21.
     function test_oR_isNgnPerUsdInWad() public {
         bytes32 id = _createNgn();
-        uint256 oR = meta.oR(id);
+        uint256 oR = _oR(meta, id);
         assertGt(oR, 1_000e18, "sane lower bound");
         assertLt(oR, 2_000e18, "sane upper bound");
 
@@ -188,7 +188,7 @@ contract MintTest is ForkFixture {
     /// StaleRate branch is actually executed at least once. The currency is constructed
     /// BEFORE the mock, since its own genesis reads the same feed.
     function test_oR_revertsIfStale() public {
-        bytes32 id = _createNgn();
+        _createNgn();
         (, int256 answer,,,) = AggregatorV3Interface(Addresses.NGN_USD_FEED).latestRoundData();
         // 1 second past `maxAge`, which is the suite's `ORACLE_MAX_AGE` rather than a literal:
         // canon's `tau_stale` is config since M11 (D79) and moved from 48h to 72h, so a
@@ -201,20 +201,20 @@ contract MintTest is ForkFixture {
             abi.encode(uint80(0), answer, uint256(0), staleUpdatedAt, uint80(0))
         );
         vm.expectRevert(ChainlinkRateSource.StaleRate.selector);
-        meta.oR(id);
+        ChainlinkRateSource(rateSource).rate();
     }
 
     /// @dev No real round at the pinned block has a non-positive answer, so BadRate is
     /// likewise unreachable without forcing it.
     function test_oR_revertsIfAnswerNotPositive() public {
-        bytes32 id = _createNgn();
+        _createNgn();
         vm.mockCall(
             Addresses.NGN_USD_FEED,
             abi.encodeWithSelector(AggregatorV3Interface.latestRoundData.selector),
             abi.encode(uint80(0), int256(-1), uint256(0), block.timestamp, uint80(0))
         );
         vm.expectRevert(ChainlinkRateSource.BadRate.selector);
-        meta.oR(id);
+        ChainlinkRateSource(rateSource).rate();
     }
 
     /// @dev The two returned amounts: fiat at the entry's own O_R, redemption tokens 1:1 with
@@ -231,10 +231,10 @@ contract MintTest is ForkFixture {
         uint256 rtHeld = c.rt.balanceOf(address(meta));
         (uint256 ftOut, uint256 rtOut) = _mint(id, MINT_IN);
 
-        assertEq(ftOut, Math.mulDiv(MINT_IN * 1e12, meta.oR(id), 1e18), "FT out");
+        assertEq(ftOut, Math.mulDiv(MINT_IN * 1e12, _oR(meta, id), 1e18), "FT out");
 
         // Independent derivation: read the feed's raw answer directly and invert it
-        // ourselves, instead of going through meta.oR(id) a second time. This is the
+        // ourselves, instead of going through _oR(meta, id) a second time. This is the
         // assertion that would actually catch a wrong formula in MetaVifi._mint or in
         // ChainlinkRateSource.rate() -- the line above only proves the mint agrees with
         // oR(id), which would pass even if both computed the same wrong thing.
@@ -266,7 +266,7 @@ contract MintTest is ForkFixture {
         _mint(id, MINT_IN);
         MetaVifi.Currency memory c = meta.currency(id);
         assertEq(c.zR - before.zR, MINT_IN * 1e12, "the R leg parks, it does not leave");
-        assertEq(c.zF - before.zF, Math.mulDiv(MINT_IN * 1e12, meta.oR(id), 1e18), "and so does the fiat leg");
+        assertEq(c.zF - before.zF, Math.mulDiv(MINT_IN * 1e12, _oR(meta, id), 1e18), "and so does the fiat leg");
         _assertParkedBooksAreCovered(id, "after a mint");
     }
 
@@ -459,7 +459,7 @@ contract MintTest is ForkFixture {
         GenesisMath.Genesis memory g = GenesisMath.construct(PROVISION * 1e12, c.genesisOr, PREMIUM, BUFFER);
 
         assertEq(c.sU, (g.xR + g.cU) / 1e12, "S_U is the whole provision: the mint leg and the buffer");
-        assertEq(meta.cU(id), g.cU / 1e12, "C_U = S_U - S_R is the zeta buffer alone");
+        assertEq(_cU(meta, id), g.cU / 1e12, "C_U = S_U - S_R is the zeta buffer alone");
         assertEq(c.hU, 0, "H_U = 0: the float leg and P6 both ran (Definition 10)");
         assertEq(meta.aU(), GENESIS_FLOAT - c.sU - c.hU, "and the two together are exactly what left the float");
 

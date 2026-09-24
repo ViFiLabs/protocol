@@ -357,7 +357,7 @@ contract ContractionTest is ForkFixture {
     /// minted at -- so, unlike a bare `ft.mint`, it leaves `pR(id)` exactly where it was.
     /// Sized with slack and a floor-rounding margin rather than solved exactly.
     function _fundCoreWithFt(bytes32 id, uint256 amount) internal {
-        uint256 oR = meta.oR(id);
+        uint256 oR = _oR(meta, id);
         uint256 usdcIn = Math.mulDiv(amount, 1e6, oR) * 2 + 1_000_000;
         fundUSDC(address(router), usdcIn);
         vm.startPrank(address(router));

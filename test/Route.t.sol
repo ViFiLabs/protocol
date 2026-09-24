@@ -358,7 +358,7 @@ contract RouteTest is ForkFixture {
         address user = makeAddr("user");
         MetaVifi.Currency memory c = meta.currency(id);
         uint256 navBefore = meta.navL();
-        uint256 purseBefore = meta.cU(id);
+        uint256 purseBefore = _cU(meta, id);
 
         uint256 rounds = 10;
         for (uint256 i = 0; i < rounds; i++) {
@@ -372,7 +372,7 @@ contract RouteTest is ForkFixture {
             assertGe(meta.navL(), navBefore, "a round trip never drains the protocol");
             assertEq(
                 meta.navL() - navBefore,
-                meta.cU(id) - purseBefore,
+                _cU(meta, id) - purseBefore,
                 "and moves navL by exactly the over-collateralization the exit's floored dollar leg left behind"
             );
         }

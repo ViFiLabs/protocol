@@ -229,7 +229,7 @@ contract GenesisTest is ForkFixture {
         emit log_named_uint("I(a) rho(id) (NGN per USD, WAD)", genesisCore.rho(id));
         emit log_named_uint("I(a) I_R", PREMIUM);
         emit log_named_uint("I(b) P_R", genesisCore.pR(id));
-        emit log_named_uint("I(b) O_R", genesisCore.oR(id));
+        emit log_named_uint("I(b) O_R", _oR(genesisCore, id));
         emit log_named_uint("II  navL() (USDC 6dp)", genesisCore.navL());
         emit log_named_uint("II    A_U", genesisCore.aU());
         emit log_named_uint("II    navLP(id)", genesisCore.navLP(id));
@@ -240,7 +240,7 @@ contract GenesisTest is ForkFixture {
         // mint. A single `rho ~= O_R` assertion would pass only on a pool seeded at O_R,
         // which is the seeding Definition 10 rules out.
         assertApproxEqRel(genesisCore.rho(id), PREMIUM, 1e15, "I(a): rho == I_R, the parallel premium");
-        assertApproxEqRel(genesisCore.pR(id), genesisCore.oR(id), 1e15, "I(b): P_R == O_R from the token supplies");
+        assertApproxEqRel(genesisCore.pR(id), _oR(genesisCore, id), 1e15, "I(b): P_R == O_R from the token supplies");
 
         // II, restated: navL() plus the Issuer's leg conserves the float exactly, up to
         // floor rounding -- NOT navL() == GENESIS_FLOAT, which held only because seedVpamm
@@ -349,7 +349,7 @@ contract GenesisTest is ForkFixture {
             GENESIS_FLOAT - (g.xR + g.cU) / 1e12,
             "the float fell by the WHOLE provision: the (1-zeta) mint leg plus the zeta buffer"
         );
-        assertEq(metaVifi.cU(id), g.cU / 1e12, "the buffer left A_U for the purse rather than staying in it");
+        assertEq(_cU(metaVifi, id), g.cU / 1e12, "the buffer left A_U for the purse rather than staying in it");
         assertEq(metaVifi.currency(id).hU, 0, "and passed through the hub without resting there (Definition 10)");
         assertGt(metaVifi.navLP(id), 0, "the draw reappears as a marked position");
         assertApproxEqAbs(

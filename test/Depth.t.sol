@@ -177,7 +177,7 @@ contract DepthTest is ForkFixture {
         uint256 floatBefore = meta.aU();
         uint256 custodied = IERC20(Addresses.USDC).balanceOf(address(meta));
         uint256 pooledBefore = _pooledR(id);
-        uint256 mintedF = Math.mulDiv(ADD * 1e12, meta.oR(id), 1e18);
+        uint256 mintedF = Math.mulDiv(ADD * 1e12, _oR(meta, id), 1e18);
 
         (uint256 rPooled, uint256 fPooled) = meta.addDepth(id, ADD);
         MetaVifi.Currency memory c = meta.currency(id);
@@ -205,7 +205,7 @@ contract DepthTest is ForkFixture {
     function test_addDepth_doesNotMoveNavL() public {
         bytes32 id = _genesis();
         uint256 nav = meta.navL();
-        assertEq(meta.oR(id), meta.pR(id), "the POC sits at O_R = P_R, which is why this is exact");
+        assertEq(_oR(meta, id), meta.pR(id), "the POC sits at O_R = P_R, which is why this is exact");
 
         meta.addDepth(id, ADD);
 
@@ -238,7 +238,7 @@ contract DepthTest is ForkFixture {
     function test_addDepth_movesSupplyByTheMintLegAlone() public {
         bytes32 id = _genesis();
         (uint256 sR, uint256 sF) = _supplies(id);
-        uint256 oR = meta.oR(id);
+        uint256 oR = _oR(meta, id);
 
         meta.addDepth(id, ADD);
         (uint256 sR2, uint256 sF2) = _supplies(id);
@@ -258,12 +258,12 @@ contract DepthTest is ForkFixture {
     function test_addDepth_pushesTheWholeMintWhileTheFiatIsInSurplus() public {
         bytes32 id = _genesis();
         uint256 parkedRBefore = meta.currency(id).zR;
-        assertLe(meta.rho(id), meta.oR(id), "the fixture is in the fiat-surplus arm");
+        assertLe(meta.rho(id), _oR(meta, id), "the fixture is in the fiat-surplus arm");
 
         (uint256 rPooled, uint256 fPooled) = meta.addDepth(id, ADD);
 
         assertEq(rPooled, ADD * 1e12, "the R leg bound: the whole mint's R went in");
-        assertLt(fPooled, Math.mulDiv(ADD * 1e12, meta.oR(id), 1e18), "the fiat leg did not");
+        assertLt(fPooled, Math.mulDiv(ADD * 1e12, _oR(meta, id), 1e18), "the fiat leg did not");
         assertEq(meta.currency(id).zR, parkedRBefore, "and the R already parked was not swept in with it");
     }
 
