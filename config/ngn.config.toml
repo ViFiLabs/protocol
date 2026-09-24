@@ -1,7 +1,7 @@
-# NGN — one ViFi Fiat Entity (VFE), as `script/03_CreateCurrency.s.sol` registers it.
+# NGN — one Virtual Fiat Environment (VFE), as `script/03_CreateCurrency.s.sol` registers it.
 #
 # One file per currency, covering every chain. A second currency is a sibling file
-# plus a sibling `04_Create<Xxx>.s.sol`, never a flag on this one.
+# registered by the same `03_CreateCurrency` script, never a flag on this one.
 #
 # CHAIN ID IS A KEY IN HERE. What a currency pairs against differs by chain — the
 # rwaFiat leg, its oracle, and the premium derived from that oracle — so those live
@@ -75,6 +75,19 @@ issuer = "0x217dfcc83d0a1f691f6deb4ea159f1460cecb9e6"
 # the band is one whose rule door is either dead or standing open from birth.
 theta_min = "50000000000000000"
 
+# The rwaFiat leg's own ERC-20 metadata, read by the testnet mock deploys
+# (`00_SepoliaMocks`, `00_SepoliaFiat`). A real chain's token carries its own name, symbol and
+# decimals; this is what the mock is deployed with, so the deploy takes no metadata arguments.
+#
+# ANY WIDTH UP TO 18 IS VALID. `SSAMMHook` freezes `10 ** (18 - decimals)` for the leg when the
+# pool binds and refuses above 18 (`UnsupportedDecimals`); that frozen scale is what the ssAMM
+# books forever, and the Issuer's seed leg is `W_F / 10 ** (18 - decimals)` units of this token.
+# Match the production wrapped fiat (cNGN is 6 dp), never the 18 dp the FT is minted at.
+[currency.rwaFiat]
+name = "cNGN"
+symbol = "cNGN"
+decimals = 6
+
 [currency.genesis]
 # `Delta^gen_U`, USDC 6 dp. Drawn in full out of `MetaVifi`'s float by
 # `registerCurrency`, so the float must already hold at least this much plus the
@@ -134,27 +147,20 @@ tick_spacing = 60
 # ------------------------------------------------------------------------------
 # Per chain: what this currency pairs against, keyed by chain id.
 #
-#   rwa      the rwaFiat leg, the fiat the Issuer mints (6 dp for cNGN: the ssAMM
-#            scales it by `10 ** (18 - decimals)`, so a stand-in must match)
-#   oracle   the NGN/USD aggregator `ChainlinkRateSource` is built over (USD per
-#            NGN, 8 dp)
-#   premium  `I_R`, the PARALLEL-market premium, WAD, strictly > 0. NOT a
-#            fraction: a rate in `O_R`'s units (fiat per USD), added to it — the
-#            vpAMM opens at `O_R + I_R` (`GenesisMath` header; canon Definition
-#            10). Per chain because it is derived from that chain's oracle, and a
-#            stale premium is a mispriced genesis, not an error anything catches.
-#            RE-DERIVE IT AGAINST THE LIVE ORACLE BEFORE BROADCASTING.
-#
-# THE PREMIUM'S HARD CEILING IS `GenesisMath.Infeasible`, canon's Proposition
-# 7(iii): at `zeta = 0.5` and `iota = 0.1` the constraint `Z_F >= 0` reduces to
-# `I_R <= (2/3) * O_R`. Above it `createCurrency` reverts before any token is
-# deployed.
+#   rwa          the rwaFiat leg, the fiat the Issuer mints (6 dp for cNGN: the ssAMM
+#                scales it by `10 ** (18 - decimals)`, so a stand-in must match)
+#   oracle       the NGN/USD aggregator `ChainlinkRateSource` is built over (USD per
+#                NGN, 8 dp)
+#   oracle_open  the TESTNET mock's opening answer, USD per NGN at 8 dp; absent on a
+#                real-feed chain. `00_SepoliaMocks` opens the feed at it.
+#   premium      `I_R`, the parallel premium, WAD, strictly > 0, in `O_R`'s units and
+#                applied to THIS chain's live `O_R`; the vpAMM opens at `O_R + I_R`.
+#                Re-derive it against that chain's oracle before broadcasting.
 # ------------------------------------------------------------------------------
 
 # Base mainnet. `rwa` and `oracle` are `src/Addresses.sol`'s `CNGN` and
 # `NGN_USD_FEED`, where the evidence for each is recorded. The premium is `O_R / 20`
-# (5%) off the feed's answer at `Addresses.FORK_BLOCK`: 75018 at 8 dp, so
-# `O_R = 1e26 / 75018 = 1333013410114905755951`.
+# (5%) off the feed's answer at `Addresses.FORK_BLOCK`: 75018 at 8 dp.
 [currency.8453]
 rwa = "0x46C85152bFe9f96829aA94755D9f915F9B10EF5F"
 oracle = "0xdfbb5Cbc88E382de007bfe6CE99C388176ED80aD"
@@ -162,10 +168,10 @@ premium = "66650670505745287797"
 
 # Base Sepolia, which has neither a usable cNGN nor an NGN/USD feed: both are the
 # `00_SepoliaMocks` deployment (`broadcast/00_SepoliaMocks.s.sol/84532/run-latest.json`),
-# `MockFiat` and `MockAggregator`. The premium is `O_R / 20` off the mock's opening
-# answer, 75576 at 8 dp, so `O_R = 1e26 / 75576 = 1323171377156769344765`. Redeploy
-# the mocks, or retune the answer, and both addresses and the premium change here.
+# `MockFiat` and `MockAggregator`, opened at `oracle_open` below. Its premium is that
+# answer's `O_R / 20`.
 [currency.84532]
 rwa = "0x40177725C6a68f33F483D1D702aC4aA6A9c0BFa2"
 oracle = "0xeeaF87f4f73c22ea2897D566A1DC8F3d1c3Ea6AF"
+oracle_open = 75576
 premium = "66158568857838467238"

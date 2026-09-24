@@ -1,0 +1,69 @@
+# COP - one Virtual Fiat Environment (VFE). Read by `script/03_CreateCurrency.s.sol` and the mock
+# deploys: `make create-currency CURRENCY=cop`, `make deploy-currency-mocks CURRENCY=cop`.
+#
+# Same schema as `config/ngn.config.toml`, which documents every key in full; the comments here
+# cover only what differs. A `[currency.<chainId>]` table is required for every chain the
+# currency runs on, and a chain without one is refused before anything deploys.
+#
+# HAND-EDITED AND READ-ONLY TO SCRIPTS (`vm.writeToml` strips comments), and large integers are
+# quoted decimal strings (TOML's `i64` cannot hold a WAD).
+
+[currency]
+# The fiat code, and the whole of the currency's identity: both legs' ERC-20 metadata derives from
+# it (`FT-COP`/`COPV`, `RT-COP`/`rCOPV`) and it is the registry key, `keccak256(bytes(code))`.
+currency_name = "COP"
+
+# The Issuer (canon's `W_F` recipient, D15), and the only address that may call
+# `seedCurrencyStableLeg`. PLACEHOLDER - the deployer's own address; replace it before a broadcast.
+issuer = "0x217dfcc83d0a1f691f6deb4ea159f1460cecb9e6"
+
+# `theta_min`, this currency's exit-depth floor, WAD; `config/ngn.config.toml` documents it in
+# full. 5%, the provisional figure the suite exercises, inside `config.toml`'s `[termination]` band.
+theta_min = "50000000000000000"
+
+# The rwaFiat leg's ERC-20 metadata, used by the testnet mock deploy. Any width up to 18 is valid
+# (`SSAMMHook` freezes `10 ** (18 - decimals)` and refuses above); set it to cCOP's own when that
+# token is verified. 6 dp is the deployed Sepolia mock's width.
+[currency.rwaFiat]
+name = "cCOP"
+symbol = "cCOP"
+decimals = 6
+
+[currency.genesis]
+# `Delta^gen_U`, USDC 6 dp, drawn in full out of the float by `registerCurrency`.
+provision = 100_000_000_000
+
+# `zeta`, WAD in [0, 1); opens the reserve ratio at `RR = 1/(1-zeta)` = 2.
+buffer = "500000000000000000"
+
+[currency.fee]
+# `gamma`, WAD, zero: the POC is fee-free except `test/Fees.t.sol`. `alpha` in bps is inert here.
+gamma = "0"
+alpha_bps = 10_000
+
+[currency.ssamm]
+# `A^ss`, the stableswap amplification (`0 < A < 1_000_000`). `f^ss` MUST BE ZERO.
+amplification = 1_000
+fee = 0
+
+[currency.vpamm]
+# `vpamm.fee` MUST BE ZERO. `tick_spacing` is free; 60 is what every fixture opens with.
+fee = 0
+tick_spacing = 60
+
+# Base Sepolia: the pair `make deploy-currency-mocks CURRENCY=cop` deploys and records here (there
+# is no COP mock in `00_SepoliaMocks`). The feed opens at `oracle_open`; the premium is that
+# answer's `I_R = O_R / 20`, with `O_R = 1e26 / oracle_open` (fiat per USD, WAD). Source: official
+# central bank rate, 3,169.53 COP/USD; re-derive both if it moves. `GenesisMath.Infeasible` bounds
+# `I_R <= (2/3) * O_R` at zeta = 0.5.
+[currency.84532]
+rwa = "0x6EB607629BB014C5E00ef620FA33f1B1347B9739"
+oracle = "0xe5826Aa81ebd09e966A679E7a49e03e059E231CF"
+oracle_open = 31550
+premium = "158478605388272583201"
+
+# Base mainnet: add a table once the cCOP token and the COP/USD feed are verified against their
+# explorers and recorded in `src/Addresses.sol`. `03_CreateCurrency` refuses this chain until then.
+# [currency.8453]
+# rwa = "..."
+# oracle = "..."

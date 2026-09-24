@@ -228,9 +228,9 @@ library Deploy {
     /// @dev CURRENCY-AGNOSTIC: every currency file shares one schema (`[currency]` and its
     /// subtables), so one resolver serves NGN and any sibling `config/<xxx>.config.toml`.
     /// @dev `rateSource` and `ssammHook` are ARGUMENTS because the deploy produces both (the
-    /// rate source over `resolveCurrencyOracle`'s aggregator, the hook at a mined salt). The
-    /// rwaFiat leg and the premium come from the `[currency.<chainId>]` table, the part of a
-    /// currency that differs by chain; everything else is shared across chains.
+    /// rate source over `resolveCurrencyOracle`'s aggregator, the hook at a mined salt). Only
+    /// the rwaFiat leg comes from the `[currency.<chainId>]` table; `premium` and `oracle_open`
+    /// are read from that same table, and everything else is shared across chains.
     function resolveCurrency(string memory toml, uint256 chainId, address rateSource_, address ssammHook_)
         internal
         view
@@ -271,6 +271,37 @@ library Deploy {
     /// registration parameters can name it.
     function resolveCurrencyOracle(string memory toml, uint256 chainId) internal view returns (address) {
         return toml.readAddress(string.concat(_currencyChainTable(toml, chainId), ".oracle"));
+    }
+
+    /// @notice The answer the currency's testnet mock oracle opens at, USD per fiat unit at 8 dp,
+    /// from this chain's `[currency.<chainId>].oracle_open`.
+    /// @dev TESTNET-ONLY, AND ONLY THE MOCK DEPLOYS READ IT (`00_SepoliaMocks`,
+    /// `00_SepoliaFiat`). It is per chain because it pairs with that chain's oracle: a real-feed
+    /// chain carries no such key, and the mock opener is the only caller. Refused at zero or
+    /// below: a non-positive answer reverts `ChainlinkRateSource.BadRate`, which would surface at
+    /// `createCurrency` rather than at the mock that caused it.
+    function resolveOracleOpen(string memory toml, uint256 chainId) internal view returns (int256 open) {
+        open = toml.readInt(string.concat(_currencyChainTable(toml, chainId), ".oracle_open"));
+        require(open > 0, "oracle_open");
+    }
+
+    /// @notice The rwaFiat leg's ERC-20 metadata for whichever VFE `toml` describes, from the
+    /// currency-global `[currency.rwaFiat]` table.
+    /// @dev READ BY THE TESTNET MOCK DEPLOYS, so the mock's name, symbol and width come from the
+    /// currency file rather than from a Makefile argument. The width is bounded where the ssAMM's
+    /// `10 ** (18 - decimals)` scale is sized: zero, or a value solc cannot hold, seeds the stable
+    /// pool at the wrong price.
+    function resolveRwaFiatMeta(string memory toml)
+        internal
+        view
+        returns (string memory name, string memory symbol, uint8 decimals)
+    {
+        name = toml.readString(".currency.rwaFiat.name");
+        symbol = toml.readString(".currency.rwaFiat.symbol");
+        uint256 dp = toml.readUint(".currency.rwaFiat.decimals");
+        require(dp > 0 && dp <= 18, "fiat decimals");
+        // forge-lint: disable-next-line(unsafe-typecast) , guarded to [1, 18] above
+        decimals = uint8(dp);
     }
 
     /// @dev The `[currency.<chainId>]` table's key path, refused by name when the currency has

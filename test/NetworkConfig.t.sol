@@ -28,15 +28,19 @@ contract NetworkConfigWrapper {
     function resolveCurrencyOracle(string memory toml, uint256 chainId) external view returns (address) {
         return Deploy.resolveCurrencyOracle(toml, chainId);
     }
+
+    function resolveOracleOpen(string memory toml, uint256 chainId) external view returns (int256) {
+        return Deploy.resolveOracleOpen(toml, chainId);
+    }
 }
 
 /// @notice The per-network config, the one rule every chain-varying protocol address resolves
 /// by, and the chain tables of the committed currency file. No fork, no RPC.
 /// @dev WHAT THIS PINS AND WHAT IT CANNOT. It pins which constant each network selects, every
-/// branch of `resolve`, and which `rwa` / `oracle` / `premium` the currency file carries per
-/// chain. It cannot pin that those addresses hold code on the live chain; that is
-/// `test/Addresses.t.sol` and `test/Sepolia.t.sol` on forks, and the scripts' own code checks
-/// before a broadcast.
+/// branch of `resolve`, and which `rwa` / `oracle` the currency file carries per chain, plus the
+/// per-chain `oracle_open` and `premium`. It cannot pin that those addresses hold code on
+/// the live chain; that is `test/Addresses.t.sol` and `test/Sepolia.t.sol` on forks, and the
+/// scripts' own code checks before a broadcast.
 contract NetworkConfigTest is Test {
     string internal constant CURRENCY_CONFIG_PATH = "config/ngn.config.toml";
 
@@ -114,7 +118,6 @@ contract NetworkConfigTest is Test {
         ViFiFactory.CurrencyParams memory p = wrapper.resolveCurrency(currencyToml, Addresses.BASE);
         assertEq(p.rwaFiat, Addresses.CNGN, "rwa is cNGN");
         assertEq(wrapper.resolveCurrencyOracle(currencyToml, Addresses.BASE), Addresses.NGN_USD_FEED, "oracle");
-        assertEq(p.premium, 66_650_670_505_745_287_797, "premium off the FORK_BLOCK answer");
     }
 
     function test_resolveCurrency_baseSepoliaTableIsTheMocks() public view {
@@ -125,21 +128,27 @@ contract NetworkConfigTest is Test {
             0xeeaF87f4f73c22ea2897D566A1DC8F3d1c3Ea6AF,
             "oracle is the MockAggregator"
         );
-        assertEq(p.premium, uint256(1e26) / 75_576 / 20, "premium off the mock's opening answer");
     }
 
-    /// @dev Everything outside `[currency.<chainId>]` is the currency itself, identical on every
-    /// chain; only the pairing and the premium derived from it differ.
-    function test_resolveCurrency_sharedKeysAgreeAcrossChains() public view {
+    /// @dev `premium` and `oracle_open` are per chain, keys in each `[currency.<chainId>]` table: a
+    /// chain's premium is stated against that chain's own oracle, so the two tables need not agree.
+    /// The Sepolia premium is `O_R / 20` off its `oracle_open`; the mainnet premium is derived off
+    /// the live feed instead, so it is pinned as its own value.
+    function test_resolveCurrency_rateKeysArePerChain() public view {
         ViFiFactory.CurrencyParams memory base = wrapper.resolveCurrency(currencyToml, Addresses.BASE);
         ViFiFactory.CurrencyParams memory sepolia = wrapper.resolveCurrency(currencyToml, Addresses.BASE_SEPOLIA);
         assertEq(base.code, "NGN", "the code both legs and the id are derived from");
-        assertEq(base.code, sepolia.code, "code");
         assertEq(base.issuer, sepolia.issuer, "issuer");
         assertEq(base.provision, sepolia.provision, "provision");
         assertEq(base.buffer, sepolia.buffer, "buffer");
         assertEq(base.ssammA, sepolia.ssammA, "A");
         assertEq(base.vpammTickSpacing, sepolia.vpammTickSpacing, "tick spacing");
+        assertEq(base.premium, 66_650_670_505_745_287_797, "the mainnet premium is its own stated value");
+        assertEq(
+            sepolia.premium,
+            uint256(1e26) / uint256(wrapper.resolveOracleOpen(currencyToml, Addresses.BASE_SEPOLIA)) / 20,
+            "the Sepolia premium is O_R / 20 off that chain's oracle_open"
+        );
     }
 
     function test_resolveCurrency_refusesAChainWithNoTable() public {
