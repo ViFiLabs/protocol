@@ -405,9 +405,9 @@ contract FactoryTest is ForkFixture {
     /// `2*O_R` against `FMR`, measured by mutation.
     function test_createCurrency_opensTheVpammAtTheParallelPrice() public {
         bytes32 id = _createNgn();
-        assertApproxEqRel(meta.rho(id), PREMIUM, 1e15, "rho == I_R, not O_R");
-        assertApproxEqRel(meta.pR(id), _oR(meta, id), 1e15, "P_R == O_R from the token supplies");
-        assertApproxEqRel(meta.dMark(id), _oR(meta, id) + PREMIUM, 1e15, "D == FMR");
+        assertApproxEqRel(_rho(meta, id), PREMIUM, 1e15, "rho == I_R, not O_R");
+        assertApproxEqRel(_pR(meta, id), _oR(meta, id), 1e15, "P_R == O_R from the token supplies");
+        assertApproxEqRel(_dMark(meta, id), _oR(meta, id) + PREMIUM, 1e15, "D == FMR");
     }
 
     /// @dev `rho == I_R` alone does NOT pin the pool's orientation: `_sqrtPriceX96` and
@@ -570,7 +570,7 @@ contract FactoryTest is ForkFixture {
         bytes32 id = _createNgn();
         GenesisMath.Genesis memory g =
             GenesisMath.construct(PROVISION_WAD, meta.currency(id).genesisOr, PREMIUM, BUFFER);
-        uint256 issuerLeg = Math.mulDiv(g.wF, 1e18, meta.dMark(id)) / 1e12;
+        uint256 issuerLeg = Math.mulDiv(g.wF, 1e18, _dMark(meta, id)) / 1e12;
 
         emit log_named_uint("navL() before the construction", floatBefore);
         emit log_named_uint("navL() after ", meta.navL());

@@ -2,7 +2,12 @@
 pragma solidity 0.8.30;
 
 import {IViFiLens} from "src/interfaces/IViFiLens.sol";
+import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
 import {MetaVifi, USDC_TO_WAD} from "src/MetaVifi.sol";
+import {IPoolManager} from "v4-core/src/interfaces/IPoolManager.sol";
+import {StateLibrary} from "v4-core/src/libraries/StateLibrary.sol";
+import {PoolKey} from "v4-core/src/types/PoolKey.sol";
+import {PoolIdLibrary} from "v4-core/src/types/PoolId.sol";
 import {ViFiLensStorage} from "src/ViFiLensStorage.sol";
 
 /*
@@ -17,6 +22,9 @@ __      ___ ______ _   _
 /// @notice The canonical read lens: named getters over the core's own public
 /// surface. Writes nothing, trusts nothing, assumes no storage layout.
 contract ViFiLens is ViFiLensStorage, IViFiLens {
+    using PoolIdLibrary for PoolKey;
+    using StateLibrary for IPoolManager;
+    uint256 private constant Q96 = 1 << 96;
     constructor(MetaVifi _core) ViFiLensStorage(_core) {}
 
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
@@ -65,5 +73,54 @@ contract ViFiLens is ViFiLensStorage, IViFiLens {
     /// @inheritdoc IViFiLens
     function oR(bytes32 id) external view returns (uint256) {
         return i_core.currency(id).rateSource.rate();
+    }
+
+    /// @inheritdoc IViFiLens
+    /// @dev Restated here rather than read from the core, which no longer exposes it. The read
+    /// layer owns the ratio now, and `test/ViFiLens.t.sol` pins it against the fixture's own copy.
+    function pR(bytes32 id) external view returns (uint256) {
+        MetaVifi.Currency memory c = i_core.currency(id);
+        return Math.mulDiv(c.ft.totalSupply(), 1e18, c.rt.totalSupply());
+    }
+
+    /// @inheritdoc IViFiLens
+    function rho(bytes32 id) external view returns (uint256) {
+        MetaVifi.Currency memory c = i_core.currency(id);
+        (uint160 sqrtPriceX96,,,) = i_core.poolManager().getSlot0(c.vpammKey.toId());
+        uint256 priceX96 = Math.mulDiv(sqrtPriceX96, sqrtPriceX96, Q96);
+        uint256 raw = Math.mulDiv(priceX96, 1e18, Q96); // amount1 per amount0, WAD
+        return c.ftIsCurrency0 ? (1e36 / raw) : raw;
+    }
+
+    /// @inheritdoc IViFiLens
+    function dMark(bytes32 id) external view returns (uint256) {
+        MetaVifi.Currency memory c = i_core.currency(id);
+        return Math.mulDiv(c.ft.totalSupply(), 1e18, c.rt.totalSupply()) + _rho(c);
+    }
+
+    /// @inheritdoc IViFiLens
+    function rr(bytes32 id) external view returns (uint256) {
+        MetaVifi.Currency memory c = i_core.currency(id);
+        uint256 sR = c.rt.totalSupply() / USDC_TO_WAD;
+        if (sR == 0) return type(uint256).max;
+        return Math.mulDiv(c.sU, 1e18, sR);
+    }
+
+    /// @dev One `slot0` read, shared by `rho` and `dMark`.
+    function _rho(MetaVifi.Currency memory c) private view returns (uint256) {
+        (uint160 sqrtPriceX96,,,) = i_core.poolManager().getSlot0(c.vpammKey.toId());
+        uint256 priceX96 = Math.mulDiv(sqrtPriceX96, sqrtPriceX96, Q96);
+        uint256 raw = Math.mulDiv(priceX96, 1e18, Q96);
+        return c.ftIsCurrency0 ? (1e36 / raw) : raw;
+    }
+
+    /// @inheritdoc IViFiLens
+    function isPausedGlobal() external view returns (bool) {
+        return block.timestamp < i_core.pausedUntil();
+    }
+
+    /// @inheritdoc IViFiLens
+    function isPaused(bytes32 id) external view returns (bool) {
+        return block.timestamp < i_core.pausedUntil() || block.timestamp < i_core.pausedUntilOf(id);
     }
 }

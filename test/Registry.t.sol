@@ -4,6 +4,7 @@ pragma solidity 0.8.30;
 import {ForkFixture} from "./ForkFixture.sol";
 import {Addresses} from "src/Addresses.sol";
 import {MetaVifi} from "src/MetaVifi.sol";
+import {ViFiLens} from "src/ViFiLens.sol";
 
 /// @notice Guards for the once-only Admin-gated `factory` pointer, plus the registry's own
 /// not-found behavior. No currency is ever registered here, so there is no onlyFactory-gated
@@ -74,14 +75,21 @@ contract RegistryTest is ForkFixture {
     function test_idViews_revertForUnregisteredId() public {
         bytes32 id = keccak256("NGN");
 
-        vm.expectRevert(abi.encodeWithSelector(MetaVifi.UnknownCurrency.selector, id));
-        metaVifi.pR(id);
+        // The ratios live on the lens now, so the refusals are the lens's to make: it reads the
+        // entry, and an unregistered id reverts out of `_currency` before any arithmetic.
+        ViFiLens lens = new ViFiLens(metaVifi);
 
         vm.expectRevert(abi.encodeWithSelector(MetaVifi.UnknownCurrency.selector, id));
-        metaVifi.rho(id);
+        lens.pR(id);
 
         vm.expectRevert(abi.encodeWithSelector(MetaVifi.UnknownCurrency.selector, id));
-        metaVifi.dMark(id);
+        lens.rho(id);
+
+        vm.expectRevert(abi.encodeWithSelector(MetaVifi.UnknownCurrency.selector, id));
+        lens.dMark(id);
+
+        vm.expectRevert(abi.encodeWithSelector(MetaVifi.UnknownCurrency.selector, id));
+        lens.rr(id);
 
         vm.expectRevert(abi.encodeWithSelector(MetaVifi.UnknownCurrency.selector, id));
         metaVifi.currency(id);

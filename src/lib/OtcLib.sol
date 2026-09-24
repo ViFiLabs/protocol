@@ -34,9 +34,13 @@ library OtcLib {
     /// @notice Sets the Allocator's premium limit, in `O_R`'s units.
     /// @dev Strictly positive, which is canon's one hard limit: a zero premium would route on
     /// `O_R` alone and hand the market the oracle rate.
-    function setLimit(mapping(bytes32 => IMetaVifi.OtcState) storage otcOf, bytes32 ccy, uint256 premiumLimit)
-        external
-    {
+    function setLimit(
+        mapping(bytes32 => IMetaVifi.OtcState) storage otcOf,
+        mapping(bytes32 => MetaVifi.Currency) storage currencies,
+        bytes32 ccy,
+        uint256 premiumLimit
+    ) external {
+        CoreLib.currency(currencies, ccy); // an unregistered id is refused by name
         if (premiumLimit == 0) revert MetaVifi.OtcPremiumNotPositive();
         if (premiumLimit > type(uint128).max) revert MetaVifi.OtcPremiumTooLarge(premiumLimit);
         // forge-lint: disable-next-line(unsafe-typecast) , the guard above proves the value fits uint128
@@ -50,10 +54,12 @@ library OtcLib {
     /// could only go stale. `MAX_OTC_FLOOR` is the compiled cap.
     function setFloors(
         mapping(bytes32 => IMetaVifi.OtcState) storage otcOf,
+        mapping(bytes32 => MetaVifi.Currency) storage currencies,
         bytes32 ccy,
         uint256 floorZF,
         uint256 floorZR
     ) external {
+        CoreLib.currency(currencies, ccy); // an unregistered id is refused by name
         if (floorZF > MAX_OTC_FLOOR) revert MetaVifi.OtcFloorTooHigh(floorZF, MAX_OTC_FLOOR);
         if (floorZR > MAX_OTC_FLOOR) revert MetaVifi.OtcFloorTooHigh(floorZR, MAX_OTC_FLOOR);
         // forge-lint: disable-next-line(unsafe-typecast) , the guard above proves the value fits uint128
@@ -77,7 +83,7 @@ library OtcLib {
     function tryForward(
         mapping(bytes32 => IMetaVifi.OtcState) storage otcOf,
         mapping(bytes32 => uint256) storage rentPerShare,
-        MetaVifi.Currency storage c,
+        mapping(bytes32 => MetaVifi.Currency) storage currencies,
         bytes32 ccy,
         IERC20 usdc,
         uint256 usdIn,
@@ -86,6 +92,7 @@ library OtcLib {
         IMetaVifi.OtcState memory o = otcOf[ccy];
         if (o.premiumLimit == 0) return (false, 0);
 
+        MetaVifi.Currency storage c = CoreLib.currency(currencies, ccy);
         uint256 p = c.rateSource.rate() + o.premiumLimit;
         if (p <= CoreLib.pR(c)) return (false, 0);
 
@@ -130,13 +137,14 @@ library OtcLib {
     function tryReverse(
         mapping(bytes32 => IMetaVifi.OtcState) storage otcOf,
         mapping(bytes32 => uint256) storage rentPerShare,
-        MetaVifi.Currency storage c,
+        mapping(bytes32 => MetaVifi.Currency) storage currencies,
         bytes32 ccy,
         uint256 fiatIn
     ) external returns (bool routed, uint256 usdcOut, uint256 fee) {
         IMetaVifi.OtcState memory o = otcOf[ccy];
         if (o.premiumLimit == 0) return (false, 0, 0);
 
+        MetaVifi.Currency storage c = CoreLib.currency(currencies, ccy);
         uint256 p = c.rateSource.rate() + o.premiumLimit;
         if (p >= CoreLib.pR(c)) return (false, 0, 0);
 

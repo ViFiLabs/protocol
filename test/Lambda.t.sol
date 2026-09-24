@@ -151,7 +151,7 @@ contract LambdaTest is ForkFixture {
     /// below compares against this rather than against a second copy of `lambda`'s own
     /// arithmetic, so the tests cross two code paths instead of restating one.
     function _fr(bytes32 id) internal view returns (uint256) {
-        return Math.mulDiv(meta.pR(id), 1e18, _oR(meta, id));
+        return Math.mulDiv(_pR(meta, id), 1e18, _oR(meta, id));
     }
 
     /// @dev Canon's `Delta^cap_U = C_U/(lambda-1)` (`core-maths.md:231`), the trade size at
@@ -184,7 +184,7 @@ contract LambdaTest is ForkFixture {
     function test_lambda_isOneAtParity() public {
         bytes32 id = _genesis();
 
-        assertEq(meta.pR(id), INIT_RATE, "genesis opens the protocol rate exactly on the oracle");
+        assertEq(_pR(meta, id), INIT_RATE, "genesis opens the protocol rate exactly on the oracle");
         assertEq(_oR(meta, id), INIT_RATE, "and the oracle has not moved");
         assertEq(_fr(id), 1e18, "so FR is exactly one");
         assertEq(meta.lambda(id), 1e18, "and lambda with it (I1's equality case)");
@@ -199,7 +199,7 @@ contract LambdaTest is ForkFixture {
         bytes32 id = _genesis();
         src.setRate(DEVALUED_RATE);
 
-        assertGt(_oR(meta, id), meta.pR(id), "the fixture is devaluing: the oracle is above the protocol rate");
+        assertGt(_oR(meta, id), _pR(meta, id), "the fixture is devaluing: the oracle is above the protocol rate");
         assertEq(meta.lambda(id), 0.5e18, "lambda is FR = P_R/O_R = 1/2");
         assertEq(meta.lambda(id), _fr(id), "and it is FR, computed off the two views independently");
     }
@@ -216,7 +216,7 @@ contract LambdaTest is ForkFixture {
         bytes32 id = _genesis();
         src.setRate(STRENGTHENED_RATE);
 
-        assertLt(_oR(meta, id), meta.pR(id), "the fixture is strengthening: the oracle is below the protocol rate");
+        assertLt(_oR(meta, id), _pR(meta, id), "the fixture is strengthening: the oracle is below the protocol rate");
         assertEq(meta.lambda(id), 2e18, "lambda is FR = P_R/O_R = 2");
         assertEq(meta.lambda(id), _fr(id), "and it is FR, computed off the two views independently");
     }
@@ -245,7 +245,7 @@ contract LambdaTest is ForkFixture {
     /// forge-config: default.fuzz.runs = 32
     function test_fuzz_lambda_obeysI1SameSideCoupling(uint256 rate) public {
         bytes32 id = _genesis();
-        uint256 protocolRate = meta.pR(id);
+        uint256 protocolRate = _pR(meta, id);
         rate = bound(rate, protocolRate / 1_000, protocolRate * 1_000);
         src.setRate(rate);
 
@@ -376,12 +376,12 @@ contract LambdaTest is ForkFixture {
     function test_expansion_movesTheProtocolRateTowardTheOracle() public {
         bytes32 id = _genesis();
         src.setRate(DEVALUED_RATE);
-        uint256 before = meta.pR(id);
+        uint256 before = _pR(meta, id);
 
         _expansion(id, EXPAND_IN, makeAddr("user"));
 
-        assertGt(meta.pR(id), before, "P_R rose toward the oracle");
-        assertLt(meta.pR(id), _oR(meta, id), "and did not overshoot it");
+        assertGt(_pR(meta, id), before, "P_R rose toward the oracle");
+        assertLt(_pR(meta, id), _oR(meta, id), "and did not overshoot it");
         assertLt(meta.lambda(id), 1e18, "lambda is still below par, having only partly closed the gap");
         assertGt(meta.lambda(id), 0.5e18, "but nearer to it than the 1/2 it started at");
     }
@@ -407,14 +407,14 @@ contract LambdaTest is ForkFixture {
 
         MetaVifi.Currency memory before = meta.currency(id);
         uint256 wFBefore = before.ft.totalSupply() - before.ft.balanceOf(Addresses.POOL_MANAGER) - before.zF;
-        uint256 navUBefore = Math.mulDiv(wFBefore, 1e18, meta.dMark(id)) / 1e12;
+        uint256 navUBefore = Math.mulDiv(wFBefore, 1e18, _dMark(meta, id)) / 1e12;
         uint256 navBefore = meta.navL();
 
         _expansion(id, EXPAND_IN, makeAddr("user"));
 
         MetaVifi.Currency memory c = meta.currency(id);
         uint256 wFAfter = c.ft.totalSupply() - c.ft.balanceOf(Addresses.POOL_MANAGER) - c.zF;
-        uint256 navUAfter = Math.mulDiv(wFAfter, 1e18, meta.dMark(id)) / 1e12;
+        uint256 navUAfter = Math.mulDiv(wFAfter, 1e18, _dMark(meta, id)) / 1e12;
 
         emit log_named_uint("lambda            ", meta.lambda(id));
         emit log_named_uint("navL() before     ", navBefore);
@@ -675,7 +675,7 @@ contract LambdaTest is ForkFixture {
         assertGt(threshold, 4, "the fixture's book is large enough for the boundary to have room either side");
 
         // A dust refill: `lambda = 1/2` at twice `P_R`, so half of what goes in stays.
-        src.setRate(meta.pR(id) * 2);
+        src.setRate(_pR(meta, id) * 2);
         _refill(id, threshold); // -> C_U ~ threshold/2, under the boundary
         src.setRate(SUBSIDY_RATE);
         assertGt(_cU(meta, id), 0, "the purse is no longer empty");
@@ -683,7 +683,7 @@ contract LambdaTest is ForkFixture {
         assertEq(meta.lambda(id), 1e18, "so the pause is still armed -- a tolerance, not a trigger");
 
         // And a real one, four times the boundary.
-        src.setRate(meta.pR(id) * 2);
+        src.setRate(_pR(meta, id) * 2);
         _refill(id, threshold * 8);
         src.setRate(SUBSIDY_RATE);
         assertGt(_cU(meta, id), threshold, "the purse is funded again");

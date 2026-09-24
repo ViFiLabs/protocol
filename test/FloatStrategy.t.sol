@@ -101,11 +101,11 @@ contract FloatStrategyTest is ForkFixture {
     /// The FORMULA is written out here rather than called on the core: `MetaVifi` exposes no
     /// id-taking `vF`, and a test that asked the contract for the formula it is checking would
     /// agree with it however wrong it was. The independence is partial and worth stating: `D`
-    /// itself still comes from `metaVifi.dMark(id)` below, so this helper checks the shape of the
+    /// itself still comes from `_dMark(metaVifi, id)` below, so this helper checks the shape of the
     /// mark, not the denominator. `dMark`'s own correctness is pinned separately against
     /// reconstructed genesis numbers, which is what stops the two agreeing vacuously.
     function _markFiat(bytes32 id, uint256 fiat) internal view returns (uint256) {
-        return Math.mulDiv(fiat, 1e18, metaVifi.dMark(id)) / 1e12;
+        return Math.mulDiv(fiat, 1e18, _dMark(metaVifi, id)) / 1e12;
     }
 
     /// @dev `V_F(W_F)`, USDC 6 dp: the Issuer's genesis leg, value that genuinely leaves

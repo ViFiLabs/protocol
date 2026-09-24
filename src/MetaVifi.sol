@@ -1292,8 +1292,7 @@ contract MetaVifi is IMetaVifi {
         // branch is internal; the user never chooses the door, and a false return is the normal
         // path's.
         {
-            (bool routed, uint256 otcOut) =
-                OtcLib.tryForward(otcOf, rentPerShare, _currency(id), id, usdc, usdcIn, to);
+            (bool routed, uint256 otcOut) = OtcLib.tryForward(otcOf, rentPerShare, currencies, id, usdc, usdcIn, to);
             if (routed) return otcOut;
         }
 
@@ -1405,8 +1404,7 @@ contract MetaVifi is IMetaVifi {
         // FMR is strictly BELOW `P_R`, and the normal buy-back runs otherwise. The USD leg stays
         // here because the payout may need the venue.
         {
-            (bool routed, uint256 otcOut,) =
-                OtcLib.tryReverse(otcOf, rentPerShare, _currency(id), id, exitF);
+            (bool routed, uint256 otcOut,) = OtcLib.tryReverse(otcOf, rentPerShare, currencies, id, exitF);
             if (routed) {
                 _bookFriction(_fund(otcOut));
                 usdc.safeTransfer(to, otcOut);
@@ -1841,8 +1839,7 @@ contract MetaVifi is IMetaVifi {
     /// that the effective FMR is derived from, and the rate a routed fill executes at.
     /// @dev The whole surface is in `OtcLib`; the core keeps the gate and a forwarder.
     function setOtcPremiumLimit(bytes32 ccy, uint256 premiumLimit) external notTerminated(ccy) onlyGovernance {
-        _currency(ccy);
-        OtcLib.setLimit(otcOf, ccy, premiumLimit);
+        OtcLib.setLimit(otcOf, currencies, ccy, premiumLimit);
     }
 
     /// @notice Sets the Curator's parked-book floors for one currency, as fractions of the
@@ -1854,8 +1851,7 @@ contract MetaVifi is IMetaVifi {
         notTerminated(ccy)
         onlyGovernance
     {
-        _currency(ccy);
-        OtcLib.setFloors(otcOf, ccy, floorZF, floorZR);
+        OtcLib.setFloors(otcOf, currencies, ccy, floorZF, floorZR);
     }
 
     /// @notice One currency's OTC routing state.
@@ -2729,7 +2725,7 @@ contract MetaVifi is IMetaVifi {
         // guarantees on its own, so it is scoped there rather than folded in here.
         (, aU,) = WaterfallLib.markYield(currencies, currencyIds, aycMarked, aU, usdc, adapter);
         Currency storage c = _currency(id);
-        (vaultTake, aU) = TerminationLib.terminate(poolManager, positionManager, c, id, aU, dMark(id));
+        (vaultTake, aU) = TerminationLib.terminate(poolManager, positionManager, c, id, aU, CoreLib.pR(c) + CoreLib.rho(poolManager, c));
     }
 
     /// @dev The VARQ mint leg's own math: `usdcIn` dollars mint
@@ -3425,8 +3421,8 @@ contract MetaVifi is IMetaVifi {
         // the blast radius: removing this needs a PROOF that `S_R` cannot reach zero, not the
         // absence of a measurement showing that it can.
         if (c.rt.totalSupply() == 0) return (0, 0);
-        uint256 _rho = rho(id);
-        uint256 D = dMark(id);
+        uint256 _rho = CoreLib.rho(poolManager, c);
+        uint256 D = CoreLib.pR(c) + _rho;
         position = Math.mulDiv(rtAmt, _rho, D) + Math.mulDiv(ftAmt, 1e18, D);
         parked = Math.mulDiv(c.zR, _rho, D) + Math.mulDiv(c.zF, 1e18, D);
     }
@@ -3713,10 +3709,10 @@ contract MetaVifi is IMetaVifi {
         // saving, because the two lines below pay the same lookup through `residualDepth(id)` and
         // `rho(id)` anyway. Calling the getter is 216 bytes cheaper on a contract that is over
         // EIP-170, which outweighs a lookup the function does not avoid either way.
-        uint256 rate = pR(id);
+        uint256 rate = CoreLib.pR(c);
         uint256 zStar = Math.min(c.zR, Math.mulDiv(c.zF, 1e18, rate)); // min(Z_R, Z_F/P_R)
         uint256 sRes = residualDepth(id); // S^res_R, Definition 8 (`:379`)
-        uint256 poolRate = rho(id);
+        uint256 poolRate = CoreLib.rho(poolManager, c);
 
         uint256 rStar;
         if (rate > poolRate) {
@@ -3807,9 +3803,6 @@ contract MetaVifi is IMetaVifi {
     /// @notice The reserve ratio `RR = S_U/S_R` for a registered currency, WAD.
     /// @dev Body in `CoreLib.rr`, shared with `AirlockLib`, which reads it for
     /// `convertExcessHeadroom`'s refusal payload off an entry this door has already resolved.
-    function rr(bytes32 id) public view returns (uint256) {
-        return CoreLib.rr(_currency(id));
-    }
 
     /// @dev Reverts `UnknownCurrency` for an id `registerCurrency` has never written.
     /// The body, and the reasoning behind the `ft` sentinel, are `CoreLib.currency`: `MetaVifi` and
@@ -3827,9 +3820,6 @@ contract MetaVifi is IMetaVifi {
     /// @notice Whether the Guardian has stopped the whole singleton right now.
     /// @dev COMPUTED, NOT STORED. There is no boolean anywhere -- the answer is the deadline
     /// against the clock, which is what lets a pause lift itself.
-    function isPaused() external view returns (bool) {
-        return block.timestamp < pausedUntil;
-    }
 
     /// @notice Whether `id` is stopped right now, at EITHER scope.
     /// @dev IT ORs THE TWO DEADLINES, so a global pause reads through every VFE and a caller
@@ -3840,9 +3830,6 @@ contract MetaVifi is IMetaVifi {
     /// `currency(id)` already throws would give the caller a second way to ask the same
     /// question and one more failure to handle. `pause` itself DOES refuse an unknown id,
     /// which is where that guard belongs -- at the write.
-    function isPaused(bytes32 id) external view returns (bool) {
-        return block.timestamp < pausedUntil || block.timestamp < pausedUntilOf[id];
-    }
 
     /// @notice The configured ceiling on one `pause` call's duration, seconds.
     function pauseMax() external view returns (uint256) {
@@ -3861,9 +3848,6 @@ contract MetaVifi is IMetaVifi {
 
     /// @notice P_R for a registered currency: the supply ratio S_F/S_R, WAD.
     /// @dev NOT rho(id) — see rho(id)'s @dev for why the two diverge.
-    function pR(bytes32 id) public view returns (uint256) {
-        return CoreLib.pR(_currency(id));
-    }
 
     /// @notice rho for a registered currency: the vpAMM's own ratio Y_F/X_R, WAD.
     /// @dev NOT canon's P_R, which is the supply ratio S_F/S_R — that one is pR(id). The
@@ -3873,9 +3857,6 @@ contract MetaVifi is IMetaVifi {
     /// plausible number, no revert.
     /// @dev sqrtPriceX96^2 is up to 2^320, so the squaring goes through mulDiv rather than
     /// a plain multiply; the two Q96 divisions leave price * 1e18.
-    function rho(bytes32 id) public view returns (uint256) {
-        return CoreLib.rho(poolManager, _currency(id));
-    }
 
     /// @notice D for a registered currency: pR(id) + rho(id), WAD -- core-maths section 3
     /// Definition 4's `S_F/S_R + Y_F/X_R`, the denominator both marks divide by.
@@ -3883,7 +3864,4 @@ contract MetaVifi is IMetaVifi {
     /// is a supply ratio over the whole currency, rho(id) is the pool's own ratio, and
     /// they coincide only while every token minted sits in the pool. A swap, or anything
     /// parked outside the pool, moves one without moving the other.
-    function dMark(bytes32 id) public view returns (uint256) {
-        return pR(id) + rho(id);
-    }
 }

@@ -211,7 +211,7 @@ contract OtcTest is ForkFixture {
     function test_expansion_routesForwardAtTheFmrWhenAboveTheProtocolRate() public {
         meta.setOtcPremiumLimit(id, 1e21); // far above P_R at genesis
         uint256 p = _fmr(id);
-        assertGt(p, meta.pR(id), "not vacuous: the trigger is crossed");
+        assertGt(p, _pR(meta, id), "not vacuous: the trigger is crossed");
 
         uint256 zFBefore = meta.currency(id).zF;
         uint256 supplyBefore = meta.currency(id).ft.totalSupply();
@@ -227,7 +227,7 @@ contract OtcTest is ForkFixture {
         assertEq(meta.currency(id).hU, usdIn, "the net lands in the Hub at a zero fee");
         assertEq(_escrow() - escrowBefore, usdIn, "E_U books the gross");
         assertEq(meta.currency(id).ft.totalSupply(), supplyBefore, "no issuance: the VARQ is untouched");
-        assertEq(meta.pR(id), meta.pR(id), "and the rate is unmoved");
+        assertEq(_pR(meta, id), _pR(meta, id), "and the rate is unmoved");
     }
 
     /// @dev The floor binds the sell-down: a request past it partial-fills, refunds the rest, and
@@ -275,7 +275,7 @@ contract OtcTest is ForkFixture {
 
     /// @dev The strict trigger: at equality the facility does not fill, and the normal path runs.
     function test_expansion_fallsThroughAtEquality() public {
-        uint256 pRNow = meta.pR(id);
+        uint256 pRNow = _pR(meta, id);
         // Pin the oracle so that `O_R + premium == P_R` exactly.
         meta.setOtcPremiumLimit(id, 1e18);
         vm.mockCall(rateSource, abi.encodeWithSelector(IRateSource.rate.selector), abi.encode(pRNow - 1e18));
@@ -297,7 +297,7 @@ contract OtcTest is ForkFixture {
         meta.pushToHub(id, 40_000e6);
 
         // Push the comparison the other way by pinning the oracle low.
-        uint256 pRNow = meta.pR(id);
+        uint256 pRNow = _pR(meta, id);
         vm.mockCall(rateSource, abi.encodeWithSelector(IRateSource.rate.selector), abi.encode(pRNow / 10));
         uint256 p = _fmr(id);
         assertLt(p, pRNow, "not vacuous: the mirror trigger is crossed");

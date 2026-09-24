@@ -9,6 +9,9 @@ import {ChainlinkRateSource} from "src/ChainlinkRateSource.sol";
 import {ERC4626Adapter} from "src/ERC4626Adapter.sol";
 import {GenesisMath} from "src/GenesisMath.sol";
 import {MetaVifi} from "src/MetaVifi.sol";
+import {PoolIdLibrary} from "v4-core/src/types/PoolId.sol";
+import {StateLibrary} from "v4-core/src/libraries/StateLibrary.sol";
+import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
 import {MetaVifiFloatStrategy} from "src/MetaVifiFloatStrategy.sol";
 import {SSAMMHook} from "src/SSAMMHook.sol";
 import {ViFiFactory} from "src/ViFiFactory.sol";
@@ -80,6 +83,21 @@ contract SepoliaAddressesTest is Test {
 /// scripts call, so this is the rehearsal for `00_SepoliaMocks` through `03_CreateCurrency`
 /// with the broadcast replaced by a fork.
 contract SepoliaDeploymentTest is Test {
+    /// @dev P_R and rho, restated here because this suite is plain `Test` (no `ForkFixture`) and
+    /// the core no longer exposes the two ratios: the read layer owns them.
+    function _pRAt(MetaVifi core, bytes32 ccy) internal view returns (uint256) {
+        MetaVifi.Currency memory c = core.currency(ccy);
+        return Math.mulDiv(c.ft.totalSupply(), 1e18, c.rt.totalSupply());
+    }
+
+    function _rhoAt(MetaVifi core, bytes32 ccy) internal view returns (uint256) {
+        MetaVifi.Currency memory c = core.currency(ccy);
+        (uint160 sqrtPriceX96,,,) = StateLibrary.getSlot0(core.poolManager(), PoolIdLibrary.toId(c.vpammKey));
+        uint256 priceX96 = Math.mulDiv(sqrtPriceX96, sqrtPriceX96, 1 << 96);
+        uint256 raw = Math.mulDiv(priceX96, 1e18, 1 << 96);
+        return c.ftIsCurrency0 ? (1e36 / raw) : raw;
+    }
+
     uint256 internal constant RR_MAX = 1.5e18;
     uint256 internal constant PAUSE_MAX = 7 days; // canon's G-49 ceiling, and config.toml's pause_max
     uint256 internal constant DEFEND_WINDOW = 1 days; // canon's defend window, and its compiled floor
@@ -236,8 +254,8 @@ contract SepoliaDeploymentTest is Test {
         assertEq(_cU(meta, id), g.cU / 1e12, "C_U is the genesis buffer");
 
         // Genesis enters equilibrium: P_R = O_R exactly, and the pool opens at the parallel price.
-        assertApproxEqAbs(meta.pR(id), oR, 1, "P_R == O_R at genesis");
-        assertApproxEqRel(meta.rho(id), premium, 1e12, "rho == I_R at genesis");
+        assertApproxEqAbs(_pRAt(meta, id), oR, 1, "P_R == O_R at genesis");
+        assertApproxEqRel(_rhoAt(meta, id), premium, 1e12, "rho == I_R at genesis");
         assertGt(meta.navL(), 0, "the L-book is valued");
     }
 

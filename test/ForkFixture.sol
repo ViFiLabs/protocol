@@ -4,6 +4,10 @@ pragma solidity 0.8.30;
 import {Test} from "@forge-std/Test.sol";
 import {Addresses} from "src/Addresses.sol";
 import {MetaVifi, USDC_TO_WAD} from "src/MetaVifi.sol";
+import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
+import {PoolKey} from "v4-core/src/types/PoolKey.sol";
+import {PoolIdLibrary} from "v4-core/src/types/PoolId.sol";
+import {StateLibrary} from "v4-core/src/libraries/StateLibrary.sol";
 import {MetaVifiHarness} from "./MetaVifiHarness.sol";
 import {SSAMMHook} from "src/SSAMMHook.sol";
 import {VifiGovernance} from "src/VifiGovernance.sol";
@@ -23,6 +27,7 @@ import {Hooks} from "v4-core/src/libraries/Hooks.sol";
 /// read as success. Failing loudly on an unset `RPC_BASE` is correct for this fixture
 /// specifically.
 abstract contract ForkFixture is Test {
+    using PoolIdLibrary for PoolKey;
     /// @dev Canon's `RR^max` (`core-maths.md:419`) for every core the suite constructs, WAD:
     /// the reserve-ratio cap `convertExcessHeadroom` (P5) harvests above. Canon fixes no
     /// value for it — it is a Curator parameter inside deploy-time bounds (Definition 6) —
@@ -189,6 +194,41 @@ abstract contract ForkFixture is Test {
     /// @notice O_R, the rate one entry's own source publishes, WAD. The read layer owns `oR(id)`.
     function _oR(MetaVifi core, bytes32 id) internal view returns (uint256) {
         return core.currency(id).rateSource.rate();
+    }
+
+    /// @notice The pause reads, restated: the lens owns them now.
+    function _isPaused(MetaVifi core, bytes32 id) internal view returns (bool) {
+        return block.timestamp < core.pausedUntil() || block.timestamp < core.pausedUntilOf(id);
+    }
+
+    function _isPausedGlobal(MetaVifi core) internal view returns (bool) {
+        return block.timestamp < core.pausedUntil();
+    }
+
+    /// @notice P_R, rho, D and RR, restated because the core no longer exposes them: the read
+    /// layer owns them now. Restated rather than read back through the lens for `_cU`'s reason,
+    /// so a test cannot agree with a wrong lens.
+    function _pR(MetaVifi core, bytes32 id) internal view returns (uint256) {
+        MetaVifi.Currency memory c = core.currency(id);
+        return Math.mulDiv(c.ft.totalSupply(), 1e18, c.rt.totalSupply());
+    }
+
+    function _rho(MetaVifi core, bytes32 id) internal view returns (uint256) {
+        MetaVifi.Currency memory c = core.currency(id);
+        (uint160 sqrtPriceX96,,,) = StateLibrary.getSlot0(core.poolManager(), c.vpammKey.toId());
+        uint256 priceX96 = Math.mulDiv(sqrtPriceX96, sqrtPriceX96, 1 << 96);
+        uint256 raw = Math.mulDiv(priceX96, 1e18, 1 << 96); // amount1 per amount0, WAD
+        return c.ftIsCurrency0 ? (1e36 / raw) : raw;
+    }
+
+    function _dMark(MetaVifi core, bytes32 id) internal view returns (uint256) {
+        return _pR(core, id) + _rho(core, id);
+    }
+
+    function _rr(MetaVifi core, bytes32 id) internal view returns (uint256) {
+        uint256 sR = core.currency(id).rt.totalSupply() / USDC_TO_WAD;
+        if (sR == 0) return type(uint256).max;
+        return Math.mulDiv(core.currency(id).sU, 1e18, sR);
     }
 
     /// @dev One mined hook for one pool, through the same `Deploy` library

@@ -340,7 +340,7 @@ contract MintTest is ForkFixture {
         uint256 navLPBefore = meta.navLP(id);
 
         (uint256 ftOut,) = _mint(id, MINT_IN);
-        uint256 fiatLegAlone = Math.mulDiv(ftOut, 1e18, meta.dMark(id)) / 1e12;
+        uint256 fiatLegAlone = Math.mulDiv(ftOut, 1e18, _dMark(meta, id)) / 1e12;
 
         emit log_named_uint("navL() before the mint", navBefore);
         emit log_named_uint("navL() after       ", meta.navL());
