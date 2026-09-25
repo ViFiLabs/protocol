@@ -1861,8 +1861,9 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
         // and have the credit silently destroyed by a later overwrite. That destruction was
         // the shape of the old ordering: publish, mint, then `entry.zR = ...` with a plain
         // `=`. `AirlockLib.mintVpamm` calls the PoolManager inside exactly that window, inside
-        // `VifiKeeper`'s lock (D109). It reaches nothing attacker-controlled here (the vpAMM is
-        // hookless, FT and RT are plain ERC20s with no transfer hook, and nothing here hands
+        // `VifiKeeper`'s lock (D109). It reaches nothing attacker-controlled here (the vpAMM's
+        // only hook is the door, which just checks the sender, FT and RT are plain ERC20s with
+        // no transfer hook, and nothing here hands
         // control to a caller that could reach `expansion`/`contraction`), and the entry is
         // published after it rather than before all the same.
         //
@@ -2012,10 +2013,10 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
     /// every entry this touches, and a revert unwinds the whole registry's worth of them.
     /// @dev KNOWN MANIPULATION SURFACE, RECORDED RATHER THAN FIXED -- `terminate`'s, one door
     /// along. Every weight here is `liquidCapacity`, which reads `residualDepth` and `rho` off
-    /// LIVE vpAMM reserves, and this POC's vpAMMs are created with no hook
-    /// (`ViFiFactory._openVpamm`, `hooks: IHooks(address(0))`). Any FT holder can therefore swap
-    /// straight through the PoolManager to move one currency's `X_R` in the same transaction
-    /// that calls this, and both the numerator and the denominator move with it.
+    /// LIVE vpAMM reserves. The vpAMM door (D108) refuses a direct swap of the vpAMM, but anyone
+    /// can still move one currency's `X_R` in the same transaction that calls this, through the
+    /// VARQ pool: an expansion or contraction is the core swapping the vpAMM on the caller's
+    /// behalf. Both the numerator and the denominator move with it.
     /// @dev WHAT IS AND IS NOT SKEWABLE, BECAUSE THEY ARE NOT THE SAME EXPOSURE. The TOTAL is
     /// not: `realized` is bounded by `need`, which comes from `M_U - value(AUM)` and the Vault
     /// claim -- ledger quantities no pool trade touches. What is skewable is the SPLIT: shrinking
@@ -2393,10 +2394,10 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
     /// @dev KNOWN MANIPULATION SURFACE, RECORDED RATHER THAN FIXED, AND THE SWAP WIDENED IT.
     /// Both halves of the second guard read `residualDepth` and `rho` off LIVE vpAMM reserves —
     /// `liquidCapacity(id)` through its own body, `realizationShare(id)` through that and through
-    /// `liquidCapacityTotal()` — and this POC's vpAMM is created with no hook
-    /// (`ViFiFactory._openVpamm`, `hooks: IHooks(address(0))`). Any FT holder can therefore swap
-    /// straight through the PoolManager to move `X_R` in the same transaction that calls this,
-    /// and now on ANY live VFE rather than only this one: shrinking a sibling's capacity shrinks
+    /// `liquidCapacityTotal()`. The vpAMM door (D108) refuses a direct swap of the vpAMM, but
+    /// anyone can still move `X_R` in the same transaction that calls this, through the VARQ
+    /// pool's expansion or contraction, which swap the vpAMM as the core. That reaches ANY live
+    /// VFE rather than only this one: shrinking a sibling's capacity shrinks
     /// the denominator and lifts this entry's share. `terminate` is permissionless, irreversible,
     /// and destroys the position. It is the surface `realizeForLoss` records against its own
     /// door, reached here through the same two views.

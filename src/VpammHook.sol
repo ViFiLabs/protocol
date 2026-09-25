@@ -93,6 +93,11 @@ contract VpammHook is BaseHook {
     /*                   Getter functions                         */
     /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
 
+    /// @notice The core this door admits. The factory checks it names the core it registers into.
+    function metaVifi() external view returns (address) {
+        return i_metaVifi;
+    }
+
     function getHookPermissions() public pure override returns (Hooks.Permissions memory p) {
         p.beforeAddLiquidity = true;
         p.beforeSwap = true;

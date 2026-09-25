@@ -17,6 +17,7 @@ import {MetaVifi, USDC_TO_WAD} from "./MetaVifi.sol";
 import {BaseCustomAccounting} from "@uniswap-hooks/src/base/BaseCustomAccounting.sol";
 import {SSAMMHook} from "./SSAMMHook.sol";
 import {VarqHook} from "./VarqHook.sol";
+import {VpammHook} from "./VpammHook.sol";
 import {IRateSource} from "./interfaces/IRateSource.sol";
 
 /// @notice Currency construction: deploys a currency's two
@@ -73,6 +74,9 @@ contract ViFiFactory {
     /// deployment would silently be one that can never charge.
     error FeeCeilingOutOfRange(uint256 maxGamma);
     error AlphaShareOutOfRange(uint256 alphaBps);
+    /// @notice The vpAMM door was built for a different core, so it would refuse this core's
+    /// genesis depth and every vpAMM swap.
+    error VpammHookCoreMismatch(address hook, address hookCore, address core);
 
     uint256 internal constant Q192 = 1 << 192;
     uint256 internal constant FT_UNIT = 1e18; // one whole FT; FT is 18 dp
@@ -197,11 +201,14 @@ contract ViFiFactory {
     /// can mine at runtime. What a factory-wide immutable would have provided — the assurance
     /// that the address really is a hook of the right shape — is `_checkHookPermissions`.
     /// @dev THE vpAMM DOOR IS THE ONE HOOK IT DOES TAKE, because that hook is a singleton: it holds
-    /// no per-pool state, so one address serves every currency. Its bits are checked once here.
+    /// no per-pool state, so one address serves every currency. Its bits and the core it admits
+    /// are checked once here.
     /// The door is mined with the core's address, so the core is deployed first and this third.
     constructor(MetaVifi meta_, uint256 maxGamma_, address vpammHook_) {
         if (maxGamma_ == 0 || maxGamma_ > MAX_GAMMA) revert FeeCeilingOutOfRange(maxGamma_);
         _checkHookPermissions(vpammHook_, VPAMM_HOOK_FLAGS);
+        address doorCore = VpammHook(vpammHook_).metaVifi();
+        if (doorCore != address(meta_)) revert VpammHookCoreMismatch(vpammHook_, doorCore, address(meta_));
         meta = meta_;
         poolManager = meta_.poolManager();
         i_governance = meta_.governance();

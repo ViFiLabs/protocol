@@ -64,7 +64,7 @@ restriction.
 `0`, inside VifiKeeper's lock. PositionManager, the NFT and `Currency.tokenId` leave the core.
 Reads key the position to `address(this)`. The factory already refuses a nonzero vpAMM fee and
 the vpAMM door refuses every donation (D108), so `feesAccrued` is always zero and `_feesOwed`
-stays a zero read. Until the door lands, a donation surfaces in the core's next `callerDelta`.
+stays a zero read.
 
 **D110 — No yield-venue call inside a swap.** `contraction` and the OTC reverse leg pay USDC from
 the core's idle balance and revert `InsufficientIdle` when it is short. The idle floor, the refill
@@ -91,7 +91,9 @@ core; a timestamp write needs no lock.
 longer refuse every open lock, because VifiKeeper's own lock is open when it runs. The core admits
 it only from `KEEPER_ROLE`, and `VifiKeeper.enforceTermination` opens a fresh lock for that one
 call. `PoolManager.unlock` refuses to open inside another lock, so nothing can swap before the θ
-read. With the vpAMM door, outsiders cannot swap the vpAMM at all. `realizeForLoss` and
+read. With the vpAMM door, outsiders cannot swap the vpAMM directly, but a VARQ swap still moves it
+(the core swaps it on the swapper's behalf); the fresh keeper lock is what keeps a θ read from
+following that swap in the same lock. `realizeForLoss` and
 `markYield` take the same route: they can run the raise, which unwinds depth and prices the
 collateral door off live reserves, so the core admits them only from `KEEPER_ROLE`, and
 `VifiKeeper.realizeForLoss` and `VifiKeeper.markYield` stay permissionless behind a fresh lock.

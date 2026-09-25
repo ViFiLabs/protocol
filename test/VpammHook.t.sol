@@ -9,6 +9,7 @@ import {GenesisMath} from "src/GenesisMath.sol";
 import {MetaVifi} from "src/MetaVifi.sol";
 import {ViFiFactory} from "src/ViFiFactory.sol";
 import {VpammHook} from "src/VpammHook.sol";
+import {Deploy} from "script/helpers/Deploy.sol";
 import {ERC4626Adapter} from "src/ERC4626Adapter.sol";
 import {ChainlinkRateSource} from "src/ChainlinkRateSource.sol";
 import {MockFiat} from "src/mocks/MockFiat.sol";
@@ -121,6 +122,7 @@ contract VpammHookTest is ForkFixture {
     /// @notice The factory holds the door, and the vpAMM it opened names it.
     function test_theVpammNamesTheFactorysDoor() public view {
         assertEq(factory.vpammHook(), address(vpammDoor), "the factory holds the door");
+        assertEq(vpammDoor.metaVifi(), address(core), "which admits this core");
         assertEq(address(_vpammKey().hooks), address(vpammDoor), "the vpAMM names it");
     }
 
@@ -134,6 +136,24 @@ contract VpammHookTest is ForkFixture {
             )
         );
         new ViFiFactory(core, MAX_GAMMA, wrong);
+    }
+
+    /// @notice The factory refuses a door mined for another core, which would refuse this core's
+    /// genesis depth and every vpAMM swap.
+    function test_factoryRefusesADoorBuiltForAnotherCore() public {
+        address otherCore = makeAddr("otherCore");
+        (address mined, uint256 salt) = Deploy.mineVpammHook(address(this), Addresses.POOL_MANAGER, otherCore, hookSalt);
+        hookSalt = salt + 1;
+        VpammHook foreign = Deploy.vpammHook(Addresses.POOL_MANAGER, otherCore, bytes32(salt));
+        assertEq(address(foreign), mined, "the foreign door deployed at the mined salt");
+        assertEq(foreign.metaVifi(), otherCore, "and admits the other core");
+
+        vm.expectRevert(
+            abi.encodeWithSelector(
+                ViFiFactory.VpammHookCoreMismatch.selector, address(foreign), otherCore, address(core)
+            )
+        );
+        new ViFiFactory(core, MAX_GAMMA, address(foreign));
     }
 
     /// @notice `registerCurrency` refuses a vpAMM key that names no hook, or a door other than

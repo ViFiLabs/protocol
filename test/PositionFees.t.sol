@@ -166,6 +166,7 @@ contract PositionFeesTest is ForkFixture {
     function test_donate_isRefusedAndFeeGrowthNeverMoves() public {
         bytes32 id = _createNgn();
         uint256 ftHeld = _fundDonorWithFt(id, EXPAND_IN);
+        // A second expansion only to put a second vpAMM swap on the record; its FT is not used.
         _fundDonorWithFt(id, EXPAND_IN);
 
         MetaVifi.Currency memory c = meta.currency(id);
