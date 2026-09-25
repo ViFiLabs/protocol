@@ -172,6 +172,7 @@ contract ImpairmentTest is ForkFixture {
                 ssammA: SSAMM_A,
                 ssammFee: SSAMM_FEE,
                 ssammHook: address(hook),
+                varqHook: address(_deployVarqHookFor()),
                 vpammFee: VPAMM_FEE,
                 vpammTickSpacing: VPAMM_TICK_SPACING
             })

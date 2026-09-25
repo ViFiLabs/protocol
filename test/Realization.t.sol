@@ -189,6 +189,7 @@ contract RealizationTest is ForkFixture {
                 ssammA: SSAMM_A,
                 ssammFee: 0,
                 ssammHook: address(hook),
+                varqHook: address(_deployVarqHookFor()),
                 vpammFee: 0,
                 vpammTickSpacing: VPAMM_TICK_SPACING
             })

@@ -7,20 +7,24 @@ import {IPoolManager} from "v4-core/src/interfaces/IPoolManager.sol";
 import {IUnlockCallback} from "v4-core/src/interfaces/callback/IUnlockCallback.sol";
 import {SwapParams} from "v4-core/src/types/PoolOperation.sol";
 import {PoolKey} from "v4-core/src/types/PoolKey.sol";
+import {BalanceDelta} from "v4-core/src/types/BalanceDelta.sol";
 import {Currency as V4Currency} from "v4-core/src/types/Currency.sol";
 import {TickMath} from "v4-core/src/libraries/TickMath.sol";
 import {TransientStateLibrary} from "v4-core/src/libraries/TransientStateLibrary.sol";
 import {MetaVifi} from "src/MetaVifi.sol";
 import {IVarqCallback} from "src/interfaces/IVarqCallback.sol";
 
-/// @notice Test-only stand-in for a lock opener that trades VARQ. It unlocks the PoolManager, calls
-/// `MetaVifi.expansion` or `contraction` inside its own lock, and pays the core in `varqCallback`
-/// by plain transfer. `usdcToFiat` and `fiatToUsdc` keep the deleted `ViFiRouter`'s signatures, so
-/// porting a test is a type swap; they add the ssAMM hop with `poolManager.swap` in the same lock.
-/// @dev `expand` and `contract_` are the raw doors: they pass v4's signed `amountSpecified`
-/// through unchanged and pay from this contract's own balance, so a test funds this contract first.
-/// `expansion` and `contraction` are their exact-in shorthands, with the old core signatures.
-contract TestSwapper is IUnlockCallback, IVarqCallback {
+/// @notice Test-only stand-in for a v4 router that trades VARQ through the pools alone. It unlocks
+/// the PoolManager and swaps the currency's VARQ pool (D107), and the ssAMM for the composed
+/// routes, in one lock, with no call to the core and no callback of its own. `usdcToFiat` and
+/// `fiatToUsdc` keep the deleted `ViFiRouter`'s signatures, so porting a test is a type swap.
+/// @dev `expand` and `contract_` pass v4's signed `amountSpecified` through unchanged and pay from
+/// this contract's own balance, so a test funds this contract first. `expansion` and `contraction`
+/// are their exact-in shorthands, with the old core signatures.
+/// @dev IT PAYS THE INPUT BEFORE THE FIRST SWAP, as a Universal Router `SETTLE` before `SWAP` does.
+/// The VARQ hook takes the core's input out of the PoolManager mid-swap, so paying first means the
+/// PoolManager holds it whatever its balance of that token was.
+contract TestSwapper is IUnlockCallback {
     using SafeERC20 for IERC20;
     using TransientStateLibrary for IPoolManager;
 
@@ -43,7 +47,7 @@ contract TestSwapper is IUnlockCallback, IVarqCallback {
     }
 
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
-    /*                       The raw doors                        */
+    /*                       The VARQ pool                        */
     /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
 
     function expand(bytes32 id, int256 amountSpecified, address recipient) public returns (uint256 ftOut) {
@@ -66,15 +70,15 @@ contract TestSwapper is IUnlockCallback, IVarqCallback {
     /*                     The composed routes                    */
     /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
 
-    /// @notice USDC in from the caller, `id`'s fiat out to `to`: expansion, then the ssAMM hop.
+    /// @notice USDC in from the caller, `id`'s fiat out to `to`: the VARQ pool, then the ssAMM,
+    /// in one lock. The FT between them is a PoolManager credit and never leaves it.
     function usdcToFiat(bytes32 id, uint256 usdcIn, uint256 minFiatOut, address to) external returns (uint256 fiatOut) {
         core.usdc().safeTransferFrom(msg.sender, address(this), usdcIn);
-        fiatOut = _unlock(Op.UsdcToFiat, id, -int256(usdcIn), address(this));
+        fiatOut = _unlock(Op.UsdcToFiat, id, -int256(usdcIn), to);
         if (fiatOut < minFiatOut) revert SlippageExceeded(fiatOut, minFiatOut);
-        IERC20(core.currency(id).rwaFiat).safeTransfer(to, fiatOut);
     }
 
-    /// @notice `id`'s fiat in from the caller, USDC out to `to`: the ssAMM hop, then contraction.
+    /// @notice `id`'s fiat in from the caller, USDC out to `to`: the ssAMM, then the VARQ pool.
     function fiatToUsdc(bytes32 id, uint256 fiatIn, uint256 minUsdcOut, address to) external returns (uint256 usdcOut) {
         IERC20(core.currency(id).rwaFiat).safeTransferFrom(msg.sender, address(this), fiatIn);
         usdcOut = _unlock(Op.FiatToUsdc, id, -int256(fiatIn), to);
@@ -89,27 +93,30 @@ contract TestSwapper is IUnlockCallback, IVarqCallback {
         require(msg.sender == address(poolManager), "TestSwapper: not the PoolManager");
         (Op op, bytes32 id, int256 amountSpecified, address recipient) =
             abi.decode(payload, (Op, bytes32, int256, address));
+        MetaVifi.Currency memory c = core.currency(id);
+        address usdc = address(core.usdc());
+        address ft = address(c.ft);
         uint256 out;
         if (op == Op.Expand) {
-            (, out) = core.expansion(id, amountSpecified, recipient, "");
+            _prepay(usdc, amountSpecified);
+            out = _swap(c.varqKey, V4Currency.unwrap(c.varqKey.currency0) == usdc, amountSpecified);
+            _take(ft, recipient);
         } else if (op == Op.Contract) {
-            (, out) = core.contraction(id, amountSpecified, recipient, "");
+            _prepay(ft, amountSpecified);
+            out = _swap(c.varqKey, V4Currency.unwrap(c.varqKey.currency0) == ft, amountSpecified);
+            _take(usdc, recipient);
         } else if (op == Op.UsdcToFiat) {
-            (, uint256 ftOut) = core.expansion(id, amountSpecified, address(this), "");
-            MetaVifi.Currency memory c = core.currency(id);
-            out = _swapSsamm(c.ssammKey, address(c.ft) < c.rwaFiat, -int256(ftOut));
+            _prepay(usdc, amountSpecified);
+            uint256 ftOut = _swap(c.varqKey, V4Currency.unwrap(c.varqKey.currency0) == usdc, amountSpecified);
+            out = _swap(c.ssammKey, ft < c.rwaFiat, -int256(ftOut));
+            _take(c.rwaFiat, recipient);
         } else {
-            MetaVifi.Currency memory c = core.currency(id);
-            uint256 ftIn = _swapSsamm(c.ssammKey, c.rwaFiat < address(c.ft), amountSpecified);
-            (, out) = core.contraction(id, -int256(ftIn), recipient, "");
+            _prepay(c.rwaFiat, amountSpecified);
+            uint256 ftIn = _swap(c.ssammKey, c.rwaFiat < ft, amountSpecified);
+            out = _swap(c.varqKey, V4Currency.unwrap(c.varqKey.currency0) == ft, -int256(ftIn));
+            _take(usdc, recipient);
         }
         return abi.encode(out);
-    }
-
-    /// @dev Pays the core by plain transfer from this contract's balance.
-    function varqCallback(bytes32, address token, uint256 amountOwed, bytes calldata) external virtual {
-        require(msg.sender == address(core), "TestSwapper: not the core");
-        IERC20(token).safeTransfer(address(core), amountOwed);
     }
 
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
@@ -120,34 +127,70 @@ contract TestSwapper is IUnlockCallback, IVarqCallback {
         return abi.decode(poolManager.unlock(abi.encode(op, id, amountSpecified, recipient)), (uint256));
     }
 
-    /// @dev One exact-in ssAMM swap, settled and taken with the deleted `ViFiRouter`'s sign-driven
-    /// `_settle`/`_take`, the specified leg asserted to have filled exactly. Returns what was taken.
-    function _swapSsamm(PoolKey memory key, bool zeroForOne, int256 amountSpecified)
-        internal
-        returns (uint256 received)
-    {
+    /// @dev One swap, its specified leg asserted to have filled exactly when it is exact-in.
+    /// Returns the output leg's amount off the swap's own delta; nothing is settled or taken.
+    function _swap(PoolKey memory key, bool zeroForOne, int256 amountSpecified) internal returns (uint256 out) {
         uint160 limit = zeroForOne ? TickMath.MIN_SQRT_PRICE + 1 : TickMath.MAX_SQRT_PRICE - 1;
-        poolManager.swap(
+        BalanceDelta d = poolManager.swap(
             key, SwapParams({zeroForOne: zeroForOne, amountSpecified: amountSpecified, sqrtPriceLimitX96: limit}), ""
         );
-        uint256 paid = _settle(key.currency0) + _settle(key.currency1);
-        received = _take(key.currency0) + _take(key.currency1);
-        if (paid != uint256(-amountSpecified)) revert IncompleteFill(paid, uint256(-amountSpecified));
+        (int128 paid, int128 got) = zeroForOne ? (d.amount0(), d.amount1()) : (d.amount1(), d.amount0());
+        out = uint256(uint128(got));
+        if (amountSpecified < 0 && uint256(uint128(-paid)) != uint256(-amountSpecified)) {
+            revert IncompleteFill(uint256(uint128(-paid)), uint256(-amountSpecified));
+        }
     }
 
-    function _settle(V4Currency leg) internal returns (uint256 paid) {
-        int256 owed = poolManager.currencyDelta(address(this), leg);
-        if (owed >= 0) return 0;
-        paid = uint256(-owed);
-        poolManager.sync(leg);
-        IERC20(V4Currency.unwrap(leg)).safeTransfer(address(poolManager), paid);
+    /// @dev Pays an exact-in input into the PoolManager before the swap that owes it.
+    function _prepay(address token, int256 amountSpecified) internal {
+        if (amountSpecified >= 0) return;
+        poolManager.sync(V4Currency.wrap(token));
+        IERC20(token).safeTransfer(address(poolManager), uint256(-amountSpecified));
         poolManager.settle();
     }
 
-    function _take(V4Currency leg) internal returns (uint256 received) {
-        int256 owed = poolManager.currencyDelta(address(this), leg);
-        if (owed <= 0) return 0;
-        received = uint256(owed);
-        poolManager.take(leg, address(this), received);
+    function _take(address token, address to) internal {
+        int256 owed = poolManager.currencyDelta(address(this), V4Currency.wrap(token));
+        if (owed > 0) poolManager.take(V4Currency.wrap(token), to, uint256(owed));
+    }
+}
+
+/// @notice Test-only caller of the core's own doors (D105): it unlocks the PoolManager, calls
+/// `MetaVifi.expansion` or `contraction` directly inside its lock, and pays the core in
+/// `varqCallback` by plain transfer. The core's callback contract is tested through it; routes go
+/// through `TestSwapper` and the pool.
+contract CoreCaller is IUnlockCallback, IVarqCallback {
+    using SafeERC20 for IERC20;
+
+    IPoolManager internal immutable poolManager;
+    MetaVifi internal immutable core;
+
+    constructor(address poolManager_, address core_) {
+        poolManager = IPoolManager(poolManager_);
+        core = MetaVifi(core_);
+    }
+
+    function expand(bytes32 id, int256 amountSpecified, address recipient) public returns (uint256) {
+        return abi.decode(poolManager.unlock(abi.encode(true, id, amountSpecified, recipient)), (uint256));
+    }
+
+    function contract_(bytes32 id, int256 amountSpecified, address recipient) public returns (uint256) {
+        return abi.decode(poolManager.unlock(abi.encode(false, id, amountSpecified, recipient)), (uint256));
+    }
+
+    function unlockCallback(bytes calldata payload) external returns (bytes memory) {
+        require(msg.sender == address(poolManager), "CoreCaller: not the PoolManager");
+        (bool expanding, bytes32 id, int256 amountSpecified, address recipient) =
+            abi.decode(payload, (bool, bytes32, int256, address));
+        uint256 out;
+        if (expanding) (, out) = core.expansion(id, amountSpecified, recipient, "");
+        else (, out) = core.contraction(id, amountSpecified, recipient, "");
+        return abi.encode(out);
+    }
+
+    /// @dev Pays the core by plain transfer from this contract's balance.
+    function varqCallback(bytes32, address token, uint256 amountOwed, bytes calldata) external virtual {
+        require(msg.sender == address(core), "CoreCaller: not the core");
+        IERC20(token).safeTransfer(address(core), amountOwed);
     }
 }

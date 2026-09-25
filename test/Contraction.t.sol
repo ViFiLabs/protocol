@@ -105,6 +105,7 @@ contract ContractionTest is ForkFixture {
                 ssammA: SSAMM_A,
                 ssammFee: SSAMM_FEE,
                 ssammHook: address(hook),
+                varqHook: address(_deployVarqHookFor()),
                 vpammFee: VPAMM_FEE,
                 vpammTickSpacing: VPAMM_TICK_SPACING
             })
@@ -279,7 +280,7 @@ contract ContractionTest is ForkFixture {
 
         MetaVifi.Currency memory c = meta.currency(id);
         _fundRouterWithFt(c, holder, exitF);
-        vm.expectRevert(abi.encodeWithSelector(MetaVifi.InsufficientIdle.selector, 0, expected));
+        vm.expectRevert(_viaVarq(meta, id, abi.encodeWithSelector(MetaVifi.InsufficientIdle.selector, 0, expected)));
         router.contraction(id, exitF, to);
         assertEq(meta.aycValue(), venueBefore, "the venue was not drawn");
     }
@@ -406,7 +407,9 @@ contract ContractionTest is ForkFixture {
         // requested leg is checked off the revert data: it is the exit's own `optR`.
         try router.contraction(id, PARTIAL_FILL_EXIT_F, recipient) returns (uint256) {
             revert("expected a partial fill, the swap filled completely");
-        } catch (bytes memory reason) {
+        } catch (bytes memory wrapped) {
+            // The exit runs inside the VARQ pool's `beforeSwap`, so v4 wraps the core's revert.
+            bytes memory reason = _unwrapHookRevert(wrapped);
             bytes4 selector;
             uint256 filled;
             uint256 requested;

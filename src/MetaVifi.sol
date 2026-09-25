@@ -182,6 +182,9 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
     /// stages 4 and 5 (`:429`) — building them at this door would let a claimant collect ahead
     /// of a stage that is still owed the money. The rate has to be captured at termination
     /// regardless, because nothing later can reconstruct it once the supplies drain.
+    /// @dev `varqKey` IS APPENDED LAST (D107). It names the fee-0, liquidity-free USDC/FT pool
+    /// whose `VarqHook` runs `expansion` or `contraction` on every swap, so a router can find
+    /// hop one in the registry. No swap path in this contract reads it.
     struct Currency {
         FT ft;
         RT rt;
@@ -205,6 +208,7 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
         uint256 bU; // B_U, the beta-share as rent owed to the Guarantor, USDC 6 dp
         bool terminated; // Theorem 2 has run on this entry; the venue is closed
         uint256 lockedD; // the terminal rate-lock, canon's `D = P_R + rho` at that moment, WAD
+        PoolKey varqKey; // the VARQ pool, USDC against this FT, priced by its `VarqHook` (D107)
     }
 
     error DrawExceedsMax(uint256 requested, uint256 max);
@@ -1765,12 +1769,11 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
         // of the wrong size against a correctly-named pool, silently. `onlyFactory` makes
         // both a factory bug rather than an attacker's move — but the core is the side
         // holding the money.
-        (address lo, address hi) =
-            address(c.ft) < address(c.rt) ? (address(c.ft), address(c.rt)) : (address(c.rt), address(c.ft));
-        if (
-            V4Currency.unwrap(c.vpammKey.currency0) != lo || V4Currency.unwrap(c.vpammKey.currency1) != hi
-                || c.ftIsCurrency0 != (lo == address(c.ft))
-        ) revert KeyMismatch(id);
+        //
+        // THE THREE KEY CHECKS RUN IN `AirlockLib.checkKeys`, one external call below this
+        // comment block, because EIP-170 left no room for the VARQ key's inline. The reasoning
+        // for each stays here, beside the registration it guards.
+        //
         // The ssAMM key gets the same treatment, which the entry storing a bare `PoolId`
         // made impossible: a hash cannot be recomputed from the parts this contract holds,
         // so the id arrived trusted and unverified — the very gap the vpAMM key's check
@@ -1800,14 +1803,12 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
         // hook, `poolKey()` is a call to an address with no code, which reverts with no data
         // at all. `address(0)` in a `PoolKey` is not an error to v4 but a valid, hookless
         // VANILLA pool, so this is a real misconfiguration to name rather than to panic on.
-        address ssammHook = address(c.ssammKey.hooks);
-        (lo, hi) = address(c.ft) < c.rwaFiat ? (address(c.ft), c.rwaFiat) : (c.rwaFiat, address(c.ft));
-        if (
-            ssammHook == address(0) || V4Currency.unwrap(c.ssammKey.currency0) != lo
-                || V4Currency.unwrap(c.ssammKey.currency1) != hi
-                || PoolId.unwrap(PoolIdLibrary.toId(ISsammHook(ssammHook).poolKey()))
-                    != PoolId.unwrap(c.ssammKey.toId())
-        ) revert KeyMismatch(id);
+        //
+        // The VARQ key (D107) gets the same check over `{usdc, ft}`: its hook binds the one key
+        // it prices inside its own `beforeInitialize`, so the same `poolKey()` read proves this
+        // is that pool. The fee is named as well, because gamma is charged inside expansion and
+        // contraction and a pool fee on top would charge the swapper twice.
+        AirlockLib.checkKeys(id, c, address(usdc));
         // X_R is WAD; the float is USDC 6 dp. The floor can leave under one 6-dp unit of
         // X_R undrawn — both sides of that residue are core-held (the float keeps it, the
         // position is marked with the full X_R), and it is below the smallest amount the

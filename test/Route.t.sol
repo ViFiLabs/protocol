@@ -123,6 +123,7 @@ contract RouteTest is ForkFixture {
                 ssammA: SSAMM_A,
                 ssammFee: SSAMM_FEE,
                 ssammHook: address(hook),
+                varqHook: address(_deployVarqHookFor()),
                 vpammFee: VPAMM_FEE,
                 vpammTickSpacing: VPAMM_TICK_SPACING
             })
@@ -162,8 +163,16 @@ contract RouteTest is ForkFixture {
 
         vm.startPrank(holder);
         IERC20(Addresses.CNGN).approve(address(router), fiatIn);
-        vm.expectPartialRevert(MetaVifi.InsufficientIdle.selector);
-        router.fiatToUsdc(id, fiatIn, 0, to);
+        // Hop two runs inside the VARQ pool's `beforeSwap`, so v4 wraps the core's refusal.
+        try router.fiatToUsdc(id, fiatIn, 0, to) returns (uint256) {
+            revert("expected InsufficientIdle");
+        } catch (bytes memory reason) {
+            assertEq(
+                bytes4(_unwrapHookRevert(reason)),
+                MetaVifi.InsufficientIdle.selector,
+                "the core refuses the idle shortfall"
+            );
+        }
         vm.stopPrank();
         assertEq(meta.aycValue(), venueBefore, "the venue was not drawn");
     }
@@ -400,11 +409,12 @@ contract RouteTest is ForkFixture {
         router.fiatToUsdc(id, fiatIn, tooHigh, user);
     }
 
-    /// @notice A zero input is refused by the core by name (`ZeroAmount`), before any leg runs.
+    /// @notice A zero input is refused before any leg runs: v4 refuses a zero swap by name.
     function test_usdcToFiat_refusesZeroAmountIn() public {
         bytes32 id = _createNgn();
         address user = makeAddr("user");
-        vm.expectRevert(MetaVifi.ZeroAmount.selector);
+        // A zero swap never reaches the VARQ hook: v4 refuses it first.
+        vm.expectRevert(IPoolManager.SwapAmountCannotBeZero.selector);
         vm.prank(user);
         router.usdcToFiat(id, 0, 0, user);
     }

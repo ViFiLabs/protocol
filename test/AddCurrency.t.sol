@@ -6,7 +6,7 @@ import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {Addresses} from "src/Addresses.sol";
 import {ChainlinkRateSource} from "src/ChainlinkRateSource.sol";
 import {GenesisMath} from "src/GenesisMath.sol";
-import {MetaVifi} from "src/MetaVifi.sol";
+import {PoolKey} from "v4-core/src/types/PoolKey.sol";
 import {ViFiFactory} from "src/ViFiFactory.sol";
 import {MockAggregator} from "src/mocks/MockAggregator.sol";
 import {MockFiat} from "src/mocks/MockFiat.sol";
@@ -19,6 +19,37 @@ import {Deploy} from "script/helpers/Deploy.sol";
 interface IDeployedRouter {
     function usdcToFiat(bytes32 id, uint256 usdcIn, uint256 minFiatOut, address to) external returns (uint256);
     function fiatToUsdc(bytes32 id, uint256 fiatIn, uint256 minUsdcOut, address to) external returns (uint256);
+}
+
+/// @notice The live Sepolia core's registry entry, in the layout it was deployed with: the struct
+/// before `varqKey` was appended (D107). The deployed core answers `currency` with this shape.
+interface IDeployedCore {
+    struct DeployedCurrency {
+        address ft;
+        address rt;
+        address rateSource;
+        PoolKey vpammKey;
+        bool ftIsCurrency0;
+        PoolKey ssammKey;
+        address rwaFiat;
+        address issuer;
+        uint256 provision;
+        uint256 premium;
+        uint256 buffer;
+        uint256 gamma;
+        uint256 alphaBps;
+        uint256 genesisOr;
+        uint256 sU;
+        uint256 zF;
+        uint256 zR;
+        uint256 hU;
+        uint256 qU;
+        uint256 bU;
+        bool terminated;
+        uint256 lockedD;
+    }
+
+    function currency(bytes32 id) external view returns (DeployedCurrency memory);
 }
 
 /// @notice COP on the already-deployed Base Sepolia system, checked against `config/cop.config.toml`
@@ -46,7 +77,7 @@ contract AddCurrencyTest is Test {
     uint256 internal constant ROUND_TRIP_USDC = 500e6;
     uint256 internal constant ORACLE_MAX_AGE = 72 hours; // canon's tau_stale (D79)
 
-    MetaVifi internal meta;
+    IDeployedCore internal meta;
     string internal copToml;
     address internal copFiat;
     address internal copFeed;
@@ -55,9 +86,9 @@ contract AddCurrencyTest is Test {
     function setUp() public {
         vm.createSelectFork(vm.envString("RPC_BASE_SEPOLIA"));
         assertEq(block.chainid, Addresses.BASE_SEPOLIA, "fork chain");
-        meta = MetaVifi(CORE);
+        meta = IDeployedCore(CORE);
         copToml = vm.readFile("config/cop.config.toml");
-        copFiat = Deploy.resolveCurrency(copToml, block.chainid, address(0), address(0)).rwaFiat;
+        copFiat = Deploy.resolveCurrency(copToml, block.chainid, address(0), address(0), address(0)).rwaFiat;
         copFeed = Deploy.resolveCurrencyOracle(copToml, block.chainid);
         rateSource = Deploy.rateSource(copFeed, ORACLE_MAX_AGE);
     }
@@ -66,7 +97,7 @@ contract AddCurrencyTest is Test {
     /// is what `create-currency CURRENCY=cop` reads.
     function test_copConfig_parsesAndIsFeasible() public view {
         ViFiFactory.CurrencyParams memory p =
-            Deploy.resolveCurrency(copToml, block.chainid, address(rateSource), COP_HOOK);
+            Deploy.resolveCurrency(copToml, block.chainid, address(rateSource), COP_HOOK, address(0));
 
         assertEq(p.code, "COP", "code");
         assertEq(keccak256(bytes(p.code)), COP_CODE_ID, "the id a fresh registration derives");
@@ -90,7 +121,7 @@ contract AddCurrencyTest is Test {
     /// @dev The registered COP VFE matches the config and the recorded deployment, its genesis book
     /// is seeded, and the live NGN VFE is untouched.
     function test_cop_isRegisteredOnTheDeployedCore() public view {
-        MetaVifi.Currency memory c = meta.currency(COP_ID);
+        IDeployedCore.DeployedCurrency memory c = meta.currency(COP_ID);
 
         assertEq(address(c.ft), COP_FT, "FT");
         assertEq(address(c.rt), COP_RT, "RT");
@@ -99,7 +130,7 @@ contract AddCurrencyTest is Test {
         assertEq(c.provision, PROVISION, "provision");
         assertEq(c.genesisOr, rateSource.rate(), "genesis O_R is the feed's rate");
         assertGt(SSAMMHook(address(c.ssammKey.hooks)).totalShares(), 0, "genesis book seeded");
-        assertTrue(address(c.ft) != address(meta.currency(NGN_ID).ft), "COP has its own FT");
+        assertTrue(c.ft != meta.currency(NGN_ID).ft, "COP has its own FT");
     }
 
     /// @dev One expansion and one contraction through the deployed router on the COP VFE: USDC in

@@ -1,0 +1,166 @@
+// SPDX-License-Identifier: MIT
+pragma solidity 0.8.30;
+
+import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
+import {SafeERC20} from "@openzeppelin/contracts/token/ERC20/utils/SafeERC20.sol";
+import {BaseHook} from "@uniswap-hooks/src/base/BaseHook.sol";
+import {IPoolManager} from "v4-core/src/interfaces/IPoolManager.sol";
+import {Hooks} from "v4-core/src/libraries/Hooks.sol";
+import {SafeCast} from "v4-core/src/libraries/SafeCast.sol";
+import {BeforeSwapDelta, toBeforeSwapDelta} from "v4-core/src/types/BeforeSwapDelta.sol";
+import {Currency as V4Currency} from "v4-core/src/types/Currency.sol";
+import {PoolKey} from "v4-core/src/types/PoolKey.sol";
+import {ModifyLiquidityParams, SwapParams} from "v4-core/src/types/PoolOperation.sol";
+import {IVarqCallback} from "src/interfaces/IVarqCallback.sol";
+import {MetaVifi} from "src/MetaVifi.sol";
+
+/*
+__      __             _    _             _
+\ \    / /            | |  | |           | |
+ \ \  / /_ _ _ __ __ _| |__| | ___   ___ | | __
+  \ \/ / _` | '__/ _` |  __  |/ _ \ / _ \| |/ /
+   \  / (_| | | | (_| | |  | | (_) | (_) |   <
+    \/ \__,_|_|  \__, |_|  |_|\___/ \___/|_|\_\
+                    | |
+                    |_|
+*/
+
+/// @notice One currency's VARQ pool (D107): a fee-0 v4 pool over USDC and the currency's FT with
+/// no liquidity, whose `beforeSwap` runs `MetaVifi.expansion` (USDC in) or `MetaVifi.contraction`
+/// (FT in) and returns the whole trade as its delta. Any v4 router can walk it, so hop one of a
+/// USDC to fiat route is a pool like hop two.
+/// @dev IT NEVER UNLOCKS (D104). The swap arrives inside the swapper's lock; the core pulls its
+/// input through `varqCallback`, where this hook takes it out of the PoolManager to the core, and
+/// transfers its output here, where this hook settles it into the PoolManager. Both moves net
+/// against the returned delta, so the hook ends every swap with no balance and no open delta.
+/// @dev ONE HOOK SERVES ONE POOL. `_beforeInitialize` binds the first key and refuses every later
+/// one, and the factory binds the currency id once through `bind`. A rival key naming this hook
+/// cannot be initialized; a rival pool naming another hook never reaches the core as this one.
+/// @dev EXACT-IN ONLY UNTIL D106 LANDS. An exact-out swap reaches the core, which reverts
+/// `VarqMath.NotImplemented`.
+contract VarqHook is BaseHook, IVarqCallback {
+    using SafeERC20 for IERC20;
+    using SafeCast for uint256;
+
+    /// @notice `varqCallback` was called by an address other than the core.
+    error NotCore();
+    /// @notice `bind` was called by an address other than the core's bound factory.
+    error NotFactory();
+    /// @notice `bind` was called a second time.
+    error AlreadyBound();
+    /// @notice A second pool key named this hook.
+    error AlreadyInitialized();
+    /// @notice Someone tried to add tick liquidity; the hook prices every swap itself.
+    error LiquidityNotAllowed();
+    /// @notice The key has no USDC leg or charges a pool fee.
+    error KeyNotVarq();
+
+    /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
+    /*                     State variables                        */
+    /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
+
+    MetaVifi internal immutable i_metaVifi;
+    IERC20 internal immutable i_usdc;
+
+    /// @dev The one key this hook serves, written by `_beforeInitialize`.
+    PoolKey internal boundKey;
+
+    /// @notice The currency this pool trades, written once by the factory through `bind`.
+    bytes32 public currencyId;
+
+    /// @dev The constructor takes no factory and no id, so the mined CREATE2 address depends only
+    /// on the PoolManager, the core and USDC, all known before the currency exists.
+    constructor(IPoolManager _poolManager, MetaVifi _metaVifi, IERC20 _usdc) BaseHook(_poolManager) {
+        i_metaVifi = _metaVifi;
+        i_usdc = _usdc;
+    }
+
+    /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
+    /*                    External functions                      */
+    /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
+
+    /// @notice Binds the currency id, once, from the factory that opened this pool.
+    /// @dev The factory is read off the core at call time, so the hook needs no factory address
+    /// of its own and the core's one-shot `setFactory` is the only authority.
+    function bind(bytes32 id) external {
+        if (msg.sender != i_metaVifi.factory()) revert NotFactory();
+        if (currencyId != bytes32(0)) revert AlreadyBound();
+        currencyId = id;
+    }
+
+    /// @notice Pays the core its input by taking it out of the PoolManager, inside the swap this
+    /// hook is running. The returned `beforeSwap` delta repays the take from the swapper.
+    /// @dev Only the core calls it, and the core calls it only on its own `msg.sender`, which is
+    /// this hook inside `_beforeSwap`.
+    function varqCallback(bytes32, address token, uint256 amountOwed, bytes calldata) external {
+        if (msg.sender != address(i_metaVifi)) revert NotCore();
+        poolManager.take(V4Currency.wrap(token), address(i_metaVifi), amountOwed);
+    }
+
+    /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
+    /*                          Hooks                             */
+    /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
+
+    /// @dev Binds the first key that names this hook and refuses every later one. The key must
+    /// carry USDC and no pool fee, since gamma is charged inside expansion and contraction. The
+    /// FT leg is checked by `MetaVifi.registerCurrency`, which compares this key with the entry's.
+    function _beforeInitialize(address, PoolKey calldata key, uint160) internal override returns (bytes4) {
+        if (address(boundKey.hooks) != address(0)) revert AlreadyInitialized();
+        if (
+            key.fee != 0
+                || (V4Currency.unwrap(key.currency0) != address(i_usdc)
+                    && V4Currency.unwrap(key.currency1) != address(i_usdc))
+        ) revert KeyNotVarq();
+        boundKey = key;
+        return this.beforeInitialize.selector;
+    }
+
+    function _beforeAddLiquidity(address, PoolKey calldata, ModifyLiquidityParams calldata, bytes calldata)
+        internal
+        pure
+        override
+        returns (bytes4)
+    {
+        revert LiquidityNotAllowed();
+    }
+
+    /// @dev USDC in is expansion, FT in is contraction. The core takes its input through
+    /// `varqCallback` and transfers its output here; this settles the output into the
+    /// PoolManager. The delta follows `BaseCustomCurve._beforeSwap`'s exact-in convention: the
+    /// positive specified amount repays the hook's take, and the negative unspecified amount
+    /// consumes its settle. Exact-in means the specified leg is the input and the core consumes
+    /// all of it, so v4 is left nothing to swap against the empty pool.
+    function _beforeSwap(address, PoolKey calldata key, SwapParams calldata params, bytes calldata)
+        internal
+        override
+        returns (bytes4, BeforeSwapDelta, uint24)
+    {
+        (V4Currency input, V4Currency output) =
+            params.zeroForOne ? (key.currency0, key.currency1) : (key.currency1, key.currency0);
+        (uint256 inAmount, uint256 outAmount) = V4Currency.unwrap(input) == address(i_usdc)
+            ? i_metaVifi.expansion(currencyId, params.amountSpecified, address(this), "")
+            : i_metaVifi.contraction(currencyId, params.amountSpecified, address(this), "");
+
+        poolManager.sync(output);
+        IERC20(V4Currency.unwrap(output)).safeTransfer(address(poolManager), outAmount);
+        poolManager.settle();
+
+        return (this.beforeSwap.selector, toBeforeSwapDelta(inAmount.toInt128(), -(outAmount.toInt128())), 0);
+    }
+
+    /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
+    /*                   Getter functions                         */
+    /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
+
+    function getHookPermissions() public pure override returns (Hooks.Permissions memory p) {
+        p.beforeInitialize = true;
+        p.beforeAddLiquidity = true;
+        p.beforeSwap = true;
+        p.beforeSwapReturnDelta = true;
+    }
+
+    /// @notice The key this hook is bound to, zero until the pool is initialized.
+    function poolKey() external view returns (PoolKey memory) {
+        return boundKey;
+    }
+}

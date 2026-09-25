@@ -215,6 +215,7 @@ contract FactoryTest is ForkFixture {
                 ssammA: SSAMM_A,
                 ssammFee: SSAMM_FEE,
                 ssammHook: address(h),
+                varqHook: address(_deployVarqHookFor()),
                 vpammFee: VPAMM_FEE,
                 vpammTickSpacing: VPAMM_TICK_SPACING
             })
@@ -276,6 +277,7 @@ contract FactoryTest is ForkFixture {
                 ssammA: a,
                 ssammFee: SSAMM_FEE,
                 ssammHook: address(h),
+                varqHook: address(_deployVarqHookFor()),
                 vpammFee: VPAMM_FEE,
                 vpammTickSpacing: VPAMM_TICK_SPACING
             })
@@ -302,6 +304,7 @@ contract FactoryTest is ForkFixture {
                 ssammA: SSAMM_A,
                 ssammFee: SSAMM_FEE,
                 ssammHook: address(_deployHookFor(SSAMM_A)),
+                varqHook: address(_deployVarqHookFor()),
                 vpammFee: VPAMM_FEE,
                 vpammTickSpacing: VPAMM_TICK_SPACING
             })
@@ -335,6 +338,7 @@ contract FactoryTest is ForkFixture {
                 ssammA: SSAMM_A,
                 ssammFee: SSAMM_FEE,
                 ssammHook: address(h),
+                varqHook: address(_deployVarqHookFor()),
                 vpammFee: VPAMM_FEE,
                 vpammTickSpacing: VPAMM_TICK_SPACING
             })
@@ -360,6 +364,7 @@ contract FactoryTest is ForkFixture {
                 ssammA: SSAMM_A,
                 ssammFee: SSAMM_FEE,
                 ssammHook: ssammHook,
+                varqHook: address(_deployVarqHookFor()),
                 vpammFee: VPAMM_FEE,
                 vpammTickSpacing: VPAMM_TICK_SPACING
             })
@@ -796,6 +801,7 @@ contract FactoryTest is ForkFixture {
                 ssammA: SSAMM_A,
                 ssammFee: fee,
                 ssammHook: address(h),
+                varqHook: address(_deployVarqHookFor()),
                 vpammFee: VPAMM_FEE,
                 vpammTickSpacing: VPAMM_TICK_SPACING
             })
@@ -833,6 +839,7 @@ contract FactoryTest is ForkFixture {
                 ssammA: SSAMM_A,
                 ssammFee: SSAMM_FEE,
                 ssammHook: address(h),
+                varqHook: address(_deployVarqHookFor()),
                 vpammFee: fee,
                 vpammTickSpacing: VPAMM_TICK_SPACING
             })
@@ -866,6 +873,7 @@ contract FactoryTest is ForkFixture {
         _createOnHook("BIT", cleared);
 
         address added = address(uint160(mined) | uint160(Hooks.AFTER_SWAP_FLAG));
+        _stashVarqHook();
         vm.expectRevert(
             abi.encodeWithSelector(
                 ViFiFactory.HookPermissionsMismatch.selector,
@@ -882,6 +890,7 @@ contract FactoryTest is ForkFixture {
     /// factory would open, price and register an ssAMM with no curve behind it and no `shares`
     /// row to hold `S_G`. It masks to no flags at all, so the permission check answers it.
     function test_createCurrency_refusesAZeroHook() public {
+        _stashVarqHook();
         vm.expectRevert(
             abi.encodeWithSelector(
                 ViFiFactory.HookPermissionsMismatch.selector, address(0), uint160(0), _ssammHookFlags()
@@ -1402,6 +1411,7 @@ contract FactoryTest is ForkFixture {
                 ssammA: SSAMM_A,
                 ssammFee: SSAMM_FEE,
                 ssammHook: address(_deployHookFor(SSAMM_A)),
+                varqHook: address(_deployVarqHookFor()),
                 vpammFee: VPAMM_FEE,
                 vpammTickSpacing: VPAMM_TICK_SPACING
             })

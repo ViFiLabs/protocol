@@ -11,6 +11,7 @@ import {SUSDS_MAX_PREMIUM_BPS} from "src/SusdsAdapter.sol";
 import {MetaVifi} from "src/MetaVifi.sol";
 import {MetaVifiFloatStrategy} from "src/MetaVifiFloatStrategy.sol";
 import {SSAMMHook} from "src/SSAMMHook.sol";
+import {VarqHook} from "src/VarqHook.sol";
 import {ViFiFactory} from "src/ViFiFactory.sol";
 import {ViFiLens} from "src/ViFiLens.sol";
 import {VifiGovernance} from "src/VifiGovernance.sol";
@@ -19,6 +20,7 @@ import {AirlockLib} from "src/lib/AirlockLib.sol";
 import {TerminationLib} from "src/lib/TerminationLib.sol";
 import {VarqLib} from "src/lib/VarqLib.sol";
 import {WaterfallLib} from "src/lib/WaterfallLib.sol";
+import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {IPoolManager} from "v4-core/src/interfaces/IPoolManager.sol";
 import {Hooks} from "v4-core/src/libraries/Hooks.sol";
 import {HookMiner} from "v4-periphery/test/shared/HookMiner.sol";
@@ -228,15 +230,17 @@ library Deploy {
     /// the two addresses a deploy produces rather than reads.
     /// @dev CURRENCY-AGNOSTIC: every currency file shares one schema (`[currency]` and its
     /// subtables), so one resolver serves NGN and any sibling `config/<xxx>.config.toml`.
-    /// @dev `rateSource` and `ssammHook` are ARGUMENTS because the deploy produces both (the
-    /// rate source over `resolveCurrencyOracle`'s aggregator, the hook at a mined salt). Only
+    /// @dev `rateSource`, `ssammHook` and `varqHook` are ARGUMENTS because the deploy produces
+    /// them (the rate source over `resolveCurrencyOracle`'s aggregator, each hook at a mined salt). Only
     /// the rwaFiat leg comes from the `[currency.<chainId>]` table; `premium` and `oracle_open`
     /// are read from that same table, and everything else is shared across chains.
-    function resolveCurrency(string memory toml, uint256 chainId, address rateSource_, address ssammHook_)
-        internal
-        view
-        returns (ViFiFactory.CurrencyParams memory p)
-    {
+    function resolveCurrency(
+        string memory toml,
+        uint256 chainId,
+        address rateSource_,
+        address ssammHook_,
+        address varqHook_
+    ) internal view returns (ViFiFactory.CurrencyParams memory p) {
         string memory chain = _currencyChainTable(toml, chainId);
         p.code = toml.readString(".currency.currency_name");
         p.rwaFiat = toml.readAddress(string.concat(chain, ".rwa"));
@@ -257,6 +261,7 @@ library Deploy {
         p.ssammA = _tolerantUint(toml, ".currency.ssamm.amplification");
         p.ssammFee = _tolerantUint(toml, ".currency.ssamm.fee");
         p.ssammHook = ssammHook_;
+        p.varqHook = varqHook_;
         p.vpammFee = uint24(_tolerantUint(toml, ".currency.vpamm.fee"));
         p.vpammTickSpacing = int24(toml.readInt(".currency.vpamm.tick_spacing"));
 
@@ -789,6 +794,41 @@ library Deploy {
     /// constructor validates the address it landed on before this function can return.
     function ssammHook(uint256 a, bytes32 salt) internal returns (SSAMMHook) {
         return new SSAMMHook{salt: salt}(IPoolManager(_poolManager()), a);
+    }
+
+    /// @notice The four permission bits `VarqHook` declares, restated for the mine for the same
+    /// reason as `SSAMM_HOOK_FLAGS`.
+    uint160 internal constant VARQ_HOOK_FLAGS = uint160(
+        Hooks.BEFORE_INITIALIZE_FLAG | Hooks.BEFORE_ADD_LIQUIDITY_FLAG | Hooks.BEFORE_SWAP_FLAG
+            | Hooks.BEFORE_SWAP_RETURNS_DELTA_FLAG
+    );
+
+    /// @notice Searches for a CREATE2 salt at which `VarqHook(poolManager, core, usdc)` lands on
+    /// an address whose bottom 14 bits are exactly `VARQ_HOOK_FLAGS`.
+    /// @dev `mineSsammHook`'s shape and reasoning: `deployer` is whoever really sends the create,
+    /// and `startSalt` resumes a previous mine so repeated mines stay linear. The three constructor
+    /// arguments are part of the hashed initcode, so a salt mined for one core is worthless for
+    /// another.
+    function mineVarqHook(address deployer, address poolManager, address core, address usdc, uint256 startSalt)
+        internal
+        view
+        returns (address hook, uint256 salt)
+    {
+        bytes memory initcode = abi.encodePacked(type(VarqHook).creationCode, abi.encode(poolManager, core, usdc));
+        for (uint256 i = 0; i < HOOK_MINE_LIMIT; i++) {
+            salt = startSalt + i;
+            hook = HookMiner.computeAddress(deployer, salt, initcode);
+            if (uint160(hook) & Hooks.ALL_HOOK_MASK == VARQ_HOOK_FLAGS && hook.code.length == 0) {
+                return (hook, salt);
+            }
+        }
+        revert("no hook salt in HOOK_MINE_LIMIT");
+    }
+
+    /// @notice Deploys a currency's VARQ hook at a salt `mineVarqHook` found for the same three
+    /// arguments. `BaseHook`'s constructor refuses an address whose bits do not match.
+    function varqHook(address poolManager, address core, address usdc, bytes32 salt) internal returns (VarqHook) {
+        return new VarqHook{salt: salt}(IPoolManager(poolManager), MetaVifi(core), IERC20(usdc));
     }
 
     /// @dev The PoolManager a hook binds, refused on a chain with none: a hook mined against

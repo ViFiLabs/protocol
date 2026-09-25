@@ -6,6 +6,8 @@ import {console} from "@forge-std/console.sol";
 import {Addresses} from "src/Addresses.sol";
 import {ChainlinkRateSource} from "src/ChainlinkRateSource.sol";
 import {SSAMMHook} from "src/SSAMMHook.sol";
+import {VarqHook} from "src/VarqHook.sol";
+import {MetaVifi} from "src/MetaVifi.sol";
 import {ViFiFactory} from "src/ViFiFactory.sol";
 import {Deploy} from "script/helpers/Deploy.sol";
 
@@ -142,7 +144,7 @@ contract CreateCurrency is Script {
         // second resolution carrying the real ones, so nothing can register a currency whose
         // rate source or hook silently stayed zero.
         ViFiFactory.CurrencyParams memory preview =
-            Deploy.resolveCurrency(currencyToml, block.chainid, address(0), address(0));
+            Deploy.resolveCurrency(currencyToml, block.chainid, address(0), address(0), address(0));
 
         require(msg.sender == owner, "script broadcaster is not owner");
         require(factory.code.length > 0, "factory");
@@ -160,17 +162,29 @@ contract CreateCurrency is Script {
         console.log("salt:               %s", salt);
         console.log("address:            %s", minedHook);
 
+        // The VARQ hook (D107) names the core and USDC in its constructor, so it is mined against
+        // the factory's own core.
+        MetaVifi core = ViFiFactory(factory).meta();
+        address pm = address(core.poolManager());
+        (address minedVarq, uint256 varqSalt) =
+            Deploy.mineVarqHook(Addresses.CREATE2_PROXY, pm, address(core), address(core.usdc()), 0);
+        console.log("--- mined VARQ hook ---");
+        console.log("salt:               %s", varqSalt);
+        console.log("address:            %s", minedVarq);
+
         vm.startBroadcast(owner);
         ChainlinkRateSource rateSource = Deploy.rateSource(oracle, oracleMaxAge);
         SSAMMHook hook = Deploy.ssammHook(preview.ssammA, bytes32(salt));
+        VarqHook varqHook = Deploy.varqHook(pm, address(core), address(core.usdc()), bytes32(varqSalt));
         ViFiFactory.CurrencyParams memory p =
-            Deploy.resolveCurrency(currencyToml, block.chainid, address(rateSource), address(hook));
+            Deploy.resolveCurrency(currencyToml, block.chainid, address(rateSource), address(hook), address(varqHook));
         bytes32 id = ViFiFactory(factory).createCurrency(p);
         vm.stopBroadcast();
 
         console.log("ChainlinkRateSource: %s", address(rateSource));
         console.log("  O_R now (WAD):     %s", rateSource.rate());
         console.log("SSAMMHook:           %s", address(hook));
+        console.log("VarqHook:            %s", address(varqHook));
         console.log("currency id:         %s", vm.toString(id));
         console.log("  FT / RT / tokenId: see broadcast/.../run-latest.json additionalContracts");
 

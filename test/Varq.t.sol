@@ -2,7 +2,7 @@
 pragma solidity 0.8.30;
 
 import {ForkFixture} from "./ForkFixture.sol";
-import {TestSwapper} from "./TestSwapper.sol";
+import {CoreCaller} from "./TestSwapper.sol";
 import {Addresses} from "src/Addresses.sol";
 import {MetaVifi, USDC_TO_WAD} from "src/MetaVifi.sol";
 import {ViFiFactory} from "src/ViFiFactory.sol";
@@ -29,12 +29,12 @@ import {IPoolManager} from "v4-core/src/interfaces/IPoolManager.sol";
 
 /// @notice A caller that holds a lock and pays the core in `varqCallback`, with three ways to get
 /// the payment wrong: short, in the wrong token, or by re-entering the core.
-contract CallbackCaller is TestSwapper {
+contract CallbackCaller is CoreCaller {
     uint256 internal shortBy;
     address internal wrongToken;
     bool internal reenter;
 
-    constructor(address poolManager_, address core_) TestSwapper(poolManager_, core_) {}
+    constructor(address poolManager_, address core_) CoreCaller(poolManager_, core_) {}
 
     function setShortBy(uint256 amount) external {
         shortBy = amount;
@@ -61,10 +61,10 @@ contract CallbackCaller is TestSwapper {
 /// @notice Pays the core by depositing into the float strategy instead of transferring: the
 /// strategy's `putFloat` would raise the core's USDC balance by exactly what is owed, while
 /// booking those dollars to `aU` behind the payer's vault shares. The guard must refuse it.
-contract DepositPayer is TestSwapper {
+contract DepositPayer is CoreCaller {
     IStrategy internal strat;
 
-    constructor(address poolManager_, address core_, IStrategy strat_) TestSwapper(poolManager_, core_) {
+    constructor(address poolManager_, address core_, IStrategy strat_) CoreCaller(poolManager_, core_) {
         strat = strat_;
     }
 
@@ -165,6 +165,7 @@ contract VarqTest is ForkFixture {
                 ssammA: SSAMM_A,
                 ssammFee: 0,
                 ssammHook: address(hook),
+                varqHook: address(_deployVarqHookFor()),
                 vpammFee: 0,
                 vpammTickSpacing: 60
             })
@@ -544,6 +545,7 @@ contract VarqFloatReentryTest is ForkFixture {
                 ssammA: 1_000,
                 ssammFee: 0,
                 ssammHook: address(hook),
+                varqHook: address(_deployVarqHookFor()),
                 vpammFee: 0,
                 vpammTickSpacing: 60
             })
