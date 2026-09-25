@@ -53,7 +53,7 @@ and `router` are deleted.
 
 **D106 — Exact-out ships as a stub.** Both exact-out directions revert
 `VARQMath.NotImplemented()` until the maths team's derivations land. Exact-in is today's maths
-unchanged.
+unchanged. *Superseded by D120-D126 in [`DESIGN-varq-exact-io.md`](DESIGN-varq-exact-io.md).*
 
 **D107 — The VARQ pool.** One `VARQHook` per currency, mined and bound at genesis like
 `ssAMMHook`. Pool fee 0 (γ is charged inside expansion), no liquidity: `beforeAddLiquidity`
@@ -141,5 +141,5 @@ collects the whole input through the callback and delivers the whole output once
 
 - The vault vertical: the idle floor, refilling idle from the venue, `deployIdle`'s bound, canon's
   buffer floor, `marksClean`.
-- Exact-out maths (D106).
+- Exact-out maths (D106; since landed as D120-D126).
 - Multi-wrapper books.
