@@ -11,7 +11,6 @@ import {ssAMMHook} from "src/hooks/ssAMMHook.sol";
 import {ERC4626Adapter} from "src/ayc/ERC4626Adapter.sol";
 import {ChainlinkRateSource} from "src/oracle/ChainlinkRateSource.sol";
 import {GenesisMath} from "src/math/GenesisMath.sol";
-import {VARQMath} from "src/math/VARQMath.sol";
 import {VARQLib} from "src/lib/VARQLib.sol";
 import {MetaVifiFloatStrategy} from "src/vault/MetaVifiFloatStrategy.sol";
 import {IRateSource} from "src/interfaces/IRateSource.sol";
@@ -237,11 +236,6 @@ contract VARQTest is ForkFixture {
         caller.expand(id, 0, alice);
     }
 
-    function test_expansion_exactOutIsNotImplemented() public {
-        vm.expectRevert(VARQMath.NotImplemented.selector);
-        caller.expand(id, int256(1e18), alice);
-    }
-
     function test_rtNeverLeavesTheCoreOrThePool() public {
         caller.expand(id, -int256(1_000e6), alice);
         MetaVifi.Currency memory c = core.currency(id);
@@ -253,11 +247,6 @@ contract VARQTest is ForkFixture {
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
     /*                         Contraction                        */
     /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
-
-    function test_contraction_exactOutIsNotImplemented() public {
-        vm.expectRevert(VARQMath.NotImplemented.selector);
-        caller.contract_(id, int256(1e6), alice);
-    }
 
     function test_contraction_shortPaymentReverts() public {
         uint256 ftIn = _expandFor(1_000e6);

@@ -40,23 +40,24 @@ import {Deploy} from "script/helpers/Deploy.sol";
 /// functions on six separate libraries, which is what makes them `DELEGATECALL`s into separately
 /// deployed code instead of inlined copies: the lever that bought 4,806 B of EIP-170 headroom
 /// (`docs/extraction-spike.md`). The price is a link-time address baked into `MetaVifi`'s
-/// creation code, in THIRTY-FOUR places (read off the artifact's `linkReferences`):
+/// creation code, in TWENTY-NINE places (read off the artifact's `linkReferences`):
 ///
 ///   `AirlockLib`      11 placeholders
 ///   `WaterfallLib`     6
-///   `VARQLib`          5
 ///   `TerminationLib`   4
-///   `OtcLib`           4
 ///   `GuarantorLib`     4
+///   `VARQLib`          2
+///   `OtcLib`           2
 ///
-/// and one more inside `TerminationLib` itself, which reaches `AirlockLib.pullvpAMM`. So the
+/// and five more inside two libraries themselves: `TerminationLib` reaches `AirlockLib.pullvpAMM`
+/// once, and `VARQLib` reaches `OtcLib`'s fills four times for the swaps it runs (D126). So the
 /// dependency graph has DEPTH, not just breadth:
 ///
 ///   AirlockLib ──┬──────────────────────────► MetaVifi
 ///                └─► TerminationLib ────────► MetaVifi
 ///   WaterfallLib ────────────────────────────► MetaVifi
-///   VARQLib ─────────────────────────────────► MetaVifi
-///   OtcLib ──────────────────────────────────► MetaVifi
+///   OtcLib ──────┬───────────────────────────► MetaVifi
+///                └─► VARQLib ────────────────► MetaVifi
 ///   GuarantorLib ────────────────────────────► MetaVifi
 ///
 /// A contract with unresolved placeholders cannot be `new`ed — the placeholder is `__$...$__`

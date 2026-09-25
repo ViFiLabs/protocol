@@ -11,7 +11,6 @@ import {ViFiFactory} from "src/ViFiFactory.sol";
 import {VARQHook} from "src/hooks/VARQHook.sol";
 import {ERC4626Adapter} from "src/ayc/ERC4626Adapter.sol";
 import {ChainlinkRateSource} from "src/oracle/ChainlinkRateSource.sol";
-import {VARQMath} from "src/math/VARQMath.sol";
 import {Deploy} from "script/helpers/Deploy.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {IPoolManager} from "v4-core/src/interfaces/IPoolManager.sol";
@@ -197,15 +196,6 @@ contract VARQHookTest is ForkFixture {
         assertEq(ftBefore - _ft().balanceOf(address(swapper)), ftIn, "the swapper paid exactly the input");
         assertEq(_usdc(address(varqHook)), 0, "the hook holds no USDC");
         assertEq(_ft().balanceOf(address(varqHook)), 0, "the hook holds no FT");
-    }
-
-    /// @notice Exact-out through the pool reaches the core's D106 stub in both directions.
-    function test_swap_exactOutRevertsNotImplemented() public {
-        vm.expectRevert(_wrapped(IHooks.beforeSwap.selector, abi.encodeWithSelector(VARQMath.NotImplemented.selector)));
-        swapper.expand(id, int256(1e18), alice);
-
-        vm.expectRevert(_wrapped(IHooks.beforeSwap.selector, abi.encodeWithSelector(VARQMath.NotImplemented.selector)));
-        swapper.contract_(id, int256(1e6), alice);
     }
 
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/

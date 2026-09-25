@@ -45,8 +45,8 @@ __      __             _    _             _
 /// only the vpAMM's `Y_F` plus the ssAMM's FT, so a direct FT to USDC trade larger than that
 /// reverts. A router that settles the FT by its explicit amount before the swap (in the v4 router
 /// actions, `SETTLE` ahead of the swap rather than `SETTLE_ALL` after it) has no such bound.
-/// @dev EXACT-IN ONLY UNTIL D106 LANDS. An exact-out swap reaches the core, which reverts
-/// `VARQMath.NotImplemented`.
+/// @dev BOTH EXACT-IN AND EXACT-OUT (D125). On exact-out the core delivers exactly the requested
+/// output and charges the least input that produces it (D120), so v4's `amountToSwap` lands on zero.
 contract VARQHook is BaseHook, IVARQCallback {
     using SafeERC20 for IERC20;
     using SafeCast for uint256;
@@ -138,10 +138,13 @@ contract VARQHook is BaseHook, IVARQCallback {
 
     /// @dev USDC in is expansion, FT in is contraction. The core takes its input through
     /// `varqCallback` and transfers its output here; this settles the output into the
-    /// PoolManager. The delta follows `BaseCustomCurve._beforeSwap`'s exact-in convention: the
-    /// positive specified amount repays the hook's take, and the negative unspecified amount
-    /// consumes its settle. Exact-in means the specified leg is the input and the core consumes
-    /// all of it, so v4 is left nothing to swap against the empty pool.
+    /// PoolManager. The delta follows `BaseCustomCurve._beforeSwap`'s convention in both modes: the
+    /// input leg is positive and repays the hook's take, the output leg is negative and consumes
+    /// its settle. Exact-in names the input as the specified leg, `(+in, -out)`; exact-out names the
+    /// output, `(-out, +in)` (D125). Either way the specified delta cancels `amountSpecified`
+    /// exactly, since the core consumes the whole exact-in input and delivers the whole exact-out
+    /// output, so v4 is left nothing to swap against the empty pool and `Hooks.beforeSwap`'s
+    /// `HookDeltaExceedsSwapAmount` cannot fire.
     /// @dev Emits OpenZeppelin's `HookSwap` with the swap's real amounts, ordered by currency. The
     /// PoolManager's own `Swap` event reports the pool's swap, which is zero here because this hook
     /// prices every swap itself, so indexers read volume from `HookSwap`, the same event ssAMMHook
@@ -167,7 +170,11 @@ contract VARQHook is BaseHook, IVARQCallback {
             : (outAmount.toInt128(), inAmount.toInt128());
         emit IHookEvents.HookSwap(PoolId.unwrap(PoolIdLibrary.toId(key)), sender, amount0, amount1, 0, 0);
 
-        return (this.beforeSwap.selector, toBeforeSwapDelta(inAmount.toInt128(), -(outAmount.toInt128())), 0);
+        // The specified leg is the input on exact-in and the output on exact-out (D125).
+        BeforeSwapDelta delta = params.amountSpecified < 0
+            ? toBeforeSwapDelta(inAmount.toInt128(), -(outAmount.toInt128()))
+            : toBeforeSwapDelta(-(outAmount.toInt128()), inAmount.toInt128());
+        return (this.beforeSwap.selector, delta, 0);
     }
 
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/

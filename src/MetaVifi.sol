@@ -31,7 +31,6 @@ import {GuarantorLib} from "src/lib/GuarantorLib.sol";
 import {OtcLib} from "src/lib/OtcLib.sol";
 import {TerminationLib} from "src/lib/TerminationLib.sol";
 import {VARQLib} from "src/lib/VARQLib.sol";
-import {VARQMath} from "src/math/VARQMath.sol";
 import {WaterfallLib} from "src/lib/WaterfallLib.sol";
 
 /// @notice The two things the core needs from an ssAMM hook: the pool it is BOUND to, and the
@@ -1161,8 +1160,10 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
     /// produced. The caller pays the USDC in `IVARQCallback.varqCallback`, and the core checks its
     /// own balance rose by the whole input.
     /// @dev `amountSpecified` is v4's signed amount: negative for exact-in, positive for exact-out.
-    /// Exact-out reverts `VARQMath.NotImplemented` until its maths lands (D106). On exact-in, `usdcIn`
-    /// is canon's `Delta^in_U`, the gross.
+    /// On exact-in, `usdcIn` is canon's `Delta^in_U`, the gross. On exact-out the recipient gets
+    /// exactly the FT asked for and `usdcIn` is the least gross that produces it: D122's closed form,
+    /// sized in `VARQLib.forward` and checked against the vpAMM's own arithmetic. The FT the rounding
+    /// over-produces sweeps to `Z_F` (D120, `DESIGN-varq-exact-io.md`).
     /// @dev ITS vpAMM LEG RUNS ONLY INSIDE A LOCK THE CALLER ALREADY HOLDS. That leg is the core's
     /// own `PoolManager.swap`, which reverts `ManagerLocked` outside one (D104). The core never
     /// unlocks. When the OTC branch fills the whole request the vpAMM is never touched, so the call
@@ -1195,16 +1196,13 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
         returns (uint256 usdcIn, uint256 ftOut)
     {
         if (amountSpecified == 0) revert ZeroAmount();
-        // forge-lint: disable-next-line(unsafe-typecast) , the branch is positive, so the cast is exact
-        if (amountSpecified > 0) VARQMath.usdcInForFtOut(uint256(amountSpecified)); // D106
-        // forge-lint: disable-next-line(unsafe-typecast) , amountSpecified is negative here, so -amountSpecified is positive
-        usdcIn = uint256(-amountSpecified);
-
         Currency storage c = _currency(id);
 
-        (uint256 filled, uint256 otcFt) = OtcLib.tryForward(otcOf, rentPerShare, currencies, id, usdcIn);
-        if (usdcIn > filled) {
-            (uint256 mintedF, uint256 mintedR,) = _mint(id, usdcIn - filled); // D119: the rest goes here
+        (uint256 filled, uint256 otcFt, uint256 rest) =
+            VARQLib.forward(otcOf, rentPerShare, currencies, poolManager, id, amountSpecified);
+        usdcIn = filled + rest;
+        if (rest > 0) {
+            (uint256 mintedF, uint256 mintedR,) = _mint(id, rest); // D119: the rest goes here
             uint256 swapF = VARQLib.swapRForF(poolManager, c, mintedR);
             c.zR -= mintedR; // Delta_R leaves the parked book for the pool
             c.zF += swapF; // Delta^swap_F arrives from Y_F
@@ -1212,6 +1210,13 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
             c.zF -= ftOut; // paid out below
         }
         ftOut += otcFt;
+        if (amountSpecified > 0) {
+            // forge-lint: disable-next-line(unsafe-typecast) , the branch is positive, so the cast is exact
+            uint256 want = uint256(amountSpecified);
+            if (ftOut < want) revert VARQLib.ExactOutShortfall(ftOut, want);
+            c.zF += ftOut - want; // D120: the rounding surplus sweeps to Z_F
+            ftOut = want;
+        }
 
         VARQLib.collect(usdc, id, usdcIn, data); // E_U' = E_U + Delta^in_U
         IERC20(address(c.ft)).safeTransfer(recipient, ftOut);
@@ -1225,8 +1230,12 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
     /// dollars and pays `recipient` the remainder out of idle USDC. The caller pays the FT in
     /// `IVARQCallback.varqCallback` before the vpAMM swap, since the core pays the PoolManager with
     /// it.
-    /// @dev `amountSpecified` is v4's signed amount, as on `expansion`. Exact-out reverts
-    /// `VARQMath.NotImplemented` (D106).
+    /// @dev `amountSpecified` is v4's signed amount, as on `expansion`. Exact-out pays exactly the
+    /// USDC asked for: canon Remark 4 (`:371`) fixes `Delta_U = Delta^out_U/(1-gamma)` and so
+    /// `Delta^opt_R`, the vpAMM prices the FT that buys it, and the core asks for that FT after the
+    /// swap (D123).
+    /// @dev THE BODY IS `VARQLib.contraction` (D126): EIP-170 leaves no room for both modes here. The
+    /// exact-in exit moved there from `_exit` unchanged; the notes below describe it where it runs.
     /// @dev THE OTC BRANCH RUNS FIRST AND MAY FILL ONLY PART (D119): a fiat seller is served out of
     /// the parked book when the FMR is strictly below `P_R`, and the rest runs the ordinary exit in
     /// the same call. The OTC leg's USD and the exit's USD leave in one payment.
@@ -1255,25 +1264,9 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
         whenNotPaused(id)
         returns (uint256 ftIn, uint256 usdcOut)
     {
-        if (amountSpecified == 0) revert ZeroAmount();
-        // forge-lint: disable-next-line(unsafe-typecast) , the branch is positive, so the cast is exact
-        if (amountSpecified > 0) VARQMath.ftInForUsdcOut(uint256(amountSpecified)); // D106
-        // forge-lint: disable-next-line(unsafe-typecast) , amountSpecified is negative here, so -amountSpecified is positive
-        ftIn = uint256(-amountSpecified);
-
-        Currency storage c = _currency(id);
-
-        (uint256 filled, uint256 otcUsdc) = OtcLib.tryReverse(otcOf, rentPerShare, currencies, id, ftIn);
-        uint256 exitF = ftIn - filled; // D119: the rest runs the ordinary exit
-        if (exitF > 0) {
-            usdcOut = _exit(c, id, exitF, data, ftIn);
-        } else {
-            VARQLib.collect(IERC20(address(c.ft)), id, ftIn, data);
-        }
-        usdcOut += otcUsdc;
-        VARQLib.payIdle(usdc, recipient, usdcOut);
-
-        _assertRLocation(c);
+        return VARQLib.contraction(
+            otcOf, rentPerShare, currencies, poolManager, usdc, id, amountSpecified, recipient, data
+        );
     }
 
     /// @notice Pulls USDC from the float strategy into the float.
@@ -2716,44 +2709,6 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
         (ftOut, rtOut) = _mintLegs(c, usdcIn - fee); // Delta_U = Delta^in_U(1-gamma) mints
     }
 
-    /// @dev The exit's ordinary path on `exitF` of fiat: the quadratic, the effects, the payment,
-    /// the vpAMM buy-back, the exercise and the `Z_F` sweep. Split out of `contraction` so the OTC
-    /// branch and this path share one payout. Returns the USDC this path pays out.
-    /// @dev THE EFFECTS LAND BEFORE THE CALLBACK, per FRE-PI: every figure is fixed by `optR`, which
-    /// is known before any interaction. The whole `ftIn`, the OTC leg included, is collected here,
-    /// before the swap, because the core pays the PoolManager with it.
-    function _exit(Currency storage c, bytes32 id, uint256 exitF, bytes calldata data, uint256 ftIn)
-        internal
-        returns (uint256 usdcOut)
-    {
-        // P_R inlined rather than `pR(id)`, which would repeat the `_currency` lookup.
-        uint256 rate = Math.mulDiv(c.ft.totalSupply(), 1e18, c.rt.totalSupply());
-        (uint256 xR, uint256 yF) = _reserves(c);
-
-        uint256 optR = ExitMath.optimalR(exitF, xR, yF, rate); // Delta^opt_R
-        uint256 redeemed = optR / USDC_TO_WAD; // Delta_U = Delta^opt_R; 1 R is par 1 USD, floored to 6dp
-        uint256 fee = Math.mulDiv(redeemed, c.gamma, 1e18); // Delta_U * gamma, the terminal skim
-        usdcOut = redeemed - fee; // Delta^out_U = Delta_U(1-gamma)
-        c.sU -= redeemed; // S_U' = S_U - Delta_U, the supply leg, on the GROSS
-        {
-            (uint256 alphaShare, uint256 betaShare, uint256 shareSupply) = _splitFee(c, fee);
-            c.qU += alphaShare; // Q_U' = Q_U + alpha*Delta_U*gamma
-            c.bU += betaShare; // B_U' = B_U + beta*Delta_U*gamma
-            _accrueRent(id, betaShare, shareSupply); // and the same dollars, per unit of S_G
-        }
-
-        VARQLib.collect(IERC20(address(c.ft)), id, ftIn, data);
-        // A dust `exitF` gives `optR == 0`: the swap is skipped, nothing burns, and the whole
-        // remainder sweeps to `Z_F` below (D111).
-        uint256 fIn = VARQLib.swapFForRExactOut(poolManager, c, optR, exitF);
-
-        uint256 available = exitF - fIn; // Delta_F*; exitF >= fIn is VARQLib's own MaxFInExceeded
-        uint256 required = Math.mulDiv(optR, rate, 1e18); // Delta^opt_R * P_R, the exercise leg
-        if (available < required) revert ExerciseShortfall(available, required);
-        _burn(c, required, optR); // subtlety 1
-        c.zF += available - required; // subtlety 2, D111: Delta^ref_F sweeps to Z_F
-    }
-
     /// @dev Canon's `alpha`/`beta` split of one collected fee (`core-maths.md:107`,
     /// `alpha + beta = 1`), USDC 6 dp: `alpha` to the vault's `Q_U`, the complement to the
     /// Guarantor's `B_U`.
@@ -3298,15 +3253,9 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
     /// `Delta^max_R = x(W_F)` against the circulating fiat. `pR(id)` divides by the same
     /// supply on the same reachable domain and carries no guard either — one that fires here
     /// and not there would be claiming a threat model its sibling view declines.
+    /// @dev THE BODY IS `CoreLib.lambda`, so `VARQLib` sizes an exact-out mint with this same rule.
     function _lambda(Currency storage c, uint256 rate) internal view returns (uint256) {
-        if (rate == 0) revert ReferenceRateZero();
-        uint256 sR = c.rt.totalSupply();
-        uint256 protocolRate = Math.mulDiv(c.ft.totalSupply(), 1e18, sR); // P_R = S_F/S_R
-        uint256 fr = Math.mulDiv(protocolRate, 1e18, rate); // FR = P_R/O_R, and lambda = FR at n = 1
-        // s4: a strengthening with no purse behind it is not quoted a subsidy. One-sided in
-        // `RR`, so it cannot release below par -- canon's floor, not the superseded band.
-        if (fr > 1e18 && _headroom(c) * USDC_TO_WAD <= Math.mulDiv(sR, EPSILON, 1e18)) return 1e18;
-        return fr;
+        return CoreLib.lambda(c, rate);
     }
 
     /// @dev I2's SPLIT (`core-maths.md:231`), the half that actually bounds the spend:
@@ -3334,11 +3283,9 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
     /// @dev IT READS THE PRE-TRADE PURSE, WHICH IS WHAT CANON SIZES `Delta^cap_U` OFF. Both
     /// callers arrange it: `_mintLegs` computes this before any of its own effects, and
     /// `addDepth`'s preceding `c.hU -= usdcFromHub` moves a bucket `_headroom` does not read.
+    /// @dev THE BODY IS `CoreLib.fundedR`, so `VARQLib` sizes an exact-out mint with this same rule.
     function _fundedR(Currency storage c, uint256 deltaU, uint256 lam) internal view returns (uint256) {
-        uint256 issued = Math.mulDiv(deltaU, lam, 1e18); // Delta_U*lambda, the unbudgeted rule
-        if (lam <= 1e18) return issued;
-        uint256 budget = _headroom(c) * USDC_TO_WAD; // C_U in WAD: the most R above par it can buy
-        return issued - deltaU > budget ? deltaU + budget : issued;
+        return CoreLib.fundedR(c, deltaU, lam);
     }
 
     /// @notice navL = the L-book, and only the L-book: the float, plus every registered

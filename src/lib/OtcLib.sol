@@ -4,6 +4,7 @@ pragma solidity 0.8.30;
 import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
 import {CoreLib} from "src/lib/CoreLib.sol";
 import {GenesisMath} from "src/math/GenesisMath.sol";
+import {VARQMath} from "src/math/VARQMath.sol";
 import {IMetaVifi} from "src/interfaces/IMetaVifi.sol";
 import {MetaVifi, USDC_TO_WAD} from "src/MetaVifi.sol";
 
@@ -87,6 +88,42 @@ library OtcLib {
         bytes32 ccy,
         uint256 usdIn
     ) external returns (uint256 filled, uint256 ftOut) {
+        return _tryForward(otcOf, rentPerShare, currencies, ccy, usdIn);
+    }
+
+    /// @notice The forward branch for an exact-out expansion (D124): fill as much of the FT target
+    /// `ftOut` as the parked fiat book admits, and return the USD it took and the FT it delivers,
+    /// never more than `ftOut`. The core sends the rest of the target through ordinary expansion.
+    /// @dev It asks `tryForward`'s own fill for the USD that would deliver the whole target,
+    /// `grossUp(ceil(ftOut*1e6/p))`, and lets the fill's cap clip it, so an exact-out fill is the
+    /// exact-in fill at the same size. Unclipped, the fill delivers at least `ftOut`; the surplus
+    /// of a wei or so returns to `Z_F` (D120), and `OtcFilled` records the fill before it.
+    function tryForwardExactOut(
+        mapping(bytes32 => IMetaVifi.OtcState) storage otcOf,
+        mapping(bytes32 => uint256) storage rentPerShare,
+        mapping(bytes32 => MetaVifi.Currency) storage currencies,
+        bytes32 ccy,
+        uint256 ftOut
+    ) external returns (uint256 filled, uint256 otcFt) {
+        uint256 premiumLimit = otcOf[ccy].premiumLimit;
+        if (premiumLimit == 0) return (0, 0);
+        MetaVifi.Currency storage c = CoreLib.currency(currencies, ccy);
+        uint256 p = c.rateSource.rate() + premiumLimit;
+        uint256 usdIn = VARQMath.grossUp(Math.mulDiv(ftOut, 1e6, p, Math.Rounding.Ceil), c.gamma);
+        (filled, otcFt) = _tryForward(otcOf, rentPerShare, currencies, ccy, usdIn);
+        if (otcFt > ftOut) {
+            c.zF += otcFt - ftOut;
+            otcFt = ftOut;
+        }
+    }
+
+    function _tryForward(
+        mapping(bytes32 => IMetaVifi.OtcState) storage otcOf,
+        mapping(bytes32 => uint256) storage rentPerShare,
+        mapping(bytes32 => MetaVifi.Currency) storage currencies,
+        bytes32 ccy,
+        uint256 usdIn
+    ) private returns (uint256 filled, uint256 ftOut) {
         IMetaVifi.OtcState memory o = otcOf[ccy];
         if (o.premiumLimit == 0) return (0, 0);
 
@@ -134,6 +171,41 @@ library OtcLib {
         bytes32 ccy,
         uint256 fiatIn
     ) external returns (uint256 filled, uint256 usdcOut) {
+        return _tryReverse(otcOf, rentPerShare, currencies, ccy, fiatIn);
+    }
+
+    /// @notice The reverse branch for an exact-out contraction (D124): fill as much of the USDC
+    /// target `usdcOut` as the Hub can pay, and return the fiat it took and the USDC it pays, never
+    /// more than `usdcOut`. The core sends the rest of the target through ordinary contraction.
+    /// @dev It asks `tryReverse`'s own fill for the fiat that would pay the whole target,
+    /// `ceil(grossUp(usdcOut)*p/1e6)`, and lets the Hub's cap clip it. Unclipped, the fill pays at
+    /// least `usdcOut`; the surplus of a raw unit or so returns to `H_U`, which paid it (D120).
+    function tryReverseExactOut(
+        mapping(bytes32 => IMetaVifi.OtcState) storage otcOf,
+        mapping(bytes32 => uint256) storage rentPerShare,
+        mapping(bytes32 => MetaVifi.Currency) storage currencies,
+        bytes32 ccy,
+        uint256 usdcOut
+    ) external returns (uint256 filled, uint256 otcUsdc) {
+        uint256 premiumLimit = otcOf[ccy].premiumLimit;
+        if (premiumLimit == 0) return (0, 0);
+        MetaVifi.Currency storage c = CoreLib.currency(currencies, ccy);
+        uint256 p = c.rateSource.rate() + premiumLimit;
+        uint256 fiatIn = Math.mulDiv(VARQMath.grossUp(usdcOut, c.gamma), p, 1e6, Math.Rounding.Ceil);
+        (filled, otcUsdc) = _tryReverse(otcOf, rentPerShare, currencies, ccy, fiatIn);
+        if (otcUsdc > usdcOut) {
+            c.hU += otcUsdc - usdcOut;
+            otcUsdc = usdcOut;
+        }
+    }
+
+    function _tryReverse(
+        mapping(bytes32 => IMetaVifi.OtcState) storage otcOf,
+        mapping(bytes32 => uint256) storage rentPerShare,
+        mapping(bytes32 => MetaVifi.Currency) storage currencies,
+        bytes32 ccy,
+        uint256 fiatIn
+    ) private returns (uint256 filled, uint256 usdcOut) {
         IMetaVifi.OtcState memory o = otcOf[ccy];
         if (o.premiumLimit == 0) return (0, 0);
 
