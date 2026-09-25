@@ -174,7 +174,7 @@ contract MetaVifi is IMetaVifi {
     /// with a rate already locked, or already closed, is a factory literal the core must not
     /// trust. `terminate` is the ONLY writer of either.
     /// @dev `lockedD` IS `D`, NOT THE ORACLE PRINT, AND THAT IS AN INTERPRETATION OF TERSE
-    /// PROSE AGAINST AN EXPLICIT EQUATION rather than a quotation. Canon's §10 prose says only
+    /// PROSE AGAINST AN EXPLICIT EQUATION rather than a quotation. Canon's section 10 prose says only
     /// that "the vFiat rate is **locked** ... the last accepted rate" (`core-maths.md:848`),
     /// which reads like `O_R`; but the quantity the lock has to serve is Definition 4's user
     /// claim `V_F(W_F) = W_F/D` with `D = P_R + rho` (`:170`), and Theorem 2's Step 2 settles
@@ -447,7 +447,7 @@ contract MetaVifi is IMetaVifi {
     /// `lambda = 2` against a genesis purse that is EXACTLY `S_R` in matched units, so any
     /// `epsilon >= 1` fails there, and `test_lambda_pauseIsAToleranceAndNotATrigger`
     /// straddles this constant's own order of magnitude.
-    uint256 internal constant EPSILON = 1e9; // 1e-9, WAD
+    uint256 internal constant EPSILON = AirlockLib.EPSILON;
 
     /// @notice v4's `PoolManager`. PUBLIC, and it is the only one of these four bindings that
     /// is -- `ViFiFactory`'s constructor reads the core's PoolManager off this getter rather
@@ -1355,7 +1355,7 @@ contract MetaVifi is IMetaVifi {
     /// @dev THE MIRROR OF `expansion`, not a fresh design -- where `expansion` mints fresh legs
     /// and swaps R forward, this call buys R backward and burns it. Two places the mirror is
     /// deliberately NOT exact are called out below.
-    /// @dev SUBTLETY 1, canon's own correction against `vfe-maths` §4.2 (`:355`): burns
+    /// @dev SUBTLETY 1, canon's own correction against `vfe-maths` section 4.2 (`:355`): burns
     /// EXACTLY `Delta^opt_R * P_R` of FT, never `exitF - refund`. The swap leg `fIn` is paid
     /// straight into the pool's `Y_F` -- it stays inside `S_F`, relocated rather than
     /// destroyed -- so burning any more than the exercised leg would double-count it and
@@ -1888,7 +1888,7 @@ contract MetaVifi is IMetaVifi {
     /// unbooked those units are a genuine shortfall of backing against the buckets, and
     /// canon's singleton bound `M_U <= value(USDC) + value(AYC)` (`:154`) fails by exactly
     /// them the instant anything deploys. `A_U` absorbs it because `A_U` is the first stage
-    /// of canon's own impairment waterfall (§5.5) and because putting the float to work is
+    /// of canon's own impairment waterfall (section 5.5) and because putting the float to work is
     /// the float's decision; the alternative, splitting a one-unit residue pro-rata across
     /// every `sU`, costs a loop to book dust nobody can withdraw.
     /// @dev This is the FRE-PI P step, not an effect: the deposit happens, and then the
@@ -2926,18 +2926,9 @@ contract MetaVifi is IMetaVifi {
     /// not worse: every effect below completes before `_mint`'s external `transferFrom`
     /// runs. The two `mint` calls in between are this contract's own tokens minted to
     /// itself — first-party ERC20s with no transfer hook — so they reach nothing.
+    /// @dev The implementation lives in the linked library to reduce core runtime size.
     function _mintLegs(Currency storage c, uint256 usdcIn) internal returns (uint256 ftOut, uint256 rtOut) {
-        uint256 rate = c.rateSource.rate(); // oR(id), off the entry's own source
-        uint256 deltaU = usdcIn * USDC_TO_WAD;
-        ftOut = Math.mulDiv(deltaU, rate, 1e18); // Delta_F = Delta_U * O_R, unscaled at every lambda
-        rtOut = _fundedR(c, deltaU, _lambda(c, rate)); // Delta_R = Delta_U * lambda, inside I2's budget
-
-        c.sU += usdcIn;
-        c.zR += rtOut;
-        c.zF += ftOut;
-
-        c.ft.mint(address(this), ftOut);
-        c.rt.mint(address(this), rtOut);
+        return AirlockLib.mintLegs(c, usdcIn);
     }
 
     /// @dev Canon's VARQ redeem leg (`core-maths.md:347`). Body in `CoreLib.burn`, shared with
@@ -2987,7 +2978,7 @@ contract MetaVifi is IMetaVifi {
     }
 
     /// @dev Books what a venue round trip kept, against the float. `A_U` is the first stage
-    /// of canon's own impairment waterfall (§5.5, `core-maths.md:425`), and putting the
+    /// of canon's own impairment waterfall (section 5.5, `core-maths.md:425`), and putting the
     /// dollars to work is the float's decision, so the float is what carries the cost of it.
     /// @dev IT REFUSES RATHER THAN REACHING PAST `A_U`. Once the float is exhausted the only
     /// bucket left to absorb a shortfall is a currency's escrow, and moving a loss onto
@@ -3488,46 +3479,7 @@ contract MetaVifi is IMetaVifi {
     /// supply on the same reachable domain and carries no guard either — one that fires here
     /// and not there would be claiming a threat model its sibling view declines.
     function _lambda(Currency storage c, uint256 rate) internal view returns (uint256) {
-        if (rate == 0) revert ReferenceRateZero();
-        uint256 sR = c.rt.totalSupply();
-        uint256 protocolRate = Math.mulDiv(c.ft.totalSupply(), 1e18, sR); // P_R = S_F/S_R
-        uint256 fr = Math.mulDiv(protocolRate, 1e18, rate); // FR = P_R/O_R, and lambda = FR at n = 1
-        // s4: a strengthening with no purse behind it is not quoted a subsidy. One-sided in
-        // `RR`, so it cannot release below par -- canon's floor, not the superseded band.
-        if (fr > 1e18 && _headroom(c) * USDC_TO_WAD <= Math.mulDiv(sR, EPSILON, 1e18)) return 1e18;
-        return fr;
-    }
-
-    /// @dev I2's SPLIT (`core-maths.md:231`), the half that actually bounds the spend:
-    /// `Delta_U > C_U/(lambda-1)` executes in two legs — `Delta^cap_U = C_U/(lambda-1)` at
-    /// the frozen `lambda`, the remainder at `lambda = 1`. Returns `Delta S_R` for `deltaU`,
-    /// canon's `Delta_U` in 18 dp, which is the only thing either leg changes.
-    /// @dev IT IS WRITTEN AS A CEILING ON THE SUBSIDY RATHER THAN AS TWO LEGS, AND THE TWO
-    /// ARE THE SAME NUMBER. Canon's split gives
-    /// `Delta_R = Delta^cap_U*lambda + (Delta_U - Delta^cap_U) = Delta_U + Delta^cap_U(lambda-1)`
-    /// and `Delta^cap_U(lambda-1)` is `C_U` identically, so the whole rule is
-    /// `Delta_R = Delta_U + min(Delta_U(lambda-1), C_U)`: par, plus as much subsidy as the
-    /// purse holds. The one-expression form is not merely tidier, it is EXACT where the
-    /// literal one is not — computing `Delta^cap_U` first floors a division and then
-    /// multiplies the floor back up, under-spending the budget by under a raw USDC unit,
-    /// which `_headroom`'s own floor on `S_R` then rounds UP into a whole raw unit left
-    /// sitting on the purse. Canon says "exactly zero" (`:236`) and means it.
-    /// @dev THE PURSE LANDS ON EXACTLY ZERO, INCLUDING THE 6dp/18dp FLOOR, and that is
-    /// arithmetic rather than luck. The capped branch mints `deltaU + C_U*1e12` of R against
-    /// `S_U` rising by `usdcIn`, so `S_R` in 6 dp rises by exactly `usdcIn + C_U` — the
-    /// budget is a whole number of raw USDC units by construction, so `_headroom`'s floor
-    /// has nothing left to truncate and `C_U - C_U = 0` to the unit.
-    /// @dev `lambda <= 1` RETURNS EARLY AND SPENDS NOTHING. A devaluation FILLS the purse
-    /// (I1, `:229`), so there is no budget to test against; the branch exists to keep
-    /// `issued - deltaU` off the negative side rather than as a policy choice.
-    /// @dev IT READS THE PRE-TRADE PURSE, WHICH IS WHAT CANON SIZES `Delta^cap_U` OFF. Both
-    /// callers arrange it: `_mintLegs` computes this before any of its own effects, and
-    /// `addDepth`'s preceding `c.hU -= usdcFromHub` moves a bucket `_headroom` does not read.
-    function _fundedR(Currency storage c, uint256 deltaU, uint256 lam) internal view returns (uint256) {
-        uint256 issued = Math.mulDiv(deltaU, lam, 1e18); // Delta_U*lambda, the unbudgeted rule
-        if (lam <= 1e18) return issued;
-        uint256 budget = _headroom(c) * USDC_TO_WAD; // C_U in WAD: the most R above par it can buy
-        return issued - deltaU > budget ? deltaU + budget : issued;
+        return AirlockLib.lambda(c, rate);
     }
 
     /// @notice navL = the L-book, and only the L-book: the float, plus every registered

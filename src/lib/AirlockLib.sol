@@ -21,7 +21,7 @@ import {MetaVifi, USDC_TO_WAD} from "src/MetaVifi.sol";
 
 /// @notice CANON'S AIRLOCK (`core-maths.md:415`), whole: the hub `H_U` and the three boundaries
 /// that radiate from it, moved out of `MetaVifi` and reached by `DELEGATECALL`.
-/// @dev IT IS ONE MECHANISM AND CANON SAYS SO IN AS MANY WORDS. §5.4 calls `H_U` "the one
+/// @dev IT IS ONE MECHANISM AND CANON SAYS SO IN AS MANY WORDS. Section 5.4 calls `H_U` "the one
 /// corridor all vault capital crosses ... so there is exactly one boundary to audit", then names
 /// the three boundaries radiating from it: `A_U <-> H_U`, the funding-neutral float leg;
 /// `H_U <-> C_U`, the FX-keyed headroom pair P5/P6; and `H_U <-> XYZ`, the depth passages P7/P8.
@@ -54,6 +54,8 @@ library AirlockLib {
     using SafeERC20 for IERC20;
     using PoolIdLibrary for PoolKey;
     using StateLibrary for IPoolManager;
+
+    uint256 internal constant EPSILON = 1e9; // 1e-9, WAD
 
     /// @dev The three `PositionManager.modifyLiquidities` batches, each grouped into a struct so
     /// the helper that builds and encodes it runs in a two-slot frame (`positionManager` and this
@@ -182,7 +184,14 @@ library AirlockLib {
             abi.encodePacked(uint8(Actions.MINT_POSITION), uint8(Actions.SETTLE), uint8(Actions.SETTLE));
         bytes[] memory params = new bytes[](3);
         params[0] = abi.encode(
-            mc.key, mc.lower, mc.upper, mc.liq, SafeCast.toUint128(mc.paid0), SafeCast.toUint128(mc.paid1), address(this), bytes("")
+            mc.key,
+            mc.lower,
+            mc.upper,
+            mc.liq,
+            SafeCast.toUint128(mc.paid0),
+            SafeCast.toUint128(mc.paid1),
+            address(this),
+            bytes("")
         );
         params[1] = abi.encode(mc.key.currency0, mc.paid0, false);
         params[2] = abi.encode(mc.key.currency1, mc.paid1, false);
@@ -251,13 +260,11 @@ library AirlockLib {
     /// @dev The liquidity and per-leg cost of the balanced push, sized off one `slot0` read. Split
     /// from `pushVpamm` for the reason `_mintAmounts` is split from `mintVpamm`: the caller's frame
     /// carries only the result, not the price frame and the two offers.
-    function _pushAmounts(
-        IPoolManager poolManager,
-        PoolKey memory key,
-        bool ftIsCurrency0,
-        uint256 rIn,
-        uint256 fIn
-    ) private view returns (uint128 liq, uint256 paid0, uint256 paid1) {
+    function _pushAmounts(IPoolManager poolManager, PoolKey memory key, bool ftIsCurrency0, uint256 rIn, uint256 fIn)
+        private
+        view
+        returns (uint128 liq, uint256 paid0, uint256 paid1)
+    {
         (,,, uint160 sqrtLower, uint160 sqrtUpper, uint160 sqrtPriceX96) = CoreLib.priceFrame(poolManager, key);
         {
             (uint256 offer0, uint256 offer1) = ftIsCurrency0 ? (fIn, rIn) : (rIn, fIn);
@@ -278,7 +285,8 @@ library AirlockLib {
         bytes memory actions =
             abi.encodePacked(uint8(Actions.INCREASE_LIQUIDITY), uint8(Actions.SETTLE), uint8(Actions.SETTLE));
         bytes[] memory params = new bytes[](3);
-        params[0] = abi.encode(ic.tokenId, ic.liq, SafeCast.toUint128(ic.paid0), SafeCast.toUint128(ic.paid1), bytes(""));
+        params[0] =
+            abi.encode(ic.tokenId, ic.liq, SafeCast.toUint128(ic.paid0), SafeCast.toUint128(ic.paid1), bytes(""));
         params[1] = abi.encode(ic.key.currency0, ic.paid0, false);
         params[2] = abi.encode(ic.key.currency1, ic.paid1, false);
         positionManager.modifyLiquidities(abi.encode(actions, params), block.timestamp);
@@ -294,6 +302,44 @@ library AirlockLib {
         uint256 rWanted
     ) external returns (uint256 rGot, uint256 fGot) {
         return _pullVpamm(poolManager, positionManager, c, rWanted);
+    }
+
+    /// @dev Canon's shared P1/P7 mint leg. `usdcIn` uses 6 decimals; both returned token amounts use 18 decimals.
+    /// The caller supplies the funding. The oracle sets the fiat leg; the pre-mint purse bounds the R subsidy.
+    function mintLegs(MetaVifi.Currency storage c, uint256 usdcIn) external returns (uint256 ftOut, uint256 rtOut) {
+        uint256 rate = c.rateSource.rate();
+        uint256 deltaU = usdcIn * USDC_TO_WAD;
+        ftOut = Math.mulDiv(deltaU, rate, 1e18);
+        rtOut = _fundedR(c, deltaU, _lambda(c, rate));
+
+        c.sU += usdcIn;
+        c.zR += rtOut;
+        c.zF += ftOut;
+        c.ft.mint(address(this), ftOut);
+        c.rt.mint(address(this), rtOut);
+    }
+
+    /// @dev Returns the WAD funding factor at the supplied WAD oracle rate. This quote does not apply the trade-size cap.
+    function lambda(MetaVifi.Currency storage c, uint256 rate) external view returns (uint256) {
+        return _lambda(c, rate);
+    }
+
+    function _lambda(MetaVifi.Currency storage c, uint256 rate) private view returns (uint256) {
+        if (rate == 0) revert MetaVifi.ReferenceRateZero();
+        uint256 sR = c.rt.totalSupply();
+        uint256 protocolRate = Math.mulDiv(c.ft.totalSupply(), 1e18, sR);
+        uint256 fr = Math.mulDiv(protocolRate, 1e18, rate);
+        if (fr > 1e18 && CoreLib.headroom(c) * USDC_TO_WAD <= Math.mulDiv(sR, EPSILON, 1e18)) return 1e18;
+        return fr;
+    }
+
+    /// @dev I2 caps R issuance at deltaU + min(deltaU * (lambda - 1), C_U), in WAD units.
+    /// Read the purse before mint effects. A lambda at or below par spends no subsidy.
+    function _fundedR(MetaVifi.Currency storage c, uint256 deltaU, uint256 lam) private view returns (uint256) {
+        uint256 issued = Math.mulDiv(deltaU, lam, 1e18);
+        if (lam <= 1e18) return issued;
+        uint256 budget = CoreLib.headroom(c) * USDC_TO_WAD;
+        return issued - deltaU > budget ? deltaU + budget : issued;
     }
 
     /// @dev The balanced pull of canon's P8, the exact mirror of `pushVpamm`: takes the
@@ -337,12 +383,11 @@ library AirlockLib {
 
     /// @dev The liquidity and both legs of the balanced pull, sized off one `slot0` read. Split
     /// from `_pullVpamm` for the reason `_pushAmounts` is split from `pushVpamm`.
-    function _pullAmounts(
-        IPoolManager poolManager,
-        PoolKey memory key,
-        bool ftIsCurrency0,
-        uint256 rWanted
-    ) private view returns (uint128 liq, uint256 got0, uint256 got1) {
+    function _pullAmounts(IPoolManager poolManager, PoolKey memory key, bool ftIsCurrency0, uint256 rWanted)
+        private
+        view
+        returns (uint128 liq, uint256 got0, uint256 got1)
+    {
         (,,, uint160 sqrtLower, uint160 sqrtUpper, uint160 sqrtPriceX96) = CoreLib.priceFrame(poolManager, key);
 
         // R is currency1 exactly when FT is currency0, so the leg that prices it is
