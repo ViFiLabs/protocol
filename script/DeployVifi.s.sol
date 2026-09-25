@@ -8,10 +8,12 @@ import {MetaVifi} from "src/MetaVifi.sol";
 import {MetaVifiFloatStrategy} from "src/MetaVifiFloatStrategy.sol";
 import {ViFiFactory} from "src/ViFiFactory.sol";
 import {VifiGovernance} from "src/VifiGovernance.sol";
+import {VifiKeeper} from "src/VifiKeeper.sol";
 import {Deploy} from "script/helpers/Deploy.sol";
 
-/// @notice Genesis of a ViFi deployment: the five delegatecalled libraries, the `MetaVifi`
-/// singleton, the `ViFiFactory` bound to it, and the `MetaVifiFloatStrategy` that is the
+/// @notice Genesis of a ViFi deployment: the six delegatecalled libraries, the `MetaVifi`
+/// singleton, the vpAMM door, the `ViFiFactory` bound to it, `VifiKeeper` (the sole non-swap
+/// lock opener, D104) bound to `KEEPER_ROLE`, and the `MetaVifiFloatStrategy` that is the
 /// vifiUSDC vault. Everything else chains off the core this prints: `02_EnrollAYC`,
 /// `03_CreateCurrency`, in that order.
 /// @dev Thin, untested shell: configuration resolution, the pre-broadcast guards and both
@@ -34,24 +36,28 @@ import {Deploy} from "script/helpers/Deploy.sol";
 /// # LINKED LIBRARIES: THE MECHANISM, AND WHY IT IS THIS ONE
 ///
 /// Since M10 `MetaVifi` is not self-contained. Its impairment waterfall, canon's airlock, its
-/// terminal edge, the OTC branch and the VARQ swap legs are `external` functions on five
-/// separate libraries, which is what makes them `DELEGATECALL`s into separately deployed code
-/// instead of inlined copies: the lever that bought 4,806 B of EIP-170 headroom
+/// terminal edge, the OTC branch, the VARQ swap legs and the Guarantor doors are `external`
+/// functions on six separate libraries, which is what makes them `DELEGATECALL`s into separately
+/// deployed code instead of inlined copies: the lever that bought 4,806 B of EIP-170 headroom
 /// (`docs/extraction-spike.md`). The price is a link-time address baked into `MetaVifi`'s
-/// creation code, in TWENTY-FOUR places (read off the artifact's `linkReferences`):
+/// creation code, in THIRTY-FOUR places (read off the artifact's `linkReferences`):
 ///
-///   `AirlockLib`      7 placeholders
-///   `VarqLib`         5
-///   `WaterfallLib`    4
-///   `TerminationLib`  4
-///   `OtcLib`          4
+///   `AirlockLib`      11 placeholders
+///   `WaterfallLib`     6
+///   `VarqLib`          5
+///   `TerminationLib`   4
+///   `OtcLib`           4
+///   `GuarantorLib`     4
 ///
 /// and one more inside `TerminationLib` itself, which reaches `AirlockLib.pullVpamm`. So the
 /// dependency graph has DEPTH, not just breadth:
 ///
 ///   AirlockLib ──┬──────────────────────────► MetaVifi
-///   WaterfallLib ┼──────────────────────────► MetaVifi
 ///                └─► TerminationLib ────────► MetaVifi
+///   WaterfallLib ────────────────────────────► MetaVifi
+///   VarqLib ─────────────────────────────────► MetaVifi
+///   OtcLib ──────────────────────────────────► MetaVifi
+///   GuarantorLib ────────────────────────────► MetaVifi
 ///
 /// A contract with unresolved placeholders cannot be `new`ed — the placeholder is `__$...$__`
 /// ASCII sitting where an address belongs — so `new MetaVifi(...)` below only compiles at all
@@ -66,14 +72,15 @@ import {Deploy} from "script/helpers/Deploy.sol";
 /// placed before `TerminationLib` is patched, and `TerminationLib` before `MetaVifi` is
 /// patched.
 ///
-/// MEASURED when there were three libraries (`OtcLib` and `VarqLib` came later and are placed
-/// the same way), forge 1.5.1, against anvil forked from Base mainnet, `--broadcast`. First run:
-/// EIGHT transactions — `CREATE2` `AirlockLib`, `CREATE2` `WaterfallLib`, `CREATE2`
-/// `TerminationLib`, then `CREATE` `MetaVifi`, `CREATE` `ViFiFactory`, `CALL setFactory`,
-/// `CREATE` `MetaVifiFloatStrategy`, `CALL setFloatStrategy`. All eleven placeholders in
-/// `MetaVifi`'s deployed runtime hold the three real addresses at exactly the offsets its
-/// artifact's `linkReferences` name, `TerminationLib`'s own runtime holds `AirlockLib`'s
-/// address at its one offset, and no `__$` placeholder survives anywhere in either.
+/// MEASURED when there were three libraries (`OtcLib`, `VarqLib` and `GuarantorLib` came later
+/// and are placed the same way), forge 1.5.1, against anvil forked from Base mainnet,
+/// `--broadcast`. First run: EIGHT transactions — `CREATE2` `AirlockLib`, `CREATE2`
+/// `WaterfallLib`, `CREATE2` `TerminationLib`, then `CREATE` `MetaVifi`, `CREATE` `ViFiFactory`,
+/// `CALL setFactory`, `CREATE` `MetaVifiFloatStrategy`, `CALL setFloatStrategy`. Every
+/// placeholder in `MetaVifi`'s deployed runtime held the real addresses at exactly the offsets
+/// its artifact's `linkReferences` name, `TerminationLib`'s own runtime held `AirlockLib`'s
+/// address at its one offset, and no `__$` placeholder survived anywhere in either — the same
+/// property the now-six-library graph above still has.
 ///
 /// **Because it is CREATE2, a library address is a pure function of its bytecode** — the same
 /// on every chain, and unchanged by the sender or its nonce. The second run of this script
@@ -135,6 +142,10 @@ contract DeployVifi is Script {
     struct Deployment {
         MetaVifi metaVifi;
         ViFiFactory factory;
+        /// @notice The sole non-swap lock opener (D104): genesis, depth, realization and
+        /// termination all route through it. Deployed after the factory, whose address its
+        /// constructor takes, and bound to `KEEPER_ROLE` in the same broadcast.
+        VifiKeeper keeper;
         /// @notice The vifiUSDC vault slot, and it is FILLED — see `_logFloatStrategy`. An
         /// LP deposits into this address; the core sees `putFloat` / `drawFloat`.
         MetaVifiFloatStrategy floatStrategy;
@@ -217,6 +228,12 @@ contract DeployVifi is Script {
         // signer IS the Admin) but the Curator, Allocator and Guardian would reach nothing.
         Deploy.bindGovernance(governance, metaVifi, factory);
         Deploy.bindFactory(metaVifi, factory);
+        // The lock opener (D104), after the factory: its constructor reads both `meta.governance()`
+        // and `meta.poolManager()` off the core and takes the factory directly, so it cannot exist
+        // earlier. `bindKeeper` grants `KEEPER_ROLE` and maps its gated entries (D112) in the same
+        // broadcast — the same one-shot-binder reasoning as `bindFactory`.
+        VifiKeeper keeper = Deploy.keeper(metaVifi, factory);
+        Deploy.bindKeeper(governance, keeper);
         // The float layer, in the same broadcast for the same reason the factory binding is:
         // `setFloatStrategy` is Admin-gated and one-shot, and the strategy cannot be a
         // constructor argument to the core because its own constructor takes the core.
@@ -233,16 +250,23 @@ contract DeployVifi is Script {
         console.log("  EIP-170 margin: %s bytes", EIP170_LIMIT - address(metaVifi).code.length);
         console.log("ViFiFactory:      %s", address(factory));
         console.log("  code size:      %s bytes", address(factory).code.length);
+        console.log("VifiKeeper:       %s", address(keeper));
+        console.log("  code size:      %s bytes", address(keeper).code.length);
         _logFloatStrategy(floatStrategy);
 
-        _writeRunReport(address(metaVifi), address(factory), address(floatStrategy));
+        _writeRunReport(address(metaVifi), address(factory), address(keeper), address(floatStrategy));
 
         deployment = Deployment({
-            metaVifi: metaVifi, factory: factory, floatStrategy: floatStrategy, owner: owner, chainId: block.chainid
+            metaVifi: metaVifi,
+            factory: factory,
+            keeper: keeper,
+            floatStrategy: floatStrategy,
+            owner: owner,
+            chainId: block.chainid
         });
     }
 
-    /// @dev The three library addresses forge resolved, read back off this script's own
+    /// @dev The six library addresses forge resolved, read back off this script's own
     /// linked bytecode rather than recomputed. Printed because a verification run
     /// (`forge verify-contract`) has to be told them, and because they are the values to
     /// check `MetaVifi`'s deployed runtime against at the offsets its artifact's
@@ -255,6 +279,8 @@ contract DeployVifi is Script {
         console.log("WaterfallLib:     %s", Deploy.waterfallLib());
         console.log("TerminationLib:   %s", Deploy.terminationLib());
         console.log("VarqLib:          %s", Deploy.varqLib());
+        console.log("OtcLib:           %s", Deploy.otcLib());
+        console.log("GuarantorLib:     %s", Deploy.guarantorLib());
         console.log("CoreLib:          (not deployed - internal, inlined into its callers)");
     }
 
@@ -315,14 +341,18 @@ contract DeployVifi is Script {
     /// @dev Disposable log of the last run for this chain, written unconditionally: `output/`
     /// is gitignored, so a dry-run or failed-send address recorded here misleads nobody.
     /// Deployed addresses are read from the committed `broadcast/` artifact, never from here.
-    function _writeRunReport(address metaVifi, address factory, address floatStrategy) internal {
+    function _writeRunReport(address metaVifi, address factory, address keeper, address floatStrategy) internal {
         vm.createDir(OUTPUT_DIR, true);
         string memory path = string.concat(OUTPUT_DIR, "vifi.chain_", vm.toString(block.chainid), ".json");
         vm.serializeAddress("report", "meta_vifi", metaVifi);
         vm.serializeAddress("report", "vifi_factory", factory);
+        vm.serializeAddress("report", "vifi_keeper", keeper);
         vm.serializeAddress("report", "airlock_lib", Deploy.airlockLib());
         vm.serializeAddress("report", "waterfall_lib", Deploy.waterfallLib());
         vm.serializeAddress("report", "termination_lib", Deploy.terminationLib());
+        vm.serializeAddress("report", "varq_lib", Deploy.varqLib());
+        vm.serializeAddress("report", "otc_lib", Deploy.otcLib());
+        vm.serializeAddress("report", "guarantor_lib", Deploy.guarantorLib());
         vm.writeJson(vm.serializeAddress("report", "vifi_usdc", floatStrategy), path);
         console.log("report:           %s", path);
     }

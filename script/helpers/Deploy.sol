@@ -7,8 +7,9 @@ import {SafeCast} from "@openzeppelin/contracts/utils/math/SafeCast.sol";
 import {Addresses} from "src/Addresses.sol";
 import {ChainlinkRateSource} from "src/ChainlinkRateSource.sol";
 import {ERC4626Adapter} from "src/ERC4626Adapter.sol";
+import {GenesisMath} from "src/GenesisMath.sol";
 import {SUSDS_MAX_PREMIUM_BPS} from "src/SusdsAdapter.sol";
-import {MetaVifi} from "src/MetaVifi.sol";
+import {MetaVifi, USDC_TO_WAD} from "src/MetaVifi.sol";
 import {MetaVifiFloatStrategy} from "src/MetaVifiFloatStrategy.sol";
 import {SSAMMHook} from "src/SSAMMHook.sol";
 import {VarqHook} from "src/VarqHook.sol";
@@ -18,10 +19,13 @@ import {ViFiLens} from "src/ViFiLens.sol";
 import {VifiGovernance} from "src/VifiGovernance.sol";
 import {VifiKeeper} from "src/VifiKeeper.sol";
 import {AirlockLib} from "src/lib/AirlockLib.sol";
+import {GuarantorLib} from "src/lib/GuarantorLib.sol";
+import {OtcLib} from "src/lib/OtcLib.sol";
 import {TerminationLib} from "src/lib/TerminationLib.sol";
 import {VarqLib} from "src/lib/VarqLib.sol";
 import {WaterfallLib} from "src/lib/WaterfallLib.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
+import {IERC20Metadata} from "@openzeppelin/contracts/token/ERC20/extensions/IERC20Metadata.sol";
 import {IPoolManager} from "v4-core/src/interfaces/IPoolManager.sol";
 import {Hooks} from "v4-core/src/libraries/Hooks.sol";
 
@@ -273,10 +277,38 @@ library Deploy {
     /// @notice The ssAMM commitment lock `tau` of whichever VFE `toml` describes, seconds, from
     /// `[currency.ssamm].commitment_lock` (D117).
     /// @dev Separate from `resolveCurrency` because `tau` is an `SSAMMHook` constructor argument,
-    /// not a registration parameter: the mine needs it before the hook exists. `ViFiFactory`
-    /// refuses a hook under canon's one-day floor at registration, so this reads and does not guard.
-    function resolveCommitmentLock(string memory toml) internal pure returns (uint256) {
-        return _tolerantUint(toml, ".currency.ssamm.commitment_lock");
+    /// not a registration parameter: the mine needs it before the hook exists.
+    /// @dev GUARDED HERE BECAUSE THE DOWNSTREAM REFUSAL COMES TOO LATE. `ViFiFactory.createCurrency`
+    /// does refuse a hook under canon's one-day floor by name (`CommitmentLockTooShort`) -- but only
+    /// after `SSAMMHook` has already been mined and deployed at real broadcast cost, since `tau` is
+    /// unbounded in the hook's own constructor and the factory reads it back off the deployed hook.
+    /// A missing or misspelled key parses to zero, which is exactly the value that would otherwise
+    /// burn a mine and a deployment before failing, so this reads and refuses before either runs.
+    function resolveCommitmentLock(string memory toml) internal pure returns (uint256 v) {
+        v = _tolerantUint(toml, ".currency.ssamm.commitment_lock");
+        require(v >= 1 days, "commitment_lock");
+    }
+
+    /// @notice The rwaFiat amount D116's genesis seed will pull from `p.issuer`, at rate `oR`,
+    /// mirroring `ViFiFactory.seedAmounts`'s formula before the currency exists for that function
+    /// to read an `id` off. Lets `03_CreateCurrency` check the Issuer's allowance of the keeper
+    /// before broadcasting the registration.
+    /// @dev `wF` IS RECOMPUTED FROM `p`, NOT READ BACK, for `seedAmounts`'s own reason: it is the
+    /// number `registerCurrency` is about to mint and keep, not a live re-derivation, so `oR`
+    /// should be the rate the registration itself will read (the caller's just-deployed rate
+    /// source, before it is spent on anything else).
+    /// @dev THE SCALE IS READ LIVE OFF THE TOKEN, the same call `SSAMMHook.wadScales()` freezes at
+    /// `initialize` (`SSAMMHook.wadScale`'s own doc): `10 ** (18 - decimals())`. This agrees with
+    /// the frozen pair as long as `rwaFiat`'s `decimals()` does not change between this read and
+    /// registration, which `checkKeys` (`AirlockLib`) and `wadScale` both already assume.
+    function previewSeedRwaAmount(ViFiFactory.CurrencyParams memory p, uint256 oR)
+        internal
+        view
+        returns (uint256 rwaAmount)
+    {
+        uint256 wF = GenesisMath.construct(p.provision * USDC_TO_WAD, oR, p.premium, p.buffer).wF;
+        uint256 scale = 10 ** (18 - IERC20Metadata(p.rwaFiat).decimals());
+        rwaAmount = wF / scale;
     }
 
     /// @notice The aggregator the `ChainlinkRateSource` of whichever VFE `toml` describes is built
@@ -396,7 +428,7 @@ library Deploy {
         require(network.positionManager.code.length > 0, "positionmanager");
     }
 
-    /// @notice The four delegatecalled libraries `MetaVifi`'s bytecode carries a link-time
+    /// @notice The six delegatecalled libraries `MetaVifi`'s bytecode carries a link-time
     /// address for.
     /// @dev THE ONE GUARD THAT CATCHES A SILENT MISLINK, and the reason it is worth the
     /// bytes. `foundry.toml` explains that a `libraries = [...]` pin (or a `--libraries`
@@ -419,6 +451,8 @@ library Deploy {
         require(address(WaterfallLib).code.length > 0, "waterfalllib");
         require(address(TerminationLib).code.length > 0, "terminationlib");
         require(address(VarqLib).code.length > 0, "varqlib");
+        require(address(OtcLib).code.length > 0, "otclib");
+        require(address(GuarantorLib).code.length > 0, "guarantorlib");
     }
 
     /// @notice The Yearn `TokenizedStrategy` singleton the float strategy delegatecalls.
@@ -465,6 +499,14 @@ library Deploy {
 
     function varqLib() internal pure returns (address) {
         return address(VarqLib);
+    }
+
+    function otcLib() internal pure returns (address) {
+        return address(OtcLib);
+    }
+
+    function guarantorLib() internal pure returns (address) {
+        return address(GuarantorLib);
     }
 
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/

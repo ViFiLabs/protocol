@@ -99,7 +99,7 @@ COVERAGE_MIN ?= 95
 .PHONY: fund-float fund-float-simulate
 .PHONY: enroll-ayc enroll-ayc-simulate create-currency create-currency-simulate
 .PHONY: mint-rwa-fiat
-.PHONY: check-password check-sender check-rpc check-core check-factory check-factory-on-core check-strategy check-rwa-fiat
+.PHONY: check-password check-sender check-rpc check-core check-factory check-factory-on-core check-keeper check-strategy check-rwa-fiat
 
 # Every recipe that runs `forge script` builds first, and `compile` says why. The list is the
 # scripts' targets, not a pattern, so a new script target joins it explicitly.
@@ -258,22 +258,25 @@ deploy-mocks: check-password check-sender check-rpc
 		--rpc-url $(RPC_URL) --chain-id $(CHAIN_ID) \
 		--broadcast
 
-# Deploy the ViFi genesis set to $(CHAIN_ID), default Base Sepolia: the three
-# delegatecalled libraries, MetaVifi, the ViFiFactory bound to it, and the
+# Deploy the ViFi genesis set to $(CHAIN_ID), default Base Sepolia: the six
+# delegatecalled libraries, VifiGovernance, MetaVifi, the vpAMM door, the
+# ViFiFactory bound to it, VifiKeeper (bound to KEEPER_ROLE), and the
 # MetaVifiFloatStrategy (vifiUSDC) bound to it. The -simulate twin differs only
 # by omitting --broadcast; run it first. The core's escrow asset is $(USDC):
 # required where the network maps no USDC (Base Sepolia), refused where it does.
 #
 # NO --libraries FLAG, ON PURPOSE, ON EVERY RUN. MetaVifi's bytecode carries
-# eleven link-time placeholders (AirlockLib, WaterfallLib, TerminationLib) and
-# TerminationLib carries one of its own for AirlockLib. `forge script` resolves
-# that graph in dependency order and prepends the three library deployments to
-# the broadcast by itself, via CREATE2 -- so their addresses are a pure function
-# of their bytecode and a REDEPLOY reuses them with no flag either (measured: 8
-# transactions on the first run, 5 on the second). See the header of
-# script/DeployVifi.s.sol for why the alternatives (a foundry.toml `libraries`
-# key, this flag, four `forge create`s) are worse; passing --libraries with a
-# wrong address is caught by Deploy.checkLibraryLinks, not silently linked.
+# thirty-four link-time placeholders (AirlockLib, WaterfallLib, TerminationLib,
+# VarqLib, OtcLib, GuarantorLib) and TerminationLib carries one of its own for
+# AirlockLib. `forge script` resolves that graph in dependency order and
+# prepends the six library deployments to the broadcast by itself, via CREATE2
+# -- so their addresses are a pure function of their bytecode and a REDEPLOY
+# reuses them with no flag either (measured when there were three libraries: 8
+# transactions on the first run, 5 on the second; see the header of
+# script/DeployVifi.s.sol). See that header for why the alternatives (a
+# foundry.toml `libraries` key, this flag, four `forge create`s) are worse;
+# passing --libraries with a wrong address is caught by Deploy.checkLibraryLinks,
+# not silently linked.
 #
 # The deploy must be signed by config.toml's [owner].address: MetaVifi and
 # ViFiFactory both record msg.sender as their permanent `deployer`, and the
@@ -364,6 +367,13 @@ check-factory:
 check-factory-on-core: check-rpc
 	@test "$$($(CAST) call $(CORE) 'factory()(address)' --rpc-url $(RPC_URL) 2>/dev/null | tr 'A-F' 'a-f')" = "$$(echo '$(FACTORY)' | tr 'A-F' 'a-f')" || { echo "error: FACTORY=$(FACTORY) is not the factory bound to CORE=$(CORE)"; exit 1; }
 
+# `create-currency` routes registration through the lock opener (D104), never the factory
+# directly (`createCurrency` is `KEEPER_ROLE`-gated since D112). `VifiKeeper.factory` and
+# `.metaVifi` are its own public immutables, so KEEPER is the only address that recipe needs.
+check-keeper:
+	@test -n "$(KEEPER)" || { echo "error: KEEPER unset - pass KEEPER=<VifiKeeper address> (this chain's record: broadcast/DeployVifi.s.sol/$(CHAIN_ID)/run-latest.json)"; exit 1; }
+	@test -n "$$($(CAST) code $(KEEPER) --rpc-url $(RPC_URL) 2>/dev/null | sed 's/^0x//')" || { echo "error: no code at KEEPER=$(KEEPER) on chain $(CHAIN_ID) - an EOA would answer every registration call as a no-op"; exit 1; }
+
 check-strategy:
 	@test "$(STRATEGY)" != "0x0000000000000000000000000000000000000000" || { echo "error: STRATEGY unset - pass STRATEGY=<MetaVifiFloatStrategy address> (this chain's record: broadcast/DeployVifi.s.sol/$(CHAIN_ID)/run-latest.json)"; exit 1; }
 	@test -n "$(FLOAT_ASSET)" || { echo "error: no asset() at STRATEGY=$(STRATEGY) on chain $(CHAIN_ID) - wrong address, or no code there"; exit 1; }
@@ -434,34 +444,36 @@ deploy-currency-mocks: check-password check-sender check-rpc
 		--rpc-url $(RPC_URL) --chain-id $(CHAIN_ID) \
 		--broadcast
 
-# One VFE through the bound factory, from $(CURRENCY_CONFIG): a ChainlinkRateSource over the
-# chain's oracle, a CREATE2-MINED SSAMMHook (a v4 hook's permissions are its address bits, and
-# the mine runs inside the script against the CREATE2 proxy, which is who really sends the
-# create in a broadcast), then createCurrency. The currency is the CURRENCY argument, so a
-# second currency is a sibling config/<name>.config.toml read by `CURRENCY=<name>`, never a new
-# script.
+# One VFE through the bound keeper (D104), from $(CURRENCY_CONFIG): a ChainlinkRateSource over
+# the chain's oracle, the two CREATE2-MINED per-currency hooks -- the ssAMM at its configured
+# tau and the VARQ pool (D107; a v4 hook's permissions are its address bits, and the mine runs
+# inside the script against the CREATE2 proxy, which is who really sends the create in a
+# broadcast) -- then keeper.createCurrency. The currency is the CURRENCY argument, so a second
+# currency is a sibling config/<name>.config.toml read by `CURRENCY=<name>`, never a new script.
 #
 # The -simulate twin doubles as the currency-config validator: it echoes every
 # resolved TOML value and runs GenesisMath's feasibility refusals without
 # sending anything.
 #
 # What the currency pairs against on this chain -- the rwaFiat leg and its oracle -- is the
-# [currency.$(CHAIN_ID)] table of $(CURRENCY_CONFIG), so FACTORY is the only other argument. The
-# currency-global oracle_open and premium sit in [currency], not the chain table. A chain with no
-# table is refused before anything deploys.
-#   make create-currency FACTORY=0x... CHAIN_ID=8453
-#   make create-currency FACTORY=0x... CHAIN_ID=84532
-#   make create-currency CURRENCY=cop FACTORY=0x... CHAIN_ID=84532
-create-currency-simulate: check-password check-sender check-rpc check-factory
+# [currency.$(CHAIN_ID)] table of $(CURRENCY_CONFIG), so KEEPER is the only other argument:
+# `VifiKeeper.factory` and `.metaVifi` are its own public immutables. The currency-global
+# oracle_open and premium sit in [currency], not the chain table. A chain with no table is
+# refused before anything deploys. The Issuer must already have approved KEEPER for the genesis
+# rwa amount (step 5 below); a short approval is refused before the broadcast, by name.
+#   make create-currency KEEPER=0x... CHAIN_ID=8453
+#   make create-currency KEEPER=0x... CHAIN_ID=84532
+#   make create-currency CURRENCY=cop KEEPER=0x... CHAIN_ID=84532
+create-currency-simulate: check-password check-sender check-rpc check-keeper
 	@$(FORGE) script script/03_CreateCurrency.s.sol:CreateCurrency \
 		$(FORGE_SCRIPT_FLAGS) \
-		--sig "run(address,string)" $(FACTORY) $(CURRENCY_CONFIG) \
+		--sig "run(address,string)" $(KEEPER) $(CURRENCY_CONFIG) \
 		--rpc-url $(RPC_URL) --chain-id $(CHAIN_ID)
 
-create-currency: check-password check-sender check-rpc check-factory
+create-currency: check-password check-sender check-rpc check-keeper
 	@$(FORGE) script script/03_CreateCurrency.s.sol:CreateCurrency \
 		$(FORGE_SCRIPT_FLAGS) \
-		--sig "run(address,string)" $(FACTORY) $(CURRENCY_CONFIG) \
+		--sig "run(address,string)" $(KEEPER) $(CURRENCY_CONFIG) \
 		--rpc-url $(RPC_URL) --chain-id $(CHAIN_ID) \
 		--broadcast
 

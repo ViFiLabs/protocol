@@ -43,11 +43,11 @@ one more table.
 | # | Step | Script | Chain | Leaves behind |
 |---|---|---|---|---|
 | 0 | Mocks | `00_SepoliaMocks.s.sol` | chains renting none of the four (84532) | mock USDC, feed, rwaFiat leg, AYC vault |
-| 1 | Genesis | `DeployVifi.s.sol` | both | libraries, `VifiGovernance`, `MetaVifi`, `ViFiFactory`, `vifiUSDC` |
+| 1 | Genesis | `DeployVifi.s.sol` | both | libraries, `VifiGovernance`, `MetaVifi`, the vpAMM door, `ViFiFactory`, `VifiKeeper`, `vifiUSDC` |
 | 2 | Fund the float | Makefile `fund-float` (two `cast` sends) | both | USDC in `A_U`, callable by the core |
 | 3 | Enrol AYC | `02_EnrollAYC.s.sol` | both | `ERC4626Adapter`, bound once and permanently |
-| 4 | Create currency | `03_CreateCurrency.s.sol` | both | FT, RT, both pools, vpAMM position, the Issuer's genesis Guarantor shares |
-| 5 | Issuer leg | Makefile `mint-rwa-fiat` (testnet), the Issuer's approval | both | the rwaFiat step 4 seeds with; run BEFORE step 4 |
+| 4 | Create currency | `03_CreateCurrency.s.sol` | both | FT, RT, both pools (ssAMM at its configured `tau`, VARQ, D107), vpAMM position, the Issuer's genesis Guarantor shares |
+| 5 | Issuer leg | Makefile `mint-rwa-fiat` (testnet), the Issuer's approval of `VifiKeeper` | both | the rwaFiat step 4 seeds with; run BEFORE step 4 |
 | 7 | The lens | `04_Lens.s.sol` | both | `ViFiLens`, the named read layer over the live core |
 
 Step 0 has no mainnet counterpart. Steps 1 to 7 run on both chains; the only per-chain inputs are
@@ -62,13 +62,13 @@ step lists.
    broadcasting (`"script broadcaster is not owner"`).
 3. **The signer must be the configured Admin, `[governance].admin`.** The core records no
    deployer: every gated door asks `VifiGovernance`, which step 1 deploys. Step 1's calls after
-   that (`bindMetaVifi`, `bindFactory`, `setFactory`, `setFloatStrategy`) are all the Admin's and
-   all once-only, and it refuses any other signer before broadcasting
+   that (`bindMetaVifi`, `bindFactory`, `bindKeeper`, `setFactory`, `setFloatStrategy`) are all
+   the Admin's and all once-only, and it refuses any other signer before broadcasting
    (`"script broadcaster is not governance admin"`).
 
    The later steps call doors that belong to other roles but check the signer only against
-   `[owner].address`: `setAdapter` (step 3) and `createCurrency` (step 4) are the Curator's.
-   They work only because the committed `config.toml`
+   `[owner].address`: `setAdapter` (step 3) and `VifiKeeper.createCurrency` (step 4) are the
+   Curator's. They work only because the committed `config.toml`
    appoints one address to every role (caveat 7 in `DESIGN-governance.md`). They also call the
    Curator's doors directly, so they need `[governance.delays].curator = 0`. A Curator with a
    delay is refused (`NotAuthorized`) and has to `schedule` then `execute` through
@@ -111,28 +111,32 @@ make deploy-vifi-simulate CHAIN_ID=84532 USDC=<MockUSDC>   # or 8453
 make deploy-vifi          CHAIN_ID=84532 USDC=<MockUSDC>
 ```
 
-Deploys, in one broadcast: the three delegatecalled libraries, `VifiGovernance` (the role table),
-`MetaVifi` (the singleton core), `ViFiFactory` bound to it, and `MetaVifiFloatStrategy`, which is
-the `vifiUSDC` an LP deposits into, bound to the core.
+Deploys, in one broadcast: the six delegatecalled libraries, `VifiGovernance` (the role table),
+`MetaVifi` (the singleton core), the vpAMM door (`VpammHook`, D108, mined with the core's own
+address), `ViFiFactory` bound to it, `VifiKeeper` (D104, the sole non-swap lock opener, bound to
+`KEEPER_ROLE`), and `MetaVifiFloatStrategy`, which is the `vifiUSDC` an LP deposits into, bound
+to the core.
 
 `VifiGovernance` comes first because the core takes its address as a constructor immutable and
 cannot be re-pointed. Its constructor appoints the five holders from `[governance]`, and
-`bindMetaVifi` and `bindFactory` then write the role-to-selector table before any gated call.
+`bindMetaVifi`, `bindFactory` and `bindKeeper` then write the role-to-selector table before any
+gated call. `VifiKeeper` itself comes after the factory, since its constructor reads
+`meta.governance()` and `meta.poolManager()` off the core and takes the factory directly.
 
 `USDC=` is the escrow asset, resolved by the per-chain rule: unset on Base mainnet (Circle's USDC),
 step 0's `MockUSDC` on Base Sepolia, which is what lets the testnet fund a mainnet-sized provision.
 A Sepolia run without it is refused rather than bound to Circle's testnet USDC. USDC is the escrow
 asset and never a pool leg, so the pools are unaffected either way.
 
-The libraries come first and need no flag. `MetaVifi` carries eleven link-time placeholders, so
-it cannot be deployed unlinked; forge predeploys the libraries by CREATE2 through the
+The libraries come first and need no flag. `MetaVifi` carries thirty-four link-time placeholders,
+so it cannot be deployed unlinked; forge predeploys the libraries by CREATE2 through the
 deterministic-deployment proxy and patches the addresses in, which is why no `--libraries` flag
 appears anywhere. A redeploy reuses the same addresses. Pinning a wrong address via `--libraries`
 is refused by `Deploy.checkLibraryLinks`.
 
 Guards, all before the first transaction: sender equals `[owner].address` and
 `[governance].admin`; the escrow asset resolves and holds code; the network's PoolManager and
-PositionManager hold code; Yearn's TokenizedStrategy singleton holds code; the three libraries are
+PositionManager hold code; Yearn's TokenizedStrategy singleton holds code; all six libraries are
 linked. Reads `[owner].address`, `[governance]`, `[governance.delays]`, `[governance.windows]`,
 `[governance.caps]`, `[core].rr_max` and `[fees].max_gamma`.
 
@@ -179,27 +183,34 @@ door, so the signer must hold the Curator role with no execution delay (see Prer
 ## Step 4, create the currency
 
 ```
-make create-currency-simulate FACTORY=<ViFiFactory> CHAIN_ID=8453
-make create-currency          FACTORY=<ViFiFactory> CHAIN_ID=8453
-make create-currency          FACTORY=<ViFiFactory> CHAIN_ID=84532
+make create-currency-simulate KEEPER=<VifiKeeper> CHAIN_ID=8453
+make create-currency          KEEPER=<VifiKeeper> CHAIN_ID=8453
+make create-currency          KEEPER=<VifiKeeper> CHAIN_ID=84532
 ```
 
-Deploys `ChainlinkRateSource` over the chain's `oracle` and `SSAMMHook` at its mined CREATE2 salt, then calls
-`factory.createCurrency`. That call deploys the vFiat (the FT) and the RT, opens both pools, mints
-the vpAMM position through the PositionManager, sends the Issuer their `W_F` of vFiat and draws the
-provision from the float.
+Deploys `ChainlinkRateSource` over the chain's `oracle` and, each at its own mined CREATE2 salt,
+`SSAMMHook` (at `[currency.ssamm] commitment_lock`, `tau`, D117) and `VarqHook` (D107), then calls
+`keeper.createCurrency`. That call registers the currency through the bound `ViFiFactory` and, in
+the same lock, seeds the genesis Guarantor leg (D116): it deploys the vFiat (the FT) and the RT,
+opens both pools, mints the vpAMM position through the PositionManager, mints the Issuer's `W_F`
+of vFiat and draws the provision from the float, then pulls the Issuer's matching rwaFiat and
+deposits both for the Issuer's genesis Guarantor shares (step 5).
 
-`createCurrency` is the Curator's door, so the signer must hold the Curator role with no execution
-delay (see Prerequisites). Reads `[owner].address` and `[oracle].max_age`, the rate source's
-staleness bound, from `config.toml`.
+`VifiKeeper.createCurrency` is the Curator's door, so the signer must hold the Curator role with
+no execution delay (see Prerequisites). Reads `[owner].address` and `[oracle].max_age`, the rate
+source's staleness bound, from `config.toml`.
 
 The `-simulate` twin is the currency-file validator: it echoes every resolved value and runs
 `GenesisMath`'s refusals (a zero premium, an infeasible premium) before anything is deployed. Run
-it first. A float short of the provision reverts `DrawExceedsMax` here, in simulation.
+it first. A float short of the provision reverts `DrawExceedsMax` here, in simulation, and an
+Issuer allowance short of the genesis rwa amount reverts `"issuer approval"` before either hook is
+deployed (`Deploy.previewSeedRwaAmount` mirrors `ViFiFactory.seedAmounts`'s formula; the currency
+has no `id` yet for `seedAmounts` itself to read).
 
-`FACTORY` is the only other argument: the currency is `CURRENCY`, a name selecting
-`config/<CURRENCY>.config.toml` with the shared schema, defaulting to `ngn`.
-`config/ngn.config.toml` is the currency on every chain, and its
+`KEEPER` is the only other argument: `VifiKeeper.factory` and `.metaVifi` are its own public
+immutables, so the factory and the core are read off it rather than passed separately. The
+currency is `CURRENCY`, a name selecting `config/<CURRENCY>.config.toml` with the shared schema,
+defaulting to `ngn`. `config/ngn.config.toml` is the currency on every chain, and its
 `[currency.<chainId>]` table is what it pairs against here: on Base mainnet cNGN and Chainlink's
 `NGN / USD`, on Base Sepolia the step 0 `MockFiat` and `MockAggregator`. Both chains provision
 100,000 USDC; the testnet float holds the mock, so it carries the mainnet figure. Both table
@@ -271,8 +282,8 @@ nothing else is rewired.
 3. **Register**, with the currency's TOML:
 
    ```
-   make create-currency-simulate CURRENCY=cop FACTORY=<ViFiFactory> CHAIN_ID=84532
-   make create-currency          CURRENCY=cop FACTORY=<ViFiFactory> CHAIN_ID=84532
+   make create-currency-simulate CURRENCY=cop KEEPER=<VifiKeeper> CHAIN_ID=84532
+   make create-currency          CURRENCY=cop KEEPER=<VifiKeeper> CHAIN_ID=84532
    ```
 
 4. The Issuer's leg (step 5) is funded and approved BEFORE this registration, which seeds it.
@@ -306,8 +317,8 @@ rewritten with it.
 ## Where a deployed address lives
 
 The committed record is `broadcast/<Script>.s.sol/<chainId>/run-latest.json`: what was deployed,
-with what calldata, in what order. Read upstream addresses (`CORE=`, `FACTORY=`) from there or
-from the chain. Reports under `output/` are disposable logs of the last run and are never a
+with what calldata, in what order. Read upstream addresses (`CORE=`, `FACTORY=`, `KEEPER=`) from
+there or from the chain. Reports under `output/` are disposable logs of the last run and are never a
 source of truth. On-chain, `MetaVifi.currency(id)` answers the whole registry entry, including
 the position's `tokenId`.
 
