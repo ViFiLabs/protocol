@@ -98,9 +98,11 @@ interface IMetaVifi {
      *         realization of vault position equity: depth pulled out of every live VFE
      *         pro-rata to its liquid realizable capacity, and the proceeds written down
      *         through the `H_U` row.
-     * @dev    Emitted once per `MetaVifi.realizeForLoss` call, which is permissionless and
-     *         may be called repeatedly as an impairment deepens -- unlike `Terminated`, this
-     *         is not a terminal edge. It carries NO currency id: canon's stage is an
+     * @dev    Emitted once per raise: each `MetaVifi.realizeForLoss` call, and each
+     *         `markYield` that escalates. The core admits both only from `KEEPER_ROLE`;
+     *         `VifiKeeper.realizeForLoss` and `VifiKeeper.markYield` are the permissionless
+     *         entries, each behind a fresh lock (D114). Either may be called repeatedly as an
+     *         impairment deepens. Unlike `Terminated`, this is not a terminal edge. It carries NO currency id: canon's stage is an
      *         apportionment over the whole live registry rather than an operation on one VFE,
      *         so there is no lookup key to index by. Which VFEs actually paid is read off the
      *         `MetaVifi.realizationShare` view against `MetaVifi.liquidCapacity`, per entry.
