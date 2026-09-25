@@ -19,7 +19,8 @@ import {IVARQCallback} from "src/interfaces/IVARQCallback.sol";
 /// routes, in one lock, with no call to the core and no callback of its own. `usdcToFiat` and
 /// `fiatToUsdc` keep the deleted `ViFiRouter`'s signatures, so porting a test is a type swap.
 /// @dev `expand` and `contract_` pass v4's signed `amountSpecified` through unchanged and pay from
-/// this contract's own balance, so a test funds this contract first. `expansion` and `contraction`
+/// this contract's own balance, so a test funds this contract first. Exact-in (negative) pays the
+/// input before the swap; exact-out (positive) pays what the swap left owing after it. `expansion` and `contraction`
 /// are their exact-in shorthands, with the old core signatures.
 /// @dev IT PAYS THE INPUT BEFORE THE FIRST SWAP, as a Universal Router `SETTLE` before `SWAP` does.
 /// The VARQ hook takes the core's input out of the PoolManager mid-swap, so paying first means the
@@ -100,10 +101,12 @@ contract TestSwapper is IUnlockCallback {
         if (op == Op.Expand) {
             _prepay(usdc, amountSpecified);
             out = _swap(c.varqKey, V4Currency.unwrap(c.varqKey.currency0) == usdc, amountSpecified);
+            _settleOwed(usdc);
             _take(ft, recipient);
         } else if (op == Op.Contract) {
             _prepay(ft, amountSpecified);
             out = _swap(c.varqKey, V4Currency.unwrap(c.varqKey.currency0) == ft, amountSpecified);
+            _settleOwed(ft);
             _take(usdc, recipient);
         } else if (op == Op.UsdcToFiat) {
             _prepay(usdc, amountSpecified);
@@ -149,6 +152,16 @@ contract TestSwapper is IUnlockCallback {
         poolManager.settle();
     }
 
+    /// @dev Pays whatever input the swap left owing: an exact-out swap's input is known only once
+    /// it has run, so it is settled after, as a Universal Router `SETTLE_ALL` does.
+    function _settleOwed(address token) internal {
+        int256 owed = poolManager.currencyDelta(address(this), V4Currency.wrap(token));
+        if (owed >= 0) return;
+        poolManager.sync(V4Currency.wrap(token));
+        IERC20(token).safeTransfer(address(poolManager), uint256(-owed));
+        poolManager.settle();
+    }
+
     function _take(address token, address to) internal {
         int256 owed = poolManager.currencyDelta(address(this), V4Currency.wrap(token));
         if (owed > 0) poolManager.take(V4Currency.wrap(token), to, uint256(owed));
@@ -170,22 +183,33 @@ contract CoreCaller is IUnlockCallback, IVARQCallback {
         core = MetaVifi(core_);
     }
 
-    function expand(bytes32 id, int256 amountSpecified, address recipient) public returns (uint256) {
-        return abi.decode(poolManager.unlock(abi.encode(true, id, amountSpecified, recipient)), (uint256));
+    function expand(bytes32 id, int256 amountSpecified, address recipient) public returns (uint256 out) {
+        (, out) = expandIO(id, amountSpecified, recipient);
     }
 
-    function contract_(bytes32 id, int256 amountSpecified, address recipient) public returns (uint256) {
-        return abi.decode(poolManager.unlock(abi.encode(false, id, amountSpecified, recipient)), (uint256));
+    function contract_(bytes32 id, int256 amountSpecified, address recipient) public returns (uint256 out) {
+        (, out) = contractIO(id, amountSpecified, recipient);
+    }
+
+    /// @notice `expand` returning both legs, `(usdcIn, ftOut)`, for exact-out.
+    function expandIO(bytes32 id, int256 amountSpecified, address recipient) public returns (uint256, uint256) {
+        return abi.decode(poolManager.unlock(abi.encode(true, id, amountSpecified, recipient)), (uint256, uint256));
+    }
+
+    /// @notice `contract_` returning both legs, `(ftIn, usdcOut)`, for exact-out.
+    function contractIO(bytes32 id, int256 amountSpecified, address recipient) public returns (uint256, uint256) {
+        return abi.decode(poolManager.unlock(abi.encode(false, id, amountSpecified, recipient)), (uint256, uint256));
     }
 
     function unlockCallback(bytes calldata payload) external returns (bytes memory) {
         require(msg.sender == address(poolManager), "CoreCaller: not the PoolManager");
         (bool expanding, bytes32 id, int256 amountSpecified, address recipient) =
             abi.decode(payload, (bool, bytes32, int256, address));
+        uint256 amountIn;
         uint256 out;
-        if (expanding) (, out) = core.expansion(id, amountSpecified, recipient, "");
-        else (, out) = core.contraction(id, amountSpecified, recipient, "");
-        return abi.encode(out);
+        if (expanding) (amountIn, out) = core.expansion(id, amountSpecified, recipient, "");
+        else (amountIn, out) = core.contraction(id, amountSpecified, recipient, "");
+        return abi.encode(amountIn, out);
     }
 
     /// @dev Pays the core by plain transfer from this contract's balance.

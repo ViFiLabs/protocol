@@ -1,0 +1,613 @@
+// SPDX-License-Identifier: MIT
+pragma solidity 0.8.30;
+
+import {Vm} from "@forge-std/Vm.sol";
+import {Test} from "@forge-std/Test.sol";
+import {ForkFixture} from "./ForkFixture.sol";
+import {TestSwapper} from "./TestSwapper.sol";
+import {CallbackCaller} from "./VARQ.t.sol";
+import {Addresses} from "src/utils/Addresses.sol";
+import {MetaVifi, USDC_TO_WAD} from "src/MetaVifi.sol";
+import {ViFiFactory} from "src/ViFiFactory.sol";
+import {ERC4626Adapter} from "src/ayc/ERC4626Adapter.sol";
+import {ChainlinkRateSource} from "src/oracle/ChainlinkRateSource.sol";
+import {IRateSource} from "src/interfaces/IRateSource.sol";
+import {VARQMath} from "src/math/VARQMath.sol";
+import {VARQLib} from "src/lib/VARQLib.sol";
+import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
+import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
+import {IPoolManager} from "v4-core/src/interfaces/IPoolManager.sol";
+import {PoolKey} from "v4-core/src/types/PoolKey.sol";
+import {PoolId, PoolIdLibrary} from "v4-core/src/types/PoolId.sol";
+import {Currency as V4Currency} from "v4-core/src/types/Currency.sol";
+import {StateLibrary} from "v4-core/src/libraries/StateLibrary.sol";
+import {TickMath} from "v4-core/src/libraries/TickMath.sol";
+import {LiquidityAmounts} from "v4-core/test/utils/LiquidityAmounts.sol";
+import {IHookEvents} from "@uniswap-hooks/src/interfaces/IHookEvents.sol";
+
+/// @notice VARQ exact-in and exact-out in both directions (`DESIGN-varq-exact-io.md`, D120-D126):
+/// exact-out delivers exactly the output asked for at the least input, exact-in is unchanged, and
+/// every rounding lands on the protocol's books. Two currencies, one at `gamma = 0` and one with a
+/// fee, so the gross-up (D121) is exercised both ways.
+contract VARQExactIOTest is ForkFixture {
+    using PoolIdLibrary for PoolKey;
+    using StateLibrary for IPoolManager;
+
+    uint256 internal constant MAX_GAIN_BPS = 2_000;
+    uint256 internal constant GENESIS_FLOAT = 200_000e6;
+    uint256 internal constant PROVISION = 60_000e6;
+    uint256 internal constant BUFFER = 0.5e18;
+    uint256 internal constant PREMIUM = 66650670505745287797;
+    uint256 internal constant SSAMM_A = 1_000;
+    uint256 internal constant FEE = 3e15; // 0.3%, under the factory's MAX_GAMMA
+    uint256 internal constant FLOOR_F25 = 0.25e18;
+
+    MetaVifi internal core;
+    CallbackCaller internal caller;
+    TestSwapper internal swapper;
+    address internal rateSource;
+    bytes32 internal id; // gamma = 0
+    bytes32 internal idFee; // gamma = FEE
+    address internal alice = makeAddr("alice");
+
+    function setUp() public override {
+        super.setUp();
+        rateSource = address(new ChainlinkRateSource(Addresses.NGN_USD_FEED, ORACLE_MAX_AGE));
+        core = _deployGovernedCore(RR_MAX);
+        core.setFloatStrategy(lp);
+        core.setAdapter(
+            address(new ERC4626Adapter(address(core), Addresses.USDC, MAX_GAIN_BPS, Addresses.MORPHO_PRIME_USDC))
+        );
+        ViFiFactory factory = _deployFactory(core);
+        core.setFactory(address(factory));
+        _deployKeeper(core, factory);
+
+        fundUSDC(lp, GENESIS_FLOAT);
+        vm.startPrank(lp);
+        IERC20(Addresses.USDC).approve(address(core), GENESIS_FLOAT);
+        core.putFloat(GENESIS_FLOAT);
+        vm.stopPrank();
+
+        id = keeper.createCurrency(_params("NGN", 0));
+        idFee = keeper.createCurrency(_params("TKN", FEE));
+
+        caller = new CallbackCaller(Addresses.POOL_MANAGER, address(core));
+        swapper = new TestSwapper(Addresses.POOL_MANAGER, address(core));
+        fundUSDC(address(caller), 2_000_000e6);
+        fundUSDC(address(swapper), 2_000_000e6);
+    }
+
+    function _params(string memory code, uint256 gamma) internal returns (ViFiFactory.CurrencyParams memory) {
+        return ViFiFactory.CurrencyParams({
+            code: code,
+            rwaFiat: Addresses.CNGN,
+            rateSource: rateSource,
+            issuer: issuer,
+            provision: PROVISION,
+            premium: PREMIUM,
+            buffer: BUFFER,
+            gamma: gamma,
+            thetaMin: THETA_MIN,
+            alphaBps: ALPHA_BPS,
+            ssammA: SSAMM_A,
+            ssammFee: 0,
+            ssammHook: address(_deployHookFor(SSAMM_A)),
+            varqHook: address(_deployVARQHookFor()),
+            vpammFee: 0,
+            vpammTickSpacing: 60
+        });
+    }
+
+    /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
+    /*                          Helpers                           */
+    /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
+
+    function _ft(bytes32 cid) internal view returns (IERC20) {
+        return IERC20(address(core.currency(cid).ft));
+    }
+
+    function _usdc(address who) internal view returns (uint256) {
+        return IERC20(Addresses.USDC).balanceOf(who);
+    }
+
+    function _pick(bool fee) internal view returns (bytes32) {
+        return fee ? idFee : id;
+    }
+
+    /// @dev The core holds exactly the FT its parked book claims: every rounding surplus is booked.
+    function _assertBooks(bytes32 cid) internal view {
+        assertEq(_ft(cid).balanceOf(address(core)), core.currency(cid).zF, "the core's FT is exactly Z_F");
+    }
+
+    /// @dev Exact-in expansion output for `usdcIn` from the current state, state restored.
+    function _exactInFt(bytes32 cid, uint256 usdcIn) internal returns (uint256 ftOut) {
+        uint256 snap = vm.snapshotState();
+        ftOut = caller.expand(cid, -int256(usdcIn), alice);
+        vm.revertToState(snap);
+    }
+
+    /// @dev Mocks `O_R` to `P_R * pct / 100`, so `FR = 100/pct` and `lambda = FR`.
+    function _setFr(bytes32 cid, uint256 pct) internal {
+        uint256 rate = Math.mulDiv(_pR(core, cid), pct, 100);
+        vm.mockCall(rateSource, abi.encodeWithSelector(IRateSource.rate.selector), abi.encode(rate));
+    }
+
+    /// @dev `C_U = S_U - S_R`, 6 dp, as `CoreLib.headroom` reads it.
+    function _cU(bytes32 cid) internal view returns (uint256) {
+        MetaVifi.Currency memory c = core.currency(cid);
+        return c.sU - c.rt.totalSupply() / USDC_TO_WAD;
+    }
+
+    /// @dev The caller buys FT for itself so it can exit it.
+    function _stock(bytes32 cid, uint256 usdcIn) internal returns (uint256) {
+        return caller.expand(cid, -int256(usdcIn), address(caller));
+    }
+
+    /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
+    /*                     Expansion, exact-out                   */
+    /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
+
+    /// @notice Exact-out delivers exactly the FT asked for, collects exactly the USDC it reports,
+    /// and books the rounding surplus to `Z_F` (D120), with and without a fee.
+    function test_expansion_exactOutDeliversExactly() public {
+        for (uint256 i = 0; i < 2; i++) {
+            bytes32 cid = _pick(i == 1);
+            uint256 want = 1_000_000e18;
+            uint256 aliceBefore = _ft(cid).balanceOf(alice);
+            uint256 usdcBefore = _usdc(address(caller));
+            uint256 zFBefore = core.currency(cid).zF;
+            (uint256 usdcIn, uint256 ftOut) = caller.expandIO(cid, int256(want), alice);
+            assertEq(ftOut, want, "reports the target");
+            assertEq(_ft(cid).balanceOf(alice) - aliceBefore, want, "delivers exactly the target");
+            assertEq(usdcBefore - _usdc(address(caller)), usdcIn, "collects exactly what it reports");
+            assertGe(core.currency(cid).zF, zFBefore, "the surplus, if any, went to Z_F");
+            _assertBooks(cid);
+        }
+    }
+
+    /// @notice D122's least input: the reported USDC in, spent exact-in, yields at least the target,
+    /// and one raw unit less does not clear it with `SLACK` to spare. So exact-out charges the
+    /// least gross that works, and exact-in is the function it inverts.
+    /// forge-config: default.fuzz.runs = 256
+    function test_fuzz_expansion_exactOutIsTheLeastInput(uint256 want, bool fee) public {
+        bytes32 cid = _pick(fee);
+        want = bound(want, 1e12, 40_000_000e18);
+        uint256 snap = vm.snapshotState();
+        (uint256 usdcIn, uint256 ftOut) = caller.expandIO(cid, int256(want), alice);
+        _assertBooks(cid);
+        vm.revertToState(snap);
+        assertEq(ftOut, want, "exact output");
+        assertGe(_exactInFt(cid, usdcIn), want, "the input clears the target exact-in");
+        if (usdcIn > 1) {
+            assertLt(_exactInFt(cid, usdcIn - 1), want + VARQLib.SLACK, "one unit less does not");
+        }
+    }
+
+    /// @notice Both of I2's branches (D122). At `FR = 2` the funding rate subsidises R: a small
+    /// target stays on branch A and leaves the purse; a target past `C_U/(lambda-1)` lands on branch
+    /// B and spends `C_U` to exactly zero, canon's "exactly zero" (`:236`). Both are exact and least.
+    function test_expansion_exactOutAcrossTheBudgetThreshold() public {
+        _setFr(id, 50);
+        uint256 cU = _cU(id);
+        assertGt(cU, 0, "not vacuous: a purse to spend");
+
+        uint256 snap = vm.snapshotState();
+        (uint256 small,) = caller.expandIO(id, int256(10_000e18), alice);
+        assertGt(_cU(id), 0, "branch A: the purse is not exhausted");
+        vm.revertToState(snap);
+        assertGe(_exactInFt(id, small), 10_000e18);
+        assertLt(_exactInFt(id, small - 1), 10_000e18 + VARQLib.SLACK);
+
+        uint256 big = 30_000_000e18;
+        (uint256 usdcIn, uint256 ftOut) = caller.expandIO(id, int256(big), alice);
+        assertEq(ftOut, big, "exact on branch B");
+        assertEq(_cU(id), 0, "branch B: the purse spent to exactly zero");
+        _assertBooks(id);
+        vm.revertToState(snap);
+        assertGe(_exactInFt(id, usdcIn), big);
+        assertLt(_exactInFt(id, usdcIn - 1), big + VARQLib.SLACK);
+    }
+
+    /// @notice The least-input property over funding rates on both sides of par, so both branches
+    /// and `lambda < 1` are all reached.
+    /// forge-config: default.fuzz.runs = 256
+    function test_fuzz_expansion_exactOutAcrossFundingRates(uint256 want, uint256 pct, bool fee) public {
+        bytes32 cid = _pick(fee);
+        _setFr(cid, bound(pct, 40, 250));
+        want = bound(want, 1e15, 40_000_000e18);
+        uint256 snap = vm.snapshotState();
+        (uint256 usdcIn, uint256 ftOut) = caller.expandIO(cid, int256(want), alice);
+        _assertBooks(cid);
+        vm.revertToState(snap);
+        assertEq(ftOut, want, "exact output");
+        assertGe(_exactInFt(cid, usdcIn), want, "clears exact-in");
+        if (usdcIn > 1) assertLt(_exactInFt(cid, usdcIn - 1), want + VARQLib.SLACK, "and is least");
+    }
+
+    /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
+    /*                    Contraction, exact-out                  */
+    /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
+
+    /// @notice D123 on the books: exactly `U*` paid; `S_U` falls by the gross-up of `U*`; R supply by
+    /// that times 1e12; the fee buckets take the difference; the core's FT is still `Z_F`.
+    function test_contraction_exactOutPaysExactlyAndBooksTheGross() public {
+        for (uint256 i = 0; i < 2; i++) {
+            bytes32 cid = _pick(i == 1);
+            _stock(cid, 10_000e6);
+            uint256 usdcWant = 1_000e6;
+            MetaVifi.Currency memory c = core.currency(cid);
+            uint256 gross = VARQMath.grossUp(usdcWant, c.gamma);
+            uint256 rtBefore = c.rt.totalSupply();
+            uint256 ftBefore = _ft(cid).balanceOf(address(caller));
+            uint256 aliceBefore = _usdc(alice);
+
+            (uint256 ftIn, uint256 usdcOut) = caller.contractIO(cid, int256(usdcWant), alice);
+
+            MetaVifi.Currency memory a = core.currency(cid);
+            assertEq(usdcOut, usdcWant, "reports the target");
+            assertEq(_usdc(alice) - aliceBefore, usdcWant, "pays exactly the target");
+            assertEq(ftBefore - _ft(cid).balanceOf(address(caller)), ftIn, "collects exactly what it reports");
+            assertEq(c.sU - a.sU, gross, "S_U falls by Delta_U = U*/(1-gamma), rounded up");
+            assertEq(rtBefore - a.rt.totalSupply(), gross * USDC_TO_WAD, "Delta^opt_R = Delta_U");
+            assertEq((a.qU + a.bU) - (c.qU + c.bU), gross - usdcWant, "the fee takes the rest");
+            _assertBooks(cid);
+        }
+    }
+
+    /// @notice Exact-out pays exactly; exact-in of the same FT pays within one raw unit of it (the
+    /// root floors, and exact-in books the gross-up's last unit as payout rather than fee).
+    /// forge-config: default.fuzz.runs = 256
+    function test_fuzz_contraction_exactOutAgreesWithExactIn(uint256 usdcWant, bool fee) public {
+        bytes32 cid = _pick(fee);
+        _stock(cid, 20_000e6);
+        usdcWant = bound(usdcWant, 1, 15_000e6);
+        uint256 snap = vm.snapshotState();
+        (uint256 ftIn, uint256 usdcOut) = caller.contractIO(cid, int256(usdcWant), alice);
+        _assertBooks(cid);
+        vm.revertToState(snap);
+        assertEq(usdcOut, usdcWant, "exact output");
+        uint256 viaIn = caller.contract_(cid, -int256(ftIn), alice);
+        assertApproxEqAbs(viaIn, usdcWant, 1, "exact-in of the same FT pays the same, to a unit");
+        _assertBooks(cid);
+    }
+
+    /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
+    /*                         Round trips                        */
+    /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
+
+    /// @notice Exact-out in, exact-in out: the caller never gets back more USDC than it paid.
+    /// forge-config: default.fuzz.runs = 256
+    function test_fuzz_roundTrip_exactOutExpansionThenExactInContraction(uint256 want, bool fee) public {
+        bytes32 cid = _pick(fee);
+        want = bound(want, 1e18, 20_000_000e18);
+        (uint256 usdcIn,) = caller.expandIO(cid, int256(want), address(caller));
+        uint256 back = caller.contract_(cid, -int256(want), alice);
+        assertLe(back, usdcIn, "the protocol never loses on the round trip");
+        _assertBooks(cid);
+    }
+
+    /// @notice Exact-in in, exact-out out for the same dollars: taking the whole input back costs
+    /// at least the FT the input bought, so the protocol never loses here either.
+    /// forge-config: default.fuzz.runs = 256
+    function test_fuzz_roundTrip_exactInExpansionThenExactOutContraction(uint256 usdcIn, bool fee) public {
+        bytes32 cid = _pick(fee);
+        _stock(cid, 20_000e6); // FT in hand past what the round trip needs
+        usdcIn = bound(usdcIn, 1, 10_000e6);
+        uint256 bought = caller.expand(cid, -int256(usdcIn), address(caller));
+        (uint256 ftIn,) = caller.contractIO(cid, int256(usdcIn), alice);
+        assertGe(ftIn, bought, "getting the whole input back costs at least what it bought");
+        _assertBooks(cid);
+    }
+
+    /// @notice Exact-out both ways: expand exactly `F*`, then take back exactly the dollars paid.
+    function test_roundTrip_exactOutBothWays() public {
+        _stock(idFee, 20_000e6);
+        (uint256 usdcIn,) = caller.expandIO(idFee, int256(5_000_000e18), address(caller));
+        (uint256 ftIn,) = caller.contractIO(idFee, int256(usdcIn), alice);
+        assertGe(ftIn, 5_000_000e18, "the dollars back cost at least the FT they bought");
+        _assertBooks(idFee);
+    }
+
+    /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
+    /*                    OTC composite (D124)                    */
+    /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
+
+    function _otcFill(Vm.Log[] memory logs) internal pure returns (uint256 filled, uint256 moved) {
+        bytes32 topic = keccak256("OtcFilled(bytes32,bool,address,uint256,uint256,uint256,uint256,uint256)");
+        for (uint256 i = 0; i < logs.length; i++) {
+            if (logs[i].topics.length > 0 && logs[i].topics[0] == topic) {
+                (,, filled, moved,) = abi.decode(logs[i].data, (uint256, uint256, uint256, uint256, uint256));
+            }
+        }
+    }
+
+    /// @notice A target the parked book covers fills OTC alone: nothing is minted, the vpAMM is not
+    /// touched, the recipient gets exactly the target and the fill's surplus returns to `Z_F`.
+    function test_otcForward_exactOutFillsWholeWithoutMinting() public {
+        core.setOtcPremiumLimit(id, 1e21);
+        core.setOtcFloors(id, FLOOR_F25, 0);
+        uint256 supplyBefore = _ft(id).totalSupply();
+        vm.recordLogs();
+        (uint256 usdcIn, uint256 ftOut) = caller.expandIO(id, int256(100_000e18), alice);
+        (uint256 filled,) = _otcFill(vm.getRecordedLogs());
+        assertEq(ftOut, 100_000e18, "exact output");
+        assertEq(filled, usdcIn, "OTC filled the whole input");
+        assertEq(_ft(id).totalSupply(), supplyBefore, "nothing minted");
+        assertEq(_ft(id).balanceOf(alice), 100_000e18);
+        _assertBooks(id);
+    }
+
+    /// @notice A target past the OTC cap fills the cap and sends the rest of the OUTPUT through the
+    /// VARQ leg; the output is still exact and the input is the cap plus the VARQ leg's least gross.
+    function test_otcForward_exactOutPartialFillSendsTheRestThroughVARQ() public {
+        core.setOtcPremiumLimit(id, 1e21);
+        core.setOtcFloors(id, FLOOR_F25, 0);
+        uint256 want = 60_000_000e18;
+        uint256 supplyBefore = _ft(id).totalSupply();
+        vm.recordLogs();
+        (uint256 usdcIn, uint256 ftOut) = caller.expandIO(id, int256(want), alice);
+        (uint256 filled, uint256 otcFt) = _otcFill(vm.getRecordedLogs());
+        assertEq(ftOut, want, "exact output");
+        assertGt(filled, 0, "OTC filled some");
+        assertLt(otcFt, want, "and only some");
+        assertLt(filled, usdcIn, "the rest of the input minted");
+        assertGt(_ft(id).totalSupply(), supplyBefore, "the VARQ leg minted");
+        _assertBooks(id);
+    }
+
+    function _armReverse(bytes32 cid) internal {
+        core.setOtcPremiumLimit(cid, 1e18);
+        uint256 pRNow = _pR(core, cid);
+        vm.mockCall(rateSource, abi.encodeWithSelector(IRateSource.rate.selector), abi.encode(pRNow / 10));
+    }
+
+    /// @notice A USDC target the Hub covers fills OTC alone: no exercise, exactly `U*` paid, and the
+    /// fill's surplus returned to `H_U`, so the core's idle falls by exactly `U*`.
+    function test_otcReverse_exactOutFillsWholeFromTheHub() public {
+        _stock(id, 5_000e6);
+        core.pushToHub(id, 20_000e6);
+        _armReverse(id);
+        uint256 rtBefore = core.currency(id).rt.totalSupply();
+        uint256 idleBefore = _usdc(address(core));
+        uint256 hUBefore = core.currency(id).hU;
+        (uint256 ftIn, uint256 usdcOut) = caller.contractIO(id, int256(1_000e6), alice);
+        assertEq(usdcOut, 1_000e6, "exact output");
+        assertEq(_usdc(alice), 1_000e6);
+        assertEq(core.currency(id).rt.totalSupply(), rtBefore, "no exercise");
+        assertEq(idleBefore - _usdc(address(core)), 1_000e6, "idle falls by exactly the payout");
+        assertEq(hUBefore - core.currency(id).hU, 1_000e6, "the Hub paid exactly the gross (gamma = 0)");
+        assertGt(ftIn, 0);
+        _assertBooks(id);
+    }
+
+    /// @notice A USDC target past the Hub's cap fills the cap OTC and exits the rest of the OUTPUT.
+    function test_otcReverse_exactOutPartialFillExitsTheRest() public {
+        _stock(id, 5_000e6);
+        core.pushToHub(id, 10e6);
+        _armReverse(id);
+        uint256 rtBefore = core.currency(id).rt.totalSupply();
+        vm.recordLogs();
+        (, uint256 usdcOut) = caller.contractIO(id, int256(500e6), alice);
+        (uint256 filled,) = _otcFill(vm.getRecordedLogs());
+        assertEq(usdcOut, 500e6, "exact output");
+        assertEq(_usdc(alice), 500e6);
+        assertGt(filled, 0, "OTC filled some");
+        assertLt(core.currency(id).rt.totalSupply(), rtBefore, "the rest was exercised");
+        _assertBooks(id);
+    }
+
+    /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
+    /*                      Through the pool                      */
+    /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
+
+    /// @notice Exact-out through the VARQ pool (D125) in both directions: the recipient gets exactly
+    /// the target, the swapper pays exactly what a direct call charges from the same state, the hook
+    /// keeps nothing, and `HookSwap` reports the real amounts by currency.
+    function test_pool_exactOutBothDirectionsMatchTheCore() public {
+        for (uint256 i = 0; i < 2; i++) {
+            bytes32 cid = _pick(i == 1);
+            MetaVifi.Currency memory c = core.currency(cid);
+            address hook = address(c.varqKey.hooks);
+
+            uint256 snap = vm.snapshotState();
+            (uint256 directIn,) = caller.expandIO(cid, int256(2_000_000e18), address(caller));
+            vm.revertToState(snap);
+            uint256 before = _usdc(address(swapper));
+            bool usdcIs0 = V4Currency.unwrap(c.varqKey.currency0) == Addresses.USDC;
+            vm.expectEmit(hook);
+            emit IHookEvents.HookSwap(
+                PoolId.unwrap(c.varqKey.toId()),
+                address(swapper),
+                usdcIs0 ? int128(int256(directIn)) : int128(2_000_000e18),
+                usdcIs0 ? int128(2_000_000e18) : int128(int256(directIn)),
+                0,
+                0
+            );
+            uint256 got = swapper.expand(cid, int256(2_000_000e18), address(swapper));
+            assertEq(got, 2_000_000e18, "exact FT out through the pool");
+            assertEq(before - _usdc(address(swapper)), directIn, "the pool charges the core's input");
+            assertEq(_ft(cid).balanceOf(address(swapper)), 2_000_000e18);
+
+            snap = vm.snapshotState();
+            IERC20 ft = _ft(cid);
+            vm.prank(address(swapper));
+            ft.transfer(address(caller), 2_000_000e18);
+            (uint256 directFt,) = caller.contractIO(cid, int256(500e6), alice);
+            vm.revertToState(snap);
+            uint256 ftBefore = _ft(cid).balanceOf(address(swapper));
+            uint256 usdcOut = swapper.contract_(cid, int256(500e6), alice);
+            assertEq(usdcOut, 500e6, "exact USDC out through the pool");
+            assertEq(ftBefore - _ft(cid).balanceOf(address(swapper)), directFt, "the pool charges the core's FT");
+            assertEq(_usdc(hook), 0, "the hook holds no USDC");
+            assertEq(_ft(cid).balanceOf(hook), 0, "the hook holds no FT");
+            _assertBooks(cid);
+        }
+    }
+
+    /// @notice Both token orders of both pools. Which token sorts first is a property of the
+    /// factory's deployment nonce, so the fixture's two currencies reach one order only (USDC before
+    /// FT in the VARQ pool, FT before RT in the vpAMM). This constructs small currencies until it
+    /// has one with each order flipped, then runs exact-out both ways through the VARQ pool there:
+    /// the hook's exact-out delta mapping (D125) and the sizing's R-side arithmetic (D122) each have
+    /// a branch per order.
+    function test_pool_exactOutInBothTokenOrders() public {
+        bytes32 rtFirst;
+        bytes32 ftBeforeUsdc;
+        for (uint256 i = 0; i < 16 && (rtFirst == bytes32(0) || ftBeforeUsdc == bytes32(0)); i++) {
+            ViFiFactory.CurrencyParams memory p = _params(string.concat("P", vm.toString(i)), FEE);
+            p.provision = 1_000e6;
+            bytes32 cid = keeper.createCurrency(p);
+            MetaVifi.Currency memory c = core.currency(cid);
+            if (!c.ftIsCurrency0 && rtFirst == bytes32(0)) rtFirst = cid;
+            if (V4Currency.unwrap(c.varqKey.currency0) == address(c.ft) && ftBeforeUsdc == bytes32(0)) {
+                ftBeforeUsdc = cid;
+            }
+        }
+        assertTrue(rtFirst != bytes32(0) && ftBeforeUsdc != bytes32(0), "both flipped orders reached");
+        _exactOutThroughThePool(rtFirst);
+        _exactOutThroughThePool(ftBeforeUsdc);
+    }
+
+    function _exactOutThroughThePool(bytes32 cid) internal {
+        uint256 want = 50_000e18;
+        {
+            // Least input, against exact-in from the same state.
+            uint256 snap = vm.snapshotState();
+            uint256 before = _usdc(address(swapper));
+            swapper.expand(cid, int256(want), address(swapper));
+            uint256 charged = before - _usdc(address(swapper));
+            vm.revertToState(snap);
+            assertGe(_exactInFt(cid, charged), want, "the charge clears the target exact-in");
+            assertLt(_exactInFt(cid, charged - 1), want + VARQLib.SLACK, "and is least");
+        }
+        uint256 usdcBefore = _usdc(address(swapper));
+        uint256 got = swapper.expand(cid, int256(want), address(swapper));
+        uint256 usdcIn = usdcBefore - _usdc(address(swapper));
+        assertEq(got, want, "exact FT out");
+        assertEq(_ft(cid).balanceOf(address(swapper)), want, "delivered");
+        _assertBooks(cid);
+
+        uint256 aliceBefore = _usdc(alice);
+        uint256 usdcOut = swapper.contract_(cid, int256(10e6), alice);
+        assertEq(usdcOut, 10e6, "exact USDC out");
+        assertEq(_usdc(alice) - aliceBefore, 10e6, "paid");
+        _assertBooks(cid);
+        assertGt(usdcIn, 0, "not vacuous");
+    }
+
+    /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
+    /*                     Differential (FFI)                     */
+    /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
+
+    /// @notice D122's closed form against canon's P1 identity with I2's budget, bisected in mpmath
+    /// (`test/differential/varq_math.py expand`). The reference does not use the quadratic, so a
+    /// mis-derived coefficient disagrees. The closed form rounds up, never under the root.
+    /// forge-config: default.fuzz.runs = 200
+    function test_fuzz_differential_netForFtOut(
+        uint256 ftOut,
+        uint256 oR,
+        uint256 lam,
+        uint256 budget,
+        uint256 xR,
+        uint256 rho
+    ) public {
+        oR = bound(oR, 100e18, 3_000e18);
+        lam = bound(lam, 0.3e18, 3e18);
+        budget = bound(budget, 0, 50_000e18);
+        xR = bound(xR, 1_000e18, 10_000_000e18);
+        uint256 yF = xR * bound(rho, 100, 3_000);
+        ftOut = bound(ftOut, 1e15, 1e27);
+        uint256 got = VARQMath.netForFtOut(ftOut, oR, lam, budget, xR, yF);
+        uint256 want = _ffiExpand(ftOut, oR, lam, budget, xR, yF);
+        assertGe(got + 1, want, "never under the root");
+        assertLe(got, want + want / 1e15 + 1_000, "and within rounding of it");
+    }
+
+    /// @notice D123 against canon's Definition 7 identity read with `x` fixed
+    /// (`varq_math.py exit`): the FT an exact-out contraction charges is `Y_F x/(X_R - x) + x P_R` at
+    /// the pre-trade reserves, to within the pool's Q96 rounding, and never under it by more than a
+    /// wei per term.
+    function test_differential_contractionExactOutAgainstTheIdentity() public {
+        _stock(id, 20_000e6);
+        uint256[3] memory targets = [uint256(1e6), 1_000e6, 12_000e6];
+        for (uint256 i = 0; i < targets.length; i++) {
+            (uint256 xR, uint256 yF) = _reserves(id);
+            uint256 pR = _pR(core, id);
+            uint256 x = targets[i] * USDC_TO_WAD; // gamma = 0: Delta^opt_R = U*
+            uint256 want = _ffiExit(x, xR, yF, pR);
+            (uint256 ftIn,) = caller.contractIO(id, int256(targets[i]), alice);
+            assertApproxEqRel(ftIn, want, 1e6, "the charge is the split identity");
+        }
+    }
+
+    function _reserves(bytes32 cid) internal view returns (uint256 xR, uint256 yF) {
+        MetaVifi.Currency memory c = core.currency(cid);
+        int24 lower = TickMath.minUsableTick(c.vpammKey.tickSpacing);
+        int24 upper = TickMath.maxUsableTick(c.vpammKey.tickSpacing);
+        PoolId pid = c.vpammKey.toId();
+        IPoolManager pm = IPoolManager(Addresses.POOL_MANAGER);
+        (uint160 sqrtPriceX96,,,) = pm.getSlot0(pid);
+        (uint128 liq,,) = pm.getPositionInfo(pid, address(core), lower, upper, bytes32(0));
+        (uint256 amt0, uint256 amt1) = LiquidityAmounts.getAmountsForLiquidity(
+            sqrtPriceX96, TickMath.getSqrtPriceAtTick(lower), TickMath.getSqrtPriceAtTick(upper), liq
+        );
+        (yF, xR) = c.ftIsCurrency0 ? (amt0, amt1) : (amt1, amt0);
+    }
+
+    function _ffiExpand(uint256 ftOut, uint256 oR, uint256 lam, uint256 budget, uint256 xR, uint256 yF)
+        internal
+        returns (uint256)
+    {
+        string[] memory inputs = new string[](9);
+        inputs[0] = "python3";
+        inputs[1] = "test/differential/varq_math.py";
+        inputs[2] = "expand";
+        inputs[3] = vm.toString(ftOut);
+        inputs[4] = vm.toString(oR);
+        inputs[5] = vm.toString(lam);
+        inputs[6] = vm.toString(budget);
+        inputs[7] = vm.toString(xR);
+        inputs[8] = vm.toString(yF);
+        return abi.decode(vm.ffi(inputs), (uint256));
+    }
+
+    function _ffiExit(uint256 x, uint256 xR, uint256 yF, uint256 pR) internal returns (uint256) {
+        string[] memory inputs = new string[](7);
+        inputs[0] = "python3";
+        inputs[1] = "test/differential/varq_math.py";
+        inputs[2] = "exit";
+        inputs[3] = vm.toString(x);
+        inputs[4] = vm.toString(xR);
+        inputs[5] = vm.toString(yF);
+        inputs[6] = vm.toString(pR);
+        return abi.decode(vm.ffi(inputs), (uint256));
+    }
+}
+
+/// @notice `VARQMath`'s pure parts without a fork: D121's gross-up is the least gross, and the I2
+/// rule is the one `_fundedR` applied before it moved.
+contract VARQMathTest is Test {
+    function test_fuzz_grossUp_isTheLeastGross(uint256 net, uint256 gamma) public pure {
+        net = bound(net, 0, 1e30);
+        gamma = bound(gamma, 0, 5e16);
+        uint256 g = VARQMath.grossUp(net, gamma);
+        assertGe(g - Math.mulDiv(g, gamma, 1e18), net, "the net covers the target");
+        if (g > 0) assertLt((g - 1) - Math.mulDiv(g - 1, gamma, 1e18), net, "one less does not");
+    }
+
+    function test_grossUp_isTheIdentityWithoutAFee() public pure {
+        assertEq(VARQMath.grossUp(1_234_567, 0), 1_234_567);
+    }
+
+    function test_fuzz_fundedR_isParPlusTheSubsidyThePurseHolds(uint256 deltaU, uint256 lam, uint256 budget)
+        public
+        pure
+    {
+        deltaU = bound(deltaU, 0, 1e30);
+        lam = bound(lam, 0, 5e18);
+        budget = bound(budget, 0, 1e30);
+        uint256 issued = Math.mulDiv(deltaU, lam, 1e18);
+        uint256 want = lam <= 1e18 ? issued : Math.min(issued, deltaU + budget);
+        assertEq(VARQMath.fundedR(deltaU, lam, budget), want);
+    }
+}
