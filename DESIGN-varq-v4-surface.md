@@ -44,7 +44,12 @@ The core names what it is owed and asks for it through `IVarqCallback.varqCallba
 cannot debit another address's balance, so the caller translates to v4 balances, not the core.
 The guards are v4's own lock (the core's vpAMM swap reverts `ManagerLocked` outside one) and the
 payment check. A call the OTC branch fills whole (D119) never touches the vpAMM, so it runs outside
-a lock too; it moves only the core's own balances and the payment check still binds. `onlyRouter`, `setRouter` and `router` are deleted.
+a lock too; it moves only the core's own balances and the payment check still binds. A dust
+contraction, where the exit can buy no R (`optR == 0`), also touches no pool and runs without a
+lock: the vpAMM swap is skipped, the whole FT collected sweeps to `Z_F` per D111, and the call
+pays 0 USDC. It reverts only through the caller's minimum-output protection, the Universal
+Router's `amountOutMinimum`, since the core takes no min-out argument. `onlyRouter`, `setRouter`
+and `router` are deleted.
 
 **D106 — Exact-out ships as a stub.** Both exact-out directions revert
 `VarqMath.NotImplemented()` until the maths team's derivations land. Exact-in is today's maths
