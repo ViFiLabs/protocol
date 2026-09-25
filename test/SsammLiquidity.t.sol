@@ -105,6 +105,27 @@ contract SsammLiquidityTest is ForkFixture {
         vm.stopPrank();
     }
 
+    /// @dev A closed currency takes no deposit: its book only pays out, through `claimBook`.
+    function test_addLiquidity_refusesATerminatedCurrency() public {
+        _terminate(id);
+        MetaVifi.Currency memory c = core.currency(id);
+        deal(address(c.ft), bob, JOIN);
+        fundCNGN(bob, JOIN / 1e12);
+        vm.startPrank(bob);
+        c.ft.approve(address(keeper), JOIN);
+        IERC20(Addresses.CNGN).approve(address(keeper), JOIN / 1e12);
+        vm.expectRevert(abi.encodeWithSelector(MetaVifi.CurrencyTerminated.selector, id));
+        keeper.addLiquidity(id, JOIN, JOIN / 1e12, 1);
+        vm.stopPrank();
+    }
+
+    /// @dev A pause does not refuse a deposit, which adds depth and moves no custodied dollar out.
+    function test_addLiquidity_isAllowedWhilePaused() public {
+        core.pause(false, id, 1 days); // this test holds the Guardian
+        assertTrue(_isPaused(core, id), "not vacuous: the currency is stopped");
+        assertGt(_join(bob, JOIN), 0, "and the deposit still mints shares");
+    }
+
     function test_directAddLiquidityOnTheHookIsRefused() public {
         SSAMMHook hook = _ssamm(id);
         vm.expectRevert(SSAMMHook.NotCore.selector);
@@ -415,7 +436,9 @@ contract SsammLiquidityTest is ForkFixture {
         ViFiFactory.CurrencyParams memory p = _params("GHS", _deployHookFor(SSAMM_A));
         vm.prank(issuer);
         IERC20(Addresses.CNGN).approve(address(keeper), 0);
-        vm.expectRevert();
+        // cNGN on Base is an OpenZeppelin 4.x ERC-20, which refuses by string rather than by the
+        // 5.x custom error: the pull of the Issuer's rwaFiat leg is what fails.
+        vm.expectRevert(bytes("ERC20: insufficient allowance"));
         keeper.createCurrency(p);
     }
 

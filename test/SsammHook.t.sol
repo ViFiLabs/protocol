@@ -613,6 +613,20 @@ contract SsammHookTest is ForkFixture {
         _viaCore(unopened, abi.encodeCall(unopened.addLiquidity, (_addParams(a0, a1, lp))));
     }
 
+    /// @dev Binding is the factory's alone (`NotFactory`), which is what stops a stranger binding a
+    /// freshly mined hook to a core of their choosing ahead of registration; and it is one-shot
+    /// (`AlreadyBound`) for everyone, the factory included.
+    function test_bindCurrency_refusesAStrangerAndASecondBinding() public {
+        SSAMMHook unbound = super._deployHookFor(SSAMM_A);
+        vm.prank(makeAddr("stranger"));
+        vm.expectRevert(SSAMMHook.NotFactory.selector);
+        unbound.bindCurrency(address(rentStub), bytes32(0));
+        assertEq(unbound.core(), address(0), "the stranger bound nothing");
+
+        vm.expectRevert(SSAMMHook.AlreadyBound.selector);
+        hook.bindCurrency(address(rentStub), bytes32(0));
+    }
+
     /// @dev A hook no core has bound has a zero `core`, and no caller is the zero address, so it
     /// refuses every share change before it could skip a rent checkpoint it has nobody to ask for.
     function test_addLiquidity_revertsOnAnUnboundHook() public {

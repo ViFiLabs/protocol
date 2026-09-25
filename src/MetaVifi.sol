@@ -65,6 +65,27 @@ interface ISsammHook {
 // variable (solc 6546), which is why this block is `//` rather than `///`.
 uint256 constant USDC_TO_WAD = 1e12; // 6 dp -> 18 dp
 
+// Canon's `epsilon` from I2 (`core-maths.md:231`), WAD and relative to `S_R`:
+// the fraction of the redemption supply below which `C_U` reads as spent rather than as
+// a purse worth quoting a subsidy against.
+// IT IS A ROUNDING TOLERANCE, NOT A TRIGGER, and canon says so in as many words
+// (`:236`, "`epsilon` is a rounding *tolerance*, not a trigger"). `1e-9` of `S_R` is
+// `0.001` USDC at a million R outstanding — three orders above the sub-unit residue
+// `_headroom` biases up by on every 6dp/18dp exit, and far below any purse a currency
+// would call funded.
+// NOTHING'S SOLVENCY RESTS ON THE VALUE. `_fundedR` bounds the spend at `C_U`
+// itself, so `epsilon = 0` would still leave `C_U >= 0` — the constant only decides at
+// what dust `lambda(id)` stops REPORTING a subsidy it could only pay a rounding error
+// of. `Lambda.t.sol` fences it from both sides anyway, and measured rather than
+// assumed: `test_lambda_risesAboveParWhenTheOracleFallsBelowTheProtocolRate` reads
+// `lambda = 2` against a genesis purse that is EXACTLY `S_R` in matched units, so any
+// `epsilon >= 1` fails there, and `test_lambda_pauseIsAToleranceAndNotATrigger`
+// straddles this constant's own order of magnitude.
+//
+// FILE-LEVEL, LIKE `USDC_TO_WAD`, because `ViFiLens.lambda` quotes the same pause and must read
+// the same number (solc 6546 is why this block is `//`).
+uint256 constant EPSILON = 1e9; // 1e-9, WAD
+
 /// @notice The irreducible ViFi surface: minting two legs against an oracle rate, the
 /// float that backs them, and custody of both LP positions. Everything else the POC needs
 /// is rented. Minting is `expansion`'s VARQ leg (`_mint`); burning is
@@ -419,24 +440,6 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
     /// quoted in. `ViFiFactory` refuses `alphaBps > BPS` by name at registration, which is what
     /// makes the complement below a subtraction that cannot underflow.
     uint256 internal constant BPS = 10_000;
-
-    /// @notice Canon's `epsilon` from I2 (`core-maths.md:231`), WAD and relative to `S_R`:
-    /// the fraction of the redemption supply below which `C_U` reads as spent rather than as
-    /// a purse worth quoting a subsidy against.
-    /// @dev IT IS A ROUNDING TOLERANCE, NOT A TRIGGER, and canon says so in as many words
-    /// (`:236`, "`epsilon` is a rounding *tolerance*, not a trigger"). `1e-9` of `S_R` is
-    /// `0.001` USDC at a million R outstanding — three orders above the sub-unit residue
-    /// `_headroom` biases up by on every 6dp/18dp exit, and far below any purse a currency
-    /// would call funded.
-    /// @dev NOTHING'S SOLVENCY RESTS ON THE VALUE. `_fundedR` bounds the spend at `C_U`
-    /// itself, so `epsilon = 0` would still leave `C_U >= 0` — the constant only decides at
-    /// what dust `lambda(id)` stops REPORTING a subsidy it could only pay a rounding error
-    /// of. `Lambda.t.sol` fences it from both sides anyway, and measured rather than
-    /// assumed: `test_lambda_risesAboveParWhenTheOracleFallsBelowTheProtocolRate` reads
-    /// `lambda = 2` against a genesis purse that is EXACTLY `S_R` in matched units, so any
-    /// `epsilon >= 1` fails there, and `test_lambda_pauseIsAToleranceAndNotATrigger`
-    /// straddles this constant's own order of magnitude.
-    uint256 internal constant EPSILON = 1e9; // 1e-9, WAD
 
     /// @notice v4's `PoolManager`. PUBLIC, and it is the only one of these four bindings that
     /// is -- `ViFiFactory`'s constructor reads the core's PoolManager off this getter rather
@@ -2223,6 +2226,8 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
     /// `registerCurrency` kept here (D116). The core's code never names the keeper (D112).
     /// @dev `nonReentrant` WITH EVERY OTHER DOOR THAT MOVES THE CORE'S FT OR rwaFiat BALANCE, since
     /// the hook pulls both legs from this contract.
+    /// @dev It refuses a terminated currency (`CurrencyTerminated`, checked in the library) and is
+    /// NOT pause-gated: a deposit adds depth and moves no custodied dollar out.
     /// @dev The body is `GuarantorLib.addLiquidity`, delegatecalled, for EIP-170.
     /// @param id The currency whose G-book receives the deposit.
     /// @param owner The account the shares are credited to.
@@ -2787,20 +2792,19 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
     /// quotient `betaShare * 1e18 / shareSupply` floored to ZERO for a 24-dollar fee, so the
     /// accumulator never moved and every claim paid nothing. Widening the numerator to WAD dollars
     /// first buys the twelve digits that makes the ratio representable.
-    /// @dev THE DENOMINATOR INCLUDES THE DEAD ROW, AND THAT IS A KNOWN, BOUNDED LEAK. `totalShares`
-    /// carries the 1000 wei-shares `SSAMMHook._mint` locks at `address(0)` on the first deposit (its
-    /// `MINIMUM_LIQUIDITY`), and nobody can ever claim that row — `claimRent(id, address(0))` cannot
-    /// pay it, since USDC itself refuses a transfer to the zero address — so its slice of every
-    /// accrual stays in `B_U` rather than reaching a Guarantor. The slice is `betaShare * 1000 /
-    /// S_G` raw units, which reaches even ONE raw unit only where a single fee exceeds a thousandth
-    /// of the share supply: at the suite's genesis book (`S_G` ~2.8e25) that is a fee of ~2.8e22
-    /// USDC, and the leak on a real fee there is 3.6e-23 of it. IT IS A SMALL BOOK THAT WOULD MAKE
-    /// IT BITE, not a large one — a book of 2000 wei-shares would strand half the rent — and the
-    /// reason that state does not arise is that the first deposit is the Issuer's genesis seeding
-    /// through `createCurrency`, sized by governance, not a dust pool anyone can open. THE FIX, if a
-    /// deployment ever seeds small enough to care: subtract `MINIMUM_LIQUIDITY` from `shareSupply`
-    /// here once the book is seeded, which costs one subtraction on this path and nothing anywhere
-    /// else, because the dead row is the only holder the accumulator is not accruing FOR.
+    /// @dev THE DEAD ROW NEVER TAKES THE WHOLE BETA SHARE. `totalShares` carries the 1000 wei-shares
+    /// `SSAMMHook._mint` locks at `address(0)` on the first deposit (its `MINIMUM_LIQUIDITY`), and
+    /// nobody can ever claim that row. Once every Guarantor has requested out (D117), that row is
+    /// all `S_G` holds, and `CoreLib.splitFee` treats it as canon's empty PFP: beta folds to alpha
+    /// (`core-maths.md:546`), `betaShare` is zero, and this returns before it divides. So no fee is
+    /// ever accrued on the dead row's account alone.
+    /// @dev WHILE ANY GUARANTOR IS ACTIVE, THE ROW STILL SITS IN THE DENOMINATOR, a known and bounded
+    /// leak: its slice of each accrual, `betaShare * 1000 / S_G` raw units, stays in `B_U` rather
+    /// than reaching a Guarantor. That reaches ONE raw unit only where a single fee exceeds a
+    /// thousandth of the share supply: at the suite's genesis book (`S_G` ~2.8e25) that is a fee of
+    /// ~2.8e22 USDC. It bites only when the active rows are themselves dust against the lock, for
+    /// instance a last Guarantor holding a few thousand wei-shares after everyone else has left,
+    /// where most of the beta share would strand. The fold above covers the book emptied outright.
     function _accrueRent(bytes32 id, uint256 betaShare, uint256 shareSupply) internal {
         CoreLib.accrueRent(rentPerShare, id, betaShare, shareSupply);
     }
@@ -3227,7 +3231,7 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
     /// holding a live position, and an unregistered one reverts `UnknownCurrency` out of
     /// `_currency`, which is the right answer to a question about a currency that does
     /// not exist.
-    /// @dev THE BODY IS `WaterfallLib.navLP`, DELEGATECALLED, with `_marks` beside it (Task 5, for
+    /// @dev THE BODY IS `WaterfallLib.navLP`, DELEGATECALLED, with `_marks` beside it (for
     /// EIP-170).
     function navLP(bytes32 id) external view returns (uint256) {
         return WaterfallLib.navLP(currencies, poolManager, id);
@@ -3401,7 +3405,7 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
     /// of scope for the POC -- recorded here because the float strategy calls this on every
     /// Yearn report, which makes the ceiling a liveness bound and not merely a view's.
     /// @dev THE BODY IS `WaterfallLib.navL`, DELEGATECALLED, with `_marks` and `_feesOwed` beside it
-    /// (Task 5, for EIP-170). Their reasoning moved with them.
+    /// (for EIP-170). Their reasoning moved with them.
     function navL() external view returns (uint256) {
         return WaterfallLib.navL(currencies, currencyIds, aU, poolManager);
     }
@@ -3411,7 +3415,7 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
     /// @dev Body in `CoreLib.residualDepth`, shared with `AirlockLib`, whose `removeDepth` enforces
     /// the same bound it publishes. One source is what makes the refusal boundary and this number
     /// the same number by construction rather than by agreement.
-    /// @dev REACHED THROUGH `AirlockLib.residualDepth` BY `DELEGATECALL` (Task 5, for EIP-170): once
+    /// @dev REACHED THROUGH `AirlockLib.residualDepth` BY `DELEGATECALL` (for EIP-170): once
     /// `liquidCapacity` moved there, this getter was the only inlined copy of the body left here.
     function residualDepth(bytes32 id) external view returns (uint256) {
         return AirlockLib.residualDepth(currencies, poolManager, id);
@@ -3500,7 +3504,7 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
     /// legs are WAD R and `USDC_TO_WAD` is the whole of the conversion. A caller sizing a P8 off
     /// this must multiply back by `USDC_TO_WAD`, never re-derive the WAD figure: the floored
     /// product is the request this view has actually proved feasible.
-    /// @dev THE BODY IS `AirlockLib.liquidCapacity`, DELEGATECALLED (Task 5, for EIP-170): the
+    /// @dev THE BODY IS `AirlockLib.liquidCapacity`, DELEGATECALLED (for EIP-170): the
     /// gauge sizes P8 and lives beside it. The reasoning above is the gauge's and stays here, at
     /// the door a reader meets.
     function liquidCapacity(bytes32 id) public view returns (uint256) {
@@ -3554,31 +3558,6 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
     /// substituted.
     function realizationShare(bytes32 id) public view returns (uint256) {
         return _realizationShare(liquidCapacity(id));
-    }
-
-    /// @notice Canon's funding rate `lambda` for one registered currency (Definition 6,
-    /// `core-maths.md:236`), WAD: the factor issuance scales its R leg by, `lambda = FR`.
-    /// @dev BELOW WAD IS A DEVALUATION AND ABOVE IT A STRENGTHENING, and the two are not
-    /// symmetric. `lambda < 1` throttles R so fiat-per-R climbs back toward the oracle and
-    /// the buyer's above-par slice `Delta_U(1-lambda)` fills `C_U` — free, always available.
-    /// `lambda > 1` mints extra R and SPENDS `C_U` to do it, which is why canon caps that
-    /// side with I2 (`:231`) and not this one.
-    /// @dev IT REPORTS THE PAUSE BUT NOT THE SPLIT, AND A CALLER SIZING A LARGE TRADE MUST
-    /// KNOW THE DIFFERENCE. I2 is two mechanisms: the s4 pause is a property of `lambda`
-    /// itself and is inside this number, so a strengthening against an empty purse reads
-    /// exactly `1`. The split is a property of a `Delta_U`, not of a rate — there is no
-    /// `Delta_U` here to split — so a trade larger than `C_U/(lambda-1)` settles at a
-    /// BLENDED rate strictly between this quote and `1`, the frozen `lambda` on
-    /// `Delta^cap_U` and par on the rest (`_fundedR`). Nothing can be over-issued by
-    /// misreading it: the budget is enforced on the issuance path, not requested from the
-    /// caller. It is a quote that flatters a big trade, never one that endangers the purse.
-    /// @dev IT IS THE PRE-TRADE RATE, and reading it after a mint gives a different number:
-    /// every expansion moves `P_R` toward `O_R` (Proposition 2, `:239`), so `lambda` walks
-    /// back toward WAD as the rule does its job. A caller sizing a trade off this must treat
-    /// it as a spot quote, not a rate the trade will settle at.
-    function lambda(bytes32 id) public view returns (uint256) {
-        Currency storage c = _currency(id);
-        return _lambda(c, c.rateSource.rate());
     }
 
     /// @notice The reserve ratio `RR = S_U/S_R` for a registered currency, WAD.

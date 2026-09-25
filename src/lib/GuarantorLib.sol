@@ -36,6 +36,10 @@ library GuarantorLib {
     /// `transferFrom` on the core, and the shares are measured off the owner's row because the
     /// base's `addLiquidity` returns a `BalanceDelta`, not a share count. The approvals are spent
     /// in full: the hook takes both amounts as offered.
+    /// @dev A TERMINATED CURRENCY REFUSES THE DEPOSIT, with the core's own `CurrencyTerminated`: its
+    /// book only pays out after Theorem 2, through `claimBook`. The check lives here rather than as
+    /// a core modifier for EIP-170. A pause does NOT refuse it: a deposit adds depth and moves no
+    /// custodied dollar, which is what the Guardian's stop is for.
     function addLiquidity(
         mapping(bytes32 => MetaVifi.Currency) storage currencies,
         bytes32 id,
@@ -45,6 +49,7 @@ library GuarantorLib {
         uint256 minShares
     ) external returns (uint256 shares) {
         MetaVifi.Currency storage c = CoreLib.currency(currencies, id);
+        if (c.terminated) revert MetaVifi.CurrencyTerminated(id);
         PoolKey memory key = c.ssammKey;
         SSAMMHook hook = SSAMMHook(address(key.hooks));
         bool ftIs0 = V4Currency.unwrap(key.currency0) == address(c.ft);

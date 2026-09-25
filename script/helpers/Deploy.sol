@@ -24,7 +24,6 @@ import {WaterfallLib} from "src/lib/WaterfallLib.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {IPoolManager} from "v4-core/src/interfaces/IPoolManager.sol";
 import {Hooks} from "v4-core/src/libraries/Hooks.sol";
-import {HookMiner} from "v4-periphery/test/shared/HookMiner.sol";
 
 /// @notice Shared deploy library: configuration resolution, construction, and the
 /// pre-broadcast guards for every ViFi deployable, one section per concern.
@@ -758,6 +757,15 @@ library Deploy {
     /// that has genuinely gone wrong still terminates.
     uint256 internal constant HOOK_MINE_LIMIT = 163_840;
 
+    /// @notice The CREATE2 address `deployer` produces for `salt` over initcode whose hash is
+    /// `initcodeHash`: `HookMiner.computeAddress` with the hash taken once, outside the mine loop.
+    /// @dev Hashing a hook's ~11 KB initcode on every candidate salt cost a few thousand gas per
+    /// try, so a long search inside a test (several mines in one fixture) exhausted the block gas
+    /// limit. The address is the same formula; only where the hash is taken moved.
+    function _create2Address(address deployer, uint256 salt, bytes32 initcodeHash) private pure returns (address) {
+        return address(uint160(uint256(keccak256(abi.encodePacked(bytes1(0xFF), deployer, salt, initcodeHash)))));
+    }
+
     /// @notice Searches for a CREATE2 salt at which `SSAMMHook(poolManager, a)` lands on an
     /// address whose bottom 14 bits are exactly `SSAMM_HOOK_FLAGS`.
     /// @dev THE ONE SOURCE OF TRUTH FOR THE MINE, shared by `script/03_CreateCurrency.s.sol`
@@ -789,9 +797,10 @@ library Deploy {
         returns (address hook, uint256 salt)
     {
         bytes memory initcode = abi.encodePacked(type(SSAMMHook).creationCode, abi.encode(_poolManager(), a, tau));
+        bytes32 initcodeHash = keccak256(initcode);
         for (uint256 i = 0; i < HOOK_MINE_LIMIT; i++) {
             salt = startSalt + i;
-            hook = HookMiner.computeAddress(deployer, salt, initcode);
+            hook = _create2Address(deployer, salt, initcodeHash);
             if (uint160(hook) & Hooks.ALL_HOOK_MASK == SSAMM_HOOK_FLAGS && hook.code.length == 0) {
                 return (hook, salt);
             }
@@ -827,9 +836,10 @@ library Deploy {
         returns (address hook, uint256 salt)
     {
         bytes memory initcode = abi.encodePacked(type(VarqHook).creationCode, abi.encode(poolManager, core, usdc));
+        bytes32 initcodeHash = keccak256(initcode);
         for (uint256 i = 0; i < HOOK_MINE_LIMIT; i++) {
             salt = startSalt + i;
-            hook = HookMiner.computeAddress(deployer, salt, initcode);
+            hook = _create2Address(deployer, salt, initcodeHash);
             if (uint160(hook) & Hooks.ALL_HOOK_MASK == VARQ_HOOK_FLAGS && hook.code.length == 0) {
                 return (hook, salt);
             }
@@ -858,9 +868,10 @@ library Deploy {
         returns (address hook, uint256 salt)
     {
         bytes memory initcode = abi.encodePacked(type(VpammHook).creationCode, abi.encode(poolManager, core));
+        bytes32 initcodeHash = keccak256(initcode);
         for (uint256 i = 0; i < HOOK_MINE_LIMIT; i++) {
             salt = startSalt + i;
-            hook = HookMiner.computeAddress(deployer, salt, initcode);
+            hook = _create2Address(deployer, salt, initcodeHash);
             if (uint160(hook) & Hooks.ALL_HOOK_MASK == VPAMM_HOOK_FLAGS && hook.code.length == 0) {
                 return (hook, salt);
             }

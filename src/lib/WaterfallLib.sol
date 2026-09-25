@@ -473,7 +473,7 @@ library WaterfallLib {
     /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
 
     /// @dev `MetaVifi.navL()`'s body, moved here with `_marks` and `_feesOwed` so the core fits
-    /// under EIP-170 once the Guarantor doors landed (Task 5). The reasoning for every term is on
+    /// under EIP-170 once the Guarantor doors landed. The reasoning for every term is on
     /// `MetaVifi.navL`, where a reader meets it. `aU` arrives by value, as in `markYield`.
     function navL(
         mapping(bytes32 => MetaVifi.Currency) storage currencies,
@@ -565,7 +565,8 @@ library WaterfallLib {
     /// today only because nothing moves between them, which is not a guarantee this
     /// contract states anywhere. Same reasoning puts `rho(id)` in `_rho`: `V_R` is one
     /// function, not two that happen to look alike. The locals carry canon's own symbols,
-    /// `_rho` taking the leading underscore because `rho` is a function on this contract. That is also why the parked marks live
+    /// `_rho` keeping the leading underscore it took on `MetaVifi`, whose `rho` getter it would have
+    /// shadowed there. That is also why the parked marks live
     /// in here rather than in `navL()`'s loop body -- computing them out there would take a
     /// second `D`.
     /// @dev The parked marks are taken off the entry's LEDGERS, `c.zF` and `c.zR`, never
@@ -593,7 +594,7 @@ library WaterfallLib {
         // The fees are oriented and then added, where this used to add and then orient the sum
         // in one ternary. Identical by construction rather than by luck: the orientation is a
         // permutation of the pair and addition is componentwise, so it distributes over it.
-        // `_positionAmounts` hands the principal back already oriented, which is why only the
+        // `CoreLib.positionAmounts` hands the principal back already oriented, which is why only the
         // fee leg is left to swizzle here.
         (uint256 ftOwed, uint256 rtOwed) = c.ftIsCurrency0 ? (owed0, owed1) : (owed1, owed0);
         (uint256 ftAmt, uint256 rtAmt) = (yF + ftOwed, xR + rtOwed);
@@ -625,12 +626,15 @@ library WaterfallLib {
         // `navL()` is what `MetaVifiFloatStrategy._harvestAndReport` returns -- the vifiUSDC
         // strategy's reported share price, for every currency at once, permanently. Nor is the
         // neighbouring `dMark(id)` call worth inlining to reuse the supply this line reads: MEASURED
-        // at +125 B under viaIR, because the optimizer shares the getter better than a copy.
+        // at +125 B under viaIR while this lived on `MetaVifi`, because the optimizer shares the
+        // getter better than a copy.
         //
         // AND THE MEASUREMENT DOES NOT RETIRE IT, WHICH IS THE PART TO READ BEFORE TOUCHING THIS.
-        // Driving a currency to full collection -- unseeded book, holder and issuer both claiming
-        // everything they hold -- bottoms out at 219 wei of fiat and 2 of R left as protocol-held
-        // dust, so `pR` still has a denominator and this branch is not entered. That shows the panic
+        // Driving a currency to full collection (the Issuer takes its book after the close, then
+        // holder and Issuer claim everything they hold,
+        // `test_claimFiat_leavesNavLAnsweringOnceTheLastHolderHasCollected`) bottoms out at a few
+        // hundred wei of fiat and a few of R left as protocol-held dust (219 and 2 when first
+        // measured, on a book that was never seeded), so `pR` still has a denominator and this branch is not entered. That shows the panic
         // is unreachable DOWN THAT PATH; it is not a proof that `S_R` cannot reach zero, and what
         // saves it is arithmetic residue rather than a designed floor. AGENTS.md section 11 admits a
         // guard where a call can plausibly succeed while violating it, and the burden here sits with

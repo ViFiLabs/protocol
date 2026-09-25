@@ -3,7 +3,7 @@ pragma solidity 0.8.30;
 
 import {IViFiLens} from "src/interfaces/IViFiLens.sol";
 import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
-import {MetaVifi, USDC_TO_WAD} from "src/MetaVifi.sol";
+import {MetaVifi, USDC_TO_WAD, EPSILON} from "src/MetaVifi.sol";
 import {IPoolManager} from "v4-core/src/interfaces/IPoolManager.sol";
 import {StateLibrary} from "v4-core/src/libraries/StateLibrary.sol";
 import {PoolKey} from "v4-core/src/types/PoolKey.sol";
@@ -64,10 +64,7 @@ contract ViFiLens is ViFiLensStorage, IViFiLens {
 
     /// @inheritdoc IViFiLens
     function cU(bytes32 id) external view returns (uint256) {
-        MetaVifi.Currency memory c = i_core.currency(id);
-        uint256 sR = c.rt.totalSupply() / USDC_TO_WAD;
-        if (c.sU < sR) revert MetaVifi.HeadroomNegative(c.sU, sR);
-        return c.sU - sR;
+        return _cU(i_core.currency(id));
     }
 
     /// @inheritdoc IViFiLens
@@ -107,6 +104,26 @@ contract ViFiLens is ViFiLensStorage, IViFiLens {
     }
 
     /// @dev One `slot0` read, shared by `rho` and `dMark`.
+    /// @inheritdoc IViFiLens
+    /// @dev `MetaVifi._lambda`'s arithmetic over the registry entry: `FR = P_R/O_R`, and the s4
+    /// pause at `C_U <= epsilon * S_R` when `FR > 1`.
+    function lambda(bytes32 id) external view returns (uint256) {
+        MetaVifi.Currency memory c = i_core.currency(id);
+        uint256 rate = c.rateSource.rate();
+        if (rate == 0) revert MetaVifi.ReferenceRateZero();
+        uint256 sR = c.rt.totalSupply();
+        uint256 fr = Math.mulDiv(Math.mulDiv(c.ft.totalSupply(), 1e18, sR), 1e18, rate); // FR = P_R/O_R
+        if (fr > 1e18 && _cU(c) * USDC_TO_WAD <= Math.mulDiv(sR, EPSILON, 1e18)) return 1e18;
+        return fr;
+    }
+
+    /// @dev `C_U = S_U - S_R`, 6 dp, refusing a negative purse by the core's own name.
+    function _cU(MetaVifi.Currency memory c) private view returns (uint256) {
+        uint256 sR = c.rt.totalSupply() / USDC_TO_WAD;
+        if (c.sU < sR) revert MetaVifi.HeadroomNegative(c.sU, sR);
+        return c.sU - sR;
+    }
+
     function _rho(MetaVifi.Currency memory c) private view returns (uint256) {
         (uint160 sqrtPriceX96,,,) = i_core.poolManager().getSlot0(c.vpammKey.toId());
         uint256 priceX96 = Math.mulDiv(sqrtPriceX96, sqrtPriceX96, Q96);

@@ -106,6 +106,9 @@ contract VifiKeeper is IUnlockCallback {
     /// `registerCurrency` minted and kept on the core. Both go in through the ordinary
     /// `MetaVifi.addLiquidity`, with the Issuer as owner, so the genesis shares are ordinary
     /// shares and subject to `tau` like any other.
+    /// @dev THE ISSUER SHOULD APPROVE EXACTLY THE GENESIS rwaFiat AMOUNT, `W_F / 10^(18 - decimals)`
+    /// (what `ViFiFactory.seedAmounts` reports once registered). Any Curator's `createCurrency` that
+    /// names the same issuer can spend a standing approval, so a larger one is a larger exposure.
     function createCurrency(ViFiFactory.CurrencyParams calldata p) external onlyGovernance returns (bytes32 id) {
         id = abi.decode(_run(Op.CreateCurrency, abi.encode(p)), (bytes32));
     }

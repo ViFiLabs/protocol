@@ -15,11 +15,12 @@ import {CurrencySettler} from "@uniswap-hooks/src/utils/CurrencySettler.sol";
 import {SwapParams} from "v4-core/src/types/PoolOperation.sol";
 import {SsammMath} from "./SsammMath.sol";
 
-/// @notice The one thing the hook needs from the core: canon's rent-per-share accumulator `a_B`
-/// for the currency this pool belongs to. Declared inline rather than importing `MetaVifi`, which
+/// @notice The two things the hook asks the core: canon's rent-per-share accumulator `a_B` for the
+/// currency this pool belongs to, and, once at binding, which factory it admits. Declared inline rather than importing `MetaVifi`, which
 /// imports this file back.
 interface IRentIndex {
     function rentIndex(bytes32 id) external view returns (uint256);
+    function factory() external view returns (address);
 }
 
 // Canon's floor on the ssAMM commitment lock `tau`, seconds: "default 7d, min 1d"
@@ -27,6 +28,12 @@ interface IRentIndex {
 // than one a hook reports about itself; `SSAMMHook.MIN_COMMITMENT_LOCK` publishes it. NatSpec is not
 // valid on a file-level variable (solc 6546), which is why this block is `//` rather than `///`.
 uint256 constant SSAMM_MIN_COMMITMENT_LOCK = 1 days;
+
+// The shares the ssAMM locks at `address(0)` on its first deposit; `SSAMMHook.MINIMUM_LIQUIDITY`
+// publishes it and documents why. File-level so `CoreLib.splitFee` can tell a book holding only
+// this unspendable row from one with an active Guarantor, reading the same declaration rather than
+// a copy of the number.
+uint256 constant SSAMM_MINIMUM_LIQUIDITY = 1000;
 
 /// @notice The ssAMM as a Uniswap v4 custom curve, derived
 /// from OpenZeppelin's `BaseCustomCurve`. The pool carries NO tick liquidity: the hook
@@ -77,9 +84,11 @@ contract SSAMMHook is BaseCustomCurve {
     error NoLiquidityToAdd();
     error InsufficientShares();
     error UnsupportedDecimals(address token, uint8 tokenDecimals);
-    /// @notice `bindCurrency` was called a second time, or by anyone but the factory that deployed
-    /// this hook's currency. One core, one id, once.
+    /// @notice `bindCurrency` was called a second time. One core, one id, once.
     error AlreadyBound();
+    /// @notice `bindCurrency` was called by someone other than the factory the named core is bound
+    /// to, which is the only caller that is registering this hook's currency.
+    error NotFactory();
     /// @notice A door only the core may call was called by someone else: the rent settlement, and
     /// every liquidity entry (D115). An unbound hook refuses here too, since its `core` is zero and
     /// no caller is the zero address, so no share can move before the hook knows whom to ask for
@@ -137,7 +146,7 @@ contract SSAMMHook is BaseCustomCurve {
     /// UniswapV2Pair exactly: nothing can ever call `removeLiquidity` as the zero address, so
     /// the credit is unspendable by construction rather than by a convention this contract
     /// would have to keep enforcing.
-    uint256 public constant MINIMUM_LIQUIDITY = 1000;
+    uint256 public constant MINIMUM_LIQUIDITY = SSAMM_MINIMUM_LIQUIDITY;
 
     /// @notice Canon's floor on the commitment lock `tau`, seconds: "default 7d, min 1d"
     /// (`core-maths.md:514`). `ViFiFactory` refuses a hook whose `commitmentLock` is under it.
@@ -331,14 +340,16 @@ contract SSAMMHook is BaseCustomCurve {
 
     /// @notice Binds this hook to the core it reports rent to and the currency it is the G-book of.
     /// Called once, by the factory, inside `createCurrency`.
-    /// @dev ONE-SHOT AND CALLER-ANCHORED: the first caller is the factory that is registering the
-    /// currency, and a second call is refused whoever makes it. There is no re-binding, for
+    /// @dev ONE-SHOT AND CALLER-ANCHORED: only the factory the named core is bound to may bind
+    /// (`NotFactory`), and a second call is refused whoever makes it (`AlreadyBound`). Without the
+    /// caller check anyone could bind a freshly mined hook first and strand it before registration. There is no re-binding, for
     /// `MetaVifi`'s own pointer reason -- a hook that could be re-pointed could have its rent
     /// accounting redirected to a core that knows nothing about the shares it holds.
     /// @param core_ The `MetaVifi` this pool's currency lives in.
     /// @param id The currency id, `keccak256(bytes(symbol))`.
     function bindCurrency(address core_, bytes32 id) external {
         if (core != address(0)) revert AlreadyBound();
+        if (msg.sender != IRentIndex(core_).factory()) revert NotFactory();
         core = core_;
         currencyId = id;
     }

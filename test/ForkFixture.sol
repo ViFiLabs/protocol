@@ -451,13 +451,21 @@ abstract contract ForkFixture is Test {
 /// approve the hook first, the way the core approves exact legs before `addLiquidity`.
 contract HookCoreStub is IUnlockCallback {
     IPoolManager internal immutable i_poolManager;
+    address internal immutable i_deployer;
 
     constructor(IPoolManager _poolManager) {
         i_poolManager = _poolManager;
+        i_deployer = msg.sender;
     }
 
     function rentIndex(bytes32) external pure returns (uint256) {
         return 0;
+    }
+
+    /// @dev Whoever deployed the stand-in is its "factory", so the fixture that deploys it may bind
+    /// hooks to it, as `SSAMMHook.bindCurrency` requires of a real core's factory.
+    function factory() external view returns (address) {
+        return i_deployer;
     }
 
     function approve(address token, address spender, uint256 amount) external {
