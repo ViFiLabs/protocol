@@ -6,7 +6,8 @@ import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {IERC165} from "@openzeppelin/contracts/utils/introspection/IERC165.sol";
 import {IERC4626} from "@openzeppelin/contracts/interfaces/IERC4626.sol";
 import {IERC7540Operator, IERC7540Redeem} from "src/interfaces/erc7540/IERC7540.sol";
-import {VifiUSDC} from "src/VifiUSDC.sol";
+import {VifiUSDC, IMetaVifiFloat} from "src/VifiUSDC.sol";
+import {MetaVifi} from "src/MetaVifi.sol";
 import {VifiUSDCStorage} from "src/VifiUSDCStorage.sol";
 import {MockUSDC} from "src/mocks/MockUSDC.sol";
 import {MockMetaVifi} from "test/utils/MockMetaVifi.sol";
@@ -606,5 +607,23 @@ contract VifiUSDCIntrospectionTest is VifiUSDCFixture {
         console.log("IERC4626       ", vm.toString(type(IERC4626).interfaceId));
         console.log("IERC7540Operator", vm.toString(type(IERC7540Operator).interfaceId));
         console.log("IERC7540Redeem ", vm.toString(type(IERC7540Redeem).interfaceId));
+    }
+}
+
+/// @notice The boundary itself: every call vifiUSDC makes lands on a function `MetaVifi` has.
+/// @dev THE REST OF THIS FILE CANNOT SEE THIS. It runs against `MockMetaVifi`, which implements
+/// whatever `IMetaVifiFloat` declares, so a selector `MetaVifi` drops passes every test above and
+/// reverts in production. That happened once: `isPaused` moved off `MetaVifi` to `ViFiLens`
+/// (`28331fa`) and the vault kept calling it. Naming `MetaVifi.<fn>.selector` makes such a drop
+/// a build error here rather than a runtime revert there. `pausedUntil` is a public variable, and
+/// its getter's selector is reachable only through an instance, hence the one `address(0)` cast.
+contract VifiUSDCBoundaryTest is Test {
+    function test_boundary_everyCallLandsOnMetaVifi() public view {
+        assertEq(IMetaVifiFloat.nav.selector, MetaVifi.nav.selector, "nav");
+        assertEq(IMetaVifiFloat.pausedUntil.selector, MetaVifi(address(0)).pausedUntil.selector, "pausedUntil");
+        assertEq(IMetaVifiFloat.reserveFloat.selector, MetaVifi.reserveFloat.selector, "reserveFloat");
+        assertEq(IMetaVifiFloat.putFloat.selector, MetaVifi.putFloat.selector, "putFloat");
+        assertEq(IMetaVifiFloat.drawFloat.selector, MetaVifi.drawFloat.selector, "drawFloat");
+        assertEq(IMetaVifiFloat.accrueManagerFee.selector, MetaVifi.accrueManagerFee.selector, "accrueManagerFee");
     }
 }
