@@ -11,6 +11,7 @@ import {VarqHook} from "src/VarqHook.sol";
 import {ERC4626Adapter} from "src/ERC4626Adapter.sol";
 import {ChainlinkRateSource} from "src/ChainlinkRateSource.sol";
 import {VarqMath} from "src/lib/VarqMath.sol";
+import {Deploy} from "script/helpers/Deploy.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {IPoolManager} from "v4-core/src/interfaces/IPoolManager.sol";
 import {IHooks} from "v4-core/src/interfaces/IHooks.sol";
@@ -310,6 +311,63 @@ contract VarqHookTest is ForkFixture {
             abi.encodeWithSelector(
                 ViFiFactory.HookPermissionsMismatch.selector, wrong, uint160(wrong) & Hooks.ALL_HOOK_MASK, expected
             )
+        );
+        keeper.createCurrency(p);
+    }
+
+    /// @dev A `CurrencyParams` for a second currency that names `varqHook`, everything else valid.
+    function _paramsWith(address varqHook) internal returns (ViFiFactory.CurrencyParams memory) {
+        return ViFiFactory.CurrencyParams({
+            code: "TKN",
+            rwaFiat: Addresses.CNGN,
+            rateSource: address(core.currency(id).rateSource),
+            issuer: issuer,
+            provision: PROVISION / 10,
+            premium: PREMIUM,
+            buffer: BUFFER,
+            gamma: GAMMA,
+            thetaMin: THETA_MIN,
+            alphaBps: ALPHA_BPS,
+            ssammA: SSAMM_A,
+            ssammFee: 0,
+            ssammHook: address(_deployHookFor(SSAMM_A)),
+            varqHook: varqHook,
+            vpammFee: 0,
+            vpammTickSpacing: 60
+        });
+    }
+
+    /// @dev A `VarqHook` with the right bits, mined for `core_` and `usdc_`.
+    function _foreignVarqHook(address core_, address usdc_) internal returns (address hook_) {
+        (address mined, uint256 salt) =
+            Deploy.mineVarqHook(address(this), Addresses.POOL_MANAGER, core_, usdc_, hookSalt);
+        hookSalt = salt + 1;
+        hook_ = address(Deploy.varqHook(Addresses.POOL_MANAGER, core_, usdc_, bytes32(salt)));
+        assertEq(hook_, mined, "the foreign hook deployed at the mined salt");
+    }
+
+    /// @notice The factory refuses a VARQ hook built for another core, whose swaps would run
+    /// against that core's books.
+    function test_createCurrency_refusesAVarqHookBuiltForAnotherCore() public {
+        address otherCore = makeAddr("otherCore");
+        address foreign = _foreignVarqHook(otherCore, Addresses.USDC);
+        assertEq(address(VarqHook(foreign).metaVifi()), otherCore, "not vacuous: it names the other core");
+        ViFiFactory.CurrencyParams memory p = _paramsWith(foreign);
+        vm.expectRevert(
+            abi.encodeWithSelector(ViFiFactory.VarqHookCoreMismatch.selector, foreign, otherCore, address(core))
+        );
+        keeper.createCurrency(p);
+    }
+
+    /// @notice The factory refuses a VARQ hook built for another USDC, which would read every swap
+    /// as a contraction and never find its pool's dollar leg.
+    function test_createCurrency_refusesAVarqHookBuiltForAnotherUsdc() public {
+        address otherUsdc = makeAddr("otherUsdc");
+        address foreign = _foreignVarqHook(address(core), otherUsdc);
+        assertEq(address(VarqHook(foreign).usdc()), otherUsdc, "not vacuous: it names the other USDC");
+        ViFiFactory.CurrencyParams memory p = _paramsWith(foreign);
+        vm.expectRevert(
+            abi.encodeWithSelector(ViFiFactory.VarqHookUsdcMismatch.selector, foreign, otherUsdc, Addresses.USDC)
         );
         keeper.createCurrency(p);
     }

@@ -163,6 +163,17 @@ contract VarqHook is BaseHook, IVarqCallback {
         p.beforeSwapReturnDelta = true;
     }
 
+    /// @notice The core this hook runs its swaps against. The factory checks it names the core it
+    /// registers into.
+    function metaVifi() external view returns (MetaVifi) {
+        return i_metaVifi;
+    }
+
+    /// @notice The dollar leg this hook expects on its key. The factory checks it is the core's.
+    function usdc() external view returns (IERC20) {
+        return i_usdc;
+    }
+
     /// @notice The key this hook is bound to, zero until the pool is initialized.
     function poolKey() external view returns (PoolKey memory) {
         return boundKey;

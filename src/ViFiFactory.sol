@@ -74,6 +74,10 @@ contract ViFiFactory {
     /// @notice The vpAMM door was built for a different core, so it would refuse this core's
     /// genesis depth and every vpAMM swap.
     error VpammHookCoreMismatch(address hook, address hookCore, address core);
+    /// @notice The VARQ hook was built for a core other than this factory's.
+    error VarqHookCoreMismatch(address hook, address hookCore, address core);
+    /// @notice The VARQ hook was built for a USDC other than the core's.
+    error VarqHookUsdcMismatch(address hook, address hookUsdc, address usdc);
 
     uint256 internal constant Q192 = 1 << 192;
     uint256 internal constant FT_UNIT = 1e18; // one whole FT; FT is 18 dp
@@ -296,6 +300,7 @@ contract ViFiFactory {
         if (p.alphaBps > MAX_ALPHA_BPS) revert AlphaShareOutOfRange(p.alphaBps);
         _checkHookPermissions(p.ssammHook, SSAMM_HOOK_FLAGS);
         _checkHookPermissions(p.varqHook, VARQ_HOOK_FLAGS);
+        _checkVarqHookCore(p.varqHook);
         uint256 tau = SSAMMHook(p.ssammHook).commitmentLock();
         // The floor is this build's constant, never read off the hook: a hook reporting its own
         // floor could report any floor.
@@ -448,6 +453,17 @@ contract ViFiFactory {
             currency0: c0, currency1: c1, fee: p.vpammFee, tickSpacing: p.vpammTickSpacing, hooks: IHooks(vpammHook)
         });
         poolManager.initialize(key, _sqrtPriceX96(p.premium, ftIsCurrency0));
+    }
+
+    /// @dev The VARQ hook names its core and USDC in its constructor, so a hook mined for another
+    /// deployment has the right bits and still the wrong books. This mirrors the door's check in the
+    /// constructor: the hook must name this factory's core and the core's USDC.
+    function _checkVarqHookCore(address varqHook) internal view {
+        address hookCore = address(VarqHook(varqHook).metaVifi());
+        if (hookCore != address(meta)) revert VarqHookCoreMismatch(varqHook, hookCore, address(meta));
+        address hookUsdc = address(VarqHook(varqHook).usdc());
+        address coreUsdc = address(meta.usdc());
+        if (hookUsdc != coreUsdc) revert VarqHookUsdcMismatch(varqHook, hookUsdc, coreUsdc);
     }
 
     /// @dev The VARQ pool (D107): USDC against the FT, fee 0, no liquidity, priced by `varqHook`,
