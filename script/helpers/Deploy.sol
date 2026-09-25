@@ -895,10 +895,12 @@ library Deploy {
         return new VarqHook{salt: salt}(IPoolManager(poolManager), MetaVifi(core), IERC20(usdc));
     }
 
-    /// @notice The three permission bits `VpammHook` declares, restated for the mine for the same
+    /// @notice The four permission bits `VpammHook` declares, restated for the mine for the same
     /// reason as `SSAMM_HOOK_FLAGS`.
-    uint160 internal constant VPAMM_HOOK_FLAGS =
-        uint160(Hooks.BEFORE_ADD_LIQUIDITY_FLAG | Hooks.BEFORE_SWAP_FLAG | Hooks.BEFORE_DONATE_FLAG);
+    uint160 internal constant VPAMM_HOOK_FLAGS = uint160(
+        Hooks.BEFORE_INITIALIZE_FLAG | Hooks.BEFORE_ADD_LIQUIDITY_FLAG | Hooks.BEFORE_SWAP_FLAG
+            | Hooks.BEFORE_DONATE_FLAG
+    );
 
     /// @notice Searches for a CREATE2 salt at which `VpammHook(poolManager, core)` lands on an
     /// address whose bottom 14 bits are exactly `VPAMM_HOOK_FLAGS`.

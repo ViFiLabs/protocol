@@ -151,11 +151,13 @@ contract ViFiFactory {
             | Hooks.BEFORE_SWAP_RETURNS_DELTA_FLAG
     );
 
-    // The three bits `VpammHook.getHookPermissions` declares (D108): beforeAddLiquidity and
-    // beforeSwap admit the core alone, and beforeDonate refuses everyone. Exact equality, for the
-    // reason given on `SSAMM_HOOK_FLAGS` above.
-    uint160 internal constant VPAMM_HOOK_FLAGS =
-        uint160(Hooks.BEFORE_ADD_LIQUIDITY_FLAG | Hooks.BEFORE_SWAP_FLAG | Hooks.BEFORE_DONATE_FLAG);
+    // The four bits `VpammHook.getHookPermissions` declares (D108): beforeInitialize admits this
+    // factory alone, beforeAddLiquidity and beforeSwap admit the core alone, and beforeDonate
+    // refuses everyone. Exact equality, for the reason given on `SSAMM_HOOK_FLAGS` above.
+    uint160 internal constant VPAMM_HOOK_FLAGS = uint160(
+        Hooks.BEFORE_INITIALIZE_FLAG | Hooks.BEFORE_ADD_LIQUIDITY_FLAG | Hooks.BEFORE_SWAP_FLAG
+            | Hooks.BEFORE_DONATE_FLAG
+    );
 
     // The VARQ pool key's inert fields. Canon's gamma is charged inside expansion and
     // contraction, so the pool fee is zero, and the pool holds no tick liquidity to quantise.

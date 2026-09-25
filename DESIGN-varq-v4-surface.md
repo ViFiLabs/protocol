@@ -54,7 +54,9 @@ unchanged.
 reverts. `beforeSwap` with `BEFORE_SWAP_RETURNS_DELTA` calls the core and returns the delta.
 
 **D108 — The vpAMM door.** One `VpammHook`, a singleton: it holds no per-pool state beyond the
-immutable core. `beforeSwap` and `beforeAddLiquidity` revert unless the sender is MetaVifi.
+immutable core. `beforeInitialize` reverts unless the sender is the core's bound factory, so no
+one can open a currency's vpAMM (whose FT and RT addresses follow from the factory's nonce) before
+genesis does. `beforeSwap` and `beforeAddLiquidity` revert unless the sender is MetaVifi.
 `beforeDonate` refuses every sender. Removal needs no check, since only a position's owner can
 shrink it. With the door and the core as
 sole owner, RT only ever rests in the PoolManager or the core, so RT needs no transfer

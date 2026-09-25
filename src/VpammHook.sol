@@ -7,6 +7,7 @@ import {Hooks} from "v4-core/src/libraries/Hooks.sol";
 import {BeforeSwapDelta, BeforeSwapDeltaLibrary} from "v4-core/src/types/BeforeSwapDelta.sol";
 import {PoolKey} from "v4-core/src/types/PoolKey.sol";
 import {ModifyLiquidityParams, SwapParams} from "v4-core/src/types/PoolOperation.sol";
+import {MetaVifi} from "src/MetaVifi.sol";
 
 /*
 __      __                              _    _             _
@@ -19,19 +20,29 @@ __      __                              _    _             _
        |_|
 */
 
-/// @notice The vpAMM door (D108): one hook for every currency's RT/FT vpAMM. Only MetaVifi may
-/// swap the pool or add depth to it, and nobody may donate to it.
+/// @notice The vpAMM door (D108): one hook for every currency's RT/FT vpAMM. Only the core's bound
+/// factory may open a pool naming it, only MetaVifi may swap the pool or add depth to it, and
+/// nobody may donate to it.
 /// @dev v4 hands a hook the address that called `PoolManager.swap` or `modifyLiquidity`, not the
 /// address that unlocked. The core makes both calls itself: it adds depth inside VifiKeeper's lock
 /// and swaps inside whoever holds the lock, including a VARQ pool swap run inside a router's lock.
 /// So `sender == MetaVifi` admits every path the protocol uses and refuses every other caller.
 /// @dev IT HOLDS NO PER-POOL STATE. Removal needs no check, since only a position's owner can
-/// shrink it and the core is the only owner. A rival pool that names this hook initializes, but
-/// no one other than the core can add to it or swap it, so it stays inert.
+/// shrink it and the core is the only owner.
+/// @dev ONLY THE FACTORY OPENS A POOL NAMING THIS DOOR. A currency's FT and RT are the factory's
+/// next two CREATEs, so their addresses are known before `createCurrency` runs. Without this gate a
+/// stranger could initialize that exact key first, and the factory's own `initialize` would then
+/// revert `PoolAlreadyInitialized` for good. The factory is read off the core at call time, as
+/// `VarqHook` reads it, so the core's one-shot `setFactory` is the only authority. A pool the
+/// factory opens over tokens that are not a currency's still admits no one but the core, so it
+/// stays inert.
 /// @dev DONATIONS ARE REFUSED FOR EVERY SENDER. The core never donates, and a donation is the only
 /// way fee growth could reach the core's position on a fee-0 pool, so refusing it keeps the
 /// position's `feesAccrued` at zero (D109).
 contract VpammHook is BaseHook {
+    /// @notice An address other than the core's bound factory tried to initialize a pool naming
+    /// this door.
+    error UnauthorizedVpammInitialize(address sender);
     /// @notice An address other than the core tried to swap the vpAMM.
     error UnauthorizedVpammSwap(address sender);
     /// @notice An address other than the core tried to add liquidity to the vpAMM.
@@ -55,6 +66,13 @@ contract VpammHook is BaseHook {
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
     /*                          Hooks                             */
     /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
+
+    /// @dev Admits the core's bound factory alone, so no one can open a currency's vpAMM before
+    /// genesis does.
+    function _beforeInitialize(address sender, PoolKey calldata, uint160) internal view override returns (bytes4) {
+        if (sender != MetaVifi(i_metaVifi).factory()) revert UnauthorizedVpammInitialize(sender);
+        return this.beforeInitialize.selector;
+    }
 
     /// @dev Admits the core alone. The returned delta is zero, so the swap prices on the pool's own
     /// liquidity exactly as a hookless pool would.
@@ -99,6 +117,7 @@ contract VpammHook is BaseHook {
     }
 
     function getHookPermissions() public pure override returns (Hooks.Permissions memory p) {
+        p.beforeInitialize = true;
         p.beforeAddLiquidity = true;
         p.beforeSwap = true;
         p.beforeDonate = true;

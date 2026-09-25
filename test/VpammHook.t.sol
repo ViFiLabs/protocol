@@ -20,7 +20,7 @@ import {Hooks} from "v4-core/src/libraries/Hooks.sol";
 import {CustomRevert} from "v4-core/src/libraries/CustomRevert.sol";
 import {StateLibrary} from "v4-core/src/libraries/StateLibrary.sol";
 import {PoolKey} from "v4-core/src/types/PoolKey.sol";
-import {PoolIdLibrary} from "v4-core/src/types/PoolId.sol";
+import {PoolId, PoolIdLibrary} from "v4-core/src/types/PoolId.sol";
 import {Currency as V4Currency} from "v4-core/src/types/Currency.sol";
 
 /// @notice The vpAMM door (D108): one `VpammHook` for every currency's vpAMM. Only the core may
@@ -126,10 +126,13 @@ contract VpammHookTest is ForkFixture {
         assertEq(address(_vpammKey().hooks), address(vpammDoor), "the vpAMM names it");
     }
 
-    /// @notice The factory refuses a door whose address bits are not exactly the door's three.
+    /// @notice The factory refuses a door whose address bits are not exactly the door's four.
     function test_factoryRefusesADoorWithTheWrongBits() public {
         address wrong = address(core.currency(id).varqKey.hooks);
-        uint160 expected = uint160(Hooks.BEFORE_ADD_LIQUIDITY_FLAG | Hooks.BEFORE_SWAP_FLAG | Hooks.BEFORE_DONATE_FLAG);
+        uint160 expected = uint160(
+            Hooks.BEFORE_INITIALIZE_FLAG | Hooks.BEFORE_ADD_LIQUIDITY_FLAG | Hooks.BEFORE_SWAP_FLAG
+                | Hooks.BEFORE_DONATE_FLAG
+        );
         vm.expectRevert(
             abi.encodeWithSelector(
                 ViFiFactory.HookPermissionsMismatch.selector, wrong, uint160(wrong) & Hooks.ALL_HOOK_MASK, expected
@@ -234,19 +237,91 @@ contract VpammHookTest is ForkFixture {
         outsider.donate(key, 1e15, 1e15);
     }
 
-    /// @notice A pool anyone opens naming the door initializes, but no one can add to it or swap
-    /// it, so it is inert.
-    function test_rivalPoolNamingTheDoorIsInert() public {
-        MockFiat a = new MockFiat("A", "A", 18);
-        MockFiat b = new MockFiat("B", "B", 18);
+    /// @dev A key over two fresh tokens naming the door, as a stranger would build one.
+    function _rivalKey() internal returns (PoolKey memory rival, MockFiat a, MockFiat b) {
+        a = new MockFiat("A", "A", 18);
+        b = new MockFiat("B", "B", 18);
         (address lo, address hi) = address(a) < address(b) ? (address(a), address(b)) : (address(b), address(a));
-        PoolKey memory rival = PoolKey({
+        rival = PoolKey({
             currency0: V4Currency.wrap(lo),
             currency1: V4Currency.wrap(hi),
             fee: 0,
             tickSpacing: 60,
             hooks: IHooks(address(vpammDoor))
         });
+    }
+
+    /// @notice A stranger cannot initialize a key naming the door, so no one can open a currency's
+    /// vpAMM before the factory does.
+    function test_strangerCannotInitializeAKeyNamingTheDoor() public {
+        (PoolKey memory rival,,) = _rivalKey();
+        vm.expectRevert(
+            _wrapped(
+                IHooks.beforeInitialize.selector,
+                abi.encodeWithSelector(VpammHook.UnauthorizedVpammInitialize.selector, address(this))
+            )
+        );
+        IPoolManager(Addresses.POOL_MANAGER).initialize(rival, SQRT_PRICE_1_1);
+    }
+
+    /// @notice The attack the gate closes: FT and RT are the factory's next two CREATEs, so their
+    /// addresses are known before `createCurrency` runs. A stranger who initializes that exact
+    /// vpAMM key first is refused, and the factory's genesis then opens it as usual.
+    function test_frontRunningTheNextVpammIsRefused() public {
+        uint64 nonce = vm.getNonce(address(factory));
+        address ftNext = vm.computeCreateAddress(address(factory), nonce);
+        address rtNext = vm.computeCreateAddress(address(factory), nonce + 1);
+        (address lo, address hi) = ftNext < rtNext ? (ftNext, rtNext) : (rtNext, ftNext);
+        PoolKey memory next = PoolKey({
+            currency0: V4Currency.wrap(lo),
+            currency1: V4Currency.wrap(hi),
+            fee: 0,
+            tickSpacing: 60,
+            hooks: IHooks(address(vpammDoor))
+        });
+        vm.expectRevert(
+            _wrapped(
+                IHooks.beforeInitialize.selector,
+                abi.encodeWithSelector(VpammHook.UnauthorizedVpammInitialize.selector, address(this))
+            )
+        );
+        IPoolManager(Addresses.POOL_MANAGER).initialize(next, SQRT_PRICE_1_1);
+
+        fundUSDC(lp, GENESIS_FLOAT);
+        vm.startPrank(lp);
+        IERC20(Addresses.USDC).approve(address(core), GENESIS_FLOAT);
+        core.putFloat(GENESIS_FLOAT);
+        vm.stopPrank();
+        bytes32 ghs = keeper.createCurrency(
+            ViFiFactory.CurrencyParams({
+                code: "GHS",
+                rwaFiat: Addresses.CNGN,
+                rateSource: address(core.currency(id).rateSource),
+                issuer: issuer,
+                provision: PROVISION,
+                premium: PREMIUM,
+                buffer: BUFFER,
+                gamma: GAMMA,
+                thetaMin: THETA_MIN,
+                alphaBps: ALPHA_BPS,
+                ssammA: SSAMM_A,
+                ssammFee: 0,
+                ssammHook: address(_deployHookFor(SSAMM_A)),
+                varqHook: address(_deployVarqHookFor()),
+                vpammFee: 0,
+                vpammTickSpacing: 60
+            })
+        );
+        PoolKey memory opened = core.currency(ghs).vpammKey;
+        assertEq(PoolId.unwrap(opened.toId()), PoolId.unwrap(next.toId()), "the factory opened the predicted key");
+        assertGt(IPoolManager(Addresses.POOL_MANAGER).getLiquidity(opened.toId()), 0, "with genesis depth");
+    }
+
+    /// @notice A pool the factory opens naming the door, over tokens that are not a currency's,
+    /// initializes, but no one can add to it or swap it, so it is inert.
+    function test_rivalPoolNamingTheDoorIsInert() public {
+        (PoolKey memory rival, MockFiat a, MockFiat b) = _rivalKey();
+        vm.prank(address(factory));
         IPoolManager(Addresses.POOL_MANAGER).initialize(rival, SQRT_PRICE_1_1);
         a.mint(address(outsider), 10e18);
         b.mint(address(outsider), 10e18);
