@@ -192,9 +192,10 @@ Deploys `ChainlinkRateSource` over the chain's `oracle` and, each at its own min
 `SSAMMHook` (at `[currency.ssamm] commitment_lock`, `tau`, D117) and `VarqHook` (D107), then calls
 `keeper.createCurrency`. That call registers the currency through the bound `ViFiFactory` and, in
 the same lock, seeds the genesis Guarantor leg (D116): it deploys the vFiat (the FT) and the RT,
-opens both pools, mints the vpAMM position through the PositionManager, mints the Issuer's `W_F`
-of vFiat and draws the provision from the float, then pulls the Issuer's matching rwaFiat and
-deposits both for the Issuer's genesis Guarantor shares (step 5).
+opens both pools, mints the vpAMM position itself — the core calls `PoolManager.modifyLiquidity`
+directly at salt `0`, full range, inside the same lock (D109); there is no PositionManager call
+and no NFT — mints the Issuer's `W_F` of vFiat and draws the provision from the float, then pulls
+the Issuer's matching rwaFiat and deposits both for the Issuer's genesis Guarantor shares (step 5).
 
 `VifiKeeper.createCurrency` is the Curator's door, so the signer must hold the Curator role with
 no execution delay (see Prerequisites). Reads `[owner].address` and `[oracle].max_age`, the rate
@@ -320,7 +321,8 @@ The committed record is `broadcast/<Script>.s.sol/<chainId>/run-latest.json`: wh
 with what calldata, in what order. Read upstream addresses (`CORE=`, `FACTORY=`, `KEEPER=`) from
 there or from the chain. Reports under `output/` are disposable logs of the last run and are never a
 source of truth. On-chain, `MetaVifi.currency(id)` answers the whole registry entry, including
-the position's `tokenId`.
+`vpammKey`, the vpAMM's `PoolKey` — the core holds that position itself, at salt `0`, full range
+(D109), so there is no NFT and no `tokenId` to look up.
 
 ### Per-chain deployed index
 

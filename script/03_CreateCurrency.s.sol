@@ -100,11 +100,13 @@ import {Deploy} from "script/helpers/Deploy.sol";
 ///
 /// `createCurrency` deploys the FT and the RT and opens both pools inside the one call, so
 /// this script never holds their addresses: `MetaVifi.currencies` is `internal`, the factory
-/// returns only the id, and neither emits. They are recorded, with the position's `tokenId`,
-/// in `broadcast/03_CreateCurrency.s.sol/<chainId>/run-latest.json` under the registration
+/// returns only the id, and neither emits. The FT and RT are recorded in
+/// `broadcast/03_CreateCurrency.s.sol/<chainId>/run-latest.json` under the registration
 /// transaction's `additionalContracts` — which is the committed audit record anyway, and the
-/// place AGENTS section 7 says to read a deployed address from. `MetaVifi.currency(id)`
-/// answers the same question on-chain.
+/// place AGENTS section 7 says to read a deployed address from. The vpAMM position itself is
+/// NOT a separate creation to find there: the core mints it directly at salt `0`, full range,
+/// inside the same lock (D109), so there is no PositionManager call and no NFT. `MetaVifi.currency(id)`
+/// answers both — the FT/RT addresses and `vpammKey`, the position's `PoolKey` — on-chain.
 ///
 /// # One script, N currencies
 ///
@@ -218,7 +220,7 @@ contract CreateCurrency is Script {
         console.log("SSAMMHook:           %s", address(hook));
         console.log("VarqHook:            %s", address(varqHook));
         console.log("currency id:         %s", vm.toString(id));
-        console.log("  FT / RT / tokenId: see broadcast/.../run-latest.json additionalContracts");
+        console.log("  FT / RT: see broadcast/.../run-latest.json additionalContracts");
 
         _writeRunReport(id, address(rateSource), address(hook), address(varqHook), p.rwaFiat, oracle, p.code);
 
