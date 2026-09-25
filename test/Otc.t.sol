@@ -52,6 +52,7 @@ contract OtcTest is ForkFixture {
         meta.setRouter(address(router));
         factory = new ViFiFactory(meta, MAX_GAMMA);
         meta.setFactory(address(factory));
+        _deployKeeper(meta, factory);
         _fillFloat(GENESIS_FLOAT);
         id = _createCurrency("NGN", PROVISION, GAMMA, ALPHA_BPS);
         _seed(id);
@@ -87,7 +88,7 @@ contract OtcTest is ForkFixture {
         returns (bytes32)
     {
         hook = _deployHookFor(SSAMM_A);
-        return factory.createCurrency(
+        return keeper.createCurrency(
             ViFiFactory.CurrencyParams({
                 code: symbol,
                 rwaFiat: Addresses.CNGN,

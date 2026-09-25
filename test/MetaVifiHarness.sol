@@ -15,7 +15,6 @@ contract MetaVifiHarness is MetaVifi {
     constructor(
         address usdc_,
         address poolManager_,
-        address positionManager_,
         uint256 rrMax_,
         address governance_,
         uint256 pauseMax_,
@@ -30,7 +29,6 @@ contract MetaVifiHarness is MetaVifi {
         MetaVifi(
             usdc_,
             poolManager_,
-            positionManager_,
             rrMax_,
             governance_,
             pauseMax_,

@@ -86,6 +86,7 @@ contract AycTest is ForkFixture {
         meta.setAdapter(address(adapter));
         factory = new ViFiFactory(meta, MAX_GAMMA);
         meta.setFactory(address(factory));
+        _deployKeeper(meta, factory);
     }
 
     /// @dev A fresh core with no venue and no strategy -- what the pointer guards below
@@ -119,7 +120,7 @@ contract AycTest is ForkFixture {
     /// `Q_U`/`B_U`.
     function _createCurrency(string memory code, uint256 provision, uint256 gamma_) internal returns (bytes32) {
         hook = _deployHookFor(SSAMM_A);
-        return factory.createCurrency(
+        return keeper.createCurrency(
             ViFiFactory.CurrencyParams({
                 code: code,
                 rwaFiat: Addresses.CNGN,

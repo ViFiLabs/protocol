@@ -221,4 +221,17 @@ interface IMetaVifi {
      *                   rather than a flag precisely so the age of an authorisation can be read.
      */
     event TerminationCosigned(bytes32 indexed ccy, uint256 cosignedAt);
+
+    /**
+     * @notice Announces the Curator spending the Guardian's co-sign on `id` through
+     *         `VifiKeeper.declareTermination`, the governance door (D113).
+     * @dev    EMITTED BY THE KEEPER, NOT THE CORE. The core admits the door only from
+     *         `KEEPER_ROLE`, so its own `msg.sender` is always the keeper; this event is what
+     *         keeps the Curator's identity on chain beside the Guardian's `TerminationCosigned`,
+     *         so the log still shows which two roles acted (D74). `Terminated` follows in the
+     *         same transaction.
+     * @param  id      The VFE, as `keccak256(bytes(symbol))`.
+     * @param  curator The Curator who called the door.
+     */
+    event TerminationDeclared(bytes32 indexed id, address indexed curator);
 }

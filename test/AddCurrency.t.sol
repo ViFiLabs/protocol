@@ -92,7 +92,6 @@ contract AddCurrencyTest is Test {
         assertEq(address(c.rateSource), COP_RATE_SOURCE, "rate source");
         assertEq(c.provision, PROVISION, "provision");
         assertEq(c.genesisOr, rateSource.rate(), "genesis O_R is the feed's rate");
-        assertGt(c.tokenId, 0, "vpAMM position minted to the core");
         assertGt(SSAMMHook(address(c.ssammKey.hooks)).totalShares(), 0, "genesis book seeded");
         assertTrue(address(c.ft) != address(meta.currency(NGN_ID).ft), "COP has its own FT");
     }

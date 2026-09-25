@@ -5,7 +5,6 @@ import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {SafeERC20} from "@openzeppelin/contracts/token/ERC20/utils/SafeERC20.sol";
 import {IPoolManager} from "v4-core/src/interfaces/IPoolManager.sol";
-import {IPositionManager} from "v4-periphery/src/interfaces/IPositionManager.sol";
 import {IMetaVifi} from "src/interfaces/IMetaVifi.sol";
 import {AirlockLib} from "src/lib/AirlockLib.sol";
 import {CoreLib} from "src/lib/CoreLib.sol";
@@ -174,14 +173,13 @@ library TerminationLib {
     /// @dev A CURRENCY WITH NOTHING CIRCULATING HAS AN UNBREAKABLE PROMISE, and that is the honest
     /// answer rather than a guard against division by zero. There is no holder to serve, so no depth
     /// fails to serve them; `type(uint256).max` is above every floor a deployment may configure.
-    function theta(
-        mapping(bytes32 => MetaVifi.Currency) storage currencies,
-        IPoolManager poolManager,
-        IPositionManager positionManager,
-        bytes32 id
-    ) external view returns (uint256) {
+    function theta(mapping(bytes32 => MetaVifi.Currency) storage currencies, IPoolManager poolManager, bytes32 id)
+        external
+        view
+        returns (uint256)
+    {
         MetaVifi.Currency storage c = CoreLib.currency(currencies, id);
-        (, uint256 yF) = CoreLib.reserves(poolManager, positionManager, c);
+        (, uint256 yF) = CoreLib.reserves(poolManager, c);
         uint256 wF = c.ft.totalSupply() - yF - c.zF;
         if (wF == 0) return type(uint256).max;
 
@@ -202,20 +200,16 @@ library TerminationLib {
     /// @dev `lockedD` ARRIVES AS AN ARGUMENT rather than being read here, because `dMark(id)` is
     /// `pR(id) + rho(id)` and both are `MetaVifi` ABI. Passing it keeps the read-once property the
     /// snapshot block depends on, and keeps `pR`/`rho` from needing a second home.
-    function terminate(
-        IPoolManager poolManager,
-        IPositionManager positionManager,
-        MetaVifi.Currency storage c,
-        bytes32 id,
-        uint256 aU,
-        uint256 lockedD
-    ) external returns (uint256 vaultTake, uint256 newAU) {
+    function terminate(IPoolManager poolManager, MetaVifi.Currency storage c, bytes32 id, uint256 aU, uint256 lockedD)
+        external
+        returns (uint256 vaultTake, uint256 newAU)
+    {
         // === THE SNAPSHOTS. Only `wF` is FORCED to be here -- it is `S_F - Y_F - Z_F` (`:148`)
         // and the unwind empties both subtrahends, so after it there is nothing left to
         // subtract. `rate` and `lockedD` are read here for `removeDepth`'s reason instead: both
         // legs below are rate-preserving, so these are the same numbers afterwards, and reading
         // them once is what stops two reads disagreeing about which state they priced.
-        (uint256 xR, uint256 yF) = CoreLib.reserves(poolManager, positionManager, c);
+        (uint256 xR, uint256 yF) = CoreLib.reserves(poolManager, c);
         uint256 wF = c.ft.totalSupply() - yF - c.zF; // `:148`, S_F = W_F + Y_F + Z_F
         // P_R, inlined for `removeDepth`'s reason and read here for its second one: the
         // balanced pull below is supply-neutral, so this is the same number afterwards.
@@ -224,7 +218,7 @@ library TerminationLib {
         c.terminated = true;
 
         // === LEG 1: the balanced pull, unbounded. The whole position, at the live price.
-        (uint256 rGot, uint256 fGot) = AirlockLib.pullVpamm(poolManager, positionManager, c, xR);
+        (uint256 rGot, uint256 fGot) = AirlockLib.pullVpamm(poolManager, c, xR);
         c.zR += rGot;
         c.zF += fGot;
 

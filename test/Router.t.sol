@@ -51,6 +51,7 @@ contract RouterTest is ForkFixture {
         meta.setRouter(address(router));
         factory = new ViFiFactory(meta, MAX_GAMMA);
         meta.setFactory(address(factory));
+        _deployKeeper(meta, factory);
     }
 
     /// @dev The hook's permissions are the bottom 14 bits of its address, so it can only be
@@ -69,7 +70,7 @@ contract RouterTest is ForkFixture {
     function _createNgn() internal returns (bytes32) {
         _fillFloat(GENESIS_FLOAT);
         hook = _deployHookFor(SSAMM_A);
-        return factory.createCurrency(
+        return keeper.createCurrency(
             ViFiFactory.CurrencyParams({
                 code: "NGN",
                 rwaFiat: Addresses.CNGN,

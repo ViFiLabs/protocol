@@ -49,7 +49,6 @@ contract GovernanceDelayTest is ForkFixture {
         meta = new MetaVifi(
             Addresses.USDC,
             Addresses.POOL_MANAGER,
-            Addresses.POSITION_MANAGER,
             RR_MAX,
             address(governance),
             PAUSE_MAX,

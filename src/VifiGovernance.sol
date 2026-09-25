@@ -5,10 +5,11 @@ import {AccessManager} from "@openzeppelin/contracts/access/manager/AccessManage
 import {IVifiGovernance} from "src/interfaces/IVifiGovernance.sol";
 import {MetaVifi} from "src/MetaVifi.sol";
 import {ViFiFactory} from "src/ViFiFactory.sol";
+import {VifiKeeper} from "src/VifiKeeper.sol";
 
 /// @notice The protocol's access model, rented. This contract IS OpenZeppelin's `AccessManager`
-/// (D69) plus the smallest veneer that lets the protocol read its roles by name: four `uint64`
-/// role ids, one membership predicate, one overridden getter and two binders.
+/// (D69) plus the smallest veneer that lets the protocol read its roles by name: five `uint64`
+/// role ids, one membership predicate, one overridden getter and three binders.
 /// @dev THE POINT IS HOW LITTLE IS HERE. Canon describes an admission timelock, a Guardian veto,
 /// a 1-day execution window and a cancellation path. Every one of those is `AccessManager` state
 /// already: the timelock is a role's execution delay, the veto is `cancel()` reached through
@@ -84,10 +85,11 @@ import {ViFiFactory} from "src/ViFiFactory.sol";
 /// does it either. See the constructor for what such a dual appointment does and does not change.
 contract VifiGovernance is AccessManager, IVifiGovernance {
     /// @notice The five role holders a deployment appoints.
-    /// @dev THERE IS NO KEEPER ROLE AND THAT IS DELIBERATE. Canon's Keeper is the ABSENCE of a
+    /// @dev THERE IS NO KEEPER PRINCIPAL AND THAT IS DELIBERATE. Canon's Keeper is the ABSENCE of a
     /// gate -- `markYield`, `realizeForLoss` and `convertExcessHeadroom` are permissionless
-    /// because they are "mechanical, a cap not a judgment" (`core-maths.md:419`). Minting a role
-    /// for it would turn a permissionless entry point into a gated one and invert canon.
+    /// because they are "mechanical, a cap not a judgment" (`core-maths.md:419`). `KEEPER_ROLE`
+    /// below is not that: it is held by the `VifiKeeper` CONTRACT, the lock opener (D112), and no
+    /// deployment appoints a person to it.
     struct Appointment {
         address admin; // ADMIN_ROLE: structure -- the levers, the binders, the pointer doors
         address owner; // OWNER_ROLE: appoints and revokes the Curator and the Allocator, nothing else
@@ -144,6 +146,11 @@ contract VifiGovernance is AccessManager, IVifiGovernance {
     uint64 public constant ALLOCATOR_ROLE = 2;
     uint64 public constant GUARDIAN_ROLE = 3;
 
+    /// @notice The contract executor `VifiKeeper` holds (D112): the core's pool-touching doors and
+    /// the factory's admission admit it, and nothing else. A contract role, not a sixth canon
+    /// principal. Administered by `ADMIN_ROLE`, `AccessManager`'s default.
+    uint64 public constant KEEPER_ROLE = 5;
+
     /// @notice The compiled ceiling on canon's execution window, which config may tighten and
     /// never loosen (D77). Seven days is `AccessManager`'s own default and canon's G-49 ceiling;
     /// the configured value is canon's 1 day (#149).
@@ -157,12 +164,16 @@ contract VifiGovernance is AccessManager, IVifiGovernance {
     /// @notice Whether `bindFactory` has run.
     bool public factoryBound;
 
+    /// @notice Whether `bindKeeper` has run.
+    bool public keeperBound;
+
     /// @dev The appointment, the role tree, the veto wiring and the grant delays, all at
     /// construction. `AccessManager` grants `ADMIN_ROLE` to `a.admin` itself.
     /// @dev NO GRANT IS FORCED. Each appointed address receives exactly the one role it is appointed
     /// to, and in particular the Curator is NOT made an Allocator. Forcing it would violate the role
     /// definition: every Curator would reach all six Allocator doors -- `pushToHub`, `pullFromHub`,
-    /// `addDepth`, `removeDepth`, `deployIdle` and `deployHubToHeadroom` -- whether or not anyone
+    /// `addDepth`, `removeDepth` (both on `VifiKeeper`), `deployIdle` and `deployHubToHeadroom` --
+    /// whether or not anyone
     /// meant it to.
     /// @dev WHAT THIS DOES NOT PREVENT. `AccessManager` lets one principal hold several roles, and
     /// the Owner administers both the Curator and the Allocator role, so it may appoint a Curator
@@ -253,18 +264,26 @@ contract VifiGovernance is AccessManager, IVifiGovernance {
         curatorSelectors[1] = MetaVifi.setOtcFloors.selector;
         _bind(metaVifi, curatorSelectors, CURATOR_ROLE);
 
-        // The deploy/withdraw surface. Only an Allocator passes these six through this table. The
+        // The deploy/withdraw surface. Only an Allocator passes these four through this table. The
         // Curator's above-cap pass on `deployHubToHeadroom` is not a row here: `MetaVifi`'s
         // `onlyAllocatorWithinCapOrCurator` grants it, because one selector maps to one role id.
-        bytes4[] memory allocatorSelectors = new bytes4[](7);
+        bytes4[] memory allocatorSelectors = new bytes4[](5);
         allocatorSelectors[0] = MetaVifi.pushToHub.selector;
         allocatorSelectors[1] = MetaVifi.pullFromHub.selector;
-        allocatorSelectors[2] = MetaVifi.addDepth.selector;
-        allocatorSelectors[3] = MetaVifi.removeDepth.selector;
-        allocatorSelectors[4] = MetaVifi.deployIdle.selector;
-        allocatorSelectors[5] = MetaVifi.deployHubToHeadroom.selector;
-        allocatorSelectors[6] = MetaVifi.setOtcPremiumLimit.selector;
+        allocatorSelectors[2] = MetaVifi.deployIdle.selector;
+        allocatorSelectors[3] = MetaVifi.deployHubToHeadroom.selector;
+        allocatorSelectors[4] = MetaVifi.setOtcPremiumLimit.selector;
         _bind(metaVifi, allocatorSelectors, ALLOCATOR_ROLE);
+
+        // The doors that touch the pool, and so run inside `VifiKeeper`'s lock (D104). The keeper
+        // carries the Allocator's gate on the depth pair and the Curator's on the governance door;
+        // the core admits the keeper alone (D112-D114).
+        bytes4[] memory keeperSelectors = new bytes4[](4);
+        keeperSelectors[0] = MetaVifi.addDepth.selector;
+        keeperSelectors[1] = MetaVifi.removeDepth.selector;
+        keeperSelectors[2] = MetaVifi.declareTermination.selector;
+        keeperSelectors[3] = MetaVifi.enforceTermination.selector;
+        _bind(metaVifi, keeperSelectors, KEEPER_ROLE);
 
         // The emergency stop and the co-sign. The Guardian carries no execution delay, because a
         // stop that had to be scheduled would arrive after the emergency.
@@ -285,9 +304,35 @@ contract VifiGovernance is AccessManager, IVifiGovernance {
         if (factory.code.length == 0) revert TargetHasNoCode(factory);
         factoryBound = true;
 
+        // The keeper's, not the Curator's: genesis mints inside the keeper's lock (D104), and
+        // `VifiKeeper.createCurrency` carries the Curator's gate (D112).
         bytes4[] memory admissionSelectors = new bytes4[](1);
         admissionSelectors[0] = ViFiFactory.createCurrency.selector;
-        _bind(factory, admissionSelectors, CURATOR_ROLE);
+        _bind(factory, admissionSelectors, KEEPER_ROLE);
+    }
+
+    /// @notice Grants `KEEPER_ROLE` to the lock opener and maps its gated entries to the roles the
+    /// core and factory used before (D112). Runs once; see `bindMetaVifi` for why that does not
+    /// freeze the mapping.
+    /// @dev `realizeForLoss`, `markYield` and `enforceTermination` stay unmapped and are ungated on
+    /// the keeper, as on the core. `declareTermination` is unmapped too: the keeper checks
+    /// `isCurator` itself, because canon keeps termination out of the timelocked set.
+    /// @param keeper The `VifiKeeper`.
+    function bindKeeper(address keeper) external onlyAuthorized {
+        if (keeperBound) revert AlreadyBound();
+        if (keeper.code.length == 0) revert TargetHasNoCode(keeper);
+        keeperBound = true;
+
+        _grantRole(KEEPER_ROLE, keeper, 0, 0);
+
+        bytes4[] memory curatorSelectors = new bytes4[](1);
+        curatorSelectors[0] = VifiKeeper.createCurrency.selector;
+        _bind(keeper, curatorSelectors, CURATOR_ROLE);
+
+        bytes4[] memory allocatorSelectors = new bytes4[](2);
+        allocatorSelectors[0] = VifiKeeper.addDepth.selector;
+        allocatorSelectors[1] = VifiKeeper.removeDepth.selector;
+        _bind(keeper, allocatorSelectors, ALLOCATOR_ROLE);
     }
 
     /// @inheritdoc IVifiGovernance

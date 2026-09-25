@@ -15,6 +15,7 @@ import {ViFiFactory} from "src/ViFiFactory.sol";
 import {ViFiLens} from "src/ViFiLens.sol";
 import {ViFiRouter} from "src/ViFiRouter.sol";
 import {VifiGovernance} from "src/VifiGovernance.sol";
+import {VifiKeeper} from "src/VifiKeeper.sol";
 import {AirlockLib} from "src/lib/AirlockLib.sol";
 import {TerminationLib} from "src/lib/TerminationLib.sol";
 import {WaterfallLib} from "src/lib/WaterfallLib.sol";
@@ -537,7 +538,7 @@ library Deploy {
     /// @notice The singleton core, bound to this chain's rented v4 infra, to the escrow asset
     /// `usdc`, and to canon's `RR^max`.
     /// @dev NO POST-DEPLOY READBACK, the v4-periphery `01_PoolManager` shape: `usdc`,
-    /// `poolManager`, `positionManager` and `rrMax` are all constructor-set immutables, so
+    /// `poolManager` and `rrMax` are all constructor-set immutables, so
     /// re-reading any of them can only ever agree. The free inputs are the two rented
     /// addresses, `usdc` and `rrMax`, guarded by `checkRentedInfra`, by the caller's `resolve`
     /// and by the constructor's own `RrMaxBelowPar` respectively — all before a transaction is
@@ -565,7 +566,6 @@ library Deploy {
         return new MetaVifi(
             usdc,
             network.poolManager,
-            network.positionManager,
             rrMax,
             governance,
             pauseMax,
@@ -602,6 +602,24 @@ library Deploy {
     /// proven the write.
     function bindFactory(MetaVifi meta, ViFiFactory f) internal {
         meta.setFactory(address(f));
+    }
+
+    /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
+    /*                        VifiKeeper                          */
+    /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
+
+    /// @notice The lock opener for genesis, depth and termination (D104), bound to the core's own
+    /// PoolManager and governance.
+    /// @dev NO `code.length` GUARD, for `factory`'s reason: `meta.poolManager()` and
+    /// `meta.governance()` are CALLED here, so a codeless core reverts the deploy on its own.
+    function keeper(MetaVifi meta, ViFiFactory f) internal returns (VifiKeeper) {
+        return new VifiKeeper(meta.governance(), meta.poolManager(), meta, f);
+    }
+
+    /// @notice Grants the keeper `KEEPER_ROLE` and maps its gated entries (D112). Admin-gated and
+    /// one-shot on `VifiGovernance`; split from `keeper` for `bindFactory`'s reason.
+    function bindKeeper(VifiGovernance gov, VifiKeeper k) internal {
+        gov.bindKeeper(address(k));
     }
 
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/

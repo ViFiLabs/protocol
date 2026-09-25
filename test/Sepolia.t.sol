@@ -16,6 +16,7 @@ import {MetaVifiFloatStrategy} from "src/MetaVifiFloatStrategy.sol";
 import {SSAMMHook} from "src/SSAMMHook.sol";
 import {ViFiFactory} from "src/ViFiFactory.sol";
 import {VifiGovernance} from "src/VifiGovernance.sol";
+import {VifiKeeper} from "src/VifiKeeper.sol";
 import {MockAggregator} from "src/mocks/MockAggregator.sol";
 import {MockERC4626} from "src/mocks/MockERC4626.sol";
 import {MockFiat} from "src/mocks/MockFiat.sol";
@@ -184,6 +185,8 @@ contract SepoliaDeploymentTest is Test {
         factory = Deploy.factory(meta, MAX_GAMMA);
         Deploy.bindGovernance(governance, meta, factory);
         Deploy.bindFactory(meta, factory);
+        VifiKeeper keeper = Deploy.keeper(meta, factory);
+        Deploy.bindKeeper(governance, keeper);
         strategy = Deploy.floatStrategy(meta);
         Deploy.bindFloatStrategy(meta, strategy);
 
@@ -208,7 +211,7 @@ contract SepoliaDeploymentTest is Test {
         premium = oR / 20;
         g = GenesisMath.construct(PROVISION * 1e12, oR, premium, BUFFER);
         hook = _deployHookFor(SSAMM_A);
-        id = factory.createCurrency(
+        id = keeper.createCurrency(
             ViFiFactory.CurrencyParams({
                 code: "NGN",
                 rwaFiat: address(fiat),
@@ -243,7 +246,7 @@ contract SepoliaDeploymentTest is Test {
     function test_sepolia_genesis_registersPricesAndBooks() public view {
         assertEq(meta.currency(id).provision, PROVISION, "provision recorded");
         assertEq(meta.currency(id).genesisOr, oR, "genesis O_R recorded");
-        assertGt(meta.currency(id).tokenId, 0, "vpAMM position minted as an ERC-721");
+        assertGt(meta.navLP(id), 0, "vpAMM position held by the core");
         assertEq(meta.maxDraw(), FLOAT - PROVISION, "the whole provision left the float");
 
         // The books Definition 10 says genesis produces, to the unit: P0's mint leg plus the

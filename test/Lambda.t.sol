@@ -98,6 +98,7 @@ contract LambdaTest is ForkFixture {
         meta.setRouter(address(router));
         factory = new ViFiFactory(meta, MAX_GAMMA);
         meta.setFactory(address(factory));
+        _deployKeeper(meta, factory);
     }
 
     function _fillFloat(uint256 amount) internal {
@@ -114,7 +115,7 @@ contract LambdaTest is ForkFixture {
     function _genesis() internal returns (bytes32 id) {
         _fillFloat(GENESIS_FLOAT);
         hook = _deployHookFor(SSAMM_A);
-        id = factory.createCurrency(
+        id = keeper.createCurrency(
             ViFiFactory.CurrencyParams({
                 code: "CTL",
                 rwaFiat: Addresses.CNGN,
@@ -352,7 +353,7 @@ contract LambdaTest is ForkFixture {
         uint256 lam = meta.lambda(id);
         uint256 purseBefore = _cU(meta, id);
 
-        meta.addDepth(id, ADD);
+        keeper.addDepth(id, ADD);
 
         uint256 predicted = ADD - Math.mulDiv(ADD, lam, 1e18); // u(1 - lambda)
         assertApproxEqAbs(_cU(meta, id) - purseBefore, predicted, 1, "P7's C_U column, to the 6dp floor");
@@ -565,7 +566,7 @@ contract LambdaTest is ForkFixture {
         src.setRate(SUBSIDY_RATE);
         uint256 cap = _cap(id);
 
-        meta.addDepth(id, cap * 2);
+        keeper.addDepth(id, cap * 2);
 
         assertGt(meta.navL(), 0, "the P7 deploy left the valuation readable");
         assertEq(_cU(meta, id), 0, "and spent the purse to exactly zero, the same as a P1 would");

@@ -9,6 +9,7 @@ import {MetaVifiHarness} from "./MetaVifiHarness.sol";
 import {ERC4626Adapter} from "src/ERC4626Adapter.sol";
 import {ViFiFactory} from "src/ViFiFactory.sol";
 import {ViFiRouter} from "src/ViFiRouter.sol";
+import {VifiKeeper} from "src/VifiKeeper.sol";
 import {SSAMMHook} from "src/SSAMMHook.sol";
 import {ChainlinkRateSource} from "src/ChainlinkRateSource.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
@@ -55,26 +56,31 @@ import {SafeERC20} from "@openzeppelin/contracts/token/ERC20/utils/SafeERC20.sol
 /// headroom-agnostic -- it takes exactly `_headroom(c)` and leaves `sU == S_R` -- so both ends of
 /// that range are worth one test each: with a purse, and with none. Definition 10 admits the
 /// second, `S_R = (1-zeta)Delta^gen_U` at `zeta = 0` giving `RR = 1` and `C_U = 0` from birth.
-/// @notice The #189 attack harness: one v4 lock, a large fiat sale into the vpAMM, the theta door
-/// called from INSIDE that lock, and the unwind - all before the lock closes. Holds no role and
-/// needs almost no capital, because flash accounting means the notional is borrowed and returned
-/// inside the transaction; the attacker pays only the curve's spread on the round trip.
+/// @notice The #189 attack harness: one v4 lock, a large fiat sale into the vpAMM, the rule door
+/// (`VifiKeeper.enforceTermination`, permissionless) called from INSIDE that lock, and the unwind -
+/// all before the lock closes. Holds no role and needs almost no capital, because flash accounting
+/// means the notional is borrowed and returned inside the transaction; the attacker pays only the
+/// curve's spread on the round trip.
 /// @dev The momentary read is the whole attack. The sale lifts theta for the length of the
 /// transaction (it shrinks `W_F`, which is theta's denominator), the door used to see a clean read
-/// and clear a standing breach record, and the unwind restored the price afterwards.
+/// and clear a standing breach record, and the unwind restored the price afterwards. The keeper
+/// opens a fresh lock for the door, and `PoolManager.unlock` refuses to nest (D114).
 contract ThetaLockProbe is IUnlockCallback {
     using SafeERC20 for IERC20;
     using TransientStateLibrary for IPoolManager;
 
     IPoolManager internal immutable poolManager;
     MetaVifi internal immutable meta;
+    VifiKeeper internal immutable keeper;
     bytes32 internal immutable ccy;
 
     uint256 internal thetaUnderLock;
     bool internal doorRefused;
+    bytes internal refusal;
 
-    constructor(MetaVifi meta_, bytes32 ccy_) {
+    constructor(MetaVifi meta_, VifiKeeper keeper_, bytes32 ccy_) {
         meta = meta_;
+        keeper = keeper_;
         ccy = ccy_;
         poolManager = IPoolManager(address(meta_.poolManager()));
     }
@@ -83,9 +89,10 @@ contract ThetaLockProbe is IUnlockCallback {
     /// than capital.
     /// @return theta The theta the door would have read, skewed by the sale.
     /// @return refused True when the door refused the mid-lock call.
-    function run(uint256 notional) external returns (uint256 theta, bool refused) {
+    /// @return reason The door's revert data.
+    function run(uint256 notional) external returns (uint256 theta, bool refused, bytes memory reason) {
         poolManager.unlock(abi.encode(notional));
-        return (thetaUnderLock, doorRefused);
+        return (thetaUnderLock, doorRefused, refusal);
     }
 
     function unlockCallback(bytes calldata data) external returns (bytes memory) {
@@ -110,10 +117,11 @@ contract ThetaLockProbe is IUnlockCallback {
 
         // 2. THE READ AND THE DOOR, mid-lock, which is what the guard refuses.
         thetaUnderLock = meta.theta(ccy);
-        try meta.enforceTermination(ccy) returns (MetaVifi.ThetaOutcome, uint256) {
+        try keeper.enforceTermination(ccy) returns (MetaVifi.ThetaOutcome, uint256) {
             doorRefused = false;
-        } catch {
+        } catch (bytes memory reason) {
             doorRefused = true;
+            refusal = reason;
         }
 
         // 3. THE UNWIND, before the lock closes: the notional goes back and only the spread is paid.
@@ -247,6 +255,7 @@ contract TerminationTest is ForkFixture {
         meta.setAdapter(address(adapter));
         factory = new ViFiFactory(meta, MAX_GAMMA);
         meta.setFactory(address(factory));
+        _deployKeeper(meta, factory);
         router = new ViFiRouter(Addresses.POOL_MANAGER, address(meta));
         meta.setRouter(address(router));
     }
@@ -303,7 +312,7 @@ contract TerminationTest is ForkFixture {
     function _openCurrency(uint256 buffer, string memory code, uint256 thetaMin) internal returns (bytes32 id) {
         _fillFloat(PROVISION + PAD);
         hook = _deployHookFor(SSAMM_A);
-        id = factory.createCurrency(
+        id = keeper.createCurrency(
             ViFiFactory.CurrencyParams({
                 code: code,
                 rwaFiat: Addresses.CNGN,
@@ -633,7 +642,7 @@ contract TerminationTest is ForkFixture {
         // THE REFUSAL IS THE RAISE'S NOW: the collateral door fires from inside it (D93), so a
         // residual the Vault claim still covers is answered one step earlier, with the same payload.
         vm.expectRevert(abi.encodeWithSelector(MetaVifi.ForcedRealizationNotRequired.selector, claim, claim));
-        meta.realizeForLoss();
+        keeper.realizeForLoss();
 
         assertEq(meta.markYield(), 0, "and the ladder really does absorb it, which is why the door is shut");
         assertEq(_vaultClaim(id), 0, "every stage spent to zero: the boundary is exact on both sides");
@@ -672,7 +681,7 @@ contract TerminationTest is ForkFixture {
         // must never revert inside a registry sweep cannot carry it. What the error said --
         // `share <= capacity`, so this VFE is still a functioning venue -- is the line above, and
         // what it protected is the line below.
-        meta.realizeForLoss();
+        keeper.realizeForLoss();
         assertFalse(meta.currency(id).terminated, "the raise left a venue that covers its share open");
     }
 
@@ -803,7 +812,7 @@ contract TerminationTest is ForkFixture {
         // `_impairmentResidual` -- so what is asserted is still that a solvent protocol cannot
         // reach the collateral door, only one step earlier in the call chain.
         vm.expectRevert(abi.encodeWithSelector(MetaVifi.ForcedRealizationNotRequired.selector, 0, claim));
-        meta.realizeForLoss();
+        keeper.realizeForLoss();
     }
 
     /// @dev AN UNKNOWN ID IS REFUSED AT THE PAIR OF DOORS THAT STILL TAKE ONE. The collateral door
@@ -822,7 +831,7 @@ contract TerminationTest is ForkFixture {
 
         vm.prank(curator);
         vm.expectRevert(abi.encodeWithSelector(MetaVifi.NotCosigned.selector, ghost));
-        meta.declareTermination(ghost);
+        keeper.declareTermination(ghost);
     }
 
     /// @dev Idempotency is a refusal, not a no-op. A second pass would re-snapshot `lockedD`
@@ -843,7 +852,7 @@ contract TerminationTest is ForkFixture {
 
         vm.prank(curator);
         vm.expectRevert(abi.encodeWithSelector(MetaVifi.CurrencyTerminated.selector, id));
-        meta.declareTermination(id);
+        keeper.declareTermination(id);
     }
 
     /// @dev PLAN TASK 2: THE RAISE FINISHES ITS OWN JOB. Canon gives the collateral door no entry
@@ -854,7 +863,7 @@ contract TerminationTest is ForkFixture {
         bytes32 id = _atTheDoor();
         assertFalse(meta.currency(id).terminated, "live before the raise");
 
-        meta.realizeForLoss();
+        keeper.realizeForLoss();
 
         assertTrue(meta.currency(id).terminated, "raise left a currency it could not cover open");
     }
@@ -871,7 +880,7 @@ contract TerminationTest is ForkFixture {
         bytes32[] memory ids = _ids(dead, live);
         _impairTo(_vaultClaim(ids) + _capacityTotal() + SHORTFALL, ids);
 
-        meta.realizeForLoss();
+        keeper.realizeForLoss();
 
         assertTrue(meta.currency(dead).terminated, "the entry the raise could not cover closed");
         assertTrue(meta.currency(live).terminated, "and the sibling the flattened denominator closed with it");
@@ -889,7 +898,7 @@ contract TerminationTest is ForkFixture {
         bytes32 id = _atTheDoor();
         assertEq(_mU(id) - _valueAum(), 99935368421, "the gap the fixture opens");
 
-        meta.realizeForLoss();
+        keeper.realizeForLoss();
 
         assertTrue(meta.currency(id).terminated, "the raise closed what it could not cover");
         assertEq(_mU(id) - _valueAum(), 1, "one call takes the gap from 99,935.37 to a single raw unit");
@@ -939,7 +948,7 @@ contract TerminationTest is ForkFixture {
         // Exactly the registry's whole capacity past the claim: the sweep drains every gauge and
         // leaves nothing due, so the door skips both entries.
         _impairTo(_vaultClaim(ids) + _capacityTotal(), ids);
-        meta.realizeForLoss();
+        keeper.realizeForLoss();
         assertEq(_capacityTotal(), 0, "every live gauge is flat");
         assertFalse(meta.currency(a).terminated, "and nothing closed: the claim still covered what was left");
         assertFalse(meta.currency(b).terminated, "on either entry");
@@ -947,7 +956,7 @@ contract TerminationTest is ForkFixture {
         // Now the loss deepens, with nothing left anywhere to raise against it.
         _impairTo(_vaultClaim(ids) + SHORTFALL, ids);
 
-        meta.realizeForLoss();
+        keeper.realizeForLoss();
         assertTrue(meta.currency(a).terminated, "the second raise closed what nothing could cover");
         assertTrue(meta.currency(b).terminated, "and its sibling, at the same flat denominator");
     }
@@ -971,7 +980,8 @@ contract TerminationTest is ForkFixture {
         bytes32[] memory ids = _ids(a, b);
         _impairTo(_vaultClaim(ids) + _capacityTotal() + SHORTFALL, ids);
 
-        meta.markYield();
+        // The escalation unwinds depth, so the mark needs a lock (D104): the keeper opens one.
+        keeper.markYield();
 
         assertTrue(meta.currency(a).terminated, "the escalation closed what it could not cover");
         assertTrue(meta.currency(b).terminated, "on both entries");
@@ -1424,7 +1434,7 @@ contract TerminationTest is ForkFixture {
         _thinTheBook(id, THETA_MIN / 2);
         assertLt(meta.theta(id), THETA_MIN, "not vacuous: the promise really is broken");
 
-        (MetaVifi.ThetaOutcome outcome, uint256 take) = meta.enforceTermination(id);
+        (MetaVifi.ThetaOutcome outcome, uint256 take) = keeper.enforceTermination(id);
 
         assertEq(uint256(outcome), uint256(MetaVifi.ThetaOutcome.Checkpointed), "the clock started");
         assertEq(take, 0, "and nothing closed");
@@ -1441,7 +1451,7 @@ contract TerminationTest is ForkFixture {
         uint256 breachedAt = meta.thetaBreachedAtOf(id);
 
         vm.warp(block.timestamp + GRACE_WINDOW - 1);
-        (MetaVifi.ThetaOutcome outcome,) = meta.enforceTermination(id);
+        (MetaVifi.ThetaOutcome outcome,) = keeper.enforceTermination(id);
 
         assertEq(uint256(outcome), uint256(MetaVifi.ThetaOutcome.Curing), "still inside the cure period");
         assertFalse(meta.currency(id).terminated, "so nothing closed");
@@ -1457,7 +1467,7 @@ contract TerminationTest is ForkFixture {
         vm.warp(block.timestamp + GRACE_WINDOW + 1);
 
         vm.prank(address(0xBEEF));
-        meta.enforceTermination(id);
+        keeper.enforceTermination(id);
 
         assertTrue(meta.currency(id).terminated, "the rule door closed it");
     }
@@ -1472,13 +1482,13 @@ contract TerminationTest is ForkFixture {
         vm.clearMockedCalls();
         assertGt(meta.theta(id), THETA_MIN, "not vacuous: the cure really lifted theta");
 
-        (MetaVifi.ThetaOutcome cured,) = meta.enforceTermination(id);
+        (MetaVifi.ThetaOutcome cured,) = keeper.enforceTermination(id);
         assertEq(uint256(cured), uint256(MetaVifi.ThetaOutcome.Sound), "the cure is the door's own answer");
         assertEq(meta.thetaBreachedAtOf(id), 0, "and it cleared the record");
 
         vm.warp(block.timestamp + 30 days);
 
-        (MetaVifi.ThetaOutcome outcome,) = meta.enforceTermination(id);
+        (MetaVifi.ThetaOutcome outcome,) = keeper.enforceTermination(id);
         assertEq(uint256(outcome), uint256(MetaVifi.ThetaOutcome.Sound), "a month later there is still nothing due");
         assertFalse(meta.currency(id).terminated, "the venue stayed open");
     }
@@ -1493,7 +1503,7 @@ contract TerminationTest is ForkFixture {
         meta.pause(false, id, 5 days);
         vm.warp(block.timestamp + GRACE_WINDOW + 1);
 
-        (MetaVifi.ThetaOutcome outcome,) = meta.enforceTermination(id);
+        (MetaVifi.ThetaOutcome outcome,) = keeper.enforceTermination(id);
         assertEq(uint256(outcome), uint256(MetaVifi.ThetaOutcome.Curing), "two days of cure are still owed");
         assertFalse(meta.currency(id).terminated, "so the venue is still open");
     }
@@ -1507,7 +1517,7 @@ contract TerminationTest is ForkFixture {
         meta.pause(false, id, 5 days);
         vm.warp(block.timestamp + GRACE_WINDOW + 5 days + 1);
 
-        meta.enforceTermination(id);
+        keeper.enforceTermination(id);
 
         assertTrue(meta.currency(id).terminated, "the cure period was delayed, not extended forever");
     }
@@ -1523,7 +1533,7 @@ contract TerminationTest is ForkFixture {
 
         vm.warp(block.timestamp + GRACE_WINDOW + 1);
 
-        meta.enforceTermination(id);
+        keeper.enforceTermination(id);
 
         assertTrue(meta.currency(id).terminated, "the rule door closed it");
         assertLe(meta.maxDraw(), _valueAum(), "and it locked a rate over books the mark had already squared");
@@ -1539,13 +1549,13 @@ contract TerminationTest is ForkFixture {
         _thinTheBook(id, THETA_MIN / 2);
 
         vm.prank(address(0xBEEF));
-        meta.enforceTermination(id);
+        keeper.enforceTermination(id);
         uint256 first = meta.thetaBreachedAtOf(id);
         assertEq(first, block.timestamp, "the clock starts at the measurement");
 
         vm.warp(block.timestamp + 6 days);
         vm.prank(address(0xBEEF));
-        (MetaVifi.ThetaOutcome outcome,) = meta.enforceTermination(id);
+        (MetaVifi.ThetaOutcome outcome,) = keeper.enforceTermination(id);
 
         assertEq(uint256(outcome), uint256(MetaVifi.ThetaOutcome.Curing), "the second call is a poll, not a restart");
         assertEq(meta.thetaBreachedAtOf(id), first, "and the record is the first measurement's");
@@ -1558,28 +1568,33 @@ contract TerminationTest is ForkFixture {
     /// door must still refuse it, because a cure has to outlive the call that saw it. Before the
     /// guard this call returned `Sound` and wiped the record, so the rule door could be kept from
     /// ever firing for about the cost of one flash swap.
-    function test_enforceTermination_refusesTheFlashReadUnderAV4Lock() public {
+    /// @dev THE REFUSAL IS v4's OWN NOW (D114): the keeper opens a fresh lock for the door, and
+    /// `PoolManager.unlock` reverts `AlreadyUnlocked` inside the attacker's.
+    function test_enforceTermination_refusesTheFlashReadInsideAnotherLock() public {
         // A venue a hair under its floor: the fixture's pool holds only a few percent of the
         // claim, so that is how much a swap can move theta, and the breach is set inside it. The
         // point is not the size of the margin, it is that a manufactured read crosses it at all.
         bytes32 id = _terminable();
         _thinTheBook(id, THETA_MIN - THETA_MIN / 200);
-        (MetaVifi.ThetaOutcome opened,) = meta.enforceTermination(id);
+        (MetaVifi.ThetaOutcome opened,) = keeper.enforceTermination(id);
         assertEq(uint256(opened), uint256(MetaVifi.ThetaOutcome.Checkpointed), "the breach is on record");
         uint256 breachedAt = meta.thetaBreachedAtOf(id);
         assertLt(meta.theta(id), THETA_MIN, "not vacuous: the venue is broken before the attack");
 
-        ThetaLockProbe probe = new ThetaLockProbe(meta, id);
+        ThetaLockProbe probe = new ThetaLockProbe(meta, keeper, id);
         // The attacker's capital is only the round trip's spread: the notional itself is borrowed
         // and returned inside the lock. A whole fiat unit is far more than the spread needs.
         deal(address(meta.currency(id).ft), address(probe), 1e18);
 
         // A few times the pool's own fiat leg is enough to take this breach reading over the
         // floor, and the probe's swap is the only thing that moved.
-        (uint256 thetaUnderLock, bool refused) = probe.run(3 * PROVISION * 1e12);
+        (uint256 thetaUnderLock, bool refused, bytes memory reason) = probe.run(3 * PROVISION * 1e12);
 
         assertGe(thetaUnderLock, THETA_MIN, "not vacuous: the mid-lock read really is above the floor");
         assertTrue(refused, "the door refuses a read taken inside the lock");
+        assertEq(
+            reason, abi.encodeWithSelector(IPoolManager.AlreadyUnlocked.selector), "because v4 refuses the nested lock"
+        );
         assertEq(meta.thetaBreachedAtOf(id), breachedAt, "and the breach record survives the attempt");
         assertFalse(meta.currency(id).terminated, "nothing closed either");
         assertLt(meta.theta(id), THETA_MIN, "and the venue is still broken once the lock is gone");
@@ -1604,8 +1619,8 @@ contract TerminationTest is ForkFixture {
         _thinTheBook(strict, 0.05e18);
         _thinTheBook(lax, 0.05e18);
 
-        (MetaVifi.ThetaOutcome strictOutcome,) = meta.enforceTermination(strict);
-        (MetaVifi.ThetaOutcome laxOutcome,) = meta.enforceTermination(lax);
+        (MetaVifi.ThetaOutcome strictOutcome,) = keeper.enforceTermination(strict);
+        (MetaVifi.ThetaOutcome laxOutcome,) = keeper.enforceTermination(lax);
 
         assertEq(uint256(strictOutcome), uint256(MetaVifi.ThetaOutcome.Checkpointed), "the strict promise broke");
         assertEq(uint256(laxOutcome), uint256(MetaVifi.ThetaOutcome.Sound), "the lax one held, on the same depth");
@@ -1627,7 +1642,7 @@ contract TerminationTest is ForkFixture {
                 MetaVifi.ThetaMinOutOfRange.selector, THETA_MIN_CEILING + 1, THETA_MIN_FLOOR, THETA_MIN_CEILING
             )
         );
-        factory.createCurrency(
+        keeper.createCurrency(
             ViFiFactory.CurrencyParams({
                 code: "NGN",
                 rwaFiat: Addresses.CNGN,
@@ -2045,7 +2060,7 @@ contract TerminationTest is ForkFixture {
         assertGe(capacity, unmet, "and its capacity covers that, because x(W_F) has collapsed to nothing");
         assertEq(meta.realizationShare(drained), unmet, "alone in the registry, the split asks it for all of it");
 
-        meta.realizeForLoss();
+        keeper.realizeForLoss();
         assertFalse(meta.currency(drained).terminated, "the raise spared a VFE whose own gauge covers it");
     }
 
@@ -2070,7 +2085,7 @@ contract TerminationTest is ForkFixture {
         bytes32 drained = _fundedCurrency(ZETA_HALF, "NGN", MINT_IN);
         bytes32 funded = _fundedCurrency(ZETA_HALF, "GHS", MINT_IN_2);
         meta.deployIdle(_idle());
-        meta.removeDepth(drained, _capacity(drained) * 1e12);
+        keeper.removeDepth(drained, _capacity(drained) * 1e12);
         bytes32[] memory ids = _ids(drained, funded);
         _impairTo(_vaultClaim(ids) + _capacityTotal() + SHORTFALL, ids);
 
@@ -2093,7 +2108,7 @@ contract TerminationTest is ForkFixture {
         // is zero, which is canon's "none anywhere means every live VFE does" (the zero-capacity arm
         // the old door carried too). A VFE the split asked nothing of therefore closes alongside the
         // one that was asked past its gauge, in the same transaction.
-        meta.realizeForLoss();
+        keeper.realizeForLoss();
         assertEq(_capacityTotal(), 0, "the sweep flattened every live gauge, denominator included");
         assertTrue(meta.currency(funded).terminated, "the venue that must dip past its capacity closes");
         assertTrue(meta.currency(drained).terminated, "and so does the one the split asked nothing of");
@@ -2124,7 +2139,7 @@ contract TerminationTest is ForkFixture {
         // what it could not cover, in the same transaction. That is the whole of D93 -- the state
         // where `realizationShare` can no longer publish a share is reached and left in one pass,
         // where before it needed an operator to notice and call a separate external per VFE.
-        (, uint256 unrealized) = meta.realizeForLoss();
+        (, uint256 unrealized) = keeper.realizeForLoss();
         assertGt(unrealized, 0, "not vacuous: 3a left a residual the whole registry could not carry");
 
         assertTrue(meta.currency(a).terminated, "the entry 3a's own answer would have shut the door on");
@@ -2198,7 +2213,7 @@ contract TerminationTest is ForkFixture {
         bytes32 id = _terminated();
 
         vm.expectRevert(abi.encodeWithSelector(MetaVifi.CurrencyTerminated.selector, id));
-        meta.addDepth(id, 1e6);
+        keeper.addDepth(id, 1e6);
     }
 
     /// @dev P8. It is refused even though `terminate` composes the same row internally, and that
@@ -2209,7 +2224,7 @@ contract TerminationTest is ForkFixture {
         bytes32 id = _terminated();
 
         vm.expectRevert(abi.encodeWithSelector(MetaVifi.CurrencyTerminated.selector, id));
-        meta.removeDepth(id, 1e18);
+        keeper.removeDepth(id, 1e18);
     }
 
     function test_deployHubToHeadroom_refusesATerminatedVfe() public {
@@ -2253,6 +2268,9 @@ contract TerminationTest is ForkFixture {
         vm.expectRevert(closed);
         meta.pullFromHub(id, HUB_PUSH);
 
+        // The depth pair is asked on the core, whose own order is still closure first. At
+        // `VifiKeeper` the Allocator gate is the entry's first statement, so a stranger there hears
+        // `NotAuthorized` before the lock opens (D112).
         vm.expectRevert(closed);
         meta.addDepth(id, 1e6);
 
@@ -2483,7 +2501,7 @@ contract TerminationTest is ForkFixture {
         // the door internal the verdict is read off the state it leaves rather than off a revert --
         // the share does not exceed the capacity, so the raise spares it.
         assertLe(share, _capacity(liveA), "the share the helper's total produces is one liveA covers");
-        meta.realizeForLoss();
+        keeper.realizeForLoss();
         assertFalse(meta.currency(liveA).terminated, "so the raise left it open");
     }
 
@@ -2509,22 +2527,19 @@ contract TerminationTest is ForkFixture {
 
         vm.prank(curator);
         vm.expectRevert(abi.encodeWithSelector(MetaVifi.NotCosigned.selector, id));
-        meta.declareTermination(id);
+        keeper.declareTermination(id);
     }
 
     /// @dev And the co-sign alone is not enough either: recorded, but spent by someone who is not
-    /// the Curator. The pair is the gate; neither half is. The refusal names the caller and the
-    /// door, which is the shape every other role gate on this contract uses.
+    /// the Curator. The pair is the gate; neither half is. The keeper refuses by name (D113).
     function test_declareTermination_refusesACosignedNonCurator() public {
         bytes32 id = _terminable();
         _cosign(id);
         address stranger = makeAddr("stranger");
 
         vm.prank(stranger);
-        vm.expectRevert(
-            abi.encodeWithSelector(MetaVifi.NotAuthorized.selector, stranger, MetaVifi.declareTermination.selector)
-        );
-        meta.declareTermination(id);
+        vm.expectRevert(abi.encodeWithSelector(VifiKeeper.NotCurator.selector, stranger));
+        keeper.declareTermination(id);
     }
 
     /// @dev The door itself: Guardian co-signs, Curator executes, and a currency whose collateral
@@ -2537,7 +2552,7 @@ contract TerminationTest is ForkFixture {
 
         assertFalse(meta.currency(id).terminated, "live before");
         vm.prank(curator);
-        meta.declareTermination(id);
+        keeper.declareTermination(id);
         assertTrue(meta.currency(id).terminated, "the governance door closed it");
     }
 
@@ -2554,7 +2569,7 @@ contract TerminationTest is ForkFixture {
         uint256 floatBefore = meta.aU();
 
         vm.prank(curator);
-        uint256 vaultTake = meta.declareTermination(id);
+        uint256 vaultTake = keeper.declareTermination(id);
 
         MetaVifi.Currency memory c = meta.currency(id);
         assertEq(c.lockedD, expectedD, "the rate lock is `D` at the moment of the call");
@@ -2573,11 +2588,11 @@ contract TerminationTest is ForkFixture {
         _cosign(id);
 
         vm.prank(curator);
-        meta.declareTermination(id);
+        keeper.declareTermination(id);
 
         vm.prank(curator);
         vm.expectRevert(abi.encodeWithSelector(MetaVifi.CurrencyTerminated.selector, id));
-        meta.declareTermination(id);
+        keeper.declareTermination(id);
     }
 
     /// @dev THE COLLATERAL ARM STAYS PERMISSIONLESS THROUGHOUT, which is the property the second
@@ -2656,7 +2671,7 @@ contract TerminationTest is ForkFixture {
         vm.warp(block.timestamp + 365 days);
 
         vm.prank(curator);
-        meta.declareTermination(id);
+        keeper.declareTermination(id);
         assertTrue(meta.currency(id).terminated, "a year-old co-sign still opens the door");
     }
 
@@ -2702,7 +2717,7 @@ contract TerminationTest is ForkFixture {
     /// because `Terminated` is emitted from inside the one process that computes it.
     function _close(bytes32 id) internal returns (uint256 take) {
         vm.recordLogs();
-        meta.realizeForLoss();
+        keeper.realizeForLoss();
         Vm.Log[] memory logs = vm.getRecordedLogs();
 
         for (uint256 i = 0; i < logs.length; i++) {
@@ -2722,7 +2737,7 @@ contract TerminationTest is ForkFixture {
         _thinTheBook(id, THETA_MIN / 2);
         assertLt(meta.theta(id), THETA_MIN, "the fixture really is in breach");
 
-        (MetaVifi.ThetaOutcome outcome,) = meta.enforceTermination(id);
+        (MetaVifi.ThetaOutcome outcome,) = keeper.enforceTermination(id);
         assertEq(uint256(outcome), uint256(MetaVifi.ThetaOutcome.Checkpointed), "the first call starts the clock");
         assertEq(meta.thetaBreachedAtOf(id), block.timestamp, "and the breach is on record");
     }
@@ -2733,7 +2748,6 @@ contract TerminationTest is ForkFixture {
         return new MetaVifi(
             Addresses.USDC,
             Addresses.POOL_MANAGER,
-            Addresses.POSITION_MANAGER,
             RR_MAX,
             gov,
             PAUSE_MAX,
@@ -2772,6 +2786,6 @@ contract TerminationTest is ForkFixture {
     function _declare(bytes32 id) internal returns (uint256 take) {
         _cosign(id);
         vm.prank(_appointCurator());
-        take = meta.declareTermination(id);
+        take = keeper.declareTermination(id);
     }
 }

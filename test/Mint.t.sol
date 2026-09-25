@@ -84,6 +84,7 @@ contract MintTest is ForkFixture {
         meta.setRouter(router);
         factory = new ViFiFactory(meta, MAX_GAMMA);
         meta.setFactory(address(factory));
+        _deployKeeper(meta, factory);
     }
 
     /// @dev The hook's permissions are the bottom 14 bits of its address, so it can only be
@@ -114,7 +115,7 @@ contract MintTest is ForkFixture {
     /// second currency cannot reuse the first's. `hook` keeps the most recent.
     function _createCurrency(string memory code, uint256 provision) internal returns (bytes32) {
         hook = _deployHookFor(SSAMM_A);
-        return factory.createCurrency(
+        return keeper.createCurrency(
             ViFiFactory.CurrencyParams({
                 code: code,
                 rwaFiat: Addresses.CNGN,

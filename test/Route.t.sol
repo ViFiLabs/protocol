@@ -78,6 +78,7 @@ contract RouteTest is ForkFixture {
         meta.setRouter(address(router));
         factory = new ViFiFactory(meta, MAX_GAMMA);
         meta.setFactory(address(factory));
+        _deployKeeper(meta, factory);
         adapter = new ERC4626Adapter(address(meta), Addresses.USDC, MAX_GAIN_BPS, Addresses.MORPHO_PRIME_USDC);
         meta.setAdapter(address(adapter));
     }
@@ -108,7 +109,7 @@ contract RouteTest is ForkFixture {
     function _createNgnWith(uint256 float, uint256 provision) internal returns (bytes32 id) {
         _fillFloat(float);
         hook = _deployHookFor(SSAMM_A);
-        id = factory.createCurrency(
+        id = keeper.createCurrency(
             ViFiFactory.CurrencyParams({
                 code: "NGN",
                 rwaFiat: Addresses.CNGN,

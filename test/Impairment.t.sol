@@ -125,6 +125,7 @@ contract ImpairmentTest is ForkFixture {
         meta.setAdapter(address(adapter));
         factory = new ViFiFactory(meta, MAX_GAMMA);
         meta.setFactory(address(factory));
+        _deployKeeper(meta, factory);
     }
 
     /*  fixture  */
@@ -156,7 +157,7 @@ contract ImpairmentTest is ForkFixture {
         returns (bytes32)
     {
         hook = _deployHookFor(SSAMM_A);
-        return factory.createCurrency(
+        return keeper.createCurrency(
             ViFiFactory.CurrencyParams({
                 code: code,
                 rwaFiat: Addresses.CNGN,

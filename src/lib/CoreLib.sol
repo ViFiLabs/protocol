@@ -8,7 +8,6 @@ import {PoolId, PoolIdLibrary} from "v4-core/src/types/PoolId.sol";
 import {TickMath} from "v4-core/src/libraries/TickMath.sol";
 import {StateLibrary} from "v4-core/src/libraries/StateLibrary.sol";
 import {LiquidityAmounts} from "v4-core/test/utils/LiquidityAmounts.sol";
-import {IPositionManager} from "v4-periphery/src/interfaces/IPositionManager.sol";
 import {BaseAYCAdapter} from "src/BaseAYCAdapter.sol";
 import {ExitMath} from "src/ExitMath.sol";
 import {MetaVifi, USDC_TO_WAD, ISsammHook} from "src/MetaVifi.sol";
@@ -27,8 +26,8 @@ import {MetaVifi, USDC_TO_WAD, ISsammHook} from "src/MetaVifi.sol";
 /// Collapsing them to one source measured at +1 byte on
 /// `MetaVifi`, which is a better price than a test that could only DETECT a drift after it landed.
 /// @dev THE IMMUTABLES ARRIVE AS ARGUMENTS, WHICH IS WHY THIS FILE EXISTS AT ALL rather than the
-/// helpers simply staying on `MetaVifi`. A delegatecalled library cannot read `poolManager`,
-/// `positionManager` or `usdc` -- they are baked into `MetaVifi`'s own bytecode, not its storage --
+/// helpers simply staying on `MetaVifi`. A delegatecalled library cannot read `poolManager`
+/// or `usdc` -- they are baked into `MetaVifi`'s own bytecode, not its storage --
 /// so any helper a library shares has to take them. `MetaVifi` passes its own immutables and
 /// `via_ir` folds the constant straight back in.
 /// @dev EVERY DOCBLOCK BELOW CAME WITH ITS FUNCTION, unedited except where the move made a
@@ -278,11 +277,10 @@ library CoreLib {
     function residualDepth(
         mapping(bytes32 => MetaVifi.Currency) storage currencies,
         IPoolManager poolManager,
-        IPositionManager positionManager,
         bytes32 id
     ) internal view returns (uint256) {
         MetaVifi.Currency storage c = currency(currencies, id);
-        (uint256 xR, uint256 yF) = reserves(poolManager, positionManager, c);
+        (uint256 xR, uint256 yF) = reserves(poolManager, c);
         uint256 sF = c.ft.totalSupply();
         uint256 wF = sF - yF - c.zF; // what is neither pooled nor parked
         uint256 deltaMaxR = ExitMath.optimalR(wF, xR, yF, Math.mulDiv(sF, 1e18, c.rt.totalSupply()));
@@ -294,12 +292,12 @@ library CoreLib {
     /// only: the fee-growth checkpoints `_positionAmounts` returns are dropped here, which is
     /// the whole of the difference between this and what `_marks` asks the same read for, and
     /// the reason three callers do not carry an eight-value tuple to ignore six of it.
-    function reserves(IPoolManager poolManager, IPositionManager positionManager, MetaVifi.Currency storage c)
+    function reserves(IPoolManager poolManager, MetaVifi.Currency storage c)
         internal
         view
         returns (uint256 xR, uint256 yF)
     {
-        (xR, yF,,,,,,) = positionAmounts(poolManager, positionManager, c);
+        (xR, yF,,,,,,) = positionAmounts(poolManager, c);
     }
 
     /// @dev THE POSITION'S OWN READ, in one place: what the vpAMM holds for a registered
@@ -320,7 +318,9 @@ library CoreLib {
     /// (the two tick sqrt prices and the live price) are consumed here and not re-exported, and
     /// what leaves is the five values a caller cannot re-derive without repeating the two
     /// external reads, plus the oriented pair. `_reserves` below is the two-value door onto it.
-    function positionAmounts(IPoolManager poolManager, IPositionManager positionManager, MetaVifi.Currency storage c)
+    /// @dev THE POSITION IS THE CORE'S OWN (D109): owner `address(this)` -- `MetaVifi`, whether
+    /// this is inlined there or into a library it delegatecalls -- full range, salt `0`.
+    function positionAmounts(IPoolManager poolManager, MetaVifi.Currency storage c)
         internal
         view
         returns (uint256 xR, uint256 yF, PoolId pid, int24 lower, int24 upper, uint128 liq, uint256 f0, uint256 f1)
@@ -329,7 +329,7 @@ library CoreLib {
         uint160 sqrtUpper;
         uint160 sqrtPriceX96;
         (pid, lower, upper, sqrtLower, sqrtUpper, sqrtPriceX96) = priceFrame(poolManager, c.vpammKey);
-        (liq, f0, f1) = poolManager.getPositionInfo(pid, address(positionManager), lower, upper, bytes32(c.tokenId));
+        (liq, f0, f1) = poolManager.getPositionInfo(pid, address(this), lower, upper, bytes32(0));
         (uint256 amt0, uint256 amt1) = LiquidityAmounts.getAmountsForLiquidity(sqrtPriceX96, sqrtLower, sqrtUpper, liq);
         (yF, xR) = c.ftIsCurrency0 ? (amt0, amt1) : (amt1, amt0);
     }

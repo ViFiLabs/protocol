@@ -139,6 +139,7 @@ contract PositionFeesTest is ForkFixture {
         meta.setRouter(address(router));
         factory = new ViFiFactory(meta, MAX_GAMMA);
         meta.setFactory(address(factory));
+        _deployKeeper(meta, factory);
     }
 
     function _fillFloat(uint256 amount) internal {
@@ -152,7 +153,7 @@ contract PositionFeesTest is ForkFixture {
     function _createNgn() internal returns (bytes32) {
         _fillFloat(GENESIS_FLOAT);
         hook = _deployHookFor(SSAMM_A);
-        return factory.createCurrency(
+        return keeper.createCurrency(
             ViFiFactory.CurrencyParams({
                 code: "NGN",
                 rwaFiat: Addresses.CNGN,
@@ -372,10 +373,10 @@ contract PositionFeesTest is ForkFixture {
         (liq,,) = IPoolManager(Addresses.POOL_MANAGER)
             .getPositionInfo(
                 c.vpammKey.toId(),
-                Addresses.POSITION_MANAGER,
+                address(meta),
                 TickMath.minUsableTick(spacing),
                 TickMath.maxUsableTick(spacing),
-                bytes32(c.tokenId)
+                bytes32(0)
             );
     }
 
@@ -391,10 +392,7 @@ contract PositionFeesTest is ForkFixture {
         int24 spacing = c.vpammKey.tickSpacing;
         bytes32 positionId = keccak256(
             abi.encodePacked(
-                Addresses.POSITION_MANAGER,
-                TickMath.minUsableTick(spacing),
-                TickMath.maxUsableTick(spacing),
-                bytes32(c.tokenId)
+                address(meta), TickMath.minUsableTick(spacing), TickMath.maxUsableTick(spacing), bytes32(0)
             )
         );
         bytes32 positionMapping = bytes32(uint256(stateSlot) + StateLibrary.POSITIONS_OFFSET);
@@ -416,17 +414,17 @@ contract PositionFeesTest is ForkFixture {
     }
 
     /// @dev The position's own last-settled fee growth, read the way `_marks` reads it: under
-    /// the `PositionManager`-owned key the mint used, `salt = bytes32(tokenId)`.
+    /// the core-owned key the mint used, salt `0` (D109).
     function _checkpoint(bytes32 id) internal view returns (uint256 last0, uint256 last1) {
         MetaVifi.Currency memory c = meta.currency(id);
         int24 spacing = c.vpammKey.tickSpacing;
         (, last0, last1) = IPoolManager(Addresses.POOL_MANAGER)
             .getPositionInfo(
                 c.vpammKey.toId(),
-                Addresses.POSITION_MANAGER,
+                address(meta),
                 TickMath.minUsableTick(spacing),
                 TickMath.maxUsableTick(spacing),
-                bytes32(c.tokenId)
+                bytes32(0)
             );
     }
 }
