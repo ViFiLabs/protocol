@@ -10,7 +10,7 @@ import {ViFiFactory} from "src/ViFiFactory.sol";
 import {VifiGovernance} from "src/VifiGovernance.sol";
 import {Deploy} from "script/helpers/Deploy.sol";
 
-/// @notice Genesis of a ViFi deployment: the three delegatecalled libraries, the `MetaVifi`
+/// @notice Genesis of a ViFi deployment: the five delegatecalled libraries, the `MetaVifi`
 /// singleton, the `ViFiFactory` bound to it, and the `MetaVifiFloatStrategy` that is the
 /// vifiUSDC vault. Everything else chains off the core this prints: `02_EnrollAYC`,
 /// `03_CreateCurrency`, in that order.
@@ -33,15 +33,18 @@ import {Deploy} from "script/helpers/Deploy.sol";
 ///
 /// # LINKED LIBRARIES: THE MECHANISM, AND WHY IT IS THIS ONE
 ///
-/// Since M10 `MetaVifi` is not self-contained. Its impairment waterfall, canon's airlock and
-/// its terminal edge are `external` functions on three separate libraries, which is what
-/// makes them `DELEGATECALL`s into separately deployed code instead of inlined copies — the
-/// lever that bought 4,806 B of EIP-170 headroom (`docs/extraction-spike.md`). The price is
-/// a link-time address baked into `MetaVifi`'s creation code, in ELEVEN places:
+/// Since M10 `MetaVifi` is not self-contained. Its impairment waterfall, canon's airlock, its
+/// terminal edge, the OTC branch and the VARQ swap legs are `external` functions on five
+/// separate libraries, which is what makes them `DELEGATECALL`s into separately deployed code
+/// instead of inlined copies: the lever that bought 4,806 B of EIP-170 headroom
+/// (`docs/extraction-spike.md`). The price is a link-time address baked into `MetaVifi`'s
+/// creation code, in TWENTY-FOUR places (read off the artifact's `linkReferences`):
 ///
 ///   `AirlockLib`      7 placeholders
-///   `WaterfallLib`    3
-///   `TerminationLib`  1
+///   `VarqLib`         5
+///   `WaterfallLib`    4
+///   `TerminationLib`  4
+///   `OtcLib`          4
 ///
 /// and one more inside `TerminationLib` itself, which reaches `AirlockLib.pullVpamm`. So the
 /// dependency graph has DEPTH, not just breadth:
@@ -52,7 +55,7 @@ import {Deploy} from "script/helpers/Deploy.sol";
 ///
 /// A contract with unresolved placeholders cannot be `new`ed — the placeholder is `__$...$__`
 /// ASCII sitting where an address belongs — so `new MetaVifi(...)` below only compiles at all
-/// because something resolves those eleven slots first.
+/// because something resolves those slots first.
 ///
 /// **The mechanism is `forge script`'s automatic library predeployment, and it needs no
 /// operator flag.** Before running `run()`, forge links every contract in the script's build:
@@ -63,7 +66,8 @@ import {Deploy} from "script/helpers/Deploy.sol";
 /// placed before `TerminationLib` is patched, and `TerminationLib` before `MetaVifi` is
 /// patched.
 ///
-/// MEASURED, forge 1.5.1, against anvil forked from Base mainnet, `--broadcast`. First run:
+/// MEASURED when there were three libraries (`OtcLib` and `VarqLib` came later and are placed
+/// the same way), forge 1.5.1, against anvil forked from Base mainnet, `--broadcast`. First run:
 /// EIGHT transactions — `CREATE2` `AirlockLib`, `CREATE2` `WaterfallLib`, `CREATE2`
 /// `TerminationLib`, then `CREATE` `MetaVifi`, `CREATE` `ViFiFactory`, `CALL setFactory`,
 /// `CREATE` `MetaVifiFloatStrategy`, `CALL setFloatStrategy`. All eleven placeholders in

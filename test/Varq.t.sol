@@ -11,6 +11,17 @@ import {ERC4626Adapter} from "src/ERC4626Adapter.sol";
 import {ChainlinkRateSource} from "src/ChainlinkRateSource.sol";
 import {GenesisMath} from "src/GenesisMath.sol";
 import {VarqMath} from "src/lib/VarqMath.sol";
+import {VarqLib} from "src/lib/VarqLib.sol";
+import {MetaVifiFloatStrategy} from "src/MetaVifiFloatStrategy.sol";
+import {IRateSource} from "src/interfaces/IRateSource.sol";
+import {IStrategy} from "@yearn/interfaces/IStrategy.sol";
+import {Vm} from "@forge-std/Vm.sol";
+import {IUnlockCallback} from "v4-core/src/interfaces/callback/IUnlockCallback.sol";
+import {PoolKey} from "v4-core/src/types/PoolKey.sol";
+import {PoolId, PoolIdLibrary} from "v4-core/src/types/PoolId.sol";
+import {StateLibrary} from "v4-core/src/libraries/StateLibrary.sol";
+import {TickMath} from "v4-core/src/libraries/TickMath.sol";
+import {LiquidityAmounts} from "v4-core/test/utils/LiquidityAmounts.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {ReentrancyGuardTransient} from "@openzeppelin/contracts/utils/ReentrancyGuardTransient.sol";
 import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
@@ -47,10 +58,61 @@ contract CallbackCaller is TestSwapper {
     }
 }
 
+/// @notice Pays the core by depositing into the float strategy instead of transferring: the
+/// strategy's `putFloat` would raise the core's USDC balance by exactly what is owed, while
+/// booking those dollars to `aU` behind the payer's vault shares. The guard must refuse it.
+contract DepositPayer is TestSwapper {
+    IStrategy internal strat;
+
+    constructor(address poolManager_, address core_, IStrategy strat_) TestSwapper(poolManager_, core_) {
+        strat = strat_;
+    }
+
+    function varqCallback(bytes32, address token, uint256 amountOwed, bytes calldata) external override {
+        require(msg.sender == address(core), "DepositPayer: not the core");
+        IERC20(token).approve(address(strat), amountOwed);
+        strat.deposit(amountOwed, address(this));
+    }
+}
+
+/// @notice Runs `VarqLib`'s two swap legs directly, inside its own lock, over a copy of a
+/// registered currency's entry. The legs pay from and take to this contract, which is what lets
+/// a test read their outputs without the core's mint and exit wrapped around them.
+contract VarqLibHarness is IUnlockCallback {
+    IPoolManager internal immutable i_poolManager;
+    MetaVifi.Currency internal c;
+
+    constructor(IPoolManager _poolManager, MetaVifi core, bytes32 id) {
+        i_poolManager = _poolManager;
+        c = core.currency(id);
+    }
+
+    function swapRForF(uint256 rIn) external returns (uint256) {
+        return abi.decode(i_poolManager.unlock(abi.encode(true, rIn, uint256(0))), (uint256));
+    }
+
+    function swapFForRExactOut(uint256 rOut, uint256 maxFIn) external returns (uint256) {
+        return abi.decode(i_poolManager.unlock(abi.encode(false, rOut, maxFIn)), (uint256));
+    }
+
+    function unlockCallback(bytes calldata data) external returns (bytes memory) {
+        require(msg.sender == address(i_poolManager), "VarqLibHarness: not the PoolManager");
+        (bool forward, uint256 amount, uint256 maxFIn) = abi.decode(data, (bool, uint256, uint256));
+        return abi.encode(
+            forward
+                ? VarqLib.swapRForF(i_poolManager, c, amount)
+                : VarqLib.swapFForRExactOut(i_poolManager, c, amount, maxFIn)
+        );
+    }
+}
+
 /// @notice The permissionless swap core (D105, D106, D110, D111, D119): `expansion` and
 /// `contraction` run inside the caller's lock, swap the vpAMM as the core, and collect payment
 /// through `IVarqCallback`.
 contract VarqTest is ForkFixture {
+    using PoolIdLibrary for PoolKey;
+    using StateLibrary for IPoolManager;
+
     uint256 internal constant MAX_GAIN_BPS = 2_000;
     uint256 internal constant GENESIS_FLOAT = 200_000e6;
     uint256 internal constant PROVISION = 100_000e6;
@@ -267,5 +329,230 @@ contract VarqTest is ForkFixture {
         assertEq(ftOut, otcFt + restFt, "one output: the OTC fill plus the expansion of the rest");
         assertEq(ft.balanceOf(alice), ftOut, "delivered once, to the recipient");
         assertEq(before - _usdc(address(caller)), usdcIn, "the whole input was used, none returned");
+    }
+
+    /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
+    /*                 Callback abuse, contraction                */
+    /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
+
+    function _moveFt(address to, uint256 amount) internal {
+        IERC20 ft = IERC20(address(core.currency(id).ft));
+        vm.prank(address(caller));
+        ft.transfer(to, amount);
+    }
+
+    function test_contraction_reentrantCallbackReverts() public {
+        uint256 ftIn = _expandFor(1_000e6);
+        _moveFt(address(reentrantCaller), ftIn);
+        vm.expectRevert(ReentrancyGuardTransient.ReentrancyGuardReentrantCall.selector);
+        reentrantCaller.contract_(id, -int256(ftIn), alice);
+    }
+
+    function test_contraction_wrongTokenReverts() public {
+        uint256 ftIn = _expandFor(1_000e6);
+        _moveFt(address(shortCaller), ftIn);
+        deal(Addresses.USDC, address(shortCaller), ftIn);
+        shortCaller.setWrongToken(Addresses.USDC);
+        vm.expectRevert(abi.encodeWithSelector(MetaVifi.UnderPaid.selector, address(core.currency(id).ft), 0, ftIn));
+        shortCaller.contract_(id, -int256(ftIn), alice);
+    }
+
+    /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
+    /*                 OTC reverse composite (D119)               */
+    /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
+
+    /// @dev Arms the reverse trigger: a premium set, and the oracle pinned to a tenth of `P_R`.
+    function _armReverse() internal {
+        core.setOtcPremiumLimit(id, 1e18);
+        uint256 pRNow = _pR(core, id);
+        vm.mockCall(rateSource, abi.encodeWithSelector(IRateSource.rate.selector), abi.encode(pRNow / 10));
+    }
+
+    function _otcFill(Vm.Log[] memory logs) internal pure returns (uint256 filled, uint256 moved) {
+        bytes32 topic = keccak256("OtcFilled(bytes32,bool,address,uint256,uint256,uint256,uint256,uint256)");
+        for (uint256 i = 0; i < logs.length; i++) {
+            if (logs[i].topics.length > 0 && logs[i].topics[0] == topic) {
+                (,, filled, moved,) = abi.decode(logs[i].data, (uint256, uint256, uint256, uint256, uint256));
+            }
+        }
+    }
+
+    /// @dev The Hub holds only 10 USDC, which caps the reverse fill well under the request.
+    /// The rest runs the ordinary exit, and the caller gets one USDC payout: the OTC leg plus the
+    /// exit's, where the exit's alone is measured from the same state with the trigger disarmed.
+    function test_otcReversePartialFill_sendsTheRemainderThroughContraction() public {
+        uint256 ftIn = _expandFor(1_000e6);
+        assertEq(core.currency(id).hU, 0, "the Hub starts empty on this fixture");
+        core.pushToHub(id, 10e6);
+        _armReverse();
+        uint256 snap = vm.snapshotState();
+
+        MetaVifi.Currency memory c = core.currency(id);
+        uint256 zFBefore = c.zF;
+        vm.recordLogs();
+        uint256 usdcOut = caller.contract_(id, -int256(ftIn), alice);
+        (uint256 filled, uint256 otcUsdc) = _otcFill(vm.getRecordedLogs());
+        assertGt(filled, 0, "not vacuous: OTC filled some");
+        assertLt(filled, ftIn, "and only some: the Hub capped it");
+        uint256 zFAfter = core.currency(id).zF;
+        assertEq(_usdc(alice), usdcOut, "one USDC payout to the recipient");
+        assertGe(zFAfter - zFBefore, filled, "Z_F took the OTC fiat");
+        assertLe(zFAfter - zFBefore, filled + 1e8, "plus only the exit's rounding sweep");
+        assertEq(c.ft.balanceOf(address(core)), zFAfter, "the core holds exactly the book it claims");
+        assertEq(c.ft.balanceOf(alice), 0, "no FT refund");
+
+        vm.revertToState(snap);
+        vm.clearMockedCalls();
+        uint256 exitOnly = caller.contract_(id, -int256(ftIn - filled), alice);
+        assertEq(usdcOut, otcUsdc + exitOnly, "the payout is the OTC leg plus the exit of the rest");
+    }
+
+    /// @dev D110 on the OTC leg: a reverse fill pays out of idle USDC too, and reverts when it is
+    /// short rather than drawing on the venue.
+    function test_otcReverse_revertsWhenIdleIsShort() public {
+        uint256 ftIn = _expandFor(1_000e6);
+        _armReverse();
+        core.deployIdle(_usdc(address(core)));
+        assertEq(_usdc(address(core)), 0, "not vacuous: nothing idle");
+        uint256 venueBefore = core.aycValue();
+
+        vm.expectPartialRevert(MetaVifi.InsufficientIdle.selector);
+        caller.contract_(id, -int256(ftIn), alice);
+        assertEq(core.aycValue(), venueBefore, "the venue was not touched");
+    }
+
+    /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
+    /*                    VarqLib's swap legs                     */
+    /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
+
+    /// @dev The vpAMM's `(X_R, Y_F)`, read off the core's full-range position independently of
+    /// `MetaVifi`.
+    function _reserves() internal view returns (uint256 xR, uint256 yF) {
+        MetaVifi.Currency memory c = core.currency(id);
+        int24 lower = TickMath.minUsableTick(c.vpammKey.tickSpacing);
+        int24 upper = TickMath.maxUsableTick(c.vpammKey.tickSpacing);
+        PoolId pid = c.vpammKey.toId();
+        IPoolManager pm = IPoolManager(Addresses.POOL_MANAGER);
+        (uint160 sqrtPriceX96,,,) = pm.getSlot0(pid);
+        (uint128 liq,,) = pm.getPositionInfo(pid, address(core), lower, upper, bytes32(0));
+        (uint256 amt0, uint256 amt1) = LiquidityAmounts.getAmountsForLiquidity(
+            sqrtPriceX96, TickMath.getSqrtPriceAtTick(lower), TickMath.getSqrtPriceAtTick(upper), liq
+        );
+        (yF, xR) = c.ftIsCurrency0 ? (amt0, amt1) : (amt1, amt0);
+    }
+
+    function _harness() internal returns (VarqLibHarness h) {
+        h = new VarqLibHarness(IPoolManager(Addresses.POOL_MANAGER), core, id);
+        MetaVifi.Currency memory c = core.currency(id);
+        deal(address(c.rt), address(h), 1_000e18);
+        deal(address(c.ft), address(h), 1_000_000e18);
+    }
+
+    /// @dev Canon's P1 swap leg, `Delta^swap_F = Y_F * Delta_R / (X_R + Delta_R)`, to within v4's
+    /// Q96 rounding; and the leg's balances net out on the payer.
+    function test_varqLib_swapRForFPaysTheConstantProductOutput() public {
+        VarqLibHarness h = _harness();
+        MetaVifi.Currency memory c = core.currency(id);
+        (uint256 xR, uint256 yF) = _reserves();
+        uint256 rIn = 10e18;
+        uint256 rBefore = c.rt.balanceOf(address(h));
+        uint256 fBefore = c.ft.balanceOf(address(h));
+
+        uint256 fOut = h.swapRForF(rIn);
+
+        assertApproxEqRel(fOut, Math.mulDiv(yF, rIn, xR + rIn), 1e6, "Y_F * dR / (X_R + dR)");
+        assertEq(rBefore - c.rt.balanceOf(address(h)), rIn, "exactly rIn of R paid");
+        assertEq(c.ft.balanceOf(address(h)) - fBefore, fOut, "and fOut of F taken");
+    }
+
+    function test_varqLib_swapFForRExactOutDeliversExactlyROut() public {
+        VarqLibHarness h = _harness();
+        MetaVifi.Currency memory c = core.currency(id);
+        (uint256 xR, uint256 yF) = _reserves();
+        uint256 rOut = 10e18;
+        uint256 rBefore = c.rt.balanceOf(address(h));
+        uint256 fBefore = c.ft.balanceOf(address(h));
+
+        uint256 fIn = h.swapFForRExactOut(rOut, type(uint256).max);
+
+        assertEq(c.rt.balanceOf(address(h)) - rBefore, rOut, "exactly rOut of R delivered");
+        assertEq(fBefore - c.ft.balanceOf(address(h)), fIn, "and fIn of F paid");
+        assertApproxEqRel(fIn, Math.mulDiv(yF, rOut, xR - rOut), 1e6, "Y_F * dR / (X_R - dR)");
+    }
+
+    /// @dev `maxFIn` is inclusive: the swap's own cost passes, one unit under it reverts by name.
+    function test_varqLib_maxFInIsAnInclusiveCeiling() public {
+        VarqLibHarness h = _harness();
+        uint256 rOut = 10e18;
+        uint256 snap = vm.snapshotState();
+        uint256 fIn = h.swapFForRExactOut(rOut, type(uint256).max);
+        vm.revertToState(snap);
+
+        vm.expectRevert(abi.encodeWithSelector(VarqLib.MaxFInExceeded.selector, fIn, fIn - 1));
+        h.swapFForRExactOut(rOut, fIn - 1);
+
+        assertEq(h.swapFForRExactOut(rOut, fIn), fIn, "exactly the ceiling passes");
+    }
+}
+
+/// @notice D105's payment check cannot be satisfied by routing the payment into the float:
+/// `putFloat` shares the swap's transient reentrancy guard, so a callback that deposits into the
+/// float strategy reverts instead of buying FT with dollars booked to `aU`.
+contract VarqFloatReentryTest is ForkFixture {
+    MetaVifi internal core;
+    ViFiFactory internal factory;
+    IStrategy internal strategy;
+    bytes32 internal id;
+
+    function setUp() public override {
+        super.setUp();
+        address rs = address(new ChainlinkRateSource(Addresses.NGN_USD_FEED, ORACLE_MAX_AGE));
+        core = _deployGovernedCore(RR_MAX);
+        strategy = IStrategy(address(new MetaVifiFloatStrategy(core)));
+        core.setFloatStrategy(address(strategy));
+        factory = new ViFiFactory(core, MAX_GAMMA);
+        core.setFactory(address(factory));
+        _deployKeeper(core, factory);
+        fundUSDC(lp, 200_000e6);
+        vm.startPrank(lp);
+        IERC20(Addresses.USDC).approve(address(strategy), 200_000e6);
+        strategy.deposit(200_000e6, lp);
+        vm.stopPrank();
+        SSAMMHook hook = _deployHookFor(1_000);
+        id = keeper.createCurrency(
+            ViFiFactory.CurrencyParams({
+                code: "NGN",
+                rwaFiat: Addresses.CNGN,
+                rateSource: rs,
+                issuer: issuer,
+                provision: 100_000e6,
+                premium: 66650670505745287797,
+                buffer: 0.5e18,
+                gamma: GAMMA,
+                thetaMin: THETA_MIN,
+                alphaBps: ALPHA_BPS,
+                ssammA: 1_000,
+                ssammFee: 0,
+                ssammHook: address(hook),
+                vpammFee: 0,
+                vpammTickSpacing: 60
+            })
+        );
+    }
+
+    function test_expansion_callbackCannotPayThroughTheFloat() public {
+        DepositPayer payer = new DepositPayer(Addresses.POOL_MANAGER, address(core), strategy);
+        fundUSDC(address(payer), 1_000e6);
+        vm.expectRevert(ReentrancyGuardTransient.ReentrancyGuardReentrantCall.selector);
+        payer.expand(id, -int256(1_000e6), address(payer));
+    }
+
+    /// @dev Not vacuous: the same deposit outside a swap is an ordinary float deposit.
+    function test_floatDeposit_stillWorksOutsideASwap() public {
+        fundUSDC(address(this), 1_000e6);
+        IERC20(Addresses.USDC).approve(address(strategy), 1_000e6);
+        uint256 aUBefore = core.aU();
+        strategy.deposit(1_000e6, address(this));
+        assertEq(core.aU(), aUBefore + 1_000e6, "the float booked it");
     }
 }
