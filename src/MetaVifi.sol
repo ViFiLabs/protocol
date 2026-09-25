@@ -2735,6 +2735,8 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
         }
 
         VarqLib.collect(IERC20(address(c.ft)), id, ftIn, data);
+        // A dust `exitF` gives `optR == 0`: the swap is skipped, nothing burns, and the whole
+        // remainder sweeps to `Z_F` below (D111).
         uint256 fIn = VarqLib.swapFForRExactOut(poolManager, c, optR, exitF);
 
         uint256 available = exitF - fIn; // Delta_F*; exitF >= fIn is VarqLib's own MaxFInExceeded

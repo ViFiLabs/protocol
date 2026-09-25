@@ -67,10 +67,15 @@ library VarqLib {
     /// `rOut`, or its redemption books the wrong `Delta_U`.
     /// @dev `maxFIn` cannot be checked before the swap runs, since the input is what falls out of
     /// an exact-output swap, so it is asserted after it.
+    /// @dev A ZERO `rOut` SWAPS NOTHING AND COSTS NOTHING. A remainder of a few wei, left after an
+    /// OTC reverse fill, gives `optimalR` zero, and `PoolManager.swap` reverts
+    /// `SwapAmountCannotBeZero` on it. Returning zero instead lets `contraction` burn nothing and
+    /// sweep the whole remainder to `Z_F` (D111), so the dust never reverts the swap.
     function swapFForRExactOut(IPoolManager poolManager, MetaVifi.Currency storage c, uint256 rOut, uint256 maxFIn)
         external
         returns (uint256 fIn)
     {
+        if (rOut == 0) return 0;
         // Giving F, taking R: zeroForOne names F's side, true exactly when FT is currency0.
         bool zeroForOne = c.ftIsCurrency0;
         BalanceDelta d = poolManager.swap(

@@ -266,18 +266,34 @@ contract VarqTest is ForkFixture {
         shortCaller.contract_(id, -int256(ftIn), alice);
     }
 
-    /// @dev D111: the exit's leftover FT stays in the parked book; nothing is refunded.
+    /// @dev D111: the exit's leftover FT stays in the parked book; nothing is refunded. The sweep is
+    /// `available - required` to the unit: the FT in, less what the vpAMM took (`fIn`, the pool's
+    /// FT rise), less what the exercise burned (`Delta^opt_R * P_R`, off the RT supply's fall and
+    /// the pre-trade `P_R`).
     function test_contraction_leftoverFtSweepsToZF() public {
         uint256 ftIn = _expandFor(1_000e6);
-        uint256 zFBefore = core.currency(id).zF;
-        uint256 usdcOut = caller.contract_(id, -int256(ftIn), alice);
         MetaVifi.Currency memory c = core.currency(id);
-        assertGe(c.zF, zFBefore, "dust stays in the parked book, never refunded");
+        uint256 zFBefore = c.zF;
+        uint256 ftSupplyBefore = c.ft.totalSupply();
+        uint256 rtSupplyBefore = c.rt.totalSupply();
+        uint256 rate = Math.mulDiv(ftSupplyBefore, 1e18, rtSupplyBefore); // P_R before the exit
+        uint256 poolFtBefore = c.ft.balanceOf(Addresses.POOL_MANAGER);
+
+        uint256 usdcOut = caller.contract_(id, -int256(ftIn), alice);
+
+        uint256 optR = rtSupplyBefore - c.rt.totalSupply(); // Delta^opt_R, exercised
+        uint256 required = Math.mulDiv(optR, rate, 1e18); // Delta^opt_R * P_R
+        uint256 fIn = c.ft.balanceOf(Addresses.POOL_MANAGER) - poolFtBefore; // into Y_F
+        uint256 available = ftIn - fIn;
+        uint256 zFAfter = core.currency(id).zF;
+        assertGt(optR, 0, "not vacuous: the exit exercised");
+        assertEq(ftSupplyBefore - c.ft.totalSupply(), required, "the burn is the exercise leg exactly");
+        assertEq(zFAfter - zFBefore, available - required, "the sweep is available - required, to the unit");
+        assertEq(c.ft.balanceOf(address(core)), zFAfter, "the core's FT is exactly Z_F");
         assertEq(IERC20(address(c.ft)).balanceOf(alice), 0, "no FT refund to the recipient");
         assertEq(IERC20(address(c.ft)).balanceOf(address(caller)), 0, "the caller paid all of it");
         assertGt(usdcOut, 0);
         assertEq(_usdc(alice), usdcOut, "the recipient got the USDC");
-        assertGe(c.ft.balanceOf(address(core)), c.zF, "the core holds the book it claims");
     }
 
     /// @dev D110: the payout comes from idle USDC only. With every idle dollar in the venue the
@@ -411,6 +427,42 @@ contract VarqTest is ForkFixture {
         vm.clearMockedCalls();
         uint256 exitOnly = caller.contract_(id, -int256(ftIn - filled), alice);
         assertEq(usdcOut, otcUsdc + exitOnly, "the payout is the OTC leg plus the exit of the rest");
+    }
+
+    /// @dev D111 on a dust remainder: when the Hub caps the reverse fill a few wei short of the
+    /// request, the remainder is too small to exercise (`optimalR` floors to zero), so it sweeps to
+    /// `Z_F` and the vpAMM is not swapped. The call pays the OTC leg and nothing else.
+    function test_otcReverse_dustRemainderSweepsToZF() public {
+        uint256 ftBought = _expandFor(1_000e6);
+        core.pushToHub(id, 10e6);
+        _armReverse();
+        MetaVifi.Currency memory c = core.currency(id);
+        uint256 p = c.rateSource.rate() + core.otc(id).premiumLimit;
+        uint256 cap = Math.mulDiv(p, core.currency(id).hU, 1e6); // OtcLib.tryReverse's cap
+        uint256 dust = 3;
+        uint256 ftIn = cap + dust;
+        assertLt(ftIn, ftBought, "not vacuous: the caller holds the request");
+
+        uint256 zFBefore = c.zF;
+        uint256 ftSupplyBefore = c.ft.totalSupply();
+        uint256 rtSupplyBefore = c.rt.totalSupply();
+        uint160 vpammBefore = _vpammPrice();
+        vm.recordLogs();
+        uint256 usdcOut = caller.contract_(id, -int256(ftIn), alice);
+        (uint256 filled, uint256 otcUsdc) = _otcFill(vm.getRecordedLogs());
+
+        assertEq(filled, cap, "the Hub capped the OTC leg");
+        assertEq(usdcOut, otcUsdc, "the payout is the OTC leg alone");
+        assertEq(_usdc(alice), usdcOut, "paid to the recipient");
+        assertEq(core.currency(id).zF, zFBefore + cap + dust, "Z_F took the OTC fiat and the dust");
+        assertEq(c.ft.balanceOf(address(core)), core.currency(id).zF, "the core holds exactly the book");
+        assertEq(c.ft.totalSupply(), ftSupplyBefore, "nothing exercised: FT supply unmoved");
+        assertEq(c.rt.totalSupply(), rtSupplyBefore, "nor RT supply");
+        assertEq(_vpammPrice(), vpammBefore, "the vpAMM was not swapped");
+    }
+
+    function _vpammPrice() internal view returns (uint160 sqrtPriceX96) {
+        (sqrtPriceX96,,,) = IPoolManager(Addresses.POOL_MANAGER).getSlot0(core.currency(id).vpammKey.toId());
     }
 
     /// @dev D110 on the OTC leg: a reverse fill pays out of idle USDC too, and reverts when it is
