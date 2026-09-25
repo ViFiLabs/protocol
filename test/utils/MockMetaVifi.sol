@@ -6,7 +6,7 @@ import {SafeERC20} from "@openzeppelin/contracts/token/ERC20/utils/SafeERC20.sol
 
 /// @notice `MetaVifi`, as `vifiUSDC` sees it: five selectors and a float.
 /// @dev IT IS THE WHOLE FAR SIDE OF THE BOUNDARY, which is the point. `vifiUSDC` reaches `MetaVifi`
-/// through `nav`, `isPaused`, `maxDraw`, `putFloat`, `drawFloat` and `accrueManagerFee` and
+/// through `nav`, `pausedUntil`, `maxDraw`, `putFloat`, `drawFloat` and `accrueManagerFee` and
 /// nothing else, so a stand-in implementing exactly those is not an approximation of `MetaVifi` --
 /// it is a complete one, for every question the vault can ask. The real MetaVifi's own guarantees
 /// (the caller gate, reconciliation, the I1-I7 post-hook) live in its suite.
@@ -31,7 +31,7 @@ contract MockMetaVifi {
     /// @notice Canon's `psi_U`, the manager purse. USDC-6.
     uint256 public purse;
 
-    bool public paused;
+    uint256 public pausedUntil;
 
     /// @notice When set, the float refuses to deliver more than this, whatever `aU` says.
     /// @dev THE DIFFERENCE BETWEEN CAPACITY AND DELIVERABILITY, which is what the delay rule is
@@ -48,10 +48,6 @@ contract MockMetaVifi {
 
     function nav() external view returns (uint256) {
         return (aU + bookValue) * 1e12;
-    }
-
-    function isPaused() external view returns (bool) {
-        return paused;
     }
 
     /// @notice Canon's `A^res_U`: float committed to fulfilled-but-uncollected redemptions.
@@ -100,8 +96,9 @@ contract MockMetaVifi {
 
     /*····································· test hooks ··································*/
 
+    /// @dev A pause with no end, or none, which is all the vault's gate distinguishes.
     function setPaused(bool value) external {
-        paused = value;
+        pausedUntil = value ? type(uint256).max : 0;
     }
 
     function setDeliverableCap(uint256 cap, bool active) external {

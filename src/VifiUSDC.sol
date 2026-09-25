@@ -31,10 +31,12 @@ interface IMetaVifiFloat {
     /// NAV read: every share operation in this contract prices against it.
     function nav() external view returns (uint256);
 
-    /// @dev The protocol-wide Guardian pause. Per-VFE pauses deliberately do NOT gate this
-    /// contract: one impaired VFE is a sourcing problem for the keeper, not a reason to freeze a
-    /// share ledger that spans all of them.
-    function isPaused() external view returns (bool);
+    /// @dev The protocol-wide Guardian pause, as its deadline: the protocol is stopped while
+    /// `block.timestamp < pausedUntil()` and live from that instant on, the same exclusive reading
+    /// `MetaVifi` gates its own doors with. Per-VFE pauses deliberately do NOT gate this contract:
+    /// one impaired VFE is a sourcing problem for the keeper, not a reason to freeze a share
+    /// ledger that spans all of them.
+    function pausedUntil() external view returns (uint256);
 
     /// @dev Reserve up to `ceiling` of the unreserved float against this vault's fulfilled
     /// obligations, returning what was actually held back. Ceiling-shaped, so a short float
@@ -113,7 +115,7 @@ contract VifiUSDC is ERC4626, ERC20Permit, VifiUSDCStorage, IVifiUSDC, IERC165, 
     /// claim checkable: there is no path that inherited a stale answer. That exits freeze under a
     /// pause is a real cost to disclose, and the auto-expiry core-side is its counterweight.
     function _requireNotPaused() internal view {
-        if (IMetaVifiFloat(metaVifi).isPaused()) revert ProtocolPaused();
+        if (block.timestamp < IMetaVifiFloat(metaVifi).pausedUntil()) revert ProtocolPaused();
     }
 
     /*································ the epoch machine ································*/
