@@ -3,7 +3,7 @@ pragma solidity 0.8.30;
 
 import {ForkFixture} from "./ForkFixture.sol";
 import {Addresses} from "src/utils/Addresses.sol";
-import {MetaVifi} from "src/core/MetaVifi.sol";
+import {MetaVifi} from "src/MetaVifi.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 
 contract FloatTest is ForkFixture {

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 pragma solidity 0.8.30;
 
-import {MetaVifi} from "src/core/MetaVifi.sol";
+import {MetaVifi} from "src/MetaVifi.sol";
 
 /// @notice Immutable state of the read lens: the one core it decodes.
 /// @dev The constructor lives here because it assigns the immutable

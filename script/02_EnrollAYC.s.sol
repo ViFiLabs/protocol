@@ -4,7 +4,7 @@ pragma solidity 0.8.30;
 import {Script} from "@forge-std/Script.sol";
 import {console} from "@forge-std/console.sol";
 import {ERC4626Adapter} from "src/ayc/ERC4626Adapter.sol";
-import {MetaVifi} from "src/core/MetaVifi.sol";
+import {MetaVifi} from "src/MetaVifi.sol";
 import {Deploy} from "script/helpers/Deploy.sol";
 
 /// @notice Deploys the AYC adapter and binds it to the core as **the** approved
@@ -24,7 +24,7 @@ import {Deploy} from "script/helpers/Deploy.sol";
 /// THE ACCOUNTING, NOTABLY, WAS BUILT FOR SEVERAL, and that asymmetry is the thing to know
 /// before anyone reaches for this file to widen it. `MetaVifi.aycMarked` is a
 /// `mapping(address => uint256)` keyed by the venue rather than a single watermark
-/// (`src/core/MetaVifi.sol:598`), and `_fund` / `deployIdle` / `markYield` all index it
+/// (`src/MetaVifi.sol:598`), and `_fund` / `deployIdle` / `markYield` all index it
 /// by `address(adapter)` — so per-venue marks already have somewhere to live and the mark
 /// arithmetic already reads as if there were many. ONLY THE BINDING IS SINGULAR. Widening
 /// therefore needs a change in `src/`, not here: `setAdapter` would have to become an

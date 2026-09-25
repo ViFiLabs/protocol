@@ -3,8 +3,8 @@ pragma solidity 0.8.30;
 
 import {ForkFixture} from "./ForkFixture.sol";
 import {Addresses} from "src/utils/Addresses.sol";
-import {MetaVifi} from "src/core/MetaVifi.sol";
-import {ViFiLens} from "src/core/ViFiLens.sol";
+import {MetaVifi} from "src/MetaVifi.sol";
+import {ViFiLens} from "src/ViFiLens.sol";
 
 /// @notice Guards for the once-only Admin-gated `factory` pointer, plus the registry's own
 /// not-found behavior. No currency is ever registered here, so there is no onlyFactory-gated

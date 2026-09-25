@@ -7,7 +7,7 @@ import {Addresses} from "src/utils/Addresses.sol";
 import {ChainlinkRateSource} from "src/oracle/ChainlinkRateSource.sol";
 import {GenesisMath} from "src/math/GenesisMath.sol";
 import {PoolKey} from "v4-core/src/types/PoolKey.sol";
-import {ViFiFactory} from "src/core/ViFiFactory.sol";
+import {ViFiFactory} from "src/ViFiFactory.sol";
 import {MockAggregator} from "src/mocks/MockAggregator.sol";
 import {MockFiat} from "src/mocks/MockFiat.sol";
 import {MockUSDC} from "src/mocks/MockUSDC.sol";

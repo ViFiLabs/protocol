@@ -11,7 +11,7 @@ import {Currency as V4Currency} from "v4-core/src/types/Currency.sol";
 import {FT} from "src/tokens/FT.sol";
 import {RT} from "src/tokens/RT.sol";
 import {GenesisMath} from "src/math/GenesisMath.sol";
-import {MetaVifi, USDC_TO_WAD} from "src/core/MetaVifi.sol";
+import {MetaVifi, USDC_TO_WAD} from "src/MetaVifi.sol";
 import {SSAMMHook, SSAMM_MIN_COMMITMENT_LOCK} from "src/hooks/SSAMMHook.sol";
 import {VarqHook} from "src/hooks/VarqHook.sol";
 import {VpammHook} from "src/hooks/VpammHook.sol";

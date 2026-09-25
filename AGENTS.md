@@ -26,11 +26,11 @@
 
 ### 1. Directory taxonomy under `src/`
 
-Organize contracts into domain folders. There is no flat `src/` root of deployables - every top-level deployable contract lives in the domain folder its role belongs to, each still paired with its own `<Contract>Storage.sol` base where the pattern (section 2) applies:
+The core deployables sit at the `src/` root; everything else is grouped by domain. Each deployable is still paired with its own `<Contract>Storage.sol` base where the pattern (section 2) applies:
 
 | Folder | Holds |
 |--------|-------|
-| `src/core/` | The core deployables that drive the protocol lifecycle: `MetaVifi` (the core ledger), `VifiKeeper`, `ViFiFactory`, `ViFiLens` + `ViFiLensStorage`. |
+| `src/` (root) | The core deployables that drive the protocol lifecycle: `MetaVifi` (the core ledger), `VifiKeeper`, `ViFiFactory`, `VifiGovernance`, `ViFiLens` + `ViFiLensStorage`. |
 | `src/hooks/` | Uniswap v4 hook contracts (`VarqHook`, `VpammHook`, `SSAMMHook`). |
 | `src/tokens/` | Token implementations (`FT`, `RT`) and first-party abstract base contracts shared through inheritance (e.g. `SplitLeg`). |
 | `src/math/` | Pure/stateless first-party math libraries (`ExitMath`, `GenesisMath`, `SsammMath`, `VarqMath`). |
@@ -38,7 +38,6 @@ Organize contracts into domain folders. There is no flat `src/` root of deployab
 | `src/ayc/` | AYC adapter contracts (`BaseAYCAdapter`, `ERC4626Adapter`, `SusdsAdapter`). |
 | `src/vault/` | Vault / strategy contracts (`MetaVifiFloatStrategy`). |
 | `src/oracle/` | Rate-source / oracle contracts (`ChainlinkRateSource`). |
-| `src/governance/` | Governance contracts (`VifiGovernance`). |
 | `src/interfaces/` | `I`-prefixed external interfaces. Nest third-party interfaces in a subfolder (e.g. `src/interfaces/stableswap/`). |
 | `src/utils/` | Shared libraries and helpers (`Errors.sol`, `DataTypes.sol`, `Addresses.sol`). |
 | `src/mocks/` | Testnet-only stand-ins. Self-label them as non-mainnet in a header comment. |

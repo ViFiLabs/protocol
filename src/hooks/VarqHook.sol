@@ -12,7 +12,7 @@ import {Currency as V4Currency} from "v4-core/src/types/Currency.sol";
 import {PoolKey} from "v4-core/src/types/PoolKey.sol";
 import {ModifyLiquidityParams, SwapParams} from "v4-core/src/types/PoolOperation.sol";
 import {IVarqCallback} from "src/interfaces/IVarqCallback.sol";
-import {MetaVifi} from "src/core/MetaVifi.sol";
+import {MetaVifi} from "src/MetaVifi.sol";
 
 /*
 __      __             _    _             _

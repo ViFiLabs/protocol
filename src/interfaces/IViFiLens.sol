@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 pragma solidity 0.8.30;
 
-import {MetaVifi} from "src/core/MetaVifi.sol";
+import {MetaVifi} from "src/MetaVifi.sol";
 
 /// @notice Canonical read lens over `MetaVifi` (spec 3.8.1, the StateView
 /// pattern): unprivileged, replaceable, holding no state but the core

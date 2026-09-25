@@ -8,8 +8,8 @@ import {IPoolManager} from "v4-core/src/interfaces/IPoolManager.sol";
 import {IUnlockCallback} from "v4-core/src/interfaces/callback/IUnlockCallback.sol";
 import {IVifiGovernance} from "src/interfaces/IVifiGovernance.sol";
 import {IMetaVifi} from "src/interfaces/IMetaVifi.sol";
-import {MetaVifi} from "src/core/MetaVifi.sol";
-import {ViFiFactory} from "src/core/ViFiFactory.sol";
+import {MetaVifi} from "src/MetaVifi.sol";
+import {ViFiFactory} from "src/ViFiFactory.sol";
 
 /*
 __      ___  __ _ _  __

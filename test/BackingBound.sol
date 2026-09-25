@@ -2,7 +2,7 @@
 pragma solidity 0.8.30;
 
 import {Addresses} from "src/utils/Addresses.sol";
-import {MetaVifi} from "src/core/MetaVifi.sol";
+import {MetaVifi} from "src/MetaVifi.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 
 /// @notice The two sides of canon's singleton bound, `M_U = A_U + Sum_i E_U(i) <= value(USDC +

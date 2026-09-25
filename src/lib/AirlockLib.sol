@@ -13,8 +13,8 @@ import {ModifyLiquidityParams} from "v4-core/src/types/PoolOperation.sol";
 import {LiquidityAmounts} from "v4-core/test/utils/LiquidityAmounts.sol";
 import {ExitMath} from "src/math/ExitMath.sol";
 import {CoreLib} from "src/lib/CoreLib.sol";
-import {MetaVifi, USDC_TO_WAD, ISsammHook} from "src/core/MetaVifi.sol";
-import {ViFiFactory} from "src/core/ViFiFactory.sol";
+import {MetaVifi, USDC_TO_WAD, ISsammHook} from "src/MetaVifi.sol";
+import {ViFiFactory} from "src/ViFiFactory.sol";
 
 /// @notice CANON'S AIRLOCK (`core-maths.md:415`), whole: the hub `H_U` and the three boundaries
 /// that radiate from it, moved out of `MetaVifi` and reached by `DELEGATECALL`.

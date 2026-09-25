@@ -8,9 +8,9 @@ import {Addresses} from "src/utils/Addresses.sol";
 import {ChainlinkRateSource} from "src/oracle/ChainlinkRateSource.sol";
 import {SSAMMHook} from "src/hooks/SSAMMHook.sol";
 import {VarqHook} from "src/hooks/VarqHook.sol";
-import {MetaVifi} from "src/core/MetaVifi.sol";
-import {ViFiFactory} from "src/core/ViFiFactory.sol";
-import {VifiKeeper} from "src/core/VifiKeeper.sol";
+import {MetaVifi} from "src/MetaVifi.sol";
+import {ViFiFactory} from "src/ViFiFactory.sol";
+import {VifiKeeper} from "src/VifiKeeper.sol";
 import {Deploy} from "script/helpers/Deploy.sol";
 
 /// @notice Constructs one VFE through the bound `VifiKeeper`, step 3 of 3 after

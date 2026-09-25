@@ -3,7 +3,7 @@ pragma solidity 0.8.30;
 
 import {Test} from "@forge-std/Test.sol";
 import {Addresses} from "src/utils/Addresses.sol";
-import {ViFiFactory} from "src/core/ViFiFactory.sol";
+import {ViFiFactory} from "src/ViFiFactory.sol";
 import {Deploy} from "script/helpers/Deploy.sol";
 
 /// @dev Foundry cannot call `internal` library functions directly, so the network config, the

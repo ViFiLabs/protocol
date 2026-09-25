@@ -3,9 +3,9 @@ pragma solidity 0.8.30;
 
 import {AccessManager} from "@openzeppelin/contracts/access/manager/AccessManager.sol";
 import {IVifiGovernance} from "src/interfaces/IVifiGovernance.sol";
-import {MetaVifi} from "src/core/MetaVifi.sol";
-import {ViFiFactory} from "src/core/ViFiFactory.sol";
-import {VifiKeeper} from "src/core/VifiKeeper.sol";
+import {MetaVifi} from "src/MetaVifi.sol";
+import {ViFiFactory} from "src/ViFiFactory.sol";
+import {VifiKeeper} from "src/VifiKeeper.sol";
 
 /// @notice The protocol's access model, rented. This contract IS OpenZeppelin's `AccessManager`
 /// (D69) plus the smallest veneer that lets the protocol read its roles by name: five `uint64`

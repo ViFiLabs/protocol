@@ -4,11 +4,11 @@ pragma solidity 0.8.30;
 import {Script} from "@forge-std/Script.sol";
 import {console} from "@forge-std/console.sol";
 import {Addresses} from "src/utils/Addresses.sol";
-import {MetaVifi} from "src/core/MetaVifi.sol";
+import {MetaVifi} from "src/MetaVifi.sol";
 import {MetaVifiFloatStrategy} from "src/vault/MetaVifiFloatStrategy.sol";
-import {ViFiFactory} from "src/core/ViFiFactory.sol";
-import {VifiGovernance} from "src/governance/VifiGovernance.sol";
-import {VifiKeeper} from "src/core/VifiKeeper.sol";
+import {ViFiFactory} from "src/ViFiFactory.sol";
+import {VifiGovernance} from "src/VifiGovernance.sol";
+import {VifiKeeper} from "src/VifiKeeper.sol";
 import {Deploy} from "script/helpers/Deploy.sol";
 
 /// @notice Genesis of a ViFi deployment: the six delegatecalled libraries, the `MetaVifi`
