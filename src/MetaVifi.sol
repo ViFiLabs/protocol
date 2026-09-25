@@ -30,21 +30,21 @@ import {CoreLib} from "src/lib/CoreLib.sol";
 import {GuarantorLib} from "src/lib/GuarantorLib.sol";
 import {OtcLib} from "src/lib/OtcLib.sol";
 import {TerminationLib} from "src/lib/TerminationLib.sol";
-import {VarqLib} from "src/lib/VarqLib.sol";
-import {VarqMath} from "src/math/VarqMath.sol";
+import {VARQLib} from "src/lib/VARQLib.sol";
+import {VARQMath} from "src/math/VARQMath.sol";
 import {WaterfallLib} from "src/lib/WaterfallLib.sol";
 
 /// @notice The two things the core needs from an ssAMM hook: the pool it is BOUND to, and the
 /// Guarantor share supply `S_G` standing behind it. One hook serves one pool, bound one-shot
 /// from its own `beforeInitialize`, so `poolKey` answers "is this key the pool this hook
 /// prices" for every field of the key at once. Declared inline rather than by importing
-/// `SSAMMHook`, which pulls in the whole v4 hook stack.
+/// `ssAMMHook`, which pulls in the whole v4 hook stack.
 /// @dev `totalShares` IS CANON'S `S_G`, and it is read for exactly one reason: `beta`'s domain
 /// guard. Canon defines the rent's reward-per-share accounting "only for `S_G > 0`: with no
 /// active shares the PFP is empty and `beta` folds to `alpha`" (`core-maths.md:546`), so a
 /// currency whose ssAMM has not been seeded must book the WHOLE fee to `Q_U` — see `_splitFee`.
-/// It is `public` on `SSAMMHook` (`SSAMMHook.sol:120`), so this needs no new hook surface.
-interface ISsammHook {
+/// It is `public` on `ssAMMHook` (`ssAMMHook.sol:120`), so this needs no new hook surface.
+interface IssAMMHook {
     function poolKey() external view returns (PoolKey memory);
     function totalShares() external view returns (uint256);
     function bindCurrency(address core, bytes32 id) external;
@@ -126,7 +126,7 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
     /// @dev THEY ARE NOT VENUE FEES, AND THE DISTINCTION IS THE WHOLE POINT. `alpha`/`beta` names
     /// two CLAIMANTS of one protocol-level fee — the vault and the Guarantor (Proposition 9,
     /// `:671`) — not a rate each pool charges. The factory refuses both downstream AMM fees
-    /// outright (`SsammFeeUnsupported`, `VpammFeeUnsupported`), measured reasons in its own
+    /// outright (`ssAMMFeeUnsupported`, `vpAMMFeeUnsupported`), measured reasons in its own
     /// docblocks.
     /// @dev The last SIX fields are the CORE's to write, not registration parameters the
     /// factory supplies: `registerCurrency` overwrites whatever arrives in them. `sU`
@@ -205,7 +205,7 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
     /// of a stage that is still owed the money. The rate has to be captured at termination
     /// regardless, because nothing later can reconstruct it once the supplies drain.
     /// @dev `varqKey` IS APPENDED LAST (D107). It names the fee-0, liquidity-free USDC/FT pool
-    /// whose `VarqHook` runs `expansion` or `contraction` on every swap, so a router can find
+    /// whose `VARQHook` runs `expansion` or `contraction` on every swap, so a router can find
     /// hop one in the registry. No swap path in this contract reads it.
     struct Currency {
         FT ft;
@@ -230,7 +230,7 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
         uint256 bU; // B_U, the beta-share as rent owed to the Guarantor, USDC 6 dp
         bool terminated; // Theorem 2 has run on this entry; the venue is closed
         uint256 lockedD; // the terminal rate-lock, canon's `D = P_R + rho` at that moment, WAD
-        PoolKey varqKey; // the VARQ pool, USDC against this FT, priced by its `VarqHook` (D107)
+        PoolKey varqKey; // the VARQ pool, USDC against this FT, priced by its `VARQHook` (D107)
     }
 
     error DrawExceedsMax(uint256 requested, uint256 max);
@@ -695,7 +695,7 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
 
     /// @notice Canon's rent accumulator `a_B` for one currency (`core-maths.md:545`): beta-share
     /// fees per unit of `S_G`, scaled by 1e18. The per-holder halves of that formula -- the debt
-    /// `d_i` and the shares `g_i` -- live in `SSAMMHook`, which is where a share balance changes.
+    /// `d_i` and the shares `g_i` -- live in `ssAMMHook`, which is where a share balance changes.
     /// @dev IT IS A MAPPING AND NOT A `Currency` FIELD (D82), like every other per-VFE addition.
     /// @dev WHY THE INDEX IS HERE AND THE DEBTS ARE NOT. Each write lands where that contract is
     /// already writing: this one moves on the fee path, which is the core's, and `d_i` moves when a
@@ -1158,10 +1158,10 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
     /// @notice Canon's P1 entry (`core-maths.md:294-303`), permissionless (D105). It takes `gamma`
     /// off the gross input, mints VARQ's two legs out of the remainder via `_mint`, swaps all of the
     /// minted R forward through the vpAMM as the core, and pays `recipient` everything the operation
-    /// produced. The caller pays the USDC in `IVarqCallback.varqCallback`, and the core checks its
+    /// produced. The caller pays the USDC in `IVARQCallback.varqCallback`, and the core checks its
     /// own balance rose by the whole input.
     /// @dev `amountSpecified` is v4's signed amount: negative for exact-in, positive for exact-out.
-    /// Exact-out reverts `VarqMath.NotImplemented` until its maths lands (D106). On exact-in, `usdcIn`
+    /// Exact-out reverts `VARQMath.NotImplemented` until its maths lands (D106). On exact-in, `usdcIn`
     /// is canon's `Delta^in_U`, the gross.
     /// @dev ITS vpAMM LEG RUNS ONLY INSIDE A LOCK THE CALLER ALREADY HOLDS. That leg is the core's
     /// own `PoolManager.swap`, which reverts `ManagerLocked` outside one (D104). The core never
@@ -1181,7 +1181,7 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
     /// @dev BOTH PARKED BOOKS END WHERE THEY STARTED on the ordinary path. `_mint` credits `zR` and
     /// `zF`; the swap moves all of `Delta_R` into the pool and returns `Delta^swap_F` into custody;
     /// paying `Delta^out_F = Delta_F + Delta^swap_F` debits `zF` by exactly that. `zR` is debited by
-    /// `mintedR`, which `VarqLib.swapRForF`'s `IncompleteFill` guard proves was consumed whole; `zF`
+    /// `mintedR`, which `VARQLib.swapRForF`'s `IncompleteFill` guard proves was consumed whole; `zF`
     /// is credited by the swap's actual return.
     /// @dev NO SLIPPAGE BOUND HERE. The route's minimum belongs to whoever composes this call.
     /// @dev THE P STEP is the R-location invariant `S_R = X_R + Z_R` over real balances. The OTC
@@ -1196,7 +1196,7 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
     {
         if (amountSpecified == 0) revert ZeroAmount();
         // forge-lint: disable-next-line(unsafe-typecast) , the branch is positive, so the cast is exact
-        if (amountSpecified > 0) VarqMath.usdcInForFtOut(uint256(amountSpecified)); // D106
+        if (amountSpecified > 0) VARQMath.usdcInForFtOut(uint256(amountSpecified)); // D106
         // forge-lint: disable-next-line(unsafe-typecast) , amountSpecified is negative here, so -amountSpecified is positive
         usdcIn = uint256(-amountSpecified);
 
@@ -1205,7 +1205,7 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
         (uint256 filled, uint256 otcFt) = OtcLib.tryForward(otcOf, rentPerShare, currencies, id, usdcIn);
         if (usdcIn > filled) {
             (uint256 mintedF, uint256 mintedR,) = _mint(id, usdcIn - filled); // D119: the rest goes here
-            uint256 swapF = VarqLib.swapRForF(poolManager, c, mintedR);
+            uint256 swapF = VARQLib.swapRForF(poolManager, c, mintedR);
             c.zR -= mintedR; // Delta_R leaves the parked book for the pool
             c.zF += swapF; // Delta^swap_F arrives from Y_F
             ftOut = mintedF + swapF; // Delta^out_F = Delta_F + Delta^swap_F
@@ -1213,7 +1213,7 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
         }
         ftOut += otcFt;
 
-        VarqLib.collect(usdc, id, usdcIn, data); // E_U' = E_U + Delta^in_U
+        VARQLib.collect(usdc, id, usdcIn, data); // E_U' = E_U + Delta^in_U
         IERC20(address(c.ft)).safeTransfer(recipient, ftOut);
 
         _assertRLocation(c);
@@ -1223,10 +1223,10 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
     /// permissionless (D105). It buys back `Delta^opt_R` of R from the vpAMM with part of the
     /// committed fiat, exercises it against the rest at `P_R`, takes `gamma` off the redeemed
     /// dollars and pays `recipient` the remainder out of idle USDC. The caller pays the FT in
-    /// `IVarqCallback.varqCallback` before the vpAMM swap, since the core pays the PoolManager with
+    /// `IVARQCallback.varqCallback` before the vpAMM swap, since the core pays the PoolManager with
     /// it.
     /// @dev `amountSpecified` is v4's signed amount, as on `expansion`. Exact-out reverts
-    /// `VarqMath.NotImplemented` (D106).
+    /// `VARQMath.NotImplemented` (D106).
     /// @dev THE OTC BRANCH RUNS FIRST AND MAY FILL ONLY PART (D119): a fiat seller is served out of
     /// the parked book when the FMR is strictly below `P_R`, and the rest runs the ordinary exit in
     /// the same call. The OTC leg's USD and the exit's USD leave in one payment.
@@ -1257,7 +1257,7 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
     {
         if (amountSpecified == 0) revert ZeroAmount();
         // forge-lint: disable-next-line(unsafe-typecast) , the branch is positive, so the cast is exact
-        if (amountSpecified > 0) VarqMath.ftInForUsdcOut(uint256(amountSpecified)); // D106
+        if (amountSpecified > 0) VARQMath.ftInForUsdcOut(uint256(amountSpecified)); // D106
         // forge-lint: disable-next-line(unsafe-typecast) , amountSpecified is negative here, so -amountSpecified is positive
         ftIn = uint256(-amountSpecified);
 
@@ -1268,10 +1268,10 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
         if (exitF > 0) {
             usdcOut = _exit(c, id, exitF, data, ftIn);
         } else {
-            VarqLib.collect(IERC20(address(c.ft)), id, ftIn, data);
+            VARQLib.collect(IERC20(address(c.ft)), id, ftIn, data);
         }
         usdcOut += otcUsdc;
-        VarqLib.payIdle(usdc, recipient, usdcOut);
+        VARQLib.payIdle(usdc, recipient, usdcOut);
 
         _assertRLocation(c);
     }
@@ -1459,7 +1459,7 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
         // === LEG 2: the balanced push. Supply-neutral by construction -- it moves tokens
         // this contract already holds from the parked books into the position, and v4 prices
         // the slice off the pool's own `slot0`, so `rho` comes out bit-identical.
-        (rPooled, fPooled) = AirlockLib.pushVpamm(poolManager, c, mintedR, mintedF);
+        (rPooled, fPooled) = AirlockLib.pushvpAMM(poolManager, c, mintedR, mintedF);
         c.zR -= rPooled;
         c.zF -= fPooled;
 
@@ -1779,7 +1779,7 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
         thetaMinOf[id] = thetaMin;
         // `ft`, `rt`, `vpammKey` and `ftIsCurrency0` arrive as four independent facts and
         // this function moves money against all four, so they are checked against each
-        // other rather than trusted. A key naming some other pair would have `AirlockLib.mintVpamm`
+        // other rather than trusted. A key naming some other pair would have `AirlockLib.mintvpAMM`
         // size the position off THAT pool's slot0 and pay for it out of whatever the core
         // holds of those two currencies; an inverted
         // `ftIsCurrency0` swaps which leg amount is offered as amount0 and mints a position
@@ -1860,14 +1860,14 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
         c.ft.mint(address(this), g.f0);
         c.rt.mint(address(this), g.xR);
         (uint128 liq, uint256 paid0, uint256 paid1) =
-            AirlockLib.mintVpamm(poolManager, c.vpammKey, c.ftIsCurrency0, g.yF, g.xR);
+            AirlockLib.mintvpAMM(poolManager, c.vpammKey, c.ftIsCurrency0, g.yF, g.xR);
         // Defense in depth, and knowingly not reachable from here: a genesis that debited
         // the float, minted F_0 and X_R and deployed nothing must not be allowed to report
         // success. Today v4 refuses first — the key check above forces the pool to be the
-        // one the factory initialised in this same transaction, so the position `AirlockLib.mintVpamm`
+        // one the factory initialised in this same transaction, so the position `AirlockLib.mintvpAMM`
         // opens is always fresh and `Position.update` rejects a zero `liquidityDelta`
         // outright. This guard does not depend on that continuing to be true, and it is the
-        // reason `AirlockLib.mintVpamm` returns the liquidity.
+        // reason `AirlockLib.mintvpAMM` returns the liquidity.
         if (liq == 0) revert NoLiquidityMinted(id);
 
         // The entry is PUBLISHED HERE, after the unlock, complete with its three ledgers —
@@ -1877,7 +1877,7 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
         // mint can read an entry whose books do not yet exist, and nothing can credit one
         // and have the credit silently destroyed by a later overwrite. That destruction was
         // the shape of the old ordering: publish, mint, then `entry.zR = ...` with a plain
-        // `=`. `AirlockLib.mintVpamm` calls the PoolManager inside exactly that window, inside
+        // `=`. `AirlockLib.mintvpAMM` calls the PoolManager inside exactly that window, inside
         // `VifiKeeper`'s lock (D109). It reaches nothing attacker-controlled here (the vpAMM's
         // only hook is the door, which just checks the sender, FT and RT are plain ERC20s with
         // no transfer hook, and nothing here hands
@@ -2214,7 +2214,7 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
     /// `whenTerminated` and no `notTerminated` because canon makes rent status-invariant: live rent
     /// while the venue quotes, residual rent after it closes.
     /// @dev THE BODY IS `TerminationLib.claimRent`, DELEGATECALLED, and the per-holder arithmetic is
-    /// `SSAMMHook.settleRent`'s -- the seam is documented at `rentPerShare` above and at the hook's
+    /// `ssAMMHook.settleRent`'s -- the seam is documented at `rentPerShare` above and at the hook's
     /// own `rentDebtOf`.
     /// @param id The currency whose G-book the rent accrued in.
     /// @param holder The Guarantor to pay.
@@ -2585,9 +2585,9 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
     /// cancels in the final partition at its mark `V_R(Z_R)`" (`:862`). It releases as the user
     /// claims burn the R behind them, which is a later task's row; taking it now would pay the
     /// vault out of the escrow standing behind claims nobody has collected yet.
-    /// @dev THE UNWIND IS `AirlockLib.pullVpamm`, NOT A SWAP AND NOT A ROUTE. Proportional removal
+    /// @dev THE UNWIND IS `AirlockLib.pullvpAMM`, NOT A SWAP AND NOT A ROUTE. Proportional removal
     /// preserves `k` and `rho` (Step 2, `:862`), which is precisely what makes "realize at
-    /// mark" true; an unbalanced dump "would move `rho` and realize below mark". `AirlockLib.pullVpamm`
+    /// mark" true; an unbalanced dump "would move `rho` and realize below mark". `AirlockLib.pullvpAMM`
     /// is already that primitive and is used unchanged.
     /// @dev THE EXERCISE IS BOUNDED BY BOTH PARKED LEGS, AND WHICH ONE BINDS IS DECIDED BY
     /// `W_F`. After the pull `S_R = Z_R` and `Z_F = S_F - W_F` (`:148`), so a full exercise would
@@ -2604,7 +2604,7 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
     /// ordinary full-`W_F` exit takes the circulating supply from `1.4e25` wei to `449,146`, and
     /// the reserve `Z_R - Z_F/P_R` with it, from `1.05e22` wei of R to `336`.
     /// @dev SO THE `min` IS WHAT KEEPS THE STAGE TOTAL. At 336 wei out of `4e22` what is left is
-    /// not a reserve but the residue of three floors — `AirlockLib.pullVpamm`'s two legs and `P_R`'s own —
+    /// not a reserve but the residue of three floors — `AirlockLib.pullvpAMM`'s two legs and `P_R`'s own —
     /// and nothing here establishes its sign. Below zero, `Z_F/P_R` exceeds `Z_R` and the
     /// unbounded form underflows `c.zR -= rExercised` into an unnamed panic; canon calls this
     /// stage "mandatory and unvetoable" (`:429`), so it must execute rather than fail. The branch
@@ -2742,12 +2742,12 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
             _accrueRent(id, betaShare, shareSupply); // and the same dollars, per unit of S_G
         }
 
-        VarqLib.collect(IERC20(address(c.ft)), id, ftIn, data);
+        VARQLib.collect(IERC20(address(c.ft)), id, ftIn, data);
         // A dust `exitF` gives `optR == 0`: the swap is skipped, nothing burns, and the whole
         // remainder sweeps to `Z_F` below (D111).
-        uint256 fIn = VarqLib.swapFForRExactOut(poolManager, c, optR, exitF);
+        uint256 fIn = VARQLib.swapFForRExactOut(poolManager, c, optR, exitF);
 
-        uint256 available = exitF - fIn; // Delta_F*; exitF >= fIn is VarqLib's own MaxFInExceeded
+        uint256 available = exitF - fIn; // Delta_F*; exitF >= fIn is VARQLib's own MaxFInExceeded
         uint256 required = Math.mulDiv(optR, rate, 1e18); // Delta^opt_R * P_R, the exercise leg
         if (available < required) revert ExerciseShortfall(available, required);
         _burn(c, required, optR); // subtlety 1
@@ -2773,7 +2773,7 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
     /// @dev IT READS THE HOOK NAMED BY THE ENTRY'S OWN `ssammKey`, and that address is not
     /// trusted input: `registerCurrency` refuses a key whose hook does not certify itself as
     /// the one pricing that exact pool, and refuses a zero hook by name, so by the time an
-    /// entry exists this call reaches a bound `SSAMMHook` and nothing else.
+    /// entry exists this call reaches a bound `ssAMMHook` and nothing else.
     function _splitFee(Currency storage c, uint256 fee)
         internal
         view
@@ -2803,7 +2803,7 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
     /// accumulator never moved and every claim paid nothing. Widening the numerator to WAD dollars
     /// first buys the twelve digits that makes the ratio representable.
     /// @dev THE DEAD ROW NEVER TAKES THE WHOLE BETA SHARE. `totalShares` carries the 1000 wei-shares
-    /// `SSAMMHook._mint` locks at `address(0)` on the first deposit (its `MINIMUM_LIQUIDITY`), and
+    /// `ssAMMHook._mint` locks at `address(0)` on the first deposit (its `MINIMUM_LIQUIDITY`), and
     /// nobody can ever claim that row. Once every Guarantor has requested out (D117), that row is
     /// all `S_G` holds, and `CoreLib.splitFee` treats it as canon's empty PFP: beta folds to alpha
     /// (`core-maths.md:546`), `betaShare` is zero, and this returns before it divides. So no fee is
@@ -3179,7 +3179,7 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
         if (shortfall != 0) _raise();
     }
 
-    /// @notice Canon's rent accumulator `a_B` for `id`, which `SSAMMHook` reads before it moves a
+    /// @notice Canon's rent accumulator `a_B` for `id`, which `ssAMMHook` reads before it moves a
     /// share balance. Zero for a currency that has never accrued beta-share fees.
     /// @dev THE ONLY THING THE HOOK ASKS THIS CONTRACT FOR, and a `view`: the writes it drives are
     /// all in the hook's own storage, so the liquidity path pays one staticcall and no cross-contract

@@ -8,7 +8,7 @@ import {Addresses} from "src/utils/Addresses.sol";
 import {GenesisMath} from "src/math/GenesisMath.sol";
 import {MetaVifi} from "src/MetaVifi.sol";
 import {ViFiFactory} from "src/ViFiFactory.sol";
-import {VpammHook} from "src/hooks/VpammHook.sol";
+import {vpAMMHook} from "src/hooks/vpAMMHook.sol";
 import {Deploy} from "script/helpers/Deploy.sol";
 import {ERC4626Adapter} from "src/ayc/ERC4626Adapter.sol";
 import {ChainlinkRateSource} from "src/oracle/ChainlinkRateSource.sol";
@@ -23,9 +23,9 @@ import {PoolKey} from "v4-core/src/types/PoolKey.sol";
 import {PoolId, PoolIdLibrary} from "v4-core/src/types/PoolId.sol";
 import {Currency as V4Currency} from "v4-core/src/types/Currency.sol";
 
-/// @notice The vpAMM door (D108): one `VpammHook` for every currency's vpAMM. Only the core may
+/// @notice The vpAMM door (D108): one `vpAMMHook` for every currency's vpAMM. Only the core may
 /// swap the pool or add liquidity to it, and no one may donate to it.
-contract VpammHookTest is ForkFixture {
+contract vpAMMHookTest is ForkFixture {
     using PoolIdLibrary for PoolKey;
     using StateLibrary for IPoolManager;
 
@@ -79,7 +79,7 @@ contract VpammHookTest is ForkFixture {
                 ssammA: SSAMM_A,
                 ssammFee: 0,
                 ssammHook: address(_deployHookFor(SSAMM_A)),
-                varqHook: address(_deployVarqHookFor()),
+                varqHook: address(_deployVARQHookFor()),
                 vpammFee: 0,
                 vpammTickSpacing: 60
             })
@@ -120,7 +120,7 @@ contract VpammHookTest is ForkFixture {
     /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
 
     /// @notice The factory holds the door, and the vpAMM it opened names it.
-    function test_theVpammNamesTheFactorysDoor() public view {
+    function test_thevpAMMNamesTheFactorysDoor() public view {
         assertEq(factory.vpammHook(), address(vpammDoor), "the factory holds the door");
         assertEq(vpammDoor.metaVifi(), address(core), "which admits this core");
         assertEq(address(_vpammKey().hooks), address(vpammDoor), "the vpAMM names it");
@@ -145,15 +145,15 @@ contract VpammHookTest is ForkFixture {
     /// genesis depth and every vpAMM swap.
     function test_factoryRefusesADoorBuiltForAnotherCore() public {
         address otherCore = makeAddr("otherCore");
-        (address mined, uint256 salt) = Deploy.mineVpammHook(address(this), Addresses.POOL_MANAGER, otherCore, hookSalt);
+        (address mined, uint256 salt) = Deploy.minevpAMMHook(address(this), Addresses.POOL_MANAGER, otherCore, hookSalt);
         hookSalt = salt + 1;
-        VpammHook foreign = Deploy.vpammHook(Addresses.POOL_MANAGER, otherCore, bytes32(salt));
+        vpAMMHook foreign = Deploy.vpammHook(Addresses.POOL_MANAGER, otherCore, bytes32(salt));
         assertEq(address(foreign), mined, "the foreign door deployed at the mined salt");
         assertEq(foreign.metaVifi(), otherCore, "and admits the other core");
 
         vm.expectRevert(
             abi.encodeWithSelector(
-                ViFiFactory.VpammHookCoreMismatch.selector, address(foreign), otherCore, address(core)
+                ViFiFactory.vpAMMHookCoreMismatch.selector, address(foreign), otherCore, address(core)
             )
         );
         new ViFiFactory(core, MAX_GAMMA, address(foreign));
@@ -161,7 +161,7 @@ contract VpammHookTest is ForkFixture {
 
     /// @notice `registerCurrency` refuses a vpAMM key that names no hook, or a door other than
     /// the factory's, even when every other field is right.
-    function test_registerCurrencyRefusesAVpammKeyOffTheDoor() public {
+    function test_registerCurrencyRefusesAvpAMMKeyOffTheDoor() public {
         MetaVifi.Currency memory c = core.currency(id);
         GenesisMath.Genesis memory g = GenesisMath.construct(PROVISION * 1e12, _oR(core, id), PREMIUM, BUFFER);
         bytes32 other = keccak256("GHS");
@@ -171,7 +171,7 @@ contract VpammHookTest is ForkFixture {
         vm.expectRevert(abi.encodeWithSelector(MetaVifi.KeyMismatch.selector, other));
         core.registerCurrency(other, c, g, THETA_MIN);
 
-        c.vpammKey.hooks = IHooks(address(_deployVpammHookFor(core)));
+        c.vpammKey.hooks = IHooks(address(_deployvpAMMHookFor(core)));
         vm.prank(address(factory));
         vm.expectRevert(abi.encodeWithSelector(MetaVifi.KeyMismatch.selector, other));
         core.registerCurrency(other, c, g, THETA_MIN);
@@ -188,7 +188,7 @@ contract VpammHookTest is ForkFixture {
         vm.expectRevert(
             _wrapped(
                 IHooks.beforeSwap.selector,
-                abi.encodeWithSelector(VpammHook.UnauthorizedVpammSwap.selector, address(outsider))
+                abi.encodeWithSelector(vpAMMHook.UnauthorizedvpAMMSwap.selector, address(outsider))
             )
         );
         outsider.swap(key, true, -1e18);
@@ -218,7 +218,7 @@ contract VpammHookTest is ForkFixture {
         vm.expectRevert(
             _wrapped(
                 IHooks.beforeAddLiquidity.selector,
-                abi.encodeWithSelector(VpammHook.UnauthorizedVpammLiquidity.selector, address(outsider))
+                abi.encodeWithSelector(vpAMMHook.UnauthorizedvpAMMLiquidity.selector, address(outsider))
             )
         );
         outsider.addLiquidity(key, 1e18);
@@ -231,7 +231,7 @@ contract VpammHookTest is ForkFixture {
         vm.expectRevert(
             _wrapped(
                 IHooks.beforeDonate.selector,
-                abi.encodeWithSelector(VpammHook.UnauthorizedVpammDonation.selector, address(outsider))
+                abi.encodeWithSelector(vpAMMHook.UnauthorizedvpAMMDonation.selector, address(outsider))
             )
         );
         outsider.donate(key, 1e15, 1e15);
@@ -258,7 +258,7 @@ contract VpammHookTest is ForkFixture {
         vm.expectRevert(
             _wrapped(
                 IHooks.beforeInitialize.selector,
-                abi.encodeWithSelector(VpammHook.UnauthorizedVpammInitialize.selector, address(this))
+                abi.encodeWithSelector(vpAMMHook.UnauthorizedvpAMMInitialize.selector, address(this))
             )
         );
         IPoolManager(Addresses.POOL_MANAGER).initialize(rival, SQRT_PRICE_1_1);
@@ -267,7 +267,7 @@ contract VpammHookTest is ForkFixture {
     /// @notice The attack the gate closes: FT and RT are the factory's next two CREATEs, so their
     /// addresses are known before `createCurrency` runs. A stranger who initializes that exact
     /// vpAMM key first is refused, and the factory's genesis then opens it as usual.
-    function test_frontRunningTheNextVpammIsRefused() public {
+    function test_frontRunningTheNextvpAMMIsRefused() public {
         uint64 nonce = vm.getNonce(address(factory));
         address ftNext = vm.computeCreateAddress(address(factory), nonce);
         address rtNext = vm.computeCreateAddress(address(factory), nonce + 1);
@@ -282,7 +282,7 @@ contract VpammHookTest is ForkFixture {
         vm.expectRevert(
             _wrapped(
                 IHooks.beforeInitialize.selector,
-                abi.encodeWithSelector(VpammHook.UnauthorizedVpammInitialize.selector, address(this))
+                abi.encodeWithSelector(vpAMMHook.UnauthorizedvpAMMInitialize.selector, address(this))
             )
         );
         IPoolManager(Addresses.POOL_MANAGER).initialize(next, SQRT_PRICE_1_1);
@@ -307,7 +307,7 @@ contract VpammHookTest is ForkFixture {
                 ssammA: SSAMM_A,
                 ssammFee: 0,
                 ssammHook: address(_deployHookFor(SSAMM_A)),
-                varqHook: address(_deployVarqHookFor()),
+                varqHook: address(_deployVARQHookFor()),
                 vpammFee: 0,
                 vpammTickSpacing: 60
             })
@@ -329,7 +329,7 @@ contract VpammHookTest is ForkFixture {
         vm.expectRevert(
             _wrapped(
                 IHooks.beforeAddLiquidity.selector,
-                abi.encodeWithSelector(VpammHook.UnauthorizedVpammLiquidity.selector, address(outsider))
+                abi.encodeWithSelector(vpAMMHook.UnauthorizedvpAMMLiquidity.selector, address(outsider))
             )
         );
         outsider.addLiquidity(rival, 1e18);
@@ -337,7 +337,7 @@ contract VpammHookTest is ForkFixture {
         vm.expectRevert(
             _wrapped(
                 IHooks.beforeSwap.selector,
-                abi.encodeWithSelector(VpammHook.UnauthorizedVpammSwap.selector, address(outsider))
+                abi.encodeWithSelector(vpAMMHook.UnauthorizedvpAMMSwap.selector, address(outsider))
             )
         );
         outsider.swap(rival, true, -1e15);

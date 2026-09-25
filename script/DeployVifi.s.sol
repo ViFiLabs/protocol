@@ -44,18 +44,18 @@ import {Deploy} from "script/helpers/Deploy.sol";
 ///
 ///   `AirlockLib`      11 placeholders
 ///   `WaterfallLib`     6
-///   `VarqLib`          5
+///   `VARQLib`          5
 ///   `TerminationLib`   4
 ///   `OtcLib`           4
 ///   `GuarantorLib`     4
 ///
-/// and one more inside `TerminationLib` itself, which reaches `AirlockLib.pullVpamm`. So the
+/// and one more inside `TerminationLib` itself, which reaches `AirlockLib.pullvpAMM`. So the
 /// dependency graph has DEPTH, not just breadth:
 ///
 ///   AirlockLib ──┬──────────────────────────► MetaVifi
 ///                └─► TerminationLib ────────► MetaVifi
 ///   WaterfallLib ────────────────────────────► MetaVifi
-///   VarqLib ─────────────────────────────────► MetaVifi
+///   VARQLib ─────────────────────────────────► MetaVifi
 ///   OtcLib ──────────────────────────────────► MetaVifi
 ///   GuarantorLib ────────────────────────────► MetaVifi
 ///
@@ -72,7 +72,7 @@ import {Deploy} from "script/helpers/Deploy.sol";
 /// placed before `TerminationLib` is patched, and `TerminationLib` before `MetaVifi` is
 /// patched.
 ///
-/// MEASURED when there were three libraries (`OtcLib`, `VarqLib` and `GuarantorLib` came later
+/// MEASURED when there were three libraries (`OtcLib`, `VARQLib` and `GuarantorLib` came later
 /// and are placed the same way), forge 1.5.1, against anvil forked from Base mainnet,
 /// `--broadcast`. First run: EIGHT transactions — `CREATE2` `AirlockLib`, `CREATE2`
 /// `WaterfallLib`, `CREATE2` `TerminationLib`, then `CREATE` `MetaVifi`, `CREATE` `ViFiFactory`,
@@ -219,7 +219,7 @@ contract DeployVifi is Script {
         // The vpAMM door (D108) is mined with the core's address, so it comes after the core and
         // before the factory, which takes it. Forge routes the salted create through the CREATE2
         // proxy inside a broadcast, so the mine names that deployer.
-        (, uint256 doorSalt) = Deploy.mineVpammHook(Addresses.CREATE2_PROXY, network.poolManager, address(metaVifi), 0);
+        (, uint256 doorSalt) = Deploy.minevpAMMHook(Addresses.CREATE2_PROXY, network.poolManager, address(metaVifi), 0);
         address door = address(Deploy.vpammHook(network.poolManager, address(metaVifi), bytes32(doorSalt)));
         ViFiFactory factory = Deploy.factory(metaVifi, maxGamma, door);
         // The role table, before any gated call. Until it is written every gated selector sits
@@ -277,7 +277,7 @@ contract DeployVifi is Script {
         console.log("AirlockLib:       %s", Deploy.airlockLib());
         console.log("WaterfallLib:     %s", Deploy.waterfallLib());
         console.log("TerminationLib:   %s", Deploy.terminationLib());
-        console.log("VarqLib:          %s", Deploy.varqLib());
+        console.log("VARQLib:          %s", Deploy.varqLib());
         console.log("OtcLib:           %s", Deploy.otcLib());
         console.log("GuarantorLib:     %s", Deploy.guarantorLib());
         console.log("CoreLib:          (not deployed - internal, inlined into its callers)");

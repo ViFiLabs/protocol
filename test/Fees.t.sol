@@ -3,7 +3,7 @@ pragma solidity 0.8.30;
 
 import {RouteTest} from "./Route.t.sol";
 import {MetaVifi} from "src/MetaVifi.sol";
-import {SSAMMHook} from "src/hooks/SSAMMHook.sol";
+import {ssAMMHook} from "src/hooks/ssAMMHook.sol";
 import {ViFiFactory} from "src/ViFiFactory.sol";
 import {Addresses} from "src/utils/Addresses.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
@@ -114,7 +114,7 @@ contract FeesTest is RouteTest {
                 ssammA: SSAMM_A,
                 ssammFee: SSAMM_FEE,
                 ssammHook: address(hook),
-                varqHook: address(_deployVarqHookFor()),
+                varqHook: address(_deployVARQHookFor()),
                 vpammFee: VPAMM_FEE,
                 vpammTickSpacing: VPAMM_TICK_SPACING
             })
@@ -349,7 +349,7 @@ contract FeesTest is RouteTest {
     /// its whole row out (D117), which leaves `totalShares` at the hook's `MINIMUM_LIQUIDITY` row
     /// alone. That row belongs to nobody, so the PFP has no active shares.
     function _emptyTheBook(bytes32 id) internal {
-        SSAMMHook h = SSAMMHook(address(meta.currency(id).ssammKey.hooks));
+        ssAMMHook h = ssAMMHook(address(meta.currency(id).ssammKey.hooks));
         uint256 held = h.shares(issuer);
         vm.prank(issuer);
         keeper.requestRemoveLiquidity(id, held);
@@ -484,7 +484,7 @@ contract FeesTest is RouteTest {
                 ssammA: SSAMM_A,
                 ssammFee: SSAMM_FEE,
                 ssammHook: address(hook),
-                varqHook: address(_deployVarqHookFor()),
+                varqHook: address(_deployVARQHookFor()),
                 vpammFee: VPAMM_FEE,
                 vpammTickSpacing: VPAMM_TICK_SPACING
             })
@@ -521,7 +521,7 @@ contract FeesTest is RouteTest {
                 ssammA: SSAMM_A,
                 ssammFee: SSAMM_FEE,
                 ssammHook: address(hook),
-                varqHook: address(_deployVarqHookFor()),
+                varqHook: address(_deployVARQHookFor()),
                 vpammFee: VPAMM_FEE,
                 vpammTickSpacing: VPAMM_TICK_SPACING
             })

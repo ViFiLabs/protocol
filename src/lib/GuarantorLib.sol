@@ -9,7 +9,7 @@ import {Currency as V4Currency} from "v4-core/src/types/Currency.sol";
 import {PoolKey} from "v4-core/src/types/PoolKey.sol";
 import {CoreLib} from "src/lib/CoreLib.sol";
 import {MetaVifi} from "src/MetaVifi.sol";
-import {SSAMMHook} from "src/hooks/SSAMMHook.sol";
+import {ssAMMHook} from "src/hooks/ssAMMHook.sol";
 
 /// @notice The bodies of the core's four Guarantor liquidity doors (D115-D117), reached by
 /// `DELEGATECALL` so `MetaVifi` carries only one-line forwarders.
@@ -51,7 +51,7 @@ library GuarantorLib {
         MetaVifi.Currency storage c = CoreLib.currency(currencies, id);
         if (c.terminated) revert MetaVifi.CurrencyTerminated(id);
         PoolKey memory key = c.ssammKey;
-        SSAMMHook hook = SSAMMHook(address(key.hooks));
+        ssAMMHook hook = ssAMMHook(address(key.hooks));
         bool ftIs0 = V4Currency.unwrap(key.currency0) == address(c.ft);
 
         IERC20(address(c.ft)).forceApprove(address(hook), ftAmount);
@@ -81,7 +81,7 @@ library GuarantorLib {
         address owner,
         uint256 shares
     ) external returns (uint256 unlockAt) {
-        return SSAMMHook(address(CoreLib.currency(currencies, id).ssammKey.hooks)).requestRemoveLiquidity(owner, shares);
+        return ssAMMHook(address(CoreLib.currency(currencies, id).ssammKey.hooks)).requestRemoveLiquidity(owner, shares);
     }
 
     /// @dev The hook pays the owner directly, so nothing passes through the core. The floors are
@@ -96,7 +96,7 @@ library GuarantorLib {
         MetaVifi.Currency storage c = CoreLib.currency(currencies, id);
         PoolKey memory key = c.ssammKey;
         bool ftIs0 = V4Currency.unwrap(key.currency0) == address(c.ft);
-        BalanceDelta delta = SSAMMHook(address(key.hooks))
+        BalanceDelta delta = ssAMMHook(address(key.hooks))
             .removeLiquidity(
                 BaseCustomAccounting.RemoveLiquidityParams({
                     liquidity: 0,
@@ -122,7 +122,7 @@ library GuarantorLib {
         MetaVifi.Currency storage c = CoreLib.currency(currencies, id);
         if (!c.terminated) revert MetaVifi.NotTerminated(id);
         PoolKey memory key = c.ssammKey;
-        (uint256 out0, uint256 out1) = SSAMMHook(address(key.hooks)).claimBook(owner);
+        (uint256 out0, uint256 out1) = ssAMMHook(address(key.hooks)).claimBook(owner);
         (ftOut, fiatOut) = V4Currency.unwrap(key.currency0) == address(c.ft) ? (out0, out1) : (out1, out0);
     }
 

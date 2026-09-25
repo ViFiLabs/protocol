@@ -13,8 +13,8 @@ import {PoolIdLibrary} from "v4-core/src/types/PoolId.sol";
 import {StateLibrary} from "v4-core/src/libraries/StateLibrary.sol";
 import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
 import {MetaVifiFloatStrategy} from "src/vault/MetaVifiFloatStrategy.sol";
-import {SSAMMHook} from "src/hooks/SSAMMHook.sol";
-import {VarqHook} from "src/hooks/VarqHook.sol";
+import {ssAMMHook} from "src/hooks/ssAMMHook.sol";
+import {VARQHook} from "src/hooks/VARQHook.sol";
 import {ViFiFactory} from "src/ViFiFactory.sol";
 import {VifiGovernance} from "src/VifiGovernance.sol";
 import {VifiKeeper} from "src/VifiKeeper.sol";
@@ -124,7 +124,7 @@ contract SepoliaDeploymentTest is Test {
     MockFiat internal fiat;
     MockAggregator internal feed;
     MockERC4626 internal vault;
-    SSAMMHook internal hook;
+    ssAMMHook internal hook;
 
     bytes32 internal id;
     uint256 internal oR;
@@ -174,7 +174,7 @@ contract SepoliaDeploymentTest is Test {
         );
         // The door is mined with the core's address, then handed to the factory (D108).
         address pm = address(meta.poolManager());
-        (address door, uint256 doorSalt) = Deploy.mineVpammHook(address(this), pm, address(meta), hookSalt);
+        (address door, uint256 doorSalt) = Deploy.minevpAMMHook(address(this), pm, address(meta), hookSalt);
         hookSalt = doorSalt + 1;
         assertEq(address(Deploy.vpammHook(pm, address(meta), bytes32(doorSalt))), door, "the door at the mined salt");
         factory = Deploy.factory(meta, MAX_GAMMA, door);
@@ -226,7 +226,7 @@ contract SepoliaDeploymentTest is Test {
                 ssammA: SSAMM_A,
                 ssammFee: 0,
                 ssammHook: address(hook),
-                varqHook: address(_deployVarqHook()),
+                varqHook: address(_deployVARQHook()),
                 vpammFee: 0,
                 vpammTickSpacing: TICK_SPACING
             })
@@ -235,20 +235,20 @@ contract SepoliaDeploymentTest is Test {
 
     /// @dev One mined hook per currency, against this test contract because under `forge test`
     /// the create really is sent by it — the script path mines against `CREATE2_PROXY`
-    /// instead, and `Deploy.mineSsammHook` takes the deployer as an argument for exactly that
+    /// instead, and `Deploy.minessAMMHook` takes the deployer as an argument for exactly that
     /// reason.
     /// @dev The currency's VARQ hook (D107), mined the same way against this test contract.
-    function _deployVarqHook() internal returns (VarqHook fresh) {
+    function _deployVARQHook() internal returns (VARQHook fresh) {
         address pm = address(meta.poolManager());
         (address candidate, uint256 salt) =
-            Deploy.mineVarqHook(address(this), pm, address(meta), address(usdc), hookSalt);
+            Deploy.mineVARQHook(address(this), pm, address(meta), address(usdc), hookSalt);
         hookSalt = salt + 1;
         fresh = Deploy.varqHook(pm, address(meta), address(usdc), bytes32(salt));
         assertEq(address(fresh), candidate, "the VARQ hook deployed at the mined salt");
     }
 
-    function _deployHookFor(uint256 a) internal returns (SSAMMHook fresh) {
-        (address candidate, uint256 salt) = Deploy.mineSsammHook(address(this), a, 7 days, hookSalt);
+    function _deployHookFor(uint256 a) internal returns (ssAMMHook fresh) {
+        (address candidate, uint256 salt) = Deploy.minessAMMHook(address(this), a, 7 days, hookSalt);
         hookSalt = salt + 1;
         fresh = Deploy.ssammHook(a, 7 days, bytes32(salt));
         assertEq(address(fresh), candidate, "the hook deployed at the mined salt");

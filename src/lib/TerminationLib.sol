@@ -9,7 +9,7 @@ import {IMetaVifi} from "src/interfaces/IMetaVifi.sol";
 import {AirlockLib} from "src/lib/AirlockLib.sol";
 import {CoreLib} from "src/lib/CoreLib.sol";
 import {Currency as V4Currency} from "v4-core/src/types/Currency.sol";
-import {MetaVifi, USDC_TO_WAD, ISsammHook} from "src/MetaVifi.sol";
+import {MetaVifi, USDC_TO_WAD, IssAMMHook} from "src/MetaVifi.sol";
 
 /// @notice CANON'S THEOREM 2 (`core-maths.md:848`), the terminal edge and everything that hangs
 /// off it, moved out of `MetaVifi` and reached by `DELEGATECALL`.
@@ -66,7 +66,7 @@ library TerminationLib {
     {
         MetaVifi.Currency storage c = CoreLib.currency(currencies, id);
 
-        usdcOut = ISsammHook(address(c.ssammKey.hooks)).settleRent(holder);
+        usdcOut = IssAMMHook(address(c.ssammKey.hooks)).settleRent(holder);
         if (usdcOut > c.bU) usdcOut = c.bU;
         c.bU -= usdcOut;
 
@@ -183,7 +183,7 @@ library TerminationLib {
         uint256 wF = c.ft.totalSupply() - yF - c.zF;
         if (wF == 0) return type(uint256).max;
 
-        ISsammHook hook = ISsammHook(address(c.ssammKey.hooks));
+        IssAMMHook hook = IssAMMHook(address(c.ssammKey.hooks));
         (uint256 r0, uint256 r1) = hook.reserves();
         (uint256 s0, uint256 s1) = hook.wadScales();
         bool ftIsCurrency0 = V4Currency.unwrap(c.ssammKey.currency0) == address(c.ft);
@@ -218,7 +218,7 @@ library TerminationLib {
         c.terminated = true;
 
         // === LEG 1: the balanced pull, unbounded. The whole position, at the live price.
-        (uint256 rGot, uint256 fGot) = AirlockLib.pullVpamm(poolManager, c, xR);
+        (uint256 rGot, uint256 fGot) = AirlockLib.pullvpAMM(poolManager, c, xR);
         c.zR += rGot;
         c.zF += fGot;
 

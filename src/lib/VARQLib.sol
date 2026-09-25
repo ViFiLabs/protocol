@@ -9,7 +9,7 @@ import {BalanceDelta} from "v4-core/src/types/BalanceDelta.sol";
 import {Currency as V4Currency} from "v4-core/src/types/Currency.sol";
 import {TickMath} from "v4-core/src/libraries/TickMath.sol";
 import {MetaVifi} from "src/MetaVifi.sol";
-import {IVarqCallback} from "src/interfaces/IVarqCallback.sol";
+import {IVARQCallback} from "src/interfaces/IVARQCallback.sol";
 
 /// @notice The vpAMM legs of VARQ's two swaps, run as MetaVifi inside the caller's lock. The
 /// expansion sells the R it just minted for F; the contraction buys back exactly the R its exit
@@ -21,7 +21,7 @@ import {IVarqCallback} from "src/interfaces/IVarqCallback.sol";
 /// (D105).
 /// @dev They replace the two executors `ViFiRouter` used to run for the core behind its own unlock.
 /// The fill assertions and the price limit carry over unchanged.
-library VarqLib {
+library VARQLib {
     using SafeERC20 for IERC20;
 
     error IncompleteFill(uint256 filled, uint256 requested);
@@ -93,14 +93,14 @@ library VarqLib {
         poolManager.take(V4Currency.wrap(address(c.rt)), address(this), rOut);
     }
 
-    /// @notice Asks the swap's caller for `owed` of `token` through `IVarqCallback`, and checks the
+    /// @notice Asks the swap's caller for `owed` of `token` through `IVARQCallback`, and checks the
     /// core's own balance rose by at least that much (D105).
     /// @dev The v3 swap-callback pattern: v4 cannot debit another address's balance, so the caller
     /// translates to v4 balances, not the core. A `DELEGATECALL` keeps `msg.sender`, so the callback
     /// reaches the core's caller, and `address(this)` is the core.
     function collect(IERC20 token, bytes32 id, uint256 owed, bytes calldata data) external {
         uint256 before = token.balanceOf(address(this));
-        IVarqCallback(msg.sender).varqCallback(id, address(token), owed, data);
+        IVARQCallback(msg.sender).varqCallback(id, address(token), owed, data);
         uint256 received = token.balanceOf(address(this)) - before;
         if (received < owed) revert MetaVifi.UnderPaid(address(token), received, owed);
     }

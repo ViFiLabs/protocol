@@ -7,7 +7,7 @@ import {MetaVifiHarness} from "./MetaVifiHarness.sol";
 import {Addresses} from "src/utils/Addresses.sol";
 import {MetaVifi} from "src/MetaVifi.sol";
 import {ViFiFactory} from "src/ViFiFactory.sol";
-import {SSAMMHook} from "src/hooks/SSAMMHook.sol";
+import {ssAMMHook} from "src/hooks/ssAMMHook.sol";
 import {ExitMath} from "src/math/ExitMath.sol";
 import {ChainlinkRateSource} from "src/oracle/ChainlinkRateSource.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
@@ -38,7 +38,7 @@ import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
 contract DepthTest is ForkFixture {
     MetaVifiHarness internal meta;
     ViFiFactory internal factory;
-    SSAMMHook internal hook;
+    ssAMMHook internal hook;
     address internal rateSource;
 
     /// @dev A funded caller for `exposed_mint`, which is what parks R here; nothing in this suite
@@ -108,7 +108,7 @@ contract DepthTest is ForkFixture {
                 ssammA: SSAMM_A,
                 ssammFee: SSAMM_FEE,
                 ssammHook: address(hook),
-                varqHook: address(_deployVarqHookFor()),
+                varqHook: address(_deployVARQHookFor()),
                 vpammFee: VPAMM_FEE,
                 vpammTickSpacing: VPAMM_TICK_SPACING
             })
@@ -560,7 +560,7 @@ contract DepthTest is ForkFixture {
     /// @dev Canon's EMPTY-SLICE BOUNDARY (`:406`): "the balanced push is zero and the entire
     /// mint stays parked; P7 does not revert and never opens a pool". A P7 that cannot afford
     /// a unit of liquidity is a no-op, not a failure -- the opposite rule to
-    /// `_mintVpamm`'s `NoLiquidityMinted`, which refuses a GENESIS that deployed nothing.
+    /// `_mintvpAMM`'s `NoLiquidityMinted`, which refuses a GENESIS that deployed nothing.
     function test_addDepth_ofNothingIsANoOp() public {
         bytes32 id = _genesis();
         MetaVifi.Currency memory before = meta.currency(id);

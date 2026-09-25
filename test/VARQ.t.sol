@@ -7,12 +7,12 @@ import {OutsiderSwapper} from "./OutsiderSwapper.sol";
 import {Addresses} from "src/utils/Addresses.sol";
 import {MetaVifi, USDC_TO_WAD} from "src/MetaVifi.sol";
 import {ViFiFactory} from "src/ViFiFactory.sol";
-import {SSAMMHook} from "src/hooks/SSAMMHook.sol";
+import {ssAMMHook} from "src/hooks/ssAMMHook.sol";
 import {ERC4626Adapter} from "src/ayc/ERC4626Adapter.sol";
 import {ChainlinkRateSource} from "src/oracle/ChainlinkRateSource.sol";
 import {GenesisMath} from "src/math/GenesisMath.sol";
-import {VarqMath} from "src/math/VarqMath.sol";
-import {VarqLib} from "src/lib/VarqLib.sol";
+import {VARQMath} from "src/math/VARQMath.sol";
+import {VARQLib} from "src/lib/VARQLib.sol";
 import {MetaVifiFloatStrategy} from "src/vault/MetaVifiFloatStrategy.sol";
 import {IRateSource} from "src/interfaces/IRateSource.sol";
 import {IStrategy} from "@yearn/interfaces/IStrategy.sol";
@@ -77,12 +77,12 @@ contract DepositPayer is CoreCaller {
     }
 }
 
-/// @notice Runs `VarqLib`'s two swap legs directly, inside its own lock, over a copy of a
+/// @notice Runs `VARQLib`'s two swap legs directly, inside its own lock, over a copy of a
 /// registered currency's entry. The legs pay from and take to this contract, which is what lets
 /// a test read their outputs without the core's mint and exit wrapped around them.
 /// @dev The entry's vpAMM key is replaced by `vpammKey`, a hookless copy of the pool, because the
 /// vpAMM door (D108) admits only the core and this harness is not the core.
-contract VarqLibHarness is IUnlockCallback {
+contract VARQLibHarness is IUnlockCallback {
     IPoolManager internal immutable i_poolManager;
     MetaVifi.Currency internal c;
 
@@ -101,20 +101,20 @@ contract VarqLibHarness is IUnlockCallback {
     }
 
     function unlockCallback(bytes calldata data) external returns (bytes memory) {
-        require(msg.sender == address(i_poolManager), "VarqLibHarness: not the PoolManager");
+        require(msg.sender == address(i_poolManager), "VARQLibHarness: not the PoolManager");
         (bool forward, uint256 amount, uint256 maxFIn) = abi.decode(data, (bool, uint256, uint256));
         return abi.encode(
             forward
-                ? VarqLib.swapRForF(i_poolManager, c, amount)
-                : VarqLib.swapFForRExactOut(i_poolManager, c, amount, maxFIn)
+                ? VARQLib.swapRForF(i_poolManager, c, amount)
+                : VARQLib.swapFForRExactOut(i_poolManager, c, amount, maxFIn)
         );
     }
 }
 
 /// @notice The permissionless swap core (D105, D106, D110, D111, D119): `expansion` and
 /// `contraction` run inside the caller's lock, swap the vpAMM as the core, and collect payment
-/// through `IVarqCallback`.
-contract VarqTest is ForkFixture {
+/// through `IVARQCallback`.
+contract VARQTest is ForkFixture {
     using PoolIdLibrary for PoolKey;
     using StateLibrary for IPoolManager;
 
@@ -128,7 +128,7 @@ contract VarqTest is ForkFixture {
 
     MetaVifi internal core;
     ViFiFactory internal factory;
-    SSAMMHook internal hook;
+    ssAMMHook internal hook;
     ERC4626Adapter internal adapter;
     CallbackCaller internal caller;
     CallbackCaller internal shortCaller;
@@ -170,7 +170,7 @@ contract VarqTest is ForkFixture {
                 ssammA: SSAMM_A,
                 ssammFee: 0,
                 ssammHook: address(hook),
-                varqHook: address(_deployVarqHookFor()),
+                varqHook: address(_deployVARQHookFor()),
                 vpammFee: 0,
                 vpammTickSpacing: 60
             })
@@ -238,7 +238,7 @@ contract VarqTest is ForkFixture {
     }
 
     function test_expansion_exactOutIsNotImplemented() public {
-        vm.expectRevert(VarqMath.NotImplemented.selector);
+        vm.expectRevert(VARQMath.NotImplemented.selector);
         caller.expand(id, int256(1e18), alice);
     }
 
@@ -255,7 +255,7 @@ contract VarqTest is ForkFixture {
     /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
 
     function test_contraction_exactOutIsNotImplemented() public {
-        vm.expectRevert(VarqMath.NotImplemented.selector);
+        vm.expectRevert(VARQMath.NotImplemented.selector);
         caller.contract_(id, int256(1e6), alice);
     }
 
@@ -493,7 +493,7 @@ contract VarqTest is ForkFixture {
     }
 
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
-    /*                    VarqLib's swap legs                     */
+    /*                    VARQLib's swap legs                     */
     /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
 
     /// @dev The vpAMM's `(X_R, Y_F)`, read off the core's full-range position independently of
@@ -514,7 +514,7 @@ contract VarqTest is ForkFixture {
 
     /// @dev The harness swaps a hookless copy of the vpAMM, opened at the same price with the same
     /// liquidity as the core's position, so its reserves are the ones `_reserves` reads.
-    function _harness() internal returns (VarqLibHarness h) {
+    function _harness() internal returns (VARQLibHarness h) {
         MetaVifi.Currency memory c = core.currency(id);
         IPoolManager pm = IPoolManager(Addresses.POOL_MANAGER);
         (uint160 sqrtPriceX96,,,) = pm.getSlot0(c.vpammKey.toId());
@@ -527,7 +527,7 @@ contract VarqTest is ForkFixture {
         deal(address(c.ft), address(lp_), 100_000_000e18);
         lp_.addLiquidity(bare, liquidity);
 
-        h = new VarqLibHarness(pm, core, id, bare);
+        h = new VARQLibHarness(pm, core, id, bare);
         deal(address(c.rt), address(h), 1_000e18);
         deal(address(c.ft), address(h), 1_000_000e18);
     }
@@ -535,7 +535,7 @@ contract VarqTest is ForkFixture {
     /// @dev Canon's P1 swap leg, `Delta^swap_F = Y_F * Delta_R / (X_R + Delta_R)`, to within v4's
     /// Q96 rounding; and the leg's balances net out on the payer.
     function test_varqLib_swapRForFPaysTheConstantProductOutput() public {
-        VarqLibHarness h = _harness();
+        VARQLibHarness h = _harness();
         MetaVifi.Currency memory c = core.currency(id);
         (uint256 xR, uint256 yF) = _reserves();
         uint256 rIn = 10e18;
@@ -550,7 +550,7 @@ contract VarqTest is ForkFixture {
     }
 
     function test_varqLib_swapFForRExactOutDeliversExactlyROut() public {
-        VarqLibHarness h = _harness();
+        VARQLibHarness h = _harness();
         MetaVifi.Currency memory c = core.currency(id);
         (uint256 xR, uint256 yF) = _reserves();
         uint256 rOut = 10e18;
@@ -566,13 +566,13 @@ contract VarqTest is ForkFixture {
 
     /// @dev `maxFIn` is inclusive: the swap's own cost passes, one unit under it reverts by name.
     function test_varqLib_maxFInIsAnInclusiveCeiling() public {
-        VarqLibHarness h = _harness();
+        VARQLibHarness h = _harness();
         uint256 rOut = 10e18;
         uint256 snap = vm.snapshotState();
         uint256 fIn = h.swapFForRExactOut(rOut, type(uint256).max);
         vm.revertToState(snap);
 
-        vm.expectRevert(abi.encodeWithSelector(VarqLib.MaxFInExceeded.selector, fIn, fIn - 1));
+        vm.expectRevert(abi.encodeWithSelector(VARQLib.MaxFInExceeded.selector, fIn, fIn - 1));
         h.swapFForRExactOut(rOut, fIn - 1);
 
         assertEq(h.swapFForRExactOut(rOut, fIn), fIn, "exactly the ceiling passes");
@@ -582,7 +582,7 @@ contract VarqTest is ForkFixture {
 /// @notice D105's payment check cannot be satisfied by routing the payment into the float:
 /// `putFloat` shares the swap's transient reentrancy guard, so a callback that deposits into the
 /// float strategy reverts instead of buying FT with dollars booked to `aU`.
-contract VarqFloatReentryTest is ForkFixture {
+contract VARQFloatReentryTest is ForkFixture {
     MetaVifi internal core;
     ViFiFactory internal factory;
     IStrategy internal strategy;
@@ -602,7 +602,7 @@ contract VarqFloatReentryTest is ForkFixture {
         IERC20(Addresses.USDC).approve(address(strategy), 200_000e6);
         strategy.deposit(200_000e6, lp);
         vm.stopPrank();
-        SSAMMHook hook = _deployHookFor(1_000);
+        ssAMMHook hook = _deployHookFor(1_000);
         id = keeper.createCurrency(
             ViFiFactory.CurrencyParams({
                 code: "NGN",
@@ -618,7 +618,7 @@ contract VarqFloatReentryTest is ForkFixture {
                 ssammA: 1_000,
                 ssammFee: 0,
                 ssammHook: address(hook),
-                varqHook: address(_deployVarqHookFor()),
+                varqHook: address(_deployVARQHookFor()),
                 vpammFee: 0,
                 vpammTickSpacing: 60
             })

@@ -6,7 +6,7 @@ import {Addresses} from "src/utils/Addresses.sol";
 import {MetaVifi} from "src/MetaVifi.sol";
 import {MetaVifiHarness} from "./MetaVifiHarness.sol";
 import {ViFiFactory} from "src/ViFiFactory.sol";
-import {SSAMMHook} from "src/hooks/SSAMMHook.sol";
+import {ssAMMHook} from "src/hooks/ssAMMHook.sol";
 import {GenesisMath} from "src/math/GenesisMath.sol";
 import {ChainlinkRateSource} from "src/oracle/ChainlinkRateSource.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
@@ -30,7 +30,7 @@ import {HookMiner} from "v4-periphery/test/shared/HookMiner.sol";
 contract MintTest is ForkFixture {
     MetaVifiHarness internal meta;
     ViFiFactory internal factory;
-    SSAMMHook internal hook;
+    ssAMMHook internal hook;
     address internal rateSource;
 
     /// @dev A dedicated actor, and deliberately NOT `lp`: `lp` is this fixture's float
@@ -119,7 +119,7 @@ contract MintTest is ForkFixture {
                 ssammA: SSAMM_A,
                 ssammFee: SSAMM_FEE,
                 ssammHook: address(hook),
-                varqHook: address(_deployVarqHookFor()),
+                varqHook: address(_deployVARQHookFor()),
                 vpammFee: VPAMM_FEE,
                 vpammTickSpacing: VPAMM_TICK_SPACING
             })

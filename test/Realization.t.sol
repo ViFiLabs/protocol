@@ -10,7 +10,7 @@ import {MetaVifiHarness} from "./MetaVifiHarness.sol";
 import {ERC4626Adapter} from "src/ayc/ERC4626Adapter.sol";
 import {ViFiFactory} from "src/ViFiFactory.sol";
 import {TestSwapper} from "./TestSwapper.sol";
-import {SSAMMHook} from "src/hooks/SSAMMHook.sol";
+import {ssAMMHook} from "src/hooks/ssAMMHook.sol";
 import {ChainlinkRateSource} from "src/oracle/ChainlinkRateSource.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {IERC4626} from "@openzeppelin/contracts/interfaces/IERC4626.sol";
@@ -132,7 +132,7 @@ contract RealizationTest is ForkFixture {
     /// @dev The residual `test_realizationShare_isWhatTheDriverDemandsToTheUnit` runs at, USD
     /// 6 dp. It is chosen SMALL for one structural reason: at 12,000 dollars every VFE's share
     /// stays under its own parked book (`3,309 < 3,988` binds first), so every pull is
-    /// parked-only, `_pullVpamm` is never called, and there is NO v4 rounding anywhere in the
+    /// parked-only, `_pullvpAMM` is never called, and there is NO v4 rounding anywhere in the
     /// transaction. That is what lets that test assert to the unit with no tolerance at all.
     uint256 internal constant UNMET_3 = 12_000e6;
 
@@ -145,7 +145,7 @@ contract RealizationTest is ForkFixture {
     ERC4626Adapter internal adapter;
     ViFiFactory internal factory;
     TestSwapper internal router;
-    SSAMMHook internal hook;
+    ssAMMHook internal hook;
     address internal rateSource;
 
     function setUp() public override {
@@ -189,7 +189,7 @@ contract RealizationTest is ForkFixture {
                 ssammA: SSAMM_A,
                 ssammFee: 0,
                 ssammHook: address(hook),
-                varqHook: address(_deployVarqHookFor()),
+                varqHook: address(_deployVARQHookFor()),
                 vpammFee: 0,
                 vpammTickSpacing: VPAMM_TICK_SPACING
             })
@@ -339,7 +339,7 @@ contract RealizationTest is ForkFixture {
     /// raw 6-dp unit above the gauge, and pins the other side: `MAXIMAL` in the name is that
     /// assertion, not the successful one. It runs first because it changes nothing, and because
     /// `vm.expectRevert` binds to the next call whatever that call is.
-    /// @dev THE ONE-UNIT TOLERANCE IS `_pullVpamm`'s DOCUMENTED FLOOR, not slack. v4 rounds a
+    /// @dev THE ONE-UNIT TOLERANCE IS `_pullvpAMM`'s DOCUMENTED FLOOR, not slack. v4 rounds a
     /// removal DOWN, so the pull delivers `Delta_R` or a wei under it; the request sits exactly on
     /// a 6-dp boundary, so losing that wei drops the raised dollars by one raw unit. `assertLe` is
     /// what pins the direction: P8 may deliver a unit less than the gauge promised, never more.
@@ -991,7 +991,7 @@ contract RealizationTest is ForkFixture {
     /// (1) v4 rounds a pool removal DOWN, so any pull that reaches the pool raises a wei less
     /// than it demanded and the outcome stops equalling the demand. `UNMET_3` is sized so every
     /// share stays under its own parked book -- `GHS` binds first at `3,309 < 3,988` -- and a
-    /// parked-only pull exercises the request exactly, with `_pullVpamm` never called.
+    /// parked-only pull exercises the request exactly, with `_pullvpAMM` never called.
     /// (2) The sweep adds pass 0's flooring remainder to ONE VFE, and `_absorbStage`'s rule puts
     /// it on the first in registration order. So `NGN`'s draw is its share PLUS that remainder,
     /// and the remainder is computed here from the view's own three figures rather than

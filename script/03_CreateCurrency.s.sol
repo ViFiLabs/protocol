@@ -6,8 +6,8 @@ import {console} from "@forge-std/console.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {Addresses} from "src/utils/Addresses.sol";
 import {ChainlinkRateSource} from "src/oracle/ChainlinkRateSource.sol";
-import {SSAMMHook} from "src/hooks/SSAMMHook.sol";
-import {VarqHook} from "src/hooks/VarqHook.sol";
+import {ssAMMHook} from "src/hooks/ssAMMHook.sol";
+import {VARQHook} from "src/hooks/VARQHook.sol";
 import {MetaVifi} from "src/MetaVifi.sol";
 import {ViFiFactory} from "src/ViFiFactory.sol";
 import {VifiKeeper} from "src/VifiKeeper.sol";
@@ -38,7 +38,7 @@ import {Deploy} from "script/helpers/Deploy.sol";
 /// 4. `new ChainlinkRateSource(oracle, maxAge)` — this is where `p.rateSource` comes from, and
 ///    why it is an argument to the resolver rather than a TOML key. `maxAge` is canon's
 ///    `tau_stale` out of `[oracle]`, 72h by default (D79).
-/// 5. `new SSAMMHook{salt: ...}(POOL_MANAGER, A^ss, tau)` and `new VarqHook{salt:
+/// 5. `new ssAMMHook{salt: ...}(POOL_MANAGER, A^ss, tau)` and `new VARQHook{salt:
 ///    ...}(POOL_MANAGER, core, usdc)`, each at its mined salt. `tau` is `[currency.ssamm]
 ///    commitment_lock` (D117); `Deploy.resolveCommitmentLock` refuses anything under canon's
 ///    one-day floor before either mine runs.
@@ -47,20 +47,20 @@ import {Deploy} from "script/helpers/Deploy.sol";
 ///
 /// # THE HOOK: WHY IT IS MINED, AND THE DEPLOYER-IDENTITY TRAP
 ///
-/// A v4 hook's permissions ARE the bottom 14 bits of its address, so `SSAMMHook` only
+/// A v4 hook's permissions ARE the bottom 14 bits of its address, so `ssAMMHook` only
 /// exists at a CREATE2 salt found by search — and since `BaseCustomAccounting` binds ONE
 /// `PoolKey` one-shot, every currency needs its own. The search must hash the exact
 /// constructor arguments it deploys with, which is why both halves live in `Deploy`
-/// (`mineSsammHook` / `ssammHook`) rather than being spelled out here and in the fixture
+/// (`minessAMMHook` / `ssammHook`) rather than being spelled out here and in the fixture
 /// separately: `A^ss` is part of the initcode, so a salt found for one amplification is
 /// worthless for another.
 ///
-/// **`Deploy.mineSsammHook` is handed `Addresses.CREATE2_PROXY`, not `msg.sender` and not
+/// **`Deploy.minessAMMHook` is handed `Addresses.CREATE2_PROXY`, not `msg.sender` and not
 /// this script.** CREATE2 hashes the deployer's address, and inside a broadcast forge routes
 /// `new X{salt: ...}` through the canonical deterministic-deployment proxy — unlike
 /// `test/ForkFixture._deployHookFor`, which mines against the test contract because under
 /// `forge test` the create really is sent by it. The proxy path is driven against the real
-/// proxy on a fork in `test/SsammHook.t.sol`
+/// proxy on a fork in `test/ssAMMHook.t.sol`
 /// (`test_constructor_deploysThroughTheCanonicalCreate2Proxy`).
 ///
 /// NOTHING HERE ASSERTS THAT THE HOOK LANDED ON THE MINED ADDRESS, and that is deliberate
@@ -129,7 +129,7 @@ import {Deploy} from "script/helpers/Deploy.sol";
 /// # Libraries
 ///
 /// This script embeds no `MetaVifi` creation code, and `ViFiFactory`, `FT`, `RT`,
-/// `SSAMMHook`, `VarqHook` and `ChainlinkRateSource` all link against nothing. Forge deploys no
+/// `ssAMMHook`, `VARQHook` and `ChainlinkRateSource` all link against nothing. Forge deploys no
 /// libraries for it. It does CREATE2 through `Addresses.CREATE2_PROXY` for both hooks, which is
 /// unrelated to library linking.
 contract CreateCurrency is Script {
@@ -181,7 +181,7 @@ contract CreateCurrency is Script {
         _logCurrency(preview, owner, address(factory), oracle, currencyConfigPath);
 
         uint256 tau = Deploy.resolveCommitmentLock(currencyToml);
-        (address minedHook, uint256 salt) = Deploy.mineSsammHook(Addresses.CREATE2_PROXY, preview.ssammA, tau, 0);
+        (address minedHook, uint256 salt) = Deploy.minessAMMHook(Addresses.CREATE2_PROXY, preview.ssammA, tau, 0);
         console.log("--- mined ssAMM hook ---");
         console.log("deployer (CREATE2): %s", Addresses.CREATE2_PROXY);
         console.log("salt:               %s", salt);
@@ -190,16 +190,16 @@ contract CreateCurrency is Script {
         // The VARQ hook (D107) names the core and USDC in its constructor, so it is mined against
         // the keeper's own core.
         address pm = address(core.poolManager());
-        (address minedVarq, uint256 varqSalt) =
-            Deploy.mineVarqHook(Addresses.CREATE2_PROXY, pm, address(core), address(core.usdc()), 0);
+        (address minedVARQ, uint256 varqSalt) =
+            Deploy.mineVARQHook(Addresses.CREATE2_PROXY, pm, address(core), address(core.usdc()), 0);
         console.log("--- mined VARQ hook ---");
         console.log("salt:               %s", varqSalt);
-        console.log("address:            %s", minedVarq);
+        console.log("address:            %s", minedVARQ);
 
         vm.startBroadcast(owner);
         ChainlinkRateSource rateSource = Deploy.rateSource(oracle, oracleMaxAge);
-        SSAMMHook hook = Deploy.ssammHook(preview.ssammA, tau, bytes32(salt));
-        VarqHook varqHook = Deploy.varqHook(pm, address(core), address(core.usdc()), bytes32(varqSalt));
+        ssAMMHook hook = Deploy.ssammHook(preview.ssammA, tau, bytes32(salt));
+        VARQHook varqHook = Deploy.varqHook(pm, address(core), address(core.usdc()), bytes32(varqSalt));
         ViFiFactory.CurrencyParams memory p =
             Deploy.resolveCurrency(currencyToml, block.chainid, address(rateSource), address(hook), address(varqHook));
 
@@ -217,8 +217,8 @@ contract CreateCurrency is Script {
 
         console.log("ChainlinkRateSource: %s", address(rateSource));
         console.log("  O_R now (WAD):     %s", rateSource.rate());
-        console.log("SSAMMHook:           %s", address(hook));
-        console.log("VarqHook:            %s", address(varqHook));
+        console.log("ssAMMHook:           %s", address(hook));
+        console.log("VARQHook:            %s", address(varqHook));
         console.log("currency id:         %s", vm.toString(id));
         console.log("  FT / RT: see broadcast/.../run-latest.json additionalContracts");
 

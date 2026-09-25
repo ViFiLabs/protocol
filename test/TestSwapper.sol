@@ -12,7 +12,7 @@ import {Currency as V4Currency} from "v4-core/src/types/Currency.sol";
 import {TickMath} from "v4-core/src/libraries/TickMath.sol";
 import {TransientStateLibrary} from "v4-core/src/libraries/TransientStateLibrary.sol";
 import {MetaVifi} from "src/MetaVifi.sol";
-import {IVarqCallback} from "src/interfaces/IVarqCallback.sol";
+import {IVARQCallback} from "src/interfaces/IVARQCallback.sol";
 
 /// @notice Test-only stand-in for a v4 router that trades VARQ through the pools alone. It unlocks
 /// the PoolManager and swaps the currency's VARQ pool (D107), and the ssAMM for the composed
@@ -159,7 +159,7 @@ contract TestSwapper is IUnlockCallback {
 /// `MetaVifi.expansion` or `contraction` directly inside its lock, and pays the core in
 /// `varqCallback` by plain transfer. The core's callback contract is tested through it; routes go
 /// through `TestSwapper` and the pool.
-contract CoreCaller is IUnlockCallback, IVarqCallback {
+contract CoreCaller is IUnlockCallback, IVARQCallback {
     using SafeERC20 for IERC20;
 
     IPoolManager internal immutable poolManager;

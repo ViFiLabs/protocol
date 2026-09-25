@@ -11,9 +11,9 @@ import {GenesisMath} from "src/math/GenesisMath.sol";
 import {SUSDS_MAX_PREMIUM_BPS} from "src/ayc/SusdsAdapter.sol";
 import {MetaVifi, USDC_TO_WAD} from "src/MetaVifi.sol";
 import {MetaVifiFloatStrategy} from "src/vault/MetaVifiFloatStrategy.sol";
-import {SSAMMHook} from "src/hooks/SSAMMHook.sol";
-import {VarqHook} from "src/hooks/VarqHook.sol";
-import {VpammHook} from "src/hooks/VpammHook.sol";
+import {ssAMMHook} from "src/hooks/ssAMMHook.sol";
+import {VARQHook} from "src/hooks/VARQHook.sol";
+import {vpAMMHook} from "src/hooks/vpAMMHook.sol";
 import {ViFiFactory} from "src/ViFiFactory.sol";
 import {ViFiLens} from "src/ViFiLens.sol";
 import {VifiGovernance} from "src/VifiGovernance.sol";
@@ -22,7 +22,7 @@ import {AirlockLib} from "src/lib/AirlockLib.sol";
 import {GuarantorLib} from "src/lib/GuarantorLib.sol";
 import {OtcLib} from "src/lib/OtcLib.sol";
 import {TerminationLib} from "src/lib/TerminationLib.sol";
-import {VarqLib} from "src/lib/VarqLib.sol";
+import {VARQLib} from "src/lib/VARQLib.sol";
 import {WaterfallLib} from "src/lib/WaterfallLib.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {IERC20Metadata} from "@openzeppelin/contracts/token/ERC20/extensions/IERC20Metadata.sol";
@@ -275,11 +275,11 @@ library Deploy {
 
     /// @notice The ssAMM commitment lock `tau` of whichever VFE `toml` describes, seconds, from
     /// `[currency.ssamm].commitment_lock` (D117).
-    /// @dev Separate from `resolveCurrency` because `tau` is an `SSAMMHook` constructor argument,
+    /// @dev Separate from `resolveCurrency` because `tau` is an `ssAMMHook` constructor argument,
     /// not a registration parameter: the mine needs it before the hook exists.
     /// @dev GUARDED HERE BECAUSE THE DOWNSTREAM REFUSAL COMES TOO LATE. `ViFiFactory.createCurrency`
     /// does refuse a hook under canon's one-day floor by name (`CommitmentLockTooShort`) -- but only
-    /// after `SSAMMHook` has already been mined and deployed at real broadcast cost, since `tau` is
+    /// after `ssAMMHook` has already been mined and deployed at real broadcast cost, since `tau` is
     /// unbounded in the hook's own constructor and the factory reads it back off the deployed hook.
     /// A missing or misspelled key parses to zero, which is exactly the value that would otherwise
     /// burn a mine and a deployment before failing, so this reads and refuses before either runs.
@@ -296,8 +296,8 @@ library Deploy {
     /// number `registerCurrency` is about to mint and keep, not a live re-derivation, so `oR`
     /// should be the rate the registration itself will read (the caller's just-deployed rate
     /// source, before it is spent on anything else).
-    /// @dev THE SCALE IS READ LIVE OFF THE TOKEN, the same call `SSAMMHook.wadScales()` freezes at
-    /// `initialize` (`SSAMMHook.wadScale`'s own doc): `10 ** (18 - decimals())`. This agrees with
+    /// @dev THE SCALE IS READ LIVE OFF THE TOKEN, the same call `ssAMMHook.wadScales()` freezes at
+    /// `initialize` (`ssAMMHook.wadScale`'s own doc): `10 ** (18 - decimals())`. This agrees with
     /// the frozen pair as long as `rwaFiat`'s `decimals()` does not change between this read and
     /// registration, which `checkKeys` (`AirlockLib`) and `wadScale` both already assume.
     function previewSeedRwaAmount(ViFiFactory.CurrencyParams memory p, uint256 oR)
@@ -444,7 +444,7 @@ library Deploy {
         require(address(AirlockLib).code.length > 0, "airlocklib");
         require(address(WaterfallLib).code.length > 0, "waterfalllib");
         require(address(TerminationLib).code.length > 0, "terminationlib");
-        require(address(VarqLib).code.length > 0, "varqlib");
+        require(address(VARQLib).code.length > 0, "varqlib");
         require(address(OtcLib).code.length > 0, "otclib");
         require(address(GuarantorLib).code.length > 0, "guarantorlib");
     }
@@ -492,7 +492,7 @@ library Deploy {
     }
 
     function varqLib() internal pure returns (address) {
-        return address(VarqLib);
+        return address(VARQLib);
     }
 
     function otcLib() internal pure returns (address) {
@@ -788,7 +788,7 @@ library Deploy {
             | Hooks.BEFORE_SWAP_FLAG | Hooks.BEFORE_SWAP_RETURNS_DELTA_FLAG
     );
 
-    /// @dev Iterations one `mineSsammHook` call may spend before giving up. Ten times the
+    /// @dev Iterations one `minessAMMHook` call may spend before giving up. Ten times the
     /// 2^14 expected cost of a single match, so an honest mine never reaches it and a search
     /// that has genuinely gone wrong still terminates.
     uint256 internal constant HOOK_MINE_LIMIT = 163_840;
@@ -802,7 +802,7 @@ library Deploy {
         return address(uint160(uint256(keccak256(abi.encodePacked(bytes1(0xFF), deployer, salt, initcodeHash)))));
     }
 
-    /// @notice Searches for a CREATE2 salt at which `SSAMMHook(poolManager, a)` lands on an
+    /// @notice Searches for a CREATE2 salt at which `ssAMMHook(poolManager, a)` lands on an
     /// address whose bottom 14 bits are exactly `SSAMM_HOOK_FLAGS`.
     /// @dev THE ONE SOURCE OF TRUTH FOR THE MINE, shared by `script/03_CreateCurrency.s.sol`
     /// and by `test/ForkFixture._deployHookFor`. A v4 hook's permissions ARE its address bits,
@@ -813,7 +813,7 @@ library Deploy {
     /// the test contract under `forge test`, but `Addresses.CREATE2_PROXY` inside a
     /// broadcast, where forge routes `new X{salt: ...}` through the canonical
     /// deterministic-deployment proxy (`HookMiner.sol:19`; driven against the real proxy in
-    /// `test/SsammHook.t.sol:test_constructor_deploysThroughTheCanonicalCreate2Proxy`). Get
+    /// `test/ssAMMHook.t.sol:test_constructor_deploysThroughTheCanonicalCreate2Proxy`). Get
     /// it wrong and the hook deploys at an address whose bits are not its permissions, which
     /// `BaseHook`'s constructor refuses outright — loudly, rather than silently.
     /// @dev `a` AND `tau` ARE PART OF THE INITCODE THE MINER HASHES, so two currencies at a
@@ -827,12 +827,12 @@ library Deploy {
     /// `Genesis.t.sol`'s ordering probe, which constructs up to 16 currencies at one `a` in
     /// a single test, really does hit. `startSalt` is what makes the cost linear: a caller
     /// mining repeatedly passes back where the last match left off.
-    function mineSsammHook(address deployer, uint256 a, uint256 tau, uint256 startSalt)
+    function minessAMMHook(address deployer, uint256 a, uint256 tau, uint256 startSalt)
         internal
         view
         returns (address hook, uint256 salt)
     {
-        bytes memory initcode = abi.encodePacked(type(SSAMMHook).creationCode, abi.encode(_poolManager(), a, tau));
+        bytes memory initcode = abi.encodePacked(type(ssAMMHook).creationCode, abi.encode(_poolManager(), a, tau));
         bytes32 initcodeHash = keccak256(initcode);
         for (uint256 i = 0; i < HOOK_MINE_LIMIT; i++) {
             salt = startSalt + i;
@@ -845,33 +845,33 @@ library Deploy {
     }
 
     /// @notice Deploys the ssAMM hook at a mined salt.
-    /// @dev The constructor arguments MUST be the ones `mineSsammHook` hashed or the address
+    /// @dev The constructor arguments MUST be the ones `minessAMMHook` hashed or the address
     /// is not the mined one — which is why both live in this library rather than in each
     /// caller. Nothing asserts the two agree, because nothing needs to: `BaseHook`'s
     /// constructor validates the address it landed on before this function can return.
-    function ssammHook(uint256 a, uint256 tau, bytes32 salt) internal returns (SSAMMHook) {
-        return new SSAMMHook{salt: salt}(IPoolManager(_poolManager()), a, tau);
+    function ssammHook(uint256 a, uint256 tau, bytes32 salt) internal returns (ssAMMHook) {
+        return new ssAMMHook{salt: salt}(IPoolManager(_poolManager()), a, tau);
     }
 
-    /// @notice The four permission bits `VarqHook` declares, restated for the mine for the same
+    /// @notice The four permission bits `VARQHook` declares, restated for the mine for the same
     /// reason as `SSAMM_HOOK_FLAGS`.
     uint160 internal constant VARQ_HOOK_FLAGS = uint160(
         Hooks.BEFORE_INITIALIZE_FLAG | Hooks.BEFORE_ADD_LIQUIDITY_FLAG | Hooks.BEFORE_SWAP_FLAG
             | Hooks.BEFORE_SWAP_RETURNS_DELTA_FLAG
     );
 
-    /// @notice Searches for a CREATE2 salt at which `VarqHook(poolManager, core, usdc)` lands on
+    /// @notice Searches for a CREATE2 salt at which `VARQHook(poolManager, core, usdc)` lands on
     /// an address whose bottom 14 bits are exactly `VARQ_HOOK_FLAGS`.
-    /// @dev `mineSsammHook`'s shape and reasoning: `deployer` is whoever really sends the create,
+    /// @dev `minessAMMHook`'s shape and reasoning: `deployer` is whoever really sends the create,
     /// and `startSalt` resumes a previous mine so repeated mines stay linear. The three constructor
     /// arguments are part of the hashed initcode, so a salt mined for one core is worthless for
     /// another.
-    function mineVarqHook(address deployer, address poolManager, address core, address usdc, uint256 startSalt)
+    function mineVARQHook(address deployer, address poolManager, address core, address usdc, uint256 startSalt)
         internal
         view
         returns (address hook, uint256 salt)
     {
-        bytes memory initcode = abi.encodePacked(type(VarqHook).creationCode, abi.encode(poolManager, core, usdc));
+        bytes memory initcode = abi.encodePacked(type(VARQHook).creationCode, abi.encode(poolManager, core, usdc));
         bytes32 initcodeHash = keccak256(initcode);
         for (uint256 i = 0; i < HOOK_MINE_LIMIT; i++) {
             salt = startSalt + i;
@@ -883,29 +883,29 @@ library Deploy {
         revert("no hook salt in HOOK_MINE_LIMIT");
     }
 
-    /// @notice Deploys a currency's VARQ hook at a salt `mineVarqHook` found for the same three
+    /// @notice Deploys a currency's VARQ hook at a salt `mineVARQHook` found for the same three
     /// arguments. `BaseHook`'s constructor refuses an address whose bits do not match.
-    function varqHook(address poolManager, address core, address usdc, bytes32 salt) internal returns (VarqHook) {
-        return new VarqHook{salt: salt}(IPoolManager(poolManager), MetaVifi(core), IERC20(usdc));
+    function varqHook(address poolManager, address core, address usdc, bytes32 salt) internal returns (VARQHook) {
+        return new VARQHook{salt: salt}(IPoolManager(poolManager), MetaVifi(core), IERC20(usdc));
     }
 
-    /// @notice The four permission bits `VpammHook` declares, restated for the mine for the same
+    /// @notice The four permission bits `vpAMMHook` declares, restated for the mine for the same
     /// reason as `SSAMM_HOOK_FLAGS`.
     uint160 internal constant VPAMM_HOOK_FLAGS = uint160(
         Hooks.BEFORE_INITIALIZE_FLAG | Hooks.BEFORE_ADD_LIQUIDITY_FLAG | Hooks.BEFORE_SWAP_FLAG
             | Hooks.BEFORE_DONATE_FLAG
     );
 
-    /// @notice Searches for a CREATE2 salt at which `VpammHook(poolManager, core)` lands on an
+    /// @notice Searches for a CREATE2 salt at which `vpAMMHook(poolManager, core)` lands on an
     /// address whose bottom 14 bits are exactly `VPAMM_HOOK_FLAGS`.
-    /// @dev `mineVarqHook`'s shape. The door is mined once per core, after the core is deployed
+    /// @dev `mineVARQHook`'s shape. The door is mined once per core, after the core is deployed
     /// and before the factory, which takes the door's address.
-    function mineVpammHook(address deployer, address poolManager, address core, uint256 startSalt)
+    function minevpAMMHook(address deployer, address poolManager, address core, uint256 startSalt)
         internal
         view
         returns (address hook, uint256 salt)
     {
-        bytes memory initcode = abi.encodePacked(type(VpammHook).creationCode, abi.encode(poolManager, core));
+        bytes memory initcode = abi.encodePacked(type(vpAMMHook).creationCode, abi.encode(poolManager, core));
         bytes32 initcodeHash = keccak256(initcode);
         for (uint256 i = 0; i < HOOK_MINE_LIMIT; i++) {
             salt = startSalt + i;
@@ -917,10 +917,10 @@ library Deploy {
         revert("no hook salt in HOOK_MINE_LIMIT");
     }
 
-    /// @notice Deploys the vpAMM door at a salt `mineVpammHook` found for the same two arguments.
+    /// @notice Deploys the vpAMM door at a salt `minevpAMMHook` found for the same two arguments.
     /// `BaseHook`'s constructor refuses an address whose bits do not match.
-    function vpammHook(address poolManager, address core, bytes32 salt) internal returns (VpammHook) {
-        return new VpammHook{salt: salt}(IPoolManager(poolManager), core);
+    function vpammHook(address poolManager, address core, bytes32 salt) internal returns (vpAMMHook) {
+        return new vpAMMHook{salt: salt}(IPoolManager(poolManager), core);
     }
 
     /// @dev The PoolManager a hook binds, refused on a chain with none: a hook mined against

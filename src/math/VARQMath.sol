@@ -4,7 +4,7 @@ pragma solidity 0.8.30;
 /// @notice The exact-out forms of VARQ's two swaps. Both are stubs until the maths team's
 /// derivations land, so an exact-out expansion or contraction reverts by name (D106). Exact-in is
 /// today's maths, unchanged, and does not pass through here.
-library VarqMath {
+library VARQMath {
     error NotImplemented();
 
     /// @notice The USDC an expansion needs to deliver exactly `ftOut` of FT. Not yet derived.

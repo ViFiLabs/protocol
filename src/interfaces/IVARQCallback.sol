@@ -5,7 +5,7 @@ pragma solidity 0.8.30;
 /// caller. The core names what it is owed, asks for it here, and then checks its own balance rose
 /// by that much: the v3 swap-callback pattern, since v4 cannot debit another address's balance
 /// (D105).
-interface IVarqCallback {
+interface IVARQCallback {
     /**
      * @notice Called on `msg.sender` by `MetaVifi.expansion` and `MetaVifi.contraction`. It must
      *         transfer `amountOwed` of `token` to MetaVifi before returning.

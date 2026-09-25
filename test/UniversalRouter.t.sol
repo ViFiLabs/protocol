@@ -5,10 +5,10 @@ import {ForkFixture} from "./ForkFixture.sol";
 import {Addresses} from "src/utils/Addresses.sol";
 import {MetaVifi} from "src/MetaVifi.sol";
 import {ViFiFactory} from "src/ViFiFactory.sol";
-import {VarqHook} from "src/hooks/VarqHook.sol";
+import {VARQHook} from "src/hooks/VARQHook.sol";
 import {ERC4626Adapter} from "src/ayc/ERC4626Adapter.sol";
 import {ChainlinkRateSource} from "src/oracle/ChainlinkRateSource.sol";
-import {VarqMath} from "src/math/VarqMath.sol";
+import {VARQMath} from "src/math/VARQMath.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {PoolKey} from "v4-core/src/types/PoolKey.sol";
 import {Currency as V4Currency} from "v4-core/src/types/Currency.sol";
@@ -58,7 +58,7 @@ contract UniversalRouterTest is ForkFixture {
 
     MetaVifi internal core;
     ViFiFactory internal factory;
-    VarqHook internal varqHook;
+    VARQHook internal varqHook;
     bytes32 internal id;
     address internal alice = makeAddr("alice");
 
@@ -80,7 +80,7 @@ contract UniversalRouterTest is ForkFixture {
         core.putFloat(GENESIS_FLOAT);
         vm.stopPrank();
 
-        varqHook = _deployVarqHookFor(core);
+        varqHook = _deployVARQHookFor(core);
         id = keeper.createCurrency(
             ViFiFactory.CurrencyParams({
                 code: "NGN",
@@ -178,7 +178,7 @@ contract UniversalRouterTest is ForkFixture {
     /// `NotImplemented` in both directions, inside v4's `WrappedError`, as its own
     /// `UnexpectedRevertBytes`.
     function test_quoterExactOutReverts() public {
-        bytes memory stub = _viaVarq(core, id, abi.encodeWithSelector(VarqMath.NotImplemented.selector));
+        bytes memory stub = _viaVARQ(core, id, abi.encodeWithSelector(VARQMath.NotImplemented.selector));
 
         MetaVifi.Currency memory c = core.currency(id);
         // An exact-out path names each hop's INPUT and is walked from the output end: cNGN out of
@@ -221,9 +221,9 @@ contract UniversalRouterTest is ForkFixture {
         MetaVifi.Currency memory c = core.currency(id);
         vm.snapshotValue("MetaVifi bytecode size", address(core).code.length);
         vm.snapshotValue("VifiKeeper bytecode size", address(keeper).code.length);
-        vm.snapshotValue("VarqHook bytecode size", address(varqHook).code.length);
-        vm.snapshotValue("VpammHook bytecode size", address(vpammDoor).code.length);
-        vm.snapshotValue("SSAMMHook bytecode size", address(c.ssammKey.hooks).code.length);
+        vm.snapshotValue("VARQHook bytecode size", address(varqHook).code.length);
+        vm.snapshotValue("vpAMMHook bytecode size", address(vpammDoor).code.length);
+        vm.snapshotValue("ssAMMHook bytecode size", address(c.ssammKey.hooks).code.length);
         vm.snapshotValue("ViFiFactory bytecode size", address(factory).code.length);
     }
 

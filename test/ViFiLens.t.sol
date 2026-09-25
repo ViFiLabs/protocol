@@ -8,7 +8,7 @@ import {Addresses} from "src/utils/Addresses.sol";
 import {ChainlinkRateSource} from "src/oracle/ChainlinkRateSource.sol";
 import {MetaVifi} from "src/MetaVifi.sol";
 import {ViFiFactory} from "src/ViFiFactory.sol";
-import {SSAMMHook} from "src/hooks/SSAMMHook.sol";
+import {ssAMMHook} from "src/hooks/ssAMMHook.sol";
 import {ViFiLens} from "src/ViFiLens.sol";
 import {ViFiLensStorage} from "src/ViFiLensStorage.sol";
 import {IViFiLens} from "src/interfaces/IViFiLens.sol";
@@ -42,7 +42,7 @@ contract ViFiLensTest is ForkFixture {
     // so O_R = 1e26 / 75018 = 1333013410114905755951 and I_R = O_R / 20.
     uint256 internal constant PREMIUM = 66650670505745287797;
 
-    SSAMMHook internal hook;
+    ssAMMHook internal hook;
 
     function setUp() public override {
         super.setUp();
@@ -75,7 +75,7 @@ contract ViFiLensTest is ForkFixture {
             ssammA: SSAMM_A,
             ssammFee: SSAMM_FEE,
             ssammHook: address(hook),
-            varqHook: address(_deployVarqHookFor()),
+            varqHook: address(_deployVARQHookFor()),
             vpammFee: VPAMM_FEE,
             vpammTickSpacing: VPAMM_TICK_SPACING,
             thetaMin: THETA_MIN

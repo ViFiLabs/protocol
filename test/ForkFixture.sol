@@ -10,9 +10,9 @@ import {PoolKey} from "v4-core/src/types/PoolKey.sol";
 import {PoolIdLibrary} from "v4-core/src/types/PoolId.sol";
 import {StateLibrary} from "v4-core/src/libraries/StateLibrary.sol";
 import {MetaVifiHarness} from "./MetaVifiHarness.sol";
-import {SSAMMHook} from "src/hooks/SSAMMHook.sol";
-import {VarqHook} from "src/hooks/VarqHook.sol";
-import {VpammHook} from "src/hooks/VpammHook.sol";
+import {ssAMMHook} from "src/hooks/ssAMMHook.sol";
+import {VARQHook} from "src/hooks/VARQHook.sol";
+import {vpAMMHook} from "src/hooks/vpAMMHook.sol";
 import {VifiGovernance} from "src/VifiGovernance.sol";
 import {VifiKeeper} from "src/VifiKeeper.sol";
 import {ViFiFactory} from "src/ViFiFactory.sol";
@@ -278,8 +278,8 @@ abstract contract ForkFixture is Test {
     /// @dev THE DEPLOYER ARGUMENT IS `address(this)` HERE AND THE CREATE2 PROXY IN A SCRIPT.
     /// CREATE2 hashes the deployer, and under `forge test` the create really is sent by this
     /// contract; inside a broadcast forge routes it through
-    /// `Addresses.CREATE2_PROXY`. `Deploy.mineSsammHook` takes it as an argument rather than
-    /// guessing, and `test/SsammHook.t.sol` drives the proxy path against the real proxy.
+    /// `Addresses.CREATE2_PROXY`. `Deploy.minessAMMHook` takes it as an argument rather than
+    /// guessing, and `test/ssAMMHook.t.sol` drives the proxy path against the real proxy.
     /// @dev `hookSalt` IS A RESUME CURSOR AND IS DELIBERATELY NOT RESET. `HookMiner.find`
     /// restarts at zero on every call and skips matches that already carry code, so mining
     /// the k-th hook of the same `A` rescans the k-1 salts it already used — quadratic, with
@@ -290,7 +290,7 @@ abstract contract ForkFixture is Test {
     /// `createCurrency` needs: the factory binds the hook itself, and a second binding reverts
     /// `AlreadyBound`. A suite that drives a hook with NO core behind it overrides this and calls
     /// `_bindToRentStub` — the hook refuses a share change while unbound, deliberately.
-    function _deployHookFor(uint256 a) internal virtual returns (SSAMMHook fresh) {
+    function _deployHookFor(uint256 a) internal virtual returns (ssAMMHook fresh) {
         return _deployHookFor(a, hookTau);
     }
 
@@ -304,7 +304,7 @@ abstract contract ForkFixture is Test {
     /// release (D117): the state an unseeded genesis used to start in, with `W_F` in the Issuer's
     /// hands, reached the only way it now can be. Warps to the unlock time.
     function _exitGenesisBook(MetaVifi core, bytes32 id) internal {
-        SSAMMHook h = SSAMMHook(address(core.currency(id).ssammKey.hooks));
+        ssAMMHook h = ssAMMHook(address(core.currency(id).ssammKey.hooks));
         uint256 held = h.shares(issuer);
         vm.prank(issuer);
         uint256 unlockAt = keeper.requestRemoveLiquidity(id, held);
@@ -326,24 +326,24 @@ abstract contract ForkFixture is Test {
 
     /// @dev `_deployHookFor` at a commitment lock of the caller's choosing, for the suites that
     /// test `tau` itself.
-    function _deployHookFor(uint256 a, uint256 tau) internal returns (SSAMMHook fresh) {
-        (address candidate, uint256 salt) = Deploy.mineSsammHook(address(this), a, tau, hookSalt);
+    function _deployHookFor(uint256 a, uint256 tau) internal returns (ssAMMHook fresh) {
+        (address candidate, uint256 salt) = Deploy.minessAMMHook(address(this), a, tau, hookSalt);
         hookSalt = salt + 1;
         fresh = Deploy.ssammHook(a, tau, bytes32(salt));
         assertEq(address(fresh), candidate, "the hook deployed at the mined salt");
         // Every currency needs both hooks, so the VARQ hook for the same currency is deployed now
-        // and handed out by `_deployVarqHookFor()` without a call. See that function.
-        if (address(keeper) != address(0)) _stashVarqHook();
+        // and handed out by `_deployVARQHookFor()` without a call. See that function.
+        if (address(keeper) != address(0)) _stashVARQHook();
     }
 
     /// @dev Deploys the next VARQ hook for the current keeper's core ahead of time, so the
-    /// builder that names `_deployVarqHookFor()` after `vm.expectRevert` makes no call.
-    function _stashVarqHook() internal {
-        stashedVarqHook = _deployVarqHookFor(keeper.metaVifi());
+    /// builder that names `_deployVARQHookFor()` after `vm.expectRevert` makes no call.
+    function _stashVARQHook() internal {
+        stashedVARQHook = _deployVARQHookFor(keeper.metaVifi());
         stashedFor = keeper;
     }
 
-    /// @dev One mined `VarqHook` for one currency of `core` (D107), through `Deploy.mineVarqHook`
+    /// @dev One mined `VARQHook` for one currency of `core` (D107), through `Deploy.mineVARQHook`
     /// for `_deployHookFor`'s reason. It resumes from `hookSalt` too: the two hooks search
     /// different initcode, so sharing the cursor only skips salts, never repeats a match.
     /// @dev IT LEAVES THE HOOK UNBOUND: the factory initializes its pool and binds the id. The
@@ -354,20 +354,20 @@ abstract contract ForkFixture is Test {
     /// create; a deployment there would take the expectation. So `_deployHookFor` deploys the
     /// VARQ hook beside the ssAMM hook it mines, and this returns that one when it was deployed
     /// for the current keeper, deploying only when none is waiting.
-    function _deployVarqHookFor() internal returns (VarqHook fresh) {
-        if (address(stashedVarqHook) != address(0) && stashedFor == keeper) {
-            fresh = stashedVarqHook;
-            stashedVarqHook = VarqHook(address(0));
+    function _deployVARQHookFor() internal returns (VARQHook fresh) {
+        if (address(stashedVARQHook) != address(0) && stashedFor == keeper) {
+            fresh = stashedVARQHook;
+            stashedVARQHook = VARQHook(address(0));
             return fresh;
         }
-        return _deployVarqHookFor(keeper.metaVifi());
+        return _deployVARQHookFor(keeper.metaVifi());
     }
 
-    VarqHook internal stashedVarqHook;
+    VARQHook internal stashedVARQHook;
     VifiKeeper internal stashedFor;
 
-    function _deployVarqHookFor(MetaVifi core) internal returns (VarqHook fresh) {
-        (address candidate, uint256 salt) = Deploy.mineVarqHook(
+    function _deployVARQHookFor(MetaVifi core) internal returns (VARQHook fresh) {
+        (address candidate, uint256 salt) = Deploy.mineVARQHook(
             address(this), address(core.poolManager()), address(core), address(core.usdc()), hookSalt
         );
         hookSalt = salt + 1;
@@ -376,20 +376,20 @@ abstract contract ForkFixture is Test {
     }
 
     /// @notice The vpAMM door of the most recent factory `_deployFactory` built.
-    VpammHook internal vpammDoor;
+    vpAMMHook internal vpammDoor;
 
     /// @dev The production deploy order (D108): the core exists, the door is mined with its
     /// address, and the factory takes the door. Every suite builds its factory here.
     function _deployFactory(MetaVifi core) internal returns (ViFiFactory) {
-        vpammDoor = _deployVpammHookFor(core);
+        vpammDoor = _deployvpAMMHookFor(core);
         return new ViFiFactory(core, MAX_GAMMA, address(vpammDoor));
     }
 
-    /// @dev One mined `VpammHook` for `core`, through `Deploy.mineVpammHook`, resuming from
+    /// @dev One mined `vpAMMHook` for `core`, through `Deploy.minevpAMMHook`, resuming from
     /// `hookSalt` for `_deployHookFor`'s reason.
-    function _deployVpammHookFor(MetaVifi core) internal returns (VpammHook fresh) {
+    function _deployvpAMMHookFor(MetaVifi core) internal returns (vpAMMHook fresh) {
         address pm = address(core.poolManager());
-        (address candidate, uint256 salt) = Deploy.mineVpammHook(address(this), pm, address(core), hookSalt);
+        (address candidate, uint256 salt) = Deploy.minevpAMMHook(address(this), pm, address(core), hookSalt);
         hookSalt = salt + 1;
         fresh = Deploy.vpammHook(pm, address(core), bytes32(salt));
         assertEq(address(fresh), candidate, "the vpAMM door deployed at the mined salt");
@@ -397,7 +397,7 @@ abstract contract ForkFixture is Test {
 
     /// @dev A core refusal as a swap through `id`'s VARQ pool surfaces it: v4 re-throws the
     /// hook's revert inside `WrappedError`, naming the hook and `beforeSwap`.
-    function _viaVarq(MetaVifi core, bytes32 id, bytes memory inner) internal view returns (bytes memory) {
+    function _viaVARQ(MetaVifi core, bytes32 id, bytes memory inner) internal view returns (bytes memory) {
         return abi.encodeWithSelector(
             CustomRevert.WrappedError.selector,
             address(core.currency(id).varqKey.hooks),
@@ -423,7 +423,7 @@ abstract contract ForkFixture is Test {
     /// its liquidity doors from its core alone (D115) and checkpoints canon's per-holder rent debt
     /// against the core's accumulator on every share change. Production binds inside
     /// `createCurrency`; a fixture with no core has to say who the core is.
-    function _bindToRentStub(SSAMMHook fresh) internal {
+    function _bindToRentStub(ssAMMHook fresh) internal {
         if (address(rentStub) == address(0)) rentStub = new HookCoreStub(IPoolManager(Addresses.POOL_MANAGER));
         fresh.bindCurrency(address(rentStub), bytes32(0));
     }
@@ -444,7 +444,7 @@ abstract contract ForkFixture is Test {
 }
 
 /// @notice A stand-in core for hook fixtures that have no core at all. It answers the one question
-/// `SSAMMHook` asks of `MetaVifi`, and answers it honestly: a pool with no fee history has an
+/// `ssAMMHook` asks of `MetaVifi`, and answers it honestly: a pool with no fee history has an
 /// accumulator of zero. And it is the caller the hook admits (D115): `run` opens a PoolManager lock
 /// and calls the hook from inside it, as `MetaVifi` does inside VifiKeeper's lock, bubbling any
 /// revert unchanged.

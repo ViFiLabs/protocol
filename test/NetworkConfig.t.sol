@@ -159,14 +159,14 @@ contract NetworkConfigTest is Test {
         wrapper.resolveCurrencyOracle(currencyToml, 31_337);
     }
 
-    /// @dev `tau`, an `SSAMMHook` constructor argument the mine needs before the hook exists
+    /// @dev `tau`, an `ssAMMHook` constructor argument the mine needs before the hook exists
     /// (D117), separate from `resolveCurrency` for that reason.
     function test_resolveCommitmentLock_readsTheConfiguredTau() public view {
         assertEq(wrapper.resolveCommitmentLock(currencyToml), 7 days, "tau from config/ngn.config.toml");
     }
 
     /// @dev Guarded here rather than left to `ViFiFactory`: an under-floor `tau` would still mine
-    /// and deploy a real `SSAMMHook` before `createCurrency` ever reads it back off the hook and
+    /// and deploy a real `ssAMMHook` before `createCurrency` ever reads it back off the hook and
     /// refuses `CommitmentLockTooShort` -- a wasted broadcast this catches one frame earlier.
     function test_resolveCommitmentLock_refusesUnderOneDay() public {
         string memory badToml = "[currency.ssamm]\ncommitment_lock = 3600\n";

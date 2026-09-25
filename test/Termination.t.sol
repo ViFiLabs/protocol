@@ -10,7 +10,7 @@ import {ERC4626Adapter} from "src/ayc/ERC4626Adapter.sol";
 import {ViFiFactory} from "src/ViFiFactory.sol";
 import {TestSwapper} from "./TestSwapper.sol";
 import {VifiKeeper} from "src/VifiKeeper.sol";
-import {SSAMMHook} from "src/hooks/SSAMMHook.sol";
+import {ssAMMHook} from "src/hooks/ssAMMHook.sol";
 import {ChainlinkRateSource} from "src/oracle/ChainlinkRateSource.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {IERC4626} from "@openzeppelin/contracts/interfaces/IERC4626.sol";
@@ -246,7 +246,7 @@ contract TerminationTest is ForkFixture {
     ERC4626Adapter internal adapter;
     ViFiFactory internal factory;
     TestSwapper internal router;
-    SSAMMHook internal hook;
+    ssAMMHook internal hook;
     address internal rateSource;
 
     function setUp() public override {
@@ -328,7 +328,7 @@ contract TerminationTest is ForkFixture {
                 ssammA: SSAMM_A,
                 ssammFee: 0,
                 ssammHook: address(hook),
-                varqHook: address(_deployVarqHookFor()),
+                varqHook: address(_deployVARQHookFor()),
                 vpammFee: 0,
                 vpammTickSpacing: VPAMM_TICK_SPACING
             })
@@ -348,7 +348,7 @@ contract TerminationTest is ForkFixture {
 
         deal(address(c.ft), who, ftAmount);
         fundCNGN(who, fiatAmount);
-        uint256 held = SSAMMHook(address(c.ssammKey.hooks)).shares(who);
+        uint256 held = ssAMMHook(address(c.ssammKey.hooks)).shares(who);
 
         vm.startPrank(who);
         IERC20(address(c.ft)).approve(address(keeper), ftAmount);
@@ -358,7 +358,7 @@ contract TerminationTest is ForkFixture {
         lastAddGas = gasBefore - gasleft();
         vm.stopPrank();
 
-        minted = SSAMMHook(address(c.ssammKey.hooks)).shares(who) - held;
+        minted = ssAMMHook(address(c.ssammKey.hooks)).shares(who) - held;
         assertGt(minted, 0, "the deposit minted no shares");
     }
 
@@ -972,7 +972,7 @@ contract TerminationTest is ForkFixture {
     /// to whoever asked first would fail it.
     function test_claimRent_paysProRataOfAccruedRent() public {
         bytes32 id = _terminable();
-        SSAMMHook hookOf = SSAMMHook(address(meta.currency(id).ssammKey.hooks));
+        ssAMMHook hookOf = ssAMMHook(address(meta.currency(id).ssammKey.hooks));
         address second = makeAddr("guarantor2");
         uint256 secondShares = _addGuarantor(id, second, 1e24);
         uint256 issuerShares = hookOf.shares(issuer);
@@ -1001,7 +1001,7 @@ contract TerminationTest is ForkFixture {
     /// @dev THE ACCUMULATOR'S WHOLE REASON: a Guarantor who joins AFTER rent accrued collects none of
     /// it. Without the debt checkpoint at the share change, `g_i * a_B` would hand the late joiner a
     /// pro-rata slice of rent that accrued while they held nothing -- which is the Issuer's money.
-    /// @dev Killed by: dropping the `rentDebtOf` re-base in `SSAMMHook._mint`, which is the shape a
+    /// @dev Killed by: dropping the `rentDebtOf` re-base in `ssAMMHook._mint`, which is the shape a
     /// reader reaching for fewer storage writes will try.
     function test_claimRent_paysALateJoinerNothingForRentAccruedBeforeThem() public {
         bytes32 id = _terminable();
@@ -1027,7 +1027,7 @@ contract TerminationTest is ForkFixture {
         uint256 minted = _addGuarantor(id, g, 1e24);
         _accrueRent(id, MINT_IN);
 
-        SSAMMHook hookOf = SSAMMHook(address(meta.currency(id).ssammKey.hooks));
+        ssAMMHook hookOf = ssAMMHook(address(meta.currency(id).ssammKey.hooks));
         uint256 owed = hookOf.claimableRent(g);
         assertGt(owed, 0, "not vacuous: the exiting Guarantor had earned rent");
 
@@ -1085,7 +1085,7 @@ contract TerminationTest is ForkFixture {
     /// gas -- that would fail on any v4 or fork change and teach nothing -- it is asserting that the
     /// checkpoint stays a fraction of the deposit it rides on.
     /// @dev THE A/B IS NOT IN THIS TEST AND CANNOT BE, because the counterfactual is a DIFFERENT
-    /// BUILD -- one with `_checkpointRent` and the debt write removed from `SSAMMHook._mint` and
+    /// BUILD -- one with `_checkpointRent` and the debt write removed from `ssAMMHook._mint` and
     /// `_burn`. Run in a scratch worktree against this same fork, `--isolate`, on a currency whose
     /// accumulator has already moved:
     ///
@@ -1146,7 +1146,7 @@ contract TerminationTest is ForkFixture {
 
         MetaVifi.Currency memory c = meta.currency(id);
         assertTrue(c.terminated, "not vacuous: the venue really is closed");
-        SSAMMHook hookOf = SSAMMHook(address(c.ssammKey.hooks));
+        ssAMMHook hookOf = ssAMMHook(address(c.ssammKey.hooks));
         uint256 ftBefore = IERC20(address(c.ft)).balanceOf(g);
         uint256 fiatBefore = IERC20(Addresses.CNGN).balanceOf(g);
 
@@ -1174,7 +1174,7 @@ contract TerminationTest is ForkFixture {
         _addGuarantor(id, g, 1e24);
         _accrueRent(id, MINT_IN);
 
-        SSAMMHook hookOf = SSAMMHook(address(meta.currency(id).ssammKey.hooks));
+        ssAMMHook hookOf = ssAMMHook(address(meta.currency(id).ssammKey.hooks));
         _declare(id);
         uint256 owed = hookOf.claimableRent(g);
         assertGt(owed, 0, "not vacuous: the shares had earned rent before the claim");
@@ -1616,7 +1616,7 @@ contract TerminationTest is ForkFixture {
                 ssammA: SSAMM_A,
                 ssammFee: 0,
                 ssammHook: address(hook),
-                varqHook: address(_deployVarqHookFor()),
+                varqHook: address(_deployVARQHookFor()),
                 vpammFee: 0,
                 vpammTickSpacing: VPAMM_TICK_SPACING
             })
@@ -1687,7 +1687,7 @@ contract TerminationTest is ForkFixture {
     /// invariant `S_R = X_R + Z_R` (`:150`) is asserted from outside the contract rather than
     /// trusting the P step inside it.
     /// @dev `pooled` IS DUST, NOT ZERO, AND THE MEASUREMENT IS THE POINT. v4 rounds a removal
-    /// DOWN (`_pullVpamm`: "IT DELIVERS AT MOST `rWanted`, NEVER MORE"), so the last wei of each
+    /// DOWN (`_pullvpAMM`: "IT DELIVERS AT MOST `rWanted`, NEVER MORE"), so the last wei of each
     /// leg cannot be withdrawn. Measured at this fixture: 2 wei of R and 58 wei of F, against a
     /// 6-dp unit of 1e12 wei -- twelve orders below anything a bucket can represent, and still
     /// inside `Z_R`'s own term rather than a third R location.
@@ -2142,7 +2142,7 @@ contract TerminationTest is ForkFixture {
         bytes32 id = _terminated();
         fundUSDC(address(router), MINT_IN);
 
-        vm.expectRevert(_viaVarq(meta, id, abi.encodeWithSelector(MetaVifi.CurrencyTerminated.selector, id)));
+        vm.expectRevert(_viaVARQ(meta, id, abi.encodeWithSelector(MetaVifi.CurrencyTerminated.selector, id)));
         router.expansion(id, MINT_IN, address(this));
     }
 
@@ -2155,7 +2155,7 @@ contract TerminationTest is ForkFixture {
         bytes32 id = _terminated();
         deal(address(meta.currency(id).ft), address(router), 1e18);
 
-        vm.expectRevert(_viaVarq(meta, id, abi.encodeWithSelector(MetaVifi.CurrencyTerminated.selector, id)));
+        vm.expectRevert(_viaVARQ(meta, id, abi.encodeWithSelector(MetaVifi.CurrencyTerminated.selector, id)));
         router.contraction(id, 1e18, address(this));
     }
 
@@ -2187,7 +2187,7 @@ contract TerminationTest is ForkFixture {
 
     /// @dev P8. It is refused even though `terminate` composes the same row internally, and that
     /// is the point of the composition being internal: canon calls the stage "mandatory and
-    /// unvetoable" (`:429`) and gives it `_pullVpamm`/`_burn`, never the caller-facing door, so
+    /// unvetoable" (`:429`) and gives it `_pullvpAMM`/`_burn`, never the caller-facing door, so
     /// shutting the door does not shut the stage.
     function test_removeDepth_refusesATerminatedVfe() public {
         bytes32 id = _terminated();
@@ -2739,13 +2739,13 @@ contract TerminationTest is ForkFixture {
     /// fixture never has to know which leg is which or what the token's decimals are. Genesis seeds
     /// the book at theta = 1, so this is the venue whose depth has drained away under it.
     function _thinTheBook(bytes32 id, uint256 thetaWad) internal {
-        SSAMMHook hook = SSAMMHook(address(meta.currency(id).ssammKey.hooks));
+        ssAMMHook hook = ssAMMHook(address(meta.currency(id).ssammKey.hooks));
         (uint256 r0, uint256 r1) = hook.reserves();
         uint256 standing = meta.theta(id);
 
         vm.mockCall(
             address(hook),
-            abi.encodeWithSelector(SSAMMHook.reserves.selector),
+            abi.encodeWithSelector(ssAMMHook.reserves.selector),
             abi.encode(Math.mulDiv(r0, thetaWad, standing), Math.mulDiv(r1, thetaWad, standing))
         );
     }

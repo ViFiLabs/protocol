@@ -11,7 +11,7 @@ import {ViFiFactory} from "src/ViFiFactory.sol";
 import {MockAggregator} from "src/mocks/MockAggregator.sol";
 import {MockFiat} from "src/mocks/MockFiat.sol";
 import {MockUSDC} from "src/mocks/MockUSDC.sol";
-import {SSAMMHook} from "src/hooks/SSAMMHook.sol";
+import {ssAMMHook} from "src/hooks/ssAMMHook.sol";
 import {Deploy} from "script/helpers/Deploy.sol";
 
 /// @notice The router the live Sepolia deployment was built with. Its source left the tree with
@@ -129,7 +129,7 @@ contract AddCurrencyTest is Test {
         assertEq(address(c.rateSource), COP_RATE_SOURCE, "rate source");
         assertEq(c.provision, PROVISION, "provision");
         assertEq(c.genesisOr, rateSource.rate(), "genesis O_R is the feed's rate");
-        assertGt(SSAMMHook(address(c.ssammKey.hooks)).totalShares(), 0, "genesis book seeded");
+        assertGt(ssAMMHook(address(c.ssammKey.hooks)).totalShares(), 0, "genesis book seeded");
         assertTrue(c.ft != meta.currency(NGN_ID).ft, "COP has its own FT");
     }
 

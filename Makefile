@@ -267,7 +267,7 @@ deploy-mocks: check-password check-sender check-rpc
 #
 # NO --libraries FLAG, ON PURPOSE, ON EVERY RUN. MetaVifi's bytecode carries
 # thirty-four link-time placeholders (AirlockLib, WaterfallLib, TerminationLib,
-# VarqLib, OtcLib, GuarantorLib) and TerminationLib carries one of its own for
+# VARQLib, OtcLib, GuarantorLib) and TerminationLib carries one of its own for
 # AirlockLib. `forge script` resolves that graph in dependency order and
 # prepends the six library deployments to the broadcast by itself, via CREATE2
 # -- so their addresses are a pure function of their bytecode and a REDEPLOY

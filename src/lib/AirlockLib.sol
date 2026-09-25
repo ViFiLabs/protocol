@@ -13,7 +13,7 @@ import {ModifyLiquidityParams} from "v4-core/src/types/PoolOperation.sol";
 import {LiquidityAmounts} from "v4-core/test/utils/LiquidityAmounts.sol";
 import {ExitMath} from "src/math/ExitMath.sol";
 import {CoreLib} from "src/lib/CoreLib.sol";
-import {MetaVifi, USDC_TO_WAD, ISsammHook} from "src/MetaVifi.sol";
+import {MetaVifi, USDC_TO_WAD, IssAMMHook} from "src/MetaVifi.sol";
 import {ViFiFactory} from "src/ViFiFactory.sol";
 
 /// @notice CANON'S AIRLOCK (`core-maths.md:415`), whole: the hub `H_U` and the three boundaries
@@ -82,7 +82,7 @@ library AirlockLib {
         address hook = address(key.hooks);
         if (
             hook == address(0) || V4Currency.unwrap(key.currency0) != lo || V4Currency.unwrap(key.currency1) != hi
-                || PoolId.unwrap(PoolIdLibrary.toId(ISsammHook(hook).poolKey()))
+                || PoolId.unwrap(PoolIdLibrary.toId(IssAMMHook(hook).poolKey()))
                     != PoolId.unwrap(PoolIdLibrary.toId(key))
         ) revert MetaVifi.KeyMismatch(id);
     }
@@ -101,7 +101,7 @@ library AirlockLib {
     /// under-payment leaves a nonzero delta and v4 closes the lock `CurrencyNotSettled`.
     /// @dev The liquidity is `getLiquidityForAmounts` over the offer at the live price, so
     /// neither leg can cost more than it offers.
-    function mintVpamm(IPoolManager poolManager, PoolKey memory key, bool ftIsCurrency0, uint256 ftLeg, uint256 rtLeg)
+    function mintvpAMM(IPoolManager poolManager, PoolKey memory key, bool ftIsCurrency0, uint256 ftLeg, uint256 rtLeg)
         external
         returns (uint128 liq, uint256 paid0, uint256 paid1)
     {
@@ -119,7 +119,7 @@ library AirlockLib {
     /// much as the liquidity is.
     /// @dev THE SAME POSITION, NEVER A SECOND ONE. The core's position is keyed by
     /// `(owner, range, salt)`, and all three are fixed (the core, full range, `0`), so a top-up
-    /// lands in the position `mintVpamm` opened, and every mark sees it: `_marks`, `_reserves` and
+    /// lands in the position `mintvpAMM` opened, and every mark sees it: `_marks`, `_reserves` and
     /// `navLP`.
     /// @dev PRICE-PRESERVING BY CONSTRUCTION RATHER THAN BY ARITHMETIC. `modifyLiquidity`
     /// does not touch `slot0`, so `rho(id)` — which reads `sqrtPriceX96` — comes out
@@ -138,7 +138,7 @@ library AirlockLib {
     /// @dev THE DELTA PAID IS PRINCIPAL ALONE BECAUSE NO FEE CAN ACCRUE TO THE POSITION. The factory
     /// refuses a nonzero vpAMM fee, and the vpAMM door refuses every donation (D108), so the
     /// position's fee growth never moves and `callerDelta` carries no fees.
-    function pushVpamm(IPoolManager poolManager, MetaVifi.Currency storage c, uint256 rIn, uint256 fIn)
+    function pushvpAMM(IPoolManager poolManager, MetaVifi.Currency storage c, uint256 rIn, uint256 fIn)
         external
         returns (uint256 rPaid, uint256 fPaid)
     {
@@ -156,14 +156,14 @@ library AirlockLib {
     /// @dev The external door onto the balanced pull, for `MetaVifi.terminate`. `_removeDepth`
     /// above reaches the same body through the private form, which keeps P8's own pull an internal
     /// jump rather than a second `DELEGATECALL`.
-    function pullVpamm(IPoolManager poolManager, MetaVifi.Currency storage c, uint256 rWanted)
+    function pullvpAMM(IPoolManager poolManager, MetaVifi.Currency storage c, uint256 rWanted)
         external
         returns (uint256 rGot, uint256 fGot)
     {
-        return _pullVpamm(poolManager, c, rWanted);
+        return _pullvpAMM(poolManager, c, rWanted);
     }
 
-    /// @dev The balanced pull of canon's P8, the exact mirror of `pushVpamm`: takes the
+    /// @dev The balanced pull of canon's P8, the exact mirror of `pushvpAMM`: takes the
     /// slice of the position worth `rWanted` redemption tokens back into this contract, and
     /// returns what BOTH legs actually delivered.
     /// @dev THE LIQUIDITY IS DERIVED FROM THE R LEG ALONE, not from a pair of offers. P8's
@@ -176,7 +176,7 @@ library AirlockLib {
     /// protocol-owned. The takes are the pool's own positive delta, so the lock closes flat.
     /// @dev "AT MOST `rWanted`" RESTS ON THE DELTA BEING PRINCIPAL ALONE: the vpAMM fee is 0 and
     /// the vpAMM door refuses every donation (D108), so no fee can reach this delta.
-    function _pullVpamm(IPoolManager poolManager, MetaVifi.Currency storage c, uint256 rWanted)
+    function _pullvpAMM(IPoolManager poolManager, MetaVifi.Currency storage c, uint256 rWanted)
         private
         returns (uint256 rGot, uint256 fGot)
     {
@@ -379,7 +379,7 @@ library AirlockLib {
             uint256 residual = CoreLib.residualDepth(currencies, poolManager, id);
             if (fromPool > residual) revert MetaVifi.RemovalExceedsResidual(fromPool, residual);
 
-            (uint256 rPulled, uint256 fPulled) = _pullVpamm(poolManager, c, fromPool);
+            (uint256 rPulled, uint256 fPulled) = _pullvpAMM(poolManager, c, fromPool);
             c.zR += rPulled;
             c.zF += fPulled;
             rExercised = fromParked + rPulled;

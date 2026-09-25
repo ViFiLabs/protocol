@@ -5,8 +5,8 @@ import {ForkFixture} from "./ForkFixture.sol";
 import {TestSwapper} from "./TestSwapper.sol";
 import {Addresses} from "src/utils/Addresses.sol";
 import {MetaVifi} from "src/MetaVifi.sol";
-import {SSAMMHook} from "src/hooks/SSAMMHook.sol";
-import {SsammMath} from "src/math/SsammMath.sol";
+import {ssAMMHook} from "src/hooks/ssAMMHook.sol";
+import {ssAMMMath} from "src/math/ssAMMMath.sol";
 import {ViFiFactory} from "src/ViFiFactory.sol";
 import {VifiKeeper} from "src/VifiKeeper.sol";
 import {GuarantorLib} from "src/lib/GuarantorLib.sol";
@@ -22,7 +22,7 @@ import {Currency as V4Currency} from "v4-core/src/types/Currency.sol";
 /// `createCurrency` seeds the book through the same add path, so `S_G > 0` from birth (`:532`).
 /// @dev The currency charges a fee with a Guarantor share (`gamma = 1%`, `alpha = 50%`), so rent
 /// really accrues and the cooldown's "rent stops at once" is a measured claim, not a vacuous one.
-contract SsammLiquidityTest is ForkFixture {
+contract ssAMMLiquidityTest is ForkFixture {
     MetaVifi internal core;
     ViFiFactory internal factory;
     TestSwapper internal router;
@@ -69,7 +69,7 @@ contract SsammLiquidityTest is ForkFixture {
     /// keeper, which opened the lock, holds a share.
     function test_addLiquidity_creditsTheCallerNotTheCore() public {
         uint256 shares = _join(bob, JOIN);
-        SSAMMHook hook = _ssamm(id);
+        ssAMMHook hook = _ssamm(id);
         assertGt(shares, 0, "not vacuous: the deposit minted shares");
         assertEq(hook.shares(bob), shares, "the caller owns what was minted");
         assertEq(hook.shares(address(core)), 0, "the core paid but owns nothing");
@@ -127,19 +127,19 @@ contract SsammLiquidityTest is ForkFixture {
     }
 
     function test_directAddLiquidityOnTheHookIsRefused() public {
-        SSAMMHook hook = _ssamm(id);
-        vm.expectRevert(SSAMMHook.NotCore.selector);
+        ssAMMHook hook = _ssamm(id);
+        vm.expectRevert(ssAMMHook.NotCore.selector);
         hook.addLiquidity(_addParams(bob));
     }
 
     /// @dev Every liquidity door on the hook is the core's, the removals included.
     function test_directRemovalsOnTheHookAreRefused() public {
-        SSAMMHook hook = _ssamm(id);
-        vm.expectRevert(SSAMMHook.NotCore.selector);
+        ssAMMHook hook = _ssamm(id);
+        vm.expectRevert(ssAMMHook.NotCore.selector);
         hook.requestRemoveLiquidity(issuer, 1);
-        vm.expectRevert(SSAMMHook.NotCore.selector);
+        vm.expectRevert(ssAMMHook.NotCore.selector);
         hook.removeLiquidity(_removeParams(issuer));
-        vm.expectRevert(SSAMMHook.NotCore.selector);
+        vm.expectRevert(ssAMMHook.NotCore.selector);
         hook.claimBook(issuer);
     }
 
@@ -167,9 +167,9 @@ contract SsammLiquidityTest is ForkFixture {
     }
 
     function test_hookNeverUnlocks() public {
-        SSAMMHook hook = _ssamm(id);
+        ssAMMHook hook = _ssamm(id);
         vm.prank(Addresses.POOL_MANAGER);
-        vm.expectRevert(SSAMMHook.NoUnlock.selector);
+        vm.expectRevert(ssAMMHook.NoUnlock.selector);
         hook.unlockCallback("");
     }
 
@@ -181,7 +181,7 @@ contract SsammLiquidityTest is ForkFixture {
     /// and still own their reserves, so a swap through the pool during `tau` moves what the pending
     /// owner is later paid, pro rata on the whole supply.
     function test_requestRemove_stopsRentAndKeepsReserveOwnership() public {
-        SSAMMHook hook = _ssamm(id);
+        ssAMMHook hook = _ssamm(id);
         uint256 shares = _join(bob, JOIN);
         _route(ROUTE_IN);
         uint256 earned = hook.claimableRent(bob);
@@ -225,13 +225,13 @@ contract SsammLiquidityTest is ForkFixture {
 
         vm.warp(unlockAt - 1);
         vm.prank(bob);
-        vm.expectRevert(abi.encodeWithSelector(SSAMMHook.CommitmentLocked.selector, unlockAt));
+        vm.expectRevert(abi.encodeWithSelector(ssAMMHook.CommitmentLocked.selector, unlockAt));
         keeper.removeLiquidity(id, 0, 0);
     }
 
     /// @dev After `tau`, the owner is paid both legs pro rata and the pending class clears.
     function test_remove_afterTauPaysProRataToTheOwner() public {
-        SSAMMHook hook = _ssamm(id);
+        ssAMMHook hook = _ssamm(id);
         MetaVifi.Currency memory c = core.currency(id);
         uint256 shares = _join(bob, JOIN);
         vm.prank(bob);
@@ -266,7 +266,7 @@ contract SsammLiquidityTest is ForkFixture {
         vm.warp(unlockAt);
 
         vm.prank(alice);
-        vm.expectRevert(SSAMMHook.InsufficientShares.selector);
+        vm.expectRevert(ssAMMHook.InsufficientShares.selector);
         keeper.removeLiquidity(id, 0, 0);
 
         assertEq(_ssamm(id).pendingShares(bob), shares, "bob's pending row is untouched");
@@ -275,7 +275,7 @@ contract SsammLiquidityTest is ForkFixture {
 
     /// @dev A second request adds to the pending row and restarts `tau` for all of it.
     function test_requestRemove_again_restartsTau() public {
-        SSAMMHook hook = _ssamm(id);
+        ssAMMHook hook = _ssamm(id);
         uint256 shares = _join(bob, JOIN);
         vm.prank(bob);
         uint256 first = keeper.requestRemoveLiquidity(id, shares / 2);
@@ -288,22 +288,22 @@ contract SsammLiquidityTest is ForkFixture {
 
         vm.warp(first);
         vm.prank(bob);
-        vm.expectRevert(abi.encodeWithSelector(SSAMMHook.CommitmentLocked.selector, second));
+        vm.expectRevert(abi.encodeWithSelector(ssAMMHook.CommitmentLocked.selector, second));
         keeper.removeLiquidity(id, 0, 0);
     }
 
     function test_requestRemove_refusesMoreThanTheCallerHolds() public {
         uint256 shares = _join(bob, JOIN);
         vm.prank(bob);
-        vm.expectRevert(SSAMMHook.InsufficientShares.selector);
+        vm.expectRevert(ssAMMHook.InsufficientShares.selector);
         keeper.requestRemoveLiquidity(id, shares + 1);
 
         vm.prank(alice);
-        vm.expectRevert(SSAMMHook.InsufficientShares.selector);
+        vm.expectRevert(ssAMMHook.InsufficientShares.selector);
         keeper.requestRemoveLiquidity(id, 1);
 
         vm.prank(bob);
-        vm.expectRevert(SSAMMHook.InsufficientShares.selector);
+        vm.expectRevert(ssAMMHook.InsufficientShares.selector);
         keeper.requestRemoveLiquidity(id, 0);
     }
 
@@ -322,7 +322,7 @@ contract SsammLiquidityTest is ForkFixture {
     /// @dev D118: a joiner after a request is priced against active PLUS pending supply, since the
     /// pending shares still own `dBefore`.
     function test_newJoinerIsPricedAgainstActivePlusPending() public {
-        SSAMMHook hook = _ssamm(id);
+        ssAMMHook hook = _ssamm(id);
         uint256 shares = _join(bob, JOIN);
         vm.prank(bob);
         keeper.requestRemoveLiquidity(id, shares);
@@ -347,7 +347,7 @@ contract SsammLiquidityTest is ForkFixture {
 
     /// @dev After Theorem 2, `claimBook` takes active and pending shares at once with no `tau`.
     function test_claimBook_afterTerminationSkipsTau() public {
-        SSAMMHook hook = _ssamm(id);
+        ssAMMHook hook = _ssamm(id);
         MetaVifi.Currency memory c = core.currency(id);
         uint256 shares = _join(bob, JOIN);
         vm.prank(bob);
@@ -380,7 +380,7 @@ contract SsammLiquidityTest is ForkFixture {
     /// @dev A pending owner keeps the rent their shares earned before the request, and collects it
     /// after taking the book (D96).
     function test_claimBook_leavesTheSettledRentToCollect() public {
-        SSAMMHook hook = _ssamm(id);
+        ssAMMHook hook = _ssamm(id);
         uint256 shares = _join(bob, JOIN);
         _route(ROUTE_IN);
         vm.prank(bob);
@@ -415,9 +415,9 @@ contract SsammLiquidityTest is ForkFixture {
     /*                    Seed at birth (D116)                    */
     /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
 
-    function test_createCurrency_seedsTheSsammInTheSameCall() public {
+    function test_createCurrency_seedsThessAMMInTheSameCall() public {
         bytes32 ghs = keeper.createCurrency(_params("GHS", _deployHookFor(SSAMM_A)));
-        SSAMMHook hook = _ssamm(ghs);
+        ssAMMHook hook = _ssamm(ghs);
         (uint256 wF, uint256 rwaAmount) = factory.seedAmounts(ghs);
         assertGt(hook.totalShares(), 0, "S_G > 0 from birth (core-maths:532)");
         assertGt(hook.shares(issuer), 0, "the issuer owns the genesis shares");
@@ -449,7 +449,7 @@ contract SsammLiquidityTest is ForkFixture {
         uint256 unlockAt = keeper.requestRemoveLiquidity(id, held);
 
         vm.prank(issuer);
-        vm.expectRevert(abi.encodeWithSelector(SSAMMHook.CommitmentLocked.selector, unlockAt));
+        vm.expectRevert(abi.encodeWithSelector(ssAMMHook.CommitmentLocked.selector, unlockAt));
         keeper.removeLiquidity(id, 0, 0);
     }
 
@@ -462,7 +462,7 @@ contract SsammLiquidityTest is ForkFixture {
     /*                          Helpers                           */
     /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
 
-    function _params(string memory code, SSAMMHook hook) internal returns (ViFiFactory.CurrencyParams memory) {
+    function _params(string memory code, ssAMMHook hook) internal returns (ViFiFactory.CurrencyParams memory) {
         return ViFiFactory.CurrencyParams({
             code: code,
             rwaFiat: Addresses.CNGN,
@@ -477,14 +477,14 @@ contract SsammLiquidityTest is ForkFixture {
             ssammA: SSAMM_A,
             ssammFee: 0,
             ssammHook: address(hook),
-            varqHook: address(_deployVarqHookFor()),
+            varqHook: address(_deployVARQHookFor()),
             vpammFee: 0,
             vpammTickSpacing: 60
         });
     }
 
-    function _ssamm(bytes32 ccy) internal view returns (SSAMMHook) {
-        return SSAMMHook(address(core.currency(ccy).ssammKey.hooks));
+    function _ssamm(bytes32 ccy) internal view returns (ssAMMHook) {
+        return ssAMMHook(address(core.currency(ccy).ssammKey.hooks));
     }
 
     function _ftIs0() internal view returns (bool) {
@@ -554,9 +554,9 @@ contract SsammLiquidityTest is ForkFixture {
         });
     }
 
-    /// @dev `SsammMath.d` at this suite's `A`, over WAD reserves.
+    /// @dev `ssAMMMath.d` at this suite's `A`, over WAD reserves.
     function _d(uint256 x, uint256 y) internal pure returns (uint256) {
-        return SsammMath.d(x, y, SSAMM_A);
+        return ssAMMMath.d(x, y, SSAMM_A);
     }
 }
 

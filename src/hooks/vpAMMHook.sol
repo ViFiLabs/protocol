@@ -33,22 +33,22 @@ __      __                              _    _             _
 /// next two CREATEs, so their addresses are known before `createCurrency` runs. Without this gate a
 /// stranger could initialize that exact key first, and the factory's own `initialize` would then
 /// revert `PoolAlreadyInitialized` for good. The factory is read off the core at call time, as
-/// `VarqHook` reads it, so the core's one-shot `setFactory` is the only authority. A pool the
+/// `VARQHook` reads it, so the core's one-shot `setFactory` is the only authority. A pool the
 /// factory opens over tokens that are not a currency's still admits no one but the core, so it
 /// stays inert.
 /// @dev DONATIONS ARE REFUSED FOR EVERY SENDER. The core never donates, and a donation is the only
 /// way fee growth could reach the core's position on a fee-0 pool, so refusing it keeps the
 /// position's `feesAccrued` at zero (D109).
-contract VpammHook is BaseHook {
+contract vpAMMHook is BaseHook {
     /// @notice An address other than the core's bound factory tried to initialize a pool naming
     /// this door.
-    error UnauthorizedVpammInitialize(address sender);
+    error UnauthorizedvpAMMInitialize(address sender);
     /// @notice An address other than the core tried to swap the vpAMM.
-    error UnauthorizedVpammSwap(address sender);
+    error UnauthorizedvpAMMSwap(address sender);
     /// @notice An address other than the core tried to add liquidity to the vpAMM.
-    error UnauthorizedVpammLiquidity(address sender);
+    error UnauthorizedvpAMMLiquidity(address sender);
     /// @notice Someone tried to donate to the vpAMM. Every sender is refused.
-    error UnauthorizedVpammDonation(address sender);
+    error UnauthorizedvpAMMDonation(address sender);
 
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
     /*                     State variables                        */
@@ -70,7 +70,7 @@ contract VpammHook is BaseHook {
     /// @dev Admits the core's bound factory alone, so no one can open a currency's vpAMM before
     /// genesis does.
     function _beforeInitialize(address sender, PoolKey calldata, uint160) internal view override returns (bytes4) {
-        if (sender != MetaVifi(i_metaVifi).factory()) revert UnauthorizedVpammInitialize(sender);
+        if (sender != MetaVifi(i_metaVifi).factory()) revert UnauthorizedvpAMMInitialize(sender);
         return this.beforeInitialize.selector;
     }
 
@@ -82,7 +82,7 @@ contract VpammHook is BaseHook {
         override
         returns (bytes4, BeforeSwapDelta, uint24)
     {
-        if (sender != i_metaVifi) revert UnauthorizedVpammSwap(sender);
+        if (sender != i_metaVifi) revert UnauthorizedvpAMMSwap(sender);
         return (this.beforeSwap.selector, BeforeSwapDeltaLibrary.ZERO_DELTA, 0);
     }
 
@@ -93,7 +93,7 @@ contract VpammHook is BaseHook {
         override
         returns (bytes4)
     {
-        if (sender != i_metaVifi) revert UnauthorizedVpammLiquidity(sender);
+        if (sender != i_metaVifi) revert UnauthorizedvpAMMLiquidity(sender);
         return this.beforeAddLiquidity.selector;
     }
 
@@ -104,7 +104,7 @@ contract VpammHook is BaseHook {
         override
         returns (bytes4)
     {
-        revert UnauthorizedVpammDonation(sender);
+        revert UnauthorizedvpAMMDonation(sender);
     }
 
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/

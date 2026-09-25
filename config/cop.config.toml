@@ -22,7 +22,7 @@ issuer = "0x217dfcc83d0a1f691f6deb4ea159f1460cecb9e6"
 theta_min = "50000000000000000"
 
 # The rwaFiat leg's ERC-20 metadata, used by the testnet mock deploy. Any width up to 18 is valid
-# (`SSAMMHook` freezes `10 ** (18 - decimals)` and refuses above); set it to cCOP's own when that
+# (`ssAMMHook` freezes `10 ** (18 - decimals)` and refuses above); set it to cCOP's own when that
 # token is verified. 6 dp is the deployed Sepolia mock's width.
 [currency.rwaFiat]
 name = "cCOP"

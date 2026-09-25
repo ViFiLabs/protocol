@@ -11,7 +11,7 @@ import {BeforeSwapDelta, toBeforeSwapDelta} from "v4-core/src/types/BeforeSwapDe
 import {Currency as V4Currency} from "v4-core/src/types/Currency.sol";
 import {PoolKey} from "v4-core/src/types/PoolKey.sol";
 import {ModifyLiquidityParams, SwapParams} from "v4-core/src/types/PoolOperation.sol";
-import {IVarqCallback} from "src/interfaces/IVarqCallback.sol";
+import {IVARQCallback} from "src/interfaces/IVARQCallback.sol";
 import {MetaVifi} from "src/MetaVifi.sol";
 
 /*
@@ -44,8 +44,8 @@ __      __             _    _             _
 /// reverts. A router that settles the FT by its explicit amount before the swap (in the v4 router
 /// actions, `SETTLE` ahead of the swap rather than `SETTLE_ALL` after it) has no such bound.
 /// @dev EXACT-IN ONLY UNTIL D106 LANDS. An exact-out swap reaches the core, which reverts
-/// `VarqMath.NotImplemented`.
-contract VarqHook is BaseHook, IVarqCallback {
+/// `VARQMath.NotImplemented`.
+contract VARQHook is BaseHook, IVARQCallback {
     using SafeERC20 for IERC20;
     using SafeCast for uint256;
 
@@ -61,7 +61,7 @@ contract VarqHook is BaseHook, IVarqCallback {
     /// @notice Someone tried to add tick liquidity; the hook prices every swap itself.
     error LiquidityNotAllowed();
     /// @notice The key has no USDC leg or charges a pool fee.
-    error KeyNotVarq();
+    error KeyNotVARQ();
 
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
     /*                     State variables                        */
@@ -120,7 +120,7 @@ contract VarqHook is BaseHook, IVarqCallback {
             key.fee != 0
                 || (V4Currency.unwrap(key.currency0) != address(i_usdc)
                     && V4Currency.unwrap(key.currency1) != address(i_usdc))
-        ) revert KeyNotVarq();
+        ) revert KeyNotVARQ();
         boundKey = key;
         return this.beforeInitialize.selector;
     }

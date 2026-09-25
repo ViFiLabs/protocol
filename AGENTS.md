@@ -31,10 +31,10 @@ The core deployables sit at the `src/` root; everything else is grouped by domai
 | Folder | Holds |
 |--------|-------|
 | `src/` (root) | The core deployables that drive the protocol lifecycle: `MetaVifi` (the core ledger), `VifiKeeper`, `ViFiFactory`, `VifiGovernance`, `ViFiLens` + `ViFiLensStorage`. |
-| `src/hooks/` | Uniswap v4 hook contracts (`VarqHook`, `VpammHook`, `SSAMMHook`). |
+| `src/hooks/` | Uniswap v4 hook contracts (`VARQHook`, `vpAMMHook`, `ssAMMHook`). |
 | `src/tokens/` | Token implementations (`FT`, `RT`) and first-party abstract base contracts shared through inheritance (e.g. `SplitLeg`). |
-| `src/math/` | Pure/stateless first-party math libraries (`ExitMath`, `GenesisMath`, `SsammMath`, `VarqMath`). |
-| `src/lib/` | Domain logic libraries linked into `MetaVifi` (`AirlockLib`, `CoreLib`, `GuarantorLib`, `OtcLib`, `TerminationLib`, `VarqLib`, `WaterfallLib`). |
+| `src/math/` | Pure/stateless first-party math libraries (`ExitMath`, `GenesisMath`, `ssAMMMath`, `VARQMath`). |
+| `src/lib/` | Domain logic libraries linked into `MetaVifi` (`AirlockLib`, `CoreLib`, `GuarantorLib`, `OtcLib`, `TerminationLib`, `VARQLib`, `WaterfallLib`). |
 | `src/ayc/` | AYC adapter contracts (`BaseAYCAdapter`, `ERC4626Adapter`, `SusdsAdapter`). |
 | `src/vault/` | Vault / strategy contracts (`MetaVifiFloatStrategy`). |
 | `src/oracle/` | Rate-source / oracle contracts (`ChainlinkRateSource`). |
@@ -73,6 +73,7 @@ The core deployables sit at the `src/` root; everything else is grouped by domai
 | Interfaces | `I` prefix; small ones may be declared inline above the consumer | `IOracle`, inline `interface IUSDV is IERC20` |
 | Mappings | prefer named-key syntax for complex maps | `mapping(bytes32 currencyId => address pool) public ...;` |
 | Domain math quantities | camelCase mapping of the whitepaper symbol: base letter lowercased, subscript kept as a capital | `X_R -> xR`, `S_U -> sU`, `O_R -> oR`, `Y_F -> yF`; Greek spelled out (`gamma`, `lambda`, `tau`, `theta`, `rho`); superscripts fold in (`A^ss -> aSS`, `f^ss -> fSS`) |
+| Pool tokens ssAMM / vpAMM / VARQ | verbatim, lowercase when opening a lowerCamel name, ALL_CAPS in constants | `ssAMMHook`, `IVARQCallback`, `UnauthorizedvpAMMSwap`, `minessAMMHook`; `ssammKey`, `varqHook`; `VPAMM_HOOK_FLAGS`; TOML keys stay snake (`[currency.ssamm]`) |
 
 **The one soft rule**: a leading `_` on a parameter is required for constructor/`initialize` params and for any param that would shadow or directly mirror a storage/inherited name; every other param stays bare camelCase.
 

@@ -13,7 +13,7 @@ import {PoolKey} from "v4-core/src/types/PoolKey.sol";
 import {SafeCast} from "v4-core/src/libraries/SafeCast.sol";
 import {CurrencySettler} from "@uniswap-hooks/src/utils/CurrencySettler.sol";
 import {SwapParams} from "v4-core/src/types/PoolOperation.sol";
-import {SsammMath} from "src/math/SsammMath.sol";
+import {ssAMMMath} from "src/math/ssAMMMath.sol";
 
 /// @notice The one thing the hook needs from the core: canon's rent-per-share accumulator `a_B`
 /// for the currency this pool belongs to. Declared inline rather than importing `MetaVifi`, which
@@ -24,11 +24,11 @@ interface IRentIndex {
 
 // Canon's floor on the ssAMM commitment lock `tau`, seconds: "default 7d, min 1d"
 // (`core-maths.md:514`). File-level so `ViFiFactory` can compare against this build's number rather
-// than one a hook reports about itself; `SSAMMHook.MIN_COMMITMENT_LOCK` publishes it. NatSpec is not
+// than one a hook reports about itself; `ssAMMHook.MIN_COMMITMENT_LOCK` publishes it. NatSpec is not
 // valid on a file-level variable (solc 6546), which is why this block is `//` rather than `///`.
 uint256 constant SSAMM_MIN_COMMITMENT_LOCK = 1 days;
 
-// The shares the ssAMM locks at `address(0)` on its first deposit; `SSAMMHook.MINIMUM_LIQUIDITY`
+// The shares the ssAMM locks at `address(0)` on its first deposit; `ssAMMHook.MINIMUM_LIQUIDITY`
 // publishes it and documents why. File-level so `CoreLib.splitFee` can tell a book holding only
 // this unspendable row from one with an active Guarantor, reading the same declaration rather than
 // a copy of the number.
@@ -75,7 +75,7 @@ uint256 constant SSAMM_MINIMUM_LIQUIDITY = 1000;
 /// it first, to a key of the attacker's choosing. That is a griefing DoS on one mined address
 /// and never a compromise: the factory's own `initialize` then reverts `AlreadyInitialized`
 /// and the currency is opened against a freshly mined hook instead.
-contract SSAMMHook is BaseCustomCurve {
+contract ssAMMHook is BaseCustomCurve {
     using CurrencySettler for V4Currency;
     using SafeCast for uint256;
 
@@ -184,7 +184,7 @@ contract SSAMMHook is BaseCustomCurve {
     /// once by `bindCurrency`, during `createCurrency`.
     /// @dev A BINDER AND NOT A CONSTRUCTOR ARGUMENT, deliberately. `A^ss` is part of the initcode
     /// the CREATE2 miner hashes, so a constructor argument would move the mined address and with it
-    /// `Deploy.mineSsammHook`, `03_CreateCurrency` and the factory's own hook check -- a lot of
+    /// `Deploy.minessAMMHook`, `03_CreateCurrency` and the factory's own hook check -- a lot of
     /// surface disturbed for a property the binder gives too.
     address public core;
     bytes32 public currencyId;
@@ -292,7 +292,7 @@ contract SSAMMHook is BaseCustomCurve {
 
         (uint256 r0, uint256 r1) = (reserve0, reserve1);
         uint256 a = amplification;
-        uint256 dAfter = SsammMath.d(_toWad(true, r0 + amount0), _toWad(false, r1 + amount1), a);
+        uint256 dAfter = ssAMMMath.d(_toWad(true, r0 + amount0), _toWad(false, r1 + amount1), a);
         // Pending shares still own reserves, so a joiner is priced against the whole supply that
         // owns `dBefore`, not against `S_G` alone (D118). Pricing against `S_G` would hand the
         // joiner a slice of the pending owners' reserves.
@@ -301,7 +301,7 @@ contract SSAMMHook is BaseCustomCurve {
             if (dAfter <= MINIMUM_LIQUIDITY) revert InsufficientInitialLiquidity();
             sharesMinted = dAfter - MINIMUM_LIQUIDITY;
         } else {
-            uint256 dBefore = SsammMath.d(_toWad(true, r0), _toWad(false, r1), a);
+            uint256 dBefore = ssAMMMath.d(_toWad(true, r0), _toWad(false, r1), a);
             // D is strictly increasing in both reserves, so `dAfter > dBefore` holds for any
             // deposit large enough to move it past Newton's 1-wei tolerance. Written as a
             // comparison rather than as a bare subtraction so a deposit too small to move it
@@ -647,12 +647,12 @@ contract SSAMMHook is BaseCustomCurve {
     /// mechanism competing with that one, against a price the pool's own slot0 no longer
     /// tracks -- the curve is the hook's reserves, and nothing moves slot0 when they move.
     /// @dev A trade the curve cannot price reverts from wherever it failed, deliberately.
-    /// `SsammMath` names `DidNotConverge` (extreme skew, which Curve's own solver shares) and
+    /// `ssAMMMath` names `DidNotConverge` (extreme skew, which Curve's own solver shares) and
     /// `OutOfDomain` (an unrepresentable pair) precisely so a caller can tell an unpriceable
     /// trade from a defect, and both reach the router intact inside v4's `WrappedError`.
     /// Re-labelling them here as one "unpriceable" error would throw that distinction away and
     /// hide a real bug behind the same selector as a legitimate no-route. What the hook refuses
-    /// itself is only what would otherwise reach `SsammMath` as arithmetic rather than as a
+    /// itself is only what would otherwise reach `ssAMMMath` as arithmetic rather than as a
     /// curve: an empty pool, a trade that would empty a leg, an amount larger than v4's own
     /// `int128` settlement, and one too small to price at all.
     function _getUnspecifiedAmount(SwapParams calldata params) internal override returns (uint256) {
@@ -698,7 +698,7 @@ contract SSAMMHook is BaseCustomCurve {
         uint256 a = amplification;
         uint256 rInWad = _toWad(zeroForOne, rIn);
         uint256 rOutWad = _toWad(!zeroForOne, rOut);
-        uint256 dInvariant = SsammMath.d(rInWad, rOutWad, a);
+        uint256 dInvariant = ssAMMMath.d(rInWad, rOutWad, a);
 
         if (exactInput) {
             amountIn = uint256(-amountSpecified);
@@ -726,7 +726,7 @@ contract SSAMMHook is BaseCustomCurve {
     }
 
     /// @dev The counter-reserve on the curve, rounded so the residue stays with the POOL.
-    /// @dev `SsammMath.y` closes to within one wei of a root that is irrational, and its
+    /// @dev `ssAMMMath.y` closes to within one wei of a root that is irrational, and its
     /// recurrence floors at every step, so its answer lands BELOW that root about seven times
     /// in ten (measured, 3_000 sampled trades). Below the root is the swapper's side of it:
     /// on an exact-input swap the output leg is left short and the swapper is paid a sub-wei
@@ -738,7 +738,7 @@ contract SSAMMHook is BaseCustomCurve {
     /// only while the pool's own invariant is actually short, so the three trades in ten whose
     /// solve already landed on or above the root are charged nothing; a blanket wei would tax
     /// those, and would still be a wei short of the seven sampled trades in a thousand where
-    /// `y` lands two wei under the root. The test for shortness is `SsammMath.d` on the
+    /// `y` lands two wei under the root. The test for shortness is `ssAMMMath.d` on the
     /// candidate pair, which is the invariant in the terms the contract itself keeps it.
     /// @dev The loop re-checks after every wei rather than trusting the first, because one wei
     /// is NOT always enough to satisfy that test either: at low `A` and heavy skew, roughly
@@ -757,11 +757,11 @@ contract SSAMMHook is BaseCustomCurve {
     /// are arguments about a tail, not a wall: they say a fourth wei is very unlikely, never
     /// that it cannot happen. A guard over a tail has to be a revert, because the alternative
     /// is an under-corrected swap settling silently -- the leak this function exists to close.
-    /// @dev Direction-agnostic on purpose: `SsammMath` solves a curve and has no notion of a
+    /// @dev Direction-agnostic on purpose: `ssAMMMath` solves a curve and has no notion of a
     /// swapper, and `d` is symmetric in its two reserves, so this reads the same whichever leg
     /// was solved for. Only `_quote` knows which one is the output.
     function _solveReserve(uint256 known, uint256 dInvariant, uint256 a) private pure returns (uint256 solved) {
-        solved = SsammMath.y(known, dInvariant, a);
+        solved = ssAMMMath.y(known, dInvariant, a);
         // A leg solved to nothing is not a reserve pair `d` can be asked about -- it divides by
         // each of them -- so it is handed back untouched for the caller's own
         // `InsufficientReserves` to name. Reachable: `y` floors to zero once the input reserve
@@ -774,7 +774,7 @@ contract SSAMMHook is BaseCustomCurve {
         // reverts `DidNotConverge` rather than settling. That is the fail-closed posture
         // `_getUnspecifiedAmount` documents, reached one level down.
         for (uint256 added = 0; added <= MAX_RESERVE_CORRECTION; added++) {
-            if (SsammMath.d(known, solved, a) >= dInvariant) return solved;
+            if (ssAMMMath.d(known, solved, a) >= dInvariant) return solved;
             solved++;
         }
         revert InvariantNotRestored();
@@ -798,7 +798,7 @@ contract SSAMMHook is BaseCustomCurve {
     }
 
     /// @dev Token units -> WAD, and with `_fromWad` below the ONE place in this contract where
-    /// the decimal gap is crossed. `SsammMath` is WAD-native and asset-blind; the reserves are
+    /// the decimal gap is crossed. `ssAMMMath` is WAD-native and asset-blind; the reserves are
     /// token units; two independent conversions of an 18-dp / 6-dp pair is precisely the
     /// defect that produced two separate zero-leg bugs in this design's predecessor, so every
     /// call site goes through here rather than scaling inline.

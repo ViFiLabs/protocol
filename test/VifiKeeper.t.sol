@@ -66,7 +66,7 @@ contract VifiKeeperTest is ForkFixture {
             ssammA: SSAMM_A,
             ssammFee: 0,
             ssammHook: address(_deployHookFor(SSAMM_A)),
-            varqHook: address(_deployVarqHookFor()),
+            varqHook: address(_deployVARQHookFor()),
             vpammFee: 0,
             vpammTickSpacing: 60
         });

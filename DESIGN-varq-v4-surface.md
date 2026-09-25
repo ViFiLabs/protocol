@@ -20,14 +20,14 @@ depth, ssAMM liquidity, termination) behind one lock opener, so the core never u
 
 ```
 Swaps     EOA → UniversalRouter ──unlock──▶ PoolManager
-                                    ├─ swap(VARQ pool)  → VarqHook.beforeSwap → MetaVifi.expansion / contraction
+                                    ├─ swap(VARQ pool)  → VARQHook.beforeSwap → MetaVifi.expansion / contraction
                                     │                                            └─ PoolManager.swap(vpAMM) as caller
-                                    └─ swap(SSAMM pool) → SSAMMHook.beforeSwap
+                                    └─ swap(ssAMM pool) → ssAMMHook.beforeSwap
 Everything else   Safe / anyone → VifiKeeper ──unlock──▶ PoolManager ─▶ VifiKeeper.unlockCallback
                                     ├─ ViFiFactory.createCurrency → MetaVifi.registerCurrency (+ the ssAMM seed)
                                     ├─ MetaVifi.addDepth / removeDepth / realizeForLoss
                                     ├─ MetaVifi.declareTermination / enforceTermination
-                                    └─ MetaVifi.addLiquidity / requestRemoveLiquidity / removeLiquidity / claimBook → SSAMMHook
+                                    └─ MetaVifi.addLiquidity / requestRemoveLiquidity / removeLiquidity / claimBook → ssAMMHook
 ```
 
 ## Decisions
@@ -39,7 +39,7 @@ open; none of them calls `PoolManager.unlock` or implements `unlockCallback`. No
 
 **D105 — `expansion` and `contraction` are permissionless, and exactly two functions.** Each takes
 v4's signed `amountSpecified` (negative for exact-in, positive for exact-out) and a `recipient`.
-The core names what it is owed and asks for it through `IVarqCallback.varqCallback` on
+The core names what it is owed and asks for it through `IVARQCallback.varqCallback` on
 `msg.sender`, then checks its own balance rose by that much (the v3 swap-callback pattern). v4
 cannot debit another address's balance, so the caller translates to v4 balances, not the core.
 The guards are v4's own lock (the core's vpAMM swap reverts `ManagerLocked` outside one) and the
@@ -52,14 +52,14 @@ Router's `amountOutMinimum`, since the core takes no min-out argument. `onlyRout
 and `router` are deleted.
 
 **D106 — Exact-out ships as a stub.** Both exact-out directions revert
-`VarqMath.NotImplemented()` until the maths team's derivations land. Exact-in is today's maths
+`VARQMath.NotImplemented()` until the maths team's derivations land. Exact-in is today's maths
 unchanged.
 
-**D107 — The VARQ pool.** One `VarqHook` per currency, mined and bound at genesis like
-`SSAMMHook`. Pool fee 0 (γ is charged inside expansion), no liquidity: `beforeAddLiquidity`
+**D107 — The VARQ pool.** One `VARQHook` per currency, mined and bound at genesis like
+`ssAMMHook`. Pool fee 0 (γ is charged inside expansion), no liquidity: `beforeAddLiquidity`
 reverts. `beforeSwap` with `BEFORE_SWAP_RETURNS_DELTA` calls the core and returns the delta.
 
-**D108 — The vpAMM door.** One `VpammHook`, a singleton: it holds no per-pool state beyond the
+**D108 — The vpAMM door.** One `vpAMMHook`, a singleton: it holds no per-pool state beyond the
 immutable core. `beforeInitialize` reverts unless the sender is the core's bound factory, so no
 one can open a currency's vpAMM (whose FT and RT addresses follow from the factory's nonce) before
 genesis does. `beforeSwap` and `beforeAddLiquidity` revert unless the sender is MetaVifi.
@@ -106,7 +106,7 @@ following that swap in the same lock. `realizeForLoss` and
 collateral door off live reserves, so the core admits them only from `KEEPER_ROLE`, and
 `VifiKeeper.realizeForLoss` and `VifiKeeper.markYield` stay permissionless behind a fresh lock.
 
-**D115 — SSAMMHook never unlocks.** It overrides `BaseCustomCurve._modifyLiquidity` to settle and
+**D115 — ssAMMHook never unlocks.** It overrides `BaseCustomCurve._modifyLiquidity` to settle and
 take inline (the body of `BaseCustomCurve.unlockCallback`), and its `unlockCallback` reverts.
 `addLiquidity`, `requestRemoveLiquidity`, `removeLiquidity` and `claimBook` accept only MetaVifi,
 which accepts them only from VifiKeeper. VifiKeeper sets the owner to its own `msg.sender`, and the
@@ -122,7 +122,7 @@ beforehand. S_G > 0 from birth (canon core-maths `:532`).
 `requestRemoveLiquidity` settles rent, moves shares out of S_G (rent stops) into a pending balance
 that still owns reserves, and sets `unlockAt = now + τ`; `removeLiquidity` pays the pending shares'
 pro-rata reserves after τ (canon core-maths `:514-515`, `:536`). τ is `[currency.ssamm]
-commitment_lock` in `config/<ccy>.config.toml`, in seconds, an immutable SSAMMHook constructor
+commitment_lock` in `config/<ccy>.config.toml`, in seconds, an immutable ssAMMHook constructor
 argument like `amplification`. The factory refuses a hook whose τ is under 1 day. `claimBook`
 (after termination) takes active and pending shares at once, with no τ.
 

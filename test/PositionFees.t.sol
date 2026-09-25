@@ -6,8 +6,8 @@ import {Addresses} from "src/utils/Addresses.sol";
 import {MetaVifi} from "src/MetaVifi.sol";
 import {ViFiFactory} from "src/ViFiFactory.sol";
 import {TestSwapper} from "./TestSwapper.sol";
-import {SSAMMHook} from "src/hooks/SSAMMHook.sol";
-import {VpammHook} from "src/hooks/VpammHook.sol";
+import {ssAMMHook} from "src/hooks/ssAMMHook.sol";
+import {vpAMMHook} from "src/hooks/vpAMMHook.sol";
 import {ChainlinkRateSource} from "src/oracle/ChainlinkRateSource.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {IPoolManager} from "v4-core/src/interfaces/IPoolManager.sol";
@@ -77,7 +77,7 @@ contract PositionFeesTest is ForkFixture {
 
     MetaVifi internal meta;
     ViFiFactory internal factory;
-    SSAMMHook internal hook;
+    ssAMMHook internal hook;
     TestSwapper internal router;
     Donor internal donor;
     address internal rateSource;
@@ -132,7 +132,7 @@ contract PositionFeesTest is ForkFixture {
                 ssammA: SSAMM_A,
                 ssammFee: SSAMM_FEE,
                 ssammHook: address(hook),
-                varqHook: address(_deployVarqHookFor()),
+                varqHook: address(_deployVARQHookFor()),
                 vpammFee: VPAMM_FEE,
                 vpammTickSpacing: VPAMM_TICK_SPACING
             })
@@ -176,7 +176,7 @@ contract PositionFeesTest is ForkFixture {
                 CustomRevert.WrappedError.selector,
                 address(c.vpammKey.hooks),
                 IHooks.beforeDonate.selector,
-                abi.encodeWithSelector(VpammHook.UnauthorizedVpammDonation.selector, address(donor)),
+                abi.encodeWithSelector(vpAMMHook.UnauthorizedvpAMMDonation.selector, address(donor)),
                 abi.encodeWithSelector(Hooks.HookCallFailed.selector)
             )
         );

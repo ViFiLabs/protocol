@@ -9,9 +9,9 @@ unlock, and move every other PoolManager touch behind VifiKeeper, so MetaVifi ne
 
 **Architecture:** Two lock openers (Universal Router, VifiKeeper). MetaVifi's `expansion` and
 `contraction` become permissionless, lock-assuming functions that swap the vpAMM as the caller
-and collect payment through `IVarqCallback`. A per-currency `VarqHook` exposes them as a fee-0,
-liquidity-free v4 pool. `VpammHook` admits only MetaVifi to the vpAMM, which MetaVifi now owns
-directly (no PositionManager). SSAMMHook stops unlocking and takes liquidity only from MetaVifi,
+and collect payment through `IVARQCallback`. A per-currency `VARQHook` exposes them as a fee-0,
+liquidity-free v4 pool. `vpAMMHook` admits only MetaVifi to the vpAMM, which MetaVifi now owns
+directly (no PositionManager). ssAMMHook stops unlocking and takes liquidity only from MetaVifi,
 keyed to owners VifiKeeper names, with canon's τ two-step exit.
 
 **Tech Stack:** Foundry, Solidity 0.8.30, Uniswap v4 (v4-core, v4-periphery @ `363226d`),
@@ -27,7 +27,7 @@ on `origin/main` @ `f93f5a1`. The PR targets `main`. One PR, one commit per task
 
 - **Size gate.** Every deployable stays under 24,576 B (`forge build --sizes`). Record MetaVifi's
   size before and after each task in the commit body. If MetaVifi breaches, move the body into a
-  library (`VarqLib`, `AirlockLib`, `TerminationLib`, `OtcLib`) rather than trimming NatSpec.
+  library (`VARQLib`, `AirlockLib`, `TerminationLib`, `OtcLib`) rather than trimming NatSpec.
 - **Tests.** `RPC_BASE=https://mainnet.base.org RPC_BASE_SEPOLIA=https://sepolia.base.org forge test --isolate --threads 1`.
   `mainnet.base.org` drops connections: a suite whose `setUp()` fails reports one failure and
   hides the rest, so re-run that suite alone (`--match-path test/X.t.sol`) before believing it.
@@ -56,7 +56,7 @@ on `origin/main` @ `f93f5a1`. The PR targets `main`. One PR, one commit per task
 ## Review Focus
 
 1. **The hook takes the swapper's input from the PoolManager before the router settles.** A
-   v4 router settles input after the swap; `VarqHook` takes USDC (or FT) out of the PoolManager
+   v4 router settles input after the swap; `VARQHook` takes USDC (or FT) out of the PoolManager
    during `beforeSwap`. On Base the PoolManager holds far more USDC than any swap, but on a thin
    chain the take can fail. Expected: the e2e test proves the default Universal Router action
    order works on the fork, and a second test settles first (`SETTLE` before `SWAP_EXACT_IN`) so
@@ -67,8 +67,8 @@ on `origin/main` @ `f93f5a1`. The PR targets `main`. One PR, one commit per task
    (Task 2)
 3. **Short payment in the callback.** A caller that pays less than `amountOwed`, or pays in the
    wrong token, must revert `UnderPaid`, not leave the core short. (Task 2)
-4. **Rival pools.** Anyone can initialize a pool naming `VarqHook` or `VpammHook` with other
-   tokens. Expected: `VarqHook` binds one key once and refuses any other; `VpammHook` refuses
+4. **Rival pools.** Anyone can initialize a pool naming `VARQHook` or `vpAMMHook` with other
+   tokens. Expected: `VARQHook` binds one key once and refuses any other; `vpAMMHook` refuses
    every swap and add from anyone but MetaVifi on any key, so a rival pool naming it is inert.
    (Tasks 3, 4)
 5. **Quoting.** A quoter simulates the same `beforeSwap` path. Expected: the V4Quoter's exact-in
@@ -83,7 +83,7 @@ on `origin/main` @ `f93f5a1`. The PR targets `main`. One PR, one commit per task
 
 - [ ] **Step 1: Build and record sizes**
 
-Run: `forge build --sizes 2>&1 | grep -E "MetaVifi|ViFiFactory|SSAMMHook|ViFiRouter|Lib"`
+Run: `forge build --sizes 2>&1 | grep -E "MetaVifi|ViFiFactory|ssAMMHook|ViFiRouter|Lib"`
 Record each size in the Task 1 commit body.
 
 - [ ] **Step 2: Run the suite and record the baseline**
@@ -105,7 +105,7 @@ genesis, depth and termination and holds the only `unlockCallback`.
 - Modify: `src/MetaVifi.sol` (drop `positionManager` immutable and constructor arg, drop
   `Currency.tokenId`, drop `notMidLock`/`_notMidLock`/`V4_LOCK_SLOT`/`ReadUnderLock`, re-gate
   `declareTermination` and `enforceTermination`)
-- Modify: `src/lib/AirlockLib.sol` (`mintVpamm`, `pushVpamm`, `_pullVpamm` on
+- Modify: `src/lib/AirlockLib.sol` (`mintvpAMM`, `pushvpAMM`, `_pullvpAMM` on
   `PoolManager.modifyLiquidity`)
 - Modify: `src/lib/CoreLib.sol` (`positionAmounts`, `reserves`, `residualDepth` drop the
   PositionManager argument; owner `address(this)`, salt `0`)
@@ -351,8 +351,8 @@ function _pay(IPoolManager poolManager, V4Currency leg, uint256 amount) private 
 }
 ```
 
-`mintVpamm` and `pushVpamm` call `_modify(+liq)`, then `_pay` each leg by `-delta.amountN()`.
-`mintVpamm` returns `(uint128 liq, uint256 paid0, uint256 paid1)` (no tokenId). `_pullVpamm` calls
+`mintvpAMM` and `pushvpAMM` call `_modify(+liq)`, then `_pay` each leg by `-delta.amountN()`.
+`mintvpAMM` returns `(uint128 liq, uint256 paid0, uint256 paid1)` (no tokenId). `_pullvpAMM` calls
 `_modify(-liq)` and `poolManager.take(leg, address(this), delta.amountN())` for each leg. Keep
 the existing liquidity sizing (`getLiquidityForAmounts`, `SqrtPriceMath`) unchanged. Drop the
 `Actions`/`IPositionManager` imports.
@@ -444,14 +444,14 @@ git commit -m "feat(core)!: open every depth lock from VifiKeeper, and hold the 
 ### Task 2: Permissionless swap core, paid through a callback (D105, D106, D110, D111, D119)
 
 **Files:**
-- Create: `src/interfaces/IVarqCallback.sol`, `src/lib/VarqLib.sol`, `src/lib/VarqMath.sol`
+- Create: `src/interfaces/IVARQCallback.sol`, `src/lib/VARQLib.sol`, `src/lib/VARQMath.sol`
 - Modify: `src/MetaVifi.sol` (`expansion`, `contraction`, `_mint`; remove `onlyRouter`, `router`,
   `setRouter`, `IRouterSwap`, `IRouterSwapExactOut`, their errors; add `nonReentrant`)
 - Modify: `src/lib/OtcLib.sol` (stop moving tokens; return `filled`)
 - Modify: `src/VifiGovernance.sol` (drop `setRouter` from the Admin selectors)
 - Delete: `src/ViFiRouter.sol`, `test/Router.t.sol`, `script/01_Router.s.sol` (script replaced in
   Task 7)
-- Create: `test/TestSwapper.sol` (test-only), `test/Varq.t.sol`
+- Create: `test/TestSwapper.sol` (test-only), `test/VARQ.t.sol`
 - Modify: every test using `ViFiRouter` or calling `expansion`/`contraction` directly (`Route`,
   `Expansion`, `Contraction`, `Mint`, `Pause`, `PositionFees`, `Lambda`, `Fees`, `FeeParity`,
   `Realization`, `Termination`, `Otc`, `AddCurrency`)
@@ -461,7 +461,7 @@ git commit -m "feat(core)!: open every depth lock from VifiKeeper, and hold the 
 - Produces:
 
 ```solidity
-interface IVarqCallback {
+interface IVARQCallback {
     /// Called on msg.sender by MetaVifi.expansion/contraction. Must transfer `amountOwed` of
     /// `token` to MetaVifi before returning.
     function varqCallback(bytes32 id, address token, uint256 amountOwed, bytes calldata data) external;
@@ -476,12 +476,12 @@ error UnderPaid(address token, uint256 received, uint256 owed);
 error InsufficientIdle(uint256 idle, uint256 owed);
 error ZeroAmount();
 
-// VarqMath
+// VARQMath
 error NotImplemented();
 function usdcInForFtOut(uint256 ftOut) internal pure returns (uint256);   // reverts NotImplemented
 function ftInForUsdcOut(uint256 usdcOut) internal pure returns (uint256); // reverts NotImplemented
 
-// VarqLib (external library, runs in MetaVifi's context)
+// VARQLib (external library, runs in MetaVifi's context)
 function swapRForF(IPoolManager poolManager, MetaVifi.Currency storage c, uint256 rIn) external returns (uint256 fOut);
 function swapFForRExactOut(IPoolManager poolManager, MetaVifi.Currency storage c, uint256 rOut, uint256 maxFIn) external returns (uint256 fIn);
 
@@ -490,7 +490,7 @@ function tryForward(..., bytes32 ccy, uint256 usdIn) external returns (uint256 f
 function tryReverse(..., bytes32 ccy, uint256 fiatIn) external returns (uint256 filled, uint256 usdcOut);
 ```
 
-- [ ] **Step 1: Write the failing tests** in `test/Varq.t.sol`. `CallbackCaller` (in the same
+- [ ] **Step 1: Write the failing tests** in `test/VARQ.t.sol`. `CallbackCaller` (in the same
 file) unlocks, calls the core inside its lock, and pays in `varqCallback` by plain
 `IERC20.transfer`; variants pay short, pay the wrong token, or re-enter.
 
@@ -518,7 +518,7 @@ function test_expansion_reentrantCallbackReverts() public {
 }
 
 function test_expansion_exactOutIsNotImplemented() public {
-    vm.expectRevert(); // VarqMath.NotImplemented
+    vm.expectRevert(); // VARQMath.NotImplemented
     caller.expand(id, int256(1e18), alice);
 }
 
@@ -551,10 +551,10 @@ function test_rtNeverLeavesTheCoreOrThePool() public {
 
 - [ ] **Step 2: Run to verify they fail** (compile failure on the new signature).
 
-- [ ] **Step 3: Implement `VarqLib`**
+- [ ] **Step 3: Implement `VARQLib`**
 
 ```solidity
-library VarqLib {
+library VARQLib {
     using SafeERC20 for IERC20;
 
     error IncompleteFill(uint256 filled, uint256 requested);
@@ -627,7 +627,7 @@ function expansion(bytes32 id, int256 amountSpecified, address recipient, bytes 
     returns (uint256 usdcIn, uint256 ftOut)
 {
     if (amountSpecified == 0) revert ZeroAmount();
-    if (amountSpecified > 0) VarqMath.usdcInForFtOut(uint256(amountSpecified)); // reverts NotImplemented (D106)
+    if (amountSpecified > 0) VARQMath.usdcInForFtOut(uint256(amountSpecified)); // reverts NotImplemented (D106)
     usdcIn = uint256(-amountSpecified);
     uint256 rest = usdcIn;
     {
@@ -638,7 +638,7 @@ function expansion(bytes32 id, int256 amountSpecified, address recipient, bytes 
     Currency storage c = _currency(id);
     if (rest > 0) {
         (uint256 mintedF, uint256 mintedR,) = _mint(id, rest);
-        uint256 swapF = VarqLib.swapRForF(poolManager, c, mintedR);
+        uint256 swapF = VARQLib.swapRForF(poolManager, c, mintedR);
         c.zR -= mintedR;
         c.zF += swapF;
         uint256 out = mintedF + swapF;
@@ -657,7 +657,7 @@ it in). `_collect`:
 ```solidity
 function _collect(IERC20 token, bytes32 id, uint256 owed, bytes calldata data) internal {
     uint256 before = token.balanceOf(address(this));
-    IVarqCallback(msg.sender).varqCallback(id, address(token), owed, data);
+    IVARQCallback(msg.sender).varqCallback(id, address(token), owed, data);
     uint256 received = token.balanceOf(address(this)) - before;
     if (received < owed) revert UnderPaid(address(token), received, owed);
 }
@@ -666,7 +666,7 @@ function _collect(IERC20 token, bytes32 id, uint256 owed, bytes calldata data) i
 `contraction`: `ftIn = uint256(-amountSpecified)`; OTC reverse first (`filled`, `otcUsdc`); the
 remainder `ftIn - filled` runs today's body with these changes: `_collect(ft, id, ftIn, data)`
 replaces `safeTransferFrom(msg.sender, ...)` and runs before the vpAMM swap (the core needs the F
-to pay the PoolManager); `VarqLib.swapFForRExactOut(poolManager, c, optR, rest)` replaces the
+to pay the PoolManager); `VARQLib.swapFForRExactOut(poolManager, c, optR, rest)` replaces the
 router call; `refund` becomes `c.zF += dust` with no transfer (D111); the payout is
 `_payIdle(recipient, usdcOut + otcUsdc)`:
 
@@ -719,23 +719,23 @@ git commit -m "feat(core)!: permissionless expansion and contraction, paid throu
 
 ---
 
-### Task 3: VarqHook and the VARQ pool at genesis (D107)
+### Task 3: VARQHook and the VARQ pool at genesis (D107)
 
 **Files:**
-- Create: `src/VarqHook.sol`, `test/VarqHook.t.sol`
-- Modify: `src/ViFiFactory.sol` (`CurrencyParams.varqHook`, `_openVarq`, permission-bit check),
+- Create: `src/VARQHook.sol`, `test/VARQHook.t.sol`
+- Modify: `src/ViFiFactory.sol` (`CurrencyParams.varqHook`, `_openVARQ`, permission-bit check),
   `src/MetaVifi.sol` (`Currency.varqKey` appended last; `registerCurrency` checks it like
-  `ssammKey`), `script/helpers/Deploy.sol` (`mineVarqHook`, `varqHook`), `test/ForkFixture.sol`
-  (`_deployVarqHookFor`), `test/TestSwapper.sol` (hop one via the pool)
+  `ssammKey`), `script/helpers/Deploy.sol` (`mineVARQHook`, `varqHook`), `test/ForkFixture.sol`
+  (`_deployVARQHookFor`), `test/TestSwapper.sol` (hop one via the pool)
 
 **Interfaces:**
-- Consumes: Task 2's `expansion`/`contraction`/`IVarqCallback`.
-- Produces: `contract VarqHook is BaseHook, IVarqCallback` with
+- Consumes: Task 2's `expansion`/`contraction`/`IVARQCallback`.
+- Produces: `contract VARQHook is BaseHook, IVARQCallback` with
   `constructor(IPoolManager _poolManager, MetaVifi _metaVifi, IERC20 _usdc)`, `poolKey()`,
   `currencyId()`. Permissions: `beforeInitialize`, `beforeAddLiquidity`, `beforeSwap`,
   `beforeSwapReturnDelta`. `ViFiFactory.VARQ_HOOK_FLAGS` = those four bits.
 
-- [ ] **Step 1: Failing tests** (`test/VarqHook.t.sol`):
+- [ ] **Step 1: Failing tests** (`test/VARQHook.t.sol`):
 
 ```solidity
 function test_swap_usdcForFtExactInThroughThePool() public {
@@ -756,16 +756,16 @@ function test_swap_exactOutRevertsNotImplemented() public {}
 
 - [ ] **Step 2: Run to verify they fail.**
 
-- [ ] **Step 3: Implement `VarqHook`**
+- [ ] **Step 3: Implement `VARQHook`**
 
 ```solidity
-contract VarqHook is BaseHook, IVarqCallback {
+contract VARQHook is BaseHook, IVARQCallback {
     using SafeERC20 for IERC20;
 
     error NotCore();
     error AlreadyInitialized();
     error LiquidityNotAllowed();
-    error KeyNotVarq();
+    error KeyNotVARQ();
 
     MetaVifi internal immutable i_metaVifi;
     IERC20 internal immutable i_usdc;
@@ -788,9 +788,9 @@ contract VarqHook is BaseHook, IVarqCallback {
     /// FT address after registration, so it is written in `bind`, not here.
     function _beforeInitialize(address, PoolKey calldata key, uint160) internal override returns (bytes4) {
         if (address(boundKey.hooks) != address(0)) revert AlreadyInitialized();
-        if (key.fee != 0) revert KeyNotVarq();
+        if (key.fee != 0) revert KeyNotVARQ();
         if (V4Currency.unwrap(key.currency0) != address(i_usdc) && V4Currency.unwrap(key.currency1) != address(i_usdc)) {
-            revert KeyNotVarq();
+            revert KeyNotVARQ();
         }
         boundKey = key;
         return this.beforeInitialize.selector;
@@ -839,20 +839,20 @@ contract VarqHook is BaseHook, IVarqCallback {
 ```
 
 `currencyId` is set once by the factory
-through `bind(bytes32 id)` (only-factory, once), mirroring `SSAMMHook.bindCurrency`; add that
+through `bind(bytes32 id)` (only-factory, once), mirroring `ssAMMHook.bindCurrency`; add that
 function and its test.
 
 - [ ] **Step 4: Factory and registry.** `CurrencyParams` gains `address varqHook`.
 `createCurrency` checks its permission bits (`VARQ_HOOK_FLAGS`), opens
 `PoolKey({currency0/1: sorted(USDC, ft), fee: 0, tickSpacing: 1, hooks: varqHook})` at a
 1:1-by-value `sqrtPriceX96` (the price is cosmetic: the hook prices every swap), calls
-`VarqHook.bind(id)`, and passes the key in the entry. `MetaVifi.Currency` gains `PoolKey varqKey`
+`VARQHook.bind(id)`, and passes the key in the entry. `MetaVifi.Currency` gains `PoolKey varqKey`
 as its last field; `registerCurrency` refuses an entry whose `varqKey` currencies are not
 `{usdc, ft}`, whose fee is not 0, or whose hook's `poolKey()` id differs (`KeyMismatch`), exactly
 as it checks `ssammKey`.
 
-- [ ] **Step 5: `Deploy.mineVarqHook(deployer, poolManager, core, usdc, salt)` and
-`Deploy.varqHook(...)`**, following `mineSsammHook`/`ssammHook`. `ForkFixture._deployVarqHookFor()`
+- [ ] **Step 5: `Deploy.mineVARQHook(deployer, poolManager, core, usdc, salt)` and
+`Deploy.varqHook(...)`**, following `minessAMMHook`/`ssammHook`. `ForkFixture._deployVARQHookFor()`
 mines and deploys one per currency. Update every `CurrencyParams` builder in the tests to pass it.
 
 - [ ] **Step 6: `TestSwapper` hop one** becomes `poolManager.swap(c.varqKey, ...)` for both
@@ -867,25 +867,25 @@ exercises the pool path.
 ### Task 4: The vpAMM door (D108)
 
 **Files:**
-- Create: `src/VpammHook.sol`, `test/VpammHook.t.sol`, `test/OutsiderSwapper.sol`
-- Modify: `src/ViFiFactory.sol` (`CurrencyParams.vpammHook`; `_openVpamm` names it; permission
+- Create: `src/vpAMMHook.sol`, `test/vpAMMHook.t.sol`, `test/OutsiderSwapper.sol`
+- Modify: `src/ViFiFactory.sol` (`CurrencyParams.vpammHook`; `_openvpAMM` names it; permission
   check), `src/MetaVifi.sol` (`registerCurrency` refuses a `vpammKey.hooks` other than the entry's
-  bound door: store `vpammHook` on the core once via `setVpammHook` (Admin, once) or check against
+  bound door: store `vpammHook` on the core once via `setvpAMMHook` (Admin, once) or check against
   a factory immutable; pick the factory immutable to keep MetaVifi small),
-  `script/helpers/Deploy.sol` (`mineVpammHook`, `vpammHook`), fixture, tests' params
+  `script/helpers/Deploy.sol` (`minevpAMMHook`, `vpammHook`), fixture, tests' params
 
 **Interfaces:**
-- Produces: `contract VpammHook is BaseHook` with
+- Produces: `contract vpAMMHook is BaseHook` with
   `constructor(IPoolManager _poolManager, address _metaVifi)`; permissions `beforeSwap`,
-  `beforeAddLiquidity`; errors `UnauthorizedVpammSwap(address sender)`,
-  `UnauthorizedVpammLiquidity(address sender)`. One instance serves every currency.
+  `beforeAddLiquidity`; errors `UnauthorizedvpAMMSwap(address sender)`,
+  `UnauthorizedvpAMMLiquidity(address sender)`. One instance serves every currency.
 
 - [ ] **Step 1: Failing tests**:
 
 ```solidity
 function test_outsiderSwapIsRefused() public {
     // OutsiderSwapper unlocks and swaps vpammKey with no ViFi contract in the path.
-    vm.expectRevert(); // UnauthorizedVpammSwap(outsider), wrapped by v4
+    vm.expectRevert(); // UnauthorizedvpAMMSwap(outsider), wrapped by v4
     outsider.swap(core.currency(id).vpammKey, true, -1e18);
 }
 function test_anUndooredPoolFailsForADifferentReason() public {
@@ -904,9 +904,9 @@ function test_rivalPoolNamingTheDoorIsInert() public {
 - [ ] **Step 2–3: Implement** (the whole contract):
 
 ```solidity
-contract VpammHook is BaseHook {
-    error UnauthorizedVpammSwap(address sender);
-    error UnauthorizedVpammLiquidity(address sender);
+contract vpAMMHook is BaseHook {
+    error UnauthorizedvpAMMSwap(address sender);
+    error UnauthorizedvpAMMLiquidity(address sender);
 
     address internal immutable i_metaVifi;
 
@@ -927,7 +927,7 @@ contract VpammHook is BaseHook {
         override
         returns (bytes4, BeforeSwapDelta, uint24)
     {
-        if (sender != i_metaVifi) revert UnauthorizedVpammSwap(sender);
+        if (sender != i_metaVifi) revert UnauthorizedvpAMMSwap(sender);
         return (this.beforeSwap.selector, BeforeSwapDeltaLibrary.ZERO_DELTA, 0);
     }
 
@@ -937,7 +937,7 @@ contract VpammHook is BaseHook {
         override
         returns (bytes4)
     {
-        if (sender != i_metaVifi) revert UnauthorizedVpammLiquidity(sender);
+        if (sender != i_metaVifi) revert UnauthorizedvpAMMLiquidity(sender);
         return this.beforeAddLiquidity.selector;
     }
 }
@@ -947,7 +947,7 @@ The core's address must be known before the hook is mined: deploy MetaVifi first
 door with it as a constructor argument, then deploy the factory with the door's address.
 
 - [ ] **Step 4: Factory.** `ViFiFactory` takes `address _vpammHook` in its constructor (immutable),
-checks its permission bits once there, and `_openVpamm` uses `hooks: IHooks(i_vpammHook)`.
+checks its permission bits once there, and `_openvpAMM` uses `hooks: IHooks(i_vpammHook)`.
 `registerCurrency` in the core checks `c.vpammKey.hooks` is nonzero and equals
 `IFactory(factory).vpammHook()`.
 
@@ -956,20 +956,20 @@ checks its permission bits once there, and `_openVpamm` uses `hooks: IHooks(i_vp
 
 ---
 
-### Task 5: SSAMMHook liquidity inside VifiKeeper's lock, with τ (D115, D117, D118)
+### Task 5: ssAMMHook liquidity inside VifiKeeper's lock, with τ (D115, D117, D118)
 
 **Files:**
-- Modify: `src/SSAMMHook.sol`, `src/MetaVifi.sol` (four thin forwarders, `KEEPER_ROLE`),
+- Modify: `src/ssAMMHook.sol`, `src/MetaVifi.sol` (four thin forwarders, `KEEPER_ROLE`),
   `src/VifiKeeper.sol` (four entries + ops), `src/VifiGovernance.sol` (bind the four core
   selectors to `KEEPER_ROLE`), `src/ViFiFactory.sol` (refuse τ under 1 day),
-  `script/helpers/Deploy.sol` (`mineSsammHook`/`ssammHook` take τ), `test/ForkFixture.sol`
-  (`_deployHookFor(a)` passes a default τ of 7 days), `test/SsammHook.t.sol`,
+  `script/helpers/Deploy.sol` (`minessAMMHook`/`ssammHook` take τ), `test/ForkFixture.sol`
+  (`_deployHookFor(a)` passes a default τ of 7 days), `test/ssAMMHook.t.sol`,
   `test/Termination.t.sol` (claimBook via keeper)
-- Create: `test/SsammLiquidity.t.sol`
+- Create: `test/ssAMMLiquidity.t.sol`
 
 **Interfaces:**
 - Produces:
-  - `SSAMMHook` constructor `(IPoolManager _poolManager, uint256 _a, uint256 _commitmentLock)`;
+  - `ssAMMHook` constructor `(IPoolManager _poolManager, uint256 _a, uint256 _commitmentLock)`;
     `commitmentLock()`; `pendingShares(address owner)`, `unlockAt(address owner)`,
     `totalPending()`; `addLiquidity(AddLiquidityParams)` (owner in `userInputSalt`, MetaVifi
     only); `requestRemoveLiquidity(address owner, uint256 shares) returns (uint256 unlockAt)`;
@@ -985,25 +985,25 @@ checks its permission bits once there, and `_openVpamm` uses `hooks: IHooks(i_vp
     `removeLiquidity(bytes32 id, uint256 minFt, uint256 minFiat)`, `claimBook(bytes32 id)`; all
     ungated, owner = `msg.sender`. `addLiquidity` pulls both legs from `msg.sender` into MetaVifi
     before unlocking.
-  - `SSAMMHook.MIN_COMMITMENT_LOCK = 1 days`; factory error `CommitmentLockTooShort(uint256)`.
+  - `ssAMMHook.MIN_COMMITMENT_LOCK = 1 days`; factory error `CommitmentLockTooShort(uint256)`.
 
-- [ ] **Step 1: Failing tests** (`test/SsammLiquidity.t.sol`):
+- [ ] **Step 1: Failing tests** (`test/ssAMMLiquidity.t.sol`):
 
 ```solidity
 function test_addLiquidity_creditsTheCallerNotTheCore() public {
     uint256 shares = _join(bob, 1_000e18);
-    SSAMMHook hook = _ssamm(id);
+    ssAMMHook hook = _ssamm(id);
     assertEq(hook.shares(bob), shares);
     assertEq(hook.shares(address(core)), 0);
     assertEq(hook.shares(address(keeper)), 0);
 }
 function test_directAddLiquidityOnTheHookIsRefused() public {
-    vm.expectRevert(SSAMMHook.NotCore.selector);
+    vm.expectRevert(ssAMMHook.NotCore.selector);
     _ssamm(id).addLiquidity(_addParams(bob));
 }
 function test_hookNeverUnlocks() public {
     vm.prank(Addresses.POOL_MANAGER);
-    vm.expectRevert(SSAMMHook.NoUnlock.selector);
+    vm.expectRevert(ssAMMHook.NoUnlock.selector);
     _ssamm(id).unlockCallback("");
 }
 function test_requestRemove_stopsRentAndKeepsReserveOwnership() public {
@@ -1025,7 +1025,7 @@ function test_factoryRefusesAHookWithTauUnderOneDay() public {}
 
 - [ ] **Step 2: Run to verify they fail.**
 
-- [ ] **Step 3: SSAMMHook changes**
+- [ ] **Step 3: ssAMMHook changes**
 
 1. Constructor takes `_commitmentLock` (immutable `commitmentLock`).
 2. Add a core gate: every liquidity entry reverts `NotCore()` unless `msg.sender == core` (the
@@ -1096,7 +1096,7 @@ for `addLiquidity` and resolves the hook from `c.ssammKey.hooks`). VifiKeeper ga
 - Modify: `src/VifiKeeper.sol` (`createCurrency` seeds inside the same lock),
   `src/MetaVifi.sol` (`registerCurrency` keeps W_F instead of transferring it to the issuer),
   `src/ViFiFactory.sol` (delete `seedCurrencyStableLeg`, `NotIssuer`, `ZeroRwaLeg` if unused;
-  expose the seed amounts), tests (`Genesis`, `Factory`, `SsammHook`, `AddCurrency`, every test
+  expose the seed amounts), tests (`Genesis`, `Factory`, `ssAMMHook`, `AddCurrency`, every test
   that called `seedCurrencyStableLeg`)
 
 **Interfaces:**
@@ -1107,16 +1107,16 @@ for `addLiquidity` and resolves the hook from `c.ssammKey.hooks`). VifiKeeper ga
   `metaVifi.addLiquidity(id, p.issuer, wF, rwaAmount, 1)`.
 
   The rwa amount depends on the hook's frozen decimal scale, which exists only after
-  `initialize`. Compute it from `SSAMMHook(p.ssammHook).wadScale(V4Currency.wrap(p.rwaFiat))`
+  `initialize`. Compute it from `ssAMMHook(p.ssammHook).wadScale(V4Currency.wrap(p.rwaFiat))`
   before the lock (a pure function of the token's decimals), or pull inside the callback after
   `createCurrency`; pick the second if the first needs the bound key.
 
 - [ ] **Step 1: Failing tests**
 
 ```solidity
-function test_createCurrency_seedsTheSsammInTheSameCall() public {
+function test_createCurrency_seedsThessAMMInTheSameCall() public {
     bytes32 id = keeper.createCurrency(_params("NGN"));
-    SSAMMHook hook = _ssamm(id);
+    ssAMMHook hook = _ssamm(id);
     assertGt(hook.totalShares(), 0, "S_G > 0 from birth (core-maths:532)");
     assertGt(hook.shares(issuer), 0, "the issuer owns the genesis shares");
     assertEq(IERC20(address(core.currency(id).ft)).balanceOf(issuer), 0, "W_F went to the pool, not the issuer");
@@ -1139,9 +1139,9 @@ function test_seedCurrencyStableLegIsGone() public {
 
 **Files:**
 - Delete: `script/01_Router.s.sol` (if not already), Create: `script/01_Keeper.s.sol`
-- Modify: `script/DeployVifi.s.sol` (deploy order: governance → core → VpammHook (mined with the
+- Modify: `script/DeployVifi.s.sol` (deploy order: governance → core → vpAMMHook (mined with the
   core) → factory (with the door) → keeper → `bindMetaVifi`/`bindFactory`/`bindKeeper` →
-  `setFactory`), `script/03_CreateCurrency.s.sol` (mine SSAMMHook with τ and VarqHook, call
+  `setFactory`), `script/03_CreateCurrency.s.sol` (mine ssAMMHook with τ and VARQHook, call
   `keeper.createCurrency`, require the issuer's approval), `script/helpers/Deploy.sol`
   (`resolveCurrency` reads `.currency.ssamm.commitment_lock`), `config/ngn.config.toml` and every
   other `config/*.config.toml` (add `commitment_lock = 604_800` under `[currency.ssamm]`),
@@ -1154,7 +1154,7 @@ function test_seedCurrencyStableLegIsGone() public {
 ```solidity
 function test_resolveCurrency_readsTheCommitmentLock() public view {
     ViFiFactory.CurrencyParams memory p = Deploy.resolveCurrency(vm.readFile("config/ngn.config.toml"), Addresses.BASE, rate, hook);
-    // τ travels to the SSAMMHook constructor, so resolve it separately:
+    // τ travels to the ssAMMHook constructor, so resolve it separately:
     assertEq(Deploy.resolveCommitmentLock(vm.readFile("config/ngn.config.toml")), 7 days);
 }
 ```
@@ -1198,7 +1198,7 @@ function test_quoterMatchesExecutionExactIn() public {
 function test_quoterExactOutReverts() public {}
 function test_expansion_gas() public { /* vm.snapshotGasLastCall("UR usdc to cNGN") */ }
 function test_contraction_gas() public {}
-function test_sizes() public { /* vm.snapshotValue for MetaVifi, VifiKeeper, VarqHook, VpammHook, SSAMMHook, ViFiFactory */ }
+function test_sizes() public { /* vm.snapshotValue for MetaVifi, VifiKeeper, VARQHook, vpAMMHook, ssAMMHook, ViFiFactory */ }
 ```
 
 Encode actions with v4-periphery's `Actions`, `Commands` (universal-router command `V4_SWAP` =

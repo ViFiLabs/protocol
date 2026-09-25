@@ -6,7 +6,7 @@ import {Addresses} from "src/utils/Addresses.sol";
 import {MetaVifi} from "src/MetaVifi.sol";
 import {ViFiFactory} from "src/ViFiFactory.sol";
 import {TestSwapper} from "./TestSwapper.sol";
-import {SSAMMHook} from "src/hooks/SSAMMHook.sol";
+import {ssAMMHook} from "src/hooks/ssAMMHook.sol";
 import {ChainlinkRateSource} from "src/oracle/ChainlinkRateSource.sol";
 import {IMetaVifi} from "src/interfaces/IMetaVifi.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
@@ -24,7 +24,7 @@ import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 contract PauseTest is ForkFixture {
     MetaVifi internal meta;
     ViFiFactory internal factory;
-    SSAMMHook internal hook;
+    ssAMMHook internal hook;
     TestSwapper internal router;
     address internal rateSource;
 
@@ -251,7 +251,7 @@ contract PauseTest is ForkFixture {
 
         fundUSDC(address(router), EXPAND_IN);
         vm.expectRevert(
-            _viaVarq(meta, id, abi.encodeWithSelector(MetaVifi.CurrencyPaused.selector, id, block.timestamp + 1 days))
+            _viaVARQ(meta, id, abi.encodeWithSelector(MetaVifi.CurrencyPaused.selector, id, block.timestamp + 1 days))
         );
         router.expansion(id, EXPAND_IN, makeAddr("user"));
     }
@@ -265,7 +265,7 @@ contract PauseTest is ForkFixture {
         meta.currency(id).ft.transfer(address(router), 1e18);
 
         vm.expectRevert(
-            _viaVarq(meta, id, abi.encodeWithSelector(MetaVifi.CurrencyPaused.selector, id, block.timestamp + 1 days))
+            _viaVARQ(meta, id, abi.encodeWithSelector(MetaVifi.CurrencyPaused.selector, id, block.timestamp + 1 days))
         );
         router.contraction(id, 1e18, address(this));
     }
@@ -278,7 +278,7 @@ contract PauseTest is ForkFixture {
 
         fundUSDC(address(router), EXPAND_IN);
         vm.expectRevert(
-            _viaVarq(meta, id, abi.encodeWithSelector(MetaVifi.ProtocolPaused.selector, block.timestamp + 1 days))
+            _viaVARQ(meta, id, abi.encodeWithSelector(MetaVifi.ProtocolPaused.selector, block.timestamp + 1 days))
         );
         router.expansion(id, EXPAND_IN, makeAddr("user"));
     }
@@ -484,7 +484,7 @@ contract PauseTest is ForkFixture {
             ssammA: SSAMM_A,
             ssammFee: 0,
             ssammHook: address(hook),
-            varqHook: address(_deployVarqHookFor()),
+            varqHook: address(_deployVARQHookFor()),
             vpammFee: 0,
             vpammTickSpacing: VPAMM_TICK_SPACING
         });

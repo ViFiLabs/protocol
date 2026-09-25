@@ -112,7 +112,7 @@ make deploy-vifi          CHAIN_ID=84532 USDC=<MockUSDC>
 ```
 
 Deploys, in one broadcast: the six delegatecalled libraries, `VifiGovernance` (the role table),
-`MetaVifi` (the singleton core), the vpAMM door (`VpammHook`, D108, mined with the core's own
+`MetaVifi` (the singleton core), the vpAMM door (`vpAMMHook`, D108, mined with the core's own
 address), `ViFiFactory` bound to it, `VifiKeeper` (D104, the sole non-swap lock opener, bound to
 `KEEPER_ROLE`), and `MetaVifiFloatStrategy`, which is the `vifiUSDC` an LP deposits into, bound
 to the core.
@@ -195,7 +195,7 @@ make create-currency          KEEPER=<VifiKeeper> CHAIN_ID=84532
 ```
 
 Deploys `ChainlinkRateSource` over the chain's `oracle` and, each at its own mined CREATE2 salt,
-`SSAMMHook` (at `[currency.ssamm] commitment_lock`, `tau`, D117) and `VarqHook` (D107), then calls
+`ssAMMHook` (at `[currency.ssamm] commitment_lock`, `tau`, D117) and `VARQHook` (D107), then calls
 `keeper.createCurrency`. That call registers the currency through the bound `ViFiFactory` and, in
 the same lock, seeds the genesis Guarantor leg (D116): it deploys the vFiat (the FT) and the RT,
 opens both pools, mints the vpAMM position itself — the core calls `PoolManager.modifyLiquidity`
@@ -302,13 +302,13 @@ against the deployed Sepolia system on a fork.
 ## Post-deployment smoke test
 
 There is no deployed swap entry to smoke-test yet. `expansion` and `contraction` are permissionless
-and run inside the caller's own v4 lock, paying through `IVarqCallback` (D105). The VARQ pool that
+and run inside the caller's own v4 lock, paying through `IVARQCallback` (D105). The VARQ pool that
 lets a stock Universal Router walk the two-hop route lands with the VARQ hook, and this section is
 rewritten with it.
 
 ## Integrator notes
 
-- Settle first for a direct FT to USDC sell. `VarqHook` takes the swap's input out of the
+- Settle first for a direct FT to USDC sell. `VARQHook` takes the swap's input out of the
   PoolManager inside `beforeSwap`, before a swap-first router settles it. For FT the PoolManager
   holds only the vpAMM's `Y_F` plus the ssAMM's FT, so a swap-first trade larger than that reverts.
   Settling the FT by its explicit amount before the swap (v4 router `SETTLE` ahead of the swap rather

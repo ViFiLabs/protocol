@@ -9,7 +9,7 @@ import {Addresses} from "src/utils/Addresses.sol";
 import {MetaVifi} from "src/MetaVifi.sol";
 import {ViFiFactory} from "src/ViFiFactory.sol";
 import {TestSwapper} from "./TestSwapper.sol";
-import {SSAMMHook} from "src/hooks/SSAMMHook.sol";
+import {ssAMMHook} from "src/hooks/ssAMMHook.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
 
@@ -50,7 +50,7 @@ contract LambdaTest is ForkFixture {
     ViFiLens internal lens;
     ViFiFactory internal factory;
     TestSwapper internal router;
-    SSAMMHook internal hook;
+    ssAMMHook internal hook;
     ControlledRateSource internal src;
 
     uint256 internal constant GENESIS_FLOAT = 200_000e6;
@@ -134,7 +134,7 @@ contract LambdaTest is ForkFixture {
                 ssammA: SSAMM_A,
                 ssammFee: SSAMM_FEE,
                 ssammHook: address(hook),
-                varqHook: address(_deployVarqHookFor()),
+                varqHook: address(_deployVARQHookFor()),
                 vpammFee: VPAMM_FEE,
                 vpammTickSpacing: VPAMM_TICK_SPACING
             })

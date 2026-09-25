@@ -7,8 +7,8 @@ import {MetaVifi} from "src/MetaVifi.sol";
 import {MetaVifiHarness} from "./MetaVifiHarness.sol";
 import {ViFiFactory} from "src/ViFiFactory.sol";
 import {TestSwapper} from "./TestSwapper.sol";
-import {VarqLib} from "src/lib/VarqLib.sol";
-import {SSAMMHook} from "src/hooks/SSAMMHook.sol";
+import {VARQLib} from "src/lib/VARQLib.sol";
+import {ssAMMHook} from "src/hooks/ssAMMHook.sol";
 import {ERC4626Adapter} from "src/ayc/ERC4626Adapter.sol";
 import {ChainlinkRateSource} from "src/oracle/ChainlinkRateSource.sol";
 import {ExitMath} from "src/math/ExitMath.sol";
@@ -38,7 +38,7 @@ contract ContractionTest is ForkFixture {
 
     MetaVifiHarness internal meta;
     ViFiFactory internal factory;
-    SSAMMHook internal hook;
+    ssAMMHook internal hook;
     TestSwapper internal router;
     ERC4626Adapter internal adapter;
     address internal rateSource;
@@ -105,7 +105,7 @@ contract ContractionTest is ForkFixture {
                 ssammA: SSAMM_A,
                 ssammFee: SSAMM_FEE,
                 ssammHook: address(hook),
-                varqHook: address(_deployVarqHookFor()),
+                varqHook: address(_deployVARQHookFor()),
                 vpammFee: VPAMM_FEE,
                 vpammTickSpacing: VPAMM_TICK_SPACING
             })
@@ -280,7 +280,7 @@ contract ContractionTest is ForkFixture {
 
         MetaVifi.Currency memory c = meta.currency(id);
         _fundRouterWithFt(c, holder, exitF);
-        vm.expectRevert(_viaVarq(meta, id, abi.encodeWithSelector(MetaVifi.InsufficientIdle.selector, 0, expected)));
+        vm.expectRevert(_viaVARQ(meta, id, abi.encodeWithSelector(MetaVifi.InsufficientIdle.selector, 0, expected)));
         router.contraction(id, exitF, to);
         assertEq(meta.aycValue(), venueBefore, "the venue was not drawn");
     }
@@ -334,7 +334,7 @@ contract ContractionTest is ForkFixture {
         vm.stopPrank();
     }
 
-    /// @notice `VarqLib.IncompleteFill`: a guard that is real but unreachable at the
+    /// @notice `VARQLib.IncompleteFill`: a guard that is real but unreachable at the
     /// standard fixture's liquidity (`L ~ 4.1e23`, where
     /// `SafeCastOverflow` fires first). It IS reachable below `L ~ 9.2e18`, which a
     /// small-`provision` currency genuinely produces: a currency provisioned at ~1 USDC
@@ -418,7 +418,7 @@ contract ContractionTest is ForkFixture {
                 filled := mload(add(reason, 0x24))
                 requested := mload(add(reason, 0x44))
             }
-            assertEq(selector, VarqLib.IncompleteFill.selector, "the fill guard fired");
+            assertEq(selector, VARQLib.IncompleteFill.selector, "the fill guard fired");
             assertEq(requested, optR, "for exactly the R the exit asked for");
             assertLt(filled, requested, "and the pool delivered less");
         }
