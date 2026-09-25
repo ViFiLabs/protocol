@@ -2739,11 +2739,13 @@ contract TerminationTest is ForkFixture {
             PAUSE_MAX,
             DEFEND_WINDOW,
             DEFEND_CAP_BPS,
-            floor,
-            ceiling,
-            GRACE_WINDOW,
-            GRACE_WINDOW_FLOOR,
-            GRACE_WINDOW_CEILING
+            MetaVifi.TerminationParams({
+                thetaMinFloor: floor,
+                thetaMinCeiling: ceiling,
+                graceWindow: GRACE_WINDOW,
+                graceWindowFloor: GRACE_WINDOW_FLOOR,
+                graceWindowCeiling: GRACE_WINDOW_CEILING
+            })
         );
     }
 

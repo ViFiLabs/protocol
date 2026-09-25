@@ -138,11 +138,7 @@ abstract contract ForkFixture is Test {
             pauseMax,
             DEFEND_WINDOW,
             DEFEND_CAP_BPS,
-            THETA_MIN_FLOOR,
-            THETA_MIN_CEILING,
-            GRACE_WINDOW,
-            GRACE_WINDOW_FLOOR,
-            GRACE_WINDOW_CEILING
+            _terminationParams()
         );
         governance.bindMetaVifi(address(core));
     }
@@ -160,11 +156,7 @@ abstract contract ForkFixture is Test {
             PAUSE_MAX,
             DEFEND_WINDOW,
             DEFEND_CAP_BPS,
-            THETA_MIN_FLOOR,
-            THETA_MIN_CEILING,
-            GRACE_WINDOW,
-            GRACE_WINDOW_FLOOR,
-            GRACE_WINDOW_CEILING
+            _terminationParams()
         );
         governance.bindMetaVifi(address(core));
     }
@@ -173,6 +165,16 @@ abstract contract ForkFixture is Test {
     /// totalSupply, which keeps a token's own invariants intact.
     function fundUSDC(address to, uint256 amount) internal {
         deal(Addresses.USDC, to, amount, true);
+    }
+
+    function _terminationParams() internal pure returns (MetaVifi.TerminationParams memory) {
+        return MetaVifi.TerminationParams({
+            thetaMinFloor: THETA_MIN_FLOOR,
+            thetaMinCeiling: THETA_MIN_CEILING,
+            graceWindow: GRACE_WINDOW,
+            graceWindowFloor: GRACE_WINDOW_FLOOR,
+            graceWindowCeiling: GRACE_WINDOW_CEILING
+        });
     }
 
     function fundCNGN(address to, uint256 amount) internal {

@@ -1043,6 +1043,15 @@ contract MetaVifi is IMetaVifi {
         if (currencies[id].terminated) revert CurrencyTerminated(id);
     }
 
+    /// @dev A single memory pointer keeps the constructor decoder within the legacy stack limit.
+    struct TerminationParams {
+        uint256 thetaMinFloor;
+        uint256 thetaMinCeiling;
+        uint256 graceWindow;
+        uint256 graceWindowFloor;
+        uint256 graceWindowCeiling;
+    }
+
     constructor(
         address usdc_,
         address poolManager_,
@@ -1052,11 +1061,7 @@ contract MetaVifi is IMetaVifi {
         uint256 pauseMax_,
         uint256 defendWindow_,
         uint256 defendCapBps_,
-        uint256 thetaMinFloor_,
-        uint256 thetaMinCeiling_,
-        uint256 graceWindow_,
-        uint256 graceWindowFloor_,
-        uint256 graceWindowCeiling_
+        TerminationParams memory termination_
     ) {
         if (rrMax_ < 1e18) revert RrMaxBelowPar(rrMax_);
         if (governance_.code.length == 0) revert GovernanceHasNoCode(governance_);
@@ -1069,14 +1074,17 @@ contract MetaVifi is IMetaVifi {
         // and positive at the floor. A zero floor is what a missing or misspelled key parses to, and
         // it would admit a theta floor of zero: a promise nothing can break, on a door that then
         // never opens.
-        if (thetaMinFloor_ == 0 || thetaMinCeiling_ < thetaMinFloor_) {
-            revert ThetaMinBoundsOutOfRange(thetaMinFloor_, thetaMinCeiling_);
+        if (termination_.thetaMinFloor == 0 || termination_.thetaMinCeiling < termination_.thetaMinFloor) {
+            revert ThetaMinBoundsOutOfRange(termination_.thetaMinFloor, termination_.thetaMinCeiling);
         }
-        if (graceWindowFloor_ == 0 || graceWindowCeiling_ < graceWindowFloor_) {
-            revert GraceWindowBoundsOutOfRange(graceWindowFloor_, graceWindowCeiling_);
+        if (termination_.graceWindowFloor == 0 || termination_.graceWindowCeiling < termination_.graceWindowFloor) {
+            revert GraceWindowBoundsOutOfRange(termination_.graceWindowFloor, termination_.graceWindowCeiling);
         }
-        if (graceWindow_ < graceWindowFloor_ || graceWindow_ > graceWindowCeiling_) {
-            revert GraceWindowOutOfRange(graceWindow_);
+        if (
+            termination_.graceWindow < termination_.graceWindowFloor
+                || termination_.graceWindow > termination_.graceWindowCeiling
+        ) {
+            revert GraceWindowOutOfRange(termination_.graceWindow);
         }
         usdc = IERC20(usdc_);
         poolManager = IPoolManager(poolManager_);
@@ -1085,11 +1093,11 @@ contract MetaVifi is IMetaVifi {
         i_pauseMax = pauseMax_;
         i_defendWindow = defendWindow_;
         i_defendCapBps = defendCapBps_;
-        i_thetaMinFloor = thetaMinFloor_;
-        i_thetaMinCeiling = thetaMinCeiling_;
-        i_graceWindow = graceWindow_;
-        i_graceWindowFloor = graceWindowFloor_;
-        i_graceWindowCeiling = graceWindowCeiling_;
+        i_thetaMinFloor = termination_.thetaMinFloor;
+        i_thetaMinCeiling = termination_.thetaMinCeiling;
+        i_graceWindow = termination_.graceWindow;
+        i_graceWindowFloor = termination_.graceWindowFloor;
+        i_graceWindowCeiling = termination_.graceWindowCeiling;
         rrMax = rrMax_;
     }
 
@@ -1419,9 +1427,11 @@ contract MetaVifi is IMetaVifi {
         // its `UnknownCurrency` check this line already paid for -- the same collapse
         // `a2dea78` made in `_mint`.
         uint256 rate = Math.mulDiv(c.ft.totalSupply(), 1e18, c.rt.totalSupply());
-        (uint256 xR, uint256 yF) = _reserves(c);
-
-        uint256 optR = ExitMath.optimalR(exitF, xR, yF, rate); // Delta^opt_R
+        uint256 optR;
+        {
+            (uint256 xR, uint256 yF) = _reserves(c);
+            optR = ExitMath.optimalR(exitF, xR, yF, rate); // Delta^opt_R
+        }
         uint256 redeemed = optR / USDC_TO_WAD; // Delta_U = Delta^opt_R; 1 R is par 1 USD, floored to 6dp
         uint256 fee = Math.mulDiv(redeemed, c.gamma, 1e18); // Delta_U * gamma, the terminal skim
         usdcOut = redeemed - fee; // Delta^out_U = Delta_U(1-gamma)
@@ -1960,49 +1970,51 @@ contract MetaVifi is IMetaVifi {
         // of the wrong size against a correctly-named pool, silently. `onlyFactory` makes
         // both a factory bug rather than an attacker's move — but the core is the side
         // holding the money.
-        (address lo, address hi) =
-            address(c.ft) < address(c.rt) ? (address(c.ft), address(c.rt)) : (address(c.rt), address(c.ft));
-        if (
-            V4Currency.unwrap(c.vpammKey.currency0) != lo || V4Currency.unwrap(c.vpammKey.currency1) != hi
-                || c.ftIsCurrency0 != (lo == address(c.ft))
-        ) revert KeyMismatch(id);
-        // The ssAMM key gets the same treatment, which the entry storing a bare `PoolId`
-        // made impossible: a hash cannot be recomputed from the parts this contract holds,
-        // so the id arrived trusted and unverified — the very gap the vpAMM key's check
-        // closes, reappearing on the other book. With the whole key here it closes on both.
-        // A key naming some other pair puts `S_G` and the G-book's reserves on a pool that
-        // is not this currency's; a key that lost its hook names a REAL v4 pool rather than
-        // an error, since `address(0)` in a `PoolKey` is a valid hookless vanilla one — and
-        // that pool has no curve to price it and no `shares` row behind it.
-        //
-        // The hook is no longer read off the factory, because the factory no longer has one:
-        // a `BaseCustomCurve` hook serves exactly ONE pool, so the factory takes a freshly
-        // mined hook per currency instead, and there is nothing factory-wide
-        // left to compare against. The hook named by the key ANSWERS FOR ITSELF instead: it
-        // binds its `PoolKey` one-shot inside its own `beforeInitialize` and hands the bound
-        // key back, so `poolKey().toId() == ssammKey.toId()` says this hook really is the one
-        // pricing this exact pool -- which is a STRONGER statement than the old read, not a
-        // weaker one. The old check could only say "the key names the factory's hook"; an
-        // unbound hook of the right address passed it. This one cannot be passed by a hook
-        // that has not been initialised at all (its key is zero) nor by one bound elsewhere.
-        //
-        // `fee` and `tickSpacing` are the factory's constants and the core holds no copy, so
-        // comparing them by equality could only assert agreement with a second copy invented
-        // here. A `PoolId` is the hash of every field, so the one read above settles both
-        // remaining fields -- and any field a future key gains.
-        //
-        // The zero clause is NOT subsumed and is the reason it is written separately: with no
-        // hook, `poolKey()` is a call to an address with no code, which reverts with no data
-        // at all. `address(0)` in a `PoolKey` is not an error to v4 but a valid, hookless
-        // VANILLA pool, so this is a real misconfiguration to name rather than to panic on.
-        address ssammHook = address(c.ssammKey.hooks);
-        (lo, hi) = address(c.ft) < c.rwaFiat ? (address(c.ft), c.rwaFiat) : (c.rwaFiat, address(c.ft));
-        if (
-            ssammHook == address(0) || V4Currency.unwrap(c.ssammKey.currency0) != lo
-                || V4Currency.unwrap(c.ssammKey.currency1) != hi
-                || PoolId.unwrap(PoolIdLibrary.toId(ISsammHook(ssammHook).poolKey()))
-                    != PoolId.unwrap(c.ssammKey.toId())
-        ) revert KeyMismatch(id);
+        {
+            (address lo, address hi) =
+                address(c.ft) < address(c.rt) ? (address(c.ft), address(c.rt)) : (address(c.rt), address(c.ft));
+            if (
+                V4Currency.unwrap(c.vpammKey.currency0) != lo || V4Currency.unwrap(c.vpammKey.currency1) != hi
+                    || c.ftIsCurrency0 != (lo == address(c.ft))
+            ) revert KeyMismatch(id);
+            // The ssAMM key gets the same treatment, which the entry storing a bare `PoolId`
+            // made impossible: a hash cannot be recomputed from the parts this contract holds,
+            // so the id arrived trusted and unverified — the very gap the vpAMM key's check
+            // closes, reappearing on the other book. With the whole key here it closes on both.
+            // A key naming some other pair puts `S_G` and the G-book's reserves on a pool that
+            // is not this currency's; a key that lost its hook names a REAL v4 pool rather than
+            // an error, since `address(0)` in a `PoolKey` is a valid hookless vanilla one — and
+            // that pool has no curve to price it and no `shares` row behind it.
+            //
+            // The hook is no longer read off the factory, because the factory no longer has one:
+            // a `BaseCustomCurve` hook serves exactly ONE pool, so the factory takes a freshly
+            // mined hook per currency instead, and there is nothing factory-wide
+            // left to compare against. The hook named by the key ANSWERS FOR ITSELF instead: it
+            // binds its `PoolKey` one-shot inside its own `beforeInitialize` and hands the bound
+            // key back, so `poolKey().toId() == ssammKey.toId()` says this hook really is the one
+            // pricing this exact pool -- which is a STRONGER statement than the old read, not a
+            // weaker one. The old check could only say "the key names the factory's hook"; an
+            // unbound hook of the right address passed it. This one cannot be passed by a hook
+            // that has not been initialised at all (its key is zero) nor by one bound elsewhere.
+            //
+            // `fee` and `tickSpacing` are the factory's constants and the core holds no copy, so
+            // comparing them by equality could only assert agreement with a second copy invented
+            // here. A `PoolId` is the hash of every field, so the one read above settles both
+            // remaining fields -- and any field a future key gains.
+            //
+            // The zero clause is NOT subsumed and is the reason it is written separately: with no
+            // hook, `poolKey()` is a call to an address with no code, which reverts with no data
+            // at all. `address(0)` in a `PoolKey` is not an error to v4 but a valid, hookless
+            // VANILLA pool, so this is a real misconfiguration to name rather than to panic on.
+            address ssammHook = address(c.ssammKey.hooks);
+            (lo, hi) = address(c.ft) < c.rwaFiat ? (address(c.ft), c.rwaFiat) : (c.rwaFiat, address(c.ft));
+            if (
+                ssammHook == address(0) || V4Currency.unwrap(c.ssammKey.currency0) != lo
+                    || V4Currency.unwrap(c.ssammKey.currency1) != hi
+                    || PoolId.unwrap(PoolIdLibrary.toId(ISsammHook(ssammHook).poolKey()))
+                        != PoolId.unwrap(c.ssammKey.toId())
+            ) revert KeyMismatch(id);
+        }
         // X_R is WAD; the float is USDC 6 dp. The floor can leave under one 6-dp unit of
         // X_R undrawn — both sides of that residue are core-held (the float keeps it, the
         // position is marked with the full X_R), and it is below the smallest amount the
@@ -2015,18 +2027,20 @@ contract MetaVifi is IMetaVifi {
         // Checked as ONE claim on the float, not two, and the whole provision is now what
         // has to fit: a genesis that could fund the mint but not the buffer must be refused
         // outright rather than half-executed.
-        uint256 committed = draw + hub;
-        // AND THE CEILING IS NOW CUSTODY-BOUNDED, WHICH REFUSES A GENESIS THE FLOAT LEDGER ALONE
-        // WOULD HAVE ADMITTED. `maxDraw()` subtracts the unbooked residual `M_U - value(AUM)`, so
-        // while the protocol is carrying a loss it has not written down, an admission that would
-        // draw against the float is refused by name. That is deliberate and it is not this door's
-        // own policy: opening a venue on dollars custody cannot cover would book a fresh claim
-        // senior to nothing, and the same clamp is what stops the vault withdrawing them. It clears
-        // itself the moment `markYield` or a raise books the loss.
-        uint256 max = maxDraw();
-        if (committed > max) revert DrawExceedsMax(committed, max);
+        {
+            uint256 committed = draw + hub;
+            // AND THE CEILING IS NOW CUSTODY-BOUNDED, WHICH REFUSES A GENESIS THE FLOAT LEDGER ALONE
+            // WOULD HAVE ADMITTED. `maxDraw()` subtracts the unbooked residual `M_U - value(AUM)`, so
+            // while the protocol is carrying a loss it has not written down, an admission that would
+            // draw against the float is refused by name. That is deliberate and it is not this door's
+            // own policy: opening a venue on dollars custody cannot cover would book a fresh claim
+            // senior to nothing, and the same clamp is what stops the vault withdrawing them. It clears
+            // itself the moment `markYield` or a raise books the loss.
+            uint256 max = maxDraw();
+            if (committed > max) revert DrawExceedsMax(committed, max);
 
-        aU -= committed;
+            aU -= committed;
+        }
 
         c.ft.mint(address(this), g.f0);
         c.rt.mint(address(this), g.xR);

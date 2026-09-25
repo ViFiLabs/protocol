@@ -408,11 +408,7 @@ contract PauseTest is ForkFixture {
             tooLong,
             DEFEND_WINDOW,
             DEFEND_CAP_BPS,
-            THETA_MIN_FLOOR,
-            THETA_MIN_CEILING,
-            GRACE_WINDOW,
-            GRACE_WINDOW_FLOOR,
-            GRACE_WINDOW_CEILING
+            _terminationParams()
         );
     }
 
@@ -432,11 +428,7 @@ contract PauseTest is ForkFixture {
             0,
             DEFEND_WINDOW,
             DEFEND_CAP_BPS,
-            THETA_MIN_FLOOR,
-            THETA_MIN_CEILING,
-            GRACE_WINDOW,
-            GRACE_WINDOW_FLOOR,
-            GRACE_WINDOW_CEILING
+            _terminationParams()
         );
     }
 
