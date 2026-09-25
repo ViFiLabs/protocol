@@ -203,7 +203,6 @@ contract DeployVifi is Script {
         console.log("RR^max (WAD):     %s", rrMax);
         console.log("USDC:             %s", usdc);
         console.log("PoolManager:      %s", network.poolManager);
-        console.log("PositionManager:  %s", network.positionManager);
         console.log("Yearn singleton:  %s", Addresses.YEARN_TOKENIZED_STRATEGY);
         _logLibraries();
 
