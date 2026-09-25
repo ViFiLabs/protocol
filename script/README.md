@@ -176,6 +176,12 @@ step 0 mock on Base Sepolia. The adapter's asset is read off
 the core, and its constructor refuses a vault whose `asset()` is not that USDC, so a mismatched
 vault fails at construction rather than at the first deposit.
 
+**Warning: `deployIdle` can freeze swap exits.** `contraction` and the OTC reverse leg pay out of
+the core's idle USDC only (D110) and revert `InsufficientIdle` when it is short, and nothing in this
+build moves USDC back from the venue into idle. Deploying the idle balance stops every FT to USDC
+exit until USDC reaches the core again. Keep enough idle for expected exits until the vault
+vertical lands the idle floor and the refill door.
+
 `setAdapter` is one-shot: a second call reverts and there is no re-point. It is the Curator's
 door, so the signer must hold the Curator role with no execution delay (see Prerequisites). Reads
 `[owner].address` and `[ayc].max_gain_bps`.
@@ -299,6 +305,14 @@ There is no deployed swap entry to smoke-test yet. `expansion` and `contraction`
 and run inside the caller's own v4 lock, paying through `IVarqCallback` (D105). The VARQ pool that
 lets a stock Universal Router walk the two-hop route lands with the VARQ hook, and this section is
 rewritten with it.
+
+## Integrator notes
+
+- Settle first for a direct FT to USDC sell. `VarqHook` takes the swap's input out of the
+  PoolManager inside `beforeSwap`, before a swap-first router settles it. For FT the PoolManager
+  holds only the vpAMM's `Y_F` plus the ssAMM's FT, so a swap-first trade larger than that reverts.
+  Settling the FT by its explicit amount before the swap (v4 router `SETTLE` ahead of the swap rather
+  than `SETTLE_ALL` after it) has no such bound.
 
 ## Rented against mocked
 

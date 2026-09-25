@@ -1163,8 +1163,11 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
     /// @dev `amountSpecified` is v4's signed amount: negative for exact-in, positive for exact-out.
     /// Exact-out reverts `VarqMath.NotImplemented` until its maths lands (D106). On exact-in, `usdcIn`
     /// is canon's `Delta^in_U`, the gross.
-    /// @dev IT RUNS ONLY INSIDE A LOCK THE CALLER ALREADY HOLDS. The vpAMM swap is the core's own
-    /// `PoolManager.swap`, which reverts `ManagerLocked` outside one (D104). The core never unlocks.
+    /// @dev ITS vpAMM LEG RUNS ONLY INSIDE A LOCK THE CALLER ALREADY HOLDS. That leg is the core's
+    /// own `PoolManager.swap`, which reverts `ManagerLocked` outside one (D104). The core never
+    /// unlocks. When the OTC branch fills the whole request the vpAMM is never touched, so the call
+    /// also works outside a lock; it moves only the core's own balances, and the payment check
+    /// still binds.
     /// @dev THE OTC BRANCH RUNS FIRST AND MAY FILL ONLY PART (D119). Canon `otc.md` section 5: when
     /// the Allocator's FMR is strictly above `P_R` and the floors admit, the parked book serves as
     /// much of the request as it can. The unfilled rest runs through the ordinary mint and swap in
@@ -1697,6 +1700,11 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
     /// @dev This is the FRE-PI P step, not an effect: the deposit happens, and then the
     /// ledger is corrected to whatever the venue actually realized. It cannot be computed
     /// first — `realized` is what PSM3 did, not what it was asked to do.
+    /// @dev WARNING: IT CAN FREEZE SWAP EXITS. `contraction` and the OTC reverse leg pay out of idle
+    /// USDC only (D110) and revert `InsufficientIdle` when it is short, and nothing in this build
+    /// moves USDC back from the venue into idle. Deploying the idle balance therefore stops every
+    /// exit until USDC reaches the core again. Keep enough idle for expected exits until the vault
+    /// vertical lands the idle floor and the refill door.
     function deployIdle(uint256 amount) external whenNotPausedGlobally onlyGovernance {
         if (address(adapter) == address(0)) revert NoAdapter();
 

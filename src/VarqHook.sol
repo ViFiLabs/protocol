@@ -37,6 +37,12 @@ __      __             _    _             _
 /// the first key and refuses every later one, and the factory binds the currency id once through
 /// `bind`. So no one but the factory can initialize a key naming this hook, and the factory can
 /// initialize only one. A rival pool naming another hook never reaches the core as this one.
+/// @dev DIRECT FT SELLS SHOULD SETTLE FIRST. The hook takes the swap's input out of the
+/// PoolManager inside `beforeSwap`, before the router settles it. In swap-first order the take
+/// draws on what the PoolManager already holds of that token. For USDC that is ample; for FT it is
+/// only the vpAMM's `Y_F` plus the ssAMM's FT, so a direct FT to USDC trade larger than that
+/// reverts. A router that settles the FT by its explicit amount before the swap (in the v4 router
+/// actions, `SETTLE` ahead of the swap rather than `SETTLE_ALL` after it) has no such bound.
 /// @dev EXACT-IN ONLY UNTIL D106 LANDS. An exact-out swap reaches the core, which reverts
 /// `VarqMath.NotImplemented`.
 contract VarqHook is BaseHook, IVarqCallback {

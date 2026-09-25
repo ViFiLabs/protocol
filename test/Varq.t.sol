@@ -206,6 +206,9 @@ contract VarqTest is ForkFixture {
         assertEq(before - _usdc(address(caller)), 1_000e6, "the callback paid exactly the input");
     }
 
+    /// @dev It reverts because OTC is not configured on this fixture, so the request reaches the
+    /// vpAMM leg. A request the OTC branch fills whole never touches the vpAMM and works outside a
+    /// lock (D105).
     function test_expansion_outsideALockReverts() public {
         vm.expectRevert(IPoolManager.ManagerLocked.selector);
         core.expansion(id, -int256(1_000e6), alice, "");

@@ -43,7 +43,8 @@ The core names what it is owed and asks for it through `IVarqCallback.varqCallba
 `msg.sender`, then checks its own balance rose by that much (the v3 swap-callback pattern). v4
 cannot debit another address's balance, so the caller translates to v4 balances, not the core.
 The guards are v4's own lock (the core's vpAMM swap reverts `ManagerLocked` outside one) and the
-payment check. `onlyRouter`, `setRouter` and `router` are deleted.
+payment check. A call the OTC branch fills whole (D119) never touches the vpAMM, so it runs outside
+a lock too; it moves only the core's own balances and the payment check still binds. `onlyRouter`, `setRouter` and `router` are deleted.
 
 **D106 — Exact-out ships as a stub.** Both exact-out directions revert
 `VarqMath.NotImplemented()` until the maths team's derivations land. Exact-in is today's maths
