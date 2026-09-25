@@ -2,13 +2,13 @@
 pragma solidity 0.8.30;
 
 import {ForkFixture} from "./ForkFixture.sol";
-import {Addresses} from "src/Addresses.sol";
-import {MetaVifi} from "src/MetaVifi.sol";
-import {ViFiFactory} from "src/ViFiFactory.sol";
-import {VarqHook} from "src/VarqHook.sol";
-import {ERC4626Adapter} from "src/ERC4626Adapter.sol";
-import {ChainlinkRateSource} from "src/ChainlinkRateSource.sol";
-import {VarqMath} from "src/lib/VarqMath.sol";
+import {Addresses} from "src/utils/Addresses.sol";
+import {MetaVifi} from "src/core/MetaVifi.sol";
+import {ViFiFactory} from "src/core/ViFiFactory.sol";
+import {VarqHook} from "src/hooks/VarqHook.sol";
+import {ERC4626Adapter} from "src/ayc/ERC4626Adapter.sol";
+import {ChainlinkRateSource} from "src/oracle/ChainlinkRateSource.sol";
+import {VarqMath} from "src/math/VarqMath.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {PoolKey} from "v4-core/src/types/PoolKey.sol";
 import {Currency as V4Currency} from "v4-core/src/types/Currency.sol";

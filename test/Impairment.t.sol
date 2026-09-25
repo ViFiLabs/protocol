@@ -4,12 +4,12 @@ pragma solidity 0.8.30;
 import {ForkFixture} from "./ForkFixture.sol";
 import {BackingBound} from "./BackingBound.sol";
 import {MetaVifiHarness} from "./MetaVifiHarness.sol";
-import {Addresses} from "src/Addresses.sol";
-import {MetaVifi} from "src/MetaVifi.sol";
-import {ERC4626Adapter} from "src/ERC4626Adapter.sol";
-import {ViFiFactory} from "src/ViFiFactory.sol";
-import {SSAMMHook} from "src/SSAMMHook.sol";
-import {ChainlinkRateSource} from "src/ChainlinkRateSource.sol";
+import {Addresses} from "src/utils/Addresses.sol";
+import {MetaVifi} from "src/core/MetaVifi.sol";
+import {ERC4626Adapter} from "src/ayc/ERC4626Adapter.sol";
+import {ViFiFactory} from "src/core/ViFiFactory.sol";
+import {SSAMMHook} from "src/hooks/SSAMMHook.sol";
+import {ChainlinkRateSource} from "src/oracle/ChainlinkRateSource.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {IERC4626} from "@openzeppelin/contracts/interfaces/IERC4626.sol";
 import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
@@ -28,10 +28,10 @@ import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
 /// BELOW it are untouched and the stages above it are empty. The mutation that swaps `Q_U` and
 /// `C_U` in `markYield` is killed by `test_markYield_theFeesAreSpentBeforeThePurseIsTouched`.
 /// @dev THE VENUE IS THE MORPHO ERC-4626 VAULT, NOT sUSDS, AND THE CHOICE IS ABOUT HONESTY
-/// RATHER THAN CONVENIENCE. `SusdsAdapter._grossValueUSD` (`src/SusdsAdapter.sol:57`) prices the
+/// RATHER THAN CONVENIENCE. `SusdsAdapter._grossValueUSD` (`src/ayc/SusdsAdapter.sol:57`) prices the
 /// position through `PSM.previewSwapExactIn` -- a Sky oracle rate, which does not fall, so a
 /// falling sUSDS mark is close to an impossible state and reaching it would be the fabrication
-/// `CLAUDE.md` section 11 forbids. `ERC4626Adapter._grossValueUSD` (`src/ERC4626Adapter.sol:82`)
+/// `CLAUDE.md` section 11 forbids. `ERC4626Adapter._grossValueUSD` (`src/ayc/ERC4626Adapter.sol:82`)
 /// prices it through `vault.previewRedeem` -- a SHARE PRICE, `totalAssets/totalSupply`, and a
 /// lending vault's `totalAssets` genuinely falls when a Morpho Blue market it supplies takes bad
 /// debt. An ERC-4626 venue losing value is the expected failure mode the whole waterfall exists
@@ -50,7 +50,7 @@ import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
 /// state, which is the fabrication the house rule refuses.
 /// @dev THE SLACK IS SUPPLIED BY A BARE USDC DONATION TO THE CORE, AND IT HAS TO BE.
 /// `M_U == idle USDC + aycMarked` holds across every path in `MetaVifi` (the pre-AYC half of it
-/// is written up at `src/MetaVifi.sol:523`), so `slack == aycValue() - aycMarked` -- which is
+/// is written up at `src/core/MetaVifi.sol:523`), so `slack == aycValue() - aycMarked` -- which is
 /// negative exactly when the impairment branch is entered.
 /// `test_slack_isTheUnrecognizedGainWhileTheBooksAreTight` pins that identity. A donation is the
 /// one thing in reach that raises the asset side without booking a bucket: it is permissionless
@@ -89,7 +89,7 @@ contract ImpairmentTest is ForkFixture {
     /// while their escrows are deliberately unequal: a spread `∝ E_U` and a spread `∝ H_U` then
     /// give different answers, so the per-VFE proportionality test can tell them apart. Genesis
     /// leaves `H_U = 0` -- `registerCurrency` ends by deploying the whole buffer to headroom
-    /// (`src/MetaVifi.sol:1820`, canon's P6) -- so without this push the `H_U` stage is vacuous.
+    /// (`src/core/MetaVifi.sol:1820`, canon's P6) -- so without this push the `H_U` stage is vacuous.
     uint256 internal constant HUB_PUSH = 4_000e6;
 
     /// @dev The unbooked backing every absorption test spends, USDC 6 dp. Comfortably above 1,
@@ -245,7 +245,7 @@ contract ImpairmentTest is ForkFixture {
     /// on top -- the state every absorption test below starts from. There is no warp: the venue
     /// does not accrue on this fork, so every dollar of slack here is the donation.
     /// @dev THE `pushToHub` LEG IS WHAT GIVES THE `H_U` ASSERTIONS TEETH, and without it they
-    /// assert nothing. `registerCurrency` ends on `_deployToHeadroom` (`src/MetaVifi.sol:1820`),
+    /// assert nothing. `registerCurrency` ends on `_deployToHeadroom` (`src/core/MetaVifi.sol:1820`),
     /// so canon's published genesis state is `S_U = E_U = Delta^gen_U` with **`H_U = 0`** (`:566`)
     /// -- and "H_U unmoved" against a hub that was empty to begin with is 0 == 0. Canon's `H_U`
     /// stage is the SECOND stage of the Vault claim, so a suite that could not tell an untouched
@@ -439,7 +439,7 @@ contract ImpairmentTest is ForkFixture {
     /// @dev THE IDENTITY THAT MAKES STAGE 1 A NO-OP ON ITS OWN, asserted rather than asserted
     /// about. `M_U == idle USDC + aycMarked` holds across genesis, `deployIdle` and the mark
     /// itself -- the AYC generalisation of the pre-AYC equality documented at
-    /// `src/MetaVifi.sol:523`, and it survives because every path that moves the asset side books
+    /// `src/core/MetaVifi.sol:523`, and it survives because every path that moves the asset side books
     /// the bucket that answers for it, `deployIdle`'s venue friction included.
     /// @dev SUBTRACT IT AND `slack == aycValue() - aycMarked`, which is what the middle of this
     /// test shows: with the books tight the slack is exactly the unrecognized gain, so it is

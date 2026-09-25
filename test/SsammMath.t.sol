@@ -2,7 +2,7 @@
 pragma solidity 0.8.30;
 
 import {Test} from "@forge-std/Test.sol";
-import {SsammMath} from "src/SsammMath.sol";
+import {SsammMath} from "src/math/SsammMath.sol";
 
 /// @notice The stableswap invariant, pinned against a closed form, a round trip, D
 /// conservation across a swap, and the amplification ordering a constant-product curve

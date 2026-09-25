@@ -18,20 +18,20 @@ import {FullMath} from "v4-core/src/libraries/FullMath.sol";
 import {FixedPoint128} from "v4-core/src/libraries/FixedPoint128.sol";
 import {SqrtPriceMath} from "v4-core/src/libraries/SqrtPriceMath.sol";
 import {LiquidityAmounts} from "v4-core/test/utils/LiquidityAmounts.sol";
-import {FT} from "./FT.sol";
-import {RT} from "./RT.sol";
-import {GenesisMath} from "./GenesisMath.sol";
-import {ExitMath} from "./ExitMath.sol";
-import {BaseAYCAdapter} from "./BaseAYCAdapter.sol";
-import {IRateSource} from "./interfaces/IRateSource.sol";
-import {IMetaVifi} from "./interfaces/IMetaVifi.sol";
+import {FT} from "src/tokens/FT.sol";
+import {RT} from "src/tokens/RT.sol";
+import {GenesisMath} from "src/math/GenesisMath.sol";
+import {ExitMath} from "src/math/ExitMath.sol";
+import {BaseAYCAdapter} from "src/ayc/BaseAYCAdapter.sol";
+import {IRateSource} from "src/interfaces/IRateSource.sol";
+import {IMetaVifi} from "src/interfaces/IMetaVifi.sol";
 import {AirlockLib} from "src/lib/AirlockLib.sol";
 import {CoreLib} from "src/lib/CoreLib.sol";
 import {GuarantorLib} from "src/lib/GuarantorLib.sol";
 import {OtcLib} from "src/lib/OtcLib.sol";
 import {TerminationLib} from "src/lib/TerminationLib.sol";
 import {VarqLib} from "src/lib/VarqLib.sol";
-import {VarqMath} from "src/lib/VarqMath.sol";
+import {VarqMath} from "src/math/VarqMath.sol";
 import {WaterfallLib} from "src/lib/WaterfallLib.sol";
 
 /// @notice The two things the core needs from an ssAMM hook: the pool it is BOUND to, and the

@@ -2,13 +2,13 @@
 pragma solidity 0.8.30;
 
 import {ForkFixture} from "./ForkFixture.sol";
-import {Addresses} from "src/Addresses.sol";
-import {MetaVifi} from "src/MetaVifi.sol";
-import {ViFiFactory} from "src/ViFiFactory.sol";
+import {Addresses} from "src/utils/Addresses.sol";
+import {MetaVifi} from "src/core/MetaVifi.sol";
+import {ViFiFactory} from "src/core/ViFiFactory.sol";
 import {TestSwapper} from "./TestSwapper.sol";
-import {SSAMMHook} from "src/SSAMMHook.sol";
-import {VpammHook} from "src/VpammHook.sol";
-import {ChainlinkRateSource} from "src/ChainlinkRateSource.sol";
+import {SSAMMHook} from "src/hooks/SSAMMHook.sol";
+import {VpammHook} from "src/hooks/VpammHook.sol";
+import {ChainlinkRateSource} from "src/oracle/ChainlinkRateSource.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {IPoolManager} from "v4-core/src/interfaces/IPoolManager.sol";
 import {IUnlockCallback} from "v4-core/src/interfaces/callback/IUnlockCallback.sol";

@@ -8,8 +8,8 @@ import {BalanceDelta} from "v4-core/src/types/BalanceDelta.sol";
 import {Currency as V4Currency} from "v4-core/src/types/Currency.sol";
 import {PoolKey} from "v4-core/src/types/PoolKey.sol";
 import {CoreLib} from "src/lib/CoreLib.sol";
-import {MetaVifi} from "src/MetaVifi.sol";
-import {SSAMMHook} from "src/SSAMMHook.sol";
+import {MetaVifi} from "src/core/MetaVifi.sol";
+import {SSAMMHook} from "src/hooks/SSAMMHook.sol";
 
 /// @notice The bodies of the core's four Guarantor liquidity doors (D115-D117), reached by
 /// `DELEGATECALL` so `MetaVifi` carries only one-line forwarders.

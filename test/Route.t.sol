@@ -2,14 +2,14 @@
 pragma solidity 0.8.30;
 
 import {ForkFixture} from "./ForkFixture.sol";
-import {Addresses} from "src/Addresses.sol";
-import {MetaVifi} from "src/MetaVifi.sol";
-import {ViFiFactory} from "src/ViFiFactory.sol";
+import {Addresses} from "src/utils/Addresses.sol";
+import {MetaVifi} from "src/core/MetaVifi.sol";
+import {ViFiFactory} from "src/core/ViFiFactory.sol";
 import {TestSwapper} from "./TestSwapper.sol";
-import {SSAMMHook} from "src/SSAMMHook.sol";
-import {ERC4626Adapter} from "src/ERC4626Adapter.sol";
-import {SsammMath} from "src/SsammMath.sol";
-import {ChainlinkRateSource} from "src/ChainlinkRateSource.sol";
+import {SSAMMHook} from "src/hooks/SSAMMHook.sol";
+import {ERC4626Adapter} from "src/ayc/ERC4626Adapter.sol";
+import {SsammMath} from "src/math/SsammMath.sol";
+import {ChainlinkRateSource} from "src/oracle/ChainlinkRateSource.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {IPoolManager} from "v4-core/src/interfaces/IPoolManager.sol";
 import {IHooks} from "v4-core/src/interfaces/IHooks.sol";
@@ -308,7 +308,7 @@ contract RouteTest is ForkFixture {
     /// enter, and exactly what `Expansion.t.sol`/`Contraction.t.sol`'s own `navL`-based tests
     /// already watch on each half individually.
     /// @dev PROVEN WITH TEETH AT THAT LEVEL, temporarily, restored byte-identically after —
-    /// `git diff --stat src/MetaVifi.sol` reports nothing, confirming it is untouched in the
+    /// `git diff --stat src/core/MetaVifi.sol` reports nothing, confirming it is untouched in the
     /// committed diff. Changing `expansion`'s `c.zF -= ftOut` to `c.zF -= (ftOut - 1e13)`
     /// — 1e13 wei left unbacked in `Z_F`, the "`Z_F` silently
     /// absorbs it" failure mode — fails this test on the very first trip, by moving `navL()`

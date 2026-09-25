@@ -8,10 +8,10 @@ import {PoolId, PoolIdLibrary} from "v4-core/src/types/PoolId.sol";
 import {TickMath} from "v4-core/src/libraries/TickMath.sol";
 import {StateLibrary} from "v4-core/src/libraries/StateLibrary.sol";
 import {LiquidityAmounts} from "v4-core/test/utils/LiquidityAmounts.sol";
-import {BaseAYCAdapter} from "src/BaseAYCAdapter.sol";
-import {ExitMath} from "src/ExitMath.sol";
-import {MetaVifi, USDC_TO_WAD, ISsammHook} from "src/MetaVifi.sol";
-import {SSAMM_MINIMUM_LIQUIDITY} from "src/SSAMMHook.sol";
+import {BaseAYCAdapter} from "src/ayc/BaseAYCAdapter.sol";
+import {ExitMath} from "src/math/ExitMath.sol";
+import {MetaVifi, USDC_TO_WAD, ISsammHook} from "src/core/MetaVifi.sol";
+import {SSAMM_MINIMUM_LIQUIDITY} from "src/hooks/SSAMMHook.sol";
 
 /// @notice The reads and two-line effects that `MetaVifi` and its delegatecalled libraries BOTH
 /// need -- declared ONCE here, so extraction cannot fork them.

@@ -4,20 +4,20 @@ pragma solidity 0.8.30;
 import {StdConstants} from "@forge-std/StdConstants.sol";
 import {stdToml} from "@forge-std/StdToml.sol";
 import {SafeCast} from "@openzeppelin/contracts/utils/math/SafeCast.sol";
-import {Addresses} from "src/Addresses.sol";
-import {ChainlinkRateSource} from "src/ChainlinkRateSource.sol";
-import {ERC4626Adapter} from "src/ERC4626Adapter.sol";
-import {GenesisMath} from "src/GenesisMath.sol";
-import {SUSDS_MAX_PREMIUM_BPS} from "src/SusdsAdapter.sol";
-import {MetaVifi, USDC_TO_WAD} from "src/MetaVifi.sol";
-import {MetaVifiFloatStrategy} from "src/MetaVifiFloatStrategy.sol";
-import {SSAMMHook} from "src/SSAMMHook.sol";
-import {VarqHook} from "src/VarqHook.sol";
-import {VpammHook} from "src/VpammHook.sol";
-import {ViFiFactory} from "src/ViFiFactory.sol";
-import {ViFiLens} from "src/ViFiLens.sol";
-import {VifiGovernance} from "src/VifiGovernance.sol";
-import {VifiKeeper} from "src/VifiKeeper.sol";
+import {Addresses} from "src/utils/Addresses.sol";
+import {ChainlinkRateSource} from "src/oracle/ChainlinkRateSource.sol";
+import {ERC4626Adapter} from "src/ayc/ERC4626Adapter.sol";
+import {GenesisMath} from "src/math/GenesisMath.sol";
+import {SUSDS_MAX_PREMIUM_BPS} from "src/ayc/SusdsAdapter.sol";
+import {MetaVifi, USDC_TO_WAD} from "src/core/MetaVifi.sol";
+import {MetaVifiFloatStrategy} from "src/vault/MetaVifiFloatStrategy.sol";
+import {SSAMMHook} from "src/hooks/SSAMMHook.sol";
+import {VarqHook} from "src/hooks/VarqHook.sol";
+import {VpammHook} from "src/hooks/VpammHook.sol";
+import {ViFiFactory} from "src/core/ViFiFactory.sol";
+import {ViFiLens} from "src/core/ViFiLens.sol";
+import {VifiGovernance} from "src/governance/VifiGovernance.sol";
+import {VifiKeeper} from "src/core/VifiKeeper.sol";
 import {AirlockLib} from "src/lib/AirlockLib.sol";
 import {GuarantorLib} from "src/lib/GuarantorLib.sol";
 import {OtcLib} from "src/lib/OtcLib.sol";
@@ -376,7 +376,7 @@ library Deploy {
     /// @notice The network config for `chainId`. A chain with none gets an empty one rather
     /// than a revert, so every dependency there is the operator's to supply.
     /// @dev THE ONE PLACE A CHAIN ID SELECTS A PROTOCOL ADDRESS; adding a network is one more
-    /// branch here and nothing else. The addresses are `src/Addresses.sol`'s evidence-carrying
+    /// branch here and nothing else. The addresses are `src/utils/Addresses.sol`'s evidence-carrying
     /// constants, only selected here. A zero field is not a gap: it is the dependency the
     /// network does not rent, which `resolve` then requires as an argument.
     /// @dev BASE SEPOLIA LEAVES USDC UNMAPPED ON PURPOSE, though Circle deploys it there: its

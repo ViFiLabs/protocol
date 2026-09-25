@@ -2,8 +2,8 @@
 pragma solidity 0.8.30;
 
 import {RouteTest} from "./Route.t.sol";
-import {ViFiFactory} from "src/ViFiFactory.sol";
-import {Addresses} from "src/Addresses.sol";
+import {ViFiFactory} from "src/core/ViFiFactory.sol";
+import {Addresses} from "src/utils/Addresses.sol";
 
 /// @notice What began as a SPIKE that measured where a venue fee's proceeds actually land now
 /// records why the factory refuses to open one at all. The measurement did not change; what

@@ -2,11 +2,11 @@
 pragma solidity 0.8.30;
 
 import {ForkFixture} from "./ForkFixture.sol";
-import {Addresses} from "src/Addresses.sol";
-import {MetaVifi} from "src/MetaVifi.sol";
-import {ViFiFactory} from "src/ViFiFactory.sol";
-import {VifiGovernance} from "src/VifiGovernance.sol";
-import {VifiKeeper} from "src/VifiKeeper.sol";
+import {Addresses} from "src/utils/Addresses.sol";
+import {MetaVifi} from "src/core/MetaVifi.sol";
+import {ViFiFactory} from "src/core/ViFiFactory.sol";
+import {VifiGovernance} from "src/governance/VifiGovernance.sol";
+import {VifiKeeper} from "src/core/VifiKeeper.sol";
 import {IPoolManager} from "v4-core/src/interfaces/IPoolManager.sol";
 import {IAccessManager} from "@openzeppelin/contracts/access/manager/IAccessManager.sol";
 

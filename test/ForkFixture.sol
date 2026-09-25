@@ -2,20 +2,20 @@
 pragma solidity 0.8.30;
 
 import {Test} from "@forge-std/Test.sol";
-import {Addresses} from "src/Addresses.sol";
-import {MetaVifi, USDC_TO_WAD} from "src/MetaVifi.sol";
+import {Addresses} from "src/utils/Addresses.sol";
+import {MetaVifi, USDC_TO_WAD} from "src/core/MetaVifi.sol";
 import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {PoolKey} from "v4-core/src/types/PoolKey.sol";
 import {PoolIdLibrary} from "v4-core/src/types/PoolId.sol";
 import {StateLibrary} from "v4-core/src/libraries/StateLibrary.sol";
 import {MetaVifiHarness} from "./MetaVifiHarness.sol";
-import {SSAMMHook} from "src/SSAMMHook.sol";
-import {VarqHook} from "src/VarqHook.sol";
-import {VpammHook} from "src/VpammHook.sol";
-import {VifiGovernance} from "src/VifiGovernance.sol";
-import {VifiKeeper} from "src/VifiKeeper.sol";
-import {ViFiFactory} from "src/ViFiFactory.sol";
+import {SSAMMHook} from "src/hooks/SSAMMHook.sol";
+import {VarqHook} from "src/hooks/VarqHook.sol";
+import {VpammHook} from "src/hooks/VpammHook.sol";
+import {VifiGovernance} from "src/governance/VifiGovernance.sol";
+import {VifiKeeper} from "src/core/VifiKeeper.sol";
+import {ViFiFactory} from "src/core/ViFiFactory.sol";
 import {IPoolManager} from "v4-core/src/interfaces/IPoolManager.sol";
 import {IUnlockCallback} from "v4-core/src/interfaces/callback/IUnlockCallback.sol";
 import {Deploy} from "script/helpers/Deploy.sol";

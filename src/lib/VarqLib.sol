@@ -8,7 +8,7 @@ import {SwapParams} from "v4-core/src/types/PoolOperation.sol";
 import {BalanceDelta} from "v4-core/src/types/BalanceDelta.sol";
 import {Currency as V4Currency} from "v4-core/src/types/Currency.sol";
 import {TickMath} from "v4-core/src/libraries/TickMath.sol";
-import {MetaVifi} from "src/MetaVifi.sol";
+import {MetaVifi} from "src/core/MetaVifi.sol";
 import {IVarqCallback} from "src/interfaces/IVarqCallback.sol";
 
 /// @notice The vpAMM legs of VARQ's two swaps, run as MetaVifi inside the caller's lock. The

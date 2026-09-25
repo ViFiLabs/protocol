@@ -3,12 +3,12 @@ pragma solidity 0.8.30;
 
 import {IViFiLens} from "src/interfaces/IViFiLens.sol";
 import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
-import {MetaVifi, USDC_TO_WAD, EPSILON} from "src/MetaVifi.sol";
+import {MetaVifi, USDC_TO_WAD, EPSILON} from "src/core/MetaVifi.sol";
 import {IPoolManager} from "v4-core/src/interfaces/IPoolManager.sol";
 import {StateLibrary} from "v4-core/src/libraries/StateLibrary.sol";
 import {PoolKey} from "v4-core/src/types/PoolKey.sol";
 import {PoolIdLibrary} from "v4-core/src/types/PoolId.sol";
-import {ViFiLensStorage} from "src/ViFiLensStorage.sol";
+import {ViFiLensStorage} from "src/core/ViFiLensStorage.sol";
 
 /*
 __      ___ ______ _   _

@@ -26,15 +26,21 @@
 
 ### 1. Directory taxonomy under `src/`
 
-Organize contracts into "context" folders. Root holds top-level deployable contracts; everything else is categorized:
+Organize contracts into domain folders. There is no flat `src/` root of deployables - every top-level deployable contract lives in the domain folder its role belongs to, each still paired with its own `<Contract>Storage.sol` base where the pattern (section 2) applies:
 
 | Folder | Holds |
 |--------|-------|
-| `src/` (root) | Top-level deployable / core contracts (vaults, escrow, tokens), each paired with its own `<Contract>Storage.sol` base (section 2). |
-| `src/base/` | First-party abstract base contracts shared through inheritance. |
+| `src/core/` | The core deployables that drive the protocol lifecycle: `MetaVifi` (the core ledger), `VifiKeeper`, `ViFiFactory`, `ViFiLens` + `ViFiLensStorage`. |
+| `src/hooks/` | Uniswap v4 hook contracts (`VarqHook`, `VpammHook`, `SSAMMHook`). |
+| `src/tokens/` | Token implementations (`FT`, `RT`) and first-party abstract base contracts shared through inheritance (e.g. `SplitLeg`). |
+| `src/math/` | Pure/stateless first-party math libraries (`ExitMath`, `GenesisMath`, `SsammMath`, `VarqMath`). |
+| `src/lib/` | Domain logic libraries linked into `MetaVifi` (`AirlockLib`, `CoreLib`, `GuarantorLib`, `OtcLib`, `TerminationLib`, `VarqLib`, `WaterfallLib`). |
+| `src/ayc/` | AYC adapter contracts (`BaseAYCAdapter`, `ERC4626Adapter`, `SusdsAdapter`). |
+| `src/vault/` | Vault / strategy contracts (`MetaVifiFloatStrategy`). |
+| `src/oracle/` | Rate-source / oracle contracts (`ChainlinkRateSource`). |
+| `src/governance/` | Governance contracts (`VifiGovernance`). |
 | `src/interfaces/` | `I`-prefixed external interfaces. Nest third-party interfaces in a subfolder (e.g. `src/interfaces/stableswap/`). |
-| `src/tokens/` | Token implementations. |
-| `src/utils/` | Shared libraries and helpers (`Errors.sol`, `DataTypes.sol`, oracle / math / util libraries). |
+| `src/utils/` | Shared libraries and helpers (`Errors.sol`, `DataTypes.sol`, `Addresses.sol`). |
 | `src/mocks/` | Testnet-only stand-ins. Self-label them as non-mainnet in a header comment. |
 
 ---

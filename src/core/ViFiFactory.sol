@@ -8,14 +8,14 @@ import {IHooks} from "v4-core/src/interfaces/IHooks.sol";
 import {Hooks} from "v4-core/src/libraries/Hooks.sol";
 import {PoolKey} from "v4-core/src/types/PoolKey.sol";
 import {Currency as V4Currency} from "v4-core/src/types/Currency.sol";
-import {FT} from "./FT.sol";
-import {RT} from "./RT.sol";
-import {GenesisMath} from "./GenesisMath.sol";
-import {MetaVifi, USDC_TO_WAD} from "./MetaVifi.sol";
-import {SSAMMHook, SSAMM_MIN_COMMITMENT_LOCK} from "./SSAMMHook.sol";
-import {VarqHook} from "./VarqHook.sol";
-import {VpammHook} from "./VpammHook.sol";
-import {IRateSource} from "./interfaces/IRateSource.sol";
+import {FT} from "src/tokens/FT.sol";
+import {RT} from "src/tokens/RT.sol";
+import {GenesisMath} from "src/math/GenesisMath.sol";
+import {MetaVifi, USDC_TO_WAD} from "src/core/MetaVifi.sol";
+import {SSAMMHook, SSAMM_MIN_COMMITMENT_LOCK} from "src/hooks/SSAMMHook.sol";
+import {VarqHook} from "src/hooks/VarqHook.sol";
+import {VpammHook} from "src/hooks/VpammHook.sol";
+import {IRateSource} from "src/interfaces/IRateSource.sol";
 
 /// @notice Currency construction: deploys a currency's two
 /// legs, opens and prices both of its pools, then hands the whole thing to `MetaVifi`,

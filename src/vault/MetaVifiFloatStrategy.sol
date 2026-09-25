@@ -2,7 +2,7 @@
 pragma solidity 0.8.30;
 
 import {BaseStrategy} from "@yearn/BaseStrategy.sol";
-import {MetaVifi} from "./MetaVifi.sol";
+import {MetaVifi} from "src/core/MetaVifi.sol";
 
 /// @notice The float pair as a Yearn strategy: deposit is `putFloat`, withdraw is
 /// `drawFloat`, and the report is the strategy's claim on `navL()`.

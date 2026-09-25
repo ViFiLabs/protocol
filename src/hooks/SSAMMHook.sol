@@ -13,7 +13,7 @@ import {PoolKey} from "v4-core/src/types/PoolKey.sol";
 import {SafeCast} from "v4-core/src/libraries/SafeCast.sol";
 import {CurrencySettler} from "@uniswap-hooks/src/utils/CurrencySettler.sol";
 import {SwapParams} from "v4-core/src/types/PoolOperation.sol";
-import {SsammMath} from "./SsammMath.sol";
+import {SsammMath} from "src/math/SsammMath.sol";
 
 /// @notice The one thing the hook needs from the core: canon's rent-per-share accumulator `a_B`
 /// for the currency this pool belongs to. Declared inline rather than importing `MetaVifi`, which

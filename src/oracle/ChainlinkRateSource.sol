@@ -2,7 +2,7 @@
 pragma solidity 0.8.30;
 
 import {AggregatorV3Interface} from "@chainlink/v0.8/shared/interfaces/AggregatorV3Interface.sol";
-import {IRateSource} from "./interfaces/IRateSource.sol";
+import {IRateSource} from "src/interfaces/IRateSource.sol";
 
 /// @notice O_R from Chainlink's NGN/USD feed, inverted to NGN per USD in WAD.
 /// @dev The feed publishes USD per NGN. It tracks the CBN NFEM window to 0.005% but lags

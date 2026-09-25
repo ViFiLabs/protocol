@@ -3,12 +3,12 @@ pragma solidity 0.8.30;
 
 import {ForkFixture} from "./ForkFixture.sol";
 import {LockHolder} from "./LockHolder.sol";
-import {Addresses} from "src/Addresses.sol";
-import {MetaVifi} from "src/MetaVifi.sol";
-import {ViFiFactory} from "src/ViFiFactory.sol";
-import {VifiKeeper} from "src/VifiKeeper.sol";
+import {Addresses} from "src/utils/Addresses.sol";
+import {MetaVifi} from "src/core/MetaVifi.sol";
+import {ViFiFactory} from "src/core/ViFiFactory.sol";
+import {VifiKeeper} from "src/core/VifiKeeper.sol";
 import {IMetaVifi} from "src/interfaces/IMetaVifi.sol";
-import {ChainlinkRateSource} from "src/ChainlinkRateSource.sol";
+import {ChainlinkRateSource} from "src/oracle/ChainlinkRateSource.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {IPoolManager} from "v4-core/src/interfaces/IPoolManager.sol";
 import {PoolKey} from "v4-core/src/types/PoolKey.sol";

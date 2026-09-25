@@ -2,8 +2,8 @@
 pragma solidity 0.8.30;
 
 import {Test} from "@forge-std/Test.sol";
-import {Addresses} from "src/Addresses.sol";
-import {ViFiFactory} from "src/ViFiFactory.sol";
+import {Addresses} from "src/utils/Addresses.sol";
+import {ViFiFactory} from "src/core/ViFiFactory.sol";
 import {Deploy} from "script/helpers/Deploy.sol";
 
 /// @dev Foundry cannot call `internal` library functions directly, so the network config, the
@@ -113,7 +113,7 @@ contract NetworkConfigTest is Test {
         wrapper.resolve(address(0), makeAddr("codeless"), "usdc");
     }
 
-    /// @dev The mainnet table must name the same cNGN and feed `src/Addresses.sol` carries the
+    /// @dev The mainnet table must name the same cNGN and feed `src/utils/Addresses.sol` carries the
     /// evidence for, so the TOML cannot drift from the constants the fork tests pin.
     function test_resolveCurrency_baseTableIsTheEvidencedConstants() public view {
         ViFiFactory.CurrencyParams memory p = wrapper.resolveCurrency(currencyToml, Addresses.BASE);

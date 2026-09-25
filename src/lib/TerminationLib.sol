@@ -9,7 +9,7 @@ import {IMetaVifi} from "src/interfaces/IMetaVifi.sol";
 import {AirlockLib} from "src/lib/AirlockLib.sol";
 import {CoreLib} from "src/lib/CoreLib.sol";
 import {Currency as V4Currency} from "v4-core/src/types/Currency.sol";
-import {MetaVifi, USDC_TO_WAD, ISsammHook} from "src/MetaVifi.sol";
+import {MetaVifi, USDC_TO_WAD, ISsammHook} from "src/core/MetaVifi.sol";
 
 /// @notice CANON'S THEOREM 2 (`core-maths.md:848`), the terminal edge and everything that hangs
 /// off it, moved out of `MetaVifi` and reached by `DELEGATECALL`.

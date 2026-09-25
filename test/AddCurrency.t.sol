@@ -3,15 +3,15 @@ pragma solidity 0.8.30;
 
 import {Test} from "@forge-std/Test.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
-import {Addresses} from "src/Addresses.sol";
-import {ChainlinkRateSource} from "src/ChainlinkRateSource.sol";
-import {GenesisMath} from "src/GenesisMath.sol";
+import {Addresses} from "src/utils/Addresses.sol";
+import {ChainlinkRateSource} from "src/oracle/ChainlinkRateSource.sol";
+import {GenesisMath} from "src/math/GenesisMath.sol";
 import {PoolKey} from "v4-core/src/types/PoolKey.sol";
-import {ViFiFactory} from "src/ViFiFactory.sol";
+import {ViFiFactory} from "src/core/ViFiFactory.sol";
 import {MockAggregator} from "src/mocks/MockAggregator.sol";
 import {MockFiat} from "src/mocks/MockFiat.sol";
 import {MockUSDC} from "src/mocks/MockUSDC.sol";
-import {SSAMMHook} from "src/SSAMMHook.sol";
+import {SSAMMHook} from "src/hooks/SSAMMHook.sol";
 import {Deploy} from "script/helpers/Deploy.sol";
 
 /// @notice The router the live Sepolia deployment was built with. Its source left the tree with

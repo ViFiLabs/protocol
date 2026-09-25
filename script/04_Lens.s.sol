@@ -3,8 +3,8 @@ pragma solidity 0.8.30;
 
 import {Script} from "@forge-std/Script.sol";
 import {console} from "@forge-std/console.sol";
-import {MetaVifi} from "src/MetaVifi.sol";
-import {ViFiLens} from "src/ViFiLens.sol";
+import {MetaVifi} from "src/core/MetaVifi.sol";
+import {ViFiLens} from "src/core/ViFiLens.sol";
 import {Deploy} from "script/helpers/Deploy.sol";
 
 /// @notice Deploys `ViFiLens` bound to an existing core, step 7 of the

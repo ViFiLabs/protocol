@@ -2,7 +2,7 @@
 pragma solidity 0.8.30;
 
 import {ForkFixture} from "./ForkFixture.sol";
-import {Addresses} from "src/Addresses.sol";
+import {Addresses} from "src/utils/Addresses.sol";
 import {IYearnFactory} from "src/interfaces/IYearnFactory.sol";
 import {IPSM3} from "@spark/interfaces/IPSM3.sol";
 

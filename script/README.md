@@ -8,7 +8,7 @@ Chain binding lives here, not in Solidity. Every recipe takes `CHAIN_ID=<id>`, r
 from the `RPC_URL_<id>` table, and passes `--chain-id`, which forge checks against the RPC.
 `CHAIN_ID` defaults to Base Sepolia. Env vars hold RPC URLs, the keystore password, and nothing
 else; operator parameters come from `config.toml`; the protocol's third-party addresses are
-Solidity constants in `src/Addresses.sol` (see `docs/sepolia-recon.md` for how each was verified),
+Solidity constants in `src/utils/Addresses.sol` (see `docs/sepolia-recon.md` for how each was verified),
 selected per network (see "Per-chain addresses" below); what a currency pairs against is keyed by
 chain id in that currency's TOML.
 

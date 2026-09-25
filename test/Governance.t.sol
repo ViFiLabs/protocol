@@ -3,7 +3,7 @@ pragma solidity 0.8.30;
 
 import {Test} from "@forge-std/Test.sol";
 import {IAccessManager} from "@openzeppelin/contracts/access/manager/IAccessManager.sol";
-import {VifiGovernance} from "src/VifiGovernance.sol";
+import {VifiGovernance} from "src/governance/VifiGovernance.sol";
 import {Deploy} from "script/helpers/Deploy.sol";
 
 /// @notice `VifiGovernance` on its own: the constructor's range, the five-role topology it wires,

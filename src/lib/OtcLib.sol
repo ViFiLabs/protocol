@@ -3,9 +3,9 @@ pragma solidity 0.8.30;
 
 import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
 import {CoreLib} from "src/lib/CoreLib.sol";
-import {GenesisMath} from "src/GenesisMath.sol";
+import {GenesisMath} from "src/math/GenesisMath.sol";
 import {IMetaVifi} from "src/interfaces/IMetaVifi.sol";
-import {MetaVifi, USDC_TO_WAD} from "src/MetaVifi.sol";
+import {MetaVifi, USDC_TO_WAD} from "src/core/MetaVifi.sol";
 
 /// @notice Canon's OTC fills (rows P9/P10, `otc.md` section 3): the parked-fiat sell-down and
 /// buy-back that the shared entry routes into when its conditions hold.

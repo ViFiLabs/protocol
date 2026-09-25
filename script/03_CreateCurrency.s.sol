@@ -4,13 +4,13 @@ pragma solidity 0.8.30;
 import {Script} from "@forge-std/Script.sol";
 import {console} from "@forge-std/console.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
-import {Addresses} from "src/Addresses.sol";
-import {ChainlinkRateSource} from "src/ChainlinkRateSource.sol";
-import {SSAMMHook} from "src/SSAMMHook.sol";
-import {VarqHook} from "src/VarqHook.sol";
-import {MetaVifi} from "src/MetaVifi.sol";
-import {ViFiFactory} from "src/ViFiFactory.sol";
-import {VifiKeeper} from "src/VifiKeeper.sol";
+import {Addresses} from "src/utils/Addresses.sol";
+import {ChainlinkRateSource} from "src/oracle/ChainlinkRateSource.sol";
+import {SSAMMHook} from "src/hooks/SSAMMHook.sol";
+import {VarqHook} from "src/hooks/VarqHook.sol";
+import {MetaVifi} from "src/core/MetaVifi.sol";
+import {ViFiFactory} from "src/core/ViFiFactory.sol";
+import {VifiKeeper} from "src/core/VifiKeeper.sol";
 import {Deploy} from "script/helpers/Deploy.sol";
 
 /// @notice Constructs one VFE through the bound `VifiKeeper`, step 3 of 3 after
