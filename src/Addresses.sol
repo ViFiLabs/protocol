@@ -46,6 +46,17 @@ library Addresses {
     // contract rather than opening one directly on the PoolManager, and holds the resulting
     // ERC-721 itself. The assertion also proves the fork is the Base v4 deployment we mean.
     address internal constant POSITION_MANAGER = 0x7C5f5A4bBd8fD63184577525326123B519429bDc;
+    // Uniswap's stock Universal Router; poolManager() == POOL_MANAGER. Swaps open their lock
+    // here (D104): `test/UniversalRouter.t.sol` walks USDC to cNGN and back through it.
+    // https://basescan.org/address/0x6fF5693b99212Da76ad316178A184AB56D299b43
+    address internal constant UNIVERSAL_ROUTER = 0x6fF5693b99212Da76ad316178A184AB56D299b43;
+    // Uniswap's stock V4Quoter; poolManager() == POOL_MANAGER.
+    // https://basescan.org/address/0x0d5e0f971ed27fbff6c2837bf31316121532048d
+    address internal constant V4_QUOTER = 0x0d5e0F971ED27FBfF6c2837bf31316121532048D;
+    // Uniswap's canonical Permit2, the same address on every chain. The Universal Router pulls a
+    // swapper's input through it.
+    // https://basescan.org/address/0x000000000022D473030F116dDEE9F6B43aC78BA3
+    address internal constant PERMIT2 = 0x000000000022D473030F116dDEE9F6B43aC78BA3;
     // name()="Yearn v3.0.4 Vault Factory"
     address internal constant YEARN_FACTORY = 0x770D0d1Fb036483Ed4AbB6d53c1C88fb277D812F;
     // apiVersion()="3.0.4"; FACTORY() == YEARN_FACTORY. The TokenizedStrategy singleton every
