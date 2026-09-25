@@ -155,7 +155,7 @@ contract RealizationTest is ForkFixture {
         meta.setFloatStrategy(lp);
         adapter = new ERC4626Adapter(address(meta), Addresses.USDC, MAX_GAIN_BPS, Addresses.MORPHO_PRIME_USDC);
         meta.setAdapter(address(adapter));
-        factory = new ViFiFactory(meta, MAX_GAMMA);
+        factory = _deployFactory(meta);
         meta.setFactory(address(factory));
         _deployKeeper(meta, factory);
         router = new TestSwapper(Addresses.POOL_MANAGER, address(meta));

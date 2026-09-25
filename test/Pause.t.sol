@@ -51,7 +51,7 @@ contract PauseTest is ForkFixture {
         meta = _deployGovernedCore(RR_MAX, SUITE_PAUSE_MAX);
         router = new TestSwapper(Addresses.POOL_MANAGER, address(meta));
         meta.setFloatStrategy(lp);
-        factory = new ViFiFactory(meta, MAX_GAMMA);
+        factory = _deployFactory(meta);
         meta.setFactory(address(factory));
         _deployKeeper(meta, factory);
 

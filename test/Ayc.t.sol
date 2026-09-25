@@ -83,7 +83,7 @@ contract AycTest is ForkFixture {
         meta.setFloatStrategy(lp);
         adapter = new SusdsAdapter(address(meta), MAX_GAIN_BPS, MAX_PREMIUM_BPS);
         meta.setAdapter(address(adapter));
-        factory = new ViFiFactory(meta, MAX_GAMMA);
+        factory = _deployFactory(meta);
         meta.setFactory(address(factory));
         _deployKeeper(meta, factory);
     }

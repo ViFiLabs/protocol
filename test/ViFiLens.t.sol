@@ -49,7 +49,7 @@ contract ViFiLensTest is ForkFixture {
         address rateSource = address(new ChainlinkRateSource(Addresses.NGN_USD_FEED, ORACLE_MAX_AGE));
         metaVifi = _deployGovernedCore(RR_MAX);
         metaVifi.setFloatStrategy(lp);
-        factory = new ViFiFactory(metaVifi, MAX_GAMMA);
+        factory = _deployFactory(metaVifi);
         metaVifi.setFactory(address(factory));
         _deployKeeper(metaVifi, factory);
 

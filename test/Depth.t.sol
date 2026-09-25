@@ -74,7 +74,7 @@ contract DepthTest is ForkFixture {
         rateSource = address(new ChainlinkRateSource(Addresses.NGN_USD_FEED, ORACLE_MAX_AGE));
         meta = _deployGovernedHarness(RR_MAX);
         meta.setFloatStrategy(lp);
-        factory = new ViFiFactory(meta, MAX_GAMMA);
+        factory = _deployFactory(meta);
         meta.setFactory(address(factory));
         _deployKeeper(meta, factory);
     }

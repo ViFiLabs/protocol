@@ -33,9 +33,10 @@ __      __             _    _             _
 /// input through `varqCallback`, where this hook takes it out of the PoolManager to the core, and
 /// transfers its output here, where this hook settles it into the PoolManager. Both moves net
 /// against the returned delta, so the hook ends every swap with no balance and no open delta.
-/// @dev ONE HOOK SERVES ONE POOL. `_beforeInitialize` binds the first key and refuses every later
-/// one, and the factory binds the currency id once through `bind`. A rival key naming this hook
-/// cannot be initialized; a rival pool naming another hook never reaches the core as this one.
+/// @dev ONE HOOK SERVES ONE POOL. `_beforeInitialize` admits only the core's bound factory, binds
+/// the first key and refuses every later one, and the factory binds the currency id once through
+/// `bind`. So no one but the factory can initialize a key naming this hook, and the factory can
+/// initialize only one. A rival pool naming another hook never reaches the core as this one.
 /// @dev EXACT-IN ONLY UNTIL D106 LANDS. An exact-out swap reaches the core, which reverts
 /// `VarqMath.NotImplemented`.
 contract VarqHook is BaseHook, IVarqCallback {
@@ -44,7 +45,8 @@ contract VarqHook is BaseHook, IVarqCallback {
 
     /// @notice `varqCallback` was called by an address other than the core.
     error NotCore();
-    /// @notice `bind` was called by an address other than the core's bound factory.
+    /// @notice `bind` or a pool initialization came from an address other than the core's bound
+    /// factory.
     error NotFactory();
     /// @notice `bind` was called a second time.
     error AlreadyBound();
@@ -101,10 +103,12 @@ contract VarqHook is BaseHook, IVarqCallback {
     /*                          Hooks                             */
     /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
 
-    /// @dev Binds the first key that names this hook and refuses every later one. The key must
-    /// carry USDC and no pool fee, since gamma is charged inside expansion and contraction. The
-    /// FT leg is checked by `MetaVifi.registerCurrency`, which compares this key with the entry's.
-    function _beforeInitialize(address, PoolKey calldata key, uint160) internal override returns (bytes4) {
+    /// @dev Admits only the core's bound factory, then binds the first key and refuses every later
+    /// one. The key must carry USDC and no pool fee, since gamma is charged inside expansion and
+    /// contraction. The FT leg is checked by `MetaVifi.registerCurrency`, which compares this key
+    /// with the entry's.
+    function _beforeInitialize(address sender, PoolKey calldata key, uint160) internal override returns (bytes4) {
+        if (sender != i_metaVifi.factory()) revert NotFactory();
         if (address(boundKey.hooks) != address(0)) revert AlreadyInitialized();
         if (
             key.fee != 0

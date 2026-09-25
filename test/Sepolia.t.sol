@@ -184,7 +184,12 @@ contract SepoliaDeploymentTest is Test {
                 graceWindowCeiling: GRACE_WINDOW_CEILING
             })
         );
-        factory = Deploy.factory(meta, MAX_GAMMA);
+        // The door is mined with the core's address, then handed to the factory (D108).
+        address pm = address(meta.poolManager());
+        (address door, uint256 doorSalt) = Deploy.mineVpammHook(address(this), pm, address(meta), hookSalt);
+        hookSalt = doorSalt + 1;
+        assertEq(address(Deploy.vpammHook(pm, address(meta), bytes32(doorSalt))), door, "the door at the mined salt");
+        factory = Deploy.factory(meta, MAX_GAMMA, door);
         Deploy.bindGovernance(governance, meta, factory);
         Deploy.bindFactory(meta, factory);
         keeper = Deploy.keeper(meta, factory);

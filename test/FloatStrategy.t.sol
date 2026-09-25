@@ -54,7 +54,7 @@ contract FloatStrategyTest is ForkFixture {
         // putFloat/drawFloat are onlyFloatStrategy, so without this bind every test below
         // reverts NotFloatStrategy and the adversarial test proves nothing.
         metaVifi.setFloatStrategy(address(impl));
-        factory = new ViFiFactory(metaVifi, MAX_GAMMA);
+        factory = _deployFactory(metaVifi);
         metaVifi.setFactory(address(factory));
         _deployKeeper(metaVifi, factory);
     }

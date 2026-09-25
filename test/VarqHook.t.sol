@@ -52,7 +52,7 @@ contract VarqHookTest is ForkFixture {
         core.setAdapter(
             address(new ERC4626Adapter(address(core), Addresses.USDC, MAX_GAIN_BPS, Addresses.MORPHO_PRIME_USDC))
         );
-        factory = new ViFiFactory(core, MAX_GAMMA);
+        factory = _deployFactory(core);
         core.setFactory(address(factory));
         _deployKeeper(core, factory);
 
@@ -204,7 +204,25 @@ contract VarqHookTest is ForkFixture {
         vm.expectRevert(
             _wrapped(IHooks.beforeInitialize.selector, abi.encodeWithSelector(VarqHook.AlreadyInitialized.selector))
         );
+        vm.prank(address(factory));
         IPoolManager(Addresses.POOL_MANAGER).initialize(rival, SQRT_PRICE_1_1);
+    }
+
+    /// @notice Only the core's bound factory may initialize a key naming the hook, so a stranger
+    /// cannot take a mined hook before the factory opens its pool.
+    function test_initialize_refusesAnyoneButTheFactory() public {
+        varqHook = _deployVarqHookFor(core);
+        PoolKey memory key = PoolKey({
+            currency0: V4Currency.wrap(Addresses.CNGN),
+            currency1: V4Currency.wrap(Addresses.USDC),
+            fee: 0,
+            tickSpacing: 1,
+            hooks: IHooks(address(varqHook))
+        });
+        vm.expectRevert(
+            _wrapped(IHooks.beforeInitialize.selector, abi.encodeWithSelector(VarqHook.NotFactory.selector))
+        );
+        IPoolManager(Addresses.POOL_MANAGER).initialize(key, SQRT_PRICE_1_1);
     }
 
     /// @notice An unbound hook refuses a key with no USDC leg, and one that charges a pool fee.
@@ -222,6 +240,7 @@ contract VarqHookTest is ForkFixture {
         vm.expectRevert(
             _wrapped(IHooks.beforeInitialize.selector, abi.encodeWithSelector(VarqHook.KeyNotVarq.selector))
         );
+        vm.prank(address(factory));
         IPoolManager(Addresses.POOL_MANAGER).initialize(noUsdc, SQRT_PRICE_1_1);
 
         PoolKey memory feeBearing = PoolKey({
@@ -234,6 +253,7 @@ contract VarqHookTest is ForkFixture {
         vm.expectRevert(
             _wrapped(IHooks.beforeInitialize.selector, abi.encodeWithSelector(VarqHook.KeyNotVarq.selector))
         );
+        vm.prank(address(factory));
         IPoolManager(Addresses.POOL_MANAGER).initialize(feeBearing, SQRT_PRICE_1_1);
     }
 

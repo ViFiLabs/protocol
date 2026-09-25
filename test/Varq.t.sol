@@ -3,6 +3,7 @@ pragma solidity 0.8.30;
 
 import {ForkFixture} from "./ForkFixture.sol";
 import {CoreCaller} from "./TestSwapper.sol";
+import {OutsiderSwapper} from "./OutsiderSwapper.sol";
 import {Addresses} from "src/Addresses.sol";
 import {MetaVifi, USDC_TO_WAD} from "src/MetaVifi.sol";
 import {ViFiFactory} from "src/ViFiFactory.sol";
@@ -18,6 +19,7 @@ import {IStrategy} from "@yearn/interfaces/IStrategy.sol";
 import {Vm} from "@forge-std/Vm.sol";
 import {IUnlockCallback} from "v4-core/src/interfaces/callback/IUnlockCallback.sol";
 import {PoolKey} from "v4-core/src/types/PoolKey.sol";
+import {IHooks} from "v4-core/src/interfaces/IHooks.sol";
 import {PoolId, PoolIdLibrary} from "v4-core/src/types/PoolId.sol";
 import {StateLibrary} from "v4-core/src/libraries/StateLibrary.sol";
 import {TickMath} from "v4-core/src/libraries/TickMath.sol";
@@ -78,13 +80,16 @@ contract DepositPayer is CoreCaller {
 /// @notice Runs `VarqLib`'s two swap legs directly, inside its own lock, over a copy of a
 /// registered currency's entry. The legs pay from and take to this contract, which is what lets
 /// a test read their outputs without the core's mint and exit wrapped around them.
+/// @dev The entry's vpAMM key is replaced by `vpammKey`, a hookless copy of the pool, because the
+/// vpAMM door (D108) admits only the core and this harness is not the core.
 contract VarqLibHarness is IUnlockCallback {
     IPoolManager internal immutable i_poolManager;
     MetaVifi.Currency internal c;
 
-    constructor(IPoolManager _poolManager, MetaVifi core, bytes32 id) {
+    constructor(IPoolManager _poolManager, MetaVifi core, bytes32 id, PoolKey memory vpammKey) {
         i_poolManager = _poolManager;
         c = core.currency(id);
+        c.vpammKey = vpammKey;
     }
 
     function swapRForF(uint256 rIn) external returns (uint256) {
@@ -139,7 +144,7 @@ contract VarqTest is ForkFixture {
         core.setFloatStrategy(lp);
         adapter = new ERC4626Adapter(address(core), Addresses.USDC, MAX_GAIN_BPS, Addresses.MORPHO_PRIME_USDC);
         core.setAdapter(address(adapter));
-        factory = new ViFiFactory(core, MAX_GAMMA);
+        factory = _deployFactory(core);
         core.setFactory(address(factory));
         _deployKeeper(core, factory);
 
@@ -452,9 +457,22 @@ contract VarqTest is ForkFixture {
         (yF, xR) = c.ftIsCurrency0 ? (amt0, amt1) : (amt1, amt0);
     }
 
+    /// @dev The harness swaps a hookless copy of the vpAMM, opened at the same price with the same
+    /// liquidity as the core's position, so its reserves are the ones `_reserves` reads.
     function _harness() internal returns (VarqLibHarness h) {
-        h = new VarqLibHarness(IPoolManager(Addresses.POOL_MANAGER), core, id);
         MetaVifi.Currency memory c = core.currency(id);
+        IPoolManager pm = IPoolManager(Addresses.POOL_MANAGER);
+        (uint160 sqrtPriceX96,,,) = pm.getSlot0(c.vpammKey.toId());
+        uint128 liquidity = pm.getLiquidity(c.vpammKey.toId());
+        PoolKey memory bare = c.vpammKey; // the same memory, so the entry's key goes hookless too
+        bare.hooks = IHooks(address(0));
+        pm.initialize(bare, sqrtPriceX96);
+        OutsiderSwapper lp_ = new OutsiderSwapper(pm);
+        deal(address(c.rt), address(lp_), 1_000_000e18);
+        deal(address(c.ft), address(lp_), 100_000_000e18);
+        lp_.addLiquidity(bare, liquidity);
+
+        h = new VarqLibHarness(pm, core, id, bare);
         deal(address(c.rt), address(h), 1_000e18);
         deal(address(c.ft), address(h), 1_000_000e18);
     }
@@ -521,7 +539,7 @@ contract VarqFloatReentryTest is ForkFixture {
         core = _deployGovernedCore(RR_MAX);
         strategy = IStrategy(address(new MetaVifiFloatStrategy(core)));
         core.setFloatStrategy(address(strategy));
-        factory = new ViFiFactory(core, MAX_GAMMA);
+        factory = _deployFactory(core);
         core.setFactory(address(factory));
         _deployKeeper(core, factory);
         fundUSDC(lp, 200_000e6);

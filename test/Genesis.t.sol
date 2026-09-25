@@ -79,7 +79,7 @@ contract GenesisTest is ForkFixture {
         // lp stands in for the Task-9 float strategy, exactly as FloatTest binds it:
         // the provision is drawn out of the float, so the float has to be fillable.
         metaVifi.setFloatStrategy(lp);
-        factory = new ViFiFactory(metaVifi, MAX_GAMMA);
+        factory = _deployFactory(metaVifi);
         metaVifi.setFactory(address(factory));
         _deployKeeper(metaVifi, factory);
     }
@@ -181,7 +181,7 @@ contract GenesisTest is ForkFixture {
         // Chainlink feed. A fresh core, not setUp's: setUp binds `lp` as the float
         // strategy and that binding is once-only.
         MetaVifi genesisCore = _deployCore();
-        ViFiFactory genesisFactory = new ViFiFactory(genesisCore, MAX_GAMMA);
+        ViFiFactory genesisFactory = _deployFactory(genesisCore);
 
         // 2: the vault, the strategy, and the three binds. The float bind must land here,
         // between the strategy existing and the first update_debt -- the float pair is

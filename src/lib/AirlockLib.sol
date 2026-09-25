@@ -14,6 +14,7 @@ import {LiquidityAmounts} from "v4-core/test/utils/LiquidityAmounts.sol";
 import {ExitMath} from "src/ExitMath.sol";
 import {CoreLib} from "src/lib/CoreLib.sol";
 import {MetaVifi, USDC_TO_WAD, ISsammHook} from "src/MetaVifi.sol";
+import {ViFiFactory} from "src/ViFiFactory.sol";
 
 /// @notice CANON'S AIRLOCK (`core-maths.md:415`), whole: the hub `H_U` and the three boundaries
 /// that radiate from it, moved out of `MetaVifi` and reached by `DELEGATECALL`.
@@ -42,7 +43,8 @@ import {MetaVifi, USDC_TO_WAD, ISsammHook} from "src/MetaVifi.sol";
 /// `PoolManager.modifyLiquidity` from `MetaVifi`'s context with salt `0`. These are external
 /// library functions, so `address(this)` is the core. They settle the core's own deltas
 /// before returning. They assume a lock is already open: `VifiKeeper` opens it (D104), and outside
-/// one v4 reverts `ManagerLocked`.
+/// one v4 reverts `ManagerLocked`. The vpAMM door (D108) admits the core's adds and refuses every
+/// donation, so each delta the passages settle is principal alone.
 /// @dev `aU` CANNOT BE A STORAGE POINTER -- Solidity takes one only to a reference type -- so
 /// every float-touching passage takes it by value and RETURNS the new figure for `MetaVifi` to
 /// write back. This is the seam where that hazard concentrates: `putFloat`, `drawFloat`,
@@ -56,14 +58,18 @@ library AirlockLib {
 
     /// @dev `registerCurrency`'s three key checks, reached by `DELEGATECALL` so the VARQ key's
     /// check fits under EIP-170. The reasoning for each clause is in `registerCurrency`. The
-    /// vpAMM key must pair `{ft, rt}` sorted and agree with `ftIsCurrency0`; the ssAMM key must
-    /// pair `{ft, rwaFiat}` and the VARQ key `{ft, usdc}` at fee 0, each naming a hook that
-    /// reports that exact key as its own.
+    /// vpAMM key must pair `{ft, rt}` sorted, agree with `ftIsCurrency0` and name the factory's
+    /// vpAMM door; the ssAMM key must pair `{ft, rwaFiat}` and the VARQ key `{ft, usdc}` at fee 0,
+    /// each naming a hook that reports that exact key as its own.
+    /// @dev THE DOOR IS READ OFF THE BOUND FACTORY, which checked its bits at construction, so it
+    /// is never zero and the equality alone refuses a hookless key (D108). `address(this)` is the
+    /// core here, since this runs by `DELEGATECALL`.
     function checkKeys(bytes32 id, MetaVifi.Currency memory c, address usdc) external view {
         (address lo, address hi) = _sorted(address(c.ft), address(c.rt));
         if (
             V4Currency.unwrap(c.vpammKey.currency0) != lo || V4Currency.unwrap(c.vpammKey.currency1) != hi
                 || c.ftIsCurrency0 != (lo == address(c.ft))
+                || address(c.vpammKey.hooks) != ViFiFactory(MetaVifi(address(this)).factory()).vpammHook()
         ) revert MetaVifi.KeyMismatch(id);
         _checkHookKey(id, c.ssammKey, address(c.ft), c.rwaFiat);
         if (c.varqKey.fee != 0) revert MetaVifi.KeyMismatch(id);
@@ -130,9 +136,8 @@ library AirlockLib {
     /// opposite rule for the opposite call — a genesis that deployed nothing is a failure,
     /// a top-up that could not afford a unit of liquidity is not.
     /// @dev THE DELTA PAID IS PRINCIPAL ALONE BECAUSE NO FEE CAN ACCRUE TO THE POSITION. The factory
-    /// refuses a nonzero vpAMM fee, and the vpAMM door refuses every donation (D108). Until that
-    /// door lands the vpAMM is hookless, `PoolManager.donate` is open to any lock holder, and a
-    /// donation surfaces in the core's next `callerDelta` as fees on top of principal.
+    /// refuses a nonzero vpAMM fee, and the vpAMM door refuses every donation (D108), so the
+    /// position's fee growth never moves and `callerDelta` carries no fees.
     function pushVpamm(IPoolManager poolManager, MetaVifi.Currency storage c, uint256 rIn, uint256 fIn)
         external
         returns (uint256 rPaid, uint256 fPaid)
@@ -170,9 +175,7 @@ library AirlockLib {
     /// That favours the protocol, and the residue stays in the pool where it was already
     /// protocol-owned. The takes are the pool's own positive delta, so the lock closes flat.
     /// @dev "AT MOST `rWanted`" RESTS ON THE DELTA BEING PRINCIPAL ALONE: the vpAMM fee is 0 and
-    /// the vpAMM door refuses every donation (D108). Until that door lands, a donation surfaces in
-    /// this delta as fees, the pull can deliver more than `rWanted`, and a caller sized off
-    /// `rWanted` can over-book or underflow.
+    /// the vpAMM door refuses every donation (D108), so no fee can reach this delta.
     function _pullVpamm(IPoolManager poolManager, MetaVifi.Currency storage c, uint256 rWanted)
         private
         returns (uint256 rGot, uint256 fGot)
@@ -211,8 +214,7 @@ library AirlockLib {
 
     /// @dev The core's full-range position at salt `0` (D109), moved by `liquidityDelta`.
     /// `callerDelta` is principal plus any fees the position accrued. Fees stay zero because the
-    /// vpAMM fee is 0 and the vpAMM door refuses every donation (D108); until that door lands, a
-    /// donation from any lock holder surfaces here.
+    /// vpAMM fee is 0 and the vpAMM door refuses every donation (D108).
     function _modify(IPoolManager poolManager, PoolKey memory key, int256 liquidityDelta)
         private
         returns (BalanceDelta delta)

@@ -12,6 +12,7 @@ import {MetaVifi} from "src/MetaVifi.sol";
 import {MetaVifiFloatStrategy} from "src/MetaVifiFloatStrategy.sol";
 import {SSAMMHook} from "src/SSAMMHook.sol";
 import {VarqHook} from "src/VarqHook.sol";
+import {VpammHook} from "src/VpammHook.sol";
 import {ViFiFactory} from "src/ViFiFactory.sol";
 import {ViFiLens} from "src/ViFiLens.sol";
 import {VifiGovernance} from "src/VifiGovernance.sol";
@@ -598,8 +599,11 @@ library Deploy {
     /// constructor CALLS `meta_.poolManager()` to read the core's PoolManager rather than
     /// taking one of its own, so a codeless or wrong-shaped core reverts the construction
     /// on its own. The guard would be unreachable.
-    function factory(MetaVifi meta, uint256 maxGamma) internal returns (ViFiFactory) {
-        return new ViFiFactory(meta, maxGamma);
+    /// @dev `door` is the vpAMM door `vpammHook` deployed for `meta`, so the core comes first, the
+    /// door second and the factory third. The factory's constructor checks the door's permission
+    /// bits, so a wrong address reverts here.
+    function factory(MetaVifi meta, uint256 maxGamma, address door) internal returns (ViFiFactory) {
+        return new ViFiFactory(meta, maxGamma, door);
     }
 
     /// @notice Binds the factory to the core, one-shot and permanently.
@@ -829,6 +833,37 @@ library Deploy {
     /// arguments. `BaseHook`'s constructor refuses an address whose bits do not match.
     function varqHook(address poolManager, address core, address usdc, bytes32 salt) internal returns (VarqHook) {
         return new VarqHook{salt: salt}(IPoolManager(poolManager), MetaVifi(core), IERC20(usdc));
+    }
+
+    /// @notice The three permission bits `VpammHook` declares, restated for the mine for the same
+    /// reason as `SSAMM_HOOK_FLAGS`.
+    uint160 internal constant VPAMM_HOOK_FLAGS =
+        uint160(Hooks.BEFORE_ADD_LIQUIDITY_FLAG | Hooks.BEFORE_SWAP_FLAG | Hooks.BEFORE_DONATE_FLAG);
+
+    /// @notice Searches for a CREATE2 salt at which `VpammHook(poolManager, core)` lands on an
+    /// address whose bottom 14 bits are exactly `VPAMM_HOOK_FLAGS`.
+    /// @dev `mineVarqHook`'s shape. The door is mined once per core, after the core is deployed
+    /// and before the factory, which takes the door's address.
+    function mineVpammHook(address deployer, address poolManager, address core, uint256 startSalt)
+        internal
+        view
+        returns (address hook, uint256 salt)
+    {
+        bytes memory initcode = abi.encodePacked(type(VpammHook).creationCode, abi.encode(poolManager, core));
+        for (uint256 i = 0; i < HOOK_MINE_LIMIT; i++) {
+            salt = startSalt + i;
+            hook = HookMiner.computeAddress(deployer, salt, initcode);
+            if (uint160(hook) & Hooks.ALL_HOOK_MASK == VPAMM_HOOK_FLAGS && hook.code.length == 0) {
+                return (hook, salt);
+            }
+        }
+        revert("no hook salt in HOOK_MINE_LIMIT");
+    }
+
+    /// @notice Deploys the vpAMM door at a salt `mineVpammHook` found for the same two arguments.
+    /// `BaseHook`'s constructor refuses an address whose bits do not match.
+    function vpammHook(address poolManager, address core, bytes32 salt) internal returns (VpammHook) {
+        return new VpammHook{salt: salt}(IPoolManager(poolManager), core);
     }
 
     /// @dev The PoolManager a hook binds, refused on a chain with none: a hook mined against

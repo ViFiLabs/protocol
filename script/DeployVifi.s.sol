@@ -206,7 +206,12 @@ contract DeployVifi is Script {
         VifiGovernance governance = Deploy.governance(Deploy.soloAppointment(owner), delays, executionWindow);
         MetaVifi metaVifi =
             Deploy.metaVifi(rrMax, usdc, address(governance), pauseMax, defendWindow, defendCapBps, termination);
-        ViFiFactory factory = Deploy.factory(metaVifi, maxGamma);
+        // The vpAMM door (D108) is mined with the core's address, so it comes after the core and
+        // before the factory, which takes it. Forge routes the salted create through the CREATE2
+        // proxy inside a broadcast, so the mine names that deployer.
+        (, uint256 doorSalt) = Deploy.mineVpammHook(Addresses.CREATE2_PROXY, network.poolManager, address(metaVifi), 0);
+        address door = address(Deploy.vpammHook(network.poolManager, address(metaVifi), bytes32(doorSalt)));
+        ViFiFactory factory = Deploy.factory(metaVifi, maxGamma, door);
         // The role table, before any gated call. Until it is written every gated selector sits
         // at AccessManager's `ADMIN_ROLE` default, so the binders below would still work (the
         // signer IS the Admin) but the Curator, Allocator and Guardian would reach nothing.
