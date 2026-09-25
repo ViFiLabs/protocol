@@ -544,7 +544,7 @@ contract AycTest is ForkFixture {
         assertGt(unrecognized, 0, "the venue earned something over 30 days");
         assertEq(meta.navL(), navBefore, "and navL cannot see it until it is marked");
 
-        uint256 y = meta.markYield();
+        uint256 y = keeper.markYield();
         assertEq(y, unrecognized, "the mark recognizes exactly the unrecognized gain");
         assertEq(_cU(meta, id) - purseBefore, y, "which lands in the convergence purse, canon's P4 row");
         assertEq(meta.aU(), floatBefore, "and not in the float, where it used to be immediately drawable");
@@ -562,7 +562,7 @@ contract AycTest is ForkFixture {
         uint256 floatBefore = meta.aU();
 
         meta.deployIdle(25_000e6);
-        uint256 y = meta.markYield();
+        uint256 y = keeper.markYield();
 
         assertEq(y, 0, "a deposit in the same block earned nothing and is recognized as nothing");
         // The float moved only by the venue's friction, never by the 25,000 that was sent.
@@ -583,7 +583,7 @@ contract AycTest is ForkFixture {
         meta.drawFloat(4_000e6);
         assertLt(meta.aycValue(), aycBefore, "the draw really came out of the venue");
 
-        uint256 y = meta.markYield();
+        uint256 y = keeper.markYield();
         assertEq(y, 0, "principal leaving is not a loss, and nothing is recognized");
     }
 
@@ -594,9 +594,9 @@ contract AycTest is ForkFixture {
         meta.deployIdle(25_000e6);
         vm.warp(block.timestamp + 30 days);
 
-        uint256 first = meta.markYield();
+        uint256 first = keeper.markYield();
         assertGt(first, 0, "the first mark recognizes the gain");
-        assertEq(meta.markYield(), 0, "the second recognizes nothing");
+        assertEq(keeper.markYield(), 0, "the second recognizes nothing");
     }
 
     /// @dev Canon's `y < 0` branch is a five-stage seniority waterfall — slack, then the
@@ -622,7 +622,7 @@ contract AycTest is ForkFixture {
             address(adapter), abi.encodeWithSelector(BaseAYCAdapter.valuationInUSDC.selector), abi.encode(marked - 1)
         );
 
-        assertEq(meta.markYield(), 0, "an impairment recognizes no yield");
+        assertEq(keeper.markYield(), 0, "an impairment recognizes no yield");
         assertEq(meta.aU(), floatBefore - 1, "the Vault claim's first stage, A_U, booked it");
         assertEq(navBefore - meta.navL(), 1, "and navL fell by exactly it");
         assertEq(meta.aycMarked(address(adapter)), marked - 1, "the watermark fell by what was booked out");
@@ -650,7 +650,7 @@ contract AycTest is ForkFixture {
         uint256 harvestWithoutTheYield = meta.convertExcessHeadroom(id);
         vm.revertToState(snapshot);
 
-        uint256 y = meta.markYield();
+        uint256 y = keeper.markYield();
         assertGt(y, 0, "the venue earned something to recognize");
         assertEq(meta.maxDraw(), drawBefore, "recognizing it did not grow the float by a unit");
 
@@ -687,7 +687,7 @@ contract AycTest is ForkFixture {
         uint256 markedBefore = meta.aycMarked(address(adapter));
         uint256 gain = meta.aycValue() - markedBefore;
 
-        uint256 y = meta.markYield();
+        uint256 y = keeper.markYield();
 
         assertEq(_cU(meta, a) - purseA, Math.mulDiv(gain, eA, eA + eB), "NGN took its E_U share");
         assertEq(_cU(meta, b) - purseB, Math.mulDiv(gain, eB, eA + eB), "GHS took its own, not the same one");
@@ -734,7 +734,7 @@ contract AycTest is ForkFixture {
         uint256 gain = meta.aycValue() - meta.aycMarked(address(adapter));
         uint256 purseA = _cU(meta, a);
 
-        meta.markYield();
+        keeper.markYield();
 
         uint256 fourTerm = Math.mulDiv(gain, eA, eA + eB);
         uint256 twoTerm = Math.mulDiv(gain, twoTermA, twoTermA + twoTermB);
@@ -751,7 +751,7 @@ contract AycTest is ForkFixture {
         uint256 floatBefore = meta.aU();
         assertGt(meta.aycValue(), marked, "the venue earned something over 30 days");
 
-        assertEq(meta.markYield(), 0, "with no VFE to credit, nothing is recognized");
+        assertEq(keeper.markYield(), 0, "with no VFE to credit, nothing is recognized");
         assertEq(meta.aU(), floatBefore, "and nothing leaked into the float");
         assertEq(meta.aycMarked(address(adapter)), marked, "the watermark held, so the gain is still slack");
     }

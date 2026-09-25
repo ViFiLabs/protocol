@@ -292,7 +292,7 @@ contract ViFiFactory {
                 gamma: p.gamma,
                 alphaBps: p.alphaBps,
                 genesisOr: oR,
-                // The six ledgers are `MetaVifi`'s to write — it mints
+                // The six ledgers are `MetaVifi`'s to write. It mints
                 // the position, draws the whole provision out of the float and fills them
                 // in from what the settlement actually took, then publishes the entry
                 // itself. They are named here only because Solidity's struct literal

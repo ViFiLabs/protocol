@@ -151,8 +151,8 @@ contract MetaVifi is IMetaVifi {
     /// "`B_U` accrues only to `S_G`". Adjacency in this struct is the only thing they share.
     /// Both are USDC 6 dp, the domain `sU`, `hU` and `aU` live in.
     /// @dev THE ENTRY KEEPS NO HANDLE ON ITS POSITION, BECAUSE NONE IS NEEDED (D109). The
-    /// position's v4 key is `(vpammKey.toId(), address(this), fullRange, bytes32(0))` -- owned by
-    /// this contract inside the PoolManager directly -- so `vpammKey` alone names it.
+    /// position's v4 key is `(vpammKey.toId(), address(this), fullRange, bytes32(0))`. This
+    /// contract owns it inside the PoolManager directly, so `vpammKey` alone names it.
     /// @dev They are ledgers RATHER THAN BALANCE READS on purpose. `navL()` marks both
     /// parked books straight off `zF` and `zR` (see `_marks`), the same way it marks
     /// positions out of the PoolManager's own accounting: `ft.balanceOf(address(this))`
@@ -2166,10 +2166,12 @@ contract MetaVifi is IMetaVifi {
     /// VFE, pass 0 pays a second, the sweep a third when it runs, and each `AirlockLib.removeDepth` a
     /// fourth. That is accepted rather than optimized away: the alternative is a gauge that
     /// differs from canon's. Measured in `test/Realization.t.sol`.
-    /// @dev IT NEEDS SOMEONE'S LOCK. The raise unwinds position depth directly on the PoolManager
-    /// (D109), which v4 refuses outside a lock; `VifiKeeper.realizeForLoss` is the permissionless
-    /// entry that opens one (D104).
-    function realizeForLoss() external returns (uint256 realized, uint256 unmet) {
+    /// @dev IT ADMITS ONLY `KEEPER_ROLE` (D114). The raise unwinds position depth directly on the
+    /// PoolManager (D109) and the collateral door it fires prices off live reserves, so a caller
+    /// already holding a lock could move the vpAMM first and close a venue on a skewed read.
+    /// `VifiKeeper.realizeForLoss` stays permissionless and opens a FRESH lock for this one call;
+    /// `PoolManager.unlock` refuses to nest, so nothing can precede the reads.
+    function realizeForLoss() external onlyGovernance returns (uint256 realized, uint256 unmet) {
         return _raise();
     }
 
@@ -2333,9 +2335,9 @@ contract MetaVifi is IMetaVifi {
     }
 
     /// @notice Canon's rule door (D90, canon's `foreclose`): closes a currency whose convertibility
-    /// promise has been measurably broken for its whole cure window. Permissionless through
-    /// `VifiKeeper.enforceTermination` -- a rule coming due needs no identity, canon's keeper
-    /// principle -- while this copy admits only `KEEPER_ROLE` (D114); and pause-gated, which is
+    /// promise has been measurably broken for its whole cure window. It is permissionless through
+    /// `VifiKeeper.enforceTermination`, because a rule coming due needs no identity (canon's keeper
+    /// principle), while this copy admits only `KEEPER_ROLE` (D114). It is pause-gated, which is
     /// canon's own hardening on this door alone (`vificore:1546`).
     /// @dev IT IS ONE FUNCTION AND IT USED TO BE TWO, AND THE JOIN IS #180's CORRECTION APPLIED
     /// AGAIN. The measurement lived in a separate `checkpointTheta` for one reason: the clock has to
@@ -3155,10 +3157,10 @@ contract MetaVifi is IMetaVifi {
     /// (the fiat write-down), neither of which this build has (#184). So it is reported -- through
     /// `Realized`'s `unmet` and the gap `M_U - value(AUM)` that stays open -- and calling this again
     /// will not move it. The float is already refused by `maxDraw`'s custody bound while it stands.
-    /// @dev AN ESCALATING MARK NEEDS SOMEONE'S LOCK, for `realizeForLoss`'s reason: the raise
-    /// unwinds depth on the PoolManager directly (D109). `VifiKeeper.markYield` opens one; a mark
-    /// the ledger absorbs whole never touches the pool and runs anywhere.
-    function markYield() external returns (uint256 y) {
+    /// @dev IT ADMITS ONLY `KEEPER_ROLE`, for `realizeForLoss`'s reason: an escalating mark runs the
+    /// raise, which unwinds depth and prices the collateral door off live reserves.
+    /// `VifiKeeper.markYield` stays permissionless and opens a fresh lock for it (D114).
+    function markYield() external onlyGovernance returns (uint256 y) {
         uint256 shortfall;
         (y, aU, shortfall) = WaterfallLib.markYield(currencies, currencyIds, aycMarked, aU, usdc, adapter);
         // === AND STAGE 3 RUNS HERE, IN THE SAME TRANSACTION (#180). The library has taken what the

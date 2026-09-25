@@ -499,7 +499,7 @@ contract FactoryTest is ForkFixture {
     /// @dev The liquidity is pinned to a LITERAL rather than to `> 0`: 408199309485407164492650
     /// is what the direct `modifyLiquidity` path minted at this fixture on this pinned block
     /// before the `PositionManager` detour. Landing on the same number is what makes the return
-    /// to the direct path a move rather than a rewrite — a route that offered the pool different
+    /// to the direct path a move rather than a rewrite: a route that offered the pool different
     /// amounts, or sized the position off a different price, would still be `> 0`.
     function test_createCurrency_mintsTheVpammPositionDirectly() public {
         bytes32 id = _createNgn();

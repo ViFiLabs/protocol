@@ -126,6 +126,7 @@ contract SepoliaDeploymentTest is Test {
     uint256 internal constant WITHDRAW = 100_000e6;
 
     MetaVifi internal meta;
+    VifiKeeper internal keeper;
     ViFiFactory internal factory;
     MetaVifiFloatStrategy internal strategy;
     ERC4626Adapter internal adapter;
@@ -185,7 +186,7 @@ contract SepoliaDeploymentTest is Test {
         factory = Deploy.factory(meta, MAX_GAMMA);
         Deploy.bindGovernance(governance, meta, factory);
         Deploy.bindFactory(meta, factory);
-        VifiKeeper keeper = Deploy.keeper(meta, factory);
+        keeper = Deploy.keeper(meta, factory);
         Deploy.bindKeeper(governance, keeper);
         strategy = Deploy.floatStrategy(meta);
         Deploy.bindFloatStrategy(meta, strategy);
@@ -321,7 +322,7 @@ contract SepoliaDeploymentTest is Test {
 
         // 3. The mark recognizes it, `∝ E_U` across the live registry, into the purse. The one
         //    wei of slack is the vault's `previewRedeem` floor, not a split error.
-        uint256 gain = meta.markYield();
+        uint256 gain = keeper.markYield();
         assertApproxEqAbs(gain, YIELD, 1, "the gain is recognized to the unit");
         assertEq(_cU(meta, id) - cUBefore, gain, "and lands in C_U in full");
 

@@ -106,17 +106,16 @@ contract VifiKeeper is IUnlockCallback {
         (rExercised, usdcToHub) = abi.decode(_run(Op.RemoveDepth, abi.encode(id, rOut)), (uint256, uint256));
     }
 
-    /// @notice Canon's stage 3a (`MetaVifi.realizeForLoss`) inside one lock. Permissionless, as the
-    /// core's door is.
+    /// @notice Canon's stage 3a (`MetaVifi.realizeForLoss`) inside a fresh lock. Permissionless.
+    /// @dev The core admits it only from `KEEPER_ROLE`, for `markYield`'s reason (D114).
     function realizeForLoss() external returns (uint256 realized, uint256 unmet) {
         (realized, unmet) = abi.decode(_run(Op.RealizeForLoss, ""), (uint256, uint256));
     }
 
-    /// @notice `MetaVifi.markYield` inside one lock. Permissionless, as the core's door is.
-    /// @dev THE MARK NEEDS A LOCK ONLY WHEN IT ESCALATES. When the ledger stages cannot carry the
-    /// loss it runs the raise, which unwinds position depth (#180); outside a lock that unwind
-    /// reverts `ManagerLocked`. A mark that absorbs everything in the ledger can still be called on
-    /// the core directly.
+    /// @notice `MetaVifi.markYield` inside a fresh lock. Permissionless.
+    /// @dev An escalating mark runs the raise (#180), which unwinds depth and prices the collateral
+    /// door off live reserves, so the core admits it only from `KEEPER_ROLE` and this entry opens a
+    /// fresh lock for it: nothing can move the vpAMM ahead of the reads (D114).
     function markYield() external returns (uint256 y) {
         y = abi.decode(_run(Op.MarkYield, ""), (uint256));
     }

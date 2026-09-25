@@ -87,7 +87,8 @@ contract VifiGovernance is AccessManager, IVifiGovernance {
     /// @notice The five role holders a deployment appoints.
     /// @dev THERE IS NO KEEPER PRINCIPAL AND THAT IS DELIBERATE. Canon's Keeper is the ABSENCE of a
     /// gate -- `markYield`, `realizeForLoss` and `convertExcessHeadroom` are permissionless
-    /// because they are "mechanical, a cap not a judgment" (`core-maths.md:419`). `KEEPER_ROLE`
+    /// because they are "mechanical, a cap not a judgment" (`core-maths.md:419`). The first two
+    /// stay permissionless on `VifiKeeper`. `KEEPER_ROLE`
     /// below is not that: it is held by the `VifiKeeper` CONTRACT, the lock opener (D112), and no
     /// deployment appoints a person to it.
     struct Appointment {
@@ -172,7 +173,7 @@ contract VifiGovernance is AccessManager, IVifiGovernance {
     /// @dev NO GRANT IS FORCED. Each appointed address receives exactly the one role it is appointed
     /// to, and in particular the Curator is NOT made an Allocator. Forcing it would violate the role
     /// definition: every Curator would reach all six Allocator doors -- `pushToHub`, `pullFromHub`,
-    /// `addDepth`, `removeDepth` (both on `VifiKeeper`), `deployIdle` and `deployHubToHeadroom` --
+    /// `addDepth`, `removeDepth` (both on `VifiKeeper`), `deployIdle` and `deployHubToHeadroom`,
     /// whether or not anyone
     /// meant it to.
     /// @dev WHAT THIS DOES NOT PREVENT. `AccessManager` lets one principal hold several roles, and
@@ -278,11 +279,15 @@ contract VifiGovernance is AccessManager, IVifiGovernance {
         // The doors that touch the pool, and so run inside `VifiKeeper`'s lock (D104). The keeper
         // carries the Allocator's gate on the depth pair and the Curator's on the governance door;
         // the core admits the keeper alone (D112-D114).
-        bytes4[] memory keeperSelectors = new bytes4[](4);
+        // The realization pair joins them: both can run the raise, which prices a closure off live
+        // reserves, so they take the same fresh lock the rule door does (D114).
+        bytes4[] memory keeperSelectors = new bytes4[](6);
         keeperSelectors[0] = MetaVifi.addDepth.selector;
         keeperSelectors[1] = MetaVifi.removeDepth.selector;
         keeperSelectors[2] = MetaVifi.declareTermination.selector;
         keeperSelectors[3] = MetaVifi.enforceTermination.selector;
+        keeperSelectors[4] = MetaVifi.realizeForLoss.selector;
+        keeperSelectors[5] = MetaVifi.markYield.selector;
         _bind(metaVifi, keeperSelectors, KEEPER_ROLE);
 
         // The emergency stop and the co-sign. The Guardian carries no execution delay, because a

@@ -644,7 +644,7 @@ contract TerminationTest is ForkFixture {
         vm.expectRevert(abi.encodeWithSelector(MetaVifi.ForcedRealizationNotRequired.selector, claim, claim));
         keeper.realizeForLoss();
 
-        assertEq(meta.markYield(), 0, "and the ladder really does absorb it, which is why the door is shut");
+        assertEq(keeper.markYield(), 0, "and the ladder really does absorb it, which is why the door is shut");
         assertEq(_vaultClaim(id), 0, "every stage spent to zero: the boundary is exact on both sides");
         assertFalse(meta.currency(id).terminated, "the refusal left the flag alone");
     }
@@ -909,7 +909,7 @@ contract TerminationTest is ForkFixture {
         // THE LAST UNIT IS THE EXERCISE'S OWN 6-dp RESIDUE, not an unbooked loss: the touch floors
         // a WAD exercise into 6-dp dollars and `C_U` carries the documented upward bias of under one
         // raw unit. The next mark books it, and finds nothing else.
-        assertEq(meta.markYield(), 0, "and a follow-up mark finds no gain to recognize");
+        assertEq(keeper.markYield(), 0, "and a follow-up mark finds no gain to recognize");
         assertEq(_mU(id), _valueAum(), "the books are square to the unit");
         assertEq(meta.aU(), 552631579, "the float paid that unit too");
         assertEq(meta.maxDraw(), meta.aU(), "so the bound is slack: nothing is unbooked");
@@ -992,12 +992,12 @@ contract TerminationTest is ForkFixture {
         // every bucket canon gives stage 3. The figure is the same one the three-transaction shape
         // reached before #180, which is the point -- the escalation changed the choreography, not
         // the solvency.
-        meta.markYield();
+        keeper.markYield();
         assertEq(meta.aU(), 0, "the float is spent to the unit");
         assertEq(_mU(ids) - _valueAum(), 3894736840, "and 3,894.74 stands, for stage 4 and stage 5 (#184)");
 
         // And it stays there: a third mark is a no-op, not a revert.
-        meta.markYield();
+        keeper.markYield();
         assertEq(_mU(ids) - _valueAum(), 3894736840, "nothing in this build can absorb it");
     }
 
@@ -2341,7 +2341,7 @@ contract TerminationTest is ForkFixture {
         assertGt(_escrowOf(dead), 0, "not vacuous: the closed entry carries escrow a split could credit");
         assertEq(_cU(meta, dead), 0, "and its purse is exactly zero, which is what terminate left");
 
-        uint256 y = meta.markYield();
+        uint256 y = keeper.markYield();
 
         assertEq(y, gain, "the mark ran at all: one live VFE takes the whole recognition");
         assertEq(meta.currency(dead).sU, deadBefore.sU, "the closed entry took none of it -- held static (`:848`)");
@@ -2385,7 +2385,7 @@ contract TerminationTest is ForkFixture {
         uint256 navBefore = meta.navL();
         _impairTo(residual, _ids(dead, liveA, liveB));
 
-        assertEq(meta.markYield(), 0, "an impairment recognizes no yield");
+        assertEq(keeper.markYield(), 0, "an impairment recognizes no yield");
 
         uint256 tookA = hubA - meta.currency(liveA).hU;
         uint256 tookB = hubB - meta.currency(liveB).hU;
@@ -2433,7 +2433,7 @@ contract TerminationTest is ForkFixture {
             + meta.currency(liveB).qU + fromPurse;
         _impairTo(residual, ids);
 
-        assertEq(meta.markYield(), 0, "an impairment recognizes no yield");
+        assertEq(keeper.markYield(), 0, "an impairment recognizes no yield");
 
         // Asserted FIRST so a Purse-cap regression reports itself by name rather than surfacing
         // as a shortfall in the live-side arithmetic three lines further down.
@@ -2469,7 +2469,7 @@ contract TerminationTest is ForkFixture {
 
         _impairTo(meta.aU() + HUB_PUSH, ids);
 
-        assertEq(meta.markYield(), 0, "an impairment recognizes no yield");
+        assertEq(keeper.markYield(), 0, "an impairment recognizes no yield");
         assertEq(_mU(ids), _valueAum(), "M_U lands ON value(AUM): the bound counted the closed entry too");
         assertGt(meta.navL(), 0, "and navL still enumerates all three entries without reverting");
     }

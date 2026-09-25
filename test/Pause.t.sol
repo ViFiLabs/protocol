@@ -338,7 +338,7 @@ contract PauseTest is ForkFixture {
         vm.prank(guardian);
         meta.pause(true, bytes32(0), 1 days);
 
-        meta.markYield(); // must not revert
+        keeper.markYield(); // must not revert
     }
 
     /// @dev Canon's stage 3a. It raises the money the stages past it are owed; stopping it

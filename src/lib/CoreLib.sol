@@ -27,8 +27,8 @@ import {MetaVifi, USDC_TO_WAD, ISsammHook} from "src/MetaVifi.sol";
 /// `MetaVifi`, which is a better price than a test that could only DETECT a drift after it landed.
 /// @dev THE IMMUTABLES ARRIVE AS ARGUMENTS, WHICH IS WHY THIS FILE EXISTS AT ALL rather than the
 /// helpers simply staying on `MetaVifi`. A delegatecalled library cannot read `poolManager`
-/// or `usdc` -- they are baked into `MetaVifi`'s own bytecode, not its storage --
-/// so any helper a library shares has to take them. `MetaVifi` passes its own immutables and
+/// or `usdc`: they are baked into `MetaVifi`'s own bytecode, not its storage, so any helper a
+/// library shares has to take them. `MetaVifi` passes its own immutables and
 /// `via_ir` folds the constant straight back in.
 /// @dev EVERY DOCBLOCK BELOW CAME WITH ITS FUNCTION, unedited except where the move made a
 /// sentence false. `MetaVifi` keeps a one-line forwarder under each original name, so its call
@@ -318,8 +318,9 @@ library CoreLib {
     /// (the two tick sqrt prices and the live price) are consumed here and not re-exported, and
     /// what leaves is the five values a caller cannot re-derive without repeating the two
     /// external reads, plus the oriented pair. `_reserves` below is the two-value door onto it.
-    /// @dev THE POSITION IS THE CORE'S OWN (D109): owner `address(this)` -- `MetaVifi`, whether
-    /// this is inlined there or into a library it delegatecalls -- full range, salt `0`.
+    /// @dev THE POSITION IS THE CORE'S OWN (D109): owner `address(this)`, full range, salt `0`.
+    /// `address(this)` is `MetaVifi` whether this is inlined there or into a library it
+    /// delegatecalls.
     function positionAmounts(IPoolManager poolManager, MetaVifi.Currency storage c)
         internal
         view

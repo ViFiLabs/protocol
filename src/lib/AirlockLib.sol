@@ -38,8 +38,8 @@ import {MetaVifi, USDC_TO_WAD} from "src/MetaVifi.sol";
 /// `usdc`, `poolManager` and `rrMax` are baked into `MetaVifi`'s own bytecode, not its storage,
 /// so every signature that needs one carries it.
 /// @dev THE CORE OWNS ITS vpAMM POSITION DIRECTLY (D109). The three vpAMM passages call
-/// `PoolManager.modifyLiquidity` from `MetaVifi`'s context -- these are external library
-/// functions, so `address(this)` is the core -- with salt `0`, and settle the core's own deltas
+/// `PoolManager.modifyLiquidity` from `MetaVifi`'s context with salt `0`. These are external
+/// library functions, so `address(this)` is the core. They settle the core's own deltas
 /// before returning. They assume a lock is already open: `VifiKeeper` opens it (D104), and outside
 /// one v4 reverts `ManagerLocked`.
 /// @dev `aU` CANNOT BE A STORAGE POINTER -- Solidity takes one only to a reference type -- so
@@ -81,8 +81,8 @@ library AirlockLib {
     /// much as the liquidity is.
     /// @dev THE SAME POSITION, NEVER A SECOND ONE. The core's position is keyed by
     /// `(owner, range, salt)`, and all three are fixed (the core, full range, `0`), so a top-up
-    /// lands in the position `mintVpamm` opened and every mark -- `_marks`, `_reserves`, `navLP`
-    /// -- sees it.
+    /// lands in the position `mintVpamm` opened, and every mark sees it: `_marks`, `_reserves` and
+    /// `navLP`.
     /// @dev PRICE-PRESERVING BY CONSTRUCTION RATHER THAN BY ARITHMETIC. `modifyLiquidity`
     /// does not touch `slot0`, so `rho(id)` — which reads `sqrtPriceX96` — comes out
     /// bit-identical, and the slice is balanced at exactly the ratio the pool is standing at.
@@ -97,8 +97,10 @@ library AirlockLib {
     /// does not revert and never opens a pool". `registerCurrency`'s `NoLiquidityMinted` is the
     /// opposite rule for the opposite call — a genesis that deployed nothing is a failure,
     /// a top-up that could not afford a unit of liquidity is not.
-    /// @dev The factory refuses a nonzero vpAMM fee, so `feesAccrued` is always zero and the
-    /// delta paid is principal alone.
+    /// @dev THE DELTA PAID IS PRINCIPAL ALONE BECAUSE NO FEE CAN ACCRUE TO THE POSITION. The factory
+    /// refuses a nonzero vpAMM fee, and the vpAMM door refuses every donation (D108). Until that
+    /// door lands the vpAMM is hookless, `PoolManager.donate` is open to any lock holder, and a
+    /// donation surfaces in the core's next `callerDelta` as fees on top of principal.
     function pushVpamm(IPoolManager poolManager, MetaVifi.Currency storage c, uint256 rIn, uint256 fIn)
         external
         returns (uint256 rPaid, uint256 fPaid)
@@ -132,9 +134,13 @@ library AirlockLib {
     /// of a balanced slice. `getLiquidityForAmount0`/`1` are the exact inverses of the amount the
     /// pool pays back, so the round trip loses at most the one wei the floor discards.
     /// @dev IT DELIVERS AT MOST `rWanted`, NEVER MORE, AND TAKES EXACTLY THE CREDIT. v4 rounds a
-    /// removal DOWN, so the caller must exercise what came back rather than what it asked for —
-    /// favour-the-protocol, and the residue stays in the pool where it was already
+    /// removal DOWN, so the caller must exercise what came back rather than what it asked for.
+    /// That favours the protocol, and the residue stays in the pool where it was already
     /// protocol-owned. The takes are the pool's own positive delta, so the lock closes flat.
+    /// @dev "AT MOST `rWanted`" RESTS ON THE DELTA BEING PRINCIPAL ALONE: the vpAMM fee is 0 and
+    /// the vpAMM door refuses every donation (D108). Until that door lands, a donation surfaces in
+    /// this delta as fees, the pull can deliver more than `rWanted`, and a caller sized off
+    /// `rWanted` can over-book or underflow.
     function _pullVpamm(IPoolManager poolManager, MetaVifi.Currency storage c, uint256 rWanted)
         private
         returns (uint256 rGot, uint256 fGot)
@@ -171,9 +177,10 @@ library AirlockLib {
         _pay(poolManager, key.currency1, paid1);
     }
 
-    /// @dev The core's full-range position at salt `0` (D109), moved by `liquidityDelta`. The
-    /// factory refuses a nonzero vpAMM fee, so `feesAccrued` is always zero and `callerDelta` is
-    /// principal.
+    /// @dev The core's full-range position at salt `0` (D109), moved by `liquidityDelta`.
+    /// `callerDelta` is principal plus any fees the position accrued. Fees stay zero because the
+    /// vpAMM fee is 0 and the vpAMM door refuses every donation (D108); until that door lands, a
+    /// donation from any lock holder surfaces here.
     function _modify(IPoolManager poolManager, PoolKey memory key, int256 liquidityDelta)
         private
         returns (BalanceDelta delta)
@@ -188,7 +195,7 @@ library AirlockLib {
         );
     }
 
-    /// @dev Settles one owed leg: sync, transfer, settle -- v4's ERC-20 payment sequence.
+    /// @dev Settles one owed leg with v4's ERC-20 payment sequence: sync, transfer, settle.
     function _pay(IPoolManager poolManager, V4Currency leg, uint256 amount) private {
         if (amount == 0) return;
         poolManager.sync(leg);

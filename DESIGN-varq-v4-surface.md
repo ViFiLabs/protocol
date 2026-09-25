@@ -55,14 +55,16 @@ reverts. `beforeSwap` with `BEFORE_SWAP_RETURNS_DELTA` calls the core and return
 
 **D108 — The vpAMM door.** One `VpammHook`, a singleton: it holds no per-pool state beyond the
 immutable core. `beforeSwap` and `beforeAddLiquidity` revert unless the sender is MetaVifi.
-Removal needs no check, since only a position's owner can shrink it. With the door and the core as
+`beforeDonate` refuses every sender. Removal needs no check, since only a position's owner can
+shrink it. With the door and the core as
 sole owner, RT only ever rests in the PoolManager or the core, so RT needs no transfer
 restriction.
 
 **D109 — MetaVifi owns the vpAMM position.** It calls `PoolManager.modifyLiquidity` itself, salt
 `0`, inside VifiKeeper's lock. PositionManager, the NFT and `Currency.tokenId` leave the core.
-Reads key the position to `address(this)`. The factory already refuses a nonzero vpAMM fee, so
-`feesAccrued` is always zero and `_feesOwed` stays a zero read.
+Reads key the position to `address(this)`. The factory already refuses a nonzero vpAMM fee and
+the vpAMM door refuses every donation (D108), so `feesAccrued` is always zero and `_feesOwed`
+stays a zero read. Until the door lands, a donation surfaces in the core's next `callerDelta`.
 
 **D110 — No yield-venue call inside a swap.** `contraction` and the OTC reverse leg pay USDC from
 the core's idle balance and revert `InsufficientIdle` when it is short. The idle floor, the refill
@@ -89,7 +91,10 @@ core; a timestamp write needs no lock.
 longer refuse every open lock, because VifiKeeper's own lock is open when it runs. The core admits
 it only from `KEEPER_ROLE`, and `VifiKeeper.enforceTermination` opens a fresh lock for that one
 call. `PoolManager.unlock` refuses to open inside another lock, so nothing can swap before the θ
-read. With the vpAMM door, outsiders cannot swap the vpAMM at all.
+read. With the vpAMM door, outsiders cannot swap the vpAMM at all. `realizeForLoss` and
+`markYield` take the same route: they can run the raise, which unwinds depth and prices the
+collateral door off live reserves, so the core admits them only from `KEEPER_ROLE`, and
+`VifiKeeper.realizeForLoss` and `VifiKeeper.markYield` stay permissionless behind a fresh lock.
 
 **D115 — SSAMMHook never unlocks.** It overrides `BaseCustomCurve._modifyLiquidity` to settle and
 take inline (the body of `BaseCustomCurve.unlockCallback`), and its `unlockCallback` reverts.

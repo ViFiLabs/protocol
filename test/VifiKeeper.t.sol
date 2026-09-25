@@ -198,6 +198,36 @@ contract VifiKeeperTest is ForkFixture {
         keeper.declareTermination(id);
     }
 
+    /// @dev The realization pair admits only the keeper on the core (D114): an ungated core door
+    /// could be called by any lock holder after it had moved the vpAMM in the same lock.
+    function test_coreRealizationPairRefusesAnyoneButTheKeeper() public {
+        keeper.createCurrency(_params("NGN"));
+        address nobody = makeAddr("nobody");
+
+        vm.prank(nobody);
+        vm.expectRevert(
+            abi.encodeWithSelector(MetaVifi.NotAuthorized.selector, nobody, MetaVifi.realizeForLoss.selector)
+        );
+        core.realizeForLoss();
+
+        vm.prank(nobody);
+        vm.expectRevert(abi.encodeWithSelector(MetaVifi.NotAuthorized.selector, nobody, MetaVifi.markYield.selector));
+        core.markYield();
+    }
+
+    /// @dev And a lock holder cannot reach them through the keeper either: the keeper's fresh lock
+    /// is refused inside another one, so nothing can move the pool ahead of the reads.
+    function test_realizationPairCannotRunInsideAnotherLock() public {
+        keeper.createCurrency(_params("NGN"));
+        LockHolder holder = new LockHolder(IPoolManager(Addresses.POOL_MANAGER));
+
+        vm.expectRevert(IPoolManager.AlreadyUnlocked.selector);
+        holder.run(address(keeper), abi.encodeCall(VifiKeeper.realizeForLoss, ()));
+
+        vm.expectRevert(IPoolManager.AlreadyUnlocked.selector);
+        holder.run(address(keeper), abi.encodeCall(VifiKeeper.markYield, ()));
+    }
+
     /// @dev The mark opens a lock for its escalation and stays permissionless; with no venue bound
     /// and no loss it books nothing.
     function test_markYield_isPermissionlessThroughTheKeeper() public {

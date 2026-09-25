@@ -832,6 +832,24 @@ contract RealizationTest is ForkFixture {
         assertApproxEqAbs(realized, UNMET, 1, "which is what the driver reports");
     }
 
+    /// @dev AN ESCALATING MARK RUNS ONLY UNDER THE KEEPER'S FRESH LOCK (D114). The raise it fires
+    /// unwinds depth and prices the collateral door off live reserves, so the core refuses the mark
+    /// from anyone but `KEEPER_ROLE`, and the permissionless keeper entry opens a lock that nothing
+    /// can precede. Driven through the escalation, which is the case that touches the pool.
+    function test_markYield_escalatesOnlyUnderTheKeepersLock() public {
+        (,, bytes32[] memory ids) = _twoLive();
+        _impairTo(_vaultClaim(ids) + UNMET, ids);
+        address nobody = makeAddr("nobody");
+
+        vm.prank(nobody);
+        vm.expectRevert(abi.encodeWithSelector(MetaVifi.NotAuthorized.selector, nobody, MetaVifi.markYield.selector));
+        meta.markYield();
+
+        vm.prank(nobody);
+        keeper.markYield();
+        assertLe(BackingBound.mU(meta, ids), BackingBound.valueAum(meta), "the escalation ran and closed the gap");
+    }
+
     /// @dev THE BACKING BOUND IS RESTORED BY THIS FUNCTION FOLLOWED BY THE MARK, AND NOT BY
     /// EITHER ALONE -- which is the sequencing canon's five stages imply once stage 3 is a
     /// separate door. `markYield` runs stages 1 and 2 and REVERTS at stage 3, so its debits
@@ -866,7 +884,7 @@ contract RealizationTest is ForkFixture {
         // no-op. That refusal is the raise's own door speaking, not the mark's old one.
         vm.expectPartialRevert(MetaVifi.ForcedRealizationNotRequired.selector);
         keeper.realizeForLoss();
-        assertEq(meta.markYield(), 0, "and the mark finds the books square");
+        assertEq(keeper.markYield(), 0, "and the mark finds the books square");
     }
 
     /// @dev WHAT STAGE 3a CANNOT RAISE IS NAMED RATHER THAN SWALLOWED, because it is the number
@@ -909,7 +927,7 @@ contract RealizationTest is ForkFixture {
         assertGe(realized, total - 2, "less at most the one wei each pool leg's floor cost");
         assertEq(unrealized, SHORTFALL + (total - realized), "so the shortfall is the residual net of that");
 
-        meta.markYield();
+        keeper.markYield();
         assertGt(
             BackingBound.mU(meta, ids),
             BackingBound.valueAum(meta),
