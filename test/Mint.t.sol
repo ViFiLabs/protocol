@@ -265,6 +265,7 @@ contract MintTest is ForkFixture {
     /// tracked `balanceOf` would let anyone inflate the vault's reported assets by sending
     /// the core tokens it never minted.
     function test_mint_parkedBooksAreLedgersNotBalances() public {
+        hookTau = 1 days; // the Issuer walks out of its genesis book below
         bytes32 id = _createNgn();
         _mint(id, MINT_IN);
         MetaVifi.Currency memory before = meta.currency(id);
@@ -273,9 +274,10 @@ contract MintTest is ForkFixture {
         assertGt(before.zF, 0, "Z_F is booked before the donation");
         assertGt(before.zR, 0, "and so is Z_R");
 
-        // The only holder of either token with a spare balance is the Issuer, who was
-        // handed W_F at genesis. Donating it to the core is the cheapest possible inflation
-        // attempt and moves nothing.
+        // The Issuer's genesis W_F is the one spare FT balance in this fixture, once it has
+        // walked out of its genesis book (D116, D117). Donating it to the core is the cheapest
+        // possible inflation attempt and moves nothing.
+        _exitGenesisBook(meta, id);
         vm.prank(issuer);
         IERC20(address(before.ft)).transfer(address(meta), 1_000e18);
 

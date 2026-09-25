@@ -283,13 +283,19 @@ contract VifiGovernance is AccessManager, IVifiGovernance {
         // the core admits the keeper alone (D112-D114).
         // The realization pair joins them: both can run the raise, which prices a closure off live
         // reserves, so they take the same fresh lock the rule door does (D114).
-        bytes4[] memory keeperSelectors = new bytes4[](6);
+        // The four Guarantor doors join them too (D115): the ssAMM hook settles inside the keeper's
+        // lock, and the keeper names its own caller as the owner, so the core must admit it alone.
+        bytes4[] memory keeperSelectors = new bytes4[](10);
         keeperSelectors[0] = MetaVifi.addDepth.selector;
         keeperSelectors[1] = MetaVifi.removeDepth.selector;
         keeperSelectors[2] = MetaVifi.declareTermination.selector;
         keeperSelectors[3] = MetaVifi.enforceTermination.selector;
         keeperSelectors[4] = MetaVifi.realizeForLoss.selector;
         keeperSelectors[5] = MetaVifi.markYield.selector;
+        keeperSelectors[6] = MetaVifi.addLiquidity.selector;
+        keeperSelectors[7] = MetaVifi.requestRemoveLiquidity.selector;
+        keeperSelectors[8] = MetaVifi.removeLiquidity.selector;
+        keeperSelectors[9] = MetaVifi.claimBook.selector;
         _bind(metaVifi, keeperSelectors, KEEPER_ROLE);
 
         // The emergency stop and the co-sign. The Guardian carries no execution delay, because a
@@ -322,7 +328,7 @@ contract VifiGovernance is AccessManager, IVifiGovernance {
     /// core and factory used before (D112). Runs once; see `bindMetaVifi` for why that does not
     /// freeze the mapping.
     /// @dev `realizeForLoss`, `markYield` and `enforceTermination` stay unmapped and are ungated on
-    /// the keeper, as on the core. `declareTermination` is unmapped too: the keeper checks
+    /// the keeper, as on the core. So do the four Guarantor doors, which act for their caller. `declareTermination` is unmapped too: the keeper checks
     /// `isCurator` itself, because canon keeps termination out of the timelocked set.
     /// @param keeper The `VifiKeeper`.
     function bindKeeper(address keeper) external onlyAuthorized {

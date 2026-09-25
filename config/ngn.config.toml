@@ -122,6 +122,12 @@ alpha_bps = 10_000
 # from documentation.
 amplification = 1_000
 
+# `tau`, the Guarantor commitment lock, seconds (D117): how long shares stay
+# pool-active after a Guarantor asks to leave. Canon's default is 7 days and its
+# floor 1 day (`core-maths.md:514`); `ViFiFactory` refuses a hook under the floor.
+# An `SSAMMHook` constructor argument, so the mine reads it.
+commitment_lock = 604_800
+
 # `f^ss`. MUST BE ZERO — `createCurrency` reverts `SsammFeeUnsupported` on
 # anything else. It is registration-fixed at zero (D17) because the rented
 # `BaseCustomCurve` computes a swap fee and then uses it ONLY in an event, never

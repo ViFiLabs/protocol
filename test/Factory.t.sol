@@ -25,11 +25,12 @@ import {BaseCustomAccounting} from "@uniswap-hooks/src/base/BaseCustomAccounting
 import {TickMath} from "v4-core/src/libraries/TickMath.sol";
 
 /// @dev A controllable O_R, for two things the pinned Chainlink feed cannot express. The
-/// first is `test_seedCurrencyStableLeg_refusesARwaLegThatFloorsToZero`: the real NGN/USD feed on the
+/// first is `test_createCurrency_refusesASeedWhoseRwaLegFloorsToZero`: the real NGN/USD feed on the
 /// pinned block reports O_R ~= 1333, far too large for the floor-to-zero input to reproduce,
 /// since W_F scales with O_R and the smallest nonzero provision still clears 1e12 of rwaFiat
-/// at that rate. The second is the rate MOVING between `createCurrency` and `seedCurrencyStableLeg`,
-/// which the feed cannot do at a pinned block at all — hence the setter.
+/// at that rate. The second is the rate MOVING after `createCurrency`, while `seedAmounts` must
+/// keep answering the genesis figure, which the feed cannot do at a pinned block at all. Hence
+/// the setter.
 contract ControlledRateSource is IRateSource {
     uint256 internal r;
 
@@ -285,8 +286,7 @@ contract FactoryTest is ForkFixture {
     }
 
     /// @dev A currency built against a rate source the test controls, so `O_R` can be moved
-    /// between `createCurrency` and `seedCurrencyStableLeg` — which the pinned Chainlink feed cannot
-    /// do. `PREMIUM` is not reused: `I_R` has to sit under Proposition 7(iii)'s ceiling
+    /// after `createCurrency`, under `seedAmounts`, which the pinned Chainlink feed cannot do. `PREMIUM` is not reused: `I_R` has to sit under Proposition 7(iii)'s ceiling
     /// against THIS `O_R`, so both are passed together.
     function _createWithRate(string memory code, address rateSource_, uint256 premium) internal returns (bytes32) {
         return keeper.createCurrency(
@@ -374,6 +374,14 @@ contract FactoryTest is ForkFixture {
     /// @dev The hook that prices `id`'s ssAMM. One hook serves one pool now, so "the hook" is
     /// a property of the CURRENCY rather than of this fixture — read off the registered key,
     /// which `MetaVifi.registerCurrency` will only store if the hook itself is bound to it.
+    /// @dev The Issuer's genesis seed in a counter leg other than cNGN (D116): `createCurrency`
+    /// pulls it inside its lock, so the Issuer holds it and has approved the keeper beforehand.
+    function _fundIssuer(address rwaFiat) internal {
+        deal(rwaFiat, issuer, 1e30, true);
+        vm.prank(issuer);
+        IERC20(rwaFiat).approve(address(keeper), type(uint256).max);
+    }
+
     function _hookOf(bytes32 id) internal view returns (SSAMMHook) {
         return SSAMMHook(address(meta.currency(id).ssammKey.hooks));
     }
@@ -434,7 +442,7 @@ contract FactoryTest is ForkFixture {
     }
 
     /// @dev Definition 10's ledger split: `F_0 = Y_F + W_F + Z_F`, with `Y_F` in the pool,
-    /// `W_F` sent to the Issuer and `Z_F` parked on the core. All four are asserted, so an
+    /// `W_F` seeded into the ssAMM for the Issuer (D116) and `Z_F` parked on the core. All four are asserted, so an
     /// implementation that mints the right total but routes any leg to the wrong holder
     /// fails.
     ///
@@ -446,21 +454,25 @@ contract FactoryTest is ForkFixture {
     /// block: 4 wei of FT out of 3.33e24 and 21,854 wei of RT out of 5.00e22 — about 2^-61
     /// relative, which is where the 1e-12 bound comes from. Whatever the pool declines is
     /// still parked, so nothing is lost; only the split point moves.
-    function test_createCurrency_sendsTheIssuerLegAndParksTheRest() public {
+    function test_createCurrency_seedsTheIssuerLegAndParksTheRest() public {
         bytes32 id = _createNgn();
         GenesisMath.Genesis memory g = GenesisMath.construct(PROVISION_WAD, _oR(meta, id), PREMIUM, BUFFER);
         MetaVifi.Currency memory c = meta.currency(id);
 
         // v4 is a singleton that custodies every pool's tokens, and this FT was deployed by
-        // this call, so its entire PoolManager balance is this pool's leg.
-        uint256 pooled = c.ft.balanceOf(Addresses.POOL_MANAGER);
+        // this call, so its PoolManager balance is this currency's two pools: the vpAMM's leg,
+        // and the ssAMM's, which the hook holds as an ERC-6909 claim.
+        uint256 seeded =
+            IPoolManager(Addresses.POOL_MANAGER).balanceOf(address(c.ssammKey.hooks), uint256(uint160(address(c.ft))));
+        uint256 pooled = c.ft.balanceOf(Addresses.POOL_MANAGER) - seeded;
         uint256 parked = c.ft.balanceOf(address(meta));
         emit log_named_uint("Y_F declined by the pool (wei of FT)", g.yF - pooled);
         emit log_named_uint("X_R declined by the pool (wei of RT)", g.xR - c.rt.balanceOf(Addresses.POOL_MANAGER));
 
         assertEq(c.ft.totalSupply(), g.f0, "F_0 minted in full");
-        assertEq(c.ft.balanceOf(issuer), g.wF, "W_F to the Issuer");
-        assertEq(pooled + parked + g.wF, g.f0, "F_0 splits three ways and nothing leaks");
+        assertEq(seeded, g.wF, "W_F seeded into the ssAMM for the Issuer (D116)");
+        assertEq(c.ft.balanceOf(issuer), 0, "and none of it loose with the Issuer");
+        assertEq(pooled + parked + seeded, g.f0, "F_0 splits three ways and nothing leaks");
         assertApproxEqRel(pooled, g.yF, 1e6, "Y_F is the pool leg");
         assertApproxEqRel(parked, g.zF, 1e6, "Z_F parked on the core");
         // Definition 10's seeding rule stated in the LEDGER rather than in the price: the
@@ -528,7 +540,7 @@ contract FactoryTest is ForkFixture {
     }
 
     /// @dev Genesis converts `X_R` of float into three claims — the position, the `Z_F`
-    /// parked on the core, and the `W_F` handed to the Issuer. The vault owns the first
+    /// parked on the core, and the `W_F` seeded for the Issuer. The vault owns the first
     /// two: `Z_F` is fiat nobody else has a claim on, funded by the same provision. `W_F`
     /// is the Issuer's G-book leg and is not vault equity, so it is canon's `NAV_U`
     /// (`core-maths.md:664`) and not `NAV_LP`. `navL()` must therefore fall by exactly
@@ -616,8 +628,8 @@ contract FactoryTest is ForkFixture {
     /// @dev The G-book's venue is a Uniswap v4 pool
     /// carried by the ssAMM hook, not a Curve pool, so both of a currency's pools now live
     /// on one PoolManager and a single router can chain a swap across them.
-    /// @dev The pool opens EMPTY — the hook custodies the reserves and nothing has
-    /// deposited yet — and it is the BOUND KEY that proves the hook was configured at all.
+    /// @dev The pool opens SEEDED, since the Issuer's genesis leg goes in within the same lock
+    /// (D116), and it is the BOUND KEY that proves the hook was configured at all.
     /// There is no factory-gated `initializePool` any more: `poolManager.initialize` runs the
     /// hook's own `beforeInitialize`, which binds this key one-shot, so a factory that opened
     /// the v4 pool without a real hook leaves a pool nothing prices. `poolKey()` answering
@@ -627,17 +639,17 @@ contract FactoryTest is ForkFixture {
         MetaVifi.Currency memory c = meta.currency(id);
         SSAMMHook h = _hookOf(id);
         (uint256 r0, uint256 r1) = h.reserves();
-        assertEq(r0 + r1, 0, "opened empty -- seedCurrencyStableLeg funds it");
+        assertGt(r0 * r1, 0, "opened seeded, both legs: createCurrency funds it (D116)");
         assertEq(h.amplification(), SSAMM_A, "A^ss is this hook's own immutable");
         assertEq(
             PoolId.unwrap(PoolIdLibrary.toId(h.poolKey())),
             PoolId.unwrap(_ssammId(c)),
             "and the hook bound itself to exactly this pool"
         );
-        assertEq(h.totalShares(), 0, "and with no G-book claim outstanding");
+        assertGt(h.totalShares(), 0, "and with the Issuer's genesis claim outstanding");
     }
 
-    /// @dev The ssAMM leg `seedCurrencyStableLeg` deposits into. The registry stores the whole key,
+    /// @dev The ssAMM leg the genesis seed deposits into. The registry stores the whole key,
     /// so this compares `PoolId`s — the hash of every field at once, which is stronger than
     /// the `coins(0)`/`coins(1)` read-back it replaces, because the one equality pins the
     /// coin order, the hook and both key constants together. Transposed, the Issuer's seed
@@ -729,6 +741,7 @@ contract FactoryTest is ForkFixture {
     /// sort. A factory that hard-coded the 6-dp correction opens this pool twelve orders out.
     function test_createCurrency_opensTheSsammAtUnitParityWhenTheLegsShareDecimals() public {
         address fiat18 = address(new Fiat18());
+        _fundIssuer(fiat18);
         MetaVifi.Currency memory c = meta.currency(_createWithFiat("F18", fiat18));
 
         (uint160 sqrtPriceX96, int24 tick,,) = StateLibrary.getSlot0(IPoolManager(Addresses.POOL_MANAGER), _ssammId(c));
@@ -935,7 +948,7 @@ contract FactoryTest is ForkFixture {
     }
 
     /// @dev The registry's own bookkeeping: the id is enumerable (what `navL()` walks) and the
-    /// three registration parameters read back, since `seedCurrencyStableLeg` re-derives `W_F` from
+    /// three registration parameters read back, since `seedAmounts` re-derives `W_F` from
     /// them rather than from stored ledger state.
     function test_createCurrency_recordsTheRegistrationParameters() public {
         bytes32 id = _createNgn();
@@ -1182,12 +1195,9 @@ contract FactoryTest is ForkFixture {
     /// 1:1 with their rwaFiat". `S_G > 0` from birth is what closes the first-depositor
     /// inflation surface, and it is the hook's `shares` ROW rather than an LP balance: the
     /// hook custodies both reserves, so there is no token for the Issuer to hold.
-    /// @dev Approves `address(factory)`, not the hook and not the PoolManager.
-    /// `seedCurrencyStableLeg` pulls the Issuer's two legs into itself first (the same pull idiom
-    /// `MetaVifi._mint` uses) and only then calls `addLiquidity`, so the allowance actually
-    /// spent is `factory -> hook`: `CurrencySettler.settle` runs `transferFrom` from inside
-    /// the HOOK's `unlockCallback`, charging `addLiquidity`'s caller, which is the factory
-    /// and never the Issuer's EOA.
+    /// @dev THE SEED IS PART OF `createCurrency` (D116). The core keeps `W_F` and the keeper pulls
+    /// the Issuer's rwaFiat onto the core inside the registering lock, so neither the factory nor
+    /// the keeper ever holds a leg, and the Issuer ends up holding shares rather than loose fiat.
     /// @dev The reserves are read back through the KEY's ordering, not as `(ft, fiat)`. FT
     /// is CREATEd at a nonce-dependent address, so `amount0` is whichever leg sorts lower,
     /// and an implementation that passed `(wF, rwaAmount)` positionally would put `W_F` in
@@ -1195,43 +1205,38 @@ contract FactoryTest is ForkFixture {
     /// first, `DidNotConverge()` out of the D solve, because the transposed pair is skewed
     /// by the whole 1e12 decimal gap once scaled. The FT-side equality below is the
     /// statement of intent — it names the leg rather than leaving the curve to notice.
-    function test_seedCurrencyStableLeg_givesTheIssuerGenesisGuarantorShares() public {
+    function test_createCurrency_givesTheIssuerGenesisGuarantorShares() public {
+        uint256 fiatBefore = IERC20(Addresses.CNGN).balanceOf(issuer);
         bytes32 id = _createNgn();
         MetaVifi.Currency memory c = meta.currency(id);
-        uint256 wF = c.ft.balanceOf(issuer);
-        fundCNGN(issuer, wF / 1e12);
-
-        vm.startPrank(issuer);
-        c.ft.approve(address(factory), wF);
-        IERC20(Addresses.CNGN).approve(address(factory), wF / 1e12);
-        factory.seedCurrencyStableLeg(id);
-        vm.stopPrank();
+        (uint256 wF, uint256 rwaAmount) = factory.seedAmounts(id);
 
         SSAMMHook hook = _hookOf(id);
         uint256 sG = hook.shares(issuer);
         assertGt(sG, 0, "S_G > 0 from birth");
         // Sharper than `sG > 0` alone: nothing else has deposited into this pool, so no
-        // spendable holder other than the Issuer can hold any of the genesis claim — an
-        // implementation that credited the factory, or split the claim, fails here. Genesis
-        // is the one moment this is guaranteed rather than merely observed: `addLiquidity` is
-        // permissionless, but a registered currency's FT exists only as the vpAMM position,
-        // the Issuer's `W_F` and the core's `Z_F`, so no third party has a leg to deposit
-        // with. The one gap this leaves is the `MINIMUM_LIQUIDITY` lock on `address(0)`,
-        // which is not a third party — nothing can ever call as the zero address — so it is
-        // subtracted out here rather than left to fail the equality.
+        // spendable holder other than the Issuer can hold any of the genesis claim, so an
+        // implementation that credited the core or the keeper, or split the claim, fails here.
+        // The one gap is the `MINIMUM_LIQUIDITY` lock on `address(0)`, which is not a third
+        // party (nothing can ever call as the zero address), so it is subtracted out.
         assertEq(sG, hook.totalShares() - hook.MINIMUM_LIQUIDITY(), "the Issuer holds the whole spendable G-book");
 
         (uint256 r0, uint256 r1) = hook.reserves();
         (uint256 ftReserve, uint256 fiatReserve) =
             V4Currency.unwrap(c.ssammKey.currency0) == address(c.ft) ? (r0, r1) : (r1, r0);
         assertEq(ftReserve, wF, "the whole W_F went into the FT leg, in the key's own order");
+        assertEq(fiatReserve, rwaAmount, "paired with the Issuer's rwaFiat");
         // Value parity of the reserves the hook custodies; 1e12 is the 18-to-6 decimal gap,
         // and this is what catches a dropped scaling.
         assertApproxEqAbs(fiatReserve * 1e12, ftReserve, 1e12, "the book opens at value parity");
-        // Nothing is left behind on the factory, which holds both legs for the length of one
-        // call and has no way to return a token stranded on it.
+        assertEq(fiatBefore - IERC20(Addresses.CNGN).balanceOf(issuer), rwaAmount, "the Issuer paid the fiat leg");
+        assertEq(c.ft.balanceOf(issuer), 0, "and holds no loose W_F");
+        // Nothing is left behind on the factory or the keeper, neither of which has a way to
+        // return a token stranded on it.
         assertEq(c.ft.balanceOf(address(factory)), 0, "the factory keeps no FT");
         assertEq(IERC20(Addresses.CNGN).balanceOf(address(factory)), 0, "the factory keeps no fiat");
+        assertEq(c.ft.balanceOf(address(keeper)), 0, "the keeper keeps no FT");
+        assertEq(IERC20(Addresses.CNGN).balanceOf(address(keeper)), 0, "the keeper keeps no fiat");
     }
 
     /// @dev One number, one derivation. The scale `10 ** (18 - decimals)` is the hook's, and
@@ -1253,6 +1258,10 @@ contract FactoryTest is ForkFixture {
         // answer, and one hook serves one pool, so it cannot be a fixture-wide address.
         SSAMMHook hook = _deployHookFor(SSAMM_A);
         TwoFacedFiat fiat = new TwoFacedFiat(address(hook));
+        // Far past both sizings: an 8-dp read would ask for 100x the 6-dp leg.
+        fiat.mint(issuer, 1e30);
+        vm.prank(issuer);
+        fiat.approve(address(keeper), type(uint256).max);
         bytes32 id = _createWithFiat("FROZE", address(fiat), hook);
         MetaVifi.Currency memory c = meta.currency(id);
         PoolId ssammId = _ssammId(c);
@@ -1269,106 +1278,65 @@ contract FactoryTest is ForkFixture {
             "the pool opens on the frozen scale, not on what decimals() told the factory"
         );
 
-        uint256 wF = c.ft.balanceOf(issuer);
-        uint256 frozenLeg = wF / 1e12;
-        // 100x plus a cushion: an 8-dp read asks for `wF / 1e10`, and `frozenLeg * 100` floors
-        // that by up to 99 units -- enough that the wrong path died on a BALANCE rather than on
-        // the number, which is the failure this funding exists to avoid. Measured: at exactly
-        // 100x the re-deriving mutant reverts `ERC20InsufficientBalance` six units short.
-        fiat.mint(issuer, frozenLeg * 100 + 1e6);
-
-        vm.startPrank(issuer);
-        c.ft.approve(address(factory), wF);
-        fiat.approve(address(factory), type(uint256).max);
-        factory.seedCurrencyStableLeg(id);
-        vm.stopPrank();
-
         (uint256 r0, uint256 r1) = hook.reserves();
         (uint256 ftReserve, uint256 fiatReserve) = ftFirst ? (r0, r1) : (r1, r0);
+        uint256 wF = GenesisMath.construct(SMALL_PROVISION * 1e12, c.genesisOr, PREMIUM, BUFFER).wF;
         assertEq(ftReserve, wF, "the whole W_F went into the FT leg");
-        assertEq(fiatReserve, frozenLeg, "and the counter leg is sized on the frozen scale too");
+        assertEq(fiatReserve, wF / 1e12, "and the counter leg is sized on the frozen scale too");
     }
 
-    /// @dev The rate FALLS between the two transactions. `createCurrency` minted the Issuer
-    /// `W_F` at the genesis `O_R` and nothing can change that number afterwards, so a
-    /// `seedCurrencyStableLeg` that re-derived `W_F` from the live rate would pull less than the
-    /// Issuer holds and leave the remainder stranded — silently, with no revert and no
-    /// second call able to place it. The genesis rate is recorded at registration and the
-    /// whole construction is reconstructed from it.
+    /// @dev The rate FALLS after registration. `createCurrency` minted and seeded `W_F` at the
+    /// genesis `O_R`, and `seedAmounts` must keep answering that number: it reconstructs the
+    /// construction from the recorded genesis rate, never the live one, so a reader sizing
+    /// against it later is told what was actually seeded.
     /// @dev `O_R = 1000` and `I_R = 50` rather than the fixture's numbers because
     /// Proposition 7(iii) bounds `I_R` against `O_R`, and this test needs a rate it can move
     /// in both directions while both endpoints stay feasible.
-    function test_seedCurrencyStableLeg_seedsTheGenesisLegAfterTheRateFalls() public {
+    function test_seedAmounts_readsTheGenesisRateAfterTheRateFalls() public {
         ControlledRateSource src = new ControlledRateSource(1_000e18);
         bytes32 id = _createWithRate("DOWN", address(src), 50e18);
         MetaVifi.Currency memory c = meta.currency(id);
-        uint256 wF = c.ft.balanceOf(issuer);
-        fundCNGN(issuer, wF / 1e12);
+        (uint256 r0, uint256 r1) = _hookOf(id).reserves();
+        (uint256 ftReserve,) = V4Currency.unwrap(c.ssammKey.currency0) == address(c.ft) ? (r0, r1) : (r1, r0);
 
         src.setRate(500e18);
 
-        vm.startPrank(issuer);
-        c.ft.approve(address(factory), wF);
-        IERC20(Addresses.CNGN).approve(address(factory), wF / 1e12);
-        factory.seedCurrencyStableLeg(id);
-        vm.stopPrank();
-
-        (uint256 r0, uint256 r1) = _hookOf(id).reserves();
-        (uint256 ftReserve,) = V4Currency.unwrap(c.ssammKey.currency0) == address(c.ft) ? (r0, r1) : (r1, r0);
-        assertEq(ftReserve, wF, "the whole genesis W_F went into the book, not the live one");
+        (uint256 wF,) = factory.seedAmounts(id);
+        assertEq(wF, ftReserve, "the genesis W_F, not one re-derived at the live rate");
         assertEq(c.ft.balanceOf(issuer), 0, "and no genesis FT is stranded on the Issuer");
     }
 
-    /// @dev The other direction, where the same defect is loud instead of silent: a `W_F`
-    /// re-derived from a RISEN rate is larger than the Issuer was ever minted, so the pull
-    /// reverts on their balance and the currency can never be seeded at all. Same fix, and
-    /// this is the half that shows the fix is not merely rounding.
-    function test_seedCurrencyStableLeg_seedsTheGenesisLegAfterTheRateRises() public {
+    /// @dev The other direction: a risen rate would re-derive a `W_F` larger than was ever minted.
+    function test_seedAmounts_readsTheGenesisRateAfterTheRateRises() public {
         ControlledRateSource src = new ControlledRateSource(1_000e18);
         bytes32 id = _createWithRate("UP", address(src), 50e18);
         MetaVifi.Currency memory c = meta.currency(id);
-        uint256 wF = c.ft.balanceOf(issuer);
-        fundCNGN(issuer, wF / 1e12);
+        (uint256 r0, uint256 r1) = _hookOf(id).reserves();
+        (uint256 ftReserve,) = V4Currency.unwrap(c.ssammKey.currency0) == address(c.ft) ? (r0, r1) : (r1, r0);
 
         src.setRate(2_000e18);
 
-        vm.startPrank(issuer);
-        c.ft.approve(address(factory), wF);
-        IERC20(Addresses.CNGN).approve(address(factory), wF / 1e12);
-        factory.seedCurrencyStableLeg(id);
-        vm.stopPrank();
-
-        (uint256 r0, uint256 r1) = _hookOf(id).reserves();
-        (uint256 ftReserve,) = V4Currency.unwrap(c.ssammKey.currency0) == address(c.ft) ? (r0, r1) : (r1, r0);
-        assertEq(ftReserve, wF, "the seed is the genesis W_F, whatever the rate has since done");
-        assertEq(c.ft.balanceOf(issuer), 0, "the Issuer's whole genesis leg went in");
+        (uint256 wF,) = factory.seedAmounts(id);
+        assertEq(wF, ftReserve, "the seed is the genesis W_F, whatever the rate has since done");
     }
 
     /// @dev M13: the fiat leg scales to ITS OWN decimals, not to a hard-coded `1e12`. Every
     /// other seed test pairs 6-dp cNGN, which is exactly what makes `W_F / 1e12`
     /// indistinguishable from the general form — with an 18-dp counter leg the gap closes and
-    /// value parity IS unit parity, so the correct fiat leg is `W_F` itself. `_openSsamm` and
-    /// `_ssammParityPriceX96` already read this token's `decimals()`; before this change
-    /// `seedCurrencyStableLeg` was the one step on the construction path that did not.
-    function test_seedCurrencyStableLeg_scalesTheFiatLegToTheCounterLegsDecimals() public {
+    /// value parity IS unit parity, so the correct fiat leg is `W_F` itself.
+    function test_createCurrency_scalesTheSeedsFiatLegToTheCounterLegsDecimals() public {
         address fiat18 = address(new Fiat18());
+        _fundIssuer(fiat18);
         bytes32 id = _createWithFiat("F18", fiat18);
         MetaVifi.Currency memory c = meta.currency(id);
-        uint256 wF = c.ft.balanceOf(issuer);
-        deal(fiat18, issuer, wF, true);
-
-        vm.startPrank(issuer);
-        c.ft.approve(address(factory), wF);
-        IERC20(fiat18).approve(address(factory), wF);
-        factory.seedCurrencyStableLeg(id);
-        vm.stopPrank();
 
         (uint256 r0, uint256 r1) = _hookOf(id).reserves();
         (uint256 ftReserve, uint256 fiatReserve) =
             V4Currency.unwrap(c.ssammKey.currency0) == address(c.ft) ? (r0, r1) : (r1, r0);
+        uint256 wF = GenesisMath.construct(SMALL_PROVISION * 1e12, c.genesisOr, PREMIUM, BUFFER).wF;
         assertEq(ftReserve, wF, "the whole W_F");
         assertEq(fiatReserve, wF, "an 18-dp counter leg pairs by UNITS: the fiat leg is W_F, not W_F/1e12");
-        assertEq(IERC20(fiat18).balanceOf(issuer), 0, "the Issuer's whole fiat leg went in");
+        assertEq(IERC20(fiat18).balanceOf(issuer), 1e30 - wF, "and the Issuer paid exactly that");
         // The MINIMUM_LIQUIDITY lock sits on address(0), not on any spendable holder, so it
         // is subtracted out here the same way as in the sibling genesis test above.
         SSAMMHook hook = _hookOf(id);
@@ -1380,50 +1348,39 @@ contract FactoryTest is ForkFixture {
         assertGt(hook.shares(issuer), 0, "S_G > 0 from birth in this ordering too");
     }
 
-    function test_seedCurrencyStableLeg_revertsForAnyoneButTheIssuer() public {
-        bytes32 id = _createNgn();
-        vm.expectRevert(ViFiFactory.NotIssuer.selector);
-        factory.seedCurrencyStableLeg(id);
-    }
-
     /// @dev `GenesisMath.ZeroPoolLeg` guards `Y_F` floor-to-zero, but `rwaAmount = W_F /
     /// 1e12` is a SECOND, independent floor — one decimal-scaling step further down, in
     /// `ViFiFactory` rather than `GenesisMath`, which is asset-blind and knows nothing of
     /// rwaFiat's decimals. `zeta=0, provisionWad=1e12, oR=1e18, iR=1e6` (a near-parity rate
     /// a fixed-rate stand-in reaches, since the real NGN/USD feed on the pinned block reports
     /// O_R ~= 1333e18 and never floors this leg): `Y_F = 1` (nonzero, clears ZeroPoolLeg) but
-    /// `W_F = 1e11 < 1e12`, so `rwaAmount` floors to 0 and `SSAMMHook.addLiquidity` would be
-    /// asked to run with one leg empty.
-    function test_seedCurrencyStableLeg_refusesARwaLegThatFloorsToZero() public {
+    /// `W_F = 1e11 < 1e12`, so `rwaAmount` floors to 0 and the genesis seed would ask
+    /// `SSAMMHook.addLiquidity` to run with one leg empty. The whole admission reverts with it.
+    function test_createCurrency_refusesASeedWhoseRwaLegFloorsToZero() public {
         address flatRate = address(new ControlledRateSource(1e18));
-        bytes32 id = keeper.createCurrency(
-            ViFiFactory.CurrencyParams({
-                code: "ZZZ",
-                rwaFiat: Addresses.CNGN,
-                rateSource: flatRate,
-                issuer: issuer,
-                provision: 1,
-                premium: 1e6,
-                buffer: 0,
-                gamma: GAMMA,
-                thetaMin: THETA_MIN,
-                alphaBps: ALPHA_BPS,
-                ssammA: SSAMM_A,
-                ssammFee: SSAMM_FEE,
-                ssammHook: address(_deployHookFor(SSAMM_A)),
-                varqHook: address(_deployVarqHookFor()),
-                vpammFee: VPAMM_FEE,
-                vpammTickSpacing: VPAMM_TICK_SPACING
-            })
-        );
         GenesisMath.Genesis memory g = GenesisMath.construct(1e12, 1e18, 1e6, 0);
         assertGt(g.yF, 0, "Y_F clears GenesisMath's own guard");
         assertEq(g.wF, 1e11, "W_F floors below 1e12 once scaled to rwaFiat's 6 decimals");
 
-        vm.startPrank(issuer);
-        meta.currency(id).ft.approve(address(factory), g.wF);
+        ViFiFactory.CurrencyParams memory p = ViFiFactory.CurrencyParams({
+            code: "ZZZ",
+            rwaFiat: Addresses.CNGN,
+            rateSource: flatRate,
+            issuer: issuer,
+            provision: 1,
+            premium: 1e6,
+            buffer: 0,
+            gamma: GAMMA,
+            thetaMin: THETA_MIN,
+            alphaBps: ALPHA_BPS,
+            ssammA: SSAMM_A,
+            ssammFee: SSAMM_FEE,
+            ssammHook: address(_deployHookFor(SSAMM_A)),
+            varqHook: address(_deployVarqHookFor()),
+            vpammFee: VPAMM_FEE,
+            vpammTickSpacing: VPAMM_TICK_SPACING
+        });
         vm.expectRevert(ViFiFactory.ZeroRwaLeg.selector);
-        factory.seedCurrencyStableLeg(id);
-        vm.stopPrank();
+        keeper.createCurrency(p);
     }
 }

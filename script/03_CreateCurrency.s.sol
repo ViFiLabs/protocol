@@ -80,10 +80,10 @@ import {Deploy} from "script/helpers/Deploy.sol";
 ///
 /// # What this script deliberately does NOT do
 ///
-/// `ViFiFactory.seedCurrencyStableLeg` — the Issuer's genesis Guarantor leg. It is `onlyIssuer`, it
-/// pulls the Issuer's own `W_F` and an equal amount of rwaFiat, and the Issuer is not the
-/// deployer. It is the Issuer's transaction and belongs in `script/interactions/`, not in a
-/// deploy script that would have to hold their tokens.
+/// Fund the Issuer's genesis Guarantor leg. Since D116 `VifiKeeper.createCurrency` pulls the
+/// rwaFiat that pairs `W_F` from the Issuer inside the registering lock, so the Issuer must hold
+/// it and have approved the keeper beforehand. That is the Issuer's transaction, not the
+/// deployer's.
 ///
 /// # Where the addresses this does not print end up
 ///
@@ -156,7 +156,8 @@ contract CreateCurrency is Script {
 
         _logCurrency(preview, owner, factory, oracle, currencyConfigPath);
 
-        (address minedHook, uint256 salt) = Deploy.mineSsammHook(Addresses.CREATE2_PROXY, preview.ssammA, 0);
+        uint256 tau = Deploy.resolveCommitmentLock(currencyToml);
+        (address minedHook, uint256 salt) = Deploy.mineSsammHook(Addresses.CREATE2_PROXY, preview.ssammA, tau, 0);
         console.log("--- mined ssAMM hook ---");
         console.log("deployer (CREATE2): %s", Addresses.CREATE2_PROXY);
         console.log("salt:               %s", salt);
@@ -174,7 +175,7 @@ contract CreateCurrency is Script {
 
         vm.startBroadcast(owner);
         ChainlinkRateSource rateSource = Deploy.rateSource(oracle, oracleMaxAge);
-        SSAMMHook hook = Deploy.ssammHook(preview.ssammA, bytes32(salt));
+        SSAMMHook hook = Deploy.ssammHook(preview.ssammA, tau, bytes32(salt));
         VarqHook varqHook = Deploy.varqHook(pm, address(core), address(core.usdc()), bytes32(varqSalt));
         ViFiFactory.CurrencyParams memory p =
             Deploy.resolveCurrency(currencyToml, block.chainid, address(rateSource), address(hook), address(varqHook));

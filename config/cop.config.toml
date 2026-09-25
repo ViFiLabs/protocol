@@ -44,6 +44,8 @@ alpha_bps = 10_000
 [currency.ssamm]
 # `A^ss`, the stableswap amplification (`0 < A < 1_000_000`). `f^ss` MUST BE ZERO.
 amplification = 1_000
+# `tau`, the Guarantor commitment lock, seconds (D117). Canon: default 7 days, floor 1 day.
+commitment_lock = 604_800
 fee = 0
 
 [currency.vpamm]

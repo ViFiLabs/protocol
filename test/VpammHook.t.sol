@@ -279,7 +279,7 @@ contract VpammHookTest is ForkFixture {
         assertGt(IPoolManager(Addresses.POOL_MANAGER).getLiquidity(key.toId()), 0, "genesis added depth");
 
         // Both legs through the VARQ pool, inside the swapper's lock. The ssAMM hop of the
-        // composed route is left out: this core's stable leg is unseeded, and the door is not on it.
+        // composed route is left out: the door is not on it.
         uint160 start = _sqrtPrice(key);
         fundUSDC(address(swapper), 1_000e6);
         uint256 ftHeld = swapper.expansion(id, 1_000e6, address(swapper));

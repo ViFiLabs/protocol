@@ -218,6 +218,11 @@ contract SepoliaDeploymentTest is Test {
         premium = oR / 20;
         g = GenesisMath.construct(PROVISION * 1e12, oR, premium, BUFFER);
         hook = _deployHookFor(SSAMM_A);
+        // The Issuer's genesis fiat leg, which `createCurrency` pulls inside its lock (D116). On
+        // the real cNGN, minting it is the step gated behind the operator's whitelist.
+        fiat.mint(issuer, g.wF / 1e12);
+        vm.prank(issuer);
+        fiat.approve(address(keeper), g.wF / 1e12);
         id = keeper.createCurrency(
             ViFiFactory.CurrencyParams({
                 code: "NGN",
@@ -255,9 +260,9 @@ contract SepoliaDeploymentTest is Test {
     }
 
     function _deployHookFor(uint256 a) internal returns (SSAMMHook fresh) {
-        (address candidate, uint256 salt) = Deploy.mineSsammHook(address(this), a, hookSalt);
+        (address candidate, uint256 salt) = Deploy.mineSsammHook(address(this), a, 7 days, hookSalt);
         hookSalt = salt + 1;
-        fresh = Deploy.ssammHook(a, bytes32(salt));
+        fresh = Deploy.ssammHook(a, 7 days, bytes32(salt));
         assertEq(address(fresh), candidate, "the hook deployed at the mined salt");
     }
 
@@ -279,19 +284,11 @@ contract SepoliaDeploymentTest is Test {
         assertGt(meta.navL(), 0, "the L-book is valued");
     }
 
-    function test_sepolia_stableLeg_seedsFromTheIssuer() public {
+    /// @dev The genesis seed ran inside `createCurrency` (D116), paying the Issuer's whole fiat leg.
+    function test_sepolia_stableLeg_seedsFromTheIssuer() public view {
         MetaVifi.Currency memory c = meta.currency(id);
-        assertEq(hook.totalShares(), 0, "the G-book is empty before the seed");
-
-        // The Issuer holds W_F already (createCurrency sent it); mint the matching fiat leg,
-        // which on the real cNGN is the step that is gated behind the operator's whitelist.
-        uint256 rwaAmount = g.wF / 1e12;
-        fiat.mint(issuer, rwaAmount);
-        vm.startPrank(issuer);
-        IERC20(address(c.ft)).approve(address(factory), g.wF);
-        fiat.approve(address(factory), rwaAmount);
-        factory.seedCurrencyStableLeg(id);
-        vm.stopPrank();
+        assertEq(fiat.balanceOf(issuer), 0, "the Issuer's whole fiat leg went in");
+        assertEq(c.ft.balanceOf(issuer), 0, "and it holds shares, not loose W_F");
 
         assertGt(hook.totalShares(), 0, "S_G > 0 from birth");
         assertEq(hook.shares(address(0)), hook.MINIMUM_LIQUIDITY(), "the locked minimum is reserved");

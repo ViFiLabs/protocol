@@ -230,14 +230,14 @@ contract ExpansionTest is ForkFixture {
     function test_expansion_raisesNavLByTheDollarsLessTheUserLiability() public {
         bytes32 id = _createNgn();
         MetaVifi.Currency memory before = meta.currency(id);
-        uint256 wFBefore = before.ft.totalSupply() - before.ft.balanceOf(Addresses.POOL_MANAGER) - before.zF;
+        uint256 wFBefore = before.ft.totalSupply() - _vpammFt(meta, id) - before.zF;
         uint256 navUBefore = Math.mulDiv(wFBefore, 1e18, _dMark(meta, id)) / 1e12;
         uint256 navBefore = meta.navL();
 
         _expansion(id, EXPAND_IN, makeAddr("user"));
 
         MetaVifi.Currency memory c = meta.currency(id);
-        uint256 wFAfter = c.ft.totalSupply() - c.ft.balanceOf(Addresses.POOL_MANAGER) - c.zF;
+        uint256 wFAfter = c.ft.totalSupply() - _vpammFt(meta, id) - c.zF;
         uint256 navUAfter = Math.mulDiv(wFAfter, 1e18, _dMark(meta, id)) / 1e12;
         uint256 navAfter = meta.navL();
 

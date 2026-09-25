@@ -266,10 +266,18 @@ library Deploy {
         p.vpammFee = uint24(_tolerantUint(toml, ".currency.vpamm.fee"));
         p.vpammTickSpacing = int24(toml.readInt(".currency.vpamm.tick_spacing"));
 
-        // The issuer is the only free input here that nothing downstream refuses: it
-        // receives `W_F` and is the sole address that may ever call `seedCurrencyStableLeg`, and
-        // `createCurrency` will hand the mint to the zero address without complaint.
+        // The issuer is the only free input here that nothing downstream checks by name: it
+        // funds the genesis rwaFiat leg and owns the genesis Guarantor shares (D116).
         require(p.issuer != address(0), "issuer");
+    }
+
+    /// @notice The ssAMM commitment lock `tau` of whichever VFE `toml` describes, seconds, from
+    /// `[currency.ssamm].commitment_lock` (D117).
+    /// @dev Separate from `resolveCurrency` because `tau` is an `SSAMMHook` constructor argument,
+    /// not a registration parameter: the mine needs it before the hook exists. `ViFiFactory`
+    /// refuses a hook under canon's one-day floor at registration, so this reads and does not guard.
+    function resolveCommitmentLock(string memory toml) internal pure returns (uint256) {
+        return _tolerantUint(toml, ".currency.ssamm.commitment_lock");
     }
 
     /// @notice The aggregator the `ChainlinkRateSource` of whichever VFE `toml` describes is built
@@ -764,9 +772,9 @@ library Deploy {
     /// `test/SsammHook.t.sol:test_constructor_deploysThroughTheCanonicalCreate2Proxy`). Get
     /// it wrong and the hook deploys at an address whose bits are not its permissions, which
     /// `BaseHook`'s constructor refuses outright — loudly, rather than silently.
-    /// @dev `a` IS PART OF THE INITCODE THE MINER HASHES, so two currencies at different
-    /// amplifications search different address streams and a salt found for one is worthless
-    /// for the other.
+    /// @dev `a` AND `tau` ARE PART OF THE INITCODE THE MINER HASHES, so two currencies at a
+    /// different amplification or commitment lock search different address streams and a salt
+    /// found for one is worthless for the other.
     /// @dev IT DOES NOT CALL `HookMiner.find`, and that is measured rather than preferred.
     /// `find` restarts at salt 0 every call (`HookMiner.sol:32`) and skips a match that
     /// already carries code (`:36`), so mining the k-th hook of the SAME `a` rescans the
@@ -775,12 +783,12 @@ library Deploy {
     /// `Genesis.t.sol`'s ordering probe, which constructs up to 16 currencies at one `a` in
     /// a single test, really does hit. `startSalt` is what makes the cost linear: a caller
     /// mining repeatedly passes back where the last match left off.
-    function mineSsammHook(address deployer, uint256 a, uint256 startSalt)
+    function mineSsammHook(address deployer, uint256 a, uint256 tau, uint256 startSalt)
         internal
         view
         returns (address hook, uint256 salt)
     {
-        bytes memory initcode = abi.encodePacked(type(SSAMMHook).creationCode, abi.encode(_poolManager(), a));
+        bytes memory initcode = abi.encodePacked(type(SSAMMHook).creationCode, abi.encode(_poolManager(), a, tau));
         for (uint256 i = 0; i < HOOK_MINE_LIMIT; i++) {
             salt = startSalt + i;
             hook = HookMiner.computeAddress(deployer, salt, initcode);
@@ -796,8 +804,8 @@ library Deploy {
     /// is not the mined one — which is why both live in this library rather than in each
     /// caller. Nothing asserts the two agree, because nothing needs to: `BaseHook`'s
     /// constructor validates the address it landed on before this function can return.
-    function ssammHook(uint256 a, bytes32 salt) internal returns (SSAMMHook) {
-        return new SSAMMHook{salt: salt}(IPoolManager(_poolManager()), a);
+    function ssammHook(uint256 a, uint256 tau, bytes32 salt) internal returns (SSAMMHook) {
+        return new SSAMMHook{salt: salt}(IPoolManager(_poolManager()), a, tau);
     }
 
     /// @notice The four permission bits `VarqHook` declares, restated for the mine for the same

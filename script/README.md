@@ -46,8 +46,8 @@ one more table.
 | 1 | Genesis | `DeployVifi.s.sol` | both | libraries, `VifiGovernance`, `MetaVifi`, `ViFiFactory`, `vifiUSDC` |
 | 2 | Fund the float | Makefile `fund-float` (two `cast` sends) | both | USDC in `A_U`, callable by the core |
 | 3 | Enrol AYC | `02_EnrollAYC.s.sol` | both | `ERC4626Adapter`, bound once and permanently |
-| 4 | Create currency | `03_CreateCurrency.s.sol` | both | FT, RT, both pools, vpAMM position, Issuer `W_F` |
-| 5 | Issuer leg | Makefile `seed-ssamm-leg` (cast sends) | both | genesis Guarantor shares |
+| 4 | Create currency | `03_CreateCurrency.s.sol` | both | FT, RT, both pools, vpAMM position, the Issuer's genesis Guarantor shares |
+| 5 | Issuer leg | Makefile `mint-rwa-fiat` (testnet), the Issuer's approval | both | the rwaFiat step 4 seeds with; run BEFORE step 4 |
 | 7 | The lens | `04_Lens.s.sol` | both | `ViFiLens`, the named read layer over the live core |
 
 Step 0 has no mainnet counterpart. Steps 1 to 7 run on both chains; the only per-chain inputs are
@@ -208,38 +208,28 @@ value.
 
 ## Step 5, the Issuer's leg
 
-The seed pulls two legs from the Issuer: `W_F` of vFiat (the FT `createCurrency` minted to them at
-genesis) and the value-matched rwaFiat, `W_F / 10^(18 - decimals)`. `W_F` is about a tenth of the
-provision priced at the parallel rate (`iota * provision * (O_R + I_R) / 1e18`), so it is 13.89M
-cNGN for NGN and 33.28M cCOP for COP, NOT the 100,000 USDC provision (that is the escrow leg,
-`Delta^gen_U`). The step 0 starter mint does not cover it, so read the exact amount off the twin,
-mint it, then seed:
+Run this BEFORE step 4. `VifiKeeper.createCurrency` seeds the ssAMM inside the lock that registers
+the currency (D116): the core keeps the genesis `W_F` of vFiat it mints, and the keeper pulls the
+value-matched rwaFiat, `W_F / 10^(18 - decimals)`, from the Issuer onto the core, then deposits
+both for the Issuer's genesis Guarantor shares. So the Issuer must hold that rwaFiat and have
+approved `VifiKeeper` for it before registration; without either, `createCurrency` reverts.
+`ViFiFactory.seedAmounts(id)` reports both amounts for a registered currency.
+
+`W_F` is about a tenth of the provision priced at the parallel rate
+(`iota * provision * (O_R + I_R) / 1e18`), so it is 13.89M cNGN for NGN and 33.28M cCOP for COP,
+NOT the 100,000 USDC provision (that is the escrow leg, `Delta^gen_U`). The step 0 starter mint
+does not cover it. On testnet, top the Issuer up from the mock's open mint:
 
 ```
-make seed-ssamm-leg-simulate CHAIN_ID=84532 CORE=<MetaVifi> FACTORY=<ViFiFactory> ID=<currency id>
-make mint-rwa-fiat CHAIN_ID=84532 RWA_FIAT=<MockFiat> RWA_FIAT_AMOUNT=<the amount the twin printed>
-make seed-ssamm-leg          CHAIN_ID=84532 CORE=<MetaVifi> FACTORY=<ViFiFactory> ID=<currency id>
+make mint-rwa-fiat CHAIN_ID=84532 RWA_FIAT=<MockFiat> RWA_FIAT_AMOUNT=<W_F / 10^(18 - decimals)>
 ```
-
-`ViFiFactory.seedCurrencyStableLeg(id)` is `onlyIssuer`: it pulls the Issuer's `W_F` of vFiat (the
-FT the core minted to them at genesis) plus the value-matched amount of rwaFiat (the fiat the Issuer
-mints), and deposits both as the genesis Guarantor shares. Only the ssAMM leg needs this: the vpAMM
-is opened at the parallel price by `createCurrency` and its position is minted to the core in the
-same call, so the vpAMM is funded by the provision rather than by the Issuer.
-
-The target must be signed by the currency's issuer, reads both legs off the core's own
-`currency(id)` record (so the approved tokens are the id's own), MAX-approves each, and rehearses
-the seed with `cast call` between the approvals and the seed send, so its exact refusal surfaces
-before a transaction does. The amounts are the factory's to compute, never an operator guess.
-
-The `-simulate` twin sends nothing: it resolves the legs, refuses a signer that is not the issuer or
-an id whose G-book is already seeded, and prints the balances, the G-book size, and the exact
-rwaFiat amount the seed will pull. The Issuer pays this leg, and the step 0 starter mint does not
-cover it at a mainnet-sized provision, so the twin also refuses a short rwaFiat balance and points
-at the `mint-rwa-fiat` step above.
 
 `mint-rwa-fiat` is testnet-only: it calls the mock's open `mint`. On mainnet the Issuer funds the
 leg from their own cNGN balance, and no target mints for them.
+
+The genesis shares are ordinary Guarantor shares: the Issuer leaves through
+`VifiKeeper.requestRemoveLiquidity` and, after the commitment lock `tau`
+(`[currency.ssamm] commitment_lock`), `VifiKeeper.removeLiquidity` (D117).
 
 ## Step 7, the read lens
 
@@ -285,7 +275,7 @@ nothing else is rewired.
    make create-currency          CURRENCY=cop FACTORY=<ViFiFactory> CHAIN_ID=84532
    ```
 
-4. **Seed the Issuer leg**, step 5, with `ID=keccak256(bytes(code))` (for COP, `keccak256("COP")`).
+4. The Issuer's leg (step 5) is funded and approved BEFORE this registration, which seeds it.
 
 `CURRENCY` defaults to `ngn`, so the existing targets are unchanged, and one name selects the
 whole file: `config/<CURRENCY>.config.toml`. `test/AddCurrency.t.sol` rehearses the whole flow

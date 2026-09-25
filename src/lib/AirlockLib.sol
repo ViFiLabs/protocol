@@ -318,6 +318,44 @@ library AirlockLib {
         return _removeDepth(currencies, poolManager, id, rOut);
     }
 
+    /// @dev `MetaVifi.residualDepth`'s body, `CoreLib.residualDepth`, reached from here so the core
+    /// carries no inlined copy of it (EIP-170).
+    function residualDepth(
+        mapping(bytes32 => MetaVifi.Currency) storage currencies,
+        IPoolManager poolManager,
+        bytes32 id
+    ) external view returns (uint256) {
+        return CoreLib.residualDepth(currencies, poolManager, id);
+    }
+
+    /// @dev `MetaVifi.liquidCapacity`'s body, the effective P8 gauge `z* + r*` (`core-maths.md:774`),
+    /// moved here beside the passage it sizes so `MetaVifi` fits under EIP-170. Its reasoning is on
+    /// `MetaVifi.liquidCapacity`, where a reader meets it.
+    function liquidCapacity(
+        mapping(bytes32 => MetaVifi.Currency) storage currencies,
+        IPoolManager poolManager,
+        bytes32 id
+    ) external view returns (uint256) {
+        MetaVifi.Currency storage c = CoreLib.currency(currencies, id);
+        if (c.terminated) return 0;
+
+        uint256 rate = CoreLib.pR(c);
+        uint256 zStar = Math.min(c.zR, Math.mulDiv(c.zF, 1e18, rate)); // min(Z_R, Z_F/P_R)
+        uint256 sRes = CoreLib.residualDepth(currencies, poolManager, id); // S^res_R, Definition 8 (`:379`)
+        uint256 poolRate = CoreLib.rho(poolManager, c);
+
+        uint256 rStar;
+        if (rate > poolRate) {
+            // `Z_F - z* P_R` cannot underflow: both arms of the `min` above satisfy
+            // `z* <= Z_F/P_R`, and flooring `z* P_R` back only moves it further under `Z_F`.
+            uint256 budget = c.zF - Math.mulDiv(zStar, rate, 1e18);
+            rStar = Math.min(sRes, Math.mulDiv(budget, 1e18, rate - poolRate));
+        } else {
+            rStar = sRes;
+        }
+        return (zStar + rStar) / USDC_TO_WAD;
+    }
+
     /// @dev P8's two legs. Private rather than the external door above so that neither leg pays a
     /// second `DELEGATECALL` to reach the balanced pull.
     function _removeDepth(

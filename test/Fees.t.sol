@@ -14,16 +14,15 @@ import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
 /// terminal skim on the redeemed dollars, `Delta^out_U = Delta_U(1-gamma)` (`:348`, terms at
 /// `:351`), after `ExitMath.optimalR` has already solved. The two placements are asymmetric on
 /// purpose and the second half of this file is what makes that falsifiable.
-/// @dev THE FIXTURE IS `RouteTest`'s BECAUSE THE FOLD NEEDS A REAL `S_G`. `beta`'s domain guard
+/// @dev THE SPLIT NEEDS A REAL `S_G`, AND EVERY CURRENCY HAS ONE FROM BIRTH. `beta`'s domain guard
 /// is "defined only for `S_G > 0`: with no active shares the PFP is empty and `beta` folds to
-/// `alpha`" (`:546`), so a suite that could never seed a Guarantor book could only ever observe
-/// the folded branch and would pass with the split deleted. `RouteTest._seed` runs the Issuer's
-/// real `seedCurrencyStableLeg` call, which is what puts shares in the hook's ledger.
+/// `alpha`" (`:546`). `VifiKeeper.createCurrency` seeds the Issuer's genesis book in the
+/// registering lock (D116), so `S_G > 0` from birth and the folded branch is unreachable through
+/// the protocol's own doors; the tests that drove it on a never-seeded currency went with it.
 /// @dev ENTRIES GO THROUGH `expansion` DIRECTLY RATHER THAN THROUGH `router.usdcToFiat`. The fee
 /// is charged inside `MetaVifi`, before either leg is minted; the router's ssAMM hop happens
 /// afterwards and only changes what the user walks away holding. Driving the core entry point
-/// keeps every figure below a statement about P1 rather than about the composed route -- and it
-/// is what lets the fold test use a currency whose ssAMM was deliberately never seeded.
+/// keeps every figure below a statement about P1 rather than about the composed route.
 contract FeesTest is RouteTest {
     /// @dev 30 bps as canon's `gamma`, WAD. Deliberately the same size `FeeParity.t.sol`
     /// measured the vpAMM fee at, so the two files' figures are directly comparable: that one
@@ -95,8 +94,7 @@ contract FeesTest is RouteTest {
     /// `gamma`/`alphaBps` at the fixture defaults (`GAMMA = 0`), which is precisely what this
     /// file needs to vary. Everything else is that helper's, unchanged, so a currency here is
     /// the same currency every other suite registers apart from the fee it charges.
-    /// @dev Does NOT seed the ssAMM. `_seed` is called explicitly by the tests that need
-    /// `S_G > 0`, because whether it ran is the observable in the fold test.
+    /// @dev The ssAMM is seeded inside `createCurrency` (D116), so `S_G > 0` from birth.
     function _createFeeNgn(string memory code, uint256 gamma, uint256 alphaBps) internal returns (bytes32 id) {
         _fillFloat(GENESIS_FLOAT);
         hook = _deployHookFor(SSAMM_A);
@@ -173,12 +171,10 @@ contract FeesTest is RouteTest {
         arm.bU = c.bU - bUBefore;
     }
 
-    /// @dev The seeded variant, which is what every exit test but the fold uses: `beta` has a
-    /// claimant only while `S_G > 0` (`:546`), so an unseeded arm could only observe the folded
-    /// branch.
+    /// @dev One exit arm on a fresh currency, seeded at birth (D116), so `beta` has a claimant
+    /// (`S_G > 0`, `:546`).
     function _runExitArm(uint256 gamma, uint256 alphaBps, uint256 usdcIn) internal returns (ExitArm memory arm) {
         bytes32 id = _createFeeNgn("NGN", gamma, alphaBps);
-        _seed(id);
         arm = _runExit(id, usdcIn);
     }
 
@@ -200,7 +196,6 @@ contract FeesTest is RouteTest {
     /// bucket lines.
     function test_fees_splitsTheEntryFeeIntoQuAndBu() public {
         bytes32 id = _createFeeNgn("NGN", GAMMA_30BPS, ALPHA_60PCT);
-        _seed(id);
         assertGt(hook.totalShares(), 0, "the Guarantor book is live, so beta has a claimant");
 
         uint256 sUBefore = meta.currency(id).sU;
@@ -281,7 +276,6 @@ contract FeesTest is RouteTest {
     /// `navL()` either side of one entry, and report the buckets it filled.
     function _runNavArm(uint256 alphaBps) internal returns (FeeArm memory arm) {
         bytes32 id = _createFeeNgn("NGN", GAMMA_30BPS, alphaBps);
-        _seed(id);
         arm.sG = hook.totalShares();
 
         uint256 navBefore = meta.navL();
@@ -347,41 +341,6 @@ contract FeesTest is RouteTest {
     }
 
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
-    /*              beta's domain guard at S_G = 0                */
-    /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
-
-    /// @notice Canon's own domain guard (`core-maths.md:546`): the rent's reward-per-share
-    /// accounting is "defined only for `S_G > 0`: with no active shares the PFP is empty and
-    /// `beta` folds to `alpha`". A currency whose ssAMM has not been seeded books the WHOLE fee
-    /// to `Q_U`, at an `alphaBps` that would otherwise send 40% of it to `B_U`.
-    /// @dev THE CONTRAST IS IN THE SAME TEST, AND WITHOUT IT THE FOLD IS UNFALSIFIABLE. A
-    /// contract that had simply never implemented the split would pass the unseeded half on its
-    /// own. The seeded currency below is registered at the SAME `alphaBps` and given the SAME
-    /// entry, so the only thing separating the two results is whether `S_G` is zero.
-    /// @dev Production change this catches: deleting the `totalShares() == 0` branch in
-    /// `_splitFee` leaves 12 USDC of rent standing in a `B_U` that `:686` says accrues only to
-    /// `S_G` -- claimable by nobody, and still counted against the escrow.
-    function test_fees_betaFoldsToAlphaWhenTheGuarantorBookIsEmpty() public {
-        uint256 fee = _expectedFee(FEE_IN, GAMMA_30BPS);
-
-        bytes32 empty = _createFeeNgn("NGN", GAMMA_30BPS, ALPHA_60PCT);
-        assertEq(hook.totalShares(), 0, "the ssAMM was never seeded: S_G = 0");
-        _expansion(empty, FEE_IN, makeAddr("user"));
-        MetaVifi.Currency memory unseeded = meta.currency(empty);
-        assertEq(unseeded.qU, fee, "the whole fee folded into the vault's share");
-        assertEq(unseeded.bU, 0, "no rent accrued to a book with no holder");
-
-        bytes32 live = _createFeeNgn("GHS", GAMMA_30BPS, ALPHA_60PCT);
-        _seed(live);
-        assertGt(hook.totalShares(), 0, "the second currency's Guarantor book is live");
-        _expansion(live, FEE_IN, makeAddr("user"));
-        MetaVifi.Currency memory seeded = meta.currency(live);
-        assertEq(seeded.qU, Math.mulDiv(fee, ALPHA_60PCT, 10_000), "and there the split is honoured");
-        assertEq(seeded.bU, fee - Math.mulDiv(fee, ALPHA_60PCT, 10_000), "beta's share really is rent");
-        assertGt(seeded.bU, 0, "not vacuous: the unfolded branch books a nonzero B_U");
-    }
-
-    /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
     /*                   gamma = 0 changes nothing                */
     /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
 
@@ -394,7 +353,6 @@ contract FeesTest is RouteTest {
     /// at `gamma = 0` is canon's own degenerate case of `:303`.
     function test_fees_gammaZeroBooksTheWholeInputAsEscrow() public {
         bytes32 id = _createFeeNgn("NGN", 0, ALPHA_60PCT);
-        _seed(id);
         uint256 sUBefore = meta.currency(id).sU;
 
         _expansion(id, FEE_IN, makeAddr("user"));
@@ -427,7 +385,6 @@ contract FeesTest is RouteTest {
     /// and sizes around it the other way, by shrinking the provision.
     function test_fees_backingBoundCoversBothFeeBuckets() public {
         bytes32 id = _createFeeNgn("NGN", GAMMA_30BPS, ALPHA_60PCT);
-        _seed(id);
         _fillFloat(GENESIS_FLOAT);
         meta.deployIdle(meta.aU() / 2);
         assertGt(meta.aycValue(), 0, "not vacuous: the AYC term is real");
@@ -634,32 +591,6 @@ contract FeesTest is RouteTest {
         assertEq(arm.bU, 0, "B_U untouched");
     }
 
-    /// @notice Canon's domain guard applies to P2's row as much as to P1's: with `S_G = 0` the
-    /// PFP is empty and `beta` folds to `alpha` (`core-maths.md:546`), so an exit from a
-    /// currency whose ssAMM was never seeded books the WHOLE skim to `Q_U`.
-    /// @dev THE POINT IS THAT `contraction` REUSES `_splitFee` RATHER THAN RE-DERIVING THE
-    /// SPLIT. A second splitter on the exit path could pass every other test in this file and
-    /// still leave rent accruing to a book with no holder; the contrast below is what shows the
-    /// two rows go through one piece of code.
-    /// @dev The unseeded currency exits perfectly well -- `contraction` touches the vpAMM only,
-    /// so an ssAMM with no shares is not an obstacle to it, which is what makes this observable.
-    function test_fees_theExitFeeFoldsToTheVaultWhenTheGuarantorBookIsEmpty() public {
-        bytes32 empty = _createFeeNgn("NGN", GAMMA_30BPS, ALPHA_60PCT);
-        assertEq(hook.totalShares(), 0, "the ssAMM was never seeded: S_G = 0");
-        ExitArm memory unseeded = _runExit(empty, FEE_IN);
-
-        assertGt(unseeded.qU, 0, "not vacuous: a skim was taken");
-        assertEq(unseeded.bU, 0, "no rent accrued to a book with no holder");
-        assertEq(unseeded.qU, Math.mulDiv(unseeded.rBurned / 1e12, GAMMA_30BPS, 1e18), "and it is the whole skim");
-
-        bytes32 live = _createFeeNgn("GHS", GAMMA_30BPS, ALPHA_60PCT);
-        _seed(live);
-        assertGt(hook.totalShares(), 0, "the second currency's Guarantor book is live");
-        ExitArm memory seeded = _runExit(live, FEE_IN);
-        assertGt(seeded.bU, 0, "so beta's share really is rent there");
-        assertEq(seeded.qU, Math.mulDiv(seeded.qU + seeded.bU, ALPHA_60PCT, 10_000), "and the split is honoured");
-    }
-
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
     /*       the round trip: both legs, and navL across them       */
     /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
@@ -669,7 +600,6 @@ contract FeesTest is RouteTest {
     /// each leg charged.
     function _runRoundTripArm(uint256 alphaBps) internal returns (RoundTrip memory t) {
         bytes32 id = _createFeeNgn("NGN", GAMMA_30BPS, alphaBps);
-        _seed(id);
         t.sG = hook.totalShares();
 
         uint256 navBefore = meta.navL();

@@ -80,8 +80,8 @@ contract GovernanceGatesTest is ForkFixture {
     /// on `canCall` asserts exactly the predicate production consults -- and it can cover doors
     /// whose bodies need a whole funded protocol to reach, which a call-driven matrix could not.
     function test_roleMatrix_exactlyTheMappedRoleReachesEachGatedSelector() public view {
-        bytes4[17] memory selectors = _gatedSelectors();
-        uint64[17] memory expected = _expectedRoles();
+        bytes4[21] memory selectors = _gatedSelectors();
+        uint64[21] memory expected = _expectedRoles();
         address[6] memory holders = [admin, owner, curator, allocator, guardian, address(keeper)];
         uint64[6] memory roles = [
             governance.ADMIN_ROLE(),
@@ -198,8 +198,9 @@ contract GovernanceGatesTest is ForkFixture {
 
     /// @dev The keeper's own table (D112): the gated entries carry the roles the core and factory
     /// used before, and exactly those roles reach them. `realizeForLoss`, `markYield`,
-    /// `enforceTermination` and `declareTermination` are unmapped: the first three are
-    /// permissionless, the last checks `isCurator` itself.
+    /// `enforceTermination`, `declareTermination` and the four Guarantor doors are unmapped: the
+    /// Guarantor doors and the first three are permissionless (the Guarantor doors act for their
+    /// caller, D115), and `declareTermination` checks `isCurator` itself.
     function test_roleMatrix_theKeepersEntriesCarryTheOldRoles() public view {
         bytes4[3] memory selectors =
             [VifiKeeper.createCurrency.selector, VifiKeeper.addDepth.selector, VifiKeeper.removeDepth.selector];
@@ -222,11 +223,15 @@ contract GovernanceGatesTest is ForkFixture {
             }
         }
 
-        bytes4[4] memory unmapped = [
+        bytes4[8] memory unmapped = [
             VifiKeeper.realizeForLoss.selector,
             VifiKeeper.markYield.selector,
             VifiKeeper.enforceTermination.selector,
-            VifiKeeper.declareTermination.selector
+            VifiKeeper.declareTermination.selector,
+            VifiKeeper.addLiquidity.selector,
+            VifiKeeper.requestRemoveLiquidity.selector,
+            VifiKeeper.removeLiquidity.selector,
+            VifiKeeper.claimBook.selector
         ];
         for (uint256 i = 0; i < unmapped.length; i++) {
             assertEq(
@@ -615,7 +620,7 @@ contract GovernanceGatesTest is ForkFixture {
 
     /// @dev Canon's gated surface on the core, in the spec's own table order. A hand-kept mirror
     /// of `VifiGovernance.bindMetaVifi`, deliberately -- see the matrix's docblock.
-    function _gatedSelectors() internal pure returns (bytes4[17] memory) {
+    function _gatedSelectors() internal pure returns (bytes4[21] memory) {
         return [
             MetaVifi.setFloatStrategy.selector,
             MetaVifi.setFactory.selector,
@@ -633,7 +638,11 @@ contract GovernanceGatesTest is ForkFixture {
             MetaVifi.declareTermination.selector,
             MetaVifi.enforceTermination.selector,
             MetaVifi.realizeForLoss.selector,
-            MetaVifi.markYield.selector
+            MetaVifi.markYield.selector,
+            MetaVifi.addLiquidity.selector,
+            MetaVifi.requestRemoveLiquidity.selector,
+            MetaVifi.removeLiquidity.selector,
+            MetaVifi.claimBook.selector
         ];
     }
 
@@ -670,7 +679,7 @@ contract GovernanceGatesTest is ForkFixture {
     }
 
     function _isGated(bytes4 selector) internal pure returns (bool) {
-        bytes4[17] memory gated = _gatedSelectors();
+        bytes4[21] memory gated = _gatedSelectors();
         for (uint256 i = 0; i < gated.length; i++) {
             if (gated[i] == selector) return true;
         }
@@ -678,14 +687,14 @@ contract GovernanceGatesTest is ForkFixture {
     }
 
     /// @dev The two pointer doors map to `ADMIN_ROLE`: structural wiring, not appointment. The
-    /// depth pair, both termination doors and the realization pair map to `KEEPER_ROLE`
-    /// (D112-D114).
-    function _expectedRoles() internal view returns (uint64[17] memory) {
+    /// depth pair, both termination doors, the realization pair and the four Guarantor liquidity
+    /// doors map to `KEEPER_ROLE` (D112-D115).
+    function _expectedRoles() internal view returns (uint64[21] memory) {
         uint64 ad = governance.ADMIN_ROLE();
         uint64 c = governance.CURATOR_ROLE();
         uint64 a = governance.ALLOCATOR_ROLE();
         uint64 g = governance.GUARDIAN_ROLE();
         uint64 k = governance.KEEPER_ROLE();
-        return [ad, ad, c, a, a, k, k, a, a, g, g, a, c, k, k, k, k];
+        return [ad, ad, c, a, a, k, k, a, a, g, g, a, c, k, k, k, k, k, k, k, k];
     }
 }

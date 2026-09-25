@@ -5,6 +5,7 @@ import {Test} from "@forge-std/Test.sol";
 import {Addresses} from "src/Addresses.sol";
 import {MetaVifi, USDC_TO_WAD} from "src/MetaVifi.sol";
 import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
+import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {PoolKey} from "v4-core/src/types/PoolKey.sol";
 import {PoolIdLibrary} from "v4-core/src/types/PoolId.sol";
 import {StateLibrary} from "v4-core/src/libraries/StateLibrary.sol";
@@ -16,6 +17,7 @@ import {VifiGovernance} from "src/VifiGovernance.sol";
 import {VifiKeeper} from "src/VifiKeeper.sol";
 import {ViFiFactory} from "src/ViFiFactory.sol";
 import {IPoolManager} from "v4-core/src/interfaces/IPoolManager.sol";
+import {IUnlockCallback} from "v4-core/src/interfaces/callback/IUnlockCallback.sol";
 import {Deploy} from "script/helpers/Deploy.sol";
 import {Hooks} from "v4-core/src/libraries/Hooks.sol";
 import {IHooks} from "v4-core/src/interfaces/IHooks.sol";
@@ -90,6 +92,10 @@ abstract contract ForkFixture is Test {
     /// compiled ceiling itself, so a suite that registers at the fixture's `GAMMA = 0` is never
     /// constrained by it and `Fees.t.sol` can drive the boundary directly.
     uint256 internal constant MAX_GAMMA = 5e16;
+
+    /// @dev Canon's commitment lock `tau` (D117), seconds, for every ssAMM hook the suite mines:
+    /// canon's default, "default 7d, min 1d" (`core-maths.md:514`).
+    uint256 internal constant SSAMM_TAU = 7 days;
 
     /// @dev Canon's `tau_stale` (D79), seconds, for every rate source the suite constructs.
     uint256 internal constant ORACLE_MAX_AGE = 72 hours;
@@ -183,12 +189,23 @@ abstract contract ForkFixture is Test {
     /// @dev IT BINDS THE FACTORY TOO. Unbound, the factory's `createCurrency` falls to
     /// `AccessManager`'s `ADMIN_ROLE` default, which the test contract holds and the keeper does
     /// not; bound, it admits `KEEPER_ROLE` alone, the table a deployment runs.
+    /// @dev IT ALSO FUNDS THE ISSUER'S GENESIS SEED (D116). `createCurrency` pulls the rwaFiat that
+    /// pairs `W_F` from the Issuer inside its lock, so the fixture's Issuer holds `ISSUER_CNGN` of
+    /// cNGN and has approved this keeper for all of it. A suite that registers against another
+    /// rwaFiat, or names another Issuer, funds and approves that pair itself.
     function _deployKeeper(MetaVifi core, ViFiFactory factory) internal returns (VifiKeeper k) {
         k = new VifiKeeper(address(governance), IPoolManager(Addresses.POOL_MANAGER), core, factory);
         governance.bindFactory(address(factory));
         governance.bindKeeper(address(k));
         keeper = k;
+        fundCNGN(issuer, ISSUER_CNGN);
+        vm.prank(issuer);
+        IERC20(Addresses.CNGN).approve(address(k), type(uint256).max);
     }
+
+    /// @dev The cNGN `_deployKeeper` gives the fixture's Issuer for genesis seeds, 6 dp: far more
+    /// than any suite's `W_F` pairs with.
+    uint256 internal constant ISSUER_CNGN = 1e30;
 
     /// @dev `deal` writes the balance slot directly; the `true` flag also adjusts
     /// totalSupply, which keeps a token's own invariants intact.
@@ -274,9 +291,45 @@ abstract contract ForkFixture is Test {
     /// `AlreadyBound`. A suite that drives a hook with NO core behind it overrides this and calls
     /// `_bindToRentStub` — the hook refuses a share change while unbound, deliberately.
     function _deployHookFor(uint256 a) internal virtual returns (SSAMMHook fresh) {
-        (address candidate, uint256 salt) = Deploy.mineSsammHook(address(this), a, hookSalt);
+        return _deployHookFor(a, hookTau);
+    }
+
+    /// @dev The `tau` the one-argument `_deployHookFor` mines at, `SSAMM_TAU` unless a test lowers
+    /// it. A test that walks a Guarantor through a whole exit and then reads the oracle lowers it
+    /// to canon's one-day floor, since the pinned feed goes stale past `ORACLE_MAX_AGE` and a
+    /// seven-day warp would leave every later rate read reverting.
+    uint256 internal hookTau = SSAMM_TAU;
+
+    /// @dev The Issuer's whole genesis book back out as tokens, through canon's cooldown and
+    /// release (D117): the state an unseeded genesis used to start in, with `W_F` in the Issuer's
+    /// hands, reached the only way it now can be. Warps to the unlock time.
+    function _exitGenesisBook(MetaVifi core, bytes32 id) internal {
+        SSAMMHook h = SSAMMHook(address(core.currency(id).ssammKey.hooks));
+        uint256 held = h.shares(issuer);
+        vm.prank(issuer);
+        uint256 unlockAt = keeper.requestRemoveLiquidity(id, held);
+        vm.warp(unlockAt);
+        vm.prank(issuer);
+        keeper.removeLiquidity(id, 0, 0);
+    }
+
+    /// @dev The FT the vpAMM holds, read off balances: the PoolManager's whole FT balance less the
+    /// ssAMM hook's ERC-6909 claim on the same token. Since D116 the genesis `W_F` sits in the
+    /// PoolManager too, as the ssAMM's FT reserve, so the PoolManager's balance alone is no longer
+    /// `Y_F`.
+    function _vpammFt(MetaVifi core, bytes32 id) internal view returns (uint256) {
+        MetaVifi.Currency memory c = core.currency(id);
+        IPoolManager pm = IPoolManager(Addresses.POOL_MANAGER);
+        return c.ft.balanceOf(Addresses.POOL_MANAGER)
+            - pm.balanceOf(address(c.ssammKey.hooks), uint256(uint160(address(c.ft))));
+    }
+
+    /// @dev `_deployHookFor` at a commitment lock of the caller's choosing, for the suites that
+    /// test `tau` itself.
+    function _deployHookFor(uint256 a, uint256 tau) internal returns (SSAMMHook fresh) {
+        (address candidate, uint256 salt) = Deploy.mineSsammHook(address(this), a, tau, hookSalt);
         hookSalt = salt + 1;
-        fresh = Deploy.ssammHook(a, bytes32(salt));
+        fresh = Deploy.ssammHook(a, tau, bytes32(salt));
         assertEq(address(fresh), candidate, "the hook deployed at the mined salt");
         // Every currency needs both hooks, so the VARQ hook for the same currency is deployed now
         // and handed out by `_deployVarqHookFor()` without a call. See that function.
@@ -365,17 +418,17 @@ abstract contract ForkFixture is Test {
         (,, inner,) = abi.decode(args, (address, bytes4, bytes, bytes));
     }
 
-    /// @dev Binds a hook the test drives in ISOLATION to a stand-in core, because the hook
-    /// checkpoints canon's per-holder rent debt against the core's accumulator on every mint and
-    /// burn and reverts `NotBound` rather than skip a checkpoint it cannot take. Production binds
-    /// inside `createCurrency`; a fixture with no core has to say who to ask.
+    /// @dev Binds a hook the test drives in ISOLATION to a stand-in core, because the hook admits
+    /// its liquidity doors from its core alone (D115) and checkpoints canon's per-holder rent debt
+    /// against the core's accumulator on every share change. Production binds inside
+    /// `createCurrency`; a fixture with no core has to say who the core is.
     function _bindToRentStub(SSAMMHook fresh) internal {
-        if (address(rentStub) == address(0)) rentStub = new RentIndexStub();
+        if (address(rentStub) == address(0)) rentStub = new HookCoreStub(IPoolManager(Addresses.POOL_MANAGER));
         fresh.bindCurrency(address(rentStub), bytes32(0));
     }
 
     /// @dev The stand-in, for hooks a fixture drives without a core behind them.
-    RentIndexStub internal rentStub;
+    HookCoreStub internal rentStub;
 
     /// @dev The five bits `BaseCustomCurve` declares (`BaseCustomCurve.sol:293-310`), restated
     /// here rather than read off `ViFiFactory.SSAMM_HOOK_FLAGS`: a fixture that asked the
@@ -389,11 +442,41 @@ abstract contract ForkFixture is Test {
     }
 }
 
-/// @notice A core that has never accrued rent, for hook fixtures that have no core at all. It
-/// answers the one question `SSAMMHook` asks of `MetaVifi`, and answers it honestly: a pool with no
-/// fee history has an accumulator of zero.
-contract RentIndexStub {
+/// @notice A stand-in core for hook fixtures that have no core at all. It answers the one question
+/// `SSAMMHook` asks of `MetaVifi`, and answers it honestly: a pool with no fee history has an
+/// accumulator of zero. And it is the caller the hook admits (D115): `run` opens a PoolManager lock
+/// and calls the hook from inside it, as `MetaVifi` does inside VifiKeeper's lock, bubbling any
+/// revert unchanged.
+/// @dev It pays deposits out of its own balance, so a test moves the legs onto it and has it
+/// approve the hook first, the way the core approves exact legs before `addLiquidity`.
+contract HookCoreStub is IUnlockCallback {
+    IPoolManager internal immutable i_poolManager;
+
+    constructor(IPoolManager _poolManager) {
+        i_poolManager = _poolManager;
+    }
+
     function rentIndex(bytes32) external pure returns (uint256) {
         return 0;
+    }
+
+    function approve(address token, address spender, uint256 amount) external {
+        IERC20(token).approve(spender, amount);
+    }
+
+    function run(address target, bytes calldata data) external returns (bytes memory) {
+        return i_poolManager.unlock(abi.encode(target, data));
+    }
+
+    function unlockCallback(bytes calldata payload) external returns (bytes memory) {
+        require(msg.sender == address(i_poolManager), "HookCoreStub: not the PoolManager");
+        (address target, bytes memory data) = abi.decode(payload, (address, bytes));
+        (bool ok, bytes memory ret) = target.call(data);
+        if (!ok) {
+            assembly ("memory-safe") {
+                revert(add(ret, 0x20), mload(ret))
+            }
+        }
+        return ret;
     }
 }

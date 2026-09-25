@@ -2,6 +2,8 @@
 pragma solidity 0.8.30;
 
 import {IAccessManager} from "@openzeppelin/contracts/access/manager/IAccessManager.sol";
+import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
+import {SafeERC20} from "@openzeppelin/contracts/token/ERC20/utils/SafeERC20.sol";
 import {IPoolManager} from "v4-core/src/interfaces/IPoolManager.sol";
 import {IUnlockCallback} from "v4-core/src/interfaces/callback/IUnlockCallback.sol";
 import {IVifiGovernance} from "src/interfaces/IVifiGovernance.sol";
@@ -24,12 +26,20 @@ __      ___  __ _ _  __
 /// depth, realization and termination. Each entry opens one lock and makes one call inside it,
 /// so MetaVifi and the hooks never unlock (D104). Swaps are opened by the swapper's own router.
 /// @dev IT HOLDS NO FUNDS AND NO STATE. The core settles its own PoolManager deltas inside the
-/// lock this contract opens, so nothing passes through here but calldata and return values.
+/// lock this contract opens, so nothing passes through here but calldata and return values. The
+/// Guarantor deposits move their legs straight from the depositor to the core with
+/// `transferFrom`, never through this contract's own balance.
+/// @dev THE GUARANTOR DOORS NAME THEIR CALLER AS THE OWNER (D115). `addLiquidity`,
+/// `requestRemoveLiquidity`, `removeLiquidity` and `claimBook` are ungated here and pass
+/// `msg.sender` as the owner to the core, which admits only this contract, so an account can move
+/// only its own shares.
 /// @dev THE CORE ADMITS IT THROUGH `KEEPER_ROLE`, NOT BY ADDRESS (D112). `VifiGovernance.bindKeeper`
 /// grants the role and maps this contract's own gated entries to the roles the core used before:
 /// `createCurrency` the Curator's, `addDepth`/`removeDepth` the Allocator's. The core's code never
 /// names this contract.
 contract VifiKeeper is IUnlockCallback {
+    using SafeERC20 for IERC20;
+
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
     /*                    Structs Definitions                     */
     /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
@@ -43,7 +53,11 @@ contract VifiKeeper is IUnlockCallback {
         RealizeForLoss,
         DeclareTermination,
         EnforceTermination,
-        MarkYield
+        MarkYield,
+        AddLiquidity,
+        RequestRemoveLiquidity,
+        RemoveLiquidity,
+        ClaimBook
     }
 
     /// @notice `unlockCallback` was called by something other than the PoolManager.
@@ -82,8 +96,16 @@ contract VifiKeeper is IUnlockCallback {
     /*                    External functions                      */
     /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
 
-    /// @notice Canon's admission: registers a currency through the factory inside one lock, so the
-    /// core can mint its vpAMM position directly. Curator-gated.
+    /// @notice Canon's admission: registers a currency through the factory and seeds its ssAMM
+    /// inside one lock, so the core can mint its vpAMM position directly and `S_G > 0` from birth
+    /// (D116, `core-maths.md:532`). Curator-gated.
+    /// @dev THE ISSUER FUNDS THE rwaFiat LEG AND MUST HAVE APPROVED THIS CONTRACT FOR IT. The amount
+    /// is `ViFiFactory.seedAmounts`, which reads the hook's frozen decimal scale, so it is known
+    /// only once `createCurrency` has initialized the pool: the pull runs inside the lock, after
+    /// registration, straight from `p.issuer` to the core. The `W_F` leg is the one
+    /// `registerCurrency` minted and kept on the core. Both go in through the ordinary
+    /// `MetaVifi.addLiquidity`, with the Issuer as owner, so the genesis shares are ordinary
+    /// shares and subject to `tau` like any other.
     function createCurrency(ViFiFactory.CurrencyParams calldata p) external onlyGovernance returns (bytes32 id) {
         id = abi.decode(_run(Op.CreateCurrency, abi.encode(p)), (bytes32));
     }
@@ -138,6 +160,52 @@ contract VifiKeeper is IUnlockCallback {
         (outcome, vaultTake) = abi.decode(_run(Op.EnforceTermination, abi.encode(id)), (MetaVifi.ThetaOutcome, uint256));
     }
 
+    /// @notice A Guarantor deposit into `id`'s ssAMM for shares owned by the caller (D115). Pulls
+    /// both legs from the caller onto the core, then makes the deposit inside one lock. The caller
+    /// approves this contract for `ftAmount` FT and `fiatAmount` rwaFiat beforehand. Permissionless.
+    /// @dev THE LEGS GO STRAIGHT TO THE CORE, before the lock opens, so this contract never holds
+    /// them. The core approves the hook for exactly these amounts and the hook takes both in full.
+    /// @return shares The shares minted to the caller.
+    function addLiquidity(bytes32 id, uint256 ftAmount, uint256 fiatAmount, uint256 minShares)
+        external
+        returns (uint256 shares)
+    {
+        MetaVifi.Currency memory c = metaVifi.currency(id);
+        IERC20(address(c.ft)).safeTransferFrom(msg.sender, address(metaVifi), ftAmount);
+        IERC20(c.rwaFiat).safeTransferFrom(msg.sender, address(metaVifi), fiatAmount);
+        shares =
+            abi.decode(_run(Op.AddLiquidity, abi.encode(id, msg.sender, ftAmount, fiatAmount, minShares)), (uint256));
+    }
+
+    /// @notice Canon's Guarantor cooldown for the caller's own shares (`core-maths.md:514`): their
+    /// rent settles, `shares` leave `S_G` and `tau` starts. Permissionless.
+    /// @return unlockAt When `removeLiquidity` can pay the caller's pending shares.
+    function requestRemoveLiquidity(bytes32 id, uint256 shares) external returns (uint256 unlockAt) {
+        unlockAt = abi.decode(_run(Op.RequestRemoveLiquidity, abi.encode(id, msg.sender, shares)), (uint256));
+    }
+
+    /// @notice Canon's release (`core-maths.md:515`): pays the caller the pro-rata slice of both
+    /// ssAMM reserves their pending shares own, after `tau`. The hook pays the caller directly.
+    /// Permissionless: exit is a right, never a permission (`:536`).
+    /// @return ftOut The FT paid, WAD.
+    /// @return fiatOut The rwaFiat paid.
+    function removeLiquidity(bytes32 id, uint256 minFt, uint256 minFiat)
+        external
+        returns (uint256 ftOut, uint256 fiatOut)
+    {
+        (ftOut, fiatOut) = abi.decode(
+            _run(Op.RemoveLiquidity, abi.encode(id, msg.sender, minFt, minFiat)), (uint256, uint256)
+        );
+    }
+
+    /// @notice The caller's in-kind claim on a TERMINATED currency's G-book: all their shares,
+    /// active and pending, paid pro-rata in both legs with no `tau` (D117). Permissionless.
+    /// @return ftOut The FT paid, WAD.
+    /// @return fiatOut The rwaFiat paid.
+    function claimBook(bytes32 id) external returns (uint256 ftOut, uint256 fiatOut) {
+        (ftOut, fiatOut) = abi.decode(_run(Op.ClaimBook, abi.encode(id, msg.sender)), (uint256, uint256));
+    }
+
     /// @notice The PoolManager's callback: makes the one call the entry asked for, inside the lock.
     /// @dev Only the PoolManager may call it, and it calls back only the address that called
     /// `unlock`, so the payload is always one this contract encoded.
@@ -145,7 +213,27 @@ contract VifiKeeper is IUnlockCallback {
         if (msg.sender != address(poolManager)) revert NotPoolManager();
         (Op op, bytes memory args) = abi.decode(data, (Op, bytes));
         if (op == Op.CreateCurrency) {
-            return abi.encode(factory.createCurrency(abi.decode(args, (ViFiFactory.CurrencyParams))));
+            return abi.encode(_createCurrency(abi.decode(args, (ViFiFactory.CurrencyParams))));
+        }
+        if (op == Op.AddLiquidity) {
+            (bytes32 id, address owner, uint256 ftAmount, uint256 fiatAmount, uint256 minShares) =
+                abi.decode(args, (bytes32, address, uint256, uint256, uint256));
+            return abi.encode(metaVifi.addLiquidity(id, owner, ftAmount, fiatAmount, minShares));
+        }
+        if (op == Op.RequestRemoveLiquidity) {
+            (bytes32 id, address owner, uint256 shares) = abi.decode(args, (bytes32, address, uint256));
+            return abi.encode(metaVifi.requestRemoveLiquidity(id, owner, shares));
+        }
+        if (op == Op.RemoveLiquidity) {
+            (bytes32 id, address owner, uint256 minFt, uint256 minFiat) =
+                abi.decode(args, (bytes32, address, uint256, uint256));
+            (uint256 ftOut, uint256 fiatOut) = metaVifi.removeLiquidity(id, owner, minFt, minFiat);
+            return abi.encode(ftOut, fiatOut);
+        }
+        if (op == Op.ClaimBook) {
+            (bytes32 id, address owner) = abi.decode(args, (bytes32, address));
+            (uint256 ftOut, uint256 fiatOut) = metaVifi.claimBook(id, owner);
+            return abi.encode(ftOut, fiatOut);
         }
         if (op == Op.AddDepth) {
             (bytes32 id, uint256 usdcFromHub) = abi.decode(args, (bytes32, uint256));
@@ -170,6 +258,16 @@ contract VifiKeeper is IUnlockCallback {
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
     /*                    Internal functions                      */
     /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
+
+    /// @dev Registration, then the genesis seed, in the one lock `createCurrency` opened (D116).
+    /// `minShares` is 1: the Issuer is the book's first depositor, so the deposit mints `D` less the
+    /// hook's `MINIMUM_LIQUIDITY` and no one can have priced ahead of it.
+    function _createCurrency(ViFiFactory.CurrencyParams memory p) internal returns (bytes32 id) {
+        id = factory.createCurrency(p);
+        (uint256 wF, uint256 rwaAmount) = factory.seedAmounts(id);
+        IERC20(p.rwaFiat).safeTransferFrom(p.issuer, address(metaVifi), rwaAmount);
+        metaVifi.addLiquidity(id, p.issuer, wF, rwaAmount, 1);
+    }
 
     function _run(Op op, bytes memory args) internal returns (bytes memory) {
         return poolManager.unlock(abi.encode(op, args));
