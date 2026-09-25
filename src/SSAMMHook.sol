@@ -15,12 +15,11 @@ import {CurrencySettler} from "@uniswap-hooks/src/utils/CurrencySettler.sol";
 import {SwapParams} from "v4-core/src/types/PoolOperation.sol";
 import {SsammMath} from "./SsammMath.sol";
 
-/// @notice The two things the hook asks the core: canon's rent-per-share accumulator `a_B` for the
-/// currency this pool belongs to, and, once at binding, which factory it admits. Declared inline rather than importing `MetaVifi`, which
+/// @notice The one thing the hook needs from the core: canon's rent-per-share accumulator `a_B`
+/// for the currency this pool belongs to. Declared inline rather than importing `MetaVifi`, which
 /// imports this file back.
 interface IRentIndex {
     function rentIndex(bytes32 id) external view returns (uint256);
-    function factory() external view returns (address);
 }
 
 // Canon's floor on the ssAMM commitment lock `tau`, seconds: "default 7d, min 1d"
@@ -86,9 +85,10 @@ contract SSAMMHook is BaseCustomCurve {
     error UnsupportedDecimals(address token, uint8 tokenDecimals);
     /// @notice `bindCurrency` was called a second time. One core, one id, once.
     error AlreadyBound();
-    /// @notice `bindCurrency` was called by someone other than the factory the named core is bound
-    /// to, which is the only caller that is registering this hook's currency.
-    error NotFactory();
+    /// @notice `bindCurrency` was called by someone other than the address that initialized this
+    /// hook's pool. That address is the factory registering the currency, which opens the pool and
+    /// binds the hook in the same `createCurrency`.
+    error NotInitializer();
     /// @notice A door only the core may call was called by someone else: the rent settlement, and
     /// every liquidity entry (D115). An unbound hook refuses here too, since its `core` is zero and
     /// no caller is the zero address, so no share can move before the hook knows whom to ask for
@@ -189,6 +189,10 @@ contract SSAMMHook is BaseCustomCurve {
     address public core;
     bytes32 public currencyId;
 
+    /// @notice The address that initialized this hook's pool, the only one `bindCurrency` admits.
+    /// Written once by `_beforeInitialize`, which the base already makes one-shot.
+    address public initializer;
+
     /// @notice Canon's per-holder rent debt `d_i` and the rent already earned but not yet paid, both
     /// in WAD DOLLARS -- the accumulator's own unit, since a 6-dp numerator over a WAD-scale share
     /// count floors to zero. The conversion to USDC happens once, at the payout.
@@ -254,6 +258,7 @@ contract SSAMMHook is BaseCustomCurve {
         bytes4 selector = super._beforeInitialize(sender, key, sqrtPriceX96);
         wadScale0 = scale0;
         wadScale1 = scale1;
+        initializer = sender;
         return selector;
     }
 
@@ -340,16 +345,22 @@ contract SSAMMHook is BaseCustomCurve {
 
     /// @notice Binds this hook to the core it reports rent to and the currency it is the G-book of.
     /// Called once, by the factory, inside `createCurrency`.
-    /// @dev ONE-SHOT AND CALLER-ANCHORED: only the factory the named core is bound to may bind
-    /// (`NotFactory`), and a second call is refused whoever makes it (`AlreadyBound`). Without the
-    /// caller check anyone could bind a freshly mined hook first and strand it before registration. There is no re-binding, for
+    /// @dev ONE-SHOT AND CALLER-ANCHORED: only the address that initialized this hook's pool may
+    /// bind (`NotInitializer`), and a second call is refused whoever makes it (`AlreadyBound`). The
+    /// factory initializes the pool and binds the hook inside the same `createCurrency`, so the
+    /// initializer is the factory; the anchor is recorded by `_beforeInitialize` rather than read
+    /// off `core_`, which is caller-supplied and could name a fake core reporting any factory.
+    /// @dev WHAT IS LEFT is the pre-existing initialize grief the contract header describes: a
+    /// stranger who initializes a key naming a mined-but-unbound hook first becomes its initializer
+    /// and strands that hook, so the currency is opened on a freshly mined one. It is a DoS on one
+    /// mined address, never a compromise. There is no re-binding, for
     /// `MetaVifi`'s own pointer reason -- a hook that could be re-pointed could have its rent
     /// accounting redirected to a core that knows nothing about the shares it holds.
     /// @param core_ The `MetaVifi` this pool's currency lives in.
     /// @param id The currency id, `keccak256(bytes(symbol))`.
     function bindCurrency(address core_, bytes32 id) external {
         if (core != address(0)) revert AlreadyBound();
-        if (msg.sender != IRentIndex(core_).factory()) revert NotFactory();
+        if (msg.sender != initializer) revert NotInitializer();
         core = core_;
         currencyId = id;
     }

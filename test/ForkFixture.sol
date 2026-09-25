@@ -418,7 +418,8 @@ abstract contract ForkFixture is Test {
         (,, inner,) = abi.decode(args, (address, bytes4, bytes, bytes));
     }
 
-    /// @dev Binds a hook the test drives in ISOLATION to a stand-in core, because the hook admits
+    /// @dev Binds a hook the test drives in ISOLATION to a stand-in core, once its pool is open (the
+    /// hook admits a binding only from the address that initialized its pool, here the test), because the hook admits
     /// its liquidity doors from its core alone (D115) and checkpoints canon's per-holder rent debt
     /// against the core's accumulator on every share change. Production binds inside
     /// `createCurrency`; a fixture with no core has to say who the core is.
@@ -451,21 +452,13 @@ abstract contract ForkFixture is Test {
 /// approve the hook first, the way the core approves exact legs before `addLiquidity`.
 contract HookCoreStub is IUnlockCallback {
     IPoolManager internal immutable i_poolManager;
-    address internal immutable i_deployer;
 
     constructor(IPoolManager _poolManager) {
         i_poolManager = _poolManager;
-        i_deployer = msg.sender;
     }
 
     function rentIndex(bytes32) external pure returns (uint256) {
         return 0;
-    }
-
-    /// @dev Whoever deployed the stand-in is its "factory", so the fixture that deploys it may bind
-    /// hooks to it, as `SSAMMHook.bindCurrency` requires of a real core's factory.
-    function factory() external view returns (address) {
-        return i_deployer;
     }
 
     function approve(address token, address spender, uint256 amount) external {

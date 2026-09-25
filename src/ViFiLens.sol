@@ -103,7 +103,6 @@ contract ViFiLens is ViFiLensStorage, IViFiLens {
         return Math.mulDiv(c.sU, 1e18, sR);
     }
 
-    /// @dev One `slot0` read, shared by `rho` and `dMark`.
     /// @inheritdoc IViFiLens
     /// @dev `MetaVifi._lambda`'s arithmetic over the registry entry: `FR = P_R/O_R`, and the s4
     /// pause at `C_U <= epsilon * S_R` when `FR > 1`.
@@ -124,6 +123,7 @@ contract ViFiLens is ViFiLensStorage, IViFiLens {
         return c.sU - sR;
     }
 
+    /// @dev One `slot0` read, shared by `rho` and `dMark`.
     function _rho(MetaVifi.Currency memory c) private view returns (uint256) {
         (uint160 sqrtPriceX96,,,) = i_core.poolManager().getSlot0(c.vpammKey.toId());
         uint256 priceX96 = Math.mulDiv(sqrtPriceX96, sqrtPriceX96, Q96);
