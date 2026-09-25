@@ -408,17 +408,27 @@ contract VarqTest is ForkFixture {
     }
 
     /// @dev D110 on the OTC leg: a reverse fill pays out of idle USDC too, and reverts when it is
-    /// short rather than drawing on the venue.
+    /// short rather than drawing on the venue. The Hub is funded past the request, so the whole
+    /// `ftIn` fills OTC and the owed amount is the OTC leg's own `usdcOut`, measured under a
+    /// snapshot from the `OtcFilled` event.
     function test_otcReverse_revertsWhenIdleIsShort() public {
         uint256 ftIn = _expandFor(1_000e6);
+        core.pushToHub(id, 20_000e6); // cap = p * hU / 1e6, well past ftIn at p = P_R / 10
         _armReverse();
-        core.deployIdle(_usdc(address(core)));
-        assertEq(_usdc(address(core)), 0, "not vacuous: nothing idle");
-        uint256 venueBefore = core.aycValue();
 
-        vm.expectPartialRevert(MetaVifi.InsufficientIdle.selector);
+        uint256 snap = vm.snapshotState();
+        vm.recordLogs();
         caller.contract_(id, -int256(ftIn), alice);
-        assertEq(core.aycValue(), venueBefore, "the venue was not touched");
+        (uint256 filled, uint256 otcUsdc) = _otcFill(vm.getRecordedLogs());
+        vm.revertToState(snap);
+        assertEq(filled, ftIn, "not vacuous: the whole request fills OTC");
+        assertGt(otcUsdc, 0, "and the OTC leg owes real dollars");
+
+        core.deployIdle(_usdc(address(core)));
+        assertEq(_usdc(address(core)), 0, "nothing idle");
+
+        vm.expectRevert(abi.encodeWithSelector(MetaVifi.InsufficientIdle.selector, 0, otcUsdc));
+        caller.contract_(id, -int256(ftIn), alice);
     }
 
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
