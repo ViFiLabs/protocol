@@ -81,7 +81,6 @@ contract AycTest is ForkFixture {
         meta = _deployCore();
         // `lp` stands in for the Task-9 float strategy, as `Genesis.t.sol` binds it.
         meta.setFloatStrategy(lp);
-        meta.setRouter(router);
         adapter = new SusdsAdapter(address(meta), MAX_GAIN_BPS, MAX_PREMIUM_BPS);
         meta.setAdapter(address(adapter));
         factory = new ViFiFactory(meta, MAX_GAMMA);
@@ -223,7 +222,7 @@ contract AycTest is ForkFixture {
     }
 
     /// @dev The venue custodies real dollars, so the pointer takes the same deployer gate
-    /// `setFactory` and `setRouter` take: an address that can re-point it can strand every
+    /// `setFactory` takes: an address that can re-point it can strand every
     /// deployed dollar at the old venue.
     function test_setAdapter_revertsForAnUnappointedCaller() public {
         MetaVifi fresh = _deployCore();

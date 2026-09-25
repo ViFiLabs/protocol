@@ -8,7 +8,7 @@ import {MetaVifi} from "src/MetaVifi.sol";
 import {MetaVifiHarness} from "./MetaVifiHarness.sol";
 import {ERC4626Adapter} from "src/ERC4626Adapter.sol";
 import {ViFiFactory} from "src/ViFiFactory.sol";
-import {ViFiRouter} from "src/ViFiRouter.sol";
+import {TestSwapper} from "./TestSwapper.sol";
 import {VifiKeeper} from "src/VifiKeeper.sol";
 import {SSAMMHook} from "src/SSAMMHook.sol";
 import {ChainlinkRateSource} from "src/ChainlinkRateSource.sol";
@@ -242,7 +242,7 @@ contract TerminationTest is ForkFixture {
     MetaVifiHarness internal meta;
     ERC4626Adapter internal adapter;
     ViFiFactory internal factory;
-    ViFiRouter internal router;
+    TestSwapper internal router;
     SSAMMHook internal hook;
     address internal rateSource;
 
@@ -256,8 +256,7 @@ contract TerminationTest is ForkFixture {
         factory = new ViFiFactory(meta, MAX_GAMMA);
         meta.setFactory(address(factory));
         _deployKeeper(meta, factory);
-        router = new ViFiRouter(Addresses.POOL_MANAGER, address(meta));
-        meta.setRouter(address(router));
+        router = new TestSwapper(Addresses.POOL_MANAGER, address(meta));
     }
 
     /*  fixture  */
@@ -380,16 +379,13 @@ contract TerminationTest is ForkFixture {
         _expansion(id, usdcIn, makeAddr("feePayer"));
     }
 
-    /// @dev `Contraction.t.sol`'s `_expansion`: drives the mint as the bound router would, so a
+    /// @dev `Contraction.t.sol`'s `_expansion`: drives the mint through the swapper, so a
     /// HOLDER ends up with vFiat in their own hands. The claim tests need that and nothing else in
     /// this suite produces it -- `_seed` hands the Issuer's whole `W_F` to the G-book, and
     /// `_mintWithFee` mints into the PARKED books, which are the protocol's own.
     function _expansion(bytes32 id, uint256 usdcIn, address to) internal returns (uint256 ftOut) {
         fundUSDC(address(router), usdcIn);
-        vm.startPrank(address(router));
-        IERC20(Addresses.USDC).approve(address(meta), usdcIn);
-        ftOut = meta.expansion(id, usdcIn, to);
-        vm.stopPrank();
+        ftOut = router.expansion(id, usdcIn, to);
     }
 
     /// @dev A CLOSED currency with a real holder standing outside it, which is the only state a
@@ -406,17 +402,13 @@ contract TerminationTest is ForkFixture {
         assertTrue(meta.currency(id).terminated, "and the venue it is owed by is closed");
     }
 
-    /// @dev `Contraction.t.sol`'s `_contraction`: drives the exit as the bound router would,
-    /// funding the router with the holder's fiat and approving the core exactly as production's
-    /// `fiatToUsdc` leg does.
+    /// @dev `Contraction.t.sol`'s `_contraction`: moves the holder's fiat onto the swapper, which
+    /// pays it through the callback inside its lock.
     function _contraction(bytes32 id, address holder, uint256 exitF, address to) internal returns (uint256 usdcOut) {
         MetaVifi.Currency memory c = meta.currency(id);
         vm.prank(holder);
         IERC20(address(c.ft)).transfer(address(router), exitF);
-        vm.prank(address(router));
-        IERC20(address(c.ft)).approve(address(meta), exitF);
-        vm.prank(address(router));
-        usdcOut = meta.contraction(id, exitF, to);
+        usdcOut = router.contraction(id, exitF, to);
     }
 
     /// @dev `Impairment.t.sol`'s `_seed`: the Issuer hands its whole `W_F` back through the
@@ -2011,13 +2003,19 @@ contract TerminationTest is ForkFixture {
     /// @dev IT TAKES TWO CURRENCIES TO GET THIS FAR, and the reason is the guard rather than the
     /// arithmetic -- see `test_terminate_refusesADrainedVfeThatIsAloneInTheRegistry` for the
     /// other half of the same measurement.
+    /// @dev The wei a drained holder keeps back from the full exit: the `Delta^ref_F` the exit
+    /// refunded before D111 swept it to `Z_F`, measured at 449,146 on this fixture.
+    uint256 internal constant DRAINED_KEEP = 449_146;
+
     function test_terminate_closesACurrencyWhoseCirculatingFiatIsAllButGone() public {
         bytes32 drained = _openCurrency(ZETA_HALF, "WFX");
         MetaVifi.Currency memory a = meta.currency(drained);
         uint256 reserveAtGenesis = Math.mulDiv(a.ft.balanceOf(issuer), 1e18, _pR(meta, drained));
         assertGt(reserveAtGenesis, 1e22, "not vacuous: the senior reserve starts at W_F/P_R, ten thousand R");
 
-        _contraction(drained, issuer, a.ft.balanceOf(issuer), issuer);
+        // The holder keeps back the residue the exit used to refund. Since D111 the exit's own
+        // leftover sweeps to `Z_F`, so a full exit would leave the holder exactly zero.
+        _contraction(drained, issuer, a.ft.balanceOf(issuer) - DRAINED_KEEP, issuer);
         uint256 wF = a.ft.balanceOf(issuer);
         assertLt(wF, 2 * _pR(meta, drained), "one ordinary exit put W_F under the pool dust's own worth in fiat");
         assertGt(wF, 0, "and it is a real state, not a contrived zero");
@@ -2172,9 +2170,8 @@ contract TerminationTest is ForkFixture {
     function test_expansion_refusesATerminatedVfe() public {
         bytes32 id = _terminated();
 
-        vm.prank(address(router));
         vm.expectRevert(abi.encodeWithSelector(MetaVifi.CurrencyTerminated.selector, id));
-        meta.expansion(id, MINT_IN, address(this));
+        router.expansion(id, MINT_IN, address(this));
     }
 
     /// @dev The exit door, and the one refusal with a consequence worth stating: a holder's money
@@ -2185,9 +2182,8 @@ contract TerminationTest is ForkFixture {
     function test_contraction_refusesATerminatedVfe() public {
         bytes32 id = _terminated();
 
-        vm.prank(address(router));
         vm.expectRevert(abi.encodeWithSelector(MetaVifi.CurrencyTerminated.selector, id));
-        meta.contraction(id, 1e18, address(this));
+        router.contraction(id, 1e18, address(this));
     }
 
     /// @dev Canon's float leg `A_U -> H_U` (`:417`; `:419` is P5, which the constant above

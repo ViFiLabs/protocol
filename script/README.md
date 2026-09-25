@@ -48,7 +48,6 @@ one more table.
 | 3 | Enrol AYC | `02_EnrollAYC.s.sol` | both | `ERC4626Adapter`, bound once and permanently |
 | 4 | Create currency | `03_CreateCurrency.s.sol` | both | FT, RT, both pools, vpAMM position, Issuer `W_F` |
 | 5 | Issuer leg | Makefile `seed-ssamm-leg` (cast sends) | both | genesis Guarantor shares |
-| 6 | The router | `01_Router.s.sol` | both | `ViFiRouter`, bound one-shot; unlocks the user routes |
 | 7 | The lens | `04_Lens.s.sol` | both | `ViFiLens`, the named read layer over the live core |
 
 Step 0 has no mainnet counterpart. Steps 1 to 7 run on both chains; the only per-chain inputs are
@@ -68,8 +67,8 @@ step lists.
    (`"script broadcaster is not governance admin"`).
 
    The later steps call doors that belong to other roles but check the signer only against
-   `[owner].address`: `setAdapter` (step 3) and `createCurrency` (step 4) are the Curator's, and
-   `setRouter` (step 6) is the Admin's. They work only because the committed `config.toml`
+   `[owner].address`: `setAdapter` (step 3) and `createCurrency` (step 4) are the Curator's.
+   They work only because the committed `config.toml`
    appoints one address to every role (caveat 7 in `DESIGN-governance.md`). They also call the
    Curator's doors directly, so they need `[governance.delays].curator = 0`. A Curator with a
    delay is refused (`NotAuthorized`) and has to `schedule` then `execute` through
@@ -242,24 +241,6 @@ at the `mint-rwa-fiat` step above.
 `mint-rwa-fiat` is testnet-only: it calls the mock's open `mint`. On mainnet the Issuer funds the
 leg from their own cNGN balance, and no target mints for them.
 
-## Step 6, the router
-
-```
-make deploy-router-simulate CORE=<MetaVifi> CHAIN_ID=84532
-make deploy-router          CORE=<MetaVifi> CHAIN_ID=84532
-```
-
-Deploys `ViFiRouter` and calls the one-shot, Admin-gated `MetaVifi.setRouter` in the same
-broadcast, so the signer must be the Admin (see Prerequisites). It can run any time after step 1
-and is independent of steps 2 to 5, but it is the only door for user flows: `expansion` and
-`contraction` are `onlyRouter`, so until it is bound nothing can mint or exit and `usdcToFiat` /
-`fiatToUsdc` are unreachable.
-
-No per-currency wiring follows it. The core approves the router inside each `expansion` and
-`contraction` (`src/MetaVifi.sol:1056`, `:1181`), so a currency created before the router existed
-works as soon as the binding lands. The routes themselves are permissionless: a test round trip is
-one `cast send` each way, with `minFiatOut` / `minUsdcOut` as the only caller-chosen bounds.
-
 ## Step 7, the read lens
 
 ```
@@ -312,26 +293,10 @@ against the deployed Sepolia system on a fork.
 
 ## Post-deployment smoke test
 
-After a currency's book is seeded, exercise both routes once with a small amount and record the
-result in `deployments/<chainId>.md`'s round-trip table. It proves the router, the vpAMM and the
-ssAMM are wired for that currency, end to end.
-
-```
-RPC=<rpc-url>; OWNER=<signer>; ROUTER=<ViFiRouter>
-USDC=<the escrow asset>; RWA=<the currency's rwaFiat>; ID=<currency id>
-MAX=0xffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff
-
-cast send $USDC  "approve(address,uint256)" $ROUTER $MAX --account vifi --rpc-url $RPC
-cast call $ROUTER "usdcToFiat(bytes32,uint256,uint256,address)(uint256)" $ID 500000000 0 $OWNER --from $OWNER --rpc-url $RPC   # reads fiatOut
-cast send $ROUTER "usdcToFiat(bytes32,uint256,uint256,address)" $ID 500000000 0 $OWNER --account vifi --rpc-url $RPC
-cast send $RWA   "approve(address,uint256)" $ROUTER $MAX --account vifi --rpc-url $RPC
-cast send $ROUTER "fiatToUsdc(bytes32,uint256,uint256,address)" $ID <fiatOut> 0 $OWNER --account vifi --rpc-url $RPC
-```
-
-`500000000` is 500 USDC at 6 dp and `0` is the output floor, which a real run replaces with a
-bound. The exit returns `500000000` less the ssAMM's and the exit's own rounding, one raw unit on
-the deployments here. The USDC approve is once per chain; each currency needs its own two
-approvals (its `rwaFiat`, and the FT is pulled by the core, not the router).
+There is no deployed swap entry to smoke-test yet. `expansion` and `contraction` are permissionless
+and run inside the caller's own v4 lock, paying through `IVarqCallback` (D105). The VARQ pool that
+lets a stock Universal Router walk the two-hop route lands with the VARQ hook, and this section is
+rewritten with it.
 
 ## Rented against mocked
 

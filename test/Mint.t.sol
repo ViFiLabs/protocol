@@ -35,10 +35,8 @@ contract MintTest is ForkFixture {
 
     /// @dev A dedicated actor, and deliberately NOT `lp`: `lp` is this fixture's float
     /// strategy, and one address wearing both hats would blur which balance a mint funded
-    /// through this harness actually came from. It is also the address `setRouter` binds
-    /// below, which `test_setRouter_*` and `test_expansion_revertsWhileTheRouterIsUnbound`
-    /// exercise against -- `exposed_mint` itself is deliberately ungated (see
-    /// `MetaVifiHarness`), so calling it is not what proves the router gate here.
+    /// through this harness actually came from. Named for the role it used to play; it is only
+    /// a funded caller now (`exposed_mint` pulls the USDC from it).
     address internal router = makeAddr("router");
 
     // The float the LP funds, and the provision the currency is constructed with. Sized so
@@ -81,18 +79,9 @@ contract MintTest is ForkFixture {
         // `lp` stands in for the Task-9 float strategy, as `Genesis.t.sol` binds it: the
         // provision is drawn out of the float, so the float has to be fillable.
         meta.setFloatStrategy(lp);
-        meta.setRouter(router);
         factory = new ViFiFactory(meta, MAX_GAMMA);
         meta.setFactory(address(factory));
         _deployKeeper(meta, factory);
-    }
-
-    /// @dev The hook's permissions are the bottom 14 bits of its address, so it can only be
-    /// deployed at a mined CREATE2 salt -- the same routine `Genesis.t.sol` uses.
-    /// @dev A fresh, unbound core -- what the pointer guards below need, since setUp's bind
-    /// is once-only. Mirrors `Float.t.sol`'s `_deployCore`.
-    function _deployCore() internal returns (MetaVifi) {
-        return _deployGovernedCore(RR_MAX);
     }
 
     /// @dev Fills the float through the bound strategy, the only route into aU.
@@ -532,55 +521,5 @@ contract MintTest is ForkFixture {
         vm.expectRevert(abi.encodeWithSelector(MetaVifi.UnknownCurrency.selector, id));
         meta.exposed_mint(id, MINT_IN);
         vm.stopPrank();
-    }
-
-    /// @notice `onlyRouter` fires before the body even runs, so an id nothing has ever
-    /// registered still reverts `NotRouter` rather than `UnknownCurrency` -- the modifier's
-    /// own claim, and the state one step earlier than `test_expansion_refusesANonRouterCaller`
-    /// (`Expansion.t.sol`): here the router was never bound at all.
-    /// @dev Driven through `expansion`, NOT the harness's `exposed_mint` -- the harness
-    /// deliberately does not replicate this gate (see `MetaVifiHarness`), being a wrapper
-    /// for `_mint`'s bare value math rather than a stand-in for the gated production route.
-    /// `_deployCore` returns a plain `MetaVifi` because this test never needs the harness.
-    function test_expansion_revertsWhileTheRouterIsUnbound() public {
-        MetaVifi unbound = _deployCore();
-        assertEq(unbound.router(), address(0), "no router bound yet");
-        vm.expectRevert(MetaVifi.NotRouter.selector);
-        unbound.expansion(keccak256("NGN"), MINT_IN, address(this));
-    }
-
-    /// @dev Only the address that deployed the core may bind the router -- not an arbitrary
-    /// caller. Mirrors `setFactory`/`setFloatStrategy` exactly.
-    function test_setRouter_revertsForAnUnappointedCaller() public {
-        MetaVifi unbound = _deployCore();
-        vm.prank(lp);
-        vm.expectRevert(abi.encodeWithSelector(MetaVifi.NotAuthorized.selector, lp, MetaVifi.setRouter.selector));
-        unbound.setRouter(router);
-    }
-
-    /// @dev Binding to the zero address would leave `router` indistinguishable from "never
-    /// bound", permanently disabling the mint -- worth a guard because, unlike an
-    /// address(this) default, this address is operator-supplied.
-    function test_setRouter_revertsOnZeroAddress() public {
-        MetaVifi unbound = _deployCore();
-        vm.expectRevert(MetaVifi.ZeroRouter.selector);
-        unbound.setRouter(address(0));
-    }
-
-    /// @dev setUp already bound the router once; a second bind, even to a different address
-    /// and even from the deployer itself, must be refused. The router is the only address
-    /// that can mint claims against escrow, so nothing may re-point it afterwards.
-    function test_setRouter_revertsIfAlreadyBound() public {
-        vm.expectRevert(MetaVifi.RouterAlreadySet.selector);
-        meta.setRouter(makeAddr("otherRouter"));
-    }
-
-    /// @dev The happy path the three guards above protect: the deployer binds once, and the
-    /// pointer reads back.
-    function test_setRouter_bindsOnce() public {
-        MetaVifi unbound = _deployCore();
-        address fresh = makeAddr("freshRouter");
-        unbound.setRouter(fresh);
-        assertEq(unbound.router(), fresh, "router pointer bound");
     }
 }

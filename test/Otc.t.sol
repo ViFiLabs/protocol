@@ -9,7 +9,7 @@ import {GenesisMath} from "src/GenesisMath.sol";
 import {Vm} from "@forge-std/Vm.sol";
 import {MetaVifi, USDC_TO_WAD} from "src/MetaVifi.sol";
 import {ViFiFactory} from "src/ViFiFactory.sol";
-import {ViFiRouter} from "src/ViFiRouter.sol";
+import {TestSwapper} from "./TestSwapper.sol";
 import {SSAMMHook} from "src/SSAMMHook.sol";
 import {IMetaVifi} from "src/interfaces/IMetaVifi.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
@@ -19,12 +19,12 @@ import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
 /// rows on a strict, direction-aware trigger, prices at the effective FMR, and never takes a
 /// parked book below its genesis-measured floor. No mode, no declaration, no Allocator-callable
 /// fill: the branch chooses.
-/// @dev The entries are `onlyRouter`, so most tests drive them as the bound router and read the
-/// books afterwards; the permissionless end-to-end test goes through the router's own user door.
+/// @dev The entries run inside a lock, so most tests drive them through a `TestSwapper` and read the
+/// books afterwards; the end-to-end test goes through the swapper's composed user route.
 contract OtcTest is ForkFixture {
     MetaVifi internal meta;
     ViFiFactory internal factory;
-    ViFiRouter internal router;
+    TestSwapper internal router;
     SSAMMHook internal hook;
     address internal rateSource;
 
@@ -47,9 +47,8 @@ contract OtcTest is ForkFixture {
         super.setUp();
         rateSource = address(new ChainlinkRateSource(Addresses.NGN_USD_FEED, ORACLE_MAX_AGE));
         meta = _deployGovernedCore(RR_MAX);
-        router = new ViFiRouter(Addresses.POOL_MANAGER, address(meta));
+        router = new TestSwapper(Addresses.POOL_MANAGER, address(meta));
         meta.setFloatStrategy(lp);
-        meta.setRouter(address(router));
         factory = new ViFiFactory(meta, MAX_GAMMA);
         meta.setFactory(address(factory));
         _deployKeeper(meta, factory);
@@ -58,7 +57,7 @@ contract OtcTest is ForkFixture {
         _seed(id);
     }
 
-    /// @dev The Issuer's stable leg, so the ssAMM has reserves: the router's tail sells the fiat a
+    /// @dev The Issuer's stable leg, so the ssAMM has reserves: the route's tail sells the fiat a
     /// fill delivers into that pool, and an unseeded venue cannot price it.
     function _seed(bytes32 ccy) internal {
         MetaVifi.Currency memory c = meta.currency(ccy);
@@ -127,24 +126,15 @@ contract OtcTest is ForkFixture {
         return GenesisMath.construct(c.provision * USDC_TO_WAD, c.genesisOr, c.premium, c.buffer).zF;
     }
 
-    /// @dev Funds the bound router and has it call an entry, which is exactly the shape the user
-    /// door produces: the router holds the input leg and is the caller the core sees.
+    /// @dev Funds the swapper and has it call an entry inside its lock: the swapper holds the
+    /// input leg, pays it through the callback, and is the caller the core sees.
     function _asRouter(bytes32 ccy, uint256 amountIn, address to, bool forwardEntry) internal returns (uint256 out) {
         if (forwardEntry) {
             fundUSDC(address(router), amountIn);
-            vm.prank(address(router));
-            IERC20(Addresses.USDC).approve(address(meta), amountIn);
-            vm.prank(address(router));
-            out = meta.expansion(ccy, amountIn, to);
+            out = router.expansion(ccy, amountIn, to);
         } else {
-            // The token is resolved BEFORE the prank: `meta.currency(...)` is a call, and a prank
-            // is consumed by the next call whatever it is.
-            IERC20 ft = IERC20(address(meta.currency(ccy).ft));
-            deal(address(ft), address(router), amountIn);
-            vm.prank(address(router));
-            ft.approve(address(meta), amountIn);
-            vm.prank(address(router));
-            out = meta.contraction(ccy, amountIn, to);
+            deal(address(meta.currency(ccy).ft), address(router), amountIn);
+            out = router.contraction(ccy, amountIn, to);
         }
     }
 
@@ -230,9 +220,10 @@ contract OtcTest is ForkFixture {
         assertEq(_pR(meta, id), _pR(meta, id), "and the rate is unmoved");
     }
 
-    /// @dev The floor binds the sell-down: a request past it partial-fills, refunds the rest, and
-    /// the post-operation invariant holds.
-    function test_forward_stopsAtTheGenesisFloorAndRefunds() public {
+    /// @dev The floor binds the sell-down: a request past it partial-fills at the cap, and the rest
+    /// runs through ordinary expansion in the same call (D119). The whole input is taken, nothing
+    /// is refunded, and the floor holds.
+    function test_forward_stopsAtTheGenesisFloorAndExpandsTheRest() public {
         meta.setOtcPremiumLimit(id, 1e21);
         meta.setOtcFloors(id, FLOOR_F25, 0);
 
@@ -246,21 +237,32 @@ contract OtcTest is ForkFixture {
         uint256 slack = p / 1e6;
         backed = backed > slack ? backed - slack : 0;
         uint256 cap = Math.mulDiv(Math.mulDiv(backed, 1e18, p), 1e18, 1e18 - meta.currency(id).gamma) / USDC_TO_WAD;
-
-        // Far past the book, so the cap decides.
-        uint256 huge = 10 * PROVISION;
         assertGt(cap, 0, "the book above the floor can pay");
-        assertLt(cap, huge, "and the request is past it");
 
-        fundUSDC(address(router), huge);
-        vm.prank(address(router));
-        IERC20(Addresses.USDC).approve(address(meta), huge);
-        uint256 routerBefore = IERC20(Addresses.USDC).balanceOf(address(router));
-        vm.prank(address(router));
-        uint256 fiatOut = meta.expansion(id, huge, user);
+        uint256 request = cap + 1_000e6; // past the book, so the cap decides the OTC leg
+        uint256 supplyBefore = meta.currency(id).ft.totalSupply();
+        fundUSDC(address(router), request);
+        vm.recordLogs();
+        uint256 fiatOut = router.expansion(id, request, user);
 
-        assertEq(fiatOut, Math.mulDiv(cap * USDC_TO_WAD, p, 1e18), "the cap sized the fill");
-        assertEq(routerBefore - IERC20(Addresses.USDC).balanceOf(address(router)), cap, "the fill took the cap");
+        uint256 otcFiat = Math.mulDiv(cap * USDC_TO_WAD, p, 1e18);
+        Vm.Log[] memory logs = vm.getRecordedLogs();
+        bytes32 topic = keccak256("OtcFilled(bytes32,bool,address,uint256,uint256,uint256,uint256,uint256)");
+        bool seen;
+        for (uint256 i = 0; i < logs.length; i++) {
+            if (logs[i].topics.length > 0 && logs[i].topics[0] == topic) {
+                (, uint256 amountIn, uint256 filled, uint256 moved,) =
+                    abi.decode(logs[i].data, (uint256, uint256, uint256, uint256, uint256));
+                assertEq(amountIn, request, "the event carries the whole request");
+                assertEq(filled, cap, "the cap sized the fill");
+                assertEq(moved, otcFiat, "at the FMR");
+                seen = true;
+            }
+        }
+        assertTrue(seen, "the OTC leg fired");
+        assertGt(fiatOut, otcFiat, "one output: the fill plus the expansion of the rest");
+        assertGt(meta.currency(id).ft.totalSupply(), supplyBefore, "the rest minted through expansion");
+        assertEq(IERC20(Addresses.USDC).balanceOf(address(router)), 0, "the whole input was taken, none refunded");
         assertGe(meta.currency(id).zF, floorLevel, "the floor held");
     }
 

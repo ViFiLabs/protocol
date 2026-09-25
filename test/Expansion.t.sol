@@ -5,7 +5,7 @@ import {ForkFixture} from "./ForkFixture.sol";
 import {Addresses} from "src/Addresses.sol";
 import {MetaVifi} from "src/MetaVifi.sol";
 import {ViFiFactory} from "src/ViFiFactory.sol";
-import {ViFiRouter} from "src/ViFiRouter.sol";
+import {TestSwapper} from "./TestSwapper.sol";
 import {SSAMMHook} from "src/SSAMMHook.sol";
 import {ChainlinkRateSource} from "src/ChainlinkRateSource.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
@@ -18,18 +18,16 @@ import {HookMiner} from "v4-periphery/test/shared/HookMiner.sol";
 /// composed mint-and-swap route. Delivers the
 /// user everything canon's expansion produces: the mint leg's fiat plus the forward-swap
 /// proceeds of the mint leg's redemption tokens, in one call.
-/// @dev The fixture is `Router.t.sol`'s: a REAL `ViFiRouter` bound where `Mint.t.sol` uses
-/// `makeAddr("router")`, since `expansion` calls into it synchronously. Every test
-/// below drives `expansion` the way the real router will -- funded and approved as
-/// `address(router)`, via `_expansion`.
+/// @dev Every test drives `expansion` through a `TestSwapper`, which holds the lock the core's
+/// vpAMM swap needs and pays the USDC in `varqCallback`, via `_expansion`.
 contract ExpansionTest is ForkFixture {
     MetaVifi internal meta;
     ViFiFactory internal factory;
     SSAMMHook internal hook;
-    ViFiRouter internal router;
+    TestSwapper internal router;
     address internal rateSource;
 
-    // Mirrors Mint.t.sol / Router.t.sol's genesis sizing exactly -- the fixture that
+    // Mirrors Mint.t.sol's genesis sizing exactly: the fixture that
     // proved this currency's registration, mint and swap paths, reused rather than
     // re-derived.
     uint256 internal constant GENESIS_FLOAT = 100_000e6;
@@ -46,9 +44,8 @@ contract ExpansionTest is ForkFixture {
         super.setUp();
         rateSource = address(new ChainlinkRateSource(Addresses.NGN_USD_FEED, ORACLE_MAX_AGE));
         meta = _deployGovernedCore(RR_MAX);
-        router = new ViFiRouter(Addresses.POOL_MANAGER, address(meta));
+        router = new TestSwapper(Addresses.POOL_MANAGER, address(meta));
         meta.setFloatStrategy(lp);
-        meta.setRouter(address(router));
         factory = new ViFiFactory(meta, MAX_GAMMA);
         meta.setFactory(address(factory));
         _deployKeeper(meta, factory);
@@ -89,15 +86,11 @@ contract ExpansionTest is ForkFixture {
         );
     }
 
-    /// @dev Drives `expansion` as the bound router would -- funded and approved as
-    /// `address(router)`, the only address `onlyRouter` accepts, mirroring
-    /// `RouterTest._mintOntoCore` / `MintTest._mint` exactly.
+    /// @dev Drives `expansion` inside the swapper's lock: the swapper holds `usdcIn` and pays it
+    /// through the callback.
     function _expansion(bytes32 id, uint256 usdcIn, address to) internal returns (uint256 ftOut) {
         fundUSDC(address(router), usdcIn);
-        vm.startPrank(address(router));
-        IERC20(Addresses.USDC).approve(address(meta), usdcIn);
-        ftOut = meta.expansion(id, usdcIn, to);
-        vm.stopPrank();
+        ftOut = router.expansion(id, usdcIn, to);
     }
 
     /// @dev The mint leg alone, `Delta_F = usdcIn * O_R`, computed independently of
@@ -258,21 +251,5 @@ contract ExpansionTest is ForkFixture {
         assertApproxEqAbs(
             measuredDelta, predictedDelta, 2, "navL rises by exactly the dollars in less the rise in NAV_U (Prop 8)"
         );
-    }
-
-    /// @notice `onlyRouter` refuses a caller that is not the bound router, by the named
-    /// selector -- this is now the only coverage of that case for the mint leg: the
-    /// `test_split_revertsIfNotRouter` this used to mirror tested `split`
-    /// itself, which no longer exists; `Mint.t.sol`'s harness deliberately does not
-    /// replicate the gate (it exists to reach `_mint`'s bare value math), so this is where
-    /// the property lives now.
-    function test_expansion_refusesANonRouterCaller() public {
-        bytes32 id = _createNgn();
-        fundUSDC(lp, EXPAND_IN);
-        vm.startPrank(lp); // the float strategy, and not the router
-        IERC20(Addresses.USDC).approve(address(meta), EXPAND_IN);
-        vm.expectRevert(MetaVifi.NotRouter.selector);
-        meta.expansion(id, EXPAND_IN, lp);
-        vm.stopPrank();
     }
 }

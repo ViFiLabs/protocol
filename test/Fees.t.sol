@@ -121,15 +121,10 @@ contract FeesTest is RouteTest {
         );
     }
 
-    /// @dev Drives `expansion` as the bound router would -- funded and approved as
-    /// `address(router)`, the only address `onlyRouter` accepts. `ExpansionTest._expansion`'s
-    /// own routine.
+    /// @dev Drives `expansion` inside the swapper's lock, `ExpansionTest._expansion`'s own routine.
     function _expansion(bytes32 id, uint256 usdcIn, address to) internal returns (uint256 ftOut) {
         fundUSDC(address(router), usdcIn);
-        vm.startPrank(address(router));
-        IERC20(Addresses.USDC).approve(address(meta), usdcIn);
-        ftOut = meta.expansion(id, usdcIn, to);
-        vm.stopPrank();
+        ftOut = router.expansion(id, usdcIn, to);
     }
 
     /// @dev Canon's collected fee for one entry, `Delta^in_U * gamma` (`:303`), derived here
@@ -139,17 +134,13 @@ contract FeesTest is RouteTest {
         return Math.mulDiv(usdcIn, gamma, 1e18);
     }
 
-    /// @dev Drives `contraction` as the bound router would -- `Contraction.t.sol`'s own routine,
-    /// which is the token move a real router has already made by the time the core is called:
-    /// `exitF` sits on the router and the core is approved for it.
+    /// @dev Drives `contraction` inside the swapper's lock, `Contraction.t.sol`'s own routine:
+    /// `exitF` sits on the swapper, which pays it through the callback.
     function _contraction(bytes32 id, address holder, uint256 exitF, address to) internal returns (uint256 usdcOut) {
         MetaVifi.Currency memory c = meta.currency(id);
         vm.prank(holder);
         c.ft.transfer(address(router), exitF);
-        vm.prank(address(router));
-        IERC20(address(c.ft)).approve(address(meta), exitF);
-        vm.prank(address(router));
-        usdcOut = meta.contraction(id, exitF, to);
+        usdcOut = router.contraction(id, exitF, to);
     }
 
     /// @dev One entry and the exit that undoes it, on an already-registered currency, reported

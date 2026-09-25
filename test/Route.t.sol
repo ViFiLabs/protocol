@@ -5,7 +5,7 @@ import {ForkFixture} from "./ForkFixture.sol";
 import {Addresses} from "src/Addresses.sol";
 import {MetaVifi} from "src/MetaVifi.sol";
 import {ViFiFactory} from "src/ViFiFactory.sol";
-import {ViFiRouter} from "src/ViFiRouter.sol";
+import {TestSwapper} from "./TestSwapper.sol";
 import {SSAMMHook} from "src/SSAMMHook.sol";
 import {ERC4626Adapter} from "src/ERC4626Adapter.sol";
 import {SsammMath} from "src/SsammMath.sol";
@@ -17,12 +17,12 @@ import {Hooks} from "v4-core/src/libraries/Hooks.sol";
 import {CustomRevert} from "v4-core/src/libraries/CustomRevert.sol";
 import {HookMiner} from "v4-periphery/test/shared/HookMiner.sol";
 
-/// @notice `ViFiRouter.usdcToFiat`/`fiatToUsdc`, the whole USDC <-> fiat round trip
-/// -- the protocol's only PERMISSIONLESS entry points. `usdcToFiat` composes `MetaVifi.expansion`
+/// @notice `TestSwapper.usdcToFiat`/`fiatToUsdc`, the whole USDC <-> fiat round trip inside one
+/// lock, over the permissionless `expansion`/`contraction`. `usdcToFiat` composes `MetaVifi.expansion`
 /// with a forward ssAMM hop; `fiatToUsdc` the mirror, an ssAMM hop into
 /// `MetaVifi.contraction`.
 /// @dev The fixture is `Contraction.t.sol`'s, extended one step further: a route needs the ssAMM
-/// actually priceable, which none of `Router.t.sol`/`Expansion.t.sol`/`Contraction.t.sol` ever seed
+/// actually priceable, which neither `Expansion.t.sol` nor `Contraction.t.sol` ever seeds
 /// (their vpAMM-only tests do not need it). `_seed` runs the Issuer's real `seedCurrencyStableLeg`
 /// (`Factory.t.sol`'s own pattern) so every currency this file registers opens its ssAMM with
 /// the genesis `W_F` paired against `rwaFiat`.
@@ -44,7 +44,7 @@ contract RouteTest is ForkFixture {
     ERC4626Adapter internal adapter;
     ViFiFactory internal factory;
     SSAMMHook internal hook;
-    ViFiRouter internal router;
+    TestSwapper internal router;
     address internal rateSource;
 
     // Mirrors Expansion.t.sol / Contraction.t.sol's genesis sizing exactly -- the fixture that
@@ -73,9 +73,8 @@ contract RouteTest is ForkFixture {
         super.setUp();
         rateSource = address(new ChainlinkRateSource(Addresses.NGN_USD_FEED, ORACLE_MAX_AGE));
         meta = _deployGovernedCore(RR_MAX);
-        router = new ViFiRouter(Addresses.POOL_MANAGER, address(meta));
+        router = new TestSwapper(Addresses.POOL_MANAGER, address(meta));
         meta.setFloatStrategy(lp);
-        meta.setRouter(address(router));
         factory = new ViFiFactory(meta, MAX_GAMMA);
         meta.setFactory(address(factory));
         _deployKeeper(meta, factory);
@@ -145,32 +144,12 @@ contract RouteTest is ForkFixture {
         vm.stopPrank();
     }
 
-    /// @dev Drives `usdcToFiat` exactly as an end user would -- funded and approved as the
-    /// CALLER, never as the router, unlike every vpAMM-only fixture's `_expansion`. This IS the
-    /// permissionless door; there is no privileged setup step to mirror.
-    /// @notice THE EXIT FUNDED BY LIQUIDATING THE AYC, driven through the PUBLIC ROUTE rather
-    /// than through custody directly. `Contraction.t.sol` already proves
-    /// `contraction -> _fund -> adapter.withdrawExact`; what this adds is that the composed
-    /// `fiatToUsdc` reaches it unchanged, which was previously assumed rather than shown -- this
-    /// suite bound no adapter at all until now.
-    /// @dev NO PRODUCTION CODE WAS NEEDED FOR THIS. `poolManager.unlock` is called at exactly one
-    /// site (`ViFiRouter._swap`), so every swap opens and closes its own lock: the ssAMM hop
-    /// settles, then `contraction`'s vpAMM hop settles, and only then does `_fund` run -- with no
-    /// lock open, exactly as in the custody-level test. The route adds a hop, a call frame and an
-    /// FT approval, none of which touch `_fund`.
-    /// @dev THE DEPLOYMENT IS SIZED OFF THE LIVE IDLE BALANCE, NOT A LITERAL. Every expansion
-    /// above books its USDC into the core as `sU` escrow, so a fixed figure would leave idle
-    /// dollars behind, `_fund` would early-return at `if (idle >= amount)`, and this test would
-    /// pass while exercising nothing. That exact defect has shipped in this repo before; the
-    /// `_idle() == 0` assertion below is what makes the venue the only place the money can
-    /// come from.
-    function test_fiatToUsdc_paysByLiquidatingTheVenue() public {
-        // Sized for two independent limits. PSM3 holds 967,666 sUSDS at the pinned block --
-        // roughly 1.07M USDC of capacity -- so this suite's 1.8M default could never be deployed
-        // in full, and the venue could never become the only source of the payment. And the float
-        // must exceed the provision: `registerCurrency` draws `X_R` and moves the buffer to `hU`,
-        // so at `float == provision` the post-genesis `aU` is exactly zero and the venue's
-        // rounding has nothing to be charged against -- `FrictionExceedsFloat(2, 0)`.
+    /// @notice THE EXIT PAYS FROM IDLE USDC ONLY (D110), driven through the public route. With every
+    /// idle dollar deployed to the venue, `fiatToUsdc` reverts `InsufficientIdle` rather than
+    /// withdrawing from the venue mid-swap, and the venue is untouched.
+    /// @dev THE DEPLOYMENT IS SIZED OFF THE LIVE IDLE BALANCE, NOT A LITERAL, so the venue holds
+    /// every dollar and idle is exactly zero when the exit is asked for.
+    function test_fiatToUsdc_revertsWhenIdleIsShort() public {
         bytes32 id = _createNgnWith(250_000e6, 200_000e6);
         address holder = makeAddr("holder");
         address to = makeAddr("payee");
@@ -178,18 +157,18 @@ contract RouteTest is ForkFixture {
         uint256 fiatIn = _usdcToFiat(id, holder, ROUTE_IN, 0, holder);
 
         meta.deployIdle(_idle());
-        assertEq(_idle(), 0, "every idle dollar is in sUSDS before the exit is asked for");
+        assertEq(_idle(), 0, "every idle dollar is in the venue before the exit is asked for");
         uint256 venueBefore = meta.aycValue();
-        assertGt(venueBefore, 0, "the venue really holds the float");
 
-        uint256 usdcOut = _fiatToUsdc(id, holder, fiatIn, 0, to);
-
-        assertGt(usdcOut, 0, "the route produced a real payment");
-        assertEq(IERC20(Addresses.USDC).balanceOf(to), usdcOut, "and it reached the recipient");
-        assertLt(meta.aycValue(), venueBefore, "the venue position was drawn down to pay it");
+        vm.startPrank(holder);
+        IERC20(Addresses.CNGN).approve(address(router), fiatIn);
+        vm.expectPartialRevert(MetaVifi.InsufficientIdle.selector);
+        router.fiatToUsdc(id, fiatIn, 0, to);
+        vm.stopPrank();
+        assertEq(meta.aycValue(), venueBefore, "the venue was not drawn");
     }
 
-    /// @dev The core's idle USDC -- what `_fund` measures before reaching for the venue.
+    /// @dev The core's idle USDC, which is all a swap may pay out of (D110).
     function _idle() internal view returns (uint256) {
         return IERC20(Addresses.USDC).balanceOf(address(meta));
     }
@@ -282,12 +261,8 @@ contract RouteTest is ForkFixture {
     /// sizing without being wide enough to hide a real leak, which -- since `Z_F` silently
     /// absorbs a wrong burn -- would plausibly cost a meaningful fraction of
     /// the principal, not a few thousand raw units.
-    /// @dev MEASURES THE USDC LEG ONLY, not the user's whole position. `contraction` also
-    /// refunds `Delta^ref_F` (`MetaVifi.sol:1191`) straight to `to` -- measured on this
-    /// fixture: 15,510 wei of NGN (~1e-14 USD), economically nil, but real value this
-    /// assertion does not count. The test's conclusion ("the user ends with LESS") still
-    /// holds regardless, since 15,510 wei of FT is not going to reverse a 1-raw-unit USDC
-    /// shortfall, but the claim is over one asset, not the whole round trip.
+    /// @dev THE USDC LEG IS THE USER'S WHOLE POSITION. `contraction` sweeps `Delta^ref_F` to
+    /// `Z_F` rather than refunding it (D111), so the user ends holding USDC alone.
     function test_roundTrip_returnsLessThanItTook() public {
         bytes32 id = _createNgn();
         address user = makeAddr("user");
@@ -382,8 +357,7 @@ contract RouteTest is ForkFixture {
     /// route by the named selector, with the achieved amount and the bound both pinned.
     /// @dev The achievable amount is discovered by executing the route once against a
     /// snapshot and reverting the state, then replaying it for real against a bound pinned to
-    /// that result -- `Router.t.sol`'s own `test_swapFForRExactOut_refusesAboveMaxFIn`
-    /// pattern, so the assertion is the pool's own number, not one hardcoded here.
+    /// that result, so the assertion is the pool's own number, not one hardcoded here.
     /// @dev Production change this catches: deleting the `fiatOut < minFiatOut` check (proven
     /// by mutation, Step 5) -- the call would succeed and return `achieved` instead of
     /// reverting.
@@ -401,7 +375,7 @@ contract RouteTest is ForkFixture {
 
         uint256 tooHigh = achieved + 1;
         vm.prank(user);
-        vm.expectRevert(abi.encodeWithSelector(ViFiRouter.SlippageExceeded.selector, achieved, tooHigh));
+        vm.expectRevert(abi.encodeWithSelector(TestSwapper.SlippageExceeded.selector, achieved, tooHigh));
         router.usdcToFiat(id, ROUTE_IN, tooHigh, user);
     }
 
@@ -422,64 +396,17 @@ contract RouteTest is ForkFixture {
 
         uint256 tooHigh = achieved + 1;
         vm.prank(user);
-        vm.expectRevert(abi.encodeWithSelector(ViFiRouter.SlippageExceeded.selector, achieved, tooHigh));
+        vm.expectRevert(abi.encodeWithSelector(TestSwapper.SlippageExceeded.selector, achieved, tooHigh));
         router.fiatToUsdc(id, fiatIn, tooHigh, user);
     }
 
-    /// @notice FRE-PI's R step: a zero `usdcIn` is refused by name rather than left to
-    /// whatever `expansion`'s own internal vpAMM swap would have said about it.
-    /// @dev Production change this catches: deleting the `usdcIn == 0` check surfaces v4's
-    /// generic `SwapAmountCannotBeZero` instead (measured, guard removed) -- deep inside
-    /// `expansion`'s own vpAMM leg, after this function's pull-and-approve has already run.
+    /// @notice A zero input is refused by the core by name (`ZeroAmount`), before any leg runs.
     function test_usdcToFiat_refusesZeroAmountIn() public {
         bytes32 id = _createNgn();
         address user = makeAddr("user");
-        vm.expectRevert(ViFiRouter.ZeroAmountIn.selector);
+        vm.expectRevert(MetaVifi.ZeroAmount.selector);
         vm.prank(user);
         router.usdcToFiat(id, 0, 0, user);
-    }
-
-    /// @notice FRE-PI's R step: a zero recipient is refused by name up front rather than
-    /// surfacing as `rwaFiat`'s own zero-address revert on the final transfer.
-    /// @dev Production change this catches: deleting the `to == address(0)` check surfaces
-    /// cNGN's own string revert instead (measured, guard removed) -- after the USDC pull,
-    /// the mint and the ssAMM swap have already run.
-    function test_usdcToFiat_refusesZeroRecipient() public {
-        bytes32 id = _createNgn();
-        address user = makeAddr("user");
-        fundUSDC(user, ROUTE_IN);
-        vm.prank(user);
-        IERC20(Addresses.USDC).approve(address(router), ROUTE_IN);
-        vm.expectRevert(ViFiRouter.ZeroRecipient.selector);
-        vm.prank(user);
-        router.usdcToFiat(id, ROUTE_IN, 0, address(0));
-    }
-
-    /// @notice The mirror on the exit leg.
-    /// @dev Production change this catches: deleting the `fiatIn == 0` check surfaces v4's
-    /// generic `SwapAmountCannotBeZero` instead (measured, guard removed), from this
-    /// function's OWN ssAMM swap.
-    function test_fiatToUsdc_refusesZeroAmountIn() public {
-        bytes32 id = _createNgn();
-        address user = makeAddr("user");
-        vm.expectRevert(ViFiRouter.ZeroAmountIn.selector);
-        vm.prank(user);
-        router.fiatToUsdc(id, 0, 0, user);
-    }
-
-    /// @notice The mirror on the exit leg.
-    /// @dev Production change this catches: deleting the `to == address(0)` check surfaces
-    /// `contraction`'s own `ERC20InvalidReceiver` instead (measured, guard removed), after the
-    /// fiat pull and the ssAMM swap have already run.
-    function test_fiatToUsdc_refusesZeroRecipient() public {
-        bytes32 id = _createNgn();
-        address user = makeAddr("user");
-        uint256 fiatIn = _usdcToFiat(id, user, ROUTE_IN, 0, user);
-        vm.prank(user);
-        IERC20(Addresses.CNGN).approve(address(router), fiatIn);
-        vm.expectRevert(ViFiRouter.ZeroRecipient.selector);
-        vm.prank(user);
-        router.fiatToUsdc(id, fiatIn, 0, address(0));
     }
 
     /// @notice THE ROUTER HOLDS NOTHING AT REST, over the full route: after EACH direction, the

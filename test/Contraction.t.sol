@@ -6,7 +6,8 @@ import {Addresses} from "src/Addresses.sol";
 import {MetaVifi} from "src/MetaVifi.sol";
 import {MetaVifiHarness} from "./MetaVifiHarness.sol";
 import {ViFiFactory} from "src/ViFiFactory.sol";
-import {ViFiRouter} from "src/ViFiRouter.sol";
+import {TestSwapper} from "./TestSwapper.sol";
+import {VarqLib} from "src/lib/VarqLib.sol";
 import {SSAMMHook} from "src/SSAMMHook.sol";
 import {ERC4626Adapter} from "src/ERC4626Adapter.sol";
 import {ChainlinkRateSource} from "src/ChainlinkRateSource.sol";
@@ -38,7 +39,7 @@ contract ContractionTest is ForkFixture {
     MetaVifiHarness internal meta;
     ViFiFactory internal factory;
     SSAMMHook internal hook;
-    ViFiRouter internal router;
+    TestSwapper internal router;
     ERC4626Adapter internal adapter;
     address internal rateSource;
 
@@ -62,9 +63,8 @@ contract ContractionTest is ForkFixture {
         super.setUp();
         rateSource = address(new ChainlinkRateSource(Addresses.NGN_USD_FEED, ORACLE_MAX_AGE));
         meta = _deployGovernedHarness(RR_MAX);
-        router = new ViFiRouter(Addresses.POOL_MANAGER, address(meta));
+        router = new TestSwapper(Addresses.POOL_MANAGER, address(meta));
         meta.setFloatStrategy(lp);
-        meta.setRouter(address(router));
         adapter = new ERC4626Adapter(address(meta), Addresses.USDC, MAX_GAIN_BPS, Addresses.MORPHO_PRIME_USDC);
         meta.setAdapter(address(adapter));
         factory = new ViFiFactory(meta, MAX_GAMMA);
@@ -111,34 +111,26 @@ contract ContractionTest is ForkFixture {
         );
     }
 
-    /// @dev Drives `expansion` as the bound router would, mirroring `Expansion.t.sol`'s `_expansion`
+    /// @dev Drives `expansion` inside the swapper's lock, mirroring `Expansion.t.sol`'s `_expansion`
     /// exactly -- this is how every test below gets a holder with fiat to exit.
     function _expansion(bytes32 id, uint256 usdcIn, address to) internal returns (uint256 ftOut) {
         fundUSDC(address(router), usdcIn);
-        vm.startPrank(address(router));
-        IERC20(Addresses.USDC).approve(address(meta), usdcIn);
-        ftOut = meta.expansion(id, usdcIn, to);
-        vm.stopPrank();
+        ftOut = router.expansion(id, usdcIn, to);
     }
 
-    /// @dev The token move a real router would already have made -- pulled `exitF` off the
-    /// end user -- before ever calling `contraction`: moves it onto the router and approves
-    /// the core for it, mirroring how `_expansion` funds the router with USDC before
-    /// `expansion`'s mint leg (`_mint`) pulls it.
+    /// @dev Moves `exitF` of the holder's FT onto the swapper, which pays it to the core in
+    /// `varqCallback`.
     function _fundRouterWithFt(MetaVifi.Currency memory c, address from, uint256 exitF) internal {
         vm.prank(from);
         c.ft.transfer(address(router), exitF);
-        vm.prank(address(router));
-        IERC20(address(c.ft)).approve(address(meta), exitF);
     }
 
-    /// @dev Drives `contraction` as the bound router would, exactly mirroring `_expansion`'s
-    /// shape for the opposite leg.
+    /// @dev Drives `contraction` inside the swapper's lock, `_expansion`'s shape for the opposite
+    /// leg.
     function _contraction(bytes32 id, address holder, uint256 exitF, address to) internal returns (uint256 usdcOut) {
         MetaVifi.Currency memory c = meta.currency(id);
         _fundRouterWithFt(c, holder, exitF);
-        vm.prank(address(router));
-        usdcOut = meta.contraction(id, exitF, to);
+        usdcOut = router.contraction(id, exitF, to);
     }
 
     function _idle() internal view returns (uint256) {
@@ -220,26 +212,17 @@ contract ContractionTest is ForkFixture {
         assertLt(burned, exitF, "strictly less than the whole exit commitment (the swap leg stayed in supply)");
     }
 
-    /// @notice `Delta^ref_F` is Definition 7's whole point: zero at the mathematical
-    /// optimum -- and whatever fixed point leaves of that zero must be RETURNED to the
-    /// user rather than kept.
+    /// @notice `Delta^ref_F` is Definition 7's whole point: zero at the mathematical optimum, and
+    /// whatever fixed point leaves of that zero sweeps to `Z_F` (D111, canon core-maths `:371`).
+    /// Nothing is refunded to the recipient.
     /// @dev THE TOLERANCE IS `1e8` OF A WAD QUANTITY, NOT "a couple of raw units", and the
-    /// difference is measured, not guessed. `ExitMath.optimalR`'s own floor residue is a
-    /// few hundred wei at most (its docblock: "under 1 wei of WAD" per `mulDiv`/`sqrt`
-    /// step) -- the dominant term is v4's real exact-output swap, whose `fIn` differs from
-    /// the continuous formula `Y_F*optR/(X_R-optR)` by the same Q96 sqrt-price rounding
-    /// `Router.t.sol` measured on a *different* swap (27,992 wei on a ~6.5e22 result,
-    /// 1.53e-13 relative -- that file settled on `1e8` for exactly this reason). Measured
-    /// here on this fixture: a **100,624 wei** refund against `exitF = 6.94e24`, i.e.
-    /// 1.45e-20 relative -- the residue of the SAME v4 mechanism, on a different swap, of
-    /// the same order. `1e8` keeps ~1,000x headroom over that measurement while remaining
-    /// 16 orders of magnitude under `exitF` itself, so a real double-count (which would be
-    /// off by a fraction of `exitF`, not a fraction of a WAD unit) is still caught cold.
-    /// @dev Production change this catches: deleting the refund transfer leaves it stranded
-    /// on `address(meta)` forever, which this test also confirms by checking the core's own
-    /// FT balance is exactly what it was before the call (its unrelated parked `Z_F`), not
-    /// that plus the undelivered refund.
-    function test_contraction_refundsNothingMaterial() public {
+    /// difference is measured, not guessed. The dominant term is v4's real exact-output swap,
+    /// whose `fIn` differs from the continuous formula `Y_F*optR/(X_R-optR)` by Q96 sqrt-price
+    /// rounding. Measured here before D111: a **100,624 wei** leftover against `exitF = 6.94e24`.
+    /// `1e8` keeps ~1,000x headroom over that while staying 16 orders of magnitude under `exitF`.
+    /// @dev Production change this catches: dropping the sweep strands the leftover on the core
+    /// outside `Z_F`, so the core's balance would exceed the book it claims.
+    function test_contraction_sweepsTheLeftoverToZF() public {
         bytes32 id = _createNgn();
         address holder = makeAddr("holder");
         address to = makeAddr("to");
@@ -250,12 +233,13 @@ contract ContractionTest is ForkFixture {
 
         _contraction(id, holder, exitF, to);
 
-        uint256 refund = c.ft.balanceOf(to);
+        uint256 swept = meta.currency(id).zF - zFBefore;
         emit log_named_uint("exitF", exitF);
-        emit log_named_uint("refund (raw WAD units)", refund);
-        assertLe(refund, 1e8, "the refund is negligible relative to exitF -- v4's own rounding, not a bug");
-        assertEq(c.ft.balanceOf(address(meta)), zFBefore, "the refund did not stay behind on the core");
-        assertEq(c.ft.balanceOf(address(router)), 0, "nor did it get paid to the router instead of the user");
+        emit log_named_uint("swept to Z_F (raw WAD units)", swept);
+        assertLe(swept, 1e8, "the leftover is negligible relative to exitF: v4's own rounding, not a bug");
+        assertEq(c.ft.balanceOf(to), 0, "no FT refund to the recipient");
+        assertEq(c.ft.balanceOf(address(meta)), meta.currency(id).zF, "the core holds exactly the book it claims");
+        assertEq(c.ft.balanceOf(address(router)), 0, "and the swapper paid all of it");
     }
 
     /// @notice The R-location invariant, `S_R = X_R + Z_R` (`core-maths.md:150`), asserted
@@ -276,13 +260,11 @@ contract ContractionTest is ForkFixture {
         assertEq(c.rt.balanceOf(address(router)), 0, "the router holds no R at rest");
     }
 
-    /// @notice A contraction succeeds, and pays correctly, while the float is sitting in
-    /// sUSDS. The friction the venue round trip keeps lands on `aU`,
-    /// never on the currency's own escrow.
-    /// @dev Deploys `_idle()`, the LIVE idle balance, rather than a fixed literal: a fixed
-    /// amount under the true idle balance would leave idle USDC behind and make `_fund` a
-    /// no-op, which is exactly the mistake the brief warns already shipped once.
-    function test_contraction_paysWhileTheFloatIsDeployed() public {
+    /// @notice A contraction pays from idle USDC only (D110). With every idle dollar in the venue
+    /// it reverts `InsufficientIdle` rather than withdrawing mid-swap, and the venue is untouched.
+    /// @dev Deploys `_idle()`, the LIVE idle balance, rather than a fixed literal, so idle is
+    /// exactly zero when the exit is asked for.
+    function test_contraction_revertsWhenIdleIsShort() public {
         bytes32 id = _createNgn();
         address holder = makeAddr("holder");
         address to = makeAddr("to");
@@ -291,19 +273,15 @@ contract ContractionTest is ForkFixture {
 
         meta.deployIdle(_idle());
         assertEq(_idle(), 0, "every idle dollar is deployed before the contraction");
+        uint256 venueBefore = meta.aycValue();
+        uint256 expected = _optR(id, exitF) / 1e12;
+        expected -= Math.mulDiv(expected, meta.currency(id).gamma, 1e18);
 
-        uint256 aUBefore = meta.aU();
-        uint256 backingBefore = _idle() + meta.aycValue();
-
-        uint256 usdcOut = _contraction(id, holder, exitF, to);
-
-        assertGt(usdcOut, 0, "the contraction produced a real payment");
-        assertEq(IERC20(Addresses.USDC).balanceOf(to), usdcOut, "and it actually reached the recipient");
-
-        uint256 backingAfter = _idle() + meta.aycValue();
-        uint256 lost = backingBefore - usdcOut - backingAfter;
-        uint256 charged = aUBefore - meta.aU();
-        assertEq(charged, lost, "the float absorbed exactly what the venue's round trip kept, no more");
+        MetaVifi.Currency memory c = meta.currency(id);
+        _fundRouterWithFt(c, holder, exitF);
+        vm.expectRevert(abi.encodeWithSelector(MetaVifi.InsufficientIdle.selector, 0, expected));
+        router.contraction(id, exitF, to);
+        assertEq(meta.aycValue(), venueBefore, "the venue was not drawn");
     }
 
     /// @notice Canon's Proposition 5 (`core-maths.md:361`): every contraction leaves the
@@ -317,17 +295,6 @@ contract ContractionTest is ForkFixture {
         _contraction(id, holder, ftOut / 2, holder);
 
         assertApproxEqAbs(_pR(meta, id), pRBefore, 2, "P_R' = P_R, within fixed-point rounding");
-    }
-
-    /// @notice `onlyRouter` refuses a caller that is not the bound router, by the named
-    /// selector -- `contraction`'s mirror of `test_expansion_refusesANonRouterCaller`. The
-    /// modifier runs before the body, so no FT funding or approval is needed for this
-    /// revert to fire.
-    function test_contraction_refusesANonRouterCaller() public {
-        bytes32 id = _createNgn();
-        vm.prank(lp); // the float strategy, and not the router
-        vm.expectRevert(MetaVifi.NotRouter.selector);
-        meta.contraction(id, 1e18, lp);
     }
 
     /// @dev A currency with `provision = 1e6` (1 USDC) lands its vpAMM position at
@@ -366,46 +333,13 @@ contract ContractionTest is ForkFixture {
         vm.stopPrank();
     }
 
-    /// @dev Reads the router's OWN short-fill numbers off a throwaway snapshot, the same
-    /// "probe the pool, then replay for real" shape `Router.t.sol`'s
-    /// `test_swapFForRExactOut_refusesAboveMaxFIn` uses for `MaxFInExceeded` -- the
-    /// alternative to hardcoding a v4-internal number nothing else in this file computes.
-    /// Reverts the probe's own state before returning, so the caller replays from a clean
-    /// pool.
-    function _probeIncompleteFill(bytes32 id, uint256 rOut) internal returns (uint256 filled, uint256 requested) {
-        uint256 snap = vm.snapshotState();
-        // `contraction` would hold this much FT by the time it calls the swap (it pulls
-        // `exitF` off the holder first); the probe needs the same balance to reach the
-        // SAME failure, not `ERC20InsufficientBalance` on the way there.
-        _fundCoreWithFt(id, PARTIAL_FILL_EXIT_F);
-        MetaVifi.Currency memory c = meta.currency(id);
-        vm.prank(address(meta));
-        IERC20(address(c.ft)).approve(address(router), type(uint256).max);
-
-        vm.prank(address(meta));
-        try router.swapFForRExactOut(id, rOut, type(uint256).max) returns (uint256) {
-            revert("probe: expected a partial fill, the swap filled completely");
-        } catch (bytes memory reason) {
-            bytes4 selector;
-            // forge-lint: disable-next-line(unsafe-typecast) , decoding a known 68-byte
-            // custom-error payload (4-byte selector + two uint256 words) into its parts
-            assembly {
-                selector := mload(add(reason, 0x20))
-                filled := mload(add(reason, 0x24))
-                requested := mload(add(reason, 0x44))
-            }
-            require(selector == ViFiRouter.IncompleteFill.selector, "probe: reverted for a different reason");
-        }
-        vm.revertToState(snap);
-    }
-
-    /// @notice `ViFiRouter.IncompleteFill` -- a guard that is real but unreachable at the
+    /// @notice `VarqLib.IncompleteFill`: a guard that is real but unreachable at the
     /// standard fixture's liquidity (`L ~ 4.1e23`, where
     /// `SafeCastOverflow` fires first). It IS reachable below `L ~ 9.2e18`, which a
     /// small-`provision` currency genuinely produces: a currency provisioned at ~1 USDC
     /// lands at `L ~= 4e18`.
     /// @dev The MECHANISM is genuine: this is the same `swapFForRExactOut` executed against
-    /// the same real pool a direct router call would hit, and `contraction`'s own `optR`
+    /// the same real pool, and `contraction`'s own `optR`
     /// selection is what lands `rOut` in the short-fill window -- nothing about the swap
     /// itself is mocked, stubbed, or short-circuited.
     /// @dev TWO THINGS ABOUT THE SETUP ARE NOT PRODUCTION-REACHABLE, and are recorded here
@@ -462,18 +396,28 @@ contract ContractionTest is ForkFixture {
         );
         assertLt(xR - optR, 10, "the quadratic lands within single-digit wei of xR -- the genuine partial-fill regime");
 
-        (uint256 filled, uint256 requested) = _probeIncompleteFill(id, optR);
-
         address recipient = makeAddr("recipient");
         _fundCoreWithFt(id, PARTIAL_FILL_EXIT_F);
         MetaVifi.Currency memory c = meta.currency(id);
         vm.prank(address(meta));
         IERC20(address(c.ft)).transfer(address(router), PARTIAL_FILL_EXIT_F);
-        vm.prank(address(router));
-        IERC20(address(c.ft)).approve(address(meta), PARTIAL_FILL_EXIT_F);
 
-        vm.prank(address(router));
-        vm.expectRevert(abi.encodeWithSelector(ViFiRouter.IncompleteFill.selector, filled, requested));
-        meta.contraction(id, PARTIAL_FILL_EXIT_F, recipient);
+        // The short fill's own numbers are the pool's, so the selector is pinned and the
+        // requested leg is checked off the revert data: it is the exit's own `optR`.
+        try router.contraction(id, PARTIAL_FILL_EXIT_F, recipient) returns (uint256) {
+            revert("expected a partial fill, the swap filled completely");
+        } catch (bytes memory reason) {
+            bytes4 selector;
+            uint256 filled;
+            uint256 requested;
+            assembly {
+                selector := mload(add(reason, 0x20))
+                filled := mload(add(reason, 0x24))
+                requested := mload(add(reason, 0x44))
+            }
+            assertEq(selector, VarqLib.IncompleteFill.selector, "the fill guard fired");
+            assertEq(requested, optR, "for exactly the R the exit asked for");
+            assertLt(filled, requested, "and the pool delivered less");
+        }
     }
 }

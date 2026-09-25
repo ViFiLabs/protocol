@@ -46,11 +46,12 @@ interface IMetaVifi {
      *         normal path: an inventory swap that leaves `S_F`, `S_U`, `S_R`, `X_R` and `Z_R`
      *         untouched, so `P_R`, `FR` and `lambda` do not move.
      * @dev    Emitted only when the branch fires, so OTC volume is never read as expansion or
-     *         contraction volume. `filled < amountIn` is the partial-fill signal and the remainder
-     *         was refunded in the same call.
+     *         contraction volume. `filled < amountIn` is the partial-fill signal: the remainder
+     *         ran through ordinary expansion or contraction in the same call (D119).
      * @param  ccy         The VFE, as `keccak256(bytes(symbol))`.
      * @param  forward     True for a forward fill (USD in, parked fiat out), false for a reverse.
-     * @param  caller      The flow-door caller, permissionless: the branch chooses, not the user.
+     * @param  caller      The swap's caller (the lock holder that called the core), permissionless:
+     *                     the branch chooses, not the user.
      * @param  fmr         The effective FMR the fill executed at, fiat per USD, WAD.
      * @param  amountIn    The request: USDC 6 dp forward, fiat WAD reverse.
      * @param  filled      The part of the request the bounds admitted, same units.

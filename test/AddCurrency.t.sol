@@ -8,12 +8,18 @@ import {ChainlinkRateSource} from "src/ChainlinkRateSource.sol";
 import {GenesisMath} from "src/GenesisMath.sol";
 import {MetaVifi} from "src/MetaVifi.sol";
 import {ViFiFactory} from "src/ViFiFactory.sol";
-import {ViFiRouter} from "src/ViFiRouter.sol";
 import {MockAggregator} from "src/mocks/MockAggregator.sol";
 import {MockFiat} from "src/mocks/MockFiat.sol";
 import {MockUSDC} from "src/mocks/MockUSDC.sol";
 import {SSAMMHook} from "src/SSAMMHook.sol";
 import {Deploy} from "script/helpers/Deploy.sol";
+
+/// @notice The router the live Sepolia deployment was built with. Its source left the tree with
+/// D105; the deployed contract still answers these two calls.
+interface IDeployedRouter {
+    function usdcToFiat(bytes32 id, uint256 usdcIn, uint256 minFiatOut, address to) external returns (uint256);
+    function fiatToUsdc(bytes32 id, uint256 fiatIn, uint256 minUsdcOut, address to) external returns (uint256);
+}
 
 /// @notice COP on the already-deployed Base Sepolia system, checked against `config/cop.config.toml`
 /// on a fork: the config parses and is feasible, and the registered VFE matches it.
@@ -103,11 +109,11 @@ contract AddCurrencyTest is Test {
         MockUSDC(USDC).mint(address(this), ROUND_TRIP_USDC);
 
         IERC20(USDC).approve(ROUTER, ROUND_TRIP_USDC);
-        uint256 fiatOut = ViFiRouter(ROUTER).usdcToFiat(COP_ID, ROUND_TRIP_USDC, 0, address(this));
+        uint256 fiatOut = IDeployedRouter(ROUTER).usdcToFiat(COP_ID, ROUND_TRIP_USDC, 0, address(this));
         assertGt(fiatOut, 0, "expansion paid cCOP");
 
         IERC20(copFiat).approve(ROUTER, fiatOut);
-        uint256 usdcOut = ViFiRouter(ROUTER).fiatToUsdc(COP_ID, fiatOut, 0, address(this));
+        uint256 usdcOut = IDeployedRouter(ROUTER).fiatToUsdc(COP_ID, fiatOut, 0, address(this));
 
         assertGt(usdcOut, 0, "contraction paid usdc");
         assertLe(usdcOut, ROUND_TRIP_USDC, "the round trip cannot print usdc");

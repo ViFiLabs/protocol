@@ -107,7 +107,7 @@ COVERAGE_MIN ?= 95
 .PHONY: poc-test check-rpc-base
 .PHONY: deploy-mocks deploy-mocks-simulate
 .PHONY: deploy-currency-mocks deploy-currency-mocks-simulate
-.PHONY: deploy-vifi deploy-vifi-simulate deploy-router deploy-router-simulate
+.PHONY: deploy-vifi deploy-vifi-simulate
 .PHONY: deploy-lens deploy-lens-simulate
 .PHONY: fund-float fund-float-simulate
 .PHONY: enroll-ayc enroll-ayc-simulate create-currency create-currency-simulate
@@ -119,7 +119,7 @@ COVERAGE_MIN ?= 95
 FORGE_SCRIPT_TARGETS = deploy-mocks deploy-mocks-simulate \
 	deploy-currency-mocks deploy-currency-mocks-simulate \
 	deploy-vifi deploy-vifi-simulate \
-	deploy-router deploy-router-simulate deploy-lens deploy-lens-simulate \
+	deploy-lens deploy-lens-simulate \
 	enroll-ayc enroll-ayc-simulate \
 	create-currency create-currency-simulate
 $(FORGE_SCRIPT_TARGETS): compile
@@ -350,16 +350,13 @@ fund-float-simulate: check-password check-sender check-rpc check-strategy
 	awk -v b="$$balance" -v m="$(FLOAT_AMOUNT)" 'BEGIN { if (b+0 < m+0) { print "error: sender holds " b ", less than the deposit " m > "/dev/stderr"; exit 1 } }'; \
 	awk -v l="$$limit" -v m="$(FLOAT_AMOUNT)" 'BEGIN { if (l+0 < m+0) { print "error: maxDeposit is " l ", less than the deposit " m > "/dev/stderr"; exit 1 } }'
 
-# The three steps that chain off an existing core, in order. Each takes the
+# The steps that chain off an existing core, in order. Each takes the
 # upstream address as a run() argument -- v4-periphery's product-deploy shape --
 # read from the chain or from this chain's committed
 # broadcast/DeployVifi.s.sol/$(CHAIN_ID)/run-latest.json. Never from output/.
 #
-# 01, 02 AND 03 ARE LIVE. 01 binds the router, the only address that may mint
-# or exit (`expansion`/`contraction` are `onlyRouter`), so it is what the user
-# routes need and what `createCurrency` does not: the user flows are blocked
-# until it runs, and a currency created before it works once it does, since the
-# core approves the router per call.
+# 02 AND 03 ARE LIVE. There is no router step: `expansion`/`contraction` are
+# permissionless and run inside the caller's own v4 lock (D105).
 #
 # 03 NEEDS A FUNDED FLOAT AND DOES NOT FUND IT. registerCurrency draws the whole
 # provision out of A_U, and the only way in is putFloat, which is
@@ -390,24 +387,6 @@ check-currency:
 check-rwa-fiat:
 	@test "$(RWA_FIAT)" != "0x0000000000000000000000000000000000000000" || { echo "error: RWA_FIAT unset - pass RWA_FIAT=<the currency's rwaFiat leg, the mock on testnet>"; exit 1; }
 	@test "$(RWA_FIAT_AMOUNT)" != "0" || { echo "error: RWA_FIAT_AMOUNT unset - pass the raw amount seed-ssamm-leg-simulate printed"; exit 1; }
-
-# ViFiRouter, plus the one-shot MetaVifi.setRouter in the same broadcast. The
-# router is the only door that mints or exits, so `usdcToFiat`/`fiatToUsdc` and
-# every user-level flow are blocked until this runs; `createCurrency` does not
-# depend on it.
-#   make deploy-router CORE=0x... CHAIN_ID=8453
-deploy-router-simulate: check-password check-sender check-rpc check-core
-	@$(FORGE) script script/01_Router.s.sol:DeployRouter \
-		$(FORGE_SCRIPT_FLAGS) \
-		--sig "run(address)" $(CORE) \
-		--rpc-url $(RPC_URL) --chain-id $(CHAIN_ID)
-
-deploy-router: check-password check-sender check-rpc check-core
-	@$(FORGE) script script/01_Router.s.sol:DeployRouter \
-		$(FORGE_SCRIPT_FLAGS) \
-		--sig "run(address)" $(CORE) \
-		--rpc-url $(RPC_URL) --chain-id $(CHAIN_ID) \
-		--broadcast
 
 # Step 7: the read lens, bound to the live core. No core-side binding and no
 # owner gate: the lens is unprivileged, stateless and replaceable, so any key

@@ -40,7 +40,6 @@ contract VifiKeeperTest is ForkFixture {
         rateSource = address(new ChainlinkRateSource(Addresses.NGN_USD_FEED, ORACLE_MAX_AGE));
         core = _deployGovernedCore(RR_MAX);
         core.setFloatStrategy(lp);
-        core.setRouter(makeAddr("router"));
         factory = new ViFiFactory(core, MAX_GAMMA);
         core.setFactory(address(factory));
         _deployKeeper(core, factory);

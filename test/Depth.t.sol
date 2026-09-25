@@ -41,8 +41,8 @@ contract DepthTest is ForkFixture {
     SSAMMHook internal hook;
     address internal rateSource;
 
-    /// @dev Bound so `setRouter` has run, and never called: nothing in this suite mints
-    /// through `expansion`. `exposed_mint` is what parks R here, and it is ungated.
+    /// @dev A funded caller for `exposed_mint`, which is what parks R here; nothing in this suite
+    /// mints through `expansion`.
     address internal router = makeAddr("router");
 
     uint256 internal constant GENESIS_FLOAT = 200_000e6;
@@ -74,7 +74,6 @@ contract DepthTest is ForkFixture {
         rateSource = address(new ChainlinkRateSource(Addresses.NGN_USD_FEED, ORACLE_MAX_AGE));
         meta = _deployGovernedHarness(RR_MAX);
         meta.setFloatStrategy(lp);
-        meta.setRouter(router);
         factory = new ViFiFactory(meta, MAX_GAMMA);
         meta.setFactory(address(factory));
         _deployKeeper(meta, factory);

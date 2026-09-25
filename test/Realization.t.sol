@@ -9,7 +9,7 @@ import {IMetaVifi} from "src/interfaces/IMetaVifi.sol";
 import {MetaVifiHarness} from "./MetaVifiHarness.sol";
 import {ERC4626Adapter} from "src/ERC4626Adapter.sol";
 import {ViFiFactory} from "src/ViFiFactory.sol";
-import {ViFiRouter} from "src/ViFiRouter.sol";
+import {TestSwapper} from "./TestSwapper.sol";
 import {SSAMMHook} from "src/SSAMMHook.sol";
 import {ChainlinkRateSource} from "src/ChainlinkRateSource.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
@@ -144,7 +144,7 @@ contract RealizationTest is ForkFixture {
     MetaVifiHarness internal meta;
     ERC4626Adapter internal adapter;
     ViFiFactory internal factory;
-    ViFiRouter internal router;
+    TestSwapper internal router;
     SSAMMHook internal hook;
     address internal rateSource;
 
@@ -158,8 +158,7 @@ contract RealizationTest is ForkFixture {
         factory = new ViFiFactory(meta, MAX_GAMMA);
         meta.setFactory(address(factory));
         _deployKeeper(meta, factory);
-        router = new ViFiRouter(Addresses.POOL_MANAGER, address(meta));
-        meta.setRouter(address(router));
+        router = new TestSwapper(Addresses.POOL_MANAGER, address(meta));
     }
 
     /*  fixture -- `Termination.t.sol`'s, see the file header  */
@@ -473,17 +472,13 @@ contract RealizationTest is ForkFixture {
         assertEq(meta.liquidCapacityTotal(), a + b, "the live set, summed as floored per-VFE figures");
     }
 
-    /// @dev `Contraction.t.sol`'s and `Termination.t.sol`'s `_contraction`: drives the exit as
-    /// the bound router would, funding the router with the holder's fiat and approving the core
-    /// exactly as production's `fiatToUsdc` leg does.
+    /// @dev `Contraction.t.sol`'s and `Termination.t.sol`'s `_contraction`: moves the holder's
+    /// fiat onto the swapper, which pays it through the callback inside its lock.
     function _contraction(bytes32 id, address holder, uint256 exitF, address to) internal {
         MetaVifi.Currency memory c = meta.currency(id);
         vm.prank(holder);
         IERC20(address(c.ft)).transfer(address(router), exitF);
-        vm.prank(address(router));
-        IERC20(address(c.ft)).approve(address(meta), exitF);
-        vm.prank(address(router));
-        meta.contraction(id, exitF, to);
+        router.contraction(id, exitF, to);
     }
 
     /// @dev `r*`'s fiat budget arm, `(Z_F - z* P_R)/(P_R - rho)`, derived in the test off
@@ -618,7 +613,9 @@ contract RealizationTest is ForkFixture {
         // through `contraction` takes the circulating supply to wei. `Termination.t.sol`'s state.
         bytes32 drained = _openCurrency(ZETA_HALF, "WFX");
         MetaVifi.Currency memory a = meta.currency(drained);
-        _contraction(drained, issuer, a.ft.balanceOf(issuer), issuer);
+        // The holder keeps back the residue the exit refunded before D111 swept it to `Z_F`
+        // (`Termination.t.sol`'s `DRAINED_KEEP`); a full exit would now leave exactly zero.
+        _contraction(drained, issuer, a.ft.balanceOf(issuer) - 449_146, issuer);
         assertLt(a.ft.balanceOf(issuer), 1e6, "not vacuous: W_F really is wei now, not the 1.4e25 it started at");
         assertGt(a.ft.balanceOf(issuer), 0, "and it is a real state rather than a contrived zero");
         uint256 narrow = _assertArmsConverged(drained, "W_F all but gone");

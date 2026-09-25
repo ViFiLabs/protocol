@@ -41,9 +41,8 @@ import {Deploy} from "script/helpers/Deploy.sol";
 ///    `MockERC4626`), with a code check either way.
 /// 2. `new ERC4626Adapter(metaVifi, metaVifi.usdc(), maxGainBps, vault)`. The adapter's asset
 ///    is read off the core, and the constructor refuses a vault built over anything else.
-/// 3. `MetaVifi(metaVifi).setAdapter(address(adapter))`, inside the same broadcast, for the same
-///    one-shot reason `01_Router` gives for `setRouter` — though `setAdapter` is the CURATOR's
-///    door, not the Admin's.
+/// 3. `MetaVifi(metaVifi).setAdapter(address(adapter))`, inside the same broadcast, because the
+///    binding is one-shot. `setAdapter` is the CURATOR's door, not the Admin's.
 /// 4. Prints the adapter and writes the `output/` run report.
 ///
 /// # No post-deploy readback

@@ -12,8 +12,8 @@ import {Deploy} from "script/helpers/Deploy.sol";
 
 /// @notice Genesis of a ViFi deployment: the three delegatecalled libraries, the `MetaVifi`
 /// singleton, the `ViFiFactory` bound to it, and the `MetaVifiFloatStrategy` that is the
-/// vifiUSDC vault. Everything else chains off the core this prints — `01_Router`,
-/// `02_EnrollAYC`, `03_CreateCurrency`, in that order.
+/// vifiUSDC vault. Everything else chains off the core this prints: `02_EnrollAYC`,
+/// `03_CreateCurrency`, in that order.
 /// @dev Thin, untested shell: configuration resolution, the pre-broadcast guards and both
 /// constructions live in `script/helpers/Deploy.sol`, which the test suite can exercise
 /// directly. This contract adds only what cannot run under test — broadcast, logging, and
@@ -245,6 +245,7 @@ contract DeployVifi is Script {
         console.log("AirlockLib:       %s", Deploy.airlockLib());
         console.log("WaterfallLib:     %s", Deploy.waterfallLib());
         console.log("TerminationLib:   %s", Deploy.terminationLib());
+        console.log("VarqLib:          %s", Deploy.varqLib());
         console.log("CoreLib:          (not deployed - internal, inlined into its callers)");
     }
 
