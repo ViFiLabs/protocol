@@ -52,7 +52,6 @@ library Deploy {
     struct NetworkConfig {
         address usdc;
         address poolManager;
-        address positionManager;
         address aycVault;
     }
 
@@ -386,14 +385,10 @@ library Deploy {
     function networkConfig(uint256 chainId) internal pure returns (NetworkConfig memory network) {
         if (chainId == Addresses.BASE) {
             network = NetworkConfig({
-                usdc: Addresses.USDC,
-                poolManager: Addresses.POOL_MANAGER,
-                positionManager: Addresses.POSITION_MANAGER,
-                aycVault: Addresses.MORPHO_PRIME_USDC
+                usdc: Addresses.USDC, poolManager: Addresses.POOL_MANAGER, aycVault: Addresses.MORPHO_PRIME_USDC
             });
         } else if (chainId == Addresses.BASE_SEPOLIA) {
             network.poolManager = Addresses.POOL_MANAGER_BASE_SEPOLIA;
-            network.positionManager = Addresses.POSITION_MANAGER_BASE_SEPOLIA;
         }
     }
 
@@ -418,14 +413,13 @@ library Deploy {
     /*                   Pre-broadcast guards                     */
     /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
 
-    /// @notice The two rented contracts `MetaVifi`'s constructor stores without calling.
+    /// @notice The rented contract `MetaVifi`'s constructor stores without calling.
     /// @dev Refuses a chain with no network config as readily as a wrong RPC or a stale edit: a
-    /// zero address holds no code either, and both would otherwise surface on a user's first
+    /// zero address holds no code either, and that would otherwise surface on a user's first
     /// swap rather than here. The escrow asset is not here because `resolve` already checks it.
     function checkRentedInfra() internal view {
         NetworkConfig memory network = networkConfig(block.chainid);
         require(network.poolManager.code.length > 0, "poolmanager");
-        require(network.positionManager.code.length > 0, "positionmanager");
     }
 
     /// @notice The six delegatecalled libraries `MetaVifi`'s bytecode carries a link-time

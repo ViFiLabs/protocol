@@ -105,7 +105,7 @@ import {Deploy} from "script/helpers/Deploy.sol";
 /// transaction's `additionalContracts` — which is the committed audit record anyway, and the
 /// place AGENTS section 7 says to read a deployed address from. The vpAMM position itself is
 /// NOT a separate creation to find there: the core mints it directly at salt `0`, full range,
-/// inside the same lock (D109), so there is no PositionManager call and no NFT. `MetaVifi.currency(id)`
+/// inside the same lock (D109), so there is no NFT to mint or track. `MetaVifi.currency(id)`
 /// answers both — the FT/RT addresses and `vpammKey`, the position's `PoolKey` — on-chain.
 ///
 /// # One script, N currencies

@@ -162,7 +162,7 @@ contract FactoryTest is ForkFixture {
     uint160 internal constant SQRT_PRICE_1_TO_1 = 79228162514264337593543950336;
 
     // What the direct `modifyLiquidity` path minted for `_createNgn()` at this fixture on the
-    // pinned block, measured before the `PositionManager` detour. The direct path through
+    // pinned block, measured before the NFT-minting detour. The direct path through
     // `VifiKeeper`'s lock (D109) must land on exactly this again.
     uint128 internal constant DIRECT_PATH_LIQUIDITY = 408199309485407164492650;
 
@@ -515,7 +515,7 @@ contract FactoryTest is ForkFixture {
     /// in between.
     /// @dev The liquidity is pinned to a LITERAL rather than to `> 0`: 408199309485407164492650
     /// is what the direct `modifyLiquidity` path minted at this fixture on this pinned block
-    /// before the `PositionManager` detour. Landing on the same number is what makes the return
+    /// before the NFT-minting detour. Landing on the same number is what makes the return
     /// to the direct path a move rather than a rewrite: a route that offered the pool different
     /// amounts, or sized the position off a different price, would still be `> 0`.
     function test_createCurrency_mintsTheVpammPositionDirectly() public {

@@ -66,7 +66,6 @@ contract NetworkConfigTest is Test {
         Deploy.NetworkConfig memory network = wrapper.networkConfig(Addresses.BASE);
         assertEq(network.usdc, Addresses.USDC, "usdc");
         assertEq(network.poolManager, Addresses.POOL_MANAGER, "poolmanager");
-        assertEq(network.positionManager, Addresses.POSITION_MANAGER, "positionmanager");
         assertEq(network.aycVault, Addresses.MORPHO_PRIME_USDC, "ayc vault");
     }
 
@@ -75,7 +74,6 @@ contract NetworkConfigTest is Test {
     function test_networkConfig_baseSepoliaMapsOnlyTheRentedV4Infra() public view {
         Deploy.NetworkConfig memory network = wrapper.networkConfig(Addresses.BASE_SEPOLIA);
         assertEq(network.poolManager, Addresses.POOL_MANAGER_BASE_SEPOLIA, "poolmanager");
-        assertEq(network.positionManager, Addresses.POSITION_MANAGER_BASE_SEPOLIA, "positionmanager");
         assertEq(network.usdc, address(0), "usdc is the operator's");
         assertEq(network.aycVault, address(0), "ayc vault is the operator's");
     }
@@ -84,7 +82,6 @@ contract NetworkConfigTest is Test {
         Deploy.NetworkConfig memory network = wrapper.networkConfig(31_337);
         assertEq(network.usdc, address(0), "usdc");
         assertEq(network.poolManager, address(0), "poolmanager");
-        assertEq(network.positionManager, address(0), "positionmanager");
         assertEq(network.aycVault, address(0), "ayc vault");
     }
 

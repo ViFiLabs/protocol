@@ -506,11 +506,6 @@ contract MintTest is ForkFixture {
         assertEq(c.rt.balanceOf(issuer), 0, string.concat("the Issuer holds no R ", when));
         assertEq(c.rt.balanceOf(address(factory)), 0, string.concat("the factory holds no R ", when));
         assertEq(c.rt.balanceOf(address(hook)), 0, string.concat("the hook holds no R ", when));
-        // The vpAMM position is minted through v4's `PositionManager`, which is the
-        // one address this invariant did not have to name before: a route that overpaid the
-        // periphery and left the change there would open exactly the third R location the
-        // partition has no term for.
-        assertEq(c.rt.balanceOf(Addresses.POSITION_MANAGER), 0, string.concat("the periphery holds no R ", when));
     }
 
     /// @dev The mint leg is currency-scoped, so an id nothing was ever registered at must

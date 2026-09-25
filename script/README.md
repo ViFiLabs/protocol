@@ -17,7 +17,7 @@ chain id in that currency's TOML.
 Two kinds of address differ between chains, and each has one home.
 
 **The protocol's**, in `script/helpers/Deploy.sol`. `Deploy.networkConfig(chainId)` names the USDC,
-PoolManager, PositionManager and AYC vault a network rents, with zero where it rents none, and
+PoolManager and AYC vault a network rents, with zero where it rents none, and
 `Deploy.resolve` applies one rule to each argument a step takes:
 
 | The network config... | The argument (`USDC=`, `VAULT=`) must be | Resolves to |
@@ -26,8 +26,8 @@ PoolManager, PositionManager and AYC vault a network rents, with zero where it r
 | leaves it zero | set | the argument |
 
 Either mismatch is refused before a transaction is sent, and the result must hold code. Base
-mainnet maps everything, so it takes no arguments. Base Sepolia maps only the v4 PoolManager and
-PositionManager, so it takes both, which are step 0 mocks. Circle's Sepolia USDC is deliberately
+mainnet maps everything, so it takes no arguments. Base Sepolia maps only the v4 PoolManager,
+so it takes both, which are step 0 mocks. Circle's Sepolia USDC is deliberately
 unmapped: its faucet cannot fund the provision. A chain with no network config gets an empty one
 and is refused at the PoolManager check. Adding a network is one more branch in `networkConfig`.
 
@@ -135,8 +135,8 @@ appears anywhere. A redeploy reuses the same addresses. Pinning a wrong address 
 is refused by `Deploy.checkLibraryLinks`.
 
 Guards, all before the first transaction: sender equals `[owner].address` and
-`[governance].admin`; the escrow asset resolves and holds code; the network's PoolManager and
-PositionManager hold code; Yearn's TokenizedStrategy singleton holds code; all six libraries are
+`[governance].admin`; the escrow asset resolves and holds code; the network's PoolManager
+holds code; Yearn's TokenizedStrategy singleton holds code; all six libraries are
 linked. Reads `[owner].address`, `[governance]`, `[governance.delays]`, `[governance.windows]`,
 `[governance.caps]`, `[core].rr_max` and `[fees].max_gamma`.
 
@@ -199,8 +199,8 @@ Deploys `ChainlinkRateSource` over the chain's `oracle` and, each at its own min
 `keeper.createCurrency`. That call registers the currency through the bound `ViFiFactory` and, in
 the same lock, seeds the genesis Guarantor leg (D116): it deploys the vFiat (the FT) and the RT,
 opens both pools, mints the vpAMM position itself — the core calls `PoolManager.modifyLiquidity`
-directly at salt `0`, full range, inside the same lock (D109); there is no PositionManager call
-and no NFT — mints the Issuer's `W_F` of vFiat and draws the provision from the float, then pulls
+directly at salt `0`, full range, inside the same lock (D109); there is no NFT — mints the
+Issuer's `W_F` of vFiat and draws the provision from the float, then pulls
 the Issuer's matching rwaFiat and deposits both for the Issuer's genesis Guarantor shares (step 5).
 
 `VifiKeeper.createCurrency` is the Curator's door, so the signer must hold the Curator role with
@@ -319,7 +319,7 @@ rewritten with it.
 | Dependency | Base mainnet (8453) | Base Sepolia (84532) |
 |---|---|---|
 | USDC | Circle USDC | `MockUSDC` from step 0, so the float holds 100,000 |
-| Uniswap v4 PoolManager, PositionManager | rented | rented |
+| Uniswap v4 PoolManager | rented | rented |
 | Yearn vault factory, TokenizedStrategy singleton | rented | rented, same addresses |
 | Deterministic-deployment proxy (CREATE2) | canonical | canonical, same address |
 | cNGN, the rwaFiat leg | the real token | `MockFiat` |

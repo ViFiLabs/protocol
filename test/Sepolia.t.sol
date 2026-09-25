@@ -29,11 +29,6 @@ interface IERC20Meta {
     function decimals() external view returns (uint8);
 }
 
-interface IPosm {
-    function poolManager() external view returns (address);
-    function name() external view returns (string memory);
-}
-
 interface ISingleton {
     function apiVersion() external view returns (string memory);
     function FACTORY() external view returns (address);
@@ -56,18 +51,11 @@ contract SepoliaAddressesTest is Test {
         assertEq(block.chainid, Addresses.BASE_SEPOLIA, "chain");
         assertEq(Addresses.usdc(), Addresses.USDC_BASE_SEPOLIA, "usdc view resolves");
         assertEq(Addresses.poolManager(), Addresses.POOL_MANAGER_BASE_SEPOLIA, "poolmanager view resolves");
-        assertEq(Addresses.positionManager(), Addresses.POSITION_MANAGER_BASE_SEPOLIA, "positionmanager view resolves");
 
         assertTrue(_eq(IERC20Meta(Addresses.USDC_BASE_SEPOLIA).symbol(), "USDC"), "usdc symbol");
         assertEq(IERC20Meta(Addresses.USDC_BASE_SEPOLIA).decimals(), 6, "usdc dp");
 
         assertGt(Addresses.POOL_MANAGER_BASE_SEPOLIA.code.length, 0, "poolmanager code");
-        assertTrue(_eq(IPosm(Addresses.POSITION_MANAGER_BASE_SEPOLIA).name(), "Uniswap v4 Positions NFT"), "posm name");
-        assertEq(
-            IPosm(Addresses.POSITION_MANAGER_BASE_SEPOLIA).poolManager(),
-            Addresses.POOL_MANAGER_BASE_SEPOLIA,
-            "posm binds the sepolia poolmanager"
-        );
 
         assertTrue(_eq(ISingleton(Addresses.YEARN_TOKENIZED_STRATEGY).apiVersion(), "3.0.4"), "singleton apiVersion");
         assertEq(
@@ -79,7 +67,7 @@ contract SepoliaAddressesTest is Test {
 }
 
 /// @notice The testnet deployment end to end on a Base Sepolia fork: the real rented
-/// infrastructure (v4 PoolManager and PositionManager, Yearn's v3.0.4 singleton) with mocks
+/// infrastructure (v4 PoolManager, Yearn's v3.0.4 singleton) with mocks
 /// for the escrow asset, the NGN/USD feed, the fiat leg and the AYC vault.
 /// @dev Every construction goes through `script/helpers/Deploy.sol`, the same library the
 /// scripts call, so this is the rehearsal for `00_SepoliaMocks` through `03_CreateCurrency`
