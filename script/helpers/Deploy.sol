@@ -779,7 +779,20 @@ library Deploy {
         returns (address hook, uint256 salt)
     {
         bytes memory initcode = abi.encodePacked(type(SSAMMHook).creationCode, abi.encode(_poolManager(), a));
+        // Every `computeAddress` call allocates its packed preimage and nothing frees it inside this
+        // frame, so without this the search's memory grows with every salt it tries -- and EVM memory
+        // is priced quadratically, which turns an unlucky search (up to `HOOK_MINE_LIMIT` salts) into
+        // hundreds of millions of gas in the CALLER's frame. Rewinding the free-memory pointer each
+        // iteration makes every salt reuse the same scratch; `initcode` sits below the mark and
+        // survives.
+        uint256 scratch;
+        assembly ("memory-safe") {
+            scratch := mload(0x40)
+        }
         for (uint256 i = 0; i < HOOK_MINE_LIMIT; i++) {
+            assembly ("memory-safe") {
+                mstore(0x40, scratch)
+            }
             salt = startSalt + i;
             hook = HookMiner.computeAddress(deployer, salt, initcode);
             if (uint160(hook) & Hooks.ALL_HOOK_MASK == SSAMM_HOOK_FLAGS && hook.code.length == 0) {
