@@ -4,11 +4,13 @@ pragma solidity 0.8.30;
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {SafeERC20} from "@openzeppelin/contracts/token/ERC20/utils/SafeERC20.sol";
 import {BaseHook} from "@uniswap-hooks/src/base/BaseHook.sol";
+import {IHookEvents} from "@uniswap-hooks/src/interfaces/IHookEvents.sol";
 import {IPoolManager} from "v4-core/src/interfaces/IPoolManager.sol";
 import {Hooks} from "v4-core/src/libraries/Hooks.sol";
 import {SafeCast} from "v4-core/src/libraries/SafeCast.sol";
 import {BeforeSwapDelta, toBeforeSwapDelta} from "v4-core/src/types/BeforeSwapDelta.sol";
 import {Currency as V4Currency} from "v4-core/src/types/Currency.sol";
+import {PoolId, PoolIdLibrary} from "v4-core/src/types/PoolId.sol";
 import {PoolKey} from "v4-core/src/types/PoolKey.sol";
 import {ModifyLiquidityParams, SwapParams} from "v4-core/src/types/PoolOperation.sol";
 import {IVARQCallback} from "src/interfaces/IVARQCallback.sol";
@@ -140,7 +142,12 @@ contract VARQHook is BaseHook, IVARQCallback {
     /// positive specified amount repays the hook's take, and the negative unspecified amount
     /// consumes its settle. Exact-in means the specified leg is the input and the core consumes
     /// all of it, so v4 is left nothing to swap against the empty pool.
-    function _beforeSwap(address, PoolKey calldata key, SwapParams calldata params, bytes calldata)
+    /// @dev Emits OpenZeppelin's `HookSwap` with the swap's real amounts, ordered by currency. The
+    /// PoolManager's own `Swap` event reports the pool's swap, which is zero here because this hook
+    /// prices every swap itself, so indexers read volume from `HookSwap`, the same event ssAMMHook
+    /// emits through `BaseCustomCurve`. Both fee fields are zero: γ is charged inside expansion and
+    /// contraction, not as a hook LP fee.
+    function _beforeSwap(address sender, PoolKey calldata key, SwapParams calldata params, bytes calldata)
         internal
         override
         returns (bytes4, BeforeSwapDelta, uint24)
@@ -154,6 +161,11 @@ contract VARQHook is BaseHook, IVARQCallback {
         poolManager.sync(output);
         IERC20(V4Currency.unwrap(output)).safeTransfer(address(poolManager), outAmount);
         poolManager.settle();
+
+        (int128 amount0, int128 amount1) = input == key.currency0
+            ? (inAmount.toInt128(), outAmount.toInt128())
+            : (outAmount.toInt128(), inAmount.toInt128());
+        emit IHookEvents.HookSwap(PoolId.unwrap(PoolIdLibrary.toId(key)), sender, amount0, amount1, 0, 0);
 
         return (this.beforeSwap.selector, toBeforeSwapDelta(inAmount.toInt128(), -(outAmount.toInt128())), 0);
     }

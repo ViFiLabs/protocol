@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 pragma solidity 0.8.30;
 
+import {Vm} from "@forge-std/Vm.sol";
 import {ForkFixture} from "./ForkFixture.sol";
 import {LockHolder} from "./LockHolder.sol";
 import {CoreCaller, TestSwapper} from "./TestSwapper.sol";
@@ -131,6 +132,49 @@ contract VARQHookTest is ForkFixture {
         assertEq(before - _usdc(address(swapper)), usdcIn, "the swapper paid exactly the input");
         assertEq(_usdc(address(varqHook)), 0, "the hook holds no USDC");
         assertEq(_ft().balanceOf(address(varqHook)), 0, "the hook holds no FT");
+    }
+
+    /// @notice Both directions report the swap's real amounts through OpenZeppelin's `HookSwap`,
+    /// ordered by currency and naming the swapper, since the PoolManager's own `Swap` event reports
+    /// the pool's zero-amount swap for a hook-priced pool. The fee fields are zero: γ is charged
+    /// inside expansion and contraction, not as a hook LP fee.
+    function test_swap_emitsHookSwapWithTheRealAmounts() public {
+        uint256 usdcIn = 1_000e6;
+        vm.recordLogs();
+        uint256 ftOut = swapper.expand(id, -int256(usdcIn), address(swapper));
+        (int128 u, int128 f, address sender) = _hookSwap(vm.getRecordedLogs());
+        assertEq(sender, address(swapper), "the swapper is named");
+        assertEq(u, int128(int256(usdcIn)), "the USDC leg is the real input");
+        assertEq(f, int128(int256(ftOut)), "the FT leg is the real output");
+
+        uint256 ftIn = ftOut / 2;
+        vm.recordLogs();
+        uint256 usdcOut = swapper.contract_(id, -int256(ftIn), alice);
+        (u, f, sender) = _hookSwap(vm.getRecordedLogs());
+        assertEq(sender, address(swapper), "the swapper is named");
+        assertEq(u, int128(int256(usdcOut)), "the USDC leg is the real output");
+        assertEq(f, int128(int256(ftIn)), "the FT leg is the real input");
+    }
+
+    /// @dev The one `HookSwap` the VARQ hook emitted, as (USDC amount, FT amount, sender), after
+    /// checking the pool id and that both fee fields are zero.
+    function _hookSwap(Vm.Log[] memory logs) internal view returns (int128 usdcAmt, int128 ftAmt, address sender) {
+        bytes32 topic = keccak256("HookSwap(bytes32,address,int128,int128,uint128,uint128)");
+        uint256 found;
+        MetaVifi.Currency memory c = core.currency(id);
+        for (uint256 i = 0; i < logs.length; i++) {
+            if (logs[i].emitter != address(varqHook) || logs[i].topics[0] != topic) continue;
+            found++;
+            assertEq(logs[i].topics[1], PoolId.unwrap(c.varqKey.toId()), "the VARQ pool is named");
+            sender = address(uint160(uint256(logs[i].topics[2])));
+            (int128 a0, int128 a1, uint128 fee0, uint128 fee1) =
+                abi.decode(logs[i].data, (int128, int128, uint128, uint128));
+            assertEq(fee0, 0, "no hook LP fee");
+            assertEq(fee1, 0, "no hook LP fee");
+            bool usdcIs0 = V4Currency.unwrap(c.varqKey.currency0) == Addresses.USDC;
+            (usdcAmt, ftAmt) = usdcIs0 ? (a0, a1) : (a1, a0);
+        }
+        assertEq(found, 1, "exactly one HookSwap from the VARQ hook");
     }
 
     /// @notice FT in through the VARQ pool pays exactly what `contraction` quotes for the same
