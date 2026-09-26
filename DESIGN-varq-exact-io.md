@@ -31,14 +31,22 @@ All amounts are the code's integers. USDC is 6 dp; FT, RT, prices and rates are 
 An exact-out swap delivers exactly the requested output: the VARQ hook's specified delta must
 equal `amountSpecified` or v4 reverts `HookDeltaExceedsSwapAmount` (an exact-out hook delta may
 not exceed the request) or leaves a remainder for the empty pool to swap to nothing. The input is
-the least integer input whose executed output is at least the request; every rounding step goes
-against the swapper. What the rounding over-produces never reaches the swapper and never leaves
-the books:
+computed in closed form with every rounding step against the swapper, so its executed output is
+at least the request; it is not searched for the least integer input. This is v4's own
+convention: `SwapMath` sizes an exact-out step by directed rounding (`getNextSqrtPriceFromOutput`,
+`getAmount{0,1}Delta` rounding up) and does not promise the least input either.
+
+The overcharge against the least integer input is bounded. An expansion's input is at most 2 raw
+USDC units over the least at `gamma = 0`, and at most 4 at any `gamma <= MAX_GAMMA` (5%): the
+sizing lands at most two net units over the least net (D122), and the ceiling gross-up of a net
+`n + 2` is at most 4 grosses over the least gross of `n` (D121). A contraction's gross `Delta_U`
+is at most 2 raw units over the least (D121), which the fee books. What the rounding
+over-produces never reaches the swapper and never leaves the books:
 
 - FT over-produced by an expansion sweeps to `Z_F` (D111's rule, applied to entry).
 - USDC over-produced by a contraction's VARQ leg is fee: the leg books `fee = redeemed - U*`,
-  which is at least `floor(redeemed*gamma)`, so the extra raw unit goes to `Q_U`/`B_U` through
-  `_splitFee` like the rest of the fee.
+  which is at least `floor(redeemed*gamma)` and at most one raw unit over it, so the extra goes
+  to `Q_U`/`B_U` through `_splitFee` like the rest of the fee.
 - The exercise leg charges `ceil(optR*S_F/S_R)` of FT and burns `floor(optR*P)` with `P`
   floored (the burn exact-in already performs); the difference sweeps to `Z_F`. Charging off the
   floored `P` instead would undercharge by up to a wei per R exercised, which a round trip of
@@ -49,18 +57,18 @@ A zero `amountSpecified` still reverts `ZeroAmount`.
 
 ## D121 - Gross-up by gamma
 
-Both directions need the least `G` with `net(G) >= n`:
+Both directions need a gross `G` with `net(G) >= n`, and take the single ceiling:
 
 ```
-G = ceil(n*1e18 / (1e18 - gamma));   while net(G - 1) >= n: G = G - 1
+G = ceil(n*1e18 / (1e18 - gamma))
 ```
 
-`net(G) >= G(1 - gamma) >= n` because `fee` floors. The ceiling can overshoot where the fee's
-floor steps, which leaves the net flat for one gross, so the walk steps down while the net still
-reaches `n`. `net` never falls as `G` rises, so the first shortfall ends it, and at
-`gamma <= 5%` the floor steps at most once in 20 grosses: the walk is a step or two. At
-`gamma = 0`, `G = n`. This is canon Remark 4's `Delta^opt_R = Delta^out_U/(1 - gamma)` in
-integers.
+`net(G) = G - floor(G*gamma) >= G(1 - gamma) >= n` because `fee` floors, so the ceiling always
+suffices. It is not always the least such gross: where the fee's floor steps, the net stays flat
+for one gross, and the least gross can sit one or two below the ceiling. So
+`G - least <= 2` at `gamma <= 5%` (`G - least < 1/(1 - gamma) + 1`, and brute force over nets
+and fees reaches 2), and the fee `G - n` is at most `floor(G*gamma) + 1`. At `gamma = 0`,
+`G = n`. This is canon Remark 4's `Delta^opt_R = Delta^out_U/(1 - gamma)` in integers.
 
 ## Expansion, exact-in (unchanged)
 
@@ -84,8 +92,8 @@ what the code does.
 
 ## D122 - Expansion, exact-out
 
-Given the FT target `F*` for the VARQ leg (after OTC, D124), find the least gross `G` whose
-exact-in output is at least `F*`.
+Given the FT target `F*` for the VARQ leg (after OTC, D124), find a gross `G` whose exact-in
+output is at least `F*`, in closed form and within a few raw units of the least (D120).
 
 **The curve.** Over the pool's own full-range position, the vpAMM is a constant product on its
 *virtual* reserves `X = L*2^96/sqrtP`, `Y = L*sqrtP/2^96` (oriented by which side R is), which is
@@ -119,19 +127,47 @@ u = 2|c| / (b + sqrt(b^2 + 4a|c|))       if b >= 0   (no cancellation)
 u = (sqrt(b^2 + 4a|c|) - b) / (2a)       if b <  0
 ```
 
-**Rounding.** `u` rounds up at every step (the square root floors, which only enlarges `u`),
-then `n = ceil(u/1e12)`. The candidate `n` is then checked in integers exactly as execution will
-compute it: `Delta_F` and `Delta_R` by `_mintLegs`' own floors and I2 rule, `swapF` by v4's
-`SqrtPriceMath` single step (`getNextSqrtPriceFromInput`, then `getAmount{0,1}Delta` rounding
-down), and `n` rises one raw unit while `Delta_F + swapF < F* + SLACK`. `SLACK = 256` wei covers
-the wei or two per tick-bitmap word boundary a real `Pool.swap` may lose to rounding at each step
-(a full-range pool has at most ~116 word boundaries); it costs the swapper at most 2.56e-16 FT.
-Then `G` is the gross-up of `n` (D121). Branch misclassification at the threshold only costs
-iterations of the check, never correctness.
+When the test picks branch B the sizing takes `max(u_A, u_B)`. Past the threshold branch A's
+curve lies above branch B's, so `u_A <= u_B` and the max is `u_B`; a rounded-up `u_A` that
+straddles the threshold while the real root sits just below it keeps `u_A`, which is still at or
+over the real root. Either way the result is never under the real root.
+
+**Rounding.** Every step of the closed form rounds against the swapper. The virtual reserves round
+R's side up and F's side down, which can only lower the curve. In the root, `a` and the positive
+part of `b` floor, the negative part of `b` and `|c|` ceil, the square root floors in the
+denominator of the `b >= 0` form and rounds up in the numerator of the other, and both divisions
+ceil. So `u` is at or over the real root of the real curve, and `ceil(u/1e12)` raw units reach the
+target on that curve.
+
+**The padding lemma.** Execution can only fall short of the real curve, and by less than one raw
+unit's yield, so the sizing adds `PAD = 1` raw unit and checks nothing:
+
+```
+n = ceil(u/1e12) + PAD;   G = gross-up(n)   (D121)
+```
+
+Execution's shortfall against the real curve at the same net:
+
+- `Delta_F = floor(u O)`: under 1 wei FT.
+- `Delta_R = floor(u lambda)` and I2's cap: under 1 wei R, worth at most the vpAMM price in FT.
+- `Pool.swap`: each step rounds its price move and its output against the swapper, a wei or two
+  per tick-bitmap word boundary plus a wei of R input, at most ~116 boundaries in a full-range
+  pool, and one Q96 unit of price, which is `L/2^96` or `Y_F/sqrtP` wei.
+
+Genesis seeds the vpAMM at the premium `I_R`, under `O_R` by Proposition 7(iii), so the price term
+is a few thousand wei at NGN's scale and the whole shortfall is well under `1e8` wei FT. One raw
+USDC unit adds at least `O*1e12/1e18` wei FT through the direct mint alone: about `1.3e15` for
+NGN and `6.8e12` near par. So `ceil(u/1e12) + 1` always clears the target. The closed form's own
+rounding is not in that budget: it moves `u` up, never down.
+
+**Overcharge.** The least net that clears, `n_min`, is at least `ceil(u_real/1e12)`, and the closed
+form's `u` is over `u_real` by rounding far under one raw unit. So `n <= n_min + 2`, and
+`n <= n_min + 1` unless `u_real` sits within that rounding of a raw-unit boundary. With D121 the
+gross is at most 2 over the least at `gamma = 0` and 4 at `gamma <= 5%` (D120).
 
 **Execution.** `G` runs the unchanged exact-in mint and swap. The executed output
-`Delta_F + swapF` is asserted `>= F*` (`ExactOutShortfall` otherwise; unreachable when the check
-above holds), the swapper receives exactly `F*`, and `Delta_F + swapF - F*` sweeps to `Z_F`.
+`Delta_F + swapF` is asserted `>= F*` (`ExactOutShortfall` otherwise; the lemma makes it a guard,
+not a path), the swapper receives exactly `F*`, and `Delta_F + swapF - F*` sweeps to `Z_F`.
 
 ## Contraction, exact-in (unchanged)
 
@@ -149,8 +185,8 @@ The body moves from `MetaVifi._exit` to `VARQLib.exit` (D126); not a line of it 
 Given the USDC target `U*` for the VARQ leg (after OTC, D124), canon Remark 4:
 
 ```
-redeemed = G(U*)                         (D121: least redeemed with net(redeemed) >= U*)
-fee      = redeemed - U*                 (>= floor(redeemed*gamma); D120)
+redeemed = G(U*)                         (D121: ceil(U*/(1-gamma)), so net(redeemed) >= U*)
+fee      = redeemed - U*                 (floor(redeemed*gamma) to one over it; D120)
 optR     = redeemed * 1e12               (Delta_U = Delta^opt_R, 1 R is par 1 USD)
 fIn      = vpAMM exact-out input for optR R, as Pool.swap computes it
 FT in    = fIn + ceil(optR*S_F/S_R)
@@ -186,6 +222,10 @@ output, and lets OTC's own cap clip it, so the fill is the same function exact-i
 Consistency with exact-in: a clipped exact-out fill is exactly the fill exact-in makes at the same
 cap, and the VARQ remainder is the D122/D123 inverse of the exact-in remainder. So
 `exactIn(exactOutInput(F*)) >= F*` holds leg by leg.
+
+Both legs use D121's single ceiling, so neither runs a loop. An unclipped fill can ask a raw unit
+or two more than the least gross that fills the target; the surplus returns to the book it came
+from, as above.
 
 ## D125 - The VARQ hook in exact-out
 
