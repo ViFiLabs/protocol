@@ -1210,7 +1210,7 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
 
         Currency storage c = _currency(id);
 
-        (uint256 filled, uint256 otcFt) = OtcLib.tryForward(otcOf, rentPerShare, currencies, id, usdcIn);
+        (uint256 filled, uint256 otcFt) = _tryForward(id, usdcIn);
         if (usdcIn > filled) {
             (uint256 mintedF, uint256 mintedR,) = _mint(id, usdcIn - filled); // D119: the rest goes here
             uint256 swapF = VARQLib.swapRForF(poolManager, c, mintedR);
@@ -1271,7 +1271,7 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
 
         Currency storage c = _currency(id);
 
-        (uint256 filled, uint256 otcUsdc) = OtcLib.tryReverse(otcOf, rentPerShare, currencies, id, ftIn);
+        (uint256 filled, uint256 otcUsdc) = _tryReverse(id, ftIn);
         uint256 exitF = ftIn - filled; // D119: the rest runs the ordinary exit
         if (exitF > 0) {
             usdcOut = _exit(c, id, exitF, data, ftIn);
@@ -2724,6 +2724,18 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
         _accrueRent(id, betaShare, shareSupply); // and the same dollars, per unit of S_G
 
         (ftOut, rtOut) = _mintLegs(c, usdcIn - fee); // Delta_U = Delta^in_U(1-gamma) mints
+    }
+
+    /// @dev `OtcLib.tryForward` behind a frame of its own. The library call's argument encoder
+    /// needs more stack than `expansion` has left in the optimizer-off, `viaIR`-off build
+    /// `forge coverage` compiles with.
+    function _tryForward(bytes32 id, uint256 usdIn) private returns (uint256 filled, uint256 ftOut) {
+        return OtcLib.tryForward(otcOf, rentPerShare, currencies, id, usdIn);
+    }
+
+    /// @dev `OtcLib.tryReverse` behind a frame of its own, for the reason `_tryForward` is.
+    function _tryReverse(bytes32 id, uint256 fiatIn) private returns (uint256 filled, uint256 usdcOut) {
+        return OtcLib.tryReverse(otcOf, rentPerShare, currencies, id, fiatIn);
     }
 
     /// @dev The exit's ordinary path on `exitF` of fiat: the quadratic, the effects, the payment,
