@@ -133,6 +133,23 @@ import {Deploy} from "script/helpers/Deploy.sol";
 /// libraries for it. It does CREATE2 through `Addresses.CREATE2_PROXY` for both hooks, which is
 /// unrelated to library linking.
 contract CreateCurrency is Script {
+    /// @dev `run`'s resolved inputs and mined salts, held in memory: as separate locals they are
+    /// more slots than the optimizer-off, `viaIR`-off build `forge coverage` compiles with can reach.
+    struct CurrencyRunLocals {
+        address owner;
+        uint256 oracleMaxAge;
+        string currencyToml;
+        address oracle;
+        ViFiFactory.CurrencyParams preview;
+        uint256 tau;
+        address minedHook;
+        uint256 salt;
+        address pm;
+        address minedVARQ;
+        uint256 varqSalt;
+        uint256 rwaAmount;
+    }
+
     struct Deployment {
         bytes32 id;
         address rateSource;
@@ -149,22 +166,22 @@ contract CreateCurrency is Script {
     /// shares one schema, so one script registers NGN, COP or any sibling. The Makefile passes
     /// `config/<CURRENCY>.config.toml` here, where `CURRENCY` defaults to `ngn`.
     function run(address keeper_, string memory currencyConfigPath) public returns (Deployment memory deployment) {
+        CurrencyRunLocals memory r;
         string memory config = vm.readFile(CONFIG_PATH);
-        address owner = Deploy.resolveOwner(config);
-        uint256 oracleMaxAge = Deploy.resolveOracleMaxAge(config);
+        r.owner = Deploy.resolveOwner(config);
+        r.oracleMaxAge = Deploy.resolveOracleMaxAge(config);
         // A missing or mistyped path is a named refusal here rather than a bare cheatcode revert.
         require(vm.exists(currencyConfigPath), "currency config");
-        string memory currencyToml = vm.readFile(currencyConfigPath);
-        address oracle = Deploy.resolveCurrencyOracle(currencyToml, block.chainid);
+        r.currencyToml = vm.readFile(currencyConfigPath);
+        r.oracle = Deploy.resolveCurrencyOracle(r.currencyToml, block.chainid);
 
         // Read once for the echo and for `A^ss`, which the mine needs before either address
         // exists. The two zeros are discarded with this struct: the registration below uses a
         // second resolution carrying the real ones, so nothing can register a currency whose
         // rate source or hook silently stayed zero.
-        ViFiFactory.CurrencyParams memory preview =
-            Deploy.resolveCurrency(currencyToml, block.chainid, address(0), address(0), address(0));
+        r.preview = Deploy.resolveCurrency(r.currencyToml, block.chainid, address(0), address(0), address(0));
 
-        require(msg.sender == owner, "script broadcaster is not owner");
+        require(msg.sender == r.owner, "script broadcaster is not owner");
         require(keeper_.code.length > 0, "keeper");
         // `VifiKeeper.factory` and `.metaVifi` are its own public immutables, so both are read
         // off the keeper rather than taken as separate arguments (D104, D112).
@@ -175,33 +192,34 @@ contract CreateCurrency is Script {
         // TOML addresses carry no compiler checksum, and neither is called before the broadcast:
         // the rate source stores its oracle without reading it, and the rwaFiat leg is first
         // touched inside `createCurrency`.
-        require(preview.rwaFiat.code.length > 0, "rwa");
-        require(oracle.code.length > 0, "oracle");
+        require(r.preview.rwaFiat.code.length > 0, "rwa");
+        require(r.oracle.code.length > 0, "oracle");
 
-        _logCurrency(preview, owner, address(factory), oracle, currencyConfigPath);
+        _logCurrency(r.preview, r.owner, address(factory), r.oracle, currencyConfigPath);
 
-        uint256 tau = Deploy.resolveCommitmentLock(currencyToml);
-        (address minedHook, uint256 salt) = Deploy.minessAMMHook(Addresses.CREATE2_PROXY, preview.ssammA, tau, 0);
+        r.tau = Deploy.resolveCommitmentLock(r.currencyToml);
+        (r.minedHook, r.salt) = Deploy.minessAMMHook(Addresses.CREATE2_PROXY, r.preview.ssammA, r.tau, 0);
         console.log("--- mined ssAMM hook ---");
         console.log("deployer (CREATE2): %s", Addresses.CREATE2_PROXY);
-        console.log("salt:               %s", salt);
-        console.log("address:            %s", minedHook);
+        console.log("salt:               %s", r.salt);
+        console.log("address:            %s", r.minedHook);
 
         // The VARQ hook (D107) names the core and USDC in its constructor, so it is mined against
         // the keeper's own core.
-        address pm = address(core.poolManager());
-        (address minedVARQ, uint256 varqSalt) =
-            Deploy.mineVARQHook(Addresses.CREATE2_PROXY, pm, address(core), address(core.usdc()), 0);
+        r.pm = address(core.poolManager());
+        (r.minedVARQ, r.varqSalt) =
+            Deploy.mineVARQHook(Addresses.CREATE2_PROXY, r.pm, address(core), address(core.usdc()), 0);
         console.log("--- mined VARQ hook ---");
-        console.log("salt:               %s", varqSalt);
-        console.log("address:            %s", minedVARQ);
+        console.log("salt:               %s", r.varqSalt);
+        console.log("address:            %s", r.minedVARQ);
 
-        vm.startBroadcast(owner);
-        ChainlinkRateSource rateSource = Deploy.rateSource(oracle, oracleMaxAge);
-        ssAMMHook hook = Deploy.ssammHook(preview.ssammA, tau, bytes32(salt));
-        VARQHook varqHook = Deploy.varqHook(pm, address(core), address(core.usdc()), bytes32(varqSalt));
-        ViFiFactory.CurrencyParams memory p =
-            Deploy.resolveCurrency(currencyToml, block.chainid, address(rateSource), address(hook), address(varqHook));
+        vm.startBroadcast(r.owner);
+        ChainlinkRateSource rateSource = Deploy.rateSource(r.oracle, r.oracleMaxAge);
+        ssAMMHook hook = Deploy.ssammHook(r.preview.ssammA, r.tau, bytes32(r.salt));
+        VARQHook varqHook = Deploy.varqHook(r.pm, address(core), address(core.usdc()), bytes32(r.varqSalt));
+        ViFiFactory.CurrencyParams memory p = Deploy.resolveCurrency(
+            r.currencyToml, block.chainid, address(rateSource), address(hook), address(varqHook)
+        );
 
         // The Issuer's genesis leg (D116): `keeper.createCurrency` pulls this rwaFiat amount from
         // `p.issuer` inside the lock that registers the currency, so the approval must already be
@@ -209,8 +227,8 @@ contract CreateCurrency is Script {
         // rate source just deployed above — the currency has no `id` yet for `seedAmounts` itself
         // to read. Checked here, by name, rather than left to fail deep inside `SafeERC20` after
         // both hooks have already been mined and deployed.
-        uint256 rwaAmount = Deploy.previewSeedRwaAmount(p, rateSource.rate());
-        require(IERC20(p.rwaFiat).allowance(p.issuer, address(keeper)) >= rwaAmount, "issuer approval");
+        r.rwaAmount = Deploy.previewSeedRwaAmount(p, rateSource.rate());
+        require(IERC20(p.rwaFiat).allowance(p.issuer, address(keeper)) >= r.rwaAmount, "issuer approval");
 
         bytes32 id = keeper.createCurrency(p);
         vm.stopBroadcast();
@@ -222,7 +240,7 @@ contract CreateCurrency is Script {
         console.log("currency id:         %s", vm.toString(id));
         console.log("  FT / RT: see broadcast/.../run-latest.json additionalContracts");
 
-        _writeRunReport(id, address(rateSource), address(hook), address(varqHook), p.rwaFiat, oracle, p.code);
+        _writeRunReport(id, address(rateSource), address(hook), address(varqHook), p.rwaFiat, r.oracle, p.code);
 
         deployment = Deployment({
             id: id,
