@@ -711,11 +711,12 @@ flatters, recorded under "Prior art".
 | D5 | ssAMM = Curve stableswap-ng pool (FT/cNGN) — **superseded by [DESIGN-custody.md](DESIGN-custody.md) D19** | Chosen over Aerodrome on evidence — see below |
 | D6 | The USDC vault is a Yearn v3 vault from the permissionless factory | Yearn owns share math, withdrawal queues, roles, and the debt allocator |
 | D7 | One yield strategy: sUSDS via Sky PSM3 | sUSDe rejected on evidence — see below |
-| D8 | `O_R` = CBN rate, sourced from the Chainlink NGN/USD feed | Chainlink tracks the CBN NFEM window to 0.005% — see below |
+| D8 | `O_R` = CBN rate, sourced from the Chainlink NGN/USD feed, **superseded by D104** | Chainlink tracks the CBN NFEM window to 0.005% — see below |
 | D9 | Pool liquidity is sourced from the core's float `A_U`, not from the harness | Canon: `Valuations.nav` is `s.aU` plus every VFE's booked `NAV_LP`, so the **core** holds the positions and the vault holds a claim on `nav()`. Supersedes the earlier harness-seeded scoping |
 | D10 | The G-book **is** the Curve LP token: `S_G` ≡ LP balance, no vault — **superseded by [DESIGN-custody.md](DESIGN-custody.md) D22** | A Curve NG pool is its own ERC-20, so custody, claims, NAV and balanced unwind are native to the token. The G-book reaches **zero owned lines**; a vault on top would add a dependency and remove no code. D9 still holds for the vpAMM leg. **The "zero owned lines" claim no longer holds**: D22 makes the G-book a share ledger inside the ssAMM hook we write and own, not a rented token — an owned-line recount is pending, tracked with the rest of the milestone |
 | D11 | `putFloat`/`drawFloat` is a Yearn TokenizedStrategy | The strategy interface is the float pair verbatim: `_deployFunds` → `putFloat`, `_freeFunds` → `drawFloat`, `_harvestAndReport` → the claim on `nav()`. One vault, two strategies; Yearn's debt allocator decides float versus yield and `update_max_debt_for_strategy` caps each |
 | D12 | Genesis ships first; the round trip is milestone 2 | Genesis is the deploy-script-heavy half, which is where this design claims the wiring lives |
+| D104 | **`O_R` comes from the zk oracle: one `OracleGate` and one `OracleZk` per chain, with every currency registered in them.** The Chainlink source, its feed constant and `[oracle].max_age` are removed | The OracleGate tech spec reads `O_R` from the official page itself, proved by a Reclaim (zkTLS) proof and then guarded by core-maths Definition 9. Chainlink only stood in for that page (D8) and lagged it by a day. `OracleZk` proves where a print came from; `OracleGate` decides whether to accept it, and holds each currency's guard, including `tau_stale` (so D79 goes too). One pair per chain gives one Curator door per chain. The genesis rate is a governance seed and needs no proof; the Curator binds each currency's proof source later, once and for good, and only then can proofs move the rate. |
 
 ## What we rent
 
@@ -732,7 +733,7 @@ contract's own answer, not documentation.
 | v4 PoolManager | `0x498581fF718922c3f8e6A244956aF099B2652b2b` | 24,010 bytes; `owner()=0x31FAfd48…` |
 | Yearn v3.0.4 factory | `0x770D0d1Fb036483Ed4AbB6d53c1C88fb277D812F` | `name()="Yearn v3.0.4 Vault Factory"`, `apiVersion()="3.0.4"` |
 | Yearn v3.0.4 TokenizedStrategy singleton | `0xD377919FA87120584B21279a491F82D5265A139c` | 16,145 bytes; `apiVersion()="3.0.4"`, `FACTORY()` == the row above. Probed 2026-09-10, later than the rest of this table |
-| Chainlink NGN/USD | `0xdfbb5Cbc88E382de007bfe6CE99C388176ED80aD` | `description()="NGN / USD"`, `decimals()=8`, `aggregator()=0x74535Ecc…` |
+| Chainlink NGN/USD (no longer rented, D104) | `0xdfbb5Cbc88E382de007bfe6CE99C388176ED80aD` | `description()="NGN / USD"`, `decimals()=8`, `aggregator()=0x74535Ecc…` |
 
 Curve's NG factory and pool were rented here through milestone 1 (D5/D10) and left the
 rented set when [DESIGN-custody.md](DESIGN-custody.md) D19 moved the ssAMM onto a Uniswap
@@ -789,6 +790,8 @@ a market price with no redemption path — making its mark a manipulable DEX pri
 rather than a redeemable NAV. ViFi's AYC design requires the opposite.
 
 ### Why Chainlink carries a central-bank rate (D8)
+
+**Superseded by D104.** The protocol no longer reads Chainlink. This section records why D8 held until then.
 
 `O_R` is the CBN rate. Measured 2026-09-01 against the feeder's own source
 (`cbn.gov.ng/api/GetAllNFEM_RatesGRAPH`, field `weightedAvgRate`):
