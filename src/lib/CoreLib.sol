@@ -41,6 +41,34 @@ library CoreLib {
 
     uint256 private constant Q96 = 1 << 96;
 
+    /// @dev The six values `priceFrame` returns, held in memory. `positionAmounts` sits one frame
+    /// from the stack limit without it: six live price locals alongside the `PositionSnapshot` it
+    /// fills overflow the optimizer-off, `viaIR`-off build `forge coverage` compiles with, and a
+    /// memory struct is one stack slot for the six.
+    struct PositionLocals {
+        PoolId pid;
+        int24 lower;
+        int24 upper;
+        uint160 sqrtLower;
+        uint160 sqrtUpper;
+        uint160 sqrtPriceX96;
+    }
+
+    /// @dev What `positionAmounts` reads in one call, returned as a struct rather than as eight
+    /// values. Eight returns reserve eight stack slots and the tuple at the `return` needs eight
+    /// more, which overflows in the optimizer-off, `viaIR`-off build `forge coverage` compiles
+    /// with; a struct is one slot in the callee and one pointer out.
+    struct PositionSnapshot {
+        uint256 xR;
+        uint256 yF;
+        PoolId pid;
+        int24 lower;
+        int24 upper;
+        uint128 liq;
+        uint256 f0;
+        uint256 f1;
+    }
+
     /// @dev Reverts UnknownCurrency for an id registerCurrency has never written.
     /// ft is the sentinel: registration always deploys a fresh FT, so an entry's ft is zero
     /// if and only if nothing has been registered at that id.
@@ -321,50 +349,70 @@ library CoreLib {
 
     /// @dev The vpAMM's own reserves for a registered currency, WAD -- `(X_R, Y_F)`, the
     /// raw amounts `contraction`'s quadratic needs, not the ratio `rho(id)` reports. Principal
-    /// only: the fee-growth checkpoints `_positionAmounts` returns are dropped here, which is
-    /// the whole of the difference between this and what `_marks` asks the same read for, and
-    /// the reason three callers do not carry an eight-value tuple to ignore six of it.
+    /// only: the fee-growth checkpoints `positionAmounts` returns are dropped here, which is
+    /// the whole of the difference between this and what `_marks` asks the same read for.
+    /// @dev IT READS THE POSITION ITSELF RATHER THAN THROUGH `positionAmounts`' SNAPSHOT, and
+    /// that is a bytecode decision. This is inlined into `MetaVifi` at every caller, and building
+    /// the eight-field memory snapshot there to keep two fields MEASURED at +345 B, which
+    /// `MetaVifi` does not have under EIP-170. The read is the same one, line for line: the same
+    /// frame, the same owner and salt, the same orientation.
     function reserves(IPoolManager poolManager, MetaVifi.Currency storage c)
         internal
         view
         returns (uint256 xR, uint256 yF)
     {
-        (xR, yF,,,,,,) = positionAmounts(poolManager, c);
+        (uint160 sqrtLower, uint160 sqrtUpper, uint160 sqrtPriceX96, uint128 liq) = _principalFrame(poolManager, c);
+        (uint256 amt0, uint256 amt1) = LiquidityAmounts.getAmountsForLiquidity(sqrtPriceX96, sqrtLower, sqrtUpper, liq);
+        (xR, yF) = c.ftIsCurrency0 ? (amt1, amt0) : (amt0, amt1);
+    }
+
+    /// @dev `reserves`' frame and liquidity read: the price frame and the position's liquidity,
+    /// without the pool id and ticks, which die here. A frame of its own because `reserves` holding
+    /// all six frame values beside the liquidity is past the 16 slots the optimizer-off, `viaIR`-off
+    /// build `forge coverage` compiles with can reach. Under `viaIR` the split MEASURED at 0 B.
+    function _principalFrame(IPoolManager poolManager, MetaVifi.Currency storage c)
+        private
+        view
+        returns (uint160 sqrtLower, uint160 sqrtUpper, uint160 sqrtPriceX96, uint128 liq)
+    {
+        PoolId pid;
+        int24 lower;
+        int24 upper;
+        (pid, lower, upper, sqrtLower, sqrtUpper, sqrtPriceX96) = priceFrame(poolManager, c.vpammKey);
+        (liq,,) = poolManager.getPositionInfo(pid, address(this), lower, upper, bytes32(0));
     }
 
     /// @dev THE POSITION'S OWN READ, in one place: what the vpAMM holds for a registered
     /// currency as `(X_R, Y_F)` in WAD, plus the pool handles and fee-growth checkpoints a
-    /// caller needs to price the fees on top of it. `_reserves` and `_marks` each derived this
-    /// for themselves and agreed line-for-line except that `_marks` kept the two fee-growth
-    /// returns of `getPositionInfo` that `_reserves` discards -- so the read is shared and the
-    /// discarding moved to the caller that does not want them.
+    /// caller needs to price the fees on top of it. `_marks` is its consumer; `reserves` above
+    /// repeats the principal half of it inline, for the size reason given there.
     /// @dev ALWAYS OFF LIQUIDITY, NEVER OFF A TOKEN BALANCE: full-range `LiquidityAmounts` at
     /// the live price against the position's own liquidity. A balance is a donation away from
     /// wrong; the position is not.
     /// @dev The two fee-growth returns are the position's last-settled CHECKPOINT, not fees --
     /// `_feesOwed` is what turns them into an amount, and its docblock carries why a mark that
     /// priced `liquidity` alone would under-report a fee-bearing pool by everything it had
-    /// earned. They are returned rather than consumed here because `_reserves`' three callers
-    /// want principal only.
-    /// @dev EIGHT RETURNS IS THE COST OF ONE READ. `_priceFrame` hands back six, three of which
-    /// (the two tick sqrt prices and the live price) are consumed here and not re-exported, and
-    /// what leaves is the five values a caller cannot re-derive without repeating the two
-    /// external reads, plus the oriented pair. `_reserves` below is the two-value door onto it.
+    /// earned.
+    /// @dev ONE SNAPSHOT HOLDS ONE READ. `priceFrame` hands back six values, three of which (the
+    /// two tick sqrt prices and the live price) are consumed here and not stored. The snapshot
+    /// carries the values a caller cannot re-derive without repeating the two external reads.
     /// @dev THE POSITION IS THE CORE'S OWN (D109): owner `address(this)`, full range, salt `0`.
     /// `address(this)` is `MetaVifi` whether this is inlined there or into a library it
     /// delegatecalls.
     function positionAmounts(IPoolManager poolManager, MetaVifi.Currency storage c)
         internal
         view
-        returns (uint256 xR, uint256 yF, PoolId pid, int24 lower, int24 upper, uint128 liq, uint256 f0, uint256 f1)
+        returns (PositionSnapshot memory a)
     {
-        uint160 sqrtLower;
-        uint160 sqrtUpper;
-        uint160 sqrtPriceX96;
-        (pid, lower, upper, sqrtLower, sqrtUpper, sqrtPriceX96) = priceFrame(poolManager, c.vpammKey);
-        (liq, f0, f1) = poolManager.getPositionInfo(pid, address(this), lower, upper, bytes32(0));
-        (uint256 amt0, uint256 amt1) = LiquidityAmounts.getAmountsForLiquidity(sqrtPriceX96, sqrtLower, sqrtUpper, liq);
-        (yF, xR) = c.ftIsCurrency0 ? (amt0, amt1) : (amt1, amt0);
+        PositionLocals memory f;
+        (f.pid, f.lower, f.upper, f.sqrtLower, f.sqrtUpper, f.sqrtPriceX96) = priceFrame(poolManager, c.vpammKey);
+        (a.liq, a.f0, a.f1) = poolManager.getPositionInfo(f.pid, address(this), f.lower, f.upper, bytes32(0));
+        (uint256 amt0, uint256 amt1) =
+            LiquidityAmounts.getAmountsForLiquidity(f.sqrtPriceX96, f.sqrtLower, f.sqrtUpper, a.liq);
+        (a.xR, a.yF) = c.ftIsCurrency0 ? (amt1, amt0) : (amt0, amt1);
+        a.pid = f.pid;
+        a.lower = f.lower;
+        a.upper = f.upper;
     }
 
     /// @dev THE POSITION'S PRICE FRAME, in one place: the full-range ticks the position spans,

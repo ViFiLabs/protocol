@@ -271,9 +271,11 @@ library VARQLib {
         uint256 ftIn
     ) private returns (uint256 usdcOut) {
         uint256 rate = CoreLib.pR(c); // P_R = S_F/S_R
-        (uint256 xR, uint256 yF) = CoreLib.reserves(poolManager, c);
-
-        uint256 optR = ExitMath.optimalR(exitF, xR, yF, rate); // Delta^opt_R
+        uint256 optR;
+        {
+            (uint256 xR, uint256 yF) = CoreLib.reserves(poolManager, c);
+            optR = ExitMath.optimalR(exitF, xR, yF, rate); // Delta^opt_R
+        }
         uint256 redeemed = optR / USDC_TO_WAD; // Delta_U = Delta^opt_R; 1 R is par 1 USD, floored to 6dp
         uint256 fee = Math.mulDiv(redeemed, c.gamma, 1e18); // Delta_U * gamma, the terminal skim
         usdcOut = redeemed - fee; // Delta^out_U = Delta_U(1-gamma)

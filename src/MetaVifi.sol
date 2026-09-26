@@ -180,7 +180,7 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
     /// with a rate already locked, or already closed, is a factory literal the core must not
     /// trust. `terminate` is the ONLY writer of either.
     /// @dev `lockedD` IS `D`, NOT THE ORACLE PRINT, AND THAT IS AN INTERPRETATION OF TERSE
-    /// PROSE AGAINST AN EXPLICIT EQUATION rather than a quotation. Canon's §10 prose says only
+    /// PROSE AGAINST AN EXPLICIT EQUATION rather than a quotation. Canon's section 10 prose says only
     /// that "the vFiat rate is **locked** ... the last accepted rate" (`core-maths.md:848`),
     /// which reads like `O_R`; but the quantity the lock has to serve is Definition 4's user
     /// claim `V_F(W_F) = W_F/D` with `D = P_R + rho` (`:170`), and Theorem 2's Step 2 settles
@@ -971,6 +971,15 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
         if (currencies[id].terminated) revert CurrencyTerminated(id);
     }
 
+    /// @dev A single memory pointer keeps the constructor decoder within the legacy stack limit.
+    struct TerminationParams {
+        uint256 thetaMinFloor;
+        uint256 thetaMinCeiling;
+        uint256 graceWindow;
+        uint256 graceWindowFloor;
+        uint256 graceWindowCeiling;
+    }
+
     constructor(
         address usdc_,
         address poolManager_,
@@ -979,11 +988,7 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
         uint256 pauseMax_,
         uint256 defendWindow_,
         uint256 defendCapBps_,
-        uint256 thetaMinFloor_,
-        uint256 thetaMinCeiling_,
-        uint256 graceWindow_,
-        uint256 graceWindowFloor_,
-        uint256 graceWindowCeiling_
+        TerminationParams memory _termination
     ) {
         if (rrMax_ < 1e18) revert RrMaxBelowPar(rrMax_);
         if (governance_.code.length == 0) revert GovernanceHasNoCode(governance_);
@@ -996,14 +1001,17 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
         // and positive at the floor. A zero floor is what a missing or misspelled key parses to, and
         // it would admit a theta floor of zero: a promise nothing can break, on a door that then
         // never opens.
-        if (thetaMinFloor_ == 0 || thetaMinCeiling_ < thetaMinFloor_) {
-            revert ThetaMinBoundsOutOfRange(thetaMinFloor_, thetaMinCeiling_);
+        if (_termination.thetaMinFloor == 0 || _termination.thetaMinCeiling < _termination.thetaMinFloor) {
+            revert ThetaMinBoundsOutOfRange(_termination.thetaMinFloor, _termination.thetaMinCeiling);
         }
-        if (graceWindowFloor_ == 0 || graceWindowCeiling_ < graceWindowFloor_) {
-            revert GraceWindowBoundsOutOfRange(graceWindowFloor_, graceWindowCeiling_);
+        if (_termination.graceWindowFloor == 0 || _termination.graceWindowCeiling < _termination.graceWindowFloor) {
+            revert GraceWindowBoundsOutOfRange(_termination.graceWindowFloor, _termination.graceWindowCeiling);
         }
-        if (graceWindow_ < graceWindowFloor_ || graceWindow_ > graceWindowCeiling_) {
-            revert GraceWindowOutOfRange(graceWindow_);
+        if (
+            _termination.graceWindow < _termination.graceWindowFloor
+                || _termination.graceWindow > _termination.graceWindowCeiling
+        ) {
+            revert GraceWindowOutOfRange(_termination.graceWindow);
         }
         usdc = IERC20(usdc_);
         poolManager = IPoolManager(poolManager_);
@@ -1011,11 +1019,11 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
         i_pauseMax = pauseMax_;
         i_defendWindow = defendWindow_;
         i_defendCapBps = defendCapBps_;
-        i_thetaMinFloor = thetaMinFloor_;
-        i_thetaMinCeiling = thetaMinCeiling_;
-        i_graceWindow = graceWindow_;
-        i_graceWindowFloor = graceWindowFloor_;
-        i_graceWindowCeiling = graceWindowCeiling_;
+        i_thetaMinFloor = _termination.thetaMinFloor;
+        i_thetaMinCeiling = _termination.thetaMinCeiling;
+        i_graceWindow = _termination.graceWindow;
+        i_graceWindowFloor = _termination.graceWindowFloor;
+        i_graceWindowCeiling = _termination.graceWindowCeiling;
         rrMax = rrMax_;
     }
 
@@ -1687,7 +1695,7 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
     /// unbooked those units are a genuine shortfall of backing against the buckets, and
     /// canon's singleton bound `M_U <= value(USDC) + value(AYC)` (`:154`) fails by exactly
     /// them the instant anything deploys. `A_U` absorbs it because `A_U` is the first stage
-    /// of canon's own impairment waterfall (§5.5) and because putting the float to work is
+    /// of canon's own impairment waterfall (section 5.5) and because putting the float to work is
     /// the float's decision; the alternative, splitting a one-unit residue pro-rata across
     /// every `sU`, costs a loop to book dust nobody can withdraw.
     /// @dev This is the FRE-PI P step, not an effect: the deposit happens, and then the
@@ -1837,18 +1845,20 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
         // Checked as ONE claim on the float, not two, and the whole provision is now what
         // has to fit: a genesis that could fund the mint but not the buffer must be refused
         // outright rather than half-executed.
-        uint256 committed = draw + hub;
-        // AND THE CEILING IS NOW CUSTODY-BOUNDED, WHICH REFUSES A GENESIS THE FLOAT LEDGER ALONE
-        // WOULD HAVE ADMITTED. `maxDraw()` subtracts the unbooked residual `M_U - value(AUM)`, so
-        // while the protocol is carrying a loss it has not written down, an admission that would
-        // draw against the float is refused by name. That is deliberate and it is not this door's
-        // own policy: opening a venue on dollars custody cannot cover would book a fresh claim
-        // senior to nothing, and the same clamp is what stops the vault withdrawing them. It clears
-        // itself the moment `markYield` or a raise books the loss.
-        uint256 max = maxDraw();
-        if (committed > max) revert DrawExceedsMax(committed, max);
+        {
+            uint256 committed = draw + hub;
+            // AND THE CEILING IS NOW CUSTODY-BOUNDED, WHICH REFUSES A GENESIS THE FLOAT LEDGER ALONE
+            // WOULD HAVE ADMITTED. `maxDraw()` subtracts the unbooked residual `M_U - value(AUM)`, so
+            // while the protocol is carrying a loss it has not written down, an admission that would
+            // draw against the float is refused by name. That is deliberate and it is not this door's
+            // own policy: opening a venue on dollars custody cannot cover would book a fresh claim
+            // senior to nothing, and the same clamp is what stops the vault withdrawing them. It clears
+            // itself the moment `markYield` or a raise books the loss.
+            uint256 max = maxDraw();
+            if (committed > max) revert DrawExceedsMax(committed, max);
 
-        aU -= committed;
+            aU -= committed;
+        }
 
         c.ft.mint(address(this), g.f0);
         c.rt.mint(address(this), g.xR);
@@ -2860,13 +2870,9 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
     }
 
     /// @dev THE POSITION'S OWN READ. Body in `CoreLib.positionAmounts`, shared with `AirlockLib`;
-    /// the account of the eight returns, and of why the read is always off LIQUIDITY and never off
+    /// the account of the returned struct, and of why the read is always off LIQUIDITY and never off
     /// a token balance, is there with it.
-    function _positionAmounts(Currency storage c)
-        internal
-        view
-        returns (uint256 xR, uint256 yF, PoolId pid, int24 lower, int24 upper, uint128 liq, uint256 f0, uint256 f1)
-    {
+    function _positionAmounts(Currency storage c) internal view returns (CoreLib.PositionSnapshot memory) {
         return CoreLib.positionAmounts(poolManager, c);
     }
 
@@ -2884,7 +2890,7 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
     }
 
     /// @dev Books what a venue round trip kept, against the float. `A_U` is the first stage
-    /// of canon's own impairment waterfall (§5.5, `core-maths.md:425`), and putting the
+    /// of canon's own impairment waterfall (section 5.5, `core-maths.md:425`), and putting the
     /// dollars to work is the float's decision, so the float is what carries the cost of it.
     /// @dev IT REFUSES RATHER THAN REACHING PAST `A_U`. Once the float is exhausted the only
     /// bucket left to absorb a shortfall is a currency's escrow, and moving a loss onto

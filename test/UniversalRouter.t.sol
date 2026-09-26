@@ -69,6 +69,19 @@ contract UniversalRouterTest is ForkFixture {
     uint256 internal constant CNGN_OUT = 500_000e6;
     uint256 internal constant USDC_OUT = 100e6;
 
+    /// @dev The balances and books `_assertTrade` compares against, read before the trade.
+    struct TradeSnapshot {
+        address[] tokens;
+        address[] bystanders;
+        uint256[] held;
+        uint256 inBefore;
+        uint256 coreUsdc;
+        uint256 sU;
+        uint256 coreFt;
+        uint256 zF;
+        uint256 coreCngn;
+    }
+
     MetaVifi internal core;
     ViFiFactory internal factory;
     VARQHook internal varqHook;
@@ -447,39 +460,53 @@ contract UniversalRouterTest is ForkFixture {
         bool settleFirst
     ) internal {
         address tIn = V4Currency.unwrap(cIn);
-        address[] memory tokens = _tokens();
-        address[] memory bystanders = _bystanders();
-        uint256[] memory held = _balances(tokens, bystanders);
-        uint256 inBefore = IERC20(tIn).balanceOf(alice);
-        uint256 coreUsdc = IERC20(Addresses.USDC).balanceOf(address(core));
-        uint256 sU = core.currency(id).sU;
-        uint256 coreFt = IERC20(tokens[2]).balanceOf(address(core));
-        uint256 zF = core.currency(id).zF;
-        uint256 coreCngn = IERC20(Addresses.CNGN).balanceOf(address(core));
+        TradeSnapshot memory b = _snapshotTrade(tIn);
 
         uint256 got = _trade(cIn, path, cOut, amountIn, quoted, settleFirst);
 
         assertGt(got, 0, "not vacuous");
         assertEq(got, quoted, "alice got the quoter's figure to the wei");
-        assertEq(inBefore - IERC20(tIn).balanceOf(alice), amountIn, "alice paid exactly the input");
-        uint256[] memory after_ = _balances(tokens, bystanders);
-        for (uint256 i = 0; i < held.length; i++) {
-            assertEq(after_[i], held[i], "a bystander's balance moved");
+        assertEq(b.inBefore - IERC20(tIn).balanceOf(alice), amountIn, "alice paid exactly the input");
+        _assertBooks(b, tIn, amountIn, got);
+    }
+
+    /// @dev What `_assertTrade` compares against, read before the trade. Held in memory because the
+    /// optimizer-off, `viaIR`-off build `forge coverage` compiles with cannot reach this many locals.
+    function _snapshotTrade(address tIn) internal view returns (TradeSnapshot memory b) {
+        b.tokens = _tokens();
+        b.bystanders = _bystanders();
+        b.held = _balances(b.tokens, b.bystanders);
+        b.inBefore = IERC20(tIn).balanceOf(alice);
+        b.coreUsdc = IERC20(Addresses.USDC).balanceOf(address(core));
+        b.sU = core.currency(id).sU;
+        b.coreFt = IERC20(b.tokens[2]).balanceOf(address(core));
+        b.zF = core.currency(id).zF;
+        b.coreCngn = IERC20(Addresses.CNGN).balanceOf(address(core));
+    }
+
+    /// @dev `_assertTrade`'s after-the-trade half: bystanders untouched, the core's FT and USDC
+    /// moved by exactly what its books record, and no cNGN kept.
+    function _assertBooks(TradeSnapshot memory b, address tIn, uint256 amountIn, uint256 got) internal view {
+        uint256[] memory after_ = _balances(b.tokens, b.bystanders);
+        for (uint256 i = 0; i < b.held.length; i++) {
+            assertEq(after_[i], b.held[i], "a bystander's balance moved");
         }
         // FT the core keeps is D111's exit sweep, booked to Z_F to the wei.
         assertEq(
-            IERC20(tokens[2]).balanceOf(address(core)) - coreFt, core.currency(id).zF - zF, "the core's FT is Z_F's"
+            IERC20(b.tokens[2]).balanceOf(address(core)) - b.coreFt,
+            core.currency(id).zF - b.zF,
+            "the core's FT is Z_F's"
         );
-        assertEq(IERC20(Addresses.CNGN).balanceOf(address(core)), coreCngn, "the core holds no cNGN from the trade");
+        assertEq(IERC20(Addresses.CNGN).balanceOf(address(core)), b.coreCngn, "the core holds no cNGN from the trade");
         // The core's USDC moves by exactly what its S_U book records (gamma = 0).
         uint256 coreUsdcNow = IERC20(Addresses.USDC).balanceOf(address(core));
         uint256 sUNow = core.currency(id).sU;
         if (tIn == Addresses.USDC) {
-            assertEq(coreUsdcNow - coreUsdc, amountIn, "the core holds the input");
-            assertEq(sUNow - sU, amountIn, "S_U records it");
+            assertEq(coreUsdcNow - b.coreUsdc, amountIn, "the core holds the input");
+            assertEq(sUNow - b.sU, amountIn, "S_U records it");
         } else {
-            assertEq(coreUsdc - coreUsdcNow, got, "the core paid the output");
-            assertEq(sU - sUNow, got, "S_U records it");
+            assertEq(b.coreUsdc - coreUsdcNow, got, "the core paid the output");
+            assertEq(b.sU - sUNow, got, "S_U records it");
         }
     }
 

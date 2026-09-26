@@ -18,7 +18,7 @@ import {ViFiFactory} from "src/ViFiFactory.sol";
 
 /// @notice CANON'S AIRLOCK (`core-maths.md:415`), whole: the hub `H_U` and the three boundaries
 /// that radiate from it, moved out of `MetaVifi` and reached by `DELEGATECALL`.
-/// @dev IT IS ONE MECHANISM AND CANON SAYS SO IN AS MANY WORDS. §5.4 calls `H_U` "the one
+/// @dev IT IS ONE MECHANISM AND CANON SAYS SO IN AS MANY WORDS. Section 5.4 calls `H_U` "the one
 /// corridor all vault capital crosses ... so there is exactly one boundary to audit", then names
 /// the three boundaries radiating from it: `A_U <-> H_U`, the funding-neutral float leg;
 /// `H_U <-> C_U`, the FX-keyed headroom pair P5/P6; and `H_U <-> XYZ`, the depth passages P7/P8.
