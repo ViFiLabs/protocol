@@ -337,11 +337,25 @@ library CoreLib {
         view
         returns (uint256 xR, uint256 yF)
     {
-        (PoolId pid, int24 lower, int24 upper, uint160 sqrtLower, uint160 sqrtUpper, uint160 sqrtPriceX96) =
-            priceFrame(poolManager, c.vpammKey);
-        (uint128 liq,,) = poolManager.getPositionInfo(pid, address(this), lower, upper, bytes32(0));
+        (uint160 sqrtLower, uint160 sqrtUpper, uint160 sqrtPriceX96, uint128 liq) = _principalFrame(poolManager, c);
         (uint256 amt0, uint256 amt1) = LiquidityAmounts.getAmountsForLiquidity(sqrtPriceX96, sqrtLower, sqrtUpper, liq);
         (xR, yF) = c.ftIsCurrency0 ? (amt1, amt0) : (amt0, amt1);
+    }
+
+    /// @dev `reserves`' frame and liquidity read: the price frame and the position's liquidity,
+    /// without the pool id and ticks, which die here. A frame of its own because `reserves` holding
+    /// all six frame values beside the liquidity is past the 16 slots the optimizer-off, `viaIR`-off
+    /// build `forge coverage` compiles with can reach. Under `viaIR` the split MEASURED at 0 B.
+    function _principalFrame(IPoolManager poolManager, MetaVifi.Currency storage c)
+        private
+        view
+        returns (uint160 sqrtLower, uint160 sqrtUpper, uint160 sqrtPriceX96, uint128 liq)
+    {
+        PoolId pid;
+        int24 lower;
+        int24 upper;
+        (pid, lower, upper, sqrtLower, sqrtUpper, sqrtPriceX96) = priceFrame(poolManager, c.vpammKey);
+        (liq,,) = poolManager.getPositionInfo(pid, address(this), lower, upper, bytes32(0));
     }
 
     /// @dev THE POSITION'S OWN READ, in one place: what the vpAMM holds for a registered
