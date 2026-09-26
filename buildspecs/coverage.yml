@@ -36,6 +36,11 @@ phases:
 
   build:
     commands:
+      # GovernanceGatesTest reads MetaVifi's compiled ABI from
+      # out/MetaVifi.sol/MetaVifi.json over FFI, and forge coverage does not
+      # write that artifact, so a fresh checkout has none. A viaIR-free build
+      # of src/ writes it in seconds; the ABI is the same either way.
+      - FOUNDRY_PROFILE=debug forge build --skip test --skip script
       # bytecodeSize assertions measure the artifact of the build they run
       # in, and coverage builds are instrumented and unoptimized - the wrong
       # artifact to hold against EIP-170. The pr and merge gates size the
