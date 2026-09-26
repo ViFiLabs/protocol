@@ -1061,7 +1061,7 @@ contract MetaVifi is IMetaVifi {
         uint256 pauseMax_,
         uint256 defendWindow_,
         uint256 defendCapBps_,
-        TerminationParams memory termination_
+        TerminationParams memory _termination
     ) {
         if (rrMax_ < 1e18) revert RrMaxBelowPar(rrMax_);
         if (governance_.code.length == 0) revert GovernanceHasNoCode(governance_);
@@ -1074,17 +1074,17 @@ contract MetaVifi is IMetaVifi {
         // and positive at the floor. A zero floor is what a missing or misspelled key parses to, and
         // it would admit a theta floor of zero: a promise nothing can break, on a door that then
         // never opens.
-        if (termination_.thetaMinFloor == 0 || termination_.thetaMinCeiling < termination_.thetaMinFloor) {
-            revert ThetaMinBoundsOutOfRange(termination_.thetaMinFloor, termination_.thetaMinCeiling);
+        if (_termination.thetaMinFloor == 0 || _termination.thetaMinCeiling < _termination.thetaMinFloor) {
+            revert ThetaMinBoundsOutOfRange(_termination.thetaMinFloor, _termination.thetaMinCeiling);
         }
-        if (termination_.graceWindowFloor == 0 || termination_.graceWindowCeiling < termination_.graceWindowFloor) {
-            revert GraceWindowBoundsOutOfRange(termination_.graceWindowFloor, termination_.graceWindowCeiling);
+        if (_termination.graceWindowFloor == 0 || _termination.graceWindowCeiling < _termination.graceWindowFloor) {
+            revert GraceWindowBoundsOutOfRange(_termination.graceWindowFloor, _termination.graceWindowCeiling);
         }
         if (
-            termination_.graceWindow < termination_.graceWindowFloor
-                || termination_.graceWindow > termination_.graceWindowCeiling
+            _termination.graceWindow < _termination.graceWindowFloor
+                || _termination.graceWindow > _termination.graceWindowCeiling
         ) {
-            revert GraceWindowOutOfRange(termination_.graceWindow);
+            revert GraceWindowOutOfRange(_termination.graceWindow);
         }
         usdc = IERC20(usdc_);
         poolManager = IPoolManager(poolManager_);
@@ -1093,11 +1093,11 @@ contract MetaVifi is IMetaVifi {
         i_pauseMax = pauseMax_;
         i_defendWindow = defendWindow_;
         i_defendCapBps = defendCapBps_;
-        i_thetaMinFloor = termination_.thetaMinFloor;
-        i_thetaMinCeiling = termination_.thetaMinCeiling;
-        i_graceWindow = termination_.graceWindow;
-        i_graceWindowFloor = termination_.graceWindowFloor;
-        i_graceWindowCeiling = termination_.graceWindowCeiling;
+        i_thetaMinFloor = _termination.thetaMinFloor;
+        i_thetaMinCeiling = _termination.thetaMinCeiling;
+        i_graceWindow = _termination.graceWindow;
+        i_graceWindowFloor = _termination.graceWindowFloor;
+        i_graceWindowCeiling = _termination.graceWindowCeiling;
         rrMax = rrMax_;
     }
 
@@ -2960,7 +2960,7 @@ contract MetaVifi is IMetaVifi {
     /// @dev THE POSITION'S OWN READ. Body in `CoreLib.positionAmounts`, shared with `AirlockLib`;
     /// the account of the returned struct, and of why the read is always off LIQUIDITY and never off
     /// a token balance, is there with it.
-    function _positionAmounts(Currency storage c) internal view returns (CoreLib.PositionAmounts memory) {
+    function _positionAmounts(Currency storage c) internal view returns (CoreLib.PositionSnapshot memory) {
         return CoreLib.positionAmounts(poolManager, positionManager, c);
     }
 
@@ -3372,7 +3372,7 @@ contract MetaVifi is IMetaVifi {
 
     function _marks(bytes32 id) internal view returns (uint256 position, uint256 parked) {
         Currency storage c = _currency(id);
-        CoreLib.PositionAmounts memory pa = _positionAmounts(c);
+        CoreLib.PositionSnapshot memory pa = _positionAmounts(c);
         (uint256 owed0, uint256 owed1) = _feesOwed(pa.pid, pa.lower, pa.upper, pa.liq, pa.f0, pa.f1);
         // The fees are oriented and then added, where this used to add and then orient the sum
         // in one ternary. Identical by construction rather than by luck: the orientation is a

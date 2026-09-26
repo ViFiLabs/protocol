@@ -41,10 +41,10 @@ library CoreLib {
     uint256 private constant Q96 = 1 << 96;
 
     /// @dev The six values `priceFrame` returns, held in memory. `positionAmounts` sits one frame
-    /// from the stack limit without it: six live price locals alongside its eight named returns
-    /// overflow the optimizer-off, `viaIR`-off build `forge coverage` compiles with, and a memory
-    /// struct is one stack slot for the six.
-    struct PositionFrame {
+    /// from the stack limit without it: six live price locals alongside the `PositionSnapshot` it
+    /// fills overflow the optimizer-off, `viaIR`-off build `forge coverage` compiles with, and a
+    /// memory struct is one stack slot for the six.
+    struct PositionLocals {
         PoolId pid;
         int24 lower;
         int24 upper;
@@ -57,7 +57,7 @@ library CoreLib {
     /// values. Eight returns reserve eight stack slots and the tuple at the `return` needs eight
     /// more, which overflows in the optimizer-off, `viaIR`-off build `forge coverage` compiles
     /// with; a struct is one slot in the callee and one pointer out.
-    struct PositionAmounts {
+    struct PositionSnapshot {
         uint256 xR;
         uint256 yF;
         PoolId pid;
@@ -327,7 +327,7 @@ library CoreLib {
         view
         returns (uint256 xR, uint256 yF)
     {
-        PositionAmounts memory a = positionAmounts(poolManager, positionManager, c);
+        PositionSnapshot memory a = positionAmounts(poolManager, positionManager, c);
         (xR, yF) = (a.xR, a.yF);
     }
 
@@ -345,16 +345,16 @@ library CoreLib {
     /// priced `liquidity` alone would under-report a fee-bearing pool by everything it had
     /// earned. They are returned rather than consumed here because `_reserves`' three callers
     /// want principal only.
-    /// @dev EIGHT RETURNS IS THE COST OF ONE READ. `_priceFrame` hands back six, three of which
-    /// (the two tick sqrt prices and the live price) are consumed here and not re-exported, and
-    /// what leaves is the five values a caller cannot re-derive without repeating the two
-    /// external reads, plus the oriented pair. `_reserves` below is the two-value door onto it.
+    /// @dev ONE SNAPSHOT HOLDS ONE READ. `priceFrame` hands back six values, three of which (the
+    /// two tick sqrt prices and the live price) are consumed here and not stored. The snapshot
+    /// carries the values a caller cannot re-derive without repeating the two external reads.
+    /// `_reserves` below is the two-value door onto it.
     function positionAmounts(IPoolManager poolManager, IPositionManager positionManager, MetaVifi.Currency storage c)
         internal
         view
-        returns (PositionAmounts memory a)
+        returns (PositionSnapshot memory a)
     {
-        PositionFrame memory f;
+        PositionLocals memory f;
         (f.pid, f.lower, f.upper, f.sqrtLower, f.sqrtUpper, f.sqrtPriceX96) = priceFrame(poolManager, c.vpammKey);
         (a.liq, a.f0, a.f1) =
             poolManager.getPositionInfo(f.pid, address(positionManager), f.lower, f.upper, bytes32(c.tokenId));

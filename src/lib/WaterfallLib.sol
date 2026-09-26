@@ -37,7 +37,7 @@ library WaterfallLib {
     /// @dev `markYield`'s venue and the three numbers every branch of it needs, grouped so the two
     /// branch helpers take one memory pointer rather than re-deriving them, and so no single frame
     /// carries them on the stack.
-    struct MarkCtx {
+    struct MarkContext {
         address venue;
         uint256 marked;
         uint256 live;
@@ -191,7 +191,7 @@ library WaterfallLib {
         IERC20 usdc,
         BaseAYCAdapter adapter
     ) external returns (uint256 y, uint256 newAU, uint256 shortfall) {
-        MarkCtx memory ctx;
+        MarkContext memory ctx;
         ctx.venue = address(adapter);
         ctx.marked = aycMarked[ctx.venue];
         ctx.live = CoreLib.aycValue(adapter);
@@ -215,7 +215,7 @@ library WaterfallLib {
         bytes32[] storage currencyIds,
         mapping(address => uint256) storage aycMarked,
         IERC20 usdc,
-        MarkCtx memory ctx
+        MarkContext memory ctx
     ) private returns (uint256 newAU, uint256 shortfall) {
         uint256 backing = usdc.balanceOf(address(this)) + ctx.live;
         uint256 booked = ctx.aU + _escrowTotal({currencies: currencies, currencyIds: currencyIds, liveOnly: false});
@@ -251,7 +251,7 @@ library WaterfallLib {
         mapping(bytes32 => MetaVifi.Currency) storage currencies,
         bytes32[] storage currencyIds,
         mapping(address => uint256) storage aycMarked,
-        MarkCtx memory ctx
+        MarkContext memory ctx
     ) private returns (uint256 y, uint256 newAU) {
         uint256 gain = ctx.live - ctx.marked;
         uint256 n = currencyIds.length;

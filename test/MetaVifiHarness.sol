@@ -21,7 +21,7 @@ contract MetaVifiHarness is MetaVifi {
         uint256 pauseMax_,
         uint256 defendWindow_,
         uint256 defendCapBps_,
-        TerminationParams memory termination_
+        TerminationParams memory _termination
     )
         MetaVifi(
             usdc_,
@@ -32,7 +32,7 @@ contract MetaVifiHarness is MetaVifi {
             pauseMax_,
             defendWindow_,
             defendCapBps_,
-            termination_
+            _termination
         )
     {}
 

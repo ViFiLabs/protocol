@@ -298,10 +298,9 @@ contract ViFiFactory {
     }
 
     /// @dev Sends the registration to the core. Split out so `createCurrency`'s frame is not
-    /// holding the tokens, both pool keys and the genesis while the ABI encoder runs: `Currency`
-    /// carries a `string`, so the call encodes dynamic data, and the optimizer-off, `viaIR`-off
-    /// build `forge coverage` compiles with runs that encoder as inline assembly with one slot to
-    /// spare.
+    /// holding the tokens, both pool keys and the genesis while the call's arguments are
+    /// ABI-encoded: in the optimizer-off, `viaIR`-off build `forge coverage` compiles with, that
+    /// encoder is inline assembly and needs stack headroom `createCurrency` does not have.
     function _register(bytes32 id, MetaVifi.Currency memory c, GenesisMath.Genesis memory g, uint256 thetaMin) private {
         meta.registerCurrency(id, c, g, thetaMin);
     }

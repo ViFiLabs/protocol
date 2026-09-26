@@ -197,7 +197,7 @@ library TerminationLib {
     /// than a dozen stack slots. The snapshots, the exercise operands and the partition operands
     /// together outnumber the EVM's 16 reachable slots, and the optimizer-off, `viaIR`-off build
     /// `forge coverage` compiles with cannot spill them for us.
-    struct WindDown {
+    struct WindDownLocals {
         uint256 xR;
         uint256 yF;
         uint256 wF;
@@ -232,7 +232,7 @@ library TerminationLib {
         // subtract. `rate` and `lockedD` are read here for `removeDepth`'s reason instead: both
         // legs below are rate-preserving, so these are the same numbers afterwards, and reading
         // them once is what stops two reads disagreeing about which state they priced.
-        WindDown memory s;
+        WindDownLocals memory s;
         (s.xR, s.yF) = CoreLib.reserves(poolManager, positionManager, c);
         s.wF = c.ft.totalSupply() - s.yF - c.zF; // `:148`, S_F = W_F + Y_F + Z_F
         // P_R, inlined for `removeDepth`'s reason and read here for its second one: the

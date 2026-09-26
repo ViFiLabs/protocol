@@ -62,7 +62,7 @@ library AirlockLib {
     /// pointer). The ABI encoder for the batch is inline assembly in the optimizer-off, `viaIR`-off
     /// build `forge coverage` compiles with, and it needs stack headroom its caller does not have
     /// when the operands are separate arguments.
-    struct MintCall {
+    struct MintParams {
         PoolKey key;
         int24 lower;
         int24 upper;
@@ -72,7 +72,7 @@ library AirlockLib {
         uint256 paid1;
     }
 
-    struct IncreaseCall {
+    struct IncreaseParams {
         PoolKey key;
         uint256 tokenId;
         uint128 liq;
@@ -80,7 +80,7 @@ library AirlockLib {
         uint256 paid1;
     }
 
-    struct DecreaseCall {
+    struct DecreaseParams {
         PoolKey key;
         uint256 tokenId;
         uint128 liq;
@@ -140,7 +140,7 @@ library AirlockLib {
         // reading it here does not depend on nothing else having minted in between.
         tokenId = positionManager.nextTokenId();
 
-        MintCall memory mc;
+        MintParams memory mc;
         mc.key = key;
         mc.lower = lower;
         mc.upper = upper;
@@ -176,7 +176,7 @@ library AirlockLib {
 
     /// @dev Builds and sends `mintVpamm`'s `MINT_POSITION` batch. Split out for the reason
     /// `_increaseVpamm` is: the caller keeps no batch locals in its frame.
-    function _mintPosition(IPositionManager positionManager, MintCall memory mc) private {
+    function _mintPosition(IPositionManager positionManager, MintParams memory mc) private {
         IERC20(V4Currency.unwrap(mc.key.currency0)).safeTransfer(address(positionManager), mc.paid0);
         IERC20(V4Currency.unwrap(mc.key.currency1)).safeTransfer(address(positionManager), mc.paid1);
 
@@ -246,7 +246,7 @@ library AirlockLib {
         (uint128 liq, uint256 paid0, uint256 paid1) = _pushAmounts(poolManager, key, c.ftIsCurrency0, rIn, fIn);
         if (liq == 0) return (0, 0);
 
-        IncreaseCall memory ic;
+        IncreaseParams memory ic;
         ic.key = key;
         ic.tokenId = c.tokenId;
         ic.liq = liq;
@@ -278,7 +278,7 @@ library AirlockLib {
 
     /// @dev Builds and sends `pushVpamm`'s `INCREASE_LIQUIDITY` batch. Split out so the caller
     /// keeps no batch locals in its frame.
-    function _increaseVpamm(IPositionManager positionManager, IncreaseCall memory ic) private {
+    function _increaseVpamm(IPositionManager positionManager, IncreaseParams memory ic) private {
         IERC20(V4Currency.unwrap(ic.key.currency0)).safeTransfer(address(positionManager), ic.paid0);
         IERC20(V4Currency.unwrap(ic.key.currency1)).safeTransfer(address(positionManager), ic.paid1);
 
@@ -370,7 +370,7 @@ library AirlockLib {
         (uint128 liq, uint256 got0, uint256 got1) = _pullAmounts(poolManager, key, c.ftIsCurrency0, rWanted);
         if (liq == 0) return (0, 0);
 
-        DecreaseCall memory dc;
+        DecreaseParams memory dc;
         dc.key = key;
         dc.tokenId = c.tokenId;
         dc.liq = liq;
@@ -404,7 +404,7 @@ library AirlockLib {
 
     /// @dev Builds and sends `_pullVpamm`'s `DECREASE_LIQUIDITY` and two `TAKE`s. Split out so the
     /// caller keeps no batch locals in its frame.
-    function _decreaseVpamm(IPositionManager positionManager, DecreaseCall memory dc) private {
+    function _decreaseVpamm(IPositionManager positionManager, DecreaseParams memory dc) private {
         bytes memory actions =
             abi.encodePacked(uint8(Actions.DECREASE_LIQUIDITY), uint8(Actions.TAKE), uint8(Actions.TAKE));
         bytes[] memory params = new bytes[](3);

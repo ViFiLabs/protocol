@@ -77,7 +77,7 @@ library OtcLib {
     /// than on the stack: the fee split, the ledger operands and the checkpoints together are
     /// more slots than the EVM exposes, and the optimizer-off, `viaIR`-off build `forge coverage`
     /// compiles with cannot spill them for us.
-    struct ForwardFill {
+    struct ForwardFillLocals {
         uint256 p;
         uint256 filled;
         uint256 usdIn;
@@ -92,8 +92,8 @@ library OtcLib {
         uint256 heldBefore;
     }
 
-    /// @dev `tryReverse`'s working scalars, grouped for the reason `ForwardFill` is.
-    struct ReverseFill {
+    /// @dev `tryReverse`'s working scalars, grouped for the reason `ForwardFillLocals` is.
+    struct ReverseFillLocals {
         uint256 p;
         uint256 filled;
         uint256 fiatIn;
@@ -126,7 +126,7 @@ library OtcLib {
         address to
     ) external returns (bool routed, uint256 ftOut) {
         MetaVifi.Currency storage c;
-        ForwardFill memory f;
+        ForwardFillLocals memory f;
         // The trigger and the cap are scoped: `o` and the cap local die here, so the frame at the
         // settle call carries only `c` and `f`. That is the one slot the optimizer-off, `viaIR`-off
         // build `forge coverage` compiles with does not have to spare.
@@ -151,13 +151,13 @@ library OtcLib {
     /// @dev `tryForward`'s post-`filled` half: the fee split, the four ledger writes, the pull of
     /// `usdIn` and the push of `ftOut`, the fiat-location check, the floor check and the event.
     /// Split out so `tryForward`'s frame is only the trigger and the cap, and this one carries its
-    /// inputs as a `ForwardFill` pointer rather than as five stack slots - the tighter of the two
+    /// inputs as a `ForwardFillLocals` pointer rather than as five stack slots - the tighter of the two
     /// frames is the one the optimizer-off, `viaIR`-off build `forge coverage` compiles with.
     function _settleForward(
         MetaVifi.Currency storage c,
         mapping(bytes32 => uint256) storage rentPerShare,
         bytes32 ccy,
-        ForwardFill memory f,
+        ForwardFillLocals memory f,
         address to,
         IERC20 usdc
     ) private returns (uint256 ftOut) {
@@ -214,7 +214,7 @@ library OtcLib {
         uint256 fiatIn
     ) external returns (bool routed, uint256 usdcOut, uint256 fee) {
         MetaVifi.Currency storage c;
-        ReverseFill memory f;
+        ReverseFillLocals memory f;
         // The trigger and the cap are scoped for the reason `tryForward`'s are.
         {
             IMetaVifi.OtcState memory o = otcOf[ccy];
@@ -238,12 +238,12 @@ library OtcLib {
 
     /// @dev `tryReverse`'s post-`filled` half: the gross and fee, the four ledger writes, the pull
     /// of `fiatIn` and the refund of any surplus, the fiat-location check, the floor check and the
-    /// event. Split out for the reason `_settleForward` is, with its inputs in a `ReverseFill`.
+    /// event. Split out for the reason `_settleForward` is, with its inputs in a `ReverseFillLocals`.
     function _settleReverse(
         MetaVifi.Currency storage c,
         mapping(bytes32 => uint256) storage rentPerShare,
         bytes32 ccy,
-        ReverseFill memory f
+        ReverseFillLocals memory f
     ) private returns (uint256 usdcOut, uint256 fee) {
         f.gross = Math.mulDiv(f.filled, 1e18, f.p) / USDC_TO_WAD;
         f.fee = Math.mulDiv(f.gross, c.gamma, 1e18);
