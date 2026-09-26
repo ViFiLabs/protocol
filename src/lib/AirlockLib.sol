@@ -33,9 +33,9 @@ import {ViFiFactory} from "src/ViFiFactory.sol";
 /// the three bodies it lifts. `_priceFrame` and `_fullRange` are copied in below rather than
 /// called back, for the reason `WaterfallLib` copies `_headroom`: duplication costs the LIBRARY
 /// bytes, and the library is nowhere near a limit.
-/// @dev `_reserves` DELIBERATELY DID NOT COME. It is `contraction`'s read, so moving it would put
-/// a `DELEGATECALL` on the hot path -- measured at +3,288 gas per exit for a fraction of the
-/// bytes. It stays on `MetaVifi` with `_positionAmounts` and `_marks`.
+/// @dev `CoreLib.reserves` DELIBERATELY DID NOT COME. It is the exit's read, so moving it here
+/// would put a `DELEGATECALL` on the hot path -- measured at +3,288 gas per exit for a fraction
+/// of the bytes. It stays `internal` in `CoreLib`, inlined where the exit runs.
 /// @dev THE IMMUTABLES ARRIVE AS ARGUMENTS BECAUSE A DELEGATECALLED LIBRARY CANNOT READ THEM.
 /// `usdc`, `poolManager` and `rrMax` are baked into `MetaVifi`'s own bytecode, not its storage,
 /// so every signature that needs one carries it.

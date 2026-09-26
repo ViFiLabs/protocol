@@ -53,7 +53,7 @@ import {SafeERC20} from "@openzeppelin/contracts/token/ERC20/utils/SafeERC20.sol
 /// `test_terminate_sweepsTheWholePurseIntoTheVaultsTake` is that assertion, and it can only fail
 /// against an implementation that leaves the purse behind.
 /// @dev `zeta = 0` IS KEPT AS A SECOND CASE RATHER THAN AS THE MAIN ONE. The partition is
-/// headroom-agnostic -- it takes exactly `_headroom(c)` and leaves `sU == S_R` -- so both ends of
+/// headroom-agnostic -- it takes exactly `CoreLib.headroom(c)` and leaves `sU == S_R` -- so both ends of
 /// that range are worth one test each: with a purse, and with none. Definition 10 admits the
 /// second, `S_R = (1-zeta)Delta^gen_U` at `zeta = 0` giving `RR = 1` and `C_U = 0` from birth.
 /// @notice The #189 attack harness: one v4 lock, a large fiat sale through the VARQ pool, the rule door
@@ -734,7 +734,7 @@ contract TerminationTest is ForkFixture {
     }
 
     /// @dev The other end of the same range: a currency born with no buffer at all. The partition
-    /// takes exactly `_headroom(c)`, which is zero here, so the take is the exercise alone and
+    /// takes exactly `CoreLib.headroom(c)`, which is zero here, so the take is the exercise alone and
     /// `C_U` lands on zero rather than below it. Together with the test above this is what makes
     /// "headroom-agnostic" a measured claim rather than a comment.
     function test_terminate_alsoClosesAVfeWhosePurseIsAlreadyEmpty() public {
@@ -2371,7 +2371,7 @@ contract TerminationTest is ForkFixture {
     /// purses -- so `_absorbStage(need, VaultStage.Purse)` genuinely iterates over the terminated
     /// entry with money left to spend, and finds `_headroom(c) == 0`.
     /// @dev WHAT KILLS IT, NAMED. `dead.sU` unmoved dies to the Purse stage capping at `c.sU`
-    /// instead of `_headroom(c)`: that mutation takes `S_R` itself -- the user claim's backing --
+    /// instead of `CoreLib.headroom(c)`: that mutation takes `S_R` itself -- the user claim's backing --
     /// at stage 2, which is the Vault -> Beta -> Fiat inversion Step 3 (`:864`) exists to forbid,
     /// and it is the worst bug termination could hide. The live `B_U` assertions die to the
     /// Purse arm debiting `c.bU` instead of `c.sU`, a wiring slip that would pay the vault's

@@ -261,7 +261,7 @@ library TerminationLib {
         // === THE PARTITION (`:848`): "the Vault's share collapsing through the hub to the
         // float, the rent and the user claim held static awaiting collection". `B_U` is not
         // named because it does not move -- that IS the rent held static -- and `sU` is left
-        // holding exactly `S_R`, which is `_headroom`'s own definition of what is left.
+        // holding exactly `S_R`, which is `CoreLib.headroom`'s own definition of what is left.
         // The headroom is whatever the purse holds, plus or minus the raw unit the exercise's
         // two 6-dp floors can disagree by. Taking exactly it is what leaves `sU == S_R`.
         uint256 headroom = CoreLib.headroom(c);

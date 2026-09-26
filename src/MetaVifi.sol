@@ -70,7 +70,7 @@ uint256 constant USDC_TO_WAD = 1e12; // 6 dp -> 18 dp
 // IT IS A ROUNDING TOLERANCE, NOT A TRIGGER, and canon says so in as many words
 // (`:236`, "`epsilon` is a rounding *tolerance*, not a trigger"). `1e-9` of `S_R` is
 // `0.001` USDC at a million R outstanding — three orders above the sub-unit residue
-// `_headroom` biases up by on every 6dp/18dp exit, and far below any purse a currency
+// `CoreLib.headroom` biases up by on every 6dp/18dp exit, and far below any purse a currency
 // would call funded.
 // NOTHING'S SOLVENCY RESTS ON THE VALUE. `_fundedR` bounds the spend at `C_U`
 // itself, so `epsilon = 0` would still leave `C_U >= 0` — the constant only decides at
@@ -144,7 +144,7 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
     /// @dev THERE IS NO `cU` FIELD BESIDE IT AND THAT IS DELIBERATE. Canon's fourth USD
     /// bucket `C_U` is the derived over-collateralization `S_U - S_R` (`core-maths.md:72`),
     /// not a ledger — the four-term escrow is `E_U = S_U + Q_U + B_U + H_U` and `C_U` is
-    /// outside it. It is read through the lens's `cU(id)`, and the reasoning is in `_headroom`.
+    /// outside it. It is read through the lens's `cU(id)`, and the reasoning is in `CoreLib.headroom`.
     /// @dev `qU` AND `bU` ARE STORED WHERE `C_U` IS DERIVED, AND THAT ASYMMETRY IS THE CORRECT
     /// ONE RATHER THAN AN INCONSISTENCY. `C_U` has an identity to fall out of: it is `S_U - S_R`
     /// by definition (`:149`), two supplies this contract already keeps, so a stored copy would
@@ -1515,7 +1515,7 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
     /// `contraction`'s does: `S_R` falls by the full WAD `r` while `S_U` falls by `r` floored,
     /// so `C_U = S_U - S_R` rises by under one raw USDC unit per call. Favour-the-protocol,
     /// and the same order of dust every 6dp/18dp boundary in this contract already carries —
-    /// booked rather than lost, since `navL()` reads `C_U` (`_headroom`).
+    /// booked rather than lost, since `navL()` reads `C_U` (`CoreLib.headroom`).
     /// @dev THE BODY IS `AirlockLib.removeDepth`, DELEGATECALLED, and `realizeForLoss` reaches
     /// the same door -- which is what keeps canon's stage 3a a composition of P8 rather than a
     /// second copy of it. `addDepth` above did NOT move, and the asymmetry is canon's: P7's mint
@@ -1755,7 +1755,7 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
     /// @dev `g.cU` HAS ITS CONSUMER, and that is the proof the bucket is real rather than a
     /// name. `GenesisMath` has always computed `zeta*Delta^gen_U`, and nothing used to read
     /// it. It is now the buffer's draw AND the value `cU(id)` reports afterwards, to the
-    /// unit — which is only true because the two share one floor (`_headroom`).
+    /// unit — which is only true because the two share one floor (`CoreLib.headroom`).
     /// @dev THE `USDC_TO_WAD` FLOOR IS TAKEN ON EACH LEG SEPARATELY, not on the sum, so the
     /// two are booked at the same granularity every other 6-dp bucket in this contract uses.
     /// Both residues stay in `aU`, which is where the `g.xR` residue already went.
@@ -2020,7 +2020,7 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
     /// takes `min(realized, Sum_i H_U)` and the loop above has just credited exactly `realized`
     /// into that same sum through `AirlockLib.removeDepth`'s `c.hU += usdcToHub`. Its one early return is
     /// `WaterfallLib._escrowTotal({liveOnly: true}) == 0`, which cannot hold while `total > 0`: a VFE
-    /// with capacity has `S_R > 0`, hence `S_U >= S_R` by `_headroom`, hence a non-empty `E_U`. AGENTS.md section
+    /// with capacity has `S_R > 0`, hence `S_U >= S_R` by `CoreLib.headroom`, hence a non-empty `E_U`. AGENTS.md section
     /// 11 deletes a guard that cannot fire; `test_realizeForLoss_dropsMuByExactlyWhatItRealized`
     /// is what holds the claim instead.
     /// @dev THE FRE-PI BEND IS `removeDepth`'s AND `terminate`'s, KNOWINGLY. The requirements
@@ -2570,7 +2570,7 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
     /// which is the pro-rata gauge `realizeForLoss` applies — not to what termination
     /// PARTITIONS.
     /// @dev THE PARTITION IS HEADROOM-AGNOSTIC AND THAT IS THE WHOLE OF WHAT IT NEEDS. Taking
-    /// exactly `_headroom(c)` leaves `sU == S_R`, hence `C_U == 0` and never negative, for any
+    /// exactly `CoreLib.headroom(c)` leaves `sU == S_R`, hence `C_U == 0` and never negative, for any
     /// purse the entry happens to be carrying — and conservation is insensitive to its value,
     /// since `E_U` before equals `vaultTake + B_U + S_R` after either way. An earlier draft
     /// asserted the purse was already zero here on the reading that canon's stage 2 had drained
@@ -2579,8 +2579,8 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
     /// @dev AND `sU` IS EMPHATICALLY NOT SET TO `V_F(W_F)`. It is the obvious move and it is
     /// wrong: after the unwind Proposition 1's coverage gives `S_R = W_F/P_R`, while
     /// `V_F(W_F) = W_F/D` with `D = P_R + rho > P_R` (`:170`) — strictly smaller. Writing it
-    /// would put `S_U < S_R`, i.e. `C_U < 0`, which `:72` does not admit; `_headroom` reverts
-    /// there and `navL()` calls `_headroom` on EVERY registered currency, so one terminated VFE
+    /// would put `S_U < S_R`, i.e. `C_U < 0`, which `:72` does not admit; `CoreLib.headroom` reverts
+    /// there and `navL()` calls `CoreLib.headroom` on EVERY registered currency, so one terminated VFE
     /// would brick the vault's share price protocol-wide.
     /// @dev THE SURPLUS `S_R - V_F(W_F)` IS LEFT STANDING ON PURPOSE AND IS NOT A LEAK. It is
     /// exactly `V_R(Z_R)`, and canon says where it goes: the parked `Z_R` "is protocol-held and
@@ -2599,7 +2599,7 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
     /// the senior claim.
     /// @dev THE RESERVE IS NOT STRUCTURAL, AND THE ARGUMENT THAT SAID IT WAS HAS BEEN WITHDRAWN.
     /// An earlier draft claimed `W_F > 0` at every reachable state because "nothing in this
-    /// contract burns a holder's fiat". `contraction` does, at `_burn(c, required, optR)`, and
+    /// contract burns a holder's fiat". `contraction` does, at `CoreLib.burn(c, required, optR)`, and
     /// canon says the fully-exited currency exists — "a currency whose circulating fiat falls to
     /// zero retains no `W_F`-service reserve, so P8 drains `X_R` flat" (`:406`). MEASURED
     /// (`Termination.t.sol:test_terminate_closesACurrencyWhoseCirculatingFiatIsAllButGone`): one
@@ -2703,7 +2703,7 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
     /// `S_U`, never out of the escrow.
     /// @dev THE SPLIT IS READ AND THE BUCKETS ARE CREDITED BEFORE `_mintLegs`, WHICH IS SAFE
     /// AND DELIBERATE: neither `qU` nor `bU` is an input to I2's budget, which `_fundedR` sizes
-    /// off `_headroom(c)` — `c.sU` against the redemption supply — so the order cannot change
+    /// off `CoreLib.headroom(c)` — `c.sU` against the redemption supply — so the order cannot change
     /// what the mint is allowed to issue. What it must not do is credit `sU` with the gross,
     /// and that is why `net` is computed first.
     function _mint(bytes32 id, uint256 usdcIn) internal returns (uint256 ftOut, uint256 rtOut, Currency storage c) {
@@ -2815,12 +2815,12 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
     /// derived numbers rather than against each other or against any ratio.
     /// @dev NO `C_U` CREDIT BELONGS IN HERE AND ADDING ONE WOULD DOUBLE-COUNT IT. Both rows
     /// carry `Delta C_U = +Delta_U(1-lambda)`, and `C_U = S_U - S_R` is derived rather than
-    /// stored (`_headroom`), so `c.sU += usdcIn` against a redemption supply growing by
+    /// stored (`CoreLib.headroom`), so `c.sU += usdcIn` against a redemption supply growing by
     /// `usdcIn*lambda` IS that term, by construction, at any lambda. The premium books
     /// itself; a bucket crediting it a second time is the bug this note exists to refuse.
     /// @dev THE ROUNDING IS FAVOR-THE-PROTOCOL BY DEFAULT. `mulDiv` floors, so the R leg
     /// comes out at or below the exact `usdcIn*lambda` and the residue lands in `C_U` — the
-    /// same direction `_headroom`'s own `S_R` floor biases, and the safe one on both sides:
+    /// same direction `CoreLib.headroom`'s own `S_R` floor biases, and the safe one on both sides:
     /// under-minting R never over-claims escrow.
     /// @dev I2'S BUDGET SITS ON THIS ONE LINE, WHICH IS WHY BOTH CANON ROWS INHERIT IT. The
     /// R leg goes through `_fundedR` rather than straight through `mulDiv`, so `Delta S_R`
@@ -2830,7 +2830,7 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
     /// `expansion` alone would leave `addDepth` able to commit the bricked state, and P7 is
     /// allocator-driven, so its sizes are the larger ones.
     /// @dev THE BUDGET IS READ BEFORE ANY EFFECT BELOW IT, WHICH IS LOAD-BEARING, NOT
-    /// INCIDENTAL. `_fundedR` sizes the leg off `_headroom(c)` — `c.sU` against
+    /// INCIDENTAL. `_fundedR` sizes the leg off `CoreLib.headroom(c)` — `c.sU` against
     /// `c.rt.totalSupply()` — and both of those are mutated four lines down. Moving the
     /// computation under the effects would size the cap off the purse the trade had already
     /// spent.
@@ -2852,44 +2852,11 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
         c.rt.mint(address(this), rtOut);
     }
 
-    /// @dev Canon's VARQ redeem leg (`core-maths.md:347`). Body in `CoreLib.burn`, shared with
-    /// `AirlockLib`'s P8 exercise; the reasoning about which ledgers it may and may not touch is
-    /// there with it.
-    function _burn(Currency storage c, uint256 ftAmount, uint256 rtAmount) internal {
-        CoreLib.burn(c, ftAmount, rtAmount);
-    }
-
     /// @dev FRE-PI's P step for every operation that moves R: canon's R-location invariant
     /// `S_R = X_R + Z_R` (`core-maths.md:150`). Body in `CoreLib.assertRLocation`, shared with
     /// `AirlockLib`'s two depth passages -- five mutating bodies across two files, one predicate.
     function _assertRLocation(Currency storage c) internal view {
         CoreLib.assertRLocation(poolManager, c);
-    }
-
-    /// @dev THE POSITION'S PRICE FRAME. Body in `CoreLib.priceFrame`, which is the ONE source all
-    /// five of its consumers now read -- `_positionAmounts` and `_marks` here, and the genesis
-    /// mint, the balanced push and the balanced pull in `AirlockLib`. There is one answer to "what
-    /// frame is this position marked in", and one place it is written.
-    function _priceFrame(PoolKey memory key)
-        internal
-        view
-        returns (PoolId pid, int24 lower, int24 upper, uint160 sqrtLower, uint160 sqrtUpper, uint160 sqrtPriceX96)
-    {
-        return CoreLib.priceFrame(poolManager, key);
-    }
-
-    /// @dev THE POSITION'S OWN READ. Body in `CoreLib.positionAmounts`, shared with `AirlockLib`;
-    /// the account of the returned struct, and of why the read is always off LIQUIDITY and never off
-    /// a token balance, is there with it.
-    function _positionAmounts(Currency storage c) internal view returns (CoreLib.PositionSnapshot memory) {
-        return CoreLib.positionAmounts(poolManager, c);
-    }
-
-    /// @dev The vpAMM's own reserves `(X_R, Y_F)` for a registered currency, WAD, principal only.
-    /// Body in `CoreLib.reserves`. It stays reachable from here rather than being delegatecalled
-    /// because `contraction` reads it on the hot path -- moving it measured at +3,288 gas per exit.
-    function _reserves(Currency storage c) internal view returns (uint256 xR, uint256 yF) {
-        return CoreLib.reserves(poolManager, c);
     }
 
     /// @dev Canon's P6 effect. Body in `CoreLib.deployToHeadroom`, shared with
@@ -3217,14 +3184,6 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
         return WaterfallLib.navLP(currencies, poolManager, id);
     }
 
-    /// @dev `C_U = S_U - S_R` for one entry. The body and the whole argument for it -- why a
-    /// negative `C_U` is insolvency rather than dust, why flooring `S_R` keeps genesis exact, and
-    /// the committed state this revert was once reachable from -- are `CoreLib.headroom`, shared
-    /// with `WaterfallLib` rather than copied into it.
-    function _headroom(Currency storage c) internal view returns (uint256) {
-        return CoreLib.headroom(c);
-    }
-
     /// @dev Canon's funding rule (Definition 6, `core-maths.md:236`) at its active instance
     /// `lambda = FR^n` with the curve parameter `n = 1` — the standard rule `lambda = FR`,
     /// `FR = P_R/O_R` (Definition 5, `:224`), WAD. `P_R` is the supply ratio `S_F/S_R`, the
@@ -3250,7 +3209,7 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
     /// `RR <= 1 + epsilon` — monotone in `RR`, hence armed all the way DOWN through par,
     /// where the superseded `|RR - 1| < epsilon` form would have released the subsidy again
     /// at the moment the reserve fell furthest short. The floor is doubly held here: below
-    /// `RR = 1` there is no state at all, because `_headroom` refuses it.
+    /// `RR = 1` there is no state at all, because `CoreLib.headroom` refuses it.
     /// @dev THE PAUSE IS NOT WHAT KEEPS `C_U` NON-NEGATIVE — `_fundedR` is. Canon states two
     /// mechanisms and this one is the cheaper, coarser half: it stops QUOTING a subsidy the
     /// purse could only fund a rounding error of, so `lambda(id)` reads `1` in s4 instead of
@@ -3285,19 +3244,19 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
     /// purse holds. The one-expression form is not merely tidier, it is EXACT where the
     /// literal one is not — computing `Delta^cap_U` first floors a division and then
     /// multiplies the floor back up, under-spending the budget by under a raw USDC unit,
-    /// which `_headroom`'s own floor on `S_R` then rounds UP into a whole raw unit left
+    /// which `CoreLib.headroom`'s own floor on `S_R` then rounds UP into a whole raw unit left
     /// sitting on the purse. Canon says "exactly zero" (`:236`) and means it.
     /// @dev THE PURSE LANDS ON EXACTLY ZERO, INCLUDING THE 6dp/18dp FLOOR, and that is
     /// arithmetic rather than luck. The capped branch mints `deltaU + C_U*1e12` of R against
     /// `S_U` rising by `usdcIn`, so `S_R` in 6 dp rises by exactly `usdcIn + C_U` — the
-    /// budget is a whole number of raw USDC units by construction, so `_headroom`'s floor
+    /// budget is a whole number of raw USDC units by construction, so `CoreLib.headroom`'s floor
     /// has nothing left to truncate and `C_U - C_U = 0` to the unit.
     /// @dev `lambda <= 1` RETURNS EARLY AND SPENDS NOTHING. A devaluation FILLS the purse
     /// (I1, `:229`), so there is no budget to test against; the branch exists to keep
     /// `issued - deltaU` off the negative side rather than as a policy choice.
     /// @dev IT READS THE PRE-TRADE PURSE, WHICH IS WHAT CANON SIZES `Delta^cap_U` OFF. Both
     /// callers arrange it: `_mintLegs` computes this before any of its own effects, and
-    /// `addDepth`'s preceding `c.hU -= usdcFromHub` moves a bucket `_headroom` does not read.
+    /// `addDepth`'s preceding `c.hU -= usdcFromHub` moves a bucket `CoreLib.headroom` does not read.
     /// @dev THE BODY IS `CoreLib.fundedR`, so `VARQLib` sizes an exact-out mint with this same rule.
     function _fundedR(Currency storage c, uint256 deltaU, uint256 lam) internal view returns (uint256) {
         return CoreLib.fundedR(c, deltaU, lam);
@@ -3307,7 +3266,7 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
     /// currency's vpAMM position and both of its parked books, USDC 6 dp.
     /// @dev Canon's `NAV_LP = Q_U + C_U + H_U + V_R(X_R) + V_F(Y_F) + V_F(Z_F) + V_R(Z_R)`
     /// (`core-maths.md:661`), and every term of it is now here: `Q_U` is `c.qU`, `C_U` is
-    /// `_headroom(c)` and `H_U` is `c.hU`, all three added at par; `V_R(X_R) + V_F(Y_F)` is
+    /// `CoreLib.headroom(c)` and `H_U` is `c.hU`, all three added at par; `V_R(X_R) + V_F(Y_F)` is
     /// `navLP(id)`; the two parked terms complete it. The note this replaced said "`Q_U = 0`
     /// (no fees) is the only term still missing", which was true only while `gamma` was
     /// absent from the protocol entirely.

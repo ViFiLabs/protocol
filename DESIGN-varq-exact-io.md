@@ -212,6 +212,6 @@ external libraries:
   so `VARQLib` sizes a mint with the one I2 rule the mint executes.
 
 `VARQLib` now links `OtcLib`, like `TerminationLib` links `AirlockLib`. Measured after the move:
-`MetaVifi` 20,286 B, `MetaVifiHarness` 20,395 B, `VARQLib` 12,289 B, `OtcLib` 5,419 B, `VARQHook`
-4,777 B. The exact-in expansion through the Universal Router costs 1,505 gas more (the OTC branch
-is now reached through `VARQLib.forward`); the exact-in contraction costs 474 less.
+`MetaVifi` 20,286 B, `MetaVifiHarness` 20,395 B, `VARQLib` 12,119 B, `OtcLib` 5,419 B, `VARQHook`
+4,777 B. The exact-in expansion through the Universal Router costs 1,416 gas more (the OTC branch
+is now reached through `VARQLib.forward`); the exact-in contraction costs 652 less.

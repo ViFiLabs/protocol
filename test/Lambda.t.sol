@@ -26,7 +26,7 @@ import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
 /// mint against independently derived numbers rather than asserting a ratio. That test is
 /// the only one in this file the mutation kills; see its own note for the measurement.
 /// @dev THE SECOND THING THAT COULD HAVE GONE WRONG IS AN ACCOUNTING ENTRY, and the tests
-/// prove none was needed. `C_U = S_U - S_R` is derived (`MetaVifi._headroom`), so
+/// prove none was needed. `C_U = S_U - S_R` is derived (`CoreLib.headroom`), so
 /// `Delta S_U = +Delta_U` against `Delta S_R = +Delta_U*lambda` IS canon's
 /// `Delta C_U = +Delta_U(1-lambda)` by construction. The two purse tests below measure that
 /// delta across a real P1 and a real P7 against the row's own formula; a `cU` credit written
@@ -295,7 +295,7 @@ contract LambdaTest is ForkFixture {
     /// convergence purse by exactly `Delta_U(1 - lambda)`. This is the property the whole
     /// funding rule exists for.
     /// @dev NOTHING IN THE SOURCE BOOKS THIS, AND THAT IS THE FINDING. `C_U = S_U - S_R` is
-    /// derived (`MetaVifi._headroom`), so `_mint`'s `c.sU += usdcIn` against `_mintLegs`'
+    /// derived (`CoreLib.headroom`), so `_mint`'s `c.sU += usdcIn` against `_mintLegs`'
     /// `Delta S_R = usdcIn*lambda` IS the row's term. The measurement below is what proves
     /// the identity closes without an entry -- and a `cU` credit added "to implement P1"
     /// would double the delta and fail here.

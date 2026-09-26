@@ -169,12 +169,8 @@ library VARQLib {
         if (received < owed) revert MetaVifi.UnderPaid(address(token), received, owed);
     }
 
-    /// @notice Pays a swap's USDC to `recipient` out of the core's idle balance, never out of the
+    /// @dev Pays a swap's USDC to `recipient` out of the core's idle balance, never out of the
     /// AYC venue (D110). A swap that finds idle short reverts rather than withdrawing mid-swap.
-    function payIdle(IERC20 usdc, address recipient, uint256 amount) external {
-        _payIdle(usdc, recipient, amount);
-    }
-
     function _payIdle(IERC20 usdc, address recipient, uint256 amount) private {
         uint256 idle = usdc.balanceOf(address(this));
         if (idle < amount) revert MetaVifi.InsufficientIdle(idle, amount);
