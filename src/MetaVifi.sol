@@ -1206,8 +1206,7 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
         if (amountSpecified == 0) revert ZeroAmount();
         Currency storage c = _currency(id);
 
-        (uint256 filled, uint256 otcFt, uint256 rest) =
-            VARQLib.forward(otcOf, rentPerShare, currencies, poolManager, id, amountSpecified);
+        (uint256 filled, uint256 otcFt, uint256 rest) = _forward(id, amountSpecified);
         usdcIn = filled + rest;
         if (rest > 0) {
             (uint256 mintedF, uint256 mintedR,) = _mint(id, rest); // D119: the rest goes here
@@ -2717,6 +2716,16 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
         _accrueRent(id, betaShare, shareSupply); // and the same dollars, per unit of S_G
 
         (ftOut, rtOut) = _mintLegs(c, usdcIn - fee); // Delta_U = Delta^in_U(1-gamma) mints
+    }
+
+    /// @dev `VARQLib.forward` behind a frame of its own. The library call's argument encoder needs
+    /// more stack than `expansion` has left in the optimizer-off, `viaIR`-off build
+    /// `forge coverage` compiles with.
+    function _forward(bytes32 id, int256 amountSpecified)
+        private
+        returns (uint256 filled, uint256 otcFt, uint256 rest)
+    {
+        return VARQLib.forward(otcOf, rentPerShare, currencies, poolManager, id, amountSpecified);
     }
 
     /// @dev Canon's `alpha`/`beta` split of one collected fee (`core-maths.md:107`,

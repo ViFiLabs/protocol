@@ -229,30 +229,59 @@ library VARQLib {
         bytes calldata data
     ) external returns (uint256 ftIn, uint256 usdcOut) {
         if (amountSpecified == 0) revert MetaVifi.ZeroAmount();
-        MetaVifi.Currency storage c = CoreLib.currency(currencies, id);
-        uint256 filled;
-        uint256 otcUsdc;
         if (amountSpecified < 0) {
             // forge-lint: disable-next-line(unsafe-typecast) , amountSpecified is negative here, so -amountSpecified is positive
             ftIn = uint256(-amountSpecified);
-            (filled, otcUsdc) = OtcLib.tryReverse(otcOf, rentPerShare, currencies, id, ftIn);
-            uint256 exitF = ftIn - filled; // D119: the rest runs the ordinary exit
-            if (exitF > 0) usdcOut = _exit(poolManager, rentPerShare, c, id, exitF, data, ftIn);
-            else _collect(IERC20(address(c.ft)), id, ftIn, data);
-            usdcOut += otcUsdc;
+            usdcOut = _contractionExactIn(otcOf, rentPerShare, currencies, poolManager, id, ftIn, data);
         } else {
             // forge-lint: disable-next-line(unsafe-typecast) , the branch is positive, so the cast is exact
             usdcOut = uint256(amountSpecified);
-            (filled, otcUsdc) = OtcLib.tryReverseExactOut(otcOf, rentPerShare, currencies, id, usdcOut);
-            if (otcUsdc < usdcOut) {
-                ftIn = _exitExactOut(poolManager, rentPerShare, c, id, usdcOut - otcUsdc, filled, data);
-            } else {
-                ftIn = filled;
-                _collect(IERC20(address(c.ft)), id, ftIn, data);
-            }
+            ftIn = _contractionExactOut(otcOf, rentPerShare, currencies, poolManager, id, usdcOut, data);
         }
         _payIdle(usdc, recipient, usdcOut);
-        CoreLib.assertRLocation(poolManager, c);
+        CoreLib.assertRLocation(poolManager, CoreLib.currency(currencies, id));
+    }
+
+    /// @dev `contraction`'s exact-in half: the OTC branch on the whole `ftIn`, and the rest through
+    /// the ordinary exit (D119). Returns the USDC both legs pay. A frame of its own, as is the
+    /// exact-out half, because one frame for both modes is past the 16 slots the optimizer-off,
+    /// `viaIR`-off build `forge coverage` compiles with can reach.
+    function _contractionExactIn(
+        mapping(bytes32 => IMetaVifi.OtcState) storage otcOf,
+        mapping(bytes32 => uint256) storage rentPerShare,
+        mapping(bytes32 => MetaVifi.Currency) storage currencies,
+        IPoolManager poolManager,
+        bytes32 id,
+        uint256 ftIn,
+        bytes calldata data
+    ) private returns (uint256 usdcOut) {
+        (uint256 filled, uint256 otcUsdc) = OtcLib.tryReverse(otcOf, rentPerShare, currencies, id, ftIn);
+        MetaVifi.Currency storage c = CoreLib.currency(currencies, id);
+        // D119: the rest, `ftIn - filled`, runs the ordinary exit
+        if (filled < ftIn) usdcOut = _exit(poolManager, rentPerShare, c, id, ftIn - filled, data, ftIn);
+        else _collect(IERC20(address(c.ft)), id, ftIn, data);
+        usdcOut += otcUsdc;
+    }
+
+    /// @dev `contraction`'s exact-out half: the OTC branch on its capped share of the USDC target
+    /// (D124), and the rest through D123's exit. Returns the whole FT input.
+    function _contractionExactOut(
+        mapping(bytes32 => IMetaVifi.OtcState) storage otcOf,
+        mapping(bytes32 => uint256) storage rentPerShare,
+        mapping(bytes32 => MetaVifi.Currency) storage currencies,
+        IPoolManager poolManager,
+        bytes32 id,
+        uint256 usdcOut,
+        bytes calldata data
+    ) private returns (uint256 ftIn) {
+        (uint256 filled, uint256 otcUsdc) = OtcLib.tryReverseExactOut(otcOf, rentPerShare, currencies, id, usdcOut);
+        MetaVifi.Currency storage c = CoreLib.currency(currencies, id);
+        if (otcUsdc < usdcOut) {
+            ftIn = _exitExactOut(poolManager, rentPerShare, c, id, usdcOut - otcUsdc, filled, data);
+        } else {
+            ftIn = filled;
+            _collect(IERC20(address(c.ft)), id, ftIn, data);
+        }
     }
 
     /// @dev The exit's ordinary path on `exitF` of fiat: the quadratic, the effects, the payment,
