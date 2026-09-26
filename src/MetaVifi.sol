@@ -1169,9 +1169,9 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
     /// own balance rose by the whole input.
     /// @dev `amountSpecified` is v4's signed amount: negative for exact-in, positive for exact-out.
     /// On exact-in, `usdcIn` is canon's `Delta^in_U`, the gross. On exact-out the recipient gets
-    /// exactly the FT asked for and `usdcIn` is the least gross that produces it: D122's closed form,
-    /// sized in `VARQLib.forward` and checked against the vpAMM's own arithmetic. The FT the rounding
-    /// over-produces sweeps to `Z_F` (D120, `DESIGN-varq-exact-io.md`).
+    /// exactly the FT asked for and `usdcIn` is a gross that produces it, rounded up in closed form
+    /// in `VARQLib.forward` (D122) and at most a few raw units over the least (D120). The FT the
+    /// rounding over-produces sweeps to `Z_F` (`DESIGN-varq-exact-io.md`).
     /// @dev ITS vpAMM LEG RUNS ONLY INSIDE A LOCK THE CALLER ALREADY HOLDS. That leg is the core's
     /// own `PoolManager.swap`, which reverts `ManagerLocked` outside one (D104). The core never
     /// unlocks. When the OTC branch fills the whole request the vpAMM is never touched, so the call

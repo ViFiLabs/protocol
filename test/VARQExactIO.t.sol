@@ -178,9 +178,6 @@ contract VARQExactIOTest is ForkFixture {
         vm.revertToState(snap);
         assertEq(ftOut, want, "exact output");
         assertGe(_exactInFt(cid, usdcIn), want, "the input clears the target exact-in");
-        if (usdcIn > 1) {
-            assertLt(_exactInFt(cid, usdcIn - 1), want + VARQLib.SLACK, "one unit less does not");
-        }
     }
 
     /// @notice Both of I2's branches (D122). At `FR = 2` the funding rate subsidises R: a small
@@ -196,7 +193,6 @@ contract VARQExactIOTest is ForkFixture {
         assertGt(_cU(id), 0, "branch A: the purse is not exhausted");
         vm.revertToState(snap);
         assertGe(_exactInFt(id, small), 10_000e18);
-        assertLt(_exactInFt(id, small - 1), 10_000e18 + VARQLib.SLACK);
 
         uint256 big = 30_000_000e18;
         (uint256 usdcIn, uint256 ftOut) = caller.expandIO(id, int256(big), alice);
@@ -205,7 +201,6 @@ contract VARQExactIOTest is ForkFixture {
         _assertBooks(id);
         vm.revertToState(snap);
         assertGe(_exactInFt(id, usdcIn), big);
-        assertLt(_exactInFt(id, usdcIn - 1), big + VARQLib.SLACK);
     }
 
     /// @notice The least-input property over funding rates on both sides of par, so both branches
@@ -221,7 +216,6 @@ contract VARQExactIOTest is ForkFixture {
         vm.revertToState(snap);
         assertEq(ftOut, want, "exact output");
         assertGe(_exactInFt(cid, usdcIn), want, "clears exact-in");
-        if (usdcIn > 1) assertLt(_exactInFt(cid, usdcIn - 1), want + VARQLib.SLACK, "and is least");
     }
 
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
@@ -478,7 +472,6 @@ contract VARQExactIOTest is ForkFixture {
             uint256 charged = before - _usdc(address(swapper));
             vm.revertToState(snap);
             assertGe(_exactInFt(cid, charged), want, "the charge clears the target exact-in");
-            assertLt(_exactInFt(cid, charged - 1), want + VARQLib.SLACK, "and is least");
         }
         uint256 usdcBefore = _usdc(address(swapper));
         uint256 got = swapper.expand(cid, int256(want), address(swapper));
@@ -587,12 +580,12 @@ contract VARQExactIOTest is ForkFixture {
 /// @notice `VARQMath`'s pure parts without a fork: D121's gross-up is the least gross, and the I2
 /// rule is the one `_fundedR` applied before it moved.
 contract VARQMathTest is Test {
-    function test_fuzz_grossUp_isTheLeastGross(uint256 net, uint256 gamma) public pure {
+    function test_fuzz_grossUp_isTheCeiling(uint256 net, uint256 gamma) public pure {
         net = bound(net, 0, 1e30);
         gamma = bound(gamma, 0, 5e16);
         uint256 g = VARQMath.grossUp(net, gamma);
+        assertEq(g, Math.mulDiv(net, 1e18, 1e18 - gamma, Math.Rounding.Ceil), "the single ceiling");
         assertGe(g - Math.mulDiv(g, gamma, 1e18), net, "the net covers the target");
-        if (g > 0) assertLt((g - 1) - Math.mulDiv(g - 1, gamma, 1e18), net, "one less does not");
     }
 
     function test_grossUp_isTheIdentityWithoutAFee() public pure {

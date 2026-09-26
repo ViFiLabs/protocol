@@ -8,7 +8,6 @@ import {SwapParams} from "v4-core/src/types/PoolOperation.sol";
 import {BalanceDelta} from "v4-core/src/types/BalanceDelta.sol";
 import {Currency as V4Currency} from "v4-core/src/types/Currency.sol";
 import {TickMath} from "v4-core/src/libraries/TickMath.sol";
-import {SqrtPriceMath} from "v4-core/src/libraries/SqrtPriceMath.sol";
 import {StateLibrary} from "v4-core/src/libraries/StateLibrary.sol";
 import {PoolId, PoolIdLibrary} from "v4-core/src/types/PoolId.sol";
 import {PoolKey} from "v4-core/src/types/PoolKey.sol";
@@ -42,31 +41,32 @@ library VARQLib {
 
     error IncompleteFill(uint256 filled, uint256 requested);
     error MaxFInExceeded(uint256 fIn, uint256 maxFIn);
-    /// @notice An exact-out expansion executed less FT than it was sized for. The sizing checks
-    /// its candidate against the vpAMM's own arithmetic with `SLACK` to spare, so this is a guard,
-    /// not a path.
+    /// @notice An exact-out expansion executed less FT than it was sized for. The sizing rounds
+    /// every step against the swapper and pads one raw unit past what execution can lose (D122's
+    /// padding lemma), so this is a guard, not a path.
     error ExactOutShortfall(uint256 produced, uint256 requested);
-    /// @notice The exact-out sizing did not converge within `MAX_STEPS` raw units of its closed
-    /// form. A guard against a closed form gone wrong, not a path.
-    error ExactOutUnsized(uint256 ftOut);
 
-    /// @notice FT wei the exact-out sizing keeps in hand against the real swap. `Pool.swap` steps
-    /// at each tick-bitmap word boundary and each step floors its output, so a swap can land a wei
-    /// or two per boundary under the single-step arithmetic the sizing replays; a full-range pool
-    /// has about 116 boundaries. It costs the swapper at most 2.56e-16 FT (D122).
-    uint256 internal constant SLACK = 256;
+    /// @notice Raw USDC units the exact-out expansion adds to its closed-form root, so the executed
+    /// leg clears the target without a search (D122).
+    /// @dev The closed form rounds up and lands at or over the real root of the vpAMM's real
+    /// curve, but execution can fall short of that curve. Its whole loss is a wei of FT from the
+    /// direct mint's floor, a wei of R from the funding floor (worth the vpAMM price in FT), and
+    /// `Pool.swap`'s rounding, a wei or two per tick-bitmap word boundary with at most about 116 of
+    /// them, plus one Q96 unit of price. That is well under 1e8 wei FT. One raw unit adds at least
+    /// `O_R*1e12/1e18` wei FT through the direct mint alone, about 1.3e15 for NGN and 6.8e12 near
+    /// par, so one unit always covers it. It costs the swapper one raw unit of net, and the whole
+    /// sizing at most 2 raw units over the least input at `gamma = 0` and 4 at `gamma <= 5%`
+    /// (D120).
+    uint256 internal constant PAD = 1;
 
-    /// @notice The most raw USDC units the sizing walks from its closed form before giving up.
-    uint256 internal constant MAX_STEPS = 64;
-
-    /// @dev The inputs D122's sizing reads once and replays per candidate.
+    /// @dev The inputs D122's closed form reads: the rate, the funding rate, I2's budget and the
+    /// vpAMM's virtual reserves, rounded against the swapper.
     struct SizingLocals {
         uint256 rate; // O_R
         uint256 lam; // lambda
         uint256 budget; // C_U in WAD, 0 at lambda <= 1
-        uint160 sqrtPriceX96;
-        uint128 liquidity;
-        bool rIsCurrency0;
+        uint256 xR; // the vpAMM's virtual R reserve, rounded up
+        uint256 yF; // the vpAMM's virtual F reserve, rounded down
     }
 
     /// @notice Exact-in: sells `rIn` of the currency's RT on the vpAMM for FT. Canon's P1 swap leg,
@@ -183,10 +183,10 @@ library VARQLib {
     /// @dev EXACT-IN (`amountSpecified < 0`) IS TODAY'S BRANCH: `OtcLib.tryForward` on the whole
     /// input, and the rest goes to the mint.
     /// @dev EXACT-OUT asks OTC for its capped share of the FT target first, then sizes the VARQ
-    /// leg for what is left: D122's closed form, checked and walked in raw USDC units against the
-    /// vpAMM's own integer arithmetic until the leg yields the remainder plus `SLACK`, then grossed
-    /// up by `gamma` (D121). OTC books nothing that sizing reads: it moves neither supply nor
-    /// `S_U`, so `lambda` and the budget read here are the ones the mint reads next.
+    /// leg for what is left in closed form: D122's root rounded up to raw USDC units, `PAD` more,
+    /// then grossed up by `gamma` (D121). No search and no replay of the swap. OTC books nothing
+    /// that sizing reads: it moves neither supply nor `S_U`, so `lambda` and the budget read here
+    /// are the ones the mint reads next.
     function forward(
         mapping(bytes32 => IMetaVifi.OtcState) storage otcOf,
         mapping(bytes32 => uint256) storage rentPerShare,
@@ -373,9 +373,10 @@ library VARQLib {
         CoreLib.accrueRent(rentPerShare, id, betaShare, shareSupply); // and the same dollars, per unit of S_G
     }
 
-    /// @dev D122: the least gross USDC whose VARQ leg yields at least `ftOut` of FT. The closed form
-    /// runs on the vpAMM's virtual reserves, which is the curve `Pool.swap` trades on; the check
-    /// replays the leg exactly as execution computes it.
+    /// @dev D122: a gross USDC whose VARQ leg yields at least `ftOut` of FT, within a few raw units
+    /// of the least. The closed form runs on the vpAMM's virtual reserves, which is the curve
+    /// `Pool.swap` trades on, and every step rounds against the swapper; `PAD` covers what
+    /// execution loses against that curve.
     function _usdcInForFtOut(IPoolManager poolManager, MetaVifi.Currency storage c, uint256 ftOut)
         private
         view
@@ -385,44 +386,22 @@ library VARQLib {
         s.rate = c.rateSource.rate(); // O_R, the read _mintLegs repeats in this block
         s.lam = CoreLib.lambda(c, s.rate);
         s.budget = s.lam <= 1e18 ? 0 : CoreLib.headroom(c) * USDC_TO_WAD;
-        PoolId pid = c.vpammKey.toId();
-        (s.sqrtPriceX96,,,) = poolManager.getSlot0(pid);
-        s.liquidity = poolManager.getLiquidity(pid);
-        s.rIsCurrency0 = !c.ftIsCurrency0;
-
-        uint256 want = ftOut + SLACK;
-        uint256 n;
         {
-            // Virtual reserves: amount0 = L*2^96/sqrtP, amount1 = L*sqrtP/2^96.
-            uint256 a0 = Math.mulDiv(s.liquidity, 1 << 96, s.sqrtPriceX96);
-            uint256 a1 = Math.mulDiv(s.liquidity, s.sqrtPriceX96, 1 << 96);
-            (uint256 xR, uint256 yF) = s.rIsCurrency0 ? (a0, a1) : (a1, a0);
-            n = Math.ceilDiv(VARQMath.netForFtOut(want, s.rate, s.lam, s.budget, xR, yF), USDC_TO_WAD);
+            PoolId pid = c.vpammKey.toId();
+            (uint160 sqrtPriceX96,,,) = poolManager.getSlot0(pid);
+            uint128 liquidity = poolManager.getLiquidity(pid);
+            // Virtual reserves: amount0 = L*2^96/sqrtP, amount1 = L*sqrtP/2^96. R's side rounds up
+            // and F's side down, which can only lower the curve the root is taken on.
+            if (c.ftIsCurrency0) {
+                s.yF = Math.mulDiv(liquidity, 1 << 96, sqrtPriceX96);
+                s.xR = Math.mulDiv(liquidity, sqrtPriceX96, 1 << 96, Math.Rounding.Ceil);
+            } else {
+                s.xR = Math.mulDiv(liquidity, 1 << 96, sqrtPriceX96, Math.Rounding.Ceil);
+                s.yF = Math.mulDiv(liquidity, sqrtPriceX96, 1 << 96);
+            }
         }
-        if (n == 0) n = 1;
-        uint256 steps;
-        while (_yield(s, n) < want) {
-            n += 1;
-            if (++steps > MAX_STEPS) revert ExactOutUnsized(ftOut);
-        }
-        while (n > 1 && _yield(s, n - 1) >= want) {
-            n -= 1;
-            if (++steps > MAX_STEPS) revert ExactOutUnsized(ftOut);
-        }
-        return VARQMath.grossUp(n, c.gamma);
-    }
-
-    /// @dev The FT an expansion's VARQ leg yields for `n` raw USDC net, as execution computes it:
-    /// `_mintLegs`' two floors and I2 rule, then one `SqrtPriceMath` step, which is `Pool.swap`'s
-    /// arithmetic at fee 0 inside one tick-bitmap word.
-    function _yield(SizingLocals memory s, uint256 n) private pure returns (uint256) {
-        uint256 u = n * USDC_TO_WAD;
-        uint256 rIn = VARQMath.fundedR(u, s.lam, s.budget);
-        uint160 next = SqrtPriceMath.getNextSqrtPriceFromInput(s.sqrtPriceX96, s.liquidity, rIn, s.rIsCurrency0);
-        uint256 swapF = s.rIsCurrency0
-            ? SqrtPriceMath.getAmount1Delta(next, s.sqrtPriceX96, s.liquidity, false)
-            : SqrtPriceMath.getAmount0Delta(s.sqrtPriceX96, next, s.liquidity, false);
-        return Math.mulDiv(u, s.rate, 1e18) + swapF; // Delta_F + Delta^swap_F
+        uint256 u = VARQMath.netForFtOut(ftOut, s.rate, s.lam, s.budget, s.xR, s.yF);
+        return VARQMath.grossUp(Math.ceilDiv(u, USDC_TO_WAD) + PAD, c.gamma);
     }
 
     /// @dev Pays `amount` of `token` from the core into the PoolManager: v4's sync, transfer,

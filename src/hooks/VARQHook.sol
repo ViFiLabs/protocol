@@ -46,7 +46,7 @@ __      __             _    _             _
 /// reverts. A router that settles the FT by its explicit amount before the swap (in the v4 router
 /// actions, `SETTLE` ahead of the swap rather than `SETTLE_ALL` after it) has no such bound.
 /// @dev BOTH EXACT-IN AND EXACT-OUT (D125). On exact-out the core delivers exactly the requested
-/// output and charges the least input that produces it (D120), so v4's `amountToSwap` lands on zero.
+/// output and charges an input rounded up to produce it (D120), so v4's `amountToSwap` lands on zero.
 contract VARQHook is BaseHook, IVARQCallback {
     using SafeERC20 for IERC20;
     using SafeCast for uint256;

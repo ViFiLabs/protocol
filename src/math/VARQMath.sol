@@ -5,23 +5,22 @@ import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
 
 /// @notice The closed forms behind VARQ's exact-out swaps (`DESIGN-varq-exact-io.md`, D121 and
 /// D122), and I2's funding rule that both swap modes size the R leg with. WAD in, WAD out; no
-/// Uniswap, no tokens, no storage. `VARQLib` is the caller that turns these into integer amounts
-/// checked against the vpAMM's own arithmetic.
+/// Uniswap, no tokens, no storage. `VARQLib` is the caller that turns these into integer amounts,
+/// rounded against the swapper.
 /// @dev Exact-in never calls the closed forms: its maths is today's, unchanged. It does call
-/// `fundedR`, which is `_fundedR`'s old body moved here unaltered so the exact-out sizing and the
-/// mint cannot apply different rules.
+/// `fundedR`, which is `_fundedR`'s old body moved here unaltered, and `netForFtOut` picks its
+/// branch with the same test, so the exact-out sizing and the mint cannot apply different rules.
 library VARQMath {
-    /// @notice The least gross `g` whose net `g - floor(g*gamma)` is at least `net`: canon Remark 4's
-    /// `Delta_U/(1 - gamma)` in integers (D121).
-    /// @dev `ceil(net/(1-gamma))` always suffices, because the fee floors. It can overshoot: a step
-    /// where `floor(g*gamma)` rises leaves the net where it was, so the net at a gross or two below
-    /// may still reach `net`. The walk down stops at the first gross that falls short; below it the
-    /// net only falls, and at `gamma <= 5%` the fee floor rises at most once in 20 steps, so the walk
-    /// is a step or two.
+    /// @notice A gross `g` whose net `g - floor(g*gamma)` is at least `net`: canon Remark 4's
+    /// `Delta_U/(1 - gamma)` in integers, rounded up (D121).
+    /// @dev One ceiling and no search, v4's exact-out convention. It always suffices, because the
+    /// fee floors: `g - floor(g*gamma) >= g*(1 - gamma) >= net`. It is not always the least such
+    /// gross, since where `floor(g*gamma)` steps the net stays flat for one gross; at
+    /// `gamma <= 5%` the least sits at most two below it, and the fee `g - net` is at most
+    /// `floor(g*gamma) + 1`. At `gamma = 0` it is `net` itself.
     /// @param net the amount the fee must leave, any fixed-point unit. @param gamma the fee, WAD.
-    function grossUp(uint256 net, uint256 gamma) internal pure returns (uint256 gross) {
-        gross = Math.mulDiv(net, 1e18, 1e18 - gamma, Math.Rounding.Ceil);
-        while (gross > 0 && gross - 1 - Math.mulDiv(gross - 1, gamma, 1e18) >= net) gross -= 1;
+    function grossUp(uint256 net, uint256 gamma) internal pure returns (uint256) {
+        return Math.mulDiv(net, 1e18, 1e18 - gamma, Math.Rounding.Ceil);
     }
 
     /// @notice I2's split (`core-maths.md:231`) as one expression: the R an issuance of `deltaU`
@@ -42,8 +41,13 @@ library VARQMath {
     /// and is continuous at the threshold, so the branch-A root settles the branch: if it would
     /// spend more than the budget, the target is past the threshold and branch B's root is the
     /// answer. The test is `_fundedR`'s own.
-    /// @dev ROUNDS UP. Every term moves `u` up or stays exact, so the caller's integer check
-    /// against the pool only ever has a unit or two to add.
+    /// @dev When the test picks branch B it keeps the larger of the two roots. Past the threshold
+    /// branch A's curve lies above branch B's, so B's root is the larger; a rounded-up A root
+    /// that straddles the threshold while the real root sits just under it keeps A's root. Either
+    /// way the answer is at or over the real root.
+    /// @dev ROUNDS UP. Every term moves `u` up or stays exact, so `u` is never under the real
+    /// root of the curve it is given, and the caller's one raw unit of padding covers what
+    /// execution loses against that curve (D122's padding lemma).
     /// @param ftOut the FT target, WAD. @param oR `O_R`, WAD. @param lam `lambda`, WAD.
     /// @param budget `C_U` in WAD, read only at `lam > 1`. @param xR the vpAMM's R reserve, WAD.
     /// @param yF the vpAMM's F reserve, WAD.
@@ -54,7 +58,7 @@ library VARQMath {
     {
         u = _root(ftOut, oR, lam, 0, xR, yF); // branch A: Delta_R = lambda*u
         if (lam > 1e18 && Math.mulDiv(u, lam, 1e18) - u > budget) {
-            u = _root(ftOut, oR, 1e18, budget, xR, yF); // branch B: Delta_R = u + C_U
+            u = Math.max(u, _root(ftOut, oR, 1e18, budget, xR, yF)); // branch B: Delta_R = u + C_U
         }
     }
 
