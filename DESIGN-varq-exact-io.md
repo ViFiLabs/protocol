@@ -199,7 +199,7 @@ settles the output, so it ends with no balance and no open delta. V4Quoter's
 
 ## D126 - Where the code lives (EIP-170)
 
-`MetaVifi` had 151 B of headroom and `MetaVifiHarness` 15 B. The new maths and branching sit in
+`MetaVifi` had 150 B of headroom and `MetaVifiHarness` 14 B. The new maths and branching sit in
 external libraries:
 
 - `VARQMath` holds the closed forms (internal, pure), inlined into `VARQLib`.
@@ -212,6 +212,6 @@ external libraries:
   so `VARQLib` sizes a mint with the one I2 rule the mint executes.
 
 `VARQLib` now links `OtcLib`, like `TerminationLib` links `AirlockLib`. Measured after the move:
-`MetaVifi` 20,286 B, `MetaVifiHarness` 20,395 B, `VARQLib` 12,200 B, `OtcLib` 5,230 B, `VARQHook`
-4,777 B. The exact-in expansion through the Universal Router costs 1,487 gas more (the OTC branch
-is now reached through `VARQLib.forward`); the exact-in contraction costs 762 less.
+`MetaVifi` 20,286 B, `MetaVifiHarness` 20,395 B, `VARQLib` 12,289 B, `OtcLib` 5,419 B, `VARQHook`
+4,777 B. The exact-in expansion through the Universal Router costs 1,505 gas more (the OTC branch
+is now reached through `VARQLib.forward`); the exact-in contraction costs 474 less.
