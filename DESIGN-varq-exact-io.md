@@ -255,3 +255,10 @@ external libraries:
 `MetaVifi` 20,286 B, `MetaVifiHarness` 20,395 B, `VARQLib` 12,119 B, `OtcLib` 5,419 B, `VARQHook`
 4,777 B. The exact-in expansion through the Universal Router costs 1,416 gas more (the OTC branch
 is now reached through `VARQLib.forward`); the exact-in contraction costs 652 less.
+
+Re-measured after the closed-form exact-out (D120-D122, no walk): `VARQLib` 11,079 B (1,040 less),
+`OtcLib` 5,325 B (94 less); `MetaVifi`, `MetaVifiHarness` and `VARQHook` unchanged. Through the
+Universal Router the exact-out expansion costs 3,729 gas less and the exact-out contraction 332
+less. The exact-in expansion is unchanged to the gas; the exact-in contraction costs 3 gas more,
+the via-IR optimizer laying out `VARQLib` differently around code it no longer holds, with every
+output unchanged.
