@@ -135,7 +135,9 @@ remappings = [
     "@spark/=lib/spark-psm/src/",
     # spark-psm's IPSM3 imports IERC20 from this; used only as a return type.
     "erc20-helpers/=lib/erc20-helpers/src/",
-    "@chainlink/=lib/chainlink-brownie-contracts/contracts/src/",
+    # Reclaim verifier sources from the earlier MVP, pinned by this repository.
+    # Proof types terminate at OracleZk; the gate imports only IOracleZk.
+    "@reclaim/=lib/reclaim-contracts/",
     # Yearn's tokenized-strategy is written against OpenZeppelin v4 (`Math.Rounding.Down`,
     # renamed to `.Floor` in v5), while first-party code is on v5.6.1. This is a
     # CONTEXT remapping — it applies only to files under lib/tokenized-strategy/, so

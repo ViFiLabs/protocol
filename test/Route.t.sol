@@ -9,7 +9,6 @@ import {ViFiRouter} from "src/ViFiRouter.sol";
 import {SSAMMHook} from "src/SSAMMHook.sol";
 import {ERC4626Adapter} from "src/ERC4626Adapter.sol";
 import {SsammMath} from "src/SsammMath.sol";
-import {ChainlinkRateSource} from "src/ChainlinkRateSource.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {IPoolManager} from "v4-core/src/interfaces/IPoolManager.sol";
 import {IHooks} from "v4-core/src/interfaces/IHooks.sol";
@@ -71,7 +70,7 @@ contract RouteTest is ForkFixture {
 
     function setUp() public override {
         super.setUp();
-        rateSource = address(new ChainlinkRateSource(Addresses.NGN_USD_FEED, ORACLE_MAX_AGE));
+        rateSource = _gateFor("NGN");
         meta = _deployGovernedCore(RR_MAX);
         router = new ViFiRouter(Addresses.POOL_MANAGER, address(meta));
         meta.setFloatStrategy(lp);
@@ -110,7 +109,7 @@ contract RouteTest is ForkFixture {
         hook = _deployHookFor(SSAMM_A);
         id = factory.createCurrency(
             ViFiFactory.CurrencyParams({
-                code: "NGN",
+                currencyName: "NGN",
                 rwaFiat: Addresses.CNGN,
                 rateSource: rateSource,
                 issuer: issuer,

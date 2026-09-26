@@ -297,7 +297,7 @@ contract SSAMMHook is BaseCustomCurve {
     /// `MetaVifi`'s own pointer reason -- a hook that could be re-pointed could have its rent
     /// accounting redirected to a core that knows nothing about the shares it holds.
     /// @param core_ The `MetaVifi` this pool's currency lives in.
-    /// @param id The currency id, `keccak256(bytes(symbol))`.
+    /// @param id The currency id, `keccak256(bytes(currencyName))`.
     function bindCurrency(address core_, bytes32 id) external {
         if (core != address(0)) revert AlreadyBound();
         core = core_;

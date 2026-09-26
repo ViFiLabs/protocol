@@ -78,7 +78,7 @@ contract FeeParityTest is RouteTest {
         vm.expectRevert(abi.encodeWithSelector(ViFiFactory.VpammFeeUnsupported.selector, FEE_30BPS));
         factory.createCurrency(
             ViFiFactory.CurrencyParams({
-                code: "NGN",
+                currencyName: "NGN",
                 rwaFiat: Addresses.CNGN,
                 rateSource: rateSource,
                 issuer: issuer,
@@ -109,7 +109,7 @@ contract FeeParityTest is RouteTest {
         vm.expectRevert(abi.encodeWithSelector(ViFiFactory.VpammFeeUnsupported.selector, tinyFee));
         factory.createCurrency(
             ViFiFactory.CurrencyParams({
-                code: "NGN",
+                currencyName: "NGN",
                 rwaFiat: Addresses.CNGN,
                 rateSource: rateSource,
                 issuer: issuer,

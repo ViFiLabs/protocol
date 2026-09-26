@@ -3,7 +3,6 @@ pragma solidity 0.8.30;
 
 import {ForkFixture} from "./ForkFixture.sol";
 import {Addresses} from "src/Addresses.sol";
-import {ChainlinkRateSource} from "src/ChainlinkRateSource.sol";
 import {IRateSource} from "src/interfaces/IRateSource.sol";
 import {GenesisMath} from "src/GenesisMath.sol";
 import {Vm} from "@forge-std/Vm.sol";
@@ -45,7 +44,7 @@ contract OtcTest is ForkFixture {
 
     function setUp() public override {
         super.setUp();
-        rateSource = address(new ChainlinkRateSource(Addresses.NGN_USD_FEED, ORACLE_MAX_AGE));
+        rateSource = _gateFor("NGN");
         meta = _deployGovernedCore(RR_MAX);
         router = new ViFiRouter(Addresses.POOL_MANAGER, address(meta));
         meta.setFloatStrategy(lp);
@@ -82,14 +81,14 @@ contract OtcTest is ForkFixture {
         vm.stopPrank();
     }
 
-    function _createCurrency(string memory symbol, uint256 provision, uint256 gamma, uint256 alphaBps)
+    function _createCurrency(string memory currencyName, uint256 provision, uint256 gamma, uint256 alphaBps)
         internal
         returns (bytes32)
     {
         hook = _deployHookFor(SSAMM_A);
         return factory.createCurrency(
             ViFiFactory.CurrencyParams({
-                code: symbol,
+                currencyName: currencyName,
                 rwaFiat: Addresses.CNGN,
                 rateSource: rateSource,
                 issuer: issuer,
@@ -111,7 +110,7 @@ contract OtcTest is ForkFixture {
     /// @dev The FMR the trigger compares: `O_R` from the entry's own source, plus the Allocator's
     /// premium.
     function _fmr(bytes32 ccy) internal view returns (uint256) {
-        return meta.currency(ccy).rateSource.rate() + meta.otc(ccy).premiumLimit;
+        return meta.currency(ccy).rateSource.rate(ccy) + meta.otc(ccy).premiumLimit;
     }
 
     /// @dev The `Z_F` floor level: `floorZF x genesis Z_F`, the level the fill may not cross.

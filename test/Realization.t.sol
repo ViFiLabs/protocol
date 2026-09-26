@@ -11,7 +11,6 @@ import {ERC4626Adapter} from "src/ERC4626Adapter.sol";
 import {ViFiFactory} from "src/ViFiFactory.sol";
 import {ViFiRouter} from "src/ViFiRouter.sol";
 import {SSAMMHook} from "src/SSAMMHook.sol";
-import {ChainlinkRateSource} from "src/ChainlinkRateSource.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {IERC4626} from "@openzeppelin/contracts/interfaces/IERC4626.sol";
 import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
@@ -150,7 +149,7 @@ contract RealizationTest is ForkFixture {
 
     function setUp() public override {
         super.setUp();
-        rateSource = address(new ChainlinkRateSource(Addresses.NGN_USD_FEED, ORACLE_MAX_AGE));
+        rateSource = _gateFor("NGN");
         meta = _deployGovernedHarness(RR_MAX);
         meta.setFloatStrategy(lp);
         adapter = new ERC4626Adapter(address(meta), Addresses.USDC, MAX_GAIN_BPS, Addresses.MORPHO_PRIME_USDC);
@@ -171,14 +170,14 @@ contract RealizationTest is ForkFixture {
         vm.stopPrank();
     }
 
-    function _openCurrency(uint256 buffer, string memory code) internal returns (bytes32 id) {
+    function _openCurrency(uint256 buffer, string memory currencyName) internal returns (bytes32 id) {
         _fillFloat(PROVISION + PAD);
         hook = _deployHookFor(SSAMM_A);
         id = factory.createCurrency(
             ViFiFactory.CurrencyParams({
-                code: code,
+                currencyName: currencyName,
                 rwaFiat: Addresses.CNGN,
-                rateSource: rateSource,
+                rateSource: _rateSourceFor(currencyName, rateSource),
                 issuer: issuer,
                 provision: PROVISION,
                 premium: PREMIUM,
@@ -216,8 +215,8 @@ contract RealizationTest is ForkFixture {
         meta.exposed_mint(id, usdcIn);
     }
 
-    function _fundedCurrency(uint256 buffer, string memory code, uint256 mintIn) internal returns (bytes32 id) {
-        id = _openCurrency(buffer, code);
+    function _fundedCurrency(uint256 buffer, string memory currencyName, uint256 mintIn) internal returns (bytes32 id) {
+        id = _openCurrency(buffer, currencyName);
         _seed(id);
         _mintWithFee(id, mintIn);
         meta.pushToHub(id, HUB_PUSH);

@@ -7,9 +7,9 @@ import {MetaVifi} from "src/MetaVifi.sol";
 import {ViFiFactory} from "src/ViFiFactory.sol";
 import {GenesisMath} from "src/GenesisMath.sol";
 import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
-import {ChainlinkRateSource} from "src/ChainlinkRateSource.sol";
 import {SSAMMHook} from "src/SSAMMHook.sol";
 import {IRateSource} from "src/interfaces/IRateSource.sol";
+import {Errors} from "src/utils/Errors.sol";
 import {Token24} from "./SsammHook.t.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {ERC20} from "@openzeppelin/contracts/token/ERC20/ERC20.sol";
@@ -25,16 +25,19 @@ import {BaseCustomAccounting} from "@uniswap-hooks/src/base/BaseCustomAccounting
 import {TickMath} from "v4-core/src/libraries/TickMath.sol";
 import {IERC721} from "@openzeppelin/contracts/token/ERC721/IERC721.sol";
 
-/// @dev A controllable O_R, for two things the pinned Chainlink feed cannot express. The
+/// @dev A test-only gate for core math cases that need large rate moves. The
 /// first is `test_seedCurrencyStableLeg_refusesARwaLegThatFloorsToZero`: the real NGN/USD feed on the
 /// pinned block reports O_R ~= 1333, far too large for the floor-to-zero input to reproduce,
 /// since W_F scales with O_R and the smallest nonzero provision still clears 1e12 of rwaFiat
 /// at that rate. The second is the rate MOVING between `createCurrency` and `seedCurrencyStableLeg`,
 /// which the feed cannot do at a pinned block at all — hence the setter.
 contract ControlledRateSource is IRateSource {
+    bytes32 public currencyId;
     uint256 internal r;
+    bool internal stale;
 
-    constructor(uint256 r_) {
+    constructor(string memory currencyName, uint256 r_) {
+        currencyId = keccak256(bytes(currencyName));
         r = r_;
     }
 
@@ -42,8 +45,17 @@ contract ControlledRateSource is IRateSource {
         r = r_;
     }
 
-    function rate() external view returns (uint256) {
-        return r;
+    function setStale(bool stale_) external {
+        stale = stale_;
+    }
+
+    /// @dev Answers only for its own currency, so a core that passed the wrong id reads zero.
+    function rate(bytes32 id) external view returns (uint256) {
+        return id == currencyId ? r : 0;
+    }
+
+    function isStale(bytes32 id) external view returns (bool) {
+        return id != currencyId || stale;
     }
 }
 
@@ -117,10 +129,9 @@ contract FactoryTest is ForkFixture {
     // zeta, the buffer fraction.
     uint256 internal constant BUFFER = 0.5e18;
 
-    // I_R, the declared parallel premium, WAD. 5% of O_R at the pinned block — and derived
-    // off-chain from the feed's RAW answer, NOT from the core: NGN/USD
-    // latestRoundData().answer = 75018 at 8 dp, so O_R = 1e26 / 75018 =
-    // 1333013410114905755951 and I_R = O_R / 20 = 66650670505745287797. Pinning it as a
+    // I_R, the declared parallel premium, WAD. 5% of O_R, derived off-chain and NOT from
+    // the core: O_R is the fixture gate's genesis rate, NGN_GENESIS_RATE =
+    // 1333013410114905755951, so I_R = O_R / 20 = 66650670505745287797. Pinning it as a
     // literal is what makes `rho == I_R` a check against a number computed by a different
     // tool, rather than against the same expression the factory evaluated.
     uint256 internal constant PREMIUM = 66650670505745287797;
@@ -168,7 +179,7 @@ contract FactoryTest is ForkFixture {
 
     function setUp() public override {
         super.setUp();
-        rateSource = address(new ChainlinkRateSource(Addresses.NGN_USD_FEED, ORACLE_MAX_AGE));
+        rateSource = _gateFor("NGN");
         meta = _deployGovernedCore(RR_MAX);
         factory = new ViFiFactory(meta, MAX_GAMMA);
         // `lp` stands in for the Task-9 float strategy, exactly as Genesis.t.sol does: the
@@ -202,7 +213,7 @@ contract FactoryTest is ForkFixture {
     function _create(uint256 provision, uint256 premium, uint256 buffer, SSAMMHook h) internal returns (bytes32) {
         return factory.createCurrency(
             ViFiFactory.CurrencyParams({
-                code: "NGN",
+                currencyName: "NGN",
                 rwaFiat: Addresses.CNGN,
                 rateSource: rateSource,
                 issuer: issuer,
@@ -223,6 +234,43 @@ contract FactoryTest is ForkFixture {
 
     function _createNgn() internal returns (bytes32) {
         return _create(PROVISION, PREMIUM, BUFFER);
+    }
+
+    function test_createCurrency_requiresAFreshAdmissionOnTheGate() public {
+        ViFiFactory.CurrencyParams memory p = ViFiFactory.CurrencyParams({
+            currencyName: "REQ",
+            rwaFiat: Addresses.CNGN,
+            rateSource: address(0),
+            issuer: issuer,
+            provision: SMALL_PROVISION,
+            premium: PREMIUM,
+            buffer: BUFFER,
+            gamma: GAMMA,
+            thetaMin: THETA_MIN,
+            alphaBps: ALPHA_BPS,
+            ssammA: SSAMM_A,
+            ssammFee: SSAMM_FEE,
+            ssammHook: address(_deployHookFor(SSAMM_A)),
+            vpammFee: VPAMM_FEE,
+            vpammTickSpacing: VPAMM_TICK_SPACING
+        });
+        vm.expectRevert(Errors.Factory__OracleGateRequired.selector);
+        factory.createCurrency(p);
+
+        p.rateSource = rateSource; // The chain's gate, which has not admitted REQ yet.
+        vm.expectRevert(Errors.Factory__OracleGateRequired.selector);
+        factory.createCurrency(p);
+
+        // Admitted but stale: the fixture guard's tauStale is 3 days.
+        p.currencyName = "OLD";
+        p.rateSource = _gateFor("OLD");
+        vm.warp(block.timestamp + 3 days + 1);
+        vm.expectRevert(Errors.Factory__OracleGateRequired.selector);
+        factory.createCurrency(p);
+
+        p.currencyName = "REQ";
+        p.rateSource = _gateFor("REQ");
+        factory.createCurrency(p);
     }
 
     function _poolId(bytes32 id) internal view returns (PoolId) {
@@ -251,24 +299,24 @@ contract FactoryTest is ForkFixture {
         return PoolIdLibrary.toId(c.ssammKey);
     }
 
-    /// @dev A currency that differs from `_createNgn`'s only in its code and its A^ss.
-    /// The registry id is `keccak256(code)`, so a second currency needs its own; the
+    /// @dev A currency that differs from `_createNgn`'s only in its currencyName and its A^ss.
+    /// The registry id is `keccak256(currencyName)`, so a second currency needs its own; the
     /// provision is the small one because these tests are about the parameter, not the
     /// genesis, and several have to fit inside one float.
-    function _createWithA(string memory code, uint256 a) internal returns (bytes32) {
-        return _createWithA(code, a, _deployHookFor(a));
+    function _createWithA(string memory currencyName, uint256 a) internal returns (bytes32) {
+        return _createWithA(currencyName, a, _deployHookFor(a));
     }
 
     /// @dev The A^ss the FACTORY is handed and the A^ss the hook was MINED at are separate
     /// arguments here, and the refusal tests need them to differ: `_deployHookFor(0)` cannot
     /// mine at all -- `SSAMMHook`'s own constructor refuses a zero amplification -- so a test
     /// of the factory's range check has to hand a valid hook and an invalid parameter.
-    function _createWithA(string memory code, uint256 a, SSAMMHook h) internal returns (bytes32) {
+    function _createWithA(string memory currencyName, uint256 a, SSAMMHook h) internal returns (bytes32) {
         return factory.createCurrency(
             ViFiFactory.CurrencyParams({
-                code: code,
+                currencyName: currencyName,
                 rwaFiat: Addresses.CNGN,
-                rateSource: rateSource,
+                rateSource: _rateSourceFor(currencyName, rateSource),
                 issuer: issuer,
                 provision: SMALL_PROVISION,
                 premium: PREMIUM,
@@ -286,13 +334,15 @@ contract FactoryTest is ForkFixture {
     }
 
     /// @dev A currency built against a rate source the test controls, so `O_R` can be moved
-    /// between `createCurrency` and `seedCurrencyStableLeg` — which the pinned Chainlink feed cannot
-    /// do. `PREMIUM` is not reused: `I_R` has to sit under Proposition 7(iii)'s ceiling
+    /// between `createCurrency` and `seedCurrencyStableLeg`. `PREMIUM` is not reused: `I_R` has to sit under Proposition 7(iii)'s ceiling
     /// against THIS `O_R`, so both are passed together.
-    function _createWithRate(string memory code, address rateSource_, uint256 premium) internal returns (bytes32) {
+    function _createWithRate(string memory currencyName, address rateSource_, uint256 premium)
+        internal
+        returns (bytes32)
+    {
         return factory.createCurrency(
             ViFiFactory.CurrencyParams({
-                code: code,
+                currencyName: currencyName,
                 rwaFiat: Addresses.CNGN,
                 rateSource: rateSource_,
                 issuer: issuer,
@@ -314,45 +364,51 @@ contract FactoryTest is ForkFixture {
     /// @dev A currency whose ssAMM counter leg is something other than cNGN. Only the
     /// decimal-gap tests use it; `createCurrency` never moves a unit of `rwaFiat`, so the
     /// leg needs no balance and no minting.
-    function _createWithFiat(string memory code, address rwaFiat) internal returns (bytes32) {
-        return _createWithFiat(code, rwaFiat, _deployHookFor(SSAMM_A));
+    function _createWithFiat(string memory currencyName, address rwaFiat) internal returns (bytes32) {
+        return _createWithFiat(currencyName, rwaFiat, _deployHookFor(SSAMM_A));
     }
 
     /// @dev The same currency on a hook the caller already holds. Only
     /// `test_createCurrency_pricesAndSeedsOnTheScaleTheHookFroze` needs it: its fiat leg
     /// answers `decimals()` differently to the hook than to anyone else, so the leg cannot be
     /// constructed until the hook it must recognise exists.
-    function _createWithFiat(string memory code, address rwaFiat, SSAMMHook h) internal returns (bytes32) {
-        return factory.createCurrency(
-            ViFiFactory.CurrencyParams({
-                code: code,
-                rwaFiat: rwaFiat,
-                rateSource: rateSource,
-                issuer: issuer,
-                provision: SMALL_PROVISION,
-                premium: PREMIUM,
-                buffer: BUFFER,
-                gamma: GAMMA,
-                thetaMin: THETA_MIN,
-                alphaBps: ALPHA_BPS,
-                ssammA: SSAMM_A,
-                ssammFee: SSAMM_FEE,
-                ssammHook: address(h),
-                vpammFee: VPAMM_FEE,
-                vpammTickSpacing: VPAMM_TICK_SPACING
-            })
-        );
+    function _createWithFiat(string memory currencyName, address rwaFiat, SSAMMHook h) internal returns (bytes32) {
+        return factory.createCurrency(_paramsWithFiat(currencyName, rwaFiat, h));
+    }
+
+    /// @dev Builds the params, gate included, so a revert test can arm `expectRevert` after it.
+    function _paramsWithFiat(string memory currencyName, address rwaFiat, SSAMMHook h)
+        internal
+        returns (ViFiFactory.CurrencyParams memory)
+    {
+        return ViFiFactory.CurrencyParams({
+            currencyName: currencyName,
+            rwaFiat: rwaFiat,
+            rateSource: _rateSourceFor(currencyName, rateSource),
+            issuer: issuer,
+            provision: SMALL_PROVISION,
+            premium: PREMIUM,
+            buffer: BUFFER,
+            gamma: GAMMA,
+            thetaMin: THETA_MIN,
+            alphaBps: ALPHA_BPS,
+            ssammA: SSAMM_A,
+            ssammFee: SSAMM_FEE,
+            ssammHook: address(h),
+            vpammFee: VPAMM_FEE,
+            vpammTickSpacing: VPAMM_TICK_SPACING
+        });
     }
 
     /// @dev A currency on a hook the caller names outright, valid or not. The permission-bit
     /// and already-bound refusals are the only tests that want one: every other builder mines
     /// its own and there is no way to reach those two branches through them.
-    function _createOnHook(string memory code, address ssammHook) internal returns (bytes32) {
+    function _createOnHook(string memory currencyName, address ssammHook) internal returns (bytes32) {
         return factory.createCurrency(
             ViFiFactory.CurrencyParams({
-                code: code,
+                currencyName: currencyName,
                 rwaFiat: Addresses.CNGN,
-                rateSource: rateSource,
+                rateSource: _rateSourceFor(currencyName, rateSource),
                 issuer: issuer,
                 provision: SMALL_PROVISION,
                 premium: PREMIUM,
@@ -765,8 +821,9 @@ contract FactoryTest is ForkFixture {
     function test_createCurrency_refusesAFiatLegWiderThanWad() public {
         SSAMMHook h = _deployHookFor(SSAMM_A);
         address fiat24 = address(new Token24());
+        ViFiFactory.CurrencyParams memory p = _paramsWithFiat("F24", fiat24, h);
         vm.expectRevert(abi.encodeWithSelector(SSAMMHook.UnsupportedDecimals.selector, fiat24, uint8(24)));
-        _createWithFiat("F24", fiat24, h);
+        factory.createCurrency(p);
     }
 
     /// @dev A^ss is operator-supplied and now enters a curve nothing else bounds. Curve's
@@ -790,12 +847,14 @@ contract FactoryTest is ForkFixture {
     /// operator's value enters and the refusal has to name the parameter it refused.
     function test_createCurrency_refusesAZeroAmplification() public {
         SSAMMHook h = _deployHookFor(SSAMM_A);
+        _gateFor("ZER");
         vm.expectRevert(abi.encodeWithSelector(ViFiFactory.AmplificationOutOfRange.selector, uint256(0)));
         _createWithA("ZER", 0, h);
     }
 
     function test_createCurrency_refusesAnAmplificationAtCurvesCeiling() public {
         SSAMMHook h = _deployHookFor(SSAMM_A);
+        _gateFor("BIG");
         vm.expectRevert(abi.encodeWithSelector(ViFiFactory.AmplificationOutOfRange.selector, SSAMM_A_CEILING));
         _createWithA("BIG", SSAMM_A_CEILING, h);
     }
@@ -810,7 +869,7 @@ contract FactoryTest is ForkFixture {
         vm.expectRevert(abi.encodeWithSelector(ViFiFactory.SsammFeeUnsupported.selector, fee));
         factory.createCurrency(
             ViFiFactory.CurrencyParams({
-                code: "FEE",
+                currencyName: "FEE",
                 rwaFiat: Addresses.CNGN,
                 rateSource: rateSource,
                 issuer: issuer,
@@ -847,7 +906,7 @@ contract FactoryTest is ForkFixture {
         vm.expectRevert(abi.encodeWithSelector(ViFiFactory.VpammFeeUnsupported.selector, fee));
         factory.createCurrency(
             ViFiFactory.CurrencyParams({
-                code: "VPF",
+                currencyName: "VPF",
                 rwaFiat: Addresses.CNGN,
                 rateSource: rateSource,
                 issuer: issuer,
@@ -880,6 +939,8 @@ contract FactoryTest is ForkFixture {
     /// nothing is deployed at either.
     function test_createCurrency_refusesAHookWithoutTheRequiredPermissionBits() public {
         address mined = address(_deployHookFor(SSAMM_A));
+        _gateFor("BIT");
+        _gateFor("BI2");
 
         address cleared = address(uint160(mined) & ~uint160(Hooks.BEFORE_SWAP_RETURNS_DELTA_FLAG));
         vm.expectRevert(
@@ -909,6 +970,7 @@ contract FactoryTest is ForkFixture {
     /// factory would open, price and register an ssAMM with no curve behind it and no `shares`
     /// row to hold `S_G`. It masks to no flags at all, so the permission check answers it.
     function test_createCurrency_refusesAZeroHook() public {
+        _gateFor("NIL");
         vm.expectRevert(
             abi.encodeWithSelector(
                 ViFiFactory.HookPermissionsMismatch.selector, address(0), uint160(0), _ssammHookFlags()
@@ -939,6 +1001,7 @@ contract FactoryTest is ForkFixture {
             hooks: IHooks(address(taken))
         });
         IPoolManager(Addresses.POOL_MANAGER).initialize(rival, SQRT_PRICE_1_TO_1);
+        _gateFor("TKN");
 
         vm.expectRevert(
             abi.encodeWithSelector(
@@ -966,16 +1029,16 @@ contract FactoryTest is ForkFixture {
     }
 
     /// @dev ONE INPUT PRODUCES BOTH LEGS' METADATA AND THE REGISTRY ID, so this asserts the
-    /// whole derivation in one place: `code = "NGN"` deploys `FT-NGN`/`NGNV` against
+    /// whole derivation in one place: `currencyName = "NGN"` deploys `FT-NGN`/`NGNV` against
     /// `RT-NGN`/`rNGNV` and keys the registry at `keccak256("NGN")`.
     /// @dev IT IS THE ONLY TEST THAT READS THE ERC-20 METADATA AT ALL, and it is worth a test
     /// because the pair is the only part of a currency a holder or a block explorer ever sees
     /// by name. A leg named after the other one, an `r` prefix or a `V` suffix dropped from
-    /// one side, or an id that stopped tracking the code would leave every other assertion in
+    /// one side, or an id that stopped tracking the currencyName would leave every other assertion in
     /// this suite green -- they all address a currency by the `bytes32` the factory hands back.
     function test_createCurrency_namesBothLegsFromTheCode() public {
         bytes32 id = _createNgn();
-        assertEq(id, keccak256("NGN"), "the id is the code, hashed");
+        assertEq(id, keccak256("NGN"), "the id is the currencyName, hashed");
         MetaVifi.Currency memory c = meta.currency(id);
         assertEq(c.ft.name(), "FT-NGN", "FT name");
         assertEq(c.ft.symbol(), "NGNV", "FT symbol");
@@ -996,7 +1059,7 @@ contract FactoryTest is ForkFixture {
     /// until it was hoisted.
     function test_createCurrency_refusesAnInfeasiblePremium() public {
         SSAMMHook h = _deployHookFor(SSAMM_A);
-        uint256 infeasiblePremium = 20 * IRateSource(rateSource).rate();
+        uint256 infeasiblePremium = 20 * IRateSource(rateSource).rate(keccak256("NGN"));
         vm.expectPartialRevert(GenesisMath.Infeasible.selector);
         _create(PROVISION, infeasiblePremium, 0, h);
     }
@@ -1317,7 +1380,7 @@ contract FactoryTest is ForkFixture {
     /// Proposition 7(iii) bounds `I_R` against `O_R`, and this test needs a rate it can move
     /// in both directions while both endpoints stay feasible.
     function test_seedCurrencyStableLeg_seedsTheGenesisLegAfterTheRateFalls() public {
-        ControlledRateSource src = new ControlledRateSource(1_000e18);
+        ControlledRateSource src = new ControlledRateSource("DOWN", 1_000e18);
         bytes32 id = _createWithRate("DOWN", address(src), 50e18);
         MetaVifi.Currency memory c = meta.currency(id);
         uint256 wF = c.ft.balanceOf(issuer);
@@ -1342,7 +1405,7 @@ contract FactoryTest is ForkFixture {
     /// reverts on their balance and the currency can never be seeded at all. Same fix, and
     /// this is the half that shows the fix is not merely rounding.
     function test_seedCurrencyStableLeg_seedsTheGenesisLegAfterTheRateRises() public {
-        ControlledRateSource src = new ControlledRateSource(1_000e18);
+        ControlledRateSource src = new ControlledRateSource("UP", 1_000e18);
         bytes32 id = _createWithRate("UP", address(src), 50e18);
         MetaVifi.Currency memory c = meta.currency(id);
         uint256 wF = c.ft.balanceOf(issuer);
@@ -1413,10 +1476,10 @@ contract FactoryTest is ForkFixture {
     /// `W_F = 1e11 < 1e12`, so `rwaAmount` floors to 0 and `SSAMMHook.addLiquidity` would be
     /// asked to run with one leg empty.
     function test_seedCurrencyStableLeg_refusesARwaLegThatFloorsToZero() public {
-        address flatRate = address(new ControlledRateSource(1e18));
+        address flatRate = address(new ControlledRateSource("ZZZ", 1e18));
         bytes32 id = factory.createCurrency(
             ViFiFactory.CurrencyParams({
-                code: "ZZZ",
+                currencyName: "ZZZ",
                 rwaFiat: Addresses.CNGN,
                 rateSource: flatRate,
                 issuer: issuer,

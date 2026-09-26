@@ -25,7 +25,7 @@ interface IMetaVifi {
      * @dev    Strictly positive: the hard limit canon pins (`otc.md` section 5.1). The effective
      *         FMR is `O_R + premiumLimit`, so the derived rate tracks the oracle instead of
      *         drifting stale.
-     * @param  ccy          The VFE, as `keccak256(bytes(symbol))`.
+     * @param  ccy          The VFE, as `keccak256(bytes(currencyName))`.
      * @param  premiumLimit The premium over `O_R`, fiat per USD WAD, the same unit as `I_R`.
      */
     event OtcPremiumLimitSet(bytes32 indexed ccy, uint256 premiumLimit);
@@ -35,7 +35,7 @@ interface IMetaVifi {
      * @dev    Both are fractions of the corridor's genesis book: a forward fill may not take
      *         `Z_F` below `floorZF x genesis Z_F`, and no OTC operation may take `Z_R` below
      *         `floorZR x genesis R`. The E30/S09 arms are F00/F25/F50 on the `Z_F` dial.
-     * @param  ccy      The VFE, as `keccak256(bytes(symbol))`.
+     * @param  ccy      The VFE, as `keccak256(bytes(currencyName))`.
      * @param  floorZF  The `Z_F` retention fraction, WAD.
      * @param  floorZR  The R-book retention fraction, WAD.
      */
@@ -48,7 +48,7 @@ interface IMetaVifi {
      * @dev    Emitted only when the branch fires, so OTC volume is never read as expansion or
      *         contraction volume. `filled < amountIn` is the partial-fill signal and the remainder
      *         was refunded in the same call.
-     * @param  ccy         The VFE, as `keccak256(bytes(symbol))`.
+     * @param  ccy         The VFE, as `keccak256(bytes(currencyName))`.
      * @param  forward     True for a forward fill (USD in, parked fiat out), false for a reverse.
      * @param  caller      The flow-door caller, permissionless: the branch chooses, not the user.
      * @param  fmr         The effective FMR the fill executed at, fiat per USD, WAD.
@@ -75,7 +75,7 @@ interface IMetaVifi {
      * @dev    Emitted exactly once per currency. `MetaVifi.terminate` is the only writer of the
      *         `terminated` flag and refuses a second pass, so this event is the terminal edge of
      *         a currency's lifecycle rather than a state that can be re-entered.
-     * @param  id        The currency, as `keccak256(bytes(code))` over its fiat code.
+     * @param  id        The currency, as `keccak256(bytes(currencyName))` over its name.
      * @param  lockedD   The terminal rate-lock, canon's valuation denominator `D = P_R + rho`
      *                   (Definition 4, `:170`), WAD. It is `D` and NOT the oracle print `O_R`:
      *                   the claim it settles is `V_F(W_F) = W_F/D`, and `O_R` appears in no
@@ -146,7 +146,7 @@ interface IMetaVifi {
      * @dev    `usdcOut` IS FLOORED TO 6 DECIMALS AND THE RESIDUE STAYS PROTOCOL-SIDE, which is the
      *         same convention every other USDC leg in this contract takes. Over a full collection
      *         those residues are what is left standing in `S_U` beside the surfaced headroom.
-     * @param  ccy     The terminated VFE, as `keccak256(bytes(symbol))`.
+     * @param  ccy     The terminated VFE, as `keccak256(bytes(currencyName))`.
      * @param  holder  The address whose fiat was burnt and whose USDC this paid.
      * @param  fiat    The vFiat burnt, WAD.
      * @param  rBurnt  The protocol's own parked R cancelled against it, WAD.
@@ -186,7 +186,7 @@ interface IMetaVifi {
      * @param  isGlobal True when the singleton was stopped, false when one VFE was.
      *                  Deliberately NOT indexed: there are two values, so an index would buy a
      *                  filter that a consumer can apply in one comparison off the decoded log.
-     * @param  ccy      The VFE, as `keccak256(bytes(symbol))`, or zero for the singleton scope.
+     * @param  ccy      The VFE, as `keccak256(bytes(currencyName))`, or zero for the singleton scope.
      *                  `pause` refuses a non-zero `ccy` under `isGlobal`, so the zero here is a
      *                  guaranteed sentinel rather than an ignored argument.
      * @param  until    The timestamp the scope is live again at, EXCLUSIVE: the protocol is
@@ -216,7 +216,7 @@ interface IMetaVifi {
      * @dev    RE-EMITTED ON EVERY CALL, and each one overwrites the stored timestamp. A second
      *         co-sign is therefore a refresh rather than a no-op, and the LATEST event is the
      *         one that describes the record.
-     * @param  ccy       The VFE, as `keccak256(bytes(symbol))`.
+     * @param  ccy       The VFE, as `keccak256(bytes(currencyName))`.
      * @param  cosignedAt The block timestamp written to `Currency.cosignedAt`. Stored as a time
      *                   rather than a flag precisely so the age of an authorisation can be read.
      */

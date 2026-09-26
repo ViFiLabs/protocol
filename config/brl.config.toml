@@ -1,0 +1,35 @@
+# BRL: oracle admission only. The currency's VFE tables ([currency] provision, issuer,
+# rwaFiat, pools, per-chain premium) are added when BRL is configured for
+# `create-currency`, which refuses this file until then. `register-oracle CURRENCY=brl`
+# reads it today.
+
+[currency]
+currency_name = "BRL"
+
+# This currency's oracle on the chain's one OracleGate. `register-oracle` admits it at genesis_rate
+# with the guard below; no proof is needed. `bind-oracle-source` later binds the two source fields
+# for good, and from then on every new rate needs a zk proof. The Curator can retune the guard.
+[zk_oracle]
+# The official rate publisher. Every proof must fetch a URL that starts with this prefix.
+# It must be https, name a host, and end with "/".
+trusted_url_prefix = "https://olinda.bcb.gov.br/"
+# The exact request JSON the Reclaim feeder signs: GET, a URL under the prefix, and a
+# responseMatches regex with a named (?<rate>...) capture. OracleZk stores only its hash, so
+# whitespace and key order matter. Empty until the feeder exists; bind-oracle-source refuses it.
+request_parameters = ''
+# The rate the gate starts from, BRL per USD with 18 decimals (5.35e18 = 5.35 BRL per USD).
+genesis_rate = "5350000000000000000"
+# Deviation band, bps. A print further than this from the last accepted rate is rejected.
+# 1000 = 10%. Allowed range: 50 to 2500.
+band_bps = 1000
+# Move budget, bps. The total the accepted rate may move inside one tau_m window.
+# 2500 = 25%. Allowed range: 500 to 5000.
+move_budget_bps = 2500
+# Freshness, seconds. A print older than this when the gate judges it is rejected.
+# 86400 = 1 day. Allowed range: 1 hour to 72 hours.
+tau_o = 86400
+# Move-budget window, seconds. 86400 = 1 day. Allowed range: 6 hours to 7 days.
+tau_m = 86400
+# Staleness, seconds. With no accepted print for this long, the core prices at lambda = 1.
+# 259200 = 3 days. Must be above tau_o. Allowed range: 24 hours to 14 days.
+tau_stale = 259200

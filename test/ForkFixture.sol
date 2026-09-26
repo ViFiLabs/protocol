@@ -13,12 +13,14 @@ import {SSAMMHook} from "src/SSAMMHook.sol";
 import {VifiGovernance} from "src/VifiGovernance.sol";
 import {Deploy} from "script/helpers/Deploy.sol";
 import {Hooks} from "v4-core/src/libraries/Hooks.sol";
+import {OracleGate} from "src/OracleGate.sol";
+import {DataTypes} from "src/utils/DataTypes.sol";
+import {AccessManager} from "@openzeppelin/contracts/access/manager/AccessManager.sol";
 
 /// @notice Pinned Base mainnet fork plus funded actors. Every POC test that needs a fork
 /// inherits this - 49 of the suite's 55. The exception is `test/Tokens.t.sol`, which is
 /// plain `Test` over FT and RT and selects no fork.
-/// @dev The block is pinned so a rerun is reproducible: the Chainlink answer and the
-/// sUSDS price are both block-dependent.
+/// @dev The block is pinned so a rerun is reproducible: the sUSDS price is block-dependent.
 /// @dev Deliberate departure from the documented `vm.envOr`-and-skip fork pattern
 /// (foundry.toml's `[rpc_endpoints]` comment): there, fork tests are a subset of the
 /// suite, so skipping when the RPC is unset still leaves a meaningful green run.
@@ -84,14 +86,15 @@ abstract contract ForkFixture is Test {
     /// constrained by it and `Fees.t.sol` can drive the boundary directly.
     uint256 internal constant MAX_GAMMA = 5e16;
 
-    /// @dev Canon's `tau_stale` (D79), seconds, for every rate source the suite constructs.
-    uint256 internal constant ORACLE_MAX_AGE = 72 hours;
+    /// @dev NGN per USD, 18 decimals, in the oracle gate fixture.
+    uint256 internal constant NGN_GENESIS_RATE = 1_333_013_410_114_905_755_951;
 
     address internal issuer = makeAddr("issuer");
     address internal lp = makeAddr("lp");
 
     /// @dev Where the next hook mine resumes. See `_deployHookFor` for why it is not reset.
     uint256 internal hookSalt;
+    OracleGate internal oracleGate;
 
     /// @notice The governance layer of the most recently deployed core, for a test that needs to
     /// prank a role or read the role table. A suite that never mentions governance can ignore it.
@@ -99,6 +102,23 @@ abstract contract ForkFixture is Test {
 
     function setUp() public virtual {
         vm.createSelectFork(vm.envString("RPC_BASE"), Addresses.FORK_BLOCK);
+    }
+
+    /// @dev The test's one OracleGate, created on first use like the chain's. Each currency is
+    /// admitted once at the fixture genesis rate. No source is bound: these tests publish no proofs.
+    function _gateFor(string memory currencyName) internal returns (address) {
+        if (address(oracleGate) == address(0)) oracleGate = new OracleGate(address(new AccessManager(address(this))));
+        bytes32 id = keccak256(bytes(currencyName));
+        if (oracleGate.rate(id) == 0) {
+            oracleGate.registerCurrency(
+                id, NGN_GENESIS_RATE, DataTypes.OracleGuard(1_000, 2_500, 1 days, 1 days, 3 days)
+            );
+        }
+        return address(oracleGate);
+    }
+
+    function _rateSourceFor(string memory currencyName, address ngnGate) internal returns (address) {
+        return keccak256(bytes(currencyName)) == keccak256("NGN") ? ngnGate : _gateFor(currencyName);
     }
 
     /// @notice A `VifiGovernance` appointing one address to all five roles.
@@ -195,7 +215,7 @@ abstract contract ForkFixture is Test {
 
     /// @notice O_R, the rate one entry's own source publishes, WAD. The read layer owns `oR(id)`.
     function _oR(MetaVifi core, bytes32 id) internal view returns (uint256) {
-        return core.currency(id).rateSource.rate();
+        return core.currency(id).rateSource.rate(id);
     }
 
     /// @notice The pause reads, restated: the lens owns them now.

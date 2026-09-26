@@ -5,13 +5,13 @@ import {ForkFixture} from "./ForkFixture.sol";
 import {Addresses} from "src/Addresses.sol";
 import {MetaVifi} from "src/MetaVifi.sol";
 import {MetaVifiHarness} from "./MetaVifiHarness.sol";
+import {OracleGate} from "src/OracleGate.sol";
+import {DataTypes} from "src/utils/DataTypes.sol";
 import {ViFiFactory} from "src/ViFiFactory.sol";
 import {SSAMMHook} from "src/SSAMMHook.sol";
 import {GenesisMath} from "src/GenesisMath.sol";
-import {ChainlinkRateSource} from "src/ChainlinkRateSource.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
-import {AggregatorV3Interface} from "@chainlink/v0.8/shared/interfaces/AggregatorV3Interface.sol";
 import {IPoolManager} from "v4-core/src/interfaces/IPoolManager.sol";
 import {Hooks} from "v4-core/src/libraries/Hooks.sol";
 import {HookMiner} from "v4-periphery/test/shared/HookMiner.sol";
@@ -26,7 +26,7 @@ import {HookMiner} from "v4-periphery/test/shared/HookMiner.sol";
 /// @dev The fixture grew a factory and a hook because the mint leg is no longer callable
 /// without a registered currency. The `O_R` tests below therefore read `oR(id)` off the
 /// entry's own rate source rather than a singleton `oR()`, which no longer exists -- same
-/// `ChainlinkRateSource`, reached through the surface that survives.
+/// `OracleGate`, reached through the surface that survives.
 contract MintTest is ForkFixture {
     MetaVifiHarness internal meta;
     ViFiFactory internal factory;
@@ -62,10 +62,10 @@ contract MintTest is ForkFixture {
     uint256 internal constant PROVISION_2 = 30_000e6;
     uint256 internal constant MINT_IN_2 = 4_000e6;
 
-    // I_R, the declared parallel premium, WAD -- 5% of O_R at the pinned block, derived
-    // off-chain from the feed's RAW answer exactly as `Factory.t.sol` and `Genesis.t.sol`
-    // derive it: NGN/USD latestRoundData().answer = 75018 at 8 dp, so
-    // O_R = 1e26 / 75018 = 1333013410114905755951 and I_R = O_R / 20.
+    // I_R, the declared parallel premium, WAD -- 5% of O_R, derived off-chain exactly as
+    // `Factory.t.sol` and `Genesis.t.sol` derive it:
+    // O_R = NGN_GENESIS_RATE = 1333013410114905755951 (the fixture gate's genesis rate) and
+    // I_R = O_R / 20.
     uint256 internal constant PREMIUM = 66650670505745287797;
 
     // Registration-fixed at construction.
@@ -76,7 +76,7 @@ contract MintTest is ForkFixture {
 
     function setUp() public override {
         super.setUp();
-        rateSource = address(new ChainlinkRateSource(Addresses.NGN_USD_FEED, ORACLE_MAX_AGE));
+        rateSource = _gateFor("NGN");
         meta = _deployGovernedHarness(RR_MAX);
         // `lp` stands in for the Task-9 float strategy, as `Genesis.t.sol` binds it: the
         // provision is drawn out of the float, so the float has to be fillable.
@@ -112,13 +112,13 @@ contract MintTest is ForkFixture {
     /// two of them does not refill between the pair.
     /// @dev One mined hook per currency: `BaseCustomCurve` binds a single `PoolKey`, so a
     /// second currency cannot reuse the first's. `hook` keeps the most recent.
-    function _createCurrency(string memory code, uint256 provision) internal returns (bytes32) {
+    function _createCurrency(string memory currencyName, uint256 provision) internal returns (bytes32) {
         hook = _deployHookFor(SSAMM_A);
         return factory.createCurrency(
             ViFiFactory.CurrencyParams({
-                code: code,
+                currencyName: currencyName,
                 rwaFiat: Addresses.CNGN,
-                rateSource: rateSource,
+                rateSource: _rateSourceFor(currencyName, rateSource),
                 issuer: issuer,
                 provision: provision,
                 premium: PREMIUM,
@@ -163,57 +163,35 @@ contract MintTest is ForkFixture {
     }
 
     /// @dev O_R, NGN per USD in WAD, read through the registry entry's own rate source.
-    /// The feed publishes USD per NGN at 8 dp; at the pinned block it answers 75018, so
-    /// O_R is 1e26/75018 ~= 1.333e21.
+    /// The gate starts at the fixture's NGN genesis rate.
     function test_oR_isNgnPerUsdInWad() public {
         bytes32 id = _createNgn();
         uint256 oR = _oR(meta, id);
         assertGt(oR, 1_000e18, "sane lower bound");
         assertLt(oR, 2_000e18, "sane upper bound");
 
-        // Tightened beyond the sanity band: a hardcoded oR (e.g. a stub returning
-        // 1500e18 regardless of the feed) would still pass the bounds above. Read the
-        // feed's raw answer directly and invert it in the test, independent of the
-        // call chain oR(id) itself uses, and require exact agreement.
-        (, int256 answer,,,) = AggregatorV3Interface(Addresses.NGN_USD_FEED).latestRoundData();
-        uint8 feedDecimals = AggregatorV3Interface(Addresses.NGN_USD_FEED).decimals();
-        uint256 expectedOR = (1e18 * (10 ** feedDecimals)) / uint256(answer);
-        assertEq(oR, expectedOR, "O_R matches independently-derived inversion of the raw feed answer");
+        assertEq(oR, NGN_GENESIS_RATE, "O_R matches the gate genesis rate");
     }
 
-    /// @dev block.timestamp is frozen at Addresses.FORK_BLOCK by createSelectFork, and the
-    /// feed's real updatedAt for that round is likewise a fixed historical fact, so the gap
-    /// between them never crosses maxAge on a real call. Force it with vm.mockCall so the
-    /// StaleRate branch is actually executed at least once. The currency is constructed
-    /// BEFORE the mock, since its own genesis reads the same feed.
-    function test_oR_revertsIfStale() public {
+    function test_oR_keepsLastAcceptedRateWhenStale() public {
         _createNgn();
-        (, int256 answer,,,) = AggregatorV3Interface(Addresses.NGN_USD_FEED).latestRoundData();
-        // 1 second past `maxAge`, which is the suite's `ORACLE_MAX_AGE` rather than a literal:
-        // canon's `tau_stale` is config since M11 (D79) and moved from 48h to 72h, so a
-        // hardcoded span here would either stop straddling the boundary or start asserting a
-        // bound this deployment does not carry.
-        uint256 staleUpdatedAt = block.timestamp - ORACLE_MAX_AGE - 1;
-        vm.mockCall(
-            Addresses.NGN_USD_FEED,
-            abi.encodeWithSelector(AggregatorV3Interface.latestRoundData.selector),
-            abi.encode(uint80(0), answer, uint256(0), staleUpdatedAt, uint80(0))
-        );
-        vm.expectRevert(ChainlinkRateSource.StaleRate.selector);
-        ChainlinkRateSource(rateSource).rate();
+        bytes32 ngn = keccak256("NGN");
+        uint256 accepted = OracleGate(rateSource).rate(ngn);
+        vm.warp(block.timestamp + 3 days + 1);
+        assertTrue(OracleGate(rateSource).isStale(ngn));
+        assertEq(OracleGate(rateSource).rate(ngn), accepted);
     }
 
-    /// @dev No real round at the pinned block has a non-positive answer, so BadRate is
-    /// likewise unreachable without forcing it.
-    function test_oR_revertsIfAnswerNotPositive() public {
+    function test_oR_holdsGenesisWhileNothingIsPublished() public {
         _createNgn();
-        vm.mockCall(
-            Addresses.NGN_USD_FEED,
-            abi.encodeWithSelector(AggregatorV3Interface.latestRoundData.selector),
-            abi.encode(uint80(0), int256(-1), uint256(0), block.timestamp, uint80(0))
-        );
-        vm.expectRevert(ChainlinkRateSource.BadRate.selector);
-        ChainlinkRateSource(rateSource).rate();
+        OracleGate gate = OracleGate(rateSource);
+        bytes32 ngn = keccak256("NGN");
+        uint256 accepted = gate.rate(ngn);
+        vm.warp(block.timestamp + 1);
+        (bool acceptedPrint,, DataTypes.RejectReason reason) = gate.poke(ngn);
+        assertFalse(acceptedPrint);
+        assertEq(uint8(reason), uint8(DataTypes.RejectReason.NO_PRINT));
+        assertEq(gate.rate(ngn), accepted);
     }
 
     /// @dev The two returned amounts: fiat at the entry's own O_R, redemption tokens 1:1 with
@@ -232,19 +210,8 @@ contract MintTest is ForkFixture {
 
         assertEq(ftOut, Math.mulDiv(MINT_IN * 1e12, _oR(meta, id), 1e18), "FT out");
 
-        // Independent derivation: read the feed's raw answer directly and invert it
-        // ourselves, instead of going through _oR(meta, id) a second time. This is the
-        // assertion that would actually catch a wrong formula in MetaVifi._mint or in
-        // ChainlinkRateSource.rate() -- the line above only proves the mint agrees with
-        // oR(id), which would pass even if both computed the same wrong thing.
-        (, int256 answer,,,) = AggregatorV3Interface(Addresses.NGN_USD_FEED).latestRoundData();
-        uint8 feedDecimals = AggregatorV3Interface(Addresses.NGN_USD_FEED).decimals();
-        // independentOR = NGN per USD in WAD, derived straight from the raw feed answer.
-        uint256 independentOR = (1e18 * (10 ** feedDecimals)) / uint256(answer);
-        assertEq(ftOut, Math.mulDiv(MINT_IN * 1e12, independentOR, 1e18), "FT out matches the independent rate");
-        // Sanity: at the pinned block the feed answers 75018 at 8dp, so 10,000 USDC
-        // should mint on the order of 13.33 million FT.
-        assertApproxEqRel(ftOut, 13_330_000e18, 0.01e18, "FT out is ~13.33M at the pinned block");
+        assertEq(ftOut, Math.mulDiv(MINT_IN * 1e12, NGN_GENESIS_RATE, 1e18), "FT out matches gate genesis");
+        assertApproxEqRel(ftOut, 13_330_000e18, 0.01e18, "FT out is ~13.33M at genesis");
 
         // rtOut is a straight WAD-scaling of usdcIn, no division involved, so this holds
         // exactly rather than approximately.

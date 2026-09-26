@@ -270,18 +270,6 @@ susds_max_premium_bps = 2_000
 [fees]
 max_gamma = "50000000000000000"
 
-# Canon's tau_stale for the Chainlink rate source, seconds: how old a print may
-# be before `rate()` refuses. Compiled range [24h, 14d] in ChainlinkRateSource.
-#
-# 259200 IS 72 HOURS AND THE PREVIOUS HARDCODED 48 WAS A LATENT BUG (D79). NGN is
-# not a G12 currency and the forex market closes for roughly 49 hours every
-# weekend, so a feed that is legitimately stale-but-correct breaches a 48-hour
-# bound every Sunday. Every mint and every exit reads O_R, so that is a weekly
-# protocol outage produced by an oracle behaving exactly as designed. 72 hours
-# clears the closure with a day in hand.
-[oracle]
-max_age = 259200
-
 # Canon's theta door: how long a broken convertibility promise may stand before
 # anyone may close the venue, and the band a currency's own floor must sit in.
 #

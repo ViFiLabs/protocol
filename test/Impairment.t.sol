@@ -9,7 +9,6 @@ import {MetaVifi} from "src/MetaVifi.sol";
 import {ERC4626Adapter} from "src/ERC4626Adapter.sol";
 import {ViFiFactory} from "src/ViFiFactory.sol";
 import {SSAMMHook} from "src/SSAMMHook.sol";
-import {ChainlinkRateSource} from "src/ChainlinkRateSource.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {IERC4626} from "@openzeppelin/contracts/interfaces/IERC4626.sol";
 import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
@@ -118,7 +117,7 @@ contract ImpairmentTest is ForkFixture {
     /// `_mint` directly without standing up a router this suite has no other use for.
     function setUp() public override {
         super.setUp();
-        rateSource = address(new ChainlinkRateSource(Addresses.NGN_USD_FEED, ORACLE_MAX_AGE));
+        rateSource = _gateFor("NGN");
         meta = _deployGovernedHarness(RR_MAX);
         meta.setFloatStrategy(lp);
         adapter = new ERC4626Adapter(address(meta), Addresses.USDC, MAX_GAIN_BPS, Addresses.MORPHO_PRIME_USDC);
@@ -142,8 +141,8 @@ contract ImpairmentTest is ForkFixture {
         return _createCurrency("NGN", PROVISION, GAMMA);
     }
 
-    function _createCurrency(string memory code, uint256 provision, uint256 gamma_) internal returns (bytes32) {
-        return _createCurrency(code, provision, gamma_, ALPHA_BPS);
+    function _createCurrency(string memory currencyName, uint256 provision, uint256 gamma_) internal returns (bytes32) {
+        return _createCurrency(currencyName, provision, gamma_, ALPHA_BPS);
     }
 
     /// @dev One mined hook per currency: `BaseCustomCurve` binds a single `PoolKey`, so a second
@@ -151,16 +150,16 @@ contract ImpairmentTest is ForkFixture {
     /// invisible at the fixture default of zero; `alphaBps` is one because `B_U` is empty at the
     /// fixture default of `alpha = 1`, and the Vault claim has to be shown stepping OVER a
     /// non-empty `B_U` rather than over an absent one.
-    function _createCurrency(string memory code, uint256 provision, uint256 gamma_, uint256 alphaBps_)
+    function _createCurrency(string memory currencyName, uint256 provision, uint256 gamma_, uint256 alphaBps_)
         internal
         returns (bytes32)
     {
         hook = _deployHookFor(SSAMM_A);
         return factory.createCurrency(
             ViFiFactory.CurrencyParams({
-                code: code,
+                currencyName: currencyName,
                 rwaFiat: Addresses.CNGN,
-                rateSource: rateSource,
+                rateSource: _rateSourceFor(currencyName, rateSource),
                 issuer: issuer,
                 provision: provision,
                 premium: PREMIUM,

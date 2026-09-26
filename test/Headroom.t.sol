@@ -7,7 +7,6 @@ import {MetaVifi} from "src/MetaVifi.sol";
 import {ViFiFactory} from "src/ViFiFactory.sol";
 import {SSAMMHook} from "src/SSAMMHook.sol";
 import {GenesisMath} from "src/GenesisMath.sol";
-import {ChainlinkRateSource} from "src/ChainlinkRateSource.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {IAccessManager} from "@openzeppelin/contracts/access/manager/IAccessManager.sol";
 
@@ -61,8 +60,7 @@ contract HeadroomTest is ForkFixture {
     uint256 internal constant HUB_FUNDING = 40_000e6;
     uint256 internal constant DEPLOY = 15_000e6;
 
-    // I_R at the pinned block, derived off-chain from the feed's raw answer exactly as
-    // `Genesis.t.sol` and `Airlock.t.sol` derive it: O_R = 1e26 / 75018, I_R = O_R / 20.
+    // I_R is 5% of the fixture gate genesis rate.
     uint256 internal constant PREMIUM = 66650670505745287797;
 
     uint256 internal constant SSAMM_A = 1_000;
@@ -72,7 +70,7 @@ contract HeadroomTest is ForkFixture {
 
     function setUp() public override {
         super.setUp();
-        rateSource = address(new ChainlinkRateSource(Addresses.NGN_USD_FEED, ORACLE_MAX_AGE));
+        rateSource = _gateFor("NGN");
         (meta, factory) = _deployAt(RR_MAX);
     }
 
@@ -97,13 +95,13 @@ contract HeadroomTest is ForkFixture {
     }
 
     /// @dev One mined hook per currency: `BaseCustomCurve` binds a single `PoolKey`.
-    function _createCurrency(ViFiFactory f, string memory code, uint256 provision) internal returns (bytes32) {
+    function _createCurrency(ViFiFactory f, string memory currencyName, uint256 provision) internal returns (bytes32) {
         hook = _deployHookFor(SSAMM_A);
         return f.createCurrency(
             ViFiFactory.CurrencyParams({
-                code: code,
+                currencyName: currencyName,
                 rwaFiat: Addresses.CNGN,
-                rateSource: rateSource,
+                rateSource: _rateSourceFor(currencyName, rateSource),
                 issuer: issuer,
                 provision: provision,
                 premium: PREMIUM,

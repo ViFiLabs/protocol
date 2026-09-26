@@ -1,0 +1,54 @@
+// SPDX-License-Identifier: MIT
+pragma solidity 0.8.30;
+
+library DataTypes {
+    /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
+    /*                       Oracle types                         */
+    /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
+
+    /// @notice Where one currency's proofs must come from. Fixed in OracleZk at registration.
+    /// @dev A trust anchor, not policy: it decides what the gate measures, not how tightly.
+    struct OracleSource {
+        address verifier; // Reclaim verifier the proof must pass.
+        string trustedUrlPrefix; // HTTPS prefix the proof's request URL must start with.
+        bytes32 parametersHash; // keccak256 of the exact request JSON the proof must sign.
+    }
+
+    /// @notice The latest proven print for one currency, as OracleZk published it.
+    /// @dev Proven origin only. The gate may still reject it; never price off it directly.
+    struct OraclePrint {
+        uint128 rate; // Fiat per USD, 18 decimals.
+        uint64 publishedAt; // Signed observation time, Unix seconds.
+    }
+
+    /// @notice The Curator-tunable guard for one currency (core-maths Definition 9).
+    /// @dev Each value moves only inside the gate's compiled bounds, and tauStale must exceed tauO.
+    struct OracleGuard {
+        uint64 bandBps; // Maximum move of one print against the accepted rate, bps.
+        uint64 moveBudgetBps; // Maximum sum of absolute moves per window, bps.
+        uint64 tauO; // Maximum age of a print's observation, seconds.
+        uint64 tauM; // Length of the fixed move window, seconds.
+        uint64 tauStale; // Maximum age of the last acceptance before lambda = 1, seconds.
+    }
+
+    /// @notice Everything the gate keeps for one currency: its guard, its anchor, and its window.
+    /// @dev A zero acceptedRate means the currency is not registered.
+    struct OracleGateState {
+        OracleGuard guard;
+        uint128 acceptedRate; // Fiat per USD, 18 decimals.
+        uint64 acceptedAt; // Last acceptance, Unix seconds; registration starts this clock.
+        uint64 acceptedPublishedAt; // Signed time behind acceptedRate; zero at genesis.
+        uint64 windowEnd; // End of the current move window, Unix seconds.
+        uint64 moveAccumBps; // Absolute moves spent in the current window, bps, rounded up.
+    }
+
+    /// @notice Why the gate kept its last accepted rate instead of the latest print.
+    enum RejectReason {
+        NONE,
+        NO_PRINT,
+        ALREADY_ACCEPTED,
+        STALE_PUBLICATION,
+        DEVIATION,
+        MOVE_BUDGET
+    }
+}

@@ -30,9 +30,9 @@ import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
 /// `Delta C_U = +Delta_U(1-lambda)` by construction. The two purse tests below measure that
 /// delta across a real P1 and a real P7 against the row's own formula; a `cU` credit written
 /// anywhere would double it.
-/// @dev THE FIXTURE IS `Depth.t.sol`'s CONTROLLED SOURCE, not the pinned Chainlink feed.
+/// @dev THE FIXTURE IS `Depth.t.sol`'s CONTROLLED SOURCE, not the fixture's NGN gate.
 /// `FR` is `P_R/O_R` and genesis opens at `P_R = O_R` (`GenesisMath.f0 = X_R*O_R`), so a
-/// fixed-block feed can only ever express `FR = 1` -- every interesting state of this rule
+/// gate that never accepts a new print can only ever express `FR = 1` -- every interesting state of this rule
 /// needs `O_R` to MOVE after registration, which is what `ControlledRateSource` is for.
 /// @dev I2 (`:231`), THE BUDGET, IS THE SECOND HALF OF THIS FILE, AND IT CLOSED A LIVENESS
 /// BUG RATHER THAN TIGHTENING A RULE. `_headroom` is reached only from `navL()` and `cU(id)`,
@@ -91,7 +91,7 @@ contract LambdaTest is ForkFixture {
 
     function setUp() public override {
         super.setUp();
-        src = new ControlledRateSource(INIT_RATE);
+        src = new ControlledRateSource("CTL", INIT_RATE);
         meta = _deployGovernedHarness(RR_MAX);
         router = new ViFiRouter(Addresses.POOL_MANAGER, address(meta));
         meta.setFloatStrategy(lp);
@@ -116,7 +116,7 @@ contract LambdaTest is ForkFixture {
         hook = _deployHookFor(SSAMM_A);
         id = factory.createCurrency(
             ViFiFactory.CurrencyParams({
-                code: "CTL",
+                currencyName: "CTL",
                 rwaFiat: Addresses.CNGN,
                 rateSource: address(src),
                 issuer: issuer,
@@ -187,6 +187,17 @@ contract LambdaTest is ForkFixture {
         assertEq(_oR(meta, id), INIT_RATE, "and the oracle has not moved");
         assertEq(_fr(id), 1e18, "so FR is exactly one");
         assertEq(meta.lambda(id), 1e18, "and lambda with it (I1's equality case)");
+    }
+
+    function test_lambda_clampsStaleRateToPar() public {
+        bytes32 id = _genesis();
+        src.setRate(DEVALUED_RATE);
+        src.setStale(true);
+
+        assertLt(_fr(id), 1e18);
+        assertEq(meta.lambda(id), 1e18);
+        src.setStale(false);
+        assertEq(meta.lambda(id), _fr(id));
     }
 
     /// @notice Canon's s1, a devaluation (`:612`): `O_R > P_R`, so `FR < 1` and issuance is
@@ -390,7 +401,7 @@ contract LambdaTest is ForkFixture {
     /// user's liability when `lambda = 1/2`.
     /// @dev THE PARITY-ONLY FIXTURE COULD NOT ANSWER THIS AND IT IS NOT ITS FAULT.
     /// `ExpansionTest.test_expansion_raisesNavLByTheDollarsLessTheUserLiability` runs against
-    /// the Chainlink feed at a pinned block, and genesis opens at `P_R = O_R`, so that
+    /// the fixture's NGN gate at its genesis rate, and genesis opens at `P_R = O_R`, so that
     /// fixture can only ever express `FR = 1`. It passes untouched once `lambda` is live, which
     /// says the identity survives at parity -- not that it survives the funding rule. This
     /// test is the same assertion on the same identity, moved onto a source that can leave
@@ -439,7 +450,7 @@ contract LambdaTest is ForkFixture {
     /// `O_R` in its denominator and the feed is the one input this contract does not control.
     /// @dev THE STATE IS NOT FABRICATED, IT IS AN EXTERNAL DEPENDENCY MISBEHAVING, which is
     /// the case AGENTS.md section 13 asks for a mock of rather than warns against. Nothing in
-    /// `MetaVifi` constrains what `c.rateSource.rate()` returns, and `ControlledRateSource`
+    /// `MetaVifi` constrains what `c.rateSource.rate(id)` returns, and `ControlledRateSource`
     /// is the same real `IRateSource` implementation four other suites drive genesis with.
     /// @dev PINNED BY SELECTOR. A bare `expectRevert` would pass with the guard deleted --
     /// `mulDiv` would panic on the zero denominator instead, and the test could not tell a

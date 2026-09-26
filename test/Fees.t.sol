@@ -97,14 +97,14 @@ contract FeesTest is RouteTest {
     /// the same currency every other suite registers apart from the fee it charges.
     /// @dev Does NOT seed the ssAMM. `_seed` is called explicitly by the tests that need
     /// `S_G > 0`, because whether it ran is the observable in the fold test.
-    function _createFeeNgn(string memory code, uint256 gamma, uint256 alphaBps) internal returns (bytes32 id) {
+    function _createFeeNgn(string memory currencyName, uint256 gamma, uint256 alphaBps) internal returns (bytes32 id) {
         _fillFloat(GENESIS_FLOAT);
         hook = _deployHookFor(SSAMM_A);
         id = factory.createCurrency(
             ViFiFactory.CurrencyParams({
-                code: code,
+                currencyName: currencyName,
                 rwaFiat: Addresses.CNGN,
-                rateSource: rateSource,
+                rateSource: _rateSourceFor(currencyName, rateSource),
                 issuer: issuer,
                 provision: PROVISION,
                 premium: PREMIUM,
@@ -471,7 +471,7 @@ contract FeesTest is RouteTest {
         vm.expectRevert(abi.encodeWithSelector(ViFiFactory.AlphaShareOutOfRange.selector, tooLarge));
         factory.createCurrency(
             ViFiFactory.CurrencyParams({
-                code: "NGN",
+                currencyName: "NGN",
                 rwaFiat: Addresses.CNGN,
                 rateSource: rateSource,
                 issuer: issuer,
@@ -507,7 +507,7 @@ contract FeesTest is RouteTest {
         vm.expectRevert(abi.encodeWithSelector(ViFiFactory.FeeRateOutOfRange.selector, tooLarge));
         factory.createCurrency(
             ViFiFactory.CurrencyParams({
-                code: "NGN",
+                currencyName: "NGN",
                 rwaFiat: Addresses.CNGN,
                 rateSource: rateSource,
                 issuer: issuer,

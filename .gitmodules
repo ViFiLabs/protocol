@@ -20,9 +20,6 @@
 	path = lib/spark-psm
 	url = https://github.com/sparkdotfi/spark-psm
 	ignore = dirty
-[submodule "lib/chainlink-brownie-contracts"]
-	path = lib/chainlink-brownie-contracts
-	url = https://github.com/smartcontractkit/chainlink-brownie-contracts
 [submodule "lib/erc20-helpers"]
 	path = lib/erc20-helpers
 	url = https://github.com/marsfoundation/erc20-helpers

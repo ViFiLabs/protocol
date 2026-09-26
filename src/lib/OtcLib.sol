@@ -134,7 +134,7 @@ library OtcLib {
             IMetaVifi.OtcState memory o = otcOf[ccy];
             if (o.premiumLimit == 0) return (false, 0);
             c = CoreLib.currency(currencies, ccy);
-            f.p = c.rateSource.rate() + o.premiumLimit;
+            f.p = c.rateSource.rate(ccy) + o.premiumLimit;
             if (f.p <= CoreLib.pR(c)) return (false, 0);
 
             uint256 cap;
@@ -220,7 +220,7 @@ library OtcLib {
             IMetaVifi.OtcState memory o = otcOf[ccy];
             if (o.premiumLimit == 0) return (false, 0, 0);
             c = CoreLib.currency(currencies, ccy);
-            f.p = c.rateSource.rate() + o.premiumLimit;
+            f.p = c.rateSource.rate(ccy) + o.premiumLimit;
             if (f.p >= CoreLib.pR(c)) return (false, 0, 0);
 
             (f.floorZFL, f.floorZRL) = _floors(c, o);

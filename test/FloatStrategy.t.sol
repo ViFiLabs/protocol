@@ -5,7 +5,6 @@ import {ForkFixture} from "./ForkFixture.sol";
 import {Addresses} from "src/Addresses.sol";
 import {MetaVifi} from "src/MetaVifi.sol";
 import {MetaVifiFloatStrategy} from "src/MetaVifiFloatStrategy.sol";
-import {ChainlinkRateSource} from "src/ChainlinkRateSource.sol";
 import {ViFiFactory} from "src/ViFiFactory.sol";
 import {SSAMMHook} from "src/SSAMMHook.sol";
 import {GenesisMath} from "src/GenesisMath.sol";
@@ -35,9 +34,9 @@ contract FloatStrategyTest is ForkFixture {
     uint24 internal constant VPAMM_FEE = 0;
     int24 internal constant VPAMM_TICK_SPACING = 60;
 
-    // I_R, WAD. Derived off-chain from the pinned feed's RAW answer exactly as
-    // `Factory.t.sol` derives it: NGN/USD latestRoundData().answer = 75018 at 8 dp, so
-    // O_R = 1e26 / 75018 = 1333013410114905755951 and I_R = O_R / 20.
+    // I_R, WAD. Derived off-chain exactly as `Factory.t.sol` derives it:
+    // O_R = NGN_GENESIS_RATE = 1333013410114905755951 (the fixture gate's genesis rate) and
+    // I_R = O_R / 20.
     uint256 internal constant PREMIUM = 66650670505745287797;
 
     // zeta, the buffer fraction, and A^ss. Registration-fixed at construction; restated
@@ -47,7 +46,7 @@ contract FloatStrategyTest is ForkFixture {
 
     function setUp() public override {
         super.setUp();
-        rateSource = address(new ChainlinkRateSource(Addresses.NGN_USD_FEED, ORACLE_MAX_AGE));
+        rateSource = _gateFor("NGN");
         metaVifi = _deployGovernedCore(RR_MAX);
         impl = new MetaVifiFloatStrategy(metaVifi);
         strategy = IStrategy(address(impl));
@@ -72,13 +71,13 @@ contract FloatStrategyTest is ForkFixture {
     /// `(1-zeta)` of it is the draw `registerCurrency` takes.
     /// @dev One mined hook per currency: `BaseCustomCurve` binds a single `PoolKey`, so a
     /// second currency cannot reuse the first's. `hook` keeps the most recent.
-    function _createCurrency(string memory code, uint256 provision) internal returns (bytes32) {
+    function _createCurrency(string memory currencyName, uint256 provision) internal returns (bytes32) {
         hook = _deployHookFor(SSAMM_A);
         return factory.createCurrency(
             ViFiFactory.CurrencyParams({
-                code: code,
+                currencyName: currencyName,
                 rwaFiat: Addresses.CNGN,
-                rateSource: rateSource,
+                rateSource: _rateSourceFor(currencyName, rateSource),
                 issuer: issuer,
                 provision: provision,
                 premium: PREMIUM,
@@ -142,7 +141,9 @@ contract FloatStrategyTest is ForkFixture {
             "the submodule is off the v3.0.4 tag: BaseStrategy delegatecalls the wrong singleton"
         );
         assertGt(impl.tokenizedStrategyAddress().code.length, 0, "the singleton is really deployed on this fork");
-        assertEq(strategy.apiVersion(), "3.0.4", "the singleton answers, so the delegatecall lands on real code");
+        assertEq(
+            strategy.apiVersion(), "3.0.4", "the singleton answers, so the delegatecall lands on real currencyName"
+        );
         assertEq(strategy.asset(), Addresses.USDC, "initialize() ran and recorded the asset");
         assertEq(strategy.management(), address(this), "initialize() ran and recorded the deployer as management");
     }

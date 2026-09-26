@@ -105,8 +105,8 @@ interface IViFiLens {
     /**
      * @notice O_R, the oracle rate one currency's own source publishes, WAD (NGN per USD).
      * @dev MANIPULATION SURFACE: this is the price every mint and every exit reads. It is a live
-     * read of the entry's bound `rateSource`, so a stale or bad feed reverts in the source and
-     * not here. Never a settlement price on its own.
+     * read of the entry's bound `OracleGate`, which holds the last accepted rate when stale.
+     * Never use this view alone as a settlement price.
      * @param id The versioned currency id.
      * @return oR Oracle rate. // WAD
      */

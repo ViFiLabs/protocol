@@ -1648,7 +1648,7 @@ contract MetaVifi is IMetaVifi {
 
         // === LEG 1: mint to parked. The hub pays; the escrow and both parked books grow.
         c.hU -= usdcFromHub;
-        (uint256 mintedF, uint256 mintedR) = _mintLegs(c, usdcFromHub);
+        (uint256 mintedF, uint256 mintedR) = _mintLegs(c, id, usdcFromHub);
 
         // === LEG 2: the balanced push. Supply-neutral by construction -- it moves tokens
         // this contract already holds from the parked books into the position, and v4 prices
@@ -2812,7 +2812,7 @@ contract MetaVifi is IMetaVifi {
         c.bU += betaShare; // B_U' = B_U + beta*Delta^in_U*gamma
         _accrueRent(id, betaShare, shareSupply); // and the same dollars, per unit of S_G
 
-        (ftOut, rtOut) = _mintLegs(c, usdcIn - fee); // Delta_U = Delta^in_U(1-gamma) mints
+        (ftOut, rtOut) = _mintLegs(c, id, usdcIn - fee); // Delta_U = Delta^in_U(1-gamma) mints
         usdc.safeTransferFrom(msg.sender, address(this), usdcIn); // E_U' = E_U + Delta^in_U
     }
 
@@ -2927,8 +2927,8 @@ contract MetaVifi is IMetaVifi {
     /// runs. The two `mint` calls in between are this contract's own tokens minted to
     /// itself — first-party ERC20s with no transfer hook — so they reach nothing.
     /// @dev The implementation lives in the linked library to reduce core runtime size.
-    function _mintLegs(Currency storage c, uint256 usdcIn) internal returns (uint256 ftOut, uint256 rtOut) {
-        return AirlockLib.mintLegs(c, usdcIn);
+    function _mintLegs(Currency storage c, bytes32 id, uint256 usdcIn) internal returns (uint256 ftOut, uint256 rtOut) {
+        return AirlockLib.mintLegs(c, id, usdcIn);
     }
 
     /// @dev Canon's VARQ redeem leg (`core-maths.md:347`). Body in `CoreLib.burn`, shared with
@@ -3467,7 +3467,7 @@ contract MetaVifi is IMetaVifi {
     /// reporting a rate no issuance would actually settle at. Every remaining size question
     /// — a funded purse and a trade larger than it can buy — is the split's, below.
     /// @dev `O_R == 0` IS NAMED, AND IT IS AN EXTERNAL DEPENDENCY MISBEHAVING RATHER THAN AN
-    /// IMPOSSIBLE STATE. `c.rateSource` is the attested feed (`core-maths.md:224`); nothing
+    /// IMPOSSIBLE STATE. `c.rateSource` is the bound oracle gate (`core-maths.md:224`); nothing
     /// in this contract constrains what it returns, and a zero read would otherwise divide
     /// by zero here and mint a zero fiat leg in `_mintLegs` on the way past.
     /// @dev `S_R == 0` IS NOT GUARDED, AND THE GUARD THAT USED TO BE HERE WAS DELETED RATHER
@@ -3478,8 +3478,8 @@ contract MetaVifi is IMetaVifi {
     /// `Delta^max_R = x(W_F)` against the circulating fiat. `pR(id)` divides by the same
     /// supply on the same reachable domain and carries no guard either — one that fires here
     /// and not there would be claiming a threat model its sibling view declines.
-    function _lambda(Currency storage c, uint256 rate) internal view returns (uint256) {
-        return AirlockLib.lambda(c, rate);
+    function _lambda(Currency storage c, bytes32 id, uint256 rate) internal view returns (uint256) {
+        return AirlockLib.lambda(c, id, rate);
     }
 
     /// @notice navL = the L-book, and only the L-book: the float, plus every registered
@@ -3758,7 +3758,7 @@ contract MetaVifi is IMetaVifi {
     /// it as a spot quote, not a rate the trade will settle at.
     function lambda(bytes32 id) public view returns (uint256) {
         Currency storage c = _currency(id);
-        return _lambda(c, c.rateSource.rate());
+        return _lambda(c, id, c.rateSource.rate(id));
     }
 
     /// @notice The reserve ratio `RR = S_U/S_R` for a registered currency, WAD.

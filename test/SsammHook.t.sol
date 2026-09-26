@@ -2,6 +2,7 @@
 pragma solidity 0.8.30;
 
 import {ForkFixture} from "./ForkFixture.sol";
+import {Deploy} from "script/helpers/Deploy.sol";
 import {Addresses} from "src/Addresses.sol";
 import {FT} from "src/FT.sol";
 import {SSAMMHook} from "src/SSAMMHook.sol";
@@ -337,20 +338,13 @@ contract SsammHookTest is ForkFixture {
     }
 
     /// @dev Mining is the CALLER's job -- one hook per currency, mined off-chain
-    /// before `createCurrency` -- so the deployment route that matters is `forge script`'s
-    /// `new X{salt: ...}`, which goes through the canonical deterministic-deployment proxy.
-    /// This drives the REAL proxy on the fork rather than a local CREATE2, so the address the
-    /// miner predicted for that deployer is the address the chain produces.
+    /// before `createCurrency` -- so the deployment route that matters is the one
+    /// `03_CreateCurrency` runs: mine against the canonical deterministic-deployment proxy, then
+    /// deploy through it. This drives the REAL proxy on the fork rather than a local CREATE2, so
+    /// the address the miner predicted for that deployer is the address the chain produces.
     function test_constructor_deploysThroughTheCanonicalCreate2Proxy() public {
-        bytes memory args = abi.encode(Addresses.POOL_MANAGER, SSAMM_A);
-        (address mined, bytes32 salt) =
-            HookMiner.find(Addresses.CREATE2_PROXY, _ssammHookFlags(), type(SSAMMHook).creationCode, args);
-
-        // The proxy's whole ABI: 32 bytes of salt, then the initcode. It returns the address.
-        (bool ok, bytes memory ret) =
-            Addresses.CREATE2_PROXY.call(abi.encodePacked(salt, type(SSAMMHook).creationCode, args));
-        assertTrue(ok, "the canonical CREATE2 proxy deployed it");
-        assertEq(address(uint160(bytes20(ret))), mined, "at the mined address");
+        (address mined, uint256 salt) = Deploy.mineSsammHook(Addresses.CREATE2_PROXY, SSAMM_A, 0);
+        assertEq(address(Deploy.ssammHookViaProxy(SSAMM_A, bytes32(salt))), mined, "at the mined address");
         assertGt(mined.code.length, 0, "and there is really a contract there");
         assertEq(uint160(mined) & Hooks.ALL_HOOK_MASK, _ssammHookFlags(), "mined through the proxy, permissions intact");
         assertEq(SSAMMHook(mined).amplification(), SSAMM_A, "carrying the A it was mined for");

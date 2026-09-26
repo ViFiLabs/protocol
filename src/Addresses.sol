@@ -2,7 +2,7 @@
 pragma solidity 0.8.30;
 
 /// @notice Rented addresses, keyed by chain. Evidence is each contract's own answer to a call.
-/// @dev USDS, sUSDS, PSM3, the Morpho vault and the NGN/USD feed are Base mainnet only
+/// @dev USDS, sUSDS, PSM3, and the Morpho vault are Base mainnet only
 /// (`docs/sepolia-recon.md`). A constant cannot switch on `block.chainid`, so anything that
 /// must work on both chains reads the views below.
 library Addresses {
@@ -59,15 +59,16 @@ library Addresses {
     // silently no-ops. `FloatStrategy.t.sol` asserts the deployed strategy's own constant
     // against this one, which is what makes that regression fail loudly.
     address internal constant YEARN_TOKENIZED_STRATEGY = 0xD377919FA87120584B21279a491F82D5265A139c;
-    // description()="NGN / USD", decimals()=8
-    address internal constant NGN_USD_FEED = 0xdfbb5Cbc88E382de007bfe6CE99C388176ED80aD;
-
     // The canonical deterministic-deployment proxy, byte-identical on every chain that has
     // it: 69 bytes of runtime that CREATE2s `calldata[32:]` under `calldata[:32]` as the salt
     // and returns the deployed address. What `forge script` uses for `new X{salt: ...}`, and
     // therefore what `msg.sender` is inside a mined hook's constructor. Pinned by its
     // exact runtime bytecode in `test/Addresses.t.sol`, not by name.
     address internal constant CREATE2_PROXY = 0x4e59b44847b379578588920cA78FbF26c0B4956C;
+    // Reclaim's official verifier, an ERC1967 proxy Reclaim can upgrade. `OracleZk` checks
+    // proofs against it, so it is a trust anchor fixed per currency at registration.
+    // https://basescan.org/address/0x8CDc031d5B7F148ab0435028B16c682c469CEfC3
+    address internal constant RECLAIM_VERIFIER = 0x8CDc031d5B7F148ab0435028B16c682c469CEfC3;
 
     // ======================================= Base Sepolia (84532) =======================================
 
@@ -80,6 +81,9 @@ library Addresses {
     // name()="Uniswap v4 Positions NFT", poolManager() == POOL_MANAGER_BASE_SEPOLIA.
     // https://sepolia.basescan.org/address/0x4B2C77d209D3405F41a037Ec6c77F7F5b8e2ca80
     address internal constant POSITION_MANAGER_BASE_SEPOLIA = 0x4B2C77d209D3405F41a037Ec6c77F7F5b8e2ca80;
+    // Reclaim's official verifier on Base Sepolia.
+    // https://sepolia.basescan.org/address/0xF90085f5Fd1a3bEb8678623409b3811eCeC5f6A5
+    address internal constant RECLAIM_VERIFIER_BASE_SEPOLIA = 0xF90085f5Fd1a3bEb8678623409b3811eCeC5f6A5;
 
     // ======================================= Chain-resolved views =======================================
 
@@ -101,6 +105,10 @@ library Addresses {
 
     function positionManager() internal view returns (address) {
         return isMainnet() ? POSITION_MANAGER : POSITION_MANAGER_BASE_SEPOLIA;
+    }
+
+    function reclaimVerifier() internal view returns (address) {
+        return isMainnet() ? RECLAIM_VERIFIER : RECLAIM_VERIFIER_BASE_SEPOLIA;
     }
 
     uint256 internal constant FORK_BLOCK = 50753601;

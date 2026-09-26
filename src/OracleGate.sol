@@ -1,0 +1,212 @@
+// SPDX-License-Identifier: MIT
+pragma solidity 0.8.30;
+
+import {IAccessManager} from "@openzeppelin/contracts/access/manager/IAccessManager.sol";
+import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
+import {IOracleGate} from "src/interfaces/IOracleGate.sol";
+import {IOracleZk} from "src/interfaces/IOracleZk.sol";
+import {IRateSource} from "src/interfaces/IRateSource.sol";
+import {OracleGateStorage} from "src/OracleGateStorage.sol";
+import {DataTypes} from "src/utils/DataTypes.sol";
+import {Errors} from "src/utils/Errors.sol";
+
+/*
+  ___                 _       ____       _
+ / _ \ _ __ __ _  ___| | ___ / ___| __ _| |_ ___
+| | | | '__/ _` |/ __| |/ _ \ |  _ / _` | __/ _ \
+| |_| | | | (_| | (__| |  __/ |_| | (_| | ||  __/
+ \___/|_|  \__,_|\___|_|\___|\____|\__,_|\__\___|
+*/
+contract OracleGate is OracleGateStorage {
+    /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
+    /*                    Modifiers Definition                    */
+    /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
+
+    modifier onlyGovernance() {
+        _onlyGovernance();
+        _;
+    }
+
+    function _onlyGovernance() internal view {
+        (bool immediate,) = IAccessManager(i_governance).canCall(msg.sender, address(this), msg.sig);
+        require(immediate, Errors.Oracle__NotAuthorized(msg.sender, msg.sig));
+    }
+
+    /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
+    /*                        Constructor                         */
+    /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
+
+    constructor(address _governance) OracleGateStorage(_governance) {}
+
+    /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
+    /*                     External functions                     */
+    /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
+
+    /// @inheritdoc IOracleGate
+    function registerCurrency(bytes32 currencyId, uint256 genesisRate, DataTypes.OracleGuard calldata limits)
+        external
+        onlyGovernance
+    {
+        require(currencyId != bytes32(0), Errors.Oracle__ZeroCurrency());
+        require(s_states[currencyId].acceptedRate == 0, Errors.OracleGate__CurrencyAlreadyRegistered(currencyId));
+        require(genesisRate != 0 && genesisRate <= type(uint128).max, Errors.OracleGate__BadGenesisRate());
+        _validateGuard(limits);
+
+        s_states[currencyId] = DataTypes.OracleGateState({
+            guard: limits,
+            // forge-lint: disable-next-line(unsafe-typecast) , genesisRate <= type(uint128).max was checked above
+            acceptedRate: uint128(genesisRate),
+            acceptedAt: uint64(block.timestamp),
+            acceptedPublishedAt: 0,
+            windowEnd: uint64(block.timestamp) + limits.tauM,
+            moveAccumBps: 0
+        });
+        emit CurrencyRegistered(currencyId, genesisRate);
+        emit GuardTuned(currencyId, limits.bandBps, limits.moveBudgetBps, limits.tauO, limits.tauM, limits.tauStale);
+    }
+
+    /// @inheritdoc IOracleGate
+    function bindSource(bytes32 currencyId, DataTypes.OracleSource calldata source) external onlyGovernance {
+        _registered(currencyId);
+        // This gate's own OracleZk validates the source and refuses a second binding.
+        IOracleZk(i_zk).registerSource(currencyId, source);
+    }
+
+    /// @inheritdoc IOracleGate
+    function poke(bytes32 currencyId) external returns (bool accepted, uint256 newRate, DataTypes.RejectReason reason) {
+        DataTypes.OracleGateState storage state = _registered(currencyId);
+        (uint256 printRate, uint64 publishedAt) = IOracleZk(i_zk).latestPrint(currencyId);
+        if (printRate == 0) return _reject(currencyId, DataTypes.RejectReason.NO_PRINT, 0);
+        // One print is judged once; a second poke must not spend the move budget again.
+        if (publishedAt <= state.acceptedPublishedAt) {
+            return _reject(currencyId, DataTypes.RejectReason.ALREADY_ACCEPTED, printRate);
+        }
+        if (block.timestamp - publishedAt > state.guard.tauO) {
+            return _reject(currencyId, DataTypes.RejectReason.STALE_PUBLICATION, printRate);
+        }
+        uint256 anchor = state.acceptedRate;
+        uint256 deviation = printRate > anchor ? printRate - anchor : anchor - printRate;
+        // Compare before mulDiv. This bounds the result even for an adversarial uint256 print.
+        if (deviation > Math.mulDiv(anchor, state.guard.bandBps, BPS)) {
+            return _reject(currencyId, DataTypes.RejectReason.DEVIATION, printRate);
+        }
+        uint256 moveBps = Math.mulDiv(deviation, BPS, anchor, Math.Rounding.Ceil);
+        uint256 currentAccum = block.timestamp >= state.windowEnd ? 0 : state.moveAccumBps;
+        if (currentAccum + moveBps > state.guard.moveBudgetBps) {
+            return _reject(currencyId, DataTypes.RejectReason.MOVE_BUDGET, printRate);
+        }
+
+        _rollWindow(state);
+        // forge-lint: disable-next-line(unsafe-typecast) , the sum passed the moveBudgetBps check, at most 5_000
+        state.moveAccumBps = uint64(currentAccum + moveBps);
+        // forge-lint: disable-next-line(unsafe-typecast) , OracleZk publishes only rates that fit uint128
+        state.acceptedRate = uint128(printRate);
+        state.acceptedAt = uint64(block.timestamp);
+        state.acceptedPublishedAt = publishedAt;
+        emit PrintAccepted(currencyId, printRate, publishedAt, currentAccum + moveBps);
+        return (true, printRate, DataTypes.RejectReason.NONE);
+    }
+
+    /// @inheritdoc IOracleGate
+    function setGuard(bytes32 currencyId, DataTypes.OracleGuard calldata limits) external onlyGovernance {
+        _setGuard(currencyId, limits);
+    }
+
+    /// @inheritdoc IOracleGate
+    function setBandBps(bytes32 currencyId, uint64 bandBps) external onlyGovernance {
+        DataTypes.OracleGuard memory limits = _registered(currencyId).guard;
+        limits.bandBps = bandBps;
+        _setGuard(currencyId, limits);
+    }
+
+    /// @inheritdoc IOracleGate
+    function setMoveBudgetBps(bytes32 currencyId, uint64 moveBudgetBps) external onlyGovernance {
+        DataTypes.OracleGuard memory limits = _registered(currencyId).guard;
+        limits.moveBudgetBps = moveBudgetBps;
+        _setGuard(currencyId, limits);
+    }
+
+    /// @inheritdoc IOracleGate
+    function setTauO(bytes32 currencyId, uint64 tauO) external onlyGovernance {
+        DataTypes.OracleGuard memory limits = _registered(currencyId).guard;
+        limits.tauO = tauO;
+        _setGuard(currencyId, limits);
+    }
+
+    /// @inheritdoc IOracleGate
+    function setTauM(bytes32 currencyId, uint64 tauM) external onlyGovernance {
+        DataTypes.OracleGuard memory limits = _registered(currencyId).guard;
+        limits.tauM = tauM;
+        _setGuard(currencyId, limits);
+    }
+
+    /// @inheritdoc IOracleGate
+    function setTauStale(bytes32 currencyId, uint64 tauStale) external onlyGovernance {
+        DataTypes.OracleGuard memory limits = _registered(currencyId).guard;
+        limits.tauStale = tauStale;
+        _setGuard(currencyId, limits);
+    }
+
+    /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
+    /*                      Getter functions                      */
+    /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
+
+    /// @inheritdoc IRateSource
+    function rate(bytes32 currencyId) external view returns (uint256) {
+        return s_states[currencyId].acceptedRate;
+    }
+
+    /// @inheritdoc IRateSource
+    function isStale(bytes32 currencyId) external view returns (bool) {
+        DataTypes.OracleGateState storage state = s_states[currencyId];
+        return block.timestamp - state.acceptedAt > state.guard.tauStale;
+    }
+
+    /// @inheritdoc IOracleGate
+    function currencyState(bytes32 currencyId) external view returns (DataTypes.OracleGateState memory) {
+        return s_states[currencyId];
+    }
+
+    /// @inheritdoc IOracleGate
+    function zk() external view returns (address) {
+        return i_zk;
+    }
+
+    /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
+    /*                      Internal helpers                      */
+    /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
+
+    function _setGuard(bytes32 currencyId, DataTypes.OracleGuard memory limits) internal {
+        DataTypes.OracleGateState storage state = _registered(currencyId);
+        _validateGuard(limits);
+        // End an expired window under the old duration before a retune can change future windows.
+        if (block.timestamp >= state.windowEnd) {
+            _rollWindow(state);
+            state.moveAccumBps = 0;
+        }
+        state.guard = limits;
+        emit GuardTuned(currencyId, limits.bandBps, limits.moveBudgetBps, limits.tauO, limits.tauM, limits.tauStale);
+    }
+
+    /// @dev Advances an expired window to the one containing now, in whole tauM steps.
+    function _rollWindow(DataTypes.OracleGateState storage state) internal {
+        uint64 windowEnd = state.windowEnd;
+        if (block.timestamp < windowEnd) return;
+        uint256 windows = (block.timestamp - windowEnd) / state.guard.tauM + 1;
+        // forge-lint: disable-next-line(unsafe-typecast) , the new end is at most one tauM past block.timestamp
+        state.windowEnd = windowEnd + uint64(windows * state.guard.tauM);
+    }
+
+    function _reject(bytes32 currencyId, DataTypes.RejectReason reason, uint256 offeredRate)
+        internal
+        returns (bool, uint256, DataTypes.RejectReason)
+    {
+        emit PrintRejected(currencyId, reason, offeredRate);
+        return (false, 0, reason);
+    }
+
+    function _registered(bytes32 currencyId) internal view returns (DataTypes.OracleGateState storage state) {
+        state = s_states[currencyId];
+        require(state.acceptedRate != 0, Errors.OracleGate__CurrencyNotRegistered(currencyId));
+    }
+}
