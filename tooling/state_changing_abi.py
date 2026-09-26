@@ -40,7 +40,7 @@ def main():
     if len(sys.argv) != 2:
         raise SystemExit("usage: state_changing_abi.py <artifact.json>")
 
-    with open(sys.argv[1]) as handle:
+    with open(sys.argv[1], encoding="utf-8") as handle:
         abi = json.load(handle)["abi"]
 
     signatures = sorted(

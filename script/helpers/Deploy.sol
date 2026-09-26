@@ -571,11 +571,13 @@ library Deploy {
             pauseMax,
             defendWindow,
             defendCapBps,
-            termination.thetaMinFloor,
-            termination.thetaMinCeiling,
-            termination.graceWindow,
-            termination.graceWindowFloor,
-            termination.graceWindowCeiling
+            MetaVifi.TerminationParams({
+                thetaMinFloor: termination.thetaMinFloor,
+                thetaMinCeiling: termination.thetaMinCeiling,
+                graceWindow: termination.graceWindow,
+                graceWindowFloor: termination.graceWindowFloor,
+                graceWindowCeiling: termination.graceWindowCeiling
+            })
         );
     }
 

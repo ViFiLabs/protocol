@@ -34,6 +34,16 @@ import {MetaVifi} from "src/MetaVifi.sol";
 /// LIBRARY bytes, which is a budget nothing is near, while a call back into the core would cost
 /// `MetaVifi` a call site -- the wrong side of the only ledger this extraction is trying to move.
 library WaterfallLib {
+    /// @dev `markYield`'s venue and the three numbers every branch of it needs, grouped so the two
+    /// branch helpers take one memory pointer rather than re-deriving them, and so no single frame
+    /// carries them on the stack.
+    struct MarkContext {
+        address venue;
+        uint256 marked;
+        uint256 live;
+        uint256 aU;
+    }
+
     /// @dev CANON'S P4 ROW, WHICH THIS NOW IMPLEMENTS RATHER THAN APPROXIMATES.
     /// `core-maths.md:427`: recognized yield "lands in the VFE *as headroom*:
     /// `E_U' = E_U + y`, `S_U' = S_U + y`, hence `C_U' = C_U + y`", row
@@ -181,54 +191,75 @@ library WaterfallLib {
         IERC20 usdc,
         BaseAYCAdapter adapter
     ) external returns (uint256 y, uint256 newAU, uint256 shortfall) {
-        address venue = address(adapter);
-        uint256 marked = aycMarked[venue];
-        uint256 live = CoreLib.aycValue(adapter);
-        newAU = aU;
-        if (live < marked) {
-            uint256 backing = usdc.balanceOf(address(this)) + live;
-            uint256 booked = newAU + _escrowTotal({currencies: currencies, currencyIds: currencyIds, liveOnly: false});
-            // STAGE 1. Canon's singleton bound at the fallen valuation: while the backing still
-            // covers every booked dollar the loss sat entirely in the slack, so nothing books
-            // and the watermark stays where it is.
-            if (backing >= booked) return (0, newAU, 0);
+        MarkContext memory ctx;
+        ctx.venue = address(adapter);
+        ctx.marked = aycMarked[ctx.venue];
+        ctx.live = CoreLib.aycValue(adapter);
+        ctx.aU = aU;
 
-            // STAGE 2, the Vault claim, on canon's residual `M_U - value(AUM)` -- "the portion
-            // that would push value(AUM) below M_U". `A_U` first and alone until the float is
-            // gone, then the three escrow stages in canon's order, `C_U` last.
-            uint256 residual = booked - backing;
-            uint256 need = residual;
-            uint256 fromFloat = need < newAU ? need : newAU;
-            newAU -= fromFloat;
-            need -= fromFloat;
-            need -= _absorbStage(currencies, currencyIds, need, MetaVifi.VaultStage.HubUsd);
-            need -= _absorbStage(currencies, currencyIds, need, MetaVifi.VaultStage.AlphaFees);
-            need -= _absorbStage(currencies, currencyIds, need, MetaVifi.VaultStage.Purse);
-            // STAGE 3 IS NOT THIS FUNCTION'S, AND SAYING SO IS NOT THE SAME AS REFUSING (#180).
-            // Past the Vault claim the loss can only be met by realizing vault POSITION equity,
-            // which needs the pool managers and the airlock -- neither of which belongs in the
-            // impairment ledger. So the shortfall is REPORTED to the caller, which is `MetaVifi`,
-            // which owns the raise. What it must not do is throw the ledger absorption away: a
-            // revert here unwound every stage above it, which is why the impairment used to sit
-            // unbooked across three transactions while the caller went and found the handler.
-            shortfall = need;
-
-            // THE WATERMARK ADVANCES BY WHAT WAS ACTUALLY BOOKED, NOT BY THE WHOLE RESIDUAL, which
-            // is the same statement `residual` made when the stages could cover it: `need` was zero
-            // then, so this is the old line generalized rather than a second rule. Advancing it by
-            // the residual would credit the books with an absorption that did not happen, and a
-            // later recovery would then recognize a gain against dollars nobody wrote down.
-            aycMarked[venue] = marked - (residual - need);
+        if (ctx.live < ctx.marked) {
+            (newAU, shortfall) = _markLoss(currencies, currencyIds, aycMarked, usdc, ctx);
             return (0, newAU, shortfall);
         }
 
-        uint256 gain = live - marked;
+        (y, newAU) = _markGain(currencies, currencyIds, aycMarked, ctx);
+        return (y, newAU, 0);
+    }
+
+    /// @dev The fallen-valuation branch of `markYield`, whole: STAGE 1's slack bound, STAGE 2's
+    /// Vault claim in `_vaultClaim`, and STAGE 3's shortfall report. Split out so neither frame
+    /// carries the other's locals: the optimizer-off, `viaIR`-off build `forge coverage` compiles
+    /// with has 16 reachable slots and the two paths together do not fit in one.
+    function _markLoss(
+        mapping(bytes32 => MetaVifi.Currency) storage currencies,
+        bytes32[] storage currencyIds,
+        mapping(address => uint256) storage aycMarked,
+        IERC20 usdc,
+        MarkContext memory ctx
+    ) private returns (uint256 newAU, uint256 shortfall) {
+        uint256 backing = usdc.balanceOf(address(this)) + ctx.live;
+        uint256 booked = ctx.aU + _escrowTotal({currencies: currencies, currencyIds: currencyIds, liveOnly: false});
+        // STAGE 1. Canon's singleton bound at the fallen valuation: while the backing still covers
+        // every booked dollar the loss sat entirely in the slack, so nothing books and the
+        // watermark stays where it is.
+        if (backing >= booked) return (ctx.aU, 0);
+
+        // STAGE 2, the Vault claim, on canon's residual `M_U - value(AUM)` -- "the portion that
+        // would push value(AUM) below M_U".
+        uint256 residual = booked - backing;
+        (shortfall, newAU) = _vaultClaim(currencies, currencyIds, residual, ctx.aU);
+
+        // STAGE 3 IS NOT THIS FUNCTION'S, AND SAYING SO IS NOT THE SAME AS REFUSING (#180). Past
+        // the Vault claim the loss can only be met by realizing vault POSITION equity, which needs
+        // the pool managers and the airlock -- neither of which belongs in the impairment ledger.
+        // So the shortfall is REPORTED to the caller, which is `MetaVifi`, which owns the raise.
+        // What it must not do is throw the ledger absorption away: a revert here unwound every
+        // stage above it, which is why the impairment used to sit unbooked across three
+        // transactions while the caller went and found the handler.
+        //
+        // THE WATERMARK ADVANCES BY WHAT WAS ACTUALLY BOOKED, NOT BY THE WHOLE RESIDUAL: `shortfall`
+        // is zero when the stages could cover it, so this is the old line generalized rather than a
+        // second rule. Advancing it by the residual would credit the books with an absorption that
+        // did not happen, and a later recovery would then recognize a gain against dollars nobody
+        // wrote down.
+        aycMarked[ctx.venue] = ctx.marked - (residual - shortfall);
+    }
+
+    /// @dev The risen-valuation branch of `markYield`: the gain split pro rata to the live escrow
+    /// and credited to each non-terminated `sU`. Split out for the reason `_markLoss` is.
+    function _markGain(
+        mapping(bytes32 => MetaVifi.Currency) storage currencies,
+        bytes32[] storage currencyIds,
+        mapping(address => uint256) storage aycMarked,
+        MarkContext memory ctx
+    ) private returns (uint256 y, uint256 newAU) {
+        uint256 gain = ctx.live - ctx.marked;
         uint256 n = currencyIds.length;
         // E_U totalled first, in its own pass: a split that divided by a running total would
         // apportion each currency against the currencies before it rather than against all
         // of them, and the shares would depend on registration order.
         uint256 eTotal = _escrowTotal({currencies: currencies, currencyIds: currencyIds, liveOnly: true});
-        if (eTotal == 0) return (0, newAU, 0);
+        if (eTotal == 0) return (0, ctx.aU);
 
         for (uint256 i = 0; i < n; i++) {
             MetaVifi.Currency storage c = currencies[currencyIds[i]];
@@ -237,7 +268,27 @@ library WaterfallLib {
             c.sU += share;
             y += share;
         }
-        aycMarked[venue] = marked + y; // not `live`: the floored remainder stays slack
+        aycMarked[ctx.venue] = ctx.marked + y; // not `live`: the floored remainder stays slack
+        newAU = ctx.aU;
+    }
+
+    /// @dev STAGE 2's body: `A_U` first and alone until the float is gone, then the three escrow
+    /// stages in canon's order, `C_U` last. Split from `markYield` so that frame keeps only its own
+    /// locals; `need` and `fromFloat` are this function's, which is the tighter of the two frames.
+    function _vaultClaim(
+        mapping(bytes32 => MetaVifi.Currency) storage currencies,
+        bytes32[] storage currencyIds,
+        uint256 residual,
+        uint256 aU
+    ) private returns (uint256 shortfall, uint256 newAU) {
+        uint256 need = residual;
+        uint256 fromFloat = need < aU ? need : aU;
+        newAU = aU - fromFloat;
+        need -= fromFloat;
+        need -= _absorbStage(currencies, currencyIds, need, MetaVifi.VaultStage.HubUsd);
+        need -= _absorbStage(currencies, currencyIds, need, MetaVifi.VaultStage.AlphaFees);
+        need -= _absorbStage(currencies, currencyIds, need, MetaVifi.VaultStage.Purse);
+        shortfall = need;
     }
 
     /// @dev The external door onto one stage of the Vault claim, for `MetaVifi.realizeForLoss`.

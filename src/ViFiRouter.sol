@@ -309,14 +309,36 @@ contract ViFiRouter is IUnlockCallback {
         SwapParams memory params = SwapParams({
             zeroForOne: zeroForOne, amountSpecified: amountSpecified, sqrtPriceLimitX96: _priceLimit(zeroForOne)
         });
-        bytes memory result =
-            poolManager.unlock(abi.encode(SwapCallbackParams({key: key, swap: params, swapper: swapper})));
+        bytes memory result = _runUnlock(key, params, swapper);
         (paid, received) = abi.decode(result, (uint256, uint256));
 
         bool exactInput = amountSpecified < 0;
         uint256 requested = uint256(exactInput ? -amountSpecified : amountSpecified);
         uint256 filled = exactInput ? paid : received;
         if (filled != requested) revert IncompleteFill(filled, requested);
+    }
+
+    /// @dev Opens the lock and returns the callback's payload. Split out so the `bytes` argument
+    /// of `poolManager.unlock` is encoded in a three-slot frame: it carries a dynamic type, so the
+    /// ABI encoder runs as inline assembly, and the optimizer-off, `viaIR`-off build `forge
+    /// coverage` compiles with is one slot too deep with `_swapExactly`'s locals live.
+    function _runUnlock(PoolKey memory key, SwapParams memory params, address swapper)
+        private
+        returns (bytes memory)
+    {
+        return poolManager.unlock(_encodeCallback(key, params, swapper));
+    }
+
+    /// @dev Builds `unlockCallback`'s payload. Split out so `_swapExactly`'s frame is not holding
+    /// the swap operands while the ABI encoder runs: the optimizer-off, `viaIR`-off build `forge
+    /// coverage` compiles with runs the encoder as inline assembly, and it is one slot too deep
+    /// there with the caller's locals live.
+    function _encodeCallback(PoolKey memory key, SwapParams memory params, address swapper)
+        private
+        pure
+        returns (bytes memory)
+    {
+        return abi.encode(SwapCallbackParams({key: key, swap: params, swapper: swapper}));
     }
 
     /// @dev Pays whatever the swap left owing on one leg with ONE transfer, straight from

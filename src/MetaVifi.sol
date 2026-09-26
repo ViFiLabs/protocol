@@ -174,7 +174,7 @@ contract MetaVifi is IMetaVifi {
     /// with a rate already locked, or already closed, is a factory literal the core must not
     /// trust. `terminate` is the ONLY writer of either.
     /// @dev `lockedD` IS `D`, NOT THE ORACLE PRINT, AND THAT IS AN INTERPRETATION OF TERSE
-    /// PROSE AGAINST AN EXPLICIT EQUATION rather than a quotation. Canon's §10 prose says only
+    /// PROSE AGAINST AN EXPLICIT EQUATION rather than a quotation. Canon's section 10 prose says only
     /// that "the vFiat rate is **locked** ... the last accepted rate" (`core-maths.md:848`),
     /// which reads like `O_R`; but the quantity the lock has to serve is Definition 4's user
     /// claim `V_F(W_F) = W_F/D` with `D = P_R + rho` (`:170`), and Theorem 2's Step 2 settles
@@ -447,7 +447,7 @@ contract MetaVifi is IMetaVifi {
     /// `lambda = 2` against a genesis purse that is EXACTLY `S_R` in matched units, so any
     /// `epsilon >= 1` fails there, and `test_lambda_pauseIsAToleranceAndNotATrigger`
     /// straddles this constant's own order of magnitude.
-    uint256 internal constant EPSILON = 1e9; // 1e-9, WAD
+    uint256 internal constant EPSILON = AirlockLib.EPSILON;
 
     /// @notice v4's `PoolManager`. PUBLIC, and it is the only one of these four bindings that
     /// is -- `ViFiFactory`'s constructor reads the core's PoolManager off this getter rather
@@ -1043,6 +1043,15 @@ contract MetaVifi is IMetaVifi {
         if (currencies[id].terminated) revert CurrencyTerminated(id);
     }
 
+    /// @dev A single memory pointer keeps the constructor decoder within the legacy stack limit.
+    struct TerminationParams {
+        uint256 thetaMinFloor;
+        uint256 thetaMinCeiling;
+        uint256 graceWindow;
+        uint256 graceWindowFloor;
+        uint256 graceWindowCeiling;
+    }
+
     constructor(
         address usdc_,
         address poolManager_,
@@ -1052,11 +1061,7 @@ contract MetaVifi is IMetaVifi {
         uint256 pauseMax_,
         uint256 defendWindow_,
         uint256 defendCapBps_,
-        uint256 thetaMinFloor_,
-        uint256 thetaMinCeiling_,
-        uint256 graceWindow_,
-        uint256 graceWindowFloor_,
-        uint256 graceWindowCeiling_
+        TerminationParams memory _termination
     ) {
         if (rrMax_ < 1e18) revert RrMaxBelowPar(rrMax_);
         if (governance_.code.length == 0) revert GovernanceHasNoCode(governance_);
@@ -1069,14 +1074,17 @@ contract MetaVifi is IMetaVifi {
         // and positive at the floor. A zero floor is what a missing or misspelled key parses to, and
         // it would admit a theta floor of zero: a promise nothing can break, on a door that then
         // never opens.
-        if (thetaMinFloor_ == 0 || thetaMinCeiling_ < thetaMinFloor_) {
-            revert ThetaMinBoundsOutOfRange(thetaMinFloor_, thetaMinCeiling_);
+        if (_termination.thetaMinFloor == 0 || _termination.thetaMinCeiling < _termination.thetaMinFloor) {
+            revert ThetaMinBoundsOutOfRange(_termination.thetaMinFloor, _termination.thetaMinCeiling);
         }
-        if (graceWindowFloor_ == 0 || graceWindowCeiling_ < graceWindowFloor_) {
-            revert GraceWindowBoundsOutOfRange(graceWindowFloor_, graceWindowCeiling_);
+        if (_termination.graceWindowFloor == 0 || _termination.graceWindowCeiling < _termination.graceWindowFloor) {
+            revert GraceWindowBoundsOutOfRange(_termination.graceWindowFloor, _termination.graceWindowCeiling);
         }
-        if (graceWindow_ < graceWindowFloor_ || graceWindow_ > graceWindowCeiling_) {
-            revert GraceWindowOutOfRange(graceWindow_);
+        if (
+            _termination.graceWindow < _termination.graceWindowFloor
+                || _termination.graceWindow > _termination.graceWindowCeiling
+        ) {
+            revert GraceWindowOutOfRange(_termination.graceWindow);
         }
         usdc = IERC20(usdc_);
         poolManager = IPoolManager(poolManager_);
@@ -1085,11 +1093,11 @@ contract MetaVifi is IMetaVifi {
         i_pauseMax = pauseMax_;
         i_defendWindow = defendWindow_;
         i_defendCapBps = defendCapBps_;
-        i_thetaMinFloor = thetaMinFloor_;
-        i_thetaMinCeiling = thetaMinCeiling_;
-        i_graceWindow = graceWindow_;
-        i_graceWindowFloor = graceWindowFloor_;
-        i_graceWindowCeiling = graceWindowCeiling_;
+        i_thetaMinFloor = _termination.thetaMinFloor;
+        i_thetaMinCeiling = _termination.thetaMinCeiling;
+        i_graceWindow = _termination.graceWindow;
+        i_graceWindowFloor = _termination.graceWindowFloor;
+        i_graceWindowCeiling = _termination.graceWindowCeiling;
         rrMax = rrMax_;
     }
 
@@ -1347,7 +1355,7 @@ contract MetaVifi is IMetaVifi {
     /// @dev THE MIRROR OF `expansion`, not a fresh design -- where `expansion` mints fresh legs
     /// and swaps R forward, this call buys R backward and burns it. Two places the mirror is
     /// deliberately NOT exact are called out below.
-    /// @dev SUBTLETY 1, canon's own correction against `vfe-maths` §4.2 (`:355`): burns
+    /// @dev SUBTLETY 1, canon's own correction against `vfe-maths` section 4.2 (`:355`): burns
     /// EXACTLY `Delta^opt_R * P_R` of FT, never `exitF - refund`. The swap leg `fIn` is paid
     /// straight into the pool's `Y_F` -- it stays inside `S_F`, relocated rather than
     /// destroyed -- so burning any more than the exercised leg would double-count it and
@@ -1419,9 +1427,11 @@ contract MetaVifi is IMetaVifi {
         // its `UnknownCurrency` check this line already paid for -- the same collapse
         // `a2dea78` made in `_mint`.
         uint256 rate = Math.mulDiv(c.ft.totalSupply(), 1e18, c.rt.totalSupply());
-        (uint256 xR, uint256 yF) = _reserves(c);
-
-        uint256 optR = ExitMath.optimalR(exitF, xR, yF, rate); // Delta^opt_R
+        uint256 optR;
+        {
+            (uint256 xR, uint256 yF) = _reserves(c);
+            optR = ExitMath.optimalR(exitF, xR, yF, rate); // Delta^opt_R
+        }
         uint256 redeemed = optR / USDC_TO_WAD; // Delta_U = Delta^opt_R; 1 R is par 1 USD, floored to 6dp
         uint256 fee = Math.mulDiv(redeemed, c.gamma, 1e18); // Delta_U * gamma, the terminal skim
         usdcOut = redeemed - fee; // Delta^out_U = Delta_U(1-gamma)
@@ -1878,7 +1888,7 @@ contract MetaVifi is IMetaVifi {
     /// unbooked those units are a genuine shortfall of backing against the buckets, and
     /// canon's singleton bound `M_U <= value(USDC) + value(AYC)` (`:154`) fails by exactly
     /// them the instant anything deploys. `A_U` absorbs it because `A_U` is the first stage
-    /// of canon's own impairment waterfall (§5.5) and because putting the float to work is
+    /// of canon's own impairment waterfall (section 5.5) and because putting the float to work is
     /// the float's decision; the alternative, splitting a one-unit residue pro-rata across
     /// every `sU`, costs a loop to book dust nobody can withdraw.
     /// @dev This is the FRE-PI P step, not an effect: the deposit happens, and then the
@@ -1960,49 +1970,51 @@ contract MetaVifi is IMetaVifi {
         // of the wrong size against a correctly-named pool, silently. `onlyFactory` makes
         // both a factory bug rather than an attacker's move — but the core is the side
         // holding the money.
-        (address lo, address hi) =
-            address(c.ft) < address(c.rt) ? (address(c.ft), address(c.rt)) : (address(c.rt), address(c.ft));
-        if (
-            V4Currency.unwrap(c.vpammKey.currency0) != lo || V4Currency.unwrap(c.vpammKey.currency1) != hi
-                || c.ftIsCurrency0 != (lo == address(c.ft))
-        ) revert KeyMismatch(id);
-        // The ssAMM key gets the same treatment, which the entry storing a bare `PoolId`
-        // made impossible: a hash cannot be recomputed from the parts this contract holds,
-        // so the id arrived trusted and unverified — the very gap the vpAMM key's check
-        // closes, reappearing on the other book. With the whole key here it closes on both.
-        // A key naming some other pair puts `S_G` and the G-book's reserves on a pool that
-        // is not this currency's; a key that lost its hook names a REAL v4 pool rather than
-        // an error, since `address(0)` in a `PoolKey` is a valid hookless vanilla one — and
-        // that pool has no curve to price it and no `shares` row behind it.
-        //
-        // The hook is no longer read off the factory, because the factory no longer has one:
-        // a `BaseCustomCurve` hook serves exactly ONE pool, so the factory takes a freshly
-        // mined hook per currency instead, and there is nothing factory-wide
-        // left to compare against. The hook named by the key ANSWERS FOR ITSELF instead: it
-        // binds its `PoolKey` one-shot inside its own `beforeInitialize` and hands the bound
-        // key back, so `poolKey().toId() == ssammKey.toId()` says this hook really is the one
-        // pricing this exact pool -- which is a STRONGER statement than the old read, not a
-        // weaker one. The old check could only say "the key names the factory's hook"; an
-        // unbound hook of the right address passed it. This one cannot be passed by a hook
-        // that has not been initialised at all (its key is zero) nor by one bound elsewhere.
-        //
-        // `fee` and `tickSpacing` are the factory's constants and the core holds no copy, so
-        // comparing them by equality could only assert agreement with a second copy invented
-        // here. A `PoolId` is the hash of every field, so the one read above settles both
-        // remaining fields -- and any field a future key gains.
-        //
-        // The zero clause is NOT subsumed and is the reason it is written separately: with no
-        // hook, `poolKey()` is a call to an address with no code, which reverts with no data
-        // at all. `address(0)` in a `PoolKey` is not an error to v4 but a valid, hookless
-        // VANILLA pool, so this is a real misconfiguration to name rather than to panic on.
-        address ssammHook = address(c.ssammKey.hooks);
-        (lo, hi) = address(c.ft) < c.rwaFiat ? (address(c.ft), c.rwaFiat) : (c.rwaFiat, address(c.ft));
-        if (
-            ssammHook == address(0) || V4Currency.unwrap(c.ssammKey.currency0) != lo
-                || V4Currency.unwrap(c.ssammKey.currency1) != hi
-                || PoolId.unwrap(PoolIdLibrary.toId(ISsammHook(ssammHook).poolKey()))
-                    != PoolId.unwrap(c.ssammKey.toId())
-        ) revert KeyMismatch(id);
+        {
+            (address lo, address hi) =
+                address(c.ft) < address(c.rt) ? (address(c.ft), address(c.rt)) : (address(c.rt), address(c.ft));
+            if (
+                V4Currency.unwrap(c.vpammKey.currency0) != lo || V4Currency.unwrap(c.vpammKey.currency1) != hi
+                    || c.ftIsCurrency0 != (lo == address(c.ft))
+            ) revert KeyMismatch(id);
+            // The ssAMM key gets the same treatment, which the entry storing a bare `PoolId`
+            // made impossible: a hash cannot be recomputed from the parts this contract holds,
+            // so the id arrived trusted and unverified — the very gap the vpAMM key's check
+            // closes, reappearing on the other book. With the whole key here it closes on both.
+            // A key naming some other pair puts `S_G` and the G-book's reserves on a pool that
+            // is not this currency's; a key that lost its hook names a REAL v4 pool rather than
+            // an error, since `address(0)` in a `PoolKey` is a valid hookless vanilla one — and
+            // that pool has no curve to price it and no `shares` row behind it.
+            //
+            // The hook is no longer read off the factory, because the factory no longer has one:
+            // a `BaseCustomCurve` hook serves exactly ONE pool, so the factory takes a freshly
+            // mined hook per currency instead, and there is nothing factory-wide
+            // left to compare against. The hook named by the key ANSWERS FOR ITSELF instead: it
+            // binds its `PoolKey` one-shot inside its own `beforeInitialize` and hands the bound
+            // key back, so `poolKey().toId() == ssammKey.toId()` says this hook really is the one
+            // pricing this exact pool -- which is a STRONGER statement than the old read, not a
+            // weaker one. The old check could only say "the key names the factory's hook"; an
+            // unbound hook of the right address passed it. This one cannot be passed by a hook
+            // that has not been initialised at all (its key is zero) nor by one bound elsewhere.
+            //
+            // `fee` and `tickSpacing` are the factory's constants and the core holds no copy, so
+            // comparing them by equality could only assert agreement with a second copy invented
+            // here. A `PoolId` is the hash of every field, so the one read above settles both
+            // remaining fields -- and any field a future key gains.
+            //
+            // The zero clause is NOT subsumed and is the reason it is written separately: with no
+            // hook, `poolKey()` is a call to an address with no code, which reverts with no data
+            // at all. `address(0)` in a `PoolKey` is not an error to v4 but a valid, hookless
+            // VANILLA pool, so this is a real misconfiguration to name rather than to panic on.
+            address ssammHook = address(c.ssammKey.hooks);
+            (lo, hi) = address(c.ft) < c.rwaFiat ? (address(c.ft), c.rwaFiat) : (c.rwaFiat, address(c.ft));
+            if (
+                ssammHook == address(0) || V4Currency.unwrap(c.ssammKey.currency0) != lo
+                    || V4Currency.unwrap(c.ssammKey.currency1) != hi
+                    || PoolId.unwrap(PoolIdLibrary.toId(ISsammHook(ssammHook).poolKey()))
+                        != PoolId.unwrap(c.ssammKey.toId())
+            ) revert KeyMismatch(id);
+        }
         // X_R is WAD; the float is USDC 6 dp. The floor can leave under one 6-dp unit of
         // X_R undrawn — both sides of that residue are core-held (the float keeps it, the
         // position is marked with the full X_R), and it is below the smallest amount the
@@ -2015,18 +2027,20 @@ contract MetaVifi is IMetaVifi {
         // Checked as ONE claim on the float, not two, and the whole provision is now what
         // has to fit: a genesis that could fund the mint but not the buffer must be refused
         // outright rather than half-executed.
-        uint256 committed = draw + hub;
-        // AND THE CEILING IS NOW CUSTODY-BOUNDED, WHICH REFUSES A GENESIS THE FLOAT LEDGER ALONE
-        // WOULD HAVE ADMITTED. `maxDraw()` subtracts the unbooked residual `M_U - value(AUM)`, so
-        // while the protocol is carrying a loss it has not written down, an admission that would
-        // draw against the float is refused by name. That is deliberate and it is not this door's
-        // own policy: opening a venue on dollars custody cannot cover would book a fresh claim
-        // senior to nothing, and the same clamp is what stops the vault withdrawing them. It clears
-        // itself the moment `markYield` or a raise books the loss.
-        uint256 max = maxDraw();
-        if (committed > max) revert DrawExceedsMax(committed, max);
+        {
+            uint256 committed = draw + hub;
+            // AND THE CEILING IS NOW CUSTODY-BOUNDED, WHICH REFUSES A GENESIS THE FLOAT LEDGER ALONE
+            // WOULD HAVE ADMITTED. `maxDraw()` subtracts the unbooked residual `M_U - value(AUM)`, so
+            // while the protocol is carrying a loss it has not written down, an admission that would
+            // draw against the float is refused by name. That is deliberate and it is not this door's
+            // own policy: opening a venue on dollars custody cannot cover would book a fresh claim
+            // senior to nothing, and the same clamp is what stops the vault withdrawing them. It clears
+            // itself the moment `markYield` or a raise books the loss.
+            uint256 max = maxDraw();
+            if (committed > max) revert DrawExceedsMax(committed, max);
 
-        aU -= committed;
+            aU -= committed;
+        }
 
         c.ft.mint(address(this), g.f0);
         c.rt.mint(address(this), g.xR);
@@ -2912,18 +2926,9 @@ contract MetaVifi is IMetaVifi {
     /// not worse: every effect below completes before `_mint`'s external `transferFrom`
     /// runs. The two `mint` calls in between are this contract's own tokens minted to
     /// itself — first-party ERC20s with no transfer hook — so they reach nothing.
+    /// @dev The implementation lives in the linked library to reduce core runtime size.
     function _mintLegs(Currency storage c, uint256 usdcIn) internal returns (uint256 ftOut, uint256 rtOut) {
-        uint256 rate = c.rateSource.rate(); // oR(id), off the entry's own source
-        uint256 deltaU = usdcIn * USDC_TO_WAD;
-        ftOut = Math.mulDiv(deltaU, rate, 1e18); // Delta_F = Delta_U * O_R, unscaled at every lambda
-        rtOut = _fundedR(c, deltaU, _lambda(c, rate)); // Delta_R = Delta_U * lambda, inside I2's budget
-
-        c.sU += usdcIn;
-        c.zR += rtOut;
-        c.zF += ftOut;
-
-        c.ft.mint(address(this), ftOut);
-        c.rt.mint(address(this), rtOut);
+        return AirlockLib.mintLegs(c, usdcIn);
     }
 
     /// @dev Canon's VARQ redeem leg (`core-maths.md:347`). Body in `CoreLib.burn`, shared with
@@ -2953,13 +2958,9 @@ contract MetaVifi is IMetaVifi {
     }
 
     /// @dev THE POSITION'S OWN READ. Body in `CoreLib.positionAmounts`, shared with `AirlockLib`;
-    /// the account of the eight returns, and of why the read is always off LIQUIDITY and never off
+    /// the account of the returned struct, and of why the read is always off LIQUIDITY and never off
     /// a token balance, is there with it.
-    function _positionAmounts(Currency storage c)
-        internal
-        view
-        returns (uint256 xR, uint256 yF, PoolId pid, int24 lower, int24 upper, uint128 liq, uint256 f0, uint256 f1)
-    {
+    function _positionAmounts(Currency storage c) internal view returns (CoreLib.PositionSnapshot memory) {
         return CoreLib.positionAmounts(poolManager, positionManager, c);
     }
 
@@ -2977,7 +2978,7 @@ contract MetaVifi is IMetaVifi {
     }
 
     /// @dev Books what a venue round trip kept, against the float. `A_U` is the first stage
-    /// of canon's own impairment waterfall (§5.5, `core-maths.md:425`), and putting the
+    /// of canon's own impairment waterfall (section 5.5, `core-maths.md:425`), and putting the
     /// dollars to work is the float's decision, so the float is what carries the cost of it.
     /// @dev IT REFUSES RATHER THAN REACHING PAST `A_U`. Once the float is exhausted the only
     /// bucket left to absorb a shortfall is a currency's escrow, and moving a loss onto
@@ -3371,16 +3372,15 @@ contract MetaVifi is IMetaVifi {
 
     function _marks(bytes32 id) internal view returns (uint256 position, uint256 parked) {
         Currency storage c = _currency(id);
-        (uint256 xR, uint256 yF, PoolId pid, int24 lower, int24 upper, uint128 liq, uint256 f0, uint256 f1) =
-            _positionAmounts(c);
-        (uint256 owed0, uint256 owed1) = _feesOwed(pid, lower, upper, liq, f0, f1);
+        CoreLib.PositionSnapshot memory pa = _positionAmounts(c);
+        (uint256 owed0, uint256 owed1) = _feesOwed(pa.pid, pa.lower, pa.upper, pa.liq, pa.f0, pa.f1);
         // The fees are oriented and then added, where this used to add and then orient the sum
         // in one ternary. Identical by construction rather than by luck: the orientation is a
         // permutation of the pair and addition is componentwise, so it distributes over it.
         // `_positionAmounts` hands the principal back already oriented, which is why only the
         // fee leg is left to swizzle here.
         (uint256 ftOwed, uint256 rtOwed) = c.ftIsCurrency0 ? (owed0, owed1) : (owed1, owed0);
-        (uint256 ftAmt, uint256 rtAmt) = (yF + ftOwed, xR + rtOwed);
+        (uint256 ftAmt, uint256 rtAmt) = (pa.yF + ftOwed, pa.xR + rtOwed);
         // === A FULLY-CLAIMED ENTRY CONTRIBUTES ZERO, RATHER THAN TAKING THE REGISTRY DOWN (#187).
         // The senior claim burns R against fiat until both reach zero together, which is the NORMAL
         // terminal state of a collected VFE rather than an edge case. `pR` is `S_F/S_R` and OZ's
@@ -3479,46 +3479,7 @@ contract MetaVifi is IMetaVifi {
     /// supply on the same reachable domain and carries no guard either — one that fires here
     /// and not there would be claiming a threat model its sibling view declines.
     function _lambda(Currency storage c, uint256 rate) internal view returns (uint256) {
-        if (rate == 0) revert ReferenceRateZero();
-        uint256 sR = c.rt.totalSupply();
-        uint256 protocolRate = Math.mulDiv(c.ft.totalSupply(), 1e18, sR); // P_R = S_F/S_R
-        uint256 fr = Math.mulDiv(protocolRate, 1e18, rate); // FR = P_R/O_R, and lambda = FR at n = 1
-        // s4: a strengthening with no purse behind it is not quoted a subsidy. One-sided in
-        // `RR`, so it cannot release below par -- canon's floor, not the superseded band.
-        if (fr > 1e18 && _headroom(c) * USDC_TO_WAD <= Math.mulDiv(sR, EPSILON, 1e18)) return 1e18;
-        return fr;
-    }
-
-    /// @dev I2's SPLIT (`core-maths.md:231`), the half that actually bounds the spend:
-    /// `Delta_U > C_U/(lambda-1)` executes in two legs — `Delta^cap_U = C_U/(lambda-1)` at
-    /// the frozen `lambda`, the remainder at `lambda = 1`. Returns `Delta S_R` for `deltaU`,
-    /// canon's `Delta_U` in 18 dp, which is the only thing either leg changes.
-    /// @dev IT IS WRITTEN AS A CEILING ON THE SUBSIDY RATHER THAN AS TWO LEGS, AND THE TWO
-    /// ARE THE SAME NUMBER. Canon's split gives
-    /// `Delta_R = Delta^cap_U*lambda + (Delta_U - Delta^cap_U) = Delta_U + Delta^cap_U(lambda-1)`
-    /// and `Delta^cap_U(lambda-1)` is `C_U` identically, so the whole rule is
-    /// `Delta_R = Delta_U + min(Delta_U(lambda-1), C_U)`: par, plus as much subsidy as the
-    /// purse holds. The one-expression form is not merely tidier, it is EXACT where the
-    /// literal one is not — computing `Delta^cap_U` first floors a division and then
-    /// multiplies the floor back up, under-spending the budget by under a raw USDC unit,
-    /// which `_headroom`'s own floor on `S_R` then rounds UP into a whole raw unit left
-    /// sitting on the purse. Canon says "exactly zero" (`:236`) and means it.
-    /// @dev THE PURSE LANDS ON EXACTLY ZERO, INCLUDING THE 6dp/18dp FLOOR, and that is
-    /// arithmetic rather than luck. The capped branch mints `deltaU + C_U*1e12` of R against
-    /// `S_U` rising by `usdcIn`, so `S_R` in 6 dp rises by exactly `usdcIn + C_U` — the
-    /// budget is a whole number of raw USDC units by construction, so `_headroom`'s floor
-    /// has nothing left to truncate and `C_U - C_U = 0` to the unit.
-    /// @dev `lambda <= 1` RETURNS EARLY AND SPENDS NOTHING. A devaluation FILLS the purse
-    /// (I1, `:229`), so there is no budget to test against; the branch exists to keep
-    /// `issued - deltaU` off the negative side rather than as a policy choice.
-    /// @dev IT READS THE PRE-TRADE PURSE, WHICH IS WHAT CANON SIZES `Delta^cap_U` OFF. Both
-    /// callers arrange it: `_mintLegs` computes this before any of its own effects, and
-    /// `addDepth`'s preceding `c.hU -= usdcFromHub` moves a bucket `_headroom` does not read.
-    function _fundedR(Currency storage c, uint256 deltaU, uint256 lam) internal view returns (uint256) {
-        uint256 issued = Math.mulDiv(deltaU, lam, 1e18); // Delta_U*lambda, the unbudgeted rule
-        if (lam <= 1e18) return issued;
-        uint256 budget = _headroom(c) * USDC_TO_WAD; // C_U in WAD: the most R above par it can buy
-        return issued - deltaU > budget ? deltaU + budget : issued;
+        return AirlockLib.lambda(c, rate);
     }
 
     /// @notice navL = the L-book, and only the L-book: the float, plus every registered
