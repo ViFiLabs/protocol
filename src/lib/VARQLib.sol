@@ -60,7 +60,7 @@ library VARQLib {
     uint256 internal constant MAX_STEPS = 64;
 
     /// @dev The inputs D122's sizing reads once and replays per candidate.
-    struct Sizing {
+    struct SizingLocals {
         uint256 rate; // O_R
         uint256 lam; // lambda
         uint256 budget; // C_U in WAD, 0 at lambda <= 1
@@ -356,7 +356,7 @@ library VARQLib {
         view
         returns (uint256)
     {
-        Sizing memory s;
+        SizingLocals memory s;
         s.rate = c.rateSource.rate(); // O_R, the read _mintLegs repeats in this block
         s.lam = CoreLib.lambda(c, s.rate);
         s.budget = s.lam <= 1e18 ? 0 : CoreLib.headroom(c) * USDC_TO_WAD;
@@ -390,7 +390,7 @@ library VARQLib {
     /// @dev The FT an expansion's VARQ leg yields for `n` raw USDC net, as execution computes it:
     /// `_mintLegs`' two floors and I2 rule, then one `SqrtPriceMath` step, which is `Pool.swap`'s
     /// arithmetic at fee 0 inside one tick-bitmap word.
-    function _yield(Sizing memory s, uint256 n) private pure returns (uint256) {
+    function _yield(SizingLocals memory s, uint256 n) private pure returns (uint256) {
         uint256 u = n * USDC_TO_WAD;
         uint256 rIn = VARQMath.fundedR(u, s.lam, s.budget);
         uint160 next = SqrtPriceMath.getNextSqrtPriceFromInput(s.sqrtPriceX96, s.liquidity, rIn, s.rIsCurrency0);
