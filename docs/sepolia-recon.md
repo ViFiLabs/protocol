@@ -26,61 +26,25 @@ bytes.
 | # | Dependency | Status | Base Sepolia address | Bytes | How to obtain a balance | Recommended action |
 |---|---|---|---|---|---|---|
 | 1 | `USDC` | **LIVE** | `0x036CbD53842c5426634e7929541eC2318f3dCF7e` | 1,798 | Circle faucet (`faucet.circle.com`, Base Sepolia). `symbol()="USDC"`, `decimals()=6`, supply 89.3bn | **Use as-is.** Only address change is the constant. |
-| 2 | `CNGN` | **EXISTS-BUT-UNUSABLE** | `0xe2387F04d3858e7Cb64Ef5Ed6617f9B2fcEEAfa2` | 2,196 (ERC-1967 proxy; impl `0xd9992dd72133eee9fbaa34070a77eab31d5bebec`, 8,239) | **No self-serve route.** `mint(uint256,address)` reverts `"Minter not authorized to sign"` — *including from the token's own `owner()`* | Ask the cNGN operator to whitelist a deployer, **or** deploy a 6-dp mock. See §2. |
-| 3 | `USDS` | **NOT FOUND** | — | — | — | Drop. Sky has no testnet deployment. See §3. |
-| 4 | `SUSDS` | **NOT FOUND** | — | — | — | Drop with `SusdsAdapter`. See §3. |
-| 5 | `PSM3` | **NOT FOUND** | — | — | — | Drop `SusdsAdapter` entirely. See §3. |
-| 6 | `MORPHO_PRIME_USDC` | **NOT FOUND** (vault layer absent; Morpho Blue itself is live) | Blue: `0xBBBBBbbBBb9cC5e90e3b3Af64bdAF62C37EEFFCb` (15,623). No MetaMorpho factory on 84532 | — | Self-deposit after deploying a vault | Deploy a plain ERC-4626 over Sepolia USDC. `ERC4626Adapter` takes the vault as a **constructor arg**, so no code change. See §4. |
+| 2 | `CNGN` | **EXISTS-BUT-UNUSABLE** | `0xe2387F04d3858e7Cb64Ef5Ed6617f9B2fcEEAfa2` | 2,196 (ERC-1967 proxy; impl `0xd9992dd72133eee9fbaa34070a77eab31d5bebec`, 8,239) | **No self-serve route.** `mint(uint256,address)` reverts `"Minter not authorized to sign"` — *including from the token's own `owner()`* | Ask the cNGN operator to whitelist a deployer, **or** deploy a 6-dp mock. See section 2. |
+| 3 | `USDS` | **NOT FOUND** | — | — | — | Drop. Sky has no testnet deployment. See section 3. |
+| 4 | `SUSDS` | **NOT FOUND** | — | — | — | Drop with `SusdsAdapter`. See section 3. |
+| 5 | `PSM3` | **NOT FOUND** | — | — | — | Drop `SusdsAdapter` entirely. See section 3. |
+| 6 | `MORPHO_PRIME_USDC` | **NOT FOUND** (vault layer absent; Morpho Blue itself is live) | Blue: `0xBBBBBbbBBb9cC5e90e3b3Af64bdAF62C37EEFFCb` (15,623). No MetaMorpho factory on 84532 | — | Self-deposit after deploying a vault | Deploy a plain ERC-4626 over Sepolia USDC. `ERC4626Adapter` takes the vault as a **constructor arg**, so no code change. See section 4. |
 | 7 | `POOL_MANAGER` | **LIVE** | `0x05E73354cFDd6745C338b50BcFDfA3Aa6fA03408` | 24,009 | n/a | **Use as-is.** |
 | 8 | `POSITION_MANAGER` | **LIVE** | `0x4B2C77d209D3405F41a037Ec6c77F7F5b8e2ca80` | 23,877 | n/a | **Use as-is.** Verified two ways: `name()="Uniswap v4 Positions NFT"`, `symbol()="UNI-V4-POSM"`, and `poolManager()` returns row 7 exactly. `permit2()` = `0x000000000022D473030F116dDEE9F6B43aC78BA3` (live, 9,152 bytes). |
 | 9 | `YEARN_FACTORY` | **LIVE — same address as mainnet** | `0x770D0d1Fb036483Ed4AbB6d53c1C88fb277D812F` | 3,816 | n/a | **Use as-is, constant unchanged.** `name()="Yearn v3.0.4 Vault Factory"`, `apiVersion()="3.0.4"`, `shutdown()=false`, `governance()=0x6f3cBE2ab3483EC4BA7B672fbdCa0E9B33F88db8`, `vault_original()=0xd8063123BBA3B480569244AE66BFE72B6c84b00d`. |
-| 10 | `NGN_USD_FEED` | **NOT FOUND** | — | — | — | **Mock.** Chainlink runs exactly 9 feeds on Base Sepolia and NGN is not among them. Trivial to mock. See §1. |
-| 11 | `CREATE2_PROXY` | **LIVE — byte-identical** | `0x4e59b44847b379578588920cA78FbF26c0B4956C` | 69 | n/a | **Use as-is.** Runtime bytecode matches `test/Addresses.t.sol:79`'s pin exactly. Hook mining is unaffected. |
+| 10 | `CREATE2_PROXY` | **LIVE — byte-identical** | `0x4e59b44847b379578588920cA78FbF26c0B4956C` | 69 | n/a | **Use as-is.** Runtime bytecode matches `test/Addresses.t.sol:79`'s pin exactly. Hook mining is unaffected. |
 
-**Counts: 5 LIVE · 5 NOT FOUND · 1 EXISTS-BUT-UNUSABLE.**
+**Counts: 5 LIVE · 4 NOT FOUND · 1 EXISTS-BUT-UNUSABLE.**
 
-There is also a **twelfth dependency** that this recon found undeclared, and that would have
+There is also a **eleventh dependency** that this recon found undeclared, and that would have
 broken a naive deploy: Yearn's TokenizedStrategy singleton. It is now declared, rented and
-pinned — see §5.
+pinned — see section 5.
 
 ---
 
-## §1 — The NGN oracle: absent, and the cheapest thing on this page to replace
-
-Chainlink's Base Sepolia feed directory contains **9 feeds total**, verified by pulling the
-reference-data JSON directly rather than reading a rendered page:
-
-```
-DAI/USD  BTC/USD  LINK/USD  CBETH/USD  CBETH/ETH  ETH/USD  USDT/USD  LINK/ETH  USDC/USD
-```
-
-No NGN pair. The Base **mainnet** directory (186 feeds) does contain `NGN / USD` at exactly
-`0xdfbb5Cbc88E382de007bfe6CE99C388176ED80aD` — the address the POC pins — so the POC's
-constant is correct and Sepolia simply has no equivalent. That address has **no code** on
-Sepolia, which is the dangerous case the recon was meant to catch: copying the constant
-across would compile, deploy, and then revert on first read.
-
-For reference, the mainnet feed is healthy: `latestRoundData()` answered `75576` (8 dp,
-≈1,323 NGN/USD) updated 43 minutes before probing, comfortably inside
-`ChainlinkRateSource`'s 2-day `maxAge`.
-
-**Recommended action: mock it.** This is genuinely cheap because `ChainlinkRateSource` takes
-`feed_` as a **constructor argument** and never reads `Addresses.NGN_USD_FEED`. A mock needs
-only the two members that contract actually calls:
-
-```sol
-function decimals() external view returns (uint8);            // return 8
-function latestRoundData() external view returns (
-    uint80 roundId, int256 answer, uint256 startedAt,
-    uint256 updatedAt, uint80 answeredInRound);                // answer > 0, updatedAt = now
-```
-
-`ChainlinkRateSource` reverts `BadRate()` on `answer <= 0` and `StaleRate()` past
-`updatedAt + 2 days`, so the mock needs a setter and a keeper (or a `updatedAt` that always
-returns `block.timestamp`). Nothing else on the feed interface is touched. Cost: one small
-contract, no first-party code change.
-
-## §2 — cNGN: live, and the one thing we cannot solve by writing code
+## section 2 — cNGN: live, and the one thing we cannot solve by writing code
 
 This is the finding that most changes the shape of the answer. The briefing anticipated that
 cNGN would be the least likely to exist on any testnet. **It exists.** The cNGN team's own
@@ -131,7 +95,7 @@ Two caveats on the mock:
 parallel ask the cNGN operator to whitelist the deployer. Whitelisting turns a mocked leg
 into a genuinely rented one with a one-line constant change and no code edit.
 
-## §3 — Sky / Spark: mainnet-only, drop the venue
+## section 3 — Sky / Spark: mainnet-only, drop the venue
 
 `USDS`, `SUSDS` and `PSM3` are all **NOT FOUND** on Base Sepolia — none of the three mainnet
 addresses has any code there.
@@ -151,9 +115,9 @@ already records that Sky-direct "DOES NOT EXIST ON BASE" (sUSDS there is a bridg
 whose `deposit`/`asset` revert), so this venue was already the weaker of the two AYC arms on
 mainnet. Losing it on testnet costs the deployment nothing it was relying on.
 
-The AYC surface survives via §4, which is the arm the POC already chose on depth.
+The AYC surface survives via section 4, which is the arm the POC already chose on depth.
 
-## §4 — The Morpho vault: Blue is live, the ERC-4626 layer is not
+## section 4 — The Morpho vault: Blue is live, the ERC-4626 layer is not
 
 `MORPHO_PRIME_USDC` (Steakhouse Prime USDC) has no code on Base Sepolia, which is expected —
 it is a curated mainnet vault with a real curator and half a billion dollars in it.
@@ -197,7 +161,7 @@ The trade-off: a self-deployed vault yields nothing, so AYC yield accrual has to
 by donating USDC to the vault. That is adequate for exercising `markYield` and the
 `maxGainBps` plausibility ceiling, which is what the AYC arm needs to demonstrate.
 
-## §5 — The undeclared twelfth dependency: Yearn's TokenizedStrategy singleton
+## section 5 — The undeclared eleventh dependency: Yearn's TokenizedStrategy singleton
 
 **Found here as a blocker; RESOLVED by pinning the submodule to the `v3.0.4` tag.** The
 singleton is now `Addresses.YEARN_TOKENIZED_STRATEGY`. This section records the decision;
@@ -310,7 +274,7 @@ is already present at the pinned fork block, so the two suites that used the boo
 drive **the same singleton a deployment will drive** — strictly better evidence than an etched
 copy of one.
 
-## §6 — Hook mining and linked libraries: both fine, one is actively easier
+## section 6 — Hook mining and linked libraries: both fine, one is actively easier
 
 **Hook mining works unchanged.** `SSAMMHook` encodes its permission bits in its address, mined
 as a CREATE2 salt through the deterministic-deployment proxy. That proxy is live on Base
@@ -358,19 +322,17 @@ mocked and one AYC venue dropped. Concretely:
   address on both chains**, 16,145 bytes, `apiVersion()="3.0.4"`). No longer a caveat: the
   ABI check is done and nothing we depend on differs, and the submodule is pinned to the
   `v3.0.4` tag, whose `BaseStrategy` hardcodes this address — so no vendored `constant` is
-  edited. Now in `Addresses.sol` as `YEARN_TOKENIZED_STRATEGY` (§5).
+  edited. Now in `Addresses.sol` as `YEARN_TOKENIZED_STRATEGY` (section 5).
 
-**Must be deployed by us (3 small contracts):**
-1. **Mock NGN/USD aggregator** — `decimals()` + `latestRoundData()`. Passed to
-   `ChainlinkRateSource` as a constructor arg; no first-party change.
-2. **Mock cNGN** — 6-dp ERC-20 with an open `mint`. Only the `Addresses.CNGN` constant moves.
+**Must be deployed by us (2 small contracts):**
+1. **Mock cNGN** — 6-dp ERC-20 with an open `mint`. Only the `Addresses.CNGN` constant moves.
    Swappable for the real token the day the operator whitelists a deployer.
-3. **Plain ERC-4626 USDC vault** — unmodified OpenZeppelin. Passed to `ERC4626Adapter` as a
+2. **Plain ERC-4626 USDC vault** — unmodified OpenZeppelin. Passed to `ERC4626Adapter` as a
    constructor arg; no first-party change. Yield simulated by donation.
 
 **Dropped (1 venue, 3 addresses):**
 - `SusdsAdapter` and its `USDS` / `SUSDS` / `PSM3` trio. Sky has no testnet. Mocking a
-  three-asset PSM to swap against invented inventory proves nothing (§3).
+  three-asset PSM to swap against invented inventory proves nothing (section 3).
 
 **What this subset still demonstrates end-to-end:** genesis and currency registration, the
 vpAMM position minted through the real Uniswap v4 PositionManager, the SSAMM hook at a mined
@@ -381,8 +343,7 @@ tokenized strategy against the real Yearn factory, and the AYC arm through the r
 **What it does not demonstrate:** a second AYC venue (so the deferred per-adapter caps,
 haircuts and Curator admission stay untested), a real fiat token's transfer restrictions —
 the real cNGN is an upgradeable proxy with blacklisting and whitelist gates that a plain mock
-does not reproduce — and a real oracle's staleness and lag behaviour, since a mock feed is
-never actually stale.
+does not reproduce.
 
 **The single biggest blocker is obtaining a cNGN balance.** It is the only item on this page
 that cannot be resolved by writing code: the token is live on Base Sepolia, but its mint is
