@@ -28,7 +28,7 @@ def root(f, o, l, bud, x, y):
 def net_for_ft_out(f, o, lam, budget, x, y):
     u = root(f, o, lam, 0, x, y)
     if lam > 1 and u * (lam - 1) > budget:
-        u = root(f, o, 1.0, budget, x, y)
+        u = max(u, root(f, o, 1.0, budget, x, y))
     return u
 
 params = {"Gamma Fee Rate": 0.003, "Alpha Fee Share": 0.5, "Beta Rent Share": 0.5,

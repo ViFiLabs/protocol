@@ -13,7 +13,6 @@ import {ERC4626Adapter} from "src/ayc/ERC4626Adapter.sol";
 import {ChainlinkRateSource} from "src/oracle/ChainlinkRateSource.sol";
 import {IRateSource} from "src/interfaces/IRateSource.sol";
 import {VARQMath} from "src/math/VARQMath.sol";
-import {VARQLib} from "src/lib/VARQLib.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
 import {IPoolManager} from "v4-core/src/interfaces/IPoolManager.sol";
@@ -25,14 +24,10 @@ import {TickMath} from "v4-core/src/libraries/TickMath.sol";
 import {LiquidityAmounts} from "v4-core/test/utils/LiquidityAmounts.sol";
 import {IHookEvents} from "@uniswap-hooks/src/interfaces/IHookEvents.sol";
 
-/// @notice VARQ exact-in and exact-out in both directions (`DESIGN-varq-exact-io.md`, D120-D126):
-/// exact-out delivers exactly the output asked for at the least input, exact-in is unchanged, and
-/// every rounding lands on the protocol's books. Two currencies, one at `gamma = 0` and one with a
-/// fee, so the gross-up (D121) is exercised both ways.
-contract VARQExactIOTest is ForkFixture {
-    using PoolIdLibrary for PoolKey;
-    using StateLibrary for IPoolManager;
-
+/// @notice The fixture and helpers both exact-out suites share: an NGN core with two currencies,
+/// one at `gamma = 0` and one with a fee, so the gross-up (D121) is exercised both ways, and the
+/// brute-force search for the least input the bounded-overcharge properties measure against.
+abstract contract VARQExactIOBase is ForkFixture {
     uint256 internal constant MAX_GAIN_BPS = 2_000;
     uint256 internal constant GENESIS_FLOAT = 200_000e6;
     uint256 internal constant PROVISION = 60_000e6;
@@ -41,6 +36,9 @@ contract VARQExactIOTest is ForkFixture {
     uint256 internal constant SSAMM_A = 1_000;
     uint256 internal constant FEE = 3e15; // 0.3%, under the factory's MAX_GAMMA
     uint256 internal constant FLOOR_F25 = 0.25e18;
+    /// @dev D120's bounds on an exact-out expansion's input over the least, in raw USDC units.
+    uint256 internal constant MAX_OVERCHARGE_NO_FEE = 2;
+    uint256 internal constant MAX_OVERCHARGE = 4;
 
     MetaVifi internal core;
     CallbackCaller internal caller;
@@ -50,7 +48,7 @@ contract VARQExactIOTest is ForkFixture {
     bytes32 internal idFee; // gamma = FEE
     address internal alice = makeAddr("alice");
 
-    function setUp() public override {
+    function setUp() public virtual override {
         super.setUp();
         rateSource = address(new ChainlinkRateSource(Addresses.NGN_USD_FEED, ORACLE_MAX_AGE));
         core = _deployGovernedCore(RR_MAX);
@@ -78,13 +76,20 @@ contract VARQExactIOTest is ForkFixture {
     }
 
     function _params(string memory code, uint256 gamma) internal returns (ViFiFactory.CurrencyParams memory) {
+        return _params(code, gamma, rateSource, PROVISION, PREMIUM);
+    }
+
+    function _params(string memory code, uint256 gamma, address source, uint256 provision, uint256 premium)
+        internal
+        returns (ViFiFactory.CurrencyParams memory)
+    {
         return ViFiFactory.CurrencyParams({
             code: code,
             rwaFiat: Addresses.CNGN,
-            rateSource: rateSource,
+            rateSource: source,
             issuer: issuer,
-            provision: PROVISION,
-            premium: PREMIUM,
+            provision: provision,
+            premium: premium,
             buffer: BUFFER,
             gamma: gamma,
             thetaMin: THETA_MIN,
@@ -128,8 +133,68 @@ contract VARQExactIOTest is ForkFixture {
 
     /// @dev Mocks `O_R` to `P_R * pct / 100`, so `FR = 100/pct` and `lambda = FR`.
     function _setFr(bytes32 cid, uint256 pct) internal {
+        _setFrOn(cid, rateSource, pct);
+    }
+
+    /// @dev `_setFr` on the rate source `source`, which must be `cid`'s own.
+    function _setFrOn(bytes32 cid, address source, uint256 pct) internal {
         uint256 rate = Math.mulDiv(_pR(core, cid), pct, 100);
-        vm.mockCall(rateSource, abi.encodeWithSelector(IRateSource.rate.selector), abi.encode(rate));
+        vm.mockCall(source, abi.encodeWithSelector(IRateSource.rate.selector), abi.encode(rate));
+    }
+
+    /// @dev The least gross USDC whose exact-in expansion yields at least `want`, by brute force over
+    /// exact-in from the current state: `charged` must clear, and the search widens below it until
+    /// an input falls short, then bisects. Exact-in's output never falls as its input rises.
+    function _leastUsdcIn(bytes32 cid, uint256 want, uint256 charged) internal returns (uint256) {
+        uint256 hi = charged;
+        uint256 step = 8;
+        uint256 lo = charged > step ? charged - step : 0;
+        while (lo > 0 && _exactInFt(cid, lo) >= want) {
+            hi = lo;
+            step *= 2;
+            lo = charged > step ? charged - step : 0;
+        }
+        while (hi - lo > 1) {
+            uint256 mid = (lo + hi) / 2;
+            if (_exactInFt(cid, mid) >= want) hi = mid;
+            else lo = mid;
+        }
+        return hi;
+    }
+
+    /// @dev Runs an exact-out expansion of `want` from the current state and restores it, then
+    /// checks D120 against exact-in: the output is exact, the input clears the target, the books
+    /// hold, and the input is within the bound of the least. Returns the overcharge in raw units.
+    function _assertBoundedExactOut(bytes32 cid, uint256 want) internal returns (uint256 over) {
+        uint256 snap = vm.snapshotState();
+        (uint256 usdcIn, uint256 ftOut) = caller.expandIO(cid, int256(want), alice);
+        _assertBooks(cid);
+        vm.revertToState(snap);
+        assertEq(ftOut, want, "exact output");
+        assertGe(_exactInFt(cid, usdcIn), want, "the input clears the target exact-in");
+        over = usdcIn - _leastUsdcIn(cid, want, usdcIn);
+        uint256 cap = core.currency(cid).gamma == 0 ? MAX_OVERCHARGE_NO_FEE : MAX_OVERCHARGE;
+        assertLe(over, cap, "the overcharge over the least input is bounded");
+    }
+
+    /// @dev Runs an exact-out contraction of `usdcWant` and checks D123 under D121's ceiling: the
+    /// payout is exact, `S_U` falls by the ceiling gross, and the fee it books is the rest, which is
+    /// `floor(gross*gamma)` or one raw unit more.
+    function _assertContractionFee(bytes32 cid, uint256 usdcWant) internal {
+        MetaVifi.Currency memory c = core.currency(cid);
+        uint256 aliceBefore = _usdc(alice);
+        (, uint256 usdcOut) = caller.contractIO(cid, int256(usdcWant), alice);
+        MetaVifi.Currency memory a = core.currency(cid);
+        uint256 gross = c.sU - a.sU;
+        uint256 booked = (a.qU + a.bU) - (c.qU + c.bU);
+        uint256 floorFee = Math.mulDiv(gross, c.gamma, 1e18);
+        assertEq(usdcOut, usdcWant, "reports the target");
+        assertEq(_usdc(alice) - aliceBefore, usdcWant, "pays exactly the target");
+        assertEq(gross, Math.mulDiv(usdcWant, 1e18, 1e18 - c.gamma, Math.Rounding.Ceil), "the ceiling gross");
+        assertEq(booked, gross - usdcWant, "the fee is the rest of the gross");
+        assertGe(booked, floorFee, "at least the fee's floor");
+        assertLe(booked, floorFee + 1, "and at most one raw unit over it");
+        _assertBooks(cid);
     }
 
     /// @dev `C_U = S_U - S_R`, 6 dp, as `CoreLib.headroom` reads it.
@@ -142,6 +207,14 @@ contract VARQExactIOTest is ForkFixture {
     function _stock(bytes32 cid, uint256 usdcIn) internal returns (uint256) {
         return caller.expand(cid, -int256(usdcIn), address(caller));
     }
+}
+
+/// @notice VARQ exact-in and exact-out in both directions (`DESIGN-varq-exact-io.md`, D120-D126):
+/// exact-out delivers exactly the output asked for at an input rounded up and within a few raw
+/// units of the least, exact-in is unchanged, and every rounding lands on the protocol's books.
+contract VARQExactIOTest is VARQExactIOBase {
+    using PoolIdLibrary for PoolKey;
+    using StateLibrary for IPoolManager;
 
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
     /*                     Expansion, exact-out                   */
@@ -165,19 +238,12 @@ contract VARQExactIOTest is ForkFixture {
         }
     }
 
-    /// @notice D122's least input: the reported USDC in, spent exact-in, yields at least the target,
-    /// and one raw unit less does not clear it with `SLACK` to spare. So exact-out charges the
-    /// least gross that works, and exact-in is the function it inverts.
+    /// @notice D120's bounded overcharge: the reported USDC in, spent exact-in, yields at least the
+    /// target, and it is at most 2 raw units over the least input that does (4 with a fee), found
+    /// by searching exact-in. Exact-in is the function exact-out inverts.
     /// forge-config: default.fuzz.runs = 256
-    function test_fuzz_expansion_exactOutIsTheLeastInput(uint256 want, bool fee) public {
-        bytes32 cid = _pick(fee);
-        want = bound(want, 1e12, 40_000_000e18);
-        uint256 snap = vm.snapshotState();
-        (uint256 usdcIn, uint256 ftOut) = caller.expandIO(cid, int256(want), alice);
-        _assertBooks(cid);
-        vm.revertToState(snap);
-        assertEq(ftOut, want, "exact output");
-        assertGe(_exactInFt(cid, usdcIn), want, "the input clears the target exact-in");
+    function test_fuzz_expansion_exactOutOverchargeIsBounded(uint256 want, bool fee) public {
+        _assertBoundedExactOut(_pick(fee), bound(want, 1e12, 40_000_000e18));
     }
 
     /// @notice Both of I2's branches (D122). At `FR = 2` the funding rate subsidises R: a small
@@ -189,33 +255,27 @@ contract VARQExactIOTest is ForkFixture {
         assertGt(cU, 0, "not vacuous: a purse to spend");
 
         uint256 snap = vm.snapshotState();
-        (uint256 small,) = caller.expandIO(id, int256(10_000e18), alice);
+        caller.expandIO(id, int256(10_000e18), alice);
         assertGt(_cU(id), 0, "branch A: the purse is not exhausted");
         vm.revertToState(snap);
-        assertGe(_exactInFt(id, small), 10_000e18);
+        _assertBoundedExactOut(id, 10_000e18);
 
         uint256 big = 30_000_000e18;
-        (uint256 usdcIn, uint256 ftOut) = caller.expandIO(id, int256(big), alice);
+        (, uint256 ftOut) = caller.expandIO(id, int256(big), alice);
         assertEq(ftOut, big, "exact on branch B");
         assertEq(_cU(id), 0, "branch B: the purse spent to exactly zero");
         _assertBooks(id);
         vm.revertToState(snap);
-        assertGe(_exactInFt(id, usdcIn), big);
+        _assertBoundedExactOut(id, big);
     }
 
-    /// @notice The least-input property over funding rates on both sides of par, so both branches
-    /// and `lambda < 1` are all reached.
+    /// @notice The bounded-overcharge property over funding rates on both sides of par, so both
+    /// branches and `lambda < 1` are all reached.
     /// forge-config: default.fuzz.runs = 256
     function test_fuzz_expansion_exactOutAcrossFundingRates(uint256 want, uint256 pct, bool fee) public {
         bytes32 cid = _pick(fee);
         _setFr(cid, bound(pct, 40, 250));
-        want = bound(want, 1e15, 40_000_000e18);
-        uint256 snap = vm.snapshotState();
-        (uint256 usdcIn, uint256 ftOut) = caller.expandIO(cid, int256(want), alice);
-        _assertBooks(cid);
-        vm.revertToState(snap);
-        assertEq(ftOut, want, "exact output");
-        assertGe(_exactInFt(cid, usdcIn), want, "clears exact-in");
+        _assertBoundedExactOut(cid, bound(want, 1e15, 40_000_000e18));
     }
 
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
@@ -263,6 +323,15 @@ contract VARQExactIOTest is ForkFixture {
         uint256 viaIn = caller.contract_(cid, -int256(ftIn), alice);
         assertApproxEqAbs(viaIn, usdcWant, 1, "exact-in of the same FT pays the same, to a unit");
         _assertBooks(cid);
+    }
+
+    /// @notice D123's fee under the ceiling gross-up (D121), with and without a fee: exact payout,
+    /// and a fee of `floor(gross*gamma)` or one raw unit more.
+    /// forge-config: default.fuzz.runs = 256
+    function test_fuzz_contraction_exactOutFeeIsBounded(uint256 usdcWant, bool fee) public {
+        bytes32 cid = _pick(fee);
+        _stock(cid, 20_000e6);
+        _assertContractionFee(cid, bound(usdcWant, 1, 15_000e6));
     }
 
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
@@ -465,13 +534,14 @@ contract VARQExactIOTest is ForkFixture {
     function _exactOutThroughThePool(bytes32 cid) internal {
         uint256 want = 50_000e18;
         {
-            // Least input, against exact-in from the same state.
+            // Bounded input, against exact-in from the same state.
             uint256 snap = vm.snapshotState();
             uint256 before = _usdc(address(swapper));
             swapper.expand(cid, int256(want), address(swapper));
             uint256 charged = before - _usdc(address(swapper));
             vm.revertToState(snap);
             assertGe(_exactInFt(cid, charged), want, "the charge clears the target exact-in");
+            assertLe(charged - _leastUsdcIn(cid, want, charged), MAX_OVERCHARGE, "within the bound of the least");
         }
         uint256 usdcBefore = _usdc(address(swapper));
         uint256 got = swapper.expand(cid, int256(want), address(swapper));
@@ -577,6 +647,100 @@ contract VARQExactIOTest is ForkFixture {
     }
 }
 
+/// @notice D122's padding lemma under stress: the closed form plus one raw unit clears the target
+/// and stays within D120's bound of the least input across funding rates from 40% to 250%, at
+/// targets packed tightly around I2's threshold `u_c = C_U/(lambda - 1)`, at a near-par `O_R`
+/// where one raw unit buys the least FT, and at the steepest vpAMM price genesis admits, each
+/// with and without a fee. A counterexample to the lemma reverts `ExactOutShortfall`.
+contract VARQExactOutStressTest is VARQExactIOBase {
+    /// @dev A TTD-like `O_R`: one raw USDC unit mints only 6.8e12 wei FT, the thinnest padding.
+    uint256 internal constant PAR_RATE = 6.8e18;
+    /// @dev Under Proposition 7(iii)'s ceiling at `zeta = 0.5`: `I_R < O_R*(1 - zeta - iota)/(1 - zeta + iota)`.
+    uint256 internal constant PAR_PREMIUM = 3e18;
+    uint256 internal constant SMALL_PROVISION = 5_000e6;
+
+    address internal parSource;
+    address internal steepSource;
+    bytes32 internal par;
+    bytes32 internal parFee;
+    bytes32 internal steep;
+    bytes32 internal steepFee;
+
+    function setUp() public override {
+        super.setUp();
+        parSource = address(new ChainlinkRateSource(Addresses.NGN_USD_FEED, ORACLE_MAX_AGE));
+        vm.mockCall(parSource, abi.encodeWithSelector(IRateSource.rate.selector), abi.encode(PAR_RATE));
+        par = this.createMarket("PAR", 0, parSource, PAR_PREMIUM);
+        parFee = this.createMarket("PARF", MAX_GAMMA, parSource, PAR_PREMIUM);
+
+        // The steepest vpAMM genesis admits: `I_R` at 60% of `O_R`, under the 2/3 ceiling.
+        steepSource = address(new ChainlinkRateSource(Addresses.NGN_USD_FEED, ORACLE_MAX_AGE));
+        uint256 steepPremium = IRateSource(steepSource).rate() * 6 / 10;
+        steep = this.createMarket("STP", 0, steepSource, steepPremium);
+        steepFee = this.createMarket("STPF", MAX_GAMMA, steepSource, steepPremium);
+    }
+
+    /// @dev One small currency, created in a call of its own: mining its two hooks allocates memory
+    /// per salt tried, and four in `setUp`'s single frame run it out of memory.
+    function createMarket(string memory code, uint256 gamma, address source, uint256 premium)
+        external
+        returns (bytes32)
+    {
+        return keeper.createCurrency(_params(code, gamma, source, SMALL_PROVISION, premium));
+    }
+
+    /// @dev One of the three stressed markets, with or without a fee: its id, its own rate source,
+    /// and the largest FT target the fuzz asks of it.
+    function _market(uint256 which, bool fee) internal view returns (bytes32 cid, address source, uint256 maxWant) {
+        which = which % 3;
+        if (which == 0) return (_pick(fee), rateSource, 40_000_000e18);
+        if (which == 1) return (fee ? parFee : par, parSource, 500_000e18);
+        return (fee ? steepFee : steep, steepSource, 20_000_000e18);
+    }
+
+    /// @notice The bound across the three markets and funding rates from 40% to 250%.
+    /// forge-config: default.fuzz.runs = 128
+    function test_fuzz_expansion_exactOutStressed(uint256 want, uint256 pct, uint256 which, bool fee) public {
+        (bytes32 cid, address source, uint256 maxWant) = _market(which, fee);
+        _setFrOn(cid, source, bound(pct, 40, 250));
+        _assertBoundedExactOut(cid, bound(want, 1e12, maxWant));
+    }
+
+    /// @notice Targets packed around I2's threshold: the exact-in output a few raw units either side
+    /// of `u_c`, moved by up to two raw units' worth of FT, so the root lands on either branch and
+    /// at every position inside a raw unit.
+    /// forge-config: default.fuzz.runs = 128
+    function test_fuzz_expansion_exactOutAtTheBudgetThreshold(
+        uint256 pct,
+        uint256 k,
+        uint256 offset,
+        uint256 which,
+        bool fee
+    ) public {
+        (bytes32 cid, address source,) = _market(which, fee);
+        _setFrOn(cid, source, bound(pct, 40, 95)); // FR > 1, so lambda > 1 and I2 can bind
+        MetaVifi.Currency memory c = core.currency(cid);
+        uint256 rate = IRateSource(source).rate();
+        uint256 lam = Math.mulDiv(Math.mulDiv(c.ft.totalSupply(), 1e18, c.rt.totalSupply()), 1e18, rate);
+        uint256 nC = Math.mulDiv(_cU(cid), 1e18, lam - 1e18); // u_c in raw units, floored
+        uint256 n = nC + bound(k, 0, 6);
+        n = n > 3 ? n - 3 : 1;
+        uint256 unitFt = rate / 1e6; // one raw unit's direct-mint FT
+        uint256 base = _exactInFt(cid, VARQMath.grossUp(n, c.gamma));
+        uint256 want = base + bound(offset, 0, 4 * unitFt);
+        want = want > 2 * unitFt ? want - 2 * unitFt : 1e12;
+        _assertBoundedExactOut(cid, want);
+    }
+
+    /// @notice D123's fee bound on the stressed markets.
+    /// forge-config: default.fuzz.runs = 128
+    function test_fuzz_contraction_exactOutFeeIsBoundedStressed(uint256 usdcWant, uint256 which, bool fee) public {
+        (bytes32 cid,,) = _market(which, fee);
+        _stock(cid, 3_000e6);
+        _assertContractionFee(cid, bound(usdcWant, 1, 1_500e6));
+    }
+}
+
 /// @notice `VARQMath`'s pure parts without a fork: D121's gross-up is the least gross, and the I2
 /// rule is the one `_fundedR` applied before it moved.
 contract VARQMathTest is Test {
@@ -586,6 +750,16 @@ contract VARQMathTest is Test {
         uint256 g = VARQMath.grossUp(net, gamma);
         assertEq(g, Math.mulDiv(net, 1e18, 1e18 - gamma, Math.Rounding.Ceil), "the single ceiling");
         assertGe(g - Math.mulDiv(g, gamma, 1e18), net, "the net covers the target");
+    }
+
+    /// @notice The ceiling is at most two grosses over the least (D121), and the fee it leaves is at
+    /// most one raw unit over the fee's floor.
+    function test_fuzz_grossUp_isWithinTwoOfTheLeast(uint256 net, uint256 gamma) public pure {
+        net = bound(net, 1, 1e30);
+        gamma = bound(gamma, 0, 5e16);
+        uint256 g = VARQMath.grossUp(net, gamma);
+        if (g >= 3) assertLt((g - 3) - Math.mulDiv(g - 3, gamma, 1e18), net, "the least is at most two below");
+        assertLe(g - net, Math.mulDiv(g, gamma, 1e18) + 1, "the fee is at most its floor plus one");
     }
 
     function test_grossUp_isTheIdentityWithoutAFee() public pure {
