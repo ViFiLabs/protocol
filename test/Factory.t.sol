@@ -712,7 +712,7 @@ contract FactoryTest is ForkFixture {
         bool fixtureFtFirst = address(meta.currency(_createNgn()).ft) < Addresses.CNGN;
 
         for (uint256 i = 0; i < 32; i++) {
-            MetaVifi.Currency memory c = meta.currency(_createWithA(string.concat("MIRROR", vm.toString(i)), SSAMM_A));
+            MetaVifi.Currency memory c = meta.currency(this.createMirrorCurrency(i));
             bool ftFirst = address(c.ft) < Addresses.CNGN;
             if (ftFirst == fixtureFtFirst) continue;
 
@@ -731,6 +731,11 @@ contract FactoryTest is ForkFixture {
             return;
         }
         revert("no FT address sorted the other way in 32 currencies");
+    }
+
+    /// @dev A fresh call frame releases each hook search's memory before the next currency.
+    function createMirrorCurrency(uint256 i) external returns (bytes32) {
+        return _createWithA(string.concat("MIRROR", vm.toString(i)), SSAMM_A);
     }
 
     /// @dev The decimal READ, which the two tests above cannot see. Both of them pair the

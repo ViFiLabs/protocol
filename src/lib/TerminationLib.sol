@@ -191,6 +191,23 @@ library TerminationLib {
         return Math.mulDiv(ftIsCurrency0 ? r1 * s1 : r0 * s0, 1e18, wF);
     }
 
+    /// @dev `terminate`'s working scalars, grouped so the frame keeps one memory pointer rather
+    /// than a dozen stack slots. The snapshots, the exercise operands and the partition operands
+    /// together outnumber the EVM's 16 reachable slots, and the optimizer-off, `viaIR`-off build
+    /// `forge coverage` compiles with cannot spill them for us.
+    struct WindDownLocals {
+        uint256 xR;
+        uint256 yF;
+        uint256 wF;
+        uint256 rate;
+        uint256 rGot;
+        uint256 fGot;
+        uint256 exercisable;
+        uint256 rExercised;
+        uint256 requiredF;
+        uint256 usdcToHub;
+    }
+
     /// @dev CANON'S THEOREM 2 EFFECT, whole: the rate lock, the unbounded pull, the
     /// exercise-from-parked, and §10's partition. The reasoning for each -- why `lockedD` is `D`
     /// and not the oracle print, why it is snapshotted for what comes AFTER rather than because
@@ -209,18 +226,19 @@ library TerminationLib {
         // subtract. `rate` and `lockedD` are read here for `removeDepth`'s reason instead: both
         // legs below are rate-preserving, so these are the same numbers afterwards, and reading
         // them once is what stops two reads disagreeing about which state they priced.
-        (uint256 xR, uint256 yF) = CoreLib.reserves(poolManager, c);
-        uint256 wF = c.ft.totalSupply() - yF - c.zF; // `:148`, S_F = W_F + Y_F + Z_F
+        WindDownLocals memory s;
+        (s.xR, s.yF) = CoreLib.reserves(poolManager, c);
+        s.wF = c.ft.totalSupply() - s.yF - c.zF; // `:148`, S_F = W_F + Y_F + Z_F
         // P_R, inlined for `removeDepth`'s reason and read here for its second one: the
         // balanced pull below is supply-neutral, so this is the same number afterwards.
-        uint256 rate = Math.mulDiv(c.ft.totalSupply(), 1e18, c.rt.totalSupply());
+        s.rate = Math.mulDiv(c.ft.totalSupply(), 1e18, c.rt.totalSupply());
         c.lockedD = lockedD;
         c.terminated = true;
 
         // === LEG 1: the balanced pull, unbounded. The whole position, at the live price.
-        (uint256 rGot, uint256 fGot) = AirlockLib.pullvpAMM(poolManager, c, xR);
-        c.zR += rGot;
-        c.zF += fGot;
+        (s.rGot, s.fGot) = AirlockLib.pullvpAMM(poolManager, c, s.xR);
+        c.zR += s.rGot;
+        c.zF += s.fGot;
 
         // === LEG 2: exercise from parked, `removeDepth`'s row with the parked fiat as the
         // bound instead of a caller's request. `requiredF` is `Z_F` to the wei; the floor on
@@ -230,15 +248,15 @@ library TerminationLib {
         // falls -- see the docblock. While anything circulates the first term is the smaller by
         // the whole senior reserve `W_F/P_R`; at a fully-exited currency the second is, by the
         // wei the pull's floor could not withdraw.
-        uint256 exercisable = Math.mulDiv(c.zF, 1e18, rate); // Z_F / P_R
-        uint256 rExercised = exercisable < c.zR ? exercisable : c.zR;
-        uint256 requiredF = Math.mulDiv(rExercised, rate, 1e18); // == Z_F, modulo one wei
-        uint256 usdcToHub = rExercised / USDC_TO_WAD;
-        c.zR -= rExercised;
-        c.zF -= requiredF;
-        c.sU -= usdcToHub;
-        c.hU += usdcToHub;
-        CoreLib.burn(c, requiredF, rExercised);
+        s.exercisable = Math.mulDiv(c.zF, 1e18, s.rate); // Z_F / P_R
+        s.rExercised = s.exercisable < c.zR ? s.exercisable : c.zR;
+        s.requiredF = Math.mulDiv(s.rExercised, s.rate, 1e18); // == Z_F, modulo one wei
+        s.usdcToHub = s.rExercised / USDC_TO_WAD;
+        c.zR -= s.rExercised;
+        c.zF -= s.requiredF;
+        c.sU -= s.usdcToHub;
+        c.hU += s.usdcToHub;
+        CoreLib.burn(c, s.requiredF, s.rExercised);
 
         // === THE PARTITION (`:848`): "the Vault's share collapsing through the hub to the
         // float, the rent and the user claim held static awaiting collection". `B_U` is not
@@ -258,6 +276,6 @@ library TerminationLib {
         // 9's partition-completeness (`:673`) rests on `S_R = X_R + Z_R` holding after them.
         CoreLib.assertRLocation(poolManager, c);
 
-        emit IMetaVifi.Terminated(id, c.lockedD, wF, vaultTake);
+        emit IMetaVifi.Terminated(id, c.lockedD, s.wF, vaultTake);
     }
 }

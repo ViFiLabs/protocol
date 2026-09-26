@@ -153,6 +153,22 @@ contract DeployVifi is Script {
         uint256 chainId;
     }
 
+    /// @dev Keep the resolved inputs in memory for unoptimized coverage builds.
+    struct DeploymentParams {
+        address owner;
+        uint256 rrMax;
+        Deploy.NetworkConfig network;
+        address usdc;
+        VifiGovernance.Appointment appointment;
+        VifiGovernance.Delays delays;
+        uint32 executionWindow;
+        uint256 pauseMax;
+        uint256 defendWindow;
+        uint256 defendCapBps;
+        uint256 maxGamma;
+        Deploy.TerminationBounds termination;
+    }
+
     string internal constant CONFIG_PATH = "config.toml";
     string internal constant OUTPUT_DIR = "output/deployments/";
 
@@ -163,19 +179,7 @@ contract DeployVifi is Script {
     uint256 internal constant EIP170_LIMIT = 24_576;
 
     function run(address usdc_) public returns (Deployment memory deployment) {
-        string memory config = vm.readFile(CONFIG_PATH);
-        address owner = Deploy.resolveOwner(config);
-        uint256 rrMax = Deploy.resolveRrMax(config);
-        Deploy.NetworkConfig memory network = Deploy.networkConfig(block.chainid);
-        address usdc = Deploy.resolve(network.usdc, usdc_, "usdc");
-        VifiGovernance.Appointment memory appointment = Deploy.resolveGovernance(config);
-        VifiGovernance.Delays memory delays = Deploy.resolveDelays(config);
-        uint32 executionWindow = Deploy.resolveExecutionWindow(config);
-        uint256 pauseMax = Deploy.resolvePauseMax(config);
-        uint256 defendWindow = Deploy.resolveDefendWindow(config);
-        uint256 defendCapBps = Deploy.resolveDefendCapBps(config);
-        uint256 maxGamma = Deploy.resolveMaxGamma(config);
-        Deploy.TerminationBounds memory termination = Deploy.resolveTermination(config);
+        DeploymentParams memory params = _resolve(usdc_);
 
         // Every guard runs BEFORE the broadcast, because every one of them guards an input
         // that is free at the invocation layer rather than one a constructor rejects.
@@ -185,7 +189,7 @@ contract DeployVifi is Script {
         // sends is STRUCTURAL and once-only: `bindMetaVifi`, `bindFactory`, `setFactory` and
         // `setFloatStrategy`. A deploy signed by the wrong keystore account therefore produces a
         // protocol nobody can finish wiring and nothing can re-point.
-        require(msg.sender == owner, "script broadcaster is not owner");
+        require(msg.sender == params.owner, "script broadcaster is not owner");
 
         // And the signer must be the address the role table calls ADMIN — not the Owner. Every
         // call above is the Admin's; the Owner holds no door on the core. They are two keys in two
@@ -193,35 +197,44 @@ contract DeployVifi is Script {
         // Safe while the deploy ran from an operator EOA would broadcast, deploy, and then revert
         // on the first binder — after `new MetaVifi` had already burned the governance address
         // into an immutable with no `setAuthority` to repoint it.
-        require(msg.sender == appointment.admin, "script broadcaster is not governance admin");
+        require(msg.sender == params.appointment.admin, "script broadcaster is not governance admin");
         Deploy.checkRentedInfra();
         Deploy.checkYearnSingleton();
         Deploy.checkLibraryLinks();
 
         console.log("chain:            %s", block.chainid);
-        console.log("signer:           %s", owner);
-        console.log("RR^max (WAD):     %s", rrMax);
-        console.log("USDC:             %s", usdc);
-        console.log("PoolManager:      %s", network.poolManager);
+        console.log("signer:           %s", params.owner);
+        console.log("RR^max (WAD):     %s", params.rrMax);
+        console.log("USDC:             %s", params.usdc);
+        console.log("PoolManager:      %s", params.network.poolManager);
         console.log("Yearn singleton:  %s", Addresses.YEARN_TOKENIZED_STRATEGY);
         _logLibraries();
 
         // Explicit sender: the keystore account passed via `--account`, never a raw key.
-        vm.startBroadcast(owner);
+        vm.startBroadcast(params.owner);
         // Governance first: the core takes its address as a constructor immutable and there is
         // no `setAuthority`, so the order is a constraint rather than a preference.
         // Seated with the signing key in all five roles, not with `appointment`. Every binder
         // below is the Admin's, so the deploy key must hold `ADMIN_ROLE` while the script runs;
         // `sweepRoles` at the end of the broadcast moves the whole table to `appointment`.
-        VifiGovernance governance = Deploy.governance(Deploy.soloAppointment(owner), delays, executionWindow);
-        MetaVifi metaVifi =
-            Deploy.metaVifi(rrMax, usdc, address(governance), pauseMax, defendWindow, defendCapBps, termination);
+        VifiGovernance governance =
+            Deploy.governance(Deploy.soloAppointment(params.owner), params.delays, params.executionWindow);
+        MetaVifi metaVifi = Deploy.metaVifi(
+            params.rrMax,
+            params.usdc,
+            address(governance),
+            params.pauseMax,
+            params.defendWindow,
+            params.defendCapBps,
+            params.termination
+        );
         // The vpAMM door (D108) is mined with the core's address, so it comes after the core and
         // before the factory, which takes it. Forge routes the salted create through the CREATE2
         // proxy inside a broadcast, so the mine names that deployer.
-        (, uint256 doorSalt) = Deploy.minevpAMMHook(Addresses.CREATE2_PROXY, network.poolManager, address(metaVifi), 0);
-        address door = address(Deploy.vpammHook(network.poolManager, address(metaVifi), bytes32(doorSalt)));
-        ViFiFactory factory = Deploy.factory(metaVifi, maxGamma, door);
+        (, uint256 doorSalt) =
+            Deploy.minevpAMMHook(Addresses.CREATE2_PROXY, params.network.poolManager, address(metaVifi), 0);
+        address door = address(Deploy.vpammHook(params.network.poolManager, address(metaVifi), bytes32(doorSalt)));
+        ViFiFactory factory = Deploy.factory(metaVifi, params.maxGamma, door);
         // The role table, before any gated call. Until it is written every gated selector sits
         // at AccessManager's `ADMIN_ROLE` default, so the binders below would still work (the
         // signer IS the Admin) but the Curator, Allocator and Guardian would reach nothing.
@@ -241,7 +254,7 @@ contract DeployVifi is Script {
         // LAST, and inside the same broadcast. Everything above is Admin-gated, so the handoff
         // cannot run earlier; and it must not run later, because a deploy that ended with the
         // signing key still seated would leave a single EOA holding Admin over the protocol.
-        Deploy.sweepRoles(governance, appointment, delays, owner);
+        Deploy.sweepRoles(governance, params.appointment, params.delays, params.owner);
         vm.stopBroadcast();
 
         console.log("MetaVifi:         %s", address(metaVifi));
@@ -260,9 +273,25 @@ contract DeployVifi is Script {
             factory: factory,
             keeper: keeper,
             floatStrategy: floatStrategy,
-            owner: owner,
+            owner: params.owner,
             chainId: block.chainid
         });
+    }
+
+    function _resolve(address usdc_) internal view returns (DeploymentParams memory params) {
+        string memory config = vm.readFile(CONFIG_PATH);
+        params.owner = Deploy.resolveOwner(config);
+        params.rrMax = Deploy.resolveRrMax(config);
+        params.network = Deploy.networkConfig(block.chainid);
+        params.usdc = Deploy.resolve(params.network.usdc, usdc_, "usdc");
+        params.appointment = Deploy.resolveGovernance(config);
+        params.delays = Deploy.resolveDelays(config);
+        params.executionWindow = Deploy.resolveExecutionWindow(config);
+        params.pauseMax = Deploy.resolvePauseMax(config);
+        params.defendWindow = Deploy.resolveDefendWindow(config);
+        params.defendCapBps = Deploy.resolveDefendCapBps(config);
+        params.maxGamma = Deploy.resolveMaxGamma(config);
+        params.termination = Deploy.resolveTermination(config);
     }
 
     /// @dev The six library addresses forge resolved, read back off this script's own

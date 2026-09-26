@@ -309,14 +309,35 @@ contract ViFiFactory {
         uint256 oR = IRateSource(p.rateSource).rate();
         GenesisMath.Genesis memory g = GenesisMath.construct(p.provision * USDC_TO_WAD, oR, p.premium, p.buffer);
 
+        // The registration is assembled in the memory struct it is handed, never in separate
+        // `ft` / `rt` / key locals: the optimizer-off, `viaIR`-off build `forge coverage` compiles
+        // with runs the `new FT`/`new RT` constructor-argument encoder as inline assembly, and it
+        // is one slot too deep with both tokens, the pool keys and `p` live at once. Writing each
+        // value into `c` as it is produced releases the stack slot. The fields left unset -- the
+        // six ledgers, `terminated` and `lockedD` -- default to zero/false, which is
+        // what a literal would have written: `MetaVifi` is their only writer (it mints the
+        // position, draws the whole provision out of the float and fills them from what the
+        // settlement took), and a newborn currency is not a terminated one.
+        //
         // Minting is gated to MetaVifi, not to this factory: the core is what mints F_0 and
         // X_R, and the factory is finished with both tokens the moment they exist.
-        FT ft = new FT(string.concat("FT-", p.code), string.concat(p.code, "V"), address(meta));
-        RT rt = new RT(string.concat("RT-", p.code), string.concat("r", p.code, "V"), address(meta));
+        MetaVifi.Currency memory c;
+        c.ft = new FT(string.concat("FT-", p.code), string.concat(p.code, "V"), address(meta));
+        c.rt = new RT(string.concat("RT-", p.code), string.concat("r", p.code, "V"), address(meta));
 
-        PoolKey memory ssammKey = _openssAMM(p, address(ft));
-        (PoolKey memory vpammKey, bool ftIsCurrency0) = _openvpAMM(p, address(ft), address(rt));
-        PoolKey memory varqKey = _openVARQ(p.varqHook, address(ft), oR);
+        c.ssammKey = _openssAMM(p, address(c.ft));
+        (c.vpammKey, c.ftIsCurrency0) = _openvpAMM(p, address(c.ft), address(c.rt));
+        c.varqKey = _openVARQ(p.varqHook, address(c.ft), oR);
+
+        c.rateSource = IRateSource(p.rateSource);
+        c.rwaFiat = p.rwaFiat;
+        c.issuer = p.issuer;
+        c.provision = p.provision;
+        c.premium = p.premium;
+        c.buffer = p.buffer;
+        c.gamma = p.gamma;
+        c.alphaBps = p.alphaBps;
+        c.genesisOr = oR;
 
         id = keccak256(bytes(p.code));
         VARQHook(p.varqHook).bind(id);
@@ -327,44 +348,16 @@ contract ViFiFactory {
         // rather than through a constructor argument keeps the hook's mined CREATE2 address a
         // function of `A^ss` alone.
         ssAMMHook(address(p.ssammHook)).bindCurrency(address(meta), id);
-        meta.registerCurrency(
-            id,
-            MetaVifi.Currency({
-                ft: ft,
-                rt: rt,
-                rateSource: IRateSource(p.rateSource),
-                vpammKey: vpammKey,
-                ftIsCurrency0: ftIsCurrency0,
-                ssammKey: ssammKey,
-                rwaFiat: p.rwaFiat,
-                issuer: p.issuer,
-                provision: p.provision,
-                premium: p.premium,
-                buffer: p.buffer,
-                gamma: p.gamma,
-                alphaBps: p.alphaBps,
-                genesisOr: oR,
-                // The six ledgers are `MetaVifi`'s to write. It mints
-                // the position, draws the whole provision out of the float and fills them
-                // in from what the settlement actually took, then publishes the entry
-                // itself. They are named here only because Solidity's struct literal
-                // requires every field. `qU`/`bU` join them because canon's P0 row charges
-                // no fee (`core-maths.md:596`) and the core zeroes both regardless, and
-                // `terminated`/`lockedD` for the same reason: `MetaVifi.terminate` is the only
-                // writer of either, and a newborn currency is not a terminated one.
-                sU: 0,
-                zF: 0,
-                zR: 0,
-                hU: 0,
-                qU: 0,
-                bU: 0,
-                terminated: false,
-                lockedD: 0,
-                varqKey: varqKey
-            }),
-            g,
-            p.thetaMin
-        );
+
+        _register(id, c, g, p.thetaMin);
+    }
+
+    /// @dev Sends the registration to the core. Split out so `createCurrency`'s frame is not
+    /// holding the tokens, the three pool keys and the genesis while the call's arguments are
+    /// ABI-encoded: in the optimizer-off, `viaIR`-off build `forge coverage` compiles with, that
+    /// encoder is inline assembly and needs stack headroom `createCurrency` does not have.
+    function _register(bytes32 id, MetaVifi.Currency memory c, GenesisMath.Genesis memory g, uint256 thetaMin) private {
+        meta.registerCurrency(id, c, g, thetaMin);
     }
 
     /// @notice The genesis seed of the currency's STABLE leg (D116): the Issuer's `W_F` and the
