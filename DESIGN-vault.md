@@ -507,9 +507,9 @@ the PR gate, where `forge build --sizes` is a hard CI check.
 | Build shape (§1) | inherit or implement? | **RULED 2026-09-20** — implement Definition 12's shape; no code adopted; Centrifuge `BatchRequestManager` as conformance oracle; no licence grant sought |
 | docs#139 / OPEN-14 | does `paid` bind the core? | **open** — recommended: yes, reserved scalar (§5). Gates **fulfilment and claim only**; carries the Definition 16 consequence |
 | docs#145 / OPEN-19 | which mark may a share operation observe? | **RULED 2026-09-20** — per surface (docs#156), then superseded for this build by the settled-NAV ruling (§11) |
-| Observation gate (§11) | freshness gate, or a settled NAV? | **RULED then WITHDRAWN 2026-09-20** — settled NAV is stale by construction; the gate + degrade-to-request arm stands |
+| Observation gate (§11) | freshness gate, or a settled NAV? | **RULED then WITHDRAWN 2026-09-20** — settled NAV is stale by construction; the gate + degrade-to-request arm stood until 2026-09-27 |
 | Fulfilment's read | settled or live at `fulfillEpoch`? | **moot** — one ratio again; everything reads live `nav()` |
-| Deposit gate (§11) | gate the synchronous deposit on a clean mark? | **RULED 2026-09-27** — no. Deposit prices at live `N`, no gate, no request fallback; entry fee at deposit and exit fee at fulfilment price the round trip. The fulfilment gate stays |
+| Observation gates (§11) | gate the deposit or the fulfilment on a clean mark? | **RULED 2026-09-27** — no, on either. Deposit prices at live `N` with no request fallback; fulfilment strikes `p_E` at live `N` when called. `gamma` on both legs and the entry and exit fees price a bracket (docs#156) |
 
 **What is buildable now:** the ERC-20 share layer, the request queue and its state,
 `requestRedeem`, the epoch roll and cutoff, the fee configuration surface, and every view. None of
@@ -533,24 +533,23 @@ glided figure lags exactly those. That objection generalises: **a settled NAV is
 construction, and the argument against gliding at fulfilment is an argument against gliding
 anywhere.** The observation gate is not stale — it reads the live, fully-corrected value and
 changes only *when* the read may happen, never *what* is read. So the gate is compatible with
-Definition 12 where a glided figure is not, and the gate is what stands.
+Definition 12 where a glided figure is not. (The gate itself was later dropped, below.)
 
 The two-read seam the settled design created — deposits on settled, fulfilment on live, with a
 depositor able to mint cheap and redeem at the higher price — disappears with it. There is one
 ratio again.
 
-**What this leaves to build** (#201): the live read plus CM Remark 8a's observation gate at
-fulfilment, which **postpones** the strike while a user-routed leg has moved a contributing mark
-in this block. That needs a core read which does not exist on this branch.
-
-**The deposit gate was ruled out on 2026-09-27.** The synchronous deposit prices at the live `N`
-with no clean-mark gate, and never degrades to a request or reverts on an unclean mark. On an
+**Both observation gates were ruled out on 2026-09-27.** The synchronous deposit prices at the
+live `N` with no clean-mark gate, and never degrades to a request or reverts on an unclean mark. On an
 active chain any user-routed VARQ move dirtied the block, which pushed most deposits async.
 #214's `vpAMMHook` admits only `MetaVifi`'s own swaps, so a sandwich around a deposit must move
 the mark through expansion and contraction and pay `gamma` on both legs, plus the entry fee at
-deposit and the exit fee at fulfilment (G-50 caps, default zero). This supersedes the degrade and
-revert arms (docs#156, docs#159, protocol#208) and #207's door. The 2026-09-20 no-regression bar
-against Yearn's stored mark no longer binds, since vifiUSDC replaces the Yearn strategy outright.
+deposit and the exit fee at fulfilment (G-50 caps, default zero). Fulfilment likewise strikes `p_E`
+at live `N` when `fulfillEpoch` is called, with no postponement; a redeemer who brackets it pays
+`gamma` on both legs, since the exit fee is paid either way. This supersedes the degrade and
+revert arms (docs#159, protocol#208), the fulfilment gate, and #207's door. docs#156 carries the
+ruling. The 2026-09-20 no-regression bar against Yearn's stored mark no longer binds, since
+vifiUSDC replaces the Yearn strategy outright.
 
 ## 12. The issue set
 
