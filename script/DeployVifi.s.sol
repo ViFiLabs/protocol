@@ -8,11 +8,13 @@ import {MetaVifi} from "src/MetaVifi.sol";
 import {MetaVifiFloatStrategy} from "src/vault/MetaVifiFloatStrategy.sol";
 import {ViFiFactory} from "src/ViFiFactory.sol";
 import {VifiGovernance} from "src/VifiGovernance.sol";
+import {VifiKeeper} from "src/VifiKeeper.sol";
 import {Deploy} from "script/helpers/Deploy.sol";
 
 /// @notice Genesis of a ViFi deployment: the three delegatecalled libraries, the `MetaVifi`
-/// singleton, the vpAMM door, the `ViFiFactory` bound to it, and the `MetaVifiFloatStrategy`
-/// that is the vifiUSDC vault. Everything else chains off the core this prints — `01_Router`,
+/// singleton, the vpAMM door, the `ViFiFactory` bound to it, `VifiKeeper` (the sole non-swap
+/// lock opener, D104) bound to `KEEPER_ROLE`, and the `MetaVifiFloatStrategy` that is the
+/// vifiUSDC vault. Everything else chains off the core this prints — `01_Router`,
 /// `02_EnrollAYC`, `03_CreateCurrency`, in that order.
 /// @dev Thin, untested shell: configuration resolution, the pre-broadcast guards and both
 /// constructions live in `script/helpers/Deploy.sol`, which the test suite can exercise
@@ -131,6 +133,10 @@ contract DeployVifi is Script {
     struct Deployment {
         MetaVifi metaVifi;
         ViFiFactory factory;
+        /// @notice The sole non-swap lock opener (D104): genesis, depth, realization and
+        /// termination all route through it. Deployed after the factory, whose address its
+        /// constructor takes, and bound to `KEEPER_ROLE` in the same broadcast.
+        VifiKeeper keeper;
         /// @notice The vifiUSDC vault slot, and it is FILLED — see `_logFloatStrategy`. An
         /// LP deposits into this address; the core sees `putFloat` / `drawFloat`.
         MetaVifiFloatStrategy floatStrategy;
@@ -171,7 +177,7 @@ contract DeployVifi is Script {
         //
         // The sender check is the load-bearing one. The signer no longer becomes the core's
         // `deployer` — the core asks `VifiGovernance` instead — but every wiring call this script
-        // sends is STRUCTURAL and once-only: `bindMetaVifi`, `bindFactory`, `setFactory` and
+        // sends is STRUCTURAL and once-only: `bindMetaVifi`, `bindFactory`, `setFactory`, `bindKeeper` and
         // `setFloatStrategy`. A deploy signed by the wrong keystore account therefore produces a
         // protocol nobody can finish wiring and nothing can re-point.
         require(msg.sender == params.owner, "script broadcaster is not owner");
@@ -226,6 +232,12 @@ contract DeployVifi is Script {
         // signer IS the Admin) but the Curator, Allocator and Guardian would reach nothing.
         Deploy.bindGovernance(governance, metaVifi, factory);
         Deploy.bindFactory(metaVifi, factory);
+        // The lock opener (D104), after the factory: its constructor reads both `meta.governance()`
+        // and `meta.poolManager()` off the core and takes the factory directly, so it cannot exist
+        // earlier. `bindKeeper` grants `KEEPER_ROLE` and maps its gated entries (D112) in the same
+        // broadcast, for the same one-shot-binder reason as `bindFactory`.
+        VifiKeeper keeper = Deploy.keeper(metaVifi, factory);
+        Deploy.bindKeeper(governance, keeper);
         // The float layer, in the same broadcast for the same reason the factory binding is:
         // `setFloatStrategy` is Admin-gated and one-shot, and the strategy cannot be a
         // constructor argument to the core because its own constructor takes the core.
@@ -243,13 +255,16 @@ contract DeployVifi is Script {
         console.log("ViFiFactory:      %s", address(factory));
         console.log("  code size:      %s bytes", address(factory).code.length);
         console.log("vpAMM door:       %s", door);
+        console.log("VifiKeeper:       %s", address(keeper));
+        console.log("  code size:      %s bytes", address(keeper).code.length);
         _logFloatStrategy(floatStrategy);
 
-        _writeRunReport(address(metaVifi), address(factory), address(floatStrategy));
+        _writeRunReport(address(metaVifi), address(factory), address(keeper), address(floatStrategy));
 
         deployment = Deployment({
             metaVifi: metaVifi,
             factory: factory,
+            keeper: keeper,
             floatStrategy: floatStrategy,
             owner: params.owner,
             chainId: block.chainid
@@ -344,11 +359,12 @@ contract DeployVifi is Script {
     /// @dev Disposable log of the last run for this chain, written unconditionally: `output/`
     /// is gitignored, so a dry-run or failed-send address recorded here misleads nobody.
     /// Deployed addresses are read from the committed `broadcast/` artifact, never from here.
-    function _writeRunReport(address metaVifi, address factory, address floatStrategy) internal {
+    function _writeRunReport(address metaVifi, address factory, address keeper, address floatStrategy) internal {
         vm.createDir(OUTPUT_DIR, true);
         string memory path = string.concat(OUTPUT_DIR, "vifi.chain_", vm.toString(block.chainid), ".json");
         vm.serializeAddress("report", "meta_vifi", metaVifi);
         vm.serializeAddress("report", "vifi_factory", factory);
+        vm.serializeAddress("report", "vifi_keeper", keeper);
         vm.serializeAddress("report", "airlock_lib", Deploy.airlockLib());
         vm.serializeAddress("report", "waterfall_lib", Deploy.waterfallLib());
         vm.serializeAddress("report", "termination_lib", Deploy.terminationLib());
