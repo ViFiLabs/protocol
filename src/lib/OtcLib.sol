@@ -211,7 +211,8 @@ library OtcLib {
     /// parked book as the Hub can pay, when the FMR is strictly below `P_R` (the mirror trigger).
     /// The core sends the rest through ordinary contraction in the same call (D119).
     /// @dev IT MOVES NO TOKENS. The core collects the fiat through its caller's callback and pays
-    /// the USD leg out of idle balance with the rest of the payout (D110). This books the row.
+    /// the USD leg with the rest of the payout, idle first and the AYC venue for any shortfall
+    /// (D110, amended 2026-09-27). This books the row.
     function tryReverse(
         mapping(bytes32 => IMetaVifi.OtcState) storage otcOf,
         mapping(bytes32 => uint256) storage rentPerShare,

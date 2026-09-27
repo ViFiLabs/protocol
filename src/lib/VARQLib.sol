@@ -169,14 +169,6 @@ library VARQLib {
         if (received < owed) revert MetaVifi.UnderPaid(address(token), received, owed);
     }
 
-    /// @dev Pays a swap's USDC to `recipient` out of the core's idle balance, never out of the
-    /// AYC venue (D110). A swap that finds idle short reverts rather than withdrawing mid-swap.
-    function _payIdle(IERC20 usdc, address recipient, uint256 amount) private {
-        uint256 idle = usdc.balanceOf(address(this));
-        if (idle < amount) revert MetaVifi.InsufficientIdle(idle, amount);
-        usdc.safeTransfer(recipient, amount);
-    }
-
     /// @notice An expansion's OTC branch and, for exact-out, the size of its VARQ leg (D122, D124).
     /// Returns the USD the OTC leg filled, the FT it delivers, and the gross USD the VARQ leg mints
     /// with, which `expansion` runs through its unchanged mint and swap.
@@ -208,8 +200,12 @@ library VARQLib {
     }
 
     /// @notice Canon's P2 exit (`core-maths.md:294` Definition 7, `:345-351` the flow), both
-    /// modes, with its OTC branch first (D119, D124), its payout out of idle (D110) and its P
-    /// step. `MetaVifi.contraction` is this call; its NatSpec carries the reasoning.
+    /// modes, with its OTC branch first (D119, D124). Returns the FT in and the USDC owed, OTC leg
+    /// included. `MetaVifi.contraction` is this call plus the payout and the P step; its NatSpec
+    /// carries the reasoning.
+    /// @dev IT DOES NOT PAY. The payout draws any shortfall from the AYC venue and books the
+    /// venue's rounding against `A_U` (D110, amended 2026-09-27), and `aU` is a bare slot a
+    /// delegatecalled library cannot take by reference, so the core pays through its one `_fund`.
     /// @dev EXACT-IN (`amountSpecified < 0`) is the exit `MetaVifi._exit` ran, moved here
     /// unchanged (D126). EXACT-OUT is D123: the USDC target fixes `Delta_U` and so
     /// `Delta^opt_R` (canon Remark 4, `:371`), and the vpAMM prices the FT that buys it.
@@ -218,10 +214,8 @@ library VARQLib {
         mapping(bytes32 => uint256) storage rentPerShare,
         mapping(bytes32 => MetaVifi.Currency) storage currencies,
         IPoolManager poolManager,
-        IERC20 usdc,
         bytes32 id,
         int256 amountSpecified,
-        address recipient,
         bytes calldata data
     ) external returns (uint256 ftIn, uint256 usdcOut) {
         if (amountSpecified == 0) revert MetaVifi.ZeroAmount();
@@ -234,8 +228,6 @@ library VARQLib {
             usdcOut = uint256(amountSpecified);
             ftIn = _contractionExactOut(otcOf, rentPerShare, currencies, poolManager, id, usdcOut, data);
         }
-        _payIdle(usdc, recipient, usdcOut);
-        CoreLib.assertRLocation(poolManager, CoreLib.currency(currencies, id));
     }
 
     /// @dev `contraction`'s exact-in half: the OTC branch on the whole `ftIn`, and the rest through

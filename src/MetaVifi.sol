@@ -324,9 +324,11 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
     error ZeroFactory();
     /// @notice The caller's `varqCallback` paid the core less of `token` than the swap owed.
     error UnderPaid(address token, uint256 received, uint256 owed);
-    /// @notice A swap's USDC payout exceeds the core's idle balance. Swaps never draw on the AYC
-    /// venue (D110).
-    error InsufficientIdle(uint256 idle, uint256 owed);
+    /// @notice A USDC payout needed the AYC venue to cover what idle could not, and the venue did
+    /// not pay. `idle` is what the core held, `owed` the payout, `reason` the venue's own revert.
+    /// @dev Raised by `_fund`, so every payer that tops up from the venue shares it: a swap exit
+    /// (D110, amended 2026-09-27), `drawFloat`, `claimFiat` and `claimRent`.
+    error VenueCannotPay(uint256 idle, uint256 owed, bytes reason);
     /// @notice A swap was asked for a zero `amountSpecified`.
     error ZeroAmount();
     error AdapterAlreadySet();
@@ -1234,7 +1236,8 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
     /// @notice Canon's P2 exit (`core-maths.md:294` Definition 7, `:345-351` the flow),
     /// permissionless (D105). It buys back `Delta^opt_R` of R from the vpAMM with part of the
     /// committed fiat, exercises it against the rest at `P_R`, takes `gamma` off the redeemed
-    /// dollars and pays `recipient` the remainder out of idle USDC. The caller pays the FT in
+    /// dollars and pays `recipient` the remainder, out of idle USDC first and the AYC venue for any
+    /// shortfall. The caller pays the FT in
     /// `IVARQCallback.varqCallback` before the vpAMM swap, since the core pays the PoolManager with
     /// it.
     /// @dev `amountSpecified` is v4's signed amount, as on `expansion`. Exact-out pays exactly the
@@ -1243,11 +1246,23 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
     /// swap (D123).
     /// @dev THE BODY IS `VARQLib.contraction` (D126): EIP-170 leaves no room for both modes here. The
     /// exact-in exit moved there from `_exit` unchanged; the notes below describe it where it runs.
+    /// The payout and the P step stay here, because the payout may need `_fund` and `aU`.
     /// @dev THE OTC BRANCH RUNS FIRST AND MAY FILL ONLY PART (D119): a fiat seller is served out of
     /// the parked book when the FMR is strictly below `P_R`, and the rest runs the ordinary exit in
     /// the same call. The OTC leg's USD and the exit's USD leave in one payment.
-    /// @dev THE PAYOUT IS IDLE USDC ONLY (D110). No yield-venue call runs inside a swap; when idle is
-    /// short the call reverts `InsufficientIdle`. The idle floor and its refill belong to the vault.
+    /// @dev THE PAYOUT IS IDLE USDC FIRST, THEN THE AYC VENUE (D110, amended 2026-09-27). It is paid
+    /// the way `drawFloat` and the claims pay: `_fund` withdraws only the shortfall, `_bookFriction`
+    /// books what the venue kept against `A_U`, then the transfer. Canon routes it so:
+    /// mechanism-mechanics/vault.md `:87`, "a contraction swap short of custody USDC settles via the
+    /// PSM". The OTC leg's USD and a dust exit's zero ride the same payment.
+    /// @dev THE VENUE CALL RUNS INSIDE THE SWAPPER'S LOCK, AFTER EVERY EFFECT, and that is acceptable
+    /// because the venue is the one adapter governance bound, the shared transient guard refuses its
+    /// re-entry into any balance-moving door, and the vpAMM door admits only the core, so it cannot
+    /// move `X_R` under the P step below. What it costs is the
+    /// swapper's: the venue's gas lands on the swap, and a venue that cannot pay reverts the swap
+    /// with `VenueCannotPay`, as a round trip whose friction exceeds `A_U` reverts it with
+    /// `FrictionExceedsFloat`. V4Quoter simulates the same path, so a quote drawn off the venue
+    /// equals execution.
     /// @dev THE FEE IS A TERMINAL SKIM. Canon's P2 terms are `E_U' = E_U - Delta^out_U`,
     /// `Q_U' = Q_U + alpha*Delta_U*gamma`, `B_U' = B_U + beta*Delta_U*gamma` (`:351`) with
     /// `Delta^out_U = Delta_U(1-gamma)` (`:348`). The base is `Delta_U`, the amount
@@ -1271,9 +1286,13 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
         whenNotPaused(id)
         returns (uint256 ftIn, uint256 usdcOut)
     {
-        return VARQLib.contraction(
-            otcOf, rentPerShare, currencies, poolManager, usdc, id, amountSpecified, recipient, data
-        );
+        (ftIn, usdcOut) = VARQLib.contraction(otcOf, rentPerShare, currencies, poolManager, id, amountSpecified, data);
+
+        _bookFriction(_fund(usdcOut)); // idle first, the venue for the shortfall (D110)
+        usdc.safeTransfer(recipient, usdcOut);
+
+        // FRE-PI's P step: the buy-back and the exercise moved R between its two locations.
+        _assertRLocation(currencies[id]);
     }
 
     /// @notice Pulls USDC from the float strategy into the float.
@@ -1700,11 +1719,9 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
     /// @dev This is the FRE-PI P step, not an effect: the deposit happens, and then the
     /// ledger is corrected to whatever the venue actually realized. It cannot be computed
     /// first — `realized` is what PSM3 did, not what it was asked to do.
-    /// @dev WARNING: IT CAN FREEZE SWAP EXITS. `contraction` and the OTC reverse leg pay out of idle
-    /// USDC only (D110) and revert `InsufficientIdle` when it is short, and nothing in this build
-    /// moves USDC back from the venue into idle. Deploying the idle balance therefore stops every
-    /// exit until USDC reaches the core again. Keep enough idle for expected exits until the vault
-    /// vertical lands the idle floor and the refill door.
+    /// @dev IT DOES NOT STOP SWAP EXITS. `contraction` and the OTC reverse leg withdraw what idle
+    /// cannot cover from this venue through `_fund` (D110, amended 2026-09-27), so deploying idle
+    /// moves an exit's cost onto the venue's gas and rounding, not its availability.
     function deployIdle(uint256 amount) external whenNotPausedGlobally onlyGovernance {
         if (address(adapter) == address(0)) revert NoAdapter();
 
@@ -2900,14 +2917,23 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
     /// bound `M_U <= value(USDC) + value(AYC)` (`:154`) fails by exactly it.
     /// @dev The `before - aycValue()` subtraction cannot underflow: a withdrawal strictly
     /// reduces the sUSDS the venue holds, and the valuation is monotone in that balance.
+    /// @dev THE ONE VENUE-PULL BODY. `drawFloat`, `claimFiat`, `claimRent` and `contraction` (every
+    /// swap exit, D110 amended 2026-09-27) all pay through it, so the venue is drawn and its rounding
+    /// booked one way. The balance is read before the adapter slot because the swap path almost
+    /// always finds idle enough and returns on that one read.
+    /// @dev A VENUE THAT CANNOT PAY IS NAMED, NOT BUBBLED. A lending vault can be lent out and a PSM
+    /// drained, and the raw revert would reach a swapper wrapped in v4's hook error with nothing
+    /// saying the core ran out of dollars. `VenueCannotPay` says so and carries the venue's reason.
     function _fund(uint256 amount) internal returns (uint256 friction) {
-        if (address(adapter) == address(0)) return 0;
         uint256 idle = usdc.balanceOf(address(this));
-        if (idle >= amount) return 0;
+        if (idle >= amount || address(adapter) == address(0)) return 0;
 
         uint256 need = amount - idle;
         uint256 before = aycValue();
-        adapter.withdrawExact(need, address(this));
+        try adapter.withdrawExact(need, address(this)) {}
+        catch (bytes memory reason) {
+            revert VenueCannotPay(idle, amount, reason);
+        }
         uint256 consumed = before - aycValue();
         aycMarked[address(adapter)] -= consumed;
         friction = consumed > need ? consumed - need : 0;
