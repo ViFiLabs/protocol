@@ -42,6 +42,38 @@ interface IMetaVifi {
     event OtcFloorsSet(bytes32 indexed ccy, uint256 floorZF, uint256 floorZR);
 
     /**
+     * @notice Records a P1 expansion: gross USDC in and FT delivered by the VARQ leg of
+     *         `MetaVifi.expansion`.
+     * @dev    Canon's event (vificore tech-spec section 4). Emitted by the core whenever the VARQ
+     *         leg runs, whatever called it: the VARQ hook inside a swap or any `IVARQCallback`
+     *         contract calling the core directly, in either mode. It carries the VARQ leg alone:
+     *         an OTC fill is not an expansion, so its share of the swap is in `OtcFilled` and
+     *         the two sum to the swap. A request OTC fills whole emits no `Expansion`.
+     * @param  ccy       The VFE, as `keccak256(bytes(symbol))`.
+     * @param  to        The FT recipient the caller named; the VARQ hook when the swap came
+     *                   through the pool, whose `HookSwap` names the swapper.
+     * @param  amountIn  The VARQ leg's gross USDC, before `gamma`, 6 dp.
+     * @param  amountOut The FT the VARQ leg delivered, WAD; on exact-out, net of the rounding
+     *                   surplus swept to `Z_F`.
+     */
+    event Expansion(bytes32 indexed ccy, address indexed to, uint256 amountIn, uint256 amountOut);
+
+    /**
+     * @notice Records a P2 contraction: FT in and net USDC out through the VARQ leg of
+     *         `MetaVifi.contraction`.
+     * @dev    Canon's event (vificore tech-spec section 4). Emitted by the core whenever the VARQ
+     *         exit runs, whatever called it, in either mode. It carries the exit alone: an OTC
+     *         fill's share is in `OtcFilled`, and a request OTC fills whole emits no
+     *         `Contraction`. A dust exit that redeems nothing still emits, with `amountOut` zero.
+     * @param  ccy       The VFE, as `keccak256(bytes(symbol))`.
+     * @param  from      The caller that paid the FT through `varqCallback`; the VARQ hook when
+     *                   the swap came through the pool.
+     * @param  amountIn  The FT the exit consumed, WAD, rounding swept to `Z_F` included.
+     * @param  amountOut The USDC the exit pays, after the terminal fee skim, 6 dp.
+     */
+    event Contraction(bytes32 indexed ccy, address indexed from, uint256 amountIn, uint256 amountOut);
+
+    /**
      * @notice Announces that the shared entry routed a user's flow through OTC instead of the
      *         normal path: an inventory swap that leaves `S_F`, `S_U`, `S_R`, `X_R` and `Z_R`
      *         untouched, so `P_R`, `FR` and `lambda` do not move.

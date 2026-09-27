@@ -297,6 +297,7 @@ library VARQLib {
         uint256 fee = Math.mulDiv(redeemed, c.gamma, 1e18); // Delta_U * gamma, the terminal skim
         usdcOut = redeemed - fee; // Delta^out_U = Delta_U(1-gamma)
         _book(rentPerShare, c, id, redeemed, fee);
+        emit IMetaVifi.Contraction(id, msg.sender, exitF, usdcOut);
 
         _collect(IERC20(address(c.ft)), id, ftIn, data);
         // A dust `exitF` gives `optR == 0`: the swap is skipped, nothing burns, and the whole
@@ -342,6 +343,7 @@ library VARQLib {
         // by up to a wei per R exercised.
         uint256 charged = Math.mulDiv(optR, c.ft.totalSupply(), c.rt.totalSupply(), Math.Rounding.Ceil);
         ftIn = otcFiat + fIn + charged;
+        emit IMetaVifi.Contraction(id, msg.sender, fIn + charged, usdcOut);
         _collect(IERC20(address(c.ft)), id, ftIn, data);
         _settleR(poolManager, c, fIn, optR);
 
