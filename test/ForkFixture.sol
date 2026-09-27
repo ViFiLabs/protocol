@@ -375,7 +375,8 @@ abstract contract ForkFixture is Test {
         assertEq(address(fresh), candidate, "the vpAMM door deployed at the mined salt");
     }
 
-    /// @dev Binds a hook the test drives in ISOLATION to a stand-in core, because the hook admits
+    /// @dev Binds a hook the test drives in ISOLATION to a stand-in core, once its pool is open (the
+    /// hook admits a binding only from the address that initialized its pool, here the test), because the hook admits
     /// its liquidity doors from its core alone (D115) and checkpoints canon's per-holder rent debt
     /// against the core's accumulator on every share change. Production binds inside
     /// `createCurrency`; a fixture with no core has to say who the core is.

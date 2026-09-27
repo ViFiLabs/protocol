@@ -183,6 +183,20 @@ contract UnlockCallbackAttacker is IUnlockCallback {
     }
 }
 
+/// @dev The adversary on the binding boundary: a core that reports whoever deployed it as its
+/// factory, which is exactly what an attacker naming their own `core_` would hand the hook.
+contract FakeCore {
+    address public immutable factory;
+
+    constructor(address _factory) {
+        factory = _factory;
+    }
+
+    function rentIndex(bytes32) external pure returns (uint256) {
+        return 0;
+    }
+}
+
 /// @notice The ssAMM hook, built on OpenZeppelin's `BaseCustomCurve`: its permissions,
 /// its one-shot pool binding, its reserve ledger, its `S_G` share ledger and its curve.
 /// @dev A fork test because the hook is deployed against the RENTED PoolManager at
@@ -198,12 +212,13 @@ contract ssAMMHookTest is ForkFixture {
     using CurrencyLibrary for V4Currency;
 
     /// @dev EVERY HOOK IN THIS SUITE IS DRIVEN WITHOUT A CORE, so each one is bound to the
-    /// fixture's stand-in as it is deployed. The hook asks the core for the rent accumulator on
+    /// fixture's stand-in as its pool is opened. The hook asks the core for the rent accumulator on
     /// every share change (`ssAMMHook.rentDebtOf`) and refuses while it has nobody to ask; the
-    /// stand-in answers zero, which is the truth for a pool with no fee history.
-    function _deployHookFor(uint256 a) internal override returns (ssAMMHook fresh) {
-        fresh = super._deployHookFor(a);
-        _bindToRentStub(fresh);
+    /// stand-in answers zero, which is the truth for a pool with no fee history. Binding follows
+    /// the initialize because the hook admits a binding only from its pool's initializer.
+    function _open(PoolKey memory poolKey_, uint160 sqrtPriceX96) internal {
+        IPoolManager(Addresses.POOL_MANAGER).initialize(poolKey_, sqrtPriceX96);
+        _bindToRentStub(ssAMMHook(address(poolKey_.hooks)));
     }
 
     ssAMMHook internal hook;
@@ -275,7 +290,7 @@ contract ssAMMHookTest is ForkFixture {
         id = key.toId();
         // The hook binds itself here, through its own `beforeInitialize`. There is no separate
         // registration call any more -- that is what makes the pool key and the hook one thing.
-        IPoolManager(Addresses.POOL_MANAGER).initialize(key, _parityPriceX96(ftIsCurrency0));
+        _open(key, _parityPriceX96(ftIsCurrency0));
 
         ft.mint(lp, 100 * FT_LEG);
         fundCNGN(lp, 100 * FIAT_LEG);
@@ -400,7 +415,7 @@ contract ssAMMHookTest is ForkFixture {
         (PoolKey memory probeKey, bool ftFirst) = _keyFor(probeHook, address(ft), address(probe), TICK_SPACING);
         probe.arm();
 
-        IPoolManager(Addresses.POOL_MANAGER).initialize(probeKey, _parityPriceX96(ftFirst));
+        _open(probeKey, _parityPriceX96(ftFirst));
 
         (uint256 s0, uint256 s1) = probeHook.wadScales();
         (uint256 expected0, uint256 expected1) = ftFirst ? (uint256(1), uint256(1e12)) : (uint256(1e12), 1);
@@ -596,21 +611,41 @@ contract ssAMMHookTest is ForkFixture {
         _viaCore(hook, abi.encodeCall(hook.addLiquidity, (_addParams(a0, 0, lp))));
     }
 
-    /// @dev A mined hook with no pool yet has a zero `PoolKey`, so the slot0 it reads is a pool
-    /// that cannot exist -- `currency0 == currency1` is refused by v4's own `initialize`. The
-    /// base names that rather than depositing into nothing.
-    function test_addLiquidity_revertsOnAnUninitializedPool() public {
-        ssAMMHook unopened = _deployHookFor(SSAMM_A);
-        (uint256 a0, uint256 a1) = _legs(FT_LEG, FIAT_LEG);
+    /// @dev Binding is anchored to the address that initialized the hook's pool, recorded by the
+    /// hook's own `beforeInitialize`, and never to anything the caller names. A stranger with a
+    /// fake core that reports the stranger as its factory cannot bind (`NotInitializer`); the
+    /// initializer can, once (`AlreadyBound` after).
+    function test_bindCurrency_admitsOnlyThePoolsInitializer() public {
+        ssAMMHook fresh = _deployHookFor(SSAMM_A);
+        (PoolKey memory freshKey, bool ftFirst) = _keyFor(fresh, address(ft), Addresses.CNGN, TICK_SPACING);
+        IPoolManager(Addresses.POOL_MANAGER).initialize(freshKey, _parityPriceX96(ftFirst));
+        assertEq(fresh.initializer(), address(this), "the pool's initializer is recorded");
 
-        vm.expectRevert(BaseCustomAccounting.PoolNotInitialized.selector);
-        _viaCore(unopened, abi.encodeCall(unopened.addLiquidity, (_addParams(a0, a1, lp))));
+        address stranger = makeAddr("stranger");
+        FakeCore fake = new FakeCore(stranger);
+        vm.prank(stranger);
+        vm.expectRevert(ssAMMHook.NotInitializer.selector);
+        fresh.bindCurrency(address(fake), bytes32(0));
+        assertEq(fresh.core(), address(0), "the stranger bound nothing");
+
+        fresh.bindCurrency(address(rentStub), bytes32(0));
+        assertEq(fresh.core(), address(rentStub), "the initializer binds");
+
+        vm.expectRevert(ssAMMHook.AlreadyBound.selector);
+        fresh.bindCurrency(address(rentStub), bytes32(0));
+    }
+
+    /// @dev A mined hook whose pool nobody has opened has no initializer, so nobody can bind it.
+    function test_bindCurrency_refusesAHookWhosePoolIsNotOpen() public {
+        ssAMMHook unopened = _deployHookFor(SSAMM_A);
+        vm.expectRevert(ssAMMHook.NotInitializer.selector);
+        unopened.bindCurrency(address(rentStub), bytes32(0));
     }
 
     /// @dev A hook no core has bound has a zero `core`, and no caller is the zero address, so it
     /// refuses every share change before it could skip a rent checkpoint it has nobody to ask for.
     function test_addLiquidity_revertsOnAnUnboundHook() public {
-        ssAMMHook unbound = super._deployHookFor(SSAMM_A);
+        ssAMMHook unbound = _deployHookFor(SSAMM_A);
         (uint256 a0, uint256 a1) = _legs(FT_LEG, FIAT_LEG);
 
         vm.prank(lp);
@@ -661,7 +696,7 @@ contract ssAMMHookTest is ForkFixture {
         FT counterLeg = new FT("Counter", "CTR", address(this));
         (PoolKey memory tinyKey,) = _keyFor(tinyHook, address(ft), address(counterLeg), TICK_SPACING);
         // Both legs 18 dp, so 1:1 by value IS 1:1 by raw units -- parity is exactly Q96.
-        IPoolManager(Addresses.POOL_MANAGER).initialize(tinyKey, uint160(uint256(1) << 96));
+        _open(tinyKey, uint160(uint256(1) << 96));
 
         // Balanced reserves make D exactly the WAD sum of the two legs (the fixture's own
         // closed form, see `_getAmountIn`'s NatSpec): 500 + 500 == MINIMUM_LIQUIDITY exactly,
@@ -1016,7 +1051,7 @@ contract ssAMMHookTest is ForkFixture {
     function test_swap_readsThisPoolsAmplification() public {
         ssAMMHook lowHook = _deployHookFor(SSAMM_A_LOW);
         (PoolKey memory lowKey, bool lowFtIsCurrency0) = _keyFor(lowHook, address(ft), Addresses.CNGN, TICK_SPACING);
-        IPoolManager(Addresses.POOL_MANAGER).initialize(lowKey, _parityPriceX96(lowFtIsCurrency0));
+        _open(lowKey, _parityPriceX96(lowFtIsCurrency0));
         _approve(lowHook, issuer, address(ft));
 
         _deposit(lp, FT_LEG, FIAT_LEG);
@@ -1136,7 +1171,7 @@ contract ssAMMHookTest is ForkFixture {
         ssAMMHook skewedHook = _deployHookFor(1);
         (PoolKey memory skewed, bool skewedFtIsCurrency0) =
             _keyFor(skewedHook, address(ft), Addresses.CNGN, TICK_SPACING);
-        IPoolManager(Addresses.POOL_MANAGER).initialize(skewed, _parityPriceX96(skewedFtIsCurrency0));
+        _open(skewed, _parityPriceX96(skewedFtIsCurrency0));
         _approve(skewedHook, lp, address(ft));
 
         uint256 ftReserve = 899_516000000000000000;
@@ -1316,7 +1351,7 @@ contract ssAMMHookTest is ForkFixture {
 
         mirrorHook = _deployHookFor(SSAMM_A);
         (mirrorKey,) = _keyFor(mirrorHook, address(mirror), Addresses.CNGN, TICK_SPACING);
-        IPoolManager(Addresses.POOL_MANAGER).initialize(mirrorKey, _parityPriceX96(mirrorFtIsCurrency0));
+        _open(mirrorKey, _parityPriceX96(mirrorFtIsCurrency0));
     }
 
     /// @dev A quantity given as (FT, fiat) mapped onto the fixture pool's currency order.
