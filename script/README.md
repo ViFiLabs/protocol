@@ -45,8 +45,7 @@ one more table.
 | 3 | Enrol AYC | `02_EnrollAYC.s.sol` | both | `ERC4626Adapter`, bound once and permanently |
 | 3a | zk oracle | `DeployOracleGate.s.sol` (once per chain), `RegisterOracle.s.sol` then `BindProofRequest.s.sol` (once per currency) | both | one `OracleGate` and its `OracleZk` per chain, Curator selector bindings, currency admission at its genesis rate, then its proof request |
 | 4 | Issuer leg | Makefile `mint-rwa-fiat` (testnet), the Issuer's exact approval of `VifiKeeper` | both | the rwaFiat step 5 seeds with |
-| 5 | Create currency | `03_CreateCurrency.s.sol` | both | FT, RT, both pools (ssAMM at its configured `tau`), vpAMM position, the Issuer's genesis Guarantor shares |
-| 6 | The router | `01_Router.s.sol` | both | `ViFiRouter`, the user round trip; nothing binds it |
+| 5 | Create currency | `03_CreateCurrency.s.sol` | both | FT, RT, all three pools (ssAMM at its configured `tau`, VARQ, vpAMM), vpAMM position, the Issuer's genesis Guarantor shares |
 | 7 | The lens | `04_Lens.s.sol` | both | `ViFiLens`, the named read layer over the live core |
 
 ## Prerequisites
@@ -271,14 +270,15 @@ make create-currency          KEEPER=<VifiKeeper> ORACLE_GATE=<OracleGate> CHAIN
 make create-currency          KEEPER=<VifiKeeper> ORACLE_GATE=<OracleGate> CHAIN_ID=84532
 ```
 
-Deploys `ssAMMHook` (at `[currency.ssamm] commitment_lock`, `tau`, D117) through the canonical
-CREATE2 proxy at its mined salt, then calls `keeper.createCurrency` with the registered
-`OracleGate`. That call registers the currency through the bound `ViFiFactory` and, in the same
-lock, seeds the genesis Guarantor leg (D116): it deploys the vFiat (the FT) and the RT, opens both
-pools, mints the vpAMM position itself (the core calls `PoolManager.modifyLiquidity` directly at
-salt `0`, full range, D109; there is no NFT), mints the Issuer's `W_F` of vFiat and draws the
-provision from the float, then pulls the Issuer's matching rwaFiat and deposits both for the
-Issuer's genesis Guarantor shares (step 4). The report records the gate and its `OracleZk`.
+Deploys `ssAMMHook` (at `[currency.ssamm] commitment_lock`, `tau`, D117) and `VARQHook` (D107,
+mined against the keeper's core) through the canonical CREATE2 proxy, each at its mined salt, then
+calls `keeper.createCurrency` with the registered `OracleGate`. That call registers the currency
+through the bound `ViFiFactory` and, in the same lock, seeds the genesis Guarantor leg (D116): it
+deploys the vFiat (the FT) and the RT, opens the three pools (ssAMM, VARQ, vpAMM), mints the vpAMM
+position itself (the core calls `PoolManager.modifyLiquidity` directly at salt `0`, full range,
+D109; there is no NFT), mints the Issuer's `W_F` of vFiat and draws the provision from the float,
+then pulls the Issuer's matching rwaFiat and deposits both for the Issuer's genesis Guarantor
+shares (step 4). The report records the gate and its `OracleZk`.
 `VifiKeeper.createCurrency` is the Curator's door (see Prerequisites).
 
 The gate must have admitted the currency, have its proof request bound, and not be stale for it. Registration counts as the first
@@ -288,27 +288,14 @@ Create the currency inside that window, or after the gate accepts a proof.
 The `-simulate` twin is the currency-file validator: it echoes every resolved value and runs
 `GenesisMath`'s refusals (a zero premium, an infeasible premium) before anything is deployed. Run
 it first. A float short of the provision reverts `DrawExceedsMax` here, in simulation, and an
-Issuer allowance short of the genesis rwa amount reverts `"issuer approval"` before the hook is
-deployed (`Deploy.previewSeedRwaAmount` mirrors `ViFiFactory.seedAmounts`'s formula; the currency
-has no `id` yet for `seedAmounts` itself to read).
+Issuer allowance short of the genesis rwa amount reverts `"issuer approval"` before either hook
+is deployed (`Deploy.previewSeedRwaAmount` mirrors `ViFiFactory.seedAmounts`'s formula; the
+currency has no `id` yet for `seedAmounts` itself to read).
 
 `KEEPER` and `ORACLE_GATE` are required; the factory is read off the keeper
 (`VifiKeeper.factory` is its own public immutable). `CURRENCY` selects
 `config/<CURRENCY>.config.toml` and defaults to `ngn`. The fiat leg must hold code, which is checked
 before the broadcast since no compiler checksums a TOML value. Both chains provision 100,000 USDC.
-
-## Step 6, the router
-
-```
-make deploy-router-simulate CORE=<MetaVifi> CHAIN_ID=84532
-make deploy-router          CORE=<MetaVifi> CHAIN_ID=84532
-```
-
-Deploys `ViFiRouter`. Nothing binds it: `expansion` and `contraction` are permissionless (D105) and
-the router is one `IVARQCallback` caller of them among any number, so it needs no role and can run
-any time after step 1. A currency created before it works with it. The routes are permissionless
-too: a test round trip is one `cast send` each way, with `minFiatOut` / `minUsdcOut` as the only
-caller-chosen bounds. Part 5 of the #214 stack removes the router in favour of the VARQ pool.
 
 ## Step 7, the read lens
 
@@ -359,26 +346,31 @@ nothing else is rewired.
 
 ## Post-deployment smoke test
 
-After a currency's book is seeded, exercise both routes once with a small amount and record the
-result in `deployments/<chainId>.md`'s round-trip table. It proves the router, the vpAMM and the
-ssAMM are wired for that currency, end to end.
+There is no ViFi router. A trade is a two-hop v4 path in one unlock, and any v4 router can walk
+it: USDC to fiat is the VARQ pool (`MetaVifi.currency(id).varqKey`, USDC to FT) then the ssAMM
+(`ssammKey`, FT to rwaFiat); fiat to USDC is the reverse. After a currency's book is seeded, send
+one small trade each way through the chain's stock Universal Router and record the result in
+`deployments/<chainId>.md`'s round-trip table. It proves the VARQ pool, the vpAMM and the ssAMM
+are wired for that currency, end to end.
 
-```
-RPC=<rpc-url>; OWNER=<signer>; ROUTER=<ViFiRouter>
-USDC=<the escrow asset>; RWA=<the currency's rwaFiat>; ID=<currency id>
-MAX=0xffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff
+- Approve Permit2 for USDC and the rwaFiat, then `Permit2.approve(token, UniversalRouter, ...)`.
+- Quote with the chain's `V4Quoter.quoteExactInput` over the same path, and pass the quote as
+  `amountOutMinimum`.
+- `UniversalRouter.execute` with one `V4_SWAP` whose actions are `[SETTLE, SWAP_EXACT_IN,
+  TAKE_ALL]` (or `[SWAP_EXACT_IN, SETTLE_ALL, TAKE_ALL]`). `test/UniversalRouter.t.sol` has the
+  exact encoding, including the four-field `ExactInputParams` the deployed router decodes.
 
-cast send $USDC  "approve(address,uint256)" $ROUTER $MAX --account vifi --rpc-url $RPC
-cast call $ROUTER "usdcToFiat(bytes32,uint256,uint256,address)(uint256)" $ID 500000000 0 $OWNER --from $OWNER --rpc-url $RPC   # reads fiatOut
-cast send $ROUTER "usdcToFiat(bytes32,uint256,uint256,address)" $ID 500000000 0 $OWNER --account vifi --rpc-url $RPC
-cast send $RWA   "approve(address,uint256)" $ROUTER $MAX --account vifi --rpc-url $RPC
-cast send $ROUTER "fiatToUsdc(bytes32,uint256,uint256,address)" $ID <fiatOut> 0 $OWNER --account vifi --rpc-url $RPC
-```
+Exact-in only for now: an exact-out swap through the VARQ pool reverts with the core's
+`ExactOutNotImplemented` (D106).
 
-`500000000` is 500 USDC at 6 dp and `0` is the output floor, which a real run replaces with a
-bound. The exit returns `500000000` less the ssAMM's and the exit's own rounding, one raw unit on
-the deployments here. The USDC approve is once per chain; each currency needs its own
-approval (its `rwaFiat`; the router pays the core the FT itself, in `varqCallback`).
+## Integrator notes
+
+- Settle first for a direct FT to USDC swap. `VARQHook` takes the swap's input out of the
+  PoolManager inside `beforeSwap`, before a swap-first router settles it. For FT the PoolManager
+  holds only the vpAMM's `Y_F` plus the ssAMM's FT, so a swap-first trade larger than that reverts.
+  Settling the FT by its explicit amount before the swap (v4 router `SETTLE` ahead of the swap
+  rather than `SETTLE_ALL` after it) has no such bound. The two-hop fiat to USDC route is
+  unaffected: its FT is the ssAMM hop's output, which the PoolManager already holds.
 
 ## Rented against mocked
 

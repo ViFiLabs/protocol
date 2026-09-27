@@ -15,7 +15,6 @@ import {VARQHook} from "src/hooks/VARQHook.sol";
 import {vpAMMHook} from "src/hooks/vpAMMHook.sol";
 import {ViFiFactory} from "src/ViFiFactory.sol";
 import {ViFiLens} from "src/ViFiLens.sol";
-import {ViFiRouter} from "src/ViFiRouter.sol";
 import {VifiGovernance} from "src/VifiGovernance.sol";
 import {VifiKeeper} from "src/VifiKeeper.sol";
 import {AirlockLib} from "src/lib/AirlockLib.sol";
@@ -661,7 +660,7 @@ library Deploy {
     /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
 
     /// @notice The currency construction path, bound to `meta`.
-    /// @dev NO `code.length` GUARD ON `meta`, unlike the router and adapter seams: the
+    /// @dev NO `code.length` GUARD ON `meta`, unlike the adapter seam: the
     /// constructor CALLS `meta_.poolManager()` to read the core's PoolManager rather than
     /// taking one of its own, so a codeless or wrong-shaped core reverts the construction
     /// on its own. The guard would be unreachable.
@@ -746,22 +745,6 @@ library Deploy {
     /// so a successful call has already proven the write.
     function bindFloatStrategy(MetaVifi meta, MetaVifiFloatStrategy strategy) internal {
         meta.setFloatStrategy(address(strategy));
-    }
-
-    /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
-    /*                          ViFiRouter                        */
-    /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
-
-    /// @notice The user round trip over `meta`'s permissionless doors (D105). Scaffolding until
-    /// part 5 of the #214 stack replaces it with the VARQ pool.
-    /// @dev THE CORE SUPPLIES THE POOLMANAGER, NOT THIS RECIPE. It is what the router unlocks,
-    /// and `MetaVifi`'s own immutable holds the same address, so reading it here is the one
-    /// source of truth rather than a second chain-resolved view that could disagree.
-    /// @dev NO `code.length` GUARD ON `meta`, for `factory`'s reason: the constructor calls
-    /// `meta.poolManager()` and reverts on a codeless contract. The guard belongs at the script
-    /// seam, where the argument is free.
-    function router(MetaVifi meta) internal returns (ViFiRouter) {
-        return new ViFiRouter(address(meta.poolManager()), address(meta));
     }
 
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
