@@ -6,8 +6,9 @@ import {stdToml} from "@forge-std/StdToml.sol";
 import {SafeCast} from "@openzeppelin/contracts/utils/math/SafeCast.sol";
 import {Addresses} from "src/utils/Addresses.sol";
 import {ERC4626Adapter} from "src/ayc/ERC4626Adapter.sol";
+import {GenesisMath} from "src/math/GenesisMath.sol";
 import {SUSDS_MAX_PREMIUM_BPS} from "src/ayc/SusdsAdapter.sol";
-import {MetaVifi} from "src/MetaVifi.sol";
+import {MetaVifi, USDC_TO_WAD} from "src/MetaVifi.sol";
 import {MetaVifiFloatStrategy} from "src/vault/MetaVifiFloatStrategy.sol";
 import {ssAMMHook} from "src/hooks/ssAMMHook.sol";
 import {vpAMMHook} from "src/hooks/vpAMMHook.sol";
@@ -17,8 +18,11 @@ import {ViFiRouter} from "src/ViFiRouter.sol";
 import {VifiGovernance} from "src/VifiGovernance.sol";
 import {VifiKeeper} from "src/VifiKeeper.sol";
 import {AirlockLib} from "src/lib/AirlockLib.sol";
+import {GuarantorLib} from "src/lib/GuarantorLib.sol";
+import {OtcLib} from "src/lib/OtcLib.sol";
 import {TerminationLib} from "src/lib/TerminationLib.sol";
 import {WaterfallLib} from "src/lib/WaterfallLib.sol";
+import {IERC20Metadata} from "@openzeppelin/contracts/token/ERC20/extensions/IERC20Metadata.sol";
 import {IPoolManager} from "v4-core/src/interfaces/IPoolManager.sol";
 import {Hooks} from "v4-core/src/libraries/Hooks.sol";
 
@@ -312,6 +316,28 @@ library Deploy {
         require(v >= 1 days, "commitment_lock");
     }
 
+    /// @notice The rwaFiat amount D116's genesis seed will pull from `p.issuer`, at rate `oR`,
+    /// mirroring `ViFiFactory.seedAmounts`'s formula before the currency exists for that function
+    /// to read an `id` off. Lets `03_CreateCurrency` check the Issuer's allowance of the keeper
+    /// before broadcasting the registration.
+    /// @dev `wF` IS RECOMPUTED FROM `p`, NOT READ BACK, for `seedAmounts`'s own reason: it is the
+    /// number `registerCurrency` is about to mint and keep, not a live re-derivation, so `oR`
+    /// should be the rate the registration itself will read (the gate's current rate for the
+    /// currency).
+    /// @dev THE SCALE IS READ LIVE OFF THE TOKEN, the same call `ssAMMHook.wadScales()` freezes at
+    /// `initialize` (`ssAMMHook.wadScale`'s own doc): `10 ** (18 - decimals())`. This agrees with
+    /// the frozen pair as long as `rwaFiat`'s `decimals()` does not change between this read and
+    /// registration, which `wadScale` already assumes.
+    function previewSeedRwaAmount(ViFiFactory.CurrencyParams memory p, uint256 oR)
+        internal
+        view
+        returns (uint256 rwaAmount)
+    {
+        uint256 wF = GenesisMath.construct(p.provision * USDC_TO_WAD, oR, p.premium, p.buffer).wF;
+        uint256 scale = 10 ** (18 - IERC20Metadata(p.rwaFiat).decimals());
+        rwaAmount = wF / scale;
+    }
+
     /// @notice The rwaFiat leg's ERC-20 metadata for whichever VFE `toml` describes, from the
     /// currency-global `[currency.rwaFiat]` table.
     /// @dev READ BY THE TESTNET MOCK DEPLOYS, so the mock's name, symbol and width come from the
@@ -404,7 +430,7 @@ library Deploy {
         require(network.poolManager.code.length > 0, "poolmanager");
     }
 
-    /// @notice The three delegatecalled libraries `MetaVifi`'s bytecode carries a link-time
+    /// @notice The five delegatecalled libraries `MetaVifi`'s bytecode carries a link-time
     /// address for.
     /// @dev THE ONE GUARD THAT CATCHES A SILENT MISLINK, and the reason it is worth the
     /// bytes. `foundry.toml` explains that a `libraries = [...]` pin (or a `--libraries`
@@ -426,6 +452,8 @@ library Deploy {
         require(address(AirlockLib).code.length > 0, "airlocklib");
         require(address(WaterfallLib).code.length > 0, "waterfalllib");
         require(address(TerminationLib).code.length > 0, "terminationlib");
+        require(address(OtcLib).code.length > 0, "otclib");
+        require(address(GuarantorLib).code.length > 0, "guarantorlib");
     }
 
     /// @notice The Yearn `TokenizedStrategy` singleton the float strategy delegatecalls.
@@ -456,7 +484,7 @@ library Deploy {
     /// @dev `address(SomeLibrary)` is the ONLY way to observe this. The value is patched into
     /// the caller's own creation code at link time, so taking the address here makes the
     /// consuming script carry a link reference of its own — which is exactly what forces
-    /// forge to place all three even on a run that only prints them. Wrapped as functions so
+    /// forge to place all five even on a run that only prints them. Wrapped as functions so
     /// a script never has to import the libraries it does not otherwise touch.
     function airlockLib() internal pure returns (address) {
         return address(AirlockLib);
@@ -468,6 +496,14 @@ library Deploy {
 
     function terminationLib() internal pure returns (address) {
         return address(TerminationLib);
+    }
+
+    function otcLib() internal pure returns (address) {
+        return address(OtcLib);
+    }
+
+    function guarantorLib() internal pure returns (address) {
+        return address(GuarantorLib);
     }
 
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
