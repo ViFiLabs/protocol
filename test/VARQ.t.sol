@@ -12,7 +12,9 @@ import {ssAMMHook} from "src/hooks/ssAMMHook.sol";
 import {ERC4626Adapter} from "src/ayc/ERC4626Adapter.sol";
 import {GenesisMath} from "src/math/GenesisMath.sol";
 import {VARQLib} from "src/lib/VARQLib.sol";
+import {MetaVifiFloatStrategy} from "src/vault/MetaVifiFloatStrategy.sol";
 import {IRateSource} from "src/interfaces/IRateSource.sol";
+import {IStrategy} from "@yearn/interfaces/IStrategy.sol";
 import {Vm} from "@forge-std/Vm.sol";
 import {IUnlockCallback} from "v4-core/src/interfaces/callback/IUnlockCallback.sol";
 import {PoolKey} from "v4-core/src/types/PoolKey.sol";
@@ -55,6 +57,23 @@ contract CallbackCaller is TestSwapper {
             return;
         }
         IERC20(wrongToken == address(0) ? token : wrongToken).transfer(address(core), amountOwed - shortBy);
+    }
+}
+
+/// @notice Pays the core by depositing into the float strategy instead of transferring: the
+/// strategy's `putFloat` would raise the core's USDC balance by exactly what is owed, while
+/// booking those dollars to `aU` behind the payer's vault shares. The guard must refuse it.
+contract DepositPayer is TestSwapper {
+    IStrategy internal strat;
+
+    constructor(address poolManager_, address core_, IStrategy strat_) TestSwapper(poolManager_, core_) {
+        strat = strat_;
+    }
+
+    function varqCallback(bytes32, address token, uint256 amountOwed, bytes calldata) external override {
+        require(msg.sender == address(core), "DepositPayer: not the core");
+        IERC20(token).approve(address(strat), amountOwed);
+        strat.deposit(amountOwed, address(this));
     }
 }
 
@@ -639,5 +658,67 @@ contract VARQTest is ForkFixture {
         h.swapFForRExactOut(rOut, fIn - 1);
 
         assertEq(h.swapFForRExactOut(rOut, fIn), fIn, "exactly the ceiling passes");
+    }
+}
+
+/// @notice D105's payment check cannot be satisfied by routing the payment into the float:
+/// `putFloat` shares the swap's transient reentrancy guard, so a callback that deposits into the
+/// float strategy reverts instead of buying FT with dollars booked to `aU`.
+contract VARQFloatReentryTest is ForkFixture {
+    MetaVifi internal core;
+    ViFiFactory internal factory;
+    IStrategy internal strategy;
+    bytes32 internal id;
+
+    function setUp() public override {
+        super.setUp();
+        address rs = _gateFor("NGN");
+        core = _deployGovernedCore(RR_MAX);
+        strategy = IStrategy(address(new MetaVifiFloatStrategy(core)));
+        core.setFloatStrategy(address(strategy));
+        factory = _deployFactory(core);
+        core.setFactory(address(factory));
+        _deployKeeper(core, factory);
+        fundUSDC(lp, 200_000e6);
+        vm.startPrank(lp);
+        IERC20(Addresses.USDC).approve(address(strategy), 200_000e6);
+        strategy.deposit(200_000e6, lp);
+        vm.stopPrank();
+        ssAMMHook hook = _deployHookFor(1_000);
+        id = keeper.createCurrency(
+            ViFiFactory.CurrencyParams({
+                currencyName: "NGN",
+                rwaFiat: Addresses.CNGN,
+                rateSource: rs,
+                issuer: issuer,
+                provision: 100_000e6,
+                premium: 66650670505745287797,
+                buffer: 0.5e18,
+                gamma: GAMMA,
+                thetaMin: THETA_MIN,
+                alphaBps: ALPHA_BPS,
+                ssammA: 1_000,
+                ssammFee: 0,
+                ssammHook: address(hook),
+                vpammFee: 0,
+                vpammTickSpacing: 60
+            })
+        );
+    }
+
+    function test_expansion_callbackCannotPayThroughTheFloat() public {
+        DepositPayer payer = new DepositPayer(Addresses.POOL_MANAGER, address(core), strategy);
+        fundUSDC(address(payer), 1_000e6);
+        vm.expectRevert(ReentrancyGuardTransient.ReentrancyGuardReentrantCall.selector);
+        payer.expand(id, -int256(1_000e6), address(payer));
+    }
+
+    /// @dev Not vacuous: the same deposit outside a swap is an ordinary float deposit.
+    function test_floatDeposit_stillWorksOutsideASwap() public {
+        fundUSDC(address(this), 1_000e6);
+        IERC20(Addresses.USDC).approve(address(strategy), 1_000e6);
+        uint256 aUBefore = core.aU();
+        strategy.deposit(1_000e6, address(this));
+        assertEq(core.aU(), aUBefore + 1_000e6, "the float booked it");
     }
 }

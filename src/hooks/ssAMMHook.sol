@@ -312,7 +312,8 @@ contract ssAMMHook is BaseCustomCurve {
     /// `transferFrom` runs code cannot re-enter a liquidity door: every liquidity entry admits only
     /// the core, the core admits its liquidity doors only from the bound VifiKeeper, and every
     /// VifiKeeper entry opens a lock of its own, which reverts `AlreadyUnlocked` inside the one this
-    /// transfer runs in (`v4-core/src/PoolManager.sol:105`).
+    /// transfer runs in (`v4-core/src/PoolManager.sol:105`). The core's shared `nonReentrant` guard
+    /// on `addLiquidity`, `removeLiquidity` and `claimBook` refuses the same re-entry again.
     /// @dev IT CAN STILL SWAP THIS POOL. While the keeper's lock is open, any contract may call
     /// `PoolManager.swap` without a lock of its own, so a hostile leg can swap the ssAMM between
     /// `_getAmountIn` (reserves already written) and here (shares not yet credited). That moves no

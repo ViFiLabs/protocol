@@ -1316,7 +1316,11 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
     }
 
     /// @notice Pulls USDC from the float strategy into the float.
-    function putFloat(uint256 amount) external onlyFloatStrategy whenNotPausedGlobally {
+    /// @dev `nonReentrant`, WITH EVERY OTHER DOOR THAT MOVES THE CORE'S USDC OR FT BALANCE. A swap's
+    /// payment check reads the core's own balance around `varqCallback`, so a callback that
+    /// deposited into the float strategy would raise that balance through here and pay for the
+    /// swap with dollars booked to `aU`. The shared transient guard refuses it.
+    function putFloat(uint256 amount) external nonReentrant onlyFloatStrategy whenNotPausedGlobally {
         aU += amount;
         usdc.safeTransferFrom(msg.sender, address(this), amount);
     }
@@ -1343,7 +1347,7 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
     /// to go but a currency's escrow -- canon's impairment waterfall, which this path
     /// deliberately does not reach into. The float can draw `maxDraw()` when nothing is
     /// deployed, and `maxDraw() - 1` when everything is.
-    function drawFloat(uint256 amount) external onlyFloatStrategy whenNotPausedGlobally {
+    function drawFloat(uint256 amount) external nonReentrant onlyFloatStrategy whenNotPausedGlobally {
         uint256 max = maxDraw();
         if (amount > max) revert DrawExceedsMax(amount, max);
 
@@ -1680,7 +1684,7 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
     /// `rr` term is computed off the entry the door already resolved rather than through the
     /// public getter -- the same number, since `rr(id)`'s only other work is the `_currency`
     /// lookup this door has already paid for.
-    function convertExcessHeadroom(bytes32 id) external notTerminated(id) returns (uint256 e) {
+    function convertExcessHeadroom(bytes32 id) external nonReentrant notTerminated(id) returns (uint256 e) {
         return AirlockLib.convertExcessHeadroom(_currency(id), rrMax);
     }
 
@@ -2236,7 +2240,12 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
     /// @param id The terminated VFE to claim against.
     /// @param fiatAmount The vFiat to burn, WAD.
     /// @return usdcOut The dollars paid, USDC 6 dp, floored with the residue protocol-side.
-    function claimFiat(bytes32 id, uint256 fiatAmount) external whenTerminated(id) returns (uint256 usdcOut) {
+    function claimFiat(bytes32 id, uint256 fiatAmount)
+        external
+        nonReentrant
+        whenTerminated(id)
+        returns (uint256 usdcOut)
+    {
         usdcOut = TerminationLib.claimFiat(currencies, id, fiatAmount);
         // The dollars may be at the venue rather than idle, so the payout is funded the way
         // `drawFloat` funds its own: top up out of the AYC position and book the round-trip friction
@@ -2260,7 +2269,7 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
     /// @param id The currency whose G-book the rent accrued in.
     /// @param holder The Guarantor to pay.
     /// @return usdcOut The dollars paid, USDC 6 dp.
-    function claimRent(bytes32 id, address holder) external whenNotPaused(id) returns (uint256 usdcOut) {
+    function claimRent(bytes32 id, address holder) external nonReentrant whenNotPaused(id) returns (uint256 usdcOut) {
         usdcOut = TerminationLib.claimRent(currencies, id, holder);
         _bookFriction(_fund(usdcOut));
         usdc.safeTransfer(holder, usdcOut);
@@ -2273,6 +2282,8 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
     /// onto this contract, names that caller as `owner` and calls this inside its lock;
     /// `VifiKeeper.createCurrency` calls it with the Issuer as owner, spending the `W_F` that
     /// `registerCurrency` kept here (D116). The keeper is the address `setKeeper` bound (D112).
+    /// @dev `nonReentrant` WITH EVERY OTHER DOOR THAT MOVES THE CORE'S FT OR rwaFiat BALANCE, since
+    /// the hook pulls both legs from this contract.
     /// @dev It refuses a terminated currency (`CurrencyTerminated`, checked in the library) and is
     /// NOT pause-gated: a deposit adds depth and moves no custodied dollar out.
     /// @dev The body is `GuarantorLib.addLiquidity`, this contract's own logic linked as an
@@ -2285,6 +2296,7 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
     /// @return shares The shares minted to `owner`.
     function addLiquidity(bytes32 id, address owner, uint256 ftAmount, uint256 fiatAmount, uint256 minShares)
         external
+        nonReentrant
         onlyKeeper
         returns (uint256 shares)
     {
@@ -2311,7 +2323,7 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
     /// @notice Canon's release (`core-maths.md:515`): pays `owner` the pro-rata slice of both ssAMM
     /// reserves their pending shares own, once `tau` has run. The hook pays `owner` directly.
     /// @dev IT ADMITS ONLY THE BOUND KEEPER, with no pause or lifecycle gate, for
-    /// `requestRemoveLiquidity`'s reason.
+    /// `requestRemoveLiquidity`'s reason. `nonReentrant` with the other balance-moving doors.
     /// @param id The currency whose G-book the shares are in.
     /// @param owner The Guarantor being paid.
     /// @param minFt The least FT the payout may carry, WAD.
@@ -2320,6 +2332,7 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
     /// @return fiatOut The rwaFiat paid.
     function removeLiquidity(bytes32 id, address owner, uint256 minFt, uint256 minFiat)
         external
+        nonReentrant
         onlyKeeper
         returns (uint256 ftOut, uint256 fiatOut)
     {
@@ -2334,7 +2347,12 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
     /// @param owner The Guarantor being paid.
     /// @return ftOut The FT paid, WAD.
     /// @return fiatOut The rwaFiat paid.
-    function claimBook(bytes32 id, address owner) external onlyKeeper returns (uint256 ftOut, uint256 fiatOut) {
+    function claimBook(bytes32 id, address owner)
+        external
+        nonReentrant
+        onlyKeeper
+        returns (uint256 ftOut, uint256 fiatOut)
+    {
         return GuarantorLib.claimBook(currencies, id, owner);
     }
 
