@@ -206,6 +206,8 @@ contract ViFiLensTest is ForkFixture {
         vm.snapshotGasLastCall("ViFiLens.dMark");
         lens.rr(ccy);
         vm.snapshotGasLastCall("ViFiLens.rr");
+        lens.lambda(ccy);
+        vm.snapshotGasLastCall("ViFiLens.lambda");
         lens.isPausedGlobal();
         vm.snapshotGasLastCall("ViFiLens.isPausedGlobal");
         lens.isPaused(ccy);
