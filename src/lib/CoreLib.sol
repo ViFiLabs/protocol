@@ -321,7 +321,7 @@ library CoreLib {
 
     /// @dev The vpAMM's own reserves for a registered currency, WAD -- `(X_R, Y_F)`, the
     /// raw amounts `contraction`'s quadratic needs, not the ratio `rho(id)` reports. Principal
-    /// only: the fee-growth checkpoints `_positionAmounts` returns are dropped here, which is
+    /// only: the fee-growth checkpoints `positionAmounts` returns are dropped here, which is
     /// the whole of the difference between this and what `_marks` asks the same read for, and
     /// the reason three callers do not carry an eight-value tuple to ignore six of it.
     function reserves(IPoolManager poolManager, MetaVifi.Currency storage c)
@@ -380,7 +380,7 @@ library CoreLib {
     /// @dev THREE OF THOSE FIVE NOW LIVE IN `vpAMMLib`, WHICH CARRIES ITS OWN COPY OF THIS. The
     /// mint, the push and the pull are DELEGATECALLed for EIP-170 headroom, and a delegatecalled
     /// library cannot read `poolManager` -- an immutable baked into this contract's bytecode --
-    /// so its copy takes the manager as an argument. That leaves `_positionAmounts` as this
+    /// so its copy takes the manager as an argument. That leaves `positionAmounts` as this
     /// copy's only consumer, which is what lets `via_ir` fold the two and is most of why the seam
     /// paid. The one-answer rule above now binds across BOTH files: a change here is a change
     /// there.
