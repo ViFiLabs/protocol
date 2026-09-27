@@ -13,6 +13,7 @@ import {GenesisMath} from "src/math/GenesisMath.sol";
 import {MetaVifi, USDC_TO_WAD} from "src/MetaVifi.sol";
 import {ssAMMHook, SSAMM_MIN_COMMITMENT_LOCK} from "src/hooks/ssAMMHook.sol";
 import {IOracleGate} from "src/interfaces/IOracleGate.sol";
+import {VARQHook} from "src/hooks/VARQHook.sol";
 import {vpAMMHook} from "src/hooks/vpAMMHook.sol";
 import {IRateSource} from "src/interfaces/IRateSource.sol";
 import {Errors} from "src/utils/Errors.sol";
@@ -40,6 +41,7 @@ contract ViFiFactory {
         uint256 ssammA; // A^ss
         uint256 ssammFee; // f^ss
         address ssammHook; // the caller-mined ssAMMHook this currency's ssAMM binds to
+        address varqHook; // the caller-mined VARQHook this currency's VARQ pool binds to (D107)
         uint24 vpammFee;
         int24 vpammTickSpacing;
     }
@@ -67,6 +69,10 @@ contract ViFiFactory {
     /// @notice The vpAMM door was built for a different core, so it would refuse this core's
     /// genesis depth and every vpAMM swap.
     error vpAMMHookCoreMismatch(address hook, address hookCore, address core);
+    /// @notice The VARQ hook was built for a core other than this factory's.
+    error VARQHookCoreMismatch(address hook, address hookCore, address core);
+    /// @notice The VARQ hook was built for a USDC other than the core's.
+    error VARQHookUsdcMismatch(address hook, address hookUsdc, address usdc);
 
     uint256 internal constant Q192 = 1 << 192;
     uint256 internal constant FT_UNIT = 1e18; // one whole FT; FT is 18 dp
@@ -135,6 +141,15 @@ contract ViFiFactory {
             | Hooks.BEFORE_SWAP_FLAG | Hooks.BEFORE_SWAP_RETURNS_DELTA_FLAG
     );
 
+    // The four bits `VARQHook.getHookPermissions` declares: beforeInitialize (bind the pool),
+    // beforeAddLiquidity (refuse tick liquidity), beforeSwap and beforeSwapReturnDelta (run
+    // expansion or contraction and return the trade). Exact equality, for the reason given on
+    // `SSAMM_HOOK_FLAGS` above.
+    uint160 internal constant VARQ_HOOK_FLAGS = uint160(
+        Hooks.BEFORE_INITIALIZE_FLAG | Hooks.BEFORE_ADD_LIQUIDITY_FLAG | Hooks.BEFORE_SWAP_FLAG
+            | Hooks.BEFORE_SWAP_RETURNS_DELTA_FLAG
+    );
+
     // The four bits `vpAMMHook.getHookPermissions` declares (D108): beforeInitialize admits this
     // factory alone, beforeAddLiquidity and beforeSwap admit the core alone, and beforeDonate
     // refuses everyone. Exact equality, for the reason given on `SSAMM_HOOK_FLAGS` above.
@@ -143,7 +158,14 @@ contract ViFiFactory {
             | Hooks.BEFORE_DONATE_FLAG
     );
 
-    MetaVifi internal immutable meta;
+    // The VARQ pool key's inert fields. Canon's gamma is charged inside expansion and
+    // contraction, so the pool fee is zero, and the pool holds no tick liquidity to quantise.
+    uint24 internal constant VARQ_POOL_FEE = 0;
+    int24 internal constant VARQ_TICK_SPACING = 1;
+
+    /// @notice The core this factory registers into. Public so a deploy script can mine a
+    /// `VARQHook`, whose constructor names the core, from the factory address alone.
+    MetaVifi public immutable meta;
     IPoolManager internal immutable poolManager;
 
     /// @notice The fee-rate ceiling this deployment admits at registration, WAD, at or under the
@@ -161,7 +183,7 @@ contract ViFiFactory {
     /// @dev The PoolManager is read off `MetaVifi` rather than passed in again, so the
     /// factory cannot be pointed at one the core does not use — a pool opened on a
     /// different PoolManager would be invisible to navL().
-    /// @dev THE CONSTRUCTOR TAKES NO ssAMM HOOK, because EACH SERVES ONE POOL. `BaseCustomAccounting`
+    /// @dev THE CONSTRUCTOR TAKES NO ssAMM OR VARQ HOOK, because EACH SERVES ONE POOL. `BaseCustomAccounting`
     /// stores ONE `PoolKey` and binds it one-shot (`BaseCustomAccounting.sol:105`, `:318-326`),
     /// so a hook serves exactly one pool and a factory-wide immutable could only ever open one
     /// currency. The hook is per-currency input instead (`CurrencyParams.ssammHook`), mined
@@ -268,6 +290,8 @@ contract ViFiFactory {
         if (p.gamma > i_maxGamma) revert FeeRateOutOfRange(p.gamma);
         if (p.alphaBps > MAX_ALPHA_BPS) revert AlphaShareOutOfRange(p.alphaBps);
         _checkHookPermissions(p.ssammHook, SSAMM_HOOK_FLAGS);
+        _checkHookPermissions(p.varqHook, VARQ_HOOK_FLAGS);
+        _checkVARQHookCore(p.varqHook);
         uint256 tau = ssAMMHook(p.ssammHook).commitmentLock();
         // The floor is this build's constant, never read off the hook: a hook reporting its own
         // floor could report any floor.
@@ -285,9 +309,9 @@ contract ViFiFactory {
         // The registration is assembled in the memory struct it is handed, never in separate
         // `ft` / `rt` / key locals: the optimizer-off, `viaIR`-off build `forge coverage` compiles
         // with runs the `new FT`/`new RT` constructor-argument encoder as inline assembly, and it
-        // is one slot too deep with both tokens, both pool keys and `p` live at once. Writing each
-        // value into `c` as it is produced releases the stack slot. The fields left unset --
-        // the six ledgers, `terminated` and `lockedD` -- default to zero/false, which is
+        // is one slot too deep with both tokens, the pool keys and `p` live at once. Writing each
+        // value into `c` as it is produced releases the stack slot. The fields left unset -- the
+        // six ledgers, `terminated` and `lockedD` -- default to zero/false, which is
         // what a literal would have written: `MetaVifi` is their only writer (it mints the
         // position, draws the whole provision out of the float and fills them from what the
         // settlement took), and a newborn currency is not a terminated one.
@@ -300,6 +324,7 @@ contract ViFiFactory {
 
         c.ssammKey = _openssAMM(p, address(c.ft));
         (c.vpammKey, c.ftIsCurrency0) = _openvpAMM(p, address(c.ft), address(c.rt));
+        c.varqKey = _openVARQ(p.varqHook, address(c.ft), oR);
 
         c.rateSource = IRateSource(p.rateSource);
         c.rwaFiat = p.rwaFiat;
@@ -311,6 +336,7 @@ contract ViFiFactory {
         c.alphaBps = p.alphaBps;
         c.genesisOr = oR;
 
+        VARQHook(p.varqHook).bind(id);
         // THE HOOK LEARNS ITS CORE AND ITS ID HERE, BEFORE ANY SHARE CAN MOVE. It holds canon's
         // per-holder rent debt `d_i` and checkpoints it whenever a balance changes, which it can
         // only do against the core's accumulator -- so a hook that is deployed but unbound refuses
@@ -323,7 +349,7 @@ contract ViFiFactory {
     }
 
     /// @dev Sends the registration to the core. Split out so `createCurrency`'s frame is not
-    /// holding the tokens, both pool keys and the genesis while the call's arguments are
+    /// holding the tokens, the three pool keys and the genesis while the call's arguments are
     /// ABI-encoded: in the optimizer-off, `viaIR`-off build `forge coverage` compiles with, that
     /// encoder is inline assembly and needs stack headroom `createCurrency` does not have.
     function _register(bytes32 id, MetaVifi.Currency memory c, GenesisMath.Genesis memory g, uint256 thetaMin) private {
@@ -418,6 +444,37 @@ contract ViFiFactory {
         poolManager.initialize(key, _sqrtPriceX96(p.premium, ftIsCurrency0));
     }
 
+    /// @dev The VARQ hook names its core and USDC in its constructor, so a hook mined for another
+    /// deployment has the right bits and still the wrong books. This mirrors the door's check in the
+    /// constructor: the hook must name this factory's core and the core's USDC.
+    function _checkVARQHookCore(address varqHook) internal view {
+        address hookCore = address(VARQHook(varqHook).metaVifi());
+        if (hookCore != address(meta)) revert VARQHookCoreMismatch(varqHook, hookCore, address(meta));
+        address hookUsdc = address(VARQHook(varqHook).usdc());
+        address coreUsdc = address(meta.usdc());
+        if (hookUsdc != coreUsdc) revert VARQHookUsdcMismatch(varqHook, hookUsdc, coreUsdc);
+    }
+
+    /// @dev The VARQ pool (D107): USDC against the FT, fee 0, no liquidity, priced by `varqHook`,
+    /// which runs expansion or contraction on every swap. Coin order is discovered from the two
+    /// addresses, as on the other two pools. `initialize` runs the hook's `beforeInitialize`,
+    /// which binds this key and refuses a second one.
+    /// @dev THE OPENING PRICE IS COSMETIC. The pool holds no liquidity and the hook prices every
+    /// swap, so the price is never read. It is value parity at the genesis `O_R` (one USDC for
+    /// `O_R` FT, in raw units `O_R / 1e6` FT per USDC unit) so an explorer shows a sane quote, and
+    /// it sits well inside v4's sqrt price bounds for any `O_R` a feed can print.
+    function _openVARQ(address varqHook, address ft, uint256 oR) internal returns (PoolKey memory key) {
+        address usdc = address(meta.usdc());
+        bool usdcIsCurrency0 = usdc < ft;
+        (V4Currency c0, V4Currency c1) = usdcIsCurrency0
+            ? (V4Currency.wrap(usdc), V4Currency.wrap(ft))
+            : (V4Currency.wrap(ft), V4Currency.wrap(usdc));
+        key = PoolKey({
+            currency0: c0, currency1: c1, fee: VARQ_POOL_FEE, tickSpacing: VARQ_TICK_SPACING, hooks: IHooks(varqHook)
+        });
+        poolManager.initialize(key, usdcIsCurrency0 ? _sqrtRatioX96(oR, 1e6) : _sqrtRatioX96(1e6, oR));
+    }
+
     /// @dev A WAD rate as a v4 sqrt price. v4 encodes price as amount1/amount0 in RAW token
     /// units; FT and RT are both 18 dp, so the raw ratio IS the real one and no decimal
     /// correction is needed. Which way up it goes is the whole content of `ftIsCurrency0`:
@@ -490,7 +547,7 @@ contract ViFiFactory {
     /// replacement for the trust the factory-wide immutable used to carry. A v4 hook declares
     /// nothing to the PoolManager: its permissions ARE the bottom 14 bits of its address,
     /// which is why one has to be deployed at a mined CREATE2 salt. So this reads the
-    /// address, exactly as v4 will, and refuses anything but `SSAMM_HOOK_FLAGS`.
+    /// address, exactly as v4 will, and refuses anything but the set named for that hook.
     /// @dev Zero is refused by the same line and needs no guard of its own: `address(0)` masks
     /// to no flags at all, and it is the misconfiguration that most needs naming — a `PoolKey`
     /// with no hook is not an error to v4 but a perfectly valid VANILLA pool, so without this

@@ -329,6 +329,7 @@ contract TerminationTest is ForkFixture {
                 ssammA: SSAMM_A,
                 ssammFee: 0,
                 ssammHook: address(hook),
+                varqHook: address(_deployVARQHookFor()),
                 vpammFee: 0,
                 vpammTickSpacing: VPAMM_TICK_SPACING
             })
@@ -1611,6 +1612,7 @@ contract TerminationTest is ForkFixture {
                 ssammA: SSAMM_A,
                 ssammFee: 0,
                 ssammHook: address(hook),
+                varqHook: address(_deployVARQHookFor()),
                 vpammFee: 0,
                 vpammTickSpacing: VPAMM_TICK_SPACING
             })
@@ -2136,7 +2138,7 @@ contract TerminationTest is ForkFixture {
         bytes32 id = _terminated();
         fundUSDC(address(router), MINT_IN);
 
-        vm.expectRevert(abi.encodeWithSelector(MetaVifi.CurrencyTerminated.selector, id));
+        vm.expectRevert(_viaVARQ(meta, id, abi.encodeWithSelector(MetaVifi.CurrencyTerminated.selector, id)));
         router.expansion(id, MINT_IN, address(this));
     }
 
@@ -2149,7 +2151,7 @@ contract TerminationTest is ForkFixture {
         bytes32 id = _terminated();
         deal(address(meta.currency(id).ft), address(router), 1e18);
 
-        vm.expectRevert(abi.encodeWithSelector(MetaVifi.CurrencyTerminated.selector, id));
+        vm.expectRevert(_viaVARQ(meta, id, abi.encodeWithSelector(MetaVifi.CurrencyTerminated.selector, id)));
         router.contraction(id, 1e18, address(this));
     }
 

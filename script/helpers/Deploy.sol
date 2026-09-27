@@ -11,6 +11,7 @@ import {SUSDS_MAX_PREMIUM_BPS} from "src/ayc/SusdsAdapter.sol";
 import {MetaVifi, USDC_TO_WAD} from "src/MetaVifi.sol";
 import {MetaVifiFloatStrategy} from "src/vault/MetaVifiFloatStrategy.sol";
 import {ssAMMHook, SSAMM_MIN_COMMITMENT_LOCK} from "src/hooks/ssAMMHook.sol";
+import {VARQHook} from "src/hooks/VARQHook.sol";
 import {vpAMMHook} from "src/hooks/vpAMMHook.sol";
 import {ViFiFactory} from "src/ViFiFactory.sol";
 import {ViFiLens} from "src/ViFiLens.sol";
@@ -23,6 +24,7 @@ import {OtcLib} from "src/lib/OtcLib.sol";
 import {TerminationLib} from "src/lib/TerminationLib.sol";
 import {VARQLib} from "src/lib/VARQLib.sol";
 import {WaterfallLib} from "src/lib/WaterfallLib.sol";
+import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {IERC20Metadata} from "@openzeppelin/contracts/token/ERC20/extensions/IERC20Metadata.sol";
 import {IPoolManager} from "v4-core/src/interfaces/IPoolManager.sol";
 import {Hooks} from "v4-core/src/libraries/Hooks.sol";
@@ -88,6 +90,13 @@ library Deploy {
     uint160 internal constant VPAMM_HOOK_FLAGS = uint160(
         Hooks.BEFORE_INITIALIZE_FLAG | Hooks.BEFORE_ADD_LIQUIDITY_FLAG | Hooks.BEFORE_SWAP_FLAG
             | Hooks.BEFORE_DONATE_FLAG
+    );
+
+    /// @notice The four permission bits `VARQHook` declares, restated for the mine for the same
+    /// reason as `SSAMM_HOOK_FLAGS`.
+    uint160 internal constant VARQ_HOOK_FLAGS = uint160(
+        Hooks.BEFORE_INITIALIZE_FLAG | Hooks.BEFORE_ADD_LIQUIDITY_FLAG | Hooks.BEFORE_SWAP_FLAG
+            | Hooks.BEFORE_SWAP_RETURNS_DELTA_FLAG
     );
 
     /// @dev Iterations one `minessAMMHook` call may spend before giving up. Ten times the
@@ -267,13 +276,16 @@ library Deploy {
     /// the two addresses a deploy produces rather than reads.
     /// @dev CURRENCY-AGNOSTIC: every currency file shares one schema (`[currency]` and its
     /// subtables), so one resolver serves NGN and any sibling `config/<xxx>.config.toml`.
-    /// @dev `rateSource` is a registered OracleGate and `ssammHook` is deployed at a mined
-    /// salt. The rwaFiat leg and premium come from the `[currency.<chainId>]` table.
-    function resolveCurrency(string memory toml, uint256 chainId, address rateSource_, address ssammHook_)
-        internal
-        view
-        returns (ViFiFactory.CurrencyParams memory p)
-    {
+    /// @dev `rateSource` is a registered OracleGate, and `ssammHook` and `varqHook` are each
+    /// deployed at a mined salt. The rwaFiat leg and premium come from the `[currency.<chainId>]`
+    /// table.
+    function resolveCurrency(
+        string memory toml,
+        uint256 chainId,
+        address rateSource_,
+        address ssammHook_,
+        address varqHook_
+    ) internal view returns (ViFiFactory.CurrencyParams memory p) {
         string memory chain = _currencyChainTable(toml, chainId);
         p.currencyName = toml.readString(".currency.currency_name");
         p.rwaFiat = toml.readAddress(string.concat(chain, ".rwa"));
@@ -294,6 +306,7 @@ library Deploy {
         p.ssammA = _tolerantUint(toml, ".currency.ssamm.amplification");
         p.ssammFee = _tolerantUint(toml, ".currency.ssamm.fee");
         p.ssammHook = ssammHook_;
+        p.varqHook = varqHook_;
         p.vpammFee = uint24(_tolerantUint(toml, ".currency.vpamm.fee"));
         p.vpammTickSpacing = int24(toml.readInt(".currency.vpamm.tick_spacing"));
 
@@ -873,6 +886,49 @@ library Deploy {
         (bool ok, bytes memory ret) = Addresses.CREATE2_PROXY.call(abi.encodePacked(salt, initcode));
         require(ok && ret.length == 20, "create2 proxy");
         return ssAMMHook(address(bytes20(ret)));
+    }
+
+    /// @notice Searches for a CREATE2 salt at which `VARQHook(poolManager, core, usdc)` lands on
+    /// an address whose bottom 14 bits are exactly `VARQ_HOOK_FLAGS`.
+    /// @dev `minessAMMHook`'s shape and reasoning: `deployer` is whoever really sends the create,
+    /// and `startSalt` resumes a previous mine so repeated mines stay linear. The three constructor
+    /// arguments are part of the hashed initcode, so a salt mined for one core is worthless for
+    /// another.
+    function mineVARQHook(address deployer, address poolManager, address core, address usdc, uint256 startSalt)
+        internal
+        view
+        returns (address hook, uint256 salt)
+    {
+        bytes memory initcode = abi.encodePacked(type(VARQHook).creationCode, abi.encode(poolManager, core, usdc));
+        bytes32 initcodeHash = keccak256(initcode);
+        for (uint256 i = 0; i < HOOK_MINE_LIMIT; i++) {
+            salt = startSalt + i;
+            hook = _create2Address(deployer, salt, initcodeHash);
+            if (uint160(hook) & Hooks.ALL_HOOK_MASK == VARQ_HOOK_FLAGS && hook.code.length == 0) {
+                return (hook, salt);
+            }
+        }
+        revert("no hook salt in HOOK_MINE_LIMIT");
+    }
+
+    /// @notice Deploys a currency's VARQ hook at a salt `mineVARQHook` found for the same three
+    /// arguments. `BaseHook`'s constructor refuses an address whose bits do not match.
+    function varqHook(address poolManager, address core, address usdc, bytes32 salt) internal returns (VARQHook) {
+        return new VARQHook{salt: salt}(IPoolManager(poolManager), MetaVifi(core), IERC20(usdc));
+    }
+
+    /// @notice Deploys a currency's VARQ hook through `Addresses.CREATE2_PROXY` at a salt
+    /// `mineVARQHook` found against the proxy.
+    /// @dev The broadcast path, for `ssammHookViaProxy`'s reason: forge 1.8.1 records a salted `new`
+    /// in a broadcast as a plain CREATE from the signer, so the hook would land off its mined address.
+    function varqHookViaProxy(address poolManager, address core, address usdc, bytes32 salt)
+        internal
+        returns (VARQHook)
+    {
+        bytes memory initcode = abi.encodePacked(type(VARQHook).creationCode, abi.encode(poolManager, core, usdc));
+        (bool ok, bytes memory ret) = Addresses.CREATE2_PROXY.call(abi.encodePacked(salt, initcode));
+        require(ok && ret.length == 20, "create2 proxy");
+        return VARQHook(address(bytes20(ret)));
     }
 
     /// @notice Searches for a CREATE2 salt at which `vpAMMHook(poolManager, core)` lands on an

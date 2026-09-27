@@ -14,6 +14,7 @@ import {StateLibrary} from "v4-core/src/libraries/StateLibrary.sol";
 import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
 import {MetaVifiFloatStrategy} from "src/vault/MetaVifiFloatStrategy.sol";
 import {ssAMMHook, SSAMM_MINIMUM_LIQUIDITY} from "src/hooks/ssAMMHook.sol";
+import {VARQHook} from "src/hooks/VARQHook.sol";
 import {ViFiFactory} from "src/ViFiFactory.sol";
 import {VifiGovernance} from "src/VifiGovernance.sol";
 import {VifiKeeper} from "src/VifiKeeper.sol";
@@ -226,6 +227,7 @@ contract SepoliaDeploymentTest is Test {
                 ssammA: SSAMM_A,
                 ssammFee: 0,
                 ssammHook: address(hook),
+                varqHook: address(_deployVARQHook()),
                 vpammFee: 0,
                 vpammTickSpacing: TICK_SPACING
             })
@@ -236,6 +238,16 @@ contract SepoliaDeploymentTest is Test {
     /// the create really is sent by it — the script path mines against `CREATE2_PROXY`
     /// instead, and `Deploy.minessAMMHook` takes the deployer as an argument for exactly that
     /// reason.
+    /// @dev The currency's VARQ hook (D107), mined the same way against this test contract.
+    function _deployVARQHook() internal returns (VARQHook fresh) {
+        address pm = address(meta.poolManager());
+        (address candidate, uint256 salt) =
+            Deploy.mineVARQHook(address(this), pm, address(meta), address(usdc), hookSalt);
+        hookSalt = salt + 1;
+        fresh = Deploy.varqHook(pm, address(meta), address(usdc), bytes32(salt));
+        assertEq(address(fresh), candidate, "the VARQ hook deployed at the mined salt");
+    }
+
     function _deployHookFor(uint256 a) internal returns (ssAMMHook fresh) {
         (address candidate, uint256 salt) = Deploy.minessAMMHook(address(this), a, 7 days, hookSalt);
         hookSalt = salt + 1;
@@ -279,7 +291,7 @@ contract SepoliaDeploymentTest is Test {
     function test_sepolia_currencyConfig_parsesAndIsFeasible() public view {
         string memory toml = vm.readFile("config/ngn.config.toml");
         ViFiFactory.CurrencyParams memory p =
-            Deploy.resolveCurrency(toml, block.chainid, address(rateSource), address(hook));
+            Deploy.resolveCurrency(toml, block.chainid, address(rateSource), address(hook), address(0));
         // The chain table names the live `00_SepoliaMocks` pair, not this fixture's fresh mocks.
         assertEq(IERC20Meta(p.rwaFiat).decimals(), 6, "rwa is live and 6 dp");
         assertEq(p.provision, PROVISION, "provision is the mainnet figure");

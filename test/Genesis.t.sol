@@ -121,6 +121,7 @@ contract GenesisTest is ForkFixture {
             ssammA: SSAMM_A,
             ssammFee: SSAMM_FEE,
             ssammHook: address(hook),
+            varqHook: address(_deployVARQHookFor()),
             vpammFee: VPAMM_FEE,
             vpammTickSpacing: VPAMM_TICK_SPACING
         });
@@ -274,7 +275,7 @@ contract GenesisTest is ForkFixture {
         // about ordering, not gas, and the unoptimized coverage build would pass the test gas limit.
         vm.pauseGasMetering();
         for (uint256 i = 0; i < 16 && !(haveFtFirst && haveRtFirst); i++) {
-            bytes32 id = keeper.createCurrency(_params(string.concat("P", vm.toString(i)), PROBE_PROVISION));
+            bytes32 id = this.createProbeCurrency(i);
             if (metaVifi.currency(id).ftIsCurrency0) {
                 if (!haveFtFirst) (ftFirstId, haveFtFirst) = (id, true);
             } else {
@@ -291,6 +292,13 @@ contract GenesisTest is ForkFixture {
         // position is worth -- the two differ only in how v4 rounds the two legs, well
         // under navLP()'s floor to USDC's 6 dp.
         assertEq(metaVifi.navLP(ftFirstId), metaVifi.navLP(rtFirstId), "the position marks the same either way up");
+    }
+
+    /// @dev A fresh call frame releases each construction's hook-mining memory before the next one.
+    /// In one frame the sixteen mines accumulate past the memory the unoptimized coverage build
+    /// can pay for.
+    function createProbeCurrency(uint256 i) external returns (bytes32) {
+        return keeper.createCurrency(_params(string.concat("P", vm.toString(i)), PROBE_PROVISION));
     }
 
     /// @dev The per-ordering half of the assertion above, so both branches are checked by

@@ -31,7 +31,6 @@ import {OtcLib} from "src/lib/OtcLib.sol";
 import {TerminationLib} from "src/lib/TerminationLib.sol";
 import {VARQLib} from "src/lib/VARQLib.sol";
 import {WaterfallLib} from "src/lib/WaterfallLib.sol";
-import {ViFiFactory} from "src/ViFiFactory.sol";
 
 /// @notice The two things the core needs from an ssAMM hook: the pool it is BOUND to, and the
 /// Guarantor share supply `S_G` standing behind it. One hook serves one pool, bound one-shot
@@ -183,6 +182,9 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
     /// stages 4 and 5 (`:429`) — building them at this door would let a claimant collect ahead
     /// of a stage that is still owed the money. The rate has to be captured at termination
     /// regardless, because nothing later can reconstruct it once the supplies drain.
+    /// @dev `varqKey` IS APPENDED LAST (D107). It names the fee-0, liquidity-free USDC/FT pool
+    /// whose `VARQHook` runs `expansion` or `contraction` on every swap, so a router can find
+    /// hop one in the registry. No swap path in this contract reads it.
     struct Currency {
         FT ft;
         RT rt;
@@ -206,6 +208,7 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
         uint256 bU; // B_U, the beta-share as rent owed to the Guarantor, USDC 6 dp
         bool terminated; // Theorem 2 has run on this entry; the venue is closed
         uint256 lockedD; // the terminal rate-lock, canon's `D = P_R + rho` at that moment, WAD
+        PoolKey varqKey; // the VARQ pool, USDC against this FT, priced by its `VARQHook` (D107)
     }
 
     error DrawExceedsMax(uint256 requested, uint256 max);
@@ -1240,8 +1243,8 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
     /// the Allocator's FMR is strictly above `P_R`, the parked book serves as much of the request
     /// as it holds above the `Z_F` floor. The unfilled rest runs through the ordinary mint and swap
     /// in the same call, and the caller receives one FT output.
-    /// @dev EVERY CALL THAT RUNS THE VARQ LEG EMITS `Expansion` for that leg; the OTC leg emits
-    /// `OtcFilled`, so the two events sum to the swap.
+    /// @dev EVERY CALL THAT RUNS THE VARQ LEG EMITS `Expansion` for that leg, direct or through the
+    /// hook; the OTC leg emits `OtcFilled`, so the two events sum to the swap.
     /// @dev THE FEE DOES NOT REACH THE SWAP. `gamma` is taken on the USDC before either leg is
     /// minted, so the vpAMM trades against a fee-free constant product: canon's "the swap and the
     /// quadratic are fee-free physics" (`:371`, Remark 4). `ViFiFactory` refuses `vpammFee` by name.
@@ -1302,8 +1305,8 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
     /// @dev THE OTC BRANCH RUNS FIRST AND MAY FILL ONLY PART (D119): a fiat seller is served out of
     /// the parked book when the FMR is strictly below `P_R`, and the rest runs the ordinary exit in
     /// the same call. The OTC leg's USD and the exit's USD leave in one payment.
-    /// @dev EVERY CALL THAT RUNS THE EXIT EMITS `Contraction` for it, from `VARQLib`; the OTC leg
-    /// emits `OtcFilled`, so the two events sum to the swap.
+    /// @dev EVERY CALL THAT RUNS THE EXIT EMITS `Contraction` for it, from `VARQLib`, direct or
+    /// through the hook; the OTC leg emits `OtcFilled`, so the two events sum to the swap.
     /// @dev THE PAYOUT IS IDLE USDC FIRST, THEN THE AYC VENUE (D110, amended 2026-09-27). It is paid
     /// the way `drawFloat` and the claims pay: `_fund` withdraws only the shortfall, `_bookFriction`
     /// books what the venue kept against `A_U`, then the transfer. Canon routes it so:
@@ -1315,7 +1318,8 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
     /// admits only the core, so it cannot move `X_R` under the P step below. What it costs is the
     /// swapper's: the venue's gas lands on the swap, and a venue that cannot pay reverts the swap
     /// with `VenueCannotPay`, as a round trip whose friction exceeds `A_U` reverts it with
-    /// `FrictionExceedsFloat`.
+    /// `FrictionExceedsFloat`. V4Quoter simulates the same path, so a quote drawn off the venue
+    /// equals execution.
     /// @dev THE FEE IS A TERMINAL SKIM. Canon's P2 terms are `E_U' = E_U - Delta^out_U`,
     /// `Q_U' = Q_U + alpha*Delta_U*gamma`, `B_U' = B_U + beta*Delta_U*gamma` (`:351`) with
     /// `Delta^out_U = Delta_U(1-gamma)` (`:348`). The base is `Delta_U`, the amount
@@ -1860,58 +1864,51 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
         // both a factory bug rather than an attacker's move — but the core is the side
         // holding the money.
         //
-        // The vpAMM key's hook is read off the factory, unlike the ssAMM key's below: it is the
-        // vpAMM door (D108), one singleton for every currency with no key of its own to report,
-        // and the factory holds it as an immutable whose bits it checked at construction, so it
-        // is never zero. A key naming no hook or any other hook is refused. A hookless vpAMM
-        // would let anyone swap it, add depth beside the core, or donate fees into the core's
-        // position.
-        {
-            (address lo, address hi) =
-                address(c.ft) < address(c.rt) ? (address(c.ft), address(c.rt)) : (address(c.rt), address(c.ft));
-            if (
-                V4Currency.unwrap(c.vpammKey.currency0) != lo || V4Currency.unwrap(c.vpammKey.currency1) != hi
-                    || c.ftIsCurrency0 != (lo == address(c.ft))
-                    || address(c.vpammKey.hooks) != ViFiFactory(factory).vpammHook()
-            ) revert KeyMismatch(id);
-            // The ssAMM key gets the same treatment, which the entry storing a bare `PoolId`
-            // made impossible: a hash cannot be recomputed from the parts this contract holds,
-            // so the id arrived trusted and unverified — the very gap the vpAMM key's check
-            // closes, reappearing on the other book. With the whole key here it closes on both.
-            // A key naming some other pair puts `S_G` and the G-book's reserves on a pool that
-            // is not this currency's; a key that lost its hook names a REAL v4 pool rather than
-            // an error, since `address(0)` in a `PoolKey` is a valid hookless vanilla one — and
-            // that pool has no curve to price it and no `shares` row behind it.
-            //
-            // The hook is no longer read off the factory, because the factory no longer has one:
-            // a `BaseCustomCurve` hook serves exactly ONE pool, so the factory takes a freshly
-            // mined hook per currency instead, and there is nothing factory-wide
-            // left to compare against. The hook named by the key ANSWERS FOR ITSELF instead: it
-            // binds its `PoolKey` one-shot inside its own `beforeInitialize` and hands the bound
-            // key back, so `poolKey().toId() == ssammKey.toId()` says this hook really is the one
-            // pricing this exact pool -- which is a STRONGER statement than the old read, not a
-            // weaker one. The old check could only say "the key names the factory's hook"; an
-            // unbound hook of the right address passed it. This one cannot be passed by a hook
-            // that has not been initialised at all (its key is zero) nor by one bound elsewhere.
-            //
-            // `fee` and `tickSpacing` are the factory's constants and the core holds no copy, so
-            // comparing them by equality could only assert agreement with a second copy invented
-            // here. A `PoolId` is the hash of every field, so the one read above settles both
-            // remaining fields -- and any field a future key gains.
-            //
-            // The zero clause is NOT subsumed and is the reason it is written separately: with no
-            // hook, `poolKey()` is a call to an address with no code, which reverts with no data
-            // at all. `address(0)` in a `PoolKey` is not an error to v4 but a valid, hookless
-            // VANILLA pool, so this is a real misconfiguration to name rather than to panic on.
-            address ssammHook = address(c.ssammKey.hooks);
-            (lo, hi) = address(c.ft) < c.rwaFiat ? (address(c.ft), c.rwaFiat) : (c.rwaFiat, address(c.ft));
-            if (
-                ssammHook == address(0) || V4Currency.unwrap(c.ssammKey.currency0) != lo
-                    || V4Currency.unwrap(c.ssammKey.currency1) != hi
-                    || PoolId.unwrap(PoolIdLibrary.toId(IssAMMHook(ssammHook).poolKey()))
-                        != PoolId.unwrap(c.ssammKey.toId())
-            ) revert KeyMismatch(id);
-        }
+        // THE THREE KEY CHECKS RUN IN `AirlockLib.checkKeys`, one external call below this
+        // comment block, because EIP-170 left no room for the VARQ key's inline. The reasoning
+        // for each stays here, beside the registration it guards.
+        //
+        // The ssAMM key gets the same treatment, which the entry storing a bare `PoolId`
+        // made impossible: a hash cannot be recomputed from the parts this contract holds,
+        // so the id arrived trusted and unverified — the very gap the vpAMM key's check
+        // closes, reappearing on the other book. With the whole key here it closes on both.
+        // A key naming some other pair puts `S_G` and the G-book's reserves on a pool that
+        // is not this currency's; a key that lost its hook names a REAL v4 pool rather than
+        // an error, since `address(0)` in a `PoolKey` is a valid hookless vanilla one — and
+        // that pool has no curve to price it and no `shares` row behind it.
+        //
+        // The hook is no longer read off the factory, because the factory no longer has one:
+        // a `BaseCustomCurve` hook serves exactly ONE pool, so the factory takes a freshly
+        // mined hook per currency instead, and there is nothing factory-wide
+        // left to compare against. The hook named by the key ANSWERS FOR ITSELF instead: it
+        // binds its `PoolKey` one-shot inside its own `beforeInitialize` and hands the bound
+        // key back, so `poolKey().toId() == ssammKey.toId()` says this hook really is the one
+        // pricing this exact pool -- which is a STRONGER statement than the old read, not a
+        // weaker one. The old check could only say "the key names the factory's hook"; an
+        // unbound hook of the right address passed it. This one cannot be passed by a hook
+        // that has not been initialised at all (its key is zero) nor by one bound elsewhere.
+        //
+        // `fee` and `tickSpacing` are the factory's constants and the core holds no copy, so
+        // comparing them by equality could only assert agreement with a second copy invented
+        // here. A `PoolId` is the hash of every field, so the one read above settles both
+        // remaining fields -- and any field a future key gains.
+        //
+        // The zero clause is NOT subsumed and is the reason it is written separately: with no
+        // hook, `poolKey()` is a call to an address with no code, which reverts with no data
+        // at all. `address(0)` in a `PoolKey` is not an error to v4 but a valid, hookless
+        // VANILLA pool, so this is a real misconfiguration to name rather than to panic on.
+        //
+        // The VARQ key (D107) gets the same check over `{usdc, ft}`: its hook binds the one key
+        // it prices inside its own `beforeInitialize`, so the same `poolKey()` read proves this
+        // is that pool. The fee is named as well, because gamma is charged inside expansion and
+        // contraction and a pool fee on top would charge the swapper twice.
+        //
+        // The vpAMM key is the exception to "the hook answers for itself": its hook is the vpAMM
+        // door (D108), one singleton for every currency with no key of its own to report. So its
+        // hook IS read off the factory, which holds the door as an immutable, and a key naming no
+        // hook or any other hook is refused. A hookless vpAMM would let anyone swap it, add depth
+        // beside the core, or donate fees into the core's position.
+        AirlockLib.checkKeys(id, c, address(usdc));
         // X_R is WAD; the float is USDC 6 dp. The floor can leave under one 6-dp unit of
         // X_R undrawn — both sides of that residue are core-held (the float keeps it, the
         // position is marked with the full X_R), and it is below the smallest amount the
@@ -2113,9 +2110,9 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
     /// @dev KNOWN MANIPULATION SURFACE, RECORDED RATHER THAN FIXED -- `terminate`'s, one door
     /// along. Every weight here is `liquidCapacity`, which reads `residualDepth` and `rho` off
     /// LIVE vpAMM reserves. The vpAMM door (D108) refuses a direct swap of the vpAMM, but anyone
-    /// can still move one currency's `X_R` in the same transaction that calls this, through
-    /// `expansion` or `contraction`: either is the core swapping the vpAMM on the caller's behalf.
-    /// Both the numerator and the denominator move with it.
+    /// can still move one currency's `X_R` in the same transaction that calls this, through the
+    /// VARQ pool: an expansion or contraction is the core swapping the vpAMM on the caller's
+    /// behalf. Both the numerator and the denominator move with it.
     /// @dev WHAT IS AND IS NOT SKEWABLE, BECAUSE THEY ARE NOT THE SAME EXPOSURE. The TOTAL is
     /// not: `realized` is bounded by `need`, which comes from `M_U - value(AUM)` and the Vault
     /// claim -- ledger quantities no pool trade touches. What is skewable is the SPLIT: shrinking
@@ -2588,9 +2585,9 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
     /// Both halves of the second guard read `residualDepth` and `rho` off LIVE vpAMM reserves —
     /// `liquidCapacity(id)` through its own body, `realizationShare(id)` through that and through
     /// `liquidCapacityTotal()`. The vpAMM door (D108) refuses a direct swap of the vpAMM, but
-    /// anyone can still move `X_R` through `expansion` or `contraction`, which swap the vpAMM as
-    /// the core, in an earlier lock of the transaction that calls this. That reaches ANY live
-    /// VFE rather than only this one: shrinking a sibling's capacity shrinks
+    /// anyone can still move `X_R` through the VARQ pool's expansion or contraction, which swap
+    /// the vpAMM as the core, in an earlier lock of the transaction that calls this. That reaches
+    /// ANY live VFE rather than only this one: shrinking a sibling's capacity shrinks
     /// the denominator and lifts this entry's share. The door is permissionless through
     /// `VifiKeeper`, irreversible, and destroys the position. It is the surface `realizeForLoss`
     /// records against its own door, reached here through the same two views.
@@ -2985,8 +2982,8 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
     /// booked one way. The balance is read before the adapter slot because the swap path almost
     /// always finds idle enough and returns on that one read.
     /// @dev A VENUE THAT CANNOT PAY IS NAMED, NOT BUBBLED. A lending vault can be lent out and a PSM
-    /// drained, and the raw revert would reach a swapper with nothing saying the core ran out of
-    /// dollars. `VenueCannotPay` says so and carries the venue's reason.
+    /// drained, and the raw revert would reach a swapper wrapped in v4's hook error with nothing
+    /// saying the core ran out of dollars. `VenueCannotPay` says so and carries the venue's reason.
     function _fund(uint256 amount) internal returns (uint256 friction) {
         uint256 idle = usdc.balanceOf(address(this));
         if (idle >= amount || address(adapter) == address(0)) return 0;

@@ -41,6 +41,17 @@ library Addresses {
     address internal constant MORPHO_PRIME_USDC = 0xbeef0e0834849aCC03f0089F01f4F1Eeb06873C9;
     // 24,010 bytes; owner() answers
     address internal constant POOL_MANAGER = 0x498581fF718922c3f8e6A244956aF099B2652b2b;
+    // Uniswap's stock Universal Router; poolManager() == POOL_MANAGER. Swaps open their lock
+    // here (D104): `test/UniversalRouter.t.sol` walks USDC to cNGN and back through it.
+    // https://basescan.org/address/0x6fF5693b99212Da76ad316178A184AB56D299b43
+    address internal constant UNIVERSAL_ROUTER = 0x6fF5693b99212Da76ad316178A184AB56D299b43;
+    // Uniswap's stock V4Quoter; poolManager() == POOL_MANAGER.
+    // https://basescan.org/address/0x0d5e0f971ed27fbff6c2837bf31316121532048d
+    address internal constant V4_QUOTER = 0x0d5e0F971ED27FBfF6c2837bf31316121532048D;
+    // Uniswap's canonical Permit2, the same address on every chain. The Universal Router pulls a
+    // swapper's input through it.
+    // https://basescan.org/address/0x000000000022D473030F116dDEE9F6B43aC78BA3
+    address internal constant PERMIT2 = 0x000000000022D473030F116dDEE9F6B43aC78BA3;
     // name()="Yearn v3.0.4 Vault Factory"
     address internal constant YEARN_FACTORY = 0x770D0d1Fb036483Ed4AbB6d53c1C88fb277D812F;
     // apiVersion()="3.0.4"; FACTORY() == YEARN_FACTORY. The TokenizedStrategy singleton every

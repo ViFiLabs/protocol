@@ -78,6 +78,7 @@ contract vpAMMHookTest is ForkFixture {
                 ssammA: SSAMM_A,
                 ssammFee: 0,
                 ssammHook: address(_deployHookFor(SSAMM_A)),
+                varqHook: address(_deployVARQHookFor()),
                 vpammFee: 0,
                 vpammTickSpacing: 60
             })
@@ -316,6 +317,7 @@ contract vpAMMHookTest is ForkFixture {
                 ssammA: SSAMM_A,
                 ssammFee: 0,
                 ssammHook: address(_deployHookFor(SSAMM_A)),
+                varqHook: address(_deployVARQHookFor()),
                 vpammFee: 0,
                 vpammTickSpacing: 60
             })
@@ -356,12 +358,12 @@ contract vpAMMHookTest is ForkFixture {
     /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
 
     /// @notice Genesis added the core's depth through the door, and expansion's and contraction's
-    /// vpAMM legs pass it inside a swapper's lock (D105).
+    /// vpAMM legs pass it inside a swapper's lock, through the VARQ pool.
     function test_theCoreStillSwapsThroughTheDoor() public {
         PoolKey memory key = _vpammKey();
         assertGt(IPoolManager(Addresses.POOL_MANAGER).getLiquidity(key.toId()), 0, "genesis added depth");
 
-        // Both legs through the core's doors, inside the swapper's lock. The ssAMM hop of the
+        // Both legs through the VARQ pool, inside the swapper's lock. The ssAMM hop of the
         // composed route is left out: the door is not on it.
         uint160 start = _sqrtPrice(key);
         fundUSDC(address(swapper), 1_000e6);

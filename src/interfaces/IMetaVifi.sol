@@ -48,11 +48,13 @@ interface IMetaVifi {
      * @notice Records a P1 expansion: gross USDC in and FT delivered by the VARQ leg of
      *         `MetaVifi.expansion`.
      * @dev    Canon's event (vificore tech-spec section 4). Emitted by the core whenever the VARQ
-     *         leg runs, whatever `IVARQCallback` contract called it. It carries the VARQ leg alone:
+     *         leg runs, whatever called it: the VARQ hook inside a swap or any `IVARQCallback`
+     *         contract calling the core directly. It carries the VARQ leg alone:
      *         an OTC fill is not an expansion, so its share of the swap is in `OtcFilled` and
      *         the two sum to the swap. A request OTC fills whole emits no `Expansion`.
      * @param  ccy       The VFE, as `keccak256(bytes(symbol))`.
-     * @param  to        The FT recipient the caller named.
+     * @param  to        The FT recipient the caller named; the VARQ hook when the swap came
+     *                   through the pool, whose `HookSwap` names the swapper.
      * @param  amountIn  The VARQ leg's gross USDC, before `gamma`, 6 dp.
      * @param  amountOut The FT the VARQ leg delivered, WAD.
      */
@@ -66,7 +68,8 @@ interface IMetaVifi {
      *         `OtcFilled`, and a request OTC fills whole emits no `Contraction`. A dust exit that
      *         redeems nothing still emits, with `amountOut` zero.
      * @param  ccy       The VFE, as `keccak256(bytes(symbol))`.
-     * @param  from      The caller that paid the FT through `varqCallback`.
+     * @param  from      The caller that paid the FT through `varqCallback`; the VARQ hook when
+     *                   the swap came through the pool.
      * @param  amountIn  The FT the exit consumed, WAD, rounding swept to `Z_F` included.
      * @param  amountOut The USDC the exit pays, after the terminal fee skim, 6 dp.
      */

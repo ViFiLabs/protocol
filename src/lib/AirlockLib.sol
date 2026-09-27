@@ -6,13 +6,15 @@ import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
 import {SafeERC20} from "@openzeppelin/contracts/token/ERC20/utils/SafeERC20.sol";
 import {IPoolManager} from "v4-core/src/interfaces/IPoolManager.sol";
 import {PoolKey} from "v4-core/src/types/PoolKey.sol";
+import {PoolId, PoolIdLibrary} from "v4-core/src/types/PoolId.sol";
 import {Currency as V4Currency} from "v4-core/src/types/Currency.sol";
 import {BalanceDelta} from "v4-core/src/types/BalanceDelta.sol";
 import {ModifyLiquidityParams} from "v4-core/src/types/PoolOperation.sol";
 import {LiquidityAmounts} from "v4-core/test/utils/LiquidityAmounts.sol";
 import {ExitMath} from "src/math/ExitMath.sol";
 import {CoreLib} from "src/lib/CoreLib.sol";
-import {MetaVifi, USDC_TO_WAD} from "src/MetaVifi.sol";
+import {MetaVifi, USDC_TO_WAD, IssAMMHook} from "src/MetaVifi.sol";
+import {ViFiFactory} from "src/ViFiFactory.sol";
 
 /// @notice CANON'S AIRLOCK (`core-maths.md:415`), whole: the hub `H_U` and the three boundaries
 /// that radiate from it, moved out of `MetaVifi` and reached by `DELEGATECALL`.
@@ -55,6 +57,41 @@ library AirlockLib {
     using SafeERC20 for IERC20;
 
     uint256 internal constant EPSILON = 1e9; // 1e-9, WAD
+
+    /// @dev `registerCurrency`'s three key checks, reached by `DELEGATECALL` so the VARQ key's
+    /// check fits under EIP-170. The reasoning for each clause is in `registerCurrency`. The
+    /// vpAMM key must pair `{ft, rt}` sorted, agree with `ftIsCurrency0` and name the factory's
+    /// vpAMM door; the ssAMM key must pair `{ft, rwaFiat}` and the VARQ key `{ft, usdc}` at fee 0,
+    /// each naming a hook that reports that exact key as its own.
+    /// @dev THE DOOR IS READ OFF THE BOUND FACTORY, which checked its bits at construction, so it
+    /// is never zero and the equality alone refuses a hookless key (D108). `address(this)` is the
+    /// core here, since this runs by `DELEGATECALL`.
+    function checkKeys(bytes32 id, MetaVifi.Currency memory c, address usdc) external view {
+        (address lo, address hi) = _sorted(address(c.ft), address(c.rt));
+        if (
+            V4Currency.unwrap(c.vpammKey.currency0) != lo || V4Currency.unwrap(c.vpammKey.currency1) != hi
+                || c.ftIsCurrency0 != (lo == address(c.ft))
+                || address(c.vpammKey.hooks) != ViFiFactory(MetaVifi(address(this)).factory()).vpammHook()
+        ) revert MetaVifi.KeyMismatch(id);
+        _checkHookKey(id, c.ssammKey, address(c.ft), c.rwaFiat);
+        if (c.varqKey.fee != 0) revert MetaVifi.KeyMismatch(id);
+        _checkHookKey(id, c.varqKey, address(c.ft), usdc);
+    }
+
+    /// @dev One hooked key: `{a, b}` sorted, a hook named, and the key that hook is bound to.
+    function _checkHookKey(bytes32 id, PoolKey memory key, address a, address b) private view {
+        (address lo, address hi) = _sorted(a, b);
+        address hook = address(key.hooks);
+        if (
+            hook == address(0) || V4Currency.unwrap(key.currency0) != lo || V4Currency.unwrap(key.currency1) != hi
+                || PoolId.unwrap(PoolIdLibrary.toId(IssAMMHook(hook).poolKey()))
+                    != PoolId.unwrap(PoolIdLibrary.toId(key))
+        ) revert MetaVifi.KeyMismatch(id);
+    }
+
+    function _sorted(address a, address b) private pure returns (address, address) {
+        return a < b ? (a, b) : (b, a);
+    }
 
     /// @dev Mints the currency's one full-range position, owned by the core at salt `0`, and
     /// returns the liquidity it holds and what each leg ACTUALLY cost. `registerCurrency` sizes
