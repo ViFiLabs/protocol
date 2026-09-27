@@ -177,20 +177,6 @@ contract ImpairmentTest is ForkFixture {
         );
     }
 
-    /// @dev `Route.t.sol`'s seed: the Issuer hands its whole `W_F` back through the factory
-    /// against matching cNGN, which mints the Guarantor's `S_G`. Needed here only because `S_G`
-    /// gates the fee split -- see `_fixtureWithEveryStageFunded`.
-    function _seed(bytes32 id) internal {
-        MetaVifi.Currency memory c = meta.currency(id);
-        uint256 wF = c.ft.balanceOf(issuer);
-        fundCNGN(issuer, wF / 1e12);
-        vm.startPrank(issuer);
-        c.ft.approve(address(factory), wF);
-        IERC20(Addresses.CNGN).approve(address(factory), wF / 1e12);
-        factory.seedCurrencyStableLeg(id);
-        vm.stopPrank();
-    }
-
     function _mint(bytes32 id, uint256 usdcIn) internal {
         fundUSDC(address(this), usdcIn);
         IERC20(Addresses.USDC).approve(address(meta), usdcIn);
@@ -570,18 +556,15 @@ contract ImpairmentTest is ForkFixture {
     /// `PROVISION_2` and `MINT_IN` against `MINT_IN_2` give the two VFEs different `E_U`, while
     /// `HUB_PUSH` gives them the same `H_U`. A spread `∝ E_U` and a spread `∝ H_U` therefore
     /// disagree, and the proportionality test can tell which one the contract implements.
-    /// @dev THE GUARANTOR BOOK IS SEEDED BEFORE THE FEE-BEARING ENTRIES, AND IT HAS TO BE.
-    /// `_splitFee` folds `beta` into `alpha` while `totalShares() == 0` (`src/MetaVifi.sol:2296`),
-    /// which is canon's own domain guard -- "defined only for `S_G > 0`" (`:546`) -- so an
-    /// unseeded currency sends the WHOLE fee to `Q_U` and leaves `B_U` empty no matter what
-    /// `alphaBps` says. Seeding first is what gives the "B_U untouched" assertions something to
-    /// be untouched.
+    /// @dev THE GUARANTOR BOOK IS SEEDED BEFORE THE FEE-BEARING ENTRIES, BY `createCurrency` ITSELF
+    /// (D116). `_splitFee` folds `beta` into `alpha` while `totalShares() == 0`, which is canon's
+    /// own domain guard, "defined only for `S_G > 0`" (`:546`), so an empty book would send
+    /// the WHOLE fee to `Q_U` and leave `B_U` empty no matter what `alphaBps` says. The seed at
+    /// birth is what gives the "B_U untouched" assertions something to be untouched.
     function _fixtureWithEveryStageFunded() internal returns (bytes32 a, bytes32 b) {
         _fillFloat(GENESIS_FLOAT);
         a = _createCurrency("NGN", PROVISION, GAMMA_30BPS, ALPHA_60PCT);
         b = _createCurrency("GHS", PROVISION_2, GAMMA_30BPS, ALPHA_60PCT);
-        _seed(a);
-        _seed(b);
         _mint(a, MINT_IN); // the fee legs: Q_U and B_U
         _mint(b, MINT_IN_2);
         meta.pushToHub(a, HUB_PUSH); // canon's float leg A_U -> H_U; genesis leaves H_U at zero

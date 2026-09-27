@@ -20,11 +20,9 @@ import {HookMiner} from "v4-periphery/test/shared/HookMiner.sol";
 /// -- the protocol's only PERMISSIONLESS entry points. `usdcToFiat` composes `MetaVifi.expansion`
 /// with a forward ssAMM hop; `fiatToUsdc` the mirror, an ssAMM hop into
 /// `MetaVifi.contraction`.
-/// @dev The fixture is `Contraction.t.sol`'s, extended one step further: a route needs the ssAMM
-/// actually priceable, which none of `Router.t.sol`/`Expansion.t.sol`/`Contraction.t.sol` ever seed
-/// (their vpAMM-only tests do not need it). `_seed` runs the Issuer's real `seedCurrencyStableLeg`
-/// (`Factory.t.sol`'s own pattern) so every currency this file registers opens its ssAMM with
-/// the genesis `W_F` paired against `rwaFiat`.
+/// @dev The fixture is `Contraction.t.sol`'s: a route needs the ssAMM actually priceable, and
+/// `createCurrency` seeds it at birth (D116), so every currency this file registers opens its
+/// ssAMM with the genesis `W_F` paired against `rwaFiat`.
 /// @dev `ROUTE_IN` is deliberately far under `EXPAND_IN` (the vpAMM-only fixtures' 10,000
 /// USDC): the genesis ssAMM seed here is worth only the Issuer's 10% leg
 /// (`GenesisMath.Genesis.wF`, ~251,939,534 NGN paired 1:1 against ~251,939,534 cNGN -- roughly
@@ -127,21 +125,6 @@ contract RouteTest is ForkFixture {
                 vpammTickSpacing: VPAMM_TICK_SPACING
             })
         );
-        _seed(id);
-    }
-
-    /// @dev The Issuer's genesis Guarantor leg, `Factory.t.sol`'s own
-    /// `test_seedCurrencyStableLeg_givesTheIssuerGenesisGuarantorShares` pattern: fund the Issuer's
-    /// counter leg, approve the factory for both, call `seedCurrencyStableLeg`.
-    function _seed(bytes32 id) internal {
-        MetaVifi.Currency memory c = meta.currency(id);
-        uint256 wF = c.ft.balanceOf(issuer);
-        fundCNGN(issuer, wF / 1e12);
-        vm.startPrank(issuer);
-        c.ft.approve(address(factory), wF);
-        IERC20(Addresses.CNGN).approve(address(factory), wF / 1e12);
-        factory.seedCurrencyStableLeg(id);
-        vm.stopPrank();
     }
 
     /// @dev Drives `usdcToFiat` exactly as an end user would -- funded and approved as the

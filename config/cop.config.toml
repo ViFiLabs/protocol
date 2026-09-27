@@ -13,8 +13,8 @@
 # `RT-COP`/`rCOPV`) and the registry key, `keccak256(bytes(currencyName))`.
 currency_name = "COP"
 
-# The Issuer (canon's `W_F` recipient, D15), and the only address that may call
-# `seedCurrencyStableLeg`. PLACEHOLDER - the deployer's own address; replace it before a broadcast.
+# The Issuer (canon's `W_F` holder, D15): funds the genesis rwaFiat leg and owns the genesis
+# Guarantor shares (D116). PLACEHOLDER - the deployer's own address; replace it before a broadcast.
 issuer = "0x217dfcc83d0a1f691f6deb4ea159f1460cecb9e6"
 
 # `theta_min`, this currency's exit-depth floor, WAD; `config/ngn.config.toml` documents it in
@@ -44,6 +44,8 @@ alpha_bps = 10_000
 [currency.ssamm]
 # `A^ss`, the stableswap amplification (`0 < A < 1_000_000`). `f^ss` MUST BE ZERO.
 amplification = 1_000
+# `tau`, the Guarantor commitment lock, seconds (D117). Canon: default 7 days, floor 1 day.
+commitment_lock = 604_800
 fee = 0
 
 [currency.vpamm]

@@ -1,8 +1,6 @@
 // SPDX-License-Identifier: MIT
 pragma solidity 0.8.30;
 
-import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
-import {SafeERC20} from "@openzeppelin/contracts/token/ERC20/utils/SafeERC20.sol";
 import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
 import {IPoolManager} from "v4-core/src/interfaces/IPoolManager.sol";
 import {IHooks} from "v4-core/src/interfaces/IHooks.sol";
@@ -13,8 +11,7 @@ import {FT} from "src/tokens/FT.sol";
 import {RT} from "src/tokens/RT.sol";
 import {GenesisMath} from "src/math/GenesisMath.sol";
 import {MetaVifi, USDC_TO_WAD} from "src/MetaVifi.sol";
-import {BaseCustomAccounting} from "@uniswap-hooks/src/base/BaseCustomAccounting.sol";
-import {ssAMMHook} from "src/hooks/ssAMMHook.sol";
+import {ssAMMHook, SSAMM_MIN_COMMITMENT_LOCK} from "src/hooks/ssAMMHook.sol";
 import {IOracleGate} from "src/interfaces/IOracleGate.sol";
 import {vpAMMHook} from "src/hooks/vpAMMHook.sol";
 import {IRateSource} from "src/interfaces/IRateSource.sol";
@@ -27,15 +24,13 @@ import {Errors} from "src/utils/Errors.sol";
 /// registry entry this file builds — is also named in it, the same aliasing `MetaVifi.sol`
 /// uses for the same collision.
 contract ViFiFactory {
-    using SafeERC20 for IERC20;
-
     /// @notice Genesis' three degrees of freedom (`Delta^gen_U`, `I_R`, `zeta`) plus the
     /// per-currency wiring. `iota = 0.1` is canon's and lives in `GenesisMath`.
     struct CurrencyParams {
         string currencyName; // "NGN" -- the currency name and both legs' identity
         address rwaFiat; // the ssAMM's counter leg
         address rateSource; // supplies O_R
-        address issuer; // receives W_F; the only address that may call seedCurrencyStableLeg
+        address issuer; // funds the genesis rwaFiat leg and owns the genesis Guarantor shares (D116)
         uint256 provision; // Delta^gen_U, USDC 6 dp, drawn from MetaVifi's float
         uint256 premium; // I_R, WAD, strictly > 0
         uint256 buffer; // zeta, WAD fraction in [0, 1)
@@ -51,8 +46,10 @@ contract ViFiFactory {
 
     /// @notice `createCurrency` was called by an address other than the core's bound keeper.
     error NotKeeper();
-    error NotIssuer();
     error ZeroRwaLeg();
+    /// @notice The ssAMM hook's commitment lock `tau` is under canon's one-day floor
+    /// (`core-maths.md:514`), so its Guarantors would not be committed at all (D117).
+    error CommitmentLockTooShort(uint256 commitmentLock);
     error HookPermissionsMismatch(address hook, uint160 flags, uint160 expected);
     error AmplificationOutOfRange(uint256 a);
     error ssAMMFeeUnsupported(uint256 fee);
@@ -188,8 +185,8 @@ contract ViFiFactory {
 
     /// @notice Constructs one currency per CM section 5.8 Definition 10 and registers it.
     /// @dev Curator-gated through `VifiKeeper.createCurrency`: canon's admission. Construction
-    /// draws real USDC out of the float and hands `W_F` to an address of the caller's choosing,
-    /// so it is a configuration act, not a public one. It is deliberately NOT once-only: the
+    /// draws real USDC out of the float and makes an address of the caller's choosing the genesis
+    /// Guarantor, so it is a configuration act, not a public one. It is deliberately NOT once-only: the
     /// registry holds many currencies, and re-use of an id is refused by
     /// `MetaVifi.registerCurrency` instead.
     /// @dev BOTH LEGS' ERC-20 METADATA IS DERIVED FROM `p.currencyName` AND NONE OF IT IS CONFIGURED.
@@ -270,6 +267,10 @@ contract ViFiFactory {
         if (p.gamma > i_maxGamma) revert FeeRateOutOfRange(p.gamma);
         if (p.alphaBps > MAX_ALPHA_BPS) revert AlphaShareOutOfRange(p.alphaBps);
         _checkHookPermissions(p.ssammHook, SSAMM_HOOK_FLAGS);
+        uint256 tau = ssAMMHook(p.ssammHook).commitmentLock();
+        // The floor is this build's constant, never read off the hook: a hook reporting its own
+        // floor could report any floor.
+        if (tau < SSAMM_MIN_COMMITMENT_LOCK) revert CommitmentLockTooShort(tau);
 
         id = keccak256(bytes(p.currencyName));
         // registerCurrency and bindProofRequest are separate Curator calls, so a fresh nonzero rate
@@ -328,123 +329,34 @@ contract ViFiFactory {
         meta.registerCurrency(id, c, g, thetaMin);
     }
 
-    /// @notice Seeds the currency's STABLE leg: pairs the `W_F` createCurrency already sent
-    /// the Issuer 1:1 with rwaFiat and deposits both into the ssAMM, so `S_G > 0` from birth.
-    /// Canon's own name for that pool is the "vFiat <-> rwaFiat stable pool"
-    /// (`core-maths.md:24`), which is the leg this seeds; `createCurrency` seeds the vpAMM.
-    /// Callable only by the currency's recorded issuer.
-    /// @dev THE ISSUER IS THE FIRST GUARANTOR, which is why one address gates a Guarantor
-    /// book. Canon (`core-maths.md:689`): the Issuer's entire `W_F` seeds the SSAMM book at
-    /// genesis, "so the newborn Guarantor holds 100% of Beta *and* 100% of Fiat: the Issuer's
-    /// whole stake is one layered position". The Fiat fraction is 1 at genesis and dilutes as
-    /// tokenized supply `W^tkn_F` grows with expansion, so `c.issuer` and "the Guarantor" name
-    /// the same party here and only here. That is the relationship behind `onlyIssuer` gating a
-    /// deposit into the G-book, and it is not inferable from `S_G`'s ownership alone.
-    /// @dev `W_F` is reconstructed from the registered params and the `O_R` the registry
-    /// recorded at genesis, not from the live one. `createCurrency` minted the Issuer their
-    /// `W_F` at that rate and no later oracle print changes how many tokens they hold, so a
-    /// live re-derivation asks for the wrong number: risen, it exceeds their balance and the
-    /// currency can never be seeded; fallen, it pulls less than they were minted and strands
-    /// the rest on them, silently and with no second call able to place it. Reconstruction
-    /// still beats storing `W_F` — one recorded input reproduces the whole `Genesis`, and
-    /// the two refusals stay on the same path they were proved feasible against.
-    /// @dev The issuer check runs on nothing but `c.issuer`, before `c.provision` /
-    /// `c.premium` / `c.buffer` are used for anything and before any token is touched — an
-    /// unrelated revert reached first would make this guard pass for the wrong reason.
-    /// @dev The G-book is the hook's `shares` ledger, not an LP token, so the claim is
-    /// credited rather than transferred: `addLiquidity` charges its own caller and credits
-    /// the `to` it is handed, and this passes `msg.sender`. Forwarding afterwards is not an
-    /// option — that ledger is append-only, with no transfer and no admin move — so a claim
-    /// credited to this contract would be stranded on a contract that cannot spend it.
-    /// @dev The two amounts are ordered by the KEY, never as `(ft, rwaFiat)`. v4 sorts a
-    /// pool's currencies by address and FT is CREATEd at a nonce-dependent one, so which leg
-    /// is `amount0` is a fact about this factory's nonce. `_openssAMM` discovers it when it
-    /// builds the key; this reads it back off the key rather than deriving it a second time.
-    /// @dev The allowance goes to the HOOK, not to the PoolManager: `addLiquidity` settles
-    /// through the hook's own `unlockCallback`, so the `transferFrom` that pulls both legs
-    /// is the hook's, charging this factory as `addLiquidity`'s caller.
-    /// @dev WHICH hook is read off the registered `ssammKey`, not off a factory-wide immutable
-    /// — there is no such immutable now that one hook serves one pool. The key is the
-    /// authority: `MetaVifi.registerCurrency` refuses to store one whose hook is not itself
-    /// bound to that exact key, so the address reached here is the same one `createCurrency`
-    /// initialized the pool with.
-    /// @dev There is no slippage floor because `addLiquidity` takes none — and Curve's
-    /// `min_mint_amount = 0` reasoning does not carry over, because the question it answered
-    /// is different here. The window is still open in code: `ssAMMHook.addLiquidity` is
-    /// permissionless and the pool is configured from `createCurrency` onward, so nothing in
-    /// the hook stops a deposit landing between the two transactions. What closes it at
-    /// genesis is the FT leg. A registered currency's FT is minted only by
-    /// `registerCurrency`, which puts `Y_F` in the vpAMM position, `W_F` with the Issuer and
-    /// `Z_F` on the core; the only other way to a unit of it is buying it out of the vpAMM,
-    /// which has to be paid for in RT, and every RT that exists is either in that same
-    /// position or on the core. Nobody else has a pair to deposit with.
-    /// @dev Were it reachable, the cost is dilution of `S_G`'s FRACTION and never a refused
-    /// seed. Measured across six pre-deposit shapes against this fixture: every pre-deposit
-    /// the hook ACCEPTED left the Issuer's own `addLiquidity` succeeding, and the only
-    /// `DidNotConverge` reachable was on the PRE-DEPOSITOR's own call, never on the seed.
-    /// @dev The worst case is a BALANCED pre-deposit, and it is value-fair. One the size of
-    /// `W_F` leaves the Issuer exactly 5000 bps of the book. Skewing it penalises the raider
-    /// instead: 2x skew leaves the Issuer 5715 bps, 1000x leaves 7518, and a leg-against-one-
-    /// wei pre-deposit leaves 9998. That is the hook's share rule doing its job — first
-    /// deposit mints `D`, every later one `totalShares * (D_after - D_before)/D_before`, so a
-    /// depositor is credited for the value they actually add and a skewed contribution is
-    /// priced at what it is worth. Griefing with dust does not work either: `(1 wei FT, 1
-    /// unit fiat)` reverts `DidNotConverge` out of the raider's own D solve, and the smallest
-    /// value-parity dust that IS accepted moves the Issuer's share by under 1e-11 of a bp.
-    /// @dev The hook charges no fee, so there is no haircut to skim -- Curve's argument had
-    /// to be conditional on `f^ss == 0`, this one does not -- and reserves are an internal
-    /// ledger rather than a token balance, so the donation half of the classic
-    /// first-depositor attack cannot move the share price at all. The one thing the Issuer
-    /// would lose is the assertion that they ARE the whole G-book.
-    function seedCurrencyStableLeg(bytes32 id) external {
+    /// @notice The genesis seed of the currency's STABLE leg (D116): the Issuer's `W_F` and the
+    /// rwaFiat that pairs it 1:1 by value, in the rwaFiat's own decimals. `VifiKeeper.createCurrency`
+    /// reads it inside the lock that registered the currency and deposits both into the ssAMM for
+    /// the Issuer's genesis Guarantor shares, so `S_G > 0` from birth (`core-maths.md:532`).
+    /// @dev `W_F` is reconstructed from the registered params and the `O_R` the registry recorded at
+    /// genesis, not from the live one: it is the number `registerCurrency` minted and kept, and a
+    /// live re-derivation would ask for a different one once the oracle moved.
+    /// @dev THE SCALE IS READ BACK FROM THE HOOK rather than re-derived from a live `decimals()`.
+    /// The hook froze `10 ** (18 - decimals)` for both legs at `initialize` and scales its own
+    /// reserves by it forever after; a second derivation here would be a second number, agreeing
+    /// with the first only by the token's continued good behaviour, and seeding against a different
+    /// one funds a book whose two legs disagree with the price the pool was opened at.
+    /// `_ssammParityPriceX96` reads the same row for the same reason. It is nonzero for any id in
+    /// the registry, since `registerCurrency` refuses a key whose hook is not bound to it.
+    /// @dev `ZeroRwaLeg` refuses a `W_F` that floors to zero rwaFiat once scaled. `GenesisMath`
+    /// guards only `Y_F` and is asset-blind, so this is one step further down a chain it cannot
+    /// see; without it the seed would reach `ssAMMHook.NoLiquidityToAdd`, which names the symptom
+    /// in the layer that knows nothing about rwaFiat's decimals.
+    /// @param id The registered currency.
+    /// @return wF The Issuer's genesis fiat, WAD, held by the core until the seed.
+    /// @return rwaAmount The rwaFiat that pairs it, in the token's own decimals.
+    function seedAmounts(bytes32 id) external view returns (uint256 wF, uint256 rwaAmount) {
         MetaVifi.Currency memory c = meta.currency(id);
-        if (msg.sender != c.issuer) revert NotIssuer();
-
-        GenesisMath.Genesis memory g =
-            GenesisMath.construct(c.provision * USDC_TO_WAD, c.genesisOr, c.premium, c.buffer);
-        // `W_F` is 18 dp and the counter leg is whatever it declares, so the pair is 1:1 by
-        // VALUE, not by units. The gap is the leg's own, never a hard-coded `1e12` -- and it
-        // is READ BACK from the hook rather than re-derived from a live `decimals()`. The
-        // hook froze `10 ** (18 - decimals)` for both legs at `initializePool` and scales its
-        // own reserves by it forever after; a second derivation here would be a second
-        // number, agreeing with the first only by the token's continued good behaviour, and
-        // seeding against a different one funds a book whose two legs disagree with the price
-        // the pool was opened at. `_ssammParityPriceX96` reads the same row for the same
-        // reason. Nonzero for any id in the registry: `registerCurrency` refuses an `ssammKey`
-        // whose amplification is zero, and `initializePool` writes both scales in the same
-        // statement as the amplification.
+        wF = GenesisMath.construct(c.provision * USDC_TO_WAD, c.genesisOr, c.premium, c.buffer).wF;
         bool ftIsCurrency0 = V4Currency.unwrap(c.ssammKey.currency0) == address(c.ft);
-        ssAMMHook hook = ssAMMHook(address(c.ssammKey.hooks));
-        (uint256 scale0, uint256 scale1) = hook.wadScales();
-        uint256 rwaAmount = g.wF / (ftIsCurrency0 ? scale1 : scale0);
-        // GenesisMath.ZeroPoolLeg only guards Y_F; W_F can still floor to zero once scaled
-        // to rwaFiat's decimals here, one step further down a chain GenesisMath cannot see
-        // (it is asset-blind). The venue does not change that: measured with this line
-        // removed, the call now reaches `ssAMMHook.NoLiquidityToAdd` instead of Curve's
-        // undecoded Vyper string, which is a named refusal but names the symptom in the
-        // layer that knows nothing about rwaFiat's decimals. The cause is refused here.
+        (uint256 scale0, uint256 scale1) = ssAMMHook(address(c.ssammKey.hooks)).wadScales();
+        rwaAmount = wF / (ftIsCurrency0 ? scale1 : scale0);
         if (rwaAmount == 0) revert ZeroRwaLeg();
-
-        (uint256 amount0, uint256 amount1) = ftIsCurrency0 ? (g.wF, rwaAmount) : (rwaAmount, g.wF);
-
-        IERC20(address(c.ft)).safeTransferFrom(msg.sender, address(this), g.wF);
-        IERC20(c.rwaFiat).safeTransferFrom(msg.sender, address(this), rwaAmount);
-
-        IERC20(address(c.ft)).forceApprove(address(hook), g.wF);
-        IERC20(c.rwaFiat).forceApprove(address(hook), rwaAmount);
-
-        hook.addLiquidity(
-            BaseCustomAccounting.AddLiquidityParams({
-                amount0Desired: amount0,
-                amount1Desired: amount1,
-                amount0Min: 0,
-                amount1Min: 0,
-                deadline: block.timestamp,
-                tickLower: 0,
-                tickUpper: 0,
-                userInputSalt: bytes32(uint256(uint160(msg.sender)))
-            })
-        );
     }
 
     /// @dev The FT/rwaFiat ssAMM leg as a Uniswap v4 pool priced by `ssammHook`, rather than
@@ -550,7 +462,7 @@ contract ViFiFactory {
     /// freezes the pair — so the pair is still `(0, 0)` when this runs and reading it would
     /// divide by zero. `wadScale` is a pure function of the leg's `decimals()`, independent of
     /// the binding, so it answers the same number before the pool exists that `wadScales()`
-    /// will report after. `seedCurrencyStableLeg` reads the frozen pair instead because it runs later,
+    /// will report after. `seedAmounts` reads the frozen pair instead because it runs later,
     /// and by then the frozen number is the stronger one to read.
     /// @dev Only the FIAT leg is read. `FT_UNIT` is the FT's own whole unit and the FT is this
     /// factory's own 18-dp token, so its scale is 1 by construction; the hook reads it anyway,

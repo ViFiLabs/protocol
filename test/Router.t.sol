@@ -119,11 +119,8 @@ contract RouterTest is ForkFixture {
     /// @notice The swap agrees with the constant-product formula read off the pool's own
     /// live reserves, not off the parked ledgers -- `X_R`/`Y_F` are read as `RT`/`FT`
     /// balances of the `PoolManager`. RT is exact by construction (the ssAMM never touches
-    /// RT); the FT read is a proxy that happens to be exact HERE because this fixture never
-    /// seeds the ssAMM, which would also hold FT against `rwaFiat`
-    /// (`ViFiFactory.sol:277-283`) -- if a future fixture seeds both pools, this read would
-    /// need to switch to the vpAMM position's own accounting the way `MetaVifi._marks` does
-    /// (`src/MetaVifi.sol:2724-2740`). This is still the assertion that distinguishes a working
+    /// RT); the FT read subtracts the ssAMM hook's ERC-6909 claim, since `createCurrency` seeds
+    /// the ssAMM with FT at birth (D116, `_vpammFt`). This is still the assertion that distinguishes a working
     /// swap from one that returns zero, or one that quietly used the wrong reserve.
     /// @dev NOT an exact match, and that is v4, not this contract. `Pool.swap` prices through
     /// `SqrtPriceMath` -- deriving a new sqrt price from the input, then the output from the
@@ -142,7 +139,7 @@ contract RouterTest is ForkFixture {
 
         uint256 rIn = 1_000e18;
         uint256 xR = c.rt.balanceOf(Addresses.POOL_MANAGER);
-        uint256 yF = c.ft.balanceOf(Addresses.POOL_MANAGER);
+        uint256 yF = _vpammFt(meta, id);
         uint256 expectedFOut = Math.mulDiv(yF, rIn, xR + rIn);
 
         _approveR(c, rIn);

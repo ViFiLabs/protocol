@@ -680,9 +680,11 @@ library WaterfallLib {
         // getter better than a copy.
         //
         // AND THE MEASUREMENT DOES NOT RETIRE IT, WHICH IS THE PART TO READ BEFORE TOUCHING THIS.
-        // Driving a currency to full collection -- unseeded book, holder and issuer both claiming
-        // everything they hold -- bottoms out at 219 wei of fiat and 2 of R left as protocol-held
-        // dust, so `pR` still has a denominator and this branch is not entered. That shows the panic
+        // Driving a currency to full collection (the Issuer takes its book after the close, then
+        // holder and Issuer claim everything they hold,
+        // `test_claimFiat_leavesNavLAnsweringOnceTheLastHolderHasCollected`) bottoms out at a few
+        // hundred wei of fiat and a few of R left as protocol-held dust (219 and 2 when first
+        // measured, on a book that was never seeded), so `pR` still has a denominator and this branch is not entered. That shows the panic
         // is unreachable DOWN THAT PATH; it is not a proof that `S_R` cannot reach zero, and what
         // saves it is arithmetic residue rather than a designed floor. AGENTS.md section 11 admits a
         // guard where a call can plausibly succeed while violating it, and the burden here sits with

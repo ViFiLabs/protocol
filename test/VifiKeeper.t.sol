@@ -167,10 +167,13 @@ contract VifiKeeperTest is ForkFixture {
         holder.run(address(keeper), abi.encodeCall(VifiKeeper.enforceTermination, (id)));
     }
 
-    /// @dev An unseeded ssAMM holds no rwa depth, so theta reads under the floor and the door's
-    /// measuring arm runs: the unappointed call reached the core and committed a checkpoint.
+    /// @dev Once the Issuer has walked its genesis book out of the ssAMM (D116, D117), the book
+    /// holds no rwa depth to speak of, so theta reads under the floor and the door's measuring arm
+    /// runs: the unappointed call reached the core and committed a checkpoint.
     function test_enforceTermination_isPermissionlessThroughTheKeeper() public {
+        hookTau = 1 days; // inside the feed's max age
         bytes32 id = keeper.createCurrency(_params("NGN"));
+        _exitGenesisBook(core, id);
         vm.prank(makeAddr("nobody"));
         (MetaVifi.ThetaOutcome outcome,) = keeper.enforceTermination(id);
         assertEq(uint256(outcome), uint256(MetaVifi.ThetaOutcome.Checkpointed), "the breach was measured");

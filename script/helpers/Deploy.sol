@@ -292,10 +292,24 @@ library Deploy {
         p.vpammFee = uint24(_tolerantUint(toml, ".currency.vpamm.fee"));
         p.vpammTickSpacing = int24(toml.readInt(".currency.vpamm.tick_spacing"));
 
-        // The issuer is the only free input here that nothing downstream refuses: it
-        // receives `W_F` and is the sole address that may ever call `seedCurrencyStableLeg`, and
-        // `createCurrency` will hand the mint to the zero address without complaint.
+        // The issuer is the only free input here that nothing downstream checks by name: it
+        // funds the genesis rwaFiat leg and owns the genesis Guarantor shares (D116).
         require(p.issuer != address(0), "issuer");
+    }
+
+    /// @notice The ssAMM commitment lock `tau` of whichever VFE `toml` describes, seconds, from
+    /// `[currency.ssamm].commitment_lock` (D117).
+    /// @dev Separate from `resolveCurrency` because `tau` is an `ssAMMHook` constructor argument,
+    /// not a registration parameter: the mine needs it before the hook exists.
+    /// @dev GUARDED HERE BECAUSE THE DOWNSTREAM REFUSAL COMES TOO LATE. `ViFiFactory.createCurrency`
+    /// does refuse a hook under canon's one-day floor by name (`CommitmentLockTooShort`) -- but only
+    /// after `ssAMMHook` has already been mined and deployed at real broadcast cost, since `tau` is
+    /// unbounded in the hook's own constructor and the factory reads it back off the deployed hook.
+    /// A missing or misspelled key parses to zero, which is exactly the value that would otherwise
+    /// burn a mine and a deployment before failing, so this reads and refuses before either runs.
+    function resolveCommitmentLock(string memory toml) internal pure returns (uint256 v) {
+        v = _tolerantUint(toml, ".currency.ssamm.commitment_lock");
+        require(v >= 1 days, "commitment_lock");
     }
 
     /// @notice The rwaFiat leg's ERC-20 metadata for whichever VFE `toml` describes, from the
@@ -784,9 +798,9 @@ library Deploy {
     /// `test/ssAMMHook.t.sol:test_constructor_deploysThroughTheCanonicalCreate2Proxy`). Get
     /// it wrong and the hook deploys at an address whose bits are not its permissions, which
     /// `BaseHook`'s constructor refuses outright — loudly, rather than silently.
-    /// @dev `a` IS PART OF THE INITCODE THE MINER HASHES, so two currencies at different
-    /// amplifications search different address streams and a salt found for one is worthless
-    /// for the other.
+    /// @dev `a` AND `tau` ARE PART OF THE INITCODE THE MINER HASHES, so two currencies at a
+    /// different amplification or commitment lock search different address streams and a salt
+    /// found for one is worthless for the other.
     /// @dev IT DOES NOT CALL `HookMiner.find`, and that is measured rather than preferred.
     /// `find` restarts at salt 0 every call (`HookMiner.sol:32`) and skips a match that
     /// already carries code (`:36`), so mining the k-th hook of the SAME `a` rescans the
@@ -795,12 +809,12 @@ library Deploy {
     /// `Genesis.t.sol`'s ordering probe, which constructs up to 16 currencies at one `a` in
     /// a single test, really does hit. `startSalt` is what makes the cost linear: a caller
     /// mining repeatedly passes back where the last match left off.
-    function minessAMMHook(address deployer, uint256 a, uint256 startSalt)
+    function minessAMMHook(address deployer, uint256 a, uint256 tau, uint256 startSalt)
         internal
         view
         returns (address hook, uint256 salt)
     {
-        bytes memory initcode = abi.encodePacked(type(ssAMMHook).creationCode, abi.encode(_poolManager(), a));
+        bytes memory initcode = abi.encodePacked(type(ssAMMHook).creationCode, abi.encode(_poolManager(), a, tau));
         bytes32 initcodeHash = keccak256(initcode);
         for (uint256 i = 0; i < HOOK_MINE_LIMIT; i++) {
             salt = startSalt + i;
@@ -817,8 +831,8 @@ library Deploy {
     /// is not the mined one — which is why both live in this library rather than in each
     /// caller. Nothing asserts the two agree, because nothing needs to: `BaseHook`'s
     /// constructor validates the address it landed on before this function can return.
-    function ssammHook(uint256 a, bytes32 salt) internal returns (ssAMMHook) {
-        return new ssAMMHook{salt: salt}(IPoolManager(_poolManager()), a);
+    function ssammHook(uint256 a, uint256 tau, bytes32 salt) internal returns (ssAMMHook) {
+        return new ssAMMHook{salt: salt}(IPoolManager(_poolManager()), a, tau);
     }
 
     /// @notice Deploys the ssAMM hook through `Addresses.CREATE2_PROXY` at a salt mined against it.
@@ -826,8 +840,8 @@ library Deploy {
     /// `new` in a broadcast as a plain CREATE from the signer: the salt is lost and the hook lands
     /// off its mined address (`HookAddressNotValid`). The proxy takes the salt, then the initcode,
     /// and returns the new address.
-    function ssammHookViaProxy(uint256 a, bytes32 salt) internal returns (ssAMMHook) {
-        bytes memory initcode = abi.encodePacked(type(ssAMMHook).creationCode, abi.encode(_poolManager(), a));
+    function ssammHookViaProxy(uint256 a, uint256 tau, bytes32 salt) internal returns (ssAMMHook) {
+        bytes memory initcode = abi.encodePacked(type(ssAMMHook).creationCode, abi.encode(_poolManager(), a, tau));
         (bool ok, bytes memory ret) = Addresses.CREATE2_PROXY.call(abi.encodePacked(salt, initcode));
         require(ok && ret.length == 20, "create2 proxy");
         return ssAMMHook(address(bytes20(ret)));

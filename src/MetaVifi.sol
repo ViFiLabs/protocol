@@ -24,6 +24,7 @@ import {IRateSource} from "src/interfaces/IRateSource.sol";
 import {IMetaVifi} from "src/interfaces/IMetaVifi.sol";
 import {AirlockLib} from "src/lib/AirlockLib.sol";
 import {CoreLib} from "src/lib/CoreLib.sol";
+import {GuarantorLib} from "src/lib/GuarantorLib.sol";
 import {OtcLib} from "src/lib/OtcLib.sol";
 import {TerminationLib} from "src/lib/TerminationLib.sol";
 import {WaterfallLib} from "src/lib/WaterfallLib.sol";
@@ -87,11 +88,11 @@ contract MetaVifi is IMetaVifi {
     /// @dev provision/premium/buffer are registration parameters (Delta^gen_U, I_R, zeta),
     /// and `genesisOr` is the fourth: the `O_R` the construction was actually built at.
     /// Genesis is a moment, not a formula evaluated whenever someone asks — `createCurrency`
-    /// mints the Issuer `W_F` at the rate it read, and nothing afterwards can change how
-    /// many tokens they hold. Recomputing `W_F` from a LIVE rate in `seedCurrencyStableLeg` therefore
-    /// pulls the wrong number in both directions: a risen rate makes the seed unpayable, a
-    /// fallen one seeds short and strands the difference on the Issuer with no second call
-    /// able to place it. Storing the rate rather than `W_F` keeps the WHOLE genesis
+    /// mints the Issuer's `W_F` at the rate it read, and nothing afterwards can change how
+    /// many tokens that is. Recomputing `W_F` from a LIVE rate in `ViFiFactory.seedAmounts`
+    /// would pull the wrong number in both directions: a risen rate asks for more than the core
+    /// kept, a fallen one seeds short and strands the difference on the core with no second
+    /// call able to place it. Storing the rate rather than `W_F` keeps the WHOLE genesis
     /// reconstructible from one entry instead of pinning one leg of it.
     /// @dev RECORDING THE GENESIS INPUTS IS NOT BOOKING DEFINITION 10'S LEDGER. `W_F`, `Z_F`
     /// and `C_U` are still derived on demand rather than stored; the four fields above are the
@@ -1888,7 +1889,12 @@ contract MetaVifi is IMetaVifi {
 
     /// @notice Writes one currency into the registry and executes its genesis ledger:
     /// draws `X_R` from the float, mints `F_0` and `X_R`, puts `(X_R, Y_F)` into the vpAMM
-    /// as a position this contract owns, sends `W_F` to the Issuer and parks `Z_F` here.
+    /// as a position this contract owns, keeps `W_F` here for the Issuer's genesis seed and parks
+    /// `Z_F` here.
+    /// @dev `W_F` STAYS ON THIS CONTRACT (D116). `VifiKeeper.createCurrency` deposits it into the
+    /// ssAMM, paired with the Issuer's rwaFiat, through `addLiquidity` in the same lock, so the
+    /// Issuer holds genesis Guarantor shares rather than loose fiat and `S_G > 0` from birth
+    /// (`core-maths.md:532`). It is neither `Y_F` nor `Z_F`, so the books below are unchanged.
     /// @dev Gated on the bound `ViFiFactory` alone. Construction is the factory's;
     /// custody, the float and the registry are this contract's, and this is the seam
     /// between them — which is why the money moves here and nowhere else.
@@ -1899,7 +1905,7 @@ contract MetaVifi is IMetaVifi {
     /// in TWO buckets. `g.xR`, i.e. `(1-zeta)*Delta^gen_U`, funds the mint and reappears
     /// across this entry's marks: `V_R(X_R) + V_F(Y_F)` in the position and
     /// `V_F(Z_F) + V_R(Z_R)` in the parked books, which exhaust `X_R` less the `V_F(W_F)`
-    /// handed to the Issuer — the whole of what `navL()` loses here. `g.cU`, the buffer
+    /// seeded for the Issuer — the whole of what `navL()` loses here. `g.cU`, the buffer
     /// `zeta*Delta^gen_U`, funds nothing and is booked straight to `c.hU`. The USDC itself
     /// does not move for either leg.
     /// @dev THE BUFFER USED TO STAY IN `aU` AND THAT WAS THE DEFECT THIS CLOSES. `maxDraw()`
@@ -2078,7 +2084,7 @@ contract MetaVifi is IMetaVifi {
         // Both parked books are the difference between what this contract MINTED and what
         // left it, never a balance read. Canon's partition leaves no third place for either
         // token to be: R that is not in the pool is `Z_R` by definition of the R-location
-        // invariant, and fiat that is neither pooled nor with the Issuer is `Z_F`. That
+        // invariant, and fiat that is neither pooled nor the Issuer's `W_F` is `Z_F`. That
         // matters because the settlement does not take the whole offer — v4 sizes the
         // position by liquidity and charges what that liquidity costs, which is a few wei
         // under each leg — and `zR = 0` would leave those wei a third R location with no
@@ -2117,8 +2123,6 @@ contract MetaVifi is IMetaVifi {
         // published state is `S_U = E_U = Delta^gen_U`, `H_U = 0`, `C_U = zeta*Delta^gen_U`
         // (`core-maths.md:566`). It is the live passage's own effect, not a copy of it.
         _deployToHeadroom(currencies[id], hub);
-
-        IERC20(address(c.ft)).safeTransfer(c.issuer, g.wF);
     }
 
     /// @notice Canon's stage 3a (`core-maths.md:429`), the mild half of forced realization:
@@ -2396,6 +2400,77 @@ contract MetaVifi is IMetaVifi {
         usdcOut = TerminationLib.claimRent(currencies, id, holder);
         _bookFriction(_fund(usdcOut));
         usdc.safeTransfer(holder, usdcOut);
+    }
+
+    /// @notice A Guarantor's deposit into `id`'s G-book (D115, D116): approves the ssAMM hook for
+    /// exactly `ftAmount` FT and `fiatAmount` rwaFiat held here and credits the shares to `owner`.
+    /// Returns the shares minted.
+    /// @dev IT ADMITS ONLY `KEEPER_ROLE`. `VifiKeeper.addLiquidity` moves both legs from its caller
+    /// onto this contract, names that caller as `owner` and calls this inside its lock;
+    /// `VifiKeeper.createCurrency` calls it with the Issuer as owner, spending the `W_F` that
+    /// `registerCurrency` kept here (D116). The core's code never names the keeper (D112).
+    /// @dev It refuses a terminated currency (`CurrencyTerminated`, checked in the library) and is
+    /// NOT pause-gated: a deposit adds depth and moves no custodied dollar out.
+    /// @dev The body is `GuarantorLib.addLiquidity`, delegatecalled, for EIP-170.
+    /// @param id The currency whose G-book receives the deposit.
+    /// @param owner The account the shares are credited to.
+    /// @param ftAmount The FT leg, WAD.
+    /// @param fiatAmount The rwaFiat leg, in the token's own decimals.
+    /// @param minShares The fewest shares the deposit may mint.
+    /// @return shares The shares minted to `owner`.
+    function addLiquidity(bytes32 id, address owner, uint256 ftAmount, uint256 fiatAmount, uint256 minShares)
+        external
+        onlyKeeper
+        returns (uint256 shares)
+    {
+        return GuarantorLib.addLiquidity(currencies, id, owner, ftAmount, fiatAmount, minShares);
+    }
+
+    /// @notice Canon's Guarantor cooldown (`core-maths.md:514`) for `owner`: settles their rent into
+    /// the hook's pending balance and moves `shares` out of `S_G`, which starts `tau`. Returns when
+    /// the pending shares unlock.
+    /// @dev IT ADMITS ONLY `KEEPER_ROLE`, and the keeper names its own caller as `owner`, so only a
+    /// Guarantor can start their own exit. Exit is a right (`:536`): no pause or lifecycle gate.
+    /// @param id The currency whose G-book the shares are in.
+    /// @param owner The Guarantor leaving.
+    /// @param shares The active shares to move to pending.
+    /// @return unlockAt The first timestamp `removeLiquidity` pays them.
+    function requestRemoveLiquidity(bytes32 id, address owner, uint256 shares)
+        external
+        onlyKeeper
+        returns (uint256 unlockAt)
+    {
+        return GuarantorLib.requestRemoveLiquidity(currencies, id, owner, shares);
+    }
+
+    /// @notice Canon's release (`core-maths.md:515`): pays `owner` the pro-rata slice of both ssAMM
+    /// reserves their pending shares own, once `tau` has run. The hook pays `owner` directly.
+    /// @dev IT ADMITS ONLY `KEEPER_ROLE`, with no pause or lifecycle gate, for
+    /// `requestRemoveLiquidity`'s reason.
+    /// @param id The currency whose G-book the shares are in.
+    /// @param owner The Guarantor being paid.
+    /// @param minFt The least FT the payout may carry, WAD.
+    /// @param minFiat The least rwaFiat the payout may carry.
+    /// @return ftOut The FT paid, WAD.
+    /// @return fiatOut The rwaFiat paid.
+    function removeLiquidity(bytes32 id, address owner, uint256 minFt, uint256 minFiat)
+        external
+        onlyKeeper
+        returns (uint256 ftOut, uint256 fiatOut)
+    {
+        return GuarantorLib.removeLiquidity(currencies, id, owner, minFt, minFiat);
+    }
+
+    /// @notice The Guarantor's in-kind claim on a TERMINATED currency's G-book (D97, D117): pays
+    /// `owner` the pro-rata slice of both reserves for all their shares, active and pending, with no
+    /// `tau`. Refuses `NotTerminated` on a live currency, where it would be a way round `tau`.
+    /// @dev IT ADMITS ONLY `KEEPER_ROLE`, and the body is `GuarantorLib.claimBook`, delegatecalled.
+    /// @param id The terminated currency.
+    /// @param owner The Guarantor being paid.
+    /// @return ftOut The FT paid, WAD.
+    /// @return fiatOut The rwaFiat paid.
+    function claimBook(bytes32 id, address owner) external onlyKeeper returns (uint256 ftOut, uint256 fiatOut) {
+        return GuarantorLib.claimBook(currencies, id, owner);
     }
 
     /// @notice Canon's rule door (D90, canon's `foreclose`): closes a currency whose convertibility
@@ -2822,10 +2897,11 @@ contract MetaVifi is IMetaVifi {
     /// @dev `beta` FOLDS TO `alpha` AT `S_G == 0`, WHICH IS CANON'S OWN DOMAIN GUARD RATHER THAN
     /// A CONVENIENCE. The rent's accounting is `a_B' = a_B + beta*U*gamma/S_G`, "defined only
     /// for `S_G > 0`: with no active shares the PFP is empty and `beta` folds to `alpha`"
-    /// (`:546`). Without this line a currency registered but not yet seeded — every currency
-    /// between `createCurrency` and `seedCurrencyStableLeg`, and any that never gets seeded at all —
-    /// would accrue rent to a book with no holder: `B_U` is claimed by `S_G` alone (`:686`), so
-    /// those dollars would be claimable by nobody while still counting against the escrow.
+    /// (`:546`). Without this line a book with no holder would accrue rent: `B_U` is claimed by
+    /// `S_G` alone (`:686`), so those dollars would be claimable by nobody while still counting
+    /// against the escrow. Since D116 no registered currency reaches that state through the
+    /// protocol's own doors: `VifiKeeper.createCurrency` seeds the book in the registering lock,
+    /// and the hook's `MINIMUM_LIQUIDITY` row can never leave `S_G`.
     /// @dev IT READS THE HOOK NAMED BY THE ENTRY'S OWN `ssammKey`, and that address is not
     /// trusted input: `registerCurrency` refuses a key whose hook does not certify itself as
     /// the one pricing that exact pool, and refuses a zero hook by name, so by the time an

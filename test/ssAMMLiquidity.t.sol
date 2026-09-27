@@ -1,0 +1,561 @@
+// SPDX-License-Identifier: MIT
+pragma solidity 0.8.30;
+
+import {ForkFixture} from "./ForkFixture.sol";
+import {Addresses} from "src/utils/Addresses.sol";
+import {MetaVifi} from "src/MetaVifi.sol";
+import {ssAMMHook} from "src/hooks/ssAMMHook.sol";
+import {ssAMMMath} from "src/math/ssAMMMath.sol";
+import {ViFiFactory} from "src/ViFiFactory.sol";
+import {ViFiRouter} from "src/ViFiRouter.sol";
+import {VifiKeeper} from "src/VifiKeeper.sol";
+import {GuarantorLib} from "src/lib/GuarantorLib.sol";
+import {BaseCustomAccounting} from "@uniswap-hooks/src/base/BaseCustomAccounting.sol";
+import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
+import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
+import {Currency as V4Currency} from "v4-core/src/types/Currency.sol";
+
+/// @notice The Guarantor book's liquidity doors (D115-D118): VifiKeeper is the only way in, the
+/// owner is the keeper's caller, the ssAMM hook never unlocks, and exit is canon's two steps,
+/// cooldown then release after `tau` (`core-maths.md:514-515`). Plus the genesis seed (D116):
+/// `createCurrency` seeds the book through the same add path, so `S_G > 0` from birth (`:532`).
+/// @dev The currency charges a fee with a Guarantor share (`gamma = 1%`, `alpha = 50%`), so rent
+/// really accrues and the cooldown's "rent stops at once" is a measured claim, not a vacuous one.
+contract ssAMMLiquidityTest is ForkFixture {
+    MetaVifi internal core;
+    ViFiFactory internal factory;
+    ViFiRouter internal router;
+    address internal rateSource;
+    bytes32 internal id;
+
+    address internal bob = makeAddr("bob");
+    address internal alice = makeAddr("alice");
+
+    uint256 internal constant GENESIS_FLOAT = 200_000e6;
+    uint256 internal constant PROVISION = 100_000e6;
+    // I_R is 5% of the fixture gate genesis rate, as in `Depth.t.sol`.
+    uint256 internal constant PREMIUM = 66650670505745287797;
+    uint256 internal constant SSAMM_A = 1_000;
+    uint256 internal constant FEE_GAMMA = 1e16;
+    uint256 internal constant FEE_ALPHA_BPS = 5_000;
+    uint256 internal constant JOIN = 1_000e18;
+    uint256 internal constant ROUTE_IN = 1_000e6;
+
+    function setUp() public override {
+        super.setUp();
+        rateSource = _gateFor("NGN");
+        core = _deployGovernedCore(RR_MAX);
+        core.setFloatStrategy(lp);
+        factory = _deployFactory(core);
+        core.setFactory(address(factory));
+        _deployKeeper(core, factory);
+        router = new ViFiRouter(Addresses.POOL_MANAGER, address(core));
+        core.setRouter(address(router));
+
+        fundUSDC(lp, GENESIS_FLOAT);
+        vm.startPrank(lp);
+        IERC20(Addresses.USDC).approve(address(core), GENESIS_FLOAT);
+        core.putFloat(GENESIS_FLOAT);
+        vm.stopPrank();
+
+        id = keeper.createCurrency(_params("NGN", _deployHookFor(SSAMM_A)));
+    }
+
+    /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
+    /*                    The one way in (D115)                   */
+    /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
+
+    /// @dev The shares land on the keeper's caller. Neither the core, which paid the hook, nor the
+    /// keeper, which opened the lock, holds a share.
+    function test_addLiquidity_creditsTheCallerNotTheCore() public {
+        uint256 shares = _join(bob, JOIN);
+        ssAMMHook hook = _ssamm(id);
+        assertGt(shares, 0, "not vacuous: the deposit minted shares");
+        assertEq(hook.shares(bob), shares, "the caller owns what was minted");
+        assertEq(hook.shares(address(core)), 0, "the core paid but owns nothing");
+        assertEq(hook.shares(address(keeper)), 0, "and neither does the keeper");
+    }
+
+    /// @dev The legs leave the depositor in full and nothing is left behind on the core or the
+    /// keeper: the core's approvals are exact and the hook takes both.
+    function test_addLiquidity_leavesNothingOnTheCoreOrTheKeeper() public {
+        MetaVifi.Currency memory c = core.currency(id);
+        uint256 coreFt = c.ft.balanceOf(address(core));
+        uint256 coreFiat = IERC20(Addresses.CNGN).balanceOf(address(core));
+
+        _join(bob, JOIN);
+
+        assertEq(c.ft.balanceOf(bob), 0, "bob paid the whole FT leg");
+        assertEq(IERC20(Addresses.CNGN).balanceOf(bob), 0, "and the whole fiat leg");
+        assertEq(c.ft.balanceOf(address(core)), coreFt, "the core's FT is where it was");
+        assertEq(IERC20(Addresses.CNGN).balanceOf(address(core)), coreFiat, "and its fiat");
+        assertEq(c.ft.allowance(address(core), address(c.ssammKey.hooks)), 0, "the approval was spent");
+        assertEq(c.ft.balanceOf(address(keeper)), 0, "the keeper holds nothing");
+    }
+
+    function test_addLiquidity_refusesAMintUnderTheCallersFloor() public {
+        MetaVifi.Currency memory c = core.currency(id);
+        deal(address(c.ft), bob, JOIN);
+        fundCNGN(bob, JOIN / 1e12);
+        vm.startPrank(bob);
+        c.ft.approve(address(keeper), JOIN);
+        IERC20(Addresses.CNGN).approve(address(keeper), JOIN / 1e12);
+        vm.expectPartialRevert(GuarantorLib.SharesBelowMinimum.selector);
+        keeper.addLiquidity(id, JOIN, JOIN / 1e12, type(uint256).max);
+        vm.stopPrank();
+    }
+
+    /// @dev A closed currency takes no deposit: its book only pays out, through `claimBook`.
+    function test_addLiquidity_refusesATerminatedCurrency() public {
+        _terminate(id);
+        MetaVifi.Currency memory c = core.currency(id);
+        deal(address(c.ft), bob, JOIN);
+        fundCNGN(bob, JOIN / 1e12);
+        vm.startPrank(bob);
+        c.ft.approve(address(keeper), JOIN);
+        IERC20(Addresses.CNGN).approve(address(keeper), JOIN / 1e12);
+        vm.expectRevert(abi.encodeWithSelector(MetaVifi.CurrencyTerminated.selector, id));
+        keeper.addLiquidity(id, JOIN, JOIN / 1e12, 1);
+        vm.stopPrank();
+    }
+
+    /// @dev A pause does not refuse a deposit, which adds depth and moves no custodied dollar out.
+    function test_addLiquidity_isAllowedWhilePaused() public {
+        core.pause(false, id, 1 days); // this test holds the Guardian
+        assertTrue(_isPaused(core, id), "not vacuous: the currency is stopped");
+        assertGt(_join(bob, JOIN), 0, "and the deposit still mints shares");
+    }
+
+    function test_directAddLiquidityOnTheHookIsRefused() public {
+        ssAMMHook hook = _ssamm(id);
+        vm.expectRevert(ssAMMHook.NotCore.selector);
+        hook.addLiquidity(_addParams(bob));
+    }
+
+    /// @dev Every liquidity door on the hook is the core's, the removals included.
+    function test_directRemovalsOnTheHookAreRefused() public {
+        ssAMMHook hook = _ssamm(id);
+        vm.expectRevert(ssAMMHook.NotCore.selector);
+        hook.requestRemoveLiquidity(issuer, 1);
+        vm.expectRevert(ssAMMHook.NotCore.selector);
+        hook.removeLiquidity(_removeParams(issuer));
+        vm.expectRevert(ssAMMHook.NotCore.selector);
+        hook.claimBook(issuer);
+    }
+
+    /// @dev The core's four doors admit only `KEEPER_ROLE`: the test contract holds every other
+    /// role and is still refused.
+    function test_coreLiquidityDoorsRefuseAnyoneButTheKeeper() public {
+        vm.expectRevert(
+            abi.encodeWithSelector(MetaVifi.NotAuthorized.selector, address(this), MetaVifi.addLiquidity.selector)
+        );
+        core.addLiquidity(id, address(this), 1, 1, 0);
+        vm.expectRevert(
+            abi.encodeWithSelector(
+                MetaVifi.NotAuthorized.selector, address(this), MetaVifi.requestRemoveLiquidity.selector
+            )
+        );
+        core.requestRemoveLiquidity(id, issuer, 1);
+        vm.expectRevert(
+            abi.encodeWithSelector(MetaVifi.NotAuthorized.selector, address(this), MetaVifi.removeLiquidity.selector)
+        );
+        core.removeLiquidity(id, issuer, 0, 0);
+        vm.expectRevert(
+            abi.encodeWithSelector(MetaVifi.NotAuthorized.selector, address(this), MetaVifi.claimBook.selector)
+        );
+        core.claimBook(id, issuer);
+    }
+
+    function test_hookNeverUnlocks() public {
+        ssAMMHook hook = _ssamm(id);
+        vm.prank(Addresses.POOL_MANAGER);
+        vm.expectRevert(ssAMMHook.NoUnlock.selector);
+        hook.unlockCallback("");
+    }
+
+    /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
+    /*                  Cooldown and release (D117)               */
+    /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
+
+    /// @dev Canon's cooldown (`core-maths.md:514`): the shares leave `S_G`, so rent stops at once,
+    /// and still own their reserves, so a swap through the pool during `tau` moves what the pending
+    /// owner is later paid, pro rata on the whole supply.
+    function test_requestRemove_stopsRentAndKeepsReserveOwnership() public {
+        ssAMMHook hook = _ssamm(id);
+        uint256 shares = _join(bob, JOIN);
+        _route(ROUTE_IN);
+        uint256 earned = hook.claimableRent(bob);
+        assertGt(earned, 0, "not vacuous: bob's shares earned rent while active");
+
+        uint256 sG = hook.totalShares();
+        vm.prank(bob);
+        uint256 unlockAt = keeper.requestRemoveLiquidity(id, shares);
+
+        assertEq(unlockAt, block.timestamp + SSAMM_TAU, "tau starts now");
+        assertEq(hook.unlockAt(bob), unlockAt, "and is recorded against bob");
+        assertEq(hook.totalShares(), sG - shares, "S_G fell by the shares: rent stops at once");
+        assertEq(hook.totalPending(), shares, "they moved to the pending class");
+        assertEq(hook.pendingShares(bob), shares, "on bob's own row");
+        assertEq(hook.shares(bob), 0, "bob has no active shares left");
+        assertEq(hook.claimableRent(bob), earned, "the rent settled at the request");
+
+        // A fee-bearing route during tau: it pays rent to the active book only, and its ssAMM hop
+        // moves the reserves the pending shares still own.
+        uint256 issuerRent = hook.claimableRent(issuer);
+        (uint256 r0Before, uint256 r1Before) = hook.reserves();
+        _route(ROUTE_IN);
+        assertEq(hook.claimableRent(bob), earned, "the pending shares earned no rent");
+        assertGt(hook.claimableRent(issuer), issuerRent, "the active book did");
+        (uint256 r0, uint256 r1) = hook.reserves();
+        assertTrue(r0 != r0Before && r1 != r1Before, "the swap moved the pool the pending shares own");
+
+        vm.warp(unlockAt);
+        uint256 supply = hook.totalShares() + hook.totalPending();
+        (uint256 exp0, uint256 exp1) = (Math.mulDiv(r0, shares, supply), Math.mulDiv(r1, shares, supply));
+        (uint256 ftOut, uint256 fiatOut) = _remove(bob);
+        (uint256 expFt, uint256 expFiat) = _ftIs0() ? (exp0, exp1) : (exp1, exp0);
+        assertEq(ftOut, expFt, "paid the post-swap FT reserve pro rata on active plus pending");
+        assertEq(fiatOut, expFiat, "and the post-swap fiat reserve the same way");
+    }
+
+    function test_remove_beforeTauReverts() public {
+        uint256 shares = _join(bob, JOIN);
+        vm.prank(bob);
+        uint256 unlockAt = keeper.requestRemoveLiquidity(id, shares);
+
+        vm.warp(unlockAt - 1);
+        vm.prank(bob);
+        vm.expectRevert(abi.encodeWithSelector(ssAMMHook.CommitmentLocked.selector, unlockAt));
+        keeper.removeLiquidity(id, 0, 0);
+    }
+
+    /// @dev After `tau`, the owner is paid both legs pro rata and the pending class clears.
+    function test_remove_afterTauPaysProRataToTheOwner() public {
+        ssAMMHook hook = _ssamm(id);
+        MetaVifi.Currency memory c = core.currency(id);
+        uint256 shares = _join(bob, JOIN);
+        vm.prank(bob);
+        uint256 unlockAt = keeper.requestRemoveLiquidity(id, shares);
+        vm.warp(unlockAt);
+
+        (uint256 r0, uint256 r1) = hook.reserves();
+        uint256 supply = hook.totalShares() + hook.totalPending();
+        (uint256 exp0, uint256 exp1) = (Math.mulDiv(r0, shares, supply), Math.mulDiv(r1, shares, supply));
+        (uint256 expFt, uint256 expFiat) = _ftIs0() ? (exp0, exp1) : (exp1, exp0);
+
+        (uint256 ftOut, uint256 fiatOut) = _remove(bob);
+
+        assertEq(ftOut, expFt, "the FT leg, pro rata");
+        assertEq(fiatOut, expFiat, "the fiat leg, pro rata");
+        assertEq(c.ft.balanceOf(bob), ftOut, "paid to bob directly");
+        assertEq(IERC20(Addresses.CNGN).balanceOf(bob), fiatOut, "both legs");
+        // The genesis book is balanced only to the rwaFiat's 6-dp floor, so a balanced join takes
+        // back its deposit to within a part in a million, not to the wei.
+        assertApproxEqRel(ftOut, JOIN, 1e12, "and it is what bob put in");
+        assertEq(hook.pendingShares(bob), 0, "the pending row cleared");
+        assertEq(hook.totalPending(), 0, "and the class with it");
+        assertEq(hook.unlockAt(bob), 0, "and the clock");
+    }
+
+    /// @dev The owner is the keeper's caller, so a removal can only ever reach the caller's own
+    /// pending row.
+    function test_remove_cannotTakeSomeoneElsesPending() public {
+        uint256 shares = _join(bob, JOIN);
+        vm.prank(bob);
+        uint256 unlockAt = keeper.requestRemoveLiquidity(id, shares);
+        vm.warp(unlockAt);
+
+        vm.prank(alice);
+        vm.expectRevert(ssAMMHook.InsufficientShares.selector);
+        keeper.removeLiquidity(id, 0, 0);
+
+        assertEq(_ssamm(id).pendingShares(bob), shares, "bob's pending row is untouched");
+        assertEq(core.currency(id).ft.balanceOf(alice), 0, "and alice got nothing");
+    }
+
+    /// @dev A second request adds to the pending row and restarts `tau` for all of it.
+    function test_requestRemove_again_restartsTau() public {
+        ssAMMHook hook = _ssamm(id);
+        uint256 shares = _join(bob, JOIN);
+        vm.prank(bob);
+        uint256 first = keeper.requestRemoveLiquidity(id, shares / 2);
+        vm.warp(first - 1);
+        vm.prank(bob);
+        uint256 second = keeper.requestRemoveLiquidity(id, shares - shares / 2);
+
+        assertEq(second, block.timestamp + SSAMM_TAU, "tau restarted");
+        assertEq(hook.pendingShares(bob), shares, "the pending row carries both requests");
+
+        vm.warp(first);
+        vm.prank(bob);
+        vm.expectRevert(abi.encodeWithSelector(ssAMMHook.CommitmentLocked.selector, second));
+        keeper.removeLiquidity(id, 0, 0);
+    }
+
+    function test_requestRemove_refusesMoreThanTheCallerHolds() public {
+        uint256 shares = _join(bob, JOIN);
+        vm.prank(bob);
+        vm.expectRevert(ssAMMHook.InsufficientShares.selector);
+        keeper.requestRemoveLiquidity(id, shares + 1);
+
+        vm.prank(alice);
+        vm.expectRevert(ssAMMHook.InsufficientShares.selector);
+        keeper.requestRemoveLiquidity(id, 1);
+
+        vm.prank(bob);
+        vm.expectRevert(ssAMMHook.InsufficientShares.selector);
+        keeper.requestRemoveLiquidity(id, 0);
+    }
+
+    /// @dev The base's slippage bounds reach the release, mapped from `(ft, fiat)` to key order.
+    function test_remove_refusesAPayoutUnderTheCallersFloor() public {
+        uint256 shares = _join(bob, JOIN);
+        vm.prank(bob);
+        uint256 unlockAt = keeper.requestRemoveLiquidity(id, shares);
+        vm.warp(unlockAt);
+
+        vm.prank(bob);
+        vm.expectRevert(BaseCustomAccounting.TooMuchSlippage.selector);
+        keeper.removeLiquidity(id, 2 * JOIN, 0);
+    }
+
+    /// @dev D118: a joiner after a request is priced against active PLUS pending supply, since the
+    /// pending shares still own `dBefore`.
+    function test_newJoinerIsPricedAgainstActivePlusPending() public {
+        ssAMMHook hook = _ssamm(id);
+        uint256 shares = _join(bob, JOIN);
+        vm.prank(bob);
+        keeper.requestRemoveLiquidity(id, shares);
+        assertGt(hook.totalPending(), 0, "not vacuous: there is a pending class");
+
+        (uint256 r0, uint256 r1) = hook.reserves();
+        (uint256 s0, uint256 s1) = hook.wadScales();
+        uint256 fiat = JOIN / 1e12;
+        (uint256 a0, uint256 a1) = _ftIs0() ? (JOIN, fiat) : (fiat, JOIN);
+        uint256 dBefore = _d(r0 * s0, r1 * s1);
+        uint256 dAfter = _d((r0 + a0) * s0, (r1 + a1) * s1);
+        uint256 supply = hook.totalShares() + hook.totalPending();
+
+        uint256 minted = _join(alice, JOIN);
+
+        assertEq(minted, Math.mulDiv(supply, dAfter - dBefore, dBefore), "supply is active plus pending");
+    }
+
+    /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
+    /*                The book after termination                  */
+    /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
+
+    /// @dev After Theorem 2, `claimBook` takes active and pending shares at once with no `tau`.
+    function test_claimBook_afterTerminationSkipsTau() public {
+        ssAMMHook hook = _ssamm(id);
+        MetaVifi.Currency memory c = core.currency(id);
+        uint256 shares = _join(bob, JOIN);
+        vm.prank(bob);
+        keeper.requestRemoveLiquidity(id, shares / 2);
+        _terminate(id);
+
+        (uint256 r0, uint256 r1) = hook.reserves();
+        uint256 supply = hook.totalShares() + hook.totalPending();
+        (uint256 exp0, uint256 exp1) = (Math.mulDiv(r0, shares, supply), Math.mulDiv(r1, shares, supply));
+        (uint256 expFt, uint256 expFiat) = _ftIs0() ? (exp0, exp1) : (exp1, exp0);
+
+        vm.prank(bob);
+        (uint256 ftOut, uint256 fiatOut) = keeper.claimBook(id);
+
+        assertEq(ftOut, expFt, "active plus pending, the FT leg, well before tau");
+        assertEq(fiatOut, expFiat, "and the fiat leg");
+        assertEq(c.ft.balanceOf(bob), ftOut, "paid to bob");
+        assertEq(hook.shares(bob) + hook.pendingShares(bob), 0, "both rows cleared");
+        assertEq(hook.totalPending(), 0, "the pending class with them");
+    }
+
+    /// @dev On a live currency `claimBook` would be a way round `tau`, so the core refuses it.
+    function test_claimBook_refusesALiveCurrency() public {
+        _join(bob, JOIN);
+        vm.prank(bob);
+        vm.expectRevert(abi.encodeWithSelector(MetaVifi.NotTerminated.selector, id));
+        keeper.claimBook(id);
+    }
+
+    /// @dev A pending owner keeps the rent their shares earned before the request, and collects it
+    /// after taking the book (D96).
+    function test_claimBook_leavesTheSettledRentToCollect() public {
+        ssAMMHook hook = _ssamm(id);
+        uint256 shares = _join(bob, JOIN);
+        _route(ROUTE_IN);
+        vm.prank(bob);
+        keeper.requestRemoveLiquidity(id, shares);
+        uint256 earned = hook.claimableRent(bob);
+        assertGt(earned, 0, "not vacuous");
+        _terminate(id);
+
+        vm.prank(bob);
+        keeper.claimBook(id);
+
+        assertEq(hook.claimableRent(bob), earned, "the rent survives the claim");
+        assertEq(core.claimRent(id, bob), earned, "and pays out");
+    }
+
+    /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
+    /*                    The commitment lock                     */
+    /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
+
+    function test_factoryRefusesAHookWithTauUnderOneDay() public {
+        ViFiFactory.CurrencyParams memory p = _params("GHS", _deployHookFor(SSAMM_A, 1 days - 1));
+        vm.expectRevert(abi.encodeWithSelector(ViFiFactory.CommitmentLockTooShort.selector, 1 days - 1));
+        keeper.createCurrency(p);
+    }
+
+    function test_factoryAdmitsAHookAtExactlyOneDay() public {
+        bytes32 ghs = keeper.createCurrency(_params("GHS", _deployHookFor(SSAMM_A, 1 days)));
+        assertEq(_ssamm(ghs).commitmentLock(), 1 days, "canon's floor itself is admitted");
+    }
+
+    /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
+    /*                    Seed at birth (D116)                    */
+    /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
+
+    function test_createCurrency_seedsThessAMMInTheSameCall() public {
+        bytes32 ghs = keeper.createCurrency(_params("GHS", _deployHookFor(SSAMM_A)));
+        ssAMMHook hook = _ssamm(ghs);
+        (uint256 wF, uint256 rwaAmount) = factory.seedAmounts(ghs);
+        assertGt(hook.totalShares(), 0, "S_G > 0 from birth (core-maths:532)");
+        assertGt(hook.shares(issuer), 0, "the issuer owns the genesis shares");
+        assertEq(hook.shares(issuer), hook.totalShares() - hook.MINIMUM_LIQUIDITY(), "all of them");
+        assertEq(core.currency(ghs).ft.balanceOf(issuer), 0, "W_F went to the pool, not the issuer");
+        (uint256 r0, uint256 r1) = hook.reserves();
+        (uint256 ftLeg, uint256 fiatLeg) = V4Currency.unwrap(core.currency(ghs).ssammKey.currency0)
+            == address(core.currency(ghs).ft)
+            ? (r0, r1)
+            : (r1, r0);
+        assertEq(ftLeg, wF, "the whole W_F is the FT reserve");
+        assertEq(fiatLeg, rwaAmount, "paired with the issuer's rwaFiat");
+    }
+
+    function test_createCurrency_revertsWithoutTheIssuersApproval() public {
+        ViFiFactory.CurrencyParams memory p = _params("GHS", _deployHookFor(SSAMM_A));
+        vm.prank(issuer);
+        IERC20(Addresses.CNGN).approve(address(keeper), 0);
+        // cNGN on Base is an OpenZeppelin 4.x ERC-20, which refuses by string rather than by the
+        // 5.x custom error: the pull of the Issuer's rwaFiat leg is what fails.
+        vm.expectRevert(bytes("ERC20: insufficient allowance"));
+        keeper.createCurrency(p);
+    }
+
+    /// @dev The genesis shares are ordinary shares: the Issuer's exit waits out `tau` too.
+    function test_genesisSharesAreSubjectToTau() public {
+        uint256 held = _ssamm(id).shares(issuer);
+        vm.prank(issuer);
+        uint256 unlockAt = keeper.requestRemoveLiquidity(id, held);
+
+        vm.prank(issuer);
+        vm.expectRevert(abi.encodeWithSelector(ssAMMHook.CommitmentLocked.selector, unlockAt));
+        keeper.removeLiquidity(id, 0, 0);
+    }
+
+    function test_seedCurrencyStableLegIsGone() public {
+        (bool ok,) = address(factory).call(abi.encodeWithSignature("seedCurrencyStableLeg(bytes32)", id));
+        assertFalse(ok, "the issuer-called seed no longer exists");
+    }
+
+    /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
+    /*                          Helpers                           */
+    /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
+
+    function _params(string memory currencyName, ssAMMHook hook) internal returns (ViFiFactory.CurrencyParams memory) {
+        return ViFiFactory.CurrencyParams({
+            currencyName: currencyName,
+            rwaFiat: Addresses.CNGN,
+            rateSource: _rateSourceFor(currencyName, rateSource),
+            issuer: issuer,
+            provision: PROVISION / 4,
+            premium: PREMIUM,
+            buffer: 0.5e18,
+            gamma: FEE_GAMMA,
+            thetaMin: THETA_MIN,
+            alphaBps: FEE_ALPHA_BPS,
+            ssammA: SSAMM_A,
+            ssammFee: 0,
+            ssammHook: address(hook),
+            vpammFee: 0,
+            vpammTickSpacing: 60
+        });
+    }
+
+    function _ssamm(bytes32 ccy) internal view returns (ssAMMHook) {
+        return ssAMMHook(address(core.currency(ccy).ssammKey.hooks));
+    }
+
+    function _ftIs0() internal view returns (bool) {
+        MetaVifi.Currency memory c = core.currency(id);
+        return V4Currency.unwrap(c.ssammKey.currency0) == address(c.ft);
+    }
+
+    /// @dev A balanced deposit through the keeper: `ftAmount` FT and the same value of cNGN.
+    function _join(address who, uint256 ftAmount) internal returns (uint256 shares) {
+        MetaVifi.Currency memory c = core.currency(id);
+        uint256 fiat = ftAmount / 1e12;
+        deal(address(c.ft), who, ftAmount);
+        fundCNGN(who, fiat);
+        vm.startPrank(who);
+        c.ft.approve(address(keeper), ftAmount);
+        IERC20(Addresses.CNGN).approve(address(keeper), fiat);
+        shares = keeper.addLiquidity(id, ftAmount, fiat, 1);
+        vm.stopPrank();
+    }
+
+    function _remove(address who) internal returns (uint256 ftOut, uint256 fiatOut) {
+        vm.prank(who);
+        (ftOut, fiatOut) = keeper.removeLiquidity(id, 0, 0);
+    }
+
+    /// @dev USDC to fiat through the router, expansion and then the ssAMM: the fee accrues rent and the
+    /// ssAMM hop moves its reserves.
+    function _route(uint256 usdcIn) internal {
+        address swapper = makeAddr("swapper");
+        fundUSDC(swapper, usdcIn);
+        vm.startPrank(swapper);
+        IERC20(Addresses.USDC).approve(address(router), usdcIn);
+        router.usdcToFiat(id, usdcIn, 0, swapper);
+        vm.stopPrank();
+    }
+
+    /// @dev The governance door: the Guardian co-signs and the Curator declares, both held by this
+    /// contract.
+    function _terminate(bytes32 ccy) internal {
+        core.cosignTermination(ccy);
+        keeper.declareTermination(ccy);
+        assertTrue(core.currency(ccy).terminated, "the currency closed");
+    }
+
+    function _addParams(address owner) internal view returns (BaseCustomAccounting.AddLiquidityParams memory) {
+        return BaseCustomAccounting.AddLiquidityParams({
+            amount0Desired: 1e18,
+            amount1Desired: 1e6,
+            amount0Min: 0,
+            amount1Min: 0,
+            deadline: block.timestamp,
+            tickLower: 0,
+            tickUpper: 0,
+            userInputSalt: bytes32(uint256(uint160(owner)))
+        });
+    }
+
+    function _removeParams(address owner) internal view returns (BaseCustomAccounting.RemoveLiquidityParams memory) {
+        return BaseCustomAccounting.RemoveLiquidityParams({
+            liquidity: 0,
+            amount0Min: 0,
+            amount1Min: 0,
+            deadline: block.timestamp,
+            tickLower: 0,
+            tickUpper: 0,
+            userInputSalt: bytes32(uint256(uint160(owner)))
+        });
+    }
+
+    /// @dev `ssAMMMath.d` at this suite's `A`, over WAD reserves.
+    function _d(uint256 x, uint256 y) internal pure returns (uint256) {
+        return ssAMMMath.d(x, y, SSAMM_A);
+    }
+}
+

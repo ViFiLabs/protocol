@@ -195,21 +195,6 @@ contract RealizationTest is ForkFixture {
         );
     }
 
-    /// @dev The Issuer hands its whole `W_F` back through the factory, which mints `S_G`. Needed
-    /// because `_splitFee` folds `beta` into `alpha` while `totalShares() == 0` (`:546`). It does
-    /// NOT move `W_F = S_F - Y_F - Z_F` (`:148`): the fiat goes to the ssAMM, which is neither
-    /// leg the gauge reads.
-    function _seed(bytes32 id) internal {
-        MetaVifi.Currency memory c = meta.currency(id);
-        uint256 wF = c.ft.balanceOf(issuer);
-        fundCNGN(issuer, wF / 1e12);
-        vm.startPrank(issuer);
-        c.ft.approve(address(factory), wF);
-        IERC20(Addresses.CNGN).approve(address(factory), wF / 1e12);
-        factory.seedCurrencyStableLeg(id);
-        vm.stopPrank();
-    }
-
     function _mintWithFee(bytes32 id, uint256 usdcIn) internal {
         fundUSDC(address(this), usdcIn);
         IERC20(Addresses.USDC).approve(address(meta), usdcIn);
@@ -218,7 +203,6 @@ contract RealizationTest is ForkFixture {
 
     function _fundedCurrency(uint256 buffer, string memory currencyName, uint256 mintIn) internal returns (bytes32 id) {
         id = _openCurrency(buffer, currencyName);
-        _seed(id);
         _mintWithFee(id, mintIn);
         meta.pushToHub(id, HUB_PUSH);
     }
@@ -613,9 +597,12 @@ contract RealizationTest is ForkFixture {
         assertLt(meta.currency(id).rt.balanceOf(Addresses.POOL_MANAGER), xRBefore, "the pull really moved X_R");
         _assertBudgetArmBinds(id, "after a pool-reaching P8");
 
-        // And the extreme: an UNSEEDED genesis keeps `W_F` with the Issuer, so one ordinary exit
-        // through `contraction` takes the circulating supply to wei. `Termination.t.sol`'s state.
+        // And the extreme: once the Issuer has walked its genesis `W_F` out of the ssAMM (D116,
+        // D117), one ordinary exit through `contraction` takes the circulating supply to wei.
+        // `Termination.t.sol`'s state. A one-day `tau` keeps the warp inside the feed's max age.
+        hookTau = 1 days;
         bytes32 drained = _openCurrency(ZETA_HALF, "WFX");
+        _exitGenesisBook(meta, drained);
         MetaVifi.Currency memory a = meta.currency(drained);
         _contraction(drained, issuer, a.ft.balanceOf(issuer), issuer);
         assertLt(a.ft.balanceOf(issuer), 1e6, "not vacuous: W_F really is wei now, not the 1.4e25 it started at");

@@ -12,8 +12,8 @@ import {Deploy} from "script/helpers/Deploy.sol";
 import {ScriptUtils} from "script/helpers/ScriptUtils.sol";
 
 /// @notice Constructs one VFE through the bound `VifiKeeper`, step 3 of 3 after
-/// `DeployVifi`: the registered gate, the CREATE2-mined ssAMM hook, and the registration that
-/// draws the genesis provision out of the float.
+/// `DeployVifi`: the registered gate, the CREATE2-mined ssAMM hook at its configured `tau`, and
+/// the registration that seeds the genesis Guarantor leg and draws the provision out of the float.
 /// @dev Thin, untested shell: the config resolution, the hook mine and every construction
 /// live in `script/helpers/Deploy.sol`. This contract adds broadcast, logging and the run
 /// report.
@@ -32,9 +32,11 @@ import {ScriptUtils} from "script/helpers/ScriptUtils.sol";
 /// 3. Mines the ssAMM hook's CREATE2 salt (below), before the broadcast because the search is
 ///    a `view` loop and nothing about it needs to be a transaction.
 /// 4. Check that the required `OracleGate` is registered for this currency and fresh.
-/// 5. `ssAMMHook(POOL_MANAGER, A^ss)` through the CREATE2 proxy at the mined salt.
-/// 6. `keeper.createCurrency(p)`, and prints the returned `id = keccak256(currencyName)`. The
-///    keeper opens the PoolManager lock the genesis mint runs in (D104, D109).
+/// 5. `ssAMMHook(POOL_MANAGER, A^ss, tau)` through the CREATE2 proxy at the mined salt. `tau` is
+///    `[currency.ssamm] commitment_lock` (D117); `Deploy.resolveCommitmentLock` refuses anything
+///    under canon's one-day floor before the mine runs.
+/// 6. `keeper.createCurrency(p)`, and prints the returned `id = keccak256(currencyName)`.
+///    The keeper opens the PoolManager lock the genesis mint and seed run in (D104, D109, D116).
 ///
 /// # THE HOOK: WHY IT IS MINED, AND THE DEPLOYER-IDENTITY TRAP
 ///
@@ -79,10 +81,10 @@ import {ScriptUtils} from "script/helpers/ScriptUtils.sol";
 ///
 /// # What this script deliberately does NOT do
 ///
-/// `ViFiFactory.seedCurrencyStableLeg` — the Issuer's genesis Guarantor leg. It is `onlyIssuer`, it
-/// pulls the Issuer's own `W_F` and an equal amount of rwaFiat, and the Issuer is not the
-/// deployer. It is the Issuer's transaction and belongs in `script/interactions/`, not in a
-/// deploy script that would have to hold their tokens.
+/// Fund the Issuer's genesis Guarantor leg. Since D116 `VifiKeeper.createCurrency` pulls the
+/// rwaFiat that pairs `W_F` from the Issuer inside the registering lock, so the Issuer must hold
+/// it and have approved the keeper beforehand. That is the Issuer's transaction, not the
+/// deployer's.
 ///
 /// # Where the addresses this does not print end up
 ///
@@ -135,6 +137,7 @@ contract CreateCurrency is ScriptUtils {
         string currencyToml;
         address oracleZk;
         uint256 ssammA;
+        uint256 tau;
         uint256 salt;
     }
 
@@ -180,10 +183,12 @@ contract CreateCurrency is ScriptUtils {
         _logCurrency(preview, context.owner, context.factory, gate, context.oracleZk, currencyConfigPath);
 
         context.ssammA = preview.ssammA;
+        context.tau = Deploy.resolveCommitmentLock(context.currencyToml);
         address minedHook;
-        (minedHook, context.salt) = Deploy.minessAMMHook(Addresses.CREATE2_PROXY, context.ssammA, 0);
+        (minedHook, context.salt) = Deploy.minessAMMHook(Addresses.CREATE2_PROXY, context.ssammA, context.tau, 0);
         console.log("--- mined ssAMM hook ---");
         console.log("deployer (CREATE2): %s", Addresses.CREATE2_PROXY);
+        console.log("tau (seconds):      %s", context.tau);
         console.log("salt:               %s", context.salt);
         console.log("address:            %s", minedHook);
 
@@ -217,7 +222,7 @@ contract CreateCurrency is ScriptUtils {
     function _register(CurrencyRunContext memory context) private returns (RegisteredCurrency memory registered) {
         vm.startBroadcast(context.owner);
         registered.rateSource = Deploy.currencyRateSource(context.currencyToml, context.gate);
-        registered.hook = Deploy.ssammHookViaProxy(context.ssammA, bytes32(context.salt));
+        registered.hook = Deploy.ssammHookViaProxy(context.ssammA, context.tau, bytes32(context.salt));
         registered.params = Deploy.resolveCurrency(
             context.currencyToml, block.chainid, address(registered.rateSource), address(registered.hook)
         );

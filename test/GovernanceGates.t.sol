@@ -192,8 +192,10 @@ contract GovernanceGatesTest is ForkFixture {
 
     /// @dev The keeper's own table (D112): the gated entries carry the roles the core and factory
     /// used before, and exactly those roles reach them. `realizeForLoss`, `markYield`,
-    /// `enforceTermination` and `declareTermination` are unmapped: the first three are
-    /// permissionless, the last checks `isCurator` itself. The keeper itself holds no role.
+    /// `enforceTermination`, `declareTermination` and the four Guarantor doors are unmapped: the
+    /// Guarantor doors and the first three are permissionless (the Guarantor doors act for their
+    /// caller, D115), and `declareTermination` checks `isCurator` itself. The keeper itself holds
+    /// no role.
     function test_roleMatrix_theKeepersEntriesCarryTheOldRoles() public view {
         bytes4[3] memory selectors =
             [VifiKeeper.createCurrency.selector, VifiKeeper.addDepth.selector, VifiKeeper.removeDepth.selector];
