@@ -261,11 +261,12 @@ contract ContractionTest is ForkFixture {
         assertEq(c.rt.balanceOf(address(router)), 0, "the router holds no R at rest");
     }
 
-    /// @notice A contraction pays from idle USDC only (D110). With every idle dollar in the venue
-    /// it reverts `InsufficientIdle` rather than withdrawing mid-swap, and the venue is untouched.
+    /// @notice A contraction with every idle dollar in the venue pays in full (D110, amended
+    /// 2026-09-27): the core withdraws exactly the shortfall, the venue position falls by it plus the
+    /// round trip's friction, and that friction lands on `aU`, as `drawFloat` books it.
     /// @dev Deploys `_idle()`, the LIVE idle balance, rather than a fixed literal, so idle is
-    /// exactly zero when the exit is asked for.
-    function test_contraction_revertsWhenIdleIsShort() public {
+    /// exactly zero and the whole payout must come out of the venue.
+    function test_contraction_paysWhileTheFloatIsDeployed() public {
         bytes32 id = _createNgn();
         address holder = makeAddr("holder");
         address to = makeAddr("to");
@@ -274,15 +275,20 @@ contract ContractionTest is ForkFixture {
 
         meta.deployIdle(_idle());
         assertEq(_idle(), 0, "every idle dollar is deployed before the contraction");
-        uint256 venueBefore = meta.aycValue();
         uint256 expected = _optR(id, exitF) / 1e12;
         expected -= Math.mulDiv(expected, meta.currency(id).gamma, 1e18);
+        uint256 venueBefore = meta.aycValue();
+        uint256 markedBefore = meta.aycMarked(address(adapter));
+        uint256 aUBefore = meta.aU();
 
-        MetaVifi.Currency memory c = meta.currency(id);
-        _fundRouterWithFt(c, holder, exitF);
-        vm.expectRevert(_viaVARQ(meta, id, abi.encodeWithSelector(MetaVifi.InsufficientIdle.selector, 0, expected)));
-        router.contraction(id, exitF, to);
-        assertEq(meta.aycValue(), venueBefore, "the venue was not drawn");
+        uint256 usdcOut = _contraction(id, holder, exitF, to);
+
+        uint256 friction = aUBefore - meta.aU();
+        assertEq(usdcOut, expected, "the exit pays what the quadratic priced");
+        assertEq(IERC20(Addresses.USDC).balanceOf(to), usdcOut, "and it reached the recipient");
+        assertEq(_idle(), 0, "the core withdrew the shortfall and no more");
+        assertEq(venueBefore - meta.aycValue(), usdcOut + friction, "the venue fell by the payout plus friction");
+        assertEq(markedBefore - meta.aycMarked(address(adapter)), usdcOut + friction, "the watermark followed it");
     }
 
     /// @notice Canon's Proposition 5 (`core-maths.md:361`): every contraction leaves the

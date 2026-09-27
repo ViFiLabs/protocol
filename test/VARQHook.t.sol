@@ -177,7 +177,7 @@ contract VARQHookTest is ForkFixture {
     }
 
     /// @notice FT in through the VARQ pool pays exactly what `contraction` quotes for the same
-    /// input, out of idle, and the hook keeps nothing.
+    /// input, and the hook keeps nothing.
     function test_swap_ftForUsdcExactInThroughThePool() public {
         uint256 ftIn = swapper.expand(id, -int256(10_000e6), address(swapper)) / 2;
         uint256 snap = vm.snapshotState();

@@ -128,12 +128,12 @@ contract RouteTest is ForkFixture {
         );
     }
 
-    /// @notice THE EXIT PAYS FROM IDLE USDC ONLY (D110), driven through the public route. With every
-    /// idle dollar deployed to the venue, `fiatToUsdc` reverts `InsufficientIdle` rather than
-    /// withdrawing from the venue mid-swap, and the venue is untouched.
+    /// @notice THE EXIT PAYS BY LIQUIDATING THE VENUE (D110, amended 2026-09-27), driven through
+    /// the public route. With every idle dollar deployed, `fiatToUsdc` still pays in full: the core
+    /// withdraws the payout from the venue and books the round trip's friction against `aU`.
     /// @dev THE DEPLOYMENT IS SIZED OFF THE LIVE IDLE BALANCE, NOT A LITERAL, so the venue holds
     /// every dollar and idle is exactly zero when the exit is asked for.
-    function test_fiatToUsdc_revertsWhenIdleIsShort() public {
+    function test_fiatToUsdc_paysByLiquidatingTheVenue() public {
         bytes32 id = _createNgnWith(250_000e6, 200_000e6);
         address holder = makeAddr("holder");
         address to = makeAddr("payee");
@@ -143,24 +143,20 @@ contract RouteTest is ForkFixture {
         meta.deployIdle(_idle());
         assertEq(_idle(), 0, "every idle dollar is in the venue before the exit is asked for");
         uint256 venueBefore = meta.aycValue();
+        uint256 aUBefore = meta.aU();
 
         vm.startPrank(holder);
         IERC20(Addresses.CNGN).approve(address(router), fiatIn);
-        // Hop two runs inside the VARQ pool's `beforeSwap`, so v4 wraps the core's refusal.
-        try router.fiatToUsdc(id, fiatIn, 0, to) returns (uint256) {
-            revert("expected InsufficientIdle");
-        } catch (bytes memory reason) {
-            assertEq(
-                bytes4(_unwrapHookRevert(reason)),
-                MetaVifi.InsufficientIdle.selector,
-                "the core refuses the idle shortfall"
-            );
-        }
+        uint256 usdcOut = router.fiatToUsdc(id, fiatIn, 0, to);
         vm.stopPrank();
-        assertEq(meta.aycValue(), venueBefore, "the venue was not drawn");
+
+        assertGt(usdcOut, 0, "the route produced a real payment");
+        assertEq(IERC20(Addresses.USDC).balanceOf(to), usdcOut, "and it reached the recipient");
+        assertEq(_idle(), 0, "the core withdrew the shortfall and no more");
+        assertEq(venueBefore - meta.aycValue(), usdcOut + (aUBefore - meta.aU()), "the venue paid it, friction on aU");
     }
 
-    /// @dev The core's idle USDC, which is all a swap may pay out of (D110).
+    /// @dev The core's idle USDC, which a swap exit pays out of before it draws the venue (D110).
     function _idle() internal view returns (uint256) {
         return IERC20(Addresses.USDC).balanceOf(address(meta));
     }

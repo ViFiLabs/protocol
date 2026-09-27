@@ -217,6 +217,30 @@ contract UniversalRouterTest is ForkFixture {
         assertEq(paidRev, quotedRev, "reverse: quote == execution");
     }
 
+    /// @notice D110 as amended 2026-09-27: with every idle dollar in the AYC venue, a USDC exit
+    /// through the stock router draws the venue, and V4Quoter, which runs the same path, still
+    /// quotes it to the wei, exact-in and exact-out.
+    function test_quoterMatchesExecutionWhenTheVenuePays() public {
+        uint256 cngnIn = _buyCngn();
+        core.deployIdle(IERC20(Addresses.USDC).balanceOf(address(core)));
+        assertEq(IERC20(Addresses.USDC).balanceOf(address(core)), 0, "not vacuous: nothing idle");
+        uint256 venueBefore = core.aycValue();
+
+        (V4Currency cIn, PathKey[] memory path, V4Currency cOut) = _reverse();
+        uint256 quotedIn = _quote(cIn, path, cngnIn / 2);
+        uint256 usdcOut = _trade(cIn, path, cOut, cngnIn / 2, 0, false);
+        assertGt(usdcOut, 0, "not vacuous");
+        assertEq(usdcOut, quotedIn, "exact-in: quote == execution");
+        assertLt(core.aycValue(), venueBefore, "and the venue paid it");
+
+        venueBefore = core.aycValue();
+        (path, cIn, cOut) = _reverseOut();
+        uint256 quotedOut = _quoteOut(cOut, path, USDC_OUT);
+        uint256 paid = _tradeOut(cIn, path, cOut, USDC_OUT, quotedOut);
+        assertEq(paid, quotedOut, "exact-out: quote == execution");
+        assertLt(core.aycValue(), venueBefore, "and the venue paid it");
+    }
+
     /// @notice One `SWAP_EXACT_OUT` from alice through the stock router, USDC to exactly `CNGN_OUT`
     /// cNGN, with `amountInMaximum` set to the quote: the swap pays alice exactly the output, takes
     /// exactly the quote, leaves every bystander where it was, and the only FT the core gains is

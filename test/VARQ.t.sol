@@ -2,6 +2,7 @@
 pragma solidity 0.8.30;
 
 import {ForkFixture} from "./ForkFixture.sol";
+import {BackingBound} from "./BackingBound.sol";
 import {CoreCaller} from "./TestSwapper.sol";
 import {OutsiderSwapper} from "./OutsiderSwapper.sol";
 import {Addresses} from "src/utils/Addresses.sol";
@@ -24,6 +25,7 @@ import {StateLibrary} from "v4-core/src/libraries/StateLibrary.sol";
 import {TickMath} from "v4-core/src/libraries/TickMath.sol";
 import {LiquidityAmounts} from "v4-core/test/utils/LiquidityAmounts.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
+import {IERC4626} from "@openzeppelin/contracts/interfaces/IERC4626.sol";
 import {ReentrancyGuardTransient} from "@openzeppelin/contracts/utils/ReentrancyGuardTransient.sol";
 import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
 import {IPoolManager} from "v4-core/src/interfaces/IPoolManager.sol";
@@ -110,7 +112,7 @@ contract VARQLibHarness is IUnlockCallback {
     }
 }
 
-/// @notice The permissionless swap core (D105, D106, D110, D111, D119): `expansion` and
+/// @notice The permissionless swap core (D105, D106, D110 as amended 2026-09-27, D111, D119): `expansion` and
 /// `contraction` run inside the caller's lock, swap the vpAMM as the core, and collect payment
 /// through `IVARQCallback`.
 contract VARQTest is ForkFixture {
@@ -288,17 +290,126 @@ contract VARQTest is ForkFixture {
         assertEq(_usdc(alice), usdcOut, "the recipient got the USDC");
     }
 
-    /// @dev D110: the payout comes from idle USDC only. With every idle dollar in the venue the
-    /// contraction reverts rather than withdrawing mid-swap.
-    function test_contraction_paysFromIdleOnlyAndRevertsWhenShort() public {
-        uint256 ftIn = _expandFor(1_000e6);
-        core.deployIdle(_usdc(address(core)));
-        assertEq(_usdc(address(core)), 0, "not vacuous: nothing idle");
-        uint256 venueBefore = core.aycValue();
+    /// @dev The books and custody a venue-drawn exit moves, read before and after it.
+    struct VenueDraw {
+        uint256 idle;
+        uint256 venue;
+        uint256 marked;
+        uint256 aU;
+        uint256 mU;
+        uint256 aum;
+    }
 
-        vm.expectPartialRevert(MetaVifi.InsufficientIdle.selector); // (0, the payout)
+    function _venueDraw() internal view returns (VenueDraw memory d) {
+        bytes32[] memory ids = new bytes32[](1);
+        ids[0] = id;
+        d = VenueDraw({
+            idle: _usdc(address(core)),
+            venue: core.aycValue(),
+            marked: core.aycMarked(address(adapter)),
+            aU: core.aU(),
+            mU: BackingBound.mU(core, ids),
+            aum: BackingBound.valueAum(core)
+        });
+    }
+
+    /// @dev Deploys all idle USDC but `keep`, so an exit paying more than `keep` must draw the rest
+    /// from the venue.
+    function _deployAllBut(uint256 keep) internal {
+        core.deployIdle(_usdc(address(core)) - keep);
+        assertEq(_usdc(address(core)), keep, "idle is exactly what was kept");
+    }
+
+    /// @dev D110 as amended: an exit pays idle first and withdraws exactly the shortfall from the
+    /// venue. The venue falls by the shortfall plus the round trip's friction, the friction lands
+    /// on `aU` as `drawFloat` books it, the watermark follows the venue, and both sides of the
+    /// singleton bound fall by the payout plus the friction, so the bound still holds.
+    function _assertVenueDraw(VenueDraw memory b, uint256 usdcOut) internal view {
+        VenueDraw memory a = _venueDraw();
+        uint256 shortfall = usdcOut - b.idle;
+        uint256 friction = b.aU - a.aU;
+        assertEq(a.idle, 0, "idle paid first, and the venue only the shortfall");
+        assertEq(b.venue - a.venue, shortfall + friction, "the venue fell by the shortfall plus friction");
+        assertEq(b.marked - a.marked, shortfall + friction, "the watermark followed the venue");
+        assertEq(b.mU - a.mU, usdcOut + friction, "the books fell by the payout and the friction");
+        assertEq(b.aum - a.aum, usdcOut + friction, "and so did custody");
+        assertLe(a.mU, a.aum, "the singleton bound still holds");
+    }
+
+    /// @dev Exact-in with idle short: the payout is what the same exit pays with idle untouched.
+    function test_contraction_exactInDrawsTheShortfallFromTheVenue() public {
+        uint256 ftIn = _expandFor(1_000e6);
+        uint256 snap = vm.snapshotState();
+        uint256 expected = caller.contract_(id, -int256(ftIn), alice);
+        vm.revertToState(snap);
+        uint256 keep = expected / 3;
+        _deployAllBut(keep);
+        VenueDraw memory b = _venueDraw();
+
+        uint256 usdcOut = caller.contract_(id, -int256(ftIn), alice);
+
+        assertGt(usdcOut, keep, "not vacuous: idle cannot cover it");
+        assertEq(usdcOut, expected, "the venue changes nothing the swapper is paid");
+        assertEq(_usdc(alice), usdcOut, "the recipient got it");
+        _assertVenueDraw(b, usdcOut);
+    }
+
+    /// @dev Exact-out with idle short: the recipient gets exactly the USDC asked for.
+    function test_contraction_exactOutDrawsTheShortfallFromTheVenue() public {
+        _expandFor(1_000e6);
+        uint256 want = 100e6;
+        uint256 snap = vm.snapshotState();
+        (uint256 expectedFtIn,) = caller.contractIO(id, int256(want), alice);
+        vm.revertToState(snap);
+        _deployAllBut(want / 4);
+        VenueDraw memory b = _venueDraw();
+
+        (uint256 ftIn, uint256 usdcOut) = caller.contractIO(id, int256(want), alice);
+
+        assertEq(usdcOut, want, "exactly the output asked for");
+        assertEq(_usdc(alice), want, "and the recipient got it");
+        assertEq(ftIn, expectedFtIn, "the venue changes nothing the swapper pays");
+        _assertVenueDraw(b, usdcOut);
+    }
+
+    /// @dev The OTC reverse leg pays the same way. The Hub is funded past the request, so the whole
+    /// `ftIn` fills OTC and the payout is the OTC leg's own `usdcOut`, from the `OtcFilled` event.
+    function test_otcReverse_drawsTheShortfallFromTheVenue() public {
+        uint256 ftIn = _expandFor(1_000e6);
+        core.pushToHub(id, 20_000e6); // cap = p * hU / 1e6, well past ftIn at p = P_R / 10
+        _armReverse();
+        uint256 snap = vm.snapshotState();
+        vm.recordLogs();
         caller.contract_(id, -int256(ftIn), alice);
-        assertEq(core.aycValue(), venueBefore, "the venue was not touched");
+        (uint256 filled, uint256 otcUsdc) = _otcFill(vm.getRecordedLogs());
+        vm.revertToState(snap);
+        assertEq(filled, ftIn, "not vacuous: the whole request fills OTC");
+        _deployAllBut(otcUsdc / 2);
+        VenueDraw memory b = _venueDraw();
+
+        uint256 usdcOut = caller.contract_(id, -int256(ftIn), alice);
+
+        assertEq(usdcOut, otcUsdc, "the OTC leg pays what it priced");
+        assertEq(_usdc(alice), usdcOut, "to the recipient");
+        _assertVenueDraw(b, usdcOut);
+    }
+
+    /// @dev A venue that cannot pay the shortfall reverts the exit by name, carrying the venue's
+    /// own reason. The Morpho vault is made to refuse `withdraw` the way a lent-out vault does.
+    function test_contraction_revertsWhenTheVenueCannotPay() public {
+        uint256 ftIn = _expandFor(1_000e6);
+        uint256 snap = vm.snapshotState();
+        uint256 owed = caller.contract_(id, -int256(ftIn), alice);
+        vm.revertToState(snap);
+        uint256 keep = owed / 3;
+        _deployAllBut(keep);
+        bytes memory illiquid = abi.encodeWithSignature(
+            "ERC4626ExceededMaxWithdraw(address,uint256,uint256)", address(adapter), owed - keep, 0
+        );
+        vm.mockCallRevert(Addresses.MORPHO_PRIME_USDC, abi.encodeWithSelector(IERC4626.withdraw.selector), illiquid);
+
+        vm.expectRevert(abi.encodeWithSelector(MetaVifi.VenueCannotPay.selector, keep, owed, illiquid));
+        caller.contract_(id, -int256(ftIn), alice);
     }
 
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
@@ -455,30 +566,6 @@ contract VARQTest is ForkFixture {
 
     function _vpammPrice() internal view returns (uint160 sqrtPriceX96) {
         (sqrtPriceX96,,,) = IPoolManager(Addresses.POOL_MANAGER).getSlot0(core.currency(id).vpammKey.toId());
-    }
-
-    /// @dev D110 on the OTC leg: a reverse fill pays out of idle USDC too, and reverts when it is
-    /// short rather than drawing on the venue. The Hub is funded past the request, so the whole
-    /// `ftIn` fills OTC and the owed amount is the OTC leg's own `usdcOut`, measured under a
-    /// snapshot from the `OtcFilled` event.
-    function test_otcReverse_revertsWhenIdleIsShort() public {
-        uint256 ftIn = _expandFor(1_000e6);
-        core.pushToHub(id, 20_000e6); // cap = p * hU / 1e6, well past ftIn at p = P_R / 10
-        _armReverse();
-
-        uint256 snap = vm.snapshotState();
-        vm.recordLogs();
-        caller.contract_(id, -int256(ftIn), alice);
-        (uint256 filled, uint256 otcUsdc) = _otcFill(vm.getRecordedLogs());
-        vm.revertToState(snap);
-        assertEq(filled, ftIn, "not vacuous: the whole request fills OTC");
-        assertGt(otcUsdc, 0, "and the OTC leg owes real dollars");
-
-        core.deployIdle(_usdc(address(core)));
-        assertEq(_usdc(address(core)), 0, "nothing idle");
-
-        vm.expectRevert(abi.encodeWithSelector(MetaVifi.InsufficientIdle.selector, 0, otcUsdc));
-        caller.contract_(id, -int256(ftIn), alice);
     }
 
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/

@@ -1532,8 +1532,8 @@ contract TerminationTest is ForkFixture {
         // claim, so that is how much a swap can move theta, and the breach is set inside it. The
         // point is not the size of the margin, it is that a manufactured read crosses it at all.
         bytes32 id = _terminable();
-        // A holder's entry leaves dollars idle in the core, which is what the attacker's
-        // contraction is paid from (D110).
+        // A holder's entry leaves dollars idle in the core, which the attacker's contraction is
+        // paid from before it would draw the venue (D110).
         _expansion(id, 1_000e6, makeAddr("holder"));
         _thinTheBook(id, THETA_MIN - THETA_MIN / 200);
         (MetaVifi.ThetaOutcome opened,) = keeper.enforceTermination(id);
