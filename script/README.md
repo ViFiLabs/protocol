@@ -105,7 +105,7 @@ make deploy-vifi-simulate CHAIN_ID=84532 USDC=<MockUSDC>   # or 8453
 make deploy-vifi          CHAIN_ID=84532 USDC=<MockUSDC>
 ```
 
-Deploys, in one broadcast: the three delegatecalled libraries, `VifiGovernance` (the role table),
+Deploys, in one broadcast: the four delegatecalled libraries, `VifiGovernance` (the role table),
 `MetaVifi` (the singleton core), `ViFiFactory` bound to it, and `MetaVifiFloatStrategy`, which is
 the `vifiUSDC` an LP deposits into, bound to the core.
 
@@ -118,7 +118,7 @@ the broadcast hand each role to its `[governance]` holder.
 which lets the testnet fund a mainnet-sized provision. USDC is never a pool leg, so the pools are
 unaffected either way.
 
-The libraries come first and need no flag. `MetaVifi` carries eleven link-time placeholders, so
+The libraries come first and need no flag. `MetaVifi` carries 21 link-time placeholders, so
 it cannot be deployed unlinked; forge predeploys the libraries by CREATE2 through the
 deterministic-deployment proxy and patches the addresses in, which is why no `--libraries` flag
 appears anywhere. A redeploy reuses the same addresses. Pinning a wrong address via `--libraries`
@@ -348,8 +348,8 @@ cast send $ROUTER "fiatToUsdc(bytes32,uint256,uint256,address)" $ID <fiatOut> 0 
 
 `500000000` is 500 USDC at 6 dp and `0` is the output floor, which a real run replaces with a
 bound. The exit returns `500000000` less the ssAMM's and the exit's own rounding, one raw unit on
-the deployments here. The USDC approve is once per chain; each currency needs its own two
-approvals (its `rwaFiat`, and the FT is pulled by the core, not the router).
+the deployments here. The USDC approve is once per chain; each currency needs one more, for its
+`rwaFiat`. The router approves the FT to the core itself.
 
 ## Rented against mocked
 
