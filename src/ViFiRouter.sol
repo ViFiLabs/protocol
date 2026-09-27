@@ -322,10 +322,7 @@ contract ViFiRouter is IUnlockCallback {
     /// of `poolManager.unlock` is encoded in a three-slot frame: it carries a dynamic type, so the
     /// ABI encoder runs as inline assembly, and the optimizer-off, `viaIR`-off build `forge
     /// coverage` compiles with is one slot too deep with `_swapExactly`'s locals live.
-    function _runUnlock(PoolKey memory key, SwapParams memory params, address swapper)
-        private
-        returns (bytes memory)
-    {
+    function _runUnlock(PoolKey memory key, SwapParams memory params, address swapper) private returns (bytes memory) {
         return poolManager.unlock(_encodeCallback(key, params, swapper));
     }
 
