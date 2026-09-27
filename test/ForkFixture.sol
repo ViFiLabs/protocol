@@ -11,6 +11,9 @@ import {StateLibrary} from "v4-core/src/libraries/StateLibrary.sol";
 import {MetaVifiHarness} from "./MetaVifiHarness.sol";
 import {ssAMMHook} from "src/hooks/ssAMMHook.sol";
 import {VifiGovernance} from "src/VifiGovernance.sol";
+import {VifiKeeper} from "src/VifiKeeper.sol";
+import {ViFiFactory} from "src/ViFiFactory.sol";
+import {IPoolManager} from "v4-core/src/interfaces/IPoolManager.sol";
 import {Deploy} from "script/helpers/Deploy.sol";
 import {Hooks} from "v4-core/src/libraries/Hooks.sol";
 import {OracleGate} from "src/oracle/OracleGate.sol";
@@ -100,6 +103,10 @@ abstract contract ForkFixture is Test {
     /// prank a role or read the role table. A suite that never mentions governance can ignore it.
     VifiGovernance internal governance;
 
+    /// @notice The lock opener of the most recently deployed core (D104): genesis, depth,
+    /// realization and termination all run through it. `_deployKeeper` sets it.
+    VifiKeeper internal keeper;
+
     function setUp() public virtual {
         vm.createSelectFork(vm.envString("RPC_BASE"), Addresses.FORK_BLOCK);
     }
@@ -156,7 +163,6 @@ abstract contract ForkFixture is Test {
         core = new MetaVifi(
             Addresses.USDC,
             Addresses.POOL_MANAGER,
-            Addresses.POSITION_MANAGER,
             rrMax,
             address(governance),
             pauseMax,
@@ -174,7 +180,6 @@ abstract contract ForkFixture is Test {
         core = new MetaVifiHarness(
             Addresses.USDC,
             Addresses.POOL_MANAGER,
-            Addresses.POSITION_MANAGER,
             rrMax,
             address(governance),
             PAUSE_MAX,
@@ -183,6 +188,18 @@ abstract contract ForkFixture is Test {
             _terminationParams()
         );
         governance.bindMetaVifi(address(core));
+    }
+
+    /// @notice A keeper for `core` and `factory`, bound on the most recent governance. Deploy it
+    /// after the factory: the keeper's `createCurrency` calls the factory inside its lock.
+    /// @dev IT BINDS THE FACTORY TOO. Unbound, the factory's `createCurrency` falls to
+    /// `AccessManager`'s `ADMIN_ROLE` default, which the test contract holds and the keeper does
+    /// not; bound, it admits `KEEPER_ROLE` alone, the table a deployment runs.
+    function _deployKeeper(MetaVifi core, ViFiFactory factory) internal returns (VifiKeeper k) {
+        k = new VifiKeeper(address(governance), IPoolManager(Addresses.POOL_MANAGER), core, factory);
+        governance.bindFactory(address(factory));
+        governance.bindKeeper(address(k));
+        keeper = k;
     }
 
     /// @dev `deal` writes the balance slot directly; the `true` flag also adjusts

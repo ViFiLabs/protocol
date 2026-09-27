@@ -14,6 +14,7 @@ import {ViFiFactory} from "src/ViFiFactory.sol";
 import {ViFiLens} from "src/ViFiLens.sol";
 import {ViFiRouter} from "src/ViFiRouter.sol";
 import {VifiGovernance} from "src/VifiGovernance.sol";
+import {VifiKeeper} from "src/VifiKeeper.sol";
 import {AirlockLib} from "src/lib/AirlockLib.sol";
 import {TerminationLib} from "src/lib/TerminationLib.sol";
 import {WaterfallLib} from "src/lib/WaterfallLib.sol";
@@ -50,7 +51,6 @@ library Deploy {
     struct NetworkConfig {
         address usdc;
         address poolManager;
-        address positionManager;
         address aycVault;
     }
 
@@ -324,14 +324,10 @@ library Deploy {
     function networkConfig(uint256 chainId) internal pure returns (NetworkConfig memory network) {
         if (chainId == Addresses.BASE) {
             network = NetworkConfig({
-                usdc: Addresses.USDC,
-                poolManager: Addresses.POOL_MANAGER,
-                positionManager: Addresses.POSITION_MANAGER,
-                aycVault: Addresses.MORPHO_PRIME_USDC
+                usdc: Addresses.USDC, poolManager: Addresses.POOL_MANAGER, aycVault: Addresses.MORPHO_PRIME_USDC
             });
         } else if (chainId == Addresses.BASE_SEPOLIA) {
             network.poolManager = Addresses.POOL_MANAGER_BASE_SEPOLIA;
-            network.positionManager = Addresses.POSITION_MANAGER_BASE_SEPOLIA;
         }
     }
 
@@ -356,14 +352,13 @@ library Deploy {
     /*                   Pre-broadcast guards                     */
     /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
 
-    /// @notice The two rented contracts `MetaVifi`'s constructor stores without calling.
+    /// @notice The rented contract `MetaVifi`'s constructor stores without calling.
     /// @dev Refuses a chain with no network config as readily as a wrong RPC or a stale edit: a
-    /// zero address holds no code either, and both would otherwise surface on a user's first
+    /// zero address holds no code either, and that would otherwise surface on a user's first
     /// swap rather than here. The escrow asset is not here because `resolve` already checks it.
     function checkRentedInfra() internal view {
         NetworkConfig memory network = networkConfig(block.chainid);
         require(network.poolManager.code.length > 0, "poolmanager");
-        require(network.positionManager.code.length > 0, "positionmanager");
     }
 
     /// @notice The three delegatecalled libraries `MetaVifi`'s bytecode carries a link-time
@@ -521,7 +516,7 @@ library Deploy {
     /// @notice The singleton core, bound to this chain's rented v4 infra, to the escrow asset
     /// `usdc`, and to canon's `RR^max`.
     /// @dev NO POST-DEPLOY READBACK, the v4-periphery `01_PoolManager` shape: `usdc`,
-    /// `poolManager`, `positionManager` and `rrMax` are all constructor-set immutables, so
+    /// `poolManager` and `rrMax` are all constructor-set immutables, so
     /// re-reading any of them can only ever agree. The free inputs are the two rented
     /// addresses, `usdc` and `rrMax`, guarded by `checkRentedInfra`, by the caller's `resolve`
     /// and by the constructor's own `RrMaxBelowPar` respectively — all before a transaction is
@@ -549,7 +544,6 @@ library Deploy {
         return new MetaVifi(
             usdc,
             network.poolManager,
-            network.positionManager,
             rrMax,
             governance,
             pauseMax,
@@ -588,6 +582,24 @@ library Deploy {
     /// proven the write.
     function bindFactory(MetaVifi meta, ViFiFactory f) internal {
         meta.setFactory(address(f));
+    }
+
+    /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
+    /*                        VifiKeeper                          */
+    /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
+
+    /// @notice The lock opener for genesis, depth and termination (D104), bound to the core's own
+    /// PoolManager and governance.
+    /// @dev NO `code.length` GUARD, for `factory`'s reason: `meta.poolManager()` and
+    /// `meta.governance()` are CALLED here, so a codeless core reverts the deploy on its own.
+    function keeper(MetaVifi meta, ViFiFactory f) internal returns (VifiKeeper) {
+        return new VifiKeeper(meta.governance(), meta.poolManager(), meta, f);
+    }
+
+    /// @notice Grants the keeper `KEEPER_ROLE` and maps its gated entries (D112). Admin-gated and
+    /// one-shot on `VifiGovernance`; split from `keeper` for `bindFactory`'s reason.
+    function bindKeeper(VifiGovernance gov, VifiKeeper k) internal {
+        gov.bindKeeper(address(k));
     }
 
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/

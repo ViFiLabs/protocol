@@ -124,6 +124,7 @@ contract ImpairmentTest is ForkFixture {
         meta.setAdapter(address(adapter));
         factory = new ViFiFactory(meta, MAX_GAMMA);
         meta.setFactory(address(factory));
+        _deployKeeper(meta, factory);
     }
 
     /*  fixture  */
@@ -155,7 +156,7 @@ contract ImpairmentTest is ForkFixture {
         returns (bytes32)
     {
         hook = _deployHookFor(SSAMM_A);
-        return factory.createCurrency(
+        return keeper.createCurrency(
             ViFiFactory.CurrencyParams({
                 currencyName: currencyName,
                 rwaFiat: Addresses.CNGN,
@@ -350,7 +351,7 @@ contract ImpairmentTest is ForkFixture {
 
         _repriceVenue(impaired);
         assertEq(meta.aycValue(), impaired, "the core reads the fall through the adapter's own valuation");
-        assertEq(meta.markYield(), 0, "a loss inside the slack recognizes nothing");
+        assertEq(keeper.markYield(), 0, "a loss inside the slack recognizes nothing");
 
         _assertUnmoved(was, ids, "after a loss inside the slack");
         assertEq(_slack(ids), 1, "the slack absorbed the loss and the last unit of it survives");
@@ -372,7 +373,7 @@ contract ImpairmentTest is ForkFixture {
         assertLt(impaired, was.marked, "not vacuous: the venue really falls below the watermark");
 
         _repriceVenue(impaired);
-        assertEq(meta.markYield(), 0, "the boundary loss books nothing either");
+        assertEq(keeper.markYield(), 0, "the boundary loss books nothing either");
 
         _assertUnmoved(was, ids, "at the boundary");
         assertEq(_valueAum(), _mU(ids), "value(AUM) sits exactly on M_U");
@@ -407,7 +408,7 @@ contract ImpairmentTest is ForkFixture {
         assertGt(was.aU, 0, "not vacuous: there is a float for the first stage to take it from");
         _repriceVenue(impaired);
 
-        assertEq(meta.markYield(), 0, "an impairment recognizes no yield");
+        assertEq(keeper.markYield(), 0, "an impairment recognizes no yield");
 
         assertEq(meta.aU(), was.aU - 1, "the one unit past the slack came off A_U");
         assertEq(was.navL - meta.navL(), 1, "and navL fell by exactly it");
@@ -433,15 +434,15 @@ contract ImpairmentTest is ForkFixture {
         uint256 preLoss = meta.aycValue();
         uint256 loss = _slack(ids);
         _repriceVenue(preLoss - loss);
-        assertEq(meta.markYield(), 0, "absorbed, nothing booked");
+        assertEq(keeper.markYield(), 0, "absorbed, nothing booked");
 
         _repriceVenue(preLoss); // the venue recovers to exactly where it was
         assertEq(meta.aycMarked(address(adapter)), marked, "the watermark never went down");
-        assertEq(meta.markYield(), 0, "so the round trip recognizes nothing at all");
+        assertEq(keeper.markYield(), 0, "so the round trip recognizes nothing at all");
 
         uint256 purseBefore = _cU(meta, id);
         _repriceVenue(preLoss + 500e6); // and only value ABOVE the old mark is a gain again
-        assertEq(meta.markYield(), 500e6, "the further rise is the whole recognition");
+        assertEq(keeper.markYield(), 500e6, "the further rise is the whole recognition");
         assertEq(_cU(meta, id) - purseBefore, 500e6, "and it is the only thing that reached the purse");
     }
 
@@ -469,7 +470,7 @@ contract ImpairmentTest is ForkFixture {
         _repriceVenue(meta.aycValue() + 400e6); // the venue's markets accrue
         assertEq(_slack(ids), meta.aycValue() - meta.aycMarked(venue), "so the slack IS the unrecognized gain");
 
-        assertEq(meta.markYield(), 400e6, "the mark recognizes it");
+        assertEq(keeper.markYield(), 400e6, "the mark recognizes it");
         assertEq(_mU(ids), _idle() + meta.aycMarked(venue), "and leaves the books tight, booking what it advanced");
         assertEq(_slack(ids), 0, "leaving no slack at all for an impairment to sit in");
 
@@ -482,7 +483,7 @@ contract ImpairmentTest is ForkFixture {
         uint256 marked = meta.aycMarked(venue);
         uint256 floatBefore = meta.aU();
         _repriceVenue(marked - 1);
-        assertEq(meta.markYield(), 0, "the loss recognizes no yield");
+        assertEq(keeper.markYield(), 0, "the loss recognizes no yield");
         assertEq(meta.aU(), floatBefore - 1, "and stage 2's first stage books it, because stage 1 had nothing");
         assertEq(meta.aycMarked(venue), marked - 1, "the watermark fell by exactly what was booked");
     }
@@ -520,7 +521,7 @@ contract ImpairmentTest is ForkFixture {
         assertEq(_mU(ids), _idle() + meta.aycMarked(venue), "tight after a fee-bearing entry");
 
         _repriceVenue(meta.aycValue() + 300e6);
-        assertGt(meta.markYield(), 0, "the mark recognized something");
+        assertGt(keeper.markYield(), 0, "the mark recognized something");
         assertEq(_mU(ids), _idle() + meta.aycMarked(venue), "and the mark left it tight");
         assertEq(_slack(ids), meta.aycValue() - meta.aycMarked(venue), "slack is the unrecognized gain throughout");
     }
@@ -620,7 +621,7 @@ contract ImpairmentTest is ForkFixture {
 
         uint256 residual = was.float / 2; // mid-stage: the float is not exhausted
         _impairByResidual(residual);
-        assertEq(meta.markYield(), 0, "an impairment recognizes no yield");
+        assertEq(keeper.markYield(), 0, "an impairment recognizes no yield");
 
         Claim memory now_ = _claim(ids);
         assertEq(now_.float, was.float - residual, "A_U took the whole loss");
@@ -646,7 +647,7 @@ contract ImpairmentTest is ForkFixture {
 
         uint256 fromHub = was.hub / 2;
         _impairByResidual(was.float + fromHub);
-        assertEq(meta.markYield(), 0, "an impairment recognizes no yield");
+        assertEq(keeper.markYield(), 0, "an impairment recognizes no yield");
 
         Claim memory now_ = _claim(ids);
         assertEq(now_.float, 0, "the float drained to the unit before the hub was touched");
@@ -670,7 +671,7 @@ contract ImpairmentTest is ForkFixture {
 
         uint256 fromFees = was.fees / 2;
         _impairByResidual(was.float + was.hub + fromFees);
-        assertEq(meta.markYield(), 0, "an impairment recognizes no yield");
+        assertEq(keeper.markYield(), 0, "an impairment recognizes no yield");
 
         Claim memory now_ = _claim(ids);
         assertEq(now_.float, 0, "the float is gone");
@@ -697,7 +698,7 @@ contract ImpairmentTest is ForkFixture {
 
         uint256 fromPurse = was.purse / 2;
         _impairByResidual(was.float + was.hub + was.fees + fromPurse);
-        assertEq(meta.markYield(), 0, "an impairment recognizes no yield");
+        assertEq(keeper.markYield(), 0, "an impairment recognizes no yield");
 
         Claim memory now_ = _claim(ids);
         assertEq(now_.float, 0, "the float is gone");
@@ -735,7 +736,7 @@ contract ImpairmentTest is ForkFixture {
 
         uint256 fromHub = was.hub / 2;
         _impairByResidual(was.float + fromHub);
-        assertEq(meta.markYield(), 0, "an impairment recognizes no yield");
+        assertEq(keeper.markYield(), 0, "an impairment recognizes no yield");
 
         uint256 tookA = hubA - meta.currency(a).hU;
         uint256 tookB = hubB - meta.currency(b).hU;
@@ -757,7 +758,7 @@ contract ImpairmentTest is ForkFixture {
         uint256 claim = _vaultClaim(was);
 
         _impairByResidual(claim);
-        assertEq(meta.markYield(), 0, "an impairment recognizes no yield");
+        assertEq(keeper.markYield(), 0, "an impairment recognizes no yield");
 
         Claim memory now_ = _claim(ids);
         assertEq(now_.float, 0, "A_U spent to zero");
@@ -784,7 +785,7 @@ contract ImpairmentTest is ForkFixture {
         uint256 claim = _vaultClaim(was);
 
         _impairByResidual(claim + 1);
-        meta.markYield();
+        keeper.markYield();
 
         Claim memory now_ = _claim(ids);
         assertEq(now_.float, 0, "A_U was spent, not unwound");
@@ -808,7 +809,7 @@ contract ImpairmentTest is ForkFixture {
         Claim memory was = _claim(ids);
         uint256 bite = 500e6;
         _repriceVenue(meta.aycValue() - (DONATION + bite));
-        assertEq(meta.markYield(), 0, "an impairment recognizes no yield");
+        assertEq(keeper.markYield(), 0, "an impairment recognizes no yield");
 
         Claim memory now_ = _claim(ids);
         assertEq(was.float - now_.float, bite, "the float paid the residual, not the loss");
@@ -839,11 +840,11 @@ contract ImpairmentTest is ForkFixture {
         uint256 purseBefore = _cU(meta, id);
 
         _impairByResidual(residual);
-        assertEq(meta.markYield(), 0, "the fall books no yield");
+        assertEq(keeper.markYield(), 0, "the fall books no yield");
         assertEq(meta.aycMarked(address(adapter)), marked - residual, "the watermark fell by what was booked out");
 
         _repriceVenue(preLoss); // the venue recovers to exactly where it was
-        assertEq(meta.markYield(), residual, "so the recovery recognizes exactly the residual");
+        assertEq(keeper.markYield(), residual, "so the recovery recognizes exactly the residual");
         assertEq(_cU(meta, id) - purseBefore, residual, "and canon's P4 row lands the whole of it in the purse");
         assertEq(_mU(ids), meta.aycMarked(address(adapter)), "the books are tight again on the far side");
     }

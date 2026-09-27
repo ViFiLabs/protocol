@@ -17,8 +17,6 @@ import {FullMath} from "v4-core/src/libraries/FullMath.sol";
 import {FixedPoint128} from "v4-core/src/libraries/FixedPoint128.sol";
 import {SqrtPriceMath} from "v4-core/src/libraries/SqrtPriceMath.sol";
 import {LiquidityAmounts} from "v4-core/test/utils/LiquidityAmounts.sol";
-import {IPositionManager} from "v4-periphery/src/interfaces/IPositionManager.sol";
-import {Actions} from "v4-periphery/src/libraries/Actions.sol";
 import {FT} from "src/tokens/FT.sol";
 import {RT} from "src/tokens/RT.sol";
 import {GenesisMath} from "src/math/GenesisMath.sol";
@@ -119,9 +117,8 @@ contract MetaVifi is IMetaVifi {
     /// `:671`) — not a rate each pool charges. The factory refuses both downstream AMM fees
     /// outright (`ssAMMFeeUnsupported`, `vpAMMFeeUnsupported`), measured reasons in its own
     /// docblocks.
-    /// @dev The last SEVEN fields are the CORE's to write, not registration parameters the
-    /// factory supplies: `registerCurrency` overwrites whatever arrives in them. `tokenId`
-    /// names the v4 `PositionManager` ERC-721 the vpAMM position was minted as; `sU`
+    /// @dev The last SIX fields are the CORE's to write, not registration parameters the
+    /// factory supplies: `registerCurrency` overwrites whatever arrives in them. `sU`
     /// is `S_U`, the dollars escrowed against this currency's live redemption claims; `zF`
     /// and `zR` are canon's parked books `(Z_F, Z_R)` — the fiat and redemption tokens the
     /// protocol holds outside the pool (`core-maths.md:87`); `hU` is canon's HUB, below.
@@ -153,10 +150,9 @@ contract MetaVifi is IMetaVifi {
     /// (`:89`), Proposition 9's separate claimant `pi_U` (`:671`), and `:686` is blunt that
     /// "`B_U` accrues only to `S_G`". Adjacency in this struct is the only thing they share.
     /// Both are USDC 6 dp, the domain `sU`, `hU` and `aU` live in.
-    /// @dev `tokenId` is the ONLY handle the core keeps on its position. The position's v4
-    /// key is `(vpammKey.toId(), positionManager, fullRange, bytes32(tokenId))` — owned by
-    /// the periphery inside the PoolManager, and by this contract at the ERC-721 — so an
-    /// entry that lost it could neither mark the position nor ever unwind it.
+    /// @dev THE ENTRY KEEPS NO HANDLE ON ITS POSITION, BECAUSE NONE IS NEEDED (D109). The
+    /// position's v4 key is `(vpammKey.toId(), address(this), fullRange, bytes32(0))`. This
+    /// contract owns it inside the PoolManager directly, so `vpammKey` alone names it.
     /// @dev They are ledgers RATHER THAN BALANCE READS on purpose. `navL()` marks both
     /// parked books straight off `zF` and `zR` (see `_marks`), the same way it marks
     /// positions out of the PoolManager's own accounting: `ft.balanceOf(address(this))`
@@ -212,7 +208,6 @@ contract MetaVifi is IMetaVifi {
         uint256 gamma; // the fee rate, WAD
         uint256 alphaBps; // alpha, the vault's share of it, bps; beta = 1 - alpha is derived
         uint256 genesisOr;
-        uint256 tokenId; // the PositionManager ERC-721 the vpAMM position is held as
         uint256 sU; // S_U, escrowed dollars behind this currency's claims, USDC 6 dp
         uint256 zF; // Z_F, the parked fiat book, WAD
         uint256 zR; // Z_R, the parked redemption book, WAD
@@ -397,11 +392,6 @@ contract MetaVifi is IMetaVifi {
     /// operating surface carries. The collateral door does not answer at all: it SKIPS a closed
     /// entry, because it runs inside a registry-wide sweep.
     error CurrencyTerminated(bytes32 id);
-    /// @notice A mark-reading door was called while the PoolManager's lock was open. The marks
-    /// behind the theta door are read off a live pool price, so a swap inside a lock can lift
-    /// theta for the length of that transaction and clear a standing breach record a moment
-    /// before it unwinds. A cure has to outlive the call that saw it.
-    error ReadUnderLock();
     /// @notice `setOtcPremiumLimit` was passed zero. Canon's one hard limit on the parameter: a
     /// zero premium would route on `O_R` alone, handing the market the oracle rate.
     error OtcPremiumNotPositive();
@@ -454,13 +444,6 @@ contract MetaVifi is IMetaVifi {
     /// than taking one of its own, so that the factory cannot be pointed at a PoolManager the
     /// core does not use. Narrowing it breaks that construction.
     IPoolManager public immutable poolManager;
-
-    /// @notice v4's `PositionManager`. Every vpAMM position is minted through it and
-    /// held by this contract as the ERC-721 it hands back, so this is the periphery the
-    /// core's custody now runs through rather than a contract it merely knows about.
-    /// @dev INTERNAL, unlike `poolManager` above, and the asymmetry is measured rather than
-    /// an oversight: nothing in `src/` or `test/` ever read this through its getter.
-    IPositionManager internal immutable positionManager;
 
     /// @notice `VifiGovernance`, canon's role store, and the authority behind every gated door
     /// on this contract. It replaces the single `deployer` immutable the POC ran on.
@@ -558,11 +541,6 @@ contract MetaVifi is IMetaVifi {
     /// number chosen to look round: config may set the window at canon's length or longer (which
     /// tightens the cap) and never shorter (which would loosen it).
     uint256 internal constant MIN_DEFEND_WINDOW = 1 days;
-
-    /// @notice The PoolManager's transient lock flag, taken from v4's own `Lock` library: v4
-    /// exposes no view for it. Pinned with the dependency, and read through `exttload`, which the
-    /// PoolManager carries on its public ABI.
-    bytes32 internal constant V4_LOCK_SLOT = 0xc090fc4683624cfc3884e9d8de5eca132f2d0ec062aff75d43c0465d5ceeab23;
 
     /// @notice Canon's `RR^max` (`core-maths.md:419`), WAD: the reserve ratio `RR = S_U/S_R`
     /// above which `convertExcessHeadroom` (P5) harvests the excess back to the hub.
@@ -912,30 +890,6 @@ contract MetaVifi is IMetaVifi {
         _chargeAllocatorDefendBudget(id, _currency(id), amount);
     }
 
-    /// @notice Canon's `onlyCuratorWithGuardianCosign` (`vificore:159`, `:1552`), the two-party gate
-    /// on the governance door: a Guardian co-sign already on record, spent by the Curator.
-    /// @dev THE CO-SIGN IS CHECKED FIRST AND IT IS ONE SLOAD, so a caller holding no role at all is
-    /// refused without the cross-contract read. It also makes the refusals distinguishable: an
-    /// un-armed door answers `NotCosigned`, a wrong caller answers `NotAuthorized` with the door's
-    /// own selector, which is the error every other gate on this contract uses.
-    /// @dev `isCurator` RATHER THAN `canCall`, deliberately, and for the defend gate's reason:
-    /// canon does not put termination in its timelocked set -- "registration, admission, cap step"
-    /// (`vificore:1754`) -- so reading `canCall` would make this door schedulable behind the
-    /// Curator's execution delay and unreachable without one. Membership ignores that delay.
-    /// @dev THE CO-SIGN IS NOT CONSUMED HERE, and cannot be: nothing clears `cosignedAtOf`. See
-    /// `cosignTermination` for the caveat that follows -- a co-sign is standing consent until the
-    /// currency terminates, which this door is what finally spends.
-    modifier onlyCuratorWithGuardianCosign(bytes32 id) {
-        _onlyCuratorWithGuardianCosign(id);
-        _;
-    }
-
-    /// @dev The gate's body, delegated out of the modifier in AGENTS.md section 6's shape.
-    function _onlyCuratorWithGuardianCosign(bytes32 id) internal view {
-        if (cosignedAtOf[id] == 0) revert NotCosigned(id);
-        if (!IVifiGovernance(i_governance).isCurator(msg.sender)) revert NotAuthorized(msg.sender, msg.sig);
-    }
-
     /// @notice IT GATES THE DOORS AND NOT THE ROWS. `_mint`, `_mintLegs`, `_deployToHeadroom` and
     /// `CoreLib.burn` carry no check of their own -- `terminate` composes two of them internally and
     /// must not be refused by its own rule -- so a NEW external caller of any internal row has to
@@ -998,17 +952,6 @@ contract MetaVifi is IMetaVifi {
     /// is a slot that is always empty and always cold -- 2,100 gas to learn nothing, on every
     /// `putFloat`, `drawFloat` and `deployIdle`. Splitting the gate buys that back at the cost
     /// of a few bytes, which is the trade this contract has margin for and gas budget against.
-    /// @dev Refuses a door whose reads are priced off a live pool while the PoolManager's lock is
-    /// open. It hangs on the theta door alone today; the other mark readers are #178's ruling.
-    modifier notMidLock() {
-        _notMidLock();
-        _;
-    }
-
-    function _notMidLock() internal view {
-        if (poolManager.exttload(V4_LOCK_SLOT) != bytes32(0)) revert ReadUnderLock();
-    }
-
     modifier whenNotPausedGlobally() {
         _whenNotPausedGlobally();
         _;
@@ -1055,7 +998,6 @@ contract MetaVifi is IMetaVifi {
     constructor(
         address usdc_,
         address poolManager_,
-        address positionManager_,
         uint256 rrMax_,
         address governance_,
         uint256 pauseMax_,
@@ -1088,7 +1030,6 @@ contract MetaVifi is IMetaVifi {
         }
         usdc = IERC20(usdc_);
         poolManager = IPoolManager(poolManager_);
-        positionManager = IPositionManager(positionManager_);
         i_governance = governance_;
         i_pauseMax = pauseMax_;
         i_defendWindow = defendWindow_;
@@ -1160,7 +1101,7 @@ contract MetaVifi is IMetaVifi {
 
     /// @notice Records the Guardian's co-sign on `id`, which is the second half of canon's
     /// `onlyCuratorWithGuardianCosign` (`vificore:159`) and opens the governance arm of
-    /// `terminate` to the Curator.
+    /// `terminate` to the Curator, who reaches it through `VifiKeeper.declareTermination` (D113).
     /// @dev IT IS TWO CALLS ON TWO EXISTING SURFACES, NOT A SIXTH ROLE (D74). Canon's role set is
     /// five and contains no "terminator"; the co-sign is a GATE, not a principal. Modelling it as
     /// one 2-of-2 Safe would invent a principal canon does not name and, worse, would hide WHICH
@@ -1629,9 +1570,10 @@ contract MetaVifi is IMetaVifi {
     /// a mint above the protocol rate dilutes the circulating claim `V_F(W_F)` and the
     /// difference accrues to the vault — and calling that a defect would be calling canon's
     /// funding rule one.
-    /// @dev ALLOCATOR-GATED, for `pushToHub`'s reasons and no others: canon's actor is the
-    /// Allocator (`:603`, the P7 row's actor column), and this is an operation rather than a
-    /// pointer, so it is repeatable.
+    /// @dev ALLOCATOR-GATED AT `VifiKeeper.addDepth`, for `pushToHub`'s reasons and no others:
+    /// canon's actor is the Allocator (`:603`, the P7 row's actor column), and this is an
+    /// operation rather than a pointer, so it is repeatable. This copy admits only `KEEPER_ROLE`
+    /// (D112): the push touches the pool, so it runs inside the keeper's lock (D104, D109).
     /// @dev BOUNDED BY `c.hU` AND REVERTING WITH `PullExceedsHub`, the same error
     /// `pullFromHub` carries, rather than a near-duplicate: this is a second claim on the one
     /// hub ledger, exactly as `pushToHub` is a third claim on the one float ledger and
@@ -1653,7 +1595,7 @@ contract MetaVifi is IMetaVifi {
         // === LEG 2: the balanced push. Supply-neutral by construction -- it moves tokens
         // this contract already holds from the parked books into the position, and v4 prices
         // the slice off the pool's own `slot0`, so `rho` comes out bit-identical.
-        (rPooled, fPooled) = AirlockLib.pushVpamm(poolManager, positionManager, c, mintedR, mintedF);
+        (rPooled, fPooled) = AirlockLib.pushvpAMM(poolManager, c, mintedR, mintedF);
         c.zR -= rPooled;
         c.zF -= fPooled;
 
@@ -1724,7 +1666,7 @@ contract MetaVifi is IMetaVifi {
         onlyGovernance
         returns (uint256 rExercised, uint256 usdcToHub)
     {
-        return AirlockLib.removeDepth(currencies, poolManager, positionManager, id, rOut);
+        return AirlockLib.removeDepth(currencies, poolManager, id, rOut);
     }
 
     /// @notice Canon's P6 (`core-maths.md:420`), the airlock's deploy leg `H_U -> C_U`:
@@ -1963,7 +1905,7 @@ contract MetaVifi is IMetaVifi {
         thetaMinOf[id] = thetaMin;
         // `ft`, `rt`, `vpammKey` and `ftIsCurrency0` arrive as four independent facts and
         // this function moves money against all four, so they are checked against each
-        // other rather than trusted. A key naming some other pair would have `AirlockLib.mintVpamm`
+        // other rather than trusted. A key naming some other pair would have `AirlockLib.mintvpAMM`
         // size the position off THAT pool's slot0 and pay for it out of whatever the core
         // holds of those two currencies; an inverted
         // `ftIsCurrency0` swaps which leg amount is offered as amount0 and mints a position
@@ -2044,16 +1986,15 @@ contract MetaVifi is IMetaVifi {
 
         c.ft.mint(address(this), g.f0);
         c.rt.mint(address(this), g.xR);
-        (uint256 tokenId, uint128 liq, uint256 paid0, uint256 paid1) =
-            AirlockLib.mintVpamm(poolManager, positionManager, c.vpammKey, c.ftIsCurrency0, g.yF, g.xR);
+        (uint128 liq, uint256 paid0, uint256 paid1) =
+            AirlockLib.mintvpAMM(poolManager, c.vpammKey, c.ftIsCurrency0, g.yF, g.xR);
         // Defense in depth, and knowingly not reachable from here: a genesis that debited
         // the float, minted F_0 and X_R and deployed nothing must not be allowed to report
         // success. Today v4 refuses first — the key check above forces the pool to be the
-        // one the factory initialised in this same transaction, so the position `AirlockLib.mintVpamm`
+        // one the factory initialised in this same transaction, so the position `AirlockLib.mintvpAMM`
         // opens is always fresh and `Position.update` rejects a zero `liquidityDelta`
-        // outright, whether the caller reaching it is this contract or the periphery. This
-        // guard does not depend on that continuing to be true, and it is the reason
-        // `AirlockLib.mintVpamm` returns the liquidity rather than only the tokenId.
+        // outright. This guard does not depend on that continuing to be true, and it is the
+        // reason `AirlockLib.mintvpAMM` returns the liquidity.
         if (liq == 0) revert NoLiquidityMinted(id);
 
         // The entry is PUBLISHED HERE, after the unlock, complete with its three ledgers —
@@ -2063,14 +2004,10 @@ contract MetaVifi is IMetaVifi {
         // mint can read an entry whose books do not yet exist, and nothing can credit one
         // and have the credit silently destroyed by a later overwrite. That destruction was
         // the shape of the old ordering: publish, mint, then `entry.zR = ...` with a plain
-        // `=`. THE MIGRATION THIS ORDERING WAS WRITTEN FOR HAS NOW LANDED: `AirlockLib.mintVpamm` puts
-        // `PositionManager` — an external periphery contract, with its own callbacks and its
-        // own notion of who the locker is — inside exactly that window. It still reaches
-        // nothing attacker-controlled here (the vpAMM is hookless, the position has no
-        // subscriber, FT and RT are plain ERC20s with no transfer hook, and `expansion`/
-        // `contraction` are router-gated), but it is no longer a call surface this contract
-        // fully enumerates, which is precisely why the entry is published after it rather
-        // than before.
+        // `=`. `AirlockLib.mintvpAMM` calls the PoolManager inside exactly that window, inside
+        // `VifiKeeper`'s lock (D109). It reaches nothing attacker-controlled here: the vpAMM is
+        // hookless, FT and RT are plain ERC20s with no transfer hook, and `expansion`/`contraction`
+        // are router-gated. The entry is published after it rather than before all the same.
         //
         // And the four ledger fields are written onto the memory struct, so ONE store
         // publishes the whole entry. The factory names `sU`/`zF`/`zR`/`hU` in its literal
@@ -2106,7 +2043,6 @@ contract MetaVifi is IMetaVifi {
         // g.zF` and the pool is offered `g.yF`, `g.xR` — and an over-consuming settlement
         // would underflow here rather than book a wrong number.
         (uint256 ftPooled, uint256 rtPooled) = c.ftIsCurrency0 ? (paid0, paid1) : (paid1, paid0);
-        c.tokenId = tokenId;
         c.sU = draw;
         c.zR = g.xR - rtPooled;
         c.zF = g.f0 - ftPooled - g.wF;
@@ -2243,7 +2179,12 @@ contract MetaVifi is IMetaVifi {
     /// VFE, pass 0 pays a second, the sweep a third when it runs, and each `AirlockLib.removeDepth` a
     /// fourth. That is accepted rather than optimized away: the alternative is a gauge that
     /// differs from canon's. Measured in `test/Realization.t.sol`.
-    function realizeForLoss() external returns (uint256 realized, uint256 unmet) {
+    /// @dev IT ADMITS ONLY `KEEPER_ROLE` (D114). The raise unwinds position depth directly on the
+    /// PoolManager (D109) and the collateral door it fires prices off live reserves, so a caller
+    /// already holding a lock could move the vpAMM first and close a venue on a skewed read.
+    /// `VifiKeeper.realizeForLoss` stays permissionless and opens a FRESH lock for this one call;
+    /// `PoolManager.unlock` refuses to nest, so nothing can precede the reads.
+    function realizeForLoss() external onlyGovernance returns (uint256 realized, uint256 unmet) {
         return _raise();
     }
 
@@ -2298,8 +2239,7 @@ contract MetaVifi is IMetaVifi {
                 // of the conversion back -- `liquidCapacity`'s own instruction to a caller
                 // sizing a P8 off it. A terminated entry never reaches here: its capacity is
                 // zero, so `want` is zero.
-                (, uint256 raised) =
-                    AirlockLib.removeDepth(currencies, poolManager, positionManager, id, want * USDC_TO_WAD);
+                (, uint256 raised) = AirlockLib.removeDepth(currencies, poolManager, id, want * USDC_TO_WAD);
                 remaining -= raised;
             }
         }
@@ -2335,8 +2275,13 @@ contract MetaVifi is IMetaVifi {
     /// and nothing in the ledgers has to agree with it. Returns the dollars the Vault's share
     /// collapsed to the float.
     /// @dev IT IS TWO CALLS ON TWO EXISTING SURFACES, NOT A SIXTH ROLE (D74). Canon's role set is
-    /// five and contains no "terminator"; the co-sign is a GATE, not a principal. Both halves and
-    /// their refusals live in `onlyCuratorWithGuardianCosign`.
+    /// five and contains no "terminator"; the co-sign is a GATE, not a principal.
+    /// @dev THE DOOR KEEPS ITS NAME ON BOTH LAYERS (D113). `VifiKeeper.declareTermination` checks
+    /// the Curator (`isCurator`, membership, so the Curator's execution delay does not apply) and
+    /// emits `TerminationDeclared` naming them; this copy admits only `KEEPER_ROLE` and checks the
+    /// Guardian's co-sign. The door touches the pool, so it runs inside the keeper's lock (D104).
+    /// @dev THE CO-SIGN IS NOT CONSUMED HERE, and cannot be: nothing clears `cosignedAtOf`. See
+    /// `cosignTermination` for the caveat that follows.
     /// @dev IT IS THE ONE DOOR THAT MARKS. `markYield` refuses exactly where the COLLATERAL door
     /// opens, so the mark can only sit on a door that does not turn on an impairment -- see
     /// `_runTermination` for the measurement. Here a refusal is the right answer: a protocol that
@@ -2347,12 +2292,8 @@ contract MetaVifi is IMetaVifi {
     /// (`vificore:1552`).
     /// @param id The VFE to close.
     /// @return vaultTake The dollars the Vault's share collapsed to the float, USDC 6 dp.
-    function declareTermination(bytes32 id)
-        external
-        notTerminated(id)
-        onlyCuratorWithGuardianCosign(id)
-        returns (uint256 vaultTake)
-    {
+    function declareTermination(bytes32 id) external notTerminated(id) onlyGovernance returns (uint256 vaultTake) {
+        if (cosignedAtOf[id] == 0) revert NotCosigned(id);
         return _runTermination(id);
     }
 
@@ -2407,9 +2348,10 @@ contract MetaVifi is IMetaVifi {
     }
 
     /// @notice Canon's rule door (D90, canon's `foreclose`): closes a currency whose convertibility
-    /// promise has been measurably broken for its whole cure window. Permissionless -- a rule coming
-    /// due needs no identity, canon's keeper principle -- and pause-gated, which is canon's own
-    /// hardening on this door alone (`vificore:1546`).
+    /// promise has been measurably broken for its whole cure window. It is permissionless through
+    /// `VifiKeeper.enforceTermination`, because a rule coming due needs no identity (canon's keeper
+    /// principle), while this copy admits only `KEEPER_ROLE` (D114). It is pause-gated, which is
+    /// canon's own hardening on this door alone (`vificore:1546`).
     /// @dev IT IS ONE FUNCTION AND IT USED TO BE TWO, AND THE JOIN IS #180's CORRECTION APPLIED
     /// AGAIN. The measurement lived in a separate `checkpointTheta` for one reason: the clock has to
     /// start at a MEASURED breach (R4, 2026-07-28), and a door that measured and then REVERTED would
@@ -2431,12 +2373,15 @@ contract MetaVifi is IMetaVifi {
     /// are readable from `thetaBreachedAtOf(id)`, a public getter, at any block. So what is missing
     /// is a log of the MOMENT rather than the fact -- the same gap #186 tracks for the shortfall,
     /// and it belongs there rather than being solved twice in two different shapes.
-    /// @dev IT REFUSES A CALL TAKEN INSIDE A v4 LOCK, which is the one hole the door had: theta's
-    /// denominator reads `Y_F` off the vpAMM's live price, so a swap inside a lock lifts theta for
-    /// the length of that transaction, and a momentary read cleared a standing record a moment
-    /// before it unwound. Outside a lock a holder who really moved fiat into the pool keeps it
-    /// there, which IS the improvement theta measures, so the cure arm keeps its canon shape (R4)
-    /// and only the flash read is refused.
+    /// @dev NOTHING CAN SWAP AHEAD OF THE THETA READ IN THE SAME LOCK (#189, D114). Theta's
+    /// denominator reads `Y_F` off the vpAMM's live price, so a swap inside a lock would lift theta
+    /// for the length of that transaction and clear a standing record a moment before it unwound.
+    /// This copy admits only `KEEPER_ROLE`, and `VifiKeeper.enforceTermination` opens a FRESH lock
+    /// for this one call; `PoolManager.unlock` refuses to open inside another lock, so the read can
+    /// never follow a swap in the same lock. The keeper's entry stays permissionless, which keeps
+    /// canon's keeper principle: a rule coming due needs no identity. Outside a lock a holder who
+    /// really moved fiat into the pool keeps it there, which IS the improvement theta measures, so
+    /// the cure arm keeps its canon shape (R4).
     /// @dev IT MARKS FIRST ON THE TERMINAL ARM, through `_runTermination` (D98).
     /// @param id The VFE whose promise came due.
     /// @return outcome Which arm ran: `Sound`, `Checkpointed`, `Curing` or `Closed`.
@@ -2445,7 +2390,7 @@ contract MetaVifi is IMetaVifi {
         external
         notTerminated(id)
         whenNotPaused(id)
-        notMidLock
+        onlyGovernance
         returns (ThetaOutcome outcome, uint256 vaultTake)
     {
         uint256 breachedAt = thetaBreachedAtOf[id];
@@ -2682,9 +2627,9 @@ contract MetaVifi is IMetaVifi {
     /// cancels in the final partition at its mark `V_R(Z_R)`" (`:862`). It releases as the user
     /// claims burn the R behind them, which is a later task's row; taking it now would pay the
     /// vault out of the escrow standing behind claims nobody has collected yet.
-    /// @dev THE UNWIND IS `AirlockLib.pullVpamm`, NOT A SWAP AND NOT A ROUTE. Proportional removal
+    /// @dev THE UNWIND IS `AirlockLib.pullvpAMM`, NOT A SWAP AND NOT A ROUTE. Proportional removal
     /// preserves `k` and `rho` (Step 2, `:862`), which is precisely what makes "realize at
-    /// mark" true; an unbalanced dump "would move `rho` and realize below mark". `AirlockLib.pullVpamm`
+    /// mark" true; an unbalanced dump "would move `rho` and realize below mark". `AirlockLib.pullvpAMM`
     /// is already that primitive and is used unchanged.
     /// @dev THE EXERCISE IS BOUNDED BY BOTH PARKED LEGS, AND WHICH ONE BINDS IS DECIDED BY
     /// `W_F`. After the pull `S_R = Z_R` and `Z_F = S_F - W_F` (`:148`), so a full exercise would
@@ -2701,7 +2646,7 @@ contract MetaVifi is IMetaVifi {
     /// ordinary full-`W_F` exit takes the circulating supply from `1.4e25` wei to `449,146`, and
     /// the reserve `Z_R - Z_F/P_R` with it, from `1.05e22` wei of R to `336`.
     /// @dev SO THE `min` IS WHAT KEEPS THE STAGE TOTAL. At 336 wei out of `4e22` what is left is
-    /// not a reserve but the residue of three floors — `AirlockLib.pullVpamm`'s two legs and `P_R`'s own —
+    /// not a reserve but the residue of three floors — `AirlockLib.pullvpAMM`'s two legs and `P_R`'s own —
     /// and nothing here establishes its sign. Below zero, `Z_F/P_R` exceeds `Z_R` and the
     /// unbounded form underflows `c.zR -= rExercised` into an unnamed panic; canon calls this
     /// stage "mandatory and unvetoable" (`:429`), so it must execute rather than fail. The branch
@@ -2737,9 +2682,7 @@ contract MetaVifi is IMetaVifi {
         // guarantees on its own, so it is scoped there rather than folded in here.
         (, aU,) = WaterfallLib.markYield(currencies, currencyIds, aycMarked, aU, usdc, adapter);
         Currency storage c = _currency(id);
-        (vaultTake, aU) = TerminationLib.terminate(
-            poolManager, positionManager, c, id, aU, CoreLib.pR(c) + CoreLib.rho(poolManager, c)
-        );
+        (vaultTake, aU) = TerminationLib.terminate(poolManager, c, id, aU, CoreLib.pR(c) + CoreLib.rho(poolManager, c));
     }
 
     /// @dev The VARQ mint leg's own math: `usdcIn` dollars mint
@@ -2961,14 +2904,14 @@ contract MetaVifi is IMetaVifi {
     /// the account of the returned struct, and of why the read is always off LIQUIDITY and never off
     /// a token balance, is there with it.
     function _positionAmounts(Currency storage c) internal view returns (CoreLib.PositionSnapshot memory) {
-        return CoreLib.positionAmounts(poolManager, positionManager, c);
+        return CoreLib.positionAmounts(poolManager, c);
     }
 
     /// @dev The vpAMM's own reserves `(X_R, Y_F)` for a registered currency, WAD, principal only.
     /// Body in `CoreLib.reserves`. It stays reachable from here rather than being delegatecalled
     /// because `contraction` reads it on the hot path -- moving it measured at +3,288 gas per exit.
     function _reserves(Currency storage c) internal view returns (uint256 xR, uint256 yF) {
-        return CoreLib.reserves(poolManager, positionManager, c);
+        return CoreLib.reserves(poolManager, c);
     }
 
     /// @dev Canon's P6 effect. Body in `CoreLib.deployToHeadroom`, shared with
@@ -3214,7 +3157,10 @@ contract MetaVifi is IMetaVifi {
     /// (the fiat write-down), neither of which this build has (#184). So it is reported -- through
     /// `Realized`'s `unmet` and the gap `M_U - value(AUM)` that stays open -- and calling this again
     /// will not move it. The float is already refused by `maxDraw`'s custody bound while it stands.
-    function markYield() external returns (uint256 y) {
+    /// @dev IT ADMITS ONLY `KEEPER_ROLE`, for `realizeForLoss`'s reason: an escalating mark runs the
+    /// raise, which unwinds depth and prices the collateral door off live reserves.
+    /// `VifiKeeper.markYield` stays permissionless and opens a fresh lock for it (D114).
+    function markYield() external onlyGovernance returns (uint256 y) {
         uint256 shortfall;
         (y, aU, shortfall) = WaterfallLib.markYield(currencies, currencyIds, aycMarked, aU, usdc, adapter);
         // === AND STAGE 3 RUNS HERE, IN THE SAME TRANSACTION (#180). The library has taken what the
@@ -3243,7 +3189,7 @@ contract MetaVifi is IMetaVifi {
     /// lever this milestone's plan names for exactly this: measured at 291 bytes of `MetaVifi`,
     /// against a margin the claim paths still have to fit inside.
     function theta(bytes32 id) public view returns (uint256) {
-        return TerminationLib.theta(currencies, poolManager, positionManager, id);
+        return TerminationLib.theta(currencies, poolManager, id);
     }
 
     /// @notice What the core's AYC position is realizably worth, USDC 6 dp -- zero when no venue
@@ -3260,9 +3206,8 @@ contract MetaVifi is IMetaVifi {
     /// @notice The booked value of the core's vpAMM position for a registered currency,
     /// USDC 6 dp.
     /// @dev Ledger-based, per canon: it reads the position's liquidity out of the
-    /// PoolManager — under the PERIPHERY's key now (owner `positionManager`, salt
-    /// `bytes32(tokenId)`), because that is where a position minted through v4's
-    /// `PositionManager` lives — and values the two legs at the live price off the entry's own
+    /// PoolManager under this contract's own key (owner `address(this)`, full range, salt `0`,
+    /// D109) and values the two legs at the live price off the entry's own
     /// `vpammKey`/`ftIsCurrency0` and its own `D` (`dMark(id)`). It never reads a token
     /// balance, so a stray transfer into this contract cannot inflate it, and it is not
     /// booked at cost, so it is a real reconciliation rather than a restatement of what
@@ -3575,7 +3520,7 @@ contract MetaVifi is IMetaVifi {
     /// the same bound it publishes. One source is what makes the refusal boundary and this number
     /// the same number by construction rather than by agreement.
     function residualDepth(bytes32 id) public view returns (uint256) {
-        return CoreLib.residualDepth(currencies, poolManager, positionManager, id);
+        return CoreLib.residualDepth(currencies, poolManager, id);
     }
 
     /// @notice Canon's EFFECTIVE gauge `liquid^eff` (`core-maths.md:774`) for one registered

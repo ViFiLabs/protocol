@@ -16,6 +16,7 @@ import {MetaVifiFloatStrategy} from "src/vault/MetaVifiFloatStrategy.sol";
 import {ssAMMHook} from "src/hooks/ssAMMHook.sol";
 import {ViFiFactory} from "src/ViFiFactory.sol";
 import {VifiGovernance} from "src/VifiGovernance.sol";
+import {VifiKeeper} from "src/VifiKeeper.sol";
 import {MockERC4626} from "src/mocks/MockERC4626.sol";
 import {MockFiat} from "src/mocks/MockFiat.sol";
 import {MockUSDC} from "src/mocks/MockUSDC.sol";
@@ -25,11 +26,6 @@ import {DataTypes} from "src/utils/DataTypes.sol";
 interface IERC20Meta {
     function symbol() external view returns (string memory);
     function decimals() external view returns (uint8);
-}
-
-interface IPosm {
-    function poolManager() external view returns (address);
-    function name() external view returns (string memory);
 }
 
 interface ISingleton {
@@ -54,18 +50,11 @@ contract SepoliaAddressesTest is Test {
         assertEq(block.chainid, Addresses.BASE_SEPOLIA, "chain");
         assertEq(Addresses.usdc(), Addresses.USDC_BASE_SEPOLIA, "usdc view resolves");
         assertEq(Addresses.poolManager(), Addresses.POOL_MANAGER_BASE_SEPOLIA, "poolmanager view resolves");
-        assertEq(Addresses.positionManager(), Addresses.POSITION_MANAGER_BASE_SEPOLIA, "positionmanager view resolves");
 
         assertTrue(_eq(IERC20Meta(Addresses.USDC_BASE_SEPOLIA).symbol(), "USDC"), "usdc symbol");
         assertEq(IERC20Meta(Addresses.USDC_BASE_SEPOLIA).decimals(), 6, "usdc dp");
 
         assertGt(Addresses.POOL_MANAGER_BASE_SEPOLIA.code.length, 0, "poolmanager code");
-        assertTrue(_eq(IPosm(Addresses.POSITION_MANAGER_BASE_SEPOLIA).name(), "Uniswap v4 Positions NFT"), "posm name");
-        assertEq(
-            IPosm(Addresses.POSITION_MANAGER_BASE_SEPOLIA).poolManager(),
-            Addresses.POOL_MANAGER_BASE_SEPOLIA,
-            "posm binds the sepolia poolmanager"
-        );
 
         assertTrue(_eq(ISingleton(Addresses.YEARN_TOKENIZED_STRATEGY).apiVersion(), "3.0.4"), "singleton apiVersion");
         assertEq(
@@ -77,7 +66,7 @@ contract SepoliaAddressesTest is Test {
 }
 
 /// @notice The testnet deployment end to end on a Base Sepolia fork: the real rented
-/// infrastructure (v4 PoolManager and PositionManager, Yearn's v3.0.4 singleton) with mocks
+/// infrastructure (v4 PoolManager, Yearn's v3.0.4 singleton) with mocks
 /// for the escrow asset, the NGN/USD feed, the fiat leg and the AYC vault.
 /// @dev Every construction goes through `script/helpers/Deploy.sol`, the same library the
 /// scripts call, so this is the rehearsal for `00_SepoliaMocks` through `03_CreateCurrency`
@@ -123,6 +112,7 @@ contract SepoliaDeploymentTest is Test {
     uint256 internal constant WITHDRAW = 100_000e6;
 
     MetaVifi internal meta;
+    VifiKeeper internal keeper;
     ViFiFactory internal factory;
     MetaVifiFloatStrategy internal strategy;
     ERC4626Adapter internal adapter;
@@ -181,6 +171,8 @@ contract SepoliaDeploymentTest is Test {
         factory = Deploy.factory(meta, MAX_GAMMA);
         Deploy.bindGovernance(governance, meta, factory);
         Deploy.bindFactory(meta, factory);
+        keeper = Deploy.keeper(meta, factory);
+        Deploy.bindKeeper(governance, keeper);
         strategy = Deploy.floatStrategy(meta);
         Deploy.bindFloatStrategy(meta, strategy);
 
@@ -209,7 +201,7 @@ contract SepoliaDeploymentTest is Test {
         premium = oR / 20;
         g = GenesisMath.construct(PROVISION * 1e12, oR, premium, BUFFER);
         hook = _deployHookFor(SSAMM_A);
-        id = factory.createCurrency(
+        id = keeper.createCurrency(
             ViFiFactory.CurrencyParams({
                 currencyName: "NGN",
                 rwaFiat: address(fiat),
@@ -244,7 +236,7 @@ contract SepoliaDeploymentTest is Test {
     function test_sepolia_genesis_registersPricesAndBooks() public view {
         assertEq(meta.currency(id).provision, PROVISION, "provision recorded");
         assertEq(meta.currency(id).genesisOr, oR, "genesis O_R recorded");
-        assertGt(meta.currency(id).tokenId, 0, "vpAMM position minted as an ERC-721");
+        assertGt(meta.navLP(id), 0, "vpAMM position held by the core");
         assertEq(meta.maxDraw(), FLOAT - PROVISION, "the whole provision left the float");
 
         // The books Definition 10 says genesis produces, to the unit: P0's mint leg plus the
@@ -314,7 +306,7 @@ contract SepoliaDeploymentTest is Test {
 
         // 3. The mark recognizes it, `∝ E_U` across the live registry, into the purse. The one
         //    wei of slack is the vault's `previewRedeem` floor, not a split error.
-        uint256 gain = meta.markYield();
+        uint256 gain = keeper.markYield();
         assertApproxEqAbs(gain, YIELD, 1, "the gain is recognized to the unit");
         assertEq(_cU(meta, id) - cUBefore, gain, "and lands in C_U in full");
 

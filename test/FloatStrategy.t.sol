@@ -55,6 +55,7 @@ contract FloatStrategyTest is ForkFixture {
         metaVifi.setFloatStrategy(address(impl));
         factory = new ViFiFactory(metaVifi, MAX_GAMMA);
         metaVifi.setFactory(address(factory));
+        _deployKeeper(metaVifi, factory);
     }
 
     /// @dev Deposits `amount` of LP money through the vault surface, which is the only
@@ -73,7 +74,7 @@ contract FloatStrategyTest is ForkFixture {
     /// second currency cannot reuse the first's. `hook` keeps the most recent.
     function _createCurrency(string memory currencyName, uint256 provision) internal returns (bytes32) {
         hook = _deployHookFor(SSAMM_A);
-        return factory.createCurrency(
+        return keeper.createCurrency(
             ViFiFactory.CurrencyParams({
                 currencyName: currencyName,
                 rwaFiat: Addresses.CNGN,

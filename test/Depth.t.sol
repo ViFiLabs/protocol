@@ -75,6 +75,7 @@ contract DepthTest is ForkFixture {
         meta.setRouter(router);
         factory = new ViFiFactory(meta, MAX_GAMMA);
         meta.setFactory(address(factory));
+        _deployKeeper(meta, factory);
     }
 
     function _fillFloat(uint256 amount) internal {
@@ -91,7 +92,7 @@ contract DepthTest is ForkFixture {
         returns (bytes32)
     {
         hook = _deployHookFor(SSAMM_A);
-        return factory.createCurrency(
+        return keeper.createCurrency(
             ViFiFactory.CurrencyParams({
                 currencyName: currencyName,
                 rwaFiat: Addresses.CNGN,
@@ -176,7 +177,7 @@ contract DepthTest is ForkFixture {
         uint256 pooledBefore = _pooledR(id);
         uint256 mintedF = Math.mulDiv(ADD * 1e12, _oR(meta, id), 1e18);
 
-        (uint256 rPooled, uint256 fPooled) = meta.addDepth(id, ADD);
+        (uint256 rPooled, uint256 fPooled) = keeper.addDepth(id, ADD);
         MetaVifi.Currency memory c = meta.currency(id);
 
         assertEq(c.hU, before.hU - ADD, "H_U fell by exactly u");
@@ -204,7 +205,7 @@ contract DepthTest is ForkFixture {
         uint256 nav = meta.navL();
         assertEq(_oR(meta, id), _pR(meta, id), "the POC sits at O_R = P_R, which is why this is exact");
 
-        meta.addDepth(id, ADD);
+        keeper.addDepth(id, ADD);
 
         emit log_named_uint("navL before P7", nav);
         emit log_named_uint("navL after    ", meta.navL());
@@ -220,7 +221,7 @@ contract DepthTest is ForkFixture {
         uint256 rhoBefore = _rho(meta, id);
         uint256 prBefore = _pR(meta, id);
 
-        meta.addDepth(id, ADD);
+        keeper.addDepth(id, ADD);
 
         assertEq(_rho(meta, id), rhoBefore, "the push leg is price-preserving, bit-for-bit");
         assertEq(_pR(meta, id), prBefore, "and the mint leg is at the protocol rate");
@@ -237,7 +238,7 @@ contract DepthTest is ForkFixture {
         (uint256 sR, uint256 sF) = _supplies(id);
         uint256 oR = _oR(meta, id);
 
-        meta.addDepth(id, ADD);
+        keeper.addDepth(id, ADD);
         (uint256 sR2, uint256 sF2) = _supplies(id);
 
         assertEq(sR2 - sR, ADD * 1e12, "S_R rose by the mint leg's u*lambda at lambda = 1");
@@ -257,7 +258,7 @@ contract DepthTest is ForkFixture {
         uint256 parkedRBefore = meta.currency(id).zR;
         assertLe(_rho(meta, id), _oR(meta, id), "the fixture is in the fiat-surplus arm");
 
-        (uint256 rPooled, uint256 fPooled) = meta.addDepth(id, ADD);
+        (uint256 rPooled, uint256 fPooled) = keeper.addDepth(id, ADD);
 
         assertEq(rPooled, ADD * 1e12, "the R leg bound: the whole mint's R went in");
         assertLt(fPooled, Math.mulDiv(ADD * 1e12, _oR(meta, id), 1e18), "the fiat leg did not");
@@ -280,7 +281,7 @@ contract DepthTest is ForkFixture {
         uint256 nav = meta.navL();
         uint256 wF = _circulatingF(id);
         uint256 markedBefore = Math.mulDiv(wF, 1e18, _dMark(meta, id)); // V_F(W_F), WAD
-        meta.addDepth(id, ADD);
+        keeper.addDepth(id, ADD);
         uint256 markedAfter = Math.mulDiv(wF, 1e18, _dMark(meta, id));
 
         emit log_named_uint("navL rose by       ", meta.navL() - nav);
@@ -299,7 +300,7 @@ contract DepthTest is ForkFixture {
     function test_addDepth_refusesMoreThanTheHub() public {
         bytes32 id = _genesis();
         vm.expectRevert(abi.encodeWithSelector(MetaVifi.PullExceedsHub.selector, GENESIS_HUB + 1, GENESIS_HUB));
-        meta.addDepth(id, GENESIS_HUB + 1);
+        keeper.addDepth(id, GENESIS_HUB + 1);
     }
 
     /// @dev Pinned by selector: a bare `expectRevert` passes with the gate DELETED, because
@@ -308,14 +309,14 @@ contract DepthTest is ForkFixture {
         bytes32 id = _genesis();
         vm.expectRevert(abi.encodeWithSelector(MetaVifi.NotAuthorized.selector, lp, MetaVifi.addDepth.selector));
         vm.prank(lp);
-        meta.addDepth(id, 1e6);
+        keeper.addDepth(id, 1e6);
     }
 
     function test_addDepth_revertsForAnUnknownCurrency() public {
         _fillFloat(GENESIS_FLOAT);
         bytes32 id = keccak256("NOPE");
         vm.expectRevert(abi.encodeWithSelector(MetaVifi.UnknownCurrency.selector, id));
-        meta.addDepth(id, 1e6);
+        keeper.addDepth(id, 1e6);
     }
 
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
@@ -332,7 +333,7 @@ contract DepthTest is ForkFixture {
         uint256 custodied = IERC20(Addresses.USDC).balanceOf(address(meta));
         uint256 pooledBefore = _pooledR(id);
 
-        (uint256 rExercised, uint256 usdcToHub) = meta.removeDepth(id, ADD * 1e12);
+        (uint256 rExercised, uint256 usdcToHub) = keeper.removeDepth(id, ADD * 1e12);
         MetaVifi.Currency memory c = meta.currency(id);
 
         assertEq(c.hU, before.hU + usdcToHub, "H_U rose by exactly r");
@@ -355,7 +356,7 @@ contract DepthTest is ForkFixture {
         bytes32 id = _genesis();
         uint256 nav = meta.navL();
 
-        meta.removeDepth(id, ADD * 1e12);
+        keeper.removeDepth(id, ADD * 1e12);
 
         emit log_named_uint("navL before P8", nav);
         emit log_named_uint("navL after    ", meta.navL());
@@ -372,7 +373,7 @@ contract DepthTest is ForkFixture {
         uint256 rhoBefore = _rho(meta, id);
         uint256 prBefore = _pR(meta, id);
 
-        meta.removeDepth(id, ADD * 1e12);
+        keeper.removeDepth(id, ADD * 1e12);
 
         assertEq(_rho(meta, id), rhoBefore, "the pull leg is price-preserving, bit-for-bit");
         assertEq(_pR(meta, id), prBefore, "and the exercise is rate-neutral");
@@ -388,7 +389,7 @@ contract DepthTest is ForkFixture {
         (uint256 sR, uint256 sF) = _supplies(id);
         uint256 pr = _pR(meta, id);
 
-        (uint256 rExercised,) = meta.removeDepth(id, ADD * 1e12);
+        (uint256 rExercised,) = keeper.removeDepth(id, ADD * 1e12);
         (uint256 sR2, uint256 sF2) = _supplies(id);
 
         assertEq(sR - sR2, rExercised, "S_R fell by the exercise leg alone");
@@ -411,7 +412,7 @@ contract DepthTest is ForkFixture {
         uint256 pooledBefore = _pooledR(id);
         assertGe(zRBefore, parked * 1e12, "the bare mint parked its whole R leg");
 
-        (uint256 rExercised,) = meta.removeDepth(id, parked * 1e12);
+        (uint256 rExercised,) = keeper.removeDepth(id, parked * 1e12);
 
         assertEq(rExercised, parked * 1e12, "the parked book covered the whole request");
         assertEq(_pooledR(id), pooledBefore, "so the pool leg never ran: X_R is untouched to the wei");
@@ -434,7 +435,7 @@ contract DepthTest is ForkFixture {
 
         emit log_named_uint("S^res_R", residual);
         vm.expectRevert(abi.encodeWithSelector(MetaVifi.RemovalExceedsResidual.selector, residual + 1, residual));
-        meta.removeDepth(id, zR + residual + 1);
+        keeper.removeDepth(id, zR + residual + 1);
     }
 
     /// @dev The refusal a caller reaching for too much ACTUALLY hits, and the reason the
@@ -455,20 +456,20 @@ contract DepthTest is ForkFixture {
         assertGt(residual, _parkedFiatCeiling(id), "the request below clears the residual and not the fiat");
 
         vm.expectPartialRevert(MetaVifi.ParkedFiatShortfall.selector);
-        meta.removeDepth(id, zR + residual);
+        keeper.removeDepth(id, zR + residual);
     }
 
     function test_removeDepth_revertsForAnUnappointedCaller() public {
         bytes32 id = _genesis();
         vm.expectRevert(abi.encodeWithSelector(MetaVifi.NotAuthorized.selector, lp, MetaVifi.removeDepth.selector));
         vm.prank(lp);
-        meta.removeDepth(id, 1e18);
+        keeper.removeDepth(id, 1e18);
     }
 
     function test_removeDepth_revertsForAnUnknownCurrency() public {
         bytes32 id = keccak256("NOPE");
         vm.expectRevert(abi.encodeWithSelector(MetaVifi.UnknownCurrency.selector, id));
-        meta.removeDepth(id, 1e18);
+        keeper.removeDepth(id, 1e18);
     }
 
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
@@ -564,7 +565,7 @@ contract DepthTest is ForkFixture {
         uint256 nav = meta.navL();
         uint256 pooledBefore = _pooledR(id);
 
-        (uint256 rPooled, uint256 fPooled) = meta.addDepth(id, 0);
+        (uint256 rPooled, uint256 fPooled) = keeper.addDepth(id, 0);
 
         assertEq(rPooled, 0, "nothing was pushed");
         assertEq(fPooled, 0, "on either leg");
@@ -592,7 +593,7 @@ contract DepthTest is ForkFixture {
 
         // And it stays true after a P7 doubles the pool: both ceilings move with the
         // construction, the gap does not close.
-        meta.addDepth(id, ADD);
+        keeper.addDepth(id, ADD);
         assertLt(_parkedFiatCeiling(id), meta.residualDepth(id), "and after the depth grew");
     }
 
@@ -613,8 +614,8 @@ contract DepthTest is ForkFixture {
         uint256 pooledBefore = _pooledR(id);
         (uint256 sR, uint256 sF) = _supplies(id);
 
-        (uint256 rPooled,) = meta.addDepth(id, ADD);
-        meta.removeDepth(id, rPooled);
+        (uint256 rPooled,) = keeper.addDepth(id, ADD);
+        keeper.removeDepth(id, rPooled);
 
         MetaVifi.Currency memory c = meta.currency(id);
         (uint256 sR2, uint256 sF2) = _supplies(id);

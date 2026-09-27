@@ -77,6 +77,7 @@ contract AirlockTest is ForkFixture {
         meta.setFloatStrategy(lp);
         factory = new ViFiFactory(meta, MAX_GAMMA);
         meta.setFactory(address(factory));
+        _deployKeeper(meta, factory);
     }
 
     function _fillFloat(uint256 amount) internal {
@@ -90,7 +91,7 @@ contract AirlockTest is ForkFixture {
     /// @dev One mined hook per currency: `BaseCustomCurve` binds a single `PoolKey`.
     function _createCurrency(string memory currencyName, uint256 provision) internal returns (bytes32) {
         hook = _deployHookFor(SSAMM_A);
-        return factory.createCurrency(
+        return keeper.createCurrency(
             ViFiFactory.CurrencyParams({
                 currencyName: currencyName,
                 rwaFiat: Addresses.CNGN,
@@ -296,7 +297,7 @@ contract AirlockTest is ForkFixture {
         ssAMMHook h = _deployHookFor(SSAMM_A);
         address bigGate = _gateFor("BIG");
         vm.expectRevert(abi.encodeWithSelector(MetaVifi.DrawExceedsMax.selector, GENESIS_FLOAT + 2, GENESIS_FLOAT));
-        factory.createCurrency(
+        keeper.createCurrency(
             ViFiFactory.CurrencyParams({
                 currencyName: "BIG",
                 rwaFiat: Addresses.CNGN,

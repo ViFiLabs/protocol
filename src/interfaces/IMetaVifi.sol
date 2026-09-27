@@ -101,9 +101,11 @@ interface IMetaVifi {
      *         realization of vault position equity: depth pulled out of every live VFE
      *         pro-rata to its liquid realizable capacity, and the proceeds written down
      *         through the `H_U` row.
-     * @dev    Emitted once per `MetaVifi.realizeForLoss` call, which is permissionless and
-     *         may be called repeatedly as an impairment deepens -- unlike `Terminated`, this
-     *         is not a terminal edge. It carries NO currency id: canon's stage is an
+     * @dev    Emitted once per raise: each `MetaVifi.realizeForLoss` call, and each
+     *         `markYield` that escalates. The core admits both only from `KEEPER_ROLE`;
+     *         `VifiKeeper.realizeForLoss` and `VifiKeeper.markYield` are the permissionless
+     *         entries, each behind a fresh lock (D114). Either may be called repeatedly as an
+     *         impairment deepens. Unlike `Terminated`, this is not a terminal edge. It carries NO currency id: canon's stage is an
      *         apportionment over the whole live registry rather than an operation on one VFE,
      *         so there is no lookup key to index by. Which VFEs actually paid is read off the
      *         `MetaVifi.realizationShare` view against `MetaVifi.liquidCapacity`, per entry.
@@ -285,4 +287,17 @@ interface IMetaVifi {
     event ProofRequestBound(
         bytes32 indexed currencyId, address indexed verifier, string trustedUrlPrefix, bytes32 parametersHash
     );
+
+    /**
+     * @notice Announces the Curator spending the Guardian's co-sign on `id` through
+     *         `VifiKeeper.declareTermination`, the governance door (D113).
+     * @dev    EMITTED BY THE KEEPER, NOT THE CORE. The core admits the door only from
+     *         `KEEPER_ROLE`, so its own `msg.sender` is always the keeper; this event is what
+     *         keeps the Curator's identity on chain beside the Guardian's `TerminationCosigned`,
+     *         so the log still shows which two roles acted (D74). `Terminated` follows in the
+     *         same transaction.
+     * @param  id      The VFE, as `keccak256(bytes(symbol))`.
+     * @param  curator The Curator who called the door.
+     */
+    event TerminationDeclared(bytes32 indexed id, address indexed curator);
 }

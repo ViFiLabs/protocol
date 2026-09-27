@@ -41,11 +41,6 @@ library Addresses {
     address internal constant MORPHO_PRIME_USDC = 0xbeef0e0834849aCC03f0089F01f4F1Eeb06873C9;
     // 24,010 bytes; owner() answers
     address internal constant POOL_MANAGER = 0x498581fF718922c3f8e6A244956aF099B2652b2b;
-    // name()="Uniswap v4 Positions NFT"; poolManager() == POOL_MANAGER
-    // Asserted AND called: `MetaVifi._mintVpamm` mints the vpAMM position through this
-    // contract rather than opening one directly on the PoolManager, and holds the resulting
-    // ERC-721 itself. The assertion also proves the fork is the Base v4 deployment we mean.
-    address internal constant POSITION_MANAGER = 0x7C5f5A4bBd8fD63184577525326123B519429bDc;
     // name()="Yearn v3.0.4 Vault Factory"
     address internal constant YEARN_FACTORY = 0x770D0d1Fb036483Ed4AbB6d53c1C88fb277D812F;
     // apiVersion()="3.0.4"; FACTORY() == YEARN_FACTORY. The TokenizedStrategy singleton every
@@ -78,9 +73,6 @@ library Addresses {
     // 24,009 bytes; owner() answers.
     // https://sepolia.basescan.org/address/0x05E73354cFDd6745C338b50BcFDfA3Aa6fA03408
     address internal constant POOL_MANAGER_BASE_SEPOLIA = 0x05E73354cFDd6745C338b50BcFDfA3Aa6fA03408;
-    // name()="Uniswap v4 Positions NFT", poolManager() == POOL_MANAGER_BASE_SEPOLIA.
-    // https://sepolia.basescan.org/address/0x4B2C77d209D3405F41a037Ec6c77F7F5b8e2ca80
-    address internal constant POSITION_MANAGER_BASE_SEPOLIA = 0x4B2C77d209D3405F41a037Ec6c77F7F5b8e2ca80;
     // Reclaim's official verifier on Base Sepolia.
     // https://sepolia.basescan.org/address/0xF90085f5Fd1a3bEb8678623409b3811eCeC5f6A5
     address internal constant RECLAIM_VERIFIER_BASE_SEPOLIA = 0xF90085f5Fd1a3bEb8678623409b3811eCeC5f6A5;
@@ -101,10 +93,6 @@ library Addresses {
 
     function poolManager() internal view returns (address) {
         return isMainnet() ? POOL_MANAGER : POOL_MANAGER_BASE_SEPOLIA;
-    }
-
-    function positionManager() internal view returns (address) {
-        return isMainnet() ? POSITION_MANAGER : POSITION_MANAGER_BASE_SEPOLIA;
     }
 
     function reclaimVerifier() internal view returns (address) {

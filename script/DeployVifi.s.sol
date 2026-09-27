@@ -21,8 +21,8 @@ import {Deploy} from "script/helpers/Deploy.sol";
 ///
 /// Chain binding lives at the invocation layer: the Makefile recipe pins `--chain-id`, which
 /// forge checks against the RPC before running. The rented addresses are this chain's
-/// `Deploy.networkConfig`, and `Deploy.checkRentedInfra` refuses a chain whose PoolManager or
-/// PositionManager holds no code, which includes a chain with no network config at all.
+/// `Deploy.networkConfig`, and `Deploy.checkRentedInfra` refuses a chain whose PoolManager
+/// holds no code, which includes a chain with no network config at all.
 ///
 /// The escrow asset goes through `Deploy.resolve`, the rule every chain-varying address
 /// follows: where the network maps USDC (Base mainnet) `run(address usdc)` must be passed zero,
@@ -43,7 +43,7 @@ import {Deploy} from "script/helpers/Deploy.sol";
 ///   `WaterfallLib`    3
 ///   `TerminationLib`  1
 ///
-/// and one more inside `TerminationLib` itself, which reaches `AirlockLib.pullVpamm`. So the
+/// and one more inside `TerminationLib` itself, which reaches `AirlockLib.pullvpAMM`. So the
 /// dependency graph has DEPTH, not just breadth:
 ///
 ///   AirlockLib ──┬──────────────────────────► MetaVifi
@@ -192,7 +192,6 @@ contract DeployVifi is Script {
         console.log("RR^max (WAD):     %s", params.rrMax);
         console.log("USDC:             %s", params.usdc);
         console.log("PoolManager:      %s", params.network.poolManager);
-        console.log("PositionManager:  %s", params.network.positionManager);
         console.log("Yearn singleton:  %s", Addresses.YEARN_TOKENIZED_STRATEGY);
         _logLibraries();
 

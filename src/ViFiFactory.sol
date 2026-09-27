@@ -246,6 +246,9 @@ contract ViFiFactory {
     /// `_openssAMM` — the hook is free caller input, and the whole
     /// safety of taking it from the caller rests on this one line. See
     /// `_checkHookPermissions`.
+    /// @dev IT ADMITS ONLY `KEEPER_ROLE` (D112), because genesis mints the core's vpAMM position
+    /// directly on the PoolManager and so must run inside a lock (D104, D109).
+    /// `VifiKeeper.createCurrency` opens that lock and carries the Curator gate this door used to.
     function createCurrency(CurrencyParams calldata p) external returns (bytes32 id) {
         _onlyGovernance();
         if (p.ssammA == 0 || p.ssammA >= MAX_SSAMM_A) revert AmplificationOutOfRange(p.ssammA);
@@ -269,7 +272,7 @@ contract ViFiFactory {
         // with runs the `new FT`/`new RT` constructor-argument encoder as inline assembly, and it
         // is one slot too deep with both tokens, both pool keys and `p` live at once. Writing each
         // value into `c` as it is produced releases the stack slot. The fields left unset --
-        // `tokenId`, the six ledgers, `terminated` and `lockedD` -- default to zero/false, which is
+        // the six ledgers, `terminated` and `lockedD` -- default to zero/false, which is
         // what a literal would have written: `MetaVifi` is their only writer (it mints the
         // position, draws the whole provision out of the float and fills them from what the
         // settlement took), and a newborn currency is not a terminated one.
@@ -569,7 +572,8 @@ contract ViFiFactory {
     /// `shares` row to hold `S_G`.
     /// @dev What this does NOT prove is that the address is an `ssAMMHook` rather than some
     /// other contract mined to the same bits. Nothing at this boundary can: the caller is the
-    /// Curator (`createCurrency` is Curator-gated), so a hostile hook here is a hostile Curator.
+    /// Curator (`createCurrency` admits only `KEEPER_ROLE`, and `VifiKeeper.createCurrency` is
+    /// Curator-gated), so a hostile hook here is a hostile Curator.
     /// What answers that is governance, not this check: a non-zero Curator delay puts the
     /// admission in the schedule, where the Guardian can cancel it. At a zero delay nothing
     /// does. The bits are what a MISTAKE gets wrong, and the mistake is what this refuses.
