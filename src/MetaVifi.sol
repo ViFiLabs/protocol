@@ -1241,8 +1241,7 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
         if (amountSpecified == 0) revert ZeroAmount();
         Currency storage c = _currency(id);
 
-        (uint256 filled, uint256 otcFt, uint256 rest) =
-            VARQLib.forward(otcOf, rentPerShare, currencies, id, amountSpecified);
+        (uint256 filled, uint256 otcFt, uint256 rest) = _forward(id, amountSpecified);
         usdcIn = filled + rest;
         if (rest > 0) {
             (uint256 mintedF, uint256 mintedR,) = _mint(id, rest); // D119: the rest goes here
@@ -1251,8 +1250,8 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
             c.zF += swapF; // Delta^swap_F arrives from Y_F
             ftOut = mintedF + swapF; // Delta^out_F = Delta_F + Delta^swap_F
             c.zF -= ftOut; // paid out below
-            emit IMetaVifi.Expansion(id, recipient, rest, ftOut);
         }
+        if (rest > 0) emit IMetaVifi.Expansion(id, recipient, rest, ftOut);
         ftOut += otcFt;
 
         VARQLib.collect(usdc, id, usdcIn, data); // E_U' = E_U + Delta^in_U
@@ -2772,6 +2771,16 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
         _accrueRent(id, betaShare, liveShares); // and the same dollars, per unit of S_G
 
         (ftOut, rtOut) = _mintLegs(c, id, usdcIn - fee); // Delta_U = Delta^in_U(1-gamma) mints
+    }
+
+    /// @dev `VARQLib.forward` behind a frame of its own. The library call's argument encoder needs
+    /// more stack than `expansion` has left in the optimizer-off, `viaIR`-off build
+    /// `forge coverage` compiles with.
+    function _forward(bytes32 id, int256 amountSpecified)
+        private
+        returns (uint256 filled, uint256 otcFt, uint256 rest)
+    {
+        return VARQLib.forward(otcOf, rentPerShare, currencies, id, amountSpecified);
     }
 
     /// @dev Canon's `alpha`/`beta` split of one collected fee (`core-maths.md:107`,
