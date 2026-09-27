@@ -800,8 +800,20 @@ library Deploy {
     /// @dev Hashing a hook's ~11 KB initcode on every candidate salt cost a few thousand gas per
     /// try, so a long search inside a test (several mines in one fixture) exhausted the block gas
     /// limit. The address is the same formula; only where the hash is taken moved.
-    function _create2Address(address deployer, uint256 salt, bytes32 initcodeHash) private pure returns (address) {
-        return address(uint160(uint256(keccak256(abi.encodePacked(bytes1(0xFF), deployer, salt, initcodeHash)))));
+    /// @dev IT HASHES IN PLACE AT THE FREE POINTER AND ALLOCATES NOTHING (OpenZeppelin `Create2`'s
+    /// layout). An `abi.encodePacked` per candidate grows memory by a word or three per salt, and
+    /// memory's quadratic price made a long walk run out of gas in the optimizer-off build
+    /// `forge coverage` compiles, where the walk length moves with every source file a hook's
+    /// metadata hashes.
+    function _create2Address(address deployer, uint256 salt, bytes32 initcodeHash) private pure returns (address hook) {
+        assembly ("memory-safe") {
+            let ptr := mload(0x40)
+            mstore(add(ptr, 0x40), initcodeHash)
+            mstore(add(ptr, 0x20), salt)
+            mstore(ptr, deployer)
+            mstore8(add(ptr, 0x0b), 0xff)
+            hook := and(keccak256(add(ptr, 0x0b), 0x55), 0xffffffffffffffffffffffffffffffffffffffff)
+        }
     }
 
     /// @notice Searches for a CREATE2 salt at which `ssAMMHook(poolManager, a)` lands on an
