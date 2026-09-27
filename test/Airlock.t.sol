@@ -75,7 +75,7 @@ contract AirlockTest is ForkFixture {
         // `lp` stands in for the Task-9 float strategy, as `Genesis.t.sol` binds it: the
         // defect is reproduced through `drawFloat`, which is gated on the bound strategy.
         meta.setFloatStrategy(lp);
-        factory = new ViFiFactory(meta, MAX_GAMMA);
+        factory = _deployFactory(meta);
         meta.setFactory(address(factory));
         _deployKeeper(meta, factory);
     }

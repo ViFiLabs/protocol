@@ -48,7 +48,7 @@ contract ViFiLensTest is ForkFixture {
         address rateSource = _gateFor("NGN");
         metaVifi = _deployGovernedCore(RR_MAX);
         metaVifi.setFloatStrategy(lp);
-        factory = new ViFiFactory(metaVifi, MAX_GAMMA);
+        factory = _deployFactory(metaVifi);
         metaVifi.setFactory(address(factory));
         _deployKeeper(metaVifi, factory);
 

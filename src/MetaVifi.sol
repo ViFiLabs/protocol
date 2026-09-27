@@ -29,6 +29,7 @@ import {CoreLib} from "src/lib/CoreLib.sol";
 import {OtcLib} from "src/lib/OtcLib.sol";
 import {TerminationLib} from "src/lib/TerminationLib.sol";
 import {WaterfallLib} from "src/lib/WaterfallLib.sol";
+import {ViFiFactory} from "src/ViFiFactory.sol";
 
 /// @notice The two things the core needs from an ssAMM hook: the pool it is BOUND to, and the
 /// Guarantor share supply `S_G` standing behind it. One hook serves one pool, bound one-shot
@@ -1912,12 +1913,20 @@ contract MetaVifi is IMetaVifi {
         // of the wrong size against a correctly-named pool, silently. `onlyFactory` makes
         // both a factory bug rather than an attacker's move — but the core is the side
         // holding the money.
+        //
+        // The vpAMM key's hook is read off the factory, unlike the ssAMM key's below: it is the
+        // vpAMM door (D108), one singleton for every currency with no key of its own to report,
+        // and the factory holds it as an immutable whose bits it checked at construction, so it
+        // is never zero. A key naming no hook or any other hook is refused. A hookless vpAMM
+        // would let anyone swap it, add depth beside the core, or donate fees into the core's
+        // position.
         {
             (address lo, address hi) =
                 address(c.ft) < address(c.rt) ? (address(c.ft), address(c.rt)) : (address(c.rt), address(c.ft));
             if (
                 V4Currency.unwrap(c.vpammKey.currency0) != lo || V4Currency.unwrap(c.vpammKey.currency1) != hi
                     || c.ftIsCurrency0 != (lo == address(c.ft))
+                    || address(c.vpammKey.hooks) != ViFiFactory(factory).vpammHook()
             ) revert KeyMismatch(id);
             // The ssAMM key gets the same treatment, which the entry storing a bare `PoolId`
             // made impossible: a hash cannot be recomputed from the parts this contract holds,
@@ -2005,9 +2014,10 @@ contract MetaVifi is IMetaVifi {
         // and have the credit silently destroyed by a later overwrite. That destruction was
         // the shape of the old ordering: publish, mint, then `entry.zR = ...` with a plain
         // `=`. `AirlockLib.mintvpAMM` calls the PoolManager inside exactly that window, inside
-        // `VifiKeeper`'s lock (D109). It reaches nothing attacker-controlled here: the vpAMM is
-        // hookless, FT and RT are plain ERC20s with no transfer hook, and `expansion`/`contraction`
-        // are router-gated. The entry is published after it rather than before all the same.
+        // `VifiKeeper`'s lock (D109). It reaches nothing attacker-controlled here: the vpAMM's
+        // only hook is the door, which checks the sender and nothing else; FT and RT are plain
+        // ERC20s with no transfer hook; and `expansion`/`contraction` are router-gated. The
+        // entry is published after it rather than before all the same.
         //
         // And the four ledger fields are written onto the memory struct, so ONE store
         // publishes the whole entry. The factory names `sU`/`zF`/`zR`/`hU` in its literal
@@ -2155,10 +2165,10 @@ contract MetaVifi is IMetaVifi {
     /// every entry this touches, and a revert unwinds the whole registry's worth of them.
     /// @dev KNOWN MANIPULATION SURFACE, RECORDED RATHER THAN FIXED -- `terminate`'s, one door
     /// along. Every weight here is `liquidCapacity`, which reads `residualDepth` and `rho` off
-    /// LIVE vpAMM reserves, and this POC's vpAMMs are created with no hook
-    /// (`ViFiFactory._openvpAMM`, `hooks: IHooks(address(0))`). Any FT holder can therefore swap
-    /// straight through the PoolManager to move one currency's `X_R` in the same transaction
-    /// that calls this, and both the numerator and the denominator move with it.
+    /// LIVE vpAMM reserves. The vpAMM door (D108) refuses a swap by anyone but the core and, until
+    /// the VARQ pool replaces it, `ViFiRouter`. Anyone can still move one currency's `X_R` in the
+    /// same transaction that calls this, through the router's swaps, and both the numerator and
+    /// the denominator move with it.
     /// @dev WHAT IS AND IS NOT SKEWABLE, BECAUSE THEY ARE NOT THE SAME EXPOSURE. The TOTAL is
     /// not: `realized` is bounded by `need`, which comes from `M_U - value(AUM)` and the Vault
     /// claim -- ledger quantities no pool trade touches. What is skewable is the SPLIT: shrinking
@@ -2531,10 +2541,10 @@ contract MetaVifi is IMetaVifi {
     /// @dev KNOWN MANIPULATION SURFACE, RECORDED RATHER THAN FIXED, AND THE SWAP WIDENED IT.
     /// Both halves of the second guard read `residualDepth` and `rho` off LIVE vpAMM reserves —
     /// `liquidCapacity(id)` through its own body, `realizationShare(id)` through that and through
-    /// `liquidCapacityTotal()` — and this POC's vpAMM is created with no hook
-    /// (`ViFiFactory._openvpAMM`, `hooks: IHooks(address(0))`). Any FT holder can therefore swap
-    /// straight through the PoolManager to move `X_R` in the same transaction that calls this,
-    /// and now on ANY live VFE rather than only this one: shrinking a sibling's capacity shrinks
+    /// `liquidCapacityTotal()`. The vpAMM door (D108) refuses a swap by anyone but the core and,
+    /// until the VARQ pool replaces it, `ViFiRouter`. Anyone can still move `X_R` in the same
+    /// transaction that calls this, through the router's swaps. That reaches ANY live
+    /// VFE rather than only this one: shrinking a sibling's capacity shrinks
     /// the denominator and lifts this entry's share. `terminate` is permissionless, irreversible,
     /// and destroys the position. It is the surface `realizeForLoss` records against its own
     /// door, reached here through the same two views.
@@ -3273,30 +3283,27 @@ contract MetaVifi is IMetaVifi {
     /// subtractions are `unchecked` deliberately — fee growth is a wrapping accumulator by
     /// design, and v4 relies on the wrap cancelling (`Pool.sol`'s own `unchecked` blocks do the
     /// same). A checked subtraction here would revert on a pool that had simply wrapped.
-    /// @dev `PoolManager.donate` IS PERMISSIONLESS AND CANNOT INFLATE THIS NUMBER, which is
-    /// worth writing down because the `unchecked` above invites the opposite reading. The
-    /// bound, and then why the arithmetic holds; all four pinned in `test/PositionFees.t.sol`.
+    /// @dev IT READS ZERO TODAY. The factory refuses a nonzero `vpammFee` and the vpAMM door
+    /// refuses every donation (D108), so the position's fee growth never moves (D109), pinned in
+    /// `test/PositionFees.t.sol`. The function stays so that turning on a `vpammFee` marks the
+    /// fees rather than hiding them.
     ///
-    /// THE BOUND. This function IS v4's own credit, not an estimate of it: the expression is
-    /// `Position.update`'s operand for operand — same `feeGrowthInside - feeGrowthInsideLast`,
-    /// same `uint128` liquidity, same `Q128`, same `unchecked`
-    /// (`lib/v4-core/src/libraries/Position.sol:92-97`). So whatever it reports is what the
-    /// pool would pay on a zero-delta `modifyLiquidity`, i.e. claimable by construction, and a
-    /// donation moves it only by moving v4's credit. `donate` raises global growth by
-    /// `D * Q128 / L` (`Pool.sol:474`), so a position holding `liq` of the pool's `L` reads
-    /// back `owed = D * liq / L <= D`: a ceiling in tokens the donor actually transferred in.
+    /// THE BOUND, for when fees can accrue. This function IS v4's own credit, not an estimate of
+    /// it: the expression is `Position.update`'s operand for operand, with the same
+    /// `feeGrowthInside - feeGrowthInsideLast`, the same `uint128` liquidity, the same `Q128` and
+    /// the same `unchecked` (`lib/v4-core/src/libraries/Position.sol:92-97`). So whatever it
+    /// reports is what the pool would pay on a zero-delta `modifyLiquidity`.
     ///   1. The multiply cannot overflow BY TYPE. `FullMath.mulDiv` reverts past `2^256` via
     ///      `require(denominator > prod1)` (`FullMath.sol:31`), and here `prod1` is
-    ///      `floor(a*b / 2^256)` with `a` a `uint256` and `b` a `uint128` — so `a*b < 2^384`
+    ///      `floor(a*b / 2^256)` with `a` a `uint256` and `b` a `uint128`, so `a*b < 2^384`
     ///      and `prod1 < 2^128`, which is the denominator. That require cannot fire.
     ///   2. The subtraction cannot wrap INTO a large number. Both boundary ticks are the
     ///      full-range extremes, which the price can never leave, so their `feeGrowthOutside`
     ///      is frozen at the mint and `feeGrowthInside` only rises.
     ///   3. Its OWN wrap is intended, which is why the `unchecked` must stay. v4 says so at
-    ///      `Position.sol:91` — "overflow in the subtraction of fee growth is expected" — and
+    ///      `Position.sol:91` ("overflow in the subtraction of fee growth is expected"), and
     ///      a checked subtraction would revert `navL()` on a rolled-over pool that v4 would
-    ///      pay out of. Driven over a real `2^256` boundary in
-    ///      `test_feesOwed_recoversTheTrueDeltaAcrossAnAccumulatorWrap`.
+    ///      pay out of.
     /// No bound is added on `owed0`/`owed1` for that reason: a guard on a state no call can
     /// reach is dead code that reads as a live threat model (AGENTS.md section 11).
     /// @dev Reading rather than collecting: this is a `view`, so it cannot settle the fees into

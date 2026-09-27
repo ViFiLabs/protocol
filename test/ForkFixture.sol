@@ -10,6 +10,7 @@ import {PoolIdLibrary} from "v4-core/src/types/PoolId.sol";
 import {StateLibrary} from "v4-core/src/libraries/StateLibrary.sol";
 import {MetaVifiHarness} from "./MetaVifiHarness.sol";
 import {ssAMMHook} from "src/hooks/ssAMMHook.sol";
+import {vpAMMHook} from "src/hooks/vpAMMHook.sol";
 import {VifiGovernance} from "src/VifiGovernance.sol";
 import {VifiKeeper} from "src/VifiKeeper.sol";
 import {ViFiFactory} from "src/ViFiFactory.sol";
@@ -300,6 +301,26 @@ abstract contract ForkFixture is Test {
         hookSalt = salt + 1;
         fresh = Deploy.ssammHook(a, bytes32(salt));
         assertEq(address(fresh), candidate, "the hook deployed at the mined salt");
+    }
+
+    /// @notice The vpAMM door of the most recent factory `_deployFactory` built.
+    vpAMMHook internal vpammDoor;
+
+    /// @dev The production deploy order (D108): the core exists, the door is mined with its
+    /// address, and the factory takes the door. Every suite builds its factory here.
+    function _deployFactory(MetaVifi core) internal returns (ViFiFactory) {
+        vpammDoor = _deployvpAMMHookFor(core);
+        return new ViFiFactory(core, MAX_GAMMA, address(vpammDoor));
+    }
+
+    /// @dev One mined `vpAMMHook` for `core`, through `Deploy.minevpAMMHook`, resuming from
+    /// `hookSalt` for `_deployHookFor`'s reason.
+    function _deployvpAMMHookFor(MetaVifi core) internal returns (vpAMMHook fresh) {
+        address pm = address(core.poolManager());
+        (address candidate, uint256 salt) = Deploy.minevpAMMHook(address(this), pm, address(core), hookSalt);
+        hookSalt = salt + 1;
+        fresh = Deploy.vpammHook(pm, address(core), bytes32(salt));
+        assertEq(address(fresh), candidate, "the vpAMM door deployed at the mined salt");
     }
 
     /// @dev Binds a hook the test drives in ISOLATION to a stand-in core, because the hook

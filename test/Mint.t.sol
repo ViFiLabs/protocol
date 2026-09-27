@@ -82,7 +82,7 @@ contract MintTest is ForkFixture {
         // provision is drawn out of the float, so the float has to be fillable.
         meta.setFloatStrategy(lp);
         meta.setRouter(router);
-        factory = new ViFiFactory(meta, MAX_GAMMA);
+        factory = _deployFactory(meta);
         meta.setFactory(address(factory));
         _deployKeeper(meta, factory);
     }

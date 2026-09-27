@@ -17,6 +17,7 @@ import {MetaVifi, USDC_TO_WAD} from "src/MetaVifi.sol";
 import {BaseCustomAccounting} from "@uniswap-hooks/src/base/BaseCustomAccounting.sol";
 import {ssAMMHook} from "src/hooks/ssAMMHook.sol";
 import {IOracleGate} from "src/interfaces/IOracleGate.sol";
+import {vpAMMHook} from "src/hooks/vpAMMHook.sol";
 import {IRateSource} from "src/interfaces/IRateSource.sol";
 import {Errors} from "src/utils/Errors.sol";
 
@@ -73,6 +74,9 @@ contract ViFiFactory {
     /// deployment would silently be one that can never charge.
     error FeeCeilingOutOfRange(uint256 maxGamma);
     error AlphaShareOutOfRange(uint256 alphaBps);
+    /// @notice The vpAMM door was built for a different core, so it would refuse this core's
+    /// genesis depth and every vpAMM swap.
+    error vpAMMHookCoreMismatch(address hook, address hookCore, address core);
 
     uint256 internal constant Q192 = 1 << 192;
     uint256 internal constant FT_UNIT = 1e18; // one whole FT; FT is 18 dp
@@ -141,6 +145,14 @@ contract ViFiFactory {
             | Hooks.BEFORE_SWAP_FLAG | Hooks.BEFORE_SWAP_RETURNS_DELTA_FLAG
     );
 
+    // The four bits `vpAMMHook.getHookPermissions` declares (D108): beforeInitialize admits this
+    // factory alone, beforeAddLiquidity and beforeSwap admit the core alone, and beforeDonate
+    // refuses everyone. Exact equality, for the reason given on `SSAMM_HOOK_FLAGS` above.
+    uint160 internal constant VPAMM_HOOK_FLAGS = uint160(
+        Hooks.BEFORE_INITIALIZE_FLAG | Hooks.BEFORE_ADD_LIQUIDITY_FLAG | Hooks.BEFORE_SWAP_FLAG
+            | Hooks.BEFORE_DONATE_FLAG
+    );
+
     MetaVifi internal immutable meta;
     IPoolManager internal immutable poolManager;
 
@@ -159,22 +171,35 @@ contract ViFiFactory {
     /// a setter would be the governed parameter surface this milestone deliberately did not open.
     uint256 internal immutable i_maxGamma;
 
+    /// @notice The vpAMM door (D108) every currency's vpAMM names as its hook. One door serves
+    /// every currency, since it holds no per-pool state. `MetaVifi.registerCurrency` reads it here
+    /// and refuses a vpAMM key naming any other hook.
+    address public immutable vpammHook;
+
     /// @dev The PoolManager is read off `MetaVifi` rather than passed in again, so the
     /// factory cannot be pointed at one the core does not use — a pool opened on a
     /// different PoolManager would be invisible to navL().
-    /// @dev THE CONSTRUCTOR TAKES NO HOOK, because ONE HOOK SERVES ONE POOL. `BaseCustomAccounting`
+    /// @dev THE CONSTRUCTOR TAKES NO ssAMM HOOK, because EACH SERVES ONE POOL. `BaseCustomAccounting`
     /// stores ONE `PoolKey` and binds it one-shot (`BaseCustomAccounting.sol:105`, `:318-326`),
     /// so a hook serves exactly one pool and a factory-wide immutable could only ever open one
     /// currency. The hook is per-currency input instead (`CurrencyParams.ssammHook`), mined
     /// off-chain because a hook's permissions live in its address bits and no contract
     /// can mine at runtime. What a factory-wide immutable would have provided — the assurance
     /// that the address really is a hook of the right shape — is `_checkHookPermissions`.
-    constructor(MetaVifi meta_, uint256 maxGamma_) {
+    /// @dev THE vpAMM DOOR IS THE ONE HOOK IT DOES TAKE, because that hook is a singleton: it holds
+    /// no per-pool state, so one address serves every currency. Its bits and the core it admits
+    /// are checked once here.
+    /// The door is mined with the core's address, so the core is deployed first and this third.
+    constructor(MetaVifi meta_, uint256 maxGamma_, address vpammHook_) {
         if (maxGamma_ == 0 || maxGamma_ > MAX_GAMMA) revert FeeCeilingOutOfRange(maxGamma_);
+        _checkHookPermissions(vpammHook_, VPAMM_HOOK_FLAGS);
+        address doorCore = vpAMMHook(vpammHook_).metaVifi();
+        if (doorCore != address(meta_)) revert vpAMMHookCoreMismatch(vpammHook_, doorCore, address(meta_));
         meta = meta_;
         poolManager = meta_.poolManager();
         i_governance = meta_.governance();
         i_maxGamma = maxGamma_;
+        vpammHook = vpammHook_;
     }
 
     /// @notice Constructs one currency per CM section 5.8 Definition 10 and registers it.
@@ -256,7 +281,7 @@ contract ViFiFactory {
         if (p.vpammFee != 0) revert vpAMMFeeUnsupported(p.vpammFee);
         if (p.gamma > i_maxGamma) revert FeeRateOutOfRange(p.gamma);
         if (p.alphaBps > MAX_ALPHA_BPS) revert AlphaShareOutOfRange(p.alphaBps);
-        _checkHookPermissions(p.ssammHook);
+        _checkHookPermissions(p.ssammHook, SSAMM_HOOK_FLAGS);
 
         id = keccak256(bytes(p.currencyName));
         // registerCurrency and bindProofRequest are separate Curator calls, so a fresh nonzero rate
@@ -470,7 +495,7 @@ contract ViFiFactory {
         poolManager.initialize(key, _ssammParityPriceX96(p.ssammHook, ftIsCurrency0 ? c1 : c0, ftIsCurrency0));
     }
 
-    /// @dev The RT/FT vpAMM leg as a vanilla full-range Uniswap v4 pool, no hook, opened at
+    /// @dev The RT/FT vpAMM leg as a full-range Uniswap v4 pool behind the vpAMM door, opened at
     /// the PARALLEL price. Definition 10 seeds `Y_F = I_R * X_R`, so `rho = Y_F/X_R = I_R`
     /// and the pool must be initialised at `I_R` — not at `O_R`, which would make `D` read
     /// `2*O_R` instead of `FMR`.
@@ -487,7 +512,7 @@ contract ViFiFactory {
             rt < ft ? (V4Currency.wrap(rt), V4Currency.wrap(ft)) : (V4Currency.wrap(ft), V4Currency.wrap(rt));
         ftIsCurrency0 = V4Currency.unwrap(c0) == ft;
         key = PoolKey({
-            currency0: c0, currency1: c1, fee: p.vpammFee, tickSpacing: p.vpammTickSpacing, hooks: IHooks(address(0))
+            currency0: c0, currency1: c1, fee: p.vpammFee, tickSpacing: p.vpammTickSpacing, hooks: IHooks(vpammHook)
         });
         poolManager.initialize(key, _sqrtPriceX96(p.premium, ftIsCurrency0));
     }
@@ -593,8 +618,8 @@ contract ViFiFactory {
         if (!immediate) revert NotAuthorized(msg.sender, msg.sig);
     }
 
-    function _checkHookPermissions(address hook) internal pure {
+    function _checkHookPermissions(address hook, uint160 expected) internal pure {
         uint160 flags = uint160(hook) & Hooks.ALL_HOOK_MASK;
-        if (flags != SSAMM_HOOK_FLAGS) revert HookPermissionsMismatch(hook, flags, SSAMM_HOOK_FLAGS);
+        if (flags != expected) revert HookPermissionsMismatch(hook, flags, expected);
     }
 }

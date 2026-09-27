@@ -185,7 +185,7 @@ contract FactoryTest is ForkFixture {
         super.setUp();
         rateSource = _gateFor("NGN");
         meta = _deployGovernedCore(RR_MAX);
-        factory = new ViFiFactory(meta, MAX_GAMMA);
+        factory = _deployFactory(meta);
         // `lp` stands in for the Task-9 float strategy, exactly as Genesis.t.sol does: the
         // vpAMM leg is drawn out of the float, so the float has to be fillable.
         meta.setFloatStrategy(lp);

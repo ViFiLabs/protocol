@@ -10,6 +10,7 @@ import {SUSDS_MAX_PREMIUM_BPS} from "src/ayc/SusdsAdapter.sol";
 import {MetaVifi} from "src/MetaVifi.sol";
 import {MetaVifiFloatStrategy} from "src/vault/MetaVifiFloatStrategy.sol";
 import {ssAMMHook} from "src/hooks/ssAMMHook.sol";
+import {vpAMMHook} from "src/hooks/vpAMMHook.sol";
 import {ViFiFactory} from "src/ViFiFactory.sol";
 import {ViFiLens} from "src/ViFiLens.sol";
 import {ViFiRouter} from "src/ViFiRouter.sol";
@@ -20,7 +21,6 @@ import {TerminationLib} from "src/lib/TerminationLib.sol";
 import {WaterfallLib} from "src/lib/WaterfallLib.sol";
 import {IPoolManager} from "v4-core/src/interfaces/IPoolManager.sol";
 import {Hooks} from "v4-core/src/libraries/Hooks.sol";
-import {HookMiner} from "v4-periphery/test/shared/HookMiner.sol";
 
 import {OracleGate} from "src/oracle/OracleGate.sol";
 import {IOracleGate} from "src/interfaces/IOracleGate.sol";
@@ -568,8 +568,11 @@ library Deploy {
     /// constructor CALLS `meta_.poolManager()` to read the core's PoolManager rather than
     /// taking one of its own, so a codeless or wrong-shaped core reverts the construction
     /// on its own. The guard would be unreachable.
-    function factory(MetaVifi meta, uint256 maxGamma) internal returns (ViFiFactory) {
-        return new ViFiFactory(meta, maxGamma);
+    /// @dev `door` is the vpAMM door `vpammHook` deployed for `meta`, so the core comes first, the
+    /// door second and the factory third. The factory's constructor checks the door's permission
+    /// bits, so a wrong address reverts here.
+    function factory(MetaVifi meta, uint256 maxGamma, address door) internal returns (ViFiFactory) {
+        return new ViFiFactory(meta, maxGamma, door);
     }
 
     /// @notice Binds the factory to the core, one-shot and permanently.
@@ -730,6 +733,27 @@ library Deploy {
     /// that has genuinely gone wrong still terminates.
     uint256 internal constant HOOK_MINE_LIMIT = 163_840;
 
+    /// @notice The CREATE2 address `deployer` produces for `salt` over initcode whose hash is
+    /// `initcodeHash`: `HookMiner.computeAddress` with the hash taken once, outside the mine loop.
+    /// @dev Hashing a hook's ~11 KB initcode on every candidate salt cost a few thousand gas per
+    /// try, so a long search inside a test (several mines in one fixture) exhausted the block gas
+    /// limit. The address is the same formula; only where the hash is taken moved.
+    /// @dev IT HASHES IN PLACE AT THE FREE POINTER AND ALLOCATES NOTHING (OpenZeppelin `Create2`'s
+    /// layout). An `abi.encodePacked` per candidate grows memory by a word or three per salt, and
+    /// memory's quadratic price made a long walk run out of gas in the optimizer-off build
+    /// `forge coverage` compiles, where the walk length moves with every source file a hook's
+    /// metadata hashes.
+    function _create2Address(address deployer, uint256 salt, bytes32 initcodeHash) private pure returns (address hook) {
+        assembly ("memory-safe") {
+            let ptr := mload(0x40)
+            mstore(add(ptr, 0x40), initcodeHash)
+            mstore(add(ptr, 0x20), salt)
+            mstore(ptr, deployer)
+            mstore8(add(ptr, 0x0b), 0xff)
+            hook := and(keccak256(add(ptr, 0x0b), 0x55), 0xffffffffffffffffffffffffffffffffffffffff)
+        }
+    }
+
     /// @notice Searches for a CREATE2 salt at which `ssAMMHook(poolManager, a)` lands on an
     /// address whose bottom 14 bits are exactly `SSAMM_HOOK_FLAGS`.
     /// @dev THE ONE SOURCE OF TRUTH FOR THE MINE, shared by `script/03_CreateCurrency.s.sol`
@@ -761,9 +785,10 @@ library Deploy {
         returns (address hook, uint256 salt)
     {
         bytes memory initcode = abi.encodePacked(type(ssAMMHook).creationCode, abi.encode(_poolManager(), a));
+        bytes32 initcodeHash = keccak256(initcode);
         for (uint256 i = 0; i < HOOK_MINE_LIMIT; i++) {
             salt = startSalt + i;
-            hook = HookMiner.computeAddress(deployer, salt, initcode);
+            hook = _create2Address(deployer, salt, initcodeHash);
             if (uint160(hook) & Hooks.ALL_HOOK_MASK == SSAMM_HOOK_FLAGS && hook.code.length == 0) {
                 return (hook, salt);
             }
@@ -790,6 +815,54 @@ library Deploy {
         (bool ok, bytes memory ret) = Addresses.CREATE2_PROXY.call(abi.encodePacked(salt, initcode));
         require(ok && ret.length == 20, "create2 proxy");
         return ssAMMHook(address(bytes20(ret)));
+    }
+
+    /// @notice The four permission bits `vpAMMHook` declares, restated for the mine for the same
+    /// reason as `SSAMM_HOOK_FLAGS`.
+    uint160 internal constant VPAMM_HOOK_FLAGS = uint160(
+        Hooks.BEFORE_INITIALIZE_FLAG | Hooks.BEFORE_ADD_LIQUIDITY_FLAG | Hooks.BEFORE_SWAP_FLAG
+            | Hooks.BEFORE_DONATE_FLAG
+    );
+
+    /// @notice Searches for a CREATE2 salt at which `vpAMMHook(poolManager, core)` lands on an
+    /// address whose bottom 14 bits are exactly `VPAMM_HOOK_FLAGS`.
+    /// @dev `minessAMMHook`'s shape: `deployer` is whoever really sends the create, and `startSalt`
+    /// resumes a previous mine so repeated mines stay linear. Both constructor arguments are part
+    /// of the hashed initcode, so a salt mined for one core is worthless for another. The door is
+    /// mined once per core, after the core is deployed and before the factory, which takes the
+    /// door's address.
+    function minevpAMMHook(address deployer, address poolManager, address core, uint256 startSalt)
+        internal
+        view
+        returns (address hook, uint256 salt)
+    {
+        bytes memory initcode = abi.encodePacked(type(vpAMMHook).creationCode, abi.encode(poolManager, core));
+        bytes32 initcodeHash = keccak256(initcode);
+        for (uint256 i = 0; i < HOOK_MINE_LIMIT; i++) {
+            salt = startSalt + i;
+            hook = _create2Address(deployer, salt, initcodeHash);
+            if (uint160(hook) & Hooks.ALL_HOOK_MASK == VPAMM_HOOK_FLAGS && hook.code.length == 0) {
+                return (hook, salt);
+            }
+        }
+        revert("no hook salt in HOOK_MINE_LIMIT");
+    }
+
+    /// @notice Deploys the vpAMM door at a salt `minevpAMMHook` found for the same two arguments.
+    /// `BaseHook`'s constructor refuses an address whose bits do not match.
+    function vpammHook(address poolManager, address core, bytes32 salt) internal returns (vpAMMHook) {
+        return new vpAMMHook{salt: salt}(IPoolManager(poolManager), core);
+    }
+
+    /// @notice Deploys the vpAMM door through `Addresses.CREATE2_PROXY` at a salt `minevpAMMHook`
+    /// found against the proxy.
+    /// @dev The broadcast path, for `ssammHookViaProxy`'s reason: forge 1.8.1 records a salted `new`
+    /// in a broadcast as a plain CREATE from the signer, so the door would land off its mined address.
+    function vpammHookViaProxy(address poolManager, address core, bytes32 salt) internal returns (vpAMMHook) {
+        bytes memory initcode = abi.encodePacked(type(vpAMMHook).creationCode, abi.encode(poolManager, core));
+        (bool ok, bytes memory ret) = Addresses.CREATE2_PROXY.call(abi.encodePacked(salt, initcode));
+        require(ok && ret.length == 20, "create2 proxy");
+        return vpAMMHook(address(bytes20(ret)));
     }
 
     /// @dev The PoolManager a hook binds, refused on a chain with none: a hook mined against

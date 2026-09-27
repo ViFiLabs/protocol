@@ -86,7 +86,7 @@ contract HeadroomTest is ForkFixture {
         // `lp` stands in for the Task-9 float strategy, as every other suite binds it: the
         // float pair is gated, so `_fillFloat` reverts `NotFloatStrategy` without this.
         metaVifi.setFloatStrategy(lp);
-        f = new ViFiFactory(metaVifi, MAX_GAMMA);
+        f = _deployFactory(metaVifi);
         metaVifi.setFactory(address(f));
         keeperOf[address(f)] = _deployKeeper(metaVifi, f);
     }
@@ -850,7 +850,7 @@ contract HeadroomTest is ForkFixture {
         core = _coreAtDefendCap(address(governance), capBps);
         governance.bindMetaVifi(address(core));
         core.setFloatStrategy(lp);
-        f = new ViFiFactory(core, MAX_GAMMA);
+        f = _deployFactory(core);
         core.setFactory(address(f));
         keeperOf[address(f)] = _deployKeeper(core, f);
     }

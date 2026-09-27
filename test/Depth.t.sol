@@ -73,7 +73,7 @@ contract DepthTest is ForkFixture {
         meta = _deployGovernedHarness(RR_MAX);
         meta.setFloatStrategy(lp);
         meta.setRouter(router);
-        factory = new ViFiFactory(meta, MAX_GAMMA);
+        factory = _deployFactory(meta);
         meta.setFactory(address(factory));
         _deployKeeper(meta, factory);
     }

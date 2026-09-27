@@ -11,8 +11,8 @@ import {VifiGovernance} from "src/VifiGovernance.sol";
 import {Deploy} from "script/helpers/Deploy.sol";
 
 /// @notice Genesis of a ViFi deployment: the three delegatecalled libraries, the `MetaVifi`
-/// singleton, the `ViFiFactory` bound to it, and the `MetaVifiFloatStrategy` that is the
-/// vifiUSDC vault. Everything else chains off the core this prints — `01_Router`,
+/// singleton, the vpAMM door, the `ViFiFactory` bound to it, and the `MetaVifiFloatStrategy`
+/// that is the vifiUSDC vault. Everything else chains off the core this prints — `01_Router`,
 /// `02_EnrollAYC`, `03_CreateCurrency`, in that order.
 /// @dev Thin, untested shell: configuration resolution, the pre-broadcast guards and both
 /// constructions live in `script/helpers/Deploy.sol`, which the test suite can exercise
@@ -213,7 +213,14 @@ contract DeployVifi is Script {
             params.defendCapBps,
             params.termination
         );
-        ViFiFactory factory = Deploy.factory(metaVifi, params.maxGamma);
+        // The vpAMM door (D108) is mined with the core's address, so it comes after the core and
+        // before the factory, which takes it. The create goes through the CREATE2 proxy, so the
+        // mine names that deployer.
+        (, uint256 doorSalt) =
+            Deploy.minevpAMMHook(Addresses.CREATE2_PROXY, params.network.poolManager, address(metaVifi), 0);
+        address door =
+            address(Deploy.vpammHookViaProxy(params.network.poolManager, address(metaVifi), bytes32(doorSalt)));
+        ViFiFactory factory = Deploy.factory(metaVifi, params.maxGamma, door);
         // The role table, before any gated call. Until it is written every gated selector sits
         // at AccessManager's `ADMIN_ROLE` default, so the binders below would still work (the
         // signer IS the Admin) but the Curator, Allocator and Guardian would reach nothing.
@@ -235,6 +242,7 @@ contract DeployVifi is Script {
         console.log("  EIP-170 margin: %s bytes", EIP170_LIMIT - address(metaVifi).code.length);
         console.log("ViFiFactory:      %s", address(factory));
         console.log("  code size:      %s bytes", address(factory).code.length);
+        console.log("vpAMM door:       %s", door);
         _logFloatStrategy(floatStrategy);
 
         _writeRunReport(address(metaVifi), address(factory), address(floatStrategy));

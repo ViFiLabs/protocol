@@ -49,7 +49,7 @@ contract GovernanceGatesTest is ForkFixture {
             DEFEND_CAP_BPS,
             _terminationParams()
         );
-        factory = new ViFiFactory(metaVifi, MAX_GAMMA);
+        factory = _deployFactory(metaVifi);
 
         // The binders are the ADMIN's: structure, not appointment.
         keeper = new VifiKeeper(address(governance), IPoolManager(Addresses.POOL_MANAGER), metaVifi, factory);
