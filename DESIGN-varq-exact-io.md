@@ -219,6 +219,12 @@ output, and lets OTC's own cap clip it, so the fill is the same function exact-i
   `OtcLib.tryReverse(x)`. Unclipped, it pays `>= U*`; the surplus returns to `H_U` and the VARQ leg
   gets 0. Clipped, it fills the Hub's cap for `otcUsdc` and the VARQ leg gets `U* - otcUsdc`.
 
+The caps are the only bounds either mode sees, and each checks only the book its fill drains
+(`otc.md` section 5.3). The forward cap sells `Z_F` down to `floorZF x genesis Z_F` and no
+further, so a `Z_F` at or under its floor fills nothing. The reverse fill only raises `Z_F`, so no
+floor blocks it and the Hub's cash is its one cap. Neither fill moves `Z_R`, and its floor's level
+is `floorZR x genesis Z_R = 0` at canon's genesis, so that dial is recorded but not read.
+
 Consistency with exact-in: a clipped exact-out fill is exactly the fill exact-in makes at the same
 cap, and the VARQ remainder is the D122/D123 inverse of the exact-in remainder. So
 `exactIn(exactOutInput(F*)) >= F*` holds leg by leg.

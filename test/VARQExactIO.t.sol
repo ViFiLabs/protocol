@@ -461,21 +461,18 @@ contract VARQExactIOTest is VARQExactIOBase {
         _assertBooks(id);
     }
 
-    /// @notice A book already below its floor does not route OTC: the swap runs the VARQ path in
-    /// both directions and both modes, through the pool, instead of reverting. A fresh currency's
-    /// `Z_R` is genesis dust while the R floor is sized off `X_R`, so any positive R floor is
-    /// already breached. Clearing that floor, the same book fills OTC again.
-    function test_otc_breachedFloorFallsThroughToVARQ() public {
+    /// @notice `Z_F` under its floor: the forward fill drains `Z_F`, so it does not route and the
+    /// swap runs the VARQ path, in both modes. The reverse fill only raises `Z_F`, so no floor
+    /// blocks it: it fills OTC in both modes and moves `Z_F` back up, still under the floor.
+    function test_otc_zFUnderItsFloorBlocksOnlyTheForward() public {
         _stock(id, 5_000e6);
         core.pushToHub(id, 20_000e6);
-        core.setOtcFloors(id, 0, FLOOR_F25);
-        MetaVifi.Currency memory c = core.currency(id);
-        uint256 floorZRL = Math.mulDiv(
-            FLOOR_F25, GenesisMath.construct(c.provision * USDC_TO_WAD, c.genesisOr, c.premium, c.buffer).xR, 1e18
-        );
-        assertLt(c.zR, floorZRL, "not vacuous: the R floor is breached before any fill");
-
         core.setOtcPremiumLimit(id, 1e21);
+        swapper.expand(id, -int256(1_000e6), address(swapper)); // an OTC sell-down out of `Z_F`
+        core.setOtcFloors(id, 1e18, 0); // the whole genesis book, which the sell-down went under
+        uint256 floorLevel = _floorZFLevel(id);
+        assertLt(core.currency(id).zF, floorLevel, "not vacuous: Z_F is under its floor");
+
         assertGt(_fmr(id), _pR(core, id), "not vacuous: the forward trigger is crossed");
         _assertVARQExpansion(-int256(1_000e6));
         _assertVARQExpansion(int256(100_000e18));
@@ -485,34 +482,110 @@ contract VARQExactIOTest is VARQExactIOBase {
         ft.transfer(address(swapper), 2_000_000e18);
         _armReverse(id);
         assertLt(_fmr(id), _pR(core, id), "not vacuous: the reverse trigger is crossed");
-        _assertVARQContraction(-int256(1_000e18));
-        _assertVARQContraction(int256(10e6));
-
-        core.setOtcFloors(id, 0, 0);
-        vm.recordLogs();
-        swapper.contract_(id, -int256(1_000e18), alice);
-        (uint256 filled,) = _otcFill(vm.getRecordedLogs());
-        assertGt(filled, 0, "a healthy book fills OTC");
+        int256[2] memory amounts = [-int256(1_000e18), int256(10e6)];
+        for (uint256 j = 0; j < 2; j++) {
+            uint256 zFBefore = core.currency(id).zF;
+            assertLt(zFBefore, floorLevel, "not vacuous: still under the floor");
+            vm.recordLogs();
+            swapper.contract_(id, amounts[j], alice);
+            (uint256 filled,) = _otcFill(vm.getRecordedLogs());
+            assertGt(filled, 0, "the buy-back fills OTC under the floor");
+            assertEq(core.currency(id).zF, zFBefore + filled, "and moves Z_F up by the fiat it took");
+            _assertBooks(id);
+        }
     }
 
-    /// @notice The `Z_F` floor on the buy-back: a parked book already sold below its floor does not
-    /// route the reverse fill, and the contraction exercises instead.
-    function test_otcReverse_breachedZFFloorFallsThroughToVARQ() public {
+    /// @notice A positive `Z_R` floor disables neither direction: its level is `floorZR x genesis
+    /// Z_R`, canon's genesis `Z_R` is zero, and no fill moves `Z_R`. Both fills route OTC in both
+    /// modes at the highest `floorZR` the setter admits.
+    function test_otc_positiveZRFloorDisablesNeitherDirection() public {
         _stock(id, 5_000e6);
         core.pushToHub(id, 20_000e6);
+        core.setOtcFloors(id, 0, 1e18);
+        assertEq(core.otc(id).floorZR, 1e18, "not vacuous: the R dial is at its cap");
+
         core.setOtcPremiumLimit(id, 1e21);
-        swapper.expand(id, -int256(1_000e6), address(swapper)); // an OTC sell-down out of `Z_F`
-        core.setOtcFloors(id, 1e18, 0); // the whole genesis book, which the sell-down went under
-        MetaVifi.Currency memory c = core.currency(id);
-        uint256 genesisZF = GenesisMath.construct(c.provision * USDC_TO_WAD, c.genesisOr, c.premium, c.buffer).zF;
-        assertLt(c.zF, genesisZF, "not vacuous: the Z_F floor is breached before the buy-back");
+        int256[2] memory fwd = [-int256(1_000e6), int256(100_000e18)];
+        for (uint256 j = 0; j < 2; j++) {
+            uint256 zRBefore = core.currency(id).zR;
+            vm.recordLogs();
+            swapper.expand(id, fwd[j], address(swapper));
+            (uint256 filled,) = _otcFill(vm.getRecordedLogs());
+            assertGt(filled, 0, "the forward fills OTC");
+            assertEq(core.currency(id).zR, zRBefore, "and does not move Z_R");
+            _assertBooks(id);
+        }
 
         IERC20 ft = _ft(id);
         vm.prank(address(caller));
         ft.transfer(address(swapper), 2_000_000e18);
         _armReverse(id);
-        _assertVARQContraction(-int256(1_000e18));
-        _assertVARQContraction(int256(10e6));
+        int256[2] memory rev = [-int256(1_000e18), int256(10e6)];
+        for (uint256 j = 0; j < 2; j++) {
+            uint256 zRBefore = core.currency(id).zR;
+            vm.recordLogs();
+            swapper.contract_(id, rev[j], alice);
+            (uint256 filled,) = _otcFill(vm.getRecordedLogs());
+            assertGt(filled, 0, "the reverse fills OTC");
+            assertEq(core.currency(id).zR, zRBefore, "and does not move Z_R");
+            _assertBooks(id);
+        }
+    }
+
+    /// @notice The `Z_F` floor clips the forward fill exactly at the cap `(Z_F - floor - slack)`
+    /// priced back through `p` and the fee, in both modes and at both fees. The fill leaves the
+    /// book at or above its floor, within the held-back slack and one raw unit of rounding, and a
+    /// request the book above the floor covers still fills whole.
+    function test_otcForward_clipsExactlyAtTheZFFloor() public {
+        for (uint256 i = 0; i < 2; i++) {
+            bytes32 cid = _pick(i == 1);
+            core.setOtcPremiumLimit(cid, 1e21);
+            core.setOtcFloors(cid, FLOOR_F25, 0);
+            uint256 floorLevel = _floorZFLevel(cid);
+            assertGt(floorLevel, 0, "not vacuous: F25 retains a real level");
+            uint256 cap = _forwardCap(cid);
+            uint256 slack = _fmr(cid) / 1e6;
+            int256[2] memory amounts = [-int256(cap + 1_000e6), int256(60_000_000e18)];
+            for (uint256 j = 0; j < 2; j++) {
+                uint256 snap = vm.snapshotState();
+                uint256 zFBefore = core.currency(cid).zF;
+                vm.recordLogs();
+                caller.expandIO(cid, amounts[j], alice);
+                (uint256 filled, uint256 otcFt) = _otcFill(vm.getRecordedLogs());
+                // The OTC leg's own sell-down, apart from the VARQ leg's rounding sweep into `Z_F`.
+                uint256 zFAfterFill = zFBefore - otcFt;
+                assertEq(filled, cap, "the Z_F floor sized the fill");
+                assertGe(zFAfterFill, floorLevel, "the floor held");
+                assertLe(zFAfterFill - floorLevel, 2 * slack, "and the book was sold down to it");
+                assertGe(core.currency(cid).zF, floorLevel, "and holds after the whole swap");
+                _assertBooks(cid);
+                vm.revertToState(snap);
+
+                int256 small = j == 0 ? -int256(1_000e6) : int256(100_000e18);
+                vm.recordLogs();
+                (uint256 usdcIn,) = caller.expandIO(cid, small, alice);
+                (filled,) = _otcFill(vm.getRecordedLogs());
+                assertEq(filled, usdcIn, "a healthy book fills the whole request");
+                vm.revertToState(snap);
+            }
+        }
+    }
+
+    /// @dev The `Z_F` floor level, `floorZF x genesis Z_F`.
+    function _floorZFLevel(bytes32 cid) internal view returns (uint256) {
+        MetaVifi.Currency memory c = core.currency(cid);
+        uint256 genesisZF = GenesisMath.construct(c.provision * USDC_TO_WAD, c.genesisOr, c.premium, c.buffer).zF;
+        return Math.mulDiv(core.otc(cid).floorZF, genesisZF, 1e18);
+    }
+
+    /// @dev The forward cap, mirrored from the current book: `(zF - floor - slack)` in USD at `p`,
+    /// grossed up by the fee.
+    function _forwardCap(bytes32 cid) internal view returns (uint256) {
+        uint256 p = _fmr(cid);
+        uint256 held = _floorZFLevel(cid) + p / 1e6;
+        uint256 zF = core.currency(cid).zF;
+        uint256 backed = zF > held ? zF - held : 0;
+        return Math.mulDiv(Math.mulDiv(backed, 1e18, p), 1e18, 1e18 - core.currency(cid).gamma) / USDC_TO_WAD;
     }
 
     function _fmr(bytes32 cid) internal view returns (uint256) {
@@ -528,18 +601,6 @@ contract VARQExactIOTest is VARQExactIOBase {
         assertEq(filled, 0, "no OTC fill");
         assertGt(out, 0, "the swap was served");
         assertGt(_ft(id).totalSupply(), supplyBefore, "by the VARQ leg");
-        _assertBooks(id);
-    }
-
-    /// @dev One contraction through the VARQ pool: no OTC fill, and the exit exercised R.
-    function _assertVARQContraction(int256 amountSpecified) internal {
-        uint256 rtBefore = core.currency(id).rt.totalSupply();
-        vm.recordLogs();
-        uint256 out = swapper.contract_(id, amountSpecified, alice);
-        (uint256 filled,) = _otcFill(vm.getRecordedLogs());
-        assertEq(filled, 0, "no OTC fill");
-        assertGt(out, 0, "the swap was served");
-        assertLt(core.currency(id).rt.totalSupply(), rtBefore, "by the VARQ exit");
         _assertBooks(id);
     }
 
