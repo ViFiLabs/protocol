@@ -5,7 +5,7 @@ import {ForkFixture} from "./ForkFixture.sol";
 import {Addresses} from "src/utils/Addresses.sol";
 import {MetaVifi} from "src/MetaVifi.sol";
 import {ViFiFactory} from "src/ViFiFactory.sol";
-import {ViFiRouter} from "src/ViFiRouter.sol";
+import {TestSwapper} from "./TestSwapper.sol";
 import {ssAMMHook} from "src/hooks/ssAMMHook.sol";
 import {vpAMMHook} from "src/hooks/vpAMMHook.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
@@ -71,7 +71,7 @@ contract PositionFeesTest is ForkFixture {
     MetaVifi internal meta;
     ViFiFactory internal factory;
     ssAMMHook internal hook;
-    ViFiRouter internal router;
+    TestSwapper internal router;
     Donor internal donor;
     address internal rateSource;
 
@@ -91,10 +91,9 @@ contract PositionFeesTest is ForkFixture {
         super.setUp();
         rateSource = _gateFor("NGN");
         meta = _deployGovernedCore(RR_MAX);
-        router = new ViFiRouter(Addresses.POOL_MANAGER, address(meta));
+        router = new TestSwapper(Addresses.POOL_MANAGER, address(meta));
         donor = new Donor(IPoolManager(Addresses.POOL_MANAGER));
         meta.setFloatStrategy(lp);
-        meta.setRouter(address(router));
         factory = _deployFactory(meta);
         meta.setFactory(address(factory));
         _deployKeeper(meta, factory);
@@ -137,10 +136,7 @@ contract PositionFeesTest is ForkFixture {
     /// the honest way to fund a donation, and it is why `deal` is not used on the FT here.
     function _fundDonorWithFt(bytes32 id, uint256 usdcIn) internal returns (uint256 ftHeld) {
         fundUSDC(address(router), usdcIn);
-        vm.startPrank(address(router));
-        IERC20(Addresses.USDC).approve(address(meta), usdcIn);
-        ftHeld = meta.expansion(id, usdcIn, address(donor));
-        vm.stopPrank();
+        ftHeld = router.expansion(id, usdcIn, address(donor));
     }
 
     /// @dev The pool's own `feeGrowthInside` over the full range the core's position spans.

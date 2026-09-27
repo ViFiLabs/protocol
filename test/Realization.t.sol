@@ -9,7 +9,7 @@ import {IMetaVifi} from "src/interfaces/IMetaVifi.sol";
 import {MetaVifiHarness} from "./MetaVifiHarness.sol";
 import {ERC4626Adapter} from "src/ayc/ERC4626Adapter.sol";
 import {ViFiFactory} from "src/ViFiFactory.sol";
-import {ViFiRouter} from "src/ViFiRouter.sol";
+import {TestSwapper} from "./TestSwapper.sol";
 import {ssAMMHook} from "src/hooks/ssAMMHook.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {IERC4626} from "@openzeppelin/contracts/interfaces/IERC4626.sol";
@@ -131,7 +131,7 @@ contract RealizationTest is ForkFixture {
     /// @dev The residual `test_realizationShare_isWhatTheDriverDemandsToTheUnit` runs at, USD
     /// 6 dp. It is chosen SMALL for one structural reason: at 12,000 dollars every VFE's share
     /// stays under its own parked book (`3,309 < 3,988` binds first), so every pull is
-    /// parked-only, `_pullVpamm` is never called, and there is NO v4 rounding anywhere in the
+    /// parked-only, `_pullvpAMM` is never called, and there is NO v4 rounding anywhere in the
     /// transaction. That is what lets that test assert to the unit with no tolerance at all.
     uint256 internal constant UNMET_3 = 12_000e6;
 
@@ -143,7 +143,7 @@ contract RealizationTest is ForkFixture {
     MetaVifiHarness internal meta;
     ERC4626Adapter internal adapter;
     ViFiFactory internal factory;
-    ViFiRouter internal router;
+    TestSwapper internal router;
     ssAMMHook internal hook;
     address internal rateSource;
 
@@ -157,8 +157,7 @@ contract RealizationTest is ForkFixture {
         factory = _deployFactory(meta);
         meta.setFactory(address(factory));
         _deployKeeper(meta, factory);
-        router = new ViFiRouter(Addresses.POOL_MANAGER, address(meta));
-        meta.setRouter(address(router));
+        router = new TestSwapper(Addresses.POOL_MANAGER, address(meta));
     }
 
     /*  fixture -- `Termination.t.sol`'s, see the file header  */
@@ -338,7 +337,7 @@ contract RealizationTest is ForkFixture {
     /// raw 6-dp unit above the gauge, and pins the other side: `MAXIMAL` in the name is that
     /// assertion, not the successful one. It runs first because it changes nothing, and because
     /// `vm.expectRevert` binds to the next call whatever that call is.
-    /// @dev THE ONE-UNIT TOLERANCE IS `_pullVpamm`'s DOCUMENTED FLOOR, not slack. v4 rounds a
+    /// @dev THE ONE-UNIT TOLERANCE IS `_pullvpAMM`'s DOCUMENTED FLOOR, not slack. v4 rounds a
     /// removal DOWN, so the pull delivers `Delta_R` or a wei under it; the request sits exactly on
     /// a 6-dp boundary, so losing that wei drops the raised dollars by one raw unit. `assertLe` is
     /// what pins the direction: P8 may deliver a unit less than the gauge promised, never more.
@@ -456,17 +455,13 @@ contract RealizationTest is ForkFixture {
         assertEq(meta.liquidCapacityTotal(), a + b, "the live set, summed as floored per-VFE figures");
     }
 
-    /// @dev `Contraction.t.sol`'s and `Termination.t.sol`'s `_contraction`: drives the exit as
-    /// the bound router would, funding the router with the holder's fiat and approving the core
-    /// exactly as production's `fiatToUsdc` leg does.
+    /// @dev `Contraction.t.sol`'s and `Termination.t.sol`'s `_contraction`: moves the holder's
+    /// fiat onto the swapper, which pays it through the callback inside its lock.
     function _contraction(bytes32 id, address holder, uint256 exitF, address to) internal {
         MetaVifi.Currency memory c = meta.currency(id);
         vm.prank(holder);
         IERC20(address(c.ft)).transfer(address(router), exitF);
-        vm.prank(address(router));
-        IERC20(address(c.ft)).approve(address(meta), exitF);
-        vm.prank(address(router));
-        meta.contraction(id, exitF, to);
+        router.contraction(id, exitF, to);
     }
 
     /// @dev `r*`'s fiat budget arm, `(Z_F - z* P_R)/(P_R - rho)`, derived in the test off
@@ -604,7 +599,9 @@ contract RealizationTest is ForkFixture {
         bytes32 drained = _openCurrency(ZETA_HALF, "WFX");
         _exitGenesisBook(meta, drained);
         MetaVifi.Currency memory a = meta.currency(drained);
-        _contraction(drained, issuer, a.ft.balanceOf(issuer), issuer);
+        // The holder keeps back the residue the exit refunded before D111 swept it to `Z_F`
+        // (`Termination.t.sol`'s `DRAINED_KEEP`); a full exit would now leave exactly zero.
+        _contraction(drained, issuer, a.ft.balanceOf(issuer) - 449_146, issuer);
         assertLt(a.ft.balanceOf(issuer), 1e6, "not vacuous: W_F really is wei now, not the 1.4e25 it started at");
         assertGt(a.ft.balanceOf(issuer), 0, "and it is a real state rather than a contrived zero");
         uint256 narrow = _assertArmsConverged(drained, "W_F all but gone");
@@ -992,7 +989,7 @@ contract RealizationTest is ForkFixture {
     /// (1) v4 rounds a pool removal DOWN, so any pull that reaches the pool raises a wei less
     /// than it demanded and the outcome stops equalling the demand. `UNMET_3` is sized so every
     /// share stays under its own parked book -- `GHS` binds first at `3,309 < 3,988` -- and a
-    /// parked-only pull exercises the request exactly, with `_pullVpamm` never called.
+    /// parked-only pull exercises the request exactly, with `_pullvpAMM` never called.
     /// (2) The sweep adds pass 0's flooring remainder to ONE VFE, and `_absorbStage`'s rule puts
     /// it on the first in registration order. So `NGN`'s draw is its share PLUS that remainder,
     /// and the remainder is computed here from the view's own three figures rather than

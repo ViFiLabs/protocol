@@ -5,7 +5,7 @@ import {ForkFixture} from "./ForkFixture.sol";
 import {Addresses} from "src/utils/Addresses.sol";
 import {MetaVifi} from "src/MetaVifi.sol";
 import {ViFiFactory} from "src/ViFiFactory.sol";
-import {ViFiRouter} from "src/ViFiRouter.sol";
+import {TestSwapper} from "./TestSwapper.sol";
 import {ssAMMHook} from "src/hooks/ssAMMHook.sol";
 import {IMetaVifi} from "src/interfaces/IMetaVifi.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
@@ -24,7 +24,7 @@ contract PauseTest is ForkFixture {
     MetaVifi internal meta;
     ViFiFactory internal factory;
     ssAMMHook internal hook;
-    ViFiRouter internal router;
+    TestSwapper internal router;
     address internal rateSource;
 
     address internal guardian = makeAddr("guardian");
@@ -48,9 +48,8 @@ contract PauseTest is ForkFixture {
         super.setUp();
         rateSource = _gateFor("NGN");
         meta = _deployGovernedCore(RR_MAX, SUITE_PAUSE_MAX);
-        router = new ViFiRouter(Addresses.POOL_MANAGER, address(meta));
+        router = new TestSwapper(Addresses.POOL_MANAGER, address(meta));
         meta.setFloatStrategy(lp);
-        meta.setRouter(address(router));
         factory = _deployFactory(meta);
         meta.setFactory(address(factory));
         _deployKeeper(meta, factory);
@@ -250,11 +249,8 @@ contract PauseTest is ForkFixture {
         _pauseCurrency(id, 1 days);
 
         fundUSDC(address(router), EXPAND_IN);
-        vm.startPrank(address(router));
-        IERC20(Addresses.USDC).approve(address(meta), EXPAND_IN);
         vm.expectRevert(abi.encodeWithSelector(MetaVifi.CurrencyPaused.selector, id, block.timestamp + 1 days));
-        meta.expansion(id, EXPAND_IN, makeAddr("user"));
-        vm.stopPrank();
+        router.expansion(id, EXPAND_IN, makeAddr("user"));
     }
 
     /// @dev And the exit, which canon's G-49 deliberately puts INSIDE the pause rather than
@@ -263,10 +259,10 @@ contract PauseTest is ForkFixture {
         bytes32 id = _createNgn();
         _expansion(id, EXPAND_IN, address(this));
         _pauseCurrency(id, 1 days);
+        meta.currency(id).ft.transfer(address(router), 1e18);
 
-        vm.prank(address(router));
         vm.expectRevert(abi.encodeWithSelector(MetaVifi.CurrencyPaused.selector, id, block.timestamp + 1 days));
-        meta.contraction(id, 1e18, address(this));
+        router.contraction(id, 1e18, address(this));
     }
 
     /// @dev A global pause reaches the same door, through the singleton deadline instead.
@@ -276,11 +272,8 @@ contract PauseTest is ForkFixture {
         meta.pause(true, bytes32(0), 1 days);
 
         fundUSDC(address(router), EXPAND_IN);
-        vm.startPrank(address(router));
-        IERC20(Addresses.USDC).approve(address(meta), EXPAND_IN);
         vm.expectRevert(abi.encodeWithSelector(MetaVifi.ProtocolPaused.selector, block.timestamp + 1 days));
-        meta.expansion(id, EXPAND_IN, makeAddr("user"));
-        vm.stopPrank();
+        router.expansion(id, EXPAND_IN, makeAddr("user"));
     }
 
     /// @dev The float pair is singleton-scoped: it moves dollars that belong to no VFE, so a
@@ -476,9 +469,6 @@ contract PauseTest is ForkFixture {
 
     function _expansion(bytes32 id, uint256 usdcIn, address to) internal returns (uint256 ftOut) {
         fundUSDC(address(router), usdcIn);
-        vm.startPrank(address(router));
-        IERC20(Addresses.USDC).approve(address(meta), usdcIn);
-        ftOut = meta.expansion(id, usdcIn, to);
-        vm.stopPrank();
+        ftOut = router.expansion(id, usdcIn, to);
     }
 }

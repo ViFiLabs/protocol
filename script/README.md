@@ -46,7 +46,7 @@ one more table.
 | 3a | zk oracle | `DeployOracleGate.s.sol` (once per chain), `RegisterOracle.s.sol` then `BindProofRequest.s.sol` (once per currency) | both | one `OracleGate` and its `OracleZk` per chain, Curator selector bindings, currency admission at its genesis rate, then its proof request |
 | 4 | Issuer leg | Makefile `mint-rwa-fiat` (testnet), the Issuer's exact approval of `VifiKeeper` | both | the rwaFiat step 5 seeds with |
 | 5 | Create currency | `03_CreateCurrency.s.sol` | both | FT, RT, both pools (ssAMM at its configured `tau`), vpAMM position, the Issuer's genesis Guarantor shares |
-| 6 | The router | `01_Router.s.sol` | both | `ViFiRouter`, bound one-shot; unlocks the user routes |
+| 6 | The router | `01_Router.s.sol` | both | `ViFiRouter`, the user round trip; nothing binds it |
 | 7 | The lens | `04_Lens.s.sol` | both | `ViFiLens`, the named read layer over the live core |
 
 ## Prerequisites
@@ -63,8 +63,7 @@ one more table.
 
    The later steps call doors that belong to other roles but check the signer only against
    `[owner].address`: `setAdapter` (step 3) and `VifiKeeper.createCurrency` (step 5) are the
-   Curator's, and
-   `setRouter` (step 6) is the Admin's. They work only because the committed `config.toml`
+   Curator's. They work only because the committed `config.toml`
    appoints one address to every role (caveat 7 in `DESIGN-governance.md`). They also call the
    Curator's doors directly, so they need `[governance.delays].curator = 0`. `register-oracle` and
    `bind-proof-request` (step 3a) are the same: they check the signer against
@@ -106,8 +105,8 @@ make deploy-vifi-simulate CHAIN_ID=84532 USDC=<MockUSDC>   # or 8453
 make deploy-vifi          CHAIN_ID=84532 USDC=<MockUSDC>
 ```
 
-Deploys, in one broadcast: the five external libraries that carry part of `MetaVifi`'s own logic
-(`AirlockLib`, `WaterfallLib`, `OtcLib`, `TerminationLib`, `GuarantorLib`), `VifiGovernance` (the role table),
+Deploys, in one broadcast: the six external libraries that carry part of `MetaVifi`'s own logic
+(`AirlockLib`, `WaterfallLib`, `OtcLib`, `TerminationLib`, `GuarantorLib`, `VARQLib`), `VifiGovernance` (the role table),
 `MetaVifi` (the singleton core), the vpAMM door (`vpAMMHook`, D108, mined with the core's own
 address), `ViFiFactory` bound to it, `VifiKeeper` (D104, the sole non-swap lock opener, bound to
 the core by the one-shot `setKeeper`, D112), and `MetaVifiFloatStrategy`, which is the `vifiUSDC` an LP deposits into, bound
@@ -125,7 +124,7 @@ which lets the testnet fund a mainnet-sized provision. USDC is never a pool leg,
 unaffected either way.
 
 The libraries come first and need no flag. `MetaVifi` carries 29 link-time placeholders, one per
-call site into the five libraries, so
+call site into the six libraries, so
 it cannot be deployed unlinked; forge predeploys the libraries by CREATE2 through the
 deterministic-deployment proxy and patches the addresses in, which is why no `--libraries` flag
 appears anywhere. A redeploy reuses the same addresses. Pinning a wrong address via `--libraries`
@@ -133,7 +132,7 @@ is refused by `Deploy.checkLibraryLinks`.
 
 Guards, all before the first transaction (the signer is covered in Prerequisites): the escrow
 asset resolves and holds code; the network's PoolManager holds code; Yearn's TokenizedStrategy
-singleton holds code; the five libraries are
+singleton holds code; the six libraries are
 linked. Reads `[owner].address`, `[governance]`, `[governance.delays]`, `[governance.windows]`,
 `[governance.caps]`, `[core].rr_max` and `[fees].max_gamma`.
 
@@ -305,16 +304,11 @@ make deploy-router-simulate CORE=<MetaVifi> CHAIN_ID=84532
 make deploy-router          CORE=<MetaVifi> CHAIN_ID=84532
 ```
 
-Deploys `ViFiRouter` and calls the one-shot, Admin-gated `MetaVifi.setRouter` in the same
-broadcast, so the signer must be the Admin (see Prerequisites). It can run any time after step 1
-and is independent of steps 2 to 5, but it is the only door for user flows: `expansion` and
-`contraction` are `onlyRouter`, so until it is bound nothing can mint or exit and `usdcToFiat` /
-`fiatToUsdc` are unreachable.
-
-No per-currency wiring follows it. The core approves the router inside each `expansion` and
-`contraction` (`src/MetaVifi.sol:1056`, `:1181`), so a currency created before the router existed
-works as soon as the binding lands. The routes themselves are permissionless: a test round trip is
-one `cast send` each way, with `minFiatOut` / `minUsdcOut` as the only caller-chosen bounds.
+Deploys `ViFiRouter`. Nothing binds it: `expansion` and `contraction` are permissionless (D105) and
+the router is one `IVARQCallback` caller of them among any number, so it needs no role and can run
+any time after step 1. A currency created before it works with it. The routes are permissionless
+too: a test round trip is one `cast send` each way, with `minFiatOut` / `minUsdcOut` as the only
+caller-chosen bounds. Part 5 of the #214 stack removes the router in favour of the VARQ pool.
 
 ## Step 7, the read lens
 
@@ -383,8 +377,8 @@ cast send $ROUTER "fiatToUsdc(bytes32,uint256,uint256,address)" $ID <fiatOut> 0 
 
 `500000000` is 500 USDC at 6 dp and `0` is the output floor, which a real run replaces with a
 bound. The exit returns `500000000` less the ssAMM's and the exit's own rounding, one raw unit on
-the deployments here. The USDC approve is once per chain; each currency needs one more, for its
-`rwaFiat`. The router approves the FT to the core itself.
+the deployments here. The USDC approve is once per chain; each currency needs its own
+approval (its `rwaFiat`; the router pays the core the FT itself, in `varqCallback`).
 
 ## Rented against mocked
 

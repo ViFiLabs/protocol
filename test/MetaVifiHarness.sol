@@ -2,6 +2,8 @@
 pragma solidity 0.8.30;
 
 import {MetaVifi} from "src/MetaVifi.sol";
+import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
+import {SafeERC20} from "@openzeppelin/contracts/token/ERC20/utils/SafeERC20.sol";
 
 /// @notice Test-only subclass of `MetaVifi` exposing the internal VARQ mint leg (`_mint`) so
 /// a test can drive it directly, unswapped -- production reaches `_mint` only through
@@ -12,6 +14,8 @@ import {MetaVifi} from "src/MetaVifi.sol";
 /// @dev A wrapper over real production code, NOT a fabricated state -- `_mint` is exercised
 /// exactly as written, only reached from a different caller than production uses.
 contract MetaVifiHarness is MetaVifi {
+    using SafeERC20 for IERC20;
+
     constructor(
         address usdc_,
         address poolManager_,
@@ -27,14 +31,13 @@ contract MetaVifiHarness is MetaVifi {
     /// `expansion`. Exposed because `expansion` is parked-book-NEUTRAL -- it swaps the minted
     /// R straight into the pool -- so it cannot exercise a non-trivial `Z_R`, and `Z_R`'s
     /// marking convention needs one.
-    /// @dev Deliberately UNGATED, unlike `expansion`/`contraction`'s `onlyRouter`: this
-    /// exists to reach `_mint`'s bare value math, not to stand in for the gated production
-    /// route, and `onlyRouter`'s own behavior is already covered directly against
-    /// `expansion`/`contraction` (`Expansion.t.sol`, `Contraction.t.sol`). `_mint` itself
-    /// pulls USDC from `msg.sender`, so the caller here must hold and approve it, exactly as
-    /// the router did for the `split` this supersedes.
+    /// @dev It needs no lock and no callback: it exists to reach `_mint`'s bare value math, not
+    /// to stand in for the production route. `_mint` moves no USDC (`expansion` collects it
+    /// through its caller's callback), so this pulls the input from `msg.sender` itself, which
+    /// must hold and approve it.
     function exposed_mint(bytes32 id, uint256 usdcIn) external returns (uint256 ftOut, uint256 rtOut) {
         (ftOut, rtOut,) = _mint(id, usdcIn);
+        usdc.safeTransferFrom(msg.sender, address(this), usdcIn);
     }
 
     /// @notice Test-only read of I2's rounding tolerance `epsilon` (`core-maths.md:231`),

@@ -76,8 +76,8 @@ contract GovernanceGatesTest is ForkFixture {
     /// on `canCall` asserts exactly the predicate production consults -- and it can cover doors
     /// whose bodies need a whole funded protocol to reach, which a call-driven matrix could not.
     function test_roleMatrix_exactlyTheMappedRoleReachesEachGatedSelector() public view {
-        bytes4[13] memory selectors = _gatedSelectors();
-        uint64[13] memory expected = _expectedRoles();
+        bytes4[12] memory selectors = _gatedSelectors();
+        uint64[12] memory expected = _expectedRoles();
         address[5] memory holders = [admin, owner, curator, allocator, guardian];
         uint64[5] memory roles = [
             governance.ADMIN_ROLE(),
@@ -138,18 +138,19 @@ contract GovernanceGatesTest is ForkFixture {
     /// @dev VIEWS ARE FILTERED OUT BY THE SCRIPT, not by this test. They carry no authority, so
     /// a new one is not a governance change and must not fail a governance test.
     /// @dev THE ROLE TABLE ALONE CANNOT TELL AN ADMIN DOOR FROM AN UNGATED ONE, which is why this
-    /// classifies against the hand-kept lists rather than by role. The four pointer doors map to
+    /// classifies against the hand-kept lists rather than by role. The three pointer doors map to
     /// `ADMIN_ROLE`, which is also `AccessManager`'s default for every unmapped selector -- so
-    /// `setRouter` and `terminate` read identically in the table. What separates them is that the
+    /// `setFactory` and `terminate` read identically in the table. What separates them is that the
     /// core runs `onlyGovernance` on one and not the other.
     /// @dev THE UNGATED SET IS CANON'S, NOT A CONVENIENCE. `convertExcessHeadroom` is keeper
     /// mechanics, "mechanical, a cap not a judgment" (`core-maths.md:419`). `markYield` and
     /// `realizeForLoss` are too, and stay permissionless on `VifiKeeper`, which opens a fresh lock
     /// for them. `terminate` is the collateral door, "mandatory and unvetoable" (`:429`), and
     /// carries its governance arm's guard internally rather than in the role table.
-    /// `expansion`/`contraction`, the float pair, `registerCurrency` and the ten keeper doors carry
-    /// POINTER gates (`onlyRouter`, `onlyFloatStrategy`, `onlyFactory`, `onlyKeeper`), which are
-    /// bindings rather than roles, so each must also be unmapped in the table (D112).
+    /// `expansion`/`contraction` are permissionless (D105): v4's lock and the callback's payment
+    /// check are their guards. The float pair, `registerCurrency` and the ten keeper doors carry
+    /// POINTER gates (`onlyFloatStrategy`, `onlyFactory`, `onlyKeeper`), which are bindings rather
+    /// than roles, so each must also be unmapped in the table (D112).
     function test_roleMatrix_everyStateChangingExternalIsClassified() public {
         string[] memory signatures = _stateChangingExternals();
         assertGt(signatures.length, 0, "the ABI read produced something");
@@ -259,14 +260,16 @@ contract GovernanceGatesTest is ForkFixture {
     /// door by the same gate that admits it at its own, which is the whole of role separation.
     function test_gate_refusesTheAllocatorAtAnAdminDoor() public {
         vm.prank(allocator);
-        vm.expectRevert(abi.encodeWithSelector(MetaVifi.NotAuthorized.selector, allocator, MetaVifi.setRouter.selector));
-        metaVifi.setRouter(makeAddr("router"));
+        vm.expectRevert(
+            abi.encodeWithSelector(MetaVifi.NotAuthorized.selector, allocator, MetaVifi.setFactory.selector)
+        );
+        metaVifi.setFactory(makeAddr("factory"));
     }
 
     /// @dev And the Curator is refused at an Admin door too, despite outranking the Allocator
     /// everywhere else. Canon's Curator runs parameters and admissions; the one-shot pointer
-    /// bindings are STRUCTURE and the Admin's, because binding the router is the power to mint
-    /// claims against escrow and binding the strategy is the power to move the float.
+    /// bindings are STRUCTURE and the Admin's, because binding the factory is the power to register
+    /// currencies against the float and binding the strategy is the power to move it.
     function test_gate_refusesTheCuratorAtAnAdminDoor() public {
         vm.prank(curator);
         vm.expectRevert(
@@ -280,8 +283,8 @@ contract GovernanceGatesTest is ForkFixture {
     /// the Admin's.
     function test_gate_refusesTheOwnerAtAnAdminDoor() public {
         vm.prank(owner);
-        vm.expectRevert(abi.encodeWithSelector(MetaVifi.NotAuthorized.selector, owner, MetaVifi.setRouter.selector));
-        metaVifi.setRouter(makeAddr("router"));
+        vm.expectRevert(abi.encodeWithSelector(MetaVifi.NotAuthorized.selector, owner, MetaVifi.setFactory.selector));
+        metaVifi.setFactory(makeAddr("factory"));
     }
 
     /// @dev THE OWNER IS REFUSED AT A CURATOR DOOR (D81). `AccessManager.hasRole` is plain
@@ -734,11 +737,10 @@ contract GovernanceGatesTest is ForkFixture {
 
     /// @dev Canon's gated surface on the core, in the spec's own table order. A hand-kept mirror
     /// of `VifiGovernance.bindMetaVifi`, deliberately -- see the matrix's docblock.
-    function _gatedSelectors() internal pure returns (bytes4[13] memory) {
+    function _gatedSelectors() internal pure returns (bytes4[12] memory) {
         return [
             MetaVifi.setFloatStrategy.selector,
             MetaVifi.setFactory.selector,
-            MetaVifi.setRouter.selector,
             MetaVifi.setKeeper.selector,
             MetaVifi.setAdapter.selector,
             MetaVifi.pushToHub.selector,
@@ -792,19 +794,19 @@ contract GovernanceGatesTest is ForkFixture {
     }
 
     function _isGated(bytes4 selector) internal pure returns (bool) {
-        bytes4[13] memory gated = _gatedSelectors();
+        bytes4[12] memory gated = _gatedSelectors();
         for (uint256 i = 0; i < gated.length; i++) {
             if (gated[i] == selector) return true;
         }
         return false;
     }
 
-    /// @dev The four pointer doors map to `ADMIN_ROLE`: structural wiring, not appointment.
-    function _expectedRoles() internal view returns (uint64[13] memory) {
+    /// @dev The three pointer doors map to `ADMIN_ROLE`: structural wiring, not appointment.
+    function _expectedRoles() internal view returns (uint64[12] memory) {
         uint64 ad = governance.ADMIN_ROLE();
         uint64 c = governance.CURATOR_ROLE();
         uint64 a = governance.ALLOCATOR_ROLE();
         uint64 g = governance.GUARDIAN_ROLE();
-        return [ad, ad, ad, ad, c, a, a, a, a, g, g, a, c];
+        return [ad, ad, ad, c, a, a, a, a, g, g, a, c];
     }
 }

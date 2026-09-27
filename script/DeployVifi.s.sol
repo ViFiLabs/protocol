@@ -11,10 +11,10 @@ import {VifiGovernance} from "src/VifiGovernance.sol";
 import {VifiKeeper} from "src/VifiKeeper.sol";
 import {Deploy} from "script/helpers/Deploy.sol";
 
-/// @notice Genesis of a ViFi deployment: the five delegatecalled libraries, the `MetaVifi`
+/// @notice Genesis of a ViFi deployment: the six delegatecalled libraries, the `MetaVifi`
 /// singleton, the vpAMM door, the `ViFiFactory` bound to it, `VifiKeeper` (the sole non-swap
 /// lock opener, D104) bound to the core by `setKeeper`, and the `MetaVifiFloatStrategy` that is the
-/// vifiUSDC vault. Everything else chains off the core this prints — `01_Router`,
+/// vifiUSDC vault. Everything else chains off the core this prints — `01_Router` (unbound),
 /// `02_EnrollAYC`, `03_CreateCurrency`, in that order.
 /// @dev Thin, untested shell: configuration resolution, the pre-broadcast guards and both
 /// constructions live in `script/helpers/Deploy.sol`, which the test suite can exercise
@@ -302,6 +302,7 @@ contract DeployVifi is Script {
         console.log("TerminationLib:   %s", Deploy.terminationLib());
         console.log("OtcLib:           %s", Deploy.otcLib());
         console.log("GuarantorLib:     %s", Deploy.guarantorLib());
+        console.log("VARQLib:          %s", Deploy.varqLib());
         console.log("CoreLib:          (not deployed - internal, inlined into its callers)");
     }
 
@@ -373,6 +374,7 @@ contract DeployVifi is Script {
         vm.serializeAddress("report", "termination_lib", Deploy.terminationLib());
         vm.serializeAddress("report", "otc_lib", Deploy.otcLib());
         vm.serializeAddress("report", "guarantor_lib", Deploy.guarantorLib());
+        vm.serializeAddress("report", "varq_lib", Deploy.varqLib());
         vm.writeJson(vm.serializeAddress("report", "vifi_usdc", floatStrategy), path);
         console.log("report:           %s", path);
     }

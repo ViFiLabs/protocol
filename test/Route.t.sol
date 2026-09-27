@@ -6,6 +6,7 @@ import {Addresses} from "src/utils/Addresses.sol";
 import {MetaVifi} from "src/MetaVifi.sol";
 import {ViFiFactory} from "src/ViFiFactory.sol";
 import {ViFiRouter} from "src/ViFiRouter.sol";
+import {TestSwapper} from "./TestSwapper.sol";
 import {ssAMMHook} from "src/hooks/ssAMMHook.sol";
 import {ERC4626Adapter} from "src/ayc/ERC4626Adapter.sol";
 import {ssAMMMath} from "src/math/ssAMMMath.sol";
@@ -42,6 +43,9 @@ contract RouteTest is ForkFixture {
     ViFiFactory internal factory;
     ssAMMHook internal hook;
     ViFiRouter internal router;
+    /// @dev A direct caller of the core's doors, for the suites that build on this fixture and drive
+    /// `expansion`/`contraction` without the ssAMM hop (`Fees.t.sol`).
+    TestSwapper internal swapper;
     address internal rateSource;
 
     // Mirrors Expansion.t.sol / Contraction.t.sol's genesis sizing exactly -- the fixture that
@@ -71,8 +75,8 @@ contract RouteTest is ForkFixture {
         rateSource = _gateFor("NGN");
         meta = _deployGovernedCore(RR_MAX);
         router = new ViFiRouter(Addresses.POOL_MANAGER, address(meta));
+        swapper = new TestSwapper(Addresses.POOL_MANAGER, address(meta));
         meta.setFloatStrategy(lp);
-        meta.setRouter(address(router));
         factory = _deployFactory(meta);
         meta.setFactory(address(factory));
         _deployKeeper(meta, factory);
@@ -130,16 +134,10 @@ contract RouteTest is ForkFixture {
     /// @dev Drives `usdcToFiat` exactly as an end user would -- funded and approved as the
     /// CALLER, never as the router, unlike every vpAMM-only fixture's `_expansion`. This IS the
     /// permissionless door; there is no privileged setup step to mirror.
-    /// @notice THE EXIT FUNDED BY LIQUIDATING THE AYC, driven through the PUBLIC ROUTE rather
-    /// than through custody directly. `Contraction.t.sol` already proves
-    /// `contraction -> _fund -> adapter.withdrawExact`; what this adds is that the composed
-    /// `fiatToUsdc` reaches it unchanged, which was previously assumed rather than shown -- this
-    /// suite bound no adapter at all until now.
-    /// @dev NO PRODUCTION CODE WAS NEEDED FOR THIS. `poolManager.unlock` is called at exactly one
-    /// site (`ViFiRouter._swap`), so every swap opens and closes its own lock: the ssAMM hop
-    /// settles, then `contraction`'s vpAMM hop settles, and only then does `_fund` run -- with no
-    /// lock open, exactly as in the custody-level test. The route adds a hop, a call frame and an
-    /// FT approval, none of which touch `_fund`.
+    /// @notice THE EXIT PAYS BY LIQUIDATING THE VENUE (D110, amended 2026-09-27), driven through
+    /// the public route. With every idle dollar deployed, `fiatToUsdc` still pays in full: the core
+    /// withdraws the payout from the venue inside the router's lock and books the round trip's
+    /// friction against `aU`.
     /// @dev THE DEPLOYMENT IS SIZED OFF THE LIVE IDLE BALANCE, NOT A LITERAL. Every expansion
     /// above books its USDC into the core as `sU` escrow, so a fixed figure would leave idle
     /// dollars behind, `_fund` would early-return at `if (idle >= amount)`, and this test would
@@ -160,18 +158,19 @@ contract RouteTest is ForkFixture {
         uint256 fiatIn = _usdcToFiat(id, holder, ROUTE_IN, 0, holder);
 
         meta.deployIdle(_idle());
-        assertEq(_idle(), 0, "every idle dollar is in sUSDS before the exit is asked for");
+        assertEq(_idle(), 0, "every idle dollar is in the venue before the exit is asked for");
         uint256 venueBefore = meta.aycValue();
-        assertGt(venueBefore, 0, "the venue really holds the float");
+        uint256 aUBefore = meta.aU();
 
         uint256 usdcOut = _fiatToUsdc(id, holder, fiatIn, 0, to);
 
         assertGt(usdcOut, 0, "the route produced a real payment");
         assertEq(IERC20(Addresses.USDC).balanceOf(to), usdcOut, "and it reached the recipient");
-        assertLt(meta.aycValue(), venueBefore, "the venue position was drawn down to pay it");
+        assertEq(_idle(), 0, "the core withdrew the shortfall and no more");
+        assertEq(venueBefore - meta.aycValue(), usdcOut + (aUBefore - meta.aU()), "the venue paid it, friction on aU");
     }
 
-    /// @dev The core's idle USDC -- what `_fund` measures before reaching for the venue.
+    /// @dev The core's idle USDC, which a swap exit pays out of before it draws the venue (D110).
     function _idle() internal view returns (uint256) {
         return IERC20(Addresses.USDC).balanceOf(address(meta));
     }
@@ -264,12 +263,8 @@ contract RouteTest is ForkFixture {
     /// sizing without being wide enough to hide a real leak, which -- since `Z_F` silently
     /// absorbs a wrong burn -- would plausibly cost a meaningful fraction of
     /// the principal, not a few thousand raw units.
-    /// @dev MEASURES THE USDC LEG ONLY, not the user's whole position. `contraction` also
-    /// refunds `Delta^ref_F` (`MetaVifi.sol:1191`) straight to `to` -- measured on this
-    /// fixture: 15,510 wei of NGN (~1e-14 USD), economically nil, but real value this
-    /// assertion does not count. The test's conclusion ("the user ends with LESS") still
-    /// holds regardless, since 15,510 wei of FT is not going to reverse a 1-raw-unit USDC
-    /// shortfall, but the claim is over one asset, not the whole round trip.
+    /// @dev THE USDC LEG IS THE USER'S WHOLE POSITION. `contraction` sweeps `Delta^ref_F` to
+    /// `Z_F` rather than refunding it (D111), so the user ends holding USDC alone.
     function test_roundTrip_returnsLessThanItTook() public {
         bytes32 id = _createNgn();
         address user = makeAddr("user");
@@ -364,8 +359,8 @@ contract RouteTest is ForkFixture {
     /// route by the named selector, with the achieved amount and the bound both pinned.
     /// @dev The achievable amount is discovered by executing the route once against a
     /// snapshot and reverting the state, then replaying it for real against a bound pinned to
-    /// that result -- `Router.t.sol`'s own `test_swapFForRExactOut_refusesAboveMaxFIn`
-    /// pattern, so the assertion is the pool's own number, not one hardcoded here.
+    /// that result -- `VARQ.t.sol`'s `test_varqLib_maxFInIsAnInclusiveCeiling` pattern, so the
+    /// assertion is the pool's own number, not one hardcoded here.
     /// @dev Production change this catches: deleting the `fiatOut < minFiatOut` check (proven
     /// by mutation, Step 5) -- the call would succeed and return `achieved` instead of
     /// reverting.

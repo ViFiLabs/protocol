@@ -28,7 +28,7 @@ import {MetaVifi} from "src/MetaVifi.sol";
 /// - `vFiatBalanceOf`: the vFiat is a real ERC-20 (`src/tokens/FT.sol`), so
 ///   `IERC20.balanceOf` is the read and needs no lens.
 /// - `currencyDelta`: the only deltas on `main` are v4's own, readable
-///   through `poolManager.currencyDelta` (`src/ViFiRouter.sol:339`) and
+///   through `poolManager.currencyDelta` and
 ///   meaningful only inside a lock. The core exposes no transient surface a
 ///   lens could read through.
 /// @dev DEFERRED FROM THIS PASS, NOT DROPPED, AND WHY:

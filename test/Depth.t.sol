@@ -40,8 +40,8 @@ contract DepthTest is ForkFixture {
     ssAMMHook internal hook;
     address internal rateSource;
 
-    /// @dev Bound so `setRouter` has run, and never called: nothing in this suite mints
-    /// through `expansion`. `exposed_mint` is what parks R here, and it is ungated.
+    /// @dev A funded caller for `exposed_mint`, which is what parks R here; nothing in this suite
+    /// mints through `expansion`.
     address internal router = makeAddr("router");
 
     uint256 internal constant GENESIS_FLOAT = 200_000e6;
@@ -72,7 +72,6 @@ contract DepthTest is ForkFixture {
         rateSource = _gateFor("NGN");
         meta = _deployGovernedHarness(RR_MAX);
         meta.setFloatStrategy(lp);
-        meta.setRouter(router);
         factory = _deployFactory(meta);
         meta.setFactory(address(factory));
         _deployKeeper(meta, factory);
@@ -558,7 +557,7 @@ contract DepthTest is ForkFixture {
     /// @dev Canon's EMPTY-SLICE BOUNDARY (`:406`): "the balanced push is zero and the entire
     /// mint stays parked; P7 does not revert and never opens a pool". A P7 that cannot afford
     /// a unit of liquidity is a no-op, not a failure -- the opposite rule to
-    /// `_mintVpamm`'s `NoLiquidityMinted`, which refuses a GENESIS that deployed nothing.
+    /// `_mintvpAMM`'s `NoLiquidityMinted`, which refuses a GENESIS that deployed nothing.
     function test_addDepth_ofNothingIsANoOp() public {
         bytes32 id = _genesis();
         MetaVifi.Currency memory before = meta.currency(id);

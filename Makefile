@@ -260,7 +260,7 @@ deploy-mocks: check-password check-sender check-rpc
 		--rpc-url $(RPC_URL) --chain-id $(CHAIN_ID) \
 		--broadcast
 
-# Deploy the ViFi genesis set to $(CHAIN_ID), default Base Sepolia: the five
+# Deploy the ViFi genesis set to $(CHAIN_ID), default Base Sepolia: the six
 # delegatecalled libraries, MetaVifi, the mined vpAMM door, the ViFiFactory bound to
 # it, VifiKeeper bound to the core by address (setKeeper), and the MetaVifiFloatStrategy (vifiUSDC) bound to it. The -simulate twin differs only
 # by omitting --broadcast; run it first. The core's escrow asset is $(USDC):
@@ -344,11 +344,9 @@ fund-float-simulate: check-password check-sender check-rpc check-strategy
 # read from the chain or from this chain's committed
 # broadcast/DeployVifi.s.sol/$(CHAIN_ID)/run-latest.json. Never from output/.
 #
-# 01, 02 AND 03 ARE LIVE. 01 binds the router, the only address that may mint
-# or exit (`expansion`/`contraction` are `onlyRouter`), so it is what the user
-# routes need and what `createCurrency` does not: the user flows are blocked
-# until it runs, and a currency created before it works once it does, since the
-# core approves the router per call.
+# 01, 02 AND 03 ARE LIVE. 01 deploys the router, the round trip over the core's
+# permissionless `expansion`/`contraction` (D105). Nothing binds it: the core
+# never names it, so a currency created before it works with it.
 #
 # 03 NEEDS A FUNDED FLOAT AND DOES NOT FUND IT. registerCurrency draws the whole
 # provision out of A_U, and the only way in is putFloat, which is
@@ -378,10 +376,9 @@ check-rwa-fiat:
 	@test "$(RWA_FIAT)" != "0x0000000000000000000000000000000000000000" || { echo "error: RWA_FIAT unset - pass RWA_FIAT=<the currency's rwaFiat leg, the mock on testnet>"; exit 1; }
 	@test "$(RWA_FIAT_AMOUNT)" != "0" || { echo "error: RWA_FIAT_AMOUNT unset - pass the raw genesis seed amount (script/README.md, step 4)"; exit 1; }
 
-# ViFiRouter, plus the one-shot MetaVifi.setRouter in the same broadcast. The
-# router is the only door that mints or exits, so `usdcToFiat`/`fiatToUsdc` and
-# every user-level flow are blocked until this runs; `createCurrency` does not
-# depend on it.
+# ViFiRouter, the `usdcToFiat`/`fiatToUsdc` round trip over the core's
+# permissionless doors. No binding: the core never names it, and `createCurrency`
+# does not depend on it.
 #   make deploy-router CORE=0x... CHAIN_ID=8453
 deploy-router-simulate: check-password check-sender check-rpc check-core
 	@$(FORGE) script script/01_Router.s.sol:DeployRouter \
