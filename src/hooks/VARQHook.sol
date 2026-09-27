@@ -98,10 +98,10 @@ contract VARQHook is BaseHook, IVARQCallback {
         currencyId = id;
     }
 
-    /// @notice Pays the core its input by taking it out of the PoolManager, inside the swap this
-    /// hook is running. The returned `beforeSwap` delta repays the take from the swapper.
-    /// @dev Only the core calls it, and the core calls it only on its own `msg.sender`, which is
-    /// this hook inside `_beforeSwap`.
+    /// @inheritdoc IVARQCallback
+    /// @dev Takes the input out of the PoolManager to the core, inside the swap this hook is
+    /// running; the returned `beforeSwap` delta repays the take from the swapper. Only the core
+    /// calls it, and only on this hook inside `_beforeSwap`.
     function varqCallback(bytes32, address token, uint256 amountOwed, bytes calldata) external {
         if (msg.sender != address(i_metaVifi)) revert NotCore();
         poolManager.take(V4Currency.wrap(token), address(i_metaVifi), amountOwed);
