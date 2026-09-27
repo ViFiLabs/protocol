@@ -1299,7 +1299,8 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
     /// stay here, because the payout may need `_fund` and `aU`.
     /// @dev THE OTC BRANCH RUNS FIRST AND MAY FILL ONLY PART (D119): a fiat seller is served out of
     /// the parked book when the FMR is strictly below `P_R`, and the rest runs the ordinary exit in
-    /// the same call. The OTC leg's USD and the exit's USD leave in one payment.
+    /// the same call. The OTC leg's USD and the exit's USD leave in one payment. No floor blocks
+    /// it: the buy-back only raises `Z_F`, so it fills even with `Z_F` under its floor.
     /// @dev EVERY CALL THAT RUNS THE EXIT EMITS `Contraction` for it, from `VARQLib`, direct or
     /// through the hook; the OTC leg emits `OtcFilled`, so the two events sum to the swap.
     /// @dev THE PAYOUT IS IDLE USDC FIRST, THEN THE AYC VENUE (D110, amended 2026-09-27). It is paid
@@ -1734,10 +1735,12 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
         OtcLib.setLimit(otcOf, currencies, ccy, premiumLimit);
     }
 
-    /// @notice Sets the Curator's parked-book floors for one currency, as fractions of the
-    /// corridor's genesis book.
+    /// @notice Sets the Curator's parked-book floors for one currency, as fractions of each book's
+    /// genesis level.
     /// @dev The Curator's column, not the Allocator's: the premium limit is a market view, the
     /// floors are risk parameters (owner follow-up, 2026-09-23).
+    /// @dev Only `floorZF` binds, and only the forward fill. `floorZR` is recorded but cannot bind:
+    /// canon's genesis `Z_R` is zero and no fill moves `Z_R` (`OtcFloorsSet`).
     function setOtcFloors(bytes32 ccy, uint256 floorZF, uint256 floorZR) external notTerminated(ccy) onlyGovernance {
         OtcLib.setFloors(otcOf, currencies, ccy, floorZF, floorZR);
     }

@@ -603,32 +603,81 @@ contract VARQTest is ForkFixture {
         assertLt(core.currency(id).zF, floorLevel, "not vacuous: Z_F is under its floor");
     }
 
-    /// @notice A book already under its floor does not route OTC and does not revert: the forward
-    /// runs the VARQ path instead.
-    function test_otcForward_breachedFloorFallsThrough() public {
-        _sinkZFUnderItsFloor();
+    /// @notice `Z_F` under its floor: the forward fill drains `Z_F`, so it does not route and the
+    /// swap runs the VARQ path. The reverse fill only raises `Z_F`, so no floor blocks it: it fills
+    /// OTC and moves `Z_F` back up, still under the floor.
+    function test_otc_zFUnderItsFloorBlocksOnlyTheForward() public {
+        uint256 floorLevel = _sinkZFUnderItsFloor();
         IERC20 ft = IERC20(address(core.currency(id).ft));
         uint256 supplyBefore = ft.totalSupply();
         vm.recordLogs();
-        uint256 out = caller.expand(id, -int256(1_000e6), alice);
+        uint256 out = caller.expand(id, -int256(1_000e6), address(caller));
         (uint256 filled,) = _otcFill(vm.getRecordedLogs());
-        assertEq(filled, 0, "no OTC fill");
+        assertEq(filled, 0, "the forward does not route");
         assertGt(out, 0, "the swap was served");
         assertGt(ft.totalSupply(), supplyBefore, "by the VARQ leg");
+
+        _armReverse();
+        uint256 zFBefore = core.currency(id).zF;
+        assertLt(zFBefore, floorLevel, "not vacuous: still under the floor");
+        vm.recordLogs();
+        caller.contract_(id, -int256(1_000e18), alice);
+        (filled,) = _otcFill(vm.getRecordedLogs());
+        assertGt(filled, 0, "the buy-back fills OTC under the floor");
+        assertEq(core.currency(id).zF, zFBefore + filled, "and moves Z_F up by the fiat it took");
     }
 
-    /// @notice The mirror on the buy-back: with `Z_F` under its floor the reverse fill does not
-    /// route, and the contraction exercises instead of reverting.
-    function test_otcReverse_breachedFloorFallsThrough() public {
-        _sinkZFUnderItsFloor();
-        _armReverse();
-        uint256 rtBefore = core.currency(id).rt.totalSupply();
+    /// @notice A positive `Z_R` floor disables neither direction: its level is `floorZR x genesis
+    /// Z_R`, canon's genesis `Z_R` is zero, and no fill moves `Z_R`. Both fills route OTC at the
+    /// highest `floorZR` the setter admits.
+    function test_otc_positiveZRFloorDisablesNeitherDirection() public {
+        core.pushToHub(id, 20_000e6);
+        core.setOtcFloors(id, 0, 1e18);
+        assertEq(core.otc(id).floorZR, 1e18, "not vacuous: the R dial is at its cap");
+
+        core.setOtcPremiumLimit(id, 1e21);
+        uint256 zRBefore = core.currency(id).zR;
         vm.recordLogs();
-        uint256 out = caller.contract_(id, -int256(1_000e18), alice);
+        caller.expand(id, -int256(1_000e6), address(caller));
         (uint256 filled,) = _otcFill(vm.getRecordedLogs());
-        assertEq(filled, 0, "no OTC fill");
-        assertGt(out, 0, "the swap was served");
-        assertLt(core.currency(id).rt.totalSupply(), rtBefore, "by the VARQ exit");
+        assertGt(filled, 0, "the forward fills OTC");
+        assertEq(core.currency(id).zR, zRBefore, "and does not move Z_R");
+
+        _armReverse();
+        vm.recordLogs();
+        caller.contract_(id, -int256(1_000e18), alice);
+        (filled,) = _otcFill(vm.getRecordedLogs());
+        assertGt(filled, 0, "the reverse fills OTC");
+        assertEq(core.currency(id).zR, zRBefore, "and does not move Z_R");
+    }
+
+    /// @notice The `Z_F` floor clips the forward fill exactly at the cap `(Z_F - floor - slack)`
+    /// priced back through `p` and the fee. The fill leaves the book at or above its floor, within
+    /// the held-back slack, and a request the book above the floor covers still fills whole.
+    function test_otcForward_clipsExactlyAtTheZFFloor() public {
+        core.setOtcPremiumLimit(id, 1e21);
+        core.setOtcFloors(id, FLOOR_F25, 0);
+        uint256 floorLevel = _floorZFLevel();
+        assertGt(floorLevel, 0, "not vacuous: F25 retains a real level");
+        uint256 cap = _forwardCap();
+        uint256 slack = (core.currency(id).rateSource.rate(id) + core.otc(id).premiumLimit) / 1e6;
+
+        uint256 snap = vm.snapshotState();
+        uint256 zFBefore = core.currency(id).zF;
+        vm.recordLogs();
+        caller.expand(id, -int256(cap + 1_000e6), alice);
+        (uint256 filled, uint256 otcFt) = _otcFill(vm.getRecordedLogs());
+        uint256 zFAfterFill = zFBefore - otcFt;
+        assertEq(filled, cap, "the Z_F floor sized the fill");
+        assertGe(zFAfterFill, floorLevel, "the floor held");
+        assertLe(zFAfterFill - floorLevel, 2 * slack, "and the book was sold down to it");
+        assertGe(core.currency(id).zF, floorLevel, "and holds after the whole swap");
+        vm.revertToState(snap);
+
+        vm.recordLogs();
+        caller.expand(id, -int256(1_000e6), alice);
+        (filled,) = _otcFill(vm.getRecordedLogs());
+        assertEq(filled, 1_000e6, "a healthy book fills the whole request");
     }
 
     function _vpammPrice() internal view returns (uint160 sqrtPriceX96) {
