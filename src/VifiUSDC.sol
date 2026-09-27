@@ -337,6 +337,11 @@ contract VifiUSDC is ERC4626, ERC20Permit, VifiUSDCStorage, IVifiUSDC, IERC165, 
     /// @dev THE ASSETS KEEP LANDING IN `A_U` THROUGHOUT AN EPOCH'S COOLDOWN, which is what makes
     /// Tier-0 netting work: stakes fund unstakes, and only the NET shortfall ever walks the
     /// sourcing ladder.
+    /// @dev IT PRICES AT THE LIVE `N` WITH NO CLEAN-MARK GATE, and never falls back to a request.
+    /// Ruled 2026-09-27. A gate on user-routed marks sent most deposits async on an active chain.
+    /// The vpAMM hook admits only `MetaVifi`'s own swaps, so a sandwich around a deposit has to
+    /// move the mark through expansion and contraction, pays `gamma` on both legs, and pays the
+    /// entry fee here and the exit fee at fulfilment. Those fees are its price, not a gate.
     function deposit(uint256 assets, address receiver) public override returns (uint256 shares) {
         _requireNotPaused();
         if (assets == 0) revert ZeroAssets();

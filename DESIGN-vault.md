@@ -509,6 +509,7 @@ the PR gate, where `forge build --sizes` is a hard CI check.
 | docs#145 / OPEN-19 | which mark may a share operation observe? | **RULED 2026-09-20** — per surface (docs#156), then superseded for this build by the settled-NAV ruling (§11) |
 | Observation gate (§11) | freshness gate, or a settled NAV? | **RULED then WITHDRAWN 2026-09-20** — settled NAV is stale by construction; the gate + degrade-to-request arm stands |
 | Fulfilment's read | settled or live at `fulfillEpoch`? | **moot** — one ratio again; everything reads live `nav()` |
+| Deposit gate (§11) | gate the synchronous deposit on a clean mark? | **RULED 2026-09-27** — no. Deposit prices at live `N`, no gate, no request fallback; entry fee at deposit and exit fee at fulfilment price the round trip. The fulfilment gate stays |
 
 **What is buildable now:** the ERC-20 share layer, the request queue and its state,
 `requestRedeem`, the epoch roll and cutoff, the fee configuration surface, and every view. None of
@@ -538,15 +539,18 @@ The two-read seam the settled design created — deposits on settled, fulfilment
 depositor able to mint cheap and redeem at the higher price — disappears with it. There is one
 ratio again.
 
-**What this leaves to build** (#197, #201): the live read plus CM Remark 8a's observation gate,
-with a **degrade-to-request arm** on deposit (fall to the next epoch's price rather than revert —
-refusal was rejected, since on a hookless permissionless vpAMM a one-wei swap would otherwise deny
-every deposit in the block) and **postponement** at fulfilment. Both need a core read of whether an
-*unprivileged* caller moved a contributing mark in this block, which does not exist yet.
+**What this leaves to build** (#201): the live read plus CM Remark 8a's observation gate at
+fulfilment, which **postpones** the strike while a user-routed leg has moved a contributing mark
+in this block. That needs a core read which does not exist on this branch.
 
-protocol#205's pool door goes *beneath* those rules rather than instead of them: a single door is
-a single point of failure for every surface at once, it requires re-creating every vpAMM since
-`PoolId` hashes the `hooks` field, and #170 could change the venue underneath it.
+**The deposit gate was ruled out on 2026-09-27.** The synchronous deposit prices at the live `N`
+with no clean-mark gate, and never degrades to a request or reverts on an unclean mark. On an
+active chain any user-routed VARQ move dirtied the block, which pushed most deposits async.
+#214's `vpAMMHook` admits only `MetaVifi`'s own swaps, so a sandwich around a deposit must move
+the mark through expansion and contraction and pay `gamma` on both legs, plus the entry fee at
+deposit and the exit fee at fulfilment (G-50 caps, default zero). This supersedes the degrade and
+revert arms (docs#156, docs#159, protocol#208) and #207's door. The 2026-09-20 no-regression bar
+against Yearn's stored mark no longer binds, since vifiUSDC replaces the Yearn strategy outright.
 
 ## 12. The issue set
 

@@ -141,6 +141,25 @@ contract VifiUSDCDepositTest is VifiUSDCFixture {
         assertGe(present + present / 1e12 + 1, before, "INV1: price fell beyond rounding");
     }
 
+    /// @dev No clean-mark gate and no request fallback: a mark moved earlier in the same block
+    /// still mints synchronously, at the moved price, net of the entry fee.
+    function test_deposit_pricesAtTheLiveMarkInTheSameBlock() public {
+        _deposit(alice, 1000 * ONE_USDC);
+        metaVifi.seedBook(1000 * ONE_USDC);
+        vault.setFees(100, 100, 0, 0);
+
+        // N falls from 2000 to 1500 over 1000 shares, so 990 net mints 660 shares.
+        metaVifi.markNav(-int256(500 * ONE_USDC));
+        uint256 assets = 1000 * ONE_USDC;
+        uint256 quoted = vault.previewDeposit(assets);
+
+        uint256 shares = _deposit(bob, assets);
+
+        assertEq(shares, quoted, "minted a different count than it quoted");
+        assertApproxEqRel(shares, 660e18, 1e9, "did not mint at the live mark");
+        assertEq(metaVifi.purse(), assets / 100, "entry fee not charged");
+    }
+
     /// @dev The degenerate state section 5 names: an obligation struck above a NAV that then
     /// fell. There is no honest price to mint against, and recovery is a governance matter.
     function test_deposit_revertsWhenEquityIsWipedOut() public {
