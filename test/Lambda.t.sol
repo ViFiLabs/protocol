@@ -4,6 +4,7 @@ pragma solidity 0.8.30;
 import {ForkFixture} from "./ForkFixture.sol";
 import {ControlledRateSource} from "./Factory.t.sol";
 import {MetaVifiHarness} from "./MetaVifiHarness.sol";
+import {ViFiLens} from "src/ViFiLens.sol";
 import {Addresses} from "src/utils/Addresses.sol";
 import {MetaVifi} from "src/MetaVifi.sol";
 import {ViFiFactory} from "src/ViFiFactory.sol";
@@ -25,7 +26,7 @@ import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
 /// mint against independently derived numbers rather than asserting a ratio. That test is
 /// the only one in this file the mutation kills; see its own note for the measurement.
 /// @dev THE SECOND THING THAT COULD HAVE GONE WRONG IS AN ACCOUNTING ENTRY, and the tests
-/// prove none was needed. `C_U = S_U - S_R` is derived (`MetaVifi._headroom`), so
+/// prove none was needed. `C_U = S_U - S_R` is derived (`CoreLib.headroom`), so
 /// `Delta S_U = +Delta_U` against `Delta S_R = +Delta_U*lambda` IS canon's
 /// `Delta C_U = +Delta_U(1-lambda)` by construction. The two purse tests below measure that
 /// delta across a real P1 and a real P7 against the row's own formula; a `cU` credit written
@@ -44,6 +45,9 @@ import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
 /// LIVENESS tests for that reason: each one reads `navL()` after the trade it makes.
 contract LambdaTest is ForkFixture {
     MetaVifiHarness internal meta;
+    /// @dev `lambda` is a lens read since it moved off the core for EIP-170; every quote below is
+    /// still checked against what the core really mints.
+    ViFiLens internal lens;
     ViFiFactory internal factory;
     TestSwapper internal router;
     ssAMMHook internal hook;
@@ -93,6 +97,7 @@ contract LambdaTest is ForkFixture {
         super.setUp();
         src = new ControlledRateSource("CTL", INIT_RATE);
         meta = _deployGovernedHarness(RR_MAX);
+        lens = new ViFiLens(meta);
         router = new TestSwapper(Addresses.POOL_MANAGER, address(meta));
         meta.setFloatStrategy(lp);
         factory = _deployFactory(meta);
@@ -157,7 +162,7 @@ contract LambdaTest is ForkFixture {
     /// paths rather than restating one. Undefined (and reverting) at `lambda = 1`, which is
     /// the s4 state and where there is nothing left to cap.
     function _cap(bytes32 id) internal view returns (uint256) {
-        return Math.mulDiv(_cU(meta, id), 1e18, meta.lambda(id) - 1e18);
+        return Math.mulDiv(_cU(meta, id), 1e18, lens.lambda(id) - 1e18);
     }
 
     /// @dev The purse at which I2's pause arms, in raw USDC units: `epsilon*S_R`, read off
@@ -184,7 +189,7 @@ contract LambdaTest is ForkFixture {
         assertEq(_pR(meta, id), INIT_RATE, "genesis opens the protocol rate exactly on the oracle");
         assertEq(_oR(meta, id), INIT_RATE, "and the oracle has not moved");
         assertEq(_fr(id), 1e18, "so FR is exactly one");
-        assertEq(meta.lambda(id), 1e18, "and lambda with it (I1's equality case)");
+        assertEq(lens.lambda(id), 1e18, "and lambda with it (I1's equality case)");
     }
 
     function test_lambda_clampsStaleRateToPar() public {
@@ -193,9 +198,9 @@ contract LambdaTest is ForkFixture {
         src.setStale(true);
 
         assertLt(_fr(id), 1e18);
-        assertEq(meta.lambda(id), 1e18);
+        assertEq(lens.lambda(id), 1e18);
         src.setStale(false);
-        assertEq(meta.lambda(id), _fr(id));
+        assertEq(lens.lambda(id), _fr(id));
     }
 
     /// @notice Canon's s1, a devaluation (`:612`): `O_R > P_R`, so `FR < 1` and issuance is
@@ -208,8 +213,8 @@ contract LambdaTest is ForkFixture {
         src.setRate(DEVALUED_RATE);
 
         assertGt(_oR(meta, id), _pR(meta, id), "the fixture is devaluing: the oracle is above the protocol rate");
-        assertEq(meta.lambda(id), 0.5e18, "lambda is FR = P_R/O_R = 1/2");
-        assertEq(meta.lambda(id), _fr(id), "and it is FR, computed off the two views independently");
+        assertEq(lens.lambda(id), 0.5e18, "lambda is FR = P_R/O_R = 1/2");
+        assertEq(lens.lambda(id), _fr(id), "and it is FR, computed off the two views independently");
     }
 
     /// @notice Canon's s3, a strengthening (`:612`): `O_R < P_R`, so `FR > 1` and issuance is
@@ -225,8 +230,8 @@ contract LambdaTest is ForkFixture {
         src.setRate(STRENGTHENED_RATE);
 
         assertLt(_oR(meta, id), _pR(meta, id), "the fixture is strengthening: the oracle is below the protocol rate");
-        assertEq(meta.lambda(id), 2e18, "lambda is FR = P_R/O_R = 2");
-        assertEq(meta.lambda(id), _fr(id), "and it is FR, computed off the two views independently");
+        assertEq(lens.lambda(id), 2e18, "lambda is FR = P_R/O_R = 2");
+        assertEq(lens.lambda(id), _fr(id), "and it is FR, computed off the two views independently");
     }
 
     /// @notice I1, same-side coupling (`core-maths.md:229`): `(lambda - 1)(FR - 1) >= 0`,
@@ -257,7 +262,7 @@ contract LambdaTest is ForkFixture {
         rate = bound(rate, protocolRate / 1_000, protocolRate * 1_000);
         src.setRate(rate);
 
-        uint256 lam = meta.lambda(id);
+        uint256 lam = lens.lambda(id);
         uint256 fr = _fr(id);
 
         assertEq(lam, fr, "the active rule is lambda = FR^n at n = 1, so lambda IS FR");
@@ -284,7 +289,7 @@ contract LambdaTest is ForkFixture {
     function test_mint_scalesTheRedemptionLegAndLeavesTheFiatLegAtTheOracle() public {
         bytes32 id = _genesis();
         src.setRate(DEVALUED_RATE);
-        uint256 lam = meta.lambda(id);
+        uint256 lam = lens.lambda(id);
         assertEq(lam, 0.5e18, "the fixture is throttled to half an R per dollar");
 
         fundUSDC(address(this), EXPAND_IN);
@@ -301,7 +306,7 @@ contract LambdaTest is ForkFixture {
     /// convergence purse by exactly `Delta_U(1 - lambda)`. This is the property the whole
     /// funding rule exists for.
     /// @dev NOTHING IN THE SOURCE BOOKS THIS, AND THAT IS THE FINDING. `C_U = S_U - S_R` is
-    /// derived (`MetaVifi._headroom`), so `_mint`'s `c.sU += usdcIn` against `_mintLegs`'
+    /// derived (`CoreLib.headroom`), so `_mint`'s `c.sU += usdcIn` against `_mintLegs`'
     /// `Delta S_R = usdcIn*lambda` IS the row's term. The measurement below is what proves
     /// the identity closes without an entry -- and a `cU` credit added "to implement P1"
     /// would double the delta and fail here.
@@ -313,7 +318,7 @@ contract LambdaTest is ForkFixture {
     function test_expansion_movesTheConvergencePurseByTheAbovePariSlice() public {
         bytes32 id = _genesis();
         src.setRate(DEVALUED_RATE);
-        uint256 lam = meta.lambda(id);
+        uint256 lam = lens.lambda(id);
         uint256 purseBefore = _cU(meta, id);
 
         _expansion(id, EXPAND_IN, makeAddr("user"));
@@ -338,7 +343,7 @@ contract LambdaTest is ForkFixture {
     /// here in the money.
     function test_expansion_leavesTheConvergencePurseUnmovedAtParity() public {
         bytes32 id = _genesis();
-        assertEq(meta.lambda(id), 1e18, "the fixture is at parity");
+        assertEq(lens.lambda(id), 1e18, "the fixture is at parity");
         uint256 purseBefore = _cU(meta, id);
 
         _expansion(id, EXPAND_IN, makeAddr("user"));
@@ -358,7 +363,7 @@ contract LambdaTest is ForkFixture {
     function test_addDepth_movesTheConvergencePurseByTheAbovePariSlice() public {
         bytes32 id = _genesis();
         src.setRate(DEVALUED_RATE);
-        uint256 lam = meta.lambda(id);
+        uint256 lam = lens.lambda(id);
         uint256 purseBefore = _cU(meta, id);
 
         keeper.addDepth(id, ADD);
@@ -390,8 +395,8 @@ contract LambdaTest is ForkFixture {
 
         assertGt(_pR(meta, id), before, "P_R rose toward the oracle");
         assertLt(_pR(meta, id), _oR(meta, id), "and did not overshoot it");
-        assertLt(meta.lambda(id), 1e18, "lambda is still below par, having only partly closed the gap");
-        assertGt(meta.lambda(id), 0.5e18, "but nearer to it than the 1/2 it started at");
+        assertLt(lens.lambda(id), 1e18, "lambda is still below par, having only partly closed the gap");
+        assertGt(lens.lambda(id), 0.5e18, "but nearer to it than the 1/2 it started at");
     }
 
     /// @notice DISCHARGED DIRECTLY: Proposition 8 (`core-maths.md:669`) is
@@ -411,7 +416,7 @@ contract LambdaTest is ForkFixture {
     function test_expansion_raisesNavLByTheDollarsLessTheUserLiabilityAtLambdaBelowPar() public {
         bytes32 id = _genesis();
         src.setRate(DEVALUED_RATE);
-        assertEq(meta.lambda(id), 0.5e18, "the identity is being tested away from par");
+        assertEq(lens.lambda(id), 0.5e18, "the identity is being tested away from par");
 
         MetaVifi.Currency memory before = meta.currency(id);
         uint256 wFBefore = before.ft.totalSupply() - _vpammFt(meta, id) - before.zF;
@@ -424,7 +429,7 @@ contract LambdaTest is ForkFixture {
         uint256 wFAfter = c.ft.totalSupply() - _vpammFt(meta, id) - c.zF;
         uint256 navUAfter = Math.mulDiv(wFAfter, 1e18, _dMark(meta, id)) / 1e12;
 
-        emit log_named_uint("lambda            ", meta.lambda(id));
+        emit log_named_uint("lambda            ", lens.lambda(id));
         emit log_named_uint("navL() before     ", navBefore);
         emit log_named_uint("navL() after      ", meta.navL());
         emit log_named_uint("V_F(W_F) before   ", navUBefore);
@@ -441,7 +446,7 @@ contract LambdaTest is ForkFixture {
         _genesis();
         bytes32 id = keccak256("NOPE");
         vm.expectRevert(abi.encodeWithSelector(MetaVifi.UnknownCurrency.selector, id));
-        meta.lambda(id);
+        lens.lambda(id);
     }
 
     /// @notice A zero reference rate is named rather than left to divide by zero: `FR` needs
@@ -459,7 +464,7 @@ contract LambdaTest is ForkFixture {
         src.setRate(0);
 
         vm.expectRevert(MetaVifi.ReferenceRateZero.selector);
-        meta.lambda(id);
+        lens.lambda(id);
     }
 
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
@@ -484,7 +489,7 @@ contract LambdaTest is ForkFixture {
     function test_expansion_spendsThePurseToExactlyZeroAtTheCap() public {
         bytes32 id = _genesis();
         src.setRate(SUBSIDY_RATE);
-        assertEq(meta.lambda(id), 5e18, "the fixture subsidizes five R per dollar");
+        assertEq(lens.lambda(id), 5e18, "the fixture subsidizes five R per dollar");
 
         uint256 purseBefore = _cU(meta, id);
         uint256 cap = _cap(id);
@@ -510,7 +515,7 @@ contract LambdaTest is ForkFixture {
     function test_mint_issuesTheCapAtTheFrozenLambdaAndTheRemainderAtPar() public {
         bytes32 id = _genesis();
         src.setRate(SUBSIDY_RATE);
-        uint256 lam = meta.lambda(id);
+        uint256 lam = lens.lambda(id);
         uint256 cap = _cap(id);
         uint256 usdcIn = cap * 2;
 
@@ -640,7 +645,7 @@ contract LambdaTest is ForkFixture {
 
         assertEq(_cU(meta, id), 0, "the purse is spent");
         assertGt(_fr(id), 1e18, "and the currency is still strengthening, so this is s4 and not parity");
-        assertEq(meta.lambda(id), 1e18, "I2: lambda = 1 whenever FR > 1 and C_U <= epsilon*S_R");
+        assertEq(lens.lambda(id), 1e18, "I2: lambda = 1 whenever FR > 1 and C_U <= epsilon*S_R");
     }
 
     /// @notice `epsilon` is a rounding TOLERANCE and not a trigger (`core-maths.md:236`):
@@ -688,14 +693,14 @@ contract LambdaTest is ForkFixture {
         src.setRate(SUBSIDY_RATE);
         assertGt(_cU(meta, id), 0, "the purse is no longer empty");
         assertLe(_cU(meta, id), threshold, "but it is still inside the rounding tolerance");
-        assertEq(meta.lambda(id), 1e18, "so the pause is still armed -- a tolerance, not a trigger");
+        assertEq(lens.lambda(id), 1e18, "so the pause is still armed -- a tolerance, not a trigger");
 
         // And a real one, four times the boundary.
         src.setRate(_pR(meta, id) * 2);
         _refill(id, threshold * 8);
         src.setRate(SUBSIDY_RATE);
         assertGt(_cU(meta, id), threshold, "the purse is funded again");
-        assertGt(meta.lambda(id), 1e18, "and the subsidy is quoted again");
+        assertGt(lens.lambda(id), 1e18, "and the subsidy is quoted again");
     }
 
     /// @dev A bare mint used only to move `C_U`, never to assert on: the two purse tests

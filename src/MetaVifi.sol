@@ -3587,31 +3587,6 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
         return _realizationShare(liquidCapacity(id));
     }
 
-    /// @notice Canon's funding rate `lambda` for one registered currency (Definition 6,
-    /// `core-maths.md:236`), WAD: the factor issuance scales its R leg by, `lambda = FR`.
-    /// @dev BELOW WAD IS A DEVALUATION AND ABOVE IT A STRENGTHENING, and the two are not
-    /// symmetric. `lambda < 1` throttles R so fiat-per-R climbs back toward the oracle and
-    /// the buyer's above-par slice `Delta_U(1-lambda)` fills `C_U` — free, always available.
-    /// `lambda > 1` mints extra R and SPENDS `C_U` to do it, which is why canon caps that
-    /// side with I2 (`:231`) and not this one.
-    /// @dev IT REPORTS THE PAUSE BUT NOT THE SPLIT, AND A CALLER SIZING A LARGE TRADE MUST
-    /// KNOW THE DIFFERENCE. I2 is two mechanisms: the s4 pause is a property of `lambda`
-    /// itself and is inside this number, so a strengthening against an empty purse reads
-    /// exactly `1`. The split is a property of a `Delta_U`, not of a rate — there is no
-    /// `Delta_U` here to split — so a trade larger than `C_U/(lambda-1)` settles at a
-    /// BLENDED rate strictly between this quote and `1`, the frozen `lambda` on
-    /// `Delta^cap_U` and par on the rest (`_fundedR`). Nothing can be over-issued by
-    /// misreading it: the budget is enforced on the issuance path, not requested from the
-    /// caller. It is a quote that flatters a big trade, never one that endangers the purse.
-    /// @dev IT IS THE PRE-TRADE RATE, and reading it after a mint gives a different number:
-    /// every expansion moves `P_R` toward `O_R` (Proposition 2, `:239`), so `lambda` walks
-    /// back toward WAD as the rule does its job. A caller sizing a trade off this must treat
-    /// it as a spot quote, not a rate the trade will settle at.
-    function lambda(bytes32 id) public view returns (uint256) {
-        Currency storage c = _currency(id);
-        return _lambda(c, id, c.rateSource.rate(id));
-    }
-
     /// @notice The reserve ratio `RR = S_U/S_R` for a registered currency, WAD.
     /// @dev Body in `CoreLib.rr`, shared with `AirlockLib`, which reads it for
     /// `convertExcessHeadroom`'s refusal payload off an entry this door has already resolved.
