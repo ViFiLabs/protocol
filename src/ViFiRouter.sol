@@ -10,7 +10,7 @@ import {PoolKey} from "v4-core/src/types/PoolKey.sol";
 import {Currency as V4Currency} from "v4-core/src/types/Currency.sol";
 import {TickMath} from "v4-core/src/libraries/TickMath.sol";
 import {TransientStateLibrary} from "v4-core/src/libraries/TransientStateLibrary.sol";
-import {MetaVifi} from "./MetaVifi.sol";
+import {MetaVifi} from "src/MetaVifi.sol";
 
 /// @notice The user-facing round trip plus the core-gated vpAMM swap executors
 /// `MetaVifi`'s `expansion`/`contraction` delegate their

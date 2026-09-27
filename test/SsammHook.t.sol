@@ -3,10 +3,10 @@ pragma solidity 0.8.30;
 
 import {ForkFixture} from "./ForkFixture.sol";
 import {Deploy} from "script/helpers/Deploy.sol";
-import {Addresses} from "src/Addresses.sol";
-import {FT} from "src/FT.sol";
-import {SSAMMHook} from "src/SSAMMHook.sol";
-import {SsammMath} from "src/SsammMath.sol";
+import {Addresses} from "src/utils/Addresses.sol";
+import {FT} from "src/tokens/FT.sol";
+import {SSAMMHook} from "src/hooks/SSAMMHook.sol";
+import {SsammMath} from "src/math/SsammMath.sol";
 import {BaseCustomAccounting} from "@uniswap-hooks/src/base/BaseCustomAccounting.sol";
 import {BaseCustomCurve} from "@uniswap-hooks/src/base/BaseCustomCurve.sol";
 import {BaseHook} from "@uniswap-hooks/src/base/BaseHook.sol";

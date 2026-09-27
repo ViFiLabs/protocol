@@ -2,9 +2,9 @@
 pragma solidity 0.8.30;
 
 import {ForkFixture} from "./ForkFixture.sol";
-import {SusdsAdapter} from "src/SusdsAdapter.sol";
-import {BaseAYCAdapter} from "src/BaseAYCAdapter.sol";
-import {Addresses} from "src/Addresses.sol";
+import {SusdsAdapter} from "src/ayc/SusdsAdapter.sol";
+import {BaseAYCAdapter} from "src/ayc/BaseAYCAdapter.sol";
+import {Addresses} from "src/utils/Addresses.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {IPSM3} from "@spark/interfaces/IPSM3.sol";
 import {Deploy} from "script/helpers/Deploy.sol";

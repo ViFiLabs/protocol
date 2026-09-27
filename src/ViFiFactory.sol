@@ -10,14 +10,14 @@ import {IHooks} from "v4-core/src/interfaces/IHooks.sol";
 import {Hooks} from "v4-core/src/libraries/Hooks.sol";
 import {PoolKey} from "v4-core/src/types/PoolKey.sol";
 import {Currency as V4Currency} from "v4-core/src/types/Currency.sol";
-import {FT} from "./FT.sol";
-import {RT} from "./RT.sol";
-import {GenesisMath} from "./GenesisMath.sol";
-import {MetaVifi, USDC_TO_WAD} from "./MetaVifi.sol";
+import {FT} from "src/tokens/FT.sol";
+import {RT} from "src/tokens/RT.sol";
+import {GenesisMath} from "src/math/GenesisMath.sol";
+import {MetaVifi, USDC_TO_WAD} from "src/MetaVifi.sol";
 import {BaseCustomAccounting} from "@uniswap-hooks/src/base/BaseCustomAccounting.sol";
-import {SSAMMHook} from "./SSAMMHook.sol";
-import {IOracleGate} from "./interfaces/IOracleGate.sol";
-import {IRateSource} from "./interfaces/IRateSource.sol";
+import {SSAMMHook} from "src/hooks/SSAMMHook.sol";
+import {IOracleGate} from "src/interfaces/IOracleGate.sol";
+import {IRateSource} from "src/interfaces/IRateSource.sol";
 import {Errors} from "src/utils/Errors.sol";
 
 /// @notice Currency construction: deploys a currency's two

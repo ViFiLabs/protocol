@@ -4,12 +4,12 @@ pragma solidity 0.8.30;
 import {StdConstants} from "@forge-std/StdConstants.sol";
 import {stdToml} from "@forge-std/StdToml.sol";
 import {SafeCast} from "@openzeppelin/contracts/utils/math/SafeCast.sol";
-import {Addresses} from "src/Addresses.sol";
-import {ERC4626Adapter} from "src/ERC4626Adapter.sol";
-import {SUSDS_MAX_PREMIUM_BPS} from "src/SusdsAdapter.sol";
+import {Addresses} from "src/utils/Addresses.sol";
+import {ERC4626Adapter} from "src/ayc/ERC4626Adapter.sol";
+import {SUSDS_MAX_PREMIUM_BPS} from "src/ayc/SusdsAdapter.sol";
 import {MetaVifi} from "src/MetaVifi.sol";
-import {MetaVifiFloatStrategy} from "src/MetaVifiFloatStrategy.sol";
-import {SSAMMHook} from "src/SSAMMHook.sol";
+import {MetaVifiFloatStrategy} from "src/vault/MetaVifiFloatStrategy.sol";
+import {SSAMMHook} from "src/hooks/SSAMMHook.sol";
 import {ViFiFactory} from "src/ViFiFactory.sol";
 import {ViFiLens} from "src/ViFiLens.sol";
 import {ViFiRouter} from "src/ViFiRouter.sol";
@@ -21,7 +21,7 @@ import {IPoolManager} from "v4-core/src/interfaces/IPoolManager.sol";
 import {Hooks} from "v4-core/src/libraries/Hooks.sol";
 import {HookMiner} from "v4-periphery/test/shared/HookMiner.sol";
 
-import {OracleGate} from "src/OracleGate.sol";
+import {OracleGate} from "src/oracle/OracleGate.sol";
 import {IOracleGate} from "src/interfaces/IOracleGate.sol";
 import {IRateSource} from "src/interfaces/IRateSource.sol";
 import {DataTypes} from "src/utils/DataTypes.sol";
@@ -315,7 +315,7 @@ library Deploy {
     /// @notice The network config for `chainId`. A chain with none gets an empty one rather
     /// than a revert, so every dependency there is the operator's to supply.
     /// @dev THE ONE PLACE A CHAIN ID SELECTS A PROTOCOL ADDRESS; adding a network is one more
-    /// branch here and nothing else. The addresses are `src/Addresses.sol`'s evidence-carrying
+    /// branch here and nothing else. The addresses are `src/utils/Addresses.sol`'s evidence-carrying
     /// constants, only selected here. A zero field is not a gap: it is the dependency the
     /// network does not rent, which `resolve` then requires as an argument.
     /// @dev BASE SEPOLIA LEAVES USDC UNMAPPED ON PURPOSE, though Circle deploys it there: its

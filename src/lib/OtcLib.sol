@@ -5,7 +5,7 @@ import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {SafeERC20} from "@openzeppelin/contracts/token/ERC20/utils/SafeERC20.sol";
 import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
 import {CoreLib} from "src/lib/CoreLib.sol";
-import {GenesisMath} from "src/GenesisMath.sol";
+import {GenesisMath} from "src/math/GenesisMath.sol";
 import {IMetaVifi} from "src/interfaces/IMetaVifi.sol";
 import {MetaVifi, USDC_TO_WAD} from "src/MetaVifi.sol";
 

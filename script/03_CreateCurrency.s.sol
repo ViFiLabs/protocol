@@ -2,10 +2,10 @@
 pragma solidity 0.8.30;
 
 import {console} from "@forge-std/console.sol";
-import {Addresses} from "src/Addresses.sol";
+import {Addresses} from "src/utils/Addresses.sol";
 import {IRateSource} from "src/interfaces/IRateSource.sol";
 import {IOracleGate} from "src/interfaces/IOracleGate.sol";
-import {SSAMMHook} from "src/SSAMMHook.sol";
+import {SSAMMHook} from "src/hooks/SSAMMHook.sol";
 import {ViFiFactory} from "src/ViFiFactory.sol";
 import {Deploy} from "script/helpers/Deploy.sol";
 import {ScriptUtils} from "script/helpers/ScriptUtils.sol";

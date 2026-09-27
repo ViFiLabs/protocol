@@ -25,7 +25,7 @@ import {MetaVifi} from "src/MetaVifi.sol";
 ///   `yF` pool leg is readable only through the core's internal position
 ///   mark. Nothing consumes `wF` between events, so the lens publishes no
 ///   number the core itself does not keep.
-/// - `vFiatBalanceOf`: the vFiat is a real ERC-20 (`src/FT.sol`), so
+/// - `vFiatBalanceOf`: the vFiat is a real ERC-20 (`src/tokens/FT.sol`), so
 ///   `IERC20.balanceOf` is the read and needs no lens.
 /// - `currencyDelta`: the only deltas on `main` are v4's own, readable
 ///   through `poolManager.currencyDelta` (`src/ViFiRouter.sol:339`) and

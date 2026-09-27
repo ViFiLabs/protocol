@@ -2,14 +2,14 @@
 pragma solidity 0.8.30;
 
 import {ForkFixture} from "./ForkFixture.sol";
-import {Addresses} from "src/Addresses.sol";
+import {Addresses} from "src/utils/Addresses.sol";
 import {IRateSource} from "src/interfaces/IRateSource.sol";
-import {GenesisMath} from "src/GenesisMath.sol";
+import {GenesisMath} from "src/math/GenesisMath.sol";
 import {Vm} from "@forge-std/Vm.sol";
 import {MetaVifi, USDC_TO_WAD} from "src/MetaVifi.sol";
 import {ViFiFactory} from "src/ViFiFactory.sol";
 import {ViFiRouter} from "src/ViFiRouter.sol";
-import {SSAMMHook} from "src/SSAMMHook.sol";
+import {SSAMMHook} from "src/hooks/SSAMMHook.sol";
 import {IMetaVifi} from "src/interfaces/IMetaVifi.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";

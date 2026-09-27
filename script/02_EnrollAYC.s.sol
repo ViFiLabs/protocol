@@ -3,7 +3,7 @@ pragma solidity 0.8.30;
 
 import {Script} from "@forge-std/Script.sol";
 import {console} from "@forge-std/console.sol";
-import {ERC4626Adapter} from "src/ERC4626Adapter.sol";
+import {ERC4626Adapter} from "src/ayc/ERC4626Adapter.sol";
 import {MetaVifi} from "src/MetaVifi.sol";
 import {Deploy} from "script/helpers/Deploy.sol";
 

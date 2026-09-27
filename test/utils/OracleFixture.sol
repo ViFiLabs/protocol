@@ -3,8 +3,8 @@ pragma solidity 0.8.30;
 
 import {Test} from "@forge-std/Test.sol";
 import {AccessManager} from "@openzeppelin/contracts/access/manager/AccessManager.sol";
-import {OracleZk} from "src/OracleZk.sol";
-import {OracleGate} from "src/OracleGate.sol";
+import {OracleZk} from "src/oracle/OracleZk.sol";
+import {OracleGate} from "src/oracle/OracleGate.sol";
 import {DataTypes} from "src/utils/DataTypes.sol";
 import {Reclaim} from "@reclaim/Reclaim.sol";
 import {Claims} from "@reclaim/Claims.sol";

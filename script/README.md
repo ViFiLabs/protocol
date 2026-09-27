@@ -13,7 +13,7 @@ else; operator parameters come from `config.toml` and the currency files.
 
 Two kinds of address differ between chains, and each has one home.
 
-**The protocol's**, in `script/helpers/Deploy.sol`, over the constants in `src/Addresses.sol`
+**The protocol's**, in `script/helpers/Deploy.sol`, over the constants in `src/utils/Addresses.sol`
 (`docs/sepolia-recon.md` records how each was verified). `Deploy.networkConfig(chainId)` names the USDC,
 PoolManager, PositionManager and AYC vault a network rents, with zero where it rents none, and
 `Deploy.resolve` applies one rule to each argument a step takes:

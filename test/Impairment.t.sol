@@ -4,11 +4,11 @@ pragma solidity 0.8.30;
 import {ForkFixture} from "./ForkFixture.sol";
 import {BackingBound} from "./BackingBound.sol";
 import {MetaVifiHarness} from "./MetaVifiHarness.sol";
-import {Addresses} from "src/Addresses.sol";
+import {Addresses} from "src/utils/Addresses.sol";
 import {MetaVifi} from "src/MetaVifi.sol";
-import {ERC4626Adapter} from "src/ERC4626Adapter.sol";
+import {ERC4626Adapter} from "src/ayc/ERC4626Adapter.sol";
 import {ViFiFactory} from "src/ViFiFactory.sol";
-import {SSAMMHook} from "src/SSAMMHook.sol";
+import {SSAMMHook} from "src/hooks/SSAMMHook.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {IERC4626} from "@openzeppelin/contracts/interfaces/IERC4626.sol";
 import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
@@ -27,10 +27,10 @@ import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
 /// BELOW it are untouched and the stages above it are empty. The mutation that swaps `Q_U` and
 /// `C_U` in `markYield` is killed by `test_markYield_theFeesAreSpentBeforeThePurseIsTouched`.
 /// @dev THE VENUE IS THE MORPHO ERC-4626 VAULT, NOT sUSDS, AND THE CHOICE IS ABOUT HONESTY
-/// RATHER THAN CONVENIENCE. `SusdsAdapter._grossValueUSD` (`src/SusdsAdapter.sol:57`) prices the
+/// RATHER THAN CONVENIENCE. `SusdsAdapter._grossValueUSD` (`src/ayc/SusdsAdapter.sol:57`) prices the
 /// position through `PSM.previewSwapExactIn` -- a Sky oracle rate, which does not fall, so a
 /// falling sUSDS mark is close to an impossible state and reaching it would be the fabrication
-/// `CLAUDE.md` section 11 forbids. `ERC4626Adapter._grossValueUSD` (`src/ERC4626Adapter.sol:82`)
+/// `CLAUDE.md` section 11 forbids. `ERC4626Adapter._grossValueUSD` (`src/ayc/ERC4626Adapter.sol:82`)
 /// prices it through `vault.previewRedeem` -- a SHARE PRICE, `totalAssets/totalSupply`, and a
 /// lending vault's `totalAssets` genuinely falls when a Morpho Blue market it supplies takes bad
 /// debt. An ERC-4626 venue losing value is the expected failure mode the whole waterfall exists

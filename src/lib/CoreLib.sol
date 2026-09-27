@@ -9,8 +9,8 @@ import {TickMath} from "v4-core/src/libraries/TickMath.sol";
 import {StateLibrary} from "v4-core/src/libraries/StateLibrary.sol";
 import {LiquidityAmounts} from "v4-core/test/utils/LiquidityAmounts.sol";
 import {IPositionManager} from "v4-periphery/src/interfaces/IPositionManager.sol";
-import {BaseAYCAdapter} from "src/BaseAYCAdapter.sol";
-import {ExitMath} from "src/ExitMath.sol";
+import {BaseAYCAdapter} from "src/ayc/BaseAYCAdapter.sol";
+import {ExitMath} from "src/math/ExitMath.sol";
 import {MetaVifi, USDC_TO_WAD, ISsammHook} from "src/MetaVifi.sol";
 
 /// @notice The reads and two-line effects that `MetaVifi` and its delegatecalled libraries BOTH

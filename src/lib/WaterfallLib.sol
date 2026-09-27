@@ -3,7 +3,7 @@ pragma solidity 0.8.30;
 
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
-import {BaseAYCAdapter} from "src/BaseAYCAdapter.sol";
+import {BaseAYCAdapter} from "src/ayc/BaseAYCAdapter.sol";
 import {CoreLib} from "src/lib/CoreLib.sol";
 import {MetaVifi} from "src/MetaVifi.sol";
 

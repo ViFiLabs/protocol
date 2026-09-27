@@ -26,15 +26,20 @@
 
 ### 1. Directory taxonomy under `src/`
 
-Organize contracts into "context" folders. Root holds top-level deployable contracts; everything else is categorized:
+The core deployables sit at the `src/` root; everything else is grouped by domain. Each deployable is still paired with its own `<Contract>Storage.sol` base where the pattern (section 2) applies:
 
 | Folder | Holds |
 |--------|-------|
-| `src/` (root) | Top-level deployable / core contracts (vaults, escrow, tokens), each paired with its own `<Contract>Storage.sol` base (section 2). |
-| `src/base/` | First-party abstract base contracts shared through inheritance. |
+| `src/` (root) | The core deployables that drive the protocol lifecycle: `MetaVifi` (the core ledger), `ViFiFactory`, `ViFiRouter`, `VifiGovernance`, `ViFiLens` + `ViFiLensStorage`. |
+| `src/hooks/` | Uniswap v4 hook contracts (`SSAMMHook`). |
+| `src/tokens/` | Token implementations (`FT`, `RT`) and first-party abstract base contracts shared through inheritance (e.g. `SplitLeg`). |
+| `src/math/` | Pure/stateless first-party math libraries (`ExitMath`, `GenesisMath`, `SsammMath`). |
+| `src/lib/` | Domain logic libraries: those linked into `MetaVifi` (`AirlockLib`, `CoreLib`, `OtcLib`, `TerminationLib`, `WaterfallLib`) and the proof parsing `OracleZk` uses (`ReclaimProofUtils`). |
+| `src/ayc/` | AYC adapter contracts (`BaseAYCAdapter`, `ERC4626Adapter`, `SusdsAdapter`). |
+| `src/vault/` | Vault / strategy contracts (`MetaVifiFloatStrategy`). |
+| `src/oracle/` | Rate-source / oracle contracts, each with its storage base (`OracleGate` + `OracleGateStorage`, `OracleZk` + `OracleZkStorage`). |
 | `src/interfaces/` | `I`-prefixed external interfaces. Nest third-party interfaces in a subfolder (e.g. `src/interfaces/stableswap/`). |
-| `src/tokens/` | Token implementations. |
-| `src/utils/` | Shared libraries and helpers (`Errors.sol`, `DataTypes.sol`, oracle / math / util libraries). |
+| `src/utils/` | Shared libraries and helpers (`Errors.sol`, `DataTypes.sol`, `Addresses.sol`). |
 | `src/mocks/` | Testnet-only stand-ins. Self-label them as non-mainnet in a header comment. |
 
 ---

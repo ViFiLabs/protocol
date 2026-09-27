@@ -3,7 +3,7 @@ pragma solidity 0.8.30;
 
 import {ReentrancyGuard} from "@openzeppelin/contracts/utils/ReentrancyGuard.sol";
 import {Reclaim} from "@reclaim/Reclaim.sol";
-import {OracleZkStorage} from "src/OracleZkStorage.sol";
+import {OracleZkStorage} from "src/oracle/OracleZkStorage.sol";
 import {IMetaVifi} from "src/interfaces/IMetaVifi.sol";
 import {IOracleZk} from "src/interfaces/IOracleZk.sol";
 import {IOracleGate} from "src/interfaces/IOracleGate.sol";

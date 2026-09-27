@@ -2,7 +2,7 @@
 pragma solidity 0.8.30;
 
 import {Test} from "@forge-std/Test.sol";
-import {GenesisMath} from "src/GenesisMath.sol";
+import {GenesisMath} from "src/math/GenesisMath.sol";
 
 /// @notice CM section 5.8 Example 5 is the acceptance test: canon states the expected
 /// construction, so this suite checks our arithmetic against the document that defines it.

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Differential reference for src/ExitMath.sol.
+"""Differential reference for src/math/ExitMath.sol.
 
 Solves canon's Definition 7 by root-finding the SPLIT IDENTITY directly rather than
 evaluating the closed-form quadratic root. This is deliberate, and the same discipline
