@@ -54,6 +54,20 @@ contract UniversalRouterTest is ForkFixture {
         uint128 amountOutMinimum;
     }
 
+    /// @notice The deployed router's `IV4Router.ExactOutputParams`, declared locally for the same
+    /// reason as `ExactInputParams`: the vendored struct gained `minHopPriceX36` after the Base
+    /// Universal Router was deployed.
+    struct ExactOutputParams {
+        V4Currency currencyOut;
+        PathKey[] path;
+        uint128 amountOut;
+        uint128 amountInMaximum;
+    }
+
+    /// @dev The exact outputs the exact-out tests ask for: 500k cNGN (6 dp), and 100 USDC.
+    uint256 internal constant CNGN_OUT = 500_000e6;
+    uint256 internal constant USDC_OUT = 100e6;
+
     /// @dev The balances and books `_assertTrade` compares against, read before the trade.
     struct TradeSnapshot {
         address[] tokens;
@@ -185,9 +199,26 @@ contract UniversalRouterTest is ForkFixture {
         assertLe(usdcOut, USDC_IN, "a round trip pays no profit");
     }
 
+    /// @notice Exact-out through the VARQ pool (D120-D126): the stock V4Quoter's exact-out quote is
+    /// what execution charges, to the wei, in both directions, and the output is exact. Each hop of
+    /// an exact-out path names its INPUT and the path is walked from the output end.
+    function test_quoterMatchesExecutionExactOut() public {
+        (PathKey[] memory path, V4Currency cIn, V4Currency cOut) = _forwardOut();
+        uint256 quotedFwd = _quoteOut(cOut, path, CNGN_OUT);
+        assertGt(quotedFwd, 0, "not vacuous");
+        uint256 paidFwd = _tradeOut(cIn, path, cOut, CNGN_OUT, quotedFwd);
+        assertEq(paidFwd, quotedFwd, "forward: quote == execution");
+
+        (path, cIn, cOut) = _reverseOut();
+        uint256 quotedRev = _quoteOut(cOut, path, USDC_OUT);
+        assertGt(quotedRev, 0, "not vacuous");
+        uint256 paidRev = _tradeOut(cIn, path, cOut, USDC_OUT, quotedRev);
+        assertEq(paidRev, quotedRev, "reverse: quote == execution");
+    }
+
     /// @notice D110 as amended 2026-09-27: with every idle dollar in the AYC venue, a USDC exit
     /// through the stock router draws the venue, and V4Quoter, which runs the same path, still
-    /// quotes it to the wei.
+    /// quotes it to the wei, exact-in and exact-out.
     function test_quoterMatchesExecutionWhenTheVenuePays() public {
         uint256 cngnIn = _buyCngn();
         core.deployIdle(IERC20(Addresses.USDC).balanceOf(address(core)));
@@ -200,6 +231,59 @@ contract UniversalRouterTest is ForkFixture {
         assertGt(usdcOut, 0, "not vacuous");
         assertEq(usdcOut, quotedIn, "exact-in: quote == execution");
         assertLt(core.aycValue(), venueBefore, "and the venue paid it");
+
+        venueBefore = core.aycValue();
+        (path, cIn, cOut) = _reverseOut();
+        uint256 quotedOut = _quoteOut(cOut, path, USDC_OUT);
+        uint256 paid = _tradeOut(cIn, path, cOut, USDC_OUT, quotedOut);
+        assertEq(paid, quotedOut, "exact-out: quote == execution");
+        assertLt(core.aycValue(), venueBefore, "and the venue paid it");
+    }
+
+    /// @notice One `SWAP_EXACT_OUT` from alice through the stock router, USDC to exactly `CNGN_OUT`
+    /// cNGN, with `amountInMaximum` set to the quote: the swap pays alice exactly the output, takes
+    /// exactly the quote, leaves every bystander where it was, and the only FT the core gains is
+    /// what `Z_F` books (D120).
+    function test_swapExactOutThroughTheUniversalRouter() public {
+        (PathKey[] memory path, V4Currency cIn, V4Currency cOut) = _forwardOut();
+        uint256 quoted = _quoteOut(cOut, path, CNGN_OUT);
+        address[] memory tokens = _tokens();
+        address[] memory bystanders = _bystanders();
+        uint256[] memory held = _balances(tokens, bystanders);
+        uint256 coreFt = IERC20(tokens[2]).balanceOf(address(core));
+        uint256 zF = core.currency(id).zF;
+        uint256 cngnBefore = IERC20(Addresses.CNGN).balanceOf(alice);
+
+        uint256 paid = _tradeOut(cIn, path, cOut, CNGN_OUT, quoted);
+
+        assertEq(paid, quoted, "alice paid the quote");
+        assertEq(IERC20(Addresses.CNGN).balanceOf(alice) - cngnBefore, CNGN_OUT, "and got exactly the output");
+        uint256[] memory after_ = _balances(tokens, bystanders);
+        for (uint256 i = 0; i < held.length; i++) {
+            assertEq(after_[i], held[i], "a bystander's balance moved");
+        }
+        assertEq(
+            IERC20(tokens[2]).balanceOf(address(core)) - coreFt, core.currency(id).zF - zF, "the core's FT is Z_F's"
+        );
+
+        // One unit less than the quote cannot buy the output: the router's `amountInMaximum` refuses.
+        (path, cIn, cOut) = _forwardOut();
+        uint256 quotedAgain = _quoteOut(cOut, path, CNGN_OUT);
+        vm.expectRevert();
+        _executeOut(cIn, path, cOut, CNGN_OUT, quotedAgain - 1);
+    }
+
+    function test_expansionExactOut_gas() public {
+        (PathKey[] memory path, V4Currency cIn, V4Currency cOut) = _forwardOut();
+        _executeOut(cIn, path, cOut, CNGN_OUT, type(uint128).max);
+        vm.snapshotGasLastCall("UR usdc to exact cNGN");
+    }
+
+    function test_contractionExactOut_gas() public {
+        _buyCngn();
+        (PathKey[] memory path, V4Currency cIn, V4Currency cOut) = _reverseOut();
+        _executeOut(cIn, path, cOut, USDC_OUT, type(uint128).max);
+        vm.snapshotGasLastCall("UR cNGN to exact usdc");
     }
 
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
@@ -280,6 +364,63 @@ contract UniversalRouterTest is ForkFixture {
     function _buyCngn() internal returns (uint256) {
         (V4Currency cIn, PathKey[] memory path, V4Currency cOut) = _forward();
         return _trade(cIn, path, cOut, USDC_IN, 0, false);
+    }
+
+    /// @dev USDC to exact cNGN: from the output end, the ssAMM takes FT, then the VARQ pool takes USDC.
+    function _forwardOut() internal view returns (PathKey[] memory path, V4Currency cIn, V4Currency cOut) {
+        MetaVifi.Currency memory c = core.currency(id);
+        path = new PathKey[](2);
+        path[0] = _hop(Addresses.USDC, c.varqKey);
+        path[1] = _hop(address(c.ft), c.ssammKey);
+        (cIn, cOut) = (V4Currency.wrap(Addresses.USDC), V4Currency.wrap(Addresses.CNGN));
+    }
+
+    /// @dev cNGN to exact USDC: from the output end, the VARQ pool takes FT, then the ssAMM takes cNGN.
+    function _reverseOut() internal view returns (PathKey[] memory path, V4Currency cIn, V4Currency cOut) {
+        MetaVifi.Currency memory c = core.currency(id);
+        path = new PathKey[](2);
+        path[0] = _hop(Addresses.CNGN, c.ssammKey);
+        path[1] = _hop(address(c.ft), c.varqKey);
+        (cIn, cOut) = (V4Currency.wrap(Addresses.CNGN), V4Currency.wrap(Addresses.USDC));
+    }
+
+    function _quoteOut(V4Currency cOut, PathKey[] memory path, uint256 amountOut) internal returns (uint256 amountIn) {
+        (amountIn,) = QUOTER.quoteExactOutput(
+            IV4Quoter.QuoteExactParams({exactCurrency: cOut, path: path, exactAmount: uint128(amountOut)})
+        );
+    }
+
+    /// @dev One exact-out `V4_SWAP` from alice, returning what she paid; asserts she got `amountOut`.
+    function _tradeOut(V4Currency cIn, PathKey[] memory path, V4Currency cOut, uint256 amountOut, uint256 maxIn)
+        internal
+        returns (uint256 paid)
+    {
+        uint256 inBefore = IERC20(V4Currency.unwrap(cIn)).balanceOf(alice);
+        uint256 outBefore = IERC20(V4Currency.unwrap(cOut)).balanceOf(alice);
+        _executeOut(cIn, path, cOut, amountOut, maxIn);
+        assertEq(IERC20(V4Currency.unwrap(cOut)).balanceOf(alice) - outBefore, amountOut, "exact output");
+        paid = inBefore - IERC20(V4Currency.unwrap(cIn)).balanceOf(alice);
+    }
+
+    /// @dev `[SWAP_EXACT_OUT, SETTLE_ALL, TAKE_ALL]`: the swap runs first, then alice pays at most
+    /// `maxIn` and takes exactly `amountOut`.
+    function _executeOut(V4Currency cIn, PathKey[] memory path, V4Currency cOut, uint256 amountOut, uint256 maxIn)
+        internal
+    {
+        bytes[] memory params = new bytes[](3);
+        params[0] = abi.encode(
+            ExactOutputParams({
+                currencyOut: cOut, path: path, amountOut: uint128(amountOut), amountInMaximum: uint128(maxIn)
+            })
+        );
+        params[1] = abi.encode(cIn, maxIn);
+        params[2] = abi.encode(cOut, amountOut);
+        bytes memory actions =
+            abi.encodePacked(uint8(Actions.SWAP_EXACT_OUT), uint8(Actions.SETTLE_ALL), uint8(Actions.TAKE_ALL));
+        bytes[] memory inputs = new bytes[](1);
+        inputs[0] = abi.encode(actions, params);
+        vm.prank(alice);
+        UR.execute(abi.encodePacked(V4_SWAP), inputs, block.timestamp);
     }
 
     /// @dev One `V4_SWAP` from alice, returning what she received.
