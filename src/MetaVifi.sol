@@ -419,11 +419,6 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
     error OtcPremiumTooLarge(uint256 premiumLimit);
     /// @notice `setOtcFloors` was passed a retention share above the compiled ceiling.
     error OtcFloorTooHigh(uint256 floor, uint256 max);
-    /// @notice The post-operation floor invariant: an OTC fill that would have taken `Z_F` or the
-    /// R book below its floor must not route. The pre-check is what normally keeps this from
-    /// firing; it is asserted again at the end because canon pins the no-breach as an invariant
-    /// rather than a precondition.
-    error OtcFloorsViolated(bytes32 ccy);
     /// @notice An OTC fill minted or burned fiat. The fill books rows and moves no tokens, so the
     /// supply must come out where it went in.
     error OtcFiatLocationInvariantViolated(bytes32 ccy);

@@ -77,8 +77,6 @@ library OtcLib {
     struct ForwardFillLocals {
         uint256 p;
         uint256 filled;
-        uint256 floorZFL;
-        uint256 floorZRL;
         uint256 fee;
         uint256 alphaShare;
         uint256 betaShare;
@@ -90,8 +88,6 @@ library OtcLib {
     struct ReverseFillLocals {
         uint256 p;
         uint256 filled;
-        uint256 floorZFL;
-        uint256 floorZRL;
         uint256 fee;
         uint256 alphaShare;
         uint256 betaShare;
@@ -106,7 +102,12 @@ library OtcLib {
     /// only helps when the FMR gives them more fiat per USD than `P_R`: `FMR > P_R`. Equality does
     /// not fill, which is canon's ruling rather than a rounding tie-break.
     /// @dev A ZERO RETURN IS A FALL-THROUGH, NOT A REFUSAL: no premium set, trigger not crossed,
-    /// book at its floor, or nothing fillable. Every one of those is the normal path's business.
+    /// a book already at or below its floor, or nothing fillable. Every one of those is the normal
+    /// path's business.
+    /// @dev THE FLOORS BIND AS A PRECONDITION AND A CAP, NEVER AS A REVERT. A book already below its
+    /// floor does not route, and a healthy `Z_F` is sold down only to its floor: the cap holds one
+    /// raw USDC unit's worth of fiat back, which covers the fee's rounding, so the fill cannot cross
+    /// it. `Z_R` does not move in a fill.
     /// @dev IT MOVES NO TOKENS. It books the row and returns `(filled, ftOut)`; the core collects
     /// the whole input through its caller's callback and delivers the whole output once, so the
     /// fiat leg leaves at the core's single transfer.
@@ -166,8 +167,9 @@ library OtcLib {
             f.p = c.rateSource.rate() + o.premiumLimit;
             if (f.p <= CoreLib.pR(c)) return (0, 0);
 
-            (f.floorZFL, f.floorZRL) = _floors(c, o);
-            uint256 backed = c.zF > f.floorZFL ? c.zF - f.floorZFL : 0;
+            (uint256 floorZFL, uint256 floorZRL) = _floors(c, o);
+            if (c.zF < floorZFL || c.zR < floorZRL) return (0, 0);
+            uint256 backed = c.zF - floorZFL;
             // One raw USDC unit's worth of fiat is held back: the fee's own floor leaves a residue of
             // up to one raw unit, which multiplies through `p` and could land the leg past the floor.
             uint256 slack = f.p / 1e6;
@@ -183,9 +185,9 @@ library OtcLib {
         return (f.filled, f.ftOut);
     }
 
-    /// @dev `_tryForward`'s post-`filled` half: the fee split, the four ledger writes, the supply
-    /// check and the floor check. Split out so `_tryForward`'s frame is only the trigger and the cap,
-    /// and this one carries its operands in a `ForwardFillLocals` rather than on the stack.
+    /// @dev `_tryForward`'s post-`filled` half: the fee split, the four ledger writes and the supply
+    /// check. Split out so `_tryForward`'s frame is only the trigger and the cap, and this one
+    /// carries its operands in a `ForwardFillLocals` rather than on the stack.
     function _bookForward(
         MetaVifi.Currency storage c,
         mapping(bytes32 => uint256) storage rentPerShare,
@@ -204,7 +206,6 @@ library OtcLib {
         CoreLib.accrueRent(rentPerShare, ccy, f.betaShare, f.shareSupply);
 
         _assertSupplyUnchanged(c, ccy, supplyBefore);
-        if (c.zF < f.floorZFL || c.zR < f.floorZRL) revert MetaVifi.OtcFloorsViolated(ccy);
     }
 
     /// @notice The branch `contraction` takes first: fill as much of a fiat-in request through the
@@ -213,6 +214,9 @@ library OtcLib {
     /// @dev IT MOVES NO TOKENS. The core collects the fiat through its caller's callback and pays
     /// the USD leg with the rest of the payout, idle first and the AYC venue for any shortfall
     /// (D110, amended 2026-09-27). This books the row.
+    /// @dev A BOOK ALREADY BELOW ITS FLOOR DOES NOT ROUTE, as on the forward branch; the rest is a
+    /// fall-through there too. A fill only raises `Z_F` and leaves `Z_R` where it was, so it cannot
+    /// take a healthy book below either floor.
     function tryReverse(
         mapping(bytes32 => IMetaVifi.OtcState) storage otcOf,
         mapping(bytes32 => uint256) storage rentPerShare,
@@ -266,7 +270,8 @@ library OtcLib {
             f.p = c.rateSource.rate() + o.premiumLimit;
             if (f.p >= CoreLib.pR(c)) return (0, 0);
 
-            (f.floorZFL, f.floorZRL) = _floors(c, o);
+            (uint256 floorZFL, uint256 floorZRL) = _floors(c, o);
+            if (c.zF < floorZFL || c.zR < floorZRL) return (0, 0);
             // `x <= p*hU`: the Hub pays the gross, so its cash is the bound.
             uint256 cap = Math.mulDiv(f.p, c.hU, 1e6);
             f.filled = fiatIn < cap ? fiatIn : cap;
@@ -278,8 +283,8 @@ library OtcLib {
         return (f.filled, f.usdcOut);
     }
 
-    /// @dev `_tryReverse`'s post-`filled` half: the gross and fee, the four ledger writes, the supply
-    /// check and the floor check. Split out for the reason `_bookForward` is.
+    /// @dev `_tryReverse`'s post-`filled` half: the gross and fee, the four ledger writes and the
+    /// supply check. Split out for the reason `_bookForward` is.
     function _bookReverse(
         MetaVifi.Currency storage c,
         mapping(bytes32 => uint256) storage rentPerShare,
@@ -299,7 +304,6 @@ library OtcLib {
         CoreLib.accrueRent(rentPerShare, ccy, f.betaShare, f.shareSupply);
 
         _assertSupplyUnchanged(c, ccy, supplyBefore);
-        if (c.zF < f.floorZFL || c.zR < f.floorZRL) revert MetaVifi.OtcFloorsViolated(ccy);
     }
 
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
