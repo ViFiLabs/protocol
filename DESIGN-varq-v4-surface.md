@@ -3,25 +3,31 @@
 *Extends [`DESIGN.md`](DESIGN.md), [`DESIGN-termination.md`](DESIGN-termination.md) and
 [`DESIGN-createCurrency.md`](DESIGN-createCurrency.md). Decisions continue at D104. Rulings were
 made on 23–24 September 2026 against `main`, and reconciled with `main` at `f93f5a1` (after #177
-OTC and #181 termination). Parts 2 to 4 of 6 (recut from #214) record D104 in its interim form,
-D105, D106 in its stub form, and D108 to D119, with a note on D126. The later parts add the rest.*
+OTC and #181 termination). Parts 2 to 5 of 6 (recut from #214) record D104 to D119, D106 in its
+stub form, with a note on D126. Part 6 adds exact-out.*
 
 ## Why
+
+A USDC → cNGN trade is two conversions and only one is a pool. Hop two is the ssAMM, a v4 pool
+any router can walk. Hop one is `MetaVifi.expansion`. The VARQ pool (D107) makes hop one a v4 pool
+too, so the whole route is a two-hop path in one unlock that an unmodified Universal Router can
+walk, and no ViFi router is needed.
 
 Every PoolManager touch that is not a swap (genesis, depth, realization, termination) moves behind
 one lock opener, so the core never unlocks. The core holds its vpAMM position on the PoolManager
 directly, and the vpAMM gets a door so that the core's position is the pool's only liquidity.
 Guarantor liquidity takes the same lock opener, and exits through canon's commitment lock.
 `expansion` and `contraction` become permissionless: the core swaps the vpAMM itself inside its
-caller's lock and asks the caller to pay through a callback, so the router is one caller among any.
+caller's lock and asks the caller to pay through a callback. The VARQ hook is that caller for a
+pool swap.
 
 ## The shape
 
 ```
-Swaps     EOA → ViFiRouter ──unlock──▶ PoolManager
-                                    ├─ MetaVifi.expansion / contraction → swap(vpAMM) as the core,
-                                    │    paid by ViFiRouter.varqCallback
-                                    └─ swap(ssAMM)  → ssAMMHook.beforeSwap
+Swaps     EOA → UniversalRouter ──unlock──▶ PoolManager
+                                    ├─ swap(VARQ pool)  → VARQHook.beforeSwap → MetaVifi.expansion / contraction
+                                    │                        └─ swap(vpAMM) as the core, paid by VARQHook.varqCallback
+                                    └─ swap(ssAMM pool) → ssAMMHook.beforeSwap
 Everything else   Safe / anyone → VifiKeeper ──unlock──▶ PoolManager ─▶ VifiKeeper.unlockCallback
                                     ├─ ViFiFactory.createCurrency → MetaVifi.registerCurrency,
                                     │    then MetaVifi.addLiquidity (the genesis seed)
@@ -33,11 +39,10 @@ Everything else   Safe / anyone → VifiKeeper ──unlock──▶ PoolManager
 
 ## Decisions
 
-**D104 — Two lock openers, and only two (interim).** VifiKeeper opens the lock for everything that
-is not a swap. Swap locks stay with ViFiRouter, or any other caller of the core's permissionless
-doors (D105), until the VARQ pool lands in part 5, when the Universal Router takes them over.
-MetaVifi and every ViFi hook assume a lock is already open; none of them calls
-`PoolManager.unlock` or implements `unlockCallback`. No function has an "InLock" twin.
+**D104 — Two lock openers, and only two.** The Universal Router opens locks for swaps, and
+VifiKeeper opens them for everything else. MetaVifi and every ViFi hook assume a lock is already
+open; none of them calls `PoolManager.unlock` or implements `unlockCallback`. No function has an
+"InLock" twin.
 *Amended 2026-09-28:* `expansion` and `contraction` require an open lock and check it first, with
 v4's `TransientStateLibrary.isUnlocked` (reverting `NotInLock`), even on a path that touches no
 pool. Any open lock satisfies the check, so a router composes the swap into its own route. OTC is
@@ -47,9 +52,9 @@ an internal path of the two swaps, not a lock-free door for outside callers.
 v4's signed `amountSpecified` (negative for exact-in, positive for exact-out) and a `recipient`.
 The core names what it is owed and asks for it through `IVARQCallback.varqCallback` on
 `msg.sender`, then checks its own balance rose by that much (the v3 swap-callback pattern). v4
-cannot debit another address's balance, so the caller pays the core directly. The guards keep a
-callback from raising the core's balance through another door and paying with it. *Amended
-2026-09-28* (PR #226 audit, finding 1):
+cannot debit another address's balance, so the caller translates to v4 balances, not the core.
+The guards keep a callback from raising the core's balance through another door and paying with
+it. *Amended 2026-09-28* (PR #226 audit, finding 1):
 
 - **An open lock.** Both doors revert `NotInLock` unless the PoolManager is unlocked (D104),
   including a call the OTC branch fills whole (D119) and a dust contraction (`optR == 0`, the
@@ -73,13 +78,37 @@ callback from raising the core's balance through another door and paying with it
   either moves no token (`pushToHub`, `pullFromHub`, `deployHubToHeadroom`, the setters) or only
   lowers the core's USDC (`deployIdle`).
 
-The core takes no min-out argument; the caller's route carries it. Every
+The core takes no min-out argument; the caller's route carries it (the Universal Router's
+`amountOutMinimum` for a pool swap). Every
 call that runs the VARQ leg emits canon's `Expansion` or `Contraction` (tech-spec section 4) for
 that leg alone; an OTC fill emits `OtcFilled`. `onlyRouter`, `setRouter` and `router` are deleted.
 
 **D106 — Exact-out ships as a stub.** Both exact-out directions (`amountSpecified > 0`) revert
 `VARQLib.ExactOutNotImplemented()` before any effect. Exact-in is today's maths unchanged. Part 6
-replaces the stub with the maths team's derivations (D120-D126).
+replaces the stub with the maths team's derivations (D120-D126). An exact-out swap through the
+VARQ pool reaches the same stub, which v4 re-throws inside `WrappedError`.
+
+**D107 — The VARQ pool.** One `VARQHook` per currency, mined and bound at genesis like
+`ssAMMHook`: a USDC/FT pool, fee 0 (γ is charged inside expansion and contraction), with no
+liquidity (`beforeAddLiquidity` reverts). `beforeSwap`, with `BEFORE_SWAP_RETURNS_DELTA`, runs
+`MetaVifi.expansion` for USDC in and `MetaVifi.contraction` for FT in, then returns the whole trade
+as its delta, so v4 swaps nothing against the empty pool. The hook never unlocks (D104): inside
+`varqCallback` it takes the core's input out of the PoolManager to the core, and it settles the
+core's output into the PoolManager, so it ends every swap with no balance and no open delta. It
+emits OpenZeppelin's `HookSwap` with the real amounts, since the PoolManager's `Swap` event reports
+zero for a hook-priced pool. The factory opens the pool as `Currency.varqKey` (appended last) and
+binds the hook's currency id; only the core's bound factory may initialize a key naming the hook,
+and the hook binds the first key and refuses any other. The factory refuses a hook built for
+another core or another USDC, and `registerCurrency` checks the key (`AirlockLib.checkKeys`) as it
+checks the other two.
+
+*Swap-first limitation.* The hook takes the swap's input out of the PoolManager inside
+`beforeSwap`, before a swap-first router settles it, so a swap-first plan relies on the PoolManager
+already holding that much of the input token. For USDC that is ample. For FT it is only the vpAMM's
+`Y_F` plus the ssAMM's FT, so a direct FT to USDC swap larger than that reverts. A plan that pays
+the input first (`SETTLE` by its explicit amount ahead of the swap, not `SETTLE_ALL` after it)
+always works. The two-hop cNGN to USDC route is unaffected: its FT is the ssAMM hop's output,
+already a PoolManager credit.
 
 **D108 — The vpAMM door.** One `vpAMMHook`, a singleton: it holds no per-pool state beyond the
 immutable core. `beforeInitialize` reverts unless the sender is the core's bound factory, so no
@@ -142,8 +171,8 @@ it only from the bound keeper, and `VifiKeeper.enforceTermination` opens a fresh
 call. `PoolManager.unlock` refuses to open inside another lock, so nothing can swap before the θ
 read in the same lock. A swap in an earlier lock of the same transaction still moves the read;
 that residual of #189 is open. With the vpAMM door, outsiders cannot swap the vpAMM directly, but
-an expansion or contraction still moves it (the core swaps it on the caller's behalf); the fresh
-keeper lock is what keeps a θ read from following that swap in the same lock.
+a VARQ swap still moves it (the core swaps it on the swapper's behalf); the fresh keeper lock is
+what keeps a θ read from following that swap in the same lock.
 `realizeForLoss` and `markYield` take the same route: they can run the raise, which unwinds depth
 and prices the collateral door off live reserves, so the core admits them only from the bound
 keeper, and `VifiKeeper.realizeForLoss` and `VifiKeeper.markYield` stay permissionless behind a
@@ -186,6 +215,13 @@ mechanism-mechanics/varq.md `:213` ("remainder to the vpAMM"); architecture-map 
 unfilled remainder" is amended in a companion specs PR. `OtcLib` stops moving tokens: the core
 collects the whole input through the callback and delivers the whole output once, and the fill's
 own P step narrows to "fiat supply unchanged".
+
+The parked-book floors bound only the book a fill drains (canon otc.md section 5.3; ruled 27
+September, docs#152), and a floor never reverts a swap. A forward fill sells `Z_F`, so its cap sells
+`Z_F` down to `floorZF x genesis Z_F` and no further, and a `Z_F` at or under that level fills nothing
+and falls through to the VARQ path. A reverse fill only raises `Z_F`, so no floor blocks it and the
+Hub's cash is its one cap. Neither fill moves `Z_R`, and its floor's level is `floorZR x genesis
+Z_R = 0` at canon's genesis, so that dial is recorded but cannot bind. `OtcFloorsViolated` is removed.
 
 **D126 — Where the code lives (note).** `MetaVifi` keeps `expansion`'s mint and swap, and the
 contraction's payout and P step (the payout needs `_fund` and `aU`). The vpAMM legs, the payment
