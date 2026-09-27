@@ -175,14 +175,14 @@ Many currencies, one oracle pair per chain: every currency on a chain is admitte
 Reclaim proofs for all of them. Each currency's oracle values live in its own
 `config/<currency>.config.toml` `[zk_oracle]` table, and each key there carries a comment with its
 meaning and allowed range. KES, BRL and TTD have oracle-only files until their VFEs are configured.
-The off-chain feeder that creates Reclaim proofs is outside this runbook.
+The off-chain feeder (`vifi-oraclezk-feeder`) creates the Reclaim proofs and submits them.
 
 ```
 make deploy-oracle-simulate   CORE=<MetaVifi> CHAIN_ID=84532
 make deploy-oracle            CORE=<MetaVifi> CHAIN_ID=84532
 make register-oracle-simulate ORACLE_GATE=<OracleGate> CURRENCY=ngn CHAIN_ID=84532
 make register-oracle          ORACLE_GATE=<OracleGate> CURRENCY=ngn CHAIN_ID=84532
-# later, once the feeder's request JSON is in the currency file:
+# once each currency's feeder request is in its file (the shipped files carry them):
 make bind-oracle-source-simulate ORACLE_GATE=<OracleGate> CURRENCY=ngn CHAIN_ID=84532
 make bind-oracle-source          ORACLE_GATE=<OracleGate> CURRENCY=ngn CHAIN_ID=84532
 ```
@@ -193,11 +193,13 @@ make bind-oracle-source          ORACLE_GATE=<OracleGate> CURRENCY=ngn CHAIN_ID=
 - `register-oracle` admits a currency at its `genesis_rate` with its guard, once. The genesis rate
   is a governance decision, so it needs no proof and no request JSON. Only this call is needed
   before step 4.
-- `bind-oracle-source` binds the proof source once the feeder exists: the chain's official Reclaim
-  verifier, `trusted_url_prefix`, and the hash of `request_parameters`. Paste the feeder's exact
-  request JSON into that key first; an empty one is refused (`request_parameters empty`). The hash
-  is bound for good, so a change of one space is a different source. Until this call, `OracleZk`
-  refuses every publish for the currency and the gate holds the genesis rate.
+- `bind-oracle-source` binds the proof source: the chain's official Reclaim verifier,
+  `trusted_url_prefix`, and the hash of `request_parameters`. Only a proof of that exact request can
+  publish, so nobody can prove a different number from the same site. Each currency file carries
+  the feeder's fixed request, printed by its `print-request-params.js`; a change of one space is a
+  different request. Until this call, `OracleZk` refuses every publish for the currency and the gate
+  holds the genesis rate. When a bank changes its API, update the feeder's request, paste the new
+  line, and run `bind-oracle-source` again to replace the source.
 
 Both per-currency targets are immediate Curator calls (see Prerequisites), and the gate refuses
 any other caller in simulation. The core reads the gate through `IRateSource`: `rate(id)` is the
@@ -320,7 +322,7 @@ nothing else is rewired.
 
 3. **Admit it to the chain's oracle gate** with `register-oracle` (step 3a) and the currency's TOML.
    The chain's gate already exists after the first currency; do not run `deploy-oracle` again.
-   Run `bind-oracle-source` for it once the feeder's request JSON is in the file.
+   Then run `bind-oracle-source` for it with the feeder's request in the file.
 
 4. **Create the currency**, step 4, with `CURRENCY=cop`.
 
@@ -397,7 +399,7 @@ per-currency contracts (rwaFiat, oracle, rate source, hook, FT, RT). It is an in
 | `config/ngn.config.toml` | `[currency]` `issuer`, `theta_min`, `genesis`, `fee`, `ssamm`, `vpamm` | step 4 | the currency, the same on every chain |
 | `config/ngn.config.toml` | `[currency.rwaFiat]` `name`, `symbol`, `decimals` | steps 0, 0b | the rwaFiat leg's metadata, for the testnet mock deploy |
 | `config/ngn.config.toml` | `[currency.<chainId>]` `rwa`, `premium` | steps 0, 0b, 4 | fiat leg and premium for each chain |
-| `config/<CURRENCY>.config.toml` | `[zk_oracle]` `trusted_url_prefix`, `request_parameters`, `genesis_rate`, `band_bps`, `move_budget_bps`, `tau_o`, `tau_m`, `tau_stale` | step 3a | genesis rate and gate policy (`register-oracle`); the permanent proof source (`bind-oracle-source`) |
+| `config/<CURRENCY>.config.toml` | `[zk_oracle]` `trusted_url_prefix`, `request_parameters`, `genesis_rate`, `band_bps`, `move_budget_bps`, `tau_o`, `tau_m`, `tau_stale` | step 3a | genesis rate and gate policy (`register-oracle`); the proof source (`bind-oracle-source`, which the Curator can rerun) |
 | `Makefile` | `ORACLE_GATE` | steps 3a and 4 | the chain's gate, which `deploy-oracle` prints, for `register-oracle`, `bind-oracle-source`, and `create-currency` |
 | `.env` | `RPC_BASE`, `RPC_BASE_SEPOLIA`, `PASSWORD` | recipes | infra and secrets only |
 
