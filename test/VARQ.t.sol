@@ -581,6 +581,56 @@ contract VARQTest is ForkFixture {
         assertEq(_vpammPrice(), vpammBefore, "the vpAMM was not swapped");
     }
 
+    /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
+    /*                   OTC floors, exact-in                     */
+    /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
+
+    /// @dev The `Z_F` floor level, `floorZF x genesis Z_F`.
+    function _floorZFLevel() internal view returns (uint256) {
+        MetaVifi.Currency memory c = core.currency(id);
+        uint256 genesisZF = GenesisMath.construct(c.provision * USDC_TO_WAD, c.genesisOr, c.premium, c.buffer).zF;
+        return Math.mulDiv(core.otc(id).floorZF, genesisZF, 1e18);
+    }
+
+    /// @dev Sells `Z_F` down by an OTC fill, then sets the `Z_F` floor at the whole genesis book,
+    /// which the sell-down went under.
+    function _sinkZFUnderItsFloor() internal returns (uint256 floorLevel) {
+        core.pushToHub(id, 20_000e6);
+        core.setOtcPremiumLimit(id, 1e21);
+        caller.expand(id, -int256(1_000e6), address(caller));
+        core.setOtcFloors(id, 1e18, 0);
+        floorLevel = _floorZFLevel();
+        assertLt(core.currency(id).zF, floorLevel, "not vacuous: Z_F is under its floor");
+    }
+
+    /// @notice A book already under its floor does not route OTC and does not revert: the forward
+    /// runs the VARQ path instead.
+    function test_otcForward_breachedFloorFallsThrough() public {
+        _sinkZFUnderItsFloor();
+        IERC20 ft = IERC20(address(core.currency(id).ft));
+        uint256 supplyBefore = ft.totalSupply();
+        vm.recordLogs();
+        uint256 out = caller.expand(id, -int256(1_000e6), alice);
+        (uint256 filled,) = _otcFill(vm.getRecordedLogs());
+        assertEq(filled, 0, "no OTC fill");
+        assertGt(out, 0, "the swap was served");
+        assertGt(ft.totalSupply(), supplyBefore, "by the VARQ leg");
+    }
+
+    /// @notice The mirror on the buy-back: with `Z_F` under its floor the reverse fill does not
+    /// route, and the contraction exercises instead of reverting.
+    function test_otcReverse_breachedFloorFallsThrough() public {
+        _sinkZFUnderItsFloor();
+        _armReverse();
+        uint256 rtBefore = core.currency(id).rt.totalSupply();
+        vm.recordLogs();
+        uint256 out = caller.contract_(id, -int256(1_000e18), alice);
+        (uint256 filled,) = _otcFill(vm.getRecordedLogs());
+        assertEq(filled, 0, "no OTC fill");
+        assertGt(out, 0, "the swap was served");
+        assertLt(core.currency(id).rt.totalSupply(), rtBefore, "by the VARQ exit");
+    }
+
     function _vpammPrice() internal view returns (uint160 sqrtPriceX96) {
         (sqrtPriceX96,,,) = IPoolManager(Addresses.POOL_MANAGER).getSlot0(core.currency(id).vpammKey.toId());
     }
