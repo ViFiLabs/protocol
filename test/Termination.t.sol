@@ -313,14 +313,6 @@ contract TerminationTest is ForkFixture {
     /// currencies in one registry may hold different promises, and a helper that hard-coded one
     /// could not express the thing this milestone moved out of the contract.
     function _openCurrency(uint256 buffer, string memory currencyName, uint256 thetaMin) internal returns (bytes32 id) {
-        return _openCurrency(buffer, currencyName, thetaMin, ALPHA_60PCT);
-    }
-
-    /// @dev The same, at a chosen `alpha` as well.
-    function _openCurrency(uint256 buffer, string memory currencyName, uint256 thetaMin, uint256 alphaBps)
-        internal
-        returns (bytes32 id)
-    {
         _fillFloat(PROVISION + PAD);
         hook = _deployHookFor(SSAMM_A);
         id = keeper.createCurrency(
@@ -334,7 +326,7 @@ contract TerminationTest is ForkFixture {
                 buffer: buffer,
                 gamma: GAMMA_30BPS,
                 thetaMin: thetaMin,
-                alphaBps: alphaBps,
+                alphaBps: ALPHA_60PCT,
                 ssammA: SSAMM_A,
                 ssammFee: 0,
                 ssammHook: address(hook),
@@ -2018,13 +2010,9 @@ contract TerminationTest is ForkFixture {
     /// capacity the whole redemption supply and nothing else is left to push `unmet` past it.
     /// That is canon's own boundary doing the right thing -- "P8 drains `X_R` flat" (`:406`), so
     /// `removeDepth` can raise everything termination would and the venue is not the instrument.
-    /// @dev THE DRAINED CURRENCY CHARGES NO RENT (`alpha = 100%`). Its Issuer leaves the book before
-    /// the exit, so the only row left in `S_G` is the hook's `MINIMUM_LIQUIDITY` lock, and a beta
-    /// share would strand there as `B_U` outside the vault claim -- `MetaVifi._accrueRent`'s known
-    /// dead-row leak, a separate question from the one this test asks.
     function test_terminate_refusesADrainedVfeThatIsAloneInTheRegistry() public {
         hookTau = 1 days; // the Issuer walks out of its genesis book first, inside the feed's max age
-        bytes32 drained = _openCurrency(ZETA_HALF, "WFX", THETA_MIN, 10_000);
+        bytes32 drained = _openCurrency(ZETA_HALF, "WFX");
         _exitGenesisBook(meta, drained);
         MetaVifi.Currency memory a = meta.currency(drained);
         _contraction(drained, issuer, a.ft.balanceOf(issuer), issuer);

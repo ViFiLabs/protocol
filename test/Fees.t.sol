@@ -3,6 +3,7 @@ pragma solidity 0.8.30;
 
 import {RouteTest} from "./Route.t.sol";
 import {MetaVifi} from "src/MetaVifi.sol";
+import {ssAMMHook} from "src/hooks/ssAMMHook.sol";
 import {ViFiFactory} from "src/ViFiFactory.sol";
 import {Addresses} from "src/utils/Addresses.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
@@ -17,8 +18,8 @@ import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
 /// @dev THE SPLIT NEEDS A REAL `S_G`, AND EVERY CURRENCY HAS ONE FROM BIRTH. `beta`'s domain guard
 /// is "defined only for `S_G > 0`: with no active shares the PFP is empty and `beta` folds to
 /// `alpha`" (`:546`). `VifiKeeper.createCurrency` seeds the Issuer's genesis book in the
-/// registering lock (D116), so `S_G > 0` from birth and the folded branch is unreachable through
-/// the protocol's own doors; the tests that drove it on a never-seeded currency went with it.
+/// registering lock (D116), so `totalShares` never returns to zero; the fold is reached instead
+/// when every Guarantor has requested out, leaving only the hook's unowned `MINIMUM_LIQUIDITY` row.
 /// @dev ENTRIES GO THROUGH `expansion` DIRECTLY RATHER THAN THROUGH `router.usdcToFiat`. The fee
 /// is charged inside `MetaVifi`, before either leg is minted; the router's ssAMM hop happens
 /// afterwards and only changes what the user walks away holding. Driving the core entry point
@@ -349,6 +350,56 @@ contract FeesTest is RouteTest {
     }
 
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
+    /*         beta's domain guard: no active Guarantor           */
+    /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
+
+    /// @dev Every Guarantor out of `S_G`: the Issuer, the only holder of the genesis book, requests
+    /// its whole row out (D117), which leaves `totalShares` at the hook's `MINIMUM_LIQUIDITY` row
+    /// alone. That row belongs to nobody, so the PFP has no active shares.
+    function _emptyTheBook(bytes32 id) internal {
+        ssAMMHook h = ssAMMHook(address(meta.currency(id).ssammKey.hooks));
+        uint256 held = h.shares(issuer);
+        vm.prank(issuer);
+        keeper.requestRemoveLiquidity(id, held);
+        assertEq(h.totalShares(), h.MINIMUM_LIQUIDITY(), "only the locked row is left in S_G");
+    }
+
+    /// @notice Canon's own domain guard (`core-maths.md:546`): the rent's reward-per-share
+    /// accounting is "defined only for `S_G > 0`: with no active shares the PFP is empty and
+    /// `beta` folds to `alpha`". A currency whose every Guarantor has requested out books the
+    /// WHOLE fee to `Q_U`, at an `alphaBps` that would otherwise send 40% of it to `B_U`.
+    /// @dev EMPTY MEANS NO ACTIVE HOLDER. Since D116 no book reaches `totalShares == 0`: the
+    /// `MINIMUM_LIQUIDITY` row at `address(0)` never leaves it. A fold keyed on zero would send
+    /// the whole beta share to that row, claimable by nobody, and it is this state that says so.
+    /// @dev THE CONTRAST IS IN THE SAME TEST, AND WITHOUT IT THE FOLD IS UNFALSIFIABLE. A
+    /// contract that had simply never implemented the split would pass the empty half on its
+    /// own. The live currency below is registered at the SAME `alphaBps` and given the SAME
+    /// entry, so the only thing separating the two results is whether a Guarantor is active.
+    /// @dev Production change this catches: folding only at `totalShares() == 0` in
+    /// `CoreLib.splitFee` leaves 12 USDC of rent standing in a `B_U` that `:686` says accrues only
+    /// to `S_G`, claimable by nobody, and still counted against the escrow.
+    function test_fees_betaFoldsToAlphaWhenTheGuarantorBookIsEmpty() public {
+        uint256 fee = _expectedFee(FEE_IN, GAMMA_30BPS);
+
+        bytes32 empty = _createFeeNgn("NGN", GAMMA_30BPS, ALPHA_60PCT);
+        _emptyTheBook(empty);
+        uint256 indexBefore = meta.rentIndex(empty);
+        _expansion(empty, FEE_IN, makeAddr("user"));
+        MetaVifi.Currency memory folded = meta.currency(empty);
+        assertEq(folded.qU, fee, "the whole fee folded into the vault's share");
+        assertEq(folded.bU, 0, "no rent accrued to a book with no holder");
+        assertEq(meta.rentIndex(empty), indexBefore, "and the accumulator did not move for the locked row");
+
+        bytes32 live = _createFeeNgn("GHS", GAMMA_30BPS, ALPHA_60PCT);
+        assertGt(hook.totalShares(), hook.MINIMUM_LIQUIDITY(), "the second currency's Guarantor book is live");
+        _expansion(live, FEE_IN, makeAddr("user"));
+        MetaVifi.Currency memory seeded = meta.currency(live);
+        assertEq(seeded.qU, Math.mulDiv(fee, ALPHA_60PCT, 10_000), "and there the split is honoured");
+        assertEq(seeded.bU, fee - Math.mulDiv(fee, ALPHA_60PCT, 10_000), "beta's share really is rent");
+        assertGt(seeded.bU, 0, "not vacuous: the unfolded branch books a nonzero B_U");
+    }
+
+    /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
     /*                   gamma = 0 changes nothing                */
     /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
 
@@ -595,6 +646,31 @@ contract FeesTest is RouteTest {
         assertEq(arm.sUDrop, arm.usdcOut, "and S_U fell by exactly what was paid out");
         assertEq(arm.qU, 0, "Q_U untouched");
         assertEq(arm.bU, 0, "B_U untouched");
+    }
+
+    /// @notice Canon's domain guard applies to P2's row as much as to P1's: with no active shares
+    /// the PFP is empty and `beta` folds to `alpha` (`core-maths.md:546`), so an exit from a
+    /// currency whose every Guarantor has requested out books the WHOLE skim to `Q_U`.
+    /// @dev THE POINT IS THAT `contraction` REUSES `_splitFee` RATHER THAN RE-DERIVING THE
+    /// SPLIT. A second splitter on the exit path could pass every other test in this file and
+    /// still leave rent accruing to a book with no holder; the contrast below is what shows the
+    /// two rows go through one piece of code.
+    /// @dev The emptied currency exits perfectly well: `contraction` touches the vpAMM only, so a
+    /// book with no active shares is not an obstacle to it, which is what makes this observable.
+    function test_fees_theExitFeeFoldsToTheVaultWhenTheGuarantorBookIsEmpty() public {
+        bytes32 empty = _createFeeNgn("NGN", GAMMA_30BPS, ALPHA_60PCT);
+        _emptyTheBook(empty);
+        ExitArm memory folded = _runExit(empty, FEE_IN);
+
+        assertGt(folded.qU, 0, "not vacuous: a skim was taken");
+        assertEq(folded.bU, 0, "no rent accrued to a book with no holder");
+        assertEq(folded.qU, Math.mulDiv(folded.rBurned / 1e12, GAMMA_30BPS, 1e18), "and it is the whole skim");
+
+        bytes32 live = _createFeeNgn("GHS", GAMMA_30BPS, ALPHA_60PCT);
+        assertGt(hook.totalShares(), hook.MINIMUM_LIQUIDITY(), "the second currency's Guarantor book is live");
+        ExitArm memory seeded = _runExit(live, FEE_IN);
+        assertGt(seeded.bU, 0, "so beta's share really is rent there");
+        assertEq(seeded.qU, Math.mulDiv(seeded.qU + seeded.bU, ALPHA_60PCT, 10_000), "and the split is honoured");
     }
 
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/

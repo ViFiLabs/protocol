@@ -28,6 +28,12 @@ interface IRentIndex {
 // valid on a file-level variable (solc 6546), which is why this block is `//` rather than `///`.
 uint256 constant SSAMM_MIN_COMMITMENT_LOCK = 1 days;
 
+// The shares the ssAMM locks at `address(0)` on its first deposit; `ssAMMHook.MINIMUM_LIQUIDITY`
+// publishes it and documents why. File-level so `CoreLib.splitFee` can tell a book holding only
+// this unspendable row from one with an active Guarantor, reading the same declaration rather than
+// a copy of the number.
+uint256 constant SSAMM_MINIMUM_LIQUIDITY = 1000;
+
 /// @notice The ssAMM as a Uniswap v4 custom curve, derived
 /// from OpenZeppelin's `BaseCustomCurve`. The pool carries NO tick liquidity: the hook
 /// custodies both reserves itself, inside the PoolManager as ERC-6909 claims, and prices
@@ -137,7 +143,7 @@ contract ssAMMHook is BaseCustomCurve {
     /// UniswapV2Pair exactly: nothing can ever call `removeLiquidity` as the zero address, so
     /// the credit is unspendable by construction rather than by a convention this contract
     /// would have to keep enforcing.
-    uint256 public constant MINIMUM_LIQUIDITY = 1000;
+    uint256 public constant MINIMUM_LIQUIDITY = SSAMM_MINIMUM_LIQUIDITY;
 
     /// @notice Canon's floor on the commitment lock `tau`, seconds: "default 7d, min 1d"
     /// (`core-maths.md:514`). `ViFiFactory` refuses a hook whose `commitmentLock` is under it.

@@ -2934,20 +2934,19 @@ contract MetaVifi is IMetaVifi {
     /// quotient `betaShare * 1e18 / shareSupply` floored to ZERO for a 24-dollar fee, so the
     /// accumulator never moved and every claim paid nothing. Widening the numerator to WAD dollars
     /// first buys the twelve digits that makes the ratio representable.
-    /// @dev THE DENOMINATOR INCLUDES THE DEAD ROW, AND THAT IS A KNOWN, BOUNDED LEAK. `totalShares`
-    /// carries the 1000 wei-shares `ssAMMHook._mint` locks at `address(0)` on the first deposit (its
-    /// `MINIMUM_LIQUIDITY`), and nobody can ever claim that row — `claimRent(id, address(0))` cannot
-    /// pay it, since USDC itself refuses a transfer to the zero address — so its slice of every
-    /// accrual stays in `B_U` rather than reaching a Guarantor. The slice is `betaShare * 1000 /
-    /// S_G` raw units, which reaches even ONE raw unit only where a single fee exceeds a thousandth
-    /// of the share supply: at the suite's genesis book (`S_G` ~2.8e25) that is a fee of ~2.8e22
-    /// USDC, and the leak on a real fee there is 3.6e-23 of it. IT IS A SMALL BOOK THAT WOULD MAKE
-    /// IT BITE, not a large one — a book of 2000 wei-shares would strand half the rent — and the
-    /// reason that state does not arise is that the first deposit is the Issuer's genesis seeding
-    /// through `createCurrency`, sized by governance, not a dust pool anyone can open. THE FIX, if a
-    /// deployment ever seeds small enough to care: subtract `MINIMUM_LIQUIDITY` from `shareSupply`
-    /// here once the book is seeded, which costs one subtraction on this path and nothing anywhere
-    /// else, because the dead row is the only holder the accumulator is not accruing FOR.
+    /// @dev THE DEAD ROW NEVER TAKES THE WHOLE BETA SHARE. `totalShares` carries the 1000 wei-shares
+    /// `ssAMMHook._mint` locks at `address(0)` on the first deposit (its `MINIMUM_LIQUIDITY`), and
+    /// nobody can ever claim that row. Once every Guarantor has requested out (D117), that row is
+    /// all `S_G` holds, and `CoreLib.splitFee` treats it as canon's empty PFP: beta folds to alpha
+    /// (`core-maths.md:546`), `betaShare` is zero, and this returns before it divides. So no fee is
+    /// ever accrued on the dead row's account alone.
+    /// @dev WHILE ANY GUARANTOR IS ACTIVE, THE ROW STILL SITS IN THE DENOMINATOR, a known and bounded
+    /// leak: its slice of each accrual, `betaShare * 1000 / S_G` raw units, stays in `B_U` rather
+    /// than reaching a Guarantor. That reaches ONE raw unit only where a single fee exceeds a
+    /// thousandth of the share supply: at the suite's genesis book (`S_G` ~2.8e25) that is a fee of
+    /// ~2.8e22 USDC. It bites only when the active rows are themselves dust against the lock, for
+    /// instance a last Guarantor holding a few thousand wei-shares after everyone else has left,
+    /// where most of the beta share would strand. The fold above covers the book emptied outright.
     function _accrueRent(bytes32 id, uint256 betaShare, uint256 shareSupply) internal {
         CoreLib.accrueRent(rentPerShare, id, betaShare, shareSupply);
     }

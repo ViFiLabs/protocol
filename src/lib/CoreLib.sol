@@ -11,6 +11,7 @@ import {LiquidityAmounts} from "v4-core/test/utils/LiquidityAmounts.sol";
 import {BaseAYCAdapter} from "src/ayc/BaseAYCAdapter.sol";
 import {ExitMath} from "src/math/ExitMath.sol";
 import {MetaVifi, USDC_TO_WAD, IssAMMHook} from "src/MetaVifi.sol";
+import {SSAMM_MINIMUM_LIQUIDITY} from "src/hooks/ssAMMHook.sol";
 
 /// @notice The reads and two-line effects that `MetaVifi` and its delegatecalled libraries BOTH
 /// need -- declared ONCE here, so extraction cannot fork them.
@@ -154,15 +155,22 @@ library CoreLib {
     /// @dev One source for the core's fee legs (`_mint`/`contraction`/the OTC fills, all through
     /// `MetaVifi._splitFee`) and for the OTC fills, whose delegatecalled body cannot call an
     /// `internal` on the core.
-    /// @dev `beta` folds to `alpha` at `S_G == 0`, canon's domain guard: the rent is
-    /// `a_B' = a_B + beta*U*gamma/S_G`, defined only for `S_G > 0` (`:546`).
+    /// @dev `beta` folds to `alpha` when the PFP is empty, canon's domain guard: the rent is
+    /// `a_B' = a_B + beta*U*gamma/S_G`, defined only for `S_G > 0`, and "with no active shares the
+    /// PFP is empty and `beta` folds to `alpha`" (`:546`). EMPTY MEANS NO ACTIVE HOLDER, NOT
+    /// `totalShares == 0`: the hook's `MINIMUM_LIQUIDITY` row at `address(0)` never leaves
+    /// `totalShares` and belongs to nobody, so a book down to that row (every Guarantor has
+    /// requested out, D117) folds too. Otherwise the whole beta share would accrue to a row no one
+    /// can claim, stranded in `B_U` outside the vault claim.
+    /// @dev At the fold `betaShare` is zero, so `accrueRent` returns before it divides and the
+    /// accumulator never moves on the dead row's account.
     function splitFee(MetaVifi.Currency storage c, uint256 fee)
         internal
         view
         returns (uint256 alphaShare, uint256 betaShare, uint256 shareSupply)
     {
         shareSupply = IssAMMHook(address(c.ssammKey.hooks)).totalShares();
-        uint256 shareBps = shareSupply == 0 ? 10_000 : c.alphaBps;
+        uint256 shareBps = shareSupply <= SSAMM_MINIMUM_LIQUIDITY ? 10_000 : c.alphaBps;
         alphaShare = Math.mulDiv(fee, shareBps, 10_000);
         betaShare = fee - alphaShare; // beta = 1 - alpha, derived rather than stored
     }
