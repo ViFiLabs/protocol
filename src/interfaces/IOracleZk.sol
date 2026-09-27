@@ -10,9 +10,10 @@ interface IOracleZk {
     );
 
     /**
-     * @notice Bind one currency to its immutable proof source.
+     * @notice Bind or replace one currency's proof source.
      * @dev    Only the gate that deployed this contract can call, from OracleGate.bindSource,
-     *         which is Curator-gated. The request hash must cover the exact HTTP parameters,
+     *         which is Curator-gated. A replacement keeps the latest print, so a new proof must
+     *         still be newer than it. The request hash must cover the exact HTTP parameters,
      *         including currency, quote direction, URL, method, and response extraction rules.
      *         A valid proof establishes origin, not economic correctness. The gate applies policy.
      * @param  currencyId keccak256(bytes(currencyName)), as in ViFiFactory.

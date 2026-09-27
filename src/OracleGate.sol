@@ -68,7 +68,7 @@ contract OracleGate is OracleGateStorage {
     /// @inheritdoc IOracleGate
     function bindSource(bytes32 currencyId, DataTypes.OracleSource calldata source) external onlyGovernance {
         _registered(currencyId);
-        // This gate's own OracleZk validates the source and refuses a second binding.
+        // This gate's own OracleZk validates the source and replaces any earlier one.
         IOracleZk(i_zk).registerSource(currencyId, source);
     }
 

@@ -613,8 +613,8 @@ register-oracle: check-password check-sender check-rpc check-oracle-gate
 		$(ORACLE_GATE) $(CURRENCY_CONFIG) \
 		--rpc-url $(RPC_URL) --chain-id $(CHAIN_ID) --broadcast
 
-# Once per currency, when the feeder's request exists: the Curator binds $(CURRENCY_CONFIG)'s
-# trusted_url_prefix and request_parameters. Permanent; later prints must carry a zk proof.
+# The Curator binds or replaces $(CURRENCY_CONFIG)'s trusted_url_prefix and request_parameters.
+# Later prints must carry a zk proof of that exact request. Run it again when a bank changes its API.
 #   make bind-oracle-source ORACLE_GATE=0x... CURRENCY=ngn CHAIN_ID=84532
 bind-oracle-source-simulate: check-password check-sender check-rpc check-oracle-gate
 	@$(FORGE) script script/interactions/BindOracleSource.s.sol:BindOracleSource \

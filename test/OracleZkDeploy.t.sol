@@ -32,12 +32,8 @@ contract OracleZkDeployWrapper {
     }
 }
 
-/// @dev Runs the oracle deploy path on the shipped currency files. Registration reads them as they
-/// ship. Their request JSON stays empty until the feeder exists, so tests that bind a source fill it
-/// with a request under the file's own trusted URL; every other value is the file's.
+/// @dev Runs the oracle deploy path on the shipped currency files, exactly as they ship.
 contract OracleZkDeployTest is Test {
-    string internal constant EMPTY_REQUEST = "request_parameters = ''";
-
     OracleZkConfigWrapper internal configWrapper;
     OracleZkDeployWrapper internal wrapper;
     VifiGovernance internal governance;
@@ -58,7 +54,7 @@ contract OracleZkDeployTest is Test {
     }
 
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
-    /*                  Registration (no request)                 */
+    /*                        Registration                        */
     /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
 
     function test_resolveZkOracle_readsTheShippedKesConfig() public view {
@@ -72,9 +68,9 @@ contract OracleZkDeployTest is Test {
         assertEq(p.guard.tauStale, 3 days);
     }
 
-    /// @dev The genesis rate is a governance seed, so every shipped file registers as it ships, with
-    /// its request still empty, and each guard passes the compiled bounds. No source is bound yet.
-    function test_shippedConfigs_registerEveryCurrencyWithoutARequest() public {
+    /// @dev The genesis rate is a governance seed: registration reads no request, and each guard
+    /// passes the compiled bounds. No source is bound yet.
+    function test_shippedConfigs_registerEveryCurrency() public {
         OracleGate gate = _deploy();
         string[5] memory names = _names();
         for (uint256 i = 0; i < names.length; i++) {
@@ -152,74 +148,87 @@ contract OracleZkDeployTest is Test {
     }
 
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
-    /*                   Source binding (request)                 */
+    /*                       Source binding                       */
     /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
 
-    function test_resolveOracleSource_readsTheFilledKesRequest() public view {
-        string memory request = _request("https://www.centralbank.go.ke/");
-        (bytes32 id, DataTypes.OracleSource memory source) = configWrapper.resolveOracleSource(_filled("kes", request));
+    function test_resolveOracleSource_readsTheShippedKesRequest() public view {
+        string memory toml = vm.readFile("config/kes.config.toml");
+        (bytes32 id, DataTypes.OracleSource memory source) = configWrapper.resolveOracleSource(toml);
         assertEq(id, keccak256("KES"));
         assertEq(source.verifier, Addresses.RECLAIM_VERIFIER_BASE_SEPOLIA);
         assertEq(source.trustedUrlPrefix, "https://www.centralbank.go.ke/");
-        assertEq(source.parametersHash, keccak256(bytes(request)));
+        assertEq(source.parametersHash, keccak256(bytes(vm.parseTomlString(toml, ".zk_oracle.request_parameters"))));
     }
 
-    /// @dev The request hash is a permanent trust anchor, so an unfinished request must never bind.
-    function test_shippedConfigs_refuseSourceBindingWhileTheRequestIsEmpty() public {
+    /// @dev Each shipped request is the feeder's fixed request: these are the hashes its
+    /// `print-request-params.js` prints. A change on either side must change both, or every proof
+    /// of that currency is refused on-chain.
+    function test_shippedConfigs_carryTheFeederRequests() public view {
         string[5] memory names = _names();
+        bytes32[5] memory feeder = [
+            bytes32(0xeb9c786bd3fc33cf176124693ebfcfdc77c9d1302874bb4e6af2e99ffa9ca6ce), // KES
+            bytes32(0xa3b2d6461acbf148def5d33d01551c46d72b4b3f635c946251127b2efda326e2), // NGN
+            bytes32(0x2fffff8bbba356816fbc1c0543521d4be488cb9d90e3de8253c49281891c25cb), // BRL
+            bytes32(0xf7906335b061858eec9af1a94a015335cdc38a46b55d1c59657db753737df7e0), // COP
+            bytes32(0x9fe608e5fc21be7a2c4243d8c57cb81bc86d47cb3f0eb98753f3eddcb94f5b29) // TTD
+        ];
         for (uint256 i = 0; i < names.length; i++) {
             string memory toml = vm.readFile(string.concat("config/", names[i], ".config.toml"));
-            vm.expectRevert(bytes("request_parameters empty"));
-            configWrapper.resolveOracleSource(toml);
+            (, DataTypes.OracleSource memory source) = configWrapper.resolveOracleSource(toml);
+            assertEq(source.parametersHash, feeder[i], names[i]);
         }
     }
 
-    /// @dev Once filled, every shipped trusted URL binds on the chain's one gate, which checks each
-    /// against OracleZk's source rules.
-    function test_shippedConfigs_bindEverySourceOnceTheRequestExists() public {
+    /// @dev Every shipped source binds on the chain's one gate, which checks each against OracleZk's
+    /// source rules.
+    function test_shippedConfigs_bindEverySource() public {
         OracleGate gate = _deploy();
         string[5] memory names = _names();
         for (uint256 i = 0; i < names.length; i++) {
             string memory toml = vm.readFile(string.concat("config/", names[i], ".config.toml"));
-            string memory prefix = vm.parseTomlString(toml, ".zk_oracle.trusted_url_prefix");
             Deploy.registerOracle(gate, configWrapper.resolveZkOracle(toml));
-            (bytes32 id, DataTypes.OracleSource memory source) =
-                configWrapper.resolveOracleSource(vm.replace(toml, EMPTY_REQUEST, _line(prefix)));
+            (bytes32 id, DataTypes.OracleSource memory source) = configWrapper.resolveOracleSource(toml);
             source.verifier = address(this); // The official verifier has no code off-chain.
             Deploy.bindOracleSource(gate, id, source);
             (, string memory bound, bytes32 hash) = OracleZk(gate.zk()).sources(id);
-            assertEq(bound, prefix);
+            assertEq(bound, vm.parseTomlString(toml, ".zk_oracle.trusted_url_prefix"));
             assertEq(hash, source.parametersHash);
         }
     }
 
+    function test_resolveOracleSource_refusesAnEmptyRequest() public {
+        string memory toml = vm.readFile("config/kes.config.toml");
+        string memory empty = vm.replace(toml, vm.parseTomlString(toml, ".zk_oracle.request_parameters"), "");
+        vm.expectRevert(bytes("request_parameters empty"));
+        configWrapper.resolveOracleSource(empty);
+    }
+
     function test_resolveOracleSource_refusesInvalidSourceFields() public {
-        string memory toml = _filled("kes", _request("https://www.centralbank.go.ke/"));
+        string memory toml = vm.readFile("config/cop.config.toml");
 
         string memory plainHttp = vm.replace(
-            toml,
-            'trusted_url_prefix = "https://www.centralbank.go.ke/"',
-            'trusted_url_prefix = "http://www.centralbank.go.ke/"'
+            toml, 'trusted_url_prefix = "https://www.datos.gov.co/"', 'trusted_url_prefix = "http://www.datos.gov.co/"'
         );
         vm.expectRevert(bytes("trusted_url_prefix"));
         configWrapper.resolveOracleSource(plainHttp);
 
         // A lookalike host that merely starts with the official name is outside the prefix.
-        string memory lookalike = _filled("kes", _request("https://www.centralbank.go.ke.attacker.example/"));
+        string memory lookalike =
+            vm.replace(toml, '"url":"https://www.datos.gov.co/', '"url":"https://www.datos.gov.co.attacker.example/');
         vm.expectRevert(bytes("request url"));
         configWrapper.resolveOracleSource(lookalike);
 
-        string memory post = vm.replace(toml, '"method":"GET"', '"method":"POST"');
+        string memory put = vm.replace(toml, '"method":"GET"', '"method":"PUT"');
         vm.expectRevert(bytes("request method"));
-        configWrapper.resolveOracleSource(post);
+        configWrapper.resolveOracleSource(put);
 
-        string memory noRate = vm.replace(toml, "(?<rate>[0-9.,]+)", "([0-9.,]+)");
+        string memory noRate = vm.replace(toml, "(?<rate>", "(");
         vm.expectRevert(bytes("rate extraction"));
         configWrapper.resolveOracleSource(noRate);
     }
 
     function test_resolveOracleSource_refusesUnsupportedChains() public {
-        string memory toml = _filled("kes", _request("https://www.centralbank.go.ke/"));
+        string memory toml = vm.readFile("config/kes.config.toml");
         vm.chainId(31_337);
         vm.expectRevert(abi.encodeWithSelector(Addresses.UnsupportedChain.selector, 31_337));
         configWrapper.resolveOracleSource(toml);
@@ -231,25 +240,6 @@ contract OracleZkDeployTest is Test {
 
     function _names() internal pure returns (string[5] memory) {
         return ["kes", "ngn", "brl", "cop", "ttd"];
-    }
-
-    /// @dev A GET request under `prefix` with a named rate capture, as the feeder will sign it.
-    function _request(string memory prefix) internal pure returns (string memory) {
-        return string.concat(
-            '{"method":"GET","url":"',
-            prefix,
-            'rates","responseMatches":[{"type":"regex","value":"USD (?<rate>[0-9.,]+)"}]}'
-        );
-    }
-
-    function _line(string memory prefix) internal pure returns (string memory) {
-        return string.concat("request_parameters = '", _request(prefix), "'");
-    }
-
-    /// @dev A shipped currency file with its empty request replaced by `request`.
-    function _filled(string memory name, string memory request) internal view returns (string memory) {
-        string memory toml = vm.readFile(string.concat("config/", name, ".config.toml"));
-        return vm.replace(toml, EMPTY_REQUEST, string.concat("request_parameters = '", request, "'"));
     }
 
     /// @dev KES's registration values, read from the file exactly as it ships.

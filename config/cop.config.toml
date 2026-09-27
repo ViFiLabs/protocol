@@ -56,21 +56,22 @@ tick_spacing = 60
 # `I_R <= (2/3) * O_R` at zeta = 0.5.
 [currency.84532]
 rwa = "0x6EB607629BB014C5E00ef620FA33f1B1347B9739"
-premium = "194850000000000000000"
+premium = "165300000000000000000"
 
 # This currency's oracle on the chain's one OracleGate. `register-oracle` admits it at genesis_rate
-# with the guard below; no proof is needed. `bind-oracle-source` later binds the two source fields
-# for good, and from then on every new rate needs a zk proof. The Curator can retune the guard.
+# with the guard below; no proof is needed. `bind-oracle-source` binds the two source fields,
+# and from then on every new rate needs a zk proof. The Curator can rebind the source if the
+# bank changes its API, and can retune the guard.
 [zk_oracle]
 # The official rate publisher. Every proof must fetch a URL that starts with this prefix.
 # It must be https, name a host, and end with "/".
 trusted_url_prefix = "https://www.datos.gov.co/"
-# The exact request JSON the Reclaim feeder signs: GET, a URL under the prefix, and a
-# responseMatches regex with a named (?<rate>...) capture. OracleZk stores only its hash, so
-# whitespace and key order matter. Empty until the feeder exists; bind-oracle-source refuses it.
-request_parameters = ''
-# The rate the gate starts from, COP per USD with 18 decimals (3897e18 = 3,897 COP per USD).
-genesis_rate = "3897000000000000000000"
+# The exact request JSON the Reclaim feeder signs, printed by the feeder's print-request-params.js
+# from its sources.js. OracleZk binds only its hash, so paste it byte for byte; a request with no
+# dates is what lets one hash cover every day's proof.
+request_parameters = '{"body":"","method":"GET","responseMatches":[{"type":"regex","value":"\"valor\":\"(?<rate>[^\"]+)\""}],"responseRedactions":[],"url":"https://www.datos.gov.co/resource/mcec-87by.json?$limit=1&$order=vigenciadesde%20DESC"}'
+# The rate the gate starts from, COP per USD with 18 decimals (3306e18 = 3,306 COP per USD).
+genesis_rate = "3306000000000000000000"
 # Deviation band, bps. A print further than this from the last accepted rate is rejected.
 # 1000 = 10%. Allowed range: 50 to 2500.
 band_bps = 1000

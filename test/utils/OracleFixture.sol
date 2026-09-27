@@ -11,21 +11,20 @@ import {Claims} from "@reclaim/Claims.sol";
 import {StringUtils} from "@reclaim/StringUtils.sol";
 
 /// @notice One chain's oracle pair over a local Reclaim verifier, admitting KES from its shipped config.
-/// @dev The URL, genesis rate, and guard are read from `config/kes.config.toml`, so these tests run
-/// on the values a deployment would register. Only the request JSON is the fixture's own: the
-/// config leaves it empty until the feeder exists.
+/// @dev The URL, request JSON, genesis rate, and guard are read from `config/kes.config.toml`, so
+/// these tests run on the values a deployment would register. The request is the feeder's real
+/// canonical zkFetch JSON, so every proof here carries the bytes a live proof carries.
 abstract contract OracleFixture is Test {
     bytes32 internal constant CCY = keccak256("KES");
     uint256 internal constant WITNESS_KEY = 0xA11CE;
     string internal constant CONFIG_PATH = "config/kes.config.toml";
-    string internal constant PARAMETERS =
-        '{"method":"GET","url":"https://www.centralbank.go.ke/rates/forex-exchange-rates/","responseMatches":[{"type":"regex","value":"US DOLLAR (?<rate>[0-9.,]+)"}]}';
 
     AccessManager internal governance;
     Reclaim internal verifier;
     OracleGate internal gate;
     OracleZk internal oracle;
     string internal url;
+    string internal request;
     uint256 internal genesisRate;
     DataTypes.OracleGuard internal guard;
 
@@ -33,6 +32,7 @@ abstract contract OracleFixture is Test {
         vm.warp(1_700_000_000);
         string memory toml = vm.readFile(CONFIG_PATH);
         url = vm.parseTomlString(toml, ".zk_oracle.trusted_url_prefix");
+        request = vm.parseTomlString(toml, ".zk_oracle.request_parameters");
         genesisRate = vm.parseUint(vm.parseTomlString(toml, ".zk_oracle.genesis_rate"));
         guard = DataTypes.OracleGuard({
             bandBps: uint64(vm.parseTomlUint(toml, ".zk_oracle.band_bps")),
@@ -54,7 +54,7 @@ abstract contract OracleFixture is Test {
     }
 
     function source(address v) internal view returns (DataTypes.OracleSource memory) {
-        return DataTypes.OracleSource(v, url, keccak256(bytes(PARAMETERS)));
+        return DataTypes.OracleSource(v, url, keccak256(bytes(request)));
     }
 
     /// @dev The genesis rate moved to `bps` of itself: `at(11_000)` is 10% above genesis.
@@ -83,9 +83,14 @@ abstract contract OracleFixture is Test {
         proof.signedClaim.signatures[0] = abi.encodePacked(r, s, v);
     }
 
+    /// @dev A proof of the bound request, with the context shape a Reclaim attestor signs.
     function proofFor(string memory rate, uint32 timestamp) internal view returns (Reclaim.Proof memory) {
-        return
-            signedProof("http", PARAMETERS, string.concat('{"extractedParameters":{"rate":"', rate, '"}}'), timestamp);
+        string memory context = string.concat(
+            '{"contextAddress":"0x0","contextMessage":"","extractedParameters":{"rate":"',
+            rate,
+            '"},"providerHash":"0x4e2a4f1d5b0c7a1f9e5c3d2b8a6f4e1c0d9b7a5f3e1c2d4b6a8f0e2c4d6b8a0f"}'
+        );
+        return signedProof("http", request, context, timestamp);
     }
 
     /// @dev The page text for an 18-decimal rate, for example 141.9e18 as "141.900000000000000000".

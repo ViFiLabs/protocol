@@ -31,7 +31,7 @@ contract OracleGateTest is OracleFixture {
         (address v, string memory url, bytes32 hash) = oracle.sources(CCY);
         assertEq(v, address(verifier));
         assertEq(url, url);
-        assertEq(hash, keccak256(bytes(PARAMETERS)));
+        assertEq(hash, keccak256(bytes(request)));
     }
 
     function test_registerCurrency_checksAuthorityIdentityAndSeed() public {
@@ -85,9 +85,29 @@ contract OracleGateTest is OracleFixture {
         vm.expectPartialRevert(Errors.Oracle__NotAuthorized.selector);
         gate.bindSource(id, src);
         gate.bindSource(id, src);
-        // Bound for good: a second binding cannot swap the source.
-        vm.expectRevert(abi.encodeWithSelector(Errors.OracleZk__CurrencyAlreadyRegistered.selector, id));
-        gate.bindSource(id, src);
+        (address v,, bytes32 hash) = oracle.sources(id);
+        assertEq(v, address(verifier));
+        assertEq(hash, keccak256(bytes(request)));
+    }
+
+    /// @dev A bank that changes its API is handled by rebinding: after it, only the new request
+    /// can publish, and the old request's proofs are refused.
+    function test_bindSource_replacesTheSourceSoOnlyTheNewRequestPublishes() public {
+        string memory moved =
+            '{"method":"GET","url":"https://www.centralbank.go.ke/api/v2/usd","responseMatches":[{"type":"regex","value":"\\"usd\\":\\"(?<rate>[0-9.]+)\\""}]}';
+        DataTypes.OracleSource memory src = source(address(verifier));
+        src.parametersHash = keccak256(bytes(moved));
+        gate.bindSource(CCY, src);
+        (,, bytes32 hash) = oracle.sources(CCY);
+        assertEq(hash, keccak256(bytes(moved)));
+
+        bytes memory oldRequest = abi.encode(proofFor("129.35", uint32(block.timestamp)));
+        vm.expectRevert(Errors.OracleZk__WrongSource.selector);
+        oracle.publishRate(CCY, oldRequest);
+
+        string memory context = '{"extractedParameters":{"rate":"129.35"}}';
+        oracle.publishRate(CCY, abi.encode(signedProof("http", moved, context, uint32(block.timestamp))));
+        assertEq(gate.rate(CCY), 129.35e18);
     }
 
     /// @dev A source OracleZk refuses changes nothing: the currency keeps its genesis rate, unbound.

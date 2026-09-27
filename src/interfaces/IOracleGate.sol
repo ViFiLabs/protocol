@@ -25,10 +25,11 @@ interface IOracleGate is IRateSource {
     function registerCurrency(bytes32 currencyId, uint256 genesisRate, DataTypes.OracleGuard calldata limits) external;
 
     /**
-     * @notice Bind a registered currency's proof source, so later prints must carry a zk proof.
-     * @dev    Curator-only, once per currency: OracleZk refuses a second binding, so the source
-     *         cannot be swapped later. Until this call, OracleZk refuses every publish for the
-     *         currency and the gate holds the genesis rate.
+     * @notice Bind or replace a registered currency's proof source; prints must carry a zk proof from it.
+     * @dev    Curator-only. A later call replaces the source, so a currency survives its source
+     *         changing its API. Only a proof of the exact bound request can publish, so a submitter
+     *         cannot pick another number from the same site. Until the first call, OracleZk refuses
+     *         every publish for the currency and the gate holds the genesis rate.
      * @param  currencyId Registered currency identifier.
      * @param  source     Reclaim verifier, HTTPS prefix, and hash of the exact request JSON.
      */

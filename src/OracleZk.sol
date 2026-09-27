@@ -40,7 +40,6 @@ contract OracleZk is OracleZkStorage, IOracleZk, ReentrancyGuard {
     /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
     /// @inheritdoc IOracleZk
     function registerSource(bytes32 currencyId, DataTypes.OracleSource calldata source) external onlyGate {
-        require(s_sources[currencyId].verifier == address(0), Errors.OracleZk__CurrencyAlreadyRegistered(currencyId));
         require(source.verifier.code.length != 0, Errors.Oracle__InvalidDependency(source.verifier));
         require(
             source.parametersHash != bytes32(0) && ReclaimProofUtils.validUrlPrefix(source.trustedUrlPrefix),
@@ -109,9 +108,11 @@ contract OracleZk is OracleZkStorage, IOracleZk, ReentrancyGuard {
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
     /*                             Internal helpers                       */
     /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
-    /// @dev A plain CALL, not STATICCALL: the deployed Reclaim verifier is `nonpayable` and may
-    /// write storage. Some versions return `bool`, others return nothing; accept either, refuse
-    /// `false`. Reentry is blocked by `nonReentrant`, and the print is stored before this call.
+    /// @dev A proof is valid when the verifier call does not revert. The deployed Reclaim verifier
+    /// (reclaim-solidity-sdk) refuses a bad proof with a `require` and declares `returns (bool)`
+    /// without ever setting it, so it answers `false` for every valid proof; its return value
+    /// carries no meaning and is ignored. A plain CALL, not STATICCALL: that verifier is
+    /// `nonpayable`. Reentry is blocked by `nonReentrant`, and the print is stored before this call.
     function _verify(address verifier, Reclaim.Proof memory proof) internal {
         (bool ok, bytes memory result) = verifier.call(abi.encodeCall(Reclaim.verifyProof, (proof)));
         if (!ok) {
@@ -119,6 +120,5 @@ contract OracleZk is OracleZkStorage, IOracleZk, ReentrancyGuard {
                 revert(add(result, 32), mload(result))
             }
         }
-        require(result.length == 0 || abi.decode(result, (bool)), Errors.OracleZk__ProofRejected());
     }
 }

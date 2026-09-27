@@ -7,10 +7,10 @@ import {ScriptUtils} from "script/helpers/ScriptUtils.sol";
 import {OracleGate} from "src/OracleGate.sol";
 import {DataTypes} from "src/utils/DataTypes.sol";
 
-/// @notice The Curator binds a registered currency's proof source, once the feeder's request exists.
-/// From then on, every new rate must carry a valid zk proof from that source.
-/// @dev Once per currency and permanent: `OracleZk` refuses a second binding. An immediate Curator
-/// call, like `RegisterOracle`. The gate refuses an unregistered currency in simulation.
+/// @notice The Curator binds or replaces a registered currency's proof source from its currency file.
+/// From then on, every new rate must carry a valid zk proof of that exact request.
+/// @dev Run it again to rebind when a bank changes its API. An immediate Curator call, like
+/// `RegisterOracle`. The gate refuses an unregistered currency in simulation.
 contract BindOracleSource is ScriptUtils {
     function run(address gate, string memory currencyConfigPath) external {
         address curator = Deploy.resolveGovernance(_config()).curator;

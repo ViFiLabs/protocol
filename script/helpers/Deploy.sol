@@ -825,10 +825,9 @@ library Deploy {
             ),
             "request url"
         );
-        require(
-            keccak256(bytes(ReclaimProofUtils.extractTopLevelStringField(parameters, "method"))) == keccak256("GET"),
-            "request method"
-        );
+        // POST is as safe as GET here: the bound hash covers the method and the body too.
+        bytes32 method = keccak256(bytes(ReclaimProofUtils.extractTopLevelStringField(parameters, "method")));
+        require(method == keccak256("GET") || method == keccak256("POST"), "request method");
         require(ReclaimProofUtils.hasRateExtraction(parameters), "rate extraction");
         source.parametersHash = keccak256(bytes(parameters));
     }

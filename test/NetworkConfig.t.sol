@@ -126,8 +126,8 @@ contract NetworkConfigTest is Test {
         assertEq(base.buffer, sepolia.buffer, "buffer");
         assertEq(base.ssammA, sepolia.ssammA, "A");
         assertEq(base.vpammTickSpacing, sepolia.vpammTickSpacing, "tick spacing");
-        assertEq(base.premium, 74_550_000_000_000_000_000, "the mainnet premium is its own stated value");
-        assertEq(sepolia.premium, 74_550_000_000_000_000_000, "the Sepolia premium");
+        assertEq(base.premium, 66_450_000_000_000_000_000, "the mainnet premium is its own stated value");
+        assertEq(sepolia.premium, 66_450_000_000_000_000_000, "the Sepolia premium");
         uint256 genesisRate = vm.parseUint(vm.parseTomlString(currencyToml, ".zk_oracle.genesis_rate"));
         assertEq(base.premium, genesisRate / 20, "the premium is 5% of the configured genesis rate");
     }

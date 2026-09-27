@@ -6,7 +6,7 @@ library DataTypes {
     /*                       Oracle types                         */
     /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
 
-    /// @notice Where one currency's proofs must come from. Fixed in OracleZk at registration.
+    /// @notice Where one currency's proofs must come from. The Curator binds it and may replace it.
     /// @dev A trust anchor, not policy: it decides what the gate measures, not how tightly.
     struct OracleSource {
         address verifier; // Reclaim verifier the proof must pass.

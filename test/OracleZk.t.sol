@@ -19,15 +19,17 @@ contract WritingVerifier {
     }
 }
 
-// Older Reclaim verifiers answer with a bool; `false` must not pass as success.
-contract BoolVerifier {
-    bool internal immutable answer;
+// The deployed Reclaim verifier's shape: `returns (bool)` but never sets it, so a valid proof
+// answers `false`, and a bad proof reverts with a reason.
+contract OfficialShapeVerifier {
+    bool internal immutable valid;
 
-    constructor(bool _answer) {
-        answer = _answer;
+    constructor(bool _valid) {
+        valid = _valid;
     }
 
-    function verifyProof(Reclaim.Proof calldata) external view returns (bool) {
+    function verifyProof(Reclaim.Proof calldata) external view returns (bool answer) {
+        require(valid, "Signature not appropriate");
         return answer;
     }
 }
@@ -153,13 +155,13 @@ contract OracleZkTest is OracleFixture {
     /// @dev The only rate is the proof's own extractedParameters.rate; a top-level sibling is ignored.
     function test_publishRate_ignoresSiblingRateDecoyAndRejectsMissingRate() public {
         Reclaim.Proof memory proof = signedProof(
-            "http", PARAMETERS, '{"rate":"129","extractedParameters":{"rate":"130.10"}}', uint32(vm.getBlockTimestamp())
+            "http", request, '{"rate":"129","extractedParameters":{"rate":"130.10"}}', uint32(vm.getBlockTimestamp())
         );
         oracle.publishRate(CCY, abi.encode(proof));
         (uint256 published,) = oracle.latestPrint(CCY);
         assertEq(published, 130.1e18);
         vm.warp(vm.getBlockTimestamp() + 1);
-        proof = signedProof("http", PARAMETERS, '{"rate":"129"}', uint32(vm.getBlockTimestamp()));
+        proof = signedProof("http", request, '{"rate":"129"}', uint32(vm.getBlockTimestamp()));
         vm.expectRevert(Errors.OracleZk__RateNotInProof.selector);
         oracle.publishRate(CCY, abi.encode(proof));
     }
@@ -203,22 +205,25 @@ contract OracleZkTest is OracleFixture {
         oracle.publishRate(CCY, proof);
     }
 
-    function test_publishRate_acceptsAWritingOrTrueVerifier() public {
+    function test_publishRate_acceptsAWritingVerifier() public {
         WritingVerifier writing = new WritingVerifier();
         bytes32 id = _sourceWithVerifier(address(writing));
         oracle.publishRate(id, abi.encode(proofFor("129", uint32(vm.getBlockTimestamp()))));
         assertEq(writing.calls(), 1);
         assertEq(gate.currencyState(id).acceptedPublishedAt, vm.getBlockTimestamp());
+    }
 
-        id = _sourceWithVerifier(address(new BoolVerifier(true)));
+    /// @dev The deployed verifier answers `false` for a valid proof, so the answer must not decide.
+    function test_publishRate_acceptsTheDeployedVerifiersFalseAnswer() public {
+        bytes32 id = _sourceWithVerifier(address(new OfficialShapeVerifier(true)));
         oracle.publishRate(id, abi.encode(proofFor("129", uint32(vm.getBlockTimestamp()))));
         assertEq(gate.currencyState(id).acceptedPublishedAt, vm.getBlockTimestamp());
     }
 
-    function test_publishRate_rejectsAFalseVerifierAndRollsBack() public {
-        bytes32 id = _sourceWithVerifier(address(new BoolVerifier(false)));
+    function test_publishRate_bubblesAVerifierRefusalAndRollsBack() public {
+        bytes32 id = _sourceWithVerifier(address(new OfficialShapeVerifier(false)));
         bytes memory proof = abi.encode(proofFor("129", uint32(vm.getBlockTimestamp())));
-        vm.expectRevert(Errors.OracleZk__ProofRejected.selector);
+        vm.expectRevert(bytes("Signature not appropriate"));
         oracle.publishRate(id, proof);
         (uint256 rate,) = oracle.latestPrint(id);
         assertEq(rate, 0);

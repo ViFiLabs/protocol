@@ -13,14 +13,12 @@ library Errors {
     error Oracle__ZeroCurrency();
 
     error OracleZk__OnlyGate(address caller);
-    error OracleZk__CurrencyAlreadyRegistered(bytes32 currencyId);
     error OracleZk__CurrencyNotRegistered(bytes32 currencyId);
     error OracleZk__InvalidSource();
     error OracleZk__WrongSource();
     error OracleZk__RateNotInProof();
     error OracleZk__InvalidTimestamp();
     error OracleZk__ProofNotNewer(uint64 offered, uint64 stored);
-    error OracleZk__ProofRejected();
 
     error OracleGate__CurrencyAlreadyRegistered(bytes32 currencyId);
     error OracleGate__CurrencyNotRegistered(bytes32 currencyId);

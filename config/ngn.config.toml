@@ -158,27 +158,28 @@ tick_spacing = 60
 # the planned gate genesis rate; check it against the registered gate.
 [currency.8453]
 rwa = "0x46C85152bFe9f96829aA94755D9f915F9B10EF5F"
-premium = "74550000000000000000"
+premium = "66450000000000000000"
 
 # Base Sepolia uses the `MockFiat` from `00_SepoliaMocks`.
 # Its premium is 5% of the planned gate genesis rate.
 [currency.84532]
 rwa = "0x40177725C6a68f33F483D1D702aC4aA6A9c0BFa2"
-premium = "74550000000000000000"
+premium = "66450000000000000000"
 
 # This currency's oracle on the chain's one OracleGate. `register-oracle` admits it at genesis_rate
-# with the guard below; no proof is needed. `bind-oracle-source` later binds the two source fields
-# for good, and from then on every new rate needs a zk proof. The Curator can retune the guard.
+# with the guard below; no proof is needed. `bind-oracle-source` binds the two source fields,
+# and from then on every new rate needs a zk proof. The Curator can rebind the source if the
+# bank changes its API, and can retune the guard.
 [zk_oracle]
 # The official rate publisher. Every proof must fetch a URL that starts with this prefix.
 # It must be https, name a host, and end with "/".
 trusted_url_prefix = "https://www.cbn.gov.ng/"
-# The exact request JSON the Reclaim feeder signs: GET, a URL under the prefix, and a
-# responseMatches regex with a named (?<rate>...) capture. OracleZk stores only its hash, so
-# whitespace and key order matter. Empty until the feeder exists; bind-oracle-source refuses it.
-request_parameters = ''
-# The rate the gate starts from, NGN per USD with 18 decimals (1491e18 = 1,491 NGN per USD).
-genesis_rate = "1491000000000000000000"
+# The exact request JSON the Reclaim feeder signs, printed by the feeder's print-request-params.js
+# from its sources.js. OracleZk binds only its hash, so paste it byte for byte; a request with no
+# dates is what lets one hash cover every day's proof.
+request_parameters = '{"body":"","method":"GET","responseMatches":[{"type":"regex","value":"\"weightedAvgRate\":\"(?<rate>[\\d.]+)\"[^{}]*\\}\\s*\\]"}],"responseRedactions":[],"url":"https://www.cbn.gov.ng/api/GetAllNFEM_RatesGRAPH"}'
+# The rate the gate starts from, NGN per USD with 18 decimals (1329e18 = 1,329 NGN per USD).
+genesis_rate = "1329000000000000000000"
 # Deviation band, bps. A print further than this from the last accepted rate is rejected.
 # 1000 = 10%. Allowed range: 50 to 2500.
 band_bps = 1000
