@@ -262,3 +262,9 @@ Universal Router the exact-out expansion costs 3,729 gas less and the exact-out 
 less. The exact-in expansion is unchanged to the gas; the exact-in contraction costs 3 gas more,
 the via-IR optimizer laying out `VARQLib` differently around code it no longer holds, with every
 output unchanged.
+
+Re-measured after D110's 2026-09-27 amendment, which moves the contraction's payout and P step
+back to `MetaVifi.contraction` so it can pay through `_fund`: `MetaVifi` 20,444 B (158 more),
+`MetaVifiHarness` 20,553 B (158 more), `VARQLib` 10,262 B (817 less); `OtcLib` and `VARQHook`
+unchanged. Through the Universal Router the exact-in contraction costs 426 gas less and the
+exact-out contraction 351 less, with idle covering the payout; both expansions cost 14 less.
