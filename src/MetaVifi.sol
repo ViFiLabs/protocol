@@ -1215,6 +1215,8 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
     /// the Allocator's FMR is strictly above `P_R`, the parked book serves as much of the request
     /// as it holds above the `Z_F` floor. The unfilled rest runs through the ordinary mint and swap
     /// in the same call, and the caller receives one FT output.
+    /// @dev EVERY CALL THAT RUNS THE VARQ LEG EMITS `Expansion` for that leg; the OTC leg emits
+    /// `OtcFilled`, so the two events sum to the swap.
     /// @dev THE FEE DOES NOT REACH THE SWAP. `gamma` is taken on the USDC before either leg is
     /// minted, so the vpAMM trades against a fee-free constant product: canon's "the swap and the
     /// quadratic are fee-free physics" (`:371`, Remark 4). `ViFiFactory` refuses `vpammFee` by name.
@@ -1249,6 +1251,7 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
             c.zF += swapF; // Delta^swap_F arrives from Y_F
             ftOut = mintedF + swapF; // Delta^out_F = Delta_F + Delta^swap_F
             c.zF -= ftOut; // paid out below
+            emit IMetaVifi.Expansion(id, recipient, rest, ftOut);
         }
         ftOut += otcFt;
 
@@ -1272,6 +1275,8 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
     /// @dev THE OTC BRANCH RUNS FIRST AND MAY FILL ONLY PART (D119): a fiat seller is served out of
     /// the parked book when the FMR is strictly below `P_R`, and the rest runs the ordinary exit in
     /// the same call. The OTC leg's USD and the exit's USD leave in one payment.
+    /// @dev EVERY CALL THAT RUNS THE EXIT EMITS `Contraction` for it, from `VARQLib`; the OTC leg
+    /// emits `OtcFilled`, so the two events sum to the swap.
     /// @dev THE PAYOUT IS IDLE USDC FIRST, THEN THE AYC VENUE (D110, amended 2026-09-27). It is paid
     /// the way `drawFloat` and the claims pay: `_fund` withdraws only the shortfall, `_bookFriction`
     /// books what the venue kept against `A_U`, then the transfer. Canon routes it so:

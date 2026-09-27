@@ -7,6 +7,7 @@ import {TestSwapper} from "./TestSwapper.sol";
 import {OutsiderSwapper} from "./OutsiderSwapper.sol";
 import {Addresses} from "src/utils/Addresses.sol";
 import {MetaVifi, USDC_TO_WAD} from "src/MetaVifi.sol";
+import {IMetaVifi} from "src/interfaces/IMetaVifi.sol";
 import {ViFiFactory} from "src/ViFiFactory.sol";
 import {ssAMMHook} from "src/hooks/ssAMMHook.sol";
 import {ERC4626Adapter} from "src/ayc/ERC4626Adapter.sol";
@@ -572,6 +573,67 @@ contract VARQTest is ForkFixture {
         vm.expectRevert(VARQLib.ExactOutNotImplemented.selector);
         core.expansion(id, int256(1_000e18), alice, "");
         assertEq(core.currency(id).zF, zFBefore, "no fill booked");
+    }
+
+    /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
+    /*                   Expansion / Contraction                  */
+    /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
+
+    /// @notice The core emits `Expansion` with the swap's real legs, naming the recipient.
+    function test_expansion_emitsTheVarqLeg() public {
+        uint256 snap = vm.snapshotState();
+        uint256 ftOut = caller.expand(id, -int256(1_000e6), alice);
+        vm.revertToState(snap);
+
+        vm.expectEmit(address(core));
+        emit IMetaVifi.Expansion(id, alice, 1_000e6, ftOut);
+        caller.expand(id, -int256(1_000e6), alice);
+    }
+
+    /// @notice The core emits `Contraction` naming the caller that paid the FT.
+    function test_contraction_emitsTheExit() public {
+        uint256 ftIn = _expandFor(1_000e6);
+        uint256 snap = vm.snapshotState();
+        uint256 usdcOut = caller.contract_(id, -int256(ftIn), alice);
+        vm.revertToState(snap);
+
+        vm.expectEmit(address(core));
+        emit IMetaVifi.Contraction(id, address(caller), ftIn, usdcOut);
+        caller.contract_(id, -int256(ftIn), alice);
+    }
+
+    /// @notice An OTC fill is not an expansion: a partial fill's `Expansion` carries only the VARQ
+    /// leg, and `OtcFilled` carries the rest.
+    function test_expansion_eventExcludesTheOtcShare() public {
+        core.setOtcPremiumLimit(id, 1e21);
+        core.setOtcFloors(id, FLOOR_F25, 0);
+        uint256 cap = _forwardCap();
+        uint256 usdcIn = cap + 1_000e6;
+        uint256 snap = vm.snapshotState();
+        vm.recordLogs();
+        uint256 ftOut = caller.expand(id, -int256(usdcIn), alice);
+        (uint256 filled, uint256 otcFt) = _otcFill(vm.getRecordedLogs());
+        vm.revertToState(snap);
+        assertEq(filled, cap, "not vacuous: OTC filled the cap");
+
+        vm.expectEmit(address(core));
+        emit IMetaVifi.Expansion(id, alice, usdcIn - filled, ftOut - otcFt);
+        caller.expand(id, -int256(usdcIn), alice);
+    }
+
+    /// @notice An OTC-only fill needs no lock, so any `IVARQCallback` contract can call the core
+    /// directly outside one. It emits `OtcFilled` and no `Expansion`.
+    function test_otcOnlyFill_emitsOtcFilledAlone() public {
+        core.setOtcPremiumLimit(id, 1e21);
+        vm.recordLogs();
+        vm.prank(address(caller));
+        core.expansion(id, -int256(1_000e6), alice, "");
+        Vm.Log[] memory logs = vm.getRecordedLogs();
+        (uint256 filled,) = _otcFill(logs);
+        assertEq(filled, 1_000e6, "OTC filled the whole request, outside a lock");
+        for (uint256 i = 0; i < logs.length; i++) {
+            assertTrue(logs[i].topics.length == 0 || logs[i].topics[0] != IMetaVifi.Expansion.selector, "no Expansion");
+        }
     }
 
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
