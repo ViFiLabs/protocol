@@ -5,7 +5,7 @@ import {console} from "@forge-std/console.sol";
 import {Addresses} from "src/utils/Addresses.sol";
 import {IRateSource} from "src/interfaces/IRateSource.sol";
 import {IOracleGate} from "src/interfaces/IOracleGate.sol";
-import {SSAMMHook} from "src/hooks/SSAMMHook.sol";
+import {ssAMMHook} from "src/hooks/ssAMMHook.sol";
 import {ViFiFactory} from "src/ViFiFactory.sol";
 import {Deploy} from "script/helpers/Deploy.sol";
 import {ScriptUtils} from "script/helpers/ScriptUtils.sol";
@@ -31,26 +31,26 @@ import {ScriptUtils} from "script/helpers/ScriptUtils.sol";
 /// 3. Mines the ssAMM hook's CREATE2 salt (below), before the broadcast because the search is
 ///    a `view` loop and nothing about it needs to be a transaction.
 /// 4. Check that the required `OracleGate` is registered for this currency and fresh.
-/// 5. `SSAMMHook(POOL_MANAGER, A^ss)` through the CREATE2 proxy at the mined salt.
+/// 5. `ssAMMHook(POOL_MANAGER, A^ss)` through the CREATE2 proxy at the mined salt.
 /// 6. `factory.createCurrency(p)`, and prints the returned `id = keccak256(currencyName)`.
 ///
 /// # THE HOOK: WHY IT IS MINED, AND THE DEPLOYER-IDENTITY TRAP
 ///
-/// A v4 hook's permissions ARE the bottom 14 bits of its address, so `SSAMMHook` only
+/// A v4 hook's permissions ARE the bottom 14 bits of its address, so `ssAMMHook` only
 /// exists at a CREATE2 salt found by search — and since `BaseCustomAccounting` binds ONE
 /// `PoolKey` one-shot, every currency needs its own. The search must hash the exact
 /// constructor arguments it deploys with, which is why both halves live in `Deploy`
-/// (`mineSsammHook` / `ssammHookViaProxy`) rather than being spelled out here and in the fixture
+/// (`minessAMMHook` / `ssammHookViaProxy`) rather than being spelled out here and in the fixture
 /// separately: `A^ss` is part of the initcode, so a salt found for one amplification is
 /// worthless for another.
 ///
-/// **`Deploy.mineSsammHook` is handed `Addresses.CREATE2_PROXY`, not `msg.sender` and not
+/// **`Deploy.minessAMMHook` is handed `Addresses.CREATE2_PROXY`, not `msg.sender` and not
 /// this script.** CREATE2 hashes the deployer's address, and `Deploy.ssammHookViaProxy` calls
 /// the canonical deterministic-deployment proxy directly. It does not rely on forge to route
 /// `new X{salt: ...}`: forge 1.8.1 sends that as a plain CREATE from the signer. Unlike
 /// `test/ForkFixture._deployHookFor`, which mines against the test contract because under
 /// `forge test` the create really is sent by it. The proxy path is driven against the real
-/// proxy on a fork in `test/SsammHook.t.sol`
+/// proxy on a fork in `test/ssAMMHook.t.sol`
 /// (`test_constructor_deploysThroughTheCanonicalCreate2Proxy`).
 ///
 /// NOTHING HERE ASSERTS THAT THE HOOK LANDED ON THE MINED ADDRESS, and that is deliberate
@@ -109,7 +109,7 @@ import {ScriptUtils} from "script/helpers/ScriptUtils.sol";
 /// # Libraries
 ///
 /// This script embeds no `MetaVifi` creation code, and `ViFiFactory`, `FT`, `RT`,
-/// `SSAMMHook` and `OracleGate` all link against nothing. Forge deploys no
+/// `ssAMMHook` and `OracleGate` all link against nothing. Forge deploys no
 /// libraries for it. It does CREATE2 through `Addresses.CREATE2_PROXY` for the hook, which is
 /// unrelated to library linking.
 contract CreateCurrency is ScriptUtils {
@@ -133,7 +133,7 @@ contract CreateCurrency is ScriptUtils {
     struct RegisteredCurrency {
         bytes32 id;
         IRateSource rateSource;
-        SSAMMHook hook;
+        ssAMMHook hook;
         ViFiFactory.CurrencyParams params;
     }
 
@@ -168,7 +168,7 @@ contract CreateCurrency is ScriptUtils {
 
         context.ssammA = preview.ssammA;
         address minedHook;
-        (minedHook, context.salt) = Deploy.mineSsammHook(Addresses.CREATE2_PROXY, context.ssammA, 0);
+        (minedHook, context.salt) = Deploy.minessAMMHook(Addresses.CREATE2_PROXY, context.ssammA, 0);
         console.log("--- mined ssAMM hook ---");
         console.log("deployer (CREATE2): %s", Addresses.CREATE2_PROXY);
         console.log("salt:               %s", context.salt);
@@ -178,7 +178,7 @@ contract CreateCurrency is ScriptUtils {
 
         console.log("Rate source:        %s", address(registered.rateSource));
         console.log("  O_R now (WAD):     %s", registered.rateSource.rate(registered.id));
-        console.log("SSAMMHook:           %s", address(registered.hook));
+        console.log("ssAMMHook:           %s", address(registered.hook));
         console.log("currency id:         %s", vm.toString(registered.id));
         console.log("  FT / RT / tokenId: see broadcast/.../run-latest.json additionalContracts");
 

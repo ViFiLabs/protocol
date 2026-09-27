@@ -36,13 +36,13 @@ import {WaterfallLib} from "src/lib/WaterfallLib.sol";
 /// Guarantor share supply `S_G` standing behind it. One hook serves one pool, bound one-shot
 /// from its own `beforeInitialize`, so `poolKey` answers "is this key the pool this hook
 /// prices" for every field of the key at once. Declared inline rather than by importing
-/// `SSAMMHook`, which pulls in the whole v4 hook stack.
+/// `ssAMMHook`, which pulls in the whole v4 hook stack.
 /// @dev `totalShares` IS CANON'S `S_G`, and it is read for exactly one reason: `beta`'s domain
 /// guard. Canon defines the rent's reward-per-share accounting "only for `S_G > 0`: with no
 /// active shares the PFP is empty and `beta` folds to `alpha`" (`core-maths.md:546`), so a
 /// currency whose ssAMM has not been seeded must book the WHOLE fee to `Q_U` — see `_splitFee`.
-/// It is `public` on `SSAMMHook` (`SSAMMHook.sol:120`), so this needs no new hook surface.
-interface ISsammHook {
+/// It is `public` on `ssAMMHook` (`ssAMMHook.sol:120`), so this needs no new hook surface.
+interface IssAMMHook {
     function poolKey() external view returns (PoolKey memory);
     function totalShares() external view returns (uint256);
     function bindCurrency(address core, bytes32 id) external;
@@ -117,7 +117,7 @@ contract MetaVifi is IMetaVifi {
     /// @dev THEY ARE NOT VENUE FEES, AND THE DISTINCTION IS THE WHOLE POINT. `alpha`/`beta` names
     /// two CLAIMANTS of one protocol-level fee — the vault and the Guarantor (Proposition 9,
     /// `:671`) — not a rate each pool charges. The factory refuses both downstream AMM fees
-    /// outright (`SsammFeeUnsupported`, `VpammFeeUnsupported`), measured reasons in its own
+    /// outright (`ssAMMFeeUnsupported`, `vpAMMFeeUnsupported`), measured reasons in its own
     /// docblocks.
     /// @dev The last SEVEN fields are the CORE's to write, not registration parameters the
     /// factory supplies: `registerCurrency` overwrites whatever arrives in them. `tokenId`
@@ -722,7 +722,7 @@ contract MetaVifi is IMetaVifi {
 
     /// @notice Canon's rent accumulator `a_B` for one currency (`core-maths.md:545`): beta-share
     /// fees per unit of `S_G`, scaled by 1e18. The per-holder halves of that formula -- the debt
-    /// `d_i` and the shares `g_i` -- live in `SSAMMHook`, which is where a share balance changes.
+    /// `d_i` and the shares `g_i` -- live in `ssAMMHook`, which is where a share balance changes.
     /// @dev IT IS A MAPPING AND NOT A `Currency` FIELD (D82), like every other per-VFE addition.
     /// @dev WHY THE INDEX IS HERE AND THE DEBTS ARE NOT. Each write lands where that contract is
     /// already writing: this one moves on the fee path, which is the core's, and `d_i` moves when a
@@ -2011,7 +2011,7 @@ contract MetaVifi is IMetaVifi {
             if (
                 ssammHook == address(0) || V4Currency.unwrap(c.ssammKey.currency0) != lo
                     || V4Currency.unwrap(c.ssammKey.currency1) != hi
-                    || PoolId.unwrap(PoolIdLibrary.toId(ISsammHook(ssammHook).poolKey()))
+                    || PoolId.unwrap(PoolIdLibrary.toId(IssAMMHook(ssammHook).poolKey()))
                         != PoolId.unwrap(c.ssammKey.toId())
             ) revert KeyMismatch(id);
         }
@@ -2220,7 +2220,7 @@ contract MetaVifi is IMetaVifi {
     /// @dev KNOWN MANIPULATION SURFACE, RECORDED RATHER THAN FIXED -- `terminate`'s, one door
     /// along. Every weight here is `liquidCapacity`, which reads `residualDepth` and `rho` off
     /// LIVE vpAMM reserves, and this POC's vpAMMs are created with no hook
-    /// (`ViFiFactory._openVpamm`, `hooks: IHooks(address(0))`). Any FT holder can therefore swap
+    /// (`ViFiFactory._openvpAMM`, `hooks: IHooks(address(0))`). Any FT holder can therefore swap
     /// straight through the PoolManager to move one currency's `X_R` in the same transaction
     /// that calls this, and both the numerator and the denominator move with it.
     /// @dev WHAT IS AND IS NOT SKEWABLE, BECAUSE THEY ARE NOT THE SAME EXPOSURE. The TOTAL is
@@ -2395,7 +2395,7 @@ contract MetaVifi is IMetaVifi {
     /// `whenTerminated` and no `notTerminated` because canon makes rent status-invariant: live rent
     /// while the venue quotes, residual rent after it closes.
     /// @dev THE BODY IS `TerminationLib.claimRent`, DELEGATECALLED, and the per-holder arithmetic is
-    /// `SSAMMHook.settleRent`'s -- the seam is documented at `rentPerShare` above and at the hook's
+    /// `ssAMMHook.settleRent`'s -- the seam is documented at `rentPerShare` above and at the hook's
     /// own `rentDebtOf`.
     /// @param id The currency whose G-book the rent accrued in.
     /// @param holder The Guarantor to pay.
@@ -2587,7 +2587,7 @@ contract MetaVifi is IMetaVifi {
     /// Both halves of the second guard read `residualDepth` and `rho` off LIVE vpAMM reserves —
     /// `liquidCapacity(id)` through its own body, `realizationShare(id)` through that and through
     /// `liquidCapacityTotal()` — and this POC's vpAMM is created with no hook
-    /// (`ViFiFactory._openVpamm`, `hooks: IHooks(address(0))`). Any FT holder can therefore swap
+    /// (`ViFiFactory._openvpAMM`, `hooks: IHooks(address(0))`). Any FT holder can therefore swap
     /// straight through the PoolManager to move `X_R` in the same transaction that calls this,
     /// and now on ANY live VFE rather than only this one: shrinking a sibling's capacity shrinks
     /// the denominator and lifts this entry's share. `terminate` is permissionless, irreversible,
@@ -2834,7 +2834,7 @@ contract MetaVifi is IMetaVifi {
     /// @dev IT READS THE HOOK NAMED BY THE ENTRY'S OWN `ssammKey`, and that address is not
     /// trusted input: `registerCurrency` refuses a key whose hook does not certify itself as
     /// the one pricing that exact pool, and refuses a zero hook by name, so by the time an
-    /// entry exists this call reaches a bound `SSAMMHook` and nothing else.
+    /// entry exists this call reaches a bound `ssAMMHook` and nothing else.
     function _splitFee(Currency storage c, uint256 fee)
         internal
         view
@@ -2864,7 +2864,7 @@ contract MetaVifi is IMetaVifi {
     /// accumulator never moved and every claim paid nothing. Widening the numerator to WAD dollars
     /// first buys the twelve digits that makes the ratio representable.
     /// @dev THE DENOMINATOR INCLUDES THE DEAD ROW, AND THAT IS A KNOWN, BOUNDED LEAK. `totalShares`
-    /// carries the 1000 wei-shares `SSAMMHook._mint` locks at `address(0)` on the first deposit (its
+    /// carries the 1000 wei-shares `ssAMMHook._mint` locks at `address(0)` on the first deposit (its
     /// `MINIMUM_LIQUIDITY`), and nobody can ever claim that row — `claimRent(id, address(0))` cannot
     /// pay it, since USDC itself refuses a transfer to the zero address — so its slice of every
     /// accrual stays in `B_U` rather than reaching a Guarantor. The slice is `betaShare * 1000 /
@@ -3225,7 +3225,7 @@ contract MetaVifi is IMetaVifi {
         if (shortfall != 0) _raise();
     }
 
-    /// @notice Canon's rent accumulator `a_B` for `id`, which `SSAMMHook` reads before it moves a
+    /// @notice Canon's rent accumulator `a_B` for `id`, which `ssAMMHook` reads before it moves a
     /// share balance. Zero for a currency that has never accrued beta-share fees.
     /// @dev THE ONLY THING THE HOOK ASKS THIS CONTRACT FOR, and a `view`: the writes it drives are
     /// all in the hook's own storage, so the liquidity path pays one staticcall and no cross-contract

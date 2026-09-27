@@ -10,7 +10,7 @@ import {MetaVifiHarness} from "./MetaVifiHarness.sol";
 import {ERC4626Adapter} from "src/ayc/ERC4626Adapter.sol";
 import {ViFiFactory} from "src/ViFiFactory.sol";
 import {ViFiRouter} from "src/ViFiRouter.sol";
-import {SSAMMHook} from "src/hooks/SSAMMHook.sol";
+import {ssAMMHook} from "src/hooks/ssAMMHook.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {IERC4626} from "@openzeppelin/contracts/interfaces/IERC4626.sol";
 import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
@@ -144,7 +144,7 @@ contract RealizationTest is ForkFixture {
     ERC4626Adapter internal adapter;
     ViFiFactory internal factory;
     ViFiRouter internal router;
-    SSAMMHook internal hook;
+    ssAMMHook internal hook;
     address internal rateSource;
 
     function setUp() public override {

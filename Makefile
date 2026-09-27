@@ -475,7 +475,7 @@ deploy-currency-mocks: check-password check-sender check-rpc
 		--broadcast
 
 # One VFE through the bound factory, from $(CURRENCY_CONFIG): a registered OracleGate,
-# then a CREATE2-MINED SSAMMHook (a v4 hook's permissions are its address bits, and
+# then a CREATE2-MINED ssAMMHook (a v4 hook's permissions are its address bits, and
 # the mine runs inside the script against the CREATE2 proxy, which is who really sends the
 # create in a broadcast), then createCurrency. The currency is the CURRENCY argument, so a
 # second currency is a sibling config/<name>.config.toml read by `CURRENCY=<name>`, never a new

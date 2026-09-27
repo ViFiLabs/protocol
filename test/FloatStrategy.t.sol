@@ -6,7 +6,7 @@ import {Addresses} from "src/utils/Addresses.sol";
 import {MetaVifi} from "src/MetaVifi.sol";
 import {MetaVifiFloatStrategy} from "src/vault/MetaVifiFloatStrategy.sol";
 import {ViFiFactory} from "src/ViFiFactory.sol";
-import {SSAMMHook} from "src/hooks/SSAMMHook.sol";
+import {ssAMMHook} from "src/hooks/ssAMMHook.sol";
 import {GenesisMath} from "src/math/GenesisMath.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
@@ -27,7 +27,7 @@ contract FloatStrategyTest is ForkFixture {
     /// create-then-report. Both are needed: `createCurrency` opens the ssAMM through the
     /// hook, which is factory-gated.
     ViFiFactory internal factory;
-    SSAMMHook internal hook;
+    ssAMMHook internal hook;
     address internal rateSource;
 
     // The vpAMM's genesis parameters, the same pair GenesisTest opens the pool with.
@@ -245,7 +245,7 @@ contract FloatStrategyTest is ForkFixture {
     }
 
     /// @dev The report is `navL()`, whatever `navL()` says. A construction is NOT
-    /// value-conserving against the float the way `seedVpamm` was: Definition 10 hands
+    /// value-conserving against the float the way `seedvpAMM` was: Definition 10 hands
     /// `W_F` to the Issuer, and that leg is canon's `NAV_U` -- a liability to whoever holds
     /// the currency, not vault equity -- so `navL()` does not count it and it shows up here
     /// as reported loss.

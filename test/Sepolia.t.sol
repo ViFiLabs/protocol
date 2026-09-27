@@ -13,7 +13,7 @@ import {PoolIdLibrary} from "v4-core/src/types/PoolId.sol";
 import {StateLibrary} from "v4-core/src/libraries/StateLibrary.sol";
 import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
 import {MetaVifiFloatStrategy} from "src/vault/MetaVifiFloatStrategy.sol";
-import {SSAMMHook} from "src/hooks/SSAMMHook.sol";
+import {ssAMMHook} from "src/hooks/ssAMMHook.sol";
 import {ViFiFactory} from "src/ViFiFactory.sol";
 import {VifiGovernance} from "src/VifiGovernance.sol";
 import {MockERC4626} from "src/mocks/MockERC4626.sol";
@@ -130,7 +130,7 @@ contract SepoliaDeploymentTest is Test {
     MockUSDC internal usdc;
     MockFiat internal fiat;
     MockERC4626 internal vault;
-    SSAMMHook internal hook;
+    ssAMMHook internal hook;
 
     bytes32 internal id;
     uint256 internal oR;
@@ -232,10 +232,10 @@ contract SepoliaDeploymentTest is Test {
 
     /// @dev One mined hook per currency, against this test contract because under `forge test`
     /// the create really is sent by it — the script path mines against `CREATE2_PROXY`
-    /// instead, and `Deploy.mineSsammHook` takes the deployer as an argument for exactly that
+    /// instead, and `Deploy.minessAMMHook` takes the deployer as an argument for exactly that
     /// reason.
-    function _deployHookFor(uint256 a) internal returns (SSAMMHook fresh) {
-        (address candidate, uint256 salt) = Deploy.mineSsammHook(address(this), a, hookSalt);
+    function _deployHookFor(uint256 a) internal returns (ssAMMHook fresh) {
+        (address candidate, uint256 salt) = Deploy.minessAMMHook(address(this), a, hookSalt);
         hookSalt = salt + 1;
         fresh = Deploy.ssammHook(a, bytes32(salt));
         assertEq(address(fresh), candidate, "the hook deployed at the mined salt");

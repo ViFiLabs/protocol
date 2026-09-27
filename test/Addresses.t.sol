@@ -83,7 +83,7 @@ contract AddressesTest is ForkFixture {
     /// its runtime bytecode, compared against the canonical 69 bytes rather than against
     /// anything read back off this chain. That is what makes it a cross-check: the literal
     /// below is the same on every chain that carries this proxy, so a wrong address or a
-    /// chain-local impostor fails. It matters to `SSAMMHook` because a mined hook is
+    /// chain-local impostor fails. It matters to `ssAMMHook` because a mined hook is
     /// deployed THROUGH this contract, which makes it the constructor's `msg.sender`.
     function test_create2ProxyIsTheCanonicalOne() public view {
         assertEq(

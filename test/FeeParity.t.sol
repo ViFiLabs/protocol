@@ -8,7 +8,7 @@ import {Addresses} from "src/utils/Addresses.sol";
 /// @notice What began as a SPIKE that measured where a venue fee's proceeds actually land now
 /// records why the factory refuses to open one at all. The measurement did not change; what
 /// changed is that it is no longer reachable live: `ViFiFactory.createCurrency` refuses a
-/// nonzero `vpammFee` (`VpammFeeUnsupported`) before either pool opens, so the round trip this
+/// nonzero `vpammFee` (`vpAMMFeeUnsupported`) before either pool opens, so the round trip this
 /// file used to drive through a fee-bearing vpAMM can no longer be constructed. The two
 /// fee-bearing tests below assert that refusal directly and keep the measured figures in their
 /// docblocks as the reason the refusal exists.
@@ -56,7 +56,7 @@ contract FeeParityTest is RouteTest {
     }
 
     /// @notice OPTION 2, and the reason the factory now refuses it. Before
-    /// `ViFiFactory.VpammFeeUnsupported` existed, this test opened a 30 bps fee-bearing vpAMM
+    /// `ViFiFactory.vpAMMFeeUnsupported` existed, this test opened a 30 bps fee-bearing vpAMM
     /// and drove the round trip through it: the entry survived it (an exact-input swap takes
     /// whatever the pool returns), but the exit did not -- `ExitMath.optimalR` solves canon's
     /// Definition 7 against a FEE-FREE constant product, so the fee-bearing swap cost more than
@@ -75,7 +75,7 @@ contract FeeParityTest is RouteTest {
     function test_parity_venueFeeBreaksTheExitQuadratic() public {
         _fillFloat(GENESIS_FLOAT);
         hook = _deployHookFor(SSAMM_A);
-        vm.expectRevert(abi.encodeWithSelector(ViFiFactory.VpammFeeUnsupported.selector, FEE_30BPS));
+        vm.expectRevert(abi.encodeWithSelector(ViFiFactory.vpAMMFeeUnsupported.selector, FEE_30BPS));
         factory.createCurrency(
             ViFiFactory.CurrencyParams({
                 currencyName: "NGN",
@@ -106,7 +106,7 @@ contract FeeParityTest is RouteTest {
         uint24 tinyFee = 1; // 1/100th of a bp -- the smallest nonzero v4 fee, nowhere near 30 bps
         _fillFloat(GENESIS_FLOAT);
         hook = _deployHookFor(SSAMM_A);
-        vm.expectRevert(abi.encodeWithSelector(ViFiFactory.VpammFeeUnsupported.selector, tinyFee));
+        vm.expectRevert(abi.encodeWithSelector(ViFiFactory.vpAMMFeeUnsupported.selector, tinyFee));
         factory.createCurrency(
             ViFiFactory.CurrencyParams({
                 currencyName: "NGN",

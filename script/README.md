@@ -220,7 +220,7 @@ make create-currency          FACTORY=<ViFiFactory> ORACLE_GATE=<OracleGate> CHA
 make create-currency          FACTORY=<ViFiFactory> ORACLE_GATE=<OracleGate> CHAIN_ID=84532
 ```
 
-Deploys `SSAMMHook` through the canonical CREATE2 proxy at its mined salt, then calls
+Deploys `ssAMMHook` through the canonical CREATE2 proxy at its mined salt, then calls
 `factory.createCurrency` with the registered `OracleGate`. That call deploys the vFiat (the FT) and
 the RT, opens both pools, mints the vpAMM position through the PositionManager, sends the Issuer
 their `W_F` of vFiat and draws the provision from the float. The report records the gate and its

@@ -9,7 +9,7 @@ import {PoolKey} from "v4-core/src/types/PoolKey.sol";
 import {PoolIdLibrary} from "v4-core/src/types/PoolId.sol";
 import {StateLibrary} from "v4-core/src/libraries/StateLibrary.sol";
 import {MetaVifiHarness} from "./MetaVifiHarness.sol";
-import {SSAMMHook} from "src/hooks/SSAMMHook.sol";
+import {ssAMMHook} from "src/hooks/ssAMMHook.sol";
 import {VifiGovernance} from "src/VifiGovernance.sol";
 import {Deploy} from "script/helpers/Deploy.sol";
 import {Hooks} from "v4-core/src/libraries/Hooks.sol";
@@ -266,8 +266,8 @@ abstract contract ForkFixture is Test {
     /// @dev THE DEPLOYER ARGUMENT IS `address(this)` HERE AND THE CREATE2 PROXY IN A SCRIPT.
     /// CREATE2 hashes the deployer, and under `forge test` the create really is sent by this
     /// contract; inside a broadcast forge routes it through
-    /// `Addresses.CREATE2_PROXY`. `Deploy.mineSsammHook` takes it as an argument rather than
-    /// guessing, and `test/SsammHook.t.sol` drives the proxy path against the real proxy.
+    /// `Addresses.CREATE2_PROXY`. `Deploy.minessAMMHook` takes it as an argument rather than
+    /// guessing, and `test/ssAMMHook.t.sol` drives the proxy path against the real proxy.
     /// @dev `hookSalt` IS A RESUME CURSOR AND IS DELIBERATELY NOT RESET. `HookMiner.find`
     /// restarts at zero on every call and skips matches that already carry code, so mining
     /// the k-th hook of the same `A` rescans the k-1 salts it already used — quadratic, with
@@ -278,8 +278,8 @@ abstract contract ForkFixture is Test {
     /// `createCurrency` needs: the factory binds the hook itself, and a second binding reverts
     /// `AlreadyBound`. A suite that drives a hook with NO core behind it overrides this and calls
     /// `_bindToRentStub` — the hook refuses a share change while unbound, deliberately.
-    function _deployHookFor(uint256 a) internal virtual returns (SSAMMHook fresh) {
-        (address candidate, uint256 salt) = Deploy.mineSsammHook(address(this), a, hookSalt);
+    function _deployHookFor(uint256 a) internal virtual returns (ssAMMHook fresh) {
+        (address candidate, uint256 salt) = Deploy.minessAMMHook(address(this), a, hookSalt);
         hookSalt = salt + 1;
         fresh = Deploy.ssammHook(a, bytes32(salt));
         assertEq(address(fresh), candidate, "the hook deployed at the mined salt");
@@ -289,7 +289,7 @@ abstract contract ForkFixture is Test {
     /// checkpoints canon's per-holder rent debt against the core's accumulator on every mint and
     /// burn and reverts `NotBound` rather than skip a checkpoint it cannot take. Production binds
     /// inside `createCurrency`; a fixture with no core has to say who to ask.
-    function _bindToRentStub(SSAMMHook fresh) internal {
+    function _bindToRentStub(ssAMMHook fresh) internal {
         if (address(rentStub) == address(0)) rentStub = new RentIndexStub();
         fresh.bindCurrency(address(rentStub), bytes32(0));
     }
@@ -310,7 +310,7 @@ abstract contract ForkFixture is Test {
 }
 
 /// @notice A core that has never accrued rent, for hook fixtures that have no core at all. It
-/// answers the one question `SSAMMHook` asks of `MetaVifi`, and answers it honestly: a pool with no
+/// answers the one question `ssAMMHook` asks of `MetaVifi`, and answers it honestly: a pool with no
 /// fee history has an accumulator of zero.
 contract RentIndexStub {
     function rentIndex(bytes32) external pure returns (uint256) {

@@ -6,7 +6,7 @@ import {Addresses} from "src/utils/Addresses.sol";
 import {MetaVifi} from "src/MetaVifi.sol";
 import {MetaVifiFloatStrategy} from "src/vault/MetaVifiFloatStrategy.sol";
 import {ViFiFactory} from "src/ViFiFactory.sol";
-import {SSAMMHook} from "src/hooks/SSAMMHook.sol";
+import {ssAMMHook} from "src/hooks/ssAMMHook.sol";
 import {GenesisMath} from "src/math/GenesisMath.sol";
 import {IYearnFactory} from "src/interfaces/IYearnFactory.sol";
 import {IYearnVault} from "src/interfaces/IYearnVault.sol";
@@ -28,7 +28,7 @@ import {IPositionManager} from "v4-periphery/src/interfaces/IPositionManager.sol
 contract GenesisTest is ForkFixture {
     MetaVifi internal metaVifi;
     ViFiFactory internal factory;
-    SSAMMHook internal hook;
+    ssAMMHook internal hook;
     address internal rateSource;
 
     // The vpAMM opens with a zero LP fee and 60-tick spacing.
@@ -170,7 +170,7 @@ contract GenesisTest is ForkFixture {
     /// Both invariants below are stated against the factory path, which is the only one that
     /// constructs a currency. `createCurrency` seeds the vpAMM at the PARALLEL price I_R
     /// (pinned in full by `Factory.t.sol`'s
-    /// `test_createCurrency_opensTheVpammAtTheParallelPrice`), so invariant I reads against
+    /// `test_createCurrency_opensThevpAMMAtTheParallelPrice`), so invariant I reads against
     /// I_R and NOT against O_R. `createCurrency` also hands the Issuer `W_F`, which genuinely
     /// leaves the L-book, so invariant II cannot read `navL() == GENESIS_FLOAT`: it is
     /// conservation INCLUDING that one leg -- and ONLY that one. The `Z_F` this construction
@@ -244,7 +244,7 @@ contract GenesisTest is ForkFixture {
         assertApproxEqRel(_pR(genesisCore, id), _oR(genesisCore, id), 1e15, "I(b): P_R == O_R from the token supplies");
 
         // II, restated: navL() plus the Issuer's leg conserves the float exactly, up to
-        // floor rounding -- NOT navL() == GENESIS_FLOAT, which held only because seedVpamm
+        // floor rounding -- NOT navL() == GENESIS_FLOAT, which held only because seedvpAMM
         // moved nothing out of the protocol. createCurrency genuinely hands W_F away, and
         // that is now the whole of the difference: Definition 4 exhausts S_R, so
         // V_R(X_R) + V_F(Y_F) + V_F(Z_F) + V_R(Z_R) + V_F(W_F) = X_R, and navL books the
@@ -367,7 +367,7 @@ contract GenesisTest is ForkFixture {
     /// marks jointly exhaust exactly S_R -- no value invented, none lost -- and Lemma 1's
     /// even split between the pool's two legs. `dMark(id)`'s own shape (the supply ratio,
     /// not a collapsed `2*rho`) is not re-checked here: `Factory.t.sol`'s
-    /// `test_createCurrency_opensTheVpammAtTheParallelPrice` already rejects that collapse
+    /// `test_createCurrency_opensThevpAMMAtTheParallelPrice` already rejects that collapse
     /// more sharply -- I_R and O_R differ by two orders of magnitude at this fixture's
     /// rate, where this currency's own supply ratio agrees with O_R at genesis and could
     /// not tell the two apart.

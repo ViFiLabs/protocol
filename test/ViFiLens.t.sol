@@ -7,7 +7,7 @@ import {ForkFixture} from "./ForkFixture.sol";
 import {Addresses} from "src/utils/Addresses.sol";
 import {MetaVifi} from "src/MetaVifi.sol";
 import {ViFiFactory} from "src/ViFiFactory.sol";
-import {SSAMMHook} from "src/hooks/SSAMMHook.sol";
+import {ssAMMHook} from "src/hooks/ssAMMHook.sol";
 import {ViFiLens} from "src/ViFiLens.sol";
 import {ViFiLensStorage} from "src/ViFiLensStorage.sol";
 import {IViFiLens} from "src/interfaces/IViFiLens.sol";
@@ -41,7 +41,7 @@ contract ViFiLensTest is ForkFixture {
     // I_R = O_R / 20.
     uint256 internal constant PREMIUM = 66650670505745287797;
 
-    SSAMMHook internal hook;
+    ssAMMHook internal hook;
 
     function setUp() public override {
         super.setUp();

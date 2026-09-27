@@ -21,7 +21,7 @@
 # are absent on purpose, because the deploy produces them:
 #
 #   rateSource  the registered `OracleGate` supplied at currency creation
-#   ssammHook   the CREATE2-mined `SSAMMHook`
+#   ssammHook   the CREATE2-mined `ssAMMHook`
 #
 # ADDRESSES HERE ARE NOT CHECKSUMMED BY THE COMPILER. `03_CreateCurrency` refuses
 # one that holds no code, which catches a typo that lands on an empty address but
@@ -79,7 +79,7 @@ theta_min = "50000000000000000"
 # (`00_SepoliaMocks`, `00_SepoliaFiat`). A real chain's token carries its own name, symbol and
 # decimals; this is what the mock is deployed with, so the deploy takes no metadata arguments.
 #
-# ANY WIDTH UP TO 18 IS VALID. `SSAMMHook` freezes `10 ** (18 - decimals)` for the leg when the
+# ANY WIDTH UP TO 18 IS VALID. `ssAMMHook` freezes `10 ** (18 - decimals)` for the leg when the
 # pool binds and refuses above 18 (`UnsupportedDecimals`); that frozen scale is what the ssAMM
 # books forever, and the Issuer's seed leg is `W_F / 10 ** (18 - decimals)` units of this token.
 # Match the production wrapped fiat (cNGN is 6 dp), never the 18 dp the FT is minted at.
@@ -122,7 +122,7 @@ alpha_bps = 10_000
 # from documentation.
 amplification = 1_000
 
-# `f^ss`. MUST BE ZERO — `createCurrency` reverts `SsammFeeUnsupported` on
+# `f^ss`. MUST BE ZERO — `createCurrency` reverts `ssAMMFeeUnsupported` on
 # anything else. It is registration-fixed at zero (D17) because the rented
 # `BaseCustomCurve` computes a swap fee and then uses it ONLY in an event, never
 # in settlement, so a nonzero value would register a currency whose declared fee
@@ -131,7 +131,7 @@ amplification = 1_000
 fee = 0
 
 [currency.vpamm]
-# MUST BE ZERO — `createCurrency` reverts `VpammFeeUnsupported` on anything else,
+# MUST BE ZERO — `createCurrency` reverts `vpAMMFeeUnsupported` on anything else,
 # and for a sharper reason than `f^ss`: `ExitMath.optimalR` solves the exit
 # quadratic against a FEE-FREE constant product, so a fee-bearing pool makes the
 # exercise leg come up short of what the root predicted. Measured at 30 bps in
