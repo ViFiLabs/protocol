@@ -4,7 +4,8 @@
 [`DESIGN-createCurrency.md`](DESIGN-createCurrency.md). Decisions continue at D104. Rulings were
 made on 23–24 September 2026 against `main`, and reconciled with `main` at `f93f5a1` (after #177
 OTC and #181 termination). Parts 2 to 5 of 6 (recut from #214) record D104 to D119, D106 in its
-stub form, with a note on D126. Part 6 adds exact-out.*
+stub form, with a note on D126. Part 6 adds exact-out, D120-D126 in
+[`DESIGN-varq-exact-io.md`](DESIGN-varq-exact-io.md), which supersede D106.*
 
 ## Why
 
@@ -86,7 +87,9 @@ that leg alone; an OTC fill emits `OtcFilled`. `onlyRouter`, `setRouter` and `ro
 **D106 — Exact-out ships as a stub.** Both exact-out directions (`amountSpecified > 0`) revert
 `VARQLib.ExactOutNotImplemented()` before any effect. Exact-in is today's maths unchanged. Part 6
 replaces the stub with the maths team's derivations (D120-D126). An exact-out swap through the
-VARQ pool reaches the same stub, which v4 re-throws inside `WrappedError`.
+VARQ pool reaches the same stub, which v4 re-throws inside `WrappedError`. *Superseded by
+D120-D126 in [`DESIGN-varq-exact-io.md`](DESIGN-varq-exact-io.md): the stub and its error are
+removed.*
 
 **D107 — The VARQ pool.** One `VARQHook` per currency, mined and bound at genesis like
 `ssAMMHook`: a USDC/FT pool, fee 0 (γ is charged inside expansion and contraction), with no
@@ -226,5 +229,5 @@ Z_R = 0` at canon's genesis, so that dial is recorded but cannot bind. `OtcFloor
 **D126 — Where the code lives (note).** `MetaVifi` keeps `expansion`'s mint and swap, and the
 contraction's payout and P step (the payout needs `_fund` and `aU`). The vpAMM legs, the payment
 check, the OTC branch of `expansion` and the whole exit body are external functions on `VARQLib`,
-delegatecalled so they do not count against EIP-170; `VARQLib` links `OtcLib`. Part 6 adds exact-out
-there and records the full D126 in `DESIGN-varq-exact-io.md`.
+delegatecalled so they do not count against EIP-170; `VARQLib` links `OtcLib`. Exact-out lives
+there too; the full D126 is in [`DESIGN-varq-exact-io.md`](DESIGN-varq-exact-io.md).
