@@ -74,9 +74,19 @@ Reads key the position to `address(this)`. The factory already refuses a nonzero
 the vpAMM door refuses every donation (D108), so `feesAccrued` is always zero and `_feesOwed`
 stays a zero read.
 
-**D110 — No yield-venue call inside a swap.** `contraction` and the OTC reverse leg pay USDC from
-the core's idle balance and revert `InsufficientIdle` when it is short. The idle floor, the refill
-door and `deployIdle`'s bound belong to the vault vertical, not this PR.
+**D110 — A swap exit pays from idle first, then the AYC venue (amended 2026-09-27).**
+`contraction`, exact-in and exact-out, the OTC reverse leg and a dust exit pay USDC out of the
+core's idle balance and withdraw any shortfall from the AYC venue, through the same `_fund` and
+`_bookFriction` that `drawFloat`, `claimFiat` and `claimRent` use: the venue's rounding is booked
+against `A_U`. This follows canon mechanism-mechanics/vault.md `:87` ("a contraction swap short of
+custody USDC settles via the PSM"). The venue call runs inside the swapper's lock and under the
+core's shared reentrancy guard, so its gas and its failures land on the swap. A venue that cannot
+deliver the shortfall reverts `VenueCannotPay(idle, owed, reason)`, and so does every other
+`_fund` caller; a round trip whose friction exceeds `A_U` reverts `FrictionExceedsFloat`, as
+`drawFloat` does. V4Quoter runs the same path, so a quote equals execution when the venue is drawn.
+*Supersedes the original D110 (2026-09-24): "No yield-venue call inside a swap", which paid from
+idle only and reverted `InsufficientIdle` when idle was short. `InsufficientIdle` is removed.* The
+buffer floor (vault.md Layer 2) bounds deployments and stays with the vault vertical.
 
 **D111 — Leftover FT on exit sweeps to Z_F.** Canon core-maths `:371` (Remark 4) already says so;
 the refund to the recipient was the drift. An exact-in swap has one output, so the refund had
@@ -139,7 +149,7 @@ collects the whole input through the callback and delivers the whole output once
 
 ## Out of scope
 
-- The vault vertical: the idle floor, refilling idle from the venue, `deployIdle`'s bound, canon's
-  buffer floor, `marksClean`.
+- The vault vertical: `deployIdle`'s bound, canon's buffer floor, `marksClean`. (Refilling a swap
+  exit from the venue moved in scope with D110's 2026-09-27 amendment.)
 - Exact-out maths (D106; since landed as D120-D126).
 - Multi-wrapper books.

@@ -176,11 +176,10 @@ step 0 mock on Base Sepolia. The adapter's asset is read off
 the core, and its constructor refuses a vault whose `asset()` is not that USDC, so a mismatched
 vault fails at construction rather than at the first deposit.
 
-**Warning: `deployIdle` can freeze swap exits.** `contraction` and the OTC reverse leg pay out of
-the core's idle USDC only (D110) and revert `InsufficientIdle` when it is short, and nothing in this
-build moves USDC back from the venue into idle. Deploying the idle balance stops every FT to USDC
-exit until USDC reaches the core again. Keep enough idle for expected exits until the vault
-vertical lands the idle floor and the refill door.
+`deployIdle` does not stop swap exits. `contraction` and the OTC reverse leg pay from idle USDC
+first and withdraw the shortfall from the venue (D110, amended 2026-09-27), so an exit reverts only
+when the venue cannot pay (`VenueCannotPay`). An exit that draws the venue costs the venue's gas and
+books its rounding against the float.
 
 `setAdapter` is one-shot: a second call reverts and there is no re-point. It is the Curator's
 door, so the signer must hold the Curator role with no execution delay (see Prerequisites). Reads
