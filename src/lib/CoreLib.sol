@@ -343,8 +343,8 @@ library CoreLib {
 
     /// @dev The vpAMM's own reserves for a registered currency, WAD -- `(X_R, Y_F)`, the raw
     /// amounts `contraction`'s quadratic needs, not the ratio `rho(id)` reports -- and THE
-    /// POSITION'S OWN READ, in one place: `_reserves`, `residualDepth` and `WaterfallLib._marks`
-    /// all take the position through here.
+    /// POSITION'S OWN READ, in one place: `residualDepth`, the exit in `VARQLib`, `TerminationLib` and
+    /// `WaterfallLib._marks` all take the position through here.
     /// @dev PRINCIPAL ONLY, AND THAT IS THE WHOLE POSITION. The vpAMM position cannot accrue LP
     /// fees: the factory refuses any nonzero `vpammFee`, the vpAMM door refuses every donation
     /// (D108), and a v4 protocol fee on a pool whose LP fee is zero takes the whole swap fee to the

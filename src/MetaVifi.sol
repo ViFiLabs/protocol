@@ -1230,9 +1230,11 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
     /// minted R forward through the vpAMM as the core, and pays `recipient` everything the operation
     /// produced. The caller pays the USDC in `IVARQCallback.varqCallback`, and the core checks its
     /// own balance rose by the whole input.
-    /// @dev `amountSpecified` is v4's signed amount: negative for exact-in, where its size is
-    /// canon's gross `Delta^in_U`. Exact-out (positive) is not built yet and reverts in
-    /// `VARQLib.forward` (D106).
+    /// @dev `amountSpecified` is v4's signed amount: negative for exact-in, positive for exact-out.
+    /// On exact-in, `usdcIn` is canon's `Delta^in_U`, the gross. On exact-out the recipient gets
+    /// exactly the FT asked for and `usdcIn` is a gross that produces it, rounded up in closed form
+    /// in `VARQLib.forward` (D122) and at most a few raw units over the least (D120). The FT the
+    /// rounding over-produces sweeps to `Z_F` (`DESIGN-varq-exact-io.md`).
     /// @dev IT RUNS ONLY INSIDE A LOCK THE CALLER ALREADY HOLDS, and reverts `NotInLock` before
     /// anything else outside one (D104, D105 as amended 2026-09-28). The core never unlocks. This
     /// holds even when the OTC branch fills the whole request and the vpAMM is never touched: the
@@ -1256,7 +1258,8 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
     /// is credited by the swap's actual return.
     /// @dev NO SLIPPAGE BOUND HERE. The route's minimum belongs to whoever composes this call.
     /// @dev THE P STEP is the R-location invariant `S_R = X_R + Z_R` over real balances. The OTC
-    /// fill's own fiat check (supply unchanged) runs inside `OtcLib`.
+    /// fill's own fiat check (supply unchanged) runs inside `OtcLib`; a whole-swap FT balance check
+    /// here measured at about 800 B, which EIP-170 does not leave room for.
     function expansion(bytes32 id, int256 amountSpecified, address recipient, bytes calldata data)
         external
         inLock
@@ -1278,8 +1281,16 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
             ftOut = mintedF + swapF; // Delta^out_F = Delta_F + Delta^swap_F
             c.zF -= ftOut; // paid out below
         }
-        if (rest > 0) emit IMetaVifi.Expansion(id, recipient, rest, ftOut);
         ftOut += otcFt;
+        if (amountSpecified > 0) {
+            // forge-lint: disable-next-line(unsafe-typecast) , the branch is positive, so the cast is exact
+            uint256 want = uint256(amountSpecified);
+            if (ftOut < want) revert VARQLib.ExactOutShortfall(ftOut, want);
+            c.zF += ftOut - want; // D120: the rounding surplus sweeps to Z_F
+            ftOut = want;
+        }
+
+        if (rest > 0) emit IMetaVifi.Expansion(id, recipient, rest, ftOut - otcFt);
 
         VARQLib.collect(usdc, id, usdcIn, data); // E_U' = E_U + Delta^in_U
         IERC20(address(c.ft)).safeTransfer(recipient, ftOut);
@@ -1293,13 +1304,15 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
     /// dollars and pays `recipient` the remainder, out of idle USDC first and the AYC venue for any
     /// shortfall. The caller pays the FT in `IVARQCallback.varqCallback` before the vpAMM swap,
     /// since the core pays the PoolManager with it.
-    /// @dev `amountSpecified` is v4's signed amount, as on `expansion`: negative for exact-in, the
-    /// FT the caller commits. Exact-out (positive) reverts in `VARQLib.contraction` (D106).
+    /// @dev `amountSpecified` is v4's signed amount, as on `expansion`. Exact-out pays exactly the
+    /// USDC asked for: canon Remark 4 (`:371`) fixes `Delta_U = Delta^out_U/(1-gamma)` and so
+    /// `Delta^opt_R`, the vpAMM prices the FT that buys it, and the core asks for that FT after the
+    /// swap (D123).
     /// @dev IT RUNS ONLY INSIDE A LOCK THE CALLER ALREADY HOLDS, as `expansion` does (`inLock`),
     /// including an OTC-only fill and a dust exit that touch no pool.
-    /// @dev THE BODY IS `VARQLib.contraction` (D126): EIP-170 leaves no room for it here. The exit
-    /// moved there unchanged; the notes below describe it where it runs. The payout and the P step
-    /// stay here, because the payout may need `_fund` and `aU`.
+    /// @dev THE BODY IS `VARQLib.contraction` (D126): EIP-170 leaves no room for both modes here.
+    /// The exact-in exit moved there unchanged; the notes below describe it where it runs. The
+    /// payout and the P step stay here, because the payout may need `_fund` and `aU`.
     /// @dev THE OTC BRANCH RUNS FIRST AND MAY FILL ONLY PART (D119): a fiat seller is served out of
     /// the parked book when the FMR is strictly below `P_R`, and the rest runs the ordinary exit in
     /// the same call. The OTC leg's USD and the exit's USD leave in one payment. No floor blocks
@@ -2818,7 +2831,7 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
         private
         returns (uint256 filled, uint256 otcFt, uint256 rest)
     {
-        return VARQLib.forward(otcOf, rentPerShare, currencies, id, amountSpecified);
+        return VARQLib.forward(otcOf, rentPerShare, currencies, poolManager, id, amountSpecified);
     }
 
     /// @dev Canon's `alpha`/`beta` split of one collected fee (`core-maths.md:107`,

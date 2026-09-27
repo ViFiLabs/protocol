@@ -360,8 +360,8 @@ are wired for that currency, end to end.
   TAKE_ALL]` (or `[SWAP_EXACT_IN, SETTLE_ALL, TAKE_ALL]`). `test/UniversalRouter.t.sol` has the
   exact encoding, including the four-field `ExactInputParams` the deployed router decodes.
 
-Exact-in only for now: an exact-out swap through the VARQ pool reverts with the core's
-`ExactOutNotImplemented` (D106).
+Exact-out works the same way, with `V4Quoter.quoteExactOutput` and `SWAP_EXACT_OUT`: the output
+is exact and the input is rounded up, at most a few raw units over the least (D120).
 
 ## Integrator notes
 

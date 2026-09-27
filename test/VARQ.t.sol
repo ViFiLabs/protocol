@@ -129,9 +129,9 @@ contract VARQLibHarness is IUnlockCallback {
     }
 }
 
-/// @notice The permissionless swap core (D105, D106, D110 as amended 2026-09-27, D111, D119): `expansion`
+/// @notice The permissionless swap core (D105, D110 as amended 2026-09-27, D111, D119): `expansion`
 /// and `contraction` run inside the caller's lock, swap the vpAMM as the core, and collect payment
-/// through `IVARQCallback`. Exact-out is a stub (D106).
+/// through `IVARQCallback`.
 contract VARQTest is ForkFixture {
     using PoolIdLibrary for PoolKey;
     using StateLibrary for IPoolManager;
@@ -682,31 +682,6 @@ contract VARQTest is ForkFixture {
 
     function _vpammPrice() internal view returns (uint160 sqrtPriceX96) {
         (sqrtPriceX96,,,) = IPoolManager(Addresses.POOL_MANAGER).getSlot0(core.currency(id).vpammKey.toId());
-    }
-
-    /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
-    /*                   Exact-out, a stub (D106)                 */
-    /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
-
-    function test_expansion_exactOutIsNotImplemented() public {
-        vm.expectRevert(VARQLib.ExactOutNotImplemented.selector);
-        caller.expand(id, int256(1_000e18), alice);
-    }
-
-    function test_contraction_exactOutIsNotImplemented() public {
-        _expandFor(1_000e6);
-        vm.expectRevert(VARQLib.ExactOutNotImplemented.selector);
-        caller.contract_(id, int256(10e6), alice);
-    }
-
-    /// @dev The stub fires before the OTC branch: a request OTC would fill whole is refused all
-    /// the same, and the book is untouched.
-    function test_exactOut_isRefusedBeforeTheOtcBranch() public {
-        core.setOtcPremiumLimit(id, 1e21);
-        uint256 zFBefore = core.currency(id).zF;
-        vm.expectRevert(VARQLib.ExactOutNotImplemented.selector);
-        caller.expand(id, int256(1_000e18), alice);
-        assertEq(core.currency(id).zF, zFBefore, "no fill booked");
     }
 
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
