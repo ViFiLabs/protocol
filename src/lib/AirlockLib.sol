@@ -33,9 +33,9 @@ import {ViFiFactory} from "src/ViFiFactory.sol";
 /// the three bodies it lifts. `_priceFrame` and `_fullRange` are copied in below rather than
 /// called back, for the reason `WaterfallLib` copies `_headroom`: duplication costs the LIBRARY
 /// bytes, and the library is nowhere near a limit.
-/// @dev `_reserves` DELIBERATELY DID NOT COME. It is `contraction`'s read, so moving it would put
-/// a `DELEGATECALL` on the hot path -- measured at +3,288 gas per exit for a fraction of the
-/// bytes. It stays on `MetaVifi`; `_marks` reads the position through `CoreLib.reserves`.
+/// @dev `CoreLib.reserves` DELIBERATELY DID NOT COME. It is the exit's read, so moving it here
+/// would put a `DELEGATECALL` on the hot path -- measured at +3,288 gas per exit for a fraction
+/// of the bytes. It stays `internal` in `CoreLib`, inlined where the exit runs.
 /// @dev THE IMMUTABLES ARRIVE AS ARGUMENTS BECAUSE A DELEGATECALLED LIBRARY CANNOT READ THEM.
 /// `usdc`, `poolManager` and `rrMax` are baked into `MetaVifi`'s own bytecode, not its storage,
 /// so every signature that needs one carries it.
@@ -55,8 +55,6 @@ import {ViFiFactory} from "src/ViFiFactory.sol";
 /// `c.hU` and `c.sU` through it, which is the whole of their rows.
 library AirlockLib {
     using SafeERC20 for IERC20;
-
-    uint256 internal constant EPSILON = 1e9; // 1e-9, WAD
 
     /// @dev `registerCurrency`'s three key checks, reached by `DELEGATECALL` so the VARQ key's
     /// check fits under EIP-170. The reasoning for each clause is in `registerCurrency`. The
@@ -243,49 +241,6 @@ library AirlockLib {
     function _take(IPoolManager poolManager, V4Currency leg, uint256 amount) private {
         if (amount == 0) return;
         poolManager.take(leg, address(this), amount);
-    }
-
-    /// @dev Canon's shared P1/P7 mint leg. `usdcIn` uses 6 decimals; both returned token amounts use 18 decimals.
-    /// The caller supplies the funding. The oracle sets the fiat leg; the pre-mint purse bounds the R subsidy.
-    function mintLegs(MetaVifi.Currency storage c, bytes32 id, uint256 usdcIn)
-        external
-        returns (uint256 ftOut, uint256 rtOut)
-    {
-        uint256 rate = c.rateSource.rate(id);
-        uint256 deltaU = usdcIn * USDC_TO_WAD;
-        ftOut = Math.mulDiv(deltaU, rate, 1e18);
-        rtOut = _fundedR(c, deltaU, _lambda(c, id, rate));
-
-        c.sU += usdcIn;
-        c.zR += rtOut;
-        c.zF += ftOut;
-        c.ft.mint(address(this), ftOut);
-        c.rt.mint(address(this), rtOut);
-    }
-
-    /// @dev Returns the WAD funding factor at the supplied WAD oracle rate. This quote does not apply the trade-size cap.
-    function lambda(MetaVifi.Currency storage c, bytes32 id, uint256 rate) external view returns (uint256) {
-        return _lambda(c, id, rate);
-    }
-
-    function _lambda(MetaVifi.Currency storage c, bytes32 id, uint256 rate) private view returns (uint256) {
-        if (rate == 0) revert MetaVifi.ReferenceRateZero();
-        // Definition 9: hold the fiat rate but stop both subsidy and throttle on stale data.
-        if (c.rateSource.isStale(id)) return 1e18;
-        uint256 sR = c.rt.totalSupply();
-        uint256 protocolRate = Math.mulDiv(c.ft.totalSupply(), 1e18, sR);
-        uint256 fr = Math.mulDiv(protocolRate, 1e18, rate);
-        if (fr > 1e18 && CoreLib.headroom(c) * USDC_TO_WAD <= Math.mulDiv(sR, EPSILON, 1e18)) return 1e18;
-        return fr;
-    }
-
-    /// @dev I2 caps R issuance at deltaU + min(deltaU * (lambda - 1), C_U), in WAD units.
-    /// Read the purse before mint effects. A lambda at or below par spends no subsidy.
-    function _fundedR(MetaVifi.Currency storage c, uint256 deltaU, uint256 lam) private view returns (uint256) {
-        uint256 issued = Math.mulDiv(deltaU, lam, 1e18);
-        if (lam <= 1e18) return issued;
-        uint256 budget = CoreLib.headroom(c) * USDC_TO_WAD;
-        return issued - deltaU > budget ? deltaU + budget : issued;
     }
 
     /// @dev CANON'S FLOAT LEG `A_U -> H_U` (`core-maths.md:417`), the first of the three

@@ -64,6 +64,27 @@ interface IssAMMHook {
 // variable (solc 6546), which is why this block is `//` rather than `///`.
 uint256 constant USDC_TO_WAD = 1e12; // 6 dp -> 18 dp
 
+// Canon's `epsilon` from I2 (`core-maths.md:231`), WAD and relative to `S_R`:
+// the fraction of the redemption supply below which `C_U` reads as spent rather than as
+// a purse worth quoting a subsidy against.
+// IT IS A ROUNDING TOLERANCE, NOT A TRIGGER, and canon says so in as many words
+// (`:236`, "`epsilon` is a rounding *tolerance*, not a trigger"). `1e-9` of `S_R` is
+// `0.001` USDC at a million R outstanding — three orders above the sub-unit residue
+// `CoreLib.headroom` biases up by on every 6dp/18dp exit, and far below any purse a currency
+// would call funded.
+// NOTHING'S SOLVENCY RESTS ON THE VALUE. `_fundedR` bounds the spend at `C_U`
+// itself, so `epsilon = 0` would still leave `C_U >= 0` — the constant only decides at
+// what dust `lambda(id)` stops REPORTING a subsidy it could only pay a rounding error
+// of. `Lambda.t.sol` fences it from both sides anyway, and measured rather than
+// assumed: `test_lambda_risesAboveParWhenTheOracleFallsBelowTheProtocolRate` reads
+// `lambda = 2` against a genesis purse that is EXACTLY `S_R` in matched units, so any
+// `epsilon >= 1` fails there, and `test_lambda_pauseIsAToleranceAndNotATrigger`
+// straddles this constant's own order of magnitude.
+//
+// FILE-LEVEL, LIKE `USDC_TO_WAD`, because `ViFiLens.lambda` quotes the same pause and must read
+// the same number (solc 6546 is why this block is `//`).
+uint256 constant EPSILON = 1e9; // 1e-9, WAD
+
 /// @notice The irreducible ViFi surface: minting two legs against an oracle rate, the
 /// float that backs them, and custody of both LP positions. Everything else the POC needs
 /// is rented. Minting is `expansion`'s VARQ leg (`_mint`); burning is
@@ -421,24 +442,6 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
     /// quoted in. `ViFiFactory` refuses `alphaBps > BPS` by name at registration, which is what
     /// makes the complement below a subtraction that cannot underflow.
     uint256 internal constant BPS = 10_000;
-
-    /// @notice Canon's `epsilon` from I2 (`core-maths.md:231`), WAD and relative to `S_R`:
-    /// the fraction of the redemption supply below which `C_U` reads as spent rather than as
-    /// a purse worth quoting a subsidy against.
-    /// @dev IT IS A ROUNDING TOLERANCE, NOT A TRIGGER, and canon says so in as many words
-    /// (`:236`, "`epsilon` is a rounding *tolerance*, not a trigger"). `1e-9` of `S_R` is
-    /// `0.001` USDC at a million R outstanding — three orders above the sub-unit residue
-    /// `CoreLib.headroom` biases up by on every 6dp/18dp exit, and far below any purse a currency
-    /// would call funded.
-    /// @dev NOTHING'S SOLVENCY RESTS ON THE VALUE. `_fundedR` bounds the spend at `C_U`
-    /// itself, so `epsilon = 0` would still leave `C_U >= 0` — the constant only decides at
-    /// what dust `lambda(id)` stops REPORTING a subsidy it could only pay a rounding error
-    /// of. `Lambda.t.sol` fences it from both sides anyway, and measured rather than
-    /// assumed: `test_lambda_risesAboveParWhenTheOracleFallsBelowTheProtocolRate` reads
-    /// `lambda = 2` against a genesis purse that is EXACTLY `S_R` in matched units, so any
-    /// `epsilon >= 1` fails there, and `test_lambda_pauseIsAToleranceAndNotATrigger`
-    /// straddles this constant's own order of magnitude.
-    uint256 internal constant EPSILON = AirlockLib.EPSILON;
 
     /// @notice v4's `PoolManager`. PUBLIC, and it is the only one of these four bindings that
     /// is -- `ViFiFactory`'s constructor reads the core's PoolManager off this getter rather
@@ -2922,9 +2925,18 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
     /// every effect below completes before `expansion` asks its caller to pay. The two `mint`
     /// calls are this contract's own tokens minted to itself, first-party ERC20s with no
     /// transfer hook, so they reach nothing.
-    /// @dev The implementation lives in the linked library to reduce core runtime size.
     function _mintLegs(Currency storage c, bytes32 id, uint256 usdcIn) internal returns (uint256 ftOut, uint256 rtOut) {
-        return AirlockLib.mintLegs(c, id, usdcIn);
+        uint256 rate = c.rateSource.rate(id); // oR(id), off the entry's own source
+        uint256 deltaU = usdcIn * USDC_TO_WAD;
+        ftOut = Math.mulDiv(deltaU, rate, 1e18); // Delta_F = Delta_U * O_R, unscaled at every lambda
+        rtOut = _fundedR(c, deltaU, _lambda(c, id, rate)); // Delta_R = Delta_U * lambda, inside I2's budget
+
+        c.sU += usdcIn;
+        c.zR += rtOut;
+        c.zF += ftOut;
+
+        c.ft.mint(address(this), ftOut);
+        c.rt.mint(address(this), rtOut);
     }
 
     /// @dev FRE-PI's P step for every operation that moves R: canon's R-location invariant
@@ -3311,8 +3323,39 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
     /// `Delta^max_R = x(W_F)` against the circulating fiat. `pR(id)` divides by the same
     /// supply on the same reachable domain and carries no guard either — one that fires here
     /// and not there would be claiming a threat model its sibling view declines.
+    /// @dev THE BODY IS `CoreLib.lambda`, so `VARQLib` sizes an exact-out mint with this same rule.
     function _lambda(Currency storage c, bytes32 id, uint256 rate) internal view returns (uint256) {
-        return AirlockLib.lambda(c, id, rate);
+        return CoreLib.lambda(c, id, rate);
+    }
+
+    /// @dev I2's SPLIT (`core-maths.md:231`), the half that actually bounds the spend:
+    /// `Delta_U > C_U/(lambda-1)` executes in two legs — `Delta^cap_U = C_U/(lambda-1)` at
+    /// the frozen `lambda`, the remainder at `lambda = 1`. Returns `Delta S_R` for `deltaU`,
+    /// canon's `Delta_U` in 18 dp, which is the only thing either leg changes.
+    /// @dev IT IS WRITTEN AS A CEILING ON THE SUBSIDY RATHER THAN AS TWO LEGS, AND THE TWO
+    /// ARE THE SAME NUMBER. Canon's split gives
+    /// `Delta_R = Delta^cap_U*lambda + (Delta_U - Delta^cap_U) = Delta_U + Delta^cap_U(lambda-1)`
+    /// and `Delta^cap_U(lambda-1)` is `C_U` identically, so the whole rule is
+    /// `Delta_R = Delta_U + min(Delta_U(lambda-1), C_U)`: par, plus as much subsidy as the
+    /// purse holds. The one-expression form is not merely tidier, it is EXACT where the
+    /// literal one is not — computing `Delta^cap_U` first floors a division and then
+    /// multiplies the floor back up, under-spending the budget by under a raw USDC unit,
+    /// which `CoreLib.headroom`'s own floor on `S_R` then rounds UP into a whole raw unit left
+    /// sitting on the purse. Canon says "exactly zero" (`:236`) and means it.
+    /// @dev THE PURSE LANDS ON EXACTLY ZERO, INCLUDING THE 6dp/18dp FLOOR, and that is
+    /// arithmetic rather than luck. The capped branch mints `deltaU + C_U*1e12` of R against
+    /// `S_U` rising by `usdcIn`, so `S_R` in 6 dp rises by exactly `usdcIn + C_U` — the
+    /// budget is a whole number of raw USDC units by construction, so `CoreLib.headroom`'s floor
+    /// has nothing left to truncate and `C_U - C_U = 0` to the unit.
+    /// @dev `lambda <= 1` RETURNS EARLY AND SPENDS NOTHING. A devaluation FILLS the purse
+    /// (I1, `:229`), so there is no budget to test against; the branch exists to keep
+    /// `issued - deltaU` off the negative side rather than as a policy choice.
+    /// @dev IT READS THE PRE-TRADE PURSE, WHICH IS WHAT CANON SIZES `Delta^cap_U` OFF. Both
+    /// callers arrange it: `_mintLegs` computes this before any of its own effects, and
+    /// `addDepth`'s preceding `c.hU -= usdcFromHub` moves a bucket `CoreLib.headroom` does not read.
+    /// @dev THE BODY IS `CoreLib.fundedR`, so `VARQLib` sizes an exact-out mint with this same rule.
+    function _fundedR(Currency storage c, uint256 deltaU, uint256 lam) internal view returns (uint256) {
+        return CoreLib.fundedR(c, deltaU, lam);
     }
 
     /// @notice navL = the L-book, and only the L-book: the float, plus every registered
