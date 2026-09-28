@@ -314,11 +314,16 @@ contract ssAMMHook is BaseCustomCurve {
         reserve1 = r1 + amount1;
     }
 
-    /// @dev The share half of the ledger. Safe after the base's external call because a hostile
-    /// leg has no way back in: every liquidity entry admits only the core, the core admits its
-    /// liquidity doors only from VifiKeeper, and every keeper entry opens a lock of its own, which
-    /// reverts `AlreadyUnlocked` inside the one this transfer runs in
-    /// (`v4-core/src/PoolManager.sol:105`). So it cannot re-enter `addLiquidity` or any removal.
+    /// @dev The share half of the ledger, run after the base's external call. A leg whose
+    /// `transferFrom` runs code cannot re-enter a liquidity door: every liquidity entry admits only
+    /// the core, the core admits its liquidity doors only from `KEEPER_ROLE`, and every VifiKeeper
+    /// entry opens a lock of its own, which reverts `AlreadyUnlocked` inside the one this transfer
+    /// runs in (`v4-core/src/PoolManager.sol:105`).
+    /// @dev IT CAN STILL SWAP THIS POOL. While the keeper's lock is open, any contract may call
+    /// `PoolManager.swap` without a lock of its own, so a hostile leg can swap the ssAMM between
+    /// `_getAmountIn` (reserves already written) and here (shares not yet credited). That moves no
+    /// value: the shares were priced in `_getAmountIn`, and a swap conserves `D`, so what those
+    /// shares own is the same with or without it.
     /// @dev The core always PAYS; the owner is `userInputSalt` (D115). The core holds the legs for
     /// the length of one call and the owner VifiKeeper named must end up holding the shares, and
     /// this ledger has no transfer and no admin move, so a claim credited to the wrong address is
@@ -421,8 +426,10 @@ contract ssAMMHook is BaseCustomCurve {
     }
 
     /// @dev The core gate every liquidity entry takes (D115). The core admits these doors only
-    /// from `KEEPER_ROLE`, and VifiKeeper names the owner as its own caller, so an owner is always
-    /// the account that asked.
+    /// from `KEEPER_ROLE`, and VifiKeeper names the owner as its own caller, so an owner is the
+    /// account that asked only while VifiKeeper is the sole `KEEPER_ROLE` holder. Governance can
+    /// grant the role to another address, which could then name any owner; binding the core to
+    /// VifiKeeper's address rather than a role lands with #224.
     function _onlyCore() internal view {
         if (msg.sender != core) revert NotCore();
     }
