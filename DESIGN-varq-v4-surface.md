@@ -93,7 +93,8 @@ fresh lock, so nothing can move the vpAMM ahead of their reads in the same lock.
 **D115 — ssAMMHook never unlocks.** It overrides `BaseCustomCurve._modifyLiquidity` to settle and
 take inline (the body of `BaseCustomCurve.unlockCallback`), and its `unlockCallback` reverts.
 `addLiquidity`, `requestRemoveLiquidity`, `removeLiquidity` and `claimBook` accept only MetaVifi,
-which accepts them only from VifiKeeper. VifiKeeper sets the owner to its own `msg.sender`, and the
+whose four doors of the same names take `onlyKeeper` like the six in D112, so they admit only the
+VifiKeeper address `setKeeper` bound. VifiKeeper sets the owner to its own `msg.sender`, and the
 hook keys shares, rent checkpoints and pending exits to that owner, never to its own `msg.sender`.
 `bindCurrency`, which names the core the hook admits, is taken only from the address that
 initialized the hook's pool, which is the factory inside `createCurrency`.

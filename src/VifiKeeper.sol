@@ -34,7 +34,7 @@ __      ___  __ _ _  __
 /// `msg.sender` as the owner to the core, which admits only this contract, so an account can move
 /// only its own shares.
 /// @dev THE CORE ADMITS IT BY ADDRESS, NOT BY A ROLE (D112, amended 2026-09-28).
-/// `MetaVifi.setKeeper` binds this contract once, and the core's six keeper doors and the
+/// `MetaVifi.setKeeper` binds this contract once, and the core's ten keeper doors and the
 /// factory's `createCurrency` admit that address alone, so no Admin lever can block them or open
 /// them to anyone else. This contract holds no role. `VifiGovernance.bindKeeper` maps its own
 /// gated entries to the roles the core used before: `createCurrency` the Curator's,

@@ -765,9 +765,10 @@ contract MetaVifi is IMetaVifi {
     /// total and not this.
     mapping(bytes32 => uint256) internal pauseStartedAtOf;
 
-    /// @notice `VifiKeeper`, the only address allowed to call the six keeper doors: `addDepth`,
-    /// `removeDepth`, `realizeForLoss`, `markYield`, `declareTermination` and `enforceTermination`.
-    /// Zero until setKeeper binds it, and while it is zero none of the six can run.
+    /// @notice `VifiKeeper`, the only address allowed to call the ten keeper doors: `addDepth`,
+    /// `removeDepth`, `realizeForLoss`, `markYield`, `declareTermination`, `enforceTermination`
+    /// and the four Guarantor doors `addLiquidity`, `requestRemoveLiquidity`, `removeLiquidity` and
+    /// `claimBook`. Zero until setKeeper binds it, and while it is zero none of the ten can run.
     /// @dev IT IS AN ADDRESS AND NOT A ROLE (D112, amended 2026-09-28). A role the Admin controls
     /// could be revoked from the keeper, which would veto realization and termination, or granted
     /// to a second address, which would reach the governance door without the Curator. A one-shot
@@ -796,9 +797,9 @@ contract MetaVifi is IMetaVifi {
         _;
     }
 
-    /// @notice Gates the six keeper doors to the bound `VifiKeeper`, the way `onlyRouter` gates
-    /// the flow doors to the router. Each door touches or reads the vpAMM, so it runs inside the
-    /// keeper's lock (D104, D114).
+    /// @notice Gates the ten keeper doors to the bound `VifiKeeper`, the way `onlyRouter` gates
+    /// the flow doors to the router. Each door touches or reads a pool, so it runs inside the
+    /// keeper's lock (D104, D114, D115).
     /// @dev It asks `VifiGovernance` nothing, so no Admin lever (`revokeRole`,
     /// `setTargetFunctionRole`, `setTargetClosed`) can block or open these doors (D112).
     modifier onlyKeeper() {
@@ -874,7 +875,7 @@ contract MetaVifi is IMetaVifi {
     }
 
     /// @dev `onlyKeeper`'s body, delegated out of the modifier for `_onlyGovernance`'s reason:
-    /// it hangs on six doors.
+    /// it hangs on ten doors.
     function _onlyKeeper() internal view {
         if (msg.sender != keeper) revert NotKeeper();
     }
@@ -2407,10 +2408,10 @@ contract MetaVifi is IMetaVifi {
     /// @notice A Guarantor's deposit into `id`'s G-book (D115, D116): approves the ssAMM hook for
     /// exactly `ftAmount` FT and `fiatAmount` rwaFiat held here and credits the shares to `owner`.
     /// Returns the shares minted.
-    /// @dev IT ADMITS ONLY `KEEPER_ROLE`. `VifiKeeper.addLiquidity` moves both legs from its caller
+    /// @dev IT ADMITS ONLY THE BOUND KEEPER. `VifiKeeper.addLiquidity` moves both legs from its caller
     /// onto this contract, names that caller as `owner` and calls this inside its lock;
     /// `VifiKeeper.createCurrency` calls it with the Issuer as owner, spending the `W_F` that
-    /// `registerCurrency` kept here (D116). The core's code never names the keeper (D112).
+    /// `registerCurrency` kept here (D116). The keeper is the address `setKeeper` bound (D112).
     /// @dev It refuses a terminated currency (`CurrencyTerminated`, checked in the library) and is
     /// NOT pause-gated: a deposit adds depth and moves no custodied dollar out.
     /// @dev The body is `GuarantorLib.addLiquidity`, delegatecalled, for EIP-170.
@@ -2431,7 +2432,7 @@ contract MetaVifi is IMetaVifi {
     /// @notice Canon's Guarantor cooldown (`core-maths.md:514`) for `owner`: settles their rent into
     /// the hook's pending balance and moves `shares` out of `S_G`, which starts `tau`. Returns when
     /// the pending shares unlock.
-    /// @dev IT ADMITS ONLY `KEEPER_ROLE`, and the keeper names its own caller as `owner`, so only a
+    /// @dev IT ADMITS ONLY THE BOUND KEEPER, and the keeper names its own caller as `owner`, so only a
     /// Guarantor can start their own exit. Exit is a right (`:538`): no pause or lifecycle gate.
     /// @param id The currency whose G-book the shares are in.
     /// @param owner The Guarantor leaving.
@@ -2447,7 +2448,7 @@ contract MetaVifi is IMetaVifi {
 
     /// @notice Canon's release (`core-maths.md:515`): pays `owner` the pro-rata slice of both ssAMM
     /// reserves their pending shares own, once `tau` has run. The hook pays `owner` directly.
-    /// @dev IT ADMITS ONLY `KEEPER_ROLE`, with no pause or lifecycle gate, for
+    /// @dev IT ADMITS ONLY THE BOUND KEEPER, with no pause or lifecycle gate, for
     /// `requestRemoveLiquidity`'s reason.
     /// @param id The currency whose G-book the shares are in.
     /// @param owner The Guarantor being paid.
@@ -2466,7 +2467,7 @@ contract MetaVifi is IMetaVifi {
     /// @notice The Guarantor's in-kind claim on a TERMINATED currency's G-book (D97, D117): pays
     /// `owner` the pro-rata slice of both reserves for all their shares, active and pending, with no
     /// `tau`. Refuses `NotTerminated` on a live currency, where it would be a way round `tau`.
-    /// @dev IT ADMITS ONLY `KEEPER_ROLE`, and the body is `GuarantorLib.claimBook`, delegatecalled.
+    /// @dev IT ADMITS ONLY THE BOUND KEEPER, and the body is `GuarantorLib.claimBook`, delegatecalled.
     /// @param id The terminated currency.
     /// @param owner The Guarantor being paid.
     /// @return ftOut The FT paid, WAD.

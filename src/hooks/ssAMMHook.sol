@@ -311,9 +311,9 @@ contract ssAMMHook is BaseCustomCurve {
 
     /// @dev The share half of the ledger, run after the base's external call. A leg whose
     /// `transferFrom` runs code cannot re-enter a liquidity door: every liquidity entry admits only
-    /// the core, the core admits its liquidity doors only from `KEEPER_ROLE`, and every VifiKeeper
-    /// entry opens a lock of its own, which reverts `AlreadyUnlocked` inside the one this transfer
-    /// runs in (`v4-core/src/PoolManager.sol:105`).
+    /// the core, the core admits its liquidity doors only from the bound VifiKeeper, and every
+    /// VifiKeeper entry opens a lock of its own, which reverts `AlreadyUnlocked` inside the one this
+    /// transfer runs in (`v4-core/src/PoolManager.sol:105`).
     /// @dev IT CAN STILL SWAP THIS POOL. While the keeper's lock is open, any contract may call
     /// `PoolManager.swap` without a lock of its own, so a hostile leg can swap the ssAMM between
     /// `_getAmountIn` (reserves already written) and here (shares not yet credited). That moves no
@@ -421,10 +421,9 @@ contract ssAMMHook is BaseCustomCurve {
     }
 
     /// @dev The core gate every liquidity entry takes (D115). The core admits these doors only
-    /// from `KEEPER_ROLE`, and VifiKeeper names the owner as its own caller, so an owner is the
-    /// account that asked only while VifiKeeper is the sole `KEEPER_ROLE` holder. Governance can
-    /// grant the role to another address, which could then name any owner; binding the core to
-    /// VifiKeeper's address rather than a role lands with #224.
+    /// from the VifiKeeper address its one-shot `setKeeper` bound (D112), and VifiKeeper names the
+    /// owner as its own caller, so an owner is always the account that asked, except at genesis,
+    /// where `VifiKeeper.createCurrency` names the Issuer.
     function _onlyCore() internal view {
         if (msg.sender != core) revert NotCore();
     }

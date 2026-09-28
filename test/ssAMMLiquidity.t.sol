@@ -143,26 +143,16 @@ contract ssAMMLiquidityTest is ForkFixture {
         hook.claimBook(issuer);
     }
 
-    /// @dev The core's four doors admit only `KEEPER_ROLE`: the test contract holds every other
-    /// role and is still refused.
+    /// @dev The core's four doors admit only the bound keeper (D112, D115): the test contract holds
+    /// every role and is still refused.
     function test_coreLiquidityDoorsRefuseAnyoneButTheKeeper() public {
-        vm.expectRevert(
-            abi.encodeWithSelector(MetaVifi.NotAuthorized.selector, address(this), MetaVifi.addLiquidity.selector)
-        );
+        vm.expectRevert(MetaVifi.NotKeeper.selector);
         core.addLiquidity(id, address(this), 1, 1, 0);
-        vm.expectRevert(
-            abi.encodeWithSelector(
-                MetaVifi.NotAuthorized.selector, address(this), MetaVifi.requestRemoveLiquidity.selector
-            )
-        );
+        vm.expectRevert(MetaVifi.NotKeeper.selector);
         core.requestRemoveLiquidity(id, issuer, 1);
-        vm.expectRevert(
-            abi.encodeWithSelector(MetaVifi.NotAuthorized.selector, address(this), MetaVifi.removeLiquidity.selector)
-        );
+        vm.expectRevert(MetaVifi.NotKeeper.selector);
         core.removeLiquidity(id, issuer, 0, 0);
-        vm.expectRevert(
-            abi.encodeWithSelector(MetaVifi.NotAuthorized.selector, address(this), MetaVifi.claimBook.selector)
-        );
+        vm.expectRevert(MetaVifi.NotKeeper.selector);
         core.claimBook(id, issuer);
     }
 
