@@ -113,7 +113,7 @@ library Deploy {
     /// @dev The address the deploy must be signed by, and the ONLY thing `[owner].address`
     /// is for. Neither contract records `msg.sender` as a `deployer` — both hold an immutable
     /// `VifiGovernance` and ask it — but every wiring call `DeployVifi` sends is STRUCTURAL and
-    /// once-only: `bindMetaVifi`, `bindKeeper`, `setFactory`, `setKeeper`, `setVault`.
+    /// once-only: `bindMetaVifi`, `bindKeeper`, `bindVault`, `setFactory`, `setKeeper`, `setVault`.
     /// All of those are the ADMIN's, so this must equal `[governance].admin` — not `[governance].owner`, which
     /// holds no door on the core at all. Pinning it in config turns "signed with the wrong
     /// keystore account" from a permanent, unrecoverable misdeployment into a refusal before the
@@ -704,8 +704,15 @@ library Deploy {
     /// name. Re-asserting what `new` already guaranteed is dead weight that reads as a real
     /// threat model.
 
-    function vault(MetaVifi meta, uint64 cooldown, uint64 epochLength) internal returns (VifiUSDC) {
-        return new VifiUSDC(address(meta), address(meta.usdc()), cooldown, epochLength);
+    function vault(MetaVifi meta, VifiGovernance gov, uint64 cooldown, uint64 epochLength) internal returns (VifiUSDC) {
+        return new VifiUSDC(address(meta), address(meta.usdc()), address(gov), cooldown, epochLength);
+    }
+
+    /// @notice Writes vifiUSDC's two parameter rows onto governance: the fees to the Owner, the
+    /// epoch timing to the Curator (#230). Admin-gated and one-shot, so it has to run inside the
+    /// deploy broadcast, before `sweepRoles`.
+    function bindVaultGovernance(VifiGovernance gov, VifiUSDC vifiUsdc) internal {
+        gov.bindVault(address(vifiUsdc));
     }
 
     /// @notice Binds the float strategy to the core, one-shot and permanently.

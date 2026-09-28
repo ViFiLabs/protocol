@@ -11,12 +11,14 @@ import {MetaVifi} from "src/MetaVifi.sol";
 import {VifiUSDCStorage} from "src/vault/VifiUSDCStorage.sol";
 import {MockUSDC} from "src/mocks/MockUSDC.sol";
 import {MockMetaVifi} from "test/utils/MockMetaVifi.sol";
+import {VifiGovernance} from "src/VifiGovernance.sol";
 
 /// @notice The shared rig: a core, an asset, a vault bound to both, and funded actors.
 abstract contract VifiUSDCFixture is Test {
     MockUSDC internal usdc;
     MockMetaVifi internal metaVifi;
     VifiUSDC internal vault;
+    VifiGovernance internal governance;
 
     address internal alice = address(0xA11CE);
     address internal bob = address(0xB0B);
@@ -30,7 +32,20 @@ abstract contract VifiUSDCFixture is Test {
     function setUp() public virtual {
         usdc = new MockUSDC();
         metaVifi = new MockMetaVifi(IERC20(address(usdc)));
-        vault = new VifiUSDC(address(metaVifi), address(usdc), COOLDOWN, EPOCH_LENGTH);
+        // This contract holds every role, so the fixture's own parameter calls pass the gates.
+        governance = new VifiGovernance(
+            VifiGovernance.Appointment({
+                admin: address(this),
+                owner: address(this),
+                curator: address(this),
+                allocator: address(this),
+                guardian: address(this)
+            }),
+            VifiGovernance.Delays({curator: 0, grant: 0}),
+            1 days
+        );
+        vault = new VifiUSDC(address(metaVifi), address(usdc), address(governance), COOLDOWN, EPOCH_LENGTH);
+        governance.bindVault(address(vault));
 
         _fund(alice, 1_000_000 * ONE_USDC);
         _fund(bob, 1_000_000 * ONE_USDC);
@@ -568,11 +583,13 @@ contract VifiUSDCFeeTest is VifiUSDCFixture {
 
     function test_feeSetters_areGated() public {
         vm.prank(alice);
-        vm.expectRevert(VifiUSDC.NotDeployer.selector);
+        vm.expectRevert(abi.encodeWithSelector(VifiUSDC.NotGovernance.selector, alice, VifiUSDC.setFees.selector));
         vault.setFees(1, 0, 0, 0);
 
         vm.prank(alice);
-        vm.expectRevert(VifiUSDC.NotDeployer.selector);
+        vm.expectRevert(
+            abi.encodeWithSelector(VifiUSDC.NotGovernance.selector, alice, VifiUSDC.setEpochTiming.selector)
+        );
         vault.setEpochTiming(1 days, 1 days);
     }
 
@@ -592,6 +609,91 @@ contract VifiUSDCFeeTest is VifiUSDCFixture {
         uint256 expectedFee = assets / 100;
         assertEq(metaVifi.purse(), expectedFee, "entry fee did not reach the purse");
         assertEq(metaVifi.aU(), assets - expectedFee, "float did not receive the net");
+    }
+}
+
+/// @notice #230: the fees are the Owner's and the epoch timing the Curator's, through `VifiGovernance`.
+contract VifiUSDCGovernanceTest is VifiUSDCFixture {
+    address internal owner = address(0x0E4E4);
+    address internal curator = address(0xC0A7);
+
+    /// @dev A vault whose Owner and Curator are two different principals, with `curatorDelay` on
+    /// the Curator's execution.
+    function _split(uint32 curatorDelay) internal returns (VifiUSDC v, VifiGovernance g) {
+        g = new VifiGovernance(
+            VifiGovernance.Appointment({
+                admin: address(this), owner: owner, curator: curator, allocator: keeper, guardian: keeper
+            }),
+            VifiGovernance.Delays({curator: curatorDelay, grant: 0}),
+            1 days
+        );
+        v = new VifiUSDC(address(metaVifi), address(usdc), address(g), COOLDOWN, EPOCH_LENGTH);
+        g.bindVault(address(v));
+    }
+
+    function test_setFees_passesForTheOwnerOnly() public {
+        (VifiUSDC v,) = _split(0);
+
+        vm.prank(curator);
+        vm.expectRevert(abi.encodeWithSelector(VifiUSDC.NotGovernance.selector, curator, VifiUSDC.setFees.selector));
+        v.setFees(10, 10, 0, 0);
+
+        vm.prank(owner);
+        v.setFees(10, 10, 0, 0);
+        (uint16 entry, uint16 exit_,,) = v.fees();
+        assertEq(entry, 10, "entry fee not set");
+        assertEq(exit_, 10, "exit fee not set");
+    }
+
+    function test_setEpochTiming_passesForTheCuratorOnly() public {
+        (VifiUSDC v,) = _split(0);
+
+        vm.prank(owner);
+        vm.expectRevert(
+            abi.encodeWithSelector(VifiUSDC.NotGovernance.selector, owner, VifiUSDC.setEpochTiming.selector)
+        );
+        v.setEpochTiming(2 days, 3 days);
+
+        vm.prank(curator);
+        v.setEpochTiming(2 days, 3 days);
+        (uint64 cd, uint64 len) = v.epochTiming();
+        assertEq(cd, 2 days, "cooldown not set");
+        assertEq(len, 3 days, "epoch length not set");
+    }
+
+    /// @dev With a Curator delay, a direct call refuses and the change lands only through
+    /// `schedule` then `execute` once the delay has passed.
+    function test_setEpochTiming_underACuratorDelay_goesThroughTheQueue() public {
+        (VifiUSDC v, VifiGovernance g) = _split(2 days);
+        bytes memory data = abi.encodeCall(VifiUSDC.setEpochTiming, (2 days, 3 days));
+
+        vm.prank(curator);
+        vm.expectRevert(
+            abi.encodeWithSelector(VifiUSDC.NotGovernance.selector, curator, VifiUSDC.setEpochTiming.selector)
+        );
+        v.setEpochTiming(2 days, 3 days);
+
+        uint256 start = block.timestamp;
+        vm.prank(curator);
+        g.schedule(address(v), data, 0);
+        vm.warp(start + 2 days);
+        vm.prank(curator);
+        g.execute(address(v), data);
+
+        (uint64 cd, uint64 len) = v.epochTiming();
+        assertEq(cd, 2 days, "scheduled cooldown not applied");
+        assertEq(len, 3 days, "scheduled epoch length not applied");
+    }
+
+    function test_bindVault_runsOnce() public {
+        (VifiUSDC v, VifiGovernance g) = _split(0);
+        vm.expectRevert(VifiGovernance.AlreadyBound.selector);
+        g.bindVault(address(v));
+    }
+
+    function test_constructor_refusesAZeroGovernance() public {
+        vm.expectRevert(VifiUSDCStorage.ZeroGovernance.selector);
+        new VifiUSDC(address(metaVifi), address(usdc), address(0), COOLDOWN, EPOCH_LENGTH);
     }
 }
 

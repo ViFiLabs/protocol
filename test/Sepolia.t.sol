@@ -166,8 +166,9 @@ contract SepoliaDeploymentTest is Test {
         Deploy.bindFactory(meta, factory);
         keeper = Deploy.keeper(meta, factory);
         Deploy.bindKeeper(governance, meta, keeper);
-        vifiUsdc = Deploy.vault(meta, 7 days, 14 days);
+        vifiUsdc = Deploy.vault(meta, governance, 7 days, 14 days);
         Deploy.bindVault(meta, vifiUsdc);
+        Deploy.bindVaultGovernance(governance, vifiUsdc);
 
         // 2. The float, funded the way an LP funds it: a deposit into vifiUSDC settles
         //    straight into the core's A_U.

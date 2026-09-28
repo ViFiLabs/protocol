@@ -9,6 +9,7 @@ import {SafeERC20} from "@openzeppelin/contracts/token/ERC20/utils/SafeERC20.sol
 import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
 import {IERC165} from "@openzeppelin/contracts/utils/introspection/IERC165.sol";
 import {IERC4626} from "@openzeppelin/contracts/interfaces/IERC4626.sol";
+import {IAccessManager} from "@openzeppelin/contracts/access/manager/IAccessManager.sol";
 import {IVifiUSDC} from "src/interfaces/IVifiUSDC.sol";
 import {IERC7540Operator, IERC7540Redeem} from "src/interfaces/erc7540/IERC7540.sol";
 import {VifiUSDCStorage, USDC_TO_WAD, SHARE_PRICE_TO_USDC} from "src/vault/VifiUSDCStorage.sol";
@@ -89,11 +90,11 @@ interface IMetaVifiFloat {
 contract VifiUSDC is ERC4626, ERC20Permit, VifiUSDCStorage, IVifiUSDC, IERC165, IERC7540Operator, IERC7540Redeem {
     using SafeERC20 for IERC20;
 
-    constructor(address _metaVifi, address _usdc, uint64 _cooldown, uint64 _epochLength)
+    constructor(address _metaVifi, address _usdc, address _governance, uint64 _cooldown, uint64 _epochLength)
         ERC20("ViFi USDC", "vifiUSDC")
         ERC20Permit("ViFi USDC")
         ERC4626(IERC20(_usdc))
-        VifiUSDCStorage(_metaVifi, _usdc, _cooldown, _epochLength)
+        VifiUSDCStorage(_metaVifi, _usdc, _governance, _cooldown, _epochLength)
     {}
 
     /*·································· access gates ···································*/
@@ -101,13 +102,18 @@ contract VifiUSDC is ERC4626, ERC20Permit, VifiUSDCStorage, IVifiUSDC, IERC165, 
     /// @dev Delegates to an internal check rather than inlining the comparison, which is the
     /// house pattern for a modifier used more than once: the body is emitted once instead of at
     /// every site, and against a 24 KB wall that is not a micro-optimization.
-    modifier onlyDeployer() {
-        _onlyDeployer();
+    modifier onlyGovernance() {
+        _onlyGovernance();
         _;
     }
 
-    function _onlyDeployer() internal view {
-        if (msg.sender != deployer) revert NotDeployer();
+    /// @dev `MetaVifi`'s gate, verbatim: `VifiGovernance` maps each selector to a role, and only
+    /// an immediate answer passes. A delayed role (the Curator, when its delay is nonzero) reaches
+    /// this through `AccessManager.schedule` then `execute`, where `canCall` answers true for the
+    /// manager itself while it runs the scheduled operation.
+    function _onlyGovernance() internal view {
+        (bool immediate,) = IAccessManager(governance).canCall(msg.sender, address(this), msg.sig);
+        if (!immediate) revert NotGovernance(msg.sender, msg.sig);
     }
 
     /// @dev EVERY MUTATING ENTRY READS THE FLAG DIRECTLY, exits included and deliberately so
@@ -151,7 +157,7 @@ contract VifiUSDC is ERC4626, ERC20Permit, VifiUSDCStorage, IVifiUSDC, IERC165, 
     /*·································· configuration ··································*/
 
     /// @inheritdoc IVifiUSDC
-    function setEpochTiming(uint64 _cooldown, uint64 _epochLength) external onlyDeployer {
+    function setEpochTiming(uint64 _cooldown, uint64 _epochLength) external onlyGovernance {
         _checkEpochTiming(_cooldown, _epochLength);
         // Roll first, so the change takes effect from the NEXT epoch to open rather than
         // retroactively. An epoch already open keeps the deadlines it was opened with, which is
@@ -165,7 +171,7 @@ contract VifiUSDC is ERC4626, ERC20Permit, VifiUSDCStorage, IVifiUSDC, IERC165, 
     /// @inheritdoc IVifiUSDC
     function setFees(uint16 _entryFeeBps, uint16 _exitFeeBps, uint16 _mgmtFeeBps, uint16 _perfFeeBps)
         external
-        onlyDeployer
+        onlyGovernance
     {
         if (_entryFeeBps > MAX_ENTRY_FEE_BPS) revert FeeAboveCap(_entryFeeBps, MAX_ENTRY_FEE_BPS);
         if (_exitFeeBps > MAX_EXIT_FEE_BPS) revert FeeAboveCap(_exitFeeBps, MAX_EXIT_FEE_BPS);
@@ -811,7 +817,7 @@ contract VifiUSDC is ERC4626, ERC20Permit, VifiUSDCStorage, IVifiUSDC, IERC165, 
 
     /*······································ errors ·····································*/
 
-    error NotDeployer();
+    error NotGovernance(address caller, bytes4 selector);
     error ProtocolPaused();
     error NotAuthorized(address controller);
     error SelfOperator();

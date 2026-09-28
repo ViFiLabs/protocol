@@ -160,6 +160,7 @@ interface IVifiUSDC {
      * @dev    Takes effect on epochs opened from here on. An epoch already open keeps the
      *         `cutoffTime` and `eligibleTime` it was opened with, so retiming can never move a
      *         deadline a requester has already committed against.
+     * @dev    Gated by `VifiGovernance` to `CURATOR_ROLE`, under the Curator's execution delay.
      * @param  cooldown    New `tau_cd` in seconds, within [1 day, 30 days].
      * @param  epochLength New cadence in seconds, within [1 day, 30 days] and at least `cooldown`.
      */
@@ -169,6 +170,9 @@ interface IVifiUSDC {
      * @notice Owner: set the four fees, each within its compiled ceiling.
      * @dev    Zero is always legal -- there is no compiled floor, deliberately -- so this is also
      *         how a fee is switched back off.
+     * @dev    Gated by `VifiGovernance` to `OWNER_ROLE`. Canon's Owner is a DAO timelock, so the
+     *         delay is that contract's own. The entry and exit fees are what price a NAV bracket
+     *         around a deposit or a fulfilment (docs#156).
      * @param  entryFeeBps New entry fee, at most 100 (1%).
      * @param  exitFeeBps  New exit fee, at most 100 (1%).
      * @param  mgmtFeeBps  New management fee per year, at most 200 (2%).
