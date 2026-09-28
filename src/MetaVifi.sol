@@ -993,12 +993,11 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
     /// unless some caller already holds a v4 lock (D105, amended 2026-09-28).
     /// @dev WHY. A swap asks its caller to pay in `varqCallback` and checks its own balance around
     /// that call, so no door that can raise the balance may run inside the callback. The doors
-    /// VifiKeeper reaches (`addDepth`, `removeDepth`, `realizeForLoss`, `markYield`,
-    /// `declareTermination`, `enforceTermination`) carry no `nonReentrant`: each runs only inside a
-    /// lock VifiKeeper opens itself, and `PoolManager.unlock` reverts `AlreadyUnlocked` while this
-    /// lock is open. Before this gate an OTC-only fill or a dust contraction touched no pool and ran
-    /// outside any lock, where its callback could open the keeper's lock and run those doors
-    /// mid-swap (PR #226 audit, finding 1).
+    /// VifiKeeper reaches run only inside a lock VifiKeeper opens itself, and `PoolManager.unlock`
+    /// reverts `AlreadyUnlocked` while this lock is open. Before this gate an OTC-only fill or a
+    /// dust contraction touched no pool and ran outside any lock, where its callback could open the
+    /// keeper's lock and run those doors mid-swap (PR #226 audit, finding 1). Every keeper door but
+    /// `requestRemoveLiquidity`, which moves no token, also carries the shared `nonReentrant`.
     /// @dev ANY OPEN LOCK SATISFIES IT. The core does not ask whose lock it is, so any router
     /// composes the swap into its own route.
     /// @dev The read is v4's `TransientStateLibrary.isUnlocked`, one `exttload` of the lock slot.
@@ -1518,6 +1517,7 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
     /// reuses `DrawExceedsMax` for it.
     function addDepth(bytes32 id, uint256 usdcFromHub)
         external
+        nonReentrant
         notTerminated(id)
         whenNotPaused(id)
         onlyKeeper
@@ -1599,6 +1599,7 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
     /// P8 pays no `lambda` at all -- it is "`P_R`-neutral and `C_U`-neutral throughout" (`:407`).
     function removeDepth(bytes32 id, uint256 rOut)
         external
+        nonReentrant
         notTerminated(id)
         whenNotPaused(id)
         onlyKeeper
@@ -2141,7 +2142,7 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
     /// `VifiKeeper.realizeForLoss` stays permissionless and opens a FRESH lock for this one call;
     /// `PoolManager.unlock` refuses to nest, so nothing can precede the reads in the same lock.
     /// The keeper is bound by address, so no Admin lever can take this door away from it (D112).
-    function realizeForLoss() external onlyKeeper returns (uint256 realized, uint256 unmet) {
+    function realizeForLoss() external nonReentrant onlyKeeper returns (uint256 realized, uint256 unmet) {
         return _raise();
     }
 
@@ -2250,7 +2251,13 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
     /// (`vificore:1552`).
     /// @param id The VFE to close.
     /// @return vaultTake The dollars the Vault's share collapsed to the float, USDC 6 dp.
-    function declareTermination(bytes32 id) external notTerminated(id) onlyKeeper returns (uint256 vaultTake) {
+    function declareTermination(bytes32 id)
+        external
+        nonReentrant
+        notTerminated(id)
+        onlyKeeper
+        returns (uint256 vaultTake)
+    {
         if (cosignedAtOf[id] == 0) revert NotCosigned(id);
         return _runTermination(id);
     }
@@ -2433,6 +2440,7 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
     /// @return vaultTake The dollars the Vault's share collapsed to the float on `Closed`, else zero.
     function enforceTermination(bytes32 id)
         external
+        nonReentrant
         notTerminated(id)
         whenNotPaused(id)
         onlyKeeper
@@ -3186,7 +3194,7 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
     /// @dev IT ADMITS ONLY THE BOUND KEEPER, for `realizeForLoss`'s reason: an escalating mark runs the
     /// raise, which unwinds depth and prices the collateral door off live reserves.
     /// `VifiKeeper.markYield` stays permissionless and opens a fresh lock for it (D114).
-    function markYield() external onlyKeeper returns (uint256 y) {
+    function markYield() external nonReentrant onlyKeeper returns (uint256 y) {
         uint256 shortfall;
         (y, aU, shortfall) = WaterfallLib.markYield(currencies, currencyIds, aycMarked, aU, usdc, adapter);
         // === AND STAGE 3 RUNS HERE, IN THE SAME TRANSACTION (#180). The library has taken what the

@@ -59,14 +59,16 @@ callback from raising the core's balance through another door and paying with it
   lock") is withdrawn.
 - **One transient `nonReentrant` guard** on `expansion` and `contraction` and on the doors a
   callback could otherwise reach directly: `putFloat` and `drawFloat` (the float strategy),
-  `convertExcessHeadroom`, `claimFiat` and `claimRent` (permissionless). The Guarantor doors
-  `addLiquidity`, `removeLiquidity` and `claimBook` carry it too, as defense in depth.
-- **VifiKeeper's own lock** covers the doors that carry no guard: `registerCurrency` (through
-  `createCurrency`), `addDepth`, `removeDepth`, `realizeForLoss`, `markYield`,
-  `declareTermination` and `enforceTermination`. The core admits them only from the bound
-  keeper (D112), VifiKeeper calls them only inside a lock it opens, and `PoolManager.unlock` reverts
-  `AlreadyUnlocked` while the swap's lock is open. The Guarantor doors, and
-  `requestRemoveLiquidity`, are keeper-reached the same way.
+  `convertExcessHeadroom`, `claimFiat` and `claimRent` (permissionless). The keeper doors carry it
+  too, as defense in depth: `addDepth`, `removeDepth`, `realizeForLoss`, `markYield`,
+  `declareTermination`, `enforceTermination`, and the Guarantor doors `addLiquidity`,
+  `removeLiquidity` and `claimBook`.
+- **VifiKeeper's own lock** is the primary guard on every keeper door. The core admits them only
+  from the bound keeper (D112), VifiKeeper calls them only inside a lock it opens, and
+  `PoolManager.unlock` reverts `AlreadyUnlocked` while the swap's lock is open. Two doors carry no
+  `nonReentrant` and rely on this alone: `requestRemoveLiquidity`, which moves no token, and
+  `registerCurrency`, which admits only the bound factory, whose `createCurrency` admits only the
+  bound keeper.
 - **The payment check** binds on every call. Every other mutating door is governance-gated and
   either moves no token (`pushToHub`, `pullFromHub`, `deployHubToHeadroom`, the setters) or only
   lowers the core's USDC (`deployIdle`).
