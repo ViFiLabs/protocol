@@ -681,18 +681,17 @@ contract VARQExactIOTest is VARQExactIOBase {
         caller.expandIO(id, int256(want), alice);
     }
 
-    /// @notice An OTC-only fill needs no lock, so any `IVARQCallback` contract can call the core
-    /// directly outside one. It emits `OtcFilled` and no `Expansion`, and a contraction the Hub
+    /// @notice An OTC-only fill never touches the vpAMM, and still runs only inside a lock (D105,
+    /// amended 2026-09-28). It emits `OtcFilled` and no `Expansion`, and a contraction the Hub
     /// fills whole emits no `Contraction`.
     function test_otcOnlyFill_emitsOtcFilledAlone() public {
         core.setOtcPremiumLimit(id, 1e21);
         bytes32 expansionTopic = IMetaVifi.Expansion.selector;
         vm.recordLogs();
-        vm.prank(address(caller));
-        core.expansion(id, -int256(1_000e6), alice, "");
+        caller.expand(id, -int256(1_000e6), alice);
         Vm.Log[] memory logs = vm.getRecordedLogs();
         (uint256 filled,) = _otcFill(logs);
-        assertEq(filled, 1_000e6, "OTC filled the whole request, outside a lock");
+        assertEq(filled, 1_000e6, "OTC filled the whole request");
         for (uint256 i = 0; i < logs.length; i++) {
             assertTrue(logs[i].topics.length == 0 || logs[i].topics[0] != expansionTopic, "no Expansion");
         }
@@ -709,6 +708,20 @@ contract VARQExactIOTest is VARQExactIOBase {
         for (uint256 i = 0; i < logs.length; i++) {
             assertTrue(logs[i].topics.length == 0 || logs[i].topics[0] != contractionTopic, "no Contraction");
         }
+    }
+
+    /// @notice Exact-out runs only inside a lock too (D105, amended 2026-09-28): both directions
+    /// revert `NotInLock` outside one, before the sizing or the OTC branch runs.
+    function test_exactOut_outsideALockReverts() public {
+        _stock(id, 10_000e6);
+        uint256 zFBefore = core.currency(id).zF;
+        vm.startPrank(address(caller));
+        vm.expectRevert(MetaVifi.NotInLock.selector);
+        core.expansion(id, int256(1_000_000e18), alice, "");
+        vm.expectRevert(MetaVifi.NotInLock.selector);
+        core.contraction(id, int256(1_000e6), alice, "");
+        vm.stopPrank();
+        assertEq(core.currency(id).zF, zFBefore, "nothing booked");
     }
 
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
