@@ -364,13 +364,20 @@ grace_window_ceiling = 2592000
 # They live here rather than as Solidity constants because they are ours to retune per
 # deployment - the placement rule at the top of this file - while the ceilings that bound
 # them are not, and stay compiled.
+#
+# ZERO IS CANON'S VALUE, not a placeholder: canon gives no launch fee, only "frozen at 0 for
+# MVP" (vifiusdc-tech-spec 8, OPEN-6). After deploy the fees are the OWNER's to change
+# (canon G-50, D-I; #230); the deploy applies a nonzero row here as the Owner, before the
+# role sweep. Since docs#156 the entry and exit fees are what price a NAV bracket, so a
+# deployment that expects one sets them here.
 [vault_fees]
 entry_bps = 0
 exit_bps = 0
 management_bps = 0
 performance_bps = 0
 
-# The epoch machine's two Curator timings, in seconds. Both are bounded in
+# The epoch machine's two Curator timings, in seconds. After deploy they are the CURATOR's
+# to change (canon D-I; #230), under the Curator's execution delay. Both are bounded in
 # VifiUSDCStorage to [1 day, 30 days] and ordered cooldown <= epoch_length, so one
 # epoch's cooldown cannot spill past the next cutoff and leave two batches contending
 # for one assembly.
