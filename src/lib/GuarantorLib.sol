@@ -11,11 +11,14 @@ import {CoreLib} from "src/lib/CoreLib.sol";
 import {MetaVifi} from "src/MetaVifi.sol";
 import {ssAMMHook} from "src/hooks/ssAMMHook.sol";
 
-/// @notice The bodies of the core's four Guarantor liquidity doors (D115-D117), reached by
-/// `DELEGATECALL` so `MetaVifi` carries only one-line forwarders.
-/// @dev `external` IS THE LEVER, as in `AirlockLib`: an `internal` library function is inlined
-/// into its caller and saves nothing. `address(this)` is the core here, so the approvals and the
-/// hook calls are the core's own.
+/// @notice The bodies of the core's four Guarantor liquidity doors (D115-D117): part of
+/// `MetaVifi`'s code, split out so `MetaVifi` carries only one-line forwarders.
+/// @dev IT IS DEPLOYED ON ITS OWN AND REACHED BY `DELEGATECALL`. Its functions are `external`, so
+/// solc leaves a link placeholder in `MetaVifi`'s bytecode for each call site (four), forge links
+/// this library's deployed address into them (`Deploy.checkLibraryLinks` checks it holds code), and
+/// each call runs this code in `MetaVifi`'s storage and context. `external` IS THE LEVER, as in `AirlockLib`: an
+/// `internal` library function is inlined into its caller and saves nothing. `address(this)` is the
+/// core here, so the approvals and the hook calls are the core's own.
 /// @dev THE HOOK IS READ OFF THE ENTRY'S OWN `ssammKey`. `registerCurrency` refused a key whose
 /// hook does not report that exact key as its own, so the address reached here is the hook that
 /// prices this currency's ssAMM and nothing else.
