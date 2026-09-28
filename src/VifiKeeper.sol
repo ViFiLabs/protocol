@@ -25,10 +25,12 @@ __      ___  __ _ _  __
 /// so MetaVifi and the hooks never unlock (D104). Swaps are opened by the router.
 /// @dev IT HOLDS NO FUNDS AND NO STATE. The core settles its own PoolManager deltas inside the
 /// lock this contract opens, so nothing passes through here but calldata and return values.
-/// @dev THE CORE ADMITS IT THROUGH `KEEPER_ROLE`, NOT BY ADDRESS (D112). `VifiGovernance.bindKeeper`
-/// grants the role and maps this contract's own gated entries to the roles the core used before:
-/// `createCurrency` the Curator's, `addDepth`/`removeDepth` the Allocator's. The core's code never
-/// names this contract.
+/// @dev THE CORE ADMITS IT BY ADDRESS, NOT BY A ROLE (D112, amended 2026-09-28).
+/// `MetaVifi.setKeeper` binds this contract once, and the core's six keeper doors and the
+/// factory's `createCurrency` admit that address alone, so no Admin lever can block them or open
+/// them to anyone else. This contract holds no role. `VifiGovernance.bindKeeper` maps its own
+/// gated entries to the roles the core used before: `createCurrency` the Curator's,
+/// `addDepth`/`removeDepth` the Allocator's.
 contract VifiKeeper is IUnlockCallback {
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
     /*                    Structs Definitions                     */
@@ -107,21 +109,21 @@ contract VifiKeeper is IUnlockCallback {
     }
 
     /// @notice Canon's stage 3a (`MetaVifi.realizeForLoss`) inside a fresh lock. Permissionless.
-    /// @dev The core admits it only from `KEEPER_ROLE`, for `markYield`'s reason (D114).
+    /// @dev The core admits it only from this contract, for `markYield`'s reason (D114).
     function realizeForLoss() external returns (uint256 realized, uint256 unmet) {
         (realized, unmet) = abi.decode(_run(Op.RealizeForLoss, ""), (uint256, uint256));
     }
 
     /// @notice `MetaVifi.markYield` inside a fresh lock. Permissionless.
     /// @dev An escalating mark runs the raise (#180), which unwinds depth and prices the collateral
-    /// door off live reserves, so the core admits it only from `KEEPER_ROLE` and this entry opens a
-    /// fresh lock for it: nothing can move the vpAMM ahead of the reads (D114).
+    /// door off live reserves, so the core admits it only from this contract and this entry opens
+    /// a fresh lock for it: nothing can move the vpAMM ahead of the reads in the same lock (D114).
     function markYield() external returns (uint256 y) {
         y = abi.decode(_run(Op.MarkYield, ""), (uint256));
     }
 
     /// @notice The governance door (D113): the Curator closes a currency the Guardian has
-    /// co-signed. The core requires `KEEPER_ROLE` and the co-sign; this entry requires the Curator
+    /// co-signed. The core requires this contract and the co-sign; this entry requires the Curator
     /// and names them, so the chain still shows which two roles acted (D74).
     /// @dev `isCurator` RATHER THAN `canCall`, the core's old reason: canon does not put
     /// termination in the timelocked set, so the Curator's execution delay does not apply.

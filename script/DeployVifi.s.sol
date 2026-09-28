@@ -13,7 +13,7 @@ import {Deploy} from "script/helpers/Deploy.sol";
 
 /// @notice Genesis of a ViFi deployment: the three delegatecalled libraries, the `MetaVifi`
 /// singleton, the vpAMM door, the `ViFiFactory` bound to it, `VifiKeeper` (the sole non-swap
-/// lock opener, D104) bound to `KEEPER_ROLE`, and the `MetaVifiFloatStrategy` that is the
+/// lock opener, D104) bound to the core by `setKeeper`, and the `MetaVifiFloatStrategy` that is the
 /// vifiUSDC vault. Everything else chains off the core this prints — `01_Router`,
 /// `02_EnrollAYC`, `03_CreateCurrency`, in that order.
 /// @dev Thin, untested shell: configuration resolution, the pre-broadcast guards and both
@@ -135,7 +135,7 @@ contract DeployVifi is Script {
         ViFiFactory factory;
         /// @notice The sole non-swap lock opener (D104): genesis, depth, realization and
         /// termination all route through it. Deployed after the factory, whose address its
-        /// constructor takes, and bound to `KEEPER_ROLE` in the same broadcast.
+        /// constructor takes, and bound to the core by `setKeeper` in the same broadcast.
         VifiKeeper keeper;
         /// @notice The vifiUSDC vault slot, and it is FILLED — see `_logFloatStrategy`. An
         /// LP deposits into this address; the core sees `putFloat` / `drawFloat`.
@@ -177,8 +177,8 @@ contract DeployVifi is Script {
         //
         // The sender check is the load-bearing one. The signer no longer becomes the core's
         // `deployer` — the core asks `VifiGovernance` instead — but every wiring call this script
-        // sends is STRUCTURAL and once-only: `bindMetaVifi`, `bindFactory`, `setFactory`, `bindKeeper` and
-        // `setFloatStrategy`. A deploy signed by the wrong keystore account therefore produces a
+        // sends is STRUCTURAL and once-only: `bindMetaVifi`, `setFactory`, `bindKeeper`, `setKeeper`
+        // and `setFloatStrategy`. A deploy signed by the wrong keystore account therefore produces a
         // protocol nobody can finish wiring and nothing can re-point.
         require(msg.sender == params.owner, "script broadcaster is not owner");
 
@@ -230,14 +230,15 @@ contract DeployVifi is Script {
         // The role table, before any gated call. Until it is written every gated selector sits
         // at AccessManager's `ADMIN_ROLE` default, so the binders below would still work (the
         // signer IS the Admin) but the Curator, Allocator and Guardian would reach nothing.
-        Deploy.bindGovernance(governance, metaVifi, factory);
+        Deploy.bindGovernance(governance, metaVifi);
         Deploy.bindFactory(metaVifi, factory);
         // The lock opener (D104), after the factory: its constructor reads both `meta.governance()`
         // and `meta.poolManager()` off the core and takes the factory directly, so it cannot exist
-        // earlier. `bindKeeper` grants `KEEPER_ROLE` and maps its gated entries (D112) in the same
-        // broadcast, for the same one-shot-binder reason as `bindFactory`.
+        // earlier. `bindKeeper` maps its gated entries and binds it to the core with the one-shot
+        // `setKeeper` (D112) in the same broadcast, for the same one-shot-binder reason as
+        // `bindFactory`.
         VifiKeeper keeper = Deploy.keeper(metaVifi, factory);
-        Deploy.bindKeeper(governance, keeper);
+        Deploy.bindKeeper(governance, metaVifi, keeper);
         // The float layer, in the same broadcast for the same reason the factory binding is:
         // `setFloatStrategy` is Admin-gated and one-shot, and the strategy cannot be a
         // constructor argument to the core because its own constructor takes the core.

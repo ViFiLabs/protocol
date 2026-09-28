@@ -99,23 +99,31 @@ contract VifiKeeperTest is ForkFixture {
         keeper.createCurrency(p);
     }
 
-    /// @dev The factory's admission is the keeper's now: the Curator itself is refused there.
+    /// @dev The factory's admission is the bound keeper's now: this test holds every role,
+    /// the Curator and the Admin included, and is refused there.
     function test_factoryAdmissionRefusesAnyoneButTheKeeper() public {
         ViFiFactory.CurrencyParams memory p = _params("NGN");
-        vm.expectRevert(
-            abi.encodeWithSelector(
-                ViFiFactory.NotAuthorized.selector, address(this), ViFiFactory.createCurrency.selector
-            )
-        );
-        factory.createCurrency(p); // this test holds Curator but not KEEPER_ROLE
+        vm.expectRevert(ViFiFactory.NotKeeper.selector);
+        factory.createCurrency(p);
     }
 
-    function test_coreDepthRefusesAnyoneButTheKeeper() public {
+    /// @dev The six keeper doors refuse a caller holding every role (D112): the core admits the
+    /// bound keeper by address, and no role reaches them.
+    function test_coreKeeperDoorsRefuseAnyoneButTheKeeper() public {
         bytes32 id = keeper.createCurrency(_params("NGN"));
-        vm.expectRevert(
-            abi.encodeWithSelector(MetaVifi.NotAuthorized.selector, address(this), MetaVifi.addDepth.selector)
-        );
-        core.addDepth(id, 1e6); // this test holds Allocator but not KEEPER_ROLE
+        core.cosignTermination(id); // so `declareTermination`'s refusal is the gate, not the co-sign
+        vm.expectRevert(MetaVifi.NotKeeper.selector);
+        core.addDepth(id, 1e6);
+        vm.expectRevert(MetaVifi.NotKeeper.selector);
+        core.removeDepth(id, 1e6);
+        vm.expectRevert(MetaVifi.NotKeeper.selector);
+        core.realizeForLoss();
+        vm.expectRevert(MetaVifi.NotKeeper.selector);
+        core.markYield();
+        vm.expectRevert(MetaVifi.NotKeeper.selector);
+        core.declareTermination(id);
+        vm.expectRevert(MetaVifi.NotKeeper.selector);
+        core.enforceTermination(id);
     }
 
     function test_addDepth_throughTheKeeperMovesHubIntoThePosition() public {
@@ -169,16 +177,6 @@ contract VifiKeeperTest is ForkFixture {
         assertEq(core.thetaBreachedAtOf(id), block.timestamp, "and the clock started");
     }
 
-    function test_coreEnforceTerminationRefusesAnyoneButTheKeeper() public {
-        bytes32 id = keeper.createCurrency(_params("NGN"));
-        address nobody = makeAddr("nobody");
-        vm.prank(nobody);
-        vm.expectRevert(
-            abi.encodeWithSelector(MetaVifi.NotAuthorized.selector, nobody, MetaVifi.enforceTermination.selector)
-        );
-        core.enforceTermination(id);
-    }
-
     function test_declareTermination_namesTheCurator() public {
         bytes32 id = keeper.createCurrency(_params("NGN"));
         core.cosignTermination(id); // this test holds Guardian
@@ -204,14 +202,31 @@ contract VifiKeeperTest is ForkFixture {
         address nobody = makeAddr("nobody");
 
         vm.prank(nobody);
-        vm.expectRevert(
-            abi.encodeWithSelector(MetaVifi.NotAuthorized.selector, nobody, MetaVifi.realizeForLoss.selector)
-        );
+        vm.expectRevert(MetaVifi.NotKeeper.selector);
         core.realizeForLoss();
 
         vm.prank(nobody);
-        vm.expectRevert(abi.encodeWithSelector(MetaVifi.NotAuthorized.selector, nobody, MetaVifi.markYield.selector));
+        vm.expectRevert(MetaVifi.NotKeeper.selector);
         core.markYield();
+    }
+
+    /// @dev The Admin can close the keeper as an `AccessManager` target, and genesis still runs:
+    /// the factory's admission reads the keeper off the core, so the only thing the closure stops
+    /// is the keeper's own Curator- and Allocator-gated entries. The permissionless entries run on.
+    function test_closingTheKeeperTargetLeavesItsPermissionlessEntriesOpen() public {
+        bytes32 id = keeper.createCurrency(_params("NGN"));
+        governance.setTargetClosed(address(keeper), true); // this test holds Admin
+
+        vm.expectRevert(
+            abi.encodeWithSelector(VifiKeeper.NotAuthorized.selector, address(this), VifiKeeper.addDepth.selector)
+        );
+        keeper.addDepth(id, 1e6);
+
+        vm.startPrank(makeAddr("nobody"));
+        assertEq(keeper.markYield(), 0, "the mark still runs");
+        (MetaVifi.ThetaOutcome outcome,) = keeper.enforceTermination(id);
+        assertEq(uint256(outcome), uint256(MetaVifi.ThetaOutcome.Checkpointed), "and the rule door still measures");
+        vm.stopPrank();
     }
 
     /// @dev And a lock holder cannot reach them through the keeper either: the keeper's fresh lock

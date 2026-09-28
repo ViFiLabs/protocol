@@ -1072,9 +1072,7 @@ contract FactoryTest is ForkFixture {
     function test_createCurrency_revertsForAnUnappointedCaller() public {
         ssAMMHook h = _deployHookFor(SSAMM_A);
         vm.prank(issuer);
-        vm.expectRevert(
-            abi.encodeWithSelector(ViFiFactory.NotAuthorized.selector, issuer, ViFiFactory.createCurrency.selector)
-        );
+        vm.expectRevert(ViFiFactory.NotKeeper.selector);
         _create(PROVISION, PREMIUM, BUFFER, h);
     }
 

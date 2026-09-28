@@ -193,13 +193,12 @@ abstract contract ForkFixture is Test {
 
     /// @notice A keeper for `core` and `factory`, bound on the most recent governance. Deploy it
     /// after the factory: the keeper's `createCurrency` calls the factory inside its lock.
-    /// @dev IT BINDS THE FACTORY TOO. Unbound, the factory's `createCurrency` falls to
-    /// `AccessManager`'s `ADMIN_ROLE` default, which the test contract holds and the keeper does
-    /// not; bound, it admits `KEEPER_ROLE` alone, the table a deployment runs.
+    /// @dev IT BINDS THE KEEPER TO THE CORE TOO, with the one-shot `setKeeper` a deployment sends:
+    /// the core's keeper doors and the factory's `createCurrency` admit that address alone.
     function _deployKeeper(MetaVifi core, ViFiFactory factory) internal returns (VifiKeeper k) {
         k = new VifiKeeper(address(governance), IPoolManager(Addresses.POOL_MANAGER), core, factory);
-        governance.bindFactory(address(factory));
         governance.bindKeeper(address(k));
+        core.setKeeper(address(k));
         keeper = k;
     }
 

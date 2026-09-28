@@ -4,7 +4,6 @@ pragma solidity 0.8.30;
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {SafeERC20} from "@openzeppelin/contracts/token/ERC20/utils/SafeERC20.sol";
 import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
-import {IAccessManager} from "@openzeppelin/contracts/access/manager/IAccessManager.sol";
 import {IPoolManager} from "v4-core/src/interfaces/IPoolManager.sol";
 import {IHooks} from "v4-core/src/interfaces/IHooks.sol";
 import {Hooks} from "v4-core/src/libraries/Hooks.sol";
@@ -50,14 +49,8 @@ contract ViFiFactory {
         int24 vpammTickSpacing;
     }
 
-    /// @notice `VifiGovernance` does not admit `caller` at `selector`. Canon puts admission with
-    /// the Curator; this is its refusal.
-    /// @dev THE SHAPE IS `MetaVifi.NotAuthorized`'s AND THE TWO ARE DELIBERATELY SEPARATE ERRORS.
-    /// They are thrown by different contracts about different role mappings, and a caller that
-    /// caught one selector for both would be unable to tell a factory misconfiguration from a
-    /// core one -- the factory's table is bound by `bindFactory`, the core's by `bindMetaVifi`,
-    /// and either can be wired without the other.
-    error NotAuthorized(address caller, bytes4 selector);
+    /// @notice `createCurrency` was called by an address other than the core's bound keeper.
+    error NotKeeper();
     error NotIssuer();
     error ZeroRwaLeg();
     error HookPermissionsMismatch(address hook, uint160 flags, uint160 expected);
@@ -156,14 +149,6 @@ contract ViFiFactory {
     MetaVifi internal immutable meta;
     IPoolManager internal immutable poolManager;
 
-    /// @notice `VifiGovernance`, read off the core rather than taken as an argument of its own.
-    /// @dev SAME CONSTRUCTION, AND SAME REASON, AS `poolManager` DIRECTLY ABOVE. A factory
-    /// pointed at a governance layer the core does not answer to would gate canon's admission
-    /// against a role table nothing else in the protocol reads -- an admission the core would
-    /// then honour through `onlyFactory` regardless. Reading it off `meta_` makes the two
-    /// impossible to disagree, and costs the constructor one call it was already making.
-    address internal immutable i_governance;
-
     /// @notice The fee-rate ceiling this deployment admits at registration, WAD, at or under the
     /// compiled `MAX_GAMMA`. Config may tighten canon's 5% and never loosen it (D77).
     /// @dev IT IS A CONSTRUCTOR IMMUTABLE AND NOT A SETTER. Retuning it means a new factory,
@@ -197,13 +182,12 @@ contract ViFiFactory {
         if (doorCore != address(meta_)) revert vpAMMHookCoreMismatch(vpammHook_, doorCore, address(meta_));
         meta = meta_;
         poolManager = meta_.poolManager();
-        i_governance = meta_.governance();
         i_maxGamma = maxGamma_;
         vpammHook = vpammHook_;
     }
 
     /// @notice Constructs one currency per CM section 5.8 Definition 10 and registers it.
-    /// @dev Curator-gated: canon's admission, mapped by `VifiGovernance.bindFactory`. Construction
+    /// @dev Curator-gated through `VifiKeeper.createCurrency`: canon's admission. Construction
     /// draws real USDC out of the float and hands `W_F` to an address of the caller's choosing,
     /// so it is a configuration act, not a public one. It is deliberately NOT once-only: the
     /// registry holds many currencies, and re-use of an id is refused by
@@ -271,11 +255,15 @@ contract ViFiFactory {
     /// `_openssAMM` — the hook is free caller input, and the whole
     /// safety of taking it from the caller rests on this one line. See
     /// `_checkHookPermissions`.
-    /// @dev IT ADMITS ONLY `KEEPER_ROLE` (D112), because genesis mints the core's vpAMM position
-    /// directly on the PoolManager and so must run inside a lock (D104, D109).
+    /// @dev IT ADMITS ONLY THE CORE'S BOUND KEEPER (D112), because genesis mints the core's vpAMM
+    /// position directly on the PoolManager and so must run inside a lock (D104, D109).
     /// `VifiKeeper.createCurrency` opens that lock and carries the Curator gate this door used to.
+    /// The keeper is read off the core, so the core's one-shot `setKeeper` is the only authority
+    /// and no role the Admin controls can block or open this door.
+    /// @dev THE CALLER CHECK IS THE FIRST STATEMENT OF THE BODY, before the parameter checks:
+    /// the refusals below it are about the parameters, and canon puts the caller first.
     function createCurrency(CurrencyParams calldata p) external returns (bytes32 id) {
-        _onlyGovernance();
+        if (msg.sender != meta.keeper()) revert NotKeeper();
         if (p.ssammA == 0 || p.ssammA >= MAX_SSAMM_A) revert AmplificationOutOfRange(p.ssammA);
         if (p.ssammFee != 0) revert ssAMMFeeUnsupported(p.ssammFee);
         if (p.vpammFee != 0) revert vpAMMFeeUnsupported(p.vpammFee);
@@ -597,27 +585,13 @@ contract ViFiFactory {
     /// `shares` row to hold `S_G`.
     /// @dev What this does NOT prove is that the address is an `ssAMMHook` rather than some
     /// other contract mined to the same bits. Nothing at this boundary can: the caller is the
-    /// Curator (`createCurrency` admits only `KEEPER_ROLE`, and `VifiKeeper.createCurrency` is
+    /// Curator (`createCurrency` admits only the bound keeper, and `VifiKeeper.createCurrency` is
     /// Curator-gated), so a hostile hook here is a hostile Curator.
     /// What answers that is governance, not this check: a non-zero Curator delay puts the
     /// admission in the schedule, where the Guardian can cancel it. At a zero delay nothing
     /// does. The bits are what a MISTAKE gets wrong, and the mistake is what this refuses.
     /// `MetaVifi.registerCurrency` then makes the hook certify the key it is bound to, which is
     /// the second half of the same question.
-    /// @dev Canon's admission gate, the twin of `MetaVifi._onlyGovernance` -- read that docblock
-    /// for why `immediate` alone is the whole check and why there is no `consumeScheduledOp`
-    /// handshake. It is duplicated rather than shared because the two contracts are gated
-    /// independently: they are separate `AccessManager` targets with separate selector tables,
-    /// and a shared helper would suggest one mapping where there are two.
-    /// @dev IT IS A BODY STATEMENT, NOT A LEADING MODIFIER, WHICH KEEPS `createCurrency`'s ORDER.
-    /// The refusals below it are about the parameters; this one is about the caller, and canon
-    /// puts the caller first. Written inline at the top of the body so the ordering is visible in
-    /// the function rather than in a modifier list.
-    function _onlyGovernance() internal view {
-        (bool immediate,) = IAccessManager(i_governance).canCall(msg.sender, address(this), msg.sig);
-        if (!immediate) revert NotAuthorized(msg.sender, msg.sig);
-    }
-
     function _checkHookPermissions(address hook, uint160 expected) internal pure {
         uint160 flags = uint160(hook) & Hooks.ALL_HOOK_MASK;
         if (flags != expected) revert HookPermissionsMismatch(hook, flags, expected);

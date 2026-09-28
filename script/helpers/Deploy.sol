@@ -68,8 +68,8 @@ library Deploy {
     /// @dev The address the deploy must be signed by, and the ONLY thing `[owner].address`
     /// is for. Neither contract records `msg.sender` as a `deployer` — both hold an immutable
     /// `VifiGovernance` and ask it — but every wiring call `DeployVifi` sends is STRUCTURAL and
-    /// once-only: `bindMetaVifi`, `bindFactory`, `setFactory`, `setFloatStrategy`. All of those
-    /// are the ADMIN's, so this must equal `[governance].admin` — not `[governance].owner`, which
+    /// once-only: `bindMetaVifi`, `bindKeeper`, `setFactory`, `setKeeper`, `setFloatStrategy`.
+    /// All of those are the ADMIN's, so this must equal `[governance].admin` — not `[governance].owner`, which
     /// holds no door on the core at all. Pinning it in config turns "signed with the wrong
     /// keystore account" from a permanent, unrecoverable misdeployment into a refusal before the
     /// first transaction.
@@ -443,17 +443,16 @@ library Deploy {
         return new VifiGovernance(a, d, window);
     }
 
-    /// @notice Writes canon's role-to-selector table onto the two gated deployments.
+    /// @notice Writes canon's role-to-selector table onto the core.
     /// @dev A SEPARATE FUNCTION FROM `governance` BECAUSE IT IS A SEPARATE TRANSACTION, and one
-    /// that must be in the same broadcast: both binders are `onlyAuthorized` and run once, so a
-    /// deploy that ends before they run leaves every gated selector at `AccessManager`'s
+    /// that must be in the same broadcast: the binder is `onlyAuthorized` and runs once, so a
+    /// deploy that ends before it runs leaves every gated selector at `AccessManager`'s
     /// `ADMIN_ROLE` default — a protocol where the Curator, Allocator and Guardian can do nothing
     /// at all and only the Admin functions. Split so a test can drive the halves apart.
-    /// @dev THE SIGNING KEY MUST BE `[governance].admin`. Both binders are the Admin's, and each
+    /// @dev THE SIGNING KEY MUST BE `[governance].admin`. The binder is the Admin's, and it
     /// refuses a second run. `DeployVifi` holds the broadcast to that key before anything is sent.
-    function bindGovernance(VifiGovernance gov, MetaVifi meta, ViFiFactory factory) internal {
+    function bindGovernance(VifiGovernance gov, MetaVifi meta) internal {
         gov.bindMetaVifi(address(meta));
-        gov.bindFactory(address(factory));
     }
 
     /// @notice The deploy-time role table: the signing key in all five seats.
@@ -599,10 +598,16 @@ library Deploy {
         return new VifiKeeper(meta.governance(), meta.poolManager(), meta, f);
     }
 
-    /// @notice Grants the keeper `KEEPER_ROLE` and maps its gated entries (D112). Admin-gated and
-    /// one-shot on `VifiGovernance`; split from `keeper` for `bindFactory`'s reason.
-    function bindKeeper(VifiGovernance gov, VifiKeeper k) internal {
+    /// @notice Maps the keeper's gated entries (D112) and binds it to the core, one-shot and
+    /// permanently. Both calls are Admin-gated and one-shot; split from `keeper` for
+    /// `bindFactory`'s reason.
+    /// @dev `setKeeper` is sent from here rather than from `VifiGovernance.bindKeeper` because the
+    /// core admits `setKeeper` through `canCall`, which answers `immediate` for the manager itself
+    /// only inside `execute`. No readback of `meta.keeper()`: `setKeeper` reverts
+    /// `KeeperAlreadySet` on a second call and `ZeroKeeper` on the empty one.
+    function bindKeeper(VifiGovernance gov, MetaVifi meta, VifiKeeper k) internal {
         gov.bindKeeper(address(k));
+        meta.setKeeper(address(k));
     }
 
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/

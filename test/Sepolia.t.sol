@@ -174,10 +174,10 @@ contract SepoliaDeploymentTest is Test {
         hookSalt = doorSalt + 1;
         assertEq(address(Deploy.vpammHook(pm, address(meta), bytes32(doorSalt))), door, "the door at the mined salt");
         factory = Deploy.factory(meta, MAX_GAMMA, door);
-        Deploy.bindGovernance(governance, meta, factory);
+        Deploy.bindGovernance(governance, meta);
         Deploy.bindFactory(meta, factory);
         keeper = Deploy.keeper(meta, factory);
-        Deploy.bindKeeper(governance, keeper);
+        Deploy.bindKeeper(governance, meta, keeper);
         strategy = Deploy.floatStrategy(meta);
         Deploy.bindFloatStrategy(meta, strategy);
 

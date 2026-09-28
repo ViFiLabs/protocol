@@ -833,15 +833,15 @@ contract RealizationTest is ForkFixture {
 
     /// @dev AN ESCALATING MARK RUNS ONLY UNDER THE KEEPER'S FRESH LOCK (D114). The raise it fires
     /// unwinds depth and prices the collateral door off live reserves, so the core refuses the mark
-    /// from anyone but `KEEPER_ROLE`, and the permissionless keeper entry opens a lock that nothing
-    /// can precede. Driven through the escalation, which is the case that touches the pool.
+    /// from anyone but the bound keeper, and the permissionless keeper entry opens a lock that
+    /// nothing can precede in the same lock. Driven through the escalation, which is the case that touches the pool.
     function test_markYield_escalatesOnlyUnderTheKeepersLock() public {
         (,, bytes32[] memory ids) = _twoLive();
         _impairTo(_vaultClaim(ids) + UNMET, ids);
         address nobody = makeAddr("nobody");
 
         vm.prank(nobody);
-        vm.expectRevert(abi.encodeWithSelector(MetaVifi.NotAuthorized.selector, nobody, MetaVifi.markYield.selector));
+        vm.expectRevert(MetaVifi.NotKeeper.selector);
         meta.markYield();
 
         vm.prank(nobody);

@@ -312,6 +312,9 @@ contract MetaVifi is IMetaVifi {
     error NotRouter();
     error RouterAlreadySet();
     error ZeroRouter();
+    error NotKeeper();
+    error KeeperAlreadySet();
+    error ZeroKeeper();
     error AdapterAlreadySet();
     error ZeroAdapter();
     error NoAdapter();
@@ -761,6 +764,16 @@ contract MetaVifi is IMetaVifi {
     /// total and not this.
     mapping(bytes32 => uint256) internal pauseStartedAtOf;
 
+    /// @notice `VifiKeeper`, the only address allowed to call the six keeper doors: `addDepth`,
+    /// `removeDepth`, `realizeForLoss`, `markYield`, `declareTermination` and `enforceTermination`.
+    /// Zero until setKeeper binds it, and while it is zero none of the six can run.
+    /// @dev IT IS AN ADDRESS AND NOT A ROLE (D112, amended 2026-09-28). A role the Admin controls
+    /// could be revoked from the keeper, which would veto realization and termination, or granted
+    /// to a second address, which would reach the governance door without the Curator. A one-shot
+    /// address gives the Admin neither power.
+    /// @dev Appended last, per AGENTS.md section 2.
+    address public keeper;
+
     modifier onlyFloatStrategy() {
         if (msg.sender != floatStrategy) revert NotFloatStrategy();
         _;
@@ -779,6 +792,16 @@ contract MetaVifi is IMetaVifi {
     /// `UnknownCurrency`, a true statement about the wrong question.
     modifier onlyRouter() {
         if (msg.sender != router) revert NotRouter();
+        _;
+    }
+
+    /// @notice Gates the six keeper doors to the bound `VifiKeeper`, the way `onlyRouter` gates
+    /// the flow doors to the router. Each door touches or reads the vpAMM, so it runs inside the
+    /// keeper's lock (D104, D114).
+    /// @dev It asks `VifiGovernance` nothing, so no Admin lever (`revokeRole`,
+    /// `setTargetFunctionRole`, `setTargetClosed`) can block or open these doors (D112).
+    modifier onlyKeeper() {
+        _onlyKeeper();
         _;
     }
 
@@ -847,6 +870,12 @@ contract MetaVifi is IMetaVifi {
     function _onlyGovernance() internal view {
         (bool immediate,) = IAccessManager(i_governance).canCall(msg.sender, address(this), msg.sig);
         if (!immediate) revert NotAuthorized(msg.sender, msg.sig);
+    }
+
+    /// @dev `onlyKeeper`'s body, delegated out of the modifier for `_onlyGovernance`'s reason:
+    /// it hangs on six doors.
+    function _onlyKeeper() internal view {
+        if (msg.sender != keeper) revert NotKeeper();
     }
 
     /// @notice Canon's defend gate, `onlyAllocatorWithinCapOrCurator` (`vificore:153-155`): "Gates
@@ -923,8 +952,9 @@ contract MetaVifi is IMetaVifi {
     /// scope: the singleton deadline and this entry's own. Applied to issuance and exit, to the
     /// whole Allocator surface, and to admission.
     /// @notice IT IS A SUBJECT GATE, LIKE `notTerminated`, AND SITS BESIDE IT. Both test the
-    /// thing the call names rather than who called; both therefore run before the role gate
-    /// (`onlyGovernance`, or `onlyAllocatorWithinCapOrCurator` on the defend door) on the doors
+    /// thing the call names rather than who called; both therefore run before the caller gate
+    /// (`onlyGovernance`, `onlyKeeper` on the keeper doors, or `onlyAllocatorWithinCapOrCurator`
+    /// on the defend door) on the doors
     /// that carry all three, so a stopped venue answers about its state rather than about the
     /// caller's role. Nothing is leaked by that ordering -- `isPaused` is a public view, so an
     /// unappointed caller learns nothing it could not already read.
@@ -1174,6 +1204,15 @@ contract MetaVifi is IMetaVifi {
         if (router != address(0)) revert RouterAlreadySet();
         if (router_ == address(0)) revert ZeroRouter();
         router = router_;
+    }
+
+    /// @notice One-time binding of `VifiKeeper`. Mirrors setFactory and setRouter exactly:
+    /// Admin-gated, and callable only once. The keeper is the only address that may run
+    /// realization and termination, so nothing may re-point it, the Admin included (D112).
+    function setKeeper(address keeper_) external onlyGovernance {
+        if (keeper != address(0)) revert KeeperAlreadySet();
+        if (keeper_ == address(0)) revert ZeroKeeper();
+        keeper = keeper_;
     }
 
     /// @notice One-time binding of the AYC venue. Once-only like setFactory and setRouter, but
@@ -1573,8 +1612,8 @@ contract MetaVifi is IMetaVifi {
     /// funding rule one.
     /// @dev ALLOCATOR-GATED AT `VifiKeeper.addDepth`, for `pushToHub`'s reasons and no others:
     /// canon's actor is the Allocator (`:603`, the P7 row's actor column), and this is an
-    /// operation rather than a pointer, so it is repeatable. This copy admits only `KEEPER_ROLE`
-    /// (D112): the push touches the pool, so it runs inside the keeper's lock (D104, D109).
+    /// operation rather than a pointer, so it is repeatable. This copy admits only the bound
+    /// keeper (D112): the push touches the pool, so it runs inside the keeper's lock (D104, D109).
     /// @dev BOUNDED BY `c.hU` AND REVERTING WITH `PullExceedsHub`, the same error
     /// `pullFromHub` carries, rather than a near-duplicate: this is a second claim on the one
     /// hub ledger, exactly as `pushToHub` is a third claim on the one float ledger and
@@ -1583,7 +1622,7 @@ contract MetaVifi is IMetaVifi {
         external
         notTerminated(id)
         whenNotPaused(id)
-        onlyGovernance
+        onlyKeeper
         returns (uint256 rPooled, uint256 fPooled)
     {
         Currency storage c = _currency(id);
@@ -1664,7 +1703,7 @@ contract MetaVifi is IMetaVifi {
         external
         notTerminated(id)
         whenNotPaused(id)
-        onlyGovernance
+        onlyKeeper
         returns (uint256 rExercised, uint256 usdcToHub)
     {
         return AirlockLib.removeDepth(currencies, poolManager, id, rOut);
@@ -2189,12 +2228,13 @@ contract MetaVifi is IMetaVifi {
     /// VFE, pass 0 pays a second, the sweep a third when it runs, and each `AirlockLib.removeDepth` a
     /// fourth. That is accepted rather than optimized away: the alternative is a gauge that
     /// differs from canon's. Measured in `test/Realization.t.sol`.
-    /// @dev IT ADMITS ONLY `KEEPER_ROLE` (D114). The raise unwinds position depth directly on the
-    /// PoolManager (D109) and the collateral door it fires prices off live reserves, so a caller
-    /// already holding a lock could move the vpAMM first and close a venue on a skewed read.
+    /// @dev IT ADMITS ONLY THE BOUND KEEPER (D112, D114). The raise unwinds position depth directly
+    /// on the PoolManager (D109) and the collateral door it fires prices off live reserves, so a
+    /// caller already holding a lock could move the vpAMM first and close a venue on a skewed read.
     /// `VifiKeeper.realizeForLoss` stays permissionless and opens a FRESH lock for this one call;
-    /// `PoolManager.unlock` refuses to nest, so nothing can precede the reads.
-    function realizeForLoss() external onlyGovernance returns (uint256 realized, uint256 unmet) {
+    /// `PoolManager.unlock` refuses to nest, so nothing can precede the reads in the same lock.
+    /// The keeper is bound by address, so no Admin lever can take this door away from it (D112).
+    function realizeForLoss() external onlyKeeper returns (uint256 realized, uint256 unmet) {
         return _raise();
     }
 
@@ -2288,7 +2328,7 @@ contract MetaVifi is IMetaVifi {
     /// five and contains no "terminator"; the co-sign is a GATE, not a principal.
     /// @dev THE DOOR KEEPS ITS NAME ON BOTH LAYERS (D113). `VifiKeeper.declareTermination` checks
     /// the Curator (`isCurator`, membership, so the Curator's execution delay does not apply) and
-    /// emits `TerminationDeclared` naming them; this copy admits only `KEEPER_ROLE` and checks the
+    /// emits `TerminationDeclared` naming them; this copy admits only the bound keeper and checks the
     /// Guardian's co-sign. The door touches the pool, so it runs inside the keeper's lock (D104).
     /// @dev THE CO-SIGN IS NOT CONSUMED HERE, and cannot be: nothing clears `cosignedAtOf`. See
     /// `cosignTermination` for the caveat that follows.
@@ -2302,7 +2342,7 @@ contract MetaVifi is IMetaVifi {
     /// (`vificore:1552`).
     /// @param id The VFE to close.
     /// @return vaultTake The dollars the Vault's share collapsed to the float, USDC 6 dp.
-    function declareTermination(bytes32 id) external notTerminated(id) onlyGovernance returns (uint256 vaultTake) {
+    function declareTermination(bytes32 id) external notTerminated(id) onlyKeeper returns (uint256 vaultTake) {
         if (cosignedAtOf[id] == 0) revert NotCosigned(id);
         return _runTermination(id);
     }
@@ -2360,7 +2400,7 @@ contract MetaVifi is IMetaVifi {
     /// @notice Canon's rule door (D90, canon's `foreclose`): closes a currency whose convertibility
     /// promise has been measurably broken for its whole cure window. It is permissionless through
     /// `VifiKeeper.enforceTermination`, because a rule coming due needs no identity (canon's keeper
-    /// principle), while this copy admits only `KEEPER_ROLE` (D114). It is pause-gated, which is
+    /// principle), while this copy admits only the bound keeper (D114). It is pause-gated, which is
     /// canon's own hardening on this door alone (`vificore:1546`).
     /// @dev IT IS ONE FUNCTION AND IT USED TO BE TWO, AND THE JOIN IS #180's CORRECTION APPLIED
     /// AGAIN. The measurement lived in a separate `checkpointTheta` for one reason: the clock has to
@@ -2386,7 +2426,7 @@ contract MetaVifi is IMetaVifi {
     /// @dev NOTHING CAN SWAP AHEAD OF THE THETA READ IN THE SAME LOCK (#189, D114). Theta's
     /// denominator reads `Y_F` off the vpAMM's live price, so a swap inside a lock would lift theta
     /// for the length of that transaction and clear a standing record a moment before it unwound.
-    /// This copy admits only `KEEPER_ROLE`, and `VifiKeeper.enforceTermination` opens a FRESH lock
+    /// This copy admits only the bound keeper, and `VifiKeeper.enforceTermination` opens a FRESH lock
     /// for this one call; `PoolManager.unlock` refuses to open inside another lock, so the read can
     /// never follow a swap in the same lock. The keeper's entry stays permissionless, which keeps
     /// canon's keeper principle: a rule coming due needs no identity. Outside a lock a holder who
@@ -2400,7 +2440,7 @@ contract MetaVifi is IMetaVifi {
         external
         notTerminated(id)
         whenNotPaused(id)
-        onlyGovernance
+        onlyKeeper
         returns (ThetaOutcome outcome, uint256 vaultTake)
     {
         uint256 breachedAt = thetaBreachedAtOf[id];
@@ -3167,10 +3207,10 @@ contract MetaVifi is IMetaVifi {
     /// (the fiat write-down), neither of which this build has (#184). So it is reported -- through
     /// `Realized`'s `unmet` and the gap `M_U - value(AUM)` that stays open -- and calling this again
     /// will not move it. The float is already refused by `maxDraw`'s custody bound while it stands.
-    /// @dev IT ADMITS ONLY `KEEPER_ROLE`, for `realizeForLoss`'s reason: an escalating mark runs the
+    /// @dev IT ADMITS ONLY THE BOUND KEEPER, for `realizeForLoss`'s reason: an escalating mark runs the
     /// raise, which unwinds depth and prices the collateral door off live reserves.
     /// `VifiKeeper.markYield` stays permissionless and opens a fresh lock for it (D114).
-    function markYield() external onlyGovernance returns (uint256 y) {
+    function markYield() external onlyKeeper returns (uint256 y) {
         uint256 shortfall;
         (y, aU, shortfall) = WaterfallLib.markYield(currencies, currencyIds, aycMarked, aU, usdc, adapter);
         // === AND STAGE 3 RUNS HERE, IN THE SAME TRANSACTION (#180). The library has taken what the
