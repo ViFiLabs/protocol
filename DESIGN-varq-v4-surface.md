@@ -38,21 +38,40 @@ is not a swap. Swap locks stay with ViFiRouter, or any other caller of the core'
 doors (D105), until the VARQ pool lands in part 5, when the Universal Router takes them over.
 MetaVifi and every ViFi hook assume a lock is already open; none of them calls
 `PoolManager.unlock` or implements `unlockCallback`. No function has an "InLock" twin.
+*Amended 2026-09-28:* `expansion` and `contraction` require an open lock and check it first, with
+v4's `TransientStateLibrary.isUnlocked` (reverting `NotInLock`), even on a path that touches no
+pool. Any open lock satisfies the check, so a router composes the swap into its own route. OTC is
+an internal path of the two swaps, not a lock-free door for outside callers.
 
 **D105 — `expansion` and `contraction` are permissionless, and exactly two functions.** Each takes
 v4's signed `amountSpecified` (negative for exact-in, positive for exact-out) and a `recipient`.
 The core names what it is owed and asks for it through `IVARQCallback.varqCallback` on
 `msg.sender`, then checks its own balance rose by that much (the v3 swap-callback pattern). v4
-cannot debit another address's balance, so the caller pays the core directly. The guards are v4's
-own lock (the core's vpAMM swap reverts `ManagerLocked` outside one), the payment check, and one
-transient `nonReentrant` guard shared with every door that moves the core's USDC, FT or rwaFiat
-balance (`putFloat`, `drawFloat`, `convertExcessHeadroom`, `claimFiat`, `claimRent`, and the
-Guarantor doors `addLiquidity`, `removeLiquidity` and `claimBook`), so a callback cannot raise
-the core's balance through another door and pay with it. A call the OTC branch fills whole (D119)
-never touches the vpAMM, so it runs outside a lock too; it moves only the core's own balances and
-the payment check still binds. A dust contraction, where the exit can buy no R (`optR == 0`),
-also touches no pool: the vpAMM swap is skipped, the whole FT collected sweeps to `Z_F` per D111,
-and the call pays 0 USDC. The core takes no min-out argument; the caller's route carries it. Every
+cannot debit another address's balance, so the caller pays the core directly. The guards keep a
+callback from raising the core's balance through another door and paying with it. *Amended
+2026-09-28* (PR #226 audit, finding 1):
+
+- **An open lock.** Both doors revert `NotInLock` unless the PoolManager is unlocked (D104),
+  including a call the OTC branch fills whole (D119) and a dust contraction (`optR == 0`, the
+  vpAMM swap skipped, the FT swept to `Z_F` per D111, 0 USDC paid). Neither touches a pool, and
+  both used to run outside a lock, where the callback could open VifiKeeper's lock and run a
+  keeper-reached door mid-swap. That lock-free path (the 2026-09-25 "a dust contraction needs no
+  lock") is withdrawn.
+- **One transient `nonReentrant` guard** on `expansion` and `contraction` and on the doors a
+  callback could otherwise reach directly: `putFloat` and `drawFloat` (the float strategy),
+  `convertExcessHeadroom`, `claimFiat` and `claimRent` (permissionless). The Guarantor doors
+  `addLiquidity`, `removeLiquidity` and `claimBook` carry it too, as defense in depth.
+- **VifiKeeper's own lock** covers the doors that carry no guard: `registerCurrency` (through
+  `createCurrency`), `addDepth`, `removeDepth`, `realizeForLoss`, `markYield`,
+  `declareTermination` and `enforceTermination`. The core admits them only from the bound
+  keeper (D112), VifiKeeper calls them only inside a lock it opens, and `PoolManager.unlock` reverts
+  `AlreadyUnlocked` while the swap's lock is open. The Guarantor doors, and
+  `requestRemoveLiquidity`, are keeper-reached the same way.
+- **The payment check** binds on every call. Every other mutating door is governance-gated and
+  either moves no token (`pushToHub`, `pullFromHub`, `deployHubToHeadroom`, the setters) or only
+  lowers the core's USDC (`deployIdle`).
+
+The core takes no min-out argument; the caller's route carries it. Every
 call that runs the VARQ leg emits canon's `Expansion` or `Contraction` (tech-spec section 4) for
 that leg alone; an OTC fill emits `OtcFilled`. `onlyRouter`, `setRouter` and `router` are deleted.
 
