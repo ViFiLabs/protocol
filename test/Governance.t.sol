@@ -650,6 +650,26 @@ contract VifiGovernanceTest is Test {
         assertEq(entry, 0, "the configured Owner reset the fee");
     }
 
+    /// @dev The committed `[vault_fees]` row parses and clears the compiled caps, so the deploy's
+    /// `applyVaultFees` cannot revert on it mid-broadcast.
+    function test_configuredVaultFees_applyWithinTheCaps() public {
+        (uint16 entry, uint16 exit_, uint16 mgmt, uint16 perf) = Deploy.vaultFees(vm.readFile("config.toml"));
+        address deployer = makeAddr("deployer");
+        VifiGovernance gov = _deploy(Deploy.soloAppointment(deployer), _delays(), EXPIRATION);
+        VifiUSDC vault = new VifiUSDC(makeAddr("core"), makeAddr("usdc"), address(gov), 7 days, 14 days);
+
+        vm.startPrank(deployer);
+        Deploy.bindVaultGovernance(gov, vault);
+        Deploy.applyVaultFees(vault, entry, exit_, mgmt, perf);
+        vm.stopPrank();
+
+        (uint16 e, uint16 x, uint16 m, uint16 p) = vault.fees();
+        assertEq(e, entry, "entry fee");
+        assertEq(x, exit_, "exit fee");
+        assertEq(m, mgmt, "management fee");
+        assertEq(p, perf, "performance fee");
+    }
+
     function test_sweepRoles_carriesTheCuratorExecutionDelay() public {
         address deployer = makeAddr("deployer");
         VifiGovernance.Delays memory d = VifiGovernance.Delays({curator: 2 days, grant: 0});

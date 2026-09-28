@@ -365,14 +365,21 @@ grace_window_ceiling = 2592000
 # deployment - the placement rule at the top of this file - while the ceilings that bound
 # them are not, and stay compiled.
 #
-# ZERO IS CANON'S VALUE, not a placeholder: canon gives no launch fee, only "frozen at 0 for
-# MVP" (vifiusdc-tech-spec 8, OPEN-6). After deploy the fees are the OWNER's to change
-# (canon G-50, D-I; #230); the deploy applies a nonzero row here as the Owner, before the
-# role sweep. Since docs#156 the entry and exit fees are what price a NAV bracket, so a
-# deployment that expects one sets them here.
+# LAUNCH VALUES: 25 bps entry and 25 bps exit, management and performance at zero.
+# Canon's own MVP setting is zero across the board (vifiusdc-tech-spec 8, OPEN-6), and
+# that was set before the 2026-09-27 ruling (docs#156) made the entry and exit fees what
+# price a NAV bracket: every share operation reads live N, so a deposit bracketed by a
+# user-routed expansion and contraction costs the attacker gamma on both legs plus the
+# round-trip fee. 50 bps round trip is half the G-48 caps and puts a floor under a bracket
+# even on a gamma = 0 currency.
+# Management and performance stay at zero: they are revenue, not protection, and nothing
+# downstream distributes the purse yet.
+#
+# After deploy the fees are the OWNER's to change (canon G-50, D-I; #230); the deploy applies
+# this row as the Owner, before the role sweep.
 [vault_fees]
-entry_bps = 0
-exit_bps = 0
+entry_bps = 25
+exit_bps = 25
 management_bps = 0
 performance_bps = 0
 
