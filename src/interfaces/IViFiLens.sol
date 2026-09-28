@@ -63,6 +63,22 @@ interface IViFiLens {
     function float() external view returns (uint256 aU);
 
     /**
+     * @notice A_U - A^res_U: the float a non-vault consumer may take, USDC 6 dp.
+     * @dev MetaVifi's own bound for fee accruals, friction and fresh reservations. The reserved
+     * slice is committed to fulfilled vifiUSDC redemptions and is excluded.
+     * @return free The unreserved float. // USDC 6 dp
+     */
+    function unreservedFloat() external view returns (uint256 free);
+
+    /**
+     * @notice The hardcoded buffer floor: 1% of `navL()`, USDC 6 dp (OQ-4).
+     * @dev Reads `navL()`, so it moves with the vpAMM marks and panics where `navL()` does
+     * (#187). A backstop on deployments, not a solvency check.
+     * @return floor The floor. // USDC 6 dp
+     */
+    function bufferFloor() external view returns (uint256 floor);
+
+    /**
      * @notice The six raw per-currency books in one call: `S_U`, `H_U`, `Q_U`, `B_U`, `Z_F`, `Z_R`.
      * @dev ONE FETCH, NOT SIX. The core publishes the whole registry entry through
      * `currency(id)`, so a single read here returns every raw book; a per-field getter would

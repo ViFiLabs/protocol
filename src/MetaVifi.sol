@@ -85,6 +85,11 @@ uint256 constant USDC_TO_WAD = 1e12; // 6 dp -> 18 dp
 // the same number (solc 6546 is why this block is `//`).
 uint256 constant EPSILON = 1e9; // 1e-9, WAD
 
+// `navL() / 100`: canon's hardcoded buffer-floor minimum of 1% of vault NAV (OQ-4). A divisor
+// rather than basis points because it is a compiled constant, not a parameter; the Curator's
+// settable floor sits above it. File-level so `ViFiLens` reports the floor from the same constant.
+uint256 constant BUFFER_FLOOR_DIVISOR = 100;
+
 /// @notice The irreducible ViFi surface: minting two legs against an oracle rate, the
 /// float that backs them, and custody of both LP positions. Everything else the POC needs
 /// is rented. Minting is `expansion`'s VARQ leg (`_mint`); burning is
@@ -646,11 +651,6 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
     /// publishing a claim the protocol cannot honour.
     uint256 public aResU;
 
-    /// @notice `navL() / 100`: canon's hardcoded buffer-floor minimum of 1% of vault NAV (OQ-4).
-    /// @dev A DIVISOR RATHER THAN BASIS POINTS because it is a compiled constant and not a
-    /// parameter. Canon fixes this number; the Curator's settable floor sits above it.
-    uint256 internal constant BUFFER_FLOOR_DIVISOR = 100;
-
     /// @notice `vifiUSDC`, the only address allowed to call putFloat/drawFloat and
     /// accrueManagerFee. Zero until setVault binds it.
     /// @dev IT IS THE ACCESS INVARIANT AS A SINGLE SLOT. Canon requires that the share ledger
@@ -825,8 +825,14 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
     address public keeper;
 
     modifier onlyVault() {
-        if (msg.sender != vault) revert NotVault();
+        _onlyVault();
         _;
+    }
+
+    /// @dev Out of line so the check is emitted once rather than at each of the four float doors
+    /// (AGENTS section 6).
+    function _onlyVault() internal view {
+        if (msg.sender != vault) revert NotVault();
     }
 
     /// @notice Gates registerCurrency to the bound ViFiFactory, the same way
@@ -3192,7 +3198,8 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
     /// `D_E = max(0, Ohat_E - A_U)`; with a reservation live that `A_U` is this number, or the
     /// planner counts dollars that are already owed to a burned share as available to source
     /// against.
-    function unreservedFloat() public view returns (uint256) {
+    /// @dev Internal for bytecode; `ViFiLens.unreservedFloat()` is the public read.
+    function unreservedFloat() internal view returns (uint256) {
         return aU - aResU;
     }
 
@@ -3217,7 +3224,8 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
     /// currency (#187), which now bounds the liveness of the genesis and airlock paths too. The
     /// floor is a backstop and not a solvency check, so neither is a reason to hold it back, but
     /// both are reasons it reads `navL()` rather than a cached figure.
-    function bufferFloor() public view returns (uint256) {
+    /// @dev Internal for bytecode; `ViFiLens.bufferFloor()` is the public read.
+    function bufferFloor() internal view returns (uint256) {
         return navL() / BUFFER_FLOOR_DIVISOR;
     }
 

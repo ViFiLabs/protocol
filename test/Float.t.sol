@@ -4,6 +4,7 @@ pragma solidity 0.8.30;
 import {ForkFixture} from "./ForkFixture.sol";
 import {Addresses} from "src/utils/Addresses.sol";
 import {MetaVifi} from "src/MetaVifi.sol";
+import {ViFiLens} from "src/ViFiLens.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 
 contract FloatTest is ForkFixture {
@@ -153,10 +154,12 @@ contract FloatTest is ForkFixture {
 /// @notice Canon's `A^res_U`: the reservation that makes `epochs[E].paid` bind the core.
 contract FloatReservationTest is ForkFixture {
     MetaVifi internal metaVifi;
+    ViFiLens internal lens;
 
     function setUp() public override {
         super.setUp();
         metaVifi = _deployGovernedCore(RR_MAX);
+        lens = new ViFiLens(metaVifi);
         metaVifi.setVault(lp);
         fundUSDC(lp, 1_000e6);
         vm.startPrank(lp);
@@ -193,14 +196,14 @@ contract FloatReservationTest is ForkFixture {
         metaVifi.reserveFloat(800e6);
 
         assertEq(metaVifi.aU(), 1_000e6, "the dollars have not moved");
-        assertEq(metaVifi.unreservedFloat(), 200e6, "but only the unreserved slice is free");
+        assertEq(lens.unreservedFloat(), 200e6, "but only the unreserved slice is free");
 
         // The two ceilings have genuinely diverged, which is the property a uniform bound would
         // destroy: `maxDraw()` is still the whole float because the reserve is FOR the vault,
         // while everything else sees only what is free. The airlock's own refusal against a
         // registered currency is in `Airlock.t.sol`, where the genesis machinery already lives.
         assertEq(metaVifi.maxDraw(), 1_000e6, "the vault's ceiling is still the whole float");
-        assertLt(metaVifi.unreservedFloat(), metaVifi.maxDraw(), "every other ceiling is lower");
+        assertLt(lens.unreservedFloat(), metaVifi.maxDraw(), "every other ceiling is lower");
     }
 
     /// @dev And the other half: `drawFloat` alone may reach into the reserve, because the
@@ -214,7 +217,7 @@ contract FloatReservationTest is ForkFixture {
 
         assertEq(metaVifi.aU(), 500e6, "the float fell by the draw");
         assertEq(metaVifi.aResU(), 300e6, "and the reservation fell with it");
-        assertEq(metaVifi.unreservedFloat(), 200e6, "leaving the unreserved slice untouched");
+        assertEq(lens.unreservedFloat(), 200e6, "leaving the unreserved slice untouched");
     }
 
     /// @dev A draw larger than the reservation is legitimate when the float is long, and the
@@ -250,7 +253,7 @@ contract FloatReservationTest is ForkFixture {
         vm.prank(lp);
         metaVifi.reserveFloat(ceiling);
         assertLe(metaVifi.aResU(), metaVifi.aU(), "the reservation never exceeds the float");
-        assertEq(metaVifi.unreservedFloat(), metaVifi.aU() - metaVifi.aResU(), "and the view agrees");
+        assertEq(lens.unreservedFloat(), metaVifi.aU() - metaVifi.aResU(), "and the view agrees");
     }
 }
 
@@ -261,10 +264,12 @@ contract FloatReservationTest is ForkFixture {
 /// be read off a real NAV, because that is where the currencies already exist.
 contract BufferFloorTest is ForkFixture {
     MetaVifi internal metaVifi;
+    ViFiLens internal lens;
 
     function setUp() public override {
         super.setUp();
         metaVifi = _deployGovernedCore(RR_MAX);
+        lens = new ViFiLens(metaVifi);
         metaVifi.setVault(lp);
         fundUSDC(lp, 10_000e6);
         vm.startPrank(lp);
@@ -275,7 +280,7 @@ contract BufferFloorTest is ForkFixture {
 
     function test_bufferFloor_isOnePercentOfNav() public view {
         assertEq(metaVifi.navL(), 1_000e6, "an empty registry makes NAV the float exactly");
-        assertEq(metaVifi.bufferFloor(), 10e6, "and the floor is 1% of it");
+        assertEq(lens.bufferFloor(), 10e6, "and the floor is 1% of it");
         assertEq(metaVifi.deployableFloat(), 990e6, "so a deployment may take everything above it");
     }
 
@@ -287,7 +292,7 @@ contract BufferFloorTest is ForkFixture {
         metaVifi.putFloat(4_000e6);
 
         assertEq(metaVifi.navL(), 5_000e6, "NAV grew with the deposit");
-        assertEq(metaVifi.bufferFloor(), 50e6, "and the floor grew with NAV");
+        assertEq(lens.bufferFloor(), 50e6, "and the floor grew with NAV");
         assertEq(metaVifi.deployableFloat(), 4_950e6, "deployable is NAV less the floor");
     }
 
@@ -298,8 +303,8 @@ contract BufferFloorTest is ForkFixture {
         vm.prank(lp);
         metaVifi.reserveFloat(995e6);
 
-        assertEq(metaVifi.unreservedFloat(), 5e6, "less is free than the floor requires");
-        assertGt(metaVifi.bufferFloor(), metaVifi.unreservedFloat(), "the floor is genuinely above it");
+        assertEq(lens.unreservedFloat(), 5e6, "less is free than the floor requires");
+        assertGt(lens.bufferFloor(), lens.unreservedFloat(), "the floor is genuinely above it");
         assertEq(metaVifi.deployableFloat(), 0, "so nothing is deployable, and nothing reverts");
     }
 
@@ -337,10 +342,8 @@ contract BufferFloorTest is ForkFixture {
 
         uint256 deployable = metaVifi.deployableFloat();
         if (deployable > 0) {
-            assertGe(
-                metaVifi.unreservedFloat() - deployable, metaVifi.bufferFloor(), "the floor survives any deployment"
-            );
+            assertGe(lens.unreservedFloat() - deployable, lens.bufferFloor(), "the floor survives any deployment");
         }
-        assertLe(deployable, metaVifi.unreservedFloat(), "and deployable never exceeds what is free");
+        assertLe(deployable, lens.unreservedFloat(), "and deployable never exceeds what is free");
     }
 }

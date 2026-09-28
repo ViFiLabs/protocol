@@ -4,6 +4,7 @@ pragma solidity 0.8.30;
 import {ForkFixture} from "./ForkFixture.sol";
 import {Addresses} from "src/utils/Addresses.sol";
 import {MetaVifi} from "src/MetaVifi.sol";
+import {ViFiLens} from "src/ViFiLens.sol";
 import {ViFiFactory} from "src/ViFiFactory.sol";
 import {ssAMMHook} from "src/hooks/ssAMMHook.sol";
 import {GenesisMath} from "src/math/GenesisMath.sol";
@@ -32,6 +33,7 @@ import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 /// pre-split build.
 contract AirlockTest is ForkFixture {
     MetaVifi internal meta;
+    ViFiLens internal lens;
     ViFiFactory internal factory;
     ssAMMHook internal hook;
     address internal rateSource;
@@ -72,6 +74,7 @@ contract AirlockTest is ForkFixture {
         super.setUp();
         rateSource = _gateFor("NGN");
         meta = _deployGovernedCore(RR_MAX);
+        lens = new ViFiLens(meta);
         // `lp` stands in for the Task-9 float strategy, as `Genesis.t.sol` binds it: the
         // defect is reproduced through `drawFloat`, which is gated on the bound strategy.
         meta.setVault(lp);
@@ -418,8 +421,8 @@ contract AirlockTest is ForkFixture {
     /// something to be met from. Both narrow the same ceiling and both bind independently.
     function test_pushToHub_cannotWalkTheFloatUnderTheBufferFloor() public {
         bytes32 id = _genesis();
-        uint256 free = meta.unreservedFloat();
-        uint256 floor_ = meta.bufferFloor();
+        uint256 free = lens.unreservedFloat();
+        uint256 floor_ = lens.bufferFloor();
 
         assertGt(floor_, 0, "a registered currency gives the floor a NAV to be one percent of");
         assertEq(meta.deployableFloat(), free - floor_, "and the floor is what narrows the ceiling");
@@ -445,7 +448,7 @@ contract AirlockTest is ForkFixture {
     /// margin someone picked.
     function test_genesis_stopsExactlyAtTheBufferFloor() public {
         _fillFloat(GENESIS_FLOAT);
-        uint256 floor_ = meta.bufferFloor();
+        uint256 floor_ = lens.bufferFloor();
         uint256 ceiling = meta.deployableFloat();
         assertEq(ceiling, GENESIS_FLOAT - floor_, "an empty registry makes NAV the float exactly");
 

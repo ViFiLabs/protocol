@@ -3,7 +3,7 @@ pragma solidity 0.8.30;
 
 import {IViFiLens} from "src/interfaces/IViFiLens.sol";
 import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
-import {MetaVifi, USDC_TO_WAD, EPSILON} from "src/MetaVifi.sol";
+import {MetaVifi, USDC_TO_WAD, EPSILON, BUFFER_FLOOR_DIVISOR} from "src/MetaVifi.sol";
 import {IPoolManager} from "v4-core/src/interfaces/IPoolManager.sol";
 import {StateLibrary} from "v4-core/src/libraries/StateLibrary.sol";
 import {PoolKey} from "v4-core/src/types/PoolKey.sol";
@@ -44,6 +44,14 @@ contract ViFiLens is ViFiLensStorage, IViFiLens {
     /// @inheritdoc IViFiLens
     function float() external view returns (uint256) {
         return i_core.aU();
+    }
+
+    function unreservedFloat() external view returns (uint256) {
+        return i_core.aU() - i_core.aResU();
+    }
+
+    function bufferFloor() external view returns (uint256) {
+        return i_core.navL() / BUFFER_FLOOR_DIVISOR;
     }
 
     /// @inheritdoc IViFiLens
