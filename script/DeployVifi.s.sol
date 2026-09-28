@@ -338,8 +338,8 @@ contract DeployVifi is Script {
     /// @dev WHAT THE MIGRATION GAVE UP, recorded because it is easy to lose: Yearn's stored
     /// `totalAssets` made deposit-time mark manipulation impossible rather than merely guarded,
     /// and its keeper-gated report with a ten-day profit unlock meant no single observation
-    /// could step the share price. `vifiUSDC` reads NAV live, so that protection is now owed by
-    /// the observation gate (#197, #201) rather than by construction. The address printed here
+    /// could step the share price. `vifiUSDC` reads NAV live with no gate (ruled 2026-09-27):
+    /// a bracket is priced by `gamma` on both VARQ legs and the entry and exit fees instead. The address printed here
     /// is the one an LP deposits into.
 
     function _logVault(VifiUSDC vifiUsdc) internal view {
