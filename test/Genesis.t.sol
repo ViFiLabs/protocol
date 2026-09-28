@@ -269,6 +269,9 @@ contract GenesisTest is ForkFixture {
         bytes32 rtFirstId;
         bool haveFtFirst;
         bool haveRtFirst;
+        // Up to 16 full constructions, each with its own gate admission and hook mine. This test is
+        // about ordering, not gas, and the unoptimized coverage build would pass the test gas limit.
+        vm.pauseGasMetering();
         for (uint256 i = 0; i < 16 && !(haveFtFirst && haveRtFirst); i++) {
             bytes32 id = factory.createCurrency(_params(string.concat("P", vm.toString(i)), PROBE_PROVISION));
             if (metaVifi.currency(id).ftIsCurrency0) {
@@ -277,6 +280,7 @@ contract GenesisTest is ForkFixture {
                 if (!haveRtFirst) (rtFirstId, haveRtFirst) = (id, true);
             }
         }
+        vm.resumeGasMetering();
         assertTrue(haveFtFirst && haveRtFirst, "no pair of oppositely-ordered currencies in 16 constructions");
 
         _assertOpensAtTheParallelPrice(ftFirstId, true);
