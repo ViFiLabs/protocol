@@ -783,12 +783,16 @@ contract FactoryTest is ForkFixture {
     /// is how `Genesis.t.sol` and `SsammHook.t.sol` reach an ordering their own fixture
     /// does not take; there is no other way to choose a CREATE address.
     function test_createCurrency_opensTheSsammAtValueParityInTheOtherOrdering() public {
+        // Up to 33 full constructions, each with its own gate admission and hook mine. This test is
+        // about ordering, not gas, and the unoptimized coverage build would pass the test gas limit.
+        vm.pauseGasMetering();
         bool fixtureFtFirst = address(meta.currency(_createNgn()).ft) < Addresses.CNGN;
 
         for (uint256 i = 0; i < 32; i++) {
             MetaVifi.Currency memory c = meta.currency(this.createMirrorCurrency(i));
             bool ftFirst = address(c.ft) < Addresses.CNGN;
             if (ftFirst == fixtureFtFirst) continue;
+            vm.resumeGasMetering();
 
             (uint160 sqrtPriceX96, int24 tick,,) =
                 StateLibrary.getSlot0(IPoolManager(Addresses.POOL_MANAGER), _ssammId(c));
