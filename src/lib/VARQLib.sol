@@ -21,9 +21,9 @@ import {ExitMath} from "src/math/ExitMath.sol";
 /// exercises. Each pays what it owes the PoolManager and takes what it is owed before returning,
 /// so the core's own v4 balances net to zero and the caller's lock can close.
 /// @dev These are external library functions, reached by `DELEGATECALL`, so `address(this)` is the
-/// core and the swap is the core's own. They assume a lock is already open (D104): outside one,
-/// `PoolManager.swap` reverts `ManagerLocked`, which is the permissionless entry's first guard
-/// (D105).
+/// core and the swap is the core's own. They assume a lock is already open (D104): the core's
+/// `inLock` gate refuses `expansion` and `contraction` outside one before they reach this library
+/// (D105, amended 2026-09-28).
 /// @dev They replace the two executors `ViFiRouter` used to run for the core behind its own unlock.
 /// The fill assertions and the price limit carry over unchanged.
 /// @dev IT ALSO HOLDS THE WHOLE CONTRACTION (D126), because `MetaVifi` sits against EIP-170 and an

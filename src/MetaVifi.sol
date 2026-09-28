@@ -14,6 +14,7 @@ import {PoolId, PoolIdLibrary} from "v4-core/src/types/PoolId.sol";
 import {Currency as V4Currency} from "v4-core/src/types/Currency.sol";
 import {TickMath} from "v4-core/src/libraries/TickMath.sol";
 import {StateLibrary} from "v4-core/src/libraries/StateLibrary.sol";
+import {TransientStateLibrary} from "v4-core/src/libraries/TransientStateLibrary.sol";
 import {SqrtPriceMath} from "v4-core/src/libraries/SqrtPriceMath.sol";
 import {LiquidityAmounts} from "v4-core/test/utils/LiquidityAmounts.sol";
 import {FT} from "src/tokens/FT.sol";
@@ -306,6 +307,9 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
     error VenueCannotPay(uint256 idle, uint256 owed, bytes reason);
     /// @notice A swap was asked for a zero `amountSpecified`.
     error ZeroAmount();
+    /// @notice `expansion` or `contraction` was called while the PoolManager was locked. Both run
+    /// only inside a v4 lock their caller already holds (D104, D105 as amended 2026-09-28).
+    error NotInLock();
     error NotKeeper();
     error KeeperAlreadySet();
     error ZeroKeeper();
@@ -985,6 +989,29 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
         if (block.timestamp < until) revert ProtocolPaused(until);
     }
 
+    /// @notice Refuses `expansion` and `contraction` unless the PoolManager is unlocked, that is,
+    /// unless some caller already holds a v4 lock (D105, amended 2026-09-28).
+    /// @dev WHY. A swap asks its caller to pay in `varqCallback` and checks its own balance around
+    /// that call, so no door that can raise the balance may run inside the callback. The doors
+    /// VifiKeeper reaches (`addDepth`, `removeDepth`, `realizeForLoss`, `markYield`,
+    /// `declareTermination`, `enforceTermination`) carry no `nonReentrant`: each runs only inside a
+    /// lock VifiKeeper opens itself, and `PoolManager.unlock` reverts `AlreadyUnlocked` while this
+    /// lock is open. Before this gate an OTC-only fill or a dust contraction touched no pool and ran
+    /// outside any lock, where its callback could open the keeper's lock and run those doors
+    /// mid-swap (PR #226 audit, finding 1).
+    /// @dev ANY OPEN LOCK SATISFIES IT. The core does not ask whose lock it is, so any router
+    /// composes the swap into its own route.
+    /// @dev The read is v4's `TransientStateLibrary.isUnlocked`, one `exttload` of the lock slot.
+    modifier inLock() {
+        _inLock();
+        _;
+    }
+
+    /// @dev The gate's body, delegated out of the modifier in AGENTS.md section 6's shape.
+    function _inLock() internal view {
+        if (!TransientStateLibrary.isUnlocked(poolManager)) revert NotInLock();
+    }
+
     /// @dev The gate's body, delegated out of the modifier rather than inlined into it, which is
     /// the ONE place this file departs from its three `only*` neighbours. AGENTS.md section 6
     /// prescribes exactly this "to shrink bytecode", and here the rule bites where it does not on
@@ -1206,11 +1233,10 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
     /// @dev `amountSpecified` is v4's signed amount: negative for exact-in, where its size is
     /// canon's gross `Delta^in_U`. Exact-out (positive) is not built yet and reverts in
     /// `VARQLib.forward` (D106).
-    /// @dev ITS vpAMM LEG RUNS ONLY INSIDE A LOCK THE CALLER ALREADY HOLDS. That leg is the core's
-    /// own `PoolManager.swap`, which reverts `ManagerLocked` outside one (D104). The core never
-    /// unlocks. When the OTC branch fills the whole request the vpAMM is never touched, so the call
-    /// also works outside a lock; it moves only the core's own balances, and the payment check
-    /// still binds.
+    /// @dev IT RUNS ONLY INSIDE A LOCK THE CALLER ALREADY HOLDS, and reverts `NotInLock` before
+    /// anything else outside one (D104, D105 as amended 2026-09-28). The core never unlocks. This
+    /// holds even when the OTC branch fills the whole request and the vpAMM is never touched: the
+    /// open lock is what keeps the payment callback out of the doors VifiKeeper reaches (`inLock`).
     /// @dev THE OTC BRANCH RUNS FIRST AND MAY FILL ONLY PART (D119). Canon `otc.md` section 5: when
     /// the Allocator's FMR is strictly above `P_R`, the parked book serves as much of the request
     /// as it holds above the `Z_F` floor. The unfilled rest runs through the ordinary mint and swap
@@ -1233,6 +1259,7 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
     /// fill's own fiat check (supply unchanged) runs inside `OtcLib`.
     function expansion(bytes32 id, int256 amountSpecified, address recipient, bytes calldata data)
         external
+        inLock
         nonReentrant
         notTerminated(id)
         whenNotPaused(id)
@@ -1268,6 +1295,8 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
     /// since the core pays the PoolManager with it.
     /// @dev `amountSpecified` is v4's signed amount, as on `expansion`: negative for exact-in, the
     /// FT the caller commits. Exact-out (positive) reverts in `VARQLib.contraction` (D106).
+    /// @dev IT RUNS ONLY INSIDE A LOCK THE CALLER ALREADY HOLDS, as `expansion` does (`inLock`),
+    /// including an OTC-only fill and a dust exit that touch no pool.
     /// @dev THE BODY IS `VARQLib.contraction` (D126): EIP-170 leaves no room for it here. The exit
     /// moved there unchanged; the notes below describe it where it runs. The payout and the P step
     /// stay here, because the payout may need `_fund` and `aU`.
@@ -1282,11 +1311,12 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
     /// mechanism-mechanics/vault.md `:87`, "a contraction swap short of custody USDC settles via the
     /// PSM". The OTC leg's USD and a dust exit's zero ride the same payment.
     /// @dev THE VENUE CALL RUNS INSIDE THE SWAPPER'S LOCK, AFTER EVERY EFFECT, and that is acceptable
-    /// because the venue is the one adapter governance bound, the shared transient guard refuses its
-    /// re-entry into any balance-moving door, and the vpAMM door admits only the core, so it cannot
-    /// move `X_R` under the P step below. What it costs is the swapper's: the venue's gas lands on
-    /// the swap, and a venue that cannot pay reverts the swap with `VenueCannotPay`, as a round trip
-    /// whose friction exceeds `A_U` reverts it with `FrictionExceedsFloat`.
+    /// because the venue is the one adapter governance bound, the shared transient guard and the
+    /// open lock (`inLock`) refuse its re-entry into any balance-moving door, and the vpAMM door
+    /// admits only the core, so it cannot move `X_R` under the P step below. What it costs is the
+    /// swapper's: the venue's gas lands on the swap, and a venue that cannot pay reverts the swap
+    /// with `VenueCannotPay`, as a round trip whose friction exceeds `A_U` reverts it with
+    /// `FrictionExceedsFloat`.
     /// @dev THE FEE IS A TERMINAL SKIM. Canon's P2 terms are `E_U' = E_U - Delta^out_U`,
     /// `Q_U' = Q_U + alpha*Delta_U*gamma`, `B_U' = B_U + beta*Delta_U*gamma` (`:351`) with
     /// `Delta^out_U = Delta_U(1-gamma)` (`:348`). The base is `Delta_U`, the amount
@@ -1305,6 +1335,7 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
     /// sub-unit of dust on `C_U`, favor-the-protocol.
     function contraction(bytes32 id, int256 amountSpecified, address recipient, bytes calldata data)
         external
+        inLock
         nonReentrant
         notTerminated(id)
         whenNotPaused(id)
@@ -1320,10 +1351,10 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
     }
 
     /// @notice Pulls USDC from the float strategy into the float.
-    /// @dev `nonReentrant`, WITH EVERY OTHER DOOR THAT MOVES THE CORE'S USDC OR FT BALANCE. A swap's
-    /// payment check reads the core's own balance around `varqCallback`, so a callback that
-    /// deposited into the float strategy would raise that balance through here and pay for the
-    /// swap with dollars booked to `aU`. The shared transient guard refuses it.
+    /// @dev `nonReentrant`, WITH THE OTHER BALANCE-MOVING DOORS A CALLER CAN REACH OUTSIDE VifiKeeper
+    /// (D105). A swap's payment check reads the core's own balance around `varqCallback`, so a
+    /// callback that deposited into the float strategy would raise that balance through here and
+    /// pay for the swap with dollars booked to `aU`. The shared transient guard refuses it.
     function putFloat(uint256 amount) external nonReentrant onlyFloatStrategy whenNotPausedGlobally {
         aU += amount;
         usdc.safeTransferFrom(msg.sender, address(this), amount);
@@ -2286,8 +2317,9 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
     /// onto this contract, names that caller as `owner` and calls this inside its lock;
     /// `VifiKeeper.createCurrency` calls it with the Issuer as owner, spending the `W_F` that
     /// `registerCurrency` kept here (D116). The keeper is the address `setKeeper` bound (D112).
-    /// @dev `nonReentrant` WITH EVERY OTHER DOOR THAT MOVES THE CORE'S FT OR rwaFiat BALANCE, since
-    /// the hook pulls both legs from this contract.
+    /// @dev `nonReentrant` WITH THE SWAP DOORS AND THE FLOAT AND CLAIM DOORS (D105), since the hook
+    /// pulls both legs from this contract. VifiKeeper's own lock already keeps it out of a swap's
+    /// callback; the guard is defense in depth.
     /// @dev It refuses a terminated currency (`CurrencyTerminated`, checked in the library) and is
     /// NOT pause-gated: a deposit adds depth and moves no custodied dollar out.
     /// @dev The body is `GuarantorLib.addLiquidity`, this contract's own logic linked as an

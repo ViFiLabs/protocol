@@ -9,6 +9,7 @@ import {Addresses} from "src/utils/Addresses.sol";
 import {MetaVifi, USDC_TO_WAD} from "src/MetaVifi.sol";
 import {IMetaVifi} from "src/interfaces/IMetaVifi.sol";
 import {ViFiFactory} from "src/ViFiFactory.sol";
+import {VifiKeeper} from "src/VifiKeeper.sol";
 import {ssAMMHook} from "src/hooks/ssAMMHook.sol";
 import {ERC4626Adapter} from "src/ayc/ERC4626Adapter.sol";
 import {GenesisMath} from "src/math/GenesisMath.sol";
@@ -58,6 +59,22 @@ contract CallbackCaller is TestSwapper {
             return;
         }
         IERC20(wrongToken == address(0) ? token : wrongToken).transfer(address(core), amountOwed - shortBy);
+    }
+}
+
+/// @notice PR #226 audit, finding 1: a caller whose `varqCallback` calls the permissionless
+/// `VifiKeeper.realizeForLoss` before paying, to run an unguarded balance-moving door mid-swap.
+contract KeeperCaller is TestSwapper {
+    VifiKeeper internal keeper;
+
+    constructor(address poolManager_, address core_, VifiKeeper keeper_) TestSwapper(poolManager_, core_) {
+        keeper = keeper_;
+    }
+
+    function varqCallback(bytes32, address token, uint256 amountOwed, bytes calldata) external override {
+        require(msg.sender == address(core), "KeeperCaller: not the core");
+        keeper.realizeForLoss();
+        IERC20(token).transfer(address(core), amountOwed);
     }
 }
 
@@ -206,12 +223,18 @@ contract VARQTest is ForkFixture {
         assertEq(before - _usdc(address(caller)), 1_000e6, "the callback paid exactly the input");
     }
 
-    /// @dev It reverts because OTC is not configured on this fixture, so the request reaches the
-    /// vpAMM leg. A request the OTC branch fills whole never touches the vpAMM and works outside a
-    /// lock (D105).
+    /// @dev D105, amended 2026-09-28: the core refuses a call outside a lock before anything else,
+    /// with its own error rather than v4's `ManagerLocked` from the vpAMM leg.
     function test_expansion_outsideALockReverts() public {
-        vm.expectRevert(IPoolManager.ManagerLocked.selector);
+        vm.expectRevert(MetaVifi.NotInLock.selector);
         core.expansion(id, -int256(1_000e6), alice, "");
+    }
+
+    function test_contraction_outsideALockReverts() public {
+        uint256 ftIn = _expandFor(1_000e6);
+        vm.prank(address(caller));
+        vm.expectRevert(MetaVifi.NotInLock.selector);
+        core.contraction(id, -int256(ftIn), alice, "");
     }
 
     function test_expansion_shortPaymentReverts() public {
@@ -564,14 +587,13 @@ contract VARQTest is ForkFixture {
         caller.contract_(id, int256(10e6), alice);
     }
 
-    /// @dev The stub fires before the OTC branch: a request OTC would fill whole outside a lock is
-    /// refused all the same, and the book is untouched.
+    /// @dev The stub fires before the OTC branch: a request OTC would fill whole is refused all
+    /// the same, and the book is untouched.
     function test_exactOut_isRefusedBeforeTheOtcBranch() public {
         core.setOtcPremiumLimit(id, 1e21);
         uint256 zFBefore = core.currency(id).zF;
-        vm.prank(address(caller));
         vm.expectRevert(VARQLib.ExactOutNotImplemented.selector);
-        core.expansion(id, int256(1_000e18), alice, "");
+        caller.expand(id, int256(1_000e18), alice);
         assertEq(core.currency(id).zF, zFBefore, "no fill booked");
     }
 
@@ -621,19 +643,92 @@ contract VARQTest is ForkFixture {
         caller.expand(id, -int256(usdcIn), alice);
     }
 
-    /// @notice An OTC-only fill needs no lock, so any `IVARQCallback` contract can call the core
-    /// directly outside one. It emits `OtcFilled` and no `Expansion`.
+    /// @notice An OTC-only fill never touches the vpAMM, and still runs only inside a lock (D105,
+    /// amended 2026-09-28). It emits `OtcFilled` and no `Expansion`.
     function test_otcOnlyFill_emitsOtcFilledAlone() public {
         core.setOtcPremiumLimit(id, 1e21);
         vm.recordLogs();
-        vm.prank(address(caller));
-        core.expansion(id, -int256(1_000e6), alice, "");
+        caller.expand(id, -int256(1_000e6), alice);
         Vm.Log[] memory logs = vm.getRecordedLogs();
         (uint256 filled,) = _otcFill(logs);
-        assertEq(filled, 1_000e6, "OTC filled the whole request, outside a lock");
+        assertEq(filled, 1_000e6, "OTC filled the whole request");
         for (uint256 i = 0; i < logs.length; i++) {
             assertTrue(logs[i].topics.length == 0 || logs[i].topics[0] != IMetaVifi.Expansion.selector, "no Expansion");
         }
+    }
+
+    /// @notice The OTC-only fill that used to run outside a lock is refused there now, before the
+    /// book moves (D105, amended 2026-09-28).
+    function test_otcOnlyFill_outsideALockReverts() public {
+        core.setOtcPremiumLimit(id, 1e21);
+        uint256 snap = vm.snapshotState();
+        vm.recordLogs();
+        caller.expand(id, -int256(1_000e6), alice);
+        (uint256 filled,) = _otcFill(vm.getRecordedLogs());
+        vm.revertToState(snap);
+        assertEq(filled, 1_000e6, "not vacuous: inside a lock OTC fills it whole");
+
+        uint256 zFBefore = core.currency(id).zF;
+        vm.prank(address(caller));
+        vm.expectRevert(MetaVifi.NotInLock.selector);
+        core.expansion(id, -int256(1_000e6), alice, "");
+        assertEq(core.currency(id).zF, zFBefore, "no fill booked");
+    }
+
+    /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
+    /*          The lock requirement (PR #226, finding 1)         */
+    /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
+
+    /// @notice A dust exit (`optR == 0`) touches no pool and pays nothing, and it too runs only
+    /// inside a lock: refused outside one, and inside one it sweeps the FT to `Z_F` as before (D111).
+    function test_contraction_dustExitRunsOnlyInsideALock() public {
+        _expandFor(1_000e6);
+        uint256 dust = 3;
+        vm.prank(address(caller));
+        vm.expectRevert(MetaVifi.NotInLock.selector);
+        core.contraction(id, -int256(dust), alice, "");
+
+        MetaVifi.Currency memory c = core.currency(id);
+        uint256 zFBefore = c.zF;
+        uint256 ftSupplyBefore = c.ft.totalSupply();
+        uint160 vpammBefore = _vpammPrice();
+        uint256 usdcOut = caller.contract_(id, -int256(dust), alice);
+        assertEq(usdcOut, 0, "a dust exit pays nothing");
+        assertEq(core.currency(id).zF, zFBefore + dust, "the dust sweeps to Z_F");
+        assertEq(c.ft.totalSupply(), ftSupplyBefore, "nothing exercised");
+        assertEq(_vpammPrice(), vpammBefore, "the vpAMM was not swapped");
+    }
+
+    /// @notice Umar's PoC, closed: the payment callback calls the permissionless
+    /// `VifiKeeper.realizeForLoss`, which opens its own lock, and v4 refuses a second lock while the
+    /// swap's is open. Here the contraction is an OTC-only fill, the shape that used to run outside
+    /// any lock.
+    function test_contraction_callbackCannotReachTheKeeper() public {
+        uint256 ftBought = _expandFor(1_000e6);
+        core.pushToHub(id, 10e6);
+        _armReverse();
+        uint256 cap = Math.mulDiv(core.currency(id).rateSource.rate(id) + core.otc(id).premiumLimit, 10e6, 1e6);
+        uint256 ftIn = cap / 2;
+        assertLt(ftIn, ftBought, "not vacuous: the caller holds the request");
+
+        uint256 snap = vm.snapshotState();
+        vm.recordLogs();
+        caller.contract_(id, -int256(ftIn), alice);
+        (uint256 filled,) = _otcFill(vm.getRecordedLogs());
+        vm.revertToState(snap);
+        assertEq(filled, ftIn, "not vacuous: OTC fills it whole");
+
+        KeeperCaller k = new KeeperCaller(Addresses.POOL_MANAGER, address(core), keeper);
+        _moveFt(address(k), ftIn);
+        vm.expectRevert(IPoolManager.AlreadyUnlocked.selector);
+        k.contract_(id, -int256(ftIn), alice);
+    }
+
+    function test_expansion_callbackCannotReachTheKeeper() public {
+        KeeperCaller k = new KeeperCaller(Addresses.POOL_MANAGER, address(core), keeper);
+        fundUSDC(address(k), 1_000e6);
+        vm.expectRevert(IPoolManager.AlreadyUnlocked.selector);
+        k.expand(id, -int256(1_000e6), alice);
     }
 
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/

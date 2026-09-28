@@ -11,8 +11,9 @@ interface IVARQCallback {
      *         transfer `amountOwed` of `token` to MetaVifi before returning.
      * @dev    The core measures its own balance of `token` before and after this call and reverts
      *         `UnderPaid` when it rose by less than `amountOwed`. Paying more is not refunded.
-     *         The call arrives inside the caller's own v4 lock when the swap reaches the vpAMM,
-     *         so an implementation may settle v4 balances here.
+     *         The call always arrives inside the caller's own v4 lock (the core refuses
+     *         `NotInLock` outside one), so an implementation may settle v4 balances here, and it
+     *         cannot open a second lock: `PoolManager.unlock` reverts `AlreadyUnlocked`.
      * @param  id          The currency, as `keccak256(bytes(symbol))`.
      * @param  token       The token owed: USDC on an expansion, the currency's FT on a contraction.
      * @param  amountOwed  The whole input, in `token`'s own decimals: USDC 6 dp, FT WAD.
