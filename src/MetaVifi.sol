@@ -3463,8 +3463,8 @@ contract MetaVifi is IMetaVifi {
     /// all. That is `Valuations.nav`'s own growth problem, and out
     /// of scope for the POC -- recorded here because the float strategy calls this on every
     /// Yearn report, which makes the ceiling a liveness bound and not merely a view's.
-    /// @dev THE BODY IS `WaterfallLib.navL`, DELEGATECALLED, with `_marks` and `_feesOwed` beside it
-    /// (for EIP-170). Their reasoning moved with them.
+    /// @dev THE BODY IS `WaterfallLib.navL`, DELEGATECALLED, with `_marks` beside it (for
+    /// EIP-170). Its reasoning moved with it.
     function navL() external view returns (uint256) {
         return WaterfallLib.navL(currencies, currencyIds, aU, poolManager);
     }

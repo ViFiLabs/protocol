@@ -15,8 +15,6 @@ import {PoolKey} from "v4-core/src/types/PoolKey.sol";
 import {PoolIdLibrary} from "v4-core/src/types/PoolId.sol";
 import {Currency as V4Currency} from "v4-core/src/types/Currency.sol";
 import {StateLibrary} from "v4-core/src/libraries/StateLibrary.sol";
-import {FullMath} from "v4-core/src/libraries/FullMath.sol";
-import {FixedPoint128} from "v4-core/src/libraries/FixedPoint128.sol";
 import {TickMath} from "v4-core/src/libraries/TickMath.sol";
 import {Hooks} from "v4-core/src/libraries/Hooks.sol";
 import {CustomRevert} from "v4-core/src/libraries/CustomRevert.sol";
@@ -59,14 +57,10 @@ contract Donor is IUnlockCallback {
     }
 }
 
-/// @notice `MetaVifi._feesOwed`, and why it stays a zero read (D109). The factory refuses a
-/// `vpammFee` outright, so a donation was the only way `feeGrowthInside` could ever move on the
-/// vpAMM, and the vpAMM door (D108) refuses every donation. So the position's fee growth never
-/// moves, and `_feesOwed` reports zero on every mark.
-/// @dev `_feesOwed` reproduces `Position.update`'s expression operand for operand: the same
-/// `feeGrowthInside - feeGrowthInside*Last`, the same `uint128 liquidity`, the same `Q128`, inside
-/// the same `unchecked` block (`lib/v4-core/src/libraries/Position.sol:92-97`). Its multiply cannot
-/// overflow by TYPE, which the arithmetic test below pins at the widest input the types admit.
+/// @notice Why the vpAMM mark reads the position's liquidity and no fees (D109). The factory
+/// refuses a `vpammFee` outright, so a donation was the only way `feeGrowthInside` could ever move
+/// on the vpAMM, and the vpAMM door (D108) refuses every donation. So the position's fee growth
+/// never moves, and `CoreLib.reserves` marks principal alone.
 /// @dev THE DONATION TESTS THIS FILE USED TO CARRY ARE GONE WITH THE SURFACE THEY DROVE. They
 /// measured how a donation's growth reached the mark, and no call can donate to the vpAMM now, so
 /// reaching that state would mean fabricating it (AGENTS.md section 11).
@@ -187,25 +181,11 @@ contract PositionFeesTest is ForkFixture {
         (uint256 fg0, uint256 fg1) = _feeGrowthInside(id);
         assertEq(fg0 + fg1, 0, "two swaps and a refused donation left no fee growth");
         (uint256 last0, uint256 last1) = _checkpoint(id);
-        assertEq(last0 + last1, 0, "and the position's checkpoint is zero too, so _feesOwed reads zero");
+        assertEq(last0 + last1, 0, "and the position's checkpoint is zero too, so there is no fee to mark");
     }
 
-    /// @notice `FullMath.mulDiv(a, b, Q128)` with `a = type(uint256).max` and
-    /// `b = type(uint128).max` does not revert, which is what says `require(denominator > prod1)`
-    /// (`FullMath.sol:31`) is unreachable from `_feesOwed`. The fee-growth delta is a `uint256` and
-    /// the liquidity is a `uint128`, so those two literals are the extreme call the function can
-    /// ever be handed.
-    /// @dev IT IS NOT A TEST OF `FullMath`. What is pinned is the CALL SHAPE `_feesOwed` uses:
-    /// were the liquidity argument ever widened to `uint256`, or the denominator changed off
-    /// `Q128`, this assertion is what stops the unreachability claim from going stale quietly.
-    function test_feesOwed_arithmeticCannotOverflowAtAnyUint128Liquidity() public pure {
-        uint256 widest = FullMath.mulDiv(type(uint256).max, type(uint128).max, FixedPoint128.Q128);
-        assertLt(widest, type(uint256).max, "the widest admissible input lands strictly inside a uint256");
-        assertGt(widest, 0, "not vacuous: it really computed the product");
-    }
-
-    /// @dev The position's own last-settled fee growth, read the way `_marks` reads it: under
-    /// the core-owned key the mint used, salt `0` (D109).
+    /// @dev The position's own last-settled fee growth, under the core-owned key the mint used,
+    /// salt `0` (D109).
     function _checkpoint(bytes32 id) internal view returns (uint256 last0, uint256 last1) {
         MetaVifi.Currency memory c = meta.currency(id);
         int24 spacing = c.vpammKey.tickSpacing;

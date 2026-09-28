@@ -7,10 +7,6 @@ import {BaseAYCAdapter} from "src/ayc/BaseAYCAdapter.sol";
 import {CoreLib} from "src/lib/CoreLib.sol";
 import {MetaVifi, USDC_TO_WAD} from "src/MetaVifi.sol";
 import {IPoolManager} from "v4-core/src/interfaces/IPoolManager.sol";
-import {StateLibrary} from "v4-core/src/libraries/StateLibrary.sol";
-import {FullMath} from "v4-core/src/libraries/FullMath.sol";
-import {FixedPoint128} from "v4-core/src/libraries/FixedPoint128.sol";
-import {PoolId} from "v4-core/src/types/PoolId.sol";
 
 /// @notice Canon's impairment waterfall (`core-maths.md:429`) and its yield mark, moved out of
 /// `MetaVifi` and reached by `DELEGATECALL`.
@@ -39,8 +35,6 @@ import {PoolId} from "v4-core/src/types/PoolId.sol";
 /// LIBRARY bytes, which is a budget nothing is near, while a call back into the core would cost
 /// `MetaVifi` a call site -- the wrong side of the only ledger this extraction is trying to move.
 library WaterfallLib {
-    using StateLibrary for IPoolManager;
-
     /// @dev `markYield`'s venue and the three numbers every branch of it needs, grouped so the two
     /// branch helpers take one memory pointer rather than re-deriving them, and so no single frame
     /// carries them on the stack.
@@ -523,7 +517,7 @@ library WaterfallLib {
     /*                    The L-book's mark                       */
     /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
 
-    /// @dev `MetaVifi.navL()`'s body, moved here with `_marks` and `_feesOwed` so the core fits
+    /// @dev `MetaVifi.navL()`'s body, moved here with `_marks` so the core fits
     /// under EIP-170 once the Guarantor doors landed. The reasoning for every term is on
     /// `MetaVifi.navL`, where a reader meets it. `aU` arrives by value, as in `markYield`.
     function navL(
@@ -552,61 +546,6 @@ library WaterfallLib {
     {
         (uint256 position,) = _marks(currencies, poolManager, id);
         return position / USDC_TO_WAD;
-    }
-
-    /// @notice Fees the vpAMM position has earned but not yet collected, in the key's own
-    /// currency order.
-    /// @dev THESE WERE INVISIBLE UNTIL NOW, AND AT `vpammFee = 0` THAT COST NOTHING. `_marks`
-    /// discarded both fee-growth returns of `getPositionInfo` and priced `liquidity` alone,
-    /// which is PRINCIPAL only. With a fee-bearing pool that would under-mark the vault by
-    /// every uncollected fee it had earned — real value the position holds and `navL()` reported
-    /// as zero — so a `vpammFee` could not be turned on without this.
-    /// @dev The arithmetic is v4's own: the pool's CURRENT `feeGrowthInside` less the
-    /// checkpoint the position last settled at, times liquidity, descaled by `Q128`. Both
-    /// subtractions are `unchecked` deliberately — fee growth is a wrapping accumulator by
-    /// design, and v4 relies on the wrap cancelling (`Pool.sol`'s own `unchecked` blocks do the
-    /// same). A checked subtraction here would revert on a pool that had simply wrapped.
-    /// @dev IT READS ZERO TODAY. The factory refuses a nonzero `vpammFee` and the vpAMM door
-    /// refuses every donation (D108), so the position's fee growth never moves (D109), pinned in
-    /// `test/PositionFees.t.sol`. The function stays so that turning on a `vpammFee` marks the
-    /// fees rather than hiding them.
-    ///
-    /// THE BOUND, for when fees can accrue. This function IS v4's own credit, not an estimate of
-    /// it: the expression is `Position.update`'s operand for operand, with the same
-    /// `feeGrowthInside - feeGrowthInsideLast`, the same `uint128` liquidity, the same `Q128` and
-    /// the same `unchecked` (`lib/v4-core/src/libraries/Position.sol:92-97`). So whatever it
-    /// reports is what the pool would pay on a zero-delta `modifyLiquidity`.
-    ///   1. The multiply cannot overflow BY TYPE. `FullMath.mulDiv` reverts past `2^256` via
-    ///      `require(denominator > prod1)` (`FullMath.sol:31`), and here `prod1` is
-    ///      `floor(a*b / 2^256)` with `a` a `uint256` and `b` a `uint128`, so `a*b < 2^384`
-    ///      and `prod1 < 2^128`, which is the denominator. That require cannot fire.
-    ///   2. The subtraction cannot wrap INTO a large number. Both boundary ticks are the
-    ///      full-range extremes, which the price can never leave, so their `feeGrowthOutside`
-    ///      is frozen at the mint and `feeGrowthInside` only rises.
-    ///   3. Its OWN wrap is intended, which is why the `unchecked` must stay. v4 says so at
-    ///      `Position.sol:91` ("overflow in the subtraction of fee growth is expected"), and
-    ///      a checked subtraction would revert `navL()` on a rolled-over pool that v4 would
-    ///      pay out of.
-    /// No bound is added on `owed0`/`owed1` for that reason: a guard on a state no call can
-    /// reach is dead code that reads as a live threat model (AGENTS.md section 11).
-    /// @dev Reading rather than collecting: this is a `view`, so it cannot settle the fees into
-    /// the position. `navL()` therefore counts value the pool still custodies. That is the same
-    /// posture the principal legs take — they are marked in place too, not withdrawn.
-    function _feesOwed(
-        IPoolManager poolManager,
-        PoolId pid,
-        int24 lower,
-        int24 upper,
-        uint128 liq,
-        uint256 fg0Last,
-        uint256 fg1Last
-    ) private view returns (uint256 owed0, uint256 owed1) {
-        if (liq == 0) return (0, 0);
-        (uint256 fg0, uint256 fg1) = poolManager.getFeeGrowthInside(pid, lower, upper);
-        unchecked {
-            owed0 = FullMath.mulDiv(fg0 - fg0Last, liq, FixedPoint128.Q128);
-            owed1 = FullMath.mulDiv(fg1 - fg1Last, liq, FixedPoint128.Q128);
-        }
     }
 
     /// @dev The two WAD marks one registered currency contributes to `navL()`: what its
@@ -639,15 +578,8 @@ library WaterfallLib {
         returns (uint256 position, uint256 parked)
     {
         MetaVifi.Currency storage c = CoreLib.currency(currencies, id);
-        CoreLib.PositionSnapshot memory pa = CoreLib.positionAmounts(poolManager, c);
-        (uint256 owed0, uint256 owed1) = _feesOwed(poolManager, pa.pid, pa.lower, pa.upper, pa.liq, pa.f0, pa.f1);
-        // The fees are oriented and then added, where this used to add and then orient the sum
-        // in one ternary. Identical by construction rather than by luck: the orientation is a
-        // permutation of the pair and addition is componentwise, so it distributes over it.
-        // `CoreLib.positionAmounts` hands the principal back already oriented, which is why only the
-        // fee leg is left to swizzle here.
-        (uint256 ftOwed, uint256 rtOwed) = c.ftIsCurrency0 ? (owed0, owed1) : (owed1, owed0);
-        (uint256 ftAmt, uint256 rtAmt) = (pa.yF + ftOwed, pa.xR + rtOwed);
+        // Principal only: the vpAMM position cannot accrue LP fees (`CoreLib.reserves` says why).
+        (uint256 rtAmt, uint256 ftAmt) = CoreLib.reserves(poolManager, c);
         // === A FULLY-CLAIMED ENTRY CONTRIBUTES ZERO, RATHER THAN TAKING THE REGISTRY DOWN (#187).
         // The senior claim burns R against fiat until both reach zero together, which is the NORMAL
         // terminal state of a collected VFE rather than an edge case. `pR` is `S_F/S_R` and OZ's

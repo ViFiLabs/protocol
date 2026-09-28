@@ -27,13 +27,13 @@ import {MetaVifi, USDC_TO_WAD} from "src/MetaVifi.sol";
 /// `docs/extraction-spike.md` for the measurement of every candidate seam.
 /// @dev THE DEPTH LEG IS WHERE THE BYTES ARE, AND THE REASON IS `_priceFrame`. The three vpAMM
 /// passages were three of its four callers; with them gone its only remaining consumer on
-/// `MetaVifi` is `_positionAmounts`, and `via_ir` folds the pair -- so the leg removes more than
+/// `MetaVifi` is `_reserves`, and `via_ir` folds the pair -- so the leg removes more than
 /// the three bodies it lifts. `_priceFrame` and `_fullRange` are copied in below rather than
 /// called back, for the reason `WaterfallLib` copies `_headroom`: duplication costs the LIBRARY
 /// bytes, and the library is nowhere near a limit.
 /// @dev `_reserves` DELIBERATELY DID NOT COME. It is `contraction`'s read, so moving it would put
 /// a `DELEGATECALL` on the hot path -- measured at +3,288 gas per exit for a fraction of the
-/// bytes. It stays on `MetaVifi`; `_marks` reads the position through `CoreLib.positionAmounts`.
+/// bytes. It stays on `MetaVifi`; `_marks` reads the position through `CoreLib.reserves`.
 /// @dev THE IMMUTABLES ARRIVE AS ARGUMENTS BECAUSE A DELEGATECALLED LIBRARY CANNOT READ THEM.
 /// `usdc`, `poolManager` and `rrMax` are baked into `MetaVifi`'s own bytecode, not its storage,
 /// so every signature that needs one carries it.

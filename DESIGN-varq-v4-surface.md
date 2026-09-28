@@ -51,8 +51,10 @@ itself until part 4 moves the swap into the core and removes the exception.
 **D109 — MetaVifi owns the vpAMM position.** It calls `PoolManager.modifyLiquidity` itself, salt
 `0`, inside VifiKeeper's lock. PositionManager, the NFT and `Currency.tokenId` leave the core.
 Reads key the position to `address(this)`. The factory already refuses a nonzero vpAMM fee and
-the vpAMM door refuses every donation (D108), so `feesAccrued` is always zero and `_feesOwed`
-stays a zero read.
+the vpAMM door refuses every donation (D108), so `feesAccrued` is always zero; a v4 protocol fee
+at a zero LP fee moves no fee growth either. The mark reads the position's liquidity alone
+(`CoreLib.reserves`); the fee read `_feesOwed` is deleted, since turning on a vpAMM fee would need
+the exit maths changed and a redeploy anyway.
 
 **D112 — VifiKeeper, and how the core admits it.** VifiKeeper holds every gated or pool-touching
 operation's entry point. Its gated entries are `restricted` by VifiGovernance with the role the
