@@ -44,8 +44,8 @@ one more table.
 | 2 | Fund the float | Makefile `fund-float` (two `cast` sends) | both | USDC in `A_U`, callable by the core |
 | 3 | Enrol AYC | `02_EnrollAYC.s.sol` | both | `ERC4626Adapter`, bound once and permanently |
 | 3a | zk oracle | `DeployOracleGate.s.sol` (once per chain), `RegisterOracle.s.sol` then `BindProofRequest.s.sol` (once per currency) | both | one `OracleGate` and its `OracleZk` per chain, Curator selector bindings, currency admission at its genesis rate, then its proof request |
-| 4 | Create currency | `03_CreateCurrency.s.sol` | both | FT, RT, both pools (ssAMM at its configured `tau`), vpAMM position, the Issuer's genesis Guarantor shares |
-| 5 | Issuer leg | Makefile `mint-rwa-fiat` (testnet), the Issuer's approval of `VifiKeeper` | both | the rwaFiat step 4 seeds with; run BEFORE step 4 |
+| 4 | Issuer leg | Makefile `mint-rwa-fiat` (testnet), the Issuer's exact approval of `VifiKeeper` | both | the rwaFiat step 5 seeds with |
+| 5 | Create currency | `03_CreateCurrency.s.sol` | both | FT, RT, both pools (ssAMM at its configured `tau`), vpAMM position, the Issuer's genesis Guarantor shares |
 | 6 | The router | `01_Router.s.sol` | both | `ViFiRouter`, bound one-shot; unlocks the user routes |
 | 7 | The lens | `04_Lens.s.sol` | both | `ViFiLens`, the named read layer over the live core |
 
@@ -62,7 +62,7 @@ one more table.
    (`"script broadcaster is not governance admin"`).
 
    The later steps call doors that belong to other roles but check the signer only against
-   `[owner].address`: `setAdapter` (step 3) and `VifiKeeper.createCurrency` (step 4) are the
+   `[owner].address`: `setAdapter` (step 3) and `VifiKeeper.createCurrency` (step 5) are the
    Curator's, and
    `setRouter` (step 6) is the Admin's. They work only because the committed `config.toml`
    appoints one address to every role (caveat 7 in `DESIGN-governance.md`). They also call the
@@ -97,7 +97,7 @@ mock USDC as the AYC venue.
 Refuses a chain whose network config maps a real USDC or AYC vault (so Base mainnet): the open
 mints make the mocks testnet-only. Prints `USDC=` and `VAULT=`, which are steps 1's and 3's
 arguments, and the `rwa` address to record in the currency file's `[currency.<chainId>]` table,
-which step 4 reads.
+which step 5 reads.
 
 ## Step 1, genesis
 
@@ -106,7 +106,8 @@ make deploy-vifi-simulate CHAIN_ID=84532 USDC=<MockUSDC>   # or 8453
 make deploy-vifi          CHAIN_ID=84532 USDC=<MockUSDC>
 ```
 
-Deploys, in one broadcast: the four delegatecalled libraries, `VifiGovernance` (the role table),
+Deploys, in one broadcast: the five delegatecalled libraries (`AirlockLib`, `WaterfallLib`,
+`OtcLib`, `TerminationLib`, `GuarantorLib`), `VifiGovernance` (the role table),
 `MetaVifi` (the singleton core), the vpAMM door (`vpAMMHook`, D108, mined with the core's own
 address), `ViFiFactory` bound to it, `VifiKeeper` (D104, the sole non-swap lock opener, bound to
 the core by the one-shot `setKeeper`, D112), and `MetaVifiFloatStrategy`, which is the `vifiUSDC` an LP deposits into, bound
@@ -123,7 +124,8 @@ off the core and takes the factory directly. The last calls of the broadcast han
 which lets the testnet fund a mainnet-sized provision. USDC is never a pool leg, so the pools are
 unaffected either way.
 
-The libraries come first and need no flag. `MetaVifi` carries 21 link-time placeholders, so
+The libraries come first and need no flag. `MetaVifi` carries 29 link-time placeholders, one per
+call site into the five libraries, so
 it cannot be deployed unlinked; forge predeploys the libraries by CREATE2 through the
 deterministic-deployment proxy and patches the addresses in, which is why no `--libraries` flag
 appears anywhere. A redeploy reuses the same addresses. Pinning a wrong address via `--libraries`
@@ -131,7 +133,7 @@ is refused by `Deploy.checkLibraryLinks`.
 
 Guards, all before the first transaction (the signer is covered in Prerequisites): the escrow
 asset resolves and holds code; the network's PoolManager holds code; Yearn's TokenizedStrategy
-singleton holds code; the three libraries are
+singleton holds code; the five libraries are
 linked. Reads `[owner].address`, `[governance]`, `[governance.delays]`, `[governance.windows]`,
 `[governance.caps]`, `[core].rr_max` and `[fees].max_gamma`.
 
@@ -153,7 +155,7 @@ The `-simulate` twin sends nothing: it reads the asset, the sender's balance, th
 allowance and the vault's `maxDeposit`, prints the shares the deposit would mint, and refuses a
 deposit the wallet or the vault cannot take.
 
-Required before step 4: `createCurrency` draws the whole provision out of the float. Not required
+Required before step 5: `createCurrency` draws the whole provision out of the float. Not required
 before step 3.
 
 ## Step 3, enrol the AYC venue
@@ -205,7 +207,7 @@ make bind-proof-request          ORACLE_GATE=<OracleGate> CURRENCY=ngn CHAIN_ID=
   holds the genesis rate. When a bank changes its API, update the feeder's request, paste the new
   line, and run `bind-proof-request` again to replace the request.
 
-Both are needed before step 4: the factory refuses a currency whose proof request is not bound
+Both are needed before step 5: the factory refuses a currency whose proof request is not bound
 (`Factory__ProofRequestUnbound`), because no proof could ever move its rate.
 
 Both per-currency targets are immediate Curator calls (see Prerequisites), and the gate refuses
@@ -217,7 +219,52 @@ Once the request is bound, anyone holding a valid proof publishes with `OracleZk
 which also calls the gate's permissionless `poke(id)`. After a Curator retune, anyone can call
 `poke(id)` to judge the latest published print again.
 
-## Step 4, create the currency
+## Step 4, the Issuer's leg
+
+Run this before step 5. `VifiKeeper.createCurrency` seeds the ssAMM inside the lock that registers
+the currency (D116): the core keeps the genesis `W_F` of vFiat it mints, and the keeper pulls the
+value-matched rwaFiat, `W_F / 10^(18 - decimals)`, from the Issuer onto the core, then deposits
+both for the Issuer's genesis Guarantor shares. So the Issuer must hold that rwaFiat and have
+approved `VifiKeeper` for it before registration; without either, `createCurrency` reverts.
+
+`W_F` is about a tenth of the provision priced at the parallel rate
+(`iota * provision * (O_R + I_R) / 1e18`), so it is 15.66M cNGN for NGN and 40.92M cCOP for COP
+at the shipped genesis rates, NOT the 100,000 USDC provision (that is the escrow leg,
+`Delta^gen_U`). The exact raw amount is
+what step 5's simulate twin prints as `genesis seed rwa:` (it computes it with
+`Deploy.previewSeedRwaAmount`, which mirrors `ViFiFactory.seedAmounts` before the currency has an
+`id`), and the twin then reverts `"issuer approval"` until the approval below is in place. Once the
+currency is registered, `ViFiFactory.seedAmounts(id)` reports the same figure.
+
+1. **Fund the Issuer.** The step 0 starter mint does not cover the leg. On testnet, top the Issuer up
+   from the mock's open mint:
+
+   ```
+   make mint-rwa-fiat CHAIN_ID=84532 RWA_FIAT=<MockFiat> RWA_FIAT_AMOUNT=<genesis seed rwa>
+   ```
+
+   `mint-rwa-fiat` is testnet-only: it calls the mock's open `mint`. On mainnet the Issuer funds
+   the leg from their own cNGN balance, and no target mints for them.
+
+2. **Approve `VifiKeeper` for exactly that amount**, from the Issuer's account:
+
+   ```
+   cast send <rwaFiat> "approve(address,uint256)" <VifiKeeper> <genesis seed rwa> --account <issuer> --rpc-url <rpc-url>
+   ```
+
+   **Approve the exact amount, never a standing or maximum allowance.** `createCurrency` pulls from
+   whatever address the Curator names as the Issuer, using whatever allowance that address has
+   given `VifiKeeper`, so any surplus can be pulled into another currency's genesis shares and
+   locked there for `tau`. The same applies to Guarantors approving `VifiKeeper` for
+   `addLiquidity`. The rate is read again at broadcast, so run step 5's simulate twin immediately
+   before the broadcast; if the rate moved and the amount changed, re-approve the new figure.
+   Replacing the allowance with the Issuer's direct consent is #235.
+
+The genesis shares are ordinary Guarantor shares: the Issuer leaves through
+`VifiKeeper.requestRemoveLiquidity` and, after the commitment lock `tau`
+(`[currency.ssamm] commitment_lock`), `VifiKeeper.removeLiquidity` (D117).
+
+## Step 5, create the currency
 
 ```
 make create-currency-simulate KEEPER=<VifiKeeper> ORACLE_GATE=<OracleGate> CHAIN_ID=8453
@@ -232,7 +279,7 @@ lock, seeds the genesis Guarantor leg (D116): it deploys the vFiat (the FT) and 
 pools, mints the vpAMM position itself (the core calls `PoolManager.modifyLiquidity` directly at
 salt `0`, full range, D109; there is no NFT), mints the Issuer's `W_F` of vFiat and draws the
 provision from the float, then pulls the Issuer's matching rwaFiat and deposits both for the
-Issuer's genesis Guarantor shares (step 5). The report records the gate and its `OracleZk`.
+Issuer's genesis Guarantor shares (step 4). The report records the gate and its `OracleZk`.
 `VifiKeeper.createCurrency` is the Curator's door (see Prerequisites).
 
 The gate must have admitted the currency, have its proof request bound, and not be stale for it. Registration counts as the first
@@ -250,32 +297,6 @@ has no `id` yet for `seedAmounts` itself to read).
 (`VifiKeeper.factory` is its own public immutable). `CURRENCY` selects
 `config/<CURRENCY>.config.toml` and defaults to `ngn`. The fiat leg must hold code, which is checked
 before the broadcast since no compiler checksums a TOML value. Both chains provision 100,000 USDC.
-
-## Step 5, the Issuer's leg
-
-Run this BEFORE step 4. `VifiKeeper.createCurrency` seeds the ssAMM inside the lock that registers
-the currency (D116): the core keeps the genesis `W_F` of vFiat it mints, and the keeper pulls the
-value-matched rwaFiat, `W_F / 10^(18 - decimals)`, from the Issuer onto the core, then deposits
-both for the Issuer's genesis Guarantor shares. So the Issuer must hold that rwaFiat and have
-approved `VifiKeeper` for it before registration; without either, `createCurrency` reverts.
-`ViFiFactory.seedAmounts(id)` reports both amounts for a registered currency.
-
-`W_F` is about a tenth of the provision priced at the parallel rate
-(`iota * provision * (O_R + I_R) / 1e18`), so it is 15.66M cNGN for NGN and 40.92M cCOP for COP
-at the shipped genesis rates, NOT the 100,000 USDC provision (that is the escrow leg,
-`Delta^gen_U`). The step 0 starter mint does not cover it. On testnet, top the Issuer up from the
-mock's open mint:
-
-```
-make mint-rwa-fiat CHAIN_ID=84532 RWA_FIAT=<MockFiat> RWA_FIAT_AMOUNT=<W_F / 10^(18 - decimals)>
-```
-
-`mint-rwa-fiat` is testnet-only: it calls the mock's open `mint`. On mainnet the Issuer funds the
-leg from their own cNGN balance, and no target mints for them.
-
-The genesis shares are ordinary Guarantor shares: the Issuer leaves through
-`VifiKeeper.requestRemoveLiquidity` and, after the commitment lock `tau`
-(`[currency.ssamm] commitment_lock`), `VifiKeeper.removeLiquidity` (D117).
 
 ## Step 6, the router
 
@@ -332,12 +353,15 @@ nothing else is rewired.
 
 3. **Admit it to the chain's oracle gate** with `register-oracle` (step 3a) and the currency's TOML.
    The chain's gate already exists after the first currency; do not run `deploy-oracle` again.
-   Then run `bind-proof-request` for it with the feeder's request in the file; step 4 refuses a
+   Then run `bind-proof-request` for it with the feeder's request in the file; step 5 refuses a
    currency without it.
 
-4. **Create the currency**, step 4, with `CURRENCY=cop`.
+4. **Fund and approve the Issuer's leg** for the new currency, the way step 4 does: run the
+   registration's simulate twin below for the `genesis seed rwa:` figure, then approve `VifiKeeper`
+   for exactly that amount from the Issuer's account (on testnet, `mint-rwa-fiat` it first).
 
-5. The Issuer's leg (step 5) is funded and approved BEFORE step 4's registration, which seeds it.
+5. **Create the currency**, step 5, with `CURRENCY=cop`.
+
 
 ## Post-deployment smoke test
 
@@ -406,12 +430,12 @@ per-currency contracts (rwaFiat, oracle, rate source, hook, FT, RT). It is an in
 | `config.toml` | `[core].rr_max` | step 1 | canon's `RR^max`, WAD; `convertExcessHeadroom` harvests above it |
 | `config.toml` | `[ayc].max_gain_bps` | step 3 | ceiling on a venue's reported gain over its cost basis |
 | `config.toml` | `[ayc].susds_max_premium_bps` | nothing here | belongs to `SusdsAdapter`, which no script deploys |
-| `config/ngn.config.toml` | `[currency]` `currency_name` | step 4 | the NGN name, which both legs' metadata and the registry id derive from |
-| `config/ngn.config.toml` | `[currency]` `issuer`, `theta_min`, `genesis`, `fee`, `ssamm` (incl. `commitment_lock`, `tau`), `vpamm` | step 4 | the currency, the same on every chain |
+| `config/ngn.config.toml` | `[currency]` `currency_name` | step 5 | the NGN name, which both legs' metadata and the registry id derive from |
+| `config/ngn.config.toml` | `[currency]` `issuer`, `theta_min`, `genesis`, `fee`, `ssamm` (incl. `commitment_lock`, `tau`), `vpamm` | step 5 | the currency, the same on every chain |
 | `config/ngn.config.toml` | `[currency.rwaFiat]` `name`, `symbol`, `decimals` | steps 0, 0b | the rwaFiat leg's metadata, for the testnet mock deploy |
-| `config/ngn.config.toml` | `[currency.<chainId>]` `rwa`, `premium` | steps 0, 0b, 4 | fiat leg and premium for each chain |
+| `config/ngn.config.toml` | `[currency.<chainId>]` `rwa`, `premium` | steps 0, 0b, 5 | fiat leg and premium for each chain |
 | `config/<CURRENCY>.config.toml` | `[zk_oracle]` `trusted_url_prefix`, `request_parameters`, `genesis_rate`, `band_bps`, `move_budget_bps`, `tau_o`, `tau_m`, `tau_stale` | step 3a | genesis rate and gate policy (`register-oracle`); the proof request (`bind-proof-request`, which the Curator can rerun) |
-| `Makefile` | `ORACLE_GATE` | steps 3a and 4 | the chain's gate, which `deploy-oracle` prints, for `register-oracle`, `bind-proof-request`, and `create-currency` |
+| `Makefile` | `ORACLE_GATE` | steps 3a and 5 | the chain's gate, which `deploy-oracle` prints, for `register-oracle`, `bind-proof-request`, and `create-currency` |
 | `.env` | `RPC_BASE`, `RPC_BASE_SEPOLIA`, `PASSWORD` | recipes | infra and secrets only |
 
 `config.toml` and the currency files are hand-edited and read-only to scripts: `vm.writeToml`

@@ -64,7 +64,7 @@ USDC ?= 0x0000000000000000000000000000000000000000
 VAULT ?= 0x0000000000000000000000000000000000000000
 RWA_FIAT ?= 0x0000000000000000000000000000000000000000
 
-# The currency every step 0 / 0b / 4 recipe acts on: a NAME, not a path. `CURRENCY=cop` reads
+# The currency every step 0 / 0b / 5 recipe acts on: a NAME, not a path. `CURRENCY=cop` reads
 # `config/cop.config.toml`, `CURRENCY=ngn` (the default) reads `config/ngn.config.toml`. The file
 # carries everything the recipe needs, from the fiat metadata to the opening rate, so no other
 # knob is required.
@@ -85,8 +85,8 @@ FLOAT_AMOUNT ?= 100000000000
 # strategy holds no code or answers nothing, which is what `check-strategy` refuses.
 FLOAT_ASSET = $(shell $(CAST) call $(STRATEGY) "asset()(address)" --rpc-url $(RPC_URL) 2>/dev/null)
 
-# Step 5's knob: the raw rwaFiat amount `mint-rwa-fiat` tops the Issuer up by, ahead of step 4's
-# genesis seed (D116). `script/README.md` gives the formula.
+# Step 4's knob: the raw rwaFiat amount `mint-rwa-fiat` tops the Issuer up by, ahead of step 5's
+# genesis seed (D116). `script/README.md` says where the exact figure comes from.
 RWA_FIAT_AMOUNT ?= 0
 
 # Minimum line coverage of src/, enforced by `coverage` locally and in CI.
@@ -376,7 +376,7 @@ check-strategy:
 
 check-rwa-fiat:
 	@test "$(RWA_FIAT)" != "0x0000000000000000000000000000000000000000" || { echo "error: RWA_FIAT unset - pass RWA_FIAT=<the currency's rwaFiat leg, the mock on testnet>"; exit 1; }
-	@test "$(RWA_FIAT_AMOUNT)" != "0" || { echo "error: RWA_FIAT_AMOUNT unset - pass the raw genesis seed amount (script/README.md, step 5)"; exit 1; }
+	@test "$(RWA_FIAT_AMOUNT)" != "0" || { echo "error: RWA_FIAT_AMOUNT unset - pass the raw genesis seed amount (script/README.md, step 4)"; exit 1; }
 
 # ViFiRouter, plus the one-shot MetaVifi.setRouter in the same broadcast. The
 # router is the only door that mints or exits, so `usdcToFiat`/`fiatToUsdc` and
@@ -469,7 +469,7 @@ deploy-currency-mocks: check-password check-sender check-rpc
 #
 # The currency's rwaFiat leg and premium are in the [currency.$(CHAIN_ID)] table.
 # A chain with no table is refused before anything deploys. The Issuer must already have approved
-# KEEPER for the genesis rwa amount (step 5 below); a short approval is refused before the
+# KEEPER for the exact genesis rwa amount (step 4); a short approval is refused before the
 # broadcast, by name.
 #   make create-currency KEEPER=0x... ORACLE_GATE=0x... CHAIN_ID=8453
 #   make create-currency KEEPER=0x... ORACLE_GATE=0x... CHAIN_ID=84532
@@ -487,10 +487,10 @@ create-currency: check-password check-sender check-rpc check-keeper check-oracle
 		--rpc-url $(RPC_URL) --chain-id $(CHAIN_ID) \
 		--broadcast
 
-# Step 5, TESTNET ONLY: top the Issuer's rwaFiat up from the mock's open mint. `createCurrency`
+# Step 4, TESTNET ONLY: top the Issuer's rwaFiat up from the mock's open mint. `createCurrency`
 # seeds the G-book inside its own lock (D116), pulling the value-matched rwaFiat for `W_F` from the
 # Issuer, and step 0's starter does not cover that at a mainnet-sized provision. Run it, and the
-# Issuer's approval of `VifiKeeper`, BEFORE step 4.
+# Issuer's exact approval of `VifiKeeper`, BEFORE step 5.
 #   make mint-rwa-fiat CHAIN_ID=84532 RWA_FIAT=0x... RWA_FIAT_AMOUNT=13893299460146
 mint-rwa-fiat: check-password check-sender check-rpc check-rwa-fiat
 	@$(CAST) send $(RWA_FIAT) "mint(address,uint256)" $(VIFI_SENDER) $(RWA_FIAT_AMOUNT) \
