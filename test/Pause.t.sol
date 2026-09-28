@@ -7,7 +7,6 @@ import {MetaVifi} from "src/MetaVifi.sol";
 import {ViFiFactory} from "src/ViFiFactory.sol";
 import {ViFiRouter} from "src/ViFiRouter.sol";
 import {SSAMMHook} from "src/SSAMMHook.sol";
-import {ChainlinkRateSource} from "src/ChainlinkRateSource.sol";
 import {IMetaVifi} from "src/interfaces/IMetaVifi.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 
@@ -47,7 +46,7 @@ contract PauseTest is ForkFixture {
 
     function setUp() public override {
         super.setUp();
-        rateSource = address(new ChainlinkRateSource(Addresses.NGN_USD_FEED, ORACLE_MAX_AGE));
+        rateSource = _gateFor("NGN");
         meta = _deployGovernedCore(RR_MAX, SUITE_PAUSE_MAX);
         router = new ViFiRouter(Addresses.POOL_MANAGER, address(meta));
         meta.setFloatStrategy(lp);
@@ -463,11 +462,11 @@ contract PauseTest is ForkFixture {
         return factory.createCurrency(_params("NGN2"));
     }
 
-    function _params(string memory code) internal view returns (ViFiFactory.CurrencyParams memory) {
+    function _params(string memory currencyName) internal returns (ViFiFactory.CurrencyParams memory) {
         return ViFiFactory.CurrencyParams({
-            code: code,
+            currencyName: currencyName,
             rwaFiat: Addresses.CNGN,
-            rateSource: rateSource,
+            rateSource: _rateSourceFor(currencyName, rateSource),
             issuer: issuer,
             provision: PROVISION,
             premium: PREMIUM,

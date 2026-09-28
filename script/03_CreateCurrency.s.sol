@@ -1,16 +1,17 @@
 // SPDX-License-Identifier: MIT
 pragma solidity 0.8.30;
 
-import {Script} from "@forge-std/Script.sol";
 import {console} from "@forge-std/console.sol";
 import {Addresses} from "src/Addresses.sol";
-import {ChainlinkRateSource} from "src/ChainlinkRateSource.sol";
+import {IRateSource} from "src/interfaces/IRateSource.sol";
+import {IOracleGate} from "src/interfaces/IOracleGate.sol";
 import {SSAMMHook} from "src/SSAMMHook.sol";
 import {ViFiFactory} from "src/ViFiFactory.sol";
 import {Deploy} from "script/helpers/Deploy.sol";
+import {ScriptUtils} from "script/helpers/ScriptUtils.sol";
 
-/// @notice Constructs one VFE through the bound `ViFiFactory`, step 3 of 3 after
-/// `DeployVifi`: the rate source, the CREATE2-mined ssAMM hook, and the registration that
+/// @notice Constructs one VFE through the bound `ViFiFactory`: the registered gate,
+/// the CREATE2-mined ssAMM hook, and the registration that
 /// draws the genesis provision out of the float.
 /// @dev Thin, untested shell: the config resolution, the hook mine and every construction
 /// live in `script/helpers/Deploy.sol`. This contract adds broadcast, logging and the run
@@ -20,21 +21,18 @@ import {Deploy} from "script/helpers/Deploy.sol";
 ///
 /// 1. Resolves the currency file for `block.chainid` and echoes every value, so a
 ///    hand-edited file is validated (key names, quoting, feasibility) before anything deploys.
-///    The shared keys are the currency, including the currency-global `oracle_open` and
-///    `premium`; the `[currency.<chainId>]` table is what it pairs against on this chain
-///    (`rwa`, `oracle`), and a chain with no table is refused.
+///    The shared keys name the currency and its genesis values; the
+///    `[currency.<chainId>]` table selects its fiat leg and premium.
 /// 2. Guards the free inputs before the broadcast: `msg.sender` against `[owner].address`
 ///    (`createCurrency` is canon's admission and is gated on the CURATOR role in
 ///    `VifiGovernance`, so the signing key must hold that role rather than merely have
 ///    deployed the factory), the operator-supplied `factory`, and the chain table's `rwa` and
-///    `oracle`, which no compiler checksums and no constructor downstream calls.
+///    required gate, which no compiler checksums.
 /// 3. Mines the ssAMM hook's CREATE2 salt (below), before the broadcast because the search is
 ///    a `view` loop and nothing about it needs to be a transaction.
-/// 4. `new ChainlinkRateSource(oracle, maxAge)` — this is where `p.rateSource` comes from, and
-///    why it is an argument to the resolver rather than a TOML key. `maxAge` is canon's
-///    `tau_stale` out of `[oracle]`, 72h by default (D79).
-/// 5. `new SSAMMHook{salt: ...}(POOL_MANAGER, A^ss)` at the mined salt.
-/// 6. `factory.createCurrency(p)`, and prints the returned `id = keccak256(code)`.
+/// 4. Check that the required `OracleGate` is registered for this currency and fresh.
+/// 5. `SSAMMHook(POOL_MANAGER, A^ss)` through the CREATE2 proxy at the mined salt.
+/// 6. `factory.createCurrency(p)`, and prints the returned `id = keccak256(currencyName)`.
 ///
 /// # THE HOOK: WHY IT IS MINED, AND THE DEPLOYER-IDENTITY TRAP
 ///
@@ -42,13 +40,14 @@ import {Deploy} from "script/helpers/Deploy.sol";
 /// exists at a CREATE2 salt found by search — and since `BaseCustomAccounting` binds ONE
 /// `PoolKey` one-shot, every currency needs its own. The search must hash the exact
 /// constructor arguments it deploys with, which is why both halves live in `Deploy`
-/// (`mineSsammHook` / `ssammHook`) rather than being spelled out here and in the fixture
+/// (`mineSsammHook` / `ssammHookViaProxy`) rather than being spelled out here and in the fixture
 /// separately: `A^ss` is part of the initcode, so a salt found for one amplification is
 /// worthless for another.
 ///
 /// **`Deploy.mineSsammHook` is handed `Addresses.CREATE2_PROXY`, not `msg.sender` and not
-/// this script.** CREATE2 hashes the deployer's address, and inside a broadcast forge routes
-/// `new X{salt: ...}` through the canonical deterministic-deployment proxy — unlike
+/// this script.** CREATE2 hashes the deployer's address, and `Deploy.ssammHookViaProxy` calls
+/// the canonical deterministic-deployment proxy directly. It does not rely on forge to route
+/// `new X{salt: ...}`: forge 1.8.1 sends that as a plain CREATE from the signer. Unlike
 /// `test/ForkFixture._deployHookFor`, which mines against the test contract because under
 /// `forge test` the create really is sent by it. The proxy path is driven against the real
 /// proxy on a fork in `test/SsammHook.t.sol`
@@ -95,7 +94,7 @@ import {Deploy} from "script/helpers/Deploy.sol";
 ///
 /// # One script, N currencies
 ///
-/// The currency is an ARGUMENT, not a compiled constant: `run(address,string)` takes the path of
+/// The currency is an ARGUMENT, not a compiled constant: `run(address,string,address)` takes the path of
 /// any `config/<name>.config.toml`, and they all share one schema (`Deploy.resolveCurrency`).
 /// Adding a currency is one TOML plus its `[currency.<chainId>]` table, never a new script. The
 /// chain is not an argument either: it is a key inside the file, and a chain with no table is
@@ -103,17 +102,17 @@ import {Deploy} from "script/helpers/Deploy.sol";
 ///
 /// # What an operator types
 ///
-///   make create-currency-simulate FACTORY=0x... CHAIN_ID=8453               # CURRENCY defaults to ngn
-///   make create-currency          FACTORY=0x... CHAIN_ID=84532
-///   make create-currency CURRENCY=cop FACTORY=0x... CHAIN_ID=84532
+///   make create-currency-simulate FACTORY=0x... ORACLE_GATE=0x... CHAIN_ID=8453
+///   make create-currency          FACTORY=0x... ORACLE_GATE=0x... CHAIN_ID=84532
+///   make create-currency CURRENCY=cop FACTORY=0x... ORACLE_GATE=0x... CHAIN_ID=84532
 ///
 /// # Libraries
 ///
 /// This script embeds no `MetaVifi` creation code, and `ViFiFactory`, `FT`, `RT`,
-/// `SSAMMHook` and `ChainlinkRateSource` all link against nothing. Forge deploys no
+/// `SSAMMHook` and `OracleGate` all link against nothing. Forge deploys no
 /// libraries for it. It does CREATE2 through `Addresses.CREATE2_PROXY` for the hook, which is
 /// unrelated to library linking.
-contract CreateCurrency is Script {
+contract CreateCurrency is ScriptUtils {
     struct Deployment {
         bytes32 id;
         address rateSource;
@@ -121,63 +120,96 @@ contract CreateCurrency is Script {
         uint256 chainId;
     }
 
-    string internal constant CONFIG_PATH = "config.toml";
-    string internal constant OUTPUT_DIR = "output/deployments/";
+    struct CurrencyRunContext {
+        address factory;
+        address owner;
+        address gate;
+        string currencyToml;
+        address oracleZk;
+        uint256 ssammA;
+        uint256 salt;
+    }
 
-    /// @notice Registers whichever VFE `currencyConfigPath` describes, against the bound factory.
-    /// @dev The currency is an ARGUMENT, not a compiled constant: every `config/<name>.config.toml`
-    /// shares one schema, so one script registers NGN, COP or any sibling. The Makefile passes
-    /// `config/<CURRENCY>.config.toml` here, where `CURRENCY` defaults to `ngn`.
-    function run(address factory, string memory currencyConfigPath) public returns (Deployment memory deployment) {
-        string memory config = vm.readFile(CONFIG_PATH);
-        address owner = Deploy.resolveOwner(config);
-        uint256 oracleMaxAge = Deploy.resolveOracleMaxAge(config);
-        // A missing or mistyped path is a named refusal here rather than a bare cheatcode revert.
-        require(vm.exists(currencyConfigPath), "currency config");
-        string memory currencyToml = vm.readFile(currencyConfigPath);
-        address oracle = Deploy.resolveCurrencyOracle(currencyToml, block.chainid);
+    struct RegisteredCurrency {
+        bytes32 id;
+        IRateSource rateSource;
+        SSAMMHook hook;
+        ViFiFactory.CurrencyParams params;
+    }
+
+    /// @notice Register a currency with its required, pre-registered OracleGate.
+    function run(address factory, string memory currencyConfigPath, address gate)
+        public
+        returns (Deployment memory deployment)
+    {
+        CurrencyRunContext memory context;
+        context.factory = factory;
+        context.gate = gate;
+        context.owner = Deploy.resolveOwner(_config());
+        context.currencyToml = _currencyConfig(currencyConfigPath);
+        _requireCode(gate, "oracle gate");
+        context.oracleZk = IOracleGate(gate).zk();
 
         // Read once for the echo and for `A^ss`, which the mine needs before either address
         // exists. The two zeros are discarded with this struct: the registration below uses a
         // second resolution carrying the real ones, so nothing can register a currency whose
         // rate source or hook silently stayed zero.
         ViFiFactory.CurrencyParams memory preview =
-            Deploy.resolveCurrency(currencyToml, block.chainid, address(0), address(0));
+            Deploy.resolveCurrency(context.currencyToml, block.chainid, address(0), address(0));
 
-        require(msg.sender == owner, "script broadcaster is not owner");
-        require(factory.code.length > 0, "factory");
-        // TOML addresses carry no compiler checksum, and neither is called before the broadcast:
-        // the rate source stores its oracle without reading it, and the rwaFiat leg is first
-        // touched inside `createCurrency`.
-        require(preview.rwaFiat.code.length > 0, "rwa");
-        require(oracle.code.length > 0, "oracle");
+        _requireSigner(context.owner, "owner");
+        _requireCode(factory, "factory");
+        // TOML addresses carry no compiler checksum. The rwaFiat leg is first touched
+        // inside `createCurrency`.
+        _requireCode(preview.rwaFiat, "rwa");
+        _requireCode(context.oracleZk, "oracle zk");
 
-        _logCurrency(preview, owner, factory, oracle, currencyConfigPath);
+        _logCurrency(preview, context.owner, factory, gate, context.oracleZk, currencyConfigPath);
 
-        (address minedHook, uint256 salt) = Deploy.mineSsammHook(Addresses.CREATE2_PROXY, preview.ssammA, 0);
+        context.ssammA = preview.ssammA;
+        address minedHook;
+        (minedHook, context.salt) = Deploy.mineSsammHook(Addresses.CREATE2_PROXY, context.ssammA, 0);
         console.log("--- mined ssAMM hook ---");
         console.log("deployer (CREATE2): %s", Addresses.CREATE2_PROXY);
-        console.log("salt:               %s", salt);
+        console.log("salt:               %s", context.salt);
         console.log("address:            %s", minedHook);
 
-        vm.startBroadcast(owner);
-        ChainlinkRateSource rateSource = Deploy.rateSource(oracle, oracleMaxAge);
-        SSAMMHook hook = Deploy.ssammHook(preview.ssammA, bytes32(salt));
-        ViFiFactory.CurrencyParams memory p =
-            Deploy.resolveCurrency(currencyToml, block.chainid, address(rateSource), address(hook));
-        bytes32 id = ViFiFactory(factory).createCurrency(p);
-        vm.stopBroadcast();
+        RegisteredCurrency memory registered = _register(context);
 
-        console.log("ChainlinkRateSource: %s", address(rateSource));
-        console.log("  O_R now (WAD):     %s", rateSource.rate());
-        console.log("SSAMMHook:           %s", address(hook));
-        console.log("currency id:         %s", vm.toString(id));
+        console.log("Rate source:        %s", address(registered.rateSource));
+        console.log("  O_R now (WAD):     %s", registered.rateSource.rate(registered.id));
+        console.log("SSAMMHook:           %s", address(registered.hook));
+        console.log("currency id:         %s", vm.toString(registered.id));
         console.log("  FT / RT / tokenId: see broadcast/.../run-latest.json additionalContracts");
 
-        _writeRunReport(id, address(rateSource), address(hook), p.rwaFiat, oracle, p.code);
+        _writeRunReport(
+            registered.id,
+            address(registered.rateSource),
+            address(registered.hook),
+            registered.params.rwaFiat,
+            context.gate,
+            context.oracleZk,
+            registered.params.currencyName
+        );
 
-        deployment =
-            Deployment({id: id, rateSource: address(rateSource), ssammHook: address(hook), chainId: block.chainid});
+        deployment = Deployment({
+            id: registered.id,
+            rateSource: address(registered.rateSource),
+            ssammHook: address(registered.hook),
+            chainId: block.chainid
+        });
+    }
+
+    /// @dev One frame for the broadcast keeps coverage's optimizer-off build within stack depth.
+    function _register(CurrencyRunContext memory context) private returns (RegisteredCurrency memory registered) {
+        vm.startBroadcast(context.owner);
+        registered.rateSource = Deploy.currencyRateSource(context.currencyToml, context.gate);
+        registered.hook = Deploy.ssammHookViaProxy(context.ssammA, bytes32(context.salt));
+        registered.params = Deploy.resolveCurrency(
+            context.currencyToml, block.chainid, address(registered.rateSource), address(registered.hook)
+        );
+        registered.id = ViFiFactory(context.factory).createCurrency(registered.params);
+        vm.stopBroadcast();
     }
 
     /// @dev Every value the registration will carry, printed before a transaction is sent.
@@ -187,19 +219,21 @@ contract CreateCurrency is Script {
         ViFiFactory.CurrencyParams memory p,
         address owner,
         address factory,
-        address oracle,
+        address gate,
+        address oracleZk,
         string memory currencyConfigPath
     ) internal view {
         console.log("chain:           %s", block.chainid);
         console.log("owner / sender:  %s", owner);
         console.log("factory:         %s", factory);
         console.log("--- resolved from %s ---", currencyConfigPath);
-        console.log("code:            %s", p.code);
-        console.log("  FT (name/sym): FT-%s / %sV", p.code, p.code);
-        console.log("  RT (name/sym): RT-%s / r%sV", p.code, p.code);
+        console.log("currency name:   %s", p.currencyName);
+        console.log("  FT (name/sym): FT-%s / %sV", p.currencyName, p.currencyName);
+        console.log("  RT (name/sym): RT-%s / r%sV", p.currencyName, p.currencyName);
         console.log("issuer:          %s", p.issuer);
         console.log("rwa:             %s", p.rwaFiat);
-        console.log("oracle:          %s", oracle);
+        console.log("oracle gate:     %s", gate);
+        console.log("OracleZk:        %s", oracleZk);
         console.log("provision (6dp): %s", p.provision);
         console.log("premium I_R:     %s", p.premium);
         console.log("buffer zeta:     %s", p.buffer);
@@ -223,15 +257,16 @@ contract CreateCurrency is Script {
         address rateSource,
         address ssammHook,
         address rwa,
-        address oracle,
-        string memory code
+        address gate,
+        address oracleZk,
+        string memory currencyName
     ) internal {
-        vm.createDir(OUTPUT_DIR, true);
-        string memory path = string.concat(OUTPUT_DIR, code, ".chain_", vm.toString(block.chainid), ".json");
+        string memory path = _reportPath(currencyName);
         vm.serializeBytes32("report", "currency_id", id);
         vm.serializeAddress("report", "rate_source", rateSource);
         vm.serializeAddress("report", "rwa", rwa);
-        vm.serializeAddress("report", "oracle", oracle);
+        vm.serializeAddress("report", "oracle_gate", gate);
+        vm.serializeAddress("report", "oracle_zk", oracleZk);
         vm.writeJson(vm.serializeAddress("report", "ssamm_hook", ssammHook), path);
         console.log("report:           %s", path);
     }

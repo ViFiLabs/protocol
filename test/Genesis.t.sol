@@ -8,7 +8,6 @@ import {MetaVifiFloatStrategy} from "src/MetaVifiFloatStrategy.sol";
 import {ViFiFactory} from "src/ViFiFactory.sol";
 import {SSAMMHook} from "src/SSAMMHook.sol";
 import {GenesisMath} from "src/GenesisMath.sol";
-import {ChainlinkRateSource} from "src/ChainlinkRateSource.sol";
 import {IYearnFactory} from "src/interfaces/IYearnFactory.sol";
 import {IYearnVault} from "src/interfaces/IYearnVault.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
@@ -52,10 +51,10 @@ contract GenesisTest is ForkFixture {
     // float.
     uint256 internal constant PROBE_PROVISION = 1_000e6;
 
-    // I_R, the declared parallel premium, WAD -- 5% of O_R at the pinned block, derived
-    // off-chain from the feed's RAW answer and NOT from the core, exactly as Factory.t.sol
-    // derives it: NGN/USD latestRoundData().answer = 75018 at 8 dp, so
-    // O_R = 1e26 / 75018 = 1333013410114905755951 and I_R = O_R / 20.
+    // I_R, the declared parallel premium, WAD -- 5% of O_R, derived off-chain and NOT
+    // from the core, exactly as Factory.t.sol derives it:
+    // O_R = NGN_GENESIS_RATE = 1333013410114905755951 (the fixture gate's genesis rate) and
+    // I_R = O_R / 20.
     uint256 internal constant PREMIUM = 66650670505745287797;
 
     // Every bit of Yearn v3.0.4's `Roles` flag -- 14 members, so 2**14 - 1. The factory
@@ -75,7 +74,7 @@ contract GenesisTest is ForkFixture {
 
     function setUp() public override {
         super.setUp();
-        rateSource = address(new ChainlinkRateSource(Addresses.NGN_USD_FEED, ORACLE_MAX_AGE));
+        rateSource = _gateFor("NGN");
         metaVifi = _deployCore();
         // lp stands in for the Task-9 float strategy, exactly as FloatTest binds it:
         // the provision is drawn out of the float, so the float has to be fillable.
@@ -103,12 +102,15 @@ contract GenesisTest is ForkFixture {
     /// builder is what keeps every call site -- including the 16-deep ordering probe below --
     /// correct without repeating the mine at each of them. NOT `view` any more, because a mine
     /// deploys.
-    function _params(string memory code, uint256 provision) internal returns (ViFiFactory.CurrencyParams memory) {
+    function _params(string memory currencyName, uint256 provision)
+        internal
+        returns (ViFiFactory.CurrencyParams memory)
+    {
         hook = _deployHookFor(SSAMM_A);
         return ViFiFactory.CurrencyParams({
-            code: code,
+            currencyName: currencyName,
             rwaFiat: Addresses.CNGN,
-            rateSource: rateSource,
+            rateSource: _rateSourceFor(currencyName, rateSource),
             issuer: issuer,
             provision: provision,
             premium: PREMIUM,
@@ -156,7 +158,7 @@ contract GenesisTest is ForkFixture {
     }
 
     /// @dev The whole genesis sequence, driven end to end against the real rented stack:
-    /// Yearn's v3.0.4 factory and vault, Uniswap v4's PoolManager, Chainlink's NGN/USD feed
+    /// Yearn's v3.0.4 factory and vault, Uniswap v4's PoolManager, the NGN oracle gate
     /// and the ssAMM hook. The Issuer's guarantor seed (`seedCurrencyStableLeg`) is deliberately not
     /// driven here -- `Factory.t.sol`'s `test_seedCurrencyStableLeg_givesTheIssuerGenesisGuarantorShares`
     /// already proves S_G > 0 from birth and reserve value parity on that path, and
@@ -177,7 +179,7 @@ contract GenesisTest is ForkFixture {
     /// `test_genesis_navAcrossAConstruction` and `FloatStrategy.t.sol`'s report tests.
     function test_genesis_endToEnd() public {
         // 1: the core, its ssAMM hook and its factory, bound to each other and to the
-        // Chainlink feed. A fresh core, not setUp's: setUp binds `lp` as the float
+        // NGN oracle gate. A fresh core, not setUp's: setUp binds `lp` as the float
         // strategy and that binding is once-only.
         MetaVifi genesisCore = _deployCore();
         ViFiFactory genesisFactory = new ViFiFactory(genesisCore, MAX_GAMMA);
@@ -267,6 +269,9 @@ contract GenesisTest is ForkFixture {
         bytes32 rtFirstId;
         bool haveFtFirst;
         bool haveRtFirst;
+        // Up to 16 full constructions, each with its own gate admission and hook mine. This test is
+        // about ordering, not gas, and the unoptimized coverage build would pass the test gas limit.
+        vm.pauseGasMetering();
         for (uint256 i = 0; i < 16 && !(haveFtFirst && haveRtFirst); i++) {
             bytes32 id = factory.createCurrency(_params(string.concat("P", vm.toString(i)), PROBE_PROVISION));
             if (metaVifi.currency(id).ftIsCurrency0) {
@@ -275,6 +280,7 @@ contract GenesisTest is ForkFixture {
                 if (!haveRtFirst) (rtFirstId, haveRtFirst) = (id, true);
             }
         }
+        vm.resumeGasMetering();
         assertTrue(haveFtFirst && haveRtFirst, "no pair of oppositely-ordered currencies in 16 constructions");
 
         _assertOpensAtTheParallelPrice(ftFirstId, true);

@@ -70,6 +70,9 @@ RWA_FIAT ?= 0x0000000000000000000000000000000000000000
 # knob is required.
 CURRENCY ?= ngn
 CURRENCY_CONFIG = config/$(CURRENCY).config.toml
+# Read produced addresses from broadcast/.../run-latest.json. ORACLE_GATE is the chain's one
+# OracleGate (it deploys the chain's OracleZk) and is required for every currency.
+ORACLE_GATE ?= 0x0000000000000000000000000000000000000000
 
 # Step 2's inputs: the float strategy (`vifiUSDC`) from this chain's committed deploy record, and
 # the deposit size as a raw 6-dp integer, 100,000 USDC by default, which is the NGN currency's
@@ -121,7 +124,8 @@ FORGE_SCRIPT_TARGETS = deploy-mocks deploy-mocks-simulate \
 	deploy-vifi deploy-vifi-simulate \
 	deploy-router deploy-router-simulate deploy-lens deploy-lens-simulate \
 	enroll-ayc enroll-ayc-simulate \
-	create-currency create-currency-simulate
+	create-currency create-currency-simulate \
+	deploy-oracle deploy-oracle-simulate register-oracle register-oracle-simulate bind-proof-request bind-proof-request-simulate
 $(FORGE_SCRIPT_TARGETS): compile
 
 # Flags shared by every `forge script` invocation. Keystore account auth, never
@@ -251,11 +255,9 @@ check-password:
 check-sender:
 	@test -n "$(VIFI_SENDER)" || { echo "error: could not read the sender address off the keystore - check VIFI_ACCOUNT_FLAGS and PASSWORD"; exit 1; }
 
-# Step 0, BASE SEPOLIA ONLY. The escrow asset, the rwaFiat leg, the USD feed and the AYC venue
-# are the four dependencies the chain does not have, and this deploys a mock for each. The fiat
-# and the feed come from the CURRENCY file's [currency] and [currency.fiat] tables. It prints
-# the USDC= and VAULT= arguments for the steps below, and the rwa / oracle pair for that file's
-# [currency.$(CHAIN_ID)] table; all four are also in the committed broadcast artifact.
+# Step 0, BASE SEPOLIA ONLY. Deploy mock USDC, the fiat leg, and an AYC vault.
+# The fiat metadata comes from the CURRENCY file. The script prints USDC=, VAULT=,
+# and the rwa address for [currency.$(CHAIN_ID)].
 #   make deploy-mocks            CHAIN_ID=84532 CURRENCY=ngn
 deploy-mocks-simulate: check-password check-sender check-rpc
 	@$(FORGE) script script/00_SepoliaMocks.s.sol:DeploySepoliaMocks \
@@ -374,6 +376,9 @@ check-factory:
 	@test -n "$(FACTORY)" || { echo "error: FACTORY unset - pass FACTORY=<ViFiFactory address> (this chain's record: broadcast/DeployVifi.s.sol/$(CHAIN_ID)/run-latest.json)"; exit 1; }
 	@test -n "$$($(CAST) code $(FACTORY) --rpc-url $(RPC_URL) 2>/dev/null | sed 's/^0x//')" || { echo "error: no code at FACTORY=$(FACTORY) on chain $(CHAIN_ID) - an EOA would answer every seed call as a no-op and keep the MAX approvals"; exit 1; }
 
+check-oracle-gate:
+	@test "$(ORACLE_GATE)" != "0x0000000000000000000000000000000000000000" || { echo "error: ORACLE_GATE unset - run deploy-oracle once per chain and pass ORACLE_GATE=<OracleGate address>"; exit 1; }
+
 # `check-factory` proves the address holds code; this proves it is the one `CORE` recorded. Split
 # because only the seed recipes know the core, and a coded-but-wrong factory would take MAX
 # allowances from the Issuer and then seed its own books, or nobody's.
@@ -451,11 +456,9 @@ enroll-ayc: check-password check-sender check-rpc check-core
 		--rpc-url $(RPC_URL) --chain-id $(CHAIN_ID) \
 		--broadcast
 
-# Step 0b, BASE SEPOLIA ONLY: the fiat leg and feed a SECOND currency pairs against.
-# `00_SepoliaMocks` deploys the first currency's pair; every further currency needs its own,
-# because rwa and oracle are per currency in its file. The fiat metadata, the opening rate and
-# everything else come from the CURRENCY file, and the script prints the two addresses to paste
-# back into that file's [currency.<chainId>] table, which create-currency then reads.
+# Step 0b, BASE SEPOLIA ONLY: deploy a fiat leg for a second currency.
+# The fiat metadata comes from the CURRENCY file. Copy the printed rwa address
+# into [currency.<chainId>] before currency creation.
 #   make deploy-currency-mocks-simulate CHAIN_ID=84532 CURRENCY=cop
 #   make deploy-currency-mocks          CHAIN_ID=84532 CURRENCY=cop
 deploy-currency-mocks-simulate: check-password check-sender check-rpc
@@ -471,8 +474,8 @@ deploy-currency-mocks: check-password check-sender check-rpc
 		--rpc-url $(RPC_URL) --chain-id $(CHAIN_ID) \
 		--broadcast
 
-# One VFE through the bound factory, from $(CURRENCY_CONFIG): a ChainlinkRateSource over the
-# chain's oracle, a CREATE2-MINED SSAMMHook (a v4 hook's permissions are its address bits, and
+# One VFE through the bound factory, from $(CURRENCY_CONFIG): a registered OracleGate,
+# then a CREATE2-MINED SSAMMHook (a v4 hook's permissions are its address bits, and
 # the mine runs inside the script against the CREATE2 proxy, which is who really sends the
 # create in a broadcast), then createCurrency. The currency is the CURRENCY argument, so a
 # second currency is a sibling config/<name>.config.toml read by `CURRENCY=<name>`, never a new
@@ -482,23 +485,21 @@ deploy-currency-mocks: check-password check-sender check-rpc
 # resolved TOML value and runs GenesisMath's feasibility refusals without
 # sending anything.
 #
-# What the currency pairs against on this chain -- the rwaFiat leg and its oracle -- is the
-# [currency.$(CHAIN_ID)] table of $(CURRENCY_CONFIG), so FACTORY is the only other argument. The
-# currency-global oracle_open and premium sit in [currency], not the chain table. A chain with no
-# table is refused before anything deploys.
-#   make create-currency FACTORY=0x... CHAIN_ID=8453
-#   make create-currency FACTORY=0x... CHAIN_ID=84532
-#   make create-currency CURRENCY=cop FACTORY=0x... CHAIN_ID=84532
-create-currency-simulate: check-password check-sender check-rpc check-factory
+# The currency's rwaFiat leg and premium are in the [currency.$(CHAIN_ID)] table.
+# A chain with no table is refused before anything deploys.
+#   make create-currency FACTORY=0x... ORACLE_GATE=0x... CHAIN_ID=8453
+#   make create-currency FACTORY=0x... ORACLE_GATE=0x... CHAIN_ID=84532
+#   make create-currency CURRENCY=cop FACTORY=0x... ORACLE_GATE=0x... CHAIN_ID=84532
+create-currency-simulate: check-password check-sender check-rpc check-factory check-oracle-gate
 	@$(FORGE) script script/03_CreateCurrency.s.sol:CreateCurrency \
 		$(FORGE_SCRIPT_FLAGS) \
-		--sig "run(address,string)" $(FACTORY) $(CURRENCY_CONFIG) \
+		--sig "run(address,string,address)" $(FACTORY) $(CURRENCY_CONFIG) $(ORACLE_GATE) \
 		--rpc-url $(RPC_URL) --chain-id $(CHAIN_ID)
 
-create-currency: check-password check-sender check-rpc check-factory
+create-currency: check-password check-sender check-rpc check-factory check-oracle-gate
 	@$(FORGE) script script/03_CreateCurrency.s.sol:CreateCurrency \
 		$(FORGE_SCRIPT_FLAGS) \
-		--sig "run(address,string)" $(FACTORY) $(CURRENCY_CONFIG) \
+		--sig "run(address,string,address)" $(FACTORY) $(CURRENCY_CONFIG) $(ORACLE_GATE) \
 		--rpc-url $(RPC_URL) --chain-id $(CHAIN_ID) \
 		--broadcast
 
@@ -582,3 +583,47 @@ seed-ssamm-leg-simulate: check-password check-sender check-rpc check-core check-
 	awk -v b="$$vFiatBal" -v m="$$wF" 'BEGIN { if (b+0 < m+0) { print "error: the issuer holds " b " vFiat, less than the " m " W_F the seed pulls - W_F moved since genesis, or the seed already ran" > "/dev/stderr"; exit 1 } }'; \
 	awk -v b="$$rwaFiatBal" -v m="$$rwaFiatNeed" 'BEGIN { if (b+0 < m+0) { print "error: the issuer holds " b " rwaFiat, less than the " m " the seed pulls - top it up first (testnet: make mint-rwa-fiat)" > "/dev/stderr"; exit 1 } }'; \
 	echo "ready: the seed would pull $$wF vFiat and $$rwaFiatNeed rwaFiat"
+
+.PHONY: deploy-oracle deploy-oracle-simulate register-oracle register-oracle-simulate bind-proof-request bind-proof-request-simulate
+
+# Once per chain: the OracleGate, which deploys the chain's OracleZk. It binds to CORE's governance.
+#   make deploy-oracle CORE=0x... CHAIN_ID=84532
+deploy-oracle-simulate: check-password check-sender check-rpc check-core
+	@$(FORGE) script script/DeployOracleGate.s.sol:DeployOracleGate \
+		$(FORGE_SCRIPT_FLAGS) --sig "run(address)" $(CORE) \
+		--rpc-url $(RPC_URL) --chain-id $(CHAIN_ID)
+
+deploy-oracle: check-password check-sender check-rpc check-core
+	@$(FORGE) script script/DeployOracleGate.s.sol:DeployOracleGate \
+		$(FORGE_SCRIPT_FLAGS) --sig "run(address)" $(CORE) \
+		--rpc-url $(RPC_URL) --chain-id $(CHAIN_ID) --broadcast
+
+# Once per currency: the Curator admits $(CURRENCY_CONFIG) to ORACLE_GATE at its genesis rate
+# and guard. No proof and no request JSON. An immediate Curator call, like create-currency.
+#   make register-oracle ORACLE_GATE=0x... CURRENCY=ngn CHAIN_ID=84532
+register-oracle-simulate: check-password check-sender check-rpc check-oracle-gate
+	@$(FORGE) script script/interactions/RegisterOracle.s.sol:RegisterOracle \
+		$(FORGE_SCRIPT_FLAGS) --sig "run(address,string)" \
+		$(ORACLE_GATE) $(CURRENCY_CONFIG) \
+		--rpc-url $(RPC_URL) --chain-id $(CHAIN_ID)
+
+register-oracle: check-password check-sender check-rpc check-oracle-gate
+	@$(FORGE) script script/interactions/RegisterOracle.s.sol:RegisterOracle \
+		$(FORGE_SCRIPT_FLAGS) --sig "run(address,string)" \
+		$(ORACLE_GATE) $(CURRENCY_CONFIG) \
+		--rpc-url $(RPC_URL) --chain-id $(CHAIN_ID) --broadcast
+
+# The Curator binds or replaces $(CURRENCY_CONFIG)'s trusted_url_prefix and request_parameters.
+# Later prints must carry a zk proof of that exact request. Run it again when a bank changes its API.
+#   make bind-proof-request ORACLE_GATE=0x... CURRENCY=ngn CHAIN_ID=84532
+bind-proof-request-simulate: check-password check-sender check-rpc check-oracle-gate
+	@$(FORGE) script script/interactions/BindProofRequest.s.sol:BindProofRequest \
+		$(FORGE_SCRIPT_FLAGS) --sig "run(address,string)" \
+		$(ORACLE_GATE) $(CURRENCY_CONFIG) \
+		--rpc-url $(RPC_URL) --chain-id $(CHAIN_ID)
+
+bind-proof-request: check-password check-sender check-rpc check-oracle-gate
+	@$(FORGE) script script/interactions/BindProofRequest.s.sol:BindProofRequest \
+		$(FORGE_SCRIPT_FLAGS) --sig "run(address,string)" \
+		$(ORACLE_GATE) $(CURRENCY_CONFIG) \
+		--rpc-url $(RPC_URL) --chain-id $(CHAIN_ID) --broadcast

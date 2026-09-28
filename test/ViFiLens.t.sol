@@ -5,7 +5,6 @@ import {Test} from "@forge-std/Test.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {ForkFixture} from "./ForkFixture.sol";
 import {Addresses} from "src/Addresses.sol";
-import {ChainlinkRateSource} from "src/ChainlinkRateSource.sol";
 import {MetaVifi} from "src/MetaVifi.sol";
 import {ViFiFactory} from "src/ViFiFactory.sol";
 import {SSAMMHook} from "src/SSAMMHook.sol";
@@ -37,16 +36,16 @@ contract ViFiLensTest is ForkFixture {
     uint256 internal constant PROVISION = 100_000e6;
     uint256 internal constant BUFFER = 0.5e18;
 
-    // I_R at the pinned block, derived off-chain from the feed's RAW answer
-    // and NOT from the core: NGN/USD latestRoundData().answer = 75018 at 8 dp,
-    // so O_R = 1e26 / 75018 = 1333013410114905755951 and I_R = O_R / 20.
+    // I_R, derived off-chain and NOT from the core:
+    // O_R = NGN_GENESIS_RATE = 1333013410114905755951 (the fixture gate's genesis rate) and
+    // I_R = O_R / 20.
     uint256 internal constant PREMIUM = 66650670505745287797;
 
     SSAMMHook internal hook;
 
     function setUp() public override {
         super.setUp();
-        address rateSource = address(new ChainlinkRateSource(Addresses.NGN_USD_FEED, ORACLE_MAX_AGE));
+        address rateSource = _gateFor("NGN");
         metaVifi = _deployGovernedCore(RR_MAX);
         metaVifi.setFloatStrategy(lp);
         factory = new ViFiFactory(metaVifi, MAX_GAMMA);
@@ -62,7 +61,7 @@ contract ViFiLensTest is ForkFixture {
 
         hook = _deployHookFor(SSAMM_A);
         ViFiFactory.CurrencyParams memory p = ViFiFactory.CurrencyParams({
-            code: "NGN",
+            currencyName: "NGN",
             rwaFiat: Addresses.CNGN,
             rateSource: rateSource,
             issuer: issuer,
@@ -151,7 +150,7 @@ contract ViFiLensTest is ForkFixture {
     }
 
     function test_oR_isTheBoundSource() public view {
-        assertEq(lens.oR(ccy), metaVifi.currency(ccy).rateSource.rate(), "O_R is the entry's own source");
+        assertEq(lens.oR(ccy), metaVifi.currency(ccy).rateSource.rate(ccy), "O_R is the entry's own source");
     }
 
     function test_books_revertThroughTheCoreOnAnUnknownCurrency() public {

@@ -9,7 +9,6 @@ import {MetaVifi} from "src/MetaVifi.sol";
 import {ViFiFactory} from "src/ViFiFactory.sol";
 import {SSAMMHook} from "src/SSAMMHook.sol";
 import {ExitMath} from "src/ExitMath.sol";
-import {ChainlinkRateSource} from "src/ChainlinkRateSource.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
 
@@ -60,8 +59,7 @@ contract DepthTest is ForkFixture {
     // draining the bucket flat would not pass here.
     uint256 internal constant ADD = 10_000e6;
 
-    // I_R at the pinned block, derived off-chain from the feed's raw answer exactly as
-    // `Genesis.t.sol` and `Airlock.t.sol` derive it: O_R = 1e26 / 75018, I_R = O_R / 20.
+    // I_R is 5% of the fixture gate genesis rate.
     uint256 internal constant PREMIUM = 66650670505745287797;
 
     uint256 internal constant SSAMM_A = 1_000;
@@ -71,7 +69,7 @@ contract DepthTest is ForkFixture {
 
     function setUp() public override {
         super.setUp();
-        rateSource = address(new ChainlinkRateSource(Addresses.NGN_USD_FEED, ORACLE_MAX_AGE));
+        rateSource = _gateFor("NGN");
         meta = _deployGovernedHarness(RR_MAX);
         meta.setFloatStrategy(lp);
         meta.setRouter(router);
@@ -88,14 +86,14 @@ contract DepthTest is ForkFixture {
     }
 
     /// @dev One mined hook per currency: `BaseCustomCurve` binds a single `PoolKey`.
-    function _createCurrency(string memory code, uint256 provision, address src, uint256 premium)
+    function _createCurrency(string memory currencyName, uint256 provision, address src, uint256 premium)
         internal
         returns (bytes32)
     {
         hook = _deployHookFor(SSAMM_A);
         return factory.createCurrency(
             ViFiFactory.CurrencyParams({
-                code: code,
+                currencyName: currencyName,
                 rwaFiat: Addresses.CNGN,
                 rateSource: src,
                 issuer: issuer,
@@ -272,7 +270,7 @@ contract DepthTest is ForkFixture {
     /// circulating claim `V_F(W_F)` -- and that difference is exactly what `navL()` gains.
     /// Asserted as an identity, not merely a direction, so this cannot pass on a coincidence.
     function test_addDepth_movesNavLByTheDilutionOfTheCirculatingClaimWhenTheRateHasMoved() public {
-        ControlledRateSource src = new ControlledRateSource(1_000e18);
+        ControlledRateSource src = new ControlledRateSource("CTL", 1_000e18);
         _fillFloat(GENESIS_FLOAT);
         bytes32 id = _createCurrency("CTL", PROVISION, address(src), 50e18);
         meta.pushToHub(id, GENESIS_HUB); // the float leg, for `_genesis`'s reason

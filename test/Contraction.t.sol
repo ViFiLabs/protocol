@@ -9,7 +9,6 @@ import {ViFiFactory} from "src/ViFiFactory.sol";
 import {ViFiRouter} from "src/ViFiRouter.sol";
 import {SSAMMHook} from "src/SSAMMHook.sol";
 import {ERC4626Adapter} from "src/ERC4626Adapter.sol";
-import {ChainlinkRateSource} from "src/ChainlinkRateSource.sol";
 import {ExitMath} from "src/ExitMath.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
@@ -60,7 +59,7 @@ contract ContractionTest is ForkFixture {
 
     function setUp() public override {
         super.setUp();
-        rateSource = address(new ChainlinkRateSource(Addresses.NGN_USD_FEED, ORACLE_MAX_AGE));
+        rateSource = _gateFor("NGN");
         meta = _deployGovernedHarness(RR_MAX);
         router = new ViFiRouter(Addresses.POOL_MANAGER, address(meta));
         meta.setFloatStrategy(lp);
@@ -87,13 +86,13 @@ contract ContractionTest is ForkFixture {
 
     /// @dev One mined hook per currency: `BaseCustomCurve` binds a single `PoolKey`, so a
     /// second currency cannot reuse the first's. `hook` keeps the most recent.
-    function _createCurrency(string memory code, uint256 provision) internal returns (bytes32) {
+    function _createCurrency(string memory currencyName, uint256 provision) internal returns (bytes32) {
         hook = _deployHookFor(SSAMM_A);
         return factory.createCurrency(
             ViFiFactory.CurrencyParams({
-                code: code,
+                currencyName: currencyName,
                 rwaFiat: Addresses.CNGN,
-                rateSource: rateSource,
+                rateSource: _rateSourceFor(currencyName, rateSource),
                 issuer: issuer,
                 provision: provision,
                 premium: PREMIUM,

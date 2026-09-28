@@ -3,7 +3,6 @@ pragma solidity 0.8.30;
 
 import {ForkFixture} from "./ForkFixture.sol";
 import {Addresses} from "src/Addresses.sol";
-import {ChainlinkRateSource} from "src/ChainlinkRateSource.sol";
 import {IRateSource} from "src/interfaces/IRateSource.sol";
 import {GenesisMath} from "src/GenesisMath.sol";
 import {Vm} from "@forge-std/Vm.sol";
@@ -45,7 +44,7 @@ contract OtcTest is ForkFixture {
 
     function setUp() public override {
         super.setUp();
-        rateSource = address(new ChainlinkRateSource(Addresses.NGN_USD_FEED, ORACLE_MAX_AGE));
+        rateSource = _gateFor("NGN");
         meta = _deployGovernedCore(RR_MAX);
         router = new ViFiRouter(Addresses.POOL_MANAGER, address(meta));
         meta.setFloatStrategy(lp);
@@ -82,14 +81,14 @@ contract OtcTest is ForkFixture {
         vm.stopPrank();
     }
 
-    function _createCurrency(string memory symbol, uint256 provision, uint256 gamma, uint256 alphaBps)
+    function _createCurrency(string memory currencyName, uint256 provision, uint256 gamma, uint256 alphaBps)
         internal
         returns (bytes32)
     {
         hook = _deployHookFor(SSAMM_A);
         return factory.createCurrency(
             ViFiFactory.CurrencyParams({
-                code: symbol,
+                currencyName: currencyName,
                 rwaFiat: Addresses.CNGN,
                 rateSource: rateSource,
                 issuer: issuer,
@@ -111,7 +110,7 @@ contract OtcTest is ForkFixture {
     /// @dev The FMR the trigger compares: `O_R` from the entry's own source, plus the Allocator's
     /// premium.
     function _fmr(bytes32 ccy) internal view returns (uint256) {
-        return meta.currency(ccy).rateSource.rate() + meta.otc(ccy).premiumLimit;
+        return meta.currency(ccy).rateSource.rate(ccy) + meta.otc(ccy).premiumLimit;
     }
 
     /// @dev The `Z_F` floor level: `floorZF x genesis Z_F`, the level the fill may not cross.
@@ -285,6 +284,20 @@ contract OtcTest is ForkFixture {
         assertGt(meta.currency(id).ft.totalSupply(), supplyBefore, "equality is not a fill: the normal path ran");
     }
 
+    /// @dev The premium is relative to a live O_R, so a stale rate is no trigger: the crossed forward
+    /// book stands aside and the normal path mints.
+    function test_expansion_fallsThroughOnAStaleRate() public {
+        meta.setOtcPremiumLimit(id, 1e21);
+        assertGt(_fmr(id), _pR(meta, id), "not vacuous: the trigger would fire on a live rate");
+        vm.mockCall(rateSource, abi.encodeWithSelector(IRateSource.isStale.selector), abi.encode(true));
+
+        uint256 zFBefore = meta.currency(id).zF;
+        uint256 supplyBefore = meta.currency(id).ft.totalSupply();
+        _asRouter(id, 1_000e6, user, true);
+        assertEq(meta.currency(id).zF, zFBefore, "the parked book is untouched");
+        assertGt(meta.currency(id).ft.totalSupply(), supplyBefore, "and the normal path minted");
+    }
+
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
     /*                    The reverse branch                      */
     /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
@@ -314,6 +327,23 @@ contract OtcTest is ForkFixture {
         assertEq(meta.currency(id).zF, zFBefore + fiatIn, "the parked book took the fiat");
         assertEq(meta.currency(id).hU, hUBefore - expectedUsd, "the Hub paid the gross");
         assertEq(meta.currency(id).ft.totalSupply(), supplyBefore, "the supply is unmoved");
+    }
+
+    /// @dev The mirror of the stale forward case: the crossed reverse book stands aside and the
+    /// normal contraction burns.
+    function test_contraction_fallsThroughOnAStaleRate() public {
+        meta.setOtcPremiumLimit(id, 1e18);
+        meta.pushToHub(id, 40_000e6);
+        uint256 pRNow = _pR(meta, id);
+        vm.mockCall(rateSource, abi.encodeWithSelector(IRateSource.rate.selector), abi.encode(pRNow / 10));
+        assertLt(_fmr(id), pRNow, "not vacuous: the mirror trigger would fire on a live rate");
+        vm.mockCall(rateSource, abi.encodeWithSelector(IRateSource.isStale.selector), abi.encode(true));
+
+        uint256 zFBefore = meta.currency(id).zF;
+        uint256 supplyBefore = meta.currency(id).ft.totalSupply();
+        _asRouter(id, 1_000e18, user, false);
+        assertEq(meta.currency(id).zF, zFBefore, "the parked book is untouched");
+        assertLt(meta.currency(id).ft.totalSupply(), supplyBefore, "and the normal path burned");
     }
 
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/

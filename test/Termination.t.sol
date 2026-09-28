@@ -10,7 +10,6 @@ import {ERC4626Adapter} from "src/ERC4626Adapter.sol";
 import {ViFiFactory} from "src/ViFiFactory.sol";
 import {ViFiRouter} from "src/ViFiRouter.sol";
 import {SSAMMHook} from "src/SSAMMHook.sol";
-import {ChainlinkRateSource} from "src/ChainlinkRateSource.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {IERC4626} from "@openzeppelin/contracts/interfaces/IERC4626.sol";
 import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
@@ -240,7 +239,7 @@ contract TerminationTest is ForkFixture {
 
     function setUp() public override {
         super.setUp();
-        rateSource = address(new ChainlinkRateSource(Addresses.NGN_USD_FEED, ORACLE_MAX_AGE));
+        rateSource = _gateFor("NGN");
         meta = _deployGovernedHarness(RR_MAX);
         meta.setFloatStrategy(lp);
         adapter = new ERC4626Adapter(address(meta), Addresses.USDC, MAX_GAIN_BPS, Addresses.MORPHO_PRIME_USDC);
@@ -265,8 +264,8 @@ contract TerminationTest is ForkFixture {
     /// alone and the books are TIGHT -- `M_U == aycMarked`, which is what makes an impairment's
     /// residual and its loss the same number. `Impairment.t.sol`'s `_fixtureWithEveryStageFunded`
     /// establishes the same posture for the same reason.
-    function _genesis(uint256 buffer, string memory code) internal returns (bytes32 id) {
-        id = _fundedCurrency(buffer, code, MINT_IN);
+    function _genesis(uint256 buffer, string memory currencyName) internal returns (bytes32 id) {
+        id = _fundedCurrency(buffer, currencyName, MINT_IN);
         meta.deployIdle(IERC20(Addresses.USDC).balanceOf(address(meta)));
 
         MetaVifi.Currency memory c = meta.currency(id);
@@ -283,8 +282,8 @@ contract TerminationTest is ForkFixture {
     /// registry of two or three is assembled from the same four calls the one-currency fixture
     /// makes rather than from a second recipe. The deploy is the caller's because it is the step
     /// that has to happen ONCE, after the last currency, or the books are not tight.
-    function _fundedCurrency(uint256 buffer, string memory code, uint256 mintIn) internal returns (bytes32 id) {
-        id = _openCurrency(buffer, code);
+    function _fundedCurrency(uint256 buffer, string memory currencyName, uint256 mintIn) internal returns (bytes32 id) {
+        id = _openCurrency(buffer, currencyName);
         _seed(id); // S_G > 0, without which `_splitFee` folds beta into alpha
         _mintWithFee(id, mintIn); // and only now do Q_U and B_U carry anything
         meta.pushToHub(id, HUB_PUSH); // canon's float leg; genesis leaves H_U at zero
@@ -293,21 +292,21 @@ contract TerminationTest is ForkFixture {
     /// @dev Genesis alone -- no Guarantor seed, no fee-bearing entry, no hub push. Split out
     /// because one test below has to keep `W_F` with the Issuer so it can be exited through
     /// `contraction`, and `_seed` moves it into the ssAMM.
-    function _openCurrency(uint256 buffer, string memory code) internal returns (bytes32 id) {
-        return _openCurrency(buffer, code, THETA_MIN);
+    function _openCurrency(uint256 buffer, string memory currencyName) internal returns (bytes32 id) {
+        return _openCurrency(buffer, currencyName, THETA_MIN);
     }
 
     /// @dev The same, at a chosen theta floor. Parameterised because the floor is PER-VFE: two
     /// currencies in one registry may hold different promises, and a helper that hard-coded one
     /// could not express the thing this milestone moved out of the contract.
-    function _openCurrency(uint256 buffer, string memory code, uint256 thetaMin) internal returns (bytes32 id) {
+    function _openCurrency(uint256 buffer, string memory currencyName, uint256 thetaMin) internal returns (bytes32 id) {
         _fillFloat(PROVISION + PAD);
         hook = _deployHookFor(SSAMM_A);
         id = factory.createCurrency(
             ViFiFactory.CurrencyParams({
-                code: code,
+                currencyName: currencyName,
                 rwaFiat: Addresses.CNGN,
-                rateSource: rateSource,
+                rateSource: _rateSourceFor(currencyName, rateSource),
                 issuer: issuer,
                 provision: PROVISION,
                 premium: PREMIUM,
@@ -1629,7 +1628,7 @@ contract TerminationTest is ForkFixture {
         );
         factory.createCurrency(
             ViFiFactory.CurrencyParams({
-                code: "NGN",
+                currencyName: "NGN",
                 rwaFiat: Addresses.CNGN,
                 rateSource: rateSource,
                 issuer: issuer,

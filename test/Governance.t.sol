@@ -591,19 +591,6 @@ contract VifiGovernanceTest is Test {
         uint256 maxGamma = Deploy.resolveMaxGamma(config);
         assertGt(maxGamma, 0, "a zero ceiling admits no fee-bearing currency at all");
         assertLe(maxGamma, 5e16, "canon's G-48 5%");
-
-        uint256 maxAge = Deploy.resolveOracleMaxAge(config);
-        assertGe(maxAge, 24 hours, "tighter than the feed's own cadence would refuse a healthy print");
-        assertLe(maxAge, 14 days, "and a fortnight-old print of a managed float is not a price");
-    }
-
-    /// @dev The weekend, which is the whole reason `max_age` has the value it has (D79). NGN is
-    /// not a G12 currency and the forex market closes for about 49 hours, so a bound at or under
-    /// that span is breached every Sunday by a feed behaving exactly as designed. Asserted against
-    /// the closure rather than against 72h so the test states the requirement and not the answer.
-    function test_config_theOracleBoundClearsTheWeekendClosure() public view {
-        uint256 maxAge = Deploy.resolveOracleMaxAge(vm.readFile("config.toml"));
-        assertGt(maxAge, 49 hours, "a weekend-closed feed must not read as stale");
     }
 
     /// @dev Membership without the execution delay `hasRole` also returns.

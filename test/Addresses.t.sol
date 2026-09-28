@@ -11,11 +11,6 @@ interface IERC20Meta {
     function decimals() external view returns (uint8);
 }
 
-interface IFeed {
-    function description() external view returns (string memory);
-    function decimals() external view returns (uint8);
-}
-
 interface ITokenizedStrategySingleton {
     function apiVersion() external view returns (string memory);
     function FACTORY() external view returns (address);
@@ -62,11 +57,6 @@ contract AddressesTest is ForkFixture {
         assertEq(IPosm(Addresses.POSITION_MANAGER).poolManager(), Addresses.POOL_MANAGER, "posm binding");
     }
 
-    function test_feedIsNgnUsd() public view {
-        assertTrue(_eq(IFeed(Addresses.NGN_USD_FEED).description(), "NGN / USD"), "feed");
-        assertEq(IFeed(Addresses.NGN_USD_FEED).decimals(), 8, "feed dp");
-    }
-
     function test_yearnFactoryIdentity() public view {
         assertTrue(_eq(IYearnFactory(Addresses.YEARN_FACTORY).name(), "Yearn v3.0.4 Vault Factory"), "yearn name");
         assertTrue(_eq(IYearnFactory(Addresses.YEARN_FACTORY).apiVersion(), "3.0.4"), "yearn apiVersion");
@@ -102,5 +92,12 @@ contract AddressesTest is ForkFixture {
             hex"3601600081602082378035828234f58015156039578182fd5b8082525050506014600cf3",
             "canonical deterministic-deployment proxy runtime"
         );
+    }
+
+    /// @dev The verifier is an ERC1967 proxy, so its evidence is a live implementation slot.
+    function test_reclaimVerifierIsAnUpgradeableProxy() public view {
+        bytes32 implementationSlot = bytes32(uint256(keccak256("eip1967.proxy.implementation")) - 1);
+        assertGt(Addresses.RECLAIM_VERIFIER.code.length, 0, "verifier has code");
+        assertTrue(vm.load(Addresses.RECLAIM_VERIFIER, implementationSlot) != bytes32(0), "implementation set");
     }
 }

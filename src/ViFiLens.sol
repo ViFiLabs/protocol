@@ -72,7 +72,7 @@ contract ViFiLens is ViFiLensStorage, IViFiLens {
 
     /// @inheritdoc IViFiLens
     function oR(bytes32 id) external view returns (uint256) {
-        return i_core.currency(id).rateSource.rate();
+        return i_core.currency(id).rateSource.rate(id);
     }
 
     /// @inheritdoc IViFiLens

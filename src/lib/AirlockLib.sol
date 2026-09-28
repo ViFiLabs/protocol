@@ -306,11 +306,14 @@ library AirlockLib {
 
     /// @dev Canon's shared P1/P7 mint leg. `usdcIn` uses 6 decimals; both returned token amounts use 18 decimals.
     /// The caller supplies the funding. The oracle sets the fiat leg; the pre-mint purse bounds the R subsidy.
-    function mintLegs(MetaVifi.Currency storage c, uint256 usdcIn) external returns (uint256 ftOut, uint256 rtOut) {
-        uint256 rate = c.rateSource.rate();
+    function mintLegs(MetaVifi.Currency storage c, bytes32 id, uint256 usdcIn)
+        external
+        returns (uint256 ftOut, uint256 rtOut)
+    {
+        uint256 rate = c.rateSource.rate(id);
         uint256 deltaU = usdcIn * USDC_TO_WAD;
         ftOut = Math.mulDiv(deltaU, rate, 1e18);
-        rtOut = _fundedR(c, deltaU, _lambda(c, rate));
+        rtOut = _fundedR(c, deltaU, _lambda(c, id, rate));
 
         c.sU += usdcIn;
         c.zR += rtOut;
@@ -320,12 +323,14 @@ library AirlockLib {
     }
 
     /// @dev Returns the WAD funding factor at the supplied WAD oracle rate. This quote does not apply the trade-size cap.
-    function lambda(MetaVifi.Currency storage c, uint256 rate) external view returns (uint256) {
-        return _lambda(c, rate);
+    function lambda(MetaVifi.Currency storage c, bytes32 id, uint256 rate) external view returns (uint256) {
+        return _lambda(c, id, rate);
     }
 
-    function _lambda(MetaVifi.Currency storage c, uint256 rate) private view returns (uint256) {
+    function _lambda(MetaVifi.Currency storage c, bytes32 id, uint256 rate) private view returns (uint256) {
         if (rate == 0) revert MetaVifi.ReferenceRateZero();
+        // Definition 9: hold the fiat rate but stop both subsidy and throttle on stale data.
+        if (c.rateSource.isStale(id)) return 1e18;
         uint256 sR = c.rt.totalSupply();
         uint256 protocolRate = Math.mulDiv(c.ft.totalSupply(), 1e18, sR);
         uint256 fr = Math.mulDiv(protocolRate, 1e18, rate);

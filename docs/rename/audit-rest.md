@@ -340,8 +340,6 @@ directory only — it is **empty**, so no deployment script consumes any of this
 | `maxGainBps` | `src/BaseAYCAdapter.sol:33` (read internally at `:92`, never through the getter) |
 | `core` | `src/FT.sol:12`, `src/RT.sol:12` |
 | `core` | `src/MetaVifiFloatStrategy.sol:13` (read internally, never through the getter) |
-| `feed` | `src/ChainlinkRateSource.sol:15` |
-| `maxAge` | `src/ChainlinkRateSource.sol:16` (`test/Mint.t.sol:187,193` mention it in *comments* only) |
 
 `ViFiFactory.poolManager` is the one exception in this family: it is read at
 `ViFiFactory:135` — but off `meta_`, i.e. it is `MetaVifi`'s getter being consumed, not the
@@ -376,7 +374,7 @@ declaration rather than an import — documented at `MetaVifi:32-37` to avoid pu
 hook stack) · `SSAMMHook.wadScale` (`ViFiFactory:470`) · `SSAMMHook.wadScales`
 (`ViFiFactory:329`) · `BaseAYCAdapter.valuationInUSDC` / `deposit` / `withdrawExact`
 (`MetaVifi`) · `ViFiFactory.createCurrency` / `seedCurrency` · `ViFiRouter.usdcToFiat` /
-`fiatToUsdc` · `ChainlinkRateSource.rate` (via `IRateSource`).
+`fiatToUsdc`.
 
 ### Exists only to serve the `MetaVifi` ↔ `ViFiRouter` coupling
 

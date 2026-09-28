@@ -5,7 +5,7 @@ import {Test} from "@forge-std/Test.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {IERC4626} from "@openzeppelin/contracts/interfaces/IERC4626.sol";
 import {Addresses} from "src/Addresses.sol";
-import {ChainlinkRateSource} from "src/ChainlinkRateSource.sol";
+import {OracleGate} from "src/OracleGate.sol";
 import {ERC4626Adapter} from "src/ERC4626Adapter.sol";
 import {GenesisMath} from "src/GenesisMath.sol";
 import {MetaVifi} from "src/MetaVifi.sol";
@@ -16,11 +16,11 @@ import {MetaVifiFloatStrategy} from "src/MetaVifiFloatStrategy.sol";
 import {SSAMMHook} from "src/SSAMMHook.sol";
 import {ViFiFactory} from "src/ViFiFactory.sol";
 import {VifiGovernance} from "src/VifiGovernance.sol";
-import {MockAggregator} from "src/mocks/MockAggregator.sol";
 import {MockERC4626} from "src/mocks/MockERC4626.sol";
 import {MockFiat} from "src/mocks/MockFiat.sol";
 import {MockUSDC} from "src/mocks/MockUSDC.sol";
 import {Deploy} from "script/helpers/Deploy.sol";
+import {DataTypes} from "src/utils/DataTypes.sol";
 
 interface IERC20Meta {
     function symbol() external view returns (string memory);
@@ -112,13 +112,11 @@ contract SepoliaDeploymentTest is Test {
     uint256 internal constant GRACE_WINDOW_FLOOR = 1 days;
     uint256 internal constant GRACE_WINDOW_CEILING = 30 days; // canon's 25%, and its compiled ceiling
     uint256 internal constant MAX_GAMMA = 5e16; // canon's G-48 5%
-    uint256 internal constant ORACLE_MAX_AGE = 72 hours; // canon's tau_stale (D79)
     uint256 internal constant FLOAT = 500_000e6;
     uint256 internal constant PROVISION = 100_000e6;
     uint256 internal constant BUFFER = 0.5e18;
     uint256 internal constant SSAMM_A = 1_000;
     int24 internal constant TICK_SPACING = 60;
-    int256 internal constant NGN_USD_OPEN = 75_576;
     uint256 internal constant MAX_GAIN_BPS = 2_000;
     uint256 internal constant VENUE_DEPOSIT = 100_000e6;
     uint256 internal constant YIELD = 1_000e6;
@@ -128,10 +126,9 @@ contract SepoliaDeploymentTest is Test {
     ViFiFactory internal factory;
     MetaVifiFloatStrategy internal strategy;
     ERC4626Adapter internal adapter;
-    ChainlinkRateSource internal rateSource;
+    OracleGate internal rateSource;
     MockUSDC internal usdc;
     MockFiat internal fiat;
-    MockAggregator internal feed;
     MockERC4626 internal vault;
     SSAMMHook internal hook;
 
@@ -194,23 +191,27 @@ contract SepoliaDeploymentTest is Test {
         IERC4626(address(strategy)).deposit(FLOAT, lp);
         vm.stopPrank();
 
-        // 3. The three mocks, and the AYC venue over the vault one.
+        // 3. The fiat and vault mocks, and the AYC venue over the vault one.
         fiat = new MockFiat("cNGN", "cNGN", 6);
-        feed = new MockAggregator(8, NGN_USD_OPEN, true);
         vault = new MockERC4626(IERC20(address(usdc)), "Mock Yield USDC", "myUSDC");
         adapter = Deploy.aycAdapter(meta, MAX_GAIN_BPS, address(vault));
         Deploy.bindAdapter(meta, adapter);
 
-        // 4. The currency: rate source over the mock feed, per-currency hook mined and
+        // 4. The currency: admitted to the chain's oracle gate, per-currency hook mined and
         //    deployed, then the registration that draws the provision.
-        rateSource = Deploy.rateSource(address(feed), ORACLE_MAX_AGE);
-        oR = rateSource.rate();
+        rateSource = Deploy.oracleGate(address(governance));
+        Deploy.bindOracleGate(governance, address(rateSource));
+        string memory ngnToml = vm.readFile("config/ngn.config.toml");
+        Deploy.registerOracle(rateSource, Deploy.resolveZkOracle(ngnToml));
+        (bytes32 ngnId, DataTypes.RateProofRequestParams memory request) = Deploy.resolveProofRequest(ngnToml);
+        Deploy.bindProofRequest(rateSource, ngnId, request);
+        oR = rateSource.rate(keccak256("NGN"));
         premium = oR / 20;
         g = GenesisMath.construct(PROVISION * 1e12, oR, premium, BUFFER);
         hook = _deployHookFor(SSAMM_A);
         id = factory.createCurrency(
             ViFiFactory.CurrencyParams({
-                code: "NGN",
+                currencyName: "NGN",
                 rwaFiat: address(fiat),
                 rateSource: address(rateSource),
                 issuer: issuer,
@@ -287,20 +288,15 @@ contract SepoliaDeploymentTest is Test {
             Deploy.resolveCurrency(toml, block.chainid, address(rateSource), address(hook));
         // The chain table names the live `00_SepoliaMocks` pair, not this fixture's fresh mocks.
         assertEq(IERC20Meta(p.rwaFiat).decimals(), 6, "rwa is live and 6 dp");
-        assertEq(
-            MockAggregator(Deploy.resolveCurrencyOracle(toml, block.chainid)).decimals(), 8, "oracle is live and 8 dp"
-        );
         assertEq(p.provision, PROVISION, "provision is the mainnet figure");
         assertEq(p.buffer, BUFFER, "zeta");
         assertEq(p.ssammA, SSAMM_A, "A");
         assertTrue(p.issuer != address(0), "issuer placeholder is set");
-        // `premium` and `oracle_open` are per chain, keys in `[currency.<chainId>]`, so consistency
-        // is checked against that chain's own opening answer, not this fixture's fresh feed.
-        uint256 oCfg = (1e18 * 1e8) / uint256(Deploy.resolveOracleOpen(toml, block.chainid));
-        assertEq(p.premium, oCfg / 20, "premium is O_R / 20 off the chain's oracle_open");
+        uint256 genesisRate = vm.parseUint(vm.parseTomlString(toml, ".zk_oracle.genesis_rate"));
+        assertEq(p.premium, genesisRate / 20, "premium is 5% of the configured genesis rate");
         // GenesisMath reverts `Infeasible` past (2/3)*O_R at this zeta, so the construction IS
         // the feasibility check `create-currency-simulate` performs before a broadcast.
-        GenesisMath.construct(p.provision * 1e12, oCfg, p.premium, p.buffer);
+        GenesisMath.construct(p.provision * 1e12, genesisRate, p.premium, p.buffer);
     }
 
     function test_sepolia_aycVenue_depositEarnsAndPaysOut() public {

@@ -1,0 +1,111 @@
+// SPDX-License-Identifier: MIT
+pragma solidity 0.8.30;
+
+import {Test} from "@forge-std/Test.sol";
+import {AccessManager} from "@openzeppelin/contracts/access/manager/AccessManager.sol";
+import {OracleZk} from "src/OracleZk.sol";
+import {OracleGate} from "src/OracleGate.sol";
+import {DataTypes} from "src/utils/DataTypes.sol";
+import {Reclaim} from "@reclaim/Reclaim.sol";
+import {Claims} from "@reclaim/Claims.sol";
+import {StringUtils} from "@reclaim/StringUtils.sol";
+
+/// @notice One chain's oracle pair over a local Reclaim verifier, admitting KES from its shipped config.
+/// @dev The URL, request JSON, genesis rate, and guard are read from `config/kes.config.toml`, so
+/// these tests run on the values a deployment would register. The request is the feeder's real
+/// canonical zkFetch JSON, so every proof here carries the bytes a live proof carries.
+abstract contract OracleFixture is Test {
+    bytes32 internal constant CCY = keccak256("KES");
+    uint256 internal constant WITNESS_KEY = 0xA11CE;
+    string internal constant CONFIG_PATH = "config/kes.config.toml";
+
+    AccessManager internal governance;
+    Reclaim internal verifier;
+    OracleGate internal gate;
+    OracleZk internal oracle;
+    string internal url;
+    string internal request;
+    uint256 internal genesisRate;
+    DataTypes.OracleGuardParams internal guard;
+
+    function deployOracle() internal {
+        vm.warp(1_700_000_000);
+        string memory toml = vm.readFile(CONFIG_PATH);
+        url = vm.parseTomlString(toml, ".zk_oracle.trusted_url_prefix");
+        request = vm.parseTomlString(toml, ".zk_oracle.request_parameters");
+        genesisRate = vm.parseUint(vm.parseTomlString(toml, ".zk_oracle.genesis_rate"));
+        guard = DataTypes.OracleGuardParams({
+            bandBps: uint64(vm.parseTomlUint(toml, ".zk_oracle.band_bps")),
+            moveBudgetBps: uint64(vm.parseTomlUint(toml, ".zk_oracle.move_budget_bps")),
+            tauO: uint64(vm.parseTomlUint(toml, ".zk_oracle.tau_o")),
+            tauM: uint64(vm.parseTomlUint(toml, ".zk_oracle.tau_m")),
+            tauStale: uint64(vm.parseTomlUint(toml, ".zk_oracle.tau_stale"))
+        });
+
+        governance = new AccessManager(address(this));
+        verifier = new Reclaim();
+        Reclaim.Witness[] memory witnesses = new Reclaim.Witness[](1);
+        witnesses[0] = Reclaim.Witness(vm.addr(WITNESS_KEY), "test-only");
+        verifier.addNewEpoch(witnesses, 1);
+        gate = new OracleGate(address(governance));
+        oracle = OracleZk(gate.zk());
+        gate.registerCurrency(CCY, genesisRate, guard);
+        gate.bindProofRequest(CCY, source(address(verifier)));
+    }
+
+    function source(address v) internal view returns (DataTypes.RateProofRequestParams memory) {
+        return DataTypes.RateProofRequestParams(v, url, keccak256(bytes(request)));
+    }
+
+    /// @dev The genesis rate moved to `bps` of itself: `at(11_000)` is 10% above genesis.
+    function at(uint256 bps) internal view returns (uint256) {
+        return genesisRate * bps / 10_000;
+    }
+
+    function signedProof(string memory provider, string memory parameters, string memory context, uint32 timestamp)
+        internal
+        view
+        returns (Reclaim.Proof memory proof)
+    {
+        proof.claimInfo = Claims.ClaimInfo(provider, parameters, context);
+        proof.signedClaim.claim = Claims.CompleteClaimData({
+            identifier: Claims.hashClaimInfo(proof.claimInfo),
+            owner: address(this),
+            timestampS: timestamp,
+            epoch: verifier.currentEpoch()
+        });
+        bytes memory content = Claims.serialise(proof.signedClaim.claim);
+        bytes32 digest = keccak256(
+            abi.encodePacked("\x19Ethereum Signed Message:\n", StringUtils.uint2str(content.length), content)
+        );
+        (uint8 v, bytes32 r, bytes32 s) = vm.sign(WITNESS_KEY, digest);
+        proof.signedClaim.signatures = new bytes[](1);
+        proof.signedClaim.signatures[0] = abi.encodePacked(r, s, v);
+    }
+
+    /// @dev A proof of the bound request, with the context shape a Reclaim attestor signs.
+    function proofFor(string memory rate, uint32 timestamp) internal view returns (Reclaim.Proof memory) {
+        string memory context = string.concat(
+            '{"contextAddress":"0x0","contextMessage":"","extractedParameters":{"rate":"',
+            rate,
+            '"},"providerHash":"0x4e2a4f1d5b0c7a1f9e5c3d2b8a6f4e1c0d9b7a5f3e1c2d4b6a8f0e2c4d6b8a0f"}'
+        );
+        return signedProof("http", request, context, timestamp);
+    }
+
+    /// @dev The page text for an 18-decimal rate, for example 141.9e18 as "141.900000000000000000".
+    function rateText(uint256 wad) internal pure returns (string memory) {
+        bytes memory fraction = bytes(vm.toString(wad % 1e18 + 1e18)); // "1" then 18 digits
+        bytes memory digits = new bytes(18);
+        for (uint256 i = 0; i < 18; i++) {
+            digits[i] = fraction[i + 1];
+        }
+        return string.concat(vm.toString(wad / 1e18), ".", string(digits));
+    }
+
+    /// @dev Publishes a signed print of `rate` at `timestamp`; true when the gate accepted it.
+    function publish(bytes32 currencyId, uint256 rate, uint64 timestamp) internal returns (bool accepted) {
+        oracle.publishRate(currencyId, abi.encode(proofFor(rateText(rate), uint32(timestamp))));
+        return gate.currencyState(currencyId).acceptedPublishedAt == timestamp;
+    }
+}

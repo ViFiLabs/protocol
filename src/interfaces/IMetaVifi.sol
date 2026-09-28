@@ -1,12 +1,15 @@
 // SPDX-License-Identifier: MIT
 pragma solidity 0.8.30;
 
+import {DataTypes} from "src/utils/DataTypes.sol";
+
 /// @notice The core's event surface, and the whole of it. AGENTS.md section 11 admits ONE
 /// declaration site for every first-party event under `src/` — `tooling/check_event_surface.py`
 /// enforces it in pre-commit and both build gates — so this file exists to be that site for
 /// `MetaVifi`, the POC's core. It carries no functions: the core is a concrete, constructor-
 /// configured contract with no second implementation, so an ABI interface would be a copy to
-/// keep in step rather than a contract between two parties.
+/// keep in step rather than a contract between two parties. The oracle pair (`OracleGate`,
+/// `OracleZk`) declares its events here too, under their own banner, for the same one-site rule.
 interface IMetaVifi {
     /// @notice One currency's OTC routing state: the Allocator's premium limit and the two
     ///         parked-book floor dials the Curator sets.
@@ -25,7 +28,7 @@ interface IMetaVifi {
      * @dev    Strictly positive: the hard limit canon pins (`otc.md` section 5.1). The effective
      *         FMR is `O_R + premiumLimit`, so the derived rate tracks the oracle instead of
      *         drifting stale.
-     * @param  ccy          The VFE, as `keccak256(bytes(symbol))`.
+     * @param  ccy          The VFE, as `keccak256(bytes(currencyName))`.
      * @param  premiumLimit The premium over `O_R`, fiat per USD WAD, the same unit as `I_R`.
      */
     event OtcPremiumLimitSet(bytes32 indexed ccy, uint256 premiumLimit);
@@ -35,7 +38,7 @@ interface IMetaVifi {
      * @dev    Both are fractions of the corridor's genesis book: a forward fill may not take
      *         `Z_F` below `floorZF x genesis Z_F`, and no OTC operation may take `Z_R` below
      *         `floorZR x genesis R`. The E30/S09 arms are F00/F25/F50 on the `Z_F` dial.
-     * @param  ccy      The VFE, as `keccak256(bytes(symbol))`.
+     * @param  ccy      The VFE, as `keccak256(bytes(currencyName))`.
      * @param  floorZF  The `Z_F` retention fraction, WAD.
      * @param  floorZR  The R-book retention fraction, WAD.
      */
@@ -48,7 +51,7 @@ interface IMetaVifi {
      * @dev    Emitted only when the branch fires, so OTC volume is never read as expansion or
      *         contraction volume. `filled < amountIn` is the partial-fill signal and the remainder
      *         was refunded in the same call.
-     * @param  ccy         The VFE, as `keccak256(bytes(symbol))`.
+     * @param  ccy         The VFE, as `keccak256(bytes(currencyName))`.
      * @param  forward     True for a forward fill (USD in, parked fiat out), false for a reverse.
      * @param  caller      The flow-door caller, permissionless: the branch chooses, not the user.
      * @param  fmr         The effective FMR the fill executed at, fiat per USD, WAD.
@@ -75,7 +78,7 @@ interface IMetaVifi {
      * @dev    Emitted exactly once per currency. `MetaVifi.terminate` is the only writer of the
      *         `terminated` flag and refuses a second pass, so this event is the terminal edge of
      *         a currency's lifecycle rather than a state that can be re-entered.
-     * @param  id        The currency, as `keccak256(bytes(code))` over its fiat code.
+     * @param  id        The currency, as `keccak256(bytes(currencyName))` over its name.
      * @param  lockedD   The terminal rate-lock, canon's valuation denominator `D = P_R + rho`
      *                   (Definition 4, `:170`), WAD. It is `D` and NOT the oracle print `O_R`:
      *                   the claim it settles is `V_F(W_F) = W_F/D`, and `O_R` appears in no
@@ -146,7 +149,7 @@ interface IMetaVifi {
      * @dev    `usdcOut` IS FLOORED TO 6 DECIMALS AND THE RESIDUE STAYS PROTOCOL-SIDE, which is the
      *         same convention every other USDC leg in this contract takes. Over a full collection
      *         those residues are what is left standing in `S_U` beside the surfaced headroom.
-     * @param  ccy     The terminated VFE, as `keccak256(bytes(symbol))`.
+     * @param  ccy     The terminated VFE, as `keccak256(bytes(currencyName))`.
      * @param  holder  The address whose fiat was burnt and whose USDC this paid.
      * @param  fiat    The vFiat burnt, WAD.
      * @param  rBurnt  The protocol's own parked R cancelled against it, WAD.
@@ -186,7 +189,7 @@ interface IMetaVifi {
      * @param  isGlobal True when the singleton was stopped, false when one VFE was.
      *                  Deliberately NOT indexed: there are two values, so an index would buy a
      *                  filter that a consumer can apply in one comparison off the decoded log.
-     * @param  ccy      The VFE, as `keccak256(bytes(symbol))`, or zero for the singleton scope.
+     * @param  ccy      The VFE, as `keccak256(bytes(currencyName))`, or zero for the singleton scope.
      *                  `pause` refuses a non-zero `ccy` under `isGlobal`, so the zero here is a
      *                  guaranteed sentinel rather than an ignored argument.
      * @param  until    The timestamp the scope is live again at, EXCLUSIVE: the protocol is
@@ -216,9 +219,70 @@ interface IMetaVifi {
      * @dev    RE-EMITTED ON EVERY CALL, and each one overwrites the stored timestamp. A second
      *         co-sign is therefore a refresh rather than a no-op, and the LATEST event is the
      *         one that describes the record.
-     * @param  ccy       The VFE, as `keccak256(bytes(symbol))`.
+     * @param  ccy       The VFE, as `keccak256(bytes(currencyName))`.
      * @param  cosignedAt The block timestamp written to `Currency.cosignedAt`. Stored as a time
      *                   rather than a flag precisely so the age of an authorisation can be read.
      */
     event TerminationCosigned(bytes32 indexed ccy, uint256 cosignedAt);
+
+    /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
+    /*                  Oracle (OracleGate, OracleZk)             */
+    /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
+
+    /**
+     * @notice The gate admitted a currency at its governance genesis rate.
+     * @param  currencyId  The VFE, as `keccak256(bytes(currencyName))`.
+     * @param  genesisRate Fiat per USD, WAD. Not a proven print.
+     */
+    event OracleCurrencyRegistered(bytes32 indexed currencyId, uint256 genesisRate);
+
+    /**
+     * @notice The gate accepted a proven print as the currency's rate.
+     * @param  currencyId  The VFE.
+     * @param  rate        The accepted rate, fiat per USD, WAD.
+     * @param  publishedAt The proof's signed observation time.
+     * @param  windowTotal The move spent in the current window after this print, bps.
+     */
+    event PrintAccepted(bytes32 indexed currencyId, uint256 rate, uint64 publishedAt, uint256 windowTotal);
+
+    /**
+     * @notice The gate judged a proven print and kept the last accepted rate.
+     * @param  currencyId  The VFE.
+     * @param  reason      Which guard check refused it.
+     * @param  offeredRate The refused print, fiat per USD, WAD; zero for NO_PRINT.
+     */
+    event PrintRejected(bytes32 indexed currencyId, DataTypes.RejectReason reason, uint256 offeredRate);
+
+    /**
+     * @notice The Curator set a currency's guard (also emitted at registration).
+     * @param  currencyId    The VFE.
+     * @param  bandBps       Maximum move of one print, bps.
+     * @param  moveBudgetBps Maximum sum of moves per window, bps.
+     * @param  tauO          Maximum print age, seconds.
+     * @param  tauM          Move window length, seconds.
+     * @param  tauStale      Acceptance age after which the rate is stale, seconds.
+     */
+    event GuardTuned(
+        bytes32 indexed currencyId, uint256 bandBps, uint256 moveBudgetBps, uint256 tauO, uint256 tauM, uint256 tauStale
+    );
+
+    /**
+     * @notice OracleZk stored a verified print; the gate judges it in the same call.
+     * @param  currencyId  The VFE.
+     * @param  rate        The proven rate, fiat per USD, WAD.
+     * @param  publishedAt The proof's signed observation time.
+     * @param  submitter   Whoever submitted the proof.
+     */
+    event RatePublished(bytes32 indexed currencyId, uint256 rate, uint64 publishedAt, address indexed submitter);
+
+    /**
+     * @notice The Curator bound or replaced a currency's proof request.
+     * @param  currencyId       The VFE.
+     * @param  verifier         The Reclaim verifier proofs must pass.
+     * @param  trustedUrlPrefix The HTTPS prefix the request URL must start with.
+     * @param  parametersHash   keccak256 of the one approved request JSON.
+     */
+    event ProofRequestBound(
+        bytes32 indexed currencyId, address indexed verifier, string trustedUrlPrefix, bytes32 parametersHash
+    );
 }

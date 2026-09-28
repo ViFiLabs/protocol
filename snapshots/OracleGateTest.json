@@ -1,0 +1,18 @@
+{
+  "OracleGate bytecode size": "5997",
+  "OracleGate.bindProofRequest": "139012",
+  "OracleGate.isBound": "11209",
+  "OracleGate.isStale": "5014",
+  "OracleGate.poke": "43286",
+  "OracleGate.rate": "2844",
+  "OracleGate.registerCurrency": "131037",
+  "OracleGate.setBandBps": "50046",
+  "OracleGate.setGuard": "47485",
+  "OracleGate.setMoveBudgetBps": "49898",
+  "OracleGate.setTauM": "50294",
+  "OracleGate.setTauO": "50162",
+  "OracleGate.setTauStale": "50008",
+  "OracleZk bytecode size": "8143",
+  "OracleZk.latestPrint": "2508",
+  "OracleZk.proofRequests": "7234"
+}

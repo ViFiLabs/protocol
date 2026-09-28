@@ -5,7 +5,6 @@ import {StdConstants} from "@forge-std/StdConstants.sol";
 import {stdToml} from "@forge-std/StdToml.sol";
 import {SafeCast} from "@openzeppelin/contracts/utils/math/SafeCast.sol";
 import {Addresses} from "src/Addresses.sol";
-import {ChainlinkRateSource} from "src/ChainlinkRateSource.sol";
 import {ERC4626Adapter} from "src/ERC4626Adapter.sol";
 import {SUSDS_MAX_PREMIUM_BPS} from "src/SusdsAdapter.sol";
 import {MetaVifi} from "src/MetaVifi.sol";
@@ -21,6 +20,12 @@ import {WaterfallLib} from "src/lib/WaterfallLib.sol";
 import {IPoolManager} from "v4-core/src/interfaces/IPoolManager.sol";
 import {Hooks} from "v4-core/src/libraries/Hooks.sol";
 import {HookMiner} from "v4-periphery/test/shared/HookMiner.sol";
+
+import {OracleGate} from "src/OracleGate.sol";
+import {IOracleGate} from "src/interfaces/IOracleGate.sol";
+import {IRateSource} from "src/interfaces/IRateSource.sol";
+import {DataTypes} from "src/utils/DataTypes.sol";
+import {ReclaimProofUtils} from "src/lib/ReclaimProofUtils.sol";
 
 /// @notice Shared deploy library: configuration resolution, construction, and the
 /// pre-broadcast guards for every ViFi deployable, one section per concern.
@@ -47,6 +52,13 @@ library Deploy {
         address poolManager;
         address positionManager;
         address aycVault;
+    }
+
+    /// @notice One currency's gate seed, from its `[zk_oracle]` table. The proof request is separate.
+    struct ZkOracleParams {
+        bytes32 currencyId;
+        uint256 genesisRate;
+        DataTypes.OracleGuardParams guard;
     }
 
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
@@ -210,12 +222,6 @@ library Deploy {
         return _tolerantUint(toml, ".fees.max_gamma");
     }
 
-    /// @dev Canon's `tau_stale`, seconds. `ChainlinkRateSource`'s constructor refuses anything
-    /// outside its compiled `[24h, 14d]` by name (`MaxAgeOutOfRange`).
-    function resolveOracleMaxAge(string memory toml) internal pure returns (uint256) {
-        return _tolerantUint(toml, ".oracle.max_age");
-    }
-
     /// @dev The Guardian pause ceiling, seconds. `MetaVifi`'s constructor refuses zero — what a
     /// missing key parses to — and anything past the compiled `MAX_PAUSE_DURATION` by name
     /// (`PauseMaxOutOfRange`), so this reads and does not guard, the `rr_max` split again.
@@ -227,17 +233,15 @@ library Deploy {
     /// the two addresses a deploy produces rather than reads.
     /// @dev CURRENCY-AGNOSTIC: every currency file shares one schema (`[currency]` and its
     /// subtables), so one resolver serves NGN and any sibling `config/<xxx>.config.toml`.
-    /// @dev `rateSource` and `ssammHook` are ARGUMENTS because the deploy produces both (the
-    /// rate source over `resolveCurrencyOracle`'s aggregator, the hook at a mined salt). Only
-    /// the rwaFiat leg comes from the `[currency.<chainId>]` table; `premium` and `oracle_open`
-    /// are read from that same table, and everything else is shared across chains.
+    /// @dev `rateSource` is a registered OracleGate and `ssammHook` is deployed at a mined
+    /// salt. The rwaFiat leg and premium come from the `[currency.<chainId>]` table.
     function resolveCurrency(string memory toml, uint256 chainId, address rateSource_, address ssammHook_)
         internal
         view
         returns (ViFiFactory.CurrencyParams memory p)
     {
         string memory chain = _currencyChainTable(toml, chainId);
-        p.code = toml.readString(".currency.currency_name");
+        p.currencyName = toml.readString(".currency.currency_name");
         p.rwaFiat = toml.readAddress(string.concat(chain, ".rwa"));
         p.rateSource = rateSource_;
         p.issuer = toml.readAddress(".currency.issuer");
@@ -263,26 +267,6 @@ library Deploy {
         // receives `W_F` and is the sole address that may ever call `seedCurrencyStableLeg`, and
         // `createCurrency` will hand the mint to the zero address without complaint.
         require(p.issuer != address(0), "issuer");
-    }
-
-    /// @notice The aggregator the `ChainlinkRateSource` of whichever VFE `toml` describes is built
-    /// over on `chainId`, from its `[currency.<chainId>].oracle`.
-    /// @dev Separate from `resolveCurrency` because the rate source must exist before the
-    /// registration parameters can name it.
-    function resolveCurrencyOracle(string memory toml, uint256 chainId) internal view returns (address) {
-        return toml.readAddress(string.concat(_currencyChainTable(toml, chainId), ".oracle"));
-    }
-
-    /// @notice The answer the currency's testnet mock oracle opens at, USD per fiat unit at 8 dp,
-    /// from this chain's `[currency.<chainId>].oracle_open`.
-    /// @dev TESTNET-ONLY, AND ONLY THE MOCK DEPLOYS READ IT (`00_SepoliaMocks`,
-    /// `00_SepoliaFiat`). It is per chain because it pairs with that chain's oracle: a real-feed
-    /// chain carries no such key, and the mock opener is the only caller. Refused at zero or
-    /// below: a non-positive answer reverts `ChainlinkRateSource.BadRate`, which would surface at
-    /// `createCurrency` rather than at the mock that caused it.
-    function resolveOracleOpen(string memory toml, uint256 chainId) internal view returns (int256 open) {
-        open = toml.readInt(string.concat(_currencyChainTable(toml, chainId), ".oracle_open"));
-        require(open > 0, "oracle_open");
     }
 
     /// @notice The rwaFiat leg's ERC-20 metadata for whichever VFE `toml` describes, from the
@@ -716,22 +700,6 @@ library Deploy {
     /*                     Currency ( a VFE )                     */
     /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
 
-    /// @notice `O_R` for one currency, as a `ChainlinkRateSource` over its aggregator.
-    /// @dev The feed is an argument rather than inlined: the contract is per-currency, and the
-    /// numbered script reads WHICH feed from the currency TOML's chain table
-    /// (`resolveCurrencyOracle`).
-    /// @dev The constructor stores the feed WITHOUT CALLING IT, so a codeless aggregator
-    /// deploys clean here and reverts on the first `rate()` — which is `createCurrency`'s own
-    /// first read. Hence the `code.length` guard at the script's seam.
-    /// @dev `maxAge` IS AN ARGUMENT SINCE M11 (D79), resolved from `[oracle].max_age`. It is
-    /// canon's `tau_stale`, and its value is load-bearing rather than incidental: the previous
-    /// hardcoded 48 hours is breached every weekend by a correctly-functioning feed, because
-    /// NGN is not a G12 currency and the forex market closes for about 49 hours. Not guarded
-    /// here — the constructor refuses anything outside its compiled `[24h, 14d]` by name.
-    function rateSource(address feed, uint256 maxAge) internal returns (ChainlinkRateSource) {
-        return new ChainlinkRateSource(feed, maxAge);
-    }
-
     /// @notice The five permission bits a `BaseCustomCurve` hook must encode in its own
     /// address, restated for the mine.
     /// @dev A RESTATEMENT, NOT A READ, because `ViFiFactory.SSAMM_HOOK_FLAGS` is `internal`
@@ -759,8 +727,8 @@ library Deploy {
     /// @dev `deployer` IS THE TRAP THIS SIGNATURE EXISTS TO MAKE VISIBLE. CREATE2 hashes the
     /// deployer's address, so the caller must mine against whoever really sends the create:
     /// the test contract under `forge test`, but `Addresses.CREATE2_PROXY` inside a
-    /// broadcast, where forge routes `new X{salt: ...}` through the canonical
-    /// deterministic-deployment proxy (`HookMiner.sol:19`; driven against the real proxy in
+    /// broadcast, where `ssammHookViaProxy` sends the create through the canonical
+    /// deterministic-deployment proxy (driven against the real proxy in
     /// `test/SsammHook.t.sol:test_constructor_deploysThroughTheCanonicalCreate2Proxy`). Get
     /// it wrong and the hook deploys at an address whose bits are not its permissions, which
     /// `BaseHook`'s constructor refuses outright — loudly, rather than silently.
@@ -800,10 +768,118 @@ library Deploy {
         return new SSAMMHook{salt: salt}(IPoolManager(_poolManager()), a);
     }
 
+    /// @notice Deploys the ssAMM hook through `Addresses.CREATE2_PROXY` at a salt mined against it.
+    /// @dev The broadcast path. It calls the proxy directly because forge 1.8.1 records a salted
+    /// `new` in a broadcast as a plain CREATE from the signer: the salt is lost and the hook lands
+    /// off its mined address (`HookAddressNotValid`). The proxy takes the salt, then the initcode,
+    /// and returns the new address.
+    function ssammHookViaProxy(uint256 a, bytes32 salt) internal returns (SSAMMHook) {
+        bytes memory initcode = abi.encodePacked(type(SSAMMHook).creationCode, abi.encode(_poolManager(), a));
+        (bool ok, bytes memory ret) = Addresses.CREATE2_PROXY.call(abi.encodePacked(salt, initcode));
+        require(ok && ret.length == 20, "create2 proxy");
+        return SSAMMHook(address(bytes20(ret)));
+    }
+
     /// @dev The PoolManager a hook binds, refused on a chain with none: a hook mined against
     /// the zero address would deploy clean and fail only at the pool's initialization.
     function _poolManager() private view returns (address pm) {
         pm = networkConfig(block.chainid).poolManager;
         require(pm != address(0), "poolmanager");
+    }
+
+    /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
+    /*                       Oracle deployment                    */
+    /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
+    /// @notice The governance seed `register-oracle` admits: genesis rate and guard. No request JSON.
+    function resolveZkOracle(string memory toml) internal view returns (ZkOracleParams memory p) {
+        p.currencyId = _currencyId(toml);
+        p.genesisRate = _tolerantUint(toml, ".zk_oracle.genesis_rate");
+        p.guard = DataTypes.OracleGuardParams({
+            bandBps: SafeCast.toUint64(_tolerantUint(toml, ".zk_oracle.band_bps")),
+            moveBudgetBps: SafeCast.toUint64(_tolerantUint(toml, ".zk_oracle.move_budget_bps")),
+            tauO: SafeCast.toUint64(_tolerantUint(toml, ".zk_oracle.tau_o")),
+            tauM: SafeCast.toUint64(_tolerantUint(toml, ".zk_oracle.tau_m")),
+            tauStale: SafeCast.toUint64(_tolerantUint(toml, ".zk_oracle.tau_stale"))
+        });
+    }
+
+    /// @notice The proof request `bind-proof-request` binds, from the currency file.
+    /// @dev The verifier is this chain's official Reclaim deployment; the prefix and request are the
+    /// currency file's. The request is checked here, before broadcast, because `OracleZk` only
+    /// stores its hash.
+    function resolveProofRequest(string memory toml)
+        internal
+        view
+        returns (bytes32 currencyId, DataTypes.RateProofRequestParams memory request)
+    {
+        currencyId = _currencyId(toml);
+        request.verifier = Addresses.reclaimVerifier();
+        request.trustedUrlPrefix = toml.readString(".zk_oracle.trusted_url_prefix");
+        require(ReclaimProofUtils.validUrlPrefix(request.trustedUrlPrefix), "trusted_url_prefix");
+        string memory parameters = toml.readString(".zk_oracle.request_parameters");
+        // Every shipped file leaves it empty until the feeder exists; say so by name.
+        require(bytes(parameters).length != 0, "request_parameters empty");
+        require(
+            ReclaimProofUtils.startsWith(
+                ReclaimProofUtils.extractTopLevelStringField(parameters, "url"), request.trustedUrlPrefix
+            ),
+            "request url"
+        );
+        // POST is as safe as GET here: the bound hash covers the method and the body too.
+        bytes32 method = keccak256(bytes(ReclaimProofUtils.extractTopLevelStringField(parameters, "method")));
+        require(method == keccak256("GET") || method == keccak256("POST"), "request method");
+        require(ReclaimProofUtils.hasRateExtraction(parameters), "rate extraction");
+        request.parametersHash = keccak256(bytes(parameters));
+    }
+
+    function _currencyId(string memory toml) private pure returns (bytes32) {
+        string memory currencyName = toml.readString(".currency.currency_name");
+        require(bytes(currencyName).length != 0, "currency_name");
+        return keccak256(bytes(currencyName));
+    }
+
+    /// @notice The chain's one OracleGate. Its constructor deploys the chain's one OracleZk.
+    /// @dev `governance_` is the `VifiGovernance` the gate asks on every Curator call. The
+    /// constructor refuses a codeless one by name (`Oracle__InvalidDependency`), so this does not.
+    function oracleGate(address governance_) internal returns (OracleGate) {
+        return new OracleGate(governance_);
+    }
+
+    /// @notice The Curator's `registerCurrency` call admitting one currency at its genesis rate.
+    function registerOracle(OracleGate gate, ZkOracleParams memory p) internal {
+        gate.registerCurrency(p.currencyId, p.genesisRate, p.guard);
+    }
+
+    /// @notice The Curator's one-shot `bindProofRequest` call. Later prints must carry a proof from it.
+    function bindProofRequest(OracleGate gate, bytes32 currencyId, DataTypes.RateProofRequestParams memory request)
+        internal
+    {
+        gate.bindProofRequest(currencyId, request);
+    }
+
+    /// @dev Admin binds currency admission, source binding, and every guard setter to the Curator,
+    /// once per chain.
+    function bindOracleGate(VifiGovernance gov, address gate) internal {
+        bytes4[] memory curated = new bytes4[](8);
+        curated[0] = IOracleGate.registerCurrency.selector;
+        curated[1] = IOracleGate.bindProofRequest.selector;
+        curated[2] = IOracleGate.setGuard.selector;
+        curated[3] = IOracleGate.setBandBps.selector;
+        curated[4] = IOracleGate.setMoveBudgetBps.selector;
+        curated[5] = IOracleGate.setTauO.selector;
+        curated[6] = IOracleGate.setTauM.selector;
+        curated[7] = IOracleGate.setTauStale.selector;
+        gov.setTargetFunctionRole(gate, curated, gov.CURATOR_ROLE());
+    }
+
+    /// @dev A currency may be created only against a gate that has admitted it, is fresh, and has
+    /// its proof request bound. The factory refuses each too; this names the step to run.
+    function currencyRateSource(string memory toml, address supplied) internal view returns (IRateSource source) {
+        require(supplied.code.length != 0, "rate source");
+        bytes32 id = _currencyId(toml);
+        require(IRateSource(supplied).rate(id) != 0, "oracle registration");
+        require(!IRateSource(supplied).isStale(id), "oracle stale at admission");
+        require(IOracleGate(supplied).isBound(id), "oracle proof request unbound");
+        return IRateSource(supplied);
     }
 }

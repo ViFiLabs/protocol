@@ -10,7 +10,6 @@ import {SusdsAdapter} from "src/SusdsAdapter.sol";
 import {BaseAYCAdapter} from "src/BaseAYCAdapter.sol";
 import {ViFiFactory} from "src/ViFiFactory.sol";
 import {SSAMMHook} from "src/SSAMMHook.sol";
-import {ChainlinkRateSource} from "src/ChainlinkRateSource.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
 import {IPoolManager} from "v4-core/src/interfaces/IPoolManager.sol";
@@ -66,8 +65,7 @@ contract AycTest is ForkFixture {
     uint256 internal constant PROVISION_2 = 30_000e6;
     uint256 internal constant MINT_IN_2 = 4_000e6;
 
-    // I_R at the pinned block, derived off-chain from the feed's raw answer exactly as
-    // `Mint.t.sol` and `Genesis.t.sol` derive it: O_R = 1e26 / 75018, I_R = O_R / 20.
+    // I_R is 5% of the fixture gate genesis rate.
     uint256 internal constant PREMIUM = 66650670505745287797;
 
     uint256 internal constant SSAMM_A = 1_000;
@@ -77,7 +75,7 @@ contract AycTest is ForkFixture {
 
     function setUp() public override {
         super.setUp();
-        rateSource = address(new ChainlinkRateSource(Addresses.NGN_USD_FEED, ORACLE_MAX_AGE));
+        rateSource = _gateFor("NGN");
         meta = _deployCore();
         // `lp` stands in for the Task-9 float strategy, as `Genesis.t.sol` binds it.
         meta.setFloatStrategy(lp);
@@ -110,20 +108,20 @@ contract AycTest is ForkFixture {
     /// @dev One mined hook per currency: `BaseCustomCurve` binds a single `PoolKey`, so the
     /// second currency here cannot reuse the first's. `hook` keeps the most recent, which is
     /// all this suite ever reads it for.
-    function _createCurrency(string memory code, uint256 provision) internal returns (bytes32) {
-        return _createCurrency(code, provision, GAMMA);
+    function _createCurrency(string memory currencyName, uint256 provision) internal returns (bytes32) {
+        return _createCurrency(currencyName, provision, GAMMA);
     }
 
     /// @dev Fee-bearing variant. The two-term/four-term `E_U` split below is invisible at
     /// `GAMMA = 0`, so a test that can tell them apart needs a currency that actually accrues
     /// `Q_U`/`B_U`.
-    function _createCurrency(string memory code, uint256 provision, uint256 gamma_) internal returns (bytes32) {
+    function _createCurrency(string memory currencyName, uint256 provision, uint256 gamma_) internal returns (bytes32) {
         hook = _deployHookFor(SSAMM_A);
         return factory.createCurrency(
             ViFiFactory.CurrencyParams({
-                code: code,
+                currencyName: currencyName,
                 rwaFiat: Addresses.CNGN,
-                rateSource: rateSource,
+                rateSource: _rateSourceFor(currencyName, rateSource),
                 issuer: issuer,
                 provision: provision,
                 premium: PREMIUM,
