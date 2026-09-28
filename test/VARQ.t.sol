@@ -237,6 +237,18 @@ contract VARQTest is ForkFixture {
         core.contraction(id, -int256(ftIn), alice, "");
     }
 
+    /// @dev Finding 2 of the PR #226 audit: `type(int256).min` has no negation, and reverts by name
+    /// rather than with `Panic(0x11)`.
+    function test_expansion_int256MinReverts() public {
+        vm.expectRevert(VARQLib.AmountSpecifiedOutOfRange.selector);
+        caller.expand(id, type(int256).min, alice);
+    }
+
+    function test_contraction_int256MinReverts() public {
+        vm.expectRevert(VARQLib.AmountSpecifiedOutOfRange.selector);
+        caller.contract_(id, type(int256).min, alice);
+    }
+
     function test_expansion_shortPaymentReverts() public {
         shortCaller.setShortBy(1);
         vm.expectRevert(abi.encodeWithSelector(MetaVifi.UnderPaid.selector, Addresses.USDC, 1_000e6 - 1, 1_000e6));

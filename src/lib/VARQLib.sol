@@ -39,6 +39,9 @@ library VARQLib {
     /// @notice A swap asked for an exact output (`amountSpecified > 0`), which is not built yet
     /// (D106). Exact-in (`amountSpecified < 0`) is the one mode the core runs.
     error ExactOutNotImplemented();
+    /// @notice `amountSpecified` was `type(int256).min`, whose size has no `int256` negation, so
+    /// it cannot be read as an exact-in amount.
+    error AmountSpecifiedOutOfRange();
 
     /// @notice Exact-in: sells `rIn` of the currency's RT on the vpAMM for FT. Canon's P1 swap leg,
     /// `Delta^swap_F = Y_F * Delta_R / (X_R + Delta_R)`.
@@ -140,9 +143,7 @@ library VARQLib {
         bytes32 id,
         int256 amountSpecified
     ) external returns (uint256 filled, uint256 otcFt, uint256 rest) {
-        if (amountSpecified > 0) revert ExactOutNotImplemented();
-        // forge-lint: disable-next-line(unsafe-typecast) , amountSpecified is negative here, so -amountSpecified is positive
-        uint256 usdcIn = uint256(-amountSpecified);
+        uint256 usdcIn = _exactIn(amountSpecified);
         (filled, otcFt) = OtcLib.tryForward(otcOf, rentPerShare, currencies, id, usdcIn);
         rest = usdcIn - filled;
     }
@@ -164,9 +165,7 @@ library VARQLib {
         bytes calldata data
     ) external returns (uint256 ftIn, uint256 usdcOut) {
         if (amountSpecified == 0) revert MetaVifi.ZeroAmount();
-        if (amountSpecified > 0) revert ExactOutNotImplemented();
-        // forge-lint: disable-next-line(unsafe-typecast) , amountSpecified is negative here, so -amountSpecified is positive
-        ftIn = uint256(-amountSpecified);
+        ftIn = _exactIn(amountSpecified);
         usdcOut = _contractionExactIn(otcOf, rentPerShare, currencies, poolManager, id, ftIn, data);
     }
 
@@ -244,6 +243,16 @@ library VARQLib {
         c.qU += alphaShare; // Q_U' = Q_U + alpha*Delta_U*gamma
         c.bU += betaShare; // B_U' = B_U + beta*Delta_U*gamma
         CoreLib.accrueRent(rentPerShare, id, betaShare, liveShares); // and the same dollars, per unit of S_G
+    }
+
+    /// @dev The exact-in size of a nonzero `amountSpecified`. It refuses exact-out (D106) and
+    /// `type(int256).min`, whose negation would overflow into `Panic(0x11)` (PR #226 audit,
+    /// finding 2).
+    function _exactIn(int256 amountSpecified) private pure returns (uint256) {
+        if (amountSpecified > 0) revert ExactOutNotImplemented();
+        if (amountSpecified == type(int256).min) revert AmountSpecifiedOutOfRange();
+        // forge-lint: disable-next-line(unsafe-typecast) , amountSpecified is negative and above type(int256).min here, so -amountSpecified is positive
+        return uint256(-amountSpecified);
     }
 
     /// @dev Pays `amount` of `token` from the core into the PoolManager: v4's sync, transfer,
