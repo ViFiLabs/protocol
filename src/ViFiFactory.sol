@@ -247,7 +247,8 @@ contract ViFiFactory {
     /// @dev `alphaBps` IS DELIBERATELY NOT CONSTRAINED FURTHER, and in particular `alpha = 0`
     /// (all rent) and `alpha = 1` (all vault income) are both legal. Canon fixes no value —
     /// it is the tunable dial between the two claimants — and `alpha = 1` is the value canon's
-    /// own domain guard collapses to whenever `S_G = 0` (`:546`), so it cannot be an error.
+    /// own domain guard collapses to whenever no Guarantor share is live (`:548`), so it cannot be
+    /// an error.
     /// @dev `p.ssammHook` is checked here, in the requirements step, and not left to
     /// `_openssAMM` — the hook is free caller input, and the whole
     /// safety of taking it from the caller rests on this one line. See
@@ -332,7 +333,7 @@ contract ViFiFactory {
     /// @notice The genesis seed of the currency's STABLE leg (D116): the Issuer's `W_F` and the
     /// rwaFiat that pairs it 1:1 by value, in the rwaFiat's own decimals. `VifiKeeper.createCurrency`
     /// reads it inside the lock that registered the currency and deposits both into the ssAMM for
-    /// the Issuer's genesis Guarantor shares, so `S_G > 0` from birth (`core-maths.md:532`).
+    /// the Issuer's genesis Guarantor shares, so `S_G > 0` from birth (`core-maths.md:534`).
     /// @dev `W_F` is reconstructed from the registered params and the `O_R` the registry recorded at
     /// genesis, not from the live one: it is the number `registerCurrency` minted and kept, and a
     /// live re-derivation would ask for a different one once the oracle moved.

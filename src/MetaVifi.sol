@@ -1896,7 +1896,7 @@ contract MetaVifi is IMetaVifi {
     /// @dev `W_F` STAYS ON THIS CONTRACT (D116). `VifiKeeper.createCurrency` deposits it into the
     /// ssAMM, paired with the Issuer's rwaFiat, through `addLiquidity` in the same lock, so the
     /// Issuer holds genesis Guarantor shares rather than loose fiat and `S_G > 0` from birth
-    /// (`core-maths.md:532`). It is neither `Y_F` nor `Z_F`, so the books below are unchanged.
+    /// (`core-maths.md:534`). It is neither `Y_F` nor `Z_F`, so the books below are unchanged.
     /// @dev Gated on the bound `ViFiFactory` alone. Construction is the factory's;
     /// custody, the float and the registry are this contract's, and this is the seam
     /// between them — which is why the money moves here and nowhere else.
@@ -2432,7 +2432,7 @@ contract MetaVifi is IMetaVifi {
     /// the hook's pending balance and moves `shares` out of `S_G`, which starts `tau`. Returns when
     /// the pending shares unlock.
     /// @dev IT ADMITS ONLY `KEEPER_ROLE`, and the keeper names its own caller as `owner`, so only a
-    /// Guarantor can start their own exit. Exit is a right (`:536`): no pause or lifecycle gate.
+    /// Guarantor can start their own exit. Exit is a right (`:538`): no pause or lifecycle gate.
     /// @param id The currency whose G-book the shares are in.
     /// @param owner The Guarantor leaving.
     /// @param shares The active shares to move to pending.

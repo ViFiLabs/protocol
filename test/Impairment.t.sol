@@ -557,8 +557,8 @@ contract ImpairmentTest is ForkFixture {
     /// `HUB_PUSH` gives them the same `H_U`. A spread `∝ E_U` and a spread `∝ H_U` therefore
     /// disagree, and the proportionality test can tell which one the contract implements.
     /// @dev THE GUARANTOR BOOK IS SEEDED BEFORE THE FEE-BEARING ENTRIES, BY `createCurrency` ITSELF
-    /// (D116). `_splitFee` folds `beta` into `alpha` while `totalShares() == 0`, which is canon's
-    /// own domain guard, "defined only for `S_G > 0`" (`:546`), so an empty book would send
+    /// (D116). `_splitFee` folds `beta` into `alpha` while no Guarantor share is live, which is
+    /// canon's own domain guard, "defined only for `S_G > 0`" (`:548`), so an empty book would send
     /// the WHOLE fee to `Q_U` and leave `B_U` empty no matter what `alphaBps` says. The seed at
     /// birth is what gives the "B_U untouched" assertions something to be untouched.
     function _fixtureWithEveryStageFunded() internal returns (bytes32 a, bytes32 b) {

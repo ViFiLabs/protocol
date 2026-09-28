@@ -17,7 +17,7 @@ import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
 /// purpose and the second half of this file is what makes that falsifiable.
 /// @dev THE SPLIT NEEDS A REAL `S_G`, AND EVERY CURRENCY HAS ONE FROM BIRTH. `beta`'s domain guard
 /// is "defined only for `S_G > 0`: with no active shares the PFP is empty and `beta` folds to
-/// `alpha`" (`:546`). `VifiKeeper.createCurrency` seeds the Issuer's genesis book in the
+/// `alpha`" (`:548`). `VifiKeeper.createCurrency` seeds the Issuer's genesis book in the
 /// registering lock (D116), so `totalShares` never returns to zero; the fold is reached instead
 /// when every Guarantor has requested out, leaving only the hook's unowned `MINIMUM_LIQUIDITY` row.
 /// @dev ENTRIES GO THROUGH `expansion` DIRECTLY RATHER THAN THROUGH `router.usdcToFiat`. The fee
@@ -37,7 +37,7 @@ contract FeesTest is RouteTest {
     uint256 internal constant ALPHA_60PCT = 6_000;
 
     /// @dev The whole fee to one claimant or the other. `ALL_ALPHA` is also the value canon's
-    /// domain guard collapses to when `S_G = 0` (`:546`).
+    /// domain guard collapses to when no Guarantor share is live (`:548`).
     uint256 internal constant ALL_ALPHA = 10_000;
     uint256 internal constant ALL_BETA = 0;
 
@@ -181,7 +181,7 @@ contract FeesTest is RouteTest {
     }
 
     /// @dev One exit arm on a fresh currency, seeded at birth (D116), so `beta` has a claimant
-    /// (`S_G > 0`, `:546`).
+    /// (`S_G > 0`, `:548`).
     function _runExitArm(uint256 gamma, uint256 alphaBps, uint256 usdcIn) internal returns (ExitArm memory arm) {
         bytes32 id = _createFeeNgn("NGN", gamma, alphaBps);
         arm = _runExit(id, usdcIn);
@@ -196,7 +196,7 @@ contract FeesTest is RouteTest {
     /// `B_U' = B_U + beta*Delta^in_U*gamma`, with `Delta_U = Delta^in_U(1-gamma)` driving the
     /// mint (`core-maths.md:303`).
     /// @dev SEEDED FIRST, AND THE `S_G > 0` ASSERTION IS WHAT MAKES THE SPLIT MEANINGFUL. With
-    /// an empty Guarantor book `beta` folds to `alpha` (`:546`) and `B_U` would be zero however
+    /// an empty Guarantor book `beta` folds to `alpha` (`:548`) and `B_U` would be zero however
     /// `alphaBps` was set -- so without that line this test would pass against a contract that
     /// had no split at all.
     /// @dev Production change this catches: booking the fee on the NET rather than the gross
@@ -319,8 +319,8 @@ contract FeesTest is RouteTest {
     /// `lambda` above par the liability handed out exceeds the dollars taken in and the L-book
     /// falls. `Expansion.t.sol` measures the same quantity from the other side. What this test
     /// reads is the GAP between two arms that share every one of those terms.
-    /// @dev BOTH ARMS ARE SEEDED, WHICH IS LOAD-BEARING RATHER THAN TIDY. At `S_G = 0` canon's
-    /// domain guard folds `beta` into `alpha` (`:546`), so the `ALL_BETA` arm would book its fee
+    /// @dev BOTH ARMS ARE SEEDED, WHICH IS LOAD-BEARING RATHER THAN TIDY. With no live share canon's
+    /// domain guard folds `beta` into `alpha` (`:548`), so the `ALL_BETA` arm would book its fee
     /// to `Q_U` after all, both arms would move identically, and this test would fail for a
     /// reason that has nothing to do with `navL`. The `sG` assertions are what pin that.
     function test_fees_navLTakesTheAlphaShareAndNotTheBetaShare() public {
@@ -364,7 +364,7 @@ contract FeesTest is RouteTest {
         assertEq(h.totalShares(), h.MINIMUM_LIQUIDITY(), "only the locked row is left in S_G");
     }
 
-    /// @notice Canon's own domain guard (`core-maths.md:546`): the rent's reward-per-share
+    /// @notice Canon's own domain guard (`core-maths.md:548`): the rent's reward-per-share
     /// accounting is "defined only for `S_G > 0`: with no active shares the PFP is empty and
     /// `beta` folds to `alpha`". A currency whose every Guarantor has requested out books the
     /// WHOLE fee to `Q_U`, at an `alphaBps` that would otherwise send 40% of it to `B_U`.
@@ -568,7 +568,8 @@ contract FeesTest is RouteTest {
 
     /// @notice And the boundary is inclusive on both parameters: `gamma` AT canon's 5% ceiling
     /// and `alpha = 1` are legal values, not merely unrejected ones. `alpha = 1` is what canon's
-    /// own domain guard collapses to when `S_G = 0` (`:546`), so it could not be an error.
+    /// own domain guard collapses to when no Guarantor share is live (`:548`), so it could not be
+    /// an error.
     /// @dev THE FEE ARM MOVED FROM `gamma = 1` TO `gamma = gamma_max` WITH D78, and the change is
     /// a tightening of policy rather than a correction: `gamma = 1` was legal under the old
     /// ARITHMETIC bound because the degenerate end is useless rather than broken. G-48 makes 5%
@@ -681,7 +682,7 @@ contract FeesTest is RouteTest {
     }
 
     /// @notice Canon's domain guard applies to P2's row as much as to P1's: with no active shares
-    /// the PFP is empty and `beta` folds to `alpha` (`core-maths.md:546`), so an exit from a
+    /// the PFP is empty and `beta` folds to `alpha` (`core-maths.md:548`), so an exit from a
     /// currency whose every Guarantor has requested out books the WHOLE skim to `Q_U`.
     /// @dev THE POINT IS THAT `contraction` REUSES `_splitFee` RATHER THAN RE-DERIVING THE
     /// SPLIT. A second splitter on the exit path could pass every other test in this file and

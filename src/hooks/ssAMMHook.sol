@@ -454,7 +454,7 @@ contract ssAMMHook is BaseCustomCurve {
     /// @notice Canon's Guarantor cooldown (`core-maths.md:514`): settles the owner's rent, moves
     /// `sharesOut` of their shares out of `S_G` into their pending balance and starts `tau`.
     /// @dev The shares leave `totalShares` here, so they stop earning rent at once and the rent per
-    /// remaining share rises (canon's backfill incentive, `:538`). They stay in the pool's supply
+    /// remaining share rises (canon's backfill incentive, `:539`). They stay in the pool's supply
     /// through `totalPending`, so they keep owning their slice of the reserves, and whatever the
     /// pool earns meanwhile, until `removeLiquidity` pays them out.
     /// @dev A second request adds to the pending balance and restarts `tau` for all of it, so a

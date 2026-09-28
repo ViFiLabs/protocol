@@ -33,8 +33,9 @@ contract MetaVifiFloatStrategy is BaseStrategy {
     /// @dev `navL()` books the L-BOOK: the float, each currency's vpAMM position, and both
     /// of its parked books. A genesis converts float into three claims and navL keeps two
     /// of them -- the position and the `Z_F` parked on the core, which is fiat nobody
-    /// outside the protocol has a claim on. The third, the `W_F` handed to the Issuer, is
-    /// canon's `NAV_U` and is not vault equity, so `createCurrency` still books a loss
+    /// outside the protocol has a claim on. The third, the `W_F` that seeds the ssAMM for the
+    /// Issuer's genesis shares (D116), is canon's `NAV_U` and is not vault equity, so
+    /// `createCurrency` still books a loss
     /// here, and that loss is now exactly `V_F(W_F)` -- a tenth of the provision, in
     /// dollars. `test_report_marksTheStrategyAtCoreNav` measures it.
     /// @dev What is still NOT in the report is the G-book: `S_G` is the Issuer's row on the

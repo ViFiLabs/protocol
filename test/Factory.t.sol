@@ -1083,7 +1083,8 @@ contract FactoryTest is ForkFixture {
     }
 
     /// @dev Construction is a configuration act, not a public one — it draws real
-    /// USDC out of the float and hands `W_F` to an address of the caller's choosing.
+    /// USDC out of the float and seeds the ssAMM with `W_F` for genesis shares owned by an
+    /// Issuer of the caller's choosing (D116).
     function test_createCurrency_revertsForAnUnappointedCaller() public {
         ssAMMHook h = _deployHookFor(SSAMM_A);
         vm.prank(issuer);

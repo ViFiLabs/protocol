@@ -100,7 +100,7 @@ contract VifiKeeper is IUnlockCallback {
 
     /// @notice Canon's admission: registers a currency through the factory and seeds its ssAMM
     /// inside one lock, so the core can mint its vpAMM position directly and `S_G > 0` from birth
-    /// (D116, `core-maths.md:532`). Curator-gated.
+    /// (D116, `core-maths.md:534`). Curator-gated.
     /// @dev THE ISSUER FUNDS THE rwaFiat LEG AND MUST HAVE APPROVED THIS CONTRACT FOR IT. The amount
     /// is `ViFiFactory.seedAmounts`, which reads the hook's frozen decimal scale, so it is known
     /// only once `createCurrency` has initialized the pool: the pull runs inside the lock, after
@@ -191,7 +191,7 @@ contract VifiKeeper is IUnlockCallback {
 
     /// @notice Canon's release (`core-maths.md:515`): pays the caller the pro-rata slice of both
     /// ssAMM reserves their pending shares own, after `tau`. The hook pays the caller directly.
-    /// Permissionless: exit is a right, never a permission (`:536`).
+    /// Permissionless: exit is a right, never a permission (`:538`).
     /// @return ftOut The FT paid, WAD.
     /// @return fiatOut The rwaFiat paid.
     function removeLiquidity(bytes32 id, uint256 minFt, uint256 minFiat)

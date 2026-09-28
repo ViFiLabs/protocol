@@ -18,7 +18,7 @@ import {Currency as V4Currency} from "v4-core/src/types/Currency.sol";
 /// @notice The Guarantor book's liquidity doors (D115-D118): VifiKeeper is the only way in, the
 /// owner is the keeper's caller, the ssAMM hook never unlocks, and exit is canon's two steps,
 /// cooldown then release after `tau` (`core-maths.md:514-515`). Plus the genesis seed (D116):
-/// `createCurrency` seeds the book through the same add path, so `S_G > 0` from birth (`:532`).
+/// `createCurrency` seeds the book through the same add path, so `S_G > 0` from birth (`:534`).
 /// @dev The currency charges a fee with a Guarantor share (`gamma = 1%`, `alpha = 50%`), so rent
 /// really accrues and the cooldown's "rent stops at once" is a measured claim, not a vacuous one.
 contract ssAMMLiquidityTest is ForkFixture {
@@ -419,7 +419,7 @@ contract ssAMMLiquidityTest is ForkFixture {
         bytes32 ghs = keeper.createCurrency(_params("GHS", _deployHookFor(SSAMM_A)));
         ssAMMHook hook = _ssamm(ghs);
         (uint256 wF, uint256 rwaAmount) = factory.seedAmounts(ghs);
-        assertGt(hook.totalShares(), 0, "S_G > 0 from birth (core-maths:532)");
+        assertGt(hook.totalShares(), 0, "S_G > 0 from birth (core-maths:534)");
         assertGt(hook.shares(issuer), 0, "the issuer owns the genesis shares");
         assertEq(hook.shares(issuer), hook.totalShares() - hook.MINIMUM_LIQUIDITY(), "all of them");
         assertEq(core.currency(ghs).ft.balanceOf(issuer), 0, "W_F went to the pool, not the issuer");

@@ -246,8 +246,9 @@ contract FloatStrategyTest is ForkFixture {
     }
 
     /// @dev The report is `navL()`, whatever `navL()` says. A construction is NOT
-    /// value-conserving against the float the way `seedvpAMM` was: Definition 10 hands
-    /// `W_F` to the Issuer, and that leg is canon's `NAV_U` -- a liability to whoever holds
+    /// value-conserving against the float the way `seedvpAMM` was: Definition 10 mints
+    /// `W_F`, which seeds the ssAMM for the Issuer's genesis shares (D116), and that leg is
+    /// canon's `NAV_U` -- a liability to whoever holds
     /// the currency, not vault equity -- so `navL()` does not count it and it shows up here
     /// as reported loss.
     ///
@@ -312,7 +313,8 @@ contract FloatStrategyTest is ForkFixture {
     ///
     /// Genesis converts each `X_R` of float into three claims and `navL()` books two of
     /// them: `X_R = NAV_LP(id) + V_F(Z_F) + V_F(W_F)`, the marked position, the `Z_F` fiat
-    /// parked on the core, and the `W_F` handed to the Issuer. Only the last is outside the
+    /// parked on the core, and the `W_F` seeding the Issuer's genesis shares (D116). Only the
+    /// last is outside the
     /// L-book -- it is core-maths' `NAV_U`, owed to whoever holds the currency -- so the
     /// loss over two constructions is the two Issuer legs and nothing else.
     function test_report_booksEveryRegisteredCurrency() public {

@@ -100,12 +100,12 @@ initialized the hook's pool, which is the factory inside `createCurrency`.
 `VifiKeeper.createCurrency` registers the currency and, in the same lock, calls the ordinary
 `MetaVifi.addLiquidity` with the issuer as owner: W_F comes from the core (minted at registration
 and held, not sent to the issuer) and the cNGN leg from the issuer, who approves VifiKeeper
-beforehand. S_G > 0 from birth (canon core-maths `:532`).
+beforehand. S_G > 0 from birth (canon core-maths `:534`).
 
 **D117 — The commitment lock is canon's τ, per currency.** Exit is two steps:
 `requestRemoveLiquidity` settles rent, moves shares out of S_G (rent stops) into a pending balance
 that still owns reserves, and sets `unlockAt = now + τ`; `removeLiquidity` pays the pending shares'
-pro-rata reserves after τ (canon core-maths `:514-515`, `:536`). τ is `[currency.ssamm]
+pro-rata reserves after τ (canon core-maths `:514-515`, `:538`). τ is `[currency.ssamm]
 commitment_lock` in `config/<ccy>.config.toml`, in seconds, an immutable ssAMMHook constructor
 argument like `amplification`. The factory refuses a hook whose τ is under 1 day. `claimBook`
 (after termination) takes active and pending shares at once, with no τ.
