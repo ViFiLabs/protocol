@@ -8,7 +8,7 @@ import {ViFiFactory} from "src/ViFiFactory.sol";
 import {VifiKeeper} from "src/VifiKeeper.sol";
 import {GenesisMath} from "src/math/GenesisMath.sol";
 import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
-import {ssAMMHook} from "src/hooks/ssAMMHook.sol";
+import {ssAMMHook, SSAMM_MINIMUM_LIQUIDITY} from "src/hooks/ssAMMHook.sol";
 import {IRateSource} from "src/interfaces/IRateSource.sol";
 import {DataTypes} from "src/utils/DataTypes.sol";
 import {Errors} from "src/utils/Errors.sol";
@@ -1296,9 +1296,9 @@ contract FactoryTest is ForkFixture {
         // Sharper than `sG > 0` alone: nothing else has deposited into this pool, so no
         // spendable holder other than the Issuer can hold any of the genesis claim, so an
         // implementation that credited the core or the keeper, or split the claim, fails here.
-        // The one gap is the `MINIMUM_LIQUIDITY` lock on `address(0)`, which is not a third
+        // The one gap is the `SSAMM_MINIMUM_LIQUIDITY` lock on `address(0)`, which is not a third
         // party (nothing can ever call as the zero address), so it is subtracted out.
-        assertEq(sG, hook.totalShares() - hook.MINIMUM_LIQUIDITY(), "the Issuer holds the whole spendable G-book");
+        assertEq(sG, hook.totalShares() - SSAMM_MINIMUM_LIQUIDITY, "the Issuer holds the whole spendable G-book");
 
         (uint256 r0, uint256 r1) = hook.reserves();
         (uint256 ftReserve, uint256 fiatReserve) =
@@ -1416,12 +1416,12 @@ contract FactoryTest is ForkFixture {
         assertEq(ftReserve, wF, "the whole W_F");
         assertEq(fiatReserve, wF, "an 18-dp counter leg pairs by UNITS: the fiat leg is W_F, not W_F/1e12");
         assertEq(IERC20(fiat18).balanceOf(issuer), 1e30 - wF, "and the Issuer paid exactly that");
-        // The MINIMUM_LIQUIDITY lock sits on address(0), not on any spendable holder, so it
+        // The SSAMM_MINIMUM_LIQUIDITY lock sits on address(0), not on any spendable holder, so it
         // is subtracted out here the same way as in the sibling genesis test above.
         ssAMMHook hook = _hookOf(id);
         assertEq(
             hook.shares(issuer),
-            hook.totalShares() - hook.MINIMUM_LIQUIDITY(),
+            hook.totalShares() - SSAMM_MINIMUM_LIQUIDITY,
             "and the Issuer holds the whole spendable G-book"
         );
         assertGt(hook.shares(issuer), 0, "S_G > 0 from birth in this ordering too");

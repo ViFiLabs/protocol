@@ -3,7 +3,7 @@ pragma solidity 0.8.30;
 
 import {RouteTest} from "./Route.t.sol";
 import {MetaVifi} from "src/MetaVifi.sol";
-import {ssAMMHook} from "src/hooks/ssAMMHook.sol";
+import {ssAMMHook, SSAMM_MINIMUM_LIQUIDITY} from "src/hooks/ssAMMHook.sol";
 import {ViFiFactory} from "src/ViFiFactory.sol";
 import {Addresses} from "src/utils/Addresses.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
@@ -19,7 +19,7 @@ import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
 /// is "defined only for `S_G > 0`: with no active shares the PFP is empty and `beta` folds to
 /// `alpha`" (`:548`). `VifiKeeper.createCurrency` seeds the Issuer's genesis book in the
 /// registering lock (D116), so `totalShares` never returns to zero; the fold is reached instead
-/// when every Guarantor has requested out, leaving only the hook's unowned `MINIMUM_LIQUIDITY` row.
+/// when every Guarantor has requested out, leaving only the hook's unowned `SSAMM_MINIMUM_LIQUIDITY` row.
 /// @dev ENTRIES GO THROUGH `expansion` DIRECTLY RATHER THAN THROUGH `router.usdcToFiat`. The fee
 /// is charged inside `MetaVifi`, before either leg is minted; the router's ssAMM hop happens
 /// afterwards and only changes what the user walks away holding. Driving the core entry point
@@ -354,14 +354,14 @@ contract FeesTest is RouteTest {
     /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
 
     /// @dev Every Guarantor out of `S_G`: the Issuer, the only holder of the genesis book, requests
-    /// its whole row out (D117), which leaves `totalShares` at the hook's `MINIMUM_LIQUIDITY` row
+    /// its whole row out (D117), which leaves `totalShares` at the hook's `SSAMM_MINIMUM_LIQUIDITY` row
     /// alone. That row belongs to nobody, so the PFP has no active shares.
     function _emptyTheBook(bytes32 id) internal {
         ssAMMHook h = ssAMMHook(address(meta.currency(id).ssammKey.hooks));
         uint256 held = h.shares(issuer);
         vm.prank(issuer);
         keeper.requestRemoveLiquidity(id, held);
-        assertEq(h.totalShares(), h.MINIMUM_LIQUIDITY(), "only the locked row is left in S_G");
+        assertEq(h.totalShares(), SSAMM_MINIMUM_LIQUIDITY, "only the locked row is left in S_G");
     }
 
     /// @notice Canon's own domain guard (`core-maths.md:548`): the rent's reward-per-share
@@ -369,7 +369,7 @@ contract FeesTest is RouteTest {
     /// `beta` folds to `alpha`". A currency whose every Guarantor has requested out books the
     /// WHOLE fee to `Q_U`, at an `alphaBps` that would otherwise send 40% of it to `B_U`.
     /// @dev EMPTY MEANS NO LIVE SHARE. Since D116 no book reaches `totalShares == 0`: the
-    /// `MINIMUM_LIQUIDITY` row at `address(0)` never leaves it. A fold keyed on `totalShares == 0`
+    /// `SSAMM_MINIMUM_LIQUIDITY` row at `address(0)` never leaves it. A fold keyed on `totalShares == 0`
     /// would send the whole beta share to that row, claimable by nobody, and it is this state that
     /// says so.
     /// @dev THE CONTRAST IS IN THE SAME TEST, AND WITHOUT IT THE FOLD IS UNFALSIFIABLE. A
@@ -392,7 +392,7 @@ contract FeesTest is RouteTest {
         assertEq(meta.rentIndex(empty), indexBefore, "and the accumulator did not move for the locked row");
 
         bytes32 live = _createFeeNgn("GHS", GAMMA_30BPS, ALPHA_60PCT);
-        assertGt(hook.totalShares(), hook.MINIMUM_LIQUIDITY(), "the second currency's Guarantor book is live");
+        assertGt(hook.totalShares(), SSAMM_MINIMUM_LIQUIDITY, "the second currency's Guarantor book is live");
         _expansion(live, FEE_IN, makeAddr("user"));
         MetaVifi.Currency memory seeded = meta.currency(live);
         assertEq(seeded.qU, Math.mulDiv(fee, ALPHA_60PCT, 10_000), "and there the split is honoured");
@@ -402,7 +402,7 @@ contract FeesTest is RouteTest {
 
     /// @notice The dead row takes no rent: a last Guarantor holding ONE live wei-share is paid the
     /// whole beta share of the next fee, and `B_U` is empty once they claim it.
-    /// @dev The accumulator divides by the live shares, `totalShares - MINIMUM_LIQUIDITY`, so the
+    /// @dev The accumulator divides by the live shares, `totalShares - SSAMM_MINIMUM_LIQUIDITY`, so the
     /// one live share earns all of it (canon's `a_B' = a_B + beta*U*gamma/S_G`, `core-maths.md:545`,
     /// with `S_G` the Guarantors' shares). The index moves by `beta * 1e12 * 1e18 / 1`, so the
     /// figure is exact rather than a rounding bound.
@@ -418,7 +418,7 @@ contract FeesTest is RouteTest {
         uint256 held = h.shares(issuer);
         vm.prank(issuer);
         keeper.requestRemoveLiquidity(id, held - 1);
-        assertEq(h.totalShares(), h.MINIMUM_LIQUIDITY() + 1, "one live wei-share beside the locked row");
+        assertEq(h.totalShares(), SSAMM_MINIMUM_LIQUIDITY + 1, "one live wei-share beside the locked row");
         uint256 owedBefore = h.claimableRent(issuer);
         uint256 bUBefore = meta.currency(id).bU;
 
@@ -700,7 +700,7 @@ contract FeesTest is RouteTest {
         assertEq(folded.qU, Math.mulDiv(folded.rBurned / 1e12, GAMMA_30BPS, 1e18), "and it is the whole skim");
 
         bytes32 live = _createFeeNgn("GHS", GAMMA_30BPS, ALPHA_60PCT);
-        assertGt(hook.totalShares(), hook.MINIMUM_LIQUIDITY(), "the second currency's Guarantor book is live");
+        assertGt(hook.totalShares(), SSAMM_MINIMUM_LIQUIDITY, "the second currency's Guarantor book is live");
         ExitArm memory seeded = _runExit(live, FEE_IN);
         assertGt(seeded.bU, 0, "so beta's share really is rent there");
         assertEq(seeded.qU, Math.mulDiv(seeded.qU + seeded.bU, ALPHA_60PCT, 10_000), "and the split is honoured");

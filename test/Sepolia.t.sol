@@ -13,7 +13,7 @@ import {PoolIdLibrary} from "v4-core/src/types/PoolId.sol";
 import {StateLibrary} from "v4-core/src/libraries/StateLibrary.sol";
 import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
 import {MetaVifiFloatStrategy} from "src/vault/MetaVifiFloatStrategy.sol";
-import {ssAMMHook} from "src/hooks/ssAMMHook.sol";
+import {ssAMMHook, SSAMM_MINIMUM_LIQUIDITY} from "src/hooks/ssAMMHook.sol";
 import {ViFiFactory} from "src/ViFiFactory.sol";
 import {VifiGovernance} from "src/VifiGovernance.sol";
 import {VifiKeeper} from "src/VifiKeeper.sol";
@@ -268,7 +268,7 @@ contract SepoliaDeploymentTest is Test {
         assertEq(c.ft.balanceOf(issuer), 0, "and it holds shares, not loose W_F");
 
         assertGt(hook.totalShares(), 0, "S_G > 0 from birth");
-        assertEq(hook.shares(address(0)), hook.MINIMUM_LIQUIDITY(), "the locked minimum is reserved");
+        assertEq(hook.shares(address(0)), SSAMM_MINIMUM_LIQUIDITY, "the locked minimum is reserved");
         assertEq(
             hook.shares(issuer) + hook.shares(address(0)),
             hook.totalShares(),

@@ -28,10 +28,20 @@ interface IRentIndex {
 // valid on a file-level variable (solc 6546), which is why this block is `//` rather than `///`.
 uint256 constant SSAMM_MIN_COMMITMENT_LOCK = 1 days;
 
-// The shares the ssAMM locks at `address(0)` on its first deposit; `ssAMMHook.MINIMUM_LIQUIDITY`
-// publishes it and documents why. File-level so `CoreLib.splitFee` can tell a book holding only
-// this unspendable row from one with an active Guarantor, reading the same declaration rather than
-// a copy of the number.
+// Shares permanently locked out of the pool's first deposit, sized on UniswapV2Pair's own
+// `MINIMUM_LIQUIDITY`. The one declaration: `ssAMMHook` and `CoreLib.splitFee` both read it, the
+// latter to count the live Guarantor shares (`totalShares` less this row). NatSpec is not valid on a
+// file-level variable (solc 6546), which is why this block is `//` rather than `///`.
+//
+// This is NOT a defence against the classic first-depositor donation/inflation attack -- that attack
+// works by moving the share PRICE, and this pool's price is read from its own reserve ledger, never
+// from a token or claim balance, so a bare donation cannot move it here. What this locks is
+// `totalShares` returning to exactly zero: without it, the sole holder right after genesis could
+// burn the entire supply and leave `supply == 0`, and the next `addLiquidity` would take the
+// `supply == 0` branch again, minting a fresh `D` as though the pool had never been funded -- i.e.
+// the pool becomes re-initializable. Locked to `address(0)` rather than to this contract, mirroring
+// UniswapV2Pair exactly: nothing can ever call `removeLiquidity` as the zero address, so the credit
+// is unspendable by construction rather than by a convention the hook would have to keep enforcing.
 uint256 constant SSAMM_MINIMUM_LIQUIDITY = 1000;
 
 /// @notice The ssAMM as a Uniswap v4 custom curve, derived
@@ -132,21 +142,6 @@ contract ssAMMHook is BaseCustomCurve {
     /// at 2 the whole suite is green. So 3 is one wei clear of the deepest walk any test
     /// drives, and `InvariantNotRestored` is unreached at it -- see `_solveReserve`.
     uint256 internal constant MAX_RESERVE_CORRECTION = 3;
-
-    /// @notice Shares permanently locked out of the pool's first deposit, sized on
-    /// UniswapV2Pair's own `MINIMUM_LIQUIDITY`.
-    /// @dev This is NOT a defence against the classic first-depositor donation/inflation
-    /// attack -- that attack works by moving the share PRICE, and this pool's price is read
-    /// from its own reserve ledger, never from a token or claim balance, so a bare donation
-    /// cannot move it here. What this locks is `totalShares` returning to exactly zero:
-    /// without it, the sole holder right after genesis could burn the entire supply and leave
-    /// `supply == 0`, and the next `addLiquidity` would take the `supply == 0` branch again,
-    /// minting a fresh `D` as though the pool had never been funded -- i.e. the pool becomes
-    /// re-initializable. Locked to `address(0)` rather than to this contract, mirroring
-    /// UniswapV2Pair exactly: nothing can ever call `removeLiquidity` as the zero address, so
-    /// the credit is unspendable by construction rather than by a convention this contract
-    /// would have to keep enforcing.
-    uint256 public constant MINIMUM_LIQUIDITY = SSAMM_MINIMUM_LIQUIDITY;
 
     /// @notice Canon's floor on the commitment lock `tau`, seconds: "default 7d, min 1d"
     /// (`core-maths.md:514`). `ViFiFactory` refuses a hook whose `commitmentLock` is under it.
@@ -277,8 +272,8 @@ contract ssAMMHook is BaseCustomCurve {
     /// `_modifyLiquidity` (which pulls both legs), then `_mint`. Effects that must not be
     /// observable as half-applied by a hostile leg's `transferFrom` therefore have to land
     /// before the pull, not after it.
-    /// @dev The first deposit is additionally short `MINIMUM_LIQUIDITY` (see the
-    /// constant's own NatSpec for what that does and does not defend against). `totalShares`
+    /// @dev The first deposit is additionally short `SSAMM_MINIMUM_LIQUIDITY` (see the
+    /// constant's own comment for what that does and does not defend against). `totalShares`
     /// still ends up at `dAfter` -- the lock is a split of the first mint, not a reduction of
     /// it.
     function _getAmountIn(AddLiquidityParams memory params)
@@ -298,8 +293,8 @@ contract ssAMMHook is BaseCustomCurve {
         // joiner a slice of the pending owners' reserves.
         uint256 supply = totalShares + totalPending;
         if (supply == 0) {
-            if (dAfter <= MINIMUM_LIQUIDITY) revert InsufficientInitialLiquidity();
-            sharesMinted = dAfter - MINIMUM_LIQUIDITY;
+            if (dAfter <= SSAMM_MINIMUM_LIQUIDITY) revert InsufficientInitialLiquidity();
+            sharesMinted = dAfter - SSAMM_MINIMUM_LIQUIDITY;
         } else {
             uint256 dBefore = ssAMMMath.d(_toWad(true, r0), _toWad(false, r1), a);
             // D is strictly increasing in both reserves, so `dAfter > dBefore` holds for any
@@ -337,8 +332,8 @@ contract ssAMMHook is BaseCustomCurve {
 
         uint256 supply = totalShares;
         if (supply == 0) {
-            shares[address(0)] = MINIMUM_LIQUIDITY;
-            supply = MINIMUM_LIQUIDITY;
+            shares[address(0)] = SSAMM_MINIMUM_LIQUIDITY;
+            supply = SSAMM_MINIMUM_LIQUIDITY;
         }
         totalShares = supply + sharesMinted;
         shares[to] += sharesMinted;

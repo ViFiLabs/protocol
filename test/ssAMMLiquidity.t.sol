@@ -4,7 +4,7 @@ pragma solidity 0.8.30;
 import {ForkFixture} from "./ForkFixture.sol";
 import {Addresses} from "src/utils/Addresses.sol";
 import {MetaVifi} from "src/MetaVifi.sol";
-import {ssAMMHook} from "src/hooks/ssAMMHook.sol";
+import {ssAMMHook, SSAMM_MINIMUM_LIQUIDITY} from "src/hooks/ssAMMHook.sol";
 import {ssAMMMath} from "src/math/ssAMMMath.sol";
 import {ViFiFactory} from "src/ViFiFactory.sol";
 import {ViFiRouter} from "src/ViFiRouter.sol";
@@ -421,7 +421,7 @@ contract ssAMMLiquidityTest is ForkFixture {
         (uint256 wF, uint256 rwaAmount) = factory.seedAmounts(ghs);
         assertGt(hook.totalShares(), 0, "S_G > 0 from birth (core-maths:534)");
         assertGt(hook.shares(issuer), 0, "the issuer owns the genesis shares");
-        assertEq(hook.shares(issuer), hook.totalShares() - hook.MINIMUM_LIQUIDITY(), "all of them");
+        assertEq(hook.shares(issuer), hook.totalShares() - SSAMM_MINIMUM_LIQUIDITY, "all of them");
         assertEq(core.currency(ghs).ft.balanceOf(issuer), 0, "W_F went to the pool, not the issuer");
         (uint256 r0, uint256 r1) = hook.reserves();
         (uint256 ftLeg, uint256 fiatLeg) = V4Currency.unwrap(core.currency(ghs).ssammKey.currency0)

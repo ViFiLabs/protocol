@@ -35,7 +35,7 @@ import {ViFiFactory} from "src/ViFiFactory.sol";
 /// from its own `beforeInitialize`, so `poolKey` answers "is this key the pool this hook
 /// prices" for every field of the key at once. Declared inline rather than by importing
 /// `ssAMMHook`, which pulls in the whole v4 hook stack.
-/// @dev `totalShares` IS CANON'S `S_G` PLUS THE HOOK'S UNOWNED `MINIMUM_LIQUIDITY` ROW, and it
+/// @dev `totalShares` IS CANON'S `S_G` PLUS THE HOOK'S UNOWNED `SSAMM_MINIMUM_LIQUIDITY` ROW, and it
 /// is read for the rent alone: less that row it is the live share count the accumulator divides
 /// by, and at zero live shares `beta`'s domain guard folds the WHOLE fee to `Q_U`, since canon
 /// defines the rent "only for `S_G > 0`: with no active shares the PFP is empty and `beta` folds
@@ -704,7 +704,7 @@ contract MetaVifi is IMetaVifi {
 
     /// @notice Canon's rent accumulator `a_B` for one currency (`core-maths.md:545`): beta-share
     /// fees per live Guarantor share (`S_G`: the hook's `totalShares` less its unowned
-    /// `MINIMUM_LIQUIDITY` row), scaled by 1e18. The per-holder halves of that formula -- the debt
+    /// `SSAMM_MINIMUM_LIQUIDITY` row), scaled by 1e18. The per-holder halves of that formula -- the debt
     /// `d_i` and the shares `g_i` -- live in `ssAMMHook`, which is where a share balance changes.
     /// @dev IT IS A MAPPING AND NOT A `Currency` FIELD (D82), like every other per-VFE addition.
     /// @dev WHY THE INDEX IS HERE AND THE DEBTS ARE NOT. Each write lands where that contract is
@@ -2901,8 +2901,8 @@ contract MetaVifi is IMetaVifi {
     /// "defined only for `S_G > 0`: with no active shares the PFP is empty and `beta` folds to
     /// `alpha`" (`:548`). Without the fold a book with no holder would accrue rent: `B_U` is claimed
     /// by `S_G` alone (`:686`), so those dollars would be claimable by nobody while still counting
-    /// against the escrow. The hook's `MINIMUM_LIQUIDITY` row at `address(0)` never leaves
-    /// `totalShares` and belongs to nobody, so the live count is `totalShares - MINIMUM_LIQUIDITY`,
+    /// against the escrow. The hook's `SSAMM_MINIMUM_LIQUIDITY` row at `address(0)` never leaves
+    /// `totalShares` and belongs to nobody, so the live count is `totalShares - SSAMM_MINIMUM_LIQUIDITY`,
     /// and it reaches zero once every Guarantor has requested out (D117).
     /// @dev IT READS THE HOOK NAMED BY THE ENTRY'S OWN `ssammKey`, and that address is not
     /// trusted input: `registerCurrency` refuses a key whose hook does not certify itself as
@@ -2938,7 +2938,7 @@ contract MetaVifi is IMetaVifi {
     /// accumulator never moved and every claim paid nothing. Widening the numerator to WAD dollars
     /// first buys the twelve digits that makes the ratio representable.
     /// @dev THE DEAD ROW IS NEVER IN THE DENOMINATOR. `totalShares` carries the 1000 wei-shares
-    /// `ssAMMHook._mint` locks at `address(0)` on the first deposit (its `MINIMUM_LIQUIDITY`), and
+    /// `ssAMMHook._mint` locks at `address(0)` on the first deposit (its `SSAMM_MINIMUM_LIQUIDITY`), and
     /// nobody can ever claim that row, so `CoreLib.splitFee` divides by the live shares alone and
     /// the live rows' claims sum to the whole beta-share. With the row in the denominator its
     /// slice, `1000 / S_G` of each accrual, would stay in `B_U` for good, and a last Guarantor

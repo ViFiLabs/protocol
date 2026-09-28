@@ -155,8 +155,8 @@ library CoreLib {
     /// @dev One source for the core's fee legs (`_mint`/`contraction`/the OTC fills, all through
     /// `MetaVifi._splitFee`) and for the OTC fills, whose delegatecalled body cannot call an
     /// `internal` on the core.
-    /// @dev `liveShares` IS `totalShares - MINIMUM_LIQUIDITY`, the shares some Guarantor holds. The
-    /// hook's `MINIMUM_LIQUIDITY` row at `address(0)` never leaves `totalShares` and belongs to
+    /// @dev `liveShares` IS `totalShares - SSAMM_MINIMUM_LIQUIDITY`, the shares some Guarantor holds. The
+    /// hook's `SSAMM_MINIMUM_LIQUIDITY` row at `address(0)` never leaves `totalShares` and belongs to
     /// nobody, so it is not a Guarantor and takes no rent: dividing by the whole `totalShares`
     /// would give that row `1000 / S_G` of every accrual, stranded in `B_U` for good, which is
     /// nearly all of it once the live rows are dust.

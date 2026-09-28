@@ -266,7 +266,7 @@ contract VifiKeeper is IUnlockCallback {
 
     /// @dev Registration, then the genesis seed, in the one lock `createCurrency` opened (D116).
     /// `minShares` is 1: the Issuer is the book's first depositor, so the deposit mints `D` less the
-    /// hook's `MINIMUM_LIQUIDITY` and no one can have priced ahead of it.
+    /// hook's `SSAMM_MINIMUM_LIQUIDITY` and no one can have priced ahead of it.
     function _createCurrency(ViFiFactory.CurrencyParams memory p) internal returns (bytes32 id) {
         id = factory.createCurrency(p);
         (uint256 wF, uint256 rwaAmount) = factory.seedAmounts(id);

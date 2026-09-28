@@ -1342,7 +1342,7 @@ contract TerminationTest is ForkFixture {
         uint256 issuerFiat = entry.ft.balanceOf(issuer);
         // What the two of them hold is everything CLAIMABLE. The remainder is the protocol's own
         // dust: the parked `Z_F` the touch's exercise floored, the wei the unwind left in the
-        // core's own balance, and the ssAMM slice owned by the hook's `MINIMUM_LIQUIDITY` row at
+        // core's own balance, and the ssAMM slice owned by the hook's `SSAMM_MINIMUM_LIQUIDITY` row at
         // `address(0)`. Nobody has a door onto any of it, so the collection ends there.
         assertGt(entry.ft.totalSupply(), fiat + issuerFiat, "not vacuous: the protocol holds dust of its own");
         assertLt(entry.ft.totalSupply() - (fiat + issuerFiat), 1e3, "and it really is dust, not a holder");
