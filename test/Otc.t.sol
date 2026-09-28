@@ -284,6 +284,20 @@ contract OtcTest is ForkFixture {
         assertGt(meta.currency(id).ft.totalSupply(), supplyBefore, "equality is not a fill: the normal path ran");
     }
 
+    /// @dev The premium is relative to a live O_R, so a stale rate is no trigger: the crossed forward
+    /// book stands aside and the normal path mints.
+    function test_expansion_fallsThroughOnAStaleRate() public {
+        meta.setOtcPremiumLimit(id, 1e21);
+        assertGt(_fmr(id), _pR(meta, id), "not vacuous: the trigger would fire on a live rate");
+        vm.mockCall(rateSource, abi.encodeWithSelector(IRateSource.isStale.selector), abi.encode(true));
+
+        uint256 zFBefore = meta.currency(id).zF;
+        uint256 supplyBefore = meta.currency(id).ft.totalSupply();
+        _asRouter(id, 1_000e6, user, true);
+        assertEq(meta.currency(id).zF, zFBefore, "the parked book is untouched");
+        assertGt(meta.currency(id).ft.totalSupply(), supplyBefore, "and the normal path minted");
+    }
+
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
     /*                    The reverse branch                      */
     /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
@@ -313,6 +327,23 @@ contract OtcTest is ForkFixture {
         assertEq(meta.currency(id).zF, zFBefore + fiatIn, "the parked book took the fiat");
         assertEq(meta.currency(id).hU, hUBefore - expectedUsd, "the Hub paid the gross");
         assertEq(meta.currency(id).ft.totalSupply(), supplyBefore, "the supply is unmoved");
+    }
+
+    /// @dev The mirror of the stale forward case: the crossed reverse book stands aside and the
+    /// normal contraction burns.
+    function test_contraction_fallsThroughOnAStaleRate() public {
+        meta.setOtcPremiumLimit(id, 1e18);
+        meta.pushToHub(id, 40_000e6);
+        uint256 pRNow = _pR(meta, id);
+        vm.mockCall(rateSource, abi.encodeWithSelector(IRateSource.rate.selector), abi.encode(pRNow / 10));
+        assertLt(_fmr(id), pRNow, "not vacuous: the mirror trigger would fire on a live rate");
+        vm.mockCall(rateSource, abi.encodeWithSelector(IRateSource.isStale.selector), abi.encode(true));
+
+        uint256 zFBefore = meta.currency(id).zF;
+        uint256 supplyBefore = meta.currency(id).ft.totalSupply();
+        _asRouter(id, 1_000e18, user, false);
+        assertEq(meta.currency(id).zF, zFBefore, "the parked book is untouched");
+        assertLt(meta.currency(id).ft.totalSupply(), supplyBefore, "and the normal path burned");
     }
 
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/

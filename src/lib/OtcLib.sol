@@ -134,6 +134,9 @@ library OtcLib {
             IMetaVifi.OtcState memory o = otcOf[ccy];
             if (o.premiumLimit == 0) return (false, 0);
             c = CoreLib.currency(currencies, ccy);
+            // The premium is relative to a live O_R. On a stale rate the fill falls to the normal
+            // path, as the mint does to lambda = 1.
+            if (c.rateSource.isStale(ccy)) return (false, 0);
             f.p = c.rateSource.rate(ccy) + o.premiumLimit;
             if (f.p <= CoreLib.pR(c)) return (false, 0);
 
@@ -220,6 +223,8 @@ library OtcLib {
             IMetaVifi.OtcState memory o = otcOf[ccy];
             if (o.premiumLimit == 0) return (false, 0, 0);
             c = CoreLib.currency(currencies, ccy);
+            // A stale rate falls to the normal path, for `tryForward`'s reason.
+            if (c.rateSource.isStale(ccy)) return (false, 0, 0);
             f.p = c.rateSource.rate(ccy) + o.premiumLimit;
             if (f.p >= CoreLib.pR(c)) return (false, 0, 0);
 
