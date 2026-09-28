@@ -120,7 +120,7 @@ contract CreateCurrency is ScriptUtils {
         uint256 chainId;
     }
 
-    struct CreateCurrencyContext {
+    struct CurrencyRunContext {
         address factory;
         address owner;
         address gate;
@@ -130,7 +130,7 @@ contract CreateCurrency is ScriptUtils {
         uint256 salt;
     }
 
-    struct RegistrationLocals {
+    struct RegisteredCurrency {
         bytes32 id;
         IRateSource rateSource;
         SSAMMHook hook;
@@ -142,7 +142,7 @@ contract CreateCurrency is ScriptUtils {
         public
         returns (Deployment memory deployment)
     {
-        CreateCurrencyContext memory context;
+        CurrencyRunContext memory context;
         context.factory = factory;
         context.gate = gate;
         context.owner = Deploy.resolveOwner(_config());
@@ -174,7 +174,7 @@ contract CreateCurrency is ScriptUtils {
         console.log("salt:               %s", context.salt);
         console.log("address:            %s", minedHook);
 
-        RegistrationLocals memory registered = _register(context);
+        RegisteredCurrency memory registered = _register(context);
 
         console.log("Rate source:        %s", address(registered.rateSource));
         console.log("  O_R now (WAD):     %s", registered.rateSource.rate(registered.id));
@@ -201,7 +201,7 @@ contract CreateCurrency is ScriptUtils {
     }
 
     /// @dev One frame for the broadcast keeps coverage's optimizer-off build within stack depth.
-    function _register(CreateCurrencyContext memory context) private returns (RegistrationLocals memory registered) {
+    function _register(CurrencyRunContext memory context) private returns (RegisteredCurrency memory registered) {
         vm.startBroadcast(context.owner);
         registered.rateSource = Deploy.currencyRateSource(context.currencyToml, context.gate);
         registered.hook = Deploy.ssammHookViaProxy(context.ssammA, bytes32(context.salt));
