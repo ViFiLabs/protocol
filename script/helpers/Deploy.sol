@@ -54,11 +54,11 @@ library Deploy {
         address aycVault;
     }
 
-    /// @notice One currency's gate seed, from its `[zk_oracle]` table. The proof source is separate.
+    /// @notice One currency's gate seed, from its `[zk_oracle]` table. The proof request is separate.
     struct ZkOracleParams {
         bytes32 currencyId;
         uint256 genesisRate;
-        DataTypes.OracleGuard guard;
+        DataTypes.OracleGuardParams guard;
     }
 
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
@@ -794,7 +794,7 @@ library Deploy {
     function resolveZkOracle(string memory toml) internal view returns (ZkOracleParams memory p) {
         p.currencyId = _currencyId(toml);
         p.genesisRate = _tolerantUint(toml, ".zk_oracle.genesis_rate");
-        p.guard = DataTypes.OracleGuard({
+        p.guard = DataTypes.OracleGuardParams({
             bandBps: SafeCast.toUint64(_tolerantUint(toml, ".zk_oracle.band_bps")),
             moveBudgetBps: SafeCast.toUint64(_tolerantUint(toml, ".zk_oracle.move_budget_bps")),
             tauO: SafeCast.toUint64(_tolerantUint(toml, ".zk_oracle.tau_o")),
@@ -803,14 +803,14 @@ library Deploy {
         });
     }
 
-    /// @notice The proof source `bind-oracle-source` binds once the feeder exists.
+    /// @notice The proof request `bind-proof-request` binds, from the currency file.
     /// @dev The verifier is this chain's official Reclaim deployment; the prefix and request are the
     /// currency file's. The request is checked here, before broadcast, because `OracleZk` only
     /// stores its hash.
-    function resolveOracleSource(string memory toml)
+    function resolveProofRequest(string memory toml)
         internal
         view
-        returns (bytes32 currencyId, DataTypes.OracleSource memory source)
+        returns (bytes32 currencyId, DataTypes.RateProofRequestParams memory source)
     {
         currencyId = _currencyId(toml);
         source.verifier = Addresses.reclaimVerifier();
@@ -850,9 +850,11 @@ library Deploy {
         gate.registerCurrency(p.currencyId, p.genesisRate, p.guard);
     }
 
-    /// @notice The Curator's one-shot `bindSource` call. Later prints must carry a proof from it.
-    function bindOracleSource(OracleGate gate, bytes32 currencyId, DataTypes.OracleSource memory source) internal {
-        gate.bindSource(currencyId, source);
+    /// @notice The Curator's one-shot `bindProofRequest` call. Later prints must carry a proof from it.
+    function bindProofRequest(OracleGate gate, bytes32 currencyId, DataTypes.RateProofRequestParams memory source)
+        internal
+    {
+        gate.bindProofRequest(currencyId, source);
     }
 
     /// @dev Admin binds currency admission, source binding, and every guard setter to the Curator,
@@ -860,7 +862,7 @@ library Deploy {
     function bindOracleGate(VifiGovernance gov, address gate) internal {
         bytes4[] memory curated = new bytes4[](8);
         curated[0] = IOracleGate.registerCurrency.selector;
-        curated[1] = IOracleGate.bindSource.selector;
+        curated[1] = IOracleGate.bindProofRequest.selector;
         curated[2] = IOracleGate.setGuard.selector;
         curated[3] = IOracleGate.setBandBps.selector;
         curated[4] = IOracleGate.setMoveBudgetBps.selector;
@@ -870,12 +872,14 @@ library Deploy {
         gov.setTargetFunctionRole(gate, curated, gov.CURATOR_ROLE());
     }
 
-    /// @dev A currency may be created only against a gate that has admitted it and is fresh.
+    /// @dev A currency may be created only against a gate that has admitted it, is fresh, and has
+    /// its proof request bound. The factory refuses each too; this names the step to run.
     function currencyRateSource(string memory toml, address supplied) internal view returns (IRateSource source) {
         require(supplied.code.length != 0, "rate source");
         bytes32 id = _currencyId(toml);
         require(IRateSource(supplied).rate(id) != 0, "oracle registration");
         require(!IRateSource(supplied).isStale(id), "oracle stale at admission");
+        require(IOracleGate(supplied).isBound(id), "oracle proof request unbound");
         return IRateSource(supplied);
     }
 }

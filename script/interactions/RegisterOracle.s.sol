@@ -8,7 +8,7 @@ import {OracleGate} from "src/OracleGate.sol";
 
 /// @notice The Curator admits one currency to the chain's OracleGate at its genesis rate, from its
 /// `[zk_oracle]` table. The genesis rate is a governance decision and needs no proof or request JSON;
-/// `BindOracleSource` binds the proof source later.
+/// `BindProofRequest` binds the proof request next.
 /// @dev An immediate call, like `createCurrency` and `setAdapter`: the signer must hold the Curator
 /// role with no execution delay. The gate refuses anyone else, and a currency it already admitted,
 /// in simulation before any broadcast.

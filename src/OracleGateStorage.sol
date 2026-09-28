@@ -54,7 +54,7 @@ abstract contract OracleGateStorage is IOracleGate {
         i_zk = address(new OracleZk());
     }
 
-    function _validateGuard(DataTypes.OracleGuard memory limits) internal pure {
+    function _validateGuard(DataTypes.OracleGuardParams memory limits) internal pure {
         require(limits.bandBps >= BAND_BPS_MIN && limits.bandBps <= BAND_BPS_MAX, Errors.OracleGate__BandOutOfRange());
         require(
             limits.moveBudgetBps >= MOVE_BPS_MIN && limits.moveBudgetBps <= MOVE_BPS_MAX,

@@ -3,6 +3,7 @@ pragma solidity 0.8.30;
 
 library Errors {
     error Factory__OracleGateRequired();
+    error Factory__ProofRequestUnbound();
 
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
     /*                       Oracle errors                        */
@@ -13,9 +14,9 @@ library Errors {
     error Oracle__ZeroCurrency();
 
     error OracleZk__OnlyGate(address caller);
-    error OracleZk__CurrencyNotRegistered(bytes32 currencyId);
-    error OracleZk__InvalidSource();
-    error OracleZk__WrongSource();
+    error OracleZk__ProofRequestUnbound(bytes32 currencyId);
+    error OracleZk__InvalidProofRequest();
+    error OracleZk__WrongProofRequest();
     error OracleZk__RateNotInProof();
     error OracleZk__InvalidTimestamp();
     error OracleZk__ProofNotNewer(uint64 offered, uint64 stored);

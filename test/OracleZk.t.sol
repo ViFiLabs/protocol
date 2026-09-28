@@ -3,9 +3,8 @@ pragma solidity 0.8.30;
 
 import {OracleFixture} from "test/utils/OracleFixture.sol";
 import {OracleZk} from "src/OracleZk.sol";
-import {IOracleZk} from "src/interfaces/IOracleZk.sol";
-import {IOracleGate} from "src/interfaces/IOracleGate.sol";
 import {Errors} from "src/utils/Errors.sol";
+import {IMetaVifi} from "src/interfaces/IMetaVifi.sol";
 import {DataTypes} from "src/utils/DataTypes.sol";
 import {Reclaim} from "@reclaim/Reclaim.sol";
 import {ReentrancyGuard} from "@openzeppelin/contracts/utils/ReentrancyGuard.sol";
@@ -56,7 +55,7 @@ contract OracleZkTest is OracleFixture {
     function test_publishRate_verifiesAndDeliversAtomically() public {
         Reclaim.Proof memory proof = proofFor("129.35", uint32(vm.getBlockTimestamp()));
         vm.expectEmit(true, false, false, true);
-        emit IOracleZk.RatePublished(CCY, 129.35e18, uint64(vm.getBlockTimestamp()), address(this));
+        emit IMetaVifi.RatePublished(CCY, 129.35e18, uint64(vm.getBlockTimestamp()), address(this));
         oracle.publishRate(CCY, abi.encode(proof));
         (uint256 rate, uint64 timestamp) = oracle.latestPrint(CCY);
         assertEq(rate, 129.35e18);
@@ -107,7 +106,7 @@ contract OracleZkTest is OracleFixture {
         uint64 acceptedAt = gate.currencyState(CCY).acceptedAt;
         vm.warp(vm.getBlockTimestamp() + guard.tauStale + 1);
         vm.expectEmit(true, false, false, true, address(gate));
-        emit IOracleGate.PrintRejected(CCY, DataTypes.RejectReason.DEVIATION, 193.5e18);
+        emit IMetaVifi.PrintRejected(CCY, DataTypes.RejectReason.DEVIATION, 193.5e18);
         oracle.publishRate(CCY, abi.encode(proofFor("193.50", uint32(vm.getBlockTimestamp()))));
         assertEq(gate.currencyState(CCY).acceptedAt, acceptedAt);
         assertTrue(gate.isStale(CCY));
@@ -132,7 +131,7 @@ contract OracleZkTest is OracleFixture {
     function test_publishRate_rejectsWrongProviderUrlAndExtractionRule() public {
         Reclaim.Proof memory proof = proofFor("129", uint32(vm.getBlockTimestamp()));
         proof.claimInfo.provider = "other";
-        vm.expectRevert(Errors.OracleZk__WrongSource.selector);
+        vm.expectRevert(Errors.OracleZk__WrongProofRequest.selector);
         oracle.publishRate(CCY, abi.encode(proof));
         proof = signedProof(
             "http",
@@ -140,7 +139,7 @@ contract OracleZkTest is OracleFixture {
             '{"extractedParameters":{"rate":"129"}}',
             uint32(vm.getBlockTimestamp())
         );
-        vm.expectRevert(Errors.OracleZk__WrongSource.selector);
+        vm.expectRevert(Errors.OracleZk__WrongProofRequest.selector);
         oracle.publishRate(CCY, abi.encode(proof));
         proof = signedProof(
             "http",
@@ -148,7 +147,7 @@ contract OracleZkTest is OracleFixture {
             '{"extractedParameters":{"rate":"129"}}',
             uint32(vm.getBlockTimestamp())
         );
-        vm.expectRevert(Errors.OracleZk__WrongSource.selector);
+        vm.expectRevert(Errors.OracleZk__WrongProofRequest.selector);
         oracle.publishRate(CCY, abi.encode(proof));
     }
 
@@ -194,7 +193,7 @@ contract OracleZkTest is OracleFixture {
     function test_publishRate_rejectsUnregisteredZeroAndOversizedRate() public {
         uint32 timestamp = uint32(vm.getBlockTimestamp());
         bytes memory proof = abi.encode(proofFor("129", timestamp));
-        vm.expectPartialRevert(Errors.OracleZk__CurrencyNotRegistered.selector);
+        vm.expectPartialRevert(Errors.OracleZk__ProofRequestUnbound.selector);
         oracle.publishRate(keccak256("NGN"), proof);
         proof = abi.encode(proofFor("0", timestamp));
         vm.expectRevert(Errors.ReclaimProofUtils__MalformedRate.selector);
@@ -249,6 +248,6 @@ contract OracleZkTest is OracleFixture {
     function _sourceWithVerifier(address v) internal returns (bytes32 id) {
         id = bytes32(uint256(uint160(v)));
         gate.registerCurrency(id, genesisRate, guard);
-        gate.bindSource(id, source(v));
+        gate.bindProofRequest(id, source(v));
     }
 }

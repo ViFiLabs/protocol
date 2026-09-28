@@ -20,6 +20,7 @@ import {MockERC4626} from "src/mocks/MockERC4626.sol";
 import {MockFiat} from "src/mocks/MockFiat.sol";
 import {MockUSDC} from "src/mocks/MockUSDC.sol";
 import {Deploy} from "script/helpers/Deploy.sol";
+import {DataTypes} from "src/utils/DataTypes.sol";
 
 interface IERC20Meta {
     function symbol() external view returns (string memory);
@@ -200,7 +201,10 @@ contract SepoliaDeploymentTest is Test {
         //    deployed, then the registration that draws the provision.
         rateSource = Deploy.oracleGate(address(governance));
         Deploy.bindOracleGate(governance, address(rateSource));
-        Deploy.registerOracle(rateSource, Deploy.resolveZkOracle(vm.readFile("config/ngn.config.toml")));
+        string memory ngnToml = vm.readFile("config/ngn.config.toml");
+        Deploy.registerOracle(rateSource, Deploy.resolveZkOracle(ngnToml));
+        (bytes32 ngnId, DataTypes.RateProofRequestParams memory request) = Deploy.resolveProofRequest(ngnToml);
+        Deploy.bindProofRequest(rateSource, ngnId, request);
         oR = rateSource.rate(keccak256("NGN"));
         premium = oR / 20;
         g = GenesisMath.construct(PROVISION * 1e12, oR, premium, BUFFER);

@@ -8,7 +8,7 @@ abstract contract OracleZkStorage {
     /*                            Storage Variables                       */
     /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
     address internal immutable i_gate;
-    mapping(bytes32 currencyId => DataTypes.OracleSource source) internal s_sources;
+    mapping(bytes32 currencyId => DataTypes.RateProofRequestParams request) internal s_proofRequests;
     mapping(bytes32 currencyId => DataTypes.OraclePrint print) internal s_prints;
 
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/

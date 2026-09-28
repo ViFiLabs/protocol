@@ -3,6 +3,7 @@ pragma solidity 0.8.30;
 
 import {IAccessManager} from "@openzeppelin/contracts/access/manager/IAccessManager.sol";
 import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
+import {IMetaVifi} from "src/interfaces/IMetaVifi.sol";
 import {IOracleGate} from "src/interfaces/IOracleGate.sol";
 import {IOracleZk} from "src/interfaces/IOracleZk.sol";
 import {IRateSource} from "src/interfaces/IRateSource.sol";
@@ -43,7 +44,7 @@ contract OracleGate is OracleGateStorage {
     /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
 
     /// @inheritdoc IOracleGate
-    function registerCurrency(bytes32 currencyId, uint256 genesisRate, DataTypes.OracleGuard calldata limits)
+    function registerCurrency(bytes32 currencyId, uint256 genesisRate, DataTypes.OracleGuardParams calldata limits)
         external
         onlyGovernance
     {
@@ -61,15 +62,20 @@ contract OracleGate is OracleGateStorage {
             windowEnd: uint64(block.timestamp) + limits.tauM,
             moveAccumBps: 0
         });
-        emit CurrencyRegistered(currencyId, genesisRate);
-        emit GuardTuned(currencyId, limits.bandBps, limits.moveBudgetBps, limits.tauO, limits.tauM, limits.tauStale);
+        emit IMetaVifi.CurrencyRegistered(currencyId, genesisRate);
+        emit IMetaVifi.GuardTuned(
+            currencyId, limits.bandBps, limits.moveBudgetBps, limits.tauO, limits.tauM, limits.tauStale
+        );
     }
 
     /// @inheritdoc IOracleGate
-    function bindSource(bytes32 currencyId, DataTypes.OracleSource calldata source) external onlyGovernance {
+    function bindProofRequest(bytes32 currencyId, DataTypes.RateProofRequestParams calldata request)
+        external
+        onlyGovernance
+    {
         _registered(currencyId);
-        // This gate's own OracleZk validates the source and replaces any earlier one.
-        IOracleZk(i_zk).registerSource(currencyId, source);
+        // This gate's own OracleZk validates the request and replaces any earlier one.
+        IOracleZk(i_zk).registerProofRequest(currencyId, request);
     }
 
     /// @inheritdoc IOracleGate
@@ -103,46 +109,46 @@ contract OracleGate is OracleGateStorage {
         state.acceptedRate = uint128(printRate);
         state.acceptedAt = uint64(block.timestamp);
         state.acceptedPublishedAt = publishedAt;
-        emit PrintAccepted(currencyId, printRate, publishedAt, currentAccum + moveBps);
+        emit IMetaVifi.PrintAccepted(currencyId, printRate, publishedAt, currentAccum + moveBps);
         return (true, printRate, DataTypes.RejectReason.NONE);
     }
 
     /// @inheritdoc IOracleGate
-    function setGuard(bytes32 currencyId, DataTypes.OracleGuard calldata limits) external onlyGovernance {
+    function setGuard(bytes32 currencyId, DataTypes.OracleGuardParams calldata limits) external onlyGovernance {
         _setGuard(currencyId, limits);
     }
 
     /// @inheritdoc IOracleGate
     function setBandBps(bytes32 currencyId, uint64 bandBps) external onlyGovernance {
-        DataTypes.OracleGuard memory limits = _registered(currencyId).guard;
+        DataTypes.OracleGuardParams memory limits = _registered(currencyId).guard;
         limits.bandBps = bandBps;
         _setGuard(currencyId, limits);
     }
 
     /// @inheritdoc IOracleGate
     function setMoveBudgetBps(bytes32 currencyId, uint64 moveBudgetBps) external onlyGovernance {
-        DataTypes.OracleGuard memory limits = _registered(currencyId).guard;
+        DataTypes.OracleGuardParams memory limits = _registered(currencyId).guard;
         limits.moveBudgetBps = moveBudgetBps;
         _setGuard(currencyId, limits);
     }
 
     /// @inheritdoc IOracleGate
     function setTauO(bytes32 currencyId, uint64 tauO) external onlyGovernance {
-        DataTypes.OracleGuard memory limits = _registered(currencyId).guard;
+        DataTypes.OracleGuardParams memory limits = _registered(currencyId).guard;
         limits.tauO = tauO;
         _setGuard(currencyId, limits);
     }
 
     /// @inheritdoc IOracleGate
     function setTauM(bytes32 currencyId, uint64 tauM) external onlyGovernance {
-        DataTypes.OracleGuard memory limits = _registered(currencyId).guard;
+        DataTypes.OracleGuardParams memory limits = _registered(currencyId).guard;
         limits.tauM = tauM;
         _setGuard(currencyId, limits);
     }
 
     /// @inheritdoc IOracleGate
     function setTauStale(bytes32 currencyId, uint64 tauStale) external onlyGovernance {
-        DataTypes.OracleGuard memory limits = _registered(currencyId).guard;
+        DataTypes.OracleGuardParams memory limits = _registered(currencyId).guard;
         limits.tauStale = tauStale;
         _setGuard(currencyId, limits);
     }
@@ -172,11 +178,17 @@ contract OracleGate is OracleGateStorage {
         return i_zk;
     }
 
+    /// @inheritdoc IOracleGate
+    function isBound(bytes32 currencyId) external view returns (bool) {
+        (address verifier,,) = IOracleZk(i_zk).proofRequests(currencyId);
+        return verifier != address(0);
+    }
+
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
     /*                      Internal helpers                      */
     /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
 
-    function _setGuard(bytes32 currencyId, DataTypes.OracleGuard memory limits) internal {
+    function _setGuard(bytes32 currencyId, DataTypes.OracleGuardParams memory limits) internal {
         DataTypes.OracleGateState storage state = _registered(currencyId);
         _validateGuard(limits);
         // End an expired window under the old duration before a retune can change future windows.
@@ -185,7 +197,9 @@ contract OracleGate is OracleGateStorage {
             state.moveAccumBps = 0;
         }
         state.guard = limits;
-        emit GuardTuned(currencyId, limits.bandBps, limits.moveBudgetBps, limits.tauO, limits.tauM, limits.tauStale);
+        emit IMetaVifi.GuardTuned(
+            currencyId, limits.bandBps, limits.moveBudgetBps, limits.tauO, limits.tauM, limits.tauStale
+        );
     }
 
     /// @dev Advances an expired window to the one containing now, in whole tauM steps.
@@ -201,7 +215,7 @@ contract OracleGate is OracleGateStorage {
         internal
         returns (bool, uint256, DataTypes.RejectReason)
     {
-        emit PrintRejected(currencyId, reason, offeredRate);
+        emit IMetaVifi.PrintRejected(currencyId, reason, offeredRate);
         return (false, 0, reason);
     }
 

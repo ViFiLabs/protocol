@@ -9,6 +9,7 @@ import {GenesisMath} from "src/GenesisMath.sol";
 import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
 import {SSAMMHook} from "src/SSAMMHook.sol";
 import {IRateSource} from "src/interfaces/IRateSource.sol";
+import {DataTypes} from "src/utils/DataTypes.sol";
 import {Errors} from "src/utils/Errors.sol";
 import {Token24} from "./SsammHook.t.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
@@ -52,6 +53,10 @@ contract ControlledRateSource is IRateSource {
     /// @dev Answers only for its own currency, so a core that passed the wrong id reads zero.
     function rate(bytes32 id) external view returns (uint256) {
         return id == currencyId ? r : 0;
+    }
+
+    function isBound(bytes32 id) external view returns (bool) {
+        return id == currencyId;
     }
 
     function isStale(bytes32 id) external view returns (bool) {
@@ -259,6 +264,14 @@ contract FactoryTest is ForkFixture {
 
         p.rateSource = rateSource; // The chain's gate, which has not admitted REQ yet.
         vm.expectRevert(Errors.Factory__OracleGateRequired.selector);
+        factory.createCurrency(p);
+
+        // Admitted at a fresh rate but with no proof request bound: no proof could ever move it.
+        p.currencyName = "UNB";
+        oracleGate.registerCurrency(
+            keccak256("UNB"), NGN_GENESIS_RATE, DataTypes.OracleGuardParams(1_000, 2_500, 1 days, 1 days, 3 days)
+        );
+        vm.expectRevert(Errors.Factory__ProofRequestUnbound.selector);
         factory.createCurrency(p);
 
         // Admitted but stale: the fixture guard's tauStale is 3 days.

@@ -4,6 +4,7 @@ pragma solidity 0.8.30;
 import {ReentrancyGuard} from "@openzeppelin/contracts/utils/ReentrancyGuard.sol";
 import {Reclaim} from "@reclaim/Reclaim.sol";
 import {OracleZkStorage} from "src/OracleZkStorage.sol";
+import {IMetaVifi} from "src/interfaces/IMetaVifi.sol";
 import {IOracleZk} from "src/interfaces/IOracleZk.sol";
 import {IOracleGate} from "src/interfaces/IOracleGate.sol";
 import {ReclaimProofUtils} from "src/lib/ReclaimProofUtils.sol";
@@ -39,28 +40,31 @@ contract OracleZk is OracleZkStorage, IOracleZk, ReentrancyGuard {
     /*                            External functions                      */
     /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
     /// @inheritdoc IOracleZk
-    function registerSource(bytes32 currencyId, DataTypes.OracleSource calldata source) external onlyGate {
-        require(source.verifier.code.length != 0, Errors.Oracle__InvalidDependency(source.verifier));
+    function registerProofRequest(bytes32 currencyId, DataTypes.RateProofRequestParams calldata request)
+        external
+        onlyGate
+    {
+        require(request.verifier.code.length != 0, Errors.Oracle__InvalidDependency(request.verifier));
         require(
-            source.parametersHash != bytes32(0) && ReclaimProofUtils.validUrlPrefix(source.trustedUrlPrefix),
-            Errors.OracleZk__InvalidSource()
+            request.parametersHash != bytes32(0) && ReclaimProofUtils.validUrlPrefix(request.trustedUrlPrefix),
+            Errors.OracleZk__InvalidProofRequest()
         );
-        s_sources[currencyId] = source;
-        emit SourceBound(currencyId, source.verifier, source.trustedUrlPrefix, source.parametersHash);
+        s_proofRequests[currencyId] = request;
+        emit IMetaVifi.ProofRequestBound(currencyId, request.verifier, request.trustedUrlPrefix, request.parametersHash);
     }
 
     /// @inheritdoc IOracleZk
     function publishRate(bytes32 currencyId, bytes calldata reclaimRateProof) external nonReentrant {
-        DataTypes.OracleSource memory source = s_sources[currencyId];
-        require(source.verifier != address(0), Errors.OracleZk__CurrencyNotRegistered(currencyId));
+        DataTypes.RateProofRequestParams memory source = s_proofRequests[currencyId];
+        require(source.verifier != address(0), Errors.OracleZk__ProofRequestUnbound(currencyId));
         Reclaim.Proof memory proof = abi.decode(reclaimRateProof, (Reclaim.Proof));
         require(
             keccak256(bytes(proof.claimInfo.provider)) == keccak256("http")
                 && keccak256(bytes(proof.claimInfo.parameters)) == source.parametersHash,
-            Errors.OracleZk__WrongSource()
+            Errors.OracleZk__WrongProofRequest()
         );
         string memory url = ReclaimProofUtils.extractTopLevelStringField(proof.claimInfo.parameters, "url");
-        require(ReclaimProofUtils.startsWith(url, source.trustedUrlPrefix), Errors.OracleZk__WrongSource());
+        require(ReclaimProofUtils.startsWith(url, source.trustedUrlPrefix), Errors.OracleZk__WrongProofRequest());
         string memory rawRate =
             ReclaimProofUtils.extractNestedStringField(proof.claimInfo.context, "extractedParameters", "rate");
         require(bytes(rawRate).length != 0, Errors.OracleZk__RateNotInProof());
@@ -76,7 +80,7 @@ contract OracleZk is OracleZkStorage, IOracleZk, ReentrancyGuard {
         // A signed timestamp is part of the claim. Strict increase prevents replay per currency.
         s_prints[currencyId] = DataTypes.OraclePrint(uint128(rate), publishedAt);
         _verify(source.verifier, proof);
-        emit RatePublished(currencyId, rate, publishedAt, msg.sender);
+        emit IMetaVifi.RatePublished(currencyId, rate, publishedAt, msg.sender);
         // A gate revert rolls back the publication. A policy rejection does not revert.
         IOracleGate(i_gate).poke(currencyId);
     }
@@ -91,12 +95,12 @@ contract OracleZk is OracleZkStorage, IOracleZk, ReentrancyGuard {
     }
 
     /// @inheritdoc IOracleZk
-    function sources(bytes32 currencyId)
+    function proofRequests(bytes32 currencyId)
         external
         view
         returns (address verifier, string memory trustedUrlPrefix, bytes32 parametersHash)
     {
-        DataTypes.OracleSource storage source = s_sources[currencyId];
+        DataTypes.RateProofRequestParams storage source = s_proofRequests[currencyId];
         return (source.verifier, source.trustedUrlPrefix, source.parametersHash);
     }
 

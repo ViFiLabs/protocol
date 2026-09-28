@@ -13,8 +13,6 @@ ALLOWED_EVENT_SURFACES = {
     # the contract it actually describes. The rule is unchanged: one declaration site under
     # `src/interfaces/`, and every first-party event in it.
     Path("src/interfaces/IMetaVifi.sol"),
-    Path("src/interfaces/IOracleZk.sol"),
-    Path("src/interfaces/IOracleGate.sol"),
 }
 EVENT_DECLARATION = re.compile(r"^[ \t]*event\s+([A-Za-z_]\w*)\s*\(", re.MULTILINE)
 

@@ -105,13 +105,17 @@ abstract contract ForkFixture is Test {
     }
 
     /// @dev The test's one OracleGate, created on first use like the chain's. Each currency is
-    /// admitted once at the fixture genesis rate. No source is bound: these tests publish no proofs.
+    /// admitted once at the fixture genesis rate and bound to a placeholder proof request, which the
+    /// factory requires; these tests publish no proofs.
     function _gateFor(string memory currencyName) internal returns (address) {
         if (address(oracleGate) == address(0)) oracleGate = new OracleGate(address(new AccessManager(address(this))));
         bytes32 id = keccak256(bytes(currencyName));
         if (oracleGate.rate(id) == 0) {
             oracleGate.registerCurrency(
-                id, NGN_GENESIS_RATE, DataTypes.OracleGuard(1_000, 2_500, 1 days, 1 days, 3 days)
+                id, NGN_GENESIS_RATE, DataTypes.OracleGuardParams(1_000, 2_500, 1 days, 1 days, 3 days)
+            );
+            oracleGate.bindProofRequest(
+                id, DataTypes.RateProofRequestParams(address(this), "https://test.example/", keccak256("fixture"))
             );
         }
         return address(oracleGate);

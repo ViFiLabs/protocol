@@ -43,7 +43,7 @@ one more table.
 | 1 | Genesis | `DeployVifi.s.sol` | both | libraries, `VifiGovernance`, `MetaVifi`, `ViFiFactory`, `vifiUSDC` |
 | 2 | Fund the float | Makefile `fund-float` (two `cast` sends) | both | USDC in `A_U`, callable by the core |
 | 3 | Enrol AYC | `02_EnrollAYC.s.sol` | both | `ERC4626Adapter`, bound once and permanently |
-| 3a | zk oracle | `DeployOracleGate.s.sol` (once per chain), `RegisterOracle.s.sol` and later `BindOracleSource.s.sol` (once per currency) | both | one `OracleGate` and its `OracleZk` per chain, Curator selector bindings, currency admission at its genesis rate, then its proof source |
+| 3a | zk oracle | `DeployOracleGate.s.sol` (once per chain), `RegisterOracle.s.sol` then `BindProofRequest.s.sol` (once per currency) | both | one `OracleGate` and its `OracleZk` per chain, Curator selector bindings, currency admission at its genesis rate, then its proof request |
 | 4 | Create currency | `03_CreateCurrency.s.sol` | both | FT, RT, both pools, vpAMM position, Issuer `W_F` |
 | 5 | Issuer leg | Makefile `seed-ssamm-leg` (cast sends) | both | genesis Guarantor shares |
 | 6 | The router | `01_Router.s.sol` | both | `ViFiRouter`, bound one-shot; unlocks the user routes |
@@ -66,7 +66,7 @@ one more table.
    `setRouter` (step 6) is the Admin's. They work only because the committed `config.toml`
    appoints one address to every role (caveat 7 in `DESIGN-governance.md`). They also call the
    Curator's doors directly, so they need `[governance.delays].curator = 0`. `register-oracle` and
-   `bind-oracle-source` (step 3a) are the same: they check the signer against
+   `bind-proof-request` (step 3a) are the same: they check the signer against
    `[governance].curator` and call the gate directly. A Curator with a delay is refused
    (`NotAuthorized`). It has to `schedule` the same call on `VifiGovernance`, wait the delay, then
    `execute` it; no recipe does that for it.
@@ -182,31 +182,33 @@ make deploy-oracle-simulate   CORE=<MetaVifi> CHAIN_ID=84532
 make deploy-oracle            CORE=<MetaVifi> CHAIN_ID=84532
 make register-oracle-simulate ORACLE_GATE=<OracleGate> CURRENCY=ngn CHAIN_ID=84532
 make register-oracle          ORACLE_GATE=<OracleGate> CURRENCY=ngn CHAIN_ID=84532
-# once each currency's feeder request is in its file (the shipped files carry them):
-make bind-oracle-source-simulate ORACLE_GATE=<OracleGate> CURRENCY=ngn CHAIN_ID=84532
-make bind-oracle-source          ORACLE_GATE=<OracleGate> CURRENCY=ngn CHAIN_ID=84532
+# then, with the feeder's request in the currency file (the shipped files carry them):
+make bind-proof-request-simulate ORACLE_GATE=<OracleGate> CURRENCY=ngn CHAIN_ID=84532
+make bind-proof-request          ORACLE_GATE=<OracleGate> CURRENCY=ngn CHAIN_ID=84532
 ```
 
 - `deploy-oracle` runs once per chain, signed by the Admin. It reads the core's `governance()`, so
   the gate answers to the same `VifiGovernance` as the core, and binds `registerCurrency`,
-  `bindSource`, and every guard setter to the Curator.
+  `bindProofRequest`, and every guard setter to the Curator.
 - `register-oracle` admits a currency at its `genesis_rate` with its guard, once. The genesis rate
-  is a governance decision, so it needs no proof and no request JSON. Only this call is needed
-  before step 4.
-- `bind-oracle-source` binds the proof source: the chain's official Reclaim verifier,
+  is a governance decision, so it needs no proof and no request JSON.
+- `bind-proof-request` binds the proof request: the chain's official Reclaim verifier,
   `trusted_url_prefix`, and the hash of `request_parameters`. Only a proof of that exact request can
   publish, so nobody can prove a different number from the same site. Each currency file carries
   the feeder's fixed request, printed by its `print-request-params.js`; a change of one space is a
   different request. Until this call, `OracleZk` refuses every publish for the currency and the gate
   holds the genesis rate. When a bank changes its API, update the feeder's request, paste the new
-  line, and run `bind-oracle-source` again to replace the source.
+  line, and run `bind-proof-request` again to replace the request.
+
+Both are needed before step 4: the factory refuses a currency whose proof request is not bound
+(`Factory__ProofRequestUnbound`), because no proof could ever move its rate.
 
 Both per-currency targets are immediate Curator calls (see Prerequisites), and the gate refuses
 any other caller in simulation. The core reads the gate through `IRateSource`: `rate(id)` is the
 last accepted rate, and `isStale(id)` switches funding to `lambda = 1` once no print has been
 accepted for `tau_stale`.
 
-Once the source is bound, anyone holding a valid proof publishes with `OracleZk.publishRate`,
+Once the request is bound, anyone holding a valid proof publishes with `OracleZk.publishRate`,
 which also calls the gate's permissionless `poke(id)`. After a Curator retune, anyone can call
 `poke(id)` to judge the latest published print again.
 
@@ -224,7 +226,7 @@ the RT, opens both pools, mints the vpAMM position through the PositionManager, 
 their `W_F` of vFiat and draws the provision from the float. The report records the gate and its
 `OracleZk`. `createCurrency` is the Curator's door (see Prerequisites).
 
-The gate must have admitted the currency and not be stale for it. Registration counts as the first
+The gate must have admitted the currency, have its proof request bound, and not be stale for it. Registration counts as the first
 accepted print, so the gate stays fresh for `tau_stale` after it (3 days in the shipped files).
 Create the currency inside that window, or after the gate accepts a proof.
 
@@ -322,7 +324,8 @@ nothing else is rewired.
 
 3. **Admit it to the chain's oracle gate** with `register-oracle` (step 3a) and the currency's TOML.
    The chain's gate already exists after the first currency; do not run `deploy-oracle` again.
-   Then run `bind-oracle-source` for it with the feeder's request in the file.
+   Then run `bind-proof-request` for it with the feeder's request in the file; step 4 refuses a
+   currency without it.
 
 4. **Create the currency**, step 4, with `CURRENCY=cop`.
 
@@ -399,8 +402,8 @@ per-currency contracts (rwaFiat, oracle, rate source, hook, FT, RT). It is an in
 | `config/ngn.config.toml` | `[currency]` `issuer`, `theta_min`, `genesis`, `fee`, `ssamm`, `vpamm` | step 4 | the currency, the same on every chain |
 | `config/ngn.config.toml` | `[currency.rwaFiat]` `name`, `symbol`, `decimals` | steps 0, 0b | the rwaFiat leg's metadata, for the testnet mock deploy |
 | `config/ngn.config.toml` | `[currency.<chainId>]` `rwa`, `premium` | steps 0, 0b, 4 | fiat leg and premium for each chain |
-| `config/<CURRENCY>.config.toml` | `[zk_oracle]` `trusted_url_prefix`, `request_parameters`, `genesis_rate`, `band_bps`, `move_budget_bps`, `tau_o`, `tau_m`, `tau_stale` | step 3a | genesis rate and gate policy (`register-oracle`); the proof source (`bind-oracle-source`, which the Curator can rerun) |
-| `Makefile` | `ORACLE_GATE` | steps 3a and 4 | the chain's gate, which `deploy-oracle` prints, for `register-oracle`, `bind-oracle-source`, and `create-currency` |
+| `config/<CURRENCY>.config.toml` | `[zk_oracle]` `trusted_url_prefix`, `request_parameters`, `genesis_rate`, `band_bps`, `move_budget_bps`, `tau_o`, `tau_m`, `tau_stale` | step 3a | genesis rate and gate policy (`register-oracle`); the proof request (`bind-proof-request`, which the Curator can rerun) |
+| `Makefile` | `ORACLE_GATE` | steps 3a and 4 | the chain's gate, which `deploy-oracle` prints, for `register-oracle`, `bind-proof-request`, and `create-currency` |
 | `.env` | `RPC_BASE`, `RPC_BASE_SEPOLIA`, `PASSWORD` | recipes | infra and secrets only |
 
 `config.toml` and the currency files are hand-edited and read-only to scripts: `vm.writeToml`

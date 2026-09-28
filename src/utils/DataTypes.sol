@@ -6,9 +6,10 @@ library DataTypes {
     /*                       Oracle types                         */
     /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
 
-    /// @notice Where one currency's proofs must come from. The Curator binds it and may replace it.
+    /// @notice The one approved Reclaim proof request for a currency: the verifier, the URL prefix,
+    ///         and the hash of the exact request JSON. The Curator binds it and may replace it.
     /// @dev A trust anchor, not policy: it decides what the gate measures, not how tightly.
-    struct OracleSource {
+    struct RateProofRequestParams {
         address verifier; // Reclaim verifier the proof must pass.
         string trustedUrlPrefix; // HTTPS prefix the proof's request URL must start with.
         bytes32 parametersHash; // keccak256 of the exact request JSON the proof must sign.
@@ -23,7 +24,7 @@ library DataTypes {
 
     /// @notice The Curator-tunable guard for one currency (core-maths Definition 9).
     /// @dev Each value moves only inside the gate's compiled bounds, and tauStale must exceed tauO.
-    struct OracleGuard {
+    struct OracleGuardParams {
         uint64 bandBps; // Maximum move of one print against the accepted rate, bps.
         uint64 moveBudgetBps; // Maximum sum of absolute moves per window, bps.
         uint64 tauO; // Maximum age of a print's observation, seconds.
@@ -34,7 +35,7 @@ library DataTypes {
     /// @notice Everything the gate keeps for one currency: its guard, its anchor, and its window.
     /// @dev A zero acceptedRate means the currency is not registered.
     struct OracleGateState {
-        OracleGuard guard;
+        OracleGuardParams guard;
         uint128 acceptedRate; // Fiat per USD, 18 decimals.
         uint64 acceptedAt; // Last acceptance, Unix seconds; registration starts this clock.
         uint64 acceptedPublishedAt; // Signed time behind acceptedRate; zero at genesis.

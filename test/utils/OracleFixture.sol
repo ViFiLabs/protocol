@@ -26,7 +26,7 @@ abstract contract OracleFixture is Test {
     string internal url;
     string internal request;
     uint256 internal genesisRate;
-    DataTypes.OracleGuard internal guard;
+    DataTypes.OracleGuardParams internal guard;
 
     function deployOracle() internal {
         vm.warp(1_700_000_000);
@@ -34,7 +34,7 @@ abstract contract OracleFixture is Test {
         url = vm.parseTomlString(toml, ".zk_oracle.trusted_url_prefix");
         request = vm.parseTomlString(toml, ".zk_oracle.request_parameters");
         genesisRate = vm.parseUint(vm.parseTomlString(toml, ".zk_oracle.genesis_rate"));
-        guard = DataTypes.OracleGuard({
+        guard = DataTypes.OracleGuardParams({
             bandBps: uint64(vm.parseTomlUint(toml, ".zk_oracle.band_bps")),
             moveBudgetBps: uint64(vm.parseTomlUint(toml, ".zk_oracle.move_budget_bps")),
             tauO: uint64(vm.parseTomlUint(toml, ".zk_oracle.tau_o")),
@@ -50,11 +50,11 @@ abstract contract OracleFixture is Test {
         gate = new OracleGate(address(governance));
         oracle = OracleZk(gate.zk());
         gate.registerCurrency(CCY, genesisRate, guard);
-        gate.bindSource(CCY, source(address(verifier)));
+        gate.bindProofRequest(CCY, source(address(verifier)));
     }
 
-    function source(address v) internal view returns (DataTypes.OracleSource memory) {
-        return DataTypes.OracleSource(v, url, keccak256(bytes(request)));
+    function source(address v) internal view returns (DataTypes.RateProofRequestParams memory) {
+        return DataTypes.RateProofRequestParams(v, url, keccak256(bytes(request)));
     }
 
     /// @dev The genesis rate moved to `bps` of itself: `at(11_000)` is 10% above genesis.

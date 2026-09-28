@@ -17,8 +17,12 @@ contract OracleZkConfigWrapper {
         return Deploy.resolveZkOracle(toml);
     }
 
-    function resolveOracleSource(string memory toml) external view returns (bytes32, DataTypes.OracleSource memory) {
-        return Deploy.resolveOracleSource(toml);
+    function resolveProofRequest(string memory toml)
+        external
+        view
+        returns (bytes32, DataTypes.RateProofRequestParams memory)
+    {
+        return Deploy.resolveProofRequest(toml);
     }
 }
 
@@ -78,7 +82,7 @@ contract OracleZkDeployTest is Test {
             Deploy.ZkOracleParams memory p = configWrapper.resolveZkOracle(toml);
             Deploy.registerOracle(gate, p);
             assertEq(gate.rate(p.currencyId), vm.parseUint(vm.parseTomlString(toml, ".zk_oracle.genesis_rate")));
-            (address verifier,,) = OracleZk(gate.zk()).sources(p.currencyId);
+            (address verifier,,) = OracleZk(gate.zk()).proofRequests(p.currencyId);
             assertEq(verifier, address(0));
         }
     }
@@ -88,7 +92,7 @@ contract OracleZkDeployTest is Test {
         assertEq(OracleZk(gate.zk()).gate(), address(gate));
         bytes4[8] memory curated = [
             IOracleGate.registerCurrency.selector,
-            IOracleGate.bindSource.selector,
+            IOracleGate.bindProofRequest.selector,
             IOracleGate.setGuard.selector,
             IOracleGate.setBandBps.selector,
             IOracleGate.setMoveBudgetBps.selector,
@@ -131,7 +135,7 @@ contract OracleZkDeployTest is Test {
         assertEq(gate.rate(p.currencyId), 129e18);
     }
 
-    function test_currencyRateSource_requiresAFreshAdmission() public {
+    function test_currencyRateSource_requiresAFreshBoundAdmission() public {
         OracleGate gate = _deploy();
         string memory toml = vm.readFile("config/kes.config.toml");
         vm.expectRevert(bytes("rate source"));
@@ -140,6 +144,12 @@ contract OracleZkDeployTest is Test {
         wrapper.currencyRateSource(toml, address(gate));
 
         Deploy.registerOracle(gate, _kes());
+        vm.expectRevert(bytes("oracle proof request unbound"));
+        wrapper.currencyRateSource(toml, address(gate));
+
+        (bytes32 id, DataTypes.RateProofRequestParams memory request) = configWrapper.resolveProofRequest(toml);
+        request.verifier = address(this); // The official verifier has no code off-chain.
+        Deploy.bindProofRequest(gate, id, request);
         assertEq(address(wrapper.currencyRateSource(toml, address(gate))), address(gate));
 
         vm.warp(block.timestamp + 3 days + 1);
@@ -151,9 +161,9 @@ contract OracleZkDeployTest is Test {
     /*                       Source binding                       */
     /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
 
-    function test_resolveOracleSource_readsTheShippedKesRequest() public view {
+    function test_resolveProofRequest_readsTheShippedKesRequest() public view {
         string memory toml = vm.readFile("config/kes.config.toml");
-        (bytes32 id, DataTypes.OracleSource memory source) = configWrapper.resolveOracleSource(toml);
+        (bytes32 id, DataTypes.RateProofRequestParams memory source) = configWrapper.resolveProofRequest(toml);
         assertEq(id, keccak256("KES"));
         assertEq(source.verifier, Addresses.RECLAIM_VERIFIER_BASE_SEPOLIA);
         assertEq(source.trustedUrlPrefix, "https://www.centralbank.go.ke/");
@@ -174,7 +184,7 @@ contract OracleZkDeployTest is Test {
         ];
         for (uint256 i = 0; i < names.length; i++) {
             string memory toml = vm.readFile(string.concat("config/", names[i], ".config.toml"));
-            (, DataTypes.OracleSource memory source) = configWrapper.resolveOracleSource(toml);
+            (, DataTypes.RateProofRequestParams memory source) = configWrapper.resolveProofRequest(toml);
             assertEq(source.parametersHash, feeder[i], names[i]);
         }
     }
@@ -187,51 +197,51 @@ contract OracleZkDeployTest is Test {
         for (uint256 i = 0; i < names.length; i++) {
             string memory toml = vm.readFile(string.concat("config/", names[i], ".config.toml"));
             Deploy.registerOracle(gate, configWrapper.resolveZkOracle(toml));
-            (bytes32 id, DataTypes.OracleSource memory source) = configWrapper.resolveOracleSource(toml);
+            (bytes32 id, DataTypes.RateProofRequestParams memory source) = configWrapper.resolveProofRequest(toml);
             source.verifier = address(this); // The official verifier has no code off-chain.
-            Deploy.bindOracleSource(gate, id, source);
-            (, string memory bound, bytes32 hash) = OracleZk(gate.zk()).sources(id);
+            Deploy.bindProofRequest(gate, id, source);
+            (, string memory bound, bytes32 hash) = OracleZk(gate.zk()).proofRequests(id);
             assertEq(bound, vm.parseTomlString(toml, ".zk_oracle.trusted_url_prefix"));
             assertEq(hash, source.parametersHash);
         }
     }
 
-    function test_resolveOracleSource_refusesAnEmptyRequest() public {
+    function test_resolveProofRequest_refusesAnEmptyRequest() public {
         string memory toml = vm.readFile("config/kes.config.toml");
         string memory empty = vm.replace(toml, vm.parseTomlString(toml, ".zk_oracle.request_parameters"), "");
         vm.expectRevert(bytes("request_parameters empty"));
-        configWrapper.resolveOracleSource(empty);
+        configWrapper.resolveProofRequest(empty);
     }
 
-    function test_resolveOracleSource_refusesInvalidSourceFields() public {
+    function test_resolveProofRequest_refusesInvalidRequestFields() public {
         string memory toml = vm.readFile("config/cop.config.toml");
 
         string memory plainHttp = vm.replace(
             toml, 'trusted_url_prefix = "https://www.datos.gov.co/"', 'trusted_url_prefix = "http://www.datos.gov.co/"'
         );
         vm.expectRevert(bytes("trusted_url_prefix"));
-        configWrapper.resolveOracleSource(plainHttp);
+        configWrapper.resolveProofRequest(plainHttp);
 
         // A lookalike host that merely starts with the official name is outside the prefix.
         string memory lookalike =
             vm.replace(toml, '"url":"https://www.datos.gov.co/', '"url":"https://www.datos.gov.co.attacker.example/');
         vm.expectRevert(bytes("request url"));
-        configWrapper.resolveOracleSource(lookalike);
+        configWrapper.resolveProofRequest(lookalike);
 
         string memory put = vm.replace(toml, '"method":"GET"', '"method":"PUT"');
         vm.expectRevert(bytes("request method"));
-        configWrapper.resolveOracleSource(put);
+        configWrapper.resolveProofRequest(put);
 
         string memory noRate = vm.replace(toml, "(?<rate>", "(");
         vm.expectRevert(bytes("rate extraction"));
-        configWrapper.resolveOracleSource(noRate);
+        configWrapper.resolveProofRequest(noRate);
     }
 
-    function test_resolveOracleSource_refusesUnsupportedChains() public {
+    function test_resolveProofRequest_refusesUnsupportedChains() public {
         string memory toml = vm.readFile("config/kes.config.toml");
         vm.chainId(31_337);
         vm.expectRevert(abi.encodeWithSelector(Addresses.UnsupportedChain.selector, 31_337));
-        configWrapper.resolveOracleSource(toml);
+        configWrapper.resolveProofRequest(toml);
     }
 
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/

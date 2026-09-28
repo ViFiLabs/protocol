@@ -7,9 +7,9 @@
 currency_name = "KES"
 
 # This currency's oracle on the chain's one OracleGate. `register-oracle` admits it at genesis_rate
-# with the guard below; no proof is needed. `bind-oracle-source` binds the two source fields,
-# and from then on every new rate needs a zk proof. The Curator can rebind the source if the
-# bank changes its API, and can retune the guard.
+# with the guard below; no proof is needed. `bind-proof-request` binds the proof request below,
+# and from then on every new rate needs a zk proof of it; the currency cannot be created before.
+# The Curator can rebind the request if the bank changes its API, and can retune the guard.
 [zk_oracle]
 # The official rate publisher. Every proof must fetch a URL that starts with this prefix.
 # It must be https, name a host, and end with "/".

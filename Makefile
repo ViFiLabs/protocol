@@ -125,7 +125,7 @@ FORGE_SCRIPT_TARGETS = deploy-mocks deploy-mocks-simulate \
 	deploy-router deploy-router-simulate deploy-lens deploy-lens-simulate \
 	enroll-ayc enroll-ayc-simulate \
 	create-currency create-currency-simulate \
-	deploy-oracle deploy-oracle-simulate register-oracle register-oracle-simulate bind-oracle-source bind-oracle-source-simulate
+	deploy-oracle deploy-oracle-simulate register-oracle register-oracle-simulate bind-proof-request bind-proof-request-simulate
 $(FORGE_SCRIPT_TARGETS): compile
 
 # Flags shared by every `forge script` invocation. Keystore account auth, never
@@ -584,7 +584,7 @@ seed-ssamm-leg-simulate: check-password check-sender check-rpc check-core check-
 	awk -v b="$$rwaFiatBal" -v m="$$rwaFiatNeed" 'BEGIN { if (b+0 < m+0) { print "error: the issuer holds " b " rwaFiat, less than the " m " the seed pulls - top it up first (testnet: make mint-rwa-fiat)" > "/dev/stderr"; exit 1 } }'; \
 	echo "ready: the seed would pull $$wF vFiat and $$rwaFiatNeed rwaFiat"
 
-.PHONY: deploy-oracle deploy-oracle-simulate register-oracle register-oracle-simulate bind-oracle-source bind-oracle-source-simulate
+.PHONY: deploy-oracle deploy-oracle-simulate register-oracle register-oracle-simulate bind-proof-request bind-proof-request-simulate
 
 # Once per chain: the OracleGate, which deploys the chain's OracleZk. It binds to CORE's governance.
 #   make deploy-oracle CORE=0x... CHAIN_ID=84532
@@ -615,15 +615,15 @@ register-oracle: check-password check-sender check-rpc check-oracle-gate
 
 # The Curator binds or replaces $(CURRENCY_CONFIG)'s trusted_url_prefix and request_parameters.
 # Later prints must carry a zk proof of that exact request. Run it again when a bank changes its API.
-#   make bind-oracle-source ORACLE_GATE=0x... CURRENCY=ngn CHAIN_ID=84532
-bind-oracle-source-simulate: check-password check-sender check-rpc check-oracle-gate
-	@$(FORGE) script script/interactions/BindOracleSource.s.sol:BindOracleSource \
+#   make bind-proof-request ORACLE_GATE=0x... CURRENCY=ngn CHAIN_ID=84532
+bind-proof-request-simulate: check-password check-sender check-rpc check-oracle-gate
+	@$(FORGE) script script/interactions/BindProofRequest.s.sol:BindProofRequest \
 		$(FORGE_SCRIPT_FLAGS) --sig "run(address,string)" \
 		$(ORACLE_GATE) $(CURRENCY_CONFIG) \
 		--rpc-url $(RPC_URL) --chain-id $(CHAIN_ID)
 
-bind-oracle-source: check-password check-sender check-rpc check-oracle-gate
-	@$(FORGE) script script/interactions/BindOracleSource.s.sol:BindOracleSource \
+bind-proof-request: check-password check-sender check-rpc check-oracle-gate
+	@$(FORGE) script script/interactions/BindProofRequest.s.sol:BindProofRequest \
 		$(FORGE_SCRIPT_FLAGS) --sig "run(address,string)" \
 		$(ORACLE_GATE) $(CURRENCY_CONFIG) \
 		--rpc-url $(RPC_URL) --chain-id $(CHAIN_ID) --broadcast

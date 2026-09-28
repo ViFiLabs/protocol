@@ -16,6 +16,7 @@ import {GenesisMath} from "./GenesisMath.sol";
 import {MetaVifi, USDC_TO_WAD} from "./MetaVifi.sol";
 import {BaseCustomAccounting} from "@uniswap-hooks/src/base/BaseCustomAccounting.sol";
 import {SSAMMHook} from "./SSAMMHook.sol";
+import {IOracleGate} from "./interfaces/IOracleGate.sol";
 import {IRateSource} from "./interfaces/IRateSource.sol";
 import {Errors} from "src/utils/Errors.sol";
 
@@ -255,10 +256,12 @@ contract ViFiFactory {
         _checkHookPermissions(p.ssammHook);
 
         id = keccak256(bytes(p.currencyName));
-        // Gate registration binds the proof source in the same call, so a nonzero rate proves both.
+        // registerCurrency and bindProofRequest are separate Curator calls, so a fresh nonzero rate
+        // proves only the first; a currency goes live only once its proof request is bound as well.
         require(p.rateSource.code.length != 0, Errors.Factory__OracleGateRequired());
         uint256 oR = IRateSource(p.rateSource).rate(id);
         require(oR != 0 && !IRateSource(p.rateSource).isStale(id), Errors.Factory__OracleGateRequired());
+        require(IOracleGate(p.rateSource).isBound(id), Errors.Factory__ProofRequestUnbound());
         GenesisMath.Genesis memory g = GenesisMath.construct(p.provision * USDC_TO_WAD, oR, p.premium, p.buffer);
 
         // The registration is assembled in the memory struct it is handed, never in separate

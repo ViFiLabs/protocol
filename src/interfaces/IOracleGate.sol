@@ -4,36 +4,32 @@ pragma solidity 0.8.30;
 import {IRateSource} from "src/interfaces/IRateSource.sol";
 import {DataTypes} from "src/utils/DataTypes.sol";
 
+/// @dev The gate's events are declared on `IMetaVifi`, the protocol's one event surface.
 interface IOracleGate is IRateSource {
-    event CurrencyRegistered(bytes32 indexed currencyId, uint256 genesisRate);
-    event PrintAccepted(bytes32 indexed currencyId, uint256 rate, uint64 publishedAt, uint256 windowTotal);
-    event PrintRejected(bytes32 indexed currencyId, DataTypes.RejectReason reason, uint256 offeredRate);
-    event GuardTuned(
-        bytes32 indexed currencyId, uint256 bandBps, uint256 moveBudgetBps, uint256 tauO, uint256 tauM, uint256 tauStale
-    );
-
     /**
      * @notice Admit a currency: seed its accepted rate and guard. No proof is needed.
      * @dev    Curator-only, one call per currency. The genesis rate is a governance decision,
      *         taken as given (core-maths Definition 10), and starts the staleness clock now, so a
      *         currency with no accepted proof degrades after tauStale. Proofs can move the rate
-     *         only after bindSource.
+     *         only after bindProofRequest.
      * @param  currencyId  keccak256(bytes(currencyName)), as in ViFiFactory.
      * @param  genesisRate Fiat per USD, 18 decimals. A governance seed, not a proven print.
      * @param  limits      Bps limits and durations in seconds, within the compiled bounds.
      */
-    function registerCurrency(bytes32 currencyId, uint256 genesisRate, DataTypes.OracleGuard calldata limits) external;
+    function registerCurrency(bytes32 currencyId, uint256 genesisRate, DataTypes.OracleGuardParams calldata limits)
+        external;
 
     /**
-     * @notice Bind or replace a registered currency's proof source; prints must carry a zk proof from it.
-     * @dev    Curator-only. A later call replaces the source, so a currency survives its source
+     * @notice Bind or replace a registered currency's proof request; prints must carry a zk proof of it.
+     * @dev    Curator-only. A later call replaces the request, so a currency survives its source
      *         changing its API. Only a proof of the exact bound request can publish, so a submitter
      *         cannot pick another number from the same site. Until the first call, OracleZk refuses
-     *         every publish for the currency and the gate holds the genesis rate.
+     *         every publish for the currency and the gate holds the genesis rate. The factory
+     *         admits a currency only once this is bound (`isBound`).
      * @param  currencyId Registered currency identifier.
-     * @param  source     Reclaim verifier, HTTPS prefix, and hash of the exact request JSON.
+     * @param  request    Reclaim verifier, HTTPS prefix, and hash of the exact request JSON.
      */
-    function bindSource(bytes32 currencyId, DataTypes.OracleSource calldata source) external;
+    function bindProofRequest(bytes32 currencyId, DataTypes.RateProofRequestParams calldata request) external;
 
     /**
      * @notice Validate a currency's latest published print and accept it or hold the last rate.
@@ -58,7 +54,7 @@ interface IOracleGate is IRateSource {
      * @param  currencyId Registered currency identifier.
      * @param  limits     Bps limits and durations in seconds. tauStale must exceed tauO.
      */
-    function setGuard(bytes32 currencyId, DataTypes.OracleGuard calldata limits) external;
+    function setGuard(bytes32 currencyId, DataTypes.OracleGuardParams calldata limits) external;
 
     /**
      * @notice Tune a currency's per-print band within its compiled bounds.
@@ -113,4 +109,11 @@ interface IOracleGate is IRateSource {
      * @return value The OracleZk address.
      */
     function zk() external view returns (address value);
+
+    /**
+     * @notice Whether a currency has a proof request bound, so proofs can move its rate.
+     * @param  currencyId Currency identifier.
+     * @return bound True once `bindProofRequest` has run for the currency.
+     */
+    function isBound(bytes32 currencyId) external view returns (bool bound);
 }

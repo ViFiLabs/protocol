@@ -3,7 +3,7 @@ pragma solidity 0.8.30;
 
 import {OracleFixture} from "test/utils/OracleFixture.sol";
 import {OracleGate} from "src/OracleGate.sol";
-import {IOracleGate} from "src/interfaces/IOracleGate.sol";
+import {IMetaVifi} from "src/interfaces/IMetaVifi.sol";
 import {DataTypes} from "src/utils/DataTypes.sol";
 import {Errors} from "src/utils/Errors.sol";
 
@@ -28,7 +28,7 @@ contract OracleGateTest is OracleFixture {
         assertEq(state.acceptedPublishedAt, 0);
         assertEq(state.windowEnd, block.timestamp + guard.tauM);
         assertEq(state.guard.bandBps, guard.bandBps);
-        (address v, string memory url, bytes32 hash) = oracle.sources(CCY);
+        (address v, string memory url, bytes32 hash) = oracle.proofRequests(CCY);
         assertEq(v, address(verifier));
         assertEq(url, url);
         assertEq(hash, keccak256(bytes(request)));
@@ -47,7 +47,7 @@ contract OracleGateTest is OracleFixture {
         gate.registerCurrency(id, 0, guard);
         vm.expectRevert(Errors.OracleGate__BadGenesisRate.selector);
         gate.registerCurrency(id, uint256(type(uint128).max) + 1, guard);
-        DataTypes.OracleGuard memory limits = guard;
+        DataTypes.OracleGuardParams memory limits = guard;
         limits.tauStale = limits.tauO;
         vm.expectRevert(Errors.OracleGate__IncoherentTiming.selector);
         gate.registerCurrency(id, genesisRate, limits);
@@ -60,11 +60,11 @@ contract OracleGateTest is OracleFixture {
         gate.registerCurrency(id, 1_491e18, guard);
         assertEq(gate.rate(id), 1_491e18);
         assertFalse(gate.isStale(id));
-        (address v,,) = oracle.sources(id);
+        (address v,,) = oracle.proofRequests(id);
         assertEq(v, address(0));
 
         bytes memory proof = abi.encode(proofFor("1500", uint32(block.timestamp)));
-        vm.expectRevert(abi.encodeWithSelector(Errors.OracleZk__CurrencyNotRegistered.selector, id));
+        vm.expectRevert(abi.encodeWithSelector(Errors.OracleZk__ProofRequestUnbound.selector, id));
         oracle.publishRate(id, proof);
         (bool accepted,, DataTypes.RejectReason reason) = gate.poke(id);
         assertFalse(accepted);
@@ -75,34 +75,34 @@ contract OracleGateTest is OracleFixture {
         assertEq(gate.rate(id), 1_491e18);
     }
 
-    function test_bindSource_checksAuthorityAndRegistration() public {
+    function test_bindProofRequest_checksAuthorityAndRegistration() public {
         bytes32 id = keccak256("NGN");
-        DataTypes.OracleSource memory src = source(address(verifier));
+        DataTypes.RateProofRequestParams memory src = source(address(verifier));
         vm.expectRevert(abi.encodeWithSelector(Errors.OracleGate__CurrencyNotRegistered.selector, id));
-        gate.bindSource(id, src);
+        gate.bindProofRequest(id, src);
         gate.registerCurrency(id, 1_491e18, guard);
         vm.prank(address(0xBEEF));
         vm.expectPartialRevert(Errors.Oracle__NotAuthorized.selector);
-        gate.bindSource(id, src);
-        gate.bindSource(id, src);
-        (address v,, bytes32 hash) = oracle.sources(id);
+        gate.bindProofRequest(id, src);
+        gate.bindProofRequest(id, src);
+        (address v,, bytes32 hash) = oracle.proofRequests(id);
         assertEq(v, address(verifier));
         assertEq(hash, keccak256(bytes(request)));
     }
 
     /// @dev A bank that changes its API is handled by rebinding: after it, only the new request
     /// can publish, and the old request's proofs are refused.
-    function test_bindSource_replacesTheSourceSoOnlyTheNewRequestPublishes() public {
+    function test_bindProofRequest_replacesTheRequestSoOnlyTheNewOnePublishes() public {
         string memory moved =
             '{"method":"GET","url":"https://www.centralbank.go.ke/api/v2/usd","responseMatches":[{"type":"regex","value":"\\"usd\\":\\"(?<rate>[0-9.]+)\\""}]}';
-        DataTypes.OracleSource memory src = source(address(verifier));
+        DataTypes.RateProofRequestParams memory src = source(address(verifier));
         src.parametersHash = keccak256(bytes(moved));
-        gate.bindSource(CCY, src);
-        (,, bytes32 hash) = oracle.sources(CCY);
+        gate.bindProofRequest(CCY, src);
+        (,, bytes32 hash) = oracle.proofRequests(CCY);
         assertEq(hash, keccak256(bytes(moved)));
 
         bytes memory oldRequest = abi.encode(proofFor("129.35", uint32(block.timestamp)));
-        vm.expectRevert(Errors.OracleZk__WrongSource.selector);
+        vm.expectRevert(Errors.OracleZk__WrongProofRequest.selector);
         oracle.publishRate(CCY, oldRequest);
 
         string memory context = '{"extractedParameters":{"rate":"129.35"}}';
@@ -111,36 +111,64 @@ contract OracleGateTest is OracleFixture {
     }
 
     /// @dev A source OracleZk refuses changes nothing: the currency keeps its genesis rate, unbound.
-    function test_bindSource_refusesBadSourcesAndKeepsTheGenesisRate() public {
+    function test_bindProofRequest_refusesBadRequestsAndKeepsTheGenesisRate() public {
         bytes32 id = keccak256("NGN");
         gate.registerCurrency(id, 1_491e18, guard);
         vm.expectPartialRevert(Errors.Oracle__InvalidDependency.selector);
-        gate.bindSource(id, source(address(0)));
-        DataTypes.OracleSource memory src = source(address(verifier));
+        gate.bindProofRequest(id, source(address(0)));
+        DataTypes.RateProofRequestParams memory src = source(address(verifier));
         src.trustedUrlPrefix = "http://bank.test/";
-        vm.expectRevert(Errors.OracleZk__InvalidSource.selector);
-        gate.bindSource(id, src);
+        vm.expectRevert(Errors.OracleZk__InvalidProofRequest.selector);
+        gate.bindProofRequest(id, src);
         src = source(address(verifier));
         src.parametersHash = bytes32(0);
-        vm.expectRevert(Errors.OracleZk__InvalidSource.selector);
-        gate.bindSource(id, src);
+        vm.expectRevert(Errors.OracleZk__InvalidProofRequest.selector);
+        gate.bindProofRequest(id, src);
         assertEq(gate.rate(id), 1_491e18);
-        (address v,,) = oracle.sources(id);
+        (address v,,) = oracle.proofRequests(id);
         assertEq(v, address(0));
     }
 
-    function test_registerSource_onlyTheGateCanRegister() public {
+    function test_registerProofRequest_onlyTheGateCanRegister() public {
         vm.expectRevert(abi.encodeWithSelector(Errors.OracleZk__OnlyGate.selector, address(this)));
-        oracle.registerSource(keccak256("NGN"), source(address(verifier)));
+        oracle.registerProofRequest(keccak256("NGN"), source(address(verifier)));
     }
 
     function test_registerCurrency_gas() public {
         gate.registerCurrency(keccak256("NGN"), genesisRate, guard);
         vm.snapshotGasLastCall("OracleGate.registerCurrency");
-        gate.bindSource(keccak256("NGN"), source(address(verifier)));
-        vm.snapshotGasLastCall("OracleGate.bindSource");
+        gate.bindProofRequest(keccak256("NGN"), source(address(verifier)));
+        vm.snapshotGasLastCall("OracleGate.bindProofRequest");
         vm.snapshotValue("OracleGate bytecode size", address(gate).code.length);
         vm.snapshotValue("OracleZk bytecode size", address(oracle).code.length);
+    }
+
+    function test_guardSetters_gas() public {
+        gate.setGuard(CCY, guard);
+        vm.snapshotGasLastCall("OracleGate.setGuard");
+        gate.setBandBps(CCY, 1_500);
+        vm.snapshotGasLastCall("OracleGate.setBandBps");
+        gate.setMoveBudgetBps(CCY, 3_000);
+        vm.snapshotGasLastCall("OracleGate.setMoveBudgetBps");
+        gate.setTauO(CCY, 12 hours);
+        vm.snapshotGasLastCall("OracleGate.setTauO");
+        gate.setTauM(CCY, 2 days);
+        vm.snapshotGasLastCall("OracleGate.setTauM");
+        gate.setTauStale(CCY, 4 days);
+        vm.snapshotGasLastCall("OracleGate.setTauStale");
+    }
+
+    function test_views_gas() public {
+        gate.rate(CCY);
+        vm.snapshotGasLastCall("OracleGate.rate");
+        gate.isStale(CCY);
+        vm.snapshotGasLastCall("OracleGate.isStale");
+        gate.isBound(CCY);
+        vm.snapshotGasLastCall("OracleGate.isBound");
+        oracle.latestPrint(CCY);
+        vm.snapshotGasLastCall("OracleZk.latestPrint");
+        oracle.proofRequests(CCY);
+        vm.snapshotGasLastCall("OracleZk.proofRequests");
     }
 
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
@@ -181,7 +209,7 @@ contract OracleGateTest is OracleFixture {
 
     function test_poke_returnsTheAcceptedRateAndWindowTotal() public {
         vm.expectEmit(true, false, false, true, address(gate));
-        emit IOracleGate.PrintAccepted(CCY, at(10_500), uint64(block.timestamp), 500);
+        emit IMetaVifi.PrintAccepted(CCY, at(10_500), uint64(block.timestamp), 500);
         assertTrue(publish(CCY, at(10_500), uint64(block.timestamp)));
         (bool accepted, uint256 newRate, DataTypes.RejectReason reason) = gate.poke(CCY);
         assertFalse(accepted);
@@ -191,7 +219,7 @@ contract OracleGateTest is OracleFixture {
 
     function test_poke_rejectsOutOfBandAndHoldsLast() public {
         vm.expectEmit(true, false, false, true, address(gate));
-        emit IOracleGate.PrintRejected(CCY, DataTypes.RejectReason.DEVIATION, at(11_100));
+        emit IMetaVifi.PrintRejected(CCY, DataTypes.RejectReason.DEVIATION, at(11_100));
         assertFalse(publish(CCY, at(11_100), uint64(block.timestamp)));
         assertEq(gate.rate(CCY), genesisRate);
         assertEq(_state().moveAccumBps, 0);
@@ -221,7 +249,7 @@ contract OracleGateTest is OracleFixture {
         assertTrue(publish(CCY, at(12_100), start + 1));
         vm.warp(uint256(start) + 2);
         vm.expectEmit(true, false, false, true, address(gate));
-        emit IOracleGate.PrintRejected(CCY, DataTypes.RejectReason.MOVE_BUDGET, at(13_310));
+        emit IMetaVifi.PrintRejected(CCY, DataTypes.RejectReason.MOVE_BUDGET, at(13_310));
         assertFalse(publish(CCY, at(13_310), start + 2));
         assertEq(gate.rate(CCY), at(12_100));
         assertEq(_state().moveAccumBps, 2_000);
@@ -233,7 +261,7 @@ contract OracleGateTest is OracleFixture {
         assertEq(uint8(reason), uint8(DataTypes.RejectReason.NO_PRINT));
         vm.warp(uint256(start) + 2 * guard.tauO + 2);
         vm.expectEmit(true, false, false, true, address(gate));
-        emit IOracleGate.PrintRejected(CCY, DataTypes.RejectReason.STALE_PUBLICATION, genesisRate);
+        emit IMetaVifi.PrintRejected(CCY, DataTypes.RejectReason.STALE_PUBLICATION, genesisRate);
         assertFalse(publish(CCY, genesisRate, start + guard.tauO));
         assertEq(gate.rate(CCY), genesisRate);
     }
@@ -321,7 +349,7 @@ contract OracleGateTest is OracleFixture {
         assertEq(_state().moveAccumBps, 1_000);
 
         vm.warp(uint256(oldEnd) + 1);
-        DataTypes.OracleGuard memory limits = guard;
+        DataTypes.OracleGuardParams memory limits = guard;
         limits.tauM = 6 hours;
         gate.setGuard(CCY, limits);
 

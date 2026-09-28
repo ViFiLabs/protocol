@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: MIT
 pragma solidity 0.8.30;
 
+import {DataTypes} from "src/utils/DataTypes.sol";
+
 /// @notice The core's event surface, and the whole of it. AGENTS.md section 11 admits ONE
 /// declaration site for every first-party event under `src/` — `tooling/check_event_surface.py`
 /// enforces it in pre-commit and both build gates — so this file exists to be that site for
@@ -221,4 +223,65 @@ interface IMetaVifi {
      *                   rather than a flag precisely so the age of an authorisation can be read.
      */
     event TerminationCosigned(bytes32 indexed ccy, uint256 cosignedAt);
+
+    /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
+    /*                  Oracle (OracleGate, OracleZk)             */
+    /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
+
+    /**
+     * @notice The gate admitted a currency at its governance genesis rate.
+     * @param  currencyId  The VFE, as `keccak256(bytes(currencyName))`.
+     * @param  genesisRate Fiat per USD, WAD. Not a proven print.
+     */
+    event CurrencyRegistered(bytes32 indexed currencyId, uint256 genesisRate);
+
+    /**
+     * @notice The gate accepted a proven print as the currency's rate.
+     * @param  currencyId  The VFE.
+     * @param  rate        The accepted rate, fiat per USD, WAD.
+     * @param  publishedAt The proof's signed observation time.
+     * @param  windowTotal The move spent in the current window after this print, bps.
+     */
+    event PrintAccepted(bytes32 indexed currencyId, uint256 rate, uint64 publishedAt, uint256 windowTotal);
+
+    /**
+     * @notice The gate judged a proven print and kept the last accepted rate.
+     * @param  currencyId  The VFE.
+     * @param  reason      Which guard check refused it.
+     * @param  offeredRate The refused print, fiat per USD, WAD; zero for NO_PRINT.
+     */
+    event PrintRejected(bytes32 indexed currencyId, DataTypes.RejectReason reason, uint256 offeredRate);
+
+    /**
+     * @notice The Curator set a currency's guard (also emitted at registration).
+     * @param  currencyId    The VFE.
+     * @param  bandBps       Maximum move of one print, bps.
+     * @param  moveBudgetBps Maximum sum of moves per window, bps.
+     * @param  tauO          Maximum print age, seconds.
+     * @param  tauM          Move window length, seconds.
+     * @param  tauStale      Acceptance age after which the rate is stale, seconds.
+     */
+    event GuardTuned(
+        bytes32 indexed currencyId, uint256 bandBps, uint256 moveBudgetBps, uint256 tauO, uint256 tauM, uint256 tauStale
+    );
+
+    /**
+     * @notice OracleZk stored a verified print; the gate judges it in the same call.
+     * @param  currencyId  The VFE.
+     * @param  rate        The proven rate, fiat per USD, WAD.
+     * @param  publishedAt The proof's signed observation time.
+     * @param  submitter   Whoever submitted the proof.
+     */
+    event RatePublished(bytes32 indexed currencyId, uint256 rate, uint64 publishedAt, address indexed submitter);
+
+    /**
+     * @notice The Curator bound or replaced a currency's proof request.
+     * @param  currencyId       The VFE.
+     * @param  verifier         The Reclaim verifier proofs must pass.
+     * @param  trustedUrlPrefix The HTTPS prefix the request URL must start with.
+     * @param  parametersHash   keccak256 of the one approved request JSON.
+     */
+    event ProofRequestBound(
+        bytes32 indexed currencyId, address indexed verifier, string trustedUrlPrefix, bytes32 parametersHash
+    );
 }
