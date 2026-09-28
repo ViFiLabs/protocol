@@ -5,6 +5,7 @@ import {ForkFixture} from "./ForkFixture.sol";
 import {Addresses} from "src/utils/Addresses.sol";
 import {MetaVifi} from "src/MetaVifi.sol";
 import {ViFiFactory} from "src/ViFiFactory.sol";
+import {VifiKeeper} from "src/VifiKeeper.sol";
 import {GenesisMath} from "src/math/GenesisMath.sol";
 import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
 import {ssAMMHook} from "src/hooks/ssAMMHook.sol";
@@ -1072,7 +1073,9 @@ contract FactoryTest is ForkFixture {
     function test_createCurrency_revertsForAnUnappointedCaller() public {
         ssAMMHook h = _deployHookFor(SSAMM_A);
         vm.prank(issuer);
-        vm.expectRevert(ViFiFactory.NotKeeper.selector);
+        vm.expectRevert(
+            abi.encodeWithSelector(VifiKeeper.NotAuthorized.selector, issuer, VifiKeeper.createCurrency.selector)
+        );
         _create(PROVISION, PREMIUM, BUFFER, h);
     }
 
