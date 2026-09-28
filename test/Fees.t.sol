@@ -368,16 +368,17 @@ contract FeesTest is RouteTest {
     /// accounting is "defined only for `S_G > 0`: with no active shares the PFP is empty and
     /// `beta` folds to `alpha`". A currency whose every Guarantor has requested out books the
     /// WHOLE fee to `Q_U`, at an `alphaBps` that would otherwise send 40% of it to `B_U`.
-    /// @dev EMPTY MEANS NO ACTIVE HOLDER. Since D116 no book reaches `totalShares == 0`: the
-    /// `MINIMUM_LIQUIDITY` row at `address(0)` never leaves it. A fold keyed on zero would send
-    /// the whole beta share to that row, claimable by nobody, and it is this state that says so.
+    /// @dev EMPTY MEANS NO LIVE SHARE. Since D116 no book reaches `totalShares == 0`: the
+    /// `MINIMUM_LIQUIDITY` row at `address(0)` never leaves it. A fold keyed on `totalShares == 0`
+    /// would send the whole beta share to that row, claimable by nobody, and it is this state that
+    /// says so.
     /// @dev THE CONTRAST IS IN THE SAME TEST, AND WITHOUT IT THE FOLD IS UNFALSIFIABLE. A
     /// contract that had simply never implemented the split would pass the empty half on its
     /// own. The live currency below is registered at the SAME `alphaBps` and given the SAME
     /// entry, so the only thing separating the two results is whether a Guarantor is active.
-    /// @dev Production change this catches: folding only at `totalShares() == 0` in
-    /// `CoreLib.splitFee` leaves 12 USDC of rent standing in a `B_U` that `:686` says accrues only
-    /// to `S_G`, claimable by nobody, and still counted against the escrow.
+    /// @dev Production change this catches: folding only at `totalShares() == 0` rather than at
+    /// zero live shares in `CoreLib.splitFee` leaves 12 USDC of rent standing in a `B_U` that
+    /// `:686` says accrues only to `S_G`, claimable by nobody, and still counted against the escrow.
     function test_fees_betaFoldsToAlphaWhenTheGuarantorBookIsEmpty() public {
         uint256 fee = _expectedFee(FEE_IN, GAMMA_30BPS);
 
@@ -397,6 +398,37 @@ contract FeesTest is RouteTest {
         assertEq(seeded.qU, Math.mulDiv(fee, ALPHA_60PCT, 10_000), "and there the split is honoured");
         assertEq(seeded.bU, fee - Math.mulDiv(fee, ALPHA_60PCT, 10_000), "beta's share really is rent");
         assertGt(seeded.bU, 0, "not vacuous: the unfolded branch books a nonzero B_U");
+    }
+
+    /// @notice The dead row takes no rent: a last Guarantor holding ONE live wei-share is paid the
+    /// whole beta share of the next fee, and `B_U` is empty once they claim it.
+    /// @dev The accumulator divides by the live shares, `totalShares - MINIMUM_LIQUIDITY`, so the
+    /// one live share earns all of it (canon's `a_B' = a_B + beta*U*gamma/S_G`, `core-maths.md:545`,
+    /// with `S_G` the Guarantors' shares). The index moves by `beta * 1e12 * 1e18 / 1`, so the
+    /// figure is exact rather than a rounding bound.
+    /// @dev Production change this catches: dividing by the whole `totalShares` (1001 here) pays the
+    /// holder `beta / 1001` and strands the other 1000/1001 in `B_U` on the row at `address(0)`,
+    /// which nobody can claim.
+    function test_fees_aLastGuarantorWithOneWeiShareEarnsTheWholeBetaShare() public {
+        uint256 fee = _expectedFee(FEE_IN, GAMMA_30BPS);
+        uint256 beta = fee - Math.mulDiv(fee, ALPHA_60PCT, 10_000);
+
+        bytes32 id = _createFeeNgn("NGN", GAMMA_30BPS, ALPHA_60PCT);
+        ssAMMHook h = ssAMMHook(address(meta.currency(id).ssammKey.hooks));
+        uint256 held = h.shares(issuer);
+        vm.prank(issuer);
+        keeper.requestRemoveLiquidity(id, held - 1);
+        assertEq(h.totalShares(), h.MINIMUM_LIQUIDITY() + 1, "one live wei-share beside the locked row");
+        uint256 owedBefore = h.claimableRent(issuer);
+        uint256 bUBefore = meta.currency(id).bU;
+
+        _expansion(id, FEE_IN, makeAddr("user"));
+        assertEq(meta.currency(id).bU - bUBefore, beta, "the split is honoured: one live share is not a fold");
+        assertEq(h.claimableRent(issuer) - owedBefore, beta, "the one live share earns the whole beta share");
+
+        uint256 paid = meta.claimRent(id, issuer);
+        assertEq(paid, owedBefore + beta, "and it is paid out");
+        assertEq(meta.currency(id).bU, bUBefore - owedBefore, "nothing stranded in B_U on the dead row");
     }
 
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/

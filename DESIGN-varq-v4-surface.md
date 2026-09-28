@@ -110,8 +110,9 @@ commitment_lock` in `config/<ccy>.config.toml`, in seconds, an immutable ssAMMHo
 argument like `amplification`. The factory refuses a hook whose τ is under 1 day. `claimBook`
 (after termination) takes active and pending shares at once, with no τ.
 
-**D118 — Share supply for pricing versus rent.** `totalShares` stays S_G, the rent denominator
-MetaVifi's fee split reads. Share pricing and pro-rata payouts use `totalShares + totalPending`,
-since pending shares still own reserves. When S_G holds only the hook's locked minimum (every
+**D118 — Share supply for pricing versus rent.** The rent denominator is the live shares,
+`totalShares - MINIMUM_LIQUIDITY`: the hook's locked row at `address(0)` belongs to no Guarantor, so
+it takes no rent and strands nothing in B_U. Share pricing and pro-rata payouts use
+`totalShares + totalPending`, since pending shares still own reserves. When no share is live (every
 Guarantor has requested out), the fee split treats the book as canon's empty PFP and β folds to α
-(core-maths `:546`).
+(core-maths `:548`).

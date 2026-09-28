@@ -35,11 +35,12 @@ import {ViFiFactory} from "src/ViFiFactory.sol";
 /// from its own `beforeInitialize`, so `poolKey` answers "is this key the pool this hook
 /// prices" for every field of the key at once. Declared inline rather than by importing
 /// `ssAMMHook`, which pulls in the whole v4 hook stack.
-/// @dev `totalShares` IS CANON'S `S_G`, and it is read for exactly one reason: `beta`'s domain
-/// guard. Canon defines the rent's reward-per-share accounting "only for `S_G > 0`: with no
-/// active shares the PFP is empty and `beta` folds to `alpha`" (`core-maths.md:546`), so a
-/// currency whose ssAMM has not been seeded must book the WHOLE fee to `Q_U` — see `_splitFee`.
-/// It is `public` on `ssAMMHook` (`ssAMMHook.sol:120`), so this needs no new hook surface.
+/// @dev `totalShares` IS CANON'S `S_G` PLUS THE HOOK'S UNOWNED `MINIMUM_LIQUIDITY` ROW, and it
+/// is read for the rent alone: less that row it is the live share count the accumulator divides
+/// by, and at zero live shares `beta`'s domain guard folds the WHOLE fee to `Q_U`, since canon
+/// defines the rent "only for `S_G > 0`: with no active shares the PFP is empty and `beta` folds
+/// to `alpha`" (`core-maths.md:548`) — see `CoreLib.splitFee`. It is `public` on `ssAMMHook`, so
+/// this needs no new hook surface.
 interface IssAMMHook {
     function poolKey() external view returns (PoolKey memory);
     function totalShares() external view returns (uint256);
@@ -702,7 +703,8 @@ contract MetaVifi is IMetaVifi {
     mapping(bytes32 => IMetaVifi.OtcState) internal otcOf;
 
     /// @notice Canon's rent accumulator `a_B` for one currency (`core-maths.md:545`): beta-share
-    /// fees per unit of `S_G`, scaled by 1e18. The per-holder halves of that formula -- the debt
+    /// fees per live Guarantor share (`S_G`: the hook's `totalShares` less its unowned
+    /// `MINIMUM_LIQUIDITY` row), scaled by 1e18. The per-holder halves of that formula -- the debt
     /// `d_i` and the shares `g_i` -- live in `ssAMMHook`, which is where a share balance changes.
     /// @dev IT IS A MAPPING AND NOT A `Currency` FIELD (D82), like every other per-VFE addition.
     /// @dev WHY THE INDEX IS HERE AND THE DEBTS ARE NOT. Each write lands where that contract is
@@ -1420,10 +1422,10 @@ contract MetaVifi is IMetaVifi {
         // behind four interactions the way they did before (FRE-PI).
         c.sU -= redeemed; // S_U' = S_U - Delta_U, the supply leg, on the GROSS
         {
-            (uint256 alphaShare, uint256 betaShare, uint256 shareSupply) = _splitFee(c, fee);
+            (uint256 alphaShare, uint256 betaShare, uint256 liveShares) = _splitFee(c, fee);
             c.qU += alphaShare; // Q_U' = Q_U + alpha*Delta_U*gamma
             c.bU += betaShare; // B_U' = B_U + beta*Delta_U*gamma
-            _accrueRent(id, betaShare, shareSupply); // and the same dollars, per unit of S_G
+            _accrueRent(id, betaShare, liveShares); // and the same dollars, per unit of S_G
         }
 
         IERC20(address(c.ft)).safeTransferFrom(msg.sender, address(this), exitF);
@@ -2876,11 +2878,11 @@ contract MetaVifi is IMetaVifi {
     function _mint(bytes32 id, uint256 usdcIn) internal returns (uint256 ftOut, uint256 rtOut, Currency storage c) {
         c = _currency(id);
         uint256 fee = Math.mulDiv(usdcIn, c.gamma, 1e18); // Delta^in_U * gamma
-        (uint256 alphaShare, uint256 betaShare, uint256 shareSupply) = _splitFee(c, fee);
+        (uint256 alphaShare, uint256 betaShare, uint256 liveShares) = _splitFee(c, fee);
 
         c.qU += alphaShare; // Q_U' = Q_U + alpha*Delta^in_U*gamma
         c.bU += betaShare; // B_U' = B_U + beta*Delta^in_U*gamma
-        _accrueRent(id, betaShare, shareSupply); // and the same dollars, per unit of S_G
+        _accrueRent(id, betaShare, liveShares); // and the same dollars, per unit of S_G
 
         (ftOut, rtOut) = _mintLegs(c, id, usdcIn - fee); // Delta_U = Delta^in_U(1-gamma) mints
         usdc.safeTransferFrom(msg.sender, address(this), usdcIn); // E_U' = E_U + Delta^in_U
@@ -2894,14 +2896,14 @@ contract MetaVifi is IMetaVifi {
     /// most inputs, and that unit would fall out of the escrow identity Proposition 3 proves
     /// (`:311`) — a leak the size of dust is still a leak in an identity asserted to the unit.
     /// The direction of the residue is toward `B_U`, since `alpha`'s leg is the floored one.
-    /// @dev `beta` FOLDS TO `alpha` AT `S_G == 0`, WHICH IS CANON'S OWN DOMAIN GUARD RATHER THAN
-    /// A CONVENIENCE. The rent's accounting is `a_B' = a_B + beta*U*gamma/S_G`, "defined only
-    /// for `S_G > 0`: with no active shares the PFP is empty and `beta` folds to `alpha`"
-    /// (`:546`). Without this line a book with no holder would accrue rent: `B_U` is claimed by
-    /// `S_G` alone (`:686`), so those dollars would be claimable by nobody while still counting
-    /// against the escrow. Since D116 no registered currency reaches that state through the
-    /// protocol's own doors: `VifiKeeper.createCurrency` seeds the book in the registering lock,
-    /// and the hook's `MINIMUM_LIQUIDITY` row can never leave `S_G`.
+    /// @dev `beta` FOLDS TO `alpha` WHEN NO GUARANTOR SHARE IS LIVE, WHICH IS CANON'S OWN DOMAIN
+    /// GUARD RATHER THAN A CONVENIENCE. The rent's accounting is `a_B' = a_B + beta*U*gamma/S_G`,
+    /// "defined only for `S_G > 0`: with no active shares the PFP is empty and `beta` folds to
+    /// `alpha`" (`:548`). Without the fold a book with no holder would accrue rent: `B_U` is claimed
+    /// by `S_G` alone (`:686`), so those dollars would be claimable by nobody while still counting
+    /// against the escrow. The hook's `MINIMUM_LIQUIDITY` row at `address(0)` never leaves
+    /// `totalShares` and belongs to nobody, so the live count is `totalShares - MINIMUM_LIQUIDITY`,
+    /// and it reaches zero once every Guarantor has requested out (D117).
     /// @dev IT READS THE HOOK NAMED BY THE ENTRY'S OWN `ssammKey`, and that address is not
     /// trusted input: `registerCurrency` refuses a key whose hook does not certify itself as
     /// the one pricing that exact pool, and refuses a zero hook by name, so by the time an
@@ -2909,19 +2911,20 @@ contract MetaVifi is IMetaVifi {
     function _splitFee(Currency storage c, uint256 fee)
         internal
         view
-        returns (uint256 alphaShare, uint256 betaShare, uint256 shareSupply)
+        returns (uint256 alphaShare, uint256 betaShare, uint256 liveShares)
     {
         return CoreLib.splitFee(c, fee);
     }
 
     /// @dev Canon's rent accrual (`core-maths.md:545`): the beta-share this fee just booked to `B_U`
-    /// becomes rent per unit of `S_G`, so a Guarantor's claim is `g_i * a_B - d_i` whatever order
+    /// becomes rent per live share, so a Guarantor's claim is `g_i * a_B - d_i` whatever order
     /// they joined in.
     /// @dev IT COSTS ONE SSTORE AND NO NEW EXTERNAL CALL, because `_splitFee` already reads
-    /// `totalShares()` on this path to decide whether beta folds into alpha, and hands the figure
-    /// over rather than making this read it again.
-    /// @dev `shareSupply` CANNOT BE ZERO WHERE THIS RUNS, and the implication is `_splitFee`'s: at
-    /// zero shares the whole fee is alpha, so `betaShare` is zero and the caller does not get here.
+    /// `totalShares()` on this path to decide whether beta folds into alpha, and hands the live
+    /// count over rather than making this read it again.
+    /// @dev `liveShares` CANNOT BE ZERO WHERE THIS RUNS, and the implication is `_splitFee`'s: at
+    /// zero live shares the whole fee is alpha, so `betaShare` is zero and the caller does not get
+    /// here.
     /// @dev THE LAZY SHAPE IS CHEAPER AND WRONG, AND IT IS THE ONE A LATER READER WILL REACH FOR.
     /// It is tempting to drop this write, leave `bU` to accrue alone, and catch the accumulator up
     /// at CLAIM time from `bU` and a checkpoint -- which costs nothing on the fee path at all. It
@@ -2931,24 +2934,17 @@ contract MetaVifi is IMetaVifi {
     /// @dev IT ACCUMULATES IN **WAD DOLLARS** PER SHARE, AND THE SCALE IS NOT DECORATION. `betaShare`
     /// is USDC 6 dp -- single-digit millions of raw units for an ordinary fee -- while `S_G` is a
     /// WAD-scale share count, around 2.8e25 in the suite's genesis book. MEASURED: at `1e18` the
-    /// quotient `betaShare * 1e18 / shareSupply` floored to ZERO for a 24-dollar fee, so the
+    /// quotient `betaShare * 1e18 / S_G` floored to ZERO for a 24-dollar fee, so the
     /// accumulator never moved and every claim paid nothing. Widening the numerator to WAD dollars
     /// first buys the twelve digits that makes the ratio representable.
-    /// @dev THE DEAD ROW NEVER TAKES THE WHOLE BETA SHARE. `totalShares` carries the 1000 wei-shares
+    /// @dev THE DEAD ROW IS NEVER IN THE DENOMINATOR. `totalShares` carries the 1000 wei-shares
     /// `ssAMMHook._mint` locks at `address(0)` on the first deposit (its `MINIMUM_LIQUIDITY`), and
-    /// nobody can ever claim that row. Once every Guarantor has requested out (D117), that row is
-    /// all `S_G` holds, and `CoreLib.splitFee` treats it as canon's empty PFP: beta folds to alpha
-    /// (`core-maths.md:546`), `betaShare` is zero, and this returns before it divides. So no fee is
-    /// ever accrued on the dead row's account alone.
-    /// @dev WHILE ANY GUARANTOR IS ACTIVE, THE ROW STILL SITS IN THE DENOMINATOR, a known and bounded
-    /// leak: its slice of each accrual, `betaShare * 1000 / S_G` raw units, stays in `B_U` rather
-    /// than reaching a Guarantor. That reaches ONE raw unit only where a single fee exceeds a
-    /// thousandth of the share supply: at the suite's genesis book (`S_G` ~2.8e25) that is a fee of
-    /// ~2.8e22 USDC. It bites only when the active rows are themselves dust against the lock, for
-    /// instance a last Guarantor holding a few thousand wei-shares after everyone else has left,
-    /// where most of the beta share would strand. The fold above covers the book emptied outright.
-    function _accrueRent(bytes32 id, uint256 betaShare, uint256 shareSupply) internal {
-        CoreLib.accrueRent(rentPerShare, id, betaShare, shareSupply);
+    /// nobody can ever claim that row, so `CoreLib.splitFee` divides by the live shares alone and
+    /// the live rows' claims sum to the whole beta-share. With the row in the denominator its
+    /// slice, `1000 / S_G` of each accrual, would stay in `B_U` for good, and a last Guarantor
+    /// holding 1 wei-share would earn 1/1001 of the rent while the rest stranded.
+    function _accrueRent(bytes32 id, uint256 betaShare, uint256 liveShares) internal {
+        CoreLib.accrueRent(rentPerShare, id, betaShare, liveShares);
     }
 
     /// @dev The VARQ mint leg's arithmetic and effects, with no funding attached: `usdcIn`

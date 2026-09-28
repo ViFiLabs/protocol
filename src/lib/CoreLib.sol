@@ -150,43 +150,46 @@ library CoreLib {
         return adapter.valuationInUSDC();
     }
 
-    /// @notice Canon's fee split, `alpha`/`beta` of one skimmed fee, plus the share supply the
-    /// rent accrual needs.
+    /// @notice Canon's fee split, `alpha`/`beta` of one skimmed fee, plus the live Guarantor
+    /// shares the rent accrual divides by.
     /// @dev One source for the core's fee legs (`_mint`/`contraction`/the OTC fills, all through
     /// `MetaVifi._splitFee`) and for the OTC fills, whose delegatecalled body cannot call an
     /// `internal` on the core.
-    /// @dev `beta` folds to `alpha` when the PFP is empty, canon's domain guard: the rent is
+    /// @dev `liveShares` IS `totalShares - MINIMUM_LIQUIDITY`, the shares some Guarantor holds. The
+    /// hook's `MINIMUM_LIQUIDITY` row at `address(0)` never leaves `totalShares` and belongs to
+    /// nobody, so it is not a Guarantor and takes no rent: dividing by the whole `totalShares`
+    /// would give that row `1000 / S_G` of every accrual, stranded in `B_U` for good, which is
+    /// nearly all of it once the live rows are dust.
+    /// @dev `beta` folds to `alpha` when no share is live, canon's domain guard: the rent is
     /// `a_B' = a_B + beta*U*gamma/S_G`, defined only for `S_G > 0`, and "with no active shares the
-    /// PFP is empty and `beta` folds to `alpha`" (`:546`). EMPTY MEANS NO ACTIVE HOLDER, NOT
-    /// `totalShares == 0`: the hook's `MINIMUM_LIQUIDITY` row at `address(0)` never leaves
-    /// `totalShares` and belongs to nobody, so a book down to that row (every Guarantor has
-    /// requested out, D117) folds too. Otherwise the whole beta share would accrue to a row no one
-    /// can claim, stranded in `B_U` outside the vault claim.
-    /// @dev At the fold `betaShare` is zero, so `accrueRent` returns before it divides and the
-    /// accumulator never moves on the dead row's account.
+    /// PFP is empty and `beta` folds to `alpha`" (`core-maths.md:548`). Every Guarantor having
+    /// requested out (D117) is that state, with only the dead row left in `totalShares`.
+    /// @dev At the fold `betaShare` is zero, so `accrueRent` returns before it divides by a zero
+    /// `liveShares`.
     function splitFee(MetaVifi.Currency storage c, uint256 fee)
         internal
         view
-        returns (uint256 alphaShare, uint256 betaShare, uint256 shareSupply)
+        returns (uint256 alphaShare, uint256 betaShare, uint256 liveShares)
     {
-        shareSupply = IssAMMHook(address(c.ssammKey.hooks)).totalShares();
-        uint256 shareBps = shareSupply <= SSAMM_MINIMUM_LIQUIDITY ? 10_000 : c.alphaBps;
+        uint256 totalShares = IssAMMHook(address(c.ssammKey.hooks)).totalShares();
+        liveShares = totalShares > SSAMM_MINIMUM_LIQUIDITY ? totalShares - SSAMM_MINIMUM_LIQUIDITY : 0;
+        uint256 shareBps = liveShares == 0 ? 10_000 : c.alphaBps;
         alphaShare = Math.mulDiv(fee, shareBps, 10_000);
         betaShare = fee - alphaShare; // beta = 1 - alpha, derived rather than stored
     }
 
     /// @dev Canon's rent accrual (`core-maths.md:545`): the beta-share a fee just booked to `B_U`
-    /// becomes rent per unit of `S_G`, so a Guarantor's claim is `g_i * a_B - d_i` whatever order
-    /// they joined in. Accumulated in WAD dollars, because a 6-dp numerator over a WAD-scale share
-    /// count floors to zero.
+    /// becomes rent per live share, so a Guarantor's claim is `g_i * a_B - d_i` whatever order
+    /// they joined in, and the live rows' claims sum to the whole beta-share. Accumulated in WAD
+    /// dollars, because a 6-dp numerator over a WAD-scale share count floors to zero.
     function accrueRent(
         mapping(bytes32 => uint256) storage rentPerShare,
         bytes32 id,
         uint256 betaShare,
-        uint256 shareSupply
+        uint256 liveShares
     ) internal {
         if (betaShare == 0) return;
-        rentPerShare[id] += Math.mulDiv(betaShare * USDC_TO_WAD, 1e18, shareSupply);
+        rentPerShare[id] += Math.mulDiv(betaShare * USDC_TO_WAD, 1e18, liveShares);
     }
 
     /// @notice P_R for one currency, WAD: the supply ratio S_F/S_R.
