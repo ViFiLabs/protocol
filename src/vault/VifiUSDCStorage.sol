@@ -42,6 +42,7 @@ abstract contract VifiUSDCStorage {
     // Existing constructor error selectors.
     error ZeroMetaVifi();
     error ZeroAsset();
+    error ZeroGovernance();
     error CooldownOutOfRange(uint64 cooldown);
     error EpochLengthOutOfRange(uint64 epochLength);
     error CooldownExceedsEpochLength(uint64 cooldown, uint64 epochLength);
@@ -83,14 +84,12 @@ abstract contract VifiUSDCStorage {
     /// @notice The asset. 6 dp, and the only token this contract ever moves.
     address internal immutable i_usdc;
 
-    /// @notice The address holding the Owner and Curator gates.
-    /// @dev IT IS ONE ADDRESS STANDING IN FOR TWO ROLES, and that is the POC's RBAC gap rather
-    /// than a decision about who should hold what. Canon separates them -- the Owner is a DAO
-    /// timelock over the fees, the Curator a multisig over the epoch timing -- and the split
-    /// lands with the governance layer. `MetaVifi` made the same call for the same reason and
-    /// parks its gates on `i_deployer`; this mirrors it so both contracts have one story, and the
-    /// Guardian is absent entirely because the pause it operates is read from `MetaVifi`.
-    address internal immutable i_deployer;
+    /// @notice `VifiGovernance`, the `AccessManager` that answers who may call a gated function.
+    /// @dev Canon splits the two parameter surfaces: the Owner (a DAO timelock) sets the fees and
+    /// the Curator (a multisig) sets the epoch timing (architecture-map G-50 and D-I; #230).
+    /// `VifiGovernance.bindVault` writes both rows, the same way `bindMetaVifi` writes the core's.
+    /// The Guardian has no row here because the pause it operates is read from `MetaVifi`.
+    address internal immutable i_governance;
 
     // Canon's `s` -- the share supply -- is the inherited ERC-20's `totalSupply()` and has no
     // declaration of its own here. Noted because the layout below reads against Definition 11's
@@ -175,17 +174,19 @@ abstract contract VifiUSDCStorage {
     /// a `require` left in the derived constructor would run AFTER these were already written.
     /// @param _metaVifi    `MetaVifi`. Every crossing goes through it.
     /// @param _usdc        The 6-dp asset.
+    /// @param _governance  `VifiGovernance`, which gates `setFees` and `setEpochTiming`.
     /// @param _cooldown    Canon's `tau_cd`, seconds, within [1 day, 30 days].
     /// @param _epochLength The batch cadence, seconds, within the same bounds and at least
     ///                     `_cooldown`.
-    constructor(address _metaVifi, address _usdc, uint64 _cooldown, uint64 _epochLength) {
+    constructor(address _metaVifi, address _usdc, address _governance, uint64 _cooldown, uint64 _epochLength) {
         if (_metaVifi == address(0)) revert ZeroMetaVifi();
         if (_usdc == address(0)) revert ZeroAsset();
+        if (_governance == address(0)) revert ZeroGovernance();
         _checkEpochTiming(_cooldown, _epochLength);
 
         i_metaVifi = _metaVifi;
         i_usdc = _usdc;
-        i_deployer = msg.sender;
+        i_governance = _governance;
         cooldown = _cooldown;
         epochLength = _epochLength;
 

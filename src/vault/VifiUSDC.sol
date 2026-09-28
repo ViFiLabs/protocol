@@ -11,6 +11,7 @@ import {Errors} from "src/utils/Errors.sol";
 import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
 import {IERC165} from "@openzeppelin/contracts/utils/introspection/IERC165.sol";
 import {IERC4626} from "@openzeppelin/contracts/interfaces/IERC4626.sol";
+import {IAccessManager} from "@openzeppelin/contracts/access/manager/IAccessManager.sol";
 import {IVifiUSDC} from "src/interfaces/IVifiUSDC.sol";
 import {IERC7540Operator, IERC7540Redeem} from "src/interfaces/erc7540/IERC7540.sol";
 import {VifiUSDCStorage, USDC_TO_WAD, SHARE_PRICE_TO_USDC} from "src/vault/VifiUSDCStorage.sol";
@@ -129,7 +130,7 @@ contract VifiUSDC is
     /*                   Errors (existing ABI)                    */
     /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
 
-    error NotDeployer();
+    error NotGovernance(address caller, bytes4 selector);
 
     error ProtocolPaused();
 
@@ -164,8 +165,8 @@ contract VifiUSDC is
     /// @dev Delegates to an internal check rather than inlining the comparison, which is the
     /// house pattern for a modifier used more than once: the body is emitted once instead of at
     /// every site, and against a 24 KB wall that is not a micro-optimization.
-    modifier onlyDeployer() {
-        _onlyDeployer();
+    modifier onlyGovernance() {
+        _onlyGovernance();
         _;
     }
 
@@ -173,11 +174,11 @@ contract VifiUSDC is
     /*                        Constructor                         */
     /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
 
-    constructor(address _metaVifi, address _usdc, uint64 _cooldown, uint64 _epochLength)
+    constructor(address _metaVifi, address _usdc, address _governance, uint64 _cooldown, uint64 _epochLength)
         ERC20("ViFi USDC", "vifiUSDC")
         ERC20Permit("ViFi USDC")
         ERC4626(IERC20(_usdc))
-        VifiUSDCStorage(_metaVifi, _usdc, _cooldown, _epochLength)
+        VifiUSDCStorage(_metaVifi, _usdc, _governance, _cooldown, _epochLength)
     {}
 
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
@@ -185,7 +186,7 @@ contract VifiUSDC is
     /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
 
     /// @inheritdoc IVifiUSDC
-    function setEpochTiming(uint64 _cooldown, uint64 _epochLength) external onlyDeployer nonReentrant {
+    function setEpochTiming(uint64 _cooldown, uint64 _epochLength) external onlyGovernance nonReentrant {
         _checkEpochTiming(_cooldown, _epochLength);
         // Roll first, so the change takes effect from the NEXT epoch to open rather than
         // retroactively. An epoch already open keeps the deadlines it was opened with, which is
@@ -199,7 +200,7 @@ contract VifiUSDC is
     /// @inheritdoc IVifiUSDC
     function setFees(uint16 _entryFeeBps, uint16 _exitFeeBps, uint16 _mgmtFeeBps, uint16 _perfFeeBps)
         external
-        onlyDeployer
+        onlyGovernance
         nonReentrant
     {
         if (_entryFeeBps > MAX_ENTRY_FEE_BPS) revert FeeAboveCap(_entryFeeBps, MAX_ENTRY_FEE_BPS);
@@ -429,8 +430,13 @@ contract VifiUSDC is
     /*                      Internal helpers                      */
     /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
 
-    function _onlyDeployer() internal view {
-        if (msg.sender != i_deployer) revert NotDeployer();
+    /// @dev `MetaVifi`'s gate, verbatim: `VifiGovernance` maps each selector to a role, and only
+    /// an immediate answer passes. A delayed role (the Curator, when its delay is nonzero) reaches
+    /// this through `AccessManager.schedule` then `execute`, where `canCall` answers true for the
+    /// manager itself while it runs the scheduled operation.
+    function _onlyGovernance() internal view {
+        (bool immediate,) = IAccessManager(i_governance).canCall(msg.sender, address(this), msg.sig);
+        if (!immediate) revert NotGovernance(msg.sender, msg.sig);
     }
 
     /// @dev Deposit, request, fulfilment, funding, and collection read the current deadline.

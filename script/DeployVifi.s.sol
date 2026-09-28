@@ -248,10 +248,12 @@ contract DeployVifi is Script {
         // `setVault` is Admin-gated and one-shot, so it has to land before the sweep below, and the
         // vault cannot be a constructor argument to the core because its own constructor takes the
         // core.
-        VifiUSDC vault = Deploy.vault(metaVifi, params.cooldown, params.epochLength);
+        VifiUSDC vault = Deploy.vault(metaVifi, governance, params.cooldown, params.epochLength);
         Deploy.bindVault(metaVifi, vault);
+        Deploy.bindVaultGovernance(governance, vault);
         // Fees last, and only if the config asks for any: a `setFees` at all-zero would put a
-        // no-op in the broadcast record that is supposed to record what actually changed.
+        // no-op in the broadcast record that is supposed to record what actually changed. They are
+        // the Owner's, which the deploy key still holds until `sweepRoles`.
         Deploy.applyVaultFees(vault, params.entryBps, params.exitBps, params.mgmtBps, params.perfBps);
         // LAST, and inside the same broadcast. Everything above is Admin-gated, so the handoff
         // cannot run earlier; and it must not run later, because a deploy that ended with the

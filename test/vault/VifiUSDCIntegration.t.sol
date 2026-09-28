@@ -132,7 +132,7 @@ contract VifiUSDCIntegrationTest is ForkFixture {
     }
 
     function test_fulfillEpoch_realCoreRequiresLossMark() public {
-        VifiUSDC vault = new VifiUSDC(address(core), Addresses.USDC, 1 days, 2 days);
+        VifiUSDC vault = new VifiUSDC(address(core), Addresses.USDC, core.governance(), 1 days, 2 days);
         core.setVault(address(vault));
         fundUSDC(lp, 1_000e6);
         vm.startPrank(lp);
@@ -154,7 +154,7 @@ contract VifiUSDCIntegrationTest is ForkFixture {
     }
 
     function test_claim_realCoreSuspendsImpairedReservations() public {
-        VifiUSDC vault = new VifiUSDC(address(core), Addresses.USDC, 1 days, 2 days);
+        VifiUSDC vault = new VifiUSDC(address(core), Addresses.USDC, core.governance(), 1 days, 2 days);
         core.setVault(address(vault));
         fundUSDC(lp, 1_000e6);
         vm.startPrank(lp);

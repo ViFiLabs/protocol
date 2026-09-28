@@ -5,6 +5,7 @@ import {ForkFixture} from "./ForkFixture.sol";
 import {Addresses} from "src/utils/Addresses.sol";
 import {MetaVifi} from "src/MetaVifi.sol";
 import {ViFiFactory} from "src/ViFiFactory.sol";
+import {VifiUSDC} from "src/vault/VifiUSDC.sol";
 import {VifiGovernance} from "src/VifiGovernance.sol";
 import {VifiKeeper} from "src/VifiKeeper.sol";
 import {IPoolManager} from "v4-core/src/interfaces/IPoolManager.sol";
@@ -21,6 +22,7 @@ import {IAccessManager} from "@openzeppelin/contracts/access/manager/IAccessMana
 contract GovernanceGatesTest is ForkFixture {
     MetaVifi internal metaVifi;
     ViFiFactory internal factory;
+    VifiUSDC internal vault;
 
     address internal admin = makeAddr("admin");
     address internal owner = makeAddr("owner");
@@ -50,6 +52,7 @@ contract GovernanceGatesTest is ForkFixture {
             _terminationParams()
         );
         factory = _deployFactory(metaVifi);
+        vault = new VifiUSDC(address(metaVifi), Addresses.USDC, address(governance), 7 days, 14 days);
 
         // The binders are the ADMIN's: structure, not appointment.
         keeper = new VifiKeeper(address(governance), IPoolManager(Addresses.POOL_MANAGER), metaVifi, factory);
@@ -58,6 +61,7 @@ contract GovernanceGatesTest is ForkFixture {
         governance.bindMetaVifi(address(metaVifi));
         governance.bindKeeper(address(keeper));
         metaVifi.setKeeper(address(keeper));
+        governance.bindVault(address(vault));
         vm.stopPrank();
     }
 
@@ -240,6 +244,21 @@ contract GovernanceGatesTest is ForkFixture {
             (bool isMember,) = governance.hasRole(roles[r], address(keeper));
             assertFalse(isMember, "the keeper holds no role");
         }
+    }
+
+    /// @dev #230, per canon's G-50 and D-I: the fees are the Owner's and the epoch timing the
+    /// Curator's. This is the Owner's only door in the protocol.
+    function test_roleMatrix_theVaultFeesAreTheOwnersAndItsTimingTheCurators() public view {
+        assertEq(
+            governance.getTargetFunctionRole(address(vault), VifiUSDC.setFees.selector),
+            governance.OWNER_ROLE(),
+            "setFees is the Owner's"
+        );
+        assertEq(
+            governance.getTargetFunctionRole(address(vault), VifiUSDC.setEpochTiming.selector),
+            governance.CURATOR_ROLE(),
+            "setEpochTiming is the Curator's"
+        );
     }
 
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
@@ -641,6 +660,23 @@ contract GovernanceGatesTest is ForkFixture {
         vm.prank(admin);
         vm.expectRevert(VifiGovernance.AlreadyBound.selector);
         governance.bindMetaVifi(address(metaVifi));
+    }
+
+    function test_bindVault_refusesASecondBind() public {
+        vm.prank(admin);
+        vm.expectRevert(VifiGovernance.AlreadyBound.selector);
+        governance.bindVault(address(vault));
+    }
+
+    /// @dev The Owner holds the vault's fee door but not the binder that writes it: binding is
+    /// structure, which is the Admin's.
+    function test_bindVault_refusesTheOwner() public {
+        uint64 adminRole = governance.ADMIN_ROLE();
+        vm.prank(owner);
+        vm.expectRevert(
+            abi.encodeWithSelector(IAccessManager.AccessManagerUnauthorizedAccount.selector, owner, adminRole)
+        );
+        governance.bindVault(address(vault));
     }
 
     function test_bindKeeper_refusesASecondBind() public {
