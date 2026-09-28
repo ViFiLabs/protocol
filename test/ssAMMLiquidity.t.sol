@@ -4,7 +4,7 @@ pragma solidity 0.8.30;
 import {ForkFixture} from "./ForkFixture.sol";
 import {Addresses} from "src/utils/Addresses.sol";
 import {MetaVifi} from "src/MetaVifi.sol";
-import {ssAMMHook, SSAMM_MINIMUM_LIQUIDITY} from "src/hooks/ssAMMHook.sol";
+import {ssAMMHook, SSAMM_MINIMUM_LIQUIDITY, SSAMM_MIN_COMMITMENT_LOCK} from "src/hooks/ssAMMHook.sol";
 import {ssAMMMath} from "src/math/ssAMMMath.sol";
 import {ViFiFactory} from "src/ViFiFactory.sol";
 import {ViFiRouter} from "src/ViFiRouter.sol";
@@ -391,14 +391,16 @@ contract ssAMMLiquidityTest is ForkFixture {
     /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
 
     function test_factoryRefusesAHookWithTauUnderOneDay() public {
-        ViFiFactory.CurrencyParams memory p = _params("GHS", _deployHookFor(SSAMM_A, 1 days - 1));
-        vm.expectRevert(abi.encodeWithSelector(ViFiFactory.CommitmentLockTooShort.selector, 1 days - 1));
+        uint256 floor = SSAMM_MIN_COMMITMENT_LOCK;
+        ViFiFactory.CurrencyParams memory p = _params("GHS", _deployHookFor(SSAMM_A, floor - 1));
+        vm.expectRevert(abi.encodeWithSelector(ViFiFactory.CommitmentLockTooShort.selector, floor - 1));
         keeper.createCurrency(p);
     }
 
     function test_factoryAdmitsAHookAtExactlyOneDay() public {
-        bytes32 ghs = keeper.createCurrency(_params("GHS", _deployHookFor(SSAMM_A, 1 days)));
-        assertEq(_ssamm(ghs).commitmentLock(), 1 days, "canon's floor itself is admitted");
+        uint256 floor = SSAMM_MIN_COMMITMENT_LOCK;
+        bytes32 ghs = keeper.createCurrency(_params("GHS", _deployHookFor(SSAMM_A, floor)));
+        assertEq(_ssamm(ghs).commitmentLock(), floor, "canon's floor itself is admitted");
     }
 
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/

@@ -23,9 +23,12 @@ interface IRentIndex {
 }
 
 // Canon's floor on the ssAMM commitment lock `tau`, seconds: "default 7d, min 1d"
-// (`core-maths.md:514`). File-level so `ViFiFactory` can compare against this build's number rather
-// than one a hook reports about itself; `ssAMMHook.MIN_COMMITMENT_LOCK` publishes it. NatSpec is not
-// valid on a file-level variable (solc 6546), which is why this block is `//` rather than `///`.
+// (`core-maths.md:514`). The one declaration: `ViFiFactory` refuses a hook whose `commitmentLock` is
+// under it, and `Deploy.resolveCommitmentLock` refuses a config under it before mining a hook. It is
+// file-level, not a member of `ssAMMHook`, because Solidity reads a contract's constant by name only
+// from that contract and its heirs, and the factory must compare against this build's number rather
+// than one a hook reports about itself. NatSpec is not valid on a file-level variable (solc 6546),
+// which is why this block is `//` rather than `///`.
 uint256 constant SSAMM_MIN_COMMITMENT_LOCK = 1 days;
 
 // Shares permanently locked out of the pool's first deposit, sized on UniswapV2Pair's own
@@ -143,10 +146,6 @@ contract ssAMMHook is BaseCustomCurve {
     /// drives, and `InvariantNotRestored` is unreached at it -- see `_solveReserve`.
     uint256 internal constant MAX_RESERVE_CORRECTION = 3;
 
-    /// @notice Canon's floor on the commitment lock `tau`, seconds: "default 7d, min 1d"
-    /// (`core-maths.md:514`). `ViFiFactory` refuses a hook whose `commitmentLock` is under it.
-    uint256 public constant MIN_COMMITMENT_LOCK = SSAMM_MIN_COMMITMENT_LOCK;
-
     /// @dev The gap between USDC's 6 decimals and WAD, which the rent accounting carries because
     /// `MetaVifi`'s accumulator is in WAD dollars per share. Declared rather than imported: the core
     /// imports this file, so this file cannot import it back.
@@ -224,7 +223,7 @@ contract ssAMMHook is BaseCustomCurve {
     /// address. That ordering is not worth fighting: `_a` is part of the initcode the miner
     /// hashes, so a different `A` is a different mined address either way.
     /// @dev `_commitmentLock` is not bounded here. `ViFiFactory` refuses a hook whose lock is under
-    /// `MIN_COMMITMENT_LOCK` at registration, which is where a hook becomes a currency's.
+    /// `SSAMM_MIN_COMMITMENT_LOCK` at registration, which is where a hook becomes a currency's.
     constructor(IPoolManager _poolManager, uint256 _a, uint256 _commitmentLock) BaseHook(_poolManager) {
         if (_a == 0) revert ZeroAmplification();
         amplification = _a;

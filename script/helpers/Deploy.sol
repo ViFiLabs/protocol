@@ -10,7 +10,7 @@ import {GenesisMath} from "src/math/GenesisMath.sol";
 import {SUSDS_MAX_PREMIUM_BPS} from "src/ayc/SusdsAdapter.sol";
 import {MetaVifi, USDC_TO_WAD} from "src/MetaVifi.sol";
 import {MetaVifiFloatStrategy} from "src/vault/MetaVifiFloatStrategy.sol";
-import {ssAMMHook} from "src/hooks/ssAMMHook.sol";
+import {ssAMMHook, SSAMM_MIN_COMMITMENT_LOCK} from "src/hooks/ssAMMHook.sol";
 import {vpAMMHook} from "src/hooks/vpAMMHook.sol";
 import {ViFiFactory} from "src/ViFiFactory.sol";
 import {ViFiLens} from "src/ViFiLens.sol";
@@ -313,7 +313,7 @@ library Deploy {
     /// burn a mine and a deployment before failing, so this reads and refuses before either runs.
     function resolveCommitmentLock(string memory toml) internal pure returns (uint256 v) {
         v = _tolerantUint(toml, ".currency.ssamm.commitment_lock");
-        require(v >= 1 days, "commitment_lock");
+        require(v >= SSAMM_MIN_COMMITMENT_LOCK, "commitment_lock");
     }
 
     /// @notice The rwaFiat amount D116's genesis seed will pull from `p.issuer`, at rate `oR`,
