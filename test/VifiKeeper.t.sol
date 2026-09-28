@@ -107,7 +107,7 @@ contract VifiKeeperTest is ForkFixture {
         factory.createCurrency(p);
     }
 
-    /// @dev The six keeper doors refuse a caller holding every role (D112): the core admits the
+    /// @dev Six of the ten keeper doors refuse a caller holding every role (D112): the core admits the
     /// bound keeper by address, and no role reaches them.
     function test_coreKeeperDoorsRefuseAnyoneButTheKeeper() public {
         bytes32 id = keeper.createCurrency(_params("NGN"));
@@ -215,10 +215,14 @@ contract VifiKeeperTest is ForkFixture {
 
     /// @dev The Admin can close the keeper as an `AccessManager` target, and genesis still runs:
     /// the factory's admission reads the keeper off the core, so the only thing the closure stops
-    /// is the keeper's own Curator- and Allocator-gated entries. The permissionless entries run on.
+    /// is the keeper's own Curator- and Allocator-gated entries. The permissionless entries run on,
+    /// the Guarantor doors included: the Issuer walks its genesis book out after the closure, which
+    /// is also what takes theta under the floor for the rule door to measure (D116, D117).
     function test_closingTheKeeperTargetLeavesItsPermissionlessEntriesOpen() public {
+        hookTau = 1 days; // inside the feed's max age
         bytes32 id = keeper.createCurrency(_params("NGN"));
         governance.setTargetClosed(address(keeper), true); // this test holds Admin
+        _exitGenesisBook(core, id);
 
         vm.expectRevert(
             abi.encodeWithSelector(VifiKeeper.NotAuthorized.selector, address(this), VifiKeeper.addDepth.selector)
