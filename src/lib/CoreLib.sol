@@ -241,6 +241,10 @@ library CoreLib {
     /// @dev `totalSupply()` IS READ TWICE RATHER THAN HOISTED, exactly as the five copies read
     /// it: the second read is the revert's own argument. Hoisting would be a smaller body that
     /// reports a different number than the one the comparison actually failed on.
+    /// @dev THE TWO PLACES ARE NOT GUARANTEED BY THE vpAMM DOOR ALONE. Uniswap's protocol-fee
+    /// controller can set a protocol fee on the vpAMM key and collect RT out of the PoolManager,
+    /// which would leave RT in a third place and fail this check from then on. #179's `X_R`
+    /// ledger is the fix.
     function assertRLocation(IPoolManager poolManager, MetaVifi.Currency storage c) internal view {
         uint256 pooled = c.rt.balanceOf(address(poolManager));
         if (c.rt.totalSupply() != pooled + c.zR) {

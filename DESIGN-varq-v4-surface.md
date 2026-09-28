@@ -37,10 +37,12 @@ immutable core. `beforeInitialize` reverts unless the sender is the core's bound
 one can open a currency's vpAMM (whose FT and RT addresses follow from the factory's nonce) before
 genesis does. `beforeSwap` and `beforeAddLiquidity` revert unless the sender is MetaVifi.
 `beforeDonate` refuses every sender. Removal needs no check, since only a position's owner can
-shrink it. With the door and the core as sole owner, RT only ever rests in the PoolManager or the
-core, so RT needs no transfer restriction. *Interim:* `beforeSwap` also admits `MetaVifi.router()`,
-because ViFiRouter makes the vpAMM swap itself until part 4 moves the swap into the core and
-removes the exception.
+shrink it. With the door and the core as sole owner, no other position can take RT out of the
+vpAMM, so RT needs no transfer restriction. That is not a guarantee that RT only ever rests in the
+PoolManager or the core: Uniswap's protocol-fee controller can set a protocol fee on the vpAMM key
+and collect RT, after which `assertRLocation` fails for good. #179's `X_R` ledger addresses that.
+*Interim:* `beforeSwap` also admits `MetaVifi.router()`, because ViFiRouter makes the vpAMM swap
+itself until part 4 moves the swap into the core and removes the exception.
 
 **D109 — MetaVifi owns the vpAMM position.** It calls `PoolManager.modifyLiquidity` itself, salt
 `0`, inside VifiKeeper's lock. PositionManager, the NFT and `Currency.tokenId` leave the core.
@@ -50,24 +52,34 @@ stays a zero read.
 
 **D112 — VifiKeeper, and how the core admits it.** VifiKeeper holds every gated or pool-touching
 operation's entry point. Its gated entries are `restricted` by VifiGovernance with the role the
-core used before (`createCurrency` Curator; `addDepth`/`removeDepth` Allocator). MetaVifi admits
-VifiKeeper through a new AccessManager role, `KEEPER_ROLE`, granted only to VifiKeeper and
-administered by Admin. The core's code never names VifiKeeper. `KEEPER_ROLE` is a contract
-executor, not a sixth canon principal.
+core used before (`createCurrency` Curator; `addDepth`/`removeDepth` Allocator). *Amended
+2026-09-28:* MetaVifi admits VifiKeeper by address. A one-shot, Admin-gated `setKeeper`, the same
+shape as `setFactory` and `setRouter`, binds it, and nothing may re-point it. The six keeper doors
+(`addDepth`, `removeDepth`, `realizeForLoss`, `markYield`, `declareTermination`,
+`enforceTermination`) take `onlyKeeper`, and `ViFiFactory.createCurrency` checks `meta.keeper()`.
+The keeper holds no role. This supersedes the 2026-09-24 choice of a role, never a stored address:
+`KEEPER_ROLE` was administered by the Admin, which gave the Admin a veto over realization and
+termination (revoke the role, or close the target), although canon makes forced realization
+"mandatory and unvetoable" (`core-maths.md:429`). It also gave the Admin a termination path without
+the Curator: `KEEPER_ROLE` had no grant delay, so the Admin could grant it to its own lock opener
+and call `declareTermination` with the Guardian's co-sign. A keeper bound this way cannot be
+replaced.
 
 **D113 — The governance door keeps its name.** `declareTermination` stays on both layers.
 `VifiKeeper.declareTermination` requires `isCurator(msg.sender)` and emits
 `TerminationDeclared(id, curator)`, so the chain still shows which two roles acted (D74). The core's
-copy requires `KEEPER_ROLE` and the Guardian's cosign. The Guardian still cosigns directly on the
+copy requires the bound keeper and the Guardian's cosign. The Guardian still cosigns directly on the
 core; a timestamp write needs no lock.
 
 **D114 — The rule door keeps #189's property through a fresh lock.** `enforceTermination` can no
 longer refuse every open lock, because VifiKeeper's own lock is open when it runs. The core admits
-it only from `KEEPER_ROLE`, and `VifiKeeper.enforceTermination` opens a fresh lock for that one
+it only from the bound keeper, and `VifiKeeper.enforceTermination` opens a fresh lock for that one
 call. `PoolManager.unlock` refuses to open inside another lock, so nothing can swap before the θ
-read. With the vpAMM door, outsiders cannot swap the vpAMM directly, but a routed swap still moves
-it; the fresh keeper lock is what keeps a θ read from following that swap in the same lock.
+read in the same lock. A swap in an earlier lock of the same transaction still moves the read;
+that residual of #189 is open. With the vpAMM door, outsiders cannot swap the vpAMM directly, but
+a routed swap still moves it; the fresh keeper lock is what keeps a θ read from following that
+swap in the same lock.
 `realizeForLoss` and `markYield` take the same route: they can run the raise, which unwinds depth
-and prices the collateral door off live reserves, so the core admits them only from
-`KEEPER_ROLE`, and `VifiKeeper.realizeForLoss` and `VifiKeeper.markYield` stay permissionless
-behind a fresh lock.
+and prices the collateral door off live reserves, so the core admits them only from the bound
+keeper, and `VifiKeeper.realizeForLoss` and `VifiKeeper.markYield` stay permissionless behind a
+fresh lock, so nothing can move the vpAMM ahead of their reads in the same lock.
