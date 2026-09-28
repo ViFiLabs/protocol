@@ -62,6 +62,35 @@ library Deploy {
     }
 
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
+    /*                     Constant Variables                     */
+    /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
+
+    /// @notice The five permission bits a `BaseCustomCurve` hook must encode in its own
+    /// address, restated for the mine.
+    /// @dev A RESTATEMENT, NOT A READ, because `ViFiFactory.SSAMM_HOOK_FLAGS` is `internal`
+    /// and because a miner that asked the contract it must satisfy for the answer would
+    /// agree with it however wrong it was. If this drifts from the factory's set, nothing is
+    /// silent: `BaseHook`'s constructor validates the deployed address against
+    /// `getHookPermissions` and reverts `HookAddressNotValid`, so a wrong value here fails
+    /// at the `new`, on the first hook the suite or a script deploys.
+    uint160 internal constant SSAMM_HOOK_FLAGS = uint160(
+        Hooks.BEFORE_INITIALIZE_FLAG | Hooks.BEFORE_ADD_LIQUIDITY_FLAG | Hooks.BEFORE_REMOVE_LIQUIDITY_FLAG
+            | Hooks.BEFORE_SWAP_FLAG | Hooks.BEFORE_SWAP_RETURNS_DELTA_FLAG
+    );
+
+    /// @notice The four permission bits `vpAMMHook` declares, restated for the mine for the same
+    /// reason as `SSAMM_HOOK_FLAGS`.
+    uint160 internal constant VPAMM_HOOK_FLAGS = uint160(
+        Hooks.BEFORE_INITIALIZE_FLAG | Hooks.BEFORE_ADD_LIQUIDITY_FLAG | Hooks.BEFORE_SWAP_FLAG
+            | Hooks.BEFORE_DONATE_FLAG
+    );
+
+    /// @dev Iterations one `minessAMMHook` call may spend before giving up. Ten times the
+    /// 2^14 expected cost of a single match, so an honest mine never reaches it and a search
+    /// that has genuinely gone wrong still terminates.
+    uint256 internal constant HOOK_MINE_LIMIT = 163_840;
+
+    /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
     /*                       Configuration                        */
     /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
 
@@ -720,24 +749,6 @@ library Deploy {
     /*                     Currency ( a VFE )                     */
     /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
 
-    /// @notice The five permission bits a `BaseCustomCurve` hook must encode in its own
-    /// address, restated for the mine.
-    /// @dev A RESTATEMENT, NOT A READ, because `ViFiFactory.SSAMM_HOOK_FLAGS` is `internal`
-    /// and because a miner that asked the contract it must satisfy for the answer would
-    /// agree with it however wrong it was. If this drifts from the factory's set, nothing is
-    /// silent: `BaseHook`'s constructor validates the deployed address against
-    /// `getHookPermissions` and reverts `HookAddressNotValid`, so a wrong value here fails
-    /// at the `new`, on the first hook the suite or a script deploys.
-    uint160 internal constant SSAMM_HOOK_FLAGS = uint160(
-        Hooks.BEFORE_INITIALIZE_FLAG | Hooks.BEFORE_ADD_LIQUIDITY_FLAG | Hooks.BEFORE_REMOVE_LIQUIDITY_FLAG
-            | Hooks.BEFORE_SWAP_FLAG | Hooks.BEFORE_SWAP_RETURNS_DELTA_FLAG
-    );
-
-    /// @dev Iterations one `minessAMMHook` call may spend before giving up. Ten times the
-    /// 2^14 expected cost of a single match, so an honest mine never reaches it and a search
-    /// that has genuinely gone wrong still terminates.
-    uint256 internal constant HOOK_MINE_LIMIT = 163_840;
-
     /// @notice The CREATE2 address `deployer` produces for `salt` over initcode whose hash is
     /// `initcodeHash`: `HookMiner.computeAddress` with the hash taken once, outside the mine loop.
     /// @dev Hashing a hook's ~11 KB initcode on every candidate salt cost a few thousand gas per
@@ -822,13 +833,6 @@ library Deploy {
         return ssAMMHook(address(bytes20(ret)));
     }
 
-    /// @notice The four permission bits `vpAMMHook` declares, restated for the mine for the same
-    /// reason as `SSAMM_HOOK_FLAGS`.
-    uint160 internal constant VPAMM_HOOK_FLAGS = uint160(
-        Hooks.BEFORE_INITIALIZE_FLAG | Hooks.BEFORE_ADD_LIQUIDITY_FLAG | Hooks.BEFORE_SWAP_FLAG
-            | Hooks.BEFORE_DONATE_FLAG
-    );
-
     /// @notice Searches for a CREATE2 salt at which `vpAMMHook(poolManager, core)` lands on an
     /// address whose bottom 14 bits are exactly `VPAMM_HOOK_FLAGS`.
     /// @dev `minessAMMHook`'s shape: `deployer` is whoever really sends the create, and `startSalt`
@@ -855,7 +859,7 @@ library Deploy {
 
     /// @notice Deploys the vpAMM door at a salt `minevpAMMHook` found for the same two arguments.
     /// `BaseHook`'s constructor refuses an address whose bits do not match.
-    function vpammHook(address poolManager, address core, bytes32 salt) internal returns (vpAMMHook) {
+    function getvpAMMHook(address poolManager, address core, bytes32 salt) internal returns (vpAMMHook) {
         return new vpAMMHook{salt: salt}(IPoolManager(poolManager), core);
     }
 
@@ -863,7 +867,7 @@ library Deploy {
     /// found against the proxy.
     /// @dev The broadcast path, for `ssammHookViaProxy`'s reason: forge 1.8.1 records a salted `new`
     /// in a broadcast as a plain CREATE from the signer, so the door would land off its mined address.
-    function vpammHookViaProxy(address poolManager, address core, bytes32 salt) internal returns (vpAMMHook) {
+    function getvpAMMHookViaProxy(address poolManager, address core, bytes32 salt) internal returns (vpAMMHook) {
         bytes memory initcode = abi.encodePacked(type(vpAMMHook).creationCode, abi.encode(poolManager, core));
         (bool ok, bytes memory ret) = Addresses.CREATE2_PROXY.call(abi.encodePacked(salt, initcode));
         require(ok && ret.length == 20, "create2 proxy");

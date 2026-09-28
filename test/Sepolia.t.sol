@@ -172,7 +172,7 @@ contract SepoliaDeploymentTest is Test {
         address pm = address(meta.poolManager());
         (address door, uint256 doorSalt) = Deploy.minevpAMMHook(address(this), pm, address(meta), hookSalt);
         hookSalt = doorSalt + 1;
-        assertEq(address(Deploy.vpammHook(pm, address(meta), bytes32(doorSalt))), door, "the door at the mined salt");
+        assertEq(address(Deploy.getvpAMMHook(pm, address(meta), bytes32(doorSalt))), door, "the door at the mined salt");
         factory = Deploy.factory(meta, MAX_GAMMA, door);
         Deploy.bindGovernance(governance, meta);
         Deploy.bindFactory(meta, factory);

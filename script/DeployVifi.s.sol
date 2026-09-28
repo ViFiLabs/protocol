@@ -225,7 +225,7 @@ contract DeployVifi is Script {
         (, uint256 doorSalt) =
             Deploy.minevpAMMHook(Addresses.CREATE2_PROXY, params.network.poolManager, address(metaVifi), 0);
         address door =
-            address(Deploy.vpammHookViaProxy(params.network.poolManager, address(metaVifi), bytes32(doorSalt)));
+            address(Deploy.getvpAMMHookViaProxy(params.network.poolManager, address(metaVifi), bytes32(doorSalt)));
         ViFiFactory factory = Deploy.factory(metaVifi, params.maxGamma, door);
         // The role table, before any gated call. Until it is written every gated selector sits
         // at AccessManager's `ADMIN_ROLE` default, so the binders below would still work (the

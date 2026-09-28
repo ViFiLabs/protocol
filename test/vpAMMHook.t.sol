@@ -147,7 +147,7 @@ contract vpAMMHookTest is ForkFixture {
         address otherCore = makeAddr("proxyCore");
         (address mined, uint256 salt) =
             Deploy.minevpAMMHook(Addresses.CREATE2_PROXY, Addresses.POOL_MANAGER, otherCore, 0);
-        vpAMMHook door = Deploy.vpammHookViaProxy(Addresses.POOL_MANAGER, otherCore, bytes32(salt));
+        vpAMMHook door = Deploy.getvpAMMHookViaProxy(Addresses.POOL_MANAGER, otherCore, bytes32(salt));
         assertEq(address(door), mined, "at the mined address");
         assertEq(door.metaVifi(), otherCore, "admitting the core it was mined for");
     }
@@ -158,7 +158,7 @@ contract vpAMMHookTest is ForkFixture {
         address otherCore = makeAddr("otherCore");
         (address mined, uint256 salt) = Deploy.minevpAMMHook(address(this), Addresses.POOL_MANAGER, otherCore, hookSalt);
         hookSalt = salt + 1;
-        vpAMMHook foreign = Deploy.vpammHook(Addresses.POOL_MANAGER, otherCore, bytes32(salt));
+        vpAMMHook foreign = Deploy.getvpAMMHook(Addresses.POOL_MANAGER, otherCore, bytes32(salt));
         assertEq(address(foreign), mined, "the foreign door deployed at the mined salt");
         assertEq(foreign.metaVifi(), otherCore, "and admits the other core");
 

@@ -318,7 +318,7 @@ abstract contract ForkFixture is Test {
         address pm = address(core.poolManager());
         (address candidate, uint256 salt) = Deploy.minevpAMMHook(address(this), pm, address(core), hookSalt);
         hookSalt = salt + 1;
-        fresh = Deploy.vpammHook(pm, address(core), bytes32(salt));
+        fresh = Deploy.getvpAMMHook(pm, address(core), bytes32(salt));
         assertEq(address(fresh), candidate, "the vpAMM door deployed at the mined salt");
     }
 
