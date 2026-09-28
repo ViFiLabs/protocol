@@ -16,17 +16,17 @@ contract BindProofRequest is ScriptUtils {
         address curator = Deploy.resolveGovernance(_config()).curator;
         _requireSigner(curator, "curator");
         _requireCode(gate, "oracle gate");
-        (bytes32 currencyId, DataTypes.RateProofRequestParams memory source) =
+        (bytes32 currencyId, DataTypes.RateProofRequestParams memory request) =
             Deploy.resolveProofRequest(_currencyConfig(currencyConfigPath));
 
         vm.startBroadcast(curator);
-        Deploy.bindProofRequest(OracleGate(gate), currencyId, source);
+        Deploy.bindProofRequest(OracleGate(gate), currencyId, request);
         vm.stopBroadcast();
 
         console.log("OracleZk:   %s", OracleGate(gate).zk());
         console.log("currency:   %s", vm.toString(currencyId));
-        console.log("verifier:   %s", source.verifier);
-        console.log("prefix:     %s", source.trustedUrlPrefix);
-        console.log("request:    %s", vm.toString(source.parametersHash));
+        console.log("verifier:   %s", request.verifier);
+        console.log("prefix:     %s", request.trustedUrlPrefix);
+        console.log("request:    %s", vm.toString(request.parametersHash));
     }
 }

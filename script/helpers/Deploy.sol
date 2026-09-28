@@ -810,18 +810,18 @@ library Deploy {
     function resolveProofRequest(string memory toml)
         internal
         view
-        returns (bytes32 currencyId, DataTypes.RateProofRequestParams memory source)
+        returns (bytes32 currencyId, DataTypes.RateProofRequestParams memory request)
     {
         currencyId = _currencyId(toml);
-        source.verifier = Addresses.reclaimVerifier();
-        source.trustedUrlPrefix = toml.readString(".zk_oracle.trusted_url_prefix");
-        require(ReclaimProofUtils.validUrlPrefix(source.trustedUrlPrefix), "trusted_url_prefix");
+        request.verifier = Addresses.reclaimVerifier();
+        request.trustedUrlPrefix = toml.readString(".zk_oracle.trusted_url_prefix");
+        require(ReclaimProofUtils.validUrlPrefix(request.trustedUrlPrefix), "trusted_url_prefix");
         string memory parameters = toml.readString(".zk_oracle.request_parameters");
         // Every shipped file leaves it empty until the feeder exists; say so by name.
         require(bytes(parameters).length != 0, "request_parameters empty");
         require(
             ReclaimProofUtils.startsWith(
-                ReclaimProofUtils.extractTopLevelStringField(parameters, "url"), source.trustedUrlPrefix
+                ReclaimProofUtils.extractTopLevelStringField(parameters, "url"), request.trustedUrlPrefix
             ),
             "request url"
         );
@@ -829,7 +829,7 @@ library Deploy {
         bytes32 method = keccak256(bytes(ReclaimProofUtils.extractTopLevelStringField(parameters, "method")));
         require(method == keccak256("GET") || method == keccak256("POST"), "request method");
         require(ReclaimProofUtils.hasRateExtraction(parameters), "rate extraction");
-        source.parametersHash = keccak256(bytes(parameters));
+        request.parametersHash = keccak256(bytes(parameters));
     }
 
     function _currencyId(string memory toml) private pure returns (bytes32) {
@@ -851,10 +851,10 @@ library Deploy {
     }
 
     /// @notice The Curator's one-shot `bindProofRequest` call. Later prints must carry a proof from it.
-    function bindProofRequest(OracleGate gate, bytes32 currencyId, DataTypes.RateProofRequestParams memory source)
+    function bindProofRequest(OracleGate gate, bytes32 currencyId, DataTypes.RateProofRequestParams memory request)
         internal
     {
-        gate.bindProofRequest(currencyId, source);
+        gate.bindProofRequest(currencyId, request);
     }
 
     /// @dev Admin binds currency admission, source binding, and every guard setter to the Curator,

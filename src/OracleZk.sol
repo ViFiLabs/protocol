@@ -55,16 +55,16 @@ contract OracleZk is OracleZkStorage, IOracleZk, ReentrancyGuard {
 
     /// @inheritdoc IOracleZk
     function publishRate(bytes32 currencyId, bytes calldata reclaimRateProof) external nonReentrant {
-        DataTypes.RateProofRequestParams memory source = s_proofRequests[currencyId];
-        require(source.verifier != address(0), Errors.OracleZk__ProofRequestUnbound(currencyId));
+        DataTypes.RateProofRequestParams memory request = s_proofRequests[currencyId];
+        require(request.verifier != address(0), Errors.OracleZk__ProofRequestUnbound(currencyId));
         Reclaim.Proof memory proof = abi.decode(reclaimRateProof, (Reclaim.Proof));
         require(
             keccak256(bytes(proof.claimInfo.provider)) == keccak256("http")
-                && keccak256(bytes(proof.claimInfo.parameters)) == source.parametersHash,
+                && keccak256(bytes(proof.claimInfo.parameters)) == request.parametersHash,
             Errors.OracleZk__WrongProofRequest()
         );
         string memory url = ReclaimProofUtils.extractTopLevelStringField(proof.claimInfo.parameters, "url");
-        require(ReclaimProofUtils.startsWith(url, source.trustedUrlPrefix), Errors.OracleZk__WrongProofRequest());
+        require(ReclaimProofUtils.startsWith(url, request.trustedUrlPrefix), Errors.OracleZk__WrongProofRequest());
         string memory rawRate =
             ReclaimProofUtils.extractNestedStringField(proof.claimInfo.context, "extractedParameters", "rate");
         require(bytes(rawRate).length != 0, Errors.OracleZk__RateNotInProof());
@@ -79,7 +79,7 @@ contract OracleZk is OracleZkStorage, IOracleZk, ReentrancyGuard {
 
         // A signed timestamp is part of the claim. Strict increase prevents replay per currency.
         s_prints[currencyId] = DataTypes.OraclePrint(uint128(rate), publishedAt);
-        _verify(source.verifier, proof);
+        _verify(request.verifier, proof);
         emit IMetaVifi.RatePublished(currencyId, rate, publishedAt, msg.sender);
         // A gate revert rolls back the publication. A policy rejection does not revert.
         IOracleGate(i_gate).poke(currencyId);
@@ -100,8 +100,8 @@ contract OracleZk is OracleZkStorage, IOracleZk, ReentrancyGuard {
         view
         returns (address verifier, string memory trustedUrlPrefix, bytes32 parametersHash)
     {
-        DataTypes.RateProofRequestParams storage source = s_proofRequests[currencyId];
-        return (source.verifier, source.trustedUrlPrefix, source.parametersHash);
+        DataTypes.RateProofRequestParams storage request = s_proofRequests[currencyId];
+        return (request.verifier, request.trustedUrlPrefix, request.parametersHash);
     }
 
     /// @inheritdoc IOracleZk

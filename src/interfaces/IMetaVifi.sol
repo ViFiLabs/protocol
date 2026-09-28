@@ -8,7 +8,8 @@ import {DataTypes} from "src/utils/DataTypes.sol";
 /// enforces it in pre-commit and both build gates — so this file exists to be that site for
 /// `MetaVifi`, the POC's core. It carries no functions: the core is a concrete, constructor-
 /// configured contract with no second implementation, so an ABI interface would be a copy to
-/// keep in step rather than a contract between two parties.
+/// keep in step rather than a contract between two parties. The oracle pair (`OracleGate`,
+/// `OracleZk`) declares its events here too, under their own banner, for the same one-site rule.
 interface IMetaVifi {
     /// @notice One currency's OTC routing state: the Allocator's premium limit and the two
     ///         parked-book floor dials the Curator sets.
@@ -233,7 +234,7 @@ interface IMetaVifi {
      * @param  currencyId  The VFE, as `keccak256(bytes(currencyName))`.
      * @param  genesisRate Fiat per USD, WAD. Not a proven print.
      */
-    event CurrencyRegistered(bytes32 indexed currencyId, uint256 genesisRate);
+    event OracleCurrencyRegistered(bytes32 indexed currencyId, uint256 genesisRate);
 
     /**
      * @notice The gate accepted a proven print as the currency's rate.

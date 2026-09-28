@@ -62,7 +62,7 @@ contract OracleGate is OracleGateStorage {
             windowEnd: uint64(block.timestamp) + limits.tauM,
             moveAccumBps: 0
         });
-        emit IMetaVifi.CurrencyRegistered(currencyId, genesisRate);
+        emit IMetaVifi.OracleCurrencyRegistered(currencyId, genesisRate);
         emit IMetaVifi.GuardTuned(
             currencyId, limits.bandBps, limits.moveBudgetBps, limits.tauO, limits.tauM, limits.tauStale
         );
