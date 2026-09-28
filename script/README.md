@@ -57,7 +57,7 @@ one more table.
    broadcasting (`"script broadcaster is not owner"`).
 3. **The signer must be the configured Admin, `[governance].admin`.** The core records no
    deployer: every gated door asks `VifiGovernance`, which step 1 deploys. Step 1's calls after
-   that (`bindMetaVifi`, `bindFactory`, `bindKeeper`, `setFactory`, `setFloatStrategy`) are all
+   that (`bindMetaVifi`, `bindKeeper`, `setFactory`, `setKeeper`, `setFloatStrategy`) are all
    the Admin's and all once-only, and it refuses any other signer before broadcasting
    (`"script broadcaster is not governance admin"`).
 
@@ -109,15 +109,15 @@ make deploy-vifi          CHAIN_ID=84532 USDC=<MockUSDC>
 Deploys, in one broadcast: the four delegatecalled libraries, `VifiGovernance` (the role table),
 `MetaVifi` (the singleton core), the vpAMM door (`vpAMMHook`, D108, mined with the core's own
 address), `ViFiFactory` bound to it, `VifiKeeper` (D104, the sole non-swap lock opener, bound to
-`KEEPER_ROLE`), and `MetaVifiFloatStrategy`, which is the `vifiUSDC` an LP deposits into, bound
+the core by the one-shot `setKeeper`, D112), and `MetaVifiFloatStrategy`, which is the `vifiUSDC` an LP deposits into, bound
 to the core.
 
 `VifiGovernance` comes first because the core takes its address as a constructor immutable and
-cannot be re-pointed. Its constructor seats the deploy key in all five roles, so `bindMetaVifi`,
-`bindFactory` and `bindKeeper` can write the role-to-selector table before any gated call.
-`VifiKeeper` itself comes after the factory, since its constructor reads `meta.governance()` and
-`meta.poolManager()` off the core and takes the factory directly. The last calls of the broadcast
-hand each role to its `[governance]` holder.
+cannot be re-pointed. Its constructor seats the deploy key in all five roles, so `bindMetaVifi`
+and `bindKeeper` can write the role-to-selector table before any gated call. `VifiKeeper` itself
+comes after the factory, since its constructor reads `meta.governance()` and `meta.poolManager()`
+off the core and takes the factory directly. The last calls of the broadcast hand each role to its
+`[governance]` holder.
 
 `USDC=` is the escrow asset, resolved by the per-chain rule: step 0's `MockUSDC` on Base Sepolia,
 which lets the testnet fund a mainnet-sized provision. USDC is never a pool leg, so the pools are

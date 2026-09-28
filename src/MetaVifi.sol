@@ -1808,7 +1808,7 @@ contract MetaVifi is IMetaVifi {
     /// The P5 row's actor is a **keeper** and canon spells out why — "mechanical, a cap not a
     /// judgment" (`core-maths.md:419`): the judgment is `RR^max`, fixed at construction, and
     /// what is left is arithmetic anyone may run. AGENTS.md section 6 says permissionless
-    /// keeper entry points carry no gate, and `markYield` already takes that shape here. The
+    /// keeper entry points carry no gate, and `VifiKeeper.markYield` takes that shape too. The
     /// call is `navL()`-neutral and `E_U`-neutral, so there is nothing to grief: it moves
     /// dollars between two buckets of the same VFE, both marked at par, and can only fire
     /// above a cap it cannot itself move.
@@ -2133,14 +2133,16 @@ contract MetaVifi is IMetaVifi {
     /// absorb via the existing `H_U` row)" (`:429`). The gauge is `liquidCapacity`; the
     /// apportionment is the two passes; P8 is `AirlockLib.removeDepth`; the `H_U` row is `WaterfallLib.absorbStage`.
     /// @dev IT IS A SEPARATE DOOR FROM `markYield` AND NOT A BRANCH INSIDE IT. Canon calls stage
-    /// 3 "keeper/Allocator mechanics" (`:429`) while `markYield` is a permissionless mark that
-    /// must stay gas-bounded, and this function enumerates the registry and runs a Newton solve
-    /// and a pool call per VFE. `terminate` -- stage 3b -- already set that precedent.
-    /// @dev PERMISSIONLESS FOR `terminate`'s REASON, WHICH IS CANON'S: execution of this stage
-    /// is "**mandatory and unvetoable** ... the stage exists to protect senior claimants, and
-    /// seniority is not discretionary" (`:429`). It takes NO amount for the same reason
-    /// `markYield` takes none -- the size is `M_U - value(AUM)` net of the Vault claim, which
-    /// the contract computes, so a caller can neither over- nor under-size the realization.
+    /// 3 "keeper/Allocator mechanics" (`:429`) while `markYield` is a mark, permissionless
+    /// through `VifiKeeper`, that must stay gas-bounded, and this function enumerates the registry
+    /// and runs a Newton solve and a pool call per VFE. `terminate` -- stage 3b -- already set
+    /// that precedent.
+    /// @dev PERMISSIONLESS THROUGH `VifiKeeper`, FOR `terminate`'s REASON, WHICH IS CANON'S:
+    /// execution of this stage is "**mandatory and unvetoable** ... the stage exists to protect
+    /// senior claimants, and seniority is not discretionary" (`:429`). It takes NO amount for the
+    /// same reason `markYield` takes none -- the size is `M_U - value(AUM)` net of the Vault
+    /// claim, which the contract computes, so a caller can neither over- nor under-size the
+    /// realization.
     /// @dev IT STOPS AT THE RESIDUAL, AND OVER-REALIZING IS THE FAILURE MODE RATHER THAN
     /// UNDER-REALIZING. This is the stage that SPARES venues: every dollar raised past `need`
     /// converts a VFE's pool depth into hub dollars that the impairment did not ask for and
@@ -2180,10 +2182,10 @@ contract MetaVifi is IMetaVifi {
     /// which `Realized` carries, so the number was always reportable and only the name was wrong.
     /// Making the CLAIM absorb inside the raise is #180, and is not this rename.
     /// @dev IT EMITS, AND IT IS THE ONLY WAY THIS STAGE IS VISIBLE OFF-CHAIN. `terminate` has
-    /// `Terminated` and this is its sibling door: permissionless, mandatory, and moving real
-    /// money across every VFE in the registry. `Realized` is declared in `IMetaVifi`, the one
-    /// admitted event surface (`tooling/check_event_surface.py`). It is emitted LAST, past the
-    /// write-down, so the numbers it carries are the settled ones.
+    /// `Terminated` and this is its sibling door: permissionless through `VifiKeeper`, mandatory,
+    /// and moving real money across every VFE in the registry. `Realized` is declared in
+    /// `IMetaVifi`, the one admitted event surface (`tooling/check_event_surface.py`). It is
+    /// emitted LAST, past the write-down, so the numbers it carries are the settled ones.
     /// @dev THE PROCEEDS ABSORB THROUGH THE EXISTING `H_U` ROW AND NOT A NEW PATH, because canon
     /// names that row rather than describing one: `H_U` stage `(0,0,0,0,-y | 0,-y)` (`:429`).
     /// `AirlockLib.removeDepth` is `E_U`-neutral -- it moves `S_U` into `H_U` -- so realization ALONE
@@ -2220,9 +2222,9 @@ contract MetaVifi is IMetaVifi {
     /// `residual > vaultClaim`: an unbooked impairment past the WHOLE protocol-wide Vault claim,
     /// driven by `aycValue()`, an ERC-4626 share price a donation only pushes UP and a withdrawal
     /// leaves flat. So this escalates an existing solvency event into the wrong VFEs bearing it;
-    /// it cannot manufacture one. Closing it properly means a role gate on this entrypoint, which
-    /// `VifiGovernance` could hold but `bindMetaVifi` does not map, or a vpAMM hook -- a decision
-    /// above this contract, and the same decision `terminate` is waiting on.
+    /// it cannot manufacture one. The keeper gate and the vpAMM door (D108, D114) narrow it to
+    /// swaps in an earlier lock: nothing can swap the vpAMM ahead of these reads in the same lock.
+    /// A swap in an earlier lock of the same transaction still moves them (#189).
     /// @dev ITS COST IS LINEAR IN THE REGISTRY AND THE CONSTANT IS A NEWTON SOLVE. `liquidCapacity`
     /// calls `residualDepth`, which runs `ExitMath.optimalR`; the denominator pass pays one per
     /// VFE, pass 0 pays a second, the sweep a third when it runs, and each `AirlockLib.removeDepth` a
@@ -2238,9 +2240,10 @@ contract MetaVifi is IMetaVifi {
         return _raise();
     }
 
-    /// @dev Canon's stage 3, shared by its two callers: the permissionless door above, and the mark
-    /// that escalates into it when the ledger cannot carry the loss (#180). One body, so the sweep,
-    /// the write-down and the closes cannot drift between the two entries.
+    /// @dev Canon's stage 3, shared by its two callers: the door above (permissionless through
+    /// `VifiKeeper`), and the mark that escalates into it when the ledger cannot carry the loss
+    /// (#180). One body, so the sweep, the write-down and the closes cannot drift between the two
+    /// entries.
     /// @dev IT IS INTERNAL AND THE ESCALATION SEAM IS HERE, IN `MetaVifi`, NOT IN `WaterfallLib`.
     /// The mark is a library function, delegatecalled; having it reach back into this contract's
     /// raise would be a library re-entering its caller's surface, which inverts the dependency and
@@ -2497,13 +2500,16 @@ contract MetaVifi is IMetaVifi {
     /// `declareTermination`'s docblock gives. What the raise does NOT book is the rest of the
     /// impairment; see `maxDraw`, which is what stops the float leaving with it.
     /// @param id The VFE the raise has just been unable to cover.
-    /// @dev THE COLLATERAL ARM IS PERMISSIONLESS, and canon is the reason rather than a missing
-    /// gate. `:429`: execution of this stage is "**mandatory and unvetoable** (keeper/Allocator
+    /// @dev THE COLLATERAL ARM IS PERMISSIONLESS THROUGH `VifiKeeper`, and canon is the reason.
+    /// `:429`: execution of this stage is "**mandatory and unvetoable** (keeper/Allocator
     /// mechanics): the stage exists to protect senior claimants, and seniority is not
-    /// discretionary". A role gate on this arm would make the protection revocable by that
-    /// role's holder. The governance arm the body checks first is a second door beside this
-    /// one, not a gate in front of it. What keeps this arm safe is the guard, not a role:
-    /// nothing below can be reached while the VFE is still a functioning venue.
+    /// discretionary". It fires from the raise, which only the bound keeper may run, and the
+    /// keeper's entries to it (`realizeForLoss`, `markYield`) take no caller gate. The core admits
+    /// the keeper by a one-shot address rather than a role (D112), because a role would make the
+    /// protection revocable by whoever administers that role. The governance arm the body checks
+    /// first is a second door beside this one, not a gate in front of it. What keeps this arm
+    /// safe is the guard, not a role: nothing below can be reached while the VFE is still a
+    /// functioning venue.
     /// @dev THE GUARD IS CANON'S PRO-RATA PREDICATE, AND NOTHING WEAKER. Canon's trigger is a
     /// VFE that "must dip past its liquid
     /// capacity into the `Delta^max_R` reserve" (`:429`); what it is ASKED to raise is stage 3a's
@@ -2581,21 +2587,19 @@ contract MetaVifi is IMetaVifi {
     /// @dev KNOWN MANIPULATION SURFACE, RECORDED RATHER THAN FIXED, AND THE SWAP WIDENED IT.
     /// Both halves of the second guard read `residualDepth` and `rho` off LIVE vpAMM reserves —
     /// `liquidCapacity(id)` through its own body, `realizationShare(id)` through that and through
-    /// `liquidCapacityTotal()`. The vpAMM door (D108) refuses a swap by anyone but the core and,
-    /// until the VARQ pool replaces it, `ViFiRouter`. Anyone can still move `X_R` in the same
-    /// transaction that calls this, through the router's swaps. That reaches ANY live
+    /// `liquidCapacityTotal()`. Anyone can still move `X_R` through the router's swaps in an
+    /// earlier lock of the transaction that calls this. That reaches ANY live
     /// VFE rather than only this one: shrinking a sibling's capacity shrinks
-    /// the denominator and lifts this entry's share. `terminate` is permissionless, irreversible,
-    /// and destroys the position. It is the surface `realizeForLoss` records against its own
-    /// door, reached here through the same two views.
+    /// the denominator and lifts this entry's share. The door is permissionless through
+    /// `VifiKeeper`, irreversible, and destroys the position. It is the surface `realizeForLoss`
+    /// records against its own door, reached here through the same two views.
     /// @dev ITS PRECONDITION IS WHAT KEEPS IT FROM BEING A STANDALONE ATTACK, AND THE
     /// PRECONDITION IS NOT INDUCIBLE. The FIRST half needs `residual > vaultClaim`, i.e. an
     /// unbooked impairment past the WHOLE protocol-wide Vault claim; `residual` is driven by
     /// `aycValue()`, an ERC-4626 share price, which a donation only pushes UP and a withdrawal
     /// leaves flat. So this escalates an existing solvency event into the wrong VFE being
-    /// closed; it cannot manufacture one. Closing it properly means a role gate on this
-    /// entrypoint, which `VifiGovernance` could hold but `bindMetaVifi` does not map, or a vpAMM
-    /// hook — a decision above this contract.
+    /// closed; it cannot manufacture one. The keeper gate and the vpAMM door (D108, D114) keep a
+    /// swap out of the lock these reads run in; a swap in an earlier lock is #189's residual.
     function _forceTermination(bytes32 id) internal {
         if (currencies[id].terminated) return;
 
@@ -3183,8 +3187,8 @@ contract MetaVifi is IMetaVifi {
     }
 
     /// @notice Recognizes what the AYC position has earned since the last mark, crediting it
-    /// to each currency's convergence purse. Permissionless: it moves value in one direction
-    /// only, toward the vault.
+    /// to each currency's convergence purse. Permissionless through `VifiKeeper`: it moves value
+    /// in one direction only, toward the vault.
     /// @dev THE BODY IS `WaterfallLib.markYield`, DELEGATECALLED. Canon's P4 credit, the signed
     /// mark, and the two loss stages this POC implements all moved there for EIP-170 headroom,
     /// and the whole derivation moved with them rather than being restated here.
@@ -3197,10 +3201,10 @@ contract MetaVifi is IMetaVifi {
     /// @dev IT MAY NOW UNWIND POSITION DEPTH, SO A KEEPER CANNOT ASSUME A CHEAP CALL (#180). When
     /// the ledger stages cannot carry the loss this escalates into the raise, which enumerates the
     /// registry with a Newton solve and a pool call per VFE, and can close currencies. It creates no
-    /// new authority -- `realizeForLoss` is permissionless and already unwinds, so anyone could do
-    /// exactly this in one more transaction -- and canon calls the stage "mandatory and unvetoable
-    /// (keeper/Allocator mechanics)" (`core-maths.md:429`). What changed is the COST of a call that
-    /// used to touch ledgers only, and the state it can leave behind.
+    /// new authority -- `VifiKeeper.realizeForLoss` is permissionless and already unwinds, so
+    /// anyone could do exactly this in one more transaction -- and canon calls the stage
+    /// "mandatory and unvetoable (keeper/Allocator mechanics)" (`core-maths.md:429`). What changed
+    /// is the COST of a call that used to touch ledgers only, and the state it can leave behind.
     /// @dev A NON-ZERO REMAINDER PAST STAGE 3 IS A SOLVENCY STATEMENT, NOT A TRANSIENT. When the
     /// raise cannot cover the shortfall either, what is left is past the whole Vault claim and past
     /// every gauge the registry can raise: canon hands it to stage 4 (Beta, `B_U`) and then stage 5

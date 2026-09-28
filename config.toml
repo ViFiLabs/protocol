@@ -18,9 +18,9 @@
 # fallback.
 
 # The address every deploy script must be SIGNED BY, not merely a recorded owner.
-# DeployVifi sends only STRUCTURAL calls - bindMetaVifi, bindFactory,
-# setFactory, setFloatStrategy - and every one of them is the ADMIN's and
-# once-only. So this must equal [governance].admin below (NOT [governance].owner,
+# DeployVifi sends only STRUCTURAL calls - bindMetaVifi, bindKeeper,
+# setFactory, setKeeper, setFloatStrategy - and every one of them is the ADMIN's
+# and once-only. So this must equal [governance].admin below (NOT [governance].owner,
 # which holds no door on the core at all). Pinning it turns "signed with the
 # wrong keystore account" from an unrecoverable misdeployment into a refusal
 # before the first transaction.
@@ -34,8 +34,10 @@
 address = "0x217dfcc83d0a1f691f6deb4ea159f1460cecb9e6"
 
 # The five role holders. Canon's Keeper is not one of them: it is the ABSENCE of
-# a gate - markYield, realizeForLoss and convertExcessHeadroom are permissionless
-# because they are "mechanical, a cap not a judgment" (core-maths.md:419).
+# a gate - markYield and realizeForLoss are permissionless through VifiKeeper,
+# and convertExcessHeadroom on the core, because they are "mechanical, a cap not
+# a judgment" (core-maths.md:419). The core admits VifiKeeper by the address
+# setKeeper binds once, not by a role (D112).
 #
 # The tree, as VifiGovernance wires it:
 #
@@ -44,7 +46,7 @@ address = "0x217dfcc83d0a1f691f6deb4ea159f1460cecb9e6"
 #          └─ appoints ─▶ guardian
 #
 # admin is AccessManager's ADMIN_ROLE and holds STRUCTURE: every lever that
-# remaps, closes or rewires the role table, both binders, and the three one-shot
+# remaps, closes or rewires the role table, both binders, and the four one-shot
 # pointer doors. It must equal [owner].address above.
 #
 # owner holds APPOINTMENT and nothing else: it grants and revokes the Curator and
