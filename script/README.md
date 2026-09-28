@@ -106,8 +106,8 @@ make deploy-vifi-simulate CHAIN_ID=84532 USDC=<MockUSDC>   # or 8453
 make deploy-vifi          CHAIN_ID=84532 USDC=<MockUSDC>
 ```
 
-Deploys, in one broadcast: the five delegatecalled libraries (`AirlockLib`, `WaterfallLib`,
-`OtcLib`, `TerminationLib`, `GuarantorLib`), `VifiGovernance` (the role table),
+Deploys, in one broadcast: the five external libraries that carry part of `MetaVifi`'s own logic
+(`AirlockLib`, `WaterfallLib`, `OtcLib`, `TerminationLib`, `GuarantorLib`), `VifiGovernance` (the role table),
 `MetaVifi` (the singleton core), the vpAMM door (`vpAMMHook`, D108, mined with the core's own
 address), `ViFiFactory` bound to it, `VifiKeeper` (D104, the sole non-swap lock opener, bound to
 the core by the one-shot `setKeeper`, D112), and `MetaVifiFloatStrategy`, which is the `vifiUSDC` an LP deposits into, bound

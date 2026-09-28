@@ -2414,7 +2414,8 @@ contract MetaVifi is IMetaVifi {
     /// `registerCurrency` kept here (D116). The keeper is the address `setKeeper` bound (D112).
     /// @dev It refuses a terminated currency (`CurrencyTerminated`, checked in the library) and is
     /// NOT pause-gated: a deposit adds depth and moves no custodied dollar out.
-    /// @dev The body is `GuarantorLib.addLiquidity`, delegatecalled, for EIP-170.
+    /// @dev The body is `GuarantorLib.addLiquidity`, this contract's own logic linked as an
+    /// external library for EIP-170.
     /// @param id The currency whose G-book receives the deposit.
     /// @param owner The account the shares are credited to.
     /// @param ftAmount The FT leg, WAD.
@@ -2467,7 +2468,7 @@ contract MetaVifi is IMetaVifi {
     /// @notice The Guarantor's in-kind claim on a TERMINATED currency's G-book (D97, D117): pays
     /// `owner` the pro-rata slice of both reserves for all their shares, active and pending, with no
     /// `tau`. Refuses `NotTerminated` on a live currency, where it would be a way round `tau`.
-    /// @dev IT ADMITS ONLY THE BOUND KEEPER, and the body is `GuarantorLib.claimBook`, delegatecalled.
+    /// @dev IT ADMITS ONLY THE BOUND KEEPER, and the body is `GuarantorLib.claimBook`.
     /// @param id The terminated currency.
     /// @param owner The Guarantor being paid.
     /// @return ftOut The FT paid, WAD.
