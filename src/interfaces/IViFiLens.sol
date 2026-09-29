@@ -72,8 +72,8 @@ interface IViFiLens {
 
     /**
      * @notice The hardcoded buffer floor: 1% of `navL()`, USDC 6 dp (OQ-4).
-     * @dev Reads `navL()`, so it moves with the vpAMM marks and panics where `navL()` does
-     * (#187). A backstop on deployments, not a solvency check.
+     * @dev Reads `navL()`, so it moves with the vpAMM marks (#178). A backstop on
+     * deployments, not a solvency check.
      * @return floor The floor. // USDC 6 dp
      */
     function bufferFloor() external view returns (uint256 floor);

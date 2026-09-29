@@ -3216,14 +3216,14 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
     /// deployment can take the float below the hardcoded minimum whatever the Curator later
     /// sets. When the role arrives the shape is `max(curatorFloor, navL() / 100)`, which keeps
     /// this guarantee underneath it rather than replacing it.
-    /// @dev IT READS `navL()`, SO IT INHERITS TWO KNOWN BOUNDS AND THAT IS STATED RATHER THAN
-    /// HIDDEN. `navL()` reaches every registered currency's vpAMM mark, so (a) it carries the
-    /// #178 spot-price surface -- an outsider who moves a pool moves this floor, in the
-    /// direction that lets slightly more deploy or blocks a deploy outright, which #205's door
-    /// closes along with every other `navL()` reader; and (b) it panics for a fully-claimed
-    /// currency (#187), which now bounds the liveness of the genesis and airlock paths too. The
-    /// floor is a backstop and not a solvency check, so neither is a reason to hold it back, but
-    /// both are reasons it reads `navL()` rather than a cached figure.
+    /// @dev IT READS `navL()`, SO IT CARRIES THE #178 SPOT-PRICE SURFACE, stated rather than
+    /// hidden. `navL()` reaches every registered currency's vpAMM mark, so whoever moves a pool
+    /// moves this floor, in the direction that lets slightly more deploy or blocks a deploy
+    /// outright. The vpAMM door (`vpAMMHook`, #224) refuses a raw outsider swap; a user-routed
+    /// expansion or contraction still moves the mark, and pays `gamma` to. A fully-claimed
+    /// currency does not take it down: `_marks` gives such an entry zero (#187). The floor is a
+    /// backstop and not a solvency check, which is why it reads `navL()` rather than a cached
+    /// figure.
     /// @dev Internal for bytecode; `ViFiLens.bufferFloor()` is the public read.
     function bufferFloor() internal view returns (uint256) {
         return navL() / BUFFER_FLOOR_DIVISOR;
