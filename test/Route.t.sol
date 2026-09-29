@@ -2,13 +2,13 @@
 pragma solidity 0.8.30;
 
 import {ForkFixture} from "./ForkFixture.sol";
-import {Addresses} from "src/Addresses.sol";
+import {Addresses} from "src/utils/Addresses.sol";
 import {MetaVifi} from "src/MetaVifi.sol";
 import {ViFiFactory} from "src/ViFiFactory.sol";
 import {ViFiRouter} from "src/ViFiRouter.sol";
-import {SSAMMHook} from "src/SSAMMHook.sol";
-import {ERC4626Adapter} from "src/ERC4626Adapter.sol";
-import {SsammMath} from "src/SsammMath.sol";
+import {ssAMMHook} from "src/hooks/ssAMMHook.sol";
+import {ERC4626Adapter} from "src/ayc/ERC4626Adapter.sol";
+import {ssAMMMath} from "src/math/ssAMMMath.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {IPoolManager} from "v4-core/src/interfaces/IPoolManager.sol";
 import {IHooks} from "v4-core/src/interfaces/IHooks.sol";
@@ -42,7 +42,7 @@ contract RouteTest is ForkFixture {
     MetaVifi internal meta;
     ERC4626Adapter internal adapter;
     ViFiFactory internal factory;
-    SSAMMHook internal hook;
+    ssAMMHook internal hook;
     ViFiRouter internal router;
     address internal rateSource;
 
@@ -518,7 +518,7 @@ contract RouteTest is ForkFixture {
     /// @dev `UNPRICEABLE_IN` sizes `expansion`'s `ftOut` past what the genesis-only ssAMM seed
     /// can price in one exact-input trade -- measured on this fixture (file docblock): 7,519,531
     /// USDC still prices, 7,539,062 does not. It carries ~2.65x headroom over that boundary so a
-    /// change in genesis sizing does not silently make this test vacuous. `SsammMath.DidNotConverge` (extreme skew) is the
+    /// change in genesis sizing does not silently make this test vacuous. `ssAMMMath.DidNotConverge` (extreme skew) is the
     /// error that actually fires here, verified by decoding the real revert data on this
     /// fixture rather than assumed from the two the hook's own docblock names.
     /// @dev Production change this catches: wrapping the ssAMM `_swap` call in a try/catch
@@ -532,14 +532,14 @@ contract RouteTest is ForkFixture {
         vm.prank(user);
         IERC20(Addresses.USDC).approve(address(router), UNPRICEABLE_IN);
 
-        vm.expectRevert(_wrapped(abi.encodeWithSelector(SsammMath.DidNotConverge.selector)));
+        vm.expectRevert(_wrapped(abi.encodeWithSelector(ssAMMMath.DidNotConverge.selector)));
         vm.prank(user);
         router.usdcToFiat(id, UNPRICEABLE_IN, 0, user);
     }
 
     /// @dev v4 re-throws a reverting hook wrapped in `WrappedError`, so the inner selector has
     /// to be named or an unrelated failure inside the PoolManager would satisfy the
-    /// expectation just as well -- `SsammHook.t.sol`'s own helper, reused here rather than
+    /// expectation just as well -- `ssAMMHook.t.sol`'s own helper, reused here rather than
     /// re-derived.
     function _wrapped(bytes memory inner) internal view returns (bytes memory) {
         return abi.encodeWithSelector(

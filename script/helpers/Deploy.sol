@@ -4,12 +4,12 @@ pragma solidity 0.8.30;
 import {StdConstants} from "@forge-std/StdConstants.sol";
 import {stdToml} from "@forge-std/StdToml.sol";
 import {SafeCast} from "@openzeppelin/contracts/utils/math/SafeCast.sol";
-import {Addresses} from "src/Addresses.sol";
-import {ERC4626Adapter} from "src/ERC4626Adapter.sol";
-import {SUSDS_MAX_PREMIUM_BPS} from "src/SusdsAdapter.sol";
+import {Addresses} from "src/utils/Addresses.sol";
+import {ERC4626Adapter} from "src/ayc/ERC4626Adapter.sol";
+import {SUSDS_MAX_PREMIUM_BPS} from "src/ayc/SusdsAdapter.sol";
 import {MetaVifi} from "src/MetaVifi.sol";
-import {MetaVifiFloatStrategy} from "src/MetaVifiFloatStrategy.sol";
-import {SSAMMHook} from "src/SSAMMHook.sol";
+import {MetaVifiFloatStrategy} from "src/vault/MetaVifiFloatStrategy.sol";
+import {ssAMMHook} from "src/hooks/ssAMMHook.sol";
 import {ViFiFactory} from "src/ViFiFactory.sol";
 import {ViFiLens} from "src/ViFiLens.sol";
 import {ViFiRouter} from "src/ViFiRouter.sol";
@@ -21,7 +21,7 @@ import {IPoolManager} from "v4-core/src/interfaces/IPoolManager.sol";
 import {Hooks} from "v4-core/src/libraries/Hooks.sol";
 import {HookMiner} from "v4-periphery/test/shared/HookMiner.sol";
 
-import {OracleGate} from "src/OracleGate.sol";
+import {OracleGate} from "src/oracle/OracleGate.sol";
 import {IOracleGate} from "src/interfaces/IOracleGate.sol";
 import {IRateSource} from "src/interfaces/IRateSource.sol";
 import {DataTypes} from "src/utils/DataTypes.sol";
@@ -315,7 +315,7 @@ library Deploy {
     /// @notice The network config for `chainId`. A chain with none gets an empty one rather
     /// than a revert, so every dependency there is the operator's to supply.
     /// @dev THE ONE PLACE A CHAIN ID SELECTS A PROTOCOL ADDRESS; adding a network is one more
-    /// branch here and nothing else. The addresses are `src/Addresses.sol`'s evidence-carrying
+    /// branch here and nothing else. The addresses are `src/utils/Addresses.sol`'s evidence-carrying
     /// constants, only selected here. A zero field is not a gap: it is the dependency the
     /// network does not rent, which `resolve` then requires as an argument.
     /// @dev BASE SEPOLIA LEAVES USDC UNMAPPED ON PURPOSE, though Circle deploys it there: its
@@ -713,12 +713,12 @@ library Deploy {
             | Hooks.BEFORE_SWAP_FLAG | Hooks.BEFORE_SWAP_RETURNS_DELTA_FLAG
     );
 
-    /// @dev Iterations one `mineSsammHook` call may spend before giving up. Ten times the
+    /// @dev Iterations one `minessAMMHook` call may spend before giving up. Ten times the
     /// 2^14 expected cost of a single match, so an honest mine never reaches it and a search
     /// that has genuinely gone wrong still terminates.
     uint256 internal constant HOOK_MINE_LIMIT = 163_840;
 
-    /// @notice Searches for a CREATE2 salt at which `SSAMMHook(poolManager, a)` lands on an
+    /// @notice Searches for a CREATE2 salt at which `ssAMMHook(poolManager, a)` lands on an
     /// address whose bottom 14 bits are exactly `SSAMM_HOOK_FLAGS`.
     /// @dev THE ONE SOURCE OF TRUTH FOR THE MINE, shared by `script/03_CreateCurrency.s.sol`
     /// and by `test/ForkFixture._deployHookFor`. A v4 hook's permissions ARE its address bits,
@@ -729,7 +729,7 @@ library Deploy {
     /// the test contract under `forge test`, but `Addresses.CREATE2_PROXY` inside a
     /// broadcast, where `ssammHookViaProxy` sends the create through the canonical
     /// deterministic-deployment proxy (driven against the real proxy in
-    /// `test/SsammHook.t.sol:test_constructor_deploysThroughTheCanonicalCreate2Proxy`). Get
+    /// `test/ssAMMHook.t.sol:test_constructor_deploysThroughTheCanonicalCreate2Proxy`). Get
     /// it wrong and the hook deploys at an address whose bits are not its permissions, which
     /// `BaseHook`'s constructor refuses outright — loudly, rather than silently.
     /// @dev `a` IS PART OF THE INITCODE THE MINER HASHES, so two currencies at different
@@ -743,12 +743,12 @@ library Deploy {
     /// `Genesis.t.sol`'s ordering probe, which constructs up to 16 currencies at one `a` in
     /// a single test, really does hit. `startSalt` is what makes the cost linear: a caller
     /// mining repeatedly passes back where the last match left off.
-    function mineSsammHook(address deployer, uint256 a, uint256 startSalt)
+    function minessAMMHook(address deployer, uint256 a, uint256 startSalt)
         internal
         view
         returns (address hook, uint256 salt)
     {
-        bytes memory initcode = abi.encodePacked(type(SSAMMHook).creationCode, abi.encode(_poolManager(), a));
+        bytes memory initcode = abi.encodePacked(type(ssAMMHook).creationCode, abi.encode(_poolManager(), a));
         for (uint256 i = 0; i < HOOK_MINE_LIMIT; i++) {
             salt = startSalt + i;
             hook = HookMiner.computeAddress(deployer, salt, initcode);
@@ -760,12 +760,12 @@ library Deploy {
     }
 
     /// @notice Deploys the ssAMM hook at a mined salt.
-    /// @dev The constructor arguments MUST be the ones `mineSsammHook` hashed or the address
+    /// @dev The constructor arguments MUST be the ones `minessAMMHook` hashed or the address
     /// is not the mined one — which is why both live in this library rather than in each
     /// caller. Nothing asserts the two agree, because nothing needs to: `BaseHook`'s
     /// constructor validates the address it landed on before this function can return.
-    function ssammHook(uint256 a, bytes32 salt) internal returns (SSAMMHook) {
-        return new SSAMMHook{salt: salt}(IPoolManager(_poolManager()), a);
+    function ssammHook(uint256 a, bytes32 salt) internal returns (ssAMMHook) {
+        return new ssAMMHook{salt: salt}(IPoolManager(_poolManager()), a);
     }
 
     /// @notice Deploys the ssAMM hook through `Addresses.CREATE2_PROXY` at a salt mined against it.
@@ -773,11 +773,11 @@ library Deploy {
     /// `new` in a broadcast as a plain CREATE from the signer: the salt is lost and the hook lands
     /// off its mined address (`HookAddressNotValid`). The proxy takes the salt, then the initcode,
     /// and returns the new address.
-    function ssammHookViaProxy(uint256 a, bytes32 salt) internal returns (SSAMMHook) {
-        bytes memory initcode = abi.encodePacked(type(SSAMMHook).creationCode, abi.encode(_poolManager(), a));
+    function ssammHookViaProxy(uint256 a, bytes32 salt) internal returns (ssAMMHook) {
+        bytes memory initcode = abi.encodePacked(type(ssAMMHook).creationCode, abi.encode(_poolManager(), a));
         (bool ok, bytes memory ret) = Addresses.CREATE2_PROXY.call(abi.encodePacked(salt, initcode));
         require(ok && ret.length == 20, "create2 proxy");
-        return SSAMMHook(address(bytes20(ret)));
+        return ssAMMHook(address(bytes20(ret)));
     }
 
     /// @dev The PoolManager a hook binds, refused on a chain with none: a hook mined against

@@ -2,7 +2,7 @@
 pragma solidity 0.8.30;
 
 import {ForkFixture} from "./ForkFixture.sol";
-import {Addresses} from "src/Addresses.sol";
+import {Addresses} from "src/utils/Addresses.sol";
 import {MetaVifi} from "src/MetaVifi.sol";
 import {ViFiFactory} from "src/ViFiFactory.sol";
 import {VifiGovernance} from "src/VifiGovernance.sol";

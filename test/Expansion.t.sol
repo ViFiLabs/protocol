@@ -2,11 +2,11 @@
 pragma solidity 0.8.30;
 
 import {ForkFixture} from "./ForkFixture.sol";
-import {Addresses} from "src/Addresses.sol";
+import {Addresses} from "src/utils/Addresses.sol";
 import {MetaVifi} from "src/MetaVifi.sol";
 import {ViFiFactory} from "src/ViFiFactory.sol";
 import {ViFiRouter} from "src/ViFiRouter.sol";
-import {SSAMMHook} from "src/SSAMMHook.sol";
+import {ssAMMHook} from "src/hooks/ssAMMHook.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
 import {IPoolManager} from "v4-core/src/interfaces/IPoolManager.sol";
@@ -24,7 +24,7 @@ import {HookMiner} from "v4-periphery/test/shared/HookMiner.sol";
 contract ExpansionTest is ForkFixture {
     MetaVifi internal meta;
     ViFiFactory internal factory;
-    SSAMMHook internal hook;
+    ssAMMHook internal hook;
     ViFiRouter internal router;
     address internal rateSource;
 

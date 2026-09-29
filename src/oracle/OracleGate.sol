@@ -7,7 +7,7 @@ import {IMetaVifi} from "src/interfaces/IMetaVifi.sol";
 import {IOracleGate} from "src/interfaces/IOracleGate.sol";
 import {IOracleZk} from "src/interfaces/IOracleZk.sol";
 import {IRateSource} from "src/interfaces/IRateSource.sol";
-import {OracleGateStorage} from "src/OracleGateStorage.sol";
+import {OracleGateStorage} from "src/oracle/OracleGateStorage.sol";
 import {DataTypes} from "src/utils/DataTypes.sol";
 import {Errors} from "src/utils/Errors.sol";
 

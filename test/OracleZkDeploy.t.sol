@@ -3,11 +3,11 @@ pragma solidity 0.8.30;
 
 import {Test} from "@forge-std/Test.sol";
 import {Deploy} from "script/helpers/Deploy.sol";
-import {Addresses} from "src/Addresses.sol";
+import {Addresses} from "src/utils/Addresses.sol";
 import {IOracleGate} from "src/interfaces/IOracleGate.sol";
 import {IRateSource} from "src/interfaces/IRateSource.sol";
-import {OracleGate} from "src/OracleGate.sol";
-import {OracleZk} from "src/OracleZk.sol";
+import {OracleGate} from "src/oracle/OracleGate.sol";
+import {OracleZk} from "src/oracle/OracleZk.sol";
 import {DataTypes} from "src/utils/DataTypes.sol";
 import {Errors} from "src/utils/Errors.sol";
 import {VifiGovernance} from "src/VifiGovernance.sol";

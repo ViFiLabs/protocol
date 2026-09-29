@@ -15,7 +15,7 @@ import {SqrtPriceMath} from "v4-core/src/libraries/SqrtPriceMath.sol";
 import {LiquidityAmounts} from "v4-core/test/utils/LiquidityAmounts.sol";
 import {IPositionManager} from "v4-periphery/src/interfaces/IPositionManager.sol";
 import {Actions} from "v4-periphery/src/libraries/Actions.sol";
-import {ExitMath} from "src/ExitMath.sol";
+import {ExitMath} from "src/math/ExitMath.sol";
 import {CoreLib} from "src/lib/CoreLib.sol";
 import {MetaVifi, USDC_TO_WAD} from "src/MetaVifi.sol";
 

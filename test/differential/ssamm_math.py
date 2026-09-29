@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Differential reference for src/SsammMath.sol.
+"""Differential reference for src/math/ssAMMMath.sol.
 
 Solves the two-coin stableswap invariant directly with a general-purpose root finder
 (mpmath.findroot) at 50-digit precision, rather than replaying the on-chain Newton

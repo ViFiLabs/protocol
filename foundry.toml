@@ -31,6 +31,12 @@ optimizer = true
 optimizer_runs = 200
 via_ir = true
 
+# Foundry 1.8 turned `dynamic_test_linking` on by default. With it on, solc 0.8.30
+# under viaIR hits an internal compiler error ("Tag too large for reserved space")
+# compiling test/Fees.t.sol and the other RouteTest suites; with it off, the same
+# sources compile. Pinned off so the build does not depend on the Foundry default.
+dynamic_test_linking = false
+
 # `MetaVifi` REQUIRES LINKED LIBRARIES SINCE M10. Its impairment waterfall and
 # canon's airlock and its terminal edge live in `src/lib/WaterfallLib.sol`,
 # `src/lib/AirlockLib.sol` and `src/lib/TerminationLib.sol` as `external` functions, which is what makes them DELEGATECALLs into separately

@@ -4,7 +4,7 @@ pragma solidity 0.8.30;
 import {console} from "@forge-std/console.sol";
 import {Deploy} from "script/helpers/Deploy.sol";
 import {ScriptUtils} from "script/helpers/ScriptUtils.sol";
-import {OracleGate} from "src/OracleGate.sol";
+import {OracleGate} from "src/oracle/OracleGate.sol";
 
 /// @notice The Curator admits one currency to the chain's OracleGate at its genesis rate, from its
 /// `[zk_oracle]` table. The genesis rate is a governance decision and needs no proof or request JSON;

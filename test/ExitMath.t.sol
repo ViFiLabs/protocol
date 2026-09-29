@@ -2,7 +2,7 @@
 pragma solidity 0.8.30;
 
 import {Test} from "@forge-std/Test.sol";
-import {ExitMath} from "src/ExitMath.sol";
+import {ExitMath} from "src/math/ExitMath.sol";
 
 /// @notice Canon Definition 7's optimal-redemption root. Pure, so no fork and no RPC.
 contract ExitMathTest is Test {

@@ -2,8 +2,8 @@
 pragma solidity 0.8.30;
 
 import {Test} from "@forge-std/Test.sol";
-import {FT} from "src/FT.sol";
-import {RT} from "src/RT.sol";
+import {FT} from "src/tokens/FT.sol";
+import {RT} from "src/tokens/RT.sol";
 
 contract TokensTest is Test {
     FT internal ft;

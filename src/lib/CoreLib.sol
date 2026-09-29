@@ -9,9 +9,9 @@ import {TickMath} from "v4-core/src/libraries/TickMath.sol";
 import {StateLibrary} from "v4-core/src/libraries/StateLibrary.sol";
 import {LiquidityAmounts} from "v4-core/test/utils/LiquidityAmounts.sol";
 import {IPositionManager} from "v4-periphery/src/interfaces/IPositionManager.sol";
-import {BaseAYCAdapter} from "src/BaseAYCAdapter.sol";
-import {ExitMath} from "src/ExitMath.sol";
-import {MetaVifi, USDC_TO_WAD, ISsammHook} from "src/MetaVifi.sol";
+import {BaseAYCAdapter} from "src/ayc/BaseAYCAdapter.sol";
+import {ExitMath} from "src/math/ExitMath.sol";
+import {MetaVifi, USDC_TO_WAD, IssAMMHook} from "src/MetaVifi.sol";
 
 /// @notice The reads and two-line effects that `MetaVifi` and its delegatecalled libraries BOTH
 /// need -- declared ONCE here, so extraction cannot fork them.
@@ -162,7 +162,7 @@ library CoreLib {
         view
         returns (uint256 alphaShare, uint256 betaShare, uint256 shareSupply)
     {
-        shareSupply = ISsammHook(address(c.ssammKey.hooks)).totalShares();
+        shareSupply = IssAMMHook(address(c.ssammKey.hooks)).totalShares();
         uint256 shareBps = shareSupply == 0 ? 10_000 : c.alphaBps;
         alphaShare = Math.mulDiv(fee, shareBps, 10_000);
         betaShare = fee - alphaShare; // beta = 1 - alpha, derived rather than stored
@@ -373,7 +373,7 @@ library CoreLib {
     /// tick sqrt prices were worth a local, which left `_reserves` and `_marks` re-deriving them
     /// inside a `getAmountsForLiquidity` argument list. There is one answer to "what frame is
     /// this position marked in", so a sixth caller cannot pick a different one.
-    /// @dev THREE OF THOSE FIVE NOW LIVE IN `VpammLib`, WHICH CARRIES ITS OWN COPY OF THIS. The
+    /// @dev THREE OF THOSE FIVE NOW LIVE IN `vpAMMLib`, WHICH CARRIES ITS OWN COPY OF THIS. The
     /// mint, the push and the pull are DELEGATECALLed for EIP-170 headroom, and a delegatecalled
     /// library cannot read `poolManager` -- an immutable baked into this contract's bytecode --
     /// so its copy takes the manager as an argument. That leaves `_positionAmounts` as this

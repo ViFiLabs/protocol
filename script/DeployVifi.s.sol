@@ -3,9 +3,9 @@ pragma solidity 0.8.30;
 
 import {Script} from "@forge-std/Script.sol";
 import {console} from "@forge-std/console.sol";
-import {Addresses} from "src/Addresses.sol";
+import {Addresses} from "src/utils/Addresses.sol";
 import {MetaVifi} from "src/MetaVifi.sol";
-import {MetaVifiFloatStrategy} from "src/MetaVifiFloatStrategy.sol";
+import {MetaVifiFloatStrategy} from "src/vault/MetaVifiFloatStrategy.sol";
 import {ViFiFactory} from "src/ViFiFactory.sol";
 import {VifiGovernance} from "src/VifiGovernance.sol";
 import {Deploy} from "script/helpers/Deploy.sol";

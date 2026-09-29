@@ -8,7 +8,7 @@ import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
 /// StableSwap does it, specialised to two coins on purpose -- the ssAMM is always a pair,
 /// so this does not generalise to n. WAD in, WAD out; no Uniswap, no tokens, no decimals.
 /// The hook (a later task) is the only caller; this file knows nothing about it.
-library SsammMath {
+library ssAMMMath {
     uint256 internal constant N = 2;
     uint256 internal constant MAX_ITERATIONS = 255;
 

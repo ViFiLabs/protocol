@@ -5,7 +5,7 @@ import {console} from "@forge-std/console.sol";
 import {Deploy} from "script/helpers/Deploy.sol";
 import {ScriptUtils} from "script/helpers/ScriptUtils.sol";
 import {MetaVifi} from "src/MetaVifi.sol";
-import {OracleGate} from "src/OracleGate.sol";
+import {OracleGate} from "src/oracle/OracleGate.sol";
 import {VifiGovernance} from "src/VifiGovernance.sol";
 
 /// @notice Deploy the chain's one OracleGate (and, through it, its OracleZk) and bind every

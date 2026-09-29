@@ -4,7 +4,7 @@ pragma solidity 0.8.30;
 import {console} from "@forge-std/console.sol";
 import {Deploy} from "script/helpers/Deploy.sol";
 import {ScriptUtils} from "script/helpers/ScriptUtils.sol";
-import {OracleGate} from "src/OracleGate.sol";
+import {OracleGate} from "src/oracle/OracleGate.sol";
 import {DataTypes} from "src/utils/DataTypes.sol";
 
 /// @notice The Curator binds or replaces a registered currency's proof request from its currency file.

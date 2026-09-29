@@ -2,7 +2,7 @@
 pragma solidity 0.8.30;
 
 import {Test} from "@forge-std/Test.sol";
-import {Addresses} from "src/Addresses.sol";
+import {Addresses} from "src/utils/Addresses.sol";
 
 /// @dev Foundry cannot call `internal` library functions directly, so the chain-resolved views
 /// are reached through this thin wrapper.

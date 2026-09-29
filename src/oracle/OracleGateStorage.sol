@@ -4,7 +4,7 @@ pragma solidity 0.8.30;
 import {DataTypes} from "src/utils/DataTypes.sol";
 import {Errors} from "src/utils/Errors.sol";
 import {IOracleGate} from "src/interfaces/IOracleGate.sol";
-import {OracleZk} from "src/OracleZk.sol";
+import {OracleZk} from "src/oracle/OracleZk.sol";
 
 abstract contract OracleGateStorage is IOracleGate {
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/

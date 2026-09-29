@@ -2,7 +2,7 @@
 pragma solidity 0.8.30;
 
 import {OracleFixture} from "test/utils/OracleFixture.sol";
-import {OracleGate} from "src/OracleGate.sol";
+import {OracleGate} from "src/oracle/OracleGate.sol";
 import {IMetaVifi} from "src/interfaces/IMetaVifi.sol";
 import {DataTypes} from "src/utils/DataTypes.sol";
 import {Errors} from "src/utils/Errors.sol";

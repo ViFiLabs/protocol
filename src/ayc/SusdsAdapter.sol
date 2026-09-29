@@ -3,8 +3,8 @@ pragma solidity 0.8.30;
 
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {IPSM3} from "@spark/interfaces/IPSM3.sol";
-import {BaseAYCAdapter} from "./BaseAYCAdapter.sol";
-import {Addresses} from "./Addresses.sol";
+import {BaseAYCAdapter} from "src/ayc/BaseAYCAdapter.sol";
+import {Addresses} from "src/utils/Addresses.sol";
 
 // THE DEPLOY-TIME RANGE for `SusdsAdapter.maxPremiumBps`, not the policy. Canon fixes
 // per-asset admission values "inside the deploy-time ranges" (`core-maths.md:427`, the G-48

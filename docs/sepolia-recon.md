@@ -4,7 +4,7 @@ What it would take to deploy this POC to Base Sepolia (chain `84532`).
 
 The POC's thesis is that it **rents** infrastructure rather than building it. Rented
 infrastructure only works where it exists, so the deployment question reduces to: which of
-the ten addresses in `src/Addresses.sol` exist on Base Sepolia, and what replaces each that
+the ten addresses in `src/utils/Addresses.sol` exist on Base Sepolia, and what replaces each that
 does not.
 
 **Method.** Every address below was verified on-chain with `cast code` / `cast call` against
@@ -88,7 +88,7 @@ A 6-decimal mock ERC-20 with an open `mint` is a complete functional substitute.
 Two caveats on the mock:
 - Keep `decimals() = 6`. The fiat leg's scaling assumes it.
 - v4 sorts a `PoolKey` by address, so the mock's address decides `ftIsCurrency0`. The suite
-  already handles both orderings (`test/SsammHook.t.sol:1186` deliberately loops until the
+  already handles both orderings (`test/ssAMMHook.t.sol:1186` deliberately loops until the
   mirror token lands on a chosen side), so this is a thing to be aware of, not a blocker.
 
 **Recommendation: pursue both.** Deploy the mock so the POC is unblocked today, and in
@@ -276,7 +276,7 @@ copy of one.
 
 ## section 6 — Hook mining and linked libraries: both fine, one is actively easier
 
-**Hook mining works unchanged.** `SSAMMHook` encodes its permission bits in its address, mined
+**Hook mining works unchanged.** `ssAMMHook` encodes its permission bits in its address, mined
 as a CREATE2 salt through the deterministic-deployment proxy. That proxy is live on Base
 Sepolia at `0x4e59b44847b379578588920cA78FbF26c0B4956C` and its runtime bytecode is
 **byte-identical** to the pin in `test/Addresses.t.sol:79`:

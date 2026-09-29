@@ -13,7 +13,7 @@ else; operator parameters come from `config.toml` and the currency files.
 
 Two kinds of address differ between chains, and each has one home.
 
-**The protocol's**, in `script/helpers/Deploy.sol`, over the constants in `src/Addresses.sol`
+**The protocol's**, in `script/helpers/Deploy.sol`, over the constants in `src/utils/Addresses.sol`
 (`docs/sepolia-recon.md` records how each was verified). `Deploy.networkConfig(chainId)` names the USDC,
 PoolManager, PositionManager and AYC vault a network rents, with zero where it rents none, and
 `Deploy.resolve` applies one rule to each argument a step takes:
@@ -220,7 +220,7 @@ make create-currency          FACTORY=<ViFiFactory> ORACLE_GATE=<OracleGate> CHA
 make create-currency          FACTORY=<ViFiFactory> ORACLE_GATE=<OracleGate> CHAIN_ID=84532
 ```
 
-Deploys `SSAMMHook` through the canonical CREATE2 proxy at its mined salt, then calls
+Deploys `ssAMMHook` through the canonical CREATE2 proxy at its mined salt, then calls
 `factory.createCurrency` with the registered `OracleGate`. That call deploys the vFiat (the FT) and
 the RT, opens both pools, mints the vpAMM position through the PositionManager, sends the Issuer
 their `W_F` of vFiat and draws the provision from the float. The report records the gate and its
