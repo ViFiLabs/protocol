@@ -86,7 +86,7 @@ library OtcLib {
         uint256 fee;
         uint256 alphaShare;
         uint256 betaShare;
-        uint256 shareSupply;
+        uint256 liveShares;
         uint256 ftOut;
         uint256 supplyBefore;
         uint256 heldBefore;
@@ -103,7 +103,7 @@ library OtcLib {
         uint256 fee;
         uint256 alphaShare;
         uint256 betaShare;
-        uint256 shareSupply;
+        uint256 liveShares;
         uint256 usdcOut;
         uint256 supplyBefore;
         uint256 heldBefore;
@@ -165,7 +165,7 @@ library OtcLib {
         IERC20 usdc
     ) private returns (uint256 ftOut) {
         f.fee = Math.mulDiv(f.filled, c.gamma, 1e18);
-        (f.alphaShare, f.betaShare, f.shareSupply) = CoreLib.splitFee(c, f.fee);
+        (f.alphaShare, f.betaShare, f.liveShares) = CoreLib.splitFee(c, f.fee);
         f.ftOut = Math.mulDiv((f.filled - f.fee) * USDC_TO_WAD, f.p, 1e18);
 
         f.supplyBefore = c.ft.totalSupply();
@@ -174,7 +174,7 @@ library OtcLib {
         c.qU += f.alphaShare;
         c.bU += f.betaShare;
         c.zF -= f.ftOut;
-        CoreLib.accrueRent(rentPerShare, ccy, f.betaShare, f.shareSupply);
+        CoreLib.accrueRent(rentPerShare, ccy, f.betaShare, f.liveShares);
 
         usdc.safeTransferFrom(msg.sender, address(this), f.usdIn);
         if (f.usdIn > f.filled) usdc.safeTransfer(msg.sender, f.usdIn - f.filled);
@@ -252,7 +252,7 @@ library OtcLib {
     ) private returns (uint256 usdcOut, uint256 fee) {
         f.gross = Math.mulDiv(f.filled, 1e18, f.p) / USDC_TO_WAD;
         f.fee = Math.mulDiv(f.gross, c.gamma, 1e18);
-        (f.alphaShare, f.betaShare, f.shareSupply) = CoreLib.splitFee(c, f.fee);
+        (f.alphaShare, f.betaShare, f.liveShares) = CoreLib.splitFee(c, f.fee);
         f.usdcOut = f.gross - f.fee;
 
         f.supplyBefore = c.ft.totalSupply();
@@ -261,7 +261,7 @@ library OtcLib {
         c.hU -= f.gross;
         c.qU += f.alphaShare;
         c.bU += f.betaShare;
-        CoreLib.accrueRent(rentPerShare, ccy, f.betaShare, f.shareSupply);
+        CoreLib.accrueRent(rentPerShare, ccy, f.betaShare, f.liveShares);
 
         IERC20(address(c.ft)).safeTransferFrom(msg.sender, address(this), f.fiatIn);
         if (f.fiatIn > f.filled) IERC20(address(c.ft)).safeTransfer(msg.sender, f.fiatIn - f.filled);

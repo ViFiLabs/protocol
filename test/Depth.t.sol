@@ -142,7 +142,7 @@ contract DepthTest is ForkFixture {
     /// off the position's liquidity, so the two cannot agree by sharing an error.
     function _circulatingF(bytes32 id) internal view returns (uint256) {
         MetaVifi.Currency memory c = meta.currency(id);
-        return c.ft.totalSupply() - c.ft.balanceOf(address(meta)) - c.ft.balanceOf(Addresses.POOL_MANAGER);
+        return c.ft.totalSupply() - c.ft.balanceOf(address(meta)) - _vpammFt(meta, id);
     }
 
     /// @dev The OTHER ceiling on a removal, and the one that actually binds: the exercise
@@ -634,7 +634,7 @@ contract DepthTest is ForkFixture {
     /// liquidity rather than off a balance, so this agrees with what `residualDepth` reads.
     function _poolLegs(bytes32 id) internal view returns (uint256 xR, uint256 yF) {
         MetaVifi.Currency memory c = meta.currency(id);
-        yF = c.ft.balanceOf(Addresses.POOL_MANAGER);
+        yF = _vpammFt(meta, id);
         xR = c.rt.balanceOf(Addresses.POOL_MANAGER);
     }
 }

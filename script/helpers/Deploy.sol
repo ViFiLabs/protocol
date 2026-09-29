@@ -6,10 +6,11 @@ import {stdToml} from "@forge-std/StdToml.sol";
 import {SafeCast} from "@openzeppelin/contracts/utils/math/SafeCast.sol";
 import {Addresses} from "src/utils/Addresses.sol";
 import {ERC4626Adapter} from "src/ayc/ERC4626Adapter.sol";
+import {GenesisMath} from "src/math/GenesisMath.sol";
 import {SUSDS_MAX_PREMIUM_BPS} from "src/ayc/SusdsAdapter.sol";
-import {MetaVifi} from "src/MetaVifi.sol";
+import {MetaVifi, USDC_TO_WAD} from "src/MetaVifi.sol";
 import {MetaVifiFloatStrategy} from "src/vault/MetaVifiFloatStrategy.sol";
-import {ssAMMHook} from "src/hooks/ssAMMHook.sol";
+import {ssAMMHook, SSAMM_MIN_COMMITMENT_LOCK} from "src/hooks/ssAMMHook.sol";
 import {vpAMMHook} from "src/hooks/vpAMMHook.sol";
 import {ViFiFactory} from "src/ViFiFactory.sol";
 import {ViFiLens} from "src/ViFiLens.sol";
@@ -17,8 +18,11 @@ import {ViFiRouter} from "src/ViFiRouter.sol";
 import {VifiGovernance} from "src/VifiGovernance.sol";
 import {VifiKeeper} from "src/VifiKeeper.sol";
 import {AirlockLib} from "src/lib/AirlockLib.sol";
+import {GuarantorLib} from "src/lib/GuarantorLib.sol";
+import {OtcLib} from "src/lib/OtcLib.sol";
 import {TerminationLib} from "src/lib/TerminationLib.sol";
 import {WaterfallLib} from "src/lib/WaterfallLib.sol";
+import {IERC20Metadata} from "@openzeppelin/contracts/token/ERC20/extensions/IERC20Metadata.sol";
 import {IPoolManager} from "v4-core/src/interfaces/IPoolManager.sol";
 import {Hooks} from "v4-core/src/libraries/Hooks.sol";
 
@@ -292,10 +296,46 @@ library Deploy {
         p.vpammFee = uint24(_tolerantUint(toml, ".currency.vpamm.fee"));
         p.vpammTickSpacing = int24(toml.readInt(".currency.vpamm.tick_spacing"));
 
-        // The issuer is the only free input here that nothing downstream refuses: it
-        // receives `W_F` and is the sole address that may ever call `seedCurrencyStableLeg`, and
-        // `createCurrency` will hand the mint to the zero address without complaint.
+        // The issuer is the only free input here that nothing downstream checks by name: it
+        // funds the genesis rwaFiat leg and owns the genesis Guarantor shares (D116).
         require(p.issuer != address(0), "issuer");
+    }
+
+    /// @notice The ssAMM commitment lock `tau` of whichever VFE `toml` describes, seconds, from
+    /// `[currency.ssamm].commitment_lock` (D117).
+    /// @dev Separate from `resolveCurrency` because `tau` is an `ssAMMHook` constructor argument,
+    /// not a registration parameter: the mine needs it before the hook exists.
+    /// @dev GUARDED HERE BECAUSE THE DOWNSTREAM REFUSAL COMES TOO LATE. `ViFiFactory.createCurrency`
+    /// does refuse a hook under canon's one-day floor by name (`CommitmentLockTooShort`) -- but only
+    /// after `ssAMMHook` has already been mined and deployed at real broadcast cost, since `tau` is
+    /// unbounded in the hook's own constructor and the factory reads it back off the deployed hook.
+    /// A missing or misspelled key parses to zero, which is exactly the value that would otherwise
+    /// burn a mine and a deployment before failing, so this reads and refuses before either runs.
+    function resolveCommitmentLock(string memory toml) internal pure returns (uint256 v) {
+        v = _tolerantUint(toml, ".currency.ssamm.commitment_lock");
+        require(v >= SSAMM_MIN_COMMITMENT_LOCK, "commitment_lock");
+    }
+
+    /// @notice The rwaFiat amount D116's genesis seed will pull from `p.issuer`, at rate `oR`,
+    /// mirroring `ViFiFactory.seedAmounts`'s formula before the currency exists for that function
+    /// to read an `id` off. Lets `03_CreateCurrency` check the Issuer's allowance of the keeper
+    /// before broadcasting the registration.
+    /// @dev `wF` IS RECOMPUTED FROM `p`, NOT READ BACK, for `seedAmounts`'s own reason: it is the
+    /// number `registerCurrency` is about to mint and keep, not a live re-derivation, so `oR`
+    /// should be the rate the registration itself will read (the gate's current rate for the
+    /// currency).
+    /// @dev THE SCALE IS READ LIVE OFF THE TOKEN, the same call `ssAMMHook.wadScales()` freezes at
+    /// `initialize` (`ssAMMHook.wadScale`'s own doc): `10 ** (18 - decimals())`. This agrees with
+    /// the frozen pair as long as `rwaFiat`'s `decimals()` does not change between this read and
+    /// registration, which `wadScale` already assumes.
+    function previewSeedRwaAmount(ViFiFactory.CurrencyParams memory p, uint256 oR)
+        internal
+        view
+        returns (uint256 rwaAmount)
+    {
+        uint256 wF = GenesisMath.construct(p.provision * USDC_TO_WAD, oR, p.premium, p.buffer).wF;
+        uint256 scale = 10 ** (18 - IERC20Metadata(p.rwaFiat).decimals());
+        rwaAmount = wF / scale;
     }
 
     /// @notice The rwaFiat leg's ERC-20 metadata for whichever VFE `toml` describes, from the
@@ -390,7 +430,7 @@ library Deploy {
         require(network.poolManager.code.length > 0, "poolmanager");
     }
 
-    /// @notice The three delegatecalled libraries `MetaVifi`'s bytecode carries a link-time
+    /// @notice The five delegatecalled libraries `MetaVifi`'s bytecode carries a link-time
     /// address for.
     /// @dev THE ONE GUARD THAT CATCHES A SILENT MISLINK, and the reason it is worth the
     /// bytes. `foundry.toml` explains that a `libraries = [...]` pin (or a `--libraries`
@@ -412,6 +452,8 @@ library Deploy {
         require(address(AirlockLib).code.length > 0, "airlocklib");
         require(address(WaterfallLib).code.length > 0, "waterfalllib");
         require(address(TerminationLib).code.length > 0, "terminationlib");
+        require(address(OtcLib).code.length > 0, "otclib");
+        require(address(GuarantorLib).code.length > 0, "guarantorlib");
     }
 
     /// @notice The Yearn `TokenizedStrategy` singleton the float strategy delegatecalls.
@@ -442,7 +484,7 @@ library Deploy {
     /// @dev `address(SomeLibrary)` is the ONLY way to observe this. The value is patched into
     /// the caller's own creation code at link time, so taking the address here makes the
     /// consuming script carry a link reference of its own — which is exactly what forces
-    /// forge to place all three even on a run that only prints them. Wrapped as functions so
+    /// forge to place all five even on a run that only prints them. Wrapped as functions so
     /// a script never has to import the libraries it does not otherwise touch.
     function airlockLib() internal pure returns (address) {
         return address(AirlockLib);
@@ -454,6 +496,14 @@ library Deploy {
 
     function terminationLib() internal pure returns (address) {
         return address(TerminationLib);
+    }
+
+    function otcLib() internal pure returns (address) {
+        return address(OtcLib);
+    }
+
+    function guarantorLib() internal pure returns (address) {
+        return address(GuarantorLib);
     }
 
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
@@ -784,9 +834,9 @@ library Deploy {
     /// `test/ssAMMHook.t.sol:test_constructor_deploysThroughTheCanonicalCreate2Proxy`). Get
     /// it wrong and the hook deploys at an address whose bits are not its permissions, which
     /// `BaseHook`'s constructor refuses outright — loudly, rather than silently.
-    /// @dev `a` IS PART OF THE INITCODE THE MINER HASHES, so two currencies at different
-    /// amplifications search different address streams and a salt found for one is worthless
-    /// for the other.
+    /// @dev `a` AND `tau` ARE PART OF THE INITCODE THE MINER HASHES, so two currencies at a
+    /// different amplification or commitment lock search different address streams and a salt
+    /// found for one is worthless for the other.
     /// @dev IT DOES NOT CALL `HookMiner.find`, and that is measured rather than preferred.
     /// `find` restarts at salt 0 every call (`HookMiner.sol:32`) and skips a match that
     /// already carries code (`:36`), so mining the k-th hook of the SAME `a` rescans the
@@ -795,12 +845,12 @@ library Deploy {
     /// `Genesis.t.sol`'s ordering probe, which constructs up to 16 currencies at one `a` in
     /// a single test, really does hit. `startSalt` is what makes the cost linear: a caller
     /// mining repeatedly passes back where the last match left off.
-    function minessAMMHook(address deployer, uint256 a, uint256 startSalt)
+    function minessAMMHook(address deployer, uint256 a, uint256 tau, uint256 startSalt)
         internal
         view
         returns (address hook, uint256 salt)
     {
-        bytes memory initcode = abi.encodePacked(type(ssAMMHook).creationCode, abi.encode(_poolManager(), a));
+        bytes memory initcode = abi.encodePacked(type(ssAMMHook).creationCode, abi.encode(_poolManager(), a, tau));
         bytes32 initcodeHash = keccak256(initcode);
         for (uint256 i = 0; i < HOOK_MINE_LIMIT; i++) {
             salt = startSalt + i;
@@ -817,8 +867,8 @@ library Deploy {
     /// is not the mined one — which is why both live in this library rather than in each
     /// caller. Nothing asserts the two agree, because nothing needs to: `BaseHook`'s
     /// constructor validates the address it landed on before this function can return.
-    function ssammHook(uint256 a, bytes32 salt) internal returns (ssAMMHook) {
-        return new ssAMMHook{salt: salt}(IPoolManager(_poolManager()), a);
+    function ssammHook(uint256 a, uint256 tau, bytes32 salt) internal returns (ssAMMHook) {
+        return new ssAMMHook{salt: salt}(IPoolManager(_poolManager()), a, tau);
     }
 
     /// @notice Deploys the ssAMM hook through `Addresses.CREATE2_PROXY` at a salt mined against it.
@@ -826,8 +876,8 @@ library Deploy {
     /// `new` in a broadcast as a plain CREATE from the signer: the salt is lost and the hook lands
     /// off its mined address (`HookAddressNotValid`). The proxy takes the salt, then the initcode,
     /// and returns the new address.
-    function ssammHookViaProxy(uint256 a, bytes32 salt) internal returns (ssAMMHook) {
-        bytes memory initcode = abi.encodePacked(type(ssAMMHook).creationCode, abi.encode(_poolManager(), a));
+    function ssammHookViaProxy(uint256 a, uint256 tau, bytes32 salt) internal returns (ssAMMHook) {
+        bytes memory initcode = abi.encodePacked(type(ssAMMHook).creationCode, abi.encode(_poolManager(), a, tau));
         (bool ok, bytes memory ret) = Addresses.CREATE2_PROXY.call(abi.encodePacked(salt, initcode));
         require(ok && ret.length == 20, "create2 proxy");
         return ssAMMHook(address(bytes20(ret)));

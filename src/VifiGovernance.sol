@@ -231,7 +231,7 @@ contract VifiGovernance is AccessManager, IVifiGovernance {
     /// newly added external function is Admin-only until it is mapped -- fail-closed. `terminate`
     /// is the deliberate exception and appears in no list: its collateral arm is canon's
     /// "mandatory and unvetoable" (`core-maths.md:429`), so the core carries that door's two-armed
-    /// guard itself. The six keeper doors appear in no list either: the core admits the bound
+    /// guard itself. The ten keeper doors appear in no list either: the core admits the bound
     /// keeper by address (`onlyKeeper`, D112), so this table cannot block or open them.
     /// @dev IT IS TWO BINDERS AND NOT ONE because a core exists and is governed before the keeper
     /// is constructed against it, and a deployment may hold a core with no keeper at all.
@@ -285,9 +285,9 @@ contract VifiGovernance is AccessManager, IVifiGovernance {
     /// `MetaVifi.setKeeper` binds once, and the factory reads that same address, so the keeper
     /// holds no role and no lever here can take its doors away (D112).
     /// @dev `realizeForLoss`, `markYield` and `enforceTermination` stay unmapped and are ungated on
-    /// the keeper; the core admits them from the bound keeper alone. `declareTermination` is
-    /// unmapped too: the keeper checks `isCurator` itself, because canon keeps termination out of
-    /// the timelocked set.
+    /// the keeper; the core admits them from the bound keeper alone. So do the four Guarantor
+    /// doors, which act for their caller. `declareTermination` is unmapped too: the keeper checks
+    /// `isCurator` itself, because canon keeps termination out of the timelocked set.
     /// @param keeper The `VifiKeeper`.
     function bindKeeper(address keeper) external onlyAuthorized {
         if (keeperBound) revert AlreadyBound();

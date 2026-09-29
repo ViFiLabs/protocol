@@ -13,8 +13,6 @@ import {PoolId, PoolIdLibrary} from "v4-core/src/types/PoolId.sol";
 import {Currency as V4Currency} from "v4-core/src/types/Currency.sol";
 import {TickMath} from "v4-core/src/libraries/TickMath.sol";
 import {StateLibrary} from "v4-core/src/libraries/StateLibrary.sol";
-import {FullMath} from "v4-core/src/libraries/FullMath.sol";
-import {FixedPoint128} from "v4-core/src/libraries/FixedPoint128.sol";
 import {SqrtPriceMath} from "v4-core/src/libraries/SqrtPriceMath.sol";
 import {LiquidityAmounts} from "v4-core/test/utils/LiquidityAmounts.sol";
 import {FT} from "src/tokens/FT.sol";
@@ -26,6 +24,7 @@ import {IRateSource} from "src/interfaces/IRateSource.sol";
 import {IMetaVifi} from "src/interfaces/IMetaVifi.sol";
 import {AirlockLib} from "src/lib/AirlockLib.sol";
 import {CoreLib} from "src/lib/CoreLib.sol";
+import {GuarantorLib} from "src/lib/GuarantorLib.sol";
 import {OtcLib} from "src/lib/OtcLib.sol";
 import {TerminationLib} from "src/lib/TerminationLib.sol";
 import {WaterfallLib} from "src/lib/WaterfallLib.sol";
@@ -36,11 +35,12 @@ import {ViFiFactory} from "src/ViFiFactory.sol";
 /// from its own `beforeInitialize`, so `poolKey` answers "is this key the pool this hook
 /// prices" for every field of the key at once. Declared inline rather than by importing
 /// `ssAMMHook`, which pulls in the whole v4 hook stack.
-/// @dev `totalShares` IS CANON'S `S_G`, and it is read for exactly one reason: `beta`'s domain
-/// guard. Canon defines the rent's reward-per-share accounting "only for `S_G > 0`: with no
-/// active shares the PFP is empty and `beta` folds to `alpha`" (`core-maths.md:546`), so a
-/// currency whose ssAMM has not been seeded must book the WHOLE fee to `Q_U` — see `_splitFee`.
-/// It is `public` on `ssAMMHook` (`ssAMMHook.sol:120`), so this needs no new hook surface.
+/// @dev `totalShares` IS CANON'S `S_G` PLUS THE HOOK'S UNOWNED `SSAMM_MINIMUM_LIQUIDITY` ROW, and it
+/// is read for the rent alone: less that row it is the live share count the accumulator divides
+/// by, and at zero live shares `beta`'s domain guard folds the WHOLE fee to `Q_U`, since canon
+/// defines the rent "only for `S_G > 0`: with no active shares the PFP is empty and `beta` folds
+/// to `alpha`" (`core-maths.md:548`) — see `CoreLib.splitFee`. It is `public` on `ssAMMHook`, so
+/// this needs no new hook surface.
 interface IssAMMHook {
     function poolKey() external view returns (PoolKey memory);
     function totalShares() external view returns (uint256);
@@ -89,11 +89,11 @@ contract MetaVifi is IMetaVifi {
     /// @dev provision/premium/buffer are registration parameters (Delta^gen_U, I_R, zeta),
     /// and `genesisOr` is the fourth: the `O_R` the construction was actually built at.
     /// Genesis is a moment, not a formula evaluated whenever someone asks — `createCurrency`
-    /// mints the Issuer `W_F` at the rate it read, and nothing afterwards can change how
-    /// many tokens they hold. Recomputing `W_F` from a LIVE rate in `seedCurrencyStableLeg` therefore
-    /// pulls the wrong number in both directions: a risen rate makes the seed unpayable, a
-    /// fallen one seeds short and strands the difference on the Issuer with no second call
-    /// able to place it. Storing the rate rather than `W_F` keeps the WHOLE genesis
+    /// mints the Issuer's `W_F` at the rate it read, and nothing afterwards can change how
+    /// many tokens that is. Recomputing `W_F` from a LIVE rate in `ViFiFactory.seedAmounts`
+    /// would pull the wrong number in both directions: a risen rate asks for more than the core
+    /// kept, a fallen one seeds short and strands the difference on the core with no second
+    /// call able to place it. Storing the rate rather than `W_F` keeps the WHOLE genesis
     /// reconstructible from one entry instead of pinning one leg of it.
     /// @dev RECORDING THE GENESIS INPUTS IS NOT BOOKING DEFINITION 10'S LEDGER. `W_F`, `Z_F`
     /// and `C_U` are still derived on demand rather than stored; the four fields above are the
@@ -135,7 +135,7 @@ contract MetaVifi is IMetaVifi {
     /// @dev THERE IS NO `cU` FIELD BESIDE IT AND THAT IS DELIBERATE. Canon's fourth USD
     /// bucket `C_U` is the derived over-collateralization `S_U - S_R` (`core-maths.md:72`),
     /// not a ledger — the four-term escrow is `E_U = S_U + Q_U + B_U + H_U` and `C_U` is
-    /// outside it. It is read through the lens's `cU(id)`, and the reasoning is in `_headroom`.
+    /// outside it. It is read through the lens's `cU(id)`, and the reasoning is in `CoreLib.headroom`.
     /// @dev `qU` AND `bU` ARE STORED WHERE `C_U` IS DERIVED, AND THAT ASYMMETRY IS THE CORRECT
     /// ONE RATHER THAN AN INCONSISTENCY. `C_U` has an identity to fall out of: it is `S_U - S_R`
     /// by definition (`:149`), two supplies this contract already keeps, so a stored copy would
@@ -431,7 +431,7 @@ contract MetaVifi is IMetaVifi {
     /// @dev IT IS A ROUNDING TOLERANCE, NOT A TRIGGER, and canon says so in as many words
     /// (`:236`, "`epsilon` is a rounding *tolerance*, not a trigger"). `1e-9` of `S_R` is
     /// `0.001` USDC at a million R outstanding — three orders above the sub-unit residue
-    /// `_headroom` biases up by on every 6dp/18dp exit, and far below any purse a currency
+    /// `CoreLib.headroom` biases up by on every 6dp/18dp exit, and far below any purse a currency
     /// would call funded.
     /// @dev NOTHING'S SOLVENCY RESTS ON THE VALUE. `_fundedR` bounds the spend at `C_U`
     /// itself, so `epsilon = 0` would still leave `C_U >= 0` — the constant only decides at
@@ -703,7 +703,8 @@ contract MetaVifi is IMetaVifi {
     mapping(bytes32 => IMetaVifi.OtcState) internal otcOf;
 
     /// @notice Canon's rent accumulator `a_B` for one currency (`core-maths.md:545`): beta-share
-    /// fees per unit of `S_G`, scaled by 1e18. The per-holder halves of that formula -- the debt
+    /// fees per live Guarantor share (`S_G`: the hook's `totalShares` less its unowned
+    /// `SSAMM_MINIMUM_LIQUIDITY` row), scaled by 1e18. The per-holder halves of that formula -- the debt
     /// `d_i` and the shares `g_i` -- live in `ssAMMHook`, which is where a share balance changes.
     /// @dev IT IS A MAPPING AND NOT A `Currency` FIELD (D82), like every other per-VFE addition.
     /// @dev WHY THE INDEX IS HERE AND THE DEBTS ARE NOT. Each write lands where that contract is
@@ -764,9 +765,10 @@ contract MetaVifi is IMetaVifi {
     /// total and not this.
     mapping(bytes32 => uint256) internal pauseStartedAtOf;
 
-    /// @notice `VifiKeeper`, the only address allowed to call the six keeper doors: `addDepth`,
-    /// `removeDepth`, `realizeForLoss`, `markYield`, `declareTermination` and `enforceTermination`.
-    /// Zero until setKeeper binds it, and while it is zero none of the six can run.
+    /// @notice `VifiKeeper`, the only address allowed to call the ten keeper doors: `addDepth`,
+    /// `removeDepth`, `realizeForLoss`, `markYield`, `declareTermination`, `enforceTermination`
+    /// and the four Guarantor doors `addLiquidity`, `requestRemoveLiquidity`, `removeLiquidity` and
+    /// `claimBook`. Zero until setKeeper binds it, and while it is zero none of the ten can run.
     /// @dev IT IS AN ADDRESS AND NOT A ROLE (D112, amended 2026-09-28). A role the Admin controls
     /// could be revoked from the keeper, which would veto realization and termination, or granted
     /// to a second address, which would reach the governance door without the Curator. A one-shot
@@ -795,9 +797,9 @@ contract MetaVifi is IMetaVifi {
         _;
     }
 
-    /// @notice Gates the six keeper doors to the bound `VifiKeeper`, the way `onlyRouter` gates
-    /// the flow doors to the router. Each door touches or reads the vpAMM, so it runs inside the
-    /// keeper's lock (D104, D114).
+    /// @notice Gates the ten keeper doors to the bound `VifiKeeper`, the way `onlyRouter` gates
+    /// the flow doors to the router. Each door touches or reads a pool, so it runs inside the
+    /// keeper's lock (D104, D114, D115).
     /// @dev It asks `VifiGovernance` nothing, so no Admin lever (`revokeRole`,
     /// `setTargetFunctionRole`, `setTargetClosed`) can block or open these doors (D112).
     modifier onlyKeeper() {
@@ -873,7 +875,7 @@ contract MetaVifi is IMetaVifi {
     }
 
     /// @dev `onlyKeeper`'s body, delegated out of the modifier for `_onlyGovernance`'s reason:
-    /// it hangs on six doors.
+    /// it hangs on ten doors.
     function _onlyKeeper() internal view {
         if (msg.sender != keeper) revert NotKeeper();
     }
@@ -1421,10 +1423,10 @@ contract MetaVifi is IMetaVifi {
         // behind four interactions the way they did before (FRE-PI).
         c.sU -= redeemed; // S_U' = S_U - Delta_U, the supply leg, on the GROSS
         {
-            (uint256 alphaShare, uint256 betaShare, uint256 shareSupply) = _splitFee(c, fee);
+            (uint256 alphaShare, uint256 betaShare, uint256 liveShares) = _splitFee(c, fee);
             c.qU += alphaShare; // Q_U' = Q_U + alpha*Delta_U*gamma
             c.bU += betaShare; // B_U' = B_U + beta*Delta_U*gamma
-            _accrueRent(id, betaShare, shareSupply); // and the same dollars, per unit of S_G
+            _accrueRent(id, betaShare, liveShares); // and the same dollars, per unit of S_G
         }
 
         IERC20(address(c.ft)).safeTransferFrom(msg.sender, address(this), exitF);
@@ -1691,7 +1693,7 @@ contract MetaVifi is IMetaVifi {
     /// `contraction`'s does: `S_R` falls by the full WAD `r` while `S_U` falls by `r` floored,
     /// so `C_U = S_U - S_R` rises by under one raw USDC unit per call. Favour-the-protocol,
     /// and the same order of dust every 6dp/18dp boundary in this contract already carries —
-    /// booked rather than lost, since `navL()` reads `C_U` (`_headroom`).
+    /// booked rather than lost, since `navL()` reads `C_U` (`CoreLib.headroom`).
     /// @dev THE BODY IS `AirlockLib.removeDepth`, DELEGATECALLED, and `realizeForLoss` reaches
     /// the same door -- which is what keeps canon's stage 3a a composition of P8 rather than a
     /// second copy of it. `addDepth` above did NOT move, and the asymmetry is canon's: P7's mint
@@ -1890,7 +1892,12 @@ contract MetaVifi is IMetaVifi {
 
     /// @notice Writes one currency into the registry and executes its genesis ledger:
     /// draws `X_R` from the float, mints `F_0` and `X_R`, puts `(X_R, Y_F)` into the vpAMM
-    /// as a position this contract owns, sends `W_F` to the Issuer and parks `Z_F` here.
+    /// as a position this contract owns, keeps `W_F` here for the Issuer's genesis seed and parks
+    /// `Z_F` here.
+    /// @dev `W_F` STAYS ON THIS CONTRACT (D116). `VifiKeeper.createCurrency` deposits it into the
+    /// ssAMM, paired with the Issuer's rwaFiat, through `addLiquidity` in the same lock, so the
+    /// Issuer holds genesis Guarantor shares rather than loose fiat and `S_G > 0` from birth
+    /// (`core-maths.md:534`). It is neither `Y_F` nor `Z_F`, so the books below are unchanged.
     /// @dev Gated on the bound `ViFiFactory` alone. Construction is the factory's;
     /// custody, the float and the registry are this contract's, and this is the seam
     /// between them — which is why the money moves here and nowhere else.
@@ -1901,7 +1908,7 @@ contract MetaVifi is IMetaVifi {
     /// in TWO buckets. `g.xR`, i.e. `(1-zeta)*Delta^gen_U`, funds the mint and reappears
     /// across this entry's marks: `V_R(X_R) + V_F(Y_F)` in the position and
     /// `V_F(Z_F) + V_R(Z_R)` in the parked books, which exhaust `X_R` less the `V_F(W_F)`
-    /// handed to the Issuer — the whole of what `navL()` loses here. `g.cU`, the buffer
+    /// seeded for the Issuer — the whole of what `navL()` loses here. `g.cU`, the buffer
     /// `zeta*Delta^gen_U`, funds nothing and is booked straight to `c.hU`. The USDC itself
     /// does not move for either leg.
     /// @dev THE BUFFER USED TO STAY IN `aU` AND THAT WAS THE DEFECT THIS CLOSES. `maxDraw()`
@@ -1921,7 +1928,7 @@ contract MetaVifi is IMetaVifi {
     /// @dev `g.cU` HAS ITS CONSUMER, and that is the proof the bucket is real rather than a
     /// name. `GenesisMath` has always computed `zeta*Delta^gen_U`, and nothing used to read
     /// it. It is now the buffer's draw AND the value `cU(id)` reports afterwards, to the
-    /// unit — which is only true because the two share one floor (`_headroom`).
+    /// unit — which is only true because the two share one floor (`CoreLib.headroom`).
     /// @dev THE `USDC_TO_WAD` FLOOR IS TAKEN ON EACH LEG SEPARATELY, not on the sum, so the
     /// two are booked at the same granularity every other 6-dp bucket in this contract uses.
     /// Both residues stay in `aU`, which is where the `g.xR` residue already went.
@@ -2080,7 +2087,7 @@ contract MetaVifi is IMetaVifi {
         // Both parked books are the difference between what this contract MINTED and what
         // left it, never a balance read. Canon's partition leaves no third place for either
         // token to be: R that is not in the pool is `Z_R` by definition of the R-location
-        // invariant, and fiat that is neither pooled nor with the Issuer is `Z_F`. That
+        // invariant, and fiat that is neither pooled nor the Issuer's `W_F` is `Z_F`. That
         // matters because the settlement does not take the whole offer — v4 sizes the
         // position by liquidity and charges what that liquidity costs, which is a few wei
         // under each leg — and `zR = 0` would leave those wei a third R location with no
@@ -2119,8 +2126,6 @@ contract MetaVifi is IMetaVifi {
         // published state is `S_U = E_U = Delta^gen_U`, `H_U = 0`, `C_U = zeta*Delta^gen_U`
         // (`core-maths.md:566`). It is the live passage's own effect, not a copy of it.
         _deployToHeadroom(currencies[id], hub);
-
-        IERC20(address(c.ft)).safeTransfer(c.issuer, g.wF);
     }
 
     /// @notice Canon's stage 3a (`core-maths.md:429`), the mild half of forced realization:
@@ -2196,7 +2201,7 @@ contract MetaVifi is IMetaVifi {
     /// takes `min(realized, Sum_i H_U)` and the loop above has just credited exactly `realized`
     /// into that same sum through `AirlockLib.removeDepth`'s `c.hU += usdcToHub`. Its one early return is
     /// `WaterfallLib._escrowTotal({liveOnly: true}) == 0`, which cannot hold while `total > 0`: a VFE
-    /// with capacity has `S_R > 0`, hence `S_U >= S_R` by `_headroom`, hence a non-empty `E_U`. AGENTS.md section
+    /// with capacity has `S_R > 0`, hence `S_U >= S_R` by `CoreLib.headroom`, hence a non-empty `E_U`. AGENTS.md section
     /// 11 deletes a guard that cannot fire; `test_realizeForLoss_dropsMuByExactlyWhatItRealized`
     /// is what holds the claim instead.
     /// @dev THE FRE-PI BEND IS `removeDepth`'s AND `terminate`'s, KNOWINGLY. The requirements
@@ -2398,6 +2403,78 @@ contract MetaVifi is IMetaVifi {
         usdcOut = TerminationLib.claimRent(currencies, id, holder);
         _bookFriction(_fund(usdcOut));
         usdc.safeTransfer(holder, usdcOut);
+    }
+
+    /// @notice A Guarantor's deposit into `id`'s G-book (D115, D116): approves the ssAMM hook for
+    /// exactly `ftAmount` FT and `fiatAmount` rwaFiat held here and credits the shares to `owner`.
+    /// Returns the shares minted.
+    /// @dev IT ADMITS ONLY THE BOUND KEEPER. `VifiKeeper.addLiquidity` moves both legs from its caller
+    /// onto this contract, names that caller as `owner` and calls this inside its lock;
+    /// `VifiKeeper.createCurrency` calls it with the Issuer as owner, spending the `W_F` that
+    /// `registerCurrency` kept here (D116). The keeper is the address `setKeeper` bound (D112).
+    /// @dev It refuses a terminated currency (`CurrencyTerminated`, checked in the library) and is
+    /// NOT pause-gated: a deposit adds depth and moves no custodied dollar out.
+    /// @dev The body is `GuarantorLib.addLiquidity`, this contract's own logic linked as an
+    /// external library for EIP-170.
+    /// @param id The currency whose G-book receives the deposit.
+    /// @param owner The account the shares are credited to.
+    /// @param ftAmount The FT leg, WAD.
+    /// @param fiatAmount The rwaFiat leg, in the token's own decimals.
+    /// @param minShares The fewest shares the deposit may mint.
+    /// @return shares The shares minted to `owner`.
+    function addLiquidity(bytes32 id, address owner, uint256 ftAmount, uint256 fiatAmount, uint256 minShares)
+        external
+        onlyKeeper
+        returns (uint256 shares)
+    {
+        return GuarantorLib.addLiquidity(currencies, id, owner, ftAmount, fiatAmount, minShares);
+    }
+
+    /// @notice Canon's Guarantor cooldown (`core-maths.md:514`) for `owner`: settles their rent into
+    /// the hook's pending balance and moves `shares` out of `S_G`, which starts `tau`. Returns when
+    /// the pending shares unlock.
+    /// @dev IT ADMITS ONLY THE BOUND KEEPER, and the keeper names its own caller as `owner`, so only a
+    /// Guarantor can start their own exit. Exit is a right (`:538`): no pause or lifecycle gate.
+    /// @param id The currency whose G-book the shares are in.
+    /// @param owner The Guarantor leaving.
+    /// @param shares The active shares to move to pending.
+    /// @return unlockAt The first timestamp `removeLiquidity` pays them.
+    function requestRemoveLiquidity(bytes32 id, address owner, uint256 shares)
+        external
+        onlyKeeper
+        returns (uint256 unlockAt)
+    {
+        return GuarantorLib.requestRemoveLiquidity(currencies, id, owner, shares);
+    }
+
+    /// @notice Canon's release (`core-maths.md:515`): pays `owner` the pro-rata slice of both ssAMM
+    /// reserves their pending shares own, once `tau` has run. The hook pays `owner` directly.
+    /// @dev IT ADMITS ONLY THE BOUND KEEPER, with no pause or lifecycle gate, for
+    /// `requestRemoveLiquidity`'s reason.
+    /// @param id The currency whose G-book the shares are in.
+    /// @param owner The Guarantor being paid.
+    /// @param minFt The least FT the payout may carry, WAD.
+    /// @param minFiat The least rwaFiat the payout may carry.
+    /// @return ftOut The FT paid, WAD.
+    /// @return fiatOut The rwaFiat paid.
+    function removeLiquidity(bytes32 id, address owner, uint256 minFt, uint256 minFiat)
+        external
+        onlyKeeper
+        returns (uint256 ftOut, uint256 fiatOut)
+    {
+        return GuarantorLib.removeLiquidity(currencies, id, owner, minFt, minFiat);
+    }
+
+    /// @notice The Guarantor's in-kind claim on a TERMINATED currency's G-book (D97, D117): pays
+    /// `owner` the pro-rata slice of both reserves for all their shares, active and pending, with no
+    /// `tau`. Refuses `NotTerminated` on a live currency, where it would be a way round `tau`.
+    /// @dev IT ADMITS ONLY THE BOUND KEEPER, and the body is `GuarantorLib.claimBook`.
+    /// @param id The terminated currency.
+    /// @param owner The Guarantor being paid.
+    /// @return ftOut The FT paid, WAD.
+    /// @return fiatOut The rwaFiat paid.
+    function claimBook(bytes32 id, address owner) external onlyKeeper returns (uint256 ftOut, uint256 fiatOut) {
+        return GuarantorLib.claimBook(currencies, id, owner);
     }
 
     /// @notice Canon's rule door (D90, canon's `foreclose`): closes a currency whose convertibility
@@ -2664,7 +2741,7 @@ contract MetaVifi is IMetaVifi {
     /// which is the pro-rata gauge `realizeForLoss` applies — not to what termination
     /// PARTITIONS.
     /// @dev THE PARTITION IS HEADROOM-AGNOSTIC AND THAT IS THE WHOLE OF WHAT IT NEEDS. Taking
-    /// exactly `_headroom(c)` leaves `sU == S_R`, hence `C_U == 0` and never negative, for any
+    /// exactly `CoreLib.headroom(c)` leaves `sU == S_R`, hence `C_U == 0` and never negative, for any
     /// purse the entry happens to be carrying — and conservation is insensitive to its value,
     /// since `E_U` before equals `vaultTake + B_U + S_R` after either way. An earlier draft
     /// asserted the purse was already zero here on the reading that canon's stage 2 had drained
@@ -2673,8 +2750,8 @@ contract MetaVifi is IMetaVifi {
     /// @dev AND `sU` IS EMPHATICALLY NOT SET TO `V_F(W_F)`. It is the obvious move and it is
     /// wrong: after the unwind Proposition 1's coverage gives `S_R = W_F/P_R`, while
     /// `V_F(W_F) = W_F/D` with `D = P_R + rho > P_R` (`:170`) — strictly smaller. Writing it
-    /// would put `S_U < S_R`, i.e. `C_U < 0`, which `:72` does not admit; `_headroom` reverts
-    /// there and `navL()` calls `_headroom` on EVERY registered currency, so one terminated VFE
+    /// would put `S_U < S_R`, i.e. `C_U < 0`, which `:72` does not admit; `CoreLib.headroom` reverts
+    /// there and `navL()` calls `CoreLib.headroom` on EVERY registered currency, so one terminated VFE
     /// would brick the vault's share price protocol-wide.
     /// @dev THE SURPLUS `S_R - V_F(W_F)` IS LEFT STANDING ON PURPOSE AND IS NOT A LEAK. It is
     /// exactly `V_R(Z_R)`, and canon says where it goes: the parked `Z_R` "is protocol-held and
@@ -2797,17 +2874,17 @@ contract MetaVifi is IMetaVifi {
     /// `S_U`, never out of the escrow.
     /// @dev THE SPLIT IS READ AND THE BUCKETS ARE CREDITED BEFORE `_mintLegs`, WHICH IS SAFE
     /// AND DELIBERATE: neither `qU` nor `bU` is an input to I2's budget, which `_fundedR` sizes
-    /// off `_headroom(c)` — `c.sU` against the redemption supply — so the order cannot change
+    /// off `CoreLib.headroom(c)` — `c.sU` against the redemption supply — so the order cannot change
     /// what the mint is allowed to issue. What it must not do is credit `sU` with the gross,
     /// and that is why `net` is computed first.
     function _mint(bytes32 id, uint256 usdcIn) internal returns (uint256 ftOut, uint256 rtOut, Currency storage c) {
         c = _currency(id);
         uint256 fee = Math.mulDiv(usdcIn, c.gamma, 1e18); // Delta^in_U * gamma
-        (uint256 alphaShare, uint256 betaShare, uint256 shareSupply) = _splitFee(c, fee);
+        (uint256 alphaShare, uint256 betaShare, uint256 liveShares) = _splitFee(c, fee);
 
         c.qU += alphaShare; // Q_U' = Q_U + alpha*Delta^in_U*gamma
         c.bU += betaShare; // B_U' = B_U + beta*Delta^in_U*gamma
-        _accrueRent(id, betaShare, shareSupply); // and the same dollars, per unit of S_G
+        _accrueRent(id, betaShare, liveShares); // and the same dollars, per unit of S_G
 
         (ftOut, rtOut) = _mintLegs(c, id, usdcIn - fee); // Delta_U = Delta^in_U(1-gamma) mints
         usdc.safeTransferFrom(msg.sender, address(this), usdcIn); // E_U' = E_U + Delta^in_U
@@ -2821,13 +2898,14 @@ contract MetaVifi is IMetaVifi {
     /// most inputs, and that unit would fall out of the escrow identity Proposition 3 proves
     /// (`:311`) — a leak the size of dust is still a leak in an identity asserted to the unit.
     /// The direction of the residue is toward `B_U`, since `alpha`'s leg is the floored one.
-    /// @dev `beta` FOLDS TO `alpha` AT `S_G == 0`, WHICH IS CANON'S OWN DOMAIN GUARD RATHER THAN
-    /// A CONVENIENCE. The rent's accounting is `a_B' = a_B + beta*U*gamma/S_G`, "defined only
-    /// for `S_G > 0`: with no active shares the PFP is empty and `beta` folds to `alpha`"
-    /// (`:546`). Without this line a currency registered but not yet seeded — every currency
-    /// between `createCurrency` and `seedCurrencyStableLeg`, and any that never gets seeded at all —
-    /// would accrue rent to a book with no holder: `B_U` is claimed by `S_G` alone (`:686`), so
-    /// those dollars would be claimable by nobody while still counting against the escrow.
+    /// @dev `beta` FOLDS TO `alpha` WHEN NO GUARANTOR SHARE IS LIVE, WHICH IS CANON'S OWN DOMAIN
+    /// GUARD RATHER THAN A CONVENIENCE. The rent's accounting is `a_B' = a_B + beta*U*gamma/S_G`,
+    /// "defined only for `S_G > 0`: with no active shares the PFP is empty and `beta` folds to
+    /// `alpha`" (`:548`). Without the fold a book with no holder would accrue rent: `B_U` is claimed
+    /// by `S_G` alone (`:686`), so those dollars would be claimable by nobody while still counting
+    /// against the escrow. The hook's `SSAMM_MINIMUM_LIQUIDITY` row at `address(0)` never leaves
+    /// `totalShares` and belongs to nobody, so the live count is `totalShares - SSAMM_MINIMUM_LIQUIDITY`,
+    /// and it reaches zero once every Guarantor has requested out (D117).
     /// @dev IT READS THE HOOK NAMED BY THE ENTRY'S OWN `ssammKey`, and that address is not
     /// trusted input: `registerCurrency` refuses a key whose hook does not certify itself as
     /// the one pricing that exact pool, and refuses a zero hook by name, so by the time an
@@ -2835,19 +2913,20 @@ contract MetaVifi is IMetaVifi {
     function _splitFee(Currency storage c, uint256 fee)
         internal
         view
-        returns (uint256 alphaShare, uint256 betaShare, uint256 shareSupply)
+        returns (uint256 alphaShare, uint256 betaShare, uint256 liveShares)
     {
         return CoreLib.splitFee(c, fee);
     }
 
     /// @dev Canon's rent accrual (`core-maths.md:545`): the beta-share this fee just booked to `B_U`
-    /// becomes rent per unit of `S_G`, so a Guarantor's claim is `g_i * a_B - d_i` whatever order
+    /// becomes rent per live share, so a Guarantor's claim is `g_i * a_B - d_i` whatever order
     /// they joined in.
     /// @dev IT COSTS ONE SSTORE AND NO NEW EXTERNAL CALL, because `_splitFee` already reads
-    /// `totalShares()` on this path to decide whether beta folds into alpha, and hands the figure
-    /// over rather than making this read it again.
-    /// @dev `shareSupply` CANNOT BE ZERO WHERE THIS RUNS, and the implication is `_splitFee`'s: at
-    /// zero shares the whole fee is alpha, so `betaShare` is zero and the caller does not get here.
+    /// `totalShares()` on this path to decide whether beta folds into alpha, and hands the live
+    /// count over rather than making this read it again.
+    /// @dev `liveShares` CANNOT BE ZERO WHERE THIS RUNS, and the implication is `_splitFee`'s: at
+    /// zero live shares the whole fee is alpha, so `betaShare` is zero and the caller does not get
+    /// here.
     /// @dev THE LAZY SHAPE IS CHEAPER AND WRONG, AND IT IS THE ONE A LATER READER WILL REACH FOR.
     /// It is tempting to drop this write, leave `bU` to accrue alone, and catch the accumulator up
     /// at CLAIM time from `bU` and a checkpoint -- which costs nothing on the fee path at all. It
@@ -2857,25 +2936,17 @@ contract MetaVifi is IMetaVifi {
     /// @dev IT ACCUMULATES IN **WAD DOLLARS** PER SHARE, AND THE SCALE IS NOT DECORATION. `betaShare`
     /// is USDC 6 dp -- single-digit millions of raw units for an ordinary fee -- while `S_G` is a
     /// WAD-scale share count, around 2.8e25 in the suite's genesis book. MEASURED: at `1e18` the
-    /// quotient `betaShare * 1e18 / shareSupply` floored to ZERO for a 24-dollar fee, so the
+    /// quotient `betaShare * 1e18 / S_G` floored to ZERO for a 24-dollar fee, so the
     /// accumulator never moved and every claim paid nothing. Widening the numerator to WAD dollars
     /// first buys the twelve digits that makes the ratio representable.
-    /// @dev THE DENOMINATOR INCLUDES THE DEAD ROW, AND THAT IS A KNOWN, BOUNDED LEAK. `totalShares`
-    /// carries the 1000 wei-shares `ssAMMHook._mint` locks at `address(0)` on the first deposit (its
-    /// `MINIMUM_LIQUIDITY`), and nobody can ever claim that row — `claimRent(id, address(0))` cannot
-    /// pay it, since USDC itself refuses a transfer to the zero address — so its slice of every
-    /// accrual stays in `B_U` rather than reaching a Guarantor. The slice is `betaShare * 1000 /
-    /// S_G` raw units, which reaches even ONE raw unit only where a single fee exceeds a thousandth
-    /// of the share supply: at the suite's genesis book (`S_G` ~2.8e25) that is a fee of ~2.8e22
-    /// USDC, and the leak on a real fee there is 3.6e-23 of it. IT IS A SMALL BOOK THAT WOULD MAKE
-    /// IT BITE, not a large one — a book of 2000 wei-shares would strand half the rent — and the
-    /// reason that state does not arise is that the first deposit is the Issuer's genesis seeding
-    /// through `createCurrency`, sized by governance, not a dust pool anyone can open. THE FIX, if a
-    /// deployment ever seeds small enough to care: subtract `MINIMUM_LIQUIDITY` from `shareSupply`
-    /// here once the book is seeded, which costs one subtraction on this path and nothing anywhere
-    /// else, because the dead row is the only holder the accumulator is not accruing FOR.
-    function _accrueRent(bytes32 id, uint256 betaShare, uint256 shareSupply) internal {
-        CoreLib.accrueRent(rentPerShare, id, betaShare, shareSupply);
+    /// @dev THE DEAD ROW IS NEVER IN THE DENOMINATOR. `totalShares` carries the 1000 wei-shares
+    /// `ssAMMHook._mint` locks at `address(0)` on the first deposit (its `SSAMM_MINIMUM_LIQUIDITY`), and
+    /// nobody can ever claim that row, so `CoreLib.splitFee` divides by the live shares alone and
+    /// the live rows' claims sum to the whole beta-share. With the row in the denominator its
+    /// slice, `1000 / S_G` of each accrual, would stay in `B_U` for good, and a last Guarantor
+    /// holding 1 wei-share would earn 1/1001 of the rent while the rest stranded.
+    function _accrueRent(bytes32 id, uint256 betaShare, uint256 liveShares) internal {
+        CoreLib.accrueRent(rentPerShare, id, betaShare, liveShares);
     }
 
     /// @dev The VARQ mint leg's arithmetic and effects, with no funding attached: `usdcIn`
@@ -2900,12 +2971,12 @@ contract MetaVifi is IMetaVifi {
     /// derived numbers rather than against each other or against any ratio.
     /// @dev NO `C_U` CREDIT BELONGS IN HERE AND ADDING ONE WOULD DOUBLE-COUNT IT. Both rows
     /// carry `Delta C_U = +Delta_U(1-lambda)`, and `C_U = S_U - S_R` is derived rather than
-    /// stored (`_headroom`), so `c.sU += usdcIn` against a redemption supply growing by
+    /// stored (`CoreLib.headroom`), so `c.sU += usdcIn` against a redemption supply growing by
     /// `usdcIn*lambda` IS that term, by construction, at any lambda. The premium books
     /// itself; a bucket crediting it a second time is the bug this note exists to refuse.
     /// @dev THE ROUNDING IS FAVOR-THE-PROTOCOL BY DEFAULT. `mulDiv` floors, so the R leg
     /// comes out at or below the exact `usdcIn*lambda` and the residue lands in `C_U` — the
-    /// same direction `_headroom`'s own `S_R` floor biases, and the safe one on both sides:
+    /// same direction `CoreLib.headroom`'s own `S_R` floor biases, and the safe one on both sides:
     /// under-minting R never over-claims escrow.
     /// @dev I2'S BUDGET SITS ON THIS ONE LINE, WHICH IS WHY BOTH CANON ROWS INHERIT IT. The
     /// R leg goes through `_fundedR` rather than straight through `mulDiv`, so `Delta S_R`
@@ -2915,7 +2986,7 @@ contract MetaVifi is IMetaVifi {
     /// `expansion` alone would leave `addDepth` able to commit the bricked state, and P7 is
     /// allocator-driven, so its sizes are the larger ones.
     /// @dev THE BUDGET IS READ BEFORE ANY EFFECT BELOW IT, WHICH IS LOAD-BEARING, NOT
-    /// INCIDENTAL. `_fundedR` sizes the leg off `_headroom(c)` — `c.sU` against
+    /// INCIDENTAL. `_fundedR` sizes the leg off `CoreLib.headroom(c)` — `c.sU` against
     /// `c.rt.totalSupply()` — and both of those are mutated four lines down. Moving the
     /// computation under the effects would size the cap off the purse the trade had already
     /// spent.
@@ -2940,25 +3011,6 @@ contract MetaVifi is IMetaVifi {
     /// `AirlockLib`'s two depth passages -- five mutating bodies across two files, one predicate.
     function _assertRLocation(Currency storage c) internal view {
         CoreLib.assertRLocation(poolManager, c);
-    }
-
-    /// @dev THE POSITION'S PRICE FRAME. Body in `CoreLib.priceFrame`, which is the ONE source all
-    /// five of its consumers now read -- `_positionAmounts` and `_marks` here, and the genesis
-    /// mint, the balanced push and the balanced pull in `AirlockLib`. There is one answer to "what
-    /// frame is this position marked in", and one place it is written.
-    function _priceFrame(PoolKey memory key)
-        internal
-        view
-        returns (PoolId pid, int24 lower, int24 upper, uint160 sqrtLower, uint160 sqrtUpper, uint160 sqrtPriceX96)
-    {
-        return CoreLib.priceFrame(poolManager, key);
-    }
-
-    /// @dev THE POSITION'S OWN READ. Body in `CoreLib.positionAmounts`, shared with `AirlockLib`;
-    /// the account of the returned struct, and of why the read is always off LIQUIDITY and never off
-    /// a token balance, is there with it.
-    function _positionAmounts(Currency storage c) internal view returns (CoreLib.PositionSnapshot memory) {
-        return CoreLib.positionAmounts(poolManager, c);
     }
 
     /// @dev The vpAMM's own reserves `(X_R, Y_F)` for a registered currency, WAD, principal only.
@@ -3287,148 +3339,10 @@ contract MetaVifi is IMetaVifi {
     /// holding a live position, and an unregistered one reverts `UnknownCurrency` out of
     /// `_currency`, which is the right answer to a question about a currency that does
     /// not exist.
-    function navLP(bytes32 id) public view returns (uint256) {
-        (uint256 position,) = _marks(id);
-        return position / USDC_TO_WAD;
-    }
-
-    /// @dev The two WAD marks one registered currency contributes to `navL()`: what its
-    /// vpAMM position is worth, and what its parked books are worth.
-    /// @dev `D` IS READ ONCE, HERE, and all four marks divide by that one read. Definition
-    /// 4 is a linear family over a single denominator; two `dMark(id)` calls would agree
-    /// today only because nothing moves between them, which is not a guarantee this
-    /// contract states anywhere. Same reasoning puts `rho(id)` in `_rho`: `V_R` is one
-    /// function, not two that happen to look alike. The locals carry canon's own symbols,
-    /// `_rho` taking the leading underscore because `rho` is a function on this contract. That is also why the parked marks live
-    /// in here rather than in `navL()`'s loop body -- computing them out there would take a
-    /// second `D`.
-    /// @dev The parked marks are taken off the entry's LEDGERS, `c.zF` and `c.zR`, never
-    /// off `ft.balanceOf(address(this))`. A balance-fed mark is one donation away from
-    /// inflating what the Yearn vault reports as its assets, which is the whole reason the
-    /// position above is priced out of the PoolManager's accounting too. The cost is that
-    /// WHATEVER MOVES EITHER PARKED BOOK MUST MOVE ITS LEDGER, or the mark here goes stale
-    /// -- `registerCurrency`, `expansion`, the two depth passages `addDepth`/`removeDepth` and
-    /// `terminate` are the five that do today, and the `Currency` struct carries the same
-    /// warning at the declaration.
-    /// @dev `Z_R` is marked at `rho/D`, NOT at par. A parked redemption token cannot be
-    /// exercised on its own -- it needs commensurate fiat at `P_R`, and the pair realizes
-    /// par exactly: `V_R(z) + V_F(z*P_R) = z*rho/D + z*P_R/D = z`. Booking `Z_R` at par
-    /// would charge the whole dollar to the R leg and then count the fiat leg a second time
-    /// through `Z_F`, so a bare mint would raise `navL()` by about twice the dollars it took.
-    /// @notice Fees the vpAMM position has earned but not yet collected, in the key's own
-    /// currency order.
-    /// @dev THESE WERE INVISIBLE UNTIL NOW, AND AT `vpammFee = 0` THAT COST NOTHING. `_marks`
-    /// discarded both fee-growth returns of `getPositionInfo` and priced `liquidity` alone,
-    /// which is PRINCIPAL only. With a fee-bearing pool that would under-mark the vault by
-    /// every uncollected fee it had earned — real value the position holds and `navL()` reported
-    /// as zero — so a `vpammFee` could not be turned on without this.
-    /// @dev The arithmetic is v4's own: the pool's CURRENT `feeGrowthInside` less the
-    /// checkpoint the position last settled at, times liquidity, descaled by `Q128`. Both
-    /// subtractions are `unchecked` deliberately — fee growth is a wrapping accumulator by
-    /// design, and v4 relies on the wrap cancelling (`Pool.sol`'s own `unchecked` blocks do the
-    /// same). A checked subtraction here would revert on a pool that had simply wrapped.
-    /// @dev IT READS ZERO TODAY. The factory refuses a nonzero `vpammFee` and the vpAMM door
-    /// refuses every donation (D108), so the position's fee growth never moves (D109), pinned in
-    /// `test/PositionFees.t.sol`. The function stays so that turning on a `vpammFee` marks the
-    /// fees rather than hiding them.
-    ///
-    /// THE BOUND, for when fees can accrue. This function IS v4's own credit, not an estimate of
-    /// it: the expression is `Position.update`'s operand for operand, with the same
-    /// `feeGrowthInside - feeGrowthInsideLast`, the same `uint128` liquidity, the same `Q128` and
-    /// the same `unchecked` (`lib/v4-core/src/libraries/Position.sol:92-97`). So whatever it
-    /// reports is what the pool would pay on a zero-delta `modifyLiquidity`.
-    ///   1. The multiply cannot overflow BY TYPE. `FullMath.mulDiv` reverts past `2^256` via
-    ///      `require(denominator > prod1)` (`FullMath.sol:31`), and here `prod1` is
-    ///      `floor(a*b / 2^256)` with `a` a `uint256` and `b` a `uint128`, so `a*b < 2^384`
-    ///      and `prod1 < 2^128`, which is the denominator. That require cannot fire.
-    ///   2. The subtraction cannot wrap INTO a large number. Both boundary ticks are the
-    ///      full-range extremes, which the price can never leave, so their `feeGrowthOutside`
-    ///      is frozen at the mint and `feeGrowthInside` only rises.
-    ///   3. Its OWN wrap is intended, which is why the `unchecked` must stay. v4 says so at
-    ///      `Position.sol:91` ("overflow in the subtraction of fee growth is expected"), and
-    ///      a checked subtraction would revert `navL()` on a rolled-over pool that v4 would
-    ///      pay out of.
-    /// No bound is added on `owed0`/`owed1` for that reason: a guard on a state no call can
-    /// reach is dead code that reads as a live threat model (AGENTS.md section 11).
-    /// @dev Reading rather than collecting: this is a `view`, so it cannot settle the fees into
-    /// the position. `navL()` therefore counts value the pool still custodies. That is the same
-    /// posture the principal legs take — they are marked in place too, not withdrawn.
-    function _feesOwed(PoolId pid, int24 lower, int24 upper, uint128 liq, uint256 fg0Last, uint256 fg1Last)
-        internal
-        view
-        returns (uint256 owed0, uint256 owed1)
-    {
-        if (liq == 0) return (0, 0);
-        (uint256 fg0, uint256 fg1) = poolManager.getFeeGrowthInside(pid, lower, upper);
-        unchecked {
-            owed0 = FullMath.mulDiv(fg0 - fg0Last, liq, FixedPoint128.Q128);
-            owed1 = FullMath.mulDiv(fg1 - fg1Last, liq, FixedPoint128.Q128);
-        }
-    }
-
-    function _marks(bytes32 id) internal view returns (uint256 position, uint256 parked) {
-        Currency storage c = _currency(id);
-        CoreLib.PositionSnapshot memory pa = _positionAmounts(c);
-        (uint256 owed0, uint256 owed1) = _feesOwed(pa.pid, pa.lower, pa.upper, pa.liq, pa.f0, pa.f1);
-        // The fees are oriented and then added, where this used to add and then orient the sum
-        // in one ternary. Identical by construction rather than by luck: the orientation is a
-        // permutation of the pair and addition is componentwise, so it distributes over it.
-        // `_positionAmounts` hands the principal back already oriented, which is why only the
-        // fee leg is left to swizzle here.
-        (uint256 ftOwed, uint256 rtOwed) = c.ftIsCurrency0 ? (owed0, owed1) : (owed1, owed0);
-        (uint256 ftAmt, uint256 rtAmt) = (pa.yF + ftOwed, pa.xR + rtOwed);
-        // === A FULLY-CLAIMED ENTRY CONTRIBUTES ZERO, RATHER THAN TAKING THE REGISTRY DOWN (#187).
-        // The senior claim burns R against fiat until both reach zero together, which is the NORMAL
-        // terminal state of a collected VFE rather than an edge case. `pR` is `S_F/S_R` and OZ's
-        // `mulDiv` panics on a zero denominator, so without this line one emptied currency panics
-        // `navL()` for the whole registry -- and `navL()` is what the vifiUSDC strategy reports as
-        // its share price.
-        //
-        // THE ANSWER IS ZERO BY CONSTRUCTION AND NOT BY LUCK. With no R in existence the pool holds
-        // none and the parked book is empty, so every numerator below is already zero; what is
-        // undefined is only the rate they would have been divided by.
-        //
-        // THE CHOICE #187 ASKS FOR, RECORDED: the callers stop asking rather than `pR` inventing an
-        // answer, and `CoreLib.rr`'s `type(uint256).max` sentinel does NOT transfer here. `rr` gets
-        // away with it because its one consumer never divides by it -- `convertExcessHeadroom`
-        // compares `S_U` against `RR^max * S_R`, well defined at zero. Every consumer of `pR` does
-        // arithmetic with it, and the first settles it: `dMark` is `pR + rho`, so the sentinel
-        // OVERFLOWS. It would not avoid the revert, it would turn panic `0x12` into panic `0x11` and
-        // move the failure a frame further from its cause. A rate of zero is no better in the other
-        // direction: `dMark` would read `rho`, quietly stop equalling the lock, and `liquidCapacity`
-        // would return zero where it should have shouted. So the honest answer -- "this currency has
-        // no supply to have a ratio of" -- stays, `pR` and `dMark` keep reverting there, and what a
-        // settled currency was worth is its own `lockedD`.
-        //
-        // DO NOT SAVE THESE BYTES. This branch is 121 B and it is the best-value 121 B in the claim
-        // path: without it one fully-claimed currency panics `navL()` for the entire registry, and
-        // `navL()` is what `MetaVifiFloatStrategy._harvestAndReport` returns -- the vifiUSDC
-        // strategy's reported share price, for every currency at once, permanently. Nor is the
-        // neighbouring `dMark(id)` call worth inlining to reuse the supply this line reads: MEASURED
-        // at +125 B under viaIR, because the optimizer shares the getter better than a copy.
-        //
-        // AND THE MEASUREMENT DOES NOT RETIRE IT, WHICH IS THE PART TO READ BEFORE TOUCHING THIS.
-        // Driving a currency to full collection -- unseeded book, holder and issuer both claiming
-        // everything they hold -- bottoms out at 219 wei of fiat and 2 of R left as protocol-held
-        // dust, so `pR` still has a denominator and this branch is not entered. That shows the panic
-        // is unreachable DOWN THAT PATH; it is not a proof that `S_R` cannot reach zero, and what
-        // saves it is arithmetic residue rather than a designed floor. AGENTS.md section 11 admits a
-        // guard where a call can plausibly succeed while violating it, and the burden here sits with
-        // the blast radius: removing this needs a PROOF that `S_R` cannot reach zero, not the
-        // absence of a measurement showing that it can.
-        if (c.rt.totalSupply() == 0) return (0, 0);
-        uint256 _rho = CoreLib.rho(poolManager, c);
-        uint256 D = CoreLib.pR(c) + _rho;
-        position = Math.mulDiv(rtAmt, _rho, D) + Math.mulDiv(ftAmt, 1e18, D);
-        parked = Math.mulDiv(c.zR, _rho, D) + Math.mulDiv(c.zF, 1e18, D);
-    }
-
-    /// @dev `C_U = S_U - S_R` for one entry. The body and the whole argument for it -- why a
-    /// negative `C_U` is insolvency rather than dust, why flooring `S_R` keeps genesis exact, and
-    /// the committed state this revert was once reachable from -- are `CoreLib.headroom`, shared
-    /// with `WaterfallLib` rather than copied into it.
-    function _headroom(Currency storage c) internal view returns (uint256) {
-        return CoreLib.headroom(c);
+    /// @dev THE BODY IS `WaterfallLib.navLP`, DELEGATECALLED, with `_marks` beside it (for
+    /// EIP-170).
+    function navLP(bytes32 id) external view returns (uint256) {
+        return WaterfallLib.navLP(currencies, poolManager, id);
     }
 
     /// @dev Canon's funding rule (Definition 6, `core-maths.md:236`) at its active instance
@@ -3456,7 +3370,7 @@ contract MetaVifi is IMetaVifi {
     /// `RR <= 1 + epsilon` — monotone in `RR`, hence armed all the way DOWN through par,
     /// where the superseded `|RR - 1| < epsilon` form would have released the subsidy again
     /// at the moment the reserve fell furthest short. The floor is doubly held here: below
-    /// `RR = 1` there is no state at all, because `_headroom` refuses it.
+    /// `RR = 1` there is no state at all, because `CoreLib.headroom` refuses it.
     /// @dev THE PAUSE IS NOT WHAT KEEPS `C_U` NON-NEGATIVE — `_fundedR` is. Canon states two
     /// mechanisms and this one is the cheaper, coarser half: it stops QUOTING a subsidy the
     /// purse could only fund a rounding error of, so `lambda(id)` reads `1` in s4 instead of
@@ -3482,7 +3396,7 @@ contract MetaVifi is IMetaVifi {
     /// currency's vpAMM position and both of its parked books, USDC 6 dp.
     /// @dev Canon's `NAV_LP = Q_U + C_U + H_U + V_R(X_R) + V_F(Y_F) + V_F(Z_F) + V_R(Z_R)`
     /// (`core-maths.md:661`), and every term of it is now here: `Q_U` is `c.qU`, `C_U` is
-    /// `_headroom(c)` and `H_U` is `c.hU`, all three added at par; `V_R(X_R) + V_F(Y_F)` is
+    /// `CoreLib.headroom(c)` and `H_U` is `c.hU`, all three added at par; `V_R(X_R) + V_F(Y_F)` is
     /// `navLP(id)`; the two parked terms complete it. The note this replaced said "`Q_U = 0`
     /// (no fees) is the only term still missing", which was true only while `gamma` was
     /// absent from the protocol entirely.
@@ -3551,18 +3465,10 @@ contract MetaVifi is IMetaVifi {
     /// all. That is `Valuations.nav`'s own growth problem, and out
     /// of scope for the POC -- recorded here because the float strategy calls this on every
     /// Yearn report, which makes the ceiling a liveness bound and not merely a view's.
-    function navL() public view returns (uint256) {
-        uint256 total = aU;
-        uint256 n = currencyIds.length;
-        for (uint256 i = 0; i < n; i++) {
-            bytes32 id = currencyIds[i];
-            (uint256 position, uint256 parked) = _marks(id);
-            Currency storage c = currencies[id];
-            // `c.qU` and NOT `c.bU`: the alpha-share is the LPs' income, the beta-share is the
-            // Guarantor's rent and belongs to Proposition 9's separate claimant. See above.
-            total += c.qU + c.hU + _headroom(c) + (position + parked) / USDC_TO_WAD;
-        }
-        return total;
+    /// @dev THE BODY IS `WaterfallLib.navL`, DELEGATECALLED, with `_marks` beside it (for
+    /// EIP-170). Its reasoning moved with it.
+    function navL() external view returns (uint256) {
+        return WaterfallLib.navL(currencies, currencyIds, aU, poolManager);
     }
 
     /// @notice Canon's removal bound `S^res_R` for one registered currency, WAD: what a P8 may take
@@ -3570,8 +3476,10 @@ contract MetaVifi is IMetaVifi {
     /// @dev Body in `CoreLib.residualDepth`, shared with `AirlockLib`, whose `removeDepth` enforces
     /// the same bound it publishes. One source is what makes the refusal boundary and this number
     /// the same number by construction rather than by agreement.
-    function residualDepth(bytes32 id) public view returns (uint256) {
-        return CoreLib.residualDepth(currencies, poolManager, id);
+    /// @dev REACHED THROUGH `AirlockLib.residualDepth` BY `DELEGATECALL` (for EIP-170): once
+    /// `liquidCapacity` moved there, this getter was the only inlined copy of the body left here.
+    function residualDepth(bytes32 id) external view returns (uint256) {
+        return AirlockLib.residualDepth(currencies, poolManager, id);
     }
 
     /// @notice Canon's EFFECTIVE gauge `liquid^eff` (`core-maths.md:774`) for one registered
@@ -3657,30 +3565,11 @@ contract MetaVifi is IMetaVifi {
     /// legs are WAD R and `USDC_TO_WAD` is the whole of the conversion. A caller sizing a P8 off
     /// this must multiply back by `USDC_TO_WAD`, never re-derive the WAD figure: the floored
     /// product is the request this view has actually proved feasible.
+    /// @dev THE BODY IS `AirlockLib.liquidCapacity`, DELEGATECALLED (for EIP-170): the
+    /// gauge sizes P8 and lives beside it. The reasoning above is the gauge's and stays here, at
+    /// the door a reader meets.
     function liquidCapacity(bytes32 id) public view returns (uint256) {
-        Currency storage c = _currency(id);
-        if (c.terminated) return 0;
-
-        // `pR(id)` and NOT the inlined `Math.mulDiv(S_F, 1e18, S_R)` the mutating passages use.
-        // They inline it to skip a repeated `_currency` lookup; this function cannot make that
-        // saving, because the two lines below pay the same lookup through `residualDepth(id)` and
-        // `rho(id)` anyway. Calling the getter is 216 bytes cheaper on a contract that is over
-        // EIP-170, which outweighs a lookup the function does not avoid either way.
-        uint256 rate = CoreLib.pR(c);
-        uint256 zStar = Math.min(c.zR, Math.mulDiv(c.zF, 1e18, rate)); // min(Z_R, Z_F/P_R)
-        uint256 sRes = residualDepth(id); // S^res_R, Definition 8 (`:379`)
-        uint256 poolRate = CoreLib.rho(poolManager, c);
-
-        uint256 rStar;
-        if (rate > poolRate) {
-            // `Z_F - z* P_R` cannot underflow: both arms of the `min` above satisfy
-            // `z* <= Z_F/P_R`, and flooring `z* P_R` back only moves it further under `Z_F`.
-            uint256 budget = c.zF - Math.mulDiv(zStar, rate, 1e18);
-            rStar = Math.min(sRes, Math.mulDiv(budget, 1e18, rate - poolRate));
-        } else {
-            rStar = sRes;
-        }
-        return (zStar + rStar) / USDC_TO_WAD;
+        return AirlockLib.liquidCapacity(currencies, poolManager, id);
     }
 
     /// @notice The same gauge summed over the LIVE registry, USD 6 dp -- the denominator of

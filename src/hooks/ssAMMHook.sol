@@ -6,9 +6,12 @@ import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
 import {BaseCustomCurve} from "@uniswap-hooks/src/base/BaseCustomCurve.sol";
 import {BaseHook} from "@uniswap-hooks/src/base/BaseHook.sol";
 import {IPoolManager} from "v4-core/src/interfaces/IPoolManager.sol";
-import {BalanceDelta} from "v4-core/src/types/BalanceDelta.sol";
+import {BalanceDelta, BalanceDeltaLibrary, toBalanceDelta} from "v4-core/src/types/BalanceDelta.sol";
 import {Currency as V4Currency} from "v4-core/src/types/Currency.sol";
+import {PoolId} from "v4-core/src/types/PoolId.sol";
 import {PoolKey} from "v4-core/src/types/PoolKey.sol";
+import {SafeCast} from "v4-core/src/libraries/SafeCast.sol";
+import {CurrencySettler} from "@uniswap-hooks/src/utils/CurrencySettler.sol";
 import {SwapParams} from "v4-core/src/types/PoolOperation.sol";
 import {ssAMMMath} from "src/math/ssAMMMath.sol";
 
@@ -18,6 +21,31 @@ import {ssAMMMath} from "src/math/ssAMMMath.sol";
 interface IRentIndex {
     function rentIndex(bytes32 id) external view returns (uint256);
 }
+
+// Canon's floor on the ssAMM commitment lock `tau`, seconds: "default 7d, min 1d"
+// (`core-maths.md:514`). The one declaration: `ViFiFactory` refuses a hook whose `commitmentLock` is
+// under it, and `Deploy.resolveCommitmentLock` refuses a config under it before mining a hook. It is
+// file-level, not a member of `ssAMMHook`, because Solidity reads a contract's constant by name only
+// from that contract and its heirs, and the factory must compare against this build's number rather
+// than one a hook reports about itself. NatSpec is not valid on a file-level variable (solc 6546),
+// which is why this block is `//` rather than `///`.
+uint256 constant SSAMM_MIN_COMMITMENT_LOCK = 1 days;
+
+// Shares permanently locked out of the pool's first deposit, sized on UniswapV2Pair's own
+// `MINIMUM_LIQUIDITY`. The one declaration: `ssAMMHook` and `CoreLib.splitFee` both read it, the
+// latter to count the live Guarantor shares (`totalShares` less this row). NatSpec is not valid on a
+// file-level variable (solc 6546), which is why this block is `//` rather than `///`.
+//
+// This is NOT a defence against the classic first-depositor donation/inflation attack -- that attack
+// works by moving the share PRICE, and this pool's price is read from its own reserve ledger, never
+// from a token or claim balance, so a bare donation cannot move it here. What this locks is
+// `totalShares` returning to exactly zero: without it, the sole holder right after genesis could
+// burn the entire supply and leave `supply == 0`, and the next `addLiquidity` would take the
+// `supply == 0` branch again, minting a fresh `D` as though the pool had never been funded -- i.e.
+// the pool becomes re-initializable. Locked to `address(0)` rather than to this contract, mirroring
+// UniswapV2Pair exactly: nothing can ever call `removeLiquidity` as the zero address, so the credit
+// is unspendable by construction rather than by a convention the hook would have to keep enforcing.
+uint256 constant SSAMM_MINIMUM_LIQUIDITY = 1000;
 
 /// @notice The ssAMM as a Uniswap v4 custom curve, derived
 /// from OpenZeppelin's `BaseCustomCurve`. The pool carries NO tick liquidity: the hook
@@ -61,23 +89,31 @@ interface IRentIndex {
 /// and never a compromise: the factory's own `initialize` then reverts `AlreadyInitialized`
 /// and the currency is opened against a freshly mined hook instead.
 contract ssAMMHook is BaseCustomCurve {
+    using CurrencySettler for V4Currency;
+    using SafeCast for uint256;
+
     error ZeroAmplification();
     error NoLiquidityToAdd();
     error InsufficientShares();
     error UnsupportedDecimals(address token, uint8 tokenDecimals);
-    /// @notice A share balance was about to move on a hook that has not been bound to a core.
-    /// @notice IT IS A REACHABLE STATE AND NOT DEFENSIVE PADDING. The hook is deployed at a mined
-    /// address BEFORE `createCurrency` binds it, so there is a real window in which it exists and
-    /// its `currencyId` is zero -- and a share change inside that window would skip its rent
-    /// checkpoint silently, corrupting `a_B`'s accounting for every holder afterwards. Refusing is
-    /// the only answer that cannot be wrong later.
-    error NotBound();
-    /// @notice `bindCurrency` was called a second time, or by anyone but the factory that deployed
-    /// this hook's currency. One core, one id, once.
+    /// @notice `bindCurrency` was called a second time. One core, one id, once.
     error AlreadyBound();
-    /// @notice The rent claim's settlement is the core's to call, and nobody else's: it zeroes the
-    /// holder's pending balance against a payment only the core can make.
+    /// @notice `bindCurrency` was called by someone other than the address that initialized this
+    /// hook's pool. That address is the factory registering the currency, which opens the pool and
+    /// binds the hook in the same `createCurrency`.
+    error NotInitializer();
+    /// @notice A door only the core may call was called by someone else: the rent settlement, and
+    /// every liquidity entry (D115). An unbound hook refuses here too, since its `core` is zero and
+    /// no caller is the zero address, so no share can move before the hook knows whom to ask for
+    /// the rent accumulator.
     error NotCore();
+    /// @notice The hook was asked to run a PoolManager callback. It never opens a lock (D104,
+    /// D115): every liquidity entry runs inside the lock VifiKeeper already holds, so there is no
+    /// callback this contract could be waiting for.
+    error NoUnlock();
+    /// @notice `removeLiquidity` was called before the owner's commitment lock ran out.
+    /// @param unlockAt The first timestamp at which the owner's pending shares can be withdrawn.
+    error CommitmentLocked(uint256 unlockAt);
     error InsufficientReserves();
     error SwapAmountTooLarge();
     error SwapAmountTooSmall();
@@ -110,21 +146,6 @@ contract ssAMMHook is BaseCustomCurve {
     /// drives, and `InvariantNotRestored` is unreached at it -- see `_solveReserve`.
     uint256 internal constant MAX_RESERVE_CORRECTION = 3;
 
-    /// @notice Shares permanently locked out of the pool's first deposit, sized on
-    /// UniswapV2Pair's own `MINIMUM_LIQUIDITY`.
-    /// @dev This is NOT a defence against the classic first-depositor donation/inflation
-    /// attack -- that attack works by moving the share PRICE, and this pool's price is read
-    /// from its own reserve ledger, never from a token or claim balance, so a bare donation
-    /// cannot move it here. What this locks is `totalShares` returning to exactly zero:
-    /// without it, the sole holder right after genesis could burn the entire supply and leave
-    /// `supply == 0`, and the next `addLiquidity` would take the `supply == 0` branch again,
-    /// minting a fresh `D` as though the pool had never been funded -- i.e. the pool becomes
-    /// re-initializable. Locked to `address(0)` rather than to this contract, mirroring
-    /// UniswapV2Pair exactly: nothing can ever call `removeLiquidity` as the zero address, so
-    /// the credit is unspendable by construction rather than by a convention this contract
-    /// would have to keep enforcing.
-    uint256 public constant MINIMUM_LIQUIDITY = 1000;
-
     /// @dev The gap between USDC's 6 decimals and WAD, which the rent accounting carries because
     /// `MetaVifi`'s accumulator is in WAD dollars per share. Declared rather than imported: the core
     /// imports this file, so this file cannot import it back.
@@ -132,6 +153,11 @@ contract ssAMMHook is BaseCustomCurve {
 
     /// @notice `A^ss` for this pool, registration-fixed.
     uint256 public immutable amplification;
+
+    /// @notice Canon's commitment lock `tau`, seconds (D117): how long a Guarantor's shares stay
+    /// pool-active after they ask to leave. Registration-fixed like `amplification`, and part of the
+    /// initcode the CREATE2 miner hashes for the same reason.
+    uint256 public immutable commitmentLock;
 
     /// @dev `10 ** (18 - decimals)` per leg, frozen when the pool bound itself.
     uint256 internal wadScale0;
@@ -157,6 +183,10 @@ contract ssAMMHook is BaseCustomCurve {
     address public core;
     bytes32 public currencyId;
 
+    /// @notice The address that initialized this hook's pool, the only one `bindCurrency` admits.
+    /// Written once by `_beforeInitialize`, which the base already makes one-shot.
+    address public initializer;
+
     /// @notice Canon's per-holder rent debt `d_i` and the rent already earned but not yet paid, both
     /// in WAD DOLLARS -- the accumulator's own unit, since a 6-dp numerator over a WAD-scale share
     /// count floors to zero. The conversion to USDC happens once, at the payout.
@@ -165,11 +195,9 @@ contract ssAMMHook is BaseCustomCurve {
     /// moves when a share balance moves, which is this contract's. The alternative -- the core
     /// holding `d_i` and this hook calling it on both paths -- puts the writes in the core's storage
     /// and makes the core carry a hook-to-id reverse mapping it does not have.
-    /// @dev THE CHECKPOINT IS IN `_mint` AND `_burn` AND NOT IN `MetaVifi.claimBook`, AND THAT IS
-    /// NOT ARBITRARY: v4's `PositionManager` is a second route to the same share change, so a
-    /// checkpoint on the claim path would be optional in practice and the accounting would drift
-    /// for anyone who took the other route. These two functions are the only chokepoint both
-    /// routes traverse.
+    /// @dev THE CHECKPOINT IS IN THIS CONTRACT, AT EVERY PLACE AN ACTIVE ROW MOVES: `_mint`,
+    /// `requestRemoveLiquidity` and `claimBook`. Those are the only three, since the pending release
+    /// moves no active row, so no route to a share change can skip it.
     /// @dev PENDING IS CREDITED RATHER THAN THE DEBT MERELY RE-BASED, and D96 is why. Canon makes
     /// rent status-invariant -- live rent while active, residual rent after termination -- and a
     /// Guarantor who burns their whole position through `claimBook` before claiming would otherwise
@@ -178,13 +206,28 @@ contract ssAMMHook is BaseCustomCurve {
     mapping(address => uint256) public rentDebtOf;
     mapping(address => uint256) public rentPendingOf;
 
+    /// @notice Canon's pending class (`core-maths.md:514`): shares an owner has asked to withdraw.
+    /// They have left `totalShares`, so they earn no rent, and they still own their slice of the
+    /// reserves until `removeLiquidity` pays it out after `unlockAt`.
+    mapping(address => uint256) public pendingShares;
+
+    /// @notice When an owner's pending shares become withdrawable. A second request restarts it.
+    mapping(address => uint256) public unlockAt;
+
+    /// @notice The pending class summed over its owners. Share pricing and pro-rata payouts use
+    /// `totalShares + totalPending`, since pending shares still own reserves (D118).
+    uint256 public totalPending;
+
     /// @dev `BaseHook`'s own constructor runs first and validates that this contract's address
     /// really does encode `getHookPermissions`, so `ZeroAmplification` fires only at a mined
-    /// address. That ordering is not worth fighting: `a_` is part of the initcode the miner
+    /// address. That ordering is not worth fighting: `_a` is part of the initcode the miner
     /// hashes, so a different `A` is a different mined address either way.
-    constructor(IPoolManager poolManager_, uint256 a_) BaseHook(poolManager_) {
-        if (a_ == 0) revert ZeroAmplification();
-        amplification = a_;
+    /// @dev `_commitmentLock` is not bounded here. `ViFiFactory` refuses a hook whose lock is under
+    /// `SSAMM_MIN_COMMITMENT_LOCK` at registration, which is where a hook becomes a currency's.
+    constructor(IPoolManager _poolManager, uint256 _a, uint256 _commitmentLock) BaseHook(_poolManager) {
+        if (_a == 0) revert ZeroAmplification();
+        amplification = _a;
+        commitmentLock = _commitmentLock;
     }
 
     /// @dev Binds the pool and freezes the decimal scale of both its legs, once and forever.
@@ -209,6 +252,7 @@ contract ssAMMHook is BaseCustomCurve {
         bytes4 selector = super._beforeInitialize(sender, key, sqrtPriceX96);
         wadScale0 = scale0;
         wadScale1 = scale1;
+        initializer = sender;
         return selector;
     }
 
@@ -217,7 +261,7 @@ contract ssAMMHook is BaseCustomCurve {
     /// refused or trimmed to a ratio.
     /// @dev The first deposit mints `D` itself, which at balanced reserves is exactly the two
     /// legs summed in WAD. Every later deposit is pro-rata on `D`:
-    /// `shares = totalShares * (D_after - D_before) / D_before`. Pro-rata on the SUM of the
+    /// `shares = (totalShares + totalPending) * (D_after - D_before) / D_before`. Pro-rata on the SUM of the
     /// legs would be a different rule -- it would pay the same for a skewed deposit as for a
     /// balanced one of equal size, which is value the pool did not receive.
     /// @dev Rounding floors, so the residue stays with the pool rather than with the
@@ -227,8 +271,8 @@ contract ssAMMHook is BaseCustomCurve {
     /// `_modifyLiquidity` (which pulls both legs), then `_mint`. Effects that must not be
     /// observable as half-applied by a hostile leg's `transferFrom` therefore have to land
     /// before the pull, not after it.
-    /// @dev The first deposit is additionally short `MINIMUM_LIQUIDITY` (see the
-    /// constant's own NatSpec for what that does and does not defend against). `totalShares`
+    /// @dev The first deposit is additionally short `SSAMM_MINIMUM_LIQUIDITY` (see the
+    /// constant's own comment for what that does and does not defend against). `totalShares`
     /// still ends up at `dAfter` -- the lock is a split of the first mint, not a reduction of
     /// it.
     function _getAmountIn(AddLiquidityParams memory params)
@@ -243,16 +287,20 @@ contract ssAMMHook is BaseCustomCurve {
         (uint256 r0, uint256 r1) = (reserve0, reserve1);
         uint256 a = amplification;
         uint256 dAfter = ssAMMMath.d(_toWad(true, r0 + amount0), _toWad(false, r1 + amount1), a);
-        if (totalShares == 0) {
-            if (dAfter <= MINIMUM_LIQUIDITY) revert InsufficientInitialLiquidity();
-            sharesMinted = dAfter - MINIMUM_LIQUIDITY;
+        // Pending shares still own reserves, so a joiner is priced against the whole supply that
+        // owns `dBefore`, not against `S_G` alone (D118). Pricing against `S_G` would hand the
+        // joiner a slice of the pending owners' reserves.
+        uint256 supply = totalShares + totalPending;
+        if (supply == 0) {
+            if (dAfter <= SSAMM_MINIMUM_LIQUIDITY) revert InsufficientInitialLiquidity();
+            sharesMinted = dAfter - SSAMM_MINIMUM_LIQUIDITY;
         } else {
             uint256 dBefore = ssAMMMath.d(_toWad(true, r0), _toWad(false, r1), a);
             // D is strictly increasing in both reserves, so `dAfter > dBefore` holds for any
             // deposit large enough to move it past Newton's 1-wei tolerance. Written as a
             // comparison rather than as a bare subtraction so a deposit too small to move it
             // reverts by name instead of underflowing.
-            sharesMinted = dAfter > dBefore ? Math.mulDiv(totalShares, dAfter - dBefore, dBefore) : 0;
+            sharesMinted = dAfter > dBefore ? Math.mulDiv(supply, dAfter - dBefore, dBefore) : 0;
         }
         if (sharesMinted == 0) revert NoLiquidityToAdd();
 
@@ -260,15 +308,20 @@ contract ssAMMHook is BaseCustomCurve {
         reserve1 = r1 + amount1;
     }
 
-    /// @dev The share half of the ledger. Safe after the base's external call because v4's own
-    /// lock forbids the only re-entrancy that would matter: `_modifyLiquidity` is inside
-    /// `poolManager.unlock`, and a second `unlock` reverts `AlreadyUnlocked`
-    /// (`v4-core/src/PoolManager.sol:105`), so a hostile leg cannot re-enter `addLiquidity` or
-    /// `removeLiquidity` from inside the transfer this is waiting on.
-    /// @dev The caller always PAYS; the recipient is `userInputSalt`. The two come apart in
-    /// `seedCurrencyStableLeg`, where the factory holds the Issuer's `W_F` for the length of one call
-    /// and the Issuer must end up holding `S_G` -- and this ledger has no transfer and no admin
-    /// move, so a claim credited to the wrong address is stranded for good.
+    /// @dev The share half of the ledger, run after the base's external call. A leg whose
+    /// `transferFrom` runs code cannot re-enter a liquidity door: every liquidity entry admits only
+    /// the core, the core admits its liquidity doors only from the bound VifiKeeper, and every
+    /// VifiKeeper entry opens a lock of its own, which reverts `AlreadyUnlocked` inside the one this
+    /// transfer runs in (`v4-core/src/PoolManager.sol:105`).
+    /// @dev IT CAN STILL SWAP THIS POOL. While the keeper's lock is open, any contract may call
+    /// `PoolManager.swap` without a lock of its own, so a hostile leg can swap the ssAMM between
+    /// `_getAmountIn` (reserves already written) and here (shares not yet credited). That moves no
+    /// value: the shares were priced in `_getAmountIn`, and a swap conserves `D`, so what those
+    /// shares own is the same with or without it.
+    /// @dev The core always PAYS; the owner is `userInputSalt` (D115). The core holds the legs for
+    /// the length of one call and the owner VifiKeeper named must end up holding the shares, and
+    /// this ledger has no transfer and no admin move, so a claim credited to the wrong address is
+    /// stranded for good.
     function _mint(AddLiquidityParams memory params, BalanceDelta, BalanceDelta, uint256 sharesMinted)
         internal
         override
@@ -278,8 +331,8 @@ contract ssAMMHook is BaseCustomCurve {
 
         uint256 supply = totalShares;
         if (supply == 0) {
-            shares[address(0)] = MINIMUM_LIQUIDITY;
-            supply = MINIMUM_LIQUIDITY;
+            shares[address(0)] = SSAMM_MINIMUM_LIQUIDITY;
+            supply = SSAMM_MINIMUM_LIQUIDITY;
         }
         totalShares = supply + sharesMinted;
         shares[to] += sharesMinted;
@@ -292,14 +345,22 @@ contract ssAMMHook is BaseCustomCurve {
 
     /// @notice Binds this hook to the core it reports rent to and the currency it is the G-book of.
     /// Called once, by the factory, inside `createCurrency`.
-    /// @dev ONE-SHOT AND CALLER-ANCHORED: the first caller is the factory that is registering the
-    /// currency, and a second call is refused whoever makes it. There is no re-binding, for
+    /// @dev ONE-SHOT AND CALLER-ANCHORED: only the address that initialized this hook's pool may
+    /// bind (`NotInitializer`), and a second call is refused whoever makes it (`AlreadyBound`). The
+    /// factory initializes the pool and binds the hook inside the same `createCurrency`, so the
+    /// initializer is the factory; the anchor is recorded by `_beforeInitialize` rather than read
+    /// off `core_`, which is caller-supplied and could name a fake core reporting any factory.
+    /// @dev WHAT IS LEFT is the pre-existing initialize grief the contract header describes: a
+    /// stranger who initializes a key naming a mined-but-unbound hook first becomes its initializer
+    /// and strands that hook, so the currency is opened on a freshly mined one. It is a DoS on one
+    /// mined address, never a compromise. There is no re-binding, for
     /// `MetaVifi`'s own pointer reason -- a hook that could be re-pointed could have its rent
     /// accounting redirected to a core that knows nothing about the shares it holds.
     /// @param core_ The `MetaVifi` this pool's currency lives in.
     /// @param id The currency id, `keccak256(bytes(currencyName))`.
     function bindCurrency(address core_, bytes32 id) external {
         if (core != address(0)) revert AlreadyBound();
+        if (msg.sender != initializer) revert NotInitializer();
         core = core_;
         currencyId = id;
     }
@@ -350,17 +411,113 @@ contract ssAMMHook is BaseCustomCurve {
     /// @dev The checkpoint, run IMMEDIATELY BEFORE a balance moves: everything the old balance has
     /// earned becomes pending, so the change cannot reprice it. The caller re-bases the debt after
     /// the move with the same index, which is why the index is returned rather than read twice.
+    /// @dev It needs no bound check of its own: every caller is behind `_onlyCore`, and an unbound
+    /// hook's `core` is zero, which no caller can be.
     function _checkpointRent(address holder) internal returns (uint256 index) {
-        if (core == address(0)) revert NotBound();
-
         index = _rentIndex();
         uint256 earned = _earnedSince(holder, index);
         if (earned != 0) rentPendingOf[holder] += earned;
     }
 
+    /// @dev The core gate every liquidity entry takes (D115). The core admits these doors only
+    /// from the VifiKeeper address its one-shot `setKeeper` bound (D112), and VifiKeeper names the
+    /// owner as its own caller, so an owner is always the account that asked, except at genesis,
+    /// where `VifiKeeper.createCurrency` names the Issuer.
+    function _onlyCore() internal view {
+        if (msg.sender != core) revert NotCore();
+    }
+
+    /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
+    /*                   Guarantor liquidity                      */
+    /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
+
+    /// @notice Deposits both legs for shares credited to the owner in `userInputSalt`. Only the
+    /// core may call it, inside a lock that is already open (D115).
+    /// @dev The base's body runs unchanged behind the gate: the deadline, the "is this pool open"
+    /// read, `_getAmountIn`, the settlement in `_modifyLiquidity`, `_mint`, and the slippage check.
+    /// The core is the payer, so it approves this hook for the exact legs before the call.
+    /// @dev The owner is checked up front, before either leg is pulled, so a malformed salt is
+    /// refused as a requirement rather than after the settlement.
+    function addLiquidity(AddLiquidityParams calldata params) public payable override returns (BalanceDelta delta) {
+        _onlyCore();
+        _shareRecipient(params.userInputSalt);
+        return super.addLiquidity(params);
+    }
+
+    /// @notice Canon's Guarantor cooldown (`core-maths.md:514`): settles the owner's rent, moves
+    /// `sharesOut` of their shares out of `S_G` into their pending balance and starts `tau`.
+    /// @dev The shares leave `totalShares` here, so they stop earning rent at once and the rent per
+    /// remaining share rises (canon's backfill incentive, `:539`). They stay in the pool's supply
+    /// through `totalPending`, so they keep owning their slice of the reserves, and whatever the
+    /// pool earns meanwhile, until `removeLiquidity` pays them out.
+    /// @dev A second request adds to the pending balance and restarts `tau` for all of it, so a
+    /// Guarantor cannot keep one old request open and slip new shares out through it early.
+    /// @param owner The Guarantor, named by VifiKeeper as its own caller.
+    /// @param sharesOut Active shares to move to pending, at most the owner's row.
+    /// @return unlocksAt When the owner's pending shares become withdrawable.
+    function requestRemoveLiquidity(address owner, uint256 sharesOut) external returns (uint256 unlocksAt) {
+        _onlyCore();
+        if (sharesOut == 0 || sharesOut > shares[owner]) revert InsufficientShares();
+
+        uint256 index = _checkpointRent(owner);
+        shares[owner] -= sharesOut;
+        totalShares -= sharesOut;
+        pendingShares[owner] += sharesOut;
+        totalPending += sharesOut;
+        unlocksAt = block.timestamp + commitmentLock;
+        unlockAt[owner] = unlocksAt;
+
+        // The debt re-bases onto the shares still active, as `_mint` does: what the moved shares
+        // earned is already in `rentPendingOf`, and they earn nothing from here on.
+        rentDebtOf[owner] = Math.mulDiv(shares[owner], index, 1e18);
+    }
+
+    /// @notice Canon's release (`core-maths.md:515`): pays the owner in `userInputSalt` the pro-rata
+    /// slice of both reserves their pending shares own, once `tau` has run.
+    /// @dev IT PAYS THE WHOLE PENDING BALANCE AND DOES NOT READ `params.liquidity`. The amount was
+    /// fixed at the request, and a partial release would only leave the rest waiting on nothing.
+    /// @dev No rent moves here: it settled at the request (`:515`).
+    /// @dev FRE-PI: the reserve and share ledgers move before the payout. The slippage bounds are
+    /// the base's, in key order.
+    function removeLiquidity(RemoveLiquidityParams calldata params)
+        public
+        override
+        ensure(params.deadline)
+        returns (BalanceDelta delta)
+    {
+        _onlyCore();
+        address owner = _shareRecipient(params.userInputSalt);
+        uint256 sharesOut = pendingShares[owner];
+        if (sharesOut == 0) revert InsufficientShares();
+        uint256 unlocksAt = unlockAt[owner];
+        if (block.timestamp < unlocksAt) revert CommitmentLocked(unlocksAt);
+
+        RemoveLiquidityParams memory burn = params;
+        burn.liquidity = sharesOut;
+        (uint256 amount0, uint256 amount1,) = _getAmountOut(burn);
+        _burn(burn, BalanceDeltaLibrary.ZERO_DELTA, BalanceDeltaLibrary.ZERO_DELTA, sharesOut);
+
+        delta = _moveLegs(-amount0.toInt128(), -amount1.toInt128(), owner);
+        if (amount0 < params.amount0Min || amount1 < params.amount1Min) revert TooMuchSlippage();
+    }
+
+    /// @dev The pending half of the burn: the owner's pending row is paid out in full, so it and
+    /// its clock clear. No rent checkpoint, since pending shares earn none.
+    function _burn(RemoveLiquidityParams memory params, BalanceDelta, BalanceDelta, uint256 sharesBurnt)
+        internal
+        override
+    {
+        address owner = _shareRecipient(params.userInputSalt);
+        pendingShares[owner] -= sharesBurnt;
+        totalPending -= sharesBurnt;
+        delete unlockAt[owner];
+    }
+
     /// @dev The balanced unwind, and deliberately not a curve computation: a pro-rata claim on
     /// the reserves is exactly what a share is, and pricing it would let a withdrawal move the
     /// pool off its own invariant.
+    /// @dev The denominator is `totalShares + totalPending`, the whole supply that owns the
+    /// reserves (D118). The caller has already bounded `params.liquidity` by what the owner holds.
     /// @dev Rounding floors on both legs, so the residue stays with the remaining holders.
     function _getAmountOut(RemoveLiquidityParams memory params)
         internal
@@ -368,82 +525,110 @@ contract ssAMMHook is BaseCustomCurve {
         returns (uint256 amount0, uint256 amount1, uint256 sharesBurnt)
     {
         sharesBurnt = params.liquidity;
-        if (sharesBurnt == 0 || sharesBurnt > shares[msg.sender]) revert InsufficientShares();
+        uint256 supply = totalShares + totalPending;
 
         (uint256 r0, uint256 r1) = (reserve0, reserve1);
-        amount0 = Math.mulDiv(r0, sharesBurnt, totalShares);
-        amount1 = Math.mulDiv(r1, sharesBurnt, totalShares);
+        amount0 = Math.mulDiv(r0, sharesBurnt, supply);
+        amount1 = Math.mulDiv(r1, sharesBurnt, supply);
 
         reserve0 = r0 - amount0;
         reserve1 = r1 - amount1;
     }
 
-    /// @dev The counterpart to `_mint`; `_getAmountOut` has already refused a burn larger than
-    /// the holder's row, so neither subtraction can underflow.
-    function _burn(RemoveLiquidityParams memory, BalanceDelta, BalanceDelta, uint256 sharesBurnt) internal override {
-        uint256 index = _checkpointRent(msg.sender);
-
-        totalShares -= sharesBurnt;
-        shares[msg.sender] -= sharesBurnt;
-
-        // The burn does not take the rent with it: what the burnt shares earned is already pending,
-        // and the debt re-bases onto whatever is left -- zero included (D96).
-        rentDebtOf[msg.sender] = Math.mulDiv(shares[msg.sender], index, 1e18);
-    }
-
-    /// @notice The Guarantor's in-kind claim on the G-book: burns `sharesBurnt` of the caller's
-    /// `S_G` and pays them their pro-rata slice of BOTH reserves, as the reserves stand.
-    /// @dev IT ADDS NO CAPABILITY (D97). `removeLiquidity` already does exactly this and is gated
-    /// on nothing but the caller's own share row, so the same claim is reachable through it and
-    /// through v4's `PositionManager`. What this adds is canon's NAME for the claim (D91) and a
-    /// signature a Guarantor can read -- shares in, two legs out, no parameters to get wrong.
+    /// @notice The Guarantor's in-kind claim on the G-book after termination: burns all of the
+    /// owner's shares, active and pending alike, and pays their pro-rata slice of BOTH reserves as
+    /// the reserves stand, with no `tau` (D117).
+    /// @dev THE CORE ADMITS IT ONLY ON A TERMINATED CURRENCY, and that gate is what keeps it from
+    /// being a way round `tau` on a live one. The hook has no view of the core's lifecycle, so the
+    /// check lives on the core's side of the call.
     /// @dev THE RWA LEG IS DELIVERED AS IT STANDS: no conversion, no make-whole, and no valuation
     /// of it by the protocol. A share is a pro-rata claim on the reserves, whatever the reserves
     /// have become, so if the fiat leg is a corpse token the Guarantor receives the corpse. Pricing
     /// the exit instead would move the pool off its own invariant and pay the leaver out of the
     /// holders who stayed.
-    /// @dev IT CARRIES NO STATUS READ, DELIBERATELY, so it answers on a terminated currency exactly
-    /// as on a live one. The hook has no view of the core's lifecycle and needs none: these
-    /// reserves are the G-book's own property and no part of the escrow partition, and the
-    /// surrounding claims are status-invariant (D96). Canon's release branch sits behind
-    /// `whenActive` (`vificore:1783`); that gate does not transfer, because our book lives here
-    /// rather than in the core.
-    /// @dev THE RENT SURVIVES THE CLAIM. This runs through `_burn`, so `_checkpointRent` banks what
-    /// the burnt shares earned into `rentPendingOf` before the row moves, and a Guarantor who takes
-    /// their whole book still collects it afterwards through `MetaVifi.claimRent` (D96).
-    /// @dev THE BASE'S THREE REMOVAL CHECKS ARE ABSENT, EACH FOR ITS OWN REASON. No deadline, since
-    /// the caller names no price and so has nothing to be held hostage over; no slippage bound,
-    /// since a pro-rata claim on current reserves is not a quote and a minimum would only let a
-    /// Guarantor refuse their own book; and no `PoolNotInitialized` read, since a share can only
-    /// exist on a pool that was initialized, so that guard could never fire and `InsufficientShares`
-    /// is what actually answers a caller with nothing.
-    /// @dev THE ORDER IS THE BASE'S OWN -- reserves, payout, ledger -- which is not textbook CEI.
-    /// It is safe for the reason `_mint` gives: the payout happens inside `poolManager.unlock`, and
-    /// a second `unlock` reverts `AlreadyUnlocked`, so a hostile leg cannot re-enter this function
-    /// from inside the transfer it is waiting on.
-    /// @param sharesBurnt The amount of `S_G` to burn, at most the caller's own row.
-    /// @return amount0 The `currency0` leg paid to the caller, floored.
-    /// @return amount1 The `currency1` leg paid to the caller, floored.
-    function claimBook(uint256 sharesBurnt) external returns (uint256 amount0, uint256 amount1) {
-        RemoveLiquidityParams memory params = RemoveLiquidityParams({
-            liquidity: sharesBurnt,
-            amount0Min: 0,
-            amount1Min: 0,
-            deadline: block.timestamp,
-            tickLower: 0,
-            tickUpper: 0,
-            userInputSalt: bytes32(0)
-        });
+    /// @dev THE RENT SURVIVES THE CLAIM. `_checkpointRent` banks what the active shares earned into
+    /// `rentPendingOf` before the row moves, and a Guarantor who takes their whole book still
+    /// collects it afterwards through `MetaVifi.claimRent` (D96).
+    /// @dev No deadline and no slippage bound: the owner names no price, and a pro-rata claim on
+    /// current reserves is not a quote, so a minimum would only let a Guarantor refuse their own
+    /// book. FRE-PI: every ledger moves before the payout.
+    /// @param owner The Guarantor, named by VifiKeeper as its own caller.
+    /// @return amount0 The `currency0` leg paid to the owner, floored.
+    /// @return amount1 The `currency1` leg paid to the owner, floored.
+    function claimBook(address owner) external returns (uint256 amount0, uint256 amount1) {
+        _onlyCore();
+        uint256 active = shares[owner];
+        uint256 pending = pendingShares[owner];
+        if (active + pending == 0) revert InsufficientShares();
 
-        (bytes memory modifyParams, uint256 burnt) = _getRemoveLiquidity(params);
-        (BalanceDelta callerDelta, BalanceDelta feesAccrued) = _modifyLiquidity(modifyParams);
-        _burn(params, callerDelta, feesAccrued, burnt);
+        _checkpointRent(owner);
+        RemoveLiquidityParams memory params;
+        params.liquidity = active + pending;
+        (amount0, amount1,) = _getAmountOut(params);
 
-        // `callerDelta` IS the principal here, with no subtraction of `feesAccrued` to do: a custom
-        // curve carries no v4 range fees, and `BaseCustomCurve.unlockCallback` returns
-        // `ZERO_DELTA` for them by construction (`BaseCustomCurve.sol:230`).
-        amount0 = uint256(uint128(callerDelta.amount0()));
-        amount1 = uint256(uint128(callerDelta.amount1()));
+        shares[owner] = 0;
+        totalShares -= active;
+        pendingShares[owner] = 0;
+        totalPending -= pending;
+        delete unlockAt[owner];
+        // The debt re-bases onto the empty row, zero, and what the shares earned is already pending.
+        rentDebtOf[owner] = 0;
+
+        _moveLegs(-amount0.toInt128(), -amount1.toInt128(), owner);
+    }
+
+    /// @dev `BaseCustomCurve` settles inside an `unlock` of its own. This hook never opens one
+    /// (D104, D115), so the base's `unlockCallback` body runs here instead, inline, inside the
+    /// lock VifiKeeper already holds. It is reached only from the base's `addLiquidity`, so the
+    /// counterparty is `msg.sender`, the core, which pays both legs.
+    function _modifyLiquidity(bytes memory params)
+        internal
+        override
+        returns (BalanceDelta callerDelta, BalanceDelta feesAccrued)
+    {
+        (int128 amount0, int128 amount1) = abi.decode(params, (int128, int128));
+        callerDelta = _moveLegs(amount0, amount1, msg.sender);
+        // A custom curve carries no v4 range fees, as in the base (`BaseCustomCurve.sol:241`).
+        feesAccrued = BalanceDeltaLibrary.ZERO_DELTA;
+    }
+
+    /// @dev The body of `BaseCustomCurve.unlockCallback`, with the counterparty named rather than
+    /// decoded from callback data. A negative amount is a withdrawal: the hook burns its ERC-6909
+    /// claim and the PoolManager pays `counterparty` the token. A positive amount is a deposit:
+    /// `counterparty` pays the PoolManager with `transferFrom` and the hook takes the claim. Every
+    /// settle has its take, so the hook's own deltas net to zero inside the caller's lock.
+    /// @return delta The legs as the caller sees them: positive received, negative paid.
+    function _moveLegs(int128 amount0, int128 amount1, address counterparty) internal returns (BalanceDelta delta) {
+        PoolKey memory key = poolKey();
+        int128 d0;
+        int128 d1;
+        if (amount0 < 0) {
+            key.currency0.settle(poolManager, address(this), uint256(int256(-amount0)), true);
+            key.currency0.take(poolManager, counterparty, uint256(int256(-amount0)), false);
+            d0 = -amount0;
+        }
+        if (amount1 < 0) {
+            key.currency1.settle(poolManager, address(this), uint256(int256(-amount1)), true);
+            key.currency1.take(poolManager, counterparty, uint256(int256(-amount1)), false);
+            d1 = -amount1;
+        }
+        if (amount0 > 0) {
+            key.currency0.settle(poolManager, counterparty, uint256(int256(amount0)), false);
+            key.currency0.take(poolManager, address(this), uint256(int256(amount0)), true);
+            d0 = -amount0;
+        }
+        if (amount1 > 0) {
+            key.currency1.settle(poolManager, counterparty, uint256(int256(amount1)), false);
+            key.currency1.take(poolManager, address(this), uint256(int256(amount1)), true);
+            d1 = -amount1;
+        }
+        emit HookModifyLiquidity(PoolId.unwrap(key.toId()), counterparty, d0, d1);
+        delta = toBalanceDelta(d0, d1);
+    }
+
+    /// @notice Refuses every callback: this hook never unlocks (D115).
+    function unlockCallback(bytes calldata) public pure override returns (bytes memory) {
+        revert NoUnlock();
     }
 
     /// @notice The custom curve: prices one swap against this pool's own reserves. The base
@@ -596,20 +781,20 @@ contract ssAMMHook is BaseCustomCurve {
         revert InvariantNotRestored();
     }
 
-    /// @dev Who `_mint` credits. `BaseCustomCurve` never reads `userInputSalt` -- neither
-    /// `_getAddLiquidity` (`BaseCustomCurve.sol:55-63`), nor `_modifyLiquidity` (`:159-170`),
-    /// nor `unlockCallback` (`:179-242`) touches it, because a custom curve has no v4 tick
-    /// position for a salt to distinguish -- so the field is free here, and carrying `S_G`'s
-    /// recipient in it is what lets the factory pay for a seed the Issuer ends up holding
-    /// without this hook adding an entry point the base does not have.
-    /// @dev Zero means the caller, which is both the natural default and the reason there is
-    /// no zero-recipient guard: `address(0)` is not expressible, so a deposit can never be
-    /// credited to a row nothing can ever spend from. A salt with bits above the bottom 160 is
-    /// refused rather than truncated -- silently crediting `bytes32("...")` masked down to an
-    /// address would strand the claim exactly as a zero recipient would.
-    function _shareRecipient(bytes32 userInputSalt) private view returns (address) {
-        if (userInputSalt == bytes32(0)) return msg.sender;
-        if (uint256(userInputSalt) > type(uint160).max) revert ShareRecipientNotAnAddress(userInputSalt);
+    /// @dev The owner a liquidity entry acts for: who `_mint` credits and whose pending row a
+    /// removal pays. `BaseCustomCurve` never reads `userInputSalt`: neither `_getAddLiquidity`
+    /// (`BaseCustomCurve.sol:55-63`) nor its `unlockCallback` (`:179-242`) touches it, because a
+    /// custom curve has no v4 tick position for a salt to distinguish. So the field is free
+    /// here, and carrying the owner in it is what lets the core pay for shares an owner ends up
+    /// holding without this hook adding an entry point the base does not have (D115).
+    /// @dev The owner is never `msg.sender`, which is always the core. Zero is refused, since the
+    /// core always names an owner and a claim credited to the zero address could never be spent.
+    /// A salt with bits above the bottom 160 is refused rather than truncated, since silently
+    /// crediting `bytes32("...")` masked down to an address would strand the claim the same way.
+    function _shareRecipient(bytes32 userInputSalt) private pure returns (address) {
+        if (userInputSalt == bytes32(0) || uint256(userInputSalt) > type(uint160).max) {
+            revert ShareRecipientNotAnAddress(userInputSalt);
+        }
         return address(uint160(uint256(userInputSalt)));
     }
 

@@ -3,14 +3,15 @@
 *Extends [`DESIGN.md`](DESIGN.md), [`DESIGN-termination.md`](DESIGN-termination.md) and
 [`DESIGN-createCurrency.md`](DESIGN-createCurrency.md). Decisions continue at D104. Rulings were
 made on 23–24 September 2026 against `main`, and reconciled with `main` at `f93f5a1` (after #177
-OTC and #181 termination). This part (2 of 6, recut from #214) records D104 in its interim form
-and D108, D109, D112, D113 and D114. The later parts add the rest.*
+OTC and #181 termination). Parts 2 and 3 of 6 (recut from #214) record D104 in its interim form
+and D108, D109 and D112 to D118. The later parts add the rest.*
 
 ## Why
 
 Every PoolManager touch that is not a swap (genesis, depth, realization, termination) moves behind
 one lock opener, so the core never unlocks. The core holds its vpAMM position on the PoolManager
 directly, and the vpAMM gets a door so that the core's position is the pool's only liquidity.
+Guarantor liquidity takes the same lock opener, and exits through canon's commitment lock.
 
 ## The shape
 
@@ -19,7 +20,10 @@ Swaps     EOA → ViFiRouter ──unlock──▶ PoolManager
                                     ├─ swap(vpAMM)  → vpAMMHook.beforeSwap (admits the router, for now)
                                     └─ swap(ssAMM)  → ssAMMHook.beforeSwap
 Everything else   Safe / anyone → VifiKeeper ──unlock──▶ PoolManager ─▶ VifiKeeper.unlockCallback
-                                    ├─ ViFiFactory.createCurrency → MetaVifi.registerCurrency
+                                    ├─ ViFiFactory.createCurrency → MetaVifi.registerCurrency,
+                                    │    then MetaVifi.addLiquidity (the genesis seed)
+                                    ├─ MetaVifi.addLiquidity / requestRemoveLiquidity /
+                                    │    removeLiquidity / claimBook → ssAMMHook
                                     ├─ MetaVifi.addDepth / removeDepth / realizeForLoss / markYield
                                     └─ MetaVifi.declareTermination / enforceTermination
 ```
@@ -47,8 +51,10 @@ itself until part 4 moves the swap into the core and removes the exception.
 **D109 — MetaVifi owns the vpAMM position.** It calls `PoolManager.modifyLiquidity` itself, salt
 `0`, inside VifiKeeper's lock. PositionManager, the NFT and `Currency.tokenId` leave the core.
 Reads key the position to `address(this)`. The factory already refuses a nonzero vpAMM fee and
-the vpAMM door refuses every donation (D108), so `feesAccrued` is always zero and `_feesOwed`
-stays a zero read.
+the vpAMM door refuses every donation (D108), so `feesAccrued` is always zero; a v4 protocol fee
+at a zero LP fee moves no fee growth either. The mark reads the position's liquidity alone
+(`CoreLib.reserves`); the fee read `_feesOwed` is deleted, since turning on a vpAMM fee would need
+the exit maths changed and a redeploy anyway.
 
 **D112 — VifiKeeper, and how the core admits it.** VifiKeeper holds every gated or pool-touching
 operation's entry point. Its gated entries are `restricted` by VifiGovernance with the role the
@@ -83,3 +89,33 @@ swap in the same lock.
 and prices the collateral door off live reserves, so the core admits them only from the bound
 keeper, and `VifiKeeper.realizeForLoss` and `VifiKeeper.markYield` stay permissionless behind a
 fresh lock, so nothing can move the vpAMM ahead of their reads in the same lock.
+
+**D115 — ssAMMHook never unlocks.** It overrides `BaseCustomCurve._modifyLiquidity` to settle and
+take inline (the body of `BaseCustomCurve.unlockCallback`), and its `unlockCallback` reverts.
+`addLiquidity`, `requestRemoveLiquidity`, `removeLiquidity` and `claimBook` accept only MetaVifi,
+whose four doors of the same names take `onlyKeeper` like the six in D112, so they admit only the
+VifiKeeper address `setKeeper` bound. VifiKeeper sets the owner to its own `msg.sender`, and the
+hook keys shares, rent checkpoints and pending exits to that owner, never to its own `msg.sender`.
+`bindCurrency`, which names the core the hook admits, is taken only from the address that
+initialized the hook's pool, which is the factory inside `createCurrency`.
+
+**D116 — One liquidity path, and seed at birth.** `seedCurrencyStableLeg` is deleted.
+`VifiKeeper.createCurrency` registers the currency and, in the same lock, calls the ordinary
+`MetaVifi.addLiquidity` with the issuer as owner: W_F comes from the core (minted at registration
+and held, not sent to the issuer) and the cNGN leg from the issuer, who approves VifiKeeper
+beforehand. S_G > 0 from birth (canon core-maths `:534`).
+
+**D117 — The commitment lock is canon's τ, per currency.** Exit is two steps:
+`requestRemoveLiquidity` settles rent, moves shares out of S_G (rent stops) into a pending balance
+that still owns reserves, and sets `unlockAt = now + τ`; `removeLiquidity` pays the pending shares'
+pro-rata reserves after τ (canon core-maths `:514-515`, `:538`). τ is `[currency.ssamm]
+commitment_lock` in `config/<ccy>.config.toml`, in seconds, an immutable ssAMMHook constructor
+argument like `amplification`. The factory refuses a hook whose τ is under 1 day. `claimBook`
+(after termination) takes active and pending shares at once, with no τ.
+
+**D118 — Share supply for pricing versus rent.** The rent denominator is the live shares,
+`totalShares - SSAMM_MINIMUM_LIQUIDITY`: the hook's locked row at `address(0)` belongs to no Guarantor, so
+it takes no rent and strands nothing in B_U. Share pricing and pro-rata payouts use
+`totalShares + totalPending`, since pending shares still own reserves. When no share is live (every
+Guarantor has requested out), the fee split treats the book as canon's empty PFP and β folds to α
+(core-maths `:548`).

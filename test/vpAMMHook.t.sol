@@ -363,16 +363,6 @@ contract vpAMMHookTest is ForkFixture {
         PoolKey memory key = _vpammKey();
         assertGt(IPoolManager(Addresses.POOL_MANAGER).getLiquidity(key.toId()), 0, "genesis added depth");
 
-        // The ssAMM hop of the route needs the Issuer's genesis book.
-        MetaVifi.Currency memory c = core.currency(id);
-        uint256 wF = c.ft.balanceOf(issuer);
-        fundCNGN(issuer, wF / 1e12);
-        vm.startPrank(issuer);
-        c.ft.approve(address(factory), wF);
-        IERC20(Addresses.CNGN).approve(address(factory), wF / 1e12);
-        factory.seedCurrencyStableLeg(id);
-        vm.stopPrank();
-
         uint160 start = _sqrtPrice(key);
         fundUSDC(alice, 1_000e6);
         vm.startPrank(alice);

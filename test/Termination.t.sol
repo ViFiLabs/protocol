@@ -298,14 +298,13 @@ contract TerminationTest is ForkFixture {
     /// that has to happen ONCE, after the last currency, or the books are not tight.
     function _fundedCurrency(uint256 buffer, string memory currencyName, uint256 mintIn) internal returns (bytes32 id) {
         id = _openCurrency(buffer, currencyName);
-        _seed(id); // S_G > 0, without which `_splitFee` folds beta into alpha
         _mintWithFee(id, mintIn); // and only now do Q_U and B_U carry anything
         meta.pushToHub(id, HUB_PUSH); // canon's float leg; genesis leaves H_U at zero
     }
 
-    /// @dev Genesis alone -- no Guarantor seed, no fee-bearing entry, no hub push. Split out
-    /// because one test below has to keep `W_F` with the Issuer so it can be exited through
-    /// `contraction`, and `_seed` moves it into the ssAMM.
+    /// @dev Genesis alone: no fee-bearing entry, no hub push. The Guarantor seed is part of
+    /// genesis now (D116); the tests that need `W_F` in the Issuer's hands walk it out through
+    /// `_exitGenesisBook`.
     function _openCurrency(uint256 buffer, string memory currencyName) internal returns (bytes32 id) {
         return _openCurrency(buffer, currencyName, THETA_MIN);
     }
@@ -337,11 +336,11 @@ contract TerminationTest is ForkFixture {
         );
     }
 
-    /// @dev A SECOND GUARANTOR, deposited straight through the hook the way a real one would --
-    /// `ssAMMHook.t.sol`'s `_add`, which is the same path v4's `PositionManager` takes. The Issuer
-    /// is the first Guarantor by construction (`_seed` gives it the whole genesis book), so this is
-    /// what makes a share SET rather than a single holder, which is the only shape a per-share
-    /// accumulator can be wrong in.
+    /// @dev A SECOND GUARANTOR, deposited the only way a real one can: through `VifiKeeper`, which
+    /// moves both legs onto the core and deposits them inside its lock (D115). The Issuer is the
+    /// first Guarantor by construction (`createCurrency` seeds it the whole genesis book, D116), so
+    /// this is what makes a share SET rather than a single holder, which is the only shape a
+    /// per-share accumulator can be wrong in.
     uint256 internal lastAddGas;
 
     function _addGuarantor(bytes32 id, address who, uint256 ftAmount) internal returns (uint256 minted) {
@@ -353,24 +352,10 @@ contract TerminationTest is ForkFixture {
         uint256 held = ssAMMHook(address(c.ssammKey.hooks)).shares(who);
 
         vm.startPrank(who);
-        IERC20(address(c.ft)).approve(address(c.ssammKey.hooks), ftAmount);
-        IERC20(Addresses.CNGN).approve(address(c.ssammKey.hooks), fiatAmount);
-        (uint256 a0, uint256 a1) =
-            V4Currency.unwrap(c.ssammKey.currency0) == address(c.ft) ? (ftAmount, fiatAmount) : (fiatAmount, ftAmount);
+        IERC20(address(c.ft)).approve(address(keeper), ftAmount);
+        IERC20(Addresses.CNGN).approve(address(keeper), fiatAmount);
         uint256 gasBefore = gasleft();
-        ssAMMHook(address(c.ssammKey.hooks))
-            .addLiquidity(
-                BaseCustomAccounting.AddLiquidityParams({
-                    amount0Desired: a0,
-                    amount1Desired: a1,
-                    amount0Min: 0,
-                    amount1Min: 0,
-                    deadline: block.timestamp,
-                    tickLower: 0,
-                    tickUpper: 0,
-                    userInputSalt: bytes32(0)
-                })
-            );
+        keeper.addLiquidity(id, ftAmount, fiatAmount, 1);
         lastAddGas = gasBefore - gasleft();
         vm.stopPrank();
 
@@ -386,7 +371,7 @@ contract TerminationTest is ForkFixture {
 
     /// @dev `Contraction.t.sol`'s `_expansion`: drives the mint as the bound router would, so a
     /// HOLDER ends up with vFiat in their own hands. The claim tests need that and nothing else in
-    /// this suite produces it -- `_seed` hands the Issuer's whole `W_F` to the G-book, and
+    /// this suite produces it. Genesis seeds the Issuer's whole `W_F` into the G-book, and
     /// `_mintWithFee` mints into the PARKED books, which are the protocol's own.
     function _expansion(bytes32 id, uint256 usdcIn, address to) internal returns (uint256 ftOut) {
         fundUSDC(address(router), usdcIn);
@@ -421,24 +406,6 @@ contract TerminationTest is ForkFixture {
         IERC20(address(c.ft)).approve(address(meta), exitF);
         vm.prank(address(router));
         usdcOut = meta.contraction(id, exitF, to);
-    }
-
-    /// @dev `Impairment.t.sol`'s `_seed`: the Issuer hands its whole `W_F` back through the
-    /// factory against matching rwaFiat, which mints the Guarantor's `S_G`. Needed here for one
-    /// reason -- `_splitFee` folds `beta` into `alpha` while `totalShares() == 0`, canon's own
-    /// domain guard (`:546`) -- so without it `B_U` stays empty whatever `alphaBps` says.
-    /// @dev IT DOES NOT MOVE `W_F`. The fiat leaves the Issuer for the ssAMM pool, which is
-    /// neither the vpAMM's `Y_F` nor the protocol's `Z_F`, so `W_F = S_F - Y_F - Z_F` (`:148`) is
-    /// the same number afterwards and the senior reserve the exercise leaves is unchanged.
-    function _seed(bytes32 id) internal {
-        MetaVifi.Currency memory c = meta.currency(id);
-        uint256 wF = c.ft.balanceOf(issuer);
-        fundCNGN(issuer, wF / 1e12);
-        vm.startPrank(issuer);
-        c.ft.approve(address(factory), wF);
-        IERC20(Addresses.CNGN).approve(address(factory), wF / 1e12);
-        factory.seedCurrencyStableLeg(id);
-        vm.stopPrank();
     }
 
     /// @dev The VARQ mint leg with `gamma` charged, which is what books `Q_U` and `B_U`. The
@@ -1055,8 +1022,8 @@ contract TerminationTest is ForkFixture {
         assertGt(meta.claimRent(id, issuer), 0, "and the Guarantor who was there still has it");
     }
 
-    /// @dev AND RENT SURVIVES THE POSITION (D96). A Guarantor who burns their whole book position
-    /// before claiming keeps every dollar already earned: the checkpoint CREDITS pending rather than
+    /// @dev AND RENT SURVIVES THE POSITION (D96). A Guarantor who takes their whole book position
+    /// out, through canon's cooldown and release, before claiming keeps every dollar already earned: the checkpoint CREDITS pending rather than
     /// merely re-basing the debt, so `g_i * a_B - d_i` going to zero shares does not take the rent
     /// with it. Canon makes rent status-invariant, and this is the state that tests it -- the
     /// position is gone and the claim is not.
@@ -1073,18 +1040,11 @@ contract TerminationTest is ForkFixture {
         assertGt(owed, 0, "not vacuous: the exiting Guarantor had earned rent");
 
         vm.prank(g);
-        hookOf.removeLiquidity(
-            BaseCustomAccounting.RemoveLiquidityParams({
-                liquidity: minted,
-                amount0Min: 0,
-                amount1Min: 0,
-                deadline: block.timestamp,
-                tickLower: 0,
-                tickUpper: 0,
-                userInputSalt: bytes32(0)
-            })
-        );
-        assertEq(hookOf.shares(g), 0, "the position is gone");
+        uint256 unlockAt = keeper.requestRemoveLiquidity(id, minted);
+        vm.warp(unlockAt);
+        vm.prank(g);
+        keeper.removeLiquidity(id, 0, 0);
+        assertEq(hookOf.shares(g) + hookOf.pendingShares(g), 0, "the position is gone");
 
         assertEq(meta.claimRent(id, g), owed, "the rent went with the position");
     }
@@ -1179,17 +1139,17 @@ contract TerminationTest is ForkFixture {
 
     /*  the Guarantor's in-kind claim  */
 
-    /// @notice D97 and D96 together, against a REAL core rather than the hook suite's stand-in: the
-    /// in-kind claim carries no status read, so a closed currency pays it exactly as a live one
-    /// does. Canon's own release branch sits behind `whenActive`; that gate does not transfer,
-    /// because our G-book lives in the hook rather than in the core.
+    /// @notice D97 and D117 together, against a REAL core rather than the hook suite's stand-in: once
+    /// the currency is closed, the in-kind claim pays a Guarantor's whole book at once, with no
+    /// `tau`. The core admits it only on a terminated currency, where skipping `tau` is the point;
+    /// on a live one it would be a way round the commitment lock.
     /// @dev WHAT COMES BACK IS THE CORPSE, and deliberately. The fiat leg of a terminated currency
     /// is a token whose venue is shut; the Guarantor receives it as it stands, and its worth is
     /// whatever `claimFiat` settles it at, not something this path converts or makes whole.
-    function test_claimBook_isNotStatusGatedAndPaysAfterTheClose() public {
+    function test_claimBook_paysTheWholeBookAfterTheClose() public {
         bytes32 id = _terminable();
         address g = makeAddr("bookClaimant");
-        uint256 minted = _addGuarantor(id, g, 1e24);
+        _addGuarantor(id, g, 1e24);
         _declare(id);
 
         MetaVifi.Currency memory c = meta.currency(id);
@@ -1199,10 +1159,8 @@ contract TerminationTest is ForkFixture {
         uint256 fiatBefore = IERC20(Addresses.CNGN).balanceOf(g);
 
         vm.prank(g);
-        (uint256 a0, uint256 a1) = hookOf.claimBook(minted);
+        (uint256 ftOut, uint256 fiatOut) = keeper.claimBook(id);
 
-        (uint256 ftOut, uint256 fiatOut) =
-            V4Currency.unwrap(c.ssammKey.currency0) == address(c.ft) ? (a0, a1) : (a1, a0);
         assertGt(ftOut, 0, "the fiat leg came back in kind");
         assertGt(fiatOut, 0, "and so did the stable leg");
         assertEq(IERC20(address(c.ft)).balanceOf(g) - ftBefore, ftOut, "the vFiat reached the Guarantor");
@@ -1212,8 +1170,8 @@ contract TerminationTest is ForkFixture {
 
     /// @notice THE D96 CASE THE PENDING BALANCE EXISTS FOR, driven through the named door: a
     /// Guarantor who claims their WHOLE book and only then claims rent is paid the rent their
-    /// shares earned before the burn. `claimBook` runs through `_burn`, so `_checkpointRent` banks
-    /// what those shares earned before the row moves.
+    /// shares earned before the burn. `claimBook` runs `_checkpointRent` first, so it banks what
+    /// those shares earned before the row moves.
     /// @dev Killed by: re-basing the debt without crediting pending. At zero shares
     /// `g_i * a_B - d_i` is zero at best, so the cheaper checkpoint would silently destroy the rent
     /// of everyone who takes their book before collecting -- and this is the door that makes that
@@ -1221,15 +1179,16 @@ contract TerminationTest is ForkFixture {
     function test_claimBook_leavesTheRentStandingForTheGuarantorToCollect() public {
         bytes32 id = _terminable();
         address g = makeAddr("bookThenRent");
-        uint256 minted = _addGuarantor(id, g, 1e24);
+        _addGuarantor(id, g, 1e24);
         _accrueRent(id, MINT_IN);
 
         ssAMMHook hookOf = ssAMMHook(address(meta.currency(id).ssammKey.hooks));
+        _declare(id);
         uint256 owed = hookOf.claimableRent(g);
         assertGt(owed, 0, "not vacuous: the shares had earned rent before the claim");
 
         vm.prank(g);
-        hookOf.claimBook(minted);
+        keeper.claimBook(id);
         assertEq(hookOf.shares(g), 0, "the book is gone");
 
         assertEq(hookOf.claimableRent(g), owed, "and the rent did not go with it");
@@ -1365,15 +1324,16 @@ contract TerminationTest is ForkFixture {
     /// the registry rather than about one entry: an implementation that answered by returning zero
     /// for everything would pass a single-currency version of this test.
     function test_claimFiat_leavesNavLAnsweringOnceTheLastHolderHasCollected() public {
-        // THE BOOK IS DELIBERATELY UNSEEDED HERE, which is what makes the end state reachable at
-        // all. A seeded genesis puts the Issuer's whole `W_F` inside the ssAMM, where only the
-        // Guarantor can reach it -- through `claimBook`, which is Task 6 -- so circulating fiat
-        // never falls to zero however much a holder claims. Unseeded, the Issuer holds its own `W_F`
-        // and the two of them between them hold all of it.
+        // THE ISSUER TAKES ITS BOOK FIRST, which is what makes the end state reachable at all. The
+        // seeded genesis puts the Issuer's whole `W_F` inside the ssAMM (D116), where only the
+        // Guarantor can reach it; after the close `claimBook` hands it back in kind with no `tau`
+        // (D117), and then the holder and the Issuer between them hold all the claimable fiat.
         bytes32 id = _openCurrency(ZETA_HALF, "NGN");
         address holder = makeAddr("holder");
         uint256 fiat = _expansion(id, MINT_IN, holder);
         _declare(id);
+        vm.prank(issuer);
+        keeper.claimBook(id);
 
         bytes32 live = _openCurrency(ZETA_HALF, "GHS");
         assertGt(meta.navL(), 0, "not vacuous: there is a share price before the collection");
@@ -1381,8 +1341,9 @@ contract TerminationTest is ForkFixture {
         MetaVifi.Currency memory entry = meta.currency(id);
         uint256 issuerFiat = entry.ft.balanceOf(issuer);
         // What the two of them hold is everything CLAIMABLE. The remainder is the protocol's own
-        // dust: the parked `Z_F` the touch's exercise floored, plus the wei the unwind left in the
-        // core's own balance. Nobody has a door onto it, so the collection ends there.
+        // dust: the parked `Z_F` the touch's exercise floored, the wei the unwind left in the
+        // core's own balance, and the ssAMM slice owned by the hook's `SSAMM_MINIMUM_LIQUIDITY` row at
+        // `address(0)`. Nobody has a door onto any of it, so the collection ends there.
         assertGt(entry.ft.totalSupply(), fiat + issuerFiat, "not vacuous: the protocol holds dust of its own");
         assertLt(entry.ft.totalSupply() - (fiat + issuerFiat), 1e3, "and it really is dust, not a holder");
 
@@ -1417,7 +1378,7 @@ contract TerminationTest is ForkFixture {
 
     /// @dev Canon's theta: the rwa depth an exiting holder can reach, over the claim that may come
     /// at it. Both ends measured against the fixture rather than against the contract's own
-    /// arithmetic -- an unseeded G-book is a promise of nothing, and the Issuer's genesis seed is
+    /// arithmetic -- an empty G-book is a promise of nothing, and the Issuer's genesis seed is
     /// `W_F` of rwa against `W_F` of circulating claim, which is a promise of exactly one.
     function test_theta_isTheRwaDepthOverTheCirculatingClaim() public {
         bytes32 id = _terminable();
@@ -1613,8 +1574,6 @@ contract TerminationTest is ForkFixture {
     function test_theta_theFloorIsPerCurrencyAndNotPerRegistry() public {
         bytes32 strict = _openCurrency(ZETA_HALF, "NGN", 0.08e18);
         bytes32 lax = _openCurrency(ZETA_HALF, "GHS", 0.02e18);
-        _seed(strict);
-        _seed(lax);
         assertEq(meta.thetaMinOf(strict), 0.08e18, "each currency carries its own floor");
         assertEq(meta.thetaMinOf(lax), 0.02e18, "and they are different numbers");
 
@@ -2015,7 +1974,9 @@ contract TerminationTest is ForkFixture {
     /// arithmetic -- see `test_terminate_refusesADrainedVfeThatIsAloneInTheRegistry` for the
     /// other half of the same measurement.
     function test_terminate_closesACurrencyWhoseCirculatingFiatIsAllButGone() public {
+        hookTau = 1 days; // the Issuer walks out of its genesis book first, inside the gate's `tauStale`
         bytes32 drained = _openCurrency(ZETA_HALF, "WFX");
+        _exitGenesisBook(meta, drained);
         MetaVifi.Currency memory a = meta.currency(drained);
         uint256 reserveAtGenesis = Math.mulDiv(a.ft.balanceOf(issuer), 1e18, _pR(meta, drained));
         assertGt(reserveAtGenesis, 1e22, "not vacuous: the senior reserve starts at W_F/P_R, ten thousand R");
@@ -2027,7 +1988,6 @@ contract TerminationTest is ForkFixture {
 
         // The second VFE is what lets `unmet` outgrow a drained currency's whole capacity.
         bytes32 healthy = _openCurrency(ZETA_HALF, "NGN");
-        _seed(healthy);
         _mintWithFee(healthy, MINT_IN);
         meta.deployIdle(IERC20(Addresses.USDC).balanceOf(address(meta)));
         _repriceVenue(0); // the venue is a total loss, so backing is nothing at all
@@ -2051,7 +2011,9 @@ contract TerminationTest is ForkFixture {
     /// That is canon's own boundary doing the right thing -- "P8 drains `X_R` flat" (`:406`), so
     /// `removeDepth` can raise everything termination would and the venue is not the instrument.
     function test_terminate_refusesADrainedVfeThatIsAloneInTheRegistry() public {
+        hookTau = 1 days; // the Issuer walks out of its genesis book first, inside the gate's `tauStale`
         bytes32 drained = _openCurrency(ZETA_HALF, "WFX");
+        _exitGenesisBook(meta, drained);
         MetaVifi.Currency memory a = meta.currency(drained);
         _contraction(drained, issuer, a.ft.balanceOf(issuer), issuer);
         meta.deployIdle(IERC20(Addresses.USDC).balanceOf(address(meta)));

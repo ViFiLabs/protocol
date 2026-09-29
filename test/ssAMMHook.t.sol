@@ -5,7 +5,7 @@ import {ForkFixture} from "./ForkFixture.sol";
 import {Deploy} from "script/helpers/Deploy.sol";
 import {Addresses} from "src/utils/Addresses.sol";
 import {FT} from "src/tokens/FT.sol";
-import {ssAMMHook} from "src/hooks/ssAMMHook.sol";
+import {ssAMMHook, SSAMM_MINIMUM_LIQUIDITY} from "src/hooks/ssAMMHook.sol";
 import {ssAMMMath} from "src/math/ssAMMMath.sol";
 import {BaseCustomAccounting} from "@uniswap-hooks/src/base/BaseCustomAccounting.sol";
 import {BaseCustomCurve} from "@uniswap-hooks/src/base/BaseCustomCurve.sol";
@@ -183,6 +183,20 @@ contract UnlockCallbackAttacker is IUnlockCallback {
     }
 }
 
+/// @dev The adversary on the binding boundary: a core that reports whoever deployed it as its
+/// factory, which is exactly what an attacker naming their own `core_` would hand the hook.
+contract FakeCore {
+    address public immutable factory;
+
+    constructor(address _factory) {
+        factory = _factory;
+    }
+
+    function rentIndex(bytes32) external pure returns (uint256) {
+        return 0;
+    }
+}
+
 /// @notice The ssAMM hook, built on OpenZeppelin's `BaseCustomCurve`: its permissions,
 /// its one-shot pool binding, its reserve ledger, its `S_G` share ledger and its curve.
 /// @dev A fork test because the hook is deployed against the RENTED PoolManager at
@@ -198,12 +212,13 @@ contract ssAMMHookTest is ForkFixture {
     using CurrencyLibrary for V4Currency;
 
     /// @dev EVERY HOOK IN THIS SUITE IS DRIVEN WITHOUT A CORE, so each one is bound to the
-    /// fixture's stand-in as it is deployed. The hook asks the core for the rent accumulator on
+    /// fixture's stand-in as its pool is opened. The hook asks the core for the rent accumulator on
     /// every share change (`ssAMMHook.rentDebtOf`) and refuses while it has nobody to ask; the
-    /// stand-in answers zero, which is the truth for a pool with no fee history.
-    function _deployHookFor(uint256 a) internal override returns (ssAMMHook fresh) {
-        fresh = super._deployHookFor(a);
-        _bindToRentStub(fresh);
+    /// stand-in answers zero, which is the truth for a pool with no fee history. Binding follows
+    /// the initialize because the hook admits a binding only from its pool's initializer.
+    function _open(PoolKey memory poolKey_, uint160 sqrtPriceX96) internal {
+        IPoolManager(Addresses.POOL_MANAGER).initialize(poolKey_, sqrtPriceX96);
+        _bindToRentStub(ssAMMHook(address(poolKey_.hooks)));
     }
 
     ssAMMHook internal hook;
@@ -275,7 +290,7 @@ contract ssAMMHookTest is ForkFixture {
         id = key.toId();
         // The hook binds itself here, through its own `beforeInitialize`. There is no separate
         // registration call any more -- that is what makes the pool key and the hook one thing.
-        IPoolManager(Addresses.POOL_MANAGER).initialize(key, _parityPriceX96(ftIsCurrency0));
+        _open(key, _parityPriceX96(ftIsCurrency0));
 
         ft.mint(lp, 100 * FT_LEG);
         fundCNGN(lp, 100 * FIAT_LEG);
@@ -317,10 +332,10 @@ contract ssAMMHookTest is ForkFixture {
     function test_constructor_revertsOnZeroAmplification() public {
         // Mined for the zero-A initcode specifically, so the address bits are valid and the
         // base's own validation cannot be what fires.
-        bytes memory args = abi.encode(Addresses.POOL_MANAGER, uint256(0));
+        bytes memory args = abi.encode(Addresses.POOL_MANAGER, uint256(0), SSAMM_TAU);
         (, bytes32 salt) = HookMiner.find(address(this), _ssammHookFlags(), type(ssAMMHook).creationCode, args);
         vm.expectRevert(ssAMMHook.ZeroAmplification.selector);
-        new ssAMMHook{salt: salt}(IPoolManager(Addresses.POOL_MANAGER), 0);
+        new ssAMMHook{salt: salt}(IPoolManager(Addresses.POOL_MANAGER), 0, SSAMM_TAU);
     }
 
     /// @dev The permission bits live in the address, so a hook deployed at an unmined one is
@@ -334,7 +349,7 @@ contract ssAMMHookTest is ForkFixture {
         assertTrue(uint160(unmined) & Hooks.ALL_HOOK_MASK != _ssammHookFlags(), "the next nonce is not a mined address");
 
         vm.expectRevert(abi.encodeWithSelector(Hooks.HookAddressNotValid.selector, unmined));
-        new ssAMMHook(IPoolManager(Addresses.POOL_MANAGER), SSAMM_A);
+        new ssAMMHook(IPoolManager(Addresses.POOL_MANAGER), SSAMM_A, SSAMM_TAU);
     }
 
     /// @dev Mining is the CALLER's job -- one hook per currency, mined off-chain
@@ -343,11 +358,12 @@ contract ssAMMHookTest is ForkFixture {
     /// deploy through it. This drives the REAL proxy on the fork rather than a local CREATE2, so
     /// the address the miner predicted for that deployer is the address the chain produces.
     function test_constructor_deploysThroughTheCanonicalCreate2Proxy() public {
-        (address mined, uint256 salt) = Deploy.minessAMMHook(Addresses.CREATE2_PROXY, SSAMM_A, 0);
-        assertEq(address(Deploy.ssammHookViaProxy(SSAMM_A, bytes32(salt))), mined, "at the mined address");
+        (address mined, uint256 salt) = Deploy.minessAMMHook(Addresses.CREATE2_PROXY, SSAMM_A, SSAMM_TAU, 0);
+        assertEq(address(Deploy.ssammHookViaProxy(SSAMM_A, SSAMM_TAU, bytes32(salt))), mined, "at the mined address");
         assertGt(mined.code.length, 0, "and there is really a contract there");
         assertEq(uint160(mined) & Hooks.ALL_HOOK_MASK, _ssammHookFlags(), "mined through the proxy, permissions intact");
         assertEq(ssAMMHook(mined).amplification(), SSAMM_A, "carrying the A it was mined for");
+        assertEq(ssAMMHook(mined).commitmentLock(), SSAMM_TAU, "and the tau");
         assertEq(address(ssAMMHook(mined).poolKey().hooks), address(0), "and bound to no pool yet");
     }
 
@@ -399,7 +415,7 @@ contract ssAMMHookTest is ForkFixture {
         (PoolKey memory probeKey, bool ftFirst) = _keyFor(probeHook, address(ft), address(probe), TICK_SPACING);
         probe.arm();
 
-        IPoolManager(Addresses.POOL_MANAGER).initialize(probeKey, _parityPriceX96(ftFirst));
+        _open(probeKey, _parityPriceX96(ftFirst));
 
         (uint256 s0, uint256 s1) = probeHook.wadScales();
         (uint256 expected0, uint256 expected1) = ftFirst ? (uint256(1), uint256(1e12)) : (uint256(1e12), 1);
@@ -413,9 +429,7 @@ contract ssAMMHookTest is ForkFixture {
         (uint256 a0, uint256 a1) = ftFirst ? (FT_LEG, FIAT_LEG) : (FIAT_LEG, FT_LEG);
         uint256 minted = _add(probeHook, lp, address(0), a0, a1);
 
-        assertEq(
-            minted, FIRST_DEPOSIT_SHARES - hook.MINIMUM_LIQUIDITY(), "the probe's 6 decimals were read and applied"
-        );
+        assertEq(minted, FIRST_DEPOSIT_SHARES - SSAMM_MINIMUM_LIQUIDITY, "the probe's 6 decimals were read and applied");
     }
 
     /// @dev A leg wider than WAD has no `10 ** (18 - decimals)`, and the subtraction would
@@ -448,12 +462,12 @@ contract ssAMMHookTest is ForkFixture {
         (uint256 a0, uint256 a1) = _legs(FT_LEG, FIAT_LEG);
         uint256 minted = _add(hook, lp, address(0), a0, a1);
 
-        // MINIMUM_LIQUIDITY (1000 wei of shares) is locked out of the first deposit, so
+        // SSAMM_MINIMUM_LIQUIDITY (1000 wei of shares) is locked out of the first deposit, so
         // the depositor is credited D minus that lock rather than the whole of D.
-        assertEq(minted, FIRST_DEPOSIT_SHARES - hook.MINIMUM_LIQUIDITY(), "shares == D - MINIMUM_LIQUIDITY");
+        assertEq(minted, FIRST_DEPOSIT_SHARES - SSAMM_MINIMUM_LIQUIDITY, "shares == D - SSAMM_MINIMUM_LIQUIDITY");
         assertEq(hook.totalShares(), FIRST_DEPOSIT_SHARES, "the whole supply, lock included, is D");
-        assertEq(hook.shares(lp), FIRST_DEPOSIT_SHARES - hook.MINIMUM_LIQUIDITY(), "credited to the depositor");
-        assertEq(hook.shares(address(0)), hook.MINIMUM_LIQUIDITY(), "the lock sits on the zero address");
+        assertEq(hook.shares(lp), FIRST_DEPOSIT_SHARES - SSAMM_MINIMUM_LIQUIDITY, "credited to the depositor");
+        assertEq(hook.shares(address(0)), SSAMM_MINIMUM_LIQUIDITY, "the lock sits on the zero address");
 
         (uint256 r0, uint256 r1) = hook.reserves();
         assertEq(r0, a0, "reserve0 in TOKEN units");
@@ -484,7 +498,7 @@ contract ssAMMHookTest is ForkFixture {
         assertEq(hook.shares(issuer), FIRST_DEPOSIT_SHARES + FIRST_DEPOSIT_SHARES / 2, "the depositor's running total");
         // lp made the first deposit, so its own balance is D minus the lock, not the
         // whole of D -- the later deposits above are unaffected by that lock either way.
-        assertEq(hook.shares(lp), FIRST_DEPOSIT_SHARES - hook.MINIMUM_LIQUIDITY(), "and nobody else's balance moved");
+        assertEq(hook.shares(lp), FIRST_DEPOSIT_SHARES - SSAMM_MINIMUM_LIQUIDITY, "and nobody else's balance moved");
     }
 
     /// @dev The discriminator between "pro-rata on D" and "pro-rata on the sum of the legs".
@@ -524,7 +538,7 @@ contract ssAMMHookTest is ForkFixture {
 
         assertEq(
             minted,
-            FIRST_DEPOSIT_SHARES - hook.MINIMUM_LIQUIDITY(),
+            FIRST_DEPOSIT_SHARES - SSAMM_MINIMUM_LIQUIDITY,
             "the same balanced pair mints the same D-less-the-lock either way up"
         );
         (uint256 r0, uint256 r1) = mirrorHook.reserves();
@@ -533,9 +547,9 @@ contract ssAMMHookTest is ForkFixture {
         assertEq(PoolId.unwrap(mirrorKey.toId()), PoolId.unwrap(mirrorHook.poolKey().toId()), "on its own hook");
     }
 
-    /// @dev `S_G` has to be able to reach the Issuer. `seedCurrencyStableLeg` pulls the Issuer's `W_F`
-    /// into the factory and deposits it, so the factory is the payer and the Issuer must be
-    /// the holder -- with no recipient the claim would strand on the factory, and the hook has
+    /// @dev `S_G` has to be able to reach the owner. The core always pays (D115); at genesis it
+    /// deposits the `W_F` it kept for the Issuer (D116). So the payer and the holder differ on
+    /// every deposit, and with no recipient the claim would strand on the core, and the hook has
     /// no transfer and no admin move to rescue it with.
     /// @dev The recipient rides in `userInputSalt`, which `BaseCustomCurve` itself never reads.
     function test_addLiquidity_creditsTheNamedRecipientNotThePayer() public {
@@ -546,11 +560,9 @@ contract ssAMMHookTest is ForkFixture {
         uint256 minted = _add(hook, lp, issuer, a0, a1);
 
         assertEq(
-            minted, FIRST_DEPOSIT_SHARES - hook.MINIMUM_LIQUIDITY(), "D minus the MINIMUM_LIQUIDITY lock is minted"
+            minted, FIRST_DEPOSIT_SHARES - SSAMM_MINIMUM_LIQUIDITY, "D minus the SSAMM_MINIMUM_LIQUIDITY lock is minted"
         );
-        assertEq(
-            hook.shares(issuer), FIRST_DEPOSIT_SHARES - hook.MINIMUM_LIQUIDITY(), "credited to the named recipient"
-        );
+        assertEq(hook.shares(issuer), FIRST_DEPOSIT_SHARES - SSAMM_MINIMUM_LIQUIDITY, "credited to the named recipient");
         assertEq(hook.shares(lp), 0, "and not to the payer");
         assertEq(hook.totalShares(), FIRST_DEPOSIT_SHARES, "supply, lock included, is unaffected by who holds it");
 
@@ -567,53 +579,90 @@ contract ssAMMHookTest is ForkFixture {
         (uint256 a0, uint256 a1) = _legs(FT_LEG, FIAT_LEG);
         bytes32 dirty = bytes32(uint256(1 << 160) | uint256(uint160(issuer)));
 
-        BaseCustomAccounting.AddLiquidityParams memory p = _addParams(a0, a1, address(0));
+        BaseCustomAccounting.AddLiquidityParams memory p = _addParams(a0, a1, lp);
         p.userInputSalt = dirty;
 
-        vm.prank(lp);
         vm.expectRevert(abi.encodeWithSelector(ssAMMHook.ShareRecipientNotAnAddress.selector, dirty));
-        hook.addLiquidity(p);
+        _viaCore(hook, abi.encodeCall(hook.addLiquidity, (p)));
+    }
+
+    /// @dev The owner is never the caller, which is always the core (D115), so a zero salt names
+    /// nobody and is refused rather than crediting the core.
+    function test_addLiquidity_revertsOnAZeroSalt() public {
+        (uint256 a0, uint256 a1) = _legs(FT_LEG, FIAT_LEG);
+        BaseCustomAccounting.AddLiquidityParams memory p = _addParams(a0, a1, lp);
+        p.userInputSalt = bytes32(0);
+
+        vm.expectRevert(abi.encodeWithSelector(ssAMMHook.ShareRecipientNotAnAddress.selector, bytes32(0)));
+        _viaCore(hook, abi.encodeCall(hook.addLiquidity, (p)));
     }
 
     function test_addLiquidity_revertsOnAZeroLeg() public {
         (uint256 a0, uint256 a1) = _legs(FT_LEG, FIAT_LEG);
 
-        vm.prank(lp);
         vm.expectRevert(ssAMMHook.NoLiquidityToAdd.selector);
-        hook.addLiquidity(_addParams(0, a1, address(0)));
+        _viaCore(hook, abi.encodeCall(hook.addLiquidity, (_addParams(0, a1, lp))));
 
-        vm.prank(lp);
         vm.expectRevert(ssAMMHook.NoLiquidityToAdd.selector);
-        hook.addLiquidity(_addParams(a0, 0, address(0)));
+        _viaCore(hook, abi.encodeCall(hook.addLiquidity, (_addParams(a0, 0, lp))));
     }
 
-    /// @dev A mined but unbound hook has a zero `PoolKey`, so the slot0 it reads is a pool
-    /// that cannot exist -- `currency0 == currency1` is refused by v4's own `initialize`. The
-    /// base names that rather than depositing into nothing.
+    /// @dev Binding is anchored to the address that initialized the hook's pool, recorded by the
+    /// hook's own `beforeInitialize`, and never to anything the caller names. A stranger with a
+    /// fake core that reports the stranger as its factory cannot bind (`NotInitializer`); the
+    /// initializer can, once (`AlreadyBound` after).
+    function test_bindCurrency_admitsOnlyThePoolsInitializer() public {
+        ssAMMHook fresh = _deployHookFor(SSAMM_A);
+        (PoolKey memory freshKey, bool ftFirst) = _keyFor(fresh, address(ft), Addresses.CNGN, TICK_SPACING);
+        IPoolManager(Addresses.POOL_MANAGER).initialize(freshKey, _parityPriceX96(ftFirst));
+        assertEq(fresh.initializer(), address(this), "the pool's initializer is recorded");
+
+        address stranger = makeAddr("stranger");
+        FakeCore fake = new FakeCore(stranger);
+        vm.prank(stranger);
+        vm.expectRevert(ssAMMHook.NotInitializer.selector);
+        fresh.bindCurrency(address(fake), bytes32(0));
+        assertEq(fresh.core(), address(0), "the stranger bound nothing");
+
+        fresh.bindCurrency(address(rentStub), bytes32(0));
+        assertEq(fresh.core(), address(rentStub), "the initializer binds");
+
+        vm.expectRevert(ssAMMHook.AlreadyBound.selector);
+        fresh.bindCurrency(address(rentStub), bytes32(0));
+    }
+
+    /// @dev A mined hook whose pool nobody has opened has no initializer, so nobody can bind it.
+    function test_bindCurrency_refusesAHookWhosePoolIsNotOpen() public {
+        ssAMMHook unopened = _deployHookFor(SSAMM_A);
+        vm.expectRevert(ssAMMHook.NotInitializer.selector);
+        unopened.bindCurrency(address(rentStub), bytes32(0));
+    }
+
+    /// @dev A hook no core has bound has a zero `core`, and no caller is the zero address, so it
+    /// refuses every share change before it could skip a rent checkpoint it has nobody to ask for.
     function test_addLiquidity_revertsOnAnUnboundHook() public {
         ssAMMHook unbound = _deployHookFor(SSAMM_A);
         (uint256 a0, uint256 a1) = _legs(FT_LEG, FIAT_LEG);
 
         vm.prank(lp);
-        vm.expectRevert(BaseCustomAccounting.PoolNotInitialized.selector);
-        unbound.addLiquidity(_addParams(a0, a1, address(0)));
+        vm.expectRevert(ssAMMHook.NotCore.selector);
+        unbound.addLiquidity(_addParams(a0, a1, lp));
     }
 
     /// @dev The deadline is the base's, and it is the one liquidity parameter this hook does
     /// not otherwise exercise -- so it is asserted rather than assumed to be wired.
     function test_addLiquidity_revertsPastTheDeadline() public {
         (uint256 a0, uint256 a1) = _legs(FT_LEG, FIAT_LEG);
-        BaseCustomAccounting.AddLiquidityParams memory p = _addParams(a0, a1, address(0));
+        BaseCustomAccounting.AddLiquidityParams memory p = _addParams(a0, a1, lp);
         p.deadline = block.timestamp - 1;
 
-        vm.prank(lp);
         vm.expectRevert(BaseCustomAccounting.ExpiredPastDeadline.selector);
-        hook.addLiquidity(p);
+        _viaCore(hook, abi.encodeCall(hook.addLiquidity, (p)));
     }
 
-    /*  the MINIMUM_LIQUIDITY lock  */
+    /*  the SSAMM_MINIMUM_LIQUIDITY lock  */
 
-    /// @notice `MINIMUM_LIQUIDITY` is burned to `address(0)` on the pool's first
+    /// @notice `SSAMM_MINIMUM_LIQUIDITY` is burned to `address(0)` on the pool's first
     /// deposit. Three properties in one test: the depositor is short exactly the lock, the
     /// lock sits INSIDE `totalShares` rather than being an extra mint nobody paid for, and
     /// the lock is not attributable to any address that could ever call `removeLiquidity` --
@@ -622,7 +671,7 @@ contract ssAMMHookTest is ForkFixture {
         (uint256 a0, uint256 a1) = _legs(FT_LEG, FIAT_LEG);
         uint256 minted = _add(hook, lp, address(0), a0, a1);
 
-        uint256 lock = hook.MINIMUM_LIQUIDITY();
+        uint256 lock = SSAMM_MINIMUM_LIQUIDITY;
         assertEq(minted, FIRST_DEPOSIT_SHARES - lock, "the depositor is short exactly the lock");
         assertEq(hook.totalShares(), FIRST_DEPOSIT_SHARES, "the lock sits inside totalShares, not on top of it");
         assertEq(hook.shares(lp), minted, "credited to the depositor, lock excluded");
@@ -630,46 +679,40 @@ contract ssAMMHookTest is ForkFixture {
 
         // Not attributable to any WITHDRAWABLE holder: lp can withdraw at most what it was
         // credited, never the pool's whole totalShares.
-        vm.prank(lp);
         vm.expectRevert(ssAMMHook.InsufficientShares.selector);
-        hook.removeLiquidity(_removeParams(minted + 1));
+        _viaCore(hook, abi.encodeCall(hook.requestRemoveLiquidity, (lp, minted + 1)));
     }
 
     /// @dev The fixture's own pool can never reach this refusal: its fiat leg is 6 dp, so
     /// even a 1-wei deposit on it alone is already `1e12` WAD -- three orders above
-    /// `MINIMUM_LIQUIDITY`. A pool where BOTH legs are 18 dp is what makes `dAfter` small
+    /// `SSAMM_MINIMUM_LIQUIDITY`. A pool where BOTH legs are 18 dp is what makes `dAfter` small
     /// enough to land at or under the lock, so this opens a fresh one on its own hook.
     function test_addLiquidity_refusesAFirstDepositUnderTheMinimum() public {
         ssAMMHook tinyHook = _deployHookFor(SSAMM_A);
         FT counterLeg = new FT("Counter", "CTR", address(this));
         (PoolKey memory tinyKey,) = _keyFor(tinyHook, address(ft), address(counterLeg), TICK_SPACING);
         // Both legs 18 dp, so 1:1 by value IS 1:1 by raw units -- parity is exactly Q96.
-        IPoolManager(Addresses.POOL_MANAGER).initialize(tinyKey, uint160(uint256(1) << 96));
+        _open(tinyKey, uint160(uint256(1) << 96));
 
-        counterLeg.mint(lp, 500);
-        _approve(tinyHook, lp, address(ft));
-        vm.prank(lp);
-        IERC20(address(counterLeg)).approve(address(tinyHook), type(uint256).max);
         // Balanced reserves make D exactly the WAD sum of the two legs (the fixture's own
-        // closed form, see `_getAmountIn`'s NatSpec): 500 + 500 == MINIMUM_LIQUIDITY exactly,
-        // which pins the `<=` in the guard rather than only its strictly-below neighbour.
-        vm.prank(lp);
+        // closed form, see `_getAmountIn`'s NatSpec): 500 + 500 == SSAMM_MINIMUM_LIQUIDITY exactly,
+        // which pins the `<=` in the guard rather than only its strictly-below neighbour. The
+        // refusal is in the quote, before either leg is pulled, so nothing needs funding.
         vm.expectRevert(ssAMMHook.InsufficientInitialLiquidity.selector);
-        tinyHook.addLiquidity(_addParams(500, 500, address(0)));
+        _viaCore(tinyHook, abi.encodeCall(tinyHook.addLiquidity, (_addParams(500, 500, lp))));
     }
 
     /// @notice The property the lock exists for: once every withdrawable holder has burned
     /// everything they hold, `totalShares` does not fall to zero -- it stops at
-    /// `MINIMUM_LIQUIDITY`, forever, so the pool can never be re-entered through the
+    /// `SSAMM_MINIMUM_LIQUIDITY`, forever, so the pool can never be re-entered through the
     /// `supply == 0` branch as though it had never been funded.
     function test_removeLiquidity_cannotDrainTheLockedShares() public {
         uint256 minted = _deposit(lp, FT_LEG, FIAT_LEG);
-        uint256 lock = hook.MINIMUM_LIQUIDITY();
+        uint256 lock = SSAMM_MINIMUM_LIQUIDITY;
         assertEq(hook.totalShares(), FIRST_DEPOSIT_SHARES, "totalShares includes the lock");
 
-        // lp holds everything EXCEPT the lock -- burn all of it.
-        vm.prank(lp);
-        hook.removeLiquidity(_removeParams(minted));
+        // lp holds everything EXCEPT the lock: withdraw all of it, through the cooldown.
+        _withdraw(hook, lp, minted);
 
         assertEq(hook.totalShares(), lock, "the lock survives every withdrawable holder burning their shares");
         assertEq(hook.shares(lp), 0, "lp is left with nothing withdrawable");
@@ -694,9 +737,7 @@ contract ssAMMHookTest is ForkFixture {
         uint256 ftBefore = ft.balanceOf(lp);
         uint256 fiatBefore = IERC20(Addresses.CNGN).balanceOf(lp);
 
-        vm.prank(lp);
-        BalanceDelta delta = hook.removeLiquidity(_removeParams(FIRST_DEPOSIT_SHARES / 2));
-        (uint256 out0, uint256 out1) = (uint256(uint128(delta.amount0())), uint256(uint128(delta.amount1())));
+        (uint256 out0, uint256 out1) = _withdraw(hook, lp, FIRST_DEPOSIT_SHARES / 2);
 
         (uint256 expected0, uint256 expected1) = _legs(FT_LEG / 2, FIAT_LEG / 2);
         assertEq(out0, expected0, "half of reserve0 came back");
@@ -710,30 +751,52 @@ contract ssAMMHookTest is ForkFixture {
         assertEq(r1, expected1, "reserve1 halved");
         assertEq(hook.totalShares(), FIRST_DEPOSIT_SHARES / 2, "supply halved");
         // lp's own row started at D minus the lock, not the whole of D, so it lands
-        // MINIMUM_LIQUIDITY below the halved totalShares figure -- the lock never left
+        // SSAMM_MINIMUM_LIQUIDITY below the halved totalShares figure -- the lock never left
         // address(0), which is exactly the property the lock exists for.
         assertEq(
-            hook.shares(lp), FIRST_DEPOSIT_SHARES / 2 - hook.MINIMUM_LIQUIDITY(), "and so did the holder's ledger row"
+            hook.shares(lp), FIRST_DEPOSIT_SHARES / 2 - SSAMM_MINIMUM_LIQUIDITY, "and so did the holder's ledger row"
         );
 
         assertEq(_claims(hook, key.currency0), expected0, "the paid-out claim was burnt");
         assertEq(_claims(hook, key.currency1), expected1, "on both legs");
     }
 
-    function test_removeLiquidity_revertsOnMoreSharesThanHeld() public {
+    function test_requestRemoveLiquidity_revertsOnMoreSharesThanHeld() public {
         _deposit(lp, FT_LEG, FIAT_LEG);
 
-        vm.prank(issuer);
         vm.expectRevert(ssAMMHook.InsufficientShares.selector);
-        hook.removeLiquidity(_removeParams(1));
+        _viaCore(hook, abi.encodeCall(hook.requestRemoveLiquidity, (issuer, 1)));
 
-        vm.prank(lp);
         vm.expectRevert(ssAMMHook.InsufficientShares.selector);
-        hook.removeLiquidity(_removeParams(FIRST_DEPOSIT_SHARES + 1));
+        _viaCore(hook, abi.encodeCall(hook.requestRemoveLiquidity, (lp, FIRST_DEPOSIT_SHARES + 1)));
 
-        vm.prank(lp);
         vm.expectRevert(ssAMMHook.InsufficientShares.selector);
-        hook.removeLiquidity(_removeParams(0));
+        _viaCore(hook, abi.encodeCall(hook.requestRemoveLiquidity, (lp, 0)));
+    }
+
+    /// @dev A release with nothing pending has nothing to pay, whoever asks.
+    function test_removeLiquidity_revertsWithNothingPending() public {
+        _deposit(lp, FT_LEG, FIAT_LEG);
+
+        vm.expectRevert(ssAMMHook.InsufficientShares.selector);
+        _viaCore(hook, abi.encodeCall(hook.removeLiquidity, (_removeParams(lp))));
+    }
+
+    /// @dev The release waits out `tau` to the second: one second short is refused by name with the
+    /// unlock time, and the unlock time itself pays.
+    function test_removeLiquidity_waitsOutTheCommitmentLock() public {
+        uint256 minted = _deposit(lp, FT_LEG, FIAT_LEG);
+        bytes memory ret = _viaCore(hook, abi.encodeCall(hook.requestRemoveLiquidity, (lp, minted)));
+        uint256 unlockAt = abi.decode(ret, (uint256));
+        assertEq(unlockAt, block.timestamp + SSAMM_TAU, "tau is the hook's own immutable");
+
+        vm.warp(unlockAt - 1);
+        vm.expectRevert(abi.encodeWithSelector(ssAMMHook.CommitmentLocked.selector, unlockAt));
+        _viaCore(hook, abi.encodeCall(hook.removeLiquidity, (_removeParams(lp))));
+
+        vm.warp(unlockAt);
+        _viaCore(hook, abi.encodeCall(hook.removeLiquidity, (_removeParams(lp))));
+        assertEq(hook.pendingShares(lp), 0, "paid at the unlock time itself");
     }
 
     /*  the Guarantor's named claim  */
@@ -751,8 +814,7 @@ contract ssAMMHookTest is ForkFixture {
         uint256 ftBefore = ft.balanceOf(lp);
         uint256 fiatBefore = IERC20(Addresses.CNGN).balanceOf(lp);
 
-        vm.prank(lp);
-        (uint256 a0, uint256 a1) = hook.claimBook(minted);
+        (uint256 a0, uint256 a1) = abi.decode(_viaCore(hook, abi.encodeCall(hook.claimBook, (lp))), (uint256, uint256));
 
         assertEq(a0, Math.mulDiv(r0, minted, total), "leg0 is the pro-rata slice of reserve0");
         assertEq(a1, Math.mulDiv(r1, minted, total), "and leg1 the slice of reserve1");
@@ -762,34 +824,35 @@ contract ssAMMHookTest is ForkFixture {
         assertEq(IERC20(Addresses.CNGN).balanceOf(lp) - fiatBefore, fiatOut, "and so did the fiat leg");
 
         assertEq(hook.shares(lp), 0, "the position is gone");
-        assertEq(hook.totalShares(), hook.MINIMUM_LIQUIDITY(), "and the lock is what is left standing");
+        assertEq(hook.totalShares(), SSAMM_MINIMUM_LIQUIDITY, "and the lock is what is left standing");
     }
 
-    /// @notice D97 stated as an assertion: `claimBook` is a NAME over a path that already works,
-    /// not a new power. Two holders with identical rows, one leaving through the base's
-    /// `removeLiquidity` and one through `claimBook`, collect the same two legs.
+    /// @notice D97 stated as an assertion: `claimBook` pays what the release pays, without `tau`.
+    /// Two holders with identical rows, one leaving through the cooldown and release and one
+    /// through `claimBook`, collect the same two legs.
     /// @dev THE TOLERANCE IS ONE WEI AND IT HAS A DIRECTION. A pro-rata burn leaves
     /// reserves-per-share unchanged in exact arithmetic, so the second claimant should receive
     /// exactly what the first did; the floor on the first burn leaves its residue with the pool,
     /// which can only make the second claim richer by a wei, never poorer. Going second is never
     /// punished, which is the property worth pinning.
     function test_claimBook_isTheSameClaimAsTheRemovalPath() public {
-        _deposit(lp, FT_LEG, FIAT_LEG);
+        // A third depositor opens the pool and carries the lock, so the two compared rows are both
+        // the whole pro-rata `D` of equal deposits, and equal.
+        address opener = makeAddr("opener");
+        ft.mint(opener, FT_LEG);
+        fundCNGN(opener, FIAT_LEG);
+        _deposit(opener, FT_LEG, FIAT_LEG);
         (uint256 a0, uint256 a1) = _legs(FT_LEG, FIAT_LEG);
+        _add(hook, lp, address(0), a0, a1);
         _add(hook, issuer, address(0), a0, a1);
 
-        // The first depositor's row is the one both burns are sized to: it is `D` minus the lock,
-        // where the second depositor's is the whole pro-rata `D`, so it is the smaller of the two.
         uint256 row = hook.shares(lp);
         assertGt(row, 0, "not vacuous: there is a row to burn");
-        assertGe(hook.shares(issuer), row, "and the second holder can match it");
+        assertEq(hook.shares(issuer), row, "and the second holder matches it");
 
-        vm.prank(lp);
-        BalanceDelta delta = hook.removeLiquidity(_removeParams(row));
-        (uint256 base0, uint256 base1) = (uint256(uint128(delta.amount0())), uint256(uint128(delta.amount1())));
-
-        vm.prank(issuer);
-        (uint256 named0, uint256 named1) = hook.claimBook(row);
+        (uint256 base0, uint256 base1) = _withdraw(hook, lp, row);
+        (uint256 named0, uint256 named1) =
+            abi.decode(_viaCore(hook, abi.encodeCall(hook.claimBook, (issuer))), (uint256, uint256));
 
         assertApproxEqAbs(named0, base0, 1, "the named door pays leg0 what the base door pays");
         assertApproxEqAbs(named1, base1, 1, "and the same on leg1");
@@ -797,22 +860,30 @@ contract ssAMMHookTest is ForkFixture {
         assertGe(named1, base1, "on both legs");
     }
 
-    /// @dev The same refusal the base path gives, for the same reason: the claim is bounded by the
-    /// caller's OWN row, so the lock at `address(0)` and everyone else's shares are out of reach.
-    function test_claimBook_refusesWhatTheCallerDoesNotHold() public {
+    /// @dev The claim is bounded by the owner's OWN rows, so an owner with none has nothing to
+    /// claim and the lock at `address(0)` and everyone else's shares are out of reach.
+    function test_claimBook_refusesAnOwnerWithNothing() public {
+        _deposit(lp, FT_LEG, FIAT_LEG);
+
+        vm.expectRevert(ssAMMHook.InsufficientShares.selector);
+        _viaCore(hook, abi.encodeCall(hook.claimBook, (issuer)));
+    }
+
+    /// @dev `claimBook` takes active and pending together, with no `tau` (D117): the core admits it
+    /// only after termination, which is what keeps it from being a way round the lock.
+    function test_claimBook_takesActiveAndPendingWithNoTau() public {
         uint256 minted = _deposit(lp, FT_LEG, FIAT_LEG);
+        _viaCore(hook, abi.encodeCall(hook.requestRemoveLiquidity, (lp, minted / 2)));
+        (uint256 r0, uint256 r1) = hook.reserves();
+        uint256 supply = hook.totalShares() + hook.totalPending();
 
-        vm.prank(issuer);
-        vm.expectRevert(ssAMMHook.InsufficientShares.selector);
-        hook.claimBook(1);
+        (uint256 a0, uint256 a1) = abi.decode(_viaCore(hook, abi.encodeCall(hook.claimBook, (lp))), (uint256, uint256));
 
-        vm.prank(lp);
-        vm.expectRevert(ssAMMHook.InsufficientShares.selector);
-        hook.claimBook(minted + 1);
-
-        vm.prank(lp);
-        vm.expectRevert(ssAMMHook.InsufficientShares.selector);
-        hook.claimBook(0);
+        assertEq(a0, Math.mulDiv(r0, minted, supply), "both rows, leg0, before tau");
+        assertEq(a1, Math.mulDiv(r1, minted, supply), "and leg1");
+        assertEq(hook.shares(lp) + hook.pendingShares(lp), 0, "both rows cleared");
+        assertEq(hook.totalPending(), 0, "and the pending class");
+        assertEq(hook.unlockAt(lp), 0, "and the clock");
     }
 
     /*  swaps  */
@@ -976,7 +1047,7 @@ contract ssAMMHookTest is ForkFixture {
     function test_swap_readsThisPoolsAmplification() public {
         ssAMMHook lowHook = _deployHookFor(SSAMM_A_LOW);
         (PoolKey memory lowKey, bool lowFtIsCurrency0) = _keyFor(lowHook, address(ft), Addresses.CNGN, TICK_SPACING);
-        IPoolManager(Addresses.POOL_MANAGER).initialize(lowKey, _parityPriceX96(lowFtIsCurrency0));
+        _open(lowKey, _parityPriceX96(lowFtIsCurrency0));
         _approve(lowHook, issuer, address(ft));
 
         _deposit(lp, FT_LEG, FIAT_LEG);
@@ -1096,7 +1167,7 @@ contract ssAMMHookTest is ForkFixture {
         ssAMMHook skewedHook = _deployHookFor(1);
         (PoolKey memory skewed, bool skewedFtIsCurrency0) =
             _keyFor(skewedHook, address(ft), Addresses.CNGN, TICK_SPACING);
-        IPoolManager(Addresses.POOL_MANAGER).initialize(skewed, _parityPriceX96(skewedFtIsCurrency0));
+        _open(skewed, _parityPriceX96(skewedFtIsCurrency0));
         _approve(skewedHook, lp, address(ft));
 
         uint256 ftReserve = 899_516000000000000000;
@@ -1185,10 +1256,11 @@ contract ssAMMHookTest is ForkFixture {
         hook.beforeSwap(address(this), key, swap, "");
     }
 
-    /// @dev `unlockCallback` is where the reserves are actually moved, so it is the callback
-    /// with something to steal: the payload below is a well-formed withdrawal that pays the
-    /// caller out of the hook's claims. The guard is the only thing refusing it.
-    function test_unlockCallback_refusesAWithdrawalPayloadFromAnyoneButThePoolManager() public {
+    /// @dev `BaseCustomCurve.unlockCallback` is where the base moves reserves, so it is the
+    /// callback with something to steal: the payload below is a well-formed withdrawal that pays
+    /// the caller out of the hook's claims. This hook never unlocks (D115), so its callback refuses
+    /// every payload from every caller, the PoolManager included.
+    function test_unlockCallback_refusesAWithdrawalPayloadFromAnyone() public {
         _deposit(lp, FT_LEG, FIAT_LEG);
         (uint256 a0, uint256 a1) = _legs(FT_LEG, FIAT_LEG);
 
@@ -1201,8 +1273,8 @@ contract ssAMMHookTest is ForkFixture {
 
         // The attacker holds the lock, so the reserves really are spendable here and the
         // payload really would settle: burn the hook's claims, take the pair, net to zero
-        // deltas. `NotPoolManager` is what stands between it and the whole pool.
-        vm.expectRevert(BaseHook.NotPoolManager.selector);
+        // deltas. `NoUnlock` is what stands between it and the whole pool.
+        vm.expectRevert(ssAMMHook.NoUnlock.selector);
         attacker.steal(payload);
 
         assertEq(ft.balanceOf(address(attacker)), 0, "no FT left the hook");
@@ -1275,7 +1347,7 @@ contract ssAMMHookTest is ForkFixture {
 
         mirrorHook = _deployHookFor(SSAMM_A);
         (mirrorKey,) = _keyFor(mirrorHook, address(mirror), Addresses.CNGN, TICK_SPACING);
-        IPoolManager(Addresses.POOL_MANAGER).initialize(mirrorKey, _parityPriceX96(mirrorFtIsCurrency0));
+        _open(mirrorKey, _parityPriceX96(mirrorFtIsCurrency0));
     }
 
     /// @dev A quantity given as (FT, fiat) mapped onto the fixture pool's currency order.
@@ -1300,8 +1372,7 @@ contract ssAMMHookTest is ForkFixture {
         vm.stopPrank();
     }
 
-    /// @dev The base's `AddLiquidityParams`, with `S_G`'s recipient in `userInputSalt`. A
-    /// zero `to` leaves the salt zero, which the hook reads as "credit the caller".
+    /// @dev The base's `AddLiquidityParams`, with `S_G`'s owner in `userInputSalt`.
     function _addParams(uint256 a0, uint256 a1, address to)
         internal
         view
@@ -1319,20 +1390,34 @@ contract ssAMMHookTest is ForkFixture {
         });
     }
 
-    function _removeParams(uint256 liquidity)
-        internal
-        view
-        returns (BaseCustomAccounting.RemoveLiquidityParams memory)
-    {
+    /// @dev The release's params: the owner in `userInputSalt`. `liquidity` is not read, since a
+    /// release pays the owner's whole pending row.
+    function _removeParams(address owner) internal view returns (BaseCustomAccounting.RemoveLiquidityParams memory) {
         return BaseCustomAccounting.RemoveLiquidityParams({
-            liquidity: liquidity,
+            liquidity: 0,
             amount0Min: 0,
             amount1Min: 0,
             deadline: block.timestamp,
             tickLower: 0,
             tickUpper: 0,
-            userInputSalt: bytes32(0)
+            userInputSalt: bytes32(uint256(uint160(owner)))
         });
+    }
+
+    /// @dev A call into a hook from its stand-in core, inside a lock the stand-in opens: the only
+    /// caller and the only context the hook's liquidity doors admit (D115).
+    function _viaCore(ssAMMHook h, bytes memory data) internal returns (bytes memory) {
+        return rentStub.run(address(h), data);
+    }
+
+    /// @dev Canon's two-step exit for `who`: cooldown, wait out `tau`, release. Returns the pair
+    /// the release paid, in key order.
+    function _withdraw(ssAMMHook h, address who, uint256 sharesOut) internal returns (uint256 out0, uint256 out1) {
+        _viaCore(h, abi.encodeCall(h.requestRemoveLiquidity, (who, sharesOut)));
+        vm.warp(h.unlockAt(who));
+        BalanceDelta delta =
+            abi.decode(_viaCore(h, abi.encodeCall(h.removeLiquidity, (_removeParams(who)))), (BalanceDelta));
+        (out0, out1) = (uint256(uint128(delta.amount0())), uint256(uint128(delta.amount1())));
     }
 
     function _tickParams(int256 liquidityDelta) internal pure returns (ModifyLiquidityParams memory) {
@@ -1343,12 +1428,21 @@ contract ssAMMHookTest is ForkFixture {
 
     /// @dev A deposit through the base's own `addLiquidity`, which returns a `BalanceDelta`
     /// rather than a share count -- so the mint is MEASURED off the ledger rather than taken
-    /// from the call. `to == address(0)` credits the payer.
+    /// from the call. The payer moves both legs onto the stand-in core, which approves the hook
+    /// for them and deposits from inside its lock, as `MetaVifi` does. `to == address(0)`
+    /// credits the payer.
     function _add(ssAMMHook h, address payer, address to, uint256 a0, uint256 a1) internal returns (uint256 minted) {
         address credited = to == address(0) ? payer : to;
         uint256 held = h.shares(credited);
-        vm.prank(payer);
-        h.addLiquidity(_addParams(a0, a1, to));
+        PoolKey memory k = h.poolKey();
+        (address t0, address t1) = (V4Currency.unwrap(k.currency0), V4Currency.unwrap(k.currency1));
+        vm.startPrank(payer);
+        IERC20(t0).transfer(address(rentStub), a0);
+        IERC20(t1).transfer(address(rentStub), a1);
+        vm.stopPrank();
+        rentStub.approve(t0, address(h), a0);
+        rentStub.approve(t1, address(h), a1);
+        _viaCore(h, abi.encodeCall(h.addLiquidity, (_addParams(a0, a1, credited))));
         return h.shares(credited) - held;
     }
 

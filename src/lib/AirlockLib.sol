@@ -27,13 +27,13 @@ import {MetaVifi, USDC_TO_WAD} from "src/MetaVifi.sol";
 /// `docs/extraction-spike.md` for the measurement of every candidate seam.
 /// @dev THE DEPTH LEG IS WHERE THE BYTES ARE, AND THE REASON IS `_priceFrame`. The three vpAMM
 /// passages were three of its four callers; with them gone its only remaining consumer on
-/// `MetaVifi` is `_positionAmounts`, and `via_ir` folds the pair -- so the leg removes more than
+/// `MetaVifi` is `_reserves`, and `via_ir` folds the pair -- so the leg removes more than
 /// the three bodies it lifts. `_priceFrame` and `_fullRange` are copied in below rather than
 /// called back, for the reason `WaterfallLib` copies `_headroom`: duplication costs the LIBRARY
 /// bytes, and the library is nowhere near a limit.
 /// @dev `_reserves` DELIBERATELY DID NOT COME. It is `contraction`'s read, so moving it would put
 /// a `DELEGATECALL` on the hot path -- measured at +3,288 gas per exit for a fraction of the
-/// bytes. It stays on `MetaVifi` with `_positionAmounts` and `_marks`.
+/// bytes. It stays on `MetaVifi`; `_marks` reads the position through `CoreLib.reserves`.
 /// @dev THE IMMUTABLES ARRIVE AS ARGUMENTS BECAUSE A DELEGATECALLED LIBRARY CANNOT READ THEM.
 /// `usdc`, `poolManager` and `rrMax` are baked into `MetaVifi`'s own bytecode, not its storage,
 /// so every signature that needs one carries it.
@@ -324,6 +324,44 @@ library AirlockLib {
         uint256 rOut
     ) external returns (uint256 rExercised, uint256 usdcToHub) {
         return _removeDepth(currencies, poolManager, id, rOut);
+    }
+
+    /// @dev `MetaVifi.residualDepth`'s body, `CoreLib.residualDepth`, reached from here so the core
+    /// carries no inlined copy of it (EIP-170).
+    function residualDepth(
+        mapping(bytes32 => MetaVifi.Currency) storage currencies,
+        IPoolManager poolManager,
+        bytes32 id
+    ) external view returns (uint256) {
+        return CoreLib.residualDepth(currencies, poolManager, id);
+    }
+
+    /// @dev `MetaVifi.liquidCapacity`'s body, the effective P8 gauge `z* + r*` (`core-maths.md:774`),
+    /// moved here beside the passage it sizes so `MetaVifi` fits under EIP-170. Its reasoning is on
+    /// `MetaVifi.liquidCapacity`, where a reader meets it.
+    function liquidCapacity(
+        mapping(bytes32 => MetaVifi.Currency) storage currencies,
+        IPoolManager poolManager,
+        bytes32 id
+    ) external view returns (uint256) {
+        MetaVifi.Currency storage c = CoreLib.currency(currencies, id);
+        if (c.terminated) return 0;
+
+        uint256 rate = CoreLib.pR(c);
+        uint256 zStar = Math.min(c.zR, Math.mulDiv(c.zF, 1e18, rate)); // min(Z_R, Z_F/P_R)
+        uint256 sRes = CoreLib.residualDepth(currencies, poolManager, id); // S^res_R, Definition 8 (`:379`)
+        uint256 poolRate = CoreLib.rho(poolManager, c);
+
+        uint256 rStar;
+        if (rate > poolRate) {
+            // `Z_F - z* P_R` cannot underflow: both arms of the `min` above satisfy
+            // `z* <= Z_F/P_R`, and flooring `z* P_R` back only moves it further under `Z_F`.
+            uint256 budget = c.zF - Math.mulDiv(zStar, rate, 1e18);
+            rStar = Math.min(sRes, Math.mulDiv(budget, 1e18, rate - poolRate));
+        } else {
+            rStar = sRes;
+        }
+        return (zStar + rStar) / USDC_TO_WAD;
     }
 
     /// @dev P8's two legs. Private rather than the external door above so that neither leg pays a

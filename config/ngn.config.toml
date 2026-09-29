@@ -46,12 +46,12 @@
 # need two names, not one name and two symbols.
 currency_name = "NGN"
 
-# The Issuer (canon's `W_F` recipient, D15). Receives a tenth of the provision
-# as fiat at genesis and is the ONLY address that may ever call
-# `ViFiFactory.seedCurrency` to place the genesis Guarantor leg. There is no
+# The Issuer (canon's `W_F` holder, D15). Its `W_F`, a tenth of the provision as
+# fiat, is seeded into the ssAMM at genesis with rwaFiat the Issuer approved to
+# `VifiKeeper`, so it owns the genesis Guarantor shares (D116). There is no
 # re-assignment: `MetaVifi.Currency.issuer` is written once by
-# `registerCurrency`. `createCurrency` will happily mint to the zero address, so
-# the reader refuses that here instead.
+# `registerCurrency`. Nothing downstream refuses the zero address by name, so the
+# reader refuses it here instead.
 #
 # PLACEHOLDER — the deployer's own address, so a run against a local fork works
 # out of the box. Replace it with the real Issuer before any broadcast.
@@ -121,6 +121,12 @@ alpha_bps = 10_000
 # Curve's own `ramp_A` enforces, probed against a live pool rather than taken
 # from documentation.
 amplification = 1_000
+
+# `tau`, the Guarantor commitment lock, seconds (D117): how long shares stay
+# pool-active after a Guarantor asks to leave. Canon's default is 7 days and its
+# floor 1 day (`core-maths.md:514`); `ViFiFactory` refuses a hook under the floor.
+# An `ssAMMHook` constructor argument, so the mine reads it.
+commitment_lock = 604_800
 
 # `f^ss`. MUST BE ZERO — `createCurrency` reverts `ssAMMFeeUnsupported` on
 # anything else. It is registration-fixed at zero (D17) because the rented

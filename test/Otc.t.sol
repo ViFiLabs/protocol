@@ -54,20 +54,6 @@ contract OtcTest is ForkFixture {
         _deployKeeper(meta, factory);
         _fillFloat(GENESIS_FLOAT);
         id = _createCurrency("NGN", PROVISION, GAMMA, ALPHA_BPS);
-        _seed(id);
-    }
-
-    /// @dev The Issuer's stable leg, so the ssAMM has reserves: the router's tail sells the fiat a
-    /// fill delivers into that pool, and an unseeded venue cannot price it.
-    function _seed(bytes32 ccy) internal {
-        MetaVifi.Currency memory c = meta.currency(ccy);
-        uint256 wF = c.ft.balanceOf(issuer);
-        fundCNGN(issuer, wF / 1e12);
-        vm.startPrank(issuer);
-        c.ft.approve(address(factory), wF);
-        IERC20(Addresses.CNGN).approve(address(factory), wF / 1e12);
-        factory.seedCurrencyStableLeg(ccy);
-        vm.stopPrank();
     }
 
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/

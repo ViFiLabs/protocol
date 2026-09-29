@@ -5,7 +5,8 @@ import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
 import {BaseAYCAdapter} from "src/ayc/BaseAYCAdapter.sol";
 import {CoreLib} from "src/lib/CoreLib.sol";
-import {MetaVifi} from "src/MetaVifi.sol";
+import {MetaVifi, USDC_TO_WAD} from "src/MetaVifi.sol";
+import {IPoolManager} from "v4-core/src/interfaces/IPoolManager.sol";
 
 /// @notice Canon's impairment waterfall (`core-maths.md:429`) and its yield mark, moved out of
 /// `MetaVifi` and reached by `DELEGATECALL`.
@@ -510,5 +511,121 @@ library WaterfallLib {
     /// belongs.
     function _escrow(MetaVifi.Currency storage c) private view returns (uint256) {
         return c.sU + c.hU + c.qU + c.bU;
+    }
+
+    /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
+    /*                    The L-book's mark                       */
+    /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
+
+    /// @dev `MetaVifi.navL()`'s body, moved here with `_marks` so the core fits
+    /// under EIP-170 once the Guarantor doors landed. The reasoning for every term is on
+    /// `MetaVifi.navL`, where a reader meets it. `aU` arrives by value, as in `markYield`.
+    function navL(
+        mapping(bytes32 => MetaVifi.Currency) storage currencies,
+        bytes32[] storage currencyIds,
+        uint256 aU,
+        IPoolManager poolManager
+    ) external view returns (uint256 total) {
+        total = aU;
+        uint256 n = currencyIds.length;
+        for (uint256 i = 0; i < n; i++) {
+            bytes32 id = currencyIds[i];
+            (uint256 position, uint256 parked) = _marks(currencies, poolManager, id);
+            MetaVifi.Currency storage c = currencies[id];
+            // `c.qU` and NOT `c.bU`: the alpha-share is the LPs' income, the beta-share is the
+            // Guarantor's rent and belongs to Proposition 9's separate claimant.
+            total += c.qU + c.hU + CoreLib.headroom(c) + (position + parked) / USDC_TO_WAD;
+        }
+    }
+
+    /// @dev `MetaVifi.navLP(id)`'s body: the position mark alone, floored to 6 dp.
+    function navLP(mapping(bytes32 => MetaVifi.Currency) storage currencies, IPoolManager poolManager, bytes32 id)
+        external
+        view
+        returns (uint256)
+    {
+        (uint256 position,) = _marks(currencies, poolManager, id);
+        return position / USDC_TO_WAD;
+    }
+
+    /// @dev The two WAD marks one registered currency contributes to `navL()`: what its
+    /// vpAMM position is worth, and what its parked books are worth.
+    /// @dev `D` IS READ ONCE, HERE, and all four marks divide by that one read. Definition
+    /// 4 is a linear family over a single denominator; two `dMark(id)` calls would agree
+    /// today only because nothing moves between them, which is not a guarantee this
+    /// contract states anywhere. Same reasoning puts `rho(id)` in `_rho`: `V_R` is one
+    /// function, not two that happen to look alike. The locals carry canon's own symbols,
+    /// `_rho` keeping the leading underscore it took on `MetaVifi`, whose `rho` getter it would have
+    /// shadowed there. That is also why the parked marks live
+    /// in here rather than in `navL()`'s loop body -- computing them out there would take a
+    /// second `D`.
+    /// @dev The parked marks are taken off the entry's LEDGERS, `c.zF` and `c.zR`, never
+    /// off `ft.balanceOf(address(this))`. A balance-fed mark is one donation away from
+    /// inflating what the Yearn vault reports as its assets, which is the whole reason the
+    /// position above is priced out of the PoolManager's accounting too. The cost is that
+    /// WHATEVER MOVES EITHER PARKED BOOK MUST MOVE ITS LEDGER, or the mark here goes stale
+    /// -- `registerCurrency`, `expansion`, the two depth passages `addDepth`/`removeDepth` and
+    /// `terminate` are the five that do today, and the `Currency` struct carries the same
+    /// warning at the declaration.
+    /// @dev `Z_R` is marked at `rho/D`, NOT at par. A parked redemption token cannot be
+    /// exercised on its own -- it needs commensurate fiat at `P_R`, and the pair realizes
+    /// par exactly: `V_R(z) + V_F(z*P_R) = z*rho/D + z*P_R/D = z`. Booking `Z_R` at par
+    /// would charge the whole dollar to the R leg and then count the fiat leg a second time
+    /// through `Z_F`, so a bare mint would raise `navL()` by about twice the dollars it took.
+    function _marks(mapping(bytes32 => MetaVifi.Currency) storage currencies, IPoolManager poolManager, bytes32 id)
+        private
+        view
+        returns (uint256 position, uint256 parked)
+    {
+        MetaVifi.Currency storage c = CoreLib.currency(currencies, id);
+        // Principal only: the vpAMM position cannot accrue LP fees (`CoreLib.reserves` says why).
+        (uint256 rtAmt, uint256 ftAmt) = CoreLib.reserves(poolManager, c);
+        // === A FULLY-CLAIMED ENTRY CONTRIBUTES ZERO, RATHER THAN TAKING THE REGISTRY DOWN (#187).
+        // The senior claim burns R against fiat until both reach zero together, which is the NORMAL
+        // terminal state of a collected VFE rather than an edge case. `pR` is `S_F/S_R` and OZ's
+        // `mulDiv` panics on a zero denominator, so without this line one emptied currency panics
+        // `navL()` for the whole registry -- and `navL()` is what the vifiUSDC strategy reports as
+        // its share price.
+        //
+        // THE ANSWER IS ZERO BY CONSTRUCTION AND NOT BY LUCK. With no R in existence the pool holds
+        // none and the parked book is empty, so every numerator below is already zero; what is
+        // undefined is only the rate they would have been divided by.
+        //
+        // THE CHOICE #187 ASKS FOR, RECORDED: the callers stop asking rather than `pR` inventing an
+        // answer, and `CoreLib.rr`'s `type(uint256).max` sentinel does NOT transfer here. `rr` gets
+        // away with it because its one consumer never divides by it -- `convertExcessHeadroom`
+        // compares `S_U` against `RR^max * S_R`, well defined at zero. Every consumer of `pR` does
+        // arithmetic with it, and the first settles it: `dMark` is `pR + rho`, so the sentinel
+        // OVERFLOWS. It would not avoid the revert, it would turn panic `0x12` into panic `0x11` and
+        // move the failure a frame further from its cause. A rate of zero is no better in the other
+        // direction: `dMark` would read `rho`, quietly stop equalling the lock, and `liquidCapacity`
+        // would return zero where it should have shouted. So the honest answer -- "this currency has
+        // no supply to have a ratio of" -- stays, `pR` and `dMark` keep reverting there, and what a
+        // settled currency was worth is its own `lockedD`.
+        //
+        // DO NOT SAVE THESE BYTES. This branch is 121 B and it is the best-value 121 B in the claim
+        // path: without it one fully-claimed currency panics `navL()` for the entire registry, and
+        // `navL()` is what `MetaVifiFloatStrategy._harvestAndReport` returns -- the vifiUSDC
+        // strategy's reported share price, for every currency at once, permanently. Nor is the
+        // neighbouring `dMark(id)` call worth inlining to reuse the supply this line reads: MEASURED
+        // at +125 B under viaIR while this lived on `MetaVifi`, because the optimizer shares the
+        // getter better than a copy.
+        //
+        // AND THE MEASUREMENT DOES NOT RETIRE IT, WHICH IS THE PART TO READ BEFORE TOUCHING THIS.
+        // Driving a currency to full collection (the Issuer takes its book after the close, then
+        // holder and Issuer claim everything they hold,
+        // `test_claimFiat_leavesNavLAnsweringOnceTheLastHolderHasCollected`) bottoms out at a few
+        // hundred wei of fiat and a few of R left as protocol-held dust (219 and 2 when first
+        // measured, on a book that was never seeded), so `pR` still has a denominator and this branch is not entered. That shows the panic
+        // is unreachable DOWN THAT PATH; it is not a proof that `S_R` cannot reach zero, and what
+        // saves it is arithmetic residue rather than a designed floor. AGENTS.md section 11 admits a
+        // guard where a call can plausibly succeed while violating it, and the burden here sits with
+        // the blast radius: removing this needs a PROOF that `S_R` cannot reach zero, not the
+        // absence of a measurement showing that it can.
+        if (c.rt.totalSupply() == 0) return (0, 0);
+        uint256 _rho = CoreLib.rho(poolManager, c);
+        uint256 D = CoreLib.pR(c) + _rho;
+        position = Math.mulDiv(rtAmt, _rho, D) + Math.mulDiv(ftAmt, 1e18, D);
+        parked = Math.mulDiv(c.zR, _rho, D) + Math.mulDiv(c.zF, 1e18, D);
     }
 }
