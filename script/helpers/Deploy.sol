@@ -98,10 +98,13 @@ library Deploy {
             | Hooks.BEFORE_SWAP_RETURNS_DELTA_FLAG
     );
 
-    /// @dev Iterations one `minessAMMHook` call may spend before giving up. Ten times the
-    /// 2^14 expected cost of a single match, so an honest mine never reaches it and a search
-    /// that has genuinely gone wrong still terminates.
-    uint256 internal constant HOOK_MINE_LIMIT = 163_840;
+    /// @dev Iterations one hook mine may spend before giving up. Forty times the 2^14 expected
+    /// cost of a single match, so an honest mine does not reach it and a search that has
+    /// genuinely gone wrong still terminates. Ten times was measured too tight: a hook's
+    /// bytecode carries the metadata hash of every source it imports, so a change to `MetaVifi`
+    /// moves every mined address, and one honest search in `vpAMMHook.t.sol` then needed about
+    /// eleven times the expected cost.
+    uint256 internal constant HOOK_MINE_LIMIT = 655_360;
 
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
     /*                       Configuration                        */
