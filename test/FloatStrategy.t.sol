@@ -89,6 +89,7 @@ contract FloatStrategyTest is ForkFixture {
                 ssammA: SSAMM_A,
                 ssammFee: 0,
                 ssammHook: address(hook),
+                varqHook: address(_deployVARQHookFor()),
                 vpammFee: VPAMM_FEE,
                 vpammTickSpacing: VPAMM_TICK_SPACING
             })

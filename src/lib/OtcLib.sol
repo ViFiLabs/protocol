@@ -44,10 +44,14 @@ library OtcLib {
         emit IMetaVifi.OtcPremiumLimitSet(ccy, premiumLimit);
     }
 
-    /// @notice Sets the Curator's two parked-book floors, as fractions of the corridor's genesis
-    /// book.
+    /// @notice Sets the Curator's two parked-book floors, as fractions of each book's genesis
+    /// level.
     /// @dev Fractions, not levels: the genesis books are recomputed per fill, so a stored level
     /// could only go stale. `MAX_OTC_FLOOR` is the compiled cap.
+    /// @dev `floorZR` IS STORED BUT CANNOT BIND. Its level is `floorZR x genesis Z_R`, and canon's
+    /// genesis has `Z_R = 0`, so the level is zero; and no fill moves `Z_R`. Canon keeps the dial,
+    /// so the setter records it, but it bounds nothing until canon gives it a basis (`otc.md`
+    /// section 8.3, docs#152).
     function setFloors(
         mapping(bytes32 => IMetaVifi.OtcState) storage otcOf,
         mapping(bytes32 => MetaVifi.Currency) storage currencies,
@@ -77,8 +81,6 @@ library OtcLib {
         uint256 p;
         uint256 filled;
         uint256 usdIn;
-        uint256 floorZFL;
-        uint256 floorZRL;
         uint256 fee;
         uint256 alphaShare;
         uint256 betaShare;
@@ -91,8 +93,6 @@ library OtcLib {
         uint256 p;
         uint256 filled;
         uint256 fiatIn;
-        uint256 floorZFL;
-        uint256 floorZRL;
         uint256 gross;
         uint256 fee;
         uint256 alphaShare;
@@ -108,7 +108,13 @@ library OtcLib {
     /// only helps when the FMR gives them more fiat per USD than `P_R`: `FMR > P_R`. Equality does
     /// not fill, which is canon's ruling rather than a rounding tie-break.
     /// @dev A ZERO RETURN IS A FALL-THROUGH, NOT A REFUSAL: no premium set, trigger not crossed,
-    /// book at its floor, or nothing fillable. Every one of those is the normal path's business.
+    /// `Z_F` already at or below its floor, or nothing fillable. Every one of those is the normal
+    /// path's business.
+    /// @dev THE `Z_F` FLOOR IS THE CAP, NEVER A REVERT. A forward fill sells `Z_F`, so it is the
+    /// one book this fill drains (`otc.md` section 5.3). The cap sells `Z_F` down only to
+    /// `floorZF x genesis Z_F` and holds one raw USDC unit's worth of fiat back, which covers the
+    /// fee's rounding, so the fill cannot cross it; a `Z_F` already at or below the floor caps at
+    /// zero and does not route. `Z_R` does not move in a fill, so its floor is not read.
     /// @dev IT MOVES NO TOKENS. It books the row and returns `(filled, ftOut)`; the core collects
     /// the whole input through its caller's callback and delivers the whole output once, so the
     /// fiat leg leaves at the core's single transfer.
@@ -134,9 +140,8 @@ library OtcLib {
             f.p = c.rateSource.rate(ccy) + o.premiumLimit;
             if (f.p <= CoreLib.pR(c)) return (0, 0);
 
-            uint256 cap;
-            (f.floorZFL, f.floorZRL, cap) = _floorsAndCap(c, o, f.p);
-            f.filled = usdIn < cap ? usdIn : cap;
+            f.filled = _cap(c, o.floorZF, f.p);
+            if (usdIn < f.filled) f.filled = usdIn;
         }
         if (f.filled == 0) return (0, 0);
 
@@ -146,7 +151,7 @@ library OtcLib {
     }
 
     /// @dev `tryForward`'s post-`filled` half: the fee split, the four ledger writes, the supply
-    /// check, the floor check and the event. Split out so `tryForward`'s frame is only the trigger
+    /// check and the event. Split out so `tryForward`'s frame is only the trigger
     /// and the cap, and this one carries its inputs as a `ForwardFillLocals` pointer rather than as
     /// stack slots - the tighter of the two frames is the one the optimizer-off, `viaIR`-off build
     /// `forge coverage` compiles with.
@@ -168,27 +173,20 @@ library OtcLib {
         CoreLib.accrueRent(rentPerShare, ccy, f.betaShare, f.liveShares);
 
         _assertSupplyUnchanged(c, ccy, supplyBefore);
-        if (c.zF < f.floorZFL || c.zR < f.floorZRL) revert MetaVifi.OtcFloorsViolated(ccy);
 
         emit IMetaVifi.OtcFilled(ccy, true, msg.sender, f.p, f.usdIn, f.filled, f.ftOut, f.fee);
         return f.ftOut;
     }
 
-    /// @dev This chain's floors and the forward fill's per-trade cap, in one place. The cap is the
-    /// `Z_F` above its floor, less one raw USDC unit's worth of fiat: the fee's own floor leaves a
-    /// residue of up to one raw unit, which multiplies through `p` and could land the leg past the
-    /// floor. Grouped here so `tryForward`'s frame does not carry the two throwaway locals
-    /// (`backed`, `slack`), which is the one slot too deep for the optimizer-off, `viaIR`-off build
-    /// `forge coverage` compiles with.
-    function _floorsAndCap(MetaVifi.Currency storage c, IMetaVifi.OtcState memory o, uint256 p)
-        private
-        view
-        returns (uint256 floorZFL, uint256 floorZRL, uint256 cap)
-    {
-        (floorZFL, floorZRL) = _floors(c, o);
-        uint256 backed = c.zF > floorZFL ? c.zF - floorZFL : 0;
-        uint256 slack = p / 1e6;
-        backed = backed > slack ? backed - slack : 0;
+    /// @dev The forward fill's per-trade cap: the `Z_F` above its floor, less one raw USDC unit's
+    /// worth of fiat, since the fee's own floor leaves a residue of up to one raw unit, which
+    /// multiplies through `p` and could land the leg past the floor. Zero when `Z_F` is at or
+    /// under that. Grouped here so `tryForward`'s frame does not carry the throwaway locals, which
+    /// is the one slot too deep for the optimizer-off, `viaIR`-off build `forge coverage` compiles
+    /// with.
+    function _cap(MetaVifi.Currency storage c, uint256 floorZF, uint256 p) private view returns (uint256 cap) {
+        uint256 held = _floorZF(c, floorZF) + p / 1e6;
+        uint256 backed = c.zF > held ? c.zF - held : 0;
         cap = Math.mulDiv(Math.mulDiv(backed, 1e18, p), 1e18, 1e18 - c.gamma) / USDC_TO_WAD;
     }
 
@@ -198,6 +196,10 @@ library OtcLib {
     /// @dev IT MOVES NO TOKENS. The core collects the fiat through its caller's callback and pays
     /// the USD leg with the rest of the payout, idle first and the AYC venue for any shortfall
     /// (D110, amended 2026-09-27). This books the row.
+    /// @dev NO FLOOR BLOCKS IT. Canon's floors stop a fill that would take a parked book below its
+    /// floor (`otc.md` section 5.3), and this fill drains neither: it only raises `Z_F` and leaves
+    /// `Z_R` where it was. So it fills even when `Z_F` is under its floor, and moves it back up.
+    /// Only the Hub's cash bounds it.
     function tryReverse(
         mapping(bytes32 => IMetaVifi.OtcState) storage otcOf,
         mapping(bytes32 => uint256) storage rentPerShare,
@@ -217,7 +219,6 @@ library OtcLib {
             f.p = c.rateSource.rate(ccy) + o.premiumLimit;
             if (f.p >= CoreLib.pR(c)) return (0, 0);
 
-            (f.floorZFL, f.floorZRL) = _floors(c, o);
             // `x <= p*hU`: the Hub pays the gross, so its cash is the bound.
             uint256 cap = Math.mulDiv(f.p, c.hU, 1e6);
             f.filled = fiatIn < cap ? fiatIn : cap;
@@ -230,7 +231,7 @@ library OtcLib {
     }
 
     /// @dev `tryReverse`'s post-`filled` half: the gross and fee, the four ledger writes, the
-    /// supply check, the floor check and the event. Split out for the reason `_settleForward` is,
+    /// supply check and the event. Split out for the reason `_settleForward` is,
     /// with its inputs in a `ReverseFillLocals`.
     function _settleReverse(
         MetaVifi.Currency storage c,
@@ -251,7 +252,6 @@ library OtcLib {
         CoreLib.accrueRent(rentPerShare, ccy, f.betaShare, f.liveShares);
 
         _assertSupplyUnchanged(c, ccy, supplyBefore);
-        if (c.zF < f.floorZFL || c.zR < f.floorZRL) revert MetaVifi.OtcFloorsViolated(ccy);
 
         emit IMetaVifi.OtcFilled(ccy, false, msg.sender, f.p, f.fiatIn, f.filled, f.usdcOut, f.fee);
         return f.usdcOut;
@@ -261,23 +261,13 @@ library OtcLib {
     /*                          Internals                         */
     /*.•°:°.´+˚.*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
 
-    /// @dev The two floor LEVELS, from the corridor's genesis book: `floor x genesis`, recomputed
-    /// rather than stored, so a stored level cannot go stale. Genesis is a pure function of the
-    /// registration parameters the entry already carries.
-    /// @dev THE R BOOK IS MEASURED AGAINST `xR`, NOT `genesis zR`, AND THAT IS A RECORDED READING.
-    /// Canon's phrase is `floor x genesis Z_R` and canon's own genesis has `Z_R = 0` ("X_R = S_R,
-    /// all seeded", `GenesisMath`) - a literal reading gives a zero level and a dead dial. The R
-    /// legs seeded at genesis are the pool's `X_R`, so that is the book measured; the sitting's
-    /// `Z_R` basis is an open item (`otc.md` section 8.3, the values unswept).
-    function _floors(MetaVifi.Currency storage c, IMetaVifi.OtcState memory o)
-        private
-        view
-        returns (uint256 floorZFL, uint256 floorZRL)
-    {
+    /// @dev The `Z_F` floor LEVEL, `floorZF x genesis Z_F`: the fiat a forward fill may not sell
+    /// below. Recomputed rather than stored, so a stored level cannot go stale; genesis is a pure
+    /// function of the registration parameters the entry already carries.
+    function _floorZF(MetaVifi.Currency storage c, uint256 floorZF) private view returns (uint256) {
         GenesisMath.Genesis memory g =
             GenesisMath.construct(c.provision * USDC_TO_WAD, c.genesisOr, c.premium, c.buffer);
-        floorZFL = Math.mulDiv(o.floorZF, g.zF, 1e18);
-        floorZRL = Math.mulDiv(o.floorZR, g.xR, 1e18);
+        return Math.mulDiv(floorZF, g.zF, 1e18);
     }
 
     /// @dev The P step for a fill, narrowed: no mint, no burn. The fill used to check the core's own

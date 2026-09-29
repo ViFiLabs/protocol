@@ -11,7 +11,6 @@ import {ViFiFactory} from "src/ViFiFactory.sol";
 import {TestSwapper} from "./TestSwapper.sol";
 import {VifiKeeper} from "src/VifiKeeper.sol";
 import {ssAMMHook} from "src/hooks/ssAMMHook.sol";
-import {vpAMMHook} from "src/hooks/vpAMMHook.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {IERC4626} from "@openzeppelin/contracts/interfaces/IERC4626.sol";
 import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
@@ -24,9 +23,6 @@ import {TickMath} from "v4-core/src/libraries/TickMath.sol";
 import {TransientStateLibrary} from "v4-core/src/libraries/TransientStateLibrary.sol";
 import {IUnlockCallback} from "v4-core/src/interfaces/callback/IUnlockCallback.sol";
 import {IPoolManager} from "v4-core/src/interfaces/IPoolManager.sol";
-import {IHooks} from "v4-core/src/interfaces/IHooks.sol";
-import {Hooks} from "v4-core/src/libraries/Hooks.sol";
-import {CustomRevert} from "v4-core/src/libraries/CustomRevert.sol";
 import {SafeERC20} from "@openzeppelin/contracts/token/ERC20/utils/SafeERC20.sol";
 
 /// @notice Canon's Theorem 2 (`core-maths.md:856`) through the third of its three doors, the
@@ -59,16 +55,18 @@ import {SafeERC20} from "@openzeppelin/contracts/token/ERC20/utils/SafeERC20.sol
 /// headroom-agnostic -- it takes exactly `_headroom(c)` and leaves `sU == S_R` -- so both ends of
 /// that range are worth one test each: with a purse, and with none. Definition 10 admits the
 /// second, `S_R = (1-zeta)Delta^gen_U` at `zeta = 0` giving `RR = 1` and `C_U = 0` from birth.
-/// @notice The #189 attack harness: one v4 lock, a large fiat sale into the vpAMM, the rule door
+/// @notice The #189 attack harness: one v4 lock, a large fiat sale through the VARQ pool, the rule door
 /// (`VifiKeeper.enforceTermination`, permissionless) called from INSIDE that lock, and the unwind -
 /// all before the lock closes. Holds no role and needs almost no capital, because flash accounting
 /// means the notional is borrowed and returned inside the transaction; the attacker pays only the
-/// curve's spread on the round trip.
+/// round trip's spread.
+/// @dev THE SALE GOES THROUGH THE VARQ POOL because the vpAMM door (D108) refuses a direct swap of
+/// the vpAMM. A contraction is the core swapping the fiat into the vpAMM for the attacker, so the
+/// same sale is still one swap away, and the unwind is the matching expansion.
 /// @dev The momentary read is the whole attack. The sale lifts theta for the length of the
 /// transaction (it shrinks `W_F`, which is theta's denominator), the door used to see a clean read
-/// and clear a standing breach record, and the unwind restored the price afterwards. The vpAMM
-/// door now refuses the probe's push (D108), and the keeper opens a fresh lock for the door, which
-/// `PoolManager.unlock` refuses to nest (D114).
+/// and clear a standing breach record, and the unwind restored the price afterwards. The keeper
+/// opens a fresh lock for the door, and `PoolManager.unlock` refuses to nest (D114).
 contract ThetaLockProbe is IUnlockCallback {
     using SafeERC20 for IERC20;
     using TransientStateLibrary for IPoolManager;
@@ -104,20 +102,23 @@ contract ThetaLockProbe is IUnlockCallback {
         uint256 notional = abi.decode(data, (uint256));
 
         MetaVifi.Currency memory c = meta.currency(ccy);
-        PoolKey memory key = c.vpammKey;
+        PoolKey memory key = c.varqKey;
+        bool ftIsCurrency0 = V4Currency.unwrap(key.currency0) == address(c.ft);
+        V4Currency usdcLeg = ftIsCurrency0 ? key.currency1 : key.currency0;
 
-        // 1. THE PUSH. Selling fiat in raises the pool's fiat leg, which shrinks the circulating
-        //    claim theta divides by.
+        // 1. THE PUSH. Selling fiat in through the VARQ pool is a contraction: the core swaps it
+        //    into the vpAMM and burns it, which shrinks the circulating claim theta divides by.
+        //    The vpAMM door (D108) admits only the core, so this is the attacker's way in.
         poolManager.swap(
             key,
             SwapParams({
-                zeroForOne: c.ftIsCurrency0,
+                zeroForOne: ftIsCurrency0,
                 amountSpecified: -int256(notional),
-                sqrtPriceLimitX96: c.ftIsCurrency0 ? TickMath.MIN_SQRT_PRICE + 1 : TickMath.MAX_SQRT_PRICE - 1
+                sqrtPriceLimitX96: ftIsCurrency0 ? TickMath.MIN_SQRT_PRICE + 1 : TickMath.MAX_SQRT_PRICE - 1
             }),
             ""
         );
-        uint256 redeemed = uint256(poolManager.currencyDelta(address(this), _rtLeg(key, c.ftIsCurrency0)));
+        uint256 redeemed = uint256(poolManager.currencyDelta(address(this), usdcLeg));
 
         // 2. THE READ AND THE DOOR, mid-lock, which is what the guard refuses.
         thetaUnderLock = meta.theta(ccy);
@@ -128,13 +129,14 @@ contract ThetaLockProbe is IUnlockCallback {
             refusal = reason;
         }
 
-        // 3. THE UNWIND, before the lock closes: the notional goes back and only the spread is paid.
+        // 3. THE UNWIND, before the lock closes: the dollars go back in as an expansion, and the
+        //    fiat it mints repays most of the notional. The attacker pays the round trip's spread.
         poolManager.swap(
             key,
             SwapParams({
-                zeroForOne: !c.ftIsCurrency0,
+                zeroForOne: !ftIsCurrency0,
                 amountSpecified: -int256(redeemed),
-                sqrtPriceLimitX96: !c.ftIsCurrency0 ? TickMath.MIN_SQRT_PRICE + 1 : TickMath.MAX_SQRT_PRICE - 1
+                sqrtPriceLimitX96: !ftIsCurrency0 ? TickMath.MIN_SQRT_PRICE + 1 : TickMath.MAX_SQRT_PRICE - 1
             }),
             ""
         );
@@ -144,10 +146,6 @@ contract ThetaLockProbe is IUnlockCallback {
         _take(key.currency0);
         _take(key.currency1);
         return "";
-    }
-
-    function _rtLeg(PoolKey memory key, bool ftIsCurrency0) private pure returns (V4Currency) {
-        return ftIsCurrency0 ? key.currency1 : key.currency0;
     }
 
     function _settle(V4Currency leg) internal {
@@ -329,6 +327,7 @@ contract TerminationTest is ForkFixture {
                 ssammA: SSAMM_A,
                 ssammFee: 0,
                 ssammHook: address(hook),
+                varqHook: address(_deployVARQHookFor()),
                 vpammFee: 0,
                 vpammTickSpacing: VPAMM_TICK_SPACING
             })
@@ -1519,17 +1518,22 @@ contract TerminationTest is ForkFixture {
     }
 
     /// @dev THE FLASH READ (#189). The venue is genuinely broken and its breach is already on
-    /// record; an unappointed attacker then tries to sell fiat into the vpAMM inside one v4 lock,
-    /// which would lift theta over the floor for the length of that transaction, and call the door
-    /// from inside the lock. Before the guard that call returned `Sound` and wiped the record, so
-    /// the rule door could be kept from ever firing for about the cost of one flash swap.
-    /// @dev THE PUSH NO LONGER GETS IN (D108): the vpAMM door admits only the core, which swaps it
-    /// only inside `expansion` and `contraction`. And the read
-    /// could not follow a swap anyway: the keeper opens a fresh lock for the door, and
-    /// `PoolManager.unlock` reverts `AlreadyUnlocked` inside another (D114,
-    /// `VifiKeeper.t.sol`'s `test_enforceTermination_cannotRunInsideAnotherLock`).
+    /// record; an unappointed attacker then sells fiat through the VARQ pool inside one v4 lock, which
+    /// lifts theta over the floor for the length of that transaction, and calls the door from
+    /// inside the lock. The skewed read is real -- the test asserts it clears the floor -- and the
+    /// door must still refuse it, because a cure has to outlive the call that saw it. Before the
+    /// guard this call returned `Sound` and wiped the record, so the rule door could be kept from
+    /// ever firing for about the cost of one flash swap.
+    /// @dev THE REFUSAL IS v4's OWN NOW (D114): the keeper opens a fresh lock for the door, and
+    /// `PoolManager.unlock` reverts `AlreadyUnlocked` inside the attacker's.
     function test_enforceTermination_refusesTheFlashReadInsideAnotherLock() public {
+        // A venue a hair under its floor: the fixture's pool holds only a few percent of the
+        // claim, so that is how much a swap can move theta, and the breach is set inside it. The
+        // point is not the size of the margin, it is that a manufactured read crosses it at all.
         bytes32 id = _terminable();
+        // A holder's entry leaves dollars idle in the core, which the attacker's contraction is
+        // paid from before it would draw the venue (D110).
+        _expansion(id, 1_000e6, makeAddr("holder"));
         _thinTheBook(id, THETA_MIN - THETA_MIN / 200);
         (MetaVifi.ThetaOutcome opened,) = keeper.enforceTermination(id);
         assertEq(uint256(opened), uint256(MetaVifi.ThetaOutcome.Checkpointed), "the breach is on record");
@@ -1537,23 +1541,23 @@ contract TerminationTest is ForkFixture {
         assertLt(meta.theta(id), THETA_MIN, "not vacuous: the venue is broken before the attack");
 
         ThetaLockProbe probe = new ThetaLockProbe(meta, keeper, id);
-        deal(address(meta.currency(id).ft), address(probe), 1e18);
+        // The attacker's capital is only the round trip's spread: the notional itself is borrowed
+        // and returned inside the lock. The contraction and expansion round trip costs about 0.6% of
+        // the notional here, so ten thousand fiat units (a few dollars) covers it.
+        deal(address(meta.currency(id).ft), address(probe), 10_000e18);
 
-        MetaVifi.Currency memory c = meta.currency(id);
-        vm.expectRevert(
-            abi.encodeWithSelector(
-                CustomRevert.WrappedError.selector,
-                address(c.vpammKey.hooks),
-                IHooks.beforeSwap.selector,
-                abi.encodeWithSelector(vpAMMHook.UnauthorizedvpAMMSwap.selector, address(probe)),
-                abi.encodeWithSelector(Hooks.HookCallFailed.selector)
-            )
+        // A few times the pool's own fiat leg is enough to take this breach reading over the
+        // floor, and the probe's swap is the only thing that moved.
+        (uint256 thetaUnderLock, bool refused, bytes memory reason) = probe.run(3 * PROVISION * 1e12);
+
+        assertGe(thetaUnderLock, THETA_MIN, "not vacuous: the mid-lock read really is above the floor");
+        assertTrue(refused, "the door refuses a read taken inside the lock");
+        assertEq(
+            reason, abi.encodeWithSelector(IPoolManager.AlreadyUnlocked.selector), "because v4 refuses the nested lock"
         );
-        probe.run(3 * PROVISION * 1e12);
-
-        assertEq(meta.thetaBreachedAtOf(id), breachedAt, "the breach record survives the attempt");
+        assertEq(meta.thetaBreachedAtOf(id), breachedAt, "and the breach record survives the attempt");
         assertFalse(meta.currency(id).terminated, "nothing closed either");
-        assertLt(meta.theta(id), THETA_MIN, "and the venue is still broken");
+        assertLt(meta.theta(id), THETA_MIN, "and the venue is still broken once the lock is gone");
     }
 
     /// @dev THE FLOOR IS PER-VFE, WHICH IS THE WHOLE OF WHY IT LEFT THE CONTRACT. Canon's scaling
@@ -1611,6 +1615,7 @@ contract TerminationTest is ForkFixture {
                 ssammA: SSAMM_A,
                 ssammFee: 0,
                 ssammHook: address(hook),
+                varqHook: address(_deployVARQHookFor()),
                 vpammFee: 0,
                 vpammTickSpacing: VPAMM_TICK_SPACING
             })
@@ -2136,7 +2141,7 @@ contract TerminationTest is ForkFixture {
         bytes32 id = _terminated();
         fundUSDC(address(router), MINT_IN);
 
-        vm.expectRevert(abi.encodeWithSelector(MetaVifi.CurrencyTerminated.selector, id));
+        vm.expectRevert(_viaVARQ(meta, id, abi.encodeWithSelector(MetaVifi.CurrencyTerminated.selector, id)));
         router.expansion(id, MINT_IN, address(this));
     }
 
@@ -2149,7 +2154,7 @@ contract TerminationTest is ForkFixture {
         bytes32 id = _terminated();
         deal(address(meta.currency(id).ft), address(router), 1e18);
 
-        vm.expectRevert(abi.encodeWithSelector(MetaVifi.CurrencyTerminated.selector, id));
+        vm.expectRevert(_viaVARQ(meta, id, abi.encodeWithSelector(MetaVifi.CurrencyTerminated.selector, id)));
         router.contraction(id, 1e18, address(this));
     }
 

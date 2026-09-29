@@ -12,8 +12,9 @@ interface IVARQCallback {
      * @dev    The core measures its own balance of `token` before and after this call and reverts
      *         `UnderPaid` when it rose by less than `amountOwed`. Paying more is not refunded.
      *         The call always arrives inside the caller's own v4 lock (the core refuses
-     *         `NotInLock` outside one), so an implementation may settle v4 balances here, and it
-     *         cannot open a second lock: `PoolManager.unlock` reverts `AlreadyUnlocked`.
+     *         `NotInLock` outside one), so an implementation may settle v4 balances here, as a
+     *         hook translating a swap does, and it cannot open a second lock:
+     *         `PoolManager.unlock` reverts `AlreadyUnlocked`.
      * @param  id          The currency, as `keccak256(bytes(symbol))`.
      * @param  token       The token owed: USDC on an expansion, the currency's FT on a contraction.
      * @param  amountOwed  The whole input, in `token`'s own decimals: USDC 6 dp, FT WAD.

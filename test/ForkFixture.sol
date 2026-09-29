@@ -11,6 +11,7 @@ import {PoolIdLibrary} from "v4-core/src/types/PoolId.sol";
 import {StateLibrary} from "v4-core/src/libraries/StateLibrary.sol";
 import {MetaVifiHarness} from "./MetaVifiHarness.sol";
 import {ssAMMHook} from "src/hooks/ssAMMHook.sol";
+import {VARQHook} from "src/hooks/VARQHook.sol";
 import {vpAMMHook} from "src/hooks/vpAMMHook.sol";
 import {VifiGovernance} from "src/VifiGovernance.sol";
 import {VifiKeeper} from "src/VifiKeeper.sol";
@@ -22,6 +23,8 @@ import {Hooks} from "v4-core/src/libraries/Hooks.sol";
 import {OracleGate} from "src/oracle/OracleGate.sol";
 import {DataTypes} from "src/utils/DataTypes.sol";
 import {AccessManager} from "@openzeppelin/contracts/access/manager/AccessManager.sol";
+import {IHooks} from "v4-core/src/interfaces/IHooks.sol";
+import {CustomRevert} from "v4-core/src/libraries/CustomRevert.sol";
 
 /// @notice Pinned Base mainnet fork plus funded actors. Every POC test that needs a fork
 /// inherits this - 49 of the suite's 55. The exception is `test/Tokens.t.sol`, which is
@@ -353,6 +356,48 @@ abstract contract ForkFixture is Test {
         hookSalt = salt + 1;
         fresh = Deploy.ssammHook(a, tau, bytes32(salt));
         assertEq(address(fresh), candidate, "the hook deployed at the mined salt");
+        // Every currency needs both hooks, so the VARQ hook for the same currency is deployed now
+        // and handed out by `_deployVARQHookFor()` without a call. See that function.
+        if (address(keeper) != address(0)) _stashVARQHook();
+    }
+
+    /// @dev Deploys the next VARQ hook for the current keeper's core ahead of time, so the
+    /// builder that names `_deployVARQHookFor()` after `vm.expectRevert` makes no call.
+    function _stashVARQHook() internal {
+        stashedVARQHook = _deployVARQHookFor(keeper.metaVifi());
+        stashedFor = keeper;
+    }
+
+    /// @dev One mined `VARQHook` for one currency of `core` (D107), through `Deploy.mineVARQHook`
+    /// for `_deployHookFor`'s reason. It resumes from `hookSalt` too: the two hooks search
+    /// different initcode, so sharing the cursor only skips salts, never repeats a match.
+    /// @dev IT LEAVES THE HOOK UNBOUND: the factory initializes its pool and binds the id. The
+    /// no-argument form mines for the core of the most recent `keeper`, which is the one whose
+    /// `createCurrency` the hook is about to be handed to.
+    /// @dev THE NO-ARGUMENT FORM MAKES NO CALL WHEN IT CAN. Builders name it inside a
+    /// `CurrencyParams` literal, often after `vm.expectRevert`, which binds to the next call or
+    /// create; a deployment there would take the expectation. So `_deployHookFor` deploys the
+    /// VARQ hook beside the ssAMM hook it mines, and this returns that one when it was deployed
+    /// for the current keeper, deploying only when none is waiting.
+    function _deployVARQHookFor() internal returns (VARQHook fresh) {
+        if (address(stashedVARQHook) != address(0) && stashedFor == keeper) {
+            fresh = stashedVARQHook;
+            stashedVARQHook = VARQHook(address(0));
+            return fresh;
+        }
+        return _deployVARQHookFor(keeper.metaVifi());
+    }
+
+    VARQHook internal stashedVARQHook;
+    VifiKeeper internal stashedFor;
+
+    function _deployVARQHookFor(MetaVifi core) internal returns (VARQHook fresh) {
+        (address candidate, uint256 salt) = Deploy.mineVARQHook(
+            address(this), address(core.poolManager()), address(core), address(core.usdc()), hookSalt
+        );
+        hookSalt = salt + 1;
+        fresh = Deploy.varqHook(address(core.poolManager()), address(core), address(core.usdc()), bytes32(salt));
+        assertEq(address(fresh), candidate, "the VARQ hook deployed at the mined salt");
     }
 
     /// @notice The vpAMM door of the most recent factory `_deployFactory` built.
@@ -373,6 +418,29 @@ abstract contract ForkFixture is Test {
         hookSalt = salt + 1;
         fresh = Deploy.getvpAMMHook(pm, address(core), bytes32(salt));
         assertEq(address(fresh), candidate, "the vpAMM door deployed at the mined salt");
+    }
+
+    /// @dev A core refusal as a swap through `id`'s VARQ pool surfaces it: v4 re-throws the
+    /// hook's revert inside `WrappedError`, naming the hook and `beforeSwap`.
+    function _viaVARQ(MetaVifi core, bytes32 id, bytes memory inner) internal view returns (bytes memory) {
+        return abi.encodeWithSelector(
+            CustomRevert.WrappedError.selector,
+            address(core.currency(id).varqKey.hooks),
+            IHooks.beforeSwap.selector,
+            inner,
+            abi.encodeWithSelector(Hooks.HookCallFailed.selector)
+        );
+    }
+
+    /// @dev The hook's own revert out of v4's `WrappedError`, or `reason` unchanged when it is not
+    /// wrapped, for a test that decodes the revert data itself.
+    function _unwrapHookRevert(bytes memory reason) internal pure returns (bytes memory inner) {
+        if (reason.length < 4 || bytes4(reason) != CustomRevert.WrappedError.selector) return reason;
+        bytes memory args = new bytes(reason.length - 4);
+        for (uint256 i = 0; i < args.length; i++) {
+            args[i] = reason[i + 4];
+        }
+        (,, inner,) = abi.decode(args, (address, bytes4, bytes, bytes));
     }
 
     /// @dev Binds a hook the test drives in ISOLATION to a stand-in core, once its pool is open (the

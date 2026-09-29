@@ -3,7 +3,7 @@ pragma solidity 0.8.30;
 
 import {ForkFixture} from "./ForkFixture.sol";
 import {BackingBound} from "./BackingBound.sol";
-import {TestSwapper} from "./TestSwapper.sol";
+import {CoreCaller} from "./TestSwapper.sol";
 import {OutsiderSwapper} from "./OutsiderSwapper.sol";
 import {Addresses} from "src/utils/Addresses.sol";
 import {MetaVifi, USDC_TO_WAD} from "src/MetaVifi.sol";
@@ -33,12 +33,12 @@ import {IPoolManager} from "v4-core/src/interfaces/IPoolManager.sol";
 
 /// @notice A caller that holds a lock and pays the core in `varqCallback`, with three ways to get
 /// the payment wrong: short, in the wrong token, or by re-entering the core.
-contract CallbackCaller is TestSwapper {
+contract CallbackCaller is CoreCaller {
     uint256 internal shortBy;
     address internal wrongToken;
     bool internal reenter;
 
-    constructor(address poolManager_, address core_) TestSwapper(poolManager_, core_) {}
+    constructor(address poolManager_, address core_) CoreCaller(poolManager_, core_) {}
 
     function setShortBy(uint256 amount) external {
         shortBy = amount;
@@ -64,10 +64,10 @@ contract CallbackCaller is TestSwapper {
 
 /// @notice PR #226 audit, finding 1: a caller whose `varqCallback` calls the permissionless
 /// `VifiKeeper.realizeForLoss` before paying, to run an unguarded balance-moving door mid-swap.
-contract KeeperCaller is TestSwapper {
+contract KeeperCaller is CoreCaller {
     VifiKeeper internal keeper;
 
-    constructor(address poolManager_, address core_, VifiKeeper keeper_) TestSwapper(poolManager_, core_) {
+    constructor(address poolManager_, address core_, VifiKeeper keeper_) CoreCaller(poolManager_, core_) {
         keeper = keeper_;
     }
 
@@ -81,10 +81,10 @@ contract KeeperCaller is TestSwapper {
 /// @notice Pays the core by depositing into the float strategy instead of transferring: the
 /// strategy's `putFloat` would raise the core's USDC balance by exactly what is owed, while
 /// booking those dollars to `aU` behind the payer's vault shares. The guard must refuse it.
-contract DepositPayer is TestSwapper {
+contract DepositPayer is CoreCaller {
     IStrategy internal strat;
 
-    constructor(address poolManager_, address core_, IStrategy strat_) TestSwapper(poolManager_, core_) {
+    constructor(address poolManager_, address core_, IStrategy strat_) CoreCaller(poolManager_, core_) {
         strat = strat_;
     }
 
@@ -188,6 +188,7 @@ contract VARQTest is ForkFixture {
                 ssammA: SSAMM_A,
                 ssammFee: 0,
                 ssammHook: address(hook),
+                varqHook: address(_deployVARQHookFor()),
                 vpammFee: 0,
                 vpammTickSpacing: 60
             })
@@ -580,6 +581,105 @@ contract VARQTest is ForkFixture {
         assertEq(_vpammPrice(), vpammBefore, "the vpAMM was not swapped");
     }
 
+    /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
+    /*                   OTC floors, exact-in                     */
+    /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
+
+    /// @dev The `Z_F` floor level, `floorZF x genesis Z_F`.
+    function _floorZFLevel() internal view returns (uint256) {
+        MetaVifi.Currency memory c = core.currency(id);
+        uint256 genesisZF = GenesisMath.construct(c.provision * USDC_TO_WAD, c.genesisOr, c.premium, c.buffer).zF;
+        return Math.mulDiv(core.otc(id).floorZF, genesisZF, 1e18);
+    }
+
+    /// @dev Sells `Z_F` down by an OTC fill, then sets the `Z_F` floor at the whole genesis book,
+    /// which the sell-down went under.
+    function _sinkZFUnderItsFloor() internal returns (uint256 floorLevel) {
+        core.pushToHub(id, 20_000e6);
+        core.setOtcPremiumLimit(id, 1e21);
+        caller.expand(id, -int256(1_000e6), address(caller));
+        core.setOtcFloors(id, 1e18, 0);
+        floorLevel = _floorZFLevel();
+        assertLt(core.currency(id).zF, floorLevel, "not vacuous: Z_F is under its floor");
+    }
+
+    /// @notice `Z_F` under its floor: the forward fill drains `Z_F`, so it does not route and the
+    /// swap runs the VARQ path. The reverse fill only raises `Z_F`, so no floor blocks it: it fills
+    /// OTC and moves `Z_F` back up, still under the floor.
+    function test_otc_zFUnderItsFloorBlocksOnlyTheForward() public {
+        uint256 floorLevel = _sinkZFUnderItsFloor();
+        IERC20 ft = IERC20(address(core.currency(id).ft));
+        uint256 supplyBefore = ft.totalSupply();
+        vm.recordLogs();
+        uint256 out = caller.expand(id, -int256(1_000e6), address(caller));
+        (uint256 filled,) = _otcFill(vm.getRecordedLogs());
+        assertEq(filled, 0, "the forward does not route");
+        assertGt(out, 0, "the swap was served");
+        assertGt(ft.totalSupply(), supplyBefore, "by the VARQ leg");
+
+        _armReverse();
+        uint256 zFBefore = core.currency(id).zF;
+        assertLt(zFBefore, floorLevel, "not vacuous: still under the floor");
+        vm.recordLogs();
+        caller.contract_(id, -int256(1_000e18), alice);
+        (filled,) = _otcFill(vm.getRecordedLogs());
+        assertGt(filled, 0, "the buy-back fills OTC under the floor");
+        assertEq(core.currency(id).zF, zFBefore + filled, "and moves Z_F up by the fiat it took");
+    }
+
+    /// @notice A positive `Z_R` floor disables neither direction: its level is `floorZR x genesis
+    /// Z_R`, canon's genesis `Z_R` is zero, and no fill moves `Z_R`. Both fills route OTC at the
+    /// highest `floorZR` the setter admits.
+    function test_otc_positiveZRFloorDisablesNeitherDirection() public {
+        core.pushToHub(id, 20_000e6);
+        core.setOtcFloors(id, 0, 1e18);
+        assertEq(core.otc(id).floorZR, 1e18, "not vacuous: the R dial is at its cap");
+
+        core.setOtcPremiumLimit(id, 1e21);
+        uint256 zRBefore = core.currency(id).zR;
+        vm.recordLogs();
+        caller.expand(id, -int256(1_000e6), address(caller));
+        (uint256 filled,) = _otcFill(vm.getRecordedLogs());
+        assertGt(filled, 0, "the forward fills OTC");
+        assertEq(core.currency(id).zR, zRBefore, "and does not move Z_R");
+
+        _armReverse();
+        vm.recordLogs();
+        caller.contract_(id, -int256(1_000e18), alice);
+        (filled,) = _otcFill(vm.getRecordedLogs());
+        assertGt(filled, 0, "the reverse fills OTC");
+        assertEq(core.currency(id).zR, zRBefore, "and does not move Z_R");
+    }
+
+    /// @notice The `Z_F` floor clips the forward fill exactly at the cap `(Z_F - floor - slack)`
+    /// priced back through `p` and the fee. The fill leaves the book at or above its floor, within
+    /// the held-back slack, and a request the book above the floor covers still fills whole.
+    function test_otcForward_clipsExactlyAtTheZFFloor() public {
+        core.setOtcPremiumLimit(id, 1e21);
+        core.setOtcFloors(id, FLOOR_F25, 0);
+        uint256 floorLevel = _floorZFLevel();
+        assertGt(floorLevel, 0, "not vacuous: F25 retains a real level");
+        uint256 cap = _forwardCap();
+        uint256 slack = (core.currency(id).rateSource.rate(id) + core.otc(id).premiumLimit) / 1e6;
+
+        uint256 snap = vm.snapshotState();
+        uint256 zFBefore = core.currency(id).zF;
+        vm.recordLogs();
+        caller.expand(id, -int256(cap + 1_000e6), alice);
+        (uint256 filled, uint256 otcFt) = _otcFill(vm.getRecordedLogs());
+        uint256 zFAfterFill = zFBefore - otcFt;
+        assertEq(filled, cap, "the Z_F floor sized the fill");
+        assertGe(zFAfterFill, floorLevel, "the floor held");
+        assertLe(zFAfterFill - floorLevel, 2 * slack, "and the book was sold down to it");
+        assertGe(core.currency(id).zF, floorLevel, "and holds after the whole swap");
+        vm.revertToState(snap);
+
+        vm.recordLogs();
+        caller.expand(id, -int256(1_000e6), alice);
+        (filled,) = _otcFill(vm.getRecordedLogs());
+        assertEq(filled, 1_000e6, "a healthy book fills the whole request");
+    }
+
     function _vpammPrice() internal view returns (uint160 sqrtPriceX96) {
         (sqrtPriceX96,,,) = IPoolManager(Addresses.POOL_MANAGER).getSlot0(core.currency(id).vpammKey.toId());
     }
@@ -869,6 +969,7 @@ contract VARQFloatReentryTest is ForkFixture {
                 ssammA: 1_000,
                 ssammFee: 0,
                 ssammHook: address(hook),
+                varqHook: address(_deployVARQHookFor()),
                 vpammFee: 0,
                 vpammTickSpacing: 60
             })

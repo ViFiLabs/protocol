@@ -249,7 +249,9 @@ contract PauseTest is ForkFixture {
         _pauseCurrency(id, 1 days);
 
         fundUSDC(address(router), EXPAND_IN);
-        vm.expectRevert(abi.encodeWithSelector(MetaVifi.CurrencyPaused.selector, id, block.timestamp + 1 days));
+        vm.expectRevert(
+            _viaVARQ(meta, id, abi.encodeWithSelector(MetaVifi.CurrencyPaused.selector, id, block.timestamp + 1 days))
+        );
         router.expansion(id, EXPAND_IN, makeAddr("user"));
     }
 
@@ -261,7 +263,9 @@ contract PauseTest is ForkFixture {
         _pauseCurrency(id, 1 days);
         meta.currency(id).ft.transfer(address(router), 1e18);
 
-        vm.expectRevert(abi.encodeWithSelector(MetaVifi.CurrencyPaused.selector, id, block.timestamp + 1 days));
+        vm.expectRevert(
+            _viaVARQ(meta, id, abi.encodeWithSelector(MetaVifi.CurrencyPaused.selector, id, block.timestamp + 1 days))
+        );
         router.contraction(id, 1e18, address(this));
     }
 
@@ -272,7 +276,9 @@ contract PauseTest is ForkFixture {
         meta.pause(true, bytes32(0), 1 days);
 
         fundUSDC(address(router), EXPAND_IN);
-        vm.expectRevert(abi.encodeWithSelector(MetaVifi.ProtocolPaused.selector, block.timestamp + 1 days));
+        vm.expectRevert(
+            _viaVARQ(meta, id, abi.encodeWithSelector(MetaVifi.ProtocolPaused.selector, block.timestamp + 1 days))
+        );
         router.expansion(id, EXPAND_IN, makeAddr("user"));
     }
 
@@ -462,6 +468,7 @@ contract PauseTest is ForkFixture {
             ssammA: SSAMM_A,
             ssammFee: 0,
             ssammHook: address(hook),
+            varqHook: address(_deployVARQHookFor()),
             vpammFee: 0,
             vpammTickSpacing: VPAMM_TICK_SPACING
         });

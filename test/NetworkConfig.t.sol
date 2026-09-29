@@ -22,7 +22,7 @@ contract NetworkConfigWrapper {
         view
         returns (ViFiFactory.CurrencyParams memory)
     {
-        return Deploy.resolveCurrency(toml, chainId, address(1), address(2));
+        return Deploy.resolveCurrency(toml, chainId, address(1), address(2), address(3));
     }
 
     function resolveCommitmentLock(string memory toml) external pure returns (uint256) {

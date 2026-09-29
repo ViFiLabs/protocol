@@ -15,12 +15,12 @@ interface IMetaVifi {
     ///         parked-book floor dials the Curator sets.
     /// @dev    Three fields, one family. The effective FMR is `O_R + premiumLimit` and is both the
     ///         routing reference and the fill price, so storing the premium rather than a rate
-    ///         keeps it tracking the oracle. The floors are fractions of the corridor's genesis
-    ///         book (`floor x genesis`), measured there rather than against the fill-time book.
+    ///         keeps it tracking the oracle. The floors are fractions of each book's own genesis
+    ///         level (`floor x genesis`), measured there rather than against the fill-time book.
     struct OtcState {
         uint128 premiumLimit; // fiat per USD, WAD, above O_R; zero means no facility
         uint128 floorZF; // fraction of genesis Z_F the forward may not sell below, WAD
-        uint128 floorZR; // fraction of the genesis R book the operation may not take Z_R below, WAD
+        uint128 floorZR; // fraction of genesis Z_R, WAD; genesis Z_R = 0 and no fill moves Z_R, so it cannot bind
     }
 
     /**
@@ -35,12 +35,18 @@ interface IMetaVifi {
 
     /**
      * @notice Announces the Curator's parked-book floors for one currency.
-     * @dev    Both are fractions of the corridor's genesis book: a forward fill may not take
-     *         `Z_F` below `floorZF x genesis Z_F`, and no OTC operation may take `Z_R` below
-     *         `floorZR x genesis R`. The E30/S09 arms are F00/F25/F50 on the `Z_F` dial.
+     * @dev    Each floor is a fraction of its own book's genesis level, and bounds only a fill
+     *         that drains that book (`otc.md` section 5.3). A forward fill sells `Z_F`, so it
+     *         may not take `Z_F` below `floorZF x genesis Z_F`, and does not route once `Z_F` is
+     *         at or under it. A reverse fill only raises `Z_F`, so no floor blocks it. The
+     *         E30/S09 arms are F00/F25/F50 on the `Z_F` dial.
+     * @dev    `floorZR` CANNOT BIND TODAY. Its level is `floorZR x genesis Z_R`, canon's genesis
+     *         has `Z_R = 0`, so the level is zero, and no fill moves `Z_R`. Canon keeps the dial,
+     *         so it is recorded, but it bounds nothing until canon gives it a basis (`otc.md`
+     *         section 8.3, docs#152).
      * @param  ccy      The VFE, as `keccak256(bytes(currencyName))`.
      * @param  floorZF  The `Z_F` retention fraction, WAD.
-     * @param  floorZR  The R-book retention fraction, WAD.
+     * @param  floorZR  The `Z_R` retention fraction, WAD. Inert, as above.
      */
     event OtcFloorsSet(bytes32 indexed ccy, uint256 floorZF, uint256 floorZR);
 
@@ -48,11 +54,13 @@ interface IMetaVifi {
      * @notice Records a P1 expansion: gross USDC in and FT delivered by the VARQ leg of
      *         `MetaVifi.expansion`.
      * @dev    Canon's event (vificore tech-spec section 4). Emitted by the core whenever the VARQ
-     *         leg runs, whatever `IVARQCallback` contract called it. It carries the VARQ leg alone:
+     *         leg runs, whatever called it: the VARQ hook inside a swap or any `IVARQCallback`
+     *         contract calling the core directly. It carries the VARQ leg alone:
      *         an OTC fill is not an expansion, so its share of the swap is in `OtcFilled` and
      *         the two sum to the swap. A request OTC fills whole emits no `Expansion`.
      * @param  ccy       The VFE, as `keccak256(bytes(symbol))`.
-     * @param  to        The FT recipient the caller named.
+     * @param  to        The FT recipient the caller named; the VARQ hook when the swap came
+     *                   through the pool, whose `HookSwap` names the swapper.
      * @param  amountIn  The VARQ leg's gross USDC, before `gamma`, 6 dp.
      * @param  amountOut The FT the VARQ leg delivered, WAD.
      */
@@ -66,7 +74,8 @@ interface IMetaVifi {
      *         `OtcFilled`, and a request OTC fills whole emits no `Contraction`. A dust exit that
      *         redeems nothing still emits, with `amountOut` zero.
      * @param  ccy       The VFE, as `keccak256(bytes(symbol))`.
-     * @param  from      The caller that paid the FT through `varqCallback`.
+     * @param  from      The caller that paid the FT through `varqCallback`; the VARQ hook when
+     *                   the swap came through the pool.
      * @param  amountIn  The FT the exit consumed, WAD, rounding swept to `Z_F` included.
      * @param  amountOut The USDC the exit pays, after the terminal fee skim, 6 dp.
      */

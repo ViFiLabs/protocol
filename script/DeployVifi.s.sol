@@ -14,8 +14,9 @@ import {Deploy} from "script/helpers/Deploy.sol";
 /// @notice Genesis of a ViFi deployment: the six delegatecalled libraries, the `MetaVifi`
 /// singleton, the vpAMM door, the `ViFiFactory` bound to it, `VifiKeeper` (the sole non-swap
 /// lock opener, D104) bound to the core by `setKeeper`, and the `MetaVifiFloatStrategy` that is the
-/// vifiUSDC vault. Everything else chains off the core this prints — `01_Router` (unbound),
-/// `02_EnrollAYC`, `03_CreateCurrency`, in that order.
+/// vifiUSDC vault. Everything else chains off the core this prints: `02_EnrollAYC`,
+/// `03_CreateCurrency`, in that order. There is no router step: swaps go through each currency's
+/// VARQ pool (D107), which `03_CreateCurrency` opens.
 /// @dev Thin, untested shell: configuration resolution, the pre-broadcast guards and both
 /// constructions live in `script/helpers/Deploy.sol`, which the test suite can exercise
 /// directly. This contract adds only what cannot run under test — broadcast, logging, and

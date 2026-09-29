@@ -114,6 +114,7 @@ contract FeesTest is RouteTest {
                 ssammA: SSAMM_A,
                 ssammFee: SSAMM_FEE,
                 ssammHook: address(hook),
+                varqHook: address(_deployVARQHookFor()),
                 vpammFee: VPAMM_FEE,
                 vpammTickSpacing: VPAMM_TICK_SPACING
             })
@@ -122,8 +123,8 @@ contract FeesTest is RouteTest {
 
     /// @dev Drives `expansion` inside the swapper's lock, `ExpansionTest._expansion`'s own routine.
     function _expansion(bytes32 id, uint256 usdcIn, address to) internal returns (uint256 ftOut) {
-        fundUSDC(address(swapper), usdcIn);
-        ftOut = swapper.expansion(id, usdcIn, to);
+        fundUSDC(address(router), usdcIn);
+        ftOut = router.expansion(id, usdcIn, to);
     }
 
     /// @dev Canon's collected fee for one entry, `Delta^in_U * gamma` (`:303`), derived here
@@ -138,8 +139,8 @@ contract FeesTest is RouteTest {
     function _contraction(bytes32 id, address holder, uint256 exitF, address to) internal returns (uint256 usdcOut) {
         MetaVifi.Currency memory c = meta.currency(id);
         vm.prank(holder);
-        c.ft.transfer(address(swapper), exitF);
-        usdcOut = swapper.contraction(id, exitF, to);
+        c.ft.transfer(address(router), exitF);
+        usdcOut = router.contraction(id, exitF, to);
     }
 
     /// @dev One entry and the exit that undoes it, on an already-registered currency, reported
@@ -515,6 +516,7 @@ contract FeesTest is RouteTest {
                 ssammA: SSAMM_A,
                 ssammFee: SSAMM_FEE,
                 ssammHook: address(hook),
+                varqHook: address(_deployVARQHookFor()),
                 vpammFee: VPAMM_FEE,
                 vpammTickSpacing: VPAMM_TICK_SPACING
             })
@@ -551,6 +553,7 @@ contract FeesTest is RouteTest {
                 ssammA: SSAMM_A,
                 ssammFee: SSAMM_FEE,
                 ssammHook: address(hook),
+                varqHook: address(_deployVARQHookFor()),
                 vpammFee: VPAMM_FEE,
                 vpammTickSpacing: VPAMM_TICK_SPACING
             })

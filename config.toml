@@ -27,8 +27,8 @@
 #
 # THE KEY IS NAMED [owner] FOR HISTORY, NOT FOR THE ROLE. It predates the
 # role split, and the later scripts check the same key against doors held by
-# different roles: 01_Router calls setRouter (Admin), 02_EnrollAYC calls
-# setAdapter (Curator), 03_CreateCurrency calls createCurrency (Curator). They
+# different roles: 02_EnrollAYC calls setAdapter (Curator), 03_CreateCurrency
+# calls createCurrency (Curator). They
 # all work today only because [governance] appoints one address to every role.
 [owner]
 address = "0x217dfcc83d0a1f691f6deb4ea159f1460cecb9e6"

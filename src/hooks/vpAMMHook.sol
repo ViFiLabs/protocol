@@ -25,15 +25,15 @@ __      __                              _    _             _
 /// nobody may donate to it.
 /// @dev v4 hands a hook the address that called `PoolManager.swap` or `modifyLiquidity`, not the
 /// address that unlocked. The core makes both calls itself: it adds depth inside VifiKeeper's lock
-/// and swaps inside whoever holds the lock when it runs `expansion` or `contraction` (D105). So
-/// `sender == MetaVifi` admits every path the protocol uses and refuses every other caller.
+/// and swaps inside whoever holds the lock, including a VARQ pool swap run inside a router's lock.
+/// So `sender == MetaVifi` admits every path the protocol uses and refuses every other caller.
 /// @dev IT HOLDS NO PER-POOL STATE. Removal needs no check, since only a position's owner can
 /// shrink it and the core is the only owner.
 /// @dev ONLY THE FACTORY OPENS A POOL NAMING THIS DOOR. A currency's FT and RT are the factory's
 /// next two CREATEs, so their addresses are known before `createCurrency` runs. Without this gate a
 /// stranger could initialize that exact key first, and the factory's own `initialize` would then
-/// revert `PoolAlreadyInitialized` for good. The factory is read off the core at call time, so
-/// the core's one-shot `setFactory` is the only authority. A pool the
+/// revert `PoolAlreadyInitialized` for good. The factory is read off the core at call time, as
+/// `VARQHook` reads it, so the core's one-shot `setFactory` is the only authority. A pool the
 /// factory opens over tokens that are not a currency's still admits no one but the core, so it
 /// stays inert.
 /// @dev DONATIONS ARE REFUSED FOR EVERY SENDER. The core never donates, and a donation is the only

@@ -91,6 +91,7 @@ contract FeeParityTest is RouteTest {
                 ssammA: SSAMM_A,
                 ssammFee: SSAMM_FEE,
                 ssammHook: address(hook),
+                varqHook: address(_deployVARQHookFor()),
                 vpammFee: FEE_30BPS,
                 vpammTickSpacing: VPAMM_TICK_SPACING
             })
@@ -122,6 +123,7 @@ contract FeeParityTest is RouteTest {
                 ssammA: SSAMM_A,
                 ssammFee: SSAMM_FEE,
                 ssammHook: address(hook),
+                varqHook: address(_deployVARQHookFor()),
                 vpammFee: tinyFee,
                 vpammTickSpacing: VPAMM_TICK_SPACING
             })
