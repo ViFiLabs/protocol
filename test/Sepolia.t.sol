@@ -12,7 +12,7 @@ import {MetaVifi} from "src/MetaVifi.sol";
 import {PoolIdLibrary} from "v4-core/src/types/PoolId.sol";
 import {StateLibrary} from "v4-core/src/libraries/StateLibrary.sol";
 import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
-import {VifiUSDC} from "src/VifiUSDC.sol";
+import {VifiUSDC} from "src/vault/VifiUSDC.sol";
 import {ssAMMHook, SSAMM_MINIMUM_LIQUIDITY} from "src/hooks/ssAMMHook.sol";
 import {VARQHook} from "src/hooks/VARQHook.sol";
 import {ViFiFactory} from "src/ViFiFactory.sol";

@@ -6,9 +6,9 @@ import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {IERC165} from "@openzeppelin/contracts/utils/introspection/IERC165.sol";
 import {IERC4626} from "@openzeppelin/contracts/interfaces/IERC4626.sol";
 import {IERC7540Operator, IERC7540Redeem} from "src/interfaces/erc7540/IERC7540.sol";
-import {VifiUSDC, IMetaVifiFloat} from "src/VifiUSDC.sol";
+import {VifiUSDC, IMetaVifiFloat} from "src/vault/VifiUSDC.sol";
 import {MetaVifi} from "src/MetaVifi.sol";
-import {VifiUSDCStorage} from "src/VifiUSDCStorage.sol";
+import {VifiUSDCStorage} from "src/vault/VifiUSDCStorage.sol";
 import {MockUSDC} from "src/mocks/MockUSDC.sol";
 import {MockMetaVifi} from "test/utils/MockMetaVifi.sol";
 

@@ -11,7 +11,7 @@ import {IERC165} from "@openzeppelin/contracts/utils/introspection/IERC165.sol";
 import {IERC4626} from "@openzeppelin/contracts/interfaces/IERC4626.sol";
 import {IVifiUSDC} from "src/interfaces/IVifiUSDC.sol";
 import {IERC7540Operator, IERC7540Redeem} from "src/interfaces/erc7540/IERC7540.sol";
-import {VifiUSDCStorage, USDC_TO_WAD, SHARE_PRICE_TO_USDC} from "src/VifiUSDCStorage.sol";
+import {VifiUSDCStorage, USDC_TO_WAD, SHARE_PRICE_TO_USDC} from "src/vault/VifiUSDCStorage.sol";
 
 /// @notice The whole of `MetaVifi`'s surface that `vifiUSDC` reaches, and the whole of the
 /// coupling between the two contracts. Declared inline rather than imported from `MetaVifi`, which

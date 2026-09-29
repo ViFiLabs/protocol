@@ -13,7 +13,7 @@ import {ssAMMHook} from "src/hooks/ssAMMHook.sol";
 import {ERC4626Adapter} from "src/ayc/ERC4626Adapter.sol";
 import {GenesisMath} from "src/math/GenesisMath.sol";
 import {VARQLib} from "src/lib/VARQLib.sol";
-import {VifiUSDC} from "src/VifiUSDC.sol";
+import {VifiUSDC} from "src/vault/VifiUSDC.sol";
 import {IRateSource} from "src/interfaces/IRateSource.sol";
 import {IERC4626} from "@openzeppelin/contracts/interfaces/IERC4626.sol";
 import {Vm} from "@forge-std/Vm.sol";
