@@ -1974,7 +1974,7 @@ contract TerminationTest is ForkFixture {
     /// arithmetic -- see `test_terminate_refusesADrainedVfeThatIsAloneInTheRegistry` for the
     /// other half of the same measurement.
     function test_terminate_closesACurrencyWhoseCirculatingFiatIsAllButGone() public {
-        hookTau = 1 days; // the Issuer walks out of its genesis book first, inside the feed's max age
+        hookTau = 1 days; // the Issuer walks out of its genesis book first, inside the gate's `tauStale`
         bytes32 drained = _openCurrency(ZETA_HALF, "WFX");
         _exitGenesisBook(meta, drained);
         MetaVifi.Currency memory a = meta.currency(drained);
@@ -2011,7 +2011,7 @@ contract TerminationTest is ForkFixture {
     /// That is canon's own boundary doing the right thing -- "P8 drains `X_R` flat" (`:406`), so
     /// `removeDepth` can raise everything termination would and the venue is not the instrument.
     function test_terminate_refusesADrainedVfeThatIsAloneInTheRegistry() public {
-        hookTau = 1 days; // the Issuer walks out of its genesis book first, inside the feed's max age
+        hookTau = 1 days; // the Issuer walks out of its genesis book first, inside the gate's `tauStale`
         bytes32 drained = _openCurrency(ZETA_HALF, "WFX");
         _exitGenesisBook(meta, drained);
         MetaVifi.Currency memory a = meta.currency(drained);

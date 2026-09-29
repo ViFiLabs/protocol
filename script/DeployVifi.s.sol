@@ -11,7 +11,7 @@ import {VifiGovernance} from "src/VifiGovernance.sol";
 import {VifiKeeper} from "src/VifiKeeper.sol";
 import {Deploy} from "script/helpers/Deploy.sol";
 
-/// @notice Genesis of a ViFi deployment: the three delegatecalled libraries, the `MetaVifi`
+/// @notice Genesis of a ViFi deployment: the five delegatecalled libraries, the `MetaVifi`
 /// singleton, the vpAMM door, the `ViFiFactory` bound to it, `VifiKeeper` (the sole non-swap
 /// lock opener, D104) bound to the core by `setKeeper`, and the `MetaVifiFloatStrategy` that is the
 /// vifiUSDC vault. Everything else chains off the core this prints — `01_Router`,

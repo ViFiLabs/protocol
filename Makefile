@@ -260,7 +260,7 @@ deploy-mocks: check-password check-sender check-rpc
 		--rpc-url $(RPC_URL) --chain-id $(CHAIN_ID) \
 		--broadcast
 
-# Deploy the ViFi genesis set to $(CHAIN_ID), default Base Sepolia: the three
+# Deploy the ViFi genesis set to $(CHAIN_ID), default Base Sepolia: the five
 # delegatecalled libraries, MetaVifi, the mined vpAMM door, the ViFiFactory bound to
 # it, VifiKeeper bound to the core by address (setKeeper), and the MetaVifiFloatStrategy (vifiUSDC) bound to it. The -simulate twin differs only
 # by omitting --broadcast; run it first. The core's escrow asset is $(USDC):

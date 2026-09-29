@@ -171,7 +171,7 @@ contract VifiKeeperTest is ForkFixture {
     /// holds no rwa depth to speak of, so theta reads under the floor and the door's measuring arm
     /// runs: the unappointed call reached the core and committed a checkpoint.
     function test_enforceTermination_isPermissionlessThroughTheKeeper() public {
-        hookTau = 1 days; // inside the feed's max age
+        hookTau = 1 days; // inside the gate's `tauStale`
         bytes32 id = keeper.createCurrency(_params("NGN"));
         _exitGenesisBook(core, id);
         vm.prank(makeAddr("nobody"));
@@ -219,7 +219,7 @@ contract VifiKeeperTest is ForkFixture {
     /// the Guarantor doors included: the Issuer walks its genesis book out after the closure, which
     /// is also what takes theta under the floor for the rule door to measure (D116, D117).
     function test_closingTheKeeperTargetLeavesItsPermissionlessEntriesOpen() public {
-        hookTau = 1 days; // inside the feed's max age
+        hookTau = 1 days; // inside the gate's `tauStale`
         bytes32 id = keeper.createCurrency(_params("NGN"));
         governance.setTargetClosed(address(keeper), true); // this test holds Admin
         _exitGenesisBook(core, id);

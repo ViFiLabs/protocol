@@ -599,7 +599,7 @@ contract RealizationTest is ForkFixture {
 
         // And the extreme: once the Issuer has walked its genesis `W_F` out of the ssAMM (D116,
         // D117), one ordinary exit through `contraction` takes the circulating supply to wei.
-        // `Termination.t.sol`'s state. A one-day `tau` keeps the warp inside the feed's max age.
+        // `Termination.t.sol`'s state. A one-day `tau` keeps the warp inside the gate's `tauStale`.
         hookTau = 1 days;
         bytes32 drained = _openCurrency(ZETA_HALF, "WFX");
         _exitGenesisBook(meta, drained);
