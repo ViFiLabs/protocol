@@ -11,7 +11,8 @@ import {Position} from "v4-core/src/libraries/Position.sol";
 import {LiquidityAmounts} from "v4-core/test/utils/LiquidityAmounts.sol";
 import {BaseAYCAdapter} from "src/ayc/BaseAYCAdapter.sol";
 import {ExitMath} from "src/math/ExitMath.sol";
-import {MetaVifi, USDC_TO_WAD, IssAMMHook} from "src/MetaVifi.sol";
+import {VARQMath} from "src/math/VARQMath.sol";
+import {MetaVifi, USDC_TO_WAD, EPSILON, IssAMMHook} from "src/MetaVifi.sol";
 import {SSAMM_MINIMUM_LIQUIDITY} from "src/hooks/ssAMMHook.sol";
 
 /// @notice The reads and two-line effects that `MetaVifi` and its delegatecalled libraries BOTH
@@ -102,6 +103,31 @@ library CoreLib {
         uint256 sR = c.rt.totalSupply() / USDC_TO_WAD;
         if (c.sU < sR) revert MetaVifi.HeadroomNegative(c.sU, sR);
         return c.sU - sR;
+    }
+
+    /// @dev Canon's funding rate `lambda = FR` with I2's s4 clamp (Definition 6,
+    /// `core-maths.md:236`). The body of `MetaVifi._lambda`, whose NatSpec carries the argument;
+    /// here so `VARQLib` sizes an exact-out mint with the one rule the mint executes.
+    function lambda(MetaVifi.Currency storage c, bytes32 id, uint256 rate) internal view returns (uint256) {
+        if (rate == 0) revert MetaVifi.ReferenceRateZero();
+        // Definition 9: hold the fiat rate but stop both subsidy and throttle on stale data.
+        if (c.rateSource.isStale(id)) return 1e18;
+        uint256 sR = c.rt.totalSupply();
+        uint256 protocolRate = Math.mulDiv(c.ft.totalSupply(), 1e18, sR); // P_R = S_F/S_R
+        uint256 fr = Math.mulDiv(protocolRate, 1e18, rate); // FR = P_R/O_R, and lambda = FR at n = 1
+        // s4: a strengthening with no purse behind it is not quoted a subsidy. One-sided in
+        // `RR`, so it cannot release below par -- canon's floor, not the superseded band.
+        if (fr > 1e18 && headroom(c) * USDC_TO_WAD <= Math.mulDiv(sR, EPSILON, 1e18)) return 1e18;
+        return fr;
+    }
+
+    /// @dev I2's split (`core-maths.md:231`) over the live purse. The rule is `VARQMath.fundedR`
+    /// and `MetaVifi._fundedR`'s NatSpec carries the argument; shared with `VARQLib` for the same
+    /// reason as `lambda`.
+    /// @dev The budget is read only when `lam > 1`, as before: a devaluation spends nothing.
+    function fundedR(MetaVifi.Currency storage c, uint256 deltaU, uint256 lam) internal view returns (uint256) {
+        // C_U in WAD: the most R above par it can buy
+        return VARQMath.fundedR(deltaU, lam, lam <= 1e18 ? 0 : headroom(c) * USDC_TO_WAD);
     }
 
     /// @notice Canon's reserve ratio `RR = S_U/S_R` (Definition 5, `core-maths.md:218`), WAD.
@@ -317,8 +343,8 @@ library CoreLib {
 
     /// @dev The vpAMM's own reserves for a registered currency, WAD -- `(X_R, Y_F)`, the raw
     /// amounts `contraction`'s quadratic needs, not the ratio `rho(id)` reports -- and THE
-    /// POSITION'S OWN READ, in one place: `_reserves`, `residualDepth` and `WaterfallLib._marks`
-    /// all take the position through here.
+    /// POSITION'S OWN READ, in one place: `residualDepth`, the exit in `VARQLib`, `TerminationLib` and
+    /// `WaterfallLib._marks` all take the position through here.
     /// @dev PRINCIPAL ONLY, AND THAT IS THE WHOLE POSITION. The vpAMM position cannot accrue LP
     /// fees: the factory refuses any nonzero `vpammFee`, the vpAMM door refuses every donation
     /// (D108), and a v4 protocol fee on a pool whose LP fee is zero takes the whole swap fee to the

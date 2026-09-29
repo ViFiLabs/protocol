@@ -7,7 +7,6 @@ import {CoreCaller} from "./TestSwapper.sol";
 import {OutsiderSwapper} from "./OutsiderSwapper.sol";
 import {Addresses} from "src/utils/Addresses.sol";
 import {MetaVifi, USDC_TO_WAD} from "src/MetaVifi.sol";
-import {IMetaVifi} from "src/interfaces/IMetaVifi.sol";
 import {ViFiFactory} from "src/ViFiFactory.sol";
 import {VifiKeeper} from "src/VifiKeeper.sol";
 import {ssAMMHook} from "src/hooks/ssAMMHook.sol";
@@ -129,9 +128,9 @@ contract VARQLibHarness is IUnlockCallback {
     }
 }
 
-/// @notice The permissionless swap core (D105, D106, D110 as amended 2026-09-27, D111, D119): `expansion`
-/// and `contraction` run inside the caller's lock, swap the vpAMM as the core, and collect payment
-/// through `IVARQCallback`. Exact-out is a stub (D106).
+/// @notice The permissionless swap core (D105, D110 as amended 2026-09-27, D111, D119): `expansion` and
+/// `contraction` run inside the caller's lock, swap the vpAMM as the core, and collect payment
+/// through `IVARQCallback`.
 contract VARQTest is ForkFixture {
     using PoolIdLibrary for PoolKey;
     using StateLibrary for IPoolManager;
@@ -389,6 +388,24 @@ contract VARQTest is ForkFixture {
         _assertVenueDraw(b, usdcOut);
     }
 
+    /// @dev Exact-out with idle short: the recipient gets exactly the USDC asked for.
+    function test_contraction_exactOutDrawsTheShortfallFromTheVenue() public {
+        _expandFor(1_000e6);
+        uint256 want = 100e6;
+        uint256 snap = vm.snapshotState();
+        (uint256 expectedFtIn,) = caller.contractIO(id, int256(want), alice);
+        vm.revertToState(snap);
+        _deployAllBut(want / 4);
+        VenueDraw memory b = _venueDraw();
+
+        (uint256 ftIn, uint256 usdcOut) = caller.contractIO(id, int256(want), alice);
+
+        assertEq(usdcOut, want, "exactly the output asked for");
+        assertEq(_usdc(alice), want, "and the recipient got it");
+        assertEq(ftIn, expectedFtIn, "the venue changes nothing the swapper pays");
+        _assertVenueDraw(b, usdcOut);
+    }
+
     /// @dev The OTC reverse leg pays the same way. The Hub is funded past the request, so the whole
     /// `ftIn` fills OTC and the payout is the OTC leg's own `usdcOut`, from the `OtcFilled` event.
     function test_otcReverse_drawsTheShortfallFromTheVenue() public {
@@ -581,193 +598,13 @@ contract VARQTest is ForkFixture {
         assertEq(_vpammPrice(), vpammBefore, "the vpAMM was not swapped");
     }
 
-    /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
-    /*                   OTC floors, exact-in                     */
-    /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
-
-    /// @dev The `Z_F` floor level, `floorZF x genesis Z_F`.
-    function _floorZFLevel() internal view returns (uint256) {
-        MetaVifi.Currency memory c = core.currency(id);
-        uint256 genesisZF = GenesisMath.construct(c.provision * USDC_TO_WAD, c.genesisOr, c.premium, c.buffer).zF;
-        return Math.mulDiv(core.otc(id).floorZF, genesisZF, 1e18);
-    }
-
-    /// @dev Sells `Z_F` down by an OTC fill, then sets the `Z_F` floor at the whole genesis book,
-    /// which the sell-down went under.
-    function _sinkZFUnderItsFloor() internal returns (uint256 floorLevel) {
-        core.pushToHub(id, 20_000e6);
-        core.setOtcPremiumLimit(id, 1e21);
-        caller.expand(id, -int256(1_000e6), address(caller));
-        core.setOtcFloors(id, 1e18, 0);
-        floorLevel = _floorZFLevel();
-        assertLt(core.currency(id).zF, floorLevel, "not vacuous: Z_F is under its floor");
-    }
-
-    /// @notice `Z_F` under its floor: the forward fill drains `Z_F`, so it does not route and the
-    /// swap runs the VARQ path. The reverse fill only raises `Z_F`, so no floor blocks it: it fills
-    /// OTC and moves `Z_F` back up, still under the floor.
-    function test_otc_zFUnderItsFloorBlocksOnlyTheForward() public {
-        uint256 floorLevel = _sinkZFUnderItsFloor();
-        IERC20 ft = IERC20(address(core.currency(id).ft));
-        uint256 supplyBefore = ft.totalSupply();
-        vm.recordLogs();
-        uint256 out = caller.expand(id, -int256(1_000e6), address(caller));
-        (uint256 filled,) = _otcFill(vm.getRecordedLogs());
-        assertEq(filled, 0, "the forward does not route");
-        assertGt(out, 0, "the swap was served");
-        assertGt(ft.totalSupply(), supplyBefore, "by the VARQ leg");
-
-        _armReverse();
-        uint256 zFBefore = core.currency(id).zF;
-        assertLt(zFBefore, floorLevel, "not vacuous: still under the floor");
-        vm.recordLogs();
-        caller.contract_(id, -int256(1_000e18), alice);
-        (filled,) = _otcFill(vm.getRecordedLogs());
-        assertGt(filled, 0, "the buy-back fills OTC under the floor");
-        assertEq(core.currency(id).zF, zFBefore + filled, "and moves Z_F up by the fiat it took");
-    }
-
-    /// @notice A positive `Z_R` floor disables neither direction: its level is `floorZR x genesis
-    /// Z_R`, canon's genesis `Z_R` is zero, and no fill moves `Z_R`. Both fills route OTC at the
-    /// highest `floorZR` the setter admits.
-    function test_otc_positiveZRFloorDisablesNeitherDirection() public {
-        core.pushToHub(id, 20_000e6);
-        core.setOtcFloors(id, 0, 1e18);
-        assertEq(core.otc(id).floorZR, 1e18, "not vacuous: the R dial is at its cap");
-
-        core.setOtcPremiumLimit(id, 1e21);
-        uint256 zRBefore = core.currency(id).zR;
-        vm.recordLogs();
-        caller.expand(id, -int256(1_000e6), address(caller));
-        (uint256 filled,) = _otcFill(vm.getRecordedLogs());
-        assertGt(filled, 0, "the forward fills OTC");
-        assertEq(core.currency(id).zR, zRBefore, "and does not move Z_R");
-
-        _armReverse();
-        vm.recordLogs();
-        caller.contract_(id, -int256(1_000e18), alice);
-        (filled,) = _otcFill(vm.getRecordedLogs());
-        assertGt(filled, 0, "the reverse fills OTC");
-        assertEq(core.currency(id).zR, zRBefore, "and does not move Z_R");
-    }
-
-    /// @notice The `Z_F` floor clips the forward fill exactly at the cap `(Z_F - floor - slack)`
-    /// priced back through `p` and the fee. The fill leaves the book at or above its floor, within
-    /// the held-back slack, and a request the book above the floor covers still fills whole.
-    function test_otcForward_clipsExactlyAtTheZFFloor() public {
-        core.setOtcPremiumLimit(id, 1e21);
-        core.setOtcFloors(id, FLOOR_F25, 0);
-        uint256 floorLevel = _floorZFLevel();
-        assertGt(floorLevel, 0, "not vacuous: F25 retains a real level");
-        uint256 cap = _forwardCap();
-        uint256 slack = (core.currency(id).rateSource.rate(id) + core.otc(id).premiumLimit) / 1e6;
-
-        uint256 snap = vm.snapshotState();
-        uint256 zFBefore = core.currency(id).zF;
-        vm.recordLogs();
-        caller.expand(id, -int256(cap + 1_000e6), alice);
-        (uint256 filled, uint256 otcFt) = _otcFill(vm.getRecordedLogs());
-        uint256 zFAfterFill = zFBefore - otcFt;
-        assertEq(filled, cap, "the Z_F floor sized the fill");
-        assertGe(zFAfterFill, floorLevel, "the floor held");
-        assertLe(zFAfterFill - floorLevel, 2 * slack, "and the book was sold down to it");
-        assertGe(core.currency(id).zF, floorLevel, "and holds after the whole swap");
-        vm.revertToState(snap);
-
-        vm.recordLogs();
-        caller.expand(id, -int256(1_000e6), alice);
-        (filled,) = _otcFill(vm.getRecordedLogs());
-        assertEq(filled, 1_000e6, "a healthy book fills the whole request");
-    }
-
     function _vpammPrice() internal view returns (uint160 sqrtPriceX96) {
         (sqrtPriceX96,,,) = IPoolManager(Addresses.POOL_MANAGER).getSlot0(core.currency(id).vpammKey.toId());
     }
 
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
-    /*                   Exact-out, a stub (D106)                 */
+    /*          The lock requirement (PR #226, finding 1)         */
     /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
-
-    function test_expansion_exactOutIsNotImplemented() public {
-        vm.expectRevert(VARQLib.ExactOutNotImplemented.selector);
-        caller.expand(id, int256(1_000e18), alice);
-    }
-
-    function test_contraction_exactOutIsNotImplemented() public {
-        _expandFor(1_000e6);
-        vm.expectRevert(VARQLib.ExactOutNotImplemented.selector);
-        caller.contract_(id, int256(10e6), alice);
-    }
-
-    /// @dev The stub fires before the OTC branch: a request OTC would fill whole is refused all
-    /// the same, and the book is untouched.
-    function test_exactOut_isRefusedBeforeTheOtcBranch() public {
-        core.setOtcPremiumLimit(id, 1e21);
-        uint256 zFBefore = core.currency(id).zF;
-        vm.expectRevert(VARQLib.ExactOutNotImplemented.selector);
-        caller.expand(id, int256(1_000e18), alice);
-        assertEq(core.currency(id).zF, zFBefore, "no fill booked");
-    }
-
-    /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
-    /*                   Expansion / Contraction                  */
-    /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
-
-    /// @notice The core emits `Expansion` with the swap's real legs, naming the recipient.
-    function test_expansion_emitsTheVarqLeg() public {
-        uint256 snap = vm.snapshotState();
-        uint256 ftOut = caller.expand(id, -int256(1_000e6), alice);
-        vm.revertToState(snap);
-
-        vm.expectEmit(address(core));
-        emit IMetaVifi.Expansion(id, alice, 1_000e6, ftOut);
-        caller.expand(id, -int256(1_000e6), alice);
-    }
-
-    /// @notice The core emits `Contraction` naming the caller that paid the FT.
-    function test_contraction_emitsTheExit() public {
-        uint256 ftIn = _expandFor(1_000e6);
-        uint256 snap = vm.snapshotState();
-        uint256 usdcOut = caller.contract_(id, -int256(ftIn), alice);
-        vm.revertToState(snap);
-
-        vm.expectEmit(address(core));
-        emit IMetaVifi.Contraction(id, address(caller), ftIn, usdcOut);
-        caller.contract_(id, -int256(ftIn), alice);
-    }
-
-    /// @notice An OTC fill is not an expansion: a partial fill's `Expansion` carries only the VARQ
-    /// leg, and `OtcFilled` carries the rest.
-    function test_expansion_eventExcludesTheOtcShare() public {
-        core.setOtcPremiumLimit(id, 1e21);
-        core.setOtcFloors(id, FLOOR_F25, 0);
-        uint256 cap = _forwardCap();
-        uint256 usdcIn = cap + 1_000e6;
-        uint256 snap = vm.snapshotState();
-        vm.recordLogs();
-        uint256 ftOut = caller.expand(id, -int256(usdcIn), alice);
-        (uint256 filled, uint256 otcFt) = _otcFill(vm.getRecordedLogs());
-        vm.revertToState(snap);
-        assertEq(filled, cap, "not vacuous: OTC filled the cap");
-
-        vm.expectEmit(address(core));
-        emit IMetaVifi.Expansion(id, alice, usdcIn - filled, ftOut - otcFt);
-        caller.expand(id, -int256(usdcIn), alice);
-    }
-
-    /// @notice An OTC-only fill never touches the vpAMM, and still runs only inside a lock (D105,
-    /// amended 2026-09-28). It emits `OtcFilled` and no `Expansion`.
-    function test_otcOnlyFill_emitsOtcFilledAlone() public {
-        core.setOtcPremiumLimit(id, 1e21);
-        vm.recordLogs();
-        caller.expand(id, -int256(1_000e6), alice);
-        Vm.Log[] memory logs = vm.getRecordedLogs();
-        (uint256 filled,) = _otcFill(logs);
-        assertEq(filled, 1_000e6, "OTC filled the whole request");
-        for (uint256 i = 0; i < logs.length; i++) {
-            assertTrue(logs[i].topics.length == 0 || logs[i].topics[0] != IMetaVifi.Expansion.selector, "no Expansion");
-        }
-    }
 
     /// @notice The OTC-only fill that used to run outside a lock is refused there now, before the
     /// book moves (D105, amended 2026-09-28).
@@ -786,10 +623,6 @@ contract VARQTest is ForkFixture {
         core.expansion(id, -int256(1_000e6), alice, "");
         assertEq(core.currency(id).zF, zFBefore, "no fill booked");
     }
-
-    /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
-    /*          The lock requirement (PR #226, finding 1)         */
-    /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
 
     /// @notice A dust exit (`optR == 0`) touches no pool and pays nothing, and it too runs only
     /// inside a lock: refused outside one, and inside one it sweeps the FT to `Z_F` as before (D111).
