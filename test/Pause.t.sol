@@ -51,8 +51,9 @@ contract PauseTest is ForkFixture {
         router = new ViFiRouter(Addresses.POOL_MANAGER, address(meta));
         meta.setFloatStrategy(lp);
         meta.setRouter(address(router));
-        factory = new ViFiFactory(meta, MAX_GAMMA);
+        factory = _deployFactory(meta);
         meta.setFactory(address(factory));
+        _deployKeeper(meta, factory);
 
         // The shared fixture appoints this test contract to all four roles. The Guardian is
         // regranted to a DISTINCT address here so every pause below is driven by the role canon
@@ -316,7 +317,7 @@ contract PauseTest is ForkFixture {
         meta.pullFromHub(id, 1e6);
 
         vm.expectRevert(expected);
-        meta.addDepth(id, 1e6);
+        keeper.addDepth(id, 1e6);
 
         vm.expectRevert(expected);
         meta.deployHubToHeadroom(id, 1e6);
@@ -336,7 +337,7 @@ contract PauseTest is ForkFixture {
         vm.prank(guardian);
         meta.pause(true, bytes32(0), 1 days);
 
-        meta.markYield(); // must not revert
+        keeper.markYield(); // must not revert
     }
 
     /// @dev Canon's stage 3a. It raises the money the stages past it are owed; stopping it
@@ -401,7 +402,6 @@ contract PauseTest is ForkFixture {
         new MetaVifi(
             Addresses.USDC,
             Addresses.POOL_MANAGER,
-            Addresses.POSITION_MANAGER,
             RR_MAX,
             gov,
             tooLong,
@@ -419,15 +419,7 @@ contract PauseTest is ForkFixture {
         address gov = address(_deployGovernance(address(this)));
         vm.expectRevert(abi.encodeWithSelector(MetaVifi.PauseMaxOutOfRange.selector, uint256(0)));
         new MetaVifi(
-            Addresses.USDC,
-            Addresses.POOL_MANAGER,
-            Addresses.POSITION_MANAGER,
-            RR_MAX,
-            gov,
-            0,
-            DEFEND_WINDOW,
-            DEFEND_CAP_BPS,
-            _terminationParams()
+            Addresses.USDC, Addresses.POOL_MANAGER, RR_MAX, gov, 0, DEFEND_WINDOW, DEFEND_CAP_BPS, _terminationParams()
         );
     }
 
@@ -453,13 +445,13 @@ contract PauseTest is ForkFixture {
     function _createNgn() internal returns (bytes32) {
         _fillFloat(GENESIS_FLOAT);
         hook = _deployHookFor(SSAMM_A);
-        return factory.createCurrency(_params("NGN"));
+        return keeper.createCurrency(_params("NGN"));
     }
 
     function _createSecondCurrency() internal returns (bytes32) {
         _fillFloat(GENESIS_FLOAT);
         hook = _deployHookFor(SSAMM_A);
-        return factory.createCurrency(_params("NGN2"));
+        return keeper.createCurrency(_params("NGN2"));
     }
 
     function _params(string memory currencyName) internal returns (ViFiFactory.CurrencyParams memory) {

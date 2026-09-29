@@ -7,11 +7,12 @@ import {IRateSource} from "src/interfaces/IRateSource.sol";
 import {IOracleGate} from "src/interfaces/IOracleGate.sol";
 import {ssAMMHook} from "src/hooks/ssAMMHook.sol";
 import {ViFiFactory} from "src/ViFiFactory.sol";
+import {VifiKeeper} from "src/VifiKeeper.sol";
 import {Deploy} from "script/helpers/Deploy.sol";
 import {ScriptUtils} from "script/helpers/ScriptUtils.sol";
 
-/// @notice Constructs one VFE through the bound `ViFiFactory`: the registered gate,
-/// the CREATE2-mined ssAMM hook, and the registration that
+/// @notice Constructs one VFE through the bound `VifiKeeper`, step 3 of 3 after
+/// `DeployVifi`: the registered gate, the CREATE2-mined ssAMM hook, and the registration that
 /// draws the genesis provision out of the float.
 /// @dev Thin, untested shell: the config resolution, the hook mine and every construction
 /// live in `script/helpers/Deploy.sol`. This contract adds broadcast, logging and the run
@@ -24,15 +25,16 @@ import {ScriptUtils} from "script/helpers/ScriptUtils.sol";
 ///    The shared keys name the currency and its genesis values; the
 ///    `[currency.<chainId>]` table selects its fiat leg and premium.
 /// 2. Guards the free inputs before the broadcast: `msg.sender` against `[owner].address`
-///    (`createCurrency` is canon's admission and is gated on the CURATOR role in
+///    (`VifiKeeper.createCurrency` is canon's admission and is gated on the CURATOR role in
 ///    `VifiGovernance`, so the signing key must hold that role rather than merely have
-///    deployed the factory), the operator-supplied `factory`, and the chain table's `rwa` and
-///    required gate, which no compiler checksums.
+///    deployed the factory), the operator-supplied `keeper` and the factory it names, and the
+///    chain table's `rwa` and required gate, which no compiler checksums.
 /// 3. Mines the ssAMM hook's CREATE2 salt (below), before the broadcast because the search is
 ///    a `view` loop and nothing about it needs to be a transaction.
 /// 4. Check that the required `OracleGate` is registered for this currency and fresh.
 /// 5. `ssAMMHook(POOL_MANAGER, A^ss)` through the CREATE2 proxy at the mined salt.
-/// 6. `factory.createCurrency(p)`, and prints the returned `id = keccak256(currencyName)`.
+/// 6. `keeper.createCurrency(p)`, and prints the returned `id = keccak256(currencyName)`. The
+///    keeper opens the PoolManager lock the genesis mint runs in (D104, D109).
 ///
 /// # THE HOOK: WHY IT IS MINED, AND THE DEPLOYER-IDENTITY TRAP
 ///
@@ -86,11 +88,13 @@ import {ScriptUtils} from "script/helpers/ScriptUtils.sol";
 ///
 /// `createCurrency` deploys the FT and the RT and opens both pools inside the one call, so
 /// this script never holds their addresses: `MetaVifi.currencies` is `internal`, the factory
-/// returns only the id, and neither emits. They are recorded, with the position's `tokenId`,
-/// in `broadcast/03_CreateCurrency.s.sol/<chainId>/run-latest.json` under the registration
+/// returns only the id, and neither emits. The FT and RT are recorded in
+/// `broadcast/03_CreateCurrency.s.sol/<chainId>/run-latest.json` under the registration
 /// transaction's `additionalContracts` — which is the committed audit record anyway, and the
-/// place AGENTS section 7 says to read a deployed address from. `MetaVifi.currency(id)`
-/// answers the same question on-chain.
+/// place AGENTS section 7 says to read a deployed address from. The vpAMM position itself is
+/// NOT a separate creation to find there: the core mints it directly at salt `0`, full range,
+/// inside the same lock (D109), so there is no NFT to mint or track. `MetaVifi.currency(id)`
+/// answers both — the FT/RT addresses and `vpammKey`, the position's `PoolKey` — on-chain.
 ///
 /// # One script, N currencies
 ///
@@ -102,9 +106,12 @@ import {ScriptUtils} from "script/helpers/ScriptUtils.sol";
 ///
 /// # What an operator types
 ///
-///   make create-currency-simulate FACTORY=0x... ORACLE_GATE=0x... CHAIN_ID=8453
-///   make create-currency          FACTORY=0x... ORACLE_GATE=0x... CHAIN_ID=84532
-///   make create-currency CURRENCY=cop FACTORY=0x... ORACLE_GATE=0x... CHAIN_ID=84532
+///   make create-currency-simulate KEEPER=0x... ORACLE_GATE=0x... CHAIN_ID=8453
+///   make create-currency          KEEPER=0x... ORACLE_GATE=0x... CHAIN_ID=84532
+///   make create-currency CURRENCY=cop KEEPER=0x... ORACLE_GATE=0x... CHAIN_ID=84532
+///
+/// `KEEPER` names the factory too: `VifiKeeper.factory` is its own public immutable, so the
+/// factory is read off the keeper rather than passed separately.
 ///
 /// # Libraries
 ///
@@ -121,6 +128,7 @@ contract CreateCurrency is ScriptUtils {
     }
 
     struct CurrencyRunContext {
+        address keeper;
         address factory;
         address owner;
         address gate;
@@ -137,13 +145,18 @@ contract CreateCurrency is ScriptUtils {
         ViFiFactory.CurrencyParams params;
     }
 
-    /// @notice Register a currency with its required, pre-registered OracleGate.
-    function run(address factory, string memory currencyConfigPath, address gate)
+    /// @notice Register a currency through the bound keeper, with its required, pre-registered
+    /// OracleGate.
+    function run(address keeper, string memory currencyConfigPath, address gate)
         public
         returns (Deployment memory deployment)
     {
         CurrencyRunContext memory context;
-        context.factory = factory;
+        _requireCode(keeper, "keeper");
+        context.keeper = keeper;
+        // `VifiKeeper.factory` is its own public immutable, so it is read off the keeper rather
+        // than taken as a separate argument (D104, D112).
+        context.factory = address(VifiKeeper(keeper).factory());
         context.gate = gate;
         context.owner = Deploy.resolveOwner(_config());
         context.currencyToml = _currencyConfig(currencyConfigPath);
@@ -158,13 +171,13 @@ contract CreateCurrency is ScriptUtils {
             Deploy.resolveCurrency(context.currencyToml, block.chainid, address(0), address(0));
 
         _requireSigner(context.owner, "owner");
-        _requireCode(factory, "factory");
+        _requireCode(context.factory, "factory");
         // TOML addresses carry no compiler checksum. The rwaFiat leg is first touched
         // inside `createCurrency`.
         _requireCode(preview.rwaFiat, "rwa");
         _requireCode(context.oracleZk, "oracle zk");
 
-        _logCurrency(preview, context.owner, factory, gate, context.oracleZk, currencyConfigPath);
+        _logCurrency(preview, context.owner, context.factory, gate, context.oracleZk, currencyConfigPath);
 
         context.ssammA = preview.ssammA;
         address minedHook;
@@ -180,7 +193,7 @@ contract CreateCurrency is ScriptUtils {
         console.log("  O_R now (WAD):     %s", registered.rateSource.rate(registered.id));
         console.log("ssAMMHook:           %s", address(registered.hook));
         console.log("currency id:         %s", vm.toString(registered.id));
-        console.log("  FT / RT / tokenId: see broadcast/.../run-latest.json additionalContracts");
+        console.log("  FT / RT: see broadcast/.../run-latest.json additionalContracts");
 
         _writeRunReport(
             registered.id,
@@ -208,7 +221,7 @@ contract CreateCurrency is ScriptUtils {
         registered.params = Deploy.resolveCurrency(
             context.currencyToml, block.chainid, address(registered.rateSource), address(registered.hook)
         );
-        registered.id = ViFiFactory(context.factory).createCurrency(registered.params);
+        registered.id = VifiKeeper(context.keeper).createCurrency(registered.params);
         vm.stopBroadcast();
     }
 

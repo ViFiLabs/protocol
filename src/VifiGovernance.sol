@@ -4,10 +4,10 @@ pragma solidity 0.8.30;
 import {AccessManager} from "@openzeppelin/contracts/access/manager/AccessManager.sol";
 import {IVifiGovernance} from "src/interfaces/IVifiGovernance.sol";
 import {MetaVifi} from "src/MetaVifi.sol";
-import {ViFiFactory} from "src/ViFiFactory.sol";
+import {VifiKeeper} from "src/VifiKeeper.sol";
 
 /// @notice The protocol's access model, rented. This contract IS OpenZeppelin's `AccessManager`
-/// (D69) plus the smallest veneer that lets the protocol read its roles by name: four `uint64`
+/// (D69) plus the smallest veneer that lets the protocol read its roles by name: five `uint64`
 /// role ids, one membership predicate, one overridden getter and two binders.
 /// @dev THE POINT IS HOW LITTLE IS HERE. Canon describes an admission timelock, a Guardian veto,
 /// a 1-day execution window and a cancellation path. Every one of those is `AccessManager` state
@@ -20,7 +20,7 @@ import {ViFiFactory} from "src/ViFiFactory.sol";
 /// `setAuthority`, which lets an admin repoint a contract's whole governance layer. The consumers
 /// here hold an immutable pointer at this contract and ask `canCall` instead -- which also makes
 /// `updateAuthority` inert against them: the Admin holds that lever, and it reverts, because
-/// `MetaVifi` and `ViFiFactory` have no `setAuthority` for it to call.
+/// `MetaVifi` and `VifiKeeper` have no `setAuthority` for it to call.
 /// @dev THE SCHEDULED PATH NEEDS NO HANDSHAKE ON THE CONSUMER SIDE. `AccessManager.canCall`
 /// returns `immediate = true` when the caller is the manager itself mid-`execute`, so a
 /// consumer's plain `require(immediate)` honours both the instant path and a scheduled delay.
@@ -36,7 +36,10 @@ import {ViFiFactory} from "src/ViFiFactory.sol";
 /// The ADMIN holds STRUCTURE: every lever `AccessManager` restricts to `ADMIN_ROLE` by default
 /// (`setRoleAdmin`, `setRoleGuardian`, `setTargetFunctionRole`, `setTargetClosed`,
 /// `setTargetAdminDelay`, `updateAuthority`, `setGrantDelay`, `labelRole`), both binders, and the
-/// three one-shot pointer doors on `MetaVifi`. None of those levers is sealed or overridden here.
+/// four one-shot pointer doors on `MetaVifi`. None of those levers is sealed or overridden here.
+///
+/// THE KEEPER HOLDS NO ROLE. The core admits `VifiKeeper` by an address it binds once
+/// (`MetaVifi.setKeeper`, D112), so none of the levers above can block or open the keeper doors.
 ///
 /// The OWNER holds APPOINTMENT and nothing else: it grants and revokes the Curator and the
 /// Allocator. It has no door on `MetaVifi` at all.
@@ -84,10 +87,11 @@ import {ViFiFactory} from "src/ViFiFactory.sol";
 /// does it either. See the constructor for what such a dual appointment does and does not change.
 contract VifiGovernance is AccessManager, IVifiGovernance {
     /// @notice The five role holders a deployment appoints.
-    /// @dev THERE IS NO KEEPER ROLE AND THAT IS DELIBERATE. Canon's Keeper is the ABSENCE of a
+    /// @dev THERE IS NO KEEPER PRINCIPAL AND THAT IS DELIBERATE. Canon's Keeper is the ABSENCE of a
     /// gate -- `markYield`, `realizeForLoss` and `convertExcessHeadroom` are permissionless
-    /// because they are "mechanical, a cap not a judgment" (`core-maths.md:419`). Minting a role
-    /// for it would turn a permissionless entry point into a gated one and invert canon.
+    /// because they are "mechanical, a cap not a judgment" (`core-maths.md:419`). The first two
+    /// are permissionless through `VifiKeeper`, the lock opener, which the core admits by address
+    /// rather than by a role (D112).
     struct Appointment {
         address admin; // ADMIN_ROLE: structure -- the levers, the binders, the pointer doors
         address owner; // OWNER_ROLE: appoints and revokes the Curator and the Allocator, nothing else
@@ -154,15 +158,16 @@ contract VifiGovernance is AccessManager, IVifiGovernance {
     /// @notice Whether `bindMetaVifi` has run. It freezes the BINDER, not the mapping.
     bool public metaVifiBound;
 
-    /// @notice Whether `bindFactory` has run.
-    bool public factoryBound;
+    /// @notice Whether `bindKeeper` has run.
+    bool public keeperBound;
 
     /// @dev The appointment, the role tree, the veto wiring and the grant delays, all at
     /// construction. `AccessManager` grants `ADMIN_ROLE` to `a.admin` itself.
     /// @dev NO GRANT IS FORCED. Each appointed address receives exactly the one role it is appointed
     /// to, and in particular the Curator is NOT made an Allocator. Forcing it would violate the role
     /// definition: every Curator would reach all six Allocator doors -- `pushToHub`, `pullFromHub`,
-    /// `addDepth`, `removeDepth`, `deployIdle` and `deployHubToHeadroom` -- whether or not anyone
+    /// `addDepth`, `removeDepth` (both on `VifiKeeper`), `deployIdle` and `deployHubToHeadroom`,
+    /// whether or not anyone
     /// meant it to.
     /// @dev WHAT THIS DOES NOT PREVENT. `AccessManager` lets one principal hold several roles, and
     /// the Owner administers both the Curator and the Allocator role, so it may appoint a Curator
@@ -226,23 +231,25 @@ contract VifiGovernance is AccessManager, IVifiGovernance {
     /// newly added external function is Admin-only until it is mapped -- fail-closed. `terminate`
     /// is the deliberate exception and appears in no list: its collateral arm is canon's
     /// "mandatory and unvetoable" (`core-maths.md:429`), so the core carries that door's two-armed
-    /// guard itself.
-    /// @dev IT IS TWO BINDERS AND NOT ONE because a core exists and is governed before a factory
-    /// is constructed against it, and a deployment may hold a core with no factory at all.
+    /// guard itself. The six keeper doors appear in no list either: the core admits the bound
+    /// keeper by address (`onlyKeeper`, D112), so this table cannot block or open them.
+    /// @dev IT IS TWO BINDERS AND NOT ONE because a core exists and is governed before the keeper
+    /// is constructed against it, and a deployment may hold a core with no keeper at all.
     /// @param metaVifi The core, which holds custody and the gated operations.
     function bindMetaVifi(address metaVifi) external onlyAuthorized {
         if (metaVifiBound) revert AlreadyBound();
         if (metaVifi.code.length == 0) revert TargetHasNoCode(metaVifi);
         metaVifiBound = true;
 
-        // The three one-shot pointer doors are STRUCTURAL WIRING, so they are the Admin's, not the
+        // The four one-shot pointer doors are STRUCTURAL WIRING, so they are the Admin's, not the
         // Owner's -- which leaves the Owner no door on the core at all. They stay once-only in the
         // core itself, so not even the Admin may rotate a bound pointer (#119). Mapping them to
         // `ADMIN_ROLE` equals the default; it is written anyway so the event log states it.
-        bytes4[] memory adminSelectors = new bytes4[](3);
+        bytes4[] memory adminSelectors = new bytes4[](4);
         adminSelectors[0] = MetaVifi.setFloatStrategy.selector;
         adminSelectors[1] = MetaVifi.setFactory.selector;
         adminSelectors[2] = MetaVifi.setRouter.selector;
+        adminSelectors[3] = MetaVifi.setKeeper.selector;
         _bind(metaVifi, adminSelectors, ADMIN_ROLE);
 
         // `setAdapter` is canon's `listAdapter` (`vificore:1595`), a Curator admission.
@@ -253,17 +260,15 @@ contract VifiGovernance is AccessManager, IVifiGovernance {
         curatorSelectors[1] = MetaVifi.setOtcFloors.selector;
         _bind(metaVifi, curatorSelectors, CURATOR_ROLE);
 
-        // The deploy/withdraw surface. Only an Allocator passes these six through this table. The
+        // The deploy/withdraw surface. Only an Allocator passes these four through this table. The
         // Curator's above-cap pass on `deployHubToHeadroom` is not a row here: `MetaVifi`'s
         // `onlyAllocatorWithinCapOrCurator` grants it, because one selector maps to one role id.
-        bytes4[] memory allocatorSelectors = new bytes4[](7);
+        bytes4[] memory allocatorSelectors = new bytes4[](5);
         allocatorSelectors[0] = MetaVifi.pushToHub.selector;
         allocatorSelectors[1] = MetaVifi.pullFromHub.selector;
-        allocatorSelectors[2] = MetaVifi.addDepth.selector;
-        allocatorSelectors[3] = MetaVifi.removeDepth.selector;
-        allocatorSelectors[4] = MetaVifi.deployIdle.selector;
-        allocatorSelectors[5] = MetaVifi.deployHubToHeadroom.selector;
-        allocatorSelectors[6] = MetaVifi.setOtcPremiumLimit.selector;
+        allocatorSelectors[2] = MetaVifi.deployIdle.selector;
+        allocatorSelectors[3] = MetaVifi.deployHubToHeadroom.selector;
+        allocatorSelectors[4] = MetaVifi.setOtcPremiumLimit.selector;
         _bind(metaVifi, allocatorSelectors, ALLOCATOR_ROLE);
 
         // The emergency stop and the co-sign. The Guardian carries no execution delay, because a
@@ -274,20 +279,29 @@ contract VifiGovernance is AccessManager, IVifiGovernance {
         _bind(metaVifi, guardianSelectors, GUARDIAN_ROLE);
     }
 
-    /// @notice Writes canon's admission onto the currency factory. Runs once; see `bindMetaVifi`
-    /// for why that does not freeze the mapping.
-    /// @dev `MetaVifi.registerCurrency` keeps its own `onlyFactory` gate and is deliberately NOT
-    /// mapped: it is reachable only through this door, and mapping it too would put a second,
-    /// separately-rotatable answer on the same admission.
-    /// @param factory The currency factory, whose `createCurrency` is canon's admission.
-    function bindFactory(address factory) external onlyAuthorized {
-        if (factoryBound) revert AlreadyBound();
-        if (factory.code.length == 0) revert TargetHasNoCode(factory);
-        factoryBound = true;
+    /// @notice Maps the lock opener's gated entries to the roles the core and factory used before
+    /// (D112). Runs once; see `bindMetaVifi` for why that does not freeze the mapping.
+    /// @dev IT GRANTS THE KEEPER NOTHING. The core admits the keeper by the address
+    /// `MetaVifi.setKeeper` binds once, and the factory reads that same address, so the keeper
+    /// holds no role and no lever here can take its doors away (D112).
+    /// @dev `realizeForLoss`, `markYield` and `enforceTermination` stay unmapped and are ungated on
+    /// the keeper; the core admits them from the bound keeper alone. `declareTermination` is
+    /// unmapped too: the keeper checks `isCurator` itself, because canon keeps termination out of
+    /// the timelocked set.
+    /// @param keeper The `VifiKeeper`.
+    function bindKeeper(address keeper) external onlyAuthorized {
+        if (keeperBound) revert AlreadyBound();
+        if (keeper.code.length == 0) revert TargetHasNoCode(keeper);
+        keeperBound = true;
 
-        bytes4[] memory admissionSelectors = new bytes4[](1);
-        admissionSelectors[0] = ViFiFactory.createCurrency.selector;
-        _bind(factory, admissionSelectors, CURATOR_ROLE);
+        bytes4[] memory curatorSelectors = new bytes4[](1);
+        curatorSelectors[0] = VifiKeeper.createCurrency.selector;
+        _bind(keeper, curatorSelectors, CURATOR_ROLE);
+
+        bytes4[] memory allocatorSelectors = new bytes4[](2);
+        allocatorSelectors[0] = VifiKeeper.addDepth.selector;
+        allocatorSelectors[1] = VifiKeeper.removeDepth.selector;
+        _bind(keeper, allocatorSelectors, ALLOCATOR_ROLE);
     }
 
     /// @inheritdoc IVifiGovernance

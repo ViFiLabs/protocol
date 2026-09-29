@@ -8,7 +8,6 @@ import {PoolId, PoolIdLibrary} from "v4-core/src/types/PoolId.sol";
 import {TickMath} from "v4-core/src/libraries/TickMath.sol";
 import {StateLibrary} from "v4-core/src/libraries/StateLibrary.sol";
 import {LiquidityAmounts} from "v4-core/test/utils/LiquidityAmounts.sol";
-import {IPositionManager} from "v4-periphery/src/interfaces/IPositionManager.sol";
 import {BaseAYCAdapter} from "src/ayc/BaseAYCAdapter.sol";
 import {ExitMath} from "src/math/ExitMath.sol";
 import {MetaVifi, USDC_TO_WAD, IssAMMHook} from "src/MetaVifi.sol";
@@ -27,9 +26,9 @@ import {MetaVifi, USDC_TO_WAD, IssAMMHook} from "src/MetaVifi.sol";
 /// Collapsing them to one source measured at +1 byte on
 /// `MetaVifi`, which is a better price than a test that could only DETECT a drift after it landed.
 /// @dev THE IMMUTABLES ARRIVE AS ARGUMENTS, WHICH IS WHY THIS FILE EXISTS AT ALL rather than the
-/// helpers simply staying on `MetaVifi`. A delegatecalled library cannot read `poolManager`,
-/// `positionManager` or `usdc` -- they are baked into `MetaVifi`'s own bytecode, not its storage --
-/// so any helper a library shares has to take them. `MetaVifi` passes its own immutables and
+/// helpers simply staying on `MetaVifi`. A delegatecalled library cannot read `poolManager`
+/// or `usdc`: they are baked into `MetaVifi`'s own bytecode, not its storage, so any helper a
+/// library shares has to take them. `MetaVifi` passes its own immutables and
 /// `via_ir` folds the constant straight back in.
 /// @dev EVERY DOCBLOCK BELOW CAME WITH ITS FUNCTION, unedited except where the move made a
 /// sentence false. `MetaVifi` keeps a one-line forwarder under each original name, so its call
@@ -242,6 +241,10 @@ library CoreLib {
     /// @dev `totalSupply()` IS READ TWICE RATHER THAN HOISTED, exactly as the five copies read
     /// it: the second read is the revert's own argument. Hoisting would be a smaller body that
     /// reports a different number than the one the comparison actually failed on.
+    /// @dev THE TWO PLACES ARE NOT GUARANTEED BY THE vpAMM DOOR ALONE. Uniswap's protocol-fee
+    /// controller can set a protocol fee on the vpAMM key and collect RT out of the PoolManager,
+    /// which would leave RT in a third place and fail this check from then on. #179's `X_R`
+    /// ledger is the fix.
     function assertRLocation(IPoolManager poolManager, MetaVifi.Currency storage c) internal view {
         uint256 pooled = c.rt.balanceOf(address(poolManager));
         if (c.rt.totalSupply() != pooled + c.zR) {
@@ -306,11 +309,10 @@ library CoreLib {
     function residualDepth(
         mapping(bytes32 => MetaVifi.Currency) storage currencies,
         IPoolManager poolManager,
-        IPositionManager positionManager,
         bytes32 id
     ) internal view returns (uint256) {
         MetaVifi.Currency storage c = currency(currencies, id);
-        (uint256 xR, uint256 yF) = reserves(poolManager, positionManager, c);
+        (uint256 xR, uint256 yF) = reserves(poolManager, c);
         uint256 sF = c.ft.totalSupply();
         uint256 wF = sF - yF - c.zF; // what is neither pooled nor parked
         uint256 deltaMaxR = ExitMath.optimalR(wF, xR, yF, Math.mulDiv(sF, 1e18, c.rt.totalSupply()));
@@ -322,12 +324,12 @@ library CoreLib {
     /// only: the fee-growth checkpoints `_positionAmounts` returns are dropped here, which is
     /// the whole of the difference between this and what `_marks` asks the same read for, and
     /// the reason three callers do not carry an eight-value tuple to ignore six of it.
-    function reserves(IPoolManager poolManager, IPositionManager positionManager, MetaVifi.Currency storage c)
+    function reserves(IPoolManager poolManager, MetaVifi.Currency storage c)
         internal
         view
         returns (uint256 xR, uint256 yF)
     {
-        PositionSnapshot memory a = positionAmounts(poolManager, positionManager, c);
+        PositionSnapshot memory a = positionAmounts(poolManager, c);
         (xR, yF) = (a.xR, a.yF);
     }
 
@@ -349,15 +351,17 @@ library CoreLib {
     /// two tick sqrt prices and the live price) are consumed here and not stored. The snapshot
     /// carries the values a caller cannot re-derive without repeating the two external reads.
     /// `_reserves` below is the two-value door onto it.
-    function positionAmounts(IPoolManager poolManager, IPositionManager positionManager, MetaVifi.Currency storage c)
+    /// @dev THE POSITION IS THE CORE'S OWN (D109): owner `address(this)`, full range, salt `0`.
+    /// `address(this)` is `MetaVifi` whether this is inlined there or into a library it
+    /// delegatecalls.
+    function positionAmounts(IPoolManager poolManager, MetaVifi.Currency storage c)
         internal
         view
         returns (PositionSnapshot memory a)
     {
         PositionLocals memory f;
         (f.pid, f.lower, f.upper, f.sqrtLower, f.sqrtUpper, f.sqrtPriceX96) = priceFrame(poolManager, c.vpammKey);
-        (a.liq, a.f0, a.f1) =
-            poolManager.getPositionInfo(f.pid, address(positionManager), f.lower, f.upper, bytes32(c.tokenId));
+        (a.liq, a.f0, a.f1) = poolManager.getPositionInfo(f.pid, address(this), f.lower, f.upper, bytes32(0));
         (uint256 amt0, uint256 amt1) =
             LiquidityAmounts.getAmountsForLiquidity(f.sqrtPriceX96, f.sqrtLower, f.sqrtUpper, a.liq);
         (a.xR, a.yF) = c.ftIsCurrency0 ? (amt1, amt0) : (amt0, amt1);
@@ -383,7 +387,7 @@ library CoreLib {
     /// @dev HOISTING THE `slot0` READ ONE FRAME EARLIER CANNOT CHANGE A VALUE, and that is the
     /// one hazard worth naming rather than assuming. Three of the callers -- the three that
     /// moved -- then MUTATE liquidity, but `modifyLiquidity` does not touch `slot0`, stated in
-    /// `AirlockLib.pushVpamm`'s own "PRICE-PRESERVING BY CONSTRUCTION" docblock and again on
+    /// `AirlockLib.pushvpAMM`'s own "PRICE-PRESERVING BY CONSTRUCTION" docblock and again on
     /// `lockedD`, so the price this reads is the price those calls run at wherever the read sits.
     /// The two that stayed are `view`.
     /// @dev Takes the key by value rather than the currency, because the genesis mint runs with a

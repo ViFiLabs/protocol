@@ -76,7 +76,7 @@ contract FeeParityTest is RouteTest {
         _fillFloat(GENESIS_FLOAT);
         hook = _deployHookFor(SSAMM_A);
         vm.expectRevert(abi.encodeWithSelector(ViFiFactory.vpAMMFeeUnsupported.selector, FEE_30BPS));
-        factory.createCurrency(
+        keeper.createCurrency(
             ViFiFactory.CurrencyParams({
                 currencyName: "NGN",
                 rwaFiat: Addresses.CNGN,
@@ -107,7 +107,7 @@ contract FeeParityTest is RouteTest {
         _fillFloat(GENESIS_FLOAT);
         hook = _deployHookFor(SSAMM_A);
         vm.expectRevert(abi.encodeWithSelector(ViFiFactory.vpAMMFeeUnsupported.selector, tinyFee));
-        factory.createCurrency(
+        keeper.createCurrency(
             ViFiFactory.CurrencyParams({
                 currencyName: "NGN",
                 rwaFiat: Addresses.CNGN,

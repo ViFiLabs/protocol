@@ -15,26 +15,13 @@ contract MetaVifiHarness is MetaVifi {
     constructor(
         address usdc_,
         address poolManager_,
-        address positionManager_,
         uint256 rrMax_,
         address governance_,
         uint256 pauseMax_,
         uint256 defendWindow_,
         uint256 defendCapBps_,
         TerminationParams memory _termination
-    )
-        MetaVifi(
-            usdc_,
-            poolManager_,
-            positionManager_,
-            rrMax_,
-            governance_,
-            pauseMax_,
-            defendWindow_,
-            defendCapBps_,
-            _termination
-        )
-    {}
+    ) MetaVifi(usdc_, poolManager_, rrMax_, governance_, pauseMax_, defendWindow_, defendCapBps_, _termination) {}
 
     /// @notice Test-only access to the VARQ mint leg, which production reaches only through
     /// `expansion`. Exposed because `expansion` is parked-book-NEUTRAL -- it swaps the minted

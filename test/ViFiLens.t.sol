@@ -48,8 +48,9 @@ contract ViFiLensTest is ForkFixture {
         address rateSource = _gateFor("NGN");
         metaVifi = _deployGovernedCore(RR_MAX);
         metaVifi.setFloatStrategy(lp);
-        factory = new ViFiFactory(metaVifi, MAX_GAMMA);
+        factory = _deployFactory(metaVifi);
         metaVifi.setFactory(address(factory));
+        _deployKeeper(metaVifi, factory);
 
         // The whole provision is drawn out of the float at genesis, so the
         // float is funded one dollar more to leave a non-zero remainder.
@@ -77,7 +78,7 @@ contract ViFiLensTest is ForkFixture {
             vpammTickSpacing: VPAMM_TICK_SPACING,
             thetaMin: THETA_MIN
         });
-        ccy = factory.createCurrency(p);
+        ccy = keeper.createCurrency(p);
         lens = new ViFiLens(metaVifi);
     }
 

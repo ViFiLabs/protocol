@@ -4,7 +4,6 @@ pragma solidity 0.8.30;
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {SafeERC20} from "@openzeppelin/contracts/token/ERC20/utils/SafeERC20.sol";
 import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
-import {IAccessManager} from "@openzeppelin/contracts/access/manager/IAccessManager.sol";
 import {IPoolManager} from "v4-core/src/interfaces/IPoolManager.sol";
 import {IHooks} from "v4-core/src/interfaces/IHooks.sol";
 import {Hooks} from "v4-core/src/libraries/Hooks.sol";
@@ -17,6 +16,7 @@ import {MetaVifi, USDC_TO_WAD} from "src/MetaVifi.sol";
 import {BaseCustomAccounting} from "@uniswap-hooks/src/base/BaseCustomAccounting.sol";
 import {ssAMMHook} from "src/hooks/ssAMMHook.sol";
 import {IOracleGate} from "src/interfaces/IOracleGate.sol";
+import {vpAMMHook} from "src/hooks/vpAMMHook.sol";
 import {IRateSource} from "src/interfaces/IRateSource.sol";
 import {Errors} from "src/utils/Errors.sol";
 
@@ -49,14 +49,8 @@ contract ViFiFactory {
         int24 vpammTickSpacing;
     }
 
-    /// @notice `VifiGovernance` does not admit `caller` at `selector`. Canon puts admission with
-    /// the Curator; this is its refusal.
-    /// @dev THE SHAPE IS `MetaVifi.NotAuthorized`'s AND THE TWO ARE DELIBERATELY SEPARATE ERRORS.
-    /// They are thrown by different contracts about different role mappings, and a caller that
-    /// caught one selector for both would be unable to tell a factory misconfiguration from a
-    /// core one -- the factory's table is bound by `bindFactory`, the core's by `bindMetaVifi`,
-    /// and either can be wired without the other.
-    error NotAuthorized(address caller, bytes4 selector);
+    /// @notice `createCurrency` was called by an address other than the core's bound keeper.
+    error NotKeeper();
     error NotIssuer();
     error ZeroRwaLeg();
     error HookPermissionsMismatch(address hook, uint160 flags, uint160 expected);
@@ -73,6 +67,9 @@ contract ViFiFactory {
     /// deployment would silently be one that can never charge.
     error FeeCeilingOutOfRange(uint256 maxGamma);
     error AlphaShareOutOfRange(uint256 alphaBps);
+    /// @notice The vpAMM door was built for a different core, so it would refuse this core's
+    /// genesis depth and every vpAMM swap.
+    error vpAMMHookCoreMismatch(address hook, address hookCore, address core);
 
     uint256 internal constant Q192 = 1 << 192;
     uint256 internal constant FT_UNIT = 1e18; // one whole FT; FT is 18 dp
@@ -141,16 +138,16 @@ contract ViFiFactory {
             | Hooks.BEFORE_SWAP_FLAG | Hooks.BEFORE_SWAP_RETURNS_DELTA_FLAG
     );
 
+    // The four bits `vpAMMHook.getHookPermissions` declares (D108): beforeInitialize admits this
+    // factory alone, beforeAddLiquidity and beforeSwap admit the core alone, and beforeDonate
+    // refuses everyone. Exact equality, for the reason given on `SSAMM_HOOK_FLAGS` above.
+    uint160 internal constant VPAMM_HOOK_FLAGS = uint160(
+        Hooks.BEFORE_INITIALIZE_FLAG | Hooks.BEFORE_ADD_LIQUIDITY_FLAG | Hooks.BEFORE_SWAP_FLAG
+            | Hooks.BEFORE_DONATE_FLAG
+    );
+
     MetaVifi internal immutable meta;
     IPoolManager internal immutable poolManager;
-
-    /// @notice `VifiGovernance`, read off the core rather than taken as an argument of its own.
-    /// @dev SAME CONSTRUCTION, AND SAME REASON, AS `poolManager` DIRECTLY ABOVE. A factory
-    /// pointed at a governance layer the core does not answer to would gate canon's admission
-    /// against a role table nothing else in the protocol reads -- an admission the core would
-    /// then honour through `onlyFactory` regardless. Reading it off `meta_` makes the two
-    /// impossible to disagree, and costs the constructor one call it was already making.
-    address internal immutable i_governance;
 
     /// @notice The fee-rate ceiling this deployment admits at registration, WAD, at or under the
     /// compiled `MAX_GAMMA`. Config may tighten canon's 5% and never loosen it (D77).
@@ -159,26 +156,38 @@ contract ViFiFactory {
     /// a setter would be the governed parameter surface this milestone deliberately did not open.
     uint256 internal immutable i_maxGamma;
 
+    /// @notice The vpAMM door (D108) every currency's vpAMM names as its hook. One door serves
+    /// every currency, since it holds no per-pool state. `MetaVifi.registerCurrency` reads it here
+    /// and refuses a vpAMM key naming any other hook.
+    address public immutable vpammHook;
+
     /// @dev The PoolManager is read off `MetaVifi` rather than passed in again, so the
     /// factory cannot be pointed at one the core does not use — a pool opened on a
     /// different PoolManager would be invisible to navL().
-    /// @dev THE CONSTRUCTOR TAKES NO HOOK, because ONE HOOK SERVES ONE POOL. `BaseCustomAccounting`
+    /// @dev THE CONSTRUCTOR TAKES NO ssAMM HOOK, because EACH SERVES ONE POOL. `BaseCustomAccounting`
     /// stores ONE `PoolKey` and binds it one-shot (`BaseCustomAccounting.sol:105`, `:318-326`),
     /// so a hook serves exactly one pool and a factory-wide immutable could only ever open one
     /// currency. The hook is per-currency input instead (`CurrencyParams.ssammHook`), mined
     /// off-chain because a hook's permissions live in its address bits and no contract
     /// can mine at runtime. What a factory-wide immutable would have provided — the assurance
     /// that the address really is a hook of the right shape — is `_checkHookPermissions`.
-    constructor(MetaVifi meta_, uint256 maxGamma_) {
+    /// @dev THE vpAMM DOOR IS THE ONE HOOK IT DOES TAKE, because that hook is a singleton: it holds
+    /// no per-pool state, so one address serves every currency. Its bits and the core it admits
+    /// are checked once here.
+    /// The door is mined with the core's address, so the core is deployed first and this third.
+    constructor(MetaVifi meta_, uint256 maxGamma_, address vpammHook_) {
         if (maxGamma_ == 0 || maxGamma_ > MAX_GAMMA) revert FeeCeilingOutOfRange(maxGamma_);
+        _checkHookPermissions(vpammHook_, VPAMM_HOOK_FLAGS);
+        address doorCore = vpAMMHook(vpammHook_).metaVifi();
+        if (doorCore != address(meta_)) revert vpAMMHookCoreMismatch(vpammHook_, doorCore, address(meta_));
         meta = meta_;
         poolManager = meta_.poolManager();
-        i_governance = meta_.governance();
         i_maxGamma = maxGamma_;
+        vpammHook = vpammHook_;
     }
 
     /// @notice Constructs one currency per CM section 5.8 Definition 10 and registers it.
-    /// @dev Curator-gated: canon's admission, mapped by `VifiGovernance.bindFactory`. Construction
+    /// @dev Curator-gated through `VifiKeeper.createCurrency`: canon's admission. Construction
     /// draws real USDC out of the float and hands `W_F` to an address of the caller's choosing,
     /// so it is a configuration act, not a public one. It is deliberately NOT once-only: the
     /// registry holds many currencies, and re-use of an id is refused by
@@ -246,14 +255,21 @@ contract ViFiFactory {
     /// `_openssAMM` — the hook is free caller input, and the whole
     /// safety of taking it from the caller rests on this one line. See
     /// `_checkHookPermissions`.
+    /// @dev IT ADMITS ONLY THE CORE'S BOUND KEEPER (D112), because genesis mints the core's vpAMM
+    /// position directly on the PoolManager and so must run inside a lock (D104, D109).
+    /// `VifiKeeper.createCurrency` opens that lock and carries the Curator gate this door used to.
+    /// The keeper is read off the core, so the core's one-shot `setKeeper` is the only authority
+    /// and no role the Admin controls can block or open this door.
+    /// @dev THE CALLER CHECK IS THE FIRST STATEMENT OF THE BODY, before the parameter checks:
+    /// the refusals below it are about the parameters, and canon puts the caller first.
     function createCurrency(CurrencyParams calldata p) external returns (bytes32 id) {
-        _onlyGovernance();
+        if (msg.sender != meta.keeper()) revert NotKeeper();
         if (p.ssammA == 0 || p.ssammA >= MAX_SSAMM_A) revert AmplificationOutOfRange(p.ssammA);
         if (p.ssammFee != 0) revert ssAMMFeeUnsupported(p.ssammFee);
         if (p.vpammFee != 0) revert vpAMMFeeUnsupported(p.vpammFee);
         if (p.gamma > i_maxGamma) revert FeeRateOutOfRange(p.gamma);
         if (p.alphaBps > MAX_ALPHA_BPS) revert AlphaShareOutOfRange(p.alphaBps);
-        _checkHookPermissions(p.ssammHook);
+        _checkHookPermissions(p.ssammHook, SSAMM_HOOK_FLAGS);
 
         id = keccak256(bytes(p.currencyName));
         // registerCurrency and bindProofRequest are separate Curator calls, so a fresh nonzero rate
@@ -269,7 +285,7 @@ contract ViFiFactory {
         // with runs the `new FT`/`new RT` constructor-argument encoder as inline assembly, and it
         // is one slot too deep with both tokens, both pool keys and `p` live at once. Writing each
         // value into `c` as it is produced releases the stack slot. The fields left unset --
-        // `tokenId`, the six ledgers, `terminated` and `lockedD` -- default to zero/false, which is
+        // the six ledgers, `terminated` and `lockedD` -- default to zero/false, which is
         // what a literal would have written: `MetaVifi` is their only writer (it mints the
         // position, draws the whole provision out of the float and fills them from what the
         // settlement took), and a newborn currency is not a terminated one.
@@ -467,7 +483,7 @@ contract ViFiFactory {
         poolManager.initialize(key, _ssammParityPriceX96(p.ssammHook, ftIsCurrency0 ? c1 : c0, ftIsCurrency0));
     }
 
-    /// @dev The RT/FT vpAMM leg as a vanilla full-range Uniswap v4 pool, no hook, opened at
+    /// @dev The RT/FT vpAMM leg as a full-range Uniswap v4 pool behind the vpAMM door, opened at
     /// the PARALLEL price. Definition 10 seeds `Y_F = I_R * X_R`, so `rho = Y_F/X_R = I_R`
     /// and the pool must be initialised at `I_R` — not at `O_R`, which would make `D` read
     /// `2*O_R` instead of `FMR`.
@@ -484,7 +500,7 @@ contract ViFiFactory {
             rt < ft ? (V4Currency.wrap(rt), V4Currency.wrap(ft)) : (V4Currency.wrap(ft), V4Currency.wrap(rt));
         ftIsCurrency0 = V4Currency.unwrap(c0) == ft;
         key = PoolKey({
-            currency0: c0, currency1: c1, fee: p.vpammFee, tickSpacing: p.vpammTickSpacing, hooks: IHooks(address(0))
+            currency0: c0, currency1: c1, fee: p.vpammFee, tickSpacing: p.vpammTickSpacing, hooks: IHooks(vpammHook)
         });
         poolManager.initialize(key, _sqrtPriceX96(p.premium, ftIsCurrency0));
     }
@@ -569,28 +585,15 @@ contract ViFiFactory {
     /// `shares` row to hold `S_G`.
     /// @dev What this does NOT prove is that the address is an `ssAMMHook` rather than some
     /// other contract mined to the same bits. Nothing at this boundary can: the caller is the
-    /// Curator (`createCurrency` is Curator-gated), so a hostile hook here is a hostile Curator.
+    /// Curator (`createCurrency` admits only the bound keeper, and `VifiKeeper.createCurrency` is
+    /// Curator-gated), so a hostile hook here is a hostile Curator.
     /// What answers that is governance, not this check: a non-zero Curator delay puts the
     /// admission in the schedule, where the Guardian can cancel it. At a zero delay nothing
     /// does. The bits are what a MISTAKE gets wrong, and the mistake is what this refuses.
     /// `MetaVifi.registerCurrency` then makes the hook certify the key it is bound to, which is
     /// the second half of the same question.
-    /// @dev Canon's admission gate, the twin of `MetaVifi._onlyGovernance` -- read that docblock
-    /// for why `immediate` alone is the whole check and why there is no `consumeScheduledOp`
-    /// handshake. It is duplicated rather than shared because the two contracts are gated
-    /// independently: they are separate `AccessManager` targets with separate selector tables,
-    /// and a shared helper would suggest one mapping where there are two.
-    /// @dev IT IS A BODY STATEMENT, NOT A LEADING MODIFIER, WHICH KEEPS `createCurrency`'s ORDER.
-    /// The refusals below it are about the parameters; this one is about the caller, and canon
-    /// puts the caller first. Written inline at the top of the body so the ordering is visible in
-    /// the function rather than in a modifier list.
-    function _onlyGovernance() internal view {
-        (bool immediate,) = IAccessManager(i_governance).canCall(msg.sender, address(this), msg.sig);
-        if (!immediate) revert NotAuthorized(msg.sender, msg.sig);
-    }
-
-    function _checkHookPermissions(address hook) internal pure {
+    function _checkHookPermissions(address hook, uint160 expected) internal pure {
         uint160 flags = uint160(hook) & Hooks.ALL_HOOK_MASK;
-        if (flags != SSAMM_HOOK_FLAGS) revert HookPermissionsMismatch(hook, flags, SSAMM_HOOK_FLAGS);
+        if (flags != expected) revert HookPermissionsMismatch(hook, flags, expected);
     }
 }

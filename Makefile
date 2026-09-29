@@ -115,7 +115,7 @@ COVERAGE_MIN ?= 95
 .PHONY: fund-float fund-float-simulate
 .PHONY: enroll-ayc enroll-ayc-simulate create-currency create-currency-simulate
 .PHONY: mint-rwa-fiat seed-ssamm-leg seed-ssamm-leg-simulate
-.PHONY: check-password check-sender check-rpc check-core check-factory check-factory-on-core check-strategy check-currency check-rwa-fiat
+.PHONY: check-password check-sender check-rpc check-core check-factory check-factory-on-core check-keeper check-strategy check-currency check-rwa-fiat
 
 # Every recipe that runs `forge script` builds first, and `compile` says why. The list is the
 # scripts' targets, not a pattern, so a new script target joins it explicitly.
@@ -274,8 +274,8 @@ deploy-mocks: check-password check-sender check-rpc
 		--broadcast
 
 # Deploy the ViFi genesis set to $(CHAIN_ID), default Base Sepolia: the three
-# delegatecalled libraries, MetaVifi, the ViFiFactory bound to it, and the
-# MetaVifiFloatStrategy (vifiUSDC) bound to it. The -simulate twin differs only
+# delegatecalled libraries, MetaVifi, the mined vpAMM door, the ViFiFactory bound to
+# it, VifiKeeper bound to KEEPER_ROLE, and the MetaVifiFloatStrategy (vifiUSDC) bound to it. The -simulate twin differs only
 # by omitting --broadcast; run it first. The core's escrow asset is $(USDC):
 # required where the network maps no USDC (Base Sepolia), refused where it does.
 #
@@ -379,6 +379,14 @@ check-factory:
 check-oracle-gate:
 	@test "$(ORACLE_GATE)" != "0x0000000000000000000000000000000000000000" || { echo "error: ORACLE_GATE unset - run deploy-oracle once per chain and pass ORACLE_GATE=<OracleGate address>"; exit 1; }
 
+# The keeper is what `create-currency` calls: genesis mints the core's vpAMM position inside the
+# keeper's PoolManager lock (D104, D109), so the Curator no longer calls the factory
+# directly (`createCurrency` is `KEEPER_ROLE`-gated since D112). `VifiKeeper.factory` is its own
+# public immutable, so that recipe takes KEEPER rather than FACTORY.
+check-keeper:
+	@test -n "$(KEEPER)" || { echo "error: KEEPER unset - pass KEEPER=<VifiKeeper address> (this chain's record: broadcast/DeployVifi.s.sol/$(CHAIN_ID)/run-latest.json)"; exit 1; }
+	@test -n "$$($(CAST) code $(KEEPER) --rpc-url $(RPC_URL) 2>/dev/null | sed 's/^0x//')" || { echo "error: no code at KEEPER=$(KEEPER) on chain $(CHAIN_ID) - an EOA would answer every registration call as a no-op"; exit 1; }
+
 # `check-factory` proves the address holds code; this proves it is the one `CORE` recorded. Split
 # because only the seed recipes know the core, and a coded-but-wrong factory would take MAX
 # allowances from the Issuer and then seed its own books, or nobody's.
@@ -474,7 +482,7 @@ deploy-currency-mocks: check-password check-sender check-rpc
 		--rpc-url $(RPC_URL) --chain-id $(CHAIN_ID) \
 		--broadcast
 
-# One VFE through the bound factory, from $(CURRENCY_CONFIG): a registered OracleGate,
+# One VFE through the bound keeper, from $(CURRENCY_CONFIG): a registered OracleGate,
 # then a CREATE2-MINED ssAMMHook (a v4 hook's permissions are its address bits, and
 # the mine runs inside the script against the CREATE2 proxy, which is who really sends the
 # create in a broadcast), then createCurrency. The currency is the CURRENCY argument, so a
@@ -487,19 +495,19 @@ deploy-currency-mocks: check-password check-sender check-rpc
 #
 # The currency's rwaFiat leg and premium are in the [currency.$(CHAIN_ID)] table.
 # A chain with no table is refused before anything deploys.
-#   make create-currency FACTORY=0x... ORACLE_GATE=0x... CHAIN_ID=8453
-#   make create-currency FACTORY=0x... ORACLE_GATE=0x... CHAIN_ID=84532
-#   make create-currency CURRENCY=cop FACTORY=0x... ORACLE_GATE=0x... CHAIN_ID=84532
-create-currency-simulate: check-password check-sender check-rpc check-factory check-oracle-gate
+#   make create-currency KEEPER=0x... ORACLE_GATE=0x... CHAIN_ID=8453
+#   make create-currency KEEPER=0x... ORACLE_GATE=0x... CHAIN_ID=84532
+#   make create-currency CURRENCY=cop KEEPER=0x... ORACLE_GATE=0x... CHAIN_ID=84532
+create-currency-simulate: check-password check-sender check-rpc check-keeper check-oracle-gate
 	@$(FORGE) script script/03_CreateCurrency.s.sol:CreateCurrency \
 		$(FORGE_SCRIPT_FLAGS) \
-		--sig "run(address,string,address)" $(FACTORY) $(CURRENCY_CONFIG) $(ORACLE_GATE) \
+		--sig "run(address,string,address)" $(KEEPER) $(CURRENCY_CONFIG) $(ORACLE_GATE) \
 		--rpc-url $(RPC_URL) --chain-id $(CHAIN_ID)
 
-create-currency: check-password check-sender check-rpc check-factory check-oracle-gate
+create-currency: check-password check-sender check-rpc check-keeper check-oracle-gate
 	@$(FORGE) script script/03_CreateCurrency.s.sol:CreateCurrency \
 		$(FORGE_SCRIPT_FLAGS) \
-		--sig "run(address,string,address)" $(FACTORY) $(CURRENCY_CONFIG) $(ORACLE_GATE) \
+		--sig "run(address,string,address)" $(KEEPER) $(CURRENCY_CONFIG) $(ORACLE_GATE) \
 		--rpc-url $(RPC_URL) --chain-id $(CHAIN_ID) \
 		--broadcast
 

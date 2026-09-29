@@ -19,7 +19,6 @@ import {Currency as V4Currency} from "v4-core/src/types/Currency.sol";
 import {StateLibrary} from "v4-core/src/libraries/StateLibrary.sol";
 import {TickMath} from "v4-core/src/libraries/TickMath.sol";
 import {HookMiner} from "v4-periphery/test/shared/HookMiner.sol";
-import {IPositionManager} from "v4-periphery/src/interfaces/IPositionManager.sol";
 
 /// @notice Genesis end to end on the factory path, plus
 /// the Definition 4 marks and the nav accounting that hang off a registered currency.
@@ -79,8 +78,9 @@ contract GenesisTest is ForkFixture {
         // lp stands in for the Task-9 float strategy, exactly as FloatTest binds it:
         // the provision is drawn out of the float, so the float has to be fillable.
         metaVifi.setFloatStrategy(lp);
-        factory = new ViFiFactory(metaVifi, MAX_GAMMA);
+        factory = _deployFactory(metaVifi);
         metaVifi.setFactory(address(factory));
+        _deployKeeper(metaVifi, factory);
     }
 
     /// @dev Fills the float to `amount` through the bound strategy, which is the only
@@ -127,7 +127,7 @@ contract GenesisTest is ForkFixture {
     }
 
     function _createNgn() internal returns (bytes32) {
-        return factory.createCurrency(_params("NGN", PROVISION));
+        return keeper.createCurrency(_params("NGN", PROVISION));
     }
 
     /// @dev Definition 10's construction for `id`, recomputed from the registered
@@ -182,7 +182,7 @@ contract GenesisTest is ForkFixture {
         // NGN oracle gate. A fresh core, not setUp's: setUp binds `lp` as the float
         // strategy and that binding is once-only.
         MetaVifi genesisCore = _deployCore();
-        ViFiFactory genesisFactory = new ViFiFactory(genesisCore, MAX_GAMMA);
+        ViFiFactory genesisFactory = _deployFactory(genesisCore);
 
         // 2: the vault, the strategy, and the three binds. The float bind must land here,
         // between the strategy existing and the first update_debt -- the float pair is
@@ -194,6 +194,7 @@ contract GenesisTest is ForkFixture {
         MetaVifiFloatStrategy strategy = new MetaVifiFloatStrategy(genesisCore);
         genesisCore.setFloatStrategy(address(strategy));
         genesisCore.setFactory(address(genesisFactory));
+        _deployKeeper(genesisCore, genesisFactory);
         // The factory records a role manager but grants it nothing, and a fresh vault caps
         // deposits at zero. Both are Yearn's own defaults, not POC scaffolding: this is the
         // sequence an operator runs before a v3 vault can take a cent.
@@ -221,7 +222,7 @@ contract GenesisTest is ForkFixture {
         // 5: the protocol's construction. Deploys both legs, opens both pools at the
         // parallel price, and draws (1-zeta) of the provision out of the vault-funded
         // float to seed the vpAMM position.
-        bytes32 id = genesisFactory.createCurrency(_params("NGN", PROVISION));
+        bytes32 id = keeper.createCurrency(_params("NGN", PROVISION));
         MetaVifi.Currency memory c = genesisCore.currency(id);
         GenesisMath.Genesis memory g = GenesisMath.construct(PROVISION_WAD, c.genesisOr, PREMIUM, BUFFER);
         uint256 issuerLeg = Math.mulDiv(g.wF, 1e18, _dMark(genesisCore, id)) / 1e12;
@@ -273,7 +274,7 @@ contract GenesisTest is ForkFixture {
         // about ordering, not gas, and the unoptimized coverage build would pass the test gas limit.
         vm.pauseGasMetering();
         for (uint256 i = 0; i < 16 && !(haveFtFirst && haveRtFirst); i++) {
-            bytes32 id = factory.createCurrency(_params(string.concat("P", vm.toString(i)), PROBE_PROVISION));
+            bytes32 id = keeper.createCurrency(_params(string.concat("P", vm.toString(i)), PROBE_PROVISION));
             if (metaVifi.currency(id).ftIsCurrency0) {
                 if (!haveFtFirst) (ftFirstId, haveFtFirst) = (id, true);
             } else {
@@ -404,34 +405,21 @@ contract GenesisTest is ForkFixture {
         assertApproxEqRel(2 * _vR(id, g.xR), metaVifi.navLP(id) * 1e12, 1e9, "navLP(id) is twice either leg's mark");
     }
 
-    /// @dev The position has TWO independent accountings and they must agree: the periphery's
-    /// own `getPositionLiquidity(tokenId)`, and the pool's raw position record keyed by
-    /// `(owner = positionManager, fullRange, salt = tokenId)`. `navLP(id)` prices the second.
-    /// If the salt convention or the owner were wrong the pool read would return zero while
-    /// the periphery read stayed correct, and the vault would mark a live position at nothing
-    /// -- so this equality is what stands behind the whole migration, not a restatement of it.
-    function test_position_agreesThroughBothAccountings() public {
+    /// @dev The position is keyed to the core itself on the PoolManager (D109): owner `MetaVifi`,
+    /// full range, salt `0`. `navLP(id)` prices that record, so a wrong owner or salt in `_marks`
+    /// would mark a live position at nothing.
+    function test_position_isKeyedToTheCore() public {
         _fillFloat(GENESIS_FLOAT);
         bytes32 id = _createNgn();
         MetaVifi.Currency memory c = metaVifi.currency(id);
 
-        uint128 viaPeriphery = IPositionManager(Addresses.POSITION_MANAGER).getPositionLiquidity(c.tokenId);
         (int24 lower, int24 upper) =
             (TickMath.minUsableTick(c.vpammKey.tickSpacing), TickMath.maxUsableTick(c.vpammKey.tickSpacing));
         (uint128 viaPool,,) = StateLibrary.getPositionInfo(
-            IPoolManager(Addresses.POOL_MANAGER),
-            c.vpammKey.toId(),
-            Addresses.POSITION_MANAGER,
-            lower,
-            upper,
-            bytes32(c.tokenId)
+            IPoolManager(Addresses.POOL_MANAGER), c.vpammKey.toId(), address(metaVifi), lower, upper, bytes32(0)
         );
 
-        assertGt(viaPeriphery, 0, "the periphery holds a live position");
-        assertEq(viaPool, viaPeriphery, "and the pool records the same liquidity under the tokenId salt");
-        // Ties the convention to the core's OWN read: the two assertions above would still hold
-        // if `_marks` looked the position up under the wrong salt, because they never go through
-        // it. Under that mutation `navLP(id)` marks a live position at nothing.
+        assertGt(viaPool, 0, "the pool records a live position under the core's own key");
         assertGt(metaVifi.navLP(id), 0, "and the core prices that same position rather than a phantom");
     }
 }

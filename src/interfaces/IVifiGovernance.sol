@@ -3,7 +3,7 @@ pragma solidity 0.8.30;
 
 /// @notice The part of `VifiGovernance` the protocol's own contracts read, and the whole of it.
 /// @dev IT EXISTS TO BREAK AN IMPORT CYCLE, AND THEN EARNS ITS KEEP TWICE OVER. `VifiGovernance`
-/// imports `MetaVifi` and `ViFiFactory` to compile their selectors into its role table, so
+/// imports `MetaVifi` and `VifiKeeper` to compile their selectors into its role table, so
 /// neither of those may import `VifiGovernance` back. This interface is what they hold instead.
 /// @dev `VifiGovernance` IMPLEMENTS IT, which is the second reason. A hand-written interface that
 /// merely happened to match would drift the first time the veneer was renamed, and the drift

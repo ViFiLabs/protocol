@@ -5,6 +5,7 @@ import {ForkFixture} from "./ForkFixture.sol";
 import {Addresses} from "src/utils/Addresses.sol";
 import {MetaVifi} from "src/MetaVifi.sol";
 import {ViFiFactory} from "src/ViFiFactory.sol";
+import {VifiKeeper} from "src/VifiKeeper.sol";
 import {GenesisMath} from "src/math/GenesisMath.sol";
 import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
 import {ssAMMHook} from "src/hooks/ssAMMHook.sol";
@@ -24,7 +25,6 @@ import {StateLibrary} from "v4-core/src/libraries/StateLibrary.sol";
 import {CustomRevert} from "v4-core/src/libraries/CustomRevert.sol";
 import {BaseCustomAccounting} from "@uniswap-hooks/src/base/BaseCustomAccounting.sol";
 import {TickMath} from "v4-core/src/libraries/TickMath.sol";
-import {IERC721} from "@openzeppelin/contracts/token/ERC721/IERC721.sol";
 
 /// @dev A test-only gate for core math cases that need large rate moves. The
 /// first is `test_seedCurrencyStableLeg_refusesARwaLegThatFloorsToZero`: the real NGN/USD feed on the
@@ -177,20 +177,21 @@ contract FactoryTest is ForkFixture {
     // ssAMM's own price is asserted against in test_createCurrency_opensThessAMMAtValueParity.
     uint160 internal constant SQRT_PRICE_1_TO_1 = 79228162514264337593543950336;
 
-    // What the direct `unlock`/`modifyLiquidity` path minted for `_createNgn()` at this
-    // fixture on the pinned block, measured before the `PositionManager` migration. The
-    // migrated path must land on exactly this.
+    // What the direct `modifyLiquidity` path minted for `_createNgn()` at this fixture on the
+    // pinned block, measured before the `PositionManager` detour. The direct path through
+    // `VifiKeeper`'s lock (D109) must land on exactly this again.
     uint128 internal constant DIRECT_PATH_LIQUIDITY = 408199309485407164492650;
 
     function setUp() public override {
         super.setUp();
         rateSource = _gateFor("NGN");
         meta = _deployGovernedCore(RR_MAX);
-        factory = new ViFiFactory(meta, MAX_GAMMA);
+        factory = _deployFactory(meta);
         // `lp` stands in for the Task-9 float strategy, exactly as Genesis.t.sol does: the
         // vpAMM leg is drawn out of the float, so the float has to be fillable.
         meta.setFloatStrategy(lp);
         meta.setFactory(address(factory));
+        _deployKeeper(meta, factory);
         _fillFloat(GENESIS_FLOAT);
     }
 
@@ -216,7 +217,7 @@ contract FactoryTest is ForkFixture {
     }
 
     function _create(uint256 provision, uint256 premium, uint256 buffer, ssAMMHook h) internal returns (bytes32) {
-        return factory.createCurrency(
+        return keeper.createCurrency(
             ViFiFactory.CurrencyParams({
                 currencyName: "NGN",
                 rwaFiat: Addresses.CNGN,
@@ -260,11 +261,11 @@ contract FactoryTest is ForkFixture {
             vpammTickSpacing: VPAMM_TICK_SPACING
         });
         vm.expectRevert(Errors.Factory__OracleGateRequired.selector);
-        factory.createCurrency(p);
+        keeper.createCurrency(p);
 
         p.rateSource = rateSource; // The chain's gate, which has not admitted REQ yet.
         vm.expectRevert(Errors.Factory__OracleGateRequired.selector);
-        factory.createCurrency(p);
+        keeper.createCurrency(p);
 
         // Admitted at a fresh rate but with no proof request bound: no proof could ever move it.
         p.currencyName = "UNB";
@@ -272,18 +273,18 @@ contract FactoryTest is ForkFixture {
             keccak256("UNB"), NGN_GENESIS_RATE, DataTypes.OracleGuardParams(1_000, 2_500, 1 days, 1 days, 3 days)
         );
         vm.expectRevert(Errors.Factory__ProofRequestUnbound.selector);
-        factory.createCurrency(p);
+        keeper.createCurrency(p);
 
         // Admitted but stale: the fixture guard's tauStale is 3 days.
         p.currencyName = "OLD";
         p.rateSource = _gateFor("OLD");
         vm.warp(block.timestamp + 3 days + 1);
         vm.expectRevert(Errors.Factory__OracleGateRequired.selector);
-        factory.createCurrency(p);
+        keeper.createCurrency(p);
 
         p.currencyName = "REQ";
         p.rateSource = _gateFor("REQ");
-        factory.createCurrency(p);
+        keeper.createCurrency(p);
     }
 
     function _poolId(bytes32 id) internal view returns (PoolId) {
@@ -291,18 +292,15 @@ contract FactoryTest is ForkFixture {
     }
 
     /// @dev The liquidity in a currency's vpAMM position, read out of the PoolManager under
-    /// the key a `PositionManager` mint uses: owner `PositionManager`, salt
-    /// `bytes32(tokenId)`. Read through v4's OWN accounting rather than through the
-    /// periphery's `getPositionLiquidity`, so the two stay independent where `navLP` points at
-    /// the token and asserts they agree.
+    /// the core's own key (D109): owner `MetaVifi`, full range, salt `0`.
     function _vpammLiquidity(bytes32 id) internal view returns (uint128 liquidity) {
         (liquidity,,) = StateLibrary.getPositionInfo(
             IPoolManager(Addresses.POOL_MANAGER),
             _poolId(id),
-            Addresses.POSITION_MANAGER,
+            address(meta),
             TickMath.minUsableTick(VPAMM_TICK_SPACING),
             TickMath.maxUsableTick(VPAMM_TICK_SPACING),
-            bytes32(meta.currency(id).tokenId)
+            bytes32(0)
         );
     }
 
@@ -325,7 +323,7 @@ contract FactoryTest is ForkFixture {
     /// mine at all -- `ssAMMHook`'s own constructor refuses a zero amplification -- so a test
     /// of the factory's range check has to hand a valid hook and an invalid parameter.
     function _createWithA(string memory currencyName, uint256 a, ssAMMHook h) internal returns (bytes32) {
-        return factory.createCurrency(
+        return keeper.createCurrency(
             ViFiFactory.CurrencyParams({
                 currencyName: currencyName,
                 rwaFiat: Addresses.CNGN,
@@ -353,7 +351,7 @@ contract FactoryTest is ForkFixture {
         internal
         returns (bytes32)
     {
-        return factory.createCurrency(
+        return keeper.createCurrency(
             ViFiFactory.CurrencyParams({
                 currencyName: currencyName,
                 rwaFiat: Addresses.CNGN,
@@ -386,7 +384,7 @@ contract FactoryTest is ForkFixture {
     /// answers `decimals()` differently to the hook than to anyone else, so the leg cannot be
     /// constructed until the hook it must recognise exists.
     function _createWithFiat(string memory currencyName, address rwaFiat, ssAMMHook h) internal returns (bytes32) {
-        return factory.createCurrency(_paramsWithFiat(currencyName, rwaFiat, h));
+        return keeper.createCurrency(_paramsWithFiat(currencyName, rwaFiat, h));
     }
 
     /// @dev Builds the params, gate included, so a revert test can arm `expectRevert` after it.
@@ -417,7 +415,7 @@ contract FactoryTest is ForkFixture {
     /// and already-bound refusals are the only tests that want one: every other builder mines
     /// its own and there is no way to reach those two branches through them.
     function _createOnHook(string memory currencyName, address ssammHook) internal returns (bytes32) {
-        return factory.createCurrency(
+        return keeper.createCurrency(
             ViFiFactory.CurrencyParams({
                 currencyName: currencyName,
                 rwaFiat: Addresses.CNGN,
@@ -542,8 +540,7 @@ contract FactoryTest is ForkFixture {
     }
 
     /// @dev The position is the core's, not a periphery NFT's, which is the reason the POC
-    /// can claim custody at all. The minting runs through v4's `PositionManager`; the
-    /// position stays `MetaVifi`'s either way, which is the half this asserts.
+    /// can claim custody at all.
     /// @dev Also pins the float accounting: aU falls by exactly the `(1-zeta)` draw while the
     /// USDC itself never moves. `navL()` now books what that draw bought —
     /// `test_navL_sumsEveryRegisteredCurrency` here and
@@ -567,42 +564,24 @@ contract FactoryTest is ForkFixture {
         assertEq(meta.currency(id).rt.totalSupply(), g.xR, "X_R = S_R, all of it minted");
     }
 
-    /// @dev The position is minted through v4's `PositionManager`, so custody is an
-    /// ERC-721 that `MetaVifi` holds rather than a v4 position keyed directly to `MetaVifi`.
-    /// Both halves are asserted, because either alone is satisfiable by an implementation
-    /// that lost the other — a `tokenId` recorded against a token somebody else owns, or a
-    /// position `MetaVifi` owns under a `tokenId` the registry never learned.
+    /// @dev The position is keyed directly to `MetaVifi` on the PoolManager (D109), with no NFT
+    /// in between.
     /// @dev The liquidity is pinned to a LITERAL rather than to `> 0`: 408199309485407164492650
-    /// is what the direct `unlock`/`modifyLiquidity` path minted at this fixture on this
-    /// pinned block, measured before the migration. Asserting the migrated path lands on
-    /// the same number is what makes this a migration rather than a rewrite — a route that
-    /// offered the pool different amounts, or sized the position off a different price,
-    /// would still be `> 0`.
-    function test_createCurrency_mintsTheVpammPositionThroughPositionManager() public {
+    /// is what the direct `modifyLiquidity` path minted at this fixture on this pinned block
+    /// before the `PositionManager` detour. Landing on the same number is what makes the return
+    /// to the direct path a move rather than a rewrite: a route that offered the pool different
+    /// amounts, or sized the position off a different price, would still be `> 0`.
+    function test_createCurrency_mintsTheVpammPositionDirectly() public {
         bytes32 id = _createNgn();
-        MetaVifi.Currency memory c = meta.currency(id);
-
-        assertGt(c.tokenId, 0, "the registry records the position's tokenId");
-        assertEq(
-            IERC721(Addresses.POSITION_MANAGER).ownerOf(c.tokenId),
-            address(meta),
-            "and MetaVifi is the owner of that ERC-721"
-        );
         assertEq(_vpammLiquidity(id), DIRECT_PATH_LIQUIDITY, "the position holds what the direct path minted");
     }
 
-    /// @dev The periphery is not allowed to become a FOURTH place tokens can be. The route
-    /// hands `PositionManager` exactly what the mint costs and it settles exactly that, so
-    /// nothing is stranded there; a route that offered the whole leg and swept the remainder
-    /// back would be one failed sweep away from R that `S_R = X_R + Z_R` has no term for and
-    /// fiat that `Z_F` does not count. The core's own two ledgers are asserted against real
-    /// balances in the same breath, since that is the property the migration most endangers.
-    function test_createCurrency_leavesNothingAtThePositionManager() public {
+    /// @dev The core pays the pool exactly what the mint costs, so the parked books are what
+    /// it minted less what settlement took; R that `S_R = X_R + Z_R` has no term for, or fiat
+    /// that `Z_F` does not count, would show up here as a ledger that disagrees with a balance.
+    function test_createCurrency_booksTheParkedBooksAtTheCoresBalances() public {
         bytes32 id = _createNgn();
         MetaVifi.Currency memory c = meta.currency(id);
-
-        assertEq(c.rt.balanceOf(Addresses.POSITION_MANAGER), 0, "the periphery holds no R");
-        assertEq(c.ft.balanceOf(Addresses.POSITION_MANAGER), 0, "nor any fiat");
 
         // Z_R and Z_F are what the core minted minus what settlement actually took, so they
         // must equal what the core physically still holds, to the wei.
@@ -840,7 +819,7 @@ contract FactoryTest is ForkFixture {
         address fiat24 = address(new Token24());
         ViFiFactory.CurrencyParams memory p = _paramsWithFiat("F24", fiat24, h);
         vm.expectRevert(abi.encodeWithSelector(ssAMMHook.UnsupportedDecimals.selector, fiat24, uint8(24)));
-        factory.createCurrency(p);
+        keeper.createCurrency(p);
     }
 
     /// @dev A^ss is operator-supplied and now enters a curve nothing else bounds. Curve's
@@ -884,7 +863,7 @@ contract FactoryTest is ForkFixture {
         ssAMMHook h = _deployHookFor(SSAMM_A);
         uint256 fee = 1_000_000; // 1 bps in Curve's 1e10 denomination
         vm.expectRevert(abi.encodeWithSelector(ViFiFactory.ssAMMFeeUnsupported.selector, fee));
-        factory.createCurrency(
+        keeper.createCurrency(
             ViFiFactory.CurrencyParams({
                 currencyName: "FEE",
                 rwaFiat: Addresses.CNGN,
@@ -921,7 +900,7 @@ contract FactoryTest is ForkFixture {
         ssAMMHook h = _deployHookFor(SSAMM_A);
         uint24 fee = 3000; // 30 bps, the size FeeParityTest measured the shortfall at
         vm.expectRevert(abi.encodeWithSelector(ViFiFactory.vpAMMFeeUnsupported.selector, fee));
-        factory.createCurrency(
+        keeper.createCurrency(
             ViFiFactory.CurrencyParams({
                 currencyName: "VPF",
                 rwaFiat: Addresses.CNGN,
@@ -1095,7 +1074,7 @@ contract FactoryTest is ForkFixture {
         ssAMMHook h = _deployHookFor(SSAMM_A);
         vm.prank(issuer);
         vm.expectRevert(
-            abi.encodeWithSelector(ViFiFactory.NotAuthorized.selector, issuer, ViFiFactory.createCurrency.selector)
+            abi.encodeWithSelector(VifiKeeper.NotAuthorized.selector, issuer, VifiKeeper.createCurrency.selector)
         );
         _create(PROVISION, PREMIUM, BUFFER, h);
     }
@@ -1494,7 +1473,7 @@ contract FactoryTest is ForkFixture {
     /// asked to run with one leg empty.
     function test_seedCurrencyStableLeg_refusesARwaLegThatFloorsToZero() public {
         address flatRate = address(new ControlledRateSource("ZZZ", 1e18));
-        bytes32 id = factory.createCurrency(
+        bytes32 id = keeper.createCurrency(
             ViFiFactory.CurrencyParams({
                 currencyName: "ZZZ",
                 rwaFiat: Addresses.CNGN,

@@ -10,16 +10,17 @@ import {SUSDS_MAX_PREMIUM_BPS} from "src/ayc/SusdsAdapter.sol";
 import {MetaVifi} from "src/MetaVifi.sol";
 import {MetaVifiFloatStrategy} from "src/vault/MetaVifiFloatStrategy.sol";
 import {ssAMMHook} from "src/hooks/ssAMMHook.sol";
+import {vpAMMHook} from "src/hooks/vpAMMHook.sol";
 import {ViFiFactory} from "src/ViFiFactory.sol";
 import {ViFiLens} from "src/ViFiLens.sol";
 import {ViFiRouter} from "src/ViFiRouter.sol";
 import {VifiGovernance} from "src/VifiGovernance.sol";
+import {VifiKeeper} from "src/VifiKeeper.sol";
 import {AirlockLib} from "src/lib/AirlockLib.sol";
 import {TerminationLib} from "src/lib/TerminationLib.sol";
 import {WaterfallLib} from "src/lib/WaterfallLib.sol";
 import {IPoolManager} from "v4-core/src/interfaces/IPoolManager.sol";
 import {Hooks} from "v4-core/src/libraries/Hooks.sol";
-import {HookMiner} from "v4-periphery/test/shared/HookMiner.sol";
 
 import {OracleGate} from "src/oracle/OracleGate.sol";
 import {IOracleGate} from "src/interfaces/IOracleGate.sol";
@@ -50,7 +51,6 @@ library Deploy {
     struct NetworkConfig {
         address usdc;
         address poolManager;
-        address positionManager;
         address aycVault;
     }
 
@@ -62,14 +62,43 @@ library Deploy {
     }
 
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
+    /*                     Constant Variables                     */
+    /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
+
+    /// @notice The five permission bits a `BaseCustomCurve` hook must encode in its own
+    /// address, restated for the mine.
+    /// @dev A RESTATEMENT, NOT A READ, because `ViFiFactory.SSAMM_HOOK_FLAGS` is `internal`
+    /// and because a miner that asked the contract it must satisfy for the answer would
+    /// agree with it however wrong it was. If this drifts from the factory's set, nothing is
+    /// silent: `BaseHook`'s constructor validates the deployed address against
+    /// `getHookPermissions` and reverts `HookAddressNotValid`, so a wrong value here fails
+    /// at the `new`, on the first hook the suite or a script deploys.
+    uint160 internal constant SSAMM_HOOK_FLAGS = uint160(
+        Hooks.BEFORE_INITIALIZE_FLAG | Hooks.BEFORE_ADD_LIQUIDITY_FLAG | Hooks.BEFORE_REMOVE_LIQUIDITY_FLAG
+            | Hooks.BEFORE_SWAP_FLAG | Hooks.BEFORE_SWAP_RETURNS_DELTA_FLAG
+    );
+
+    /// @notice The four permission bits `vpAMMHook` declares, restated for the mine for the same
+    /// reason as `SSAMM_HOOK_FLAGS`.
+    uint160 internal constant VPAMM_HOOK_FLAGS = uint160(
+        Hooks.BEFORE_INITIALIZE_FLAG | Hooks.BEFORE_ADD_LIQUIDITY_FLAG | Hooks.BEFORE_SWAP_FLAG
+            | Hooks.BEFORE_DONATE_FLAG
+    );
+
+    /// @dev Iterations one `minessAMMHook` call may spend before giving up. Ten times the
+    /// 2^14 expected cost of a single match, so an honest mine never reaches it and a search
+    /// that has genuinely gone wrong still terminates.
+    uint256 internal constant HOOK_MINE_LIMIT = 163_840;
+
+    /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
     /*                       Configuration                        */
     /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
 
     /// @dev The address the deploy must be signed by, and the ONLY thing `[owner].address`
     /// is for. Neither contract records `msg.sender` as a `deployer` — both hold an immutable
     /// `VifiGovernance` and ask it — but every wiring call `DeployVifi` sends is STRUCTURAL and
-    /// once-only: `bindMetaVifi`, `bindFactory`, `setFactory`, `setFloatStrategy`. All of those
-    /// are the ADMIN's, so this must equal `[governance].admin` — not `[governance].owner`, which
+    /// once-only: `bindMetaVifi`, `bindKeeper`, `setFactory`, `setKeeper`, `setFloatStrategy`.
+    /// All of those are the ADMIN's, so this must equal `[governance].admin` — not `[governance].owner`, which
     /// holds no door on the core at all. Pinning it in config turns "signed with the wrong
     /// keystore account" from a permanent, unrecoverable misdeployment into a refusal before the
     /// first transaction.
@@ -324,14 +353,10 @@ library Deploy {
     function networkConfig(uint256 chainId) internal pure returns (NetworkConfig memory network) {
         if (chainId == Addresses.BASE) {
             network = NetworkConfig({
-                usdc: Addresses.USDC,
-                poolManager: Addresses.POOL_MANAGER,
-                positionManager: Addresses.POSITION_MANAGER,
-                aycVault: Addresses.MORPHO_PRIME_USDC
+                usdc: Addresses.USDC, poolManager: Addresses.POOL_MANAGER, aycVault: Addresses.MORPHO_PRIME_USDC
             });
         } else if (chainId == Addresses.BASE_SEPOLIA) {
             network.poolManager = Addresses.POOL_MANAGER_BASE_SEPOLIA;
-            network.positionManager = Addresses.POSITION_MANAGER_BASE_SEPOLIA;
         }
     }
 
@@ -356,14 +381,13 @@ library Deploy {
     /*                   Pre-broadcast guards                     */
     /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
 
-    /// @notice The two rented contracts `MetaVifi`'s constructor stores without calling.
+    /// @notice The rented contract `MetaVifi`'s constructor stores without calling.
     /// @dev Refuses a chain with no network config as readily as a wrong RPC or a stale edit: a
-    /// zero address holds no code either, and both would otherwise surface on a user's first
+    /// zero address holds no code either, and that would otherwise surface on a user's first
     /// swap rather than here. The escrow asset is not here because `resolve` already checks it.
     function checkRentedInfra() internal view {
         NetworkConfig memory network = networkConfig(block.chainid);
         require(network.poolManager.code.length > 0, "poolmanager");
-        require(network.positionManager.code.length > 0, "positionmanager");
     }
 
     /// @notice The three delegatecalled libraries `MetaVifi`'s bytecode carries a link-time
@@ -448,17 +472,16 @@ library Deploy {
         return new VifiGovernance(a, d, window);
     }
 
-    /// @notice Writes canon's role-to-selector table onto the two gated deployments.
+    /// @notice Writes canon's role-to-selector table onto the core.
     /// @dev A SEPARATE FUNCTION FROM `governance` BECAUSE IT IS A SEPARATE TRANSACTION, and one
-    /// that must be in the same broadcast: both binders are `onlyAuthorized` and run once, so a
-    /// deploy that ends before they run leaves every gated selector at `AccessManager`'s
+    /// that must be in the same broadcast: the binder is `onlyAuthorized` and runs once, so a
+    /// deploy that ends before it runs leaves every gated selector at `AccessManager`'s
     /// `ADMIN_ROLE` default — a protocol where the Curator, Allocator and Guardian can do nothing
     /// at all and only the Admin functions. Split so a test can drive the halves apart.
-    /// @dev THE SIGNING KEY MUST BE `[governance].admin`. Both binders are the Admin's, and each
+    /// @dev THE SIGNING KEY MUST BE `[governance].admin`. The binder is the Admin's, and it
     /// refuses a second run. `DeployVifi` holds the broadcast to that key before anything is sent.
-    function bindGovernance(VifiGovernance gov, MetaVifi meta, ViFiFactory factory) internal {
+    function bindGovernance(VifiGovernance gov, MetaVifi meta) internal {
         gov.bindMetaVifi(address(meta));
-        gov.bindFactory(address(factory));
     }
 
     /// @notice The deploy-time role table: the signing key in all five seats.
@@ -521,7 +544,7 @@ library Deploy {
     /// @notice The singleton core, bound to this chain's rented v4 infra, to the escrow asset
     /// `usdc`, and to canon's `RR^max`.
     /// @dev NO POST-DEPLOY READBACK, the v4-periphery `01_PoolManager` shape: `usdc`,
-    /// `poolManager`, `positionManager` and `rrMax` are all constructor-set immutables, so
+    /// `poolManager` and `rrMax` are all constructor-set immutables, so
     /// re-reading any of them can only ever agree. The free inputs are the two rented
     /// addresses, `usdc` and `rrMax`, guarded by `checkRentedInfra`, by the caller's `resolve`
     /// and by the constructor's own `RrMaxBelowPar` respectively — all before a transaction is
@@ -549,7 +572,6 @@ library Deploy {
         return new MetaVifi(
             usdc,
             network.poolManager,
-            network.positionManager,
             rrMax,
             governance,
             pauseMax,
@@ -574,8 +596,11 @@ library Deploy {
     /// constructor CALLS `meta_.poolManager()` to read the core's PoolManager rather than
     /// taking one of its own, so a codeless or wrong-shaped core reverts the construction
     /// on its own. The guard would be unreachable.
-    function factory(MetaVifi meta, uint256 maxGamma) internal returns (ViFiFactory) {
-        return new ViFiFactory(meta, maxGamma);
+    /// @dev `door` is the vpAMM door `vpammHook` deployed for `meta`, so the core comes first, the
+    /// door second and the factory third. The factory's constructor checks the door's permission
+    /// bits, so a wrong address reverts here.
+    function factory(MetaVifi meta, uint256 maxGamma, address door) internal returns (ViFiFactory) {
+        return new ViFiFactory(meta, maxGamma, door);
     }
 
     /// @notice Binds the factory to the core, one-shot and permanently.
@@ -588,6 +613,30 @@ library Deploy {
     /// proven the write.
     function bindFactory(MetaVifi meta, ViFiFactory f) internal {
         meta.setFactory(address(f));
+    }
+
+    /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
+    /*                        VifiKeeper                          */
+    /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
+
+    /// @notice The lock opener for genesis, depth and termination (D104), bound to the core's own
+    /// PoolManager and governance.
+    /// @dev NO `code.length` GUARD, for `factory`'s reason: `meta.poolManager()` and
+    /// `meta.governance()` are CALLED here, so a codeless core reverts the deploy on its own.
+    function keeper(MetaVifi meta, ViFiFactory f) internal returns (VifiKeeper) {
+        return new VifiKeeper(meta.governance(), meta.poolManager(), meta, f);
+    }
+
+    /// @notice Maps the keeper's gated entries (D112) and binds it to the core, one-shot and
+    /// permanently. Both calls are Admin-gated and one-shot; split from `keeper` for
+    /// `bindFactory`'s reason.
+    /// @dev `setKeeper` is sent from here rather than from `VifiGovernance.bindKeeper` because the
+    /// core admits `setKeeper` through `canCall`, which answers `immediate` for the manager itself
+    /// only inside `execute`. No readback of `meta.keeper()`: `setKeeper` reverts
+    /// `KeeperAlreadySet` on a second call and `ZeroKeeper` on the empty one.
+    function bindKeeper(VifiGovernance gov, MetaVifi meta, VifiKeeper k) internal {
+        gov.bindKeeper(address(k));
+        meta.setKeeper(address(k));
     }
 
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
@@ -700,23 +749,26 @@ library Deploy {
     /*                     Currency ( a VFE )                     */
     /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
 
-    /// @notice The five permission bits a `BaseCustomCurve` hook must encode in its own
-    /// address, restated for the mine.
-    /// @dev A RESTATEMENT, NOT A READ, because `ViFiFactory.SSAMM_HOOK_FLAGS` is `internal`
-    /// and because a miner that asked the contract it must satisfy for the answer would
-    /// agree with it however wrong it was. If this drifts from the factory's set, nothing is
-    /// silent: `BaseHook`'s constructor validates the deployed address against
-    /// `getHookPermissions` and reverts `HookAddressNotValid`, so a wrong value here fails
-    /// at the `new`, on the first hook the suite or a script deploys.
-    uint160 internal constant SSAMM_HOOK_FLAGS = uint160(
-        Hooks.BEFORE_INITIALIZE_FLAG | Hooks.BEFORE_ADD_LIQUIDITY_FLAG | Hooks.BEFORE_REMOVE_LIQUIDITY_FLAG
-            | Hooks.BEFORE_SWAP_FLAG | Hooks.BEFORE_SWAP_RETURNS_DELTA_FLAG
-    );
-
-    /// @dev Iterations one `minessAMMHook` call may spend before giving up. Ten times the
-    /// 2^14 expected cost of a single match, so an honest mine never reaches it and a search
-    /// that has genuinely gone wrong still terminates.
-    uint256 internal constant HOOK_MINE_LIMIT = 163_840;
+    /// @notice The CREATE2 address `deployer` produces for `salt` over initcode whose hash is
+    /// `initcodeHash`: `HookMiner.computeAddress` with the hash taken once, outside the mine loop.
+    /// @dev Hashing a hook's ~11 KB initcode on every candidate salt cost a few thousand gas per
+    /// try, so a long search inside a test (several mines in one fixture) exhausted the block gas
+    /// limit. The address is the same formula; only where the hash is taken moved.
+    /// @dev IT HASHES IN PLACE AT THE FREE POINTER AND ALLOCATES NOTHING (OpenZeppelin `Create2`'s
+    /// layout). An `abi.encodePacked` per candidate grows memory by a word or three per salt, and
+    /// memory's quadratic price made a long walk run out of gas in the optimizer-off build
+    /// `forge coverage` compiles, where the walk length moves with every source file a hook's
+    /// metadata hashes.
+    function _create2Address(address deployer, uint256 salt, bytes32 initcodeHash) private pure returns (address hook) {
+        assembly ("memory-safe") {
+            let ptr := mload(0x40)
+            mstore(add(ptr, 0x40), initcodeHash)
+            mstore(add(ptr, 0x20), salt)
+            mstore(ptr, deployer)
+            mstore8(add(ptr, 0x0b), 0xff)
+            hook := and(keccak256(add(ptr, 0x0b), 0x55), 0xffffffffffffffffffffffffffffffffffffffff)
+        }
+    }
 
     /// @notice Searches for a CREATE2 salt at which `ssAMMHook(poolManager, a)` lands on an
     /// address whose bottom 14 bits are exactly `SSAMM_HOOK_FLAGS`.
@@ -749,9 +801,10 @@ library Deploy {
         returns (address hook, uint256 salt)
     {
         bytes memory initcode = abi.encodePacked(type(ssAMMHook).creationCode, abi.encode(_poolManager(), a));
+        bytes32 initcodeHash = keccak256(initcode);
         for (uint256 i = 0; i < HOOK_MINE_LIMIT; i++) {
             salt = startSalt + i;
-            hook = HookMiner.computeAddress(deployer, salt, initcode);
+            hook = _create2Address(deployer, salt, initcodeHash);
             if (uint160(hook) & Hooks.ALL_HOOK_MASK == SSAMM_HOOK_FLAGS && hook.code.length == 0) {
                 return (hook, salt);
             }
@@ -778,6 +831,47 @@ library Deploy {
         (bool ok, bytes memory ret) = Addresses.CREATE2_PROXY.call(abi.encodePacked(salt, initcode));
         require(ok && ret.length == 20, "create2 proxy");
         return ssAMMHook(address(bytes20(ret)));
+    }
+
+    /// @notice Searches for a CREATE2 salt at which `vpAMMHook(poolManager, core)` lands on an
+    /// address whose bottom 14 bits are exactly `VPAMM_HOOK_FLAGS`.
+    /// @dev `minessAMMHook`'s shape: `deployer` is whoever really sends the create, and `startSalt`
+    /// resumes a previous mine so repeated mines stay linear. Both constructor arguments are part
+    /// of the hashed initcode, so a salt mined for one core is worthless for another. The door is
+    /// mined once per core, after the core is deployed and before the factory, which takes the
+    /// door's address.
+    function minevpAMMHook(address deployer, address poolManager, address core, uint256 startSalt)
+        internal
+        view
+        returns (address hook, uint256 salt)
+    {
+        bytes memory initcode = abi.encodePacked(type(vpAMMHook).creationCode, abi.encode(poolManager, core));
+        bytes32 initcodeHash = keccak256(initcode);
+        for (uint256 i = 0; i < HOOK_MINE_LIMIT; i++) {
+            salt = startSalt + i;
+            hook = _create2Address(deployer, salt, initcodeHash);
+            if (uint160(hook) & Hooks.ALL_HOOK_MASK == VPAMM_HOOK_FLAGS && hook.code.length == 0) {
+                return (hook, salt);
+            }
+        }
+        revert("no hook salt in HOOK_MINE_LIMIT");
+    }
+
+    /// @notice Deploys the vpAMM door at a salt `minevpAMMHook` found for the same two arguments.
+    /// `BaseHook`'s constructor refuses an address whose bits do not match.
+    function getvpAMMHook(address poolManager, address core, bytes32 salt) internal returns (vpAMMHook) {
+        return new vpAMMHook{salt: salt}(IPoolManager(poolManager), core);
+    }
+
+    /// @notice Deploys the vpAMM door through `Addresses.CREATE2_PROXY` at a salt `minevpAMMHook`
+    /// found against the proxy.
+    /// @dev The broadcast path, for `ssammHookViaProxy`'s reason: forge 1.8.1 records a salted `new`
+    /// in a broadcast as a plain CREATE from the signer, so the door would land off its mined address.
+    function getvpAMMHookViaProxy(address poolManager, address core, bytes32 salt) internal returns (vpAMMHook) {
+        bytes memory initcode = abi.encodePacked(type(vpAMMHook).creationCode, abi.encode(poolManager, core));
+        (bool ok, bytes memory ret) = Addresses.CREATE2_PROXY.call(abi.encodePacked(salt, initcode));
+        require(ok && ret.length == 20, "create2 proxy");
+        return vpAMMHook(address(bytes20(ret)));
     }
 
     /// @dev The PoolManager a hook binds, refused on a chain with none: a hook mined against

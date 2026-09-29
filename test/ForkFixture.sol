@@ -10,7 +10,11 @@ import {PoolIdLibrary} from "v4-core/src/types/PoolId.sol";
 import {StateLibrary} from "v4-core/src/libraries/StateLibrary.sol";
 import {MetaVifiHarness} from "./MetaVifiHarness.sol";
 import {ssAMMHook} from "src/hooks/ssAMMHook.sol";
+import {vpAMMHook} from "src/hooks/vpAMMHook.sol";
 import {VifiGovernance} from "src/VifiGovernance.sol";
+import {VifiKeeper} from "src/VifiKeeper.sol";
+import {ViFiFactory} from "src/ViFiFactory.sol";
+import {IPoolManager} from "v4-core/src/interfaces/IPoolManager.sol";
 import {Deploy} from "script/helpers/Deploy.sol";
 import {Hooks} from "v4-core/src/libraries/Hooks.sol";
 import {OracleGate} from "src/oracle/OracleGate.sol";
@@ -100,6 +104,10 @@ abstract contract ForkFixture is Test {
     /// prank a role or read the role table. A suite that never mentions governance can ignore it.
     VifiGovernance internal governance;
 
+    /// @notice The lock opener of the most recently deployed core (D104): genesis, depth,
+    /// realization and termination all run through it. `_deployKeeper` sets it.
+    VifiKeeper internal keeper;
+
     function setUp() public virtual {
         vm.createSelectFork(vm.envString("RPC_BASE"), Addresses.FORK_BLOCK);
     }
@@ -156,7 +164,6 @@ abstract contract ForkFixture is Test {
         core = new MetaVifi(
             Addresses.USDC,
             Addresses.POOL_MANAGER,
-            Addresses.POSITION_MANAGER,
             rrMax,
             address(governance),
             pauseMax,
@@ -174,7 +181,6 @@ abstract contract ForkFixture is Test {
         core = new MetaVifiHarness(
             Addresses.USDC,
             Addresses.POOL_MANAGER,
-            Addresses.POSITION_MANAGER,
             rrMax,
             address(governance),
             PAUSE_MAX,
@@ -183,6 +189,17 @@ abstract contract ForkFixture is Test {
             _terminationParams()
         );
         governance.bindMetaVifi(address(core));
+    }
+
+    /// @notice A keeper for `core` and `factory`, bound on the most recent governance. Deploy it
+    /// after the factory: the keeper's `createCurrency` calls the factory inside its lock.
+    /// @dev IT BINDS THE KEEPER TO THE CORE TOO, with the one-shot `setKeeper` a deployment sends:
+    /// the core's keeper doors and the factory's `createCurrency` admit that address alone.
+    function _deployKeeper(MetaVifi core, ViFiFactory factory) internal returns (VifiKeeper k) {
+        k = new VifiKeeper(address(governance), IPoolManager(Addresses.POOL_MANAGER), core, factory);
+        governance.bindKeeper(address(k));
+        core.setKeeper(address(k));
+        keeper = k;
     }
 
     /// @dev `deal` writes the balance slot directly; the `true` flag also adjusts
@@ -283,6 +300,26 @@ abstract contract ForkFixture is Test {
         hookSalt = salt + 1;
         fresh = Deploy.ssammHook(a, bytes32(salt));
         assertEq(address(fresh), candidate, "the hook deployed at the mined salt");
+    }
+
+    /// @notice The vpAMM door of the most recent factory `_deployFactory` built.
+    vpAMMHook internal vpammDoor;
+
+    /// @dev The production deploy order (D108): the core exists, the door is mined with its
+    /// address, and the factory takes the door. Every suite builds its factory here.
+    function _deployFactory(MetaVifi core) internal returns (ViFiFactory) {
+        vpammDoor = _deployvpAMMHookFor(core);
+        return new ViFiFactory(core, MAX_GAMMA, address(vpammDoor));
+    }
+
+    /// @dev One mined `vpAMMHook` for `core`, through `Deploy.minevpAMMHook`, resuming from
+    /// `hookSalt` for `_deployHookFor`'s reason.
+    function _deployvpAMMHookFor(MetaVifi core) internal returns (vpAMMHook fresh) {
+        address pm = address(core.poolManager());
+        (address candidate, uint256 salt) = Deploy.minevpAMMHook(address(this), pm, address(core), hookSalt);
+        hookSalt = salt + 1;
+        fresh = Deploy.getvpAMMHook(pm, address(core), bytes32(salt));
+        assertEq(address(fresh), candidate, "the vpAMM door deployed at the mined salt");
     }
 
     /// @dev Binds a hook the test drives in ISOLATION to a stand-in core, because the hook

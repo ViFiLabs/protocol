@@ -66,8 +66,9 @@ contract ContractionTest is ForkFixture {
         meta.setRouter(address(router));
         adapter = new ERC4626Adapter(address(meta), Addresses.USDC, MAX_GAIN_BPS, Addresses.MORPHO_PRIME_USDC);
         meta.setAdapter(address(adapter));
-        factory = new ViFiFactory(meta, MAX_GAMMA);
+        factory = _deployFactory(meta);
         meta.setFactory(address(factory));
+        _deployKeeper(meta, factory);
     }
 
     /// @dev Fills the float through the bound strategy, the only route into aU.
@@ -88,7 +89,7 @@ contract ContractionTest is ForkFixture {
     /// second currency cannot reuse the first's. `hook` keeps the most recent.
     function _createCurrency(string memory currencyName, uint256 provision) internal returns (bytes32) {
         hook = _deployHookFor(SSAMM_A);
-        return factory.createCurrency(
+        return keeper.createCurrency(
             ViFiFactory.CurrencyParams({
                 currencyName: currencyName,
                 rwaFiat: Addresses.CNGN,
@@ -155,7 +156,7 @@ contract ContractionTest is ForkFixture {
         PoolId pid = c.vpammKey.toId();
         IPoolManager pm = IPoolManager(Addresses.POOL_MANAGER);
         (uint160 sqrtPriceX96,,,) = pm.getSlot0(pid);
-        (uint128 liq,,) = pm.getPositionInfo(pid, Addresses.POSITION_MANAGER, lower, upper, bytes32(c.tokenId));
+        (uint128 liq,,) = pm.getPositionInfo(pid, address(meta), lower, upper, bytes32(0));
         (uint256 amt0, uint256 amt1) = LiquidityAmounts.getAmountsForLiquidity(
             sqrtPriceX96, TickMath.getSqrtPriceAtTick(lower), TickMath.getSqrtPriceAtTick(upper), liq
         );

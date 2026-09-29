@@ -154,8 +154,9 @@ contract RealizationTest is ForkFixture {
         meta.setFloatStrategy(lp);
         adapter = new ERC4626Adapter(address(meta), Addresses.USDC, MAX_GAIN_BPS, Addresses.MORPHO_PRIME_USDC);
         meta.setAdapter(address(adapter));
-        factory = new ViFiFactory(meta, MAX_GAMMA);
+        factory = _deployFactory(meta);
         meta.setFactory(address(factory));
+        _deployKeeper(meta, factory);
         router = new ViFiRouter(Addresses.POOL_MANAGER, address(meta));
         meta.setRouter(address(router));
     }
@@ -173,7 +174,7 @@ contract RealizationTest is ForkFixture {
     function _openCurrency(uint256 buffer, string memory currencyName) internal returns (bytes32 id) {
         _fillFloat(PROVISION + PAD);
         hook = _deployHookFor(SSAMM_A);
-        id = factory.createCurrency(
+        id = keeper.createCurrency(
             ViFiFactory.CurrencyParams({
                 currencyName: currencyName,
                 rwaFiat: Addresses.CNGN,
@@ -304,7 +305,7 @@ contract RealizationTest is ForkFixture {
         // doors differ in their guards and share one process.
         _cosign(dead);
         vm.prank(_appointCurator());
-        meta.declareTermination(dead);
+        keeper.declareTermination(dead);
         bytes32[] memory ids = _ids(dead, liveA, liveB);
         _impairTo(_vaultClaim(ids) + meta.liquidCapacityTotal() + SHORTFALL, ids);
     }
@@ -369,9 +370,9 @@ contract RealizationTest is ForkFixture {
         // than merely feasible. Partial, because both payload fields are the pool's rounding to
         // decide and not this test's to predict.
         vm.expectPartialRevert(MetaVifi.ParkedFiatShortfall.selector);
-        meta.removeDepth(id, (gauge + 1) * 1e12);
+        keeper.removeDepth(id, (gauge + 1) * 1e12);
 
-        (uint256 rExercised, uint256 usdcToHub) = meta.removeDepth(id, gauge * 1e12);
+        (uint256 rExercised, uint256 usdcToHub) = keeper.removeDepth(id, gauge * 1e12);
 
         assertLe(usdcToHub, gauge, "P8 never raises more than the gauge promised");
         assertApproxEqAbs(usdcToHub, gauge, 1, "and raises it to the unit, less the pull's own wei");
@@ -404,7 +405,7 @@ contract RealizationTest is ForkFixture {
         assertGt(oldWad / 1e12, meta.liquidCapacity(id), "not vacuous: the two figures really differ here");
 
         vm.expectPartialRevert(MetaVifi.ParkedFiatShortfall.selector);
-        meta.removeDepth(id, oldWad);
+        keeper.removeDepth(id, oldWad);
     }
 
     /// @dev THE SHARPEST SEPARATION IN THE SUITE, and the reachable form of "zero at the
@@ -418,7 +419,7 @@ contract RealizationTest is ForkFixture {
     /// cannot raise a cent -- and stage 3a would then demand it and revert.
     function test_liquidCapacity_readsZeroWhileTheRemovalBoundStillReportsDepth() public {
         bytes32 id = _funded();
-        meta.removeDepth(id, meta.liquidCapacity(id) * 1e12);
+        keeper.removeDepth(id, meta.liquidCapacity(id) * 1e12);
 
         assertEq(meta.liquidCapacity(id), 0, "the VFE can raise nothing more");
         assertGt(meta.residualDepth(id), 2_400e18, "while Definition 8's bound still admits over 2,400 R");
@@ -608,7 +609,7 @@ contract RealizationTest is ForkFixture {
         // A POOL-REACHING P8, so the next reading is taken against a different `X_R` and `rho`
         // rather than the same state twice: a parked-only removal would leave both untouched.
         uint256 xRBefore = meta.currency(id).rt.balanceOf(Addresses.POOL_MANAGER);
-        meta.removeDepth(id, meta.currency(id).zR + 5_000e18);
+        keeper.removeDepth(id, meta.currency(id).zR + 5_000e18);
         assertLt(meta.currency(id).rt.balanceOf(Addresses.POOL_MANAGER), xRBefore, "the pull really moved X_R");
         _assertBudgetArmBinds(id, "after a pool-reaching P8");
 
@@ -707,7 +708,7 @@ contract RealizationTest is ForkFixture {
 
         uint256 sA = _sR(a);
         uint256 sB = _sR(b);
-        (uint256 realized, uint256 unrealized) = meta.realizeForLoss();
+        (uint256 realized, uint256 unrealized) = keeper.realizeForLoss();
 
         assertEq(realized, UNMET, "the whole residual past the Vault claim, and to the unit");
         assertEq(unrealized, 0, "with nothing left for a terminating door to make up");
@@ -778,7 +779,7 @@ contract RealizationTest is ForkFixture {
         // `realized + unrealized`.
         vm.expectEmit(address(meta));
         emit IMetaVifi.Realized(claim + UNMET, UNMET, 0);
-        (uint256 realized,) = meta.realizeForLoss();
+        (uint256 realized,) = keeper.realizeForLoss();
 
         assertEq(realized, UNMET, "it raised the residual");
         assertEq(mBefore - BackingBound.mU(meta, ids), realized, "and M_U fell by exactly that, through the H_U row");
@@ -809,7 +810,7 @@ contract RealizationTest is ForkFixture {
     /// the per-VFE cap, which lets the sweep reach into a book that cannot fund an exercise.
     function test_realizeForLoss_leavesAVfeAtItsFloorUntouched() public {
         (bytes32 a, bytes32 b, bytes32[] memory ids) = _twoLive();
-        meta.removeDepth(b, meta.liquidCapacity(b) * USDC_TO_WAD_T);
+        keeper.removeDepth(b, meta.liquidCapacity(b) * USDC_TO_WAD_T);
 
         assertEq(meta.liquidCapacity(b), 0, "GHS can raise nothing more");
         assertGt(meta.residualDepth(b), 2_400e18, "while Definition 8's bound still admits over 2,400 R");
@@ -822,12 +823,30 @@ contract RealizationTest is ForkFixture {
         uint256 sB = _sR(b);
         uint256 zB = meta.currency(b).zR;
         uint256 sA = _sR(a);
-        (uint256 realized,) = meta.realizeForLoss();
+        (uint256 realized,) = keeper.realizeForLoss();
 
         assertEq(_sR(b), sB, "GHS's redemption supply did not move by a wei");
         assertEq(meta.currency(b).zR, zB, "nor did its parked book");
         assertApproxEqAbs((sA - _sR(a)) / USDC_TO_WAD_T, UNMET, 1, "NGN raised the whole residual alone");
         assertApproxEqAbs(realized, UNMET, 1, "which is what the driver reports");
+    }
+
+    /// @dev AN ESCALATING MARK RUNS ONLY UNDER THE KEEPER'S FRESH LOCK (D114). The raise it fires
+    /// unwinds depth and prices the collateral door off live reserves, so the core refuses the mark
+    /// from anyone but the bound keeper, and the permissionless keeper entry opens a lock that
+    /// nothing can precede in the same lock. Driven through the escalation, which is the case that touches the pool.
+    function test_markYield_escalatesOnlyUnderTheKeepersLock() public {
+        (,, bytes32[] memory ids) = _twoLive();
+        _impairTo(_vaultClaim(ids) + UNMET, ids);
+        address nobody = makeAddr("nobody");
+
+        vm.prank(nobody);
+        vm.expectRevert(MetaVifi.NotKeeper.selector);
+        meta.markYield();
+
+        vm.prank(nobody);
+        keeper.markYield();
+        assertLe(BackingBound.mU(meta, ids), BackingBound.valueAum(meta), "the escalation ran and closed the gap");
     }
 
     /// @dev THE BACKING BOUND IS RESTORED BY THIS FUNCTION FOLLOWED BY THE MARK, AND NOT BY
@@ -854,7 +873,8 @@ contract RealizationTest is ForkFixture {
         _impairTo(claim + UNMET, ids);
 
         assertGt(BackingBound.mU(meta, ids), BackingBound.valueAum(meta), "not vacuous: the bound really is violated");
-        meta.markYield();
+        // The escalation unwinds depth, so the mark needs a lock (D104): the keeper opens one.
+        keeper.markYield();
 
         assertLe(BackingBound.mU(meta, ids), BackingBound.valueAum(meta), "M_U <= value(AUM), both directions closed");
 
@@ -862,8 +882,8 @@ contract RealizationTest is ForkFixture {
         // BY NAME because nothing is due -- the payload's `residual` is zero -- and the mark is a
         // no-op. That refusal is the raise's own door speaking, not the mark's old one.
         vm.expectPartialRevert(MetaVifi.ForcedRealizationNotRequired.selector);
-        meta.realizeForLoss();
-        assertEq(meta.markYield(), 0, "and the mark finds the books square");
+        keeper.realizeForLoss();
+        assertEq(keeper.markYield(), 0, "and the mark finds the books square");
     }
 
     /// @dev WHAT STAGE 3a CANNOT RAISE IS NAMED RATHER THAN SWALLOWED, because it is the number
@@ -898,7 +918,7 @@ contract RealizationTest is ForkFixture {
         assertGt(meta.realizationShare(a), meta.liquidCapacity(a), "NGN is asked past its capacity");
         assertGt(meta.realizationShare(b), meta.liquidCapacity(b), "and so is GHS");
 
-        (uint256 realized, uint256 unrealized) = meta.realizeForLoss();
+        (uint256 realized, uint256 unrealized) = keeper.realizeForLoss();
 
         assertEq(meta.liquidCapacity(a), 0, "NGN was drained flat: the driver demanded the whole cap");
         assertEq(meta.liquidCapacity(b), 0, "and so was GHS");
@@ -906,7 +926,7 @@ contract RealizationTest is ForkFixture {
         assertGe(realized, total - 2, "less at most the one wei each pool leg's floor cost");
         assertEq(unrealized, SHORTFALL + (total - realized), "so the shortfall is the residual net of that");
 
-        meta.markYield();
+        keeper.markYield();
         assertGt(
             BackingBound.mU(meta, ids),
             BackingBound.valueAum(meta),
@@ -929,10 +949,10 @@ contract RealizationTest is ForkFixture {
         _impairTo(claim, ids);
 
         vm.expectRevert(abi.encodeWithSelector(MetaVifi.ForcedRealizationNotRequired.selector, claim, claim));
-        meta.realizeForLoss();
+        keeper.realizeForLoss();
 
         _impairTo(claim + 1, ids);
-        (uint256 realized,) = meta.realizeForLoss();
+        (uint256 realized,) = keeper.realizeForLoss();
         assertEq(realized, 1, "one unit past it, the stage raises exactly that unit");
     }
 
@@ -954,8 +974,8 @@ contract RealizationTest is ForkFixture {
     /// unrealized, and closes what canon says is no longer a functioning venue.
     function test_realizeForLoss_skipsTheSweepWhenTheWholeLiveRegistryIsAtItsFloor() public {
         (bytes32 a, bytes32 b, bytes32[] memory ids) = _twoLive();
-        meta.removeDepth(a, meta.liquidCapacity(a) * USDC_TO_WAD_T);
-        meta.removeDepth(b, meta.liquidCapacity(b) * USDC_TO_WAD_T);
+        keeper.removeDepth(a, meta.liquidCapacity(a) * USDC_TO_WAD_T);
+        keeper.removeDepth(b, meta.liquidCapacity(b) * USDC_TO_WAD_T);
 
         assertEq(meta.liquidCapacityTotal(), 0, "the registry can raise nothing");
         assertGt(meta.residualDepth(a), 0, "not vacuous: Definition 8's bound still reports depth on NGN");
@@ -966,7 +986,7 @@ contract RealizationTest is ForkFixture {
         vm.expectRevert(abi.encodeWithSelector(MetaVifi.NoLiquidCapacity.selector, SHORTFALL));
         meta.realizationShare(a);
 
-        (uint256 realized, uint256 unrealized) = meta.realizeForLoss();
+        (uint256 realized, uint256 unrealized) = keeper.realizeForLoss();
         assertEq(realized, 0, "there was nothing to raise");
         assertEq(unrealized, SHORTFALL, "and the whole demand is reported as unmet");
         assertTrue(meta.currency(a).terminated, "but the door still opened on NGN");
@@ -1022,7 +1042,7 @@ contract RealizationTest is ForkFixture {
         uint256 sA = _sR(a);
         uint256 sB = _sR(b);
         uint256 sC = _sR(c);
-        (uint256 realized, uint256 unrealized) = meta.realizeForLoss();
+        (uint256 realized, uint256 unrealized) = keeper.realizeForLoss();
 
         assertEq(realized, UNMET_3, "the residual, exactly");
         assertEq(unrealized, 0, "with nothing the registry could not place");
@@ -1048,7 +1068,7 @@ contract RealizationTest is ForkFixture {
         assertEq(meta.realizationShare(dead), 0, "and stage 3a asks it for none of it");
 
         uint256 sDead = _sR(dead);
-        (uint256 realized,) = meta.realizeForLoss();
+        (uint256 realized,) = keeper.realizeForLoss();
 
         assertEq(realized, UNMET, "the live pair carried the whole residual");
         assertEq(_sR(dead), sDead, "and the closed entry's redemption supply did not move");
@@ -1099,7 +1119,7 @@ contract RealizationTest is ForkFixture {
 
         uint256 sA = _sR(a);
         uint256 sB = _sR(b);
-        (uint256 realized,) = meta.realizeForLoss();
+        (uint256 realized,) = keeper.realizeForLoss();
 
         assertEq(realized, UNMET, "the residual, whichever order the registry holds");
         // The SHARES above are the order-independent part and were asserted as the same two

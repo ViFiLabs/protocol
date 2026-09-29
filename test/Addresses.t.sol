@@ -16,12 +16,6 @@ interface ITokenizedStrategySingleton {
     function FACTORY() external view returns (address);
 }
 
-interface IPosm {
-    function poolManager() external view returns (address);
-    function name() external view returns (string memory);
-    function symbol() external view returns (string memory);
-}
-
 /// @dev The rented-address table is only as good as the chain agrees. This suite is
 /// what makes a wrong constant or a bad fork fail loudly and immediately.
 contract AddressesTest is ForkFixture {
@@ -47,14 +41,6 @@ contract AddressesTest is ForkFixture {
         assertEq(address(IPSM3(Addresses.PSM3).usdc()), Addresses.USDC, "psm usdc");
         assertEq(address(IPSM3(Addresses.PSM3).usds()), Addresses.USDS, "psm usds");
         assertEq(address(IPSM3(Addresses.PSM3).susds()), Addresses.SUSDS, "psm susds");
-    }
-
-    function test_positionManagerBindsOurPoolManager() public view {
-        // Identity: a wrong-but-plausible NFT position manager sharing our PoolManager
-        // would pass the poolManager() cross-check below vacuously, so both are needed.
-        assertTrue(_eq(IPosm(Addresses.POSITION_MANAGER).name(), "Uniswap v4 Positions NFT"), "posm name");
-        assertTrue(_eq(IPosm(Addresses.POSITION_MANAGER).symbol(), "UNI-V4-POSM"), "posm symbol");
-        assertEq(IPosm(Addresses.POSITION_MANAGER).poolManager(), Addresses.POOL_MANAGER, "posm binding");
     }
 
     function test_yearnFactoryIdentity() public view {

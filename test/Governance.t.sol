@@ -382,7 +382,7 @@ contract VifiGovernanceTest is Test {
         vm.expectRevert(refusal);
         governance.bindMetaVifi(address(this));
         vm.expectRevert(refusal);
-        governance.bindFactory(address(this));
+        governance.bindKeeper(address(this));
         vm.stopPrank();
     }
 
@@ -406,7 +406,7 @@ contract VifiGovernanceTest is Test {
         governance.setGrantDelay(curatorRole, 0);
         governance.labelRole(curatorRole, "curator");
         governance.bindMetaVifi(address(this));
-        governance.bindFactory(address(this));
+        governance.bindKeeper(address(this));
         vm.stopPrank();
 
         assertEq(governance.getTargetFunctionRole(target, selectors[0]), curatorRole, "the Admin remapped a selector");

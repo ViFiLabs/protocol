@@ -15,7 +15,7 @@ Two kinds of address differ between chains, and each has one home.
 
 **The protocol's**, in `script/helpers/Deploy.sol`, over the constants in `src/utils/Addresses.sol`
 (`docs/sepolia-recon.md` records how each was verified). `Deploy.networkConfig(chainId)` names the USDC,
-PoolManager, PositionManager and AYC vault a network rents, with zero where it rents none, and
+PoolManager and AYC vault a network rents, with zero where it rents none, and
 `Deploy.resolve` applies one rule to each argument a step takes:
 
 | The network config... | The argument (`USDC=`, `VAULT=`) must be | Resolves to |
@@ -24,8 +24,8 @@ PoolManager, PositionManager and AYC vault a network rents, with zero where it r
 | leaves it zero | set | the argument |
 
 Either mismatch is refused before a transaction is sent, and the result must hold code. Base
-mainnet maps everything, so it takes no arguments. Base Sepolia maps only the v4 PoolManager and
-PositionManager, so it takes both, which are step 0 mocks. Circle's Sepolia USDC is deliberately
+mainnet maps everything, so it takes no arguments. Base Sepolia maps only the v4 PoolManager,
+so it takes both, which are step 0 mocks. Circle's Sepolia USDC is deliberately
 unmapped: its faucet cannot fund the provision. A chain with no network config gets an empty one
 and is refused at the PoolManager check. Adding a network is one more branch in `networkConfig`.
 
@@ -40,7 +40,7 @@ one more table.
 | # | Step | Script | Chain | Leaves behind |
 |---|---|---|---|---|
 | 0 | Mocks | `00_SepoliaMocks.s.sol` | Base Sepolia | mock USDC, rwaFiat leg, AYC vault |
-| 1 | Genesis | `DeployVifi.s.sol` | both | libraries, `VifiGovernance`, `MetaVifi`, `ViFiFactory`, `vifiUSDC` |
+| 1 | Genesis | `DeployVifi.s.sol` | both | libraries, `VifiGovernance`, `MetaVifi`, the vpAMM door, `ViFiFactory`, `VifiKeeper`, `vifiUSDC` |
 | 2 | Fund the float | Makefile `fund-float` (two `cast` sends) | both | USDC in `A_U`, callable by the core |
 | 3 | Enrol AYC | `02_EnrollAYC.s.sol` | both | `ERC4626Adapter`, bound once and permanently |
 | 3a | zk oracle | `DeployOracleGate.s.sol` (once per chain), `RegisterOracle.s.sol` then `BindProofRequest.s.sol` (once per currency) | both | one `OracleGate` and its `OracleZk` per chain, Curator selector bindings, currency admission at its genesis rate, then its proof request |
@@ -57,12 +57,13 @@ one more table.
    broadcasting (`"script broadcaster is not owner"`).
 3. **The signer must be the configured Admin, `[governance].admin`.** The core records no
    deployer: every gated door asks `VifiGovernance`, which step 1 deploys. Step 1's calls after
-   that (`bindMetaVifi`, `bindFactory`, `setFactory`, `setFloatStrategy`) are all the Admin's and
-   all once-only, and it refuses any other signer before broadcasting
+   that (`bindMetaVifi`, `bindKeeper`, `setFactory`, `setKeeper`, `setFloatStrategy`) are all
+   the Admin's and all once-only, and it refuses any other signer before broadcasting
    (`"script broadcaster is not governance admin"`).
 
    The later steps call doors that belong to other roles but check the signer only against
-   `[owner].address`: `setAdapter` (step 3) and `createCurrency` (step 4) are the Curator's, and
+   `[owner].address`: `setAdapter` (step 3) and `VifiKeeper.createCurrency` (step 4) are the
+   Curator's, and
    `setRouter` (step 6) is the Admin's. They work only because the committed `config.toml`
    appoints one address to every role (caveat 7 in `DESIGN-governance.md`). They also call the
    Curator's doors directly, so they need `[governance.delays].curator = 0`. `register-oracle` and
@@ -106,13 +107,17 @@ make deploy-vifi          CHAIN_ID=84532 USDC=<MockUSDC>
 ```
 
 Deploys, in one broadcast: the four delegatecalled libraries, `VifiGovernance` (the role table),
-`MetaVifi` (the singleton core), `ViFiFactory` bound to it, and `MetaVifiFloatStrategy`, which is
-the `vifiUSDC` an LP deposits into, bound to the core.
+`MetaVifi` (the singleton core), the vpAMM door (`vpAMMHook`, D108, mined with the core's own
+address), `ViFiFactory` bound to it, `VifiKeeper` (D104, the sole non-swap lock opener, bound to
+the core by the one-shot `setKeeper`, D112), and `MetaVifiFloatStrategy`, which is the `vifiUSDC` an LP deposits into, bound
+to the core.
 
 `VifiGovernance` comes first because the core takes its address as a constructor immutable and
 cannot be re-pointed. Its constructor seats the deploy key in all five roles, so `bindMetaVifi`
-and `bindFactory` can write the role-to-selector table before any gated call. The last calls of
-the broadcast hand each role to its `[governance]` holder.
+and `bindKeeper` can write the role-to-selector table before any gated call. `VifiKeeper` itself
+comes after the factory, since its constructor reads `meta.governance()` and `meta.poolManager()`
+off the core and takes the factory directly. The last calls of the broadcast hand each role to its
+`[governance]` holder.
 
 `USDC=` is the escrow asset, resolved by the per-chain rule: step 0's `MockUSDC` on Base Sepolia,
 which lets the testnet fund a mainnet-sized provision. USDC is never a pool leg, so the pools are
@@ -125,8 +130,8 @@ appears anywhere. A redeploy reuses the same addresses. Pinning a wrong address 
 is refused by `Deploy.checkLibraryLinks`.
 
 Guards, all before the first transaction (the signer is covered in Prerequisites): the escrow
-asset resolves and holds code; the network's PoolManager and
-PositionManager hold code; Yearn's TokenizedStrategy singleton holds code; the three libraries are
+asset resolves and holds code; the network's PoolManager holds code; Yearn's TokenizedStrategy
+singleton holds code; the three libraries are
 linked. Reads `[owner].address`, `[governance]`, `[governance.delays]`, `[governance.windows]`,
 `[governance.caps]`, `[core].rr_max` and `[fees].max_gamma`.
 
@@ -215,16 +220,18 @@ which also calls the gate's permissionless `poke(id)`. After a Curator retune, a
 ## Step 4, create the currency
 
 ```
-make create-currency-simulate FACTORY=<ViFiFactory> ORACLE_GATE=<OracleGate> CHAIN_ID=8453
-make create-currency          FACTORY=<ViFiFactory> ORACLE_GATE=<OracleGate> CHAIN_ID=8453
-make create-currency          FACTORY=<ViFiFactory> ORACLE_GATE=<OracleGate> CHAIN_ID=84532
+make create-currency-simulate KEEPER=<VifiKeeper> ORACLE_GATE=<OracleGate> CHAIN_ID=8453
+make create-currency          KEEPER=<VifiKeeper> ORACLE_GATE=<OracleGate> CHAIN_ID=8453
+make create-currency          KEEPER=<VifiKeeper> ORACLE_GATE=<OracleGate> CHAIN_ID=84532
 ```
 
 Deploys `ssAMMHook` through the canonical CREATE2 proxy at its mined salt, then calls
-`factory.createCurrency` with the registered `OracleGate`. That call deploys the vFiat (the FT) and
-the RT, opens both pools, mints the vpAMM position through the PositionManager, sends the Issuer
-their `W_F` of vFiat and draws the provision from the float. The report records the gate and its
-`OracleZk`. `createCurrency` is the Curator's door (see Prerequisites).
+`keeper.createCurrency` with the registered `OracleGate`, which registers the currency through the
+bound `ViFiFactory` inside the keeper's PoolManager lock. That call deploys the vFiat (the FT) and
+the RT, opens both pools, mints the vpAMM position itself (the core calls
+`PoolManager.modifyLiquidity` directly at salt `0`, full range, D109; there is no NFT), sends the
+Issuer their `W_F` of vFiat and draws the provision from the float. The report records the gate and
+its `OracleZk`. `VifiKeeper.createCurrency` is the Curator's door (see Prerequisites).
 
 The gate must have admitted the currency, have its proof request bound, and not be stale for it. Registration counts as the first
 accepted print, so the gate stays fresh for `tau_stale` after it (3 days in the shipped files).
@@ -234,9 +241,10 @@ The `-simulate` twin is the currency-file validator: it echoes every resolved va
 `GenesisMath`'s refusals (a zero premium, an infeasible premium) before anything is deployed. Run
 it first. A float short of the provision reverts `DrawExceedsMax` here, in simulation.
 
-`FACTORY` and `ORACLE_GATE` are required. `CURRENCY` selects `config/<CURRENCY>.config.toml` and
-defaults to `ngn`. The fiat leg must hold code, which is checked before the broadcast since no
-compiler checksums a TOML value. Both chains provision 100,000 USDC.
+`KEEPER` and `ORACLE_GATE` are required; the factory is read off the keeper
+(`VifiKeeper.factory` is its own public immutable). `CURRENCY` selects
+`config/<CURRENCY>.config.toml` and defaults to `ngn`. The fiat leg must hold code, which is checked
+before the broadcast since no compiler checksums a TOML value. Both chains provision 100,000 USDC.
 
 ## Step 5, the Issuer's leg
 
@@ -359,7 +367,7 @@ the deployments here. The USDC approve is once per chain; each currency needs on
 | Dependency | Base mainnet (8453) | Base Sepolia (84532) |
 |---|---|---|
 | USDC | Circle USDC | `MockUSDC` from step 0, so the float holds 100,000 |
-| Uniswap v4 PoolManager, PositionManager | rented | rented |
+| Uniswap v4 PoolManager | rented | rented |
 | Yearn vault factory, TokenizedStrategy singleton | rented | rented, same addresses |
 | Deterministic-deployment proxy (CREATE2) | canonical | canonical, same address |
 | cNGN, the rwaFiat leg | the real token | `MockFiat` |
@@ -375,7 +383,7 @@ The committed record is `broadcast/<Script>.s.sol/<chainId>/run-latest.json`: wh
 with what calldata, in what order. Read upstream addresses (`CORE=`, `FACTORY=`) from there or
 from the chain. Reports under `output/` are disposable logs of the last run and are never a
 source of truth. On-chain, `MetaVifi.currency(id)` answers the whole registry entry, including
-the position's `tokenId`.
+`vpammKey`, the key of the position the core holds directly (D109).
 
 ### Per-chain deployed index
 

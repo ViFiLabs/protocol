@@ -6,6 +6,8 @@ import {Addresses} from "src/utils/Addresses.sol";
 import {MetaVifi} from "src/MetaVifi.sol";
 import {ViFiFactory} from "src/ViFiFactory.sol";
 import {VifiGovernance} from "src/VifiGovernance.sol";
+import {VifiKeeper} from "src/VifiKeeper.sol";
+import {IPoolManager} from "v4-core/src/interfaces/IPoolManager.sol";
 import {IAccessManager} from "@openzeppelin/contracts/access/manager/IAccessManager.sol";
 
 /// @notice The gates `VifiGovernance` opens on a real core and factory: which role reaches which
@@ -40,7 +42,6 @@ contract GovernanceGatesTest is ForkFixture {
         metaVifi = new MetaVifi(
             Addresses.USDC,
             Addresses.POOL_MANAGER,
-            Addresses.POSITION_MANAGER,
             RR_MAX,
             address(governance),
             PAUSE_MAX,
@@ -48,12 +49,15 @@ contract GovernanceGatesTest is ForkFixture {
             DEFEND_CAP_BPS,
             _terminationParams()
         );
-        factory = new ViFiFactory(metaVifi, MAX_GAMMA);
+        factory = _deployFactory(metaVifi);
 
         // The binders are the ADMIN's: structure, not appointment.
+        keeper = new VifiKeeper(address(governance), IPoolManager(Addresses.POOL_MANAGER), metaVifi, factory);
+
         vm.startPrank(admin);
         governance.bindMetaVifi(address(metaVifi));
-        governance.bindFactory(address(factory));
+        governance.bindKeeper(address(keeper));
+        metaVifi.setKeeper(address(keeper));
         vm.stopPrank();
     }
 
@@ -72,8 +76,8 @@ contract GovernanceGatesTest is ForkFixture {
     /// on `canCall` asserts exactly the predicate production consults -- and it can cover doors
     /// whose bodies need a whole funded protocol to reach, which a call-driven matrix could not.
     function test_roleMatrix_exactlyTheMappedRoleReachesEachGatedSelector() public view {
-        bytes4[14] memory selectors = _gatedSelectors();
-        uint64[14] memory expected = _expectedRoles();
+        bytes4[13] memory selectors = _gatedSelectors();
+        uint64[13] memory expected = _expectedRoles();
         address[5] memory holders = [admin, owner, curator, allocator, guardian];
         uint64[5] memory roles = [
             governance.ADMIN_ROLE(),
@@ -97,11 +101,11 @@ contract GovernanceGatesTest is ForkFixture {
                 // ONE way a holder passes THE TABLE: it holds the mapped role.
                 //
                 // THE CURATOR IS NOT A SECOND WAY THROUGH IT. It is not made an Allocator by
-                // construction, so the table refuses it at all six Allocator selectors -- including
+                // construction, so the table refuses it at all four Allocator selectors, including
                 // `deployHubToHeadroom`, which stays mapped to the Allocator alone.
                 //
                 // NEITHER TIER ABOVE IS A WAY EITHER (D81). `AccessManager.hasRole` is plain
-                // membership with no admin fallthrough, so the Admin passes only its own three
+                // membership with no admin fallthrough, so the Admin passes only its own four
                 // pointer doors and the Owner passes NONE -- the Owner's whole power is appointing
                 // the Curator and the Allocator. Either reaches a Curator or Allocator door only
                 // by being granted that role, which waits the grant delay and emits an event.
@@ -134,16 +138,18 @@ contract GovernanceGatesTest is ForkFixture {
     /// @dev VIEWS ARE FILTERED OUT BY THE SCRIPT, not by this test. They carry no authority, so
     /// a new one is not a governance change and must not fail a governance test.
     /// @dev THE ROLE TABLE ALONE CANNOT TELL AN ADMIN DOOR FROM AN UNGATED ONE, which is why this
-    /// classifies against the hand-kept lists rather than by role. The three pointer doors map to
+    /// classifies against the hand-kept lists rather than by role. The four pointer doors map to
     /// `ADMIN_ROLE`, which is also `AccessManager`'s default for every unmapped selector -- so
     /// `setRouter` and `terminate` read identically in the table. What separates them is that the
     /// core runs `onlyGovernance` on one and not the other.
-    /// @dev THE UNGATED SET IS CANON'S, NOT A CONVENIENCE. `markYield`, `realizeForLoss` and
-    /// `convertExcessHeadroom` are keeper mechanics -- "mechanical, a cap not a judgment"
-    /// (`core-maths.md:419`). `terminate` is the collateral door, "mandatory and unvetoable"
-    /// (`:429`), and carries its governance arm's guard internally rather than in the role table.
-    /// `expansion`/`contraction`, the float pair and `registerCurrency` carry POINTER gates
-    /// (`onlyRouter`, `onlyFloatStrategy`, `onlyFactory`), which are bindings rather than roles.
+    /// @dev THE UNGATED SET IS CANON'S, NOT A CONVENIENCE. `convertExcessHeadroom` is keeper
+    /// mechanics, "mechanical, a cap not a judgment" (`core-maths.md:419`). `markYield` and
+    /// `realizeForLoss` are too, and stay permissionless on `VifiKeeper`, which opens a fresh lock
+    /// for them. `terminate` is the collateral door, "mandatory and unvetoable" (`:429`), and
+    /// carries its governance arm's guard internally rather than in the role table.
+    /// `expansion`/`contraction`, the float pair, `registerCurrency` and the six keeper doors carry
+    /// POINTER gates (`onlyRouter`, `onlyFloatStrategy`, `onlyFactory`, `onlyKeeper`), which are
+    /// bindings rather than roles, so each must also be unmapped in the table (D112).
     function test_roleMatrix_everyStateChangingExternalIsClassified() public {
         string[] memory signatures = _stateChangingExternals();
         assertGt(signatures.length, 0, "the ABI read produced something");
@@ -171,14 +177,62 @@ contract GovernanceGatesTest is ForkFixture {
         assertEq(gatedSeen, _gatedSelectors().length, "every gated selector was reached from the ABI");
     }
 
-    /// @dev Canon's admission sits on the factory, not the core, and takes a role table of its
-    /// own -- `bindFactory` writes it, and a deployment may bind one target without the other.
-    function test_roleMatrix_theFactoryAdmissionIsTheCurators() public view {
+    /// @dev Canon's admission sits on the factory and takes no role table (D112): the factory
+    /// admits the core's bound keeper by address, and the Curator's gate is on
+    /// `VifiKeeper.createCurrency`. So the factory's selector is unmapped and nobody reaches it
+    /// through the table, the Admin included.
+    function test_roleMatrix_theFactoryAdmissionIsUnmapped() public view {
         assertEq(
             governance.getTargetFunctionRole(address(factory), ViFiFactory.createCurrency.selector),
-            governance.CURATOR_ROLE(),
-            "createCurrency is canon's Curator admission"
+            governance.ADMIN_ROLE(),
+            "createCurrency is unmapped"
         );
+        assertEq(metaVifi.keeper(), address(keeper), "the factory's admission reads this keeper off the core");
+    }
+
+    /// @dev The keeper's own table (D112): the gated entries carry the roles the core and factory
+    /// used before, and exactly those roles reach them. `realizeForLoss`, `markYield`,
+    /// `enforceTermination` and `declareTermination` are unmapped: the first three are
+    /// permissionless, the last checks `isCurator` itself. The keeper itself holds no role.
+    function test_roleMatrix_theKeepersEntriesCarryTheOldRoles() public view {
+        bytes4[3] memory selectors =
+            [VifiKeeper.createCurrency.selector, VifiKeeper.addDepth.selector, VifiKeeper.removeDepth.selector];
+        uint64[3] memory expected =
+            [governance.CURATOR_ROLE(), governance.ALLOCATOR_ROLE(), governance.ALLOCATOR_ROLE()];
+        address[5] memory holders = [admin, owner, curator, allocator, guardian];
+        uint64[5] memory roles = [
+            governance.ADMIN_ROLE(),
+            governance.OWNER_ROLE(),
+            governance.CURATOR_ROLE(),
+            governance.ALLOCATOR_ROLE(),
+            governance.GUARDIAN_ROLE()
+        ];
+        for (uint256 s = 0; s < selectors.length; s++) {
+            assertEq(governance.getTargetFunctionRole(address(keeper), selectors[s]), expected[s], "keeper entry role");
+            for (uint256 r = 0; r < holders.length; r++) {
+                (bool immediate,) = governance.canCall(holders[r], address(keeper), selectors[s]);
+                assertEq(immediate, roles[r] == expected[s], "exactly the mapped role reaches the keeper entry");
+            }
+        }
+
+        bytes4[4] memory unmapped = [
+            VifiKeeper.realizeForLoss.selector,
+            VifiKeeper.markYield.selector,
+            VifiKeeper.enforceTermination.selector,
+            VifiKeeper.declareTermination.selector
+        ];
+        for (uint256 i = 0; i < unmapped.length; i++) {
+            assertEq(
+                governance.getTargetFunctionRole(address(keeper), unmapped[i]),
+                governance.ADMIN_ROLE(),
+                "ungated keeper entries stay unmapped"
+            );
+        }
+
+        for (uint256 r = 0; r < roles.length; r++) {
+            (bool isMember,) = governance.hasRole(roles[r], address(keeper));
+            assertFalse(isMember, "the keeper holds no role");
+        }
     }
 
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
@@ -266,7 +320,8 @@ contract GovernanceGatesTest is ForkFixture {
     /// as real calls against an unregistered id: `notTerminated` and `whenNotPaused` both pass for
     /// an id the registry does not hold, so the refusal each call meets is `onlyGovernance`'s own,
     /// named with the door it was refused at -- not a downstream arithmetic error that would pass
-    /// whether or not the gate existed. The sixth Allocator door, the defend, is the test below.
+    /// whether or not the gate existed. The depth pair is refused at `VifiKeeper`, where its Allocator
+    /// gate now sits (D112). The sixth Allocator door, the defend, is the test below.
     function test_gate_refusesACuratorOnlyPrincipalAtTheFiveRoutineAllocatorDoors() public {
         bytes32 id = keccak256("NGN");
         vm.startPrank(curator);
@@ -275,10 +330,14 @@ contract GovernanceGatesTest is ForkFixture {
         metaVifi.pushToHub(id, 1);
         vm.expectRevert(abi.encodeWithSelector(MetaVifi.NotAuthorized.selector, curator, MetaVifi.pullFromHub.selector));
         metaVifi.pullFromHub(id, 1);
-        vm.expectRevert(abi.encodeWithSelector(MetaVifi.NotAuthorized.selector, curator, MetaVifi.addDepth.selector));
-        metaVifi.addDepth(id, 1);
-        vm.expectRevert(abi.encodeWithSelector(MetaVifi.NotAuthorized.selector, curator, MetaVifi.removeDepth.selector));
-        metaVifi.removeDepth(id, 1);
+        vm.expectRevert(
+            abi.encodeWithSelector(VifiKeeper.NotAuthorized.selector, curator, VifiKeeper.addDepth.selector)
+        );
+        keeper.addDepth(id, 1);
+        vm.expectRevert(
+            abi.encodeWithSelector(VifiKeeper.NotAuthorized.selector, curator, VifiKeeper.removeDepth.selector)
+        );
+        keeper.removeDepth(id, 1);
         vm.expectRevert(abi.encodeWithSelector(MetaVifi.NotAuthorized.selector, curator, MetaVifi.deployIdle.selector));
         metaVifi.deployIdle(1);
 
@@ -323,17 +382,21 @@ contract GovernanceGatesTest is ForkFixture {
         vm.prank(owner);
         governance.grantRole(allocatorRole, curator, 0);
 
-        bytes4[6] memory doors = [
+        bytes4[4] memory doors = [
             MetaVifi.pushToHub.selector,
             MetaVifi.pullFromHub.selector,
-            MetaVifi.addDepth.selector,
-            MetaVifi.removeDepth.selector,
             MetaVifi.deployIdle.selector,
             MetaVifi.deployHubToHeadroom.selector
         ];
         for (uint256 i = 0; i < doors.length; i++) {
             (bool immediate,) = governance.canCall(curator, address(metaVifi), doors[i]);
             assertTrue(immediate, "the dual-appointed principal passes the Allocator door");
+        }
+        // The depth pair's Allocator gate is on the keeper (D112).
+        bytes4[2] memory depthDoors = [VifiKeeper.addDepth.selector, VifiKeeper.removeDepth.selector];
+        for (uint256 i = 0; i < depthDoors.length; i++) {
+            (bool immediate,) = governance.canCall(curator, address(keeper), depthDoors[i]);
+            assertTrue(immediate, "and the keeper's depth doors");
         }
         assertTrue(governance.isCurator(curator), "and is still the Curator the defend gate asks first");
     }
@@ -347,15 +410,12 @@ contract GovernanceGatesTest is ForkFixture {
         assertEq(address(metaVifi.adapter()), adapter, "the Curator listed the adapter");
     }
 
-    /// @dev Canon's admission, refused on the factory's own table rather than the core's. The
-    /// two errors are deliberately distinct types so a caller can tell a factory
-    /// misconfiguration from a core one.
+    /// @dev Canon's admission, refused by the factory's own keeper check. The Curator and the
+    /// Admin are refused there too: the Curator's gate is on `VifiKeeper.createCurrency`.
     function test_gate_refusesAnUnappointedCallerAtTheFactoryAdmission() public {
         ViFiFactory.CurrencyParams memory p;
         vm.prank(stranger);
-        vm.expectRevert(
-            abi.encodeWithSelector(ViFiFactory.NotAuthorized.selector, stranger, ViFiFactory.createCurrency.selector)
-        );
+        vm.expectRevert(ViFiFactory.NotKeeper.selector);
         factory.createCurrency(p);
     }
 
@@ -367,10 +427,136 @@ contract GovernanceGatesTest is ForkFixture {
     function test_gate_answersAuthorityBeforeParameterValidity() public {
         ViFiFactory.CurrencyParams memory p; // ssammA == 0, which `createCurrency` refuses
         vm.prank(stranger);
-        vm.expectRevert(
-            abi.encodeWithSelector(ViFiFactory.NotAuthorized.selector, stranger, ViFiFactory.createCurrency.selector)
-        );
+        vm.expectRevert(ViFiFactory.NotKeeper.selector);
         factory.createCurrency(p);
+    }
+
+    /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
+    /*                    The keeper binding                      */
+    /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
+
+    /// @dev The six keeper doors admit the bound keeper and nobody else, every appointed role
+    /// included (D112). Driven against an unregistered id: `notTerminated` and `whenNotPaused`
+    /// both pass for it, so the refusal each call meets is the keeper gate's own.
+    function test_keeperDoors_refuseEveryCallerButTheBoundKeeper() public {
+        bytes32 id = keccak256("NGN");
+        address[6] memory callers = [admin, owner, curator, allocator, guardian, stranger];
+        for (uint256 i = 0; i < callers.length; i++) {
+            vm.startPrank(callers[i]);
+            vm.expectRevert(MetaVifi.NotKeeper.selector);
+            metaVifi.addDepth(id, 1);
+            vm.expectRevert(MetaVifi.NotKeeper.selector);
+            metaVifi.removeDepth(id, 1);
+            vm.expectRevert(MetaVifi.NotKeeper.selector);
+            metaVifi.realizeForLoss();
+            vm.expectRevert(MetaVifi.NotKeeper.selector);
+            metaVifi.markYield();
+            vm.expectRevert(MetaVifi.NotKeeper.selector);
+            metaVifi.declareTermination(id);
+            vm.expectRevert(MetaVifi.NotKeeper.selector);
+            metaVifi.enforceTermination(id);
+            vm.stopPrank();
+        }
+    }
+
+    /// @dev THE ADMIN CANNOT VETO THE KEEPER DOORS (D112). Canon makes forced realization
+    /// "mandatory and unvetoable" (`core-maths.md:429`). The Admin closes both targets and remaps
+    /// the six core selectors, and every keeper entry still reaches the core: each call below
+    /// meets the core's own answer past the gate, not `NotAuthorized` or `NotKeeper`.
+    function test_keeperDoors_noAdminLeverBlocksTheKeeper() public {
+        bytes32 id = keccak256("NGN");
+        bytes4[6] memory doors = [
+            MetaVifi.addDepth.selector,
+            MetaVifi.removeDepth.selector,
+            MetaVifi.realizeForLoss.selector,
+            MetaVifi.markYield.selector,
+            MetaVifi.declareTermination.selector,
+            MetaVifi.enforceTermination.selector
+        ];
+        bytes4[] memory remapped = new bytes4[](doors.length);
+        for (uint256 i = 0; i < doors.length; i++) {
+            remapped[i] = doors[i];
+        }
+
+        vm.startPrank(admin);
+        governance.setTargetFunctionRole(address(metaVifi), remapped, governance.GUARDIAN_ROLE());
+        governance.setTargetClosed(address(metaVifi), true);
+        governance.setTargetClosed(address(keeper), true);
+        vm.stopPrank();
+
+        vm.startPrank(stranger);
+        assertEq(keeper.markYield(), 0, "the mark still runs");
+        vm.expectPartialRevert(MetaVifi.ForcedRealizationNotRequired.selector);
+        keeper.realizeForLoss();
+        vm.expectRevert(abi.encodeWithSelector(MetaVifi.UnknownCurrency.selector, id));
+        keeper.enforceTermination(id);
+        vm.stopPrank();
+
+        vm.prank(curator);
+        vm.expectRevert(abi.encodeWithSelector(MetaVifi.NotCosigned.selector, id));
+        keeper.declareTermination(id);
+
+        uint64[5] memory roles = [
+            governance.ADMIN_ROLE(),
+            governance.OWNER_ROLE(),
+            governance.CURATOR_ROLE(),
+            governance.ALLOCATOR_ROLE(),
+            governance.GUARDIAN_ROLE()
+        ];
+        for (uint256 r = 0; r < roles.length; r++) {
+            (bool isMember,) = governance.hasRole(roles[r], address(keeper));
+            assertFalse(isMember, "there is no role the Admin could revoke from the keeper");
+        }
+    }
+
+    /// @dev AND THE ADMIN CANNOT OPEN THEM TO ANOTHER ADDRESS (D112). The table admits the Admin at
+    /// an unmapped selector, and the core still refuses it; the governance door without the
+    /// Curator is refused on both layers.
+    function test_keeperDoors_noAdminLeverOpensThemToAnotherAddress() public {
+        bytes32 id = keccak256("NGN");
+        (bool tablePasses,) = governance.canCall(admin, address(metaVifi), MetaVifi.declareTermination.selector);
+        assertTrue(tablePasses, "the table would admit the Admin");
+
+        vm.startPrank(admin);
+        vm.expectRevert(MetaVifi.NotKeeper.selector);
+        metaVifi.declareTermination(id);
+        vm.expectRevert(abi.encodeWithSelector(VifiKeeper.NotCurator.selector, admin));
+        keeper.declareTermination(id);
+        vm.stopPrank();
+    }
+
+    /// @dev `setKeeper` is one-shot: the Admin itself cannot re-point a bound keeper.
+    function test_setKeeper_refusesToRepointABoundKeeper() public {
+        vm.prank(admin);
+        vm.expectRevert(MetaVifi.KeeperAlreadySet.selector);
+        metaVifi.setKeeper(makeAddr("otherKeeper"));
+        assertEq(metaVifi.keeper(), address(keeper), "the keeper did not move");
+    }
+
+    function test_setKeeper_refusesZero() public {
+        MetaVifi unbound = _unboundCore();
+        vm.prank(admin);
+        vm.expectRevert(MetaVifi.ZeroKeeper.selector);
+        unbound.setKeeper(address(0));
+    }
+
+    /// @dev Admin-gated like the other pointer doors: the Curator is refused.
+    function test_setKeeper_refusesANonAdmin() public {
+        MetaVifi unbound = _unboundCore();
+        vm.prank(curator);
+        vm.expectRevert(abi.encodeWithSelector(MetaVifi.NotAuthorized.selector, curator, MetaVifi.setKeeper.selector));
+        unbound.setKeeper(address(keeper));
+    }
+
+    /// @dev Unbound, the six doors admit nobody: the zero keeper matches no caller.
+    function test_setKeeper_bindsOnceAndUnboundAdmitsNobody() public {
+        MetaVifi unbound = _unboundCore();
+        vm.expectRevert(MetaVifi.NotKeeper.selector);
+        unbound.markYield();
+
+        vm.prank(admin);
+        unbound.setKeeper(address(keeper));
+        assertEq(unbound.keeper(), address(keeper), "keeper pointer bound");
     }
 
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
@@ -432,10 +618,28 @@ contract GovernanceGatesTest is ForkFixture {
         governance.bindMetaVifi(address(metaVifi));
     }
 
-    function test_bindFactory_refusesASecondBind() public {
+    function test_bindKeeper_refusesASecondBind() public {
         vm.prank(admin);
         vm.expectRevert(VifiGovernance.AlreadyBound.selector);
-        governance.bindFactory(address(factory));
+        governance.bindKeeper(address(keeper));
+    }
+
+    function test_bindKeeper_refusesATargetWithNoCode() public {
+        VifiGovernance fresh = _deployGovernance(admin);
+        address notAContract = makeAddr("notAContract");
+
+        vm.prank(admin);
+        vm.expectRevert(abi.encodeWithSelector(VifiGovernance.TargetHasNoCode.selector, notAContract));
+        fresh.bindKeeper(notAContract);
+    }
+
+    function test_bindKeeper_refusesTheOwner() public {
+        uint64 adminRole = governance.ADMIN_ROLE();
+        vm.prank(owner);
+        vm.expectRevert(
+            abi.encodeWithSelector(IAccessManager.AccessManagerUnauthorizedAccount.selector, owner, adminRole)
+        );
+        governance.bindKeeper(address(keeper));
     }
 
     /// @dev A target with no code is an operator typo that would otherwise produce a governance
@@ -448,19 +652,6 @@ contract GovernanceGatesTest is ForkFixture {
         vm.prank(admin);
         vm.expectRevert(abi.encodeWithSelector(VifiGovernance.TargetHasNoCode.selector, notAContract));
         fresh.bindMetaVifi(notAContract);
-    }
-
-    /// @dev The binders are the Admin's -- and specifically NOT the Owner's, which is the case that
-    /// changed. Pinned against the Owner by name, with the refusal naming `ADMIN_ROLE` as the role
-    /// that would have passed. The authorisation check runs before the body, so the Owner meets it
-    /// even though this binder has already run.
-    function test_bindFactory_refusesTheOwner() public {
-        uint64 adminRole = governance.ADMIN_ROLE();
-        vm.prank(owner);
-        vm.expectRevert(
-            abi.encodeWithSelector(IAccessManager.AccessManagerUnauthorizedAccount.selector, owner, adminRole)
-        );
-        governance.bindFactory(address(factory));
     }
 
     /// @dev D70, from the Admin's side. The Admin holds `updateAuthority`, the one lever that could
@@ -489,7 +680,6 @@ contract GovernanceGatesTest is ForkFixture {
         new MetaVifi(
             Addresses.USDC,
             Addresses.POOL_MANAGER,
-            Addresses.POSITION_MANAGER,
             RR_MAX,
             notAContract,
             PAUSE_MAX,
@@ -499,34 +689,36 @@ contract GovernanceGatesTest is ForkFixture {
         );
     }
 
-    /// @dev The factory reads its authority off the core rather than taking one of its own, the
-    /// same construction `poolManager` takes and for the same reason: the two cannot be pointed
-    /// at different role tables.
-    function test_factory_inheritsTheCoresGovernance() public view {
-        assertEq(metaVifi.governance(), address(governance), "the core names its authority");
-        assertEq(
-            governance.getTargetFunctionRole(address(factory), ViFiFactory.createCurrency.selector),
-            governance.CURATOR_ROLE(),
-            "and the factory was bound on that same authority"
-        );
-    }
-
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
     /*                         Fixtures                           */
     /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
 
+    /// @dev A second core on the same governance, with nothing bound. Its selectors are unmapped,
+    /// so they sit at the `ADMIN_ROLE` default.
+    function _unboundCore() internal returns (MetaVifi) {
+        return new MetaVifi(
+            Addresses.USDC,
+            Addresses.POOL_MANAGER,
+            RR_MAX,
+            address(governance),
+            PAUSE_MAX,
+            DEFEND_WINDOW,
+            DEFEND_CAP_BPS,
+            _terminationParams()
+        );
+    }
+
     /// @dev Canon's gated surface on the core, in the spec's own table order. A hand-kept mirror
     /// of `VifiGovernance.bindMetaVifi`, deliberately -- see the matrix's docblock.
-    function _gatedSelectors() internal pure returns (bytes4[14] memory) {
+    function _gatedSelectors() internal pure returns (bytes4[13] memory) {
         return [
             MetaVifi.setFloatStrategy.selector,
             MetaVifi.setFactory.selector,
             MetaVifi.setRouter.selector,
+            MetaVifi.setKeeper.selector,
             MetaVifi.setAdapter.selector,
             MetaVifi.pushToHub.selector,
             MetaVifi.pullFromHub.selector,
-            MetaVifi.addDepth.selector,
-            MetaVifi.removeDepth.selector,
             MetaVifi.deployIdle.selector,
             MetaVifi.deployHubToHeadroom.selector,
             MetaVifi.pause.selector,
@@ -557,39 +749,35 @@ contract GovernanceGatesTest is ForkFixture {
     /// settled claim and the person it already belongs to. Canon holds the claims "static awaiting
     /// collection" with no deadline and no re-pricing, which is the same statement from the other
     /// side. Its precondition is a lifecycle one, `whenTerminated`, and lifecycle is not identity.
-    /// @dev THE RULE DOOR IS UNGATED BY CANON'S OWN DESIGN. `enforceTermination` enforces a rule
-    /// that has already come due, and "enforcing a due transition needs no identity" is canon's
-    /// keeper principle -- a role gate would make a breach of the convertibility promise something a
-    /// role holder could decline to act on. It is also the call that MEASURES the breach, and gating
-    /// a measurement would let a role holder stop the clock by declining to start it.
-    /// @dev `declareTermination` IS IN IT WHILE BEING ROLE-GATED, the same shape
-    /// `deployHubToHeadroom` has: its gate is `onlyCuratorWithGuardianCosign`, a two-party
-    /// predicate `AccessManager` cannot express, since the table maps one selector to one role and
-    /// says nothing about a co-sign. Mapping it as well would put a second, separately-rotatable
-    /// answer on the same door -- and one that ignored the Guardian's half.
+    /// @dev THE SIX KEEPER DOORS ARE IN THIS SET BECAUSE THE TABLE DOES NOT GATE THEM (D112-D114).
+    /// Each reads or moves the pool, so the core admits them from the bound keeper alone, by
+    /// address. The rule door, `realizeForLoss` and `markYield` stay permissionless on
+    /// `VifiKeeper`, which opens a fresh lock for each; the Curator's half of the governance door
+    /// and the Allocator's gate on the depth pair are checked there too.
     function _isDeliberatelyUngated(bytes4 selector) internal pure returns (bool) {
         return selector == MetaVifi.expansion.selector || selector == MetaVifi.contraction.selector
             || selector == MetaVifi.putFloat.selector || selector == MetaVifi.drawFloat.selector
-            || selector == MetaVifi.registerCurrency.selector || selector == MetaVifi.declareTermination.selector
-            || selector == MetaVifi.realizeForLoss.selector || selector == MetaVifi.markYield.selector
-            || selector == MetaVifi.convertExcessHeadroom.selector || selector == MetaVifi.enforceTermination.selector
-            || selector == MetaVifi.claimFiat.selector || selector == MetaVifi.claimRent.selector;
+            || selector == MetaVifi.registerCurrency.selector || selector == MetaVifi.convertExcessHeadroom.selector
+            || selector == MetaVifi.claimFiat.selector || selector == MetaVifi.claimRent.selector
+            || selector == MetaVifi.addDepth.selector || selector == MetaVifi.removeDepth.selector
+            || selector == MetaVifi.declareTermination.selector || selector == MetaVifi.enforceTermination.selector
+            || selector == MetaVifi.realizeForLoss.selector || selector == MetaVifi.markYield.selector;
     }
 
     function _isGated(bytes4 selector) internal pure returns (bool) {
-        bytes4[14] memory gated = _gatedSelectors();
+        bytes4[13] memory gated = _gatedSelectors();
         for (uint256 i = 0; i < gated.length; i++) {
             if (gated[i] == selector) return true;
         }
         return false;
     }
 
-    /// @dev The three pointer doors map to `ADMIN_ROLE`: structural wiring, not appointment.
-    function _expectedRoles() internal view returns (uint64[14] memory) {
+    /// @dev The four pointer doors map to `ADMIN_ROLE`: structural wiring, not appointment.
+    function _expectedRoles() internal view returns (uint64[13] memory) {
         uint64 ad = governance.ADMIN_ROLE();
         uint64 c = governance.CURATOR_ROLE();
         uint64 a = governance.ALLOCATOR_ROLE();
         uint64 g = governance.GUARDIAN_ROLE();
-        return [ad, ad, ad, c, a, a, a, a, a, a, g, g, a, c];
+        return [ad, ad, ad, ad, c, a, a, a, a, g, g, a, c];
     }
 }

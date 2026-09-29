@@ -5,6 +5,7 @@ import {ForkFixture} from "./ForkFixture.sol";
 import {Addresses} from "src/utils/Addresses.sol";
 import {MetaVifi} from "src/MetaVifi.sol";
 import {ViFiFactory} from "src/ViFiFactory.sol";
+import {VifiKeeper} from "src/VifiKeeper.sol";
 import {ssAMMHook} from "src/hooks/ssAMMHook.sol";
 import {GenesisMath} from "src/math/GenesisMath.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
@@ -33,6 +34,9 @@ import {IAccessManager} from "@openzeppelin/contracts/access/manager/IAccessMana
 /// Every P6 test below therefore funds the hub with the float leg first — canon's own
 /// composite, "an empty hub is replenished first via the float leg" (`:420`).
 contract HeadroomTest is ForkFixture {
+    /// @dev The keeper bound to each factory this suite deploys: several cores live side by side.
+    mapping(address factory => VifiKeeper) internal keeperOf;
+
     MetaVifi internal meta;
     ViFiFactory internal factory;
     ssAMMHook internal hook;
@@ -82,8 +86,9 @@ contract HeadroomTest is ForkFixture {
         // `lp` stands in for the Task-9 float strategy, as every other suite binds it: the
         // float pair is gated, so `_fillFloat` reverts `NotFloatStrategy` without this.
         metaVifi.setFloatStrategy(lp);
-        f = new ViFiFactory(metaVifi, MAX_GAMMA);
+        f = _deployFactory(metaVifi);
         metaVifi.setFactory(address(f));
+        keeperOf[address(f)] = _deployKeeper(metaVifi, f);
     }
 
     function _fillFloat(MetaVifi metaVifi, uint256 amount) internal {
@@ -97,7 +102,9 @@ contract HeadroomTest is ForkFixture {
     /// @dev One mined hook per currency: `BaseCustomCurve` binds a single `PoolKey`.
     function _createCurrency(ViFiFactory f, string memory currencyName, uint256 provision) internal returns (bytes32) {
         hook = _deployHookFor(SSAMM_A);
-        return f.createCurrency(
+        return keeperOf[address(
+                f
+            )].createCurrency(
             ViFiFactory.CurrencyParams({
                 currencyName: currencyName,
                 rwaFiat: Addresses.CNGN,
@@ -177,7 +184,6 @@ contract HeadroomTest is ForkFixture {
         new MetaVifi(
             Addresses.USDC,
             Addresses.POOL_MANAGER,
-            Addresses.POSITION_MANAGER,
             1e18 - 1,
             gov,
             PAUSE_MAX,
@@ -834,15 +840,7 @@ contract HeadroomTest is ForkFixture {
     /// cap is a constructor immutable, so a tightened one cannot be reached by moving state.
     function _coreAtDefendCap(address gov, uint256 capBps) internal returns (MetaVifi) {
         return new MetaVifi(
-            Addresses.USDC,
-            Addresses.POOL_MANAGER,
-            Addresses.POSITION_MANAGER,
-            RR_MAX,
-            gov,
-            PAUSE_MAX,
-            DEFEND_WINDOW,
-            capBps,
-            _terminationParams()
+            Addresses.USDC, Addresses.POOL_MANAGER, RR_MAX, gov, PAUSE_MAX, DEFEND_WINDOW, capBps, _terminationParams()
         );
     }
 
@@ -852,8 +850,9 @@ contract HeadroomTest is ForkFixture {
         core = _coreAtDefendCap(address(governance), capBps);
         governance.bindMetaVifi(address(core));
         core.setFloatStrategy(lp);
-        f = new ViFiFactory(core, MAX_GAMMA);
+        f = _deployFactory(core);
         core.setFactory(address(f));
+        keeperOf[address(f)] = _deployKeeper(core, f);
     }
 
     function _genesisOn(MetaVifi core, ViFiFactory f) internal returns (bytes32 id) {
