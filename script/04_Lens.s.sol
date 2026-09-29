@@ -15,7 +15,7 @@ import {Deploy} from "script/helpers/Deploy.sol";
 ///
 /// # NO CORE-SIDE BINDING, AND NO OWNER GATE
 ///
-/// Unlike the router and the adapter, nothing binds the lens to the core: it
+/// Unlike the adapter, nothing binds the lens to the core: it
 /// holds no allowance, takes no role, and `MetaVifi` declares no `setLens`.
 /// The deployer key is therefore free - any account may run this - and a
 /// redeploy supersedes the old lens with no core change, which is the

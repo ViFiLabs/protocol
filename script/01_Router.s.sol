@@ -7,31 +7,21 @@ import {MetaVifi} from "src/MetaVifi.sol";
 import {ViFiRouter} from "src/ViFiRouter.sol";
 import {Deploy} from "script/helpers/Deploy.sol";
 
-/// @notice Deploys `ViFiRouter` against an existing core and binds it, step 1 of 3 after
-/// `DeployVifi`.
-/// @dev Thin, untested shell: both constructions and the binding live in
-/// `script/helpers/Deploy.sol`. This contract adds broadcast, logging and the run report.
+/// @notice Deploys `ViFiRouter` against an existing core, step 1 of 3 after `DeployVifi`.
+/// @dev Thin, untested shell: the construction lives in `script/helpers/Deploy.sol`. This contract
+/// adds broadcast, logging and the run report.
 ///
-/// # WHY `setRouter` IS IN THIS SCRIPT AND NOT A FOLLOW-UP
+/// # NOTHING IS BOUND
 ///
-/// It is Admin-gated and one-shot (`RouterAlreadySet` / `ZeroRouter`): `VifiGovernance` maps
-/// `setRouter` to `ADMIN_ROLE`, so the signer must hold that role, and
-/// `require(msg.sender == owner)` against `config.toml`'s `[owner].address` is what holds it to
-/// that — a key that must equal `[governance].admin`. The router is the ONLY address that may
-/// mint or exit, since `expansion` and `contraction` are `onlyRouter`, so a run that deploys
-/// the router and stops has left the protocol with no door.
-///
-/// # NOTHING ELSE IS WIRED, AND THAT IS THE CORE'S OWN SHAPE
-///
-/// `expansion` and `contraction` approve the router inside each call
-/// (`src/MetaVifi.sol:1056`, `:1181`), one currency at a time, so no per-currency setup follows
-/// this script and a currency created before the router existed works immediately.
+/// `expansion` and `contraction` are permissionless (D105): the core pays whoever calls it through
+/// `IVARQCallback` and never names a router. So this script holds no role, any key may sign it,
+/// and a currency created before the router existed works with it immediately. Part 5 of the
+/// #214 stack removes the router in favour of the VARQ pool.
 ///
 /// # No post-deploy readback
 ///
-/// `poolManager` and `metaVifi` are constructor-set immutables and `setRouter` reverts rather
-/// than no-ops, so nothing a readback could catch is left. The free inputs are the core
-/// (guarded below) and the sender (guarded against config).
+/// `poolManager` and `metaVifi` are constructor-set immutables. The one free input is the core,
+/// guarded below.
 ///
 /// # What an operator types
 ///
@@ -50,33 +40,24 @@ contract DeployRouter is Script {
         uint256 chainId;
     }
 
-    string internal constant CONFIG_PATH = "config.toml";
     string internal constant OUTPUT_DIR = "output/deployments/";
 
     function run(address metaVifi) public returns (Deployment memory deployment) {
-        address owner = Deploy.resolveOwner(vm.readFile(CONFIG_PATH));
-
-        // `setRouter` is the Admin's door, so a run signed by a key that does not hold
-        // `ADMIN_ROLE` deploys a router that can never be bound, and the router is not
-        // re-pointable either. Refused before the first transaction.
-        require(msg.sender == owner, "script broadcaster is not owner");
         // The seam guard AGENTS section 7 asks for: the core is operator-supplied, and
         // `ViFiRouter`'s constructor only zero-checks it.
         require(metaVifi.code.length > 0, "metavifi");
 
         console.log("chain:            %s", block.chainid);
-        console.log("signer:           %s", owner);
+        console.log("signer:           %s", msg.sender);
         console.log("MetaVifi:         %s", metaVifi);
         console.log("PoolManager:      %s", address(MetaVifi(metaVifi).poolManager()));
 
-        vm.startBroadcast(owner);
+        vm.startBroadcast(msg.sender);
         ViFiRouter router = Deploy.router(MetaVifi(metaVifi));
-        Deploy.bindRouter(MetaVifi(metaVifi), router);
         vm.stopBroadcast();
 
         console.log("ViFiRouter:       %s", address(router));
         console.log("  code size:      %s bytes", address(router).code.length);
-        console.log("  bound to core:  setRouter called in this broadcast - one-shot, forever");
 
         _writeRunReport(metaVifi, address(router));
 

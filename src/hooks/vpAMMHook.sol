@@ -21,25 +21,19 @@ __      __                              _    _             _
 */
 
 /// @notice The vpAMM door (D108): one hook for every currency's RT/FT vpAMM. Only the core's bound
-/// factory may open a pool naming it, only MetaVifi may swap the pool (and, until part 4 of the
-/// #214 stack, its router) or add depth to it, and
+/// factory may open a pool naming it, only MetaVifi may swap the pool or add depth to it, and
 /// nobody may donate to it.
 /// @dev v4 hands a hook the address that called `PoolManager.swap` or `modifyLiquidity`, not the
-/// address that unlocked. The core adds depth itself, inside VifiKeeper's lock, so
-/// `sender == MetaVifi` admits every liquidity path the protocol uses and refuses every other
-/// caller.
-/// @dev SCAFFOLDING: THE SWAP DOOR ALSO ADMITS THE CORE'S ROUTER, FOR NOW. Until the VARQ pool
-/// lands, `ViFiRouter` makes the vpAMM swap itself inside its own lock, so `_beforeSwap` admits
-/// `MetaVifi.router()` beside the core. The router is read off the core at call time, so the
-/// core's one-shot `setRouter` is the only authority. Part 4 of the #214 stack moves the
-/// swap into the core and removes this exception.
+/// address that unlocked. The core makes both calls itself: it adds depth inside VifiKeeper's lock
+/// and swaps inside whoever holds the lock when it runs `expansion` or `contraction` (D105). So
+/// `sender == MetaVifi` admits every path the protocol uses and refuses every other caller.
 /// @dev IT HOLDS NO PER-POOL STATE. Removal needs no check, since only a position's owner can
 /// shrink it and the core is the only owner.
 /// @dev ONLY THE FACTORY OPENS A POOL NAMING THIS DOOR. A currency's FT and RT are the factory's
 /// next two CREATEs, so their addresses are known before `createCurrency` runs. Without this gate a
 /// stranger could initialize that exact key first, and the factory's own `initialize` would then
-/// revert `PoolAlreadyInitialized` for good. The factory is read off the core at call time, as
-/// the router is, so the core's one-shot `setFactory` is the only authority. A pool the
+/// revert `PoolAlreadyInitialized` for good. The factory is read off the core at call time, so
+/// the core's one-shot `setFactory` is the only authority. A pool the
 /// factory opens over tokens that are not a currency's still admits no one but the core, so it
 /// stays inert.
 /// @dev DONATIONS ARE REFUSED FOR EVERY SENDER. The core never donates, and a donation is the only
@@ -80,8 +74,7 @@ contract vpAMMHook is BaseHook {
         return this.beforeInitialize.selector;
     }
 
-    /// @dev Admits the core and, until part 4 of the #214 stack removes it, the core's router
-    /// (see the contract NatSpec). The returned delta is zero, so the swap prices on the pool's own
+    /// @dev Admits the core alone. The returned delta is zero, so the swap prices on the pool's own
     /// liquidity exactly as a hookless pool would.
     function _beforeSwap(address sender, PoolKey calldata, SwapParams calldata, bytes calldata)
         internal
@@ -89,9 +82,7 @@ contract vpAMMHook is BaseHook {
         override
         returns (bytes4, BeforeSwapDelta, uint24)
     {
-        if (sender != i_metaVifi && sender != MetaVifi(i_metaVifi).router()) {
-            revert UnauthorizedvpAMMSwap(sender);
-        }
+        if (sender != i_metaVifi) revert UnauthorizedvpAMMSwap(sender);
         return (this.beforeSwap.selector, BeforeSwapDeltaLibrary.ZERO_DELTA, 0);
     }
 

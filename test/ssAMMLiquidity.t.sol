@@ -2,12 +2,12 @@
 pragma solidity 0.8.30;
 
 import {ForkFixture} from "./ForkFixture.sol";
+import {TestSwapper} from "./TestSwapper.sol";
 import {Addresses} from "src/utils/Addresses.sol";
 import {MetaVifi} from "src/MetaVifi.sol";
 import {ssAMMHook, SSAMM_MINIMUM_LIQUIDITY, SSAMM_MIN_COMMITMENT_LOCK} from "src/hooks/ssAMMHook.sol";
 import {ssAMMMath} from "src/math/ssAMMMath.sol";
 import {ViFiFactory} from "src/ViFiFactory.sol";
-import {ViFiRouter} from "src/ViFiRouter.sol";
 import {VifiKeeper} from "src/VifiKeeper.sol";
 import {GuarantorLib} from "src/lib/GuarantorLib.sol";
 import {BaseCustomAccounting} from "@uniswap-hooks/src/base/BaseCustomAccounting.sol";
@@ -24,7 +24,7 @@ import {Currency as V4Currency} from "v4-core/src/types/Currency.sol";
 contract ssAMMLiquidityTest is ForkFixture {
     MetaVifi internal core;
     ViFiFactory internal factory;
-    ViFiRouter internal router;
+    TestSwapper internal router;
     address internal rateSource;
     bytes32 internal id;
 
@@ -49,8 +49,7 @@ contract ssAMMLiquidityTest is ForkFixture {
         factory = _deployFactory(core);
         core.setFactory(address(factory));
         _deployKeeper(core, factory);
-        router = new ViFiRouter(Addresses.POOL_MANAGER, address(core));
-        core.setRouter(address(router));
+        router = new TestSwapper(Addresses.POOL_MANAGER, address(core));
 
         fundUSDC(lp, GENESIS_FLOAT);
         vm.startPrank(lp);
@@ -501,7 +500,7 @@ contract ssAMMLiquidityTest is ForkFixture {
         (ftOut, fiatOut) = keeper.removeLiquidity(id, 0, 0);
     }
 
-    /// @dev USDC to fiat through the router, expansion and then the ssAMM: the fee accrues rent and the
+    /// @dev USDC to fiat through the VARQ pool and then the ssAMM: the fee accrues rent and the
     /// ssAMM hop moves its reserves.
     function _route(uint256 usdcIn) internal {
         address swapper = makeAddr("swapper");

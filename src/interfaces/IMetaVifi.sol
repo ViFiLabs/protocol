@@ -45,15 +45,44 @@ interface IMetaVifi {
     event OtcFloorsSet(bytes32 indexed ccy, uint256 floorZF, uint256 floorZR);
 
     /**
+     * @notice Records a P1 expansion: gross USDC in and FT delivered by the VARQ leg of
+     *         `MetaVifi.expansion`.
+     * @dev    Canon's event (vificore tech-spec section 4). Emitted by the core whenever the VARQ
+     *         leg runs, whatever `IVARQCallback` contract called it. It carries the VARQ leg alone:
+     *         an OTC fill is not an expansion, so its share of the swap is in `OtcFilled` and
+     *         the two sum to the swap. A request OTC fills whole emits no `Expansion`.
+     * @param  ccy       The VFE, as `keccak256(bytes(symbol))`.
+     * @param  to        The FT recipient the caller named.
+     * @param  amountIn  The VARQ leg's gross USDC, before `gamma`, 6 dp.
+     * @param  amountOut The FT the VARQ leg delivered, WAD.
+     */
+    event Expansion(bytes32 indexed ccy, address indexed to, uint256 amountIn, uint256 amountOut);
+
+    /**
+     * @notice Records a P2 contraction: FT in and net USDC out through the VARQ leg of
+     *         `MetaVifi.contraction`.
+     * @dev    Canon's event (vificore tech-spec section 4). Emitted by the core whenever the VARQ
+     *         exit runs, whatever called it. It carries the exit alone: an OTC fill's share is in
+     *         `OtcFilled`, and a request OTC fills whole emits no `Contraction`. A dust exit that
+     *         redeems nothing still emits, with `amountOut` zero.
+     * @param  ccy       The VFE, as `keccak256(bytes(symbol))`.
+     * @param  from      The caller that paid the FT through `varqCallback`.
+     * @param  amountIn  The FT the exit consumed, WAD, rounding swept to `Z_F` included.
+     * @param  amountOut The USDC the exit pays, after the terminal fee skim, 6 dp.
+     */
+    event Contraction(bytes32 indexed ccy, address indexed from, uint256 amountIn, uint256 amountOut);
+
+    /**
      * @notice Announces that the shared entry routed a user's flow through OTC instead of the
      *         normal path: an inventory swap that leaves `S_F`, `S_U`, `S_R`, `X_R` and `Z_R`
      *         untouched, so `P_R`, `FR` and `lambda` do not move.
      * @dev    Emitted only when the branch fires, so OTC volume is never read as expansion or
-     *         contraction volume. `filled < amountIn` is the partial-fill signal and the remainder
-     *         was refunded in the same call.
+     *         contraction volume. `filled < amountIn` is the partial-fill signal: the remainder
+     *         ran through ordinary expansion or contraction in the same call (D119).
      * @param  ccy         The VFE, as `keccak256(bytes(currencyName))`.
      * @param  forward     True for a forward fill (USD in, parked fiat out), false for a reverse.
-     * @param  caller      The flow-door caller, permissionless: the branch chooses, not the user.
+     * @param  caller      The swap's caller (the lock holder that called the core), permissionless:
+     *                     the branch chooses, not the user.
      * @param  fmr         The effective FMR the fill executed at, fiat per USD, WAD.
      * @param  amountIn    The request: USDC 6 dp forward, fiat WAD reverse.
      * @param  filled      The part of the request the bounds admitted, same units.

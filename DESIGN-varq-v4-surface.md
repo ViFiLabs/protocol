@@ -3,8 +3,8 @@
 *Extends [`DESIGN.md`](DESIGN.md), [`DESIGN-termination.md`](DESIGN-termination.md) and
 [`DESIGN-createCurrency.md`](DESIGN-createCurrency.md). Decisions continue at D104. Rulings were
 made on 23–24 September 2026 against `main`, and reconciled with `main` at `f93f5a1` (after #177
-OTC and #181 termination). Parts 2 and 3 of 6 (recut from #214) record D104 in its interim form
-and D108, D109 and D112 to D118. The later parts add the rest.*
+OTC and #181 termination). Parts 2 to 4 of 6 (recut from #214) record D104 in its interim form,
+D105, D106 in its stub form, and D108 to D119, with a note on D126. The later parts add the rest.*
 
 ## Why
 
@@ -12,12 +12,15 @@ Every PoolManager touch that is not a swap (genesis, depth, realization, termina
 one lock opener, so the core never unlocks. The core holds its vpAMM position on the PoolManager
 directly, and the vpAMM gets a door so that the core's position is the pool's only liquidity.
 Guarantor liquidity takes the same lock opener, and exits through canon's commitment lock.
+`expansion` and `contraction` become permissionless: the core swaps the vpAMM itself inside its
+caller's lock and asks the caller to pay through a callback, so the router is one caller among any.
 
 ## The shape
 
 ```
 Swaps     EOA → ViFiRouter ──unlock──▶ PoolManager
-                                    ├─ swap(vpAMM)  → vpAMMHook.beforeSwap (admits the router, for now)
+                                    ├─ MetaVifi.expansion / contraction → swap(vpAMM) as the core,
+                                    │    paid by ViFiRouter.varqCallback
                                     └─ swap(ssAMM)  → ssAMMHook.beforeSwap
 Everything else   Safe / anyone → VifiKeeper ──unlock──▶ PoolManager ─▶ VifiKeeper.unlockCallback
                                     ├─ ViFiFactory.createCurrency → MetaVifi.registerCurrency,
@@ -31,10 +34,52 @@ Everything else   Safe / anyone → VifiKeeper ──unlock──▶ PoolManager
 ## Decisions
 
 **D104 — Two lock openers, and only two (interim).** VifiKeeper opens the lock for everything that
-is not a swap. Swap locks stay with ViFiRouter until the VARQ pool lands in part 5, when the
-Universal Router takes them over. MetaVifi and every ViFi hook assume a lock is already open; none
-of them calls `PoolManager.unlock` or implements `unlockCallback`. No function has an "InLock"
-twin.
+is not a swap. Swap locks stay with ViFiRouter, or any other caller of the core's permissionless
+doors (D105), until the VARQ pool lands in part 5, when the Universal Router takes them over.
+MetaVifi and every ViFi hook assume a lock is already open; none of them calls
+`PoolManager.unlock` or implements `unlockCallback`. No function has an "InLock" twin.
+*Amended 2026-09-28:* `expansion` and `contraction` require an open lock and check it first, with
+v4's `TransientStateLibrary.isUnlocked` (reverting `NotInLock`), even on a path that touches no
+pool. Any open lock satisfies the check, so a router composes the swap into its own route. OTC is
+an internal path of the two swaps, not a lock-free door for outside callers.
+
+**D105 — `expansion` and `contraction` are permissionless, and exactly two functions.** Each takes
+v4's signed `amountSpecified` (negative for exact-in, positive for exact-out) and a `recipient`.
+The core names what it is owed and asks for it through `IVARQCallback.varqCallback` on
+`msg.sender`, then checks its own balance rose by that much (the v3 swap-callback pattern). v4
+cannot debit another address's balance, so the caller pays the core directly. The guards keep a
+callback from raising the core's balance through another door and paying with it. *Amended
+2026-09-28* (PR #226 audit, finding 1):
+
+- **An open lock.** Both doors revert `NotInLock` unless the PoolManager is unlocked (D104),
+  including a call the OTC branch fills whole (D119) and a dust contraction (`optR == 0`, the
+  vpAMM swap skipped, the FT swept to `Z_F` per D111, 0 USDC paid). Neither touches a pool, and
+  both used to run outside a lock, where the callback could open VifiKeeper's lock and run a
+  keeper-reached door mid-swap. That lock-free path (the 2026-09-25 "a dust contraction needs no
+  lock") is withdrawn.
+- **One transient `nonReentrant` guard** on `expansion` and `contraction` and on the doors a
+  callback could otherwise reach directly: `putFloat` and `drawFloat` (the float strategy),
+  `convertExcessHeadroom`, `claimFiat` and `claimRent` (permissionless). The keeper doors carry it
+  too, as defense in depth: `addDepth`, `removeDepth`, `realizeForLoss`, `markYield`,
+  `declareTermination`, `enforceTermination`, and the Guarantor doors `addLiquidity`,
+  `removeLiquidity` and `claimBook`.
+- **VifiKeeper's own lock** is the primary guard on every keeper door. The core admits them only
+  from the bound keeper (D112), VifiKeeper calls them only inside a lock it opens, and
+  `PoolManager.unlock` reverts `AlreadyUnlocked` while the swap's lock is open. Two doors carry no
+  `nonReentrant` and rely on this alone: `requestRemoveLiquidity`, which moves no token, and
+  `registerCurrency`, which admits only the bound factory, whose `createCurrency` admits only the
+  bound keeper.
+- **The payment check** binds on every call. Every other mutating door is governance-gated and
+  either moves no token (`pushToHub`, `pullFromHub`, `deployHubToHeadroom`, the setters) or only
+  lowers the core's USDC (`deployIdle`).
+
+The core takes no min-out argument; the caller's route carries it. Every
+call that runs the VARQ leg emits canon's `Expansion` or `Contraction` (tech-spec section 4) for
+that leg alone; an OTC fill emits `OtcFilled`. `onlyRouter`, `setRouter` and `router` are deleted.
+
+**D106 — Exact-out ships as a stub.** Both exact-out directions (`amountSpecified > 0`) revert
+`VARQLib.ExactOutNotImplemented()` before any effect. Exact-in is today's maths unchanged. Part 6
+replaces the stub with the maths team's derivations (D120-D126).
 
 **D108 — The vpAMM door.** One `vpAMMHook`, a singleton: it holds no per-pool state beyond the
 immutable core. `beforeInitialize` reverts unless the sender is the core's bound factory, so no
@@ -45,8 +90,6 @@ shrink it. With the door and the core as sole owner, no other position can take 
 vpAMM, so RT needs no transfer restriction. That is not a guarantee that RT only ever rests in the
 PoolManager or the core: Uniswap's protocol-fee controller can set a protocol fee on the vpAMM key
 and collect RT, after which `assertRLocation` fails for good. #179's `X_R` ledger addresses that.
-*Interim:* `beforeSwap` also admits `MetaVifi.router()`, because ViFiRouter makes the vpAMM swap
-itself until part 4 moves the swap into the core and removes the exception.
 
 **D109 — MetaVifi owns the vpAMM position.** It calls `PoolManager.modifyLiquidity` itself, salt
 `0`, inside VifiKeeper's lock. PositionManager, the NFT and `Currency.tokenId` leave the core.
@@ -56,11 +99,27 @@ at a zero LP fee moves no fee growth either. The mark reads the position's liqui
 (`CoreLib.reserves`); the fee read `_feesOwed` is deleted, since turning on a vpAMM fee would need
 the exit maths changed and a redeploy anyway.
 
+**D110 — A swap exit pays from idle first, then the AYC venue (amended 2026-09-27).**
+`contraction`, the OTC reverse leg and a dust exit pay USDC out of the core's idle balance and
+withdraw any shortfall from the AYC venue, through the same `_fund` and `_bookFriction` that
+`drawFloat`, `claimFiat` and `claimRent` use: the venue's rounding is booked against `A_U`. This
+follows canon mechanism-mechanics/vault.md `:87` ("a contraction swap short of custody USDC settles
+via the PSM"), and is what `main` already did. The venue call runs inside the swapper's lock and
+under the core's shared reentrancy guard, so its gas and its failures land on the swap. A venue that
+cannot deliver the shortfall reverts `VenueCannotPay(idle, owed, reason)`, and so does every other
+`_fund` caller; a round trip whose friction exceeds `A_U` reverts `FrictionExceedsFloat`, as
+`drawFloat` does. The 2026-09-24 form ("no yield-venue call inside a swap", idle only) never
+shipped. The buffer floor (vault.md Layer 2) bounds deployments and stays with the vault vertical.
+
+**D111 — Leftover FT on exit sweeps to Z_F.** Canon core-maths `:371` (Remark 4) already says so;
+the refund to the recipient was the drift. An exact-in swap has one output, so the refund had
+nowhere to go.
+
 **D112 — VifiKeeper, and how the core admits it.** VifiKeeper holds every gated or pool-touching
 operation's entry point. Its gated entries are `restricted` by VifiGovernance with the role the
 core used before (`createCurrency` Curator; `addDepth`/`removeDepth` Allocator). *Amended
 2026-09-28:* MetaVifi admits VifiKeeper by address. A one-shot, Admin-gated `setKeeper`, the same
-shape as `setFactory` and `setRouter`, binds it, and nothing may re-point it. The six keeper doors
+shape as `setFactory`, binds it, and nothing may re-point it. The six keeper doors
 (`addDepth`, `removeDepth`, `realizeForLoss`, `markYield`, `declareTermination`,
 `enforceTermination`) take `onlyKeeper`, and `ViFiFactory.createCurrency` checks `meta.keeper()`.
 The keeper holds no role. This supersedes the 2026-09-24 choice of a role, never a stored address:
@@ -83,8 +142,8 @@ it only from the bound keeper, and `VifiKeeper.enforceTermination` opens a fresh
 call. `PoolManager.unlock` refuses to open inside another lock, so nothing can swap before the θ
 read in the same lock. A swap in an earlier lock of the same transaction still moves the read;
 that residual of #189 is open. With the vpAMM door, outsiders cannot swap the vpAMM directly, but
-a routed swap still moves it; the fresh keeper lock is what keeps a θ read from following that
-swap in the same lock.
+an expansion or contraction still moves it (the core swaps it on the caller's behalf); the fresh
+keeper lock is what keeps a θ read from following that swap in the same lock.
 `realizeForLoss` and `markYield` take the same route: they can run the raise, which unwinds depth
 and prices the collateral door off live reserves, so the core admits them only from the bound
 keeper, and `VifiKeeper.realizeForLoss` and `VifiKeeper.markYield` stay permissionless behind a
@@ -119,3 +178,17 @@ it takes no rent and strands nothing in B_U. Share pricing and pro-rata payouts 
 `totalShares + totalPending`, since pending shares still own reserves. When no share is live (every
 Guarantor has requested out), the fee split treats the book as canon's empty PFP and β folds to α
 (core-maths `:548`).
+
+**D119 — An OTC remainder goes through the normal path (ruled 24 September).** When OTC fills
+only part of a swap, the unfilled remainder runs through ordinary expansion or contraction in the
+same call, and the swap returns one output. #177's per-swap refund is removed. This follows canon
+mechanism-mechanics/varq.md `:213` ("remainder to the vpAMM"); architecture-map G-34's "return the
+unfilled remainder" is amended in a companion specs PR. `OtcLib` stops moving tokens: the core
+collects the whole input through the callback and delivers the whole output once, and the fill's
+own P step narrows to "fiat supply unchanged".
+
+**D126 — Where the code lives (note).** `MetaVifi` keeps `expansion`'s mint and swap, and the
+contraction's payout and P step (the payout needs `_fund` and `aU`). The vpAMM legs, the payment
+check, the OTC branch of `expansion` and the whole exit body are external functions on `VARQLib`,
+delegatecalled so they do not count against EIP-170; `VARQLib` links `OtcLib`. Part 6 adds exact-out
+there and records the full D126 in `DESIGN-varq-exact-io.md`.

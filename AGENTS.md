@@ -34,7 +34,7 @@ The core deployables sit at the `src/` root; everything else is grouped by domai
 | `src/hooks/` | Uniswap v4 hook contracts (`vpAMMHook`, `ssAMMHook`). |
 | `src/tokens/` | Token implementations (`FT`, `RT`) and first-party abstract base contracts shared through inheritance (e.g. `SplitLeg`). |
 | `src/math/` | Pure/stateless first-party math libraries (`ExitMath`, `GenesisMath`, `ssAMMMath`). |
-| `src/lib/` | Domain logic libraries: those linked into `MetaVifi` (`AirlockLib`, `CoreLib`, `OtcLib`, `TerminationLib`, `WaterfallLib`) and the proof parsing `OracleZk` uses (`ReclaimProofUtils`). |
+| `src/lib/` | Domain logic libraries: those linked into `MetaVifi` (`AirlockLib`, `CoreLib`, `GuarantorLib`, `OtcLib`, `TerminationLib`, `VARQLib`, `WaterfallLib`) and the proof parsing `OracleZk` uses (`ReclaimProofUtils`). |
 | `src/ayc/` | AYC adapter contracts (`BaseAYCAdapter`, `ERC4626Adapter`, `SusdsAdapter`). |
 | `src/vault/` | Vault / strategy contracts (`MetaVifiFloatStrategy`). |
 | `src/oracle/` | Rate-source / oracle contracts, each with its storage base (`OracleGate` + `OracleGateStorage`, `OracleZk` + `OracleZkStorage`). |

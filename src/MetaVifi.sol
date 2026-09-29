@@ -5,6 +5,7 @@ import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {SafeERC20} from "@openzeppelin/contracts/token/ERC20/utils/SafeERC20.sol";
 import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
 import {SafeCast} from "@openzeppelin/contracts/utils/math/SafeCast.sol";
+import {ReentrancyGuardTransient} from "@openzeppelin/contracts/utils/ReentrancyGuardTransient.sol";
 import {IAccessManager} from "@openzeppelin/contracts/access/manager/IAccessManager.sol";
 import {IVifiGovernance} from "src/interfaces/IVifiGovernance.sol";
 import {IPoolManager} from "v4-core/src/interfaces/IPoolManager.sol";
@@ -13,6 +14,7 @@ import {PoolId, PoolIdLibrary} from "v4-core/src/types/PoolId.sol";
 import {Currency as V4Currency} from "v4-core/src/types/Currency.sol";
 import {TickMath} from "v4-core/src/libraries/TickMath.sol";
 import {StateLibrary} from "v4-core/src/libraries/StateLibrary.sol";
+import {TransientStateLibrary} from "v4-core/src/libraries/TransientStateLibrary.sol";
 import {SqrtPriceMath} from "v4-core/src/libraries/SqrtPriceMath.sol";
 import {LiquidityAmounts} from "v4-core/test/utils/LiquidityAmounts.sol";
 import {FT} from "src/tokens/FT.sol";
@@ -27,6 +29,7 @@ import {CoreLib} from "src/lib/CoreLib.sol";
 import {GuarantorLib} from "src/lib/GuarantorLib.sol";
 import {OtcLib} from "src/lib/OtcLib.sol";
 import {TerminationLib} from "src/lib/TerminationLib.sol";
+import {VARQLib} from "src/lib/VARQLib.sol";
 import {WaterfallLib} from "src/lib/WaterfallLib.sol";
 import {ViFiFactory} from "src/ViFiFactory.sol";
 
@@ -50,20 +53,6 @@ interface IssAMMHook {
     function wadScales() external view returns (uint256 s0, uint256 s1);
 }
 
-/// @notice The one thing the core needs from the bound router: the forward vpAMM swap
-/// `expansion` delegates its swap leg to, synchronously. Declared inline rather than
-/// importing `ViFiRouter`, which already imports this file.
-interface IRouterSwap {
-    function swapRForF(bytes32 id, uint256 rIn) external returns (uint256 fOut);
-}
-
-/// @notice The one thing the core needs from the bound router for the opposite leg: the
-/// reverse vpAMM swap `contraction` delegates its swap leg to, synchronously — the
-/// mirror of `IRouterSwap` for the exit side. Declared inline for the same reason.
-interface IRouterSwapExactOut {
-    function swapFForRExactOut(bytes32 id, uint256 rOut, uint256 maxFIn) external returns (uint256 fIn);
-}
-
 // USDC's 6-dp escrow domain against the 18-dp domain both token legs and every canon quantity
 // live in. This file holds the number because it is the file the domain belongs to -- every
 // floor and every widening in the contract below is taken against it.
@@ -80,7 +69,7 @@ uint256 constant USDC_TO_WAD = 1e12; // 6 dp -> 18 dp
 /// float that backs them, and custody of both LP positions. Everything else the POC needs
 /// is rented. Minting is `expansion`'s VARQ leg (`_mint`); burning is
 /// `contraction`'s VARQ redeem leg (`CoreLib.burn`).
-contract MetaVifi is IMetaVifi {
+contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
     using SafeERC20 for IERC20;
     using PoolIdLibrary for PoolKey;
     using StateLibrary for IPoolManager;
@@ -309,9 +298,18 @@ contract MetaVifi is IMetaVifi {
     error NotFactory();
     error FactoryAlreadySet();
     error ZeroFactory();
-    error NotRouter();
-    error RouterAlreadySet();
-    error ZeroRouter();
+    /// @notice The caller's `varqCallback` paid the core less of `token` than the swap owed.
+    error UnderPaid(address token, uint256 received, uint256 owed);
+    /// @notice A USDC payout needed the AYC venue to cover what idle could not, and the venue did
+    /// not pay. `idle` is what the core held, `owed` the payout, `reason` the venue's own revert.
+    /// @dev Raised by `_fund`, so every payer that tops up from the venue shares it: a swap exit
+    /// (D110, amended 2026-09-27), `drawFloat`, `claimFiat` and `claimRent`.
+    error VenueCannotPay(uint256 idle, uint256 owed, bytes reason);
+    /// @notice A swap was asked for a zero `amountSpecified`.
+    error ZeroAmount();
+    /// @notice `expansion` or `contraction` was called while the PoolManager was locked. Both run
+    /// only inside a v4 lock their caller already holds (D104, D105 as amended 2026-09-28).
+    error NotInLock();
     error NotKeeper();
     error KeeperAlreadySet();
     error ZeroKeeper();
@@ -408,7 +406,8 @@ contract MetaVifi is IMetaVifi {
     /// firing; it is asserted again at the end because canon pins the no-breach as an invariant
     /// rather than a precondition.
     error OtcFloorsViolated(bytes32 ccy);
-    /// @notice A fill minted or burned fiat, or moved a different amount of it than the row says.
+    /// @notice An OTC fill minted or burned fiat. The fill books rows and moves no tokens, so the
+    /// supply must come out where it went in.
     error OtcFiatLocationInvariantViolated(bytes32 ccy);
 
     IERC20 public immutable usdc;
@@ -617,10 +616,6 @@ contract MetaVifi is IMetaVifi {
     /// Zero until setFactory binds it.
     address public factory;
 
-    /// @notice The router, the only address allowed to call `expansion` and `contraction`.
-    /// Zero until setRouter binds it, and while it is zero nothing can mint or exit.
-    address public router;
-
     /// @notice The AYC venue the core's dollars are held in when they are not idle. Zero
     /// until setAdapter binds it, and while it is zero the core simply holds USDC — every
     /// path below degrades to exactly its pre-AYC behavior.
@@ -667,12 +662,10 @@ contract MetaVifi is IMetaVifi {
 
     /// @notice The Guardian's per-VFE stop: this currency is live again at this timestamp.
     /// @notice THESE FOUR ARE MAPPINGS AND NOT `Currency` FIELDS, AND THAT IS A MEASUREMENT
-    /// RATHER THAN A PREFERENCE. `expansion` delegates its swap leg SYNCHRONOUSLY to the bound
-    /// router (`IRouterSwap.swapRForF`), and `ViFiRouter` opens that call with
-    /// `MetaVifi.Currency memory c = currency(id)` -- a full struct copy, reached from INSIDE
-    /// `expansion`'s own execution rather than by its caller. `contraction` does the same through
-    /// `swapFForRExactOut`. So every field appended to `Currency` is paid for by a cold SLOAD
-    /// plus its ABI encode and decode on EVERY issuance and EVERY exit, whether or not the swap
+    /// RATHER THAN A PREFERENCE. When it was measured, `expansion` handed its swap leg to a
+    /// router that opened with `MetaVifi.Currency memory c = currency(id)`, a full struct copy
+    /// on every issuance and every exit. The core swaps the vpAMM itself now (D105), but a swap
+    /// caller that reads the entry still pays a cold SLOAD per field whether or not the swap
     /// path reads it.
     /// @notice MEASURED, AND IT IS NOT SMALL. Carrying these four as struct fields cost 6,744 gas
     /// on `expansion` and 6,678 on `contraction` -- about 2,200 per field, bisected one commit at
@@ -681,7 +674,7 @@ contract MetaVifi is IMetaVifi {
     /// the two defend ledgers by `deployHubToHeadroom`.
     /// @notice SO THE RULE FOR ANYONE ADDING PER-VFE STATE: if a swap path does not read it, it
     /// does not belong in `Currency`. That struct is not a namespace for everything keyed by
-    /// currency -- it is a payload the router copies twice per user operation.
+    /// currency. It is a payload a swap caller copies.
     mapping(bytes32 => uint256) public pausedUntilOf;
 
     /// @notice The Guardian's co-sign for the governance termination door, as a timestamp. Zero
@@ -716,7 +709,7 @@ contract MetaVifi is IMetaVifi {
 
     /// @notice This VFE's own theta floor, WAD, taken from its currency file at registration.
     /// @dev IT IS A MAPPING AND NOT A `Currency` FIELD (D82). `MetaVifi.currency(id)` returns the
-    /// struct by value and `ViFiRouter` copies it on both swap legs, so a field costs every swap
+    /// struct by value and a swap caller copies it, so a field costs every swap
     /// about 2,200 gas whether or not the swap reads it -- and no swap path reads theta. The rule
     /// that follows is the one D82 states: if a swap path does not read it, it does not belong in
     /// that struct.
@@ -788,18 +781,8 @@ contract MetaVifi is IMetaVifi {
         _;
     }
 
-    /// @notice Gates `expansion` and `contraction` to the bound router. It runs BEFORE the
-    /// body, which is what makes an unbound core answer `NotRouter` rather than whatever the
-    /// body would have reached first — measured: without it an unbound core reverts
-    /// `UnknownCurrency`, a true statement about the wrong question.
-    modifier onlyRouter() {
-        if (msg.sender != router) revert NotRouter();
-        _;
-    }
-
-    /// @notice Gates the ten keeper doors to the bound `VifiKeeper`, the way `onlyRouter` gates
-    /// the flow doors to the router. Each door touches or reads a pool, so it runs inside the
-    /// keeper's lock (D104, D114, D115).
+    /// @notice Gates the ten keeper doors to the bound `VifiKeeper`. Each door touches or reads a
+    /// pool, so it runs inside the keeper's lock (D104, D114, D115).
     /// @dev It asks `VifiGovernance` nothing, so no Admin lever (`revokeRole`,
     /// `setTargetFunctionRole`, `setTargetClosed`) can block or open these doors (D112).
     modifier onlyKeeper() {
@@ -816,8 +799,8 @@ contract MetaVifi is IMetaVifi {
     /// @notice IT IS `notTerminated` AND NOT `onlyTerminated`-SHAPED BECAUSE IT GATES A DIFFERENT
     /// THING. Every `only*` above tests `msg.sender`; this tests the SUBJECT the call names. One
     /// prefix per kind of guard is what lets a reader tell from the signature alone whether a
-    /// refusal will be about who called or about what they pointed at -- `expansion` carries both
-    /// and answers `NotRouter` first, which is the caller gate correctly outranking the subject.
+    /// refusal will be about who called or about what they pointed at. Where a door carries both,
+    /// the caller gate answers first, correctly outranking the subject.
     /// @notice WITHOUT THIS GATE, `pushToHub` SUCCEEDS. Not a wrong revert -- a SILENT SUCCESS:
     /// the float pays 1 USDC into a closed venue's `H_U`, a book that has no door left to pay it
     /// back out of, and the caller is told nothing. MEASURED, by deleting the modifier and
@@ -831,7 +814,7 @@ contract MetaVifi is IMetaVifi {
     /// downstream consequence of the partition having already emptied `H_U`, `Q_U` and `C_U`, so
     /// a caller reads "this hub is empty" where the truth is "this venue is closed forever".
     /// @notice WHICH IS WHY IT RUNS BEFORE THE BODY, at FRE-PI's F step and exactly as
-    /// `onlyRouter` above: closure is answered before any door considers its own arguments.
+    /// the caller gates above: closure is answered before any door considers its own arguments.
     /// @notice AN UNKNOWN ID FALLS THROUGH IT DELIBERATELY. An unregistered entry reads
     /// `terminated == false`, so the body's own `_currency(id)` still answers `UnknownCurrency`
     /// and this gate never claims a currency that does not exist has been closed.
@@ -1004,6 +987,28 @@ contract MetaVifi is IMetaVifi {
     function _whenNotPausedGlobally() internal view {
         uint256 until = pausedUntil;
         if (block.timestamp < until) revert ProtocolPaused(until);
+    }
+
+    /// @notice Refuses `expansion` and `contraction` unless the PoolManager is unlocked, that is,
+    /// unless some caller already holds a v4 lock (D105, amended 2026-09-28).
+    /// @dev WHY. A swap asks its caller to pay in `varqCallback` and checks its own balance around
+    /// that call, so no door that can raise the balance may run inside the callback. The doors
+    /// VifiKeeper reaches run only inside a lock VifiKeeper opens itself, and `PoolManager.unlock`
+    /// reverts `AlreadyUnlocked` while this lock is open. Before this gate an OTC-only fill or a
+    /// dust contraction touched no pool and ran outside any lock, where its callback could open the
+    /// keeper's lock and run those doors mid-swap (PR #226 audit, finding 1). Every keeper door but
+    /// `requestRemoveLiquidity`, which moves no token, also carries the shared `nonReentrant`.
+    /// @dev ANY OPEN LOCK SATISFIES IT. The core does not ask whose lock it is, so any router
+    /// composes the swap into its own route.
+    /// @dev The read is v4's `TransientStateLibrary.isUnlocked`, one `exttload` of the lock slot.
+    modifier inLock() {
+        _inLock();
+        _;
+    }
+
+    /// @dev The gate's body, delegated out of the modifier in AGENTS.md section 6's shape.
+    function _inLock() internal view {
+        if (!TransientStateLibrary.isUnlocked(poolManager)) revert NotInLock();
     }
 
     /// @dev The gate's body, delegated out of the modifier rather than inlined into it, which is
@@ -1199,16 +1204,7 @@ contract MetaVifi is IMetaVifi {
         factory = factory_;
     }
 
-    /// @notice One-time binding of the router. Mirrors setFactory and setFloatStrategy
-    /// exactly: Admin-gated, and callable only once — the router is the
-    /// only address that may mint claims against escrow, so nothing may re-point it.
-    function setRouter(address router_) external onlyGovernance {
-        if (router != address(0)) revert RouterAlreadySet();
-        if (router_ == address(0)) revert ZeroRouter();
-        router = router_;
-    }
-
-    /// @notice One-time binding of `VifiKeeper`. Mirrors setFactory and setRouter exactly:
+    /// @notice One-time binding of `VifiKeeper`. Mirrors setFactory exactly:
     /// Admin-gated, and callable only once. The keeper is the only address that may run
     /// realization and termination, so nothing may re-point it, the Admin included (D112).
     function setKeeper(address keeper_) external onlyGovernance {
@@ -1217,7 +1213,7 @@ contract MetaVifi is IMetaVifi {
         keeper = keeper_;
     }
 
-    /// @notice One-time binding of the AYC venue. Once-only like setFactory and setRouter, but
+    /// @notice One-time binding of the AYC venue. Once-only like setFactory, but
     /// Curator-gated rather than Admin-gated: canon lists an adapter as a Curator admission
     /// (`listAdapter`, `vificore:1595`). Callable only once — the venue custodies real
     /// dollars the core must be able to pay back out, so nothing may re-point it and strand
@@ -1228,238 +1224,137 @@ contract MetaVifi is IMetaVifi {
         adapter = BaseAYCAdapter(adapter_);
     }
 
-    /// @notice Canon's P1 entry (`core-maths.md:294-303`): takes `gamma` off the gross input,
-    /// mints VARQ's two legs out of the remainder via `_mint`, and immediately swaps ALL of the
-    /// minted R forward through the vpAMM for additional F, paying `to` everything the operation
-    /// produced. Gated on the bound router.
-    /// @dev `usdcIn` IS CANON'S `Delta^in_U`, THE GROSS. What mints is `Delta_U =
-    /// Delta^in_U(1-gamma)` and what the caller pays is the whole `Delta^in_U`; the difference
-    /// splits `alpha`/`beta` into `Q_U` and `B_U` (`:303`). All of that lives in `_mint`, which
-    /// is why nothing about the fee is visible in the body below — see its docblock for why the
-    /// charge sits there and not in `_mintLegs`, which P7's `addDepth` shares.
-    /// @dev THE FEE DOES NOT REACH THE SWAP, AND THAT IS WHAT MAKES IT WORKABLE AT ALL. `gamma`
-    /// is taken on the USDC before either leg is minted, so the vpAMM still trades against a
-    /// fee-free constant product — canon's "the swap and the quadratic are fee-free physics"
-    /// (`:371`, Remark 4). A fee charged inside the pool instead breaks the exit outright, which
-    /// is measured rather than argued and is why `ViFiFactory` refuses `vpammFee` by name.
-    /// @dev THE SWAP LEG MINTS NOTHING. `Delta^swap_F` comes out of `Y_F`, which is
-    /// already counted in `S_F` — crediting `zF` with it books a real transfer INTO
-    /// custody's holdings, not new supply. Canon's own supply line for this operation is
-    /// `S_F' = S_F + Delta_F`, the mint leg alone; conflating the two would inflate `S_F`
-    /// and silently break `P_R = S_F / S_R` for every later operation.
-    /// @dev BOTH PARKED BOOKS END EXACTLY WHERE THEY STARTED. `_mint` credits
-    /// `zR += Delta_R` and `zF += Delta_F`; the forward swap moves all of `Delta_R` into
-    /// the pool (`zR -= Delta_R`) and returns `Delta^swap_F` out of `Y_F` into custody
-    /// (`zF += Delta^swap_F`); paying the user `Delta^out_F = Delta_F + Delta^swap_F`
-    /// debits `zF` by exactly that. A completed expansion is parked-book-neutral — the
-    /// parked layer is a transit lounge for expansion, not a destination.
-    /// @dev THE TWO EFFECTS ABOVE COME FROM TWO DIFFERENT SOURCES, NOT BOTH FROM A
-    /// READBACK OF THE SWAP. `zR` is debited by `mintedR` — the amount HANDED to the
-    /// router, known before the call — while `zF` is credited by `swapF`,
-    /// `swapRForF`'s actual RETURN value, which cannot be known before it. Booking `zR`
-    /// off the input rather than a readback is safe specifically because `swapRForF`'s
-    /// own `IncompleteFill` guard (`ViFiRouter.sol:108`) reverts unless the router
-    /// consumed exactly `mintedR` — so by the time this line runs without having
-    /// reverted, "handed to the router" and "actually moved" are already the same
-    /// number BY THE ROUTER'S OWN CONSTRUCTION, not by anything re-checked here. `zF`
-    /// has no equivalent upstream guard bounding the output leg, so it is read from
-    /// `swapF` itself rather than a recomputed expectation.
-    /// @dev THE R-LOCATION REASSERTION IS THIS CALL'S OWN FRE-PI P STEP, over real
-    /// balances, not a courtesy — `expansion` is the first operation that moves R between its
-    /// two locations, and Proposition 9's partition-completeness
-    /// (`:673`) rests on it holding.
-    /// @dev NO `minFOut` / SLIPPAGE BOUND ON THE SWAP LEG — deliberate, not an
-    /// oversight. `expansion` swaps at whatever price the pool quotes; the route-level minimum
-    /// is `ViFiRouter.usdcToFiat`'s `minFiatOut`, composed around this call rather than
-    /// threaded through it.
-    function expansion(bytes32 id, uint256 usdcIn, address to)
+    /// @notice Canon's P1 entry (`core-maths.md:294-303`), permissionless (D105). It takes `gamma`
+    /// off the gross input, mints VARQ's two legs out of the remainder via `_mint`, swaps all of the
+    /// minted R forward through the vpAMM as the core, and pays `recipient` everything the operation
+    /// produced. The caller pays the USDC in `IVARQCallback.varqCallback`, and the core checks its
+    /// own balance rose by the whole input.
+    /// @dev `amountSpecified` is v4's signed amount: negative for exact-in, where its size is
+    /// canon's gross `Delta^in_U`. Exact-out (positive) is not built yet and reverts in
+    /// `VARQLib.forward` (D106).
+    /// @dev IT RUNS ONLY INSIDE A LOCK THE CALLER ALREADY HOLDS, and reverts `NotInLock` before
+    /// anything else outside one (D104, D105 as amended 2026-09-28). The core never unlocks. This
+    /// holds even when the OTC branch fills the whole request and the vpAMM is never touched: the
+    /// open lock is what keeps the payment callback out of the doors VifiKeeper reaches (`inLock`).
+    /// @dev THE OTC BRANCH RUNS FIRST AND MAY FILL ONLY PART (D119). Canon `otc.md` section 5: when
+    /// the Allocator's FMR is strictly above `P_R`, the parked book serves as much of the request
+    /// as it holds above the `Z_F` floor. The unfilled rest runs through the ordinary mint and swap
+    /// in the same call, and the caller receives one FT output.
+    /// @dev EVERY CALL THAT RUNS THE VARQ LEG EMITS `Expansion` for that leg; the OTC leg emits
+    /// `OtcFilled`, so the two events sum to the swap.
+    /// @dev THE FEE DOES NOT REACH THE SWAP. `gamma` is taken on the USDC before either leg is
+    /// minted, so the vpAMM trades against a fee-free constant product: canon's "the swap and the
+    /// quadratic are fee-free physics" (`:371`, Remark 4). `ViFiFactory` refuses `vpammFee` by name.
+    /// @dev THE SWAP LEG MINTS NOTHING. `Delta^swap_F` comes out of `Y_F`, already counted in `S_F`,
+    /// so crediting `zF` with it books a transfer into custody, not new supply. Canon's supply line
+    /// is `S_F' = S_F + Delta_F`, the mint leg alone.
+    /// @dev BOTH PARKED BOOKS END WHERE THEY STARTED on the ordinary path. `_mint` credits `zR` and
+    /// `zF`; the swap moves all of `Delta_R` into the pool and returns `Delta^swap_F` into custody;
+    /// paying `Delta^out_F = Delta_F + Delta^swap_F` debits `zF` by exactly that. `zR` is debited by
+    /// `mintedR`, which `VARQLib.swapRForF`'s `IncompleteFill` guard proves was consumed whole; `zF`
+    /// is credited by the swap's actual return.
+    /// @dev NO SLIPPAGE BOUND HERE. The route's minimum belongs to whoever composes this call.
+    /// @dev THE P STEP is the R-location invariant `S_R = X_R + Z_R` over real balances. The OTC
+    /// fill's own fiat check (supply unchanged) runs inside `OtcLib`.
+    function expansion(bytes32 id, int256 amountSpecified, address recipient, bytes calldata data)
         external
-        onlyRouter
+        inLock
+        nonReentrant
         notTerminated(id)
         whenNotPaused(id)
-        returns (uint256 ftOut)
+        returns (uint256 usdcIn, uint256 ftOut)
     {
-        // === THE OTC BRANCH (canon `otc.md` section 5, call 2026-09-23): when the Allocator's FMR
-        // is strictly above `P_R` and the floors admit, the vault serves the same intent out of the
-        // parked book instead of minting, which leaves the pool and its marks untouched. The
-        // branch is internal; the user never chooses the door, and a false return is the normal
-        // path's.
-        {
-            (bool routed, uint256 otcOut) = OtcLib.tryForward(otcOf, rentPerShare, currencies, id, usdc, usdcIn, to);
-            if (routed) return otcOut;
+        if (amountSpecified == 0) revert ZeroAmount();
+        Currency storage c = _currency(id);
+
+        (uint256 filled, uint256 otcFt, uint256 rest) = _forward(id, amountSpecified);
+        usdcIn = filled + rest;
+        if (rest > 0) {
+            (uint256 mintedF, uint256 mintedR,) = _mint(id, rest); // D119: the rest goes here
+            uint256 swapF = VARQLib.swapRForF(poolManager, c, mintedR);
+            c.zR -= mintedR; // Delta_R leaves the parked book for the pool
+            c.zF += swapF; // Delta^swap_F arrives from Y_F
+            ftOut = mintedF + swapF; // Delta^out_F = Delta_F + Delta^swap_F
+            c.zF -= ftOut; // paid out below
         }
+        if (rest > 0) emit IMetaVifi.Expansion(id, recipient, rest, ftOut);
+        ftOut += otcFt;
 
-        (uint256 mintedF, uint256 mintedR, Currency storage c) = _mint(id, usdcIn);
+        VARQLib.collect(usdc, id, usdcIn, data); // E_U' = E_U + Delta^in_U
+        IERC20(address(c.ft)).safeTransfer(recipient, ftOut);
 
-        IERC20(address(c.rt)).forceApprove(router, mintedR);
-        uint256 swapF = IRouterSwap(router).swapRForF(id, mintedR);
-
-        c.zR -= mintedR; // Delta_R leaves the parked book for the pool
-        c.zF += swapF; // Delta^swap_F arrives from Y_F
-        ftOut = mintedF + swapF; // Delta^out_F = Delta_F + Delta^swap_F
-        c.zF -= ftOut; // paid out below
-
-        IERC20(address(c.ft)).safeTransfer(to, ftOut);
-
-        // FRE-PI's P step: the mint and the forward swap are the first operation that moves R
-        // between its two locations.
         _assertRLocation(c);
     }
 
-    /// @notice Canon's P2 exit (`core-maths.md:294` Definition 7, `:345-351` the flow): buys
-    /// back `Delta^opt_R` of R from the vpAMM with part of the committed fiat, exercises it
-    /// against the rest at `P_R`, takes `gamma` off the redeemed dollars and pays `to` the
-    /// remainder. Gated on the bound router.
-    /// @dev THE FEE IS A TERMINAL SKIM AND THE PLACEMENT IS THE WHOLE POINT. Canon's P2 terms
-    /// are `E_U' = E_U - Delta^out_U`, `Q_U' = Q_U + alpha*Delta_U*gamma`,
-    /// `B_U' = B_U + beta*Delta_U*gamma` (`core-maths.md:351`) with
-    /// `Delta^out_U = Delta_U(1-gamma)` (`:348`) -- so the base is `Delta_U`, the amount
-    /// `ExitMath.optimalR` has ALREADY decided to redeem, and the charge lands on the USDC on
-    /// its way out. Nothing upstream of the quadratic sees it: `exitF` reaches `optimalR`
-    /// untouched, the vpAMM leg trades against a fee-free constant product, and the exercise
-    /// leg burns `Delta^opt_R * P_R` of fiat exactly as it did at `gamma = 0`. Remark 4 states
-    /// the rule as a design constraint rather than a convention -- "the fee is a terminal skim
-    /// on the USDC leg; the swap and the quadratic are fee-free physics" (`:371`).
-    /// @dev AND THE ASYMMETRY AGAINST P1 IS DELIBERATE, NOT AN OVERSIGHT TO TIDY. `_mint`
-    /// charges on `Delta^in_U`, the GROSS USDC in, before either leg is minted (`:303`); this
-    /// charges on `Delta_U`, the redeemed USD, AFTER the root has been solved. Moving this one
-    /// earlier -- shrinking `exitF` before `optimalR`, or scaling `optR` down by `(1-gamma)` --
-    /// re-prices the quadratic against fiat the user did not commit and reintroduces exactly
-    /// the failure a vpAMM fee produces: `ExerciseShortfall`, measured at ~100.21 fiat units on
-    /// a path whose fee-free cost is 1 raw unit (`test/FeeParity.t.sol`, and the reason
-    /// `ViFiFactory` refuses `vpammFee` by name). `Fees.t.sol` pins the placement by mutation.
-    /// @dev `_fund` IS SIZED ON THE GROSS `redeemed`, THE PAYMENT ON THE NET. The venue draw
-    /// answers "how many dollars must be liquidated to idle USDC", and the skim is what the
-    /// protocol keeps out of them, so the fee's own dollars land here as idle balance backing
-    /// `c.qU`/`c.bU` rather than staying in sUSDS. Sizing the draw on `usdcOut` instead would
-    /// also pay -- the transfer only needs the net -- and would leave the fee earning; the
-    /// gross is chosen so that a bucket credited in this call is backed by dollars that are
-    /// already here, which is the same posture `_mint` takes on the entry.
-    /// @dev THE MIRROR OF `expansion`, not a fresh design -- where `expansion` mints fresh legs
-    /// and swaps R forward, this call buys R backward and burns it. Two places the mirror is
-    /// deliberately NOT exact are called out below.
-    /// @dev SUBTLETY 1, canon's own correction against `vfe-maths` section 4.2 (`:355`): burns
-    /// EXACTLY `Delta^opt_R * P_R` of FT, never `exitF - refund`. The swap leg `fIn` is paid
-    /// straight into the pool's `Y_F` -- it stays inside `S_F`, relocated rather than
-    /// destroyed -- so burning any more than the exercised leg would double-count it and
-    /// understate `S_F` for every mark taken afterward.
-    /// @dev SUBTLETY 2: `Delta^ref_F` is the whole point of Definition 7 -- zero at the
-    /// mathematical optimum, a raw unit or two in fixed point -- and it is TRANSFERRED back
-    /// to `to` rather than left on this contract's balance, which is where it would
-    /// otherwise sit forever: nothing else in this function ever spends it.
-    /// @dev IT PAYS THROUGH `_fund` + `_bookFriction`, exactly
-    /// `drawFloat`'s shape, because the dollars this call owes may currently be earning in
-    /// sUSDS. A plain `usdc.safeTransfer` would revert on every contraction that lands
-    /// while the float is deployed.
-    /// @dev THE R-LOCATION REASSERTION: the same `S_R = X_R + Z_R` check `expansion` makes,
-    /// over real balances -- `contraction` is the second, opposite-direction operation that
-    /// moves R between its two locations.
-    /// @dev `Z_R`/`Z_F` ARE NEVER TOUCHED, unlike `expansion`'s parked-book round trip. The
-    /// fiat this call moves never transits the parked ledgers: it arrives from the caller,
-    /// splits into the pool payment and the burn, and any remainder returns to `to`
-    /// directly -- there is no freshly minted leg staged in `zR`/`zF` for it to pass through.
-    /// @dev THE APPROVAL IS NOT CAPPED AT `exitF`. It is `type(uint256).max`, reset to zero
-    /// after the swap. `swapFForRExactOut`'s OWN `maxFIn` PARAMETER (passed as `exitF`) is
-    /// the intended cost ceiling, enforced by ITS named `MaxFInExceeded` -- capping the
-    /// approval at the same number is redundant on the path that stays under it and, on the
-    /// path that does not, WRONG: `ViFiRouter._settle` would hit `ERC20InsufficientAllowance`
-    /// while pulling the real (over-ceiling) cost, before the router's own check ever runs,
-    /// so the caller would see a raw OZ error instead of the named protocol one. An unlimited
-    /// approval is safe here specifically because a revert (either guard) unwinds the whole
-    /// call, so nothing is ever actually overspent.
-    /// @dev THE FLOOR ON `redeemed` KEEPS A SUB-UNIT OF DUST ON `C_U`, not the exact
-    /// `Delta C_U = 0` canon's Proposition 4 states (`:357`). `S_R` falls by the full WAD
-    /// `optR` (`c.rt.burn`) while `S_U`/`c.sU` falls by `optR` floored to 6dp -- up to one
-    /// raw USDC unit less -- so `C_U = S_U - S_R` rises by that unit per exit. Favor-the-
-    /// protocol, per this file's own rounding convention, and the same order of dust every
-    /// 6dp/18dp boundary in this contract already carries (`_mint`'s `ftOut`, `ExitMath`'s
-    /// own floor); left unswept rather than invented a sub-cent accounting entry to zero it.
-    /// @dev THE SKIM DOES NOT DISTURB THAT DUST, AND `gamma` IS ABSENT FROM `Delta C_U` BY
-    /// CANON'S OWN ROW. Proposition 4's row opens `(-Delta_U, -Delta_U, ...)` (`:357`) -- both
-    /// `S_U` AND `S_R` fall by the GROSS `Delta_U`, and its proof reads the consequence off
-    /// them, `Delta C_U = -Delta_U - (-Delta_U) = 0` (`:359`). That is why `c.sU` is debited
-    /// by `redeemed` and never by `usdcOut`. Debiting the net instead would leave `gamma*Delta_U`
-    /// of escrow standing behind supply that had already been burned -- `C_U` inflated by the
-    /// whole fee on every exit, and the fee counted twice: once in `c.qU`/`c.bU` and again as
-    /// headroom.
-    /// @dev AND `navL()` COUNTS IT NOW, which it did not before `C_U` had a term. The unit is
-    /// real backing the protocol keeps against a claim it burned in full, so a nav that
-    /// dropped it was understating the vault by exactly the residue every exit leaves.
-    /// `Route.t.sol`'s round trip asserts the two moves are the same move.
-    function contraction(bytes32 id, uint256 exitF, address to)
+    /// @notice Canon's P2 exit (`core-maths.md:294` Definition 7, `:345-351` the flow),
+    /// permissionless (D105). It buys back `Delta^opt_R` of R from the vpAMM with part of the
+    /// committed fiat, exercises it against the rest at `P_R`, takes `gamma` off the redeemed
+    /// dollars and pays `recipient` the remainder, out of idle USDC first and the AYC venue for any
+    /// shortfall. The caller pays the FT in `IVARQCallback.varqCallback` before the vpAMM swap,
+    /// since the core pays the PoolManager with it.
+    /// @dev `amountSpecified` is v4's signed amount, as on `expansion`: negative for exact-in, the
+    /// FT the caller commits. Exact-out (positive) reverts in `VARQLib.contraction` (D106).
+    /// @dev IT RUNS ONLY INSIDE A LOCK THE CALLER ALREADY HOLDS, as `expansion` does (`inLock`),
+    /// including an OTC-only fill and a dust exit that touch no pool.
+    /// @dev THE BODY IS `VARQLib.contraction` (D126): EIP-170 leaves no room for it here. The exit
+    /// moved there unchanged; the notes below describe it where it runs. The payout and the P step
+    /// stay here, because the payout may need `_fund` and `aU`.
+    /// @dev THE OTC BRANCH RUNS FIRST AND MAY FILL ONLY PART (D119): a fiat seller is served out of
+    /// the parked book when the FMR is strictly below `P_R`, and the rest runs the ordinary exit in
+    /// the same call. The OTC leg's USD and the exit's USD leave in one payment.
+    /// @dev EVERY CALL THAT RUNS THE EXIT EMITS `Contraction` for it, from `VARQLib`; the OTC leg
+    /// emits `OtcFilled`, so the two events sum to the swap.
+    /// @dev THE PAYOUT IS IDLE USDC FIRST, THEN THE AYC VENUE (D110, amended 2026-09-27). It is paid
+    /// the way `drawFloat` and the claims pay: `_fund` withdraws only the shortfall, `_bookFriction`
+    /// books what the venue kept against `A_U`, then the transfer. Canon routes it so:
+    /// mechanism-mechanics/vault.md `:87`, "a contraction swap short of custody USDC settles via the
+    /// PSM". The OTC leg's USD and a dust exit's zero ride the same payment.
+    /// @dev THE VENUE CALL RUNS INSIDE THE SWAPPER'S LOCK, AFTER EVERY EFFECT, and that is acceptable
+    /// because the venue is the one adapter governance bound, the shared transient guard and the
+    /// open lock (`inLock`) refuse its re-entry into any balance-moving door, and the vpAMM door
+    /// admits only the core, so it cannot move `X_R` under the P step below. What it costs is the
+    /// swapper's: the venue's gas lands on the swap, and a venue that cannot pay reverts the swap
+    /// with `VenueCannotPay`, as a round trip whose friction exceeds `A_U` reverts it with
+    /// `FrictionExceedsFloat`.
+    /// @dev THE FEE IS A TERMINAL SKIM. Canon's P2 terms are `E_U' = E_U - Delta^out_U`,
+    /// `Q_U' = Q_U + alpha*Delta_U*gamma`, `B_U' = B_U + beta*Delta_U*gamma` (`:351`) with
+    /// `Delta^out_U = Delta_U(1-gamma)` (`:348`). The base is `Delta_U`, the amount
+    /// `ExitMath.optimalR` has already decided to redeem, so nothing upstream of the quadratic sees
+    /// the fee: the vpAMM leg trades a fee-free constant product and the exercise burns
+    /// `Delta^opt_R * P_R` exactly as at `gamma = 0` (Remark 4, `:371`). Moving the charge earlier
+    /// reintroduces the `ExerciseShortfall` a vpAMM fee produces (`test/FeeParity.t.sol`).
+    /// @dev SUBTLETY 1, canon's correction against `vfe-maths` section 4.2 (`:355`): it burns exactly
+    /// `Delta^opt_R * P_R` of FT. The swap leg `fIn` is paid into the pool's `Y_F` and stays inside
+    /// `S_F`, so burning more would double-count it.
+    /// @dev SUBTLETY 2 (D111): `Delta^ref_F`, zero at the mathematical optimum and a raw unit or two in
+    /// fixed point, sweeps to `Z_F`. Canon core-maths `:371` (Remark 4) already says so; an exact-in
+    /// swap has one output, so a refund had nowhere to go.
+    /// @dev `c.sU` falls by the gross `redeemed`, never by `usdcOut`: Proposition 4's row opens
+    /// `(-Delta_U, -Delta_U, ...)` (`:357`), so `Delta C_U = 0`. The floor on `redeemed` keeps a
+    /// sub-unit of dust on `C_U`, favor-the-protocol.
+    function contraction(bytes32 id, int256 amountSpecified, address recipient, bytes calldata data)
         external
-        onlyRouter
+        inLock
+        nonReentrant
         notTerminated(id)
         whenNotPaused(id)
-        returns (uint256 usdcOut)
+        returns (uint256 ftIn, uint256 usdcOut)
     {
-        // === THE OTC BRANCH, mirrored: a fiat seller is served out of the parked book when the
-        // FMR is strictly BELOW `P_R`, and the normal buy-back runs otherwise. The USD leg stays
-        // here because the payout may need the venue.
-        {
-            (bool routed, uint256 otcOut,) = OtcLib.tryReverse(otcOf, rentPerShare, currencies, id, exitF);
-            if (routed) {
-                _bookFriction(_fund(otcOut));
-                usdc.safeTransfer(to, otcOut);
-                return otcOut;
-            }
-        }
+        (ftIn, usdcOut) = VARQLib.contraction(otcOf, rentPerShare, currencies, poolManager, id, amountSpecified, data);
 
-        Currency storage c = _currency(id);
-        // P_R inlined rather than `pR(id)`, which would repeat the `_currency` lookup and
-        // its `UnknownCurrency` check this line already paid for -- the same collapse
-        // `a2dea78` made in `_mint`.
-        uint256 rate = Math.mulDiv(c.ft.totalSupply(), 1e18, c.rt.totalSupply());
-        uint256 optR;
-        {
-            (uint256 xR, uint256 yF) = _reserves(c);
-            optR = ExitMath.optimalR(exitF, xR, yF, rate); // Delta^opt_R
-        }
-        uint256 redeemed = optR / USDC_TO_WAD; // Delta_U = Delta^opt_R; 1 R is par 1 USD, floored to 6dp
-        uint256 fee = Math.mulDiv(redeemed, c.gamma, 1e18); // Delta_U * gamma, the terminal skim
-        usdcOut = redeemed - fee; // Delta^out_U = Delta_U(1-gamma)
-        // Hoisted here, before any interaction: every figure above is fully determined by
-        // `optR`, which is already known, so there is no reason for these effects to wait
-        // behind four interactions the way they did before (FRE-PI).
-        c.sU -= redeemed; // S_U' = S_U - Delta_U, the supply leg, on the GROSS
-        {
-            (uint256 alphaShare, uint256 betaShare, uint256 liveShares) = _splitFee(c, fee);
-            c.qU += alphaShare; // Q_U' = Q_U + alpha*Delta_U*gamma
-            c.bU += betaShare; // B_U' = B_U + beta*Delta_U*gamma
-            _accrueRent(id, betaShare, liveShares); // and the same dollars, per unit of S_G
-        }
+        _bookFriction(_fund(usdcOut)); // idle first, the venue for the shortfall (D110)
+        usdc.safeTransfer(recipient, usdcOut);
 
-        IERC20(address(c.ft)).safeTransferFrom(msg.sender, address(this), exitF);
-
-        IERC20(address(c.ft)).forceApprove(router, type(uint256).max);
-        uint256 fIn = IRouterSwapExactOut(router).swapFForRExactOut(id, optR, exitF);
-        IERC20(address(c.ft)).forceApprove(router, 0);
-
-        uint256 available = exitF - fIn; // Delta_F*; exitF >= fIn is the router's own MaxFInExceeded
-        uint256 required = Math.mulDiv(optR, rate, 1e18); // Delta^opt_R * P_R, the exercise leg
-        if (available < required) revert ExerciseShortfall(available, required);
-        uint256 refund = available - required; // Delta^ref_F
-
-        _burn(c, required, optR); // subtlety 1
-        if (refund > 0) IERC20(address(c.ft)).safeTransfer(to, refund); // subtlety 2
-
-        // THE DRAW IS SIZED ON THE NET, NOT THE GROSS, and sizing it on the gross is the
-        // obvious wrong turn. Only `usdcOut` leaves the contract; the skim stays as `Q_U`/`B_U`,
-        // and canon `:89` makes buckets "accounting, not earmarked assets: the asset side is a
-        // pooled mix of USDC and approved yielding collateral" -- so fee income needs no idle
-        // dollars standing behind it. Drawing the gross would liquidate `Delta_U * gamma` out
-        // of the venue on every exit, pay PSM3's rounding on it (`_bookFriction`, charged to
-        // `aU`), and leave it sitting idle instead of earning.
-        _bookFriction(_fund(usdcOut));
-        usdc.safeTransfer(to, usdcOut);
-
-        // FRE-PI's P step: the buy-back and the exercise are the second operation that moves R
-        // between its two locations.
-        _assertRLocation(c);
+        // FRE-PI's P step: the buy-back and the exercise moved R between its two locations.
+        _assertRLocation(currencies[id]);
     }
 
     /// @notice Pulls USDC from the float strategy into the float.
-    function putFloat(uint256 amount) external onlyFloatStrategy whenNotPausedGlobally {
+    /// @dev `nonReentrant`, WITH THE OTHER BALANCE-MOVING DOORS A CALLER CAN REACH OUTSIDE VifiKeeper
+    /// (D105). A swap's payment check reads the core's own balance around `varqCallback`, so a
+    /// callback that deposited into the float strategy would raise that balance through here and
+    /// pay for the swap with dollars booked to `aU`. The shared transient guard refuses it.
+    function putFloat(uint256 amount) external nonReentrant onlyFloatStrategy whenNotPausedGlobally {
         aU += amount;
         usdc.safeTransferFrom(msg.sender, address(this), amount);
     }
@@ -1486,7 +1381,7 @@ contract MetaVifi is IMetaVifi {
     /// to go but a currency's escrow -- canon's impairment waterfall, which this path
     /// deliberately does not reach into. The float can draw `maxDraw()` when nothing is
     /// deployed, and `maxDraw() - 1` when everything is.
-    function drawFloat(uint256 amount) external onlyFloatStrategy whenNotPausedGlobally {
+    function drawFloat(uint256 amount) external nonReentrant onlyFloatStrategy whenNotPausedGlobally {
         uint256 max = maxDraw();
         if (amount > max) revert DrawExceedsMax(amount, max);
 
@@ -1622,6 +1517,7 @@ contract MetaVifi is IMetaVifi {
     /// reuses `DrawExceedsMax` for it.
     function addDepth(bytes32 id, uint256 usdcFromHub)
         external
+        nonReentrant
         notTerminated(id)
         whenNotPaused(id)
         onlyKeeper
@@ -1703,6 +1599,7 @@ contract MetaVifi is IMetaVifi {
     /// P8 pays no `lambda` at all -- it is "`P_R`-neutral and `C_U`-neutral throughout" (`:407`).
     function removeDepth(bytes32 id, uint256 rOut)
         external
+        nonReentrant
         notTerminated(id)
         whenNotPaused(id)
         onlyKeeper
@@ -1823,7 +1720,7 @@ contract MetaVifi is IMetaVifi {
     /// `rr` term is computed off the entry the door already resolved rather than through the
     /// public getter -- the same number, since `rr(id)`'s only other work is the `_currency`
     /// lookup this door has already paid for.
-    function convertExcessHeadroom(bytes32 id) external notTerminated(id) returns (uint256 e) {
+    function convertExcessHeadroom(bytes32 id) external nonReentrant notTerminated(id) returns (uint256 e) {
         return AirlockLib.convertExcessHeadroom(_currency(id), rrMax);
     }
 
@@ -1878,6 +1775,9 @@ contract MetaVifi is IMetaVifi {
     /// @dev This is the FRE-PI P step, not an effect: the deposit happens, and then the
     /// ledger is corrected to whatever the venue actually realized. It cannot be computed
     /// first — `realized` is what PSM3 did, not what it was asked to do.
+    /// @dev IT DOES NOT STOP SWAP EXITS. `contraction` and the OTC reverse leg withdraw what idle
+    /// cannot cover from this venue through `_fund` (D110, amended 2026-09-27), so deploying idle
+    /// moves an exit's cost onto the venue's gas and rounding, not its availability.
     function deployIdle(uint256 amount) external whenNotPausedGlobally onlyGovernance {
         if (address(adapter) == address(0)) revert NoAdapter();
 
@@ -2060,10 +1960,11 @@ contract MetaVifi is IMetaVifi {
         // and have the credit silently destroyed by a later overwrite. That destruction was
         // the shape of the old ordering: publish, mint, then `entry.zR = ...` with a plain
         // `=`. `AirlockLib.mintvpAMM` calls the PoolManager inside exactly that window, inside
-        // `VifiKeeper`'s lock (D109). It reaches nothing attacker-controlled here: the vpAMM's
-        // only hook is the door, which checks the sender and nothing else; FT and RT are plain
-        // ERC20s with no transfer hook; and `expansion`/`contraction` are router-gated. The
-        // entry is published after it rather than before all the same.
+        // `VifiKeeper`'s lock (D109). It reaches nothing attacker-controlled here (the vpAMM's
+        // only hook is the door, which just checks the sender, FT and RT are plain ERC20s with
+        // no transfer hook, and nothing here hands
+        // control to a caller that could reach `expansion`/`contraction`), and the entry is
+        // published after it rather than before all the same.
         //
         // And the four ledger fields are written onto the memory struct, so ONE store
         // publishes the whole entry. The factory names `sU`/`zF`/`zR`/`hU` in its literal
@@ -2211,10 +2112,10 @@ contract MetaVifi is IMetaVifi {
     /// every entry this touches, and a revert unwinds the whole registry's worth of them.
     /// @dev KNOWN MANIPULATION SURFACE, RECORDED RATHER THAN FIXED -- `terminate`'s, one door
     /// along. Every weight here is `liquidCapacity`, which reads `residualDepth` and `rho` off
-    /// LIVE vpAMM reserves. The vpAMM door (D108) refuses a swap by anyone but the core and, until
-    /// the VARQ pool replaces it, `ViFiRouter`. Anyone can still move one currency's `X_R` in the
-    /// same transaction that calls this, through the router's swaps, and both the numerator and
-    /// the denominator move with it.
+    /// LIVE vpAMM reserves. The vpAMM door (D108) refuses a direct swap of the vpAMM, but anyone
+    /// can still move one currency's `X_R` in the same transaction that calls this, through
+    /// `expansion` or `contraction`: either is the core swapping the vpAMM on the caller's behalf.
+    /// Both the numerator and the denominator move with it.
     /// @dev WHAT IS AND IS NOT SKEWABLE, BECAUSE THEY ARE NOT THE SAME EXPOSURE. The TOTAL is
     /// not: `realized` is bounded by `need`, which comes from `M_U - value(AUM)` and the Vault
     /// claim -- ledger quantities no pool trade touches. What is skewable is the SPLIT: shrinking
@@ -2241,7 +2142,7 @@ contract MetaVifi is IMetaVifi {
     /// `VifiKeeper.realizeForLoss` stays permissionless and opens a FRESH lock for this one call;
     /// `PoolManager.unlock` refuses to nest, so nothing can precede the reads in the same lock.
     /// The keeper is bound by address, so no Admin lever can take this door away from it (D112).
-    function realizeForLoss() external onlyKeeper returns (uint256 realized, uint256 unmet) {
+    function realizeForLoss() external nonReentrant onlyKeeper returns (uint256 realized, uint256 unmet) {
         return _raise();
     }
 
@@ -2350,7 +2251,13 @@ contract MetaVifi is IMetaVifi {
     /// (`vificore:1552`).
     /// @param id The VFE to close.
     /// @return vaultTake The dollars the Vault's share collapsed to the float, USDC 6 dp.
-    function declareTermination(bytes32 id) external notTerminated(id) onlyKeeper returns (uint256 vaultTake) {
+    function declareTermination(bytes32 id)
+        external
+        nonReentrant
+        notTerminated(id)
+        onlyKeeper
+        returns (uint256 vaultTake)
+    {
         if (cosignedAtOf[id] == 0) revert NotCosigned(id);
         return _runTermination(id);
     }
@@ -2375,7 +2282,12 @@ contract MetaVifi is IMetaVifi {
     /// @param id The terminated VFE to claim against.
     /// @param fiatAmount The vFiat to burn, WAD.
     /// @return usdcOut The dollars paid, USDC 6 dp, floored with the residue protocol-side.
-    function claimFiat(bytes32 id, uint256 fiatAmount) external whenTerminated(id) returns (uint256 usdcOut) {
+    function claimFiat(bytes32 id, uint256 fiatAmount)
+        external
+        nonReentrant
+        whenTerminated(id)
+        returns (uint256 usdcOut)
+    {
         usdcOut = TerminationLib.claimFiat(currencies, id, fiatAmount);
         // The dollars may be at the venue rather than idle, so the payout is funded the way
         // `drawFloat` funds its own: top up out of the AYC position and book the round-trip friction
@@ -2399,7 +2311,7 @@ contract MetaVifi is IMetaVifi {
     /// @param id The currency whose G-book the rent accrued in.
     /// @param holder The Guarantor to pay.
     /// @return usdcOut The dollars paid, USDC 6 dp.
-    function claimRent(bytes32 id, address holder) external whenNotPaused(id) returns (uint256 usdcOut) {
+    function claimRent(bytes32 id, address holder) external nonReentrant whenNotPaused(id) returns (uint256 usdcOut) {
         usdcOut = TerminationLib.claimRent(currencies, id, holder);
         _bookFriction(_fund(usdcOut));
         usdc.safeTransfer(holder, usdcOut);
@@ -2412,6 +2324,9 @@ contract MetaVifi is IMetaVifi {
     /// onto this contract, names that caller as `owner` and calls this inside its lock;
     /// `VifiKeeper.createCurrency` calls it with the Issuer as owner, spending the `W_F` that
     /// `registerCurrency` kept here (D116). The keeper is the address `setKeeper` bound (D112).
+    /// @dev `nonReentrant` WITH THE SWAP DOORS AND THE FLOAT AND CLAIM DOORS (D105), since the hook
+    /// pulls both legs from this contract. VifiKeeper's own lock already keeps it out of a swap's
+    /// callback; the guard is defense in depth.
     /// @dev It refuses a terminated currency (`CurrencyTerminated`, checked in the library) and is
     /// NOT pause-gated: a deposit adds depth and moves no custodied dollar out.
     /// @dev The body is `GuarantorLib.addLiquidity`, this contract's own logic linked as an
@@ -2424,6 +2339,7 @@ contract MetaVifi is IMetaVifi {
     /// @return shares The shares minted to `owner`.
     function addLiquidity(bytes32 id, address owner, uint256 ftAmount, uint256 fiatAmount, uint256 minShares)
         external
+        nonReentrant
         onlyKeeper
         returns (uint256 shares)
     {
@@ -2450,7 +2366,7 @@ contract MetaVifi is IMetaVifi {
     /// @notice Canon's release (`core-maths.md:515`): pays `owner` the pro-rata slice of both ssAMM
     /// reserves their pending shares own, once `tau` has run. The hook pays `owner` directly.
     /// @dev IT ADMITS ONLY THE BOUND KEEPER, with no pause or lifecycle gate, for
-    /// `requestRemoveLiquidity`'s reason.
+    /// `requestRemoveLiquidity`'s reason. `nonReentrant` with the other balance-moving doors.
     /// @param id The currency whose G-book the shares are in.
     /// @param owner The Guarantor being paid.
     /// @param minFt The least FT the payout may carry, WAD.
@@ -2459,6 +2375,7 @@ contract MetaVifi is IMetaVifi {
     /// @return fiatOut The rwaFiat paid.
     function removeLiquidity(bytes32 id, address owner, uint256 minFt, uint256 minFiat)
         external
+        nonReentrant
         onlyKeeper
         returns (uint256 ftOut, uint256 fiatOut)
     {
@@ -2473,7 +2390,12 @@ contract MetaVifi is IMetaVifi {
     /// @param owner The Guarantor being paid.
     /// @return ftOut The FT paid, WAD.
     /// @return fiatOut The rwaFiat paid.
-    function claimBook(bytes32 id, address owner) external onlyKeeper returns (uint256 ftOut, uint256 fiatOut) {
+    function claimBook(bytes32 id, address owner)
+        external
+        nonReentrant
+        onlyKeeper
+        returns (uint256 ftOut, uint256 fiatOut)
+    {
         return GuarantorLib.claimBook(currencies, id, owner);
     }
 
@@ -2518,6 +2440,7 @@ contract MetaVifi is IMetaVifi {
     /// @return vaultTake The dollars the Vault's share collapsed to the float on `Closed`, else zero.
     function enforceTermination(bytes32 id)
         external
+        nonReentrant
         notTerminated(id)
         whenNotPaused(id)
         onlyKeeper
@@ -2664,8 +2587,9 @@ contract MetaVifi is IMetaVifi {
     /// @dev KNOWN MANIPULATION SURFACE, RECORDED RATHER THAN FIXED, AND THE SWAP WIDENED IT.
     /// Both halves of the second guard read `residualDepth` and `rho` off LIVE vpAMM reserves —
     /// `liquidCapacity(id)` through its own body, `realizationShare(id)` through that and through
-    /// `liquidCapacityTotal()`. Anyone can still move `X_R` through the router's swaps in an
-    /// earlier lock of the transaction that calls this. That reaches ANY live
+    /// `liquidCapacityTotal()`. The vpAMM door (D108) refuses a direct swap of the vpAMM, but
+    /// anyone can still move `X_R` through `expansion` or `contraction`, which swap the vpAMM as
+    /// the core, in an earlier lock of the transaction that calls this. That reaches ANY live
     /// VFE rather than only this one: shrinking a sibling's capacity shrinks
     /// the denominator and lifts this entry's share. The door is permissionless through
     /// `VifiKeeper`, irreversible, and destroys the position. It is the surface `realizeForLoss`
@@ -2770,7 +2694,7 @@ contract MetaVifi is IMetaVifi {
     /// the senior claim.
     /// @dev THE RESERVE IS NOT STRUCTURAL, AND THE ARGUMENT THAT SAID IT WAS HAS BEEN WITHDRAWN.
     /// An earlier draft claimed `W_F > 0` at every reachable state because "nothing in this
-    /// contract burns a holder's fiat". `contraction` does, at `_burn(c, required, optR)`, and
+    /// contract burns a holder's fiat". `contraction` does, at `CoreLib.burn(c, required, optR)`, and
     /// canon says the fully-exited currency exists — "a currency whose circulating fiat falls to
     /// zero retains no `W_F`-service reserve, so P8 drains `X_R` flat" (`:406`). MEASURED
     /// (`Termination.t.sol:test_terminate_closesACurrencyWhoseCirculatingFiatIsAllButGone`): one
@@ -2849,10 +2773,10 @@ contract MetaVifi is IMetaVifi {
     /// @dev IT IS THE USER-FUNDED MINT SPECIFICALLY, and the value math has moved down into
     /// `_mintLegs` because it now has a second funder. Canon's P7 (`core-maths.md:406`) is
     /// "mint-to-parked o balanced push", and its mint leg is this one paid for out of `H_U`
-    /// instead of out of a caller's wallet — same row shape, same parked-book credits, no
-    /// `transferFrom` because the dollars are already custodied. Splitting the pull off the
-    /// arithmetic is what keeps ONE place the parked ledgers can drift from, which is the
-    /// whole reason this function was factored out of `expansion` to begin with.
+    /// instead of out of a caller's wallet: same row shape, same parked-book credits. Keeping
+    /// the arithmetic in one place is what keeps ONE place the parked ledgers can drift from.
+    /// @dev IT MOVES NO USDC. `expansion` collects the whole `Delta^in_U` through its caller's
+    /// `varqCallback` after the swap (D105); this function books it.
     /// @dev AND IT IS WHERE P1'S FEE IS CHARGED, FOR THAT SAME REASON. Canon's P1 row carries
     /// `+alpha*Delta^in_U*gamma` and `+beta*Delta^in_U*gamma` (`core-maths.md:597`, terms at
     /// `:303`) while P7's row carries `0` in both fee columns (`:603`) — so the fee belongs to
@@ -2861,8 +2785,8 @@ contract MetaVifi is IMetaVifi {
     /// gives them no row for.
     /// @dev THE FEE IS ON THE GROSS INPUT AND ONLY THE NET REACHES THE MINT. Canon's terms are
     /// `Delta_U = Delta^in_U(1-gamma)` with the buckets taking `alpha`/`beta` of
-    /// `Delta^in_U*gamma` (`:303`), so `usdcIn` here is `Delta^in_U`: the whole of it is pulled
-    /// off the caller and the whole of it is booked, but across three ledgers rather than one.
+    /// `Delta^in_U*gamma` (`:303`), so `usdcIn` here is `Delta^in_U`: the whole of it is paid
+    /// by the caller and the whole of it is booked, but across three ledgers rather than one.
     /// Charging on the net instead would collect `gamma/(1+gamma)` of the entry and quietly
     /// under-price every trade.
     /// @dev PROPOSITION 3 HOLDS TO THE UNIT BY CONSTRUCTION, NOT BY ROUNDING LUCK. Canon proves
@@ -2887,7 +2811,16 @@ contract MetaVifi is IMetaVifi {
         _accrueRent(id, betaShare, liveShares); // and the same dollars, per unit of S_G
 
         (ftOut, rtOut) = _mintLegs(c, id, usdcIn - fee); // Delta_U = Delta^in_U(1-gamma) mints
-        usdc.safeTransferFrom(msg.sender, address(this), usdcIn); // E_U' = E_U + Delta^in_U
+    }
+
+    /// @dev `VARQLib.forward` behind a frame of its own. The library call's argument encoder needs
+    /// more stack than `expansion` has left in the optimizer-off, `viaIR`-off build
+    /// `forge coverage` compiles with.
+    function _forward(bytes32 id, int256 amountSpecified)
+        private
+        returns (uint256 filled, uint256 otcFt, uint256 rest)
+    {
+        return VARQLib.forward(otcOf, rentPerShare, currencies, id, amountSpecified);
     }
 
     /// @dev Canon's `alpha`/`beta` split of one collected fee (`core-maths.md:107`,
@@ -2952,7 +2885,7 @@ contract MetaVifi is IMetaVifi {
     /// @dev The VARQ mint leg's arithmetic and effects, with no funding attached: `usdcIn`
     /// dollars of escrow mint `Delta_R = usdcIn*lambda` redemption tokens and
     /// `Delta_F = usdcIn*O_R` fiat into this currency's parked books. Two callers fund it
-    /// two ways — `_mint` pulls the dollars off `msg.sender`, `addDepth` (P7) debits them
+    /// two ways: `expansion` collects the dollars from its caller, `addDepth` (P7) debits them
     /// from `c.hU` — and neither duplicates a line of the accounting.
     /// @dev `lambda` SCALES THE R LEG AND ONLY THE R LEG. Theorem 1's P1 row reads
     /// `+Delta_U | +Delta_U*lambda | ...` (`core-maths.md:597`) and P7's `+u | +u*lambda |
@@ -2990,20 +2923,13 @@ contract MetaVifi is IMetaVifi {
     /// `c.rt.totalSupply()` — and both of those are mutated four lines down. Moving the
     /// computation under the effects would size the cap off the purse the trade had already
     /// spent.
-    /// @dev THE USDC PULL IS DELIBERATELY NOT IN HERE and the FRE-PI order is better for it,
-    /// not worse: every effect below completes before `_mint`'s external `transferFrom`
-    /// runs. The two `mint` calls in between are this contract's own tokens minted to
-    /// itself — first-party ERC20s with no transfer hook — so they reach nothing.
+    /// @dev THE USDC PAYMENT IS DELIBERATELY NOT IN HERE and the FRE-PI order is better for it:
+    /// every effect below completes before `expansion` asks its caller to pay. The two `mint`
+    /// calls are this contract's own tokens minted to itself, first-party ERC20s with no
+    /// transfer hook, so they reach nothing.
     /// @dev The implementation lives in the linked library to reduce core runtime size.
     function _mintLegs(Currency storage c, bytes32 id, uint256 usdcIn) internal returns (uint256 ftOut, uint256 rtOut) {
         return AirlockLib.mintLegs(c, id, usdcIn);
-    }
-
-    /// @dev Canon's VARQ redeem leg (`core-maths.md:347`). Body in `CoreLib.burn`, shared with
-    /// `AirlockLib`'s P8 exercise; the reasoning about which ledgers it may and may not touch is
-    /// there with it.
-    function _burn(Currency storage c, uint256 ftAmount, uint256 rtAmount) internal {
-        CoreLib.burn(c, ftAmount, rtAmount);
     }
 
     /// @dev FRE-PI's P step for every operation that moves R: canon's R-location invariant
@@ -3011,13 +2937,6 @@ contract MetaVifi is IMetaVifi {
     /// `AirlockLib`'s two depth passages -- five mutating bodies across two files, one predicate.
     function _assertRLocation(Currency storage c) internal view {
         CoreLib.assertRLocation(poolManager, c);
-    }
-
-    /// @dev The vpAMM's own reserves `(X_R, Y_F)` for a registered currency, WAD, principal only.
-    /// Body in `CoreLib.reserves`. It stays reachable from here rather than being delegatecalled
-    /// because `contraction` reads it on the hot path -- moving it measured at +3,288 gas per exit.
-    function _reserves(Currency storage c) internal view returns (uint256 xR, uint256 yF) {
-        return CoreLib.reserves(poolManager, c);
     }
 
     /// @dev Canon's P6 effect. Body in `CoreLib.deployToHeadroom`, shared with
@@ -3061,14 +2980,23 @@ contract MetaVifi is IMetaVifi {
     /// bound `M_U <= value(USDC) + value(AYC)` (`:154`) fails by exactly it.
     /// @dev The `before - aycValue()` subtraction cannot underflow: a withdrawal strictly
     /// reduces the sUSDS the venue holds, and the valuation is monotone in that balance.
+    /// @dev THE ONE VENUE-PULL BODY. `drawFloat`, `claimFiat`, `claimRent` and `contraction` (every
+    /// swap exit, D110 amended 2026-09-27) all pay through it, so the venue is drawn and its rounding
+    /// booked one way. The balance is read before the adapter slot because the swap path almost
+    /// always finds idle enough and returns on that one read.
+    /// @dev A VENUE THAT CANNOT PAY IS NAMED, NOT BUBBLED. A lending vault can be lent out and a PSM
+    /// drained, and the raw revert would reach a swapper with nothing saying the core ran out of
+    /// dollars. `VenueCannotPay` says so and carries the venue's reason.
     function _fund(uint256 amount) internal returns (uint256 friction) {
-        if (address(adapter) == address(0)) return 0;
         uint256 idle = usdc.balanceOf(address(this));
-        if (idle >= amount) return 0;
+        if (idle >= amount || address(adapter) == address(0)) return 0;
 
         uint256 need = amount - idle;
         uint256 before = aycValue();
-        adapter.withdrawExact(need, address(this));
+        try adapter.withdrawExact(need, address(this)) {}
+        catch (bytes memory reason) {
+            revert VenueCannotPay(idle, amount, reason);
+        }
         uint256 consumed = before - aycValue();
         aycMarked[address(adapter)] -= consumed;
         friction = consumed > need ? consumed - need : 0;
@@ -3266,7 +3194,7 @@ contract MetaVifi is IMetaVifi {
     /// @dev IT ADMITS ONLY THE BOUND KEEPER, for `realizeForLoss`'s reason: an escalating mark runs the
     /// raise, which unwinds depth and prices the collateral door off live reserves.
     /// `VifiKeeper.markYield` stays permissionless and opens a fresh lock for it (D114).
-    function markYield() external onlyKeeper returns (uint256 y) {
+    function markYield() external nonReentrant onlyKeeper returns (uint256 y) {
         uint256 shortfall;
         (y, aU, shortfall) = WaterfallLib.markYield(currencies, currencyIds, aycMarked, aU, usdc, adapter);
         // === AND STAGE 3 RUNS HERE, IN THE SAME TRANSACTION (#180). The library has taken what the

@@ -7,7 +7,7 @@ import {MetaVifiHarness} from "./MetaVifiHarness.sol";
 import {Addresses} from "src/utils/Addresses.sol";
 import {MetaVifi} from "src/MetaVifi.sol";
 import {ViFiFactory} from "src/ViFiFactory.sol";
-import {ViFiRouter} from "src/ViFiRouter.sol";
+import {TestSwapper} from "./TestSwapper.sol";
 import {ssAMMHook} from "src/hooks/ssAMMHook.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
@@ -45,7 +45,7 @@ import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
 contract LambdaTest is ForkFixture {
     MetaVifiHarness internal meta;
     ViFiFactory internal factory;
-    ViFiRouter internal router;
+    TestSwapper internal router;
     ssAMMHook internal hook;
     ControlledRateSource internal src;
 
@@ -93,9 +93,8 @@ contract LambdaTest is ForkFixture {
         super.setUp();
         src = new ControlledRateSource("CTL", INIT_RATE);
         meta = _deployGovernedHarness(RR_MAX);
-        router = new ViFiRouter(Addresses.POOL_MANAGER, address(meta));
+        router = new TestSwapper(Addresses.POOL_MANAGER, address(meta));
         meta.setFloatStrategy(lp);
-        meta.setRouter(address(router));
         factory = _deployFactory(meta);
         meta.setFactory(address(factory));
         _deployKeeper(meta, factory);
@@ -137,13 +136,10 @@ contract LambdaTest is ForkFixture {
         meta.pushToHub(id, GENESIS_HUB);
     }
 
-    /// @dev Drives `expansion` as the bound router would -- `Expansion.t.sol`'s helper.
+    /// @dev Drives `expansion` inside the swapper's lock: `Expansion.t.sol`'s helper.
     function _expansion(bytes32 id, uint256 usdcIn, address to) internal returns (uint256 ftOut) {
         fundUSDC(address(router), usdcIn);
-        vm.startPrank(address(router));
-        IERC20(Addresses.USDC).approve(address(meta), usdcIn);
-        ftOut = meta.expansion(id, usdcIn, to);
-        vm.stopPrank();
+        ftOut = router.expansion(id, usdcIn, to);
     }
 
     /// @dev Canon's `FR = P_R/O_R` (Definition 5, `:224`) computed OUTSIDE the contract, off

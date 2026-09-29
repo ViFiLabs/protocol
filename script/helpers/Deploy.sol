@@ -21,6 +21,7 @@ import {AirlockLib} from "src/lib/AirlockLib.sol";
 import {GuarantorLib} from "src/lib/GuarantorLib.sol";
 import {OtcLib} from "src/lib/OtcLib.sol";
 import {TerminationLib} from "src/lib/TerminationLib.sol";
+import {VARQLib} from "src/lib/VARQLib.sol";
 import {WaterfallLib} from "src/lib/WaterfallLib.sol";
 import {IERC20Metadata} from "@openzeppelin/contracts/token/ERC20/extensions/IERC20Metadata.sol";
 import {IPoolManager} from "v4-core/src/interfaces/IPoolManager.sol";
@@ -107,8 +108,8 @@ library Deploy {
     /// keystore account" from a permanent, unrecoverable misdeployment into a refusal before the
     /// first transaction.
     /// @dev THE KEY IS NAMED FOR HISTORY, NOT FOR THE ROLE. The numbered scripts check this same
-    /// key against doors held by different roles — `setRouter` is the Admin's, `setAdapter` and
-    /// `createCurrency` the Curator's — and they work only while one address holds all of them.
+    /// key against doors held by different roles — `setAdapter` and `createCurrency` are the
+    /// Curator's — and they work only while one address holds all of them.
     function resolveOwner(string memory toml) internal pure returns (address owner) {
         owner = toml.readAddress(".owner.address");
         require(owner != address(0), "owner");
@@ -430,7 +431,7 @@ library Deploy {
         require(network.poolManager.code.length > 0, "poolmanager");
     }
 
-    /// @notice The five delegatecalled libraries `MetaVifi`'s bytecode carries a link-time
+    /// @notice The six delegatecalled libraries `MetaVifi`'s bytecode carries a link-time
     /// address for.
     /// @dev THE ONE GUARD THAT CATCHES A SILENT MISLINK, and the reason it is worth the
     /// bytes. `foundry.toml` explains that a `libraries = [...]` pin (or a `--libraries`
@@ -454,6 +455,7 @@ library Deploy {
         require(address(TerminationLib).code.length > 0, "terminationlib");
         require(address(OtcLib).code.length > 0, "otclib");
         require(address(GuarantorLib).code.length > 0, "guarantorlib");
+        require(address(VARQLib).code.length > 0, "varqlib");
     }
 
     /// @notice The Yearn `TokenizedStrategy` singleton the float strategy delegatecalls.
@@ -484,7 +486,7 @@ library Deploy {
     /// @dev `address(SomeLibrary)` is the ONLY way to observe this. The value is patched into
     /// the caller's own creation code at link time, so taking the address here makes the
     /// consuming script carry a link reference of its own — which is exactly what forces
-    /// forge to place all five even on a run that only prints them. Wrapped as functions so
+    /// forge to place all six even on a run that only prints them. Wrapped as functions so
     /// a script never has to import the libraries it does not otherwise touch.
     function airlockLib() internal pure returns (address) {
         return address(AirlockLib);
@@ -504,6 +506,10 @@ library Deploy {
 
     function guarantorLib() internal pure returns (address) {
         return address(GuarantorLib);
+    }
+
+    function varqLib() internal pure returns (address) {
+        return address(VARQLib);
     }
 
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
@@ -733,7 +739,8 @@ library Deploy {
     /*                          ViFiRouter                        */
     /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
 
-    /// @notice The permissionless entry layer, bound to `meta`.
+    /// @notice The user round trip over `meta`'s permissionless doors (D105). Scaffolding until
+    /// part 5 of the #214 stack replaces it with the VARQ pool.
     /// @dev THE CORE SUPPLIES THE POOLMANAGER, NOT THIS RECIPE. It is what the router unlocks,
     /// and `MetaVifi`'s own immutable holds the same address, so reading it here is the one
     /// source of truth rather than a second chain-resolved view that could disagree.
@@ -742,21 +749,6 @@ library Deploy {
     /// seam, where the argument is free.
     function router(MetaVifi meta) internal returns (ViFiRouter) {
         return new ViFiRouter(address(meta.poolManager()), address(meta));
-    }
-
-    /// @notice Binds the router to the core, one-shot and permanently.
-    /// @dev A SEPARATE FUNCTION FROM `router` FOR `bindFactory`'S REASON: a second transaction
-    /// that must be in the same broadcast, because `setRouter` is Admin-gated and one-shot. A run that
-    /// deploys the router and stops has left the core unable to mint or exit, since
-    /// `expansion` and `contraction` are `onlyRouter`.
-    /// @dev NO PER-CURRENCY WIRING FOLLOWS IT, which is a property of the core rather than of
-    /// this recipe: `expansion` and `contraction` approve the router per call
-    /// (`src/MetaVifi.sol:1056`, `:1181`), so a currency created before the router existed works
-    /// the moment this binding lands.
-    /// @dev No readback of `meta.router()`: `setRouter` reverts `RouterAlreadySet` on a second
-    /// call and `ZeroRouter` on the empty one, so a successful call has already proven the write.
-    function bindRouter(MetaVifi meta, ViFiRouter router_) internal {
-        meta.setRouter(address(router_));
     }
 
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/

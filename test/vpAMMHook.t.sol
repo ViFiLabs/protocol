@@ -3,11 +3,11 @@ pragma solidity 0.8.30;
 
 import {ForkFixture} from "./ForkFixture.sol";
 import {OutsiderSwapper} from "./OutsiderSwapper.sol";
+import {TestSwapper} from "./TestSwapper.sol";
 import {Addresses} from "src/utils/Addresses.sol";
 import {GenesisMath} from "src/math/GenesisMath.sol";
 import {MetaVifi} from "src/MetaVifi.sol";
 import {ViFiFactory} from "src/ViFiFactory.sol";
-import {ViFiRouter} from "src/ViFiRouter.sol";
 import {vpAMMHook} from "src/hooks/vpAMMHook.sol";
 import {Deploy} from "script/helpers/Deploy.sol";
 import {ERC4626Adapter} from "src/ayc/ERC4626Adapter.sol";
@@ -22,9 +22,8 @@ import {PoolKey} from "v4-core/src/types/PoolKey.sol";
 import {PoolId, PoolIdLibrary} from "v4-core/src/types/PoolId.sol";
 import {Currency as V4Currency} from "v4-core/src/types/Currency.sol";
 
-/// @notice The vpAMM door (D108): one `vpAMMHook` for every currency's vpAMM. Only the core (and,
-/// until part 4 of the #214 stack, its router) may swap the pool, only the core may add liquidity
-/// to it, and no one may donate to it.
+/// @notice The vpAMM door (D108): one `vpAMMHook` for every currency's vpAMM. Only the core may
+/// swap the pool or add liquidity to it, and no one may donate to it.
 contract vpAMMHookTest is ForkFixture {
     using PoolIdLibrary for PoolKey;
     using StateLibrary for IPoolManager;
@@ -41,7 +40,7 @@ contract vpAMMHookTest is ForkFixture {
 
     MetaVifi internal core;
     ViFiFactory internal factory;
-    ViFiRouter internal router;
+    TestSwapper internal swapper;
     OutsiderSwapper internal outsider;
     bytes32 internal id;
     address internal alice = makeAddr("alice");
@@ -54,8 +53,6 @@ contract vpAMMHookTest is ForkFixture {
         core.setAdapter(
             address(new ERC4626Adapter(address(core), Addresses.USDC, MAX_GAIN_BPS, Addresses.MORPHO_PRIME_USDC))
         );
-        router = new ViFiRouter(Addresses.POOL_MANAGER, address(core));
-        core.setRouter(address(router));
         factory = _deployFactory(core);
         core.setFactory(address(factory));
         _deployKeeper(core, factory);
@@ -86,6 +83,7 @@ contract vpAMMHookTest is ForkFixture {
             })
         );
 
+        swapper = new TestSwapper(Addresses.POOL_MANAGER, address(core));
         outsider = new OutsiderSwapper(IPoolManager(Addresses.POOL_MANAGER));
     }
 
@@ -357,24 +355,22 @@ contract vpAMMHookTest is ForkFixture {
     /*                          The core                          */
     /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
 
-    /// @notice Genesis added the core's depth through the door, and the router's vpAMM legs pass
-    /// it: the scaffolding exception, which part 4 of the #214 stack removes with the router's swap.
-    function test_theRouterStillSwapsThroughTheDoor() public {
+    /// @notice Genesis added the core's depth through the door, and expansion's and contraction's
+    /// vpAMM legs pass it inside a swapper's lock (D105).
+    function test_theCoreStillSwapsThroughTheDoor() public {
         PoolKey memory key = _vpammKey();
         assertGt(IPoolManager(Addresses.POOL_MANAGER).getLiquidity(key.toId()), 0, "genesis added depth");
 
+        // Both legs through the core's doors, inside the swapper's lock. The ssAMM hop of the
+        // composed route is left out: the door is not on it.
         uint160 start = _sqrtPrice(key);
-        fundUSDC(alice, 1_000e6);
-        vm.startPrank(alice);
-        IERC20(Addresses.USDC).approve(address(router), 1_000e6);
-        uint256 fiatOut = router.usdcToFiat(id, 1_000e6, 0, alice);
-        assertGt(fiatOut, 0, "expansion's vpAMM leg passed the door");
+        fundUSDC(address(swapper), 1_000e6);
+        uint256 ftHeld = swapper.expansion(id, 1_000e6, address(swapper));
+        assertGt(ftHeld, 0, "expansion's vpAMM leg passed the door");
         uint160 afterExpansion = _sqrtPrice(key);
         assertTrue(afterExpansion != start, "and moved the vpAMM");
 
-        IERC20(Addresses.CNGN).approve(address(router), fiatOut);
-        uint256 usdcOut = router.fiatToUsdc(id, fiatOut, 0, alice);
-        vm.stopPrank();
+        uint256 usdcOut = swapper.contraction(id, ftHeld, alice);
         assertGt(usdcOut, 0, "contraction's vpAMM leg passed the door");
         assertTrue(_sqrtPrice(key) != afterExpansion, "and moved the vpAMM");
     }

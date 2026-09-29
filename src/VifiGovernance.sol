@@ -241,15 +241,17 @@ contract VifiGovernance is AccessManager, IVifiGovernance {
         if (metaVifi.code.length == 0) revert TargetHasNoCode(metaVifi);
         metaVifiBound = true;
 
-        // The four one-shot pointer doors are STRUCTURAL WIRING, so they are the Admin's, not the
+        // The three one-shot pointer doors are STRUCTURAL WIRING, so they are the Admin's, not the
         // Owner's -- which leaves the Owner no door on the core at all. They stay once-only in the
         // core itself, so not even the Admin may rotate a bound pointer (#119). Mapping them to
         // `ADMIN_ROLE` equals the default; it is written anyway so the event log states it.
-        bytes4[] memory adminSelectors = new bytes4[](4);
+        // `expansion` and `contraction` are deliberately absent: they are permissionless (D105),
+        // and a selector left unmapped here would fall to `ADMIN_ROLE`, but the core never asks
+        // governance about them.
+        bytes4[] memory adminSelectors = new bytes4[](3);
         adminSelectors[0] = MetaVifi.setFloatStrategy.selector;
         adminSelectors[1] = MetaVifi.setFactory.selector;
-        adminSelectors[2] = MetaVifi.setRouter.selector;
-        adminSelectors[3] = MetaVifi.setKeeper.selector;
+        adminSelectors[2] = MetaVifi.setKeeper.selector;
         _bind(metaVifi, adminSelectors, ADMIN_ROLE);
 
         // `setAdapter` is canon's `listAdapter` (`vificore:1595`), a Curator admission.

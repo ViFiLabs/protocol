@@ -24,7 +24,7 @@ __      ___  __ _ _  __
 
 /// @notice The one contract that opens PoolManager locks for ViFi's non-swap work: genesis,
 /// depth, realization and termination. Each entry opens one lock and makes one call inside it,
-/// so MetaVifi and the hooks never unlock (D104). Swaps are opened by the router.
+/// so MetaVifi and the hooks never unlock (D104). Swaps are opened by the swapper's own router.
 /// @dev IT HOLDS NO FUNDS AND NO STATE. The core settles its own PoolManager deltas inside the
 /// lock this contract opens, so nothing passes through here but calldata and return values. The
 /// Guarantor deposits move their legs straight from the depositor to the core with
