@@ -17,13 +17,13 @@ import {ScriptUtils} from "script/helpers/ScriptUtils.sol";
 /// balances to the deployer: USDC so the float can be funded at the mainnet-sized provision,
 /// and cNGN so the Issuer leg can be seeded.
 ///
-///   make deploy-mocks-simulate CHAIN_ID=84532 CURRENCY=ngn
-///   make deploy-mocks          CHAIN_ID=84532 CURRENCY=ngn
+///   make prepare-sepolia-mocks-simulate CHAIN_ID=84532 CURRENCY=ngn
+///   make prepare-sepolia-mocks          CHAIN_ID=84532 CURRENCY=ngn
 ///
 /// then pass the printed USDC and vault to `deploy-vifi` (`USDC=`, `VAULT=`), and record the fiat
 /// as `rwa` in that currency file's `[currency.<chainId>]` table, which `approve-issuer` and
-/// `prepare-currency` read.
-contract DeploySepoliaMocks is ScriptUtils {
+/// `propose-currency-admission` read.
+contract PrepareSepoliaMocks is ScriptUtils {
     struct Deployment {
         MockUSDC usdc;
         MockFiat fiat;
@@ -77,7 +77,7 @@ contract DeploySepoliaMocks is ScriptUtils {
         console.log("  make deploy-vifi CHAIN_ID=84532 USDC=%s VAULT=%s", address(usdc), address(vault));
         console.log("  %s [currency.%s]:", currencyConfigPath, block.chainid);
         console.log("    rwa    = \"%s\"", address(fiat));
-        console.log("  then fund-float, approve-issuer and prepare-currency per currency (script/README.md)");
+        console.log("  then fund-float, approve-issuer, deploy-currency-hooks and propose-currency-admission");
 
         _writeRunReport(address(usdc), address(fiat), address(vault));
 
