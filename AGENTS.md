@@ -133,13 +133,15 @@ Separate every logical section with a decorative 3-line Unicode "cosmic" banner,
 
 ### 7. Script / deployment conventions (`script/`)
 
-Layout - three subfolders, load-bearing `.s.sol` vs `.sol` distinction:
+Layout - actor folders, with a load-bearing `.s.sol` vs `.sol` distinction:
 
 | Folder | Purpose | Suffix |
 |--------|---------|--------|
-| `script/` (root) | Runnable deploy scripts with `run()` | `Deploy<Thing>.s.sol` |
+| `script/prepare/` | Testnet external assets and feeds | `Prepare<Thing>.s.sol` |
+| `script/deploy/` | Protocol and per-currency deployment scripts | `Deploy<Thing>.s.sol` |
+| `script/propose/` | Safe batch generation without a signing key or broadcast | `Propose<Thing>.s.sol` |
 | `script/helpers/` | Reusable wrappers imported by scripts (never run directly) | `<Thing>.sol` (no `.s`) |
-| `script/interactions/` | On-chain interaction scripts | `<Thing>Interactions.s.sol` |
+| `script/interactions/` | LP and Issuer on-chain interactions | `<Thing>.s.sol` |
 | `output/` (gitignored) | Disposable run reports written by deploy scripts | `*.json` |
 
 **Deploy scripts are thin, untested shells.** All deploy logic (config resolution, deployment, post-deploy verification) lives in the shared `script/helpers/Deploy.sol` library the test suite exercises directly; the `.s.sol` script only adds broadcast, logging, and the run report. Tests never execute a script entry point, so scripts need no execution-context introspection (`vm.isContext`) - same factoring as aave-v4 (`src/deployments/` orchestration) and uniswap v4-periphery (`test/shared/Deploy.sol` helpers).
@@ -350,7 +352,7 @@ Layout - three subfolders, load-bearing `.s.sol` vs `.sol` distinction:
 - **Deploy only from a release tag.** release-please tags the merge commit of its release PR on `main` as `vX.Y.Z`; that commit is the only thing an official deployment runs. Never the release-please branch (untagged, and not the shipped code), never an untagged `main` commit, a feature branch or an arbitrary hash.
 - **Everything a deploy reads is in the tag.** `config.toml`, `config/*.config.toml`, and any testnet mock addresses they name are committed before the release is cut. A deploy that needs a config edit needs a new release, not an edit on the deploy branch.
 - **The record comes after the tag, on a branch cut from it.** `git switch -c deploy/vX.Y.Z-<chainId> vX.Y.Z`, then `git submodule update --init --recursive` and a clean tree; run the deploy (`script/README.md`); commit `broadcast/<Script>.s.sol/<chainId>/run-latest.json` and `deployments/<chainId>.md` as `chore: record vX.Y.Z deployment on <chainId>`; open a PR into `main` and merge it (not squash), so the record's parent is the tag. The record cannot live in the tagged commit itself: the addresses do not exist until the tagged code is deployed. forge writes the commit hash into every `run-latest.json`, which ties the record back to the tag.
-- **Any key deploys; governance is Safes.** Genesis seats the deploy key in every role, wires the protocol once, and sweeps every role to `[governance.<chainId>]` in the same broadcast, after which the deploy key holds nothing. Currency admission is a Curator Safe batch (Safe Transaction Builder JSON written to `output/safe/<chainId>/`), recorded by its Safe transaction hash in `deployments/<chainId>.md`.
+- **Any key deploys; governance is Safes.** Genesis seats the deploy key in every role, wires the protocol once, and sweeps every role to `[governance.<chainId>]` in the same broadcast, after which the deploy key holds nothing. The deploy key cannot be the Curator, Allocator, or Guardian holder. Currency admission is a Curator Safe batch (Safe Transaction Builder JSON written to `output/safe/<chainId>/`), recorded by its Safe and on-chain transaction hashes in `deployments/<chainId>.md`. A delayed Curator schedules and later executes from the same Safe.
 - **Use the `deploy-release` skill** (`/deploy-release`; agents load `.claude/skills/deploy-release/SKILL.md`) for the whole flow.
 
 ## Resources · Technical Docs · Specs
