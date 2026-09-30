@@ -408,6 +408,71 @@ contract AycTest is ForkFixture {
         assertGt(_idle(), 0, "because the core still held idle dollars to pay from");
     }
 
+    /*  collecting the manager purse (#240)  */
+
+    function _accruePurse(uint256 fee) internal {
+        vm.prank(lp);
+        meta.accrueManagerFee(fee);
+    }
+
+    /// @dev Paid out of idle USDC, the withdrawal moves `T_U` and the balance and nothing else.
+    function test_collectPurse_paysTheRecipientAndDebitsOnlyThePurse() public {
+        bytes32 id = _createNgn();
+        _accruePurse(1_000e6);
+        address treasury = makeAddr("treasury");
+        uint256 aUBefore = meta.aU();
+        uint256 reservedBefore = meta.aResU();
+
+        meta.collectPurse(treasury, 400e6);
+
+        assertEq(IERC20(Addresses.USDC).balanceOf(treasury), 400e6, "the recipient was paid");
+        assertEq(meta.tU(), 600e6, "the purse fell by exactly the payment");
+        assertEq(meta.aU(), aUBefore, "the float did not move");
+        assertEq(meta.aResU(), reservedBefore, "the reservation did not move");
+        assertLe(BackingBound.mU(meta, _ids(id)), BackingBound.valueAum(meta), "M_U <= value(AUM)");
+    }
+
+    /// @dev With every dollar in the venue, the purse pays through `_makeDeliverable`, and the
+    /// venue's rounding comes off the purse rather than off the float the LPs own.
+    function test_collectPurse_pullsFromTheVenueAndThePurseBearsTheFriction() public {
+        bytes32 id = _createNgn();
+        _accruePurse(1_000e6);
+        meta.deployIdle(_idle());
+        uint256 aUBefore = meta.aU();
+        address treasury = makeAddr("treasury");
+
+        meta.collectPurse(treasury, 500e6);
+
+        uint256 friction = 500e6 - meta.tU();
+        assertEq(IERC20(Addresses.USDC).balanceOf(treasury), 500e6, "the recipient was paid in full");
+        assertEq(meta.aU(), aUBefore, "the float bore none of the venue's friction");
+        assertLe(friction, 1, "the purse bore the venue's rounding, a raw unit at most");
+        assertLe(BackingBound.mU(meta, _ids(id)), BackingBound.valueAum(meta), "M_U <= value(AUM)");
+    }
+
+    function test_collectPurse_refusesAboveThePurse() public {
+        _createNgn();
+        _accruePurse(10e6);
+        vm.expectRevert(abi.encodeWithSelector(MetaVifi.PurseExceeded.selector, 10e6 + 1, 10e6));
+        meta.collectPurse(makeAddr("treasury"), 10e6 + 1);
+    }
+
+    function test_collectPurse_refusesANonOwner() public {
+        _createNgn();
+        _accruePurse(10e6);
+        vm.prank(lp);
+        vm.expectRevert(abi.encodeWithSelector(MetaVifi.NotAuthorized.selector, lp, MetaVifi.collectPurse.selector));
+        meta.collectPurse(lp, 1e6);
+    }
+
+    function test_collectPurse_refusesWhilePaused() public {
+        _createNgn();
+        _accruePurse(10e6);
+        meta.pause(true, bytes32(0), 1 days);
+        vm.expectRevert(abi.encodeWithSelector(MetaVifi.ProtocolPaused.selector, block.timestamp + 1 days));
+        meta.collectPurse(makeAddr("treasury"), 1e6);
+    }
+
     /// @dev The float cannot draw its very last unit while the dollars are deployed, and
     /// that is correct rather than an inconvenience: the venue's withdrawal friction has to
     /// come out of some bucket, and with the float exhausted the next one is a currency's

@@ -322,6 +322,9 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
     /// mode that matters is an address that looks plausible and holds no `canCall`.
     error GovernanceHasNoCode(address governance);
     error FeeExceedsFloat(uint256 requested, uint256 float);
+
+    /// @notice A purse withdrawal asked for more than `T_U` holds, counting the venue's friction.
+    error PurseExceeded(uint256 requested, uint256 purse);
     error VaultAlreadySet();
     error ZeroVault();
     error NotVault();
@@ -1496,6 +1499,31 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
         if (amount > free) revert FeeExceedsFloat(amount, free);
         aU -= amount;
         tU += amount;
+    }
+
+    /// @notice Pays `amount` of the manager purse `T_U` to `to`, USDC 6 dp (#240). Canon's
+    /// `collect()` for the fourth claimant `psi_U = T_U`; what the recipient does with it is
+    /// recipient-side (architecture-map G-50).
+    /// @dev THE OWNER'S, because the Owner sets the fees that fill it (#230). `VifiGovernance`
+    /// maps this selector to `OWNER_ROLE`; it is the Owner's one door on this contract.
+    /// @dev IT DEBITS `T_U` AND NOTHING ELSE, the venue's friction included. When the dollars sit
+    /// in the AYC venue, `_makeDeliverable` pulls them back and the venue keeps a raw unit or so;
+    /// `drawFloat` books that against the float because the float is what it paid out, and here
+    /// the purse is, so the purse bears it and LPs pay nothing for the manager's withdrawal. `M_U`
+    /// and `value(AUM)` then fall by the same amount, so `M_U <= value(AUM)` holds if it held.
+    /// @dev NO IMPAIRMENT CLAMP LIKE `maxDraw()`'s: canon's loss order is Vault -> Beta -> Fiat
+    /// and names no purse stage, so an unbooked loss is not the purse's to absorb.
+    function collectPurse(address to, uint256 amount) external nonReentrant onlyGovernance whenNotPausedGlobally {
+        uint256 purse = tU;
+        if (amount > purse) revert PurseExceeded(amount, purse);
+        tU = purse - amount;
+
+        uint256 friction = _makeDeliverable(amount);
+        if (friction > tU) revert PurseExceeded(amount + friction, purse);
+        tU -= friction;
+
+        usdc.safeTransfer(to, amount);
+        emit PurseCollected(to, amount, friction);
     }
 
     /// @notice Reserve up to `ceiling` of the unreserved float against `vifiUSDC`'s fulfilled

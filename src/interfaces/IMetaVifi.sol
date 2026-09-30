@@ -177,6 +177,15 @@ interface IMetaVifi {
     event Realized(uint256 residual, uint256 realized, uint256 unmet);
 
     /**
+     * @notice The Owner paid part of the manager purse `T_U` out of the core (#240).
+     * @param  to       Recipient of the USDC.
+     * @param  amount   USDC paid to `to`, 6 dp.
+     * @param  friction USDC the AYC venue kept while the dollars were pulled back, 6 dp; also
+     *                  debited from `T_U`.
+     */
+    event PurseCollected(address indexed to, uint256 amount, uint256 friction);
+
+    /**
      * @notice Announces canon's senior claim: a holder burnt `fiat` of a terminated currency's
      *         vFiat and collected `usdcOut` at the rate the touch locked.
      * @dev    IT CARRIES THE R LEG BECAUSE THE R LEG IS WHAT KEEPS THE RATE STILL. The claim burns
