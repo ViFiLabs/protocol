@@ -190,6 +190,7 @@ contract NetworkConfigTest is Test {
         assertEq(_sepolia("config/ngn.config.toml").provision, 100_000e6, "NGN");
         assertEq(_sepolia("config/cop.config.toml").provision, 185_000e6, "COP");
         assertEq(_sepolia("config/ttd.config.toml").provision, 250_000e6, "TTD");
+        assertEq(_sepolia("config/ars.config.toml").provision, 100_000e6, "ARS");
     }
 
     /// @dev I_R is the parallel premium over the official rate: 8.3 - 6.8 TTD per USD.
@@ -199,16 +200,26 @@ contract NetworkConfigTest is Test {
         assertEq(p.premium, 8.3e18 - 6.8e18, "I_R = parallel - O_R");
     }
 
-    /// @dev cNGN matches the real Base token's 6 dp; the two currencies with no real token yet are 18.
+    /// @dev I_R is the parallel premium over the official rate: 1,600 - 1,540 ARS per USD.
+    function test_resolveCurrency_arsPremiumIsParallelMinusOfficial() public view {
+        ViFiFactory.CurrencyParams memory p = _sepolia("config/ars.config.toml");
+        assertEq(p.currencyName, "ARS", "name");
+        assertEq(p.premium, 1_600e18 - 1_540e18, "I_R = parallel - O_R");
+    }
+
+    /// @dev cNGN matches the real Base token's 6 dp; the currencies with no real token yet are 18.
     function test_resolveRwaFiatMeta_decimalsPerCurrency() public view {
         (,, uint8 ngn) = Deploy.resolveRwaFiatMeta(vm.readFile("config/ngn.config.toml"));
         (string memory copName,, uint8 cop) = Deploy.resolveRwaFiatMeta(vm.readFile("config/cop.config.toml"));
         (string memory ttdName,, uint8 ttd) = Deploy.resolveRwaFiatMeta(vm.readFile("config/ttd.config.toml"));
+        (string memory arsName,, uint8 ars) = Deploy.resolveRwaFiatMeta(vm.readFile("config/ars.config.toml"));
         assertEq(ngn, 6, "cNGN");
         assertEq(cop, 18, "cCOP");
         assertEq(ttd, 18, "cTTD");
         assertEq(copName, "cCOP", "cCOP name");
         assertEq(ttdName, "cTTD", "cTTD name");
+        assertEq(ars, 18, "cARS");
+        assertEq(arsName, "cARS", "cARS name");
     }
 
     function _sepolia(string memory path) internal view returns (ViFiFactory.CurrencyParams memory) {

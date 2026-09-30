@@ -30,7 +30,7 @@ contract CurrencyAdmissionTest is Test {
     address internal curator = makeAddr("curator safe");
     /// @dev The Owner seat must hold code; a stand-in contract, kept to grant a delayed Curator.
     address internal ownerHolder;
-    uint256 internal constant FLOAT = 535_000e6;
+    uint256 internal constant FLOAT = 635_000e6;
 
     MockUSDC internal usdc;
     Deploy.Genesis internal g;
@@ -112,11 +112,12 @@ contract CurrencyAdmissionTest is Test {
         id = keccak256(bytes(p.currencyName));
     }
 
-    /// @dev Review focus 2: a 6-dp and two 18-dp rwaFiat legs, each approved for exactly what
+    /// @dev Review focus 2: a 6-dp and three 18-dp rwaFiat legs, each approved for exactly what
     /// genesis pulls, and together drawing the whole float.
-    function test_admission_admitsAllThreeCurrencies() public {
-        string[3] memory files = ["config/ngn.config.toml", "config/cop.config.toml", "config/ttd.config.toml"];
-        uint256[3] memory runbook = [uint256(13_954_500e6), 64_219_050e18, 207_500e18];
+    function test_admission_admitsAllFourCurrencies() public {
+        string[4] memory files =
+            ["config/ngn.config.toml", "config/cop.config.toml", "config/ttd.config.toml", "config/ars.config.toml"];
+        uint256[4] memory runbook = [uint256(13_954_500e6), 64_219_050e18, 207_500e18, 16_000_000e18];
         uint256 drawn;
         for (uint256 i = 0; i < files.length; i++) {
             (bytes32 id, uint256 approved) = _admit(files[i]);
@@ -126,7 +127,7 @@ contract CurrencyAdmissionTest is Test {
             assertGt(g.metaVifi.navLP(id), 0, "vpAMM position held by the core");
             drawn += g.metaVifi.currency(id).provision;
         }
-        assertEq(drawn, FLOAT, "100k + 185k + 250k");
+        assertEq(drawn, FLOAT, "100k + 185k + 250k + 100k");
     }
 
     /// @dev Review focus 1: a second prepare after hooks already exist mines past them.
