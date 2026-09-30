@@ -192,7 +192,8 @@ defend_cap_bps = 2_500
 [core]
 rr_max = "1500000000000000000"
 
-# The AYC venue's admission parameters, read by script/02_EnrollAYC.s.sol.
+# The AYC venue's admission parameters, read by script/DeployVifi.s.sol, which
+# deploys the adapter and binds it in genesis.
 #
 # max_gain_bps is BaseAYCAdapter's plausibility ceiling on a venue's reported
 # gain over its cost basis: valuationInUSDC clamps at principal * (1 +
