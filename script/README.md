@@ -61,10 +61,10 @@ The other four roles are Safes too (`config.toml`); genesis needs none of their 
 | 1 | Genesis | deployer | `deploy-vifi USDC= VAULT=` | libraries, `VifiGovernance`, `MetaVifi`, vpAMM door, `ViFiFactory`, `VifiKeeper`, `vifiUSDC`, `ERC4626Adapter` (bound), `OracleGate` + `OracleZk` (Curator doors mapped); every role on its Safe |
 | 2 | Fund the float | any LP | `fund-float STRATEGY= FLOAT_AMOUNT=` | USDC in `A_U` for every provision |
 | 3 | The Issuer's approval, per currency | Issuer | `approve-issuer KEEPER= CURRENCY=` | an exact allowance to `VifiKeeper` |
-| 4 | Hooks and the Curator batch, per currency | deployer | `prepare-currency KEEPER= ORACLE_GATE= CURRENCY=` | the ssAMM and VARQ hooks; `output/safe/<chainId>/<currency>.curator.json` |
+| 4 | Hooks and the Curator batch, per currency | deployer | `prepare-currency KEEPER= ORACLE_GATE= CURRENCY=` | the ssAMM and VARQ hooks; `output/safe/<chainId>/<currency>-register-bind-create.curator.json` |
 | 5 | Admission, per currency | Curator Safe | Safe{Wallet} → Transaction Builder | the currency: gate registration, proof request, FT, RT, three pools, genesis shares |
 | 6 | The read lens | anyone | `deploy-lens CORE=` | `ViFiLens` |
-| — | Rebind a proof request | Curator Safe | `bind-proof-request ORACLE_GATE= CURRENCY=` | `output/safe/<chainId>/<currency>.proof-request.curator.json` |
+| — | Rebind a proof request | Curator Safe | `bind-proof-request ORACLE_GATE= CURRENCY=` | `output/safe/<chainId>/<currency>-rebind-proof-request.curator.json` |
 
 The shipped currencies, their provisions and the Issuer's exact seed at each `genesis_rate`:
 
@@ -184,9 +184,9 @@ Issuer allowance short of the seed (run step 3); an `rwa` with no code.
 Then it deploys the currency's two hooks through the CREATE2 proxy, each at a mined salt (a v4 hook's
 permissions are its address bits): `ssAMMHook` at the file's `commitment_lock` (`tau`, D117) and
 `VARQHook` (D107). It builds the batch, simulates it as the Curator against the state the broadcast
-left, and writes `output/safe/<chainId>/<currency>.curator.json`. Import only that file: the
+left, and writes `output/safe/<chainId>/<currency>-register-bind-create.curator.json`. Import only that file: the
 simulate twin deploys nothing, so its batch names hooks that do not exist, and it writes it to
-`<currency>.curator.simulate.json` instead, never over the real one.
+`<currency>-register-bind-create.curator.simulate.json` instead, never over the real one.
 
 Re-running supersedes an unexecuted batch: the mine skips occupied addresses, so it deploys fresh
 hooks and writes a new file. Only one batch can ever execute, since the id is refused on reuse.
@@ -234,7 +234,7 @@ make bind-proof-request ORACLE_GATE=<OracleGate> CURRENCY=ngn CHAIN_ID=84532
 ```
 
 It sends nothing. It simulates `bindProofRequest` as the Curator and writes
-`output/safe/<chainId>/<currency>.proof-request.curator.json` for the Curator Safe; the new request
+`output/safe/<chainId>/<currency>-rebind-proof-request.curator.json` for the Curator Safe; the new request
 replaces the old one. Anyone holding a valid proof then publishes with `OracleZk.publishRate`, which
 calls the gate's permissionless `poke(id)`.
 

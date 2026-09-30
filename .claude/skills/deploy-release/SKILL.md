@@ -24,8 +24,8 @@ Official deployments run only from a release-please tag. The tag is the code; `b
 
 1. **Float.** `make fund-float STRATEGY=<vifiUSDC> FLOAT_AMOUNT=<sum of provisions, 6 dp>`.
 2. **Per currency, the Issuer's approval.** `make approve-issuer KEEPER=<..> CURRENCY=<c>`, signed by the file's `issuer`.
-3. **Per currency, the batch.** `make prepare-currency-simulate KEEPER=<..> ORACLE_GATE=<..> CURRENCY=<c>`, then `make prepare-currency …`. Import only `<c>.curator.json`; the simulate twin writes `<c>.curator.simulate.json`, whose hooks do not exist.
-4. **Hand off.** For each `output/safe/<id>/<c>.curator.json`, give the Curator Safe signers: the Safe address, the three calls in order (`registerCurrency`, `bindProofRequest`, `createCurrency`), the currency id `keccak256("<CODE>")`, and the Issuer's seed amount. They import it in Safe{Wallet} → Transaction Builder, check each decoded call against this list, sign, and execute.
+3. **Per currency, the batch.** `make prepare-currency-simulate KEEPER=<..> ORACLE_GATE=<..> CURRENCY=<c>`, then `make prepare-currency …`. Import only `<c>-register-bind-create.curator.json`; the simulate twin writes `<c>-register-bind-create.curator.simulate.json`, whose hooks do not exist.
+4. **Hand off.** For each `output/safe/<id>/<c>-register-bind-create.curator.json`, give the Curator Safe signers: the Safe address, the three calls in order (`registerCurrency`, `bindProofRequest`, `createCurrency`), the currency id `keccak256("<CODE>")`, and the Issuer's seed amount. They import it in Safe{Wallet} → Transaction Builder, check each decoded call against this list, sign, and execute.
 5. **Confirm and record.** `cast call <MetaVifi> "navLP(bytes32)(uint256)" <id>` is non-zero once executed. Note each Safe transaction hash.
 
 A batch that sits unexecuted can be superseded: re-running `prepare-currency` deploys fresh hooks and writes a new batch, and only one can ever execute.

@@ -414,13 +414,13 @@ approve-issuer: check-password check-sender check-rpc check-keeper
 # Prepare one currency's admission for the Curator Safe, from $(CURRENCY_CONFIG): deploy its two
 # CREATE2-mined hooks (the ssAMM at its configured tau, and the VARQ pool, D107), check the Curator,
 # the gate, the float and the Issuer's allowance, simulate the batch as the Curator, and write
-# output/safe/$(CHAIN_ID)/<currency>.curator.json: registerCurrency, bindProofRequest and
+# output/safe/$(CHAIN_ID)/<currency>-register-bind-create.curator.json: registerCurrency, bindProofRequest and
 # createCurrency in ONE Safe transaction. The currency is the CURRENCY argument, so a new currency
 # is a sibling config/<name>.config.toml, never a new script.
 #
 # Run fund-float and approve-issuer first; each missing step is refused by name before any hook is
 # deployed. The -simulate twin deploys nothing, so its batch names hooks that do not exist yet; it
-# writes <currency>.curator.simulate.json, never over the broadcast run's <currency>.curator.json.
+# writes <currency>-register-bind-create.curator.simulate.json, never over the broadcast run's <currency>-register-bind-create.curator.json.
 #   make prepare-currency CURRENCY=ttd KEEPER=0x... ORACLE_GATE=0x... CHAIN_ID=84532
 prepare-currency-simulate: check-password check-sender check-rpc check-keeper check-oracle-gate
 	@$(FORGE) script script/03_PrepareCurrency.s.sol:PrepareCurrency \
@@ -440,7 +440,7 @@ prepare-currency: check-password check-sender check-rpc check-keeper check-oracl
 # Write the Curator's rebind of $(CURRENCY_CONFIG)'s proof request (trusted_url_prefix and
 # request_parameters) as a Safe batch, for when a bank changes its API. The first binding is part of
 # the admission batch. Sends nothing, so there is no -simulate twin: it simulates the call as the
-# Curator and writes output/safe/$(CHAIN_ID)/<currency>.proof-request.curator.json to import.
+# Curator and writes output/safe/$(CHAIN_ID)/<currency>-rebind-proof-request.curator.json to import.
 #   make bind-proof-request ORACLE_GATE=0x... CURRENCY=ngn CHAIN_ID=84532
 bind-proof-request: check-password check-sender check-rpc check-oracle-gate
 	@$(FORGE) script script/interactions/BindProofRequest.s.sol:BindProofRequest \

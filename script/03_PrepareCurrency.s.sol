@@ -24,7 +24,8 @@ import {ScriptUtils} from "script/helpers/ScriptUtils.sol";
 ///
 /// The deployer broadcasts only what is permissionless: the ssAMM hook (at the file's
 /// `commitment_lock`, `tau`, D117) and the VARQ hook (D107), both through the CREATE2 proxy. The
-/// admission itself is the Curator's, relayed as `output/safe/<chainId>/<currency>.curator.json`
+/// admission itself is the Curator's, relayed as
+/// `output/safe/<chainId>/<currency>-register-bind-create.curator.json`
 /// for the Safe to import, review and execute as ONE transaction:
 ///
 /// 1. `OracleGate.registerCurrency` at the file's `genesis_rate` and guard;
@@ -68,7 +69,8 @@ import {ScriptUtils} from "script/helpers/ScriptUtils.sol";
 ///   make prepare-currency          CURRENCY=ttd KEEPER=0x... ORACLE_GATE=0x... CHAIN_ID=84532
 ///
 /// Only a broadcast run's batch is imported. The simulate twin deploys nothing, so its batch names
-/// hooks that do not exist; it is written to `<currency>.curator.simulate.json`, beside the real one
+/// hooks that do not exist; it is written to `<currency>-register-bind-create.curator.simulate.json`,
+/// beside the real one
 /// and never over it.
 contract PrepareCurrency is ScriptUtils {
     struct Context {
@@ -102,12 +104,18 @@ contract PrepareCurrency is ScriptUtils {
         // A run without `--broadcast` deployed no hooks, so its batch names addresses that hold no
         // code. It is written beside the real one, never over it: a simulate run after a broadcast
         // must not replace the batch the Safe is about to import.
+        // Named for the currency and what the batch does, so a signer reading the Safe queue sees
+        // "TTD: register, bind proof request, create" rather than a bare MultiSend.
         string memory suffix = vm.isContext(VmSafe.ForgeContext.ScriptBroadcast) ? ".curator" : ".curator.simulate";
         string memory path = _writeSafeBatch(
             c.curator,
-            string.concat(vm.toLowercase(c.params.currencyName), suffix),
-            string.concat("Admit ", c.params.currencyName),
-            "registerCurrency, bindProofRequest, createCurrency",
+            string.concat(vm.toLowercase(c.params.currencyName), "-register-bind-create", suffix),
+            string.concat(c.params.currencyName, ": register, bind proof request, create"),
+            string.concat(
+                "Curator admits ",
+                c.params.currencyName,
+                ": OracleGate.registerCurrency, OracleGate.bindProofRequest, VifiKeeper.createCurrency"
+            ),
             calls
         );
         console.log("Curator batch:    %s", path);
