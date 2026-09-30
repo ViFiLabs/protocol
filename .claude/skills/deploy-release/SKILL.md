@@ -18,6 +18,7 @@ Official deployments run only from a release-please tag. The tag is the code; `b
 
 - `make deploy-vifi-simulate CHAIN_ID=<id> USDC=<..> VAULT=<..>`, read the output, then `make deploy-vifi …`.
 - Read addresses from `broadcast/DeployVifi.s.sol/<id>/run-latest.json`, never from `output/`: `MetaVifi`, `VifiKeeper`, `MetaVifiFloatStrategy` (vifiUSDC), `OracleGate`, `VifiGovernance`.
+- **The lens, straight away.** `make deploy-lens-simulate CORE=<MetaVifi>`, then `make deploy-lens …`. It is read-only and needs no currency registered.
 - Confirm on-chain that the deploy key holds no role and each Safe holds its own (role ids: admin 0, curator 1, allocator 2, guardian 3, owner 4): `cast call <governance> "hasRole(uint64,address)(bool,uint32)" <role> <address> --rpc-url <rpc>`.
 
 ## 3. Phase 2: currencies
@@ -32,7 +33,6 @@ A batch that sits unexecuted can be superseded: re-running `prepare-currency` de
 
 ## 4. Record
 
-- `make deploy-lens CORE=<MetaVifi>` if the lens ships in this release.
 - Update `deployments/<id>.md`: addresses, currency ids, Safe transaction hashes.
 - Commit only `broadcast/**/<id>/run-latest.json` and `deployments/<id>.md`: `chore: record vX.Y.Z deployment on <id>`.
 - Open the PR with the `create-pr` skill, base `main`. It is merged, not squashed, so the record's parent is the tag.

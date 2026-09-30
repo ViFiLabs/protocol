@@ -60,7 +60,7 @@ VIFI_SENDER ?= $(if $(PASSWORD),$(shell $(CAST) wallet address $(VIFI_ACCOUNT_FL
 USDC ?= 0x0000000000000000000000000000000000000000
 VAULT ?= 0x0000000000000000000000000000000000000000
 
-# The currency every step 0 / 0b / 5 recipe acts on: a NAME, not a path. `CURRENCY=cop` reads
+# The currency every mock, approve-issuer and prepare-currency recipe acts on: a NAME, not a path. `CURRENCY=cop` reads
 # `config/cop.config.toml`, `CURRENCY=ngn` (the default) reads `config/ngn.config.toml`. The file
 # carries everything the recipe needs, from the fiat metadata to the opening rate, so no other
 # knob is required.
@@ -70,7 +70,7 @@ CURRENCY_CONFIG = config/$(CURRENCY).config.toml
 # OracleGate (it deploys the chain's OracleZk) and is required for every currency.
 ORACLE_GATE ?= 0x0000000000000000000000000000000000000000
 
-# Step 2's inputs: the float strategy (`vifiUSDC`) from this chain's committed deploy record, and
+# Step 3's inputs: the float strategy (`vifiUSDC`) from this chain's committed deploy record, and
 # the deposit size as a raw 6-dp integer, 100,000 USDC by default, which is the NGN currency's
 # whole provision.
 STRATEGY ?= 0x0000000000000000000000000000000000000000
@@ -292,7 +292,7 @@ deploy-vifi: check-password check-sender check-rpc
 		--rpc-url $(RPC_URL) --chain-id $(CHAIN_ID) \
 		--broadcast
 
-# Step 2: fund the float, the whole door into A_U. Two `cast send`s, because the ERC-4626 deposit
+# Step 3: fund the float, the whole door into A_U. Two `cast send`s, because the ERC-4626 deposit
 # moves the asset with `transferFrom`: an approve for the strategy, then `deposit(assets, receiver)`.
 # The asset is read off the strategy (`asset()`), so the approve cannot target another token, and
 # the shares go to the signing account, which must hold the USDC. `FLOAT_AMOUNT` is raw 6 dp.
@@ -360,7 +360,8 @@ check-strategy:
 	@test "$(STRATEGY)" != "0x0000000000000000000000000000000000000000" || { echo "error: STRATEGY unset - pass STRATEGY=<MetaVifiFloatStrategy address> (this chain's record: broadcast/DeployVifi.s.sol/$(CHAIN_ID)/run-latest.json)"; exit 1; }
 	@test -n "$(FLOAT_ASSET)" || { echo "error: no asset() at STRATEGY=$(STRATEGY) on chain $(CHAIN_ID) - wrong address, or no code there"; exit 1; }
 
-# Step 7: the read lens, bound to the live core. No core-side binding and no
+# Step 2, straight after genesis: the read lens, bound to the live core. It needs no currency to
+# exist, since every getter reads the core live. No core-side binding and no
 # owner gate: the lens is unprivileged, stateless and replaceable, so any key
 # may deploy it and a redeploy supersedes it. The one free input is CORE,
 # which the script refuses (codeless) before the broadcast.
