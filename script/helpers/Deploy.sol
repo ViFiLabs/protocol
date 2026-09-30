@@ -1174,4 +1174,17 @@ library Deploy {
         calls[2] =
             SafeBatch.Call({to: address(keeper_), value: 0, data: abi.encodeCall(VifiKeeper.createCurrency, (p))});
     }
+
+    /// @notice The Curator's rebind of a registered currency's proof request, for when its source
+    /// changes its API. A later bind replaces the earlier one (`IOracleGate.bindProofRequest`).
+    function proofRequestCall(OracleGate gate, bytes32 currencyId, DataTypes.RateProofRequestParams memory request)
+        internal
+        pure
+        returns (SafeBatch.Call[] memory calls)
+    {
+        calls = new SafeBatch.Call[](1);
+        calls[0] = SafeBatch.Call({
+            to: address(gate), value: 0, data: abi.encodeCall(IOracleGate.bindProofRequest, (currencyId, request))
+        });
+    }
 }

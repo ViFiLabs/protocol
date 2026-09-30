@@ -104,7 +104,7 @@ FORGE_SCRIPT_TARGETS = deploy-mocks deploy-mocks-simulate \
 	deploy-lens deploy-lens-simulate \
 	prepare-currency prepare-currency-simulate \
 	approve-issuer approve-issuer-simulate \
-	bind-proof-request bind-proof-request-simulate
+	bind-proof-request
 $(FORGE_SCRIPT_TARGETS): compile
 
 # Flags shared by every `forge script` invocation. Keystore account auth, never
@@ -435,19 +435,15 @@ prepare-currency: check-password check-sender check-rpc check-keeper check-oracl
 		--rpc-url $(RPC_URL) --chain-id $(CHAIN_ID) \
 		--broadcast
 
-.PHONY: bind-proof-request bind-proof-request-simulate
+.PHONY: bind-proof-request
 
-# The Curator binds or replaces $(CURRENCY_CONFIG)'s trusted_url_prefix and request_parameters.
-# Later prints must carry a zk proof of that exact request. Run it again when a bank changes its API.
+# Write the Curator's rebind of $(CURRENCY_CONFIG)'s proof request (trusted_url_prefix and
+# request_parameters) as a Safe batch, for when a bank changes its API. The first binding is part of
+# the admission batch. Sends nothing, so there is no -simulate twin: it simulates the call as the
+# Curator and writes output/safe/$(CHAIN_ID)/<currency>.proof-request.curator.json to import.
 #   make bind-proof-request ORACLE_GATE=0x... CURRENCY=ngn CHAIN_ID=84532
-bind-proof-request-simulate: check-password check-sender check-rpc check-oracle-gate
-	@$(FORGE) script script/interactions/BindProofRequest.s.sol:BindProofRequest \
-		$(FORGE_SCRIPT_FLAGS) --sig "run(address,string)" \
-		$(ORACLE_GATE) $(CURRENCY_CONFIG) \
-		--rpc-url $(RPC_URL) --chain-id $(CHAIN_ID)
-
 bind-proof-request: check-password check-sender check-rpc check-oracle-gate
 	@$(FORGE) script script/interactions/BindProofRequest.s.sol:BindProofRequest \
 		$(FORGE_SCRIPT_FLAGS) --sig "run(address,string)" \
 		$(ORACLE_GATE) $(CURRENCY_CONFIG) \
-		--rpc-url $(RPC_URL) --chain-id $(CHAIN_ID) --broadcast
+		--rpc-url $(RPC_URL) --chain-id $(CHAIN_ID)

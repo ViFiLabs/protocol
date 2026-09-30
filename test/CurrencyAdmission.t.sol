@@ -155,4 +155,18 @@ contract CurrencyAdmissionTest is Test {
         vm.expectRevert(bytes("not curator"));
         w.checkCuratorImmediate(g.governance, makeAddr("stranger"));
     }
+
+    /// @dev A source changed its API: the Curator's one-call rebind replaces the bound request on a
+    /// currency the admission batch already bound.
+    function test_proofRequestCall_rebindsARegisteredCurrency() public {
+        (bytes32 id,) = _admit("config/ngn.config.toml");
+        (, DataTypes.RateProofRequestParams memory request) =
+            Deploy.resolveProofRequest(vm.readFile("config/ngn.config.toml"));
+        SafeBatch.Call[] memory calls = Deploy.proofRequestCall(g.oracleGate, id, request);
+        assertEq(calls.length, 1, "one call");
+        vm.prank(curator);
+        (bool ok,) = calls[0].to.call(calls[0].data);
+        assertTrue(ok, "rebind succeeds as the Curator");
+        assertTrue(g.oracleGate.isBound(id), "still bound");
+    }
 }
