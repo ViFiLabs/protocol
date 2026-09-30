@@ -259,11 +259,12 @@ deploy-mocks: check-password check-sender check-rpc
 		--rpc-url $(RPC_URL) --chain-id $(CHAIN_ID) \
 		--broadcast
 
-# Deploy the ViFi genesis set to $(CHAIN_ID), default Base Sepolia: the six
-# delegatecalled libraries, MetaVifi, the mined vpAMM door, the ViFiFactory bound to
-# it, VifiKeeper bound to the core by address (setKeeper), and the MetaVifiFloatStrategy (vifiUSDC) bound to it. The -simulate twin differs only
-# by omitting --broadcast; run it first. The core's escrow asset is $(USDC):
-# required where the network maps no USDC (Base Sepolia), refused where it does.
+# Deploy the ViFi genesis set to $(CHAIN_ID), default Base Sepolia, in one broadcast: the six
+# delegatecalled libraries, VifiGovernance, MetaVifi, the mined vpAMM door, the ViFiFactory, VifiKeeper
+# (setKeeper), the MetaVifiFloatStrategy (vifiUSDC), the AYC adapter (setAdapter) and the chain's
+# OracleGate (Curator doors mapped). Its last calls sweep every role to [governance.$(CHAIN_ID)].
+# The -simulate twin differs only by omitting --broadcast; run it first. USDC and VAULT are
+# required where the network maps none (Base Sepolia), refused where it does.
 #
 # NO --libraries FLAG, ON PURPOSE, ON EVERY RUN. MetaVifi's bytecode carries
 # eleven link-time placeholders (AirlockLib, WaterfallLib, TerminationLib) and
@@ -276,27 +277,24 @@ deploy-mocks: check-password check-sender check-rpc
 # key, this flag, four `forge create`s) are worse; passing --libraries with a
 # wrong address is caught by Deploy.checkLibraryLinks, not silently linked.
 #
-# The deploy must be signed by config.toml's [owner].address: MetaVifi and
-# ViFiFactory both record msg.sender as their permanent `deployer`, and the
-# script refuses ("sender") before broadcasting anything if --account resolves
-# to anyone else. The same key also becomes the float strategy's Yearn
-# management / keeper / performance-fee recipient, since BaseStrategy's
-# constructor initializes all three to its deployer.
-#   make deploy-vifi USDC=0x...         # Base Sepolia, over the mock USDC from deploy-mocks
-#   make deploy-vifi CHAIN_ID=8453      # Base mainnet, over Circle's USDC
+# ANY KEYSTORE ACCOUNT MAY SIGN. It is seated in every role for the wiring and swept out at the end,
+# so it holds nothing afterwards. Genesis refuses an Admin or Owner in [governance.$(CHAIN_ID)] that
+# holds no code. The same key becomes the float strategy's Yearn management / keeper / fee recipient,
+# which the sweep does not move (the Yearn cut is being replaced).
+#   make deploy-vifi USDC=0x... VAULT=0x...   # Base Sepolia, over the deploy-mocks MockUSDC and MockERC4626
 #
 # For a local anvil: start it forked from Base with `--chain-id 8453` and point RPC_BASE at it.
 # A default 31337 anvil is refused `UnsupportedChain`: the rented-address views resolve on
 # `block.chainid`, and 31337 says nothing about which chain was forked.
 deploy-vifi-simulate: check-password check-sender check-rpc
 	@$(FORGE) script script/DeployVifi.s.sol:DeployVifi \
-		--sig "run(address)" $(USDC) \
+		--sig "run(address,address)" $(USDC) $(VAULT) \
 		$(FORGE_SCRIPT_FLAGS) \
 		--rpc-url $(RPC_URL) --chain-id $(CHAIN_ID)
 
 deploy-vifi: check-password check-sender check-rpc
 	@$(FORGE) script script/DeployVifi.s.sol:DeployVifi \
-		--sig "run(address)" $(USDC) \
+		--sig "run(address,address)" $(USDC) $(VAULT) \
 		$(FORGE_SCRIPT_FLAGS) \
 		--rpc-url $(RPC_URL) --chain-id $(CHAIN_ID) \
 		--broadcast

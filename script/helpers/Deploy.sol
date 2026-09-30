@@ -67,6 +67,36 @@ library Deploy {
         DataTypes.OracleGuardParams guard;
     }
 
+    /// @notice Everything `genesis` needs, resolved from `config.toml` and the network before the
+    /// broadcast. Held in memory as one struct so an optimizer-off coverage build stays within
+    /// stack depth.
+    struct GenesisParams {
+        address usdc;
+        address aycVault;
+        uint256 rrMax;
+        VifiGovernance.Appointment appointment;
+        VifiGovernance.Delays delays;
+        uint32 executionWindow;
+        uint256 pauseMax;
+        uint256 defendWindow;
+        uint256 defendCapBps;
+        uint256 maxGamma;
+        TerminationBounds termination;
+        uint256 maxGainBps;
+    }
+
+    /// @notice What `genesis` deployed and bound.
+    struct Genesis {
+        VifiGovernance governance;
+        MetaVifi metaVifi;
+        address door;
+        ViFiFactory factory;
+        VifiKeeper keeper;
+        MetaVifiFloatStrategy floatStrategy;
+        ERC4626Adapter adapter;
+        OracleGate oracleGate;
+    }
+
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
     /*                     Constant Variables                     */
     /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
@@ -335,7 +365,7 @@ library Deploy {
 
     /// @notice The rwaFiat amount D116's genesis seed will pull from `p.issuer`, at rate `oR`,
     /// mirroring `ViFiFactory.seedAmounts`'s formula before the currency exists for that function
-    /// to read an `id` off. Lets `03_CreateCurrency` check the Issuer's allowance of the keeper
+    /// to read an `id` off. Lets the currency scripts check the Issuer's allowance of the keeper
     /// before broadcasting the registration.
     /// @dev `wF` IS RECOMPUTED FROM `p`, NOT READ BACK, for `seedAmounts`'s own reason: it is the
     /// number `registerCurrency` is about to mint and keep, not a live re-derivation, so `oR`
@@ -550,19 +580,19 @@ library Deploy {
     /// deploy that ends before it runs leaves every gated selector at `AccessManager`'s
     /// `ADMIN_ROLE` default — a protocol where the Curator, Allocator and Guardian can do nothing
     /// at all and only the Admin functions. Split so a test can drive the halves apart.
-    /// @dev THE SIGNING KEY MUST BE `[governance].admin`. The binder is the Admin's, and it
-    /// refuses a second run. `DeployVifi` holds the broadcast to that key before anything is sent.
+    /// @dev The binder is the Admin's and refuses a second run. The deploy key passes it because
+    /// `soloAppointment` seated it as Admin; `sweepRoles` moves the seat at the end of genesis.
     function bindGovernance(VifiGovernance gov, MetaVifi meta) internal {
         gov.bindMetaVifi(address(meta));
     }
 
     /// @notice The deploy-time role table: the signing key in all five seats.
     /// @dev WHAT IT IS FOR. The binders above are the Admin's and the deploy needs them in one
-    /// broadcast, so the signing key has to hold `ADMIN_ROLE` while the script runs. Appointing
-    /// the configured holders directly makes that a coincidence -- it works only while
-    /// `[governance].admin` happens to equal `[owner].address`, which is exactly the limitation
-    /// #172 records and what `sweepRoles` below removes. Seating the deploy key everywhere makes
-    /// the binders work by construction and leaves the configured table to the sweep.
+    /// broadcast, so the signing key has to hold `ADMIN_ROLE` while the script runs, and
+    /// `setAdapter` is the Curator's. Appointing the configured holders directly would make the
+    /// deploy work only when the signer happens to be one of them (#172). Seating the deploy key
+    /// everywhere makes the binders work by construction and leaves the configured table to the
+    /// sweep.
     function soloAppointment(address deployer) internal pure returns (VifiGovernance.Appointment memory a) {
         a.admin = deployer;
         a.owner = deployer;
@@ -609,6 +639,37 @@ library Deploy {
         if (to.admin != deployer) gov.revokeRole(gov.ADMIN_ROLE(), deployer);
     }
 
+    /// @notice Phase 1 in one call, in the only order the dependencies allow: governance, core,
+    /// vpAMM door, factory, the core's role table, every one-shot pointer, the AYC venue, the oracle
+    /// gate, and last the role sweep.
+    /// @dev `deployer` is the key sending every call. `soloAppointment` seats it in all five roles,
+    /// so every binder below passes, including `setAdapter` (the Curator's door) and
+    /// `bindOracleGate` (the Admin's). `sweepRoles` then hands each role to `p.appointment` and
+    /// stands the key down. Anything bound here is bound by the deployer, once; anything after is
+    /// governance's.
+    /// @dev THE DOOR GOES THROUGH `Addresses.CREATE2_PROXY`, because forge records a salted `new` in
+    /// a broadcast as a plain CREATE from the signer (see `ssammHookViaProxy`).
+    function genesis(GenesisParams memory p, address deployer) internal returns (Genesis memory g) {
+        g.governance = governance(soloAppointment(deployer), p.delays, p.executionWindow);
+        g.metaVifi =
+            metaVifi(p.rrMax, p.usdc, address(g.governance), p.pauseMax, p.defendWindow, p.defendCapBps, p.termination);
+        address pm = address(g.metaVifi.poolManager());
+        (, uint256 doorSalt) = minevpAMMHook(Addresses.CREATE2_PROXY, pm, address(g.metaVifi), 0);
+        g.door = address(getvpAMMHookViaProxy(pm, address(g.metaVifi), bytes32(doorSalt)));
+        g.factory = factory(g.metaVifi, p.maxGamma, g.door);
+        bindGovernance(g.governance, g.metaVifi);
+        bindFactory(g.metaVifi, g.factory);
+        g.keeper = keeper(g.metaVifi, g.factory);
+        bindKeeper(g.governance, g.metaVifi, g.keeper);
+        g.floatStrategy = floatStrategy(g.metaVifi);
+        bindFloatStrategy(g.metaVifi, g.floatStrategy);
+        g.adapter = aycAdapter(g.metaVifi, p.maxGainBps, p.aycVault);
+        bindAdapter(g.metaVifi, g.adapter);
+        g.oracleGate = oracleGate(address(g.governance));
+        bindOracleGate(g.governance, address(g.oracleGate));
+        sweepRoles(g.governance, p.appointment, p.delays, deployer);
+    }
+
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
     /*                          MetaVifi                          */
     /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
@@ -625,8 +686,8 @@ library Deploy {
     /// @dev THE CALLER'S IDENTITY IS NO LONGER THE REAL ARGUMENT -- `governance` IS. Before M11
     /// `msg.sender` became the core's `deployer` and owned every privileged door forever. Now the
     /// core records `governance` and asks it, so the signing key matters only for the structural
-    /// wiring a deploy still has to send. That wiring is the Admin's, so the key must be
-    /// `[governance].admin` for `bindMetaVifi` and the one-shot binders to be callable at all.
+    /// wiring a deploy still has to send, which it can because `genesis` seats it in every role
+    /// until `sweepRoles`.
     /// @dev `governance.code.length` IS GUARDED BY THE CONSTRUCTOR, not here. `i_governance` is
     /// immutable and there is no `setAuthority` (D70), so a codeless address would produce a core
     /// whose whole privileged surface is bricked with no way back -- `GovernanceHasNoCode` is
@@ -726,14 +787,11 @@ library Deploy {
     /// @dev NO POST-DEPLOY READBACK. `metaVifi` and `asset` are constructor-set immutables and
     /// the max approval to the core is unconditional. The free input is the CHAIN, and
     /// `checkYearnSingleton` is what refuses it, one frame before the broadcast.
-    /// @dev THE YEARN ROLES ARE NOT CONFIG KEYS, and this is where that is settled.
+    /// @dev THE YEARN ROLES LAND ON THE DEPLOY KEY AND `sweepRoles` DOES NOT MOVE THEM.
     /// `BaseStrategy`'s constructor initializes management, keeper and the performance-fee
-    /// recipient to `msg.sender` in one `initialize` delegatecall — inside the broadcast,
-    /// the configured `[owner].address` — so the key that owns every one-shot binder on the
-    /// core owns the vault too. A `[float].management` key would only ever restate
-    /// `[owner].address`, and re-pointing any of the three afterwards is a management call
-    /// on the deployed strategy (`setPendingManagement`, `setKeeper`): an interaction, not a
-    /// deploy input.
+    /// recipient to `msg.sender` in one `initialize` delegatecall, which inside the broadcast is
+    /// whichever key ran genesis. Handing them to governance is deliberately out of scope: the
+    /// Yearn cut is being replaced wholesale, and this strategy with it.
     function floatStrategy(MetaVifi meta) internal returns (MetaVifiFloatStrategy) {
         return new MetaVifiFloatStrategy(meta);
     }
@@ -781,8 +839,12 @@ library Deploy {
 
     /// @notice Binds the adapter to the core as THE approved venue, one-shot and permanently.
     /// @dev `setAdapter` reverts `AdapterAlreadySet` on any second call and `ZeroAdapter` on
-    /// the empty one, so there is nothing a readback could catch. See
-    /// `script/02_EnrollAYC.s.sol` for why one venue is all this binding can ever express.
+    /// the empty one, so there is nothing a readback could catch.
+    /// @dev ONE VENUE, FOREVER. `setAdapter` takes one address and has no unset or re-point, because
+    /// the venue custodies dollars the core must be able to pay back out; re-pointing would strand
+    /// them. The accounting already keys marks by venue (`aycMarked`), so widening to several is a
+    /// `src/` change to the binding, not a deploy-script one. It is the Curator's door; `genesis`
+    /// calls it while the deploy key still holds that seat.
     function bindAdapter(MetaVifi meta, ERC4626Adapter a) internal {
         meta.setAdapter(address(a));
     }
@@ -814,7 +876,7 @@ library Deploy {
 
     /// @notice Searches for a CREATE2 salt at which `ssAMMHook(poolManager, a)` lands on an
     /// address whose bottom 14 bits are exactly `SSAMM_HOOK_FLAGS`.
-    /// @dev THE ONE SOURCE OF TRUTH FOR THE MINE, shared by `script/03_CreateCurrency.s.sol`
+    /// @dev THE ONE SOURCE OF TRUTH FOR THE MINE, shared by `script/03_PrepareCurrency.s.sol`
     /// and by `test/ForkFixture._deployHookFor`. A v4 hook's permissions ARE its address bits,
     /// so the hook exists only at a salt found by search — and since
     /// `BaseCustomAccounting` binds ONE `PoolKey` one-shot, every currency needs its own.
@@ -969,7 +1031,7 @@ library Deploy {
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
     /*                       Oracle deployment                    */
     /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
-    /// @notice The governance seed `register-oracle` admits: genesis rate and guard. No request JSON.
+    /// @notice The governance seed the admission batch registers: genesis rate and guard. No request JSON.
     function resolveZkOracle(string memory toml) internal view returns (ZkOracleParams memory p) {
         p.currencyId = _currencyId(toml);
         p.genesisRate = _tolerantUint(toml, ".zk_oracle.genesis_rate");
@@ -982,7 +1044,7 @@ library Deploy {
         });
     }
 
-    /// @notice The proof request `bind-proof-request` binds, from the currency file.
+    /// @notice The proof request the admission batch (and a later `bind-proof-request` rebind) binds, from the currency file.
     /// @dev The verifier is this chain's official Reclaim deployment; the prefix and request are the
     /// currency file's. The request is checked here, before broadcast, because `OracleZk` only
     /// stores its hash.
