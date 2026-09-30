@@ -55,7 +55,7 @@ currency_name = "NGN"
 #
 # PLACEHOLDER — the deployer's own address, so a run against a local fork works
 # out of the box. Replace it with the real Issuer before any broadcast.
-issuer = "0x217dfcc83d0a1f691f6deb4ea159f1460cecb9e6"
+issuer = "0x10e04778986DC7B7D1fbDdC649952CeA0494Ba5a"
 
 # `theta_min`, THIS currency's exit-depth floor, WAD: the rwa depth its ssAMM
 # book must keep against its circulating claim `W_F` before the promise counts as

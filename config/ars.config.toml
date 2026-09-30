@@ -16,7 +16,7 @@ currency_name = "ARS"
 
 # The Issuer, which funds the genesis rwaFiat leg and owns the genesis Guarantor shares (D116). The
 # deployer's address for now; it approves `VifiKeeper` for the exact seed with `approve-issuer`.
-issuer = "0x217dfcc83d0a1f691f6deb4ea159f1460cecb9e6"
+issuer = "0x10e04778986DC7B7D1fbDdC649952CeA0494Ba5a"
 
 # `theta_min`, this currency's exit-depth floor, WAD; `config/ngn.config.toml` documents it in
 # full. 5%, the provisional figure the suite exercises, inside `config.toml`'s `[termination]` band.
