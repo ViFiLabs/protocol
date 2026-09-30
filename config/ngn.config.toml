@@ -1,11 +1,11 @@
-# NGN — one Virtual Fiat Environment (VFE), as `script/03_CreateCurrency.s.sol` registers it.
+# NGN — one Virtual Fiat Environment (VFE), as `script/03_PrepareCurrency.s.sol` prepares its admission.
 #
 # One file per currency, covering every chain. A second currency is a sibling file
-# registered by the same `03_CreateCurrency` script, never a flag on this one.
+# prepared by the same `03_PrepareCurrency` script, never a flag on this one.
 #
 # CHAIN ID IS A KEY IN HERE. What a currency pairs against differs by chain — the
 # rwaFiat leg and the selected premium — so those live
-# in a `[currency.<chainId>]` table and `03_CreateCurrency` reads the one for
+# in a `[currency.<chainId>]` table and `03_PrepareCurrency` reads the one for
 # `block.chainid`. Everything outside those tables is the same currency everywhere.
 # A chain with no table is refused before anything deploys.
 #
@@ -23,7 +23,7 @@
 #   rateSource  the registered `OracleGate` supplied at currency creation
 #   ssammHook   the CREATE2-mined `ssAMMHook`
 #
-# ADDRESSES HERE ARE NOT CHECKSUMMED BY THE COMPILER. `03_CreateCurrency` refuses
+# ADDRESSES HERE ARE NOT CHECKSUMMED BY THE COMPILER. `03_PrepareCurrency` refuses
 # one that holds no code, which catches a typo that lands on an empty address but
 # not one that lands on another contract.
 #
@@ -82,7 +82,8 @@ theta_min = "50000000000000000"
 # ANY WIDTH UP TO 18 IS VALID. `ssAMMHook` freezes `10 ** (18 - decimals)` for the leg when the
 # pool binds and refuses above 18 (`UnsupportedDecimals`); that frozen scale is what the ssAMM
 # books forever, and the Issuer's seed leg is `W_F / 10 ** (18 - decimals)` units of this token.
-# Match the production wrapped fiat (cNGN is 6 dp), never the 18 dp the FT is minted at.
+# Match the production wrapped fiat (cNGN is 6 dp on Base: `decimals()` checked 2026-09-29), never
+# the 18 dp the FT is minted at. cCOP and cTTD are 18 because their planned tokens are.
 [currency.rwaFiat]
 name = "cNGN"
 symbol = "cNGN"
@@ -172,10 +173,11 @@ premium = "66450000000000000000"
 rwa = "0x40177725C6a68f33F483D1D702aC4aA6A9c0BFa2"
 premium = "66450000000000000000"
 
-# This currency's oracle on the chain's one OracleGate. `register-oracle` admits it at genesis_rate
-# with the guard below; no proof is needed. `bind-proof-request` binds the proof request below,
-# and from then on every new rate needs a zk proof of it; the currency cannot be created before.
-# The Curator can rebind the request if the bank changes its API, and can retune the guard.
+# This currency's oracle on the chain's one OracleGate. The Curator's admission batch
+# (`prepare-currency`) admits it at genesis_rate with the guard below, binds the proof request
+# below, and creates the currency, in one Safe transaction; no proof is needed to start. From then
+# on every new rate needs a zk proof of that exact request. The Curator can rebind the request if
+# the bank changes its API (`bind-proof-request` writes that batch), and can retune the guard.
 [zk_oracle]
 # The official rate publisher. Every proof must fetch a URL that starts with this prefix.
 # It must be https, name a host, and end with "/".

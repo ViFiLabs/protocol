@@ -1,5 +1,6 @@
-# COP - one Virtual Fiat Environment (VFE). Read by `script/03_CreateCurrency.s.sol` and the mock
-# deploys: `make create-currency CURRENCY=cop`, `make deploy-currency-mocks CURRENCY=cop`.
+# COP - one Virtual Fiat Environment (VFE). Read by `script/03_PrepareCurrency.s.sol`,
+# `ApproveIssuer` and the mock deploy: `make prepare-currency CURRENCY=cop`,
+# `make approve-issuer CURRENCY=cop`, `make deploy-currency-mocks CURRENCY=cop`.
 #
 # Same schema as `config/ngn.config.toml`, which documents every key in full; the comments here
 # cover only what differs. A `[currency.<chainId>]` table is required for every chain the
@@ -22,16 +23,16 @@ issuer = "0x217dfcc83d0a1f691f6deb4ea159f1460cecb9e6"
 theta_min = "50000000000000000"
 
 # The rwaFiat leg's ERC-20 metadata, used by the testnet mock deploy. Any width up to 18 is valid
-# (`ssAMMHook` freezes `10 ** (18 - decimals)` and refuses above); set it to cCOP's own when that
-# token is verified. 6 dp is the deployed Sepolia mock's width.
+# (`ssAMMHook` freezes `10 ** (18 - decimals)` and refuses above). 18 dp, the planned cCOP's width
+# (decided 2026-09-29); cNGN stays 6 to match the real Base token.
 [currency.rwaFiat]
 name = "cCOP"
 symbol = "cCOP"
-decimals = 6
+decimals = 18
 
 [currency.genesis]
-# `Delta^gen_U`, USDC 6 dp, drawn in full out of the float by `registerCurrency`.
-provision = 100_000_000_000
+# `Delta^gen_U`, USDC 6 dp, drawn in full out of the float by `registerCurrency`. 185,000 USDC.
+provision = 185_000_000_000
 
 # `zeta`, WAD in [0, 1); opens the reserve ratio at `RR = 1/(1-zeta)` = 2.
 buffer = "500000000000000000"
@@ -53,17 +54,20 @@ fee = 0
 fee = 0
 tick_spacing = 60
 
-# Base Sepolia: `make deploy-currency-mocks CURRENCY=cop` deploys the fiat leg.
-# The premium is 5% of the planned gate genesis rate. `GenesisMath.Infeasible` bounds
-# `I_R <= (2/3) * O_R` at zeta = 0.5.
+# Base Sepolia: `make deploy-currency-mocks CURRENCY=cop` deploys the 18-dp fiat leg.
+# PENDING: the zero address until that mock is deployed and recorded here; `approve-issuer` and
+# `prepare-currency` refuse it (no code). The 6-dp mock at 0x6EB6...9739 is retired with the old
+# registration. The premium is 5% of the planned gate genesis rate. `GenesisMath.Infeasible`
+# bounds `I_R <= (2/3) * O_R` at zeta = 0.5.
 [currency.84532]
-rwa = "0x6EB607629BB014C5E00ef620FA33f1B1347B9739"
+rwa = "0x0000000000000000000000000000000000000000"
 premium = "165300000000000000000"
 
-# This currency's oracle on the chain's one OracleGate. `register-oracle` admits it at genesis_rate
-# with the guard below; no proof is needed. `bind-proof-request` binds the proof request below,
-# and from then on every new rate needs a zk proof of it; the currency cannot be created before.
-# The Curator can rebind the request if the bank changes its API, and can retune the guard.
+# This currency's oracle on the chain's one OracleGate. The Curator's admission batch
+# (`prepare-currency`) admits it at genesis_rate with the guard below, binds the proof request
+# below, and creates the currency, in one Safe transaction; no proof is needed to start. From then
+# on every new rate needs a zk proof of that exact request. The Curator can rebind the request if
+# the bank changes its API (`bind-proof-request` writes that batch), and can retune the guard.
 [zk_oracle]
 # The official rate publisher. Every proof must fetch a URL that starts with this prefix.
 # It must be https, name a host, and end with "/".
@@ -90,6 +94,6 @@ tau_m = 86400
 tau_stale = 259200
 
 # Base mainnet: add a table once the cCOP token is verified against its
-# explorers and recorded in `src/utils/Addresses.sol`. `03_CreateCurrency` refuses this chain until then.
+# explorers and recorded in `src/utils/Addresses.sol`. `03_PrepareCurrency` refuses this chain until then.
 # [currency.8453]
 # rwa = "..."

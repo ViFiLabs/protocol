@@ -41,6 +41,10 @@ contract NetworkConfigWrapper {
     function checkGovernanceCode(VifiGovernance.Appointment memory a) external view {
         Deploy.checkGovernanceCode(a);
     }
+
+    function seedAmountAtGenesis(string memory toml, uint256 chainId) external view returns (uint256) {
+        return Deploy.seedAmountAtGenesis(toml, chainId);
+    }
 }
 
 /// @notice The per-network config, the one rule every chain-varying protocol address resolves
@@ -166,6 +170,49 @@ contract NetworkConfigTest is Test {
         string memory badToml = "[currency.ssamm]\ncommitment_lock = 3600\n";
         vm.expectRevert(bytes("commitment_lock"));
         wrapper.resolveCommitmentLock(badToml);
+    }
+
+    /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
+    /*                The three shipped currencies                */
+    /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
+
+    /// @dev The Issuer's approval the runbook quotes for NGN, W_F = 0.1 * provision * (O_R + I_R),
+    /// scaled to the live 6-dp cNGN mock's decimals. Forked because the scale is read off the token.
+    /// COP and TTD are pinned in `CurrencyAdmission.t.sol` against fresh mocks at their 18 dp.
+    function test_seedAmountAtGenesis_isTheRunbookFigureForNgn() public {
+        vm.createSelectFork(vm.envString("RPC_BASE_SEPOLIA"));
+        // The `setUp` wrapper lives on the pre-fork chain; this one lives on the fork.
+        NetworkConfigWrapper forked = new NetworkConfigWrapper();
+        assertEq(forked.seedAmountAtGenesis(currencyToml, Addresses.BASE_SEPOLIA), 13_954_500e6, "NGN");
+    }
+
+    function test_resolveCurrency_threeCurrenciesCarryTheirProvisions() public view {
+        assertEq(_sepolia("config/ngn.config.toml").provision, 100_000e6, "NGN");
+        assertEq(_sepolia("config/cop.config.toml").provision, 185_000e6, "COP");
+        assertEq(_sepolia("config/ttd.config.toml").provision, 250_000e6, "TTD");
+    }
+
+    /// @dev I_R is the parallel premium over the official rate: 8.3 - 6.8 TTD per USD.
+    function test_resolveCurrency_ttdPremiumIsParallelMinusOfficial() public view {
+        ViFiFactory.CurrencyParams memory p = _sepolia("config/ttd.config.toml");
+        assertEq(p.currencyName, "TTD", "name");
+        assertEq(p.premium, 8.3e18 - 6.8e18, "I_R = parallel - O_R");
+    }
+
+    /// @dev cNGN matches the real Base token's 6 dp; the two currencies with no real token yet are 18.
+    function test_resolveRwaFiatMeta_decimalsPerCurrency() public view {
+        (,, uint8 ngn) = Deploy.resolveRwaFiatMeta(vm.readFile("config/ngn.config.toml"));
+        (string memory copName,, uint8 cop) = Deploy.resolveRwaFiatMeta(vm.readFile("config/cop.config.toml"));
+        (string memory ttdName,, uint8 ttd) = Deploy.resolveRwaFiatMeta(vm.readFile("config/ttd.config.toml"));
+        assertEq(ngn, 6, "cNGN");
+        assertEq(cop, 18, "cCOP");
+        assertEq(ttd, 18, "cTTD");
+        assertEq(copName, "cCOP", "cCOP name");
+        assertEq(ttdName, "cTTD", "cTTD name");
+    }
+
+    function _sepolia(string memory path) internal view returns (ViFiFactory.CurrencyParams memory) {
+        return wrapper.resolveCurrency(vm.readFile(path), Addresses.BASE_SEPOLIA);
     }
 
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/

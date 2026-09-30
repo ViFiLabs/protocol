@@ -37,7 +37,7 @@ RPC_URL = $(RPC_URL_$(CHAIN_ID))
 VIFI_ACCOUNT_FLAGS = --account vifi --password "$(PASSWORD)"
 
 # The signer, under one name: the address that keystore resolves to. It is what `--sender` takes,
-# what every guard compares against, and where `fund-float` and `mint-rwa-fiat` deliver. The
+# what every guard compares against, and where `fund-float` delivers. The
 # address is read OFF THE ACCOUNT rather than configured, so it cannot drift from the key that
 # signs; `VIFI_SENDER=0x...` overrides it outright. Kept recursive and password-guarded on
 # purpose: it is expanded only when a recipe uses it, and never calls cast with an empty password,
@@ -57,12 +57,8 @@ VIFI_SENDER ?= $(if $(PASSWORD),$(shell $(CAST) wallet address $(VIFI_ACCOUNT_FL
 # a currency pairs against (rwa, oracle) is not an argument: it is keyed by chain id in
 # config/ngn.config.toml.
 #
-# RWA_FIAT is the rwaFiat leg: canon's name for the fiat the Issuer mints, against vFiat, the FT the
-# core mints at genesis. It is only the token `mint-rwa-fiat` tops up; on testnet that is
-# `00_SepoliaMocks`'s MockFiat, the `rwa` of config/ngn.config.toml's [currency.84532].
 USDC ?= 0x0000000000000000000000000000000000000000
 VAULT ?= 0x0000000000000000000000000000000000000000
-RWA_FIAT ?= 0x0000000000000000000000000000000000000000
 
 # The currency every step 0 / 0b / 5 recipe acts on: a NAME, not a path. `CURRENCY=cop` reads
 # `config/cop.config.toml`, `CURRENCY=ngn` (the default) reads `config/ngn.config.toml`. The file
@@ -85,10 +81,6 @@ FLOAT_AMOUNT ?= 100000000000
 # strategy holds no code or answers nothing, which is what `check-strategy` refuses.
 FLOAT_ASSET = $(shell $(CAST) call $(STRATEGY) "asset()(address)" --rpc-url $(RPC_URL) 2>/dev/null)
 
-# Step 4's knob: the raw rwaFiat amount `mint-rwa-fiat` tops the Issuer up by, ahead of step 5's
-# genesis seed (D116). `script/README.md` says where the exact figure comes from.
-RWA_FIAT_AMOUNT ?= 0
-
 # Minimum line coverage of src/, enforced by `coverage` locally and in CI.
 COVERAGE_MIN ?= 95
 
@@ -101,8 +93,8 @@ COVERAGE_MIN ?= 95
 .PHONY: deploy-lens deploy-lens-simulate
 .PHONY: fund-float fund-float-simulate
 .PHONY: create-currency create-currency-simulate
-.PHONY: mint-rwa-fiat
-.PHONY: check-password check-sender check-rpc check-core check-keeper check-strategy check-rwa-fiat
+.PHONY: approve-issuer approve-issuer-simulate
+.PHONY: check-password check-sender check-rpc check-core check-keeper check-strategy
 
 # Every recipe that runs `forge script` builds first, and `compile` says why. The list is the
 # scripts' targets, not a pattern, so a new script target joins it explicitly.
@@ -111,6 +103,7 @@ FORGE_SCRIPT_TARGETS = deploy-mocks deploy-mocks-simulate \
 	deploy-vifi deploy-vifi-simulate \
 	deploy-lens deploy-lens-simulate \
 	create-currency create-currency-simulate \
+	approve-issuer approve-issuer-simulate \
 	bind-proof-request bind-proof-request-simulate
 $(FORGE_SCRIPT_TARGETS): compile
 
@@ -368,10 +361,6 @@ check-strategy:
 	@test "$(STRATEGY)" != "0x0000000000000000000000000000000000000000" || { echo "error: STRATEGY unset - pass STRATEGY=<MetaVifiFloatStrategy address> (this chain's record: broadcast/DeployVifi.s.sol/$(CHAIN_ID)/run-latest.json)"; exit 1; }
 	@test -n "$(FLOAT_ASSET)" || { echo "error: no asset() at STRATEGY=$(STRATEGY) on chain $(CHAIN_ID) - wrong address, or no code there"; exit 1; }
 
-check-rwa-fiat:
-	@test "$(RWA_FIAT)" != "0x0000000000000000000000000000000000000000" || { echo "error: RWA_FIAT unset - pass RWA_FIAT=<the currency's rwaFiat leg, the mock on testnet>"; exit 1; }
-	@test "$(RWA_FIAT_AMOUNT)" != "0" || { echo "error: RWA_FIAT_AMOUNT unset - pass the raw genesis seed amount (script/README.md, step 4)"; exit 1; }
-
 # Step 7: the read lens, bound to the live core. No core-side binding and no
 # owner gate: the lens is unprivileged, stateless and replaceable, so any key
 # may deploy it and a redeploy supersedes it. The one free input is CORE,
@@ -409,6 +398,20 @@ deploy-currency-mocks: check-password check-sender check-rpc
 		--rpc-url $(RPC_URL) --chain-id $(CHAIN_ID) \
 		--broadcast
 
+# The Issuer approves VifiKeeper for exactly the genesis seed of $(CURRENCY_CONFIG), at its
+# genesis_rate, before the currency's admission batch is prepared. Signed by the file's `issuer`; on
+# a mock chain (no USDC mapped) a short balance is minted from the open-mint MockFiat first.
+#   make approve-issuer KEEPER=0x... CURRENCY=ttd CHAIN_ID=84532
+approve-issuer-simulate: check-password check-sender check-rpc check-keeper
+	@$(FORGE) script script/interactions/ApproveIssuer.s.sol:ApproveIssuer \
+		$(FORGE_SCRIPT_FLAGS) --sig "run(address,string)" $(KEEPER) $(CURRENCY_CONFIG) \
+		--rpc-url $(RPC_URL) --chain-id $(CHAIN_ID)
+
+approve-issuer: check-password check-sender check-rpc check-keeper
+	@$(FORGE) script script/interactions/ApproveIssuer.s.sol:ApproveIssuer \
+		$(FORGE_SCRIPT_FLAGS) --sig "run(address,string)" $(KEEPER) $(CURRENCY_CONFIG) \
+		--rpc-url $(RPC_URL) --chain-id $(CHAIN_ID) --broadcast
+
 # One VFE through the bound keeper, from $(CURRENCY_CONFIG): a registered OracleGate, then
 # the two CREATE2-MINED per-currency hooks -- the ssAMM at its configured tau and the VARQ pool
 # (D107); a v4 hook's permissions are its address bits, and the mine runs inside the script
@@ -440,15 +443,6 @@ create-currency: check-password check-sender check-rpc check-keeper check-oracle
 		--sig "run(address,string,address)" $(KEEPER) $(CURRENCY_CONFIG) $(ORACLE_GATE) \
 		--rpc-url $(RPC_URL) --chain-id $(CHAIN_ID) \
 		--broadcast
-
-# Step 4, TESTNET ONLY: top the Issuer's rwaFiat up from the mock's open mint. `createCurrency`
-# seeds the G-book inside its own lock (D116), pulling the value-matched rwaFiat for `W_F` from the
-# Issuer, and step 0's starter does not cover that at a mainnet-sized provision. Run it, and the
-# Issuer's exact approval of `VifiKeeper`, BEFORE step 5.
-#   make mint-rwa-fiat CHAIN_ID=84532 RWA_FIAT=0x... RWA_FIAT_AMOUNT=13893299460146
-mint-rwa-fiat: check-password check-sender check-rpc check-rwa-fiat
-	@$(CAST) send $(RWA_FIAT) "mint(address,uint256)" $(VIFI_SENDER) $(RWA_FIAT_AMOUNT) \
-		$(VIFI_ACCOUNT_FLAGS) --rpc-url $(RPC_URL)
 
 .PHONY: bind-proof-request bind-proof-request-simulate
 

@@ -385,6 +385,16 @@ library Deploy {
         rwaAmount = wF / scale;
     }
 
+    /// @notice The rwaFiat the Issuer must approve `VifiKeeper` for, at the file's `genesis_rate`.
+    /// @dev EXACT, NOT AN ESTIMATE. The Curator's admission batch registers the gate at
+    /// `genesis_rate`, binds the proof request and creates the currency in one transaction, and no
+    /// proof can publish before its request is bound, so the rate `createCurrency` reads is the
+    /// genesis rate. The scale is read live off the file's `rwa` for this chain.
+    function seedAmountAtGenesis(string memory toml, uint256 chainId) internal view returns (uint256) {
+        ViFiFactory.CurrencyParams memory p = resolveCurrency(toml, chainId, address(0), address(0), address(0));
+        return previewSeedRwaAmount(p, resolveZkOracle(toml).genesisRate);
+    }
+
     /// @notice The rwaFiat leg's ERC-20 metadata for whichever VFE `toml` describes, from the
     /// currency-global `[currency.rwaFiat]` table.
     /// @dev READ BY THE TESTNET MOCK DEPLOYS, so the mock's name, symbol and width come from the
