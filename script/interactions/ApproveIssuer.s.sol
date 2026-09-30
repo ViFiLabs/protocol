@@ -14,9 +14,9 @@ import {ScriptUtils} from "script/helpers/ScriptUtils.sol";
 /// the Issuer, so a surplus allowance could seed a currency the Issuer did not choose (#235). The
 /// amount is `Deploy.seedAmountAtGenesis`: exact, because the admission batch creates the currency
 /// in the same transaction that registers the gate at `genesis_rate`.
-/// @dev MINTS ONLY ON A MOCK CHAIN. Where the network config maps no USDC (Base Sepolia, whose
-/// rwaFiat is an open-mint `MockFiat`), a short balance is topped up; anywhere else a short balance
-/// is refused, since a real Issuer funds its own leg.
+/// @dev MINTS ONLY ON A MOCK CHAIN. On a chain `Deploy.mockMintChain` allow-lists (Base Sepolia,
+/// whose rwaFiat legs are open-mint `MockFiat`s) a short balance is topped up; anywhere else a short
+/// balance is refused, since a real Issuer funds its own leg.
 ///
 ///   make approve-issuer KEEPER=0x... CURRENCY=ttd CHAIN_ID=84532
 contract ApproveIssuer is ScriptUtils {
@@ -29,7 +29,7 @@ contract ApproveIssuer is ScriptUtils {
         _requireCode(p.rwaFiat, "rwa");
         uint256 amount = Deploy.seedAmountAtGenesis(toml, block.chainid);
         uint256 balance = IERC20(p.rwaFiat).balanceOf(p.issuer);
-        bool mockChain = Deploy.networkConfig(block.chainid).usdc == address(0);
+        bool mockChain = Deploy.mockMintChain(block.chainid);
         require(balance >= amount || mockChain, "issuer balance");
 
         console.log("currency:         %s", p.currencyName);

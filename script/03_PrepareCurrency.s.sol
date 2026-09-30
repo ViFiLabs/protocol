@@ -2,6 +2,7 @@
 pragma solidity 0.8.30;
 
 import {console} from "@forge-std/console.sol";
+import {VmSafe} from "@forge-std/Vm.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {Addresses} from "src/utils/Addresses.sol";
 import {DataTypes} from "src/utils/DataTypes.sol";
@@ -66,8 +67,9 @@ import {ScriptUtils} from "script/helpers/ScriptUtils.sol";
 ///   make prepare-currency-simulate CURRENCY=ttd KEEPER=0x... ORACLE_GATE=0x... CHAIN_ID=84532
 ///   make prepare-currency          CURRENCY=ttd KEEPER=0x... ORACLE_GATE=0x... CHAIN_ID=84532
 ///
-/// Only a broadcast run's batch is imported: the simulate twin deploys nothing, so its batch names
-/// hooks that do not exist.
+/// Only a broadcast run's batch is imported. The simulate twin deploys nothing, so its batch names
+/// hooks that do not exist; it is written to `<currency>.curator.simulate.json`, beside the real one
+/// and never over it.
 contract PrepareCurrency is ScriptUtils {
     struct Context {
         VifiKeeper keeper;
@@ -97,9 +99,13 @@ contract PrepareCurrency is ScriptUtils {
         calls = Deploy.admissionCalls(c.gate, c.keeper, c.oracle, c.request, c.params);
         _simulateAsCurator(c.curator, calls);
 
+        // A run without `--broadcast` deployed no hooks, so its batch names addresses that hold no
+        // code. It is written beside the real one, never over it: a simulate run after a broadcast
+        // must not replace the batch the Safe is about to import.
+        string memory suffix = vm.isContext(VmSafe.ForgeContext.ScriptBroadcast) ? ".curator" : ".curator.simulate";
         string memory path = _writeSafeBatch(
             c.curator,
-            string.concat(vm.toLowercase(c.params.currencyName), ".curator"),
+            string.concat(vm.toLowercase(c.params.currencyName), suffix),
             string.concat("Admit ", c.params.currencyName),
             "registerCurrency, bindProofRequest, createCurrency",
             calls

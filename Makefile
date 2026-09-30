@@ -419,8 +419,8 @@ approve-issuer: check-password check-sender check-rpc check-keeper
 # is a sibling config/<name>.config.toml, never a new script.
 #
 # Run fund-float and approve-issuer first; each missing step is refused by name before any hook is
-# deployed. The -simulate twin deploys nothing, so its batch names hooks that do not exist yet: only
-# import the batch a broadcast run writes.
+# deployed. The -simulate twin deploys nothing, so its batch names hooks that do not exist yet; it
+# writes <currency>.curator.simulate.json, never over the broadcast run's <currency>.curator.json.
 #   make prepare-currency CURRENCY=ttd KEEPER=0x... ORACLE_GATE=0x... CHAIN_ID=84532
 prepare-currency-simulate: check-password check-sender check-rpc check-keeper check-oracle-gate
 	@$(FORGE) script script/03_PrepareCurrency.s.sol:PrepareCurrency \

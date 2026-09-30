@@ -396,6 +396,15 @@ library Deploy {
         return previewSeedRwaAmount(p, resolveZkOracle(toml).genesisRate);
     }
 
+    /// @notice Whether `approve-issuer` may top a short Issuer up with `mint`: only on a chain whose
+    /// rwaFiat legs are known to be open-mint `MockFiat`s.
+    /// @dev AN ALLOW-LIST, NOT "NO USDC MAPPED". `networkConfig` returns an empty struct for any
+    /// unlisted chain, and a real Issuer there may hold mint rights on its own token, so inferring
+    /// "mock" from an absent mapping would mint real supply.
+    function mockMintChain(uint256 chainId) internal pure returns (bool) {
+        return chainId == Addresses.BASE_SEPOLIA;
+    }
+
     /// @notice The rwaFiat leg's ERC-20 metadata for whichever VFE `toml` describes, from the
     /// currency-global `[currency.rwaFiat]` table.
     /// @dev READ BY THE TESTNET MOCK DEPLOYS, so the mock's name, symbol and width come from the
@@ -660,8 +669,14 @@ library Deploy {
     /// governance's.
     /// @dev THE DOOR GOES THROUGH `Addresses.CREATE2_PROXY`, because forge records a salted `new` in
     /// a broadcast as a plain CREATE from the signer (see `ssammHookViaProxy`).
+    /// @dev THE DEPLOY KEY IS SEATED WITH NO CURATOR DELAY, whatever `p.delays.curator` says.
+    /// `setAdapter` is a Curator door and the core admits only immediate callers, so a key seated
+    /// with the configured delay could not bind the venue and genesis would revert. The delay is a
+    /// property of the member, and `sweepRoles` grants it to the configured Curator.
     function genesis(GenesisParams memory p, address deployer) internal returns (Genesis memory g) {
-        g.governance = governance(soloAppointment(deployer), p.delays, p.executionWindow);
+        g.governance = governance(
+            soloAppointment(deployer), VifiGovernance.Delays({curator: 0, grant: p.delays.grant}), p.executionWindow
+        );
         g.metaVifi =
             metaVifi(p.rrMax, p.usdc, address(g.governance), p.pauseMax, p.defendWindow, p.defendCapBps, p.termination);
         address pm = address(g.metaVifi.poolManager());

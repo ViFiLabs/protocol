@@ -87,9 +87,10 @@ file); it must match what the zk feeder prints before ARS is admitted.
    the permissionless steps; `approve-issuer` must be signed by the currency file's `issuer`.
 3. `[governance.<chainId>]` in `config.toml` names the five holders. Genesis refuses a chain with no
    table, a zero holder, and an Admin or Owner with no code (they are expected to be multisigs).
-4. `[governance.delays].curator = 0`. The admission batch calls the Curator's doors directly;
-   `prepare-currency` refuses a Curator on a delay (`"curator delay"`), whose calls would have to be
-   scheduled first, a path not built yet.
+4. `[governance.delays].curator = 0` for currency admission. The batch calls the Curator's doors
+   directly; `prepare-currency` refuses a Curator on a delay (`"curator delay"`), whose calls would
+   have to be scheduled first, a path not built yet. Genesis itself works at any Curator delay: the
+   deploy key is seated without one, and the sweep hands the configured delay to the Curator Safe.
 5. ETH for gas: the deployer's, and one Curator Safe signer's to execute each batch.
 6. Each currency's `[currency.<chainId>].rwa` holds code. On Base Sepolia that is the step 0 mock,
    recorded in the file before the release is tagged.
@@ -183,8 +184,9 @@ Issuer allowance short of the seed (run step 3); an `rwa` with no code.
 Then it deploys the currency's two hooks through the CREATE2 proxy, each at a mined salt (a v4 hook's
 permissions are its address bits): `ssAMMHook` at the file's `commitment_lock` (`tau`, D117) and
 `VARQHook` (D107). It builds the batch, simulates it as the Curator against the state the broadcast
-left, and writes `output/safe/<chainId>/<currency>.curator.json`. Import only the batch a
-broadcast run writes: the simulate twin deploys nothing, so its batch names hooks that do not exist.
+left, and writes `output/safe/<chainId>/<currency>.curator.json`. Import only that file: the
+simulate twin deploys nothing, so its batch names hooks that do not exist, and it writes it to
+`<currency>.curator.simulate.json` instead, never over the real one.
 
 Re-running supersedes an unexecuted batch: the mine skips occupied addresses, so it deploys fresh
 hooks and writes a new file. Only one batch can ever execute, since the id is refused on reuse.

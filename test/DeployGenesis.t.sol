@@ -99,6 +99,23 @@ contract DeployGenesisTest is Test {
         }
     }
 
+    /// @dev A Curator delay is canon's production posture (D72), and the deploy key is seated as
+    /// Curator to call `setAdapter`. Seated WITH that delay it could not call it immediately, and
+    /// genesis would revert; the configured Curator must still end up holding the delay.
+    function test_genesis_carriesAConfiguredCuratorDelay() public {
+        Deploy.GenesisParams memory p = _params();
+        p.delays = VifiGovernance.Delays({curator: 2 days, grant: 2 days});
+        address key = makeAddr("second deploy key");
+        vm.startPrank(key);
+        Deploy.Genesis memory delayed = Deploy.genesis(p, key);
+        vm.stopPrank();
+
+        (bool isCurator, uint32 executionDelay) = delayed.governance.hasRole(delayed.governance.CURATOR_ROLE(), curator);
+        assertTrue(isCurator, "configured curator seated");
+        assertEq(executionDelay, 2 days, "and carries the configured delay");
+        assertEq(address(delayed.metaVifi.adapter()), address(delayed.adapter), "the venue still bound in genesis");
+    }
+
     function _assertMember(VifiGovernance gov, uint64 role, address holder) internal view {
         (bool seated,) = gov.hasRole(role, holder);
         assertTrue(seated, "holder seated");
