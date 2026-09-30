@@ -4,6 +4,7 @@ pragma solidity 0.8.30;
 import {Test} from "@forge-std/Test.sol";
 import {Addresses} from "src/utils/Addresses.sol";
 import {ViFiFactory} from "src/ViFiFactory.sol";
+import {VifiGovernance} from "src/VifiGovernance.sol";
 import {Deploy} from "script/helpers/Deploy.sol";
 
 /// @dev Foundry cannot call `internal` library functions directly, so the network config, the
@@ -28,6 +29,18 @@ contract NetworkConfigWrapper {
     function resolveCommitmentLock(string memory toml) external pure returns (uint256) {
         return Deploy.resolveCommitmentLock(toml);
     }
+
+    function resolveGovernance(string memory toml, uint256 chainId)
+        external
+        view
+        returns (VifiGovernance.Appointment memory)
+    {
+        return Deploy.resolveGovernance(toml, chainId);
+    }
+
+    function checkGovernanceCode(VifiGovernance.Appointment memory a) external view {
+        Deploy.checkGovernanceCode(a);
+    }
 }
 
 /// @notice The per-network config, the one rule every chain-varying protocol address resolves
@@ -42,6 +55,7 @@ contract NetworkConfigTest is Test {
 
     NetworkConfigWrapper internal wrapper;
     string internal currencyToml;
+    string internal config;
 
     /// @dev Two addresses that hold code, standing in for a rented and a supplied dependency.
     address internal mapped;
@@ -50,6 +64,7 @@ contract NetworkConfigTest is Test {
     function setUp() public {
         wrapper = new NetworkConfigWrapper();
         currencyToml = vm.readFile(CURRENCY_CONFIG_PATH);
+        config = vm.readFile("config.toml");
         mapped = address(wrapper);
         supplied = address(this);
     }
@@ -151,5 +166,72 @@ contract NetworkConfigTest is Test {
         string memory badToml = "[currency.ssamm]\ncommitment_lock = 3600\n";
         vm.expectRevert(bytes("commitment_lock"));
         wrapper.resolveCommitmentLock(badToml);
+    }
+
+    /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
+    /*                   Governance appointment                   */
+    /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
+
+    function test_resolveGovernance_baseSepoliaTableIsTheFiveSafes() public view {
+        VifiGovernance.Appointment memory a = wrapper.resolveGovernance(config, Addresses.BASE_SEPOLIA);
+        assertEq(a.admin, 0x48CEA3b57f0A00dE5304606cfD0067B9a9AFF4d4, "admin safe");
+        assertEq(a.owner, 0x8d718BE4b8B865be5A06E3e77460BBF8ec4a9129, "owner safe");
+        assertEq(a.curator, 0xeaD4Bb08faD2b3891E955f7ea9CF60f1E25145F0, "curator safe");
+        assertEq(a.allocator, 0x22e42fBB99C07375360c015978c3d0817e59F3D3, "allocator safe");
+        assertEq(a.guardian, 0xBC199c36Ec9780EcB8b68984EE02A6be6Fd3c8Fa, "guardian safe");
+    }
+
+    /// @dev The Safes exist on one chain only, so a chain without a table is refused by name rather
+    /// than parsed into five zero appointments.
+    function test_resolveGovernance_refusesAChainWithNoTable() public {
+        vm.expectRevert(bytes("governance: no table for this chain"));
+        wrapper.resolveGovernance(config, Addresses.BASE);
+    }
+
+    /// @dev The deploy key, not the appointment, is what `VifiGovernance` is constructed with, so
+    /// its zero-appointment refusal never sees these; a zero holder would be granted a role by the
+    /// sweep. Refused by name here instead.
+    function test_resolveGovernance_refusesAZeroHolder() public {
+        string memory toml = string.concat(
+            "[governance.84532]\n",
+            "admin = \"0x48CEA3b57f0A00dE5304606cfD0067B9a9AFF4d4\"\n",
+            "owner = \"0x8d718BE4b8B865be5A06E3e77460BBF8ec4a9129\"\n",
+            "curator = \"0x0000000000000000000000000000000000000000\"\n",
+            "allocator = \"0x22e42fBB99C07375360c015978c3d0817e59F3D3\"\n",
+            "guardian = \"0xBC199c36Ec9780EcB8b68984EE02A6be6Fd3c8Fa\"\n"
+        );
+        vm.expectRevert(bytes("governance: zero holder"));
+        wrapper.resolveGovernance(toml, Addresses.BASE_SEPOLIA);
+    }
+
+    function test_checkGovernanceCode_refusesACodelessAdmin() public {
+        VifiGovernance.Appointment memory a = _codedAppointment();
+        a.admin = makeAddr("eoa admin");
+        vm.expectRevert(bytes("governance admin"));
+        wrapper.checkGovernanceCode(a);
+    }
+
+    function test_checkGovernanceCode_refusesACodelessOwner() public {
+        VifiGovernance.Appointment memory a = _codedAppointment();
+        a.owner = makeAddr("eoa owner");
+        vm.expectRevert(bytes("governance owner"));
+        wrapper.checkGovernanceCode(a);
+    }
+
+    /// @dev Only the Admin and the Owner are expected to be contracts; the other three may be keys.
+    function test_checkGovernanceCode_acceptsCodelessCuratorAllocatorGuardian() public view {
+        VifiGovernance.Appointment memory a = _codedAppointment();
+        a.curator = address(0xC0);
+        a.allocator = address(0xA1);
+        a.guardian = address(0x6A);
+        wrapper.checkGovernanceCode(a);
+    }
+
+    function _codedAppointment() internal view returns (VifiGovernance.Appointment memory a) {
+        a.admin = mapped;
+        a.owner = supplied;
+        a.curator = mapped;
+        a.allocator = mapped;
+        a.guardian = mapped;
     }
 }

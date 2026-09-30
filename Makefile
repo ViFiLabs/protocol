@@ -53,7 +53,7 @@ VIFI_SENDER ?= $(if $(PASSWORD),$(shell $(CAST) wallet address $(VIFI_ACCOUNT_FL
 # not a bare `0`: forge ABI-decodes the script arguments, and `0` is not a valid `address`
 # literal ("odd number of digits").
 #
-# USDC is the escrow asset `deploy-vifi` binds; VAULT is the AYC venue `enroll-ayc` binds. What
+# USDC is the escrow asset and VAULT the AYC venue, both bound by `deploy-vifi`. What
 # a currency pairs against (rwa, oracle) is not an argument: it is keyed by chain id in
 # config/ngn.config.toml.
 #
@@ -100,7 +100,7 @@ COVERAGE_MIN ?= 95
 .PHONY: deploy-vifi deploy-vifi-simulate
 .PHONY: deploy-lens deploy-lens-simulate
 .PHONY: fund-float fund-float-simulate
-.PHONY: enroll-ayc enroll-ayc-simulate create-currency create-currency-simulate
+.PHONY: create-currency create-currency-simulate
 .PHONY: mint-rwa-fiat
 .PHONY: check-password check-sender check-rpc check-core check-keeper check-strategy check-rwa-fiat
 
@@ -110,9 +110,8 @@ FORGE_SCRIPT_TARGETS = deploy-mocks deploy-mocks-simulate \
 	deploy-currency-mocks deploy-currency-mocks-simulate \
 	deploy-vifi deploy-vifi-simulate \
 	deploy-lens deploy-lens-simulate \
-	enroll-ayc enroll-ayc-simulate \
 	create-currency create-currency-simulate \
-	deploy-oracle deploy-oracle-simulate register-oracle register-oracle-simulate bind-proof-request bind-proof-request-simulate
+	bind-proof-request bind-proof-request-simulate
 $(FORGE_SCRIPT_TARGETS): compile
 
 # Flags shared by every `forge script` invocation. Keystore account auth, never
@@ -357,7 +356,7 @@ check-core:
 	@test -n "$(CORE)" || { echo "error: CORE unset - pass CORE=<MetaVifi address> (this chain's record: broadcast/DeployVifi.s.sol/$(CHAIN_ID)/run-latest.json)"; exit 1; }
 
 check-oracle-gate:
-	@test "$(ORACLE_GATE)" != "0x0000000000000000000000000000000000000000" || { echo "error: ORACLE_GATE unset - run deploy-oracle once per chain and pass ORACLE_GATE=<OracleGate address>"; exit 1; }
+	@test "$(ORACLE_GATE)" != "0x0000000000000000000000000000000000000000" || { echo "error: ORACLE_GATE unset - pass ORACLE_GATE=<OracleGate address> (deployed by deploy-vifi; this chain's record: broadcast/DeployVifi.s.sol/$(CHAIN_ID)/run-latest.json)"; exit 1; }
 
 # The keeper is what `create-currency` calls: genesis mints the core's vpAMM position inside the
 # keeper's PoolManager lock (D104, D109), so the Curator no longer calls the factory
@@ -391,29 +390,6 @@ deploy-lens: check-password check-sender check-rpc check-core
 	@$(FORGE) script script/04_Lens.s.sol:DeployLens \
 		$(FORGE_SCRIPT_FLAGS) \
 		--sig "run(address)" $(CORE) \
-		--rpc-url $(RPC_URL) --chain-id $(CHAIN_ID) \
-		--broadcast
-
-# The AYC adapter, plus the one-shot MetaVifi.setAdapter. ONE venue, bound once:
-# setAdapter reverts AdapterAlreadySet on any second call, so this target runs
-# exactly once per deployment, forever.
-# It also reads [ayc].max_gain_bps from config.toml: the adapter's plausibility
-# ceiling on venue gain over its cost basis, refused at both ends (0 and > 100%)
-# before the broadcast.
-# VAULT follows the same rule as USDC: 8453 maps Addresses.MORPHO_PRIME_USDC and refuses VAULT,
-# while 84532 maps none and requires VAULT=<MockERC4626 from deploy-mocks>.
-#   make enroll-ayc CORE=0x... CHAIN_ID=8453
-#   make enroll-ayc CORE=0x... CHAIN_ID=84532 VAULT=0x...
-enroll-ayc-simulate: check-password check-sender check-rpc check-core
-	@$(FORGE) script script/02_EnrollAYC.s.sol:EnrollAYC \
-		$(FORGE_SCRIPT_FLAGS) \
-		--sig "run(address,address)" $(CORE) $(VAULT) \
-		--rpc-url $(RPC_URL) --chain-id $(CHAIN_ID)
-
-enroll-ayc: check-password check-sender check-rpc check-core
-	@$(FORGE) script script/02_EnrollAYC.s.sol:EnrollAYC \
-		$(FORGE_SCRIPT_FLAGS) \
-		--sig "run(address,address)" $(CORE) $(VAULT) \
 		--rpc-url $(RPC_URL) --chain-id $(CHAIN_ID) \
 		--broadcast
 
@@ -476,34 +452,7 @@ mint-rwa-fiat: check-password check-sender check-rpc check-rwa-fiat
 	@$(CAST) send $(RWA_FIAT) "mint(address,uint256)" $(VIFI_SENDER) $(RWA_FIAT_AMOUNT) \
 		$(VIFI_ACCOUNT_FLAGS) --rpc-url $(RPC_URL)
 
-.PHONY: deploy-oracle deploy-oracle-simulate register-oracle register-oracle-simulate bind-proof-request bind-proof-request-simulate
-
-# Once per chain: the OracleGate, which deploys the chain's OracleZk. It binds to CORE's governance.
-#   make deploy-oracle CORE=0x... CHAIN_ID=84532
-deploy-oracle-simulate: check-password check-sender check-rpc check-core
-	@$(FORGE) script script/DeployOracleGate.s.sol:DeployOracleGate \
-		$(FORGE_SCRIPT_FLAGS) --sig "run(address)" $(CORE) \
-		--rpc-url $(RPC_URL) --chain-id $(CHAIN_ID)
-
-deploy-oracle: check-password check-sender check-rpc check-core
-	@$(FORGE) script script/DeployOracleGate.s.sol:DeployOracleGate \
-		$(FORGE_SCRIPT_FLAGS) --sig "run(address)" $(CORE) \
-		--rpc-url $(RPC_URL) --chain-id $(CHAIN_ID) --broadcast
-
-# Once per currency: the Curator admits $(CURRENCY_CONFIG) to ORACLE_GATE at its genesis rate
-# and guard. No proof and no request JSON. An immediate Curator call, like create-currency.
-#   make register-oracle ORACLE_GATE=0x... CURRENCY=ngn CHAIN_ID=84532
-register-oracle-simulate: check-password check-sender check-rpc check-oracle-gate
-	@$(FORGE) script script/interactions/RegisterOracle.s.sol:RegisterOracle \
-		$(FORGE_SCRIPT_FLAGS) --sig "run(address,string)" \
-		$(ORACLE_GATE) $(CURRENCY_CONFIG) \
-		--rpc-url $(RPC_URL) --chain-id $(CHAIN_ID)
-
-register-oracle: check-password check-sender check-rpc check-oracle-gate
-	@$(FORGE) script script/interactions/RegisterOracle.s.sol:RegisterOracle \
-		$(FORGE_SCRIPT_FLAGS) --sig "run(address,string)" \
-		$(ORACLE_GATE) $(CURRENCY_CONFIG) \
-		--rpc-url $(RPC_URL) --chain-id $(CHAIN_ID) --broadcast
+.PHONY: bind-proof-request bind-proof-request-simulate
 
 # The Curator binds or replaces $(CURRENCY_CONFIG)'s trusted_url_prefix and request_parameters.
 # Later prints must carry a zk proof of that exact request. Run it again when a bank changes its API.

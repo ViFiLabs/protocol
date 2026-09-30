@@ -4,6 +4,7 @@ pragma solidity 0.8.30;
 import {Test} from "@forge-std/Test.sol";
 import {IAccessManager} from "@openzeppelin/contracts/access/manager/IAccessManager.sol";
 import {VifiGovernance} from "src/VifiGovernance.sol";
+import {Addresses} from "src/utils/Addresses.sol";
 import {Deploy} from "script/helpers/Deploy.sol";
 
 /// @notice `VifiGovernance` on its own: the constructor's range, the five-role topology it wires,
@@ -539,23 +540,12 @@ contract VifiGovernanceTest is Test {
         string memory config = vm.readFile("config.toml");
 
         VifiGovernance g = new VifiGovernance(
-            Deploy.resolveGovernance(config), Deploy.resolveDelays(config), Deploy.resolveExecutionWindow(config)
+            Deploy.resolveGovernance(config, Addresses.BASE_SEPOLIA),
+            Deploy.resolveDelays(config),
+            Deploy.resolveExecutionWindow(config)
         );
 
         assertEq(g.expiration(), Deploy.resolveExecutionWindow(config), "the file's window is the deployed one");
-    }
-
-    /// @dev `[governance].admin` MUST equal `[owner].address` -- not `[governance].owner`, since
-    /// every call `DeployVifi` sends is the Admin's. Nothing but this holds the two together at
-    /// rest; `DeployVifi` refuses a mismatch, but by the time a binder would revert `new MetaVifi`
-    /// has already burned the governance address into an immutable (D70).
-    function test_config_theSignerIsTheGovernanceAdmin() public view {
-        string memory config = vm.readFile("config.toml");
-        assertEq(
-            Deploy.resolveGovernance(config).admin,
-            Deploy.resolveOwner(config),
-            "[governance].admin and [owner].address are the same key twice"
-        );
     }
 
     /// @dev `grant` should be at least `curator`, or the Curator's configured delay is only a

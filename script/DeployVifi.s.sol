@@ -173,23 +173,10 @@ contract DeployVifi is Script {
     function run(address usdc_) public returns (Deployment memory deployment) {
         DeploymentParams memory params = _resolve(usdc_);
 
-        // Every guard runs BEFORE the broadcast, because every one of them guards an input
-        // that is free at the invocation layer rather than one a constructor rejects.
-        //
-        // The sender check is the load-bearing one. The signer no longer becomes the core's
-        // `deployer` — the core asks `VifiGovernance` instead — but every wiring call this script
-        // sends is STRUCTURAL and once-only: `bindMetaVifi`, `setFactory`, `bindKeeper`, `setKeeper`
-        // and `setFloatStrategy`. A deploy signed by the wrong keystore account therefore produces a
-        // protocol nobody can finish wiring and nothing can re-point.
-        require(msg.sender == params.owner, "script broadcaster is not owner");
-
-        // And the signer must be the address the role table calls ADMIN — not the Owner. Every
-        // call above is the Admin's; the Owner holds no door on the core. They are two keys in two
-        // sections and nothing but this line holds them together: an appointment that named a
-        // Safe while the deploy ran from an operator EOA would broadcast, deploy, and then revert
-        // on the first binder — after `new MetaVifi` had already burned the governance address
-        // into an immutable with no `setAuthority` to repoint it.
-        require(msg.sender == params.appointment.admin, "script broadcaster is not governance admin");
+        // Every guard runs BEFORE the broadcast, because every one of them guards an input that is
+        // free at the invocation layer rather than one a constructor rejects. Any key may sign: the
+        // deploy key is seated in every role for the wiring and swept out at the end.
+        Deploy.checkGovernanceCode(params.appointment);
         Deploy.checkRentedInfra();
         Deploy.checkYearnSingleton();
         Deploy.checkLibraryLinks();
@@ -275,11 +262,11 @@ contract DeployVifi is Script {
 
     function _resolve(address usdc_) internal view returns (DeploymentParams memory params) {
         string memory config = vm.readFile(CONFIG_PATH);
-        params.owner = Deploy.resolveOwner(config);
+        params.owner = msg.sender;
         params.rrMax = Deploy.resolveRrMax(config);
         params.network = Deploy.networkConfig(block.chainid);
         params.usdc = Deploy.resolve(params.network.usdc, usdc_, "usdc");
-        params.appointment = Deploy.resolveGovernance(config);
+        params.appointment = Deploy.resolveGovernance(config, block.chainid);
         params.delays = Deploy.resolveDelays(config);
         params.executionWindow = Deploy.resolveExecutionWindow(config);
         params.pauseMax = Deploy.resolvePauseMax(config);

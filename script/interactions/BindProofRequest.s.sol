@@ -13,7 +13,7 @@ import {DataTypes} from "src/utils/DataTypes.sol";
 /// `RegisterOracle`. The gate refuses an unregistered currency in simulation.
 contract BindProofRequest is ScriptUtils {
     function run(address gate, string memory currencyConfigPath) external {
-        address curator = Deploy.resolveGovernance(_config()).curator;
+        address curator = Deploy.resolveGovernance(_config(), block.chainid).curator;
         _requireSigner(curator, "curator");
         _requireCode(gate, "oracle gate");
         (bytes32 currencyId, DataTypes.RateProofRequestParams memory request) =

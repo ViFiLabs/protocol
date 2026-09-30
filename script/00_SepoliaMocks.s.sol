@@ -41,7 +41,7 @@ contract DeploySepoliaMocks is ScriptUtils {
     uint256 internal constant USDC_STARTER = 1_000_000e6;
 
     function run(string memory currencyConfigPath) public returns (Deployment memory deployment) {
-        address owner = Deploy.resolveOwner(_config());
+        address deployer = msg.sender;
         string memory currencyToml = _currencyConfig(currencyConfigPath);
         (string memory name, string memory symbol, uint8 decimals) = Deploy.resolveRwaFiatMeta(currencyToml);
 
@@ -50,33 +50,31 @@ contract DeploySepoliaMocks is ScriptUtils {
         // double.
         Deploy.NetworkConfig memory network = Deploy.networkConfig(block.chainid);
         require(network.usdc == address(0) && network.aycVault == address(0), "chain rents the real dependencies");
-        _requireSigner(owner, "owner");
 
         console.log("chain:            %s", block.chainid);
-        console.log("owner / deployer: %s", owner);
+        console.log("deployer:         %s", deployer);
         console.log("currency file:    %s", currencyConfigPath);
 
-        vm.startBroadcast(owner);
+        vm.startBroadcast(deployer);
 
         MockUSDC usdc = new MockUSDC();
         MockFiat fiat = new MockFiat(name, symbol, decimals);
         MockERC4626 vault = new MockERC4626(IERC20(address(usdc)), "Mock Yield USDC", "myUSDC");
-        usdc.mint(owner, USDC_STARTER);
-        fiat.mint(owner, FIAT_STARTER);
+        usdc.mint(deployer, USDC_STARTER);
+        fiat.mint(deployer, FIAT_STARTER);
         vm.stopBroadcast();
 
         console.log("MockUSDC:         %s", address(usdc));
         console.log("  decimals:       %s", usdc.decimals());
-        console.log("  deployer holds: %s", usdc.balanceOf(owner));
+        console.log("  deployer holds: %s", usdc.balanceOf(deployer));
         console.log("MockFIAT (cNGN):  %s", address(fiat));
         console.log("  decimals:       %s", fiat.decimals());
-        console.log("  deployer holds: %s", fiat.balanceOf(owner));
+        console.log("  deployer holds: %s", fiat.balanceOf(deployer));
         console.log("MockVAULT:        %s", address(vault));
         console.log("  asset:          %s", vault.asset());
         console.log("");
         console.log("Next:");
-        console.log("  make deploy-vifi     CHAIN_ID=84532 USDC=%s", address(usdc));
-        console.log("  make enroll-ayc      CORE=<MetaVifi> CHAIN_ID=84532 VAULT=%s", address(vault));
+        console.log("  make deploy-vifi CHAIN_ID=84532 USDC=%s VAULT=%s", address(usdc), address(vault));
         console.log("  %s [currency.%s]:", currencyConfigPath, block.chainid);
         console.log("    rwa    = \"%s\"", address(fiat));
         console.log("  make deploy-oracle  CORE=<MetaVifi> CHAIN_ID=84532, then register-oracle and create-currency");

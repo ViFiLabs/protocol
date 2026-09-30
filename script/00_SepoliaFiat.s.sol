@@ -18,12 +18,12 @@ import {ScriptUtils} from "script/helpers/ScriptUtils.sol";
 ///   make deploy-currency-mocks-simulate CHAIN_ID=84532 CURRENCY=cop
 ///   make deploy-currency-mocks          CHAIN_ID=84532 CURRENCY=cop
 contract DeploySepoliaFiat is ScriptUtils {
-    /// @dev One million whole fiat units to the deployer, so the Issuer leg can be seeded without
-    /// a second transaction. The mint is open, so this is a convenience, not a cap.
-    uint256 internal constant FIAT_STARTER = 1_000_000e6;
+    /// @dev One million whole fiat units to the deployer, at the token's own decimals. The mint is
+    /// open, so this is a convenience, not a cap; `approve-issuer` mints the exact genesis seed.
+    uint256 internal constant FIAT_STARTER_UNITS = 1_000_000;
 
     function run(string memory currencyConfigPath) public returns (address fiat) {
-        address owner = Deploy.resolveOwner(_config());
+        address deployer = msg.sender;
         string memory currencyToml = _currencyConfig(currencyConfigPath);
         (string memory name, string memory symbol, uint8 decimals) = Deploy.resolveRwaFiatMeta(currencyToml);
 
@@ -31,16 +31,15 @@ contract DeploySepoliaFiat is ScriptUtils {
         // rents real dependencies is refused rather than handed an open-mint double.
         Deploy.NetworkConfig memory network = Deploy.networkConfig(block.chainid);
         require(network.usdc == address(0) && network.aycVault == address(0), "chain rents the real dependencies");
-        _requireSigner(owner, "owner");
 
         console.log("chain:            %s", block.chainid);
-        console.log("owner / deployer: %s", owner);
+        console.log("deployer:         %s", deployer);
         console.log("currency file:    %s", currencyConfigPath);
         console.log("fiat:             %s (%s), %s dp", name, symbol, decimals);
 
-        vm.startBroadcast(owner);
+        vm.startBroadcast(deployer);
         fiat = address(new MockFiat(name, symbol, decimals));
-        MockFiat(fiat).mint(owner, FIAT_STARTER);
+        MockFiat(fiat).mint(deployer, FIAT_STARTER_UNITS * 10 ** decimals);
         vm.stopBroadcast();
 
         console.log("MockFiat:         %s", fiat);

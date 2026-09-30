@@ -17,22 +17,6 @@
 # cannot hold e.g. 1e27 — and parsed with a parseTomlUint -> parseDecimalUint
 # fallback.
 
-# The address every deploy script must be SIGNED BY, not merely a recorded owner.
-# DeployVifi sends only STRUCTURAL calls - bindMetaVifi, bindKeeper,
-# setFactory, setKeeper, setFloatStrategy - and every one of them is the ADMIN's
-# and once-only. So this must equal [governance].admin below (NOT [governance].owner,
-# which holds no door on the core at all). Pinning it turns "signed with the
-# wrong keystore account" from an unrecoverable misdeployment into a refusal
-# before the first transaction.
-#
-# THE KEY IS NAMED [owner] FOR HISTORY, NOT FOR THE ROLE. It predates the
-# role split, and the later scripts check the same key against doors held by
-# different roles: 02_EnrollAYC calls setAdapter (Curator), 03_CreateCurrency
-# calls createCurrency (Curator). They
-# all work today only because [governance] appoints one address to every role.
-[owner]
-address = "0x217dfcc83d0a1f691f6deb4ea159f1460cecb9e6"
-
 # The five role holders. Canon's Keeper is not one of them: it is the ABSENCE of
 # a gate - markYield and realizeForLoss are permissionless through VifiKeeper,
 # and convertExcessHeadroom on the core, because they are "mechanical, a cap not
@@ -47,7 +31,7 @@ address = "0x217dfcc83d0a1f691f6deb4ea159f1460cecb9e6"
 #
 # admin is AccessManager's ADMIN_ROLE and holds STRUCTURE: every lever that
 # remaps, closes or rewires the role table, both binders, and the four one-shot
-# pointer doors. It must equal [owner].address above.
+# pointer doors.
 #
 # owner holds APPOINTMENT and nothing else: it grants and revokes the Curator and
 # the Allocator, and has no door on the core. Neither admin nor owner passes a
@@ -57,12 +41,19 @@ address = "0x217dfcc83d0a1f691f6deb4ea159f1460cecb9e6"
 # instant, so if the owner appointed the Guardian a compromised owner could strip
 # the pause and the veto in one transaction.
 #
-# CAVEATS, NONE OF THEM ENFORCED:
+# WHO DEPLOYS, AND WHO HOLDS THE ROLES AFTERWARDS. Any key may run genesis.
+# VifiGovernance's constructor seats that key in all five roles so it can wire
+# the protocol, and the last calls of the same broadcast (Deploy.sweepRoles)
+# hand each role to the holder below and stand the key down. From then on every
+# governed call is the holders', which is why admitting a currency is a Curator
+# Safe batch rather than a deploy script's broadcast.
 #
-# - admin and owner are expected to be TIMELOCK OR MULTISIG CONTRACTS, and
-#   nothing checks. Both act with zero execution delay, so an EOA holder acts
-#   instantly - and the Guardian cannot cancel it, because its veto covers only
-#   the Curator and the Allocator.
+# CAVEATS:
+#
+# - admin and owner must be CONTRACTS, and genesis refuses either with no code
+#   (Deploy.checkGovernanceCode). Both act with zero execution delay, and the
+#   Guardian cannot cancel them, because its veto covers only the Curator and
+#   the Allocator.
 # - NO ROLE IS FORCED ON ANOTHER'S HOLDER: the curator is not made an
 #   allocator. AccessManager still lets one principal hold several roles, and
 #   nothing prevents the owner appointing a curator as an allocator too.
@@ -78,26 +69,24 @@ address = "0x217dfcc83d0a1f691f6deb4ea159f1460cecb9e6"
 # - THE ESCALATION IS NEVER TIMELOCKED, as canon intends: it ignores the
 #   curator delay below, and a curator cannot schedule it. A scheduled
 #   deployHubToHeadroom always arrives as an allocator spend and is capped.
-# - THIS FILE APPOINTS ONE ADDRESS TO ALL FIVE ROLES, so as committed that
-#   address holds every door, and its defends are uncapped.
 # - NOTHING IN THE ROLE TABLE IS WRITE-ONCE. The binders run once, but the admin
 #   can remap any selector, close any target or unwire the veto, instantly.
 #
-# Every one of the five is refused at zero, which is what a missing or
-# misspelled key parses to: VifiGovernance answers ZeroAppointment for four of
-# them and AccessManager's own constructor AccessManagerInvalidInitialAdmin for
-# the admin.
+# Keyed by chain id, because each holder is a contract deployed on one chain: a
+# chain with no table is refused before anything deploys, and every one of the
+# five is refused at zero (Deploy.resolveGovernance).
 #
-# THESE ARE EOAs TODAY AND THAT IS THE GAP, NOT THE DESIGN. See
-# DESIGN-governance.md's closing section: the enforcement surface is
+# THE REMAINING GAP. These are Safes (verified on-chain 2026-09-29: Safe 1.5.0,
+# 2 of 3; the Owner is Safe 1.4.1, 2 of 4), but not yet behind a Zodiac Delay.
+# See DESIGN-governance.md's closing section: the enforcement surface is
 # feature-complete against canon's modifier surface and is NOT feature-parity
-# with canon's threat model until these point at Safes behind a Zodiac Delay.
-[governance]
-admin     = "0x217dfcc83d0a1f691f6deb4ea159f1460cecb9e6"
-owner     = "0x217dfcc83d0a1f691f6deb4ea159f1460cecb9e6"
-curator   = "0x217dfcc83d0a1f691f6deb4ea159f1460cecb9e6"
-allocator = "0x217dfcc83d0a1f691f6deb4ea159f1460cecb9e6"
-guardian  = "0x217dfcc83d0a1f691f6deb4ea159f1460cecb9e6"
+# with canon's threat model until the Admin and Owner act through a delay.
+[governance.84532]
+admin     = "0x48CEA3b57f0A00dE5304606cfD0067B9a9AFF4d4"
+owner     = "0x8d718BE4b8B865be5A06E3e77460BBF8ec4a9129"
+curator   = "0xeaD4Bb08faD2b3891E955f7ea9CF60f1E25145F0"
+allocator = "0x22e42fBB99C07375360c015978c3d0817e59F3D3"
+guardian  = "0xBC199c36Ec9780EcB8b68984EE02A6be6Fd3c8Fa"
 
 # Delays, seconds. Deploy.resolveDelays guards neither end: zero is a legitimate
 # value here, and a guard refusing it would make the testnet deployment that

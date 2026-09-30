@@ -107,22 +107,6 @@ library Deploy {
     /*                       Configuration                        */
     /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
 
-    /// @dev The address the deploy must be signed by, and the ONLY thing `[owner].address`
-    /// is for. Neither contract records `msg.sender` as a `deployer` — both hold an immutable
-    /// `VifiGovernance` and ask it — but every wiring call `DeployVifi` sends is STRUCTURAL and
-    /// once-only: `bindMetaVifi`, `bindKeeper`, `setFactory`, `setKeeper`, `setFloatStrategy`.
-    /// All of those are the ADMIN's, so this must equal `[governance].admin` — not `[governance].owner`, which
-    /// holds no door on the core at all. Pinning it in config turns "signed with the wrong
-    /// keystore account" from a permanent, unrecoverable misdeployment into a refusal before the
-    /// first transaction.
-    /// @dev THE KEY IS NAMED FOR HISTORY, NOT FOR THE ROLE. The numbered scripts check this same
-    /// key against doors held by different roles — `setAdapter` and `createCurrency` are the
-    /// Curator's — and they work only while one address holds all of them.
-    function resolveOwner(string memory toml) internal pure returns (address owner) {
-        owner = toml.readAddress(".owner.address");
-        require(owner != address(0), "owner");
-    }
-
     /// @dev Canon's `RR^max` (`core-maths.md:419`), WAD. A Curator parameter inside
     /// deploy-time bounds (Definition 6), which is exactly AGENTS section 8's test for
     /// config: ViFi decides it and an operator may retune it per deployment without a code
@@ -169,17 +153,37 @@ library Deploy {
         require(bps != 0 && bps <= SUSDS_MAX_PREMIUM_BPS, "susds_max_premium_bps");
     }
 
-    /// @dev The five role holders, `[governance]`. Every one is a free operator input that
-    /// `VifiGovernance`'s constructor refuses at zero (`ZeroAppointment` for four of them, and
-    /// `AccessManagerInvalidInitialAdmin` for the Admin), which is what a missing or misspelled
-    /// key parses to — so there is no `require` here restating a check one frame later with a
-    /// worse message, the same split `resolveRrMax` makes.
-    function resolveGovernance(string memory toml) internal pure returns (VifiGovernance.Appointment memory a) {
-        a.admin = toml.readAddress(".governance.admin");
-        a.owner = toml.readAddress(".governance.owner");
-        a.curator = toml.readAddress(".governance.curator");
-        a.allocator = toml.readAddress(".governance.allocator");
-        a.guardian = toml.readAddress(".governance.guardian");
+    /// @dev `[governance.<chainId>]`: the five role holders `sweepRoles` hands the table to at the
+    /// end of genesis. Keyed by chain because the holders are contracts deployed per chain: a Safe on
+    /// Base Sepolia has no code on Base. A chain with no table is refused by name.
+    /// @dev ZERO IS REFUSED HERE BECAUSE NOTHING DOWNSTREAM SEES IT. `VifiGovernance` is constructed
+    /// with the deploy key in every seat (`soloAppointment`), so its `ZeroAppointment` refusal never
+    /// reads these; the sweep would grant a role to the zero address and strand it.
+    function resolveGovernance(string memory toml, uint256 chainId)
+        internal
+        view
+        returns (VifiGovernance.Appointment memory a)
+    {
+        string memory table = string.concat(".governance.", StdConstants.VM.toString(chainId));
+        require(StdConstants.VM.keyExistsToml(toml, table), "governance: no table for this chain");
+        a.admin = toml.readAddress(string.concat(table, ".admin"));
+        a.owner = toml.readAddress(string.concat(table, ".owner"));
+        a.curator = toml.readAddress(string.concat(table, ".curator"));
+        a.allocator = toml.readAddress(string.concat(table, ".allocator"));
+        a.guardian = toml.readAddress(string.concat(table, ".guardian"));
+        require(
+            a.admin != address(0) && a.owner != address(0) && a.curator != address(0) && a.allocator != address(0)
+                && a.guardian != address(0),
+            "governance: zero holder"
+        );
+    }
+
+    /// @dev The Admin and the Owner act with no execution delay and the Guardian cannot cancel them,
+    /// so they are expected to be timelock or multisig contracts. A key there is refused before the
+    /// broadcast; the Curator, Allocator and Guardian may be held by keys.
+    function checkGovernanceCode(VifiGovernance.Appointment memory a) internal view {
+        require(a.admin.code.length != 0, "governance admin");
+        require(a.owner.code.length != 0, "governance owner");
     }
 
     /// @dev `[governance.delays]`, seconds: the Curator's execution delay and the grant delay

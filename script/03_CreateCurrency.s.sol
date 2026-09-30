@@ -177,7 +177,7 @@ contract CreateCurrency is ScriptUtils {
         context.factory = address(VifiKeeper(keeper).factory());
         context.core = address(VifiKeeper(keeper).metaVifi());
         context.gate = gate;
-        context.owner = Deploy.resolveOwner(_config());
+        context.owner = msg.sender;
         context.currencyToml = _currencyConfig(currencyConfigPath);
         _requireCode(gate, "oracle gate");
         context.oracleZk = IOracleGate(gate).zk();
@@ -189,7 +189,6 @@ contract CreateCurrency is ScriptUtils {
         ViFiFactory.CurrencyParams memory preview =
             Deploy.resolveCurrency(context.currencyToml, block.chainid, address(0), address(0), address(0));
 
-        _requireSigner(context.owner, "owner");
         _requireCode(context.factory, "factory");
         // TOML addresses carry no compiler checksum. The rwaFiat leg is first touched
         // inside `createCurrency`.
