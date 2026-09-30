@@ -71,7 +71,7 @@ The shipped currencies, their provisions and the Issuer's exact seed at each `ge
 | Currency | File | Provision | `O_R` → `O_R + I_R` | Seed (`approve-issuer`) |
 |---|---|---|---|---|
 | NGN | `config/ngn.config.toml` | 100,000 USDC | 1,329 → 1,395.45 | 13,954,500 cNGN (`13954500e6`, 6 dp) |
-| COP | `config/cop.config.toml` | 185,000 USDC | 3,306 → 3,471.3 | 64,219,050 cCOP (`64219050e18`) |
+| COP | `config/cop.config.toml` | 185,000 USDC | 3,306 → 3,471.3 | 64,219,050 cCOP (`64219050e6`, 6 dp) |
 | TTD | `config/ttd.config.toml` | 250,000 USDC | 6.8 → 8.3 | 207,500 cTTD (`207500e18`) |
 | ARS | `config/ars.config.toml` | 100,000 USDC | 1,540 → 1,600 | 16,000,000 cARS (`16000000e18`) |
 
@@ -103,7 +103,7 @@ make deploy-currency-mocks CHAIN_ID=84532 CURRENCY=cop   # one more MockFiat per
 ```
 
 Each has a `-simulate` twin. The fiat name, symbol and decimals come from the currency file, so
-cCOP, cTTD and cARS are 18 dp and cNGN 6 dp (the real Base cNGN's width). The mints are open, so a
+cTTD and cARS are 18 dp; cNGN (the real Base cNGN's width) and the reused cCOP are 6 dp. The mints are open, so a
 chain whose network config maps a real USDC or AYC vault is refused. Record each printed `rwa` in the
 currency file's `[currency.84532]` table. Live on Base Sepolia today: `MockUSDC`
 `0x7b0517D2fef353BeD26Dbe012cd7b0F089C48563`, `MockERC4626` `0x8d54c28C9bC204456c54C33e7e0304e1Ab0EbfC5`,
@@ -281,7 +281,7 @@ is exact and the input is rounded up, at most a few raw units over the least (D1
 | Uniswap v4 PoolManager | rented | rented |
 | Yearn vault factory, TokenizedStrategy singleton | rented | rented, same addresses |
 | Deterministic-deployment proxy (CREATE2) | canonical | canonical, same address |
-| rwaFiat legs | cNGN, the real token (6 dp); others not yet | `MockFiat` per currency: cNGN 6 dp, cCOP/cTTD/cARS 18 dp |
+| rwaFiat legs | cNGN, the real token (6 dp); others not yet | `MockFiat` per currency: cNGN and cCOP 6 dp, cTTD and cARS 18 dp |
 | AYC venue | Morpho Steakhouse Prime USDC | `MockERC4626` over the mock USDC |
 | Reclaim verifier | canonical Base verifier | canonical Base Sepolia verifier |
 | USDS, sUSDS, PSM3 | live, used by `SusdsAdapter` (no script deploys it) | absent, dropped |

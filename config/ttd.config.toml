@@ -52,13 +52,12 @@ fee = 0
 fee = 0
 tick_spacing = 60
 
-# Base Sepolia: `make deploy-currency-mocks CURRENCY=ttd` deploys the 18-dp fiat leg.
-# PENDING: the zero address until that mock is deployed and recorded here; `approve-issuer` and
-# `prepare-currency` refuse it (no code).
+# Base Sepolia: the 18-dp open-mint cTTD `MockFiat` deployed by `make deploy-currency-mocks
+# CURRENCY=ttd` (2026-09-29).
 # The premium is `I_R` = parallel - official = 8.3 - 6.8 = 1.5 TTD per USD (2026-09-29), so the
 # vpAMM opens at 8.3. Inside `GenesisMath.Infeasible`'s `I_R <= (2/3) * O_R` bound at zeta = 0.5.
 [currency.84532]
-rwa = "0x0000000000000000000000000000000000000000"
+rwa = "0x70a248C01e55c68f2120da101774243a7d0fB22e"
 premium = "1500000000000000000"
 
 # This currency's oracle on the chain's one OracleGate. The Curator's admission batch

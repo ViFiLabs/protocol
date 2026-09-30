@@ -23,12 +23,12 @@ issuer = "0x217dfcc83d0a1f691f6deb4ea159f1460cecb9e6"
 theta_min = "50000000000000000"
 
 # The rwaFiat leg's ERC-20 metadata, used by the testnet mock deploy. Any width up to 18 is valid
-# (`ssAMMHook` freezes `10 ** (18 - decimals)` and refuses above). 18 dp, the planned cCOP's width
-# (decided 2026-09-29); cNGN stays 6 to match the real Base token.
+# (`ssAMMHook` freezes `10 ** (18 - decimals)` and refuses above). 6 dp: the already-deployed
+# Base Sepolia cCOP is reused (decided 2026-09-29), like cNGN.
 [currency.rwaFiat]
 name = "cCOP"
 symbol = "cCOP"
-decimals = 18
+decimals = 6
 
 [currency.genesis]
 # `Delta^gen_U`, USDC 6 dp, drawn in full out of the float by `registerCurrency`. 185,000 USDC.
@@ -54,13 +54,11 @@ fee = 0
 fee = 0
 tick_spacing = 60
 
-# Base Sepolia: `make deploy-currency-mocks CURRENCY=cop` deploys the 18-dp fiat leg.
-# PENDING: the zero address until that mock is deployed and recorded here; `approve-issuer` and
-# `prepare-currency` refuse it (no code). The 6-dp mock at 0x6EB6...9739 is retired with the old
-# registration. The premium is 5% of the planned gate genesis rate. `GenesisMath.Infeasible`
+# Base Sepolia: the existing 6-dp open-mint cCOP `MockFiat` (`00_SepoliaFiat`). The premium is 5% of
+# the planned gate genesis rate. `GenesisMath.Infeasible`
 # bounds `I_R <= (2/3) * O_R` at zeta = 0.5.
 [currency.84532]
-rwa = "0x0000000000000000000000000000000000000000"
+rwa = "0x6EB607629BB014C5E00ef620FA33f1B1347B9739"
 premium = "165300000000000000000"
 
 # This currency's oracle on the chain's one OracleGate. The Curator's admission batch

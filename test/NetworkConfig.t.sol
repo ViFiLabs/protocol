@@ -228,7 +228,7 @@ contract NetworkConfigTest is Test {
         (string memory ttdName,, uint8 ttd) = Deploy.resolveRwaFiatMeta(vm.readFile("config/ttd.config.toml"));
         (string memory arsName,, uint8 ars) = Deploy.resolveRwaFiatMeta(vm.readFile("config/ars.config.toml"));
         assertEq(ngn, 6, "cNGN");
-        assertEq(cop, 18, "cCOP");
+        assertEq(cop, 6, "cCOP, the existing 6-dp Sepolia token");
         assertEq(ttd, 18, "cTTD");
         assertEq(copName, "cCOP", "cCOP name");
         assertEq(ttdName, "cTTD", "cTTD name");

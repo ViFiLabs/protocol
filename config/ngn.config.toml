@@ -83,7 +83,7 @@ theta_min = "50000000000000000"
 # pool binds and refuses above 18 (`UnsupportedDecimals`); that frozen scale is what the ssAMM
 # books forever, and the Issuer's seed leg is `W_F / 10 ** (18 - decimals)` units of this token.
 # Match the production wrapped fiat (cNGN is 6 dp on Base: `decimals()` checked 2026-09-29), never
-# the 18 dp the FT is minted at. cCOP and cTTD are 18 because their planned tokens are.
+# the 18 dp the FT is minted at. cTTD and cARS are 18 dp; cCOP reuses its 6-dp Sepolia token.
 [currency.rwaFiat]
 name = "cNGN"
 symbol = "cNGN"
