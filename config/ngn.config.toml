@@ -1,11 +1,11 @@
-# NGN — one Virtual Fiat Environment (VFE), as `script/03_PrepareCurrency.s.sol` prepares its admission.
+# NGN — one Virtual Fiat Environment (VFE), as `script/propose/ProposeCurrencyAdmission.s.sol` prepares its admission.
 #
 # One file per currency, covering every chain. A second currency is a sibling file
-# prepared by the same `03_PrepareCurrency` script, never a flag on this one.
+# prepared by the same `ProposeCurrencyAdmission` script, never a flag on this one.
 #
 # CHAIN ID IS A KEY IN HERE. What a currency pairs against differs by chain — the
 # rwaFiat leg and the selected premium — so those live
-# in a `[currency.<chainId>]` table and `03_PrepareCurrency` reads the one for
+# in a `[currency.<chainId>]` table and `ProposeCurrencyAdmission` reads the one for
 # `block.chainid`. Everything outside those tables is the same currency everywhere.
 # A chain with no table is refused before anything deploys.
 #
@@ -13,17 +13,18 @@
 # its parsed values and silently strips every comment in it, so no script may
 # round-trip this file. The fs_permissions grant on `./config` in foundry.toml is
 # `read`, which makes that structural rather than a promise. Machine-written
-# output goes to `output/`; the committed record of a registration is the
-# `broadcast/` artifact.
+# output goes to `output/`; the committed hook record is in `broadcast/`, and
+# the Curator Safe admission is in `deployments/<chainId>.md`.
 #
 # WHAT IS IN HERE AND WHAT IS NOT. The currency's own values, including which
-# rwaFiat and oracle it pairs against on each chain. Two `CurrencyParams` fields
-# are absent on purpose, because the deploy produces them:
+# rwaFiat and oracle it pairs against on each chain. Three `CurrencyParams`
+# fields are absent because deployment and proposal supply them:
 #
 #   rateSource  the registered `OracleGate` supplied at currency creation
 #   ssammHook   the CREATE2-mined `ssAMMHook`
+#   varqHook    the CREATE2-mined `VARQHook`
 #
-# ADDRESSES HERE ARE NOT CHECKSUMMED BY THE COMPILER. `03_PrepareCurrency` refuses
+# ADDRESSES HERE ARE NOT CHECKSUMMED BY THE COMPILER. `ProposeCurrencyAdmission` refuses
 # one that holds no code, which catches a typo that lands on an empty address but
 # not one that lands on another contract.
 #
@@ -76,7 +77,7 @@ issuer = "0x10e04778986DC7B7D1fbDdC649952CeA0494Ba5a"
 theta_min = "50000000000000000"
 
 # The rwaFiat leg's own ERC-20 metadata, read by the testnet mock deploys
-# (`00_SepoliaMocks`, `00_SepoliaFiat`). A real chain's token carries its own name, symbol and
+# (`PrepareSepoliaMocks`, `PrepareSepoliaFiat`). A real chain's token carries its own name, symbol and
 # decimals; this is what the mock is deployed with, so the deploy takes no metadata arguments.
 #
 # ANY WIDTH UP TO 18 IS VALID. `ssAMMHook` freezes `10 ** (18 - decimals)` for the leg when the
@@ -167,7 +168,7 @@ tick_spacing = 60
 rwa = "0x46C85152bFe9f96829aA94755D9f915F9B10EF5F"
 premium = "66450000000000000000"
 
-# Base Sepolia uses the `MockFiat` from `00_SepoliaMocks`.
+# Base Sepolia uses the `MockFiat` from `PrepareSepoliaMocks`.
 # Its premium is 5% of the planned gate genesis rate.
 [currency.84532]
 rwa = "0x40177725C6a68f33F483D1D702aC4aA6A9c0BFa2"

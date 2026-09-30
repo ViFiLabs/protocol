@@ -1,4 +1,4 @@
-# ARS - one Virtual Fiat Environment (VFE). Read by `script/03_PrepareCurrency.s.sol`,
+# ARS - one Virtual Fiat Environment (VFE). Read by `script/propose/ProposeCurrencyAdmission.s.sol`,
 # `ApproveIssuer` and the mock deploy: `make prepare-currency CURRENCY=ars`,
 # `make approve-issuer CURRENCY=ars`, `make deploy-currency-mocks CURRENCY=ars`.
 #

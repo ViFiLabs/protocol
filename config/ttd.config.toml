@@ -1,4 +1,4 @@
-# TTD - one Virtual Fiat Environment (VFE). Read by `script/03_PrepareCurrency.s.sol`,
+# TTD - one Virtual Fiat Environment (VFE). Read by `script/propose/ProposeCurrencyAdmission.s.sol`,
 # `ApproveIssuer` and the mock deploy: `make prepare-currency CURRENCY=ttd`,
 # `make approve-issuer CURRENCY=ttd`, `make deploy-currency-mocks CURRENCY=ttd`.
 #
