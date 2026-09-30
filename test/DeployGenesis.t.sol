@@ -45,7 +45,7 @@ contract DeployGenesisTest is Test {
         p.appointment = VifiGovernance.Appointment({
             admin: admin, owner: owner, curator: curator, allocator: allocator, guardian: guardian
         });
-        p.delays = Deploy.resolveDelays(config);
+        p.delays = Deploy.resolveDelays(config, block.chainid);
         p.executionWindow = Deploy.resolveExecutionWindow(config);
         p.pauseMax = Deploy.resolvePauseMax(config);
         p.defendWindow = Deploy.resolveDefendWindow(config);
@@ -114,6 +114,39 @@ contract DeployGenesisTest is Test {
         assertTrue(isCurator, "configured curator seated");
         assertEq(executionDelay, 2 days, "and carries the configured delay");
         assertEq(address(delayed.metaVifi.adapter()), address(delayed.adapter), "the venue still bound in genesis");
+    }
+
+    function test_genesis_refusesDeployKeyAsCurator() public {
+        Deploy.GenesisParams memory p = _params();
+        p.appointment.curator = deployer;
+        vm.expectRevert(bytes("deployer is curator"));
+        Deploy.genesis(p, deployer);
+    }
+
+    function test_genesis_refusesContractDeployerAsAdmin() public {
+        Deploy.GenesisParams memory p = _params();
+        vm.expectRevert(bytes("deployer is admin"));
+        Deploy.genesis(p, admin);
+    }
+
+    function test_genesis_refusesContractDeployerAsOwner() public {
+        Deploy.GenesisParams memory p = _params();
+        vm.expectRevert(bytes("deployer is owner"));
+        Deploy.genesis(p, owner);
+    }
+
+    function test_genesis_refusesDeployKeyAsAllocator() public {
+        Deploy.GenesisParams memory p = _params();
+        p.appointment.allocator = deployer;
+        vm.expectRevert(bytes("deployer is allocator"));
+        Deploy.genesis(p, deployer);
+    }
+
+    function test_genesis_refusesDeployKeyAsGuardian() public {
+        Deploy.GenesisParams memory p = _params();
+        p.appointment.guardian = deployer;
+        vm.expectRevert(bytes("deployer is guardian"));
+        Deploy.genesis(p, deployer);
     }
 
     function _assertMember(VifiGovernance gov, uint64 role, address holder) internal view {

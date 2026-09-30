@@ -14,7 +14,7 @@ import {Deploy} from "script/helpers/Deploy.sol";
 /// `MetaVifiFloatStrategy` that is the vifiUSDC vault, the AYC venue bound by `setAdapter`, and the
 /// chain's `OracleGate` with its Curator doors mapped. Its last calls sweep every role to
 /// `[governance.<chainId>]`. After it, admitting a currency is the Curator Safe's
-/// (`03_PrepareCurrency` writes the batch). There is no router step: swaps go through each
+/// (`ProposeCurrencyAdmission` writes the batch). There is no router step: swaps go through each
 /// currency's VARQ pool (D107).
 /// @dev Thin, untested shell: configuration resolution and the whole wiring live in
 /// `Deploy.genesis`, which `test/DeployGenesis.t.sol` drives on a fork. This contract adds only
@@ -32,7 +32,7 @@ import {Deploy} from "script/helpers/Deploy.sol";
 ///
 /// The escrow asset and the AYC vault go through `Deploy.resolve`, the rule every chain-varying
 /// address follows: where the network maps one (Base mainnet) its argument must be zero, and where
-/// it does not (Base Sepolia, over `00_SepoliaMocks`'s `MockUSDC` and `MockERC4626`) it must be
+/// it does not (Base Sepolia, over `PrepareSepoliaMocks`'s `MockUSDC` and `MockERC4626`) it must be
 /// passed. Neither side falls back to the other.
 ///
 /// ---
@@ -121,7 +121,7 @@ import {Deploy} from "script/helpers/Deploy.sol";
 ///
 /// which expands to a plain `forge script` with no library flag of any kind:
 ///
-///   forge script script/DeployVifi.s.sol:DeployVifi --sig "run(address,address)" 0x... 0x... \
+///   forge script script/deploy/DeployVifi.s.sol:DeployVifi --sig "run(address,address)" 0x... 0x... \
 ///     --account vifi --password $PASSWORD --disable-block-gas-limit --slow --delay 100 \
 ///     --rpc-url $RPC_BASE_SEPOLIA --chain-id 84532 --broadcast
 ///
@@ -147,6 +147,7 @@ contract DeployVifi is Script {
         // Every guard runs BEFORE the broadcast, and each guards an input that is free at the
         // invocation layer rather than one a constructor rejects.
         Deploy.checkGovernanceCode(p.appointment);
+        Deploy.checkDeployerIsNotHolder(p.appointment, msg.sender);
         Deploy.checkRentedInfra();
         Deploy.checkYearnSingleton();
         Deploy.checkLibraryLinks();
@@ -175,7 +176,7 @@ contract DeployVifi is Script {
         p.aycVault = Deploy.resolve(network.aycVault, vault_, "vault");
         p.rrMax = Deploy.resolveRrMax(config);
         p.appointment = Deploy.resolveGovernance(config, block.chainid);
-        p.delays = Deploy.resolveDelays(config);
+        p.delays = Deploy.resolveDelays(config, block.chainid);
         p.executionWindow = Deploy.resolveExecutionWindow(config);
         p.pauseMax = Deploy.resolvePauseMax(config);
         p.defendWindow = Deploy.resolveDefendWindow(config);

@@ -4,6 +4,7 @@ pragma solidity 0.8.30;
 import {StdConstants} from "@forge-std/StdConstants.sol";
 import {stdToml} from "@forge-std/StdToml.sol";
 import {SafeCast} from "@openzeppelin/contracts/utils/math/SafeCast.sol";
+import {IAccessManager} from "@openzeppelin/contracts/access/manager/IAccessManager.sol";
 import {Addresses} from "src/utils/Addresses.sol";
 import {ERC4626Adapter} from "src/ayc/ERC4626Adapter.sol";
 import {GenesisMath} from "src/math/GenesisMath.sol";
@@ -24,9 +25,11 @@ import {TerminationLib} from "src/lib/TerminationLib.sol";
 import {VARQLib} from "src/lib/VARQLib.sol";
 import {WaterfallLib} from "src/lib/WaterfallLib.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
+import {IERC4626} from "@openzeppelin/contracts/interfaces/IERC4626.sol";
 import {IERC20Metadata} from "@openzeppelin/contracts/token/ERC20/extensions/IERC20Metadata.sol";
 import {IPoolManager} from "v4-core/src/interfaces/IPoolManager.sol";
 import {Hooks} from "v4-core/src/libraries/Hooks.sol";
+import {PoolKey} from "v4-core/src/types/PoolKey.sol";
 
 import {OracleGate} from "src/oracle/OracleGate.sol";
 import {IOracleGate} from "src/interfaces/IOracleGate.sol";
@@ -217,7 +220,16 @@ library Deploy {
         require(a.owner.code.length != 0, "governance owner");
     }
 
-    /// @dev `[governance.delays]`, seconds: the Curator's execution delay and the grant delay
+    /// @dev The deploy key must leave every seat when genesis closes.
+    function checkDeployerIsNotHolder(VifiGovernance.Appointment memory a, address deployer) internal pure {
+        require(a.admin != deployer, "deployer is admin");
+        require(a.owner != deployer, "deployer is owner");
+        require(a.curator != deployer, "deployer is curator");
+        require(a.allocator != deployer, "deployer is allocator");
+        require(a.guardian != deployer, "deployer is guardian");
+    }
+
+    /// @dev `[governance.<chainId>.delays]`, seconds: the Curator's execution delay and the grant delay
     /// every role shares. The other four roles carry no execution delay and have no key. NOT
     /// guarded at either end, and that is the one governance value where zero is a legitimate
     /// setting rather than a missing key: a zero delay says the role acts instantly, which is the
@@ -229,9 +241,11 @@ library Deploy {
     /// @dev THE CEILING IS `uint32` AND IT IS ENOUGH. `AccessManager` stores every delay as a
     /// `uint32`, so a value past ~136 years does not fit; `SafeCast` reverts on the overflow
     /// rather than truncating a century-long timelock into a short one.
-    function resolveDelays(string memory toml) internal pure returns (VifiGovernance.Delays memory d) {
-        d.curator = SafeCast.toUint32(_tolerantUint(toml, ".governance.delays.curator"));
-        d.grant = SafeCast.toUint32(_tolerantUint(toml, ".governance.delays.grant"));
+    function resolveDelays(string memory toml, uint256 chainId) internal view returns (VifiGovernance.Delays memory d) {
+        string memory table = string.concat(".governance.", StdConstants.VM.toString(chainId), ".delays");
+        require(StdConstants.VM.keyExistsToml(toml, table), "governance: no delays for this chain");
+        d.curator = SafeCast.toUint32(_tolerantUint(toml, string.concat(table, ".curator")));
+        d.grant = SafeCast.toUint32(_tolerantUint(toml, string.concat(table, ".grant")));
     }
 
     /// @dev Canon's execution window (#149), `expiration()`. Not guarded here: the constructor
@@ -456,7 +470,7 @@ library Deploy {
     /// network does not rent, which `resolve` then requires as an argument.
     /// @dev BASE SEPOLIA LEAVES USDC UNMAPPED ON PURPOSE, though Circle deploys it there: its
     /// faucet cannot fund a mainnet-sized provision, so the testnet runs over the
-    /// `00_SepoliaMocks` `MockUSDC` and a run that forgets `USDC=` is refused, not rebound.
+    /// `PrepareSepoliaMocks` `MockUSDC` and a run that forgets `USDC=` is refused, not rebound.
     function networkConfig(uint256 chainId) internal pure returns (NetworkConfig memory network) {
         if (chainId == Addresses.BASE) {
             network = NetworkConfig({
@@ -505,7 +519,7 @@ library Deploy {
     /// deploys clean, then `DELEGATECALL`s an address with no code — which SUCCEEDS with
     /// empty returndata rather than reverting, so `putFloat`, the impairment waterfall and
     /// `terminate` would silently do nothing. Under the auto-link path
-    /// `script/DeployVifi.s.sol` uses this cannot happen, and that is precisely why the
+    /// `script/deploy/DeployVifi.s.sol` uses this cannot happen, and that is precisely why the
     /// check belongs here: it is what makes a future operator's deviation from that path
     /// fail loudly instead of quietly.
     /// @dev IT FIRES, measured rather than assumed. `DeployVifi` run against anvil with
@@ -632,7 +646,7 @@ library Deploy {
     /// would not be live when the deploy key stood down. It cannot happen here. `_setGrantDelay`
     /// goes through `Time.withUpdate`, which applies OpenZeppelin's `minSetback()` of 5 days to
     /// every change including the constructor's own, so every grant delay reads **zero** for the
-    /// first five days whatever `[governance.delays].grant` says (`VifiGovernance`'s header). The
+    /// first five days whatever `[governance.<chainId>.delays].grant` says (`VifiGovernance`'s header). The
     /// sweep runs inside the deploy transaction, which is always inside that window.
     /// @dev THE CURATOR'S EXECUTION DELAY IS CARRIED, not reset. It is a property of the member
     /// rather than of the role, so re-granting without `d.curator` would silently hand the
@@ -674,6 +688,7 @@ library Deploy {
     /// with the configured delay could not bind the venue and genesis would revert. The delay is a
     /// property of the member, and `sweepRoles` grants it to the configured Curator.
     function genesis(GenesisParams memory p, address deployer) internal returns (Genesis memory g) {
+        checkDeployerIsNotHolder(p.appointment, deployer);
         g.governance = governance(
             soloAppointment(deployer), VifiGovernance.Delays({curator: 0, grant: p.delays.grant}), p.executionWindow
         );
@@ -902,7 +917,7 @@ library Deploy {
 
     /// @notice Searches for a CREATE2 salt at which `ssAMMHook(poolManager, a)` lands on an
     /// address whose bottom 14 bits are exactly `SSAMM_HOOK_FLAGS`.
-    /// @dev THE ONE SOURCE OF TRUTH FOR THE MINE, shared by `script/03_PrepareCurrency.s.sol`
+    /// @dev THE ONE SOURCE OF TRUTH FOR THE MINE, shared by `script/propose/ProposeCurrencyAdmission.s.sol`
     /// and by `test/ForkFixture._deployHookFor`. A v4 hook's permissions ARE its address bits,
     /// so the hook exists only at a salt found by search — and since
     /// `BaseCustomAccounting` binds ONE `PoolKey` one-shot, every currency needs its own.
@@ -1154,12 +1169,20 @@ library Deploy {
     /*            Currency admission ( Curator batch )            */
     /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
 
-    /// @notice Refuses a Curator the direct batch cannot run as: not a member, or a member with an
-    /// execution delay, whose calls must be scheduled first (a path this deploy does not build).
-    function checkCuratorImmediate(VifiGovernance gov, address curator) internal view {
-        (bool isMember, uint32 executionDelay) = gov.hasRole(gov.CURATOR_ROLE(), curator);
-        require(isMember, "not curator");
-        require(executionDelay == 0, "curator delay");
+    /// @notice Check every call and return the delay used by this batch.
+    function curatorDelay(VifiGovernance gov, address curator, SafeBatch.Call[] memory calls)
+        internal
+        view
+        returns (uint32 delay)
+    {
+        require(calls.length != 0, "empty curator batch");
+        for (uint256 i = 0; i < calls.length; i++) {
+            bytes4 selector = bytes4(calls[i].data);
+            (bool immediate, uint32 callDelay) = gov.canCall(curator, calls[i].to, selector);
+            require(immediate || callDelay > 0, "curator has no permission");
+            if (i == 0) delay = callDelay;
+            else require(callDelay == delay, "mixed curator delays");
+        }
     }
 
     /// @notice The Curator's admission of one currency, as three calls for one Safe transaction:
@@ -1201,5 +1224,72 @@ library Deploy {
         calls[0] = SafeBatch.Call({
             to: address(gate), value: 0, data: abi.encodeCall(IOracleGate.bindProofRequest, (currencyId, request))
         });
+    }
+
+    /// @notice Calls that the Curator Safe uses to schedule a delayed action.
+    function scheduleCalls(VifiGovernance gov, SafeBatch.Call[] memory calls)
+        internal
+        pure
+        returns (SafeBatch.Call[] memory scheduled)
+    {
+        scheduled = new SafeBatch.Call[](calls.length);
+        for (uint256 i = 0; i < calls.length; i++) {
+            scheduled[i] = SafeBatch.Call({
+                to: address(gov),
+                value: 0,
+                data: abi.encodeCall(IAccessManager.schedule, (calls[i].to, calls[i].data, 0))
+            });
+        }
+    }
+
+    /// @notice Calls that the same Curator Safe uses after the delay.
+    function executeCalls(VifiGovernance gov, SafeBatch.Call[] memory calls)
+        internal
+        pure
+        returns (SafeBatch.Call[] memory executed)
+    {
+        executed = new SafeBatch.Call[](calls.length);
+        for (uint256 i = 0; i < calls.length; i++) {
+            executed[i] = SafeBatch.Call({
+                to: address(gov),
+                value: calls[i].value,
+                data: abi.encodeCall(IAccessManager.execute, (calls[i].to, calls[i].data))
+            });
+        }
+    }
+
+    /// @notice Check two existing hooks before a proposal uses their addresses.
+    function checkAdmissionHooks(address ssamm, address varq, uint256 a, uint256 tau, MetaVifi core) internal view {
+        require(ssamm.code.length != 0, "ssamm hook has no code");
+        require(varq.code.length != 0, "varq hook has no code");
+        require(uint160(ssamm) & Hooks.ALL_HOOK_MASK == SSAMM_HOOK_FLAGS, "ssamm hook bits");
+        require(uint160(varq) & Hooks.ALL_HOOK_MASK == VARQ_HOOK_FLAGS, "varq hook bits");
+        require(ssAMMHook(ssamm).amplification() == a, "ssamm amplification");
+        require(ssAMMHook(ssamm).commitmentLock() == tau, "ssamm commitment lock");
+        require(address(ssAMMHook(ssamm).poolManager()) == address(core.poolManager()), "ssamm pool manager");
+        require(address(VARQHook(varq).poolManager()) == address(core.poolManager()), "varq pool manager");
+        require(address(VARQHook(varq).metaVifi()) == address(core), "varq core");
+        require(address(VARQHook(varq).usdc()) == address(core.usdc()), "varq usdc");
+        require(ssAMMHook(ssamm).currencyId() == bytes32(0), "ssamm hook bound");
+        require(VARQHook(varq).currencyId() == bytes32(0), "varq hook bound");
+        PoolKey memory ssammKey = ssAMMHook(ssamm).poolKey();
+        PoolKey memory varqKey = VARQHook(varq).poolKey();
+        require(address(ssammKey.hooks) == address(0), "ssamm pool bound");
+        require(address(varqKey.hooks) == address(0), "varq pool bound");
+    }
+
+    /// @notice Validate an LP deposit and return the asset and quoted shares.
+    function checkFloatFunding(IERC4626 strategy, address lp, uint256 assets)
+        internal
+        view
+        returns (address asset, uint256 shares)
+    {
+        require(assets > 0, "float amount");
+        require(address(strategy).code.length != 0, "strategy");
+        asset = strategy.asset();
+        require(asset.code.length != 0, "float asset");
+        require(IERC20(asset).balanceOf(lp) >= assets, "float balance");
+        require(strategy.maxDeposit(lp) >= assets, "float maxDeposit");
+        shares = strategy.previewDeposit(assets);
     }
 }

@@ -70,7 +70,7 @@ contract SepoliaAddressesTest is Test {
 /// infrastructure (v4 PoolManager, Yearn's v3.0.4 singleton) with mocks
 /// for the escrow asset, the NGN/USD feed, the fiat leg and the AYC vault.
 /// @dev Every construction goes through `script/helpers/Deploy.sol`, the same library the
-/// scripts call, so this is the rehearsal for `00_SepoliaMocks` through `03_PrepareCurrency`
+/// scripts call, so this is the rehearsal for `PrepareSepoliaMocks` through `ProposeCurrencyAdmission`
 /// with the broadcast replaced by a fork.
 contract SepoliaDeploymentTest is Test {
     /// @dev P_R and rho, restated here because this suite is plain `Test` (no `ForkFixture`) and
@@ -136,7 +136,7 @@ contract SepoliaDeploymentTest is Test {
         vm.createSelectFork(vm.envString("RPC_BASE_SEPOLIA"));
 
         // 1. Genesis, through the Deploy library the script uses. The escrow asset is the mock
-        //    from `00_SepoliaMocks`, which is what makes the mainnet-sized provision possible.
+        //    from `PrepareSepoliaMocks`, which is what makes the mainnet-sized provision possible.
         Deploy.checkRentedInfra();
         Deploy.checkYearnSingleton();
         usdc = new MockUSDC();
@@ -292,7 +292,7 @@ contract SepoliaDeploymentTest is Test {
         string memory toml = vm.readFile("config/ngn.config.toml");
         ViFiFactory.CurrencyParams memory p =
             Deploy.resolveCurrency(toml, block.chainid, address(rateSource), address(hook), address(0));
-        // The chain table names the live `00_SepoliaMocks` pair, not this fixture's fresh mocks.
+        // The chain table names the live `PrepareSepoliaMocks` pair, not this fixture's fresh mocks.
         assertEq(IERC20Meta(p.rwaFiat).decimals(), 6, "rwa is live and 6 dp");
         assertEq(p.provision, PROVISION, "provision is the mainnet figure");
         assertEq(p.buffer, BUFFER, "zeta");
