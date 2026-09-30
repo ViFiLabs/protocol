@@ -440,6 +440,24 @@ contract AycTest is ForkFixture {
         _assertBackingCoversBuckets(_ids(id), "after a drawFloat that reached into the venue");
     }
 
+    /// @dev #239: collecting the manager purse pays out of the venue when idle is short, in exact
+    /// dollars, the same way `drawFloat` does. This contract holds the Owner role here.
+    function test_collectManagerFee_paysOutOfTheVenueWhenIdleIsShort() public {
+        bytes32 id = _createNgn();
+        vm.prank(lp);
+        meta.accrueManagerFee(1_000e6);
+        meta.deployIdle(_idle());
+        uint256 aycBefore = meta.aycValue();
+        uint256 before = IERC20(Addresses.USDC).balanceOf(address(this));
+
+        meta.collectManagerFee(1_000e6);
+
+        assertEq(IERC20(Addresses.USDC).balanceOf(address(this)) - before, 1_000e6, "the Owner was paid in full");
+        assertEq(meta.tU(), 0, "the purse is empty");
+        assertApproxEqAbs(aycBefore - meta.aycValue(), 1_000e6, 1, "and the venue's position fell by it");
+        _assertBackingCoversBuckets(_ids(id), "after a purse collection that reached into the venue");
+    }
+
     /// @dev A draw the core can cover out of idle USDC must not touch the venue at all --
     /// a `_fund` that withdrew unconditionally would pay PSM3's rounding on every draw and
     /// churn the position for nothing.

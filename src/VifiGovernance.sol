@@ -246,8 +246,7 @@ contract VifiGovernance is AccessManager, IVifiGovernance {
         metaVifiBound = true;
 
         // The three one-shot pointer doors are STRUCTURAL WIRING, so they are the Admin's, not the
-        // Owner's -- which leaves the Owner no door on the core at all (its one door is vifiUSDC's
-        // fees, in `bindVault`). They stay once-only in the
+        // Owner's. They stay once-only in the
         // core itself, so not even the Admin may rotate a bound pointer (#119). Mapping them to
         // `ADMIN_ROLE` equals the default; it is written anyway so the event log states it.
         // `expansion` and `contraction` are deliberately absent: they are permissionless (D105),
@@ -258,6 +257,12 @@ contract VifiGovernance is AccessManager, IVifiGovernance {
         adminSelectors[1] = MetaVifi.setFactory.selector;
         adminSelectors[2] = MetaVifi.setKeeper.selector;
         _bind(metaVifi, adminSelectors, ADMIN_ROLE);
+
+        // The Owner's one door on the core: collecting the manager purse its fees fill (#239,
+        // ruled 2026-09-29). Its other door is vifiUSDC's fees, in `bindVault`.
+        bytes4[] memory ownerSelectors = new bytes4[](1);
+        ownerSelectors[0] = MetaVifi.collectManagerFee.selector;
+        _bind(metaVifi, ownerSelectors, OWNER_ROLE);
 
         // `setAdapter` is canon's `listAdapter` (`vificore:1595`), a Curator admission.
         bytes4[] memory curatorSelectors = new bytes4[](2);

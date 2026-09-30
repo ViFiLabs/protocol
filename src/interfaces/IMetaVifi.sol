@@ -215,6 +215,13 @@ interface IMetaVifi {
     event RentClaimed(bytes32 indexed ccy, address indexed holder, uint256 usdcOut);
 
     /**
+     * @notice The Owner collected `amount` of the manager purse `T_U` (#239).
+     * @param  to     The collector, which is the Owner that called.
+     * @param  amount The dollars paid out of `T_U`, USDC 6 dp.
+     */
+    event ManagerFeeCollected(address indexed to, uint256 amount);
+
+    /**
      * @notice Announces that the Guardian has set a stop deadline, at one of the two scopes.
      * @dev    Emitted on EVERY `MetaVifi.pause` call, including the release. There is no
      *         separate `Unpaused`: canon's duration range is `[0, 7d]` and the zero end IS
