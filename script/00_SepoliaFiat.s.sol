@@ -12,7 +12,7 @@ import {ScriptUtils} from "script/helpers/ScriptUtils.sol";
 /// mint is open. It refuses any chain whose `Deploy.networkConfig` rents a real USDC
 /// or AYC vault, so Base mainnet cannot run it.
 /// @dev What it prints goes straight into the currency's `[currency.<chainId>]` table, which is
-/// what `create-currency` reads. Nothing here writes that
+/// what `approve-issuer` and `prepare-currency` read. Nothing here writes that
 /// file: it is hand-edited and read-only to scripts.
 ///
 ///   make deploy-currency-mocks-simulate CHAIN_ID=84532 CURRENCY=cop

@@ -291,7 +291,7 @@ contract VARQHookTest is ForkFixture {
         IPoolManager(Addresses.POOL_MANAGER).initialize(feeBearing, SQRT_PRICE_1_1);
     }
 
-    /// @notice The broadcast route `03_CreateCurrency` runs: mine against the canonical CREATE2
+    /// @notice The broadcast route `03_PrepareCurrency` runs: mine against the canonical CREATE2
     /// proxy, then deploy through the real proxy on the fork, and land on the mined address.
     function test_hookDeploysThroughTheCanonicalCreate2Proxy() public {
         (address mined, uint256 salt) =

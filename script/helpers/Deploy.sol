@@ -33,6 +33,7 @@ import {IOracleGate} from "src/interfaces/IOracleGate.sol";
 import {IRateSource} from "src/interfaces/IRateSource.sol";
 import {DataTypes} from "src/utils/DataTypes.sol";
 import {ReclaimProofUtils} from "src/lib/ReclaimProofUtils.sol";
+import {SafeBatch} from "script/helpers/SafeBatch.sol";
 
 /// @notice Shared deploy library: configuration resolution, construction, and the
 /// pre-broadcast guards for every ViFi deployable, one section per concern.
@@ -1132,5 +1133,45 @@ library Deploy {
         require(!IRateSource(supplied).isStale(id), "oracle stale at admission");
         require(IOracleGate(supplied).isBound(id), "oracle proof request unbound");
         return IRateSource(supplied);
+    }
+
+    /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
+    /*            Currency admission ( Curator batch )            */
+    /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
+
+    /// @notice Refuses a Curator the direct batch cannot run as: not a member, or a member with an
+    /// execution delay, whose calls must be scheduled first (a path this deploy does not build).
+    function checkCuratorImmediate(VifiGovernance gov, address curator) internal view {
+        (bool isMember, uint32 executionDelay) = gov.hasRole(gov.CURATOR_ROLE(), curator);
+        require(isMember, "not curator");
+        require(executionDelay == 0, "curator delay");
+    }
+
+    /// @notice The Curator's admission of one currency, as three calls for one Safe transaction:
+    /// admit it to the gate at its genesis rate, bind its proof request, create it.
+    /// @dev ONE TRANSACTION, SO NO STALENESS RACE AND AN EXACT SEED. Registration starts the gate's
+    /// staleness clock and the factory's freshness check reads it in the same block; no proof can
+    /// publish before the request is bound, so `createCurrency` reads `genesis_rate`, which is what
+    /// `seedAmountAtGenesis` priced the Issuer's approval at.
+    function admissionCalls(
+        OracleGate gate,
+        VifiKeeper keeper_,
+        ZkOracleParams memory oracle,
+        DataTypes.RateProofRequestParams memory request,
+        ViFiFactory.CurrencyParams memory p
+    ) internal pure returns (SafeBatch.Call[] memory calls) {
+        calls = new SafeBatch.Call[](3);
+        calls[0] = SafeBatch.Call({
+            to: address(gate),
+            value: 0,
+            data: abi.encodeCall(IOracleGate.registerCurrency, (oracle.currencyId, oracle.genesisRate, oracle.guard))
+        });
+        calls[1] = SafeBatch.Call({
+            to: address(gate),
+            value: 0,
+            data: abi.encodeCall(IOracleGate.bindProofRequest, (oracle.currencyId, request))
+        });
+        calls[2] =
+            SafeBatch.Call({to: address(keeper_), value: 0, data: abi.encodeCall(VifiKeeper.createCurrency, (p))});
     }
 }

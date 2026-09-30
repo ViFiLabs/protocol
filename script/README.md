@@ -45,7 +45,7 @@ one more table.
 | 3 | Enrol AYC | `02_EnrollAYC.s.sol` | both | `ERC4626Adapter`, bound once and permanently |
 | 3a | zk oracle | `DeployOracleGate.s.sol` (once per chain), `RegisterOracle.s.sol` then `BindProofRequest.s.sol` (once per currency) | both | one `OracleGate` and its `OracleZk` per chain, Curator selector bindings, currency admission at its genesis rate, then its proof request |
 | 4 | Issuer leg | Makefile `mint-rwa-fiat` (testnet), the Issuer's exact approval of `VifiKeeper` | both | the rwaFiat step 5 seeds with |
-| 5 | Create currency | `03_CreateCurrency.s.sol` | both | FT, RT, all three pools (ssAMM at its configured `tau`, VARQ, vpAMM), vpAMM position, the Issuer's genesis Guarantor shares |
+| 5 | Create currency | `03_PrepareCurrency.s.sol` | both | FT, RT, all three pools (ssAMM at its configured `tau`, VARQ, vpAMM), vpAMM position, the Issuer's genesis Guarantor shares |
 | 7 | The lens | `04_Lens.s.sol` | both | `ViFiLens`, the named read layer over the live core |
 
 ## Prerequisites

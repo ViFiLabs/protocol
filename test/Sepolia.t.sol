@@ -70,7 +70,7 @@ contract SepoliaAddressesTest is Test {
 /// infrastructure (v4 PoolManager, Yearn's v3.0.4 singleton) with mocks
 /// for the escrow asset, the NGN/USD feed, the fiat leg and the AYC vault.
 /// @dev Every construction goes through `script/helpers/Deploy.sol`, the same library the
-/// scripts call, so this is the rehearsal for `00_SepoliaMocks` through `03_CreateCurrency`
+/// scripts call, so this is the rehearsal for `00_SepoliaMocks` through `03_PrepareCurrency`
 /// with the broadcast replaced by a fork.
 contract SepoliaDeploymentTest is Test {
     /// @dev P_R and rho, restated here because this suite is plain `Test` (no `ForkFixture`) and
@@ -301,7 +301,7 @@ contract SepoliaDeploymentTest is Test {
         uint256 genesisRate = vm.parseUint(vm.parseTomlString(toml, ".zk_oracle.genesis_rate"));
         assertEq(p.premium, genesisRate / 20, "premium is 5% of the configured genesis rate");
         // GenesisMath reverts `Infeasible` past (2/3)*O_R at this zeta, so the construction IS
-        // the feasibility check `create-currency-simulate` performs before a broadcast.
+        // the feasibility check `prepare-currency-simulate` performs before a broadcast.
         GenesisMath.construct(p.provision * 1e12, genesisRate, p.premium, p.buffer);
     }
 

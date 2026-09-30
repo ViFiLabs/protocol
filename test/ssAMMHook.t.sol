@@ -354,7 +354,7 @@ contract ssAMMHookTest is ForkFixture {
 
     /// @dev Mining is the CALLER's job -- one hook per currency, mined off-chain
     /// before `createCurrency` -- so the deployment route that matters is the one
-    /// `03_CreateCurrency` runs: mine against the canonical deterministic-deployment proxy, then
+    /// `03_PrepareCurrency` runs: mine against the canonical deterministic-deployment proxy, then
     /// deploy through it. This drives the REAL proxy on the fork rather than a local CREATE2, so
     /// the address the miner predicted for that deployer is the address the chain produces.
     function test_constructor_deploysThroughTheCanonicalCreate2Proxy() public {

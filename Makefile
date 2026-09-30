@@ -92,7 +92,7 @@ COVERAGE_MIN ?= 95
 .PHONY: deploy-vifi deploy-vifi-simulate
 .PHONY: deploy-lens deploy-lens-simulate
 .PHONY: fund-float fund-float-simulate
-.PHONY: create-currency create-currency-simulate
+.PHONY: prepare-currency prepare-currency-simulate
 .PHONY: approve-issuer approve-issuer-simulate
 .PHONY: check-password check-sender check-rpc check-core check-keeper check-strategy
 
@@ -102,7 +102,7 @@ FORGE_SCRIPT_TARGETS = deploy-mocks deploy-mocks-simulate \
 	deploy-currency-mocks deploy-currency-mocks-simulate \
 	deploy-vifi deploy-vifi-simulate \
 	deploy-lens deploy-lens-simulate \
-	create-currency create-currency-simulate \
+	prepare-currency prepare-currency-simulate \
 	approve-issuer approve-issuer-simulate \
 	bind-proof-request bind-proof-request-simulate
 $(FORGE_SCRIPT_TARGETS): compile
@@ -334,25 +334,24 @@ fund-float-simulate: check-password check-sender check-rpc check-strategy
 # read from the chain or from this chain's committed
 # broadcast/DeployVifi.s.sol/$(CHAIN_ID)/run-latest.json. Never from output/.
 #
-# 02 AND 03 ARE LIVE. There is no router step: swaps go through each currency's
-# VARQ pool (D107), which 03 opens, and any v4 router can walk it.
+# There is no router step: swaps go through each currency's VARQ pool (D107), which
+# the Curator's admission batch opens, and any v4 router can walk it.
 #
-# 03 NEEDS A FUNDED FLOAT AND DOES NOT FUND IT. registerCurrency draws the whole
-# provision out of A_U, and the only way in is putFloat, which is
+# ADMISSION NEEDS A FUNDED FLOAT AND DOES NOT FUND IT. registerCurrency draws the
+# whole provision out of A_U, and the only way in is putFloat, which is
 # onlyFloatStrategy -- i.e. an LP depositing USDC into the MetaVifiFloatStrategy
 # DeployVifi printed as `vifiUSDC`, which is exactly what `fund-float` above does.
-# Run 03 against an unfunded float and it reverts DrawExceedsMax in simulation,
-# before anything is sent.
+# prepare-currency refuses an unfunded float by name, before anything is sent.
 check-core:
 	@test -n "$(CORE)" || { echo "error: CORE unset - pass CORE=<MetaVifi address> (this chain's record: broadcast/DeployVifi.s.sol/$(CHAIN_ID)/run-latest.json)"; exit 1; }
 
 check-oracle-gate:
 	@test "$(ORACLE_GATE)" != "0x0000000000000000000000000000000000000000" || { echo "error: ORACLE_GATE unset - pass ORACLE_GATE=<OracleGate address> (deployed by deploy-vifi; this chain's record: broadcast/DeployVifi.s.sol/$(CHAIN_ID)/run-latest.json)"; exit 1; }
 
-# The keeper is what `create-currency` calls: genesis mints the core's vpAMM position inside the
-# keeper's PoolManager lock (D104, D109), so the Curator no longer calls the factory
-# directly (`createCurrency` admits only the keeper `MetaVifi.setKeeper` bound, D112). `VifiKeeper.factory` is its own
-# public immutable, so that recipe takes KEEPER rather than FACTORY.
+# The keeper is what the Curator's admission batch calls (`createCurrency`) and what the Issuer
+# approves: genesis mints the core's vpAMM position inside the keeper's PoolManager lock (D104,
+# D109), and the factory admits only the keeper `MetaVifi.setKeeper` bound (D112). `VifiKeeper.factory`
+# and `.metaVifi` are its own public immutables, so those recipes take KEEPER alone.
 check-keeper:
 	@test -n "$(KEEPER)" || { echo "error: KEEPER unset - pass KEEPER=<VifiKeeper address> (this chain's record: broadcast/DeployVifi.s.sol/$(CHAIN_ID)/run-latest.json)"; exit 1; }
 	@test -n "$$($(CAST) code $(KEEPER) --rpc-url $(RPC_URL) 2>/dev/null | sed 's/^0x//')" || { echo "error: no code at KEEPER=$(KEEPER) on chain $(CHAIN_ID) - an EOA would answer every registration call as a no-op"; exit 1; }
@@ -412,33 +411,25 @@ approve-issuer: check-password check-sender check-rpc check-keeper
 		$(FORGE_SCRIPT_FLAGS) --sig "run(address,string)" $(KEEPER) $(CURRENCY_CONFIG) \
 		--rpc-url $(RPC_URL) --chain-id $(CHAIN_ID) --broadcast
 
-# One VFE through the bound keeper, from $(CURRENCY_CONFIG): a registered OracleGate, then
-# the two CREATE2-MINED per-currency hooks -- the ssAMM at its configured tau and the VARQ pool
-# (D107); a v4 hook's permissions are its address bits, and the mine runs inside the script
-# against the CREATE2 proxy, which is who really sends the create in a broadcast -- then
-# createCurrency. The currency is the CURRENCY argument, so a
-# second currency is a sibling config/<name>.config.toml read by `CURRENCY=<name>`, never a new
-# script.
+# Prepare one currency's admission for the Curator Safe, from $(CURRENCY_CONFIG): deploy its two
+# CREATE2-mined hooks (the ssAMM at its configured tau, and the VARQ pool, D107), check the Curator,
+# the gate, the float and the Issuer's allowance, simulate the batch as the Curator, and write
+# output/safe/$(CHAIN_ID)/<currency>.curator.json: registerCurrency, bindProofRequest and
+# createCurrency in ONE Safe transaction. The currency is the CURRENCY argument, so a new currency
+# is a sibling config/<name>.config.toml, never a new script.
 #
-# The -simulate twin doubles as the currency-config validator: it echoes every
-# resolved TOML value and runs GenesisMath's feasibility refusals without
-# sending anything.
-#
-# The currency's rwaFiat leg and premium are in the [currency.$(CHAIN_ID)] table.
-# A chain with no table is refused before anything deploys. The Issuer must already have approved
-# KEEPER for the exact genesis rwa amount (step 4); a short approval is refused before the
-# broadcast, by name.
-#   make create-currency KEEPER=0x... ORACLE_GATE=0x... CHAIN_ID=8453
-#   make create-currency KEEPER=0x... ORACLE_GATE=0x... CHAIN_ID=84532
-#   make create-currency CURRENCY=cop KEEPER=0x... ORACLE_GATE=0x... CHAIN_ID=84532
-create-currency-simulate: check-password check-sender check-rpc check-keeper check-oracle-gate
-	@$(FORGE) script script/03_CreateCurrency.s.sol:CreateCurrency \
+# Run fund-float and approve-issuer first; each missing step is refused by name before any hook is
+# deployed. The -simulate twin deploys nothing, so its batch names hooks that do not exist yet: only
+# import the batch a broadcast run writes.
+#   make prepare-currency CURRENCY=ttd KEEPER=0x... ORACLE_GATE=0x... CHAIN_ID=84532
+prepare-currency-simulate: check-password check-sender check-rpc check-keeper check-oracle-gate
+	@$(FORGE) script script/03_PrepareCurrency.s.sol:PrepareCurrency \
 		$(FORGE_SCRIPT_FLAGS) \
 		--sig "run(address,string,address)" $(KEEPER) $(CURRENCY_CONFIG) $(ORACLE_GATE) \
 		--rpc-url $(RPC_URL) --chain-id $(CHAIN_ID)
 
-create-currency: check-password check-sender check-rpc check-keeper check-oracle-gate
-	@$(FORGE) script script/03_CreateCurrency.s.sol:CreateCurrency \
+prepare-currency: check-password check-sender check-rpc check-keeper check-oracle-gate
+	@$(FORGE) script script/03_PrepareCurrency.s.sol:PrepareCurrency \
 		$(FORGE_SCRIPT_FLAGS) \
 		--sig "run(address,string,address)" $(KEEPER) $(CURRENCY_CONFIG) $(ORACLE_GATE) \
 		--rpc-url $(RPC_URL) --chain-id $(CHAIN_ID) \
