@@ -182,9 +182,13 @@ by this pass.
 
 ## 4. Known gaps, deliberately left open
 
-1. No differential models for `OtcLib` pricing, `WaterfallLib` pro-rata, or
-   `TerminationLib` claim arithmetic. The differential layer for these is a
-   follow-up of the same shape as `genesis_math.py`.
+1. PARTIALLY CLOSED (section 7.11): `OtcLib`'s exact-in fills
+   (`tryForward`/`tryReverse`) now have a differential model,
+   `test/differential/otc_fill.py`. `WaterfallLib` pro-rata and
+   `TerminationLib` claim arithmetic, and `OtcLib`'s two exact-out entry
+   points (`tryForwardExactOut`/`tryReverseExactOut`, which add
+   `VARQMath.grossUp` on top of the same fill math), remain unmodelled --
+   follow-ups of the same shape.
 2. CLOSED (section 7.8): the signed-cast regression tripwire (Denaria class)
    exists already, built into `forge lint`'s `unsafe-typecast` rule -- a
    `tooling/` grep would have been redundant. It was not inventoried
@@ -275,7 +279,11 @@ fresh token, hook, and pool per run and mines a hook per run
      `FOUNDRY_PROFILE=pr` (10,000 runs): section 7's findings did not all
      surface at the default 1,000.
    - `forge test --match-path test/Fees.t.sol --match-test test_fees_theEntryFeeFloorsToZeroBelowTheTruncationCliff`.
-   - `forge test --match-path test/Otc.t.sol --match-test test_forward_feeFloorsToZeroBelowTheTruncationCliff`.
+   - `forge test --match-path test/Otc.t.sol` (all 14, including both fee-cliff
+     tests and the `OtcLib` differential, `test/differential/otc_fill.py`).
+   - `forge lint --only-lint=unsafe-typecast src` (section 7.8's tripwire).
+   - `forge test` with no path filter, for the full repo: 873 tests, 56
+     suites, 0 failures as of this pass.
    - `forge coverage` if you add lines under `src/` (you should not need to).
 6. If you add tests, follow the house conventions and keep this branch only.
    Never push to `main`. Conventional Commit types and scopes for any commit:
@@ -486,11 +494,39 @@ longer matches the code and the clamp is legitimately unreachable defense in
 depth, in which case it belongs alongside `_solveReserve`'s own documented
 unreached `InvariantNotRestored` rather than claiming an untested danger.
 
-### 7.10 State after this pass
+### 7.11 A differential model for `OtcLib`'s exact-in fills (gap 1, partial)
+
+`test/differential/otc_fill.py` replays `_tryForward`/`_bookForward` and
+`_tryReverse`/`_bookReverse` (`OtcLib.sol`) and `CoreLib.splitFee`/`pR` on
+exact integer arithmetic, reusing `genesis_math.py`'s own composition for the
+`Z_F` floor level rather than re-deriving it a second, possibly-divergent way.
+`test/Otc.t.sol::test_differential_forwardAndReverseFillsMatchTheReference`
+drives real fills through a fresh fee-bearing currency over 3 forward and 2
+reverse corners (varying `premiumLimit`, `floorZF`), each sized to a fraction
+of the CURRENT cap (read fresh, not hardcoded) so the fill lands fully inside
+the OTC book rather than blending into ordinary expansion/contraction, and
+checks the resulting `H_U`/`Z_F`/`Q_U`/`B_U` deltas against the reference.
+
+The first run caught a bug in the TEST, not the contract: the reverse
+assertion computed `H_U`'s drop as `filled - usdcOut`, subtracting a WAD-scale
+fiat quantity from a USDC-scale one -- two different denominations that are
+not comparable, let alone subtractable. `H_U` actually falls by `gross`
+(`_bookReverse`'s own derived quantity), recovered here as `usdcOut + fee`,
+both already USDC-scale. Caught by running the test before trusting it, the
+same discipline as every other finding in this section.
+
+Not modelled: `tryForwardExactOut`/`tryReverseExactOut` (which add
+`VARQMath.grossUp` on top of this same fill math), and the normal-path
+blend when a fill is only partial (`usdIn`/`fiatIn` above the cap). Both are
+follow-ups of the same shape.
+
+### 7.12 State after this pass
 
 `forge build`: clean (warnings only, all pre-existing). All of
 `test/ssAMMRounding.t.sol`'s three fuzz tests, `test/GenesisMath.t.sol`'s eight
-tests, `test/Fees.t.sol`'s 27 tests and `test/Otc.t.sol`'s 13 tests pass;
+tests, `test/Fees.t.sol`'s 27 tests and `test/Otc.t.sol`'s 14 tests pass;
 the three fuzz tests additionally pass at `FOUNDRY_PROFILE=pr` (10,000 runs
 each, no failures). `forge lint --only-lint=unsafe-typecast src` is clean.
-`forge fmt --check` is clean on every file this pass touched.
+`forge fmt --check` is clean on every file this pass touched. The full repo
+suite (`forge test`, no path filter) passes in full: 873 tests, 56 suites, 0
+failures.
