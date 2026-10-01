@@ -378,6 +378,51 @@ contract OtcTest is ForkFixture {
         assertLt(meta.currency(id).ft.totalSupply(), supplyBefore, "and the normal path burned");
     }
 
+    /// @notice The reverse fill's fee floors to ZERO below the same truncation cliff too:
+    /// `OtcLib._bookReverse` derives `gross = mulDiv(f.filled, 1e18, f.p) / USDC_TO_WAD`
+    /// (`OtcLib.sol:304`) and THEN charges `fee = mulDiv(gross, c.gamma, 1e18)` (`:305`),
+    /// a different base than the forward fill's (gross USDC, not raw filled fiat), but
+    /// the identical truncating shape once `gross` is in hand. Section 3.6 of the review
+    /// brief named this the untested mirror of the forward-fill cliff.
+    /// @dev PRICED AT PARITY (`p = 1e18`) ON PURPOSE, so `gross = filled / 1e12` exactly:
+    /// `mulDiv(filled, 1e18, 1e18)` cancels with no rounding, leaving one floor division.
+    /// The cliff then lands at the SAME 334 micro-units of USDC the entry and
+    /// forward-fill tests pin, at the SAME 30 bps -- one fee formula, three charging
+    /// paths, the same cliff.
+    function test_reverse_feeFloorsToZeroBelowTheTruncationCliff() public {
+        rateSource = _gateFor("NGNF2"); // a fresh currency name needs its own bound gate
+        _fillFloat(GENESIS_FLOAT); // a second currency draws its own provision from A_U
+        bytes32 feeId = _createCurrency("NGNF2", PROVISION, GAMMA_30BPS, ALPHA_BPS);
+        meta.setOtcPremiumLimit(feeId, 1e18);
+        _fillFloat(GENESIS_FLOAT); // and pushToHub draws from A_U too; keep it funded
+        meta.pushToHub(feeId, 1_000e6); // ample cash at p = 1e18: the Hub's cap never binds below
+
+        vm.mockCall(rateSource, abi.encodeWithSelector(IRateSource.rate.selector), abi.encode(0));
+        uint256 p = _fmr(feeId);
+        assertEq(p, 1e18, "priced at parity: gross = filled / 1e12 exactly, no rounding at the mulDiv step");
+        assertLt(p, _pR(meta, feeId), "not vacuous: the mirror trigger is crossed");
+
+        uint256 grossCliff = Math.ceilDiv(1e18, GAMMA_30BPS);
+        assertEq(grossCliff, 334, "the same 334 micro-units cliff as the entry and forward-fill paths");
+        uint256 filledAtCliff = grossCliff * USDC_TO_WAD;
+
+        // Below the cliff: the fill still takes Z_F up and pays the Hub's cash, fee-free.
+        uint256 zFBefore = meta.currency(feeId).zF;
+        uint256 hUBefore = meta.currency(feeId).hU;
+        uint256 usdOut = _asRouter(feeId, filledAtCliff - USDC_TO_WAD, user, false);
+        assertGt(usdOut, 0, "not vacuous: the sub-cliff fill is a real fill, not a refusal");
+        assertEq(meta.currency(feeId).qU, 0, "Q_U took nothing");
+        assertEq(meta.currency(feeId).bU, 0, "B_U took nothing");
+        assertEq(meta.currency(feeId).zF - zFBefore, filledAtCliff - USDC_TO_WAD, "Z_F took the whole fiat leg");
+        assertEq(hUBefore - meta.currency(feeId).hU, usdOut, "and the Hub paid out with no fee withheld");
+
+        // At the cliff: the first fee unit lands, split exactly as alpha says (alpha = 1 here).
+        uint256 fee = Math.mulDiv(grossCliff, GAMMA_30BPS, 1e18);
+        _asRouter(feeId, filledAtCliff, user, false);
+        assertEq(meta.currency(feeId).qU, fee, "Q_U took the alpha share of the first fee unit");
+        assertEq(meta.currency(feeId).qU + meta.currency(feeId).bU, fee, "and the two buckets together took exactly it");
+    }
+
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
     /*                    The shared user entry                   */
     /*.•°:°.´+˚.*.•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/

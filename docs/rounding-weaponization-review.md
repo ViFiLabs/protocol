@@ -133,16 +133,20 @@ Reviewer question: if a fuzz run ever finds equality on the 18/6 pair, the
 docblock claim is false in the letter, worth reporting. If a run ever finds a
 gain, that is a critical finding.
 
-### 3.5 Genesis differential equivalence
+### 3.5 Genesis differential equivalence (cliff numbers CORRECTED, see section 7.5)
 
 Claim: `test/differential/genesis_math.py` mirrors the canon composition with one
 floor per canon step, on exact fractions, and predicts the two refusals
 (`ZeroPoolLeg`, `Infeasible`) in the contract's order. The cliff property to
 verify: at Example 5's numbers the rational Proposition 7(iii) boundary is
-I_R = 1620/110 = 14.727e18 while the floored construction admits I_R = 15e18 and
-refuses 16e18, so the cliff sits one whole-wei premium ABOVE the rational
-boundary. That is exactly the rounding-cliff class (the Balancer 8-9 wei state)
-and it is pinned on both sides.
+I_R = 1620/110 = 14.727e18, and the floored construction admits the integer
+floor of that exact fraction (`I_R = floor(1620e18/110) = 14727272727272727272`,
+`Z_F` parked at 80 WEI) and refuses one wei more, so the cliff sits one WEI
+above the rational boundary, not one whole WAD above it as the first draft
+claimed (it hand-computed `I_R = 15e18` as the admitted value, which actually
+reverts `Infeasible`; section 7.5 has the arithmetic error). That is exactly
+the rounding-cliff class (the Balancer 8-9 wei state) and it is now pinned on
+both sides at the correct, per-wei boundary.
 
 Reviewer question: the model replays the floor composition on purpose (a closed
 form has no other independent derivation than the definitions), so it catches
@@ -381,23 +385,26 @@ against the independent Python reference (`genesis_math.py`), which agrees.
 
 ### 7.6 What this pass added rather than fixed
 
-`test/Otc.t.sol::test_forward_feeFloorsToZeroBelowTheTruncationCliff`: the
-forward OTC fill's fee (`OtcLib.sol:204`,
-`fee = mulDiv(f.filled, c.gamma, 1e18)`) is the identical truncating shape to
-the P1 entry fee, and section 3.6's reviewer question named it explicitly as
-"left untested." Mirrors `Fees.t.sol`'s entry-fee cliff test: below
-`ceilDiv(1e18, gamma)` the fill still sells `Z_F` down and books the whole
-gross to `H_U` fee-free; at the cliff the first fee unit lands, split as
-`alphaBps` says. `OtcLib._bookReverse`'s mirror fee
-(`fee = mulDiv(gross, c.gamma, 1e18)`, `OtcLib.sol:305`) is the same shape
-again and remains untested -- a candidate for the identical treatment, not
-done here to keep this change's diff to the one gap section 3.6 named.
+`test/Otc.t.sol::test_forward_feeFloorsToZeroBelowTheTruncationCliff` and
+`test_reverse_feeFloorsToZeroBelowTheTruncationCliff`: section 3.6's reviewer
+question named the OTC fee cliff "left untested" on both its charging paths,
+and both are now pinned. The forward fill's fee (`OtcLib.sol:204`,
+`fee = mulDiv(f.filled, c.gamma, 1e18)`) is the identical shape to the P1
+entry fee: below `ceilDiv(1e18, gamma)` the fill still sells `Z_F` down and
+books the whole gross to `H_U` fee-free; at the cliff the first fee unit
+lands, split as `alphaBps` says. The reverse fill's fee (`OtcLib.sol:305`,
+`fee = mulDiv(gross, c.gamma, 1e18)`) charges on a DERIVED base (`gross`,
+itself a floor of `f.filled * 1e18 / f.p`) rather than on `f.filled` directly,
+so the test prices the fill at parity (`p = 1e18`) to make `gross = filled /
+1e12` exact and land the cliff at the same 334 micro-units of USDC the other
+two paths pin at 30 bps -- one fee formula, three charging paths (P1 entry,
+OTC forward, OTC reverse), the same cliff, now all three pinned.
 
 ### 7.7 State after this pass
 
 `forge build`: clean (warnings only, all pre-existing). All of
 `test/ssAMMRounding.t.sol`'s three fuzz tests, `test/GenesisMath.t.sol`'s eight
-tests, `test/Fees.t.sol`'s 27 tests and `test/Otc.t.sol`'s 12 tests pass;
+tests, `test/Fees.t.sol`'s 27 tests and `test/Otc.t.sol`'s 13 tests pass;
 the three fuzz tests additionally pass at `FOUNDRY_PROFILE=pr` (10,000 runs
 each, no failures). `forge fmt --check` is clean on every file this pass
 touched.
