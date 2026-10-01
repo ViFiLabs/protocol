@@ -101,6 +101,14 @@ The mock USDC has an open mint. Give the LP account enough mock USDC before `fun
 the old rehearsal minted its balance to the deploy key. Set each currency file's `issuer`
 to the Issuer account address before the release tag.
 
+**A genuinely new testnet, or a mock currency's first address, has no defined path into a
+release tag yet** (vifi#248): the release rule requires a currency's `rwa`/`oracle`
+addresses already committed in the tag, but step 0 produces them, so nothing can be tagged
+before step 0 runs once. Existing Base Sepolia currencies dodge this because their mock
+addresses are already committed from an earlier rehearsal. For a chain or currency with
+none yet, run step 0 from `main` (not a release tag), commit the printed addresses in the
+same way the existing ones were, then cut the release tag that depends on them.
+
 ## Step 1, genesis
 
 ```
@@ -180,15 +188,22 @@ the allowance with the Issuer's direct consent).
 ```
 make deploy-currency-hooks-simulate CHAIN_ID=84532 KEEPER=<VifiKeeper> CURRENCY=ttd
 make deploy-currency-hooks          CHAIN_ID=84532 KEEPER=<VifiKeeper> CURRENCY=ttd
-make propose-currency-admission CHAIN_ID=84532 KEEPER=<VifiKeeper> ORACLE_GATE=<OracleGate> CURRENCY=ttd SSAMM_HOOK=<address> VARQ_HOOK=<address>
+make propose-currency-admission CHAIN_ID=84532 KEEPER=<VifiKeeper> ORACLE_GATE=<OracleGate> CURRENCY=ttd SSAMM_HOOK=<address> VARQ_HOOK=<address> SSAMM_SALT=<salt> VARQ_SALT=<salt>
 ```
 
-Record the two hook addresses from the broadcast. The proposal checks their code, permission
-bits and unused pool binding. It also checks the float, Issuer allowance, fiat code, gate and
-Curator permission. It simulates every Safe call and writes the batch in `output/safe/<chainId>/`.
-The proposal sends no transaction. Run it again with the same hook addresses when state changes.
+Record both hook addresses and both salts from the broadcast; the proposal recomputes each
+hook's CREATE2 address from its salt and refuses a mismatch (vifi#245), so the salt is as
+required as the address. The proposal also checks the hooks' code, permission bits and unused
+pool binding, the float, the Issuer allowance, fiat code, the gate, and Curator permission. It
+simulates every Safe call and writes the batch in `output/safe/<chainId>/`. The proposal sends
+no transaction. Run it again with the same hook addresses and salts when state changes.
 The console output gives the Safe, chain ID, call targets and arguments, source commit, and a hash
 of the protocol and currency config text.
+
+**Every currency reuses `DeployCurrencyHooks`, so `broadcast/DeployCurrencyHooks.s.sol/<chainId>/
+run-latest.json` is overwritten by the next currency's run** (vifi#247). `deploy-currency-hooks`
+also archives it to `broadcast/DeployCurrencyHooks.s.sol/<chainId>/<currency>.json` in the same
+recipe; commit that archive for every currency, not only the last one's `run-latest.json`.
 
 An immediate Curator gets `<currency>-admission.curator.json`. A delayed Curator gets
 `<currency>-admission.schedule.curator.json` and
