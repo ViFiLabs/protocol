@@ -364,8 +364,11 @@ library Deploy {
         p.ssammFee = _tolerantUint(toml, ".currency.ssamm.fee");
         p.ssammHook = ssammHook_;
         p.varqHook = varqHook_;
-        p.vpammFee = uint24(_tolerantUint(toml, ".currency.vpamm.fee"));
-        p.vpammTickSpacing = int24(toml.readInt(".currency.vpamm.tick_spacing"));
+        // vifi#250: a plain narrowing cast does not revert on overflow, so a fee or spacing
+        // past the uint24/int24 range silently became a different, smaller value instead of a
+        // refusal. SafeCast reverts on the overflow instead.
+        p.vpammFee = SafeCast.toUint24(_tolerantUint(toml, ".currency.vpamm.fee"));
+        p.vpammTickSpacing = SafeCast.toInt24(toml.readInt(".currency.vpamm.tick_spacing"));
 
         // The issuer is the only free input here that nothing downstream checks by name: it
         // funds the genesis rwaFiat leg and owns the genesis Guarantor shares (D116).
