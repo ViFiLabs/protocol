@@ -1001,9 +1001,7 @@ library Deploy {
     /// and returns the new address.
     function ssammHookViaProxy(uint256 a, uint256 tau, bytes32 salt) internal returns (ssAMMHook) {
         bytes memory initcode = abi.encodePacked(type(ssAMMHook).creationCode, abi.encode(_poolManager(), a, tau));
-        (bool ok, bytes memory ret) = Addresses.CREATE2_PROXY.call(abi.encodePacked(salt, initcode));
-        require(ok && ret.length == 20, "create2 proxy");
-        return ssAMMHook(address(bytes20(ret)));
+        return ssAMMHook(_deployOrReuse(initcode, salt));
     }
 
     /// @notice Searches for a CREATE2 salt at which `VARQHook(poolManager, core, usdc)` lands on
@@ -1044,9 +1042,7 @@ library Deploy {
         returns (VARQHook)
     {
         bytes memory initcode = abi.encodePacked(type(VARQHook).creationCode, abi.encode(poolManager, core, usdc));
-        (bool ok, bytes memory ret) = Addresses.CREATE2_PROXY.call(abi.encodePacked(salt, initcode));
-        require(ok && ret.length == 20, "create2 proxy");
-        return VARQHook(address(bytes20(ret)));
+        return VARQHook(_deployOrReuse(initcode, salt));
     }
 
     /// @notice Searches for a CREATE2 salt at which `vpAMMHook(poolManager, core)` lands on an
@@ -1085,9 +1081,24 @@ library Deploy {
     /// in a broadcast as a plain CREATE from the signer, so the door would land off its mined address.
     function getvpAMMHookViaProxy(address poolManager, address core, bytes32 salt) internal returns (vpAMMHook) {
         bytes memory initcode = abi.encodePacked(type(vpAMMHook).creationCode, abi.encode(poolManager, core));
+        return vpAMMHook(_deployOrReuse(initcode, salt));
+    }
+
+    /// @notice Deploy through the canonical CREATE2 proxy, or reuse what is already there.
+    /// @dev vifi#249: anyone who sees this call's calldata in the mempool can copy it and land
+    /// at the mined address first - the mine already skips any salt where code exists at
+    /// search time, but not between search and broadcast. CREATE2 ties an address to
+    /// `(deployer, salt, initcode)`, so code already sitting at the exact address this salt and
+    /// initcode produce can only have gotten there by that same salt and initcode: it is
+    /// byte-identical to what this call would have deployed, not merely a claim to be. A
+    /// front-run therefore griefs nothing - the legitimate caller reuses the result instead of
+    /// reverting and re-mining.
+    function _deployOrReuse(bytes memory initcode, bytes32 salt) private returns (address deployed) {
+        address expected = _create2Address(Addresses.CREATE2_PROXY, uint256(salt), keccak256(initcode));
+        if (expected.code.length != 0) return expected;
         (bool ok, bytes memory ret) = Addresses.CREATE2_PROXY.call(abi.encodePacked(salt, initcode));
         require(ok && ret.length == 20, "create2 proxy");
-        return vpAMMHook(address(bytes20(ret)));
+        deployed = address(bytes20(ret));
     }
 
     /// @dev The PoolManager a hook binds, refused on a chain with none: a hook mined against

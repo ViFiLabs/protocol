@@ -367,6 +367,25 @@ contract ssAMMHookTest is ForkFixture {
         assertEq(address(ssAMMHook(mined).poolKey().hooks), address(0), "and bound to no pool yet");
     }
 
+    /// @dev vifi#249: a front-runner who copies this call's calldata from the mempool can land
+    /// at the mined address first. Simulated here by deploying to it directly through the same
+    /// proxy before the "legitimate" call runs; that call must reuse the address rather than
+    /// revert, since CREATE2 guarantees whatever is already there is byte-identical to what it
+    /// would have deployed.
+    function test_ssammHookViaProxy_reusesAnAddressAFrontRunnerAlreadyOccupied() public {
+        (address mined, uint256 salt) = Deploy.minessAMMHook(Addresses.CREATE2_PROXY, SSAMM_A, SSAMM_TAU, 0);
+        bytes memory initcode =
+            abi.encodePacked(type(ssAMMHook).creationCode, abi.encode(Addresses.POOL_MANAGER, SSAMM_A, SSAMM_TAU));
+        (bool ok,) = Addresses.CREATE2_PROXY.call(abi.encodePacked(bytes32(salt), initcode));
+        assertTrue(ok, "the front-runner's own deploy succeeds");
+        uint256 sizeAfterFrontRun = mined.code.length;
+        assertGt(sizeAfterFrontRun, 0, "occupied before the legitimate call runs");
+
+        address reused = address(Deploy.ssammHookViaProxy(SSAMM_A, SSAMM_TAU, bytes32(salt)));
+        assertEq(reused, mined, "same address, not a revert");
+        assertEq(mined.code.length, sizeAfterFrontRun, "same code, nothing deployed twice");
+    }
+
     /*  the one-shot binding  */
 
     /// @dev The pool key and both leg scales are frozen by the v4 `initialize` call itself,
