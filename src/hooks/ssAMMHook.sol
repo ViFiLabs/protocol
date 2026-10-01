@@ -128,6 +128,7 @@ contract ssAMMHook is BaseCustomCurve {
     /// still overflow the SCALING itself -- measured, an exact-input swap of 1e70 fiat units
     /// reverts `Panic(0x11)` from `_toWad` with this bound removed, which is exactly the
     /// anonymous failure an unpriceable trade must not produce.
+    // forge-lint: disable-next-line(unsafe-typecast) , type(int128).max is a compile-time constant (2**127-1) that fits uint128 and uint256 exactly
     uint256 internal constant MAX_SWAP_AMOUNT = uint256(uint128(type(int128).max));
 
     /// @dev The most wei `_solveReserve` may add to a solved reserve before it gives up and
@@ -604,22 +605,30 @@ contract ssAMMHook is BaseCustomCurve {
         int128 d0;
         int128 d1;
         if (amount0 < 0) {
+            // forge-lint: disable-next-line(unsafe-typecast) , amount0 < 0 was just checked, so -amount0 is positive and within int128's magnitude
             key.currency0.settle(poolManager, address(this), uint256(int256(-amount0)), true);
+            // forge-lint: disable-next-line(unsafe-typecast) , amount0 < 0 was just checked, so -amount0 is positive and within int128's magnitude
             key.currency0.take(poolManager, counterparty, uint256(int256(-amount0)), false);
             d0 = -amount0;
         }
         if (amount1 < 0) {
+            // forge-lint: disable-next-line(unsafe-typecast) , amount1 < 0 was just checked, so -amount1 is positive and within int128's magnitude
             key.currency1.settle(poolManager, address(this), uint256(int256(-amount1)), true);
+            // forge-lint: disable-next-line(unsafe-typecast) , amount1 < 0 was just checked, so -amount1 is positive and within int128's magnitude
             key.currency1.take(poolManager, counterparty, uint256(int256(-amount1)), false);
             d1 = -amount1;
         }
         if (amount0 > 0) {
+            // forge-lint: disable-next-line(unsafe-typecast) , amount0 > 0 was just checked, so the int256 widening and uint256 reinterpretation are both exact
             key.currency0.settle(poolManager, counterparty, uint256(int256(amount0)), false);
+            // forge-lint: disable-next-line(unsafe-typecast) , amount0 > 0 was just checked, so the int256 widening and uint256 reinterpretation are both exact
             key.currency0.take(poolManager, address(this), uint256(int256(amount0)), true);
             d0 = -amount0;
         }
         if (amount1 > 0) {
+            // forge-lint: disable-next-line(unsafe-typecast) , amount1 > 0 was just checked, so the int256 widening and uint256 reinterpretation are both exact
             key.currency1.settle(poolManager, counterparty, uint256(int256(amount1)), false);
+            // forge-lint: disable-next-line(unsafe-typecast) , amount1 > 0 was just checked, so the int256 widening and uint256 reinterpretation are both exact
             key.currency1.take(poolManager, address(this), uint256(int256(amount1)), true);
             d1 = -amount1;
         }
@@ -687,6 +696,7 @@ contract ssAMMHook is BaseCustomCurve {
         view
         returns (uint256 amountIn, uint256 amountOut)
     {
+        // forge-lint: disable-next-line(unsafe-typecast) , MAX_SWAP_AMOUNT is bounded by type(int128).max (line 131), well within int256's positive range
         if (amountSpecified > int256(MAX_SWAP_AMOUNT) || amountSpecified < -int256(MAX_SWAP_AMOUNT)) {
             revert SwapAmountTooLarge();
         }
@@ -694,7 +704,8 @@ contract ssAMMHook is BaseCustomCurve {
         // The specified leg is the INPUT on an exact-input swap and the OUTPUT on an
         // exact-output one, so it is `currency0` exactly when those two flags agree.
         uint256 specifiedWad =
-            _toWad(exactInput == zeroForOne, uint256(exactInput ? -amountSpecified : amountSpecified));
+        // forge-lint: disable-next-line(unsafe-typecast) , both ternary arms are non-negative by construction: exactInput means amountSpecified < 0, so -amountSpecified > 0; otherwise amountSpecified >= 0 already, and both are bounded by MAX_SWAP_AMOUNT above
+        _toWad(exactInput == zeroForOne, uint256(exactInput ? -amountSpecified : amountSpecified));
         if (specifiedWad > MAX_SWAP_AMOUNT) revert SwapAmountTooLarge();
 
         uint256 a = amplification;
@@ -703,6 +714,7 @@ contract ssAMMHook is BaseCustomCurve {
         uint256 dInvariant = ssAMMMath.d(rInWad, rOutWad, a);
 
         if (exactInput) {
+            // forge-lint: disable-next-line(unsafe-typecast) , exactInput means amountSpecified < 0, so -amountSpecified is positive and bounded by MAX_SWAP_AMOUNT above
             amountIn = uint256(-amountSpecified);
             uint256 newOutWad = _solveReserve(rInWad + specifiedWad, dInvariant, a);
             // `y` is strictly decreasing in `x`, so a solved curve cannot put the new output
@@ -714,6 +726,7 @@ contract ssAMMHook is BaseCustomCurve {
             // refused because a leg at zero leaves a pool `d` can no longer be solved for.
             if (amountOut >= rOut) revert InsufficientReserves();
         } else {
+            // forge-lint: disable-next-line(unsafe-typecast) , the else arm of exactInput = amountSpecified < 0, so amountSpecified >= 0 here
             amountOut = uint256(amountSpecified);
             // Checked BEFORE the curve: `y` goes to zero only as `x` goes to infinity, so the
             // whole leg has no finite price, and `y(0, ...)` divides by zero rather than

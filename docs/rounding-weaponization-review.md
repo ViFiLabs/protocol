@@ -169,25 +169,45 @@ Base. That is a property of THIS rate on THIS chain, not of the shape. At
 any gamma change. The candidate fix if the split ever pays: a one-unit minimum
 fee on a nonzero entry, an owner decision, NOT made here.
 
-Reviewer question: check the same cliff on `OtcLib._bookForward`
-(`fee = mulDiv(f.filled, c.gamma, 1e18)`, line 204). The OTC fill path has the
-identical shape and was left untested. Also check whether splitting an entry has
-any second-order effect (rent accrual on `betaShare`, bucket deltas) that makes
-splitting WORSE for the splitter than one entry, which would strengthen the
-pin.
+Reviewer question (both charging paths now CLOSED, section 7.6): check the
+same cliff on `OtcLib._bookForward` (`fee = mulDiv(f.filled, c.gamma, 1e18)`,
+line 204) and `OtcLib._bookReverse` (`fee = mulDiv(gross, c.gamma, 1e18)`, line
+305). Both have the identical truncating shape and both are now pinned in
+`test/Otc.t.sol`.
+
+Still open: whether splitting an entry has any second-order effect (rent
+accrual on `betaShare`, bucket deltas) that makes splitting WORSE for the
+splitter than one entry, which would strengthen the pin further. Not checked
+by this pass.
 
 ## 4. Known gaps, deliberately left open
 
 1. No differential models for `OtcLib` pricing, `WaterfallLib` pro-rata, or
    `TerminationLib` claim arithmetic. The differential layer for these is a
    follow-up of the same shape as `genesis_math.py`.
-2. No signed-cast regression tripwire (Denaria class). Every existing cast site was
-   inventoried and is guarded, but nothing in CI stops a new unguarded
-   `uint256(int256(...))`. A `tooling/` grep in the pre-commit and both build
-   gates is the follow-up.
+2. CLOSED (section 7.8): the signed-cast regression tripwire (Denaria class)
+   exists already, built into `forge lint`'s `unsafe-typecast` rule -- a
+   `tooling/` grep would have been redundant. It was not inventoried
+   accurately: 28 cast sites across 8 `src/` files were unguarded (no
+   `forge-lint: disable-next-line` comment), not "every existing site," so
+   `forge lint --only-lint=unsafe-typecast src` was in fact silently failing
+   this whole time, just never run. All 28 are now reviewed and annotated with
+   a reason, and the rule is wired into `.pre-commit-config.yaml` and both
+   `buildspecs/*.yml`.
 3. `_earnedSince` clamps at zero after a re-base following a burn
-   (`ssAMMHook.sol:406-410`), documented, still untested by name. A named test
-   belongs in `ssAMMLiquidity.t.sol`.
+   (`ssAMMHook.sol:406-410`), documented as reachable "by the rounding of one
+   mulDiv." Section 7.9: tracing every `shares[holder]` and `rentDebtOf[holder]`
+   write site, this pass could not find a reachable path where the clamp
+   actually fires -- every write immediately re-bases debt to
+   `mulDiv(current shares, current index, 1e18)`, and the index
+   (`CoreLib.accrueRent`) only ever increases (`+=`), so `earned >= debt`
+   appears to hold by construction, not just by luck. No test was written
+   against this: AGENTS.md section 11 is explicit that fabricating a state the
+   contract cannot reach proves nothing and the guard should be deleted
+   rather than tested. This is reported as a finding for the owner to settle
+   (either the comment is describing a path not yet found, or the clamp is
+   legitimately dead code kept as defense in depth, matching the house pattern
+   already established for `_solveReserve`'s own `InvariantNotRestored`).
 4. No stateful `invariant_`-prefixed Foundry harness. The repo's convention is
    assertion-style tests and this work follows it. A handler-based harness over
    the same ghost properties is a possible follow-up.
@@ -400,11 +420,77 @@ so the test prices the fill at parity (`p = 1e18`) to make `gross = filled /
 two paths pin at 30 bps -- one fee formula, three charging paths (P1 entry,
 OTC forward, OTC reverse), the same cliff, now all three pinned.
 
-### 7.7 State after this pass
+### 7.8 The signed-cast tripwire (gap 2) already exists; it was just never run
+
+`forge lint --only-lint=unsafe-typecast src` is a BUILT-IN Foundry rule
+(v1.8.1), not something needing a custom `tooling/` script. Running it found
+28 cast sites across 8 files with no `forge-lint: disable-next-line` comment,
+including the exact `uint256(int256(-amount0))` shape the Denaria mandate
+names, in `ssAMMHook.sol::_moveLegs` and `_quote`. The brief's own claim in
+section 2 ("every existing cast site was inventoried and is guarded") did not
+hold before this pass.
+
+Every site was traced to its actual guard before annotating it, not assumed
+safe from the pattern alone:
+
+- `ssAMMHook.sol` (13 lines): every signed cast sits directly inside the
+  `if (amount0 < 0)` / `if (amount0 > 0)` branch that proves its sign, or is
+  bounded by the already-checked `MAX_SWAP_AMOUNT` a few lines above it.
+- `AirlockLib.sol`, `GuarantorLib.sol`, `VARQLib.sol` (9 lines total): each
+  relies on `PoolManager.swap`/`modifyLiquidity`'s documented `BalanceDelta`
+  sign convention (negative = caller owes, positive = caller is owed) for the
+  specific exact-in/exact-out direction or add/remove direction in play --
+  an external-dependency trust boundary, named as such in the comment rather
+  than claimed as locally proven. `GuarantorLib.sol:114` is the one exception
+  that IS locally proven: it reads `ssAMMHook.removeLiquidity`'s own return,
+  whose "positive received" contract is this same repo's code
+  (`ssAMMHook.sol::_moveLegs`).
+- `OracleGate.sol` (3 lines), `OracleZk.sol` (1 line): `uint64(block.timestamp)`
+  cannot overflow for roughly 586 billion years; `uint128(rate)` is bounded by
+  `ReclaimProofUtils.parseRate`'s own `require(value <= type(uint128).max, ...)`
+  (verified at `ReclaimProofUtils.sol:107`).
+- `ReclaimProofUtils.sol:172`, `ViFiFactory.sol:498` (2 lines): a one-byte
+  string literal and a `Math.sqrt` result already proven below `2**128` by the
+  adjacent `@dev` comment, respectively -- both compile-time or
+  already-documented facts the lint tool cannot see on its own.
+
+`forge lint --only-lint=unsafe-typecast src` is now clean, and wired into
+`.pre-commit-config.yaml` and both `buildspecs/*.yml`, scoped to this one rule
+so it does not also start gating on the unrelated style lints (`missing-
+inheritance`, `internal-function-used-once`, and similar) this same command
+surfaces across the repo, which the team has not reviewed or signed off on.
+
+### 7.9 `_earnedSince`'s clamp: investigated, not tested (gap 3)
+
+Traced every write to `shares[holder]` (4 sites: genesis seeding, `addLiquidity`,
+`requestRemoveLiquidity`, `claimBook`) and every write to `rentDebtOf[holder]`
+(the same 4, plus `settleRent`). Every one of them re-bases
+`rentDebtOf[holder]` to `mulDiv(shares[holder], index, 1e18)` (or `0`)
+IMMEDIATELY after any change to `shares[holder]`, with the index value read at
+that same moment. `CoreLib.accrueRent` only ever adds to the index
+(`rentPerShare[id] += ...`), never subtracts. Given both of those hold,
+`_earnedSince`'s `earned = mulDiv(shares[holder], index, 1e18)` can never read
+below `debt` by basic monotonicity of floored multiplication in a fixed
+numerator's two arguments -- the clamp has no reachable input in the paths
+this pass traced.
+
+No test was written for the clamp itself. Fabricating one would mean writing
+to `rentDebtOf` directly through a test-only setter that does not exist in
+production, which is exactly the "state the contract under test cannot be in"
+AGENTS.md section 11 says not to test -- the guard would then look exercised
+when nothing in production ever reaches it. This is reported rather than
+closed: either there is a path through `MetaVifi`/`CoreLib` into this hook
+that moves `shares[holder]` or reads a stale index without going through one
+of the four re-base sites (not found here), or the comment's scenario no
+longer matches the code and the clamp is legitimately unreachable defense in
+depth, in which case it belongs alongside `_solveReserve`'s own documented
+unreached `InvariantNotRestored` rather than claiming an untested danger.
+
+### 7.10 State after this pass
 
 `forge build`: clean (warnings only, all pre-existing). All of
 `test/ssAMMRounding.t.sol`'s three fuzz tests, `test/GenesisMath.t.sol`'s eight
 tests, `test/Fees.t.sol`'s 27 tests and `test/Otc.t.sol`'s 13 tests pass;
 the three fuzz tests additionally pass at `FOUNDRY_PROFILE=pr` (10,000 runs
-each, no failures). `forge fmt --check` is clean on every file this pass
-touched.
+each, no failures). `forge lint --only-lint=unsafe-typecast src` is clean.
+`forge fmt --check` is clean on every file this pass touched.

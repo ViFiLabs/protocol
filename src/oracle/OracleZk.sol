@@ -78,6 +78,7 @@ contract OracleZk is OracleZkStorage, IOracleZk, ReentrancyGuard {
         );
 
         // A signed timestamp is part of the claim. Strict increase prevents replay per currency.
+        // forge-lint: disable-next-line(unsafe-typecast) , parseRate refuses zero and anything above uint128, so the cast is exact
         s_prints[currencyId] = DataTypes.OraclePrint(uint128(rate), publishedAt);
         _verify(request.verifier, proof);
         emit IMetaVifi.RatePublished(currencyId, rate, publishedAt, msg.sender);

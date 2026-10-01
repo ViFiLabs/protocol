@@ -169,6 +169,7 @@ library ReclaimProofUtils {
         if (c == '"') return _stringEnd(json, cursor, false);
         if (c == "{" || c == "[") {
             bool object = c == "{";
+            // forge-lint: disable-next-line(unsafe-typecast) , both string literals are exactly one byte, a compile-time fact
             bytes1 close = object ? bytes1("}") : bytes1("]");
             cursor = _skip(json, cursor + 1);
             require(cursor < json.length, Errors.ReclaimProofUtils__MalformedJson());
