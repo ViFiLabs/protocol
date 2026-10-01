@@ -437,6 +437,12 @@ deploy-currency-hooks: check-password check-sender check-rpc check-keeper
 	@$(FORGE) script script/deploy/DeployCurrencyHooks.s.sol:DeployCurrencyHooks \
 		$(FORGE_SCRIPT_FLAGS) --sig "run(address,string)" $(KEEPER) $(CURRENCY_CONFIG) \
 		--rpc-url $(RPC_URL) --chain-id $(CHAIN_ID) --broadcast
+	@mkdir -p broadcast/DeployCurrencyHooks.s.sol/$(CHAIN_ID)
+	@cp broadcast/DeployCurrencyHooks.s.sol/$(CHAIN_ID)/run-latest.json \
+		broadcast/DeployCurrencyHooks.s.sol/$(CHAIN_ID)/$(CURRENCY).json
+	@echo "archived: broadcast/DeployCurrencyHooks.s.sol/$(CHAIN_ID)/$(CURRENCY).json"
+	@echo "every currency reuses this script, so run-latest.json is overwritten by the next"
+	@echo "one - commit the per-currency archive above, not only run-latest.json (vifi#247)."
 
 # A proposal sends no transaction. It checks the two deployed hooks and simulates the Safe calls.
 # SSAMM_SALT and VARQ_SALT are the salts deploy-currency-hooks printed: the proposal recomputes
