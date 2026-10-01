@@ -77,6 +77,10 @@ CURRENCY ?= ngn
 CURRENCY_CONFIG = config/$(CURRENCY).config.toml
 SSAMM_HOOK ?= 0x0000000000000000000000000000000000000000
 VARQ_HOOK ?= 0x0000000000000000000000000000000000000000
+# The CREATE2 salts deploy-currency-hooks printed alongside SSAMM_HOOK / VARQ_HOOK.
+# propose-currency-admission recomputes each address from its salt and refuses a mismatch.
+SSAMM_SALT ?= 0
+VARQ_SALT ?= 0
 GOVERNANCE ?= 0x0000000000000000000000000000000000000000
 SOURCE_COMMIT ?= $(shell git rev-parse HEAD)
 # Read produced addresses from broadcast/.../run-latest.json. ORACLE_GATE is the chain's one
@@ -435,10 +439,13 @@ deploy-currency-hooks: check-password check-sender check-rpc check-keeper
 		--rpc-url $(RPC_URL) --chain-id $(CHAIN_ID) --broadcast
 
 # A proposal sends no transaction. It checks the two deployed hooks and simulates the Safe calls.
+# SSAMM_SALT and VARQ_SALT are the salts deploy-currency-hooks printed: the proposal recomputes
+# each hook's CREATE2 address from its salt and refuses a mismatch, so a hook address alone
+# (without the salt that produced it) is not enough to pass the check (vifi#245).
 propose-currency-admission: check-rpc check-keeper check-oracle-gate
 	@$(FORGE) script script/propose/ProposeCurrencyAdmission.s.sol:ProposeCurrencyAdmission \
-		--sig "run(address,string,address,address,address,string)" \
-		$(KEEPER) $(CURRENCY_CONFIG) $(ORACLE_GATE) $(SSAMM_HOOK) $(VARQ_HOOK) $(SOURCE_COMMIT) \
+		--sig "run(address,string,address,address,address,uint256,uint256,string)" \
+		$(KEEPER) $(CURRENCY_CONFIG) $(ORACLE_GATE) $(SSAMM_HOOK) $(VARQ_HOOK) $(SSAMM_SALT) $(VARQ_SALT) $(SOURCE_COMMIT) \
 		--rpc-url $(RPC_URL) --chain-id $(CHAIN_ID)
 
 propose-rebind-proof-request: check-rpc check-oracle-gate

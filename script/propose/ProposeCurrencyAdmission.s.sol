@@ -39,12 +39,14 @@ contract ProposeCurrencyAdmission is ScriptUtils {
         address gate,
         address ssammHook,
         address varqHook,
+        uint256 ssammSalt,
+        uint256 varqSalt,
         string memory sourceCommit
     ) external returns (SafeBatch.Call[] memory calls) {
         Context memory c = _context(keeper, currencyConfigPath, gate);
         c.params.ssammHook = ssammHook;
         c.params.varqHook = varqHook;
-        _checkPrerequisites(c);
+        _checkPrerequisites(c, ssammSalt, varqSalt);
         _logCurrency(c, currencyConfigPath);
 
         calls = Deploy.admissionCalls(c.gate, c.keeper, c.oracle, c.request, c.params);
@@ -77,9 +79,15 @@ contract ProposeCurrencyAdmission is ScriptUtils {
     }
 
     /// @dev Each refusal names the step that fixes it before a batch is written.
-    function _checkPrerequisites(Context memory c) internal view {
+    function _checkPrerequisites(Context memory c, uint256 ssammSalt, uint256 varqSalt) internal view {
         Deploy.checkAdmissionHooks(
-            c.params.ssammHook, c.params.varqHook, c.params.ssammA, Deploy.resolveCommitmentLock(c.toml), c.core
+            c.params.ssammHook,
+            c.params.varqHook,
+            c.params.ssammA,
+            Deploy.resolveCommitmentLock(c.toml),
+            ssammSalt,
+            varqSalt,
+            c.core
         );
         require(c.gate.rate(c.oracle.currencyId) == 0, "currency already registered on the gate");
         require(c.core.maxDraw() >= c.params.provision, "float short of provision: run fund-float");

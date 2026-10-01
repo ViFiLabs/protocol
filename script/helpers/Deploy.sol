@@ -1284,17 +1284,43 @@ library Deploy {
     }
 
     /// @notice Check two existing hooks before a proposal uses their addresses.
-    function checkAdmissionHooks(address ssamm, address varq, uint256 a, uint256 tau, MetaVifi core) internal view {
+    /// @dev THE ADDRESS IS RECOMPUTED, NOT ASKED. A contract can report any amplification,
+    /// commitment lock or pool manager it likes through its own getters - those are plain view
+    /// calls to code the proposal does not control. CREATE2 does not have that problem: the
+    /// address is `keccak256(0xff, deployer, salt, keccak256(initcode))`, and `initcode` is
+    /// `type(ssAMMHook).creationCode` (a compile-time constant) plus the exact constructor
+    /// arguments. Only the real `ssAMMHook`/`VARQHook`, built with these exact arguments, can
+    /// land at `ssamm`/`varq` - a hook that only mimics the getters cannot, because it would
+    /// need different creation code to do anything else, which changes the address. This
+    /// supersedes the getter checks this function used to run (amplification, commitment lock,
+    /// pool manager, core, usdc): once the address matches, those are constructor-set
+    /// immutables and cannot disagree, the same reasoning `metaVifi`'s header gives for not
+    /// reading back what `new` already guaranteed. (vifi#245)
+    /// @dev THE UNBOUND CHECKS STAY, because they read MUTABLE state no address proof can touch:
+    /// a genuine, correctly-built hook can still already be bound to a pool.
+    function checkAdmissionHooks(
+        address ssamm,
+        address varq,
+        uint256 a,
+        uint256 tau,
+        uint256 ssammSalt,
+        uint256 varqSalt,
+        MetaVifi core
+    ) internal view {
         require(ssamm.code.length != 0, "ssamm hook has no code");
         require(varq.code.length != 0, "varq hook has no code");
         require(uint160(ssamm) & Hooks.ALL_HOOK_MASK == SSAMM_HOOK_FLAGS, "ssamm hook bits");
         require(uint160(varq) & Hooks.ALL_HOOK_MASK == VARQ_HOOK_FLAGS, "varq hook bits");
-        require(ssAMMHook(ssamm).amplification() == a, "ssamm amplification");
-        require(ssAMMHook(ssamm).commitmentLock() == tau, "ssamm commitment lock");
-        require(address(ssAMMHook(ssamm).poolManager()) == address(core.poolManager()), "ssamm pool manager");
-        require(address(VARQHook(varq).poolManager()) == address(core.poolManager()), "varq pool manager");
-        require(address(VARQHook(varq).metaVifi()) == address(core), "varq core");
-        require(address(VARQHook(varq).usdc()) == address(core.usdc()), "varq usdc");
+        bytes32 ssammInitcodeHash =
+            keccak256(abi.encodePacked(type(ssAMMHook).creationCode, abi.encode(address(core.poolManager()), a, tau)));
+        require(ssamm == _create2Address(Addresses.CREATE2_PROXY, ssammSalt, ssammInitcodeHash), "ssamm hook address");
+        bytes32 varqInitcodeHash = keccak256(
+            abi.encodePacked(
+                type(VARQHook).creationCode,
+                abi.encode(address(core.poolManager()), address(core), address(core.usdc()))
+            )
+        );
+        require(varq == _create2Address(Addresses.CREATE2_PROXY, varqSalt, varqInitcodeHash), "varq hook address");
         require(ssAMMHook(ssamm).currencyId() == bytes32(0), "ssamm hook bound");
         require(VARQHook(varq).currencyId() == bytes32(0), "varq hook bound");
         PoolKey memory ssammKey = ssAMMHook(ssamm).poolKey();

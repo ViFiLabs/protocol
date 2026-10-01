@@ -13,7 +13,7 @@ import {ScriptUtils} from "script/helpers/ScriptUtils.sol";
 contract DeployCurrencyHooks is ScriptUtils {
     function run(address keeper, string memory currencyConfigPath)
         external
-        returns (address ssammHook, address varqHook)
+        returns (address ssammHook, address varqHook, uint256 ssammSalt, uint256 varqSalt)
     {
         _requireCode(keeper, "keeper");
         MetaVifi core = VifiKeeper(keeper).metaVifi();
@@ -26,9 +26,9 @@ contract DeployCurrencyHooks is ScriptUtils {
         uint256 tau = Deploy.resolveCommitmentLock(toml);
 
         vm.startBroadcast(msg.sender);
-        (, uint256 ssammSalt) = Deploy.minessAMMHook(Addresses.CREATE2_PROXY, a, tau, 0);
+        (, ssammSalt) = Deploy.minessAMMHook(Addresses.CREATE2_PROXY, a, tau, 0);
         ssammHook = address(Deploy.ssammHookViaProxy(a, tau, bytes32(ssammSalt)));
-        (, uint256 varqSalt) = Deploy.mineVARQHook(
+        (, varqSalt) = Deploy.mineVARQHook(
             Addresses.CREATE2_PROXY, address(core.poolManager()), address(core), address(core.usdc()), 0
         );
         varqHook = address(
@@ -36,8 +36,12 @@ contract DeployCurrencyHooks is ScriptUtils {
         );
         vm.stopBroadcast();
 
-        console.log("ssAMMHook: %s", ssammHook);
-        console.log("VARQHook:  %s", varqHook);
-        console.log("tau:       %s", tau);
+        console.log("ssAMMHook:      %s", ssammHook);
+        console.log("  salt:         %s", ssammSalt);
+        console.log("VARQHook:       %s", varqHook);
+        console.log("  salt:         %s", varqSalt);
+        console.log("tau:            %s", tau);
+        console.log("pass both salts to propose-currency-admission (SSAMM_SALT=, VARQ_SALT=):");
+        console.log("  it recomputes the CREATE2 address from them and refuses a mismatch.");
     }
 }
