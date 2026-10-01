@@ -185,8 +185,9 @@ contract CurrencyAdmissionTest is Test {
 
     function test_admission_delayedCuratorSchedulesThenCreatesAtomically() public {
         address delayed = makeAddr("delayed curator admission");
+        uint64 curatorRole = g.governance.CURATOR_ROLE();
         vm.prank(ownerHolder);
-        g.governance.grantRole(g.governance.CURATOR_ROLE(), delayed, 2 days);
+        g.governance.grantRole(curatorRole, delayed, 2 days);
         curator = delayed;
         (bytes32 id,) = _admit("config/ngn.config.toml");
         assertGt(g.metaVifi.navLP(id), 0, "created after the scheduled calls");
@@ -241,8 +242,9 @@ contract CurrencyAdmissionTest is Test {
     function test_curatorSimulation_runsDelayedRebindAndRestoresTime() public {
         (bytes32 id,) = _admit("config/ngn.config.toml");
         address delayed = makeAddr("delayed simulation curator");
+        uint64 curatorRole = g.governance.CURATOR_ROLE();
         vm.prank(ownerHolder);
-        g.governance.grantRole(g.governance.CURATOR_ROLE(), delayed, 2 days);
+        g.governance.grantRole(curatorRole, delayed, 2 days);
         SafeBatch.Call[] memory calls = _changedProofRequest(id);
         uint32 delay = Deploy.curatorDelay(g.governance, delayed, calls);
         uint256 beforeSimulation = block.timestamp;
@@ -268,8 +270,9 @@ contract CurrencyAdmissionTest is Test {
     function test_proofRequestCall_refusesDifferentSafe() public {
         (, SafeBatch.Call[] memory calls) = _scheduledRebind();
         address other = makeAddr("other safe");
+        uint64 curatorRole = g.governance.CURATOR_ROLE();
         vm.prank(ownerHolder);
-        g.governance.grantRole(g.governance.CURATOR_ROLE(), other, 2 days);
+        g.governance.grantRole(curatorRole, other, 2 days);
         vm.warp(block.timestamp + 2 days);
         bytes32 otherOperation = g.governance.hashOperation(other, calls[0].to, calls[0].data);
         vm.prank(other);
@@ -302,8 +305,9 @@ contract CurrencyAdmissionTest is Test {
     function _scheduledRebind() internal returns (address delayed, SafeBatch.Call[] memory calls) {
         _admit("config/ngn.config.toml");
         delayed = makeAddr("delayed rebind curator");
+        uint64 curatorRole = g.governance.CURATOR_ROLE();
         vm.prank(ownerHolder);
-        g.governance.grantRole(g.governance.CURATOR_ROLE(), delayed, 2 days);
+        g.governance.grantRole(curatorRole, delayed, 2 days);
         (, DataTypes.RateProofRequestParams memory request) =
             Deploy.resolveProofRequest(vm.readFile("config/ngn.config.toml"));
         calls = Deploy.proofRequestCall(g.oracleGate, keccak256("NGN"), request);
