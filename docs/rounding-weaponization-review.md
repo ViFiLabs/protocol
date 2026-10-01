@@ -89,20 +89,35 @@ Reviewer question: does any path pay reserves without going through
 reserve ledger only moves by deposit, withdrawal, swap, per its header. The
 ledger-equals-custody assertion after every step is the tripwire for a violation.
 
-### 3.3 Swap D band (measured, exact lower edge)
+### 3.3 Swap D band (measured, exact lower edge; upper edge CORRECTED, see section 7.3)
 
 Claim: after any swap, measured `d(reservesAfter) >= d(reservesBefore)`, with no
 tolerance, because `_solveReserve` accepts a solved reserve only when
 `d(known, solved) >= dInvariant`, the invariant measured from the same reserves the
-test measures. Upper edge: `dAfter <= dBefore + (s0 - 1) + (s1 - 1) + 3`, where
-`s_i` is leg i's WAD scale and 3 is `MAX_RESERVE_CORRECTION` headroom. The
-existing suite (`ssAMMHook.t.sol` `_assertDConserved`) pins tighter upper edges
-(0 or one token unit) on four fixed shapes. The fuzz band is deliberately looser.
+test measures.
 
-Reviewer question: is the +3 headroom honest? `_solveReserve` returns the first
-`solved` passing the check, so the overshoot in the solved reserve is at most the
-first integer above the true root, and 3 is a bound on the walk, not a typical
-value. A measured overshoot above the band would be a real finding: report it.
+Verdict (lower edge): HOLDS, but only once measured in the swap's OWN argument
+order (`zeroForOne ? d(r0,r1) : d(r1,r0)`), not the fixed `d(r0,r1)` order the
+first draft used throughout. `ssAMMMath.d` is NOT symmetric under integer
+truncation (section 7.2); fixed-order measurement around a `zeroForOne == false`
+swap produces a false "D fell" by a few wei roughly one run in a few hundred at
+1,000 runs. Corrected in `ssAMMRounding.t.sol`'s `_dOfForSwap`; see section 7.3.
+
+~~Upper edge: `dAfter <= dBefore + (s0 - 1) + (s1 - 1) + 3`~~ RETRACTED. This
+assumed the curve's local sensitivity (dD/dreserve) is approximately 1, true
+only near peg. A real fuzz counterexample decomposed in section 7.3 shows the
+floor-conversion residue on the output leg, under one raw unit of WAD,
+amplified through a local sensitivity of about 15 at that skew into an
+overshoot several times the claimed headroom. D only ever RISES by this
+(favour-the-pool, not a leak), so no tolerance-widening fixes it in general; the
+tight bound is deleted from the general fuzz suite and kept only where it is
+actually provable: the existing `ssAMMHook.t.sol` `_assertDConserved` on four
+fixed, non-skewed shapes (0 or one token unit).
+
+Reviewer question this replaces: is a tight, skew-independent upper bound on
+`dAfter - dBefore` provable at all, given dD/dreserve is not bounded by a small
+constant away from peg? If one exists it would need to scale with skew/`A`, not
+be a fixed additive constant.
 
 ### 3.4 Round-trip non-positive return (structural)
 
@@ -180,6 +195,21 @@ pin.
    a deposit or swap for measured D, but a mixed-sequence single measure would
    need a tolerance. If you can prove a tolerance-free whole-sequence measure,
    add it.
+6. `ssAMMMath.d(x, y, a)` is not proven symmetric under integer truncation
+   (section 7.2: confirmed by fuzzing the pure function directly, 20,000 random
+   pairs, differences up to several wei either sign). The swap path is
+   internally self-consistent regardless (`_quote` always measures `dInvariant`
+   and checks the solved candidate in the SAME direction-dependent order), so
+   this is not known to be exploitable, but any OTHER code that compares `D`
+   across a swap in a fixed canonical order (a future integration, an off-chain
+   monitor) would see noise it should not trust to the wei. Whether `d()` is
+   worth canonicalizing (e.g. always dividing by `min(x,y)` first) so the
+   function is symmetric by construction is an owner decision; not changed here
+   per the no-`src/`-changes constraint (section 1).
+7. No tight, general upper bound on how much a swap can raise `D` is known to
+   exist (section 7.3). The favour-the-pool direction means this is not a
+   safety gap, but it means "D never rises past X" cannot currently be used as
+   a precise economic assumption anywhere in the system for a skewed pool.
 
 ## 5. Fuzz-state hazards to check when running
 
@@ -217,8 +247,11 @@ fresh token, hook, and pool per run and mines a hook per run
    - `forge fmt --check` after any edit you make.
    - `forge test --match-path test/GenesisMath.t.sol` (pure, no fork, FFI).
    - `forge test --match-path test/ssAMMRounding.t.sol -vv` (fork, needs
-     `RPC_BASE` in `.env`).
+     `RPC_BASE` in `.env`). Run it at least once with
+     `FOUNDRY_PROFILE=pr` (10,000 runs): section 7's findings did not all
+     surface at the default 1,000.
    - `forge test --match-path test/Fees.t.sol --match-test test_fees_theEntryFeeFloorsToZeroBelowTheTruncationCliff`.
+   - `forge test --match-path test/Otc.t.sol --match-test test_forward_feeFloorsToZeroBelowTheTruncationCliff`.
    - `forge coverage` if you add lines under `src/` (you should not need to).
 6. If you add tests, follow the house conventions and keep this branch only.
    Never push to `main`. Conventional Commit types and scopes for any commit:
@@ -227,3 +260,144 @@ fresh token, hook, and pool per run and mines a hook per run
 7. Report findings as: claim under section 3, verdict (holds, fails, unproven),
    evidence, and the file:line. Add new gaps you find to section 4 rather than
    fixing them silently, so the owner sees the full picture.
+
+## 7. Independent review pass (second reviewer, 2026-10-01)
+
+> This section records a second pass that actually ran the suite, per section
+> 6's own instructions ("verify each claim on paper, THEN check the test
+> actually forces it"). The first draft's test files did not compile; none of
+> the claims in section 3 had been checked against a passing run. What follows
+> is what running them found, in the order it was found, with the fix made and
+> why. Findings are reported here rather than silently patched, per section
+> 6.7; two are left as new gaps in section 4 (6, 7) rather than fixed, because
+> they touch production math (`src/math/ssAMMMath.sol`) and the no-`src/`-
+> changes constraint (section 1) means that decision is the owner's.
+
+### 7.1 The suite did not compile
+
+`forge build` failed on `test/ssAMMRounding.t.sol` with eight separate errors
+before it produced a single passing test: a literal `...` placeholder left in
+`_stepWithdraw(seed | 1, ...)`; a missing `Hooks` import a wrapped-revert
+helper depended on; `TICK_SPACING` declared `uint24` where `PoolKey.tickSpacing`
+is `int24`; three `bound(..., uint8, uint8)` results assigned back to a `uint8`
+local without a cast; and four call sites splatting a two-value-returning
+`_legs(...)` helper directly into a five-argument call, which Solidity does
+not support. All eight are mechanical and are fixed in place; none changed
+what any test asserts. `docs/rounding-weaponization-review.md`'s own section
+6.5 run list was therefore never executed against a green build before this
+pass.
+
+### 7.2 `ssAMMMath.d` is not symmetric under integer truncation
+
+`d(x, y, a)` computes `D_P = D^3/(4xy)` as two sequential floored divisions
+(`mulDiv` by `x*N` then by `y*N`). Floor division does not commute with this
+split: fuzzing the pure function directly (Python replica, 20,000 random
+`(x, y, a)` triples, `a` in `{1, 10, 100, 1_000, 10_000}`) finds
+`d(x, y, a) != d(y, x, a)` regularly, by up to several wei, with no consistent
+sign (both `d(x,y) > d(y,x)` and the reverse occur). `ssAMMHook._quote`
+computes `dInvariant = d(rIn, rOut, a)`, i.e. `zeroForOne ? d(r0,r1) : d(r1,r0)`,
+and checks the solved candidate in that SAME direction-dependent order, so the
+contract's own guarantee is exact in its own terms. The first draft's test
+helper `_dOf` always measured in the fixed `d(r0,r1)` order regardless of
+`zeroForOne`, so a `zeroForOne == false` swap compared two D measurements taken
+in opposite argument orders and saw a false "D fell" by a wei or two. Fixed by
+adding `_dOfForSwap(h, zeroForOne)`, which measures in the swap's own order;
+`_dOf`'s fixed order is kept for deposits and withdrawals, which are not
+directional. New gap 4.6: whether `d()` should be canonicalized (e.g. sort its
+arguments internally) so it is symmetric by construction is an owner decision,
+not made here.
+
+### 7.3 The upper-bound D claim is false away from peg
+
+Running `test_fuzz_poolSequenceNeverLowersTheSharePrice` at the default 1,000
+runs (seed `0x5649`, 7th case) failed the claimed upper edge
+`dAfter <= dBefore + (s0-1) + (s1-1) + 3` by roughly 4.3e11 wei, on a
+`zeroForOne == true` swap (not the 7.2 asymmetry: this is a different defect).
+Decomposed against a Python replica of `d`/`y`/`_solveReserve` reproducing the
+exact on-chain values: the solver's own correction walk added 1 wei to the
+solved WAD reserve, raising measured D by only 10 wei (as the design intends).
+Separately, `_fromWad`'s floor conversion of the output amount back to raw
+units left the actual settled reserve about 9.1e10 WAD above the solver's own
+verified candidate (under one raw unit, as expected). At this pool's skew the
+local sensitivity `dD/dreserve` was approximately 15, not approximately 1, so
+that sub-unit residue alone produced roughly 1.43e12 of the measured D rise --
+several times the claimed headroom. D only ever RISES by this (favour-the-pool,
+confirmed: no run found a fall), so this is not a fund-safety finding, but the
+specific tight bound in the first draft's `@dev` comment and section 3.3 is
+false in general. Fixed by deleting the upper-bound assertion from the general
+fuzz suite (`_assertDBetween` renamed `_assertDNeverFalls`) rather than
+widening it with another unproven constant; the existing fixed-shape tests in
+`ssAMMHook.t.sol` keep the tight bound where it is actually provable (balanced,
+non-skewed states). New gap 4.7.
+
+### 7.4 Two test-logic bugs that looked like protocol bugs, and were not
+
+Both were confirmed NOT to be protocol issues by decomposing the actual
+on-chain trace before touching anything, per section 6.3's instruction to
+verify a claim before trusting a test built on it:
+
+- `test_fuzz_hostileDecimalLegSurvivesTheCrossingEndToEnd`'s round-trip
+  assertion compared the ending FT balance against a snapshot taken AFTER an
+  unrelated interleaved exact-out trade (the "smallest expressible output"
+  check two steps above it) had already spent FT of its own. The real
+  round-trip baseline is the amount actually spent on the outbound leg
+  (`FT_LEG / 10`); comparing against the post-exact-out snapshot instead made
+  a normal, slightly-lossy buy-back read as if it had profited by about 10% of
+  the trade size. Fixed by comparing the return leg's own output directly
+  against `FT_LEG / 10`.
+- `test_fuzz_poolSequenceNeverLowersTheSharePrice`'s deterministic bookends
+  hard-asserted a swap and a withdrawal must land. `ssAMMMath`'s
+  `DidNotConverge` is a deliberate fail-closed refusal at extreme reserve skew,
+  documented at `ssAMMHook.sol:652` as matching Curve's own solver limit, and
+  the preceding random steps can legitimately walk the pool there. Fixed by
+  making both bookends best-effort, matching how the random steps already
+  treat a refusal (a skipped step, not a failure).
+
+A third, related issue surfaced once 7.2's fix made D measurement reliable
+enough to run deep: the measurement re-solve itself (`_dOfForSwap`, called
+AFTER a swap already landed) could independently hit `DidNotConverge` on an
+extreme post-swap state even though the swap's own in-transaction solve had
+already succeeded. `ssAMMMath.d` is an internal pure library call, so
+`try/catch` cannot wrap it directly; fixed by adding an external `dExternal`
+wrapper purely so this measurement-only re-solve can be caught and the step
+skipped (not failed) when it cannot independently re-verify -- the swap's own
+guarantee already held, or it would not have landed.
+
+### 7.5 The GenesisMath feasibility cliff test asserted the wrong numbers
+
+`test_differential_theFeasibilityCliffSitsWhereTheFloorsPutIt` claimed
+`I_R = 15e18` is admitted with `Z_F = 20e18`. Run directly, `GenesisMath.construct`
+reverts `Infeasible` at `I_R = 15e18`: `claims = Y_F + W_F = 1500e18 + 330e18 =
+1830e18` against `F_0 = 1800e18`. The draft's hand arithmetic reused
+`W_F = 280e18` from the `I_R = 10e18` example (`test_example5_s0`) without
+re-deriving it for `I_R = 15e18`, missing that
+`W_F = iota * provision * (O_R + I_R)` depends on `I_R` through the FMR term --
+true that `W_F` is invariant in `zeta` (a different, correctly-stated claim two
+tests above it), false that it is invariant in `I_R`. The exact per-wei cliff
+(not a round-number example) is `I_R = floor(1620e18 / 110) = 14727272727272727272`,
+admitted with `Z_F = 80` (wei, not `e18`); `I_R + 1` is the first
+wei refused. Both sides are now pinned at the exact boundary and checked
+against the independent Python reference (`genesis_math.py`), which agrees.
+
+### 7.6 What this pass added rather than fixed
+
+`test/Otc.t.sol::test_forward_feeFloorsToZeroBelowTheTruncationCliff`: the
+forward OTC fill's fee (`OtcLib.sol:204`,
+`fee = mulDiv(f.filled, c.gamma, 1e18)`) is the identical truncating shape to
+the P1 entry fee, and section 3.6's reviewer question named it explicitly as
+"left untested." Mirrors `Fees.t.sol`'s entry-fee cliff test: below
+`ceilDiv(1e18, gamma)` the fill still sells `Z_F` down and books the whole
+gross to `H_U` fee-free; at the cliff the first fee unit lands, split as
+`alphaBps` says. `OtcLib._bookReverse`'s mirror fee
+(`fee = mulDiv(gross, c.gamma, 1e18)`, `OtcLib.sol:305`) is the same shape
+again and remains untested -- a candidate for the identical treatment, not
+done here to keep this change's diff to the one gap section 3.6 named.
+
+### 7.7 State after this pass
+
+`forge build`: clean (warnings only, all pre-existing). All of
+`test/ssAMMRounding.t.sol`'s three fuzz tests, `test/GenesisMath.t.sol`'s eight
+tests, `test/Fees.t.sol`'s 27 tests and `test/Otc.t.sol`'s 12 tests pass;
+the three fuzz tests additionally pass at `FOUNDRY_PROFILE=pr` (10,000 runs
+each, no failures). `forge fmt --check` is clean on every file this pass
+touched.

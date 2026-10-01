@@ -39,6 +39,10 @@ contract OtcTest is ForkFixture {
     /// @dev The F25 arm, in WAD: the retention fraction the study recommends for the `Z_F` dial.
     uint256 internal constant FLOOR_F25 = 0.25e18;
 
+    /// @dev 30 bps, `Fees.t.sol`'s own rate for the entry-path cliff: the fixture's `GAMMA = 0`
+    /// is inert for a fee-cliff test by construction, so this currency registers at a live rate.
+    uint256 internal constant GAMMA_30BPS = 0.003e18;
+
     bytes32 internal id;
     address internal user = makeAddr("otcUser");
 
@@ -250,6 +254,42 @@ contract OtcTest is ForkFixture {
         assertGt(meta.currency(id).ft.totalSupply(), supplyBefore, "the rest minted through expansion");
         assertEq(IERC20(Addresses.USDC).balanceOf(address(router)), 0, "the whole input was taken, none refunded");
         assertGe(meta.currency(id).zF, floorLevel, "the floor held");
+    }
+
+    /// @notice The forward fill's fee floors to ZERO below the same truncation cliff the P1 entry
+    /// path has (`docs/rounding-weaponization-review.md` section 3.6, flagged there as untested):
+    /// `fee = mulDiv(f.filled, c.gamma, 1e18)` (`OtcLib.sol:204`) is the identical shape to the
+    /// mint-path fee, so it floors to zero for every `f.filled` under `ceilDiv(1e18, gamma)`. At
+    /// 30 bps the cliff is 334 micro-units of USDC. Below it, a fill still sells `Z_F` down and
+    /// books the whole gross into `H_U` with neither fee bucket touched: the SPL-Swap
+    /// fee-to-zero class, on the parked-book path this time.
+    /// @dev THE ECONOMICS ARE THE SAME DECISION AS THE ENTRY CLIFF, NOT A NEW ONE: the fee dodged
+    /// per split fill is under $0.000001 at this rate, and splitting costs a transaction per
+    /// fill, so it does not pay on Base at 30 bps. Pinned as a decision, not fixed here.
+    function test_forward_feeFloorsToZeroBelowTheTruncationCliff() public {
+        rateSource = _gateFor("NGNF"); // a fresh currency name needs its own bound gate
+        bytes32 feeId = _createCurrency("NGNF", PROVISION, GAMMA_30BPS, ALPHA_BPS);
+        meta.setOtcPremiumLimit(feeId, 1e21); // far above P_R at genesis, so the trigger always fires
+
+        uint256 cliff = Math.ceilDiv(1e18, GAMMA_30BPS);
+        assertEq(Math.mulDiv(cliff, GAMMA_30BPS, 1e18), 1, "the first filled size that pays any fee at all");
+        assertEq(Math.mulDiv(cliff - 1, GAMMA_30BPS, 1e18), 0, "and one unit under it collects nothing");
+
+        // Below the cliff: the fill still sells Z_F down and the whole gross lands in H_U, fee-free.
+        uint256 zFBefore = meta.currency(feeId).zF;
+        uint256 hUBefore = meta.currency(feeId).hU;
+        uint256 fiatOut = _asRouter(feeId, cliff - 1, user, true);
+        assertGt(fiatOut, 0, "not vacuous: the sub-cliff fill is a real fill, not a refusal");
+        assertEq(meta.currency(feeId).qU, 0, "Q_U took nothing");
+        assertEq(meta.currency(feeId).bU, 0, "B_U took nothing");
+        assertEq(meta.currency(feeId).hU - hUBefore, cliff - 1, "and H_U took the whole gross");
+        assertLt(meta.currency(feeId).zF, zFBefore, "Z_F still sold down with no fee collected");
+
+        // At the cliff: the first fee unit lands, split exactly as alpha says (alpha = 1 here).
+        uint256 fee = Math.mulDiv(cliff, GAMMA_30BPS, 1e18);
+        _asRouter(feeId, cliff, user, true);
+        assertEq(meta.currency(feeId).qU, fee, "Q_U took the alpha share of the first fee unit");
+        assertEq(meta.currency(feeId).qU + meta.currency(feeId).bU, fee, "and the two buckets together took exactly it");
     }
 
     /// @dev With no premium set there is no facility: the entry runs its normal path, which mints.

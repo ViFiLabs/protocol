@@ -91,79 +91,44 @@ contract GenesisMathTest is Test {
     /// both sides of the feasibility cliff, the sharpest rounding surface the
     /// construction has — see the cliff test under it.
     function test_differential_construct_matchesTheReference() public {
-        uint256[10] memory provisions = [
-            uint256(100e18),
-            100e18,
-            100e18,
-            100e18,
-            1e12,
-            1e12,
-            1e24,
-            1e18,
-            100e18,
-            100e18
-        ];
-        uint256[10] memory oRs = [
-            uint256(18e18),
-            18e18,
-            18e18,
-            18e18,
-            18e18,
-            18e18,
-            1e21,
-            5e17,
-            18e18,
-            18e18
-        ];
-        uint256[10] memory iRs = [
-            uint256(10e18),
-            10e18,
-            15e18,
-            16e18,
-            1,
-            1,
-            1e20,
-            2e17,
-            1,
-            20e18
-        ];
-        uint256[10] memory zetas = [
-            uint256(0),
-            0.05e18,
-            0,
-            0,
-            0,
-            0.5e18,
-            0.5e18,
-            0,
-            0,
-            0
-        ];
+        uint256[10] memory provisions =
+            [uint256(100e18), 100e18, 100e18, 100e18, 1e12, 1e12, 1e24, 1e18, 100e18, 100e18];
+        uint256[10] memory oRs = [uint256(18e18), 18e18, 18e18, 18e18, 18e18, 18e18, 1e21, 5e17, 18e18, 18e18];
+        uint256[10] memory iRs = [uint256(10e18), 10e18, 15e18, 16e18, 1, 1, 1e20, 2e17, 1, 20e18];
+        uint256[10] memory zetas = [uint256(0), 0.05e18, 0, 0, 0, 0.5e18, 0.5e18, 0, 0, 0];
 
         for (uint256 i = 0; i < provisions.length; i++) {
             _assertMatchesReference(provisions[i], oRs[i], iRs[i], zetas[i]);
         }
     }
 
-    /// @notice The feasibility cliff sits where the FLOORS put it, one whole-wei premium
-    /// above the rational boundary. At Example 5's numbers Proposition 7(iii)'s boundary
-    /// is 1620/110 = 14.727e18, yet the construction admits I_R = 15e18 (the floored
-    /// claims sum to 1780e18 against F_0 = 1800e18) and refuses 16e18 (1880e18 against
-    /// the same F_0). One wei of premium moves 100e18 wei of Y_F, so the cliff is a
-    /// hundred-to-one step, not an edge a premium can be nudged across one wei at a
-    /// time — and both sides of it are pinned against the reference, which puts the
-    /// cliff in exactly the same place.
+    /// @notice The feasibility cliff sits where the FLOORS put it, one WEI above the rational
+    /// boundary, not a whole WAD above it. At Example 5's numbers (zeta = 0) Proposition
+    /// 7(iii)'s boundary restates as 110*I_R + 180e18 <= 1800e18, so the exact rational root
+    /// is I_R = 1620e18/110 = 14.727272...e18. Its integer floor is the last I_R admitted,
+    /// parking Z_F at 80 WEI, and one wei more is refused.
+    /// @dev CORRECTED FROM THE FIRST DRAFT, which pinned I_R = 15e18 as admitted with
+    /// Z_F = 20e18. Run against the real contract, I_R = 15e18 REVERTS: claims = 1830e18
+    /// against F_0 = 1800e18. The draft reused W_F = 280e18 from the I_R = 10e18 example
+    /// (`test_example5_s0`) without re-deriving it for I_R = 15e18, missing that
+    /// `W_F = iota*provision*(O_R+I_R)` depends on I_R through the FMR term, even though it
+    /// is genuinely invariant in zeta (the claim `test_example5_s2...` makes correctly,
+    /// above). Caught by running `forge test`, not by re-reading the arithmetic.
     function test_differential_theFeasibilityCliffSitsWhereTheFloorsPutIt() public {
-        // Admitted, and above the rational boundary.
-        GenesisMath.Genesis memory g = GenesisMath.construct(100e18, OR, 15e18, 0);
-        assertEq(g.yF, 1500e18, "Y_F = I_R * X_R floors to the whole 1500");
-        assertEq(g.zF, 20e18, "and the floors leave exactly 20 of F_0 parked");
-        _assertMatchesReference(100e18, OR, 15e18, 0);
+        uint256 ceilingNumerator = 1620e18;
+        uint256 lastFeasibleIR = ceilingNumerator / 110; // the rational root's integer floor
+        uint256 firstInfeasibleIR = lastFeasibleIR + 1;
 
-        // The first whole-wei premium the floors refuse.
+        // Admitted, one wei under the rational boundary's floor.
+        GenesisMath.Genesis memory g = GenesisMath.construct(100e18, OR, lastFeasibleIR, 0);
+        assertEq(g.yF, lastFeasibleIR * 100, "Y_F = I_R * X_R, exact: X_R/1e18 = 100 divides evenly");
+        assertEq(g.zF, 80, "and the floors leave 80 WEI of F_0 parked, nowhere near a whole unit");
+        _assertMatchesReference(100e18, OR, lastFeasibleIR, 0);
+
+        // The first wei the floors refuse.
         vm.expectPartialRevert(GenesisMath.Infeasible.selector);
-        this.constructExternal(100e18, OR, 16e18, 0);
-        _assertMatchesReference(100e18, OR, 16e18, 0);
+        this.constructExternal(100e18, OR, firstInfeasibleIR, 0);
+        _assertMatchesReference(100e18, OR, firstInfeasibleIR, 0);
     }
 
     /// @dev One grid cell: the reference decides, the construction is checked against
@@ -196,10 +161,7 @@ contract GenesisMathTest is Test {
     }
 
     /// @dev The reference model over FFI, ABI-decoded as the seven words it prints.
-    function _reference(uint256 p, uint256 o, uint256 i, uint256 z)
-        internal
-        returns (uint256[7] memory out)
-    {
+    function _reference(uint256 p, uint256 o, uint256 i, uint256 z) internal returns (uint256[7] memory out) {
         string[] memory inputs = new string[](6);
         inputs[0] = "python3";
         inputs[1] = "test/differential/genesis_math.py";
