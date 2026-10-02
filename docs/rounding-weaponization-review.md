@@ -182,13 +182,17 @@ by this pass.
 
 ## 4. Known gaps, deliberately left open
 
-1. PARTIALLY CLOSED (section 7.11): `OtcLib`'s exact-in fills
-   (`tryForward`/`tryReverse`) now have a differential model,
-   `test/differential/otc_fill.py`. `WaterfallLib` pro-rata and
-   `TerminationLib` claim arithmetic, and `OtcLib`'s two exact-out entry
-   points (`tryForwardExactOut`/`tryReverseExactOut`, which add
-   `VARQMath.grossUp` on top of the same fill math), remain unmodelled --
-   follow-ups of the same shape.
+1. PARTIALLY CLOSED (sections 7.11, 7.13): `OtcLib`'s exact-in fills
+   (`tryForward`/`tryReverse`) and `TerminationLib`'s senior claim
+   (`claimFiat`) now have differential models,
+   `test/differential/otc_fill.py` and
+   `test/differential/termination_claim.py`. `WaterfallLib`'s cross-registry
+   proportional splits (`_markGain`, `_absorbStage`'s two-pass sweep) remain
+   unmodelled -- they depend on an ARBITRARY-length currency registry rather
+   than one entry's state, which is a materially larger model than either
+   closed item; so does `OtcLib`'s two exact-out entry points
+   (`tryForwardExactOut`/`tryReverseExactOut`, which add `VARQMath.grossUp`
+   on top of the same fill math). Follow-ups of the same shape, not started.
 2. CLOSED (section 7.8): the signed-cast regression tripwire (Denaria class)
    exists already, built into `forge lint`'s `unsafe-typecast` rule -- a
    `tooling/` grep would have been redundant. It was not inventoried
@@ -520,13 +524,44 @@ Not modelled: `tryForwardExactOut`/`tryReverseExactOut` (which add
 blend when a fill is only partial (`usdIn`/`fiatIn` above the cap). Both are
 follow-ups of the same shape.
 
-### 7.12 State after this pass
+### 7.13 A differential model for `TerminationLib.claimFiat` (gap 1, partial)
+
+Scoped to `claimFiat` rather than all of `TerminationLib`: `terminate`
+(the wind-down) depends on live AMM reserves and the vpAMM pull, the same
+complexity class as `WaterfallLib`'s marks, while `claimFiat` is pure
+arithmetic over one currency's own post-termination state -- the senior
+claim's R-burn (at the live supply ratio, clamped to the parked `Z_R`) and
+USDC payout (at the frozen `lockedD`, floored to 6dp, bounded by `S_U`).
+`TerminationLib.sol`'s own comment names a MEASURED rounding cliff on the
+last claim ("claiming the last of a currency's fiat underflowed `c.zR` by
+dust"), which made this the clearer next target over `WaterfallLib`'s
+larger, registry-wide scope.
+
+`test/differential/termination_claim.py` replays the formula exactly.
+`test/Termination.t.sol::test_differential_claimFiatMatchesTheReferenceThroughTheLastClaim`
+drives the holder's claim (well inside the unclamped branch) and then the
+Issuer's claim of everything left (`claimBook` first, D117, no `tau`), and
+checks `(usdcOut, the R burnt)` against the reference on both.
+
+THE FIRST DESIGN DID NOT REACH THE CLAIMED EDGE CASE, caught by tracing the
+actual FFI inputs rather than trusting a passing run: a single holder
+claiming their own whole book is nowhere near exhausting `Z_R`, which is the
+parked R for the WHOLE currency, not for one holder's slice of it -- the
+test passed while asserting nothing about the clamp it claimed to cover.
+Rebuilt on the same two-holder setup
+`test_claimFiat_leavesNavLAnsweringOnceTheLastHolderHasCollected` already
+uses, where the Issuer's claim really is the last claimable fiat. Confirmed
+by hand from the passing run's own FFI trace: on the Issuer's claim the
+reference predicts `rBurnt == zR` exactly (the clamp engaged, not merely
+available), and the contract agrees to the wei.
+
+### 7.14 State after this pass
 
 `forge build`: clean (warnings only, all pre-existing). All of
 `test/ssAMMRounding.t.sol`'s three fuzz tests, `test/GenesisMath.t.sol`'s eight
-tests, `test/Fees.t.sol`'s 27 tests and `test/Otc.t.sol`'s 14 tests pass;
-the three fuzz tests additionally pass at `FOUNDRY_PROFILE=pr` (10,000 runs
-each, no failures). `forge lint --only-lint=unsafe-typecast src` is clean.
-`forge fmt --check` is clean on every file this pass touched. The full repo
-suite (`forge test`, no path filter) passes in full: 873 tests, 56 suites, 0
-failures.
+tests, `test/Fees.t.sol`'s 27 tests, `test/Otc.t.sol`'s 14 tests and
+`test/Termination.t.sol`'s 89 tests pass; the three fuzz tests additionally
+pass at `FOUNDRY_PROFILE=pr` (10,000 runs each, no failures). `forge lint
+--only-lint=unsafe-typecast src` is clean. `forge fmt --check` is clean on
+every file this pass touched. The full repo suite (`forge test`, no path
+filter) passes in full: 874 tests, 56 suites, 0 failures.

@@ -1301,6 +1301,75 @@ contract TerminationTest is ForkFixture {
         meta.claimFiat(id, type(uint256).max);
     }
 
+    /// @notice Differential oracle for the senior claim's arithmetic
+    /// (`test/differential/termination_claim.py`): an independent Python replica of
+    /// `TerminationLib.claimFiat`'s R-burn and USDC-payout formulas, on exact integer
+    /// arithmetic. Drives the holder's claim (well inside the unclamped branch), then the
+    /// Issuer's claim of everything left claimable -- `TerminationLib.sol`'s own documented
+    /// rounding cliff, "the R implied by the final claim can exceed the parked book by a few
+    /// units" -- and checks each claim's `(usdcOut, the R burnt)` against the reference.
+    /// @dev ONE HOLDER CLAIMING THEIR OWN WHOLE BOOK IS NOT THE SAME EDGE: `Z_R` is the parked
+    /// R for the WHOLE currency, not for one holder's slice of it, so a single holder's biggest
+    /// possible claim is still far short of exhausting it. Reaching the clamp needs the same
+    /// setup `test_claimFiat_leavesNavLAnsweringOnceTheLastHolderHasCollected` uses: the Issuer
+    /// takes its own book first (D117's `claimBook`, no `tau`), so the holder and the Issuer
+    /// between them hold everything claimable, and the Issuer's claim -- going last -- is the
+    /// one that actually meets the boundary.
+    function test_differential_claimFiatMatchesTheReferenceThroughTheLastClaim() public {
+        bytes32 id = _openCurrency(ZETA_HALF, "NGN");
+        address holder = makeAddr("differentialHolder");
+        uint256 fiat = _expansion(id, MINT_IN, holder);
+        _declare(id);
+
+        vm.prank(issuer);
+        keeper.claimBook(id);
+        uint256 issuerFiat = meta.currency(id).ft.balanceOf(issuer);
+        assertGt(issuerFiat, 0, "not vacuous: the Issuer holds a real book to claim");
+
+        _assertClaimFiatMatchesReference(id, holder, fiat);
+        _assertClaimFiatMatchesReference(id, issuer, issuerFiat);
+
+        assertEq(meta.currency(id).zR, 0, "the last claim cleared the parked R book to the unit");
+    }
+
+    /// @dev One claim: reads the CURRENT state, asks the reference what it expects, drives the
+    /// real claim, and checks `usdcOut` and the R burnt (read off `Z_F`'s delta) against it.
+    function _assertClaimFiatMatchesReference(bytes32 id, address holder, uint256 fiatAmount) internal {
+        MetaVifi.Currency memory c = meta.currency(id);
+        uint256[3] memory want =
+            _referenceClaimFiat(c.ft.totalSupply(), c.rt.totalSupply(), c.zR, c.lockedD, c.sU, fiatAmount);
+        assertEq(want[2], 0, "not vacuous: the reference admits this claim");
+
+        uint256 zRBefore = c.zR;
+        vm.prank(holder);
+        uint256 usdcOut = meta.claimFiat(id, fiatAmount);
+
+        assertEq(usdcOut, want[0], "usdcOut matches the reference");
+        MetaVifi.Currency memory c2 = meta.currency(id);
+        assertEq(zRBefore - c2.zR, want[1], "the R burnt matches the reference, through the clamp");
+    }
+
+    /// @dev The reference over FFI, ABI-decoded as the three words it prints.
+    function _referenceClaimFiat(
+        uint256 ftSupply,
+        uint256 rtSupply,
+        uint256 zR,
+        uint256 lockedD,
+        uint256 sU,
+        uint256 fiatAmount
+    ) internal returns (uint256[3] memory out) {
+        string[] memory inputs = new string[](8);
+        inputs[0] = "python3";
+        inputs[1] = "test/differential/termination_claim.py";
+        inputs[2] = vm.toString(ftSupply);
+        inputs[3] = vm.toString(rtSupply);
+        inputs[4] = vm.toString(zR);
+        inputs[5] = vm.toString(lockedD);
+        inputs[6] = vm.toString(sU);
+        inputs[7] = vm.toString(fiatAmount);
+        return abi.decode(vm.ffi(inputs), (uint256[3]));
+    }
+
     /// @dev #187, END TO END: a currency collected all the way down still answers `navL()`. This is
     /// the NORMAL terminal state of a fully-claimed VFE, not an edge case, and before the guard in
     /// `_marks` it took the whole registry down -- `pR` divides by `S_R`, OZ's `mulDiv` panics on a
