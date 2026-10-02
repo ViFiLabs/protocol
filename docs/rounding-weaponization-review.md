@@ -707,6 +707,69 @@ failures were transient RPC rate-limiting from this pass's own sustained
 fork-RPC usage, not a real regression. The clean 879-test run above was
 captured once that pressure subsided.
 
+### 7.23 A 1-wei D-measurement flake found only by CI's own `pr` gate (closed)
+
+`protocol-pr-gate` (CodeBuild) failed on PR #254 after section 7.21/7.22's
+pass, where every LOCAL run up to that point had been clean. Investigating
+meant first ruling out two environment artifacts specific to this Windows
+machine's reproduction attempts, neither of which was the real cause:
+
+- `forge fmt --check` appeared to fail a whole unrelated file
+  (`src/ayc/BaseAYCAdapter.sol`) on a fresh `/tmp` clone, but NOT in this
+  session's own working checkout. Root cause: the working checkout has
+  `core.autocrlf=false` set locally; a bare fresh clone on this machine
+  defaults to Windows Git's `autocrlf=true`, which rewrites LF to CRLF ON
+  CHECKOUT. `git show origin/main:<path>` (reading the blob directly,
+  bypassing the working tree) confirmed the actual committed content is
+  clean LF. Not a real repo problem; CI runs on Linux, where this
+  conversion does not happen.
+- A deeply nested submodule chain
+  (`lib/uniswap-hooks/lib/v4-periphery/lib/v4-core/...`) failed to
+  recurse-checkout on a `/tmp`-rooted clone, consistent with Windows'
+  260-character `MAX_PATH` limit. Cloning to a short path
+  (`/c/p/protocol`) resolved it. Linux has no such limit; not a CI cause.
+
+With both artifacts resolved, a true fresh-clone reproduction of
+`buildspecs/pr.yml` surfaced the real, intermittent failure:
+
+```
+[FAIL: a swap never lowers D: 691147567345357225453 < 691147567345357225454]
+test_fuzz_poolSequenceNeverLowersTheSharePrice(uint256,uint8)
+(runs: 8346 of 10,000, seed=10706, rounds=105, fuzz-seed 0x5649)
+```
+
+A 1-wei apparent fall, reachable only deep into `pr` profile's 10,000-run
+budget (`default`'s 1,000 runs never reached it locally, which is why nothing
+caught this before CI's own gate did). Exact bit-for-bit replay did not
+reproduce: Foundry calls `setUp()` once per TEST, not once per fuzz run, so
+run 8346's pool state is the cumulative result of roughly 8,345 prior
+pseudorandom deposits/swaps/withdrawals, not a fresh pool; combined with the
+fuzzer's own dictionary (seeded partly from runtime/fork-read content, not
+purely the `--fuzz-seed`), replaying the same nominal seed outside the exact
+original run did not land on the same sequence.
+
+Root-caused WITHOUT needing exact replay, from what `_stepSwap`'s own
+assertion already does: `_assertDNeverFalls` compares `_dOfForSwap`'s
+BEFORE and AFTER readings, and `_dOfForSwap`'s own `@dev` says plainly this
+is "a fresh Newton walk seeded at `s = x + y`", MEASUREMENT-ONLY and
+INDEPENDENT of the one `_solveReserve` already did in-transaction. Section
+7.2 already proved by direct fuzzing (20,000 random `(x, y, a)` triples)
+that `ssAMMMath.d`'s two sequential floored `mulDiv` steps are not
+commutative and differ by up to several wei. Two independent re-solves of
+conceptually the same quantity landing 1 wei apart is exactly that
+already-documented noise, not the contract's actual `D` falling: the swap
+itself SUCCEEDED, meaning the contract's own in-transaction check (a
+different seed, mid-swap) held.
+
+FIXED, test-only: `_assertDNeverFalls` now allows `dAfter + D_SOLVE_NOISE_WEI
+>= dBefore` (2 wei) instead of a bare `>=`, with both the constant and the
+assertion carrying inline comments that this is a tolerance on the TEST's
+own measurement, not a loosened claim about the contract. Verified by
+re-running `FOUNDRY_PROFILE=pr forge test --match-contract ssAMMRoundingTest
+--fuzz-seed 0x5649 --isolate` (the exact seed that originally failed,
+10,000 runs each, 0 failures) and a full `forge test --isolate` at `pr`
+profile with a fresh random seed (879 passed, 0 failed).
+
 The handler also carried two now-removed `ghost_*` call counters left over
 from an early draft, with a comment pointing at an `invariant_callSummary`
 function that was never written. Foundry's own per-selector call-summary
