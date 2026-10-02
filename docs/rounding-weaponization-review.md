@@ -182,16 +182,21 @@ by this pass.
 
 ## 4. Known gaps, deliberately left open
 
-1. CLOSED (sections 7.11, 7.13, 7.15, 7.17, 7.19): `OtcLib`'s exact-in AND
-   exact-out fills, `TerminationLib`'s senior claim (`claimFiat`), and both
-   branches of `WaterfallLib`'s mark (`_markGain`'s pro-rata split and
-   `_absorbStage`'s two-pass Vault-claim sweep) all have differential models
-   now: `test/differential/otc_fill.py`, `test/differential/termination_claim.py`,
+1. CLOSED (sections 7.11, 7.13, 7.15, 7.17, 7.19, 7.24): `OtcLib`'s exact-in
+   AND exact-out fills, `TerminationLib`'s senior claim (`claimFiat`) AND its
+   collateral-driven close (`terminate`), and both branches of
+   `WaterfallLib`'s mark (`_markGain`'s pro-rata split and `_absorbStage`'s
+   two-pass Vault-claim sweep) all have differential models now:
+   `test/differential/otc_fill.py`, `test/differential/termination_claim.py`,
+   `test/differential/termination_terminate.py`,
    `test/differential/waterfall_mark_gain.py` and
-   `test/differential/waterfall_vault_claim.py`. `WaterfallLib.terminate` and
-   `_marks`/`navL` remain unmodelled -- they depend on live AMM reserves, the
-   same complexity class this whole effort has scoped out throughout
-   (section 7.11's note on `OtcLib`'s own exact-out doors says the same).
+   `test/differential/waterfall_vault_claim.py`. `WaterfallLib._marks`/`navL`
+   remain unmodelled -- `terminate`'s own live-vpAMM-reserve dependency turned
+   out tractable (section 7.24: the position maths are v4-core's own
+   closed-form `SqrtPriceMath`, not an iterative solver), but `_marks`/`navL`
+   additionally enumerate the WHOLE registry and read the ssAMM's own Newton
+   solver per entry, the same complexity class `OtcLib`'s reserve-dependent
+   doors were before they, too, turned out tractable (section 7.11's note).
 2. CLOSED (section 7.8): the signed-cast regression tripwire (Denaria class)
    exists already, built into `forge lint`'s `unsafe-typecast` rule -- a
    `tooling/` grep would have been redundant. It was not inventoried
@@ -776,3 +781,46 @@ function that was never written. Foundry's own per-selector call-summary
 table (printed automatically after every invariant run, visible above)
 already covers what those counters were for, so they were dropped as dead
 scaffolding rather than wired up.
+
+### 7.24 A differential model for `TerminationLib.terminate` (gap 1, closing out)
+
+The one piece of gap 1 left unmodelled -- `terminate`'s whole effect: the
+balanced vpAMM pull that unwinds the full-range position, the exercise of
+the protocol's own parked fiat against the parked R book, and the
+three-claim partition -- turned out tractable once read closely, contrary
+to this being filed next to `_marks`/`navL` as "depends on live AMM
+reserves." The vpAMM is a Uniswap v4 FULL-RANGE concentrated-liquidity
+position, and its maths (`LiquidityAmounts.getLiquidityForAmount0/1`,
+`getAmount0/1ForLiquidity`) are v4-core's own closed-form `SqrtPriceMath`
+formulas -- confirmed by reading `SqrtPriceMath.getAmount0Delta`/
+`getAmount1Delta`'s `roundUp = false` branch side by side with
+`LiquidityAmounts`' removal-side helpers: identical `FullMath.mulDiv`
+expressions. Unlike `ssAMMMath.d`'s iterative Newton solver, there is
+nothing here a Python replica needs to approximate; every step floors
+exactly, so `test/differential/termination_terminate.py` reproduces it to
+the wei. `sqrtLower`/`sqrtUpper`/`sqrtPriceX96` arrive as arguments, read
+on-chain by the Foundry side the same way `CoreLib.priceFrame` derives them
+internally, rather than re-deriving `TickMath.getSqrtPriceAtTick` in Python.
+
+ONE REAL BUG SURFACED WRITING THE REFERENCE, caught by comparing the first
+run's predicted `(rGot, fGot)` against the real on-chain trace and finding
+them off by 18 orders of magnitude: the first draft priced the pull's
+delta over the position's FULL range `[sqrtLower, sqrtUpper]`, the bounds
+that price a position being opened from scratch. `v4-core`'s actual
+`modifyLiquidity` prices a delta over `[current price, upper]` and
+`[lower, current price]` -- the SAME in-range split the reference's own
+`reserves()` replica already used one function up, just not reused here.
+Fixed by reusing it; the corrected formula reproduced the real on-chain
+`(rGot, fGot)` and `liquidityDelta` to the wei on the first retry.
+
+`test_differential_terminateMatchesTheReference` (`_terminable()`'s
+`zeta = 0.5` genesis, a real purse) and
+`test_differential_terminateMatchesTheReferenceAtTheZeroBufferCorner`
+(`ZETA_NONE`, no buffer, headroom zero) check the pull's own rounding and
+the exercise's own floors against the reference -- what the hand-reasoned
+conservation-identity tests (`test_terminate_sweepsTheWholePurseIntoThe
+VaultsTake` and its sibling) check only the TOTAL of, by an algebraic
+identity, not the intermediates that feed it. Both pass. A flat 13-scalar
+FFI parameter list on the Foundry side hit the same stack-too-deep class
+`Otc.t.sol` already has a fix pattern for (section 7's own fix commit);
+bundled into a `TerminateReferenceParams` struct the same way.

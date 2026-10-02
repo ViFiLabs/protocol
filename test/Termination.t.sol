@@ -21,6 +21,9 @@ import {PoolKey} from "v4-core/src/types/PoolKey.sol";
 import {SwapParams} from "v4-core/src/types/PoolOperation.sol";
 import {TickMath} from "v4-core/src/libraries/TickMath.sol";
 import {TransientStateLibrary} from "v4-core/src/libraries/TransientStateLibrary.sol";
+import {StateLibrary} from "v4-core/src/libraries/StateLibrary.sol";
+import {Position} from "v4-core/src/libraries/Position.sol";
+import {PoolId, PoolIdLibrary} from "v4-core/src/types/PoolId.sol";
 import {IUnlockCallback} from "v4-core/src/interfaces/callback/IUnlockCallback.sol";
 import {IPoolManager} from "v4-core/src/interfaces/IPoolManager.sol";
 import {SafeERC20} from "@openzeppelin/contracts/token/ERC20/utils/SafeERC20.sol";
@@ -1368,6 +1371,132 @@ contract TerminationTest is ForkFixture {
         inputs[6] = vm.toString(sU);
         inputs[7] = vm.toString(fiatAmount);
         return abi.decode(vm.ffi(inputs), (uint256[3]));
+    }
+
+    /// @notice Differential oracle for the collateral-driven close
+    /// (`test/differential/termination_terminate.py`): an independent Python replica of
+    /// `TerminationLib.terminate`'s whole effect -- the balanced vpAMM pull that unwinds the
+    /// full-range position, the exercise of the protocol's own parked fiat against the parked
+    /// R book, and the three-claim partition. The hand-reasoned conservation-identity tests
+    /// above (`test_terminate_sweepsTheWholePurseIntoTheVaultsTake` and its sibling) already
+    /// check the partition's TOTAL against an algebraic identity; this checks every
+    /// intermediate that feeds it -- the pull's own rounding (`rGot`/`fGot`, `v4`'s removal-side
+    /// floor) and the exercise's own floors (`rExercised`/`requiredF`/`usdcToHub`) -- against an
+    /// independent reference, not just the sum they add up to. `_terminable()`'s `zeta = 0.5`
+    /// genesis: a real purse for the partition to sweep, headroom non-zero, the same corner
+    /// `test_terminate_sweepsTheWholePurseIntoTheVaultsTake` checks by hand.
+    function test_differential_terminateMatchesTheReference() public {
+        _assertTerminateMatchesReference(_terminable());
+    }
+
+    /// @notice The same oracle, the other corner: a `ZETA_NONE` genesis with no buffer at all,
+    /// so headroom is zero and the take is the exercise alone -- the same corner
+    /// `test_terminate_alsoClosesAVfeWhosePurseIsAlreadyEmpty` checks by hand. A separate test,
+    /// not a second call in the one above: `_genesis`'s own registry-wide watermark check is
+    /// written for a pristine registry and does not expect a second registration after an
+    /// earlier currency in the same test has already terminated.
+    function test_differential_terminateMatchesTheReferenceAtTheZeroBufferCorner() public {
+        _assertTerminateMatchesReference(_genesis(ZETA_NONE, "KES"));
+    }
+
+    /// @dev One close: reads the CURRENT state, asks the reference what it expects, drives the
+    /// real close, and checks the vault's take, the float, and every ledger field the partition
+    /// touches against it.
+    function _assertTerminateMatchesReference(bytes32 id) internal {
+        MetaVifi.Currency memory c = meta.currency(id);
+        (uint160 sqrtLower, uint160 sqrtUpper, uint160 sqrtPriceX96, uint128 liquidity) =
+            _vpammPositionState(c.vpammKey);
+
+        uint256[11] memory want = _referenceTerminate(
+            TerminateReferenceParams({
+                sqrtLower: sqrtLower,
+                sqrtUpper: sqrtUpper,
+                sqrtPriceX96: sqrtPriceX96,
+                liquidity: liquidity,
+                ftIsCurrency0: c.ftIsCurrency0,
+                ftSupply: c.ft.totalSupply(),
+                rtSupply: c.rt.totalSupply(),
+                zF: c.zF,
+                zR: c.zR,
+                sU: c.sU,
+                hU: c.hU,
+                qU: c.qU,
+                aU: meta.aU()
+            })
+        );
+
+        uint256 take = _declare(id);
+
+        MetaVifi.Currency memory c2 = meta.currency(id);
+        assertEq(take, want[0], "vaultTake matches the reference");
+        assertEq(meta.aU(), want[1], "the float landed exactly where the reference predicted");
+        assertEq(c2.zR, want[7], "Z_R after matches the reference, through the pull and the exercise");
+        assertEq(c2.zF, want[8], "Z_F after matches the reference, through the pull and the exercise");
+        assertEq(c2.sU, want[9], "S_U after matches the reference, through the exercise and the partition");
+        assertEq(c2.hU, 0, "H_U is swept to zero, as the partition always leaves it");
+        assertEq(c2.qU, 0, "Q_U is swept to zero, as the partition always leaves it");
+    }
+
+    /// @dev The full-range position's price frame and current liquidity, read the same way
+    /// `CoreLib.priceFrame`/`reserves` derive them internally -- the position key `terminate`
+    /// itself reads is `(poolId, address(meta), fullRange, salt=0)`.
+    function _vpammPositionState(PoolKey memory vpammKey)
+        internal
+        view
+        returns (uint160 sqrtLower, uint160 sqrtUpper, uint160 sqrtPriceX96, uint128 liquidity)
+    {
+        (int24 lower, int24 upper) =
+            (TickMath.minUsableTick(vpammKey.tickSpacing), TickMath.maxUsableTick(vpammKey.tickSpacing));
+        sqrtLower = TickMath.getSqrtPriceAtTick(lower);
+        sqrtUpper = TickMath.getSqrtPriceAtTick(upper);
+        PoolId pid = PoolIdLibrary.toId(vpammKey);
+        (sqrtPriceX96,,,) = StateLibrary.getSlot0(IPoolManager(Addresses.POOL_MANAGER), pid);
+        liquidity = StateLibrary.getPositionLiquidity(
+            IPoolManager(Addresses.POOL_MANAGER),
+            pid,
+            Position.calculatePositionKey(address(meta), lower, upper, bytes32(0))
+        );
+    }
+
+    /// @dev `_referenceTerminate`'s FFI arguments, passed by reference (one memory pointer)
+    /// rather than 13 scalar parameters: a flat parameter list this size pushed `forge build`'s
+    /// own `viaIR` optimizer past its stack budget ("too deep in the stack by 1 slots"), the same
+    /// class of failure `Otc.t.sol`'s `OtcReferenceParams` struct exists to avoid.
+    struct TerminateReferenceParams {
+        uint160 sqrtLower;
+        uint160 sqrtUpper;
+        uint160 sqrtPriceX96;
+        uint128 liquidity;
+        bool ftIsCurrency0;
+        uint256 ftSupply;
+        uint256 rtSupply;
+        uint256 zF;
+        uint256 zR;
+        uint256 sU;
+        uint256 hU;
+        uint256 qU;
+        uint256 aU;
+    }
+
+    /// @dev The reference over FFI, ABI-decoded as the eleven words it prints.
+    function _referenceTerminate(TerminateReferenceParams memory p) internal returns (uint256[11] memory out) {
+        string[] memory inputs = new string[](15);
+        inputs[0] = "python3";
+        inputs[1] = "test/differential/termination_terminate.py";
+        inputs[2] = vm.toString(uint256(p.sqrtLower));
+        inputs[3] = vm.toString(uint256(p.sqrtUpper));
+        inputs[4] = vm.toString(uint256(p.sqrtPriceX96));
+        inputs[5] = vm.toString(uint256(p.liquidity));
+        inputs[6] = p.ftIsCurrency0 ? "true" : "false";
+        inputs[7] = vm.toString(p.ftSupply);
+        inputs[8] = vm.toString(p.rtSupply);
+        inputs[9] = vm.toString(p.zF);
+        inputs[10] = vm.toString(p.zR);
+        inputs[11] = vm.toString(p.sU);
+        inputs[12] = vm.toString(p.hU);
+        inputs[13] = vm.toString(p.qU);
+        inputs[14] = vm.toString(p.aU);
+        return abi.decode(vm.ffi(inputs), (uint256[11]));
     }
 
     /// @dev #187, END TO END: a currency collected all the way down still answers `navL()`. This is
