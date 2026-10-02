@@ -182,15 +182,17 @@ by this pass.
 
 ## 4. Known gaps, deliberately left open
 
-1. MOSTLY CLOSED (sections 7.11, 7.13, 7.15): `OtcLib`'s exact-in AND
-   exact-out fills (`tryForward`/`tryReverse`/`tryForwardExactOut`/
-   `tryReverseExactOut`) and `TerminationLib`'s senior claim (`claimFiat`)
-   all have differential models now, `test/differential/otc_fill.py` and
-   `test/differential/termination_claim.py`. `WaterfallLib`'s cross-registry
-   proportional splits (`_markGain`, `_absorbStage`'s two-pass sweep) remain
-   unmodelled -- they depend on an ARBITRARY-length currency registry rather
-   than one entry's state, which is a materially larger model than any item
-   closed here. A follow-up of the same shape, not started.
+1. MOSTLY CLOSED (sections 7.11, 7.13, 7.15, 7.17): `OtcLib`'s exact-in AND
+   exact-out fills, `TerminationLib`'s senior claim (`claimFiat`), and
+   `WaterfallLib`'s gain-branch pro-rata split (`_markGain`) all have
+   differential models now: `test/differential/otc_fill.py`,
+   `test/differential/termination_claim.py` and
+   `test/differential/waterfall_mark_gain.py`. The one piece left unmodelled
+   is `_absorbStage`, the LOSS branch's Vault claim: it adds a SECOND pass
+   that sweeps what the proportional pass's per-currency caps left behind,
+   in registration order -- a materially different mechanic from the
+   single-pass split every closed item here shares. A follow-up of the same
+   shape, not started.
 2. CLOSED (section 7.8): the signed-cast regression tripwire (Denaria class)
    exists already, built into `forge lint`'s `unsafe-typecast` rule -- a
    `tooling/` grep would have been redundant. It was not inventoried
@@ -578,13 +580,41 @@ assertion caught it immediately, before any ledger comparison ran. Fixed to
 size off `H_U` directly, which is the quantity `_tryReverse`'s own cap
 exists to bound.
 
-### 7.16 State after this pass
+### 7.17 A differential model for `WaterfallLib`'s gain split (gap 1, closing out)
+
+Scoped to `_markGain`'s single-pass pro-rata split rather than all of
+`WaterfallLib`: `_absorbStage` (the loss branch's Vault claim) adds a second,
+registration-order sweep pass on top of the same proportional floor, a
+materially different mechanic left for a further follow-up; `_marks`/`navL`
+depend on live AMM reserves, the same complexity class `terminate` sits in
+and which this whole gap-1 effort has consistently scoped out.
+
+`test/differential/waterfall_mark_gain.py` replays `share_i = floor(gain *
+E_U(i) / eTotal)` across an arbitrary list of currencies, skipping
+terminated ones from the denominator exactly as `_markGain` does.
+`test/Impairment.t.sol::test_differential_markGainSplitsProRataAcrossCurrencies`
+drives a real AYC gain through two currencies with deliberately unequal
+provisions AND unequal mints (two independent sources of inequality, so an
+implementation that only agreed by coincidence would still be caught), and
+checks each currency's `S_U` delta against the reference.
+
+THIS IS THE EXACT CASE THE EXISTING SUITE NAMES AND DECLINES TO COVER:
+`test_markYield_marksTheWatermarkDownSoTheRecoveryIsIncomeAgain`'s own
+docblock stays at one currency because "the positive branch floors each
+VFE's `∝ E_U` share, so with two currencies the recovery could come back a
+raw unit light... which would no longer distinguish 'booked back exactly'
+from 'booked back nearly'." An independent reference is what makes an EXACT
+two-currency equality possible instead of a wider tolerance, which is what
+this section adds.
+
+### 7.18 State after this pass
 
 `forge build`: clean (warnings only, all pre-existing). All of
 `test/ssAMMRounding.t.sol`'s three fuzz tests, `test/GenesisMath.t.sol`'s eight
-tests, `test/Fees.t.sol`'s 27 tests, `test/Otc.t.sol`'s 16 tests and
-`test/Termination.t.sol`'s 89 tests pass; the three fuzz tests additionally
-pass at `FOUNDRY_PROFILE=pr` (10,000 runs each, no failures). `forge lint
---only-lint=unsafe-typecast src` is clean. `forge fmt --check` is clean on
-every file this pass touched. The full repo suite (`forge test`, no path
-filter) passes in full: 876 tests, 56 suites, 0 failures.
+tests, `test/Fees.t.sol`'s 27 tests, `test/Otc.t.sol`'s 16 tests,
+`test/Termination.t.sol`'s 89 tests and `test/Impairment.t.sol`'s 16 tests
+pass; the three fuzz tests additionally pass at `FOUNDRY_PROFILE=pr` (10,000
+runs each, no failures). `forge lint --only-lint=unsafe-typecast src` is
+clean. `forge fmt --check` is clean on every file this pass touched. The
+full repo suite (`forge test`, no path filter) passes in full: 877 tests, 56
+suites, 0 failures.

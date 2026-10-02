@@ -832,4 +832,78 @@ contract ImpairmentTest is ForkFixture {
         assertEq(_cU(meta, id) - purseBefore, residual, "and canon's P4 row lands the whole of it in the purse");
         assertEq(_mU(ids), meta.aycMarked(address(adapter)), "the books are tight again on the far side");
     }
+
+    /*  differential oracle  */
+
+    /// @notice Differential oracle for the GAIN branch's pro-rata split
+    /// (`test/differential/waterfall_mark_gain.py`): an independent Python replica of
+    /// `WaterfallLib._markGain`'s per-currency share, `floor(gain * E_U(i) / eTotal)`, on exact
+    /// integer arithmetic. Drives a real gain through two currencies with DELIBERATELY UNEQUAL
+    /// escrows and checks each one's `S_U` delta against the reference.
+    /// @dev THE TWO-CURRENCY CASE IS THE ONE THE EXISTING SUITE NAMES AND SKIPS.
+    /// `test_markYield_marksTheWatermarkDownSoTheRecoveryIsIncomeAgain`'s own docblock says why
+    /// it stays at one currency: "the positive branch floors each VFE's `∝ E_U` share, so with
+    /// two currencies the recovery could come back a raw unit light... which would no longer
+    /// distinguish 'booked back exactly' from 'booked back nearly'." An exact per-currency
+    /// equality needs the independent reference this file adds, not a wider tolerance.
+    /// @dev Scoped to the gain branch's single-pass split only. `_absorbStage` (the loss
+    /// branch's Vault claim) adds a SECOND pass that sweeps what the proportional pass's
+    /// per-currency caps left behind, in registration order -- a materially different
+    /// mechanic, left unmodelled; see `docs/rounding-weaponization-review.md`.
+    function test_differential_markGainSplitsProRataAcrossCurrencies() public {
+        bytes32 id1 = _createNgn();
+        _fillFloat(GENESIS_FLOAT);
+        bytes32 id2 = _createCurrency("GHS", PROVISION_2, GAMMA, ALPHA_BPS);
+        bytes32[] memory ids = _ids(id1, id2);
+
+        // Deliberately unequal mints, on top of the already-unequal provisions: two closer
+        // escrows would still exercise the formula, but two sources of inequality are what
+        // rules out an implementation that happened to agree only because the fixture's
+        // defaults made the two currencies' escrows coincide.
+        _mint(id1, MINT_IN);
+        _mint(id2, MINT_IN_2);
+
+        meta.deployIdle(DEPLOYED);
+        uint256 preLoss = meta.aycValue();
+        _repriceVenue(preLoss + 400e6); // a real, unambiguous gain
+
+        uint256 gain = meta.aycValue() - meta.aycMarked(address(adapter));
+        assertGt(gain, 0, "not vacuous: there is a real gain to split");
+        uint256 e1 = _escrow(id1);
+        uint256 e2 = _escrow(id2);
+        assertTrue(e1 != e2, "not vacuous: the two escrows are really unequal");
+
+        uint256[3] memory want = _referenceMarkGain(gain, e1, false, e2, false);
+
+        uint256 sU1Before = meta.currency(id1).sU;
+        uint256 sU2Before = meta.currency(id2).sU;
+        uint256 y = keeper.markYield();
+
+        assertEq(y, want[2], "the total recognized matches the reference");
+        assertEq(meta.currency(id1).sU - sU1Before, want[0], "currency 1's share matches the reference");
+        assertEq(meta.currency(id2).sU - sU2Before, want[1], "currency 2's share matches the reference");
+        _assertBackingCoversBuckets(ids, "after the gain split across two unequal currencies");
+    }
+
+    /// @dev Canon's escrow for one currency, `E_U = S_U + H_U + Q_U + B_U` (`core-maths.md:147`).
+    function _escrow(bytes32 id) internal view returns (uint256) {
+        MetaVifi.Currency memory c = meta.currency(id);
+        return c.sU + c.hU + c.qU + c.bU;
+    }
+
+    /// @dev The reference over FFI, ABI-decoded as the three words it prints.
+    function _referenceMarkGain(uint256 gain, uint256 e1, bool t1, uint256 e2, bool t2)
+        internal
+        returns (uint256[3] memory out)
+    {
+        string[] memory inputs = new string[](7);
+        inputs[0] = "python3";
+        inputs[1] = "test/differential/waterfall_mark_gain.py";
+        inputs[2] = vm.toString(gain);
+        inputs[3] = vm.toString(e1);
+        inputs[4] = vm.toString(t1 ? uint256(1) : uint256(0));
+        inputs[5] = vm.toString(e2);
+        inputs[6] = vm.toString(t2 ? uint256(1) : uint256(0));
+        return abi.decode(vm.ffi(inputs), (uint256[3]));
+    }
 }
