@@ -1499,6 +1499,75 @@ contract TerminationTest is ForkFixture {
         return abi.decode(vm.ffi(inputs), (uint256[11]));
     }
 
+    /// @notice Differential oracle for the registry-wide NAV read
+    /// (`test/differential/waterfall_navl.py`): an independent Python replica of
+    /// `WaterfallLib.navL`/`_marks`'s whole effect over a registry with both a terminated and
+    /// a live entry -- `_marks`'s skip-on-zero-supply branch (#187) and its ordinary one,
+    /// summed by the same loop `navL` runs. This gap was filed next to `terminate` as
+    /// "depends on live AMM reserves"; reading it closely (section 7.24's sibling finding)
+    /// shows it needs no ssAMM/Newton solver at all -- `rho` is a live price read, `pR` a
+    /// plain ratio, and the position maths are the SAME closed-form vpAMM formulas
+    /// `terminate`'s own reference already verified against real on-chain data.
+    function test_differential_navLMatchesTheReference() public {
+        (bytes32 dead, bytes32 live) = _terminatedAndOneLive();
+
+        uint256 want = _referenceNavL(_ids(dead, live));
+
+        assertEq(meta.navL(), want, "navL matches the reference, across a terminated and a live entry");
+    }
+
+    /// @dev One registered currency's reference input, read the same way
+    /// `_assertTerminateMatchesReference` does for its own differential model. `aU` is
+    /// registry-level, not per-currency, so the field here is unused and left zero; it is
+    /// passed to the script separately, once, by `_referenceNavL`.
+    function _currencyMarkParams(bytes32 id) internal view returns (TerminateReferenceParams memory p) {
+        MetaVifi.Currency memory c = meta.currency(id);
+        (uint160 sqrtLower, uint160 sqrtUpper, uint160 sqrtPriceX96, uint128 liquidity) =
+            _vpammPositionState(c.vpammKey);
+        p = TerminateReferenceParams({
+            sqrtLower: sqrtLower,
+            sqrtUpper: sqrtUpper,
+            sqrtPriceX96: sqrtPriceX96,
+            liquidity: liquidity,
+            ftIsCurrency0: c.ftIsCurrency0,
+            ftSupply: c.ft.totalSupply(),
+            rtSupply: c.rt.totalSupply(),
+            zF: c.zF,
+            zR: c.zR,
+            sU: c.sU,
+            hU: c.hU,
+            qU: c.qU,
+            aU: 0
+        });
+    }
+
+    /// @dev The reference over FFI, ABI-decoded as the one word it prints: `aU`, the registry
+    /// size, then each currency's twelve fields in turn.
+    function _referenceNavL(bytes32[] memory ids) internal returns (uint256) {
+        string[] memory inputs = new string[](4 + ids.length * 12);
+        inputs[0] = "python3";
+        inputs[1] = "test/differential/waterfall_navl.py";
+        inputs[2] = vm.toString(meta.aU());
+        inputs[3] = vm.toString(ids.length);
+        for (uint256 i = 0; i < ids.length; i++) {
+            TerminateReferenceParams memory p = _currencyMarkParams(ids[i]);
+            uint256 base = 4 + i * 12;
+            inputs[base] = vm.toString(uint256(p.sqrtLower));
+            inputs[base + 1] = vm.toString(uint256(p.sqrtUpper));
+            inputs[base + 2] = vm.toString(uint256(p.sqrtPriceX96));
+            inputs[base + 3] = vm.toString(uint256(p.liquidity));
+            inputs[base + 4] = p.ftIsCurrency0 ? "true" : "false";
+            inputs[base + 5] = vm.toString(p.ftSupply);
+            inputs[base + 6] = vm.toString(p.rtSupply);
+            inputs[base + 7] = vm.toString(p.zF);
+            inputs[base + 8] = vm.toString(p.zR);
+            inputs[base + 9] = vm.toString(p.sU);
+            inputs[base + 10] = vm.toString(p.hU);
+            inputs[base + 11] = vm.toString(p.qU);
+        }
+        return abi.decode(vm.ffi(inputs), (uint256));
+    }
+
     /// @dev #187, END TO END: a currency collected all the way down still answers `navL()`. This is
     /// the NORMAL terminal state of a fully-claimed VFE, not an edge case, and before the guard in
     /// `_marks` it took the whole registry down -- `pR` divides by `S_R`, OZ's `mulDiv` panics on a

@@ -182,21 +182,25 @@ by this pass.
 
 ## 4. Known gaps, deliberately left open
 
-1. CLOSED (sections 7.11, 7.13, 7.15, 7.17, 7.19, 7.24): `OtcLib`'s exact-in
-   AND exact-out fills, `TerminationLib`'s senior claim (`claimFiat`) AND its
-   collateral-driven close (`terminate`), and both branches of
+1. CLOSED (sections 7.11, 7.13, 7.15, 7.17, 7.19, 7.24, 7.25): `OtcLib`'s
+   exact-in AND exact-out fills, `TerminationLib`'s senior claim (`claimFiat`)
+   AND its collateral-driven close (`terminate`), both branches of
    `WaterfallLib`'s mark (`_markGain`'s pro-rata split and `_absorbStage`'s
-   two-pass Vault-claim sweep) all have differential models now:
+   two-pass Vault-claim sweep), and the registry-wide NAV read
+   (`_marks`/`navL`) all have differential models now:
    `test/differential/otc_fill.py`, `test/differential/termination_claim.py`,
    `test/differential/termination_terminate.py`,
-   `test/differential/waterfall_mark_gain.py` and
-   `test/differential/waterfall_vault_claim.py`. `WaterfallLib._marks`/`navL`
-   remain unmodelled -- `terminate`'s own live-vpAMM-reserve dependency turned
-   out tractable (section 7.24: the position maths are v4-core's own
-   closed-form `SqrtPriceMath`, not an iterative solver), but `_marks`/`navL`
-   additionally enumerate the WHOLE registry and read the ssAMM's own Newton
-   solver per entry, the same complexity class `OtcLib`'s reserve-dependent
-   doors were before they, too, turned out tractable (section 7.11's note).
+   `test/differential/waterfall_mark_gain.py`,
+   `test/differential/waterfall_vault_claim.py` and
+   `test/differential/waterfall_navl.py`. Every reserve-dependent path this
+   effort originally scoped out as too complex -- `OtcLib`'s exact-out doors,
+   `terminate`'s vpAMM pull, `_marks`/`navL`'s per-currency read -- turned out
+   tractable once read closely: none of them touch the ssAMM's iterative
+   Newton solver, only v4-core's own closed-form `SqrtPriceMath` (section
+   7.24's finding, confirmed again at 7.25: `rho` is a live price read, `pR`
+   a plain ratio, and `_marks`' position maths are the SAME formulas
+   `terminate`'s reference already verified). Nothing in `WaterfallLib` or
+   `TerminationLib` remains unmodelled.
 2. CLOSED (section 7.8): the signed-cast regression tripwire (Denaria class)
    exists already, built into `forge lint`'s `unsafe-typecast` rule -- a
    `tooling/` grep would have been redundant. It was not inventoried
@@ -824,3 +828,37 @@ identity, not the intermediates that feed it. Both pass. A flat 13-scalar
 FFI parameter list on the Foundry side hit the same stack-too-deep class
 `Otc.t.sol` already has a fix pattern for (section 7's own fix commit);
 bundled into a `TerminateReferenceParams` struct the same way.
+
+### 7.25 A differential model for `WaterfallLib.navL`/`_marks` (gap 1, closed out)
+
+The gap's own text, carried from the original review, claimed `_marks`/
+`navL` were harder than `terminate` because they "enumerate the whole
+registry and read the ssAMM's own Newton solver per entry." Reading
+`_marks`, `CoreLib.rho` and `CoreLib.pR` closely (rather than trusting that
+inherited claim) shows this was WRONG: neither function touches the ssAMM
+at all. `rho` is a live price read -- the vpAMM's current `sqrtPriceX96`,
+squared and scaled, with a reciprocal branch for which leg is currency0 --
+not a solved invariant; `pR` is a plain ratio of two ERC-20 `totalSupply`
+reads. The only vpAMM maths `_marks` runs is `CoreLib.reserves`, the SAME
+closed-form read `termination_terminate.py` already verified. `navL`'s own
+addition over `_marks` is a registry loop, which is an iteration-count
+question, not a maths-complexity one. `test/differential/waterfall_navl.py`
+duplicates the one helper it needs from `termination_terminate.py` (this
+repo's other differential scripts are each self-contained, not an import
+graph) and reproduced `meta.navL()` to the wei on the FIRST attempt --
+no bug found writing this one, unlike `terminate`'s.
+
+`test_differential_navLMatchesTheReference` drives `_terminatedAndOneLive()`
+(the existing fixture used throughout this file's own registry-skip tests),
+giving the reference both of `_marks`' branches in one registry: the
+skip-on-zero-supply branch (#187, the terminated entry, fully exercised to
+`rtSupply == 0`) and the ordinary one (the live sibling). A single `meta
+.navL()` read is compared against the reference's prediction over both
+entries plus the float -- no state mutation to orchestrate, since `navL`
+is a plain view.
+
+With this closed, nothing in `WaterfallLib` or `TerminationLib` remains
+unmodelled: every reserve-dependent path this effort scoped out at the
+start (section 1) turned out tractable once actually read, not merely
+assumed hard from one function's own docblock language ("depends on live
+AMM reserves") echoing onto its neighbours.
