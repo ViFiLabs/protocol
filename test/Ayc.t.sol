@@ -600,6 +600,11 @@ contract AycTest is ForkFixture {
     /// recovers none of what they sent through that currency; this test measures the
     /// mechanism, not a profitable extraction, which would need the donor to already hold
     /// the registry's claims in a specific, concentrated shape this fixture does not set up.
+    /// @dev CONFIRMED BY THE OWNER AS CORRECT, NOT A BUG. The donation is real value the
+    /// protocol can actually redeem, and recognizing it as yield causes no loss anywhere in
+    /// the system -- the same conclusion already reached for the analogous USDC-donation case
+    /// `WaterfallLib.markYield`'s own docblock reasons through. This test stays as a record of
+    /// the mechanism, not as a regression this pass expects fixed.
     function test_markYield_recognizesARawDonationToTheAdapterAsYield() public {
         bytes32 id = _createNgn();
         meta.deployIdle(25_000e6);
