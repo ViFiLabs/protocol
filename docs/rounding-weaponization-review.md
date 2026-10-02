@@ -258,6 +258,27 @@ by this pass.
    exist (section 7.3). The favour-the-pool direction means this is not a
    safety gap, but it means "D never rises past X" cannot currently be used as
    a precise economic assumption anywhere in the system for a skewed pool.
+8. CONFIRMED, NOT CLOSED (section 7.26): a raw ERC-20 transfer sent directly
+   to the bound AYC adapter -- bypassing `deployIdle`, the protocol's own
+   tracked deposit door -- is recognized by `markYield` as yield, identical
+   to organic venue appreciation, because `_grossValueUSD()`'s valuation
+   (`SUSDS.balanceOf(address(this))` on `SusdsAdapter`,
+   `vault.balanceOf(address(this))` on `ERC4626Adapter`) cannot distinguish
+   a donation from a real return. PROVEN, not theorized:
+   `test_markYield_recognizesARawDonationToTheAdapterAsYield` donates
+   10,000e18 sUSDS directly to the adapter and measures `markYield` booking
+   5,000.000001 USDC of it as `y` (the `maxGainBps` 20%-of-basis ceiling
+   already limits one call; nothing stops a second donation in a later mark
+   from clearing the rest of it the same way). This is outside the ssAMM
+   entirely -- out of scope for the "ssAMM is won't-fix" instruction this
+   gap was found under. Whether it is a defect depends on protocol intent
+   the owner has to settle, not a question this pass can close on its own:
+   `WaterfallLib.markYield`'s own docblock reasons through the analogous
+   `usdc.balanceOf(address(this))` donation (section 7.26 quotes it) and
+   concludes real money genuinely strengthening backing is CORRECT to
+   recognize, not a bug -- the same philosophy would say this is also
+   correct. No `src/` change made here either way, per the no-`src/`
+   constraint (section 1); the proof is test-only and stays on this branch.
 
 ## 5. Fuzz-state hazards to check when running
 
@@ -862,3 +883,71 @@ unmodelled: every reserve-dependent path this effort scoped out at the
 start (section 1) turned out tractable once actually read, not merely
 assumed hard from one function's own docblock language ("depends on live
 AMM reserves") echoing onto its neighbours.
+
+### 7.26 A raw donation to the AYC adapter is recognized as yield (gap 8, confirmed)
+
+Directed to research non-ssAMM rounding/donation/accounting surfaces once
+the ssAMM itself was ruled out of scope. A sweep of every
+`balanceOf(address(this))` read in `src/` turned up several; most were
+already reasoned about explicitly in the surrounding docblocks (the `_fund`
+routing read's donation case, `WaterfallLib.markYield`'s own `backing`
+read -- both concluded a USDC donation is real money that genuinely
+strengthens backing, correctly recognized, not a bug). One was not:
+`SusdsAdapter._grossValueUSD` and `ERC4626Adapter._grossValueUSD` value the
+AYC venue off the adapter's OWN raw balance (`SUSDS.balanceOf`/
+`vault.balanceOf`), which is exactly as moveable by an external transfer as
+the USDC case -- but nothing in either adapter's file, or in
+`WaterfallLib.markYield`'s own extensive reasoning, addresses this specific
+one the way the USDC case is addressed.
+
+Two existing tests, `test_markYield_doesNotRecognizeDepositedPrincipal` and
+its withdrawal mirror, check that principal moved through the protocol's
+OWN tracked door (`deployIdle`/`drawFloat`) is correctly excluded from
+yield -- `aycMarked[venue]` advances in step with the tracked deposit, so
+`y = live - marked` nets it to zero. Neither sends a token to the adapter
+directly, which is the one path that bypasses `aycMarked` entirely.
+
+PROVEN rather than argued: `test_markYield_recognizesARawDonationToThe
+AdapterAsYield` (`test/Ayc.t.sol`) registers a currency, deploys idle USDC
+into the venue through the normal door, settles `markYield` to a clean
+baseline, then has an unrelated `donor` address `deal` itself 10,000e18
+sUSDS and `transfer` it STRAIGHT to the adapter -- no `deployIdle` call, no
+protocol door touched at all. The next `markYield` books `y =
+5,000.000001` USDC: half the donation's dollar value, recognized as yield,
+with `aycMarked[adapter]` advancing over it and the registered currency's
+`sU` rising to match. The shortfall from the full $10,000 is
+`BaseAYCAdapter.maxGainBps`'s 20%-of-cost-basis ceiling clamping the ONE
+call; nothing in the mechanism stops a second donation, after the
+watermark has caught up, from clearing more of it the same way over
+several marks.
+
+WHO RECOVERS WHAT IS NOT THE SAME QUESTION AS WHETHER THE MECHANISM FIRES,
+and this pass answers only the second. `_markGain` spreads `y` across
+every LIVE currency's `sU` proportional to that currency's whole
+`_escrowTotal`, not to any single holder's claim on it, so a donor with no
+concentrated claim on the registry recovers none of what they sent by this
+path alone. A profitable version of this would need the donor to already
+hold a large, concentrated share of a currency's claims (or of the
+vifiUSDC float strategy's own shares, subject to Yearn's own profit-unlock
+timing on top) -- a different, harder question this pass did not chase
+down, and not needed to establish that the RECOGNITION itself is real and
+proven.
+
+NOT CLOSED, AND DELIBERATELY NOT `src/`-FIXED HERE. `WaterfallLib.markYield`'s
+own docblock (`WaterfallLib.sol:172`) reasons through the USDC-donation
+case explicitly: "the only backing stage 1 can spend is backing the marked
+venue does not account for: a bare USDC donation today... and in the
+general shape a SECOND venue's unrecognized gain" -- i.e. real money
+genuinely strengthening the protocol's backing is correctly counted,
+deliberately, not a bug to guard against. The same philosophy, applied
+consistently, would say the AYC-adapter case is ALSO correct: a donation
+really does increase what the venue would actually pay out, and crediting
+that as recognized value is not obviously different in kind from crediting
+a USDC donation. Whether the owner actually wants that consistency, or
+wants `aycMarked`'s watermark to track only the venue's own organic
+accrual and nothing else, is a protocol-intent decision this pass cannot
+make unilaterally -- unlike gap 6's `src/` question, which has an
+uncontested direction (canonicalizing `d()` is strictly safer) and is only
+undone for scope reasons, this one has two live, defensible positions. The
+test that proves the mechanism is test-only and committed; no `src/` change
+was made.
