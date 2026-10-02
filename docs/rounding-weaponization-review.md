@@ -201,20 +201,19 @@ by this pass.
    this whole time, just never run. All 28 are now reviewed and annotated with
    a reason, and the rule is wired into `.pre-commit-config.yaml` and both
    `buildspecs/*.yml`.
-3. `_earnedSince` clamps at zero after a re-base following a burn
-   (`ssAMMHook.sol:406-410`), documented as reachable "by the rounding of one
-   mulDiv." Section 7.9: tracing every `shares[holder]` and `rentDebtOf[holder]`
-   write site, this pass could not find a reachable path where the clamp
-   actually fires -- every write immediately re-bases debt to
-   `mulDiv(current shares, current index, 1e18)`, and the index
+3. CLOSED BY OWNER DECISION: `_earnedSince` clamps at zero after a re-base
+   following a burn (`ssAMMHook.sol:406-410`), documented as reachable "by
+   the rounding of one mulDiv." Section 7.9: tracing every `shares[holder]`
+   and `rentDebtOf[holder]` write site, this pass could not find a reachable
+   path where the clamp actually fires -- every write immediately re-bases
+   debt to `mulDiv(current shares, current index, 1e18)`, and the index
    (`CoreLib.accrueRent`) only ever increases (`+=`), so `earned >= debt`
-   appears to hold by construction, not just by luck. No test was written
-   against this: AGENTS.md section 11 is explicit that fabricating a state the
-   contract cannot reach proves nothing and the guard should be deleted
-   rather than tested. This is reported as a finding for the owner to settle
-   (either the comment is describing a path not yet found, or the clamp is
-   legitimately dead code kept as defense in depth, matching the house pattern
-   already established for `_solveReserve`'s own `InvariantNotRestored`).
+   appears to hold by construction, not just by luck. The owner chose to
+   keep the clamp as defense in depth against a future change reintroducing
+   a reachable path, matching the house pattern already established for
+   `_solveReserve`'s own `InvariantNotRestored`. No `src/` change made; no
+   test added, consistent with AGENTS.md section 11 (fabricating a state the
+   contract cannot currently reach would prove nothing).
 4. CLOSED (section 7.21): `test/ssAMMInvariant.t.sol` is a handler-based
    Foundry invariant harness over the same ghost properties
    `ssAMMRounding.t.sol`'s hand-rolled bounded sequences already proved
