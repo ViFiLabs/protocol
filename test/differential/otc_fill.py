@@ -16,17 +16,33 @@ trigger not crossed) are already covered by `Otc.t.sol`'s own
 1-3) so it stays a complete mirror of the contract's branch order, not a
 partial one tailored to the grid.
 
+`tryForwardExactOut`/`tryReverseExactOut` are thin wrappers over the same two
+fills: they gross up a TARGET output into the `usdIn`/`fiatIn` that would
+deliver at least it (`VARQMath.grossUp`, both steps rounding UP, since
+undershooting the target is the one thing an exact-out door cannot do), run
+the exact-in fill unchanged, and refund the surplus a ceiling can produce
+back to its ledger rather than handing it to the caller. `forward_exact_out`/
+`reverse_exact_out` below replay exactly that: the same `forward`/`reverse`
+call, then the same clip.
+
 Usage:
     otc_fill.py forward <provision> <genesisOr> <genesisPremium> <buffer> \
         <floorZFWad> <zF> <gamma> <premiumLimit> <rate> <pR> <isStale 0|1> \
         <usdIn> <totalShares> <alphaBps>
     otc_fill.py reverse <hU> <gamma> <premiumLimit> <rate> <pR> \
         <isStale 0|1> <fiatIn> <totalShares> <alphaBps>
+    otc_fill.py forward_exact_out <provision> <genesisOr> <genesisPremium> \
+        <buffer> <floorZFWad> <zF> <gamma> <premiumLimit> <rate> <pR> \
+        <isStale 0|1> <ftOut> <totalShares> <alphaBps>
+    otc_fill.py reverse_exact_out <hU> <gamma> <premiumLimit> <rate> <pR> \
+        <isStale 0|1> <usdcOut> <totalShares> <alphaBps>
 
 Prints ABI-encoded (uint256[6]):
-    [filled, fee, alphaShare, betaShare, ftOutOrUsdcOut, status]
+    [filled, fee, alphaShare, betaShare, otcFtOrOtcUsdc, status]
 Fields are zero when status is nonzero, since the contract returns (0, 0)
-before computing the rest.
+before computing the rest. `filled`/`fee`/`alphaShare`/`betaShare` are what
+the fill actually booked (unclipped); `otcFtOrOtcUsdc` is the exact-out
+door's own return, already clipped to the target.
 
     status 1: no premium set (premiumLimit == 0)
     status 2: a stale rate
@@ -44,6 +60,10 @@ IOTA = WAD // 10
 
 def _floor(numerator, denominator):
     return numerator // denominator  # exact floor for non-negative Python ints
+
+
+def _ceil(numerator, denominator):
+    return -(-numerator // denominator)  # exact ceil for non-negative Python ints
 
 
 def _genesis_zf(provision, o_r, i_r, zeta):
@@ -118,6 +138,54 @@ def reverse(h_u, gamma, premium_limit, rate, p_r, is_stale, fiat_in, total_share
     return (filled, fee, alpha_share, beta_share, usdc_out, 0)
 
 
+def forward_exact_out(
+    provision, o_r, genesis_premium, buffer, floor_zf_wad, z_f, gamma, premium_limit, rate, p_r, is_stale,
+    ft_out, total_shares, alpha_bps,
+):
+    if premium_limit == 0:
+        return (0, 0, 0, 0, 0, 1)
+    if is_stale:
+        return (0, 0, 0, 0, 0, 2)
+    p = rate + premium_limit
+    if p <= p_r:
+        return (0, 0, 0, 0, 0, 3)
+
+    net_usd = _ceil(ft_out * 10**6, p)
+    usd_in = _ceil(net_usd * WAD, WAD - gamma)
+
+    filled, fee, alpha_share, beta_share, otc_ft, status = forward(
+        provision, o_r, genesis_premium, buffer, floor_zf_wad, z_f, gamma, premium_limit, rate, p_r, is_stale,
+        usd_in, total_shares, alpha_bps,
+    )
+    if status != 0:
+        return (filled, fee, alpha_share, beta_share, otc_ft, status)
+    if otc_ft > ft_out:
+        otc_ft = ft_out  # the surplus a ceiling can over-deliver refunds to Z_F, not to the caller
+    return (filled, fee, alpha_share, beta_share, otc_ft, 0)
+
+
+def reverse_exact_out(h_u, gamma, premium_limit, rate, p_r, is_stale, usdc_out, total_shares, alpha_bps):
+    if premium_limit == 0:
+        return (0, 0, 0, 0, 0, 1)
+    if is_stale:
+        return (0, 0, 0, 0, 0, 2)
+    p = rate + premium_limit
+    if p >= p_r:
+        return (0, 0, 0, 0, 0, 3)
+
+    grossed = _ceil(usdc_out * WAD, WAD - gamma)
+    fiat_in = _ceil(grossed * p, 10**6)
+
+    filled, fee, alpha_share, beta_share, otc_usdc, status = reverse(
+        h_u, gamma, premium_limit, rate, p_r, is_stale, fiat_in, total_shares, alpha_bps
+    )
+    if status != 0:
+        return (filled, fee, alpha_share, beta_share, otc_usdc, status)
+    if otc_usdc > usdc_out:
+        otc_usdc = usdc_out  # the surplus a ceiling can over-deliver refunds to H_U, not to the caller
+    return (filled, fee, alpha_share, beta_share, otc_usdc, 0)
+
+
 def main():
     mode = sys.argv[1]
     args = [int(a) for a in sys.argv[2:]]
@@ -125,8 +193,12 @@ def main():
         words = forward(*args)
     elif mode == "reverse":
         words = reverse(*args)
+    elif mode == "forward_exact_out":
+        words = forward_exact_out(*args)
+    elif mode == "reverse_exact_out":
+        words = reverse_exact_out(*args)
     else:
-        raise ValueError("mode must be 'forward' or 'reverse'")
+        raise ValueError("mode must be 'forward', 'reverse', 'forward_exact_out' or 'reverse_exact_out'")
     sys.stdout.write("0x" + "".join(format(word, "064x") for word in words))
 
 

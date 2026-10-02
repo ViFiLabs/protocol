@@ -182,17 +182,15 @@ by this pass.
 
 ## 4. Known gaps, deliberately left open
 
-1. PARTIALLY CLOSED (sections 7.11, 7.13): `OtcLib`'s exact-in fills
-   (`tryForward`/`tryReverse`) and `TerminationLib`'s senior claim
-   (`claimFiat`) now have differential models,
-   `test/differential/otc_fill.py` and
+1. MOSTLY CLOSED (sections 7.11, 7.13, 7.15): `OtcLib`'s exact-in AND
+   exact-out fills (`tryForward`/`tryReverse`/`tryForwardExactOut`/
+   `tryReverseExactOut`) and `TerminationLib`'s senior claim (`claimFiat`)
+   all have differential models now, `test/differential/otc_fill.py` and
    `test/differential/termination_claim.py`. `WaterfallLib`'s cross-registry
    proportional splits (`_markGain`, `_absorbStage`'s two-pass sweep) remain
    unmodelled -- they depend on an ARBITRARY-length currency registry rather
-   than one entry's state, which is a materially larger model than either
-   closed item; so does `OtcLib`'s two exact-out entry points
-   (`tryForwardExactOut`/`tryReverseExactOut`, which add `VARQMath.grossUp`
-   on top of the same fill math). Follow-ups of the same shape, not started.
+   than one entry's state, which is a materially larger model than any item
+   closed here. A follow-up of the same shape, not started.
 2. CLOSED (section 7.8): the signed-cast regression tripwire (Denaria class)
    exists already, built into `forge lint`'s `unsafe-typecast` rule -- a
    `tooling/` grep would have been redundant. It was not inventoried
@@ -555,13 +553,38 @@ by hand from the passing run's own FFI trace: on the Issuer's claim the
 reference predicts `rBurnt == zR` exactly (the clamp engaged, not merely
 available), and the contract agrees to the wei.
 
-### 7.14 State after this pass
+### 7.15 The two exact-out doors (gap 1, closing out `OtcLib`)
+
+`otc_fill.py`'s `forward_exact_out`/`reverse_exact_out` replay
+`tryForwardExactOut`/`tryReverseExactOut` exactly: `VARQMath.grossUp`'s two
+ceiling steps turning a TARGET output into the `usdIn`/`fiatIn` the already-
+modelled exact-in fill needs, then the same clip-and-refund the wrapper does
+when the ceiling over-delivers (the surplus returns to `Z_F`/`H_U`, never to
+the caller). `test/Otc.t.sol::test_differential_forwardExactOutMatchesTheReference`
+and `..._reverseExactOutMatchesTheReference` drive these through
+`TestSwapper.expand`/`contract_`'s positive `amountSpecified` -- the SAME
+door a live user's exact-out expansion/contraction takes, needing no new
+harness since `TestSwapper` already supports both signs.
+
+Both were sized to land fully inside the OTC book (`otcFt == ftOutTarget`,
+`otcUsdc == usdcOutTarget`, asserted `not vacuous`) so the pool-leg blend
+stays out of scope here, same as the exact-in grid. The reverse test's first
+draft reused the exact-in grid's `fiatIn` cap formula
+(`mulDiv(p, hU, 1e6)`) to size `usdcOutTarget`, which bounds the WRONG
+quantity -- that formula bounds `fiatIn`, a WAD fiat amount, while
+`usdcOutTarget` is USDC-scale and smaller by roughly a factor of `p`; the
+reference call then reported an absurd target and the `not vacuous`
+assertion caught it immediately, before any ledger comparison ran. Fixed to
+size off `H_U` directly, which is the quantity `_tryReverse`'s own cap
+exists to bound.
+
+### 7.16 State after this pass
 
 `forge build`: clean (warnings only, all pre-existing). All of
 `test/ssAMMRounding.t.sol`'s three fuzz tests, `test/GenesisMath.t.sol`'s eight
-tests, `test/Fees.t.sol`'s 27 tests, `test/Otc.t.sol`'s 14 tests and
+tests, `test/Fees.t.sol`'s 27 tests, `test/Otc.t.sol`'s 16 tests and
 `test/Termination.t.sol`'s 89 tests pass; the three fuzz tests additionally
 pass at `FOUNDRY_PROFILE=pr` (10,000 runs each, no failures). `forge lint
 --only-lint=unsafe-typecast src` is clean. `forge fmt --check` is clean on
 every file this pass touched. The full repo suite (`forge test`, no path
-filter) passes in full: 874 tests, 56 suites, 0 failures.
+filter) passes in full: 876 tests, 56 suites, 0 failures.

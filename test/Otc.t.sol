@@ -610,6 +610,189 @@ contract OtcTest is ForkFixture {
         return abi.decode(vm.ffi(inputs), (uint256[6]));
     }
 
+    /// @notice Differential oracle for the forward EXACT-OUT door,
+    /// `OtcLib.tryForwardExactOut`: a thin wrapper that grosses a target `ftOut` up into the
+    /// `usdIn` the exact-in fill above needs (`VARQMath.grossUp`, two ceiling steps so the fill
+    /// never undershoots), then refunds any ceiling overshoot back to `Z_F` rather than handing
+    /// it to the caller. Driven through `TestSwapper.expand`'s positive `amountSpecified`, which
+    /// already routes this currency's VARQ pool through `VARQLib.forward`'s own sign branch --
+    /// the same door a live user's exact-out expansion takes.
+    /// @dev SIZED SO THE OTC LEG ALONE COVERS THE WHOLE TARGET: `ftOutTarget` is priced off a
+    /// small fraction of the exact-in cap, well under what the ceiling-grossed `usdIn` the door
+    /// computes can cover, so `rest == 0` and the swap settles inside this one fill -- the same
+    /// discipline the exact-in grid uses, for the same reason.
+    function test_differential_forwardExactOutMatchesTheReference() public {
+        rateSource = _gateFor("NGND3");
+        _fillFloat(GENESIS_FLOAT);
+        bytes32 id3 = _createCurrency("NGND3", PROVISION, GAMMA_30BPS, 6_000);
+        meta.setOtcPremiumLimit(id3, 1e18);
+        meta.setOtcFloors(id3, 0.25e18, 0);
+
+        MetaVifi.Currency memory c = meta.currency(id3);
+        uint256 rate = c.rateSource.rate(id3);
+        uint256 pRNow = _pR(meta, id3);
+        uint256 totalShares = ssAMMHook(address(c.ssammKey.hooks)).totalShares();
+
+        uint256 floorLevel = Math.mulDiv(0.25e18, _genesisZF(id3), 1e18);
+        uint256 p = rate + 1e18;
+        uint256 held = floorLevel + p / 1e6;
+        uint256 backed = c.zF > held ? c.zF - held : 0;
+        uint256 cap = Math.mulDiv(Math.mulDiv(backed, 1e18, p), 1e18, 1e18 - c.gamma) / USDC_TO_WAD;
+        // Extra headroom under the exact-in cap: the exact-out door grosses `usdIn` UP from
+        // this safe USD budget, so the actual spend is a little more than `usdInSafe`.
+        uint256 usdInSafe = cap / 20;
+        uint256 ftOutTarget = Math.mulDiv(usdInSafe * USDC_TO_WAD, p, 1e18);
+        assertGt(ftOutTarget, 0, "not vacuous: the fixture's cap leaves room for a real target");
+
+        uint256[6] memory want = _referenceForwardExactOut(
+            c.provision * USDC_TO_WAD,
+            c.genesisOr,
+            c.premium,
+            c.buffer,
+            0.25e18,
+            c.zF,
+            c.gamma,
+            1e18,
+            rate,
+            pRNow,
+            ftOutTarget,
+            totalShares,
+            c.alphaBps
+        );
+        assertEq(want[5], 0, "not vacuous: the reference's own cap math admits this ftOut");
+        assertGt(want[0], 0, "not vacuous: the reference predicts a real fill");
+        assertEq(want[4], ftOutTarget, "not vacuous: the reference predicts the OTC leg alone meets the target");
+
+        fundUSDC(address(router), cap); // ample: exact-out pays what the swap ends up owing
+        uint256 zFBefore = c.zF;
+        uint256 hUBefore = c.hU;
+        uint256 qUBefore = c.qU;
+        uint256 bUBefore = c.bU;
+
+        uint256 ftOut = router.expand(id3, int256(ftOutTarget), user);
+
+        MetaVifi.Currency memory c2 = meta.currency(id3);
+        assertEq(ftOut, ftOutTarget, "the whole target was delivered, with nothing left for the pool leg");
+        assertEq(zFBefore - c2.zF, want[4], "Z_F fell by exactly the clipped otcFt");
+        assertEq(c2.hU - hUBefore, want[0] - want[1], "H_U rose by filled - fee, the UNCLIPPED booking");
+        assertEq(c2.qU - qUBefore, want[2], "Q_U took the alpha share");
+        assertEq(c2.bU - bUBefore, want[3], "B_U took the beta share");
+    }
+
+    /// @dev The forward-exact-out reference over FFI, ABI-decoded as the six words it prints.
+    function _referenceForwardExactOut(
+        uint256 provisionWad,
+        uint256 oR,
+        uint256 genesisPremium,
+        uint256 buffer,
+        uint256 floorZFWad,
+        uint256 zF,
+        uint256 gamma,
+        uint256 premiumLimit,
+        uint256 rate,
+        uint256 pRNow,
+        uint256 ftOutTarget,
+        uint256 totalShares,
+        uint256 alphaBps
+    ) internal returns (uint256[6] memory out) {
+        string[] memory inputs = new string[](17);
+        inputs[0] = "python3";
+        inputs[1] = "test/differential/otc_fill.py";
+        inputs[2] = "forward_exact_out";
+        inputs[3] = vm.toString(provisionWad);
+        inputs[4] = vm.toString(oR);
+        inputs[5] = vm.toString(genesisPremium);
+        inputs[6] = vm.toString(buffer);
+        inputs[7] = vm.toString(floorZFWad);
+        inputs[8] = vm.toString(zF);
+        inputs[9] = vm.toString(gamma);
+        inputs[10] = vm.toString(premiumLimit);
+        inputs[11] = vm.toString(rate);
+        inputs[12] = vm.toString(pRNow);
+        inputs[13] = vm.toString(uint256(0)); // isStale: always live
+        inputs[14] = vm.toString(ftOutTarget);
+        inputs[15] = vm.toString(totalShares);
+        inputs[16] = vm.toString(alphaBps);
+        return abi.decode(vm.ffi(inputs), (uint256[6]));
+    }
+
+    /// @notice Differential oracle for the reverse EXACT-OUT door, `OtcLib.tryReverseExactOut`:
+    /// the mirror of the forward one, grossing a target `usdcOut` up into the `fiatIn` the
+    /// exact-in fill needs and refunding any ceiling overshoot to `H_U`. Driven through
+    /// `TestSwapper.contract_`'s positive `amountSpecified`, the same door a live user's
+    /// exact-out contraction takes.
+    function test_differential_reverseExactOutMatchesTheReference() public {
+        rateSource = _gateFor("NGND4");
+        _fillFloat(GENESIS_FLOAT);
+        bytes32 id4 = _createCurrency("NGND4", PROVISION, GAMMA_30BPS, 6_000);
+        meta.setOtcPremiumLimit(id4, 1e18);
+        _fillFloat(GENESIS_FLOAT);
+        meta.pushToHub(id4, 1_000e6);
+
+        MetaVifi.Currency memory c = meta.currency(id4);
+        uint256 pRNow = _pR(meta, id4);
+        uint256 rate = pRNow / 2; // pins the mirror trigger crossed regardless of premiumLimit
+        vm.mockCall(rateSource, abi.encodeWithSelector(IRateSource.rate.selector), abi.encode(rate));
+        uint256 totalShares = ssAMMHook(address(c.ssammKey.hooks)).totalShares();
+
+        // A safe fraction of H_U itself, not of the exact-in `fiatIn` cap: `_tryReverse`'s cap
+        // formula (`mulDiv(p, hU, 1e6)`) bounds `fiatIn`, a FIAT-WAD quantity, not `usdcOut`,
+        // which is roughly `fiatIn / p` smaller. `_tryReverse`'s own cap exists precisely to
+        // keep `gross <= hU`, so staying well under `hU` here is the correct, much smaller bound.
+        uint256 usdcOutTarget = c.hU / 20;
+        assertGt(usdcOutTarget, 0, "not vacuous: the fixture's cap leaves room for a real target");
+
+        uint256[6] memory want =
+            _referenceReverseExactOut(c.hU, c.gamma, 1e18, rate, pRNow, usdcOutTarget, totalShares, c.alphaBps);
+        assertEq(want[5], 0, "not vacuous: the reference's own cap math admits this usdcOut");
+        assertGt(want[0], 0, "not vacuous: the reference predicts a real fill");
+        assertEq(want[4], usdcOutTarget, "not vacuous: the reference predicts the OTC leg alone meets the target");
+
+        deal(address(c.ft), address(router), c.ft.totalSupply()); // ample: pays what the swap owes
+        uint256 zFBefore = c.zF;
+        uint256 hUBefore = c.hU;
+        uint256 qUBefore = c.qU;
+        uint256 bUBefore = c.bU;
+
+        uint256 usdcOut = router.contract_(id4, int256(usdcOutTarget), user);
+
+        MetaVifi.Currency memory c2 = meta.currency(id4);
+        assertEq(usdcOut, usdcOutTarget, "the whole target was delivered, with nothing left for the pool leg");
+        assertEq(c2.zF - zFBefore, want[0], "Z_F rose by the UNCLIPPED filled fiat");
+        // H_U falls by gross = fee + the UNCLIPPED otcUsdc, then is refunded the clip's overshoot
+        // (otcUsdcUnclipped - usdcOutTarget) back, netting to fee + the CLIPPED otcUsdc (want[4]).
+        assertEq(hUBefore - c2.hU, want[1] + want[4], "H_U fell by fee + the clipped otcUsdc");
+        assertEq(c2.qU - qUBefore, want[2], "Q_U took the alpha share");
+        assertEq(c2.bU - bUBefore, want[3], "B_U took the beta share");
+    }
+
+    /// @dev The reverse-exact-out reference over FFI, ABI-decoded as the six words it prints.
+    function _referenceReverseExactOut(
+        uint256 hU,
+        uint256 gamma,
+        uint256 premiumLimit,
+        uint256 rate,
+        uint256 pRNow,
+        uint256 usdcOutTarget,
+        uint256 totalShares,
+        uint256 alphaBps
+    ) internal returns (uint256[6] memory out) {
+        string[] memory inputs = new string[](12);
+        inputs[0] = "python3";
+        inputs[1] = "test/differential/otc_fill.py";
+        inputs[2] = "reverse_exact_out";
+        inputs[3] = vm.toString(hU);
+        inputs[4] = vm.toString(gamma);
+        inputs[5] = vm.toString(premiumLimit);
+        inputs[6] = vm.toString(rate);
+        inputs[7] = vm.toString(pRNow);
+        inputs[8] = vm.toString(uint256(0)); // isStale: always live
+        inputs[9] = vm.toString(usdcOutTarget);
+        inputs[10] = vm.toString(totalShares);
+        inputs[11] = vm.toString(alphaBps);
+        return abi.decode(vm.ffi(inputs), (uint256[6]));
+    }
+
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
     /*                    The shared user entry                   */
     /*.•°:°.´+˚.*.•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
