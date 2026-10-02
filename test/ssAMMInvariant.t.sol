@@ -53,6 +53,35 @@ contract ssAMMHandler is Test {
     uint256 internal constant FT_LEG = 1_000e18;
     uint256 internal constant FIAT_LEG = 1_000e6;
 
+    /// @dev `_assertDNeverFalls`'s tolerance on its own independent re-solve, not on the
+    /// contract: `ssAMMRounding.t.sol`'s own `D_SOLVE_NOISE_WEI` constant carries the full
+    /// reasoning (`ssAMMMath.d` floors in two sequential `mulDiv` steps whose order is not
+    /// commutative, confirmed by direct fuzzing: 20,000 random `(x, y, a)` triples, up to a
+    /// few wei of difference either sign). This copy exists because this file's handler
+    /// cannot see that one's private constant across files; the value and the reasoning are
+    /// identical.
+    uint256 internal constant D_SOLVE_NOISE_WEI = 2;
+
+    /// @dev RECORDED, NOT ASSERTED, AND THAT IS THE POINT. A direct `assertGe`/`assertEq`
+    /// call inside an action below runs through Foundry's handler dispatch, which honours
+    /// `fail_on_revert = false` (this file's own header explains why that setting is
+    /// correct): a failing forge-std assertion reverts via the `vm.assertTrue` cheatcode
+    /// under the hood, so the SAME setting that correctly discards an expected protocol
+    /// refusal would ALSO silently discard a genuine invariant violation, and the run would
+    /// report `[PASS]` having never actually checked it. `_check` below records a
+    /// violation into storage instead of reverting; `ssAMMInvariantTest.
+    /// invariant_handlerAssertionsHeld` (NOT a handler selector, so never discarded) is
+    /// what actually fails the run on it, on the very next post-call check Foundry runs.
+    bool public ghost_violated;
+    string public ghost_violationMessage;
+
+    function _check(bool ok, string memory message) internal {
+        if (!ok && !ghost_violated) {
+            ghost_violated = true;
+            ghost_violationMessage = message;
+        }
+    }
+
     constructor(
         ssAMMHook hook_,
         PoolKey memory key_,
@@ -88,7 +117,7 @@ contract ssAMMHandler is Test {
         uint256 priceBefore = _priceOf();
         (uint256 a0, uint256 a1) = _legs(ftAmt, fiatAmt);
         _add(payer, payer, a0, a1);
-        assertGe(_priceOf(), priceBefore, "a deposit never lowers the share price");
+        _check(_priceOf() >= priceBefore, "a deposit never lowers the share price");
         _assertLedgerTracksCustody();
     }
 
@@ -142,11 +171,11 @@ contract ssAMMHandler is Test {
         uint256 supplyBefore = hook.totalShares() + hook.totalPending();
         (uint256 out0, uint256 out1) = _withdraw(owner, b);
 
-        assertLe(out0 * supplyBefore, r0Before * b, "leg 0 paid at most its pro-rata slice");
-        assertLe(out1 * supplyBefore, r1Before * b, "leg 1 paid at most its pro-rata slice");
+        _check(out0 * supplyBefore <= r0Before * b, "leg 0 paid at most its pro-rata slice");
+        _check(out1 * supplyBefore <= r1Before * b, "leg 1 paid at most its pro-rata slice");
         _assertPerShareClaimNeverFalls(r0Before, r1Before, supplyBefore);
         _assertLedgerTracksCustody();
-        assertGe(hook.totalShares() + hook.totalPending(), SSAMM_MINIMUM_LIQUIDITY, "the supply never returns to zero");
+        _check(hook.totalShares() + hook.totalPending() >= SSAMM_MINIMUM_LIQUIDITY, "the supply never returns to zero");
     }
 
     /// @notice The terminated-currency claim, driven directly since the hook admits it
@@ -164,11 +193,11 @@ contract ssAMMHandler is Test {
         uint256 supplyBefore = hook.totalShares() + hook.totalPending();
         (uint256 out0, uint256 out1) = abi.decode(_viaCore(abi.encodeCall(hook.claimBook, (owner))), (uint256, uint256));
 
-        assertLe(out0 * supplyBefore, r0Before * b, "leg 0 paid at most its pro-rata slice");
-        assertLe(out1 * supplyBefore, r1Before * b, "leg 1 paid at most its pro-rata slice");
+        _check(out0 * supplyBefore <= r0Before * b, "leg 0 paid at most its pro-rata slice");
+        _check(out1 * supplyBefore <= r1Before * b, "leg 1 paid at most its pro-rata slice");
         _assertPerShareClaimNeverFalls(r0Before, r1Before, supplyBefore);
         _assertLedgerTracksCustody();
-        assertGe(hook.totalShares() + hook.totalPending(), SSAMM_MINIMUM_LIQUIDITY, "the supply never returns to zero");
+        _check(hook.totalShares() + hook.totalPending() >= SSAMM_MINIMUM_LIQUIDITY, "the supply never returns to zero");
     }
 
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
@@ -177,7 +206,7 @@ contract ssAMMHandler is Test {
 
     /// @dev Exposed for `ssAMMInvariantTest.invariant_ledgerTracksCustody` to call
     /// without duplicating the read.
-    function assertLedgerTracksCustody() external view {
+    function assertLedgerTracksCustody() external {
         _assertLedgerTracksCustody();
     }
 
@@ -244,32 +273,31 @@ contract ssAMMHandler is Test {
         });
     }
 
-    function _assertLedgerTracksCustody() internal view {
+    function _assertLedgerTracksCustody() internal {
         PoolKey memory k = hook.poolKey();
         (uint256 r0, uint256 r1) = hook.reserves();
-        assertEq(_claims(k.currency0), r0, "reserve0 is exactly the custody it claims");
-        assertEq(_claims(k.currency1), r1, "reserve1 is exactly the custody it claims");
+        _check(_claims(k.currency0) == r0, "reserve0 is exactly the custody it claims");
+        _check(_claims(k.currency1) == r1, "reserve1 is exactly the custody it claims");
     }
 
-    function _assertPerShareClaimNeverFalls(uint256 r0Before, uint256 r1Before, uint256 supplyBefore) internal view {
+    function _assertPerShareClaimNeverFalls(uint256 r0Before, uint256 r1Before, uint256 supplyBefore) internal {
         (uint256 r0After, uint256 r1After) = hook.reserves();
         uint256 supplyAfter = hook.totalShares() + hook.totalPending();
-        assertGe(
-            Math.mulDiv(r0After, 1e18, supplyAfter),
-            Math.mulDiv(r0Before, 1e18, supplyBefore),
+        _check(
+            Math.mulDiv(r0After, 1e18, supplyAfter) >= Math.mulDiv(r0Before, 1e18, supplyBefore),
             "the per-share claim on reserve0 never falls"
         );
-        assertGe(Math.mulDiv(r1After, 1e18, supplyAfter), Math.mulDiv(r1Before, 1e18, supplyBefore), "and on reserve1");
+        _check(Math.mulDiv(r1After, 1e18, supplyAfter) >= Math.mulDiv(r1Before, 1e18, supplyBefore), "and on reserve1");
     }
 
     /// @dev `D` never falls below where it was, measured in the swap's own argument order
     /// -- see `ssAMMRounding.t.sol`'s `_assertDNeverFalls` for why the fixed order is the
     /// wrong tool and why there is no upper bound here.
-    function _assertDNeverFalls(bool zeroForOne, uint256 dBefore, bool dBeforeOk) internal view {
+    function _assertDNeverFalls(bool zeroForOne, uint256 dBefore, bool dBeforeOk) internal {
         if (!dBeforeOk) return;
         (uint256 dAfter, bool dAfterOk) = _dOfForSwap(zeroForOne);
         if (!dAfterOk) return;
-        assertGe(dAfter, dBefore, "a swap never lowers D");
+        _check(dAfter + D_SOLVE_NOISE_WEI >= dBefore, "a swap never lowers D beyond the solver's own noise");
     }
 
     function _dOfForSwap(bool zeroForOne) internal view returns (uint256 result, bool ok) {
@@ -375,12 +403,24 @@ contract ssAMMInvariantTest is ForkFixture {
         handler.deposit(1_000e18, 1_000e6, 0);
 
         targetContract(address(handler));
+        // EXPLICIT, NOT FOUNDRY'S DEFAULT "every external non-view function" SCAN. Making
+        // `assertLedgerTracksCustody` non-view (the ghost-state fix above needed it to be
+        // able to record a violation) made the default scan pick it up as a fifth fuzzable
+        // action alongside the four real ones, spending fuzz depth on an internal check
+        // helper instead of real protocol actions. Scoping to exactly the four intended
+        // selectors is standard Foundry invariant practice regardless.
+        bytes4[] memory selectors = new bytes4[](4);
+        selectors[0] = ssAMMHandler.deposit.selector;
+        selectors[1] = ssAMMHandler.swap.selector;
+        selectors[2] = ssAMMHandler.withdraw.selector;
+        selectors[3] = ssAMMHandler.claim.selector;
+        targetSelector(FuzzSelector({addr: address(handler), selectors: selectors}));
     }
 
     /// @notice The reserve ledger never decouples from the ERC-6909 custody it claims,
     /// across ANY sequence of calls the engine makes -- the Bunni v2 exploit's exact
     /// shape, checked after every single call rather than only inside each action.
-    function invariant_ledgerTracksCustody() public view {
+    function invariant_ledgerTracksCustody() public {
         handler.assertLedgerTracksCustody();
     }
 
@@ -392,6 +432,17 @@ contract ssAMMInvariantTest is ForkFixture {
             SSAMM_MINIMUM_LIQUIDITY,
             "the supply fell below the locked minimum"
         );
+    }
+
+    /// @notice THE ACTUAL ENFORCEMENT POINT for every assertion inside the handler's own
+    /// actions (share-price monotonicity, D-never-falls, withdrawal/claim pro-rata, the
+    /// per-share-claim and ledger-custody checks run mid-action). None of those are
+    /// handler selectors themselves, so `foundry.toml`'s `fail_on_revert = false` -- correct
+    /// for discarding an expected protocol refusal inside an action -- cannot discard a
+    /// genuine violation recorded here: this function is not a target selector, so Foundry
+    /// always checks it after every call, regardless of that setting.
+    function invariant_handlerAssertionsHeld() public view {
+        assertFalse(handler.ghost_violated(), handler.ghost_violationMessage());
     }
 
     function _keyFor(address ftToken, address fiatToken, int24 tickSpacing)
