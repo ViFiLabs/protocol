@@ -287,6 +287,15 @@ contract ssAMMRoundingTest is ForkFixture {
             })
         );
 
+        _crossHostileLegAndExit(h, k, ftFirst, r, fiat);
+    }
+
+    /// @dev The real trade, the exact-out probe, the round trip and the exit, split out of
+    /// the test above purely to keep its local count under the stack-too-deep ceiling `forge
+    /// coverage` hits with `viaIR` off (coverage.yml disables it for accurate line reports).
+    function _crossHostileLegAndExit(ssAMMHook h, PoolKey memory k, bool ftFirst, ssAMMSwapRouter r, HostileFiat fiat)
+        internal
+    {
         // A real trade across the crossing, both properties held: D inside its band,
         // the ledger still owning what it claims. Measured in the swap's own direction
         // (`_dOfForSwap`), not the fixed-order `_dOf`: see `_assertDBetween`'s notes.
@@ -324,9 +333,13 @@ contract ssAMMRoundingTest is ForkFixture {
         uint256 ftBack = _swapExactInOn(r, k, !ftFirst, out);
         assertLe(ftBack, FT_LEG / 10, "the hostile round trip never returns more than it spent");
 
-        // THE EXIT: the whole row out through the cooldown, at most its pro-rata slice
-        // of both reserves, the remaining per-share claims no lower, the custody
-        // exactly the ledger.
+        _exitHostileLeg(h);
+    }
+
+    /// @dev THE EXIT: the whole row out through the cooldown, at most its pro-rata slice of
+    /// both reserves, the remaining per-share claims no lower, the custody exactly the
+    /// ledger. Split out of `_crossHostileLegAndExit` for the same stack-too-deep reason.
+    function _exitHostileLeg(ssAMMHook h) internal {
         uint256 b = h.shares(lp);
         (uint256 r0Before, uint256 r1Before) = h.reserves();
         uint256 supplyBefore = h.totalShares() + h.totalPending();
