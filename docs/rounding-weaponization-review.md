@@ -182,17 +182,16 @@ by this pass.
 
 ## 4. Known gaps, deliberately left open
 
-1. MOSTLY CLOSED (sections 7.11, 7.13, 7.15, 7.17): `OtcLib`'s exact-in AND
-   exact-out fills, `TerminationLib`'s senior claim (`claimFiat`), and
-   `WaterfallLib`'s gain-branch pro-rata split (`_markGain`) all have
-   differential models now: `test/differential/otc_fill.py`,
-   `test/differential/termination_claim.py` and
-   `test/differential/waterfall_mark_gain.py`. The one piece left unmodelled
-   is `_absorbStage`, the LOSS branch's Vault claim: it adds a SECOND pass
-   that sweeps what the proportional pass's per-currency caps left behind,
-   in registration order -- a materially different mechanic from the
-   single-pass split every closed item here shares. A follow-up of the same
-   shape, not started.
+1. CLOSED (sections 7.11, 7.13, 7.15, 7.17, 7.19): `OtcLib`'s exact-in AND
+   exact-out fills, `TerminationLib`'s senior claim (`claimFiat`), and both
+   branches of `WaterfallLib`'s mark (`_markGain`'s pro-rata split and
+   `_absorbStage`'s two-pass Vault-claim sweep) all have differential models
+   now: `test/differential/otc_fill.py`, `test/differential/termination_claim.py`,
+   `test/differential/waterfall_mark_gain.py` and
+   `test/differential/waterfall_vault_claim.py`. `WaterfallLib.terminate` and
+   `_marks`/`navL` remain unmodelled -- they depend on live AMM reserves, the
+   same complexity class this whole effort has scoped out throughout
+   (section 7.11's note on `OtcLib`'s own exact-out doors says the same).
 2. CLOSED (section 7.8): the signed-cast regression tripwire (Denaria class)
    exists already, built into `forge lint`'s `unsafe-typecast` rule -- a
    `tooling/` grep would have been redundant. It was not inventoried
@@ -607,14 +606,48 @@ from 'booked back nearly'." An independent reference is what makes an EXACT
 two-currency equality possible instead of a wider tolerance, which is what
 this section adds.
 
-### 7.18 State after this pass
+### 7.19 A differential model for `_absorbStage`'s two-pass sweep (gap 1, closing out)
+
+`test/differential/waterfall_vault_claim.py` replays the WHOLE loss-branch
+Vault claim (`WaterfallLib._vaultClaim`): the float absorbed first and alone
+(a singleton, no per-VFE spread), then three `_absorbStage` calls in canon's
+order `A_U -> H_U -> Q_U -> C_U`, each one a proportional pass capped per
+currency, then a registration-order sweep of whatever the caps left behind.
+Each currency's four buckets are carried forward through the whole chain,
+not reset per stage, because `E_U` is read LIVE and the prior stage's debits
+change it for the next one -- `WaterfallLib.sol`'s own comment says so in as
+many words.
+`test/Impairment.t.sol::test_differential_vaultClaimMatchesTheReferenceAtTheWholeClaimBoundary`
+drives the existing "whole Vault claim" boundary
+(`test_markYield_absorbsExactlyTheWholeVaultClaim`'s own sizing: every stage
+drains every currency to exactly zero, which is exactly the shape that
+forces the sweep pass to run against unequal escrows) and checks each
+currency's `H_U`/`Q_U`/`S_U` delta against the reference, not just the
+combined totals the existing suite already asserts.
+
+THE FIRST DRAFT GOT THE PURSE STAGE'S CAP WRONG, caught immediately by the
+first run, not by a passing test that happened to be weak: `_absorbStage`'s
+Purse branch debits `S_U` ("C_U is derived, so the purse falls with the
+supply") but the capacity that bounds it is `CoreLib.headroom(c) = S_U -
+S_R`, `S_R` the RT supply -- the first draft used raw `S_U` as the cap too,
+overshot the real contract's purse debit by the `S_R` the contract correctly
+withheld, and the resulting ~531,000,000-unit discrepancy failed on the
+very first run. Fixed by threading `S_R` through as a fifth per-currency
+field and capping the Purse stage on `S_U - S_R`, matching `CoreLib.headroom`
+exactly.
+
+This closes gap 1 in full. `WaterfallLib.terminate` and `_marks`/`navL`
+remain unmodelled, in the same AMM-reserve-dependent category this whole
+effort has scoped out from the start.
+
+### 7.20 State after this pass
 
 `forge build`: clean (warnings only, all pre-existing). All of
 `test/ssAMMRounding.t.sol`'s three fuzz tests, `test/GenesisMath.t.sol`'s eight
 tests, `test/Fees.t.sol`'s 27 tests, `test/Otc.t.sol`'s 16 tests,
-`test/Termination.t.sol`'s 89 tests and `test/Impairment.t.sol`'s 16 tests
+`test/Termination.t.sol`'s 89 tests and `test/Impairment.t.sol`'s 17 tests
 pass; the three fuzz tests additionally pass at `FOUNDRY_PROFILE=pr` (10,000
 runs each, no failures). `forge lint --only-lint=unsafe-typecast src` is
 clean. `forge fmt --check` is clean on every file this pass touched. The
-full repo suite (`forge test`, no path filter) passes in full: 877 tests, 56
+full repo suite (`forge test`, no path filter) passes in full: 878 tests, 56
 suites, 0 failures.
