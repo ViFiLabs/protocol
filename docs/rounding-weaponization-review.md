@@ -215,9 +215,18 @@ by this pass.
    (either the comment is describing a path not yet found, or the clamp is
    legitimately dead code kept as defense in depth, matching the house pattern
    already established for `_solveReserve`'s own `InvariantNotRestored`).
-4. No stateful `invariant_`-prefixed Foundry harness. The repo's convention is
-   assertion-style tests and this work follows it. A handler-based harness over
-   the same ghost properties is a possible follow-up.
+4. CLOSED (section 7.21): `test/ssAMMInvariant.t.sol` is a handler-based
+   Foundry invariant harness over the same ghost properties
+   `ssAMMRounding.t.sol`'s hand-rolled bounded sequences already proved
+   (share-price monotonicity, D never falling on a swap, withdrawal/claim
+   pro-rata, ledger-against-custody), now driven by the engine's own call
+   selection and shrinking rather than a fixed round-robin dice roll. Closing
+   it surfaced a real gap in the project's OWN `foundry.toml`: the `pr`/`ci`
+   invariant profiles were aspirational placeholders nobody had measured
+   against a real fork-heavy handler, and unmodified would have made the `pr`
+   gate take on the order of hours. Recalibrated to a measured ~0.25 s/call;
+   see `foundry.toml`'s own comments on `[profile.default.invariant]` for the
+   measurement and the owner's sign-off on recalibrating shared CI config.
 5. The share-price monotonicity proof is per-operation-local (state before the
    step against state after it). A whole-sequence single-measure version
    (D-per-share never falling across a withdrawal) is NOT asserted, because the
@@ -640,14 +649,68 @@ This closes gap 1 in full. `WaterfallLib.terminate` and `_marks`/`navL`
 remain unmodelled, in the same AMM-reserve-dependent category this whole
 effort has scoped out from the start.
 
-### 7.20 State after this pass
+### 7.21 A handler-based invariant harness for the ssAMM (gap 4, closed)
 
-`forge build`: clean (warnings only, all pre-existing). All of
-`test/ssAMMRounding.t.sol`'s three fuzz tests, `test/GenesisMath.t.sol`'s eight
-tests, `test/Fees.t.sol`'s 27 tests, `test/Otc.t.sol`'s 16 tests,
-`test/Termination.t.sol`'s 89 tests and `test/Impairment.t.sol`'s 17 tests
-pass; the three fuzz tests additionally pass at `FOUNDRY_PROFILE=pr` (10,000
-runs each, no failures). `forge lint --only-lint=unsafe-typecast src` is
-clean. `forge fmt --check` is clean on every file this pass touched. The
-full repo suite (`forge test`, no path filter) passes in full: 878 tests, 56
-suites, 0 failures.
+`test/ssAMMInvariant.t.sol` is the first `invariant_`-prefixed Foundry
+harness in the repo. `ssAMMHandler` ports `ssAMMRounding.t.sol`'s
+`_stepDeposit`/`_stepSwap`/`_stepWithdraw`/`_stepClaim` into four public
+actions (`deposit`, `swap`, `withdraw`, `claim`), each still asserting its
+own local invariant inside the call exactly as the hand-rolled version does;
+`ssAMMInvariantTest` points Foundry's engine at the handler and adds two
+stateless `invariant_*` checks (ledger tracks custody, supply never below
+the locked minimum) that the engine re-verifies after every single call it
+makes, not just at the end of a sequence. The value this adds over the
+existing bounded-sequence fuzz is depth and call selection: the engine picks
+its own sequences and can shrink a failure, rather than a fixed round-robin
+dice roll capped at 4-16 steps.
+
+ONE REAL BUG SURFACED IN THE HANDLER ITSELF, caught on the first `setUp()`
+run: `FT`'s `mint` is gated to the address passed as its own constructor's
+`metaVifi` argument, which is `ssAMMInvariantTest` (the contract that
+deploys it) -- the Handler is a SEPARATE contract, so its own `ft.mint(...)`
+calls reverted `NotMetaVifi`. Fixed by switching every FT top-up in the
+Handler to `deal`, exactly how the fiat leg was already funded, which writes
+the balance directly and needs no permission.
+
+THE CI COST WAS THE BIGGER FINDING. Closing this gap meant actually running
+an invariant test against the project's existing `pr`/`ci` invariant
+profiles for the first time ever -- they predate any invariant test and
+were never measured. At the handler's real per-call cost (fork reads: hook
+state, PoolManager claims, a measurement-only re-solve of the curve),
+measured at roughly 0.25 s/call, the unmodified settings would have made
+the `pr` light gate take on the order of HOURS, confirmed the hard way: an
+unscaled run died to an RPC timeout after 35 minutes having gotten through
+under a tenth of its 256 runs. The owner approved recalibrating
+`default`/`pr`/`ci`/`debug`'s invariant settings in `foundry.toml` to the
+measurement (section 10's own comments there carry the numbers and the
+reasoning); this is shared CI configuration, not something this pass's
+usual "no `src/`, test-only" scope would normally touch on its own
+judgment, which is why it went through the owner rather than being decided
+silently.
+
+### 7.22 State after this pass
+
+A full, clean `forge test` run (no path filter) passed all 879 tests, 0
+failed, 0 skipped. `forge build` is clean (warnings only, all pre-existing).
+The invariant harness passes at its own recalibrated `default` profile (640
+calls; reverts vary run to run between 0 and 2, all from `deposit` landing on
+an in-domain edge case the curve legitimately rejects, expected and harmless
+under `fail_on_revert = false`) and at `debug` profile (125 calls, 0
+reverts). The three `ssAMMRounding.t.sol` fuzz tests additionally pass at
+`FOUNDRY_PROFILE=pr` (10,000 runs each, no failures). `forge lint
+--only-lint=unsafe-typecast src` is clean. `forge fmt --check` is clean on
+every file this pass touched.
+
+One earlier full-suite run showed 5 failures (862 passed) in `test/Sepolia.t.sol`,
+all `HTTP error 429 Too Many Requests` from Infura; a `git stash`-isolated
+re-run of that file alone on a clean tree passed 5/5, confirming the
+failures were transient RPC rate-limiting from this pass's own sustained
+fork-RPC usage, not a real regression. The clean 879-test run above was
+captured once that pressure subsided.
+
+The handler also carried two now-removed `ghost_*` call counters left over
+from an early draft, with a comment pointing at an `invariant_callSummary`
+function that was never written. Foundry's own per-selector call-summary
+table (printed automatically after every invariant run, visible above)
+already covers what those counters were for, so they were dropped as dead
+scaffolding rather than wired up.

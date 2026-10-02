@@ -158,9 +158,19 @@ remappings = [
 runs = 1_000
 seed = "0x5649"
 
+# These three were aspirational placeholders until ssAMMInvariant.t.sol, the
+# first invariant harness, actually exercised them: its handler does real
+# fork reads per call (hook state, PoolManager claims, a re-solve of the
+# curve), MEASURED at roughly 0.25 s/call (640 calls, 161 s, this profile's
+# own settings below). The 256x128 inherited here unmodified would be 32,768
+# calls, about 70 minutes, and the pr/ci figures below scaled the same way
+# would run into hours -- confirmed the hard way: an unscaled run died to an
+# RPC timeout after 35 minutes, having gotten through under a tenth of it.
+# Recalibrated to the measurement, each profile still escalating depth only,
+# same as fuzz.
 [profile.default.invariant]
-runs = 256
-depth = 128
+runs = 16
+depth = 40 # 640 calls, measured 161 s (~2.7 min)
 fail_on_revert = false
 
 # --- pr: light gate on every pull request -----------------------------------
@@ -169,8 +179,8 @@ fail_on_revert = false
 runs = 10_000
 
 [profile.pr.invariant]
-runs = 512
-depth = 256
+runs = 30
+depth = 50 # 1,500 calls, ~6-7 min at the measured rate
 
 # --- ci: heavy gate on merge to the default branch --------------------------
 
@@ -178,8 +188,8 @@ depth = 256
 runs = 100_000
 
 [profile.ci.invariant]
-runs = 2_048
-depth = 512
+runs = 80
+depth = 100 # 8,000 calls, ~33 min at the measured rate
 
 # --- debug: fast local iteration --------------------------------------------
 #
@@ -196,6 +206,18 @@ via_ir = false
 
 [profile.debug.fuzz]
 runs = 100
+
+# Added alongside the first invariant harness (ssAMMInvariant.t.sol): with no
+# override here, invariant tests fell back to the ORIGINAL (pre-calibration)
+# [profile.default.invariant], 256 runs x 128 depth, 32,768 handler calls.
+# Each call does real fork reads, measured at roughly 0.25 s/call -- about 70
+# minutes under that setting, which defeats the "fast local iteration" this
+# profile exists for, the same reason debug.fuzz drops runs from the
+# default's 1,000 to 100. See [profile.default.invariant]'s own comment for
+# the full measurement this and every other invariant profile is sized from.
+[profile.debug.invariant]
+runs = 5
+depth = 25 # 125 calls, ~30 s at the measured rate
 
 [lint]
 # `forge lint` runs on every build (lint_on_build), so anything it would flag
