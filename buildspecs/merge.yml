@@ -9,17 +9,15 @@
 version: 0.2
 
 env:
-  # `RPC_BASE` from AWS Secrets Manager, in lockstep with pr.yml's own
-  # comment on why: see pr.yml for the measurement. `RPC_BASE_SEPOLIA` stays
-  # public for the same reason pr.yml gives it a pass.
-  secrets-manager:
-    RPC_BASE: "protocol/rpc-base:RPC_BASE"
   variables:
     # Pinned in lockstep with pr.yml — gas snapshots are meaningless if the
     # toolchain drifts.
     FOUNDRY_VERSION: v1.8.1
     FOUNDRY_PROFILE: ci
     FORGE_SNAPSHOT_CHECK: "true"
+    # Public endpoints (protocol#5 decision): read by the script layer via
+    # vm.envString; nothing forks in tests today.
+    RPC_BASE: https://mainnet.base.org
     RPC_BASE_SEPOLIA: https://sepolia.base.org
 
 phases:
