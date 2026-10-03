@@ -4,13 +4,24 @@
 #
 # The heavy fuzz/invariant profile runs on merge instead — see merge.yml.
 #
-# Scope decision (protocol#5): build tests only. No coverage gate, no GitHub
-# write-back, and public RPC endpoints as plain env — no fork tests exist yet,
-# so keyed RPC secrets are not needed. Revisit when fork tests land.
+# Scope decision (protocol#5) UPDATED: fork tests have landed since that
+# decision (the rounding-weaponization pass), and PR#254 MEASURED what the
+# old "no fork tests yet" assumption missed — the public endpoint answers
+# the SAME pinned historical block differently from one request to the
+# next, moving four `UniversalRouterTest` gas snapshots between two values
+# across separate CI runs with no code change in between (AGENTS.md:231
+# already named this: "fork tests get RPC-URL secrets injected"). `RPC_BASE`
+# now comes from AWS Secrets Manager instead of a plain public URL; create a
+# secret named `protocol/rpc-base` with a JSON key `RPC_BASE` holding a
+# keyed provider URL (Infura/Alchemy/etc.) before this gate runs, or the
+# build fails resolving it. `RPC_BASE_SEPOLIA` stays public: nothing has
+# measured the same instability on it yet.
 
 version: 0.2
 
 env:
+  secrets-manager:
+    RPC_BASE: "protocol/rpc-base:RPC_BASE"
   variables:
     # Pinned, never `stable`: gas snapshots are meaningless if the toolchain
     # drifts underneath them. Bump deliberately, in its own PR, in lockstep
@@ -21,9 +32,6 @@ env:
     # fails here, so a regression is a review artifact rather than a
     # production surprise. This is also the 24 KB deployability gate.
     FORGE_SNAPSHOT_CHECK: "true"
-    # Public endpoints (protocol#5 decision): read by the script layer via
-    # vm.envString; nothing forks in tests today.
-    RPC_BASE: https://mainnet.base.org
     RPC_BASE_SEPOLIA: https://sepolia.base.org
 
 phases:
