@@ -110,7 +110,7 @@ COVERAGE_MIN ?= 95
 .PHONY: prepare-sepolia-fiat prepare-sepolia-fiat-simulate deploy-currency-mocks deploy-currency-mocks-simulate
 .PHONY: deploy-vifi deploy-vifi-simulate
 .PHONY: deploy-lens deploy-lens-simulate
-.PHONY: fund-float fund-float-simulate transfer-float-strategy-roles
+.PHONY: fund-float fund-float-simulate
 .PHONY: deploy-currency-hooks deploy-currency-hooks-simulate propose-currency-admission
 .PHONY: propose-rebind-proof-request bind-proof-request
 .PHONY: approve-issuer approve-issuer-simulate
@@ -124,8 +124,7 @@ FORGE_SCRIPT_TARGETS = prepare-sepolia-mocks prepare-sepolia-mocks-simulate \
 	deploy-vifi deploy-vifi-simulate deploy-lens deploy-lens-simulate \
 	deploy-currency-hooks deploy-currency-hooks-simulate \
 	propose-currency-admission propose-rebind-proof-request \
-	fund-float fund-float-simulate approve-issuer approve-issuer-simulate \
-	transfer-float-strategy-roles
+	fund-float fund-float-simulate approve-issuer approve-issuer-simulate
 $(FORGE_SCRIPT_TARGETS): compile
 
 # Flags shared by every `forge script` invocation. Keystore account auth, never
@@ -339,17 +338,6 @@ fund-float: check-lp-password check-lp-sender check-rpc check-lp-vault
 	@$(FORGE) script script/interactions/FundFloat.s.sol:FundFloat \
 		--account $(LP_ACCOUNT) --password "$(LP_PASSWORD)" --sender $(LP_SENDER) $(FORGE_SCRIPT_TX_FLAGS) \
 		--sig "run(address,uint256)" $(LP_VAULT) $(FLOAT_AMOUNT) \
-		--rpc-url $(RPC_URL) --chain-id $(CHAIN_ID) --broadcast
-
-# Moves the float strategy's Yearn management, keeper, and fee recipient off the deploy key
-# (vifi#252). Signed by whoever currently holds Yearn management - the deploy key right after
-# genesis. setKeeper and setPerformanceFeeRecipient complete immediately; setPendingManagement
-# only proposes the Owner, who must separately run `cast send <STRATEGY> "acceptManagement()"`
-# themselves.
-#   make transfer-float-strategy-roles STRATEGY=0x...
-transfer-float-strategy-roles: check-password check-sender check-rpc check-strategy
-	@$(FORGE) script script/interactions/TransferFloatStrategyRoles.s.sol:TransferFloatStrategyRoles \
-		$(FORGE_SCRIPT_FLAGS) --sig "run(address)" $(STRATEGY) \
 		--rpc-url $(RPC_URL) --chain-id $(CHAIN_ID) --broadcast
 
 # The steps that chain off an existing core, in order. Each takes the
