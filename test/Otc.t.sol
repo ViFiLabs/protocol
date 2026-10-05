@@ -257,7 +257,7 @@ contract OtcTest is ForkFixture {
     }
 
     /// @notice The forward fill's fee floors to ZERO below the same truncation cliff the P1 entry
-    /// path has (`docs/rounding-weaponization-review.md` section 3.6, flagged there as untested):
+    /// path has:
     /// `fee = mulDiv(f.filled, c.gamma, 1e18)` (`OtcLib.sol:204`) is the identical shape to the
     /// mint-path fee, so it floors to zero for every `f.filled` under `ceilDiv(1e18, gamma)`. At
     /// 30 bps the cliff is 334 micro-units of USDC. Below it, a fill still sells `Z_F` down and

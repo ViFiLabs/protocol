@@ -849,7 +849,7 @@ contract ImpairmentTest is ForkFixture {
     /// @dev Scoped to the gain branch's single-pass split only. `_absorbStage` (the loss
     /// branch's Vault claim) adds a SECOND pass that sweeps what the proportional pass's
     /// per-currency caps left behind, in registration order -- a materially different
-    /// mechanic, left unmodelled; see `docs/rounding-weaponization-review.md`.
+    /// mechanic, modelled separately by `test_differential_vaultClaimMatchesTheReferenceAtTheWholeClaimBoundary`.
     function test_differential_markGainSplitsProRataAcrossCurrencies() public {
         bytes32 id1 = _createNgn();
         _fillFloat(GENESIS_FLOAT);

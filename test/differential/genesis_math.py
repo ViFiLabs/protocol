@@ -24,9 +24,9 @@ A swapped operand (O_R for I_R in Y_F, the historical seeding-at-O_R bug the
 library's own header warns about) or a moved floor disagrees with the contract on
 some input. The grid in GenesisMath.t.sol holds both sides of the feasibility
 cliff, where the floors decide which side an input lands on: at Example 5's
-numbers the RATIONAL boundary sits at I_R = 14.727 while the floored construction
-admits I_R = 15 and refuses 16 -- the rounding cliff is real and both edges of it
-are pinned.
+numbers the RATIONAL boundary sits at I_R = 14.727, and the floored construction
+admits its integer floor (1620e18 / 110 wei) and refuses one wei more -- the
+rounding cliff is real and both edges of it are pinned.
 
 Usage:
     genesis_math.py <provision_wad> <oR_wad> <iR_wad> <zeta_wad>

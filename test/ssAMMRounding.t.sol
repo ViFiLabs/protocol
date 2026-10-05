@@ -79,7 +79,7 @@ contract ssAMMRoundingTest is ForkFixture {
     uint256 internal constant Q192 = 1 << 192;
 
     // `_assertDNeverFalls`'s tolerance on its own independent re-solve, not on the
-    // contract: confirmed by direct fuzzing (section 7.2 of the review doc, 20,000
+    // contract: confirmed by direct fuzzing (20,000
     // random (x, y, a) triples) that `ssAMMMath.d` floors in two sequential `mulDiv`
     // steps whose order is not commutative, so two correct re-solves of the same
     // quantity can land up to a few wei apart. 2 wei covers the one-swap gap this
@@ -107,8 +107,9 @@ contract ssAMMRoundingTest is ForkFixture {
     /// across every deposit, swap and exit. The Bunni v2 drain was exactly this
     /// property failing in sequence while every single operation looked safe, so this
     /// drives sequences, not single calls, and asserts after EVERY step.
-    /// @dev EACH OPERATION IS ASSERTED AGAINST ITS OWN PROVABLE EDGE, with no tolerance
-    /// anywhere, because a tolerance would state the leak rather than forbid it:
+    /// @dev EACH OPERATION IS ASSERTED AGAINST ITS OWN PROVABLE EDGE. Deposits and exits carry
+    /// no tolerance, because a tolerance would state the leak rather than forbid it; the swap
+    /// step's `D` check allows `D_SOLVE_NOISE_WEI` (see `_assertDNeverFalls`):
     /// - A deposit mints `floor(supply * (dAfter - dBefore) / dBefore)`, measured with
     ///   the SAME `ssAMMMath.d` the hook priced it with, so `dAfter / (supply + minted)
     ///   >= dBefore / supply` holds as an exact integer inequality of measured values.
@@ -600,9 +601,9 @@ contract ssAMMRoundingTest is ForkFixture {
     }
 
     /// @notice `D` after a swap never falls below where it was: the residue stays
-    /// protocol-side, the rule `_solveReserve` exists to enforce, and it is exact here
-    /// (no tolerance), because `dBefore` and this call's `dAfter` are measured in the
-    /// SAME argument order `_quote` used internally for this swap's direction.
+    /// protocol-side, the rule `_solveReserve` exists to enforce, up to `D_SOLVE_NOISE_WEI`.
+    /// Both sides are measured in the SAME argument order `_quote` used internally for this
+    /// swap's direction.
     /// @dev CORRECTED FROM THE FIRST DRAFT, which always measured through the
     /// fixed-order `_dOf` regardless of `zeroForOne`. `ssAMMMath.d` is NOT proven
     /// symmetric under integer truncation: the two sequential `mulDiv` floors inside it
@@ -614,8 +615,8 @@ contract ssAMMRoundingTest is ForkFixture {
     /// is exact in ITS order; measuring both sides in that same order is what makes the
     /// assertion exact here too, rather than noisy by a few wei on every
     /// `zeroForOne == false` swap. The asymmetry itself is a real, confirmed property of
-    /// `ssAMMMath.d` worth the owner's attention (`docs/rounding-weaponization-review.md`
-    /// section 3.3), not something this test should paper over with a wider tolerance.
+    /// `ssAMMMath.d` worth the owner's attention (Gap 6 in this PR's description), not
+    /// something this test should paper over with a wider tolerance.
     /// @dev THE UPPER BOUND FROM THE FIRST DRAFT IS DELETED, NOT WIDENED. It claimed
     /// `dAfter <= dBefore + (s0-1)+(s1-1)+3`, assuming the curve's local sensitivity
     /// (dD/dreserve) is approximately 1, true only near peg. Decomposing a real fuzz

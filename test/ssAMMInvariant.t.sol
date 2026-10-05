@@ -24,7 +24,7 @@ import {PoolKey} from "v4-core/src/types/PoolKey.sol";
 /// sequences: the SAME ghost properties (share-price monotonicity, D never falling on a
 /// swap, withdrawal/claim pro-rata, the reserve ledger against ERC-6909 custody), but
 /// driven by Foundry's own invariant engine rather than a fixed round-robin dice roll --
-/// longer sequences (`foundry.toml`'s invariant `depth`, 128/256/512 across
+/// longer sequences (`foundry.toml`'s invariant `depth`, 40/50/100 across
 /// default/pr/ci), smarter call selection, and shrinking on a counterexample.
 /// @dev EVERY ACTION ASSERTS ITS OWN LOCAL INVARIANT, INSIDE THE CALL, exactly as
 /// `ssAMMRounding.t.sol`'s `_step*` helpers do: a before/after comparison local to the one
