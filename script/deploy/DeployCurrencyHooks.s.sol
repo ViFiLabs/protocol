@@ -11,7 +11,12 @@ import {ScriptUtils} from "script/helpers/ScriptUtils.sol";
 
 /// @notice Deploys one currency's two hooks. The addresses can be used for several proposal runs.
 contract DeployCurrencyHooks is ScriptUtils {
-    function run(address keeper, string memory currencyConfigPath)
+    /// @dev `ssammSaltRetry`/`varqSaltRetry` are 0 on a first attempt (mine fresh) or the salt
+    /// this script printed on an earlier, front-run attempt (vifi#249 review): a fresh mine always
+    /// skips an address that already has code, so it can never find the front-runner's address
+    /// again and reuse it, only a genuinely new one. Passing the known salt back in skips the mine
+    /// entirely and lets `ssammHookViaProxy`/`varqHookViaProxy` decide whether to reuse it.
+    function run(address keeper, string memory currencyConfigPath, uint256 ssammSaltRetry, uint256 varqSaltRetry)
         external
         returns (address ssammHook, address varqHook, uint256 ssammSalt, uint256 varqSalt)
     {
@@ -26,11 +31,18 @@ contract DeployCurrencyHooks is ScriptUtils {
         uint256 tau = Deploy.resolveCommitmentLock(toml);
 
         vm.startBroadcast(msg.sender);
-        (, ssammSalt) = Deploy.minessAMMHook(Addresses.CREATE2_PROXY, a, tau, 0);
+        ssammSalt = ssammSaltRetry;
+        if (ssammSalt == 0) {
+            (, ssammSalt) = Deploy.minessAMMHook(Addresses.CREATE2_PROXY, a, tau, 0);
+        }
         ssammHook = address(Deploy.ssammHookViaProxy(a, tau, bytes32(ssammSalt)));
-        (, varqSalt) = Deploy.mineVARQHook(
-            Addresses.CREATE2_PROXY, address(core.poolManager()), address(core), address(core.usdc()), 0
-        );
+
+        varqSalt = varqSaltRetry;
+        if (varqSalt == 0) {
+            (, varqSalt) = Deploy.mineVARQHook(
+                Addresses.CREATE2_PROXY, address(core.poolManager()), address(core), address(core.usdc()), 0
+            );
+        }
         varqHook = address(
             Deploy.varqHookViaProxy(address(core.poolManager()), address(core), address(core.usdc()), bytes32(varqSalt))
         );
@@ -43,5 +55,6 @@ contract DeployCurrencyHooks is ScriptUtils {
         console.log("tau:            %s", tau);
         console.log("pass both salts to propose-currency-admission (SSAMM_SALT=, VARQ_SALT=):");
         console.log("  it recomputes the CREATE2 address from them and refuses a mismatch.");
+        console.log("if a front-run reverted this call, rerun with the SAME salts to reuse it.");
     }
 }

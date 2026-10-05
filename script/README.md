@@ -101,13 +101,19 @@ The mock USDC has an open mint. Give the LP account enough mock USDC before `fun
 the old rehearsal minted its balance to the deploy key. Set each currency file's `issuer`
 to the Issuer account address before the release tag.
 
-**A genuinely new testnet, or a mock currency's first address, has no defined path into a
-release tag yet** (vifi#248): the release rule requires a currency's `rwa`/`oracle`
-addresses already committed in the tag, but step 0 produces them, so nothing can be tagged
-before step 0 runs once. Existing Base Sepolia currencies dodge this because their mock
-addresses are already committed from an earlier rehearsal. For a chain or currency with
-none yet, run step 0 from `main` (not a release tag), commit the printed addresses in the
-same way the existing ones were, then cut the release tag that depends on them.
+**A genuinely new testnet, or a mock currency's first address, needs a bootstrap release**
+(vifi#248): "Deploy only from a release tag" (**Deployments**, AGENTS.md) has no exception for
+step 0, so step 0 never runs from untagged `main` either. Existing Base Sepolia currencies
+dodge this only because their mock addresses are already committed from an earlier bootstrap.
+For a chain or currency with none yet:
+
+1. Cut a release whose currency file has no `rwa`/`oracle` for the new chain yet - step 0 does
+   not read them, so their absence does not block tagging. Deploy step 0 from that tag.
+2. Commit the printed addresses in a PR into `main`, the same way `deployments/<chainId>.md` is
+   committed after a real deploy (**Deployments**, AGENTS.md): on a branch cut from the tag, not
+   on the tag itself.
+3. Cut the next release. Its currency file now carries the addresses step 0 produced, so the
+   real deployment (step 1 onward) runs from a tag like every other step.
 
 ## Step 1, genesis
 
@@ -199,6 +205,15 @@ simulates every Safe call and writes the batch in `output/safe/<chainId>/`. The 
 no transaction. Run it again with the same hook addresses and salts when state changes.
 The console output gives the Safe, chain ID, call targets and arguments, source commit, and a hash
 of the protocol and currency config text.
+
+**If `deploy-currency-hooks` reverts with `"create2 proxy"`, someone copied its calldata from the
+mempool and deployed first** (vifi#249): rerun with `SSAMM_SALT`/`VARQ_SALT` set to the salts the
+failed attempt printed. `DeployCurrencyHooks` skips mining and reuses that exact address, since
+CREATE2 ties it to the same salt and initcode, so whatever is already there is byte-identical to
+what this call would have deployed. If the rerun instead refuses with `"hook already bound"`, the
+front-runner also bound the ssAMM hook to a key of their own choosing in the same transaction
+(possible only for ssAMMHook, never VARQHook); that salt is a dead end, so rerun with `SSAMM_SALT=0`
+to mine a fresh one instead.
 
 **Every currency reuses `DeployCurrencyHooks`, so `broadcast/DeployCurrencyHooks.s.sol/<chainId>/
 run-latest.json` is overwritten by the next currency's run** (vifi#247). `deploy-currency-hooks`

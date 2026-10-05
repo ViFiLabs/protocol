@@ -79,6 +79,9 @@ SSAMM_HOOK ?= 0x0000000000000000000000000000000000000000
 VARQ_HOOK ?= 0x0000000000000000000000000000000000000000
 # The CREATE2 salts deploy-currency-hooks printed alongside SSAMM_HOOK / VARQ_HOOK.
 # propose-currency-admission recomputes each address from its salt and refuses a mismatch.
+# deploy-currency-hooks itself takes these as a retry: 0 mines a fresh salt (first attempt);
+# the exact salt a front-run attempt printed reuses that address instead of mining past it
+# (vifi#249 review).
 SSAMM_SALT ?= 0
 VARQ_SALT ?= 0
 GOVERNANCE ?= 0x0000000000000000000000000000000000000000
@@ -428,14 +431,18 @@ approve-issuer: check-issuer-password check-issuer-sender check-rpc check-keeper
 		--rpc-url $(RPC_URL) --chain-id $(CHAIN_ID) --broadcast
 
 # Deploy the two mined hooks once. The proposal takes these addresses on every later run.
+# SSAMM_SALT / VARQ_SALT default to 0 (mine fresh). If a front-run reverted an earlier attempt,
+# rerun with the salts that attempt printed to reuse its deploy instead of mining past it.
 deploy-currency-hooks-simulate: check-password check-sender check-rpc check-keeper
 	@$(FORGE) script script/deploy/DeployCurrencyHooks.s.sol:DeployCurrencyHooks \
-		$(FORGE_SCRIPT_FLAGS) --sig "run(address,string)" $(KEEPER) $(CURRENCY_CONFIG) \
+		$(FORGE_SCRIPT_FLAGS) --sig "run(address,string,uint256,uint256)" $(KEEPER) $(CURRENCY_CONFIG) \
+		$(SSAMM_SALT) $(VARQ_SALT) \
 		--rpc-url $(RPC_URL) --chain-id $(CHAIN_ID)
 
 deploy-currency-hooks: check-password check-sender check-rpc check-keeper
 	@$(FORGE) script script/deploy/DeployCurrencyHooks.s.sol:DeployCurrencyHooks \
-		$(FORGE_SCRIPT_FLAGS) --sig "run(address,string)" $(KEEPER) $(CURRENCY_CONFIG) \
+		$(FORGE_SCRIPT_FLAGS) --sig "run(address,string,uint256,uint256)" $(KEEPER) $(CURRENCY_CONFIG) \
+		$(SSAMM_SALT) $(VARQ_SALT) \
 		--rpc-url $(RPC_URL) --chain-id $(CHAIN_ID) --broadcast
 	@mkdir -p broadcast/DeployCurrencyHooks.s.sol/$(CHAIN_ID)
 	@cp broadcast/DeployCurrencyHooks.s.sol/$(CHAIN_ID)/run-latest.json \
