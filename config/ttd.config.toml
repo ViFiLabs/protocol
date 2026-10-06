@@ -1,6 +1,7 @@
 # TTD - one Virtual Fiat Environment (VFE). Read by `script/propose/ProposeCurrencyAdmission.s.sol`,
-# `ApproveIssuer` and the mock deploy: `make prepare-currency CURRENCY=ttd`,
-# `make approve-issuer CURRENCY=ttd`, `make deploy-currency-mocks CURRENCY=ttd`.
+# `ApproveIssuer` and the mock deploy: `make deploy-currency-hooks CURRENCY=ttd` then
+# `make propose-currency-admission CURRENCY=ttd`, `make approve-issuer CURRENCY=ttd`,
+# `make prepare-sepolia-fiat CURRENCY=ttd`.
 #
 # Same schema as `config/ngn.config.toml`, which documents every key in full; the comments here
 # cover only what differs. A `[currency.<chainId>]` table is required for every chain the

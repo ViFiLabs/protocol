@@ -225,10 +225,17 @@ contract CurrencyAdmissionTest is Test {
     }
 
     function test_proofRequestCall_delayedRebind() public {
-        (address delayed, SafeBatch.Call[] memory calls) = _scheduledRebind();
+        (bytes32 id,) = _admit("config/ngn.config.toml");
+        address delayed = makeAddr("delayed rebind curator");
+        uint64 curatorRole = g.governance.CURATOR_ROLE();
+        vm.prank(ownerHolder);
+        g.governance.grantRole(curatorRole, delayed, 2 days);
+        SafeBatch.Call[] memory calls = _changedProofRequest(id);
+        _runCalls(delayed, Deploy.scheduleCalls(g.governance, calls));
         vm.warp(block.timestamp + 2 days);
         _runCalls(delayed, Deploy.executeCalls(g.governance, calls));
-        assertTrue(g.oracleGate.isBound(keccak256("NGN")), "request remains bound");
+        (,, bytes32 hash) = IOracleZk(g.oracleGate.zk()).proofRequests(id);
+        assertEq(hash, keccak256("changed proof request"), "the delayed rebind replaced the request");
     }
 
     function test_curatorSimulation_runsDirectRebind() public {

@@ -106,7 +106,7 @@ COVERAGE_MIN ?= 95
 .PHONY: deploy-lens deploy-lens-simulate
 .PHONY: fund-float fund-float-simulate
 .PHONY: deploy-currency-hooks deploy-currency-hooks-simulate propose-currency-admission
-.PHONY: propose-rebind-proof-request prepare-currency prepare-currency-simulate bind-proof-request
+.PHONY: propose-rebind-proof-request bind-proof-request
 .PHONY: approve-issuer approve-issuer-simulate
 .PHONY: check-password check-sender check-rpc check-core check-keeper check-strategy
 .PHONY: check-lp-password check-lp-sender check-issuer-password check-issuer-sender
@@ -439,11 +439,12 @@ propose-rebind-proof-request: check-rpc check-oracle-gate
 		--sig "run(address,address,string,string)" $(ORACLE_GATE) $(GOVERNANCE) $(CURRENCY_CONFIG) $(SOURCE_COMMIT) \
 		--rpc-url $(RPC_URL) --chain-id $(CHAIN_ID)
 
-# Old command names stay as aliases for one release.
+# Old command names stay as aliases for one release. prepare-currency had no equivalent: it used
+# to deploy the hooks and build the batch in one step, and propose-currency-admission needs the
+# hooks' addresses as arguments, so there is nothing to alias it to. Run deploy-currency-hooks
+# then propose-currency-admission instead.
 deploy-mocks: prepare-sepolia-mocks
 deploy-mocks-simulate: prepare-sepolia-mocks-simulate
 deploy-currency-mocks: prepare-sepolia-fiat
 deploy-currency-mocks-simulate: prepare-sepolia-fiat-simulate
-prepare-currency: propose-currency-admission
-prepare-currency-simulate: propose-currency-admission
 bind-proof-request: propose-rebind-proof-request

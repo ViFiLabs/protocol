@@ -1,6 +1,7 @@
 # COP - one Virtual Fiat Environment (VFE). Read by `script/propose/ProposeCurrencyAdmission.s.sol`,
-# `ApproveIssuer` and the mock deploy: `make prepare-currency CURRENCY=cop`,
-# `make approve-issuer CURRENCY=cop`, `make deploy-currency-mocks CURRENCY=cop`.
+# `ApproveIssuer` and the mock deploy: `make deploy-currency-hooks CURRENCY=cop` then
+# `make propose-currency-admission CURRENCY=cop`, `make approve-issuer CURRENCY=cop`,
+# `make prepare-sepolia-fiat CURRENCY=cop`.
 #
 # Same schema as `config/ngn.config.toml`, which documents every key in full; the comments here
 # cover only what differs. A `[currency.<chainId>]` table is required for every chain the

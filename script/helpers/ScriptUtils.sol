@@ -48,7 +48,16 @@ abstract contract ScriptUtils is Script {
         if (delay == 0) {
             _runAsCurator(curator, calls);
         } else {
-            _runAsCurator(curator, Deploy.scheduleCalls(governance, calls));
+            SafeBatch.Call[] memory scheduled = Deploy.scheduleCalls(governance, calls);
+            for (uint256 i = 0; i < calls.length; i++) {
+                // The Safe may already have run the schedule batch; skip what is pending so a rerun
+                // can still write the execute batch.
+                bytes32 operationId = governance.hashOperation(curator, calls[i].to, calls[i].data);
+                if (governance.getSchedule(operationId) != 0) continue;
+                SafeBatch.Call[] memory one = new SafeBatch.Call[](1);
+                one[0] = scheduled[i];
+                _runAsCurator(curator, one);
+            }
             vm.warp(nowTimestamp + delay);
             _runAsCurator(curator, Deploy.executeCalls(governance, calls));
             vm.warp(nowTimestamp);
