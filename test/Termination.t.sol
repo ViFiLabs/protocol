@@ -27,6 +27,7 @@ import {PoolId, PoolIdLibrary} from "v4-core/src/types/PoolId.sol";
 import {IUnlockCallback} from "v4-core/src/interfaces/callback/IUnlockCallback.sol";
 import {IPoolManager} from "v4-core/src/interfaces/IPoolManager.sol";
 import {SafeERC20} from "@openzeppelin/contracts/token/ERC20/utils/SafeERC20.sol";
+import {StdStorage, stdStorage} from "@forge-std/StdStorage.sol";
 
 /// @notice Canon's Theorem 2 (`core-maths.md:856`) through the third of its three doors, the
 /// mandatory collateral-driven stage of the loss ladder (`:429`). `terminate` locks the rate at
@@ -3137,5 +3138,84 @@ contract TerminationTest is ForkFixture {
         _cosign(id);
         vm.prank(_appointCurator());
         take = keeper.declareTermination(id);
+    }
+
+    /*  #219: a venue pull past the watermark, through every door that funds one  */
+
+    /// @dev Forces the venue's watermark to zero directly, on the REAL deployed value --
+    /// `aycValue()` is untouched, so this reaches the "unmarked yield" state `_fund` must survive
+    /// without needing a donation this fork's own withdrawal friction would turn into a separate
+    /// measurement. Written with the library call directly rather than `using stdStorage for
+    /// StdStorage` -- this file's own import graph already brings in a conflicting binding for
+    /// that type, which the direct form sidesteps.
+    function _forceMarkedToZero() internal {
+        StdStorage storage s = stdstore;
+        s = stdStorage.target(s, address(meta));
+        s = stdStorage.sig(s, "aycMarked(address)");
+        s = stdStorage.with_key(s, address(adapter));
+        stdStorage.checked_write(s, uint256(0));
+    }
+
+    /// @dev `MetaVifi._fund`'s `aycMarked[adapter] -= consumed` panicked whenever a pull drained
+    /// past the watermark into the venue's own unmarked yield -- `aycValue() > aycMarked`, which
+    /// real yield reaches the moment it accrues faster than `markYield` is called to recognize
+    /// it. `stdstore` forces the watermark down directly, on the venue's REAL, fully-withdrawable
+    /// value, rather than reaching for it through a donation: this fork's own PSM3/Morpho
+    /// withdrawal friction grows sharply once a position sits above its `maxGainBps` ceiling
+    /// (MEASURED: a $99,000 draw against an $18,000 donated surplus consumed $116,800, not
+    /// $99,000), which would make a donation-sized reproduction a statement about THIS fork's
+    /// liquidity rather than about the watermark `_fund` itself keeps.
+    /// @dev Killed by: reverting `_fund`'s floor to a bare subtraction, which underflows here
+    /// instead of landing on zero.
+    function test_claimFiat_paysOutPastAnUnmarkedWatermarkWithoutUnderflowing() public {
+        (bytes32 id, address holder, uint256 fiat) = _terminatedWithHolder();
+
+        _forceMarkedToZero();
+
+        vm.prank(holder);
+        uint256 usdcOut = meta.claimFiat(id, fiat);
+
+        assertGt(usdcOut, 0, "not vacuous: the claim paid something real");
+        assertEq(meta.aycMarked(address(adapter)), 0, "the watermark floored at zero rather than underflowing");
+        assertLe(meta.aycMarked(address(adapter)), meta.aycValue(), "and never exceeds what the venue is really worth");
+    }
+
+    /// @dev The rent door's own version of the same regression: `claimRent` funds through
+    /// `_fund` exactly like `claimFiat` does, and carries no lifecycle gate, so a live currency
+    /// is enough.
+    function test_claimRent_paysOutPastAnUnmarkedWatermarkWithoutUnderflowing() public {
+        bytes32 id = _terminable();
+        _accrueRent(id, MINT_IN);
+        meta.deployIdle(_idle()); // so the payout below must reach the venue, not just idle USDC
+        uint256 owed = ssAMMHook(address(meta.currency(id).ssammKey.hooks)).claimableRent(issuer);
+        assertGt(owed, 0, "not vacuous: there is real rent to collect");
+
+        _forceMarkedToZero();
+
+        uint256 usdcOut = meta.claimRent(id, issuer);
+
+        assertEq(usdcOut, owed, "the Guarantor was paid what they were owed");
+        assertEq(meta.aycMarked(address(adapter)), 0, "the watermark floored at zero rather than underflowing");
+        assertLe(meta.aycMarked(address(adapter)), meta.aycValue(), "and never exceeds what the venue is really worth");
+    }
+
+    /// @dev The swap-exit door, D110's own addition to `_fund`'s callers: a plain exit through
+    /// `contraction`, on a LIVE currency (`notTerminated`). `_expansion` mints the holder's fiat
+    /// the same way `_terminatedWithHolder` does, just without the termination that follows.
+    function test_contraction_paysOutPastAnUnmarkedWatermarkWithoutUnderflowing() public {
+        bytes32 id = _terminable();
+        address holder = makeAddr("contractionHolder219");
+        uint256 ftOut = _expansion(id, MINT_IN, holder);
+        uint256 exitF = ftOut / 2;
+        assertGt(exitF, 0, "not vacuous: the holder has fiat to sell");
+
+        meta.deployIdle(_idle()); // so the payout below must reach the venue, not just idle USDC
+        _forceMarkedToZero();
+
+        uint256 usdcOut = _contraction(id, holder, exitF, holder);
+
+        assertGt(usdcOut, 0, "not vacuous: the exit paid something real");
+        assertEq(meta.aycMarked(address(adapter)), 0, "the watermark floored at zero rather than underflowing");
+        assertLe(meta.aycMarked(address(adapter)), meta.aycValue(), "and never exceeds what the venue is really worth");
     }
 }

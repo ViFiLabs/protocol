@@ -3149,6 +3149,15 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
     /// it makes `A_U` DELIVERABLE by pulling dollars back out of the AYC adapter, which is
     /// canon's own framing ("AYC liquidation's role at assembly is making `A_U` deliverable").
     /// Two functions with one name across the boundary is a footgun for whoever edits next.
+    /// @dev THE WATERMARK FLOORS AT ZERO RATHER THAN UNDERFLOWING (#219). `consumed` can exceed
+    /// `aycMarked[address(adapter)]` whenever the venue is sitting on unmarked yield -- `aycValue()
+    /// > aycMarked`, canon's SLACK (`WaterfallLib.sol`'s own note on `_markLoss`) -- and a pull that
+    /// drains into that slack is the ordinary case once every swap exit reaches this path (D110),
+    /// not the rare one `drawFloat` and the claims saw it on alone. Flooring rather than reverting
+    /// books the excess exactly where canon already puts unrecognized gain: `value(AUM)` now reads
+    /// above `M_U` by that amount, which the next `markYield` gain branch (`WaterfallLib._markGain`)
+    /// recognizes and splits in the ordinary way. This function does not split it itself -- that
+    /// stays `markYield`'s job alone.
     function _makeDeliverable(uint256 amount) internal returns (uint256 friction) {
         uint256 idle = usdc.balanceOf(address(this));
         if (idle >= amount || address(adapter) == address(0)) return 0;
@@ -3160,7 +3169,8 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
             revert VenueCannotPay(idle, amount, reason);
         }
         uint256 consumed = before - aycValue();
-        aycMarked[address(adapter)] -= consumed;
+        uint256 marked = aycMarked[address(adapter)];
+        aycMarked[address(adapter)] = consumed >= marked ? 0 : marked - consumed;
         friction = consumed > need ? consumed - need : 0;
     }
 

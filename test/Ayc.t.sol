@@ -15,6 +15,7 @@ import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
 import {IPoolManager} from "v4-core/src/interfaces/IPoolManager.sol";
 import {Hooks} from "v4-core/src/libraries/Hooks.sol";
 import {HookMiner} from "v4-periphery/test/shared/HookMiner.sol";
+import {StdStorage, stdStorage} from "@forge-std/StdStorage.sol";
 
 /// @notice The core's AYC seam: binding the venue, deploying idle dollars into it, paying
 /// exact dollars back out of it, and canon's singleton backing bound over every path that
@@ -26,6 +27,8 @@ import {HookMiner} from "v4-periphery/test/shared/HookMiner.sol";
 /// directly, the same reason `Mint.t.sol` needs one -- `split`, the function this fixture
 /// used to call, is gone now that `expansion` supersedes it.
 contract AycTest is ForkFixture {
+    using stdStorage for StdStorage;
+
     /// @dev The venue's plausibility ceiling: a gain may not exceed 20% over the cost
     /// basis. Far above anything sUSDS earns on these horizons -- 30 days is ~0.5% --
     /// so it never binds on honest yield, while a venue claiming a multiple of what
@@ -473,6 +476,38 @@ contract AycTest is ForkFixture {
         vm.prank(lp);
         meta.drawFloat(max - 1);
         assertEq(IERC20(Addresses.USDC).balanceOf(lp), max - 1, "the draw one unit under the bound pays");
+    }
+
+    /// @dev #219, THE REGRESSION. `_fund`'s `aycMarked[adapter] -= consumed` panicked whenever a
+    /// pull drained past the watermark into the venue's own unmarked yield -- `aycValue() >
+    /// aycMarked`, which real yield reaches as soon as it accrues faster than `markYield` is
+    /// called to recognize it. Forcing the watermark down with `stdstore` reaches that state
+    /// directly, on the venue's REAL, fully-withdrawable value, rather than fighting this fork's
+    /// own PSM3/Morpho withdrawal friction (measured: both venues' `withdrawExact` consume well
+    /// past the dollar amount asked for once the position sits above its `maxGainBps` ceiling,
+    /// which would make a donation-sized reproduction a statement about THIS fork's liquidity
+    /// rather than about the watermark).
+    /// @dev Killed by: reverting `aycMarked[adapter] -= consumed` to a bare subtraction, which
+    /// underflows here instead of flooring at zero.
+    function test_drawFloat_paysOutPastAnUnmarkedWatermarkWithoutUnderflowing() public {
+        bytes32 id = _createNgn();
+        meta.deployIdle(_idle());
+        uint256 aycBefore = meta.aycValue();
+
+        stdstore.target(address(meta)).sig("aycMarked(address)").with_key(address(adapter)).checked_write(1_000e6);
+
+        uint256 draw = 20_000e6;
+        assertGt(draw, meta.aycMarked(address(adapter)), "not vacuous: the draw reaches past the forced watermark");
+        assertLe(draw, meta.maxDraw(), "and stays within what the float itself may draw");
+
+        vm.prank(lp);
+        meta.drawFloat(draw);
+
+        assertEq(IERC20(Addresses.USDC).balanceOf(lp), draw, "the strategy received exactly what it asked for");
+        assertEq(meta.aycMarked(address(adapter)), 0, "the watermark floored at zero rather than underflowing");
+        assertLe(meta.aycMarked(address(adapter)), meta.aycValue(), "and never exceeds what the venue is really worth");
+        assertApproxEqAbs(meta.aycValue(), aycBefore - draw, 1, "the venue's real value fell by the real withdrawal");
+        _assertBackingCoversBuckets(_ids(id), "after a draw that reached past the forced watermark");
     }
 
     /// @dev Genesis draws against `A_U`, not against the idle balance, so a currency can be
