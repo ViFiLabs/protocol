@@ -1028,6 +1028,51 @@ contract TerminationTest is ForkFixture {
         assertEq(_mU(_ids(dead, live)), _valueAum(), "the whole residual was absorbed, by the live sibling alone");
     }
 
+    /// @dev #190, THE RIPPLE. `_vaultClaimTotal`'s own skip is independently load-bearing: without
+    /// it, a terminated entry's surfaced headroom inflates `vaultClaim`, and `_raise`'s shared
+    /// guard (`residual <= vaultClaim`) can then read "covered" when it is not -- answering
+    /// `ForcedRealizationNotRequired` to a loss `_absorbStage` can never actually reach, which
+    /// permanently blocks the mandatory collateral-driven door (Theorem 2's third door, `:429`)
+    /// on an affected VFE. Sizes the residual strictly between the real (post-skip) `vaultClaim`
+    /// and what the pre-fix total would have reported, so the guard must NOT fire here.
+    /// @dev Killed by: dropping `_vaultClaimTotal`'s `if (c.terminated) continue;` alone
+    /// (`_absorbStage`'s own skip left intact). MEASURED: with only that skip reverted,
+    /// `realizeForLoss` on this exact state reverts `ForcedRealizationNotRequired` instead of
+    /// proceeding.
+    function test_realizeForLoss_isNotBlockedByATerminatedEntrysSurfacedHeadroom() public {
+        (bytes32 dead, address holder, uint256 fiat) = _terminatedWithHolder();
+        bytes32 live = _fundedCurrency(ZETA_HALF, "GHS", MINT_IN_2);
+        meta.deployIdle(_idle());
+
+        vm.prank(holder);
+        meta.claimFiat(dead, fiat / 2);
+        uint256 headroomDead = _cU(meta, dead);
+        assertGt(headroomDead, 0, "not vacuous: the claim really did surface headroom on the closed entry");
+
+        bytes32[] memory liveIds = _ids(live);
+        uint256 vaultClaimReal = _vaultClaim(liveIds);
+        uint256 liveCapacity = _capacity(live);
+        assertGt(liveCapacity, 0, "not vacuous: the live sibling has real removable depth for stage 3a to raise");
+
+        MetaVifi.Currency memory deadBefore = meta.currency(dead);
+
+        // Strictly between the real vaultClaim (excludes dead) and what the pre-fix total would
+        // have reported (real + dead's whole surfaced headroom) -- the exact window the skip
+        // decides between "covered" and "not".
+        uint256 residual = vaultClaimReal + headroomDead / 2;
+        _impairTo(residual, _ids(dead, live));
+
+        (uint256 realized,) = keeper.realizeForLoss();
+
+        assertGt(realized, 0, "stage 3a actually raised something, rather than the guard wrongly refusing it");
+
+        MetaVifi.Currency memory deadAfter = meta.currency(dead);
+        assertEq(deadAfter.sU, deadBefore.sU, "the closed entry's purse did not move");
+        assertEq(deadAfter.hU, deadBefore.hU, "nor its hub");
+        assertEq(deadAfter.qU, deadBefore.qU, "nor its fees");
+        assertEq(deadAfter.rt.totalSupply(), deadBefore.rt.totalSupply(), "nor its redemption supply, S_R");
+    }
+
     /*  the rent claim  */
 
     /// @dev Canon's `claimable_i = g_i * a_B - d_i` (`core-maths.md:545`), pro-rata over a share SET

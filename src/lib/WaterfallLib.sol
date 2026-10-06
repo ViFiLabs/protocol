@@ -80,10 +80,11 @@ library WaterfallLib {
     /// would let a single closed venue stop every live VFE from being marked at all. It is made
     /// terminated-AWARE instead: both branches apportion over `_escrowTotal({liveOnly: true})`, which is the
     /// same "held static awaiting collection" (`:848`) the eight refusals enforce, expressed as a
-    /// weight rather than as a revert. Only the GAIN branch also steps over the entry in its loop,
-    /// and the asymmetry is deliberate rather than an omission -- a credit is a write that would
-    /// otherwise land, while the impairment stages debit buckets a terminated entry has already
-    /// emptied. `_absorbStage` records the precondition that makes its own loop safe without one.
+    /// weight rather than as a revert. BOTH branches also step over the entry in their own loops
+    /// now (#190): the gain branch always did, and the impairment stage's debit loop
+    /// (`_absorbStage`) had to gain the same skip once `TerminationLib.claimFiat` made a
+    /// terminated entry's buckets no longer provably empty. `_absorbStage` names the full
+    /// argument where its own loop lives.
     /// @dev AND THE GAIN LOOP'S `continue` IS NOT A STATICITY NICETY, IT IS AN OVER-RECOGNITION
     /// GUARD, MEASURED. Drop it and the shares are computed against a denominator the terminated
     /// entry is NOT part of, so they sum to more than the gain: on the two-currency fixture in
@@ -447,7 +448,11 @@ library WaterfallLib {
     /// longer holds past the first claim. Without the skip this total would overstate what
     /// `_absorbStage` can actually drain, and `impairmentResidual`'s `vaultClaim` output (the
     /// capacity `_realizationNeed` and `terminate` refuse stage 3 against, `:396-403`) would be
-    /// wrong in the same direction.
+    /// wrong in the same direction -- an inflated `vaultClaim` can make their shared
+    /// `residual <= vaultClaim` guard read "covered" when it is not, which answers
+    /// `ForcedRealizationNotRequired` to a loss `_absorbStage` can never actually reach and
+    /// permanently blocks the mandatory collateral-driven door (Theorem 2's third door,
+    /// `:429`) on an affected VFE.
     /// @dev UNBOUNDED ENUMERATION, exactly `_escrowTotal`'s and `navL()`'s. Recorded there.
     function _vaultClaimTotal(mapping(bytes32 => MetaVifi.Currency) storage currencies, bytes32[] storage currencyIds)
         private
