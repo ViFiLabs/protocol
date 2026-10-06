@@ -3142,33 +3142,31 @@ contract TerminationTest is ForkFixture {
 
     /*  #219: a venue pull past the watermark, through every door that funds one  */
 
+    using stdStorage for StdStorage;
+
     /// @dev Forces the venue's watermark to zero directly, on the REAL deployed value --
     /// `aycValue()` is untouched, so this reaches the "unmarked yield" state `_fund` must survive
-    /// without needing a donation this fork's own withdrawal friction would turn into a separate
-    /// measurement. Written with the library call directly rather than `using stdStorage for
-    /// StdStorage` -- this file's own import graph already brings in a conflicting binding for
-    /// that type, which the direct form sidesteps.
+    /// without needing a donation. A donation-sized reproduction measures a DIFFERENT,
+    /// pre-existing thing instead: `BaseAYCAdapter.valuationInUSDC`'s gain ceiling is pinned to
+    /// `principal`, and `withdrawExact` decrements `principal` by the full nominal amount
+    /// withdrawn, so a large-enough pull collapses the ceiling under the real remaining value and
+    /// makes `consumed` balloon past the real dollar movement. That is a `BaseAYCAdapter` defect,
+    /// not a `_fund` one -- tracked separately -- and `stdstore` is what keeps this test about
+    /// the watermark alone.
     function _forceMarkedToZero() internal {
-        StdStorage storage s = stdstore;
-        s = stdStorage.target(s, address(meta));
-        s = stdStorage.sig(s, "aycMarked(address)");
-        s = stdStorage.with_key(s, address(adapter));
-        stdStorage.checked_write(s, uint256(0));
+        stdstore.target(address(meta)).sig("aycMarked(address)").with_key(address(adapter)).checked_write(uint256(0));
     }
 
     /// @dev `MetaVifi._fund`'s `aycMarked[adapter] -= consumed` panicked whenever a pull drained
     /// past the watermark into the venue's own unmarked yield -- `aycValue() > aycMarked`, which
     /// real yield reaches the moment it accrues faster than `markYield` is called to recognize
-    /// it. `stdstore` forces the watermark down directly, on the venue's REAL, fully-withdrawable
-    /// value, rather than reaching for it through a donation: this fork's own PSM3/Morpho
-    /// withdrawal friction grows sharply once a position sits above its `maxGainBps` ceiling
-    /// (MEASURED: a $99,000 draw against an $18,000 donated surplus consumed $116,800, not
-    /// $99,000), which would make a donation-sized reproduction a statement about THIS fork's
-    /// liquidity rather than about the watermark `_fund` itself keeps.
+    /// it. See `_forceMarkedToZero` for why this reaches that state with `stdstore` rather than a
+    /// donation.
     /// @dev Killed by: reverting `_fund`'s floor to a bare subtraction, which underflows here
     /// instead of landing on zero.
     function test_claimFiat_paysOutPastAnUnmarkedWatermarkWithoutUnderflowing() public {
         (bytes32 id, address holder, uint256 fiat) = _terminatedWithHolder();
+        bytes32[] memory ids = _ids(id);
 
         _forceMarkedToZero();
 
@@ -3178,6 +3176,7 @@ contract TerminationTest is ForkFixture {
         assertGt(usdcOut, 0, "not vacuous: the claim paid something real");
         assertEq(meta.aycMarked(address(adapter)), 0, "the watermark floored at zero rather than underflowing");
         assertLe(meta.aycMarked(address(adapter)), meta.aycValue(), "and never exceeds what the venue is really worth");
+        assertLe(_mU(ids), _valueAum(), "M_U <= value(USDC) + value(AYC) after the claim");
     }
 
     /// @dev The rent door's own version of the same regression: `claimRent` funds through
@@ -3197,6 +3196,7 @@ contract TerminationTest is ForkFixture {
         assertEq(usdcOut, owed, "the Guarantor was paid what they were owed");
         assertEq(meta.aycMarked(address(adapter)), 0, "the watermark floored at zero rather than underflowing");
         assertLe(meta.aycMarked(address(adapter)), meta.aycValue(), "and never exceeds what the venue is really worth");
+        assertLe(_mU(_ids(id)), _valueAum(), "M_U <= value(USDC) + value(AYC) after the claim");
     }
 
     /// @dev The swap-exit door, D110's own addition to `_fund`'s callers: a plain exit through
@@ -3217,5 +3217,6 @@ contract TerminationTest is ForkFixture {
         assertGt(usdcOut, 0, "not vacuous: the exit paid something real");
         assertEq(meta.aycMarked(address(adapter)), 0, "the watermark floored at zero rather than underflowing");
         assertLe(meta.aycMarked(address(adapter)), meta.aycValue(), "and never exceeds what the venue is really worth");
+        assertLe(_mU(_ids(id)), _valueAum(), "M_U <= value(USDC) + value(AYC) after the exit");
     }
 }

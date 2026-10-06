@@ -482,11 +482,15 @@ contract AycTest is ForkFixture {
     /// pull drained past the watermark into the venue's own unmarked yield -- `aycValue() >
     /// aycMarked`, which real yield reaches as soon as it accrues faster than `markYield` is
     /// called to recognize it. Forcing the watermark down with `stdstore` reaches that state
-    /// directly, on the venue's REAL, fully-withdrawable value, rather than fighting this fork's
-    /// own PSM3/Morpho withdrawal friction (measured: both venues' `withdrawExact` consume well
-    /// past the dollar amount asked for once the position sits above its `maxGainBps` ceiling,
-    /// which would make a donation-sized reproduction a statement about THIS fork's liquidity
-    /// rather than about the watermark).
+    /// directly, on the venue's REAL, fully-withdrawable value, rather than reaching it through a
+    /// donation. A donation-sized reproduction measures a DIFFERENT, pre-existing thing instead:
+    /// `BaseAYCAdapter.valuationInUSDC`'s gain ceiling is pinned to `principal`, and
+    /// `withdrawExact` decrements `principal` by the full nominal amount withdrawn, so a pull
+    /// that is a large fraction of `principal` collapses the ceiling under the real remaining
+    /// value and makes `consumed` balloon past the real dollar movement (measured: a $99,000
+    /// draw against an $18,000 donated surplus consumed $116,800, not $99,000). That is a
+    /// `BaseAYCAdapter` defect, not a `_fund` one -- tracked separately -- and `stdstore` is what
+    /// keeps this test about the watermark alone.
     /// @dev Killed by: reverting `aycMarked[adapter] -= consumed` to a bare subtraction, which
     /// underflows here instead of flooring at zero.
     function test_drawFloat_paysOutPastAnUnmarkedWatermarkWithoutUnderflowing() public {
