@@ -1,0 +1,37 @@
+// SPDX-License-Identifier: MIT
+pragma solidity 0.8.30;
+
+import {ERC20} from "@openzeppelin/contracts/token/ERC20/ERC20.sol";
+import {BaseAYCAdapter} from "src/ayc/BaseAYCAdapter.sol";
+
+/// @notice Test token for deposits, donations, and venue losses.
+contract AdapterAssetMock is ERC20 {
+    constructor() ERC20("Adapter asset", "USDC") {}
+
+    function mint(address to, uint256 amount) external {
+        _mint(to, amount);
+    }
+
+    function burn(address from, uint256 amount) external {
+        _burn(from, amount);
+    }
+}
+
+/// @notice Cash venue that exposes the shared adapter accounting without fork dependencies.
+contract BaseAYCAdapterHarness is BaseAYCAdapter {
+    constructor(address _core, address _usdc, uint256 _maxGainBps) BaseAYCAdapter(_core, _usdc, _maxGainBps) {}
+
+    function _deploy(uint256) internal override {}
+
+    function _withdraw(uint256 amount, address to) internal override {
+        usdc.transfer(to, amount);
+    }
+
+    function isSynchronous() external pure override returns (bool) {
+        return true;
+    }
+
+    function _grossValueUSD() internal view override returns (uint256) {
+        return usdc.balanceOf(address(this));
+    }
+}

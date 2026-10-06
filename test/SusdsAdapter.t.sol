@@ -148,16 +148,58 @@ contract SusdsAdapterTest is ForkFixture {
         assertLt(adapter.valuationInUSDC(), honest * 50, "and nowhere near what the donated balance claims");
     }
 
-    /// @dev The cost basis is what the ceiling is a ceiling OVER, so it has to follow the
-    /// money in both directions rather than only up.
-    function test_principal_tracksWhatTheCorePutInAndTookOut() public {
+    /// @dev Basis follows the remaining position. The venue's rounding can reduce it by a unit.
+    function test_principal_tracksRemainingCostBasis() public {
         assertEq(adapter.principal(), 0, "nothing deposited yet");
         _deposit(10_000e6);
         assertEq(adapter.principal(), 10_000e6, "up by the deposit");
 
         vm.prank(metaVifi);
         adapter.withdrawExact(4_000e6, metaVifi);
-        assertEq(adapter.principal(), 6_000e6, "and down by the withdrawal");
+        assertApproxEqAbs(adapter.principal(), 6_000e6, 1, "remaining basis follows the fraction withdrawn");
+    }
+
+    function test_fuzz_withdrawExact_preservesUnmarkedYield(uint256 fractionSeed, uint256 yieldSeed) public {
+        uint256 deposit = 100_000e6;
+        _deposit(deposit);
+        uint256 donation = deposit * bound(yieldSeed, 1, MAX_GAIN_BPS) / 10_000;
+        fundUSDC(address(this), donation);
+        USDC.approve(Addresses.PSM3, donation);
+        PSM.swapExactIn(Addresses.USDC, Addresses.SUSDS, donation, 0, address(adapter), 0);
+        uint256 payout = deposit * bound(fractionSeed, 0, 10_000) / 10_000;
+
+        // PSM3 refuses zero output. The 0% case leaves the position unchanged.
+        if (payout != 0) {
+            vm.prank(metaVifi);
+            adapter.withdrawExact(payout, metaVifi);
+        }
+
+        uint256 gross = PSM.previewSwapExactIn(Addresses.SUSDS, Addresses.USDC, SUSDS.balanceOf(address(adapter)));
+        assertEq(USDC.balanceOf(metaVifi), payout);
+        assertApproxEqAbs(adapter.valuationInUSDC(), gross, 4);
+        assertLe(payout + adapter.valuationInUSDC(), deposit + deposit * MAX_GAIN_BPS / 10_000);
+    }
+
+    function test_deposit_gas() public {
+        fundUSDC(metaVifi, 100_000e6);
+        vm.startPrank(metaVifi);
+        USDC.approve(address(adapter), 100_000e6);
+        adapter.deposit(100_000e6);
+        vm.snapshotGasLastCall("SusdsAdapter deposit");
+        vm.stopPrank();
+    }
+
+    function test_withdrawExact_gas() public {
+        _deposit(100_000e6);
+        vm.prank(metaVifi);
+        adapter.withdrawExact(99_000e6, metaVifi);
+        vm.snapshotGasLastCall("SusdsAdapter withdrawExact");
+    }
+
+    function test_bytecodeSize_isDeployable() public {
+        uint256 size = address(adapter).code.length;
+        assertLe(size, 24_576);
+        vm.snapshotValue("SusdsAdapter bytecode size", size);
     }
 
     /*  the par-anchored swap bounds  */

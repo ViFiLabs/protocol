@@ -321,6 +321,8 @@ contract SepoliaDeploymentTest is Test {
         // deliberately replaced, so there is no one-call form of this leg to assert any more.
         uint256 lpBefore = IERC20(address(usdc)).balanceOf(lp);
         uint256 venueBefore = IERC20(address(usdc)).balanceOf(address(vault));
+        uint256 basisBefore = adapter.principal();
+        uint256 sharesBefore = vault.balanceOf(address(adapter));
 
         uint256 exiting = vifiUsdc.convertToShares(WITHDRAW);
         vm.prank(lp);
@@ -337,6 +339,12 @@ contract SepoliaDeploymentTest is Test {
         assertEq(IERC20(address(usdc)).balanceOf(lp) - lpBefore, paid, "the LP was paid what it claimed");
         assertApproxEqAbs(paid, WITHDRAW, 1, "and that is the amount it asked to exit");
         assertEq(venueBefore - IERC20(address(usdc)).balanceOf(address(vault)), paid, "the venue paid it");
+        assertApproxEqAbs(
+            adapter.principal(),
+            Math.mulDiv(basisBefore, vault.balanceOf(address(adapter)), sharesBefore),
+            2,
+            "basis follows the remaining vault shares"
+        );
     }
 
     /// @dev C_U = S_U - S_R, USDC 6 dp. The core no longer exposes `cU(id)`; the read layer owns

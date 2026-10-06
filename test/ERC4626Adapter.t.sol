@@ -130,6 +130,48 @@ contract ERC4626AdapterTest is ForkFixture {
         assertEq(tight.valuationInUSDC(), principal + principal / 100, "a 10x donation still marks at basis + 1%");
     }
 
+    function test_fuzz_withdrawExact_preservesUnmarkedYield(uint256 fractionSeed, uint256 yieldSeed) public {
+        uint256 deposit = 100_000e6;
+        _deposit(deposit);
+        uint256 donation = deposit * bound(yieldSeed, 1, MAX_GAIN_BPS) / 10_000;
+        fundUSDC(address(this), donation);
+        IERC20(Addresses.USDC).approve(address(adapter.vault()), donation);
+        adapter.vault().deposit(donation, address(adapter));
+        uint256 payout = deposit * bound(fractionSeed, 0, 10_000) / 10_000;
+
+        if (payout != 0) {
+            vm.prank(metaVifi);
+            adapter.withdrawExact(payout, metaVifi);
+        }
+
+        uint256 gross = adapter.vault().previewRedeem(adapter.vault().balanceOf(address(adapter)));
+        assertEq(IERC20(Addresses.USDC).balanceOf(metaVifi), payout);
+        assertApproxEqAbs(adapter.valuationInUSDC(), gross, 5);
+        assertLe(payout + adapter.valuationInUSDC(), deposit + deposit * MAX_GAIN_BPS / 10_000);
+    }
+
+    function test_deposit_gas() public {
+        fundUSDC(metaVifi, 100_000e6);
+        vm.startPrank(metaVifi);
+        IERC20(Addresses.USDC).approve(address(adapter), 100_000e6);
+        adapter.deposit(100_000e6);
+        vm.snapshotGasLastCall("ERC4626Adapter deposit");
+        vm.stopPrank();
+    }
+
+    function test_withdrawExact_gas() public {
+        _deposit(100_000e6);
+        vm.prank(metaVifi);
+        adapter.withdrawExact(99_000e6, metaVifi);
+        vm.snapshotGasLastCall("ERC4626Adapter withdrawExact");
+    }
+
+    function test_bytecodeSize_isDeployable() public {
+        uint256 size = address(adapter).code.length;
+        assertLe(size, 24_576);
+        vm.snapshotValue("ERC4626Adapter bytecode size", size);
+    }
+
     /// @dev Synchronicity is about the settlement MECHANISM, and a 4626 withdraw settles in the calling
     /// transaction -- no queue, no epoch.
     function test_isSynchronous() public view {

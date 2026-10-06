@@ -27,7 +27,6 @@ import {PoolId, PoolIdLibrary} from "v4-core/src/types/PoolId.sol";
 import {IUnlockCallback} from "v4-core/src/interfaces/callback/IUnlockCallback.sol";
 import {IPoolManager} from "v4-core/src/interfaces/IPoolManager.sol";
 import {SafeERC20} from "@openzeppelin/contracts/token/ERC20/utils/SafeERC20.sol";
-import {StdStorage, stdStorage} from "@forge-std/StdStorage.sol";
 
 /// @notice Canon's Theorem 2 (`core-maths.md:856`) through the third of its three doors, the
 /// mandatory collateral-driven stage of the loss ladder (`:429`). `terminate` locks the rate at
@@ -3140,83 +3139,87 @@ contract TerminationTest is ForkFixture {
         take = keeper.declareTermination(id);
     }
 
-    /*  #219: a venue pull past the watermark, through every door that funds one  */
+    /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
+    /*                   Unmarked Yield Withdrawals               */
+    /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
 
-    using stdStorage for StdStorage;
-
-    /// @dev Forces the venue's watermark to zero directly, on the REAL deployed value --
-    /// `aycValue()` is untouched, so this reaches the "unmarked yield" state `_fund` must survive
-    /// without needing a donation. A donation-sized reproduction measures a DIFFERENT,
-    /// pre-existing thing instead: `BaseAYCAdapter.valuationInUSDC`'s gain ceiling is pinned to
-    /// `principal`, and `withdrawExact` decrements `principal` by the full nominal amount
-    /// withdrawn, so a large-enough pull collapses the ceiling under the real remaining value and
-    /// makes `consumed` balloon past the real dollar movement. That is a `BaseAYCAdapter` defect,
-    /// not a `_fund` one -- tracked separately -- and `stdstore` is what keeps this test about
-    /// the watermark alone.
-    function _forceMarkedToZero() internal {
-        stdstore.target(address(meta)).sig("aycMarked(address)").with_key(address(adapter)).checked_write(uint256(0));
+    /// @dev Real vault shares enter through a donor deposit. No protocol storage is changed.
+    function _donateUnmarkedYield(uint256 yieldBps) internal returns (uint256 before) {
+        if (_idle() != 0) meta.deployIdle(_idle());
+        uint256 marked = meta.aycMarked(address(adapter));
+        uint256 donation = adapter.principal() * yieldBps / 10_000;
+        fundUSDC(address(this), donation);
+        IERC20(Addresses.USDC).approve(Addresses.MORPHO_PRIME_USDC, donation);
+        IERC4626(Addresses.MORPHO_PRIME_USDC).deposit(donation, address(adapter));
+        assertEq(meta.aycMarked(address(adapter)), marked, "the donation leaves the watermark unchanged");
+        before = meta.aycValue();
+        assertGt(before, marked, "the venue has real unmarked yield");
+        assertEq(_idle(), 0, "the payout must reach the adapter");
     }
 
-    /// @dev `MetaVifi._fund`'s `aycMarked[adapter] -= consumed` panicked whenever a pull drained
-    /// past the watermark into the venue's own unmarked yield -- `aycValue() > aycMarked`, which
-    /// real yield reaches the moment it accrues faster than `markYield` is called to recognize
-    /// it. See `_forceMarkedToZero` for why this reaches that state with `stdstore` rather than a
-    /// donation.
-    /// @dev Killed by: reverting `_fund`'s floor to a bare subtraction, which underflows here
-    /// instead of landing on zero.
-    function test_claimFiat_paysOutPastAnUnmarkedWatermarkWithoutUnderflowing() public {
+    function _assertYieldAfterPayout(bytes32 id, uint256 before, uint256 payout) internal view {
+        uint256 gross = adapter.vault().previewRedeem(adapter.vault().balanceOf(address(adapter)));
+        assertGt(payout, 0, "the caller received a real payout");
+        assertApproxEqAbs(meta.aycValue(), gross, 5, "remaining yield is not hidden by the ceiling");
+        assertApproxEqAbs(before - meta.aycValue(), payout, 5, "only venue and basis rounding is friction");
+        assertLe(meta.aycMarked(address(adapter)), meta.aycValue());
+        assertLe(_mU(id), _valueAum(), "the backing covers every bucket after the payout");
+    }
+
+    function test_claimFiat_preservesUnmarkedYield() public {
+        _claimFiatWithUnmarkedYield(10_000, MAX_GAIN_BPS);
+    }
+
+    function test_fuzz_claimFiat_preservesUnmarkedYield(uint256 fractionSeed, uint256 yieldSeed) public {
+        _claimFiatWithUnmarkedYield(bound(fractionSeed, 1, 10_000), bound(yieldSeed, 1, MAX_GAIN_BPS));
+    }
+
+    function _claimFiatWithUnmarkedYield(uint256 fractionBps, uint256 yieldBps) internal {
         (bytes32 id, address holder, uint256 fiat) = _terminatedWithHolder();
-        bytes32[] memory ids = _ids(id);
-
-        _forceMarkedToZero();
-
+        uint256 before = _donateUnmarkedYield(yieldBps);
+        uint256 balanceBefore = IERC20(Addresses.USDC).balanceOf(holder);
         vm.prank(holder);
-        uint256 usdcOut = meta.claimFiat(id, fiat);
-
-        assertGt(usdcOut, 0, "not vacuous: the claim paid something real");
-        assertEq(meta.aycMarked(address(adapter)), 0, "the watermark floored at zero rather than underflowing");
-        assertLe(meta.aycMarked(address(adapter)), meta.aycValue(), "and never exceeds what the venue is really worth");
-        assertLe(_mU(ids), _valueAum(), "M_U <= value(USDC) + value(AYC) after the claim");
+        uint256 payout = meta.claimFiat(id, fiat * fractionBps / 10_000);
+        assertEq(IERC20(Addresses.USDC).balanceOf(holder) - balanceBefore, payout);
+        _assertYieldAfterPayout(id, before, payout);
     }
 
-    /// @dev The rent door's own version of the same regression: `claimRent` funds through
-    /// `_fund` exactly like `claimFiat` does, and carries no lifecycle gate, so a live currency
-    /// is enough.
-    function test_claimRent_paysOutPastAnUnmarkedWatermarkWithoutUnderflowing() public {
+    function test_claimRent_preservesUnmarkedYield() public {
+        _claimRentWithUnmarkedYield(10_000, MAX_GAIN_BPS);
+    }
+
+    function test_fuzz_claimRent_preservesUnmarkedYield(uint256 fractionSeed, uint256 yieldSeed) public {
+        _claimRentWithUnmarkedYield(bound(fractionSeed, 1, 10_000), bound(yieldSeed, 1, MAX_GAIN_BPS));
+    }
+
+    function _claimRentWithUnmarkedYield(uint256 fractionBps, uint256 yieldBps) internal {
         bytes32 id = _terminable();
-        _accrueRent(id, MINT_IN);
-        meta.deployIdle(_idle()); // so the payout below must reach the venue, not just idle USDC
+        _accrueRent(id, MINT_IN * fractionBps / 10_000);
         uint256 owed = ssAMMHook(address(meta.currency(id).ssammKey.hooks)).claimableRent(issuer);
-        assertGt(owed, 0, "not vacuous: there is real rent to collect");
-
-        _forceMarkedToZero();
-
-        uint256 usdcOut = meta.claimRent(id, issuer);
-
-        assertEq(usdcOut, owed, "the Guarantor was paid what they were owed");
-        assertEq(meta.aycMarked(address(adapter)), 0, "the watermark floored at zero rather than underflowing");
-        assertLe(meta.aycMarked(address(adapter)), meta.aycValue(), "and never exceeds what the venue is really worth");
-        assertLe(_mU(_ids(id)), _valueAum(), "M_U <= value(USDC) + value(AYC) after the claim");
+        uint256 before = _donateUnmarkedYield(yieldBps);
+        uint256 balanceBefore = IERC20(Addresses.USDC).balanceOf(issuer);
+        uint256 payout = meta.claimRent(id, issuer);
+        assertEq(payout, owed);
+        assertEq(IERC20(Addresses.USDC).balanceOf(issuer) - balanceBefore, payout);
+        _assertYieldAfterPayout(id, before, payout);
     }
 
-    /// @dev The swap-exit door, D110's own addition to `_fund`'s callers: a plain exit through
-    /// `contraction`, on a LIVE currency (`notTerminated`). `_expansion` mints the holder's fiat
-    /// the same way `_terminatedWithHolder` does, just without the termination that follows.
-    function test_contraction_paysOutPastAnUnmarkedWatermarkWithoutUnderflowing() public {
+    function test_contraction_preservesUnmarkedYield() public {
+        _contractionWithUnmarkedYield(10_000, MAX_GAIN_BPS);
+    }
+
+    function test_fuzz_contraction_preservesUnmarkedYield(uint256 fractionSeed, uint256 yieldSeed) public {
+        _contractionWithUnmarkedYield(bound(fractionSeed, 1, 10_000), bound(yieldSeed, 1, MAX_GAIN_BPS));
+    }
+
+    function _contractionWithUnmarkedYield(uint256 fractionBps, uint256 yieldBps) internal {
         bytes32 id = _terminable();
-        address holder = makeAddr("contractionHolder219");
-        uint256 ftOut = _expansion(id, MINT_IN, holder);
-        uint256 exitF = ftOut / 2;
-        assertGt(exitF, 0, "not vacuous: the holder has fiat to sell");
-
-        meta.deployIdle(_idle()); // so the payout below must reach the venue, not just idle USDC
-        _forceMarkedToZero();
-
-        uint256 usdcOut = _contraction(id, holder, exitF, holder);
-
-        assertGt(usdcOut, 0, "not vacuous: the exit paid something real");
-        assertEq(meta.aycMarked(address(adapter)), 0, "the watermark floored at zero rather than underflowing");
-        assertLe(meta.aycMarked(address(adapter)), meta.aycValue(), "and never exceeds what the venue is really worth");
-        assertLe(_mU(_ids(id)), _valueAum(), "M_U <= value(USDC) + value(AYC) after the exit");
+        address holder = makeAddr("contractionHolder257");
+        uint256 fiat = _expansion(id, MINT_IN, holder);
+        uint256 before = _donateUnmarkedYield(yieldBps);
+        uint256 balanceBefore = IERC20(Addresses.USDC).balanceOf(holder);
+        uint256 payout = _contraction(id, holder, fiat * fractionBps / 10_000, holder);
+        assertEq(IERC20(Addresses.USDC).balanceOf(holder) - balanceBefore, payout);
+        _assertYieldAfterPayout(id, before, payout);
     }
 }
