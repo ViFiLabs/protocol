@@ -590,6 +590,10 @@ implementation details above.
   temporarily leave the nominal promise above the float ledger; getters return
   zero free float, and the vault reports zero payable claims. `epochAt().paid`
   alone is not a current payment promise. Read the claim limits instead.
+- Venue friction is booked after the interaction against `max(0, aU - aResU)`.
+  The cost is already visible in custody, so applying the live custody limit again
+  would count it twice. This correction reads only singleton storage and does not
+  make a payment scan the currency registry. Reserved float cannot pay the cost.
 - Fulfilment requires a zero custody impairment residual before fees, burn, and
   price fixation. Apply the loss mark through the keeper first. This check does
   not reject a same-block pool trade and does not restore the dropped observation

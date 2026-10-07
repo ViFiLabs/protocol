@@ -1517,7 +1517,10 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
         if (reserved != 0) aResU += reserved;
     }
 
-    /// @notice Release claim rounding residue, without moving USDC. Only the bound vault may call.
+    /// @notice Release unused USDC reserved for vault claims.
+    /// @dev Only the bound vault may call. Reduces `aResU` without changing `aU` or moving USDC.
+    /// Reverts if `amount` exceeds the remaining reserve.
+    /// @param amount Reserved USDC to release (6 decimals).
     function releaseFloat(uint256 amount) external onlyVault {
         if (amount > aResU) revert Errors.Vault__ReleaseExceedsReserve(amount, aResU);
         aResU -= amount;
@@ -3102,9 +3105,11 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
     /// ordering this creates inside `drawFloat`: the reservation is released FIRST, so a draw
     /// that empties its own reservation leaves the friction to fall on free float -- and a draw
     /// with no free float behind it is refused by name rather than quietly eating the queue's.
+    /// @dev The venue cost has already reduced backing. A custody check would count it twice.
+    /// Read only the float and reserve balances here; do not scan the currency registry.
     function _bookFriction(uint256 friction) internal {
         if (friction == 0) return;
-        uint256 free = unreservedFloat();
+        uint256 free = aU > aResU ? aU - aResU : 0;
         if (friction > free) revert FrictionExceedsFloat(friction, free);
         aU -= friction;
     }
@@ -3211,7 +3216,8 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
     /// @notice What a NON-VAULT consumer may take: `max(0, maxDraw() - A^res_U)`, USDC 6 dp.
     /// @dev THIS IS THE ONE `maxDraw()` IS NOT. `maxDraw()` is `vifiUSDC`'s ceiling and is the
     /// whole float on purpose, because the reserved slice is reserved FOR it. Everything else --
-    /// booked friction, a manager fee accrual, a fresh reservation -- bounds here instead.
+    /// a manager fee accrual, a fresh reservation, or a deployment -- bounds here instead.
+    /// `_bookFriction` charges venue costs against the recorded balance after the venue call.
     /// @dev IT IS ALSO DEFINITION 16's FLOAT TERM. Canon measures the recall need as
     /// `D_E = max(0, Ohat_E - A_U)`; with a reservation live that `A_U` is this number, or the
     /// planner counts dollars that are already owed to a burned share as available to source

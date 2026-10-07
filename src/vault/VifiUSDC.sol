@@ -57,9 +57,10 @@ interface IMetaVifiFloat {
     function accrueManagerFee(uint256 amount) external;
 
     /**
-     * @notice Release a reservation when an epoch discharges claim dust. Only the bound vault may call.
-     * @dev    No token moves. The amount cannot exceed the total reservation.
-     * @param  amount Reservation to release, in raw USDC units.
+     * @notice Release unused claim reserves when an epoch closes.
+     * @dev    Only the bound vault may call. Reduces the reserve without changing the float balance
+     *         or transferring USDC. Reverts if the amount exceeds the remaining reserve.
+     * @param  amount Reserved USDC to release (6 decimals).
      */
     function releaseFloat(uint256 amount) external;
 

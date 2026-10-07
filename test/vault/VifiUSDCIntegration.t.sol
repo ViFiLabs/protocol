@@ -105,6 +105,23 @@ contract VifiUSDCIntegrationTest is ForkFixture {
         assertTrue(marked);
     }
 
+    function test_deployIdle_markedLossPreservesNominalReservations() public {
+        _fillFloat();
+        vm.prank(lp);
+        core.reserveFloat(900e6);
+        _loss(300e6);
+        keeper.markYield();
+        uint256 floatBefore = core.aU();
+        uint256 reservedBefore = core.aResU();
+        assertGt(reservedBefore, floatBefore);
+
+        vm.expectRevert(abi.encodeWithSelector(MetaVifi.FrictionExceedsFloat.selector, 1e6, 0));
+        core.deployIdle(1e6);
+
+        assertEq(core.aU(), floatBefore);
+        assertEq(core.aResU(), reservedBefore);
+    }
+
     function test_fulfillEpoch_realCoreRequiresLossMark() public {
         VifiUSDC vault = new VifiUSDC(address(core), Addresses.USDC, 1 days, 2 days);
         core.setVault(address(vault));
