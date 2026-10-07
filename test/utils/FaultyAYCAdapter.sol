@@ -1,0 +1,82 @@
+// SPDX-License-Identifier: MIT
+pragma solidity 0.8.30;
+
+import {BaseAYCAdapter} from "src/ayc/BaseAYCAdapter.sol";
+
+interface IAdapterCallback {
+    function reenter() external;
+}
+
+/// @notice Test venue with failures that an external vault or callback can cause.
+contract FaultyAYCAdapter is BaseAYCAdapter {
+    uint256 public depositLoss;
+    uint256 public withdrawalLoss;
+    bool public synchronous = true;
+    bool public unreadable;
+    bool public cannotPay;
+    bool public shortPay;
+    bool public failAfterPull;
+    bool public reenterDeposit;
+    bool public reenterWithdraw;
+
+    constructor(address _core, address _usdc) BaseAYCAdapter(_core, _usdc) {}
+
+    function lose(uint256 amount) external {
+        i_usdc.transfer(address(0xdead), amount);
+    }
+
+    function setDepositLoss(uint256 value) external {
+        depositLoss = value;
+    }
+
+    function setWithdrawalLoss(uint256 value) external {
+        withdrawalLoss = value;
+    }
+
+    function setSynchronous(bool value) external {
+        synchronous = value;
+    }
+
+    function setUnreadable(bool value) external {
+        unreadable = value;
+    }
+
+    function setCannotPay(bool value) external {
+        cannotPay = value;
+    }
+
+    function setShortPay(bool value) external {
+        shortPay = value;
+    }
+
+    function setFailAfterPull(bool value) external {
+        failAfterPull = value;
+    }
+
+    function setReentry(bool onDeposit, bool onWithdraw) external {
+        reenterDeposit = onDeposit;
+        reenterWithdraw = onWithdraw;
+    }
+
+    function _deploy(uint256) internal override {
+        if (depositLoss != 0) i_usdc.transfer(address(0xdead), depositLoss);
+        if (reenterDeposit) IAdapterCallback(i_metaVifi).reenter();
+    }
+
+    function _withdraw(uint256 amount, address to) internal override {
+        require(!cannotPay, "FaultyAYCAdapter: cannot pay");
+        if (reenterWithdraw) IAdapterCallback(i_metaVifi).reenter();
+        i_usdc.transfer(to, shortPay && amount != 0 ? amount - 1 : amount);
+        if (withdrawalLoss != 0) i_usdc.transfer(address(0xdead), withdrawalLoss);
+        if (failAfterPull) unreadable = true;
+    }
+
+    function isSynchronous() external view override returns (bool) {
+        return synchronous;
+    }
+
+    function _grossValueUSD() internal view override returns (uint256) {
+        require(!unreadable, "FaultyAYCAdapter: unreadable");
+        return i_usdc.balanceOf(address(this));
+    }
+}

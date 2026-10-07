@@ -1,0 +1,32 @@
+// SPDX-License-Identifier: MIT
+pragma solidity 0.8.30;
+
+import {console} from "@forge-std/console.sol";
+import {ERC4626Adapter} from "src/ayc/ERC4626Adapter.sol";
+import {MetaVifi} from "src/MetaVifi.sol";
+import {Deploy} from "script/helpers/Deploy.sol";
+import {ScriptUtils} from "script/helpers/ScriptUtils.sol";
+
+/// @notice Deploys one AYC venue's `ERC4626Adapter`. Run once per venue.
+/// @dev Any key may deploy, the same as `deploy-currency-hooks`: deploying a contract carries
+/// no privilege by itself. The privileged step is listing it (`propose-list-adapter`), the
+/// Curator's own door, which this script does not call.
+contract DeployAycAdapter is ScriptUtils {
+    /// @dev `suppliedVault` overrides the network default (Morpho on Base mainnet; Sky has no
+    /// Base Sepolia deployment, so a testnet run must pass one, e.g. a mock ERC-4626).
+    function run(address core, address suppliedVault) external returns (ERC4626Adapter adapter) {
+        _requireCode(core, "core");
+        address vault =
+            suppliedVault == address(0) ? Deploy.networkConfig(block.chainid).aycVault : suppliedVault;
+        _requireCode(vault, "vault");
+
+        vm.startBroadcast(msg.sender);
+        adapter = Deploy.aycAdapter(MetaVifi(core), vault);
+        vm.stopBroadcast();
+
+        console.log("MetaVifi:       %s", core);
+        console.log("venue:          %s", vault);
+        console.log("ERC4626Adapter: %s", address(adapter));
+        console.log("pass this adapter to propose-list-adapter (ADAPTER=) to admit it.");
+    }
+}

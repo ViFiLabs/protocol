@@ -522,7 +522,7 @@ contract FeesTest is RouteTest {
     function test_fees_backingBoundCoversBothFeeBuckets() public {
         bytes32 id = _createFeeNgn("NGN", GAMMA_30BPS, ALPHA_60PCT);
         _fillFloat(GENESIS_FLOAT);
-        meta.deployIdle(meta.aU() / 2);
+        meta.deployIdle(meta.adapters(0), meta.aU() / 2);
         assertGt(meta.aycValue(), 0, "not vacuous: the AYC term is real");
 
         _expansion(id, FEE_IN, makeAddr("user"));

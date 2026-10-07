@@ -70,26 +70,15 @@ contract SusdsAdapter is BaseAYCAdapter {
     IERC20 internal constant SUSDS = IERC20(Addresses.SUSDS);
     IPSM3 internal constant PSM = IPSM3(Addresses.PSM3);
 
-    /// @notice How far above par sUSDS may be priced before `_deploy` refuses, in basis
-    /// points. Read from `config.toml`'s `[ayc].susds_max_premium_bps` by
-    /// `Deploy.resolveSusdsMaxPremiumBps` and passed in, the same path `maxGainBps` takes:
-    /// section 8's second bucket, a ViFi decision an operator retunes per deployment and per
-    /// venue. Canon's actor for it is the Curator at admission; this POC has no Curator role,
-    /// so the operator sets it and the constructor freezes it.
-    /// @dev IT MUST BE REVISITED OVER THE VENUE'S LIFE, because the savings rate compounds
-    /// into it. Measured at `Addresses.FORK_BLOCK` the live rate is
-    /// `1.108156666934249563e27`, i.e. 1,082 bps of premium, so a bound under 1,082 refuses
-    /// every deploy today and the headroom above it is finite. Refusing is the right failure:
-    /// a rate nobody has looked at since deployment is exactly what this bound exists to stop
-    /// the adapter paying.
+    /// @dev Constructor-fixed conversion premium limit [bps], bounded by SUSDS_MAX_PREMIUM_BPS.
+    /// The operator selects it before Curator admission. The core registry separately fixes
+    /// the gain ceiling; this limit controls the conversion price paid on deposit.
     uint256 internal immutable maxPremiumBps;
 
-    constructor(address metaVifi_, uint256 maxGainBps_, uint256 maxPremiumBps_)
-        BaseAYCAdapter(metaVifi_, Addresses.USDC, maxGainBps_)
-    {
-        if (maxPremiumBps_ > SUSDS_MAX_PREMIUM_BPS) revert PremiumBoundTooLoose(maxPremiumBps_);
-        maxPremiumBps = maxPremiumBps_;
-        usdc.approve(Addresses.PSM3, type(uint256).max);
+    constructor(address _metaVifi, uint256 _maxPremiumBps) BaseAYCAdapter(_metaVifi, Addresses.USDC) {
+        if (_maxPremiumBps > SUSDS_MAX_PREMIUM_BPS) revert PremiumBoundTooLoose(_maxPremiumBps);
+        maxPremiumBps = _maxPremiumBps;
+        i_usdc.approve(Addresses.PSM3, type(uint256).max);
         SUSDS.approve(Addresses.PSM3, type(uint256).max);
     }
 

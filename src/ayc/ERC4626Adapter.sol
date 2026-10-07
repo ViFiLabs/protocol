@@ -26,13 +26,11 @@ contract ERC4626Adapter is BaseAYCAdapter {
 
     IERC4626 public immutable vault;
 
-    constructor(address metaVifi_, address usdc_, uint256 maxGainBps_, address vault_)
-        BaseAYCAdapter(metaVifi_, usdc_, maxGainBps_)
-    {
-        address a = IERC4626(vault_).asset();
-        if (a != usdc_) revert AssetMismatch(usdc_, a);
-        vault = IERC4626(vault_);
-        usdc.approve(vault_, type(uint256).max);
+    constructor(address _metaVifi, address _usdc, address _vault) BaseAYCAdapter(_metaVifi, _usdc) {
+        address a = IERC4626(_vault).asset();
+        if (a != _usdc) revert AssetMismatch(_usdc, a);
+        vault = IERC4626(_vault);
+        i_usdc.approve(_vault, type(uint256).max);
     }
 
     /// @dev A 4626 `withdraw` settles in the transaction that asks for it — no queue, no epoch,
@@ -57,7 +55,7 @@ contract ERC4626Adapter is BaseAYCAdapter {
     /// partly realizable. On a V2 vault the bound is not merely unenforced but *unobservable*.
     /// Clamping the mark was deliberately not done: it would make ordinary borrowing-demand
     /// spikes read as impairment and trip `markYield`'s fail-closed branch. The bound belongs
-    /// in the deferred per-adapter exposure caps and haircuts, fixed at admission by a Curator.
+    /// in the per-adapter exposure caps fixed at Curator admission; liquidity haircuts remain deferred.
     function withdrawableNow() external view returns (uint256) {
         return vault.maxWithdraw(address(this));
     }

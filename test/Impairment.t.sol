@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 pragma solidity 0.8.30;
 
+import {DataTypes} from "src/utils/DataTypes.sol";
 import {ForkFixture} from "./ForkFixture.sol";
 import {BackingBound} from "./BackingBound.sol";
 import {MetaVifiHarness} from "./MetaVifiHarness.sol";
@@ -120,8 +121,8 @@ contract ImpairmentTest is ForkFixture {
         rateSource = _gateFor("NGN");
         meta = _deployGovernedHarness(RR_MAX);
         meta.setVault(lp);
-        adapter = new ERC4626Adapter(address(meta), Addresses.USDC, MAX_GAIN_BPS, Addresses.MORPHO_PRIME_USDC);
-        meta.setAdapter(address(adapter));
+        adapter = new ERC4626Adapter(address(meta), Addresses.USDC, Addresses.MORPHO_PRIME_USDC);
+        meta.listAdapter(address(adapter), DataTypes.AdmissionParams(type(uint256).max, MAX_GAIN_BPS));
         factory = _deployFactory(meta);
         meta.setFactory(address(factory));
         _deployKeeper(meta, factory);
@@ -257,7 +258,7 @@ contract ImpairmentTest is ForkFixture {
             meta.pushToHub(ids[i], 2_000e6 * (i + 1));
             assertGt(meta.currency(ids[i]).hU, 0, "the hub is funded, so an H_U assertion can fail");
         }
-        meta.deployIdle(DEPLOYED);
+        meta.deployIdle(meta.adapters(0), DEPLOYED);
         _donate(DONATION);
         assertGt(_slack(ids), 1, "the fixture really has slack to absorb into");
     }
@@ -450,7 +451,7 @@ contract ImpairmentTest is ForkFixture {
         address venue = address(adapter);
 
         assertEq(_mU(ids), _idle() + meta.aycMarked(venue), "tight at genesis");
-        meta.deployIdle(DEPLOYED);
+        meta.deployIdle(meta.adapters(0), DEPLOYED);
         assertEq(_mU(ids), _idle() + meta.aycMarked(venue), "tight after the venue takes the dollars");
         assertEq(_slack(ids), 0, "and there is no slack at rest");
 
@@ -492,7 +493,7 @@ contract ImpairmentTest is ForkFixture {
         address venue = address(adapter);
         assertEq(_mU(ids), _idle() + meta.aycMarked(venue), "tight after a fee-bearing genesis");
 
-        meta.deployIdle(_idle()); // every dollar, so the draw below has to reach into the venue
+        meta.deployIdle(meta.adapters(0), _idle()); // every dollar, so the draw below has to reach into the venue
         assertEq(_mU(ids), _idle() + meta.aycMarked(venue), "tight with nothing left idle");
 
         vm.prank(lp);
@@ -570,7 +571,7 @@ contract ImpairmentTest is ForkFixture {
         _mint(b, MINT_IN_2);
         meta.pushToHub(a, HUB_PUSH); // canon's float leg A_U -> H_U; genesis leaves H_U at zero
         meta.pushToHub(b, HUB_PUSH);
-        meta.deployIdle(_idle()); // every dollar, so value(AUM) is the venue alone
+        meta.deployIdle(meta.adapters(0), _idle()); // every dollar, so value(AUM) is the venue alone
 
         bytes32[] memory ids = _ids(a, b);
         Claim memory k = _claim(ids);
@@ -840,7 +841,7 @@ contract ImpairmentTest is ForkFixture {
         _fillFloat(GENESIS_FLOAT);
         bytes32 id = _createCurrency("NGN", PROVISION, GAMMA_30BPS, ALPHA_60PCT);
         bytes32[] memory ids = _ids(id);
-        meta.deployIdle(_idle());
+        meta.deployIdle(meta.adapters(0), _idle());
         assertEq(_mU(ids), meta.aycMarked(address(adapter)), "tight books, so the loss is the residual");
 
         uint256 preLoss = meta.aycValue();
@@ -888,7 +889,7 @@ contract ImpairmentTest is ForkFixture {
         _mint(id1, MINT_IN);
         _mint(id2, MINT_IN_2);
 
-        meta.deployIdle(DEPLOYED);
+        meta.deployIdle(address(adapter), DEPLOYED);
         uint256 preLoss = meta.aycValue();
         _repriceVenue(preLoss + 400e6); // a real, unambiguous gain
 

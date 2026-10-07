@@ -43,7 +43,7 @@ one more table.
 | Area | Actor | Action |
 |---|---|---|
 | `prepare/` | Testnet operator or Issuer | Provide external assets and feeds. |
-| `deploy/` | Any deploy key | Deploy genesis, lens, and per-currency hooks. Genesis hands every role to its holder. |
+| `deploy/` | Any deploy key | Deploy genesis, lens, per-currency hooks, and per-venue AYC adapters. Genesis hands every role to its holder. |
 | `interactions/` | LP or Issuer | Fund the float or approve the exact currency seed with separate accounts. |
 | `propose/` | Anyone | Check state and write a Curator Safe batch without sending a transaction. |
 
@@ -80,6 +80,7 @@ file); it must match what the zk feeder prints before ARS is admitted.
 4. `[governance.<chainId>.delays]` sets the Curator and grant delays. An immediate Curator
    uses one direct admission batch. A delayed Curator schedules, waits, and then executes a
    second batch from the same Safe. Genesis seats the deploy key without a delay before handoff.
+   AYC venue enrollment (`enroll-ayc`) is the same Curator door and follows the same rule.
 5. ETH for gas: the deployer's, and one Curator Safe signer's to execute each batch.
 6. Each currency's `[currency.<chainId>].rwa` holds code. On Base Sepolia that is the step 0 mock,
    recorded in the file before the release is tagged.
@@ -134,11 +135,13 @@ One broadcast, in the order the dependencies force (`Deploy.genesis`):
 6. `bindMetaVifi`, the core's selector-to-role table, then the one-shot `setFactory`;
 7. `VifiKeeper`, `bindKeeper` (its Curator and Allocator doors) and the one-shot `setKeeper` (D112);
 8. `VifiUSDC` (vifiUSDC, the ERC-7540 share vault) and the one-shot `setVault`;
-9. `ERC4626Adapter` over the vault and the one-shot `setAdapter`: one venue, forever;
-10. `OracleGate`, whose constructor deploys `OracleZk`, and `bindOracleGate`, which maps its
-    registration, proof-request and guard doors to the Curator;
-11. `sweepRoles`: each role granted to its Safe (the Curator's delay carried), the deploy key
+9. `OracleGate`, whose constructor deploys `OracleZk`, and `bindOracleGate`, which maps its
+   registration, proof-request and guard doors to the Curator;
+10. `sweepRoles`: each role granted to its Safe (the Curator's delay carried), the deploy key
     revoked, Admin last.
+
+No AYC venue is listed here. Listing is the Curator's own door (`listAdapter`), several venues at
+once rather than a single one-shot bind, and a step on its own: Step 3, below.
 
 Every pointer bound here is bound once, by the deployer, because it is part of the protocol existing
 at all; every later governed call is a Safe's. Guards before the first transaction: the governance
@@ -162,7 +165,36 @@ the old one. `CORE` is the only input, refused if codeless. It needs no currency
 every getter reads the core live, so currencies admitted later appear in it as they land, and it
 goes out straight after genesis.
 
-## Step 3, fund the float
+## Step 3, enroll each AYC venue
+
+Set `[ayc].exposure_cap` in USDC6 and `[ayc].max_gain_bps` for this venue before the run. The
+default cap is zero and disables deposits. The gain ceiling accepts 0..10,000 bps; zero disables
+gain recognition. Listing fixes both values for that venue. Cap changes belong to issue #113.
+
+```
+make deploy-ayc-adapter-simulate CORE=<MetaVifi> CHAIN_ID=8453 VAULT=<vault>
+make deploy-ayc-adapter          CORE=<MetaVifi> CHAIN_ID=8453 VAULT=<vault>
+make propose-list-adapter        CORE=<MetaVifi> CHAIN_ID=8453 ADAPTER=<adapter>
+```
+
+Run once per venue. `deploy-ayc-adapter` deploys an `ERC4626Adapter` over `VAULT` (any key,
+like `deploy-currency-hooks`). An explicit `VAULT` selects that vault on any chain; the zero
+address uses the network default (Morpho on Base mainnet). A vault must have code and settle
+in the core's USDC token.
+
+`propose-list-adapter` checks the deployed `ADAPTER`, simulates `listAdapter` as the configured
+`[governance].curator`, and writes its Safe batch; it sends no transaction, like
+`propose-currency-admission`. An immediate Curator gets `list-adapter.<adapter>.curator.json`.
+A delayed Curator gets `list-adapter.<adapter>.schedule.curator.json` and
+`list-adapter.<adapter>.execute.curator.json`, exactly like currency admission (Step 7): import
+and execute the schedule batch, wait for the delay, then import and execute the execute batch,
+from the same Safe.
+
+Venues remain listed, including empty and zero-cap venues; issue #195 defines no delist entry
+point, and removal is tracked on its own as issue #263. Deposits use `deployIdle(venue, amount)`.
+Payments visit every listed venue in listing order.
+
+## Step 4, fund the float
 
 ```
 make fund-float-simulate CHAIN_ID=84532 LP_VAULT=<vifiUSDC> FLOAT_AMOUNT=635000000000 LP_ACCOUNT=<lp>
@@ -173,7 +205,7 @@ make fund-float          CHAIN_ID=84532 LP_VAULT=<vifiUSDC> FLOAT_AMOUNT=6350000
 amount, and deposits. It gives the shares to the LP. The simulate form
 sends no transaction. Each admission draws its provision from this float.
 
-## Step 4, the Issuer's approval
+## Step 5, the Issuer's approval
 
 ```
 make approve-issuer-simulate CHAIN_ID=84532 KEEPER=<VifiKeeper> CURRENCY=ttd ISSUER_ACCOUNT=<issuer>
@@ -189,7 +221,7 @@ no USDC (the testnet mocks) a short balance is minted first; anywhere else it is
 Issuer, so a surplus allowance can seed a currency its owner did not choose (#235, which replaces
 the allowance with the Issuer's direct consent).
 
-## Step 5, deploy hooks and propose admission
+## Step 6, deploy hooks and propose admission
 
 ```
 make deploy-currency-hooks-simulate CHAIN_ID=84532 KEEPER=<VifiKeeper> CURRENCY=ttd
@@ -225,7 +257,7 @@ An immediate Curator gets `<currency>-admission.curator.json`. A delayed Curator
 `<currency>-admission.execute.curator.json`. The execute batch contains the three admission
 calls in one Safe transaction through `VifiGovernance.execute`.
 
-## Step 6, the Curator Safe admits the currency
+## Step 7, the Curator Safe admits the currency
 
 The batch is three calls, executed as one Safe transaction:
 
@@ -238,7 +270,7 @@ The batch is three calls, executed as one Safe transaction:
    provision from the float, and seeds the Issuer's genesis Guarantor shares from its approval (D116).
 
 One transaction, so there is no window between registration and creation for the gate to go stale,
-and the seed is exactly what step 4 approved.
+and the seed is exactly what step 5 approved.
 
 **Importing a batch.** In Safe{Wallet}, open the Curator Safe → Apps → Transaction Builder → drag in
 the JSON. Check each decoded call against the list above: the direct targets are `OracleGate` and
@@ -276,7 +308,7 @@ valid proof then publishes with `OracleZk.publishRate`, which calls the gate's `
 ## Adding a currency
 
 The live system takes further currencies without a redeploy. A currency is one file plus steps 0
-(testnet), 3, 4, 5 and 6: copy `config/ttd.config.toml`, set its name, rwaFiat, provision, per-chain
+(testnet), 4, 5, 6 and 7: copy `config/ttd.config.toml`, set its name, rwaFiat, provision, per-chain
 `rwa` and `premium` (`I_R` = parallel - official, inside `GenesisMath`'s `I_R <= (2/3) * O_R` at
 zeta = 0.5), and its `[zk_oracle]` table from the feeder. KES and BRL carry oracle values only.
 
@@ -343,7 +375,7 @@ which is why their hashes are recorded there.
 
 | File | Key | Read by | Meaning |
 |---|---|---|---|
-| `config.toml` | `[governance.<chainId>]` `admin`, `owner`, `curator`, `allocator`, `guardian` | steps 1, 5, rebind | the five role holders on that chain, Safes; genesis sweeps every role to them |
+| `config.toml` | `[governance.<chainId>]` `admin`, `owner`, `curator`, `allocator`, `guardian` | steps 1, 3, 6, rebind | the five role holders on that chain, Safes; genesis sweeps every role to them |
 | `config.toml` | `[governance.<chainId>.delays]` `curator`, `grant` | step 1 | the Curator execution delay and the delay before a new appointment takes effect |
 | `config.toml` | `[governance.windows]` `admission_execution`, `pause_max`, `defend_window` | step 1 | how long a scheduled call stays executable; the longest single Guardian pause; the period the Allocator's defend cap is measured over |
 | `config.toml` | `[governance.caps].defend_cap_bps` | step 1 | the share of `E_U` the Allocator may spend on defends per window |
@@ -351,12 +383,12 @@ which is why their hashes are recorded there.
 | `config.toml` | `[fees].max_gamma` | step 1 | the factory's ceiling on a currency's fee rate `gamma`, WAD |
 | `config.toml` | `[core].rr_max` | step 1 | canon's `RR^max`, WAD; `convertExcessHeadroom` harvests above it |
 | `config.toml` | `[termination]` | step 1 | the theta band and the cure window |
-| `config.toml` | `[ayc].max_gain_bps` | step 1 | ceiling on a venue's reported gain over its cost basis |
+| `config.toml` | `[ayc].exposure_cap`, `[ayc].max_gain_bps` | step 3 | fixed principal cap in USDC6 and gain ceiling in bps for each venue |
 | `config.toml` | `[ayc].susds_max_premium_bps` | nothing here | belongs to `SusdsAdapter`, which no script deploys |
-| `config/<currency>.config.toml` | `[currency]` `currency_name`, `issuer`, `theta_min`, `genesis`, `fee`, `ssamm` (incl. `commitment_lock`), `vpamm` | steps 4, 5 | the currency, the same on every chain |
+| `config/<currency>.config.toml` | `[currency]` `currency_name`, `issuer`, `theta_min`, `genesis`, `fee`, `ssamm` (incl. `commitment_lock`), `vpamm` | steps 5, 6 | the currency, the same on every chain |
 | `config/<currency>.config.toml` | `[currency.rwaFiat]` `name`, `symbol`, `decimals` | step 0 | the rwaFiat mock's metadata |
-| `config/<currency>.config.toml` | `[currency.<chainId>]` `rwa`, `premium` | steps 4, 5 | fiat leg and `I_R` on that chain |
-| `config/<currency>.config.toml` | `[zk_oracle]` `trusted_url_prefix`, `request_parameters`, `genesis_rate`, `band_bps`, `move_budget_bps`, `tau_o`, `tau_m`, `tau_stale` | steps 4, 5, rebind | the genesis rate, the gate's guard, and the proof request |
+| `config/<currency>.config.toml` | `[currency.<chainId>]` `rwa`, `premium` | steps 5, 6 | fiat leg and `I_R` on that chain |
+| `config/<currency>.config.toml` | `[zk_oracle]` `trusted_url_prefix`, `request_parameters`, `genesis_rate`, `band_bps`, `move_budget_bps`, `tau_o`, `tau_m`, `tau_stale` | steps 5, 6, rebind | the genesis rate, the gate's guard, and the proof request |
 | `Makefile` | `USDC`, `VAULT`, `KEEPER`, `ORACLE_GATE`, `GOVERNANCE`, `LP_VAULT`, `FLOAT_AMOUNT`, `CURRENCY`, `SSAMM_HOOK`, `VARQ_HOOK` | recipes | addresses from the genesis and hook records, and per-run values |
 | `.env` | `RPC_BASE`, `RPC_BASE_SEPOLIA`, `PASSWORD`, `LP_PASSWORD`, `ISSUER_PASSWORD` | recipes | RPC URLs and account passwords only |
 

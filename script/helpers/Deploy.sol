@@ -18,6 +18,8 @@ import {ViFiFactory} from "src/ViFiFactory.sol";
 import {ViFiLens} from "src/ViFiLens.sol";
 import {VifiGovernance} from "src/VifiGovernance.sol";
 import {VifiKeeper} from "src/VifiKeeper.sol";
+import {AycLib} from "src/lib/AycLib.sol";
+import {IAYCRegistry} from "src/interfaces/IAYCRegistry.sol";
 import {AirlockLib} from "src/lib/AirlockLib.sol";
 import {GuarantorLib} from "src/lib/GuarantorLib.sol";
 import {OtcLib} from "src/lib/OtcLib.sol";
@@ -76,7 +78,6 @@ library Deploy {
     /// stack depth.
     struct GenesisParams {
         address usdc;
-        address aycVault;
         uint256 rrMax;
         VifiGovernance.Appointment appointment;
         VifiGovernance.Delays delays;
@@ -86,7 +87,6 @@ library Deploy {
         uint256 defendCapBps;
         uint256 maxGamma;
         TerminationBounds termination;
-        uint256 maxGainBps;
         uint64 cooldown;
         uint64 epochLength;
         uint16 entryBps;
@@ -103,7 +103,6 @@ library Deploy {
         ViFiFactory factory;
         VifiKeeper keeper;
         VifiUSDC vault;
-        ERC4626Adapter adapter;
         OracleGate oracleGate;
     }
 
@@ -161,22 +160,15 @@ library Deploy {
         return _tolerantUint(toml, ".core.rr_max");
     }
 
-    /// @dev `BaseAYCAdapter.maxGainBps`, the plausibility ceiling on a venue's reported gain
-    /// over its cost basis, bps. A ViFi decision an operator retunes per deployment and per
-    /// venue without a code change — section 8's second bucket — and the suite's figure is
-    /// 2_000 (20%).
-    /// @dev GUARDED HERE BECAUSE NOTHING DOWNSTREAM REFUSES EITHER END, unlike `rr_max`.
-    /// `BaseAYCAdapter`'s constructor takes any `uint256`. At zero the ceiling collapses onto
-    /// `principal`, so `valuationInUSDC` clamps away every dollar the venue really earned and
-    /// the AYC term of the backing bound can never rise — which is exactly what a missing or
-    /// misspelled key parses to. Past 10_000 bps the ceiling admits a position worth more
-    /// than twice its basis, and since `_grossValueUSD` is necessarily balance-fed (anyone
-    /// may send the adapter vault shares) that ceiling is the only thing bounding a donation
-    /// inflating the mark. Neither end produces a revert anywhere; both produce a live
-    /// deployment that mismarks, so they are refused before the first transaction.
+    /// @dev Registry gain ceiling in bps. Zero disables gain recognition.
     function resolveMaxGainBps(string memory toml) internal pure returns (uint256 maxGainBps) {
         maxGainBps = _tolerantUint(toml, ".ayc.max_gain_bps");
-        require(maxGainBps != 0 && maxGainBps <= 10_000, "max_gain_bps");
+        require(maxGainBps <= 10_000, "max_gain_bps");
+    }
+
+    /// @dev Principal exposure cap is USDC6. Zero admits a venue with deposits disabled.
+    function resolveAdmissionParams(string memory toml) internal pure returns (DataTypes.AdmissionParams memory) {
+        return DataTypes.AdmissionParams(_tolerantUint(toml, ".ayc.exposure_cap"), resolveMaxGainBps(toml));
     }
 
     /// @dev `SusdsAdapter.maxPremiumBps`, how far above par sUSDS may be priced before a
@@ -523,7 +515,7 @@ library Deploy {
         require(network.poolManager.code.length > 0, "poolmanager");
     }
 
-    /// @notice The six delegatecalled libraries `MetaVifi`'s bytecode carries a link-time
+    /// @notice The seven delegatecalled libraries `MetaVifi`'s bytecode carries a link-time
     /// address for.
     /// @dev THE ONE GUARD THAT CATCHES A SILENT MISLINK, and the reason it is worth the
     /// bytes. `foundry.toml` explains that a `libraries = [...]` pin (or a `--libraries`
@@ -542,6 +534,7 @@ library Deploy {
     /// inlines it into every caller and its artifact is a 57-byte stub nobody links. There
     /// is no address to check.
     function checkLibraryLinks() internal view {
+        require(address(AycLib).code.length > 0, "ayclib");
         require(address(AirlockLib).code.length > 0, "airlocklib");
         require(address(WaterfallLib).code.length > 0, "waterfalllib");
         require(address(TerminationLib).code.length > 0, "terminationlib");
@@ -555,8 +548,12 @@ library Deploy {
     /// @dev `address(SomeLibrary)` is the ONLY way to observe this. The value is patched into
     /// the caller's own creation code at link time, so taking the address here makes the
     /// consuming script carry a link reference of its own — which is exactly what forces
-    /// forge to place all six even on a run that only prints them. Wrapped as functions so
+    /// forge to place all seven even on a run that only prints them. Wrapped as functions so
     /// a script never has to import the libraries it does not otherwise touch.
+    function aycLib() internal pure returns (address) {
+        return address(AycLib);
+    }
+
     function airlockLib() internal pure returns (address) {
         return address(AirlockLib);
     }
@@ -611,9 +608,9 @@ library Deploy {
 
     /// @notice The deploy-time role table: the signing key in all five seats.
     /// @dev WHAT IT IS FOR. The binders above are the Admin's and the deploy needs them in one
-    /// broadcast, so the signing key has to hold `ADMIN_ROLE` while the script runs, and
-    /// `setAdapter` is the Curator's. Appointing the configured holders directly would make the
-    /// deploy work only when the signer happens to be one of them (#172). Seating the deploy key
+    /// broadcast, so the signing key has to hold `ADMIN_ROLE` while the script runs. Appointing
+    /// the configured holders directly would make the deploy work only when the signer happens
+    /// to be one of them (#172). Seating the deploy key
     /// everywhere makes the binders work by construction and leaves the configured table to the
     /// sweep.
     function soloAppointment(address deployer) internal pure returns (VifiGovernance.Appointment memory a) {
@@ -663,24 +660,18 @@ library Deploy {
     }
 
     /// @notice Phase 1 in one call, in the only order the dependencies allow: governance, core,
-    /// vpAMM door, factory, the core's role table, every one-shot pointer, the AYC venue, the oracle
-    /// gate, and last the role sweep.
+    /// vpAMM door, factory, the core's role table, every one-shot pointer, the oracle gate, and
+    /// last the role sweep. No AYC venue is listed here: listing is the Curator Safe's own
+    /// delayed call, afterward (issue #195, `listAdapterCall`).
     /// @dev `deployer` is the key sending every call. `soloAppointment` seats it in all five roles,
-    /// so every binder below passes, including `setAdapter` (the Curator's door) and
-    /// `bindOracleGate` (the Admin's). `sweepRoles` then hands each role to `p.appointment` and
-    /// stands the key down. Anything bound here is bound by the deployer, once; anything after is
-    /// governance's.
+    /// so every binder below passes, including `bindOracleGate` (the Admin's). `sweepRoles` then
+    /// hands each role to `p.appointment` and stands the key down. Anything bound here is bound by
+    /// the deployer, once; anything after is governance's.
     /// @dev THE DOOR GOES THROUGH `Addresses.CREATE2_PROXY`, because forge records a salted `new` in
     /// a broadcast as a plain CREATE from the signer (see `ssammHookViaProxy`).
-    /// @dev THE DEPLOY KEY IS SEATED WITH NO CURATOR DELAY, whatever `p.delays.curator` says.
-    /// `setAdapter` is a Curator door and the core admits only immediate callers, so a key seated
-    /// with the configured delay could not bind the venue and genesis would revert. The delay is a
-    /// property of the member, and `sweepRoles` grants it to the configured Curator.
     function genesis(GenesisParams memory p, address deployer) internal returns (Genesis memory g) {
         checkDeployerIsNotHolder(p.appointment, deployer);
-        g.governance = governance(
-            soloAppointment(deployer), VifiGovernance.Delays({curator: 0, grant: p.delays.grant}), p.executionWindow
-        );
+        g.governance = governance(soloAppointment(deployer), p.delays, p.executionWindow);
         g.metaVifi =
             metaVifi(p.rrMax, p.usdc, address(g.governance), p.pauseMax, p.defendWindow, p.defendCapBps, p.termination);
         address pm = address(g.metaVifi.poolManager());
@@ -695,8 +686,6 @@ library Deploy {
         bindVault(g.metaVifi, g.vault);
         bindVaultGovernance(g.governance, g.vault);
         applyVaultFees(g.vault, p.entryBps, p.exitBps, p.mgmtBps, p.perfBps);
-        g.adapter = aycAdapter(g.metaVifi, p.maxGainBps, p.aycVault);
-        bindAdapter(g.metaVifi, g.adapter);
         g.oracleGate = oracleGate(address(g.governance));
         bindOracleGate(g.governance, address(g.oracleGate));
         sweepRoles(g.governance, p.appointment, p.delays, deployer);
@@ -902,20 +891,24 @@ library Deploy {
     /// @notice The yielding-collateral venue, as an ERC-4626 adapter over `vault`.
     /// @dev The adapter's asset is read off the core, so this recipe cannot disagree with the
     /// contract that funds it: `AssetMismatch` is what refuses a vault built over anything else.
-    function aycAdapter(MetaVifi meta, uint256 maxGainBps, address vault) internal returns (ERC4626Adapter) {
-        return new ERC4626Adapter(address(meta), address(meta.usdc()), maxGainBps, vault);
+    function aycAdapter(MetaVifi meta, address vault) internal returns (ERC4626Adapter) {
+        return new ERC4626Adapter(address(meta), address(meta.usdc()), vault);
     }
 
-    /// @notice Binds the adapter to the core as THE approved venue, one-shot and permanently.
-    /// @dev `setAdapter` reverts `AdapterAlreadySet` on any second call and `ZeroAdapter` on
-    /// the empty one, so there is nothing a readback could catch.
-    /// @dev ONE VENUE, FOREVER. `setAdapter` takes one address and has no unset or re-point, because
-    /// the venue custodies dollars the core must be able to pay back out; re-pointing would strand
-    /// them. The accounting already keys marks by venue (`aycMarked`), so widening to several is a
-    /// `src/` change to the binding, not a deploy-script one. It is the Curator's door; `genesis`
-    /// calls it while the deploy key still holds that seat.
-    function bindAdapter(MetaVifi meta, ERC4626Adapter a) internal {
-        meta.setAdapter(address(a));
+    /// @notice The Curator's listing of one AYC venue, as one call for one Safe transaction.
+    /// @dev No unset or re-point: a listed venue stays listed (issue #195's removal decision).
+    /// `exposureCap` and `maxGainBps` are fixed at listing; cap changes belong to issue #113.
+    function listAdapterCall(MetaVifi meta, ERC4626Adapter a, DataTypes.AdmissionParams memory params)
+        internal
+        pure
+        returns (SafeBatch.Call[] memory calls)
+    {
+        calls = new SafeBatch.Call[](1);
+        calls[0] = SafeBatch.Call({
+            to: address(meta),
+            value: 0,
+            data: abi.encodeCall(IAYCRegistry.listAdapter, (address(a), params))
+        });
     }
 
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/

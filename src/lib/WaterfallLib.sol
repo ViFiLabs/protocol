@@ -3,7 +3,9 @@ pragma solidity 0.8.30;
 
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
-import {BaseAYCAdapter} from "src/ayc/BaseAYCAdapter.sol";
+import {AycLib} from "src/lib/AycLib.sol";
+import {DataTypes} from "src/utils/DataTypes.sol";
+import {IMetaVifi} from "src/interfaces/IMetaVifi.sol";
 import {CoreLib} from "src/lib/CoreLib.sol";
 import {MetaVifi, USDC_TO_WAD} from "src/MetaVifi.sol";
 import {IPoolManager} from "v4-core/src/interfaces/IPoolManager.sol";
@@ -27,13 +29,11 @@ import {IPoolManager} from "v4-core/src/interfaces/IPoolManager.sol";
 /// site that dropped that return would compile, type-check and quietly stop moving the float, so
 /// `Impairment.t.sol`'s float-decrement assertions are what hold it.
 /// @dev A DELEGATECALLED LIBRARY CANNOT READ THE CALLER'S IMMUTABLES -- they are baked into
-/// `MetaVifi`'s own bytecode, not its storage -- so `usdc` and the bound `adapter` arrive as
+/// `MetaVifi`'s own bytecode, not its storage -- so `usdc` and the venue registry arrive as
 /// arguments. That encoding cost is exactly why the small-bodied seams (Realization, Airlock)
 /// were measured and rejected: their bodies are smaller than the arguments they would need.
-/// @dev THE READ-ONLY HELPERS ARE COPIED RATHER THAN CALLED BACK. `_headroom` and `aycValue` also
-/// have callers left on `MetaVifi`, so each side keeps its own copy: duplicating them costs the
-/// LIBRARY bytes, which is a budget nothing is near, while a call back into the core would cost
-/// `MetaVifi` a call site -- the wrong side of the only ledger this extraction is trying to move.
+/// @dev Aggregate AYC reads use AycLib. A mark takes one snapshot so its total backing and
+/// per-venue values come from the same read pass.
 library WaterfallLib {
     /// @dev `markYield`'s venue and the three numbers every branch of it needs, grouped so the two
     /// branch helpers take one memory pointer rather than re-deriving them, and so no single frame
@@ -44,6 +44,7 @@ library WaterfallLib {
         uint256 live;
         uint256 aU;
         uint256 tU;
+        uint256 backing;
     }
 
     /// @dev CANON'S P4 ROW, WHICH THIS NOW IMPLEMENTS RATHER THAN APPROXIMATES.
@@ -186,6 +187,14 @@ library WaterfallLib {
     /// exists for, so `test/Impairment.t.sol` binds the ERC-4626 venue and pins the identity
     /// across every path that moves money, plus the absorption at and either side of the
     /// boundary.
+    struct MarkSnapshot {
+        uint256 backing;
+        uint256[] values;
+        bool[] readable;
+    }
+
+    /// @dev Read every venue once. Losses use total backing, and gains use only total slack.
+    /// A failed read holds its watermark and does not enter either booking branch.
     function markYield(
         mapping(bytes32 => MetaVifi.Currency) storage currencies,
         bytes32[] storage currencyIds,
@@ -193,22 +202,35 @@ library WaterfallLib {
         uint256 aU,
         uint256 tU,
         IERC20 usdc,
-        BaseAYCAdapter adapter
+        DataTypes.AycRegistry storage registry
     ) external returns (uint256 y, uint256 newAU, uint256 shortfall) {
+        MarkSnapshot memory snapshot;
+        uint256 total;
+        (total, snapshot.values, snapshot.readable) = AycLib.snapshot(registry, aycMarked);
+        snapshot.backing = usdc.balanceOf(address(this)) + total;
         MarkContext memory ctx;
-        ctx.venue = address(adapter);
-        ctx.marked = aycMarked[ctx.venue];
-        ctx.live = CoreLib.aycValue(adapter);
         ctx.aU = aU;
         ctx.tU = tU;
-
-        if (ctx.live < ctx.marked) {
-            (newAU, shortfall) = _markLoss(currencies, currencyIds, aycMarked, usdc, ctx);
-            return (0, newAU, shortfall);
+        ctx.backing = snapshot.backing;
+        for (uint256 i = 0; i < registry.venues.length; i++) {
+            ctx.venue = registry.venues[i];
+            if (!snapshot.readable[i]) {
+                emit IMetaVifi.AdapterUnreadable(ctx.venue, aycMarked[ctx.venue]);
+                continue;
+            }
+            ctx.marked = aycMarked[ctx.venue];
+            ctx.live = snapshot.values[i];
+            if (ctx.live < ctx.marked) {
+                uint256 unmet;
+                (ctx.aU, unmet) = _markLoss(currencies, currencyIds, aycMarked, ctx);
+                shortfall += unmet;
+            } else {
+                uint256 bookedGain;
+                (bookedGain, ctx.aU) = _markGain(currencies, currencyIds, aycMarked, ctx);
+                y += bookedGain;
+            }
         }
-
-        (y, newAU) = _markGain(currencies, currencyIds, aycMarked, ctx);
-        return (y, newAU, 0);
+        newAU = ctx.aU;
     }
 
     /// @dev The fallen-valuation branch of `markYield`, whole: STAGE 1's slack bound, STAGE 2's
@@ -219,10 +241,9 @@ library WaterfallLib {
         mapping(bytes32 => MetaVifi.Currency) storage currencies,
         bytes32[] storage currencyIds,
         mapping(address => uint256) storage aycMarked,
-        IERC20 usdc,
         MarkContext memory ctx
     ) private returns (uint256 newAU, uint256 shortfall) {
-        uint256 backing = usdc.balanceOf(address(this)) + ctx.live;
+        uint256 backing = ctx.backing;
         // `tU` IS IN THE AGGREGATE BECAUSE CANON'S IS. With the purse live the bound is
         // `M_U = A_U + T_U + Sum_i E_U(i)` (Definition 14), collapsing to Proposition 9's
         // three-term form only while `T_U` is zero. Omit it and an accrued fee is a booked dollar
@@ -236,7 +257,7 @@ library WaterfallLib {
 
         // STAGE 2, the Vault claim, on canon's residual `M_U - value(AUM)` -- "the portion that
         // would push value(AUM) below M_U".
-        uint256 residual = booked - backing;
+        uint256 residual = Math.min(booked - backing, ctx.marked - ctx.live);
         (shortfall, newAU) = _vaultClaim(currencies, currencyIds, residual, ctx.aU);
 
         // STAGE 3 IS NOT THIS FUNCTION'S, AND SAYING SO IS NOT THE SAME AS REFUSING (#180). Past
@@ -263,7 +284,9 @@ library WaterfallLib {
         mapping(address => uint256) storage aycMarked,
         MarkContext memory ctx
     ) private returns (uint256 y, uint256 newAU) {
-        uint256 gain = ctx.live - ctx.marked;
+        uint256 booked = ctx.aU + _escrowTotal({currencies: currencies, currencyIds: currencyIds, liveOnly: false});
+        uint256 slack = ctx.backing > booked ? ctx.backing - booked : 0;
+        uint256 gain = Math.min(ctx.live - ctx.marked, slack);
         uint256 n = currencyIds.length;
         // E_U totalled first, in its own pass: a split that divided by a running total would
         // apportion each currency against the currencies before it rather than against all
@@ -418,9 +441,10 @@ library WaterfallLib {
         uint256 aU,
         uint256 tU,
         IERC20 usdc,
-        BaseAYCAdapter adapter
+        DataTypes.AycRegistry storage registry,
+        mapping(address => uint256) storage aycMarked
     ) external view returns (uint256 residual, uint256 vaultClaim) {
-        uint256 backing = usdc.balanceOf(address(this)) + CoreLib.aycValue(adapter);
+        uint256 backing = usdc.balanceOf(address(this)) + AycLib.value(registry, aycMarked);
         // Same aggregate as `markYield`'s, and it has to be the same or the two would disagree
         // about whether a residual exists at all. `tU` is senior: canon's impairment order is
         // Vault -> Beta -> Fiat and names no purse stage, so the purse raises what the Vault

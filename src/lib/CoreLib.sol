@@ -9,7 +9,6 @@ import {TickMath} from "v4-core/src/libraries/TickMath.sol";
 import {StateLibrary} from "v4-core/src/libraries/StateLibrary.sol";
 import {Position} from "v4-core/src/libraries/Position.sol";
 import {LiquidityAmounts} from "v4-core/test/utils/LiquidityAmounts.sol";
-import {BaseAYCAdapter} from "src/ayc/BaseAYCAdapter.sol";
 import {ExitMath} from "src/math/ExitMath.sol";
 import {VARQMath} from "src/math/VARQMath.sol";
 import {MetaVifi, USDC_TO_WAD, EPSILON, IssAMMHook} from "src/MetaVifi.sol";
@@ -144,21 +143,6 @@ library CoreLib {
         uint256 sR = c.rt.totalSupply() / USDC_TO_WAD;
         if (sR == 0) return type(uint256).max;
         return Math.mulDiv(c.sU, 1e18, sR);
-    }
-
-    /// @notice What the core's AYC position is realizably worth, USDC 6 dp — zero when no
-    /// venue is bound.
-    /// @dev The asset-side companion to the buckets: canon's singleton bound is
-    /// `M_U = A_U + Sum E_U(i) <= value(USDC) + value(AYC)` (`core-maths.md:154`), and this
-    /// is the second term of the right-hand side. It is the venue's own realizable preview
-    /// of the WHOLE held position, rounded down, not a cost basis — an over-report here is a
-    /// share price that pays departing holders with money that is not there.
-    /// @dev Zero rather than a revert when unbound, because that is the true answer: a core
-    /// with no venue holds no AYC, and the bound above is then `M_U <= value(USDC)`
-    /// with the second term absent rather than a question that cannot be asked.
-    function aycValue(BaseAYCAdapter adapter) internal view returns (uint256) {
-        if (address(adapter) == address(0)) return 0;
-        return adapter.valuationInUSDC();
     }
 
     /// @notice Canon's fee split, `alpha`/`beta` of one skimmed fee, plus the live Guarantor

@@ -3,6 +3,7 @@ pragma solidity 0.8.30;
 
 import {AccessManager} from "@openzeppelin/contracts/access/manager/AccessManager.sol";
 import {IVifiGovernance} from "src/interfaces/IVifiGovernance.sol";
+import {IAYCRegistry} from "src/interfaces/IAYCRegistry.sol";
 import {MetaVifi} from "src/MetaVifi.sol";
 import {VifiKeeper} from "src/VifiKeeper.sol";
 import {VifiUSDC} from "src/vault/VifiUSDC.sol";
@@ -267,9 +268,9 @@ contract VifiGovernance is AccessManager, IVifiGovernance {
         ownerSelectors[0] = MetaVifi.collectManagerFee.selector;
         _bind(metaVifi, ownerSelectors, OWNER_ROLE);
 
-        // `setAdapter` is canon's `listAdapter` (`vificore:1595`), a Curator admission.
+        // `listAdapter` is canon's delayed Curator admission (`vificore:1595`).
         bytes4[] memory curatorSelectors = new bytes4[](2);
-        curatorSelectors[0] = MetaVifi.setAdapter.selector;
+        curatorSelectors[0] = MetaVifi.listAdapter.selector;
         // The parked-book floors are risk parameters, which is the Curator's column (owner
         // follow-up, 2026-09-23); the premium limit below is the Allocator's market view.
         curatorSelectors[1] = MetaVifi.setOtcFloors.selector;
@@ -281,7 +282,7 @@ contract VifiGovernance is AccessManager, IVifiGovernance {
         bytes4[] memory allocatorSelectors = new bytes4[](5);
         allocatorSelectors[0] = MetaVifi.pushToHub.selector;
         allocatorSelectors[1] = MetaVifi.pullFromHub.selector;
-        allocatorSelectors[2] = MetaVifi.deployIdle.selector;
+        allocatorSelectors[2] = IAYCRegistry.deployIdle.selector;
         allocatorSelectors[3] = MetaVifi.deployHubToHeadroom.selector;
         allocatorSelectors[4] = MetaVifi.setOtcPremiumLimit.selector;
         _bind(metaVifi, allocatorSelectors, ALLOCATOR_ROLE);

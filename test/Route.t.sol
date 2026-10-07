@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 pragma solidity 0.8.30;
 
+import {DataTypes} from "src/utils/DataTypes.sol";
 import {ForkFixture} from "./ForkFixture.sol";
 import {Addresses} from "src/utils/Addresses.sol";
 import {MetaVifi} from "src/MetaVifi.sol";
@@ -80,8 +81,8 @@ contract RouteTest is ForkFixture {
         factory = _deployFactory(meta);
         meta.setFactory(address(factory));
         _deployKeeper(meta, factory);
-        adapter = new ERC4626Adapter(address(meta), Addresses.USDC, MAX_GAIN_BPS, Addresses.MORPHO_PRIME_USDC);
-        meta.setAdapter(address(adapter));
+        adapter = new ERC4626Adapter(address(meta), Addresses.USDC, Addresses.MORPHO_PRIME_USDC);
+        meta.listAdapter(address(adapter), DataTypes.AdmissionParams(type(uint256).max, 2_000));
     }
 
     /// @dev The hook's permissions are the bottom 14 bits of its address, so it can only be
@@ -144,7 +145,7 @@ contract RouteTest is ForkFixture {
 
         uint256 fiatIn = _usdcToFiat(id, holder, ROUTE_IN, 0, holder);
 
-        meta.deployIdle(_idle());
+        meta.deployIdle(meta.adapters(0), _idle());
         assertEq(_idle(), 0, "every idle dollar is in the venue before the exit is asked for");
         uint256 venueBefore = meta.aycValue();
         uint256 aUBefore = meta.aU();

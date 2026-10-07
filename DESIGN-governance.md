@@ -102,7 +102,7 @@ also put a DELEGATECALL on every `terminate`, including the permissionless colla
 | Function | Today | Role | `whenNotPaused` |
 |---|---|---|---|
 | `setFloatStrategy`, `setFactory`, `setRouter` | `onlyDeployer` | Admin, one-shot clause kept (D83) | n/a |
-| `setAdapter` | `onlyDeployer` | Curator, delayed (`vificore:1595`, `listAdapter`) | n/a |
+| `listAdapter(address, AdmissionParams)` | registry admission | Curator, delayed (`vificore:1595`) | n/a |
 | `pushToHub`, `pullFromHub`, `addDepth`, `removeDepth`, `deployIdle` | `onlyDeployer` | Allocator | yes |
 | `deployHubToHeadroom` | `onlyDeployer` | Allocator within cap, Curator above | yes |
 | `registerCurrency` / `ViFiFactory.createCurrency` | `onlyFactory` / `onlyDeployer` | Curator, delayed | yes |
@@ -222,8 +222,8 @@ is feature-complete against canon's modifier surface and **not** feature-parity 
 threat model. The follow-up that closes it is deploy wiring, not Solidity.
 
 Also out of scope, each for want of a subsystem on main rather than a decision: the θ door's
-grace-window tolling (no `foreclose`), the admission ramp (no adapter admission flow —
-`setAdapter` is a one-shot binder), and everything in `[governance.todo]`.
+grace-window tolling (no `foreclose`), the admission cap ramp (#113), and everything in
+`[governance.todo]`. Issue #195 supplies the registry admission flow.
 
 ## Caveats
 
@@ -261,12 +261,12 @@ the ruling (2026-09-16) is that such fixes are recorded, not built. Every one is
    is about exactly this and remains open.
 7. **Resolved (2026-09-29): the deploy no longer assumes one holder for several roles.** Any key
    runs genesis: `VifiGovernance` seats it in every role, genesis wires the one-time pointers
-   (including `setAdapter` and the oracle gate's Curator bindings), and its last calls sweep every
-   role to `[governance.<chainId>]`, five Safes. Currency admission is a Curator Safe batch
-   (`03_PrepareCurrency` writes it). What remains: the batch calls the Curator's doors directly and
-   never `schedule`, so it requires a Curator delay of 0; with the non-zero delay D72 expects in
-   production, `prepare-currency` refuses (`"curator delay"`) and the `schedule`/`execute` batches
-   are still to build.
+   (the oracle gate's Curator bindings among them; no AYC venue is listed at genesis, issue #195),
+   and its last calls sweep every role to `[governance.<chainId>]`, five Safes. Currency admission
+   and AYC venue listing are each a Curator Safe batch, immediate or delayed:
+   `ProposeCurrencyAdmission` and `ProposeListAdapter` both call `Deploy.curatorDelay`, simulate
+   the batch as the Curator, and write either one direct batch or a `schedule` and an `execute`
+   batch for the same Safe. Neither script calls a Curator door directly with no delay option.
 8. **A termination co-sign cannot be withdrawn, and the pause is no brake on it.** User ruling,
    2026-09-17. Nothing clears `cosignedAtOf[id]`, and with no expiry (D76) a co-sign is a
    standing consent until the currency terminates. It outlives the situation that prompted it,

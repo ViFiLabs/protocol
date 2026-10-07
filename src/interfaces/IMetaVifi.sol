@@ -11,6 +11,20 @@ import {DataTypes} from "src/utils/DataTypes.sol";
 /// keep in step rather than a contract between two parties. The oracle pair (`OracleGate`,
 /// `OracleZk`) declares its events here too, under their own banner, for the same one-site rule.
 interface IMetaVifi {
+    /**
+     * @notice Records a venue's permanent admission and fixed risk row.
+     * @param  adapter The admitted synchronous USDC adapter.
+     * @param  params  The principal cap [USDC 6d] and gain ceiling [bps].
+     */
+    event AdapterListed(address indexed adapter, DataTypes.AdmissionParams params);
+
+    /**
+     * @notice Reports a failed valuation read during marking or ordered funding.
+     * @param  adapter The unreadable venue; its withdrawal is skipped.
+     * @param  heldValue The unchanged recognition watermark used as fallback [USDC 6d].
+     */
+    event AdapterUnreadable(address indexed adapter, uint256 heldValue);
+
     /// @notice One currency's OTC routing state: the Allocator's premium limit and the two
     ///         parked-book floor dials the Curator sets.
     /// @dev    Three fields, one family. The effective FMR is `O_R + premiumLimit` and is both the
