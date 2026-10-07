@@ -650,6 +650,15 @@ contract VifiGovernanceTest is Test {
         assertEq(entry, 0, "the configured Owner reset the fee");
     }
 
+    /// @dev The deployability gate for governance (AGENTS section 11), which #231 changes by
+    /// adding `bindVault` (#231 review).
+    function test_bytecodeSize_belowEip170() public {
+        VifiGovernance gov = _deploy(_appointment(), _delays(), EXPIRATION);
+        uint256 size = address(gov).code.length;
+        assertLt(size, 24_576, "VifiGovernance runtime exceeds the size budget");
+        vm.snapshotValue("VifiGovernance bytecode size", size);
+    }
+
     /// @dev The committed `[vault_fees]` row parses and clears the compiled caps, so the deploy's
     /// `applyVaultFees` cannot revert on it mid-broadcast.
     function test_configuredVaultFees_applyWithinTheCaps() public {
