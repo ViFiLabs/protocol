@@ -580,22 +580,27 @@ implementation details above.
   up to 32 such entries without a positive claim. An unfunded request that can pay
   after more funding stays in the queue.
 - `paid` records cumulative **nominal reservations**. `aResU` records their remaining
-  nominal amount. Loss does not erase this debt or change `pE`. The core exposes
-  their current backing through `vaultLiquidity()`. If `backing < reserved`, all
-  collection is suspended. This is a deliberate limit: partial draws against an
-  impaired shared reserve could favor the first caller. Collection resumes when
-  the existing reserve is fully backed. No claim is written down.
+  nominal amount. **Ruled 2026-10-06: the reservation is the Vault's last stage**, past
+  the forced realization and ahead of Beta. `MetaVifi._markLedger` hands the loss ladder
+  `aU - aResU` as the float and carries the reservation on the senior side of `M_U`
+  beside the purse, so a booked loss never writes it down and `aU >= aResU` always holds.
+  The core exposes the reservation's current backing through `vaultLiquidity()`; it falls
+  short of `reserved` only while a shortfall past the whole Vault claim stays unbooked,
+  because this build has no stage 4 or 5 to book it (#184). While `backing < reserved`
+  all collection is suspended, since partial draws against an impaired shared reserve
+  could favor the first caller, and it resumes when custody backs the reserve again. No
+  claim is written down.
 - Free float is `max(0, maxDraw() - aResU)`. Funding and non-vault consumers cannot
-  use an unbooked custody loss or cash promised to existing claimants. A loss can
-  temporarily leave the nominal promise above the float ledger; getters return
-  zero free float, and the vault reports zero payable claims. `epochAt().paid`
+  use an unbooked custody loss or cash promised to existing claimants. `epochAt().paid`
   alone is not a current payment promise. Read the claim limits instead.
 - Venue friction is booked after the interaction against `max(0, aU - aResU)`.
   The cost is already visible in custody, so applying the live custody limit again
   would count it twice. This correction reads only singleton storage and does not
   make a payment scan the currency registry. Reserved float cannot pay the cost.
 - Fulfilment requires a zero custody impairment residual before fees, burn, and
-  price fixation. Apply the loss mark through the keeper first. This check does
+  price fixation (ruled 2026-10-06). Apply the loss mark through the keeper first. A
+  shortfall past the whole Vault claim stays unbooked until #184 adds stages 4 and 5, so
+  fulfilment stays shut in that state, which is the solvency statement it is. This check does
   not reject a same-block pool trade and does not restore the dropped observation
   gate. Pool mark influence and the permissionless choice of strike time remain.
 - Epoch-level counters track discharged shares and delivered assets. When all
@@ -608,12 +613,13 @@ implementation details above.
 - Performance-fee activation uses the greater of the existing peak and the current
   price. The mark never decreases. A higher entry price after zero supply raises
   the mark before settlement, so new principal cannot become a fee-bearing gain.
-- All four ERC-4626 maximum views return zero during a global pause. Deposit and
-  mint maximums also return zero when more than 32 epoch openings remain.
-- Each `rollOpenEpoch()` call opens at most 32 windows. Repeat this permissionless
-  call to clear a long backlog. Entry points refuse an incomplete backlog so a
-  request cannot join an expired window. Existing deadlines and fixed cadence stay
-  intact. Settlement still processes one epoch per call.
+- All four ERC-4626 maximum views return zero during a global pause.
+- **Ruled 2026-10-06: the roll is constant-cost.** Each `rollOpenEpoch()` opens ONE epoch,
+  at the first cutoff on the fixed grid past now, however long the vault sat idle. An
+  idle stretch becomes one long window instead of a run of empty epochs, so no backlog
+  can form and no entry point ever waits for one. Existing deadlines and fixed cadence
+  stay intact; epoch indices stop tracking grid positions after an idle stretch, and
+  nothing reads them that way. Settlement still processes one epoch per call.
 
 The vault uses the lifecycle order required by `AGENTS.md`. The layout check covers
 `VifiUSDC` and its storage base by default; other files can be supplied explicitly.
