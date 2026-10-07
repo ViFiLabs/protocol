@@ -56,3 +56,9 @@ repos:
         language: system
         files: ^(src/vault/.*\.sol|tooling/check_contract_layout\.py)$
         pass_filenames: false
+      - id: unsafe-typecast
+        name: signed-cast regression tripwire (unsafe-typecast)
+        entry: forge lint --only-lint=unsafe-typecast
+        language: system
+        files: ^src/.*\.sol$
+        pass_filenames: true

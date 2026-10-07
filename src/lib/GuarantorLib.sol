@@ -111,6 +111,7 @@ library GuarantorLib {
                     userInputSalt: _salt(owner)
                 })
             );
+        // forge-lint: disable-next-line(unsafe-typecast) , ssAMMHook.removeLiquidity's own documented contract is "positive received" (ssAMMHook.sol _moveLegs), so both legs are non-negative here
         (uint256 out0, uint256 out1) = (uint256(uint128(delta.amount0())), uint256(uint128(delta.amount1())));
         (ftOut, fiatOut) = ftIs0 ? (out0, out1) : (out1, out0);
     }

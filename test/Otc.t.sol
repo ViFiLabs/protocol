@@ -39,6 +39,10 @@ contract OtcTest is ForkFixture {
     /// @dev The F25 arm, in WAD: the retention fraction the study recommends for the `Z_F` dial.
     uint256 internal constant FLOOR_F25 = 0.25e18;
 
+    /// @dev 30 bps, `Fees.t.sol`'s own rate for the entry-path cliff: the fixture's `GAMMA = 0`
+    /// is inert for a fee-cliff test by construction, so this currency registers at a live rate.
+    uint256 internal constant GAMMA_30BPS = 0.003e18;
+
     bytes32 internal id;
     address internal user = makeAddr("otcUser");
 
@@ -252,6 +256,43 @@ contract OtcTest is ForkFixture {
         assertGe(meta.currency(id).zF, floorLevel, "the floor held");
     }
 
+    /// @notice The forward fill's fee floors to ZERO below the same truncation cliff the P1 entry
+    /// path has:
+    /// `fee = mulDiv(f.filled, c.gamma, 1e18)` (`OtcLib.sol:204`) is the identical shape to the
+    /// mint-path fee, so it floors to zero for every `f.filled` under `ceilDiv(1e18, gamma)`. At
+    /// 30 bps the cliff is 334 micro-units of USDC. Below it, a fill still sells `Z_F` down and
+    /// books the whole gross into `H_U` with neither fee bucket touched: the SPL-Swap
+    /// fee-to-zero class, on the parked-book path this time.
+    /// @dev THE ECONOMICS ARE THE SAME DECISION AS THE ENTRY CLIFF, NOT A NEW ONE: the fee dodged
+    /// per split fill is under $0.000001 at this rate, and splitting costs a transaction per
+    /// fill, so it does not pay on Base at 30 bps. Pinned as a decision, not fixed here.
+    function test_forward_feeFloorsToZeroBelowTheTruncationCliff() public {
+        rateSource = _gateFor("NGNF"); // a fresh currency name needs its own bound gate
+        _fillFloat(GENESIS_FLOAT);
+        bytes32 feeId = _createCurrency("NGNF", PROVISION, GAMMA_30BPS, ALPHA_BPS);
+        meta.setOtcPremiumLimit(feeId, 1e21); // far above P_R at genesis, so the trigger always fires
+
+        uint256 cliff = Math.ceilDiv(1e18, GAMMA_30BPS);
+        assertEq(Math.mulDiv(cliff, GAMMA_30BPS, 1e18), 1, "the first filled size that pays any fee at all");
+        assertEq(Math.mulDiv(cliff - 1, GAMMA_30BPS, 1e18), 0, "and one unit under it collects nothing");
+
+        // Below the cliff: the fill still sells Z_F down and the whole gross lands in H_U, fee-free.
+        uint256 zFBefore = meta.currency(feeId).zF;
+        uint256 hUBefore = meta.currency(feeId).hU;
+        uint256 fiatOut = _asRouter(feeId, cliff - 1, user, true);
+        assertGt(fiatOut, 0, "not vacuous: the sub-cliff fill is a real fill, not a refusal");
+        assertEq(meta.currency(feeId).qU, 0, "Q_U took nothing");
+        assertEq(meta.currency(feeId).bU, 0, "B_U took nothing");
+        assertEq(meta.currency(feeId).hU - hUBefore, cliff - 1, "and H_U took the whole gross");
+        assertLt(meta.currency(feeId).zF, zFBefore, "Z_F still sold down with no fee collected");
+
+        // At the cliff: the first fee unit lands, split exactly as alpha says (alpha = 1 here).
+        uint256 fee = Math.mulDiv(cliff, GAMMA_30BPS, 1e18);
+        _asRouter(feeId, cliff, user, true);
+        assertEq(meta.currency(feeId).qU, fee, "Q_U took the alpha share of the first fee unit");
+        assertEq(meta.currency(feeId).qU + meta.currency(feeId).bU, fee, "and the two buckets together took exactly it");
+    }
+
     /// @dev With no premium set there is no facility: the entry runs its normal path, which mints.
     function test_expansion_fallsThroughWithoutAPremium() public {
         uint256 supplyBefore = meta.currency(id).ft.totalSupply();
@@ -336,6 +377,463 @@ contract OtcTest is ForkFixture {
         _asRouter(id, fiatIn, user, false);
         assertLt(meta.currency(id).zF - zFBefore, fiatIn, "the parked book took no fill, only the D111 leftover");
         assertLt(meta.currency(id).ft.totalSupply(), supplyBefore, "and the normal path burned");
+    }
+
+    /// @notice The reverse fill's fee floors to ZERO below the same truncation cliff too:
+    /// `OtcLib._bookReverse` derives `gross = mulDiv(f.filled, 1e18, f.p) / USDC_TO_WAD`
+    /// (`OtcLib.sol:304`) and THEN charges `fee = mulDiv(gross, c.gamma, 1e18)` (`:305`),
+    /// a different base than the forward fill's (gross USDC, not raw filled fiat), but
+    /// the identical truncating shape once `gross` is in hand. Section 3.6 of the review
+    /// brief named this the untested mirror of the forward-fill cliff.
+    /// @dev PRICED AT PARITY (`p = 1e18`) ON PURPOSE, so `gross = filled / 1e12` exactly:
+    /// `mulDiv(filled, 1e18, 1e18)` cancels with no rounding, leaving one floor division.
+    /// The cliff then lands at the SAME 334 micro-units of USDC the entry and
+    /// forward-fill tests pin, at the SAME 30 bps -- one fee formula, three charging
+    /// paths, the same cliff.
+    function test_reverse_feeFloorsToZeroBelowTheTruncationCliff() public {
+        rateSource = _gateFor("NGNF2"); // a fresh currency name needs its own bound gate
+        _fillFloat(GENESIS_FLOAT); // a second currency draws its own provision from A_U
+        bytes32 feeId = _createCurrency("NGNF2", PROVISION, GAMMA_30BPS, ALPHA_BPS);
+        meta.setOtcPremiumLimit(feeId, 1e18);
+        _fillFloat(GENESIS_FLOAT); // and pushToHub draws from A_U too; keep it funded
+        meta.pushToHub(feeId, 1_000e6); // ample cash at p = 1e18: the Hub's cap never binds below
+
+        vm.mockCall(rateSource, abi.encodeWithSelector(IRateSource.rate.selector), abi.encode(0));
+        uint256 p = _fmr(feeId);
+        assertEq(p, 1e18, "priced at parity: gross = filled / 1e12 exactly, no rounding at the mulDiv step");
+        assertLt(p, _pR(meta, feeId), "not vacuous: the mirror trigger is crossed");
+
+        uint256 grossCliff = Math.ceilDiv(1e18, GAMMA_30BPS);
+        assertEq(grossCliff, 334, "the same 334 micro-units cliff as the entry and forward-fill paths");
+        uint256 filledAtCliff = grossCliff * USDC_TO_WAD;
+
+        // Below the cliff: the fill still takes Z_F up and pays the Hub's cash, fee-free.
+        uint256 zFBefore = meta.currency(feeId).zF;
+        uint256 hUBefore = meta.currency(feeId).hU;
+        uint256 usdOut = _asRouter(feeId, filledAtCliff - USDC_TO_WAD, user, false);
+        assertGt(usdOut, 0, "not vacuous: the sub-cliff fill is a real fill, not a refusal");
+        assertEq(meta.currency(feeId).qU, 0, "Q_U took nothing");
+        assertEq(meta.currency(feeId).bU, 0, "B_U took nothing");
+        assertEq(meta.currency(feeId).zF - zFBefore, filledAtCliff - USDC_TO_WAD, "Z_F took the whole fiat leg");
+        assertEq(hUBefore - meta.currency(feeId).hU, usdOut, "and the Hub paid out with no fee withheld");
+
+        // At the cliff: the first fee unit lands, split exactly as alpha says (alpha = 1 here).
+        uint256 fee = Math.mulDiv(grossCliff, GAMMA_30BPS, 1e18);
+        _asRouter(feeId, filledAtCliff, user, false);
+        assertEq(meta.currency(feeId).qU, fee, "Q_U took the alpha share of the first fee unit");
+        assertEq(meta.currency(feeId).qU + meta.currency(feeId).bU, fee, "and the two buckets together took exactly it");
+    }
+
+    /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
+    /*                    Differential oracle                     */
+    /*.•°:°.´+˚.*°.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
+
+    /// @notice Differential oracle for `OtcLib`'s exact-in fills
+    /// (`test/differential/otc_fill.py`): an independent Python replica of
+    /// `_tryForward`/`_bookForward`, `_tryReverse`/`_bookReverse` and
+    /// `CoreLib.splitFee`/`pR`, on exact integer arithmetic (every quantity here is a floor of
+    /// an integer ratio, never an irrational root). Drives REAL fills through a fresh
+    /// fee-bearing currency over a small grid of premium/floor/size corners and checks the
+    /// resulting ledger deltas against the reference.
+    /// @dev EVERY FILL IS SIZED TO LAND FULLY INSIDE THE OTC BOOK: `usdIn`/`fiatIn` is chosen as
+    /// a fraction of the CURRENT cap, read fresh before each fill. A fill past the cap blends
+    /// into ordinary expansion/contraction (minting or burning), which this reference does not
+    /// model, and a blended fill's ledger deltas would not isolate `OtcLib`'s own arithmetic
+    /// from the mint/burn path's.
+    function test_differential_forwardAndReverseFillsMatchTheReference() public {
+        rateSource = _gateFor("NGND");
+        _fillFloat(GENESIS_FLOAT);
+        bytes32 id2 = _createCurrency("NGND", PROVISION, GAMMA_30BPS, 6_000);
+
+        uint256[3] memory premiumLimits = [uint256(1e18), 5e17, 2e20];
+        uint256[3] memory floorZFs = [uint256(0.25e18), 0, 0.9e18];
+        for (uint256 i = 0; i < premiumLimits.length; i++) {
+            meta.setOtcPremiumLimit(id2, premiumLimits[i]);
+            meta.setOtcFloors(id2, floorZFs[i], 0);
+            _assertForwardMatchesReference(id2, premiumLimits[i], floorZFs[i]);
+        }
+
+        meta.pushToHub(id2, 50_000e6);
+        uint256[2] memory reversePremiumLimits = [uint256(1e18), 5e17];
+        for (uint256 i = 0; i < reversePremiumLimits.length; i++) {
+            meta.setOtcPremiumLimit(id2, reversePremiumLimits[i]);
+            _assertReverseMatchesReference(id2, reversePremiumLimits[i]);
+        }
+    }
+
+    /// @dev One forward corner: reads the CURRENT state, sizes `usdIn` to a safe fraction of the
+    /// cap that state implies, asks the reference what it expects, drives the real fill, and
+    /// checks the ledger deltas against it.
+    function _assertForwardMatchesReference(bytes32 ccy, uint256 premiumLimit, uint256 floorZFWad) internal {
+        (uint256 usdIn, uint256[6] memory want) = _setupForward(ccy, premiumLimit, floorZFWad);
+        if (usdIn == 0) return; // this corner left no room to fill; skip rather than assert a vacuous zero
+
+        MetaVifi.Currency memory c = meta.currency(ccy);
+        uint256 zFBefore = c.zF;
+        uint256 hUBefore = c.hU;
+        uint256 qUBefore = c.qU;
+        uint256 bUBefore = c.bU;
+        uint256 ftOut = _asRouter(ccy, usdIn, user, true);
+
+        MetaVifi.Currency memory c2 = meta.currency(ccy);
+        assertEq(ftOut, want[4], "ftOut matches the reference");
+        assertEq(zFBefore - c2.zF, want[4], "Z_F fell by exactly ftOut");
+        assertEq(c2.hU - hUBefore, want[0] - want[1], "H_U rose by filled - fee");
+        assertEq(c2.qU - qUBefore, want[2], "Q_U took the alpha share");
+        assertEq(c2.bU - bUBefore, want[3], "B_U took the beta share");
+    }
+
+    /// @dev Sizes `usdIn` and runs the FFI reference for one forward corner, split out of
+    /// `_assertForwardMatchesReference` purely to keep its local count under the stack-too-deep
+    /// ceiling `forge coverage` hits with `viaIR` off (coverage.yml disables it for accurate line
+    /// reports). Returns `usdIn == 0` for a corner with no room to fill; `want` is then unset and
+    /// must not be read.
+    function _setupForward(bytes32 ccy, uint256 premiumLimit, uint256 floorZFWad)
+        internal
+        returns (uint256 usdIn, uint256[6] memory want)
+    {
+        MetaVifi.Currency memory c = meta.currency(ccy);
+        uint256 rate = c.rateSource.rate(ccy);
+        uint256 pRNow = _pR(meta, ccy);
+        uint256 totalShares = ssAMMHook(address(c.ssammKey.hooks)).totalShares();
+        uint256 p = rate + premiumLimit;
+
+        {
+            // Scoped so these stack-too-deep-under-no-viaIR locals free their slots before the
+            // 13-argument FFI call below (coverage.yml disables viaIR for accurate line reports).
+            uint256 floorLevel = Math.mulDiv(floorZFWad, _genesisZF(ccy), 1e18);
+            uint256 held = floorLevel + p / 1e6;
+            uint256 backed = c.zF > held ? c.zF - held : 0;
+            uint256 cap = Math.mulDiv(Math.mulDiv(backed, 1e18, p), 1e18, 1e18 - c.gamma) / USDC_TO_WAD;
+            usdIn = cap / 10;
+        }
+        if (usdIn == 0) return (0, want);
+
+        want = _referenceForward(
+            OtcReferenceParams({
+                provisionWad: c.provision * USDC_TO_WAD,
+                oR: c.genesisOr,
+                genesisPremium: c.premium,
+                buffer: c.buffer,
+                floorZFWad: floorZFWad,
+                zF: c.zF,
+                gamma: c.gamma,
+                premiumLimit: premiumLimit,
+                rate: rate,
+                pRNow: pRNow,
+                amountWad: usdIn,
+                totalShares: totalShares,
+                alphaBps: c.alphaBps
+            })
+        );
+        assertEq(want[5], 0, "not vacuous: the reference's own cap math admits this usdIn");
+        assertGt(want[0], 0, "not vacuous: the reference predicts a real fill");
+    }
+
+    /// @dev One reverse corner, the mirror of `_assertForwardMatchesReference`: prices the
+    /// trigger low enough to cross (`setOtcPremiumLimit` plus a pinned oracle read), sizes
+    /// `fiatIn` to a safe fraction of the Hub's cap, and checks the same four ledger deltas.
+    function _assertReverseMatchesReference(bytes32 ccy, uint256 premiumLimit) internal {
+        (uint256 fiatIn, uint256[6] memory want) = _setupReverse(ccy, premiumLimit);
+        if (fiatIn == 0) return;
+
+        MetaVifi.Currency memory c = meta.currency(ccy);
+        uint256 zFBefore = c.zF;
+        uint256 hUBefore = c.hU;
+        uint256 qUBefore = c.qU;
+        uint256 bUBefore = c.bU;
+        uint256 usdcOut = _asRouter(ccy, fiatIn, user, false);
+
+        MetaVifi.Currency memory c2 = meta.currency(ccy);
+        assertEq(usdcOut, want[4], "usdcOut matches the reference");
+        assertEq(c2.zF - zFBefore, fiatIn, "Z_F rose by exactly the fiat taken");
+        // H_U falls by the gross USDC (filled priced down from WAD fiat, not filled itself,
+        // which is a different denomination): gross = usdcOut + fee, both already USDC-scale.
+        assertEq(hUBefore - c2.hU, want[4] + want[1], "H_U fell by the gross, usdcOut + fee");
+        assertEq(c2.qU - qUBefore, want[2], "Q_U took the alpha share");
+        assertEq(c2.bU - bUBefore, want[3], "B_U took the beta share");
+    }
+
+    /// @dev Sizes `fiatIn` and runs the FFI reference for one reverse corner, split out of
+    /// `_assertReverseMatchesReference` purely to keep its local count under the stack-too-deep
+    /// ceiling `forge coverage` hits with `viaIR` off (coverage.yml disables it for accurate line
+    /// reports). Returns `fiatIn == 0` for a corner with no room to fill; `want` is then unset
+    /// and must not be read.
+    function _setupReverse(bytes32 ccy, uint256 premiumLimit)
+        internal
+        returns (uint256 fiatIn, uint256[6] memory want)
+    {
+        MetaVifi.Currency memory c = meta.currency(ccy);
+        uint256 pRNow = _pR(meta, ccy);
+        // Pin the oracle low enough that the mirror trigger crosses regardless of premiumLimit.
+        uint256 rate = pRNow / 2;
+        vm.mockCall(rateSource, abi.encodeWithSelector(IRateSource.rate.selector), abi.encode(rate));
+        uint256 totalShares = ssAMMHook(address(c.ssammKey.hooks)).totalShares();
+
+        uint256 p = rate + premiumLimit;
+        uint256 cap = Math.mulDiv(p, c.hU, 1e6);
+        fiatIn = cap / 10;
+        if (fiatIn == 0) return (0, want);
+
+        want = _referenceReverse(c.hU, c.gamma, premiumLimit, rate, pRNow, fiatIn, totalShares, c.alphaBps);
+        assertEq(want[5], 0, "not vacuous: the reference's own cap math admits this fiatIn");
+        assertGt(want[0], 0, "not vacuous: the reference predicts a real fill");
+    }
+
+    /// @dev Shared shape for `_referenceForward` and `_referenceForwardExactOut`'s FFI
+    /// arguments, passed by reference (one memory pointer) rather than 13 scalar parameters so
+    /// the call site stays under the stack-too-deep ceiling `forge coverage` hits with `viaIR`
+    /// off (coverage.yml disables it for accurate line reports). `amountWad` is `usdIn` for a
+    /// forward fill, `ftOutTarget` for a forward exact-out fill.
+    struct OtcReferenceParams {
+        uint256 provisionWad;
+        uint256 oR;
+        uint256 genesisPremium;
+        uint256 buffer;
+        uint256 floorZFWad;
+        uint256 zF;
+        uint256 gamma;
+        uint256 premiumLimit;
+        uint256 rate;
+        uint256 pRNow;
+        uint256 amountWad;
+        uint256 totalShares;
+        uint256 alphaBps;
+    }
+
+    /// @dev The forward reference over FFI, ABI-decoded as the six words it prints.
+    function _referenceForward(OtcReferenceParams memory p) internal returns (uint256[6] memory out) {
+        string[] memory inputs = new string[](17);
+        inputs[0] = "python3";
+        inputs[1] = "test/differential/otc_fill.py";
+        inputs[2] = "forward";
+        inputs[3] = vm.toString(p.provisionWad);
+        inputs[4] = vm.toString(p.oR);
+        inputs[5] = vm.toString(p.genesisPremium);
+        inputs[6] = vm.toString(p.buffer);
+        inputs[7] = vm.toString(p.floorZFWad);
+        inputs[8] = vm.toString(p.zF);
+        inputs[9] = vm.toString(p.gamma);
+        inputs[10] = vm.toString(p.premiumLimit);
+        inputs[11] = vm.toString(p.rate);
+        inputs[12] = vm.toString(p.pRNow);
+        inputs[13] = vm.toString(uint256(0)); // isStale: always live in this grid
+        inputs[14] = vm.toString(p.amountWad);
+        inputs[15] = vm.toString(p.totalShares);
+        inputs[16] = vm.toString(p.alphaBps);
+        return abi.decode(vm.ffi(inputs), (uint256[6]));
+    }
+
+    /// @dev The reverse reference over FFI, ABI-decoded as the six words it prints.
+    function _referenceReverse(
+        uint256 hU,
+        uint256 gamma,
+        uint256 premiumLimit,
+        uint256 rate,
+        uint256 pRNow,
+        uint256 fiatIn,
+        uint256 totalShares,
+        uint256 alphaBps
+    ) internal returns (uint256[6] memory out) {
+        string[] memory inputs = new string[](12);
+        inputs[0] = "python3";
+        inputs[1] = "test/differential/otc_fill.py";
+        inputs[2] = "reverse";
+        inputs[3] = vm.toString(hU);
+        inputs[4] = vm.toString(gamma);
+        inputs[5] = vm.toString(premiumLimit);
+        inputs[6] = vm.toString(rate);
+        inputs[7] = vm.toString(pRNow);
+        inputs[8] = vm.toString(uint256(0)); // isStale: always live in this grid
+        inputs[9] = vm.toString(fiatIn);
+        inputs[10] = vm.toString(totalShares);
+        inputs[11] = vm.toString(alphaBps);
+        return abi.decode(vm.ffi(inputs), (uint256[6]));
+    }
+
+    /// @notice Differential oracle for the forward EXACT-OUT door,
+    /// `OtcLib.tryForwardExactOut`: a thin wrapper that grosses a target `ftOut` up into the
+    /// `usdIn` the exact-in fill above needs (`VARQMath.grossUp`, two ceiling steps so the fill
+    /// never undershoots), then refunds any ceiling overshoot back to `Z_F` rather than handing
+    /// it to the caller. Driven through `TestSwapper.expand`'s positive `amountSpecified`, which
+    /// already routes this currency's VARQ pool through `VARQLib.forward`'s own sign branch --
+    /// the same door a live user's exact-out expansion takes.
+    /// @dev SIZED SO THE OTC LEG ALONE COVERS THE WHOLE TARGET: `ftOutTarget` is priced off a
+    /// small fraction of the exact-in cap, well under what the ceiling-grossed `usdIn` the door
+    /// computes can cover, so `rest == 0` and the swap settles inside this one fill -- the same
+    /// discipline the exact-in grid uses, for the same reason.
+    function test_differential_forwardExactOutMatchesTheReference() public {
+        rateSource = _gateFor("NGND3");
+        _fillFloat(GENESIS_FLOAT);
+        bytes32 id3 = _createCurrency("NGND3", PROVISION, GAMMA_30BPS, 6_000);
+        meta.setOtcPremiumLimit(id3, 1e18);
+        meta.setOtcFloors(id3, 0.25e18, 0);
+
+        (uint256 ftOutTarget, uint256 cap, uint256[6] memory want) = _setupForwardExactOut(id3);
+
+        MetaVifi.Currency memory c = meta.currency(id3);
+        fundUSDC(address(router), cap); // ample: exact-out pays what the swap ends up owing
+        uint256 zFBefore = c.zF;
+        uint256 hUBefore = c.hU;
+        uint256 qUBefore = c.qU;
+        uint256 bUBefore = c.bU;
+
+        uint256 ftOut = router.expand(id3, int256(ftOutTarget), user);
+
+        MetaVifi.Currency memory c2 = meta.currency(id3);
+        assertEq(ftOut, ftOutTarget, "the whole target was delivered, with nothing left for the pool leg");
+        assertEq(zFBefore - c2.zF, want[4], "Z_F fell by exactly the clipped otcFt");
+        assertEq(c2.hU - hUBefore, want[0] - want[1], "H_U rose by filled - fee, the UNCLIPPED booking");
+        assertEq(c2.qU - qUBefore, want[2], "Q_U took the alpha share");
+        assertEq(c2.bU - bUBefore, want[3], "B_U took the beta share");
+    }
+
+    /// @dev Sizes the exact-out target and runs the FFI reference, split out of the test above
+    /// purely to keep its local count under the stack-too-deep ceiling `forge coverage` hits
+    /// with `viaIR` off (coverage.yml disables it for accurate line reports).
+    function _setupForwardExactOut(bytes32 id3)
+        internal
+        returns (uint256 ftOutTarget, uint256 cap, uint256[6] memory want)
+    {
+        MetaVifi.Currency memory c = meta.currency(id3);
+        uint256 rate = c.rateSource.rate(id3);
+        uint256 pRNow = _pR(meta, id3);
+        uint256 totalShares = ssAMMHook(address(c.ssammKey.hooks)).totalShares();
+        uint256 p = rate + 1e18;
+
+        {
+            // Scoped so these stack-too-deep-under-no-viaIR locals free their slots before the
+            // 13-argument FFI call below (coverage.yml disables viaIR for accurate line reports).
+            uint256 floorLevel = Math.mulDiv(0.25e18, _genesisZF(id3), 1e18);
+            uint256 held = floorLevel + p / 1e6;
+            uint256 backed = c.zF > held ? c.zF - held : 0;
+            cap = Math.mulDiv(Math.mulDiv(backed, 1e18, p), 1e18, 1e18 - c.gamma) / USDC_TO_WAD;
+        }
+        // Extra headroom under the exact-in cap: the exact-out door grosses `usdIn` UP from
+        // this safe USD budget, so the actual spend is a little more than `usdInSafe`.
+        ftOutTarget = Math.mulDiv((cap / 20) * USDC_TO_WAD, p, 1e18);
+        assertGt(ftOutTarget, 0, "not vacuous: the fixture's cap leaves room for a real target");
+
+        want = _referenceForwardExactOut(
+            OtcReferenceParams({
+                provisionWad: c.provision * USDC_TO_WAD,
+                oR: c.genesisOr,
+                genesisPremium: c.premium,
+                buffer: c.buffer,
+                floorZFWad: 0.25e18,
+                zF: c.zF,
+                gamma: c.gamma,
+                premiumLimit: 1e18,
+                rate: rate,
+                pRNow: pRNow,
+                amountWad: ftOutTarget,
+                totalShares: totalShares,
+                alphaBps: c.alphaBps
+            })
+        );
+        assertEq(want[5], 0, "not vacuous: the reference's own cap math admits this ftOut");
+        assertGt(want[0], 0, "not vacuous: the reference predicts a real fill");
+        assertEq(want[4], ftOutTarget, "not vacuous: the reference predicts the OTC leg alone meets the target");
+    }
+
+    /// @dev The forward-exact-out reference over FFI, ABI-decoded as the six words it prints.
+    function _referenceForwardExactOut(OtcReferenceParams memory p) internal returns (uint256[6] memory out) {
+        string[] memory inputs = new string[](17);
+        inputs[0] = "python3";
+        inputs[1] = "test/differential/otc_fill.py";
+        inputs[2] = "forward_exact_out";
+        inputs[3] = vm.toString(p.provisionWad);
+        inputs[4] = vm.toString(p.oR);
+        inputs[5] = vm.toString(p.genesisPremium);
+        inputs[6] = vm.toString(p.buffer);
+        inputs[7] = vm.toString(p.floorZFWad);
+        inputs[8] = vm.toString(p.zF);
+        inputs[9] = vm.toString(p.gamma);
+        inputs[10] = vm.toString(p.premiumLimit);
+        inputs[11] = vm.toString(p.rate);
+        inputs[12] = vm.toString(p.pRNow);
+        inputs[13] = vm.toString(uint256(0)); // isStale: always live
+        inputs[14] = vm.toString(p.amountWad);
+        inputs[15] = vm.toString(p.totalShares);
+        inputs[16] = vm.toString(p.alphaBps);
+        return abi.decode(vm.ffi(inputs), (uint256[6]));
+    }
+
+    /// @notice Differential oracle for the reverse EXACT-OUT door, `OtcLib.tryReverseExactOut`:
+    /// the mirror of the forward one, grossing a target `usdcOut` up into the `fiatIn` the
+    /// exact-in fill needs and refunding any ceiling overshoot to `H_U`. Driven through
+    /// `TestSwapper.contract_`'s positive `amountSpecified`, the same door a live user's
+    /// exact-out contraction takes.
+    function test_differential_reverseExactOutMatchesTheReference() public {
+        rateSource = _gateFor("NGND4");
+        _fillFloat(GENESIS_FLOAT);
+        bytes32 id4 = _createCurrency("NGND4", PROVISION, GAMMA_30BPS, 6_000);
+        meta.setOtcPremiumLimit(id4, 1e18);
+        _fillFloat(GENESIS_FLOAT);
+        meta.pushToHub(id4, 1_000e6);
+
+        MetaVifi.Currency memory c = meta.currency(id4);
+        uint256 pRNow = _pR(meta, id4);
+        uint256 rate = pRNow / 2; // pins the mirror trigger crossed regardless of premiumLimit
+        vm.mockCall(rateSource, abi.encodeWithSelector(IRateSource.rate.selector), abi.encode(rate));
+        uint256 totalShares = ssAMMHook(address(c.ssammKey.hooks)).totalShares();
+
+        // A safe fraction of H_U itself, not of the exact-in `fiatIn` cap: `_tryReverse`'s cap
+        // formula (`mulDiv(p, hU, 1e6)`) bounds `fiatIn`, a FIAT-WAD quantity, not `usdcOut`,
+        // which is roughly `fiatIn / p` smaller. `_tryReverse`'s own cap exists precisely to
+        // keep `gross <= hU`, so staying well under `hU` here is the correct, much smaller bound.
+        uint256 usdcOutTarget = c.hU / 20;
+        assertGt(usdcOutTarget, 0, "not vacuous: the fixture's cap leaves room for a real target");
+
+        uint256[6] memory want =
+            _referenceReverseExactOut(c.hU, c.gamma, 1e18, rate, pRNow, usdcOutTarget, totalShares, c.alphaBps);
+        assertEq(want[5], 0, "not vacuous: the reference's own cap math admits this usdcOut");
+        assertGt(want[0], 0, "not vacuous: the reference predicts a real fill");
+        assertEq(want[4], usdcOutTarget, "not vacuous: the reference predicts the OTC leg alone meets the target");
+
+        deal(address(c.ft), address(router), c.ft.totalSupply()); // ample: pays what the swap owes
+        uint256 zFBefore = c.zF;
+        uint256 hUBefore = c.hU;
+        uint256 qUBefore = c.qU;
+        uint256 bUBefore = c.bU;
+
+        uint256 usdcOut = router.contract_(id4, int256(usdcOutTarget), user);
+
+        MetaVifi.Currency memory c2 = meta.currency(id4);
+        assertEq(usdcOut, usdcOutTarget, "the whole target was delivered, with nothing left for the pool leg");
+        assertEq(c2.zF - zFBefore, want[0], "Z_F rose by the UNCLIPPED filled fiat");
+        // H_U falls by gross = fee + the UNCLIPPED otcUsdc, then is refunded the clip's overshoot
+        // (otcUsdcUnclipped - usdcOutTarget) back, netting to fee + the CLIPPED otcUsdc (want[4]).
+        assertEq(hUBefore - c2.hU, want[1] + want[4], "H_U fell by fee + the clipped otcUsdc");
+        assertEq(c2.qU - qUBefore, want[2], "Q_U took the alpha share");
+        assertEq(c2.bU - bUBefore, want[3], "B_U took the beta share");
+    }
+
+    /// @dev The reverse-exact-out reference over FFI, ABI-decoded as the six words it prints.
+    function _referenceReverseExactOut(
+        uint256 hU,
+        uint256 gamma,
+        uint256 premiumLimit,
+        uint256 rate,
+        uint256 pRNow,
+        uint256 usdcOutTarget,
+        uint256 totalShares,
+        uint256 alphaBps
+    ) internal returns (uint256[6] memory out) {
+        string[] memory inputs = new string[](12);
+        inputs[0] = "python3";
+        inputs[1] = "test/differential/otc_fill.py";
+        inputs[2] = "reverse_exact_out";
+        inputs[3] = vm.toString(hU);
+        inputs[4] = vm.toString(gamma);
+        inputs[5] = vm.toString(premiumLimit);
+        inputs[6] = vm.toString(rate);
+        inputs[7] = vm.toString(pRNow);
+        inputs[8] = vm.toString(uint256(0)); // isStale: always live
+        inputs[9] = vm.toString(usdcOutTarget);
+        inputs[10] = vm.toString(totalShares);
+        inputs[11] = vm.toString(alphaBps);
+        return abi.decode(vm.ffi(inputs), (uint256[6]));
     }
 
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
