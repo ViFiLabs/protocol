@@ -165,6 +165,12 @@ abstract contract VifiUSDCStorage {
     mapping(uint64 epoch => uint256 shares) internal epochClaimedShares;
     mapping(uint64 epoch => uint256 assets) internal epochDelivered;
 
+    /// @notice Fees charged but not yet booked into `MetaVifi`'s purse, USDC-6 (#231 review).
+    /// @dev Every fee queues here and books once the settlement epoch is funded, as much as the
+    /// unreserved float covers, so a fee ranks behind the redeemers and never reverts a strike.
+    /// `liveNav()` nets it, so the share price never counts a fee owed but not yet booked.
+    uint256 internal pendingFees;
+
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
     /*                        Constructor                         */
     /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/

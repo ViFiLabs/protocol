@@ -86,10 +86,12 @@ contract MockMetaVifi {
     /// @dev An `A_U -> psi_U` reclassification, which is what canon's R-2 makes the fees. It is a
     /// MOVE and not a mint: `N` falls by exactly what the purse gains, so holders pay the fee
     /// through the price rather than through dilution.
-    function accrueManagerFee(uint256 amount) external {
-        require(amount <= this.deployableFloat(), "MockMetaVifi: fee exceeds unreserved float");
-        aU -= amount;
-        purse += amount;
+    /// @dev Ceiling-shaped like the real one: books what the unreserved float covers.
+    function accrueManagerFee(uint256 amount) external returns (uint256 booked) {
+        uint256 free = this.deployableFloat();
+        booked = amount < free ? amount : free;
+        aU -= booked;
+        purse += booked;
     }
 
     uint256 public unbookedLoss;
@@ -105,6 +107,13 @@ contract MockMetaVifi {
 
     function releaseFloat(uint256 amount) external {
         aResU -= amount;
+    }
+
+    /// @notice Commit float to a currency's hub, as `MetaVifi.pushToHub` does: `A_U` falls and the
+    /// marked book rises by the same amount, so `nav()` does not move but the free float shrinks.
+    function pushToBook(uint256 amount) external {
+        aU -= amount;
+        bookValue += amount;
     }
 
     function setUnbookedLoss(uint256 amount) external {

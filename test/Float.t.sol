@@ -234,18 +234,21 @@ contract FloatReservationTest is ForkFixture {
     }
 
     /// @dev `accrueManagerFee` is `onlyVault` but is NOT the collection, so a fee queues behind
-    /// committed cash like every other non-collection consumer.
+    /// committed cash like every other non-collection consumer. Ceiling-shaped (#231 review): it
+    /// books what the unreserved float covers and returns it, and the vault keeps the rest pending.
     function test_managerFee_cannotBePaidOutOfCommittedCash() public {
         vm.prank(lp);
         metaVifi.reserveFloat(900e6);
 
         vm.prank(lp);
-        vm.expectRevert(abi.encodeWithSelector(MetaVifi.FeeExceedsFloat.selector, uint256(200e6), uint256(100e6)));
-        metaVifi.accrueManagerFee(200e6);
+        uint256 booked = metaVifi.accrueManagerFee(200e6);
+
+        assertEq(booked, 100e6, "only the unreserved slice was booked");
+        assertEq(metaVifi.tU(), 100e6, "the purse took exactly that");
+        assertEq(metaVifi.aU(), metaVifi.aResU(), "and the reservation is untouched");
 
         vm.prank(lp);
-        metaVifi.accrueManagerFee(100e6);
-        assertEq(metaVifi.tU(), 100e6, "the unreserved slice still pays");
+        assertEq(metaVifi.accrueManagerFee(1), 0, "with no free float, nothing books and nothing reverts");
     }
 
     function testFuzz_unreservedFloat_neverExceedsTheFloat(uint256 ceiling) public {

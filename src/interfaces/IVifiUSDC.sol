@@ -197,6 +197,15 @@ interface IVifiUSDC {
     function liveNav() external view returns (uint256);
 
     /**
+     * @notice Fees charged but not yet booked into `MetaVifi`'s manager purse.
+     * @dev    Every fee (entry, exit, management, performance) queues here and books once the
+     *         settlement epoch is funded, as much as the unreserved float covers. A fee therefore
+     *         ranks behind the redeemers and never reverts a strike. `liveNav()` nets it.
+     * @return assets USDC-6 owed to the manager and waiting for free float.
+     */
+    function pendingManagerFees() external view returns (uint256 assets);
+
+    /**
      * @notice Deposit gross USDC and mint shares at live NAV, after the entry fee.
      * @dev    NAV includes live pool marks that user trades can change. Shares round down. The Deposit event records gross assets.
      * @param  assets Gross payment, in raw USDC units.
