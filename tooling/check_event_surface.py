@@ -7,7 +7,6 @@ import re
 REPO_ROOT = Path(__file__).resolve().parents[1]
 SRC_ROOT = REPO_ROOT / "src"
 ALLOWED_EVENT_SURFACES = {
-    Path("src/interfaces/IViFiCore.sol"),
     Path("src/interfaces/IVifiUSDC.sol"),
     # This POC's core is `MetaVifi`, not `ViFiCore`, so its one admitted surface is named for
     # the contract it actually describes. The rule is unchanged: one declaration site under

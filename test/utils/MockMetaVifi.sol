@@ -4,12 +4,9 @@ pragma solidity 0.8.30;
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {SafeERC20} from "@openzeppelin/contracts/token/ERC20/utils/SafeERC20.sol";
 
-/// @notice `MetaVifi`, as `vifiUSDC` sees it: five selectors and a float.
-/// @dev IT IS THE WHOLE FAR SIDE OF THE BOUNDARY, which is the point. `vifiUSDC` reaches `MetaVifi`
-/// through `nav`, `pausedUntil`, `maxDraw`, `putFloat`, `drawFloat` and `accrueManagerFee` and
-/// nothing else, so a stand-in implementing exactly those is not an approximation of `MetaVifi` --
-/// it is a complete one, for every question the vault can ask. The real MetaVifi's own guarantees
-/// (the caller gate, reconciliation, the I1-I7 post-hook) live in its suite.
+/// @notice `MetaVifi`, as `vifiUSDC` sees it: the float interface and a float.
+/// @dev It implements the complete float interface, including live backing and reservation
+/// release. First-party core access controls and custody checks are tested separately.
 /// @dev THE MARK INJECTOR IS THE REASON THIS IS NOT JUST A LEDGER. NAV in production moves
 /// through two channels that no vault action triggers -- dealer P&L and the signed collateral
 /// mark -- and the vault's invariants are all claims about what happens WHILE that number moves
@@ -60,15 +57,16 @@ contract MockMetaVifi {
     /// the dollars sit in a venue nobody has unwound yet, and that is exactly the state a short
     /// epoch is in.
     function reserveFloat(uint256 ceiling) external returns (uint256 reserved) {
-        uint256 free = aU - aResU;
-        if (capActive && deliverableCap < free) free = deliverableCap;
+        uint256 capacity = maxDraw();
+        uint256 free = capacity > aResU ? capacity - aResU : 0;
         reserved = ceiling < free ? ceiling : free;
         aResU += reserved;
     }
 
     /// @notice What a non-vault consumer may take: the unreserved float.
     function deployableFloat() external view returns (uint256) {
-        return aU - aResU;
+        uint256 capacity = maxDraw();
+        return capacity > aResU ? capacity - aResU : 0;
     }
 
     function putFloat(uint256 amount) external {
@@ -77,7 +75,7 @@ contract MockMetaVifi {
     }
 
     function drawFloat(uint256 amount) external {
-        require(amount <= aU, "MockMetaVifi: draw exceeds float");
+        require(amount <= maxDraw(), "MockMetaVifi: draw exceeds float");
         aU -= amount;
         // The one consumer that may reach into the reserve, because the reserve is for it.
         uint256 release = amount < aResU ? amount : aResU;
@@ -89,9 +87,33 @@ contract MockMetaVifi {
     /// MOVE and not a mint: `N` falls by exactly what the purse gains, so holders pay the fee
     /// through the price rather than through dilution.
     function accrueManagerFee(uint256 amount) external {
-        require(amount <= aU - aResU, "MockMetaVifi: fee exceeds unreserved float");
+        require(amount <= this.deployableFloat(), "MockMetaVifi: fee exceeds unreserved float");
         aU -= amount;
         purse += amount;
+    }
+
+    uint256 public unbookedLoss;
+
+    function maxDraw() public view returns (uint256) {
+        uint256 capacity = aU > unbookedLoss ? aU - unbookedLoss : 0;
+        return capActive && deliverableCap < capacity ? deliverableCap : capacity;
+    }
+
+    function vaultLiquidity() external view returns (uint256 reserved, uint256 backing, bool lossMarked) {
+        return (aResU, maxDraw() < aResU ? maxDraw() : aResU, unbookedLoss == 0);
+    }
+
+    function releaseFloat(uint256 amount) external {
+        aResU -= amount;
+    }
+
+    function setUnbookedLoss(uint256 amount) external {
+        unbookedLoss = amount;
+    }
+
+    function markLoss() external {
+        aU = unbookedLoss > aU ? 0 : aU - unbookedLoss;
+        unbookedLoss = 0;
     }
 
     /*····································· test hooks ··································*/

@@ -568,3 +568,56 @@ Filed 2026-09-20, one per vertical, with the dependency graph wired as GitHub `b
 
 #201 and #202 are the two that OPEN-14 gates; both say so in their **Out of scope**. Everything
 else is blocked only on core-side work that already has a ticket.
+
+## PR #204 review corrections (7 October 2026)
+
+The [review](https://github.com/ViFiLabs/protocol/pull/204#pullrequestreview-5362500147)
+identified claim, loss, mint, and fee defects. These rules replace the affected
+implementation details above.
+
+- A fulfilled request with no possible remaining raw USDC payment does not block
+  a later request. Both cursor paths skip it. `clearDust(controller)` can discharge
+  up to 32 such entries without a positive claim. An unfunded request that can pay
+  after more funding stays in the queue.
+- `paid` records cumulative **nominal reservations**. `aResU` records their remaining
+  nominal amount. Loss does not erase this debt or change `pE`. The core exposes
+  their current backing through `vaultLiquidity()`. If `backing < reserved`, all
+  collection is suspended. This is a deliberate limit: partial draws against an
+  impaired shared reserve could favor the first caller. Collection resumes when
+  the existing reserve is fully backed. No claim is written down.
+- Free float is `max(0, maxDraw() - aResU)`. Funding and non-vault consumers cannot
+  use an unbooked custody loss or cash promised to existing claimants. A loss can
+  temporarily leave the nominal promise above the float ledger; getters return
+  zero free float, and the vault reports zero payable claims. `epochAt().paid`
+  alone is not a current payment promise. Read the claim limits instead.
+- Fulfilment requires a zero custody impairment residual before fees, burn, and
+  price fixation. Apply the loss mark through the keeper first. This check does
+  not reject a same-block pool trade and does not restore the dropped observation
+  gate. Pool mark influence and the permissionless choice of strike time remain.
+- Epoch-level counters track discharged shares and delivered assets. When all
+  requested shares are discharged, the remaining obligation is removed and its
+  funded residue is released without a token transfer. The residue remains with
+  the protocol; no final caller receives an extra payout.
+- `mint` accrues time fees before pricing and mints the exact requested shares.
+  Asset conversion rounds up at the final raw-USDC boundary. The gross payment
+  includes the floor-based entry fee. `Deposit` records the gross payment.
+- Performance-fee activation uses the greater of the existing peak and the current
+  price. The mark never decreases. A higher entry price after zero supply raises
+  the mark before settlement, so new principal cannot become a fee-bearing gain.
+- All four ERC-4626 maximum views return zero during a global pause. Deposit and
+  mint maximums also return zero when more than 32 epoch openings remain.
+- Each `rollOpenEpoch()` call opens at most 32 windows. Repeat this permissionless
+  call to clear a long backlog. Entry points refuse an incomplete backlog so a
+  request cannot join an expired window. Existing deadlines and fixed cadence stay
+  intact. Settlement still processes one epoch per call.
+
+The vault uses the lifecycle order required by `AGENTS.md`. The layout check covers
+`VifiUSDC` and its storage base by default; other files can be supplied explicitly.
+Existing storage fields retain their slots. New claim counters are appended.
+Public `ViFiLens.bufferFloor()` remains as a deprecated alias for
+`floatBufferFloor()`.
+
+`make fund-float LP_VAULT=...` checks the **committed** broadcast record, RPC chain,
+core binding, asset, and contract code before approval or deposit. A record of the
+old float strategy is refused. `STRATEGY` and `check-strategy` remain deprecated
+aliases. No new deployment is performed by these review fixes.

@@ -46,11 +46,19 @@ contract ViFiLens is ViFiLensStorage, IViFiLens {
         return i_core.aU();
     }
 
+    /// @inheritdoc IViFiLens
     function unreservedFloat() external view returns (uint256) {
-        return i_core.aU() - i_core.aResU();
+        uint256 payableFloat = i_core.maxDraw();
+        return payableFloat > i_core.aResU() ? payableFloat - i_core.aResU() : 0;
     }
 
+    /// @inheritdoc IViFiLens
     function bufferFloor() external view returns (uint256) {
+        return floatBufferFloor();
+    }
+
+    /// @inheritdoc IViFiLens
+    function floatBufferFloor() public view returns (uint256) {
         return i_core.navL() / BUFFER_FLOOR_DIVISOR;
     }
 

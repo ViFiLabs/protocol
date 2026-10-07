@@ -38,9 +38,31 @@ import {MetaVifi} from "src/MetaVifi.sol";
 ///   call them without restating the formula.
 /// - `rr`, `pR`, `rho`, `dMark`: derived ratios the core already publishes. A later lens pass
 ///   can add them; `rho` needs a PoolManager `slot0` read this lens does not make today.
-/// - `maxDraw`: not a separate quantity. It returns `aU` under a second selector, and the lens
-///   already publishes `aU` as `float()`.
+/// - `maxDraw`: the core's live custody bound for vault collection. It can be less than
+///   the booked `aU` that the lens publishes as `float()`.
 interface IViFiLens {
+    /**
+     * @notice Read unreserved payable float, in raw USDC units.
+     * @dev    Deducts live custody loss and nominal reservations. Zero while their backing
+     *         is short. A donation changes custody slack without changing the float ledger.
+     * @return assets Raw USDC available to non-vault consumers.
+     */
+    function unreservedFloat() external view returns (uint256 assets);
+
+    /**
+     * @notice DEPRECATED: use floatBufferFloor instead.
+     * @return assets Minimum deployment buffer, in raw USDC units.
+     */
+    function bufferFloor() external view returns (uint256 assets);
+
+    /**
+     * @notice Read the minimum float held back from deployment, in raw USDC units.
+     * @dev    One percent of booked NAV. Live pool trades can change this value.
+     *         This is a deployment limit, not a settlement price or a redemption limit.
+     * @return assets Minimum deployment buffer, in raw USDC units.
+     */
+    function floatBufferFloor() external view returns (uint256 assets);
+
     /**
      * @notice The core this lens decodes.
      * @return core_ The immutable core binding.
@@ -57,26 +79,10 @@ interface IViFiLens {
      * @notice A_U, the singleton allocatable USDC float.
      * @dev Live booked value, USDC 6 dp; excludes AYC positions and every
      * per-currency bucket. Not a custody read: donations do not move it.
-     * Equals `MetaVifi.maxDraw()`, the core's own ceiling for a withdrawal.
+     * The live custody ceiling can be lower after an unbooked loss.
      * @return aU The float. // USDC 6 dp
      */
     function float() external view returns (uint256 aU);
-
-    /**
-     * @notice A_U - A^res_U: the float a non-vault consumer may take, USDC 6 dp.
-     * @dev MetaVifi's own bound for fee accruals, friction and fresh reservations. The reserved
-     * slice is committed to fulfilled vifiUSDC redemptions and is excluded.
-     * @return free The unreserved float. // USDC 6 dp
-     */
-    function unreservedFloat() external view returns (uint256 free);
-
-    /**
-     * @notice The hardcoded buffer floor: 1% of `navL()`, USDC 6 dp (OQ-4).
-     * @dev Reads `navL()`, so it moves with the vpAMM marks (#178). A backstop on
-     * deployments, not a solvency check.
-     * @return floor The floor. // USDC 6 dp
-     */
-    function bufferFloor() external view returns (uint256 floor);
 
     /**
      * @notice The six raw per-currency books in one call: `S_U`, `H_U`, `Q_U`, `B_U`, `Z_F`, `Z_R`.

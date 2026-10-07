@@ -688,7 +688,7 @@ library Deploy {
     }
 
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
-    /*                Float strategy ( vifiUSDC )                 */
+    /*                Share vault ( vifiUSDC )                 */
     /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
 
     /// @notice `vifiUSDC`, the LP-facing ERC-7540 share vault. An LP deposits into the address
@@ -708,7 +708,7 @@ library Deploy {
         return new VifiUSDC(address(meta), address(meta.usdc()), cooldown, epochLength);
     }
 
-    /// @notice Binds the float strategy to the core, one-shot and permanently.
+    /// @notice Binds the vifiUSDC vault to the core, one-shot and permanently.
     /// @dev A SEPARATE FUNCTION FROM `vault` FOR THE SAME REASON `bindFactory` IS
     /// SEPARATE FROM `factory`: it is a second transaction, and one that must be in the same
     /// broadcast. `setVault` is Admin-gated, so a deploy that ends before it runs

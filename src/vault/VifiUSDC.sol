@@ -6,6 +6,8 @@ import {ERC4626} from "@openzeppelin/contracts/token/ERC20/extensions/ERC4626.so
 import {ERC20Permit} from "@openzeppelin/contracts/token/ERC20/extensions/ERC20Permit.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {SafeERC20} from "@openzeppelin/contracts/token/ERC20/utils/SafeERC20.sol";
+import {ReentrancyGuardTransient} from "@openzeppelin/contracts/utils/ReentrancyGuardTransient.sol";
+import {Errors} from "src/utils/Errors.sol";
 import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
 import {IERC165} from "@openzeppelin/contracts/utils/introspection/IERC165.sol";
 import {IERC4626} from "@openzeppelin/contracts/interfaces/IERC4626.sol";
@@ -53,6 +55,23 @@ interface IMetaVifiFloat {
     /// @dev Books a fee as an `A_U -> psi_U` reclassification. Never called while every fee is
     /// zero, which is how this contract ships.
     function accrueManagerFee(uint256 amount) external;
+
+    /**
+     * @notice Release a reservation when an epoch discharges claim dust. Only the bound vault may call.
+     * @dev    No token moves. The amount cannot exceed the total reservation.
+     * @param  amount Reservation to release, in raw USDC units.
+     */
+    function releaseFloat(uint256 amount) external;
+
+    /**
+     * @notice Read the shared reservation and its current backing.
+     * @dev    Backing uses live custody values from external venues. It can change between calls.
+     *         A loss changes payment capacity, not the fixed obligation. This is not a settlement price.
+     * @return reserved   Nominal reservations, in raw USDC units.
+     * @return backing    Live payable backing, in raw USDC units, at most reserved.
+     * @return lossMarked True if there is no unbooked custody gap.
+     */
+    function vaultLiquidity() external view returns (uint256 reserved, uint256 backing, bool lossMarked);
 }
 
 /// @notice `vifiUSDC`: the assetless ERC-7540 share ledger over `MetaVifi`'s float.
@@ -86,17 +105,60 @@ interface IMetaVifiFloat {
 /// makes the decision asymmetric rather than balanced. Adding it costs a few hundred bytes
 /// against thirteen kilobytes of margin; omitting it is permanent for this deployment, and
 /// undoing that omission means redeploying and migrating every share.
-contract VifiUSDC is ERC4626, ERC20Permit, VifiUSDCStorage, IVifiUSDC, IERC165, IERC7540Operator, IERC7540Redeem {
+/*
+ __     ___  __ _ _   _ ____  ____   ____
+ \ \   / (_)/ _(_) | | / ___||  _ \ / ___|
+  \ \ / /| | |_| | | | \___ \| | | | |
+   \ V / | |  _| | |_| |___) | |_| | |___
+    \_/  |_|_| |_|\___/|____/|____/ \____|
+*/
+contract VifiUSDC is
+    ReentrancyGuardTransient,
+    ERC4626,
+    ERC20Permit,
+    VifiUSDCStorage,
+    IVifiUSDC,
+    IERC165,
+    IERC7540Operator,
+    IERC7540Redeem
+{
     using SafeERC20 for IERC20;
 
-    constructor(address _metaVifi, address _usdc, uint64 _cooldown, uint64 _epochLength)
-        ERC20("ViFi USDC", "vifiUSDC")
-        ERC20Permit("ViFi USDC")
-        ERC4626(IERC20(_usdc))
-        VifiUSDCStorage(_metaVifi, _usdc, _cooldown, _epochLength)
-    {}
+    /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
+    /*                   Errors (existing ABI)                    */
+    /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
 
-    /*·································· access gates ···································*/
+    error NotDeployer();
+
+    error ProtocolPaused();
+
+    error NotAuthorized(address controller);
+
+    error SelfOperator();
+
+    error FeeAboveCap(uint16 given, uint16 cap);
+
+    error ZeroAssets();
+
+    error ZeroShares();
+
+    error PriceUndefined();
+
+    error FirstDepositTooSmall(uint256 given, uint256 floor);
+
+    error AlreadyFulfilled(uint64 epoch);
+
+    error EpochNotEligible(uint64 epoch, uint64 eligibleTime);
+
+    error ExceedsClaimable(uint256 requested, uint256 claimable);
+
+    error NothingToClaim();
+
+    error AsyncFlowHasNoPreview();
+
+    /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
+    /*                    Modifiers Definition                    */
+    /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
 
     /// @dev Delegates to an internal check rather than inlining the comparison, which is the
     /// house pattern for a modifier used more than once: the body is emitted once instead of at
@@ -106,19 +168,66 @@ contract VifiUSDC is ERC4626, ERC20Permit, VifiUSDCStorage, IVifiUSDC, IERC165, 
         _;
     }
 
-    function _onlyDeployer() internal view {
-        if (msg.sender != deployer) revert NotDeployer();
+    /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
+    /*                        Constructor                         */
+    /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
+
+    constructor(address _metaVifi, address _usdc, uint64 _cooldown, uint64 _epochLength)
+        ERC20("ViFi USDC", "vifiUSDC")
+        ERC20Permit("ViFi USDC")
+        ERC4626(IERC20(_usdc))
+        VifiUSDCStorage(_metaVifi, _usdc, _cooldown, _epochLength)
+    {}
+
+    /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
+    /*                     External functions                     */
+    /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
+
+    /// @inheritdoc IVifiUSDC
+    function setEpochTiming(uint64 _cooldown, uint64 _epochLength) external onlyDeployer nonReentrant {
+        _checkEpochTiming(_cooldown, _epochLength);
+        // Roll first, so the change takes effect from the NEXT epoch to open rather than
+        // retroactively. An epoch already open keeps the deadlines it was opened with, which is
+        // what stops a retiming from moving a cutoff someone has already committed against.
+        _rollCurrentEpoch();
+        cooldown = _cooldown;
+        epochLength = _epochLength;
+        emit EpochTimingSet(_cooldown, _epochLength);
     }
 
-    /// @dev EVERY MUTATING ENTRY READS THE FLAG DIRECTLY, exits included and deliberately so
-    /// (INV14). Reading it at each entry rather than caching it is what makes the completeness
-    /// claim checkable: there is no path that inherited a stale answer. That exits freeze under a
-    /// pause is a real cost to disclose, and the auto-expiry core-side is its counterweight.
-    function _requireNotPaused() internal view {
-        if (block.timestamp < IMetaVifiFloat(metaVifi).pausedUntil()) revert ProtocolPaused();
+    /// @inheritdoc IVifiUSDC
+    function setFees(uint16 _entryFeeBps, uint16 _exitFeeBps, uint16 _mgmtFeeBps, uint16 _perfFeeBps)
+        external
+        onlyDeployer
+        nonReentrant
+    {
+        if (_entryFeeBps > MAX_ENTRY_FEE_BPS) revert FeeAboveCap(_entryFeeBps, MAX_ENTRY_FEE_BPS);
+        if (_exitFeeBps > MAX_EXIT_FEE_BPS) revert FeeAboveCap(_exitFeeBps, MAX_EXIT_FEE_BPS);
+        if (_mgmtFeeBps > MAX_MGMT_FEE_BPS) revert FeeAboveCap(_mgmtFeeBps, MAX_MGMT_FEE_BPS);
+        if (_perfFeeBps > MAX_PERF_FEE_BPS) revert FeeAboveCap(_perfFeeBps, MAX_PERF_FEE_BPS);
+
+        // Settle what the OLD rates earned before the new ones take effect, or a raise would bill
+        // the elapsed stretch at a rate that was not in force for it.
+        _accrueTimeFees();
+
+        if (perfFeeBps == 0 && _perfFeeBps != 0) {
+            uint256 baseline = sharePrice();
+            if (baseline > highWaterMark) highWaterMark = baseline;
+        }
+        entryFeeBps = _entryFeeBps;
+        exitFeeBps = _exitFeeBps;
+        mgmtFeeBps = _mgmtFeeBps;
+        perfFeeBps = _perfFeeBps;
+        emit FeesSet(_entryFeeBps, _exitFeeBps, _mgmtFeeBps, _perfFeeBps);
     }
 
-    /*································ the epoch machine ································*/
+    /// @inheritdoc IERC7540Operator
+    function setOperator(address operator, bool approved) external override returns (bool) {
+        if (operator == msg.sender) revert SelfOperator();
+        operators[msg.sender][operator] = approved;
+        emit OperatorSet(msg.sender, operator, approved);
+        return true;
+    }
 
     /// @inheritdoc IVifiUSDC
     function rollOpenEpoch() public returns (uint64) {
@@ -129,7 +238,7 @@ contract VifiUSDC is ERC4626, ERC20Permit, VifiUSDCStorage, IVifiUSDC, IERC165, 
         // `>=` rather than `>`: a request landing exactly ON the cutoff belongs to the next
         // batch. The window is half-open, so the instant that closes one opens the next and no
         // timestamp belongs to both.
-        while (block.timestamp >= epochs[index].cutoffTime) {
+        for (uint256 count = 0; count < MAX_EPOCH_ROLL && block.timestamp >= epochs[index].cutoffTime; count++) {
             uint64 previousCutoff = epochs[index].cutoffTime;
             index += 1;
             // FIXED CADENCE, measured from the previous cutoff and never from `block.timestamp`.
@@ -148,54 +257,184 @@ contract VifiUSDC is ERC4626, ERC20Permit, VifiUSDCStorage, IVifiUSDC, IERC165, 
         return index;
     }
 
-    /*·································· configuration ··································*/
-
     /// @inheritdoc IVifiUSDC
-    function setEpochTiming(uint64 _cooldown, uint64 _epochLength) external onlyDeployer {
-        _checkEpochTiming(_cooldown, _epochLength);
-        // Roll first, so the change takes effect from the NEXT epoch to open rather than
-        // retroactively. An epoch already open keeps the deadlines it was opened with, which is
-        // what stops a retiming from moving a cutoff someone has already committed against.
-        rollOpenEpoch();
-        cooldown = _cooldown;
-        epochLength = _epochLength;
-        emit EpochTimingSet(_cooldown, _epochLength);
+    function deposit(uint256 assets, address receiver)
+        public
+        override(ERC4626, IVifiUSDC)
+        nonReentrant
+        returns (uint256 shares)
+    {
+        _prepareDeposit();
+        _checkDeposit(assets);
+        uint256 fee = Math.mulDiv(assets, entryFeeBps, BPS);
+        shares = _convertToShares(assets - fee, Math.Rounding.Floor);
+        if (shares == 0) revert ZeroShares();
+        _settleDeposit(assets, fee, shares, receiver);
     }
 
     /// @inheritdoc IVifiUSDC
-    function setFees(uint16 _entryFeeBps, uint16 _exitFeeBps, uint16 _mgmtFeeBps, uint16 _perfFeeBps)
-        external
-        onlyDeployer
+    function mint(uint256 shares, address receiver)
+        public
+        override(ERC4626, IVifiUSDC)
+        nonReentrant
+        returns (uint256 assets)
     {
-        if (_entryFeeBps > MAX_ENTRY_FEE_BPS) revert FeeAboveCap(_entryFeeBps, MAX_ENTRY_FEE_BPS);
-        if (_exitFeeBps > MAX_EXIT_FEE_BPS) revert FeeAboveCap(_exitFeeBps, MAX_EXIT_FEE_BPS);
-        if (_mgmtFeeBps > MAX_MGMT_FEE_BPS) revert FeeAboveCap(_mgmtFeeBps, MAX_MGMT_FEE_BPS);
-        if (_perfFeeBps > MAX_PERF_FEE_BPS) revert FeeAboveCap(_perfFeeBps, MAX_PERF_FEE_BPS);
+        _prepareDeposit();
+        if (shares == 0) revert ZeroShares();
+        assets = previewMint(shares);
+        _checkDeposit(assets);
+        _settleDeposit(assets, Math.mulDiv(assets, entryFeeBps, BPS), shares, receiver);
+    }
 
-        // Settle what the OLD rates earned before the new ones take effect, or a raise would bill
-        // the elapsed stretch at a rate that was not in force for it.
+    /// @inheritdoc IERC7540Redeem
+    function requestRedeem(uint256 shares, address controller, address owner)
+        external
+        override
+        nonReentrant
+        returns (uint256 requestId)
+    {
+        _requireNotPaused();
+        if (shares == 0) revert ZeroShares();
+        if (owner != msg.sender && !operators[owner][msg.sender]) revert NotAuthorized(owner);
+
+        uint64 epoch = _rollCurrentEpoch();
+        _transfer(owner, address(this), shares);
+
+        if (!epochQueued[epoch][controller]) {
+            epochQueued[epoch][controller] = true;
+            controllerEpochs[controller].push(epoch);
+        }
+        requested[epoch][controller] += shares;
+        epochs[epoch].sharesRequested += shares;
+
+        emit RedeemRequest(controller, owner, epoch, msg.sender, shares);
+        return epoch;
+    }
+
+    /// @inheritdoc IVifiUSDC
+    function fulfillEpoch() external nonReentrant {
+        _requireNotPaused();
+        _rollCurrentEpoch();
+
+        uint64 epoch = settlementEpoch;
+        Epoch storage current = epochs[epoch];
+        if (current.fulfilled) revert AlreadyFulfilled(epoch);
+        if (block.timestamp < current.eligibleTime) revert EpochNotEligible(epoch, current.eligibleTime);
+
+        (,, bool lossMarked) = IMetaVifiFloat(i_metaVifi).vaultLiquidity();
+        if (!lossMarked) revert Errors.Vault__LossNotMarked();
         _accrueTimeFees();
 
-        entryFeeBps = _entryFeeBps;
-        exitFeeBps = _exitFeeBps;
-        mgmtFeeBps = _mgmtFeeBps;
-        perfFeeBps = _perfFeeBps;
-        emit FeesSet(_entryFeeBps, _exitFeeBps, _mgmtFeeBps, _perfFeeBps);
+        uint256 batch = current.sharesRequested;
+        uint256 supply = totalSupply();
+
+        // PRICED BEFORE THE BURN, because canon's `p_E = N(t_f)/s(t_f)` counts the escrowed
+        // shares: they are still outstanding at the instant the price is struck, which is the
+        // arithmetic behind Proposition 10's invariance.
+        //
+        // AND AGAINST THE NETTED NAV, not the gross one. The spec's section 7.4 annotates this
+        // line "strict serialization means outstandingObligation is zero here, so gross nav is
+        // the right numerator", and that is not so: `settlementEpoch` advances when an epoch is
+        // fully FUNDED, while `outstandingObligation` clears only as claimants actually collect,
+        // so a prior epoch's undelivered cash is routinely still owed here. Section 5's rule --
+        // every share-ratio read uses `N_live` -- is the one that holds, and it is also what
+        // makes Proposition 10 come out: with `p = N_live/s`, burning `R` and netting `R*p`
+        // leaves `(N_live - R*p)/(s - R) = p` exactly. Gross would over-price this batch by the
+        // unclaimed remainder of the last one.
+        uint256 price = Math.mulDiv(liveNav() + _virtualAssets(), 1e18, supply + 10 ** _decimalsOffset());
+
+        uint256 grossObligations = Math.mulDiv(batch, price, SHARE_PRICE_TO_USDC);
+        uint256 fee = Math.mulDiv(grossObligations, exitFeeBps, BPS);
+
+        current.pE = price;
+        current.obligation = grossObligations - fee;
+        current.fulfilled = true;
+        outstandingObligation += current.obligation;
+
+        if (batch != 0) _burn(address(this), batch);
+
+        emit EpochFulfilled(epoch, price, batch, current.obligation);
+
+        if (fee != 0) IMetaVifiFloat(i_metaVifi).accrueManagerFee(fee);
+
+        _fund(epoch);
     }
 
-    /*································ ERC-7540 operators ································*/
-
-    /// @notice Grant or revoke `operator`'s authority over the caller's requests and claims.
-    function setOperator(address operator, bool approved) external override returns (bool) {
-        if (operator == msg.sender) revert SelfOperator();
-        operators[msg.sender][operator] = approved;
-        emit OperatorSet(msg.sender, operator, approved);
-        return true;
+    /// @inheritdoc IVifiUSDC
+    function fund() external nonReentrant returns (uint256) {
+        _requireNotPaused();
+        return _fund(settlementEpoch);
     }
 
-    /// @notice Whether `operator` may act for `controller`.
-    function isOperator(address controller, address operator) external view override returns (bool) {
-        return operators[controller][operator];
+    /// @inheritdoc IVifiUSDC
+    function clearDust(address controller) external nonReentrant {
+        uint64[] storage list = controllerEpochs[controller];
+        uint256 index = claimHead[controller];
+        for (uint256 count = 0; count < MAX_EPOCH_ROLL && index < list.length; count++) {
+            if (_hasPayableRequest(list[index], controller)) break;
+            _dischargeDust(list[index], controller);
+            index++;
+        }
+        claimHead[controller] = index;
+    }
+
+    /// @inheritdoc IVifiUSDC
+    function redeem(uint256 shares, address receiver, address controller)
+        public
+        override(ERC4626, IVifiUSDC)
+        nonReentrant
+        returns (uint256 assets)
+    {
+        _requireNotPaused();
+        _authorized(controller);
+
+        uint64 epoch = _headEpoch(controller);
+        uint256 available = _claimable(epoch, controller);
+        if (shares > available) revert ExceedsClaimable(shares, available);
+
+        assets = _settlementAssets(epoch, shares);
+        _deliver(epoch, controller, receiver, shares, assets);
+    }
+
+    /// @inheritdoc IVifiUSDC
+    function withdraw(uint256 assets, address receiver, address controller)
+        public
+        override(ERC4626, IVifiUSDC)
+        nonReentrant
+        returns (uint256 shares)
+    {
+        _requireNotPaused();
+        _authorized(controller);
+
+        uint64 epoch = _headEpoch(controller);
+
+        // An unfulfilled head request has no obligation yet. Refuse before division.
+        uint256 obligation = epochs[epoch].obligation;
+        if (obligation == 0) revert ExceedsClaimable(assets, 0);
+
+        // Rounded UP: the claimant gives up the extra share-dust rather than the epoch paying out
+        // more than its funded share. This is the discharge side of the rounding, and it points
+        // the opposite way to the payout side on purpose.
+        shares = Math.mulDiv(assets, epochs[epoch].sharesRequested, obligation, Math.Rounding.Ceil);
+
+        uint256 available = _claimable(epoch, controller);
+        if (shares > available) revert ExceedsClaimable(shares, available);
+
+        _deliver(epoch, controller, receiver, shares, assets);
+    }
+
+    /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
+    /*                      Internal helpers                      */
+    /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
+
+    function _onlyDeployer() internal view {
+        if (msg.sender != i_deployer) revert NotDeployer();
+    }
+
+    /// @dev Deposit, request, fulfilment, funding, and collection read the current deadline.
+    /// Collection also stops during a global pause. The core sets the automatic expiry.
+    function _requireNotPaused() internal view {
+        if (block.timestamp < IMetaVifiFloat(i_metaVifi).pausedUntil()) revert ProtocolPaused();
     }
 
     /// @dev The one authorization rule behind every request and every claim: you are the
@@ -206,31 +445,6 @@ contract VifiUSDC is ERC4626, ERC20Permit, VifiUSDCStorage, IVifiUSDC, IERC165, 
         if (msg.sender != controller && !operators[controller][msg.sender]) revert NotAuthorized(controller);
     }
 
-    /*····································· pricing ·····································*/
-
-    /// @inheritdoc IVifiUSDC
-    function liveNav() public view returns (uint256) {
-        uint256 booked = IMetaVifiFloat(metaVifi).nav();
-        uint256 senior = outstandingObligation * USDC_TO_WAD; // widening is exact
-        // SATURATES RATHER THAN REVERTING, and the distinction matters more than it looks. An
-        // obligation is struck once, at one moment's price, while `nav()` keeps moving
-        // underneath it -- so `nav()` can fall below it with no write-down anywhere. An
-        // unclamped subtraction would take down `totalAssets`, both conversions and the deposit
-        // gate at once, which reports nothing and hides the state. At the floor the remaining
-        // holders' equity genuinely is zero: the queue is owed more than the Vault claim holds.
-        return booked > senior ? booked - senior : 0;
-    }
-
-    /// @inheritdoc IVifiUSDC
-    /// @dev Computed in WAD directly rather than as `_convertToAssets(1 share)`, which would
-    /// floor to 6 dp and then widen back -- throwing away twelve digits of a number nothing
-    /// settles against and everything reads.
-    function sharePrice() public view returns (uint256) {
-        return Math.mulDiv(liveNav() + _virtualAssets(), 1e18, totalSupply() + 10 ** _decimalsOffset());
-    }
-
-    /*······································· fees ······································*/
-
     /// @dev The two time-based fees, settled lazily on touch. Both are `A_U -> psi_U`
     /// reclassifications (canon's R-2), so `N` falls with `A_U` and the holders pay them by
     /// price rather than by dilution -- no share is ever minted to a manager here.
@@ -240,7 +454,7 @@ contract VifiUSDC is ERC4626, ERC20Permit, VifiUSDCStorage, IVifiUSDC, IERC165, 
     /// of a fee that was earned on someone else's capital.
     /// @dev THE HIGH-WATER MARK IS TAKEN PRE-FEE AND NEVER RESET (canon's Remark 9). Pre-fee is
     /// marginally the conservative side -- the next gain must clear the peak the fee was charged
-    /// at, not the price left behind after charging it -- and never resetting is what stops a
+    /// at, not the price left behind after charging it -- and retaining it across drawdowns stops a
     /// drawdown and recovery from being billed twice as a gain.
     function _accrueTimeFees() internal {
         uint64 last = lastFeeAccrual;
@@ -271,20 +485,7 @@ contract VifiUSDC is ERC4626, ERC20Permit, VifiUSDCStorage, IVifiUSDC, IERC165, 
         // `A_U`, the same float redemptions draw from, so this also rounds in the direction that
         // keeps the backing behind the senior claims intact.
         uint256 owedAssets = owed / USDC_TO_WAD;
-        if (owedAssets != 0) IMetaVifiFloat(metaVifi).accrueManagerFee(owedAssets);
-    }
-
-    /// @dev The virtual offset of the OZ inflation mitigation. The donation half of the classic
-    /// ERC-4626 attack is already dead here -- `nav()` reads MetaVifi's booked ledgers and not a
-    /// token balance, so sending USDC to either contract moves nothing (INV9) -- but the
-    /// share-side rounding on a tiny supply is a separate problem, and this is what closes it.
-    /// @notice 18, being the 6-decimal asset plus the 12-decimal offset.
-    /// @dev THE OVERRIDE IS A LINEARIZATION REQUIREMENT, NOT A BEHAVIOUR CHANGE. Adding
-    /// `ERC20Permit` gives this contract a second inheritance path to `ERC20`, so solc can no
-    /// longer pick `ERC4626`'s answer on its own and demands the choice be stated. The answer is
-    /// `ERC4626`'s, unchanged.
-    function decimals() public view override(ERC4626, ERC20) returns (uint8) {
-        return ERC4626.decimals();
+        if (owedAssets != 0) IMetaVifiFloat(i_metaVifi).accrueManagerFee(owedAssets);
     }
 
     /// @dev Twelve, so `decimals()` answers 18 over a 6-dp asset and the virtual share side is
@@ -323,167 +524,9 @@ contract VifiUSDC is ERC4626, ERC20Permit, VifiUSDCStorage, IVifiUSDC, IERC165, 
     /// @dev Assets from shares at the same ratio, returning USDC-6.
     /// @dev The inverse, in the same domain and with the same pair.
     function _convertToAssets(uint256 shares, Math.Rounding rounding) internal view override returns (uint256) {
-        return Math.mulDiv(shares, liveNav() + _virtualAssets(), totalSupply() + 10 ** _decimalsOffset(), rounding)
-            / USDC_TO_WAD;
-    }
-
-    /*···································· deposit leg ··································*/
-
-    /// @notice Mint shares for `assets` USDC at the live price.
-    /// @dev PRICE-INVARIANT (canon's Proposition 10): this moves `p` only by the rounding, and
-    /// the rounding goes the holders' way. That is the whole reason the deposit leg can be
-    /// synchronous while the redemption leg cannot -- an inflow dilutes nobody, so it needs no
-    /// batching, no cooldown and no sourcing.
-    /// @dev THE ASSETS KEEP LANDING IN `A_U` THROUGHOUT AN EPOCH'S COOLDOWN, which is what makes
-    /// Tier-0 netting work: stakes fund unstakes, and only the NET shortfall ever walks the
-    /// sourcing ladder.
-    /// @dev IT PRICES AT THE LIVE `N` WITH NO CLEAN-MARK GATE, and never falls back to a request.
-    /// Ruled 2026-09-27. A gate on user-routed marks sent most deposits async on an active chain.
-    /// The vpAMM hook admits only `MetaVifi`'s own swaps, so a sandwich around a deposit has to
-    /// move the mark through expansion and contraction, pays `gamma` on both legs, and pays the
-    /// entry fee here and the exit fee at fulfilment. Those fees are its price, not a gate.
-    function deposit(uint256 assets, address receiver) public override returns (uint256 shares) {
-        _requireNotPaused();
-        if (assets == 0) revert ZeroAssets();
-        rollOpenEpoch();
-
-        uint256 supply = totalSupply();
-        // A first deposit has no price to divide by, so the floor is what stops a dust seed from
-        // setting one. Afterwards a zero `N_live` means the queue is owed more than the Vault
-        // claim holds and the remaining equity genuinely is zero -- there is no honest price to
-        // mint against, and recovery is a governance matter rather than an arithmetic one.
-        if (supply == 0) {
-            if (assets < MIN_FIRST_DEPOSIT) revert FirstDepositTooSmall(assets, MIN_FIRST_DEPOSIT);
-        } else if (liveNav() == 0) {
-            revert PriceUndefined();
-        }
-
-        _accrueTimeFees();
-
-        uint256 fee = Math.mulDiv(assets, entryFeeBps, BPS);
-        uint256 net = assets - fee;
-
-        // ROUNDED DOWN, which is the vault's favour: fewer shares for the same dollars leaves the
-        // residue with the existing holders. A share that can trade below par has no safe
-        // direction to round the other way.
-        shares = _convertToShares(net, Math.Rounding.Floor);
-        if (shares == 0) revert ZeroShares();
-
-        _mint(receiver, shares);
-
-        // THE WHOLE DEPOSIT GOES TO THE FLOAT AND THE FEE IS RECLASSIFIED OUT OF IT, rather than
-        // the fee being held back here. `accrueManagerFee` is an `A_U -> psi_U` move, so the
-        // dollars have to be in `A_U` before it can move them: sending only the net would credit
-        // the purse against money that never arrived, and strand the fee in this contract in
-        // breach of INV3. Net effect is canon's deposit row exactly -- `A_U += d - f_en*d`,
-        // `psi_U += f_en*d` -- reached in two steps instead of one.
-        IERC20(usdc).safeTransferFrom(msg.sender, address(this), assets);
-        IERC20(usdc).forceApprove(metaVifi, assets);
-        IMetaVifiFloat(metaVifi).putFloat(assets);
-        if (fee != 0) IMetaVifiFloat(metaVifi).accrueManagerFee(fee);
-
-        emit Deposit(msg.sender, receiver, net, shares);
-    }
-
-    /// @notice Mint exactly `shares`, paying whatever they cost at the live price.
-    function mint(uint256 shares, address receiver) public override returns (uint256 assets) {
-        // Rounded UP: the buyer covers the residue rather than the holders subsidising it.
-        assets = _convertToAssets(shares, Math.Rounding.Ceil);
-        if (assets == 0) revert ZeroAssets();
-        // Re-entering through `deposit` keeps ONE implementation of the deposit path. The share
-        // count it computes can differ from `shares` by the rounding, and it is the authority --
-        // quoting one number and minting another is how 4626 wrappers drift from their own
-        // previews.
-        return deposit(assets, receiver) == 0 ? 0 : assets;
-    }
-
-    /*·································· redemption leg ··································*/
-
-    /// @notice Escrow `shares` into the open epoch; the claim settles at that epoch's price.
-    /// @dev IT RETURNS AN EPOCH INDEX AS THE `requestId`, which is what makes the ERC-7540
-    /// fungibility rule hold: the standard discriminates a request by `(requestId, controller)`,
-    /// and every request sharing an epoch becomes claimable at the same moment, at the same
-    /// price, at the same pro-rata rate. Two epochs need two ids because they may settle at
-    /// different times and different prices. Zero is never returned, so it stays available as the
-    /// standard's "no request" sentinel.
-    /// @dev THE SHARES MOVE TO ESCROW AND ARE NOT BURNED, and the difference is the no-haircut
-    /// rule in code. Escrowed shares stay in `totalSupply()`, so a pending redeemer keeps bearing
-    /// NAV movement exactly as a holder who stayed does, right up until the price is struck.
-    /// Burning at request would freeze their claim and hand them a stale-price exit.
-    function requestRedeem(uint256 shares, address controller, address owner)
-        external
-        override
-        returns (uint256 requestId)
-    {
-        _requireNotPaused();
-        if (shares == 0) revert ZeroShares();
-        if (owner != msg.sender && !operators[owner][msg.sender]) revert NotAuthorized(owner);
-
-        uint64 epoch = rollOpenEpoch();
-        _transfer(owner, address(this), shares);
-
-        if (!epochQueued[epoch][controller]) {
-            epochQueued[epoch][controller] = true;
-            controllerEpochs[controller].push(epoch);
-        }
-        requested[epoch][controller] += shares;
-        epochs[epoch].sharesRequested += shares;
-
-        emit RedeemRequest(controller, owner, epoch, msg.sender, shares);
-        return epoch;
-    }
-
-    /// @inheritdoc IVifiUSDC
-    function fulfillEpoch() external {
-        _requireNotPaused();
-        rollOpenEpoch();
-
-        uint64 epoch = settlementEpoch;
-        Epoch storage current = epochs[epoch];
-        if (current.fulfilled) revert AlreadyFulfilled(epoch);
-        if (block.timestamp < current.eligibleTime) revert EpochNotEligible(epoch, current.eligibleTime);
-
-        _accrueTimeFees();
-
-        uint256 batch = current.sharesRequested;
-        uint256 supply = totalSupply();
-
-        // PRICED BEFORE THE BURN, because canon's `p_E = N(t_f)/s(t_f)` counts the escrowed
-        // shares: they are still outstanding at the instant the price is struck, which is the
-        // arithmetic behind Proposition 10's invariance.
-        //
-        // AND AGAINST THE NETTED NAV, not the gross one. The spec's section 7.4 annotates this
-        // line "strict serialization means outstandingObligation is zero here, so gross nav is
-        // the right numerator", and that is not so: `settlementEpoch` advances when an epoch is
-        // fully FUNDED, while `outstandingObligation` clears only as claimants actually collect,
-        // so a prior epoch's undelivered cash is routinely still owed here. Section 5's rule --
-        // every share-ratio read uses `N_live` -- is the one that holds, and it is also what
-        // makes Proposition 10 come out: with `p = N_live/s`, burning `R` and netting `R*p`
-        // leaves `(N_live - R*p)/(s - R) = p` exactly. Gross would over-price this batch by the
-        // unclaimed remainder of the last one.
-        uint256 price = Math.mulDiv(liveNav() + _virtualAssets(), 1e18, supply + 10 ** _decimalsOffset());
-
-        uint256 gross = Math.mulDiv(batch, price, SHARE_PRICE_TO_USDC);
-        uint256 fee = Math.mulDiv(gross, exitFeeBps, BPS);
-
-        current.pE = price;
-        current.obligation = gross - fee;
-        current.fulfilled = true;
-        outstandingObligation += current.obligation;
-
-        if (batch != 0) _burn(address(this), batch);
-
-        emit EpochFulfilled(epoch, price, batch, current.obligation);
-
-        if (fee != 0) IMetaVifiFloat(metaVifi).accrueManagerFee(fee);
-
-        _fund(epoch);
-    }
-
-    /// @inheritdoc IVifiUSDC
-    function fund() external returns (uint256) {
-        _requireNotPaused();
-        return _fund(settlementEpoch);
+        uint256 wad =
+            Math.mulDiv(shares, liveNav() + _virtualAssets(), totalSupply() + 10 ** _decimalsOffset(), rounding);
+        return rounding == Math.Rounding.Ceil ? Math.ceilDiv(wad, USDC_TO_WAD) : wad / USDC_TO_WAD;
     }
 
     /// @dev The delay rule in one function. What it deliberately does NOT do is decide or trigger
@@ -506,7 +549,7 @@ contract VifiUSDC is ERC4626, ERC20Permit, VifiUSDCStorage, IVifiUSDC, IERC165, 
 
         uint256 need = current.obligation - current.paid;
         if (need != 0) {
-            assets = IMetaVifiFloat(metaVifi).reserveFloat(need);
+            assets = IMetaVifiFloat(i_metaVifi).reserveFloat(need);
             if (assets != 0) {
                 current.paid += assets;
                 emit EpochFunded(epoch, assets, current.paid);
@@ -517,46 +560,6 @@ contract VifiUSDC is ERC4626, ERC20Permit, VifiUSDCStorage, IVifiUSDC, IERC165, 
         // is FIFO across epochs and pro-rata within one, so no redeemer's price or position ever
         // depends on when they happened to call.
         if (current.paid == current.obligation && settlementEpoch == epoch) settlementEpoch = epoch + 1;
-    }
-
-    /*····································· claim leg ····································*/
-
-    /// @notice Claim up to `shares` of the caller's head epoch, delivering USDC to `receiver`.
-    function redeem(uint256 shares, address receiver, address controller) public override returns (uint256 assets) {
-        _requireNotPaused();
-        _authorized(controller);
-
-        uint64 epoch = _headEpoch(controller);
-        uint256 available = _claimable(epoch, controller);
-        if (shares > available) revert ExceedsClaimable(shares, available);
-
-        assets = _settlementAssets(epoch, shares);
-        _deliver(epoch, controller, receiver, shares, assets);
-    }
-
-    /// @notice Claim exactly `assets` USDC from the caller's head epoch.
-    function withdraw(uint256 assets, address receiver, address controller) public override returns (uint256 shares) {
-        _requireNotPaused();
-        _authorized(controller);
-
-        uint64 epoch = _headEpoch(controller);
-
-        // A ZERO OBLIGATION IS A REAL STATE, not a defensive guard, and it is the divisor here.
-        // Two paths reach it: an empty batch, and a fulfilment struck while `nav()` was zero with
-        // shares still outstanding. Both owe nothing, so any `assets` above zero is unsatisfiable
-        // and says so by name rather than panicking on the division.
-        uint256 obligation = epochs[epoch].obligation;
-        if (obligation == 0) revert ExceedsClaimable(assets, 0);
-
-        // Rounded UP: the claimant gives up the extra share-dust rather than the epoch paying out
-        // more than its funded share. This is the discharge side of the rounding, and it points
-        // the opposite way to the payout side on purpose.
-        shares = Math.mulDiv(assets, epochs[epoch].sharesRequested, obligation, Math.Rounding.Ceil);
-
-        uint256 available = _claimable(epoch, controller);
-        if (shares > available) revert ExceedsClaimable(shares, available);
-
-        _deliver(epoch, controller, receiver, shares, assets);
     }
 
     /// @dev Shares to USDC at the epoch's NET realized rate, `obligation / R_E`, and deliberately
@@ -581,10 +584,14 @@ contract VifiUSDC is ERC4626, ERC20Permit, VifiUSDCStorage, IVifiUSDC, IERC165, 
         if (shares == 0 || assets == 0) revert ZeroAssets();
 
         claimed[epoch][controller] += shares;
+        epochClaimedShares[epoch] += shares;
+        epochDelivered[epoch] += assets;
         outstandingObligation -= assets;
+        uint256 release = _closeEpoch(epoch);
 
-        IMetaVifiFloat(metaVifi).drawFloat(assets);
-        IERC20(usdc).safeTransfer(receiver, assets);
+        if (release != 0) IMetaVifiFloat(i_metaVifi).releaseFloat(release);
+        IMetaVifiFloat(i_metaVifi).drawFloat(assets);
+        IERC20(i_usdc).safeTransfer(receiver, assets);
 
         emit Withdraw(msg.sender, receiver, controller, assets, shares);
     }
@@ -599,10 +606,11 @@ contract VifiUSDC is ERC4626, ERC20Permit, VifiUSDCStorage, IVifiUSDC, IERC165, 
 
         while (index < length) {
             uint64 epoch = list[index];
-            if (!epochs[epoch].fulfilled || claimed[epoch][controller] < requested[epoch][controller]) {
+            if (_hasPayableRequest(epoch, controller)) {
                 if (index != claimHead[controller]) claimHead[controller] = index;
                 return epoch;
             }
+            _dischargeDust(epoch, controller);
             index += 1;
         }
 
@@ -616,102 +624,88 @@ contract VifiUSDC is ERC4626, ERC20Permit, VifiUSDCStorage, IVifiUSDC, IERC165, 
     /// redeemers, and why a claim is O(1) however many there are.
     function _claimable(uint64 epoch, address controller) internal view returns (uint256) {
         Epoch storage current = epochs[epoch];
-        if (!current.fulfilled || current.obligation == 0) return 0;
+        if (!current.fulfilled || current.obligation == 0 || !_hasPayableRequest(epoch, controller)) return 0;
         // FLOORED, and that floor is load-bearing: a sum of floors never exceeds the floor of the
         // sum, so an epoch can never owe out more than it was funded, by construction.
-        return Math.mulDiv(requested[epoch][controller], current.paid, current.obligation) - claimed[epoch][controller];
+        uint256 taken = claimed[epoch][controller];
+        uint256 entitled = Math.mulDiv(requested[epoch][controller], current.paid, current.obligation);
+        uint256 available = entitled > taken ? entitled - taken : 0;
+        (uint256 reserved, uint256 backing,) = IMetaVifiFloat(i_metaVifi).vaultLiquidity();
+        // Keep the funded pro-rata rate stable. An impaired shared reservation suspends
+        // collection until backing returns; repeated claims cannot drain other controllers.
+        return backing < reserved || _settlementAssets(epoch, available) == 0 ? 0 : available;
     }
 
-    /*································ ERC-4626 read surface ·····························*/
-
-    /// @notice The netted NAV, in the 6-dp unit ERC-4626 expects.
-    /// @dev NETTED, NOT GROSS, and this is the read most integrators actually compute with --
-    /// `totalAssets() / totalSupply()` rather than `convertToAssets`. Netting is also what keeps
-    /// the ERC-4626 identity true: an unpaid obligation is owed to shares that have already
-    /// burned and backs no outstanding holder, so counting it would publish a price above the one
-    /// every conversion here uses, in precisely the window when the protocol is least liquid.
-    /// @dev IT IS FLOORED AND THE CONVERSIONS DELIBERATELY DO NOT USE IT. ERC-4626 requires this
-    /// in asset units, so it cannot carry the sub-unit remainder; `_convertToShares` divides by
-    /// the unfloored WAD `nav()` instead, per vificore section 6.6.
-    function totalAssets() public view override returns (uint256) {
-        return liveNav() / USDC_TO_WAD;
+    function _rollCurrentEpoch() internal returns (uint64 epoch) {
+        epoch = rollOpenEpoch();
+        if (block.timestamp >= epochs[epoch].cutoffTime) revert Errors.Vault__EpochBacklog();
     }
 
-    /// @notice What `deposit` would mint right now.
-    function previewDeposit(uint256 assets) public view override returns (uint256) {
-        return _convertToShares(assets - Math.mulDiv(assets, entryFeeBps, BPS), Math.Rounding.Floor);
+    function _prepareDeposit() internal {
+        _requireNotPaused();
+        _rollCurrentEpoch();
+        _accrueTimeFees();
     }
 
-    /// @notice What `mint` would cost right now.
-    function previewMint(uint256 shares) public view override returns (uint256) {
-        return _convertToAssets(shares, Math.Rounding.Ceil);
+    function _checkDeposit(uint256 assets) internal view {
+        if (assets == 0) revert ZeroAssets();
+        if (totalSupply() == 0) {
+            if (assets < MIN_FIRST_DEPOSIT) revert FirstDepositTooSmall(assets, MIN_FIRST_DEPOSIT);
+        } else if (liveNav() == 0) {
+            revert PriceUndefined();
+        }
     }
 
-    /// @notice Unused; deposits are capped only by the degenerate-state gate.
-    function maxDeposit(address) public view override returns (uint256) {
-        return (totalSupply() != 0 && liveNav() == 0) ? 0 : type(uint256).max;
+    function _settleDeposit(uint256 assets, uint256 fee, uint256 shares, address receiver) internal {
+        if (totalSupply() == 0) {
+            // Preserve the old peak and exclude any higher new entry price from gains.
+            uint256 baseline = Math.mulDiv(
+                liveNav() + (assets - fee) * USDC_TO_WAD + _virtualAssets(), 1e18, shares + 10 ** _decimalsOffset()
+            );
+            if (baseline > highWaterMark) highWaterMark = baseline;
+        }
+        _mint(receiver, shares);
+        IERC20(i_usdc).safeTransferFrom(msg.sender, address(this), assets);
+        IERC20(i_usdc).forceApprove(i_metaVifi, assets);
+        IMetaVifiFloat(i_metaVifi).putFloat(assets);
+        if (fee != 0) IMetaVifiFloat(i_metaVifi).accrueManagerFee(fee);
+        emit Deposit(msg.sender, receiver, assets, shares);
     }
 
-    /// @notice Unused; see `maxDeposit`.
-    function maxMint(address) public view override returns (uint256) {
-        return (totalSupply() != 0 && liveNav() == 0) ? 0 : type(uint256).max;
+    function _hasPayableRequest(uint64 epoch, address controller) internal view returns (bool) {
+        if (!epochs[epoch].fulfilled) return true;
+        uint256 remaining = requested[epoch][controller] - claimed[epoch][controller];
+        return remaining != 0 && _settlementAssets(epoch, remaining) != 0;
     }
 
-    /// @notice Always reverts, per ERC-7540 for an asynchronous flow.
-    /// @dev NOT AN OVERSIGHT AND NOT A STUB. There is no meaningful pre-fulfilment quote, because
-    /// the price is struck at fulfilment from marks that have not happened yet -- and that
-    /// unknowability is the anti-bank-run property this design is built on, not a gap in it. An
-    /// integrator who wants a number will reach for `convertToAssets`; the revert here is what
-    /// tells them it is an estimate rather than a quote.
-    function previewRedeem(uint256) public pure override returns (uint256) {
-        revert AsyncFlowHasNoPreview();
+    function _dischargeDust(uint64 epoch, address controller) internal {
+        uint256 remaining = requested[epoch][controller] - claimed[epoch][controller];
+        if (remaining == 0) return;
+        claimed[epoch][controller] += remaining;
+        epochClaimedShares[epoch] += remaining;
+        uint256 release = _closeEpoch(epoch);
+        if (release != 0) IMetaVifiFloat(i_metaVifi).releaseFloat(release);
     }
 
-    /// @notice Always reverts, per ERC-7540 for an asynchronous flow.
-    function previewWithdraw(uint256) public pure override returns (uint256) {
-        revert AsyncFlowHasNoPreview();
-    }
-
-    /// @notice Shares `controller` can claim right now, from its head epoch only.
-    function maxRedeem(address controller) public view override returns (uint256) {
-        (uint64 epoch, bool found) = _peekHead(controller);
-        return found ? _claimable(epoch, controller) : 0;
-    }
-
-    /// @notice Assets `controller` can claim right now, from its head epoch only.
-    function maxWithdraw(address controller) public view override returns (uint256) {
-        (uint64 epoch, bool found) = _peekHead(controller);
-        return found ? _settlementAssets(epoch, _claimable(epoch, controller)) : 0;
-    }
-
-    /*································ ERC-7540 read surface ·····························*/
-
-    /// @notice Shares of `controller`'s request in `requestId` still awaiting funding.
-    /// @dev SHARE-DENOMINATED, as the standard requires. On a partial fill only the funded
-    /// pro-rata slice leaves Pending, so this reaches zero only when the epoch is whole.
-    function pendingRedeemRequest(uint256 requestId, address controller) external view override returns (uint256) {
-        (uint64 epoch, bool valid) = _epochOf(requestId);
-        if (!valid) return 0;
-
+    function _closeEpoch(uint64 epoch) internal returns (uint256 release) {
         Epoch storage current = epochs[epoch];
-        uint256 total = requested[epoch][controller];
-        if (!current.fulfilled) return total;
-        if (current.obligation == 0) return 0;
-        return total - Math.mulDiv(total, current.paid, current.obligation);
+        if (epochClaimedShares[epoch] != current.sharesRequested) return 0;
+        outstandingObligation -= current.obligation - epochDelivered[epoch];
+        release = current.paid - epochDelivered[epoch];
+        // Closure discharges dust even when the last raw asset unit was never funded.
+        if (settlementEpoch == epoch) settlementEpoch = epoch + 1;
     }
 
-    /// @notice Shares of `controller`'s request in `requestId` funded and not yet claimed.
-    function claimableRedeemRequest(uint256 requestId, address controller) external view override returns (uint256) {
-        (uint64 epoch, bool valid) = _epochOf(requestId);
-        return valid ? _claimable(epoch, controller) : 0;
+    function _hasEpochBacklog() internal view returns (bool) {
+        uint256 cutoff = epochs[epochIndex].cutoffTime;
+        return block.timestamp >= cutoff && (block.timestamp - cutoff) / epochLength >= MAX_EPOCH_ROLL;
     }
 
-    /// @dev The standard hands `requestId` in as a `uint256` and epochs are `uint64`, so the
-    /// narrowing has to be CHECKED rather than taken. An unchecked cast would wrap an
-    /// out-of-range id onto a real epoch and answer confidently about a batch the caller never
-    /// named -- the worst kind of wrong for a view an integrator sizes a redemption against. An
-    /// id that cannot name an epoch has nothing pending and nothing claimable, which is what
-    /// these report.
+    function _isPaused() internal view returns (bool) {
+        return block.timestamp < IMetaVifiFloat(i_metaVifi).pausedUntil();
+    }
+
+    /// @dev Request ids are epoch indices. Reject ids that cannot fit in uint64.
     function _epochOf(uint256 requestId) internal pure returns (uint64 epoch, bool valid) {
         if (requestId == 0 || requestId > type(uint64).max) return (0, false);
         // forge-lint: disable-next-line(unsafe-typecast) , the line above returns for every value that would not fit
@@ -724,14 +718,112 @@ contract VifiUSDC is ERC4626, ERC20Permit, VifiUSDCStorage, IVifiUSDC, IERC165, 
         uint256 length = list.length;
         for (uint256 index = claimHead[controller]; index < length; index++) {
             uint64 candidate = list[index];
-            if (!epochs[candidate].fulfilled || claimed[candidate][controller] < requested[candidate][controller]) {
+            if (_hasPayableRequest(candidate, controller)) {
                 return (candidate, true);
             }
         }
         return (0, false);
     }
 
-    /*······························· ERC-165 introspection ····························*/
+    /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
+    /*                User facing Getter functions                */
+    /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
+
+    /// @inheritdoc IERC7540Operator
+    function isOperator(address controller, address operator) external view override returns (bool) {
+        return operators[controller][operator];
+    }
+
+    /// @inheritdoc IVifiUSDC
+    function liveNav() public view returns (uint256) {
+        uint256 booked = IMetaVifiFloat(i_metaVifi).nav();
+        uint256 senior = outstandingObligation * USDC_TO_WAD; // widening is exact
+        // SATURATES RATHER THAN REVERTING, and the distinction matters more than it looks. An
+        // obligation is struck once, at one moment's price, while `nav()` keeps moving
+        // underneath it -- so `nav()` can fall below it with no write-down anywhere. An
+        // unclamped subtraction would take down `totalAssets`, both conversions and the deposit
+        // gate at once, which reports nothing and hides the state. At the floor the remaining
+        // holders' equity genuinely is zero: the queue is owed more than the Vault claim holds.
+        return booked > senior ? booked - senior : 0;
+    }
+
+    /// @inheritdoc IVifiUSDC
+    function sharePrice() public view returns (uint256) {
+        return Math.mulDiv(liveNav() + _virtualAssets(), 1e18, totalSupply() + 10 ** _decimalsOffset());
+    }
+
+    /// Use the ERC-4626 decimal count across both ERC-20 inheritance paths.
+    function decimals() public view override(ERC4626, ERC20) returns (uint8) {
+        return ERC4626.decimals();
+    }
+
+    /// @inheritdoc IVifiUSDC
+    function totalAssets() public view override(ERC4626, IVifiUSDC) returns (uint256) {
+        return liveNav() / USDC_TO_WAD;
+    }
+
+    /// @inheritdoc IVifiUSDC
+    function previewDeposit(uint256 assets) public view override(ERC4626, IVifiUSDC) returns (uint256) {
+        return _convertToShares(assets - Math.mulDiv(assets, entryFeeBps, BPS), Math.Rounding.Floor);
+    }
+
+    /// @inheritdoc IVifiUSDC
+    function previewMint(uint256 shares) public view override(ERC4626, IVifiUSDC) returns (uint256) {
+        uint256 net = _convertToAssets(shares, Math.Rounding.Ceil);
+        return net == 0 ? 0 : Math.mulDiv(net - 1, BPS, BPS - entryFeeBps) + 1;
+    }
+
+    /// @inheritdoc IVifiUSDC
+    function maxDeposit(address) public view override(ERC4626, IVifiUSDC) returns (uint256) {
+        return (_isPaused() || _hasEpochBacklog() || (totalSupply() != 0 && liveNav() == 0)) ? 0 : type(uint256).max;
+    }
+
+    /// @inheritdoc IVifiUSDC
+    function maxMint(address) public view override(ERC4626, IVifiUSDC) returns (uint256) {
+        return (_isPaused() || _hasEpochBacklog() || (totalSupply() != 0 && liveNav() == 0)) ? 0 : type(uint256).max;
+    }
+
+    /// @inheritdoc IVifiUSDC
+    function previewRedeem(uint256) public pure override(ERC4626, IVifiUSDC) returns (uint256) {
+        revert AsyncFlowHasNoPreview();
+    }
+
+    /// @inheritdoc IVifiUSDC
+    function previewWithdraw(uint256) public pure override(ERC4626, IVifiUSDC) returns (uint256) {
+        revert AsyncFlowHasNoPreview();
+    }
+
+    /// @inheritdoc IVifiUSDC
+    function maxRedeem(address controller) public view override(ERC4626, IVifiUSDC) returns (uint256) {
+        if (_isPaused()) return 0;
+        (uint64 epoch, bool found) = _peekHead(controller);
+        return found ? _claimable(epoch, controller) : 0;
+    }
+
+    /// @inheritdoc IVifiUSDC
+    function maxWithdraw(address controller) public view override(ERC4626, IVifiUSDC) returns (uint256) {
+        if (_isPaused()) return 0;
+        (uint64 epoch, bool found) = _peekHead(controller);
+        return found ? _settlementAssets(epoch, _claimable(epoch, controller)) : 0;
+    }
+
+    /// @inheritdoc IERC7540Redeem
+    function pendingRedeemRequest(uint256 requestId, address controller) external view override returns (uint256) {
+        (uint64 epoch, bool valid) = _epochOf(requestId);
+        if (!valid) return 0;
+
+        Epoch storage current = epochs[epoch];
+        uint256 total = requested[epoch][controller];
+        if (!current.fulfilled) return total;
+        if (current.obligation == 0 || !_hasPayableRequest(epoch, controller)) return 0;
+        return total - claimed[epoch][controller] - _claimable(epoch, controller);
+    }
+
+    /// @inheritdoc IERC7540Redeem
+    function claimableRedeemRequest(uint256 requestId, address controller) external view override returns (uint256) {
+        (uint64 epoch, bool valid) = _epochOf(requestId);
+        return valid ? _claimable(epoch, controller) : 0;
+    }
 
     /// @notice Whether this contract implements `interfaceId`.
     /// @dev ERC-7540 requires this, and it is not decoration: an integrator BRANCHES on it,
@@ -750,32 +842,27 @@ contract VifiUSDC is ERC4626, ERC20Permit, VifiUSDCStorage, IVifiUSDC, IERC165, 
             || interfaceId == type(IERC7540Operator).interfaceId || interfaceId == type(IERC7540Redeem).interfaceId;
     }
 
-    /// @notice The share token, which for a single-asset vault is this contract.
-    /// @dev ERC-7575 splits the share token from the vault so one share can front several assets.
-    /// `vifiUSDC` has exactly one, USDC, so the two collapse into one address -- and answering
-    /// that explicitly is cheaper for an integrator than inferring it.
+    /// @inheritdoc IVifiUSDC
     function share() external view returns (address) {
         return address(this);
     }
 
-    /*·································· state getters ··································*/
-
-    /// @notice The epoch requests currently join.
+    /// @inheritdoc IVifiUSDC
     function openEpochIndex() external view returns (uint64) {
         return epochIndex;
     }
 
-    /// @notice The earliest epoch not yet fully funded.
+    /// @inheritdoc IVifiUSDC
     function settlementEpochIndex() external view returns (uint64) {
         return settlementEpoch;
     }
 
-    /// @notice The senior claim on the float from fulfilled-but-unpaid epochs, USDC-6.
+    /// @inheritdoc IVifiUSDC
     function outstandingObligationTotal() external view returns (uint256) {
         return outstandingObligation;
     }
 
-    /// @notice One epoch's whole record.
+    /// @inheritdoc IVifiUSDC
     function epochAt(uint64 index)
         external
         view
@@ -799,30 +886,13 @@ contract VifiUSDC is ERC4626, ERC20Permit, VifiUSDCStorage, IVifiUSDC, IERC165, 
         );
     }
 
-    /// @notice Canon's `tau_cd` and the batch cadence, seconds.
+    /// @inheritdoc IVifiUSDC
     function epochTiming() external view returns (uint64, uint64) {
         return (cooldown, epochLength);
     }
 
-    /// @notice The four G-50 fee rows, basis points.
+    /// @inheritdoc IVifiUSDC
     function fees() external view returns (uint16, uint16, uint16, uint16) {
         return (entryFeeBps, exitFeeBps, mgmtFeeBps, perfFeeBps);
     }
-
-    /*······································ errors ·····································*/
-
-    error NotDeployer();
-    error ProtocolPaused();
-    error NotAuthorized(address controller);
-    error SelfOperator();
-    error FeeAboveCap(uint16 given, uint16 cap);
-    error ZeroAssets();
-    error ZeroShares();
-    error PriceUndefined();
-    error FirstDepositTooSmall(uint256 given, uint256 floor);
-    error AlreadyFulfilled(uint64 epoch);
-    error EpochNotEligible(uint64 epoch, uint64 eligibleTime);
-    error ExceedsClaimable(uint256 requested, uint256 claimable);
-    error NothingToClaim();
-    error AsyncFlowHasNoPreview();
 }

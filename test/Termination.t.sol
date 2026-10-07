@@ -2270,6 +2270,12 @@ contract TerminationTest is ForkFixture {
         (bytes32 dead, bytes32 live) = _terminatedAndOneLive();
         assertTrue(meta.currency(dead).terminated, "not vacuous: there really is a closed entry present");
         assertFalse(meta.currency(live).terminated, "and the sibling really is live");
+        vm.expectRevert(abi.encodeWithSelector(MetaVifi.DrawExceedsMax.selector, 1e6, 0));
+        meta.pushToHub(live, 1e6);
+        // The fixture leaves an unbooked venue loss. Restore its backing before testing
+        // the live entry's operations; a closed sibling must not stop those operations.
+        _repriceVenue(meta.aycMarked(address(adapter)));
+        assertGe(meta.deployableFloat(), 1e6);
         uint256 hubBefore = meta.currency(live).hU;
         uint256 purseBefore = _cU(meta, live);
 

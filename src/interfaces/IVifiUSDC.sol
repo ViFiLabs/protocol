@@ -4,12 +4,8 @@ pragma solidity 0.8.30;
 /// @notice `vifiUSDC`'s ABI and its whole event surface. AGENTS.md section 11 admits ONE
 /// declaration site for every first-party event under `src/` -- `tooling/check_event_surface.py`
 /// enforces it in pre-commit and both build gates -- and this file is `vifiUSDC`'s.
-/// @dev IT DECLARES THE BESPOKE SURFACE AND DELIBERATELY NOT THE STANDARD ONE. `deposit`,
-/// `redeem`, `requestRedeem`, `setOperator` and the rest of the ERC-20 / ERC-4626 / ERC-7540
-/// surface are the EIPs', and an integrator compiles against those rather than against a copy
-/// here that has to be kept in step -- the same reason `IMetaVifi` declares no functions at all.
-/// What has no upstream home is the epoch machine and its configuration, so that is what this
-/// file carries alongside the events.
+/// @dev Includes the vault-specific behavior of standard ERC-4626 functions. ERC-7540
+/// request and operator documentation lives in interfaces/erc7540/IERC7540.sol.
 /// @dev THE SHARE IS 18 dp AND THE ASSET IS 6 dp, everywhere below, with no exceptions. Canon's
 /// maths is 18-dp WAD and USDC is 6-dp, so every quantity named `shares` is WAD and every one
 /// named `assets` is USDC-6. `pE` is WAD USDC-per-share, which is why converting shares to assets
@@ -118,10 +114,11 @@ interface IVifiUSDC {
     /*································· the bespoke surface ·······························*/
 
     /**
-     * @notice Advances the open-epoch cursor to whatever the clock says it should be, opening
-     *         every window that has elapsed since the last touch.
-     * @dev    PERMISSIONLESS AND IDEMPOTENT. Every mutating entry point calls it first, so it
-     *         exists as an external only as a keeper poke: it lets an idle protocol's backlog of
+     * @notice Open up to 32 elapsed epochs, preserving the fixed cadence.
+     * @dev    If more epochs remain, call again. Deposit, request, fulfilment, and timing
+     *         changes refuse an incomplete backlog. Direct calls retain their progress.
+     * @dev    Permissionless. Deposit, request, fulfilment, and timing changes call it first.
+     *         It lets an idle protocol's backlog of
      *         empty epochs be worked off in its own transaction rather than surprising the next
      *         depositor with the gas. It can only move the cursor forward to where the clock
      *         already is, so a caller can choose the moment but never the outcome.
@@ -132,14 +129,11 @@ interface IVifiUSDC {
     /**
      * @notice Prices the settlement epoch, burns its whole escrowed batch, and commits whatever
      *         float is deliverable now.
-     * @dev    PERMISSIONLESS BY DESIGN, and safe to be: it can only enforce a transition the
-     *         clock already permits, at a price it cannot influence, so the caller chooses the
-     *         moment and never the outcome. Reverts before `eligibleTime`, and reverts on an
-     *         epoch already fulfilled -- `pE` and the obligation are written exactly once (INV7).
-     * @dev    THE KEEPER MUST LAND THE EPOCH'S REALIZATION MARKS CORE-SIDE FIRST. This reads
-     *         already-booked values and fires no marks of its own, so calling it before the
-     *         marks prices the batch on stale collateral. That ordering is canon's Definition 12
-     *         and is a keeper obligation this contract cannot enforce.
+     * @dev    Permissionless. The caller chooses when an eligible epoch is priced. Booked
+     *         pool marks are live and user trades can change them. This is not a price quote.
+     *         The core must report no unbooked custody loss before the price is fixed.
+     *         Apply loss marks through the keeper first. A same-block pool trade does not
+     *         delay fulfilment. A later loss delays claims without changing this price.
      */
     function fulfillEpoch() external;
 
@@ -169,6 +163,9 @@ interface IVifiUSDC {
      * @notice Owner: set the four fees, each within its compiled ceiling.
      * @dev    Zero is always legal -- there is no compiled floor, deliberately -- so this is also
      *         how a fee is switched back off.
+     *         Performance fees start at the greater of the previous high-water mark and
+     *         the current price. The mark never falls. A higher entry price after zero
+     *         supply raises it, so new principal is not a performance gain.
      * @param  entryFeeBps New entry fee, at most 100 (1%).
      * @param  exitFeeBps  New exit fee, at most 100 (1%).
      * @param  mgmtFeeBps  New management fee per year, at most 200 (2%).
@@ -195,4 +192,183 @@ interface IVifiUSDC {
      *         both conversions, the deposit gate -- instead of reporting the state.
      */
     function liveNav() external view returns (uint256);
+
+    /**
+     * @notice Deposit gross USDC and mint shares at live NAV, after the entry fee.
+     * @dev    NAV includes live pool marks that user trades can change. Shares round down. The Deposit event records gross assets.
+     * @param  assets Gross payment, in raw USDC units.
+     * @param  receiver Account that receives 18-decimal shares.
+     * @return shares Shares minted, with 18 decimals.
+     */
+    function deposit(uint256 assets, address receiver) external returns (uint256 shares);
+
+    /**
+     * @notice Mint exactly the requested shares.
+     * @dev    Accrue time fees first. The gross USDC cost includes the entry fee and rounds up in raw asset units. NAV includes live pool marks.
+     * @param  shares Exact 18-decimal share count.
+     * @param  receiver Account that receives the shares.
+     * @return assets Gross raw USDC paid.
+     */
+    function mint(uint256 shares, address receiver) external returns (uint256 assets);
+
+    /**
+     * @notice Claim shares from the first payable request of the controller.
+     * @dev    Uses the fixed net epoch rate, with assets rounded down. A shortfall in shared reservation backing suspends claims until cash restores it. Zero-payout requests do not block later requests.
+     * @param  shares 18-decimal shares to discharge.
+     * @param  receiver USDC recipient.
+     * @param  controller Claim owner; the caller must be this account or its approved operator.
+     * @return assets Raw USDC delivered.
+     */
+    function redeem(uint256 shares, address receiver, address controller) external returns (uint256 assets);
+
+    /**
+     * @notice Claim an exact amount of USDC from the first payable request.
+     * @dev    Shares round up at the fixed net epoch rate. A shortfall in shared reservation backing suspends claims.
+     * @param  assets Raw USDC to deliver.
+     * @param  receiver USDC recipient.
+     * @param  controller Claim owner or the account represented by its approved operator.
+     * @return shares 18-decimal shares discharged.
+     */
+    function withdraw(uint256 assets, address receiver, address controller) external returns (uint256 shares);
+
+    /**
+     * @notice Read NAV net of outstanding redemption obligations, in raw USDC.
+     * @dev    Uses booked ledgers and live pool marks. It is not a settlement quote. Conversion functions retain the unfloored WAD NAV.
+     * @return assets Netted NAV, rounded down to raw USDC.
+     */
+    function totalAssets() external view returns (uint256 assets);
+
+    /**
+     * @notice Estimate deposit shares after the entry fee.
+     * @dev    Live pool marks can change this estimate. Pending time fees can make the actual mint larger. This is not a redemption quote.
+     * @param  assets Gross raw USDC payment.
+     * @return shares Estimated 18-decimal shares, rounded down.
+     */
+    function previewDeposit(uint256 assets) external view returns (uint256 shares);
+
+    /**
+     * @notice Estimate the gross USDC cost of an exact share mint.
+     * @dev    Includes the entry fee and final upward rounding. Pending time fees can lower the actual cost. Live pool marks can change the estimate.
+     * @param  shares Exact 18-decimal shares.
+     * @return assets Estimated gross raw USDC payment.
+     */
+    function previewMint(uint256 shares) external view returns (uint256 assets);
+
+    /**
+     * @notice Read the deposit limit.
+     * @dev    Zero during a global pause, an incomplete epoch backlog, or zero equity with live shares.
+     * @param  receiver Intended share recipient.
+     * @return assets Raw USDC limit.
+     */
+    function maxDeposit(address receiver) external view returns (uint256 assets);
+
+    /**
+     * @notice Read the mint limit.
+     * @dev    Zero during a global pause, an incomplete epoch backlog, or zero equity with live shares.
+     * @param  receiver Intended share recipient.
+     * @return shares 18-decimal share limit.
+     */
+    function maxMint(address receiver) external view returns (uint256 shares);
+
+    /**
+     * @notice Read the currently payable shares in the first payable request.
+     * @dev    Zero during a global pause. A shortfall in shared reservation backing makes this limit zero until backing recovers.
+     * @param  controller Claim owner.
+     * @return shares Currently payable 18-decimal shares.
+     */
+    function maxRedeem(address controller) external view returns (uint256 shares);
+
+    /**
+     * @notice Read the current asset claim limit.
+     * @dev    Zero during a global pause. Uses the fixed net epoch rate and current custody backing.
+     * @param  controller Claim owner.
+     * @return assets Raw USDC payable now, rounded down.
+     */
+    function maxWithdraw(address controller) external view returns (uint256 assets);
+
+    /**
+     * @notice Revert because asynchronous redemption has no preview.
+     * @dev    The request has no fixed price before fulfilment.
+     * @param  shares Unused 18-decimal share input.
+     * @return assets Never returned.
+     */
+    function previewRedeem(uint256 shares) external pure returns (uint256 assets);
+
+    /**
+     * @notice Revert because asynchronous withdrawal has no preview.
+     * @param  assets Unused raw USDC input.
+     * @return shares Never returned.
+     */
+    function previewWithdraw(uint256 assets) external pure returns (uint256 shares);
+
+    /**
+     * @notice Discharge up to 32 completed requests that cannot pay one raw USDC unit.
+     * @dev    Permissionless. This does not skip a request that can become payable after more funding. Final rounding residue returns to protocol equity.
+     * @param  controller Claim owner.
+     */
+    function clearDust(address controller) external;
+
+    /**
+     * @notice Read the share token address.
+     * @return token This vault.
+     */
+    function share() external view returns (address token);
+
+    /**
+     * @notice Read the current request epoch.
+     * @return epoch Open epoch index.
+     */
+    function openEpochIndex() external view returns (uint64 epoch);
+
+    /**
+     * @notice Read the first epoch not fully reserved or discharged.
+     * @return epoch Settlement epoch index.
+     */
+    function settlementEpochIndex() external view returns (uint64 epoch);
+
+    /**
+     * @notice Read fixed obligations still owed to claimants.
+     * @dev    Loss changes payment capacity, not this debt. Final unclaimable rounding residue is discharged.
+     * @return assets Raw USDC owed.
+     */
+    function outstandingObligationTotal() external view returns (uint256 assets);
+
+    /**
+     * @notice Read the cooldown and epoch cadence, in seconds.
+     * @return cooldown Delay after cutoff, in seconds.
+     * @return epochLength Epoch cadence, in seconds.
+     */
+    function epochTiming() external view returns (uint64 cooldown, uint64 epochLength);
+
+    /**
+     * @notice Read the four fee rates, in basis points.
+     * @return entry Entry fee in bps.
+     * @return exit Exit fee in bps.
+     * @return management Annual management fee in bps.
+     * @return performance Performance fee on gains in bps.
+     */
+    function fees() external view returns (uint16 entry, uint16 exit, uint16 management, uint16 performance);
+
+    /**
+     * @notice Read an epoch record.
+     * @dev    Paid is cumulative nominal funding. Claim views also apply live custody backing after losses; this record alone is not a payable quote.
+     * @param  index Epoch index.
+     * @return cutoffTime Request cutoff, in seconds.
+     * @return eligibleTime Earliest fulfilment, in seconds.
+     * @return sharesRequested 18-decimal requested shares.
+     * @return pE Gross WAD USDC per share.
+     * @return obligation Fixed net raw USDC obligation.
+     * @return paid Cumulative raw USDC reservations.
+     */
+    function epochAt(uint64 index)
+        external
+        view
+        returns (
+            uint64 cutoffTime,
+            uint64 eligibleTime,
+            uint256 sharesRequested,
+            uint256 pE,
+            uint256 obligation,
+            uint256 paid
+        );
 }

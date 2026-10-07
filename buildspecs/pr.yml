@@ -52,6 +52,8 @@ phases:
       - forge fmt --check
       # Keeps first-party event declarations in the admitted contract interfaces.
       - python3 tooling/check_event_surface.py
+      - python3 tooling/check_contract_layout.py
+      - python3 -m unittest discover -s test/tooling -p 'test_*.py'
       # --isolate runs each top-level call as its own transaction: required
       # for the gas accounting behind the snapshots to be accurate.
       - forge test --isolate -vvv

@@ -433,7 +433,7 @@ contract VifiUSDCClaimTest is VifiUSDCFixture {
         assertEq(obligation, 0, "fixture did not reach a zero obligation");
 
         vm.prank(alice);
-        vm.expectRevert(abi.encodeWithSelector(VifiUSDC.ExceedsClaimable.selector, uint256(1), uint256(0)));
+        vm.expectRevert(VifiUSDC.NothingToClaim.selector);
         vault.withdraw(1, alice, alice);
     }
 
@@ -643,6 +643,8 @@ contract VifiUSDCBoundaryTest is Test {
         assertEq(IMetaVifiFloat.reserveFloat.selector, MetaVifi.reserveFloat.selector, "reserveFloat");
         assertEq(IMetaVifiFloat.putFloat.selector, MetaVifi.putFloat.selector, "putFloat");
         assertEq(IMetaVifiFloat.drawFloat.selector, MetaVifi.drawFloat.selector, "drawFloat");
+        assertEq(IMetaVifiFloat.releaseFloat.selector, MetaVifi.releaseFloat.selector, "releaseFloat");
+        assertEq(IMetaVifiFloat.vaultLiquidity.selector, MetaVifi.vaultLiquidity.selector, "vaultLiquidity");
         assertEq(IMetaVifiFloat.accrueManagerFee.selector, MetaVifi.accrueManagerFee.selector, "accrueManagerFee");
     }
 }

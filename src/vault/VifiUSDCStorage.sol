@@ -4,7 +4,7 @@ pragma solidity 0.8.30;
 // The 6-dp USDC escrow domain against the 18-dp domain shares and every canon quantity live in.
 // Declared here rather than imported from `MetaVifi.sol`, which would drag the whole of `MetaVifi` and its
 // v4 stack into a contract that deliberately depends on neither: `vifiUSDC` reaches `MetaVifi`
-// through an address and five function selectors, and that is the entire coupling.
+// through its narrow float interface, and that is the entire coupling.
 uint256 constant USDC_TO_WAD = 1e12; // 6 dp -> 18 dp
 
 // Shares are 18 dp and `pE` is a WAD USDC-per-share price, so converting shares to USDC-6 divides
@@ -22,13 +22,41 @@ uint256 constant SHARE_PRICE_TO_USDC = 1e30;
 /// stored anywhere below are `pE` and the obligation struck from it, each written exactly once
 /// per epoch, at fulfilment.
 abstract contract VifiUSDCStorage {
+    /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
+    /*                    Structs Definitions                     */
+    /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
+
+    /// @notice One redemption batch.
+    /// @dev `pE` AND `obligation` ARE THE ONLY PRICES THIS CONTRACT EVER STORES, and each is
+    /// written exactly once, at fulfilment (INV7). Everything before that point is a share count.
+    struct Epoch {
+        uint64 cutoffTime; // end of THIS epoch's request window
+        uint64 eligibleTime; // cutoffTime + the cooldown in force when it opened
+        bool fulfilled; // pE and obligation computed; the whole batch burned
+        uint256 sharesRequested; // canon's R_E, fixed at cutoff
+        uint256 pE; // WAD USDC/share, canon's p_E = N(t_f)/s(t_f)
+        uint256 obligation; // USDC-6 NET payable, struck once
+        uint256 paid; // USDC-6 cumulatively committed to this epoch
+    }
+
+    // Existing constructor error selectors.
+    error ZeroMetaVifi();
+    error ZeroAsset();
+    error CooldownOutOfRange(uint64 cooldown);
+    error EpochLengthOutOfRange(uint64 epochLength);
+    error CooldownExceedsEpochLength(uint64 cooldown, uint64 epochLength);
+
+    /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
+    /*                     Constant Variables                     */
+    /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
+
     /// @notice Compiled fee ceilings, from the G-48 cap table. Each is a hard maximum and there is
     /// deliberately NO matching floor: zero must stay a legal setting forever, so that a fee can
     /// be switched off as easily as it was switched on.
     uint16 internal constant MAX_ENTRY_FEE_BPS = 100; // 1%
     uint16 internal constant MAX_EXIT_FEE_BPS = 100; // 1%
     uint16 internal constant MAX_MGMT_FEE_BPS = 200; // 2% per year
-    uint16 internal constant MAX_PERF_FEE_BPS = 2000; // 20%
+    uint16 internal constant MAX_PERF_FEE_BPS = 2_000; // 20%
     uint16 internal constant BPS = 10_000;
 
     /// @notice The epoch machine's compiled bounds, from the same cap table. `cooldown` also
@@ -38,37 +66,29 @@ abstract contract VifiUSDCStorage {
     uint64 internal constant MIN_EPOCH_PARAM = 1 days;
     uint64 internal constant MAX_EPOCH_PARAM = 30 days;
 
-    /// @notice The virtual share/asset pair of the OZ inflation mitigation, and the floor on the
-    /// first deposit.
-    /// @dev THEY ARE EQUAL, AND THAT IS WHAT KEEPS THE FIRST DEPOSIT 1:1. The pair's RATIO is the
-    /// price the vault opens at, and canon's Definition 11 fixes that at one share per dollar.
-    /// Both sides of every conversion here are already in the 18-dp domain -- assets are widened
-    /// by `USDC_TO_WAD` before dividing -- so an offset applied to the share side alone would not
-    /// be absorbed by a decimal gap the way OZ's is over a 6-dp asset; it would simply open at
-    /// `VIRTUAL_SHARES` shares per dollar. Their MAGNITUDE is what damps the tiny-supply rounding.
-    /// @dev THE DONATION HALF OF THE ATTACK IS ALREADY DEAD, independently of these. NAV is read
-    /// off `MetaVifi`'s booked ledgers rather than a token balance, so sending USDC to either
-    /// address moves nothing (INV9). What is left is share-side rounding against a dust supply,
-    /// which the pair damps and `MIN_FIRST_DEPOSIT` -- a full dollar, twelve orders above the
-    /// virtual pair -- makes unreachable in practice.
-    uint256 internal constant VIRTUAL_SHARES = 1e6;
-    uint256 internal constant VIRTUAL_ASSETS = 1e6;
+    /// @notice Minimum first deposit, in raw USDC units.
     uint256 internal constant MIN_FIRST_DEPOSIT = 1e6; // 1 USDC
 
+    uint256 internal constant MAX_EPOCH_ROLL = 32;
+
+    /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
+    /*                     Storage Variables                      */
+    /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
+
     /// @notice `MetaVifi`. Every crossing goes through this address and no other.
-    address internal immutable metaVifi;
+    address internal immutable i_metaVifi;
 
     /// @notice The asset. 6 dp, and the only token this contract ever moves.
-    address internal immutable usdc;
+    address internal immutable i_usdc;
 
     /// @notice The address holding the Owner and Curator gates.
     /// @dev IT IS ONE ADDRESS STANDING IN FOR TWO ROLES, and that is the POC's RBAC gap rather
     /// than a decision about who should hold what. Canon separates them -- the Owner is a DAO
     /// timelock over the fees, the Curator a multisig over the epoch timing -- and the split
     /// lands with the governance layer. `MetaVifi` made the same call for the same reason and
-    /// parks its gates on `deployer`; this mirrors it so both contracts have one story, and the
+    /// parks its gates on `i_deployer`; this mirrors it so both contracts have one story, and the
     /// Guardian is absent entirely because the pause it operates is read from `MetaVifi`.
-    address internal immutable deployer;
+    address internal immutable i_deployer;
 
     // Canon's `s` -- the share supply -- is the inherited ERC-20's `totalSupply()` and has no
     // declaration of its own here. Noted because the layout below reads against Definition 11's
@@ -102,19 +122,6 @@ abstract contract VifiUSDCStorage {
     /// protocol is least able to honour it.
     uint256 internal outstandingObligation;
 
-    /// @notice One redemption batch.
-    /// @dev `pE` AND `obligation` ARE THE ONLY PRICES THIS CONTRACT EVER STORES, and each is
-    /// written exactly once, at fulfilment (INV7). Everything before that point is a share count.
-    struct Epoch {
-        uint64 cutoffTime; // end of THIS epoch's request window
-        uint64 eligibleTime; // cutoffTime + the cooldown in force when it opened
-        bool fulfilled; // pE and obligation computed; the whole batch burned
-        uint256 sharesRequested; // canon's R_E, fixed at cutoff
-        uint256 pE; // WAD USDC/share, canon's p_E = N(t_f)/s(t_f)
-        uint256 obligation; // USDC-6 NET payable, struck once
-        uint256 paid; // USDC-6 cumulatively committed to this epoch
-    }
-
     mapping(uint64 => Epoch) internal epochs;
 
     /// @notice `(epoch, controller) => shares requested`. Repeat requests in one epoch aggregate
@@ -144,13 +151,22 @@ abstract contract VifiUSDCStorage {
     uint16 internal perfFeeBps;
 
     /// @notice The highest share price a performance fee has already been charged against, WAD.
-    /// Never reset (canon's Remark 9), so a recovery from a drawdown is not charged twice.
+    /// Never lowered across drawdowns, fee changes, or zero supply. A higher entry price
+    /// after zero supply raises the baseline so it cannot be billed as a gain.
     uint256 internal highWaterMark;
 
     /// @notice When the time-based fees were last accrued. Only read while `mgmtFeeBps` is
     /// nonzero, but written whenever either time-based fee is, so switching one on cannot bill
     /// for the dormant stretch behind it.
     uint64 internal lastFeeAccrual;
+
+    // Appended claim counters. Values use 18-decimal shares and raw USDC assets.
+    mapping(uint64 epoch => uint256 shares) internal epochClaimedShares;
+    mapping(uint64 epoch => uint256 assets) internal epochDelivered;
+
+    /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
+    /*                        Constructor                         */
+    /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
 
     /// @dev The constructor lives here because this is where the immutables are declared, and
     /// Solidity only lets the declaring contract assign them. The input validation comes with it:
@@ -165,9 +181,9 @@ abstract contract VifiUSDCStorage {
         if (_usdc == address(0)) revert ZeroAsset();
         _checkEpochTiming(_cooldown, _epochLength);
 
-        metaVifi = _metaVifi;
-        usdc = _usdc;
-        deployer = msg.sender;
+        i_metaVifi = _metaVifi;
+        i_usdc = _usdc;
+        i_deployer = msg.sender;
         cooldown = _cooldown;
         epochLength = _epochLength;
 
@@ -183,6 +199,10 @@ abstract contract VifiUSDCStorage {
         lastFeeAccrual = uint64(block.timestamp);
     }
 
+    /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
+    /*                      Internal helpers                      */
+    /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
+
     /// @dev Shared by the constructor and the Curator setter so the bounds are stated once. The
     /// ordering condition is the one that is easy to miss: without `cooldown <= epochLength` an
     /// epoch's cooldown spills past the next cutoff, and two batches contend for one assembly.
@@ -193,10 +213,4 @@ abstract contract VifiUSDCStorage {
         }
         if (_cooldown > _epochLength) revert CooldownExceedsEpochLength(_cooldown, _epochLength);
     }
-
-    error ZeroMetaVifi();
-    error ZeroAsset();
-    error CooldownOutOfRange(uint64 cooldown);
-    error EpochLengthOutOfRange(uint64 epochLength);
-    error CooldownExceedsEpochLength(uint64 cooldown, uint64 epochLength);
 }
