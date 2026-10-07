@@ -41,10 +41,10 @@ interface IVifiUSDC {
 
     /**
      * @notice Epoch `epoch` opened, fixing the window its requests fall into.
-     * @dev    Emitted by the lazy roll, so an idle protocol emits a run of these at the next
-     *         touch rather than one per elapsed window in real time. Cadence is FIXED --
-     *         `cutoffTime[E+1] = cutoffTime[E] + epochLength` -- so windows are contiguous and
-     *         drift-free, and an idle stretch produces empty epochs that fulfil trivially.
+     * @dev    Emitted by the lazy roll, once per roll however long the vault sat idle. Cadence is
+     *         FIXED -- every cutoff is the previous one plus a whole number of `epochLength`s -- so
+     *         windows are contiguous and drift-free, and an idle stretch becomes one long window
+     *         rather than a run of empty epochs.
      * @param  epoch        The newly opened epoch index.
      * @param  cutoffTime   When its request window closes.
      * @param  eligibleTime `cutoffTime + cooldown`; the earliest it may be fulfilled.
@@ -114,14 +114,13 @@ interface IVifiUSDC {
     /*································· the bespoke surface ·······························*/
 
     /**
-     * @notice Open up to 32 elapsed epochs, preserving the fixed cadence.
-     * @dev    If more epochs remain, call again. Deposit, request, fulfilment, and timing
-     *         changes refuse an incomplete backlog. Direct calls retain their progress.
-     * @dev    Permissionless. Deposit, request, fulfilment, and timing changes call it first.
-     *         It lets an idle protocol's backlog of
-     *         empty epochs be worked off in its own transaction rather than surprising the next
-     *         depositor with the gas. It can only move the cursor forward to where the clock
-     *         already is, so a caller can choose the moment but never the outcome.
+     * @notice Open the next epoch once its predecessor's window has closed, at the next cutoff on
+     *         the fixed grid.
+     * @dev    PERMISSIONLESS, IDEMPOTENT AND CONSTANT-COST (ruled 2026-10-06). Deposit, request,
+     *         fulfilment, and timing changes call it first. However long the vault sat idle it
+     *         writes one epoch, whose window spans the idle stretch, so no backlog can form. It can
+     *         only move the cursor forward to where the clock already is, so a caller can choose
+     *         the moment but never the outcome.
      * @return epoch The open epoch after the advance.
      */
     function rollOpenEpoch() external returns (uint64 epoch);
@@ -256,7 +255,7 @@ interface IVifiUSDC {
 
     /**
      * @notice Read the deposit limit.
-     * @dev    Zero during a global pause, an incomplete epoch backlog, or zero equity with live shares.
+     * @dev    Zero during a global pause, or zero equity with live shares.
      * @param  receiver Intended share recipient.
      * @return assets Raw USDC limit.
      */
@@ -264,7 +263,7 @@ interface IVifiUSDC {
 
     /**
      * @notice Read the mint limit.
-     * @dev    Zero during a global pause, an incomplete epoch backlog, or zero equity with live shares.
+     * @dev    Zero during a global pause, or zero equity with live shares.
      * @param  receiver Intended share recipient.
      * @return shares 18-decimal share limit.
      */

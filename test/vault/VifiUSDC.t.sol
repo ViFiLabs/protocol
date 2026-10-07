@@ -213,7 +213,10 @@ contract VifiUSDCReviewTest is VifiUSDCFixture {
         assertApproxEqAbs(obligation, 40e6, 1);
     }
 
-    function test_loss_suspendsClaimsAndReservesUntilBackingReturns() public {
+    /// @dev Ruled 2026-10-06: a struck, funded, unclaimed obligation is the Vault's LAST stage. A
+    /// loss the unreserved float and the rest of the Vault claim can absorb never reaches it, so
+    /// once the mark books the loss every claim is live again, with no new cash needed.
+    function test_loss_sparesTheReservationAndClaimsStayLive() public {
         _deposit(alice, 100e6);
         _deposit(bob, 100e6);
         _request(alice, 100e18);
@@ -221,24 +224,42 @@ contract VifiUSDCReviewTest is VifiUSDCFixture {
         _fulfilNext();
         vm.prank(alice);
         vault.redeem(25e18, alice, alice);
-        uint256 obligation = vault.outstandingObligationTotal();
+        uint256 reserved = metaVifi.aResU();
         metaVifi.seedBook(100e6);
         metaVifi.setUnbookedLoss(60e6);
-        assertEq(vault.maxRedeem(alice), 0, "unbooked loss also suspends claims");
+        assertEq(vault.maxRedeem(alice), 0, "an unbooked loss holds claims until the mark");
         metaVifi.markLoss();
-        assertGt(metaVifi.aResU(), metaVifi.aU());
-        assertEq(vault.maxRedeem(alice), 0);
-        assertEq(vault.maxRedeem(bob), 0);
-        assertEq(metaVifi.deployableFloat(), 0);
-        assertEq(vault.fund(), 0);
-        assertEq(vault.outstandingObligationTotal(), obligation);
-        _deposit(carol, 60e6);
-        assertGt(vault.maxRedeem(alice), 0);
-        assertGt(vault.maxRedeem(bob), 0);
+        assertEq(metaVifi.aResU(), reserved, "the reservation took none of the loss");
+        assertGe(metaVifi.aU(), metaVifi.aResU(), "the reservation never exceeds the float");
+        assertGt(vault.maxRedeem(alice), 0, "claims are live once the loss is booked");
         _redeemMax(alice);
         _redeemMax(bob);
         assertEq(vault.outstandingObligationTotal(), 0);
         assertEq(metaVifi.aResU(), 0);
+    }
+
+    /// @dev Past the whole Vault claim there is no stage to book the rest (#184), so it stays
+    /// unbooked and custody holds the reservation's draw back by it, until backing returns.
+    function test_loss_pastTheVaultClaimHoldsTheReservationUntilBackingReturns() public {
+        _deposit(alice, 100e6);
+        _deposit(bob, 100e6);
+        _request(alice, 100e18);
+        _request(bob, 50e18);
+        _fulfilNext();
+        uint256 obligation = vault.outstandingObligationTotal();
+        metaVifi.seedBook(10e6);
+        metaVifi.setUnbookedLoss(100e6); // free float 50 + book 10, so 40 is past the Vault claim
+        metaVifi.markLoss();
+        assertEq(metaVifi.unbookedLoss(), 40e6, "fixture: a shortfall past the Vault claim");
+        assertEq(vault.maxRedeem(alice), 0, "claims wait while custody cannot cover the reservation");
+        assertEq(vault.outstandingObligationTotal(), obligation, "the struck obligation is unchanged");
+        // No deposit can price here -- the remaining equity is zero -- so the backing returns when
+        // the venue recovers what the shortfall said it had lost.
+        metaVifi.setUnbookedLoss(0);
+        assertGt(vault.maxRedeem(alice), 0);
+        _redeemMax(alice);
+        _redeemMax(bob);
+        assertEq(vault.outstandingObligationTotal(), 0);
     }
 
     function test_loss_multipleFundedEpochsResumeAtFixedPrices() public {
@@ -250,11 +271,13 @@ contract VifiUSDCReviewTest is VifiUSDCFixture {
         (,,, uint256 firstPrice,,) = vault.epochAt(1);
         (,,, uint256 secondPrice,,) = vault.epochAt(uint64(second));
         metaVifi.seedBook(100e6);
-        metaVifi.setUnbookedLoss(250e6);
+        metaVifi.setUnbookedLoss(350e6); // free float 200 + book 100, so 50 is past the Vault claim
         metaVifi.markLoss();
         assertEq(vault.claimableRedeemRequest(1, alice), 0);
         assertEq(vault.claimableRedeemRequest(second, alice), 0);
-        _deposit(bob, 250e6);
+        // Past the Vault claim the remaining holders' equity is zero, so no deposit can price; the
+        // backing returns when the venue recovers what the unbooked shortfall said it had lost.
+        metaVifi.setUnbookedLoss(0);
         (,,, uint256 firstAfter,,) = vault.epochAt(1);
         (,,, uint256 secondAfter,,) = vault.epochAt(uint64(second));
         assertEq(firstAfter, firstPrice);
@@ -279,19 +302,24 @@ contract VifiUSDCReviewTest is VifiUSDCFixture {
         assertGt(vault.maxWithdraw(alice), 0);
     }
 
-    function test_rollOpenEpoch_longBacklogHasBoundedProgress() public {
+    /// @dev Ruled 2026-10-06: the roll is constant-cost. However long the vault sat idle it opens
+    /// ONE epoch at the next cutoff on the fixed grid, so no backlog ever shuts the entry points.
+    function test_rollOpenEpoch_longIdleStretchOpensOneEpochOnTheGrid() public {
         (uint64 cutoff,,,,,) = vault.epochAt(1);
         vm.warp(cutoff + 100 * EPOCH_LENGTH);
-        assertEq(vault.maxDeposit(alice), 0);
-        vm.expectRevert(Errors.Vault__EpochBacklog.selector);
-        _deposit(alice, 1e6);
-        assertEq(vault.openEpochIndex(), 1, "failed deposit leaves no expired request window");
-        assertEq(vault.rollOpenEpoch(), 33);
-        assertEq(vault.rollOpenEpoch(), 65);
-        assertEq(vault.rollOpenEpoch(), 97);
-        assertEq(vault.rollOpenEpoch(), 102);
+        assertGt(vault.maxDeposit(alice), 0, "an idle stretch does not close deposits");
+
+        uint256 gasBefore = gasleft();
+        uint64 open = vault.rollOpenEpoch();
+        uint256 used = gasBefore - gasleft();
+
+        (uint64 opened, uint64 eligible,,,,) = vault.epochAt(open);
+        assertEq(open, 2, "the idle stretch opened more than one epoch");
+        assertLt(used, 100_000, "the roll cost grew with the idle stretch");
+        assertEq(opened, cutoff + 101 * EPOCH_LENGTH, "the open epoch is not at the next grid cutoff");
+        assertEq(eligible, opened + COOLDOWN, "eligibility not cooldown past cutoff");
         uint256 id = _requestAfterDeposit();
-        assertEq(id, 102);
+        assertEq(id, 2, "a request after the idle stretch joins the one open epoch");
     }
 
     function _requestAfterDeposit() internal returns (uint256) {

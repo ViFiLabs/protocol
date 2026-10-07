@@ -2873,7 +2873,7 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
         // currencies runs `n` marks, each enumerating every VFE through a Newton solve and a pool
         // read. Not reachable at this registry's size, and hoisting it changes what this function
         // guarantees on its own, so it is scoped there rather than folded in here.
-        (, aU,) = WaterfallLib.markYield(currencies, currencyIds, aycMarked, aU, tU, usdc, adapter);
+        _markLedger();
         Currency storage c = _currency(id);
         (vaultTake, aU) = TerminationLib.terminate(poolManager, c, id, aU, CoreLib.pR(c) + CoreLib.rho(poolManager, c));
     }
@@ -3203,8 +3203,9 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
     }
 
     /// @notice Nominal reservations, live payable backing (USDC-6), and loss-mark status.
-    /// @dev A reservation remains a fixed senior promise after loss. Claim limits use backing;
-    /// future cash restores the promise before new reservations or non-vault spending.
+    /// @dev A reservation is the Vault's last stage (ruled 2026-10-06): a booked loss never writes it
+    /// down, so `backing` falls short of `reserved` only while a shortfall past the whole Vault claim
+    /// stays unbooked (#184), and returns as custody does.
     function vaultLiquidity() external view returns (uint256 reserved, uint256 backing, bool lossMarked) {
         reserved = aResU;
         (uint256 residual,) = _impairmentResidual();
@@ -3304,7 +3305,23 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
     /// @dev `markYield` DOES NOT CALL IT, AND THAT IS NOT A DRIFT -- the reason is recorded with
     /// the body, in the library.
     function _impairmentResidual() internal view returns (uint256 residual, uint256 vaultClaim) {
-        return WaterfallLib.impairmentResidual(currencies, currencyIds, aU, tU, usdc, adapter);
+        uint256 reserved = aResU;
+        return WaterfallLib.impairmentResidual(currencies, currencyIds, aU - reserved, tU + reserved, usdc, adapter);
+    }
+
+    /// @dev The ledger half of the mark, shared by `markYield` and termination's own mark.
+    /// @dev THE LADDER SEES ONLY THE UNRESERVED FLOAT, and the reservation rides with the purse on
+    /// the senior side of the aggregate: in `M_U` in full, absorbable by no stage. A reservation is
+    /// owed to `vifiUSDC` shares that have already burned, at a price already struck. Ruled
+    /// 2026-10-06: the reserved slice is the Vault's LAST stage, past the forced realization and
+    /// ahead of Beta. This build has no stage past 3 (#184), so a shortfall that reaches it stays
+    /// unbooked, and `maxDraw`'s custody clamp is what holds the reservation's draw back by it.
+    function _markLedger() internal returns (uint256 y, uint256 shortfall) {
+        uint256 reserved = aResU;
+        uint256 free;
+        (y, free, shortfall) =
+            WaterfallLib.markYield(currencies, currencyIds, aycMarked, aU - reserved, tU + reserved, usdc, adapter);
+        aU = free + reserved;
     }
 
     /// @dev THE APPORTIONMENT ITSELF, WRITTEN ONCE, so that `realizationShare(id)` and
@@ -3431,7 +3448,7 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
     /// `VifiKeeper.markYield` stays permissionless and opens a fresh lock for it (D114).
     function markYield() external nonReentrant onlyKeeper returns (uint256 y) {
         uint256 shortfall;
-        (y, aU, shortfall) = WaterfallLib.markYield(currencies, currencyIds, aycMarked, aU, tU, usdc, adapter);
+        (y, shortfall) = _markLedger();
         // === AND STAGE 3 RUNS HERE, IN THE SAME TRANSACTION (#180). The library has taken what the
         // ledger could take and told us what it could not; the raise is the handler, and it is one
         // internal call away. What used to happen instead was a revert, which threw the absorption

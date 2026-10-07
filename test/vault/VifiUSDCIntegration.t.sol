@@ -85,24 +85,33 @@ contract VifiUSDCIntegrationTest is ForkFixture {
         assertEq(core.aResU(), 100e6);
     }
 
+    /// @dev Ruled 2026-10-06: the reservation is the Vault's last stage. Stage 1 takes only the
+    /// 100 of unreserved float; with no currency registered that is the whole Vault claim, so the
+    /// other 200 is past it, stays unbooked (#184), and holds the reservation's draw back until
+    /// custody returns. A top-up restores the backing; the impairment stays on the books as
+    /// unbooked, so fulfilment stays shut until stages 4 and 5 exist.
     function test_reserveFloat_lossAndRecoveryKeepNominalPromise() public {
         _fillFloat();
         vm.prank(lp);
         core.reserveFloat(900e6);
         _loss(300e6);
         keeper.markYield();
-        assertGt(core.aResU(), core.aU());
+        assertEq(core.aResU(), 900e6, "the loss took none of the reservation");
+        assertEq(core.aU(), core.aResU(), "stage 1 took only the unreserved float");
+        (, uint256 heldBack,) = core.vaultLiquidity();
+        assertApproxEqAbs(heldBack, 700e6, 1, "the 200 past the Vault claim holds the reservation's draw back");
         assertEq(lens.unreservedFloat(), 0);
         assertEq(core.deployableFloat(), 0);
         vm.prank(lp);
         assertEq(core.reserveFloat(1e6), 0);
-        uint256 deficit = core.aResU() - core.aU();
+        (uint256 reserved, uint256 short,) = core.vaultLiquidity();
+        uint256 deficit = reserved - short;
         fundUSDC(lp, deficit);
         vm.prank(lp);
         core.putFloat(deficit);
-        (uint256 reserved, uint256 backing, bool marked) = core.vaultLiquidity();
-        assertEq(backing, reserved);
-        assertTrue(marked);
+        (uint256 reservedAfter, uint256 backing, bool marked) = core.vaultLiquidity();
+        assertEq(backing, reservedAfter, "custody backs the whole reservation again");
+        assertFalse(marked, "the shortfall past the Vault claim is still unbooked");
     }
 
     function test_deployIdle_markedLossPreservesNominalReservations() public {
@@ -113,7 +122,7 @@ contract VifiUSDCIntegrationTest is ForkFixture {
         keeper.markYield();
         uint256 floatBefore = core.aU();
         uint256 reservedBefore = core.aResU();
-        assertGt(reservedBefore, floatBefore);
+        assertEq(reservedBefore, floatBefore, "the loss spared the reservation and took the free float");
 
         vm.expectRevert(abi.encodeWithSelector(MetaVifi.FrictionExceedsFloat.selector, 1e6, 0));
         core.deployIdle(1e6);
@@ -160,8 +169,8 @@ contract VifiUSDCIntegrationTest is ForkFixture {
         _loss(300e6);
         assertEq(vault.maxRedeem(lp), 0, "custody bound applies before the mark");
         keeper.markYield();
-        assertGt(core.aResU(), core.aU());
-        assertEq(vault.maxRedeem(lp), 0);
+        assertEq(core.aResU(), core.aU(), "the loss spared the reservation and took the free float");
+        assertEq(vault.maxRedeem(lp), 0, "custody past the Vault claim still holds the claim back");
         assertEq(vault.fund(), 0, "no subtraction panic after a loss");
         assertEq(lens.unreservedFloat(), 0);
         assertEq(core.deployableFloat(), 0);

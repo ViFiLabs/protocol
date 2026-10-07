@@ -190,7 +190,7 @@ contract VifiUSDC is
         // Roll first, so the change takes effect from the NEXT epoch to open rather than
         // retroactively. An epoch already open keeps the deadlines it was opened with, which is
         // what stops a retiming from moving a cutoff someone has already committed against.
-        _rollCurrentEpoch();
+        rollOpenEpoch();
         cooldown = _cooldown;
         epochLength = _epochLength;
         emit EpochTimingSet(_cooldown, _epochLength);
@@ -233,28 +233,29 @@ contract VifiUSDC is
     /// @inheritdoc IVifiUSDC
     function rollOpenEpoch() public returns (uint64) {
         uint64 index = epochIndex;
-        uint64 length = epochLength;
-        uint64 cd = cooldown;
+        uint64 cutoff = epochs[index].cutoffTime;
 
         // `>=` rather than `>`: a request landing exactly ON the cutoff belongs to the next
         // batch. The window is half-open, so the instant that closes one opens the next and no
         // timestamp belongs to both.
-        for (uint256 count = 0; count < MAX_EPOCH_ROLL && block.timestamp >= epochs[index].cutoffTime; count++) {
-            uint64 previousCutoff = epochs[index].cutoffTime;
-            index += 1;
-            // FIXED CADENCE, measured from the previous cutoff and never from `block.timestamp`.
-            // Windows are therefore contiguous and drift-free, and the cost -- empty epochs
-            // across an idle stretch -- is the cheap half of the trade: an empty batch fulfils
-            // trivially. Measuring from `now` instead would drift with whenever someone happened
-            // to call, and open an ambiguous dead zone between windows.
-            uint64 cutoff = previousCutoff + length;
-            uint64 eligible = cutoff + cd;
-            epochs[index].cutoffTime = cutoff;
-            epochs[index].eligibleTime = eligible;
-            emit EpochOpened(index, cutoff, eligible);
-        }
+        if (block.timestamp < cutoff) return index;
 
-        if (index != epochIndex) epochIndex = index;
+        // ONE EPOCH, HOWEVER LONG THE VAULT SAT IDLE (ruled 2026-10-06). The next cutoff is the
+        // first grid point past now, found arithmetically rather than by walking every elapsed
+        // window, so no backlog can grow past a block's gas and no entry point ever has to wait for
+        // one to be worked off. The cadence stays FIXED -- every cutoff is the previous one plus a
+        // whole number of `epochLength`s, never measured from `block.timestamp` -- so windows are
+        // still drift-free; an idle stretch becomes one long window instead of a run of empty
+        // epochs, which held no requests either way.
+        uint64 length = epochLength;
+        cutoff += ((uint64(block.timestamp) - cutoff) / length + 1) * length;
+        uint64 eligible = cutoff + cooldown;
+
+        index += 1;
+        epochs[index].cutoffTime = cutoff;
+        epochs[index].eligibleTime = eligible;
+        epochIndex = index;
+        emit EpochOpened(index, cutoff, eligible);
         return index;
     }
 
@@ -298,7 +299,7 @@ contract VifiUSDC is
         if (shares == 0) revert ZeroShares();
         if (owner != msg.sender && !operators[owner][msg.sender]) revert NotAuthorized(owner);
 
-        uint64 epoch = _rollCurrentEpoch();
+        uint64 epoch = rollOpenEpoch();
         _transfer(owner, address(this), shares);
 
         if (!epochQueued[epoch][controller]) {
@@ -315,7 +316,7 @@ contract VifiUSDC is
     /// @inheritdoc IVifiUSDC
     function fulfillEpoch() external nonReentrant {
         _requireNotPaused();
-        _rollCurrentEpoch();
+        rollOpenEpoch();
 
         uint64 epoch = settlementEpoch;
         Epoch storage current = epochs[epoch];
@@ -371,7 +372,7 @@ contract VifiUSDC is
     function clearDust(address controller) external nonReentrant {
         uint64[] storage list = controllerEpochs[controller];
         uint256 index = claimHead[controller];
-        for (uint256 count = 0; count < MAX_EPOCH_ROLL && index < list.length; count++) {
+        for (uint256 count = 0; count < MAX_DUST_CLEAR && index < list.length; count++) {
             if (_hasPayableRequest(list[index], controller)) break;
             _dischargeDust(list[index], controller);
             index++;
@@ -637,14 +638,9 @@ contract VifiUSDC is
         return backing < reserved || _settlementAssets(epoch, available) == 0 ? 0 : available;
     }
 
-    function _rollCurrentEpoch() internal returns (uint64 epoch) {
-        epoch = rollOpenEpoch();
-        if (block.timestamp >= epochs[epoch].cutoffTime) revert Errors.Vault__EpochBacklog();
-    }
-
     function _prepareDeposit() internal {
         _requireNotPaused();
-        _rollCurrentEpoch();
+        rollOpenEpoch();
         _accrueTimeFees();
     }
 
@@ -695,11 +691,6 @@ contract VifiUSDC is
         release = current.paid - epochDelivered[epoch];
         // Closure discharges dust even when the last raw asset unit was never funded.
         if (settlementEpoch == epoch) settlementEpoch = epoch + 1;
-    }
-
-    function _hasEpochBacklog() internal view returns (bool) {
-        uint256 cutoff = epochs[epochIndex].cutoffTime;
-        return block.timestamp >= cutoff && (block.timestamp - cutoff) / epochLength >= MAX_EPOCH_ROLL;
     }
 
     function _isPaused() internal view returns (bool) {
@@ -776,12 +767,12 @@ contract VifiUSDC is
 
     /// @inheritdoc IVifiUSDC
     function maxDeposit(address) public view override(ERC4626, IVifiUSDC) returns (uint256) {
-        return (_isPaused() || _hasEpochBacklog() || (totalSupply() != 0 && liveNav() == 0)) ? 0 : type(uint256).max;
+        return (_isPaused() || (totalSupply() != 0 && liveNav() == 0)) ? 0 : type(uint256).max;
     }
 
     /// @inheritdoc IVifiUSDC
     function maxMint(address) public view override(ERC4626, IVifiUSDC) returns (uint256) {
-        return (_isPaused() || _hasEpochBacklog() || (totalSupply() != 0 && liveNav() == 0)) ? 0 : type(uint256).max;
+        return (_isPaused() || (totalSupply() != 0 && liveNav() == 0)) ? 0 : type(uint256).max;
     }
 
     /// @inheritdoc IVifiUSDC

@@ -195,15 +195,19 @@ contract VifiUSDCEpochTest is VifiUSDCFixture {
         assertEq(requestId, 2, "an exact-cutoff request stayed in the closing epoch");
     }
 
-    function test_idleStretch_producesEmptyEpochsThatSettleTrivially() public {
+    /// @dev An idle stretch opens ONE epoch at the next grid cutoff rather than a run of empty
+    /// ones (ruled 2026-10-06), and the epoch it leaves behind still settles trivially.
+    function test_idleStretch_opensOneEpochAndSettlesTrivially() public {
         _deposit(alice, 1000 * ONE_USDC);
         (uint64 cutoff,,,,,) = _epochView(1);
         vm.warp(cutoff + EPOCH_LENGTH * 3);
 
         vault.rollOpenEpoch();
-        assertEq(vault.openEpochIndex(), 5, "cursor did not walk the idle stretch");
+        assertEq(vault.openEpochIndex(), 2, "the idle stretch opened more than one epoch");
+        (uint64 opened,,,,,) = _epochView(2);
+        assertEq(opened, cutoff + EPOCH_LENGTH * 4, "the open epoch is not at the next grid cutoff");
 
-        // Each empty batch has a zero obligation, so it is whole the instant it is priced.
+        // The empty batch has a zero obligation, so it is whole the instant it is priced.
         _fulfilNext();
         assertEq(vault.settlementEpochIndex(), 2, "an empty epoch did not advance settlement");
     }

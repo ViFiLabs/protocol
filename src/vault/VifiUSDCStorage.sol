@@ -69,7 +69,9 @@ abstract contract VifiUSDCStorage {
     /// @notice Minimum first deposit, in raw USDC units.
     uint256 internal constant MIN_FIRST_DEPOSIT = 1e6; // 1 USDC
 
-    uint256 internal constant MAX_EPOCH_ROLL = 32;
+    /// @notice How many settled entries one `clearDust` call walks past, so the claim cursor's catch-up
+    /// stays inside a block however many dust requests sit at a controller's head.
+    uint256 internal constant MAX_DUST_CLEAR = 32;
 
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
     /*                     Storage Variables                      */

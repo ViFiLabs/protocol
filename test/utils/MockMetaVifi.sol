@@ -111,9 +111,19 @@ contract MockMetaVifi {
         unbookedLoss = amount;
     }
 
+    /// @dev Books the loss down the ladder as the real core does (ruled 2026-10-06): stage 1 takes
+    /// only the UNRESERVED float, the marked book stands in for the rest of the Vault claim, and
+    /// whatever is left is past the Vault claim, where this build has no stage to book it (#184).
+    /// It stays unbooked, and `maxDraw` holds the reservation's draw back by it.
     function markLoss() external {
-        aU = unbookedLoss > aU ? 0 : aU - unbookedLoss;
-        unbookedLoss = 0;
+        uint256 loss = unbookedLoss;
+        uint256 free = aU - aResU;
+        uint256 fromFloat = loss < free ? loss : free;
+        aU -= fromFloat;
+        loss -= fromFloat;
+        uint256 fromBook = loss < bookValue ? loss : bookValue;
+        bookValue -= fromBook;
+        unbookedLoss = loss - fromBook;
     }
 
     /*····································· test hooks ··································*/
