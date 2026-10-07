@@ -192,7 +192,9 @@ library AirlockLib {
         if (liq == 0) return (0, 0);
 
         BalanceDelta delta = _modify(poolManager, key, -int256(uint256(liq)));
+        // forge-lint: disable-next-line(unsafe-typecast) , a negative liquidityDelta is a removal, so PoolManager returns both legs owed TO the caller (positive), by its own documented BalanceDelta convention
         uint256 got0 = uint256(uint128(delta.amount0()));
+        // forge-lint: disable-next-line(unsafe-typecast) , a negative liquidityDelta is a removal, so PoolManager returns both legs owed TO the caller (positive), by its own documented BalanceDelta convention
         uint256 got1 = uint256(uint128(delta.amount1()));
         _take(poolManager, key.currency0, got0);
         _take(poolManager, key.currency1, got1);
@@ -206,7 +208,9 @@ library AirlockLib {
         returns (uint256 paid0, uint256 paid1)
     {
         BalanceDelta delta = _modify(poolManager, key, int256(uint256(liq)));
+        // forge-lint: disable-next-line(unsafe-typecast) , a positive liquidityDelta is an add, so PoolManager returns both legs owed BY the caller (negative); negating makes them positive, by its own documented BalanceDelta convention
         paid0 = uint256(uint128(-delta.amount0()));
+        // forge-lint: disable-next-line(unsafe-typecast) , a positive liquidityDelta is an add, so PoolManager returns both legs owed BY the caller (negative); negating makes them positive, by its own documented BalanceDelta convention
         paid1 = uint256(uint128(-delta.amount1()));
         _pay(poolManager, key.currency0, paid0);
         _pay(poolManager, key.currency1, paid1);

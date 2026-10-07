@@ -270,6 +270,57 @@ contract FeesTest is RouteTest {
     }
 
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
+    /*     P1's truncation cliff: the fee floored to zero          */
+    /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
+
+    /// @notice The entry fee floors to ZERO below a cliff the entry size controls:
+    /// `fee = mulDiv(usdcIn, gamma, 1e18)` is zero for every `usdcIn` under
+    /// `ceilDiv(1e18, gamma)`, which at 30 bps is 334 micro-units of USDC. Below the
+    /// cliff a sub-cent entry pays no fee at all, and Proposition 3 still holds to
+    /// the unit: the whole gross reaches the ledgers, no unit leaves the escrow.
+    /// @dev THE SPL-SWAP CLASS, PINNED AS A DECISION RATHER THAN FIXED. A fee that
+    /// floors to zero is the shape the Solana Program Library swap was drained
+    /// through: a caller splits one paying entry into many free ones. The economics
+    /// do not reward the split at THIS rate on THIS chain: 334 units of USDC is
+    /// $0.000334, the fee dodged per split entry is under $0.000001, and every split
+    /// entry is its own transaction, so the split costs more than it dodges at 30
+    /// bps. That is a property of the rate, not of the shape: at `MAX_GAMMA` (5%)
+    /// the cliff drops to 20 units and the dodge per entry rises 16x, and a
+    /// gas-priced re-check belongs with any `gamma` change. If the split ever pays,
+    /// the fix is a one-unit minimum fee on a nonzero entry, an owner decision, not
+    /// a rounding change made here.
+    /// @dev THE CLIFF IS EXACT, NOT APPROXIMATE. `ceilDiv(1e18, gamma)` is the first
+    /// `usdcIn` whose fee floors to 1 rather than 0, and both sides are asserted:
+    /// the entry one unit under the cliff collects nothing into either bucket, and
+    /// the entry at the cliff collects the first unit, split exactly as the
+    /// fixture's alpha says.
+    function test_fees_theEntryFeeFloorsToZeroBelowTheTruncationCliff() public {
+        bytes32 id = _createFeeNgn("NGN", GAMMA_30BPS, ALPHA_60PCT);
+        uint256 cliff = Math.ceilDiv(1e18, GAMMA_30BPS);
+        assertEq(_expectedFee(cliff, GAMMA_30BPS), 1, "the first entry size that pays any fee at all");
+        assertEq(_expectedFee(cliff - 1, GAMMA_30BPS), 0, "and one unit under it collects nothing");
+
+        // Below the cliff: nothing reaches either bucket, and the escrow still takes
+        // the whole gross. Both charging paths (the OTC fill and the mint) floor the
+        // same shape, so the assertion is on the escrow's total, not on one ledger.
+        MetaVifi.Currency memory c = meta.currency(id);
+        uint256 eUBefore = c.sU + c.hU + c.qU + c.bU;
+        uint256 ftOut = _expansion(id, cliff - 1, makeAddr("user"));
+        c = meta.currency(id);
+        assertGt(ftOut, 0, "not vacuous: the sub-cliff entry is a real entry, not a refusal");
+        assertEq(c.qU, 0, "Q_U took nothing");
+        assertEq(c.bU, 0, "B_U took nothing");
+        assertEq(c.sU + c.hU + c.qU + c.bU - eUBefore, cliff - 1, "and the escrow took the whole gross");
+
+        // At the cliff: the first fee unit lands, split exactly as the alpha says.
+        uint256 fee = _expectedFee(cliff, GAMMA_30BPS);
+        _expansion(id, cliff, makeAddr("user"));
+        c = meta.currency(id);
+        assertEq(c.qU, Math.mulDiv(fee, ALPHA_60PCT, 10_000), "Q_U took the alpha share of the first fee unit");
+        assertEq(c.qU + c.bU, fee, "and the two buckets together took exactly it");
+    }
+
+    /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
     /*            navL takes Q_U and does not take B_U            */
     /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
 

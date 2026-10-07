@@ -832,4 +832,157 @@ contract ImpairmentTest is ForkFixture {
         assertEq(_cU(meta, id) - purseBefore, residual, "and canon's P4 row lands the whole of it in the purse");
         assertEq(_mU(ids), meta.aycMarked(address(adapter)), "the books are tight again on the far side");
     }
+
+    /*  differential oracle  */
+
+    /// @notice Differential oracle for the GAIN branch's pro-rata split
+    /// (`test/differential/waterfall_mark_gain.py`): an independent Python replica of
+    /// `WaterfallLib._markGain`'s per-currency share, `floor(gain * E_U(i) / eTotal)`, on exact
+    /// integer arithmetic. Drives a real gain through two currencies with DELIBERATELY UNEQUAL
+    /// escrows and checks each one's `S_U` delta against the reference.
+    /// @dev THE TWO-CURRENCY CASE IS THE ONE THE EXISTING SUITE NAMES AND SKIPS.
+    /// `test_markYield_marksTheWatermarkDownSoTheRecoveryIsIncomeAgain`'s own docblock says why
+    /// it stays at one currency: "the positive branch floors each VFE's `∝ E_U` share, so with
+    /// two currencies the recovery could come back a raw unit light... which would no longer
+    /// distinguish 'booked back exactly' from 'booked back nearly'." An exact per-currency
+    /// equality needs the independent reference this file adds, not a wider tolerance.
+    /// @dev Scoped to the gain branch's single-pass split only. `_absorbStage` (the loss
+    /// branch's Vault claim) adds a SECOND pass that sweeps what the proportional pass's
+    /// per-currency caps left behind, in registration order -- a materially different
+    /// mechanic, modelled separately by `test_differential_vaultClaimMatchesTheReferenceAtTheWholeClaimBoundary`.
+    function test_differential_markGainSplitsProRataAcrossCurrencies() public {
+        bytes32 id1 = _createNgn();
+        _fillFloat(GENESIS_FLOAT);
+        bytes32 id2 = _createCurrency("GHS", PROVISION_2, GAMMA, ALPHA_BPS);
+        bytes32[] memory ids = _ids(id1, id2);
+
+        // Deliberately unequal mints, on top of the already-unequal provisions: two closer
+        // escrows would still exercise the formula, but two sources of inequality are what
+        // rules out an implementation that happened to agree only because the fixture's
+        // defaults made the two currencies' escrows coincide.
+        _mint(id1, MINT_IN);
+        _mint(id2, MINT_IN_2);
+
+        meta.deployIdle(DEPLOYED);
+        uint256 preLoss = meta.aycValue();
+        _repriceVenue(preLoss + 400e6); // a real, unambiguous gain
+
+        uint256 gain = meta.aycValue() - meta.aycMarked(address(adapter));
+        assertGt(gain, 0, "not vacuous: there is a real gain to split");
+        uint256 e1 = _escrow(id1);
+        uint256 e2 = _escrow(id2);
+        assertTrue(e1 != e2, "not vacuous: the two escrows are really unequal");
+
+        uint256[3] memory want = _referenceMarkGain(gain, e1, false, e2, false);
+
+        uint256 sU1Before = meta.currency(id1).sU;
+        uint256 sU2Before = meta.currency(id2).sU;
+        uint256 y = keeper.markYield();
+
+        assertEq(y, want[2], "the total recognized matches the reference");
+        assertEq(meta.currency(id1).sU - sU1Before, want[0], "currency 1's share matches the reference");
+        assertEq(meta.currency(id2).sU - sU2Before, want[1], "currency 2's share matches the reference");
+        _assertBackingCoversBuckets(ids, "after the gain split across two unequal currencies");
+    }
+
+    /// @dev Canon's escrow for one currency, `E_U = S_U + H_U + Q_U + B_U` (`core-maths.md:147`).
+    function _escrow(bytes32 id) internal view returns (uint256) {
+        MetaVifi.Currency memory c = meta.currency(id);
+        return c.sU + c.hU + c.qU + c.bU;
+    }
+
+    /// @notice Differential oracle for the LOSS branch's Vault claim
+    /// (`test/differential/waterfall_vault_claim.py`): an independent Python replica of
+    /// `WaterfallLib._vaultClaim`'s whole chain -- the float absorbed first and alone, then
+    /// `_absorbStage`'s two-pass spread (proportional, then a registration-order sweep of
+    /// whatever the per-currency caps left behind) across the Hub, Fees and Purse stages in
+    /// canon's order, with each currency's escrow carried forward and re-summed stage by
+    /// stage rather than frozen at the start. Sized to the WHOLE Vault claim, the same
+    /// boundary `test_markYield_absorbsExactlyTheWholeVaultClaim` uses: every stage drains
+    /// every currency to exactly zero, which is exactly the shape that forces the sweep pass
+    /// to run (the proportional pass alone generally over- or under-shoots a given currency's
+    /// bucket against unequal escrows).
+    /// @dev THE DELTAS ARE CHECKED PER CURRENCY, NOT JUST SUMMED. The existing suite already
+    /// asserts the four COMBINED totals land on zero; what a combined check cannot tell apart
+    /// is whether each stage's spread put the right unit in the right currency's bucket along
+    /// the way, which is the one property an independent reference can verify exactly.
+    function test_differential_vaultClaimMatchesTheReferenceAtTheWholeClaimBoundary() public {
+        (bytes32 a, bytes32 b) = _fixtureWithEveryStageFunded();
+        bytes32[] memory ids = _ids(a, b);
+        Claim memory was = _claim(ids);
+        uint256 claim = _vaultClaim(was);
+        uint256 aUBefore = meta.aU();
+
+        MetaVifi.Currency memory ca = meta.currency(a);
+        MetaVifi.Currency memory cb = meta.currency(b);
+        uint256 sRa = ca.rt.totalSupply() / 1e12;
+        uint256 sRb = cb.rt.totalSupply() / 1e12;
+        uint256[8] memory want =
+            _referenceVaultClaim(claim, aUBefore, ca.sU, ca.hU, ca.qU, ca.bU, sRa, cb.sU, cb.hU, cb.qU, cb.bU, sRb);
+        assertEq(want[1], 0, "not vacuous: the whole claim is sized to leave no shortfall");
+
+        _impairByResidual(claim);
+        assertEq(keeper.markYield(), 0, "an impairment recognizes no yield");
+
+        MetaVifi.Currency memory ca2 = meta.currency(a);
+        MetaVifi.Currency memory cb2 = meta.currency(b);
+        assertEq(meta.aU(), want[0], "A_U matches the reference");
+        assertEq(ca.hU - ca2.hU, want[2], "currency a's H_U delta matches the reference");
+        assertEq(cb.hU - cb2.hU, want[3], "currency b's H_U delta matches the reference");
+        assertEq(ca.qU - ca2.qU, want[4], "currency a's Q_U delta matches the reference");
+        assertEq(cb.qU - cb2.qU, want[5], "currency b's Q_U delta matches the reference");
+        assertEq(ca.sU - ca2.sU, want[6], "currency a's S_U delta (the purse) matches the reference");
+        assertEq(cb.sU - cb2.sU, want[7], "currency b's S_U delta (the purse) matches the reference");
+    }
+
+    /// @dev The reference over FFI, ABI-decoded as the eight words it prints for two currencies.
+    /// `sRa`/`sRb` are each currency's RT supply, 6dp: the Purse stage's cap is headroom
+    /// (`S_U - S_R`), not raw `S_U`, so the reference needs `S_R` to compute it.
+    function _referenceVaultClaim(
+        uint256 residual,
+        uint256 aU,
+        uint256 sUa,
+        uint256 hUa,
+        uint256 qUa,
+        uint256 bUa,
+        uint256 sRa,
+        uint256 sUb,
+        uint256 hUb,
+        uint256 qUb,
+        uint256 bUb,
+        uint256 sRb
+    ) internal returns (uint256[8] memory out) {
+        string[] memory inputs = new string[](14);
+        inputs[0] = "python3";
+        inputs[1] = "test/differential/waterfall_vault_claim.py";
+        inputs[2] = vm.toString(residual);
+        inputs[3] = vm.toString(aU);
+        inputs[4] = vm.toString(sUa);
+        inputs[5] = vm.toString(hUa);
+        inputs[6] = vm.toString(qUa);
+        inputs[7] = vm.toString(bUa);
+        inputs[8] = vm.toString(sRa);
+        inputs[9] = vm.toString(sUb);
+        inputs[10] = vm.toString(hUb);
+        inputs[11] = vm.toString(qUb);
+        inputs[12] = vm.toString(bUb);
+        inputs[13] = vm.toString(sRb);
+        return abi.decode(vm.ffi(inputs), (uint256[8]));
+    }
+
+    /// @dev The reference over FFI, ABI-decoded as the three words it prints.
+    function _referenceMarkGain(uint256 gain, uint256 e1, bool t1, uint256 e2, bool t2)
+        internal
+        returns (uint256[3] memory out)
+    {
+        string[] memory inputs = new string[](7);
+        inputs[0] = "python3";
+        inputs[1] = "test/differential/waterfall_mark_gain.py";
+        inputs[2] = vm.toString(gain);
+        inputs[3] = vm.toString(e1);
+        inputs[4] = vm.toString(t1 ? uint256(1) : uint256(0));
+        inputs[5] = vm.toString(e2);
+        inputs[6] = vm.toString(t2 ? uint256(1) : uint256(0));
+        return abi.decode(vm.ffi(inputs), (uint256[3]));
+    }
 }

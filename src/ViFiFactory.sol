@@ -495,6 +495,7 @@ contract ViFiFactory {
     /// against a fiat leg whose decimals do not match -- and each keeps its own `ftIsCurrency0`
     /// ternary, its own operands and its own name. Only the three tokens underneath are shared.
     function _sqrtRatioX96(uint256 num, uint256 den) internal pure returns (uint160) {
+        // forge-lint: disable-next-line(unsafe-typecast) , Math.sqrt of a uint256 is below 2**128, so the uint160 cast cannot truncate (see the @dev above)
         return uint160(Math.sqrt(Math.mulDiv(num, Q192, den)));
     }
 

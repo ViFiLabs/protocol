@@ -57,8 +57,10 @@ contract OracleGate is OracleGateStorage {
             guard: limits,
             // forge-lint: disable-next-line(unsafe-typecast) , genesisRate <= type(uint128).max was checked above
             acceptedRate: uint128(genesisRate),
+            // forge-lint: disable-next-line(unsafe-typecast) , block.timestamp cannot exceed type(uint64).max (year ~586 billion) for the lifetime of this chain
             acceptedAt: uint64(block.timestamp),
             acceptedPublishedAt: 0,
+            // forge-lint: disable-next-line(unsafe-typecast) , block.timestamp cannot exceed type(uint64).max (year ~586 billion) for the lifetime of this chain; the + tauM addition is checked uint64 arithmetic
             windowEnd: uint64(block.timestamp) + limits.tauM,
             moveAccumBps: 0
         });
@@ -107,6 +109,7 @@ contract OracleGate is OracleGateStorage {
         state.moveAccumBps = uint64(currentAccum + moveBps);
         // forge-lint: disable-next-line(unsafe-typecast) , OracleZk publishes only rates that fit uint128
         state.acceptedRate = uint128(printRate);
+        // forge-lint: disable-next-line(unsafe-typecast) , block.timestamp cannot exceed type(uint64).max (year ~586 billion) for the lifetime of this chain
         state.acceptedAt = uint64(block.timestamp);
         state.acceptedPublishedAt = publishedAt;
         emit IMetaVifi.PrintAccepted(currencyId, printRate, publishedAt, currentAccum + moveBps);
