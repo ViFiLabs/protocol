@@ -42,8 +42,9 @@ import {VifiUSDC} from "src/vault/VifiUSDC.sol";
 /// THE KEEPER HOLDS NO ROLE. The core admits `VifiKeeper` by an address it binds once
 /// (`MetaVifi.setKeeper`, D112), so none of the levers above can block or open the keeper doors.
 ///
-/// The OWNER holds APPOINTMENT and nothing else: it grants and revokes the Curator and the
-/// Allocator. It has no door on `MetaVifi` at all.
+/// The OWNER holds APPOINTMENT and the fees: it grants and revokes the Curator and the Allocator,
+/// sets vifiUSDC's fees (`bindVault`, #230) and collects the purse they fill
+/// (`collectManagerFee`, #239). That collection is its only door on `MetaVifi`.
 ///
 /// THE GUARDIAN IS ADMINISTERED BY THE ADMIN, NOT THE OWNER, and that is the load-bearing edge in
 /// the diagram. Revocation in `AccessManager` is instant. If the Owner administered the Guardian, a
@@ -319,8 +320,9 @@ contract VifiGovernance is AccessManager, IVifiGovernance {
     /// @notice Writes canon's two vifiUSDC parameter rows. Runs once; see `bindMetaVifi` for why
     /// that does not freeze the mapping.
     /// @dev The fees are the Owner's and the epoch timing the Curator's (architecture-map G-50 and
-    /// D-I; #230). This is the Owner's only door in the protocol: canon expects the Owner to be a
-    /// timelock contract, so it carries no execution delay here. The Curator's delay applies to
+    /// D-I; #230). Its other door is collecting the purse these fees fill (`bindMetaVifi`, #239).
+    /// Canon expects the Owner to be a timelock contract, so it carries no execution delay here.
+    /// The Curator's delay applies to
     /// `setEpochTiming` as it does to every other Curator row.
     /// @param vault `vifiUSDC`, constructed against this contract.
     function bindVault(address vault) external onlyAuthorized {

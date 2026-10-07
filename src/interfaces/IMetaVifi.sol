@@ -216,10 +216,13 @@ interface IMetaVifi {
 
     /**
      * @notice The Owner collected `amount` of the manager purse `T_U` (#239).
-     * @param  to     The collector, which is the Owner that called.
-     * @param  amount The dollars paid out of `T_U`, USDC 6 dp.
+     * @dev    `friction` is what the AYC venue kept beyond the dollars it delivered, booked against
+     *         the float `A_U` rather than the purse; 0 when idle USDC covered the payment.
+     * @param  to       The collector, which is the Owner that called.
+     * @param  amount   The dollars paid out of `T_U`, USDC 6 dp.
+     * @param  friction The venue friction the float bore, USDC 6 dp.
      */
-    event ManagerFeeCollected(address indexed to, uint256 amount);
+    event ManagerFeeCollected(address indexed to, uint256 amount, uint256 friction);
 
     /**
      * @notice Announces that the Guardian has set a stop deadline, at one of the two scopes.

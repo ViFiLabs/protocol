@@ -372,7 +372,7 @@ contract ManagerPurseTest is ForkFixture {
     function test_collectManagerFee_paysTheOwnerAndEmptiesThePurse() public {
         uint256 before = IERC20(Addresses.USDC).balanceOf(address(this));
         vm.expectEmit(address(metaVifi));
-        emit IMetaVifi.ManagerFeeCollected(address(this), 100e6);
+        emit IMetaVifi.ManagerFeeCollected(address(this), 100e6, 0);
         metaVifi.collectManagerFee(100e6);
 
         assertEq(metaVifi.tU(), 0, "the purse is empty");

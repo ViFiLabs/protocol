@@ -1506,6 +1506,10 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
     /// what leaves, so `M_U = A_U + T_U + Sum E_U` falls by the same and no other bucket moves.
     /// The dollars may be at the venue, so the payout is funded the way `claimRent` funds its own,
     /// with the round-trip friction booked against the float.
+    /// @dev THE FLOAT BEARS THE FRICTION, NOT THE PURSE. The Vault directs the AYC and captures its
+    /// return, so it bears its costs ahead of every other claimant (core-maths E-9, "junior by
+    /// control and by reward"). `T_U` is a fixed USD claim that earns none of the venue's yield, so
+    /// charging it the venue's rounding would charge a cost without the return that pays for it.
     /// @dev IT PAYS THE CALLER. Ruled 2026-09-29: the Owner collects to itself, because canon's
     /// Owner is the DAO timelock and the fees are already its door (#230). What it does with the
     /// dollars is recipient-side, outside the core.
@@ -1515,9 +1519,10 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
     function collectManagerFee(uint256 amount) external nonReentrant onlyGovernance whenNotPausedGlobally {
         if (amount > tU) revert FeeExceedsPurse(amount, tU);
         tU -= amount;
-        _bookFriction(_makeDeliverable(amount));
+        uint256 friction = _makeDeliverable(amount);
+        _bookFriction(friction);
         usdc.safeTransfer(msg.sender, amount);
-        emit ManagerFeeCollected(msg.sender, amount);
+        emit ManagerFeeCollected(msg.sender, amount, friction);
     }
 
     /// @notice Reserve up to `ceiling` of the unreserved float against `vifiUSDC`'s fulfilled
