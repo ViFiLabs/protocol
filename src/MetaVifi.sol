@@ -1518,7 +1518,8 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
     }
 
     /// @notice Release unused USDC reserved for vault claims.
-    /// @dev Only the bound vault may call. Reduces `aResU` without changing `aU` or moving USDC.
+    /// @dev Releases rounding residue after an epoch closes, so cash no claim can collect stays usable.
+    /// Only the bound vault may call. Reduces `aResU` without changing `aU` or moving USDC.
     /// Reverts if `amount` exceeds the remaining reserve.
     /// @param amount Reserved USDC to release (6 decimals).
     function releaseFloat(uint256 amount) external onlyVault {
@@ -3306,7 +3307,10 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
     /// the body, in the library.
     function _impairmentResidual() internal view returns (uint256 residual, uint256 vaultClaim) {
         uint256 reserved = aResU;
-        return WaterfallLib.impairmentResidual(currencies, currencyIds, aU - reserved, tU + reserved, usdc, adapter);
+        uint256 lossAbsorbingFloat = aU - reserved;
+        uint256 protectedClaims = tU + reserved;
+        return
+            WaterfallLib.impairmentResidual(currencies, currencyIds, lossAbsorbingFloat, protectedClaims, usdc, adapter);
     }
 
     /// @dev The ledger half of the mark, shared by `markYield` and termination's own mark.
@@ -3318,9 +3322,12 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
     /// unbooked, and `maxDraw`'s custody clamp is what holds the reservation's draw back by it.
     function _markLedger() internal returns (uint256 y, uint256 shortfall) {
         uint256 reserved = aResU;
+        uint256 lossAbsorbingFloat = aU - reserved;
+        uint256 protectedClaims = tU + reserved;
         uint256 free;
-        (y, free, shortfall) =
-            WaterfallLib.markYield(currencies, currencyIds, aycMarked, aU - reserved, tU + reserved, usdc, adapter);
+        (y, free, shortfall) = WaterfallLib.markYield(
+            currencies, currencyIds, aycMarked, lossAbsorbingFloat, protectedClaims, usdc, adapter
+        );
         aU = free + reserved;
     }
 

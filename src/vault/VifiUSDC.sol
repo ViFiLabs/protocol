@@ -58,8 +58,11 @@ interface IMetaVifiFloat {
 
     /**
      * @notice Release unused claim reserves when an epoch closes.
-     * @dev    Only the bound vault may call. Reduces the reserve without changing the float balance
-     *         or transferring USDC. Reverts if the amount exceeds the remaining reserve.
+     * @dev    Claim payouts round down. After all shares are discharged, a funded remainder can
+     *         stay reserved even though no claim can collect it. This releases that remainder
+     *         for protocol use. It reduces aResU without changing aU or transferring USDC.
+     *         It does not reduce active claim debt or cover a loss.
+     *         Only the bound vault may call. Reverts if amount exceeds the remaining reserve.
      * @param  amount Reserved USDC to release (6 decimals).
      */
     function releaseFloat(uint256 amount) external;
