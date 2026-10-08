@@ -105,7 +105,7 @@ contract OracleZkDeployTest is Test {
         }
     }
 
-    /// @dev `register-oracle` makes an immediate call only. A delayed Curator can still admit a
+    /// @dev The admission batch makes an immediate call only. A delayed Curator can still admit a
     /// currency by scheduling the same call on governance, which is the path this proves.
     function test_registerCurrency_delayedCuratorSchedulesThenExecutes() public {
         address curator = address(0xCAFE);

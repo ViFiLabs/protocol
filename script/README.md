@@ -1,8 +1,11 @@
 # Deployment runbook
 
-How the system is deployed, component by component, on Base mainnet (`8453`) and Base Sepolia
-(`84532`). The steps are numbered in the order they must run. Each section briefs one step: what
-it deploys, what it reads, and what it refuses.
+How the system is deployed, component by component, on Base Sepolia (`84532`), and on Base mainnet
+(`8453`) once its governance Safes and currency tokens exist. The steps are numbered in the order they
+must run. Each section briefs one step: what it deploys, what it reads, and what it refuses.
+
+Official deployments run only from a release tag, and their record is committed afterwards on a
+branch cut from it: see AGENTS.md "Deployments" and the `deploy-release` skill.
 
 Chain binding lives here, not in Solidity. Every recipe takes `CHAIN_ID=<id>`, resolves the RPC
 from the `RPC_URL_<id>` table, and passes `--chain-id`, which forge checks against the RPC.
@@ -25,7 +28,7 @@ PoolManager and AYC vault a network rents, with zero where it rents none, and
 
 Either mismatch is refused before a transaction is sent, and the result must hold code. Base
 mainnet maps everything, so it takes no arguments. Base Sepolia maps only the v4 PoolManager,
-so it takes both, which are step 0 mocks. Circle's Sepolia USDC is deliberately
+so it takes both, which are the step 0 mocks. Circle's Sepolia USDC is deliberately
 unmapped: its faucet cannot fund the provision. A chain with no network config gets an empty one
 and is refused at the PoolManager check. Adding a network is one more branch in `networkConfig`.
 
@@ -35,313 +38,217 @@ currency pairs against on that chain: `rwa` (the rwaFiat leg) and `premium`. The
 registry id derive from. A chain with no table is refused before anything deploys. Adding a chain is
 one more table.
 
-## At a glance
+## Who sends each transaction
 
-| # | Step | Script | Chain | Leaves behind |
+| Area | Actor | Action |
+|---|---|---|
+| `prepare/` | Testnet operator or Issuer | Provide external assets and feeds. |
+| `deploy/` | Any deploy key | Deploy genesis, lens, and per-currency hooks. Genesis hands every role to its holder. |
+| `interactions/` | LP or Issuer | Fund the float or approve the exact currency seed with separate accounts. |
+| `propose/` | Anyone | Check state and write a Curator Safe batch without sending a transaction. |
+
+The operator order is: prepare assets, deploy genesis and lens, fund the float, approve the
+Issuer seed, deploy hooks, propose admission, and execute the Curator Safe batch. Repeat the
+last five steps for each added currency.
+
+The old commands `deploy-mocks`, `deploy-currency-mocks`, `prepare-currency`, and
+`bind-proof-request` remain as aliases for one release. `prepare-currency` now takes the
+two deployed hook addresses and writes a proposal. The new names are below.
+
+The shipped currencies, their provisions and the Issuer's exact seed at each `genesis_rate`:
+
+| Currency | File | Provision | `O_R` → `O_R + I_R` | Seed (`approve-issuer`) |
 |---|---|---|---|---|
-| 0 | Mocks | `00_SepoliaMocks.s.sol` | Base Sepolia | mock USDC, rwaFiat leg, AYC vault |
-| 1 | Genesis | `DeployVifi.s.sol` | both | libraries, `VifiGovernance`, `MetaVifi`, the vpAMM door, `ViFiFactory`, `VifiKeeper`, `vifiUSDC` |
-| 2 | Fund the float | Makefile `fund-float` (two `cast` sends) | both | USDC in `A_U`, callable by the core |
-| 3 | Enrol AYC | `02_EnrollAYC.s.sol` | both | `ERC4626Adapter`, bound once and permanently |
-| 3a | zk oracle | `DeployOracleGate.s.sol` (once per chain), `RegisterOracle.s.sol` then `BindProofRequest.s.sol` (once per currency) | both | one `OracleGate` and its `OracleZk` per chain, Curator selector bindings, currency admission at its genesis rate, then its proof request |
-| 4 | Issuer leg | Makefile `mint-rwa-fiat` (testnet), the Issuer's exact approval of `VifiKeeper` | both | the rwaFiat step 5 seeds with |
-| 5 | Create currency | `03_CreateCurrency.s.sol` | both | FT, RT, all three pools (ssAMM at its configured `tau`, VARQ, vpAMM), vpAMM position, the Issuer's genesis Guarantor shares |
-| 7 | The lens | `04_Lens.s.sol` | both | `ViFiLens`, the named read layer over the live core |
+| NGN | `config/ngn.config.toml` | 100,000 USDC | 1,329 → 1,395.45 | 13,954,500 cNGN (`13954500e6`, 6 dp) |
+| COP | `config/cop.config.toml` | 185,000 USDC | 3,306 → 3,471.3 | 64,219,050 cCOP (`64219050e6`, 6 dp) |
+| TTD | `config/ttd.config.toml` | 250,000 USDC | 6.8 → 8.3 | 207,500 cTTD (`207500e18`) |
+| ARS | `config/ars.config.toml` | 100,000 USDC | 1,540 → 1,600 | 16,000,000 cARS (`16000000e18`) |
+
+Together they draw **635,000 USDC** from the float. The seed is `W_F = 0.1 * provision * (O_R + I_R)`
+at the rwaFiat's own decimals; `test/CurrencyAdmission.t.sol` pins every figure against what
+genesis actually pulls. ARS's oracle request is a provisional draft against BCRA's API (see its
+file); it must match what the zk feeder prints before ARS is admitted.
 
 ## Prerequisites
 
 1. Foundry at the pinned version, and `git submodule update --init --recursive`.
-2. A keystore account (`--account vifi`, password in `PASSWORD`) whose address equals
-   `config.toml`'s `[owner].address`. Every numbered script refuses any other sender before
-   broadcasting (`"script broadcaster is not owner"`).
-3. **The signer must be the configured Admin, `[governance].admin`.** The core records no
-   deployer: every gated door asks `VifiGovernance`, which step 1 deploys. Step 1's calls after
-   that (`bindMetaVifi`, `bindKeeper`, `setFactory`, `setKeeper`, `setVault`) are all
-   the Admin's and all once-only, and it refuses any other signer before broadcasting
-   (`"script broadcaster is not governance admin"`).
-
-   The later steps call doors that belong to other roles but check the signer only against
-   `[owner].address`: `setAdapter` (step 3) and `VifiKeeper.createCurrency` (step 5) are the
-   Curator's. They work only because the committed `config.toml`
-   appoints one address to every role (caveat 7 in `DESIGN-governance.md`). They also call the
-   Curator's doors directly, so they need `[governance.delays].curator = 0`. `register-oracle` and
-   `bind-proof-request` (step 3a) are the same: they check the signer against
-   `[governance].curator` and call the gate directly. A Curator with a delay is refused
-   (`NotAuthorized`). It has to `schedule` the same call on `VifiGovernance`, wait the delay, then
-   `execute` it; no recipe does that for it.
-4. **Testnet appoints one address to every role; production does not.** The committed
-   `config.toml` names one EOA as Admin, Owner, Curator, Allocator and Guardian. Production expects
-   separate holders, with the Admin and Owner as timelock or multisig contracts (caveat 1 in
-   `DESIGN-governance.md`), and nothing on-chain checks either. An EOA Admin or Owner acts
-   instantly, and the Guardian cannot cancel what it does.
-5. ETH for gas on the target chain. Measured on Sepolia: about 0.0002 ETH for steps 0 and 1
-   together.
-6. On mainnet, USDC for the float, at least the provision plus the `zeta` buffer (100,000 USDC
-   with the committed `config/ngn.config.toml`). On testnet no USDC is needed: step 0 mints a
-   million to the signing account.
+2. A deploy keystore account (`vifi` by default). Set `LP_ACCOUNT` and `ISSUER_ACCOUNT` to
+   their own keystore names. Set `LP_PASSWORD` and `ISSUER_PASSWORD` explicitly, even if they
+   equal `PASSWORD`. The Issuer account address must match the currency file.
+3. `[governance.<chainId>]` in `config.toml` names the five holders. Genesis refuses a chain with no
+   table, a zero holder, and an Admin or Owner with no code (they are expected to be multisigs).
+4. `[governance.<chainId>.delays]` sets the Curator and grant delays. An immediate Curator
+   uses one direct admission batch. A delayed Curator schedules, waits, and then executes a
+   second batch from the same Safe. Genesis seats the deploy key without a delay before handoff.
+5. ETH for gas: the deployer's, and one Curator Safe signer's to execute each batch.
+6. Each currency's `[currency.<chainId>].rwa` holds code. On Base Sepolia that is the step 0 mock,
+   recorded in the file before the release is tagged.
 
 ## Step 0, mocks (Base Sepolia only)
 
 ```
-make deploy-mocks-simulate CHAIN_ID=84532 CURRENCY=ngn
-make deploy-mocks          CHAIN_ID=84532 CURRENCY=ngn
+make prepare-sepolia-mocks CHAIN_ID=84532 CURRENCY=ngn   # MockUSDC, the cNGN MockFiat, MockERC4626
+make prepare-sepolia-fiat  CHAIN_ID=84532 CURRENCY=cop   # one more MockFiat per further currency
 ```
 
-Deploys three dependencies Base Sepolia does not have: `MockUSDC` (6 dp, open mint, mints a
-million to the signing account), `MockFiat` for the rwaFiat leg (cNGN, 6 dp, open mint, mints
-a starter balance to the signing account), and `MockERC4626`, a plain OpenZeppelin vault over the
-mock USDC as the AYC venue.
-
-Refuses a chain whose network config maps a real USDC or AYC vault (so Base mainnet): the open
-mints make the mocks testnet-only. Prints `USDC=` and `VAULT=`, which are steps 1's and 3's
-arguments, and the `rwa` address to record in the currency file's `[currency.<chainId>]` table,
-which step 5 reads.
+Each has a `-simulate` twin. The fiat name, symbol and decimals come from the currency file, so
+cTTD and cARS are 18 dp; cNGN (the real Base cNGN's width) and the reused cCOP are 6 dp. The mints are open, so a
+chain whose network config maps a real USDC or AYC vault is refused. Record each printed `rwa` in the
+currency file's `[currency.84532]` table. Live on Base Sepolia today: `MockUSDC`
+`0x7b0517D2fef353BeD26Dbe012cd7b0F089C48563`, `MockERC4626` `0x8d54c28C9bC204456c54C33e7e0304e1Ab0EbfC5`,
+and 6-dp cNGN `0x40177725C6a68f33F483D1D702aC4aA6A9c0BFa2`.
+The mock USDC has an open mint. Give the LP account enough mock USDC before `fund-float`;
+the old rehearsal minted its balance to the deploy key. Set each currency file's `issuer`
+to the Issuer account address before the release tag.
 
 ## Step 1, genesis
 
 ```
-make deploy-vifi-simulate CHAIN_ID=84532 USDC=<MockUSDC>   # or 8453
-make deploy-vifi          CHAIN_ID=84532 USDC=<MockUSDC>
+make deploy-vifi-simulate CHAIN_ID=84532 USDC=<MockUSDC> VAULT=<MockERC4626>
+make deploy-vifi          CHAIN_ID=84532 USDC=<MockUSDC> VAULT=<MockERC4626>
 ```
 
-Deploys, in one broadcast: the six external libraries that carry part of `MetaVifi`'s own logic
-(`AirlockLib`, `WaterfallLib`, `OtcLib`, `TerminationLib`, `GuarantorLib`, `VARQLib`), `VifiGovernance` (the role table),
-`MetaVifi` (the singleton core), the vpAMM door (`vpAMMHook`, D108, mined with the core's own
-address), `ViFiFactory` bound to it, `VifiKeeper` (D104, the sole non-swap lock opener, bound to
-the core by the one-shot `setKeeper`, D112), and `VifiUSDC`, the ERC-7540 share ledger an LP deposits
-into, bound to the core.
+One broadcast, in the order the dependencies force (`Deploy.genesis`):
 
-`VifiGovernance` comes first because the core takes its address as a constructor immutable and
-cannot be re-pointed. Its constructor seats the deploy key in all five roles, so `bindMetaVifi`
-and `bindKeeper` can write the role-to-selector table before any gated call. `VifiKeeper` itself
-comes after the factory, since its constructor reads `meta.governance()` and `meta.poolManager()`
-off the core and takes the factory directly. The last calls of the broadcast hand each role to its
-`[governance]` holder.
+1. the six external libraries, predeployed by forge through CREATE2 (no `--libraries` flag; see the
+   header of `DeployVifi.s.sol`);
+2. `VifiGovernance`, with the signing key seated in all five roles;
+3. `MetaVifi`, which takes the governance address as an immutable;
+4. the vpAMM door, `vpAMMHook`, mined against the core's address (D108): one hook for every
+   currency's vpAMM, admitting only the core;
+5. `ViFiFactory(core, max_gamma, door)`, which checks the door's bits and core;
+6. `bindMetaVifi`, the core's selector-to-role table, then the one-shot `setFactory`;
+7. `VifiKeeper`, `bindKeeper` (its Curator and Allocator doors) and the one-shot `setKeeper` (D112);
+8. `VifiUSDC` (vifiUSDC, the ERC-7540 share vault) and the one-shot `setVault`;
+9. `ERC4626Adapter` over the vault and the one-shot `setAdapter`: one venue, forever;
+10. `OracleGate`, whose constructor deploys `OracleZk`, and `bindOracleGate`, which maps its
+    registration, proof-request and guard doors to the Curator;
+11. `sweepRoles`: each role granted to its Safe (the Curator's delay carried), the deploy key
+    revoked, Admin last.
 
-`USDC=` is the escrow asset, resolved by the per-chain rule: step 0's `MockUSDC` on Base Sepolia,
-which lets the testnet fund a mainnet-sized provision. USDC is never a pool leg, so the pools are
-unaffected either way.
+Every pointer bound here is bound once, by the deployer, because it is part of the protocol existing
+at all; every later governed call is a Safe's. Guards before the first transaction: the governance
+table (above), the escrow asset and AYC vault resolve and hold code, the PoolManager holds code, and
+the libraries are linked. Also reads `[vault_fees]` and `[vault_epochs]`, the Curator's two vifiUSDC
+parameter rows, which `bindVaultGovernance` writes before the sweep.
 
-The libraries come first and need no flag. `MetaVifi` carries 29 link-time placeholders, one per
-call site into the six libraries, so
-it cannot be deployed unlinked; forge predeploys the libraries by CREATE2 through the
-deterministic-deployment proxy and patches the addresses in, which is why no `--libraries` flag
-appears anywhere. A redeploy reuses the same addresses. Pinning a wrong address via `--libraries`
-is refused by `Deploy.checkLibraryLinks`.
+Read the addresses from `broadcast/DeployVifi.s.sol/<chainId>/run-latest.json`.
 
-Guards, all before the first transaction (the signer is covered in Prerequisites): the escrow
-asset resolves and holds code; the network's PoolManager holds code; the six libraries are
-linked. Reads `[owner].address`, `[governance]`, `[governance.delays]`, `[governance.windows]`,
-`[governance.caps]`, `[core].rr_max`, `[fees].max_gamma`, `[vault_fees]` and `[vault_epochs]`.
-
-## Step 2, fund the float
-
-```
-make fund-float-simulate CHAIN_ID=84532 STRATEGY=<vifiUSDC>
-make fund-float          CHAIN_ID=84532 STRATEGY=<vifiUSDC>
-```
-
-Two `cast send`s, because the ERC-4626 deposit moves the asset with `transferFrom`: an approve
-for the strategy, then `deposit(assets, receiver)`. The asset is read off the strategy itself
-(`asset()`), so the approve cannot target another token, and the shares go to the signing account,
-which must hold the USDC. `STRATEGY` is the `vifiUSDC` address step 1 printed, from this chain's
-committed broadcast record. `FLOAT_AMOUNT` defaults to 100,000 USDC and takes a raw 6-dp integer
-(`100000000000`).
-
-The `-simulate` twin sends nothing: it reads the asset, the sender's balance, the current
-allowance and the vault's `maxDeposit`, prints the shares the deposit would mint, and refuses a
-deposit the wallet or the vault cannot take.
-
-Required before step 5: `createCurrency` draws the whole provision out of the float. Not required
-before step 3.
-
-## Step 3, enrol the AYC venue
-
-```
-make enroll-ayc CORE=<MetaVifi> CHAIN_ID=8453
-make enroll-ayc CORE=<MetaVifi> CHAIN_ID=84532 VAULT=<MockERC4626>
-```
-
-Deploys `ERC4626Adapter` over the venue and binds it with `setAdapter` in the same broadcast.
-
-`VAULT=` follows the per-chain rule (`Addresses.MORPHO_PRIME_USDC` on Base mainnet). The
-adapter's asset is read off
-the core, and its constructor refuses a vault whose `asset()` is not that USDC, so a mismatched
-vault fails at construction rather than at the first deposit.
-
-`setAdapter` is one-shot: a second call reverts and there is no re-point. It is the Curator's
-door (see Prerequisites). Reads `[ayc].max_gain_bps`.
-
-## Step 3a, zk oracle
-
-Many currencies, one oracle pair per chain: every currency on a chain is admitted to the same
-`OracleGate`, which applies each currency's own rate guard, and the gate's `OracleZk` verifies
-Reclaim proofs for all of them. Each currency's oracle values live in its own
-`config/<currency>.config.toml` `[zk_oracle]` table, and each key there carries a comment with its
-meaning and allowed range. KES, BRL and TTD have oracle-only files until their VFEs are configured.
-The off-chain feeder (`vifi-oraclezk-feeder`) creates the Reclaim proofs and submits them.
-
-```
-make deploy-oracle-simulate   CORE=<MetaVifi> CHAIN_ID=84532
-make deploy-oracle            CORE=<MetaVifi> CHAIN_ID=84532
-make register-oracle-simulate ORACLE_GATE=<OracleGate> CURRENCY=ngn CHAIN_ID=84532
-make register-oracle          ORACLE_GATE=<OracleGate> CURRENCY=ngn CHAIN_ID=84532
-# then, with the feeder's request in the currency file (the shipped files carry them):
-make bind-proof-request-simulate ORACLE_GATE=<OracleGate> CURRENCY=ngn CHAIN_ID=84532
-make bind-proof-request          ORACLE_GATE=<OracleGate> CURRENCY=ngn CHAIN_ID=84532
-```
-
-- `deploy-oracle` runs once per chain, signed by the Admin. It reads the core's `governance()`, so
-  the gate answers to the same `VifiGovernance` as the core, and binds `registerCurrency`,
-  `bindProofRequest`, and every guard setter to the Curator.
-- `register-oracle` admits a currency at its `genesis_rate` with its guard, once. The genesis rate
-  is a governance decision, so it needs no proof and no request JSON.
-- `bind-proof-request` binds the proof request: the chain's official Reclaim verifier,
-  `trusted_url_prefix`, and the hash of `request_parameters`. Only a proof of that exact request can
-  publish, so nobody can prove a different number from the same site. Each currency file carries
-  the feeder's fixed request, printed by its `print-request-params.js`; a change of one space is a
-  different request. Until this call, `OracleZk` refuses every publish for the currency and the gate
-  holds the genesis rate. When a bank changes its API, update the feeder's request, paste the new
-  line, and run `bind-proof-request` again to replace the request.
-
-Both are needed before step 5: the factory refuses a currency whose proof request is not bound
-(`Factory__ProofRequestUnbound`), because no proof could ever move its rate.
-
-Both per-currency targets are immediate Curator calls (see Prerequisites), and the gate refuses
-any other caller in simulation. The core reads the gate through `IRateSource`: `rate(id)` is the
-last accepted rate, and `isStale(id)` switches funding to `lambda = 1` once no print has been
-accepted for `tau_stale`.
-
-Once the request is bound, anyone holding a valid proof publishes with `OracleZk.publishRate`,
-which also calls the gate's permissionless `poke(id)`. After a Curator retune, anyone can call
-`poke(id)` to judge the latest published print again.
-
-## Step 4, the Issuer's leg
-
-Run this before step 5. `VifiKeeper.createCurrency` seeds the ssAMM inside the lock that registers
-the currency (D116): the core keeps the genesis `W_F` of vFiat it mints, and the keeper pulls the
-value-matched rwaFiat, `W_F / 10^(18 - decimals)`, from the Issuer onto the core, then deposits
-both for the Issuer's genesis Guarantor shares. So the Issuer must hold that rwaFiat and have
-approved `VifiKeeper` for it before registration; without either, `createCurrency` reverts.
-
-`W_F` is about a tenth of the provision priced at the parallel rate
-(`iota * provision * (O_R + I_R) / 1e18`), so it is 15.66M cNGN for NGN and 40.92M cCOP for COP
-at the shipped genesis rates, NOT the 100,000 USDC provision (that is the escrow leg,
-`Delta^gen_U`). The exact raw amount is
-what step 5's simulate twin prints as `genesis seed rwa:` (it computes it with
-`Deploy.previewSeedRwaAmount`, which mirrors `ViFiFactory.seedAmounts` before the currency has an
-`id`), and the twin then reverts `"issuer approval"` until the approval below is in place. Once the
-currency is registered, `ViFiFactory.seedAmounts(id)` reports the same figure.
-
-1. **Fund the Issuer.** The step 0 starter mint does not cover the leg. On testnet, top the Issuer up
-   from the mock's open mint:
-
-   ```
-   make mint-rwa-fiat CHAIN_ID=84532 RWA_FIAT=<MockFiat> RWA_FIAT_AMOUNT=<genesis seed rwa>
-   ```
-
-   `mint-rwa-fiat` is testnet-only: it calls the mock's open `mint`. On mainnet the Issuer funds
-   the leg from their own cNGN balance, and no target mints for them.
-
-2. **Approve `VifiKeeper` for exactly that amount**, from the Issuer's account:
-
-   ```
-   cast send <rwaFiat> "approve(address,uint256)" <VifiKeeper> <genesis seed rwa> --account <issuer> --rpc-url <rpc-url>
-   ```
-
-   **Approve the exact amount, never a standing or maximum allowance.** `createCurrency` pulls from
-   whatever address the Curator names as the Issuer, using whatever allowance that address has
-   given `VifiKeeper`, so any surplus can be pulled into another currency's genesis shares and
-   locked there for `tau`. The same applies to Guarantors approving `VifiKeeper` for
-   `addLiquidity`. The rate is read again at broadcast, so run step 5's simulate twin immediately
-   before the broadcast; if the rate moved and the amount changed, re-approve the new figure.
-   Replacing the allowance with the Issuer's direct consent is #235.
-
-The genesis shares are ordinary Guarantor shares: the Issuer leaves through
-`VifiKeeper.requestRemoveLiquidity` and, after the commitment lock `tau`
-(`[currency.ssamm] commitment_lock`), `VifiKeeper.removeLiquidity` (D117).
-
-## Step 5, create the currency
-
-```
-make create-currency-simulate KEEPER=<VifiKeeper> ORACLE_GATE=<OracleGate> CHAIN_ID=8453
-make create-currency          KEEPER=<VifiKeeper> ORACLE_GATE=<OracleGate> CHAIN_ID=8453
-make create-currency          KEEPER=<VifiKeeper> ORACLE_GATE=<OracleGate> CHAIN_ID=84532
-```
-
-Deploys `ssAMMHook` (at `[currency.ssamm] commitment_lock`, `tau`, D117) and `VARQHook` (D107,
-mined against the keeper's core) through the canonical CREATE2 proxy, each at its mined salt, then
-calls `keeper.createCurrency` with the registered `OracleGate`. That call registers the currency
-through the bound `ViFiFactory` and, in the same lock, seeds the genesis Guarantor leg (D116): it
-deploys the vFiat (the FT) and the RT, opens the three pools (ssAMM, VARQ, vpAMM), mints the vpAMM
-position itself (the core calls `PoolManager.modifyLiquidity` directly at salt `0`, full range,
-D109; there is no NFT), mints the Issuer's `W_F` of vFiat and draws the provision from the float,
-then pulls the Issuer's matching rwaFiat and deposits both for the Issuer's genesis Guarantor
-shares (step 4). The report records the gate and its `OracleZk`.
-`VifiKeeper.createCurrency` is the Curator's door (see Prerequisites).
-
-The gate must have admitted the currency, have its proof request bound, and not be stale for it. Registration counts as the first
-accepted print, so the gate stays fresh for `tau_stale` after it (3 days in the shipped files).
-Create the currency inside that window, or after the gate accepts a proof.
-
-The `-simulate` twin is the currency-file validator: it echoes every resolved value and runs
-`GenesisMath`'s refusals (a zero premium, an infeasible premium) before anything is deployed. Run
-it first. A float short of the provision reverts `DrawExceedsMax` here, in simulation, and an
-Issuer allowance short of the genesis rwa amount reverts `"issuer approval"` before either hook
-is deployed (`Deploy.previewSeedRwaAmount` mirrors `ViFiFactory.seedAmounts`'s formula; the
-currency has no `id` yet for `seedAmounts` itself to read).
-
-`KEEPER` and `ORACLE_GATE` are required; the factory is read off the keeper
-(`VifiKeeper.factory` is its own public immutable). `CURRENCY` selects
-`config/<CURRENCY>.config.toml` and defaults to `ngn`. The fiat leg must hold code, which is checked
-before the broadcast since no compiler checksums a TOML value. Both chains provision 100,000 USDC.
-
-## Step 7, the read lens
+## Step 2, the read lens
 
 ```
 make deploy-lens-simulate CORE=<MetaVifi> CHAIN_ID=84532
 make deploy-lens          CORE=<MetaVifi> CHAIN_ID=84532
 ```
 
-Deploys `ViFiLens` over the live core: the named read layer the frontend and the tests consume
-(the spec's StateView pattern). Every getter is a live read over the core's own public surface -
-`aU()`, `currency(id)` - so the lens assumes no storage layout and writes nothing to the core.
+Deploys `ViFiLens` over the live core: the named read layer the frontend and the tests consume.
+Every getter is a live read over the core's public surface, so the lens assumes no storage layout.
+It is unprivileged, stateless and replaceable: any account may deploy it and a redeploy supersedes
+the old one. `CORE` is the only input, refused if codeless. It needs no currency to exist:
+every getter reads the core live, so currencies admitted later appear in it as they land, and it
+goes out straight after genesis.
 
-No core-side binding and no owner gate: the lens is unprivileged, stateless and replaceable, so
-any account may deploy it and a redeploy supersedes the old one with no core change. Consumers
-pin it by address. `CORE` is the only input, refused (codeless) before the broadcast; the one
-live read the script makes through the lens is the self-test that can fire.
+## Step 3, fund the float
 
-## Adding a currency (a second VFE)
+```
+make fund-float-simulate CHAIN_ID=84532 LP_VAULT=<vifiUSDC> FLOAT_AMOUNT=635000000000 LP_ACCOUNT=<lp>
+make fund-float          CHAIN_ID=84532 LP_VAULT=<vifiUSDC> FLOAT_AMOUNT=635000000000 LP_ACCOUNT=<lp>
+```
 
-The live system takes further currencies without a redeploy. A currency is one TOML plus one
-registration call against the already-bound factory; the core appends it to its registry and
-nothing else is rewired.
+`FundFloat.s.sol` checks the LP balance and `maxDeposit`, approves the strategy for the exact
+amount, and deposits. It gives the shares to the LP. The simulate form
+sends no transaction. Each admission draws its provision from this float.
 
-1. **Deploy the fiat leg** (Base Sepolia only). A second currency needs its own fiat token:
+## Step 4, the Issuer's approval
 
-   ```
-   make deploy-currency-mocks-simulate CHAIN_ID=84532 CURRENCY=cop
-   make deploy-currency-mocks          CHAIN_ID=84532 CURRENCY=cop
-   ```
+```
+make approve-issuer-simulate CHAIN_ID=84532 KEEPER=<VifiKeeper> CURRENCY=ttd ISSUER_ACCOUNT=<issuer>
+make approve-issuer          CHAIN_ID=84532 KEEPER=<VifiKeeper> CURRENCY=ttd ISSUER_ACCOUNT=<issuer>
+```
 
-   The fiat name, symbol, and decimals come from the currency file. Copy the printed
-   address into the `[currency.84532]` `rwa` key.
+Signed by the file's `issuer`; anyone else is refused. It approves `VifiKeeper` for exactly the
+seed at `genesis_rate` (`Deploy.seedAmountAtGenesis`), which is exact because the admission batch
+registers the gate and creates the currency in one transaction. On a chain whose network config maps
+no USDC (the testnet mocks) a short balance is minted first; anywhere else it is refused.
 
-2. **Fund the float** for the new provision, the way step 2 does. `createCurrency` draws the whole
-   provision from `A_U`, so the float must hold it first.
+**Never approve more.** `createCurrency` pulls from whichever address the Curator names as the
+Issuer, so a surplus allowance can seed a currency its owner did not choose (#235, which replaces
+the allowance with the Issuer's direct consent).
 
-3. **Admit it to the chain's oracle gate** with `register-oracle` (step 3a) and the currency's TOML.
-   The chain's gate already exists after the first currency; do not run `deploy-oracle` again.
-   Then run `bind-proof-request` for it with the feeder's request in the file; step 5 refuses a
-   currency without it.
+## Step 5, deploy hooks and propose admission
 
-4. **Fund and approve the Issuer's leg** for the new currency, the way step 4 does: run the
-   registration's simulate twin below for the `genesis seed rwa:` figure, then approve `VifiKeeper`
-   for exactly that amount from the Issuer's account (on testnet, `mint-rwa-fiat` it first).
+```
+make deploy-currency-hooks-simulate CHAIN_ID=84532 KEEPER=<VifiKeeper> CURRENCY=ttd
+make deploy-currency-hooks          CHAIN_ID=84532 KEEPER=<VifiKeeper> CURRENCY=ttd
+make propose-currency-admission CHAIN_ID=84532 KEEPER=<VifiKeeper> ORACLE_GATE=<OracleGate> CURRENCY=ttd SSAMM_HOOK=<address> VARQ_HOOK=<address>
+```
 
-5. **Create the currency**, step 5, with `CURRENCY=cop`.
+Record the two hook addresses from the broadcast. The proposal checks their code, permission
+bits and unused pool binding. It also checks the float, Issuer allowance, fiat code, gate and
+Curator permission. It simulates every Safe call and writes the batch in `output/safe/<chainId>/`.
+The proposal sends no transaction. Run it again with the same hook addresses when state changes.
+The console output gives the Safe, chain ID, call targets and arguments, source commit, and a hash
+of the protocol and currency config text.
 
+An immediate Curator gets `<currency>-admission.curator.json`. A delayed Curator gets
+`<currency>-admission.schedule.curator.json` and
+`<currency>-admission.execute.curator.json`. The execute batch contains the three admission
+calls in one Safe transaction through `VifiGovernance.execute`.
+
+## Step 6, the Curator Safe admits the currency
+
+The batch is three calls, executed as one Safe transaction:
+
+1. `OracleGate.registerCurrency(id, genesis_rate, guard)`: admits the currency to the gate and
+   starts its staleness clock;
+2. `OracleGate.bindProofRequest(id, request)`: the Reclaim verifier, `trusted_url_prefix` and the
+   hash of `request_parameters`, so only a proof of that exact request can move the rate;
+3. `VifiKeeper.createCurrency(params)`: registers the currency through the factory, deploys FT and
+   RT, opens the ssAMM, VARQ and vpAMM pools, mints the core's vpAMM position (D109), draws the
+   provision from the float, and seeds the Issuer's genesis Guarantor shares from its approval (D116).
+
+One transaction, so there is no window between registration and creation for the gate to go stale,
+and the seed is exactly what step 4 approved.
+
+**Importing a batch.** In Safe{Wallet}, open the Curator Safe → Apps → Transaction Builder → drag in
+the JSON. Check each decoded call against the list above: the direct targets are `OracleGate` and
+`VifiKeeper` from the genesis record, and the id is `keccak256("<CODE>")`. Delayed batches target
+`VifiGovernance`; check each nested target and calldata against the same list. Create the batch and sign;
+a second signer confirms (2 of 3); any signer executes and pays the gas. For a delayed Curator,
+import and execute the schedule batch, wait for the configured delay, then import and execute the
+execute batch from the same Safe. Before execution, check that the scheduled `genesis_rate` is
+still the approved opening rate against the current oracle source. If it is stale, do not execute:
+cancel the scheduled calls, update the currency file, run the proposal again with the same hooks,
+and schedule the new calldata. Simulation at proposal time does not check the rate days later.
+The hook addresses are public for the whole delay: if anyone initializes a pool on either hook
+first, the hook is stranded, the execute batch reverts, and admission restarts with new hooks.
+Record both Safe and on-chain transaction hashes, the chain ID,
+each target, created addresses, and the observed result in `deployments/<chainId>.md`.
+`MetaVifi.navLP(id)` is non-zero once admission has executed.
+
+## Rebinding a proof request
+
+When a bank changes its API, update the feeder's request, paste the new `request_parameters` line
+into the currency file, and run:
+
+```
+make propose-rebind-proof-request ORACLE_GATE=<OracleGate> GOVERNANCE=<VifiGovernance> CURRENCY=ngn CHAIN_ID=84532
+```
+
+Use the `VifiGovernance` address from the same genesis record as `ORACLE_GATE`. The gate does not
+expose its governance address, so the script cannot check this pair before simulation. A wrong
+governance address causes the gate call in simulation to revert. It sends nothing. It checks the
+Curator permission and simulates the rebind. An immediate
+Curator gets one direct batch; a delayed Curator gets schedule and execute batches. The new
+request replaces the old one. Record both transactions for a delayed call. Anyone holding a
+valid proof then publishes with `OracleZk.publishRate`, which calls the gate's `poke(id)`.
+
+## Adding a currency
+
+The live system takes further currencies without a redeploy. A currency is one file plus steps 0
+(testnet), 3, 4, 5 and 6: copy `config/ttd.config.toml`, set its name, rwaFiat, provision, per-chain
+`rwa` and `premium` (`I_R` = parallel - official, inside `GenesisMath`'s `I_R <= (2/3) * O_R` at
+zeta = 0.5), and its `[zk_oracle]` table from the feeder. KES and BRL carry oracle values only.
 
 ## Post-deployment smoke test
 
@@ -375,11 +282,11 @@ is exact and the input is rounded up, at most a few raw units over the least (D1
 
 | Dependency | Base mainnet (8453) | Base Sepolia (84532) |
 |---|---|---|
-| USDC | Circle USDC | `MockUSDC` from step 0, so the float holds 100,000 |
+| USDC | Circle USDC | `MockUSDC` from step 0, open mint, so the float can hold every provision |
 | Uniswap v4 PoolManager | rented | rented |
 | (none) | — | vifiUSDC is first-party; the LP vault is no longer rented |
 | Deterministic-deployment proxy (CREATE2) | canonical | canonical, same address |
-| cNGN, the rwaFiat leg | the real token | `MockFiat` |
+| rwaFiat legs | cNGN, the real token (6 dp); others not yet | `MockFiat` per currency: cNGN and cCOP 6 dp, cTTD and cARS 18 dp |
 | AYC venue | Morpho Steakhouse Prime USDC | `MockERC4626` over the mock USDC |
 | Reclaim verifier | canonical Base verifier | canonical Base Sepolia verifier |
 | USDS, sUSDS, PSM3 | live, used by `SusdsAdapter` (no script deploys it) | absent, dropped |
@@ -389,7 +296,7 @@ is exact and the input is rounded up, at most a few raw units over the least (D1
 ## Where a deployed address lives
 
 The committed record is `broadcast/<Script>.s.sol/<chainId>/run-latest.json`: what was deployed,
-with what calldata, in what order. Read upstream addresses (`CORE=`, `FACTORY=`) from there or
+with what calldata, in what order. Read upstream addresses (`CORE=`, `KEEPER=`, `ORACLE_GATE=`, `LP_VAULT=`) from there or
 from the chain. Reports under `output/` are disposable logs of the last run and are never a
 source of truth. On-chain, `MetaVifi.currency(id)` answers the whole registry entry, including
 `vpammKey`, the key of the position the core holds directly (D109).
@@ -398,30 +305,30 @@ source of truth. On-chain, `MetaVifi.currency(id)` answers the whole registry en
 
 `deployments/<chainId>.md` carries the human-readable index for a chain (`deployments/84532.md`
 for Base Sepolia): every core contract, and for each supported currency its currency id and its
-per-currency contracts (rwaFiat, oracle, rate source, hook, FT, RT). It is an index only;
-`broadcast/` above stays the authority.
+per-currency contracts (rwaFiat, hooks, FT, RT) and the Safe transaction that admitted it. It is an
+index only; `broadcast/` above stays the authority. A Safe's own transactions are not in `broadcast/`,
+which is why their hashes are recorded there.
 
 ## Config keys
 
 | File | Key | Read by | Meaning |
 |---|---|---|---|
-| `config.toml` | `[owner].address` | every step | the signing key every script checks; must equal `[governance].admin` |
-| `config.toml` | `[governance]` `admin`, `owner`, `curator`, `allocator`, `guardian` | step 1 | the five role holders; the committed file names one address for all five |
-| `config.toml` | `[governance.delays]` `curator`, `grant` | step 1 | the Curator's execution delay; the delay before any new appointment takes effect |
+| `config.toml` | `[governance.<chainId>]` `admin`, `owner`, `curator`, `allocator`, `guardian` | steps 1, 5, rebind | the five role holders on that chain, Safes; genesis sweeps every role to them |
+| `config.toml` | `[governance.<chainId>.delays]` `curator`, `grant` | step 1 | the Curator execution delay and the delay before a new appointment takes effect |
 | `config.toml` | `[governance.windows]` `admission_execution`, `pause_max`, `defend_window` | step 1 | how long a scheduled call stays executable; the longest single Guardian pause; the period the Allocator's defend cap is measured over |
 | `config.toml` | `[governance.caps].defend_cap_bps` | step 1 | the share of `E_U` the Allocator may spend on defends per window |
 | `config.toml` | `[governance.todo]` | nothing | an index of settings governance will own, with their issues; not configuration |
 | `config.toml` | `[fees].max_gamma` | step 1 | the factory's ceiling on a currency's fee rate `gamma`, WAD |
 | `config.toml` | `[core].rr_max` | step 1 | canon's `RR^max`, WAD; `convertExcessHeadroom` harvests above it |
-| `config.toml` | `[ayc].max_gain_bps` | step 3 | ceiling on a venue's reported gain over its cost basis |
+| `config.toml` | `[termination]` | step 1 | the theta band and the cure window |
+| `config.toml` | `[ayc].max_gain_bps` | step 1 | ceiling on a venue's reported gain over its cost basis |
 | `config.toml` | `[ayc].susds_max_premium_bps` | nothing here | belongs to `SusdsAdapter`, which no script deploys |
-| `config/ngn.config.toml` | `[currency]` `currency_name` | step 5 | the NGN name, which both legs' metadata and the registry id derive from |
-| `config/ngn.config.toml` | `[currency]` `issuer`, `theta_min`, `genesis`, `fee`, `ssamm` (incl. `commitment_lock`, `tau`), `vpamm` | step 5 | the currency, the same on every chain |
-| `config/ngn.config.toml` | `[currency.rwaFiat]` `name`, `symbol`, `decimals` | steps 0, 0b | the rwaFiat leg's metadata, for the testnet mock deploy |
-| `config/ngn.config.toml` | `[currency.<chainId>]` `rwa`, `premium` | steps 0, 0b, 5 | fiat leg and premium for each chain |
-| `config/<CURRENCY>.config.toml` | `[zk_oracle]` `trusted_url_prefix`, `request_parameters`, `genesis_rate`, `band_bps`, `move_budget_bps`, `tau_o`, `tau_m`, `tau_stale` | step 3a | genesis rate and gate policy (`register-oracle`); the proof request (`bind-proof-request`, which the Curator can rerun) |
-| `Makefile` | `ORACLE_GATE` | steps 3a and 5 | the chain's gate, which `deploy-oracle` prints, for `register-oracle`, `bind-proof-request`, and `create-currency` |
-| `.env` | `RPC_BASE`, `RPC_BASE_SEPOLIA`, `PASSWORD` | recipes | infra and secrets only |
+| `config/<currency>.config.toml` | `[currency]` `currency_name`, `issuer`, `theta_min`, `genesis`, `fee`, `ssamm` (incl. `commitment_lock`), `vpamm` | steps 4, 5 | the currency, the same on every chain |
+| `config/<currency>.config.toml` | `[currency.rwaFiat]` `name`, `symbol`, `decimals` | step 0 | the rwaFiat mock's metadata |
+| `config/<currency>.config.toml` | `[currency.<chainId>]` `rwa`, `premium` | steps 4, 5 | fiat leg and `I_R` on that chain |
+| `config/<currency>.config.toml` | `[zk_oracle]` `trusted_url_prefix`, `request_parameters`, `genesis_rate`, `band_bps`, `move_budget_bps`, `tau_o`, `tau_m`, `tau_stale` | steps 4, 5, rebind | the genesis rate, the gate's guard, and the proof request |
+| `Makefile` | `USDC`, `VAULT`, `KEEPER`, `ORACLE_GATE`, `GOVERNANCE`, `LP_VAULT`, `FLOAT_AMOUNT`, `CURRENCY`, `SSAMM_HOOK`, `VARQ_HOOK` | recipes | addresses from the genesis and hook records, and per-run values |
+| `.env` | `RPC_BASE`, `RPC_BASE_SEPOLIA`, `PASSWORD`, `LP_PASSWORD`, `ISSUER_PASSWORD` | recipes | RPC URLs and account passwords only |
 
 `config.toml` and the currency files are hand-edited and read-only to scripts: `vm.writeToml`
 would strip every comment in them, so no script writes them.

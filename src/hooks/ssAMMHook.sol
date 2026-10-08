@@ -179,7 +179,7 @@ contract ssAMMHook is BaseCustomCurve {
     /// once by `bindCurrency`, during `createCurrency`.
     /// @dev A BINDER AND NOT A CONSTRUCTOR ARGUMENT, deliberately. `A^ss` is part of the initcode
     /// the CREATE2 miner hashes, so a constructor argument would move the mined address and with it
-    /// `Deploy.minessAMMHook`, `03_CreateCurrency` and the factory's own hook check -- a lot of
+    /// `Deploy.minessAMMHook`, `03_PrepareCurrency` and the factory's own hook check -- a lot of
     /// surface disturbed for a property the binder gives too.
     address public core;
     bytes32 public currencyId;

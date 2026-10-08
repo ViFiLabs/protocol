@@ -4,6 +4,7 @@ pragma solidity 0.8.30;
 import {StdConstants} from "@forge-std/StdConstants.sol";
 import {stdToml} from "@forge-std/StdToml.sol";
 import {SafeCast} from "@openzeppelin/contracts/utils/math/SafeCast.sol";
+import {IAccessManager} from "@openzeppelin/contracts/access/manager/IAccessManager.sol";
 import {Addresses} from "src/utils/Addresses.sol";
 import {ERC4626Adapter} from "src/ayc/ERC4626Adapter.sol";
 import {GenesisMath} from "src/math/GenesisMath.sol";
@@ -24,15 +25,18 @@ import {TerminationLib} from "src/lib/TerminationLib.sol";
 import {VARQLib} from "src/lib/VARQLib.sol";
 import {WaterfallLib} from "src/lib/WaterfallLib.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
+import {IERC4626} from "@openzeppelin/contracts/interfaces/IERC4626.sol";
 import {IERC20Metadata} from "@openzeppelin/contracts/token/ERC20/extensions/IERC20Metadata.sol";
 import {IPoolManager} from "v4-core/src/interfaces/IPoolManager.sol";
 import {Hooks} from "v4-core/src/libraries/Hooks.sol";
+import {PoolKey} from "v4-core/src/types/PoolKey.sol";
 
 import {OracleGate} from "src/oracle/OracleGate.sol";
 import {IOracleGate} from "src/interfaces/IOracleGate.sol";
 import {IRateSource} from "src/interfaces/IRateSource.sol";
 import {DataTypes} from "src/utils/DataTypes.sol";
 import {ReclaimProofUtils} from "src/lib/ReclaimProofUtils.sol";
+import {SafeBatch} from "script/helpers/SafeBatch.sol";
 
 /// @notice Shared deploy library: configuration resolution, construction, and the
 /// pre-broadcast guards for every ViFi deployable, one section per concern.
@@ -65,6 +69,42 @@ library Deploy {
         bytes32 currencyId;
         uint256 genesisRate;
         DataTypes.OracleGuardParams guard;
+    }
+
+    /// @notice Everything `genesis` needs, resolved from `config.toml` and the network before the
+    /// broadcast. Held in memory as one struct so an optimizer-off coverage build stays within
+    /// stack depth.
+    struct GenesisParams {
+        address usdc;
+        address aycVault;
+        uint256 rrMax;
+        VifiGovernance.Appointment appointment;
+        VifiGovernance.Delays delays;
+        uint32 executionWindow;
+        uint256 pauseMax;
+        uint256 defendWindow;
+        uint256 defendCapBps;
+        uint256 maxGamma;
+        TerminationBounds termination;
+        uint256 maxGainBps;
+        uint64 cooldown;
+        uint64 epochLength;
+        uint16 entryBps;
+        uint16 exitBps;
+        uint16 mgmtBps;
+        uint16 perfBps;
+    }
+
+    /// @notice What `genesis` deployed and bound.
+    struct Genesis {
+        VifiGovernance governance;
+        MetaVifi metaVifi;
+        address door;
+        ViFiFactory factory;
+        VifiKeeper keeper;
+        VifiUSDC vault;
+        ERC4626Adapter adapter;
+        OracleGate oracleGate;
     }
 
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
@@ -109,22 +149,6 @@ library Deploy {
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
     /*                       Configuration                        */
     /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
-
-    /// @dev The address the deploy must be signed by, and the ONLY thing `[owner].address`
-    /// is for. Neither contract records `msg.sender` as a `deployer` — both hold an immutable
-    /// `VifiGovernance` and ask it — but every wiring call `DeployVifi` sends is STRUCTURAL and
-    /// once-only: `bindMetaVifi`, `bindKeeper`, `bindVault`, `setFactory`, `setKeeper`, `setVault`.
-    /// All of those are the ADMIN's, so this must equal `[governance].admin` — not `[governance].owner`, which
-    /// holds no door on the core at all. Pinning it in config turns "signed with the wrong
-    /// keystore account" from a permanent, unrecoverable misdeployment into a refusal before the
-    /// first transaction.
-    /// @dev THE KEY IS NAMED FOR HISTORY, NOT FOR THE ROLE. The numbered scripts check this same
-    /// key against doors held by different roles — `setAdapter` and `createCurrency` are the
-    /// Curator's — and they work only while one address holds all of them.
-    function resolveOwner(string memory toml) internal pure returns (address owner) {
-        owner = toml.readAddress(".owner.address");
-        require(owner != address(0), "owner");
-    }
 
     /// @dev Canon's `RR^max` (`core-maths.md:419`), WAD. A Curator parameter inside
     /// deploy-time bounds (Definition 6), which is exactly AGENTS section 8's test for
@@ -172,20 +196,49 @@ library Deploy {
         require(bps != 0 && bps <= SUSDS_MAX_PREMIUM_BPS, "susds_max_premium_bps");
     }
 
-    /// @dev The five role holders, `[governance]`. Every one is a free operator input that
-    /// `VifiGovernance`'s constructor refuses at zero (`ZeroAppointment` for four of them, and
-    /// `AccessManagerInvalidInitialAdmin` for the Admin), which is what a missing or misspelled
-    /// key parses to — so there is no `require` here restating a check one frame later with a
-    /// worse message, the same split `resolveRrMax` makes.
-    function resolveGovernance(string memory toml) internal pure returns (VifiGovernance.Appointment memory a) {
-        a.admin = toml.readAddress(".governance.admin");
-        a.owner = toml.readAddress(".governance.owner");
-        a.curator = toml.readAddress(".governance.curator");
-        a.allocator = toml.readAddress(".governance.allocator");
-        a.guardian = toml.readAddress(".governance.guardian");
+    /// @dev `[governance.<chainId>]`: the five role holders `sweepRoles` hands the table to at the
+    /// end of genesis. Keyed by chain because the holders are contracts deployed per chain: a Safe on
+    /// Base Sepolia has no code on Base. A chain with no table is refused by name.
+    /// @dev ZERO IS REFUSED HERE BECAUSE NOTHING DOWNSTREAM SEES IT. `VifiGovernance` is constructed
+    /// with the deploy key in every seat (`soloAppointment`), so its `ZeroAppointment` refusal never
+    /// reads these; the sweep would grant a role to the zero address and strand it.
+    function resolveGovernance(string memory toml, uint256 chainId)
+        internal
+        view
+        returns (VifiGovernance.Appointment memory a)
+    {
+        string memory table = string.concat(".governance.", StdConstants.VM.toString(chainId));
+        require(StdConstants.VM.keyExistsToml(toml, table), "governance: no table for this chain");
+        a.admin = toml.readAddress(string.concat(table, ".admin"));
+        a.owner = toml.readAddress(string.concat(table, ".owner"));
+        a.curator = toml.readAddress(string.concat(table, ".curator"));
+        a.allocator = toml.readAddress(string.concat(table, ".allocator"));
+        a.guardian = toml.readAddress(string.concat(table, ".guardian"));
+        require(
+            a.admin != address(0) && a.owner != address(0) && a.curator != address(0) && a.allocator != address(0)
+                && a.guardian != address(0),
+            "governance: zero holder"
+        );
     }
 
-    /// @dev `[governance.delays]`, seconds: the Curator's execution delay and the grant delay
+    /// @dev The Admin and the Owner act with no execution delay and the Guardian cannot cancel them,
+    /// so they are expected to be timelock or multisig contracts. A key there is refused before the
+    /// broadcast; the Curator, Allocator and Guardian may be held by keys.
+    function checkGovernanceCode(VifiGovernance.Appointment memory a) internal view {
+        require(a.admin.code.length != 0, "governance admin");
+        require(a.owner.code.length != 0, "governance owner");
+    }
+
+    /// @dev The deploy key must leave every seat when genesis closes.
+    function checkDeployerIsNotHolder(VifiGovernance.Appointment memory a, address deployer) internal pure {
+        require(a.admin != deployer, "deployer is admin");
+        require(a.owner != deployer, "deployer is owner");
+        require(a.curator != deployer, "deployer is curator");
+        require(a.allocator != deployer, "deployer is allocator");
+        require(a.guardian != deployer, "deployer is guardian");
+    }
+
+    /// @dev `[governance.<chainId>.delays]`, seconds: the Curator's execution delay and the grant delay
     /// every role shares. The other four roles carry no execution delay and have no key. NOT
     /// guarded at either end, and that is the one governance value where zero is a legitimate
     /// setting rather than a missing key: a zero delay says the role acts instantly, which is the
@@ -197,9 +250,11 @@ library Deploy {
     /// @dev THE CEILING IS `uint32` AND IT IS ENOUGH. `AccessManager` stores every delay as a
     /// `uint32`, so a value past ~136 years does not fit; `SafeCast` reverts on the overflow
     /// rather than truncating a century-long timelock into a short one.
-    function resolveDelays(string memory toml) internal pure returns (VifiGovernance.Delays memory d) {
-        d.curator = SafeCast.toUint32(_tolerantUint(toml, ".governance.delays.curator"));
-        d.grant = SafeCast.toUint32(_tolerantUint(toml, ".governance.delays.grant"));
+    function resolveDelays(string memory toml, uint256 chainId) internal view returns (VifiGovernance.Delays memory d) {
+        string memory table = string.concat(".governance.", StdConstants.VM.toString(chainId), ".delays");
+        require(StdConstants.VM.keyExistsToml(toml, table), "governance: no delays for this chain");
+        d.curator = SafeCast.toUint32(_tolerantUint(toml, string.concat(table, ".curator")));
+        d.grant = SafeCast.toUint32(_tolerantUint(toml, string.concat(table, ".grant")));
     }
 
     /// @dev Canon's execution window (#149), `expiration()`. Not guarded here: the constructor
@@ -334,7 +389,7 @@ library Deploy {
 
     /// @notice The rwaFiat amount D116's genesis seed will pull from `p.issuer`, at rate `oR`,
     /// mirroring `ViFiFactory.seedAmounts`'s formula before the currency exists for that function
-    /// to read an `id` off. Lets `03_CreateCurrency` check the Issuer's allowance of the keeper
+    /// to read an `id` off. Lets the currency scripts check the Issuer's allowance of the keeper
     /// before broadcasting the registration.
     /// @dev `wF` IS RECOMPUTED FROM `p`, NOT READ BACK, for `seedAmounts`'s own reason: it is the
     /// number `registerCurrency` is about to mint and keep, not a live re-derivation, so `oR`
@@ -352,6 +407,25 @@ library Deploy {
         uint256 wF = GenesisMath.construct(p.provision * USDC_TO_WAD, oR, p.premium, p.buffer).wF;
         uint256 scale = 10 ** (18 - IERC20Metadata(p.rwaFiat).decimals());
         rwaAmount = wF / scale;
+    }
+
+    /// @notice The rwaFiat the Issuer must approve `VifiKeeper` for, at the file's `genesis_rate`.
+    /// @dev EXACT, NOT AN ESTIMATE. The Curator's admission batch registers the gate at
+    /// `genesis_rate`, binds the proof request and creates the currency in one transaction, and no
+    /// proof can publish before its request is bound, so the rate `createCurrency` reads is the
+    /// genesis rate. The scale is read live off the file's `rwa` for this chain.
+    function seedAmountAtGenesis(string memory toml, uint256 chainId) internal view returns (uint256) {
+        ViFiFactory.CurrencyParams memory p = resolveCurrency(toml, chainId, address(0), address(0), address(0));
+        return previewSeedRwaAmount(p, resolveZkOracle(toml).genesisRate);
+    }
+
+    /// @notice Whether `approve-issuer` may top a short Issuer up with `mint`: only on a chain whose
+    /// rwaFiat legs are known to be open-mint `MockFiat`s.
+    /// @dev AN ALLOW-LIST, NOT "NO USDC MAPPED". `networkConfig` returns an empty struct for any
+    /// unlisted chain, and a real Issuer there may hold mint rights on its own token, so inferring
+    /// "mock" from an absent mapping would mint real supply.
+    function mockMintChain(uint256 chainId) internal pure returns (bool) {
+        return chainId == Addresses.BASE_SEPOLIA;
     }
 
     /// @notice The rwaFiat leg's ERC-20 metadata for whichever VFE `toml` describes, from the
@@ -405,7 +479,7 @@ library Deploy {
     /// network does not rent, which `resolve` then requires as an argument.
     /// @dev BASE SEPOLIA LEAVES USDC UNMAPPED ON PURPOSE, though Circle deploys it there: its
     /// faucet cannot fund a mainnet-sized provision, so the testnet runs over the
-    /// `00_SepoliaMocks` `MockUSDC` and a run that forgets `USDC=` is refused, not rebound.
+    /// `PrepareSepoliaMocks` `MockUSDC` and a run that forgets `USDC=` is refused, not rebound.
     function networkConfig(uint256 chainId) internal pure returns (NetworkConfig memory network) {
         if (chainId == Addresses.BASE) {
             network = NetworkConfig({
@@ -454,7 +528,7 @@ library Deploy {
     /// deploys clean, then `DELEGATECALL`s an address with no code — which SUCCEEDS with
     /// empty returndata rather than reverting, so `putFloat`, the impairment waterfall and
     /// `terminate` would silently do nothing. Under the auto-link path
-    /// `script/DeployVifi.s.sol` uses this cannot happen, and that is precisely why the
+    /// `script/deploy/DeployVifi.s.sol` uses this cannot happen, and that is precisely why the
     /// check belongs here: it is what makes a future operator's deviation from that path
     /// fail loudly instead of quietly.
     /// @dev IT FIRES, measured rather than assumed. `DeployVifi` run against anvil with
@@ -526,19 +600,19 @@ library Deploy {
     /// deploy that ends before it runs leaves every gated selector at `AccessManager`'s
     /// `ADMIN_ROLE` default — a protocol where the Curator, Allocator and Guardian can do nothing
     /// at all and only the Admin functions. Split so a test can drive the halves apart.
-    /// @dev THE SIGNING KEY MUST BE `[governance].admin`. The binder is the Admin's, and it
-    /// refuses a second run. `DeployVifi` holds the broadcast to that key before anything is sent.
+    /// @dev The binder is the Admin's and refuses a second run. The deploy key passes it because
+    /// `soloAppointment` seated it as Admin; `sweepRoles` moves the seat at the end of genesis.
     function bindGovernance(VifiGovernance gov, MetaVifi meta) internal {
         gov.bindMetaVifi(address(meta));
     }
 
     /// @notice The deploy-time role table: the signing key in all five seats.
     /// @dev WHAT IT IS FOR. The binders above are the Admin's and the deploy needs them in one
-    /// broadcast, so the signing key has to hold `ADMIN_ROLE` while the script runs. Appointing
-    /// the configured holders directly makes that a coincidence -- it works only while
-    /// `[governance].admin` happens to equal `[owner].address`, which is exactly the limitation
-    /// #172 records and what `sweepRoles` below removes. Seating the deploy key everywhere makes
-    /// the binders work by construction and leaves the configured table to the sweep.
+    /// broadcast, so the signing key has to hold `ADMIN_ROLE` while the script runs, and
+    /// `setAdapter` is the Curator's. Appointing the configured holders directly would make the
+    /// deploy work only when the signer happens to be one of them (#172). Seating the deploy key
+    /// everywhere makes the binders work by construction and leaves the configured table to the
+    /// sweep.
     function soloAppointment(address deployer) internal pure returns (VifiGovernance.Appointment memory a) {
         a.admin = deployer;
         a.owner = deployer;
@@ -558,7 +632,7 @@ library Deploy {
     /// would not be live when the deploy key stood down. It cannot happen here. `_setGrantDelay`
     /// goes through `Time.withUpdate`, which applies OpenZeppelin's `minSetback()` of 5 days to
     /// every change including the constructor's own, so every grant delay reads **zero** for the
-    /// first five days whatever `[governance.delays].grant` says (`VifiGovernance`'s header). The
+    /// first five days whatever `[governance.<chainId>.delays].grant` says (`VifiGovernance`'s header). The
     /// sweep runs inside the deploy transaction, which is always inside that window.
     /// @dev THE CURATOR'S EXECUTION DELAY IS CARRIED, not reset. It is a property of the member
     /// rather than of the role, so re-granting without `d.curator` would silently hand the
@@ -585,6 +659,46 @@ library Deploy {
         if (to.admin != deployer) gov.revokeRole(gov.ADMIN_ROLE(), deployer);
     }
 
+    /// @notice Phase 1 in one call, in the only order the dependencies allow: governance, core,
+    /// vpAMM door, factory, the core's role table, every one-shot pointer, the AYC venue, the oracle
+    /// gate, and last the role sweep.
+    /// @dev `deployer` is the key sending every call. `soloAppointment` seats it in all five roles,
+    /// so every binder below passes, including `setAdapter` (the Curator's door) and
+    /// `bindOracleGate` (the Admin's). `sweepRoles` then hands each role to `p.appointment` and
+    /// stands the key down. Anything bound here is bound by the deployer, once; anything after is
+    /// governance's.
+    /// @dev THE DOOR GOES THROUGH `Addresses.CREATE2_PROXY`, because forge records a salted `new` in
+    /// a broadcast as a plain CREATE from the signer (see `ssammHookViaProxy`).
+    /// @dev THE DEPLOY KEY IS SEATED WITH NO CURATOR DELAY, whatever `p.delays.curator` says.
+    /// `setAdapter` is a Curator door and the core admits only immediate callers, so a key seated
+    /// with the configured delay could not bind the venue and genesis would revert. The delay is a
+    /// property of the member, and `sweepRoles` grants it to the configured Curator.
+    function genesis(GenesisParams memory p, address deployer) internal returns (Genesis memory g) {
+        checkDeployerIsNotHolder(p.appointment, deployer);
+        g.governance = governance(
+            soloAppointment(deployer), VifiGovernance.Delays({curator: 0, grant: p.delays.grant}), p.executionWindow
+        );
+        g.metaVifi =
+            metaVifi(p.rrMax, p.usdc, address(g.governance), p.pauseMax, p.defendWindow, p.defendCapBps, p.termination);
+        address pm = address(g.metaVifi.poolManager());
+        (, uint256 doorSalt) = minevpAMMHook(Addresses.CREATE2_PROXY, pm, address(g.metaVifi), 0);
+        g.door = address(getvpAMMHookViaProxy(pm, address(g.metaVifi), bytes32(doorSalt)));
+        g.factory = factory(g.metaVifi, p.maxGamma, g.door);
+        bindGovernance(g.governance, g.metaVifi);
+        bindFactory(g.metaVifi, g.factory);
+        g.keeper = keeper(g.metaVifi, g.factory);
+        bindKeeper(g.governance, g.metaVifi, g.keeper);
+        g.vault = vault(g.metaVifi, g.governance, p.cooldown, p.epochLength);
+        bindVault(g.metaVifi, g.vault);
+        bindVaultGovernance(g.governance, g.vault);
+        applyVaultFees(g.vault, p.entryBps, p.exitBps, p.mgmtBps, p.perfBps);
+        g.adapter = aycAdapter(g.metaVifi, p.maxGainBps, p.aycVault);
+        bindAdapter(g.metaVifi, g.adapter);
+        g.oracleGate = oracleGate(address(g.governance));
+        bindOracleGate(g.governance, address(g.oracleGate));
+        sweepRoles(g.governance, p.appointment, p.delays, deployer);
+    }
+
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
     /*                          MetaVifi                          */
     /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
@@ -601,8 +715,8 @@ library Deploy {
     /// @dev THE CALLER'S IDENTITY IS NO LONGER THE REAL ARGUMENT -- `governance` IS. Before M11
     /// `msg.sender` became the core's `deployer` and owned every privileged door forever. Now the
     /// core records `governance` and asks it, so the signing key matters only for the structural
-    /// wiring a deploy still has to send. That wiring is the Admin's, so the key must be
-    /// `[governance].admin` for `bindMetaVifi` and the one-shot binders to be callable at all.
+    /// wiring a deploy still has to send, which it can because `genesis` seats it in every role
+    /// until `sweepRoles`.
     /// @dev `governance.code.length` IS GUARDED BY THE CONSTRUCTOR, not here. `i_governance` is
     /// immutable and there is no `setAuthority` (D70), so a codeless address would produce a core
     /// whose whole privileged surface is bricked with no way back -- `GovernanceHasNoCode` is
@@ -703,7 +817,6 @@ library Deploy {
     /// constructor-set, and the constructor refuses a zero address or an out-of-range timing by
     /// name. Re-asserting what `new` already guaranteed is dead weight that reads as a real
     /// threat model.
-
     function vault(MetaVifi meta, VifiGovernance gov, uint64 cooldown, uint64 epochLength) internal returns (VifiUSDC) {
         return new VifiUSDC(address(meta), address(meta.usdc()), address(gov), cooldown, epochLength);
     }
@@ -792,8 +905,12 @@ library Deploy {
 
     /// @notice Binds the adapter to the core as THE approved venue, one-shot and permanently.
     /// @dev `setAdapter` reverts `AdapterAlreadySet` on any second call and `ZeroAdapter` on
-    /// the empty one, so there is nothing a readback could catch. See
-    /// `script/02_EnrollAYC.s.sol` for why one venue is all this binding can ever express.
+    /// the empty one, so there is nothing a readback could catch.
+    /// @dev ONE VENUE, FOREVER. `setAdapter` takes one address and has no unset or re-point, because
+    /// the venue custodies dollars the core must be able to pay back out; re-pointing would strand
+    /// them. The accounting already keys marks by venue (`aycMarked`), so widening to several is a
+    /// `src/` change to the binding, not a deploy-script one. It is the Curator's door; `genesis`
+    /// calls it while the deploy key still holds that seat.
     function bindAdapter(MetaVifi meta, ERC4626Adapter a) internal {
         meta.setAdapter(address(a));
     }
@@ -825,7 +942,7 @@ library Deploy {
 
     /// @notice Searches for a CREATE2 salt at which `ssAMMHook(poolManager, a)` lands on an
     /// address whose bottom 14 bits are exactly `SSAMM_HOOK_FLAGS`.
-    /// @dev THE ONE SOURCE OF TRUTH FOR THE MINE, shared by `script/03_CreateCurrency.s.sol`
+    /// @dev THE ONE SOURCE OF TRUTH FOR THE MINE, shared by `script/propose/ProposeCurrencyAdmission.s.sol`
     /// and by `test/ForkFixture._deployHookFor`. A v4 hook's permissions ARE its address bits,
     /// so the hook exists only at a salt found by search — and since
     /// `BaseCustomAccounting` binds ONE `PoolKey` one-shot, every currency needs its own.
@@ -980,7 +1097,7 @@ library Deploy {
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
     /*                       Oracle deployment                    */
     /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
-    /// @notice The governance seed `register-oracle` admits: genesis rate and guard. No request JSON.
+    /// @notice The governance seed the admission batch registers: genesis rate and guard. No request JSON.
     function resolveZkOracle(string memory toml) internal view returns (ZkOracleParams memory p) {
         p.currencyId = _currencyId(toml);
         p.genesisRate = _tolerantUint(toml, ".zk_oracle.genesis_rate");
@@ -993,7 +1110,7 @@ library Deploy {
         });
     }
 
-    /// @notice The proof request `bind-proof-request` binds, from the currency file.
+    /// @notice The proof request the admission batch (and a later `bind-proof-request` rebind) binds, from the currency file.
     /// @dev The verifier is this chain's official Reclaim deployment; the prefix and request are the
     /// currency file's. The request is checked here, before broadcast, because `OracleZk` only
     /// stores its hash.
@@ -1071,5 +1188,133 @@ library Deploy {
         require(!IRateSource(supplied).isStale(id), "oracle stale at admission");
         require(IOracleGate(supplied).isBound(id), "oracle proof request unbound");
         return IRateSource(supplied);
+    }
+
+    /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
+    /*            Currency admission ( Curator batch )            */
+    /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
+
+    /// @notice Check every call and return the delay used by this batch.
+    function curatorDelay(VifiGovernance gov, address curator, SafeBatch.Call[] memory calls)
+        internal
+        view
+        returns (uint32 delay)
+    {
+        require(calls.length != 0, "empty curator batch");
+        for (uint256 i = 0; i < calls.length; i++) {
+            bytes4 selector = bytes4(calls[i].data);
+            (bool immediate, uint32 callDelay) = gov.canCall(curator, calls[i].to, selector);
+            require(immediate || callDelay > 0, "curator has no permission");
+            if (i == 0) delay = callDelay;
+            else require(callDelay == delay, "mixed curator delays");
+        }
+    }
+
+    /// @notice The Curator's admission of one currency, as three calls for one Safe transaction:
+    /// admit it to the gate at its genesis rate, bind its proof request, create it.
+    /// @dev ONE TRANSACTION, SO NO STALENESS RACE AND AN EXACT SEED. Registration starts the gate's
+    /// staleness clock and the factory's freshness check reads it in the same block; no proof can
+    /// publish before the request is bound, so `createCurrency` reads `genesis_rate`, which is what
+    /// `seedAmountAtGenesis` priced the Issuer's approval at.
+    function admissionCalls(
+        OracleGate gate,
+        VifiKeeper keeper_,
+        ZkOracleParams memory oracle,
+        DataTypes.RateProofRequestParams memory request,
+        ViFiFactory.CurrencyParams memory p
+    ) internal pure returns (SafeBatch.Call[] memory calls) {
+        calls = new SafeBatch.Call[](3);
+        calls[0] = SafeBatch.Call({
+            to: address(gate),
+            value: 0,
+            data: abi.encodeCall(IOracleGate.registerCurrency, (oracle.currencyId, oracle.genesisRate, oracle.guard))
+        });
+        calls[1] = SafeBatch.Call({
+            to: address(gate),
+            value: 0,
+            data: abi.encodeCall(IOracleGate.bindProofRequest, (oracle.currencyId, request))
+        });
+        calls[2] =
+            SafeBatch.Call({to: address(keeper_), value: 0, data: abi.encodeCall(VifiKeeper.createCurrency, (p))});
+    }
+
+    /// @notice The Curator's rebind of a registered currency's proof request, for when its source
+    /// changes its API. A later bind replaces the earlier one (`IOracleGate.bindProofRequest`).
+    function proofRequestCall(OracleGate gate, bytes32 currencyId, DataTypes.RateProofRequestParams memory request)
+        internal
+        pure
+        returns (SafeBatch.Call[] memory calls)
+    {
+        calls = new SafeBatch.Call[](1);
+        calls[0] = SafeBatch.Call({
+            to: address(gate), value: 0, data: abi.encodeCall(IOracleGate.bindProofRequest, (currencyId, request))
+        });
+    }
+
+    /// @notice Calls that the Curator Safe uses to schedule a delayed action.
+    function scheduleCalls(VifiGovernance gov, SafeBatch.Call[] memory calls)
+        internal
+        pure
+        returns (SafeBatch.Call[] memory scheduled)
+    {
+        scheduled = new SafeBatch.Call[](calls.length);
+        for (uint256 i = 0; i < calls.length; i++) {
+            scheduled[i] = SafeBatch.Call({
+                to: address(gov),
+                value: 0,
+                data: abi.encodeCall(IAccessManager.schedule, (calls[i].to, calls[i].data, 0))
+            });
+        }
+    }
+
+    /// @notice Calls that the same Curator Safe uses after the delay.
+    function executeCalls(VifiGovernance gov, SafeBatch.Call[] memory calls)
+        internal
+        pure
+        returns (SafeBatch.Call[] memory executed)
+    {
+        executed = new SafeBatch.Call[](calls.length);
+        for (uint256 i = 0; i < calls.length; i++) {
+            executed[i] = SafeBatch.Call({
+                to: address(gov),
+                value: calls[i].value,
+                data: abi.encodeCall(IAccessManager.execute, (calls[i].to, calls[i].data))
+            });
+        }
+    }
+
+    /// @notice Check two existing hooks before a proposal uses their addresses.
+    function checkAdmissionHooks(address ssamm, address varq, uint256 a, uint256 tau, MetaVifi core) internal view {
+        require(ssamm.code.length != 0, "ssamm hook has no code");
+        require(varq.code.length != 0, "varq hook has no code");
+        require(uint160(ssamm) & Hooks.ALL_HOOK_MASK == SSAMM_HOOK_FLAGS, "ssamm hook bits");
+        require(uint160(varq) & Hooks.ALL_HOOK_MASK == VARQ_HOOK_FLAGS, "varq hook bits");
+        require(ssAMMHook(ssamm).amplification() == a, "ssamm amplification");
+        require(ssAMMHook(ssamm).commitmentLock() == tau, "ssamm commitment lock");
+        require(address(ssAMMHook(ssamm).poolManager()) == address(core.poolManager()), "ssamm pool manager");
+        require(address(VARQHook(varq).poolManager()) == address(core.poolManager()), "varq pool manager");
+        require(address(VARQHook(varq).metaVifi()) == address(core), "varq core");
+        require(address(VARQHook(varq).usdc()) == address(core.usdc()), "varq usdc");
+        require(ssAMMHook(ssamm).currencyId() == bytes32(0), "ssamm hook bound");
+        require(VARQHook(varq).currencyId() == bytes32(0), "varq hook bound");
+        PoolKey memory ssammKey = ssAMMHook(ssamm).poolKey();
+        PoolKey memory varqKey = VARQHook(varq).poolKey();
+        require(address(ssammKey.hooks) == address(0), "ssamm pool bound");
+        require(address(varqKey.hooks) == address(0), "varq pool bound");
+    }
+
+    /// @notice Validate an LP deposit and return the asset and quoted shares.
+    function checkFloatFunding(IERC4626 strategy, address lp, uint256 assets)
+        internal
+        view
+        returns (address asset, uint256 shares)
+    {
+        require(assets > 0, "float amount");
+        require(address(strategy).code.length != 0, "strategy");
+        asset = strategy.asset();
+        require(asset.code.length != 0, "float asset");
+        require(IERC20(asset).balanceOf(lp) >= assets, "float balance");
+        require(strategy.maxDeposit(lp) >= assets, "float maxDeposit");
+        shares = strategy.previewDeposit(assets);
     }
 }

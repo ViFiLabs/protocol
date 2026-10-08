@@ -1,0 +1,360 @@
+// SPDX-License-Identifier: MIT
+pragma solidity 0.8.30;
+
+import {Test} from "@forge-std/Test.sol";
+import {IAccessManager} from "@openzeppelin/contracts/access/manager/IAccessManager.sol";
+import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
+import {IERC4626} from "@openzeppelin/contracts/interfaces/IERC4626.sol";
+import {Addresses} from "src/utils/Addresses.sol";
+import {DataTypes} from "src/utils/DataTypes.sol";
+import {MockERC4626} from "src/mocks/MockERC4626.sol";
+import {MockFiat} from "src/mocks/MockFiat.sol";
+import {MockUSDC} from "src/mocks/MockUSDC.sol";
+import {ViFiFactory} from "src/ViFiFactory.sol";
+import {VifiGovernance} from "src/VifiGovernance.sol";
+import {IOracleZk} from "src/interfaces/IOracleZk.sol";
+import {Deploy} from "script/helpers/Deploy.sol";
+import {SafeBatch} from "script/helpers/SafeBatch.sol";
+import {ScriptUtils} from "script/helpers/ScriptUtils.sol";
+
+/// @dev A wrapper exposes the helper's revert to `expectRevert`.
+contract CuratorCheckWrapper {
+    function curatorDelay(VifiGovernance gov, address curator, SafeBatch.Call[] memory calls)
+        external
+        view
+        returns (uint32)
+    {
+        return Deploy.curatorDelay(gov, curator, calls);
+    }
+}
+
+contract CuratorSimulationWrapper is ScriptUtils {
+    function simulate(VifiGovernance gov, address curator, SafeBatch.Call[] memory calls, uint32 delay) external {
+        _simulateCuratorBatch(gov, curator, calls, delay);
+    }
+}
+
+/// @notice Phase 2 as the Curator Safe executes it: after genesis on a Base Sepolia fork, each
+/// currency file's admission batch, run call by call as the Curator, creates the currency.
+/// @dev The rwaFiat is a fresh `MockFiat` at the file's own decimals, standing in for the testnet
+/// mock the file names, so COP and TTD run at 18 dp and NGN at 6 dp whatever is live on-chain.
+contract CurrencyAdmissionTest is Test {
+    address internal deployer = makeAddr("deployer and issuer");
+    address internal curator = makeAddr("curator safe");
+    address internal guardian = makeAddr("guardian");
+    /// @dev The Owner seat must hold code; a stand-in contract, kept to grant a delayed Curator.
+    address internal ownerHolder;
+    /// @dev Funded above the four provisions' exact sum (635,000 USDC). The current reserve/
+    /// impairment accounting (`MetaVifi._impairmentResidual`) holds back a few thousand USDC of
+    /// the float across the three earlier registrations before the fourth is admitted, and the
+    /// vault's configured entry fee (`[vault_fees].entry_bps`) takes a slice of the deposit
+    /// itself; funding the float at a round surplus absorbs both without pinning either figure
+    /// here.
+    uint256 internal constant FLOAT = 700_000e6;
+    uint256 internal constant TOTAL_PROVISIONS = 635_000e6;
+
+    MockUSDC internal usdc;
+    Deploy.Genesis internal g;
+
+    function setUp() public {
+        vm.createSelectFork(vm.envString("RPC_BASE_SEPOLIA"));
+        usdc = new MockUSDC();
+        MockERC4626 vault = new MockERC4626(IERC20(address(usdc)), "Mock Yield USDC", "myUSDC");
+        Deploy.GenesisParams memory p = _params(address(usdc), address(vault));
+        vm.startPrank(deployer);
+        g = Deploy.genesis(p, deployer);
+        vm.stopPrank();
+
+        // The float, deposited the way any LP deposits it. Its arrival in `A_U` is what proves the
+        // vault genesis bound is the one the core admits.
+        usdc.mint(deployer, FLOAT);
+        vm.startPrank(deployer);
+        IERC20(address(usdc)).approve(address(g.vault), FLOAT);
+        IERC4626(address(g.vault)).deposit(FLOAT, deployer);
+        vm.stopPrank();
+    }
+
+    function _params(address usdc_, address vault_) internal returns (Deploy.GenesisParams memory p) {
+        string memory config = vm.readFile("config.toml");
+        p.usdc = usdc_;
+        p.aycVault = vault_;
+        p.rrMax = Deploy.resolveRrMax(config);
+        ownerHolder = address(new MockUSDC());
+        p.appointment = VifiGovernance.Appointment({
+            admin: address(new MockUSDC()),
+            owner: ownerHolder,
+            curator: curator,
+            allocator: makeAddr("allocator"),
+            guardian: guardian
+        });
+        p.delays = Deploy.resolveDelays(config, block.chainid);
+        p.executionWindow = Deploy.resolveExecutionWindow(config);
+        p.pauseMax = Deploy.resolvePauseMax(config);
+        p.defendWindow = Deploy.resolveDefendWindow(config);
+        p.defendCapBps = Deploy.resolveDefendCapBps(config);
+        p.maxGamma = Deploy.resolveMaxGamma(config);
+        p.termination = Deploy.resolveTermination(config);
+        p.maxGainBps = Deploy.resolveMaxGainBps(config);
+        (p.cooldown, p.epochLength) = Deploy.vaultEpochs(config);
+        (p.entryBps, p.exitBps, p.mgmtBps, p.perfBps) = Deploy.vaultFees(config);
+    }
+
+    /// @dev Everything `ProposeCurrencyAdmission` does for one file, then the batch executed as the Curator.
+    function _admit(string memory path) internal returns (bytes32 id, uint256 approved) {
+        string memory toml = vm.readFile(path);
+        (string memory name, string memory symbol, uint8 decimals) = Deploy.resolveRwaFiatMeta(toml);
+        MockFiat fiat = new MockFiat(name, symbol, decimals);
+
+        Deploy.ZkOracleParams memory oracle = Deploy.resolveZkOracle(toml);
+        (, DataTypes.RateProofRequestParams memory request) = Deploy.resolveProofRequest(toml);
+        ViFiFactory.CurrencyParams memory p =
+            Deploy.resolveCurrency(toml, block.chainid, address(g.oracleGate), address(0), address(0));
+        p.rwaFiat = address(fiat);
+        p.issuer = deployer;
+
+        address pm = address(g.metaVifi.poolManager());
+        uint256 tau = Deploy.resolveCommitmentLock(toml);
+        (, uint256 ssammSalt) = Deploy.minessAMMHook(Addresses.CREATE2_PROXY, p.ssammA, tau, 0);
+        p.ssammHook = address(Deploy.ssammHookViaProxy(p.ssammA, tau, bytes32(ssammSalt)));
+        (, uint256 varqSalt) = Deploy.mineVARQHook(Addresses.CREATE2_PROXY, pm, address(g.metaVifi), address(usdc), 0);
+        p.varqHook = address(Deploy.varqHookViaProxy(pm, address(g.metaVifi), address(usdc), bytes32(varqSalt)));
+
+        approved = Deploy.previewSeedRwaAmount(p, oracle.genesisRate);
+        fiat.mint(deployer, approved);
+        vm.prank(deployer);
+        fiat.approve(address(g.keeper), approved);
+
+        SafeBatch.Call[] memory calls = Deploy.admissionCalls(g.oracleGate, g.keeper, oracle, request, p);
+        uint32 delay = Deploy.curatorDelay(g.governance, curator, calls);
+        assertEq(calls.length, 3, "register, bind, create");
+        if (delay == 0) {
+            _runCalls(curator, calls);
+        } else {
+            _runCalls(curator, Deploy.scheduleCalls(g.governance, calls));
+            vm.warp(block.timestamp + delay);
+            _runCalls(curator, Deploy.executeCalls(g.governance, calls));
+        }
+        id = keccak256(bytes(p.currencyName));
+    }
+
+    /// @dev Review focus 2: two 6-dp and two 18-dp rwaFiat legs, each approved for exactly what
+    /// genesis pulls, and together drawing the whole float.
+    function test_admission_admitsAllFourCurrencies() public {
+        string[4] memory files =
+            ["config/ngn.config.toml", "config/cop.config.toml", "config/ttd.config.toml", "config/ars.config.toml"];
+        uint256[4] memory runbook = [uint256(13_954_500e6), 64_219_050e6, 207_500e18, 16_000_000e18];
+        uint256 drawn;
+        for (uint256 i = 0; i < files.length; i++) {
+            (bytes32 id, uint256 approved) = _admit(files[i]);
+            (, uint256 rwaAmount) = g.factory.seedAmounts(id);
+            assertEq(approved, rwaAmount, "the Issuer approved exactly what genesis pulled");
+            assertEq(approved, runbook[i], "the runbook's seed figure");
+            assertGt(g.metaVifi.navLP(id), 0, "vpAMM position held by the core");
+            drawn += g.metaVifi.currency(id).provision;
+        }
+        assertEq(drawn, TOTAL_PROVISIONS, "100k + 185k + 250k + 100k");
+    }
+
+    /// @dev Review focus 1: a second prepare after hooks already exist mines past them.
+    function test_admission_secondPrepareMinesFreshHooks() public {
+        (, uint256 first) = Deploy.minessAMMHook(Addresses.CREATE2_PROXY, 1_000, 7 days, 0);
+        Deploy.ssammHookViaProxy(1_000, 7 days, bytes32(first));
+        (address second, uint256 secondSalt) = Deploy.minessAMMHook(Addresses.CREATE2_PROXY, 1_000, 7 days, 0);
+        assertGt(secondSalt, first, "the occupied address is skipped");
+        assertEq(second.code.length, 0, "and the next one is free");
+    }
+
+    function test_admission_regeneratedBatchReusesHookCode() public {
+        string memory toml = vm.readFile("config/ngn.config.toml");
+        Deploy.ZkOracleParams memory oracle = Deploy.resolveZkOracle(toml);
+        (, DataTypes.RateProofRequestParams memory request) = Deploy.resolveProofRequest(toml);
+        ViFiFactory.CurrencyParams memory p =
+            Deploy.resolveCurrency(toml, block.chainid, address(g.oracleGate), address(0), address(0));
+        uint256 tau = Deploy.resolveCommitmentLock(toml);
+        (, uint256 ssammSalt) = Deploy.minessAMMHook(Addresses.CREATE2_PROXY, p.ssammA, tau, 0);
+        p.ssammHook = address(Deploy.ssammHookViaProxy(p.ssammA, tau, bytes32(ssammSalt)));
+        (, uint256 varqSalt) = Deploy.mineVARQHook(
+            Addresses.CREATE2_PROXY, address(g.metaVifi.poolManager()), address(g.metaVifi), address(usdc), 0
+        );
+        p.varqHook = address(
+            Deploy.varqHookViaProxy(
+                address(g.metaVifi.poolManager()), address(g.metaVifi), address(usdc), bytes32(varqSalt)
+            )
+        );
+        uint256 ssammSize = p.ssammHook.code.length;
+        uint256 varqSize = p.varqHook.code.length;
+        Deploy.checkAdmissionHooks(p.ssammHook, p.varqHook, p.ssammA, tau, g.metaVifi);
+        SafeBatch.Call[] memory first = Deploy.admissionCalls(g.oracleGate, g.keeper, oracle, request, p);
+        Deploy.checkAdmissionHooks(p.ssammHook, p.varqHook, p.ssammA, tau, g.metaVifi);
+        SafeBatch.Call[] memory second = Deploy.admissionCalls(g.oracleGate, g.keeper, oracle, request, p);
+        assertEq(keccak256(abi.encode(first)), keccak256(abi.encode(second)), "same batch calls");
+        assertEq(p.ssammHook.code.length, ssammSize, "ssamm code unchanged");
+        assertEq(p.varqHook.code.length, varqSize, "varq code unchanged");
+    }
+
+    function test_admission_delayedCuratorSchedulesThenCreatesAtomically() public {
+        address delayed = makeAddr("delayed curator admission");
+        uint64 curatorRole = g.governance.CURATOR_ROLE();
+        vm.prank(ownerHolder);
+        g.governance.grantRole(curatorRole, delayed, 2 days);
+        curator = delayed;
+        (bytes32 id,) = _admit("config/ngn.config.toml");
+        assertGt(g.metaVifi.navLP(id), 0, "created after the scheduled calls");
+    }
+
+    /// @dev The Owner grants a second Curator with a delay; the helper selects scheduling.
+    function test_curatorDelay_selectsADelayedCurator() public {
+        CuratorCheckWrapper w = new CuratorCheckWrapper();
+        address delayed = makeAddr("delayed curator");
+        uint64 curatorRole = g.governance.CURATOR_ROLE();
+        vm.prank(ownerHolder);
+        g.governance.grantRole(curatorRole, delayed, 2 days);
+        SafeBatch.Call[] memory calls = _oneGateCall();
+        assertEq(w.curatorDelay(g.governance, delayed, calls), 2 days, "schedule path");
+    }
+
+    function test_curatorDelay_refusesANonCurator() public {
+        CuratorCheckWrapper w = new CuratorCheckWrapper();
+        vm.expectRevert(bytes("curator has no permission"));
+        w.curatorDelay(g.governance, makeAddr("stranger"), _oneGateCall());
+    }
+
+    /// @dev A source changed its API: the Curator's one-call rebind replaces the bound request on a
+    /// currency the admission batch already bound.
+    function test_proofRequestCall_rebindsARegisteredCurrency() public {
+        (bytes32 id,) = _admit("config/ngn.config.toml");
+        (, DataTypes.RateProofRequestParams memory request) =
+            Deploy.resolveProofRequest(vm.readFile("config/ngn.config.toml"));
+        SafeBatch.Call[] memory calls = Deploy.proofRequestCall(g.oracleGate, id, request);
+        assertEq(calls.length, 1, "one call");
+        vm.prank(curator);
+        (bool ok,) = calls[0].to.call(calls[0].data);
+        assertTrue(ok, "rebind succeeds as the Curator");
+        assertTrue(g.oracleGate.isBound(id), "still bound");
+    }
+
+    function test_proofRequestCall_delayedRebind() public {
+        (bytes32 id,) = _admit("config/ngn.config.toml");
+        address delayed = makeAddr("delayed rebind curator");
+        uint64 curatorRole = g.governance.CURATOR_ROLE();
+        vm.prank(ownerHolder);
+        g.governance.grantRole(curatorRole, delayed, 2 days);
+        SafeBatch.Call[] memory calls = _changedProofRequest(id);
+        _runCalls(delayed, Deploy.scheduleCalls(g.governance, calls));
+        vm.warp(block.timestamp + 2 days);
+        _runCalls(delayed, Deploy.executeCalls(g.governance, calls));
+        (,, bytes32 hash) = IOracleZk(g.oracleGate.zk()).proofRequests(id);
+        assertEq(hash, keccak256("changed proof request"), "the delayed rebind replaced the request");
+    }
+
+    function test_curatorSimulation_runsDirectRebind() public {
+        (bytes32 id,) = _admit("config/ngn.config.toml");
+        SafeBatch.Call[] memory calls = _changedProofRequest(id);
+        new CuratorSimulationWrapper().simulate(g.governance, curator, calls, 0);
+        (,, bytes32 hash) = IOracleZk(g.oracleGate.zk()).proofRequests(id);
+        assertEq(hash, keccak256("changed proof request"), "direct rebind was simulated");
+    }
+
+    function test_curatorSimulation_runsDelayedRebindAndRestoresTime() public {
+        (bytes32 id,) = _admit("config/ngn.config.toml");
+        address delayed = makeAddr("delayed simulation curator");
+        uint64 curatorRole = g.governance.CURATOR_ROLE();
+        vm.prank(ownerHolder);
+        g.governance.grantRole(curatorRole, delayed, 2 days);
+        SafeBatch.Call[] memory calls = _changedProofRequest(id);
+        uint32 delay = Deploy.curatorDelay(g.governance, delayed, calls);
+        uint256 beforeSimulation = block.timestamp;
+        new CuratorSimulationWrapper().simulate(g.governance, delayed, calls, delay);
+        (,, bytes32 hash) = IOracleZk(g.oracleGate.zk()).proofRequests(id);
+        assertEq(hash, keccak256("changed proof request"), "delayed rebind was simulated");
+        assertEq(block.timestamp, beforeSimulation, "script timestamp restored");
+    }
+
+    function test_proofRequestCall_refusesEarlyExecute() public {
+        (address delayed, SafeBatch.Call[] memory calls) = _scheduledRebind();
+        SafeBatch.Call[] memory execute = Deploy.executeCalls(g.governance, calls);
+        assertFalse(_tryCall(delayed, execute[0]), "early execution");
+    }
+
+    function test_proofRequestCall_refusesExpiredOperation() public {
+        (address delayed, SafeBatch.Call[] memory calls) = _scheduledRebind();
+        vm.warp(block.timestamp + 2 days + g.governance.expiration() + 1);
+        SafeBatch.Call[] memory execute = Deploy.executeCalls(g.governance, calls);
+        assertFalse(_tryCall(delayed, execute[0]), "expired execution");
+    }
+
+    function test_proofRequestCall_refusesDifferentSafe() public {
+        (, SafeBatch.Call[] memory calls) = _scheduledRebind();
+        address other = makeAddr("other safe");
+        uint64 curatorRole = g.governance.CURATOR_ROLE();
+        vm.prank(ownerHolder);
+        g.governance.grantRole(curatorRole, other, 2 days);
+        vm.warp(block.timestamp + 2 days);
+        bytes32 otherOperation = g.governance.hashOperation(other, calls[0].to, calls[0].data);
+        vm.prank(other);
+        vm.expectRevert(abi.encodeWithSelector(IAccessManager.AccessManagerNotScheduled.selector, otherOperation));
+        g.governance.execute(calls[0].to, calls[0].data);
+    }
+
+    function test_proofRequestCall_refusesChangedCalldata() public {
+        (address delayed,) = _scheduledRebind();
+        (, DataTypes.RateProofRequestParams memory request) =
+            Deploy.resolveProofRequest(vm.readFile("config/ngn.config.toml"));
+        request.parametersHash = keccak256("changed");
+        SafeBatch.Call[] memory changed = Deploy.proofRequestCall(g.oracleGate, keccak256("NGN"), request);
+        vm.warp(block.timestamp + 2 days);
+        bytes32 changedOperation = g.governance.hashOperation(delayed, changed[0].to, changed[0].data);
+        vm.prank(delayed);
+        vm.expectRevert(abi.encodeWithSelector(IAccessManager.AccessManagerNotScheduled.selector, changedOperation));
+        g.governance.execute(changed[0].to, changed[0].data);
+    }
+
+    function test_proofRequestCall_guardianCancels() public {
+        (address delayed, SafeBatch.Call[] memory calls) = _scheduledRebind();
+        vm.prank(guardian);
+        g.governance.cancel(delayed, calls[0].to, calls[0].data);
+        vm.warp(block.timestamp + 2 days);
+        SafeBatch.Call[] memory execute = Deploy.executeCalls(g.governance, calls);
+        assertFalse(_tryCall(delayed, execute[0]), "cancelled operation");
+    }
+
+    function _scheduledRebind() internal returns (address delayed, SafeBatch.Call[] memory calls) {
+        _admit("config/ngn.config.toml");
+        delayed = makeAddr("delayed rebind curator");
+        uint64 curatorRole = g.governance.CURATOR_ROLE();
+        vm.prank(ownerHolder);
+        g.governance.grantRole(curatorRole, delayed, 2 days);
+        (, DataTypes.RateProofRequestParams memory request) =
+            Deploy.resolveProofRequest(vm.readFile("config/ngn.config.toml"));
+        calls = Deploy.proofRequestCall(g.oracleGate, keccak256("NGN"), request);
+        assertEq(Deploy.curatorDelay(g.governance, delayed, calls), 2 days, "delayed rebind");
+        _runCalls(delayed, Deploy.scheduleCalls(g.governance, calls));
+    }
+
+    function _changedProofRequest(bytes32 id) internal view returns (SafeBatch.Call[] memory calls) {
+        (, DataTypes.RateProofRequestParams memory request) =
+            Deploy.resolveProofRequest(vm.readFile("config/ngn.config.toml"));
+        request.parametersHash = keccak256("changed proof request");
+        return Deploy.proofRequestCall(g.oracleGate, id, request);
+    }
+
+    function _tryCall(address sender, SafeBatch.Call memory call_) internal returns (bool ok) {
+        vm.prank(sender);
+        (ok,) = call_.to.call{value: call_.value}(call_.data);
+    }
+
+    function _oneGateCall() internal view returns (SafeBatch.Call[] memory calls) {
+        DataTypes.RateProofRequestParams memory request = DataTypes.RateProofRequestParams({
+            verifier: address(1), trustedUrlPrefix: "https://", parametersHash: bytes32(0)
+        });
+        calls = Deploy.proofRequestCall(g.oracleGate, keccak256("NGN"), request);
+    }
+
+    function _runCalls(address sender, SafeBatch.Call[] memory calls) internal {
+        for (uint256 i = 0; i < calls.length; i++) {
+            vm.prank(sender);
+            (bool ok,) = calls[i].to.call{value: calls[i].value}(calls[i].data);
+            assertTrue(ok, "Curator call succeeds");
+        }
+    }
+}

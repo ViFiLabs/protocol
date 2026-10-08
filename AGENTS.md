@@ -133,13 +133,15 @@ Separate every logical section with a decorative 3-line Unicode "cosmic" banner,
 
 ### 7. Script / deployment conventions (`script/`)
 
-Layout - three subfolders, load-bearing `.s.sol` vs `.sol` distinction:
+Layout - actor folders, with a load-bearing `.s.sol` vs `.sol` distinction:
 
 | Folder | Purpose | Suffix |
 |--------|---------|--------|
-| `script/` (root) | Runnable deploy scripts with `run()` | `Deploy<Thing>.s.sol` |
+| `script/prepare/` | Testnet external assets and feeds | `Prepare<Thing>.s.sol` |
+| `script/deploy/` | Protocol and per-currency deployment scripts | `Deploy<Thing>.s.sol` |
+| `script/propose/` | Safe batch generation without a signing key or broadcast | `Propose<Thing>.s.sol` |
 | `script/helpers/` | Reusable wrappers imported by scripts (never run directly) | `<Thing>.sol` (no `.s`) |
-| `script/interactions/` | On-chain interaction scripts | `<Thing>Interactions.s.sol` |
+| `script/interactions/` | LP and Issuer on-chain interactions | `<Thing>.s.sol` |
 | `output/` (gitignored) | Disposable run reports written by deploy scripts | `*.json` |
 
 **Deploy scripts are thin, untested shells.** All deploy logic (config resolution, deployment, post-deploy verification) lives in the shared `script/helpers/Deploy.sol` library the test suite exercises directly; the `.s.sol` script only adds broadcast, logging, and the run report. Tests never execute a script entry point, so scripts need no execution-context introspection (`vm.isContext`) - same factoring as aave-v4 (`src/deployments/` orchestration) and uniswap v4-periphery (`test/shared/Deploy.sol` helpers).
@@ -179,7 +181,7 @@ Layout - three subfolders, load-bearing `.s.sol` vs `.sol` distinction:
 ### 8. Config conventions (`config.toml` + `output/`)
 
 - **TOML for human-edited config; disposable JSON run reports for script output.** The two live in different directories so fs_permissions enforce the split: `config.toml` sits at the repo root under a read-only grant, run reports under a read-write grant on `output/`. Foundry permits an access if *any* granted path covers it, so the human file must stay outside every read-write directory.
-- **Placement rule: config is what we control.** A value belongs in `config.toml` only if ViFi decides it and an operator may legitimately retune it per deployment or environment without a code change: `[owner].address`, `[treasury_adapter.<CHAIN_ID>].address`, future protocol params. Values we do *not* decide are facts, not config, and live in Solidity - where the compiler checksums addresses and a typo'd name is a build error instead of a silent lookup miss:
+- **Placement rule: config is what we control.** A value belongs in `config.toml` only if ViFi decides it and an operator may legitimately retune it per deployment or environment without a code change: `[governance.<CHAIN_ID>]` (the Safes that hold each role), `[treasury_adapter.<CHAIN_ID>].address`, future protocol params. Values we do *not* decide are facts, not config, and live in Solidity - where the compiler checksums addresses and a typo'd name is a build error instead of a silent lookup miss:
   - Canonical third-party contract addresses (USDC etc.): constants in `script/helpers/Addresses.sol`, named `<THING>_<CHAIN>`, each with a block-explorer link comment, only for chains the Makefile's `RPC_URL_<id>` table covers.
   - Chain ids: passed to deploy recipes as `CHAIN_ID=` and pinned via `--chain-id`, which forge checks against the RPC. No Solidity chain registry.
 
@@ -296,7 +298,7 @@ Layout - three subfolders, load-bearing `.s.sol` vs `.sol` distinction:
 - [ ] Hot paths and each deployable have `snapshotGasLastCall` / `snapshotValue` snapshots committed; bytecode under 24 KB; `src/` passes the 95% coverage gate, with no branch reached by fabricating an impossible state.
 - [ ] First-party file pins `0.8.30`; SPDX MIT line 1; named imports with absolute remapped paths; `forge fmt` run.
 - [ ] New addresses read from TOML config, not env vars; env only for RPC/secrets/mode.
-- [ ] New deploy op has a `<verb>-<subject>-<chain>` Makefile target with a `-simulate` twin, ends with post-deploy `require` self-test asserts, and commits its `broadcast/` artifact.
+- [ ] New deploy op has a `<verb>-<subject>` Makefile target (chain via `CHAIN_ID=`) with a `-simulate` twin, guards its free inputs with `require`s, and commits its `broadcast/` artifact; a governed call is written as a Safe batch, not broadcast.
 - [ ] Intentional slither disables carry a `, reason` comment.
 
 ---
@@ -339,9 +341,19 @@ Layout - three subfolders, load-bearing `.s.sol` vs `.sol` distinction:
 - **The changelog is commit-granular.** We merge rather than squash, so each releasable commit on a merged branch becomes its own entry. `feat` (Features), `fix` (Bug Fixes), `perf` (Performance) and `revert` (Reverts) are published; the remaining types are hidden from the changelog but still released against. Breaking changes (`!` or a `BREAKING CHANGE:` footer) always appear.
 - **Pre-1.0, a breaking change bumps the minor.** `bump-minor-pre-major` holds the major at 0 while the protocol is unaudited, so `feat(vfe)!:` moves `0.1.0` to `0.2.0`, not `1.0.0`. Removing that setting is the deliberate act of declaring a 1.0 line.
 - **Settings live in `release-please-config.json`**, the current version in `.release-please-manifest.json`, mirrored in `version.txt` for readers that want the bare string. Edit the config, never the version files by hand.
-- **Deploy only from a version-tagged commit.** A deployment MUST target a commit carrying a release tag (`vX.Y.Z`), which is the changelog-backed record of exactly what shipped. Check the tag out (`git checkout vX.Y.Z`) and deploy from there; never deploy an untagged `main` commit, a feature branch, or an arbitrary hash.
+- **Deploy only from a release tag.** See **Deployments** below for the rule and the flow.
 
 ---
+
+## Deployments
+
+> How an official deployment happens. The tag says what code shipped; the `broadcast/` record says what it produced; the Safes own everything after genesis.
+
+- **Deploy only from a release tag.** release-please tags the merge commit of its release PR on `main` as `vX.Y.Z`; that commit is the only thing an official deployment runs. Never the release-please branch (untagged, and not the shipped code), never an untagged `main` commit, a feature branch or an arbitrary hash.
+- **Everything a deploy reads is in the tag.** `config.toml`, `config/*.config.toml`, and any testnet mock addresses they name are committed before the release is cut. A deploy that needs a config edit needs a new release, not an edit on the deploy branch.
+- **The record comes after the tag, on a branch cut from it.** `git switch -c deploy/vX.Y.Z-<chainId> vX.Y.Z`, then `git submodule update --init --recursive` and a clean tree; run the deploy (`script/README.md`); commit `broadcast/<Script>.s.sol/<chainId>/run-latest.json` and `deployments/<chainId>.md` as `chore: record vX.Y.Z deployment on <chainId>`; open a PR into `main` and merge it (not squash), so the record's parent is the tag. The record cannot live in the tagged commit itself: the addresses do not exist until the tagged code is deployed. forge writes the commit hash into every `run-latest.json`, which ties the record back to the tag.
+- **Any key deploys; governance is Safes.** Genesis seats the deploy key in every role, wires the protocol once, and sweeps every role to `[governance.<chainId>]` in the same broadcast, after which the deploy key holds nothing. The deploy key cannot be the Curator, Allocator, or Guardian holder. Currency admission is a Curator Safe batch (Safe Transaction Builder JSON written to `output/safe/<chainId>/`), recorded by its Safe and on-chain transaction hashes in `deployments/<chainId>.md`. A delayed Curator schedules and later executes from the same Safe.
+- **Use the `deploy-release` skill** (`/deploy-release`; agents load `.claude/skills/deploy-release/SKILL.md`) for the whole flow.
 
 ## Resources · Technical Docs · Specs
 

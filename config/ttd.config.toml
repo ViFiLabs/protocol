@@ -1,15 +1,71 @@
-# TTD: oracle admission only. The currency's VFE tables ([currency] provision, issuer,
-# rwaFiat, pools, per-chain premium) are added when TTD is configured for
-# `create-currency`, which refuses this file until then. `register-oracle CURRENCY=ttd`
-# reads it today.
+# TTD - one Virtual Fiat Environment (VFE). Read by `script/propose/ProposeCurrencyAdmission.s.sol`,
+# `ApproveIssuer` and the mock deploy: `make deploy-currency-hooks CURRENCY=ttd` then
+# `make propose-currency-admission CURRENCY=ttd`, `make approve-issuer CURRENCY=ttd`,
+# `make prepare-sepolia-fiat CURRENCY=ttd`.
+#
+# Same schema as `config/ngn.config.toml`, which documents every key in full; the comments here
+# cover only what differs. A `[currency.<chainId>]` table is required for every chain the
+# currency runs on, and a chain without one is refused before anything deploys.
+#
+# HAND-EDITED AND READ-ONLY TO SCRIPTS (`vm.writeToml` strips comments), and large integers are
+# quoted decimal strings (TOML's `i64` cannot hold a WAD).
 
 [currency]
+# The currency name: both legs' metadata (FT-TTD / TTDV, RT-TTD / rTTDV) and the registry id,
+# `keccak256("TTD")`, derive from it.
 currency_name = "TTD"
 
-# This currency's oracle on the chain's one OracleGate. `register-oracle` admits it at genesis_rate
-# with the guard below; no proof is needed. `bind-proof-request` binds the proof request below,
-# and from then on every new rate needs a zk proof of it; the currency cannot be created before.
-# The Curator can rebind the request if the bank changes its API, and can retune the guard.
+# The Issuer, which funds the genesis rwaFiat leg and owns the genesis Guarantor shares (D116). The
+# deployer's address for now; it approves `VifiKeeper` for the exact seed with `approve-issuer`.
+issuer = "0x10e04778986DC7B7D1fbDdC649952CeA0494Ba5a"
+
+# `theta_min`, this currency's exit-depth floor, WAD; `config/ngn.config.toml` documents it in
+# full. 5%, the provisional figure the suite exercises, inside `config.toml`'s `[termination]` band.
+theta_min = "50000000000000000"
+
+# The rwaFiat leg's ERC-20 metadata, used by the testnet mock deploy. 18 dp, the planned cTTD's
+# width (decided 2026-09-29).
+[currency.rwaFiat]
+name = "cTTD"
+symbol = "cTTD"
+decimals = 18
+
+[currency.genesis]
+# `Delta^gen_U`, USDC 6 dp, drawn in full out of the float by `registerCurrency`. 250,000 USDC.
+provision = 250_000_000_000
+
+# `zeta`, WAD in [0, 1); opens the reserve ratio at `RR = 1/(1-zeta)` = 2.
+buffer = "500000000000000000"
+
+[currency.fee]
+# `gamma` and the vault's share `alpha`, as `config/ngn.config.toml`: fee-free, inert split.
+gamma = "0"
+alpha_bps = 10_000
+
+[currency.ssamm]
+# `A^ss`, the commitment lock `tau` (7 days, canon's default) and `f^ss`, which must be zero.
+amplification = 1_000
+commitment_lock = 604_800
+fee = 0
+
+[currency.vpamm]
+# The vpAMM fee must be zero; tick spacing 60, as every fixture opens with.
+fee = 0
+tick_spacing = 60
+
+# Base Sepolia: the 18-dp open-mint cTTD `MockFiat` deployed by `make deploy-currency-mocks
+# CURRENCY=ttd` (2026-09-29).
+# The premium is `I_R` = parallel - official = 8.3 - 6.8 = 1.5 TTD per USD (2026-09-29), so the
+# vpAMM opens at 8.3. Inside `GenesisMath.Infeasible`'s `I_R <= (2/3) * O_R` bound at zeta = 0.5.
+[currency.84532]
+rwa = "0x70a248C01e55c68f2120da101774243a7d0fB22e"
+premium = "1500000000000000000"
+
+# This currency's oracle on the chain's one OracleGate. The Curator's admission batch
+# (`prepare-currency`) admits it at genesis_rate with the guard below, binds the proof request
+# below, and creates the currency, in one Safe transaction; no proof is needed to start. From then
+# on every new rate needs a zk proof of that exact request. The Curator can rebind the request if
+# the bank changes its API (`bind-proof-request` writes that batch), and can retune the guard.
 [zk_oracle]
 # The official rate publisher. Every proof must fetch a URL that starts with this prefix.
 # It must be https, name a host, and end with "/".

@@ -4,33 +4,35 @@ pragma solidity 0.8.30;
 import {Script} from "@forge-std/Script.sol";
 import {console} from "@forge-std/console.sol";
 import {Addresses} from "src/utils/Addresses.sol";
-import {MetaVifi} from "src/MetaVifi.sol";
 import {VifiUSDC} from "src/vault/VifiUSDC.sol";
-import {ViFiFactory} from "src/ViFiFactory.sol";
 import {VifiGovernance} from "src/VifiGovernance.sol";
-import {VifiKeeper} from "src/VifiKeeper.sol";
 import {Deploy} from "script/helpers/Deploy.sol";
 
-/// @notice Genesis of a ViFi deployment: the six delegatecalled libraries, the `MetaVifi`
-/// singleton, the vpAMM door, the `ViFiFactory` bound to it, `VifiKeeper` (the sole non-swap
-/// lock opener, D104) bound to the core by `setKeeper`, and the `VifiUSDC` share vault bound
-/// to it. Everything else chains off the core this prints: `02_EnrollAYC`,
-/// `03_CreateCurrency`, in that order. There is no router step: swaps go through each currency's
-/// VARQ pool (D107), which `03_CreateCurrency` opens.
-/// @dev Thin, untested shell: configuration resolution, the pre-broadcast guards and both
-/// constructions live in `script/helpers/Deploy.sol`, which the test suite can exercise
-/// directly. This contract adds only what cannot run under test — broadcast, logging, and
-/// the disposable run report.
+/// @notice Genesis of a ViFi deployment, in one broadcast: the six delegatecalled libraries,
+/// `VifiGovernance`, the `MetaVifi` singleton, the vpAMM door, the `ViFiFactory` bound to it,
+/// `VifiKeeper` (the sole non-swap lock opener, D104) bound by `setKeeper`, the `VifiUSDC` share
+/// vault bound by `setVault`, the AYC venue bound by `setAdapter`, and the chain's `OracleGate`
+/// with its Curator doors mapped. Its last calls sweep every role to `[governance.<chainId>]`.
+/// After it, admitting a currency is the Curator Safe's (`ProposeCurrencyAdmission` writes the
+/// batch). There is no router step: swaps go through each currency's VARQ pool (D107).
+/// @dev Thin, untested shell: configuration resolution and the whole wiring live in
+/// `Deploy.genesis`, which `test/DeployGenesis.t.sol` drives on a fork. This contract adds only
+/// what cannot run under test: broadcast, logging, and the disposable run report.
+///
+/// ANY KEY MAY SIGN. `VifiGovernance` is constructed with the signing key in all five roles, so it
+/// passes every binder, and `sweepRoles` hands each role to its configured holder and stands the
+/// key down in the same broadcast. The only signer-related guard is on the holders: the Admin and
+/// the Owner must hold code (`Deploy.checkGovernanceCode`).
 ///
 /// Chain binding lives at the invocation layer: the Makefile recipe pins `--chain-id`, which
 /// forge checks against the RPC before running. The rented addresses are this chain's
 /// `Deploy.networkConfig`, and `Deploy.checkRentedInfra` refuses a chain whose PoolManager
 /// holds no code, which includes a chain with no network config at all.
 ///
-/// The escrow asset goes through `Deploy.resolve`, the rule every chain-varying address
-/// follows: where the network maps USDC (Base mainnet) `run(address usdc)` must be passed zero,
-/// and where it does not (Base Sepolia, whose float runs over `00_SepoliaMocks`'s
-/// `MockUSDC`) it must be passed the asset. Neither side falls back to the other.
+/// The escrow asset and the AYC vault go through `Deploy.resolve`, the rule every chain-varying
+/// address follows: where the network maps one (Base mainnet) its argument must be zero, and where
+/// it does not (Base Sepolia, over `PrepareSepoliaMocks`'s `MockUSDC` and `MockERC4626`) it must be
+/// passed. Neither side falls back to the other.
 ///
 /// ---
 ///
@@ -113,15 +115,14 @@ import {Deploy} from "script/helpers/Deploy.sol";
 ///
 /// ## What an operator types
 ///
-///   make deploy-vifi-simulate CHAIN_ID=8453              # dry run, no transactions sent
-///   make deploy-vifi          CHAIN_ID=8453              # broadcast
-///   make deploy-vifi          CHAIN_ID=84532 USDC=0x...  # testnet, over the mock USDC
+///   make deploy-vifi-simulate CHAIN_ID=84532 USDC=0x... VAULT=0x...  # dry run, nothing sent
+///   make deploy-vifi          CHAIN_ID=84532 USDC=0x... VAULT=0x...  # broadcast
 ///
 /// which expands to a plain `forge script` with no library flag of any kind:
 ///
-///   forge script script/DeployVifi.s.sol:DeployVifi --sig "run(address)" 0x... \
+///   forge script script/deploy/DeployVifi.s.sol:DeployVifi --sig "run(address,address)" 0x... 0x... \
 ///     --account vifi --password $PASSWORD --disable-block-gas-limit --slow --delay 100 \
-///     --rpc-url $RPC_BASE --chain-id 8453 --broadcast
+///     --rpc-url $RPC_BASE_SEPOLIA --chain-id 84532 --broadcast
 ///
 /// A GREEN TEST SUITE PROVES NONE OF THIS. Foundry auto-links for `forge test` too, so the
 /// suite would be green against a linking path that a real deploy gets wrong. What proves it
@@ -130,43 +131,6 @@ import {Deploy} from "script/helpers/Deploy.sol";
 /// measurement above is. The simulate recipe is the cheap rehearsal;
 /// `Deploy.checkLibraryLinks` is what fires on the real chain.
 contract DeployVifi is Script {
-    /// @notice What the deploy produced. Returned rich so a test can assert on it.
-    struct Deployment {
-        MetaVifi metaVifi;
-        ViFiFactory factory;
-        /// @notice The sole non-swap lock opener (D104): genesis, depth, realization and
-        /// termination all route through it. Deployed after the factory, whose address its
-        /// constructor takes, and bound to the core by `setKeeper` in the same broadcast.
-        VifiKeeper keeper;
-        /// @notice `vifiUSDC`. An LP deposits into this address; MetaVifi sees `putFloat`,
-        /// `drawFloat` and `accrueManagerFee`, and nothing else.
-        VifiUSDC vault;
-        address owner;
-        uint256 chainId;
-    }
-
-    /// @dev Keep the resolved inputs in memory for unoptimized coverage builds.
-    struct DeploymentParams {
-        address owner;
-        uint256 rrMax;
-        Deploy.NetworkConfig network;
-        address usdc;
-        VifiGovernance.Appointment appointment;
-        VifiGovernance.Delays delays;
-        uint32 executionWindow;
-        uint256 pauseMax;
-        uint256 defendWindow;
-        uint256 defendCapBps;
-        uint256 maxGamma;
-        Deploy.TerminationBounds termination;
-        uint64 cooldown;
-        uint64 epochLength;
-        uint16 entryBps;
-        uint16 exitBps;
-        uint16 mgmtBps;
-        uint16 perfBps;
-    }
-
     string internal constant CONFIG_PATH = "config.toml";
     string internal constant OUTPUT_DIR = "output/deployments/";
 
@@ -176,129 +140,70 @@ contract DeployVifi is Script {
     /// bytecode-size snapshots are the real gate (AGENTS section 11).
     uint256 internal constant EIP170_LIMIT = 24_576;
 
-    function run(address usdc_) public returns (Deployment memory deployment) {
-        DeploymentParams memory params = _resolve(usdc_);
+    function run(address usdc_, address vault_) public returns (Deploy.Genesis memory g) {
+        Deploy.GenesisParams memory p = _resolve(usdc_, vault_);
 
-        // Every guard runs BEFORE the broadcast, because every one of them guards an input
-        // that is free at the invocation layer rather than one a constructor rejects.
-        //
-        // The sender check is the load-bearing one. The signer no longer becomes the core's
-        // `deployer` — the core asks `VifiGovernance` instead — but every wiring call this script
-        // sends is STRUCTURAL and once-only: `bindMetaVifi`, `setFactory`, `bindKeeper`, `setKeeper`
-        // and `setVault`. A deploy signed by the wrong keystore account therefore produces a
-        // protocol nobody can finish wiring and nothing can re-point.
-        require(msg.sender == params.owner, "script broadcaster is not owner");
-
-        // And the signer must be the address the role table calls ADMIN — not the Owner. Every
-        // call above is the Admin's; the Owner holds no door on the core. They are two keys in two
-        // sections and nothing but this line holds them together: an appointment that named a
-        // Safe while the deploy ran from an operator EOA would broadcast, deploy, and then revert
-        // on the first binder — after `new MetaVifi` had already burned the governance address
-        // into an immutable with no `setAuthority` to repoint it.
-        require(msg.sender == params.appointment.admin, "script broadcaster is not governance admin");
+        // Every guard runs BEFORE the broadcast, and each guards an input that is free at the
+        // invocation layer rather than one a constructor rejects.
+        Deploy.checkGovernanceCode(p.appointment);
+        Deploy.checkDeployerIsNotHolder(p.appointment, msg.sender);
         Deploy.checkRentedInfra();
         Deploy.checkLibraryLinks();
 
         console.log("chain:            %s", block.chainid);
-        console.log("signer:           %s", params.owner);
-        console.log("RR^max (WAD):     %s", params.rrMax);
-        console.log("USDC:             %s", params.usdc);
-        console.log("PoolManager:      %s", params.network.poolManager);
+        console.log("deployer:         %s", msg.sender);
+        console.log("RR^max (WAD):     %s", p.rrMax);
+        console.log("USDC:             %s", p.usdc);
+        console.log("AYC vault:        %s", p.aycVault);
         _logLibraries();
 
         // Explicit sender: the keystore account passed via `--account`, never a raw key.
-        vm.startBroadcast(params.owner);
-        // Governance first: the core takes its address as a constructor immutable and there is
-        // no `setAuthority`, so the order is a constraint rather than a preference.
-        // Seated with the signing key in all five roles, not with `appointment`. Every binder
-        // below is the Admin's, so the deploy key must hold `ADMIN_ROLE` while the script runs;
-        // `sweepRoles` at the end of the broadcast moves the whole table to `appointment`.
-        VifiGovernance governance =
-            Deploy.governance(Deploy.soloAppointment(params.owner), params.delays, params.executionWindow);
-        MetaVifi metaVifi = Deploy.metaVifi(
-            params.rrMax,
-            params.usdc,
-            address(governance),
-            params.pauseMax,
-            params.defendWindow,
-            params.defendCapBps,
-            params.termination
-        );
-        // The vpAMM door (D108) is mined with the core's address, so it comes after the core and
-        // before the factory, which takes it. The create goes through the CREATE2 proxy, so the
-        // mine names that deployer.
-        (, uint256 doorSalt) =
-            Deploy.minevpAMMHook(Addresses.CREATE2_PROXY, params.network.poolManager, address(metaVifi), 0);
-        address door =
-            address(Deploy.getvpAMMHookViaProxy(params.network.poolManager, address(metaVifi), bytes32(doorSalt)));
-        ViFiFactory factory = Deploy.factory(metaVifi, params.maxGamma, door);
-        // The role table, before any gated call. Until it is written every gated selector sits
-        // at AccessManager's `ADMIN_ROLE` default, so the binders below would still work (the
-        // signer IS the Admin) but the Curator, Allocator and Guardian would reach nothing.
-        Deploy.bindGovernance(governance, metaVifi);
-        Deploy.bindFactory(metaVifi, factory);
-        // The lock opener (D104), after the factory: its constructor reads both `meta.governance()`
-        // and `meta.poolManager()` off the core and takes the factory directly, so it cannot exist
-        // earlier. `bindKeeper` maps its gated entries and binds it to the core with the one-shot
-        // `setKeeper` (D112) in the same broadcast, for the same one-shot-binder reason as
-        // `bindFactory`.
-        VifiKeeper keeper = Deploy.keeper(metaVifi, factory);
-        Deploy.bindKeeper(governance, metaVifi, keeper);
-        // The vault, in the same broadcast for the same reason the factory binding is:
-        // `setVault` is Admin-gated and one-shot, so it has to land before the sweep below, and the
-        // vault cannot be a constructor argument to the core because its own constructor takes the
-        // core.
-        VifiUSDC vault = Deploy.vault(metaVifi, governance, params.cooldown, params.epochLength);
-        Deploy.bindVault(metaVifi, vault);
-        Deploy.bindVaultGovernance(governance, vault);
-        // Fees last, and only if the config asks for any: a `setFees` at all-zero would put a
-        // no-op in the broadcast record that is supposed to record what actually changed. They are
-        // the Owner's, which the deploy key still holds until `sweepRoles`.
-        Deploy.applyVaultFees(vault, params.entryBps, params.exitBps, params.mgmtBps, params.perfBps);
-        // LAST, and inside the same broadcast. Everything above is Admin-gated, so the handoff
-        // cannot run earlier; and it must not run later, because a deploy that ended with the
-        // signing key still seated would leave a single EOA holding Admin over the protocol.
-        Deploy.sweepRoles(governance, params.appointment, params.delays, params.owner);
+        vm.startBroadcast(msg.sender);
+        g = Deploy.genesis(p, msg.sender);
         vm.stopBroadcast();
 
-        console.log("MetaVifi:         %s", address(metaVifi));
-        console.log("  code size:      %s bytes", address(metaVifi).code.length);
-        console.log("  EIP-170 margin: %s bytes", EIP170_LIMIT - address(metaVifi).code.length);
-        console.log("ViFiFactory:      %s", address(factory));
-        console.log("  code size:      %s bytes", address(factory).code.length);
-        console.log("vpAMM door:       %s", door);
-        console.log("VifiKeeper:       %s", address(keeper));
-        console.log("  code size:      %s bytes", address(keeper).code.length);
-        _logVault(vault);
-
-        _writeRunReport(address(metaVifi), address(factory), address(keeper), address(vault));
-
-        deployment = Deployment({
-            metaVifi: metaVifi,
-            factory: factory,
-            keeper: keeper,
-            vault: vault,
-            owner: params.owner,
-            chainId: block.chainid
-        });
+        _logGenesis(g, p.appointment);
+        _writeRunReport(g);
     }
 
-    function _resolve(address usdc_) internal view returns (DeploymentParams memory params) {
+    function _resolve(address usdc_, address vault_) internal view returns (Deploy.GenesisParams memory p) {
         string memory config = vm.readFile(CONFIG_PATH);
-        params.owner = Deploy.resolveOwner(config);
-        params.rrMax = Deploy.resolveRrMax(config);
-        params.network = Deploy.networkConfig(block.chainid);
-        params.usdc = Deploy.resolve(params.network.usdc, usdc_, "usdc");
-        params.appointment = Deploy.resolveGovernance(config);
-        params.delays = Deploy.resolveDelays(config);
-        params.executionWindow = Deploy.resolveExecutionWindow(config);
-        params.pauseMax = Deploy.resolvePauseMax(config);
-        params.defendWindow = Deploy.resolveDefendWindow(config);
-        params.defendCapBps = Deploy.resolveDefendCapBps(config);
-        params.maxGamma = Deploy.resolveMaxGamma(config);
-        params.termination = Deploy.resolveTermination(config);
-        (params.cooldown, params.epochLength) = Deploy.vaultEpochs(config);
-        (params.entryBps, params.exitBps, params.mgmtBps, params.perfBps) = Deploy.vaultFees(config);
+        Deploy.NetworkConfig memory network = Deploy.networkConfig(block.chainid);
+        p.usdc = Deploy.resolve(network.usdc, usdc_, "usdc");
+        p.aycVault = Deploy.resolve(network.aycVault, vault_, "vault");
+        p.rrMax = Deploy.resolveRrMax(config);
+        p.appointment = Deploy.resolveGovernance(config, block.chainid);
+        p.delays = Deploy.resolveDelays(config, block.chainid);
+        p.executionWindow = Deploy.resolveExecutionWindow(config);
+        p.pauseMax = Deploy.resolvePauseMax(config);
+        p.defendWindow = Deploy.resolveDefendWindow(config);
+        p.defendCapBps = Deploy.resolveDefendCapBps(config);
+        p.maxGamma = Deploy.resolveMaxGamma(config);
+        p.termination = Deploy.resolveTermination(config);
+        p.maxGainBps = Deploy.resolveMaxGainBps(config);
+        (p.cooldown, p.epochLength) = Deploy.vaultEpochs(config);
+        (p.entryBps, p.exitBps, p.mgmtBps, p.perfBps) = Deploy.vaultFees(config);
+    }
+
+    function _logGenesis(Deploy.Genesis memory g, VifiGovernance.Appointment memory a) internal view {
+        console.log("VifiGovernance:   %s", address(g.governance));
+        console.log("MetaVifi:         %s", address(g.metaVifi));
+        console.log("  code size:      %s bytes", address(g.metaVifi).code.length);
+        console.log("  EIP-170 margin: %s bytes", EIP170_LIMIT - address(g.metaVifi).code.length);
+        console.log("vpAMM door:       %s", g.door);
+        console.log("ViFiFactory:      %s", address(g.factory));
+        console.log("VifiKeeper:       %s", address(g.keeper));
+        _logVault(g.vault);
+        console.log("ERC4626Adapter:   %s", address(g.adapter));
+        console.log("  bound to core:  setAdapter called in this broadcast - ONE venue, forever");
+        console.log("OracleGate:       %s", address(g.oracleGate));
+        console.log("OracleZk:         %s", g.oracleGate.zk());
+        console.log("--- every role swept to [governance.%s] ---", block.chainid);
+        console.log("admin:            %s", a.admin);
+        console.log("owner:            %s", a.owner);
+        console.log("curator:          %s", a.curator);
+        console.log("allocator:        %s", a.allocator);
+        console.log("guardian:         %s", a.guardian);
     }
 
     /// @dev The three library addresses forge resolved, read back off this script's own
@@ -320,17 +225,16 @@ contract DeployVifi is Script {
     }
 
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
-    /*                vifiUSDC - the float vault                  */
+    /*                vifiUSDC - the share vault                  */
     /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
 
     /// @notice The LP-facing vault, deployed and bound above.
-    /// @dev `vifiUSDC` IS A FIRST-PARTY CONTRACT NOW, and this block used to say the opposite.
-    /// The LP vault was rented from Yearn -- a `BaseStrategy` whose deposit was
-    /// `MetaVifi.putFloat`, whose withdrawal was `drawFloat` and whose report was `navL()`,
-    /// with the whole ERC-4626 share surface reached by `DELEGATECALL` to Yearn's
-    /// `TokenizedStrategy` singleton and therefore absent from its own ABI. An asynchronous
-    /// vault was the one component nobody deploys for us, so the rented one stood in until it
-    /// was built.
+    /// @dev `vifiUSDC` IS A FIRST-PARTY CONTRACT. The LP vault was once rented from Yearn -- a
+    /// `BaseStrategy` whose deposit was `MetaVifi.putFloat`, whose withdrawal was `drawFloat`
+    /// and whose report was `navL()`, with the whole ERC-4626 share surface reached by
+    /// `DELEGATECALL` to Yearn's `TokenizedStrategy` singleton and therefore absent from its own
+    /// ABI. An asynchronous vault was the one component nobody deploys for us, so the rented one
+    /// stood in until it was built.
     /// @dev WHAT CHANGED IS THE REDEMPTION LEG, and it is why the rental could not simply
     /// continue. Yearn's vault withdraws SYNCHRONOUSLY, bounded by whatever float happens to be
     /// deliverable; canon's Definition 12 batches redemptions into epochs, fixes the quantity at
@@ -341,9 +245,8 @@ contract DeployVifi is Script {
     /// `totalAssets` made deposit-time mark manipulation impossible rather than merely guarded,
     /// and its keeper-gated report with a ten-day profit unlock meant no single observation
     /// could step the share price. `vifiUSDC` reads NAV live with no gate (ruled 2026-09-27):
-    /// a bracket is priced by `gamma` on both VARQ legs and the entry and exit fees instead. The address printed here
-    /// is the one an LP deposits into.
-
+    /// a bracket is priced by `gamma` on both VARQ legs and the entry and exit fees instead. The
+    /// address printed here is the one an LP deposits into.
     function _logVault(VifiUSDC vifiUsdc) internal view {
         console.log("vifiUSDC:         %s", address(vifiUsdc));
         console.log("  (the ERC-7540 share vault an LP deposits into)");
@@ -359,19 +262,24 @@ contract DeployVifi is Script {
     /// @dev Disposable log of the last run for this chain, written unconditionally: `output/`
     /// is gitignored, so a dry-run or failed-send address recorded here misleads nobody.
     /// Deployed addresses are read from the committed `broadcast/` artifact, never from here.
-    function _writeRunReport(address metaVifi, address factory, address keeper, address vault) internal {
+    function _writeRunReport(Deploy.Genesis memory g) internal {
         vm.createDir(OUTPUT_DIR, true);
         string memory path = string.concat(OUTPUT_DIR, "vifi.chain_", vm.toString(block.chainid), ".json");
-        vm.serializeAddress("report", "meta_vifi", metaVifi);
-        vm.serializeAddress("report", "vifi_factory", factory);
-        vm.serializeAddress("report", "vifi_keeper", keeper);
+        vm.serializeAddress("report", "vifi_governance", address(g.governance));
+        vm.serializeAddress("report", "meta_vifi", address(g.metaVifi));
+        vm.serializeAddress("report", "vpamm_door", g.door);
+        vm.serializeAddress("report", "vifi_factory", address(g.factory));
+        vm.serializeAddress("report", "vifi_keeper", address(g.keeper));
+        vm.serializeAddress("report", "ayc_adapter", address(g.adapter));
+        vm.serializeAddress("report", "oracle_gate", address(g.oracleGate));
+        vm.serializeAddress("report", "oracle_zk", g.oracleGate.zk());
         vm.serializeAddress("report", "airlock_lib", Deploy.airlockLib());
         vm.serializeAddress("report", "waterfall_lib", Deploy.waterfallLib());
         vm.serializeAddress("report", "termination_lib", Deploy.terminationLib());
         vm.serializeAddress("report", "otc_lib", Deploy.otcLib());
         vm.serializeAddress("report", "guarantor_lib", Deploy.guarantorLib());
         vm.serializeAddress("report", "varq_lib", Deploy.varqLib());
-        vm.writeJson(vm.serializeAddress("report", "vifi_usdc", vault), path);
+        vm.writeJson(vm.serializeAddress("report", "vifi_usdc", address(g.vault)), path);
         console.log("report:           %s", path);
     }
 }

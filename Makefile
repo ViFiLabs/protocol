@@ -35,9 +35,18 @@ RPC_URL = $(RPC_URL_$(CHAIN_ID))
 # place the account's name appears, so `VIFI_SENDER`'s derivation and the signatures cannot
 # disagree about which keystore is in use.
 VIFI_ACCOUNT_FLAGS = --account vifi --password "$(PASSWORD)"
+LP_ACCOUNT ?= lp
+ISSUER_ACCOUNT ?= issuer
+# Set these for each keystore, even when its password equals the deploy password.
+LP_PASSWORD ?=
+ISSUER_PASSWORD ?=
+LP_ACCOUNT_FLAGS = --account $(LP_ACCOUNT) --password "$(LP_PASSWORD)"
+ISSUER_ACCOUNT_FLAGS = --account $(ISSUER_ACCOUNT) --password "$(ISSUER_PASSWORD)"
+LP_SENDER = $(if $(LP_PASSWORD),$(shell $(CAST) wallet address $(LP_ACCOUNT_FLAGS) 2>/dev/null),)
+ISSUER_SENDER = $(if $(ISSUER_PASSWORD),$(shell $(CAST) wallet address $(ISSUER_ACCOUNT_FLAGS) 2>/dev/null),)
 
 # The signer, under one name: the address that keystore resolves to. It is what `--sender` takes,
-# what every guard compares against, and where `fund-float` and `mint-rwa-fiat` deliver. The
+# what each deploy guard compares against. The
 # address is read OFF THE ACCOUNT rather than configured, so it cannot drift from the key that
 # signs; `VIFI_SENDER=0x...` overrides it outright. Kept recursive and password-guarded on
 # purpose: it is expanded only when a recipe uses it, and never calls cast with an empty password,
@@ -48,33 +57,33 @@ VIFI_SENDER ?= $(if $(PASSWORD),$(shell $(CAST) wallet address $(VIFI_ACCOUNT_FL
 
 # The protocol addresses a network may not rent, resolved by `Deploy.resolve` against
 # `Deploy.networkConfig`: pass one where the network maps none (Base Sepolia, the
-# `deploy-mocks` output), leave it unset where the network maps one (Base mainnet). Either
+# `prepare-sepolia-mocks` output), leave it unset where the network maps one (Base mainnet). Either
 # mismatch is refused before a transaction is sent. They default to the canonical zero ADDRESS,
 # not a bare `0`: forge ABI-decodes the script arguments, and `0` is not a valid `address`
 # literal ("odd number of digits").
 #
-# USDC is the escrow asset `deploy-vifi` binds; VAULT is the AYC venue `enroll-ayc` binds. What
+# USDC is the escrow asset and VAULT the AYC venue, both bound by `deploy-vifi`. What
 # a currency pairs against (rwa, oracle) is not an argument: it is keyed by chain id in
 # config/ngn.config.toml.
 #
-# RWA_FIAT is the rwaFiat leg: canon's name for the fiat the Issuer mints, against vFiat, the FT the
-# core mints at genesis. It is only the token `mint-rwa-fiat` tops up; on testnet that is
-# `00_SepoliaMocks`'s MockFiat, the `rwa` of config/ngn.config.toml's [currency.84532].
 USDC ?= 0x0000000000000000000000000000000000000000
 VAULT ?= 0x0000000000000000000000000000000000000000
-RWA_FIAT ?= 0x0000000000000000000000000000000000000000
 
-# The currency every step 0 / 0b / 5 recipe acts on: a NAME, not a path. `CURRENCY=cop` reads
+# The currency every mock, approve-issuer and proposal recipe acts on: a NAME, not a path. `CURRENCY=cop` reads
 # `config/cop.config.toml`, `CURRENCY=ngn` (the default) reads `config/ngn.config.toml`. The file
 # carries everything the recipe needs, from the fiat metadata to the opening rate, so no other
 # knob is required.
 CURRENCY ?= ngn
 CURRENCY_CONFIG = config/$(CURRENCY).config.toml
+SSAMM_HOOK ?= 0x0000000000000000000000000000000000000000
+VARQ_HOOK ?= 0x0000000000000000000000000000000000000000
+GOVERNANCE ?= 0x0000000000000000000000000000000000000000
+SOURCE_COMMIT ?= $(shell git rev-parse HEAD)
 # Read produced addresses from broadcast/.../run-latest.json. ORACLE_GATE is the chain's one
 # OracleGate (it deploys the chain's OracleZk) and is required for every currency.
 ORACLE_GATE ?= 0x0000000000000000000000000000000000000000
 
-# Step 2's inputs: the LP share vault (`vifiUSDC`) from this chain's committed deploy record, and
+# Step 3's inputs: the LP share vault (`vifiUSDC`) from this chain's committed deploy record, and
 # the deposit size as a raw 6-dp integer, 100,000 USDC by default, which is the NGN currency's
 # whole provision.
 # DEPRECATED: STRATEGY remains an input alias. Use LP_VAULT for the share vault.
@@ -87,40 +96,37 @@ FLOAT_AMOUNT ?= 100000000000
 # LP vault holds no code or answers nothing, which is what `check-lp-vault` refuses.
 FLOAT_ASSET = $(shell $(CAST) call $(LP_VAULT) "asset()(address)" --rpc-url $(RPC_URL) 2>/dev/null)
 
-# Step 4's knob: the raw rwaFiat amount `mint-rwa-fiat` tops the Issuer up by, ahead of step 5's
-# genesis seed (D116). `script/README.md` says where the exact figure comes from.
-RWA_FIAT_AMOUNT ?= 0
-
 # Minimum line coverage of src/, enforced by `coverage` locally and in CI.
 COVERAGE_MIN ?= 95
 
 .PHONY: install hooks hooks-run hooks-uninstall
 .PHONY: build fmt fmt-check lint-events test test-pr test-ci coverage snapshot clean
 .PHONY: poc-test check-rpc-base
-.PHONY: deploy-mocks deploy-mocks-simulate
-.PHONY: deploy-currency-mocks deploy-currency-mocks-simulate
+.PHONY: prepare-sepolia-mocks prepare-sepolia-mocks-simulate deploy-mocks deploy-mocks-simulate
+.PHONY: prepare-sepolia-fiat prepare-sepolia-fiat-simulate deploy-currency-mocks deploy-currency-mocks-simulate
 .PHONY: deploy-vifi deploy-vifi-simulate
 .PHONY: deploy-lens deploy-lens-simulate
 .PHONY: fund-float fund-float-simulate
-.PHONY: enroll-ayc enroll-ayc-simulate create-currency create-currency-simulate
-.PHONY: mint-rwa-fiat
-.PHONY: check-password check-sender check-rpc check-core check-keeper check-lp-vault check-strategy check-rwa-fiat
+.PHONY: deploy-currency-hooks deploy-currency-hooks-simulate propose-currency-admission
+.PHONY: propose-rebind-proof-request bind-proof-request
+.PHONY: approve-issuer approve-issuer-simulate
+.PHONY: check-password check-sender check-rpc check-core check-keeper check-lp-vault check-strategy
+.PHONY: check-lp-password check-lp-sender check-issuer-password check-issuer-sender
 
 # Every recipe that runs `forge script` builds first, and `compile` says why. The list is the
 # scripts' targets, not a pattern, so a new script target joins it explicitly.
-FORGE_SCRIPT_TARGETS = deploy-mocks deploy-mocks-simulate \
-	deploy-currency-mocks deploy-currency-mocks-simulate \
-	deploy-vifi deploy-vifi-simulate \
-	deploy-lens deploy-lens-simulate \
-	enroll-ayc enroll-ayc-simulate \
-	create-currency create-currency-simulate \
-	deploy-oracle deploy-oracle-simulate register-oracle register-oracle-simulate bind-proof-request bind-proof-request-simulate
+FORGE_SCRIPT_TARGETS = prepare-sepolia-mocks prepare-sepolia-mocks-simulate \
+	prepare-sepolia-fiat prepare-sepolia-fiat-simulate \
+	deploy-vifi deploy-vifi-simulate deploy-lens deploy-lens-simulate \
+	deploy-currency-hooks deploy-currency-hooks-simulate \
+	propose-currency-admission propose-rebind-proof-request \
+	fund-float fund-float-simulate approve-issuer approve-issuer-simulate
 $(FORGE_SCRIPT_TARGETS): compile
 
 # Flags shared by every `forge script` invocation. Keystore account auth, never
 # a raw private key.
-FORGE_SCRIPT_FLAGS ?= $(VIFI_ACCOUNT_FLAGS) --sender $(VIFI_SENDER) \
-	--disable-block-gas-limit --slow --delay 100
+FORGE_SCRIPT_TX_FLAGS = --disable-block-gas-limit --slow --delay 100
+FORGE_SCRIPT_FLAGS ?= $(VIFI_ACCOUNT_FLAGS) --sender $(VIFI_SENDER) $(FORGE_SCRIPT_TX_FLAGS)
 
 # One-command bootstrap for a fresh clone. Run once after `git clone`.
 #
@@ -244,29 +250,42 @@ check-password:
 check-sender:
 	@test -n "$(VIFI_SENDER)" || { echo "error: could not read the sender address off the keystore - check VIFI_ACCOUNT_FLAGS and PASSWORD"; exit 1; }
 
+check-lp-password:
+	@test -n "$(LP_PASSWORD)" || { echo "error: LP_PASSWORD is unset"; exit 1; }
+
+check-lp-sender:
+	@test -n "$(LP_SENDER)" || { echo "error: could not read LP_ACCOUNT"; exit 1; }
+
+check-issuer-password:
+	@test -n "$(ISSUER_PASSWORD)" || { echo "error: ISSUER_PASSWORD is unset"; exit 1; }
+
+check-issuer-sender:
+	@test -n "$(ISSUER_SENDER)" || { echo "error: could not read ISSUER_ACCOUNT"; exit 1; }
+
 # Step 0, BASE SEPOLIA ONLY. Deploy mock USDC, the fiat leg, and an AYC vault.
 # The fiat metadata comes from the CURRENCY file. The script prints USDC=, VAULT=,
 # and the rwa address for [currency.$(CHAIN_ID)].
-#   make deploy-mocks            CHAIN_ID=84532 CURRENCY=ngn
-deploy-mocks-simulate: check-password check-sender check-rpc
-	@$(FORGE) script script/00_SepoliaMocks.s.sol:DeploySepoliaMocks \
+#   make prepare-sepolia-mocks CHAIN_ID=84532 CURRENCY=ngn
+prepare-sepolia-mocks-simulate: check-password check-sender check-rpc
+	@$(FORGE) script script/prepare/PrepareSepoliaMocks.s.sol:PrepareSepoliaMocks \
 		$(FORGE_SCRIPT_FLAGS) \
 		--sig "run(string)" $(CURRENCY_CONFIG) \
 		--rpc-url $(RPC_URL) --chain-id $(CHAIN_ID)
 
 
-deploy-mocks: check-password check-sender check-rpc
-	@$(FORGE) script script/00_SepoliaMocks.s.sol:DeploySepoliaMocks \
+prepare-sepolia-mocks: check-password check-sender check-rpc
+	@$(FORGE) script script/prepare/PrepareSepoliaMocks.s.sol:PrepareSepoliaMocks \
 		$(FORGE_SCRIPT_FLAGS) \
 		--sig "run(string)" $(CURRENCY_CONFIG) \
 		--rpc-url $(RPC_URL) --chain-id $(CHAIN_ID) \
 		--broadcast
 
-# Deploy the ViFi genesis set to $(CHAIN_ID), default Base Sepolia: the six
-# delegatecalled libraries, MetaVifi, the mined vpAMM door, the ViFiFactory bound to
-# it, VifiKeeper bound to the core by address (setKeeper), and the VifiUSDC bound to it. The -simulate twin differs only
-# by omitting --broadcast; run it first. The core's escrow asset is $(USDC):
-# required where the network maps no USDC (Base Sepolia), refused where it does.
+# Deploy the ViFi genesis set to $(CHAIN_ID), default Base Sepolia, in one broadcast: the six
+# delegatecalled libraries, VifiGovernance, MetaVifi, the mined vpAMM door, the ViFiFactory, VifiKeeper
+# (setKeeper), the VifiUSDC share vault (setVault), the AYC adapter (setAdapter) and the chain's
+# OracleGate (Curator doors mapped). Its last calls sweep every role to [governance.$(CHAIN_ID)].
+# The -simulate twin differs only by omitting --broadcast; run it first. USDC and VAULT are
+# required where the network maps none (Base Sepolia), refused where it does.
 #
 # NO --libraries FLAG, ON PURPOSE, ON EVERY RUN. MetaVifi's bytecode carries
 # eleven link-time placeholders (AirlockLib, WaterfallLib, TerminationLib) and
@@ -275,95 +294,71 @@ deploy-mocks: check-password check-sender check-rpc
 # the broadcast by itself, via CREATE2 -- so their addresses are a pure function
 # of their bytecode and a REDEPLOY reuses them with no flag either (measured: 8
 # transactions on the first run, 5 on the second). See the header of
-# script/DeployVifi.s.sol for why the alternatives (a foundry.toml `libraries`
+# script/deploy/DeployVifi.s.sol for why the alternatives (a foundry.toml `libraries`
 # key, this flag, four `forge create`s) are worse; passing --libraries with a
 # wrong address is caught by Deploy.checkLibraryLinks, not silently linked.
 #
-# The deploy must be signed by config.toml's [owner].address: MetaVifi and
-# ViFiFactory both record msg.sender as their permanent `deployer`, and the
-# script refuses ("sender") before broadcasting anything if --account resolves
-# to anyone else. The same key is also vifiUSDC's Owner and Curator, since the
-# vault records its deployer the same way the core does.
-#   make deploy-vifi USDC=0x...         # Base Sepolia, over the mock USDC from deploy-mocks
-#   make deploy-vifi CHAIN_ID=8453      # Base mainnet, over Circle's USDC
+# ANY KEYSTORE ACCOUNT MAY SIGN. It is seated in every role for the wiring and swept out at the end,
+# so it holds nothing afterwards. Genesis refuses an Admin or Owner in [governance.$(CHAIN_ID)] that
+# holds no code.
+#   make deploy-vifi USDC=0x... VAULT=0x...   # Base Sepolia, over the prepare-sepolia-mocks MockUSDC and MockERC4626
 #
 # For a local anvil: start it forked from Base with `--chain-id 8453` and point RPC_BASE at it.
 # A default 31337 anvil is refused `UnsupportedChain`: the rented-address views resolve on
 # `block.chainid`, and 31337 says nothing about which chain was forked.
 deploy-vifi-simulate: check-password check-sender check-rpc
-	@$(FORGE) script script/DeployVifi.s.sol:DeployVifi \
-		--sig "run(address)" $(USDC) \
+	@$(FORGE) script script/deploy/DeployVifi.s.sol:DeployVifi \
+		--sig "run(address,address)" $(USDC) $(VAULT) \
 		$(FORGE_SCRIPT_FLAGS) \
 		--rpc-url $(RPC_URL) --chain-id $(CHAIN_ID)
 
 deploy-vifi: check-password check-sender check-rpc
-	@$(FORGE) script script/DeployVifi.s.sol:DeployVifi \
-		--sig "run(address)" $(USDC) \
+	@$(FORGE) script script/deploy/DeployVifi.s.sol:DeployVifi \
+		--sig "run(address,address)" $(USDC) $(VAULT) \
 		$(FORGE_SCRIPT_FLAGS) \
 		--rpc-url $(RPC_URL) --chain-id $(CHAIN_ID) \
 		--broadcast
 
-# Step 2: fund the float, the whole door into A_U. Two `cast send`s, because the ERC-4626 deposit
-# moves the asset with `transferFrom`: an approve for the LP vault, then `deposit(assets, receiver)`.
-# The asset is read off the LP vault (`asset()`), so the approve cannot target another token, and
-# the shares go to the signing account, which must hold the USDC. `FLOAT_AMOUNT` is raw 6 dp.
-# LP_VAULT is the `vifiUSDC` `deploy-vifi` printed, from this chain's committed broadcast record.
+# Step 3: fund the float, the whole door into A_U. The LP approves the float asset and deposits
+# into the LP vault in one forge script. `LP_VAULT` is the `vifiUSDC` `deploy-vifi` printed, from
+# this chain's committed broadcast record. `FLOAT_AMOUNT` is raw 6 dp.
 #   make fund-float CHAIN_ID=84532 LP_VAULT=0x...
 #   make fund-float CHAIN_ID=8453  LP_VAULT=0x...
-fund-float: check-password check-sender check-rpc check-lp-vault
-	@set -euo pipefail; \
-	echo "asset:    $(FLOAT_ASSET)"; \
-	echo "LP vault: $(LP_VAULT)"; \
-	echo "amount:   $(FLOAT_AMOUNT) [6 dp]"; \
-	$(CAST) send $(FLOAT_ASSET) "approve(address,uint256)" $(LP_VAULT) $(FLOAT_AMOUNT) \
-		$(VIFI_ACCOUNT_FLAGS) --rpc-url $(RPC_URL); \
-	$(CAST) send $(LP_VAULT) "deposit(uint256,address)" $(FLOAT_AMOUNT) $(VIFI_SENDER) \
-		$(VIFI_ACCOUNT_FLAGS) --rpc-url $(RPC_URL)
+fund-float-simulate: check-lp-password check-lp-sender check-rpc check-lp-vault
+	@$(FORGE) script script/interactions/FundFloat.s.sol:FundFloat \
+		--account $(LP_ACCOUNT) --password "$(LP_PASSWORD)" --sender $(LP_SENDER) $(FORGE_SCRIPT_TX_FLAGS) \
+		--sig "run(address,uint256)" $(LP_VAULT) $(FLOAT_AMOUNT) \
+		--rpc-url $(RPC_URL) --chain-id $(CHAIN_ID)
 
-# The -simulate twin sends nothing: it reads the asset, the sender's balance, the current allowance
-# and the vault's cap, prints the shares the deposit would mint, and refuses a deposit the wallet or
-# the vault cannot take. `cast` decorates a uint with a human-readable tail (`100000000000 [1e11]`),
-# so every read takes its first field, and the comparisons run in awk, where a `maxDeposit` of
-# 2**256-1 stays a double instead of overflowing a bash integer.
-fund-float-simulate: check-password check-sender check-rpc check-lp-vault
-	@set -euo pipefail; \
-	balance=$$($(CAST) call $(FLOAT_ASSET) "balanceOf(address)(uint256)" $(VIFI_SENDER) --rpc-url $(RPC_URL) | cut -d' ' -f1); \
-	allowance=$$($(CAST) call $(FLOAT_ASSET) "allowance(address,address)(uint256)" $(VIFI_SENDER) $(LP_VAULT) --rpc-url $(RPC_URL) | cut -d' ' -f1); \
-	limit=$$($(CAST) call $(LP_VAULT) "maxDeposit(address)(uint256)" $(VIFI_SENDER) --rpc-url $(RPC_URL) | cut -d' ' -f1); \
-	shares=$$($(CAST) call $(LP_VAULT) "previewDeposit(uint256)(uint256)" $(FLOAT_AMOUNT) --rpc-url $(RPC_URL) | cut -d' ' -f1); \
-	echo "chain:     $(CHAIN_ID)"; \
-	echo "asset:     $(FLOAT_ASSET)"; \
-	echo "LP vault:  $(LP_VAULT)"; \
-	echo "sender:    $(VIFI_SENDER)"; \
-	echo "amount:    $(FLOAT_AMOUNT) [6 dp], mints $$shares shares"; \
-	echo "balance:   $$balance, allowance: $$allowance, maxDeposit: $$limit"; \
-	awk -v b="$$balance" -v m="$(FLOAT_AMOUNT)" 'BEGIN { if (b+0 < m+0) { print "error: sender holds " b ", less than the deposit " m > "/dev/stderr"; exit 1 } }'; \
-	awk -v l="$$limit" -v m="$(FLOAT_AMOUNT)" 'BEGIN { if (l+0 < m+0) { print "error: maxDeposit is " l ", less than the deposit " m > "/dev/stderr"; exit 1 } }'
+fund-float: check-lp-password check-lp-sender check-rpc check-lp-vault
+	@$(FORGE) script script/interactions/FundFloat.s.sol:FundFloat \
+		--account $(LP_ACCOUNT) --password "$(LP_PASSWORD)" --sender $(LP_SENDER) $(FORGE_SCRIPT_TX_FLAGS) \
+		--sig "run(address,uint256)" $(LP_VAULT) $(FLOAT_AMOUNT) \
+		--rpc-url $(RPC_URL) --chain-id $(CHAIN_ID) --broadcast
 
 # The steps that chain off an existing core, in order. Each takes the
 # upstream address as a run() argument -- v4-periphery's product-deploy shape --
 # read from the chain or from this chain's committed
 # broadcast/DeployVifi.s.sol/$(CHAIN_ID)/run-latest.json. Never from output/.
 #
-# 02 AND 03 ARE LIVE. There is no router step: swaps go through each currency's
-# VARQ pool (D107), which 03 opens, and any v4 router can walk it.
+# There is no router step: swaps go through each currency's VARQ pool (D107), which
+# the Curator's admission batch opens, and any v4 router can walk it.
 #
-# 03 NEEDS A FUNDED FLOAT AND DOES NOT FUND IT. registerCurrency draws the whole
-# provision out of A_U, and the only way in is putFloat, which is
+# ADMISSION NEEDS A FUNDED FLOAT AND DOES NOT FUND IT. registerCurrency draws the
+# whole provision out of A_U, and the only way in is putFloat, which is
 # onlyVault -- i.e. an LP depositing USDC into the VifiUSDC
 # DeployVifi printed as `vifiUSDC`, which is exactly what `fund-float` above does.
-# Run 03 against an unfunded float and it reverts DrawExceedsMax in simulation,
-# before anything is sent.
+# propose-currency-admission refuses an unfunded float before writing the batch.
 check-core:
 	@test -n "$(CORE)" || { echo "error: CORE unset - pass CORE=<MetaVifi address> (this chain's record: broadcast/DeployVifi.s.sol/$(CHAIN_ID)/run-latest.json)"; exit 1; }
 
 check-oracle-gate:
-	@test "$(ORACLE_GATE)" != "0x0000000000000000000000000000000000000000" || { echo "error: ORACLE_GATE unset - run deploy-oracle once per chain and pass ORACLE_GATE=<OracleGate address>"; exit 1; }
+	@test "$(ORACLE_GATE)" != "0x0000000000000000000000000000000000000000" || { echo "error: ORACLE_GATE unset - pass ORACLE_GATE=<OracleGate address> (deployed by deploy-vifi; this chain's record: broadcast/DeployVifi.s.sol/$(CHAIN_ID)/run-latest.json)"; exit 1; }
 
-# The keeper is what `create-currency` calls: genesis mints the core's vpAMM position inside the
-# keeper's PoolManager lock (D104, D109), so the Curator no longer calls the factory
-# directly (`createCurrency` admits only the keeper `MetaVifi.setKeeper` bound, D112). `VifiKeeper.factory` is its own
-# public immutable, so that recipe takes KEEPER rather than FACTORY.
+# The keeper is what the Curator's admission batch calls (`createCurrency`) and what the Issuer
+# approves: genesis mints the core's vpAMM position inside the keeper's PoolManager lock (D104,
+# D109), and the factory admits only the keeper `MetaVifi.setKeeper` bound (D112). `VifiKeeper.factory`
+# and `.metaVifi` are its own public immutables, so those recipes take KEEPER alone.
 check-keeper:
 	@test -n "$(KEEPER)" || { echo "error: KEEPER unset - pass KEEPER=<VifiKeeper address> (this chain's record: broadcast/DeployVifi.s.sol/$(CHAIN_ID)/run-latest.json)"; exit 1; }
 	@test -n "$$($(CAST) code $(KEEPER) --rpc-url $(RPC_URL) 2>/dev/null | sed 's/^0x//')" || { echo "error: no code at KEEPER=$(KEEPER) on chain $(CHAIN_ID) - an EOA would answer every registration call as a no-op"; exit 1; }
@@ -374,151 +369,89 @@ check-lp-vault:
 # DEPRECATED: use check-lp-vault.
 check-strategy: check-lp-vault
 
-check-rwa-fiat:
-	@test "$(RWA_FIAT)" != "0x0000000000000000000000000000000000000000" || { echo "error: RWA_FIAT unset - pass RWA_FIAT=<the currency's rwaFiat leg, the mock on testnet>"; exit 1; }
-	@test "$(RWA_FIAT_AMOUNT)" != "0" || { echo "error: RWA_FIAT_AMOUNT unset - pass the raw genesis seed amount (script/README.md, step 4)"; exit 1; }
-
-# Step 7: the read lens, bound to the live core. No core-side binding and no
+# Step 2, straight after genesis: the read lens, bound to the live core. It needs no currency to
+# exist, since every getter reads the core live. No core-side binding and no
 # owner gate: the lens is unprivileged, stateless and replaceable, so any key
 # may deploy it and a redeploy supersedes it. The one free input is CORE,
 # which the script refuses (codeless) before the broadcast.
 #   make deploy-lens-simulate CORE=0x... CHAIN_ID=84532
 #   make deploy-lens          CORE=0x... CHAIN_ID=84532
 deploy-lens-simulate: check-password check-sender check-rpc check-core
-	@$(FORGE) script script/04_Lens.s.sol:DeployLens \
+	@$(FORGE) script script/deploy/DeployLens.s.sol:DeployLens \
 		$(FORGE_SCRIPT_FLAGS) \
 		--sig "run(address)" $(CORE) \
 		--rpc-url $(RPC_URL) --chain-id $(CHAIN_ID)
 
 deploy-lens: check-password check-sender check-rpc check-core
-	@$(FORGE) script script/04_Lens.s.sol:DeployLens \
+	@$(FORGE) script script/deploy/DeployLens.s.sol:DeployLens \
 		$(FORGE_SCRIPT_FLAGS) \
 		--sig "run(address)" $(CORE) \
-		--rpc-url $(RPC_URL) --chain-id $(CHAIN_ID) \
-		--broadcast
-
-# The AYC adapter, plus the one-shot MetaVifi.setAdapter. ONE venue, bound once:
-# setAdapter reverts AdapterAlreadySet on any second call, so this target runs
-# exactly once per deployment, forever.
-# It also reads [ayc].max_gain_bps from config.toml: the adapter's plausibility
-# ceiling on venue gain over its cost basis, refused at both ends (0 and > 100%)
-# before the broadcast.
-# VAULT follows the same rule as USDC: 8453 maps Addresses.MORPHO_PRIME_USDC and refuses VAULT,
-# while 84532 maps none and requires VAULT=<MockERC4626 from deploy-mocks>.
-#   make enroll-ayc CORE=0x... CHAIN_ID=8453
-#   make enroll-ayc CORE=0x... CHAIN_ID=84532 VAULT=0x...
-enroll-ayc-simulate: check-password check-sender check-rpc check-core
-	@$(FORGE) script script/02_EnrollAYC.s.sol:EnrollAYC \
-		$(FORGE_SCRIPT_FLAGS) \
-		--sig "run(address,address)" $(CORE) $(VAULT) \
-		--rpc-url $(RPC_URL) --chain-id $(CHAIN_ID)
-
-enroll-ayc: check-password check-sender check-rpc check-core
-	@$(FORGE) script script/02_EnrollAYC.s.sol:EnrollAYC \
-		$(FORGE_SCRIPT_FLAGS) \
-		--sig "run(address,address)" $(CORE) $(VAULT) \
 		--rpc-url $(RPC_URL) --chain-id $(CHAIN_ID) \
 		--broadcast
 
 # Step 0b, BASE SEPOLIA ONLY: deploy a fiat leg for a second currency.
 # The fiat metadata comes from the CURRENCY file. Copy the printed rwa address
 # into [currency.<chainId>] before currency creation.
-#   make deploy-currency-mocks-simulate CHAIN_ID=84532 CURRENCY=cop
-#   make deploy-currency-mocks          CHAIN_ID=84532 CURRENCY=cop
-deploy-currency-mocks-simulate: check-password check-sender check-rpc
-	@$(FORGE) script script/00_SepoliaFiat.s.sol:DeploySepoliaFiat \
+#   make prepare-sepolia-fiat-simulate CHAIN_ID=84532 CURRENCY=cop
+#   make prepare-sepolia-fiat          CHAIN_ID=84532 CURRENCY=cop
+prepare-sepolia-fiat-simulate: check-password check-sender check-rpc
+	@$(FORGE) script script/prepare/PrepareSepoliaFiat.s.sol:PrepareSepoliaFiat \
 		$(FORGE_SCRIPT_FLAGS) \
 		--sig "run(string)" $(CURRENCY_CONFIG) \
 		--rpc-url $(RPC_URL) --chain-id $(CHAIN_ID)
 
-deploy-currency-mocks: check-password check-sender check-rpc
-	@$(FORGE) script script/00_SepoliaFiat.s.sol:DeploySepoliaFiat \
+prepare-sepolia-fiat: check-password check-sender check-rpc
+	@$(FORGE) script script/prepare/PrepareSepoliaFiat.s.sol:PrepareSepoliaFiat \
 		$(FORGE_SCRIPT_FLAGS) \
 		--sig "run(string)" $(CURRENCY_CONFIG) \
 		--rpc-url $(RPC_URL) --chain-id $(CHAIN_ID) \
 		--broadcast
 
-# One VFE through the bound keeper, from $(CURRENCY_CONFIG): a registered OracleGate, then
-# the two CREATE2-MINED per-currency hooks -- the ssAMM at its configured tau and the VARQ pool
-# (D107); a v4 hook's permissions are its address bits, and the mine runs inside the script
-# against the CREATE2 proxy, which is who really sends the create in a broadcast -- then
-# createCurrency. The currency is the CURRENCY argument, so a
-# second currency is a sibling config/<name>.config.toml read by `CURRENCY=<name>`, never a new
-# script.
-#
-# The -simulate twin doubles as the currency-config validator: it echoes every
-# resolved TOML value and runs GenesisMath's feasibility refusals without
-# sending anything.
-#
-# The currency's rwaFiat leg and premium are in the [currency.$(CHAIN_ID)] table.
-# A chain with no table is refused before anything deploys. The Issuer must already have approved
-# KEEPER for the exact genesis rwa amount (step 4); a short approval is refused before the
-# broadcast, by name.
-#   make create-currency KEEPER=0x... ORACLE_GATE=0x... CHAIN_ID=8453
-#   make create-currency KEEPER=0x... ORACLE_GATE=0x... CHAIN_ID=84532
-#   make create-currency CURRENCY=cop KEEPER=0x... ORACLE_GATE=0x... CHAIN_ID=84532
-create-currency-simulate: check-password check-sender check-rpc check-keeper check-oracle-gate
-	@$(FORGE) script script/03_CreateCurrency.s.sol:CreateCurrency \
-		$(FORGE_SCRIPT_FLAGS) \
-		--sig "run(address,string,address)" $(KEEPER) $(CURRENCY_CONFIG) $(ORACLE_GATE) \
+# The Issuer approves VifiKeeper for exactly the genesis seed of $(CURRENCY_CONFIG), at its
+# genesis_rate, before the currency's admission batch is prepared. Signed by the file's `issuer`; on
+# a mock chain (no USDC mapped) a short balance is minted from the open-mint MockFiat first.
+#   make approve-issuer KEEPER=0x... CURRENCY=ttd CHAIN_ID=84532
+approve-issuer-simulate: check-issuer-password check-issuer-sender check-rpc check-keeper
+	@$(FORGE) script script/interactions/ApproveIssuer.s.sol:ApproveIssuer \
+		--account $(ISSUER_ACCOUNT) --password "$(ISSUER_PASSWORD)" --sender $(ISSUER_SENDER) $(FORGE_SCRIPT_TX_FLAGS) \
+		--sig "run(address,string)" $(KEEPER) $(CURRENCY_CONFIG) \
 		--rpc-url $(RPC_URL) --chain-id $(CHAIN_ID)
 
-create-currency: check-password check-sender check-rpc check-keeper check-oracle-gate
-	@$(FORGE) script script/03_CreateCurrency.s.sol:CreateCurrency \
-		$(FORGE_SCRIPT_FLAGS) \
-		--sig "run(address,string,address)" $(KEEPER) $(CURRENCY_CONFIG) $(ORACLE_GATE) \
-		--rpc-url $(RPC_URL) --chain-id $(CHAIN_ID) \
-		--broadcast
-
-# Step 4, TESTNET ONLY: top the Issuer's rwaFiat up from the mock's open mint. `createCurrency`
-# seeds the G-book inside its own lock (D116), pulling the value-matched rwaFiat for `W_F` from the
-# Issuer, and step 0's starter does not cover that at a mainnet-sized provision. Run it, and the
-# Issuer's exact approval of `VifiKeeper`, BEFORE step 5.
-#   make mint-rwa-fiat CHAIN_ID=84532 RWA_FIAT=0x... RWA_FIAT_AMOUNT=13893299460146
-mint-rwa-fiat: check-password check-sender check-rpc check-rwa-fiat
-	@$(CAST) send $(RWA_FIAT) "mint(address,uint256)" $(VIFI_SENDER) $(RWA_FIAT_AMOUNT) \
-		$(VIFI_ACCOUNT_FLAGS) --rpc-url $(RPC_URL)
-
-.PHONY: deploy-oracle deploy-oracle-simulate register-oracle register-oracle-simulate bind-proof-request bind-proof-request-simulate
-
-# Once per chain: the OracleGate, which deploys the chain's OracleZk. It binds to CORE's governance.
-#   make deploy-oracle CORE=0x... CHAIN_ID=84532
-deploy-oracle-simulate: check-password check-sender check-rpc check-core
-	@$(FORGE) script script/DeployOracleGate.s.sol:DeployOracleGate \
-		$(FORGE_SCRIPT_FLAGS) --sig "run(address)" $(CORE) \
-		--rpc-url $(RPC_URL) --chain-id $(CHAIN_ID)
-
-deploy-oracle: check-password check-sender check-rpc check-core
-	@$(FORGE) script script/DeployOracleGate.s.sol:DeployOracleGate \
-		$(FORGE_SCRIPT_FLAGS) --sig "run(address)" $(CORE) \
+approve-issuer: check-issuer-password check-issuer-sender check-rpc check-keeper
+	@$(FORGE) script script/interactions/ApproveIssuer.s.sol:ApproveIssuer \
+		--account $(ISSUER_ACCOUNT) --password "$(ISSUER_PASSWORD)" --sender $(ISSUER_SENDER) $(FORGE_SCRIPT_TX_FLAGS) \
+		--sig "run(address,string)" $(KEEPER) $(CURRENCY_CONFIG) \
 		--rpc-url $(RPC_URL) --chain-id $(CHAIN_ID) --broadcast
 
-# Once per currency: the Curator admits $(CURRENCY_CONFIG) to ORACLE_GATE at its genesis rate
-# and guard. No proof and no request JSON. An immediate Curator call, like create-currency.
-#   make register-oracle ORACLE_GATE=0x... CURRENCY=ngn CHAIN_ID=84532
-register-oracle-simulate: check-password check-sender check-rpc check-oracle-gate
-	@$(FORGE) script script/interactions/RegisterOracle.s.sol:RegisterOracle \
-		$(FORGE_SCRIPT_FLAGS) --sig "run(address,string)" \
-		$(ORACLE_GATE) $(CURRENCY_CONFIG) \
+# Deploy the two mined hooks once. The proposal takes these addresses on every later run.
+deploy-currency-hooks-simulate: check-password check-sender check-rpc check-keeper
+	@$(FORGE) script script/deploy/DeployCurrencyHooks.s.sol:DeployCurrencyHooks \
+		$(FORGE_SCRIPT_FLAGS) --sig "run(address,string)" $(KEEPER) $(CURRENCY_CONFIG) \
 		--rpc-url $(RPC_URL) --chain-id $(CHAIN_ID)
 
-register-oracle: check-password check-sender check-rpc check-oracle-gate
-	@$(FORGE) script script/interactions/RegisterOracle.s.sol:RegisterOracle \
-		$(FORGE_SCRIPT_FLAGS) --sig "run(address,string)" \
-		$(ORACLE_GATE) $(CURRENCY_CONFIG) \
+deploy-currency-hooks: check-password check-sender check-rpc check-keeper
+	@$(FORGE) script script/deploy/DeployCurrencyHooks.s.sol:DeployCurrencyHooks \
+		$(FORGE_SCRIPT_FLAGS) --sig "run(address,string)" $(KEEPER) $(CURRENCY_CONFIG) \
 		--rpc-url $(RPC_URL) --chain-id $(CHAIN_ID) --broadcast
 
-# The Curator binds or replaces $(CURRENCY_CONFIG)'s trusted_url_prefix and request_parameters.
-# Later prints must carry a zk proof of that exact request. Run it again when a bank changes its API.
-#   make bind-proof-request ORACLE_GATE=0x... CURRENCY=ngn CHAIN_ID=84532
-bind-proof-request-simulate: check-password check-sender check-rpc check-oracle-gate
-	@$(FORGE) script script/interactions/BindProofRequest.s.sol:BindProofRequest \
-		$(FORGE_SCRIPT_FLAGS) --sig "run(address,string)" \
-		$(ORACLE_GATE) $(CURRENCY_CONFIG) \
+# A proposal sends no transaction. It checks the two deployed hooks and simulates the Safe calls.
+propose-currency-admission: check-rpc check-keeper check-oracle-gate
+	@$(FORGE) script script/propose/ProposeCurrencyAdmission.s.sol:ProposeCurrencyAdmission \
+		--sig "run(address,string,address,address,address,string)" \
+		$(KEEPER) $(CURRENCY_CONFIG) $(ORACLE_GATE) $(SSAMM_HOOK) $(VARQ_HOOK) $(SOURCE_COMMIT) \
 		--rpc-url $(RPC_URL) --chain-id $(CHAIN_ID)
 
-bind-proof-request: check-password check-sender check-rpc check-oracle-gate
-	@$(FORGE) script script/interactions/BindProofRequest.s.sol:BindProofRequest \
-		$(FORGE_SCRIPT_FLAGS) --sig "run(address,string)" \
-		$(ORACLE_GATE) $(CURRENCY_CONFIG) \
-		--rpc-url $(RPC_URL) --chain-id $(CHAIN_ID) --broadcast
+propose-rebind-proof-request: check-rpc check-oracle-gate
+	@$(FORGE) script script/propose/ProposeRebindProofRequest.s.sol:ProposeRebindProofRequest \
+		--sig "run(address,address,string,string)" $(ORACLE_GATE) $(GOVERNANCE) $(CURRENCY_CONFIG) $(SOURCE_COMMIT) \
+		--rpc-url $(RPC_URL) --chain-id $(CHAIN_ID)
+
+# Old command names stay as aliases for one release. prepare-currency had no equivalent: it used
+# to deploy the hooks and build the batch in one step, and propose-currency-admission needs the
+# hooks' addresses as arguments, so there is nothing to alias it to. Run deploy-currency-hooks
+# then propose-currency-admission instead.
+deploy-mocks: prepare-sepolia-mocks
+deploy-mocks-simulate: prepare-sepolia-mocks-simulate
+deploy-currency-mocks: prepare-sepolia-fiat
+deploy-currency-mocks-simulate: prepare-sepolia-fiat-simulate
+bind-proof-request: propose-rebind-proof-request

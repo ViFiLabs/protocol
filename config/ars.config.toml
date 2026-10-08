@@ -1,0 +1,94 @@
+# ARS - one Virtual Fiat Environment (VFE). Read by `script/propose/ProposeCurrencyAdmission.s.sol`,
+# `ApproveIssuer` and the mock deploy: `make deploy-currency-hooks CURRENCY=ars` then
+# `make propose-currency-admission CURRENCY=ars`, `make approve-issuer CURRENCY=ars`,
+# `make prepare-sepolia-fiat CURRENCY=ars`.
+#
+# Same schema as `config/ngn.config.toml`, which documents every key in full; the comments here
+# cover only what differs. A `[currency.<chainId>]` table is required for every chain the
+# currency runs on, and a chain without one is refused before anything deploys.
+#
+# HAND-EDITED AND READ-ONLY TO SCRIPTS (`vm.writeToml` strips comments), and large integers are
+# quoted decimal strings (TOML's `i64` cannot hold a WAD).
+
+[currency]
+# The currency name: both legs' metadata (FT-ARS / ARSV, RT-ARS / rARSV) and the registry id,
+# `keccak256("ARS")`, derive from it.
+currency_name = "ARS"
+
+# The Issuer, which funds the genesis rwaFiat leg and owns the genesis Guarantor shares (D116). The
+# deployer's address for now; it approves `VifiKeeper` for the exact seed with `approve-issuer`.
+issuer = "0x10e04778986DC7B7D1fbDdC649952CeA0494Ba5a"
+
+# `theta_min`, this currency's exit-depth floor, WAD; `config/ngn.config.toml` documents it in
+# full. 5%, the provisional figure the suite exercises, inside `config.toml`'s `[termination]` band.
+theta_min = "50000000000000000"
+
+# The rwaFiat leg's ERC-20 metadata, used by the testnet mock deploy. 18 dp, the planned cARS's
+# width (decided 2026-09-29).
+[currency.rwaFiat]
+name = "cARS"
+symbol = "cARS"
+decimals = 18
+
+[currency.genesis]
+# `Delta^gen_U`, USDC 6 dp, drawn in full out of the float by `registerCurrency`. 100,000 USDC.
+provision = 100_000_000_000
+
+# `zeta`, WAD in [0, 1); opens the reserve ratio at `RR = 1/(1-zeta)` = 2.
+buffer = "500000000000000000"
+
+[currency.fee]
+# `gamma` and the vault's share `alpha`, as `config/ngn.config.toml`: fee-free, inert split.
+gamma = "0"
+alpha_bps = 10_000
+
+[currency.ssamm]
+# `A^ss`, the commitment lock `tau` (7 days, canon's default) and `f^ss`, which must be zero.
+amplification = 1_000
+commitment_lock = 604_800
+fee = 0
+
+[currency.vpamm]
+# The vpAMM fee must be zero; tick spacing 60, as every fixture opens with.
+fee = 0
+tick_spacing = 60
+
+# Base Sepolia: the 18-dp open-mint cARS `MockFiat` deployed by `make deploy-currency-mocks
+# CURRENCY=ars` (2026-09-29).
+# The premium is `I_R` = parallel - official = 1,600 - 1,540 = 60 ARS per USD (2026-09-29), so the
+# vpAMM opens at 1,600. Inside `GenesisMath.Infeasible`'s `I_R <= (2/3) * O_R` bound at zeta = 0.5.
+[currency.84532]
+rwa = "0xdfF116b476bbc3590f3C950458CBf434bC95909C"
+premium = "60000000000000000000"
+
+# This currency's oracle on the chain's one OracleGate. The Curator's admission batch
+# (`prepare-currency`) admits it at genesis_rate with the guard below, binds the proof request
+# below, and creates the currency, in one Safe transaction; no proof is needed to start. From then
+# on every new rate needs a zk proof of that exact request. The Curator can rebind the request if
+# the bank changes its API (`bind-proof-request` writes that batch), and can retune the guard.
+[zk_oracle]
+# The official rate publisher, Banco Central de la Republica Argentina. Every proof must fetch a URL
+# that starts with this prefix. It must be https, name a host, and end with "/".
+trusted_url_prefix = "https://api.bcra.gob.ar/"
+# PROVISIONAL, DRAFTED FROM BCRA'S PUBLIC API (2026-09-29), NOT PRINTED BY THE FEEDER. OracleZk binds
+# only the hash of this exact line, so the feeder's sources.js must produce it byte for byte (or this
+# line must be replaced by what print-request-params.js prints) before ARS is admitted on a real
+# chain. `Cotizaciones/USD` with no dates returns the latest official quote; the regex takes its
+# `tipoCotizacion` (1522.0 on 2026-09-29).
+request_parameters = '{"body":"","method":"GET","responseMatches":[{"type":"regex","value":"\"tipoCotizacion\":(?<rate>[\\d.]+)"}],"responseRedactions":[],"url":"https://api.bcra.gob.ar/estadisticascambiarias/v1.0/Cotizaciones/USD"}'
+# The rate the gate starts from, ARS per USD with 18 decimals (1540e18 = 1,540 ARS per USD).
+genesis_rate = "1540000000000000000000"
+# Deviation band, bps. A print further than this from the last accepted rate is rejected.
+# 1000 = 10%. Allowed range: 50 to 2500.
+band_bps = 1000
+# Move budget, bps. The total the accepted rate may move inside one tau_m window.
+# 2500 = 25%. Allowed range: 500 to 5000.
+move_budget_bps = 2500
+# Freshness, seconds. A print older than this when the gate judges it is rejected.
+# 86400 = 1 day. Allowed range: 1 hour to 72 hours.
+tau_o = 86400
+# Move-budget window, seconds. 86400 = 1 day. Allowed range: 6 hours to 7 days.
+tau_m = 86400
+# Staleness, seconds. With no accepted print for this long, the core prices at lambda = 1.
+# 259200 = 3 days. Must be above tau_o. Allowed range: 24 hours to 14 days.
+tau_stale = 259200

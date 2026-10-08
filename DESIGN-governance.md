@@ -259,14 +259,14 @@ the ruling (2026-09-16) is that such fixes are recorded, not built. Every one is
    Curator key can move a currency's whole hub into headroom in one call, with no delay the
    Guardian could cancel. Umar's A2 objection on docs#111, that an unbounded Curator breaks D-J,
    is about exactly this and remains open.
-7. **The numbered deploy scripts assume one holder for several roles.** They check the signer
-   against `[owner].address`, but the doors they call belong to three roles: `setRouter` is the
-   Admin's, `setAdapter` and `createCurrency` the Curator's. They work today only because
-   `config.toml` appoints one address to all five, and the `[owner]` key's name is now misleading
-   for the same reason. Documented at each check, not refactored — it becomes work the day the
-   holders diverge. They also call the Curator's doors directly and never `schedule`, so they
-   require a Curator delay of 0; with the non-zero delay D72 expects in production they are
-   refused. The numbered scripts are testnet tooling as they stand.
+7. **Resolved (2026-09-29): the deploy no longer assumes one holder for several roles.** Any key
+   runs genesis: `VifiGovernance` seats it in every role, genesis wires the one-time pointers
+   (including `setAdapter` and the oracle gate's Curator bindings), and its last calls sweep every
+   role to `[governance.<chainId>]`, five Safes. Currency admission is a Curator Safe batch
+   (`03_PrepareCurrency` writes it). What remains: the batch calls the Curator's doors directly and
+   never `schedule`, so it requires a Curator delay of 0; with the non-zero delay D72 expects in
+   production, `prepare-currency` refuses (`"curator delay"`) and the `schedule`/`execute` batches
+   are still to build.
 8. **A termination co-sign cannot be withdrawn, and the pause is no brake on it.** User ruling,
    2026-09-17. Nothing clears `cosignedAtOf[id]`, and with no expiry (D76) a co-sign is a
    standing consent until the currency terminates. It outlives the situation that prompted it,
