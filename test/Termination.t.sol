@@ -971,6 +971,108 @@ contract TerminationTest is ForkFixture {
         assertEq(_mU(ids) - _valueAum(), 3894736840, "nothing in this build can absorb it");
     }
 
+    /// @dev #190, THE REGRESSION. `_absorbStage`'s debit loop drained every registered currency
+    /// with no `terminated` skip, safe only while a closed entry's three stage buckets were
+    /// provably empty. `claimFiat` broke that: it is a fourth `_burn` site, behind
+    /// `whenTerminated` rather than `notTerminated`, and surfaces fresh headroom on a closed
+    /// entry by design (`WaterfallLib.sol` docblock on `_absorbStage`). So a closed entry with a
+    /// part-claimed holder sits in the registry with real, positive headroom while `markYield`
+    /// runs stage 2 -- exactly the state the old no-skip loop could reach into.
+    /// @dev SIZED INSIDE THE LIVE SIBLING'S OWN CAPACITY, DELIBERATELY. A residual past what
+    /// `live` alone can cover escalates past this function entirely (`keeper.markYield`'s own
+    /// forced-realization path, unrelated to #190), which would make the shortfall this test
+    /// could observe depend on that escalation rather than on `_absorbStage`'s skip. Staying
+    /// inside `live`'s capacity keeps the Purse debit, and only the Purse debit, as the thing
+    /// that decides whether `dead`'s buckets move.
+    /// @dev Killed by: dropping `_absorbStage`'s `if (c.terminated) continue;`. Without it,
+    /// `dead`'s escrow still enters the Purse stage's numerator while `_escrowTotal({liveOnly:
+    /// true})` excludes it from the denominator, and the sweep takes `min(want, have)` from its
+    /// headroom instead of leaving it exactly where it started.
+    function test_markYield_stepsOverATerminatedEntryWithSurfacedHeadroom() public {
+        (bytes32 dead, address holder, uint256 fiat) = _terminatedWithHolder();
+        bytes32 live = _fundedCurrency(ZETA_HALF, "GHS", MINT_IN_2);
+        meta.deployIdle(_idle());
+
+        vm.prank(holder);
+        meta.claimFiat(dead, fiat / 2);
+        assertGt(_cU(meta, dead), 0, "not vacuous: the claim really did surface headroom on the closed entry");
+
+        MetaVifi.Currency memory deadBefore = meta.currency(dead);
+        MetaVifi.Currency memory liveBefore = meta.currency(live);
+        uint256 headroomLiveBefore = _cU(meta, live);
+        assertGt(headroomLiveBefore, 0, "not vacuous: the live sibling has a real purse to spend");
+
+        // Mid-Purse for `live` alone, strictly inside what it alone can cover: the float, then
+        // its hub and fees, then half its headroom.
+        uint256 fromPurse = headroomLiveBefore / 2;
+        _impairTo(meta.aU() + liveBefore.hU + liveBefore.qU + fromPurse, _ids(dead, live));
+
+        assertEq(keeper.markYield(), 0, "an impairment recognizes no yield");
+
+        MetaVifi.Currency memory deadAfter = meta.currency(dead);
+        assertEq(deadAfter.sU, deadBefore.sU, "the closed entry's purse did not move");
+        assertEq(deadAfter.hU, deadBefore.hU, "nor its hub");
+        assertEq(deadAfter.qU, deadBefore.qU, "nor its fees");
+        assertEq(
+            deadAfter.rt.totalSupply(),
+            deadBefore.rt.totalSupply(),
+            "and S_R, which the seniority ordering rests on, did not move either"
+        );
+
+        MetaVifi.Currency memory liveAfter = meta.currency(live);
+        assertEq(liveAfter.hU, 0, "the live sibling's hub is gone");
+        assertEq(liveAfter.qU, 0, "and its fees");
+        assertEq(
+            _cU(meta, live), headroomLiveBefore - fromPurse, "only then does its purse pay, and only the remainder"
+        );
+        assertEq(_mU(_ids(dead, live)), _valueAum(), "the whole residual was absorbed, by the live sibling alone");
+    }
+
+    /// @dev #190, THE RIPPLE. `_vaultClaimTotal`'s own skip is independently load-bearing: without
+    /// it, a terminated entry's surfaced headroom inflates `vaultClaim`, and `_raise`'s shared
+    /// guard (`residual <= vaultClaim`) can then read "covered" when it is not -- answering
+    /// `ForcedRealizationNotRequired` to a loss `_absorbStage` can never actually reach, which
+    /// permanently blocks the mandatory collateral-driven door (Theorem 2's third door, `:429`)
+    /// on an affected VFE. Sizes the residual strictly between the real (post-skip) `vaultClaim`
+    /// and what the pre-fix total would have reported, so the guard must NOT fire here.
+    /// @dev Killed by: dropping `_vaultClaimTotal`'s `if (c.terminated) continue;` alone
+    /// (`_absorbStage`'s own skip left intact). MEASURED: with only that skip reverted,
+    /// `realizeForLoss` on this exact state reverts `ForcedRealizationNotRequired` instead of
+    /// proceeding.
+    function test_realizeForLoss_isNotBlockedByATerminatedEntrysSurfacedHeadroom() public {
+        (bytes32 dead, address holder, uint256 fiat) = _terminatedWithHolder();
+        bytes32 live = _fundedCurrency(ZETA_HALF, "GHS", MINT_IN_2);
+        meta.deployIdle(_idle());
+
+        vm.prank(holder);
+        meta.claimFiat(dead, fiat / 2);
+        uint256 headroomDead = _cU(meta, dead);
+        assertGt(headroomDead, 0, "not vacuous: the claim really did surface headroom on the closed entry");
+
+        bytes32[] memory liveIds = _ids(live);
+        uint256 vaultClaimReal = _vaultClaim(liveIds);
+        uint256 liveCapacity = _capacity(live);
+        assertGt(liveCapacity, 0, "not vacuous: the live sibling has real removable depth for stage 3a to raise");
+
+        MetaVifi.Currency memory deadBefore = meta.currency(dead);
+
+        // Strictly between the real vaultClaim (excludes dead) and what the pre-fix total would
+        // have reported (real + dead's whole surfaced headroom) -- the exact window the skip
+        // decides between "covered" and "not".
+        uint256 residual = vaultClaimReal + headroomDead / 2;
+        _impairTo(residual, _ids(dead, live));
+
+        (uint256 realized,) = keeper.realizeForLoss();
+
+        assertGt(realized, 0, "stage 3a actually raised something, rather than the guard wrongly refusing it");
+
+        MetaVifi.Currency memory deadAfter = meta.currency(dead);
+        assertEq(deadAfter.sU, deadBefore.sU, "the closed entry's purse did not move");
+        assertEq(deadAfter.hU, deadBefore.hU, "nor its hub");
+        assertEq(deadAfter.qU, deadBefore.qU, "nor its fees");
+        assertEq(deadAfter.rt.totalSupply(), deadBefore.rt.totalSupply(), "nor its redemption supply, S_R");
+    }
+
     /*  the rent claim  */
 
     /// @dev Canon's `claimable_i = g_i * a_B - d_i` (`core-maths.md:545`), pro-rata over a share SET

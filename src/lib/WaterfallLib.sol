@@ -80,10 +80,11 @@ library WaterfallLib {
     /// would let a single closed venue stop every live VFE from being marked at all. It is made
     /// terminated-AWARE instead: both branches apportion over `_escrowTotal({liveOnly: true})`, which is the
     /// same "held static awaiting collection" (`:848`) the eight refusals enforce, expressed as a
-    /// weight rather than as a revert. Only the GAIN branch also steps over the entry in its loop,
-    /// and the asymmetry is deliberate rather than an omission -- a credit is a write that would
-    /// otherwise land, while the impairment stages debit buckets a terminated entry has already
-    /// emptied. `_absorbStage` records the precondition that makes its own loop safe without one.
+    /// weight rather than as a revert. BOTH branches also step over the entry in their own loops
+    /// now (#190): the gain branch always did, and the impairment stage's debit loop
+    /// (`_absorbStage`) had to gain the same skip once `TerminationLib.claimFiat` made a
+    /// terminated entry's buckets no longer provably empty. `_absorbStage` names the full
+    /// argument where its own loop lives.
     /// @dev AND THE GAIN LOOP'S `continue` IS NOT A STATICITY NICETY, IT IS AN OVER-RECOGNITION
     /// GUARD, MEASURED. Drop it and the shares are computed against a denominator the terminated
     /// entry is NOT part of, so they sum to more than the gain: on the two-currency fixture in
@@ -343,27 +344,20 @@ library WaterfallLib {
     /// (see the enum), and the Purse stage's `have` is `CoreLib.headroom(c)` = `S_U - S_R`, which cannot
     /// reach `S_R` -- the user claim's backing -- however large the computed share. The enum and
     /// that cap are what hold the Vault -> Beta -> Fiat ordering; this weight is about staticity.
-    /// @dev THE DEBIT LOOP DOES NOT SKIP, AND THE PRECONDITION FOR THAT IS NAMED HERE RATHER THAN
-    /// LEFT TO BE REDISCOVERED. A terminated entry's three stage buckets are provably empty:
-    /// `terminate` zeroes `H_U` and `Q_U` and leaves `S_U == S_R`; `S_R` is frozen because the
-    /// three `_burn` call sites are `contraction` and `removeDepth`, both behind `notTerminated`,
-    /// and the touch's own exercise, which is NOT gated but is one-shot -- a second pass is refused
-    /// by `notTerminated` at every door before reaching it; and nothing refills the three, since the
-    /// eight doors are gated and `markYield`'s gain branch steps over the entry. So `have == 0`,
-    /// the cap takes `want` to zero, and a `continue` here would be a no-op branch rather than a
-    /// guard -- which AGENTS.md section 11 says to delete rather than keep.
-    /// @dev THAT PROOF IS OVER THE PRODUCTION SURFACE, WHICH IS THE SCOPE IT NEEDS AND NOT MORE.
-    /// `MetaVifiHarness.exposed_mint` reaches `_mint` on any id, terminated included, because the
-    /// gate is on `expansion` rather than on the row -- deliberately, see `notTerminated`. A test
-    /// build can therefore refill a closed entry's `S_U` where a deployed core cannot, so read
-    /// the paragraph above as "no production path", not as an absolute.
-    /// @dev WHAT WOULD MAKE THE SKIP NECESSARY AGAIN, WHICH IS THE POINT OF NAMING THE
-    /// PRECONDITION. Any future path that CREDITS a terminated `H_U`, `Q_U` or headroom. Canon's
-    /// stages 4 and 5 reach a terminated book on purpose -- "only past ALL realized vault equity
-    /// the residual reaches Beta" (`:429`) -- and a settlement row that moved value back into one
-    /// of these three would leave this loop weighting an entry the denominator has already
-    /// excluded: `need * E_U / eTotal` against a total the entry is not part of, which is a share
-    /// nothing proportions. The skip comes back with that row, not before it.
+    /// @dev THE DEBIT LOOP SKIPS A TERMINATED ENTRY, AND THE REASON IS NAMED HERE RATHER THAN
+    /// LEFT TO BE REDISCOVERED. A terminated entry's three stage buckets were provably empty right
+    /// up until `TerminationLib.claimFiat` (`:108`) added a FOURTH `_burn` call site, gated
+    /// `whenTerminated` rather than `notTerminated` like the other three: each claim burns R
+    /// against the entry's frozen `P_R` and surfaces `V_R(d_R)` as fresh headroom by design
+    /// (`TerminationLib.sol:90-93`). So `S_U == S_R` does NOT hold once a terminated entry has
+    /// been claimed against, and `CoreLib.headroom(c)` is non-zero from the first claim onward --
+    /// the precondition the old no-skip argument rested on is false, not merely untested.
+    /// @dev THE SKIP IS LOAD-BEARING FOR THE WEIGHT, NOT ONLY THE CAP. `_escrowTotal({liveOnly:
+    /// true})` already excludes a terminated entry from `eTotal`; without this skip the loop still
+    /// visited it, so pass 1's `need * E_U(i) / eTotal` priced its share against a total it is not
+    /// part of -- a share nothing proportions. Skipping the entry keeps the weight set and the
+    /// debit set in agreement, and keeps the Purse stage off a terminated entry's `sU` entirely,
+    /// rather than merely bounded by headroom.
     function _absorbStage(
         mapping(bytes32 => MetaVifi.Currency) storage currencies,
         bytes32[] storage currencyIds,
@@ -384,6 +378,7 @@ library WaterfallLib {
         for (uint256 pass = 0; pass < 2; pass++) {
             for (uint256 i = 0; i < n && remaining > 0; i++) {
                 MetaVifi.Currency storage c = currencies[currencyIds[i]];
+                if (c.terminated) continue;
                 uint256 have = stage == MetaVifi.VaultStage.HubUsd
                     ? c.hU
                     : stage == MetaVifi.VaultStage.AlphaFees ? c.qU : CoreLib.headroom(c);
@@ -447,12 +442,17 @@ library WaterfallLib {
     /// @dev IT IS THE CAPACITY, MEASURED, RATHER THAN WHAT A DRAIN WOULD TAKE. `_absorbStage`
     /// spends each bucket to the unit before the next is touched, so the two agree exactly;
     /// this reads the buckets because `terminate` must not run the stages to find out.
-    /// @dev IT ENUMERATES EVERY ENTRY, TERMINATED ONES INCLUDED, AND STILL AGREES WITH THE STAGES
-    /// TO THE UNIT -- which is what the sentence above requires of it. A terminated entry
-    /// contributes zero to all three terms by construction: `terminate` zeroes `H_U` and `Q_U` and
-    /// leaves `S_U == S_R`, so `CoreLib.headroom(c)` is zero here and cannot revert either. That is the
-    /// same precondition `_absorbStage`'s debit loop rests on and it is written out in full there;
-    /// a skip in this loop would add a branch that changes no number.
+    /// @dev IT SKIPS A TERMINATED ENTRY, FOR THE SAME REASON `_absorbStage` DOES (WRITTEN OUT IN
+    /// FULL THERE): `terminate` zeroes `H_U` and `Q_U`, but `TerminationLib.claimFiat` surfaces
+    /// non-zero headroom on a terminated entry by design, so "contributes zero by construction" no
+    /// longer holds past the first claim. Without the skip this total would overstate what
+    /// `_absorbStage` can actually drain, and `impairmentResidual`'s `vaultClaim` output (the
+    /// capacity `_realizationNeed` and `terminate` refuse stage 3 against, `:396-403`) would be
+    /// wrong in the same direction -- an inflated `vaultClaim` can make their shared
+    /// `residual <= vaultClaim` guard read "covered" when it is not, which answers
+    /// `ForcedRealizationNotRequired` to a loss `_absorbStage` can never actually reach and
+    /// permanently blocks the mandatory collateral-driven door (Theorem 2's third door,
+    /// `:429`) on an affected VFE.
     /// @dev UNBOUNDED ENUMERATION, exactly `_escrowTotal`'s and `navL()`'s. Recorded there.
     function _vaultClaimTotal(mapping(bytes32 => MetaVifi.Currency) storage currencies, bytes32[] storage currencyIds)
         private
@@ -462,6 +462,7 @@ library WaterfallLib {
         uint256 n = currencyIds.length;
         for (uint256 i = 0; i < n; i++) {
             MetaVifi.Currency storage c = currencies[currencyIds[i]];
+            if (c.terminated) continue;
             total += c.hU + c.qU + CoreLib.headroom(c);
         }
     }
