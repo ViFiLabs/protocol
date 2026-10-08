@@ -2347,6 +2347,14 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
         // Canon's `H_U` row, spread `∝ E_U` over the live registry. This is the write-down; the
         // pulls above only reclassified.
         WaterfallLib.absorbStage(currencies, currencyIds, realized, VaultStage.HubUsd);
+        // === AND THE WATERMARK FOLLOWS THE WRITE-DOWN, as stage 2's does (`WaterfallLib._markLoss`).
+        // `M_U` just fell by `realized` while custody did not move, so leaving `aycMarked` where it
+        // was breaks `idle + aycMarked == M_U` by exactly that much, and a venue that later
+        // recovers would book `realized` less gain than canon's mark does (`:429`): value written
+        // off the buckets must be bookable back onto them when it returns (2026-10-08 audit
+        // finding 7). No floor: by that identity the watermark covers custody's AYC leg and
+        // `realized` is at most the residual past it, so the subtraction cannot underflow.
+        aycMarked[address(adapter)] -= realized;
         // `remaining` IS `need - realized` by the line above, and is the cheaper of the two
         // spellings on a contract past EIP-170. It is what the passes could not place.
         unmet = remaining;

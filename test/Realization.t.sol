@@ -876,6 +876,34 @@ contract RealizationTest is ForkFixture {
         assertEq(keeper.markYield(), 0, "and the mark finds the books square");
     }
 
+    /// @dev THE RAISE MOVES THE WATERMARK BY WHAT IT WROTE DOWN (2026-10-08 audit finding 7). Stage 3a
+    /// writes `H_U` down by `realized` while custody stands still, so `idle + aycMarked == M_U`
+    /// (`WaterfallLib`'s identity) holds only if the watermark falls by the same amount. And the
+    /// reason it matters is the recovery: once the venue returns to its old value, canon's mark
+    /// books the whole loss back (`:429`), which it can only do against a watermark that fell with it.
+    /// @dev Killed by: leaving `aycMarked` alone in `_raise`, which leaves the identity off by
+    /// `realized` and the recovery short by the same.
+    function test_markYield_raiseLowersTheWatermarkByWhatItRealized() public {
+        (,, bytes32[] memory ids) = _twoLive();
+        uint256 mBefore = BackingBound.mU(meta, ids);
+        assertEq(_idle() + meta.aycMarked(address(adapter)), mBefore, "fixture: the identity holds going in");
+
+        uint256 claim = _vaultClaim(ids);
+        uint256 shortfall = meta.liquidCapacityTotal() / 2;
+        uint256 residual = claim + shortfall;
+        _impairTo(residual, ids);
+        keeper.markYield();
+        assertLt(BackingBound.mU(meta, ids), mBefore - claim, "not vacuous: the raise wrote down past the Vault claim");
+        assertEq(
+            _idle() + meta.aycMarked(address(adapter)), BackingBound.mU(meta, ids), "the identity holds after the raise"
+        );
+
+        vm.clearMockedCalls(); // the venue recovers to its old value
+        uint256 y = keeper.markYield();
+        assertApproxEqAbs(y, residual, ids.length, "the mark books the whole loss back, raise included");
+        assertApproxEqAbs(BackingBound.mU(meta, ids), mBefore, ids.length, "and the books are where they started");
+    }
+
     /// @dev WHAT STAGE 3a CANNOT RAISE IS NAMED RATHER THAN SWALLOWED, because it is the number
     /// that tells an operator a VFE has to close. The impairment here asks for the whole
     /// registry's capacity plus 5,000 dollars: every live VFE goes to its `Delta^max_R` floor,
