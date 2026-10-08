@@ -6,6 +6,8 @@ import {SafeERC20} from "@openzeppelin/contracts/token/ERC20/utils/SafeERC20.sol
 import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
 import {SafeCast} from "@openzeppelin/contracts/utils/math/SafeCast.sol";
 import {ReentrancyGuardTransient} from "@openzeppelin/contracts/utils/ReentrancyGuardTransient.sol";
+import {TransientSlot} from "@openzeppelin/contracts/utils/TransientSlot.sol";
+import {SlotDerivation} from "@openzeppelin/contracts/utils/SlotDerivation.sol";
 import {IAccessManager} from "@openzeppelin/contracts/access/manager/IAccessManager.sol";
 import {IVifiGovernance} from "src/interfaces/IVifiGovernance.sol";
 import {IPoolManager} from "v4-core/src/interfaces/IPoolManager.sol";
@@ -51,6 +53,7 @@ interface IssAMMHook {
     function settleRent(address holder) external returns (uint256 owed);
     function reserves() external view returns (uint256 r0, uint256 r1);
     function wadScales() external view returns (uint256 s0, uint256 s1);
+    function movedThisTransaction() external view returns (bool);
 }
 
 // USDC's 6-dp escrow domain against the 18-dp domain both token legs and every canon quantity
@@ -553,6 +556,12 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
     /// number chosen to look round: config may set the window at canon's length or longer (which
     /// tightens the cap) and never shorter (which would loosen it).
     uint256 internal constant MIN_DEFEND_WINDOW = 1 days;
+
+    /// @dev The transient base slot of the per-currency theta marker (#234), derived per id with
+    /// `SlotDerivation.deriveMapping`. TRANSIENT BECAUSE THE TRANSACTION IS THE BOUNDARY: the flag
+    /// outlives a lock, which is the cross-lock straddle D114 left open, and dies with the
+    /// transaction, so a clean read in the next one is never refused.
+    bytes32 internal constant THETA_MOVED_SLOT = keccak256("vifi.MetaVifi.thetaMoved");
 
     /// @notice Canon's `RR^max` (`core-maths.md:419`), WAD: the reserve ratio `RR = S_U/S_R`
     /// above which `convertExcessHeadroom` (P5) harvests the excess back to the hub.
@@ -1159,6 +1168,21 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
         pauseStartedAtOf[id] = 0;
     }
 
+    /// @dev Marks `id`'s theta as moved for the rest of the transaction (#234). The two VARQ doors
+    /// call it; the ssAMM book keeps its own flag on the hook, set at every write of its reserves
+    /// and read by `_thetaMoved`. The depth doors (P7, P8, and the raise's P8) do not mark because
+    /// they leave `W_F` unchanged: each moves `S_F`, `Y_F` and `Z_F` by amounts that net to zero.
+    function _markThetaMoved(bytes32 id) internal {
+        TransientSlot.tstore(TransientSlot.asBoolean(SlotDerivation.deriveMapping(THETA_MOVED_SLOT, id)), true);
+    }
+
+    /// @dev True once anything in this transaction moved a term of `id`'s theta: `W_F` through a
+    /// VARQ door, or the rwa leg through any write of the ssAMM book.
+    function _thetaMoved(bytes32 id) internal view returns (bool) {
+        return TransientSlot.tload(TransientSlot.asBoolean(SlotDerivation.deriveMapping(THETA_MOVED_SLOT, id)))
+            || IssAMMHook(address(_currency(id).ssammKey.hooks)).movedThisTransaction();
+    }
+
     /// @notice Canon's emergency stop, the Guardian's alone: writes a deadline at one of two
     /// scopes, after which the protocol is live again with nobody having to lift it.
     /// @dev ONE FUNCTION, BOTH DIRECTIONS, AND NO `unpause`. Canon's range is `[0, 7d]`, and
@@ -1332,6 +1356,7 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
     {
         if (amountSpecified == 0) revert ZeroAmount();
         Currency storage c = _currency(id);
+        _markThetaMoved(id);
 
         (uint256 filled, uint256 otcFt, uint256 rest) = _forward(id, amountSpecified);
         usdcIn = filled + rest;
@@ -1418,6 +1443,7 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
         whenNotPaused(id)
         returns (uint256 ftIn, uint256 usdcOut)
     {
+        _markThetaMoved(id);
         (ftIn, usdcOut) = VARQLib.contraction(otcOf, rentPerShare, currencies, poolManager, id, amountSpecified, data);
 
         _bookFriction(_makeDeliverable(usdcOut)); // idle first, the venue for the shortfall (D110)
@@ -2606,9 +2632,25 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
     /// canon's keeper principle: a rule coming due needs no identity. Outside a lock a holder who
     /// really moved fiat into the pool keeps it there, which IS the improvement theta measures, so
     /// the cure arm keeps its canon shape (R4).
+    /// @dev NOR CAN A SWAP IN AN EARLIER LOCK OF THE SAME TRANSACTION (#234, D114). One transaction
+    /// can open several locks in a row, so a sale in one, this door in the keeper's next, and a
+    /// buy-back in a third would read theta skewed and restore it after. `expansion`, `contraction`
+    /// and every write of the ssAMM book (swap, deposit, withdrawal) mark their currency in
+    /// transient storage, and a marked transaction gets
+    /// `Deferred`: nothing read, nothing cleared, no clock started, nothing closed. It cuts both
+    /// ways because canon's griefing note prices a forced termination at withdrawing real TVL
+    /// through a public tau-long queue (`core-maths.md:540`), and a round trip is not that. It
+    /// returns rather than reverts, so polling stays safe; the next clean transaction reads as
+    /// before. The marker is per currency, so an unrelated venue's trade defers nothing here. A
+    /// keeper should call this in a transaction of its own and read `Deferred` as "retry": a
+    /// shared transaction (a 4337 bundle, a third-party multicall) can carry someone else's swap.
+    /// @dev THE MARKER STOPS AT THE TRANSACTION, NOT THE BLOCK. The same skew, read and unwind sent
+    /// as three transactions in one block is outside it, and costs real FT rather than a flash
+    /// loan; see D114 for that residual.
     /// @dev IT MARKS FIRST ON THE TERMINAL ARM, through `_runTermination` (D98).
     /// @param id The VFE whose promise came due.
-    /// @return outcome Which arm ran: `Sound`, `Checkpointed`, `Curing` or `Closed`.
+    /// @return outcome Which arm ran: `Sound`, `Checkpointed`, `Curing`, `Closed`, or `Deferred`
+    /// when the transaction already moved this currency's theta.
     /// @return vaultTake The dollars the Vault's share collapsed to the float on `Closed`, else zero.
     function enforceTermination(bytes32 id)
         external
@@ -2618,6 +2660,9 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
         onlyKeeper
         returns (ThetaOutcome outcome, uint256 vaultTake)
     {
+        // ARM 0: theta was moved earlier in this transaction, so the read proves nothing (#234).
+        if (_thetaMoved(id)) return (ThetaOutcome.Deferred, 0);
+
         uint256 breachedAt = thetaBreachedAtOf[id];
 
         // ARM 1: the promise holds. A standing record is cleared outright, toll included -- a cure
@@ -3447,15 +3492,18 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
     /// @notice Which arm of `enforceTermination` ran, returned rather than logged -- see that
     /// function for why. `Sound` is theta at or above the floor, with any standing record cleared;
     /// `Checkpointed` started the clock; `Curing` is a breach still inside its window; `Closed` ran
-    /// the touch.
+    /// the touch; `Deferred` read nothing, because something earlier in the same transaction moved
+    /// the currency's theta (#234).
     /// @dev IT IS AN OUTCOME AND NOT A STATUS. A caller reading `Curing` learns what THIS call did,
     /// not what the venue is: the venue's state is `thetaBreachedAtOf(id)` and `theta(id)`, both
     /// public and both readable without sending anything.
+    /// @dev APPEND-ONLY: `Deferred` came last so the existing four keep their ordinals.
     enum ThetaOutcome {
         Sound,
         Checkpointed,
         Curing,
-        Closed
+        Closed,
+        Deferred
     }
 
     enum VaultStage {

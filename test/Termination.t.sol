@@ -19,6 +19,7 @@ import {BaseCustomAccounting} from "@uniswap-hooks/src/base/BaseCustomAccounting
 import {Currency as V4Currency} from "v4-core/src/types/Currency.sol";
 import {PoolKey} from "v4-core/src/types/PoolKey.sol";
 import {SwapParams} from "v4-core/src/types/PoolOperation.sol";
+import {BalanceDelta} from "v4-core/src/types/BalanceDelta.sol";
 import {TickMath} from "v4-core/src/libraries/TickMath.sol";
 import {TransientStateLibrary} from "v4-core/src/libraries/TransientStateLibrary.sol";
 import {StateLibrary} from "v4-core/src/libraries/StateLibrary.sol";
@@ -166,6 +167,92 @@ contract ThetaLockProbe is IUnlockCallback {
         if (owed <= 0) return;
         // forge-lint: disable-next-line(unsafe-typecast) , the early return leaves owed strictly positive
         poolManager.take(leg, address(this), uint256(owed));
+    }
+}
+
+/// @dev THE CROSS-LOCK STRADDLE (#234). The same push and unwind as `ThetaLockProbe`, but each leg
+/// runs in its OWN lock and the door is called between them, outside any lock, so the keeper's
+/// fresh lock opens cleanly and D114's nesting refusal never fires. One transaction, three locks.
+/// Transient storage outlives a lock but not the transaction, which is the boundary the
+/// per-transaction marker draws.
+/// @dev `varq` moves one currency and reads another, so a single harness also proves the marker
+/// is per-currency: a swap on one venue says nothing about another venue's theta.
+contract ThetaStraddle is IUnlockCallback {
+    using SafeERC20 for IERC20;
+
+    IPoolManager internal immutable poolManager;
+    MetaVifi internal immutable meta;
+    VifiKeeper internal immutable keeper;
+    TestSwapper internal immutable router;
+
+    constructor(MetaVifi meta_, VifiKeeper keeper_, TestSwapper router_) {
+        meta = meta_;
+        keeper = keeper_;
+        router = router_;
+        poolManager = IPoolManager(address(meta_.poolManager()));
+    }
+
+    /// @notice Sells `ftIn` fiat into `moved`'s VARQ pool, calls the door on `read`, then buys the
+    /// fiat back with every dollar the sale redeemed.
+    /// @return thetaRead `read`'s theta as the door saw it, between the two swaps.
+    /// @return outcome The door's answer.
+    function varq(bytes32 moved, bytes32 read, uint256 ftIn)
+        external
+        returns (uint256 thetaRead, MetaVifi.ThetaOutcome outcome)
+    {
+        IERC20(address(meta.currency(moved).ft)).safeTransfer(address(router), ftIn);
+        uint256 usdcOut = router.contract_(moved, -int256(ftIn), address(this));
+
+        thetaRead = meta.theta(read);
+        (outcome,) = keeper.enforceTermination(read);
+
+        meta.usdc().safeTransfer(address(router), usdcOut);
+        router.expand(moved, -int256(usdcOut), address(this));
+    }
+
+    /// @notice Sells `rwaIn` rwaFiat into `id`'s ssAMM book in one lock, then calls the door. No
+    /// VARQ door is touched, so only the hook can have marked the transaction.
+    function ssamm(bytes32 id, uint256 rwaIn) external returns (MetaVifi.ThetaOutcome outcome) {
+        poolManager.unlock(abi.encode(id, rwaIn));
+        (outcome,) = keeper.enforceTermination(id);
+    }
+
+    /// @notice A Guarantor deposit, then the door. The deposit is real TVL behind the commitment
+    /// lock, but a later lock can sell FT into the book and take the rwa back out, so the deposit
+    /// alone is half a round trip.
+    function liquidity(bytes32 id, uint256 ftAmount, uint256 fiatAmount)
+        external
+        returns (MetaVifi.ThetaOutcome outcome)
+    {
+        MetaVifi.Currency memory c = meta.currency(id);
+        IERC20(address(c.ft)).forceApprove(address(keeper), ftAmount);
+        IERC20(c.rwaFiat).forceApprove(address(keeper), fiatAmount);
+        keeper.addLiquidity(id, ftAmount, fiatAmount, 0);
+        (outcome,) = keeper.enforceTermination(id);
+    }
+
+    function unlockCallback(bytes calldata data) external returns (bytes memory) {
+        require(msg.sender == address(poolManager));
+        (bytes32 id, uint256 rwaIn) = abi.decode(data, (bytes32, uint256));
+        MetaVifi.Currency memory c = meta.currency(id);
+        bool zeroForOne = V4Currency.unwrap(c.ssammKey.currency0) == c.rwaFiat;
+
+        poolManager.sync(V4Currency.wrap(c.rwaFiat));
+        IERC20(c.rwaFiat).safeTransfer(address(poolManager), rwaIn);
+        poolManager.settle();
+        BalanceDelta d = poolManager.swap(
+            c.ssammKey,
+            SwapParams({
+                zeroForOne: zeroForOne,
+                amountSpecified: -int256(rwaIn),
+                sqrtPriceLimitX96: zeroForOne ? TickMath.MIN_SQRT_PRICE + 1 : TickMath.MAX_SQRT_PRICE - 1
+            }),
+            ""
+        );
+        int128 got = zeroForOne ? d.amount1() : d.amount0();
+        // forge-lint: disable-next-line(unsafe-typecast) , an exact-in swap's output leg is positive
+        poolManager.take(V4Currency.wrap(address(c.ft)), address(this), uint256(uint128(got)));
+        return "";
     }
 }
 
@@ -1932,6 +2019,117 @@ contract TerminationTest is ForkFixture {
         assertEq(meta.thetaBreachedAtOf(id), breachedAt, "and the breach record survives the attempt");
         assertFalse(meta.currency(id).terminated, "nothing closed either");
         assertLt(meta.theta(id), THETA_MIN, "and the venue is still broken once the lock is gone");
+    }
+
+    /// @dev THE CROSS-LOCK RESIDUAL OF #189 IS CLOSED (#234). The flash read above is refused because
+    /// v4 will not nest a lock, but one transaction can open several in a row: a sale in the first
+    /// lifts theta, the door runs in the keeper's own fresh second lock, and the buy-back in a third
+    /// restores it. Before the marker the door read Sound and wiped the record, so anyone could keep
+    /// resetting a failing venue's clock for the round trip's spread.
+    function test_enforceTermination_aSwapInAnEarlierLockCannotClearTheBreach() public {
+        bytes32 id = _terminable();
+        _expansion(id, 1_000e6, makeAddr("holder"));
+        _thinTheBook(id, THETA_MIN - THETA_MIN / 200);
+        (MetaVifi.ThetaOutcome opened,) = keeper.enforceTermination(id);
+        assertEq(uint256(opened), uint256(MetaVifi.ThetaOutcome.Checkpointed), "the breach is on record");
+        uint256 breachedAt = meta.thetaBreachedAtOf(id);
+
+        ThetaStraddle straddle = new ThetaStraddle(meta, keeper, router);
+        uint256 notional = 3 * PROVISION * 1e12;
+        deal(address(meta.currency(id).ft), address(straddle), notional);
+
+        (uint256 thetaRead, MetaVifi.ThetaOutcome outcome) = straddle.varq(id, id, notional);
+
+        assertGe(thetaRead, THETA_MIN, "not vacuous: the door's read really was above the floor");
+        assertEq(uint256(outcome), uint256(MetaVifi.ThetaOutcome.Deferred), "the door defers the moved read");
+        assertEq(meta.thetaBreachedAtOf(id), breachedAt, "and the breach record survives it");
+        assertLt(meta.theta(id), THETA_MIN, "the venue is still broken once the transaction is over");
+    }
+
+    /// @dev THE MARKER CUTS BOTH WAYS. A sale lifts theta and a buy lowers it, so a straddle the
+    /// other way round could start a clock on a sound venue. Canon's griefing note prices forcing a
+    /// termination at withdrawing real TVL through a public tau-long queue; a round trip inside one
+    /// transaction is not that, so a moved read cannot open a record either.
+    function test_enforceTermination_aSwapInAnEarlierLockCannotStartTheClock() public {
+        bytes32 id = _terminable();
+        _expansion(id, 1_000e6, makeAddr("holder"));
+        _thinTheBook(id, THETA_MIN / 2);
+        assertEq(meta.thetaBreachedAtOf(id), 0, "nothing on record yet");
+
+        ThetaStraddle straddle = new ThetaStraddle(meta, keeper, router);
+        deal(address(meta.currency(id).ft), address(straddle), 1e18);
+
+        (uint256 thetaRead, MetaVifi.ThetaOutcome outcome) = straddle.varq(id, id, 1e18);
+
+        assertLt(thetaRead, THETA_MIN, "not vacuous: the door's read was a breach");
+        assertEq(uint256(outcome), uint256(MetaVifi.ThetaOutcome.Deferred), "the door defers the moved read");
+        assertEq(meta.thetaBreachedAtOf(id), 0, "and starts no clock");
+
+        (MetaVifi.ThetaOutcome clean,) = keeper.enforceTermination(id);
+        assertEq(uint256(clean), uint256(MetaVifi.ThetaOutcome.Checkpointed), "a clean transaction still starts it");
+    }
+
+    /// @dev THE SSAMM BOOK IS THE NUMERATOR, SO ITS SWAPS MARK TOO. The VARQ doors move `W_F`; a
+    /// sale of rwaFiat into the book moves the rwa leg itself, and the hook is open to anyone. The
+    /// venue here is genuinely cured, so the honest answer is Sound, and a clean transaction gives
+    /// it; the one carrying the swap may not.
+    function test_enforceTermination_anssAMMSwapEarlierInTheTransactionDefersTheRead() public {
+        bytes32 id = _belowTheta();
+        uint256 breachedAt = meta.thetaBreachedAtOf(id);
+        vm.clearMockedCalls();
+        assertGt(meta.theta(id), THETA_MIN, "not vacuous: the cure really lifted theta");
+
+        ThetaStraddle straddle = new ThetaStraddle(meta, keeper, router);
+        fundCNGN(address(straddle), 1e6);
+
+        MetaVifi.ThetaOutcome outcome = straddle.ssamm(id, 1e6);
+
+        assertEq(uint256(outcome), uint256(MetaVifi.ThetaOutcome.Deferred), "the door defers the moved read");
+        assertEq(meta.thetaBreachedAtOf(id), breachedAt, "and the record stands");
+
+        (MetaVifi.ThetaOutcome clean,) = keeper.enforceTermination(id);
+        assertEq(uint256(clean), uint256(MetaVifi.ThetaOutcome.Sound), "the clean transaction clears it");
+        assertEq(meta.thetaBreachedAtOf(id), 0, "outright");
+    }
+
+    /// @dev A GUARANTOR DEPOSIT MARKS TOO. It lifts the rwa leg, and a sale of FT into the book in a
+    /// later lock takes the rwa back out while the depositor keeps rent-earning shares, so a
+    /// deposit followed by the door is half of a cheap round trip. The clean transaction after it
+    /// reads the real backfill and clears the record, which is canon's cure.
+    function test_enforceTermination_aGuarantorDepositEarlierInTheTransactionDefersTheRead() public {
+        bytes32 id = _belowTheta();
+        uint256 breachedAt = meta.thetaBreachedAtOf(id);
+        vm.clearMockedCalls();
+
+        ThetaStraddle straddle = new ThetaStraddle(meta, keeper, router);
+        deal(address(meta.currency(id).ft), address(straddle), 1e18);
+        fundCNGN(address(straddle), 1e6);
+
+        MetaVifi.ThetaOutcome outcome = straddle.liquidity(id, 1e18, 1e6);
+
+        assertEq(uint256(outcome), uint256(MetaVifi.ThetaOutcome.Deferred), "the door defers the moved read");
+        assertEq(meta.thetaBreachedAtOf(id), breachedAt, "and the record stands");
+
+        (MetaVifi.ThetaOutcome clean,) = keeper.enforceTermination(id);
+        assertEq(uint256(clean), uint256(MetaVifi.ThetaOutcome.Sound), "the clean transaction clears it");
+    }
+
+    /// @dev THE MARKER IS PER CURRENCY. A swap on one venue cannot move another venue's theta, so it
+    /// must not defer that venue's door: a keeper bundling the registry would otherwise be blocked
+    /// by any unrelated trade in the same transaction.
+    function test_enforceTermination_aSwapOnAnotherCurrencyDoesNotDeferTheRead() public {
+        bytes32 moved = _openCurrency(ZETA_HALF, "GHS");
+        bytes32 read = _openCurrency(ZETA_HALF, "NGN");
+        _thinTheBook(read, THETA_MIN / 2);
+
+        ThetaStraddle straddle = new ThetaStraddle(meta, keeper, router);
+        _expansion(moved, 1_000e6, address(straddle));
+        uint256 ftIn = IERC20(address(meta.currency(moved).ft)).balanceOf(address(straddle)) / 2;
+
+        (, MetaVifi.ThetaOutcome outcome) = straddle.varq(moved, read, ftIn);
+
+        assertEq(uint256(outcome), uint256(MetaVifi.ThetaOutcome.Checkpointed), "the unmoved venue is read");
+        assertEq(meta.thetaBreachedAtOf(read), block.timestamp, "and its clock starts");
     }
 
     /// @dev THE FLOOR IS PER-VFE, WHICH IS THE WHOLE OF WHY IT LEFT THE CONTRACT. Canon's scaling
