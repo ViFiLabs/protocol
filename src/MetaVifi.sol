@@ -243,7 +243,7 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
     /// `selector`, either because the caller holds no role mapped to that door or because the
     /// role it holds carries an execution delay it has not yet waited out.
     /// @notice IT CARRIES THE SELECTOR AS WELL AS THE CALLER, unlike the `NotDeployer` it
-    /// replaces. One gate now stands in front of ten doors that used to share one immutable key,
+    /// replaces. One gate now stands in front of eleven doors that used to share one immutable key,
     /// so "you are not authorized" without naming WHICH door cannot distinguish a wrong signer
     /// from a selector the role table never mapped -- the two misconfigurations a fresh
     /// deployment is most likely to have.
@@ -818,10 +818,11 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
     /// total and not this.
     mapping(bytes32 => uint256) internal pauseStartedAtOf;
 
-    /// @notice `VifiKeeper`, the only address allowed to call the ten keeper doors: `addDepth`,
-    /// `removeDepth`, `realizeForLoss`, `markYield`, `declareTermination`, `enforceTermination`
-    /// and the four Guarantor doors `addLiquidity`, `requestRemoveLiquidity`, `removeLiquidity` and
-    /// `claimBook`. Zero until setKeeper binds it, and while it is zero none of the ten can run.
+    /// @notice `VifiKeeper`, the only address allowed to call the eleven keeper doors: `addDepth`,
+    /// `removeDepth`, `realizeForLoss`, `markYield`, `declareTermination`, `enforceTermination`,
+    /// the four Guarantor doors `addLiquidity`, `requestRemoveLiquidity`, `removeLiquidity` and
+    /// `claimBook`, and `sweepssAMM`. Zero until setKeeper binds it, and while it is zero none of
+    /// the eleven can run.
     /// @dev IT IS AN ADDRESS AND NOT A ROLE (D112, amended 2026-09-28). A role the Admin controls
     /// could be revoked from the keeper, which would veto realization and termination, or granted
     /// to a second address, which would reach the governance door without the Curator. A one-shot
@@ -847,7 +848,7 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
         _;
     }
 
-    /// @notice Gates the ten keeper doors to the bound `VifiKeeper`. Each door touches or reads a
+    /// @notice Gates the eleven keeper doors to the bound `VifiKeeper`. Each door touches or reads a
     /// pool, so it runs inside the keeper's lock (D104, D114, D115).
     /// @dev It asks `VifiGovernance` nothing, so no Admin lever (`revokeRole`,
     /// `setTargetFunctionRole`, `setTargetClosed`) can block or open these doors (D112).
@@ -924,7 +925,7 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
     }
 
     /// @dev `onlyKeeper`'s body, delegated out of the modifier for `_onlyGovernance`'s reason:
-    /// it hangs on ten doors.
+    /// it hangs on eleven doors.
     function _onlyKeeper() internal view {
         if (msg.sender != keeper) revert NotKeeper();
     }
@@ -2577,6 +2578,19 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
         returns (uint256 ftOut, uint256 fiatOut)
     {
         return GuarantorLib.claimBook(currencies, id, owner);
+    }
+
+    /// @notice Sweeps `id`'s ssAMM of the value no Guarantor share owns (#81): the FT books into
+    /// `Z_F` and the rwaFiat goes to the Issuer. Permissionless through VifiKeeper.
+    /// @dev IT ADMITS ONLY THE BOUND KEEPER, and the body is `GuarantorLib.sweep`. Not pause-gated:
+    /// the FT leg is an inflow to custody, and the rwaFiat leg was never the protocol's.
+    /// @dev THE P STEP is the location pair, since the sweep writes `zF`.
+    /// @param id The currency whose ssAMM is swept.
+    /// @return ftToZF The FT credited to `Z_F`, WAD.
+    /// @return fiatToIssuer The rwaFiat paid to the Issuer.
+    function sweepssAMM(bytes32 id) external nonReentrant onlyKeeper returns (uint256 ftToZF, uint256 fiatToIssuer) {
+        (ftToZF, fiatToIssuer) = GuarantorLib.sweep(currencies, id);
+        _assertLocations(currencies[id]);
     }
 
     /// @notice Canon's rule door (D90, canon's `foreclose`): closes a currency whose convertibility

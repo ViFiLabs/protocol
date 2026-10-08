@@ -152,7 +152,7 @@ contract GovernanceGatesTest is ForkFixture {
     /// for them. `terminate` is the collateral door, "mandatory and unvetoable" (`:429`), and
     /// carries its governance arm's guard internally rather than in the role table.
     /// `expansion`/`contraction` are permissionless (D105): v4's lock and the callback's payment
-    /// check are their guards. The float pair, `registerCurrency` and the ten keeper doors carry
+    /// check are their guards. The float pair, `registerCurrency` and the eleven keeper doors carry
     /// POINTER gates (`onlyVault`, `onlyFactory`, `onlyKeeper`), which are bindings rather
     /// than roles, so each must also be unmapped in the table (D112).
     function test_roleMatrix_everyStateChangingExternalIsClassified() public {
@@ -197,8 +197,8 @@ contract GovernanceGatesTest is ForkFixture {
 
     /// @dev The keeper's own table (D112): the gated entries carry the roles the core and factory
     /// used before, and exactly those roles reach them. `realizeForLoss`, `markYield`,
-    /// `enforceTermination`, `declareTermination` and the four Guarantor doors are unmapped: the
-    /// Guarantor doors and the first three are permissionless (the Guarantor doors act for their
+    /// `enforceTermination`, `declareTermination`, the four Guarantor doors and `sweepssAMM` are
+    /// unmapped: the Guarantor doors, the sweep and the first three are permissionless (the Guarantor doors act for their
     /// caller, D115), and `declareTermination` checks `isCurator` itself. The keeper itself holds
     /// no role.
     function test_roleMatrix_theKeepersEntriesCarryTheOldRoles() public view {
@@ -222,7 +222,7 @@ contract GovernanceGatesTest is ForkFixture {
             }
         }
 
-        bytes4[8] memory unmapped = [
+        bytes4[9] memory unmapped = [
             VifiKeeper.realizeForLoss.selector,
             VifiKeeper.markYield.selector,
             VifiKeeper.enforceTermination.selector,
@@ -230,7 +230,8 @@ contract GovernanceGatesTest is ForkFixture {
             VifiKeeper.addLiquidity.selector,
             VifiKeeper.requestRemoveLiquidity.selector,
             VifiKeeper.removeLiquidity.selector,
-            VifiKeeper.claimBook.selector
+            VifiKeeper.claimBook.selector,
+            VifiKeeper.sweepssAMM.selector
         ];
         for (uint256 i = 0; i < unmapped.length; i++) {
             assertEq(
@@ -266,7 +267,7 @@ contract GovernanceGatesTest is ForkFixture {
     /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
 
     /// @dev The refusal names the caller AND the door, unlike the bare `NotDeployer` it replaces.
-    /// With ten doors behind one gate, "you are not authorized" without the selector cannot
+    /// With eleven doors behind one gate, "you are not authorized" without the selector cannot
     /// distinguish a wrong signer from a selector the role table never mapped -- the two
     /// misconfigurations a fresh deployment is most likely to carry.
     function test_gate_refusesAnUnappointedCaller() public {
@@ -461,7 +462,7 @@ contract GovernanceGatesTest is ForkFixture {
     /*                    The keeper binding                      */
     /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
 
-    /// @dev The ten keeper doors admit the bound keeper and nobody else, every appointed role
+    /// @dev The eleven keeper doors admit the bound keeper and nobody else, every appointed role
     /// included (D112, D115). Driven against an unregistered id: `notTerminated` and `whenNotPaused`
     /// both pass for it, so the refusal each call meets is the keeper gate's own.
     function test_keeperDoors_refuseEveryCallerButTheBoundKeeper() public {
@@ -489,17 +490,19 @@ contract GovernanceGatesTest is ForkFixture {
             metaVifi.removeLiquidity(id, callers[i], 0, 0);
             vm.expectRevert(MetaVifi.NotKeeper.selector);
             metaVifi.claimBook(id, callers[i]);
+            vm.expectRevert(MetaVifi.NotKeeper.selector);
+            metaVifi.sweepssAMM(id);
             vm.stopPrank();
         }
     }
 
     /// @dev THE ADMIN CANNOT VETO THE KEEPER DOORS (D112). Canon makes forced realization
     /// "mandatory and unvetoable" (`core-maths.md:429`). The Admin closes both targets and remaps
-    /// the ten core selectors, and every keeper entry still reaches the core: each call below
+    /// the eleven core selectors, and every keeper entry still reaches the core: each call below
     /// meets the core's own answer past the gate, not `NotAuthorized` or `NotKeeper`.
     function test_keeperDoors_noAdminLeverBlocksTheKeeper() public {
         bytes32 id = keccak256("NGN");
-        bytes4[10] memory doors = [
+        bytes4[11] memory doors = [
             MetaVifi.addDepth.selector,
             MetaVifi.removeDepth.selector,
             MetaVifi.realizeForLoss.selector,
@@ -509,7 +512,8 @@ contract GovernanceGatesTest is ForkFixture {
             MetaVifi.addLiquidity.selector,
             MetaVifi.requestRemoveLiquidity.selector,
             MetaVifi.removeLiquidity.selector,
-            MetaVifi.claimBook.selector
+            MetaVifi.claimBook.selector,
+            MetaVifi.sweepssAMM.selector
         ];
         bytes4[] memory remapped = new bytes4[](doors.length);
         for (uint256 i = 0; i < doors.length; i++) {
@@ -534,6 +538,8 @@ contract GovernanceGatesTest is ForkFixture {
         keeper.removeLiquidity(id, 0, 0);
         vm.expectRevert(abi.encodeWithSelector(MetaVifi.UnknownCurrency.selector, id));
         keeper.claimBook(id);
+        vm.expectRevert(abi.encodeWithSelector(MetaVifi.UnknownCurrency.selector, id));
+        keeper.sweepssAMM(id);
         vm.stopPrank();
 
         vm.prank(curator);
@@ -592,7 +598,7 @@ contract GovernanceGatesTest is ForkFixture {
         unbound.setKeeper(address(keeper));
     }
 
-    /// @dev Unbound, the ten doors admit nobody: the zero keeper matches no caller.
+    /// @dev Unbound, the eleven doors admit nobody: the zero keeper matches no caller.
     function test_setKeeper_bindsOnceAndUnboundAdmitsNobody() public {
         MetaVifi unbound = _unboundCore();
         vm.expectRevert(MetaVifi.NotKeeper.selector);
@@ -815,7 +821,7 @@ contract GovernanceGatesTest is ForkFixture {
     /// address. The rule door, `realizeForLoss` and `markYield` stay permissionless on
     /// `VifiKeeper`, which opens a fresh lock for each; the Curator's half of the governance door
     /// and the Allocator's gate on the depth pair are checked there too. The four Guarantor doors
-    /// are permissionless on `VifiKeeper`, which names its caller as the owner.
+    /// are permissionless on `VifiKeeper`, which names its caller as the owner, and so is the sweep.
     function _isDeliberatelyUngated(bytes4 selector) internal pure returns (bool) {
         return selector == MetaVifi.expansion.selector || selector == MetaVifi.contraction.selector
             || selector == MetaVifi.putFloat.selector || selector == MetaVifi.drawFloat.selector
@@ -826,8 +832,8 @@ contract GovernanceGatesTest is ForkFixture {
             || selector == MetaVifi.realizeForLoss.selector || selector == MetaVifi.markYield.selector
             || selector == MetaVifi.addLiquidity.selector || selector == MetaVifi.requestRemoveLiquidity.selector
             || selector == MetaVifi.removeLiquidity.selector || selector == MetaVifi.claimBook.selector
-            || selector == MetaVifi.accrueManagerFee.selector || selector == MetaVifi.reserveFloat.selector
-            || selector == MetaVifi.releaseFloat.selector;
+            || selector == MetaVifi.sweepssAMM.selector || selector == MetaVifi.accrueManagerFee.selector
+            || selector == MetaVifi.reserveFloat.selector || selector == MetaVifi.releaseFloat.selector;
     }
 
     function _isGated(bytes4 selector) internal pure returns (bool) {

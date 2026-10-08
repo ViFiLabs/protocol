@@ -200,6 +200,39 @@ contract ssAMMHandler is Test {
         _check(hook.totalShares() + hook.totalPending() >= SSAMM_MINIMUM_LIQUIDITY, "the supply never returns to zero");
     }
 
+    /// @notice Tokens sent straight to the hook, then the sweep (#81). While a Guarantor share is
+    /// live or pending, the sweep pays out exactly the donation and leaves the reserves and the
+    /// supply alone; once only the locked row is left, it empties the pool and resets the row.
+    function donateAndSweep(uint256 ftSeed, uint256 fiatSeed) external {
+        _refuel();
+        uint256 ftAmt = bound(ftSeed, 0, FT_LEG);
+        uint256 fiatAmt = bound(fiatSeed, 0, FIAT_LEG);
+        vm.startPrank(lp);
+        IERC20(address(ft)).transfer(address(hook), ftAmt);
+        IERC20(Addresses.CNGN).transfer(address(hook), fiatAmt);
+        vm.stopPrank();
+        (uint256 d0, uint256 d1) = _legs(ftAmt, fiatAmt);
+
+        (uint256 r0Before, uint256 r1Before) = hook.reserves();
+        uint256 supplyBefore = hook.totalShares() + hook.totalPending();
+        bool ownedBefore = supplyBefore > SSAMM_MINIMUM_LIQUIDITY;
+        (uint256 out0, uint256 out1) =
+            abi.decode(_viaCore(abi.encodeCall(hook.sweep, (address(0xBEEF), address(0xBEEF)))), (uint256, uint256));
+
+        (uint256 r0, uint256 r1) = hook.reserves();
+        if (ownedBefore) {
+            _check(out0 == d0 && out1 == d1, "a sweep over live shares pays out exactly the donation");
+            _check(r0 == r0Before && r1 == r1Before, "and leaves the reserves alone");
+            _check(hook.totalShares() + hook.totalPending() == supplyBefore, "and the supply");
+        } else {
+            _check(out0 == d0 + r0Before && out1 == d1 + r1Before, "the last-exit sweep takes the whole pool");
+            _check(r0 == 0 && r1 == 0 && hook.totalShares() == 0, "and resets it to empty");
+        }
+        _check(IERC20(address(ft)).balanceOf(address(hook)) == 0, "no FT is left stranded on the hook");
+        _check(IERC20(Addresses.CNGN).balanceOf(address(hook)) == 0, "nor rwaFiat");
+        _assertLedgerTracksCustody();
+    }
+
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
     /*                         Invariants                          */
     /*.•°:°.´+˚.*°.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
@@ -375,7 +408,7 @@ contract ssAMMHandler is Test {
 }
 
 /// @notice The invariant entry point: sets up one pool exactly as `ssAMMRounding.t.sol`
-/// does, points Foundry's invariant engine at `ssAMMHandler`'s four actions, and asserts
+/// does, points Foundry's invariant engine at `ssAMMHandler`'s five actions, and asserts
 /// the stateless properties after every call the engine makes.
 contract ssAMMInvariantTest is ForkFixture {
     ssAMMHook internal hook;
@@ -407,13 +440,14 @@ contract ssAMMInvariantTest is ForkFixture {
         // `assertLedgerTracksCustody` non-view (the ghost-state fix above needed it to be
         // able to record a violation) made the default scan pick it up as a fifth fuzzable
         // action alongside the four real ones, spending fuzz depth on an internal check
-        // helper instead of real protocol actions. Scoping to exactly the four intended
+        // helper instead of real protocol actions. Scoping to exactly the five intended
         // selectors is standard Foundry invariant practice regardless.
-        bytes4[] memory selectors = new bytes4[](4);
+        bytes4[] memory selectors = new bytes4[](5);
         selectors[0] = ssAMMHandler.deposit.selector;
         selectors[1] = ssAMMHandler.swap.selector;
         selectors[2] = ssAMMHandler.withdraw.selector;
         selectors[3] = ssAMMHandler.claim.selector;
+        selectors[4] = ssAMMHandler.donateAndSweep.selector;
         targetSelector(FuzzSelector({addr: address(handler), selectors: selectors}));
     }
 
@@ -424,9 +458,12 @@ contract ssAMMInvariantTest is ForkFixture {
         handler.assertLedgerTracksCustody();
     }
 
-    /// @notice The supply never returns to zero: the hook's own `SSAMM_MINIMUM_LIQUIDITY`
-    /// row at `address(0)` is the floor, seeded once at genesis and never spent.
+    /// @notice The supply never returns to zero while the pool holds anything: the hook's own
+    /// `SSAMM_MINIMUM_LIQUIDITY` row at `address(0)` is the floor, seeded at genesis and spent
+    /// only by the last-exit sweep, which empties the reserves in the same call (#81).
     function invariant_supplyNeverBelowMinimum() public view {
+        (uint256 r0, uint256 r1) = hook.reserves();
+        if (r0 == 0 && r1 == 0 && hook.totalShares() == 0) return;
         assertGe(
             hook.totalShares() + hook.totalPending(),
             SSAMM_MINIMUM_LIQUIDITY,

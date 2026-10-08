@@ -225,6 +225,19 @@ interface IMetaVifi {
     event ManagerFeeCollected(address indexed to, uint256 amount, uint256 friction);
 
     /**
+     * @notice Announces a sweep of `ccy`'s ssAMM: value in the pool that no live or pending share
+     *         owns left it, the FT into the core's parked book and the rwaFiat to the Issuer (#81).
+     * @dev    TWO SOURCES, ONE EVENT. Tokens and ERC-6909 claims sent straight to the hook sit above
+     *         its reserve ledger and are swept whenever they exist. The reserves themselves are
+     *         swept only once the locked `address(0)` row is their sole owner, after the last
+     *         Guarantor has left, and that sweep also resets the row so the pool reopens empty.
+     * @param  ccy          The currency whose ssAMM was swept.
+     * @param  ftToZF       The FT credited to `Z_F`, WAD.
+     * @param  fiatToIssuer The rwaFiat paid to the currency's Issuer, in the token's own decimals.
+     */
+    event ssAMMSwept(bytes32 indexed ccy, uint256 ftToZF, uint256 fiatToIssuer);
+
+    /**
      * @notice Announces that the Guardian has set a stop deadline, at one of the two scopes.
      * @dev    Emitted on EVERY `MetaVifi.pause` call, including the release. There is no
      *         separate `Unpaused`: canon's duration range is `[0, 7d]` and the zero end IS
