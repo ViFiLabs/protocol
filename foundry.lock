@@ -22,11 +22,5 @@
       "name": "v4.0.0",
       "rev": "e50237c43811bd9b526eff40f26772152a42daba"
     }
-  },
-  "lib/tokenized-strategy": {
-    "tag": {
-      "name": "v3.0.4",
-      "rev": "82806289f967590c4efbf6bc3d237e4e7f0a0966"
-    }
   }
 }

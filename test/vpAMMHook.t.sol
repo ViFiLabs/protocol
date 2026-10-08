@@ -49,7 +49,7 @@ contract vpAMMHookTest is ForkFixture {
         super.setUp();
         address rateSource = _gateFor("NGN");
         core = _deployGovernedCore(RR_MAX);
-        core.setFloatStrategy(lp);
+        core.setVault(lp);
         core.setAdapter(
             address(new ERC4626Adapter(address(core), Addresses.USDC, MAX_GAIN_BPS, Addresses.MORPHO_PRIME_USDC))
         );

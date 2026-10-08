@@ -4,6 +4,7 @@ pragma solidity 0.8.30;
 import {ForkFixture} from "./ForkFixture.sol";
 import {Addresses} from "src/utils/Addresses.sol";
 import {MetaVifi} from "src/MetaVifi.sol";
+import {ViFiLens} from "src/ViFiLens.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 
 contract FloatTest is ForkFixture {
@@ -14,11 +15,11 @@ contract FloatTest is ForkFixture {
         metaVifi = _deployCore();
         // lp stands in for the Task-9 float strategy: only the bound address may call
         // putFloat/drawFloat, so every happy-path test below binds it up front.
-        metaVifi.setFloatStrategy(lp);
+        metaVifi.setVault(lp);
     }
 
     /// @dev Deploys a fresh, unbound MetaVifi, for the tests that need to observe behavior
-    /// before setFloatStrategy has ever been called.
+    /// before setVault has ever been called.
     function _deployCore() internal returns (MetaVifi) {
         return _deployGovernedCore(RR_MAX);
     }
@@ -76,15 +77,15 @@ contract FloatTest is ForkFixture {
         vm.stopPrank();
     }
 
-    /// @dev Before setFloatStrategy is ever called, floatStrategy is the zero address,
+    /// @dev Before setVault is ever called, vault is the zero address,
     /// so no real caller (never address(0) here) can pass the gate. Guards against a
-    /// version that lets putFloat through until a strategy happens to be bound.
-    function test_putFloat_revertsIfStrategyNotBound() public {
+    /// version that lets putFloat through until a vault happens to be bound.
+    function test_putFloat_revertsIfVaultNotBound() public {
         MetaVifi unbound = _deployCore();
         fundUSDC(lp, 500e6);
         vm.startPrank(lp);
         IERC20(Addresses.USDC).approve(address(unbound), 500e6);
-        vm.expectRevert(MetaVifi.NotFloatStrategy.selector);
+        vm.expectRevert(MetaVifi.NotVault.selector);
         unbound.putFloat(500e6);
         vm.stopPrank();
     }
@@ -94,7 +95,7 @@ contract FloatTest is ForkFixture {
     function test_drawFloat_revertsIfStrategyNotBound() public {
         MetaVifi unbound = _deployCore();
         vm.prank(lp);
-        vm.expectRevert(MetaVifi.NotFloatStrategy.selector);
+        vm.expectRevert(MetaVifi.NotVault.selector);
         unbound.drawFloat(0);
     }
 
@@ -105,7 +106,7 @@ contract FloatTest is ForkFixture {
         fundUSDC(issuer, 500e6);
         vm.startPrank(issuer);
         IERC20(Addresses.USDC).approve(address(metaVifi), 500e6);
-        vm.expectRevert(MetaVifi.NotFloatStrategy.selector);
+        vm.expectRevert(MetaVifi.NotVault.selector);
         metaVifi.putFloat(500e6);
         vm.stopPrank();
     }
@@ -120,32 +121,232 @@ contract FloatTest is ForkFixture {
         vm.stopPrank();
 
         vm.prank(issuer);
-        vm.expectRevert(MetaVifi.NotFloatStrategy.selector);
+        vm.expectRevert(MetaVifi.NotVault.selector);
         metaVifi.drawFloat(100e6);
     }
 
-    /// @dev setUp already bound floatStrategy to lp once; a second bind, even to a
+    /// @dev setUp already bound the vault to lp once; a second bind, even to a
     /// different address and even from the deployer itself, must be refused.
-    function test_setFloatStrategy_revertsIfAlreadyBound() public {
-        vm.expectRevert(MetaVifi.FloatStrategyAlreadySet.selector);
-        metaVifi.setFloatStrategy(makeAddr("otherStrategy"));
+    function test_setVault_revertsIfAlreadyBound() public {
+        vm.expectRevert(MetaVifi.VaultAlreadySet.selector);
+        metaVifi.setVault(makeAddr("otherVault"));
     }
 
     /// @dev Only the address that deployed the core (this test contract, via setUp's
-    /// `new MetaVifi(...)`) may bind the strategy — not an arbitrary caller.
-    function test_setFloatStrategy_revertsForAnUnappointedCaller() public {
+    /// `new MetaVifi(...)`) may bind vifiUSDC — not an arbitrary caller.
+    function test_setVault_revertsForAnUnappointedCaller() public {
         MetaVifi unbound = _deployCore();
         vm.prank(lp);
-        vm.expectRevert(abi.encodeWithSelector(MetaVifi.NotAuthorized.selector, lp, MetaVifi.setFloatStrategy.selector));
-        unbound.setFloatStrategy(lp);
+        vm.expectRevert(abi.encodeWithSelector(MetaVifi.NotAuthorized.selector, lp, MetaVifi.setVault.selector));
+        unbound.setVault(lp);
     }
 
-    /// @dev Binding to the zero address would leave floatStrategy indistinguishable from
+    /// @dev Binding to the zero address would leave vault indistinguishable from
     /// "never bound", permanently disabling the float — worth a guard because, unlike an
     /// address(this) default, this address is operator-supplied.
-    function test_setFloatStrategy_revertsOnZeroAddress() public {
+    function test_setVault_revertsOnZeroAddress() public {
         MetaVifi unbound = _deployCore();
-        vm.expectRevert(MetaVifi.ZeroFloatStrategy.selector);
-        unbound.setFloatStrategy(address(0));
+        vm.expectRevert(MetaVifi.ZeroVault.selector);
+        unbound.setVault(address(0));
+    }
+}
+
+/// @notice Canon's `A^res_U`: the reservation that makes `epochs[E].paid` bind the core.
+contract FloatReservationTest is ForkFixture {
+    MetaVifi internal metaVifi;
+    ViFiLens internal lens;
+
+    function setUp() public override {
+        super.setUp();
+        metaVifi = _deployGovernedCore(RR_MAX);
+        lens = new ViFiLens(metaVifi);
+        metaVifi.setVault(lp);
+        fundUSDC(lp, 1_000e6);
+        vm.startPrank(lp);
+        IERC20(Addresses.USDC).approve(address(metaVifi), type(uint256).max);
+        metaVifi.putFloat(1_000e6);
+        vm.stopPrank();
+    }
+
+    /// @dev Ceiling-shaped, not an amount: a short float answers with less rather than
+    /// reverting, because a short float is the ordinary case the delay rule exists for.
+    function test_reserveFloat_isACeilingAndNotAnAmount() public {
+        vm.prank(lp);
+        assertEq(metaVifi.reserveFloat(400e6), 400e6, "a reachable ceiling reserves in full");
+        assertEq(metaVifi.aResU(), 400e6, "the reservation is recorded");
+
+        vm.prank(lp);
+        assertEq(metaVifi.reserveFloat(5_000e6), 600e6, "an unreachable ceiling reserves what is there");
+        assertEq(metaVifi.aResU(), 1_000e6, "and the float is now fully spoken for");
+
+        vm.prank(lp);
+        assertEq(metaVifi.reserveFloat(1e6), 0, "nothing left answers zero rather than reverting");
+    }
+
+    function test_reserveFloat_isVaultOnly() public {
+        vm.prank(address(0xBEEF));
+        vm.expectRevert(MetaVifi.NotVault.selector);
+        metaVifi.reserveFloat(1e6);
+    }
+
+    /// @dev THE ASYMMETRY, and the reason the whole mechanism exists. A uniform bound would
+    /// compile and pass most of this file; this is the assertion it would fail.
+    function test_reservedFloatIsInvisibleToANonVaultConsumer() public {
+        vm.prank(lp);
+        metaVifi.reserveFloat(800e6);
+
+        assertEq(metaVifi.aU(), 1_000e6, "the dollars have not moved");
+        assertEq(lens.unreservedFloat(), 200e6, "but only the unreserved slice is free");
+
+        // The two ceilings have genuinely diverged, which is the property a uniform bound would
+        // destroy: `maxDraw()` is still the whole float because the reserve is FOR the vault,
+        // while everything else sees only what is free. The airlock's own refusal against a
+        // registered currency is in `Airlock.t.sol`, where the genesis machinery already lives.
+        assertEq(metaVifi.maxDraw(), 1_000e6, "the vault's ceiling is still the whole float");
+        assertLt(lens.unreservedFloat(), metaVifi.maxDraw(), "every other ceiling is lower");
+    }
+
+    /// @dev And the other half: `drawFloat` alone may reach into the reserve, because the
+    /// reserve is for it. Collecting releases what it collected against.
+    function test_drawFloat_reachesTheReserveAndReleasesIt() public {
+        vm.prank(lp);
+        metaVifi.reserveFloat(800e6);
+
+        vm.prank(lp);
+        metaVifi.drawFloat(500e6);
+
+        assertEq(metaVifi.aU(), 500e6, "the float fell by the draw");
+        assertEq(metaVifi.aResU(), 300e6, "and the reservation fell with it");
+        assertEq(lens.unreservedFloat(), 200e6, "leaving the unreserved slice untouched");
+    }
+
+    /// @dev A draw larger than the reservation is legitimate when the float is long, and the
+    /// release must floor at zero rather than underflow on that ordinary case.
+    function test_drawFloat_largerThanTheReservationDoesNotUnderflow() public {
+        vm.prank(lp);
+        metaVifi.reserveFloat(100e6);
+
+        vm.prank(lp);
+        metaVifi.drawFloat(400e6);
+
+        assertEq(metaVifi.aResU(), 0, "the reservation is emptied, not wrapped");
+        assertEq(metaVifi.aU(), 600e6, "and the float fell by the whole draw");
+    }
+
+    /// @dev `accrueManagerFee` is `onlyVault` but is NOT the collection, so a fee queues behind
+    /// committed cash like every other non-collection consumer. Ceiling-shaped (#231 review): it
+    /// books what the unreserved float covers and returns it, and the vault keeps the rest pending.
+    function test_managerFee_cannotBePaidOutOfCommittedCash() public {
+        vm.prank(lp);
+        metaVifi.reserveFloat(900e6);
+
+        vm.prank(lp);
+        uint256 booked = metaVifi.accrueManagerFee(200e6);
+
+        assertEq(booked, 100e6, "only the unreserved slice was booked");
+        assertEq(metaVifi.tU(), 100e6, "the purse took exactly that");
+        assertEq(metaVifi.aU(), metaVifi.aResU(), "and the reservation is untouched");
+
+        vm.prank(lp);
+        assertEq(metaVifi.accrueManagerFee(1), 0, "with no free float, nothing books and nothing reverts");
+    }
+
+    function testFuzz_unreservedFloat_neverExceedsTheFloat(uint256 ceiling) public {
+        ceiling = bound(ceiling, 0, 2_000e6);
+        vm.prank(lp);
+        metaVifi.reserveFloat(ceiling);
+        assertLe(metaVifi.aResU(), metaVifi.aU(), "the reservation never exceeds the float");
+        assertEq(lens.unreservedFloat(), metaVifi.aU() - metaVifi.aResU(), "and the view agrees");
+    }
+}
+
+/// @notice Canon's OQ-4 buffer floor, or the half of it the chain owns.
+/// @dev NO CURRENCIES ARE REGISTERED HERE AND THAT IS THE POINT. With an empty registry
+/// `navL()` is exactly `aU`, so the floor is a number this file can predict without rebuilding
+/// the genesis marks. `Airlock.t.sol` and `Genesis.t.sol` carry the cases where the floor has to
+/// be read off a real NAV, because that is where the currencies already exist.
+contract BufferFloorTest is ForkFixture {
+    MetaVifi internal metaVifi;
+    ViFiLens internal lens;
+
+    function setUp() public override {
+        super.setUp();
+        metaVifi = _deployGovernedCore(RR_MAX);
+        lens = new ViFiLens(metaVifi);
+        metaVifi.setVault(lp);
+        fundUSDC(lp, 10_000e6);
+        vm.startPrank(lp);
+        IERC20(Addresses.USDC).approve(address(metaVifi), type(uint256).max);
+        metaVifi.putFloat(1_000e6);
+        vm.stopPrank();
+    }
+
+    function test_bufferFloor_isOnePercentOfNav() public view {
+        assertEq(metaVifi.navL(), 1_000e6, "an empty registry makes NAV the float exactly");
+        assertEq(lens.bufferFloor(), 10e6, "and the floor is 1% of it");
+        assertEq(metaVifi.deployableFloat(), 990e6, "so a deployment may take everything above it");
+    }
+
+    /// @dev IT TRACKS NAV RATHER THAN THE FLOAT. A float-keyed floor would be indistinguishable
+    /// here while an empty registry makes the two equal, which is why the fixtures that matter
+    /// for this distinction are the ones with currencies in them.
+    function test_bufferFloor_movesWithNav() public {
+        vm.prank(lp);
+        metaVifi.putFloat(4_000e6);
+
+        assertEq(metaVifi.navL(), 5_000e6, "NAV grew with the deposit");
+        assertEq(lens.bufferFloor(), 50e6, "and the floor grew with NAV");
+        assertEq(metaVifi.deployableFloat(), 4_950e6, "deployable is NAV less the floor");
+    }
+
+    /// @dev A float under its own floor is ORDINARY, not an error: `drawFloat` is supposed to be
+    /// able to empty the float, so "nothing may deploy right now" has to be an answer rather than
+    /// a revert. This is the assertion a bare subtraction would fail by panicking.
+    function test_deployableFloat_saturatesUnderTheFloorRatherThanReverting() public {
+        vm.prank(lp);
+        metaVifi.reserveFloat(995e6);
+
+        assertEq(lens.unreservedFloat(), 5e6, "less is free than the floor requires");
+        assertGt(lens.bufferFloor(), lens.unreservedFloat(), "the floor is genuinely above it");
+        assertEq(metaVifi.deployableFloat(), 0, "so nothing is deployable, and nothing reverts");
+    }
+
+    /// @dev THE DIRECTION THAT MATTERS. The floor exists to keep the redemption promise
+    /// deliverable; if it bound `maxDraw()` it would use the guarantee to block the thing it
+    /// guarantees. A redeemer takes the whole float, floor included.
+    function test_bufferFloor_doesNotBindTheRedemptionPath() public {
+        assertEq(metaVifi.maxDraw(), 1_000e6, "the vault's ceiling is the whole float, floor included");
+
+        vm.prank(lp);
+        metaVifi.drawFloat(1_000e6);
+
+        assertEq(metaVifi.aU(), 0, "and the redemption path can empty it");
+        assertEq(metaVifi.deployableFloat(), 0, "leaving nothing deployable, which is the point");
+    }
+
+    /// @dev Fees and friction are not deployments. Bricking a swap's friction booking because the
+    /// float sat near its floor would be a liveness bug bought for nothing, so both bound on
+    /// `unreservedFloat()` and reach past the floor by design.
+    function test_bufferFloor_doesNotBindFeesOrFriction() public {
+        vm.prank(lp);
+        metaVifi.accrueManagerFee(995e6);
+
+        assertEq(metaVifi.tU(), 995e6, "the fee was booked through the floor");
+        assertEq(metaVifi.aU(), 5e6, "and the float is now under it");
+    }
+
+    /// @dev The guarantee stated as the property rather than as a number: whatever is reserved, a
+    /// deployment never leaves the unreserved float below the floor. The `> 0` guard is the
+    /// saturating case above, where the floor is unreachable and deployable is correctly zero.
+    function testFuzz_deployableFloat_neverLeavesLessThanTheFloor(uint256 ceiling) public {
+        ceiling = bound(ceiling, 0, 2_000e6);
+        vm.prank(lp);
+        metaVifi.reserveFloat(ceiling);
+
+        uint256 deployable = metaVifi.deployableFloat();
+        if (deployable > 0) {
+            assertGe(lens.unreservedFloat() - deployable, lens.bufferFloor(), "the floor survives any deployment");
+        }
+        assertLe(deployable, lens.unreservedFloat(), "and deployable never exceeds what is free");
     }
 }

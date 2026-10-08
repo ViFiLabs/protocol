@@ -119,7 +119,7 @@ contract ImpairmentTest is ForkFixture {
         super.setUp();
         rateSource = _gateFor("NGN");
         meta = _deployGovernedHarness(RR_MAX);
-        meta.setFloatStrategy(lp);
+        meta.setVault(lp);
         adapter = new ERC4626Adapter(address(meta), Addresses.USDC, MAX_GAIN_BPS, Addresses.MORPHO_PRIME_USDC);
         meta.setAdapter(address(adapter));
         factory = _deployFactory(meta);
@@ -641,6 +641,31 @@ contract ImpairmentTest is ForkFixture {
         assertEq(now_.beta, was.beta, "B_U untouched");
         assertEq(navBefore - meta.navL(), was.float + fromHub, "navL fell by the whole absorption");
         _assertBackingCoversBuckets(ids, "after the hub stage");
+    }
+
+    /// @dev #204 review, finding 2. A fulfilled epoch's reservation is owed to shares that have
+    /// already burned, so stage 1 takes only the UNRESERVED float and the loss walks on to the hub
+    /// with the reservation whole. Ruled 2026-10-06: the reserved slice ranks as the Vault's LAST
+    /// stage, past the forced realization and ahead of Beta -- which this build reaches only as
+    /// `maxDraw`'s custody clamp, since stages 4 and 5 are #184's.
+    function test_markYield_stageOneSparesTheReservedFloat() public {
+        (bytes32 a, bytes32 b) = _fixtureWithEveryStageFunded();
+        bytes32[] memory ids = _ids(a, b);
+        Claim memory was = _claim(ids);
+        uint256 held = was.float / 2;
+        vm.prank(lp);
+        assertEq(meta.reserveFloat(held), held, "fixture: half the float is reserved");
+
+        uint256 fromHub = was.hub / 2;
+        _impairByResidual((was.float - held) + fromHub);
+        keeper.markYield();
+
+        Claim memory now_ = _claim(ids);
+        assertEq(meta.aResU(), held, "the reservation is untouched");
+        assertEq(now_.float, held, "stage 1 took only the unreserved float");
+        assertEq(now_.hub, was.hub - fromHub, "and the hub took the rest");
+        assertGe(meta.aU(), meta.aResU(), "the reservation never exceeds the float");
+        _assertBackingCoversBuckets(ids, "after a loss past the unreserved float");
     }
 
     /// @dev Stage 3, and THE MUTATION TEST'S TARGET. Swap `Q_U` and `C_U` in `markYield`'s stage

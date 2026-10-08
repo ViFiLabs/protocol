@@ -12,7 +12,7 @@ import {MetaVifi} from "src/MetaVifi.sol";
 import {PoolIdLibrary} from "v4-core/src/types/PoolId.sol";
 import {StateLibrary} from "v4-core/src/libraries/StateLibrary.sol";
 import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
-import {MetaVifiFloatStrategy} from "src/vault/MetaVifiFloatStrategy.sol";
+import {VifiUSDC} from "src/vault/VifiUSDC.sol";
 import {ssAMMHook, SSAMM_MINIMUM_LIQUIDITY} from "src/hooks/ssAMMHook.sol";
 import {VARQHook} from "src/hooks/VARQHook.sol";
 import {ViFiFactory} from "src/ViFiFactory.sol";
@@ -27,11 +27,6 @@ import {DataTypes} from "src/utils/DataTypes.sol";
 interface IERC20Meta {
     function symbol() external view returns (string memory);
     function decimals() external view returns (uint8);
-}
-
-interface ISingleton {
-    function apiVersion() external view returns (string memory);
-    function FACTORY() external view returns (address);
 }
 
 /// @notice The Base Sepolia rows, against the live chain. `Addresses.t.sol` is the mainnet
@@ -56,18 +51,11 @@ contract SepoliaAddressesTest is Test {
         assertEq(IERC20Meta(Addresses.USDC_BASE_SEPOLIA).decimals(), 6, "usdc dp");
 
         assertGt(Addresses.POOL_MANAGER_BASE_SEPOLIA.code.length, 0, "poolmanager code");
-
-        assertTrue(_eq(ISingleton(Addresses.YEARN_TOKENIZED_STRATEGY).apiVersion(), "3.0.4"), "singleton apiVersion");
-        assertEq(
-            ISingleton(Addresses.YEARN_TOKENIZED_STRATEGY).FACTORY(),
-            Addresses.YEARN_FACTORY,
-            "singleton and factory are one Yearn deployment"
-        );
     }
 }
 
 /// @notice The testnet deployment end to end on a Base Sepolia fork: the real rented
-/// infrastructure (v4 PoolManager, Yearn's v3.0.4 singleton) with mocks
+/// infrastructure (the v4 PoolManager) with mocks
 /// for the escrow asset, the NGN/USD feed, the fiat leg and the AYC vault.
 /// @dev Every construction goes through `script/helpers/Deploy.sol`, the same library the
 /// scripts call, so this is the rehearsal for `00_SepoliaMocks` through `03_CreateCurrency`
@@ -115,7 +103,7 @@ contract SepoliaDeploymentTest is Test {
     MetaVifi internal meta;
     VifiKeeper internal keeper;
     ViFiFactory internal factory;
-    MetaVifiFloatStrategy internal strategy;
+    VifiUSDC internal vifiUsdc;
     ERC4626Adapter internal adapter;
     OracleGate internal rateSource;
     MockUSDC internal usdc;
@@ -138,7 +126,6 @@ contract SepoliaDeploymentTest is Test {
         // 1. Genesis, through the Deploy library the script uses. The escrow asset is the mock
         //    from `00_SepoliaMocks`, which is what makes the mainnet-sized provision possible.
         Deploy.checkRentedInfra();
-        Deploy.checkYearnSingleton();
         usdc = new MockUSDC();
         // Governance first, as `DeployVifi` does: the core takes its address as an immutable.
         // This test contract holds every role, so the wiring below needs no pranks -- the role
@@ -179,14 +166,16 @@ contract SepoliaDeploymentTest is Test {
         Deploy.bindFactory(meta, factory);
         keeper = Deploy.keeper(meta, factory);
         Deploy.bindKeeper(governance, meta, keeper);
-        strategy = Deploy.floatStrategy(meta);
-        Deploy.bindFloatStrategy(meta, strategy);
+        vifiUsdc = Deploy.vault(meta, governance, 7 days, 14 days);
+        Deploy.bindVault(meta, vifiUsdc);
+        Deploy.bindVaultGovernance(governance, vifiUsdc);
 
-        // 2. The float, funded the way an LP funds it, through the real Yearn singleton.
+        // 2. The float, funded the way an LP funds it: a deposit into vifiUSDC settles
+        //    straight into the core's A_U.
         usdc.mint(lp, FLOAT);
         vm.startPrank(lp);
-        IERC20(address(usdc)).approve(address(strategy), FLOAT);
-        IERC4626(address(strategy)).deposit(FLOAT, lp);
+        IERC20(address(usdc)).approve(address(vifiUsdc), FLOAT);
+        vifiUsdc.deposit(FLOAT, lp);
         vm.stopPrank();
 
         // 3. The fiat and vault mocks, and the AYC venue over the vault one.
@@ -327,14 +316,27 @@ contract SepoliaDeploymentTest is Test {
         // 4. Deploy the rest of the idle balance, so a withdrawal MUST come out of the venue.
         meta.deployIdle(IERC20(address(usdc)).balanceOf(address(meta)));
 
-        // 5. The LP exits through the strategy; the core sources the dollars from the venue.
+        // 5. The LP exits, and the exit is ASYNCHRONOUS now: request, wait out the cooldown,
+        // fulfil, then claim. The rented strategy's synchronous `withdraw` is what vifiUSDC
+        // deliberately replaced, so there is no one-call form of this leg to assert any more.
         uint256 lpBefore = IERC20(address(usdc)).balanceOf(lp);
-        uint256 vaultBefore = IERC20(address(usdc)).balanceOf(address(vault));
+        uint256 venueBefore = IERC20(address(usdc)).balanceOf(address(vault));
+
+        uint256 exiting = vifiUsdc.convertToShares(WITHDRAW);
         vm.prank(lp);
-        IERC4626(address(strategy)).withdraw(WITHDRAW, lp, lp);
-        assertEq(IERC20(address(usdc)).balanceOf(lp) - lpBefore, WITHDRAW, "the LP was paid in full");
-        assertEq(vaultBefore - IERC20(address(usdc)).balanceOf(address(vault)), WITHDRAW, "and the venue paid it");
-        assertEq(adapter.principal(), FLOAT - WITHDRAW, "the basis followed the withdrawal down");
+        vifiUsdc.requestRedeem(exiting, lp, lp);
+
+        (, uint64 eligible,,,,) = vifiUsdc.epochAt(vifiUsdc.settlementEpochIndex());
+        vm.warp(eligible);
+        vifiUsdc.fulfillEpoch();
+
+        uint256 claimable = vifiUsdc.maxRedeem(lp);
+        vm.prank(lp);
+        uint256 paid = vifiUsdc.redeem(claimable, lp, lp);
+
+        assertEq(IERC20(address(usdc)).balanceOf(lp) - lpBefore, paid, "the LP was paid what it claimed");
+        assertApproxEqAbs(paid, WITHDRAW, 1, "and that is the amount it asked to exit");
+        assertEq(venueBefore - IERC20(address(usdc)).balanceOf(address(vault)), paid, "the venue paid it");
     }
 
     /// @dev C_U = S_U - S_R, USDC 6 dp. The core no longer exposes `cU(id)`; the read layer owns

@@ -56,7 +56,7 @@ one more table.
    broadcasting (`"script broadcaster is not owner"`).
 3. **The signer must be the configured Admin, `[governance].admin`.** The core records no
    deployer: every gated door asks `VifiGovernance`, which step 1 deploys. Step 1's calls after
-   that (`bindMetaVifi`, `bindKeeper`, `setFactory`, `setKeeper`, `setFloatStrategy`) are all
+   that (`bindMetaVifi`, `bindKeeper`, `setFactory`, `setKeeper`, `setVault`) are all
    the Admin's and all once-only, and it refuses any other signer before broadcasting
    (`"script broadcaster is not governance admin"`).
 
@@ -108,8 +108,8 @@ Deploys, in one broadcast: the six external libraries that carry part of `MetaVi
 (`AirlockLib`, `WaterfallLib`, `OtcLib`, `TerminationLib`, `GuarantorLib`, `VARQLib`), `VifiGovernance` (the role table),
 `MetaVifi` (the singleton core), the vpAMM door (`vpAMMHook`, D108, mined with the core's own
 address), `ViFiFactory` bound to it, `VifiKeeper` (D104, the sole non-swap lock opener, bound to
-the core by the one-shot `setKeeper`, D112), and `MetaVifiFloatStrategy`, which is the `vifiUSDC` an LP deposits into, bound
-to the core.
+the core by the one-shot `setKeeper`, D112), and `VifiUSDC`, the ERC-7540 share ledger an LP deposits
+into, bound to the core.
 
 `VifiGovernance` comes first because the core takes its address as a constructor immutable and
 cannot be re-pointed. Its constructor seats the deploy key in all five roles, so `bindMetaVifi`
@@ -130,10 +130,9 @@ appears anywhere. A redeploy reuses the same addresses. Pinning a wrong address 
 is refused by `Deploy.checkLibraryLinks`.
 
 Guards, all before the first transaction (the signer is covered in Prerequisites): the escrow
-asset resolves and holds code; the network's PoolManager holds code; Yearn's TokenizedStrategy
-singleton holds code; the six libraries are
+asset resolves and holds code; the network's PoolManager holds code; the six libraries are
 linked. Reads `[owner].address`, `[governance]`, `[governance.delays]`, `[governance.windows]`,
-`[governance.caps]`, `[core].rr_max` and `[fees].max_gamma`.
+`[governance.caps]`, `[core].rr_max`, `[fees].max_gamma`, `[vault_fees]` and `[vault_epochs]`.
 
 ## Step 2, fund the float
 
@@ -378,7 +377,7 @@ is exact and the input is rounded up, at most a few raw units over the least (D1
 |---|---|---|
 | USDC | Circle USDC | `MockUSDC` from step 0, so the float holds 100,000 |
 | Uniswap v4 PoolManager | rented | rented |
-| Yearn vault factory, TokenizedStrategy singleton | rented | rented, same addresses |
+| (none) | — | vifiUSDC is first-party; the LP vault is no longer rented |
 | Deterministic-deployment proxy (CREATE2) | canonical | canonical, same address |
 | cNGN, the rwaFiat leg | the real token | `MockFiat` |
 | AYC venue | Morpho Steakhouse Prime USDC | `MockERC4626` over the mock USDC |

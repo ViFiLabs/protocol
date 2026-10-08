@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
-"""Differential reference for the registry-wide NAV read (src/lib/WaterfallLib.sol::navL,
-its body `_marks`).
+"""Differential reference for the registry-wide NAV read (WaterfallLib.navWad,
+floored by MetaVifi.navL).
 
 Mirrors the exact integer arithmetic of both: `_marks`'s two WAD marks (what one currency's
 vpAMM position is worth, and what its parked books are worth, both over the single
-denominator `D = P_R + rho`) and `navL`'s registry loop that sums them plus the float, the
-fee buckets and the headroom.
+denominator `D = P_R + rho`) and the registry sum of the float, fee buckets and headroom.
+The sum stays in WAD until the final conversion to raw USDC units.
 
 The vpAMM position maths are the SAME closed-form `SqrtPriceMath` formulas
 `termination_terminate.py` already verified against real on-chain data (this file
@@ -74,15 +74,15 @@ def _marks(sqrt_lower, sqrt_upper, sqrt_price, liquidity, ft_is_currency0, ft_su
 
 
 def nav_l(a_u, currencies):
-    total = a_u
+    total = a_u * USDC_TO_WAD
     for c in currencies:
         (sqrt_lower, sqrt_upper, sqrt_price, liquidity, ft_is_currency0, ft_supply, rt_supply, z_f, z_r, s_u, h_u, q_u) = c
         position, parked = _marks(
             sqrt_lower, sqrt_upper, sqrt_price, liquidity, ft_is_currency0, ft_supply, rt_supply, z_f, z_r
         )
         headroom = s_u - (rt_supply // USDC_TO_WAD)
-        total += q_u + h_u + headroom + (position + parked) // USDC_TO_WAD
-    return total
+        total += (q_u + h_u + headroom) * USDC_TO_WAD + position + parked
+    return total // USDC_TO_WAD
 
 
 def main():

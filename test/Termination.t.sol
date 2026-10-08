@@ -213,7 +213,12 @@ contract TerminationTest is ForkFixture {
     /// float (`MetaVifi._bookFriction`) and reverts `FrictionExceedsFloat` at `A_U = 0`; and
     /// `A_U` is the first stage of the Vault claim, so a guard tested against an empty float
     /// could not tell "the claim was exceeded" from "there was no claim".
-    uint256 internal constant PAD = 1_000e6;
+    /// @dev THE PAD ALSO HAS TO CLEAR THE BUFFER FLOOR. `deployableFloat()` holds back
+    /// `navL() / 100`, and at genesis `navL()` is `PROVISION + PAD`, so a pad under
+    /// `PROVISION / 99` leaves the genesis short of its own provision by a hair and it reverts
+    /// `DrawExceedsMax`. `PROVISION / 50` is twice the floor: comfortably clear, still small
+    /// enough that `A_U` after genesis stays a rounding-scale number rather than a second float.
+    uint256 internal constant PAD = PROVISION / 50;
 
     /// @dev Canon's `zeta`. `HALF` is `Impairment.t.sol`'s and every other suite's, and the
     /// genesis this suite is built on -- a real currency carries a buffer, so the purse the
@@ -255,7 +260,7 @@ contract TerminationTest is ForkFixture {
         super.setUp();
         rateSource = _gateFor("NGN");
         meta = _deployGovernedHarness(RR_MAX);
-        meta.setFloatStrategy(lp);
+        meta.setVault(lp);
         adapter = new ERC4626Adapter(address(meta), Addresses.USDC, MAX_GAIN_BPS, Addresses.MORPHO_PRIME_USDC);
         meta.setAdapter(address(adapter));
         factory = _deployFactory(meta);
@@ -861,12 +866,12 @@ contract TerminationTest is ForkFixture {
     /// anything were left unbooked, the next mark would find it.
     function test_realizeForLoss_leavesTheBooksSquareAfterAForcedClose() public {
         bytes32 id = _atTheDoor();
-        assertEq(_mU(id) - _valueAum(), 99935368421, "the gap the fixture opens");
+        assertEq(_mU(id) - _valueAum(), 100935368421, "the gap the fixture opens");
 
         keeper.realizeForLoss();
 
         assertTrue(meta.currency(id).terminated, "the raise closed what it could not cover");
-        assertEq(_mU(id) - _valueAum(), 1, "one call takes the gap from 99,935.37 to a single raw unit");
+        assertEq(_mU(id) - _valueAum(), 1, "one call takes the gap from 100,935.37 to a single raw unit");
         assertEq(meta.aU(), 552631580, "the float absorbed the rest, junior-first");
         assertEq(meta.navL(), 1052631579, "and the vault's share price fell to what the junior claim is worth");
         assertEq(meta.maxDraw(), 552631579, "the custody bound withholds the unbooked unit");
@@ -1571,9 +1576,9 @@ contract TerminationTest is ForkFixture {
     /// @dev #187, END TO END: a currency collected all the way down still answers `navL()`. This is
     /// the NORMAL terminal state of a fully-claimed VFE, not an edge case, and before the guard in
     /// `_marks` it took the whole registry down -- `pR` divides by `S_R`, OZ's `mulDiv` panics on a
-    /// zero denominator, and `navL()` enumerates every currency with no skip. `navL()` is what
-    /// `MetaVifiFloatStrategy._harvestAndReport` returns, so the panic would have been the vifiUSDC
-    /// strategy's reported share price, permanently, for every currency at once.
+    /// zero denominator, and `navL()` enumerates every currency with no skip. `navL()` is the sum
+    /// vifiUSDC prices every share against, so the panic would have been vifiUSDC's share price,
+    /// permanently, for every currency at once.
     /// @dev THE EMPTIED ENTRY CONTRIBUTES ITS SURFACED HEADROOM AND NOTHING ELSE. Each claim turns
     /// `V_R` of the R it cancelled into fresh headroom, so what stands at the end is the Vault's own
     /// residual in dollars -- real equity, which is why the entry is skipped in the MARKS and not
@@ -2532,6 +2537,12 @@ contract TerminationTest is ForkFixture {
         (bytes32 dead, bytes32 live) = _terminatedAndOneLive();
         assertTrue(meta.currency(dead).terminated, "not vacuous: there really is a closed entry present");
         assertFalse(meta.currency(live).terminated, "and the sibling really is live");
+        vm.expectRevert(abi.encodeWithSelector(MetaVifi.DrawExceedsMax.selector, 1e6, 0));
+        meta.pushToHub(live, 1e6);
+        // The fixture leaves an unbooked venue loss. Restore its backing before testing
+        // the live entry's operations; a closed sibling must not stop those operations.
+        _repriceVenue(meta.aycMarked(address(adapter)));
+        assertGe(meta.deployableFloat(), 1e6);
         uint256 hubBefore = meta.currency(live).hU;
         uint256 purseBefore = _cU(meta, live);
 

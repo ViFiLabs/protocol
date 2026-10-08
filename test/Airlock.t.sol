@@ -4,6 +4,7 @@ pragma solidity 0.8.30;
 import {ForkFixture} from "./ForkFixture.sol";
 import {Addresses} from "src/utils/Addresses.sol";
 import {MetaVifi} from "src/MetaVifi.sol";
+import {ViFiLens} from "src/ViFiLens.sol";
 import {ViFiFactory} from "src/ViFiFactory.sol";
 import {ssAMMHook} from "src/hooks/ssAMMHook.sol";
 import {GenesisMath} from "src/math/GenesisMath.sol";
@@ -32,6 +33,7 @@ import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 /// pre-split build.
 contract AirlockTest is ForkFixture {
     MetaVifi internal meta;
+    ViFiLens internal lens;
     ViFiFactory internal factory;
     ssAMMHook internal hook;
     address internal rateSource;
@@ -72,9 +74,10 @@ contract AirlockTest is ForkFixture {
         super.setUp();
         rateSource = _gateFor("NGN");
         meta = _deployGovernedCore(RR_MAX);
+        lens = new ViFiLens(meta);
         // `lp` stands in for the Task-9 float strategy, as `Genesis.t.sol` binds it: the
         // defect is reproduced through `drawFloat`, which is gated on the bound strategy.
-        meta.setFloatStrategy(lp);
+        meta.setVault(lp);
         factory = _deployFactory(meta);
         meta.setFactory(address(factory));
         _deployKeeper(meta, factory);
@@ -291,13 +294,18 @@ contract AirlockTest is ForkFixture {
     /// @dev The whole provision has to fit in the float now, not merely its `(1-zeta)`
     /// share, and the refusal names the full commitment rather than the mint leg. Before the
     /// split a 200,000 provision against a 200,000 float drew 100,000 and left the other
-    /// 100,000 uncommitted-looking; it is a 200,000 claim on a 200,000 float now, which
-    /// clears exactly, and 200,001 does not.
+    /// 100,000 uncommitted-looking; it is a 200,000 claim now.
+    /// @dev AND THE CEILING IT CLEARS AGAINST IS `deployableFloat()`, NOT THE FLOAT. Canon's
+    /// OQ-4 buffer floor holds back `navL() / 100`, so the 200,000 that used to clear exactly
+    /// no longer does -- the ceiling is read off the contract rather than restated here,
+    /// because the number it names is the assertion.
     function test_registerCurrency_refusesAProvisionTheFloatCannotFullyCommit() public {
         _fillFloat(GENESIS_FLOAT);
         ssAMMHook h = _deployHookFor(SSAMM_A);
         address bigGate = _gateFor("BIG");
-        vm.expectRevert(abi.encodeWithSelector(MetaVifi.DrawExceedsMax.selector, GENESIS_FLOAT + 2, GENESIS_FLOAT));
+        uint256 ceiling = meta.deployableFloat();
+        assertLt(ceiling, GENESIS_FLOAT, "the floor is what makes this ceiling lower than the float");
+        vm.expectRevert(abi.encodeWithSelector(MetaVifi.DrawExceedsMax.selector, GENESIS_FLOAT + 2, ceiling));
         keeper.createCurrency(
             ViFiFactory.CurrencyParams({
                 currencyName: "BIG",
@@ -378,9 +386,78 @@ contract AirlockTest is ForkFixture {
     /// error rather than by an underflow.
     function test_pushToHub_refusesMoreThanTheFloat() public {
         bytes32 id = _genesis();
-        uint256 max = meta.maxDraw();
+        // `deployableFloat()` AND NOT `maxDraw()`. The two agree only while nothing is reserved,
+        // so asserting against `maxDraw()` here would pass for the wrong reason and stop being
+        // true the moment a redemption was funded.
+        uint256 max = meta.deployableFloat();
         vm.expectRevert(abi.encodeWithSelector(MetaVifi.DrawExceedsMax.selector, max + 1, max));
         meta.pushToHub(id, max + 1);
+    }
+
+    /// @dev THE RESERVATION BITING, on the passage it exists to stop. This is the assertion a
+    /// uniform bound would fail: the airlock's own precondition is a net-inflow DIRECTION
+    /// condition that knows nothing about the redemption queue, so without the narrower ceiling
+    /// it would move dollars `vifiUSDC` has already published as claimable and leave a redeemer's
+    /// `drawFloat` reverting.
+    function test_pushToHub_cannotMoveFloatCommittedToRedemptions() public {
+        bytes32 id = _genesis();
+        uint256 free = meta.deployableFloat();
+        require(free > 2, "fixture left no float to reserve");
+
+        uint256 reserved = free / 2;
+        vm.prank(lp);
+        meta.reserveFloat(reserved);
+
+        assertEq(meta.deployableFloat(), free - reserved, "the reservation narrowed the ceiling");
+
+        // The amount that WAS pushable a moment ago is now refused, and the float has not moved.
+        vm.expectRevert(abi.encodeWithSelector(MetaVifi.DrawExceedsMax.selector, free, free - reserved));
+        meta.pushToHub(id, free);
+    }
+
+    /// @dev CANON'S OQ-4 FLOOR ON THE AIRLOCK, the other thing `deployableFloat()` holds back.
+    /// The reservation above guards cash already owed to a burned share; this guards cash owed to
+    /// nobody yet and deliberately kept that way, so that the next epoch's obligation has
+    /// something to be met from. Both narrow the same ceiling and both bind independently.
+    function test_pushToHub_cannotWalkTheFloatUnderTheBufferFloor() public {
+        bytes32 id = _genesis();
+        uint256 free = lens.unreservedFloat();
+        uint256 floor_ = lens.bufferFloor();
+
+        assertGt(floor_, 0, "a registered currency gives the floor a NAV to be one percent of");
+        assertEq(meta.deployableFloat(), free - floor_, "and the floor is what narrows the ceiling");
+
+        vm.expectRevert(abi.encodeWithSelector(MetaVifi.DrawExceedsMax.selector, free, free - floor_));
+        meta.pushToHub(id, free);
+
+        // The largest LEGAL push leaves exactly the floor standing, which is the other half of
+        // the claim: the floor bounds the airlock without blocking it.
+        meta.pushToHub(id, free - floor_);
+        assertEq(meta.deployableFloat(), 0, "everything above the floor moved");
+        assertEq(meta.aU(), floor_, "and the floor itself is still in the float");
+    }
+
+    /// @dev THE GAP THIS CLOSES, STATED AS THE PROPERTY THAT USED TO FAIL. Before the floor
+    /// landed a genesis could draw `A_U` to zero -- `assertEq(meta.aU(), 0)` held -- which left
+    /// the vault publishing a redemption promise against a float any deployment was free to
+    /// empty. `A_U` is the whole of Tier-0 and the first stage of the Vault claim, so an empty
+    /// one is not a tidy edge case; it is the promise being undeliverable by construction.
+    /// @dev THE REFUSAL SIDE IS `test_registerCurrency_refusesAProvisionTheFloatCannotFullyCommit`
+    /// above. This is the other half: the largest genesis that IS allowed stops exactly at the
+    /// floor rather than one unit short of it or one past, so the floor is a boundary and not a
+    /// margin someone picked.
+    function test_genesis_stopsExactlyAtTheBufferFloor() public {
+        _fillFloat(GENESIS_FLOAT);
+        uint256 floor_ = lens.bufferFloor();
+        uint256 ceiling = meta.deployableFloat();
+        assertEq(ceiling, GENESIS_FLOAT - floor_, "an empty registry makes NAV the float exactly");
+
+        // `committed` rounds up to `provision + 2` on this fixture (see the refusal test), so the
+        // largest provision that clears is the ceiling less that rounding.
+        _createCurrency("vNGN", ceiling - 2);
+
+        assertGt(meta.aU(), 0, "the float is not empty, which is the whole point");
+        assertApproxEqAbs(meta.aU(), floor_, 2, "and what is left is the floor, not an arbitrary remainder");
     }
 
     /// @dev The pull is bounded by THIS currency's hub and nothing else — not by the float,

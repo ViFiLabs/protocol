@@ -78,7 +78,7 @@ contract AycTest is ForkFixture {
         rateSource = _gateFor("NGN");
         meta = _deployCore();
         // `lp` stands in for the Task-9 float strategy, as `Genesis.t.sol` binds it.
-        meta.setFloatStrategy(lp);
+        meta.setVault(lp);
         adapter = new SusdsAdapter(address(meta), MAX_GAIN_BPS, MAX_PREMIUM_BPS);
         meta.setAdapter(address(adapter));
         factory = _deployFactory(meta);
@@ -339,6 +339,52 @@ contract AycTest is ForkFixture {
         assertEq(charged, 1, "the measured friction: 1 raw USDC unit, charged to the float");
         assertEq(charged, lost, "the float is debited exactly what the backing lost, no more and no less");
         _assertBackingCoversBuckets(_ids(id), "after deployIdle");
+    }
+
+    function test_deployIdle_frictionCanUseTheLastUnreservedUnit() public {
+        bytes32 id = _createNgn();
+        uint256 reserved = meta.aU() - 1;
+        vm.prank(lp);
+        assertEq(meta.reserveFloat(reserved), reserved);
+        uint256 backingBefore = _idle() + meta.aycValue();
+
+        meta.deployIdle(25_000e6);
+
+        assertEq(backingBefore - (_idle() + meta.aycValue()), 1, "the venue cost one raw USDC unit");
+        assertEq(meta.aU(), reserved, "the last free unit paid the cost");
+        assertEq(meta.aResU(), reserved, "the nominal reserve did not change");
+        assertEq(meta.maxDraw(), reserved, "every reservation is still backed");
+        _assertBackingCoversBuckets(_ids(id), "after friction uses the last free unit");
+    }
+
+    function test_deployIdle_frictionCannotUseReservedFloat() public {
+        _createNgn();
+        uint256 reserved = meta.aU();
+        vm.prank(lp);
+        assertEq(meta.reserveFloat(reserved), reserved);
+        uint256 idleBefore = _idle();
+
+        vm.expectRevert(abi.encodeWithSelector(MetaVifi.FrictionExceedsFloat.selector, 1, 0));
+        meta.deployIdle(25_000e6);
+
+        assertEq(meta.aU(), reserved);
+        assertEq(meta.aResU(), reserved);
+        assertEq(_idle(), idleBefore, "the refused deployment moved no USDC");
+        assertEq(meta.aycValue(), 0);
+    }
+
+    function test_deployIdle_frictionDoesNotReadCurrencyTokens() public {
+        bytes32 id = _createNgn();
+        address rt = address(meta.currency(id).rt);
+        uint256 floatBefore = meta.aU();
+
+        vm.record();
+        meta.deployIdle(25_000e6);
+        (bytes32[] memory reads, bytes32[] memory writes) = vm.accesses(rt);
+
+        assertEq(floatBefore - meta.aU(), 1, "exercise nonzero venue friction");
+        assertEq(reads.length, 0, "friction must not scan currency token storage");
+        assertEq(writes.length, 0);
     }
 
     /// @dev Once `A_U` is exhausted the only bucket left to absorb a shortfall is a

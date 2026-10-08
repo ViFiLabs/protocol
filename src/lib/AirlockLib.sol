@@ -250,11 +250,22 @@ library AirlockLib {
     /// @dev CANON'S FLOAT LEG `A_U -> H_U` (`core-maths.md:417`), the first of the three
     /// boundaries. The row, the `M_U`-neutrality, and why the gate is the Allocator's rather than
     /// the float strategy's are on `MetaVifi.pushToHub`, which is the door a caller meets; this is
-    /// the effect alone. `maxDraw()` is not called -- it returns `aU`, which is the argument.
+    /// the effect alone. The ceiling arrives ALREADY COMPUTED as `deployable`, which is
+    /// `MetaVifi.deployableFloat()`: the float less the reservation less the buffer floor. It is
+    /// passed rather than derived because `aU` cannot be a storage pointer and because the
+    /// policy belongs to the contract, not to a library that only applies it.
     /// @dev THE FLOAT IS RETURNED, NOT WRITTEN. See the file header: `aU` cannot be a storage
     /// pointer, so the caller writes back what this hands it.
-    function pushToHub(MetaVifi.Currency storage c, uint256 aU, uint256 amount) external returns (uint256 newAU) {
-        uint256 max = aU;
+    function pushToHub(MetaVifi.Currency storage c, uint256 aU, uint256 deployable, uint256 amount)
+        external
+        returns (uint256 newAU)
+    {
+        // THE DEPLOYABLE FLOAT, NOT THE FLOAT. This passage is the one both guards exist to stop:
+        // its own precondition is a net-inflow DIRECTION condition that knows nothing about the
+        // redemption queue or the redemption promise, so without this bound it would happily move
+        // dollars `vifiUSDC` has already published as claimable, or walk the float under the
+        // buffer floor that keeps the next epoch deliverable.
+        uint256 max = deployable;
         if (amount > max) revert MetaVifi.DrawExceedsMax(amount, max);
 
         newAU = aU - amount;

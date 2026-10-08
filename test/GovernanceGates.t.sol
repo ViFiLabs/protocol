@@ -5,6 +5,7 @@ import {ForkFixture} from "./ForkFixture.sol";
 import {Addresses} from "src/utils/Addresses.sol";
 import {MetaVifi} from "src/MetaVifi.sol";
 import {ViFiFactory} from "src/ViFiFactory.sol";
+import {VifiUSDC} from "src/vault/VifiUSDC.sol";
 import {VifiGovernance} from "src/VifiGovernance.sol";
 import {VifiKeeper} from "src/VifiKeeper.sol";
 import {IPoolManager} from "v4-core/src/interfaces/IPoolManager.sol";
@@ -21,6 +22,7 @@ import {IAccessManager} from "@openzeppelin/contracts/access/manager/IAccessMana
 contract GovernanceGatesTest is ForkFixture {
     MetaVifi internal metaVifi;
     ViFiFactory internal factory;
+    VifiUSDC internal vault;
 
     address internal admin = makeAddr("admin");
     address internal owner = makeAddr("owner");
@@ -50,6 +52,7 @@ contract GovernanceGatesTest is ForkFixture {
             _terminationParams()
         );
         factory = _deployFactory(metaVifi);
+        vault = new VifiUSDC(address(metaVifi), Addresses.USDC, address(governance), 7 days, 14 days);
 
         // The binders are the ADMIN's: structure, not appointment.
         keeper = new VifiKeeper(address(governance), IPoolManager(Addresses.POOL_MANAGER), metaVifi, factory);
@@ -58,6 +61,7 @@ contract GovernanceGatesTest is ForkFixture {
         governance.bindMetaVifi(address(metaVifi));
         governance.bindKeeper(address(keeper));
         metaVifi.setKeeper(address(keeper));
+        governance.bindVault(address(vault));
         vm.stopPrank();
     }
 
@@ -149,7 +153,7 @@ contract GovernanceGatesTest is ForkFixture {
     /// carries its governance arm's guard internally rather than in the role table.
     /// `expansion`/`contraction` are permissionless (D105): v4's lock and the callback's payment
     /// check are their guards. The float pair, `registerCurrency` and the ten keeper doors carry
-    /// POINTER gates (`onlyFloatStrategy`, `onlyFactory`, `onlyKeeper`), which are bindings rather
+    /// POINTER gates (`onlyVault`, `onlyFactory`, `onlyKeeper`), which are bindings rather
     /// than roles, so each must also be unmapped in the table (D112).
     function test_roleMatrix_everyStateChangingExternalIsClassified() public {
         string[] memory signatures = _stateChangingExternals();
@@ -242,6 +246,21 @@ contract GovernanceGatesTest is ForkFixture {
         }
     }
 
+    /// @dev #230, per canon's G-50 and D-I: the fees are the Owner's and the epoch timing the
+    /// Curator's. This is the Owner's only door in the protocol.
+    function test_roleMatrix_theVaultFeesAreTheOwnersAndItsTimingTheCurators() public view {
+        assertEq(
+            governance.getTargetFunctionRole(address(vault), VifiUSDC.setFees.selector),
+            governance.OWNER_ROLE(),
+            "setFees is the Owner's"
+        );
+        assertEq(
+            governance.getTargetFunctionRole(address(vault), VifiUSDC.setEpochTiming.selector),
+            governance.CURATOR_ROLE(),
+            "setEpochTiming is the Curator's"
+        );
+    }
+
     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
     /*                    The gate, exercised                     */
     /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
@@ -272,10 +291,8 @@ contract GovernanceGatesTest is ForkFixture {
     /// currencies against the float and binding the strategy is the power to move it.
     function test_gate_refusesTheCuratorAtAnAdminDoor() public {
         vm.prank(curator);
-        vm.expectRevert(
-            abi.encodeWithSelector(MetaVifi.NotAuthorized.selector, curator, MetaVifi.setFloatStrategy.selector)
-        );
-        metaVifi.setFloatStrategy(makeAddr("strategy"));
+        vm.expectRevert(abi.encodeWithSelector(MetaVifi.NotAuthorized.selector, curator, MetaVifi.setVault.selector));
+        metaVifi.setVault(makeAddr("strategy"));
     }
 
     /// @dev THE OWNER HAS NO DOOR ON THE CORE AT ALL. Its whole power is appointing and revoking
@@ -645,6 +662,23 @@ contract GovernanceGatesTest is ForkFixture {
         governance.bindMetaVifi(address(metaVifi));
     }
 
+    function test_bindVault_refusesASecondBind() public {
+        vm.prank(admin);
+        vm.expectRevert(VifiGovernance.AlreadyBound.selector);
+        governance.bindVault(address(vault));
+    }
+
+    /// @dev The Owner holds the vault's fee door but not the binder that writes it: binding is
+    /// structure, which is the Admin's.
+    function test_bindVault_refusesTheOwner() public {
+        uint64 adminRole = governance.ADMIN_ROLE();
+        vm.prank(owner);
+        vm.expectRevert(
+            abi.encodeWithSelector(IAccessManager.AccessManagerUnauthorizedAccount.selector, owner, adminRole)
+        );
+        governance.bindVault(address(vault));
+    }
+
     function test_bindKeeper_refusesASecondBind() public {
         vm.prank(admin);
         vm.expectRevert(VifiGovernance.AlreadyBound.selector);
@@ -739,7 +773,7 @@ contract GovernanceGatesTest is ForkFixture {
     /// of `VifiGovernance.bindMetaVifi`, deliberately -- see the matrix's docblock.
     function _gatedSelectors() internal pure returns (bytes4[12] memory) {
         return [
-            MetaVifi.setFloatStrategy.selector,
+            MetaVifi.setVault.selector,
             MetaVifi.setFactory.selector,
             MetaVifi.setKeeper.selector,
             MetaVifi.setAdapter.selector,
@@ -790,7 +824,9 @@ contract GovernanceGatesTest is ForkFixture {
             || selector == MetaVifi.declareTermination.selector || selector == MetaVifi.enforceTermination.selector
             || selector == MetaVifi.realizeForLoss.selector || selector == MetaVifi.markYield.selector
             || selector == MetaVifi.addLiquidity.selector || selector == MetaVifi.requestRemoveLiquidity.selector
-            || selector == MetaVifi.removeLiquidity.selector || selector == MetaVifi.claimBook.selector;
+            || selector == MetaVifi.removeLiquidity.selector || selector == MetaVifi.claimBook.selector
+            || selector == MetaVifi.accrueManagerFee.selector || selector == MetaVifi.reserveFloat.selector
+            || selector == MetaVifi.releaseFloat.selector;
     }
 
     function _isGated(bytes4 selector) internal pure returns (bool) {

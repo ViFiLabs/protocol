@@ -51,7 +51,7 @@ contract OtcTest is ForkFixture {
         rateSource = _gateFor("NGN");
         meta = _deployGovernedCore(RR_MAX);
         router = new TestSwapper(Addresses.POOL_MANAGER, address(meta));
-        meta.setFloatStrategy(lp);
+        meta.setVault(lp);
         factory = _deployFactory(meta);
         meta.setFactory(address(factory));
         _deployKeeper(meta, factory);
@@ -268,6 +268,7 @@ contract OtcTest is ForkFixture {
     /// fill, so it does not pay on Base at 30 bps. Pinned as a decision, not fixed here.
     function test_forward_feeFloorsToZeroBelowTheTruncationCliff() public {
         rateSource = _gateFor("NGNF"); // a fresh currency name needs its own bound gate
+        _fillFloat(GENESIS_FLOAT);
         bytes32 feeId = _createCurrency("NGNF", PROVISION, GAMMA_30BPS, ALPHA_BPS);
         meta.setOtcPremiumLimit(feeId, 1e21); // far above P_R at genesis, so the trigger always fires
 
