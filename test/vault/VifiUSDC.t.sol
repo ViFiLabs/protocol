@@ -425,4 +425,70 @@ contract VifiUSDCReviewTest is VifiUSDCFixture {
         _deposit(bob, 100e6);
         assertEq(vault.pendingManagerFees(), 0, "booked once the float can cover it");
     }
+
+    /*·································· mark before pricing ································*/
+
+    /// @dev 2026-10-08 audit finding 2/4: a deposit refuses while a loss is unbooked, as the strike
+    /// does, and the max views say so rather than inviting a call that reverts.
+    function test_deposit_refusesUnbookedLoss() public {
+        _deposit(alice, 100e6);
+        metaVifi.setUnbookedLoss(20e6);
+        assertEq(vault.maxDeposit(bob), 0, "maxDeposit is zero while a loss is unbooked");
+        assertEq(vault.maxMint(bob), 0, "maxMint is zero while a loss is unbooked");
+        vm.prank(bob);
+        vm.expectRevert(Errors.Vault__LossNotMarked.selector);
+        vault.deposit(10e6, bob);
+        vm.prank(bob);
+        vm.expectRevert(Errors.Vault__LossNotMarked.selector);
+        vault.mint(10e18, bob);
+        metaVifi.markLoss();
+        assertEq(vault.maxDeposit(bob), type(uint256).max, "open again once the loss is booked");
+        _deposit(bob, 10e6);
+    }
+
+    /// @dev Audit finding 19 (fizz SP-16): a deposit books the venue's unmarked gain before it
+    /// prices, so the depositor buys in at the post-gain price and cannot take a slice of yield
+    /// the existing holders earned.
+    function test_deposit_booksTheUnmarkedGainBeforePricing() public {
+        _deposit(alice, 100e6);
+        metaVifi.setUnmarkedGain(10e6);
+        uint256 preview = vault.previewDeposit(110e6);
+        uint256 shares = _deposit(bob, 110e6);
+        assertEq(metaVifi.marks(), 2, "each deposit ran the mark");
+        assertEq(metaVifi.unmarkedGain(), 0, "the gain is booked");
+        assertApproxEqRel(shares, 100e18, 1e9, "bob buys at 1.10, not 1.00");
+        assertEq(shares, preview, "the preview counted the gain");
+        assertApproxEqAbs(vault.convertToAssets(vault.balanceOf(alice)), 110e6, 1, "alice keeps her yield");
+    }
+
+    /// @dev Audit finding 14: the strike books the unmarked gain before it prices, so the batch is
+    /// paid its share of it rather than leaving it with the stayers.
+    function test_fulfillEpoch_booksTheUnmarkedGainBeforeTheStrike() public {
+        _deposit(alice, 100e6);
+        _request(alice, 50e18);
+        metaVifi.setUnmarkedGain(20e6);
+        _fulfilNext();
+        (,,, uint256 price, uint256 obligation,) = vault.epochAt(1);
+        assertApproxEqAbs(price, 1.2e18, 2e9, "struck on the marked NAV");
+        assertApproxEqAbs(obligation, 60e6, 1);
+    }
+
+    /// @dev ERC-4626: `previewDeposit` is no more than what `deposit` mints, and `previewMint` no
+    /// less than what `mint` charges, with a gain the call's own mark books in between.
+    function test_fuzz_previews_boundTheMarkedCall(uint256 gain, uint256 assets, uint256 shares) public {
+        _deposit(alice, 100e6);
+        gain = bound(gain, 0, 1_000e6);
+        assets = bound(assets, 1e6, 1_000_000e6);
+        shares = bound(shares, 1e18, 1_000_000e18);
+        metaVifi.setUnmarkedGain(gain);
+        uint256 snap = vm.snapshotState();
+        uint256 previewShares = vault.previewDeposit(assets);
+        _fund(bob, assets);
+        assertLe(previewShares, _deposit(bob, assets), "previewDeposit <= deposit");
+        vm.revertToState(snap);
+        uint256 previewAssets = vault.previewMint(shares);
+        _fund(bob, previewAssets);
+        vm.prank(bob);
+        assertGe(previewAssets, vault.mint(shares, bob), "previewMint >= mint");
+    }
 }
