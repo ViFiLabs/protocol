@@ -4,6 +4,7 @@ pragma solidity 0.8.30;
 import {ForkFixture} from "./ForkFixture.sol";
 import {Addresses} from "src/utils/Addresses.sol";
 import {MetaVifi} from "src/MetaVifi.sol";
+import {IMetaVifi} from "src/interfaces/IMetaVifi.sol";
 import {MetaVifiHarness} from "./MetaVifiHarness.sol";
 import {BackingBound} from "./BackingBound.sol";
 import {SusdsAdapter} from "src/ayc/SusdsAdapter.sol";
@@ -438,6 +439,64 @@ contract AycTest is ForkFixture {
         assertEq(_idle(), 0, "the core kept none of it back");
         assertApproxEqAbs(aycBefore - meta.aycValue(), draw, 1, "and the venue's position fell by it");
         _assertBackingCoversBuckets(_ids(id), "after a drawFloat that reached into the venue");
+    }
+
+    /// @dev #239: collecting the manager purse pays out of the venue when idle is short, in exact
+    /// dollars, the same way `drawFloat` does. This contract holds the Owner role here.
+    function test_collectManagerFee_paysOutOfTheVenueWhenIdleIsShort() public {
+        bytes32 id = _createNgn();
+        vm.prank(lp);
+        meta.accrueManagerFee(1_000e6);
+        meta.deployIdle(_idle());
+        uint256 aycBefore = meta.aycValue();
+        uint256 before = IERC20(Addresses.USDC).balanceOf(address(this));
+
+        meta.collectManagerFee(address(this), 1_000e6);
+
+        assertEq(IERC20(Addresses.USDC).balanceOf(address(this)) - before, 1_000e6, "the Owner was paid in full");
+        assertEq(meta.tU(), 0, "the purse is empty");
+        assertApproxEqAbs(aycBefore - meta.aycValue(), 1_000e6, 1, "and the venue's position fell by it");
+        _assertBackingCoversBuckets(_ids(id), "after a purse collection that reached into the venue");
+    }
+
+    /// @dev The venue's friction books against the float, as it does on every other payout: the
+    /// Vault directs the AYC and captures its return, so it bears its costs (core-maths E-9,
+    /// "junior by control and by reward"). The purse is paid in full and the event names the
+    /// friction. 2,500e6 is a measured 1-unit PSM3 rounding on this fixture.
+    function test_collectManagerFee_theFloatBearsTheVenueFriction() public {
+        bytes32 id = _createNgn();
+        vm.prank(lp);
+        meta.accrueManagerFee(2_500e6);
+        meta.deployIdle(_idle());
+        uint256 aUBefore = meta.aU();
+        uint256 mUBefore = _mU(_ids(id));
+        uint256 before = IERC20(Addresses.USDC).balanceOf(address(this));
+
+        vm.expectEmit(address(meta));
+        emit IMetaVifi.ManagerFeeCollected(address(this), 2_500e6, 1);
+        meta.collectManagerFee(address(this), 2_500e6);
+
+        assertEq(IERC20(Addresses.USDC).balanceOf(address(this)) - before, 2_500e6, "the Owner was paid in full");
+        assertEq(meta.tU(), 0, "the whole purse was collected in one call");
+        assertEq(aUBefore - meta.aU(), 1, "the float bore the venue's 1-unit friction");
+        assertEq(mUBefore - _mU(_ids(id)), 2_500e6 + 1, "M_U fell by the payout and the friction");
+        _assertBackingCoversBuckets(_ids(id), "after a purse collection that paid friction");
+    }
+
+    /// @dev THE LIVENESS EDGE THIS SHARES WITH EVERY PAYOUT. With the float wholly reserved for a
+    /// redeemer, a 1-unit friction has no unreserved float to book against, so the collection
+    /// refuses `FrictionExceedsFloat` rather than reaching into the reservation or down canon's
+    /// ladder. Pinned here so the fix lands against a test.
+    function test_collectManagerFee_refusesWhenNoUnreservedFloatCanAbsorbTheFriction() public {
+        _createNgn();
+        vm.prank(lp);
+        meta.accrueManagerFee(2_500e6);
+        meta.deployIdle(_idle());
+        vm.prank(lp);
+        meta.reserveFloat(type(uint256).max);
+
+        vm.expectRevert(abi.encodeWithSelector(MetaVifi.FrictionExceedsFloat.selector, 1, 0));
+        meta.collectManagerFee(address(this), 2_500e6);
     }
 
     /// @dev A draw the core can cover out of idle USDC must not touch the venue at all --
