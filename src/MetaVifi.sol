@@ -204,11 +204,11 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
     /// property anyway — "the locked `V_F(W_F)` protects users even under total wrapper failure"
     /// (`:848`) — which only a fixed rate gives: every holder is paid at the rate that stood at
     /// termination, whatever the collections before theirs did to the live one.
-    /// @dev NOTHING IN THIS POC READS IT YET, and that is deliberate rather than dead weight.
-    /// The functions that divide by it are the payout paths, which canon puts strictly after
-    /// stages 4 and 5 (`:429`) — building them at this door would let a claimant collect ahead
-    /// of a stage that is still owed the money. The rate has to be captured at termination
-    /// regardless, because nothing later can reconstruct it once the supplies drain.
+    /// @dev TWO THINGS READ IT, BOTH IN `TerminationLib`, AND BOTH DIVIDE BY IT. `terminate` sizes
+    /// the escrow it leaves standing as the user claim `ceil(W_F / lockedD)`, and `claimFiat` pays
+    /// each holder `d_F / lockedD`. Nothing else can: the touch cancels the parked R, so the live
+    /// `P_R` and `D` stop existing the instant this is written, and this field is the only rate
+    /// a closed currency has left.
     /// @dev `varqKey` IS APPENDED LAST (D107). It names the fee-0, liquidity-free USDC/FT pool
     /// whose `VARQHook` runs `expansion` or `contraction` on every swap, so a router can find
     /// hop one in the registry. No swap path in this contract reads it.
@@ -2405,16 +2405,13 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
     /// @notice Canon's SENIOR claim (D91, D94): burns `fiatAmount` of a terminated currency's vFiat
     /// and pays the holder out of that currency's escrow at the rate the touch locked. Returns the
     /// dollars paid, USDC 6 dp.
-    /// @dev THE BODY IS `TerminationLib.claimFiat`, DELEGATECALLED, and the burn rule and its whole
-    /// derivation are there with it -- why the claim cancels R as well as fiat, why at the frozen
-    /// `P_R` rather than at `lockedD`, and what each of those does to `navL`. This is the door.
-    /// @dev THE RATE IS `pR`'s QUANTITY, THE LIVE SUPPLY RATIO `S_F/S_R`: no swap can move it, and
-    /// the burn provably holds it constant, so a claim is priced in the same frame whatever order it
-    /// arrives in. The other spelling of the same number, `lockedD - rho(id)`, is equal at the touch
-    /// and needs a live `slot0` read -- the surface #178 exists for -- so this path does not take it.
-    /// The library reads that ratio off the entry it already holds rather than calling `pR(id)` back
-    /// through this contract, which is the same arithmetic without a second lookup on a core that is
-    /// 800 bytes from EIP-170.
+    /// @dev THE BODY IS `TerminationLib.claimFiat`, DELEGATECALLED, and the payout rule and its
+    /// rounding argument are there with it. This is the door.
+    /// @dev IT SETTLES A LIABILITY AND MOVES NOTHING OF THE VAULT'S. The touch already cancelled
+    /// the parked R and released the Vault's share to the float, leaving the escrow holding exactly
+    /// `ceil(W_F / lockedD)` (ruling 2026-10-08), so a claim burns only the holder's fiat and pays
+    /// `d_F / lockedD` out of that escrow: `A_U`, `nav()` and every other bucket stay where they
+    /// are, and no R moves. Every holder is paid at the one rate the touch froze, in any order.
     /// @dev IT IS A DIRECT CALL AND NOT A LOCK-PLAN OPERATION (D94). Canon makes the claim "the one
     /// lock-plan operation live on a terminated currency" (`vificore:1562`); this stack has no flash
     /// accounting at all -- no `unlock`, no callback, no transient storage -- so there is nothing
@@ -2804,24 +2801,28 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
     /// quantity" scopes to what a terminating VFE CONTRIBUTES toward the protocol-wide residual,
     /// which is the pro-rata gauge `realizeForLoss` applies — not to what termination
     /// PARTITIONS.
-    /// @dev THE PARTITION IS HEADROOM-AGNOSTIC AND THAT IS THE WHOLE OF WHAT IT NEEDS. Taking
-    /// exactly `CoreLib.headroom(c)` leaves `sU == S_R`, hence `C_U == 0` and never negative, for any
-    /// purse the entry happens to be carrying — and conservation is insensitive to its value,
-    /// since `E_U` before equals `vaultTake + B_U + S_R` after either way. An earlier draft
-    /// asserted the purse was already zero here on the reading that canon's stage 2 had drained
-    /// it; `markYield` REVERTS rather than running stage 3, and a revert unwinds every stage-2
-    /// debit, so the purse is intact at this door and the assert only refused live currencies.
-    /// @dev AND `sU` IS EMPHATICALLY NOT SET TO `V_F(W_F)`. It is the obvious move and it is
-    /// wrong: after the unwind Proposition 1's coverage gives `S_R = W_F/P_R`, while
-    /// `V_F(W_F) = W_F/D` with `D = P_R + rho > P_R` (`:170`) — strictly smaller. Writing it
-    /// would put `S_U < S_R`, i.e. `C_U < 0`, which `:72` does not admit; `CoreLib.headroom` reverts
-    /// there and `navL()` calls `CoreLib.headroom` on EVERY registered currency, so one terminated VFE
-    /// would brick the vault's share price protocol-wide.
-    /// @dev THE SURPLUS `S_R - V_F(W_F)` IS LEFT STANDING ON PURPOSE AND IS NOT A LEAK. It is
-    /// exactly `V_R(Z_R)`, and canon says where it goes: the parked `Z_R` "is protocol-held and
-    /// cancels in the final partition at its mark `V_R(Z_R)`" (`:862`). It releases as the user
-    /// claims burn the R behind them, which is a later task's row; taking it now would pay the
-    /// vault out of the escrow standing behind claims nobody has collected yet.
+    /// @dev THE PARTITION IS HEADROOM-AGNOSTIC AND THAT IS THE WHOLE OF WHAT IT NEEDS. The escrow
+    /// keeps the user claim and the Vault takes everything above it, whatever purse the entry
+    /// happens to be carrying -- and conservation is insensitive to its value, since `E_U` before
+    /// equals `vaultTake + B_U + S_U` after either way. An earlier draft asserted the purse was
+    /// already zero here on the reading that canon's stage 2 had drained it; the mark ahead of the
+    /// lock absorbs what it can and reports the rest, so the purse is whatever it is at this door.
+    /// @dev THE PARKED R IS CANCELLED AND ITS MARK RELEASED AT THE TOUCH (ruling 2026-10-08,
+    /// DESIGN-termination.md). Canon's Step 2 (`:862`): the parked `Z_R` "is protocol-held and
+    /// cancels in the final partition at its mark `V_R(Z_R)`", and `:407` names "termination
+    /// cancellation" as the one way besides exercise-with-fiat that `Z_R` may leave. After the pull
+    /// `X_R` is the pool's stranded wei and the exercise has spent the parked fiat, so what stands
+    /// is `Z_R = W_F/P_R` behind `S_U = S_R` -- and `S_R - V_F(W_F) = W_F/P_R - W_F/D` is exactly
+    /// `V_R(Z_R)`, the Vault's. The touch burns the whole parked book, sets the escrow to
+    /// `ceil(W_F / lockedD)`, and sends the rest to the float with `Q_U`, `H_U` and `C_U`.
+    /// @dev RELEASING IT CLAIM BY CLAIM WAS THE RULE BEFORE, AND IT STRANDED VALUE. Each claim burnt
+    /// R at `P_R` and surfaced `V_R` of it as headroom in a closed entry -- headroom no door could
+    /// move to the float, since every door that could is `notTerminated`, while `navWad` counted
+    /// it as vault equity. The share standing behind fiat nobody ever claims never surfaced at all.
+    /// @dev `sU` CAN NOW SIT BELOW `S_R`'s OLD VALUE WITHOUT `C_U < 0`, BECAUSE `S_R` IS GONE. The
+    /// objection that kept the escrow at `S_R` was that `V_F(W_F) < S_R` would put `CoreLib.headroom`
+    /// negative and brick `navL()`; with the parked R cancelled `S_R` is dust, and a closed entry is
+    /// skipped by every caller of `CoreLib.headroom` (its `NAV_LP` is zero, Definition 11).
     /// @dev THE UNWIND IS `AirlockLib.pullvpAMM`, NOT A SWAP AND NOT A ROUTE. Proportional removal
     /// preserves `k` and `rho` (Step 2, `:862`), which is precisely what makes "realize at
     /// mark" true; an unbalanced dump "would move `rho` and realize below mark". `AirlockLib.pullvpAMM`
@@ -2830,8 +2831,9 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
     /// `W_F`. After the pull `S_R = Z_R` and `Z_F = S_F - W_F` (`:148`), so a full exercise would
     /// need `Z_R * P_R = S_F` fiat against `Z_F = S_F - W_F` — short by exactly `W_F` whenever
     /// anything circulates. So while `W_F > 0` the FIAT leg binds: the exercisable R is `Z_F/P_R`,
-    /// `requiredF` is `Z_F` to the wei, and the `W_F/P_R` of R left behind is the reserve against
-    /// the senior claim.
+    /// `requiredF` is `Z_F` to the wei, and the `W_F/P_R` of R left behind is the R standing
+    /// behind the senior claim -- which the cancellation then burns, its mark released to the
+    /// float and the claim itself carried by the escrow at the lock.
     /// @dev THE RESERVE IS NOT STRUCTURAL, AND THE ARGUMENT THAT SAID IT WAS HAS BEEN WITHDRAWN.
     /// An earlier draft claimed `W_F > 0` at every reachable state because "nothing in this
     /// contract burns a holder's fiat". `contraction` does, at `CoreLib.burn(c, required, optR)`, and
@@ -3617,8 +3619,11 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
         return CoreLib.fundedR(c, deltaU, lam);
     }
 
-    /// @notice navL = the L-book, and only the L-book: the float, plus every registered
+    /// @notice navL = the L-book, and only the L-book: the float, plus every live registered
     /// currency's vpAMM position and both of its parked books, USDC 6 dp.
+    /// @dev A TERMINATED CURRENCY CONTRIBUTES NOTHING (D127). Its whole `NAV_LP` collapsed to the
+    /// float at the touch, and what its escrow still holds is the user claim and the rent -- a
+    /// liability and the Guarantor's money, neither of them the vault's.
     /// @dev Canon's `NAV_LP = Q_U + C_U + H_U + V_R(X_R) + V_F(Y_F) + V_F(Z_F) + V_R(Z_R)`
     /// (`core-maths.md:661`), and every term of it is now here: `Q_U` is `c.qU`, `C_U` is
     /// `CoreLib.headroom(c)` and `H_U` is `c.hU`, all three added at par; `V_R(X_R) + V_F(Y_F)` is

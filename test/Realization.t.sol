@@ -246,11 +246,13 @@ contract RealizationTest is ForkFixture {
 
     /// @dev Everything canon's stage 2 can reach, `A_U + Sum (H_U + Q_U + C_U)` (`:429`) --
     /// `Termination.t.sol`'s `_vaultClaim`, and the number `terminate`'s first guard half weighs
-    /// the residual against.
+    /// the residual against. A closed entry contributes nothing, as in `_vaultClaimTotal`: its
+    /// escrow is the user claim, which the purse identity would misread as headroom (D127).
     function _vaultClaim(bytes32[] memory ids) internal view returns (uint256 total) {
         total = meta.aU();
         for (uint256 i = 0; i < ids.length; i++) {
             MetaVifi.Currency memory c = meta.currency(ids[i]);
+            if (c.terminated) continue;
             total += c.hU + c.qU + _cU(meta, ids[i]);
         }
     }
@@ -421,18 +423,18 @@ contract RealizationTest is ForkFixture {
     /// @dev RECORDED HONESTLY: the `terminated` early return is not the only thing holding this at
     /// zero. `terminate` unwinds the whole position, so `residualDepth` is zero afterwards, and it
     /// exercises `Z_F` to the wei, so `z*`'s fiat arm is zero too -- removing the early return
-    /// alone leaves the answer unchanged. What this test kills is the GAUGE FORM: under the superseded
-    /// `residualDepth + Z_R` a closed venue advertises the 10,500 R senior reserve it is holding
-    /// against uncollected user claims as though it were liquid, and stage 3a would apportion
-    /// against it.
+    /// alone leaves the answer unchanged -- and since the touch cancels the parked R (D127) the old
+    /// 10,500 R senior reserve is gone too, so even the superseded `residualDepth + Z_R` form reads
+    /// zero here. What stands in the closed entry is the user claim in DOLLARS, and that is what
+    /// this pins is not capacity: stage 3a must never apportion against a holder's escrow.
     function test_liquidCapacity_isZeroForATerminatedVfe() public {
         (bytes32 dead,,) = _terminatedAmongTwoLive();
         MetaVifi.Currency memory c = meta.currency(dead);
 
         assertTrue(c.terminated, "the fixture really closed it");
-        assertGt(c.zR, 10_000e18, "not vacuous: over 10,000 R of parked reserve is standing there");
+        assertGt(c.sU, 10_000e6, "not vacuous: over 10,000 dollars of user claim is standing there");
+        assertEq(c.zR, 0, "behind no parked R: the touch cancelled it");
         assertEq(meta.liquidCapacity(dead), 0, "and none of it is capacity");
-        assertGt(_supersededGauge(dead), 10_000e6, "which is what the superseded form would have called it");
     }
 
     /// @dev The denominator canon's `:429` apportions across, and the two properties the driver needs
@@ -456,7 +458,7 @@ contract RealizationTest is ForkFixture {
         assertGt(a, 0, "not vacuous: the first live VFE carries real capacity");
         assertGt(b, 0, "and so does the second");
         assertTrue(a != b, "and they are distinguishable, so a total cannot agree by symmetry");
-        assertGt(meta.currency(dead).zR, 0, "not vacuous: the closed entry has books a wrong sum would pick up");
+        assertGt(meta.currency(dead).sU, 0, "not vacuous: the closed entry has an escrow a wrong sum would pick up");
 
         assertEq(meta.liquidCapacityTotal(), a + b, "the live set, summed as floored per-VFE figures");
     }
@@ -1052,7 +1054,7 @@ contract RealizationTest is ForkFixture {
         (bytes32 dead, bytes32 liveA, bytes32 liveB) = _terminatedAmongTwoLive();
         bytes32[] memory ids = _ids(dead, liveA, liveB);
         MetaVifi.Currency memory before = meta.currency(dead);
-        assertGt(before.zR, 10_000e18, "not vacuous: the closed entry still holds a 10,000 R reserve");
+        assertGt(before.sU, 10_000e6, "not vacuous: the closed entry still holds a 10,000-dollar user claim");
 
         _impairTo(_vaultClaim(ids) + UNMET, ids);
         assertEq(meta.realizationShare(dead), 0, "and stage 3a asks it for none of it");
@@ -1062,7 +1064,7 @@ contract RealizationTest is ForkFixture {
 
         assertEq(realized, UNMET, "the live pair carried the whole residual");
         assertEq(_sR(dead), sDead, "and the closed entry's redemption supply did not move");
-        assertEq(meta.currency(dead).zR, before.zR, "nor its parked reserve");
+        assertEq(meta.currency(dead).sU, before.sU, "nor its escrow");
     }
 
     /// @dev THE DENOMINATOR IS TOTALLED IN ITS OWN PASS, AND THIS IS WHAT SAYS SO FROM OUTSIDE.

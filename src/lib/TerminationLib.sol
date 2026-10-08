@@ -33,10 +33,10 @@ import {MetaVifi, USDC_TO_WAD, IssAMMHook} from "src/MetaVifi.sol";
 /// together; its `ClaimLib` is the vault's epoch machinery, a different domain entirely. So the
 /// boundary this file draws is the mature one rather than a first cut.
 /// @dev THE DOOR'S REQUIREMENTS STAY WITH THE DOOR, AND THAT IS THE SHAPE THE GROWTH WANTS. The
-/// effect below is common to all three doors -- unwind the position, exercise the parked books,
-/// collapse the Vault's share through the hub to the float -- while the guards differ: stage 3a's
-/// pro-rata share against liquid capacity for the collateral-driven door, an s4 predicate for the
-/// governance one, a theta floor for the third. `MetaVifi.terminate` keeps its guard and calls
+/// effect below is common to all three doors -- unwind the position, exercise the parked books
+/// and cancel what is left of them, collapse the Vault's share through the hub to the float --
+/// while the guards differ: stage 3a's pro-rata share against liquid capacity for the
+/// collateral-driven door, an s4 predicate for the governance one, a theta floor for the third. `MetaVifi.terminate` keeps its guard and calls
 /// this; a second door adds its own guard and calls the same function, which is what stops the
 /// terminal effect from being written twice.
 /// @dev `aU` IS RETURNED, NOT WRITTEN. Solidity takes a storage pointer only to a reference type,
@@ -75,26 +75,20 @@ library TerminationLib {
 
     /// @dev CANON'S SENIOR CLAIM, THE BODY (D91, D94): a holder burns `fiatAmount` of a terminated
     /// currency's vFiat and collects it out of `S_U` at the rate the touch locked.
-    /// @dev IT BURNS R AS WELL AS FIAT, AND THAT IS THE WHOLE OF WHY IT IS NOT A ONE-LINE PAYOUT.
-    /// Paying out of `sU` while `S_R` stands would leave `sU < S_R`, and `CoreLib.headroom` reverts
-    /// `HeadroomNegative` there -- taking `navL()`, `cU(id)` and `WaterfallLib._absorbStage` with it.
-    /// The vault's share price and the whole loss ladder would die on the FIRST claim.
-    /// @dev THE R LEG BURNS AT THE FROZEN `P_R`, NOT AT `lockedD`, AND THE DIFFERENCE IS THE RATE.
-    /// Post-touch `X_R = 0`, so `Z_R = S_R`, `S_F = W_F` and `sU == S_R`. Cancelling `d_F / P_R` of R
-    /// against `d_F` of fiat leaves `(W_F - d_F) / (Z_R - d_F/P_R) = P_R` -- rate-neutral, so `P_R`
-    /// never moves and `dMark` stays equal to `lockedD` for the life of the collection. Burning at
-    /// `lockedD` instead would drop `sU` and `S_R` together: headroom would stay pinned at zero,
-    /// nothing would ever surface, `navL` would leak on every claim, `P_R` would drift so equal
-    /// holders were paid unequally by order of arrival, and `Z_R` would be left stranded with no
-    /// fiat to exercise against. Canon forbids it outright (`core-maths.md:407`).
-    /// @dev SO EACH CLAIM SURFACES `V_R(d_R)` AS FRESH HEADROOM while the parked mark falls by the
-    /// same amount: headroom goes from zero to `d_F * (1/P_R - 1/D)`, `navL` is flat claim by claim,
-    /// and at `W_F -> 0` the cumulative burn is `W_F/P_R = Z_R`, so the two legs land on zero
-    /// together and the Vault's whole residual has surfaced as dollars.
-    /// @dev `P_R` ARRIVES AS AN ARGUMENT, READ FROM `pR(id)` BEFORE ANYTHING BURNS. `pR` is the live
-    /// supply ratio, which no swap can move and which this burn provably holds constant, so it is
-    /// self-consistent. The alternative spelling, `lockedD - rho(id)`, is equal at the touch but
-    /// needs a live `slot0` read -- the surface #178 exists for -- so the claim path does not take it.
+    /// @dev IT BURNS THE HOLDER'S FIAT AND NOTHING ELSE, BECAUSE THE TOUCH ALREADY SETTLED THE REST.
+    /// `terminate` cancels every parked R and leaves the escrow holding exactly the user claim
+    /// `ceil(W_F / lockedD)` (ruling 2026-10-08, release at the touch; DESIGN-termination.md), so a
+    /// claim is a liability settling against the dollars set aside for it: `S_U` and the holder's
+    /// fiat fall together, and neither `A_U` nor `nav()` moves. There is no R left to cancel and no
+    /// rate left to hold still -- `P_R` stopped existing with the parked book, and the price a
+    /// holder is paid at is `lockedD`, fixed at the touch.
+    /// @dev THE ESCROW CANNOT RUN SHORT OF THE CLAIMS IT BACKS, AND THE ROUNDING IS WHY. The escrow
+    /// is the user claim CEILED and every payout here is FLOORED, so the claims over any partition
+    /// of `W_F` sum to at most the escrow; the fiat the protocol itself holds (the wei the unwind
+    /// stranded, the ssAMM's dead-share slice) is inside `W_F` and has no door, so it only widens
+    /// the margin. `ClaimExceedsEscrow` stands behind that for the one corner it does not cover:
+    /// a touch at `rho ~ 0`, where the claim can exceed the escrow by a unit and the partition
+    /// releases nothing (see `terminate`).
     /// @dev IT MOVES NO DOLLARS AND THAT IS THE CALLER'S HALF. The payout has to come out of
     /// CUSTODY, which may be sitting in the AYC venue rather than idle, and topping it up is
     /// `MetaVifi._fund` -- an internal reading `adapter`, `aycMarked` and the float, none of which a
@@ -102,9 +96,9 @@ library TerminationLib {
     /// returns the figure and the door funds and pays it, which is where `drawFloat` puts the same
     /// two steps.
     /// @dev THE USDC LEG FLOORS TO 6 dp WITH THE RESIDUE PROTOCOL-SIDE, the convention every other
-    /// dollar leg here takes, and is bounded by the escrow it is paid from. The R decrement has no
-    /// guard of its own: `c.zR` underflowing is unreachable while the identity above holds, and a
-    /// panic is the honest backstop for a state that would mean the identity had already broken.
+    /// dollar leg here takes, and is bounded by the escrow it is paid from.
+    /// @dev `Claimed` KEEPS ITS R FIELD AND EMITS ZERO (AGENTS.md section 12, deprecate by
+    /// annotation): dropping it would change the event's signature and topic under every indexer.
     function claimFiat(mapping(bytes32 => MetaVifi.Currency) storage currencies, bytes32 id, uint256 fiatAmount)
         external
         returns (uint256 usdcOut)
@@ -112,49 +106,15 @@ library TerminationLib {
         MetaVifi.Currency storage c = CoreLib.currency(currencies, id);
         address holder = msg.sender;
 
-        // `P_R` READ HERE RATHER THAN PASSED IN, and it is `MetaVifi.pR`'s expression to the
-        // character: the supply ratio off this entry's own two tokens. The plan names `pR(id)`
-        // against `lockedD - rho(id)` to settle WHICH QUANTITY prices the burn, and this is that
-        // quantity -- taken off the entry the body already holds, so the core does not pay a
-        // second `_currency` lookup and a call to hand back a number the library can read.
-        uint256 rBurnt = Math.mulDiv(fiatAmount, 1e18, Math.mulDiv(c.ft.totalSupply(), 1e18, c.rt.totalSupply()));
-
-        // === THE LAST CLAIM CLEARS THE BOOK, AND THE CLAMP IS WHY IT CAN. `Z_R = W_F / P_R` holds
-        // at the touch as an identity over CIRCULATING fiat, but the supply the ratio is taken over
-        // also carries the protocol's own dust -- the parked `Z_F` the exercise floored, and the
-        // wei the unwind left in the core's own balance -- so the R implied by the final claim can
-        // exceed the parked book by a few units. MEASURED: claiming the last of a currency's fiat
-        // underflowed `c.zR` by dust, which would have stranded the final holder permanently.
-        //
-        // CLAMPING IS RIGHT AND REVERTING WOULD NOT BE, AND THE REASON IS A PRIORITY ORDERING RATHER
-        // THAN A CONVENIENCE. The senior claim must always be collectible: that is what SENIOR means
-        // here, and it is the whole purpose this function exists to serve. A revert on the final
-        // claim is a holder who can never collect, permanently, because no later call changes the
-        // arithmetic that refused them. The clamp pays them in full, cancels every R that is left,
-        // and moves the rate by dust on a call after which there is nobody left to price. One of
-        // those harms is bounded by a few wei and the other is total.
-        //
-        // SO DO NOT "FIX" THIS INTO A REVERT. A silent clamp on a money path is the right thing to
-        // be suspicious of, which is why the reason is written here rather than in a commit message:
-        // the check it looks like it should be would strand the last holder of every currency.
-        //
-        // IT ALSO LANDS `Z_R` ON EXACTLY ZERO, which is the state #187 is about: the `_marks` guard
-        // in `MetaVifi` is what keeps `navL()` answering once it does.
-        uint256 parked = c.zR;
-        if (rBurnt > parked) rBurnt = parked;
         usdcOut = Math.mulDiv(fiatAmount, 1e18, c.lockedD) / USDC_TO_WAD;
         if (usdcOut > c.sU) revert MetaVifi.ClaimExceedsEscrow(usdcOut, c.sU);
 
-        // Effects before the payout, and both legs before either token moves: the two burns are
-        // what make the rate hold, so a version that paid first and cancelled after would have a
-        // window in which `S_U` had fallen and `S_R` had not.
+        // Effect before the burn and the payout: the escrow falls by exactly what leaves.
         c.sU -= usdcOut;
-        c.zR -= rBurnt;
 
         c.ft.burn(holder, fiatAmount);
-        c.rt.burn(address(this), rBurnt);
 
-        emit IMetaVifi.Claimed(id, holder, fiatAmount, rBurnt, usdcOut);
+        emit IMetaVifi.Claimed(id, holder, fiatAmount, 0, usdcOut);
     }
 
     /// @dev CANON'S THETA FOR ONE CURRENCY, WAD: the rwa depth an exiting holder can actually reach,
@@ -206,14 +166,18 @@ library TerminationLib {
         uint256 rExercised;
         uint256 requiredF;
         uint256 usdcToHub;
+        uint256 userClaim;
+        uint256 release;
     }
 
     /// @dev CANON'S THEOREM 2 EFFECT, whole: the rate lock, the unbounded pull, the
-    /// exercise-from-parked, and §10's partition. The reasoning for each -- why `lockedD` is `D`
-    /// and not the oracle print, why it is snapshotted for what comes AFTER rather than because
-    /// termination makes `D` unreadable, why the exercise is bounded by the R book as well as the
-    /// fiat, and why `B_U` is not named in the partition -- is on `MetaVifi.terminate` and on the
-    /// `lockedD` field, where a reader meets them.
+    /// exercise-from-parked, the cancellation of the parked books, and §10's partition. The
+    /// reasoning for each -- why `lockedD` is `D` and not the oracle print, why it is snapshotted
+    /// for what comes AFTER rather than because termination makes `D` unreadable, why the
+    /// exercise is bounded by the R book as well as the fiat, why the parked R is cancelled and
+    /// its mark released here rather than claim by claim, and why `B_U` is not named in the
+    /// partition -- is on `MetaVifi._runTermination` and on the `lockedD` field, where a reader
+    /// meets them.
     /// @dev `lockedD` ARRIVES AS AN ARGUMENT rather than being read here, because `dMark(id)` is
     /// `pR(id) + rho(id)` and both are `MetaVifi` ABI. Passing it keeps the read-once property the
     /// snapshot block depends on, and keeps `pR`/`rho` from needing a second home.
@@ -258,22 +222,48 @@ library TerminationLib {
         c.hU += s.usdcToHub;
         CoreLib.burn(c, s.requiredF, s.rExercised);
 
-        // === THE PARTITION (`:848`): "the Vault's share collapsing through the hub to the
-        // float, the rent and the user claim held static awaiting collection". `B_U` is not
-        // named because it does not move -- that IS the rent held static -- and `sU` is left
-        // holding exactly `S_R`, which is `CoreLib.headroom`'s own definition of what is left.
-        // The headroom is whatever the purse holds, plus or minus the raw unit the exercise's
-        // two 6-dp floors can disagree by. Taking exactly it is what leaves `sU == S_R`.
-        uint256 headroom = CoreLib.headroom(c);
-        vaultTake = c.qU + c.hU + headroom;
+        // === THE CANCELLATION (`:407`, `:862`): "the parked `Z_R` is protocol-held and cancels
+        // in the final partition at its mark `V_R(Z_R)`". After the pull `X_R` is the pool's
+        // stranded wei, so every R the core owns is parked and this burns `S_R` down to that wei.
+        // The parked fiat the exercise floored goes with it: it is the protocol's own, and no door
+        // could spend it once the venue is closed. Neither burn touches a holder's fiat, so the
+        // senior claim `W_F` is untouched, and this is the cancellation canon names beside
+        // exercise-with-fiat as the only other way `Z_R` may leave -- not a naked burn of a live
+        // venue's R, which would reprice its holders; this venue prices nobody any more.
+        uint256 zR = c.zR;
+        uint256 zF = c.zF;
+        c.zR = 0;
+        c.zF = 0;
+        CoreLib.burn(c, zF, zR);
+
+        // === THE PARTITION (`:848`): "the Vault's share collapsing through the hub to the float,
+        // the rent and the user claim held static awaiting collection". The escrow keeps exactly
+        // the user claim `V_F(W_F) = W_F / lockedD` and everything above it is the Vault's share:
+        // the purse `C_U`, what the exercise raised, and the parked mark `V_R(Z_R)` the line above
+        // cancelled. `B_U` is not named because it does not move -- that IS the rent held static.
+        //
+        // THE USER CLAIM IS CEILED, THE ONE ROUNDING HERE THAT DOES NOT FAVOUR THE PROTOCOL, and
+        // deliberately: it is the senior claim, and each `claimFiat` floors, so a ceiling here is
+        // what guarantees the claims over any split of `W_F` never outrun the escrow. The Vault
+        // gives up under one raw unit for it.
+        //
+        // A CLAIM OVER THE ESCROW RELEASES NOTHING AND LEAVES `sU` WHERE IT STANDS. Step 3
+        // (`:864`) puts `V_F(W_F) <= S_R <= S_U`, so the ceiled claim can pass the escrow only by
+        // the ceiling's unit, and only where the parked mark between them is itself under a unit:
+        // `rho ~ 0` makes `D ~ P_R`, or the circulating claim is dust. There the escrow keeps all
+        // it has and `ClaimExceedsEscrow` bounds the last claim by that unit, rather than an
+        // underflow here refusing a close that canon calls mandatory (`:429`).
+        s.userClaim = Math.mulDiv(s.wF, 1e6, lockedD, Math.Rounding.Ceil);
+        s.release = c.sU > s.userClaim ? c.sU - s.userClaim : 0;
+        vaultTake = c.qU + c.hU + s.release;
         c.qU = 0;
         c.hU = 0;
-        c.sU -= headroom;
+        c.sU -= s.release;
         newAU = aU + vaultTake;
 
-        // FRE-PI's P step, `addDepth`'s and `removeDepth`'s: the pull and the burn are the
-        // fourth and fifth operations that move R between its two locations, and Proposition
-        // 9's partition-completeness (`:673`) rests on `S_R = X_R + Z_R` holding after them.
+        // FRE-PI's P step, `addDepth`'s and `removeDepth`'s: the pull, the exercise and the
+        // cancellation all move R, and Proposition 9's partition-completeness (`:673`) rests on
+        // `S_R = X_R + Z_R` holding after them -- here as `X_R^dust + 0`.
         CoreLib.assertRLocation(poolManager, c);
 
         emit IMetaVifi.Terminated(id, c.lockedD, s.wF, vaultTake);

@@ -113,7 +113,8 @@ interface IMetaVifi {
     /**
      * @notice Announces that canon's Theorem 2 (`core-maths.md:856`) has run on `id` through the
      *         collateral-driven door (`:429`): the vpAMM position is unwound, the rate is locked,
-     *         and the escrow has partitioned into its three claims.
+     *         the parked books are exercised and cancelled, and the escrow has partitioned into
+     *         its three claims.
      * @dev    Emitted exactly once per currency. `MetaVifi.terminate` is the only writer of the
      *         `terminated` flag and refuses a second pass, so this event is the terminal edge of
      *         a currency's lifecycle rather than a state that can be re-entered.
@@ -125,13 +126,15 @@ interface IMetaVifi {
      *                   THIS number, whatever later burns do to the live one.
      * @param  wF        Canon's circulating vFiat `W_F = S_F - Y_F - Z_F` (`:148`), WAD,
      *                   snapshotted BEFORE the unwind — the senior claim's base. The unwind
-     *                   empties `Y_F` and the exercise empties `Z_F`, so from here on
-     *                   `ft.totalSupply()` is this same quantity to the wei the pool's rounding
-     *                   stranded.
+     *                   empties `Y_F` and the exercise and cancellation empty `Z_F`, so from
+     *                   here on `ft.totalSupply()` is this same quantity to the wei the pool's
+     *                   rounding stranded. The escrow left standing is `ceil(wF / lockedD)`.
      * @param  vaultTake The dollars the Vault's share collapsed through the hub to the float,
-     *                   USDC 6 dp — `Q_U + H_U + C_U` at the moment of the partition, where
-     *                   `H_U` already carries what the exercise raised. `B_U` and the user claim
-     *                   are NOT in it: canon holds both static awaiting collection (`:848`).
+     *                   USDC 6 dp — `Q_U + H_U + C_U + V_R(Z_R)` at the moment of the partition,
+     *                   where `H_U` already carries what the exercise raised and `V_R(Z_R)` is
+     *                   the mark of the parked R the touch cancelled: everything in the escrow
+     *                   above the user claim. `B_U` and the user claim are NOT in it: canon holds
+     *                   both static awaiting collection (`:848`).
      */
     event Terminated(bytes32 indexed id, uint256 lockedD, uint256 wF, uint256 vaultTake);
 
@@ -179,21 +182,21 @@ interface IMetaVifi {
     /**
      * @notice Announces canon's senior claim: a holder burnt `fiat` of a terminated currency's
      *         vFiat and collected `usdcOut` at the rate the touch locked.
-     * @dev    IT CARRIES THE R LEG BECAUSE THE R LEG IS WHAT KEEPS THE RATE STILL. The claim burns
-     *         `rBurnt` of the protocol's parked R alongside the holder's fiat, at the frozen
-     *         `P_R` -- exactly rate-neutral, so `P_R` never moves and the hundredth claimant is
-     *         priced in the same frame as the first. Canon forbids the alternative outright
-     *         (`core-maths.md:407`): "`Z_R` leaves only by exercise-with-fiat (neutral) or
-     *         termination cancellation -- no naked burn exists; a burn without exercise would
-     *         reprice." A consumer watching only `fiat` and `usdcOut` would see a claim that
-     *         looks like a redemption at a rate, and miss that the escrow's other leg moved too.
+     * @dev    A CLAIM BURNS THE HOLDER'S FIAT AND NOTHING ELSE. The touch cancels every parked R
+     *         ("termination cancellation", `core-maths.md:407`) and leaves the escrow holding
+     *         exactly the user claim `ceil(W_F / lockedD)` (ruling 2026-10-08), so `usdcOut` is
+     *         `fiat / lockedD` and the escrow falls by that and nothing else.
      * @dev    `usdcOut` IS FLOORED TO 6 DECIMALS AND THE RESIDUE STAYS PROTOCOL-SIDE, which is the
-     *         same convention every other USDC leg in this contract takes. Over a full collection
-     *         those residues are what is left standing in `S_U` beside the surfaced headroom.
+     *         same convention every other USDC leg in this contract takes. Against an escrow the
+     *         touch ceiled, those residues are what is left standing in `S_U` after a full
+     *         collection -- a unit or two, never the Vault's.
      * @param  ccy     The terminated VFE, as `keccak256(bytes(currencyName))`.
      * @param  holder  The address whose fiat was burnt and whose USDC this paid.
      * @param  fiat    The vFiat burnt, WAD.
-     * @param  rBurnt  The protocol's own parked R cancelled against it, WAD.
+     * @param  rBurnt  DEPRECATED: always 0 -- the touch cancels the parked R, so no claim burns
+     *                 any. Kept so the event's signature and topic stay stable for indexers;
+     *                 read `fiat` and `usdcOut` instead. It carried the R a claim cancelled at
+     *                 `P_R` under the superseded release-on-each-claim rule.
      * @param  usdcOut The dollars paid out of `S_U`, USDC 6 dp.
      */
     event Claimed(bytes32 indexed ccy, address indexed holder, uint256 fiat, uint256 rBurnt, uint256 usdcOut);
