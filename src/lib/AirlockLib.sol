@@ -415,6 +415,6 @@ library AirlockLib {
         CoreLib.burn(c, requiredF, rExercised);
 
         // FRE-PI's P step, as in `addDepth`.
-        CoreLib.assertRLocation(poolManager, c);
+        CoreLib.assertLocations(poolManager, c);
     }
 }

@@ -354,6 +354,9 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
     error KeyMismatch(bytes32 id);
     error NoLiquidityMinted(bytes32 id);
     error RLocationInvariantViolated(uint256 supply, uint256 located);
+    /// @notice The core holds less fiat than `Z_F` books: the parked leg of canon's fiat
+    /// partition `S_F = W_F + Y_F + Z_F` is not where the ledger says it is (#81).
+    error FLocationInvariantViolated(uint256 held, uint256 parked);
     error ExerciseShortfall(uint256 available, uint256 required);
     error PullExceedsHub(uint256 requested, uint256 available);
     error RemovalExceedsResidual(uint256 requested, uint256 residual);
@@ -1319,9 +1322,10 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
     /// `mintedR`, which `VARQLib.swapRForF`'s `IncompleteFill` guard proves was consumed whole; `zF`
     /// is credited by the swap's actual return.
     /// @dev NO SLIPPAGE BOUND HERE. The route's minimum belongs to whoever composes this call.
-    /// @dev THE P STEP is the R-location invariant `S_R = X_R + Z_R` over real balances. The OTC
-    /// fill's own fiat check (supply unchanged) runs inside `OtcLib`; a whole-swap FT balance check
-    /// here measured at about 800 B, which EIP-170 does not leave room for.
+    /// @dev THE P STEP is the location pair over real balances: `S_R = X_R + Z_R`, and the core
+    /// holding at least `Z_F` (#81). The OTC fill's own fiat check (supply unchanged) runs inside
+    /// `OtcLib`. The fiat clause is a floor on the parked book, not the whole-swap balance delta
+    /// that measured at about 800 B: it needs no before-image.
     function expansion(bytes32 id, int256 amountSpecified, address recipient, bytes calldata data)
         external
         inLock
@@ -1357,7 +1361,7 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
         VARQLib.collect(usdc, id, usdcIn, data); // E_U' = E_U + Delta^in_U
         IERC20(address(c.ft)).safeTransfer(recipient, ftOut);
 
-        _assertRLocation(c);
+        _assertLocations(c);
     }
 
     /// @notice Canon's P2 exit (`core-maths.md:294` Definition 7, `:345-351` the flow),
@@ -1424,7 +1428,7 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
         usdc.safeTransfer(recipient, usdcOut);
 
         // FRE-PI's P step: the buy-back and the exercise moved R between its two locations.
-        _assertRLocation(currencies[id]);
+        _assertLocations(currencies[id]);
     }
 
     /// @notice Pulls USDC from the vifiUSDC vault into the float.
@@ -1709,7 +1713,7 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
         // FRE-PI's P step, the same reassertion `expansion` and `contraction` make: the push
         // leg is the third operation that moves R between its two locations, and Proposition
         // 9's partition-completeness (`:673`) rests on `S_R = X_R + Z_R` holding after it.
-        _assertRLocation(c);
+        _assertLocations(c);
     }
 
     /// @notice Canon's P8 (`core-maths.md:407`), the de-risk in the other direction,
@@ -2199,6 +2203,10 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
         // published state is `S_U = E_U = Delta^gen_U`, `H_U = 0`, `C_U = zeta*Delta^gen_U`
         // (`core-maths.md:566`). It is the live passage's own effect, not a copy of it.
         _deployToHeadroom(currencies[id], hub);
+
+        // FRE-PI's P step: genesis is the first writer of `zR` and `zF`, so the location
+        // invariants hold from the first state the currency publishes.
+        _assertLocations(currencies[id]);
     }
 
     /// @notice Canon's stage 3a (`core-maths.md:429`), the mild half of forced realization:
@@ -3113,11 +3121,12 @@ contract MetaVifi is IMetaVifi, ReentrancyGuardTransient {
         c.rt.mint(address(this), rtOut);
     }
 
-    /// @dev FRE-PI's P step for every operation that moves R: canon's R-location invariant
-    /// `S_R = X_R + Z_R` (`core-maths.md:150`). Body in `CoreLib.assertRLocation`, shared with
-    /// `AirlockLib`'s two depth passages -- five mutating bodies across two files, one predicate.
-    function _assertRLocation(Currency storage c) internal view {
-        CoreLib.assertRLocation(poolManager, c);
+    /// @dev FRE-PI's P step for every operation that moves R or writes `zF`: canon's R-location
+    /// invariant `S_R = X_R + Z_R` (`core-maths.md:150`) and the backed parked fiat book
+    /// `ft.balanceOf(core) >= Z_F` (#81). Body in `CoreLib.assertLocations`, shared with
+    /// `AirlockLib` and `TerminationLib` -- six mutating bodies across three files, one predicate.
+    function _assertLocations(Currency storage c) internal view {
+        CoreLib.assertLocations(poolManager, c);
     }
 
     /// @dev Canon's P6 effect. Body in `CoreLib.deployToHeadroom`, shared with

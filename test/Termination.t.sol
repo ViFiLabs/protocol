@@ -550,6 +550,24 @@ contract TerminationTest is ForkFixture {
         _impairByResidual(_vaultClaim(id) + _capacity(id) + 1);
     }
 
+    /// @notice The fiat-location P step (#81) at the termination door: the unwind credits the
+    /// pulled fiat to `zF` and burns the exercise out of it, so it refuses to close the currency
+    /// while the core holds less fiat than `Z_F` books.
+    /// @dev Production change this catches: `terminate` writing `zF` without the shared P step.
+    /// @dev Driven through `declareTermination`, which reaches the unwind with no depth removal
+    /// ahead of it; `realizeForLoss` would trip `_removeDepth`'s copy of the check first.
+    function test_terminate_revertsWhenTheCoreHoldsLessFiatThanZF() public {
+        bytes32 id = _terminable();
+        _cosign(id);
+        address curator = _appointCurator();
+        MetaVifi.Currency memory c = meta.currency(id);
+        meta.exposed_leakFiat(id, makeAddr("sink"), c.ft.balanceOf(address(meta)) - c.zF + 1);
+
+        vm.prank(curator);
+        vm.expectPartialRevert(MetaVifi.FLocationInvariantViolated.selector);
+        keeper.declareTermination(id);
+    }
+
     /// @dev The state everything below starts from: a REAL termination, driven
     /// through `terminate` at the same one-unit-past-the-boundary door every test above uses.
     /// There is deliberately no second way to set the flag -- `terminate` is its only writer, and

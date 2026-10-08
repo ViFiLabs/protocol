@@ -252,14 +252,14 @@ library CoreLib {
         c.sU += d;
     }
 
-    /// @dev FRE-PI's P step for every operation that moves R, in one place: canon's R-location
-    /// invariant `S_R = X_R + Z_R` (`core-maths.md:150`, and `:87` for why there is no third
-    /// place -- "redemption tokens live in exactly two places, both protocol-internal"). The
-    /// five mutating bodies that move R between those two -- `expansion`, `contraction`,
-    /// `addDepth`, `_removeDepth`, `terminate` -- each call this at the END of the body, after
-    /// every ledger write, which is what Proposition 9's partition-completeness (`:673`) rests
-    /// on. Each call site keeps its own comment naming WHICH operation it is asserting after;
-    /// this holds only the predicate they all share.
+    /// @dev FRE-PI's P step for every operation that moves R or writes `Z_F`, in one place.
+    /// The R clause is canon's R-location invariant `S_R = X_R + Z_R` (`core-maths.md:150`, and
+    /// `:87` for why there is no third place -- "redemption tokens live in exactly two places,
+    /// both protocol-internal"). The six mutating bodies that move R or `zF` -- `expansion`,
+    /// `contraction`, `addDepth`, `_removeDepth`, `terminate`, `registerCurrency` -- each call
+    /// this at the END of the body, after every ledger write, which is what Proposition 9's
+    /// partition-completeness (`:673`) rests on. Each call site keeps its own comment naming
+    /// WHICH operation it is asserting after; this holds only the predicate they all share.
     /// @dev `totalSupply()` IS READ TWICE RATHER THAN HOISTED, exactly as the five copies read
     /// it: the second read is the revert's own argument. Hoisting would be a smaller body that
     /// reports a different number than the one the comparison actually failed on.
@@ -267,11 +267,20 @@ library CoreLib {
     /// controller can set a protocol fee on the vpAMM key and collect RT out of the PoolManager,
     /// which would leave RT in a third place and fail this check from then on. #179's `X_R`
     /// ledger is the fix.
-    function assertRLocation(IPoolManager poolManager, MetaVifi.Currency storage c) internal view {
+    /// @dev THE FIAT CLAUSE IS AN INEQUALITY, NOT THE R CLAUSE'S EQUALITY (#81). Canon's fiat
+    /// partition `S_F = W_F + Y_F + Z_F` has a holder-owned leaf, so fiat has no closed set of
+    /// places to sum, and anyone may send FT to the core: a donation lifts the balance past `zF`
+    /// and is unowned surplus, never a fault. What must hold is that the parked book is backed,
+    /// `ft.balanceOf(core) >= zF`; a door that books `zF` without the fiat arriving, or pays fiat
+    /// out without debiting it, fails here. `W_F` is derived as the remainder, so this is the
+    /// only clause of the partition a ledger write can break.
+    function assertLocations(IPoolManager poolManager, MetaVifi.Currency storage c) internal view {
         uint256 pooled = c.rt.balanceOf(address(poolManager));
         if (c.rt.totalSupply() != pooled + c.zR) {
             revert MetaVifi.RLocationInvariantViolated(c.rt.totalSupply(), pooled + c.zR);
         }
+        uint256 held = c.ft.balanceOf(address(this));
+        if (held < c.zF) revert MetaVifi.FLocationInvariantViolated(held, c.zF);
     }
 
     /// @notice Canon's Definition 8 (`core-maths.md:379`): the residual

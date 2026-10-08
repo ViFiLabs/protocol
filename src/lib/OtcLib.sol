@@ -332,7 +332,8 @@ library OtcLib {
     /// @dev The P step for a fill, narrowed: no mint, no burn. The fill used to check the core's own
     /// fiat balance moved by exactly its fiat leg, but the leg now moves at the core's single
     /// transfer, and a whole-swap balance check in `MetaVifi` costs about 800 B that EIP-170 does
-    /// not leave. What stays checkable here is that the fill issued nothing.
+    /// not leave. What stays checkable here is that the fill issued nothing; that the parked book
+    /// is backed is the door's own P step (`CoreLib.assertLocations`, #81).
     function _assertSupplyUnchanged(MetaVifi.Currency storage c, bytes32 ccy, uint256 supplyBefore) private view {
         if (c.ft.totalSupply() != supplyBefore) revert MetaVifi.OtcFiatLocationInvariantViolated(ccy);
     }
