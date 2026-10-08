@@ -232,24 +232,13 @@ check, the OTC branch of `expansion` and the whole exit body are external functi
 delegatecalled so they do not count against EIP-170; `VARQLib` links `OtcLib`. Exact-out lives
 there too; the full D126 is in [`DESIGN-varq-exact-io.md`](DESIGN-varq-exact-io.md).
 
-**D127 — The parked fiat book is backed (#81).** The shared P step `CoreLib.assertLocations`
+**D128 — The parked fiat book is backed (#81).** The shared P step `CoreLib.assertLocations`
 (renamed from `assertRLocation`) now also requires `ft.balanceOf(core) >= zF`, and it runs at the
 end of every call that writes `zF`: `expansion`, `contraction`, `addDepth`, `removeDepth`,
-`terminate`, the sweep (D128) and, newly, `registerCurrency`. The R clause stays an equality; the
+`terminate` and, newly, `registerCurrency`. The R clause stays an equality; the
 fiat clause is a floor, because canon's fiat partition `S_F = W_F + Y_F + Z_F` has a holder-owned
 leaf, so fiat has no closed set of places to sum, and a donation to the core is unowned surplus,
 not a fault. `W_F` is derived as the remainder, so the floor is the only clause of the partition a
 ledger write can break. It replaces the whole-swap balance-delta check dropped for EIP-170 (about
 800 B): it needs no before-image, and it measured 165 B.
 
-**D128 — The ssAMM's unowned value is swept (#81).** Value in the pool that no live or pending
-share owns leaves through `VifiKeeper.sweepssAMM`, which is permissionless and is the eleventh
-keeper door (`MetaVifi.sweepssAMM`, body `GuarantorLib.sweep`, hook `ssAMMHook.sweep`). Two
-sources are swept. First, tokens and ERC-6909 claims sent straight to the hook, which sit above
-the reserve ledger and are swept whenever they exist. Second, the reserves themselves, but only
-once the locked `address(0)` row is their sole owner, after the last Guarantor has left (usually a
-post-termination `claimBook`). That second sweep also zeroes the row and `totalShares`, so the next
-deposit takes the genesis branch: emptying the reserves under a standing row would brick the pool
-on `dBefore = 0`. The FT leg books into `Z_F` and the rwaFiat leg goes to the currency's Issuer;
-the core keeps no rwaFiat book, and the Issuer seeded the G-book. The sweep is not pause-gated,
-since the FT leg is an inflow to custody and the rwaFiat leg was never the protocol's.
